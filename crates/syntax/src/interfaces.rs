@@ -32,7 +32,9 @@ use crate::implied;
 use crate::services::{absolute, at, call, named, shown, Copy, Recorder};
 use crate::similar::similar;
 use crate::walk::{self, Pass};
-use crate::{codes, Globals, Lookup, Vis};
+use crate::{codes, lexer, parser, Globals, Lookup, Vis};
+
+mod deriving;
 
 /// What is known of an interface.
 #[derive(Clone, Debug)]
@@ -701,16 +703,28 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         }
     }
     let mut derived = HashMap::new();
+    let mut made = None;
     if let Some(at) = &i.derive {
-        for m in mine.iter().filter(|m| !m.law && !m.default) {
+        let refused = |message: String| Diag::new(codes::INSTANCE_DERIVE, at.span, message);
+        match i.derived_text(globals) {
+            Ok(text) => made = text.map(|t| i.with(&t, at.span)),
+            Err(message) => diags.push(refused(message).note("hint: write the function between `{` and `}`")),
+        }
+        let failed = diags.len() > before;
+        let there = |m: &Known| made.as_ref().is_some_and(|i: &Instance| i.members.iter().any(|w| w.name.name == m.name()));
+        let missing = mine.iter().filter(|m| !m.law && !m.default && !there(m));
+        for m in missing.take_while(|_| !failed) {
             match i.derived(m, globals, env.vis) {
-                Ok(body) => {
+                Some(body) => {
                     derived.insert(m.name().to_string(), body);
                 }
-                Err(hint) => {
-                    let names = sources(m).iter().map(|(w, _)| format!("`{of}.{w}`")).collect::<Vec<_>>().join(" or ");
-                    let message = format!("nothing to derive `{}` of `{}` from: expected the function {names}, found none", m.name(), title(i));
-                    diags.push(Diag::new(codes::INSTANCE_DERIVE, at.span, message).note(hint));
+                None => {
+                    let name = m.name();
+                    let message = format!("nothing to derive `{name}` of `{}` from: expected the function `{of}.{name}`, found none", title(i));
+                    diags.push(refused(message).note(match crate::derive::WORDS.contains(&name) {
+                        true => format!("hint: write `derive ({name})` after the type, or the function between `{{` and `}}`"),
+                        false => "hint: write the function between `{` and `}`".to_string(),
+                    }));
                 }
             }
         }
@@ -745,6 +759,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
     }
     // Values that may be copied are never lent.
     let copies = !globals.type_info(of).is_some_and(|t| t.linear);
+    let i = made.as_ref().unwrap_or(i);
     mine.into_iter().map(|m| i.member(m, interface, copies, derived.remove(m.name()))).collect()
 }
 
@@ -759,69 +774,69 @@ pub(crate) fn operated(globals: &Globals, name: &str) -> Option<String> {
     (known && !globals.members.contains_key(name)).then(|| format!("{interface}({of})"))
 }
 
-/// The functions of a type that `by derive` can make the member `m` of, and whether each compares with a number.
-fn sources(m: &Known) -> Vec<(&str, bool)> {
-    let compares = m.full == "std.Ord.le";
-    std::iter::once((m.name(), false)).chain(compares.then_some(("cmp", true))).collect()
-}
-
-/// The comparison with a number, -1, 0 or 1, that a derived `cmp` takes for the type parameter `of`, from its `le`.
-fn compared(of: &Param, le: Expr, span: Span) -> Expr {
-    let ty = named(of.name.name.clone(), span);
-    let mult = if matches!(of.ty.kind, ExprKind::Own) { Mult::Ref } else { Mult::Many };
-    let param = |n: &str| Param { mult, name: Ident { name: n.into(), span }, ty: ty.clone(), span };
-    let args = vec![ty.clone(), le, named("%a", span), named("%b", span)];
-    let body = call(named(absolute("std.cmp_by"), span), args, span);
-    at(ExprKind::Lam { params: vec![param("%a"), param("%b")], body: Box::new(body), is_proc: false }, span)
-}
-
-/// What `by derive` makes the function of a member of: `from(types, .., functions)` with the values between them,
-/// which is compared with 0 if it `compares`.
+/// What `by derive` makes the function of a member of: `from(types, .., functions)` with the values between them.
 struct Derived {
     from: String,
     types: Vec<Expr>,
     functions: Vec<Expr>,
-    compares: bool,
 }
 
 impl Derived {
     fn with(self, values: Vec<Expr>, span: Span) -> Expr {
         let args = self.types.into_iter().chain(values).chain(self.functions).collect();
-        let call = call(named(absolute(&self.from), span), args, span);
-        if !self.compares {
-            return call;
-        }
-        at(ExprKind::Binary { ops: vec![(BinOp::Le, span)], operands: vec![call, at(ExprKind::Int(0), span)] }, span)
+        call(named(absolute(&self.from), span), args, span)
     }
 }
 
 impl Instance {
-    /// What `by derive` makes the function of `m` of: that of the type with the same name.
-    fn derived(&self, m: &Known, globals: &Globals, vis: Vis) -> Result<Derived, String> {
-        let span = self.derive.as_ref().map_or(self.interface.span, |d| d.span);
+    /// The members that `by derive` writes, or why it cannot.
+    fn derived_text(&self, globals: &Globals) -> Result<Option<String>, String> {
         let of = &self.of.name;
-        let known = |w: &str| matches!(globals.visible_kind(&format!("{of}.{w}"), vis), Some(GlobalKind::Fn { .. }));
-        let Some((word, compares)) = sources(m).into_iter().find(|(w, _)| known(w)) else {
-            let words: Vec<&str> = sources(m).into_iter().map(|(w, _)| w).filter(|w| crate::derive::WORDS.contains(w)).collect();
-            return Err(match words.last() {
-                Some(w) => format!("hint: write `derive ({w})` after the type, or the function between `{{` and `}}`"),
-                None => "hint: write the function between `{` and `}`".to_string(),
-            });
-        };
-        let from = format!("{of}.{word}");
+        let Some(shape) = globals.type_info(of).and_then(|t| t.shape.as_ref()) else { return Ok(None) };
+        let cannot = |why| format!("cannot derive `{}`: expected a type whose fields can be compared in turn, found that {why}", title(self));
+        match self.interface.name.as_str() {
+            // The order that a program has under this name may be another one.
+            "std.Ord" if globals.kind(&format!("{of}.le")).is_some() => {
+                Err(format!("`{of}` has an order already: expected none, as `by derive` compares the fields, found `{of}.le`"))
+            }
+            "std.Ord" => deriving::order(shape).map(Some).map_err(cannot),
+            "std.Equal" => {
+                let exact = format!("{of}.eq_true");
+                let there = self.params.is_empty() && globals.kind(&exact).is_some();
+                deriving::same(shape, there.then_some(exact.as_str())).map_err(cannot)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// This instance with the members that `text` has.
+    fn with(&self, text: &str, span: Span) -> Instance {
+        let mut tokens = lexer::lex(span.file, &format!("instance I(D) {{ {text} }}"), &mut Vec::new());
+        tokens.iter_mut().for_each(|t| t.span = span);
+        let mut out = self.clone();
+        for item in parser::parse(&tokens, &mut Vec::new()) {
+            if let parser::Item::Decl(d) = item {
+                if let Decl::Instance(i) = *d {
+                    out.members = i.members;
+                }
+            }
+        }
+        out
+    }
+
+    /// What `by derive` makes the function of `m` of: that of the type with the same name.
+    fn derived(&self, m: &Known, globals: &Globals, vis: Vis) -> Option<Derived> {
+        let span = self.derive.as_ref().map_or(self.interface.span, |d| d.span);
+        let from = format!("{}.{}", self.of.name, m.name());
+        if !matches!(globals.visible_kind(&from, vis), Some(GlobalKind::Fn { .. })) {
+            return None;
+        }
         let types = self.params.iter().map(|p| named(p.name.name.clone(), span)).collect();
         // For a type with parameters the function takes one for each: `eq_A`.
         let names = globals.names(&from, vis).unwrap_or_default();
-        let taken = self.params.iter().filter(|p| names.iter().any(|n| *n == format!("{word}_{}", p.name.name)));
-        let functions = taken.map(|p| {
-            let member = named(format!("{}.{}", p.name.name, m.full), span);
-            if compares {
-                compared(p, member, span)
-            } else {
-                member
-            }
-        });
-        Ok(Derived { functions: functions.collect(), from, types, compares })
+        let taken = self.params.iter().filter(|p| names.iter().any(|n| *n == format!("{}_{}", m.name(), p.name.name)));
+        let functions = taken.map(|p| named(format!("{}.{}", p.name.name, m.full), span)).collect();
+        Some(Derived { functions, from, types })
     }
 
     /// The function for the member `m` of `interface`.
@@ -853,7 +868,10 @@ impl Instance {
         let members: Vec<String> = above.chain(written.map(|_| m.full.clone())).collect();
         let mut params: Vec<Param> = self.params.iter().map(|p| Param { mult: Mult::Ghost, ..p.clone() }).collect();
         let (body, note) = match (written, derived) {
-            (Some(w), _) => (w.body.clone(), None),
+            (Some(w), _) => (w.body.clone(), self.derive.as_ref().map(|_| {
+                let kind = if m.law { "the law" } else { "the function" };
+                format!("this is {kind} `{}` of `{}`, which `by derive` made", m.name(), title(self))
+            })),
             (None, Some(d)) => {
                 let made = d.with(passed(&own, span), span);
                 (made, Some(format!("this is the function `{}` of `{}`, which `by derive` made", m.name(), title(self))))

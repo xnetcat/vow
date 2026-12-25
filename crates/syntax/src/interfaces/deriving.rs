@@ -1,0 +1,220 @@
+//! `instance std.Ord(D) by derive` and the laws of `instance std.Equal(D) by derive`, as text.
+//!
+//! An order compares the constructors in the order in which the type has them, then the fields from
+//! the left, each by the instance of its type. The proofs follow the same way, so none has to look
+//! into the comparison of a field: for each field the lemma `std.order_of` or `std.same_of` says how
+//! the six comparisons of three values go together, and `std.order_first` or `std.same_both` puts
+//! that of a field in front of that of the fields after it. The text goes through both checkers like
+//! that of a person, so a mistake here is an error and not a false law.
+
+use vow_core::builtins::BOOL;
+
+use crate::derive::Shape;
+
+/// The most constructors of a type for which laws are derived whose proofs have an arm for each three of them: checking a
+/// declaration takes a limited number of steps.
+const CONSTRUCTORS: usize = 24;
+/// The most squares of the numbers of fields, which the proof for a constructor grows with.
+const SQUARES: usize = 2500;
+
+/// The words for one of the two interfaces.
+struct Words {
+    member: &'static str,
+    /// The comparison of a field in front of that of the others.
+    both: &'static str,
+    lemma: &'static str,
+    one: &'static str,
+    /// That one comparison follows from two others.
+    step: &'static str,
+}
+
+const ORDER: Words = Words { member: "std.Ord.le", both: "std.order_by", lemma: "std.order_first", one: "std.order_of", step: "std.order_step" };
+const SAME: Words = Words { member: "std.Equal.eq", both: "std.both", lemma: "std.same_both", one: "std.same_of", step: "std.same_step" };
+
+/// Three values, the last of which may be the second one again.
+const THREE: [&str; 3] = ["a", "b", "c"];
+const TWO: [&str; 3] = ["a", "b", "b"];
+
+/// The pairs of three values in the order of the parameters of the lemmas.
+const PAIRS: [(usize, usize); 6] = [(0, 1), (1, 0), (1, 2), (2, 1), (0, 2), (2, 0)];
+
+/// The constructor with variables for the fields that are compared.
+fn pattern(name: &str, fields: &[bool], value: &str) -> String {
+    let vars: Vec<String> = fields.iter().enumerate().map(|(i, used)| if *used { format!("{value}{i}") } else { "_".into() }).collect();
+    if vars.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}({})", vars.join(", "))
+    }
+}
+
+/// `match x { C1(..) => arm(0), .. }`, where an arm that uses no variable has none.
+fn matched(shape: &Shape, value: &str, arm: impl Fn(usize) -> (bool, String)) -> String {
+    let arms = shape.ctors.iter().enumerate().map(|(i, (name, fields))| {
+        let (used, text) = arm(i);
+        let fields: Vec<bool> = fields.iter().map(|f| *f && used).collect();
+        format!("{} => {text}", pattern(name, &fields, value))
+    });
+    format!("match {value} {{ {} }}", arms.collect::<Vec<_>>().join(", "))
+}
+
+impl Words {
+    fn compare(&self, field: usize, x: &str, y: &str) -> String {
+        format!("{}({x}{field}, {y}{field})", self.member)
+    }
+
+    /// The comparison of `x` and `y` in `fields`, which are not none.
+    fn all(&self, fields: &[usize], x: &str, y: &str) -> String {
+        let [first, rest @ ..] = fields else { return "true".into() };
+        if rest.is_empty() {
+            return self.compare(*first, x, y);
+        }
+        let back = if self.both == ORDER.both { format!("{}, ", self.compare(*first, y, x)) } else { String::new() };
+        format!("{}({}, {back}{})", self.both, self.compare(*first, x, y), self.all(rest, x, y))
+    }
+
+    fn six(&self, fields: &[usize], of: [&str; 3]) -> String {
+        PAIRS.map(|(i, k)| self.all(fields, of[i], of[k])).join(", ")
+    }
+
+    /// That the six comparisons go together, for `fields`, which are not none.
+    fn proof(&self, fields: &[usize], of: [&str; 3]) -> String {
+        let one = |f: usize| format!("{}({}{f}, {}{f}, {}{f})", self.one, of[0], of[1], of[2]);
+        match fields {
+            [] => "auto".into(),
+            [f] => one(*f),
+            [f, rest @ ..] => {
+                format!("{}({}, {}, {}, {})", self.lemma, self.six(&[*f], of), self.six(rest, of), one(*f), self.proof(rest, of))
+            }
+        }
+    }
+
+    /// What `lemma` says for all fields, which are not none.
+    fn law(&self, lemma: &str, fields: &[usize], of: [&str; 3]) -> String {
+        format!("{lemma}({}, {})", self.six(fields, of), self.proof(fields, of))
+    }
+}
+
+fn compared(shape: &Shape, ctor: usize) -> Vec<usize> {
+    shape.ctors[ctor].1.iter().enumerate().filter_map(|(i, used)| used.then_some(i)).collect()
+}
+
+/// What is true by the constructors alone.
+fn plain() -> (bool, String) {
+    (false, format!("refl({BOOL}, true)"))
+}
+
+/// The proof of a law about two values: `lemma` where both have the same constructor.
+fn of_two(shape: &Shape, words: &Words, lemma: &str) -> String {
+    matched(shape, "a", |i| {
+        let fields = compared(shape, i);
+        let some = !fields.is_empty();
+        let same = || if some { (true, words.law(lemma, &fields, TWO)) } else { plain() };
+        (some, matched(shape, "b", |k| if i == k { same() } else { plain() }))
+    })
+}
+
+/// The proof of `ac || !ab || !bc`, for the comparisons of three values. A comparison of two with different
+/// constructors is `true` or `false`, so that most are plain.
+fn of_three(shape: &Shape, words: &Words) -> String {
+    let order = words.both == ORDER.both;
+    matched(shape, "a", |i| {
+        let fields = compared(shape, i);
+        let some = !fields.is_empty();
+        let second = matched(shape, "b", |k| {
+            let third = matched(shape, "c", |l| match () {
+                () if !some || order && i < l => plain(),
+                () if i == k && k == l => (true, words.law(words.step, &fields, THREE)),
+                () if i == l => (true, format!("std.or_true({})", words.all(&fields, "a", "c"))),
+                () if i == k => (true, format!("std.or_true(!{})", words.all(&fields, "a", "b"))),
+                () => plain(),
+            });
+            (some && i == k, third)
+        });
+        (some, second)
+    })
+}
+
+/// A law with three values and two premises, or with two values and one, from the proof of its clause.
+fn clause(words: &Words, (goal, x, y): (&str, &str, &str), facts: &str, proof: &str) -> String {
+    let compare = |pair: &str| match pair {
+        "" => "true".to_string(),
+        _ => format!("{}({}, {})", words.member, &pair[..1], &pair[1..]),
+    };
+    let (goal, x, y) = (compare(goal), compare(x), compare(y));
+    format!("ghost let p: ({goal} || !{x} || !{y}) = {proof}; std.clause({goal}, {x}, {y}, p, {facts})")
+}
+
+/// Whether the laws can be proved in the way of this module; `short` says that no proof goes through all constructors.
+fn possible(shape: &Shape, short: bool) -> Result<(), String> {
+    let n = shape.ctors.len();
+    if shape.within {
+        return Err("the type contains itself, and the proof needs induction".into());
+    }
+    if !short && n > CONSTRUCTORS {
+        return Err(format!("{n} constructors are too many for the proof, which can have {CONSTRUCTORS}"));
+    }
+    if (0..n).map(|i| compared(shape, i).len().pow(2)).sum::<usize>() > SQUARES {
+        return Err("it has too many fields for the proof".into());
+    }
+    Ok(())
+}
+
+/// The function and the laws of `std.Ord` for a type, or why there are none.
+pub(super) fn order(shape: &Shape) -> Result<String, String> {
+    possible(shape, shape.ctors.iter().all(|(_, fields)| !fields.contains(&true)))?;
+    let n = shape.ctors.len();
+    if shape.ctors.iter().all(|(_, fields)| !fields.contains(&true)) {
+        // The place of the constructor.
+        let place = |x: &str| matched(shape, x, |i| (false, i.to_string()));
+        let le = if n < 2 { "true".to_string() } else { format!("({}) <= ({})", place("a"), place("b")) };
+        return Ok(format!("fn le(a, b) {{ {le} }}"));
+    }
+    let steps = |fields: &[usize]| {
+        let Some((last, before)) = fields.split_last() else { return "true".to_string() };
+        before.iter().rev().fold(ORDER.compare(*last, "a", "b"), |rest, f| {
+            format!("if {} {{ if {} {{ {rest} }} else {{ true }} }} else {{ false }}", ORDER.compare(*f, "a", "b"), ORDER.compare(*f, "b", "a"))
+        })
+    };
+    let le = matched(shape, "a", |i| {
+        let fields = compared(shape, i);
+        let arm = |k: usize| if i == k { (true, steps(&fields)) } else { (false, (i < k).to_string()) };
+        (!fields.is_empty(), matched(shape, "b", arm))
+    });
+    Ok(format!(
+        "fn le(a, b) {{ {le} }}\nlaw le_total(a, b) {{ {} }}\nlaw le_trans(a, b, c, h, k) {{ {} }}",
+        of_two(shape, &ORDER, "std.order_total"),
+        clause(&ORDER, ("ac", "ab", "bc"), "h, k", &of_three(shape, &ORDER)),
+    ))
+}
+
+/// The laws of `std.Equal` for a type whose `D.eq` the word `eq` made; nothing where `auto` has to find them. `exact` is
+/// the lemma `D.eq_true`, if the type has it: equal values are the same one.
+pub(super) fn same(shape: &Shape, exact: Option<&str>) -> Result<Option<String>, String> {
+    if !shape.eq || shape.ctors.is_empty() {
+        return Ok(None);
+    }
+    possible(shape, exact.is_some())?;
+    let refl = matched(shape, "a", |i| {
+        let fields = compared(shape, i);
+        let Some((last, before)) = fields.split_last() else { return (false, "auto".into()) };
+        let one = |f: usize| format!("std.Equal.eq_refl(a{f})");
+        let (text, _) = before.iter().rev().fold((one(*last), vec![*last]), |(proof, rest), f| {
+            let text = format!("std.both_hold({}, {}, {}, {proof})", SAME.compare(*f, "a", "a"), SAME.all(&rest, "a", "a"), one(*f));
+            (text, [vec![*f], rest].concat())
+        });
+        (true, text)
+    });
+    if let Some(exact) = exact {
+        return Ok(Some(format!(
+            "law eq_refl(a) {{ {refl} }}
+law eq_sym(a, b, h) {{ ghost let e = {exact}(a, b, h); ghost let r = std.Equal.eq_refl(a); auto }}
+law eq_trans(a, b, c, h, _) {{ ghost let e = {exact}(a, b, h); auto }}"
+        )));
+    }
+    Ok(Some(format!(
+        "law eq_refl(a) {{ {refl} }}\nlaw eq_sym(a, b, h) {{ {} }}\nlaw eq_trans(a, b, c, h, k) {{ {} }}",
+        clause(&SAME, ("ba", "ab", ""), &format!("h, refl({BOOL}, true)"), &of_two(shape, &SAME, "std.same_sym")),
+        clause(&SAME, ("ac", "ab", "bc"), "h, k", &of_three(shape, &SAME)),
+    )))
+}

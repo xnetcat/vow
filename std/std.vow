@@ -356,11 +356,6 @@ fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 
 // ----- What the operators call (LANGUAGE.md 5.12) -----
 
 
-// -1, 0 or 1 by an order.
-fn std.cmp_by(ghost T: Own, le: (ref a: T, ref b: T) -> Bool, ref a: T, ref b: T) -> i64 {
-  if le(a, b) { if le(b, a) { 0 } else { -1 } } else { 1 }
-}
-
 // `==` and `!=`.
 interface std.Equal(T: Own) {
   fn eq(ref a: T, ref b: T) -> Bool;
@@ -400,3 +395,54 @@ instance std.Show(Str) { fn show(a) { Str.clone(a) } }
 instance std.Add(i64) { fn add(a, b) { a + b } }
 instance std.Sub(i64) { fn sub(a, b) { a - b } }
 instance std.Mul(i64) { fn mul(a, b) { a * b } }
+
+// ----- The proofs of `by derive` -----
+
+fn std.or_true(ghost p: Bool) -> p || true { auto }
+fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: goal || !x || !y, ghost h: x, ghost k: y) -> goal { auto }
+
+// The comparison of the first fields of two values, both ways, in front of that of the others.
+fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool { if ab { if ba { rest } else { true } } else { false } }
+
+// The six comparisons of three values, when they are an order of them.
+fn std.ordered(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool {
+  (ab || ba) && (bc || cb) && (ac || ca)
+    && (!ab || !bc || ac) && (!ac || !cb || ab) && (!ba || !ac || bc)
+    && (!bc || !ca || ba) && (!ca || !ab || cb) && (!cb || !ba || ca)
+}
+
+fn std.order_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.ordered(std.Ord.le(a, b), std.Ord.le(b, a), std.Ord.le(b, c), std.Ord.le(c, b), std.Ord.le(a, c), std.Ord.le(c, a)) where T: std.Ord {
+  ghost let x = std.Ord.le_total(a, b);
+  ghost let y = std.Ord.le_total(b, c);
+  ghost let z = std.Ord.le_total(a, c);
+  ghost let p: (!std.Ord.le(a, b) || !std.Ord.le(b, c) || std.Ord.le(a, c)) = auto;
+  ghost let q: (!std.Ord.le(a, c) || !std.Ord.le(c, b) || std.Ord.le(a, b)) = auto;
+  ghost let r: (!std.Ord.le(b, a) || !std.Ord.le(a, c) || std.Ord.le(b, c)) = auto;
+  ghost let s: (!std.Ord.le(b, c) || !std.Ord.le(c, a) || std.Ord.le(b, a)) = auto;
+  ghost let t: (!std.Ord.le(c, a) || !std.Ord.le(a, b) || std.Ord.le(c, b)) = auto;
+  ghost let u: (!std.Ord.le(c, b) || !std.Ord.le(b, a) || std.Ord.le(c, a)) = auto;
+  auto
+}
+fn std.order_first(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca), ghost q: std.ordered(xy, yx, yz, zy, xz, zx)) -> std.ordered(std.order_by(ab, ba, xy), std.order_by(ba, ab, yx), std.order_by(bc, cb, yz), std.order_by(cb, bc, zy), std.order_by(ac, ca, xz), std.order_by(ca, ac, zx)) { auto }
+fn std.order_total(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ab || ba { auto }
+fn std.order_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ac || !ab || !bc { auto }
+
+fn std.both(p: Bool, q: Bool) -> Bool { p && q }
+fn std.both_hold(ghost p: Bool, ghost q: Bool, ghost x: p, ghost y: q) -> std.both(p, q) { auto }
+
+// The six comparisons of three values, when they are an equality of them.
+fn std.same(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool {
+  std.eq_bool(ab, ba) && std.eq_bool(bc, cb) && std.eq_bool(ac, ca) && (!ab || !bc || ac) && (!ac || !bc || ab) && (!ab || !ac || bc)
+}
+fn std.same_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.same(std.Equal.eq(a, b), std.Equal.eq(b, a), std.Equal.eq(b, c), std.Equal.eq(c, b), std.Equal.eq(a, c), std.Equal.eq(c, a)) where T: std.Equal {
+  ghost let x: std.eq_bool(std.Equal.eq(a, b), std.Equal.eq(b, a)) = auto;
+  ghost let y: std.eq_bool(std.Equal.eq(b, c), std.Equal.eq(c, b)) = auto;
+  ghost let z: std.eq_bool(std.Equal.eq(a, c), std.Equal.eq(c, a)) = auto;
+  ghost let p: (!std.Equal.eq(a, b) || !std.Equal.eq(b, c) || std.Equal.eq(a, c)) = auto;
+  ghost let q: (!std.Equal.eq(a, c) || !std.Equal.eq(b, c) || std.Equal.eq(a, b)) = auto;
+  ghost let r: (!std.Equal.eq(a, b) || !std.Equal.eq(a, c) || std.Equal.eq(b, c)) = auto;
+  auto
+}
+fn std.same_both(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca), ghost q: std.same(xy, yx, yz, zy, xz, zx)) -> std.same(std.both(ab, xy), std.both(ba, yx), std.both(bc, yz), std.both(cb, zy), std.both(ac, xz), std.both(ca, zx)) { auto }
+fn std.same_sym(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> ba || !ab || !true { auto }
+fn std.same_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> ac || !ab || !bc { auto }

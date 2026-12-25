@@ -48,6 +48,31 @@ pub(crate) struct TypeInfo {
     pub params: Vec<ParamSort>,
     /// The parameters whose values `from_json` needs, because it tests a condition that mentions them.
     pub read_with: Vec<usize>,
+    /// The constructors, where the declaration shows them.
+    pub shape: Option<Shape>,
+}
+
+/// What a comparison has to know about the constructors of a type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shape {
+    /// Their names, and which fields are compared: not ghost ones and proofs, of which two are always the same.
+    pub ctors: Vec<(String, Vec<bool>)>,
+    /// Whether a field contains a value of the type itself.
+    pub within: bool,
+    /// Whether the word `eq` stands after the type.
+    pub eq: bool,
+}
+
+fn shape(name: &str, ctors: &[ast::Ctor], derives: &[ast::Ident]) -> Shape {
+    let compared = |f: &Param| f.mult != Mult::Ghost && !is_proof(&f.ty) && head(&f.ty).is_none_or(|(h, _)| h != "Unit");
+    fn holds(ty: &Expr, name: &str) -> bool {
+        head(ty).is_some_and(|(h, args)| h == name || args.iter().any(|a| holds(a, name)))
+    }
+    Shape {
+        ctors: ctors.iter().map(|c| (c.name.name.clone(), c.fields.iter().map(compared).collect())).collect(),
+        within: ctors.iter().flat_map(|c| &c.fields).any(|f| holds(&f.ty, name)),
+        eq: derives.iter().any(|w| w.name == "eq"),
+    }
 }
 
 fn param_sorts(params: &[Param]) -> Vec<ParamSort> {
@@ -71,7 +96,11 @@ pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
         },
         _ => return None,
     };
-    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new() }))
+    let shape = match d {
+        ast::Decl::Data { ctors, derives, .. } => Some(shape(&name.name, ctors, derives)),
+        _ => None,
+    };
+    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new(), shape }))
 }
 
 /// [`TypeInfo::read_with`] of the type that `d` declares, where `known` gives that of a type declared before it.
