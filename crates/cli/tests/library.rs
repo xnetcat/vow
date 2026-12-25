@@ -288,8 +288,11 @@ fn the_memory_of_the_host_is_anywhere() {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/personality.h>
 #include <unistd.h>
-int main(void) {
+int main(int argc, char **argv) {
+    // The heap is somewhere in the first 1 GiB, and without this in another place each time.
+    if (argc == 1 && personality(ADDR_NO_RANDOMIZE) != -1) execl("/proc/self/exe", argv[0], "again", (char *)NULL);
     enum { MORE = 1 << 30, STEP = 1 << 16, SIZE = 100 << 20 };
     char *heap = sbrk(MORE);
     if (heap == (void *)-1) return 2;
@@ -316,6 +319,71 @@ int main(void) {
     }
 }
 
+/// A function of a library takes the place of none in the C library, whatever it is called: the threads of the host still
+/// have their locks. In the header no name is one that C has, in the mode of each compiler.
+#[test]
+fn names_of_c_stay_those_of_c() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("names");
+    let headers = "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n";
+    std::fs::write(dir.path("headers.h"), headers).expect("write");
+    // What the compilers define without being asked, and the headers.
+    let mut names: Vec<String> =
+        "int64_t size_t bool int class new linux unix i386 template typeof f_f f_Box f_t_Box".split(' ').map(str::to_string).collect();
+    for language in ["c", "c++"] {
+        let out = done(Command::new("cc").args(["-dM", "-E", "-x", language]).arg(dir.path("headers.h")));
+        let defined = out.stdout.lines().filter_map(|l| l.split_whitespace().nth(1)).map(|n| n.split('(').next().unwrap_or(n));
+        names.extend(defined.filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic())).map(str::to_string));
+    }
+    names.sort_unstable();
+    names.dedup();
+    // Words of Vow cannot be the name of a parameter there either.
+    names.retain(|n| !["true", "false", "type", "proc", "match"].contains(&&n[..]));
+    let mut src = String::from(
+        "type t.Box : Own { box(n: i64) }\nexport fn t.free(b: t.Box, size_t: Str) -> i64 { let box(n) = b; Str.drop(size_t); n }\n",
+    );
+    for name in ["pthread.mutex_lock", "pthread.mutex_unlock", "malloc", "int64.t", "size_t", "f.linux"] {
+        src += &format!("export fn {name}(n: i64) -> i64 {{ n }}\n");
+    }
+    for (k, names) in names.chunks(6).enumerate() {
+        let params: Vec<String> = names.iter().map(|n| format!("{n}: i64")).collect();
+        src += &format!("export fn many{k}({}, box: t.Box, s: Str) -> Str {{ let box(n) = box; s }}\n", params.join(", "));
+    }
+    std::fs::write(dir.path("f.vow"), src).expect("write");
+    let shared = emit(&dir, "f.vow", "shared", &[]);
+    let c = r#"#include "f.h"
+#include <pthread.h>
+#include <stdio.h>
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static int count;
+static void *add(void *none) {
+    for (int i = 0; i < 100000; i++) {
+        pthread_mutex_lock(&lock);
+        count++;
+        pthread_mutex_unlock(&lock);
+    }
+    return none;
+}
+int main(void) {
+    int sum = (int)(f_pthread_mutex_lock(1) + f_pthread_mutex_unlock(2) + f_malloc(3) + f_int64_t(4) + f_size_t(5) + f_linux(6));
+    pthread_t a, b;
+    pthread_create(&a, NULL, add, NULL);
+    pthread_create(&b, NULL, add, NULL);
+    pthread_join(a, NULL);
+    pthread_join(b, NULL);
+    printf("%d %d\n", sum, count);
+}
+"#;
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    let out = done(&mut Command::new(link(&dir, &dir.path("main.c"), &shared, "main")));
+    assert_eq!(out.stdout, "21 200000\n");
+    for options in [&["-x", "c"][..], &["-x", "c", "-std=c99"], &["-x", "c", "-std=gnu17"], &["-x", "c++"], &["-x", "c++", "-std=c++11"]] {
+        done(Command::new("cc").args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]).args(options).arg(dir.path("f.h")));
+    }
+}
+
 /// Programs that cannot be a library, and what else is in the way.
 #[test]
 fn what_is_no_library() {
@@ -324,14 +392,20 @@ fn what_is_no_library() {
     let refused = |src: &str, code: &str, says: &str| {
         let dir = TempDir::new("refused");
         std::fs::write(dir.path("p.vow"), src).expect("write");
+        std::fs::write(dir.path("vow.pkg"), "package p\nversion 0.1.0\nffi\nlink q linux \"libq.so\" macos \"/q.dylib\"\n").expect("write");
         let out = vow(&["build", s(&dir.path("p.vow")), "--emit", "obj", "--target", target]);
         assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
         assert!(out.stderr.contains(&format!("error[{code}]")) && out.stderr.contains(says), "{code} {says}: {}", out.stderr);
         assert!(!dir.path("p.o").exists() && !dir.path("p.h").exists());
     };
     refused("proc main() { print_line(\"hello\"); }", "E4050", "exports none");
-    refused("export fn a.b_c(n: i64) -> i64 { n }\nexport fn a_b.c(n: i64) -> i64 { n }", "E4051", "`a_b_c`");
+    refused("export fn a.b_c(n: i64) -> i64 { n }\nexport fn a_b.c(n: i64) -> i64 { n }", "E4051", "`p_a_b_c`");
     refused("export fn f(n: i64) -> i64 where n != 0 { n }\nexport fn f_unchecked(n: i64) -> i64 { n }", "E4051", "`p_f_unchecked`");
+    refused(
+        "extern \"C\" proc t.g(n: c.int) -> c.int = \"q\" \"p_f\";\nexport fn f(n: i64) -> i64 { n }\nexport proc g() -> i64 { t.g(1) }",
+        "E4051",
+        "that this library calls",
+    );
     refused("proc f() -> Unit { }\nexport proc g() -> Unit { spawn f(); }", "E3900", "threads");
     refused("export fn f(ghost n: i64) -> i64 { 1 }", "E3015", "ghost");
 
@@ -346,6 +420,19 @@ fn what_is_no_library() {
     usage(&["--emit", "exe"], "unknown kind of library `exe`");
     for other in ["wasm", "web", "macos-x86_64"] {
         usage(&["--emit", "lib", "--target", other], &format!("not for {other}"));
+    }
+    // Names that C has already, because of the name of the file.
+    for (file, name, says) in [
+        ("pthread", "pthread.mutex_lock", "`pthread_mutex_lock`"),
+        ("sem", "wait", "the C library"),
+        ("int64", "int64.t", "a header of C"),
+        ("--", "f", "the compilers of C"),
+    ] {
+        let file = dir.path(&format!("./{file}.vow"));
+        std::fs::write(&file, format!("export fn {name}(n: i64) -> i64 {{ n }}")).expect("write");
+        let out = vow(&["build", s(&file), "--emit", "shared", "--target", target]);
+        assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
+        assert!(out.stderr.contains("error[E4051]") && out.stderr.contains(says), "{says}: {}", out.stderr);
     }
     // A header that somebody wrote stays, and the library is not written either.
     std::fs::write(dir.path("p.h"), "int mine;\n").expect("write");

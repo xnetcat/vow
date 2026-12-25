@@ -738,6 +738,8 @@ fn foreign_errors() {
     let n = |library: &str, symbol: &str| e("E4044", &format!("extern \"C\" proc f(n: c.int) = \"{library}\" \"{symbol}\";"));
     n("c", "");
     n("c", "a b");
+    n("c", "vow.library");
+    n("c", "a.b");
     n("c", "4a");
     n("c", "-[Class]");
     n("", "f");

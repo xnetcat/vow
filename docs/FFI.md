@@ -45,7 +45,8 @@ $ vow run count.vow
 Nothing checks that a function does what its declaration says. If the declaration is wrong (another number of parameters, a buffer
 that C keeps, a handle that is freed elsewhere), the program can read or write anywhere, like one in C.
 Everything around the calls is checked as usual: a proof never depends on what C gives, because a declaration
-cannot contain a promise by C (`E4043`), and the caller proves what the `where` demands.
+cannot contain a promise by C (`E4043`), and the caller proves what the `where` demands. A number that C gives has only the range of its type. It never
+becomes the length of a buffer: in `size: c.inout(c.size), b: c.inout(Bytes(size))` the buffer that comes back has the size that the caller passed.
 
 `vow check` lists each function that the program or one of its packages declares:
 
@@ -69,7 +70,10 @@ extern "C" type NAME { CTOR(FIELD: CTYPE, ..) }           a struct
 extern "C" proc NAME(PARAMS) -> RESULT where .. = "LIBRARY" "FUNCTION";
 ```
 
-`where` and `ghost` parameters say what the caller has to prove. C gets none of it.
+`where` and `ghost` parameters say what the caller has to prove. C gets none of it. `FUNCTION` has letters, digits, `_` and `$` (`E4044`).
+
+Every parameter and field has a name of its own, which is not that of a type for C, such as `i64` or an `extern "C" type` (`E4042`). So a type
+means the same everywhere in a declaration.
 
 ### Numbers
 
@@ -109,7 +113,7 @@ let got(q, r) = t.divide(17, 5);
 - `ref s: c.string` is a `Str` that C gets as `const char *`. A zero byte in it ends the program with a message, because C would see a shorter text.
 - A result `c.string` is copied to a new `Str`, which the program owns. C keeps its own. Declare a text that has to be freed as an `extern "C" type`.
 - `ref a: Str`, `Bytes(n)`, `Array(i64, n)`, `I32s(n)`, `I16s(n)` or `F32s(n)` gives a pointer to the contents. C must not write there or keep the pointer.
-- `a: c.inout(Bytes(n))`, and the same for the other buffers, takes the buffer and gives it back. C may write to it during the call.
+- `a: c.inout(Bytes(n))`, and the same for the other buffers, takes the buffer and gives it back. C may write to it during the call. The elements of an `Array` are `i64` or `f64` there, since C may write any bits.
 
 C gets no length on its own. Pass it, and let the `where` tie it to the buffer: `where size <= n`.
 
@@ -153,7 +157,9 @@ extern "C" proc t.each(
 ```
 
 - C gets the address of the code alone, so the proc must be a declared one or a lambda without variables from outside (`E4045`). `c.data(T)` is the
-  usual way to give it something: a value that C passes on as `void *`. That both have the same `T` is a promise of the declaration.
+  usual way to give it something: a value that C passes on as `void *`. That C passes on this value and no other is a promise of the declaration.
+- C can give back a `c.data(T)` only in a call that got one of the same type, and as an owner only if the function took it (`E4043`). For a pointer that
+  comes from C use an `extern "C" type` or `c.address`: nothing tests what is behind it.
 - A function pointer without parameters, `void (*)(void)`, is `proc(none: c.int) -> Unit`: the proc gets a number that means nothing.
 - The numbers are not proved to be in range: test them with `if`.
 - C may call it on a thread that the program started, `main` included. On any other thread the program ends with status 133 and a message.
@@ -237,7 +243,12 @@ double series_mean(series_Series *s);
 | result `Str` | `char *`, which the caller gives to `free()`. A last parameter `size_t *size` gets the number of bytes, unless it is null. A zero follows the text |
 | at most one parameter, and the result, of a linear type | a pointer to a struct without contents |
 
-- `a.b` is `a_b` in C. A name without a dot gets that of the library in front, which is that of the file. Two that are the same are `E4051`, and a program without an `export` is `E4050`.
+- Every name in C starts with that of the library, which is that of the file: in `series.vow` both `series.mean` and `mean` become `series_mean`, and
+  `stats.mean` becomes `series_stats_mean`. So a function does not take the place of one that the host or its C library calls.
+  `E4051` are two functions with the same name in C, and a name that belongs to the C library, to a header or to a function that the library calls itself
+  (`pthread.vow` with `mutex_lock`). Give a library a name that no other one in the process has.
+- A program without an `export` is `E4050`.
+- A parameter whose name is a word or a macro in C or C++ has another one in the header (`linux_` for `linux`), and the comment says so.
 - A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it.
 
 ### What the caller has to make sure of
@@ -262,8 +273,10 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - What `print` writes is out when the function returns.
 - A library changes no signal handlers. Its memory stays until the process ends, also after `dlclose`.
 - `env.args` and `env.var` give what the process has that uses the library.
-- On Linux the process needs the C library of GNU. On x86-64 a process can have one library made by Vow, because its
-  memory has a fixed address (0x18000000 and up); the second one ends the process with a message. On ARM64 there can be any number.
+- On Linux the process needs the C library of GNU.
+- A process can have any number of libraries made by Vow, and they can call each other through C. Each has a memory of its own.
+- The memory is where the system finds room. On x86-64 a library reaches it through the segment register `gs`. Each function sets it, and gives back
+  what was there when it returns. C that a library calls sees the value of the library.
 
 ## How a call is made
 

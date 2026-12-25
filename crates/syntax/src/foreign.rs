@@ -675,11 +675,12 @@ impl Declare<'_> {
                 "C passes every `float` that stands for the `...` as a `double`",
             );
         }
+        // Without a `.`: no such name is one in C, and the compiler has its own with it.
         let is_name = |s: &str| {
             !s.is_empty()
                 && s.len() < 1024
                 && !s.starts_with(|c: char| c.is_ascii_digit())
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
         };
         let m = message(&symbol);
         if !is_name(&symbol) && m.is_none() {

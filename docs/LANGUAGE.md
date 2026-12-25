@@ -2246,14 +2246,14 @@ code is missing here):
 | `E4029` | Fetching a git dependency failed |
 | `E4040` | An `extern "C"` in a file whose package does not say `ffi` |
 | `E4041` | A dependency that calls C, without `ffi` on its `dep` line |
-| `E4042` | A type in an `extern "C"` that has no counterpart in C there |
+| `E4042` | A type in an `extern "C"` that has no counterpart in C there, or a name that is there twice or is that of a type |
 | `E4043` | A proof that an `extern "C"` wants from C, or gives to it |
 | `E4044` | What cannot be the name of a function of C or of a library |
 | `E4045` | A proc for C that uses a variable from outside, or a `c.data(T)` that is not one word |
 | `E4046` | A library of C with no file, or with two, on this target |
 | `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
 | `E4050` | A library (`vow build --emit`) of a program without an `export` |
-| `E4051` | An `export` whose name cannot be one in C, or that has the same one there as another |
+| `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 

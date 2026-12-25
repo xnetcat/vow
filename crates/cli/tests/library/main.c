@@ -17,62 +17,62 @@ static void text(char *got, size_t size, const char *want, size_t n) {
 }
 
 static void values(void) {
-    SAME(t_not(true) == false && t_not(false) == true);
-    SAME(t_half(5.0) == 2.5 && t_half(-0.0) == 0.0);
+    SAME(all_t_not(true) == false && all_t_not(false) == true);
+    SAME(all_t_half(5.0) == 2.5 && all_t_half(-0.0) == 0.0);
     size_t n;
     char *z = all_zeros(&n);
     text(z, n, "a\0b", 3);
-    char *m = t_many(1, 2.5, "drei", 4, true, 5, 6, INT64_MIN, 8.5, "", 0, 9, false, -10.25, &n);
+    char *m = all_t_many(1, 2.5, "drei", 4, true, 5, 6, INT64_MIN, 8.5, "", 0, 9, false, -10.25, &n);
     const char *want = "1 2.5 drei true 5 6 -9223372036854775808 8.5  9 false -10.25";
     text(m, n, want, strlen(want));
-    SAME(t_words(1, 2, "abcd", 4, 3) == 4321);
-    SAME(t_div(7, 2) == 3 && t_div_unchecked(7, 2) == 3 && t_div(INT64_MAX, -1) == -INT64_MAX);
-    SAME(t_promised(1) == 1);
-    m = t_first_argument(&n);
+    SAME(all_t_words(1, 2, "abcd", 4, 3) == 4321);
+    SAME(all_t_div(7, 2) == 3 && all_t_div_unchecked(7, 2) == 3 && all_t_div(INT64_MAX, -1) == -INT64_MAX);
+    SAME(all_t_promised(1) == 1);
+    m = all_t_first_argument(&n);
     text(m, n, "one", 3);
-    m = t_variable("LIBRARY", 7, &n);
+    m = all_t_variable("LIBRARY", 7, &n);
     text(m, n, "from C", 6);
-    m = t_variable("LIBRARY_", 8, &n);
+    m = all_t_variable("LIBRARY_", 8, &n);
     text(m, n, "missing", 7);
     // A text of a megabyte, there and back.
     size_t size = 1 << 20;
     char *big = malloc(size + 1);
     memset(big, 'x', size);
     big[size] = 0;
-    m = t_many(0, 0.5, big, size, false, 0, 0, 0, 0.5, "end", 3, 0, true, 0.5, NULL);
+    m = all_t_many(0, 0.5, big, size, false, 0, 0, 0, 0.5, "end", 3, 0, true, 0.5, NULL);
     SAME(strlen(m) == size + strlen("0 0.5  false 0 0 0 0.5 end 0 true 0.5"));
     free(m);
     free(big);
 }
 
 static void stacks(void) {
-    t_Stack *a = t_stack(), *b = t_stack();
+    all_t_Stack *a = all_t_stack(), *b = all_t_stack();
     for (int64_t i = 0; i < 100000; i++) {
-        a = t_push(a, i);
-        if (i % 3 == 0) b = t_push(b, -i);
+        a = all_t_push(a, i);
+        if (i % 3 == 0) b = all_t_push(b, -i);
     }
-    SAME(t_depth(a) == 100000 && t_top(a) == 99999 && t_top_unchecked(a) == 99999);
-    SAME(t_depth(b) == 33334 && t_top(b) == -99999);
-    t_done(a);
-    t_done(b);
+    SAME(all_t_depth(a) == 100000 && all_t_top(a) == 99999 && all_t_top_unchecked(a) == 99999);
+    SAME(all_t_depth(b) == 33334 && all_t_top(b) == -99999);
+    all_t_done(a);
+    all_t_done(b);
     // What is freed is used again, so this needs no more memory than one of them.
-    for (int i = 0; i < 1000000; i++) t_done(t_push(t_stack(), i));
+    for (int i = 0; i < 1000000; i++) all_t_done(all_t_push(all_t_stack(), i));
 }
 
 // Several threads at once, each with values of its own, and stacks from the smallest size of ARM64 Linux on.
 static void *work(void *arg) {
     int64_t k = *(int64_t *)arg;
     for (int64_t round = 0; round < 200; round++) {
-        t_Stack *s = t_stack();
-        for (int64_t i = 0; i < 100; i++) s = t_push(s, i * k);
-        SAME(t_depth(s) == 100 && t_top(s) == 99 * k);
-        t_done(s);
+        all_t_Stack *s = all_t_stack();
+        for (int64_t i = 0; i < 100; i++) s = all_t_push(s, i * k);
+        SAME(all_t_depth(s) == 100 && all_t_top(s) == 99 * k);
+        all_t_done(s);
         size_t n;
-        char *r = t_many(k, 0.5, "x", 1, true, 0, 0, 0, 0.5, "y", 1, 0, true, 0.5, &n);
+        char *r = all_t_many(k, 0.5, "x", 1, true, 0, 0, 0, 0.5, "y", 1, 0, true, 0.5, &n);
         SAME(strtoll(r, NULL, 10) == k && n == strlen(r));
         free(r);
     }
-    SAME(t_deep(100) == 50);
+    SAME(all_t_deep(100) == 50);
     return NULL;
 }
 
@@ -90,39 +90,39 @@ static void threads(void) {
     for (int i = 0; i < 8; i++) pthread_join(t[i], NULL);
 }
 
-static t_Stack *shared;
+static all_t_Stack *shared;
 static long back(long n) {
     // The library is in the middle of a call.
-    shared = t_push(shared, n);
+    shared = all_t_push(shared, n);
     char *z = all_zeros(NULL);
     long is = z[0] == 'a' ? n * 2 : -1;
     free(z);
-    return n > 0 ? is + t_through(n - 1) : is;
+    return n > 0 ? is + all_t_through(n - 1) : is;
 }
 
 static void through(void) {
     set_hook(back);
-    shared = t_stack();
-    SAME(t_through(0) == 1);
-    SAME(t_through(20) == 20 * 21 + 21);
-    SAME(t_depth(shared) == 22 && t_top(shared) == 0);
-    t_done(shared);
-    t_steps(3);
+    shared = all_t_stack();
+    SAME(all_t_through(0) == 1);
+    SAME(all_t_through(20) == 20 * 21 + 21);
+    SAME(all_t_depth(shared) == 22 && all_t_top(shared) == 0);
+    all_t_done(shared);
+    all_t_steps(3);
 }
 
 static void *deep(void *arg) {
     (void)arg;
-    return (void *)(intptr_t)t_deep(INT64_MAX);
+    return (void *)(intptr_t)all_t_deep(INT64_MAX);
 }
 
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "";
-    if (!strcmp(what, "div")) t_div(1, 0);
-    else if (!strcmp(what, "div2")) t_div(-1, 1);
-    else if (!strcmp(what, "top")) t_top(t_stack());
-    else if (!strcmp(what, "null")) t_depth(NULL);
-    else if (!strcmp(what, "text")) t_say(NULL, 1);
-    else if (!strcmp(what, "size")) t_say("x", SIZE_MAX);
+    if (!strcmp(what, "div")) all_t_div(1, 0);
+    else if (!strcmp(what, "div2")) all_t_div(-1, 1);
+    else if (!strcmp(what, "top")) all_t_top(all_t_stack());
+    else if (!strcmp(what, "null")) all_t_depth(NULL);
+    else if (!strcmp(what, "text")) all_t_say(NULL, 1);
+    else if (!strcmp(what, "size")) all_t_say("x", SIZE_MAX);
     else if (!strcmp(what, "deep")) deep(NULL);
     else if (!strcmp(what, "deep thread")) {
         pthread_t t;
@@ -133,11 +133,11 @@ int main(int argc, char **argv) {
         stacks();
         threads();
         through();
-        SAME(t_deep(10000) == 5000);
-        SAME(t_sum(1000000) > 0);
-        SAME(t_vectors(5) == 168455 && t_vectors(3000001) == 98386670453);
-        t_say("caf\xc3\xa9", 5);
-        t_say(NULL, 0);
+        SAME(all_t_deep(10000) == 5000);
+        SAME(all_t_sum(1000000) > 0);
+        SAME(all_t_vectors(5) == 168455 && all_t_vectors(3000001) == 98386670453);
+        all_t_say("caf\xc3\xa9", 5);
+        all_t_say(NULL, 0);
         puts(bad ? "wrong" : "fine");
         return bad;
     }
