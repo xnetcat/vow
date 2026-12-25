@@ -16,7 +16,8 @@ of the writes to each word (co). It keeps those that the model allows:
   external   acyclic (obs | dob | aob | bob)
 
 Barriers are left out, since the runtime has none. An atomic instruction is a load and a store, as
-`ldaxr` and `stlxr` are.
+`ldaxr` and `stlxr` are, and as `casa`, `swpl` and `ldadda` are in the model (which orders more around those that
+acquire and release).
 
 Instructions of a thread, as tuples:
   ("W", word, value, rel)            value: a number or a function of the registers (then it depends on them)

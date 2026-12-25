@@ -8,7 +8,7 @@ fn assembled(name: &str, lines: &[String]) -> Option<Vec<u32>> {
     std::fs::create_dir_all(&dir).unwrap();
     let (text, object) = (dir.join("forms.s"), dir.join("forms.o"));
     std::fs::write(&text, format!(".text\n{}\n", lines.join("\n"))).unwrap();
-    let run = Command::new(clang).args(["-target", "aarch64-linux-gnu", "-march=armv8-a", "-c", "-o"]).arg(&object).arg(&text).output();
+    let run = Command::new(clang).args(["-target", "aarch64-linux-gnu", "-march=armv8.1-a", "-c", "-o"]).arg(&object).arg(&text).output();
     let bytes = match run {
         Err(_) => {
             println!("skipped: no clang to compare with");
@@ -346,6 +346,12 @@ fn accesses_of_several_threads_are_encoded_as_clang_does() {
             for (order, a, l) in [(Order::None, "", ""), (Order::Acquire, "a", ""), (Order::Release, "", "l"), (Order::Both, "a", "l")] {
                 forms.push((load_exclusive(wide, order, t, n), format!("ld{}xr {}, [{}]", a, sized(wide, t), rs(n))));
                 forms.push((store_exclusive(wide, order, s, t, n), format!("st{}xr {}, {}, [{}]", l, w(s), sized(wide, t), rs(n))));
+                let ends = |s: u8, t: u8| format!("{a}{l} {}, {}, [{}]", sized(wide, s), sized(wide, t), rs(n));
+                forms.push((compare_swap(wide, order, s, t, n), format!("cas{}", ends(s, t))));
+                if t != ZR {
+                    forms.push((fetch(false, wide, order, s, t, n), format!("swp{}", ends(s, t))));
+                    forms.push((fetch(true, wide, order, s, t, n), format!("ldadd{}", ends(s, t))));
+                }
             }
         }
     }

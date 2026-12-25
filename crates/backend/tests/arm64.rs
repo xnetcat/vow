@@ -228,17 +228,29 @@ fn the_same_program_gives_the_same_file() {
     }
 }
 
-/// Whoever has no threads does not pay for them: no exclusive access is in the file.
+/// Whoever has no threads does not pay for them: no atomic instruction is in the file.
 #[test]
 fn only_programs_with_threads_have_code_for_them() {
-    // `ldxr`, `stxr` and those that acquire or release, of 32 or 64 bits.
-    let exclusive = |file: &[u8], target| {
-        code(file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xBFA0_7C00 == 0x8800_7C00).count()
+    // `ldxr` and `stxr`, `cas`, `swp` and `ldadd`, and those that acquire or release, of 32 or 64 bits.
+    let is = |w: u32| match w & 0xBFA0_7C00 {
+        0x8800_7C00 => 'x',
+        0x88A0_7C00 => 'c',
+        _ if matches!(w & 0xBF20_FC00, 0xB820_0000 | 0xB820_8000) => 'f',
+        _ => ' ',
     };
     for target in ARM64 {
         for optimize in MODES {
-            assert_eq!(exclusive(&emit(&everything(), target, optimize), target), 0, "{target:?}");
-            assert!(exclusive(&emit(&threads(), target, optimize), target) > 20, "{target:?}");
+            let count = |program: &Program, kind| {
+                let file = emit(program, target, optimize);
+                code(&file, target).as_chunks::<4>().0.iter().filter(|w| is(u32::from_le_bytes(**w)) == kind).count()
+            };
+            for kind in ['x', 'c', 'f'] {
+                assert_eq!(count(&everything(), kind), 0, "{target:?}");
+            }
+            // A program for Linux has both, and one for macOS the single instructions only.
+            let threads = threads();
+            assert!(count(&threads, 'c') > 5 && count(&threads, 'f') > 5, "{target:?}");
+            assert_eq!(count(&threads, 'x') > 20, target == Target::Arm64Linux, "{target:?}");
         }
     }
 }

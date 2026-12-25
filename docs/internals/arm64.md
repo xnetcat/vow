@@ -146,14 +146,29 @@ mutex, and every block has a condition variable. `__ulock_wait` is what the syst
 is not documented; `os_sync_wait_on_address` is, and needs macOS 14.4, while programs run from 11 on. Sleeping is the slow path in any
 case: a thread first looks at the word some hundred times.
 
-**Atomic instructions.** All are loops of `ldxr` and `stxr`, with `a` and `l` where the table says so. `ldadd`, `swp` and `cas`
-are missing on the first servers (ARMv8.0), so a program for Linux would have to ask at its start and have both.
-Every Mac has them, but on an Apple M4 they gained nothing: 4 million forks took the same time, and
-a channel with four senders took 0.5 s instead of 0.15 s. So there is one form for both.
+**Atomic instructions.** ARMv8.1 has single instructions for them (`swp`, `ldadd`, `cas`), with `a` and `l` where the table says so.
+Every Mac has them. The first servers (ARMv8.0) do not, so a program for Linux looks at its start whether the kernel says
+that they are there (`AT_HWCAP`), and has a loop of `ldxr` and `stxr` beside each of them. Taking a free lock and
+giving it back costs 8 cycles with them on an Apple M4, and 28 with the loops. When several threads want one lock, a thread that did not get it
+makes 1 pause (`isb`), then 2, 4 and so on up to 64: without that, `cas` is slower than the loop with four threads, because the
+cache line of the lock changes hands after every section.
+
+On an Apple M4, macOS, best of 9 runs at a load of 10 to 50 from other programs; Rust 1.100.1 with `sync_channel` and `thread::spawn`:
+
+| | loops, one pause | now | Rust |
+|---|---:|---:|---:|
+| 3 million numbers through a channel with room for 256, two threads | 142 ms | 41 ms | 56 ms |
+| 2 million, four senders | 258 ms | 59 ms | 51 ms |
+| 10 million sent and received by one thread | 215 ms | 77 ms | 134 ms |
+| 100,000 numbers to and fro (`bench/threads/pingpong.vow`) | 34 ms | 31 ms | 345 ms |
+| 20,000 threads, one after the other, each with a channel | 374 ms | 346 ms | 532 ms |
+| `fib(35)` with a `par let` in every call | 30.5 ms | 14.8 ms | |
 
 **The order of memory.** Two rules of the architecture carry all of it. What was written before a store that *releases*
-(`stlr`, `stlxr`) is seen after a load that *acquires* (`ldar`, `ldaxr`) and finds that store, or what other threads made of it with
-atomic instructions. And a store that releases and a later load that acquires stay in this order. Every word that two threads may
+(`stlr`, `stlxr`, `swpl`) is seen after a load that *acquires* (`ldar`, `ldaxr`, `casa`) and finds that store, or what other threads made of it with
+atomic instructions. And a store that releases and a later load that acquires stay in this order. For the model a single instruction is a load and a store
+as the two of a loop are, and it allows no execution with the one that it does not allow with the other. (`swp` and `ldadd` acquire only if the
+old word goes to a register, which `a64::fetch` asserts.) Every word that two threads may
 use at the same time, with who writes it, who reads it, and the order that takes:
 
 | Word | Written | Read | Why |

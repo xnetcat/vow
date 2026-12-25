@@ -67,6 +67,11 @@ assumed to hold after it. Between two of them a thread's loads and stores are
 optimised as if it were alone, which is right because no other thread may touch what it
 touches.
 
+**Waiting for a channel.** A thread that finds a channel empty or full gives the lock back and looks at the number of the event for a
+microsecond or two. Only if that has not changed it counts itself among those who wait, and sleeps. So a value for a thread that
+is only looking costs its sender no call of the system: 3 million numbers through a channel with room for 256 took 1.3 s on Linux
+(ARM64, in a virtual machine on an Apple M4) when each thread counted itself at once, and take 0.1 to 0.2 s.
+
 **Memory.** Each thread takes blocks from and gives them back to lists of its own, without atomic
 instructions. A block may be freed by another thread than the one that allocated it: it goes into the lists of the one
 that frees it. Full lists go to a store that all threads share, under a lock, about once in 32 KiB of
