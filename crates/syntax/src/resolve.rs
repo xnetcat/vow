@@ -302,8 +302,11 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
         // those of its own once more.
         if diags.len() > before {
             let new = diags.split_off(before);
-            let again = |d: &Diag| d.span == name.span && new.iter().any(|o| o.span != d.span && o.message == d.message);
-            diags.extend(new.iter().filter(|d| !again(d)).cloned());
+            let same = |o: &Diag, d: &Diag| o.message == d.message && (o.span == d.span || d.span == name.span);
+            for (i, d) in new.iter().enumerate() {
+                let again = new.iter().enumerate().any(|(k, o)| same(o, d) && (o.span != d.span || k < i));
+                diags.extend((!again).then(|| d.clone()));
+            }
             break;
         }
     }
@@ -568,7 +571,10 @@ impl<'a> Resolver<'a> {
             );
             false
         } else if let Some(i) = self.globals.interface_of(&id.name).filter(|_| !self.globals.is_member(&id.name)) {
-            let message = format!("`{}` is the name of a member of an instance of `{i}`: expected another name, or an `instance`", id.name);
+            let message = format!(
+                "`{}` is the name of a member of an instance of `{i}`: expected another name, found that of what an `instance` declares",
+                id.name
+            );
             self.error(codes::INSTANCE_NAME, id.span, message);
             false
         } else if let Some(prefix) = self.globals.reserved_prefix(&id.name).filter(|_| !self.globals.is_member(&id.name)) {

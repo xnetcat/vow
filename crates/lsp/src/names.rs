@@ -531,7 +531,8 @@ impl Scan<'_> {
                 self.params(Role::Parameter, false);
             }
             self.eat(&Tok::RParen);
-            let members = self.out.sites.iter().filter(|s| s.kind == SiteKind::Operation && s.name.rsplit_once('.').is_some_and(|(o, _)| o == owner));
+            let members =
+                self.out.sites.iter().filter(|s| s.kind == SiteKind::Operation && s.name.rsplit_once('.').is_some_and(|(o, _)| o == owner));
             self.own = members.map(|s| s.name.clone()).collect();
             owner
         } else {

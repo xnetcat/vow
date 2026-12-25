@@ -37,8 +37,7 @@ links. The order within a part is not a schedule.
 - **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
   function with a parameter that says which one is meant does the same today.
 - **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
-- **Universe polymorphism, indexed families, traits, other integer types.** Each
-  makes some programs longer or not expressible; none was needed by the programs so far.
+- **Other integer types.** Their absence makes some programs longer; none was needed by the programs so far.
 - **An explicit heap cell** is not in the library; recursive data types cover most of its uses.
 
 ## The library

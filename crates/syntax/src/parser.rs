@@ -805,7 +805,11 @@ impl<'a> Parser<'a> {
         self.bump();
         loop {
             out.push(self.condition()?);
-            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi) || self.at_word(NEEDS) {
+            if !self.eat(Tok::Comma)
+                || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi)
+                || self.at_word(NEEDS)
+                || self.at_by()
+            {
                 return Ok(out);
             }
         }
@@ -823,6 +827,11 @@ impl<'a> Parser<'a> {
 
     fn unit(&self) -> Expr {
         Expr { kind: ExprKind::Global(UNIT), span: Span::new(self.span().file, self.prev_end, self.prev_end) }
+    }
+
+    /// Whether `by derive` stands here. Elsewhere `by` is a name, which no other name follows.
+    fn at_by(&self) -> bool {
+        self.at_word("by") && matches!(self.peek(1), Tok::Ident(_))
     }
 
     /// `"interface" path params where? "{" member* "}"`,
@@ -867,7 +876,7 @@ impl<'a> Parser<'a> {
         Ok(law)
     }
 
-    /// `"instance" path "(" path params? ")" where? ("by" "derive" ";"? | "{" written* "}")`,
+    /// `"instance" path "(" path params? ","? ")" where? ("by" "derive" ";"? | "{" written* "}")`,
     /// `written ::= ("fn" | "law") IDENT "(" (IDENT ("," IDENT)* ","?)? ")" ("decreases" expr)? block`.
     fn instance_decl(&mut self) -> P<Decl> {
         let start = self.bump();
@@ -875,10 +884,11 @@ impl<'a> Parser<'a> {
         self.expect(Tok::LParen, "`(` and the type")?;
         let of = self.path("a type")?;
         let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a parameter of an instance"))? } else { Vec::new() };
+        self.eat(Tok::Comma);
         self.expect(Tok::RParen, if params.is_empty() { "`(` or `)`" } else { "`)`" })?;
         let bounds = self.conditions()?;
         let mut out = Instance { interface, of, params, bounds, derive: None, members: Vec::new(), span: start };
-        if self.at_word("by") {
+        if self.at_by() {
             self.bump();
             if !self.at_word("derive") {
                 return self.fail("`derive`");

@@ -1,0 +1,110 @@
+// Interfaces with laws, and instances of types with parameters (docs/LANGUAGE.md 5.12).
+
+interface Same(T: Own) {
+  fn eq(ref a: T, ref b: T) -> Bool;
+  law eq_refl(a: T) -> eq(a, a);
+}
+
+interface Rank(T: Own) where T: Same {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_total(a: T, b: T) -> le(a, b) || le(b, a);
+  law le_refl(a: T) -> le(a, a) {
+    le_total(a, a);
+    auto
+  }
+  fn lt(ref a: T, ref b: T) -> Bool { !le(b, a) }
+  law lt_is(a: T, b: T) -> lt(a, b) == !le(b, a);
+  law lt_irrefl(a: T) -> !lt(a, a) {
+    lt_is(a, a);
+    le_refl(a);
+    auto
+  }
+}
+
+interface Key(T: Own) where T: Rank, T: Same {}
+
+instance Same(i64) {
+  fn eq(a, b) { a == b }
+}
+instance Rank(i64) {
+  fn le(a, b) { a <= b }
+}
+instance Key(i64) {}
+
+type Pair(A: Own, B: Own) : Own { of(a: A, b: B) }
+
+instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same {
+  fn eq(p, q) { Same.eq(p.a, q.a) && Same.eq(p.b, q.b) }
+  law eq_refl(p) {
+    Same.eq_refl(p.a);
+    Same.eq_refl(p.b);
+    auto
+  }
+}
+
+type L(T: Own) : Own { nil, cons(h: T, t: L(T)) }
+
+instance Same(L(T: Own)) where T: Same {
+  fn eq(a, b) {
+    match a {
+      nil => match b {
+        nil => true,
+        cons(_, _) => false,
+      },
+      cons(x, xs) => match b {
+        nil => false,
+        cons(y, ys) => Same.eq(x, y) && eq(xs, ys),
+      },
+    }
+  }
+  law eq_refl(a) {
+    match a {
+      nil => auto,
+      cons(x, xs) => {
+        ghost let h = Same.eq_refl(x);
+        ghost let i = eq_refl(xs);
+        auto
+      },
+    }
+  }
+}
+
+fn has(ghost T: Own, ref x: T, ref l: L(T)) -> Bool where T: Same {
+  match l {
+    nil => false,
+    cons(h, t) => Same.eq(x, h) || has(x, t),
+  }
+}
+
+fn L.free(ghost T: Own, l: L(T), f: (x: T) -> Unit) -> Unit {
+  match l {
+    nil => Unit.unit,
+    cons(h, t) => {
+      f(h);
+      L.free(t, f)
+    },
+  }
+}
+
+proc least(ghost T: Type, a: T, b: T) -> T where T: Key { if Rank.lt(b, a) { b } else { a } }
+
+type P2 { of(x: i64, y: i64) }
+instance Same(P2) {
+  fn eq(p, q) { p.x == q.x && p.y == q.y }
+}
+
+proc main() {
+  let l = L.cons(P2.of(1, 2), L.cons(P2.of(3, 4), L.nil()));
+  let a = has(P2.of(3, 4), l);
+  let b = has(P2.of(4, 3), l);
+  let ll = L.cons(l, L.nil());
+  let k = L.cons(P2.of(1, 2), L.cons(P2.of(3, 4), L.nil()));
+  let c = has(k, ll);
+  let n: L(P2) = L.nil();
+  let d = has(n, ll);
+  let e = least(7, 5);
+  print_line($"{a} {b} {c} {d} {e} {Rank.lt(1, 2)}");
+  L.free(ll, fn(x: L(P2)) => L.free(x, fn(y: P2) => Unit.unit));
+  L.free(k, fn(y: P2) => Unit.unit);
+  L.free(n, fn(y: P2) => Unit.unit);
+}

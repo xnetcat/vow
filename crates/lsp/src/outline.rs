@@ -89,7 +89,16 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
             if ["service", "interface", "instance"].contains(&w.as_str())
                 && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) =>
         {
-            Some((if w == "service" { Kind::Service } else if w == "interface" { Kind::Interface } else { Kind::Instance }, i))
+            Some((
+                if w == "service" {
+                    Kind::Service
+                } else if w == "interface" {
+                    Kind::Interface
+                } else {
+                    Kind::Instance
+                },
+                i,
+            ))
         }
         // So can `const`.
         Tok::Ident(ref w) if w == "const" => {
@@ -266,7 +275,10 @@ mod tests {
         );
         // One that is being written ends where something else starts.
         let open = "interface a.I(T: Own) { fn f(x: T) -> ";
-        assert_eq!(shown(&format!("{open}proc d() {{ }}")), [(Kind::Interface, "a.I", open.trim_end()), (Kind::Proc, "d", "proc d() { }")].map(own));
+        assert_eq!(
+            shown(&format!("{open}proc d() {{ }}")),
+            [(Kind::Interface, "a.I", open.trim_end()), (Kind::Proc, "d", "proc d() { }")].map(own)
+        );
     }
 
     #[test]

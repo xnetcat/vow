@@ -1146,3 +1146,31 @@ fn marks_that_are_right() {
         assert!(s.env.check_decl(&d).is_ok(), "{target}");
     }
 }
+
+// ----- instances -----
+
+const RANK: &str = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law le_total(a: T, b: T) -> le(a, b) || le(b, a); }
+    type S { s } fn never(a: i64, b: i64) -> Bool { false }
+    fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }";
+
+/// The proof of a law is about the function that the instance has, not about one that was there when it was made.
+#[test]
+fn a_law_of_an_instance_for_another_function() {
+    let mut s = setup("", &format!("{RANK} instance Rank(i64) {{ fn le(a, b) {{ a <= b }} }}"));
+    let find = |name: &str| s.target.iter().find(|d| &**d.name() == name).expect(name).clone();
+    let (le, law) = (find("i64.Rank.le"), find("i64.Rank.le_total"));
+    let false_ = body_edit(|t| matches!(&**t, Term::App { .. }).then(|| x("Bool.false").closed()))(&le);
+    s.rc.add(&false_).expect("a function of the right type");
+    s.env.check_decl(&false_).expect("a function of the right type");
+    rejects(&mut s, &law, "E2631", Kernel::Rejects);
+}
+
+/// A call takes the functions and the laws of one instance: neither the function of another type nor a law about another function.
+#[test]
+fn a_call_with_a_part_of_another_instance() {
+    let prelude = format!("{RANK} instance Rank(i64) {{ fn le(a, b) {{ a <= b }} }} instance Rank(S) {{ fn le(a, b) {{ true }} }}");
+    for other in ["never", "S.Rank.le", "i64.Rank.le_total"] {
+        let swap = move |t: &TermRef| is_global(t, "i64.Rank.le").then(|| x(other).closed());
+        mutant(&prelude, "fn f(a: i64) -> i64 { least(a, 3) }", body_edit(swap), "E2602", Kernel::Rejects);
+    }
+}

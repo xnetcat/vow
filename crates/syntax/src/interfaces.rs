@@ -283,23 +283,27 @@ impl Env<'_> {
         bounds
     }
 
-    /// Reports each condition `T: Name` in `params`, those of something that cannot ask for it.
-    fn refuse(&self, params: &[Param], of: &[Param], diags: &mut Vec<Diag>) {
+    /// Reports each condition `T: Name` in `params`, those of something that cannot ask for it, and takes its
+    /// words away, which mean nothing else.
+    fn refuse(&self, params: &mut [Param], of: &[Param], diags: &mut Vec<Diag>) {
+        let all: Vec<Param> = of.iter().chain(params.iter()).cloned().collect();
         for p in params {
-            let all: Vec<Param> = of.iter().chain(params).cloned().collect();
             if self.bound(p, &all).is_some() {
                 diags.push(
                     Diag::new(codes::BOUND, p.span, "an interface is asked for here: expected a condition after `where`, found `T: Name`".to_string())
                         .note("only a `fn`, a `proc`, an `interface` and an `instance` ask for one; a type that depends on a function takes it as a parameter"),
                 );
+                p.ty.kind = ExprKind::Hole;
             }
         }
     }
 }
 
 fn no_type_parameter(of: &Ident) -> Diag {
-    let message =
-        format!("`{}` is no type parameter of this declaration: expected one before `: Name`, with the type `Own` or `Type`", of.name);
+    let message = format!(
+        "`{}` is no type parameter of this declaration: expected one with the type `Own` or `Type` before `: Name`, found `{0}`",
+        of.name
+    );
     Diag::new(codes::BOUND, of.span, message)
 }
 
@@ -310,9 +314,9 @@ pub(crate) fn open(d: &mut Decl, env: &Env, laws: bool, diags: &mut Vec<Diag>) -
             let bounds = env.open(params, laws, diags);
             return (bounds.len() > 0).then(|| (name.name.clone(), bounds));
         }
-        Decl::Data { params, ctors, .. } => ctors.iter().for_each(|c| env.refuse(&c.fields, params, diags)),
+        Decl::Data { params, ctors, .. } => ctors.iter_mut().for_each(|c| env.refuse(&mut c.fields, params, diags)),
         Decl::Extern { params, .. } => env.refuse(params, &[], diags),
-        Decl::Service { params, ops, .. } => ops.iter().for_each(|o| env.refuse(&o.params, params, diags)),
+        Decl::Service { params, ops, .. } => ops.iter_mut().for_each(|o| env.refuse(&mut o.params, params, diags)),
         _ => {}
     }
     None
@@ -336,7 +340,18 @@ fn function(name: String, at_: Span, params: Vec<Param>, ret: Expr, decreases: O
             at(ExprKind::Block(Block { stmts: Vec::new(), tail: Box::new(body) }), end)
         }
     };
-    Decl::Fn { kind: FnKind::Total, name: Ident { name, span: at_ }, params, ret, decreases, body, export: false, constant: false, needs: Vec::new(), span }
+    Decl::Fn {
+        kind: FnKind::Total,
+        name: Ident { name, span: at_ },
+        params,
+        ret,
+        decreases,
+        body,
+        export: false,
+        constant: false,
+        needs: Vec::new(),
+        span,
+    }
 }
 
 /// The body of a law that `proof` proves. It is ghost: a law is no code, and may use those that a
@@ -423,14 +438,14 @@ pub(crate) fn declare(
             }
             Some(_) => diags.push(error(
                 of.span,
-                format!("`{}` is an interface for types whose values may be copied, and `{}` is for all", of.name, name.name),
+                format!("`{}` is an interface for types whose values may be copied, and `{}` is for all: expected `{2}: Type`, found `{2}: Own`", of.name, name.name, param.name.name),
             )),
         }
     }
     if members.is_empty() && interface.above.is_empty() {
         diags.push(error(
             name.span,
-            format!("`{}` asks for nothing: expected a member, `fn` or `law`, or an interface after `where`", name.name),
+            format!("`{}` asks for nothing: expected a member, `fn` or `law`, or an interface after `where`, found none", name.name),
         ));
     }
     for (i, m) in members.iter().enumerate() {
@@ -445,7 +460,10 @@ pub(crate) fn declare(
             diags.push(error(m.name.span, "a member needs a name: expected one, found `_`".into()));
         }
         if m.params.is_empty() {
-            let d = error(m.name.span, format!("`{}` has no parameters: expected a function of at least one argument", m.name.name));
+            let d = error(
+                m.name.span,
+                format!("`{}` has no parameters: expected a function of at least one argument, found none", m.name.name),
+            );
             diags.push(d.note("hint: a value of the type is a function of nothing in particular: `fn zero(u: Unit) -> T;`"));
         }
     }
@@ -580,9 +598,11 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
                 d
             });
         }
-        (None, Lookup::Hidden) => {
-            diags.push(Diag::new(codes::NOT_VISIBLE, i.of.span, format!("`{of}` is declared in a file that is not imported")))
-        }
+        (None, Lookup::Hidden) => diags.push(Diag::new(
+            codes::NOT_VISIBLE,
+            i.of.span,
+            format!("`{of}` is declared in a file that is not imported: expected a type of this file or an imported one, found `{of}`"),
+        )),
         (None, _) => diags.push(
             Diag::new(
                 codes::INSTANCE_TYPE,
@@ -592,7 +612,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
             .note("another name of a type, a `fn` with the result `Own` or `Type`, has the instances of what it stands for"),
         ),
         (Some(n), _) if n != i.params.len() => {
-            let message = format!("`{of}` has {n} parameter{}, and the instance names {}", if n == 1 { "" } else { "s" }, i.params.len());
+            let message = format!("wrong number of parameters: expected {n} for `{of}`, found {}", i.params.len());
             diags.push(Diag::new(codes::INSTANCE_TYPE, i.of.span, message).note(format!(
                 "an instance is for all types that `{of}` makes, so that there is only one for each: `instance {}({of}(T: Own)) where T: {0} {{ .. }}`",
                 i.interface.name
@@ -626,7 +646,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
             Diag::new(
                 codes::INSTANCE_TWICE,
                 i.interface.span,
-                format!("a second instance `{}`: expected one for each type and interface", title(i)),
+                format!("a second instance `{}`: expected one for each type and interface, found another", title(i)),
             )
             .note(format!("hint: for another order of the same values declare a type around `{of}`, or pass the functions as arguments")),
         );
@@ -648,7 +668,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         let error = |message: String| Diag::new(codes::INSTANCE_MEMBER, w.name.span, message);
         let Some(m) = mine.iter().find(|m| m.name() == w.name.name) else {
             let d = error(format!(
-                "`{}` is no member of `{}`: expected one of {}",
+                "`{}` is no member of `{}`: expected one of {}, found another name",
                 w.name.name,
                 i.interface.name,
                 list(mine.iter().map(|m| m.name()))
@@ -661,7 +681,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
             continue;
         };
         if i.members[..n].iter().any(|o| o.name.name == w.name.name) {
-            diags.push(error(format!("`{}` comes twice: expected each member once", w.name.name)));
+            diags.push(error(format!("`{}` comes twice: expected each member once, found it again", w.name.name)));
         }
         if m.law != w.law {
             let (is, found) = if m.law { ("law", "fn") } else { ("fn", "law") };
@@ -676,11 +696,18 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
             diags.push(Diag::new(
                 codes::INSTANCE_MEMBER,
                 p.span,
-                format!("`{}` is a parameter of the instance: expected another name", p.name),
+                format!("`{}` is a parameter of the instance: expected another name, found it again", p.name),
             ));
         }
     }
-    if i.derive.is_none() {
+    if let Some(at) = &i.derive {
+        let d = Diag::new(
+            codes::INSTANCE_DERIVE,
+            at.span,
+            format!("nothing says how to derive `{}`: expected `{{`, found `by derive`", i.interface.name),
+        );
+        diags.push(d.note("hint: write its functions between `{` and `}`"));
+    } else {
         let missing: Vec<&str> =
             mine.iter().filter(|m| !m.law && !m.default && i.members.iter().all(|w| w.name.name != m.name())).map(|m| m.name()).collect();
         if !missing.is_empty() {
@@ -693,7 +720,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
             let d = Diag::new(
                 codes::INSTANCE_MEMBER,
                 i.interface.span,
-                format!("`{}` lacks {}: expected every `fn` of `{}`", title(i), list(&missing), i.interface.name),
+                format!("`{}` lacks {}: expected every `fn` of `{}`, found less", title(i), list(&missing), i.interface.name),
             );
             diags.push(d.note(format!("hint: write {}", missing.iter().map(sketch).collect::<Vec<_>>().join(", "))));
         }

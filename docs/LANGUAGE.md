@@ -83,7 +83,8 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | interface_decl | instance_decl | axiom_decl
+              | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
@@ -95,6 +96,11 @@ fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
+interface_decl := "interface" path "(" param ")" bounds? "{" member* "}"
+member       := ("fn" | "law") IDENT "(" param,+ ")" "->" expr where? (block | ";")
+instance_decl := "instance" path "(" path params? ","? ")" bounds? "{" given* "}"
+given        := ("fn" | "law") IDENT "(" IDENT,+ ")" ("decreases" expr)? block
+bounds       := "where" (IDENT ":" path),+      in the `where` of a `fn` or `proc` too, 5.12
 need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
@@ -109,8 +115,8 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
-with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `interface`, `instance`, `law`, `const` and `needs` are words
+with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, an interface in 5.12, `where` in 3.7.
 
 ### 3.2 Expressions
 
@@ -1183,6 +1189,59 @@ proc main() {
 - `derive` works as for other types (5.8). The text and the JSON of a `Month` are those of its number, and reading JSON tests the condition.
 - A value of the type takes the same words as one without the condition, and going from one to the other computes nothing.
 
+### 5.12 Interfaces and instances
+
+An `interface` says what a type has to have: functions, and laws about them. An `instance` gives it for one type. A
+function asks for it with `where`.
+
+```vow
+interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_trans(a: T, b: T, c: T) -> le(a, c) where le(a, b), le(b, c);
+  law le_total(a: T, b: T) -> le(a, b) || le(b, a);
+  law le_refl(a: T) -> le(a, a) { le_total(a, a); auto }
+}
+
+type Seat { at(row: i64, col: i64) }
+
+instance Rank(i64) { fn le(a, b) { a <= b } }
+instance Rank(Seat) { fn le(a, b) { a.row < b.row || a.row == b.row && a.col <= b.col } }
+
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn least_le(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b) where T: Rank {
+  Rank.le_refl(b);
+  Rank.le_total(a, b);
+  auto
+}
+
+// prints: 3 0
+proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).row}") }
+```
+
+1. **`interface I(T: Own) where T: J { .. }`** is about one type `T`. `T: Own` allows every type, `T: Type` only those whose values may be
+   copied. A member is a `fn`, which runs, or a `law`, which is a proof and is gone when the program runs. Each ends with `;`, or with a body
+   that instances get if they do not write their own. A member uses those before it by their short names, and those of the `J` as `J.f`. A law
+   says a condition, or any type of a proof; its own conditions stand after `where`. Each member has a parameter, because the values tell which instance is meant.
+2. **`instance I(D) { fn f(a, b) { .. } law l(a) { .. } }`** has every `fn` without a body, and only names for the parameters: their types are those of the
+   interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance
+   in a note. `decreases e` may stand before a body. For a type with parameters: `instance I(Pair(A: Own, B: Own)) where A: I, B: I { .. }`, always for all types that `Pair` makes.
+   A member may call itself for a part of a value.
+3. **`where T: I, U: J`** stands with the conditions of a `fn` or `proc`, behind the parameters; `T` is a parameter with the type `Own` or `Type`.
+   Inside, `I.f(a, b)` is the function for the type of its arguments. The laws are lemmas: `auto` uses them, and `I.l(a)` calls one.
+   An interface with only a head, `interface Key(T: Own) where T: Rank, T: Hash {}`, asks for several at once.
+4. **One instance.** `D` is the name of a type. There is at most one `instance I(D)` in a program (`E1125`), and it stands in the file of `I` or
+   in the file of `D` (`E1124`). So who sees both sees the instance too, no import changes which one it is, and a second order for a type
+   is a type of its own or an argument (6). The name of the type decides: `I.f` for a `Pair(i64, Str)` is `Pair.I.f`, with what this asks for `i64` and `Str`.
+   Nothing is searched or tried and given up. A refinement type (5.11) is a type of its own here; another name of a type is not.
+5. **Functions as arguments.** `where T: Rank` stands for parameters right behind `T`, one for each member, and an instance for a function for each,
+   with the names `T.Rank.le` and `Seat.Rank.le`. So neither checker has a rule for interfaces, and both check every
+   law of every instance. `vow expand` lists the parameters and what each call takes. When the program runs nothing is looked up or passed (9.2): `least` for `i64` is the same machine code as a function
+   with `<=` in it. Types in types repeat what they ask for, so the terms of the checker for `L(L(L(T)))` grow with the depth.
+6. **By hand.** A call that gives all arguments, those for the members too, takes another order: `least(i64, ge, trans, total, refl, a, b)`. Its laws are
+   checked in the same way. Without `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
+
+`interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
+
 ## 6. Terms and typing
 
 ### 6.1 Core terms
@@ -2203,7 +2262,7 @@ for (5.8), and each declaration that uses short forms (3.7), without its comment
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
 declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
 a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
-name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10), those of each `where T: Name`, the functions of each instance and which of them a call takes (5.12), and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
@@ -2367,6 +2426,16 @@ code is missing here):
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E1105` | A `const` with a value that is not known when the program is compiled |
+| `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters |
+| `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
+| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
+| `E1123` | An instance for something that is no type, or for only some of the types that a type with parameters makes |
+| `E1124` | An instance that is neither in the file of its interface nor in that of its type |
+| `E1125` | A second instance of an interface for a type |
+| `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit |
+| `E1127` | A declaration with the name of a member of an instance |
+| `E1128` | A type without the instance that a call needs |
+| `E1129` | `instance .. by derive` for an interface of which nothing says how to derive it |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -2539,10 +2608,14 @@ code is missing here):
 
 ## 12. What the language does not have
 
-- Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
+- Universe polymorphism and cumulativity. All that a program computes with is in `Type` or `Own`, and a container `(T: Own)` holds both. Types of
+  types are for proofs only, where a function takes the type it is about, so nothing in `std/` or `examples/` is written twice for want of it.
+- Indexed families other than `Eq`, the arrays and the channel, vector and stored function types. A type whose index says something of its
+  values is a refinement (5.11), `type Vec3 : Own = vec.Vec(i64) where vec.len(self) == 3`, and a tree with an invariant a type with a `fn` that computes it:
+  `fn typed(e: Expr, t: Ty) -> Bool`, with `where typed(e, t)` where it is needed. `auto` then proves a condition where a family would unify types.
+- `fn`s that call each other (procs may, 5.9); data types that are declared
   together (5.3 shows what to write instead).
-- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
+- Pure functions that are stored or returned (procs can be, 5.7); overloading, methods, values that carry their instance (a type of procs does, 5.7); default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
   numbers of any size), no characters (a byte is an `i64`), no Unicode type.

@@ -53,6 +53,7 @@ proc main() {
 | Enum | `enum Shape { Dot, Circle(i64) }` | `type Shape { dot, circle(r: i64) }`; in an expression `Shape.circle(3)`, in a pattern `circle(r)` |
 | Errors | `Result<T, E>`, `?`, `From` | a type with `ok` or `some`, and `?`; the result type needs forms with the same names, and nothing is converted |
 | Early return | `let Some(n) = x else { return 0 };` | `let some(n) = x else { none => 0 };` |
+| Trait | `trait Rank { fn le(&self, o: &Self) -> bool; }`, `impl Rank for Seat`, `T: Rank` | `interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law ..; }`, `instance Rank(Seat) { .. }`, `where T: Rank`; its laws are proved |
 | Derive | `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen` |
 | Format | `format!("{a}: {}", n + 1)` | `$"{a}: {n + 1}"` |
 | Threads | `thread::scope`, `mpsc`, `Arc<Mutex<T>>` | `par let a = f(), b = g();`, `std/chan.vow`, `shared.Cell` |
@@ -60,7 +61,7 @@ proc main() {
 | Property tests | `proptest! { fn f(n in ..) { .. } }` | `proc test.f(n: i64) -> Bool { .. }` |
 | Commands | `cargo test`, `cargo fmt`, `cargo add` | `vow test`, `vow fmt`, `vow add` |
 
-Missing: assignment and `let mut`, traits, methods, iterators, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
+Missing: assignment and `let mut`, methods, iterators, `dyn Trait`, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
 dependency is a directory or a git commit). Overflow wraps around in every build. Memory leaks only through a channel or a stored function that contains itself.
 
 ## Python
@@ -175,5 +176,5 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
 | Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |
 
-Missing: assignment, traits, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
+Missing: assignment, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
 not with Blood.

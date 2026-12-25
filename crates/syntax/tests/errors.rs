@@ -574,6 +574,71 @@ fn short_form_errors() {
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with { x: 1 } }");
 }
 
+const RANK: &str = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law le_total(a: T, b: T) -> le(a, b) || le(b, a); }
+    type P(A: Type) { p(a: A) } type S { s }";
+
+#[test]
+fn interface_errors() {
+    // About one type, with something to ask for, each once, with names, and about the type.
+    only("E1120", "interface A() { fn f(x: i64) -> i64; }");
+    only("E1120", "interface A(T: Own, U: Own) { fn f(x: T) -> i64; }");
+    only("E1120", "interface A(n: i64) { fn f(a: i64) -> i64; }");
+    only("E1120", "interface A(T: Own) {}");
+    only("E1120", "interface A(T: Own) { fn f(a: T) -> T; fn f(a: T) -> T; }");
+    only("E1120", "interface A(T: Own) { fn zero() -> T; }");
+    only("E1001", "interface A(T: Own) { fn f(a: T) -> Q; }");
+    only("E1001", "interface A(T: Own) { fn f(a: T) -> T { b } }");
+    // A member may only use those before it.
+    only("E1001", "interface A(T: Own) { law l(a: T) -> f(a); fn f(ref a: T) -> Bool; }");
+}
+
+#[test]
+fn bound_errors() {
+    let e = |code, src: &str| only(code, &format!("{RANK} {src}"));
+    e("E1121", "fn f(T: Type, x: T) -> T where T: Rankk { x }");
+    e("E1121", "instance Rnk(i64) { fn le(a, b) { true } }");
+    e("E1122", "fn f(x: i64) -> i64 where x: Rank { x }");
+    e("E1122", "fn f(T: Type, x: T) -> T where U: Rank { x }");
+    e("E1122", "type E(T: Own) : Own { e(x: T) where T: Rank }");
+}
+
+/// The interface and the type are in other files.
+#[test]
+fn an_instance_far_from_both() {
+    let far = |names: &str| {
+        let mut g = Globals::with_builtins();
+        for (file, text) in [(0, RANK), (1, "type far.S { s }")] {
+            parse_file(&mut g, file, text, &ParseOptions { allow_builtin: false, visible: None }).expect("a right file");
+        }
+        parse_file(&mut g, 2, names, &ParseOptions { allow_builtin: false, visible: None }).unwrap_err()
+    };
+    let diags = far("instance Rank(far.S) { fn le(a, b) { true } }");
+    assert!(diags.len() == 1 && diags[0].code == "E1124", "{diags:?}");
+    SEEN.lock().unwrap().insert("E1124");
+}
+
+#[test]
+fn instance_errors() {
+    let e = |code, src: &str| only(code, &format!("{RANK} {src}"));
+    // The head is a type with parameters that differ, so that no two overlap.
+    e("E1123", "instance Rank(P) { fn le(a, b) { true } }");
+    e("E1123", "fn Al(A: Type) -> Type { P(A) } instance Rank(Al(A: Type)) { fn le(a, b) { true } }");
+    e("E1001", "instance Rank(Nope) { fn le(a, b) { true } }");
+    e("E1125", "instance Rank(S) { fn le(a, b) { true } } instance Rank(S) { fn le(a, b) { true } }");
+    // Members: missing, unknown, of the other kind, with other parameters.
+    let m = e("E1126", "instance Rank(S) { law le_total(a, b) { auto } }");
+    assert!(m.contains("`le`"), "{m}");
+    e("E1126", "instance Rank(S) { fn le(a, b) { true } fn lt(a, b) { true } }");
+    e("E1126", "instance Rank(S) { fn le(a, b) { true } fn le_total(a, b) { auto } }");
+    e("E1126", "instance Rank(S) { fn le(a) { true } }");
+    e("E1126", "instance Rank(S) { fn le(a, b) { true } fn le(a, b) { false } }");
+    e("E1126", "interface Same(T: Own) where T: Rank { fn eq(ref a: T, ref b: T) -> Bool; } instance Same(S) { fn eq(a, b) { true } }");
+    // Nothing else has the name of a member, and nothing declares one by hand.
+    e("E1127", "fn S.Rank.le(a: S, b: S) -> Bool { false }");
+    e("E1127", "axiom i64.Rank.le_total: (a: i64) -> i64;");
+    e("E1129", "instance Rank(S) by derive");
+}
+
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";
 
 #[test]

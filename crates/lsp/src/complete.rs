@@ -121,7 +121,9 @@ fn names_parameter(names: &Names, at: usize) -> bool {
     }
     let list = match *open {
         [(0, Tok::LParen)] => true,
-        [(_, Tok::LBrace), (_, Tok::LParen)] => matches!(item.kind, outline::Kind::Type | outline::Kind::Service | outline::Kind::Interface),
+        [(_, Tok::LBrace), (_, Tok::LParen)] => {
+            matches!(item.kind, outline::Kind::Type | outline::Kind::Service | outline::Kind::Interface)
+        }
         _ => false,
     };
     list && matches!(before, Some(Tok::LParen | Tok::Comma | Tok::Ghost | Tok::Ref))

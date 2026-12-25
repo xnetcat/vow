@@ -367,7 +367,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
                     derived.extend(texts);
                     if let Some(p) = &f.package {
                         if file != loaded.first_file {
-                            diags.extend(ds.iter().flat_map(Decl::named).filter(|(name, _)| !globals.is_member(name)).filter_map(|(name, span)| outside_package(p, name, span)));
+                            diags.extend(
+                                ds.iter()
+                                    .flat_map(Decl::named)
+                                    .filter(|(name, _)| !globals.is_member(name))
+                                    .filter_map(|(name, span)| outside_package(p, name, span)),
+                            );
                         }
                         if p.dependency {
                             record_assumptions(&mut packages, &p.name, &ds);

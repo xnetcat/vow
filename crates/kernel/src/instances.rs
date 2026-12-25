@@ -10,7 +10,7 @@
 //! Nothing found here is believed: the term is checked against the type of its parameter like
 //! one from the source.
 
-use vow_core::{Decl, Diag, Name, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
@@ -76,6 +76,17 @@ impl Checker<'_> {
         self.no_instance(ctx, ty, member, span)
     }
 
+    /// Whether the last of the `marks` members behind the first parameter of `ty` is a proof.
+    fn asks_for_proof(&mut self, ty: &V, marks: usize) -> bool {
+        let mut rest = ty.clone();
+        for _ in 0..marks {
+            let Val::Pi(_, _, _, c) = &*rest else { return false };
+            let next = self.ev.inst(c, vbad());
+            rest = next;
+        }
+        matches!(&*rest, Val::Pi(Mult::Ghost, ..))
+    }
+
     fn no_instance<T>(&mut self, ctx: &Ctx, ty: &V, member: &str, span: Span) -> R<T> {
         let interface = member.rsplit_once('.').map_or(member, |(i, _)| i);
         let shown = self.show(ctx, ty);
@@ -114,6 +125,11 @@ impl Checker<'_> {
             return Ok(None);
         }
         let Some(g) = self.ev.g.get(name) else { return Ok(None) };
+        // A law of a type parameter is gone when the program runs, but not the function that stands for
+        // it, which can be called there like any lemma.
+        if mode == Mode::Runtime && self.asks_for_proof(&g.ty, marks) {
+            return Ok(None);
+        }
         let (of, ready) = if left_out(&args) > 0 {
             let fty = g.ty.clone();
             let mut found = self.follow(ctx, (head, &fty), &args, goal, std::mem::take(given), mode)?.into_iter();

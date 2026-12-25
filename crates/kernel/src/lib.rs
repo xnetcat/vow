@@ -65,8 +65,8 @@ use value::{vglobal, vvar, Budget, Ev, Val, STEP_LIMIT, V};
 
 pub use auto::facts as arith_facts;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
-pub use look::{Look, Shown, Variable};
 pub use instances::{asks, members_in};
+pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
 pub use proofs::{Consumed, Proof, Proofs};

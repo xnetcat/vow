@@ -139,10 +139,14 @@ fn from_instances(parsed: &Parsed, d: &Decl, shown: &str) -> Vec<(u32, String)> 
         let given: Vec<usize> = (0..names.len()).filter(|i| is_member(f, &names[*i])).collect();
         let source = parsed.sources.get(f.span.file as usize).map_or("", |s| s.text.as_str());
         // The functions that check an interface have the names of its members, and say nothing new.
-        let own = given.last().is_some_and(|i| names[*i].split_once('.').is_some_and(|(_, m)| *m == *f.name)) || f.name.ends_with(".default");
+        let own =
+            given.last().is_some_and(|i| names[*i].split_once('.').is_some_and(|(_, m)| *m == *f.name)) || f.name.ends_with(".default");
         if parsed.members.contains_key(&*f.name) {
             let of: Vec<String> = (0..names.len()).map(ty).collect();
-            out.push((f.span.start, format!("// the instance has `{}({}) -> {}`\n", f.name, of.join(", "), vow_kernel::pretty(&f.ret, &names))));
+            out.push((
+                f.span.start,
+                format!("// the instance has `{}({}) -> {}`\n", f.name, of.join(", "), vow_kernel::pretty(&f.ret, &names)),
+            ));
         } else if !given.is_empty() && !own {
             let lines: String = given.iter().map(|i| format!("//   {}\n", ty(*i))).collect();
             out.push((f.span.start, format!("// `{}` takes for its `where`, behind the type\n{lines}", f.name)));
@@ -175,7 +179,8 @@ fn passed(
     shown: &str,
     checker: impl FnOnce() -> Box<dyn DeclChecker>,
 ) -> Result<Vec<(u32, String)>, Vec<Diag>> {
-    let wanted = |d: &Decl| d.span().file == file && (vow_kernel::passes_on(d) || vow_kernel::asks(d) || parsed.members.contains_key(&**d.name()));
+    let wanted =
+        |d: &Decl| d.span().file == file && (vow_kernel::passes_on(d) || vow_kernel::asks(d) || parsed.members.contains_key(&**d.name()));
     let Some(last) = parsed.decls.iter().rposition(|(_, d)| wanted(d)) else { return Ok(Vec::new()) };
     let mut checker = checker();
     let mut out: Vec<(u32, String)> = Vec::new();

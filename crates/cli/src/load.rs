@@ -777,7 +777,10 @@ mod tests {
                 for decl in vow_syntax::parse_file(&mut globals, f, &x.text, &options).expect("parses") {
                     for n in decl.names() {
                         assert!(
-                            x.path != format!("<std>/{file}") || globals.is_member(n) || **n == *prefix || n.starts_with(&format!("{prefix}.")),
+                            x.path != format!("<std>/{file}")
+                                || globals.is_member(n)
+                                || **n == *prefix
+                                || n.starts_with(&format!("{prefix}.")),
                             "{file} declares {n}"
                         );
                     }
