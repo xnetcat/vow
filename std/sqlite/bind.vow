@@ -196,7 +196,7 @@ fn sqlite.look_in(ref t: sqlite.Shown, ref column: Str, any: Bool) -> sqlite.Loo
       let k2 = if k == t.number { -1 } else { k };
       sqlite.Look.at(t.slot, k2, t.columns[k].affinity, t.columns[k].collation)
     }
-  } else if -2 < t.number && sqlite.is_row_name(column) {
+  } else if -2 < t.number && sqlite.is_row_name(column) && !(any && sqlite.is_hidden(t.hidden, -1)) {
     sqlite.Look.at(t.slot, -1, sqlite.Affinity.integer, sqlite.Collation.binary)
   } else {
     sqlite.Look.missing

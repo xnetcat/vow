@@ -75,7 +75,8 @@ type sqlite.Select : Own {
 type sqlite.Column : Own {
   column(
     name: Str, kind: Str, affinity: sqlite.Affinity, collation: sqlite.Collation, not_null: Bool,
-    fallback: vec.Vec(sqlite.Expr), primary: i64, generated: i64, from: i64, to: i64
+    fallback: vec.Vec(sqlite.Expr), primary: i64, generated: i64, from: i64, to: i64,
+    said_from: i64, said_to: i64
   ),
 } derive (free)
 
@@ -853,7 +854,7 @@ proc sqlite.finish_select(
 }
 
 // Puts what is in `w` behind `v`, the last one first.
-proc sqlite.poured(T: Own, v: vec.Vec(T), w: vec.Vec(T)) -> vec.Vec(T) {
+proc sqlite.poured(ghost T: Own, v: vec.Vec(T), w: vec.Vec(T)) -> vec.Vec(T) {
   loop (v: vec.Vec(T) = v, w: vec.Vec(T) = w) -> vec.Vec(T) {
     if 0 < vec.len(w) {
       let removed(w, x) = vec.take_last(w);
@@ -1630,12 +1631,13 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
   loop (
     p: sqlite.Parser = p, t: sqlite.Table = t, name: Str = name, kind: Str = kind,
     collation: sqlite.Collation = sqlite.Collation.binary, not_null: Bool = false,
-    fallback: vec.Vec(sqlite.Expr) = vec.new(), primary: i64 = 0, generated: i64 = 0
+    fallback: vec.Vec(sqlite.Expr) = vec.new(), primary: i64 = 0, generated: i64 = 0,
+    said: sqlite.Token = sqlite.Token.token(0, 0, 0)
   ) -> sqlite.Tabled {
     if sqlite.at(s, p, "constraint") {
       let named(p, w) = sqlite.name(s, sqlite.skip(p, 1));
       Str.drop(w);
-      continue(p, t, name, kind, collation, not_null, fallback, primary, generated)
+      continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at2(s, p, "primary", "key") {
       let p = sqlite.skip(p, 2);
       let down = sqlite.at(s, p, "desc");
@@ -1645,41 +1647,43 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       let p = if counted { sqlite.skip(p, 1) } else { p };
       let t = t with { counted = t.counted || counted };
       let t = sqlite.add_key(t, sqlite.Key.key(sqlite.one_term(name, down), true, true));
-      continue(p, t, name, kind, collation, not_null, fallback, if down { 2 } else { 1 }, generated)
+      continue(p, t, name, kind, collation, not_null, fallback, if down { 2 } else { 1 }, generated, said)
     } else if sqlite.at2(s, p, "not", "null") {
       let p = sqlite.no_clash(s, sqlite.skip(p, 2));
-      continue(p, t, name, kind, collation, true, fallback, primary, generated)
+      continue(p, t, name, kind, collation, true, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "null") {
-      continue(sqlite.skip(p, 1), t, name, kind, collation, not_null, fallback, primary, generated)
+      continue(sqlite.skip(p, 1), t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "unique") {
       let p = sqlite.no_clash(s, sqlite.skip(p, 1));
       let t = sqlite.add_key(t, sqlite.Key.key(sqlite.one_term(name, false), false, true));
-      continue(p, t, name, kind, collation, not_null, fallback, primary, generated)
+      continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at2(s, p, "check", "(") {
       let got(p, e) = sqlite.expr(s, sqlite.skip(p, 2), 1, 0);
       let t = sqlite.add_check(t, e);
       let p = sqlite.expect(s, p, ")");
-      continue(p, t, name, kind, collation, not_null, fallback, primary, generated)
+      continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "default") {
+      let from = sqlite.peek_token(p, 1).from;
       let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), 0);
       vec.drain(fallback, sqlite.Expr.free);
+      let said = sqlite.Token.token(1, from, sqlite.peek_token(p, -1).to);
       continue(
-        p, t, name, kind, collation, not_null, sqlite.one_expr(e), primary, generated
+        p, t, name, kind, collation, not_null, sqlite.one_expr(e), primary, generated, said
       )
     } else if sqlite.at(s, p, "collate") {
       let collated(p, c) = sqlite.collation(s, sqlite.skip(p, 1));
-      continue(p, t, name, kind, c, not_null, fallback, primary, generated)
+      continue(p, t, name, kind, c, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "references") {
       let referred(p, f) = sqlite.referred(s, sqlite.skip(p, 1), sqlite.one_name(name));
       let t = sqlite.add_foreign(t, f);
-      continue(p, t, name, kind, collation, not_null, fallback, primary, generated)
+      continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at2(s, p, "generated", "always") || sqlite.at2(s, p, "as", "(") {
       let p = sqlite.complain(p, "columns that are worked out from others are not supported");
-      continue(p, t, name, kind, collation, not_null, fallback, primary, 1)
+      continue(p, t, name, kind, collation, not_null, fallback, primary, 1, said)
     } else {
       let c = sqlite.Column.column(
         name, kind, affinity, collation, not_null, fallback, primary, generated, from,
-        sqlite.peek_token(p, -1).to
+        sqlite.peek_token(p, -1).to, said.from, said.to
       );
       break(sqlite.Tabled.tabled(p, sqlite.add_column(t, c)))
     }

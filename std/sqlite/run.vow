@@ -44,7 +44,7 @@ type sqlite.Frame : Own {
   ),
 }
 
-fn sqlite.filled(T: Own, v: vec.Vec(T), n: i64, make: (u: Unit) -> T) -> vec.Vec(T) decreases n {
+fn sqlite.filled(ghost T: Own, v: vec.Vec(T), n: i64, make: (u: Unit) -> T) -> vec.Vec(T) decreases n {
   if 0 < n { sqlite.filled(vec.push(v, make(Unit.unit)), n - 1, make) } else { v }
 }
 

@@ -146,12 +146,10 @@ fn sqlite.real_text(x: f64) -> Str {
   } else if x ==. 0.0 {
     "0.0"
   } else {
+    // The number is `0.d * 10^exp`, where `d` has 18 digits.
     let mk(d, exp) = float.decimal(f64.to_bits(f64.abs(x)));
-    let n = float.length(d);
-    // The number is `0.d * 10^point`.
-    let r = sqlite.round_digits(d, n - 15);
-    let more = if 15 < n && float.length(r) == 16 { 1 } else { 0 };
-    let point = n + exp + more;
+    let r = sqlite.round_digits(d, 3);
+    let point = if 1000000000000000 <= r { exp + 1 } else { exp };
     let digits = sqlite.int_text(sqlite.strip(r, 17));
     let k = Str.len(digits);
     let e = point - 1;

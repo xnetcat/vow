@@ -1,0 +1,786 @@
+// Statements that are ready to run, and running `select`, `insert`, `update` and `delete`. Part of std/sqlite.vow.
+
+import "std/sqlite/change.vow";
+
+// ----- Statements that are ready -----
+
+// `plan`: the query whose rows are inserted, or the one that finds the rows to change. Its first column is the number of the row
+// for `update` and `delete`. `from[k]`: the column of that query for column `k` of the table, or -1; `row`: the one for the number
+// of the row. `back`: what `returning` wants, about the row in slot 0. `once`: a row may be found several times.
+type sqlite.Change : Own {
+  rows(plan: i64),
+  insert(
+    rel: i64, plan: i64, from: vec.Vec(i64), row: i64, clash: sqlite.Clash, ups: vec.Vec(sqlite.Up),
+    back: vec.Vec(sqlite.Code)
+  ),
+  update(
+    rel: i64, plan: i64, columns: vec.Vec(i64), clash: sqlite.Clash, once: Bool,
+    back: vec.Vec(sqlite.Code)
+  ),
+  delete(rel: i64, plan: i64, all: Bool, back: vec.Vec(sqlite.Code)),
+  other(x: sqlite.Statement),
+} derive (free)
+
+// `columns`: those of the rows that it gives. `args`: how many parameters it has. `why`: what is wrong with it, or "".
+type sqlite.Prepared : Own {
+  prepared(
+    plans: vec.Vec(sqlite.Plan), what: sqlite.Change, columns: vec.Vec(sqlite.Info), args: i64,
+    writes: Bool, kind: sql.Kind, why: Str
+  ),
+} derive (free)
+
+type sqlite.Changing : Own { changing(b: sqlite.Binder, x: sqlite.Change, columns: vec.Vec(sqlite.Info)) }
+
+fn sqlite.no_change() -> sqlite.Change { sqlite.Change.rows(-1) }
+
+// Whether a statement needs the right to write.
+fn sqlite.does_write(ref x: sqlite.Statement) -> Bool {
+  match x {
+    none => false,
+    select(n) => false,
+    begin(write) => false,
+    commit => false,
+    rollback(to) => false,
+    savepoint(name) => false,
+    release(name) => false,
+    pragma(name, value) => false,
+    _ => true,
+  }
+}
+
+fn sqlite.shown_rel(ref x: sqlite.Rel, alias: Str, slot: i64, hidden: vec.Vec(i64)) -> sqlite.Shown {
+  sqlite.Shown.shown(alias, sqlite.clone_infos(x.columns), slot, x.alias, hidden)
+}
+
+// Why a table cannot be changed: "" when it can.
+fn sqlite.unchangeable(ref s: sqlite.Schema, ref table: Str) -> Str {
+  let k = sqlite.rel_named(s, table);
+  if k in 0..vec.len(s.rels) {
+    if s.rels[k].why == "" { Str.clone(s.rels[k].frozen) } else { Str.clone(s.rels[k].why) }
+  } else if 0 <= sqlite.view_from(s.views, table, 0) {
+    $"`{table}` is a view, and a view cannot be changed"
+  } else {
+    $"there is no table `{table}`"
+  }
+}
+
+proc sqlite.refuse_if(b: sqlite.Binder, why: Str) -> sqlite.Binder {
+  if why == "" {
+    Str.drop(why);
+    b
+  } else {
+    sqlite.refuse(b, sql.Kind.wrong, why)
+  }
+}
+
+// Leaves a scope that is about one row, in which there are no sums.
+proc sqlite.end_scope(b: sqlite.Binder) -> sqlite.Binder {
+  let popped(b, scope) = sqlite.pop_scope(b);
+  let sums = 0 < vec.len(scope.aggs);
+  sqlite.Scope.free(scope);
+  if sums {
+    sqlite.refuse(b, sql.Kind.wrong, "there is a sum where one row is meant")
+  } else {
+    b
+  }
+}
+
+// What `returning` wants of a row of `x`.
+proc sqlite.bind_back(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref x: sqlite.Rel, ref alias: Str,
+  ref v: vec.Vec(sqlite.Item)
+) -> sqlite.Items2 {
+  let called = if Str.len(alias) == 0 { Str.clone(x.name) } else { Str.clone(alias) };
+  let b = sqlite.push_scope(b, -1, false, true);
+  let b = sqlite.set_tables(b, vec.push(vec.new(sqlite.Shown), sqlite.shown_rel(x, called, 0, vec.new())));
+  let items(b, codes, names) = sqlite.bind_items(s, q, b, v);
+  sqlite.Items2.items(sqlite.end_scope(b), codes, names)
+}
+
+// ----- insert -----
+
+type sqlite.Mapped : Own { mapped(from: vec.Vec(i64), row: i64, why: Str) }
+
+fn sqlite.place_named(ref v: vec.Vec(Str), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if text.same_ignoring_case(v[i], name) { i } else { sqlite.place_named(v, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// Which value belongs to which column. `names` is empty when all columns are meant.
+proc sqlite.mapped(ref x: sqlite.Rel, ref names: vec.Vec(Str), width: i64) -> sqlite.Mapped {
+  let all = vec.len(names) == 0;
+  let from = loop (k: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) where 0 <= k {
+    if k < vec.len(x.columns) {
+      let at = if all { if 0 <= width { k } else { -1 } } else { sqlite.place_named(names, x.columns[k].name, 0) };
+      continue(k + 1, vec.push(v, at))
+    } else {
+      break(v)
+    }
+  };
+  let row = loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(names) {
+      if sqlite.column_from(x.columns, names[i], 0) < 0 && sqlite.is_row_name(names[i]) {
+        break(i)
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(-1)
+    }
+  };
+  let why = loop (i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(names) {
+      if sqlite.column_from(x.columns, names[i], 0) < 0 && i != row {
+        break($"`{x.name}` has no column `{names[i]}`")
+      } else if sqlite.place_named(names, names[i], 0) < i {
+        break($"the column `{names[i]}` is there twice")
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break("")
+    }
+  };
+  let want = if all { vec.len(x.columns) } else { vec.len(names) };
+  let why = if why == "" && 0 <= width && width != want {
+    Str.drop(why);
+    $"`{x.name}` gets {width} values for {want} columns"
+  } else {
+    why
+  };
+  sqlite.Mapped.mapped(from, row, why)
+}
+
+// The unique index about these columns: -1 for the number of the row, -2 when there are no columns, -3 when there is none.
+proc sqlite.target(ref x: sqlite.Rel, ref names: vec.Vec(Str)) -> i64 {
+  let columns = vec.fold(names, vec.new(i64), fn(v, ref n) => vec.push(v, sqlite.column_from(x.columns, n, 0)));
+  let one = if vec.len(columns) == 1 && 0 < vec.len(names) {
+    let k = vec.fold(columns, -1, fn(old, k) => k);
+    0 <= k && k == x.alias || k < 0 && sqlite.is_row_name(names[0])
+  } else {
+    false
+  };
+  let r = if vec.len(names) == 0 {
+    -2
+  } else if one {
+    -1
+  } else {
+    loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(x.indexes) {
+        let terms = sqlite.plain_terms(x.indexes[i]);
+        let same = x.indexes[i].unique && vec.len(x.indexes[i].where_) == 0
+          && vec.len(terms) == vec.len(columns)
+          && vec.fold(columns, true, fn(b, k) => b && 0 <= k && vec.fold(
+            terms, false, fn(b, t) => b || t == k || t == -1 && k == x.alias
+          ));
+        vec.drop(terms);
+        if same { break(i) } else { continue(i + 1) }
+      } else {
+        break(-3)
+      }
+    }
+  };
+  vec.drop(columns);
+  r
+}
+
+type sqlite.Ups : Own { ups(b: sqlite.Binder, v: vec.Vec(sqlite.Up)) }
+
+type sqlite.Wanted : Own { wanted(columns: vec.Vec(i64), why: Str) }
+
+// The columns that `set` names; -1 is the number of a row that is no column.
+proc sqlite.set_columns(ref x: sqlite.Rel, ref v: vec.Vec(sqlite.Set)) -> sqlite.Wanted {
+  loop (i: i64 = 0, out: vec.Vec(i64) = vec.new(), why: Str = "") -> sqlite.Wanted where 0 <= i {
+    if i < vec.len(v) {
+      let k = sqlite.column_from(x.columns, v[i].column, 0);
+      let good = 0 <= k || sqlite.is_row_name(v[i].column);
+      let twice = vec.fold(out, false, fn(b, c) => b || c == k);
+      let why = if good && !twice { why } else {
+        let new = if twice {
+          $"the column `{v[i].column}` is set twice"
+        } else {
+          $"`{x.name}` has no column `{v[i].column}`"
+        };
+        sqlite.pick_why(why, new)
+      };
+      continue(i + 1, vec.push(out, k), why)
+    } else {
+      break(sqlite.Wanted.wanted(out, why))
+    }
+  }
+}
+
+type sqlite.BoundSets : Own {
+  bound_sets(b: sqlite.Binder, columns: vec.Vec(i64), codes: vec.Vec(sqlite.Code)),
+}
+
+proc sqlite.bind_sets(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref x: sqlite.Rel, ref v: vec.Vec(sqlite.Set)
+) -> sqlite.BoundSets {
+  let wanted(columns, why) = sqlite.set_columns(x, v);
+  let b = sqlite.refuse_if(b, why);
+  let coded = loop (
+    i: i64 = 0, b: sqlite.Binder = b, codes: vec.Vec(sqlite.Code) = vec.new()
+  ) -> sqlite.Codes where 0 <= i {
+    if i < vec.len(v) {
+      let coded(b, c) = sqlite.bind_expr(s, q, b, v[i].e);
+      continue(i + 1, b, vec.push(codes, c))
+    } else {
+      break(sqlite.Codes.codes(b, codes))
+    }
+  };
+  let codes(b, codes) = coded;
+  sqlite.BoundSets.bound_sets(b, columns, codes)
+}
+
+proc sqlite.bind_ups(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref x: sqlite.Rel, ref alias: Str,
+  ref v: vec.Vec(sqlite.Upsert)
+) -> sqlite.Ups {
+  loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Up) = vec.new()) -> sqlite.Ups where 0 <= i {
+    if i < vec.len(v) {
+      let index = sqlite.target(x, v[i].columns);
+      let b = if index == -3 {
+        sqlite.refuse(b, sql.Kind.wrong, "`on conflict` is about columns that have no unique index")
+      } else {
+        b
+      };
+      let called = if Str.len(alias) == 0 { Str.clone(x.name) } else { Str.clone(alias) };
+      // A name without a table is that of the row that is there.
+      let hidden = loop (k: i64 = -1, h: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+        if k < vec.len(x.columns) { continue(k + 1, vec.push(h, k)) } else { break(h) }
+      };
+      let tables = vec.push(vec.new(sqlite.Shown), sqlite.shown_rel(x, called, 0, vec.new()));
+      let tables = vec.push(tables, sqlite.shown_rel(x, "excluded", 1, hidden));
+      let b = sqlite.set_tables(sqlite.push_scope(b, -1, false, true), tables);
+      let bound_sets(b, columns, codes) = sqlite.bind_sets(s, q, b, x, v[i].sets);
+      let codes(b, where_) = sqlite.bind_exprs(s, q, b, v[i].where_);
+      let b = sqlite.end_scope(b);
+      let nothing = vec.len(v[i].sets) == 0;
+      continue(i + 1, b, vec.push(out, sqlite.Up.up(index, columns, codes, where_, nothing)))
+    } else {
+      break(sqlite.Ups.ups(b, out))
+    }
+  }
+}
+
+proc sqlite.bind_insert(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref table: Str, ref alias: Str,
+  ref names: vec.Vec(Str), select: i64, clash: sqlite.Clash, ref upserts: vec.Vec(sqlite.Upsert),
+  ref returning: vec.Vec(sqlite.Item)
+) -> sqlite.Changing {
+  let b = sqlite.refuse_if(b, sqlite.unchangeable(s, table));
+  let k = sqlite.rel_named(s, table);
+  if k in 0..vec.len(s.rels) && sqlite.is_well(b) {
+    let planned(b, n) = if select < 0 { sqlite.Planned.planned(b, -1) } else { sqlite.bind_query(s, q, b, select) };
+    let width = if n in 0..vec.len(b.plans) { vec.len(b.plans[n].columns) } else { -1 };
+    let mapped(from, row, why) = sqlite.mapped(s.rels[k], names, width);
+    let b = sqlite.refuse_if(b, why);
+    let ups(b, ups) = sqlite.bind_ups(s, q, b, s.rels[k], alias, upserts);
+    let items(b, back, names) = sqlite.bind_back(s, q, b, s.rels[k], alias, returning);
+    let columns = sqlite.columns_of(back, names);
+    sqlite.Changing.changing(b, sqlite.Change.insert(k, n, from, row, clash, ups, back), columns)
+  } else {
+    sqlite.Changing.changing(b, sqlite.no_change(), vec.new())
+  }
+}
+
+// ----- update and delete -----
+
+// A query for the rows of a table and values about them: its first column is the number of the row.
+fn sqlite.finder(
+  values: vec.Vec(sqlite.Item), from: vec.Vec(sqlite.Source),
+  where_: vec.Vec(sqlite.Expr)
+) -> sqlite.Select {
+  sqlite.Select.select(
+    false, values, from, where_, vec.new(), vec.new(), 0, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), false
+  )
+}
+
+proc sqlite.finder_from(ref table: Str, ref alias: Str, more: vec.Vec(sqlite.Source)) -> vec.Vec(sqlite.Source) {
+  let own = sqlite.Source.source(
+    Str.clone(table), Str.clone(alias), -1, sqlite.Join.inner, vec.new(), vec.new(), false
+  );
+  sqlite.poured(vec.push(vec.new(sqlite.Source), own), sqlite.poured(vec.new(sqlite.Source), more))
+}
+
+fn sqlite.row_item(ref table: Str, ref alias: Str) -> sqlite.Item {
+  let called = if Str.len(alias) == 0 { Str.clone(table) } else { Str.clone(alias) };
+  sqlite.Item.item(sqlite.Expr.name(called, ""), "", "")
+}
+
+proc sqlite.set_items(v: vec.Vec(sqlite.Item), sets: vec.Vec(sqlite.Set)) -> vec.Vec(sqlite.Item) {
+  loop (v: vec.Vec(sqlite.Item) = v, w: vec.Vec(sqlite.Set) = sqlite.poured(vec.new(sqlite.Set), sets)) -> vec.Vec(sqlite.Item) {
+    if 0 < vec.len(w) {
+      let removed(w, x) = vec.take_last(w);
+      let set(column, e) = x;
+      Str.drop(column);
+      continue(vec.push(v, sqlite.Item.item(e, "", "")), w)
+    } else {
+      vec.free(w);
+      break(v)
+    }
+  }
+}
+
+// Statement `x` with the names it uses looked up in `s`.
+proc sqlite.prepare(ref s: sqlite.Schema, p: sqlite.Parser, x: sqlite.Statement) -> sqlite.Prepared {
+  let writes = sqlite.does_write(x);
+  let args = vec.len(p.params);
+  if !sqlite.good(p) {
+    let why = Str.clone(p.why);
+    sqlite.free_parser(p);
+    sqlite.Statement.free(x);
+    sqlite.Prepared.prepared(vec.new(), sqlite.no_change(), vec.new(), args, writes, sql.Kind.wrong, why)
+  } else {
+    let b = sqlite.new_binder();
+    let changing(b, what, columns) = match x {
+      select(n) => {
+        let planned(b, n) = sqlite.bind_query(s, p.selects, b, n);
+        let columns = sqlite.plan_columns(b, n);
+        sqlite.free_parser(p);
+        sqlite.Changing.changing(b, sqlite.Change.rows(n), columns)
+      },
+      insert(table, alias, names, select, clash, upserts, returning) => {
+        let r = sqlite.bind_insert(s, p.selects, b, table, alias, names, select, clash, upserts, returning);
+        sqlite.free_parser(p);
+        Str.drop(table);
+        Str.drop(alias);
+        vec.free_all(names, Str.drop);
+        vec.drain(upserts, sqlite.Upsert.free);
+        vec.drain(returning, sqlite.Item.free);
+        r
+      },
+      update(table, alias, sets, from, where_, clash, returning) => {
+        let b = sqlite.refuse_if(b, sqlite.unchangeable(s, table));
+        let k = sqlite.rel_named(s, table);
+        let once = 0 < vec.len(from);
+        let r = if k in 0..vec.len(s.rels) && sqlite.is_well(b) {
+          let wanted(columns, why) = sqlite.set_columns(s.rels[k], sets);
+          let b = sqlite.refuse_if(b, why);
+          let items = vec.push(vec.new(sqlite.Item), sqlite.row_item(table, alias));
+          let items = sqlite.set_items(items, sets);
+          let find = sqlite.finder(items, sqlite.finder_from(table, alias, from), where_);
+          let chosen(p, n) = sqlite.add_select(p, find);
+          let planned(b, n) = sqlite.bind_query(s, p.selects, b, n);
+          let items(b, back, names) = sqlite.bind_back(s, p.selects, b, s.rels[k], alias, returning);
+          let infos = sqlite.columns_of(back, names);
+          sqlite.free_parser(p);
+          sqlite.Changing.changing(b, sqlite.Change.update(k, n, columns, clash, once, back), infos)
+        } else {
+          sqlite.free_parser(p);
+          vec.drain(sets, sqlite.Set.free);
+          vec.drain(from, sqlite.Source.free);
+          vec.drain(where_, sqlite.Expr.free);
+          sqlite.Changing.changing(b, sqlite.no_change(), vec.new())
+        };
+        Str.drop(table);
+        Str.drop(alias);
+        vec.drain(returning, sqlite.Item.free);
+        r
+      },
+      delete(table, alias, where_, returning) => {
+        let b = sqlite.refuse_if(b, sqlite.unchangeable(s, table));
+        let k = sqlite.rel_named(s, table);
+        let all = vec.len(where_) == 0;
+        let r = if k in 0..vec.len(s.rels) && sqlite.is_well(b) {
+          let items = vec.push(vec.new(sqlite.Item), sqlite.row_item(table, alias));
+          let find = sqlite.finder(
+            items, sqlite.finder_from(table, alias, vec.new()), where_
+          );
+          let chosen(p, n) = sqlite.add_select(p, find);
+          let planned(b, n) = sqlite.bind_query(s, p.selects, b, n);
+          let items(b, back, names) = sqlite.bind_back(s, p.selects, b, s.rels[k], alias, returning);
+          let infos = sqlite.columns_of(back, names);
+          sqlite.free_parser(p);
+          sqlite.Changing.changing(b, sqlite.Change.delete(k, n, all, back), infos)
+        } else {
+          sqlite.free_parser(p);
+          vec.drain(where_, sqlite.Expr.free);
+          sqlite.Changing.changing(b, sqlite.no_change(), vec.new())
+        };
+        Str.drop(table);
+        Str.drop(alias);
+        vec.drain(returning, sqlite.Item.free);
+        r
+      },
+      create_table(name, table, maybe, words, select) => if 0 <= select {
+        // The query is looked up here, so that its plan stays with the statement.
+        let planned(b, n) = sqlite.bind_query(s, p.selects, b, select);
+        let columns = sqlite.plan_columns(b, n);
+        sqlite.free_parser(p);
+        let x = sqlite.Statement.create_table(name, table, maybe, words, n);
+        sqlite.Changing.changing(b, sqlite.Change.other(x), columns)
+      } else {
+        sqlite.free_parser(p);
+        let x = sqlite.Statement.create_table(name, table, maybe, words, select);
+        sqlite.Changing.changing(b, sqlite.Change.other(x), vec.new())
+      },
+      other => {
+        sqlite.free_parser(p);
+        sqlite.Changing.changing(b, sqlite.Change.other(other), vec.new())
+      },
+    };
+    let binder(scopes, plans, loops, kind, why, depth) = b;
+    vec.drain(scopes, sqlite.Scope.free);
+    vec.drain(loops, sqlite.Loop.free);
+    sqlite.Prepared.prepared(plans, what, columns, args, writes, kind, why)
+  }
+}
+
+// ----- Running them -----
+
+// The rows of a statement, and how many rows it changed: -1 for one that changes none.
+type sqlite.Result : Own { result(rows: sqlite.Held, changed: i64, last: i64) }
+
+// The number of a row that a value says, or an error.
+proc sqlite.wanted_row(ref w: sqlite.Work, ref v: sql.Value) -> i64 {
+  match sqlite.row_equal(v) {
+    at(n) => n,
+    none => {
+      sqlite.set_fault(w.db, sql.Kind.mismatch, "the number of a row is a whole number");
+      0
+    },
+  }
+}
+
+// The number for a new row when nobody says one: after the last, and after all that were there with `autoincrement`.
+proc sqlite.new_number(ref w: sqlite.Work, root: i64, seen: i64) -> i64 {
+  let last = std.max(sqlite.last_row(w.db, root), seen);
+  if last == 9223372036854775807 {
+    sqlite.set_fault(w.db, sql.Kind.full, "there is no greater number for a row");
+    0
+  } else {
+    last + 1
+  }
+}
+
+// What `sqlite_sequence` says about a table, which is the greatest number that a row of it ever had.
+proc sqlite.sequence(ref w: sqlite.Work, ref s: sqlite.Schema, ref name: Str) -> sqlite.Hit {
+  let k = sqlite.rel_named(s, "sqlite_sequence");
+  if k in 0..vec.len(s.rels) {
+    let none = vec.new(sql.Value);
+    let rows = sqlite.read_table(w.db, s.rels[k].root, 2, none);
+    vec.free(none);
+    let r = loop (i: i64 = 0) -> sqlite.Hit {
+      if i < rows.count {
+        let is = sqlite.cell_text(rows, i, 0);
+        let same = text.same_ignoring_case(is, name);
+        Str.drop(is);
+        if same {
+          break(sqlite.Hit.hit("", sqlite.cell_int(rows, i, 1), sqlite.cell_int(rows, i, 2)))
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(sqlite.Hit.hit("", 0, 0))
+      }
+    };
+    sqlite.Held.free(rows);
+    r
+  } else {
+    sqlite.Hit.hit("", 0, 0)
+  }
+}
+
+proc sqlite.set_sequence(ref w: sqlite.Work, ref s: sqlite.Schema, ref name: Str, row: i64, n: i64) {
+  let k = sqlite.rel_named(s, "sqlite_sequence");
+  if k in 0..vec.len(s.rels) {
+    let v = vec.push(vec.new(sql.Value), sql.Value.text(Str.clone(name)));
+    let v = vec.push(v, sql.Value.int(n));
+    let r = sqlite.record(v);
+    sqlite.free_values(v);
+    let row = if 0 < row { row } else { sqlite.last_row(w.db, s.rels[k].root) + 1 };
+    sqlite.put_row(w.db, s.rels[k].root, row, r);
+    Str.drop(r)
+  }
+}
+
+// Adds what `returning` wants of row `row` as it is now.
+proc sqlite.give_back(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64, row: i64,
+  ref back: vec.Vec(sqlite.Code), done: sqlite.Done
+) -> sqlite.Done {
+  if 0 < vec.len(back) && k in 0..vec.len(s.rels) {
+    let cells = sqlite.read_row(w.db, s.rels[k], row);
+    let f = sqlite.row_frame(cells, vec.new());
+    let v = sqlite.eval_all(w, plans, f, back);
+    sqlite.free_frame(f);
+    sqlite.add_back(done, v)
+  } else {
+    done
+  }
+}
+
+// `cells` with other values for some columns. -1 is the number of the row.
+proc sqlite.changed_row(
+  ref w: sqlite.Work, ref x: sqlite.Rel, cells: vec.Vec(sql.Value), ref columns: vec.Vec(i64),
+  values: vec.Vec(sql.Value)
+) -> vec.Vec(sql.Value) {
+  let last = vec.len(cells) - 1;
+  let new = for j in 0..vec.len(columns) with new: vec.Vec(sql.Value) = cells {
+    let v = sqlite.at_cell(values, j);
+    let k = columns[j];
+    if k == -1 || k == x.alias {
+      let n = sqlite.wanted_row(w, v);
+      sql.Value.free(v);
+      let new = sqlite.put_cell(new, last, sql.Value.int(n));
+      if 0 <= x.alias { sqlite.put_cell(new, x.alias, sql.Value.int(n)) } else { new }
+    } else {
+      sqlite.put_cell(new, k, v)
+    }
+  };
+  sqlite.free_values(values);
+  new
+}
+
+fn sqlite.up_for(ref v: vec.Vec(sqlite.Up), index: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].index == index || v[i].index == -2 { i } else { sqlite.up_for(v, index, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// Inserts one row, or does what `on conflict` says when it is there already.
+proc sqlite.insert_row(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64,
+  cells: vec.Vec(sql.Value), clash: sqlite.Clash, ref ups: vec.Vec(sqlite.Up),
+  ref back: vec.Vec(sqlite.Code), done: sqlite.Done
+) -> sqlite.Done {
+  if k in 0..vec.len(s.rels) {
+    let row = sqlite.row_number(cells);
+    let before = done.count;
+    if vec.len(ups) == 0 {
+      let done = sqlite.replace_row(w, s, k, vec.new(), cells, clash, done);
+      if before < done.count { sqlite.give_back(w, s, plans, k, row, back, done) } else { done }
+    } else {
+      let checked(cells, good) = sqlite.checked(w, s.rels[k], cells, clash);
+      let clashing(cells, index, other) = sqlite.clash_of(w, s.rels[k], cells, sqlite.Limit.none);
+      let u = if index == -2 { -1 } else { sqlite.up_for(ups, index, 0) };
+      if !good || !sqlite.fine(w.db) {
+        sqlite.free_values(cells);
+        done
+      } else if u in 0..vec.len(ups) {
+        if ups[u].nothing {
+          sqlite.free_values(cells);
+          done
+        } else {
+          let old = sqlite.read_row(w.db, s.rels[k], other);
+          let f = sqlite.row_frame(sqlite.clone_values(old), cells);
+          let wanted = sqlite.holds(w, plans, f, ups[u].where_);
+          let v = if wanted { sqlite.eval_all(w, plans, f, ups[u].codes) } else { vec.new() };
+          sqlite.free_frame(f);
+          if wanted {
+            let new = sqlite.changed_row(w, s.rels[k], sqlite.clone_values(old), ups[u].columns, v);
+            let row = sqlite.row_number(new);
+            let done = sqlite.replace_row(w, s, k, old, new, sqlite.Clash.abort, done);
+            if before < done.count { sqlite.give_back(w, s, plans, k, row, back, done) } else { done }
+          } else {
+            vec.free_all(v, sql.Value.free);
+            sqlite.free_values(old);
+            done
+          }
+        }
+      } else {
+        let done = sqlite.replace_row(w, s, k, vec.new(), cells, clash, done);
+        if before < done.count { sqlite.give_back(w, s, plans, k, row, back, done) } else { done }
+      }
+    }
+  } else {
+    sqlite.free_values(cells);
+    done
+  }
+}
+
+type sqlite.Counting : Own { counting(done: sqlite.Done, top: i64) }
+
+proc sqlite.run_insert(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64, plan: i64,
+  ref from: vec.Vec(i64), number: i64, clash: sqlite.Clash, ref ups: vec.Vec(sqlite.Up),
+  ref back: vec.Vec(sqlite.Code), done: sqlite.Done
+) -> sqlite.Done {
+  if k in 0..vec.len(s.rels) {
+    let rows = if plan < 0 { sqlite.Held.held(0, 1, vec.new()) } else { sqlite.run_plan(w, plans, plan, vec.new()) };
+    let counted = s.rels[k].counted;
+    let hit(none, size, next) = if counted { sqlite.sequence(w, s, s.rels[k].name) } else { sqlite.Hit.hit("", 0, 0) };
+    Str.drop(none);
+    let counting(done, top) = loop (
+      i: i64 = 0, done: sqlite.Done = done, top: i64 = size
+    ) -> sqlite.Counting where 0 <= i {
+      if i < rows.count && sqlite.fine(w.db) {
+        let cells = loop (c: i64 = 0, v: vec.Vec(sql.Value) = vec.with_capacity(vec.len(s.rels[k].columns) + 1)) -> vec.Vec(sql.Value) where 0 <= c {
+          if c < vec.len(from) {
+            let x = if 0 <= from[c] { sqlite.held_at(rows, i, from[c]) } else { sqlite.default_of(w, s.rels[k], c) };
+            continue(c + 1, vec.push(v, x))
+          } else {
+            break(v)
+          }
+        };
+        let said = if 0 <= number { sqlite.held_at(rows, i, number) } else { sqlite.at_cell(cells, s.rels[k].alias) };
+        let row = if sql.is_null(said) { sqlite.new_number(w, s.rels[k].root, top) } else { sqlite.wanted_row(w, said) };
+        sql.Value.free(said);
+        let cells = vec.push(sqlite.put_cell(cells, s.rels[k].alias, sql.Value.int(row)), sql.Value.int(row));
+        if sqlite.fine(w.db) {
+          let before = done.count;
+          let done = sqlite.insert_row(w, s, plans, k, cells, clash, ups, back, done);
+          let top = if counted && before < done.count { std.max(top, row) } else { top };
+          continue(i + 1, done, top)
+        } else {
+          sqlite.free_values(cells);
+          break(sqlite.Counting.counting(done, top))
+        }
+      } else {
+        break(sqlite.Counting.counting(done, top))
+      }
+    };
+    sqlite.Held.free(rows);
+    if counted && (top != size || next == 0) && sqlite.fine(w.db) { sqlite.set_sequence(w, s, s.rels[k].name, next, top) };
+    done
+  } else {
+    done
+  }
+}
+
+type sqlite.Seeing : Own { seeing(done: sqlite.Done, seen: intmap.Map(i64)) }
+
+proc sqlite.run_update(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64, plan: i64,
+  ref columns: vec.Vec(i64), clash: sqlite.Clash, once: Bool, ref back: vec.Vec(sqlite.Code),
+  done: sqlite.Done
+) -> sqlite.Done {
+  if k in 0..vec.len(s.rels) {
+    let rows = sqlite.run_plan(w, plans, plan, vec.new());
+    let seeing(done, seen) = loop (
+      i: i64 = 0, done: sqlite.Done = done, seen: intmap.Map(i64) = intmap.new()
+    ) -> sqlite.Seeing where 0 <= i {
+      if i < rows.count && sqlite.fine(w.db) {
+        let row = sqlite.cell_int(rows, i, 0);
+        if once && intmap.has(seen, row) {
+          continue(i + 1, done, seen)
+        } else {
+          let seen = if once { intmap.set(seen, row, 1) } else { seen };
+          let old = sqlite.read_row(w.db, s.rels[k], row);
+          if vec.len(old) == 0 {
+            // Another change of this statement took it away.
+            vec.free(old);
+            continue(i + 1, done, seen)
+          } else {
+            let v = loop (j: i64 = 0, v: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= j {
+              if j < vec.len(columns) { continue(j + 1, vec.push(v, sqlite.held_at(rows, i, j + 1))) } else { break(v) }
+            };
+            let new = sqlite.changed_row(w, s.rels[k], sqlite.clone_values(old), columns, v);
+            let row = sqlite.row_number(new);
+            let before = done.count;
+            if sqlite.fine(w.db) {
+              let done = sqlite.replace_row(w, s, k, old, new, clash, done);
+              let done = if before < done.count { sqlite.give_back(w, s, plans, k, row, back, done) } else { done };
+              continue(i + 1, done, seen)
+            } else {
+              sqlite.free_values(old);
+              sqlite.free_values(new);
+              break(sqlite.Seeing.seeing(done, seen))
+            }
+          }
+        }
+      } else {
+        break(sqlite.Seeing.seeing(done, seen))
+      }
+    };
+    intmap.free(seen, sqlite.none);
+    sqlite.Held.free(rows);
+    done
+  } else {
+    done
+  }
+}
+
+// Whether a foreign key leads to table `k`.
+fn sqlite.is_referred(ref s: sqlite.Schema, k: i64) -> Bool {
+  if k in 0..vec.len(s.rels) {
+    vec.fold(s.rels, false, fn(b, ref x) => b || vec.fold(
+      x.foreign, false, fn(b, ref f) => b || text.same_ignoring_case(f.table, s.rels[k].name)
+    ))
+  } else {
+    false
+  }
+}
+
+proc sqlite.empty_rel(ref db: sqlite.Db(), ref x: sqlite.Rel) {
+  sqlite.clear_tree(db, x.root, false, 0);
+  for i in 0..vec.len(x.indexes) { sqlite.clear_tree(db, x.indexes[i].root, false, 0) }
+}
+
+proc sqlite.run_delete(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64, plan: i64,
+  all: Bool, ref back: vec.Vec(sqlite.Code), done: sqlite.Done
+) -> sqlite.Done {
+  if k in 0..vec.len(s.rels) {
+    if all && vec.len(back) == 0 && !(done.foreign && sqlite.is_referred(s, k)) {
+      let n = sqlite.count_rows(w.db, s.rels[k].root);
+      sqlite.empty_rel(w.db, s.rels[k]);
+      sqlite.counted(done, n)
+    } else {
+      let rows = sqlite.run_plan(w, plans, plan, vec.new());
+      let done = loop (i: i64 = 0, done: sqlite.Done = done) -> sqlite.Done where 0 <= i {
+        if i < rows.count && sqlite.fine(w.db) {
+          let row = sqlite.cell_int(rows, i, 0);
+          let old = sqlite.read_row(w.db, s.rels[k], row);
+          if vec.len(old) == 0 {
+            vec.free(old);
+            continue(i + 1, done)
+          } else {
+            let done = sqlite.give_back(w, s, plans, k, row, back, done);
+            continue(i + 1, sqlite.counted(sqlite.remove_row(w, s, k, old, done), 1))
+          }
+        } else {
+          break(done)
+        }
+      };
+      sqlite.Held.free(rows);
+      done
+    }
+  } else {
+    done
+  }
+}
+
+// Checks the foreign keys that a statement was about.
+proc sqlite.finished(ref w: sqlite.Work, ref s: sqlite.Schema, x: sqlite.Done) -> sqlite.Result {
+  let done(count, last, back, owed, foreign, depth) = x;
+  sqlite.settle_owed(w, s, owed);
+  sqlite.Result.result(back, count, last)
+}
+
+// Runs a statement that reads or changes rows. After an error, `sqlite.fine` is false and the changes are there in part.
+proc sqlite.run_change(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref x: sqlite.Prepared, foreign: Bool
+) -> sqlite.Result {
+  let done = sqlite.Done.done(
+    0, w.facts.last, sqlite.Held.held(vec.len(x.columns), 0, vec.new()), vec.new(), foreign, 0
+  );
+  match x.what {
+    rows(plan) => {
+      sqlite.free_done(done);
+      sqlite.Result.result(sqlite.run_plan(w, x.plans, plan, vec.new()), -1, w.facts.last)
+    },
+    insert(rel, plan, from, row, clash, ups, back) => sqlite.finished(
+      w, s, sqlite.run_insert(w, s, x.plans, rel, plan, from, row, clash, ups, back, done)
+    ),
+    update(rel, plan, columns, clash, once, back) => sqlite.finished(
+      w, s, sqlite.run_update(w, s, x.plans, rel, plan, columns, clash, once, back, done)
+    ),
+    delete(rel, plan, all, back) => sqlite.finished(
+      w, s, sqlite.run_delete(w, s, x.plans, rel, plan, all, back, done)
+    ),
+    other(x) => {
+      sqlite.free_done(done);
+      sqlite.Result.result(sqlite.no_set(), -1, w.facts.last)
+    },
+  }
+}
+

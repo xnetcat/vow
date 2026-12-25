@@ -623,10 +623,10 @@ proc sqlite.wrong_table(ref x: sqlite.Rel, ref t: sqlite.Table) -> Str {
   }
 }
 
-// Makes the pages and the rows of the schema for a table and its indexes.
-proc sqlite.make_table(ref db: sqlite.Db(), ref s: sqlite.Schema, ref x: sqlite.Rel) {
-  let root = sqlite.new_tree(db, true);
-  sqlite.add_schema_row(db, "table", Str.clone(x.name), Str.clone(x.name), root, Str.clone(x.text));
+// Makes the pages and the rows of the schema for a table and its indexes: the root of the table.
+proc sqlite.make_table(ref db: sqlite.Db(), ref s: sqlite.Schema, ref x: sqlite.Rel) -> i64 {
+  let table = sqlite.new_tree(db, true);
+  sqlite.add_schema_row(db, "table", Str.clone(x.name), Str.clone(x.name), table, Str.clone(x.text));
   for i in 0..vec.len(x.indexes) {
     let root = sqlite.new_tree(db, false);
     sqlite.add_schema_row(db, "index", Str.clone(x.indexes[i].name), Str.clone(x.name), root, "")
@@ -637,7 +637,8 @@ proc sqlite.make_table(ref db: sqlite.Db(), ref s: sqlite.Schema, ref x: sqlite.
       db, "table", "sqlite_sequence", "sqlite_sequence", root, "CREATE TABLE sqlite_sequence(name,seq)"
     )
   };
-  sqlite.new_cookie(db)
+  sqlite.new_cookie(db);
+  table
 }
 
 // Deletes the rows of the schema for which `gone` is true.

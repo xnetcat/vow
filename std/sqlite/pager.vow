@@ -191,12 +191,35 @@ proc sqlite.load(p: sqlite.Pager, n: i64) -> sqlite.Pager {
   }
 }
 
+const sqlite.MAGIC: Str = "SQLite format 3\0";
+
+// The head of a new file, in a page that is an empty tree of rows: the table with the schema.
+proc sqlite.first_page(size: i64) -> Str {
+  let s = Str.clone(sqlite.MAGIC);
+  let s = sqlite.push_u16(s, if size == 65536 { 1 } else { size });
+  let s = Str.concat(s, "\x01\x01\x00\x40\x20\x20");
+  // The counter, one page, no unused ones, and the counter and the format of the schema.
+  let s = sqlite.push_u32(sqlite.push_u32(s, 0), 1);
+  let s = sqlite.push_u32(sqlite.push_u32(s, 0), 0);
+  let s = sqlite.push_u32(sqlite.push_u32(s, 0), 4);
+  let s = sqlite.push_u32(sqlite.push_u32(sqlite.push_u32(s, 0), 0), 1);
+  let s = disk.sized(s, 100);
+  let s = text.push_byte(s, sqlite.leaf_table());
+  let s = sqlite.push_u16(sqlite.push_u16(sqlite.push_u16(s, 0), 0), size);
+  disk.sized(s, size)
+}
+
 // Page `n` is in memory afterwards, or there is an error.
 proc sqlite.need(p: sqlite.Pager, n: i64) -> sqlite.Pager {
   if !sqlite.ok(p) || intmap.has(p.pages, n) {
     p
   } else if n in 1..=p.m.count && 0 <= p.m.file {
     sqlite.load(p, n)
+  } else if n == 1 && p.m.count == 0 {
+    // An empty file is a database without tables.
+    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let s = sqlite.first_page(m.size);
+    sqlite.Pager.pager(d, m, sqlite.put_page(pages, 1, s), dirty, frames, saves, fault)
   } else {
     sqlite.fail(p, sql.Kind.damaged, $"there is no page {n}")
   }
@@ -871,24 +894,6 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
 
 // ----- Transactions -----
 
-const sqlite.MAGIC: Str = "SQLite format 3\0";
-
-// The head of a new file, in a page that is an empty tree of rows: the table with the schema.
-proc sqlite.first_page(size: i64) -> Str {
-  let s = Str.clone(sqlite.MAGIC);
-  let s = sqlite.push_u16(s, if size == 65536 { 1 } else { size });
-  let s = Str.concat(s, "\x01\x01\x00\x40\x20\x20");
-  // The counter, one page, no unused ones, and the counter and the format of the schema.
-  let s = sqlite.push_u32(sqlite.push_u32(s, 0), 1);
-  let s = sqlite.push_u32(sqlite.push_u32(s, 0), 0);
-  let s = sqlite.push_u32(sqlite.push_u32(s, 0), 4);
-  let s = sqlite.push_u32(sqlite.push_u32(sqlite.push_u32(s, 0), 0), 1);
-  let s = disk.sized(s, 100);
-  let s = text.push_byte(s, sqlite.leaf_table());
-  let s = sqlite.push_u16(sqlite.push_u16(sqlite.push_u16(s, 0), 0), size);
-  disk.sized(s, size)
-}
-
 // Takes the numbers of the file from its head. An empty file is an empty database.
 proc sqlite.read_head(p: sqlite.Pager, ref s: Str, bytes: i64) -> sqlite.Pager {
   let raw = sqlite.u16(s, 16);
@@ -1034,6 +1039,16 @@ fn sqlite.no_fault(p: sqlite.Pager) -> sqlite.Pager {
   sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.truncate(fault, 0, sql.Error.free))
 }
 
+// Somebody who writes begins with a first page.
+proc sqlite.first_if_empty(p: sqlite.Pager) -> sqlite.Pager {
+  if p.m.tx == 2 && p.m.count == 0 && sqlite.ok(p) {
+    let s = sqlite.first_page(p.m.size);
+    sqlite.store(p with { m = p.m with { count = 1 } }, 1, s)
+  } else {
+    p
+  }
+}
+
 proc sqlite.set_tx(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
   let pager(d, m, pages, dirty, frames, saves, fault) = p;
   let saves = if write && vec.len(saves) == 0 {
@@ -1042,13 +1057,7 @@ proc sqlite.set_tx(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
     saves
   };
   let m = m with { tx = if write { 2 } else { 1 }, base = m.count };
-  let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault);
-  if write && m.count == 0 {
-    let s = sqlite.first_page(m.size);
-    sqlite.store(p with { m = p.m with { count = 1 } }, 1, s)
-  } else {
-    p
-  }
+  sqlite.first_if_empty(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault))
 }
 
 // Begins a transaction, and waits for others for as long as `m.wait` says, in milliseconds.
