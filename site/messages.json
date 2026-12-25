@@ -125,7 +125,7 @@
  },
  {
   "program": "fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }\nfn bad(s: Str) -> i64 {\n  twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)\n}\nproc main() -> i64 { 0 }",
-  "message": "prog.vow:3:33: error[E2509]: a type given here is a function type, and a function that returns it might keep the argument that it owns or borrows\n  |\n3 |   twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)\n  |                                 ^^^^^^^^^^\n  = hint: what is generic may use that result any number of times; let the function take all its arguments at once, or give another type"
+  "message": "prog.vow:3:33: error[E2509]: a type given here is a function type, and a function that returns it might keep the argument that it owns or borrows\n  |\n3 |   twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)\n  |                                 ^^^^^^^^^^\n  = hint: let this call give a value that is no function, such as a number or a data value, and write the function that uses it after the call"
  },
  {
   "program": "fn joiner(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat }\nfn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\nproc main() -> i64 { 0 }",
