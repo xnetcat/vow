@@ -278,7 +278,10 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
     let ast::Decl::Interface { name, params, bounds, members, .. } = d else { return Vec::new() };
     let known = |n: &str| later.contains_key(n);
     let mut out = Vec::new();
-    if globals.interfaces.contains_key(&name.name) || (!file.allow_builtin && globals.reserved_prefix(&name.name).is_some()) || has_underscore_segment(&name.name) {
+    if globals.interfaces.contains_key(&name.name)
+        || (!file.allow_builtin && globals.reserved_prefix(&name.name).is_some())
+        || has_underscore_segment(&name.name)
+    {
         let message = format!("invalid name for an interface: expected a new one outside those of the library, found `{}`", name.name);
         diags.push(Diag::new(codes::DUPLICATE_DECL, name.span, message));
         return out;

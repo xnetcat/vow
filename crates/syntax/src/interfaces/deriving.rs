@@ -28,7 +28,8 @@ struct Words {
     step: &'static str,
 }
 
-const ORDER: Words = Words { member: "std.Ord.le", both: "std.order_by", lemma: "std.order_first", one: "std.order_of", step: "std.order_step" };
+const ORDER: Words =
+    Words { member: "std.Ord.le", both: "std.order_by", lemma: "std.order_first", one: "std.order_of", step: "std.order_step" };
 const SAME: Words = Words { member: "std.Equal.eq", both: "std.both", lemma: "std.same_both", one: "std.same_of", step: "std.same_step" };
 
 /// Three values, the last of which may be the second one again.
@@ -173,7 +174,11 @@ pub(super) fn order(shape: &Shape) -> Result<String, String> {
     let steps = |fields: &[usize]| {
         let Some((last, before)) = fields.split_last() else { return "true".to_string() };
         before.iter().rev().fold(ORDER.compare(*last, "a", "b"), |rest, f| {
-            format!("if {} {{ if {} {{ {rest} }} else {{ true }} }} else {{ false }}", ORDER.compare(*f, "a", "b"), ORDER.compare(*f, "b", "a"))
+            format!(
+                "if {} {{ if {} {{ {rest} }} else {{ true }} }} else {{ false }}",
+                ORDER.compare(*f, "a", "b"),
+                ORDER.compare(*f, "b", "a")
+            )
         })
     };
     let le = matched(shape, "a", |i| {
@@ -182,9 +187,9 @@ pub(super) fn order(shape: &Shape) -> Result<String, String> {
         (!fields.is_empty(), matched(shape, "b", arm))
     });
     Ok(format!(
-        "fn le(a, b) {{ {le} }}\nlaw le_total(a, b) {{ {} }}\nlaw le_trans(a, b, c, h, k) {{ {} }}",
+        "fn le(a, b) {{ {le} }}\nlaw le_total(a, b) {{ {} }}\nlaw le_trans(a, b, c, fact_1, fact_2) {{ {} }}",
         of_two(shape, &ORDER, "std.order_total"),
-        clause(&ORDER, ("ac", "ab", "bc"), "h, k", &of_three(shape, &ORDER)),
+        clause(&ORDER, ("ac", "ab", "bc"), "fact_1, fact_2", &of_three(shape, &ORDER)),
     ))
 }
 
@@ -208,13 +213,13 @@ pub(super) fn same(shape: &Shape, exact: Option<&str>) -> Result<Option<String>,
     if let Some(exact) = exact {
         return Ok(Some(format!(
             "law eq_refl(a) {{ {refl} }}
-law eq_sym(a, b, h) {{ ghost let e = {exact}(a, b, h); ghost let r = std.Equal.eq_refl(a); auto }}
-law eq_trans(a, b, c, h, _) {{ ghost let e = {exact}(a, b, h); auto }}"
+law eq_sym(a, b, fact_1) {{ ghost let e = {exact}(a, b, fact_1); ghost let r = std.Equal.eq_refl(a); auto }}
+law eq_trans(a, b, c, fact_1, _) {{ ghost let e = {exact}(a, b, fact_1); auto }}"
         )));
     }
     Ok(Some(format!(
-        "law eq_refl(a) {{ {refl} }}\nlaw eq_sym(a, b, h) {{ {} }}\nlaw eq_trans(a, b, c, h, k) {{ {} }}",
-        clause(&SAME, ("ba", "ab", ""), &format!("h, refl({BOOL}, true)"), &of_two(shape, &SAME, "std.same_sym")),
-        clause(&SAME, ("ac", "ab", "bc"), "h, k", &of_three(shape, &SAME)),
+        "law eq_refl(a) {{ {refl} }}\nlaw eq_sym(a, b, fact_1) {{ {} }}\nlaw eq_trans(a, b, c, fact_1, fact_2) {{ {} }}",
+        clause(&SAME, ("ba", "ab", ""), &format!("fact_1, refl({BOOL}, true)"), &of_two(shape, &SAME, "std.same_sym")),
+        clause(&SAME, ("ac", "ab", "bc"), "fact_1, fact_2", &of_three(shape, &SAME)),
     )))
 }

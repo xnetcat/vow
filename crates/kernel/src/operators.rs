@@ -113,9 +113,14 @@ impl Checker<'_> {
             given.push(found);
             return Ok(None);
         }
-        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), a.span(), mode, Pos::Place)?;
+        let (ae, aty) = self.look_through(ctx, found.clone(), &|me, ty| me.refined(ty).is_none(), a.span(), mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
+        }
+        // A refinement of the numbers has their operators, and not those of the instance for `i64`.
+        if is_number(&aty) {
+            given.push(found);
+            return Ok(None);
         }
         if !self.has_member(ctx, &aty, member) {
             return Ok(None);

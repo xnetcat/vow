@@ -745,7 +745,9 @@ impl Checker<'_> {
                 let lent = if self.is_linear(ctx, ty) { "ref " } else { "" };
                 format!("hint: `i64`, `Bool` and `Str` have one, and so has a type with a function `fn {n}.eq({lent}a: .., {lent}b: ..) -> Bool` in its file or in this one; `derive (eq)` writes it")
             }
-            Val::Neu(Head::Var(_), _) => format!("hint: `{0}` is any type here; ask for one that has it: `where {0}: std.Equal`", self.show(ctx, ty)),
+            Val::Neu(Head::Var(_), _) => {
+                format!("hint: `{0}` is any type here; ask for one that has it: `where {0}: std.Equal`", self.show(ctx, ty))
+            }
             _ => "hint: `i64`, `Bool` and `Str` have one, and a type `D` with a function `D.eq`".to_string(),
         };
         let d = Diag::new(E_NO_EQUALITY, span, "`==` and `!=` do not compare values of this type")
@@ -870,7 +872,9 @@ impl Checker<'_> {
             Val::Neu(Head::Global(n), _) => {
                 format!("hint: `Str`, `i64`, `f64` and `Bool` have one, and so has a type with a function `fn {n}.show(ref x: ..) -> Str` in its file or in this one; `derive (show)` writes it")
             }
-            Val::Neu(Head::Var(_), _) => format!("hint: `{0}` is any type here; ask for one that has it: `where {0}: std.Show`", self.show(ctx, ty)),
+            Val::Neu(Head::Var(_), _) => {
+                format!("hint: `{0}` is any type here; ask for one that has it: `where {0}: std.Show`", self.show(ctx, ty))
+            }
             _ => "hint: `Str`, `i64`, `f64` and `Bool` have one, and a type `D` with a function `D.show`".to_string(),
         };
         let d = Diag::new(E_NO_TEXT, span, "a value of this type has no text").note(format!("actual: {}", self.show(ctx, ty))).note(hint);

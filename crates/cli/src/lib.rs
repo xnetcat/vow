@@ -462,6 +462,11 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
                         refused.insert(d.name.to_string());
                     }
                     let member = members.get(&**decl.name()).and_then(Option::as_deref);
+                    // What a field lacks for `by derive` is said once, and not for each function and law again.
+                    let is_new = |d: &Diag| {
+                        member.is_none() || !diags.iter().any(|o: &Diag| (o.code, o.span, &o.message) == (d.code, d.span, &d.message))
+                    };
+                    let ds: Vec<Diag> = ds.into_iter().filter(is_new).collect();
                     diags.extend(ds.into_iter().map(|d| match (from, member) {
                         (Some(from), _) => d.note(derived_note(&from.word)),
                         (None, Some(note)) => d.note(note),

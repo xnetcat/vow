@@ -1049,7 +1049,12 @@ impl Engine {
             }
         }
         let front = diags.len();
-        diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
+        // What a field lacks for `by derive` is said once, and not for each function and law again.
+        for d in stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| &c.diags) {
+            if !diags.iter().any(|o| (o.code, o.span, &o.message) == (d.code, d.span, &d.message)) {
+                diags.push(d.clone());
+            }
+        }
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 diags = vow_lower::check_interface(&state);

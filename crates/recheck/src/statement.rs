@@ -1233,10 +1233,28 @@ where
             "Array.get" => 2,
             "vec.at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
             "Str.byte" => 0,
-            _ => return false,
+            _ => match self.is_element(name) {
+                Some(before) => before,
+                None => return false,
+            },
         };
         let [of, at, facts @ ..] = args.get(before..).unwrap_or_default() else { return false };
         self.same(a, of) && self.same(i, at) && facts.iter().all(|f| self.proved(f))
+    }
+
+    /// Whether `name` is `D.at` for a type `D`, the function of `a[i]` for its values (3.7), and how many parameters `D` has.
+    fn is_element(&self, name: &str) -> Option<usize> {
+        let of = name.strip_suffix(".at")?;
+        let Some(Decl::Data(d)) = (self.declared)(of) else { return None };
+        let before = d.params.len();
+        (self.declared)(name)?.fns().find(|f| &*f.name == name && f.kind == FnKind::Total)?;
+        Some(before)
+    }
+
+    /// The call `member(a, b)` of an interface of the library, which an operator stands for (5.12).
+    fn by_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
+        let (head, args) = spine(t);
+        self.member_call(&member, (&[], &[a, b]), (&head, &args)) == Some(true)
     }
 
     // ----- operators ----------------------------------------------------------------
@@ -1258,20 +1276,37 @@ where
                 None => return false,
             },
         };
-        let Some((x, y)) = operands(t, name) else { return false };
-        let (x, y) = if swapped { (y, x) } else { (x, y) };
-        self.same(a, x) && self.same(b, y)
+        if let Some((x, y)) = operands(t, name) {
+            let (x, y) = if swapped { (y, x) } else { (x, y) };
+            return self.same(a, x) && self.same(b, y);
+        }
+        const LE: [&str; 3] = ["std", "Ord", "le"];
+        match op {
+            "+" => self.by_instance(["std", "Add", "add"], a, b, t),
+            "-" => self.by_instance(["std", "Sub", "sub"], a, b, t),
+            "*" => self.by_instance(["std", "Mul", "mul"], a, b, t),
+            "<=" => self.by_instance(LE, a, b, t),
+            ">=" => self.by_instance(LE, b, a, t),
+            // `a < b` is `!(b <= a)`.
+            "<" => turned(t).is_some_and(|le| self.by_instance(LE, b, a, le)),
+            ">" => turned(t).is_some_and(|le| self.by_instance(LE, a, b, le)),
+            _ => false,
+        }
     }
 
     /// `a == b`: the function for the type of the two (3.7). That they have this type is checked with the call.
     fn equality(&mut self, a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
         let (head, args) = spine(t);
-        let (Term::Global { name, .. }, [.., x, y]) = (&*head, args.as_slice()) else { return false };
-        let compares = match &**name {
-            I64_EQ | STR_EQ | STD_EQ_BOOL => args.len() == 2,
-            _ => self.is_equality(name, args.len()),
-        };
-        compares && self.same(a, x) && self.same(b, y)
+        if let (Term::Global { name, .. }, [.., x, y]) = (&*head, args.as_slice()) {
+            let compares = match &**name {
+                I64_EQ | STR_EQ | STD_EQ_BOOL => args.len() == 2,
+                _ => self.is_equality(name, args.len()),
+            };
+            if compares {
+                return self.same(a, x) && self.same(b, y);
+            }
+        }
+        self.by_instance(["std", "Equal", "eq"], a, b, t)
     }
 
     /// Whether `name` is `D.eq` for a data type or a builtin type `D`, whose last two of `n` parameters are values of `D`. Of a
@@ -1503,6 +1538,12 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
         }
         _ => None,
     }
+}
+
+/// `b` of the call `std.not(b)`.
+fn turned(t: &TermRef) -> Option<&TermRef> {
+    let Term::App { fun, arg, .. } = &**t else { return None };
+    is_global(fun, "std.not").then_some(arg)
 }
 
 /// The function of an operator (3.3), and whether it takes the operands the other way round.

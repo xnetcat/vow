@@ -1,0 +1,59 @@
+// Operators, text, `for` and `a[i]` for types that say themselves what these are (3.7, 5.12), and `by derive`.
+import "std/vec.vow";
+
+type V2 { v(x: i64, y: i64) }
+instance std.Add(V2) { fn add(a, b) { V2.v(a.x + b.x, a.y + b.y) } }
+instance std.Sub(V2) { fn sub(a, b) { V2.v(a.x - b.x, a.y - b.y) } }
+instance std.Mul(V2) { fn mul(a, b) { V2.v(a.x * b.x, a.y * b.y) } }
+instance std.Ord(V2) { fn le(a, b) { a.x < b.x || a.x == b.x && a.y <= b.y } }
+instance std.Equal(V2) { fn eq(a, b) { a.x == b.x && a.y == b.y } }
+instance std.Show(V2) { fn show(a) { $"<{a.x} {a.y}>" } }
+
+fn sum3(ghost T: Type, a: T, b: T, c: T) -> T where T: std.Add { a + b + c }
+fn most(ghost T: Type, a: T, b: T) -> T where T: std.Ord { if a < b { b } else { a } }
+fn most_ge(ghost T: Type, a: T, b: T) -> a <= most(a, b) where T: std.Ord { auto }
+fn same(ghost T: Own, ref a: T, ref b: T) -> Bool where T: std.Equal { a == b && !(a != b) }
+fn text(ghost T: Own, ref a: T) -> Str where T: std.Show { $"({a})" }
+
+type Name : Own { of(last: Str, first: Str, age: i64) }
+instance std.Ord(Name) by derive
+type Card { number(n: i64), jack, queen, king } derive (eq)
+instance std.Ord(Card) by derive
+instance std.Equal(Card) by derive
+type Both(A: Own, B: Own) : Own { of(a: A, b: B) } derive (eq)
+instance std.Ord(Both(A: Own, B: Own)) where A: std.Ord, B: std.Ord by derive
+instance std.Equal(Both(A: Own, B: Own)) where A: std.Equal, B: std.Equal by derive
+
+type Ring(T: Type) : Own { of(items: vec.Vec(T), start: i64) where 0 <= start && start < vec.len(items) || start == 0 }
+fn Ring.len(ghost T: Type, ref r: Ring(T)) -> i64 { vec.len(r.items) }
+fn Ring.at(ghost T: Type, ref r: Ring(T), i: i64) -> T where 0 <= i, i < Ring.len(r) {
+  let k = i - (vec.len(r.items) - r.start);
+  if k < 0 { vec.at(r.items, r.start + i) } else { vec.at(r.items, k) }
+}
+fn first(ref r: Ring(i64)) -> i64 where 0 < Ring.len(r) { r[0] }
+
+proc forget(n: Name) { match n { of(last, first, _) => { Str.drop(last); Str.drop(first); } } }
+
+proc main() -> i64 {
+  let a = V2.v(1, 2);
+  let b = V2.v(3, 4);
+  print_line($"{a + b + a} {b - a} {b * b} {sum3(1, 2, 3)} {sum3(a, b, b)}");
+  print_line($"{a < b} {b < a} {a < a} {a <= a} {b <= a} {a > b} {b > a} {a >= a} {a >= b}");
+  print_line($"{a == a} {a != a} {a == b} {a != b} {same(4, 4)} {same(a, a)}");
+  print_line($"{most(8, 9)} {most(a, b)} {most(Card.queen, Card.number(99)) == Card.queen} {text(5)} {text("s")} {text(a)}");
+  print_line($"{"abc" < "abd"} {"b" <= "abc"} {"" < "a"} {"ab" >= "a"} {true < false} {false < true}");
+  let ada = Name.of("L", "Ada", 36);
+  let bob = Name.of("L", "Bob", 9);
+  print_line($"{ada < bob} {bob <= ada} {ada <= ada}");
+  forget(ada);
+  forget(bob);
+  let p = Both.of(1, V2.v(0, 5));
+  let q = Both.of(1, V2.v(0, 6));
+  print_line($"{p < q} {p == q} {p == p} {q <= p}");
+  match p { of(_, _) => match q { of(_, _) => {} } }
+  let ring = Ring.of(vec.push(vec.push(vec.push(vec.new(i64), 30), 10), 20), 1);
+  let digits = for x in ring with s: i64 = 0 { s * 100 + x };
+  print_line($"{digits} {if 0 < Ring.len(ring) { first(ring) } else { 0 }}");
+  match ring { of(items, _) => vec.drop(items) }
+  0
+}

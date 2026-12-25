@@ -1316,3 +1316,63 @@ fn g(ghost T: Own, ref x: T, same: A) -> Eq(B, Of.one(x, same), Of.one(T, x, y =
         ],
     );
 }
+
+/// Operators, `==` and `a[i]` are the functions that the instances and the file of the type have for them (3.7, 5.12).
+#[test]
+fn operators_through_instances() {
+    changes(
+        "type V { v(x: i64) }
+instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+instance std.Sub(V) { fn sub(a, b) { V.v(a.x - b.x) } }
+instance std.Mul(V) { fn mul(a, b) { V.v(a.x * b.x) } }
+instance std.Ord(V) { fn le(a, b) { a.x <= b.x } }
+instance std.Equal(V) { fn eq(a, b) { a.x == b.x } }
+type Span { of(from: i64) }
+fn Span.at(s: Span, i: i64) -> i64 where 0 <= i, i < 9 { i }
+fn add(a: V, b: V) -> Eq(V, a + b, V.v(a.x + b.x)) { auto }
+fn sub(a: V, b: V) -> Eq(V, a - b, V.v(a.x - b.x)) { auto }
+fn mul(a: V, b: V) -> Eq(V, a * b, V.v(a.x * b.x)) { auto }
+fn le(a: V, b: V) -> a <= b where a.x < b.x { auto }
+fn ge(c: V, d: V) -> c >= d where d.x < c.x { auto }
+fn lt(e: V, f: V) -> e < f where e.x < f.x { auto }
+fn gt(g: V, h: V) -> g > h where h.x < g.x { auto }
+fn eq(k: V, l: V) -> k == l where k.x == l.x { auto }
+fn ne(m: V, n: V) -> m != n where m.x < n.x { auto }
+fn any(ghost T: Type, p: T, q: T) -> p <= q || q <= p where T: std.Ord { std.Ord.le_total(p, q); auto }
+fn same(ghost T: Type, r: T) -> r == r where T: std.Equal { std.Equal.eq_refl(r); auto }
+fn at(s: Span, t: Span) -> s[2] == t[2] { auto }
+type Name : Own { of(last: Str, age: i64) }
+instance std.Ord(Name) by derive
+",
+        &[
+            ("Eq(V, a + b, ", "Eq(V, a - b, "),
+            ("Eq(V, a + b, ", "Eq(V, b + a, "),
+            ("Eq(V, a - b, ", "Eq(V, a * b, "),
+            ("Eq(V, a - b, ", "Eq(V, b - a, "),
+            ("Eq(V, a * b, ", "Eq(V, a + b, "),
+            ("-> a <= b", "-> a < b"),
+            ("-> a <= b", "-> b <= a"),
+            ("-> a <= b", "-> a >= b"),
+            ("-> a <= b", "-> a == b"),
+            ("-> c >= d", "-> c > d"),
+            ("-> c >= d", "-> c <= d"),
+            ("-> e < f", "-> e <= f"),
+            ("-> e < f", "-> f < e"),
+            ("-> e < f", "-> e > f"),
+            ("-> e < f", "-> f <= e"),
+            ("-> g > h", "-> g < h"),
+            ("-> g > h", "-> g >= h"),
+            ("-> k == l", "-> k != l"),
+            ("-> k == l", "-> l == k"),
+            ("-> k == l", "-> k <= l"),
+            ("-> m != n", "-> m == n"),
+            ("-> m != n", "-> m < n"),
+            ("-> p <= q || q <= p", "-> p <= q || p <= q"),
+            ("-> p <= q || q <= p", "-> p < q || q <= p"),
+            ("-> r == r", "-> r != r"),
+            ("s[2] == t[2]", "s[2] == s[2]"),
+            ("s[2] == t[2]", "s[2] == t[1]"),
+            ("std.Ord(Name) by derive", "std.Equal(Name) by derive"),
+        ],
+    );
+}

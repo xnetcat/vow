@@ -720,7 +720,8 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
                 }
                 None => {
                     let name = m.name();
-                    let message = format!("nothing to derive `{name}` of `{}` from: expected the function `{of}.{name}`, found none", title(i));
+                    let message =
+                        format!("nothing to derive `{name}` of `{}` from: expected the function `{of}.{name}`, found none", title(i));
                     diags.push(refused(message).note(match crate::derive::WORDS.contains(&name) {
                         true => format!("hint: write `derive ({name})` after the type, or the function between `{{` and `}}`"),
                         false => "hint: write the function between `{` and `}`".to_string(),
@@ -793,7 +794,8 @@ impl Instance {
     fn derived_text(&self, globals: &Globals) -> Result<Option<String>, String> {
         let of = &self.of.name;
         let Some(shape) = globals.type_info(of).and_then(|t| t.shape.as_ref()) else { return Ok(None) };
-        let cannot = |why| format!("cannot derive `{}`: expected a type whose fields can be compared in turn, found that {why}", title(self));
+        let cannot =
+            |why| format!("cannot derive `{}`: expected a type whose fields can be compared in turn, found that {why}", title(self));
         match self.interface.name.as_str() {
             // The order that a program has under this name may be another one.
             "std.Ord" if globals.kind(&format!("{of}.le")).is_some() => {
@@ -809,10 +811,18 @@ impl Instance {
         }
     }
 
-    /// This instance with the members that `text` has.
+    /// This instance with the members that `text` has. `fact_1` and `fact_2` in it, names that nobody has written, become
+    /// names of the compiler.
     fn with(&self, text: &str, span: Span) -> Instance {
         let mut tokens = lexer::lex(span.file, &format!("instance I(D) {{ {text} }}"), &mut Vec::new());
-        tokens.iter_mut().for_each(|t| t.span = span);
+        for t in &mut tokens {
+            t.span = span;
+            if let lexer::Tok::Ident(name) = &mut t.tok {
+                if matches!(name.as_str(), "fact_1" | "fact_2") {
+                    name.insert(0, '%');
+                }
+            }
+        }
         let mut out = self.clone();
         for item in parser::parse(&tokens, &mut Vec::new()) {
             if let parser::Item::Decl(d) = item {
@@ -868,10 +878,13 @@ impl Instance {
         let members: Vec<String> = above.chain(written.map(|_| m.full.clone())).collect();
         let mut params: Vec<Param> = self.params.iter().map(|p| Param { mult: Mult::Ghost, ..p.clone() }).collect();
         let (body, note) = match (written, derived) {
-            (Some(w), _) => (w.body.clone(), self.derive.as_ref().map(|_| {
-                let kind = if m.law { "the law" } else { "the function" };
-                format!("this is {kind} `{}` of `{}`, which `by derive` made", m.name(), title(self))
-            })),
+            (Some(w), _) => (
+                w.body.clone(),
+                self.derive.as_ref().map(|_| {
+                    let kind = if m.law { "the law" } else { "the function" };
+                    format!("this is {kind} `{}` of `{}`, which `by derive` made", m.name(), title(self))
+                }),
+            ),
             (None, Some(d)) => {
                 let made = d.with(passed(&own, span), span);
                 (made, Some(format!("this is the function `{}` of `{}`, which `by derive` made", m.name(), title(self))))

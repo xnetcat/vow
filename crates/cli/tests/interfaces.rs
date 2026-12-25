@@ -167,3 +167,64 @@ fn expand_shows_what_is_filled_in() {
         assert!(out.stdout.contains(line), "expected {line:?}:\n{}{}", out.stdout, out.stderr);
     }
 }
+
+/// Each line after the types is refused, with this message.
+fn each_refused(types: &str, lines: &[(&str, &str, &str)]) {
+    for (line, code, says) in lines {
+        refused(&format!("{types}{line}\n"), code, &[says]);
+    }
+}
+
+/// An operator, a text, `for` and `a[i]` need what the type says about them (3.7, 5.12).
+#[test]
+fn operators_without_an_instance() {
+    each_refused(
+        "type N { n(x: i64) }
+type M { m(x: i64) }
+instance std.Ord(M) { fn le(a, b) { a.x <= b.x } }
+type B { b(n: i64) }
+fn B.at(x: B, i: i64) -> i64 where 0 <= i, i < 3 { i }
+fn B.len(x: B) -> Bool { true }
+type C { c }
+fn C.at(x: C, i: i64) -> i64 where 0 <= i, i < 3 { i }
+fn C.len(x: C) -> i64 { 4 }
+",
+        &[
+            ("fn f(a: N, b: N) -> N { a + b }", "E2002", "`instance std.Add(N) { .. }`"),
+            ("fn f(a: N, b: N) -> Bool { a < b }", "E2002", "`instance std.Ord(N) { .. }`"),
+            ("fn f(ghost T: Type, a: T, b: T) -> Bool { a < b }", "E2002", "`where T: std.Ord`"),
+            ("fn f(ghost T: Type, a: T, b: T) -> Bool { a == b }", "E1100", "`where T: std.Equal`"),
+            ("fn f(ghost T: Type, a: T) -> Str { $\"{a}\" }", "E2073", "`where T: std.Show`"),
+            ("fn f(a: M, b: M) -> Bool { a == b }", "E1100", "do not compare"),
+            ("fn f(a: M) -> Bool { a < 3 }", "E2002", "expected: M"),
+            ("fn f(a: M) -> Bool { 3 < a }", "E2002", "expected: i64"),
+            ("fn f(a: M, b: M) -> a < b where a <= b { auto }", "E20", ""),
+            ("fn f(x: N) -> i64 { x[0] }", "E2072", "`fn N.at(a: .., i: i64) -> .. where 0 <= i, i < ..`"),
+            ("proc f(x: N) -> i64 { for y in x with s: i64 = 0 { s } }", "E2072", "`fn N.len(a: ..) -> i64`"),
+            ("fn f(ghost T: Type, x: T) -> i64 { x[0] }", "E2072", "actual: T"),
+            ("fn f(x: B) -> i64 { x[3] }", "E2035", "i < 3"),
+            ("proc f(x: B) -> i64 { for y in x with s: i64 = 0 { y } }", "E2072", "`B.len` does not give"),
+            ("proc f(x: C) -> i64 { for y in x with s: i64 = 0 { y } }", "E2035", "i < 3"),
+        ],
+    );
+}
+
+/// `by derive` says once what is missing, and does not make a second order.
+#[test]
+fn what_cannot_be_derived() {
+    each_refused(
+        "",
+        &[
+            ("type S { of(n: i64, f: f64) }\ninstance std.Ord(S) by derive", "E1128", "no instance `std.Ord(f64)`"),
+            ("type W(A: Type) { of(a: A) }\ninstance std.Ord(W(A: Type)) by derive", "E1128", "`where A: std.Ord`"),
+            ("type L { nil, cons(h: i64, t: L) } derive (eq)\ninstance std.Ord(L) by derive", "E1129", "cannot derive `std.Ord(L)`"),
+            (
+                "type Q { of(n: i64) }\nfn Q.le(a: Q, b: Q) -> Bool { b.n <= a.n }\ninstance std.Ord(Q) by derive",
+                "E1129",
+                "`Q` has an order already",
+            ),
+            ("type Q { of(n: i64) }\ninstance std.Equal(Q) by derive", "E1129", ""),
+            ("type Q { of(n: i64) }\ninstance std.Add(Q) by derive", "E1129", ""),
+        ],
+    );
+}
