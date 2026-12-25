@@ -56,6 +56,11 @@ fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `head` is one of the functions that a list `[a, b]` is made of, whose calls nobody has written.
+pub(crate) fn is_of_a_list(head: &Term) -> bool {
+    matches!(head, Term::Global { name, .. } if name.starts_with("vec.table_"))
+}
+
 impl Checker<'_> {
     /// How the function `head` is declared: a function, a constructor or a type. `None` for
     /// what has no declaration with parameters, and for the operators.
@@ -109,8 +114,7 @@ impl Checker<'_> {
         if !self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
             return;
         }
-        // What a list `[a, b]` is made of, which nobody has written.
-        if matches!(head, Term::Global { name, .. } if name.starts_with("vec.table_")) {
+        if is_of_a_list(head) {
             return;
         }
         let note = match self.signature(head) {

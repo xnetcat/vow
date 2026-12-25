@@ -4,7 +4,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,667 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 8,672 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,306 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | `crates/recheck`, the second checker | 3,226 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,372 lines | accept a false fact; both checkers use it |

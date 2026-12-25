@@ -408,6 +408,10 @@ proc main() {
   for p in PLANETS { print_line($"{p.name} has {p.moons}"); }
   print_line(nth(4) + vec.len(PRIMES));
 }
+// prints: Earth has 1
+// prints: Mars has 2
+// prints: Venus has 0
+// prints: 16
 ```
 
 `vec.Table(T, n)` is a refinement (5.11) of `vec.Vec(T)`: every function that borrows a vector takes one, and its type says the length,
