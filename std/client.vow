@@ -366,7 +366,7 @@ proc client.join(
             Str.drop(to);
             match h {
               error(code) => http.Connected.error(code),
-              ok(h) => http.secure_over(h, host, port, p, l, s),
+              ok(h) => http.secure_over(h, host, port, false, p, l, s),
             }
           },
         };

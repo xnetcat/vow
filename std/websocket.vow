@@ -887,7 +887,7 @@ proc websocket.fault(ref q: http.Request, minor: i64) -> i64 {
 proc websocket.accept_as(
   w: http.Waiting, q: http.Request, ref protocols: Str, anyone: Bool
 ) -> websocket.Accepted {
-  let fault = websocket.fault(q, w.minor);
+  let fault = if http.is_two(w.i) { 426 } else { websocket.fault(q, w.minor) };
   let fault = if fault == 0 && !anyone && !http.is_own(q) { 403 } else { fault };
   if fault == 0 {
     let key = http.get(q.headers, "sec-websocket-key", "");
@@ -983,8 +983,9 @@ proc websocket.over(
   c: http.Client, ref target: Str, ref protocols: Str, headers: http.Headers
 ) -> websocket.Connected {
   let mk(i, l, host, closes) = c;
-  let fine = !closes && text.byte_at(target, 0) == '/' && http.is_target("GET", target)
-    && http.sendable(headers) && http.is_value(protocols, 0, Str.len(protocols));
+  let fine = !closes && !http.is_two(i) && text.byte_at(target, 0) == '/'
+    && http.is_target("GET", target) && http.sendable(headers)
+    && http.is_value(protocols, 0, Str.len(protocols));
   match random.fill(Bytes.new(256, 0)) {
     error(b, code) => {
       Bytes.drop(b);

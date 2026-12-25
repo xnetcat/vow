@@ -17,7 +17,7 @@ import "std/http.vow";
 proc sse.start(w: http.Waiting) -> http.Stream {
   let hs = http.Headers.cons("cache-control", "no-store", http.Headers.nil);
   let hs = http.Headers.cons("x-accel-buffering", "no", hs);
-  http.start(w, 200, http.Headers.cons("content-type", "text/event-stream", hs))
+  http.start(http.alone(w), 200, http.Headers.cons("content-type", "text/event-stream", hs))
 }
 
 // Whether what is sent still goes somewhere.

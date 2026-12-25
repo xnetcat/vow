@@ -1297,18 +1297,21 @@ type tls.Identity : Own {
     must: i64,
     // What tickets are encrypted with. It lives as long as this and its copies.
     seal: Str,
+    // The protocols that a server offers in the place of its own choice, or empty.
+    offers: Str,
   ),
 }
 
 type tls.Identified : Own { ok(i: tls.Identity), error(code: i64) }
 
 proc tls.drop_identity(i: tls.Identity) {
-  let mk(first, rest, key, status, asks, must, seal) = i;
+  let mk(first, rest, key, status, asks, must, seal, offers) = i;
   Str.drop(first);
   Str.drop(rest);
   keys.drop(key);
   Str.drop(status);
   x509.drop(asks);
+  Str.drop(offers);
   ct.wipe_text(seal)
 }
 
@@ -1324,27 +1327,34 @@ proc tls.free_identity(i: option.Owned(tls.Identity)) {
 
 // Another one for another thread.
 fn tls.clone_identity(ref i: tls.Identity) -> tls.Identity {
-  let mk(first, rest, key, status, asks, must, seal) = i;
+  let mk(first, rest, key, status, asks, must, seal, offers) = i;
   tls.Identity.mk(
     Str.clone(first), Str.clone(rest), keys.clone(key), Str.clone(status), x509.clone(asks), must,
-    Str.clone(seal)
+    Str.clone(seal), Str.clone(offers)
   )
 }
 
 // The same server, which asks clients for a certificate that leads to one of `roots`. With `must` it refuses those
 // that have none. `tls.peer` says who came.
 proc tls.ask_clients(i: tls.Identity, roots: x509.Pool, must: Bool) -> tls.Identity {
-  let mk(first, rest, key, status, asks, old, seal) = i;
+  let mk(first, rest, key, status, asks, old, seal, offers) = i;
   x509.drop(asks);
-  tls.Identity.mk(first, rest, key, status, roots, if must { 2 } else { 1 }, seal)
+  tls.Identity.mk(first, rest, key, status, roots, if must { 2 } else { 1 }, seal, offers)
+}
+
+// The same server, which offers these protocols, the best first, with commas between them. `std/http.vow` offers only `http/1.1` without this.
+proc tls.offer(i: tls.Identity, protocols: Str) -> tls.Identity {
+  let mk(first, rest, key, status, asks, must, seal, offers) = i;
+  Str.drop(offers);
+  tls.Identity.mk(first, rest, key, status, asks, must, seal, protocols)
 }
 
 // The same server, which sends clients the answer of its authority, in DER, that its certificate was not revoked,
 // as `openssl ocsp -respout` writes it. Such an answer is good for some days.
 proc tls.with_status(i: tls.Identity, answer: Str) -> tls.Identity {
-  let mk(first, rest, key, status, asks, must, seal) = i;
+  let mk(first, rest, key, status, asks, must, seal, offers) = i;
   Str.drop(status);
-  tls.Identity.mk(first, rest, key, answer, asks, must, seal)
+  tls.Identity.mk(first, rest, key, answer, asks, must, seal, offers)
 }
 
 type tls.Listed : Own { ok(first: Str, rest: Str, fits: Bool), bad }
@@ -1396,7 +1406,9 @@ proc tls.identity_of(ref chain: Str, ref key: Str) -> tls.Identified {
     ok(first, rest, fits) => {
       let seal = if fits { tls.random(32) } else { tls.Random.error(tls.bad_identity()) };
       match seal {
-        ok(seal) => tls.Identified.ok(tls.Identity.mk(first, rest, k, "", x509.empty(), 0, seal)),
+        ok(seal) => tls.Identified.ok(
+          tls.Identity.mk(first, rest, k, "", x509.empty(), 0, seal, "")
+        ),
         error(code) => {
           Str.drop(first);
           Str.drop(rest);

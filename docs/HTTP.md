@@ -9,6 +9,7 @@ besides its address, forms with files, cookies, bodies in pieces, and a client t
 | `std/content.vow` | tags, ranges and compression |
 | `std/multipart.vow` | forms with files |
 | `std/cookie.vow` | cookies, for servers and for clients |
+| `std/http2.vow`, `std/hpack.vow` | the frames and fields of [HTTP/2](#http2), which `std/http.vow` speaks by itself |
 | `std/client.vow` | a client with open connections, redirections, cookies and proxies |
 | `std/sse.vow` | events that a server sends as they happen |
 | `std/websocket.vow` | WebSocket: [`IO.md`](IO.md#websocket) |
@@ -137,8 +138,8 @@ proc serve(l: net.Listener) -> io.Done {
 }
 ```
 
-`http.unread(u)` gives up the rest of a body to answer at once, for example with 413. The connection then ends with the
-answer. A client reads an answer in pieces with `http.begin` and `http.pull`, and sends a long body with
+`http.unread(u)` gives up the rest of a body to answer at once, for example with 413. With HTTP/1.1 the connection then
+ends with the answer. A client reads an answer in pieces with `http.begin` and `http.pull`, and sends a long body with
 `http.begin_sending`, `http.give` and `http.answered`.
 
 ## A client
@@ -179,6 +180,74 @@ proc main() -> i64 {
   `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and
   nothing else. The connection to the proxy itself has no TLS.
 - **Certificates** that the machine trusts are read once. `client.trust(c, roots)` takes others.
+
+## HTTP/2
+
+`http.serve_secure(l, http.with_two(id), threads, limits, answer)` is a server that offers HTTP/2 and HTTP/1.1, and the
+client chooses. Without `http.with_two` it offers HTTP/1.1. A server without a certificate speaks HTTP/2 with a client that
+begins with it, as a proxy or `curl --http2-prior-knowledge` does. The program is the same for both: requests, answers,
+bodies in pieces, trailers and events. `http.spoken(w)` says which it was, `"h2"` or `"http/1.1"`.
+
+What is different:
+
+- **One connection, one request at a time.** A browser opens up to six connections with HTTP/1.1 and one with HTTP/2. A
+  connection has one thread, so its requests are answered one after the other, those that are complete first. For
+  files and quick answers HTTP/2 saves handshakes. Where answers wait for a database or another server, HTTP/1.1 is
+  faster. The answers go out at the same time: one that the client does not take holds up no other.
+- **Answers that take long.** `http.alone(w)` tells the client to use another connection for its other requests, and
+  gives back those that have come already. `sse.start` does this by itself.
+- `connection: close` in an answer, and the end of the server, tell the client that it should connect again (`GOAWAY`).
+  Requests that nobody has looked at are given back to it.
+- An answer before the end of the body (`http.unread`) ends only the stream. So does a request that is wrong, too large,
+  or given up by the client. Only when a body is read in pieces with `http.read` and the client gives it up does the
+  connection end.
+- There is no WebSocket over HTTP/2 (RFC 8441), no server push, and priorities are read and not used. Browsers open a
+  connection with HTTP/1.1 for a WebSocket by themselves.
+
+A client speaks HTTP/2 with `http.connect_two`, when the server offers it, and without TLS with `http.connect_two_plain`.
+`http.connect_secure` stays with HTTP/1.1, which a WebSocket needs, and so does `client.send`, which has one request at a time.
+`http.ask_all` sends several requests at once:
+
+```vow
+import "std/http.vow";
+
+proc get(target: Str) -> http.Request { http.Request.mk("GET", target, 1, http.Headers.nil, "") }
+
+proc main() -> i64 {
+  // Nobody listens on this port.
+  match http.connect_two_plain("127.0.0.1", 1, http.limits()) {
+    error(code) => { print_line(io.message(code)); 0 },
+    ok(c) => {
+      let qs = vec.push(vec.push(vec.new(http.Request), get("/a")), get("/b"));
+      let mk(c, replies) = http.ask_all(c, qs);
+      vec.each(replies, proc(i, ref r) => match r {
+        ok(r) => print_line($"{i}: {r.body}"),
+        error(code) => print_line(io.message(code)),
+      });
+      vec.drain(replies, http.drop_reply);
+      match c {
+        none => 1,
+        some(c) => { http.close_client(c); 0 },
+      }
+    },
+  }
+}
+// native only
+// prints: connection refused
+```
+
+Each request has a reply of its own. `io.broken_pipe()` (`broken pipe`) says that the server has not looked at the
+request, so it can be sent again.
+
+The limits are those of `http.Limits`. The others are fixed: 100 streams on a connection, 64 KiB on a stream whose body
+nobody reads yet and 1 MiB on the one that is being read, 1 MiB of answers that wait for the client, and a table of 4096
+bytes for the fields in each direction. Frames that carry nothing (pings, settings, windows, resets, empty pieces) may
+come 1000 at once and ten in a second; for each piece of an answer that goes out there may be two more. A connection that
+goes beyond that ends with `ENHANCE_YOUR_CALM`.
+
+`cookie`, `set-cookie` and `authorization` are never put into the table of fields, so that their length says nothing about a guess
+that somebody else makes on the same connection. `std/http2.vow` has the frames and streams without any input and output,
+and `std/hpack.vow` the fields, for programs that need them in another way.
 
 ## Events
 

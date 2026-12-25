@@ -1,0 +1,792 @@
+// HPACK (RFC 7541): how HTTP/2 writes header fields. `import "std/hpack.vow";`
+//
+// A field that was sent before is a number the second time. For that both sides keep the same table, so one connection has one `hpack.Table` for
+// what it sends and one for what it receives, and every block of fields has to go through it, in order.
+//
+//     let t = hpack.table(4096);
+//     let packed(t, s) = hpack.put(t, "", "content-type", "text/html");
+//     match hpack.read(other, s, 65536, 100, 4096) { ok(other, fs, fits) => .., bad(other) => .. }
+//
+// `std/http2.vow` uses it. A program needs it only to speak HTTP/2 in another way.
+
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Numbers -----
+
+// The first byte of a number for which it leaves `most`, 2^k - 1 (RFC 7541, 5.1): the number itself when it is smaller.
+fn hpack.first(x: i64, most: i64) -> i64 { if x < most { x } else { most } }
+
+// What is in the bytes after it.
+fn hpack.rest(x: i64, most: i64) -> i64 { if x < most { 0 } else { x - most } }
+
+// Reading gives what was written.
+fn hpack.number_back(x: i64, most: i64) -> hpack.first(x, most) + hpack.rest(x, most) == x
+  where 0 <= x, 0 <= most {
+  auto
+}
+
+// The rest, seven bits in a byte, the lowest first.
+fn hpack.push_rest(s: Str, x: i64) -> Str decreases x {
+  if 128 <= x {
+    hpack.push_rest(text.push_byte(s, 128 + i64.rem(x, 128)), i64.div(x, 128))
+  } else {
+    text.push_byte(s, x)
+  }
+}
+
+// `x` behind the bits `mark` of its first byte.
+fn hpack.push_number(s: Str, mark: i64, most: i64, x: i64) -> Str {
+  let s = text.push_byte(s, mark + hpack.first(x, most));
+  if x < most { s } else { hpack.push_rest(s, hpack.rest(x, most)) }
+}
+
+// A number that was read, and the place after it. `value` is -1 when the number is cut off or has more than four bytes after the first.
+type hpack.Number { number(value: i64, to: i64) }
+
+proc hpack.number(ref s: Str, at: i64, most: i64) -> hpack.Number {
+  let x = i64.and(text.byte_at(s, at), most);
+  if x < most {
+    hpack.Number.number(x, at + 1)
+  } else {
+    loop (at: i64 = at + 1, x: i64 = x, shift: i64 = 0) -> hpack.Number {
+      let b = text.byte_at(s, at);
+      if b < 0 || 28 <= shift {
+        break(hpack.Number.number(-1, at))
+      } else if b < 128 {
+        break(hpack.Number.number(x + i64.shl(b, shift), at + 1))
+      } else {
+        continue(at + 1, x + i64.shl(b - 128, shift), shift + 7)
+      }
+    }
+  }
+}
+
+// ----- Texts -----
+//
+// Each byte has a code of 5 to 30 bits, a frequent one a short code. Sorted by length, the codes follow one another as numbers do, so the lengths and the
+// order say everything.
+
+// The byte whose code is number `i` when the codes are sorted by length and then by value.
+fn hpack.byte(i: i64) -> i64 {
+  text.byte_at(
+    "\x30\x31\x32\x61\x63\x65\x69\x6f\x73\x74\x20\x25\x2d\x2e\x2f\x33\x34\x35\x36\x37\x38\x39\x3d\x41\x5f\x62\x64\x66\x67\x68\x6c\x6d\x6e\x70\x72\x75\x3a\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x59\x6a\x6b\x71\x76\x77\x78\x79\x7a\x26\x2a\x2c\x3b\x58\x5a\x21\x22\x28\x29\x3f\x27\x2b\x7c\x23\x3e\x00\x24\x40\x5b\x5d\x7e\x5e\x7d\x3c\x60\x7b\x5c\xc3\xd0\x80\x82\x83\xa2\xb8\xc2\xe0\xe2\x99\xa1\xa7\xac\xb0\xb1\xb3\xd1\xd8\xd9\xe3\xe5\xe6\x81\x84\x85\x86\x88\x92\x9a\x9c\xa0\xa3\xa4\xa9\xaa\xad\xb2\xb5\xb9\xba\xbb\xbd\xbe\xc4\xc6\xe4\xe8\xe9\x01\x87\x89\x8a\x8b\x8c\x8d\x8f\x93\x95\x96\x97\x98\x9b\x9d\x9e\xa5\xa6\xa8\xae\xaf\xb4\xb6\xb7\xbc\xbf\xc5\xe7\xef\x09\x8e\x90\x91\x94\x9f\xab\xce\xd7\xe1\xec\xed\xc7\xcf\xea\xeb\xc0\xc1\xc8\xc9\xca\xcd\xd2\xd5\xda\xdb\xee\xf0\xf2\xf3\xff\xcb\xcc\xd3\xd4\xd6\xdd\xde\xdf\xf1\xf4\xf5\xf6\xf7\xf8\xfa\xfb\xfc\xfd\xfe\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f\xdc\xf9\x0a\x0d\x16",
+    i
+  )
+}
+
+// The number of the code of the byte `i`, in the same order.
+fn hpack.rank(i: i64) -> i64 {
+  text.byte_at(
+    "\x54\x91\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xae\xfd\xe7\xe8\xfe\xe9\xea\xeb\xec\xed\xee\xef\xf0\xff\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\x0a\x4a\x4b\x52\x55\x0b\x44\x4f\x4c\x4d\x45\x50\x46\x0c\x0d\x0e\x00\x01\x02\x0f\x10\x11\x12\x13\x14\x15\x24\x47\x5c\x16\x53\x4e\x56\x17\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x48\x3b\x49\x57\x5f\x58\x5a\x18\x5d\x03\x19\x04\x1a\x05\x1b\x1c\x1d\x06\x3c\x3d\x1e\x1f\x20\x07\x21\x3e\x22\x08\x09\x23\x3f\x40\x41\x42\x43\x5e\x51\x5b\x59\xfa\x62\x77\x63\x64\x78\x79\x7a\x92\x7b\x93\x94\x95\x96\x97\xaf\x98\xb0\xb1\x7c\x99\xb2\x9a\x9b\x9c\x9d\x6a\x7d\x9e\x7e\x9f\xa0\xb3\x7f\x6b\x65\x80\x81\xa1\xa2\x6c\xa3\x82\x83\xb4\x6d\x84\xa4\xa5\x6e\x6f\x85\x70\xa6\x86\xa7\xa8\x66\x87\x88\x89\xa9\x8a\x8b\xaa\xbe\xbf\x67\x60\x8c\xab\x8d\xba\xc0\xc1\xc2\xcd\xce\xc3\xb5\xbb\x61\x71\xc4\xcf\xd0\xc5\xd1\xb6\x72\x73\xc6\xc7\xfb\xd2\xd3\xd4\x68\xb7\x69\x74\x8e\x75\x76\xac\x8f\x90\xbc\xbd\xb8\xb9\xc8\xad\xc9\xd5\xca\xcb\xd6\xd7\xd8\xd9\xda\xfc\xdb\xdc\xdd\xde\xdf\xcc",
+    i
+  )
+}
+
+// How many bits the code of the byte `i` has.
+fn hpack.size(i: i64) -> i64 {
+  text.byte_at(
+    "\x0d\x17\x1c\x1c\x1c\x1c\x1c\x1c\x1c\x18\x1e\x1c\x1c\x1e\x1c\x1c\x1c\x1c\x1c\x1c\x1c\x1c\x1e\x1c\x1c\x1c\x1c\x1c\x1c\x1c\x1c\x1c\x06\x0a\x0a\x0c\x0d\x06\x08\x0b\x0a\x0a\x08\x0b\x08\x06\x06\x06\x05\x05\x05\x06\x06\x06\x06\x06\x06\x06\x07\x08\x0f\x06\x0c\x0a\x0d\x06\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x08\x07\x08\x0d\x13\x0d\x0e\x06\x0f\x05\x06\x05\x06\x05\x06\x06\x06\x05\x07\x07\x06\x06\x06\x05\x06\x07\x06\x05\x05\x06\x07\x07\x07\x07\x07\x0f\x0b\x0e\x0d\x1c\x14\x16\x14\x14\x16\x16\x16\x17\x16\x17\x17\x17\x17\x17\x18\x17\x18\x18\x16\x17\x18\x17\x17\x17\x17\x15\x16\x17\x16\x17\x17\x18\x16\x15\x14\x16\x16\x17\x17\x15\x17\x16\x16\x18\x15\x16\x17\x17\x15\x15\x16\x15\x17\x16\x17\x17\x14\x16\x16\x16\x17\x16\x16\x17\x1a\x1a\x14\x13\x16\x17\x16\x19\x1a\x1a\x1a\x1b\x1b\x1a\x18\x19\x13\x15\x1a\x1b\x1b\x1a\x1b\x18\x15\x15\x1a\x1a\x1c\x1b\x1b\x1b\x14\x18\x14\x15\x16\x15\x15\x17\x16\x16\x19\x19\x18\x18\x1a\x17\x1a\x1b\x1a\x1a\x1b\x1b\x1b\x1b\x1b\x1c\x1b\x1b\x1b\x1b\x1b\x1a",
+    i
+  )
+}
+
+// Codes of one length: `first` is the first of them and has the number `rank`.
+type hpack.Group { group(size: i64, first: i64, rank: i64) }
+
+// The codes to which the number `i` belongs.
+fn hpack.group_of(i: i64) -> hpack.Group {
+  if i < 10 {
+    hpack.Group.group(5, 0, 0)
+  } else if i < 36 {
+    hpack.Group.group(6, 20, 10)
+  } else if i < 68 {
+    hpack.Group.group(7, 92, 36)
+  } else if i < 74 {
+    hpack.Group.group(8, 248, 68)
+  } else if i < 79 {
+    hpack.Group.group(10, 1016, 74)
+  } else if i < 82 {
+    hpack.Group.group(11, 2042, 79)
+  } else if i < 84 {
+    hpack.Group.group(12, 4090, 82)
+  } else if i < 90 {
+    hpack.Group.group(13, 8184, 84)
+  } else if i < 92 {
+    hpack.Group.group(14, 16380, 90)
+  } else if i < 95 {
+    hpack.Group.group(15, 32764, 92)
+  } else if i < 98 {
+    hpack.Group.group(19, 524272, 95)
+  } else if i < 106 {
+    hpack.Group.group(20, 1048550, 98)
+  } else if i < 119 {
+    hpack.Group.group(21, 2097116, 106)
+  } else if i < 145 {
+    hpack.Group.group(22, 4194258, 119)
+  } else if i < 174 {
+    hpack.Group.group(23, 8388568, 145)
+  } else if i < 186 {
+    hpack.Group.group(24, 16777194, 174)
+  } else if i < 190 {
+    hpack.Group.group(25, 33554412, 186)
+  } else if i < 205 {
+    hpack.Group.group(26, 67108832, 190)
+  } else if i < 224 {
+    hpack.Group.group(27, 134217694, 205)
+  } else if i < 253 {
+    hpack.Group.group(28, 268435426, 224)
+  } else {
+    hpack.Group.group(30, 1073741820, 253)
+  }
+}
+
+// The codes to which the one belongs with which the 30 bits `x` begin.
+fn hpack.group_at(x: i64) -> hpack.Group {
+  if x < 335544320 {
+    hpack.Group.group(5, 0, 0)
+  } else if x < 771751936 {
+    hpack.Group.group(6, 20, 10)
+  } else if x < 1040187392 {
+    hpack.Group.group(7, 92, 36)
+  } else if x < 1065353216 {
+    hpack.Group.group(8, 248, 68)
+  } else if x < 1070596096 {
+    hpack.Group.group(10, 1016, 74)
+  } else if x < 1072168960 {
+    hpack.Group.group(11, 2042, 79)
+  } else if x < 1072693248 {
+    hpack.Group.group(12, 4090, 82)
+  } else if x < 1073479680 {
+    hpack.Group.group(13, 8184, 84)
+  } else if x < 1073610752 {
+    hpack.Group.group(14, 16380, 90)
+  } else if x < 1073709056 {
+    hpack.Group.group(15, 32764, 92)
+  } else if x < 1073715200 {
+    hpack.Group.group(19, 524272, 95)
+  } else if x < 1073723392 {
+    hpack.Group.group(20, 1048550, 98)
+  } else if x < 1073730048 {
+    hpack.Group.group(21, 2097116, 106)
+  } else if x < 1073736704 {
+    hpack.Group.group(22, 4194258, 119)
+  } else if x < 1073740416 {
+    hpack.Group.group(23, 8388568, 145)
+  } else if x < 1073741184 {
+    hpack.Group.group(24, 16777194, 174)
+  } else if x < 1073741312 {
+    hpack.Group.group(25, 33554412, 186)
+  } else if x < 1073741552 {
+    hpack.Group.group(26, 67108832, 190)
+  } else if x < 1073741704 {
+    hpack.Group.group(27, 134217694, 205)
+  } else if x < 1073741820 {
+    hpack.Group.group(28, 268435426, 224)
+  } else {
+    hpack.Group.group(30, 1073741820, 253)
+  }
+}
+
+// How many bytes `s` takes in these codes.
+proc hpack.packed_size(ref s: Str) -> i64 {
+  loop (i: i64 = 0, bits: i64 = 0) -> i64 {
+    if i < Str.len(s) {
+      continue(i + 1, bits + hpack.size(text.byte_at(s, i)))
+    } else {
+      break(i64.shr_u(bits + 7, 3))
+    }
+  }
+}
+
+// The codes of the bytes of `s`, and ones up to the end of the last byte.
+proc hpack.pack(onto: Str, ref s: Str) -> Str {
+  loop (i: i64 = 0, onto: Str = onto, x: i64 = 0, n: i64 = 0) -> Str {
+    if 8 <= n {
+      let n = n - 8;
+      let b = i64.shr_u(x, n);
+      continue(i, text.push_byte(onto, b), x - i64.shl(b, n), n)
+    } else if i < Str.len(s) {
+      let rank = hpack.rank(text.byte_at(s, i));
+      let group(size, first, from) = hpack.group_of(rank);
+      continue(i + 1, onto, i64.shl(x, size) + first + rank - from, n + size)
+    } else if 0 < n {
+      break(text.push_byte(onto, i64.shl(x + 1, 8 - n) - 1))
+    } else {
+      break(onto)
+    }
+  }
+}
+
+type hpack.Text : Own { ok(s: Str), bad }
+
+// The bytes whose codes are in `s[from .. to]`.
+proc hpack.unpack(ref s: Str, from: i64, to: i64) -> hpack.Text {
+  loop (i: i64 = from, x: i64 = 0, n: i64 = 0, out: Str = "") -> hpack.Text {
+    if n < 30 && i < to {
+      continue(i + 1, 256 * x + text.byte_at(s, i), n + 8, out)
+    } else {
+      // The next 30 bits, with ones where there are none.
+      let next = if n < 30 { i64.shl(x + 1, 30 - n) - 1 } else { i64.shr_u(x, n - 30) };
+      let group(size, first, from) = hpack.group_at(next);
+      if n < size {
+        // The end: less than a byte, and all ones.
+        if n < 8 && x + 1 == i64.shl(1, n) {
+          break(hpack.Text.ok(out))
+        } else {
+          Str.drop(out);
+          break(hpack.Text.bad)
+        }
+      } else {
+        let code = i64.shr_u(x, n - size);
+        let rank = from + code - first;
+        if rank < 256 {
+          continue(i, x - i64.shl(code, n - size), n - size, text.push_byte(out, hpack.byte(rank)))
+        } else {
+          // The code for the end is never in a text.
+          Str.drop(out);
+          break(hpack.Text.bad)
+        }
+      }
+    }
+  }
+}
+
+// `s` with its length before it, in the shorter of the two forms.
+proc hpack.push_text(onto: Str, ref s: Str) -> Str {
+  let n = Str.len(s);
+  let m = hpack.packed_size(s);
+  if m < n {
+    hpack.pack(hpack.push_number(onto, 128, 127, m), s)
+  } else {
+    Str.concat(hpack.push_number(onto, 0, 127, n), s)
+  }
+}
+
+// ----- The table -----
+
+// The fields that every table has, from 1 to 61 (RFC 7541, appendix A).
+fn hpack.static_name(i: i64) -> Str {
+  match i {
+    1 => ":authority",
+    2 => ":method",
+    3 => ":method",
+    4 => ":path",
+    5 => ":path",
+    6 => ":scheme",
+    7 => ":scheme",
+    8 => ":status",
+    9 => ":status",
+    10 => ":status",
+    11 => ":status",
+    12 => ":status",
+    13 => ":status",
+    14 => ":status",
+    15 => "accept-charset",
+    16 => "accept-encoding",
+    17 => "accept-language",
+    18 => "accept-ranges",
+    19 => "accept",
+    20 => "access-control-allow-origin",
+    21 => "age",
+    22 => "allow",
+    23 => "authorization",
+    24 => "cache-control",
+    25 => "content-disposition",
+    26 => "content-encoding",
+    27 => "content-language",
+    28 => "content-length",
+    29 => "content-location",
+    30 => "content-range",
+    31 => "content-type",
+    32 => "cookie",
+    33 => "date",
+    34 => "etag",
+    35 => "expect",
+    36 => "expires",
+    37 => "from",
+    38 => "host",
+    39 => "if-match",
+    40 => "if-modified-since",
+    41 => "if-none-match",
+    42 => "if-range",
+    43 => "if-unmodified-since",
+    44 => "last-modified",
+    45 => "link",
+    46 => "location",
+    47 => "max-forwards",
+    48 => "proxy-authenticate",
+    49 => "proxy-authorization",
+    50 => "range",
+    51 => "referer",
+    52 => "refresh",
+    53 => "retry-after",
+    54 => "server",
+    55 => "set-cookie",
+    56 => "strict-transport-security",
+    57 => "transfer-encoding",
+    58 => "user-agent",
+    59 => "vary",
+    60 => "via",
+    61 => "www-authenticate",
+    _ => "",
+  }
+}
+
+fn hpack.static_value(i: i64) -> Str {
+  match i {
+    2 => "GET",
+    3 => "POST",
+    4 => "/",
+    5 => "/index.html",
+    6 => "http",
+    7 => "https",
+    8 => "200",
+    9 => "204",
+    10 => "206",
+    11 => "304",
+    12 => "400",
+    13 => "404",
+    14 => "500",
+    16 => "gzip, deflate",
+    _ => "",
+  }
+}
+
+// The entries with a name of `n` bytes, each name once.
+fn hpack.static_with(n: i64) -> Str {
+  match n {
+    3 => "\x15\x3c",
+    4 => "\x21\x22\x25\x26\x2d\x3b",
+    5 => "\x04\x16\x32",
+    6 => "\x13\x20\x23\x36",
+    7 => "\x02\x06\x08\x24\x33\x34",
+    8 => "\x27\x2a\x2e",
+    10 => "\x01\x37\x3a",
+    11 => "\x35",
+    12 => "\x1f\x2f",
+    13 => "\x12\x17\x18\x1e\x29\x2c",
+    14 => "\x0f\x1c",
+    15 => "\x10\x11",
+    16 => "\x1a\x1b\x1d\x3d",
+    17 => "\x28\x39",
+    18 => "\x30",
+    19 => "\x19\x2b\x31",
+    25 => "\x38",
+    27 => "\x14",
+    _ => "",
+  }
+}
+
+// The first of these entries with this name, or 0.
+proc hpack.static_named(ref name: Str) -> i64 {
+  let those = hpack.static_with(Str.len(name));
+  let r = loop (i: i64 = 0) -> i64 {
+    let k = text.byte_at(those, i);
+    if k < 0 {
+      break(0)
+    } else {
+      let other = hpack.static_name(k);
+      let same = text.compare(name, other) == 0;
+      Str.drop(other);
+      if same { break(k) } else { continue(i + 1) }
+    }
+  };
+  Str.drop(those);
+  r
+}
+
+// How many entries from `k` on have the same name.
+fn hpack.values(k: i64) -> i64 {
+  if k == 2 || k == 4 || k == 6 { 2 } else if k == 8 { 7 } else { 1 }
+}
+
+// The entry with this value among those that have the name of entry `k`, or 0.
+proc hpack.static_valued(k: i64, ref value: Str) -> i64 {
+  if k == 0 || 16 < k || Str.len(value) == 0 {
+    0
+  } else {
+    let end = k + hpack.values(k);
+    loop (i: i64 = k) -> i64 {
+      if i < end {
+        let other = hpack.static_value(i);
+        let same = text.compare(value, other) == 0;
+        Str.drop(other);
+        if same { break(i) } else { continue(i + 1) }
+      } else {
+        break(0)
+      }
+    }
+  }
+}
+
+// A field in the table: its name begins at `at` in the text of the table, and the value is behind it.
+type hpack.Entry { entry(at: i64, name: i64, value: i64) }
+
+// What an entry counts (RFC 7541, 4.1).
+fn hpack.weight(e: hpack.Entry) -> i64 { e.name + e.value + 32 }
+
+// The fields that were sent. Those before `first` are gone. `size` is what the others count, at most `limit`. `least`: the smallest limit that the other
+// side has not been told yet, or -1.
+type hpack.Table : Own {
+  mk(s: Str, v: vec.Vec(hpack.Entry), first: i64, size: i64, limit: i64, least: i64),
+}
+
+proc hpack.table(limit: i64) -> hpack.Table { hpack.Table.mk("", vec.new(), 0, 0, limit, -1) }
+
+proc hpack.drop(t: hpack.Table) {
+  let mk(s, v, first, size, limit, least) = t;
+  Str.drop(s);
+  vec.drop(v)
+}
+
+// How many fields there are.
+fn hpack.count(ref t: hpack.Table) -> i64 { vec.len(t.v) - t.first }
+
+fn hpack.entry(ref v: vec.Vec(hpack.Entry), i: i64) -> hpack.Entry {
+  if 0 <= i && i < vec.len(v) { vec.at(v, i) } else { hpack.Entry.entry(0, 0, 0) }
+}
+
+type hpack.Left { left(first: i64, size: i64) }
+
+// Lets the oldest go until all of them count at most `most`.
+proc hpack.shrink(t: hpack.Table, most: i64) -> hpack.Table {
+  let mk(s, v, first, size, limit, least) = t;
+  let left(first, size) = loop (first: i64 = first, size: i64 = size) -> hpack.Left {
+    if most < size && first < vec.len(v) {
+      continue(first + 1, size - hpack.weight(hpack.entry(v, first)))
+    } else {
+      break(hpack.Left.left(first, size))
+    }
+  };
+  if first == vec.len(v) {
+    vec.drop(v);
+    hpack.Table.mk(text.clear(s), vec.new(), 0, 0, limit, least)
+  } else {
+    hpack.Table.mk(s, v, first, size, limit, least)
+  }
+}
+
+// Frees the place of those that are gone, when it is more than that of the others.
+proc hpack.tidy(t: hpack.Table) -> hpack.Table {
+  let mk(s, v, first, size, limit, least) = t;
+  if first < 64 || vec.len(v) < 2 * first {
+    hpack.Table.mk(s, v, first, size, limit, least)
+  } else {
+    let from = match hpack.entry(v, first) { entry(at, name, value) => at };
+    let w = loop (
+      i: i64 = first, w: vec.Vec(hpack.Entry) = vec.with_capacity(vec.len(v) - first)
+    ) -> vec.Vec(hpack.Entry) {
+      if i < vec.len(v) {
+        let entry(at, name, value) = hpack.entry(v, i);
+        continue(i + 1, vec.push(w, hpack.Entry.entry(at - from, name, value)))
+      } else {
+        break(w)
+      }
+    };
+    vec.drop(v);
+    let rest = text.slice(s, from, Str.len(s));
+    Str.drop(s);
+    hpack.Table.mk(rest, w, 0, size, limit, least)
+  }
+}
+
+// Adds a field. One that counts more than the limit empties the table.
+proc hpack.add(t: hpack.Table, ref name: Str, ref value: Str) -> hpack.Table {
+  let e = hpack.Entry.entry(0, Str.len(name), Str.len(value));
+  let n = hpack.weight(e);
+  if t.limit < n {
+    hpack.shrink(t, 0)
+  } else {
+    let most = t.limit - n;
+    let mk(s, v, first, size, limit, least) = hpack.tidy(hpack.shrink(t, most));
+    let e = hpack.Entry.entry(Str.len(s), Str.len(name), Str.len(value));
+    let s = Str.concat(Str.concat(s, name), value);
+    hpack.Table.mk(s, vec.push(v, e), first, size + n, limit, least)
+  }
+}
+
+// The other side allows another size for what we send. The next block says so.
+proc hpack.resize(t: hpack.Table, limit: i64) -> hpack.Table {
+  let mk(s, v, first, size, old, least) = hpack.shrink(t, limit);
+  if limit == old {
+    hpack.Table.mk(s, v, first, size, old, least)
+  } else {
+    hpack.Table.mk(
+      s, v, first, size, limit, if 0 <= least && least < limit { least } else { limit }
+    )
+  }
+}
+
+// ----- Writing -----
+
+type hpack.Packed : Own { packed(t: hpack.Table, s: Str) }
+
+// What becomes of a field: 0: it is not put into the table, since it is another each time; 1: it is; 2: it is a secret, and nobody on the way may put it into a
+// table either, where its length would tell whether a guess was right (RFC 7541, 7.1).
+proc hpack.manner(ref name: Str) -> i64 {
+  let is = fn(what: Str) => {
+    let r = Str.eq(name, what);
+    Str.drop(what);
+    r
+  };
+  match Str.len(name) {
+    3 => if is("age") { 0 } else { 1 },
+    4 => if is("date") || is("etag") { 0 } else { 1 },
+    5 => if is(":path") || is("range") { 0 } else { 1 },
+    6 => if is("cookie") { 2 } else { 1 },
+    8 => if is("location") { 0 } else { 1 },
+    10 => if is("set-cookie") { 2 } else { 1 },
+    13 => if is("authorization") {
+      2
+    } else if is("content-range") || is("last-modified") || is("if-none-match") {
+      0
+    } else {
+      1
+    },
+    14 => if is("content-length") { 0 } else { 1 },
+    17 => if is("if-modified-since") { 0 } else { 1 },
+    19 => if is("proxy-authorization") { 2 } else { 1 },
+    _ => 1,
+  }
+}
+
+// Where a field is in the table: `whole` with this value, `named` with the name at least; 0: nowhere.
+type hpack.Found { found(whole: i64, named: i64) }
+
+proc hpack.find(ref t: hpack.Table, ref name: Str, ref value: Str) -> hpack.Found {
+  let k = hpack.static_named(name);
+  let whole = hpack.static_valued(k, value);
+  if whole != 0 {
+    hpack.Found.found(whole, k)
+  } else {
+    let n = Str.len(name);
+    let m = Str.len(value);
+    let last = vec.len(t.v) - 1;
+    loop (i: i64 = last, named: i64 = k) -> hpack.Found {
+      if i < t.first {
+        break(hpack.Found.found(0, named))
+      } else {
+        let entry(at, a, b) = hpack.entry(t.v, i);
+        if a == n && text.matches_at(t.s, name, at) {
+          let index = 62 + last - i;
+          if b == m && text.matches_at(t.s, value, at + n) {
+            break(hpack.Found.found(index, index))
+          } else {
+            continue(i - 1, if named == 0 { index } else { named })
+          }
+        } else {
+          continue(i - 1, named)
+        }
+      }
+    }
+  }
+}
+
+// The beginning of a block: whether the size of the table has changed.
+proc hpack.begin(t: hpack.Table, onto: Str) -> hpack.Packed {
+  let mk(s, v, first, size, limit, least) = t;
+  let onto = if least < 0 {
+    onto
+  } else {
+    // When it was smaller in between, that has to be said too: it has emptied the table.
+    let onto = if least < limit { hpack.push_number(onto, 32, 31, least) } else { onto };
+    hpack.push_number(onto, 32, 31, limit)
+  };
+  hpack.Packed.packed(hpack.Table.mk(s, v, first, size, limit, -1), onto)
+}
+
+// Appends a field to a block. The name has to be in lower case.
+proc hpack.put(t: hpack.Table, onto: Str, ref name: Str, ref value: Str) -> hpack.Packed {
+  let manner = hpack.manner(name);
+  let found(whole, named) = hpack.find(t, name, value);
+  if whole != 0 && manner != 2 {
+    hpack.Packed.packed(t, hpack.push_number(onto, 128, 127, whole))
+  } else {
+    let keeps = manner == 1 && Str.len(name) + Str.len(value) < 1024;
+    let onto = if keeps {
+      hpack.push_number(onto, 64, 63, named)
+    } else {
+      hpack.push_number(onto, if manner == 2 { 16 } else { 0 }, 15, named)
+    };
+    let onto = if named == 0 { hpack.push_text(onto, name) } else { onto };
+    let onto = hpack.push_text(onto, value);
+    hpack.Packed.packed(if keeps { hpack.add(t, name, value) } else { t }, onto)
+  }
+}
+
+// ----- Reading -----
+
+// The fields of a block, the last one first.
+type hpack.Fields : Own { nil, cons(name: Str, value: Str, rest: hpack.Fields) }
+
+fn hpack.is_empty(ref fs: hpack.Fields) -> Bool {
+  match fs {
+    nil => true,
+    cons(name, value, rest) => false,
+  }
+}
+
+proc hpack.drop_fields(fs: hpack.Fields) {
+  loop (fs: hpack.Fields = fs) -> Unit {
+    match fs {
+      nil => break(Unit.unit),
+      cons(name, value, rest) => {
+        Str.drop(name);
+        Str.drop(value);
+        continue(rest)
+      },
+    }
+  }
+}
+
+proc hpack.reverse(fs: hpack.Fields) -> hpack.Fields {
+  loop (fs: hpack.Fields = fs, onto: hpack.Fields = hpack.Fields.nil) -> hpack.Fields {
+    match fs {
+      nil => break(onto),
+      cons(name, value, rest) => continue(rest, hpack.Fields.cons(name, value, onto)),
+    }
+  }
+}
+
+type hpack.Read : Own {
+  // `fits`: whether they were within the limits. If not there are no fields, but the table is as the other side has it.
+  ok(t: hpack.Table, fs: hpack.Fields, fits: Bool),
+  // It is no block. The connection cannot go on, since the tables are not the same any more.
+  bad(t: hpack.Table),
+}
+
+// Entry `i` of both tables; an empty name when there is none.
+proc hpack.name_at(ref t: hpack.Table, i: i64) -> Str {
+  if i < 62 {
+    hpack.static_name(i)
+  } else {
+    let k = vec.len(t.v) + 61 - i;
+    if k < t.first {
+      ""
+    } else {
+      let entry(at, name, value) = hpack.entry(t.v, k);
+      text.slice(t.s, at, at + name)
+    }
+  }
+}
+
+proc hpack.value_at(ref t: hpack.Table, i: i64) -> Str {
+  if i < 62 {
+    hpack.static_value(i)
+  } else {
+    let entry(at, name, value) = hpack.entry(t.v, vec.len(t.v) + 61 - i);
+    text.slice(t.s, at + name, at + name + value)
+  }
+}
+
+// What entry `i` counts, or 0 when there is none.
+proc hpack.weight_at(ref t: hpack.Table, i: i64) -> i64 {
+  if i < 1 {
+    0
+  } else if i < 62 {
+    let name = hpack.static_name(i);
+    let value = hpack.static_value(i);
+    let n = Str.len(name) + Str.len(value) + 32;
+    Str.drop(name);
+    Str.drop(value);
+    n
+  } else {
+    let k = vec.len(t.v) + 61 - i;
+    if k < t.first { 0 } else { hpack.weight(hpack.entry(t.v, k)) }
+  }
+}
+
+type hpack.Word : Own { ok(s: Str, to: i64), bad }
+
+// The text at `at`.
+proc hpack.text(ref s: Str, at: i64) -> hpack.Word {
+  let number(n, to) = hpack.number(s, at, 127);
+  if n < 0 || Str.len(s) - to < n {
+    hpack.Word.bad
+  } else if text.byte_at(s, at) < 128 {
+    hpack.Word.ok(text.slice(s, to, to + n), to + n)
+  } else {
+    match hpack.unpack(s, to, to + n) {
+      ok(x) => hpack.Word.ok(x, to + n),
+      bad => hpack.Word.bad,
+    }
+  }
+}
+
+// Reads a block. All fields together may count `room`, each its bytes and 32 more, and there may be `count` of them. `most`: the size of the table that the
+// other side was allowed.
+proc hpack.read(t: hpack.Table, ref s: Str, room: i64, count: i64, most: i64) -> hpack.Read {
+  loop (
+    at: i64 = 0, t: hpack.Table = t, fs: hpack.Fields = hpack.Fields.nil, room: i64 = room,
+    count: i64 = count, begun: Bool = false
+  ) -> hpack.Read {
+    let b = text.byte_at(s, at);
+    if b < 0 {
+      if room < 0 || count < 0 {
+        hpack.drop_fields(fs);
+        break(hpack.Read.ok(t, hpack.Fields.nil, false))
+      } else {
+        break(hpack.Read.ok(t, fs, true))
+      }
+    } else if 128 <= b {
+      // A whole field of the table.
+      let number(i, to) = hpack.number(s, at, 127);
+      let n = if i < 0 { 0 } else { hpack.weight_at(t, i) };
+      if n == 0 {
+        hpack.drop_fields(fs);
+        break(hpack.Read.bad(t))
+      } else if room < n || count <= 0 {
+        // What does not fit is not copied: a block of a few bytes could else fill the memory.
+        continue(to, t, fs, -1, count, true)
+      } else {
+        let name = hpack.name_at(t, i);
+        let value = hpack.value_at(t, i);
+        continue(to, t, hpack.Fields.cons(name, value, fs), room - n, count - 1, true)
+      }
+    } else if 32 <= b && b < 64 {
+      let number(n, to) = hpack.number(s, at, 31);
+      if n < 0 || most < n || begun {
+        hpack.drop_fields(fs);
+        break(hpack.Read.bad(t))
+      } else {
+        let mk(s, v, first, size, limit, least) = hpack.shrink(t, n);
+        continue(to, hpack.Table.mk(s, v, first, size, n, least), fs, room, count, false)
+      }
+    } else {
+      let keeps = 64 <= b;
+      let number(i, to) = hpack.number(s, at, if keeps { 63 } else { 15 });
+      let name = if i < 0 {
+        hpack.Word.bad
+      } else if i == 0 {
+        hpack.text(s, to)
+      } else if hpack.weight_at(t, i) == 0 {
+        hpack.Word.bad
+      } else {
+        hpack.Word.ok(hpack.name_at(t, i), to)
+      };
+      let ok(name, to) = name else {
+        bad => {
+          hpack.drop_fields(fs);
+          break(hpack.Read.bad(t))
+        },
+      };
+      let ok(value, to) = hpack.text(s, to) else {
+        bad => {
+          Str.drop(name);
+          hpack.drop_fields(fs);
+          break(hpack.Read.bad(t))
+        },
+      };
+      let n = Str.len(name) + Str.len(value) + 32;
+      let t = if keeps { hpack.add(t, name, value) } else { t };
+      if room < n || count <= 0 {
+        Str.drop(name);
+        Str.drop(value);
+        continue(to, t, fs, -1, count, true)
+      } else {
+        continue(to, t, hpack.Fields.cons(name, value, fs), room - n, count - 1, true)
+      }
+    }
+  }
+}

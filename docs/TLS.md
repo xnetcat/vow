@@ -181,7 +181,7 @@ goodbye.
 | Key exchange | X25519 together with ML-KEM-768 (`X25519MLKEM768`); X25519; P-256. A client sends keys for the first two |
 | Signatures of either side | ECDSA with P-256 and P-384, Ed25519, RSA-PSS |
 | Signatures in certificates | the same, and RSA PKCS #1 v1.5; with SHA-256, SHA-384 or SHA-512 |
-| Extensions | the server's name (SNI), protocols (ALPN: `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
+| Extensions | the server's name (SNI), protocols (ALPN: `h2` and `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
 | After the handshake | new keys (KeyUpdate) when asked and after 8,388,608 records; one ticket for each connection; the goodbye (`close_notify`) in both directions |
 
 With ML-KEM a recording of today cannot be read by somebody who has a large quantum computer one day, as long as either of the two
