@@ -34,6 +34,7 @@
 //!   erased type by the same test and any other value always.
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
 //! - **Recursion under a constructor**, `cons(x, f(rest))`, becomes a loop (see [`holes`]).
+//! - **Tail calls between functions** that call each other become jumps (see [`jumps`]).
 //! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
 //! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
 //! - **Stored functions** are data, and a call of one looks at what it is (see [`stored`]).
@@ -50,6 +51,7 @@ mod constant;
 mod funcs;
 mod holes;
 mod host;
+mod jumps;
 mod kept;
 mod narrow;
 mod par;
@@ -224,7 +226,7 @@ struct View {
     /// `export` functions are compiled.
     exports: bool,
     threads: Threads,
-    /// Recursion under a constructor becomes a loop ([`holes`]).
+    /// Recursion under a constructor becomes a loop ([`holes`]), and tail calls in a cycle become jumps ([`jumps`]).
     holes: bool,
 }
 
@@ -358,6 +360,7 @@ fn lower_with(
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
     let data = l.fns.data();
     let places = l.sites.map_or(Vec::new(), |s| s.list);
+    let runtime = l.fns.runtime();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
     let mut program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has) = (l.main_span, l.concurrency);
@@ -373,6 +376,16 @@ fn lower_with(
         checked = vow_backend::validate(&program);
         if over(&checked) {
             holes::undo(&mut program, &mut filled, None);
+            checked = vow_backend::validate(&program);
+        }
+    }
+    if checked.is_ok() && view.holes {
+        jumps::straighten(&mut program);
+        let before = program.clone();
+        // A program must not stop compiling for this either.
+        if jumps::join(&mut program, &runtime) && over(&vow_backend::validate(&program)) {
+            program = before;
+        } else {
             checked = vow_backend::validate(&program);
         }
     }

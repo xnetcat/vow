@@ -1065,8 +1065,8 @@ proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
    argument (`E1010`), and nothing is known about a result besides its type.
 4. Members may have type parameters. At run time each gets the instances that it is called at; members that call each other at ever larger
    types are `E3013`.
-5. Of the calls in a group none is guaranteed not to grow the stack, except those of a proc to itself that 9.1 lists. A state
-   machine that has to run for ever is one proc with the state as a parameter, not one proc for each state.
+5. A call in tail position to a member is a jump and takes no stack (9.1), so a state machine that has to run for ever can be one proc for
+   each state.
 
 It is written as a group, and not found out from the calls, so that the order of the declarations keeps its meaning: what is not
 in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
@@ -1972,7 +1972,7 @@ values of the types of `std/fun.vow` (5.7).
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
-Two kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
+Three kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
 
 1. A call in tail position to the enclosing function itself.
 2. A call to the enclosing function whose result goes straight into a constructor in tail position: `cons(x, f(rest))`, also
@@ -1990,8 +1990,14 @@ Two kinds of recursive calls are guaranteed not to grow the stack, so they may r
    Nothing else changes: a program has no name for the value that is not complete yet, so no part of it, no other thread and no
    `extern proc` can look at it, and if the memory runs out in the middle the program ends as it always does.
 
-Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) and a tail call to another proc of the
-same group (5.9) included, may use stack space,
+3. A call in tail position to a proc of the same group (5.9), so a state machine can be one proc for each state and run for ever. A loop at the
+   end of a proc counts, too: `loop (..) { .. break(f(x)) }`. The procs that call each other in this way are compiled as one, with a number that
+   says which of them runs, on every target and also with `--no-opt`.
+
+For 1 and 3 the call is in tail position also as `let r = f(x); r`, and as the last statement `f(x);` of a proc without a result. A group that is
+as one proc beyond a limit of the backends (`E3012`: more than 1,000 parameters, for example) keeps its calls.
+
+Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) included, may use stack space,
 as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
 native executable that overflows it prints `stack overflow: the recursion is too deep` on the
 standard error and is killed by `SIGSEGV` (status 139 in a shell). `web/vow.js` prints the same and gives the status 139 for `main` in every WebAssembly

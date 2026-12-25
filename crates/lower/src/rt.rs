@@ -155,7 +155,7 @@ mod vec;
 
 pub(crate) use vec::vec_stride;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::types::Types;
 use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
@@ -483,6 +483,11 @@ impl FnTable {
 
     pub(crate) fn define(&mut self, id: FuncId, f: Func) {
         self.funcs[id.0 as usize] = Some(f);
+    }
+
+    /// The functions that [`FnTable::memo`] made.
+    pub(crate) fn runtime(&self) -> HashSet<FuncId> {
+        self.memo.values().copied().collect()
     }
 
     /// The runtime function named `key`, built by `build` (given its own id, for self
