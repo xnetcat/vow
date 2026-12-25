@@ -16,13 +16,17 @@ mod habits;
 mod hoist;
 mod implied;
 mod lexer;
+mod lines;
 mod notes;
 mod par;
 mod parser;
 mod patterns;
 mod resolve;
+mod rounds;
 mod services;
+mod short;
 mod similar;
+mod unique;
 mod walk;
 
 use derive::TypeInfo;

@@ -493,6 +493,11 @@ fn decl_hash_ignores_spans_and_binder_names() {
     changed.body = ap(x("Nat.succ"), vec![x("m")]).core(&mut vec!["n".into(), "m".into()]);
     assert_ne!(h1, decl_hash(&Decl::Fn(changed), &nat_hash));
     assert_eq!(deps(&Decl::Fn(f)), vec!["Nat".into(), "Nat.succ".into()] as Vec<vow_core::Name>);
+    // The names of fields are no binder names: `x.f` finds one by its name.
+    let Decl::Data(mut d) = nat() else { panic!() };
+    let before = decl_hash(&Decl::Data(d.clone()), &|_| None);
+    d.ctors[1].fields[0].name = "renamed".into();
+    assert_ne!(before, decl_hash(&Decl::Data(d), &|_| None));
     // Data types do not depend on their own constructors.
     assert!(deps(&nat()).is_empty());
 }
@@ -564,6 +569,10 @@ fn pretty_printing() {
     assert_eq!(pretty(&x("Bool.true").closed(), &[]), "true");
     assert_eq!(pretty(&ty(2).closed(), &[]), "Type(2)");
     assert_eq!(pretty(&idx(4).closed(), &[]), "#4");
+    // `==` whose types are not known yet binds like the one between numbers.
+    let same = Rc::new(Term::ByType { form: vow_core::Form::Equal, args: [int(1).closed(), int(2).closed()], span: Span::NONE });
+    let sum = Rc::new(Term::ByType { form: vow_core::Form::Equal, args: [same.clone(), same.clone()], span: Span::NONE });
+    assert_eq!((pretty(&same, &[]).as_str(), pretty(&sum, &[]).as_str()), ("1 == 2", "(1 == 2) == (1 == 2)"));
 }
 
 #[test]

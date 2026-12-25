@@ -173,7 +173,7 @@ fn an_update_replaces_the_executable() {
     assert!(beside.join(".cargo-lock").is_file(), "{}", beside.display());
 }
 
-/// What bash offers for a line.
+/// What bash offers for a line, sorted: files come in the order of the directory, and bash sorts what it shows.
 fn offered(script: &Path, words: &[&str]) -> Vec<String> {
     let words: Vec<String> = words.iter().map(|w| format!("'{w}'")).collect();
     let line = format!(
@@ -184,7 +184,9 @@ fn offered(script: &Path, words: &[&str]) -> Vec<String> {
     );
     let out = run_cmd(Command::new("bash").args(["--norc", "-c", &line]).current_dir(script.parent().expect("a directory")), LIMIT);
     assert_eq!(out.stderr, "");
-    out.stdout.lines().filter(|l| !l.is_empty()).map(String::from).collect()
+    let mut all: Vec<String> = out.stdout.lines().filter(|l| !l.is_empty()).map(String::from).collect();
+    all.sort();
+    all
 }
 
 #[test]
@@ -215,7 +217,7 @@ fn shells_complete_commands_options_and_files() {
     assert_eq!(offered(&script, &["vow", "pro"]), ["profile"]);
     assert_eq!(offered(&script, &["vow", "test", "--fi"]), ["--filter"]);
     assert_eq!(offered(&script, &["vow", "check", "--ta"]), [""; 0]);
-    assert_eq!(offered(&script, &["vow", "build", "--target", "li"]), ["linux-x86_64", "linux-arm64"]);
+    assert_eq!(offered(&script, &["vow", "build", "--target", "li"]), ["linux-arm64", "linux-x86_64"]);
     assert_eq!(offered(&script, &["vow", "check", "m"]), ["main.vow", "more"]);
     assert_eq!(offered(&script, &["vow", "check", "a"]), ["a b.vow"]);
     assert_eq!(offered(&script, &["vow", "run", "main.vow", "--", "main."]), ["main.txt", "main.vow"]);

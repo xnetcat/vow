@@ -137,6 +137,63 @@ fn each_rule_finds_and_fixes() {
     ]);
 }
 
+/// The same rules in a `for`, with refinement types, ranges and `with`.
+#[test]
+fn short_forms_have_the_same_rules() {
+    let vec = "import \"std/vec.vow\";\n\n";
+    let each = |head: &str| {
+        format!("{vec}proc f(ref v: vec.Vec(i64), n: i64) {{\n  print(vec.len(v) + n);\n  {head} {{ print(1) }}\n}}\n\nproc main() {{\n  let v = vec.push(vec.new(i64), 7);\n  f(v, 2);\n  vec.drop(v);\n}}\n")
+    };
+    let (numbers, elements) = (each("for i in 0..n"), each("for x in v"));
+    let clone = "proc main() {\n  for i in 0..3 with n: i64 = 0 {\n    let s = Str.clone(\"abc\");\n    print(s);\n    Str.drop(s);\n    n + i\n  };\n  print(1);\n}\n";
+    let once = "proc main() {\n  let s = Str.clone(\"abc\");\nfor i in 0..3 with n: i64 = 0 {\n    print(s);\n    n + i\n  };\nStr.drop(s);\n  print(1);\n}\n";
+    let month = "type Month = i64 where 1 <= self && self <= 12;\n\n";
+    let known = format!("{month}fn f(m: Month) -> i64 {{\n  if m in 0..=12 {{ 1 }} else {{ 2 }}\n}}\n\nproc main() {{ print(f(3)); }}\n");
+    let short = format!("{month}fn f(m: Month) -> i64 {{\n  1\n}}\n\nproc main() {{ print(f(3)); }}\n");
+    let changed = "type P { p(x: i64, y: i64) }\n\nproc f(a: P) -> P { a with { x = a.y } }\n\nproc main() {\n  f(P.p(1, 2)).x;\n  print(f(P.p(1, 2)).x);\n}\n";
+    cases(&[
+        ("unused-variable", &numbers, &["5:7"], &numbers.replace("for i", "for _")),
+        ("unused-variable", &elements, &["5:7"], &elements.replace("for x", "for _")),
+        ("allocates-in-loop", clone, &["3:13"], once),
+        ("constant-condition", &known, &["4:6"], &short),
+        ("could-be-fn", changed, &["3:6"], &changed.replace("proc f", "fn f")),
+        ("unused-declaration", &format!("{month}proc main() {{}}\n"), &["1:6"], "proc main() {}\n"),
+    ]);
+    for text in [
+        // The variable is used, in the body or in what holds before each round.
+        &each("for i in 0..n").replace("print(1)", "print(i)"),
+        &each("for x in v").replace("print(1)", "print(x)"),
+        "proc main() {\n  let n = for i in 0..3 with n: i64 = 0 where n == i { n + 1 };\n  print(n);\n}\n",
+        // What is made depends on the round, on the element and on what the round is given.
+        "proc main() {\n  for i in 0..3 {\n    let s = $\"{i}\";\n    print(s);\n    Str.drop(s);\n  }\n}\n",
+        "proc main() {\n  let n = for _ in 0..3 with n: i64 = 0 {\n    let s = $\"{n}\";\n    print(s);\n    Str.drop(s);\n    n + 1\n  };\n  print(n);\n}\n",
+        &format!("{vec}proc main() {{\n  let v = vec.push(vec.new(i64), 7);\n  for x in v {{\n    let s = $\"{{x}}\";\n    print(s);\n    Str.drop(s);\n  }};\n  vec.drop(v);\n}}\n"),
+    ] {
+        let (found, now) = linted(&format!("lint-short-{}", text.len()), text, "unused-variable,allocates-in-loop");
+        assert!(found.is_empty() && now == *text, "{found:?}\n{now}");
+    }
+}
+
+/// What is found in a declaration goes with it: a fix there would land in the next one.
+#[test]
+fn a_declaration_goes_with_what_is_found_in_it() {
+    let rest = "fn sure(n: i64) -> i64 { n }\n\nproc main() { print(sure(4)); }\n";
+    let text = format!("fn gone(m: i64) -> i64 {{ 1 }}\n\n{rest}");
+    let (found, now) = linted("lint-gone", &text, "unused-declaration,unused-variable");
+    assert_eq!((found, now.as_str()), (vec!["1:4 unused-declaration".to_string()], rest));
+    // A comment that allows nothing goes, too. A declaration that a comment allows stays, and what it uses, with what is found there.
+    let text = format!("fn gone(m: i64) -> i64 {{\n  // lint: allow no-effect\n  m\n}}\n\n{rest}");
+    assert_eq!(linted("lint-gone-allow", &text, "all").1, rest);
+    let text = format!("fn two() -> i64 {{ 2 }}\n\n// lint: allow unused-declaration\nfn kept(m: i64) -> i64 {{ two() }}\n\n{rest}");
+    let (found, now) = linted("lint-gone-kept", &text, "unused-declaration,unused-variable");
+    assert_eq!((found, now), (vec!["4:9 unused-variable".to_string()], text.replace("(m:", "(_m:")));
+    // The other findings stay, and both fixes are made at once.
+    let text = format!("fn gone(m: i64) -> i64 {{ 1 }}\n\nfn one(k: i64) -> i64 {{ 1 }}\n\n{}", rest.replace("sure(4)", "sure(one(4))"));
+    let (found, now) = linted("lint-gone-two", &text, "unused-declaration,unused-variable");
+    assert_eq!(found, ["1:4 unused-declaration", "3:8 unused-variable"]);
+    assert_eq!(now, text["fn gone(m: i64) -> i64 { 1 }\n\n".len()..].replace("(k:", "(_k:"));
+}
+
 /// Nothing of this may be reported: it is needed, or the change would make another program of it.
 #[test]
 fn what_is_needed_stays() {

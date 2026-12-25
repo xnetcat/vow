@@ -87,6 +87,10 @@ fn hints(names: &Names, found: &[Found], calls: bool) -> Vec<Hint> {
             continue;
         }
         match f.slot {
+            // The element that `for x in v` calls `x`.
+            Slot::Variable if names.loops.iter().filter_map(|l| l.each).any(|i| names.binders[i].at == at) => {
+                out.push(hint(at.end, (": ", &f.text, ""), false));
+            }
             Slot::Variable => {
                 let Some(l) = names.lets.iter().find(|l| l.value == at && l.binder.is_some()) else { continue };
                 let value = &tokens[first(at.start)..first(at.end)];

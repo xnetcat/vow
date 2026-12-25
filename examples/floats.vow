@@ -79,14 +79,9 @@ proc main() -> i64 {
   float.print(f64.sqrt(squares /. f64.from_i64(count)));
   Str.drop(text);
   float.print(fixed_point().mean);
-  loop (i: i64 = 0) -> Unit {
-    if i <= 4 {
-      let x = f64.from_i64(i) *. 0.5;
-      std.print_line(cell(cell(cell(cell("", x), math.sin(x)), math.exp(x)), math.log(x)));
-      continue(i + 1)
-    } else {
-      break(Unit.unit)
-    }
+  for i in 0..=4 {
+    let x = f64.from_i64(i) *. 0.5;
+    std.print_line(cell(cell(cell(cell("", x), math.sin(x)), math.exp(x)), math.log(x)))
   }
   // Every NaN is the same one, whatever made it, and equal to nothing.
   let nan = 0.0 *. float.inf();

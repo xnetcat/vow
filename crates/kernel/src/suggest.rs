@@ -5,13 +5,14 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, REFINED};
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
 use crate::globals::{Global, Globals, Kind};
 use crate::pretty::{render, unique_names};
+use crate::refine::is_refinement;
 use crate::search::{By, Induction, Left};
 use crate::term_util::{map_free, mk, spine, walk};
 use crate::value::{vglobal, vvar, Budget, Head, Val, V};
@@ -73,10 +74,21 @@ impl Checker<'_> {
                 let mut env = Vec::new();
                 ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
                     let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
-                    shown.filter_map(|(v, n)| Some((n.to_string(), render(&*ck.ev.quote(0, v)?, &[])))).collect()
+                    shown.filter_map(|(v, n)| Some((n.to_string(), render(&*ck.ev.quote(0, &ck.as_written(v))?, &[])))).collect()
                 })
             })
         })
+    }
+
+    /// `v`, which is made of constructors, with the value of a refinement written without its proof: `12`, not `Month.of(12, ..)`.
+    fn as_written(&self, v: &V) -> V {
+        let Val::Neu(head @ Head::Global(name), args) = &**v else { return v.clone() };
+        let of = name.strip_suffix(REFINED).and_then(|n| n.strip_suffix('.'));
+        let decl = of.and_then(|n| self.ev.g.get(n)).and_then(|g| g.decl.as_deref());
+        match (decl, args.as_slice()) {
+            (Some(Decl::Data(d)), [.., value, _]) if is_refinement(d) => self.as_written(value),
+            _ => Rc::new(Val::Neu(head.clone(), args.iter().map(|a| self.as_written(a)).collect())),
+        }
     }
 
     /// The globals in which the functions with `decreases` that `s` reaches compute too, as their `f.unfold` says; `None` when
@@ -254,7 +266,7 @@ impl Checker<'_> {
             let mut ck = Checker::with_budget(&g, false, budget.clone());
             ck.induction = self.induction.clone();
             ck.again = true;
-            ck.search_within(ctx, goal, &[], span, budget).is_ok()
+            ck.search_within(ctx, goal, (&[], &[]), span, budget).is_ok()
         })
     }
 
@@ -272,7 +284,7 @@ impl Checker<'_> {
             let goal = ck.eval(&ctx, &f.ret);
             let tries = if by.is_none() { ck.inductions(&ctx, &goal, span) } else { Vec::new() };
             ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
-            (ck.search_within(&ctx, &goal, &[], span, budget).is_ok(), tries)
+            (ck.search_within(&ctx, &goal, (&[], &[]), span, budget).is_ok(), tries)
         };
         let (proved, tries) = self.for_a_note(|budget| prove(None, budget));
         proved || tries.into_iter().any(|by| self.for_a_note(|budget| prove(Some(by), budget)).0)

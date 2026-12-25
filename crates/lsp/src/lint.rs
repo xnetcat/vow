@@ -466,6 +466,12 @@ struct Allowed {
     inside: std::ops::Range<usize>,
 }
 
+impl Allowed {
+    fn covers(&self, at: usize) -> bool {
+        self.inside.start <= at && at < self.inside.end.max(1)
+    }
+}
+
 /// What comes before the names in a comment that allows something.
 const ALLOW: &str = "lint: allow ";
 
@@ -568,7 +574,7 @@ impl Session {
             let found = trials.run(candidates).and_then(|found| trials.seen_outside(&whole, n, found));
             let unused = found.and_then(|mut found| {
                 if rules.contains("unused-declaration") {
-                    found.extend(trials.unused(&whole, n)?);
+                    trials.unused(&whole, n, &mut found)?;
                 }
                 Ok(found)
             });
@@ -612,15 +618,20 @@ impl Trials<'_> {
         Ok(true)
     }
 
-    /// The declarations that nothing uses, when the program checks without all of them.
-    fn unused(&mut self, files: &[rules::File], own: usize) -> Result<Vec<Finding>, Stopped> {
+    /// Adds to `before` the declarations that nothing uses, when the program with the changes there checks without all of them.
+    fn unused(&mut self, files: &[rules::File], own: usize, before: &mut Vec<Finding>) -> Result<(), Stopped> {
         let mut found = rules::unused_declarations(files, own);
         let outside: Vec<&rules::File> =
             files.iter().enumerate().filter(|(i, f)| *i != own && f.imports(&files[own])).map(|(_, f)| f).collect();
-        let checks = |t: &mut Self, e: &Edits| Ok(t.set(&apply(&t.text.clone(), e))?.diags.is_empty() && t.others(e, &outside)?);
+        let checks = |t: &mut Self, e: &Edits| {
+            let others = before.iter().filter(|f| !inside(f, e)).flat_map(changes);
+            let all: Edits = e.iter().cloned().chain(others).collect();
+            Ok::<_, Stopped>(t.check(&all)? && t.others(&all, &outside)?)
+        };
         let all: Edits = found.iter().flat_map(changes).collect();
         if found.is_empty() || checks(self, &all)? {
-            return Ok(found);
+            before.append(&mut found);
+            return Ok(());
         }
         // Something needs one of them without naming it, such as `auto` a law.
         let mut good: Edits = Vec::new();
@@ -632,9 +643,14 @@ impl Trials<'_> {
                 out.push(f);
             }
         }
-        out.reverse();
-        Ok(out)
+        before.extend(out.into_iter().rev());
+        Ok(())
     }
+}
+
+/// Whether `f` is about a part of what `edits` replace.
+fn inside(f: &Finding, edits: &Edits) -> bool {
+    edits.iter().any(|(r, _)| r.start <= f.at.start && f.at.end <= r.end)
 }
 
 /// Takes out what comments allow, reports those that allow nothing, and sorts.
@@ -643,7 +659,7 @@ fn settle(names: &Names, found: &mut Vec<Finding>, rules: &HashSet<&'static str>
     let allowed = allowed(names);
     found.retain(|f| {
         let mut keep = true;
-        for (i, a) in allowed.iter().enumerate().filter(|(_, a)| a.inside.start <= f.at.start && f.at.start < a.inside.end.max(1)) {
+        for (i, a) in allowed.iter().enumerate().filter(|(_, a)| a.covers(f.at.start)) {
             for (j, _) in a.names.iter().enumerate().filter(|(_, (n, _))| n == f.rule) {
                 used.insert((i, j));
                 keep = false;
@@ -674,5 +690,8 @@ fn settle(names: &Names, found: &mut Vec<Finding>, rules: &HashSet<&'static str>
             }
         }
     }
+    // What is found in a declaration goes with it. One that a comment allows stays, and so does that.
+    let gone: Edits = found.iter().filter(|f| f.rule == "unused-declaration").flat_map(changes).collect();
+    found.retain(|f| f.rule == "unused-declaration" || !inside(f, &gone));
     found.sort_by_key(|f| (f.at.start, f.at.end));
 }

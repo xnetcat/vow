@@ -46,6 +46,11 @@ pub const E_LEFT_OUT: &str = "E2070";
 pub const E_PARAMETER_TYPE: &str = "E2071";
 pub const E_NOT_INDEXED: &str = "E2072";
 pub const E_NO_TEXT: &str = "E2073";
+pub const E_NO_EQUALITY: &str = "E1100";
+pub const E_LENDS_NOTHING: &str = "E1101";
+pub const E_REST_IS_CTOR: &str = "E1102";
+pub const E_WITH_CTORS: &str = "E1103";
+pub const E_NOT_REFINED: &str = "E1104";
 pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
@@ -117,8 +122,13 @@ pub const ALL: &[(&str, &str)] = &[
     (E_TRY_BORROWED, "`?` would pass on a part of a value that is only borrowed"),
     (E_TRY_RESULT_UNKNOWN, "`?` where the result type of the function is not known"),
     (E_REST_USELESS, "an arm `_` although every constructor has an arm"),
+    (E_LENDS_NOTHING, "`match ref` on a new value, which nothing owns"),
+    (E_NOT_REFINED, "a value whose refinement type has a condition that `auto` does not prove of it"),
+    (E_WITH_CTORS, "`x with { .. }` for a value whose type does not have one constructor"),
+    (E_REST_IS_CTOR, "the name for the value in the last arm of a match is a constructor of its type"),
     (E_REST_LINEAR, "an arm `_` for a constructor with a linear field, which it would lose"),
     (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),
     (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
     (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_NO_EQUALITY, "`a == b` or `a != b` for a type without a function that compares two of its values"),
 ];

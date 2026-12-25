@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use vow_core::Diag;
 use vow_syntax::{Tok, Token};
 
-use doc::{group, nest, text, Doc};
+use doc::{group, literal, nest, text, Doc};
 
 /// Why a file was not formatted.
 #[derive(Debug)]
@@ -280,6 +280,8 @@ fn is_operator(t: &Tok) -> bool {
             | Assign
             | FatArrow
             | Bang
+            | DotDot
+            | DotDotEq
     )
 }
 
@@ -325,11 +327,14 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
-            (LParen | LBracket | Dot | Bang, _) | (_, RParen | LBracket | RBracket | Comma | Semi | Dot) => false,
+            (LParen | LBracket | Dot | Bang | DotDot | DotDotEq, _)
+            | (_, RParen | LBracket | RBracket | Comma | Semi | Dot | DotDot | DotDotEq) => false,
             (_, Question) if self.s.passes_on(b) => false,
             (Question, LParen) if self.s.passes_on(a) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
+            // `where (a)` and `x in (a)..b` are no calls.
+            (Ident(w), LParen) if matches!(w.as_str(), "where" | "in") && a > 0 && ends_operand(self.s.tok(a - 1)) => true,
             (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
             _ => true,
         }
@@ -347,7 +352,7 @@ impl Formatter<'_> {
         if !before {
             self.s.before(i, false, out);
         }
-        out.push(text(self.s.spelled(i)));
+        out.push(literal(self.s.spelled(i)));
         if !after {
             self.s.after(i, out);
         }
@@ -413,6 +418,14 @@ impl Formatter<'_> {
                     }
                     self.token(*t, out);
                 }
+                Node::Tok(t) if self.is_for(&nodes[i..]) => {
+                    if let Some((doc, next)) = self.for_form(nodes, i, header) {
+                        out.push(doc);
+                        i = next;
+                        continue;
+                    }
+                    self.token(*t, out);
+                }
                 Node::Tok(t) => self.token(*t, out),
                 Node::Group { .. } => {
                     let call = prev
@@ -433,7 +446,8 @@ impl Formatter<'_> {
     fn line(&self, nodes: &[Node], header: bool) -> Doc {
         // The conditions after a `where` are on a line of their own when not all fits on one.
         // Those of a loop are in its head, which is laid out alone.
-        let head = nodes.iter().position(|n| matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Loop)).unwrap_or(nodes.len());
+        let is_loop = |i: &usize| matches!(nodes[*i], Node::Tok(t) if *self.s.tok(t) == Tok::Loop) || self.is_for(&nodes[*i..]);
+        let head = (0..nodes.len()).find(is_loop).unwrap_or(nodes.len());
         let mut starts = 1..head;
         if let Some(w) = starts.find(|&i| matches!(nodes[i], Node::Tok(t) if self.is_where(nodes[i - 1].last(), t))) {
             let (head, conditions) = nodes.split_at(w);
@@ -444,9 +458,26 @@ impl Formatter<'_> {
             if !services.is_empty() {
                 after.push(group(Doc::Concat(vec![Doc::Line, filled(self.sequence(services, header, false))])));
             }
-            return group(Doc::Concat(vec![filled(self.sequence(head, header, true)), nest(Doc::Concat(after))]));
+            return group(Doc::Concat(vec![self.carried(head, header, true), nest(Doc::Concat(after))]));
         }
-        filled(self.sequence(nodes, header, false))
+        if head == nodes.len() {
+            self.carried(nodes, header, false)
+        } else {
+            filled(self.sequence(nodes, header, false))
+        }
+    }
+
+    /// `i in a..b with s: T = e`, the head of a `for`, broken before the `with` first. Anything else is filled.
+    fn carried(&self, nodes: &[Node], header: bool, before_where: bool) -> Doc {
+        let tok = |i: usize| match nodes.get(i) {
+            Some(Node::Tok(t)) => Some(self.s.tok(*t)),
+            _ => None,
+        };
+        let carries = |i: &usize| matches!((tok(*i), tok(i + 1), tok(i + 2)), (Some(Tok::With), Some(Tok::Ident(_)), Some(Tok::Colon)));
+        let Some(at) = (1..nodes.len()).find(carries) else { return filled(self.sequence(nodes, header, before_where)) };
+        let (over, variable) = nodes.split_at(at);
+        let variable = nest(Doc::Concat(vec![Doc::Line, filled(self.sequence(variable, header, before_where))]));
+        group(Doc::Concat(vec![filled(self.sequence(over, header, false)), variable]))
     }
 
     /// `where c, d`, broken between the conditions first.
@@ -516,6 +547,15 @@ impl Formatter<'_> {
         out.push(text(" "));
         out.push(self.braces(&nodes[body]));
         Some((group(Doc::Concat(out)), body + 1))
+    }
+
+    /// `for x in v with s: T = e where c { body }` from `nodes[start]`, laid out like a `loop`.
+    fn for_form(&self, nodes: &[Node], start: usize, header: bool) -> Option<(Doc, usize)> {
+        let end = start + self.closed(&nodes[start..])?;
+        let mut out = Vec::new();
+        self.token(nodes[start].first(), &mut out);
+        out.extend([text(" "), self.line(&nodes[start + 1..end - 1], header), text(" "), self.braces(&nodes[end - 1])]);
+        Some((group(Doc::Concat(out)), end))
     }
 
     fn bracket(&self, node: &Node, list: bool) -> Doc {
@@ -635,15 +675,17 @@ impl Formatter<'_> {
         // The constructors of a data type: names with fields, separated by commas. So are the
         // operations of a service, which are long enough for lines of their own.
         let (ctors, ops) = (self.is_type_body(*open), self.is_service_body(*open));
-        let commas = arm(inside) || ctors || ops;
-        let parts = if ctors || ops { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
+        // The new values after `x with`.
+        let fields = open.checked_sub(1).is_some_and(|before| *self.s.tok(before) == Tok::With);
+        let commas = arm(inside) || ctors || ops || fields;
+        let parts = if ctors || ops || fields { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
         let mut body = Vec::new();
         // A block whose last statement ends with `;` has no final expression.
         let many = parts.len() > 1 || (!commas && parts.iter().any(|(_, sep)| sep.is_some()));
         for (n, (part, sep)) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
             // Several arms or statements are never on one line.
-            body.push(if many && !ctors { Doc::Hard } else { Doc::Line });
+            body.push(if many && !ctors && !fields { Doc::Hard } else { Doc::Line });
             let doc = match (commas, last) {
                 (true, true) => Some(Doc::IfBroken(",")),
                 (true, false) => Some(text(",")),
@@ -726,6 +768,12 @@ impl Formatter<'_> {
         matches!(nodes, [Node::Tok(a), Node::Tok(b), ..] if self.is_word(*a, "provide") && matches!(self.s.tok(*b), Tok::Ident(_)))
     }
 
+    /// Whether `nodes` starts with a `for`, which can be a name elsewhere.
+    fn is_for(&self, nodes: &[Node]) -> bool {
+        matches!(nodes, [Node::Tok(a), Node::Tok(b), Node::Tok(c), ..]
+            if self.is_word(*a, "for") && matches!(self.s.tok(*b), Tok::Ident(_)) && self.is_word(*c, "in"))
+    }
+
     /// Whether the second of `nodes` is the `needs` of a proc: a word between an operand and a name.
     fn is_needs(&self, nodes: &[Node]) -> bool {
         matches!(nodes, [before, Node::Tok(word), Node::Tok(name), ..]
@@ -736,7 +784,7 @@ impl Formatter<'_> {
         matches!(self.s.tok(i), Tok::Ident(w) if &**w == word)
     }
 
-    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop`, `provide` or
+    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop`, `for`, `provide` or
     /// block, it is the last one, or what follows would be read as a part of it.
     fn needs_semi(&self, part: &[Node], next: Option<&(&[Node], Option<usize>)>) -> bool {
         self.closed(part) != Some(part.len()) || next.and_then(|(p, _)| p.first()).is_none_or(|n| self.goes_on(n))
@@ -750,7 +798,7 @@ impl Formatter<'_> {
         }
     }
 
-    /// Where the `if`, `match`, `loop`, `provide` or block that `nodes` starts with ends.
+    /// Where the `if`, `match`, `loop`, `for`, `provide` or block that `nodes` starts with ends.
     fn closed(&self, nodes: &[Node]) -> Option<usize> {
         let tok = |i: usize| match nodes.get(i) {
             Some(Node::Tok(t)) => Some(self.s.tok(*t)),
@@ -782,12 +830,12 @@ impl Formatter<'_> {
                 i += 1;
             }
         }
-        if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) {
+        if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) && !self.is_for(nodes) {
             return None;
         }
         // The braces after the condition, the value or the type: not those of an operand.
         let mut i = 1;
-        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || *t == Tok::Bang) {
+        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || matches!(t, Tok::Bang | Tok::With)) {
             i += self.closed(nodes.get(i..)?).unwrap_or(1);
             if i >= nodes.len() {
                 return None;
@@ -932,12 +980,22 @@ impl Formatter<'_> {
         // The body, when the declaration ends in one, is laid out after its head, so that
         // a head broken over lines does not indent it further. It shares the
         // declaration's group: when the whole does not fit, the body is broken.
-        if let ([head @ .., body @ Node::Group { .. }, Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
-            if self.is_word(*word, "derive") && !head.is_empty() {
+        if let ([head @ .., body @ Node::Group { open, .. }, Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
+            // A condition may end in a `(..)`, too.
+            if *self.s.tok(*open) == Tok::LBrace && self.is_word(*word, "derive") && !head.is_empty() {
                 let mut out = vec![self.line(head, true), text(" "), self.braces(body), text(" ")];
                 self.token(*word, &mut out);
                 out.push(text(" "));
                 out.push(self.bracket(list, true));
+                return group(Doc::Concat(out));
+            }
+        }
+        // `type T = A where c derive (..)`.
+        if let ([head @ .., Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
+            if self.is_word(*word, "derive") && !head.is_empty() {
+                let mut out = vec![self.line(head, true), text(" ")];
+                self.token(*word, &mut out);
+                out.extend([text(" "), self.bracket(list, true)]);
                 return group(Doc::Concat(out));
             }
         }

@@ -1,11 +1,12 @@
 //! The bidirectional checker of LANGUAGE.md section 6. Every successful check returns the
 //! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, F64, I64, I64_EQ, I64_LE, I64_LT, STR};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, EACH, F64, I64, I64_EQ, I64_LE, I64_LT, LENGTH, OPERAND, STR, WITH};
 use vow_core::rewrite::Slot;
 use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
 
@@ -14,14 +15,16 @@ use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
-use crate::place::{bind_lent, Lent};
+use crate::place::{bind_before, bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
+use crate::rest::Named;
 use crate::search::{Induction, Left};
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
 use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
+use crate::uses::Passed;
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
 
 pub(crate) type R<T> = Result<T, ()>;
@@ -213,6 +216,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) tried: Option<Tried>,
     /// Nodes that arms `_` have added to the declaration.
     pub(crate) copied: u64,
+    /// Nodes that were checked again in another form (uses.rs).
+    pub(crate) repeated: u64,
     /// What is freed at each `?` (`passing`).
     pub(crate) passing: Passing,
 }
@@ -264,6 +269,7 @@ impl<'g> Checker<'g> {
             open_questions: Cell::new(0),
             tried: None,
             copied: 0,
+            repeated: 0,
             passing: Passing::default(),
         }
     }
@@ -451,7 +457,7 @@ impl<'g> Checker<'g> {
         matches!(self.ev.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. }))
     }
 
-    fn mentions_proc(&self, t: &Term) -> bool {
+    pub(crate) fn mentions_proc(&self, t: &Term) -> bool {
         let mut found = false;
         walk(t, 0, &mut |n, _| {
             if let Term::Global { name, .. } = n {
@@ -740,6 +746,8 @@ impl<'g> Checker<'g> {
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
                 if self.conv(ctx, &ty, goal) {
                     Ok(e)
+                } else if let Some(r) = self.refine(ctx, t, (&e, &ty), goal, mode, pos) {
+                    r
                 } else {
                     let note = if matches!(t, Term::Refl { .. }) { self.refl_note(ctx, goal) } else { None };
                     let r = self.mismatch(ctx, t.span(), goal, &ty);
@@ -838,6 +846,11 @@ impl<'g> Checker<'g> {
                 );
             }
         }
+        if let (Term::Global { name, span }, [a]) = (head, args.as_slice()) {
+            if &**name == LENGTH {
+                return self.length(ctx, a.0, *span, mode, pos);
+            }
+        }
         let mut rec_args = Vec::new();
         let (mut fe, mut fty) = match head {
             Term::Global { name, span } => {
@@ -879,6 +892,7 @@ impl<'g> Checker<'g> {
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
+        let mut passed: Vec<Passed> = Vec::new();
         let n = args.len();
         for (i, (arg, span)) in args.into_iter().enumerate() {
             let ty = fty.clone();
@@ -921,7 +935,10 @@ impl<'g> Checker<'g> {
                     fty = self.ev.inst(c, av.clone());
                     before = Some((ty.clone(), av));
                     if apos == Pos::Place && am == Mode::Runtime && !self.may_lend(ctx, &ae) && !self.is_linear(ctx, dom) {
-                        lent.push(Lent { arg: i, name: pname.clone(), ty: self.quote(ctx, dom, arg.span())? });
+                        lent.push(Lent { arg: i, name: pname.clone(), ty: self.quote(ctx, dom, arg.span())?, mult: Mult::Many });
+                    }
+                    if mode == Mode::Runtime && n > 1 {
+                        passed.push((*m, ae.clone(), dom.clone(), pname.clone()));
                     }
                     fe = mk(Term::App { fun: fe, arg: ae, span });
                 }
@@ -937,6 +954,10 @@ impl<'g> Checker<'g> {
                     return Err(());
                 }
             }
+        }
+        let first = self.read_first(ctx, &passed, t.span())?;
+        if !first.is_empty() {
+            lent = first;
         }
         if !lent.is_empty() {
             fe = bind_lent(&fe, &lent, t.span());
@@ -1114,10 +1135,59 @@ impl<'g> Checker<'g> {
     }
 
     fn match_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let Term::Match { scrut, eq_name, motive, arms, span, .. } = t else { return Err(()) };
+        let mut t = Cow::Borrowed(t);
+        let mut operands = false;
+        if matches!(&*t, Term::Match { eq_name: Some(n), .. } if &**n == OPERAND) {
+            operands = true;
+            if let Term::Match { eq_name, .. } = t.to_mut() {
+                *eq_name = Some("_".into());
+            }
+        }
+        let t = &*t;
+        let Term::Match { scrut, eq_name, motive, arms, borrow: lent, span, .. } = t else { return Err(()) };
         let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
-        let borrow = self.borrows(ctx, &se);
-        self.match_on(ctx, (scrut, se, sty), eq_name, motive, arms, borrow, *span, goal, mode, pos)
+        let borrow = self.borrows(ctx, &se) || (*lent && self.lends_whole(ctx, scrut, (&se, &sty), mode)?);
+        let first = match arms.as_slice() {
+            [a] if &*a.ctor == WITH => {
+                let of = self.unrefined(&sty);
+                self.update(ctx, t, (&se, &of), mode)?
+            }
+            [a] if &*a.ctor == EACH => Named::Instead(self.named_element(ctx, t, &sty, mode)?),
+            _ => self.named_rest(ctx, t, (&se, &sty), borrow, mode)?,
+        };
+        let errors = self.diags.len();
+        let mut both = false;
+        let instead = match first {
+            Named::Arms(arms) => {
+                let named = |me: &Checker, ty: &V| {
+                    let first = arms.first().map(|a| &a.ctor);
+                    me.data_type(ty).is_some_and(|(_, d, _)| first.is_some_and(|f| d.ctors.iter().any(|c| c.name == *f)))
+                };
+                let place = if borrow { Pos::Place } else { Pos::Other };
+                let whole = se.clone();
+                let (se, sty) = self.look_through(ctx, (se, sty), &named, scrut.span(), mode, place)?;
+                let scrut = if Rc::ptr_eq(&se, &whole) { scrut } else { &se.clone() };
+                let effects = self.proc_uses;
+                let done = self.match_on(ctx, (scrut, se, sty), eq_name, motive, &arms, borrow, *span, goal, mode, pos)?;
+                let pure_ = operands && mode == Mode::Runtime && self.proc_uses == effects;
+                match if pure_ { self.both_operands(ctx, t, &done.0) } else { None } {
+                    Some(t) => {
+                        both = true;
+                        t
+                    }
+                    None => return Ok(done),
+                }
+            }
+            Named::Instead(t) => t,
+        };
+        let r = match goal {
+            Some(g) => self.check(ctx, &instead, g, mode, pos).map(|e| (e, g.clone())),
+            None => self.infer(ctx, &instead, mode, pos),
+        };
+        if let (Err(()), true, Some(d)) = (&r, both, self.diags.get_mut(errors)) {
+            d.notes.push("both sides of this `&&` or `||` are computed, because the second one consumes a value: it cannot rely on what the first one says. An `if` can".into());
+        }
+        r
     }
 
     /// A match on `se`, the elaborated form of `scrut`, whose type is `sty`.
@@ -1167,7 +1237,9 @@ impl<'g> Checker<'g> {
                 ok = false;
                 let ctors: Vec<String> = ddecl.ctors.iter().map(written_ctor).collect();
                 let d = Diag::new(E_UNKNOWN_CTOR, arm.span, format!("`{}` is not a constructor of `{dname}`", arm.ctor));
-                self.diags.push(d.note(format!("its constructors: {}", ctors.join(", "))));
+                let d = d.note(format!("its constructors: {}", ctors.join(", ")));
+                let last = ai + 1 == arms.len() && arm.binders.is_empty();
+                self.diags.push(if last { d.note("hint: `_ => ..` takes the rest, and so does a new name that the arm uses") } else { d });
                 continue;
             };
             if seen[ci] {
@@ -1431,6 +1503,9 @@ impl<'g> Checker<'g> {
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();
         let be = r?;
+        if let Some(t) = self.carrying(ctx, t, &be)? {
+            return self.loop_(ctx, &t, mode, pos);
+        }
         Ok((mk(Term::Loop { vars: out, ret: re, body: be, span: *span }), rv))
     }
 
@@ -1452,6 +1527,7 @@ impl<'g> Checker<'g> {
                 }
                 let mut env = self.ev.capture(&frame.outer_env);
                 let mut out = Vec::new();
+                let mut passed: Vec<Passed> = Vec::new();
                 for ((a, te), m) in args.iter().zip(&frame.tys).zip(&frame.mults) {
                     let g = self.ev.eval(&env, te);
                     let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
@@ -1465,9 +1541,12 @@ impl<'g> Checker<'g> {
                     self.note_written(ctx, a, &env, te);
                     let ae = self.or_hole(ae, a.span())?;
                     env.push(self.eval(ctx, &ae));
+                    let how = if *m == Mult::Ghost { Mult::Ghost } else { Mult::Many };
+                    passed.push((how, ae.clone(), g, frame.names.get(out.len()).cloned().unwrap_or_else(|| "_".into())));
                     out.push(ae);
                 }
-                Ok((mk(Term::Continue { args: out, span: *span }), ty))
+                let first = self.read_first(ctx, &passed, *span)?;
+                Ok((bind_before(&out, &first, *span, &|args, _| mk(Term::Continue { args, span: *span })), ty))
             }
             Term::Break { value, span } => {
                 let ve = self.check(ctx, value, &ty, mode, Pos::Other)?;
@@ -1522,7 +1601,7 @@ impl<'g> Checker<'g> {
     }
 
     /// `auto` against `goal` (section 8.1).
-    fn auto(&mut self, ctx: &Ctx, goal: &V, argument: Option<Param>, span: Span) -> R<TermRef> {
+    pub(crate) fn auto(&mut self, ctx: &Ctx, goal: &V, argument: Option<Param>, span: Span) -> R<TermRef> {
         let e = mk(Term::Auto { span });
         if is_hole(goal) {
             return Ok(e);
@@ -1558,7 +1637,7 @@ impl<'g> Checker<'g> {
             if let Some(e) = self.by_refl(ctx, goal, span) {
                 return e;
             }
-            let left = match self.search(ctx, goal, &[], span) {
+            let left = match self.search(ctx, goal, (&[], &laws), span) {
                 Ok(e) => return Ok(e),
                 Err(left) => left,
             };
@@ -1592,7 +1671,7 @@ impl<'g> Checker<'g> {
         if let Some(laws) = [true, false].into_iter().find_map(|shortly| self.needed(ctx, &laws, goal, shortly)) {
             return Ok(under_laws(&laws, e, span));
         }
-        let left = match self.search(ctx, goal, &laws, span) {
+        let left = match self.search(ctx, goal, (&laws, &laws), span) {
             Ok(e) => return Ok(e),
             Err(left) => left,
         };
@@ -1608,7 +1687,7 @@ impl<'g> Checker<'g> {
     }
 
     /// A proof of `goal`, elaborated, that is not found by the solver and `laws` alone; or the case that is left.
-    fn search(&self, ctx: &Ctx, goal: &V, laws: &[Law], span: Span) -> Result<TermRef, Option<Box<Left>>> {
+    fn search(&self, ctx: &Ctx, goal: &V, laws: (&[Law], &[Law]), span: Span) -> Result<TermRef, Option<Box<Left>>> {
         // Nobody reads why a second proof fails.
         if self.in_laws > 0 || !matches!(**goal, Val::Eq(..) | Val::Pi(..)) || (self.quiet && !self.diags.is_empty()) {
             return Err(None);
@@ -1620,12 +1699,13 @@ impl<'g> Checker<'g> {
     }
 
     /// `search` with this budget. What `propose` gives is only a term. It is a proof when it checks against `goal` like one that is
-    /// written there, by a checker that shares nothing with the search but the work that is left.
+    /// written there, by a checker that shares nothing with the search but the work that is left. `facts` are laws for the proofs
+    /// in it, and `laws` those among them that the search uses itself.
     pub(crate) fn search_within(
         &self,
         ctx: &Ctx,
         goal: &V,
-        laws: &[Law],
+        (laws, facts): (&[Law], &[Law]),
         span: Span,
         budget: Rc<Budget>,
     ) -> Result<TermRef, Option<Box<Left>>> {
@@ -1633,13 +1713,17 @@ impl<'g> Checker<'g> {
         own.again = self.again;
         own.induction = self.induction.clone();
         let (term, left) = own.propose(ctx, goal, laws, span);
-        let mut ck = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
-        ck.rec = self.rec.clone();
-        let checked = term.and_then(|t| ck.check(&mut ctx.clone(), &t, goal, Mode::Ghost, Pos::Other).ok());
-        match checked {
-            Some(e) if ck.diags.is_empty() && !budget.spent() => Ok(e),
-            _ => Err(left),
-        }
+        let checked = term.and_then(|t| {
+            // The proof in a value that the program makes, such as `R.r(m.n + 1, auto)`, may need a law: that of a field of `m`.
+            let known = (!facts.is_empty()).then(|| under_laws(facts, t.clone(), span));
+            std::iter::once(t).chain(known).find_map(|t| {
+                let mut ck = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
+                ck.rec = self.rec.clone();
+                let e = ck.check(&mut ctx.clone(), &t, goal, Mode::Ghost, Pos::Other).ok()?;
+                (ck.diags.is_empty() && !budget.spent()).then_some(e)
+            })
+        });
+        checked.ok_or(left)
     }
 
     /// Reports that `auto` did not prove `goal`, for `argument`; `known` is `ctx` with the laws

@@ -19,6 +19,14 @@
     "strings": {
       "patterns": [
         { "include": "#texts" },
+        { "name": "string.quoted.raw.vow", "begin": "\\br\"\"\"", "end": "\"\"\"" },
+        { "name": "string.quoted.raw.vow", "begin": "\\br(#*)\"", "end": "\"\\1|$" },
+        {
+          "name": "string.quoted.triple.vow",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [{ "include": "#escapes" }]
+        },
         {
           "name": "string.quoted.double.vow",
           "begin": "\"",
@@ -107,6 +115,7 @@
     },
     "contextual": {
       "patterns": [
+        { "name": "keyword.control.for.vow", "match": "\\bfor(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s+in\\b)|(?<=[\\w)\\]}\"']\\s)in(?=\\s)" },
         { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" },
         { "name": "keyword.control.where.vow", "match": "(?<!let\\s)(?<=[\\w)\\]\"]\\s)where(?=\\s)|^\\s*where(?=\\s)" },
         {
@@ -133,6 +142,7 @@
       "patterns": [
         { "name": "keyword.operator.float.vow", "match": "==\\.|!=\\.|<=\\.|>=\\.|\\+\\.|-\\.|\\*\\.|/\\.|<\\.|>\\." },
         { "name": "keyword.operator.arrow.vow", "match": "->|=>" },
+        { "name": "keyword.operator.range.vow", "match": "\\.\\.=|\\.\\." },
         { "name": "keyword.operator.comparison.vow", "match": "==|!=|<=|>=|<|>" },
         { "name": "keyword.operator.logical.vow", "match": "&&|\\|\\||!" },
         { "name": "keyword.operator.arithmetic.vow", "match": "\\+|-|\\*" },

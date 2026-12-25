@@ -7,7 +7,7 @@ use crate::lexer::{Tok, Token};
 /// How far back the start of the statement with an error is searched.
 const BACK: usize = 60;
 
-const LOOP: &str = "hint: the only loop is `loop (i: i64 = 0) -> T { if i < n { continue(i + 1) } else { break(x) } }`; what changes from one round to the next is a loop variable";
+const LOOP: &str = "hint: the loops are `for i in 0..n { .. }`, `for x in v { .. }` and `loop (i: i64 = 0) -> T { if i < n { continue(i + 1) } else { break(x) } }`; what changes from one round to the next is a loop variable, in a `for` the one after `with`";
 const CHANGE: &str =
     "hint: a variable never changes: `let x = ..;` makes a new one with the same name, and a loop gets new values with `continue(..)`";
 const BLOCK_VALUE: &str = "hint: the last expression of a block is its value, without `;` after it; there is no `return`";
@@ -59,6 +59,7 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
     match here {
         Tok::Lt if expected == "`(`" => return Some("hint: a type is a parameter like any other: `fn f(ghost T: Type, x: T) -> T`"),
         Tok::LBrace if expected == "`->`" => return Some("hint: a `fn` has a result type, `fn f(..) -> T { .. }`; only a `proc` may give nothing"),
+        Tok::DotDot => return Some("hint: a range stands after `in`: `for i in 0..n { .. }`, or the test `i in 0..n`"),
         Tok::Comma if expected == "`)`" => return Some("hint: there are no tuples; declare a type such as `type Pair { pair(a: i64, b: i64) }`"),
         Tok::Colon if expected == "`,` or `}`" => return Some(TYPE_DECL),
         Tok::Arrow if expected.contains("`=>`") => return Some("hint: an arm is `pattern => value`"),

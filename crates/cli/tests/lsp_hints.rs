@@ -114,6 +114,40 @@ fn types_and_arguments_that_nobody_wrote() {
     }
 }
 
+/// Of the short forms: what has a type shows it, and what they are made into is not to be seen.
+#[test]
+fn short_forms() {
+    let text = r#"import "std/vec.vow";
+type Month = i64 where 1 <= self && self <= 12;
+type P { p(x: i64, y: Month) }
+type T : Own { none, some(v: vec.Vec(i64)) }
+fn next(m: Month) -> Month { let n = m; if n == 12 { 1 } else { n + 1 } }
+fn more(a: P) -> P { let b = a with { x = a.x + 1 }; b with { y = next(b.y) } }
+fn digit(b: i64) -> Bool { let is = b in '0'..='9'; is || b in "+-" }
+proc sum(ref v: vec.Vec(P)) -> i64 {
+  let all = for a in v with n: i64 = 0 { let c = a.x; n + c };
+  for _ in v { print(1) };
+  for i in 0..all { print(i) };
+  all
+}
+proc size(ref t: T) -> i64 { match ref t { some(v) => vec.len(v), none => 0 } }
+proc main() {}
+"#;
+    let dir = directory("hints-short");
+    let mut c = Client::start_with(&dir, ALL, r#"{"lint":false}"#, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    let shown = with(text, &hints(&mut c, &uri));
+    let expected = text
+        .replace("let n =", "let n«: Month» =")
+        .replace("let b =", "let b«: P» =")
+        .replace("let is =", "let is«: Bool» =")
+        .replace("let all = for a in", "let all«: i64» = for a«: P» in")
+        .replace("let c =", "let c«: i64» =")
+        .replace("some(v) =>", "some(v«: vec.Vec(i64)») =>");
+    assert_eq!(shown, expected);
+    c.shut_down();
+}
+
 /// A type that is shown is the type: written there, the program checks as before. All of them together, in programs of all kinds.
 #[test]
 fn a_type_that_is_shown_can_be_written() {

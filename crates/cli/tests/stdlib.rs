@@ -210,3 +210,26 @@ fn the_example_that_makes_patches() {
     assert!(run.stderr.ends_with("patch: line 7: the text has another line here\n"), "{}", run.stderr);
     assert_eq!(udiff(&[old.as_os_str(), old.as_os_str()]).status, Some(0));
 }
+
+/// What was checked once is taken from the cache in every program that imports it: each declaration of the library has one
+/// entry, which is found again. (`crates/play` packs these entries and relies on it.)
+#[test]
+fn every_module_is_checked_once() {
+    let dir = TempDir::new("once");
+    let cache = vow_cache::Cache::open(&dir.path("cache")).expect("a cache");
+    // The declarations of a program with the module that both checkers had to look at.
+    let checked = |module: &str| {
+        let loaded = vow_cli::load::load("p.vow", Some(format!("import \"std/{module}\";\n")), vow_cli::FIRST_USER_FILE);
+        let env = vow_cache::CachedEnv::with_recheck(Some(cache.clone()));
+        let program = vow_cli::check_loaded(Box::new(env), &loaded.expect("the modules"));
+        assert!(program.diags.is_empty(), "{:?}", program.diags[0]);
+        program.checker.rechecked().expect("a second checker")
+    };
+    let modules = || vow_cli::STD_MODULES.iter().map(|(name, _)| *name);
+    let all: usize = modules().map(checked).sum();
+    let mut packed = std::collections::BTreeSet::new();
+    cache.pack(&mut packed).expect("the entries");
+    assert!(all > 4000 && all == packed.len(), "{all} declarations were checked, and {} have an entry", packed.len());
+    let again: Vec<&str> = modules().filter(|m| checked(m) > 0).collect();
+    assert_eq!(again, [""; 0], "these are checked again");
+}

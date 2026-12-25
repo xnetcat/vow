@@ -6,7 +6,7 @@
 //! uses. So this works in a text that is being typed. A test renames everything in the library
 //! and the examples with what is found here and compares the core terms.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -118,6 +118,8 @@ pub enum UseKind {
     Constructor,
     /// An operation that a `provide` gives. The path is the full name, the parts are only the last.
     Operation,
+    /// The field `f` in `x with { f = e }`: where `x` ends, and where the whole does.
+    Changed { value: usize, whole: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +191,8 @@ pub struct Loop {
     pub inside: Range<usize>,
     /// With the braces.
     pub body: Range<usize>,
+    /// Of `for x in ..` the variable `x`, by index in [`Names::binders`].
+    pub each: Option<usize>,
 }
 
 /// The names of a text.
@@ -209,7 +213,7 @@ pub struct Names {
     pub clauses: Vec<Clause>,
     /// The bytes of each `where`.
     pub wheres: Vec<Range<usize>>,
-    /// The bytes of `needs` and `provide`, where these are no names.
+    /// The bytes of words that are no names there: `needs`, `provide`, `for`, `in`, and `self` in a refinement.
     pub words: Vec<Range<usize>>,
     /// The bytes of the names of services after these.
     pub services: Vec<Range<usize>>,
@@ -219,11 +223,19 @@ pub struct Names {
     pub provided: Vec<(String, String)>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
+    /// The names that a last arm gives to the whole value.
+    pub wholes: Vec<String>,
     declared: HashMap<String, usize>,
 }
 
 impl Names {
     pub fn of(text: Rc<str>) -> Names {
+        Names::beside(text, &HashSet::new())
+    }
+
+    /// The names of `text` in a program where other files declare `globals`: such a name alone as the last arm of a
+    /// match is a constructor.
+    pub fn beside(text: Rc<str>, globals: &HashSet<String>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
         let mut out = Names {
@@ -240,6 +252,7 @@ impl Names {
             clauses: Vec::new(),
             wheres: Vec::new(),
             words: Vec::new(),
+            wholes: Vec::new(),
             services: Vec::new(),
             given: Vec::new(),
             provided: Vec::new(),
@@ -259,8 +272,16 @@ impl Names {
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
             }
-            let mut scan =
-                Scan { tokens: &tokens, i: item.rest, end: item.tokens.end, item: i, visible: Vec::new(), depth: 0, out: &mut out };
+            let mut scan = Scan {
+                tokens: &tokens,
+                i: item.rest,
+                end: item.tokens.end,
+                item: i,
+                visible: Vec::new(),
+                depth: 0,
+                globals,
+                out: &mut out,
+            };
             scan.item(item);
         }
         let first = items.first().map_or(tokens.len(), |i| i.tokens.start);
@@ -404,6 +425,8 @@ impl Names {
 }
 
 struct Scan<'t> {
+    /// What other files declare, as far as it matters.
+    globals: &'t HashSet<String>,
     tokens: &'t [Token],
     i: usize,
     end: usize,
@@ -502,6 +525,10 @@ impl Scan<'_> {
                         self.derives();
                     }
                 }
+                Tok::Assign if constructors => {
+                    constructors = false;
+                    self.refinement();
+                }
                 Tok::LBrace => self.block(),
                 _ if self.word(0, WHERE) => self.conditions(Role::Parameter, true, Some(result)),
                 Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_needs() => self.needs(),
@@ -510,6 +537,24 @@ impl Scan<'_> {
             self.i += usize::from(self.i == start);
         }
         self.leave(0);
+    }
+
+    /// `= T where c derive (..)` of a type.
+    fn refinement(&mut self) {
+        self.i += 1;
+        self.expr(true);
+        if self.word(0, WHERE) {
+            let uses = self.out.uses.len();
+            self.conditions(Role::Parameter, false, None);
+            let is_self = |u: &Use| matches!(u.kind, UseKind::Path { variable: None }) && u.path.split('.').next() == Some("self");
+            for u in self.out.uses[uses..].iter().filter(|u| is_self(u)) {
+                self.out.words.push(u.parts[0].clone());
+            }
+        }
+        self.eat(&Tok::Semi);
+        if self.word(0, "derive") && self.ahead(1) == &Tok::LParen {
+            self.derives();
+        }
     }
 
     /// `where c, name: c`, at the word. Without `list` there is one condition. They are in scope in `result`, too, if
@@ -787,6 +832,11 @@ impl Scan<'_> {
                     self.conditions(Role::Parameter, false, proc_type);
                     (expect, proc_type) = (false, None);
                 }
+                Tok::With if !expect && self.ahead(1) == &Tok::LBrace => self.changed(),
+                Tok::Ident(_) if !expect && self.word(0, "in") => {
+                    self.contextual();
+                    expect = true;
+                }
                 Tok::With | Tok::As | Tok::Returns | Tok::Else | Tok::Let | Tok::Colon => break,
                 Tok::LBrace if head && !expect => break,
                 Tok::Question if !expect && vow_syntax::passes_on(self.tokens, self.i) => self.i += 1,
@@ -833,6 +883,10 @@ impl Scan<'_> {
                     self.provide();
                     expect = false;
                 }
+                Tok::Ident(_) if self.word(0, "for") && matches!(self.ahead(1), Tok::Ident(_)) => {
+                    self.for_();
+                    expect = false;
+                }
                 Tok::Ident(_) => {
                     self.path(UseKind::Path { variable: None });
                     expect = false;
@@ -875,6 +929,38 @@ impl Scan<'_> {
         }
         self.leave(mark);
         self.depth -= 1;
+    }
+
+    /// `with { field = e, .. }`, at the `with`.
+    fn changed(&mut self) {
+        let (value, from) = (self.before(), self.out.uses.len());
+        self.i += 2;
+        loop {
+            let start = self.i;
+            match self.tok() {
+                Tok::RBrace | Tok::Eof => break,
+                Tok::Comma => self.i += 1,
+                Tok::Ident(name) => {
+                    let (path, parts) = (name.clone(), vec![range(&self.tokens[start])]);
+                    self.out.uses.push(Use { kind: UseKind::Changed { value, whole: 0 }, path, parts });
+                    self.i += 1;
+                    if self.eat(&Tok::Assign) {
+                        self.expr(false);
+                    }
+                }
+                _ => self.expr(false),
+            }
+            self.i += usize::from(self.i == start);
+        }
+        self.eat(&Tok::RBrace);
+        let end = self.before();
+        for u in &mut self.out.uses[from..] {
+            if let UseKind::Changed { value: of, whole } = &mut u.kind {
+                if *of == value {
+                    *whole = end;
+                }
+            }
+        }
     }
 
     /// `$"a {x} b"`, at its first part.
@@ -1077,6 +1163,7 @@ impl Scan<'_> {
     fn match_(&mut self) {
         let start = self.here();
         self.i += 1;
+        self.eat(&Tok::Ref);
         let value = self.here();
         self.expr(true);
         let value = value..self.before().max(value);
@@ -1124,19 +1211,43 @@ impl Scan<'_> {
                     covered.extend(self.word_at(start));
                     // Without the arrow it is no arm yet.
                     let mark = self.visible.len();
+                    let alone = self.i == start + 1;
                     if self.eat(&Tok::FatArrow) {
                         for n in names {
                             self.bind(n, Role::Pattern);
                         }
                     }
+                    let (scope, uses) = (self.before(), self.out.uses.len());
                     self.expr(false);
                     self.leave(mark);
+                    let last = self.tok() == &Tok::RBrace || (self.tok() == &Tok::Comma && self.ahead(1) == &Tok::RBrace);
+                    if alone && last {
+                        self.whole_value(start, scope, uses);
+                    }
                 }
             }
             self.i += usize::from(self.i == start);
         }
         self.eat(&Tok::RBrace);
         self.depth -= 1;
+    }
+
+    /// Makes the pattern of the last arm, token `at` alone, a variable when the arm uses the name and nothing else has it.
+    /// The uses from `uses` on are those in the arm.
+    fn whole_value(&mut self, at: usize, scope: usize, uses: usize) {
+        let Tok::Ident(name) = &self.tokens[at].tok else { return };
+        let means = |u: &Use| u.kind == (UseKind::Path { variable: None }) && u.path.split('.').next() == Some(name);
+        let declared = self.globals.contains(name) || self.out.sites.iter().any(|s| s.name == *name);
+        if name == "_" || declared || !self.out.uses[uses..].iter().any(means) {
+            return;
+        }
+        let new = self.out.binders.len();
+        self.out.uses[uses..].iter_mut().filter(|u| means(u)).for_each(|u| u.kind = UseKind::Path { variable: Some(new) });
+        let place = range(&self.tokens[at]);
+        let arm = self.out.uses.iter().rposition(|u| u.kind == UseKind::Constructor && u.at() == place);
+        arm.into_iter().for_each(|i| drop(self.out.uses.remove(i)));
+        self.out.binders.push(Binder { name: name.clone(), at: place, scope: scope..self.here(), role: Role::Pattern });
+        self.out.wholes.push(name.clone());
     }
 
     fn if_(&mut self) {
@@ -1211,7 +1322,47 @@ impl Scan<'_> {
             let open = self.here();
             self.block();
             let end = self.before();
-            self.out.loops.push(Loop { whole: start..end, inside: inside..end, body: open..end });
+            self.out.loops.push(Loop { whole: start..end, inside: inside..end, body: open..end, each: None });
+        }
+        self.leave(mark);
+    }
+
+    /// `for x in a..b with s: T = e where c { .. }`, at the `for`.
+    fn for_(&mut self) {
+        let start = self.here();
+        self.contextual();
+        let mark = self.visible.len();
+        let name = self.i;
+        self.i += 1;
+        if self.word(0, "in") {
+            self.contextual();
+            self.expr(true);
+        }
+        let mut carried = None;
+        if self.eat(&Tok::With) && matches!(self.tok(), Tok::Ident(_)) {
+            carried = Some(self.i);
+            self.i += 1;
+            if self.eat(&Tok::Colon) {
+                self.expr(false);
+            }
+            if self.eat(&Tok::Assign) {
+                self.expr(true);
+            }
+        }
+        // The bounds and the first value are outside.
+        let each = self.out.binders.len();
+        for n in std::iter::once(name).chain(carried) {
+            self.bind(n, Role::Variable);
+        }
+        if self.word(0, WHERE) {
+            self.conditions(Role::Variable, true, None);
+        }
+        if self.tok() == &Tok::LBrace {
+            let open = self.here();
+            self.block();
+            let (end, inside) = (self.before(), range(&self.tokens[name]).start);
+            let each = Some(each).filter(|i| self.out.binders.get(*i).is_some_and(|b| b.at.start == inside));
+            self.out.loops.push(Loop { whole: start..end, inside: inside..end, body: open..end, each });
         }
         self.leave(mark);
     }

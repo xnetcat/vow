@@ -259,7 +259,7 @@ impl Rules<'_> {
         for (whole, value) in all {
             // These are made of statements, of which each has its own turn.
             let word = self.part(&value).split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
-            if ["loop", "continue", "break", "provide", ""].contains(&word) {
+            if ["loop", "for", "continue", "break", "provide", ""].contains(&word) {
                 continue;
             }
             let (ghost, gone) = (self.ghost(&whole, &value), vec![self.gone(&whole)]);
@@ -324,6 +324,9 @@ impl Rules<'_> {
             let message = format!("nothing uses `{}`", b.name);
             let blank = Fix { title: "Write `_`".into(), edits: vec![(b.at.clone(), "_".into())] };
             match b.role {
+                Role::Variable if self.names.loops.iter().any(|l| l.each == Some(i)) => {
+                    self.add("unused-variable", b.at.clone(), move |_| certain(message.clone(), "Write `_`", blank.edits.clone()));
+                }
                 Role::Variable => {
                     let Some(l) = self.names.lets.iter().find(|l| l.binder == Some(i)) else { continue };
                     if l.ghost {
@@ -838,10 +841,20 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
         }
     }
     let mut reached: HashSet<usize> = todo.iter().copied().collect();
-    while let Some(i) = todo.pop() {
-        todo.extend(leads[i].iter().copied().filter(|n| reached.insert(*n)));
-    }
-    let left = names.items.iter().enumerate().filter(|(i, _)| !reached.contains(i));
+    let mut follow = |mut todo: Vec<usize>| {
+        while let Some(i) = todo.pop() {
+            todo.extend(leads[i].iter().copied().filter(|n| reached.insert(*n)));
+        }
+        reached.clone()
+    };
+    let used = follow(todo);
+    // One that a comment allows stays, and what it uses is needed.
+    let allowed = super::allowed(names);
+    let allows = |at: usize| allowed.iter().any(|a| a.covers(at) && a.names.iter().any(|(n, _)| n == "unused-declaration"));
+    let stays = |i: &usize| !used.contains(i) && names.items[*i].name.as_ref().is_some_and(|(_, at)| allows(at.start));
+    let kept: Vec<usize> = (0..names.items.len()).filter(stays).collect();
+    let needed = follow(kept.clone());
+    let left = names.items.iter().enumerate().filter(|(i, _)| kept.contains(i) || !needed.contains(i));
     left.filter_map(|(_, item)| {
         let (name, at) = item.name.clone()?;
         // With the comment above it, and the empty line below.

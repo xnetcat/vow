@@ -184,3 +184,86 @@ fn f(a: L) -> Eq(i64, len(onto(a, a)), 2 * len(a)) { auto }
 === contradiction
 type Nat { zero, succ(n: Nat) }
 fn f(a: Nat, b: Nat, ghost h: Eq(Nat, a, Nat.zero), ghost k: Eq(Nat, Nat.succ(b), a)) -> 1 < 0 { auto }
+=== rest_twice
+type Colour { red, green, blue(n: i64) } derive (eq)
+fn next(c: Colour) -> Colour { match c { red => Colour.green, green => Colour.red, other => other } }
+fn f(c: Colour) -> Eq(Colour, next(next(c)), c) { auto }
+=== rest_once no
+type Colour { red, green, blue(n: i64) } derive (eq)
+fn next(c: Colour) -> Colour { match c { red => Colour.green, green => Colour.red, other => other } }
+fn f(c: Colour) -> Eq(Colour, next(c), c) { auto }
+=== rest_number
+fn small(n: i64) -> i64 { match n { 0 => 1, 1 => 2, other => other } }
+fn f(n: i64) -> Eq(i64, small(n), n) where 1 < n { auto }
+=== rest_number_all no
+fn small(n: i64) -> i64 { match n { 0 => 1, 1 => 2, other => other } }
+fn f(n: i64) -> Eq(i64, small(n), n) { auto }
+=== rest_induction
+type Nat { z, s(n: Nat) }
+fn twin(a: Nat) -> Nat { match a { s(s(n)) => Nat.s(Nat.s(twin(n))), other => other } }
+fn f(a: Nat) -> Eq(Nat, twin(a), a) { auto }
+=== field_proof
+type R { r(n: i64, ghost h: Eq(Bool, 1 <= n && n <= 12, true)) }
+fn aft(m: R) -> R { if m.n == 12 { R.r(1, auto) } else { R.r(m.n + 1, auto) } }
+fn f(m: R) -> Eq(i64, aft(m).n, m.n + 1) where m.n < 12 { auto }
+=== field_proof_value
+type R { r(n: i64, ghost h: Eq(Bool, 1 <= n && n <= 12, true)) }
+fn aft(m: R) -> R { if m.n == 12 { R.r(1, auto) } else { R.r(m.n + 1, auto) } }
+fn f(m: R) -> Eq(R, aft(m), R.r(m.n + 1, auto)) where m.n < 12 { auto }
+=== refined
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn f(m: Month) -> after(m) != m { auto }
+=== refined_value
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn f(m: Month) -> Eq(Month, after(m), m + 1) where m < 12 { auto }
+=== refined_equal
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn f(m: Month, n: Month) -> Eq(Month, after(m), after(n)) where m == n { auto }
+=== refined_twice
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn f(m: Month) -> Eq(i64, after(after(m)), 2) where m == 12 { auto }
+=== refined_last no
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn f(m: Month) -> Eq(i64, after(m), m + 1) { auto }
+=== refined_cycle no
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
+fn f(m: Month) -> Eq(Month, after(after(m)), m) { auto }
+=== derived_eq
+type Colour { red, green, blue(n: i64) } derive (eq)
+fn f(a: Colour, b: Colour) -> Eq(Colour, a, b) where a == b { auto }
+=== derived_eq_twice
+type Colour { red, green, blue(n: i64) } derive (eq)
+fn f(a: Colour, b: Colour, c: Colour) -> Eq(Colour, a, c) where a == b && b == c { auto }
+=== derived_eq_inside
+type Colour { red, green, blue(n: i64) } derive (eq)
+type P { p(a: i64, b: i64, c: Colour) } derive (eq)
+fn pick(a: P, b: P) -> P { if a == b { a } else { b } }
+fn f(a: P, b: P) -> Eq(P, pick(a, b), b) { auto }
+=== derived_eq_not no
+type Colour { red, green, blue(n: i64) } derive (eq)
+fn f(a: Colour, b: Colour) -> Eq(Colour, a, b) where a != b { auto }
+=== eq_that_lies no
+type G { g(n: i64) }
+fn G.eq(a: G, b: G) -> Bool { true }
+fn f(a: G, b: G) -> Eq(G, a, b) where a == b { auto }
+=== eq_of_floats no
+type F { f(x: f64) } derive (eq)
+fn f(a: F, b: F) -> Eq(F, a, b) where a == b { auto }
+=== with_back
+type Colour { red, green, blue(n: i64) } derive (eq)
+type P { p(a: i64, b: i64, c: Colour) } derive (eq)
+fn f(x: P, n: i64) -> Eq(P, x with { a = n } with { a = x.a }, x) { auto }
+=== with_other
+type Colour { red, green, blue(n: i64) } derive (eq)
+type P { p(a: i64, b: i64, c: Colour) } derive (eq)
+fn f(x: P, n: i64) -> Eq(Colour, (x with { a = n }).c, x.c) { auto }
+=== with_changed no
+type Colour { red, green, blue(n: i64) } derive (eq)
+type P { p(a: i64, b: i64, c: Colour) } derive (eq)
+fn f(x: P, n: i64) -> Eq(P, x with { a = n }, x) { auto }

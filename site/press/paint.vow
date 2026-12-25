@@ -343,6 +343,14 @@ proc press.is_small_word(ref s: Str, ref v: vec.Vec(press.Token), i: i64) -> Boo
     press.is_text(s, next, "let")
   } else if press.is_text(s, t, "bench") {
     next.kind == 's'
+  } else if press.is_text(s, t, "for") {
+    next.kind == 'i' && press.is_text(s, press.token_at(v, i + 2), "in")
+  } else if press.is_text(s, t, "in") {
+    (before == ')' || before == ']' || before == 'i' || before == 'n' || before == 's')
+      && (
+        next.kind == 'i' || next.kind == 'n' || next.kind == 's' || next.kind == '('
+          || next.kind == '-'
+      )
   } else if press.is_text(s, t, "where") {
     // Behind a type, a parameter or a constructor, and before a condition.
     (before == ')' || before == 'i' || before == 'k')

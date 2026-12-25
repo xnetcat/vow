@@ -97,7 +97,7 @@ client offers.
 | Semantic tokens | types, constructors, functions, parameters, variables and fields told apart |
 | Code actions | add the missing arms of a `match`, import the module that has a name, write what the message of an error says, apply the fix of a finding of `vow lint`. `source.fixAll.vow` applies all of them in the file |
 | Lint | what `vow lint` finds, as warnings with the name of the rule, a while after a file was opened or saved. They go away with the next change |
-| Inlay hints | the types that nobody wrote: of a `let`, of the variables of a pattern and of the parameters of a lambda. With `"hints": "all"` also the arguments that a call leaves out (`_` for one that has no name there) |
+| Inlay hints | the types that nobody wrote: of a `let`, of the `x` in `for x in v`, of the variables of a pattern and of the parameters of a lambda. A name that takes the rest of a `match` (`other => ..`) has none. With `"hints": "all"` also the arguments that a call leaves out (`_` for one that has no name there) |
 | Code lenses | "Run", "Run test" and "Run benchmark" above `main`, a test and a `bench` block, for clients that have the commands (below) |
 
 A file is checked as by `vow check FILE`. The files of a workspace are the regular files in it that end in `.vow`.

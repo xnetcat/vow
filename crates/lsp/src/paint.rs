@@ -84,7 +84,7 @@ pub fn words(view: &View) -> Vec<Word> {
                 Kind::Keyword
             }
             Tok::Ident(w) if w == "bench" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Str(_))) => Kind::Keyword,
-            Tok::Ident(w) if (w == "needs" || w == "provide") && names.words.contains(&at) => Kind::Keyword,
+            Tok::Ident(w) if ["needs", "provide", "for", "in", "self"].contains(&&**w) && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
@@ -117,7 +117,7 @@ pub fn words(view: &View) -> Vec<Word> {
         let last = u.parts.len() - 1;
         let before = |kind: Kind| u.parts[..last].iter().map(move |p| (p.clone(), kind, false));
         match u.kind {
-            UseKind::Field => out.push((u.at(), Kind::Field, false)),
+            UseKind::Field | UseKind::Changed { .. } => out.push((u.at(), Kind::Field, false)),
             UseKind::Operation => out.push((u.at(), Kind::Function, false)),
             UseKind::Constructor => {
                 out.extend(before(Kind::Type));

@@ -15,7 +15,7 @@ use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
-use vow_core::builtins::{BOOL, I64, PROC, UNIT, UNIT_UNIT};
+use vow_core::builtins::{BOOL, I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT};
 use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
@@ -23,6 +23,12 @@ use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
 /// vectors, so they do not count here; `depth::MAX_CORE_DEPTH` bounds the core terms
 /// they turn into.
 pub const MAX_NESTING: u32 = 256;
+
+/// The error for an expression with more levels.
+pub fn too_deep(span: Span) -> Diag {
+    let message = format!("expression nested too deeply: expected at most {MAX_NESTING} nested levels, found more");
+    Diag::new(codes::NESTING_TOO_DEEP, span, message)
+}
 /// The largest universe level that can be written. `Type(n)` has type `Type(n + 1)`, which
 /// must also be representable.
 pub const MAX_LEVEL: u32 = u32::MAX - 1;
@@ -107,7 +113,7 @@ fn count(n: usize) -> u32 {
 
 /// The value of a block without a final expression and of an `else` that is left out:
 /// `Unit.unit`, at the empty place where the `}` at `end` starts.
-fn nothing(end: Span) -> Expr {
+pub(crate) fn nothing(end: Span) -> Expr {
     Expr { kind: ExprKind::Name(UNIT_UNIT.to_string()), span: Span::new(end.file, end.start, end.start) }
 }
 
@@ -403,15 +409,7 @@ impl<'a> Parser<'a> {
     // ---- depth limits ----
 
     fn too_deep(&mut self) -> P<()> {
-        let span = self.span();
-        self.diags.push(Diag::new(
-            codes::NESTING_TOO_DEEP,
-            span,
-            format!(
-                "expression nested too deeply: expected at most {MAX_NESTING} nested levels, \
-                 found more"
-            ),
-        ));
+        self.diags.push(too_deep(self.span()));
         Err(())
     }
 
@@ -577,7 +575,10 @@ impl<'a> Parser<'a> {
         let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a data type parameter"))? } else { Vec::new() };
         self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Data { params: count(params.len()), ctors: Vec::new() } });
         let sort = if self.eat(Tok::Colon) { self.sort()? } else { Sort::Type(0) };
-        self.expect(Tok::LBrace, if params.is_empty() { "`(`, `:` or `{`" } else { "`:` or `{`" })?;
+        if self.eat(Tok::Assign) {
+            return self.refinement(start, name, params, sort);
+        }
+        self.expect(Tok::LBrace, if params.is_empty() { "`(`, `:`, `=` or `{`" } else { "`:`, `=` or `{`" })?;
         let mut ctors = Vec::new();
         loop {
             if self.at(&Tok::RBrace) {
@@ -605,7 +606,31 @@ impl<'a> Parser<'a> {
         let span = self.since(start);
         // Not a keyword: nothing but a declaration can stand here, and none starts with a name.
         let derives = if self.at_word("derive") { self.derives()? } else { Vec::new() };
-        Ok(Decl::Data { name, params, sort, ctors, derives, span })
+        Ok(Decl::Data { name, params, sort, ctors, refines: false, derives, span })
+    }
+
+    /// `base where condition` after `type T =`: the type with the constructor `of(self: base) where condition`.
+    fn refinement(&mut self, start: Span, name: Ident, params: Vec<Param>, sort: Sort) -> P<Decl> {
+        let at = self.span();
+        let base = self.expr()?;
+        let of = self.since(at);
+        if !self.at_word(WHERE) {
+            let found = self.cur().describe();
+            let message =
+                format!("a type that is another type with a condition: expected `where` after `type {} = ..`, found {found}", name.name);
+            let hint = "hint: `type Port = i64 where 0 < self && self < 65536`; a new type without a condition is `type Port { port(number: i64) }`";
+            self.diags.push(Diag::new(codes::NO_BOUND, self.span(), message).note(hint));
+            return Err(());
+        }
+        self.bump();
+        let value = Param { mult: Mult::Many, name: Ident { name: REFINED_VALUE.into(), span: at }, ty: base, span: of };
+        let fields = vec![value, self.condition()?];
+        let span = self.since(at);
+        let ctors = vec![Ctor { name: Ident { name: REFINED.into(), span: at }, fields, span }];
+        let span = self.since(start);
+        self.eat(Tok::Semi);
+        let derives = if self.at_word("derive") { self.derives()? } else { Vec::new() };
+        Ok(Decl::Data { name, params, sort, ctors, refines: true, derives, span })
     }
 
     /// Fails, and says that a constructor has one condition when one of `ctors`, those before the
@@ -1257,7 +1282,7 @@ impl<'a> Parser<'a> {
         let lhs = self.chain(Level::Sum)?;
         // A chain stops only at a looser operator or at the end of the expression.
         let Some(cmp) = self.bin_op() else {
-            return Ok(lhs);
+            return if self.at_word("in") { self.is_in(lhs) } else { Ok(lhs) };
         };
         let start = lhs.span;
         let cmp_span = self.bump();
@@ -1282,6 +1307,36 @@ impl<'a> Parser<'a> {
             return Err(());
         }
         Ok(Expr { kind: ExprKind::Binary { ops: vec![(cmp, cmp_span)], operands: vec![lhs, rhs] }, span: self.since(start) })
+    }
+
+    /// `value in lo..hi`, `value in lo..=hi` or `value in STRING`, at the `in`. A name is never
+    /// directly behind a value, so `in` stays one.
+    fn is_in(&mut self, value: Expr) -> P<Expr> {
+        let at = self.bump();
+        let within = if let Tok::Str(bytes) = self.cur() {
+            let bytes: Rc<[u8]> = Rc::from(bytes.as_slice());
+            Within::Bytes(bytes, self.bump())
+        } else {
+            let (lo, hi, closed) = self.range()?;
+            Within::Range { lo, hi, closed }
+        };
+        let span = self.since(value.span);
+        if self.bin_op().is_some() || self.at_word("in") {
+            return self.fail("`&&`, `||` or the end of the condition after the range of an `in`");
+        }
+        Ok(Expr { kind: ExprKind::Short(Box::new(Short::In { value, at, within })), span })
+    }
+
+    /// `lo..hi` or `lo..=hi`, which is `true`.
+    fn range(&mut self) -> P<(Expr, Expr, bool)> {
+        let lo = self.chain(Level::Sum)?;
+        let closed = self.at(&Tok::DotDotEq);
+        if !closed && !self.at(&Tok::DotDot) {
+            return self.fail("`..` or `..=`, a range, or a string of bytes, after `in`");
+        }
+        self.bump();
+        let hi = self.chain(Level::Sum)?;
+        Ok((lo, hi, closed))
     }
 
     /// Operands joined by operators of one arithmetic level, or a single operand.
@@ -1359,6 +1414,10 @@ impl<'a> Parser<'a> {
                 let index = Box::new(self.expr()?);
                 self.expect(Tok::RBracket, "`]`")?;
                 e = Expr { kind: ExprKind::At { base: Box::new(e), index }, span: self.since(start) };
+            } else if self.at(&Tok::With) && matches!(self.peek(1), Tok::LBrace) {
+                self.bump();
+                let fields = self.new_fields()?;
+                e = Expr { kind: ExprKind::Short(Box::new(Short::With { value: e, fields })), span: self.since(start) };
             } else if self.at(&Tok::Question) && self.span().start == self.prev_end {
                 // Directly behind the expression: alone it is a hole. What follows is nested in it.
                 self.enter()?;
@@ -1369,6 +1428,30 @@ impl<'a> Parser<'a> {
                 return Ok(e);
             }
         }
+    }
+
+    /// `{ field = e, .. }` after `with`.
+    fn new_fields(&mut self) -> P<Vec<(Ident, Expr)>> {
+        self.bump();
+        let mut fields: Vec<(Ident, Expr)> = Vec::new();
+        loop {
+            let name = self.ident("the name of a field")?;
+            self.expect(Tok::Assign, "`=`")?;
+            let twice = fields.iter().any(|(f, _)| f.name == name.name);
+            if twice {
+                let message = format!("a field after `with`: expected each at most once, found `{}` twice", name.name);
+                self.diags.push(Diag::new(codes::FIELD_TWICE, name.span, message));
+            }
+            let new = self.expr()?;
+            if !twice {
+                fields.push((name, new));
+            }
+            if !self.eat(Tok::Comma) || self.at(&Tok::RBrace) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace, "`,` or `}`")?;
+        Ok(fields)
     }
 
     /// The argument lists after `callee`, which starts at `start`.
@@ -1454,6 +1537,15 @@ impl<'a> Parser<'a> {
                 self.closed = (from, self.pos);
                 Ok(e)
             }
+            // The same.
+            Tok::Ident(_) if self.at_word("for") && matches!(self.peek(1), Tok::Ident(_)) => {
+                let from = self.pos;
+                self.enter()?;
+                let e = self.for_expr()?;
+                self.leave();
+                self.closed = (from, self.pos);
+                Ok(e)
+            }
             Tok::Ident(_) => {
                 let path = self.path("an identifier")?;
                 Ok(Expr { kind: ExprKind::Name(path.name), span: path.span })
@@ -1490,7 +1582,7 @@ impl<'a> Parser<'a> {
             Tok::Break => {
                 self.bump();
                 self.expect(Tok::LParen, "`(` after `break`")?;
-                let value = self.expr()?;
+                let value = if self.at(&Tok::RParen) { nothing(self.span()) } else { self.expr()? };
                 self.expect(Tok::RParen, "`)` (`break` takes one value)")?;
                 Ok(Expr { kind: ExprKind::Break { value: Box::new(value) }, span: self.since(start) })
             }
@@ -1578,7 +1670,11 @@ impl<'a> Parser<'a> {
             };
             let mut cases = vec![Case { pattern: l.pattern, body, span: l.span }];
             cases.extend(l.others);
-            tail = self.match_with(l.value, None, None, None, cases, Span::new(l.span.file, l.span.start, whole.end))?;
+            tail = self.match_with(
+                Match { lent: false, scrut: l.value, as_name: None, with_name: None, returns: None, arms: Vec::new() },
+                cases,
+                Span::new(l.span.file, l.span.start, whole.end),
+            )?;
             self.leave();
         }
         Ok(Expr { kind: ExprKind::Block(Block { stmts, tail: Box::new(tail) }), span: whole })
@@ -1646,6 +1742,7 @@ impl<'a> Parser<'a> {
 
     fn match_expr(&mut self) -> P<Expr> {
         let start = self.bump();
+        let lent = self.eat(Tok::Ref);
         let scrut = self.expr()?;
         let as_name = if self.eat(Tok::As) { Some(self.ident("a name after `as`")?) } else { None };
         let with_name = if self.eat(Tok::With) { Some(self.ident("a name after `with`")?) } else { None };
@@ -1658,20 +1755,11 @@ impl<'a> Parser<'a> {
         };
         let cases = self.arms(expected)?;
         let span = self.since(start);
-        self.match_with(scrut, as_name, with_name, returns, cases, span)
+        self.match_with(Match { lent, scrut, as_name, with_name, returns, arms: Vec::new() }, cases, span)
     }
 
     /// A match with `cases`, as the core language has it.
-    fn match_with(
-        &mut self,
-        scrut: Expr,
-        as_name: Option<Ident>,
-        with_name: Option<Ident>,
-        returns: Option<Expr>,
-        cases: Vec<Case>,
-        span: Span,
-    ) -> P<Expr> {
-        let m = Match { scrut, as_name, with_name, returns, arms: Vec::new() };
+    fn match_with(&mut self, m: Match, cases: Vec<Case>, span: Span) -> P<Expr> {
         let e = patterns::match_(m, cases, span, &mut self.spent, self.diags);
         // Only one with new patterns is deeper than what was read.
         let plain = matches!(&e.kind, ExprKind::Match(m) if m.arms.iter().all(|a| a.ctor.name != patterns::REST_IF_ANY));
@@ -1819,19 +1907,53 @@ impl<'a> Parser<'a> {
         self.expect(Tok::RParen, "`,` or `)`")?;
         self.expect(Tok::Arrow, "`->` and the loop's result type")?;
         let ret = self.expr()?;
-        // What a `where` says is true when the loop starts, too.
-        vars.extend(self.conditions()?.into_iter().map(|c| LoopVar {
-            ghost: true,
-            name: c.name,
-            init: Expr { kind: ExprKind::Auto, span: Span::new(start.file, c.span.end, c.span.end) },
-            ty: c.ty,
-            span: c.span,
-        }));
+        vars.extend(self.loop_conditions(start)?);
         if !self.at(&Tok::LBrace) {
             return self.fail("`where` or `{` to start the loop body");
         }
         let body = self.block()?;
         Ok(Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(body) }, span: self.since(start) })
+    }
+
+    /// `for IDENT in lo..hi`, or `in v`, `(with IDENT: T = e)? (where condition,+)? { .. }`.
+    fn for_expr(&mut self) -> P<Expr> {
+        let start = self.bump();
+        let var = self.ident("a variable name")?;
+        if !self.at_word("in") {
+            return self.fail("`in` and what to go through: `lo..hi`, `lo..=hi` or a value with elements");
+        }
+        self.bump();
+        let of = self.chain(Level::Sum)?;
+        let over = if self.at(&Tok::DotDot) || self.at(&Tok::DotDotEq) {
+            let closed = self.at(&Tok::DotDotEq);
+            self.bump();
+            Over::Range { lo: of, hi: self.chain(Level::Sum)?, closed }
+        } else {
+            Over::Each(of)
+        };
+        let carried = if self.eat(Tok::With) { Some(self.loop_var()?) } else { None };
+        if let Some(v) = carried.as_ref().filter(|v| v.ghost) {
+            self.diags.push(Diag::new(codes::UNEXPECTED_TOKEN, v.span, "after `with` in a `for`: expected a value, found a `ghost` one"));
+        }
+        let conditions = self.loop_conditions(start)?;
+        if !self.at(&Tok::LBrace) {
+            return self.fail(if carried.is_some() { "`where` or `{`" } else { "`..`, `with`, `where` or `{`" });
+        }
+        let body = self.block()?;
+        let f = For { var, over, carried, conditions, body };
+        Ok(Expr { kind: ExprKind::Short(Box::new(Short::For(Box::new(f)))), span: self.since(start) })
+    }
+
+    /// What a `where` says is true when the loop starts, too.
+    fn loop_conditions(&mut self, start: Span) -> P<Vec<LoopVar>> {
+        let as_variable = |c: Param| LoopVar {
+            ghost: true,
+            name: c.name,
+            init: Expr { kind: ExprKind::Auto, span: Span::new(start.file, c.span.end, c.span.end) },
+            ty: c.ty,
+            span: c.span,
+        };
+        Ok(self.conditions()?.into_iter().map(as_variable).collect())
     }
 
     /// `IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`

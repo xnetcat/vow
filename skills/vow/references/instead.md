@@ -4,11 +4,11 @@
 |---|---|---|
 | `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
 | `let n = n + 1;` | `n = n + 1;` | no assignment: a new `n` hides the old one |
-| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | `for` and `while` are loops with their variables |
+| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`; a count is `for i in 0..n { .. }`, the elements `for x in v { .. }` |
 | `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
 | `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
-| `Str.eq(s, "a")` | `s == "a"` | `==` is for `i64`; for a type of yours `derive (eq)` and `T.eq(a, b)` |
-| `if b { 1 } else { 0 }` | `if b == true { 1 } else { 0 }` | a truth value is its own test; `!b` is "not" |
+| `s == "a"` | `s == 'a'` | `==` is for two values of one type: `i64`, `Bool`, `Str`, or yours with `derive (eq)`; `'a'` is a number |
+| `if b { 1 } else { 0 }` | `if b == 1 { 1 } else { 0 }` | a truth value is no number; `!b` is "not" |
 | `x *. 2.0 <. 1.0` | `x * 2.0 < 1.0` | operators on `f64` end with a dot |
 | `Str.len(s)` | `s.len()` | no methods |
 | `Str.len(s)` | `Str.len(ref s)` | only the declaration says `ref` |
