@@ -863,7 +863,12 @@ fn decreases_wrapping_square() {
 fn decreases_on_a_proc() {
     let mut f = fn_decl(&kc::proc_("p", vec![p("n", x("i64"))], x("i64"), x("n")));
     f.decreases = Some(var(0));
-    direct("", Decl::Fn(f), "E2632", Kernel::Rejects);
+    let mut s = setup("", "");
+    s.rc.add(&Decl::Fn(f)).expect("it is `ends by n`");
+    // It has no equation.
+    let mut f = fn_decl(&kc::proc_("q", vec![p("n", x("i64"))], x("i64"), x("n")));
+    f.body = gl("p.unfold");
+    assert!(s.rc.add(&Decl::Fn(f)).is_err());
 }
 
 #[test]

@@ -1,12 +1,13 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
-use vow_core::{Decl, Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
 use crate::facts::{Atoms, Written};
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
+use crate::termination;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Mode {
@@ -710,6 +711,9 @@ impl<'g> Checker<'g> {
         })();
         ctx.pop(ctx.len() - outer);
         r?;
+        if matches!(ends, Rounds::Apart) && !termination::rounds_take_apart(&self.m, vars.len(), body)? {
+            return err(E_ROUNDS, *span, "a round of this loop goes on with more than a part of what the one before had");
+        }
         Ok(ret.clone())
     }
 

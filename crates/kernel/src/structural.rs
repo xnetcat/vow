@@ -24,10 +24,26 @@ pub(crate) fn find_rec_arg(name: &str, nparams: usize, body: &Term) -> Result<Op
     Err(())
 }
 
+/// Not the name of a function: [`decreasing`] looks at a loop.
+const LOOP: &str = "";
+
+/// Whether every `continue` of a loop with `vars` variables and this body replaces one and the same of them by a variable that a match arm
+/// on it bound, or on one that is already known to be smaller. The rule is that for a function with the loop's variables as its parameters.
+pub(crate) fn takes_apart(vars: usize, body: &Term) -> bool {
+    (0..vars).any(|p| decreasing(LOOP, vars, p, body, vars, &mut Vec::new()))
+}
+
 /// `depth` is the number of variables in scope (parameters are levels `0..nparams`).
 /// `smaller` holds the levels of the variables structurally smaller than parameter `p`.
 fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut Vec<usize>) -> bool {
     let go = |t: &Term, depth: usize, smaller: &mut Vec<usize>| decreasing(f, n, p, t, depth, smaller);
+    let is_smaller = |t: &Term, smaller: &[usize]| match t {
+        Term::Var { idx, .. } => {
+            let i = *idx as usize;
+            i < depth && smaller.contains(&(depth - 1 - i))
+        }
+        _ => false,
+    };
     match t {
         Term::Var { .. }
         | Term::Type { .. }
@@ -38,12 +54,15 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => true,
+        // A `continue` in there is one of that loop.
+        Term::Loop { .. } if f == LOOP => true,
         Term::Loop { vars, ret, ends, body, .. } => {
             vars.iter().enumerate().all(|(i, v)| go(&v.ty, depth + i, smaller) && go(&v.init, depth, smaller))
                 && go(ret, depth, smaller)
                 && ends.measure().is_none_or(|m| go(m, depth + vars.len(), smaller))
                 && go(body, depth + vars.len(), smaller)
         }
+        Term::Continue { args, .. } if f == LOOP => args.get(p).is_some_and(|a| is_smaller(a, smaller)),
         Term::Continue { args, .. } => args.iter().all(|a| go(a, depth, smaller)),
         Term::Break { value, .. } => go(value, depth, smaller),
         Term::Field { scrut, .. } => go(scrut, depth, smaller),
@@ -56,14 +75,7 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
                     if args.len() < n {
                         return false;
                     }
-                    let small = match &**args[p].0 {
-                        Term::Var { idx, .. } => {
-                            let i = *idx as usize;
-                            i < depth && smaller.contains(&(depth - 1 - i))
-                        }
-                        _ => false,
-                    };
-                    return small && args.iter().all(|(a, _)| go(a, depth, smaller));
+                    return is_smaller(args[p].0, smaller) && args.iter().all(|(a, _)| go(a, depth, smaller));
                 }
             }
             go(head, depth, smaller) && args.iter().all(|(a, _)| go(a, depth, smaller))

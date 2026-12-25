@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use vow_cache::{testing, CachedEnv};
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run, Sort,
-    Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Rounds,
+    Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn mk(t: Term) -> TermRef {
@@ -95,13 +95,15 @@ fn every_term_shape() -> TermRef {
     let cont = mk(Term::Continue { args: vec![v(0), int.clone(), brk.clone()], span: sp(166) });
     let lv = |m, n: &str, at| LoopVar { mult: m, name: n.into(), ty: ty.clone(), init: v(4), span: sp(at) };
     let loops = [
-        mk(Term::Loop { vars: vec![], ret: ty.clone(), body: cont0, span: sp(170) }),
+        mk(Term::Loop { vars: vec![], ret: ty.clone(), ends: Rounds::Unsaid, body: cont0, span: sp(170) }),
         mk(Term::Loop {
             vars: vec![lv(Mult::Many, "i", 171), lv(Mult::Linear, "acc", 172), lv(Mult::Ghost, "", 173)],
             ret: own.clone(),
+            ends: Rounds::By(v(2)),
             body: cont,
             span: sp(174),
         }),
+        mk(Term::Loop { vars: vec![], ret: ty.clone(), ends: Rounds::Forever, body: v(3), span: sp(175) }),
     ];
     let parts = [
         matches[0].clone(),
@@ -118,6 +120,7 @@ fn every_term_shape() -> TermRef {
         brk,
         loops[0].clone(),
         loops[1].clone(),
+        loops[2].clone(),
     ];
     let body = parts.into_iter().chain(floats).fold(g("f"), |f, a| mk(Term::App { fun: f, arg: a, span: Span::new(2, 99, 950) }));
     let lam = mk(Term::Lam { mult: Mult::Ghost, name: "a".into(), dom: ty.clone(), body, span: sp(150) });
@@ -147,6 +150,7 @@ fn every_decl_and_term_shape_by_hand() {
             export,
             constant: name == "constant",
             decreases,
+            ends: if export { Ends::Always } else { Ends::Forever },
             span: BASE,
         })
     };
@@ -180,6 +184,7 @@ fn every_decl_and_term_shape_by_hand() {
             export: false,
             constant: false,
             decreases: None,
+            ends: vow_core::Ends::Unsaid,
             span: BASE,
         }),
         ext(FnKind::Total, "b", Link::Builtin),
@@ -321,7 +326,14 @@ impl Rng {
                 let vars = (0..n)
                     .map(|_| LoopVar { mult: self.mult(), name: self.name(), ty: self.term(d), init: self.term(d), span: self.span() })
                     .collect();
-                Term::Loop { vars, ret: self.term(d), body: self.term(d), span }
+                let ret = self.term(d);
+                let ends = match self.below(4) {
+                    0 => Rounds::Unsaid,
+                    2 => Rounds::Apart,
+                    1 => Rounds::By(self.term(d)),
+                    _ => Rounds::Forever,
+                };
+                Term::Loop { vars, ret, ends, body: self.term(d), span }
             }
             17 => {
                 let n = self.below(3);
@@ -361,7 +373,8 @@ impl Rng {
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
         let constant = self.below(2) == 0;
-        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, decreases, span: BASE }
+        let ends = [Ends::Unsaid, Ends::Always, Ends::Forever][self.below(3) as usize];
+        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, decreases, ends, span: BASE }
     }
 
     fn decl(&mut self) -> Decl {
@@ -469,6 +482,7 @@ fn deep_fn(n: usize) -> Decl {
         export: false,
         constant: false,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: BASE,
     })
 }

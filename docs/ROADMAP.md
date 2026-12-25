@@ -64,9 +64,10 @@ links. The order within a part is not a schedule.
 
 - **Arithmetic wraps.** An overflow that only makes a number wrong is accepted unless the program states
   a bound, so a program is exactly as safe from it as its specification.
-- **A `proc` may loop for ever or deadlock, and recursion without a bound may overflow the stack.** `vow check --stack` names that recursion: on
-  data, and in every `proc`. A `fn` cannot loop for ever; nothing
-  says the same of a server's loop or of channels. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
+- **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends` and
+  `vow check --stack` name what has no reason. Of the procs of the library 782 have none yet: about 300 of them, most in parsers (Markdown, YAML, XML, TOML, TLS), have a
+  loop without a measure, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
+  waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 
 ## Targets
 

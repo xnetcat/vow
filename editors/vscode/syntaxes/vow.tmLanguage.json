@@ -117,6 +117,7 @@
       "patterns": [
         { "name": "keyword.control.for.vow", "match": "\\bfor(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s+in\\b)|(?<=[\\w)\\]}\"']\\s)in(?=\\s)" },
         { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" },
+        { "name": "keyword.control.ends.vow", "match": "\\b(ends\\s+by\\b|(ends|forever)(?=\\s*\\{))" },
         { "name": "keyword.control.where.vow", "match": "(?<!let\\s)(?<=[\\w)\\]\"]\\s)where(?=\\s)|^\\s*where(?=\\s)" },
         {
           "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\\s*:)",

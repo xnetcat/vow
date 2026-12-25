@@ -876,7 +876,7 @@ impl Env {
         Ok(Decl::Fn(elab))
     }
 
-    /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.10). `group` has the members of its group,
+    /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.12). `group` has the members of its group,
     /// with whether each has a measure.
     fn settled(&self, f: FnDecl, group: &[(Name, bool)]) -> Result<FnDecl, Vec<Diag>> {
         if f.kind == FnKind::Total {

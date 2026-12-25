@@ -1,4 +1,4 @@
-//! Whether a proc ends (docs/LANGUAGE.md 5.10), from the reference and not from the kernel, which has its own `ends.rs`.
+//! Whether a proc ends (docs/LANGUAGE.md 5.12), from the reference and not from the kernel, which has its own `ends.rs`.
 //!
 //! The kernel writes into each checked `proc` whether it ends. That is a claim here, and [`check`] looks for a reason why
 //! it is false: a place in the body where the reference allows no such claim. That loops and calls of a proc by itself get

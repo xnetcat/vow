@@ -436,7 +436,7 @@ fn same_shape(a: &TermRef, b: &TermRef) -> bool {
         }
         (Term::Loop { vars: v1, .. }, Term::Loop { vars: v2, .. }) => {
             let (ca, cb) = (children(a), children(b));
-            v1.len() == v2.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+            v1.len() == v2.len() && ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
         }
         _ => {
             let (ca, cb) = (children(a), children(b));

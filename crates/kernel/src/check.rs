@@ -25,6 +25,7 @@ use crate::returned::Given;
 use crate::search::{Induction, Left};
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
+use crate::structural::takes_apart;
 use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::uses::Passed;
@@ -1563,8 +1564,8 @@ impl<'g> Checker<'g> {
         }
         let (measure, found) = match ends {
             Rounds::By(m) => (Some(self.check(&mut inner, m, &vglobal(I64), Mode::Ghost, Pos::Other)?), Vec::new()),
-            Rounds::Unsaid if !self.quiet => (None, self.may_get_smaller(&inner, ctx.depth(), &mults)),
-            Rounds::Unsaid | Rounds::Forever => (None, Vec::new()),
+            Rounds::Unsaid | Rounds::Apart if !self.quiet => (None, self.may_get_smaller(&inner, ctx.depth(), &mults)),
+            Rounds::Unsaid | Rounds::Apart | Rounds::Forever => (None, Vec::new()),
         };
         let found = RefCell::new(found);
         let frame = Rc::new(LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone(), measure, found });
@@ -1579,7 +1580,11 @@ impl<'g> Checker<'g> {
         let ends = match (ends, &frame.measure) {
             (_, Some(m)) => Rounds::By(m.clone()),
             (Rounds::Forever, _) => Rounds::Forever,
-            _ => frame.found.borrow().first().cloned().map_or(Rounds::Unsaid, Rounds::By),
+            _ => match frame.found.borrow().first() {
+                Some(m) => Rounds::By(m.clone()),
+                None if !self.quiet && takes_apart(vars.len(), &be) => Rounds::Apart,
+                None => Rounds::Unsaid,
+            },
         };
         Ok((mk(Term::Loop { vars: out, ret: re, ends, body: be, span: *span }), rv))
     }

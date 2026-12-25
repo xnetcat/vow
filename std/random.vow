@@ -10,7 +10,8 @@ builtin proc random.fill_once(ghost n: i64, b: Bytes(n), from: i64, len: i64) ->
 
 // Fills all of `b` with random bytes from the system.
 proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
-  loop (b: Bytes(n) = b, at: i64 = 0) -> io.Filled(n) where 0 <= at, at <= n {
+  loop (b: Bytes(n) = b, at: i64 = 0, again: i64 = 0) -> io.Filled(n)
+    where 0 <= at, at <= n, again in 0..=io.tries() ends by n - at - again {
     if at == n {
       break(io.Filled.ok(b))
     } else {
@@ -18,10 +19,10 @@ proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
         ok(b, count) => if count == 0 {
           break(io.Filled.error(b, io.failed()))
         } else {
-          continue(b, at + count)
+          continue(b, at + count, again)
         },
-        error(b, code) => if code == io.interrupted() {
-          continue(b, at)
+        error(b, code) => if code == io.interrupted() && again < io.tries() {
+          continue(b, at, again + 1)
         } else {
           break(io.Filled.error(b, code))
         },

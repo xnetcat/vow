@@ -336,7 +336,7 @@ impl<'g> Machine<'g> {
                 let nv = u32::try_from(vars.len()).unwrap_or(u32::MAX);
                 let ends = match ends {
                     Rounds::By(m) => Rounds::By(f(m, nv)?),
-                    Rounds::Unsaid | Rounds::Forever => ends.clone(),
+                    Rounds::Unsaid | Rounds::Apart | Rounds::Forever => ends.clone(),
                 };
                 Term::Loop { vars: out, ret: f(ret, 0)?, ends, body: f(body, nv)?, span: *span }
             }
@@ -553,7 +553,7 @@ impl<'g> Machine<'g> {
             (Term::Loop { vars: v1, ret: r1, ends: n1, body: b1, .. }, Term::Loop { vars: v2, ret: r2, ends: n2, body: b2, .. }) => {
                 let same = match (n1, n2) {
                     (Rounds::By(x), Rounds::By(y)) => e(x, y)?,
-                    (Rounds::Unsaid, Rounds::Unsaid) | (Rounds::Forever, Rounds::Forever) => true,
+                    (Rounds::Unsaid, Rounds::Unsaid) | (Rounds::Apart, Rounds::Apart) | (Rounds::Forever, Rounds::Forever) => true,
                     _ => false,
                 };
                 if !same {

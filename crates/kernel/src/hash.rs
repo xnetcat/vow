@@ -403,6 +403,7 @@ fn ser_term(t: &Term, b: &mut Out) {
                 Rounds::Unsaid => 0,
                 Rounds::By(_) => 1,
                 Rounds::Forever => 2,
+                Rounds::Apart => 3,
             });
             ends.measure().into_iter().for_each(|m| ser_term(m, b));
             ser_term(body, b);
@@ -526,7 +527,7 @@ mod tests {
             Term::Loop {
                 vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }],
                 ret: x(),
-                ends: Rounds::Unsaid,
+                ends: vow_core::Rounds::Unsaid,
                 body: x(),
                 span,
             },

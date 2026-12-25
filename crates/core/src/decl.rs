@@ -116,7 +116,7 @@ pub enum FnKind {
     Proc,
 }
 
-/// Whether a `proc` ends, if the procs that are passed to it do (LANGUAGE.md 5.10). Waiting for something outside of the
+/// Whether a `proc` ends, if the procs that are passed to it do (LANGUAGE.md 5.12). Waiting for something outside of the
 /// thread does not count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Ends {
@@ -141,7 +141,7 @@ pub struct FnDecl {
     /// `const`: no parameters, total, and the value belongs to the program, so that a linear one
     /// is only lent (LANGUAGE.md 3.7).
     pub constant: bool,
-    /// `decreases m` of a `Total` function (LANGUAGE.md 8.1), or the `m` of `ends by m` of a `Proc` (5.10), in scope of the
+    /// `decreases m` of a `Total` function (LANGUAGE.md 8.1), or the `m` of `ends by m` of a `Proc` (5.12), in scope of the
     /// parameters.
     pub decreases: Option<TermRef>,
     /// Whether a `Proc` ends. The parser writes down what the program says; the kernel fills in what it found where that is

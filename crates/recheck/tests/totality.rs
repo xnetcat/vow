@@ -35,6 +35,7 @@ fn fn_decl(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl 
         export: false,
         constant: false,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
     })
 }
@@ -183,7 +184,12 @@ fn extreme_values_are_handled() {
                 span: Span::NONE,
             }),
         ),
-        fn_decl("i", vec![], gl("i64"), mk(Term::Loop { vars: vec![], ret: var(4), body: var(4), span: Span::NONE })),
+        fn_decl(
+            "i",
+            vec![],
+            gl("i64"),
+            mk(Term::Loop { vars: vec![], ret: var(4), ends: vow_core::Rounds::Unsaid, body: var(4), span: Span::NONE }),
+        ),
     ];
     for d in &cases {
         let r = timed(&mut rc, d, Duration::from_secs(5));
@@ -267,6 +273,12 @@ fn random_term(r: &mut Rng, depth: u32) -> TermRef {
         15 => Term::Loop {
             vars: vec![vow_core::LoopVar { mult: m, name: "i".into(), ty: random_term(r, d), init: random_term(r, d), span: s }],
             ret: random_term(r, d),
+            ends: match r.below(4) {
+                0 => vow_core::Rounds::Unsaid,
+                2 => vow_core::Rounds::Apart,
+                1 => vow_core::Rounds::By(random_term(r, d)),
+                _ => vow_core::Rounds::Forever,
+            },
             body: random_term(r, d),
             span: s,
         },
@@ -301,13 +313,16 @@ fn random_terms_always_answer() {
             export: false,
             constant: false,
             decreases: if r.below(5) == 0 { Some(random_term(&mut r, 2)) } else { None },
+            ends: [vow_core::Ends::Unsaid, vow_core::Ends::Always, vow_core::Ends::Forever][r.below(3) as usize],
             span: Span::NONE,
         });
         n += 1;
         if timed(&mut rc, &d, Duration::from_secs(10)).is_ok() {
             accepted += 1;
-            // Whatever the rechecker accepts, the kernel must accept too.
-            assert!(env.check_decl(&d).is_ok(), "rechecker accepted, kernel rejected: {d:?}");
+            // Whatever the rechecker accepts, the kernel must accept too, but for a type where one that may be linear is
+            // expected: the kernel is stricter there (LANGUAGE.md 7.1).
+            let linear = matches!(&d, Decl::Fn(f) if matches!(&*f.ret, Term::Own { .. }));
+            assert!(linear || env.check_decl(&d).is_ok(), "rechecker accepted, kernel rejected: {d:?}");
         }
     }
     eprintln!("random: {n} declarations, {accepted} accepted, {:?}", start.elapsed());

@@ -369,7 +369,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             pp(ret, s, TOP, o);
             s.extend(inner);
             match ends {
-                Rounds::Unsaid => {}
+                Rounds::Unsaid | Rounds::Apart => {}
                 Rounds::Forever => o.push_str(" forever"),
                 Rounds::By(m) => {
                     o.push_str(" ends by ");

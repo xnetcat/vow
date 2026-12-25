@@ -994,7 +994,7 @@ impl<'a> Parser<'a> {
                     Diag::new(
                         codes::DECREASES_ON_PROC,
                         kw,
-                        "`decreases` on a proc: expected `{` to start the body, found keyword `decreases`",
+                        "`decreases` on a proc: expected `{` to start the body (only a `fn` says `decreases`), found keyword `decreases`",
                     )
                     .note("hint: a proc that ends says `ends by` with the same measure"),
                 );

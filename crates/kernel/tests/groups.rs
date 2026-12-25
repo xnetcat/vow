@@ -63,12 +63,23 @@ fn only_procs_are_members() {
     let g = rec_(vec![func("one", vec![], x("i64"), int(1)), step("p1", "p1")]);
     rejects(&mut env, g.clone(), "E2540");
     nothing_left(&env, &g);
-    // And no measure.
+}
+
+#[test]
+fn a_measure_of_one_member_says_nothing_about_the_others() {
+    let mut env = prelude();
     let mut g = even_odd();
     if let Decl::Rec(r) = &mut g {
         r.rest[0].decreases = Some(int(0).closed());
     }
-    rejects(&mut env, g.clone(), "E2036");
+    let checked = ok(&mut env, g.clone());
+    assert!(checked.fns().all(|f| f.ends == vow_core::Ends::Unsaid), "{checked:?}");
+    // With one in both the calls are looked at.
+    let mut env = prelude();
+    if let Decl::Rec(r) = &mut g {
+        r.first.decreases = Some(int(0).closed());
+    }
+    rejects(&mut env, g.clone(), "E2037");
     nothing_left(&env, &g);
 }
 

@@ -148,6 +148,9 @@ pub enum Rounds {
     Unsaid,
     /// `ends by m`: an `i64` in the scope of the body, ghost, that is smaller in each round than in the one before.
     By(TermRef),
+    /// The program says nothing, and each round goes on with a part of what the one before had: some variable of the loop is a data value
+    /// that every `continue` replaces by a field of itself, or a field of that.
+    Apart,
     /// `forever`: it may go round for ever, and each round ends or waits.
     Forever,
 }
@@ -156,7 +159,7 @@ impl Rounds {
     pub fn measure(&self) -> Option<&TermRef> {
         match self {
             Rounds::By(m) => Some(m),
-            Rounds::Unsaid | Rounds::Forever => None,
+            Rounds::Unsaid | Rounds::Apart | Rounds::Forever => None,
         }
     }
 
@@ -165,6 +168,7 @@ impl Rounds {
         match self {
             Rounds::By(m) => Rounds::By(f(m)),
             Rounds::Unsaid => Rounds::Unsaid,
+            Rounds::Apart => Rounds::Apart,
             Rounds::Forever => Rounds::Forever,
         }
     }

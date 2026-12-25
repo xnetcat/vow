@@ -89,7 +89,7 @@ pub fn words(view: &View) -> Vec<Word> {
             {
                 Kind::Keyword
             }
-            Tok::Ident(w) if ["needs", "provide", "for", "in", "self"].contains(&&**w) && names.words.contains(&at) => Kind::Keyword,
+            Tok::Ident(w) if ["needs", "provide", "for", "in", "self", "ends", "by", "forever"].contains(&&**w) && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,

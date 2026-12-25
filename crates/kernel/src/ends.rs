@@ -1,4 +1,4 @@
-//! Whether a proc ends (docs/LANGUAGE.md 5.10).
+//! Whether a proc ends (docs/LANGUAGE.md 5.12).
 //!
 //! `check.rs` has proved what the measures need: each `continue` of a loop with a measure makes it smaller, and so does each call
 //! of a proc with a measure by itself or by another member of its group, which leaves it at least 0. Here the finished body is

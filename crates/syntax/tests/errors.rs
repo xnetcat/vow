@@ -342,6 +342,13 @@ fn version_1_syntax_errors() {
     only("E0105", "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }");
     let m = only("E0106", "proc t(n: i64) -> i64 decreases n { 0 }");
     assert!(m.contains("only a `fn`"), "{m}");
+    only("E2704", "fn t(n: i64) -> i64 ends { 0 }");
+    only("E2704", "fn t(n: i64) -> i64 where 0 <= n ends by n { 0 }");
+    only("E2704", "fn t(n: i64) -> i64 forever { 0 }");
+    only("E2705", "proc t() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }");
+    only("E0100", "proc t() -> i64 ends forever { 0 }");
+    only("E0100", "proc t() -> i64 forever by 3 { 0 }");
+    only("E0100", "proc t() -> i64 { loop (i: i64 = 0) -> i64 ends by { break(i) } }");
     only("E0107", "import \"a.vow\";");
     only("E0108", "extern proc e() -> i64 = \"\\xff\" \"n\";");
     only("E0108", "extern proc e() -> i64 = \"m\" \"\\xc3\";");
@@ -409,7 +416,10 @@ fn every_code_is_documented_and_unique() {
     for (code, desc) in codes::ALL {
         assert!(seen.insert(*code), "duplicate code {code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
-        assert!(code.len() == 5 && (code.starts_with("E0") || code.starts_with("E1") || *code == codes::PAR_EARLIER_RESULT));
+        assert!(
+            code.len() == 5
+                && (code.starts_with("E0") || code.starts_with("E1") || code.starts_with("E27") || *code == codes::PAR_EARLIER_RESULT)
+        );
     }
 }
 

@@ -20,6 +20,9 @@ const MAX_DEPTH: usize = 2000;
 /// The word before conditions (LANGUAGE.md 3.7). No keyword: it stands only where no name can.
 const WHERE: &str = "where";
 
+/// The words that say whether a proc or a loop ends.
+const ENDS: [&str; 2] = ["ends", "forever"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
     Type,
@@ -355,7 +358,7 @@ impl Names {
         }
         let ends = match tok(i)? {
             Tok::LBrace | Tok::Semi | Tok::Decreases => true,
-            Tok::Ident(w) => w == WHERE,
+            Tok::Ident(w) => w == WHERE || w == "needs" || ENDS.contains(&&**w),
             _ => false,
         };
         ends.then_some(name)
@@ -505,6 +508,7 @@ impl Scan<'_> {
                 Tok::LBrace => self.block(),
                 _ if self.word(0, WHERE) => self.conditions(Role::Parameter, true, Some(result)),
                 Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_needs() => self.needs(),
+                Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_end() => self.end_(),
                 _ => self.expr(true),
             }
             self.i += usize::from(self.i == start);
@@ -575,6 +579,20 @@ impl Scan<'_> {
             if !self.eat(&Tok::Comma) {
                 break;
             }
+        }
+    }
+
+    fn at_end(&self) -> bool {
+        ENDS.iter().any(|w| self.word(0, w))
+    }
+
+    /// `ends`, `ends by m` or `forever`, before the body of a proc or of a loop.
+    fn end_(&mut self) {
+        let by = self.word(0, "ends");
+        self.contextual();
+        if by && self.word(0, "by") {
+            self.contextual();
+            self.expr(true);
         }
     }
 
@@ -1278,6 +1296,9 @@ impl Scan<'_> {
         self.visible.extend(own);
         if self.word(0, WHERE) {
             self.conditions(Role::Variable, true, None);
+        }
+        if self.at_end() {
+            self.end_();
         }
         if self.tok() == &Tok::LBrace {
             self.loops.push(self.visible[mark..].to_vec());

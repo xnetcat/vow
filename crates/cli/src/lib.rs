@@ -9,6 +9,7 @@ pub mod fmt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
 pub use vow_lsp::{disk, json};
+pub mod ends;
 pub mod load;
 pub mod pkg;
 pub mod remember;

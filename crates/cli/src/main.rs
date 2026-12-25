@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use vow_cli::commands::{guide, help};
+use vow_cli::ends;
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::stack::Report;
@@ -52,6 +53,8 @@ struct Args {
     /// `vow check`: say how much stack the program needs, and how much it may.
     stack: bool,
     most: Option<u64>,
+    /// `vow check`: say which procs end.
+    ends: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
     target: Option<Target>,
@@ -101,6 +104,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         threads: false,
         stack: false,
         most: None,
+        ends: false,
         loader: false,
         target: None,
         out: None,
@@ -118,6 +122,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-cache" => args.no_cache = true,
             "--no-recheck" => args.no_recheck = true,
             "--stack" if cmd == Cmd::Check => args.stack = true,
+            "--ends" if cmd == Cmd::Check => args.ends = true,
             "--most" if cmd == Cmd::Check => {
                 let most = it.next().ok_or("--most needs a value: a number of bytes, as in 65536 or 64K")?;
                 args.most = Some(bytes(most).ok_or_else(|| format!("`{most}` is no number of bytes, as in 65536, 64K or 8M"))?);
@@ -376,6 +381,9 @@ fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>)
                 ),
             ),
         ];
+        if args.ends && c.ok() {
+            doc.push(("ends", ends::Report::of(c).json(c)));
+        }
         doc.extend(stack.map(|s| ("stack", s.json(c))));
         say!("{}", Json::Obj(doc).encode());
         return;
@@ -393,6 +401,9 @@ fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>)
             }
             for (name, what) in &c.said.unread {
                 say!("not compared with its file: `{name}` ({what})");
+            }
+            if args.ends {
+                say!("{}", ends::Report::of(c).text(c).trim_end());
             }
             if let Some(s) = stack {
                 say!("{}", s.text(c).trim_end());

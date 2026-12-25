@@ -378,6 +378,7 @@ impl<'b> W<'b> {
                     Rounds::Unsaid => 0,
                     Rounds::By(_) => 1,
                     Rounds::Forever => 2,
+                    Rounds::Apart => 3,
                 });
                 ends.measure().into_iter().for_each(|m| self.term(m));
                 self.term(body);
@@ -823,6 +824,7 @@ impl<'a> Reader<'a> {
                     0 => Rounds::Unsaid,
                     1 => Rounds::By(self.term()?),
                     2 => Rounds::Forever,
+                    3 => Rounds::Apart,
                     _ => return Err(Bad::Malformed),
                 };
                 let body = self.term()?;
