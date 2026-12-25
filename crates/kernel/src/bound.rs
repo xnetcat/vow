@@ -72,16 +72,16 @@ pub(crate) struct Deep {
 /// The places of the calls of `f` in `body` that are the last thing it does. One place may stand for several calls, if the
 /// text was copied; then it has to be true of all.
 fn last_calls(f: &str, body: &Term) -> HashSet<Span> {
-    fn last(f: &str, t: &Term, out: &mut Vec<*const Term>) {
+    fn last(t: &Term, out: &mut Vec<*const Term>) {
         match t {
-            Term::Let { body, .. } => last(f, body, out),
-            Term::Match { arms, .. } => arms.iter().for_each(|a| last(f, &a.body, out)),
+            Term::Let { body, .. } => last(body, out),
+            Term::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body, out)),
             Term::App { .. } => out.push(t),
             _ => {}
         }
     }
     let mut nodes = Vec::new();
-    last(f, body, &mut nodes);
+    last(body, &mut nodes);
     let nodes: HashSet<*const Term> = nodes.into_iter().collect();
     let (mut found, mut others) = (HashSet::new(), HashSet::new());
     walk(body, 0, &mut |t, _| {
