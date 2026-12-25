@@ -1011,7 +1011,7 @@ impl<W: Write> Server<'_, W> {
         }
         let host = self.session.engine.host();
         let library = host.prelude().iter().map(|(path, text)| (*path, *text));
-        let library = library.chain(host.modules().iter().map(|(name, text)| (*name, *text)));
+        let library = library.chain(host.modules().iter().chain(host.hidden_modules()).map(|(name, text)| (*name, *text)));
         // These paths are none of the disk.
         let name = canon.strip_prefix(LIBRARY).ok();
         let Some(name) = name else { return Some((uri_of(canon), None)) };

@@ -1329,6 +1329,12 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 | `std/ui/draw.vow` | `draw.open`, `draw.within`, `draw.part`, `draw.each`, `draw.local`: the tree of boxes. A box that is not closed does not check: the picture is linear. |
 | `std/ui/dom.vow` | `dom.start`, `dom.step`, `dom.stop`: the tree as a page. |
 | `std/ui/stage.vow` | `stage.begin`, `stage.act`, `stage.end`: the tree in a test. |
+| `std/ui/picture.vow` | `picture.of(state, show, width, height, scale, dark, letters)`, `picture.png`: the tree as a picture. |
+| `std/ui/fonts.vow` | `fonts.system(directories, text, code)`: the typefaces that are installed, for `picture.of`. |
+| `std/ui/layout.vow` | `layout.run`: where each box is. It knows no screen: the caller says how large a text is. |
+| `std/ui/paint.vow` | `paint.canvas`, `paint.box`, `paint.shadow`, `paint.filled`: a picture in memory. |
+| `std/ui/shell.vow` | `shell.step`, `shell.event`: a window without a system. It takes events and gives the pixels that are new. `vow run --window` puts it into a real one. |
+| `std/ui/reader.vow` | `reader.parts`: what a screen reader hears of the tree, with roles, names, values and places. |
 
 ### Threads
 

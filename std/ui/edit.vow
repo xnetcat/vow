@@ -1,0 +1,313 @@
+// The text in a field: the caret, what is chosen, typing, words and lines, and taking changes back. `import "std/ui/edit.vow";`
+//
+//   let e = edit.new(7, "One");                  // the caret is at the end
+//   let e = edit.insert(e, " two", 0);           // One two
+//   let e = edit.erase(edit.word_back(e, true));
+//
+// For screens that have no fields of their own: windows, and terminals. Places are bytes of the text and always lie between whole signs. A letter with its marks,
+// an emoji of several parts and a flag are one sign for the caret.
+
+import "std/text.vow";
+import "std/vec.vow";
+
+// What the text was before a change.
+type edit.Was : Own { was(text: Str, at: i64, from: i64) }
+
+// `id`: which field it is. `at`: the caret; `from`: the other end of what is chosen. `x`, `y`: how far the text is moved in the field. `mark`, `end`: what an input
+// method is still working on, or -1. `goal`: where the caret wants to be on the next line, or -1. `kind`: what changed last, so that letters typed one after the other are taken back together.
+type edit.Edit : Own {
+  edit(
+    id: i64, text: Str, at: i64, from: i64, x: i64, y: i64, mark: i64, end: i64, goal: i64,
+    kind: i64, undo: vec.Vec(edit.Was), redo: vec.Vec(edit.Was)
+  ),
+}
+
+fn edit.new(id: i64, text: Str) -> edit.Edit {
+  let n = Str.len(text);
+  edit.Edit.edit(id, text, n, n, 0, 0, -1, -1, -1, 0, vec.new(edit.Was), vec.new(edit.Was))
+}
+fn edit.free_was(w: edit.Was) -> Unit { match w { was(text, at, from) => Str.drop(text) } }
+fn edit.free(e: edit.Edit) -> Unit {
+  match e {
+    edit(id, text, at, from, x, y, mark, end, goal, kind, undo, redo) => {
+      Str.drop(text);
+      vec.free_all(undo, edit.free_was);
+      vec.free_all(redo, edit.free_was)
+    },
+  }
+}
+
+fn edit.start(ref e: edit.Edit) -> i64 { std.min(e.at, e.from) }
+fn edit.stop(ref e: edit.Edit) -> i64 { std.max(e.at, e.from) }
+fn edit.chosen(ref e: edit.Edit) -> Str { text.slice(e.text, edit.start(e), edit.stop(e)) }
+
+// ----- Signs -----
+
+fn edit.code(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  let k = fn(j: i64) => i64.and(text.byte_at(s, i + j), 63);
+  if b < 192 {
+    b
+  } else if b < 224 {
+    i64.and(b, 31) * 64 + k(1)
+  } else if b < 240 {
+    (i64.and(b, 15) * 64 + k(1)) * 64 + k(2)
+  } else {
+    ((i64.and(b, 7) * 64 + k(1)) * 64 + k(2)) * 64 + k(3)
+  }
+}
+fn edit.long(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  if b < 192 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+}
+// What belongs to the sign before it: marks, joiners, the choice of a picture, and colours of skin.
+fn edit.joins(c: i64) -> Bool {
+  (768 <= c && c <= 879) || c == 8205 || (65024 <= c && c <= 65039) || (6832 <= c && c <= 6911)
+    || (7616 <= c && c <= 7679) || (8400 <= c && c <= 8447) || (127995 <= c && c <= 127999)
+}
+fn edit.flag(c: i64) -> Bool { 127462 <= c && c <= 127487 }
+
+fn edit.more(ref s: Str, i: i64, joined: Bool) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) {
+    let c = edit.code(s, i);
+    let next = i + edit.long(s, i);
+    if joined || edit.joins(c) {
+      if i < next && next < Str.len(s) { edit.more(s, next, c == 8205) } else { Str.len(s) }
+    } else {
+      i
+    }
+  } else {
+    Str.len(s)
+  }
+}
+// The end of the sign that begins at `i`.
+fn edit.next(ref s: Str, i: i64) -> i64 {
+  if Str.len(s) <= i {
+    Str.len(s)
+  } else {
+    let j = i + edit.long(s, i);
+    if text.byte_at(s, i) == 13 && text.byte_at(s, i + 1) == 10 {
+      i + 2
+    } else if edit.flag(edit.code(s, i)) && edit.flag(edit.code(s, j)) {
+      j + 4
+    } else {
+      std.min(edit.more(s, j, false), Str.len(s))
+    }
+  }
+}
+fn edit.back_one(ref s: Str, i: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || i <= 0 {
+    0
+  } else {
+    let b = text.byte_at(s, i - 1);
+    if 128 <= b && b < 192 { edit.back_one(s, i - 1, left - 1) } else { i - 1 }
+  }
+}
+fn edit.walk_to(ref s: Str, i: i64, to: i64, left: i64) -> i64 decreases left {
+  let j = edit.next(s, i);
+  if left <= 0 || to <= j || j <= i { i } else { edit.walk_to(s, j, to, left - 1) }
+}
+// Where the sign before `i` begins: found from the beginning of a sign that surely is one, at most some bytes before.
+fn edit.sure(ref s: Str, i: i64, left: i64) -> i64 decreases left {
+  let j = edit.back_one(s, i, 4);
+  let b = text.byte_at(s, j);
+  if j <= 0 || left <= 0 || b < 128 { j } else { edit.sure(s, j, left - 1) }
+}
+fn edit.before(ref s: Str, i: i64) -> i64 {
+  if i <= 0 { 0 } else { edit.walk_to(s, edit.sure(s, i, 32), i, 128) }
+}
+
+// ----- Words -----
+
+// 0 white space, 1 letters and digits, 2 other signs.
+fn edit.sort(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  if b == 32 || (9 <= b && b <= 13) {
+    0
+  } else if 128 <= b || (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
+    || b == 95 {
+    1
+  } else {
+    2
+  }
+}
+fn edit.while_sort(ref s: Str, i: i64, sort: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) && edit.sort(s, i) == sort {
+    edit.while_sort(s, i + 1, sort)
+  } else {
+    i
+  }
+}
+fn edit.while_before(ref s: Str, i: i64, sort: i64) -> i64 decreases i {
+  if 0 < i && edit.sort(s, i - 1) == sort { edit.while_before(s, i - 1, sort) } else { i }
+}
+fn edit.word_after(ref s: Str, i: i64) -> i64 {
+  let j = edit.while_sort(s, i, 0);
+  if j < Str.len(s) { edit.while_sort(s, j, edit.sort(s, j)) } else { j }
+}
+fn edit.word_before(ref s: Str, i: i64) -> i64 {
+  let j = edit.while_before(s, i, 0);
+  if 0 < j { edit.while_before(s, j, edit.sort(s, j - 1)) } else { 0 }
+}
+fn edit.line_start(ref s: Str, i: i64) -> i64 decreases i {
+  if 0 < i && text.byte_at(s, i - 1) != 10 { edit.line_start(s, i - 1) } else { std.max(i, 0) }
+}
+fn edit.line_end(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) && text.byte_at(s, i) != 10 { edit.line_end(s, i + 1) } else { i }
+}
+
+// ----- Moving -----
+
+// Puts the caret at `i`; with `more` what is chosen grows or shrinks to there.
+fn edit.go(e: edit.Edit, i: i64, more: Bool) -> edit.Edit {
+  let i = std.max(std.min(i, Str.len(e.text)), 0);
+  e with { at = i, from = if more { e.from } else { i }, goal = -1, kind = 0 }
+}
+fn edit.choose(e: edit.Edit, from: i64, to: i64) -> edit.Edit {
+  let n = Str.len(e.text);
+  let place = fn(i: i64) => std.max(std.min(i, n), 0);
+  e with { from = place(from), at = place(to), goal = -1, kind = 0 }
+}
+// The arrow keys: without `more` they first give up what is chosen.
+fn edit.left(e: edit.Edit, more: Bool) -> edit.Edit {
+  let i = if !more && e.at != e.from { edit.start(e) } else { edit.before(e.text, e.at) };
+  edit.go(e, i, more)
+}
+fn edit.right(e: edit.Edit, more: Bool) -> edit.Edit {
+  let i = if !more && e.at != e.from { edit.stop(e) } else { edit.next(e.text, e.at) };
+  edit.go(e, i, more)
+}
+fn edit.word_left(e: edit.Edit, more: Bool) -> edit.Edit {
+  let i = edit.word_before(e.text, e.at);
+  edit.go(e, i, more)
+}
+fn edit.word_right(e: edit.Edit, more: Bool) -> edit.Edit {
+  let i = edit.word_after(e.text, e.at);
+  edit.go(e, i, more)
+}
+// Chooses the word at `i`, or the line.
+fn edit.word_at(e: edit.Edit, i: i64) -> edit.Edit {
+  let i = if Str.len(e.text) <= i { edit.before(e.text, i) } else { i };
+  let sort = edit.sort(e.text, i);
+  let a = edit.while_before(e.text, i, sort);
+  let b = edit.while_sort(e.text, i, sort);
+  edit.choose(e, a, b)
+}
+fn edit.line_at(e: edit.Edit, i: i64) -> edit.Edit {
+  let a = edit.line_start(e.text, i);
+  let b = edit.line_end(e.text, i);
+  edit.choose(e, a, b)
+}
+
+// ----- Changing -----
+
+fn edit.forget(v: vec.Vec(edit.Was)) -> vec.Vec(edit.Was) {
+  vec.free_all(v, edit.free_was);
+  vec.new(edit.Was)
+}
+
+// Puts `s` where the bytes `from` to `to` were. `kind`: 1 typed, 2 erased, 0 anything else: changes of the same kind next to each other are taken back at once.
+fn edit.replace(e: edit.Edit, from: i64, to: i64, s: Str, kind: i64) -> edit.Edit {
+  match e {
+    edit(id, t, at, other, x, y, mark, end, goal, last, undo, redo) => {
+      let n = Str.len(t);
+      let from = std.max(std.min(from, n), 0);
+      let to = std.max(std.min(to, n), from);
+      let more = kind != 0 && kind == last && at == other;
+      let a = text.slice(t, 0, from);
+      let b = text.slice(t, to, n);
+      let i = from + Str.len(s);
+      let new = Str.concat(Str.concat(a, s), b);
+      Str.drop(s);
+      Str.drop(b);
+      let undo = if more {
+        Str.drop(t);
+        undo
+      } else {
+        vec.push(undo, edit.Was.was(t, at, other))
+      };
+      edit.Edit.edit(id, new, i, i, x, y, -1, -1, -1, kind, undo, edit.forget(redo))
+    },
+  }
+}
+
+// Types `s` over what is chosen, or over what an input method was working on.
+fn edit.insert(e: edit.Edit, s: Str, kind: i64) -> edit.Edit {
+  let from = if 0 <= e.mark { e.mark } else { edit.start(e) };
+  let to = if 0 <= e.mark { e.end } else { edit.stop(e) };
+  edit.replace(e, from, to, s, kind)
+}
+
+// What an input method is working on: shown with a line below, and replaced by what comes next. The caret is `at` bytes in it.
+fn edit.compose(e: edit.Edit, s: Str, at: i64) -> edit.Edit {
+  let from = if 0 <= e.mark { e.mark } else { edit.start(e) };
+  let n = Str.len(s);
+  let e = edit.insert(e, s, 3);
+  let i = from + std.max(std.min(at, n), 0);
+  if n == 0 { e } else { e with { mark = from, end = from + n, at = i, from = i } }
+}
+
+// Takes away what is chosen.
+fn edit.erase(e: edit.Edit) -> edit.Edit {
+  let from = edit.start(e);
+  let to = edit.stop(e);
+  if from == to { e } else { edit.replace(e, from, to, "", 2) }
+}
+// Backspace and Delete: what is chosen, or a sign, a word (`far` 1) or up to the end of the line (2).
+fn edit.rub(e: edit.Edit, forward: Bool, far: i64) -> edit.Edit {
+  if e.at != e.from {
+    edit.erase(e)
+  } else {
+    let i = e.at;
+    let j = if forward {
+      if far == 0 {
+        edit.next(e.text, i)
+      } else if far == 1 {
+        edit.word_after(e.text, i)
+      } else {
+        edit.line_end(e.text, i)
+      }
+    } else {
+      if far == 0 {
+        edit.before(e.text, i)
+      } else if far == 1 {
+        edit.word_before(e.text, i)
+      } else {
+        edit.line_start(e.text, i)
+      }
+    };
+    if i == j {
+      e
+    } else {
+      edit.replace(e, std.min(i, j), std.max(i, j), "", if far == 0 { 2 } else { 0 })
+    }
+  }
+}
+
+// Takes the last change back, or does it again.
+fn edit.undo(e: edit.Edit, again: Bool) -> edit.Edit {
+  match e {
+    edit(id, t, at, from, x, y, mark, end, goal, kind, undo, redo) => {
+      let n = if again { vec.len(redo) } else { vec.len(undo) };
+      if n <= 0 {
+        edit.Edit.edit(id, t, at, from, x, y, mark, end, goal, kind, undo, redo)
+      } else if again {
+        match vec.pop(redo) {
+          taken(redo, w) => match w {
+            was(s, a, b) => edit.Edit.edit(
+              id, s, a, b, x, y, -1, -1, -1, 0, vec.push(undo, edit.Was.was(t, at, from)), redo
+            ),
+          },
+        }
+      } else {
+        match vec.pop(undo) {
+          taken(undo, w) => match w {
+            was(s, a, b) => edit.Edit.edit(
+              id, s, a, b, x, y, -1, -1, -1, 0, undo, vec.push(redo, edit.Was.was(t, at, from))
+            ),
+          },
+        }
+      }
+    },
+  }
+}

@@ -134,6 +134,11 @@ fn a_program_from_an_address() {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let out = vow(&["build", &format!("{base}/a/prog.vow")]);
     assert!(out.status == Some(2) && out.stderr.contains("takes a file"), "{}", out.stderr);
+    // A window can do more than the procs that a program calls, and what is said before it starts would not say so.
+    for command in ["run", "check"] {
+        let out = vow(&[command, "--window", &format!("{base}/a/prog.vow")]);
+        assert!(out.status == Some(2) && out.stderr.contains("--window takes a file"), "{}", out.stderr);
+    }
     let out = vow(&["run", "http://example.org/x.vow"]);
     assert!(out.status == Some(126) && out.stderr.contains("https://"), "{}", out.stderr);
 }

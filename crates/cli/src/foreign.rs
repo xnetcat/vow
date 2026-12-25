@@ -41,6 +41,9 @@ pub(crate) fn assumed(f: &load::LoadedFile, decls: &[Decl]) -> Vec<Assumed> {
 
 /// `E4040` for a file that calls C without a package that says so: at its first function.
 pub(crate) fn undeclared(f: &load::LoadedFile, first: &Assumed, ffi: &BTreeMap<String, Vec<LibraryFile>>) -> Option<Diag> {
+    if f.library {
+        return None;
+    }
     let what = format!("`{}` is a function of C, whose declaration nothing checks", first.name);
     match &f.package {
         Some(p) if ffi.contains_key(&p.name) => None,
@@ -62,7 +65,8 @@ pub fn listed(all: &[Assumed], each: bool) -> String {
     packages.dedup();
     for p in packages {
         let of: Vec<&Assumed> = all.iter().filter(|a| a.package == p).collect();
-        out.push_str(&format!("\nassumed of C by package {p}: {} function{}", of.len(), if of.len() == 1 { "" } else { "s" }));
+        let by = if p.is_empty() { "the standard library".to_string() } else { format!("package {p}") };
+        out.push_str(&format!("\nassumed of C by {by}: {} function{}", of.len(), if of.len() == 1 { "" } else { "s" }));
         if !each {
             out.push_str(", which `vow check` lists");
             continue;

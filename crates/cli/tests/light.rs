@@ -1134,6 +1134,7 @@ type Q { q(a: P, n: i64) }
 type G(T: Type) { g(a: T, b: i64) }
 type R { r(lo: i64, hi: i64) where lo <= hi }
 type L : Own { l(items: vec.Vec(i64), n: i64) }
+type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
 type K { a(n: i64), b(n: i64), c }
 type W { w(k: K, n: i64) }
@@ -1274,6 +1275,11 @@ fn new_fields_in_full() {
         (
             "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
             "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
+        ),
+        // The inner one uses a field that the outer one takes out.
+        (
+            "fn t(b: B, n: i64) -> B { b with { p = b.p with { x = n } } }",
+            "fn t(b: B, n: i64) -> B { match b { b(l, p) => B.b(l, P.p(n, p.y)) } }",
         ),
     ] {
         in_full_is(short, long);
