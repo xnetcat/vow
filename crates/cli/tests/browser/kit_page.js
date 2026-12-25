@@ -13,6 +13,11 @@ window.begin = async (n) => {
   data.textContent = n;
   page = await mount(root, await wasm, { failed: (e) => failures.push(String(e)) });
 };
+/** What a second page in this document says while the first one is there. */
+window.second = async () => {
+  const other = document.body.appendChild(document.createElement("div"));
+  try { await mount(other, await wasm); return ""; } catch (e) { return String(e); } finally { other.remove(); }
+};
 window.press = (key, ctrlKey = false) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
 
 /** The page as text. A class is what its rules say: its number depends on which look came first. */

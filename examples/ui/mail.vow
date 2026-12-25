@@ -34,8 +34,13 @@ fn free_model(s: Model) -> Unit {
 //
 // A message is made from its number, so that the page need not load any.
 
+fn stir(x: i64, by: i64) -> i64 {
+  let x = x * by;
+  i64.xor(x, i64.shr_u(x, 31))
+}
 fn pick(i: i64, by: i64, n: i64) -> i64 {
-  i64.rem(i64.shr_u(table.mix(i * 16 + by), 1), if n < 1 { 1 } else { n })
+  let x = stir(stir(i * 16 + by + 1, 7046029254386353131), 5495348634498362777);
+  i64.rem(i64.shr_u(x, 1), if n < 1 { 1 } else { n })
 }
 
 fn sender(i: i64) -> Str {

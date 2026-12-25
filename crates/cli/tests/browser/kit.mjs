@@ -91,6 +91,8 @@ const differences = await page.call(async (steps, first) => {
     if (k >= 0 || is.length !== should.length) { const i = k < 0 ? should.length : k; out.push(`picture ${n}, line ${i}:\n  is      ${is[i]}\n  should  ${should[i]}`); await A.begin(n); }
   }
   await A.begin(0);
+  if (!(await A.second()).includes("one page of std/ui/dom at a time")) out.push("two pages were in one document");
+  await A.begin(1);
   return [...out, ...A.failures, ...B.failures];
 }, steps, first);
 assert.deepEqual(differences, []);
