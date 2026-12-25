@@ -1,0 +1,82 @@
+// Answers for `ci/data_test.py trie`: `a` is a list of operations, each with a key behind a point.
+import "cases.vow";
+import "std/trie.vow";
+
+type Run : Own { run(t: trie.Trie(Str), out: Str) }
+
+proc said(t: trie.Trie(Str), out: Str, what: Str) -> Run {
+  let r = $"{out}{what} ";
+  Str.drop(out);
+  Str.drop(what);
+  Run.run(t, r)
+}
+
+proc step(r: Run, ref op: Str, ref key: Str, i: i64) -> Run {
+  let run(t, out) = r;
+  if op == "p" {
+    match trie.put(t, key, $"{i}") {
+      fresh(t) => said(t, out, "-"),
+      replaced(t, old) => said(t, out, old),
+    }
+  } else if op == "g" {
+    let s = match trie.place(t, key) {
+      absent => "none",
+      at(i) => Str.clone(t.values[i]),
+    };
+    said(t, out, s)
+  } else if op == "r" {
+    match trie.remove(t, key) {
+      missing(t) => said(t, out, "-"),
+      removed(t, old) => said(t, out, old),
+    }
+  } else if op == "l" {
+    let s = match trie.longest(t, key, 0) {
+      none => "none",
+      key(end, i) => $"{end}={t.values[i]}",
+    };
+    said(t, out, s)
+  } else {
+    let v = trie.under(t, key, i64.rem(i, 7));
+    let s = for k in v with s: Str = "[" {
+      let more = $"{s}.{k},";
+      Str.drop(s);
+      more
+    };
+    vec.free_all(v, Str.drop);
+    said(t, out, Str.push(s, ']'))
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  Str.drop(b);
+  let v = text.to_vec(text.words(a));
+  Str.drop(a);
+  let r = loop (i: i64 = 0, r: Run = Run.run(trie.new(Str), "")) -> Run where 0 <= i {
+    if i + 1 < vec.len(v) && i < 1000000 {
+      let key = text.slice(v[i + 1], 1, Str.len(v[i + 1]));
+      let r = step(r, v[i], key, i64.div(i, 2));
+      Str.drop(key);
+      continue(i + 2, r)
+    } else {
+      break(r)
+    }
+  };
+  vec.free_all(v, Str.drop);
+  let run(t, out) = r;
+  let out = loop (
+    w: trie.Walk = trie.from(t, ""), out: Str = Str.push(Str.push(out, 124), 32)
+  ) -> Str {
+    match trie.next(t, w) {
+      end => break(out),
+      key(w, i) => {
+        let s = $"{out}.{w.key}={t.values[i]} ";
+        Str.drop(out);
+        continue(w, s)
+      },
+    }
+  };
+  trie.free(t, Str.drop);
+  out
+}
+
+proc main() -> i64 { cases.run(answer) }

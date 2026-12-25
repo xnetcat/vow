@@ -1,0 +1,99 @@
+// Answers for `ci/data_test.py matrix`: `a` has the sizes h, n and w and then the numbers of an h by n and of an h or n by w matrix.
+import "cases.vow";
+import "std/matrix.vow";
+
+proc numbers(ref s: Str) -> vec.Vec(f64) {
+  let l = text.words(s);
+  let r = loop (i: i64 = 0, v: vec.Vec(f64) = vec.new()) -> vec.Vec(f64) {
+    if i < text.length(l) {
+      let t = text.nth(l, i, "");
+      let x = option.or(f64, float.parse(t), 0.0);
+      Str.drop(t);
+      continue(i + 1, vec.push(v, x))
+    } else {
+      break(v)
+    }
+  };
+  text.drop_list(l);
+  r
+}
+
+proc shown(h: i64, w: i64, m: option.Owned(matrix.Matrix(h, w))) -> Str {
+  match m {
+    none => "none",
+    some(m) => {
+      let s = matrix.text(m);
+      matrix.free(m);
+      s
+    },
+  }
+}
+
+fn at(ref v: vec.Vec(f64), i: i64) -> f64 { if 0 <= i && i < vec.len(v) { v[i] } else { 0.0 } }
+
+proc asked(ref op: Str, h: i64, n: i64, w: i64, ref v: vec.Vec(f64)) -> Str {
+  let good = 0 <= h && h <= 1000 && 0 <= n && n <= 1000 && 0 <= w && w <= 1000;
+  if !good {
+    "sizes"
+  } else {
+    let from = 3 + h * n;
+    let a = matrix.of(h, n, fn(r, c) => at(v, 3 + r * n + c));
+    let r = if Str.eq(op, "mul") {
+      let b = matrix.of(n, w, fn(r, c) => at(v, from + r * w + c));
+      let p = matrix.mul(a, b);
+      let s = matrix.text(p);
+      matrix.free(p);
+      matrix.free(b);
+      s
+    } else if Str.eq(op, "fit") && n <= h {
+      let b = matrix.of(h, w, fn(r, c) => at(v, from + r * w + c));
+      let s = shown(n, w, matrix.fit(a, b));
+      matrix.free(b);
+      s
+    } else if Str.eq(op, "across") {
+      let t = matrix.transpose(a);
+      let s = matrix.text(t);
+      matrix.free(t);
+      s
+    } else {
+      let q = matrix.of(n, n, fn(r, c) => at(v, 3 + r * n + c));
+      let b = matrix.of(n, w, fn(r, c) => at(v, from + r * w + c));
+      let s = if Str.eq(op, "solve") {
+        shown(n, w, matrix.solve(q, b))
+      } else if Str.eq(op, "inverse") {
+        shown(n, n, matrix.inverse(q))
+      } else if Str.eq(op, "det") {
+        float.to_str(matrix.det(q))
+      } else {
+        let e = matrix.eigen(q);
+        let x = matrix.text(e.values);
+        let y = matrix.text(e.vectors);
+        matrix.free_eigen(e);
+        let s = Str.concat(x, y);
+        Str.drop(y);
+        s
+      };
+      matrix.free(q);
+      matrix.free(b);
+      s
+    };
+    matrix.free(a);
+    r
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let v = numbers(a);
+  let s = asked(op, f64.to_i64(at(v, 0)), f64.to_i64(at(v, 1)), f64.to_i64(at(v, 2)), v);
+  vec.drop(v);
+  // On one line.
+  let l = text.words(s);
+  let r = text.join(l, " ");
+  text.drop_list(l);
+  Str.drop(s);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

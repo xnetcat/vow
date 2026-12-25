@@ -1,0 +1,48 @@
+// Answers for `ci/data_test.py fft`: `a` is a list of complex numbers, or `a` and `b` are lists of floats.
+import "cases.vow";
+import "std/fft.vow";
+import "std/text.vow";
+
+proc numbers(s: Str) -> vec.Vec(f64) {
+  let l = text.words(s);
+  Str.drop(s);
+  let v = for i in 0..text.length(l) with v: vec.Vec(f64) = vec.new() {
+    let t = text.nth(l, i, "");
+    let x = option.or(f64, float.parse(t), 0.0);
+    Str.drop(t);
+    vec.push(v, x)
+  };
+  text.drop_list(l);
+  v
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let a = numbers(a);
+  let b = numbers(b);
+  let out = if op == "convolve" {
+    let r = fft.convolve(a, b);
+    let out = for x in r with out: Str = "" { float.push(Str.push(out, ' '), x) };
+    vec.drop(r);
+    out
+  } else {
+    let n = i64.div(vec.len(a), 2);
+    let s = fft.of(n, fn(i) => math.Two.mk(fft.element(a, 2 * i), fft.element(a, 2 * i + 1)));
+    let s = if op == "forward" {
+      fft.forward(s)
+    } else if op == "inverse" {
+      fft.inverse(s)
+    } else {
+      fft.inverse(fft.forward(s))
+    };
+    let out = for i in 0..n with out: Str = "" {
+      float.push(Str.push(float.push(Str.push(out, ' '), s.re[i]), ' '), s.im[i])
+    };
+    fft.free(s);
+    out
+  };
+  vec.drop(a);
+  vec.drop(b);
+  out
+}
+
+proc main() -> i64 { cases.run(answer) }

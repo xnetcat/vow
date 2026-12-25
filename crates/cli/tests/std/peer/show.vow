@@ -1,0 +1,33 @@
+// A text for each `pack.Value` that says all of it, for `msgpack.vow` and `cbor.vow` here.
+import "std/encoding.vow";
+import "std/pack.vow";
+
+fn show.hex(out: Str, ref s: Str) -> Str { std.append(out, encoding.hex(s)) }
+
+proc show.value(out: Str, ref v: pack.Value) -> Str {
+  match v {
+    null => Str.concat(out, "null"),
+    bool(b) => Str.concat(out, if b { "true" } else { "false" }),
+    int(n) => std.push_i64(out, n),
+    big(negative, bits) => {
+      let out = Str.concat(out, if negative { "B-" } else { "B" });
+      text.push_hex(out, bits)
+    },
+    num(x) => if float.is_nan(x) { Str.concat(out, "nan") } else { text.push_hex(Str.push(out, 'f'), f64.to_bits(x)) },
+    text(s) => show.hex(Str.push(out, 't'), s),
+    bytes(s) => show.hex(Str.push(out, 'b'), s),
+    simple(n) => std.push_i64(Str.push(out, 's'), n),
+    ext(kind, s) => show.hex(Str.push(std.push_i64(Str.push(out, 'e'), kind), ':'), s),
+    tagged(tag, v) => show.value(Str.push(text.push_hex(Str.push(out, 'g'), tag), ':'), v),
+    list(items) => loop (out: Str = Str.push(out, '['), i: i64 = 0) -> Str where 0 <= i {
+      if i < vec.len(items) { continue(Str.push(show.value(out, items[i]), ','), i + 1) } else { break(Str.push(out, ']')) }
+    },
+    map(keys, values) => loop (out: Str = Str.push(out, '{'), i: i64 = 0) -> Str where 0 <= i {
+      if i < vec.len(keys) && i < vec.len(values) {
+        continue(Str.push(show.value(Str.push(show.value(out, keys[i]), ':'), values[i]), ','), i + 1)
+      } else {
+        break(Str.push(out, '}'))
+      }
+    },
+  }
+}

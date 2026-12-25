@@ -7,7 +7,34 @@ fn read(s: Str) -> option.Owned(semver.Version) {
   r
 }
 
-fn answer(ref op: Str, a: Str, b: Str) -> Str {
+// Whether the version `a` is in the range `b`.
+fn placed(a: Str, b: Str, npm: Bool) -> Str {
+  let r = if npm { semver.range(b) } else { semver.cargo_range(b) };
+  let _ = Str.drop(b);
+  match read(a) {
+    none => match r {
+      none => "none",
+      some(r) => {
+        let _ = semver.free_range(r);
+        "no version"
+      },
+    },
+    some(v) => {
+      let t = match r {
+        none => "none",
+        some(r) => {
+          let t = if semver.within(v, r) { "in" } else { "out" };
+          let _ = semver.free_range(r);
+          t
+        },
+      };
+      let _ = semver.free(v);
+      t
+    },
+  }
+}
+
+fn compared(a: Str, b: Str) -> Str {
   match read(a) {
     none => {
       let _ = Str.drop(b);
@@ -28,6 +55,16 @@ fn answer(ref op: Str, a: Str, b: Str) -> Str {
         r
       },
     },
+  }
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  if Str.eq(op, "npm") {
+    placed(a, b, true)
+  } else if Str.eq(op, "cargo") {
+    placed(a, b, false)
+  } else {
+    compared(a, b)
   }
 }
 
