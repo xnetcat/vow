@@ -3,12 +3,14 @@
 //! The types of `std/order.vow` see to it that a thread takes locks in the order of their levels, if it has one turn.
 //! That it has only one is checked here, on the calls of the lowered program: what `order.run` calls on its thread, or on
 //! threads for which it waits, calls no `order.run`. Every function that is passed is known there, so nothing is
-//! overlooked; a call that is never made counts, too.
+//! overlooked; a call that is never made counts, too. C may keep a proc and call it later, so a call of C counts as one of every proc that
+//! the program gives to C.
 //!
 //! What waits without a level is only listed ([`waits`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use vow_backend::stack::Called;
 use vow_core::{Decl, Diag, Name, Span};
 use vow_ir::{Expr, FuncId, Program};
 use vow_kernel::Env;
@@ -74,6 +76,17 @@ fn calls(e: &Expr, joined: bool, found: &mut impl FnMut(FuncId, bool)) {
     }
 }
 
+/// Every function that C may call, if `e` calls C.
+fn called_back(program: &Program, e: &Expr) -> Vec<FuncId> {
+    let mut c = false;
+    // Which function `e` is of matters only for its loops.
+    vow_backend::stack::calls(e, program.main, &mut |called| {
+        c |= matches!(called, Called::Import(i) if program.imports[i.0 as usize].c.is_some());
+    });
+    let all = program.imports.iter().filter(|_| c).filter_map(|i| i.c.as_ref());
+    all.flat_map(|i| i.entries()).map(|e| e.func).collect()
+}
+
 /// Whether the program has `std/order.vow`.
 fn used(env: &Env) -> bool {
     [RUN, INSIDE].iter().all(|n| matches!(env.decl(n), Some(Decl::Fn(_))))
@@ -93,7 +106,9 @@ pub(crate) fn turn_in_turn(env: &Env, program: &Program, made: &HashMap<FuncId, 
         while let Some(f) = queue.pop_front() {
             let mut next = Vec::new();
             // The threads of a group are started by the runtime, which waits for them; those of a `spawn` by a function of the program.
-            calls(&program.funcs[f.0 as usize].body, !made.contains_key(&f), &mut |g, joined| next.extend(joined.then_some(g)));
+            let body = &program.funcs[f.0 as usize].body;
+            calls(body, !made.contains_key(&f), &mut |g, joined| next.extend(joined.then_some(g)));
+            next.extend(called_back(program, body));
             for g in next {
                 if from.contains_key(&g) {
                     continue;

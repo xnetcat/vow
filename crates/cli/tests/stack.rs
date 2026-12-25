@@ -121,3 +121,40 @@ fn a_program_with_an_error_or_without_main() {
     let out = check("fn f() -> i64 { 1 }", &[]);
     assert!(out.status == Some(1) && out.stderr.contains("E3001"), "{}", out.stderr);
 }
+
+/// Its functions run on the stack of whoever calls them, so each has a number, and there is no `main`.
+#[test]
+fn a_library_has_a_number_for_each_function() {
+    let library = format!(
+        "{FIB}export fn small(n: i64) -> i64 {{ i64.xor(n, 5) }}
+export fn deep(n: i64) -> i64 where n <= 25 {{ fib(n) }}
+export proc words(ref s: Str) -> Str {{ $\"{{s}}{{s}}\" }}
+"
+    );
+    let out = said(&library);
+    for name in ["small", "deep", "words"] {
+        assert!(out.contains(&format!("stack of {name}, called by C (")), "{out}");
+    }
+    // `words` gives a copy that `malloc` made.
+    assert!(!out.contains("no bound") && !out.contains("stack of main"), "{out}");
+    let doc = json(&library, &[]);
+    let stack = doc.get("stack");
+    assert!(stack.get("main").is_null(), "{out}");
+    let bytes = |name: &str| {
+        let one = stack.get("exports").items().iter().find(|e| e.get("name").as_str() == Some(name)).expect("the function");
+        one.get("bytes").as_int().expect("a number")
+    };
+    assert!(bytes("deep") > bytes("small") + 20 * 16, "{out}");
+    let out = check(&library, &["--most", "1K"]);
+    assert!(out.status == Some(1) && out.stderr.contains("E2701") && out.stderr.contains("`small` may need"), "{}", out.stderr);
+    let out = check("proc work(n: i64) -> Unit { io.print_i64(n) }\nexport proc f(n: i64) -> i64 { spawn work(n); n }", &[]);
+    assert!(out.status == Some(1) && out.stderr.contains("a library for C cannot use threads"), "{}", out.stderr);
+    // One without a bound is named, and the others keep their numbers.
+    let out = said(
+        "export proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let r = down(n - 1); i64.xor(r * 3, n) + 1 } }
+export fn small(n: i64) -> i64 { i64.xor(n, 5) }
+",
+    );
+    assert!(out.contains("a proc may call itself") && out.contains("stack of small, called by C ("), "{out}");
+    assert_eq!(out.matches("): at most ").count(), 1, "{out}");
+}

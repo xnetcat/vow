@@ -71,10 +71,6 @@ done
   instance.exports.main();
   if (printed.join("") !== "sum 42\n") throw new Error(`wasm printed ${JSON.stringify(printed)}`);
 '
-if [ "$(uname -s) $(uname -m)" != "Darwin x86_64" ]; then
-  got=$(vow run hello.vow | tail -n 1)
-  [ "$got" = "sum 42" ] || { echo "smoke: the native program printed $got" >&2; exit 1; }
-else
-  echo "smoke: SKIPPED vow run: there are no native programs for Intel Macs"
-fi
+got=$(vow run hello.vow | tail -n 1)
+[ "$got" = "sum 42" ] || { echo "smoke: the native program printed $got" >&2; exit 1; }
 echo "smoke: ok"

@@ -276,7 +276,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             }
             vec![(name.name.clone(), of_params(&params, gives(&params, ty), &all_shown(ty, &is_type), &is_type))]
         }
-        Decl::TypeConst { .. } => Vec::new(),
+        Decl::TypeConst { .. } | Decl::Foreign { .. } => Vec::new(),
         Decl::Service { name, ops, .. } => ops
             .iter()
             .map(|o| {
@@ -320,7 +320,8 @@ pub struct Own {
 
 /// The names of the parameters of all that `d` declares.
 fn names_of(d: &Decl) -> Vec<(String, Names)> {
-    let names = |params: &[Param]| -> Names { params.iter().map(|p| p.name.name.clone()).collect() };
+    // A type of results marks the names of its parameters (`crate::foreign`).
+    let names = |params: &[Param]| -> Names { params.iter().map(|p| p.name.name.trim_start_matches('%').to_string()).collect() };
     match d {
         Decl::Fn { kind, name, params, decreases, .. } => {
             let own = names(params);
@@ -346,6 +347,8 @@ fn names_of(d: &Decl) -> Vec<(String, Names)> {
             vec![(name.name.clone(), all.into())]
         }
         Decl::Service { name, ops, .. } => ops.iter().map(|o| (format!("{}.{}", name.name, o.name.name), names(&o.params))).collect(),
+        // What it stands for is declared by itself.
+        Decl::Foreign { .. } => Vec::new(),
     }
 }
 
@@ -432,6 +435,8 @@ pub fn complete(
             }
             Decl::TypeConst { params, .. } => c.params(params),
             Decl::Axiom { ty, .. } => c.ty(ty),
+            // It is not yet an ordinary declaration.
+            Decl::Foreign { .. } => {}
             Decl::Service { params, ops, .. } => {
                 c.params(params);
                 for op in ops {
@@ -532,7 +537,7 @@ impl Completer<'_> {
                     self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n)));
                 }
             }
-            Decl::TypeConst { .. } | Decl::Axiom { .. } => {}
+            Decl::TypeConst { .. } | Decl::Axiom { .. } | Decl::Foreign { .. } => {}
         }
     }
 

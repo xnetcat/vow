@@ -441,7 +441,7 @@ proc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {
 
 1. **The turn** is linear. `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
 2. **One turn for a thread.** An `order.run` inside of another one is an error (`E2708`), also through a function that was passed or stored, a `par let` or a
-   group of `task.start`. This is seen where the whole program is there: `vow check` of a file with a `main`, `vow build`, `vow run` and `vow test`.
+   group of `task.start`, and through C: a call of a function of C counts as one of every proc that the program gives to C. This is seen where the whole program is there: `vow check` of a file with a `main`, `vow build`, `vow run` and `vow test`.
    A thread that nobody waits for (`spawn`) begins with none and may have its own.
 3. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for the library alone (`E2709`).
 
@@ -452,6 +452,7 @@ for the levels above `l`. If it waits for a lock, that has a higher level, which
 
 **What is not in it.** The kernel proves the levels, and rules 2 and 3 are checks of the compiler that nothing checks a second time. A channel, a `shared.Cell` or a `task.Stop`
 that a thread waits for has no level: `vow check --waits` lists each such place, and what is said here holds for a program where it lists none.
+Locks that C takes are not looked at, and neither is a script that calls an `export` of a WebAssembly module while a thread has its turn.
 A thread that never gives a lock back, since its `f` goes on for ever, lets the others wait: `ends` (LANGUAGE.md 5.12) is the claim against that.
 
 ### Servers: `http.serve`

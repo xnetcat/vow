@@ -24,6 +24,12 @@ SEARCH = {
     "suggest.rs": "values and lemmas for the message when a proof fails; what it finds can only end a search sooner",
 }
 
+# What is between a program and C, both ways.
+TO_C = [
+    *(f"backend/src/{name}.rs" for name in ("a64c", "cabi", "elfdyn", "foreign", "library", "object", "x86c")),
+    *(f"lower/src/{name}.rs" for name in ("foreign", "host", "library")),
+]
+
 # Files that write a short form out as the term it stands for, before anything is checked. The kernel then checks that term
 # like a written one, and so does the second checker, so a mistake here lets no false proof through. It can make a program
 # mean something else, such as `x with { .. }` that copies the wrong field of the same type, and neither checker notices.
@@ -39,17 +45,20 @@ OWNERSHIP = ("own.rs", "hidden.rs")
 
 
 def lines(crate, only=None, without=()):
-    """The lines of a crate that do something: of the files `only` in its `src`, or of all but those in `without`."""
+    """The lines of a crate that do something: of the files `only` in its `src`, or of all but those in `without`.
+
+    Without a crate the names in `only` begin with one."""
     tests, count = set(), 0
-    files = sorted((ROOT / "crates" / crate / "src").rglob("*.rs"))
+    src = ROOT / "crates" / crate / "src" if crate else ROOT / "crates"
+    files = [src / name for name in only] if only else sorted(src.rglob("*.rs"))
     for path in files:
         # `#[cfg(test)] mod name;`: the file is a test module.
         for name in re.findall(r"#\[cfg\(test\)\]\s*mod (\w+);", path.read_text()):
             near = path.parent if path.name in ("lib.rs", "main.rs", "mod.rs") else path.with_suffix("")
             tests.update((near / f"{name}.rs", near / name))
     for path in files:
-        name = path.relative_to(ROOT / "crates" / crate / "src").as_posix()
-        if any(t == path or t in path.parents for t in tests) or name in without or (only is not None and name not in only):
+        name = path.relative_to(src).as_posix()
+        if any(t == path or t in path.parents for t in tests) or name in without:
             continue
         inside = None
         test = False
@@ -89,17 +98,20 @@ def main():
                 sys.exit(f"there is no crates/{crate}/src/{name}")
     sizes = {crate: f"{lines(crate, without=apart.get(crate, ())):,}" for crate in ("kernel", "recheck", "arith", "linear")}
     search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
+    to_c = f"{lines('', only=TO_C):,}"
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership")
+    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, "
+          f"and {to_c} between a program and C")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
         + [(r"(\| the search for proofs[^|]*\| )[\d,]+( lines)", search)]
         + [(r"(\| what writes out [^|]*\| )[\d,]+( lines)", forms)]
+        + [(r"(\| the code between a program and C[^|]*\| )[\d,]+( lines)", to_c)]
         + [(r"(\| the second ownership checker[^|]*\| )[\d,]+( lines)", ownership)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]

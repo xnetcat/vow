@@ -1737,8 +1737,13 @@ mod tests {
             fb.finish("longer", Ty::I64, body)
         });
         t.define(main, Fb::new(&[]).finish("main", Ty::I64, call(run, vec![int(0)])));
-        let import =
-            |name: &str, params: usize, ret: Ty| Import { module: "t".into(), name: name.into(), params: vec![Ty::I64; params], ret };
+        let import = |name: &str, params: usize, ret: Ty| Import {
+            module: "t".into(),
+            name: name.into(),
+            params: vec![Ty::I64; params],
+            ret,
+            c: None,
+        };
         let imports = vec![import("next", 1, Ty::I64), import("word", 0, Ty::I64), import("zeroed", 2, Ty::Unit)];
         let exports = [("alloc", filled), ("free", free), ("flush", flush_all), ("extend", longer)]
             .map(|(name, func)| Export { name: name.into(), func })

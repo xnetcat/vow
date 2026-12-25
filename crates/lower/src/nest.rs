@@ -112,7 +112,7 @@ impl Lowerer<'_> {
             let mut out = Vec::new();
             calls(&f.body, FuncId(i as u32), &mut |c| match c {
                 Called::Here(g) | Called::Beside(g) => out.push(g.0),
-                Called::Thread(_) => {}
+                Called::Thread(_) | Called::Import(_) => {}
             });
             out
         });

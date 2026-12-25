@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for x86-64 Linux, ARM64 Linux and ARM64 macOS
+The compiler emits WebAssembly modules and executables for Linux and macOS, on x86-64 and ARM64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -17,6 +17,7 @@ own document:
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
+| [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
@@ -99,6 +100,8 @@ op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" pat
 need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
+              | "extern" "\"C\"" "proc" path "(" param,* ")" ("->" expr)? where? "=" STRING STRING ";"
+              | "extern" "\"C\"" "type" path ("{" ctor "}" | ";")
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
 where        := "where" condition,+
@@ -558,11 +561,14 @@ comments. In this order, with the `dep` lines sorted by name:
 package NAME
 version MAJOR.MINOR.PATCH
 allow KIND..
+ffi
+link NAME macos "FILE" linux "FILE"
 dep NAME path "RELATIVE/DIRECTORY"
-dep NAME git "URL" rev COMMIT allow KIND..
+dep NAME git "URL" rev COMMIT allow KIND.. ffi
 ```
 
-The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4).
+The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). `ffi` allows the package, or a dependency, to call
+C, and a `link` line says which file a library is on a system ([`FFI.md`](FFI.md)); both may be missing.
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
 standard library module or a first segment of a standard library name. `COMMIT` is the full 40
@@ -852,6 +858,8 @@ proof.
   compiler implements them (9.3). They are not listed as axioms.
 - `extern proc p(params) -> R = "module" "name";` introduces an opaque procedure implemented by the
   host (9.4). A program cannot declare an `extern fn`.
+- `extern "C" proc p(params) -> R where .. = "library" "function";` calls a function of C, and `extern "C" type T;` is a pointer from C.
+  Their signatures are assumed, and `vow check` lists them ([`FFI.md`](FFI.md)).
 - `export` marks a `fn` or `proc` as callable by the host (9.4).
 - `axiom name: T;` assumes an inhabitant of `T`. Axioms are listed in the check report.
 - **Arrays, byte buffers and strings** are declared in `std/builtins.vow`: `Array(T, n)`,
@@ -1242,7 +1250,8 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 
 1. **Calls.** It calls only procs that end, also in its lambdas; else `E2702`, with the place and the reason. A proc that is an argument may be
    called: who passes it names it, and is asked there. `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once` run a function that was
-   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. The procs of the host (5.6) count as ends.
+   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. The same holds for a function of C, which may keep a proc and call it later. The other procs
+   of the host (5.6) count as ends.
 2. **Recursion.** A proc that calls itself takes an argument apart, as a `fn` does (6.5), or says `ends by m`. `m` is an `i64` and ghost, in the scope of
    the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) every member that is on a circle needs
    a measure, and at a call the measure of the one that is called is less than that of the caller.
@@ -2005,6 +2014,9 @@ Calls in tail position that are loops do not count here. If all recursion in a n
 in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
 in any case): such a program does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
 has no bound: one on data is as deep as the data, and a `proc` that calls itself without a measure may do so for ever.
+A function that calls C has no bound either, recursive or not, and nor has what calls it: nobody knows how much stack C takes, or how often it calls back.
+In a program that calls C, `main` keeps the stack that the system gives it. In a library for C every function runs on the stack of its caller, which
+no compiler of Vow can make larger.
 
 A program without a bound has the stack that the system gives to `main`, for every thread. A native executable that overflows it
 prints `stack overflow: the recursion is too deep` on the
@@ -2093,16 +2105,19 @@ Lowering (`crates/lower`) does this:
   may have type `i64`, `f64`, `Bool`, `Str`, `ref Str`, and at most one of a linear type (`T` or
   `ref T`); its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a linear type. No export may be named
   `memory` or begin with `vow.`. Otherwise the declaration is `E3015` (`E3055`, `E3056`, `E3057`).
-  Exports are compiled even when `main` does not reach them. A `Bool` parameter is normalised on
+  Exports are compiled even when `main` does not reach them. The host proves nothing, so a condition
+  (`where`) of an export is tested when it is called, and the program ends with status 133 if it is
+  false. A condition that no program can test is `E4048`, except in a library for C. A `Bool` parameter is normalised on
   entry: any non-zero value the host passes is `true`. How JavaScript passes strings and linear
   values is in [`WEB.md`](WEB.md).
 - `vow check` reports these errors for every `extern` and `export`, reached from `main` or not, and
   whatever the build target.
 - The module exports its memory as `memory` whenever it has one.
+- `vow build --emit obj|lib|shared` makes a library for C of the exports ([`FFI.md`](FFI.md#calling-vow-from-c)).
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64` | `wasm` in Node | `wasm` in a browser |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `wasm` in Node | `wasm` in a browser |
 |---|---|---|---|---|
 | Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | yes | `io.unsupported()` |
@@ -2110,15 +2125,17 @@ Lowering (`crates/lower`) does this:
 | Waiting | yes | yes | yes | in a worker |
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
-| `export` | no effect | no effect | yes | yes |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
 | `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
 | `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
-machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
-macOS needs macOS 11 or later, uses only `libSystem`, and has an ad-hoc signature, which the system
+machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
+macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
-[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through.
+[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -2168,6 +2185,10 @@ table for `_` itself, and compares the names of arguments with the declaration. 
 a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
 is the same and both checkers check the types.
 
+Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
+what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
+and the symbol. Whether the function in C is as the text says, nobody checks.
+
 The language server and the playground do not make this comparison.
 
 Accepted declarations are
@@ -2179,7 +2200,8 @@ write there can make a program "check", and `--no-cache` checks everything from 
 
 ```sh
 vow check FILE [--ends] [--waits] [--stack [--most BYTES]] [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
@@ -2240,13 +2262,17 @@ to the operation that waits:
   `count` (t.vow:21:1): shared.use -> shared.take_out -> chan.recv
 ```
 
-If there is none, it says that no threads can wait for each other in a circle. It looks at what `main` reaches. Files, sockets and the
-threads of other programs are not looked at. `--json` adds `waits`, a list of `{"name", "file", "line", "column", "way"}`.
+If there is none, it says that no threads can wait for each other in a circle. It looks at what `main` reaches. Files, sockets, what C
+does and the threads of other programs are not looked at. `--json` adds `waits`, a list of `{"name", "file", "line", "column", "way"}`.
 
 ### `vow check --stack`
 
 Says how much stack `main` and the thread that needs the most take at most, with the deepest way there, and which recursion has no bound
 (9.1). The numbers are those of a program that `vow build` makes for this machine.
+
+A file without a `main` that has an `export` is taken as a library for C ([`FFI.md`](FFI.md)): there is one number for each function, as in
+`stack of series.add, called by C (linux-x86_64): at most 65800 bytes`. So much has to be left of the stack of the thread that calls it. 64 KB of it
+are for the functions of the C library and of the system that the runtime calls, such as `malloc` for a text that C gets.
 
 ```text
 stack of main (linux-x86_64): at most 4728 bytes
@@ -2262,10 +2288,13 @@ stack of main (linux-x86_64): no bound
 no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
+`-> C ?` at the end of a way stands for a function of C.
+
 With `--most 64K` (bytes, or `K`, `M`, `G`) it is an error if a thread may need more (`E2701`) or
-has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "threads", "unbounded"}`: `main` and
-`threads` are `{"bytes", "way": [{"name", "file", "line", "column", "bytes", "times"}]}`, with `null` for what is not known and for `threads` if the program starts none, and
-`unbounded` is a list of `{"why", "functions"}`, where `why` is `data`, `measure`, `proc`, `runtime` or `other`.
+has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "exports", "threads", "unbounded"}`: `main` and
+`threads` are `{"bytes", "way": [{"name", "file", "line", "column", "bytes", "times", "calls_c"}]}`, with `null` for what is not known, for `main` of a library, and for `threads` if the program
+starts none; `exports` is a list of the same with a `name`, empty for a program; and
+`unbounded` is a list of `{"why", "functions"}`, where `why` is `data`, `measure`, `proc`, `runtime`, `c` or `other`.
 
 ### `vow guide`
 
@@ -2747,7 +2776,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | An `extern proc` in a program built for a native target |
+| `E3900` | An `extern proc` in a program built for a native target, or an `extern "C" proc` in one built for WebAssembly |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -2775,6 +2804,16 @@ code is missing here):
 | `E4027` | A declaration in a package file outside the package's names |
 | `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
+| `E4040` | An `extern "C"` in a file whose package does not say `ffi` |
+| `E4041` | A dependency that calls C, without `ffi` on its `dep` line |
+| `E4042` | A type in an `extern "C"` that has no counterpart in C there, or a name that is there twice or is that of a type |
+| `E4043` | A proof that an `extern "C"` wants from C, or gives to it |
+| `E4044` | What cannot be the name of a function of C or of a library |
+| `E4045` | A proc for C that uses a variable from outside, or a `c.data(T)` that is not one word |
+| `E4046` | A library of C with no file, or with two, on this target |
+| `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
+| `E4050` | A library (`vow build --emit`) of a program without an `export` |
+| `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
 | `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
 | `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
 | `E4102` | Second ownership checker: the arms of a match consume different variables |
@@ -2801,7 +2840,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock and against endless loops in a `proc`. Of the stack, only a program whose recursion has a bound is safe (9.1).
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
+- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

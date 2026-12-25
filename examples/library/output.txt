@@ -1,0 +1,2 @@
+speed: 4 numbers, the highest is 10.0
+mean 6.25

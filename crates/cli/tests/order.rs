@@ -294,3 +294,32 @@ proc main() -> i64 { order.run(3) }";
     let out = on(text, &["check", "--waits"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
+
+/// C keeps `take` and calls it from another function, while the thread has its turn. Nothing between the two is written in Vow.
+#[test]
+fn attack_a_turn_through_c() {
+    let text = holding("t.fire(); let r = 0;").replace(
+        "proc go(",
+        "extern \"C\" proc t.keep(f: proc(n: c.long) -> Unit) = \"test\" \"keep\";
+extern \"C\" proc t.fire() = \"test\" \"fire\";
+proc again(n: i64) -> Unit { let a: order.Lock(i64, 1) = order.new(n); io.print_i64(take(a)); order.drop(a, proc(n) => Unit.unit); }
+proc go(",
+    );
+    let check = |text: &str| {
+        let dir = TempDir::new("order-c");
+        std::fs::write(
+            dir.path("vow.pkg"),
+            "package t\nversion 0.1.0\nffi\nlink test linux \"libtest.so\"\nlink test macos \"libtest.dylib\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path("t.vow"), text).unwrap();
+        vow(&["check", dir.path("t.vow").to_str().unwrap()])
+    };
+    let with = text.replace("  let r = go(a);", "  t.keep(again);\n  let r = go(a);");
+    assert_ne!(with, text);
+    let out = check(&with);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E2708]") && out.stderr.contains("`take`"), "{}{}", out.stdout, out.stderr);
+    // Without a proc for C there is nothing that it could call.
+    let out = check(&text);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}

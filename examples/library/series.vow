@@ -1,0 +1,28 @@
+// A library for C, Rust, Python and Swift (docs/FFI.md): numbers under a name, and what they have in common.
+//
+//   vow build series.vow --emit shared      writes libseries.so or libseries.dylib, and series.h
+import "std/float.vow";
+
+type series.Series : Own { series(name: Str, count: i64, sum: f64, high: f64) } derive (free)
+
+export fn series.new(name: Str) -> series.Series { series.Series.series(name, 0, 0.0, 0.0) }
+
+export fn series.add(s: series.Series, x: f64) -> series.Series {
+  match s {
+    series(name, count, sum, high) => {
+      let highest = if count == 0 { x } else { f64.max(high, x) };
+      series.Series.series(name, count + 1, sum +. x, highest)
+    }
+  }
+}
+
+export fn series.count(ref s: series.Series) -> i64 { s.count }
+
+// In Vow a caller proves that there is a number. In C the function tests it.
+export fn series.mean(ref s: series.Series) -> f64 where 0 < s.count { s.sum /. f64.from_i64(s.count) }
+
+export fn series.report(ref s: series.Series) -> Str {
+  if s.count == 0 { $"{s.name}: nothing" } else { $"{s.name}: {s.count} numbers, the highest is {s.high}" }
+}
+
+export fn series.drop(s: series.Series) -> Unit { series.Series.free(s) }

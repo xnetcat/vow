@@ -756,3 +756,43 @@ fn a_module_comes_with_what_loads_it() {
     let out = vow(&["build", s(&file), "--loader"]);
     assert!(out.status == Some(2) && out.stderr.contains("--loader is an option of --target wasm"), "{}", out.stderr);
 }
+
+/// JavaScript proves nothing, so an export tests its conditions, and one that has no test is refused.
+#[test]
+fn an_export_tests_its_conditions() {
+    let dir = work_dir("conditions");
+    let source = dir.join("conditions.vow");
+    let src = "export fn div(a: i64, b: i64) -> i64 where b != 0 { i64.div(a, b) }
+export fn at(s: Str, i: i64) -> i64 where 0 <= i, i < Str.len(s) { let c = s[i]; Str.drop(s); c }
+export fn last(ref s: Str) -> i64 where 0 < Str.len(s) { s[Str.len(s) - 1] }
+type Full : Own = Str where 0 < Str.len(self)
+type Box : Own { box(s: Str) }
+export fn full() -> Full { \"xyz\" }
+export fn box(s: Str) -> Box { Box.box(s) }
+export fn end(ref f: Full) -> i64 { f[Str.len(f) - 1] }
+";
+    std::fs::write(&source, src).expect("write");
+    let wasm = build_wasm(&source, &dir, "conditions");
+    node(
+        &dir,
+        "conditions",
+        &format!(
+            r#"
+const load = async () => (await loadVow(readFileSync({wasm:?}))).exports;
+const x = await load();
+assert.deepEqual([x.div(7, 2), x.at("abc", 1), x.last("abc")], [3, 98, 99]);
+assert.equal(x.end(x.full()), 122);
+assert.throws(() => x.end(x.box("")), TypeError);
+for (const wrong of [(x) => x.div(7, 0), (x) => x.at("abc", 3), (x) => x.at("abc", -1), (x) => x.last("")]) {{
+  const x = await load();
+  assert.throws(() => wrong(x), (e) => e instanceof VowAbort && e.code === 133);
+}}
+"#
+        ),
+    );
+    let promise = "export fn p(n: i64, ghost p: (i: i64) -> Eq(Bool, i64.lt(i * 0, n), true)) -> i64 { n }";
+    std::fs::write(&source, promise).expect("write");
+    let out = vow(&["build", s(&source), "--target", "wasm", "-o", s(&dir.join("none"))]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E4048]"), "{}", out.stderr);
+    assert_eq!(vow(&["check", s(&source)]).status, Some(0));
+}
