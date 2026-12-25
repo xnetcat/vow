@@ -867,6 +867,69 @@ proc main() {
 }
 ```
 
+### `std/u8.vow`, `std/i32.vow` and the others: numbers of a fixed width
+
+`u8`, `u16`, `u32`, `i8`, `i16`, `i32` and `usize` are refinements of `i64` (LANGUAGE.md 5.11), each in the module with its name. A number goes in as it is
+where `auto` proves the bounds, so a literal needs no suffix, and comes out as it is. Every other way in has a name:
+
+| Function | What it does |
+|---|---|
+| `u8.check(x)` | Tests: `some(x)` or `none`. |
+| `u8.wrap(x)` | The lowest 8 bits. For `i8`, `i16` and `i32` the highest of them is the sign. `usize` has none. |
+| `u8.sat(x)` | The nearest number of the type. |
+| `u16.swap(x)`, `u32.swap(x)` | The bytes in the other order: from that of the network to that of the machine, and back. |
+| `u32.turn(x, n)` | Turned left by `n` bits. |
+
+The sum of two `u8` is an `i64`, which it always fits. A value takes 64 bits; `Bytes`, `I16s` and `I32s` hold many in less.
+
+### `std/u64.vow` and `std/i128.vow`
+
+The upper half of the numbers of a `u64` are no `i64`, so it is a type of its own, and nothing goes from one to the other unseen. An `i128` is for the product of
+two `i64`.
+
+| Function | What it does |
+|---|---|
+| `u64.of(n)`, `u64.of_bits(bits)`, `u64.to_i64(a)` | From a number that is proved not to be negative, from any 64 bits, and back if it is an `i64`. `a.bits` are the bits. |
+| `u64.lt(a, b)`, `u64.le(a, b)`, `u64.cmp(a, b)`, `a == b` | Order. |
+| `u64.try_add(a, b)`, `u64.add_wraps(a, b)` | The sum if it fits, and modulo 2^64. `sub` and `mul` have the same. |
+| `u64.div(a, b)`, `u64.rem(a, b)` | Quotient and rest, for a `b` that is proved not to be 0: `b.bits != 0`. |
+| `u64.show(a)`, `u64.push(s, a)`, `u64.parse(s)` | Decimal text. |
+| `u64.max()`, `u64.swap(x)` | 2^64 - 1; the bytes in the other order. |
+| `i128.mul(a, b)`, `i128.of(x)`, `i128.to_i64(a)` | The exact product of two `i64`; from an `i64`, and back if it fits. |
+| `i128.mul_div(a, b, d)` | `a * b / d`, if that is an `i64`. The product alone need not be one. |
+| `i128.try_add(a, b)`, `i128.add_wraps(a, b)`, `i128.lt(a, b)` | As for `u64`; `sub` too. |
+| `i128.div_rem(a, d)`, `i128.show(a)` | Quotient and rest by an `i64`, toward 0; decimal text. |
+
+```vow
+import "std/i128.vow";
+import "std/i32.vow";
+import "std/u64.vow";
+import "std/u8.vow";
+
+type Colour { rgb(red: u8, green: u8, blue: u8) }
+
+// Never outside of its type: `auto` knows the bounds of the three.
+fn grey(c: Colour) -> u8 { i64.div(c.red * 30 + c.green * 59 + c.blue * 11, 100) }
+
+// prints: 156
+// prints: 44
+// prints: 300 is no u8
+// prints: -2147483648
+// prints: 18446744073709551615
+// prints: 3074457345618258602
+proc main() {
+  print_line(grey(Colour.rgb(255, 128, 40)));
+  print_line(u8.wrap(300));
+  match u8.check(300) {
+    some(x) => print_line(x),
+    none => print_line("300 is no u8"),
+  };
+  print_line(i32.wrap(2147483648));
+  print_line(u64.show(u64.max()));
+  print_line(option.or(i128.mul_div(9223372036854775807, 1000000, 3000000), -1));
+}
+```
+
 ### `std/calendar.vow`
 
 Days are numbers, counted from 1 January 1970, so that `day + 14` is two weeks later. A `calendar.Moment` is a point in time with

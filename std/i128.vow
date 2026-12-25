@@ -1,0 +1,132 @@
+// Whole numbers of 128 bits with a sign, for what two `i64` come to before it is divided or compared. `import "std/i128.vow";`
+//
+// `i128.mul(a, b)` is exact for every `a` and `b`, and `i128.mul_div(a, b, d)` is `a * b / d` where the product alone would not fit. For more
+// digits there is `std/bigint.vow`.
+
+import "std/option.vow";
+import "std/u64.vow";
+
+// The upper 64 bits, with the sign, and the lower ones.
+type i128 { of_words(high: i64, low: i64) } derive (eq)
+
+fn i128.of(x: i64) -> i128 { i128.of_words(i64.shr_s(x, 63), x) }
+
+// The same number as an `i64`, if it is one.
+fn i128.to_i64(a: i128) -> option.Option(i64) {
+  if a.high == i64.shr_s(a.low, 63) { option.Option.some(a.low) } else { option.Option.none() }
+}
+
+fn i128.lt(a: i128, b: i128) -> Bool {
+  a.high < b.high || (a.high == b.high && u64.lt(u64.of_bits(a.low), u64.of_bits(b.low)))
+}
+
+// The product of any two numbers.
+fn i128.mul(a: i64, b: i64) -> i128 {
+  // Without signs, a negative factor is 2^64 too large.
+  let high = i64.mul_high(a, b) -% (if a < 0 { b } else { 0 }) -% (if b < 0 { a } else { 0 });
+  i128.of_words(high, a *% b)
+}
+
+// Modulo 2^128.
+fn i128.add_wraps(a: i128, b: i128) -> i128 {
+  let low = a.low +% b.low;
+  let carry = if u64.lt(u64.of_bits(low), u64.of_bits(a.low)) { 1 } else { 0 };
+  i128.of_words(a.high +% b.high +% carry, low)
+}
+
+fn i128.sub_wraps(a: i128, b: i128) -> i128 {
+  let borrow = if u64.lt(u64.of_bits(a.low), u64.of_bits(b.low)) { 1 } else { 0 };
+  i128.of_words(a.high -% b.high -% borrow, a.low -% b.low)
+}
+
+fn i128.try_add(a: i128, b: i128) -> option.Option(i128) {
+  let sum = i128.add_wraps(a, b);
+  // Too large or too small only if both have the sign that the sum has not.
+  if i64.and(i64.xor(a.high, sum.high), i64.xor(b.high, sum.high)) < 0 {
+    option.Option.none()
+  } else {
+    option.Option.some(sum)
+  }
+}
+
+fn i128.try_sub(a: i128, b: i128) -> option.Option(i128) {
+  let rest = i128.sub_wraps(a, b);
+  if i64.and(i64.xor(a.high, b.high), i64.xor(a.high, rest.high)) < 0 {
+    option.Option.none()
+  } else {
+    option.Option.some(rest)
+  }
+}
+
+// ----- Division -----
+
+type i128.Parts { parts(quotient: i128, rest: i64) }
+
+// The last `n` binary digits of a quotient, for `rest` below `d`, all without a sign.
+fn i128.halves(high: i64, rest: i64, low: i64, d: i64, n: i64) -> i128.Parts decreases n {
+  if n <= 0 {
+    i128.Parts.parts(i128.of_words(high, low), rest)
+  } else {
+    let next = i64.or(i64.shl(rest, 1), i64.shr_u(low, 63));
+    if rest < 0 || u64.le(u64.of_bits(d), u64.of_bits(next)) {
+      i128.halves(high, next -% d, i64.or(i64.shl(low, 1), 1), d, n - 1)
+    } else {
+      i128.halves(high, next, i64.shl(low, 1), d, n - 1)
+    }
+  }
+}
+
+// The quotient and the rest of numbers without a sign.
+fn i128.divided(high: i64, low: i64, d: i64) -> i128.Parts where d != 0 {
+  let h = u64.of_bits(high);
+  let by = u64.of_bits(d);
+  if high == 0 {
+    let l = u64.of_bits(low);
+    i128.Parts.parts(i128.of_words(0, u64.div(l, by).bits), u64.rem(l, by).bits)
+  } else {
+    i128.halves(u64.div(h, by).bits, u64.rem(h, by).bits, low, d, 64)
+  }
+}
+
+fn i128.negated(a: i128, yes: Bool) -> i128 { if yes { i128.sub_wraps(i128.of(0), a) } else { a } }
+
+// The quotient, cut toward zero, and the rest with the sign of `a`, as `i64.div` and `i64.rem` have them.
+fn i128.div_rem(a: i128, d: i64) -> i128.Parts where d != 0 {
+  let size = i128.negated(a, a.high < 0);
+  let parts(q, r) = i128.divided(size.high, size.low, if d < 0 { 0 -% d } else { d });
+  i128.Parts.parts(
+    i128.negated(q, i64.xor(a.high, d) < 0), if a.high < 0 { 0 -% r } else { r }
+  )
+}
+
+// `a * b / d`, cut toward zero, if that is an `i64`.
+fn i128.mul_div(a: i64, b: i64, d: i64) -> option.Option(i64) where d != 0 {
+  i128.to_i64(i128.div_rem(i128.mul(a, b), d).quotient)
+}
+
+// ----- Text -----
+
+fn i128.zeros(s: Str, n: i64) -> Str decreases n {
+  if n <= 0 { s } else { i128.zeros(Str.push(s, '0'), n - 1) }
+}
+
+// A number without a sign, in pieces of 18 digits, of which 128 bits have at most three.
+fn i128.pieces(s: Str, a: i128, left: i64) -> Str decreases left {
+  let parts(q, r) = i128.divided(a.high, a.low, 1000000000000000000);
+  if left <= 1 || (q.high == 0 && q.low == 0) {
+    std.push_i64(s, r)
+  } else {
+    let s = i128.pieces(s, q, left - 1);
+    let piece = Str.from_i64(r);
+    let s = Str.concat(i128.zeros(s, 18 - Str.len(piece)), piece);
+    let _ = Str.drop(piece);
+    s
+  }
+}
+
+fn i128.push(s: Str, a: i128) -> Str {
+  let negative = a.high < 0;
+  i128.pieces(if negative { Str.push(s, '-') } else { s }, i128.negated(a, negative), 3)
+}
+
+fn i128.show(a: i128) -> Str { i128.push("", a) }

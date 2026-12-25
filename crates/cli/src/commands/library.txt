@@ -71,3 +71,12 @@ fuzzy: Hit Match closest distance find free likeness rank typos
 rrule: Next Parsed Rule Unit Walk free free_walk next parse start
 grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_deep read rule show text
 jsonrpc: Answer Frame Reply Response Served answer bad_params call frame free no_method notify read read_all response together unframe
+u8: u8 wrap sat
+u16: u16 wrap sat swap
+u32: u32 wrap sat swap turn
+u64: u64 of max to_i64 lt le cmp add_wraps sub_wraps mul_wraps try_add try_sub try_mul div rem swap push show parse
+i8: i8 wrap sat
+i16: i16 wrap sat
+i32: i32 wrap sat
+i128: i128 of to_i64 lt mul add_wraps sub_wraps try_add try_sub div_rem mul_div push show
+usize: usize sat

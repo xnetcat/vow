@@ -66,6 +66,15 @@ macro_rules! modules {
 
 modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
 
+/// The numbers of a fixed width.
+#[test]
+fn widths() {
+    for module in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i128", "usize"] {
+        adds_nothing_to_trust(module);
+    }
+    passes("widths");
+}
+
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
 fn vec() {
