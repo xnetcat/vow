@@ -154,3 +154,133 @@ proc main() {
   Str.drop(s);
 }
 ```
+
+## 3. Formats
+
+`std/json.vow` ([`WEB.md`](WEB.md)), `std/toml.vow` and `std/csv.vow` ([`LIBRARY.md`](LIBRARY.md)) are older than this text. Modules here that read values of any form
+give a `json.Value`, so what `derive (json)` makes of a type works with all of them.
+
+### `std/yaml.vow`
+
+YAML 1.2, all of it, except that the names in an object are strings.
+
+| Function | What it does |
+|---|---|
+| `yaml.parse(s)` | `ok(v)`, a `json.Value`, or `error(e)`. |
+| `yaml.parse_all(s)` | All documents of a text, which `---` separates. |
+| `yaml.message(s, e)` | The error in words, with its line and column. |
+| `yaml.read(s, T.from_json)`, `yaml.write(x, T.to_json)` | A value of a type with `derive (json)`. |
+| `yaml.to_str(v)` | A `json.Value` as YAML. Takes it. |
+
+`yes`, `no` and `on` are strings, and so are dates. Every reader of YAML 1.1, where they are not, gets them in quotes. A tag that is not one of the language
+stays as a name: `!Ref a` is `{"!Ref": "a"}`. A name that comes twice, more than 256 levels, and aliases that stand for more than ten million values are errors. Comments are not
+kept.
+
+```vow
+import "std/yaml.vow";
+
+type Server : Own { server(host: Str, port: i64, tags: vec.Vec(Str)) } derive (free, json)
+
+// prints: tags:
+// prints:   - fast
+// prints: line 2, column 1: this name has a value already
+proc main() -> i64 {
+  let ok(x) = yaml.read("host: tea\nport: 80 # as ever\ntags: [new, fast]", Server.from_json) else {
+    error(why) => {
+      std.print_line(why);
+      1
+    },
+  };
+  let server(host, port, tags) = x;
+  std.print_line(yaml.message("port: 1\nport: 2", yaml.Error.error(13, 8)));
+  Str.drop(host);
+  vec.free_all(tags, Str.drop);
+  0
+}
+```
+
+### `std/msgpack.vow` and `std/cbor.vow`
+
+MessagePack, and CBOR (RFC 8949). Both have the same functions; for `msgpack` read `cbor`, too.
+
+| Function | What it does |
+|---|---|
+| `msgpack.write(x, T.to_json)`, `msgpack.read(s, T.from_json)` | The bytes of a value of a type with `derive (json)`, and back. |
+| `msgpack.parse(s)`, `msgpack.to_str(v)` | Bytes to a `pack.Value` and back, for data of any form: bytes, times, tags, keys that are no strings. |
+| `msgpack.next(s, i)` | The value at byte `i` and where it ends, for several in a row. |
+| `cbor.canonical(v)` | The one form that signatures ask for: the same bytes for the same value, with sorted keys. |
+| `pack.to_json(v)`, `pack.of_json(v)`, `pack.get(v, name)`, `pack.free(v)`, `pack.message(e)` | `std/pack.vow`, which comes with either: the `json.Value` that says the same, the place of a name in a map, an error in words. |
+
+Numbers and lengths are written in the shortest form, floats in fewer bytes where these are exact. A string whose bytes are not UTF-8 is written as bytes. A length in the data is only
+believed as far as there are bytes, and more than 256 levels are an error.
+
+```vow
+import "std/msgpack.vow";
+
+type Point : Own { point(x: i64, name: Str) } derive (free, json)
+
+// prints: 14
+// prints: .x: a whole number is expected
+proc main() {
+  let p = Point.point(300, "tea");
+  let bytes = msgpack.write(p, Point.to_json);
+  print_line(Str.len(bytes));
+  Point.free(p);
+  Str.drop(bytes);
+  match msgpack.read("\x81\xa1x\xa1y", Point.from_json) {
+    ok(p) => Point.free(p),
+    error(why) => std.print_line(why),
+  }
+}
+```
+
+### `std/protobuf.vow`
+
+Protocol Buffers. The program has the text of the `.proto` file, and there is no code to generate: a message is read and written as a type with `derive (json)` whose fields have the
+names of the file.
+
+| Function | What it does |
+|---|---|
+| `protobuf.schema(file)`, `protobuf.schemas(files)` | `ok(p)`, what one file or several declare, or `error(why)` with the line. |
+| `protobuf.write(p, name, x, T.to_json)`, `protobuf.read(p, name, s, T.from_json)` | The bytes of the message `name`, with its package, and back. |
+| `protobuf.encode(p, name, v)`, `protobuf.decode(p, name, s)` | The same with a `json.Value`. |
+| `protobuf.push_int(out, number, n)`, `protobuf.push_bytes(out, number, s)`, `protobuf.field(s, i, end)` and others | Single fields, without a file. |
+| `protobuf.free(p)` | |
+
+Fields that are `optional`, messages, or in a `oneof` are an `option`; an `enum` is a type whose constructors have the names of its values; a `map` is a `map.Map`; `bytes` are a `Str`.
+A value that does not fit, a field that the message does not have, and two values for one `oneof` are errors that say where. proto3 and proto2 are read; groups and extensions are not, and there
+is no gRPC. Fields that the file does not have are skipped when a message is read.
+
+```vow
+import "std/protobuf.vow";
+
+type Item : Own { item(name: Str, sizes: vec.Vec(i64), note: option.Owned(Str)) } derive (free, json)
+
+// prints: 14
+// prints: tea
+proc main() -> i64 {
+  let file = "syntax = \"proto3\"; message Item { string name = 1; repeated int32 sizes = 2; optional string note = 3; }";
+  let r = protobuf.schema(file);
+  Str.drop(file);
+  let ok(p) = r else {
+    error(why) => {
+      std.print_line(why);
+      1
+    },
+  };
+  let x = Item.item("tea", vec.push(vec.new(i64), 300), option.Owned.some("hot"));
+  let bytes = match protobuf.write(p, "Item", x, Item.to_json) { ok(s) => s, error(why) => why };
+  print_line(Str.len(bytes));
+  Item.free(x);
+  match protobuf.read(p, "Item", bytes, Item.from_json) {
+    ok(y) => {
+      print_line(y.name);
+      Item.free(y)
+    },
+    error(why) => std.print_line(why),
+  };
+  Str.drop(bytes);
+  protobuf.free(p);
+  0
+}
+```

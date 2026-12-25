@@ -7,6 +7,7 @@ PROGRAM is crates/cli/tests/std/peer/MODULE.vow, built. For each MODULE there is
 named, and what needs it is left out."""
 import random
 import re
+import struct
 import subprocess
 import sys
 
@@ -369,6 +370,504 @@ def unicode(rnd):
             if line:
                 pieces = [text(x.replace("\u00d7", " ")) for x in line.split("\u00f7")]
                 same(op, "".join(pieces), "", "".join(x + "|" for x in pieces).encode().hex())
+
+
+# ----- std/yaml.vow -----
+
+def yaml(rnd):
+    """JSON is YAML, too, so it reads as itself; what is written reads back; damaged texts get an answer. `yaml_test.py` has the test suite."""
+    import json
+    from yaml_test import value
+    for _ in range(4000):
+        v = value(rnd, 4)
+        text = json.dumps(v, ensure_ascii=rnd.random() < 0.5)
+        same("parse", text, "", lambda got, v=v: json.loads(got) == v)
+        same("again", text, "", lambda got, v=v: json.loads(got) == v)
+    signs = ["- ", ": ", "? ", "\n", "\n  ", "\n ", "&a ", "*a", "!t ", "|\n", ">-\n", "'", '"', "[", "]", "{", "}", ",", "# ", "a", "b: ", "<<: ", "---", "...", "%", "\t", "\r", "\\", "\x00", "\u00e4"]
+    for _ in range(20000):
+        same("parse", "".join(rnd.choice(signs) for _ in range(rnd.randrange(1, 25))), "", lambda got: True)
+    for _ in range(2000):
+        same("damaged", json.dumps(value(rnd, 4)), str(rnd.randrange(10**9)), lambda got: True)
+
+
+# ----- std/pack.vow, std/msgpack.vow and std/cbor.vow -----
+#
+# A value here is a pair of a kind and what it holds. `Bad` is raised where the bytes are no value.
+
+class Bad(Exception):
+    pass
+
+
+def packed_value(rnd, depth, tags):
+    """A random value: whole numbers and lengths around the places where the form changes."""
+    k = rnd.randrange(11 if depth else 7)
+    near = [0, 1, 23, 24, 31, 32, 127, 128, 255, 256, 65535, 65536, 2**31, 2**32 - 1, 2**32, 2**63 - 1, 2**63, 2**64 - 1]
+    if k == 0:
+        return "null", None
+    if k == 1:
+        return "bool", rnd.random() < 0.5
+    if k == 2:
+        n = rnd.choice(near) if rnd.random() < 0.6 else rnd.getrandbits(rnd.randrange(1, 65))
+        low = 2**64 if tags else 2**63
+        return "int", n if rnd.random() < 0.5 or n + 1 > low else -1 - n
+    if k == 3:
+        x = rnd.choice([0.0, -0.0, 1.5, 65504.0, 65536.0, 2.0**-24, 2.0**-25, 2.0**-14, 3 * 2.0**-24, 0.1, 1e300, 2.0**-149, 2.0**-150, 2.0**-126, 3.4028234663852886e38, float("inf"), float("-inf"), 5e-324,
+                        struct.unpack(">f", rnd.randbytes(4))[0], struct.unpack(">e", rnd.randbytes(2))[0], struct.unpack(">d", rnd.randbytes(8))[0]])
+        return "num", x
+    n = rnd.choice([0, 1, 2, 3, 4, 5, 8, 16, 17, 23, 24, 31, 32, 33]) if rnd.random() < 0.97 else rnd.choice([255, 256, 65535, 65536])
+    if k == 4:
+        return "text", ("\u00e4" * (n // 2) + "a" * (n % 2))
+    if k == 5:
+        return "bytes", rnd.randbytes(n)
+    if k == 6:
+        if tags:
+            return rnd.choice([("simple", rnd.choice([0, 19, 23, 32, 255])), ("tag", (rnd.choice(near), packed_value(rnd, 0, tags)))])
+        return "ext", (rnd.randrange(-128, 128), rnd.randbytes(n))
+    n = rnd.choice([0, 1, 2, 3]) if depth < 3 or rnd.random() < 0.9 else rnd.choice([15, 16, 23, 24, 256])
+    if k < 9:
+        return "list", [packed_value(rnd, depth - 1, tags) for _ in range(n)]
+    return "map", [(packed_value(rnd, rnd.randrange(2) if depth > 1 else 0, tags), packed_value(rnd, depth - 1, tags)) for _ in range(n)]
+
+
+def packed_show(v):
+    kind, x = v
+    if kind == "null":
+        return "null"
+    if kind == "bool":
+        return "true" if x else "false"
+    if kind == "int":
+        return str(x) if -2**63 <= x < 2**63 else f"B{x:x}" if x > 0 else f"B-{-1 - x:x}"
+    if kind == "num":
+        return "nan" if x != x else f"f{struct.unpack('>Q', struct.pack('>d', x))[0]:x}"
+    if kind == "text":
+        return "t" + x.encode().hex()
+    if kind == "bytes":
+        return "b" + x.hex()
+    if kind == "simple":
+        return f"s{x}"
+    if kind == "ext":
+        return f"e{x[0]}:{x[1].hex()}"
+    if kind == "tag":
+        return f"g{x[0]:x}:{packed_show(x[1])}"
+    if kind == "list":
+        return "[" + "".join(packed_show(y) + "," for y in x) + "]"
+    return "{" + "".join(packed_show(k) + ":" + packed_show(y) + "," for k, y in x) + "}"
+
+
+def floats(x, half):
+    """The forms of a float that are exact, the shortest first."""
+    out, x = [], x if x == x else float("nan")
+    for size, code in ((2, ">e"), (4, ">f"), (8, ">d")) if half else ((4, ">f"), (8, ">d")):
+        try:
+            b = struct.pack(code, x)
+        except OverflowError:
+            continue
+        if x != x or struct.unpack(code, b)[0] == x:
+            out.append(b)
+    return out
+
+
+def msgpack_write(v, pick):
+    """`pick` chooses among the forms, which are in the order of their length."""
+    kind, x = v
+
+    def head(n, forms):
+        return pick([bytes([first]) + (n % 256**size).to_bytes(size, "big") if size else bytes([first]) for first, size, good in forms if good])
+    if kind == "null":
+        return b"\xc0"
+    if kind == "bool":
+        return b"\xc3" if x else b"\xc2"
+    if kind == "int":
+        return head(x, [(x % 256, 0, -32 <= x < 128)] + [(0xcc + k, 1 << k, 0 <= x < 256 ** (1 << k)) for k in range(4)]
+                    + [(0xd0 + k, 1 << k, -(256 ** (1 << k)) // 2 <= x < 256 ** (1 << k) // 2) for k in range(4)])
+    if kind == "num":
+        return pick([bytes([0xca if len(b) == 4 else 0xcb]) + b for b in floats(x, False)])
+    if kind == "ext":
+        n = len(x[1])
+        return head(n, [(0xd4 + k, 0, n == 1 << k) for k in range(5)] + [(0xc7 + k, 1 << k, n < 256 ** (1 << k)) for k in range(3)]) + bytes([x[0] % 256]) + x[1]
+    if kind == "text":
+        n = len(x.encode())
+        return head(n, [(0xa0 + n % 32, 0, n < 32)] + [(0xd9 + k, 1 << k, n < 256 ** (1 << k)) for k in range(3)]) + x.encode()
+    if kind == "bytes":
+        return head(len(x), [(0xc4 + k, 1 << k, len(x) < 256 ** (1 << k)) for k in range(3)]) + x
+    n = len(x)
+    if kind == "list":
+        return head(n, [(0x90 + n % 16, 0, n < 16), (0xdc, 2, n < 65536), (0xdd, 4, True)]) + b"".join(msgpack_write(y, pick) for y in x)
+    return head(n, [(0x80 + n % 16, 0, n < 16), (0xde, 2, n < 65536), (0xdf, 4, True)]) + b"".join(msgpack_write(k, pick) + msgpack_write(y, pick) for k, y in x)
+
+
+def msgpack_read(s, i, depth=256):
+    def take(i, n):
+        if i + n > len(s):
+            raise Bad
+        return s[i:i + n], i + n
+
+    def string(i, n):
+        b, i = take(i, n)
+        try:
+            return ("text", b.decode()), i
+        except UnicodeDecodeError:
+            raise Bad from None
+
+    def many(i, n, pairs):
+        if depth <= 1:
+            raise Bad
+        out = []
+        for _ in range(n * (2 if pairs else 1)):
+            v, i = msgpack_read(s, i, depth - 1)
+            out.append(v)
+        return (("map", list(zip(out[::2], out[1::2]))) if pairs else ("list", out)), i
+    (b,), i = take(i, 1)
+    if b < 0x80 or b >= 0xe0:
+        return ("int", b if b < 0x80 else b - 256), i
+    if b < 0xa0:
+        return many(i, b % 16, b < 0x90)
+    if b < 0xc0:
+        return string(i, b % 32)
+    if b in (0xc0, 0xc1, 0xc2, 0xc3):
+        if b == 0xc1:
+            raise Bad
+        return (("null", None) if b == 0xc0 else ("bool", b == 0xc3)), i
+    if 0xca <= b <= 0xcb:
+        d, i = take(i, 4 if b == 0xca else 8)
+        return ("num", struct.unpack(">f" if b == 0xca else ">d", d)[0]), i
+    if 0xcc <= b <= 0xd3:
+        d, i = take(i, 1 << b % 4)
+        return ("int", int.from_bytes(d, "big", signed=b >= 0xd0)), i
+    if 0xd4 <= b <= 0xd8:
+        size = 1 << b - 0xd4
+    else:
+        d, i = take(i, {0xc4: 1, 0xc5: 2, 0xc6: 4, 0xc7: 1, 0xc8: 2, 0xc9: 4, 0xd9: 1, 0xda: 2, 0xdb: 4, 0xdc: 2, 0xdd: 4, 0xde: 2, 0xdf: 4}[b])
+        size = int.from_bytes(d, "big")
+    if b in (0xc4, 0xc5, 0xc6):
+        d, i = take(i, size)
+        return ("bytes", d), i
+    if b < 0xd9:
+        k, i = take(i, 1)
+        d, i = take(i, size)
+        return ("ext", (int.from_bytes(k, "big", signed=True), d)), i
+    return string(i, size) if b < 0xdc else many(i, size, b >= 0xde)
+
+
+def cbor_write(v, pick, sort=False):
+    kind, x = v
+
+    def head(major, n):
+        forms = [bytes([major << 5 | n])] if n < 24 else []
+        return pick(forms + [bytes([major << 5 | 24 + k]) + n.to_bytes(1 << k, "big") for k in range(4) if n < 256 ** (1 << k)])
+    if kind in ("null", "bool"):
+        return {None: b"\xf6", True: b"\xf5", False: b"\xf4"}[x]
+    if kind == "simple":
+        return bytes([0xe0 + x]) if x < 24 else bytes([0xf8, x])
+    if kind == "int":
+        return head(0, x) if x >= 0 else head(1, -1 - x)
+    if kind == "num":
+        return pick([bytes([{2: 0xf9, 4: 0xfa, 8: 0xfb}[len(b)]]) + b for b in floats(x, True)])
+    if kind == "tag":
+        return head(6, x[0]) + cbor_write(x[1], pick, sort)
+    if kind in ("text", "bytes"):
+        b, major = (x.encode(), 3) if kind == "text" else (x, 2)
+        parts = [b[i:i + 6] for i in range(0, len(b), 6)]
+        return pick([head(major, len(b)) + b, bytes([major << 5 | 31]) + b"".join(head(major, len(p)) + p for p in parts) + b"\xff"])
+    if kind == "list":
+        all = b"".join(cbor_write(y, pick, sort) for y in x)
+        return pick([head(4, len(x)) + all, b"\x9f" + all + b"\xff"])
+    all = [cbor_write(k, pick, sort) + cbor_write(y, pick, sort) for k, y in x]
+    if sort:
+        all = [a for _, _, a in sorted((cbor_write(k, pick, sort), i, a) for i, ((k, _), a) in enumerate(zip(x, all)))]
+    return pick([head(5, len(x)) + b"".join(all), b"\xbf" + b"".join(all) + b"\xff"])
+
+
+def cbor_read(s, i, depth=256, stop=False):
+    def take(i, n):
+        if i + n > len(s):
+            raise Bad
+        return s[i:i + n], i + n
+    (b,), i = take(i, 1)
+    major, info, n = b >> 5, b & 31, b & 31
+    if b == 255 and stop:
+        return None, i
+    if 24 <= info < 28:
+        d, i = take(i, 1 << info - 24)
+        n = int.from_bytes(d, "big")
+    if 27 < info < 31 or (info == 31 and major not in (2, 3, 4, 5)):
+        raise Bad
+    if major < 2:
+        return ("int", n if major == 0 else -1 - n), i
+    if major < 4:
+        if info < 31:
+            d, i = take(i, n)
+        else:
+            d = b""
+            while take(i, 1)[0] != b"\xff":
+                if s[i] >> 5 != major or s[i] & 31 == 31:
+                    raise Bad
+                part, i = cbor_read(s, i, depth)
+                d += part[1].encode() if major == 3 else part[1]
+            i += 1
+        if major == 2:
+            return ("bytes", d), i
+        try:
+            return ("text", d.decode()), i
+        except UnicodeDecodeError:
+            raise Bad from None
+    if major == 6:
+        if depth <= 0:
+            raise Bad
+        v, i = cbor_read(s, i, depth - 1)
+        return ("tag", (n, v)), i
+    if major == 7:
+        if info in (20, 21, 22):
+            return (("null", None) if info == 22 else ("bool", info == 21)), i
+        if info in (25, 26, 27):
+            return ("num", struct.unpack({25: ">e", 26: ">f", 27: ">d"}[info], d)[0]), i
+        if info == 24 and n < 32:
+            raise Bad
+        return ("simple", n), i
+    if depth <= 1 or n >= 2**63:
+        raise Bad
+    out, count = [], n * (major - 3)
+    while info == 31 or len(out) < count:
+        v, i = cbor_read(s, i, depth - 1, info == 31 and (major == 4 or len(out) % 2 == 0))
+        if v is None:
+            break
+        out.append(v)
+    return ("list", out) if major == 4 else ("map", list(zip(out[::2], out[1::2]))), i
+
+
+def packed(rnd, write, read, tags):
+    import json
+    from yaml_test import value
+
+    def shortest(forms):
+        return forms[0]
+
+    def check(b):
+        try:
+            v, end = read(b, 0)
+            if end != len(b):
+                raise Bad
+        except (Bad, RecursionError):
+            same("parse", b, "", lambda got: got.startswith("error "))
+            return
+        again = write(v, shortest, True) if tags and len(b) < 40 else write(v, shortest)
+        same("parse", b, "", packed_show(v) + " " + again.hex())
+    for n in range(15000):
+        v = packed_value(rnd, 3, tags)
+        b = write(v, shortest if n % 3 else rnd.choice)
+        check(b)
+        if len(b) < 400:
+            bad = bytearray(b)
+            for _ in range(rnd.randrange(1, 3)):
+                at = rnd.randrange(len(bad) + 1)
+                bad[at:at + rnd.randrange(2)] = rnd.randbytes(rnd.randrange(2))
+            check(bytes(bad))
+            check(b[:rnd.randrange(len(b) + 1)])
+    for _ in range(20000):
+        check(rnd.randbytes(rnd.randrange(1, 12)))
+    for _ in range(3000):
+        v = value(rnd, 4)
+        same("json", json.dumps(v), "", lambda got, v=v: json.loads(got) == v)
+
+
+def msgpack(rnd):
+    packed(rnd, msgpack_write, msgpack_read, False)
+
+
+def cbor(rnd):
+    # From appendix A of RFC 8949.
+    for hex, text in (("1b000000e8d4a51000", "1000000000000"), ("3bffffffffffffffff", "B-ffffffffffffffff"), ("f90001", "f3e70000000000000"), ("f9c400", "fc010000000000000"),
+                      ("fa7f7fffff", "f47efffffe0000000"), ("c249010000000000000000", "g2:b010000000000000000"), ("5f42010243030405ff", "b0102030405"),
+                      ("9f018202039f0405ffff", "[1,[2,3,],[4,5,],]"), ("bf6346756ef563416d7421ff", "{t46756e:true,t416d74:-2,}"), ("f8ff", "s255"), ("7f657374726561646d696e67ff", "t73747265616d696e67")):
+        same("parse", bytes.fromhex(hex), "", lambda got, text=text: got.split(" ")[0] == text)
+    packed(rnd, cbor_write, cbor_read, True)
+
+
+# ----- std/protobuf.vow -----
+
+PROTO = {"proto3": """syntax = "proto3"; // a comment
+package a.b;
+import "google/protobuf/timestamp.proto";
+option java_package = "x;y";
+/* message No { */
+message All {
+  repeated One items = 9;
+}
+message One {
+  double f1 = 1; float f2 = 2; int64 f3 = 3; uint64 f4 = 4; int32 f5 = 5; fixed64 f6 = 6; fixed32 f7 = 7; bool f8 = 8; string f9 = 9;
+  bytes f12 = 12; uint32 f13 = 13; Color f14 = 14; sfixed32 f15 = 15; sfixed64 f16 = 16; sint32 f17 = 17; sint64 f18 = 18;
+  message Inner { int32 x = 1; repeated Inner more = 2; One one = 3; enum Color { NO = 0; YES = 1; } Color color = 0x4; }
+  Inner inner = 200;
+  repeated double r1 = 101; repeated float r2 = 102; repeated int64 r3 = 103; repeated uint32 r13 = 113; repeated bool r8 = 108; repeated string r9 = 109; repeated bytes r12 = 112;
+  repeated .a.b.Color r14 = 114; repeated sfixed32 r15 = 115; repeated sint64 r18 = 118 [packed = false]; repeated a.b.One.Inner r11 = 111; repeated fixed64 r6 = 106 [deprecated = true, packed=true];
+  map<string, int32> m1 = 301; map<int64, string> m2 = 302; map<bool, Inner> m3 = 303; map<uint32, Color> m4 = 304; map<sint32, double> m5 = 305;
+  oneof choice { int32 c1 = 41; string c2 = 42; Inner c3 = 43; Color c4 = 44; }
+  oneof other { bool d1 = 51; double d2 = 52; }
+  optional int32 o1 = 61; optional string o2 = 62; optional Color o3 = 63;
+  google.protobuf.Timestamp t = 71;
+  reserved 1000 to 1100, 2000; reserved "old";
+}
+enum Color { option allow_alias = true; RED = 0; GREEN = 1; ALSO_GREEN = 1; BLUE = -5; LAST = 2147483647; }
+service S { rpc Go (One) returns (stream One) { option deprecated = false; } }
+""", "proto2": """package a.b;
+message All { repeated One items = 9; }
+message One {
+  optional double f1 = 1; optional float f2 = 2 [default = -1.5e2]; optional int64 f3 = 3 [default = -7]; optional uint64 f4 = 4; optional bool f8 = 8 [default = true];
+  optional string f9 = 9 [default = "a\\n\\x41\\102\\"b"]; optional Color f14 = 14 [default = BLUE]; optional Color g14 = 15; required int32 q = 16;
+  message Inner { required string s = 1; optional int32 x = 2; }
+  optional Inner inner = 17; repeated Inner r11 = 18; repeated int32 r5 = 19; repeated int32 p5 = 20 [packed = true]; extensions 100 to max;
+  oneof choice { string c1 = 21; Inner c2 = 22; }
+}
+enum Color { RED = 1; BLUE = 2; }
+"""}
+DEFAULTS = {"f2": -150.0, "f3": -7, "f8": True, "f9": 'a\nAB"b', "f14": "BLUE"}
+
+
+def proto_fields(rnd, version):
+    """The fields of `One` in the order of their numbers: name -> a function that gives a value, or none."""
+    near = [0, 1, 127, 128, 300, 2**31 - 1]
+    ints = {bits: (lambda bits=bits: rnd.choice(near + [-1, -128, -2**31] + ([2**63 - 1, -2**63, 2**40] if bits == 64 else []))) for bits in (32, 64)}
+    unsigned = {32: lambda: rnd.choice(near + [2**32 - 1]), 64: lambda: rnd.choice(near + [2**63 - 1, 2**63, 2**64 - 1])}
+    double = lambda: rnd.choice([0.0, 1.5, -0.1, 1e300, 5e-324, 123456789.125])
+    single = lambda: struct.unpack(">f", struct.pack(">f", rnd.choice([0.0, 0.1, -1.5, 3e38, 1e-45, 16777217.0])))[0]
+    string = lambda: rnd.choice(["", "a", "\u00e4\U0001f600", 'q"\\\n', "x" * 200])
+    data = lambda: rnd.choice(["", "\x00\x01", "abc"])
+    flag = lambda: rnd.random() < 0.5
+    color = lambda: rnd.choice(["RED", "GREEN", "BLUE", "LAST", 7]) if version == "proto3" else rnd.choice(["RED", "BLUE"])
+
+    def inner(depth=1):
+        if version == "proto2":
+            out = {"s": string(), "x": ints[32]()}
+            return out if flag() else {"s": out["s"]}
+        return {"x": ints[32](), "more": [inner(depth - 1) for _ in range(rnd.randrange(3))] if depth else [], "color": rnd.choice(["NO", "YES"])}
+    if version == "proto2":
+        return {"f1": double, "f2": single, "f3": ints[64], "f4": unsigned[64], "f8": flag, "f9": string, "f14": color, "g14": color, "q": ints[32], "inner": inner, "r11": [inner], "r5": [ints[32]],
+                "p5": [ints[32]], "c1": string, "c2": inner}
+    return {"f1": double, "f2": single, "f3": ints[64], "f4": unsigned[64], "f5": ints[32], "f6": unsigned[64], "f7": unsigned[32], "f8": flag, "f9": string, "f12": data, "f13": unsigned[32], "f14": color,
+            "f15": ints[32], "f16": ints[64], "f17": ints[32], "f18": ints[64], "c1": ints[32], "c2": string, "c3": inner, "c4": color, "d1": flag, "d2": double, "o1": ints[32], "o2": string, "o3": color,
+            "t": lambda: {"seconds": ints[64](), "nanos": ints[32]()}, "r1": [double], "r2": [single], "r3": [ints[64]], "r6": [unsigned[64]], "r8": [flag], "r9": [string], "r11": [inner], "r12": [data],
+            "r13": [unsigned[32]], "r14": [color], "r15": [ints[32]], "r18": [ints[64]], "inner": inner, "m1": (string, ints[32]), "m2": (ints[64], string), "m3": (flag, inner),
+            "m4": (unsigned[32], color), "m5": (ints[32], double)}
+
+
+def proto_text(v, name):
+    """The text format of `protoc`."""
+    if isinstance(v, dict):
+        return f"{name} {{ " + " ".join(proto_text(x, k) for k, x in v.items()) + " }"
+    if isinstance(v, list):
+        return " ".join(proto_text(x, name) for x in v)
+    if isinstance(v, bool):
+        return f"{name}: {str(v).lower()}"
+    if isinstance(v, str) and not (name in ("key", "value") or v in ("RED", "GREEN", "BLUE", "LAST", "NO", "YES")):
+        return f'{name}: "' + "".join(f"\\{b:03o}" for b in v.encode()) + '"'
+    return f"{name}: {v!r}" if not isinstance(v, str) else f"{name}: {v}"
+
+
+def protobuf(rnd):
+    import json
+    import os
+    import shutil
+    import tempfile
+    if not shutil.which("protoc"):
+        sys.exit(print("left out: there is no protoc"))
+
+    def quoted(s):
+        return '"' + "".join(f"\\{b:03o}" for b in s.encode()) + '"'
+
+    def big(v):
+        """Whole numbers beyond `i64` are strings of digits."""
+        if isinstance(v, dict):
+            return {k: big(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [big(x) for x in v]
+        return str(v) if isinstance(v, int) and v >= 2**63 else v
+    with tempfile.TemporaryDirectory() as dir:
+        def protoc(args, data):
+            return subprocess.run(["protoc", *args, "in.proto"], input=data, capture_output=True, cwd=dir, timeout=60)
+        for version, file in PROTO.items():
+            with open(os.path.join(dir, "in.proto"), "w", encoding="utf-8") as f:
+                f.write(file)
+            messages, texts = [], []
+            for n in range(1500):
+                v, text = {}, []
+                chosen = {rnd.choice(["c1", "c2", "c3", "c4"]), rnd.choice(["d1", "d2"])} if rnd.random() < 0.6 else set()
+                for name, make in proto_fields(rnd, version).items():
+                    if (name[0] in "cd" and name not in chosen) or (name != "q" and rnd.random() < (0.1 if name in chosen else 0.6)):
+                        continue
+                    if isinstance(make, list):
+                        v[name] = [make[0]() for _ in range(rnd.choice([0, 1, 2, 5]))]
+                        text.append(proto_text(v[name], name))
+                    elif isinstance(make, tuple):
+                        v[name] = {}
+                        # In the order in which protoc writes them.
+                        for key in sorted({make[0]() for _ in range(3)}):
+                            x = make[1]()
+                            v[name][str(key).lower() if isinstance(key, bool) else str(key)] = x
+                            text.append(f"{name} {{ key: {quoted(key) if isinstance(key, str) else str(key).lower()} " + (f"value: {quoted(x)}" if name == "m2" else proto_text(x, "value")) + " }")
+                    else:
+                        v[name] = make()
+                        text.append(proto_text(v[name], name))
+                messages.append(v)
+                texts.append("items { " + " ".join(text) + " }")
+            run = protoc(["--encode=a.b.All", "--deterministic_output"], "\n".join(texts).encode())
+            assert run.returncode == 0, run.stderr[:2000]
+            # Each message is a field: 0x4a, its length, its bytes.
+            data, i, parts = run.stdout, 0, []
+            while i < len(data):
+                n = shift = 0
+                i += 1
+                while True:
+                    n |= (data[i] & 127) << shift
+                    shift, i = shift + 7, i + 1
+                    if data[i - 1] < 128:
+                        break
+                parts.append(data[i:i + n])
+                i += n
+            assert len(parts) == len(messages)
+
+            def full(v):
+                """What decoding gives: also the fields that are missing."""
+                out = dict(v)
+                for name, make in proto_fields(rnd, version).items():
+                    if name in out or name[0] in "cdo" or name in ("inner", "t"):
+                        continue
+                    if isinstance(make, list):
+                        out[name] = []
+                    elif isinstance(make, tuple):
+                        out[name] = {}
+                    elif version == "proto2":
+                        if name in DEFAULTS:
+                            out[name] = DEFAULTS[name]
+                    else:
+                        out[name] = "" if name in ("f9", "f12") else "RED" if name == "f14" else False if name == "f8" else 0
+                return out
+            for v, b in zip(messages, parts):
+                same("encode", json.dumps(big(v)), "a.b.One\n" + file, b.hex())
+                same("decode", b, "a.b.One\n" + file, lambda got, want=big(full(v)): not got.startswith("error") and json.loads(got) == want)
+            # Damaged messages: what `protoc` reads is read, and what it refuses is refused.
+            small = [p for p in parts if len(p) < 200]
+            for _ in range(150):
+                bad = bytearray(rnd.choice(small))
+                for _ in range(rnd.randrange(1, 3)):
+                    at = rnd.randrange(len(bad) + 1)
+                    bad[at:at + rnd.randrange(3)] = rnd.randbytes(rnd.randrange(3))
+                good = protoc(["--decode=a.b.One"], bytes(bad)).returncode == 0
+                # `protoc` only warns when a required field is missing, and cuts the number of a field to 32 bits, which is an error here.
+                wide = re.search(rb"[\x80-\xff]{4}[\x10-\xff]", bytes(bad))
+                same("decode", bytes(bad), "a.b.One\n" + file, lambda got, good=good, wide=wide: got.endswith("is missing") or (wide and got.startswith("error byte")) or got.startswith("error") != good)
+            for _ in range(5000):
+                same("decode", rnd.randbytes(rnd.randrange(30)), "a.b.One\n" + file, lambda got: True)
+    for v, why in (({"f5": 2**31}, ".f5: this number is too large for its kind"), ({"f5": "x"}, ".f5: a whole number is expected"), ({"c1": 1, "c2": ""}, ".c2: another field of its `oneof` has a value, too"),
+                   ({"x": 1}, ".x: the message has no such field"), ({"r3": [1, None]}, ".r3[1]: a whole number is expected"), ({"m1": {"a": True}}, ".m1.a: a whole number is expected"),
+                   ({"inner": {"more": [{"x": []}]}}, ".inner.more[0].x: a whole number is expected"), ({"f14": "NONE"}, ".f14: the enum has no value `NONE`"),
+                   ({"f4": -1}, ".f4: a whole number that is not negative is expected")):
+        same("encode", json.dumps(v), "a.b.One\n" + PROTO["proto3"], "error " + why)
+    same("encode", "{}", "a.b.One\n" + PROTO["proto2"], "error .q: is missing")
+    # Files with something missing or added, which have to give an answer.
+    for _ in range(3000):
+        file = PROTO[rnd.choice(["proto3", "proto2"])]
+        i = rnd.randrange(len(file))
+        same("encode", "{}", "a.b.One\n" + file[:i] + rnd.choice(["", "{", "}", ";", '"', "message", "/*", "<", "1", "="]) + file[i + rnd.randrange(4):], lambda got: True)
 
 
 def main():

@@ -253,10 +253,10 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
 /// The module that a program imports for the name of the library `name`.
 fn module_of(name: &str) -> Option<&str> {
     let module = name.split('.').next()?;
-    const MODULES: [&str; 35] = [
+    const MODULES: [&str; 37] = [
         "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "gen", "hash", "heap", "html", "http", "intmap",
         "intset", "io", "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls", "url", "uuid",
-        "vec", "zone", "dates", "cron",
+        "vec", "zone", "dates", "cron", "pack", "protobuf",
     ];
     MODULES.contains(&module).then_some(module)
 }

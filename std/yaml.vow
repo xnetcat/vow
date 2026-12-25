@@ -1,0 +1,1902 @@
+// YAML 1.2: reading and writing. `import "std/yaml.vow";`
+//
+//   match yaml.parse(text) {
+//     ok(v) => ..,                                             // a `json.Value`: `json.str(v, "name", "")` and all else of std/json.vow
+//     error(e) => std.print_line(yaml.message(text, e)),       // "line 2, column 7: a name and a `:` are expected here"
+//   }
+//   yaml.read(text, Config.from_json)                          // a type with `derive (json)`, or why it does not fit
+//   yaml.write(x, Config.to_json)
+//
+// All of the language is read: blocks by indentation, `[..]` and `{..}`, the five forms of strings, anchors and aliases, tags, `<<` for the members
+// of another object, and several documents in one text (`yaml.parse_all`). Plain words follow the core schema of YAML 1.2: `true` and `false` are Bools, `yes`, `no` and
+// `on` are strings, `0o14` is 12 and `014` is 14.
+//
+// What becomes something else: a name in an object is a string, `8080: x` has the name "8080". An alias is a copy. A value with a tag that is not one of
+// `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` becomes an object with the tag as its one name: `!Ref a` is `{"!Ref": "a"}`. Comments are
+// not kept.
+//
+// Refused, with the place: a name that comes twice in an object, more than 256 levels, and aliases that make a short text stand for more than about
+// ten million values. A `]` or `}` may stand as far left as the name of its list, which the specification does not allow and all other readers do.
+//
+// Tested: with the test suite of YAML (`ci/yaml_test.py`); what is written reads back as the same, here and with PyYAML; damaged texts.
+
+import "std/float.vow";
+import "std/json.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// What is wrong at the byte `at`; `yaml.message` puts it in words.
+type yaml.Error { error(what: i64, at: i64) }
+
+type yaml.Parsed : Own { ok(value: json.Value), error(error: yaml.Error) }
+
+type yaml.Documents : Own { ok(values: vec.Vec(json.Value)), error(error: yaml.Error) }
+
+fn yaml.reason(what: i64) -> Str {
+  match what {
+    1 => "a name and a `:` are expected here",
+    2 => "a string is not closed",
+    3 => "a value is expected here",
+    4 => "nothing but a comment may follow on this line",
+    5 => "this line is not indented like the ones it belongs to",
+    6 => "a tab cannot be part of the indentation",
+    7 => "a `]` or `}` is missing",
+    8 => "there is no such escape",
+    9 => "this is not UTF-8",
+    10 => "a control character has to be written as an escape",
+    11 => "no anchor before this has the name",
+    12 => "a `,` or the end of the list or object is expected here",
+    13 => "this name has a value already",
+    14 => "a list or an object cannot be a name",
+    15 => "too many levels inside each other",
+    16 => "the aliases stand for too much",
+    17 => "`<<` takes an object or a list of objects",
+    18 => "this is not what its tag says",
+    19 => "a value has one anchor and one tag at most, and an alias has none",
+    20 => "a `---` is expected here",
+    21 => "a second document begins here",
+    22 => "a list or an object with indentation begins on a line of its own",
+    23 => "this is no head of a block of text",
+    24 => "a name has to end on its line",
+    _ => "there is no such directive",
+  }
+}
+
+// Where the error is in the text `s` that was read, and what it is: "line 2, column 7: ..". The column counts bytes.
+proc yaml.message(ref s: Str, e: yaml.Error) -> Str {
+  let error(what, at) = e;
+  let place = loop (i: i64 = 0, line: i64 = 1, start: i64 = 0) -> yaml.Error {
+    let b = text.byte_at(s, i);
+    if at <= i {
+      break(yaml.Error.error(line, start))
+    } else if b == '\n' || (b == '\r' && text.byte_at(s, i + 1) != '\n') {
+      continue(i + 1, line + 1, i + 1)
+    } else {
+      continue(i + 1, line, start)
+    }
+  };
+  let out = $"line {place.what}, column {at - place.at + 1}";
+  std.append(Str.concat(out, ": "), yaml.reason(what))
+}
+
+// ----- What the text has, one after the other -----
+//
+// First the text becomes a list of events, in its order: a list is `list`, what is in it, and `end`; an object is `object`, name, value, name, value, `end`.
+// An alias has the number of the event that it repeats. Values are made from these in a second step.
+
+type yaml.Kind : Own {
+  // Stands before what turns out to be the name of a `pair`, an object of one member in a list: `[a: 1]`.
+  nothing,
+  pair,
+  // A value that is left out.
+  empty,
+  plain(text: Str),
+  string(text: Str),
+  list,
+  object,
+  end,
+  alias(target: i64),
+  tag(name: Str),
+}
+
+type yaml.Event : Own { event(kind: yaml.Kind, at: i64) }
+
+fn yaml.free_event(e: yaml.Event) -> Unit {
+  let event(kind, _) = e;
+  match kind {
+    plain(s) => Str.drop(s),
+    string(s) => Str.drop(s),
+    tag(s) => Str.drop(s),
+    nothing => Unit.unit,
+    pair => Unit.unit,
+    empty => Unit.unit,
+    list => Unit.unit,
+    object => Unit.unit,
+    end => Unit.unit,
+    alias(_) => Unit.unit,
+  }
+}
+
+// `anchors` has the number of the event at which each begins.
+type yaml.Work : Own { work(events: vec.Vec(yaml.Event), anchors: map.Map(i64)) }
+
+fn yaml.work() -> yaml.Work { yaml.Work.work(vec.new(), map.new(i64)) }
+
+fn yaml.free_work(x: yaml.Work) -> Unit {
+  let work(events, anchors) = x;
+  vec.free_all(events, yaml.free_event);
+  map.free(anchors, fn(n) => Unit.unit)
+}
+
+fn yaml.push(x: yaml.Work, kind: yaml.Kind, at: i64) -> yaml.Work {
+  let work(events, anchors) = x;
+  yaml.Work.work(vec.push(events, yaml.Event.event(kind, at)), anchors)
+}
+
+// Makes the event `i`, a `nothing`, a `pair`.
+fn yaml.set_pair(x: yaml.Work, i: i64) -> yaml.Work {
+  let work(events, anchors) = x;
+  if 0 <= i && i < vec.len(events) {
+    let sized(events, _) = vec.update(events, i, fn(e: yaml.Event) => {
+      let at = e.at;
+      yaml.free_event(e);
+      yaml.Event.event(yaml.Kind.pair, at)
+    });
+    yaml.Work.work(events, anchors)
+  } else {
+    yaml.Work.work(events, anchors)
+  }
+}
+
+// A place in the text: the byte `i`, where its line begins, and how many spaces it begins with. `tab`: a tab was among the white space before `i`;
+// `fresh`: `i` is the first on its line.
+type yaml.Place { place(i: i64, line: i64, indent: i64, tab: Bool, fresh: Bool) }
+
+type yaml.Step : Own { step(x: yaml.Work, p: yaml.Place), failed(x: yaml.Work, what: i64, at: i64) }
+
+// The next place from `i` on that is no white space and no comment.
+proc yaml.blank(ref s: Str, i: i64, line: i64) -> yaml.Place {
+  loop (
+    i: i64 = i, line: i64 = line, indent: i64 = 0, tab: Bool = false, fresh: Bool = i == line
+  ) -> yaml.Place {
+    let b = text.byte_at(s, i);
+    if b == ' ' {
+      continue(i + 1, line, if i == line + indent { indent + 1 } else { indent }, tab, fresh)
+    } else if b == '\n' {
+      continue(i + 1, i + 1, 0, false, true)
+    } else if b == '\t' {
+      continue(i + 1, line, indent, true, fresh)
+    } else if b == '#'
+      && (i == line || text.byte_at(s, i - 1) == ' ' || text.byte_at(s, i - 1) == '\t') {
+      continue(option.or(text.find_byte(s, '\n', i), Str.len(s)), line, indent, tab, fresh)
+    } else {
+      break(yaml.Place.place(i, line, indent, tab, fresh))
+    }
+  }
+}
+
+// Whether white space or the end is at `i`.
+fn yaml.apart(ref s: Str, i: i64) -> Bool {
+  let b = text.byte_at(s, i);
+  b == ' ' || b == '\n' || b == '\t' || b < 0
+}
+
+fn yaml.is_flow(b: i64) -> Bool { b == ',' || b == '[' || b == ']' || b == '{' || b == '}' }
+
+// Whether a `---` or `...` is at `i`, the start of a line.
+fn yaml.marker(ref s: Str, i: i64) -> Bool {
+  let b = text.byte_at(s, i);
+  (b == '-' || b == '.') && text.byte_at(s, i + 1) == b && text.byte_at(s, i + 2) == b
+    && yaml.apart(s, i + 3)
+}
+
+// Whether the document ends at `p`.
+fn yaml.ended(ref s: Str, p: yaml.Place) -> Bool {
+  Str.len(s) <= p.i || (p.i == p.line && yaml.marker(s, p.i))
+}
+
+// ----- Strings -----
+
+type yaml.String : Own { string(s: Str, i: i64, line: i64), failed(what: i64, at: i64) }
+
+fn yaml.no_string(s: Str, what: i64, at: i64) -> yaml.String {
+  Str.drop(s);
+  yaml.String.failed(what, at)
+}
+
+// How many line ends follow from `i` on with nothing but white space between them, and what comes then.
+type yaml.Fold { fold(count: i64, p: yaml.Place) }
+
+proc yaml.lines(ref s: Str, i: i64, line: i64) -> yaml.Fold {
+  loop (i: i64 = i, line: i64 = line, indent: i64 = 0, count: i64 = 0) -> yaml.Fold {
+    let b = text.byte_at(s, i);
+    if b == '\n' {
+      continue(i + 1, i + 1, 0, count + 1)
+    } else if b == ' ' || b == '\t' {
+      continue(i + 1, line, if b == ' ' && i == line + indent { indent + 1 } else { indent }, count)
+    } else {
+      break(yaml.Fold.fold(count, yaml.Place.place(i, line, indent, false, 0 < count)))
+    }
+  }
+}
+
+fn yaml.newlines(out: Str, n: i64) -> Str decreases n {
+  if n <= 0 { out } else { yaml.newlines(Str.push(out, '\n'), n - 1) }
+}
+
+// One line end is a space, more are one less.
+fn yaml.folded(out: Str, count: i64) -> Str {
+  if count == 1 { Str.push(out, ' ') } else { yaml.newlines(out, count - 1) }
+}
+
+// The place after the last byte before `i` that is no blank, not before `from`.
+fn yaml.trimmed(ref s: Str, from: i64, i: i64) -> i64 decreases i {
+  if 0 <= from && from < i && (text.byte_at(s, i - 1) == ' ' || text.byte_at(s, i - 1) == '\t') {
+    yaml.trimmed(s, from, i - 1)
+  } else {
+    i
+  }
+}
+
+// Whether what goes on at `p` is still inside something whose lines have more than `n` spaces before them.
+fn yaml.inside(ref s: Str, p: yaml.Place, n: i64) -> Bool {
+  n < p.indent && std.not(p.i == p.line && yaml.marker(s, p.i))
+}
+
+// The string between `'`, whose first byte is at `i`.
+proc yaml.single(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
+  loop (out: Str = "", from: i64 = i, i: i64 = i, line: i64 = line) -> yaml.String {
+    let b = text.byte_at(s, i);
+    if b == '\'' {
+      let out = text.append_range(out, s, from, i);
+      if text.byte_at(s, i + 1) == '\'' {
+        continue(Str.push(out, '\''), i + 2, i + 2, line)
+      } else {
+        break(yaml.String.string(out, i + 1, line))
+      }
+    } else if b == '\n' {
+      let fold(count, p) = yaml.lines(s, i, line);
+      let out = yaml.folded(text.append_range(out, s, from, yaml.trimmed(s, from, i)), count);
+      if Str.len(s) <= p.i {
+        break(yaml.no_string(out, 2, p.i))
+      } else if yaml.inside(s, p, n) {
+        continue(out, p.i, p.i, p.line)
+      } else {
+        break(yaml.no_string(out, 5, p.i))
+      }
+    } else if b < 0 {
+      break(yaml.no_string(out, 2, i))
+    } else {
+      continue(out, from, i + 1, line)
+    }
+  }
+}
+
+fn yaml.hex(ref s: Str, i: i64, n: i64, x: i64) -> i64 decreases n {
+  if n <= 0 {
+    x
+  } else {
+    let d = text.hex_value(text.byte_at(s, i));
+    if d < 0 { -1 } else { yaml.hex(s, i + 1, n - 1, i64.shl(x, 4) + d) }
+  }
+}
+
+// The character that the letter after a `\` stands for, or -1.
+fn yaml.escape(b: i64) -> i64 {
+  match b {
+    '0' => 0,
+    'a' => 7,
+    'b' => 8,
+    't' => 9,
+    '\t' => 9,
+    'n' => 10,
+    'v' => 11,
+    'f' => 12,
+    'r' => 13,
+    'e' => 27,
+    ' ' => 32,
+    '"' => 34,
+    '/' => 47,
+    '\\' => 92,
+    'N' => 133,
+    '_' => 160,
+    'L' => 8232,
+    'P' => 8233,
+    _ => -1,
+  }
+}
+
+// The string between `"`, whose first byte is at `i`.
+proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
+  loop (out: Str = "", from: i64 = i, i: i64 = i, line: i64 = line) -> yaml.String {
+    let b = text.byte_at(s, i);
+    if b == '"' {
+      break(yaml.String.string(text.append_range(out, s, from, i), i + 1, line))
+    } else if b == '\\' {
+      let out = text.append_range(out, s, from, i);
+      let e = text.byte_at(s, i + 1);
+      if e == '\n' {
+        let fold(count, p) = yaml.lines(s, i + 1, line);
+        if Str.len(s) <= p.i {
+          break(yaml.no_string(out, 2, p.i))
+        } else if yaml.inside(s, p, n) {
+          continue(yaml.newlines(out, count - 1), p.i, p.i, p.line)
+        } else {
+          break(yaml.no_string(out, 5, p.i))
+        }
+      } else {
+        let digits = if e == 'x' { 2 } else if e == 'u' { 4 } else if e == 'U' { 8 } else { 0 };
+        if digits == 0 {
+          let c = yaml.escape(e);
+          if c < 0 {
+            break(yaml.no_string(out, 8, i))
+          } else {
+            continue(text.push_char(out, c), i + 2, i + 2, line)
+          }
+        } else {
+          let c = yaml.hex(s, i + 2, digits, 0);
+          let next = i + 2 + digits;
+          if 55296 <= c && c < 57344 {
+            // Two halves, as JSON writes a character beyond U+FFFF.
+            let low = if text.byte_at(s, next) == '\\' && text.byte_at(s, next + 1) == 'u' {
+              yaml.hex(s, next + 2, 4, 0)
+            } else {
+              -1
+            };
+            if digits == 4 && c < 56320 && 56320 <= low && low < 57344 {
+              continue(
+                text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320)), next + 6,
+                next + 6, line
+              )
+            } else {
+              break(yaml.no_string(out, 8, i))
+            }
+          } else if c < 0 || 1114111 < c {
+            break(yaml.no_string(out, 8, i))
+          } else {
+            continue(text.push_char(out, c), next, next, line)
+          }
+        }
+      }
+    } else if b == '\n' {
+      let fold(count, p) = yaml.lines(s, i, line);
+      let out = yaml.folded(text.append_range(out, s, from, yaml.trimmed(s, from, i)), count);
+      if Str.len(s) <= p.i {
+        break(yaml.no_string(out, 2, p.i))
+      } else if yaml.inside(s, p, n) {
+        continue(out, p.i, p.i, p.line)
+      } else {
+        break(yaml.no_string(out, 5, p.i))
+      }
+    } else if b < 0 {
+      break(yaml.no_string(out, 2, i))
+    } else {
+      continue(out, from, i + 1, line)
+    }
+  }
+}
+
+// Whether a string without quotes may begin at `i`; `flow`: inside of `[..]` or `{..}`.
+fn yaml.plain_start(ref s: Str, i: i64, flow: Bool) -> Bool {
+  match text.byte_at(s, i) {
+    '-' => std.not(yaml.apart(s, i + 1)) && std.not(flow && yaml.is_flow(text.byte_at(s, i + 1))),
+    '?' => std.not(yaml.apart(s, i + 1)) && std.not(flow && yaml.is_flow(text.byte_at(s, i + 1))),
+    ':' => std.not(yaml.apart(s, i + 1)) && std.not(flow && yaml.is_flow(text.byte_at(s, i + 1))),
+    ',' => false,
+    '[' => false,
+    ']' => false,
+    '{' => false,
+    '}' => false,
+    '#' => false,
+    '&' => false,
+    '*' => false,
+    '!' => false,
+    '|' => false,
+    '>' => false,
+    '\'' => false,
+    '"' => false,
+    '%' => false,
+    '@' => false,
+    '`' => false,
+    _ => std.not(yaml.apart(s, i)),
+  }
+}
+
+// Where the part on this line of a string without quotes ends, white space at its end included.
+proc yaml.plain_end(ref s: Str, i: i64, flow: Bool) -> i64 {
+  loop (i: i64 = i, blank: Bool = false) -> i64 {
+    let b = text.byte_at(s, i);
+    if b < 0 || b == '\n' || (b == '#' && blank) || (flow && yaml.is_flow(b))
+      || (b == ':' && (yaml.apart(s, i + 1) || (flow && yaml.is_flow(text.byte_at(s, i + 1))))) {
+      break(i)
+    } else {
+      continue(i + 1, b == ' ' || b == '\t')
+    }
+  }
+}
+
+// The string without quotes at `i`. It goes on in the next lines, as long as these have more than `n` spaces before them.
+proc yaml.plain(ref s: Str, i: i64, line: i64, n: i64, flow: Bool) -> yaml.String {
+  let end = yaml.plain_end(s, i, flow);
+  let trimmed = yaml.trimmed(s, i, end);
+  loop (
+    out: Str = text.slice(s, i, trimmed), last: i64 = trimmed, end: i64 = end, line: i64 = line
+  ) -> yaml.String {
+    if text.byte_at(s, end) == '\n' {
+      let fold(count, p) = yaml.lines(s, end, line);
+      let end = if yaml.inside(s, p, n) && text.byte_at(s, p.i) != '#' {
+        yaml.plain_end(s, p.i, flow)
+      } else {
+        p.i
+      };
+      if p.i < end {
+        let trimmed = yaml.trimmed(s, p.i, end);
+        continue(text.append_range(yaml.folded(out, count), s, p.i, trimmed), trimmed, end, p.line)
+      } else {
+        break(yaml.String.string(out, last, line))
+      }
+    } else {
+      break(yaml.String.string(out, last, line))
+    }
+  }
+}
+
+// ----- Anchors, tags and names -----
+
+// Where the anchor, alias or tag at `i` ends.
+proc yaml.word_end(ref s: Str, i: i64) -> i64 {
+  if text.byte_at(s, i) == '!' && text.byte_at(s, i + 1) == '<' {
+    option.or(text.find_byte(s, '>', i), Str.len(s)) + 1
+  } else {
+    loop (i: i64 = i) -> i64 {
+      if yaml.apart(s, i) || yaml.is_flow(text.byte_at(s, i)) { break(i) } else { continue(i + 1) }
+    }
+  }
+}
+
+// What stands before a value: the number of the event at which it begins, or -1, and whether there is an anchor and a tag.
+type yaml.Props { props(start: i64, anchor: Bool, tag: Bool) }
+
+fn yaml.no_props() -> yaml.Props { yaml.Props.props(-1, false, false) }
+
+type yaml.Property : Own {
+  property(x: yaml.Work, props: yaml.Props, i: i64),
+  failed(x: yaml.Work, what: i64, at: i64),
+}
+
+// Reads one anchor or tag at `i`.
+proc yaml.property(x: yaml.Work, ref s: Str, i: i64, props: yaml.Props) -> yaml.Property {
+  let props(start, anchor, tag) = props;
+  let end = yaml.word_end(s, i);
+  let work(events, anchors) = x;
+  let start = if start < 0 { vec.len(events) } else { start };
+  if std.not(yaml.apart(s, end) || yaml.is_flow(text.byte_at(s, end))) {
+    yaml.Property.failed(yaml.Work.work(events, anchors), 3, end)
+  } else if text.byte_at(s, i) == '&' {
+    if anchor || end == i + 1 {
+      yaml.Property.failed(yaml.Work.work(events, anchors), if anchor { 19 } else { 3 }, i)
+    } else {
+      let name = text.slice(s, i + 1, end);
+      let anchors = map.set(anchors, name, start);
+      Str.drop(name);
+      yaml.Property.property(
+        yaml.Work.work(events, anchors), yaml.Props.props(start, true, tag), end
+      )
+    }
+  } else if tag {
+    yaml.Property.failed(yaml.Work.work(events, anchors), 19, i)
+  } else {
+    // `!<tag:yaml.org,2002:str>` is the long form of `!!str`.
+    let name = if text.matches_at(s, "!<tag:yaml.org,2002:", i) {
+      text.append_range("!!", s, i + 20, end - 1)
+    } else {
+      text.slice(s, i, end)
+    };
+    let x = yaml.push(yaml.Work.work(events, anchors), yaml.Kind.tag(name), i);
+    yaml.Property.property(x, yaml.Props.props(start, anchor, true), end)
+  }
+}
+
+// Reads the alias at `i`.
+proc yaml.alias(x: yaml.Work, ref s: Str, i: i64, line: i64, props: yaml.Props) -> yaml.Step {
+  let end = yaml.word_end(s, i);
+  let name = text.slice(s, i + 1, end);
+  let target = map.get(x.anchors, name, -1);
+  Str.drop(name);
+  if 0 <= props.start {
+    yaml.Step.failed(x, 19, i)
+  } else if target < 0 {
+    yaml.Step.failed(x, 11, i)
+  } else {
+    yaml.Step.step(yaml.push(x, yaml.Kind.alias(target), i), yaml.blank(s, end, line))
+  }
+}
+
+fn yaml.skip_blanks(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && (s[i] == ' ' || s[i] == '\t') { yaml.skip_blanks(s, i + 1) } else { i }
+}
+
+fn yaml.blanks(ref s: Str, i: i64) -> i64 { if 0 <= i { yaml.skip_blanks(s, i) } else { i } }
+
+// The place after the quote that closes the string at `i`, or after the bracket that closes the list or object, if that is on the same line; -1 if not.
+proc yaml.closed(ref s: Str, i: i64) -> i64 {
+  // `quote` is 0 outside of strings.
+  loop (i: i64 = i, depth: i64 = 0, quote: i64 = 0) -> i64 {
+    let b = text.byte_at(s, i);
+    if b < 0 || b == '\n' {
+      break(-1)
+    } else if quote != 0 {
+      if b == '\\' && quote == '"' {
+        continue(i + 2, depth, quote)
+      } else if b == '\'' && quote == b && text.byte_at(s, i + 1) == b {
+        continue(i + 2, depth, quote)
+      } else if b == quote {
+        if depth == 0 { break(i + 1) } else { continue(i + 1, depth, 0) }
+      } else {
+        continue(i + 1, depth, quote)
+      }
+    } else if b == '"' || b == '\'' {
+      let before = text.byte_at(s, i - 1);
+      if depth == 0 || yaml.is_flow(before) || before == ' ' || before == '\t' || before == ':' {
+        continue(i + 1, depth, b)
+      } else {
+        continue(i + 1, depth, 0)
+      }
+    } else if b == '[' || b == '{' {
+      continue(i + 1, depth + 1, 0)
+    } else if b == ']' || b == '}' {
+      if depth <= 1 { break(i + 1) } else { continue(i + 1, depth - 1, 0) }
+    } else {
+      continue(i + 1, depth, 0)
+    }
+  }
+}
+
+// Where the `:` is that makes what is at `i` a name, or -1. A name stands on one line.
+proc yaml.colon(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if b == '&' || b == '!' {
+      let end = yaml.word_end(s, i);
+      let next = yaml.blanks(s, end);
+      if next == end { break(-1) } else { continue(next) }
+    } else {
+      let end = if b == '"' || b == '\'' || b == '[' || b == '{' {
+        yaml.closed(s, i)
+      } else if b == '*' {
+        yaml.word_end(s, i)
+      } else if yaml.plain_start(s, i, false) {
+        yaml.plain_end(s, i, false)
+      } else {
+        i
+      };
+      let end = yaml.blanks(s, end);
+      break(
+        if 0 <= end && text.byte_at(s, end) == ':' && yaml.apart(s, end + 1) { end } else { -1 }
+      )
+    }
+  }
+}
+
+// ----- Lists in `[..]` and objects in `{..}` -----
+
+// What is wrong with going on at `p` inside of brackets, or 0.
+fn yaml.wrong(ref s: Str, p: yaml.Place, n: i64) -> i64 {
+  let b = text.byte_at(s, p.i);
+  if yaml.ended(s, p) {
+    7
+  } else if p.fresh && p.indent <= n && std.not((b == ']' || b == '}') && p.indent == n) {
+    5
+  } else {
+    0
+  }
+}
+
+// What a string becomes as an event, or the end of reading.
+proc yaml.put_string(x: yaml.Work, ref s: Str, r: yaml.String, plain: Bool, at: i64) -> yaml.Step {
+  match r {
+    string(t, i, line) => yaml.Step.step(
+      yaml.push(x, if plain { yaml.Kind.plain(t) } else { yaml.Kind.string(t) }, at),
+      yaml.blank(s, i, line)
+    ),
+    failed(what, at) => yaml.Step.failed(x, what, at),
+  }
+}
+
+rec {
+  // The value at `p` inside of brackets.
+  proc yaml.flow(
+    x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, props: yaml.Props, depth: i64
+  ) -> yaml.Step {
+    let b = text.byte_at(s, p.i);
+    let wrong = yaml.wrong(s, p, n);
+    if wrong != 0 {
+      yaml.Step.failed(x, wrong, p.i)
+    } else if b == '&' || b == '!' {
+      match yaml.property(x, s, p.i, props) {
+        failed(x, what, at) => yaml.Step.failed(x, what, at),
+        property(x, props, i) => yaml.flow(x, s, yaml.blank(s, i, p.line), n, props, depth),
+      }
+    } else if b == '*' {
+      yaml.alias(x, s, p.i, p.line, props)
+    } else if b == '"' {
+      yaml.put_string(x, s, yaml.double(s, p.i + 1, p.line, n), false, p.i)
+    } else if b == '\'' {
+      yaml.put_string(x, s, yaml.single(s, p.i + 1, p.line, n), false, p.i)
+    } else if b == '[' || b == '{' {
+      if depth < 1 { yaml.Step.failed(x, 15, p.i) } else { yaml.brackets(x, s, p, n, depth) }
+    } else if yaml.plain_start(s, p.i, true) {
+      yaml.put_string(x, s, yaml.plain(s, p.i, p.line, n, true), true, p.i)
+    } else if b == ',' || b == ']' || b == '}' || b == ':' {
+      yaml.Step.step(yaml.push(x, yaml.Kind.empty, p.i), p)
+    } else {
+      yaml.Step.failed(x, 3, p.i)
+    }
+  }
+
+  // The list or object whose `[` or `{` is at `p`.
+  proc yaml.brackets(x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, depth: i64) -> yaml.Step {
+    let object = text.byte_at(s, p.i) == '{';
+    let close = if object { '}' } else { ']' };
+    let x = yaml.push(x, if object { yaml.Kind.object } else { yaml.Kind.list }, p.i);
+    loop (x: yaml.Work = x, p: yaml.Place = yaml.blank(s, p.i + 1, p.line)) -> yaml.Step {
+      let b = text.byte_at(s, p.i);
+      let wrong = yaml.wrong(s, p, n);
+      if wrong != 0 {
+        break(yaml.Step.failed(x, wrong, p.i))
+      } else if b == close {
+        break(yaml.Step.step(yaml.push(x, yaml.Kind.end, p.i), yaml.blank(s, p.i + 1, p.line)))
+      } else if b == ',' {
+        break(yaml.Step.failed(x, 3, p.i))
+      } else {
+        let first = vec.len(x.events);
+        let x = if object { x } else { yaml.push(x, yaml.Kind.nothing, p.i) };
+        let question = b == '?' && std.not(yaml.plain_start(s, p.i, true));
+        let start = if question { yaml.blank(s, p.i + 1, p.line) } else { p };
+        let r = match yaml.flow(x, s, start, n, yaml.no_props(), depth - 1) {
+          failed(x, what, at) => yaml.Step.failed(x, what, at),
+          step(x, q) => if text.byte_at(s, q.i) == ':' {
+            if std.not(object || question) && q.line != p.line {
+              yaml.Step.failed(x, 24, p.i)
+            } else {
+              let x = if object { x } else { yaml.set_pair(x, first) };
+              yaml.flow(x, s, yaml.blank(s, q.i + 1, q.line), n, yaml.no_props(), depth - 1)
+            }
+          } else if object {
+            yaml.Step.step(yaml.push(x, yaml.Kind.empty, q.i), q)
+          } else if question {
+            yaml.Step.step(yaml.push(yaml.set_pair(x, first), yaml.Kind.empty, q.i), q)
+          } else {
+            yaml.Step.step(x, q)
+          },
+        };
+        match r {
+          failed(x, what, at) => break(yaml.Step.failed(x, what, at)),
+          step(x, q) => {
+            let b = text.byte_at(s, q.i);
+            let wrong = yaml.wrong(s, q, n);
+            if wrong != 0 {
+              break(yaml.Step.failed(x, wrong, q.i))
+            } else if b == ',' {
+              continue(x, yaml.blank(s, q.i + 1, q.line))
+            } else if b == close {
+              continue(x, q)
+            } else {
+              break(yaml.Step.failed(x, 12, q.i))
+            }
+          },
+        }
+      }
+    }
+  }
+}
+
+// ----- Blocks of text: `|` and `>` -----
+
+// The head of a block: how many spaces more than what is around it, or 0, and what happens to the line ends after it: 0 one is kept, 1 none, 2 all.
+type yaml.Head { head(more: i64, chomp: i64, end: i64) }
+
+fn yaml.head(ref s: Str, i: i64, more: i64, chomp: i64) -> yaml.Head
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if '1' <= b && b <= '9' && more == 0 {
+      yaml.head(s, i + 1, b - '0', chomp)
+    } else if (b == '-' || b == '+') && chomp == 0 {
+      yaml.head(s, i + 1, more, if b == '-' { 1 } else { 2 })
+    } else {
+      yaml.Head.head(more, chomp, i)
+    }
+  } else {
+    yaml.Head.head(more, chomp, i)
+  }
+}
+
+fn yaml.spaces(ref s: Str, i: i64, most: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if 0 < most && i < Str.len(s) && s[i] == ' ' { yaml.spaces(s, i + 1, most - 1) } else { i }
+}
+
+// How far the block that begins with the line at `i` is indented; `failed` if an empty line before its first one is indented more.
+type yaml.Depth { depth(n: i64), wrong(at: i64) }
+
+proc yaml.find_depth(ref s: Str, i: i64) -> yaml.Depth {
+  loop (i: i64 = i, most: i64 = 0) -> yaml.Depth {
+    let end = if 0 <= i { yaml.spaces(s, i, Str.len(s)) } else { i };
+    let b = text.byte_at(s, end);
+    let n = end - i;
+    let most = if most < n && (b == '\n' || b < 0) { n } else { most };
+    if b == '\n' && 0 <= end {
+      continue(end + 1, most)
+    } else {
+      break(
+        if b < 0 {
+          yaml.Depth.depth(most)
+        } else if n < most {
+          yaml.Depth.wrong(i)
+        } else {
+          yaml.Depth.depth(n)
+        }
+      )
+    }
+  }
+}
+
+fn yaml.fail_text(x: yaml.Work, out: Str, what: i64, at: i64) -> yaml.Step {
+  Str.drop(out);
+  yaml.Step.failed(x, what, at)
+}
+
+// The block of text whose `|` or `>` is at `p`.
+proc yaml.block_text(x: yaml.Work, ref s: Str, p: yaml.Place, n: i64) -> yaml.Step {
+  let fold = text.byte_at(s, p.i) == '>';
+  let head(more, chomp, end) = if 0 <= p.i && p.i < Str.len(s) {
+    yaml.head(s, p.i + 1, 0, 0)
+  } else {
+    yaml.Head.head(0, 0, 0)
+  };
+  let next = yaml.blank(s, end, p.line);
+  if std.not(yaml.apart(s, end)) || std.not(next.fresh || Str.len(s) <= next.i) {
+    yaml.Step.failed(x, 23, end)
+  } else {
+    let first = option.or(text.find_byte(s, '\n', end), Str.len(s) - 1) + 1;
+    let around = if n < 0 { 0 } else { n };
+    match if 0 < more { yaml.Depth.depth(around + more) } else { yaml.find_depth(s, first) } {
+      wrong(at) => yaml.Step.failed(x, 5, at),
+      depth(d) => {
+        // At least one more than what is around it.
+        let d = if d <= n { n + 1 } else { d };
+        // `count` line ends wait; `wide`: the last line began with white space, and its line ends stay.
+        loop (
+          x: yaml.Work = x, out: Str = "", i: i64 = first, count: i64 = 0, wide: Bool = false,
+          some: Bool = false
+        ) -> yaml.Step {
+          let start = if 0 <= i { yaml.spaces(s, i, d) } else { i };
+          let b = text.byte_at(s, start);
+          if b == '\n' {
+            continue(x, out, start + 1, count + 1, wide, some)
+          } else if b < 0 && i < start {
+            // A last line of nothing but spaces counts, though nothing ends it.
+            continue(x, out, start, count + 1, wide, some)
+          } else if b == '\t' && start < i + d {
+            break(yaml.fail_text(x, out, 6, start))
+          } else if b < 0 || start < i + d || (start == i && yaml.marker(s, i)) {
+            let out = if chomp == 2 {
+              yaml.newlines(out, count)
+            } else if chomp == 0 && some && 0 < count {
+              Str.push(out, '\n')
+            } else {
+              out
+            };
+            break(yaml.Step.step(yaml.push(x, yaml.Kind.string(out), p.i), yaml.blank(s, i, i)))
+          } else {
+            let now = b == ' ' || b == '\t';
+            let out = if fold && some && std.not(wide || now) {
+              yaml.folded(out, count)
+            } else {
+              yaml.newlines(out, count)
+            };
+            let end = option.or(text.find_byte(s, '\n', start), Str.len(s));
+            let out = text.append_range(out, s, start, end);
+            if end < Str.len(s) {
+              continue(x, out, end + 1, 1, now, true)
+            } else {
+              continue(
+                x, out, end, if yaml.trimmed(s, start, end) == start { 1 } else { 0 }, now, true
+              )
+            }
+          }
+        }
+      },
+    }
+  }
+}
+
+// ----- Lists and objects by indentation -----
+
+// After a value that ends on its line: nothing but a comment may follow there.
+proc yaml.close(ref s: Str, r: yaml.Step) -> yaml.Step {
+  match r {
+    failed(x, what, at) => yaml.Step.failed(x, what, at),
+    step(x, p) => if p.fresh || Str.len(s) <= p.i {
+      yaml.Step.step(x, p)
+    } else {
+      yaml.Step.failed(x, 4, p.i)
+    },
+  }
+}
+
+// What follows after an entry of a list or an object whose entries begin at column `c`: 0 the next one, 1 the end, or what is wrong.
+fn yaml.after(ref s: Str, p: yaml.Place, c: i64) -> i64 {
+  if yaml.ended(s, p) {
+    1
+  } else if p.tab {
+    6
+  } else if p.indent < c {
+    1
+  } else if p.indent == c {
+    0
+  } else {
+    5
+  }
+}
+
+// The name at `i` that ends before the `:` at `colon`.
+proc yaml.name(
+  x: yaml.Work, ref s: Str, i: i64, line: i64, colon: i64, props: yaml.Props, depth: i64
+) -> yaml.Step {
+  let b = text.byte_at(s, i);
+  let p = yaml.Place.place(i, line, 0, false, false);
+  if i == colon {
+    yaml.Step.step(yaml.push(x, yaml.Kind.empty, i), p)
+  } else if b == '&' || b == '!' {
+    match yaml.property(x, s, i, props) {
+      failed(x, what, at) => yaml.Step.failed(x, what, at),
+      property(x, props, i) => yaml.name(x, s, yaml.blanks(s, i), line, colon, props, depth),
+    }
+  } else if b == '[' || b == '{' || b == '"' || b == '\'' || b == '*' {
+    yaml.flow(x, s, p, -1, props, depth)
+  } else {
+    yaml.Step.step(yaml.push(x, yaml.Kind.plain(text.slice(s, i, yaml.trimmed(s, i, colon))), i), p)
+  }
+}
+
+rec {
+  // The value at `p` inside of something that is indented by `n`. `compact`: a list or an object may begin on this line, as after a `-`; `same`: a list may
+  // be indented by just `n`, as after a name.
+  proc yaml.block(
+    x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, compact: Bool, same: Bool, props: yaml.Props,
+    depth: i64
+  ) -> yaml.Step {
+    let b = text.byte_at(s, p.i);
+    let dash = b == '-' && yaml.apart(s, p.i + 1);
+    let open = p.fresh || compact;
+    if yaml.ended(s, p)
+      || (p.fresh && p.indent <= n && std.not(same && dash && p.indent == n && std.not(p.tab))) {
+      yaml.Step.step(yaml.push(x, yaml.Kind.empty, p.i), p)
+    } else if dash {
+      if std.not(open) || p.tab {
+        yaml.Step.failed(x, if open { 6 } else { 22 }, p.i)
+      } else if depth < 1 {
+        yaml.Step.failed(x, 15, p.i)
+      } else {
+        yaml.sequence(x, s, p, depth - 1)
+      }
+    } else if open && ((b == '?' && yaml.apart(s, p.i + 1)) || 0 <= yaml.colon(s, p.i)) {
+      if p.tab {
+        yaml.Step.failed(x, 6, p.i)
+      } else if depth < 1 {
+        yaml.Step.failed(x, 15, p.i)
+      } else {
+        yaml.mapping(x, s, p, depth - 1)
+      }
+    } else if b == '&' || b == '!' {
+      match yaml.property(x, s, p.i, props) {
+        failed(x, what, at) => yaml.Step.failed(x, what, at),
+        property(x, props, i) => yaml.block(
+          x, s, yaml.blank(s, i, p.line), n, false, same, props, depth
+        ),
+      }
+    } else if b == '|' || b == '>' {
+      yaml.block_text(x, s, p, n)
+    } else if yaml.plain_start(s, p.i, false) {
+      yaml.close(s, yaml.put_string(x, s, yaml.plain(s, p.i, p.line, n, false), true, p.i))
+    } else if b == '[' || b == '{' || b == '"' || b == '\'' || b == '*' {
+      yaml.close(s, yaml.flow(x, s, p, n, props, depth))
+    } else {
+      yaml.Step.failed(x, 3, p.i)
+    }
+  }
+
+  // The list whose first `-` is at `p`.
+  proc yaml.sequence(x: yaml.Work, ref s: Str, p: yaml.Place, depth: i64) -> yaml.Step {
+    let c = p.i - p.line;
+    loop (x: yaml.Work = yaml.push(x, yaml.Kind.list, p.i), p: yaml.Place = p) -> yaml.Step {
+      match yaml.block(
+        x, s, yaml.blank(s, p.i + 1, p.line), c, true, false, yaml.no_props(), depth
+      ) {
+        failed(x, what, at) => break(yaml.Step.failed(x, what, at)),
+        step(x, p) => {
+          let after = yaml.after(s, p, c);
+          if after == 0 && text.byte_at(s, p.i) == '-' && yaml.apart(s, p.i + 1) {
+            continue(x, p)
+          } else if after <= 1 {
+            break(yaml.Step.step(yaml.push(x, yaml.Kind.end, p.i), p))
+          } else {
+            break(yaml.Step.failed(x, after, p.i))
+          }
+        },
+      }
+    }
+  }
+
+  // The object whose first name is at `p`.
+  proc yaml.mapping(x: yaml.Work, ref s: Str, p: yaml.Place, depth: i64) -> yaml.Step {
+    let c = p.i - p.line;
+    loop (x: yaml.Work = yaml.push(x, yaml.Kind.object, p.i), p: yaml.Place = p) -> yaml.Step {
+      let r = if text.byte_at(s, p.i) == '?' && yaml.apart(s, p.i + 1) {
+        match yaml.block(
+          x, s, yaml.blank(s, p.i + 1, p.line), c, true, true, yaml.no_props(), depth
+        ) {
+          failed(x, what, at) => yaml.Step.failed(x, what, at),
+          step(x, p) => if yaml.after(s, p, c) == 0 && text.byte_at(s, p.i) == ':'
+            && yaml.apart(s, p.i + 1) {
+            yaml.block(x, s, yaml.blank(s, p.i + 1, p.line), c, true, true, yaml.no_props(), depth)
+          } else {
+            yaml.Step.step(yaml.push(x, yaml.Kind.empty, p.i), p)
+          },
+        }
+      } else {
+        let colon = yaml.colon(s, p.i);
+        if colon < 0 {
+          yaml.Step.failed(x, 1, p.i)
+        } else {
+          match yaml.name(x, s, p.i, p.line, colon, yaml.no_props(), depth) {
+            failed(x, what, at) => yaml.Step.failed(x, what, at),
+            step(x, _) => yaml.block(
+              x, s, yaml.blank(s, colon + 1, p.line), c, false, true, yaml.no_props(), depth
+            ),
+          }
+        }
+      };
+      match r {
+        failed(x, what, at) => break(yaml.Step.failed(x, what, at)),
+        step(x, p) => {
+          let after = yaml.after(s, p, c);
+          if after == 0 {
+            continue(x, p)
+          } else if after == 1 {
+            break(yaml.Step.step(yaml.push(x, yaml.Kind.end, p.i), p))
+          } else {
+            break(yaml.Step.failed(x, after, p.i))
+          }
+        },
+      }
+    }
+  }
+}
+
+// ----- Values -----
+
+// The number in the digits from `i` on, all of base 2 to the `bits`; one that does not fit is the nearest `f64`.
+proc yaml.based(ref s: Str, i: i64, bits: i64) -> option.Owned(json.Value) {
+  let base = i64.shl(1, bits);
+  loop (i: i64 = i, n: i64 = 0, x: f64 = 0.0, some: Bool = false) -> option.Owned(json.Value) {
+    let d = text.hex_value(text.byte_at(s, i));
+    if Str.len(s) <= i {
+      break(
+        if std.not(some) {
+          option.Owned.none()
+        } else if x <. 9223372036854775807.0 {
+          option.Owned.some(json.Value.int(n))
+        } else {
+          option.Owned.some(json.Value.num(x))
+        }
+      )
+    } else if d < 0 || base <= d {
+      break(option.Owned.none())
+    } else {
+      continue(i + 1, i64.shl(n, bits) + d, f64.from_i64(base) *. x +. f64.from_i64(d), true)
+    }
+  }
+}
+
+fn yaml.digits(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && text.is_digit(s[i]) { yaml.digits(s, i + 1) } else { i }
+}
+
+proc yaml.decimal(ref s: Str, first: i64) -> option.Owned(json.Value) {
+  if first < 0 {
+    option.Owned.none()
+  } else {
+    let whole = yaml.digits(s, first);
+    let point = 0 <= whole && text.byte_at(s, whole) == '.';
+    let part = if point && 0 <= whole { yaml.digits(s, whole + 1) } else { whole };
+    let some = first < whole || whole + 1 < part;
+    let raised = i64.or(text.byte_at(s, part), 32) == 'e';
+    let sign = text.byte_at(s, part + 1);
+    let power = if sign == '-' || sign == '+' { part + 2 } else { part + 1 };
+    let end = if raised && 0 <= power { yaml.digits(s, power) } else { part };
+    if std.not(some) || (raised && end <= power) || end != Str.len(s) {
+      option.Owned.none()
+    } else {
+      let from = if text.byte_at(s, 0) == '+' { 1 } else { 0 };
+      // `1.` is a number here.
+      let number = if point && part == whole + 1 {
+        text.append_range(text.slice(s, from, whole), s, part, end)
+      } else {
+        text.slice(s, from, end)
+      };
+      let n = if end == whole { text.parse_i64(number) } else { option.Option.none(i64) };
+      let r = match n {
+        some(n) => option.Owned.some(json.Value.int(n)),
+        none => match float.parse(number) {
+          some(x) => option.Owned.some(json.Value.num(x)),
+          none => option.Owned.none(json.Value),
+        },
+      };
+      Str.drop(number);
+      r
+    }
+  }
+}
+
+// The number that a plain string is.
+proc yaml.number(ref s: Str) -> option.Owned(json.Value) {
+  let sign = text.byte_at(s, 0);
+  let first = if sign == '-' || sign == '+' { 1 } else { 0 };
+  let n = Str.len(s);
+  if text.matches_at(s, "0x", 0) {
+    yaml.based(s, 2, 4)
+  } else if text.matches_at(s, "0o", 0) {
+    yaml.based(s, 2, 3)
+  } else if first + 4 == n && text.byte_at(s, first) == '.' {
+    if text.matches_at(s, ".inf", first) || text.matches_at(s, ".Inf", first)
+      || text.matches_at(s, ".INF", first) {
+      option.Owned.some(json.Value.num(if sign == '-' { 0.0 -. float.inf() } else { float.inf() }))
+    } else if first == 0
+      && (
+        text.matches_at(s, ".nan", 0) || text.matches_at(s, ".NaN", 0)
+          || text.matches_at(s, ".NAN", 0)
+      ) {
+      option.Owned.some(json.Value.num(float.nan()))
+    } else {
+      yaml.decimal(s, first)
+    }
+  } else {
+    yaml.decimal(s, first)
+  }
+}
+
+// What a string without quotes means.
+proc yaml.meaning(ref s: Str) -> json.Value {
+  let b = text.byte_at(s, 0);
+  let n = Str.len(s);
+  let text = fn(ref s: Str) => json.Value.text(Str.clone(s));
+  if text.is_digit(b) || b == '-' || b == '+' || b == '.' {
+    match yaml.number(s) {
+      some(v) => v,
+      none => text(s),
+    }
+  } else if n == 0 || (n == 1 && b == '~') {
+    json.Value.null
+  } else if n == 4 && (Str.eq(s, "null") || Str.eq(s, "Null") || Str.eq(s, "NULL")) {
+    json.Value.null
+  } else if n == 4 && (Str.eq(s, "true") || Str.eq(s, "True") || Str.eq(s, "TRUE")) {
+    json.Value.bool(true)
+  } else if n == 5 && (Str.eq(s, "false") || Str.eq(s, "False") || Str.eq(s, "FALSE")) {
+    json.Value.bool(false)
+  } else {
+    text(s)
+  }
+}
+
+// The value whose first event is at `i`, and the event after it. `left` is how much more aliases may stand for.
+type yaml.Built : Own { built(v: json.Value, i: i64, left: i64), failed(what: i64, at: i64) }
+
+type yaml.Named : Own { named(name: Str, i: i64), failed(what: i64, at: i64) }
+
+// The name in an object whose first event is at `i`.
+proc yaml.build_name(ref e: vec.Vec(yaml.Event), i: i64) -> yaml.Named {
+  if 0 <= i && i < vec.len(e) {
+    match e[i].kind {
+      plain(s) => yaml.Named.named(Str.clone(s), i + 1),
+      string(s) => yaml.Named.named(Str.clone(s), i + 1),
+      empty => yaml.Named.named("", i + 1),
+      tag(_) => yaml.build_name(e, i + 1),
+      nothing => yaml.build_name(e, i + 1),
+      alias(target) => match yaml.build_name(e, if target < i { target } else { -1 }) {
+        named(name, _) => yaml.Named.named(name, i + 1),
+        failed(what, _) => yaml.Named.failed(what, e[i].at),
+      },
+      _ => yaml.Named.failed(14, e[i].at),
+    }
+  } else {
+    yaml.Named.failed(14, 0)
+  }
+}
+
+// The names of one object while it is made. From the 17th on they are in a table, too.
+type yaml.Members : Own {
+  members(names: vec.Vec(Str), values: vec.Vec(json.Value), seen: map.Map(Unit)),
+}
+
+fn yaml.taken(ref m: yaml.Members, ref name: Str) -> Bool {
+  if vec.len(m.names) <= 16 {
+    0 <= json.find_from(m.names, name, vec.len(m.names))
+  } else {
+    map.has(m.seen, name)
+  }
+}
+
+fn yaml.note(ref names: vec.Vec(Str), seen: map.Map(Unit), i: i64) -> map.Map(Unit)
+  where 0 <= i decreases vec.len(names) - i {
+  if i < vec.len(names) {
+    yaml.note(names, map.set(seen, names[i], Unit.unit), i + 1)
+  } else {
+    seen
+  }
+}
+
+fn yaml.add_member(m: yaml.Members, name: Str, v: json.Value) -> yaml.Members {
+  let members(names, values, seen) = m;
+  let names = vec.push(names, name);
+  let n = vec.len(names);
+  let seen = if n <= 16 { seen } else { yaml.note(names, seen, if n == 17 { 0 } else { n - 1 }) };
+  yaml.Members.members(names, vec.push(values, v), seen)
+}
+
+proc yaml.free_members(m: yaml.Members) {
+  let members(names, values, seen) = m;
+  json.free(json.Value.object(names, values));
+  map.free(seen, fn(n) => Unit.unit)
+}
+
+fn yaml.is_end(ref e: vec.Vec(yaml.Event), i: i64) -> Bool {
+  if 0 <= i && i < vec.len(e) {
+    match e[i].kind {
+      end => true,
+      _ => false,
+    }
+  } else {
+    true
+  }
+}
+
+rec {
+  // The number of the event after the value whose first event is at `i`.
+  proc yaml.skip_value(ref e: vec.Vec(yaml.Event), i: i64) -> i64 {
+    if 0 <= i && i < vec.len(e) {
+      match e[i].kind {
+        nothing => yaml.skip_value(e, i + 1),
+        tag(_) => yaml.skip_value(e, i + 1),
+        pair => yaml.skip_value(e, yaml.skip_value(e, i + 1)),
+        list => yaml.skip_all(e, i + 1),
+        object => yaml.skip_all(e, i + 1),
+        _ => i + 1,
+      }
+    } else {
+      i
+    }
+  }
+
+  proc yaml.skip_all(ref e: vec.Vec(yaml.Event), i: i64) -> i64 {
+    loop (i: i64 = i) -> i64 {
+      if yaml.is_end(e, i) { break(i + 1) } else { continue(yaml.skip_value(e, i)) }
+    }
+  }
+}
+
+fn yaml.at(ref e: vec.Vec(yaml.Event), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(e) { e[i].at } else { 0 }
+}
+
+fn yaml.is_merge(ref e: vec.Vec(yaml.Event), i: i64) -> Bool {
+  if 0 <= i && i < vec.len(e) {
+    match e[i].kind {
+      plain(s) => Str.eq(s, "<<"),
+      _ => false,
+    }
+  } else {
+    false
+  }
+}
+
+// `copied`: the value is what an alias stands for, and counts.
+fn yaml.cost(left: i64, copied: Bool, n: i64) -> i64 { if copied { left - 1 - n } else { left } }
+
+type yaml.Filled : Own { filled(m: yaml.Members, i: i64, left: i64), failed(what: i64, at: i64) }
+
+proc yaml.fail_members(m: yaml.Members, what: i64, at: i64) -> yaml.Filled {
+  yaml.free_members(m);
+  yaml.Filled.failed(what, at)
+}
+
+// Whether `v` is what the tag says: 1 string, 2 whole number, 3 number, 4 Bool, 5 null, 6 list, 7 object.
+fn yaml.has_kind(ref v: json.Value, kind: i64) -> Bool {
+  match v {
+    text(_) => kind == 1,
+    int(_) => kind == 2,
+    num(_) => kind == 3,
+    bool(_) => kind == 4,
+    null => kind == 5,
+    list(_) => kind == 6,
+    object(_, _) => kind == 7,
+  }
+}
+
+fn yaml.kind_of(ref tag: Str) -> i64 {
+  match tag {
+    "!" => 1,
+    "!!str" => 1,
+    "!!int" => 2,
+    "!!float" => 3,
+    "!!bool" => 4,
+    "!!null" => 5,
+    "!!seq" => 6,
+    "!!map" => 7,
+    _ => 0,
+  }
+}
+
+rec {
+  // Adds the members whose first event is at `i` up to the `end`, or just one if `single`. `weak`: a name that is there stays as it is, and is no error.
+  proc yaml.fill(
+    m: yaml.Members, ref e: vec.Vec(yaml.Event), i: i64, single: Bool, weak: Bool, copied: Bool,
+    left: i64, depth: i64
+  ) -> yaml.Filled {
+    // What a `<<` adds comes after all members of the object itself, which are stronger.
+    let r = loop (
+      m: yaml.Members = m, i: i64 = i, left: i64 = left, merges: i64 = 0
+    ) -> yaml.Filled {
+      if yaml.is_end(e, i) {
+        break(yaml.Filled.filled(m, if merges == 0 { i + 1 } else { -1 - i }, left))
+      } else if yaml.is_merge(e, i) {
+        let next = yaml.skip_value(e, i + 1);
+        if single {
+          break(yaml.Filled.filled(m, -1 - next, left))
+        } else {
+          continue(m, next, left, merges + 1)
+        }
+      } else {
+        match yaml.build_name(e, i) {
+          failed(what, at) => break(yaml.fail_members(m, what, at)),
+          named(name, next) => {
+            let left = yaml.cost(left, copied, Str.len(name));
+            let r = if yaml.taken(m, name) {
+              Str.drop(name);
+              if weak {
+                yaml.Filled.filled(m, yaml.skip_value(e, next), left)
+              } else {
+                yaml.fail_members(m, 13, yaml.at(e, i))
+              }
+            } else {
+              match yaml.build(e, next, copied, left, depth) {
+                failed(what, at) => {
+                  Str.drop(name);
+                  yaml.fail_members(m, what, at)
+                },
+                built(v, next, left) => yaml.Filled.filled(yaml.add_member(m, name, v), next, left),
+              }
+            };
+            match r {
+              failed(what, at) => break(yaml.Filled.failed(what, at)),
+              filled(m, next, left) => if single {
+                break(yaml.Filled.filled(m, next, left))
+              } else {
+                continue(m, next, left, merges)
+              },
+            }
+          },
+        }
+      }
+    };
+    match r {
+      failed(what, at) => yaml.Filled.failed(what, at),
+      filled(m, end, left) => if 0 <= end {
+        yaml.Filled.filled(m, end, left)
+      } else {
+        // Once more, now for the `<<`.
+        loop (m: yaml.Members = m, i: i64 = i, left: i64 = left) -> yaml.Filled {
+          if yaml.is_end(e, i) || (single && -1 - end <= i) {
+            break(yaml.Filled.filled(m, if single { i } else { i + 1 }, left))
+          } else {
+            let value = yaml.skip_value(e, i);
+            let next = yaml.skip_value(e, value);
+            if yaml.is_merge(e, i) {
+              match yaml.merge(m, e, value, true, left, depth) {
+                failed(what, at) => break(yaml.Filled.failed(what, at)),
+                filled(m, _, left) => continue(m, next, left),
+              }
+            } else {
+              continue(m, next, left)
+            }
+          }
+        }
+      },
+    }
+  }
+
+  // Adds the members of the object, or of the objects in the list, at `i` that are not there.
+  proc yaml.merge(
+    m: yaml.Members, ref e: vec.Vec(yaml.Event), i: i64, lists: Bool, left: i64, depth: i64
+  ) -> yaml.Filled {
+    if depth < 1 {
+      yaml.fail_members(m, 15, yaml.at(e, i))
+    } else if 0 <= i && i < vec.len(e) {
+      match e[i].kind {
+        nothing => yaml.merge(m, e, i + 1, lists, left, depth),
+        tag(_) => yaml.merge(m, e, i + 1, lists, left, depth),
+        alias(target) => yaml.merge(m, e, target, lists, left - 1, depth - 1),
+        object => yaml.fill(m, e, i + 1, false, true, true, left, depth - 1),
+        pair => yaml.fill(m, e, i + 1, true, true, true, left, depth - 1),
+        list => if lists {
+          loop (m: yaml.Members = m, i: i64 = i + 1, left: i64 = left) -> yaml.Filled {
+            if yaml.is_end(e, i) {
+              break(yaml.Filled.filled(m, i, left))
+            } else {
+              match yaml.merge(m, e, i, false, left, depth) {
+                failed(what, at) => break(yaml.Filled.failed(what, at)),
+                filled(m, _, left) => continue(m, yaml.skip_value(e, i), left),
+              }
+            }
+          }
+        } else {
+          yaml.fail_members(m, 17, e[i].at)
+        },
+        _ => yaml.fail_members(m, 17, e[i].at),
+      }
+    } else {
+      yaml.fail_members(m, 17, 0)
+    }
+  }
+
+  proc yaml.object(
+    ref e: vec.Vec(yaml.Event), i: i64, single: Bool, copied: Bool, left: i64, depth: i64
+  ) -> yaml.Built {
+    match yaml.fill(
+      yaml.Members.members(vec.new(), vec.new(), map.new(Unit)), e, i, single, false, copied, left,
+      depth
+    ) {
+      failed(what, at) => yaml.Built.failed(what, at),
+      filled(m, i, left) => {
+        let members(names, values, seen) = m;
+        map.free(seen, fn(n) => Unit.unit);
+        yaml.Built.built(json.Value.object(names, values), i, left)
+      },
+    }
+  }
+
+  // The value whose first event is at `i`.
+  proc yaml.build(
+    ref e: vec.Vec(yaml.Event), i: i64, copied: Bool, left: i64, depth: i64
+  ) -> yaml.Built {
+    if left < 0 {
+      yaml.Built.failed(16, yaml.at(e, i))
+    } else if depth < 1 {
+      yaml.Built.failed(15, yaml.at(e, i))
+    } else if 0 <= i && i < vec.len(e) {
+      match e[i].kind {
+        nothing => yaml.build(e, i + 1, copied, left, depth),
+        empty => yaml.Built.built(json.Value.null, i + 1, left),
+        plain(s) => yaml.Built.built(yaml.meaning(s), i + 1, yaml.cost(left, copied, Str.len(s))),
+        string(s) => yaml.Built.built(
+          json.Value.text(Str.clone(s)), i + 1, yaml.cost(left, copied, Str.len(s))
+        ),
+        pair => yaml.object(e, i + 1, true, copied, yaml.cost(left, copied, 0), depth - 1),
+        object => yaml.object(e, i + 1, false, copied, yaml.cost(left, copied, 0), depth - 1),
+        list => loop (
+          items: vec.Vec(json.Value) = vec.new(), i: i64 = i + 1,
+          left: i64 = yaml.cost(left, copied, 0)
+        ) -> yaml.Built {
+          if yaml.is_end(e, i) {
+            break(yaml.Built.built(json.Value.list(items), i + 1, left))
+          } else {
+            match yaml.build(e, i, copied, left, depth - 1) {
+              failed(what, at) => {
+                json.free(json.Value.list(items));
+                break(yaml.Built.failed(what, at))
+              },
+              built(v, i, left) => continue(vec.push(items, v), i, left),
+            }
+          }
+        },
+        alias(target) => match yaml.build(e, target, true, left - 1, depth - 1) {
+          built(v, _, left) => yaml.Built.built(v, i + 1, left),
+          failed(what, _) => yaml.Built.failed(what, e[i].at),
+        },
+        tag(name) => yaml.tagged(e, i + 1, name, copied, left, depth),
+        end => yaml.Built.built(json.Value.null, i, left),
+      }
+    } else {
+      yaml.Built.failed(3, 0)
+    }
+  }
+
+  // The value at `i`, which follows the tag `name`.
+  proc yaml.tagged(
+    ref e: vec.Vec(yaml.Event), i: i64, ref name: Str, copied: Bool, left: i64, depth: i64
+  ) -> yaml.Built {
+    let kind = yaml.kind_of(name);
+    let r = if 0 <= i && i < vec.len(e) && 1 <= kind && kind <= 5 {
+      match e[i].kind {
+        plain(s) => yaml.Built.built(
+          if kind == 1 { json.Value.text(Str.clone(s)) } else { yaml.meaning(s) }, i + 1,
+          yaml.cost(left, copied, Str.len(s))
+        ),
+        string(s) => yaml.Built.built(
+          if kind == 1 { json.Value.text(Str.clone(s)) } else { yaml.meaning(s) }, i + 1,
+          yaml.cost(left, copied, Str.len(s))
+        ),
+        empty => yaml.Built.built(
+          if kind == 1 { json.Value.text("") } else { json.Value.null }, i + 1, left
+        ),
+        _ => yaml.build(e, i, copied, left, depth),
+      }
+    } else {
+      yaml.build(e, i, copied, left, depth)
+    };
+    match r {
+      failed(what, at) => yaml.Built.failed(what, at),
+      built(v, next, left) => if kind == 0 {
+        yaml.Built.built(json.put(json.object(), Str.clone(name), v), next, left)
+      } else {
+        let v = if kind == 3 {
+          match json.maybe_int(v) {
+            some(n) => {
+              json.free(v);
+              json.Value.num(f64.from_i64(n))
+            },
+            none => v,
+          }
+        } else {
+          v
+        };
+        // A `!` before a list or an object says nothing.
+        if yaml.has_kind(v, kind)
+          || (Str.len(name) == 1 && (yaml.has_kind(v, 6) || yaml.has_kind(v, 7))) {
+          yaml.Built.built(v, next, left)
+        } else {
+          json.free(v);
+          yaml.Built.failed(18, yaml.at(e, i - 1))
+        }
+      },
+    }
+  }
+}
+
+// ----- Documents -----
+
+// The place of the first control character, or of the first byte that is not UTF-8, or -1.
+proc yaml.bad_byte(ref s: Str) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(-1)
+    } else if b < 32 {
+      if b == '\n' || b == '\t' || b == '\r' { continue(i + 1) } else { break(i) }
+    } else if b < 128 {
+      continue(i + 1)
+    } else {
+      let n = text.utf8_at(s, i);
+      if n < 0 { break(i) } else { continue(i + n) }
+    }
+  }
+}
+
+type yaml.Directives { ok(p: yaml.Place), wrong(what: i64, at: i64) }
+
+// Whether the line of the directive at `i` is one: 0 no, 1 yes, 2 `%YAML 1.2` or another number.
+proc yaml.directive(ref s: Str, i: i64) -> i64 {
+  let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
+  if text.matches_at(s, "%YAML", i) && yaml.apart(s, i + 5) {
+    let one = yaml.blanks(s, i + 5);
+    let point = if 0 <= one { yaml.digits(s, one) } else { one };
+    let last = if 0 <= point && text.byte_at(s, point) == '.' {
+      yaml.digits(s, point + 1)
+    } else {
+      point
+    };
+    let next = yaml.blanks(s, last);
+    let closed = end <= next || (last < next && text.byte_at(s, next) == '#');
+    if one < point && point + 1 < last && closed { 2 } else { 0 }
+  } else if text.matches_at(s, "%TAG", i) && yaml.apart(s, i + 4) {
+    // What `!!` stands for cannot be changed. Other names are kept as they are written.
+    let name = yaml.blanks(s, i + 4);
+    if text.matches_at(s, "!! ", name)
+      && std.not(text.matches_at(s, "tag:yaml.org,2002:", yaml.blanks(s, name + 2))) {
+      0
+    } else {
+      1
+    }
+  } else {
+    1
+  }
+}
+
+// The lines that begin with `%`, up to the `---`.
+proc yaml.directives(ref s: Str, p: yaml.Place) -> yaml.Directives {
+  loop (p: yaml.Place = p, version: Bool = false) -> yaml.Directives {
+    if p.i == p.line && text.byte_at(s, p.i) == '%' {
+      let kind = yaml.directive(s, p.i);
+      let end = option.or(text.find_byte(s, '\n', p.i), Str.len(s));
+      if kind == 0 || (kind == 2 && version) {
+        break(yaml.Directives.wrong(25, p.i))
+      } else {
+        continue(yaml.blank(s, end, p.line), version || kind == 2)
+      }
+    } else if p.i == p.line && yaml.marker(s, p.i) && text.byte_at(s, p.i) == '-' {
+      break(yaml.Directives.ok(p))
+    } else {
+      break(yaml.Directives.wrong(20, p.i))
+    }
+  }
+}
+
+// Reads the documents in `s`, which has no carriage return; a second one is refused if `one`.
+proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
+  let start = if text.starts_with(s, "\u{feff}") { 3 } else { 0 };
+  let limit = 10000000 + 10 * Str.len(s);
+  // `free`: a document without `---` may begin, as at the start and after a `...`.
+  loop (
+    out: vec.Vec(json.Value) = vec.new(), p: yaml.Place = yaml.blank(s, start, start),
+    free: Bool = true
+  ) -> yaml.Documents {
+    let fail: proc(out: vec.Vec(json.Value), what: i64, at: i64) -> yaml.Documents = proc(
+      out, what, at
+    ) => {
+      vec.drain(out, json.free);
+      yaml.Documents.error(yaml.Error.error(what, at))
+    };
+    if Str.len(s) <= p.i {
+      break(yaml.Documents.ok(out))
+    } else if p.i == p.line && yaml.marker(s, p.i) && text.byte_at(s, p.i) == '.' {
+      let next = yaml.blank(s, p.i + 3, p.line);
+      if next.fresh || Str.len(s) <= next.i {
+        continue(out, next, true)
+      } else {
+        break(fail(out, 4, next.i))
+      }
+    } else {
+      let r = if free && p.i == p.line && text.byte_at(s, p.i) == '%' {
+        yaml.directives(s, p)
+      } else {
+        yaml.Directives.ok(p)
+      };
+      match r {
+        wrong(what, at) => break(fail(out, what, at)),
+        ok(p) => {
+          let marked = p.i == p.line && yaml.marker(s, p.i);
+          if one && 0 < vec.len(out) {
+            break(fail(out, 21, p.i))
+          } else if std.not(marked || free) {
+            break(fail(out, 5, p.i))
+          } else {
+            let first = if marked { yaml.blank(s, p.i + 3, p.line) } else { p };
+            match yaml.block(
+              yaml.work(), s, first, -1, std.not(marked), false, yaml.no_props(), 256
+            ) {
+              failed(x, what, at) => {
+                yaml.free_work(x);
+                break(fail(out, what, at))
+              },
+              step(x, p) => {
+                let r = yaml.build(x.events, 0, false, limit, 300);
+                yaml.free_work(x);
+                match r {
+                  failed(what, at) => break(fail(out, what, at)),
+                  built(v, _, _) => continue(vec.push(out, v), p, false),
+                }
+              },
+            }
+          }
+        },
+      }
+    }
+  }
+}
+
+// `s` with `\n` for `\r\n` and `\r`.
+proc yaml.with_newlines(ref s: Str) -> Str {
+  loop (out: Str = "", from: i64 = 0) -> Str {
+    match text.find_byte(s, '\r', from) {
+      none => break(text.append_range(out, s, from, Str.len(s))),
+      some(i) => continue(
+        Str.push(text.append_range(out, s, from, i), '\n'),
+        if text.byte_at(s, i + 1) == '\n' { i + 2 } else { i + 1 }
+      ),
+    }
+  }
+}
+
+// The place in `s` of the byte `at` of `yaml.with_newlines(s)`.
+proc yaml.original(ref s: Str, at: i64) -> i64 {
+  loop (i: i64 = 0, k: i64 = 0) -> i64 {
+    if at <= k {
+      break(i)
+    } else {
+      continue(
+        if text.byte_at(s, i) == '\r' && text.byte_at(s, i + 1) == '\n' { i + 2 } else { i + 1 },
+        k + 1
+      )
+    }
+  }
+}
+
+proc yaml.documents_of(ref s: Str, one: Bool) -> yaml.Documents {
+  let bad = yaml.bad_byte(s);
+  if 0 <= bad {
+    yaml.Documents.error(yaml.Error.error(if text.byte_at(s, bad) < 32 { 10 } else { 9 }, bad))
+  } else if text.contains(s, "\r") {
+    let t = yaml.with_newlines(s);
+    let r = yaml.documents(t, one);
+    Str.drop(t);
+    match r {
+      ok(values) => yaml.Documents.ok(values),
+      error(e) => yaml.Documents.error(yaml.Error.error(e.what, yaml.original(s, e.at))),
+    }
+  } else {
+    yaml.documents(s, one)
+  }
+}
+
+// The one document in `s`; `null` if there is none.
+proc yaml.parse(ref s: Str) -> yaml.Parsed {
+  match yaml.documents_of(s, true) {
+    error(e) => yaml.Parsed.error(e),
+    ok(values) => if 0 < vec.len(values) {
+      let taken(rest, v) = vec.pop(values);
+      vec.drain(rest, json.free);
+      yaml.Parsed.ok(v)
+    } else {
+      vec.drain(values, json.free);
+      yaml.Parsed.ok(json.Value.null)
+    },
+  }
+}
+
+// All documents in `s`, which a `---` separates.
+proc yaml.parse_all(ref s: Str) -> yaml.Documents { yaml.documents_of(s, false) }
+
+// A value of a type with `derive (json)`: `yaml.read(text, Config.from_json)`.
+proc yaml.read(ghost T: Own, ref s: Str, from: proc(ref v: json.Value) -> json.As(T)) -> json.As(
+  T
+) {
+  match yaml.parse(s) {
+    ok(v) => {
+      let r = from(v);
+      json.free(v);
+      match r {
+        ok(x) => json.As.ok(x),
+        error(why) => json.As.error(why),
+      }
+    },
+    error(e) => json.As.error(yaml.message(s, e)),
+  }
+}
+
+// ----- Writing -----
+//
+// Lists and objects by indentation, strings without quotes where every reader takes them for strings, and strings of several lines as blocks.
+
+// Appends `s` in quotes. Bytes that are not UTF-8 become U+FFFD.
+proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
+  loop (out: Str = Str.push(out, '"'), i: i64 = 0) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(Str.push(out, '"'))
+    } else if b < 128 {
+      let c = match b {
+        9 => 't',
+        10 => 'n',
+        13 => 'r',
+        34 => '"',
+        92 => '\\',
+        _ => 0,
+      };
+      let out = if c != 0 {
+        text.push_byte(Str.push(out, '\\'), c)
+      } else if b < 32 || b == 127 {
+        text.push_byte(
+          text.push_byte(Str.concat(out, "\\x"), text.hex_byte(i64.shr_u(b, 4))),
+          text.hex_byte(i64.and(b, 15))
+        )
+      } else {
+        text.push_byte(out, b)
+      };
+      continue(out, i + 1)
+    } else {
+      let n = text.utf8_at(s, i);
+      if n < 0 {
+        continue(Str.concat(out, "\u{fffd}"), i - n)
+      } else {
+        // Some readers take these for line ends, and U+FEFF for the mark of a file; U+0080 to U+009F have no form.
+        let second = text.byte_at(s, i + 1);
+        let third = text.byte_at(s, i + 2);
+        let escaped = if b == 194 && second < 160 {
+          text.push_byte(
+            text.push_byte(Str.concat(out, "\\x"), text.hex_byte(i64.shr_u(second, 4))),
+            text.hex_byte(i64.and(second, 15))
+          )
+        } else if b == 226 && second == 128 && (third == 168 || third == 169) {
+          Str.concat(out, if third == 168 { "\\u2028" } else { "\\u2029" })
+        } else if b == 239 && second == 187 && third == 191 {
+          Str.concat(out, "\\ufeff")
+        } else {
+          text.append_range(out, s, i, i + n)
+        };
+        continue(escaped, i + n)
+      }
+    }
+  }
+}
+
+// Whether all of `s` can stand in a text as it is. Line ends only if `lines`.
+proc yaml.printable(ref s: Str, lines: Bool) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(true)
+    } else if b < 128 {
+      if (32 <= b && b < 127) || (lines && b == '\n') { continue(i + 1) } else { break(false) }
+    } else {
+      let n = text.utf8_at(s, i);
+      let second = text.byte_at(s, i + 1);
+      let third = text.byte_at(s, i + 2);
+      if n < 0 || (b == 194 && second < 160)
+        || (b == 226 && second == 128 && (third == 168 || third == 169))
+        || (b == 239 && second == 187 && third == 191) {
+        break(false)
+      } else {
+        continue(i + n)
+      }
+    }
+  }
+}
+
+// Whether `s` is a word that means something else, in YAML 1.2 or in the older 1.1.
+proc yaml.is_word(ref s: Str) -> Bool {
+  if 5 < Str.len(s) {
+    false
+  } else {
+    text.same_ignoring_case(s, "null") || text.same_ignoring_case(s, "true")
+      || text.same_ignoring_case(s, "false") || text.same_ignoring_case(s, "yes")
+      || text.same_ignoring_case(s, "no") || text.same_ignoring_case(s, "on")
+      || text.same_ignoring_case(s, "off") || text.same_ignoring_case(s, "y")
+      || text.same_ignoring_case(s, "n")
+  }
+}
+
+// Whether `s` can stand without quotes. A text that begins like a number gets them, for one may be meant.
+proc yaml.is_plain(ref s: Str) -> Bool {
+  let b = text.byte_at(s, 0);
+  let n = Str.len(s);
+  let first = i64.or(b, 32);
+  let good = ('a' <= first && first <= 'z') || b == '_' || b == '/' || b == '(' || 127 < b;
+  if good && text.byte_at(s, n - 1) != ' ' && text.byte_at(s, n - 1) != ':' {
+    yaml.printable(s, false)
+      && std.not(text.contains(s, ": ") || text.contains(s, " #") || yaml.is_word(s))
+  } else {
+    false
+  }
+}
+
+fn yaml.push_spaces(out: Str, n: i64) -> Str decreases n {
+  if n <= 0 { out } else { yaml.push_spaces(Str.push(out, ' '), n - 1) }
+}
+
+// Appends `s`, whose lines may be indented by `n` spaces.
+proc yaml.push_text(out: Str, ref s: Str, n: i64) -> Str {
+  let first = text.byte_at(s, 0);
+  if yaml.is_plain(s) {
+    Str.concat(out, s)
+  } else if text.contains(s, "\n") && first != ' ' && first != '\n' && yaml.printable(s, true) {
+    let len = Str.len(s);
+    let ends = text.byte_at(s, len - 1) == '\n';
+    let out = Str.concat(
+      out, if std.not(ends) { "|-" } else if text.byte_at(s, len - 2) == '\n' { "|+" } else { "|" }
+    );
+    loop (out: Str = out, i: i64 = 0) -> Str {
+      if len <= i {
+        break(out)
+      } else {
+        let end = option.or(text.find_byte(s, '\n', i), len);
+        let out = Str.push(out, '\n');
+        continue(
+          text.append_range(if i < end { yaml.push_spaces(out, n) } else { out }, s, i, end),
+          end + 1
+        )
+      }
+    }
+  } else {
+    yaml.push_quoted(out, s)
+  }
+}
+
+// A number that reads back as `x`, also where a `.` and a sign are asked for: `1.0e+22`.
+proc yaml.push_num(out: Str, x: f64) -> Str {
+  if float.is_nan(x) {
+    Str.concat(out, ".nan")
+  } else if float.is_finite(x) {
+    let t = float.to_str(x);
+    let e = option.or(text.find_byte(t, 'e', 0), Str.len(t));
+    let point = option.is_some(text.find_byte(t, '.', 0));
+    let out = text.append_range(out, t, 0, e);
+    let out = if point { out } else { Str.concat(out, ".0") };
+    let out = if e < Str.len(t) {
+      let sign = text.byte_at(t, e + 1);
+      let out = Str.concat(out, if sign == '-' { "e-" } else { "e+" });
+      text.append_range(out, t, if sign == '-' || sign == '+' { e + 2 } else { e + 1 }, Str.len(t))
+    } else {
+      out
+    };
+    Str.drop(t);
+    out
+  } else {
+    Str.concat(out, if x <. 0.0 { "-.inf" } else { ".inf" })
+  }
+}
+
+// Appends `v`, whose lines are indented by `n` spaces. `fresh`: the text stands at this place already, after a `- ` or at the start of a line; otherwise it
+// ends with a `:`.
+proc yaml.push_value(out: Str, ref v: json.Value, n: i64, fresh: Bool) -> Str {
+  let space: proc(out: Str) -> Str = proc(out) => if fresh { out } else { Str.push(out, ' ') };
+  match v {
+    null => Str.concat(space(out), "null"),
+    bool(b) => Str.concat(space(out), if b { "true" } else { "false" }),
+    int(x) => std.push_i64(space(out), x),
+    num(x) => yaml.push_num(space(out), x),
+    text(s) => yaml.push_text(space(out), s, if n == 0 { 2 } else { n }),
+    list(items) => if vec.len(items) == 0 {
+      Str.concat(space(out), "[]")
+    } else {
+      loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+        if i < vec.len(items) {
+          let out = if fresh && i == 0 { out } else { yaml.push_spaces(Str.push(out, '\n'), n) };
+          continue(yaml.push_value(Str.concat(out, "- "), items[i], n + 2, true), i + 1)
+        } else {
+          break(out)
+        }
+      }
+    },
+    object(names, values) => if vec.len(names) == 0 || vec.len(values) == 0 {
+      Str.concat(space(out), "{}")
+    } else {
+      loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+        if i < vec.len(names) && i < vec.len(values) {
+          let out = if fresh && i == 0 { out } else { yaml.push_spaces(Str.push(out, '\n'), n) };
+          let plain = yaml.is_plain(names[i]);
+          let out = if Str.len(names[i]) < 256 {
+            let out = if plain {
+              Str.concat(out, names[i])
+            } else {
+              yaml.push_quoted(out, names[i])
+            };
+            Str.push(out, ':')
+          } else {
+            // A long name needs the long form.
+            let out = yaml.push_quoted(Str.concat(out, "? "), names[i]);
+            Str.push(yaml.push_spaces(Str.push(out, '\n'), n), ':')
+          };
+          continue(yaml.push_value(out, values[i], n + 2, false), i + 1)
+        } else {
+          break(out)
+        }
+      }
+    },
+  }
+}
+
+// `v` as YAML. Frees `v`. An object that has a name twice, which only a program can make, is written so and cannot be read.
+proc yaml.to_str(v: json.Value) -> Str {
+  let out = yaml.push_value("", v, 0, true);
+  json.free(v);
+  // A block that keeps all of its line ends has the last one.
+  Str.push(out, '\n')
+}
+
+// A value of a type with `derive (json)`: `yaml.write(x, Config.to_json)`.
+proc yaml.write(ghost T: Own, ref x: T, to: proc(ref x: T) -> json.Value) -> Str {
+  yaml.to_str(to(x))
+}

@@ -1,0 +1,117 @@
+// `std/protobuf.vow`: types, `none`, and what does not fit. The bytes are those of `protoc`, with which `ci/data_test.py protobuf` compares all kinds.
+import "std/encoding.vow";
+import "std/protobuf.vow";
+
+fn file() -> Str {
+  "syntax = \"proto3\";\npackage shop;\nmessage Order {\n  int64 id = 1;\n  repeated Item items = 2;\n  optional string note = 3;\n  State state = 4;\n  map<string, sint32> counts = 5;\n  oneof paid { double card = 6; bytes voucher = 7; }\n  message Item { string name = 1; repeated uint32 sizes = 2; }\n}\nenum State { OPEN = 0; DONE = 1; }\n"
+}
+
+type State { OPEN, DONE } derive (eq, json)
+
+type Item : Own { item(name: Str, sizes: vec.Vec(i64)) } derive (free, eq, json)
+
+type Order : Own {
+  order(
+    id: i64, items: vec.Vec(Item), note: option.Owned(Str), state: State, counts: map.Map(i64),
+    card: option.Option(f64)
+  ),
+} derive (free, eq, json)
+
+proc order() -> Order {
+  let sizes = vec.push(vec.push(vec.new(i64), 3), 300);
+  let items = vec.push(vec.new(Item), Item.item("tea", sizes));
+  Order.order(
+    -1, items, option.Owned.some(""), State.DONE, map.set(map.new(i64), "a", -2),
+    option.Option.some(2.5)
+  )
+}
+
+proc test.types() -> Bool {
+  let text = file();
+  let r = match protobuf.schema(text) {
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+    ok(p) => {
+      let x = order();
+      let good = match protobuf.write(p, "shop.Order", x, Order.to_json) {
+        error(why) => {
+          std.print_line(why);
+          false
+        },
+        ok(bytes) => {
+          let hex = encoding.hex(bytes);
+          let good = Str.eq(
+            hex,
+            "08ffffffffffffffffff01120a0a03746561120303ac021a0020012a050a01611003310000000000000440"
+          );
+          let back = match protobuf.read(p, "shop.Order", bytes, Order.from_json) {
+            ok(y) => {
+              let same = Order.eq(x, y);
+              Order.free(y);
+              same
+            },
+            error(why) => {
+              std.print_line(why);
+              false
+            },
+          };
+          Str.drop(bytes);
+          Str.drop(hex);
+          good && back
+        },
+      };
+      Order.free(x);
+      protobuf.free(p);
+      good
+    },
+  };
+  Str.drop(text);
+  r
+}
+
+proc refused(ref file: Str, want: Str) -> Bool {
+  let got = match protobuf.schema(file) {
+    ok(p) => {
+      protobuf.free(p);
+      "ok"
+    },
+    error(why) => why,
+  };
+  let good = Str.eq(got, want);
+  Str.drop(got);
+  Str.drop(want);
+  good
+}
+
+proc test.files_that_are_wrong() -> Bool {
+  refused(
+    "message A { int32 x = 1; int32 y = 1; }", "line 1: another field has this number or name"
+  ) && refused("message A {\n  B x = 1; }", "A.x: nothing in the files has the name `B`")
+    && refused("message A {\n  int32 x = 19500;\n}", "line 2: a field cannot have this number")
+    && refused("message A {}\nenum A {}", "line 2: this name is declared twice")
+    && refused("message A {", "line 1: a `}` is missing")
+    && refused("syntax = \"proto4\";", "line 1: only `proto2` and `proto3` are there")
+    && refused(
+      "message A { repeated group B = 1 {} }", "line 1: groups and extensions are not there"
+    ) && refused("message A { map<double, int32> x = 1; }", "line 1: this cannot be a map")
+    && refused(
+      "message A { a.b.A x = 1; } message B { A x = 1; .B y = 2; }",
+      "A.x: nothing in the files has the name `a.b.A`"
+    )
+}
+
+proc test.single_fields() -> Bool {
+  let s = protobuf.push_bytes(protobuf.push_int("", 1, 150), 2, "testing");
+  let first = protobuf.field(s, 0, Str.len(s));
+  let second = protobuf.field(s, first.next, Str.len(s));
+  let none = protobuf.field(s, 4, Str.len(s) - 1);
+  let hex = encoding.hex(s);
+  let good = Str.eq(hex, "089601120774657374696e67") && first.number == 1 && first.value == 150
+    && second.wire == 2 && second.value == 5 && second.next == Str.len(s) && none.next == -1
+    && protobuf.unzigzag(protobuf.zigzag(-9223372036854775808)) == -9223372036854775808;
+  Str.drop(hex);
+  Str.drop(s);
+  good
+}

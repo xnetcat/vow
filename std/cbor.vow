@@ -1,0 +1,345 @@
+// CBOR (RFC 8949): reading and writing. `import "std/cbor.vow";`
+//
+//   cbor.write(x, Point.to_json)                 // the bytes of a value of a type with `derive (json)`
+//   cbor.read(bytes, Point.from_json)            // and back, or why it does not fit
+//   cbor.parse(bytes)                            // `ok(v)`, a `pack.Value` (std/pack.vow), for data of any form
+//   cbor.next(bytes, i)                          // the value at the byte `i`, and where it ends, for one after the other
+//   cbor.canonical(v)                            // the one form that signatures ask for, with the keys of each map in order
+//
+// Writing takes the shortest form for each number and length, floats of 16 and 32 bits where these are exact. Reading takes every form, also strings,
+// lists and maps without a length. Tags are kept and not looked into: a large number is `tagged(2, bytes(..))`.
+//
+// Tested: the examples of RFC 8949, a reader and a writer in Python that `ci/data_test.py` has from the RFC, and damaged bytes.
+
+import "std/json.vow";
+import "std/pack.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Reading -----
+
+fn cbor.fail(what: i64, at: i64) -> pack.Read { pack.Read.failed(what, at) }
+
+// The bytes `s` as a text or as bytes; `next` is the place after them.
+fn cbor.string(s: Str, is_text: Bool, at: i64, next: i64) -> pack.Read {
+  if is_text {
+    if text.utf8_end(s) == Str.len(s) {
+      pack.Read.read(pack.Value.text(s), next)
+    } else {
+      Str.drop(s);
+      cbor.fail(4, at)
+    }
+  } else {
+    pack.Read.read(pack.Value.bytes(s), next)
+  }
+}
+
+// The number that the first byte `b` at `i` and those after it say; `next` is the place after it, or -1 if the bytes end, -2 if `b` is no good.
+type cbor.Head { head(n: i64, next: i64) }
+
+fn cbor.head(ref s: Str, i: i64, b: i64) -> cbor.Head {
+  let info = i64.and(b, 31);
+  if info < 24 {
+    cbor.Head.head(info, i + 1)
+  } else if info < 28 {
+    let size = i64.shl(1, info - 24);
+    if Str.len(s) - 1 - size < i {
+      cbor.Head.head(0, -1)
+    } else {
+      cbor.Head.head(pack.uint(s, i + 1, size), i + 1 + size)
+    }
+  } else {
+    cbor.Head.head(0, if info == 31 { i + 1 } else { -2 })
+  }
+}
+
+// A string without a length: parts of the same kind, up to a byte 255.
+proc cbor.parts(ref s: Str, i: i64, major: i64) -> pack.Read {
+  loop (out: Str = "", i: i64 = i, start: i64 = i) -> pack.Read {
+    let b = text.byte_at(s, i);
+    let head(n, next) = cbor.head(s, i, b);
+    let bad = if b < 0 {
+      1
+    } else if b == 255 {
+      0
+    } else if i64.shr_u(b, 5) != major || i64.and(b, 31) == 31 || next == -2 {
+      7
+    } else if next < 0 || n < 0 || Str.len(s) - next < n {
+      1
+    } else {
+      0
+    };
+    if bad != 0 {
+      Str.drop(out);
+      break(cbor.fail(bad, i))
+    } else if b == 255 {
+      break(cbor.string(out, major == 3, start, i + 1))
+    } else {
+      continue(text.append_range(out, s, next, next + n), next + n, start)
+    }
+  }
+}
+
+rec {
+  // `n` values from `i` on, or as many as there are up to a byte 255 if `n` is -1; pairs of them if `map`.
+  proc cbor.many(ref s: Str, i: i64, n: i64, map: Bool, depth: i64) -> pack.Read {
+    if depth < 1 {
+      cbor.fail(5, i)
+    } else {
+      // `count`: how many were read, keys and values.
+      loop (
+        keys: vec.Vec(pack.Value) = vec.new(), items: vec.Vec(pack.Value) = vec.new(), i: i64 = i,
+        count: i64 = 0
+      ) -> pack.Read {
+        let even = i64.and(count, 1) == 0;
+        let whole = std.not(map) || even;
+        let ended = n < 0 && whole && text.byte_at(s, i) == 255;
+        if ended || (0 <= n && whole && n <= if map { i64.shr_u(count, 1) } else { count }) {
+          break(
+            pack.Read.read(
+              if map {
+                pack.Value.map(keys, items)
+              } else {
+                vec.drain(keys, pack.free);
+                pack.Value.list(items)
+              },
+              if ended { i + 1 } else { i }
+            )
+          )
+        } else {
+          match cbor.value(s, i, depth) {
+            failed(what, at) => {
+              pack.free(pack.Value.map(keys, items));
+              break(cbor.fail(what, at))
+            },
+            read(v, next) => if map && even {
+              continue(vec.push(keys, v), items, next, count + 1)
+            } else {
+              continue(keys, vec.push(items, v), next, count + 1)
+            },
+          }
+        }
+      }
+    }
+  }
+
+  // The value at `i`, with at most `depth` levels inside each other.
+  proc cbor.value(ref s: Str, i: i64, depth: i64) -> pack.Read {
+    let b = text.byte_at(s, i);
+    let major = i64.shr_u(b, 5);
+    let info = i64.and(b, 31);
+    let head(n, next) = cbor.head(s, i, b);
+    if b < 0 || next == -1 {
+      cbor.fail(1, Str.len(s))
+    } else if next < 0 || (info == 31 && (major < 2 || 5 < major)) {
+      cbor.fail(2, i)
+    } else {
+      match major {
+        0 => pack.Read.read(if n < 0 { pack.Value.big(false, n) } else { pack.Value.int(n) }, next),
+        1 => pack.Read.read(
+          if n < 0 { pack.Value.big(true, n) } else { pack.Value.int(-1 - n) }, next
+        ),
+        4 => if n < 0 {
+          cbor.fail(6, i)
+        } else {
+          cbor.many(s, next, if info == 31 { -1 } else { n }, false, depth - 1)
+        },
+        5 => if n < 0 {
+          cbor.fail(6, i)
+        } else {
+          cbor.many(s, next, if info == 31 { -1 } else { n }, true, depth - 1)
+        },
+        6 => if depth < 1 {
+          cbor.fail(5, i)
+        } else {
+          match cbor.value(s, next, depth - 1) {
+            failed(what, at) => cbor.fail(what, at),
+            read(v, next) => pack.Read.read(pack.Value.tagged(n, v), next),
+          }
+        },
+        7 => if info == 20 || info == 21 {
+          pack.Read.read(pack.Value.bool(info == 21), next)
+        } else if info == 22 {
+          pack.Read.read(pack.Value.null, next)
+        } else if info == 25 {
+          pack.Read.read(pack.Value.num(pack.widen(n, 10, 15)), next)
+        } else if info == 26 {
+          pack.Read.read(pack.Value.num(pack.widen(n, 23, 127)), next)
+        } else if info == 27 {
+          pack.Read.read(pack.Value.num(f64.from_bits(n)), next)
+        } else if info == 24 && n < 32 {
+          cbor.fail(2, i)
+        } else {
+          pack.Read.read(pack.Value.simple(n), next)
+        },
+        _ => if info == 31 {
+          cbor.parts(s, next, major)
+        } else if n < 0 || Str.len(s) - next < n {
+          cbor.fail(1, Str.len(s))
+        } else {
+          cbor.string(text.slice(s, next, next + n), major == 3, next, next + n)
+        },
+      }
+    }
+  }
+}
+
+// The value at the byte `i`, and where the next one begins.
+proc cbor.next(ref s: Str, i: i64) -> pack.Read { cbor.value(s, i, 256) }
+
+// The one value in `s`.
+proc cbor.parse(ref s: Str) -> pack.Parsed {
+  match cbor.value(s, 0, 256) {
+    failed(what, at) => pack.Parsed.error(pack.Error.error(what, at)),
+    read(v, next) => if next == Str.len(s) {
+      pack.Parsed.ok(v)
+    } else {
+      pack.free(v);
+      pack.Parsed.error(pack.Error.error(3, next))
+    },
+  }
+}
+
+// ----- Writing -----
+
+// The first byte with `major`, and `n`, taken without a sign, in as few bytes as it needs.
+fn cbor.push_head(out: Str, major: i64, n: i64) -> Str {
+  let first = i64.shl(major, 5);
+  if n < 0 || 4294967295 < n {
+    pack.push_head(out, first + 27, n, 8)
+  } else if n < 24 {
+    text.push_byte(out, first + n)
+  } else if n < 256 {
+    pack.push_head(out, first + 24, n, 1)
+  } else if n < 65536 {
+    pack.push_head(out, first + 25, n, 2)
+  } else {
+    pack.push_head(out, first + 26, n, 4)
+  }
+}
+
+fn cbor.push_num(out: Str, x: f64) -> Str {
+  let half = pack.narrow(x, 10, 15);
+  let single = pack.narrow(x, 23, 127);
+  if 0 <= half {
+    pack.push_head(out, 249, half, 2)
+  } else if 0 <= single {
+    pack.push_head(out, 250, single, 4)
+  } else {
+    pack.push_head(out, 251, f64.to_bits(x), 8)
+  }
+}
+
+// One member of a map, written.
+type cbor.Member : Own { member(key: Str, value: Str) }
+
+fn cbor.before(ref a: cbor.Member, ref b: cbor.Member) -> Bool { text.compare(a.key, b.key) <= 0 }
+
+// Appends `v`; the members of each map by their keys if `sorted`. An `ext`, which CBOR does not have, is written as bytes.
+proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str {
+  match v {
+    null => text.push_byte(out, 246),
+    simple(n) => if n < 24 { text.push_byte(out, 224 + n) } else { pack.push_head(out, 248, n, 1) },
+    bool(b) => text.push_byte(out, if b { 245 } else { 244 }),
+    int(n) => if n < 0 { cbor.push_head(out, 1, -1 - n) } else { cbor.push_head(out, 0, n) },
+    big(negative, bits) => cbor.push_head(out, if negative { 1 } else { 0 }, bits),
+    num(x) => cbor.push_num(out, x),
+    text(s) => Str.concat(cbor.push_head(out, 3, Str.len(s)), s),
+    bytes(s) => Str.concat(cbor.push_head(out, 2, Str.len(s)), s),
+    ext(_, s) => Str.concat(cbor.push_head(out, 2, Str.len(s)), s),
+    tagged(tag, v) => cbor.push(cbor.push_head(out, 6, tag), v, sorted),
+    list(items) => loop (out: Str = cbor.push_head(out, 4, vec.len(items)), i: i64 = 0) -> Str
+      where 0 <= i {
+      if i < vec.len(items) {
+        continue(cbor.push(out, items[i], sorted), i + 1)
+      } else {
+        break(out)
+      }
+    },
+    map(keys, values) => {
+      let n = if vec.len(values) < vec.len(keys) { vec.len(values) } else { vec.len(keys) };
+      let out = cbor.push_head(out, 5, n);
+      if sorted {
+        let members = loop (all: vec.Vec(cbor.Member) = vec.new(), i: i64 = 0) -> vec.Vec(
+          cbor.Member
+        )
+          where 0 <= i {
+          if i < vec.len(keys) && i < vec.len(values) {
+            continue(
+              vec.push(
+                all,
+                cbor.Member.member(cbor.push("", keys[i], true), cbor.push("", values[i], true))
+              ),
+              i + 1
+            )
+          } else {
+            break(sort.stable(all, cbor.before))
+          }
+        };
+        let out = loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+          if i < vec.len(members) {
+            continue(Str.concat(Str.concat(out, members[i].key), members[i].value), i + 1)
+          } else {
+            break(out)
+          }
+        };
+        vec.free_all(members, fn(m: cbor.Member) => {
+          let member(key, value) = m;
+          Str.drop(key);
+          Str.drop(value)
+        });
+        out
+      } else {
+        loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+          if i < vec.len(keys) && i < vec.len(values) {
+            continue(cbor.push(cbor.push(out, keys[i], false), values[i], false), i + 1)
+          } else {
+            break(out)
+          }
+        }
+      }
+    },
+  }
+}
+
+// `v` as CBOR. Frees `v`.
+proc cbor.to_str(v: pack.Value) -> Str {
+  let out = cbor.push("", v, false);
+  pack.free(v);
+  out
+}
+
+// `v` in the deterministic form of RFC 8949, 4.2: the same bytes for the same value, whatever the order of its members. Frees `v`.
+proc cbor.canonical(v: pack.Value) -> Str {
+  let out = cbor.push("", v, true);
+  pack.free(v);
+  out
+}
+
+// ----- Types with `derive (json)` -----
+
+proc cbor.write(ghost T: Own, ref x: T, to: proc(ref x: T) -> json.Value) -> Str {
+  let v = to(x);
+  let p = pack.of_json(v);
+  json.free(v);
+  cbor.to_str(p)
+}
+
+proc cbor.read(ghost T: Own, ref s: Str, from: proc(ref v: json.Value) -> json.As(T)) -> json.As(
+  T
+) {
+  match cbor.parse(s) {
+    error(e) => json.As.error(pack.message(e)),
+    ok(p) => {
+      let v = pack.to_json(p);
+      pack.free(p);
+      let r = from(v);
+      json.free(v);
+      match r {
+        ok(x) => json.As.ok(x),
+        error(why) => json.As.error(why),
+      }
+    },
+  }
+}

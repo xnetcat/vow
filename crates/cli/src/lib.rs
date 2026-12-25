@@ -131,6 +131,11 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("cron.vow", include_str!("../../../std/cron.vow")),
     ("unicode.vow", include_str!("../../../std/unicode.vow")),
     ("unitables.vow", include_str!("../../../std/unitables.vow")),
+    ("yaml.vow", include_str!("../../../std/yaml.vow")),
+    ("pack.vow", include_str!("../../../std/pack.vow")),
+    ("msgpack.vow", include_str!("../../../std/msgpack.vow")),
+    ("cbor.vow", include_str!("../../../std/cbor.vow")),
+    ("protobuf.vow", include_str!("../../../std/protobuf.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

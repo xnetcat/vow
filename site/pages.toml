@@ -327,6 +327,13 @@ from = ["docs/DATA.md#Languages"]
 
 [[page]]
 group = "Library"
+title = "YAML, MessagePack, CBOR, protobuf"
+url = "formats"
+about = "std/yaml.vow, std/msgpack.vow, std/cbor.vow and std/protobuf.vow, for types with derive (json)."
+from = ["docs/DATA.md#Formats"]
+
+[[page]]
+group = "Library"
 title = "Command lines, logs, paths"
 url = "programs"
 about = "What a command line program needs: arguments with help, a log, paths, UUIDs and versions."
