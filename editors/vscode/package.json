@@ -19,7 +19,9 @@
     "configuration": {
       "title": "Vow",
       "properties": {
-        "vow.path": { "type": "string", "default": "vow", "scope": "machine-overridable", "description": "The compiler. `vow lsp` of it is the language server." }
+        "vow.path": { "type": "string", "default": "vow", "scope": "machine-overridable", "description": "The compiler. `vow lsp` of it is the language server." },
+        "vow.lint": { "type": "boolean", "default": true, "description": "Show what `vow lint` finds after a file is opened or saved." },
+        "vow.hints": { "type": "string", "enum": ["types", "all"], "default": "types", "description": "Inlay hints: the types that are not written, or also the arguments that a call leaves out." }
       }
     },
     "languages": [{ "id": "vow", "aliases": ["Vow"], "extensions": [".vow"], "configuration": "./language-configuration.json" }],

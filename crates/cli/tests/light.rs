@@ -356,8 +356,21 @@ fn every_module_of_the_library_both_ways() {
         both_ways(name, &before, src, &mut here);
         hidden.lock().expect("no panic").extend(here);
     });
-    let hidden = hidden.into_inner().expect("no panic");
-    assert!(hidden.len() < 12, "{hidden:#?}");
+    // What these stand for in full cannot be written with the names that they have: a type in it needs a variable that another one
+    // of that name hides, or a field that another field's type needs. A new declaration does better without.
+    let known = [
+        "crypto/hkdf.vow: hkdf.expand",
+        "regex.vow: regex.go",
+        "regex.vow: regex.go_ahead",
+        "regex.vow: regex.start_from",
+        "sort.vow: sort.same_proof",
+        "sort.vow: sort.sorted_array",
+        "sort.vow: sort.sorted_as",
+        "sort.vow: sort.when_case",
+    ];
+    let mut hidden = hidden.into_inner().expect("no panic");
+    hidden.sort();
+    assert_eq!(hidden, known);
 }
 
 /// Writes the modules of `std/` with short forms, for a time when nobody else changes them:
@@ -1109,6 +1122,7 @@ type Q { q(a: P, n: i64) }
 type G(T: Type) { g(a: T, b: i64) }
 type R { r(lo: i64, hi: i64) where lo <= hi }
 type L : Own { l(items: vec.Vec(i64), n: i64) }
+type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
 type K { a(n: i64), b(n: i64), c }
 type W { w(k: K, n: i64) }
@@ -1249,6 +1263,11 @@ fn new_fields_in_full() {
         (
             "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
             "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
+        ),
+        // The inner one uses a field that the outer one takes out.
+        (
+            "fn t(b: B, n: i64) -> B { b with { p = b.p with { x = n } } }",
+            "fn t(b: B, n: i64) -> B { match b { b(l, p) => B.b(l, P.p(n, p.y)) } }",
         ),
     ] {
         in_full_is(short, long);

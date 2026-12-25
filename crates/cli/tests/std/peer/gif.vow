@@ -1,0 +1,76 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/gif.vow";
+import "std/image.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+fn number(ref s: Str) -> i64 {
+  match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  }
+}
+
+fn hex(ref p: image.Image) -> Str {
+  let s = image.bytes(p);
+  let h = encoding.hex(s);
+  let _ = Str.drop(s);
+  h
+}
+
+// All pictures of an animation, each with its time, and how often they are shown.
+proc shown(ref s: Str, most: i64) -> Str {
+  match gif.open(s, most) {
+    bad(why) => why,
+    too_large => "too large",
+    ok(m) => loop (m: gif.Movie = m, out: Str = "") -> Str {
+      match gif.next(s, m) {
+        bad(why) => {
+          Str.drop(out);
+          break(why)
+        },
+        too_large => {
+          Str.drop(out);
+          break("too large")
+        },
+        done(m) => {
+          let all = $"{out}{m.loops}";
+          Str.drop(out);
+          gif.free(m);
+          break(all)
+        },
+        frame(m) => {
+          let h = hex(m.canvas);
+          let all = $"{out}{m.wait}:{h} ";
+          Str.drop(out);
+          Str.drop(h);
+          continue(m, all)
+        },
+      }
+    },
+  }
+}
+
+// `r`: the first picture in the file `a`, if it has `b` pixels or fewer; `a`: all of them.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let most = number(b);
+  let r = if text.byte_at(op, 0) == 'r' {
+    match gif.read(a, most) {
+      ok(p) => {
+        let h = hex(p);
+        image.free(p);
+        h
+      },
+      too_large => "too large",
+      bad(why) => why,
+    }
+  } else {
+    shown(a, most)
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

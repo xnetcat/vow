@@ -830,7 +830,7 @@ fn what_is_no_library() {
         assert!(out.stderr.contains(says), "{says}: {}", out.stderr);
     };
     usage(&["--emit", "exe"], "unknown kind of library `exe`");
-    for other in ["wasm", "web", "macos-x86_64"] {
+    for other in ["wasm", "web", "macos-x86_64", "wasi", "component"] {
         usage(&["--emit", "lib", "--target", other], &format!("not for {other}"));
     }
     // Names that C has already, because of the name of the file.

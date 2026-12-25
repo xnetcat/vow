@@ -1,0 +1,43 @@
+// The page: its state, how it looks, and what a click changes.
+import "std/ui.vow";
+
+type NAME.Model : Own { model(count: i64) } derive (free)
+
+// Messages may be copied, so they hold no text.
+type NAME.Msg { add(n: i64), reset }
+
+proc NAME.init(ref data: Str, ref url: Str) -> ui.Step(NAME.Model, NAME.Msg) {
+  ui.done(NAME.Model.model(0))
+}
+
+// The number after the message `m`.
+fn NAME.next(count: i64, m: NAME.Msg) -> i64 {
+  match m {
+    add(n) => count + n,
+    reset => 0,
+  }
+}
+
+proc NAME.update(s: NAME.Model, m: NAME.Msg, ref input: ui.Input) -> ui.Step(NAME.Model, NAME.Msg) {
+  let model(count) = s;
+  ui.done(NAME.Model.model(NAME.next(count, m)))
+}
+
+fn NAME.button(label: Str, m: NAME.Msg) -> html.Node(NAME.Msg) {
+  html.on(NAME.Msg, html.label("button", label), "click", m)
+}
+
+fn NAME.view(ref s: NAME.Model) -> html.Node(NAME.Msg) {
+  let e = html.add(NAME.Msg, html.el("main"), html.label("h1", "NAME"));
+  let e = html.add(e, html.number(NAME.Msg, html.el("p"), s.count));
+  let e = html.add(e, NAME.button("One more", NAME.Msg.add(1)));
+  html.add(e, NAME.button("Reset", NAME.Msg.reset))
+}
+
+// How the page looks at first.
+fn NAME.first() -> html.Node(NAME.Msg) {
+  let s = NAME.Model.model(0);
+  let e = NAME.view(s);
+  let _ = NAME.Model.free(s);
+  e
+}

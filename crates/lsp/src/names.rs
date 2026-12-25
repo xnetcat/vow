@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vow_core::builtins::UNIT;
-use vow_syntax::{tokens, Tok, Token, RETURNED};
+use vow_syntax::{tokens, Tok, Token, DERIVE_WORDS, RETURNED};
 
 use crate::outline::{self, items, range, Item};
 
@@ -70,6 +70,12 @@ pub struct Clause {
     /// The bytes between the brackets.
     pub inside: Range<usize>,
     pub words: Vec<(String, Range<usize>)>,
+}
+
+impl Clause {
+    fn has_made(&self) -> bool {
+        self.words.iter().any(|(w, _)| !DERIVE_WORDS.contains(&w.as_str()))
+    }
 }
 
 /// Where a global name is declared.
@@ -164,6 +170,51 @@ pub struct Match {
     pub covered: Vec<String>,
 }
 
+/// A `let` of one variable, or of none (`_`).
+#[derive(Clone, Debug)]
+pub struct Let {
+    /// Its bytes, with `ghost` and the semicolon.
+    pub whole: Range<usize>,
+    pub ghost: bool,
+    /// The bytes of the name.
+    pub name: Range<usize>,
+    /// The variable, by index in [`Names::binders`].
+    pub binder: Option<usize>,
+    pub value: Range<usize>,
+}
+
+/// `e;`, or the last expression of a block, which is its value.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub whole: Range<usize>,
+    pub value: Range<usize>,
+    /// Whether it is the value of the block.
+    pub last: bool,
+}
+
+/// `if c { .. } else ..`.
+#[derive(Clone, Debug)]
+pub struct If {
+    pub whole: Range<usize>,
+    pub condition: Range<usize>,
+    /// With the braces.
+    pub then: Range<usize>,
+    /// A block with its braces, or another `if`.
+    pub other: Option<Range<usize>>,
+}
+
+/// `loop (..) -> T { .. }`.
+#[derive(Clone, Debug)]
+pub struct Loop {
+    pub whole: Range<usize>,
+    /// From the first variable on.
+    pub inside: Range<usize>,
+    /// With the braces.
+    pub body: Range<usize>,
+    /// Of `for x in ..` the variable `x`, by index in [`Names::binders`].
+    pub each: Option<usize>,
+}
+
 /// The names of a text.
 pub struct Names {
     pub text: Rc<str>,
@@ -174,6 +225,11 @@ pub struct Names {
     /// In the order of the text.
     pub uses: Vec<Use>,
     pub matches: Vec<Match>,
+    /// What blocks consist of, but for a `let` with a pattern, `par let` and `spawn`.
+    pub lets: Vec<Let>,
+    pub steps: Vec<Step>,
+    pub ifs: Vec<If>,
+    pub loops: Vec<Loop>,
     pub clauses: Vec<Clause>,
     /// The bytes of each `where`.
     pub wheres: Vec<Range<usize>>,
@@ -187,7 +243,7 @@ pub struct Names {
     pub provided: Vec<(String, String)>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
-    /// The names that a last arm gives to the whole value.
+    /// The names that a last arm gives to the whole value, and the paths that begin with one there.
     pub wholes: Vec<String>,
     declared: HashMap<String, usize>,
 }
@@ -197,9 +253,17 @@ impl Names {
         Names::beside(text, &HashSet::new())
     }
 
-    /// The names of `text` in a program where other files declare `globals`: such a name alone as the last arm of a
-    /// match is a constructor.
-    pub fn beside(text: Rc<str>, globals: &HashSet<String>) -> Names {
+    /// These names in a program where other files declare the names for which `global` holds. A name alone as the last
+    /// arm of a match is the value or a constructor, and which one can depend on them.
+    pub fn among(self: Rc<Names>, global: impl Fn(&str) -> bool) -> Rc<Names> {
+        let globals: HashSet<String> = self.wholes.iter().filter(|n| global(n)).cloned().collect();
+        if globals.is_empty() {
+            return self;
+        }
+        Rc::new(Names::beside(self.text.clone(), &globals))
+    }
+
+    fn beside(text: Rc<str>, globals: &HashSet<String>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
         let mut out = Names {
@@ -209,6 +273,10 @@ impl Names {
             binders: Vec::new(),
             uses: Vec::new(),
             matches: Vec::new(),
+            lets: Vec::new(),
+            steps: Vec::new(),
+            ifs: Vec::new(),
+            loops: Vec::new(),
             clauses: Vec::new(),
             wheres: Vec::new(),
             words: Vec::new(),
@@ -227,11 +295,13 @@ impl Names {
                 outline::Kind::Proc => SiteKind::Proc,
                 outline::Kind::Axiom => SiteKind::Axiom,
                 outline::Kind::Service => SiteKind::Service,
+                outline::Kind::Bench => SiteKind::Proc,
                 outline::Kind::Const => SiteKind::Const,
             };
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
             }
+            let same = |o: &&Item| item.group.is_some() && o.group == item.group;
             let mut scan = Scan {
                 tokens: &tokens,
                 i: item.rest,
@@ -241,6 +311,7 @@ impl Names {
                 loops: Vec::new(),
                 depth: 0,
                 globals,
+                group: items.iter().filter(same).filter_map(|o| o.name.as_ref()).map(|n| n.0.clone()).collect(),
                 out: &mut out,
             };
             scan.item(item);
@@ -270,6 +341,26 @@ impl Names {
     /// compiler goes on with.
     pub fn declared_index(&self, name: &str) -> Option<usize> {
         self.declared.get(name).copied()
+    }
+
+    /// Whether a word of a `derive` here is a function of the program, so that this text does not say what it writes.
+    pub fn has_made(&self) -> bool {
+        self.clauses.iter().any(Clause::has_made)
+    }
+
+    /// The type `data` with `word` in its `derive`: its declaration, by index in [`Names::items`], and the bytes of the word.
+    pub fn word_of(&self, data: &str, word: &str) -> Option<(usize, Range<usize>)> {
+        let site = &self.sites[self.declared_index(data).filter(|s| self.sites[*s].kind == SiteKind::Type)?];
+        let own = &self.items[site.item].span;
+        let clause = self.clauses.iter().find(|c| own.start <= c.keyword.start && c.keyword.end <= own.end)?;
+        Some((site.item, clause.words.iter().find(|w| w.0 == word)?.1.clone()))
+    }
+
+    /// Whether functions of the program may write something for the type at the site with this index.
+    pub fn is_made_for(&self, site: usize) -> bool {
+        let s = &self.sites[site];
+        let own = &self.items[s.item].span;
+        s.kind == SiteKind::Type && self.clauses.iter().any(|c| own.start <= c.keyword.start && c.keyword.end <= own.end && c.has_made())
     }
 
     /// The use at byte `at`, and the index of the part. One past its end counts.
@@ -307,7 +398,7 @@ impl Names {
     }
 
     /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
-    fn typed(&self, at: usize) -> String {
+    pub(crate) fn typed(&self, at: usize) -> String {
         let first = self.tokens.partition_point(|t| range(t).start < at);
         let first = first + usize::from(self.tokens[first].tok == Tok::Colon);
         let mut depth = 0usize;
@@ -332,6 +423,9 @@ impl Names {
 
     /// What `u` says if it is one of the words that only `extern "C"` knows, such as `c.int`.
     pub fn c_word(&self, u: &Use) -> Option<&'static str> {
+        if u.kind != (UseKind::Path { variable: None }) {
+            return None;
+        }
         let word = vow_syntax::C_WORDS.iter().find(|w| w.0 == u.path)?;
         self.item_at(u.at().start).is_some_and(|i| self.is_c(i)).then_some(word.1)
     }
@@ -435,7 +529,7 @@ impl Names {
     /// The declaration `item` without its body, and a type or a service with what it has.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
-        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc);
+        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
         let mut end = item.span.end;
         let mut depth = 0usize;
         // What follows can be of a form that the server does not know.
@@ -494,8 +588,9 @@ fn returns(tokens: &[Token], i: usize) -> bool {
 }
 
 struct Scan<'t> {
-    /// What other files declare, as far as it matters.
+    /// What other files declare, as far as it matters, and the procs of the group `rec { .. }` around this one.
     globals: &'t HashSet<String>,
+    group: Vec<String>,
     tokens: &'t [Token],
     i: usize,
     end: usize,
@@ -928,6 +1023,11 @@ impl Scan<'_> {
                         whole: at.clone(),
                     });
                 }
+                // `w` is the function `w.derive` of the program.
+                if !DERIVE_WORDS.contains(&word.as_str()) {
+                    let kind = UseKind::Path { variable: None };
+                    self.out.uses.push(Use { kind, path: format!("{word}.derive"), parts: vec![at.clone()] });
+                }
                 words.push((word, at));
             }
             self.i += 1;
@@ -1150,13 +1250,21 @@ impl Scan<'_> {
             UseKind::Path { .. } => {
                 let first = path.split('.').next().unwrap_or_default();
                 let variable = self.visible.iter().rev().copied().find(|b| self.out.binders[*b].name == first);
-                UseKind::Path { variable }
+                UseKind::Path { variable: variable.filter(|_| !self.is_type_of_c(&path)) }
             }
             k => k,
         };
         if path != "_" {
             self.out.uses.push(Use { kind, path, parts });
         }
+    }
+
+    /// Whether `path` is a word such as `c.int` in the types of an `extern "C"` declaration, where no variable called `c` hides it.
+    fn is_type_of_c(&self, path: &str) -> bool {
+        let item = &self.out.items[self.item];
+        vow_syntax::C_WORDS.iter().any(|w| w.0 == path)
+            && of_c(self.tokens, item)
+            && self.out.wheres.last().is_none_or(|w| w.start < item.span.start)
     }
 
     fn field(&mut self) {
@@ -1179,7 +1287,16 @@ impl Scan<'_> {
                 Tok::Ident(_) if self.word(0, "par") && self.ahead(1) == &Tok::Let => self.par(),
                 Tok::Ident(_) if self.word(0, "spawn") && matches!(self.ahead(1), Tok::Ident(_)) => self.i += 1,
                 Tok::Ghost | Tok::Semi => self.i += 1,
-                _ => self.expr(false),
+                _ => {
+                    let from = self.here();
+                    self.expr(false);
+                    if self.i > start {
+                        let value = from..self.before();
+                        let last = self.tok() == &Tok::RBrace;
+                        let end = if self.tok() == &Tok::Semi { range(&self.tokens[self.i]).end } else { value.end };
+                        self.out.steps.push(Step { whole: from..end, value, last });
+                    }
+                }
             }
             self.i += usize::from(self.i == start);
         }
@@ -1203,7 +1320,7 @@ impl Scan<'_> {
     }
 
     fn let_(&mut self) {
-        let start = self.here();
+        let (first, start) = (self.i, self.here());
         self.i += 1;
         let mut names = Vec::new();
         let mut role = Role::Variable;
@@ -1225,10 +1342,23 @@ impl Scan<'_> {
             self.arms(&mut covered);
             arms = open..self.before();
         }
+        let single = if role == Role::Variable { names.first().copied() } else { None };
+        let of = value.clone();
         if role == Role::Pattern {
             self.out.matches.push(Match { head, value, arms, covered });
         }
         self.eat(&Tok::Semi);
+        if let Some(name) = single {
+            let ghost = first.checked_sub(1).map(|i| &self.tokens[i]).filter(|t| t.tok == Tok::Ghost);
+            let named = !matches!(&self.tokens[name].tok, Tok::Ident(n) if n == "_");
+            self.out.lets.push(Let {
+                whole: ghost.map_or(start, |t| range(t).start)..self.before(),
+                ghost: ghost.is_some(),
+                name: range(&self.tokens[name]),
+                binder: named.then_some(self.out.binders.len()),
+                value: of,
+            });
+        }
         for n in names {
             self.bind(n, role);
         }
@@ -1366,13 +1496,24 @@ impl Scan<'_> {
     /// The uses from `uses` on are those in the arm.
     fn whole_value(&mut self, at: usize, scope: usize, uses: usize) {
         let Tok::Ident(name) = &self.tokens[at].tok else { return };
-        let means = |u: &Use| u.kind == (UseKind::Path { variable: None }) && u.path.split('.').next() == Some(name);
-        let declared = self.globals.contains(name) || self.out.sites.iter().any(|s| s.name == *name);
-        if name == "_" || declared || !self.out.uses[uses..].iter().any(means) {
+        // `name.f` is what is declared with this name, as far as there is such a thing. A constant is not: it does not
+        // hide the field of a variable.
+        let declared = |path: &str| {
+            let is = |s: &Site| s.name == path && !(s.kind == SiteKind::Const && path.contains('.'));
+            let here = self.out.sites.iter().any(is) || self.group.iter().any(|n| n == path);
+            here || self.globals.contains(path)
+        };
+        let found = self.out.uses.iter().enumerate().skip(uses);
+        let found = found.filter(|(_, u)| u.kind == (UseKind::Path { variable: None }) && u.path.split('.').next() == Some(name));
+        let found: Vec<usize> = found.filter(|(_, u)| !declared(&u.path)).map(|(i, _)| i).collect();
+        if name == "_" || declared(name) || found.is_empty() {
             return;
         }
         let new = self.out.binders.len();
-        self.out.uses[uses..].iter_mut().filter(|u| means(u)).for_each(|u| u.kind = UseKind::Path { variable: Some(new) });
+        for i in found {
+            self.out.uses[i].kind = UseKind::Path { variable: Some(new) };
+            self.out.wholes.push(self.out.uses[i].path.clone());
+        }
         let place = range(&self.tokens[at]);
         let arm = self.out.uses.iter().rposition(|u| u.kind == UseKind::Constructor && u.at() == place);
         arm.into_iter().for_each(|i| drop(self.out.uses.remove(i)));
@@ -1382,26 +1523,40 @@ impl Scan<'_> {
 
     fn if_(&mut self) {
         self.depth += 1;
+        let start = self.here();
         self.i += 1;
+        let condition = self.here();
         self.expr(true);
+        let condition = condition..self.before().max(condition);
         let mark = self.visible.len();
         self.proof();
-        if self.tok() == &Tok::LBrace {
+        let then = self.here();
+        let whole = self.tok() == &Tok::LBrace;
+        if whole {
             self.block();
         }
+        let then = then..self.before().max(then);
+        let mut other = None;
         if self.eat(&Tok::Else) && self.depth < MAX_DEPTH {
+            let from = self.here();
             match self.tok() {
                 Tok::If => self.if_(),
                 Tok::LBrace => self.block(),
                 _ => {}
             }
+            other = Some(from..self.before().max(from));
+        }
+        if whole {
+            self.out.ifs.push(If { whole: start..self.before(), condition, then, other });
         }
         self.leave(mark);
         self.depth -= 1;
     }
 
     fn loop_(&mut self) {
+        let start = self.here();
         self.i += 1;
+        let inside = self.before();
         let mark = self.visible.len();
         if self.eat(&Tok::LParen) {
             loop {
@@ -1435,15 +1590,19 @@ impl Scan<'_> {
             self.conditions(Role::Variable, true, None);
         }
         if self.tok() == &Tok::LBrace {
+            let open = self.here();
             self.loops.push(self.visible[mark..].to_vec());
             self.block();
             self.loops.pop();
+            let end = self.before();
+            self.out.loops.push(Loop { whole: start..end, inside: inside..end, body: open..end, each: None });
         }
         self.leave(mark);
     }
 
     /// `for x in a..b with s: T = e where c { .. }`, at the `for`.
     fn for_(&mut self) {
+        let start = self.here();
         self.contextual();
         let mark = self.visible.len();
         let name = self.i;
@@ -1464,6 +1623,7 @@ impl Scan<'_> {
             }
         }
         // The bounds and the first value are outside.
+        let each = self.out.binders.len();
         self.bind(name, Role::Variable);
         let first = self.visible.len();
         if let Some(n) = carried {
@@ -1475,9 +1635,13 @@ impl Scan<'_> {
             self.conditions(Role::Variable, true, None);
         }
         if self.tok() == &Tok::LBrace {
+            let open = self.here();
             self.loops.push(own);
             self.block();
             self.loops.pop();
+            let (end, inside) = (self.before(), range(&self.tokens[name]).start);
+            let each = Some(each).filter(|i| self.out.binders.get(*i).is_some_and(|b| b.at.start == inside));
+            self.out.loops.push(Loop { whole: start..end, inside: inside..end, body: open..end, each });
         }
         self.leave(mark);
     }

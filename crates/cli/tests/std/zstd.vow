@@ -1,0 +1,145 @@
+// `std/zstd.vow`: what the program `zstd` wrote, each thing that can be wrong, and the limit. `peer/zstd.mjs` compares it with
+// libzstd in Node, on random and damaged data.
+import "std/zstd.vow";
+
+// "she sells sea shells .." nine times, with a Huffman code and tables of its own.
+fn frame() -> Str {
+  "(\xb5/\xfd\x04h\x9d\x01\x00\x82\xc2\x07\x0c\xe0m3d\xcfK\xa6\x1fH>\xc8X\x05\x9f\x98\xb0\xe13\x136\xa7\xaf2\xbd\xe2\xf7U~M\x0f\x05\x00]\x9ePqVf\xaa\xda\x00(\xc2\xafl\x8e\x01 :\x98\xfd"
+}
+
+// The text 2 to the power of `k` times.
+fn often(s: Str, k: i64) -> Str decreases k {
+  if 0 < k {
+    let t = Str.concat(text.slice(s, 0, Str.len(s)), s);
+    let _ = Str.drop(s);
+    often(t, k - 1)
+  } else {
+    s
+  }
+}
+
+fn saying() -> Str {
+  "she sells sea shells by the sea shore; the shells she sells are sea shells, "
+}
+
+fn nine_times() -> Str { stream.joined(often(saying(), 3), saying()) }
+
+// The text, `long`, or the reason.
+fn shown(most: i64, r: stream.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => s,
+    too_long => "long",
+    bad(why) => why,
+  }
+}
+
+proc reads(b: Str, most: i64, ref want: Str) -> Bool {
+  let r = shown(most, zstd.decompress(b, most));
+  let good = Str.eq(r, want);
+  Str.drop(b);
+  Str.drop(r);
+  good
+}
+
+proc test.a_frame() -> Bool {
+  let nine = nine_times();
+  let good = reads(frame(), 684, nine) && reads(frame(), 683, "long");
+  Str.drop(nine);
+  good
+}
+
+proc test.blocks() -> Bool {
+  // Stored, one byte 300 times, nothing, and two frames with one to skip between them.
+  reads("\x28\xb5\x2f\xfd\x20\x05\x29\x00\x00hello", 9, "hello")
+    && reads("\x28\xb5\x2f\xfd\x20\x04\x23\x00\x00a", 9, "aaaa")
+    && reads("\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00", 0, "")
+    && reads(
+      "\x28\xb5\x2f\xfd\x20\x01\x09\x00\x00a\x5f\x2a\x4d\x18\x02\x00\x00\x00..\x28\xb5\x2f\xfd\x20\x01\x09\x00\x00b",
+      9, "ab"
+    )
+}
+
+proc test.damaged() -> Bool {
+  reads("", 9, "the data ends too early") && reads("\x28\xb5\x2f\xfd", 9, "the data ends too early")
+    && reads("\x28\xb5\x2f\xfd\x20\x05\x29\x00\x00hell", 9, "the data ends too early")
+    && reads("\x28\xb5\x2f\xfe\x20\x00\x01\x00\x00", 9, "no such format")
+    && reads("\x28\xb5\x2f\xfd\x28\x00\x01\x00\x00", 9, "no such format")
+    && reads("\x28\xb5\x2f\xfd\x20\x00\x07\x00\x00", 9, "no such format")
+    && reads("\x28\xb5\x2f\xfd\x20\x06\x29\x00\x00hello", 9, "a length is wrong")
+    && reads("\x28\xb5\x2f\xfd\x21\x07\x05\x29\x00\x00hello", 9, "it needs a dictionary")
+    && reads(
+      "\x28\xb5\x2f\xfd\x24\x05\x29\x00\x00hello\x00\x00\x00\x00", 9, "the checksum is wrong"
+    )
+}
+
+// A piece at a time, the input a byte at a time.
+fn slowly(u: zstd.Stream, ref s: Str, i: i64, out: Str, turns: i64) -> Str decreases turns {
+  if turns <= 0 {
+    let _ = zstd.free(u);
+    stream.joined(out, " and no end")
+  } else {
+    match zstd.next(u) {
+      some(u, piece) => slowly(u, s, i, stream.joined(out, piece), turns - 1),
+      wants(u) => if i < Str.len(s) {
+        slowly(zstd.feed(u, text.slice(s, i, i + 1)), s, i + 1, out, turns - 1)
+      } else {
+        slowly(zstd.end(u), s, i, out, turns - 1)
+      },
+      done => out,
+      bad(why) => {
+        let _ = Str.drop(out);
+        why
+      },
+    }
+  }
+}
+
+// The first block is at the very front of what the stream has then: zeros stand before it.
+proc test.a_byte_at_a_time() -> Bool {
+  let b = frame();
+  let s = slowly(zstd.unpacking(), b, 0, "", 5000);
+  Str.drop(b);
+  let nine = nine_times();
+  let good = Str.eq(s, nine);
+  Str.drop(s);
+  Str.drop(nine);
+  good
+}
+
+proc test.a_window_that_is_too_large() -> Bool {
+  let b = "\x28\xb5\x2f\xfd\x00\xa0\x01\x00\x00";
+  let s = slowly(zstd.unpacking(), b, 0, "", 100);
+  let good = Str.eq(s, "it needs too much memory");
+  Str.drop(b);
+  Str.drop(s);
+  good
+}
+
+proc there_and_back(level: zstd.Level, ref s: Str, most: i64) -> Bool {
+  let packed = zstd.compress(s, level);
+  let small = Str.len(packed) <= most;
+  reads(packed, 1000000, s) && small
+}
+
+proc test.there_and_back() -> Bool {
+  let long = often(saying(), 13);
+  let good = there_and_back(zstd.Level.fast, long, 400)
+    && there_and_back(zstd.Level.usual, long, 400);
+  Str.drop(long);
+  good && there_and_back(zstd.Level.usual, "", 13) && there_and_back(zstd.Level.fast, "a", 14)
+}
+
+// 64 MB to pass over, and 14 bytes that claim 64 GB, which is less than 1024 times as much. Nobody reserves that.
+proc test.a_large_claim() -> Bool {
+  let s = stream.joined("\x5f\x2a\x4d\x18\x00\x00\x00\x04", often("\x00", 26));
+  let s = Str.concat(s, "\x28\xb5\x2f\xfd\xe0\x00\x00\x00\x00\x10\x00\x00\x00\x29\x00\x00hello");
+  reads(s, 100, "a length is wrong")
+}
+
+// Eight bytes of ones are a length, too, and not the sign that there is none.
+proc test.the_largest_length() -> Bool {
+  reads(
+    "\x28\xb5\x2f\xfd\xc0\x00\xff\xff\xff\xff\xff\xff\xff\xff\x29\x00\x00hello", 9,
+    "a length is wrong"
+  )
+}
