@@ -1,0 +1,2087 @@
+// A window without the system: what happens to the pointer, the keys and the text of an interface of `std/ui/draw.vow`, and the pixels that come of it.
+// `import "std/ui/shell.vow";`
+//
+//   let p = shell.start(data, url, init, letters);
+//   let p = shell.step(p, shell.event(shell.SIZE(), now, ..), update, show);
+//   let p = shell.step(p, shell.event(shell.FRAME(), now, 0, 0, 0, 0, ""), update, show);
+//
+// `p.c` has the pixels then, `p.hurt` the parts of them that are new, and `p.orders` what the system has to do: open an address, copy a text. `std/ui/mac.vow` and `std/ui/linux.vow` are the systems.
+// Everything here works the same on all of them, and in a test without any: `crates/cli/tests/ui/shell.vow`.
+//
+// The focus, the arrow keys and Tab are those of `std/ui/stage.vow`, where things are is known to `std/ui/view.vow`, and `docs/internals/ui.md` says what a screen has to do. Lengths are 64ths of a pixel.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/fun.vow";
+import "std/option.vow";
+import "std/html.vow";
+import "std/ui.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/stage.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/face.vow";
+import "std/ui/edit.vow";
+import "std/ui/view.vow";
+
+// ----- What can happen -----
+
+// An event is a text of six words of 8 bytes and what is written after them: the kind, the time in milliseconds, and four numbers.
+//
+//   SIZE    width | height << 32 in pixels of the layout, how many pixels of the screen one of them is as the bits of a float, how the user has set the screen as for `draw.ready`, 1 on a Mac
+//   FRAME   the screen can show another picture
+//   MOVE    x, y
+//   DOWN    x, y, the button: 0 or 2 for the other one, how many presses | 256 with Shift
+//   UP      x, y, the button, how many presses
+//   LEAVE   the pointer is outside
+//   WHEEL   x, y, how far to the right, how far down
+//   KEY     1 when it is held down; the text is its name as `draw.on_key` has it
+//   TYPED   the text is typed into the field
+//   WORKED  where the caret is in the text, which an input method is still working on
+//   PASTED  the text comes from the clipboard
+//   AWAKE   1 when the window has the keyboard, 0 when it has not
+//   TIME    a timer may have ended
+//   ANSWER  the number of the order, 1 when all went well, a number; the text is the result
+//   USED    a node, by its number in the picture, and 0 to press it, 1 to give it the focus, 2 to put the text into it: for those who do not see the screen
+//   ADDRESS another address: the text
+fn shell.SIZE() -> i64 { 1 }
+fn shell.FRAME() -> i64 { 2 }
+fn shell.MOVE() -> i64 { 3 }
+fn shell.DOWN() -> i64 { 4 }
+fn shell.UP() -> i64 { 5 }
+fn shell.LEAVE() -> i64 { 6 }
+fn shell.WHEEL() -> i64 { 7 }
+fn shell.KEY() -> i64 { 8 }
+fn shell.TYPED() -> i64 { 9 }
+fn shell.WORKED() -> i64 { 10 }
+fn shell.PASTED() -> i64 { 11 }
+fn shell.AWAKE() -> i64 { 12 }
+fn shell.TIME() -> i64 { 13 }
+fn shell.ANSWER() -> i64 { 14 }
+fn shell.USED() -> i64 { 15 }
+fn shell.ADDRESS() -> i64 { 16 }
+
+proc shell.event(kind: i64, time: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> Str {
+  let s = text.with_capacity(48 + Str.len(said));
+  let s = text.push_word(text.push_word(text.push_word(s, kind), time), a);
+  let s = Str.concat(text.push_word(text.push_word(text.push_word(s, b), c), d), said);
+  Str.drop(said);
+  s
+}
+
+// ----- What is known -----
+
+// `scale`: pixels of the screen for one. `screen`: as for `draw.ready`. `awake`: the window has the keyboard. `x`, `y`: the pointer; `inside`: it is in the window.
+// `over`: the id of the box below it, or 0. `held`: what the button that is down does: 1 it presses the box with the id `hold`, 2 that box is grabbed, 3 it may be lifted, 4 it is lifted, 5 it chooses
+// text, 6 and 7 it moves the scroll bar down or sideways. `fromx`, `fromy`: where it went down, or how far from the beginning of the bar.
+// `ring`: the focus came by the keyboard. `focus`: the id of what has it. `blink`: since when the caret is there. `typed`: the text of the field changed since the program was told that it was left.
+// `fresh`: nothing of the canvas is right. `dirty`: there may be something else to show. `done`: something was done about the last event.
+type shell.At {
+  at(
+    width: i64, height: i64, scale: f64, screen: i64, mac: Bool, awake: Bool, x: i64, y: i64,
+    inside: Bool, over: i64, held: i64, hold: i64, fromx: i64, fromy: i64, ring: Bool, focus: i64,
+    blink: i64, typed: Bool, fresh: Bool, dirty: Bool, done: Bool
+  ),
+}
+
+// How high a box was, and how far it was scrolled, when the program was told last.
+type shell.Told { told(id: i64, h: i64, y: i64) }
+
+// `hurt`: what is new on the canvas `c` since the system took it. `orders`: what the system has to do, with the numbers of the effects of `std/ui.vow`: 1 an HTTP request, 6 read what is stored, 10 store,
+// 11 forget, 15 open an address, 18 the title; and 30 copy, 31 give the text of the clipboard. `urls`: the addresses that the program went to; `url`: the one that it is at.
+type shell.Shell(S: Own, M: Type) : Own {
+  shell(
+    s: stage.Stage(S, M), v: view.View, c: paint.Canvas, at: shell.At, told: vec.Vec(shell.Told),
+    hurt: vec.Vec(paint.Area), orders: vec.Vec(stage.Todo), urls: vec.Vec(Str), url: i64
+  ),
+}
+
+type shell.Did(S: Own, M: Type) : Own { did(p: shell.Shell(S, M), done: Bool) }
+
+proc shell.start(
+  ghost S: Own, ghost M: Type, data: Str, url: Str,
+  init: proc(ref data: Str, ref url: Str) -> ui.Step(S, M),
+  letters: fun.Proc(face.Order, face.Answer)
+) -> shell.Shell(S, M) {
+  let step = init(data, url);
+  Str.drop(data);
+  let s = stage.effects(
+    step, draw.new(M), 0, vec.new(), vec.new(), vec.new(), "", "", stage.no_more(true)
+  );
+  shell.Shell.shell(
+    s, view.new(face.new(letters, 1.0)), paint.canvas(1, 1, 255),
+    shell.At.at(
+      1, 1, 1.0, 0, false, true, 0, 0, false, 0, 0, 0, 0, 0, false, 0, 0, false, true, true, false
+    ),
+    vec.new(), vec.new(), vec.new(stage.Todo), vec.push(vec.new(Str), url), 0
+  )
+}
+
+proc shell.free(ghost S: Own, ghost M: Type, p: shell.Shell(S, M), free: proc(s: S)) {
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      view.free(v);
+      paint.drop(c);
+      vec.drop(told);
+      vec.drop(hurt);
+      vec.free_all(orders, stage.free_todo);
+      vec.free_all(urls, fn(s) => Str.drop(s));
+      let ok = stage.end(s, free);
+    },
+  }
+}
+
+// ----- Finding things -----
+
+fn shell.index(ref ids: vec.Vec(i64), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(ids) - i {
+  if i < vec.len(ids) { if ids[i] == id { i } else { shell.index(ids, id, i + 1) } } else { -1 }
+}
+fn shell.node_of(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), id: i64) -> i64 {
+  if id == 0 { -1 } else { shell.index(p.v.ids, id, 0) }
+}
+fn shell.parent(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(p.v.nodes) { p.v.nodes[i].parent } else { -1 }
+}
+fn shell.focused(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> i64 {
+  if vec.len(p.s.focus) == 0 { -1 } else { stage.follow(p.v.nodes, p.s.focus, 0, 0) }
+}
+fn shell.box(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64) -> layout.Box {
+  layout.get_box(p.v.w.boxes, i)
+}
+// The nearest node from `i` outwards that does something about the event, or -1.
+fn shell.does(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, e: draw.On) -> i64 {
+  stage.near(p.s.d, p.v.nodes, i, 12, draw.on_number(e), vec.len(p.v.nodes))
+}
+fn shell.has(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, e: draw.On) -> Bool {
+  0 <= view.has_fact(p.s.d, view.node(p.v, i), 12, draw.on_number(e))
+}
+fn shell.is_field(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64) -> Bool {
+  0 <= i && view.node(p.v, i).role == 9
+}
+// 1 a line, 2 a line whose text is not to be seen, 3 several lines.
+fn shell.field_kind(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64) -> i64 {
+  let n = view.node(p.v, i);
+  if 0 <= view.has_fact(p.s.d, n, 16, 1) {
+    2
+  } else if 0 <= view.has_fact(p.s.d, n, 16, 7) {
+    3
+  } else {
+    1
+  }
+}
+fn shell.within(b: layout.Box, x: i64, y: i64) -> Bool {
+  b.x <= x && x < b.x + b.w && b.y <= y && y < b.y + b.h
+}
+
+// The box below a point: of the layer that lies highest, and in it what is pinned before what is not, and what comes later before what comes earlier. `not`: a node that does not count, with what is in it.
+fn shell.hit_from(
+  ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), x: i64, y: i64, not: i64, i: i64,
+  pinned: i64, best: i64, top: i64, high: Bool
+) -> i64
+  where 0 <= i decreases vec.len(p.v.nodes) - i {
+  if i < vec.len(p.v.nodes) {
+    let n = p.v.nodes[i];
+    let pins = look.bits(layout.get_look(p.v.w.looks, i).flow, 21, 1) == 1;
+    let pinned = if pins { std.max(pinned, n.next) } else { pinned };
+    let mine = view.at(p.v.tops, i, 0);
+    let better = top < mine || (top == mine && (i < pinned || !high));
+    if n.kind == 2 && better && !view.inside(p.v, not, i) && shell.within(shell.box(p, i), x, y)
+      && shell.within(layout.get_box(p.v.w.clips, i), x, y) {
+      shell.hit_from(p, x, y, not, i + 1, pinned, i, mine, i < pinned)
+    } else {
+      shell.hit_from(p, x, y, not, i + 1, pinned, best, top, high)
+    }
+  } else {
+    best
+  }
+}
+
+type shell.Hit { hit(i: i64, shade: Bool) }
+// What is below the point. While a dialog is open that nothing else can be used beside, everything else is its shade.
+fn shell.hit(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), x: i64, y: i64) -> shell.Hit {
+  let i = shell.hit_from(p, x, y, -1, 0, -1, -1, -1, false);
+  let m = stage.modal(p.s.d, p.v.nodes, 0, -1);
+  if 0 <= m && !view.inside(p.v, m, i) { shell.Hit.hit(m, true) } else { shell.Hit.hit(i, false) }
+}
+
+// The number of the `draw.target` at the place, not counting those in node `not`.
+fn shell.target(
+  ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), x: i64, y: i64, not: i64
+) -> i64 {
+  let i = shell.hit_from(p, x, y, not, 0, -1, -1, -1, false);
+  let k = stage.near(p.s.d, p.v.nodes, i, 22, 0, vec.len(p.v.nodes));
+  let at = view.has_fact(p.s.d, view.node(p.v, k), 22, 0);
+  let scope = view.node(p.v, k).scope;
+  if 0 <= at && 0 <= scope && scope < vec.len(p.s.d.back.store) {
+    draw.fact_number(p.s.d.back.store[scope].body, at)
+  } else {
+    -1
+  }
+}
+
+// ----- Pieces of the state -----
+
+proc shell.moved(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.Shell(S, M) {
+  p with { s = p.s with { more = stage.moved(p.s.more) } }
+}
+
+// Changes what is known about the text of field `k`.
+proc shell.edit(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), k: i64, f: proc(e: edit.Edit) -> edit.Edit
+) -> shell.Shell(S, M) {
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let v = v with {
+        edits = if 0 <= k && k < vec.len(v.edits) {
+          match vec.swap(v.edits, k, edit.new(0, "")) {
+            taken(edits, e) => if k < vec.len(edits) {
+              match vec.swap(edits, k, f(e)) {
+                taken(edits, none) => {
+                  edit.free(none);
+                  edits
+                },
+              }
+            } else {
+              edit.free(e);
+              edits
+            },
+          }
+        } else {
+          v.edits
+        },
+      };
+      shell.Shell.shell(
+        s, v, c, at with { blink = s.now, dirty = true }, told, hurt, orders, urls, url
+      )
+    },
+  }
+}
+
+type shell.Editing(S: Own, M: Type) : Own { editing(p: shell.Shell(S, M), k: i64) }
+// Where the text of the field `i` is in `p.v.edits`.
+proc shell.editing(ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64) -> shell.Editing(
+  S, M
+) {
+  let id = view.id(p.v, i);
+  let k = view.edit_of(p.v.edits, id, 0);
+  if 0 <= k {
+    shell.Editing.editing(p, k)
+  } else {
+    let e = edit.new(id, stage.fact(p.s.d, view.node(p.v, i), 14, 0));
+    let k = vec.len(p.v.edits);
+    shell.Editing.editing(p with { v = p.v with { edits = vec.push(p.v.edits, e) } }, k)
+  }
+}
+
+proc shell.order(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), kind: i64, a: Str
+) -> shell.Shell(S, M) {
+  p with { orders = vec.push(p.orders, stage.Todo.todo(kind, 0, 0, "", a, "", "")) }
+}
+
+fn shell.now(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> view.Now {
+  let a = p.at;
+  let focus = shell.focused(p);
+  let free = a.held < 2;
+  view.Now.now(
+    a.scale, p.s.now,
+    if a.inside && free {
+      shell.node_of(p, a.over)
+    } else if 2 <= a.held {
+      shell.node_of(p, a.hold)
+    } else {
+      -1
+    },
+    if a.held == 1 || a.held == 2 { shell.node_of(p, a.hold) } else { -1 }, focus,
+    a.awake && a.ring, a.awake && i64.rem(std.max(p.s.now - a.blink, 0), 1060) < 530,
+    if a.held == 6 || a.held == 7 { shell.node_of(p, a.hold) } else { -1 },
+    i64.and(a.screen, 2) != 0
+  )
+}
+
+// ----- Telling the program -----
+
+// Tells node `i` what happened.
+proc shell.tell(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, e: draw.On, bubbles: Bool, number: i64,
+  said: Str, over: i64, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Did(S, M) {
+  let path = draw.path(p.v.nodes, i);
+  let key = "";
+  let r = if i < 0 {
+    Str.drop(said);
+    shell.Did.did(p, false)
+  } else {
+    match p {
+      shell(s, v, c, at, told, hurt, orders, urls, url) => match stage.tell(
+        s, path, e, bubbles, key, number, said, over, update, show
+      ) {
+        told(s, done) => shell.Did.did(
+          shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url), done
+        ),
+      },
+    }
+  };
+  Str.drop(key);
+  vec.drop(path);
+  r
+}
+proc shell.after(ghost S: Own, ghost M: Type, r: shell.Did(S, M)) -> shell.Shell(S, M) {
+  match r { did(p, done) => p with { at = p.at with { done = p.at.done || done } } }
+}
+proc shell.only(ghost S: Own, ghost M: Type, r: shell.Did(S, M)) -> shell.Shell(S, M) {
+  match r { did(p, done) => p }
+}
+
+fn shell.told_of(ref v: vec.Vec(shell.Told), id: i64, i: i64) -> shell.Told
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].id == id { v[i] } else { shell.told_of(v, id, i + 1) }
+  } else {
+    shell.Told.told(id, -1, 0)
+  }
+}
+
+// The field shows what the program says: `draw.value` is put in the place of what was typed when it is another text, and what is known about fields that are gone is forgotten.
+proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View {
+  match v {
+    view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark) => {
+      let edits = loop (
+        old: vec.Vec(edit.Edit) = edits, out: vec.Vec(edit.Edit) = vec.new(edit.Edit)
+      ) -> vec.Vec(edit.Edit) {
+        if vec.len(old) == 0 {
+          vec.free_all(old, edit.free);
+          break(out)
+        } else {
+          match vec.pop(old) {
+            taken(old, e) => {
+              let i = shell.index(ids, e.id, 0);
+              if i < 0 || vec.len(nodes) <= i {
+                edit.free(e);
+                continue(old, out)
+              } else {
+                let e = if 0 <= e.mark || !stage.has_fact(d, nodes[i], 14, 0) {
+                  e
+                } else {
+                  let said = stage.fact(d, nodes[i], 14, 0);
+                  if Str.eq(said, e.text) {
+                    Str.drop(said);
+                    e
+                  } else {
+                    let at = e.at;
+                    let n = Str.len(e.text);
+                    edit.go(edit.replace(e, 0, n, said, 0), at, false)
+                  }
+                };
+                continue(old, vec.push(out, e))
+              }
+            },
+          }
+        }
+      };
+      view.View.view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark)
+    },
+  }
+}
+
+proc shell.arranged(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.Shell(S, M) {
+  let now = shell.now(p);
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let v = shell.fields(s.d, view.arrange(s.d, v, at.width, at.height, now));
+      let side = fn(n: i64) => i64.and(i64.shr_s(n + 32, 6), 65535);
+      let places = loop (
+        i: i64 = 0, out: vec.Vec(i64) = vec.with_capacity(vec.len(v.nodes))
+      ) -> vec.Vec(i64) {
+        if i < vec.len(v.nodes) {
+          let b = layout.get_box(v.w.boxes, i);
+          let w = i64.or(side(b.x), i64.shl(side(b.y), 16));
+          continue(
+            i + 1, vec.push(out, i64.or(w, i64.or(i64.shl(side(b.w), 32), i64.shl(side(b.h), 48))))
+          )
+        } else {
+          break(out)
+        }
+      };
+      let s = match s {
+        stage(state, d, now, waits, focus, backs, wanted, trouble, more) => match more {
+          more(real, old, x, y, asked, todo) => {
+            vec.drop(old);
+            stage.Stage.stage(
+              state, d, now, waits, focus, backs, wanted, trouble,
+              stage.More.more(real, places, i64.shr_s(at.x, 6), i64.shr_s(at.y, 6), asked, todo)
+            )
+          },
+        },
+      };
+      shell.Shell.shell(s, v, c, at with { dirty = true }, told, hurt, orders, urls, url)
+    },
+  }
+}
+
+// Makes sure that it is known where everything is, and tells boxes how large they are and how far they are scrolled when that is not what they were told last.
+proc shell.laid(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  loop (p: shell.Shell(S, M) = p, turns: i64 = 0) -> shell.Shell(S, M) {
+    if 0 < vec.len(p.s.more.places) {
+      break(p)
+    } else {
+      let p = shell.arranged(p);
+      let p = loop (
+        p: shell.Shell(S, M) = p, i: i64 = 0, told: vec.Vec(shell.Told) = vec.new(shell.Told)
+      ) -> shell.Shell(S, M) {
+        if vec.len(p.v.nodes) <= i || 0 < turns && turns == 6 {
+          if turns < 6 {
+            let p = match p {
+              shell(s, v, c, at, old, hurt, orders, urls, url) => {
+                vec.drop(old);
+                shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url)
+              },
+            };
+            break(p)
+          } else {
+            vec.drop(told);
+            break(p)
+          }
+        } else {
+          let sizes = shell.has(p, i, draw.On.size);
+          let scrolls = shell.has(p, i, draw.On.scroll);
+          if !sizes && !scrolls {
+            continue(p, i + 1, told)
+          } else {
+            let id = view.id(p.v, i);
+            let was = shell.told_of(p.told, id, 0);
+            let h = i64.shr_s(shell.box(p, i).h, 6);
+            let y = i64.shr_s(view.scroll_of(p.v.scrolls, id, 0).y, 6);
+            let told = vec.push(told, shell.Told.told(id, h, y));
+            let p = if sizes && was.h != h {
+              shell.only(shell.tell(p, i, draw.On.size, false, h, "", -1, update, show))
+            } else {
+              p
+            };
+            let p = if scrolls && was.y != y {
+              shell.only(shell.tell(p, i, draw.On.scroll, false, y, "", -1, update, show))
+            } else {
+              p
+            };
+            continue(p, i + 1, told)
+          }
+        }
+      };
+      continue(p, turns + 1)
+    }
+  }
+}
+
+// ----- The pointer -----
+
+// The box below the pointer has changed: tells those that it left and those that it came to.
+proc shell.hover(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let p = shell.laid(p, update, show);
+  let h = shell.hit(p, p.at.x, p.at.y);
+  let new = if p.at.inside && !h.shade { h.i } else { -1 };
+  let id = if new < 0 { 0 } else { view.id(p.v, new) };
+  if id == p.at.over || 2 <= p.at.held {
+    p
+  } else {
+    let old = shell.node_of(p, p.at.over);
+    let p = p with { at = p.at with { over = id, dirty = true } };
+    // Outwards from the old one, and from the new one: a box that has both in it stays as it is.
+    let p = loop (p: shell.Shell(S, M) = p, i: i64 = old, left: i64 = 10000) -> shell.Shell(S, M) {
+      let p = shell.laid(p, update, show);
+      if i < 0 || left <= 0 || view.inside(p.v, i, shell.node_of(p, id)) {
+        break(p)
+      } else {
+        let up = shell.parent(p, i);
+        let p = if shell.has(p, i, draw.On.leave) {
+          shell.only(shell.tell(p, i, draw.On.leave, false, 0, "", -1, update, show))
+        } else {
+          p
+        };
+        continue(p, up, left - 1)
+      }
+    };
+    loop (p: shell.Shell(S, M) = p, i: i64 = new, left: i64 = 10000) -> shell.Shell(S, M) {
+      let p = shell.laid(p, update, show);
+      if i < 0 || left <= 0 || view.inside(p.v, i, old) {
+        break(p)
+      } else {
+        let up = shell.parent(p, i);
+        let p = if shell.has(p, i, draw.On.enter) {
+          shell.only(shell.tell(p, i, draw.On.enter, false, 0, "", -1, update, show))
+        } else {
+          p
+        };
+        continue(p, up, left - 1)
+      }
+    }
+  }
+}
+
+// How far the pointer is from the left edge of the box around the one that is held, in pixels.
+fn shell.along(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, x: i64) -> i64 {
+  i64.shr_s(x - shell.box(p, shell.parent(p, i)).x + 32, 6)
+}
+
+// Tells the box that is held about the pointer.
+proc shell.tell_held(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), e: draw.On, x: i64, out: Bool,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Did(S, M) {
+  let i = shell.node_of(p, p.at.hold);
+  let near = shell.does(p, i, if p.at.held == 2 { draw.On.grab } else { draw.On.lift });
+  let box = if near < 0 { i } else { near };
+  let over = if out { -1 } else { shell.target(p, p.at.x, p.at.y, box) };
+  let number = shell.along(p, box, x);
+  shell.tell(p, i, e, true, number, "", over, update, show)
+}
+
+proc shell.release(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), out: Bool,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let p = if p.at.held == 2 || p.at.held == 4 {
+    let x = p.at.x;
+    shell.only(shell.tell_held(p, draw.On.drop, x, out, update, show))
+  } else {
+    p
+  };
+  p with { at = p.at with { held = 0, dirty = true } }
+}
+
+// Where the sign with the number `n` begins.
+fn shell.nth_sign(ref s: Str, n: i64, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if text.is_tail(Str.byte(s, i)) {
+      shell.nth_sign(s, n, i + 1)
+    } else if n <= 0 {
+      i
+    } else {
+      shell.nth_sign(s, n - 1, i + 1)
+    }
+  } else {
+    Str.len(s)
+  }
+}
+
+// Which place in the text of field `i` is nearest to a point.
+type shell.Byte(S: Own, M: Type) : Own { byte(p: shell.Shell(S, M), at: i64) }
+proc shell.byte_at(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, x: i64, y: i64
+) -> shell.Byte(S, M) {
+  match p {
+    shell(st, v, c, at, told, hurt, orders, urls, url) => {
+      let k = view.inner(st.d, v, i);
+      let secret = 0 <= view.has_fact(st.d, view.node(v, i), 16, 1);
+      match view.shown(st.d, v, i) {
+        shown(s, a, b, mark, end, sx, sy, hint) => match view.break_lines(
+          v, s, k.style, k.w, k.one
+        ) {
+          lines(v, lines) => {
+            let row = std.max(
+              std.min(i64.div(y - k.y + sy, std.max(k.line, 1)), vec.len(lines) - 1), 0
+            );
+            let l = view.get_line(lines, row);
+            vec.drop(lines);
+            let x = x - k.x + sx;
+            // `lo` is left of the point, and `hi` is not.
+            let r = loop (
+              v: view.View = v, lo: i64 = l.from, hi: i64 = l.to, left: i64 = 64
+            ) -> view.Wide {
+              let next = edit.next(s, lo);
+              if hi <= lo || left <= 0 {
+                break(view.Wide.wide(v, lo))
+              } else {
+                let half = edit.before(s, i64.div(lo + hi, 2) + 1);
+                let mid = if half <= lo { next } else { half };
+                match view.wide(v, s, l.from, mid, k.style) {
+                  wide(v, w) => if w <= x {
+                    continue(v, mid, hi, left - 1)
+                  } else if next < mid {
+                    continue(v, lo, edit.before(s, mid), left - 1)
+                  } else {
+                    // Between two signs: the nearer one.
+                    match view.wide(v, s, l.from, lo, k.style) {
+                      wide(v, w0) => break(
+                        view.Wide.wide(v, if x - w0 < w - x { lo } else { mid })
+                      ),
+                    }
+                  },
+                }
+              }
+            };
+            match r {
+              wide(v, n) => {
+                let n = if hint { 0 } else { n };
+                // For a text that is not to be seen `s` has a dot of 3 bytes for each sign.
+                let n = if secret && !hint {
+                  let e = view.edit_of(v.edits, view.id(v, i), 0);
+                  if 0 <= e && e < vec.len(v.edits) {
+                    shell.nth_sign(v.edits[e].text, i64.div(n, 3), 0)
+                  } else {
+                    n
+                  }
+                } else {
+                  n
+                };
+                Str.drop(s);
+                shell.Byte.byte(shell.Shell.shell(st, v, c, at, told, hurt, orders, urls, url), n)
+              },
+            }
+          },
+        },
+      }
+    },
+  }
+}
+
+// Where the caret of field `i` is, as a line without a width.
+type shell.Caret(S: Own, M: Type) : Own { caret(p: shell.Shell(S, M), b: layout.Box) }
+proc shell.caret(ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64) -> shell.Caret(S, M) {
+  match p {
+    shell(st, v, c, at, told, hurt, orders, urls, url) => {
+      let k = view.inner(st.d, v, i);
+      match view.shown(st.d, v, i) {
+        shown(s, a, b, mark, end, sx, sy, hint) => match view.break_lines(
+          v, s, k.style, k.w, k.one
+        ) {
+          lines(v, lines) => {
+            let row = view.line_of(lines, a, 0);
+            let l = view.get_line(lines, row);
+            vec.drop(lines);
+            match view.wide(v, s, l.from, std.min(a, l.to), k.style) {
+              wide(v, w) => {
+                Str.drop(s);
+                shell.Caret.caret(
+                  shell.Shell.shell(st, v, c, at, told, hurt, orders, urls, url),
+                  layout.Box.box(k.x - sx + w, k.y - sy + row * k.line, 0, k.line)
+                )
+              },
+            }
+          },
+        },
+      }
+    },
+  }
+}
+
+// ----- Scrolling -----
+
+// Whether node `i` scrolls down, or sideways, and how far it can.
+fn shell.room(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, down: Bool) -> i64 {
+  let n = layout.get_node(p.v.w.nodes, i);
+  let b = shell.box(p, i);
+  if look.bits(layout.get_look(p.v.w.looks, i).flow, if down { 11 } else { 10 }, 1) == 0 {
+    0
+  } else {
+    std.max(if down { n.inh - b.h } else { n.inw - b.w }, 0)
+  }
+}
+
+// Scrolls node `i` to a place.
+proc shell.scroll_to(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, x: i64, y: i64
+) -> shell.Shell(S, M) {
+  let id = view.id(p.v, i);
+  let s = view.scroll_of(p.v.scrolls, id, 0);
+  let x = std.max(std.min(x, shell.room(p, i, false)), 0);
+  let y = std.max(std.min(y, shell.room(p, i, true)), 0);
+  if s.x == x && s.y == y {
+    p
+  } else {
+    let new = view.Scroll.scroll(id, x, y, s.reach);
+    shell.moved(p with { v = p.v with { scrolls = view.set_scroll(p.v.scrolls, new, 0) } })
+  }
+}
+
+// Scrolls the nearest box from `i` outwards that can go that way.
+proc shell.scroll(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, dx: i64, dy: i64
+) -> shell.Shell(S, M) {
+  let k = loop (i: i64 = i, left: i64 = 10000) -> i64 {
+    if i < 0 || left <= 0 {
+      break(-1)
+    } else {
+      let s = view.scroll_of(p.v.scrolls, view.id(p.v, i), 0);
+      let down = (dy < 0 && 0 < s.y) || (0 < dy && s.y < shell.room(p, i, true));
+      let side = (dx < 0 && 0 < s.x) || (0 < dx && s.x < shell.room(p, i, false));
+      if down || side {
+        break(i)
+      } else if view.is_layer(p.v, i) {
+        break(-1)
+      } else {
+        continue(shell.parent(p, i), left - 1)
+      }
+    }
+  };
+  if k < 0 {
+    p
+  } else {
+    let s = view.scroll_of(p.v.scrolls, view.id(p.v, k), 0);
+    let p = shell.scroll_to(p, k, s.x + dx, s.y + dy);
+    p with { at = p.at with { done = true } }
+  }
+}
+
+// Scrolls all boxes around node `i` so that it can be seen.
+proc shell.reveal(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let id = view.id(p.v, i);
+  let first = shell.parent(p, i);
+  loop (p: shell.Shell(S, M) = p, k: i64 = first, left: i64 = 1000) -> shell.Shell(S, M) {
+    let p = shell.laid(p, update, show);
+    let i = shell.node_of(p, id);
+    if k < 0 || i < 0 || left <= 0 {
+      break(p)
+    } else {
+      let up = if view.is_layer(p.v, k) { -1 } else { shell.parent(p, k) };
+      let b = shell.box(p, i);
+      let r = shell.box(p, k);
+      // As little as possible; what is larger than the room shows its beginning.
+      let by = fn(at: i64, size: i64, from: i64, room: i64) => if at < from || room < size {
+        at - from
+      } else if from + room < at + size {
+        at + size - from - room
+      } else {
+        0
+      };
+      let s = view.scroll_of(p.v.scrolls, view.id(p.v, k), 0);
+      let x = if shell.room(p, k, false) == 0 { s.x } else { s.x + by(b.x, b.w, r.x, r.w) };
+      let y = if shell.room(p, k, true) == 0 { s.y } else { s.y + by(b.y, b.h, r.y, r.h) };
+      continue(shell.scroll_to(p, k, x, y), up, left - 1)
+    }
+  }
+}
+
+// ----- The focus -----
+
+// Tells the program that the user is done with what was typed.
+proc shell.commit(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  if p.at.typed {
+    let i = shell.focused(p);
+    let k = view.edit_of(p.v.edits, view.id(p.v, i), 0);
+    let p = p with { at = p.at with { typed = false } };
+    if 0 <= k && k < vec.len(p.v.edits) && shell.is_field(p, i) {
+      let said = Str.clone(p.v.edits[k].text);
+      shell.laid(
+        shell.only(shell.tell(p, i, draw.On.commit, true, 0, said, -1, update, show)), update, show
+      )
+    } else {
+      p
+    }
+  } else {
+    p
+  }
+}
+
+// Gives the focus to node `i`, or takes it away for -1.
+proc shell.give(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let id = if i < 0 { 0 } else { view.id(p.v, i) };
+  let old = shell.focused(p);
+  if old == i {
+    p
+  } else {
+    let p = shell.commit(p, update, show);
+    let i = shell.node_of(p, id);
+    let p = if i < 0 {
+      let old = shell.focused(p);
+      let p = shell.only(shell.tell(p, old, draw.On.blur, true, 0, "", -1, update, show));
+      p with { s = stage.set_focus(p.s, vec.new()) }
+    } else {
+      let path = draw.path(p.v.nodes, i);
+      match p {
+        shell(s, v, c, at, told, hurt, orders, urls, url) => shell.Shell.shell(
+          stage.move(s, path, update, show), v, c, at, told, hurt, orders, urls, url
+        ),
+      }
+    };
+    shell.laid(p, update, show)
+  }
+}
+
+// ----- What is typed -----
+
+// The text of field `i` is another one now.
+proc shell.changed(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let k = view.edit_of(p.v.edits, view.id(p.v, i), 0);
+  let p = p with { at = p.at with { typed = true, dirty = true, done = true } };
+  if 0 <= k && k < vec.len(p.v.edits) {
+    let said = Str.clone(p.v.edits[k].text);
+    let p = shell.only(shell.tell(p, i, draw.On.edit, true, 0, said, -1, update, show));
+    // The field shows what the program says, also when it did nothing about the text.
+    shell.laid(shell.moved(p), update, show)
+  } else {
+    p
+  }
+}
+
+fn shell.locked(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64) -> Bool {
+  stage.is(p.s.d, view.node(p.v, i), draw.Is.locked) == 1
+    || stage.is(p.s.d, view.node(p.v, i), draw.Is.off) == 1
+}
+
+// A field of one line has no ends of lines in it.
+fn shell.one_line(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    shell.one_line(if b == 10 || b == 13 { out } else { Str.push(out, b) }, s, i + 1)
+  } else {
+    out
+  }
+}
+fn shell.no_returns(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    shell.no_returns(
+      if b == 13 {
+        if text.byte_at(s, i + 1) == 10 { out } else { Str.push(out, 10) }
+      } else {
+        Str.push(out, b)
+      },
+      s, i + 1
+    )
+  } else {
+    out
+  }
+}
+
+// Puts a text into the field with the focus: `kind` as for `edit.replace`, and 9 for what an input method is still working on, with the caret `at` bytes in it.
+proc shell.write(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), said: Str, kind: i64, at: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let i = shell.focused(p);
+  if !shell.is_field(p, i) || shell.locked(p, i) {
+    Str.drop(said);
+    p
+  } else {
+    let clean = html.clean(said);
+    let new = if shell.field_kind(p, i) == 3 {
+      shell.no_returns("", clean, 0)
+    } else {
+      shell.one_line("", clean, 0)
+    };
+    Str.drop(clean);
+    match shell.editing(p, i) {
+      editing(p, k) => if kind == 9 {
+        let p = shell.edit(p, k, proc(e) => edit.compose(e, Str.clone(new), at));
+        Str.drop(new);
+        p with { at = p.at with { done = true } }
+      } else {
+        let working = if 0 <= k && k < vec.len(p.v.edits) { 0 <= p.v.edits[k].mark } else { false };
+        if Str.len(new) == 0 && !working {
+          Str.drop(new);
+          p
+        } else {
+          let p = shell.edit(p, k, proc(e) => edit.insert(e, Str.clone(new), kind));
+          Str.drop(new);
+          shell.changed(p, i, update, show)
+        }
+      },
+    }
+  }
+}
+
+// The caret goes to the line above or below, `by` lines further, as far to the right as it was.
+proc shell.vertical(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, k: i64, by: i64, more: Bool
+) -> shell.Shell(S, M) {
+  let goal = if 0 <= k && k < vec.len(p.v.edits) { p.v.edits[k].goal } else { -1 };
+  match shell.caret(p, i) {
+    caret(p, b) => {
+      let x = if goal < 0 { b.x } else { goal };
+      let line = view.inner(p.s.d, p.v, i).line;
+      match shell.byte_at(p, i, x, b.y + by * line + i64.div(line, 2)) {
+        // From the first line up it goes to the beginning, from the last one down to the end.
+        byte(p, n) => shell.edit(p, k, proc(e) => {
+          let same = n == e.at;
+          let end = Str.len(e.text);
+          let to = if !same { n } else if by < 0 { 0 } else { end };
+          edit.go(e, to, more) with { goal = x }
+        }),
+      }
+    },
+  }
+}
+
+// ----- Keys -----
+
+// The name of a key without `Ctrl+`, `Alt+`, `Shift+` and `Meta+`, which are 1, 2, 4 and 8 in `mods`.
+type shell.Key : Own { key(name: Str, mods: i64) }
+fn shell.key_of(ref s: Str, i: i64, mods: i64) -> shell.Key where 0 <= i decreases Str.len(s) - i {
+  let n = Str.len(s);
+  let is = fn(b: i64, long: i64) => i + long < n && text.byte_at(s, i) == b
+    && text.byte_at(s, i + long - 1) == '+';
+  if n <= i {
+    shell.Key.key("", mods)
+  } else if is('C', 5) {
+    shell.key_of(s, i + 5, i64.or(mods, 1))
+  } else if is('A', 4) {
+    shell.key_of(s, i + 4, i64.or(mods, 2))
+  } else if is('S', 6) {
+    shell.key_of(s, i + 6, i64.or(mods, 4))
+  } else if is('M', 5) {
+    shell.key_of(s, i + 5, i64.or(mods, 8))
+  } else {
+    shell.Key.key(text.slice(s, i, n), mods)
+  }
+}
+
+// What a key does to the text of a field.
+type shell.Doing {
+  nothing, // the field does nothing about it
+  handled, // there is nothing to do, and nobody else gets it either
+  go(to: i64, far: i64), // the caret: 0 left, 1 right, 2 up, 3 down; far 0 a sign, 1 a word, 2 the line, 3 everything
+  rub(forward: Bool, far: i64),
+  all,
+  copy,
+  cut,
+  paste,
+  undo(again: Bool),
+  split,
+}
+
+// On a Mac the words go with Alt and the ends with Meta, elsewhere both go with Ctrl.
+fn shell.doing(ref k: shell.Key, mac: Bool, kind: i64) -> shell.Doing {
+  let mods = i64.and(k.mods, 11);
+  let shift = i64.and(k.mods, 4) == 4;
+  let main = if mac { 8 } else { 1 };
+  let word = if mac { 2 } else { 1 };
+  let far = if mods == 0 {
+    0
+  } else if mods == word {
+    1
+  } else if mac && mods == 8 {
+    2
+  } else {
+    -1
+  };
+  let go = fn(to: i64, far: i64) => shell.Doing.go(to, far);
+  let none = shell.Doing.nothing;
+  match k.name {
+    "ArrowLeft" => if far < 0 { none } else { go(0, far) },
+    "ArrowRight" => if far < 0 { none } else { go(1, far) },
+    "ArrowUp" => if kind != 3 && far == 0 {
+      none
+    } else if far == 2 {
+      go(0, 3)
+    } else if far == 0 {
+      go(2, 0)
+    } else {
+      none
+    },
+    "ArrowDown" => if kind != 3 && far == 0 {
+      none
+    } else if far == 2 {
+      go(1, 3)
+    } else if far == 0 {
+      go(3, 0)
+    } else {
+      none
+    },
+    "Home" => if mods == 0 { go(0, 2) } else if mods == main { go(0, 3) } else { none },
+    "End" => if mods == 0 { go(1, 2) } else if mods == main { go(1, 3) } else { none },
+    "Backspace" => if far < 0 { none } else { shell.Doing.rub(false, far) },
+    "Delete" => if far < 0 { none } else { shell.Doing.rub(true, far) },
+    "Enter" => if kind == 3 && mods == 0 { shell.Doing.split } else { none },
+    "a" => if mods == main { shell.Doing.all } else if mac && mods == 1 { go(0, 2) } else { none },
+    "e" => if mac && mods == 1 { go(1, 2) } else { none },
+    "k" => if mac && mods == 1 { shell.Doing.rub(true, 2) } else { none },
+    "c" => if mods == main { shell.Doing.copy } else { none },
+    "x" => if mods == main { shell.Doing.cut } else { none },
+    "v" => if mods == main { shell.Doing.paste } else { none },
+    "z" => if mods == main { shell.Doing.undo(shift) } else { none },
+    "y" => if mods == main && !mac { shell.Doing.undo(true) } else { none },
+    _ => none,
+  }
+}
+
+// What is chosen goes to the clipboard, but not from a field whose text is not to be seen.
+proc shell.copied(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), k: i64, kind: i64
+) -> shell.Shell(S, M) {
+  let s = if 0 <= k && k < vec.len(p.v.edits) && kind != 2 {
+    edit.chosen(p.v.edits[k])
+  } else {
+    ""
+  };
+  if Str.len(s) == 0 {
+    Str.drop(s);
+    p
+  } else {
+    shell.order(p, 30, s)
+  }
+}
+
+proc shell.do(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, what: shell.Doing, more: Bool,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let locked = shell.locked(p, i);
+  let kind = shell.field_kind(p, i);
+  match shell.editing(p, i) {
+    editing(p, k) => {
+      let p = p with { at = p.at with { done = true } };
+      match what {
+        nothing => p,
+        handled => p,
+        go(to, far) => if to == 2 || to == 3 {
+          shell.vertical(p, i, k, if to == 2 { -1 } else { 1 }, more)
+        } else {
+          shell.edit(
+            p, k, proc(e) => if far == 0 {
+              if to == 0 { edit.left(e, more) } else { edit.right(e, more) }
+            } else if far == 1 && kind != 2 {
+              if to == 0 { edit.word_left(e, more) } else { edit.word_right(e, more) }
+            } else {
+              let n = Str.len(e.text);
+              let start = edit.line_start(e.text, e.at);
+              let end = edit.line_end(e.text, e.at);
+              edit.go(
+                e,
+                if far == 2 { if to == 0 { start } else { end } } else if to == 0 { 0 } else { n },
+                more
+              )
+            },
+          )
+        },
+        rub(forward, far) => if locked {
+          p
+        } else {
+          shell.changed(shell.edit(p, k, proc(e) => edit.rub(e, forward, far)), i, update, show)
+        },
+        all => shell.edit(p, k, proc(e) => {
+          let n = Str.len(e.text);
+          edit.choose(e, 0, n)
+        }),
+        copy => shell.copied(p, k, kind),
+        cut => {
+          let p = shell.copied(p, k, kind);
+          if locked || kind == 2 {
+            p
+          } else {
+            shell.changed(shell.edit(p, k, proc(e) => edit.erase(e)), i, update, show)
+          }
+        },
+        paste => if locked { p } else { shell.order(p, 31, "") },
+        undo(again) => if locked {
+          p
+        } else {
+          shell.changed(shell.edit(p, k, proc(e) => edit.undo(e, again)), i, update, show)
+        },
+        split => shell.write(p, "\n", 0, 0, update, show),
+      }
+    },
+  }
+}
+
+// Whether something waits for the key wherever the focus is: `ui.shortcut` or, for every key, `ui.listen`.
+fn shell.waits_for(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), ref asked: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].kind == 4 && Str.eq(v[i].asked, asked) { i } else { shell.waits_for(v, asked, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// The same from `i` on.
+fn shell.waits_after(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), ref asked: Str, i: i64) -> i64 {
+  if 0 <= i { shell.waits_for(v, asked, i) } else { -1 }
+}
+
+// Gives what waits with the number `i` its result.
+proc shell.finish(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, good: Bool, number: i64, x: i64,
+  y: i64, said: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let now = s.now;
+      shell.Shell.shell(
+        stage.finish_at(s, i, good, now, said, number, x, y, update, show), v, c,
+        at with { dirty = true }, told, hurt, orders, urls, url
+      )
+    },
+  }
+}
+
+// Tells all that listen to an event of the window: `asked` is its name, a space, and for a shortcut the key.
+proc shell.heard(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), asked: Str, ref said: Str, x: i64, y: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Did(S, M) {
+  // What listens goes to the end of the list when it was told, so that each is told once.
+  let many = vec.len(p.s.waits);
+  let r = loop (p: shell.Shell(S, M) = p, left: i64 = many, done: Bool = false) -> shell.Did(S, M) {
+    let i = shell.waits_for(p.s.waits, asked, 0);
+    if i < 0 || left <= 0 {
+      break(shell.Did.did(p, done))
+    } else {
+      let last = shell.waits_after(p.s.waits, asked, i + 1);
+      let p = shell.finish(p, i, true, 0, x, y, Str.clone(said), update, show);
+      if last < 0 { break(shell.Did.did(p, true)) } else { continue(p, left - 1, true) }
+    }
+  };
+  Str.drop(asked);
+  r
+}
+
+// Presses node `i`: what the program does about it, or else where the link leads.
+proc shell.press(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let k = stage.near(p.s.d, p.v.nodes, i, 11, 0, vec.len(p.v.nodes));
+  let k = if k < 0 { stage.near(p.s.d, p.v.nodes, i, 11, 1, vec.len(p.v.nodes)) } else { k };
+  let to = if k < 0 {
+    ""
+  } else {
+    let a = stage.fact(p.s.d, view.node(p.v, k), 11, 0);
+    if Str.len(a) == 0 {
+      Str.drop(a);
+      stage.fact(p.s.d, view.node(p.v, k), 11, 1)
+    } else {
+      a
+    }
+  };
+  match shell.tell(p, i, draw.On.press, true, 0, Str.clone(to), -1, update, show) {
+    did(p, done) => {
+      let p = p with { at = p.at with { done = true } };
+      if done || Str.len(to) == 0 {
+        Str.drop(to);
+        p
+      } else {
+        shell.order(p, 15, to)
+      }
+    },
+  }
+}
+
+// Does what the program did not do about a key.
+proc shell.key_default(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), ref name: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let i = shell.focused(p);
+  let field = shell.is_field(p, i) && stage.is(p.s.d, view.node(p.v, i), draw.Is.off) != 1;
+  let k = shell.key_of(name, 0, 0);
+  let what = if field {
+    shell.doing(k, p.at.mac, shell.field_kind(p, i))
+  } else {
+    shell.Doing.nothing
+  };
+  let more = i64.and(k.mods, 4) == 4;
+  let plain = k.mods == 0;
+  let enter = match k.name {
+    "Enter" => plain,
+    _ => false,
+  };
+  let tab = match k.name {
+    "Tab" => i64.and(k.mods, 11) == 0,
+    _ => false,
+  };
+  // How far a key scrolls: 1 a line, 2 a page, 3 to the end; downwards, or upwards below 0; and 10 a line sideways.
+  let far = if !plain && !(more && k.mods == 4) {
+    0
+  } else {
+    match k.name {
+      "ArrowDown" => 1,
+      "ArrowUp" => -1,
+      "ArrowRight" => 10,
+      "ArrowLeft" => -10,
+      "PageDown" => 2,
+      "PageUp" => -2,
+      " " => if more { -2 } else { 2 },
+      "End" => 3,
+      "Home" => -3,
+      _ => 0,
+    }
+  };
+  match k { key(s, mods) => Str.drop(s) }
+  match what {
+    nothing => {
+      let p = if tab || enter { shell.commit(p, update, show) } else { p };
+      let i = shell.focused(p);
+      let form = if field && enter { shell.does(p, i, draw.On.submit) } else { -1 };
+      if field && enter {
+        if form < 0 {
+          p
+        } else {
+          shell.after(shell.tell(p, form, draw.On.submit, false, 0, "", -1, update, show))
+        }
+      } else if enter && view.node(p.v, i).role == 4 {
+        shell.press(p, i, update, show)
+      } else {
+        let p = match p {
+          shell(s, v, c, at, told, hurt, orders, urls, url) => shell.Shell.shell(
+            stage.after_key(s, name, update, show), v, c, at, told, hurt, orders, urls, url
+          ),
+        };
+        // Nothing moved and nothing was sent: the picture is laid out as it was.
+        let still = 0 < vec.len(p.s.more.places) && shell.focused(p) == i;
+        let p = shell.laid(p, update, show);
+        if !still {
+          p with { at = p.at with { done = true } }
+        } else if far == 0 || field {
+          p
+        } else {
+          let from = if i < 0 {
+            let m = stage.modal(p.s.d, p.v.nodes, 0, -1);
+            if m < 0 { 0 } else { m }
+          } else {
+            i
+          };
+          let page = shell.box(p, 0).h;
+          let step = if far == 1 || far == 10 {
+            2560
+          } else if far == -1 || far == -10 {
+            -2560
+          } else if far == 2 {
+            page - 2560
+          } else if far == -2 {
+            2560 - page
+          } else if far == 3 {
+            1073741824
+          } else {
+            -1073741824
+          };
+          if far == 10 || far == -10 {
+            shell.scroll(p, from, step, 0)
+          } else {
+            shell.scroll(p, from, 0, step)
+          }
+        }
+      }
+    },
+    _ => shell.do(p, i, what, more, update, show),
+  }
+}
+
+proc shell.key(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), name: Str, again: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let escape = match name {
+    "Escape" => true,
+    _ => false,
+  };
+  if escape && (p.at.held == 2 || p.at.held == 4) {
+    Str.drop(name);
+    let p = shell.release(p, true, update, show);
+    p with { at = p.at with { done = true } }
+  } else {
+    let p = p with { at = p.at with { ring = true, dirty = true } };
+    match p {
+      shell(s, v, c, at, told, hurt, orders, urls, url) => match stage.tell_key(
+        s, name, again, update, show
+      ) {
+        told(s, done) => {
+          let p = shell.laid(
+            shell.Shell.shell(s, v, c, at with { done = done }, told, hurt, orders, urls, url),
+            update, show
+          );
+          let p = shell.only(shell.heard(p, "keydown ", name, 0, 0, update, show));
+          let p = shell.after(
+            shell.heard(p, Str.concat("keydown ", name), name, 0, 0, update, show)
+          );
+          let p = shell.laid(p, update, show);
+          let p = if p.at.done { p } else { shell.key_default(p, name, update, show) };
+          Str.drop(name);
+          p
+        },
+      },
+    }
+  }
+}
+
+// ----- What the pointer does -----
+
+// The next layer below the layer `i`, or -1.
+fn shell.layer_before(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64) -> i64
+  decreases i {
+  if i <= 0 { -1 } else if view.is_layer(p.v, i - 1) { i - 1 } else { shell.layer_before(p, i - 1) }
+}
+
+// A press outside of the topmost layer, and then of the one below it, wants them to go.
+proc shell.dismiss(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let first = shell.layer_before(p, vec.len(p.v.nodes));
+  loop (p: shell.Shell(S, M) = p, l: i64 = first) -> shell.Shell(S, M) {
+    let h = shell.hit(p, p.at.x, p.at.y);
+    if l < 0 {
+      break(p)
+    } else {
+      let beside = 0 <= view.has_fact(p.s.d, view.node(p.v, l), 19, 0)
+        || 0 < layout.fact(p.s.d, p.v.nodes, l, 19);
+      let shade = h.shade && h.i == l;
+      if !shade
+        && (view.inside(p.v, l, h.i) || (beside && view.inside(p.v, shell.parent(p, l), h.i))) {
+        break(p)
+      } else {
+        let dialog = view.node(p.v, l).role == 31;
+        match shell.tell(p, l, draw.On.dismiss, false, 0, "", -1, update, show) {
+          did(p, done) => {
+            let p = shell.laid(p, update, show);
+            if dialog && !done {
+              break(p)
+            } else {
+              continue(p, shell.layer_before(p, std.min(l, vec.len(p.v.nodes))))
+            }
+          },
+        }
+      }
+    }
+  }
+}
+
+type shell.Bar { bar(i: i64, down: Bool, b: layout.Box) }
+// The scroll bar at a place, of node `i` or one around it.
+fn shell.bar_at(
+  ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, x: i64, y: i64, left: i64
+) -> shell.Bar decreases left {
+  if i < 0 || left <= 0 {
+    shell.Bar.bar(-1, false, layout.nowhere())
+  } else {
+    let v = view.scroll_bar(p.v, i, true);
+    let h = view.scroll_bar(p.v, i, false);
+    if shell.within(v, x, y) {
+      shell.Bar.bar(i, true, v)
+    } else if shell.within(h, x, y) {
+      shell.Bar.bar(i, false, h)
+    } else if view.is_layer(p.v, i) {
+      shell.Bar.bar(-1, false, layout.nowhere())
+    } else {
+      shell.bar_at(p, shell.parent(p, i), x, y, left - 1)
+    }
+  }
+}
+
+fn shell.focusable_near(
+  ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, left: i64
+) -> i64 decreases left {
+  if i < 0 || left <= 0 {
+    -1
+  } else if stage.focusable(p.s.d, p.v.nodes, i) {
+    i
+  } else if view.node(p.v, i).role == 24 {
+    // A line gives the focus to its list. One below a field in which one types leaves it where it is.
+    let f = shell.focusable_near(p, shell.parent(p, i), left - 1);
+    if 0 <= f && view.node(p.v, f).role == 23 { f } else { -2 }
+  } else {
+    shell.focusable_near(p, shell.parent(p, i), left - 1)
+  }
+}
+
+proc shell.down(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), button: i64, presses: i64, more: Bool,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let x = p.at.x;
+  let y = p.at.y;
+  // The press that closes a dialog does nothing to what was below it.
+  let shade = shell.hit(p, x, y).shade;
+  let p = shell.dismiss(
+    p with { at = p.at with { ring = false, held = 0, dirty = true } }, update, show
+  );
+  let h = shell.hit(p, x, y);
+  if shade || h.shade || h.i < 0 {
+    p
+  } else if button != 0 {
+    shell.after(shell.tell(p, h.i, draw.On.menu, true, 0, "", -1, update, show))
+  } else {
+    let bar = shell.bar_at(p, h.i, x, y, 10000);
+    let hold = fn(p: shell.Shell(S, M), kind: i64, id: i64, x: i64, y: i64) => p with {
+      at = p.at with { held = kind, hold = id, fromx = x, fromy = y },
+    };
+    if 0 <= bar.i {
+      let id = view.id(p.v, bar.i);
+      hold(p, if bar.down { 6 } else { 7 }, id, x - bar.b.x, y - bar.b.y)
+    } else {
+      let id = view.id(p.v, h.i);
+      let f = shell.focusable_near(p, h.i, 10000);
+      let p = if f == -2 { p } else { shell.give(p, f, update, show) };
+      let i = shell.node_of(p, id);
+      let f = shell.focused(p);
+      if shell.is_field(p, f) && view.inside(p.v, f, i) {
+        let id = view.id(p.v, f);
+        match shell.editing(p, f) {
+          editing(p, k) => match shell.byte_at(p, f, x, y) {
+            byte(p, n) => {
+              let p = shell.edit(
+                p, k,
+                proc(e) => if presses < 2 {
+                  edit.go(e, n, more)
+                } else if presses == 2 {
+                  edit.word_at(e, n)
+                } else {
+                  edit.line_at(e, n)
+                },
+              );
+              hold(p, 5, id, x, y)
+            },
+          },
+        }
+      } else {
+        let grab = shell.does(p, i, draw.On.grab);
+        let r = if grab < 0 {
+          shell.Did.did(p, false)
+        } else {
+          let number = shell.along(p, grab, x);
+          shell.tell(p, i, draw.On.grab, true, number, "", -1, update, show)
+        };
+        match r {
+          did(p, done) => {
+            let p = shell.laid(p, update, show);
+            let i = shell.node_of(p, id);
+            let lifts = 0 <= shell.does(p, i, draw.On.lift);
+            hold(p, if done { 2 } else if lifts { 3 } else { 1 }, id, x, y)
+          },
+        }
+      }
+    }
+  }
+}
+
+proc shell.move(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), x: i64, y: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let p = p with {
+    at = p.at with { x = x, y = y, inside = true },
+    s = p.s with { more = p.s.more with { x = i64.shr_s(x, 6), y = i64.shr_s(y, 6) } },
+  };
+  let held = p.at.held;
+  let i = shell.node_of(p, p.at.hold);
+  let far = fn(d: i64) => 256 <= d || d <= -256;
+  if held == 0 || held == 1 {
+    shell.hover(p, update, show)
+  } else if held == 2 || held == 4 {
+    shell.only(shell.tell_held(p, draw.On.drag, x, false, update, show))
+  } else if held == 3 {
+    if far(x - p.at.fromx) || far(y - p.at.fromy) {
+      let from = p.at.fromx;
+      match shell.tell_held(p, draw.On.lift, from, true, update, show) {
+        did(p, done) => {
+          let p = shell.laid(
+            p with { at = p.at with { held = if done { 4 } else { 1 } } }, update, show
+          );
+          if done {
+            shell.only(shell.tell_held(p, draw.On.drag, x, false, update, show))
+          } else {
+            p
+          }
+        },
+      }
+    } else {
+      p
+    }
+  } else if held == 5 {
+    match shell.editing(p, std.max(i, 0)) {
+      editing(p, k) => match shell.byte_at(p, i, x, y) {
+        byte(p, n) => {
+          let same = if 0 <= k && k < vec.len(p.v.edits) { p.v.edits[k].at == n } else { true };
+          if same { p } else { shell.edit(p, k, proc(e) => edit.go(e, n, true)) }
+        },
+      },
+    }
+  } else {
+    // The other way round than `view.scroll_bar`.
+    let down = held == 6;
+    let b = shell.box(p, i);
+    let s = view.scroll_of(p.v.scrolls, view.id(p.v, i), 0);
+    let bar = view.scroll_bar(p.v, i, down);
+    let room = shell.room(p, i, down);
+    let free = if down { b.h - 256 - bar.h } else { b.w - 256 - bar.w };
+    let at = if down { y - p.at.fromy - b.y - 128 } else { x - p.at.fromx - b.x - 128 };
+    let to = i64.div(at * room, std.max(free, 1));
+    if down { shell.scroll_to(p, i, s.x, to) } else { shell.scroll_to(p, i, to, s.y) }
+  }
+}
+
+// The box around both nodes.
+fn shell.common(
+  ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), a: i64, b: i64, left: i64
+) -> i64 decreases left {
+  if a < 0 || b < 0 || left <= 0 || view.inside(p.v, a, b) {
+    if b < 0 { -1 } else { a }
+  } else {
+    shell.common(p, shell.parent(p, a), b, left - 1)
+  }
+}
+
+proc shell.up(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), presses: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let held = p.at.held;
+  let id = p.at.hold;
+  let p = shell.laid(shell.release(p, false, update, show), update, show);
+  let p = if 1 <= held && held != 4 && held < 6 {
+    let h = shell.hit(p, p.at.x, p.at.y);
+    let i = shell.common(p, shell.node_of(p, id), if h.shade { -1 } else { h.i }, 10000);
+    if i < 0 {
+      p
+    } else {
+      let id = view.id(p.v, i);
+      let p = shell.press(p, i, update, show);
+      if presses == 2 {
+        let p = shell.laid(p, update, show);
+        let i = shell.node_of(p, id);
+        shell.only(shell.tell(p, i, draw.On.twice, true, 0, "", -1, update, show))
+      } else {
+        p
+      }
+    }
+  } else {
+    p
+  };
+  shell.hover(p, update, show)
+}
+
+// ----- Effects -----
+
+type shell.Took(S: Own, M: Type) : Own { took(p: shell.Shell(S, M), todo: vec.Vec(stage.Todo)) }
+proc shell.take(ghost S: Own, ghost M: Type, p: shell.Shell(S, M)) -> shell.Took(S, M) {
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => match s {
+      stage(state, d, now, waits, focus, backs, wanted, trouble, more) => match more {
+        more(real, places, x, y, asked, todo) => shell.Took.took(
+          shell.Shell.shell(
+            stage.Stage.stage(
+              state, d, now, waits, focus, backs, wanted, trouble,
+              stage.More.more(real, places, x, y, asked, vec.new(stage.Todo))
+            ),
+            v, c, at, told, hurt, orders, urls, url
+          ),
+          todo
+        ),
+      },
+    },
+  }
+}
+
+fn shell.waiting(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i].due == id { i } else { shell.waiting(v, id, i + 1) } } else { -1 }
+}
+
+// Gives what waits under the number `id` its result; nothing happens when it waits no more.
+proc shell.answer(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), id: i64, good: Bool, number: i64, said: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let i = if id < 0 { shell.waiting(p.s.waits, id, 0) } else { -1 };
+  let clean = html.clean(said);
+  if i < 0 {
+    Str.drop(clean);
+    p
+  } else {
+    shell.finish(p, i, good, number, 0, 0, clean, update, show)
+  }
+}
+
+// The program is at another address now, and all that listen for it are told.
+proc shell.at_address(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let at = p.url;
+  let to = if 0 <= at && at < vec.len(p.urls) { Str.clone(p.urls[at]) } else { "" };
+  let p = shell.only(shell.heard(p, "popstate ", to, 0, 0, update, show));
+  Str.drop(to);
+  shell.scroll_to(shell.laid(p, update, show), 0, 0, 0)
+}
+
+fn shell.cut_urls(v: vec.Vec(Str), n: i64) -> vec.Vec(Str) decreases vec.len(v) {
+  if n < vec.len(v) && 0 < vec.len(v) {
+    match vec.take_last(v) {
+      removed(v, s) => {
+        Str.drop(s);
+        shell.cut_urls(v, n)
+      },
+    }
+  } else {
+    v
+  }
+}
+
+proc shell.go(ghost S: Own, ghost M: Type, p: shell.Shell(S, M), to: Str, new: Bool) -> shell.Shell(
+  S, M
+) {
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let n = if new { url + 1 } else { std.max(url, 0) };
+      let urls = vec.push(shell.cut_urls(urls, n), to);
+      let url = vec.len(urls) - 1;
+      shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url)
+    },
+  }
+}
+
+// Does the effects that need no system, and orders the others.
+proc shell.work(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  loop (p: shell.Shell(S, M) = p, rounds: i64 = 0) -> shell.Shell(S, M) {
+    let p = shell.laid(p, update, show);
+    if vec.len(p.s.more.todo) == 0 || 100 <= rounds {
+      break(p)
+    } else {
+      match shell.take(p) {
+        took(p, todo) => {
+          let p = loop (p: shell.Shell(S, M) = p, i: i64 = 0) -> shell.Shell(S, M) where 0 <= i {
+            if i < vec.len(todo) {
+              let kind = todo[i].kind;
+              let p = if kind == 5 {
+                let why = Str.concat(Str.concat("a window has no effect \"", todo[i].a), "\"");
+                shell.answer(p, todo[i].id, false, 0, why, update, show)
+              } else if kind == 12 || kind == 13 {
+                let p = shell.go(p, Str.clone(todo[i].a), kind == 12);
+                if kind == 12 { shell.at_address(p, update, show) } else { p }
+              } else if kind == 14 {
+                let to = std.max(std.min(p.url - todo[i].number, vec.len(p.urls) - 1), 0);
+                if to == p.url { p } else { shell.at_address(p with { url = to }, update, show) }
+              } else if kind == 16 || kind == 17 {
+                let p = shell.laid(p, update, show);
+                let k = stage.with_fact(p.s.d, p.v.nodes, -1, 3, todo[i].a, 0);
+                if k < 0 {
+                  p
+                } else if kind == 17 {
+                  shell.reveal(p, k, update, show)
+                } else if todo[i].number == 1 && shell.is_field(p, k) {
+                  match shell.editing(p, k) {
+                    editing(p, k) => shell.edit(p, k, proc(e) => {
+                      let n = Str.len(e.text);
+                      edit.choose(e, 0, n)
+                    }),
+                  }
+                } else {
+                  p
+                }
+              } else if kind == 1 || kind == 6 || kind == 10 || kind == 11 || kind == 15
+                || kind == 18 {
+                let new = stage.Todo.todo(
+                  kind, todo[i].id, todo[i].number, Str.clone(todo[i].name), Str.clone(todo[i].a),
+                  Str.clone(todo[i].b), Str.clone(todo[i].c)
+                );
+                p with { orders = vec.push(p.orders, new) }
+              } else {
+                p
+              };
+              continue(p, i + 1)
+            } else {
+              break(p)
+            }
+          };
+          vec.free_all(todo, stage.free_todo);
+          continue(p, rounds + 1)
+        },
+      }
+    }
+  }
+}
+
+// A timer that repeats and was late, because the computer slept, comes once and not for all the times that it missed.
+proc shell.caught_up(
+  ghost M: Type, v: vec.Vec(stage.Wait(M)), out: vec.Vec(stage.Wait(M)), now: i64
+) -> vec.Vec(stage.Wait(M)) {
+  loop (v: vec.Vec(stage.Wait(M)) = v, out: vec.Vec(stage.Wait(M)) = out) -> vec.Vec(
+    stage.Wait(M)
+  ) {
+    if vec.len(v) == 0 {
+      vec.free_all(v, fn(w) => stage.free_wait(w));
+      break(out)
+    } else {
+      match vec.pop(v) {
+        taken(v, w) => {
+          let late = 0 < w.every && 0 <= w.due && w.due + w.every <= now;
+          continue(v, vec.push(out, if late { w with { due = now } } else { w }))
+        },
+      }
+    }
+  }
+}
+
+proc shell.timers(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let now = p.s.now;
+  let p = p with {
+    s = p.s with {
+      waits = shell.caught_up(shell.caught_up(p.s.waits, vec.new(), now), vec.new(), now),
+    },
+  };
+  let many = vec.len(p.s.waits);
+  loop (p: shell.Shell(S, M) = p, left: i64 = many) -> shell.Shell(S, M) {
+    let i = stage.due(p.s.waits, now, 0, -1, 0);
+    if i < 0 || left <= 0 {
+      break(p)
+    } else {
+      continue(shell.finish(p, i, true, 0, 0, 0, "", update, show), left - 1)
+    }
+  }
+}
+
+// ----- Pictures -----
+
+// Something moves by itself, so that the next picture is another one.
+fn shell.moving(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> Bool {
+  draw.get(p.s.d, draw.MOVING()) == 1 || p.v.eases.moving
+}
+
+type shell.Drawn : Own { drawn(v: view.View, c: paint.Canvas, hurt: vec.Vec(paint.Area)) }
+
+// Paints what is different on the canvas.
+proc shell.frame(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let screen = p.at.screen;
+  let width = p.at.width;
+  let height = p.at.height;
+  let anew = p.at.fresh || draw.get(p.s.d, draw.MOVING()) == 1;
+  let p = p with {
+    s = p.s with { d = draw.ready(p.s.d, p.s.now, width, height, i64.and(screen, 7)) },
+  };
+  let p = if anew { p with { s = stage.redraw(p.s, show) } } else { shell.moved(p) };
+  let p = shell.hover(shell.work(p, update, show), update, show);
+  let p = shell.laid(p, update, show);
+  let now = shell.now(p);
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let v = view.record(s.d, v, now);
+      let areas = if at.fresh {
+        vec.push(vec.new(paint.Area), paint.all(c))
+      } else {
+        view.changed(v)
+      };
+      let r = loop (
+        v: view.View = v, c: paint.Canvas = c, hurt: vec.Vec(paint.Area) = hurt, i: i64 = 0
+      ) -> shell.Drawn where 0 <= i {
+        if i < vec.len(areas) {
+          let a = paint.meet(areas[i], paint.all(c));
+          if paint.is_empty(a) {
+            continue(v, c, hurt, i + 1)
+          } else {
+            match view.paint(s.d, v, c, a) {
+              painted(v, c) => continue(v, c, view.add_area(hurt, a, 0), i + 1),
+            }
+          }
+        } else {
+          break(shell.Drawn.drawn(v, c, hurt))
+        }
+      };
+      vec.drop(areas);
+      match r {
+        drawn(v, c, hurt) => shell.Shell.shell(
+          s, v, c, at with { fresh = false, dirty = false }, told, hurt, orders, urls, url
+        ),
+      }
+    },
+  }
+}
+
+// How many milliseconds from `now` on nothing has to be done: 0 when there is another picture to show, -1 when only an event can change something.
+fn shell.rest(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), now: i64) -> i64 {
+  if p.at.dirty || p.at.fresh || shell.moving(p) {
+    0
+  } else {
+    let i = stage.due(p.s.waits, 4611686018427387903, 0, -1, 0);
+    let timer = if 0 <= i && i < vec.len(p.s.waits) {
+      std.max(p.s.waits[i].due - now, 1)
+    } else {
+      -1
+    };
+    let blinks = p.at.awake && shell.is_field(p, shell.focused(p));
+    let blink = 530 - i64.rem(std.max(now - p.at.blink, 0), 530);
+    if !blinks { timer } else if timer < 0 { blink } else { std.min(timer, blink) }
+  }
+}
+
+// How the pointer looks: the numbers of `look.pointer`, 0 for an arrow, 1 a hand, 2 for text.
+fn shell.pointer_of(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M), i: i64, left: i64) -> i64
+  decreases left {
+  if i < 0 || left <= 0 {
+    0
+  } else {
+    let own = look.bits(layout.get_look(p.v.w.looks, i).flow, 56, 3);
+    if own != 0 {
+      own
+    } else if view.node(p.v, i).role == 9 {
+      2
+    } else {
+      shell.pointer_of(p, shell.parent(p, i), left - 1)
+    }
+  }
+}
+fn shell.pointer(ghost S: Own, ghost M: Type, ref p: shell.Shell(S, M)) -> i64 {
+  let held = p.at.held;
+  if held == 6 || held == 7 || !p.at.inside {
+    0
+  } else if held == 5 {
+    2
+  } else {
+    let i = shell.node_of(p, if held < 2 { p.at.over } else { p.at.hold });
+    if held < 2 && 0 <= shell.bar_at(p, i, p.at.x, p.at.y, 10000).i {
+      0
+    } else {
+      let k = shell.pointer_of(p, i, 10000);
+      if held == 4 && (k == 3 || k == 0) { 4 } else { k }
+    }
+  }
+}
+
+// ----- One event -----
+
+// The window has another size or the user another taste.
+proc shell.resized(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), width: i64, height: i64, scale: f64,
+  screen: i64, mac: Bool
+) -> shell.Shell(S, M) {
+  match p {
+    shell(s, v, c, at, told, hurt, orders, urls, url) => {
+      let width = std.max(std.min(width, 16384), 1);
+      let height = std.max(std.min(height, 16384), 1);
+      let scale = if 0.25 <=. scale && scale <=. 8.0 { scale } else { 1.0 };
+      let side = fn(n: i64) => std.max(
+        std.min(f64.to_i64(f64.from_i64(n) *. scale +. 0.5), 16384), 1
+      );
+      let same = side(width) == c.w && side(height) == c.h;
+      let c = if same {
+        c
+      } else {
+        paint.drop(c);
+        paint.canvas(side(width), side(height), 255)
+      };
+      let v = if at.scale ==. scale {
+        v
+      } else {
+        v with { w = v.w with { f = face.forget(v.w.f, scale) } }
+      };
+      let all = paint.all(c);
+      vec.drop(hurt);
+      shell.moved(
+        shell.Shell.shell(
+          s, v, c,
+          at with {
+            width = width,
+            height = height,
+            scale = scale,
+            screen = screen,
+            mac = mac,
+            fresh = true,
+            dirty = true,
+          },
+          told, vec.push(vec.new(paint.Area), all), orders, urls, url
+        ),
+      )
+    },
+  }
+}
+
+// After every event: the effects, and what has to happen when the focus is somewhere else.
+proc shell.settled(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let p = shell.work(p, update, show);
+  let i = shell.focused(p);
+  let id = if i < 0 { 0 } else { view.id(p.v, i) };
+  if id == p.at.focus {
+    p
+  } else {
+    let now = p.s.now;
+    let p = p with { at = p.at with { focus = id, blink = now, typed = false, dirty = true } };
+    if i < 0 || !p.at.ring {
+      p
+    } else {
+      let p = shell.reveal(p, i, update, show);
+      let i = shell.node_of(p, id);
+      if shell.is_field(p, i) && shell.field_kind(p, i) != 3 {
+        match shell.editing(p, i) {
+          editing(p, k) => shell.edit(p, k, proc(e) => {
+            let n = Str.len(e.text);
+            edit.choose(e, 0, n)
+          }),
+        }
+      } else {
+        p
+      }
+    }
+  }
+}
+
+// Someone who does not see the screen uses node `i`.
+proc shell.used(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), i: i64, what: i64, said: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  if i < 0 || vec.len(p.v.nodes) <= i {
+    Str.drop(said);
+    p
+  } else {
+    let id = view.id(p.v, i);
+    let p = if stage.focusable(p.s.d, p.v.nodes, i) { shell.give(p, i, update, show) } else { p };
+    let i = shell.node_of(p, id);
+    if what == 0 {
+      Str.drop(said);
+      shell.press(p, i, update, show)
+    } else if what == 2 && shell.is_field(p, i) && !shell.locked(p, i) {
+      match shell.editing(p, i) {
+        editing(p, k) => {
+          let p = shell.edit(p, k, proc(e) => {
+            let n = Str.len(e.text);
+            edit.choose(e, 0, n)
+          });
+          shell.write(p, said, 0, 0, update, show)
+        },
+      }
+    } else {
+      Str.drop(said);
+      p
+    }
+  }
+}
+
+proc shell.step(
+  ghost S: Own, ghost M: Type, p: shell.Shell(S, M), event: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> shell.Shell(S, M) {
+  let kind = draw.word(event, 0);
+  let now = std.max(draw.word(event, 8), p.s.now);
+  let a = draw.word(event, 16);
+  let b = draw.word(event, 24);
+  let c = draw.word(event, 32);
+  let d = draw.word(event, 40);
+  let said = text.slice(event, 48, Str.len(event));
+  Str.drop(event);
+  let p = p with { s = stage.at_time(p.s, now), at = p.at with { done = false } };
+  if kind == shell.SIZE() {
+    Str.drop(said);
+    let p = shell.resized(p, draw.low(a), i64.shr_u(a, 32), f64.from_bits(b), c, d == 1);
+    let w = p.at.width;
+    let h = p.at.height;
+    let none = "";
+    let p = shell.only(shell.heard(p, "resize ", none, w, h, update, show));
+    Str.drop(none);
+    p
+  } else if kind == shell.FRAME() {
+    Str.drop(said);
+    shell.settled(shell.frame(p, update, show), update, show)
+  } else {
+    // An event is for the picture that is laid out.
+    let p = shell.laid(p, update, show);
+    let at = fn(p: shell.Shell(S, M)) => p with {
+      at = p.at with { x = a, y = b, inside = true },
+      s = p.s with { more = p.s.more with { x = i64.shr_s(a, 6), y = i64.shr_s(b, 6) } },
+    };
+    let p = if kind == shell.MOVE() {
+      Str.drop(said);
+      shell.move(p, a, b, update, show)
+    } else if kind == shell.DOWN() {
+      Str.drop(said);
+      shell.down(at(p), c, i64.and(d, 255), 256 <= d, update, show)
+    } else if kind == shell.UP() {
+      Str.drop(said);
+      if c == 0 { shell.up(at(p), d, update, show) } else { p }
+    } else if kind == shell.LEAVE() {
+      Str.drop(said);
+      if p.at.held < 2 {
+        shell.hover(p with { at = p.at with { inside = false } }, update, show)
+      } else {
+        p
+      }
+    } else if kind == shell.WHEEL() {
+      Str.drop(said);
+      let h = shell.hit(p, a, b);
+      let p = if d == 0 { p } else { shell.scroll(p, h.i, 0, d) };
+      let p = shell.laid(p, update, show);
+      if c == 0 {
+        p
+      } else {
+        let h = shell.hit(p, a, b);
+        shell.scroll(p, h.i, c, 0)
+      }
+    } else if kind == shell.KEY() {
+      shell.key(p, said, a, update, show)
+    } else if kind == shell.TYPED() {
+      shell.write(p, said, 1, 0, update, show)
+    } else if kind == shell.WORKED() {
+      shell.write(p, said, 9, a, update, show)
+    } else if kind == shell.PASTED() {
+      shell.write(p, said, 0, 0, update, show)
+    } else if kind == shell.AWAKE() {
+      Str.drop(said);
+      let p = if a == 1 { p } else { shell.release(p, true, update, show) };
+      let now = p.s.now;
+      p with { at = p.at with { awake = a == 1, blink = now, dirty = true } }
+    } else if kind == shell.TIME() {
+      Str.drop(said);
+      let p = shell.timers(p, update, show);
+      // The caret comes and goes.
+      let blinks = p.at.awake && shell.is_field(p, shell.focused(p));
+      if blinks { p with { at = p.at with { dirty = true } } } else { p }
+    } else if kind == shell.ANSWER() {
+      shell.answer(p, a, b == 1, c, said, update, show)
+    } else if kind == shell.USED() {
+      shell.used(p, a, b, said, update, show)
+    } else if kind == shell.ADDRESS() {
+      shell.at_address(shell.go(p, said, true), update, show)
+    } else {
+      Str.drop(said);
+      p
+    };
+    shell.settled(p, update, show)
+  }
+}

@@ -1,0 +1,352 @@
+// A window without a system: `std/ui/shell.vow`. Everything is done with the events that a system sends, at places on the screen.
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/io.vow";
+import "std/ui.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/face.vow";
+import "std/ui/edit.vow";
+import "std/ui/view.vow";
+import "std/ui/picture.vow";
+import "std/ui/shell.vow";
+
+type Model : Own { model(name: Str, note: Str, more: i64, ticks: i64, chosen: i64, sure: Bool, was: Str) }
+type Msg { more, name, note, tick, save, saved, load, loaded, failed, ask, close, pick(n: i64), old, other, help }
+
+type P : Own { p(p: shell.Shell(Model, Msg), ok: Bool) }
+
+fn instead(old: Str, ref new: Str) -> Str {
+  Str.drop(old);
+  Str.clone(new)
+}
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.shortcut(ui.done(Model, Msg, Model.model("", "one\ntwo", 0, 0, -1, false, "")), "help", "Ctrl+h", Msg.help)
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match m {
+    more => ui.done(Model, Msg, s with { more = s.more + 1 }),
+    name => {
+      ui.done(Model, Msg, s with { name = instead(s.name, input.text) })
+    },
+    note => {
+      ui.done(Model, Msg, s with { note = instead(s.note, input.text) })
+    },
+    tick => ui.done(Model, Msg, s with { ticks = s.ticks + 1 }),
+    save => ui.after(ui.store(ui.done(Model, Msg, s), "name", "Ane"), "soon", 500, Msg.tick),
+    saved => ui.done(Model, Msg, s),
+    load => ui.stored(ui.done(Model, Msg, s), "name", Msg.loaded, Msg.failed),
+    loaded => {
+      ui.done(Model, Msg, s with { was = instead(s.was, input.text) })
+    },
+    failed => {
+      ui.done(Model, Msg, s with { was = Str.concat(s.was, "nothing") })
+    },
+    ask => ui.done(Model, Msg, s with { sure = true }),
+    close => ui.done(Model, Msg, s with { sure = false }),
+    pick(n) => ui.done(Model, Msg, s with { chosen = n }),
+    old => ui.load(ui.done(Model, Msg, s), "https://vow.example/"),
+    other => ui.done(Model, Msg, s),
+    help => ui.done(Model, Msg, s with { ticks = 100 }),
+  }
+}
+
+fn rows(d: draw.Draw(Msg), ref id: Str, c: i64, i: i64, to: i64) -> draw.Draw(Msg) where 0 <= i decreases to - i {
+  if i < to {
+    let d = kit.line(d, id, i, 10000, 24, i == c, Msg.pick(i), fn(d) => draw.text(d, $"Row {i}"));
+    rows(d, id, c, i + 1, to)
+  } else {
+    d
+  }
+}
+fn free_model(m: Model) -> Unit {
+  match m {
+    model(name, note, more, ticks, chosen, sure, was) => {
+      Str.drop(name);
+      Str.drop(note);
+      Str.drop(was)
+    },
+  }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  draw.box(d, look.pad(look.col(12), 16), fn(d) => {
+    let d = kit.button(d, kit.Kind.plain, "More", Msg.more);
+    let d = draw.text(d, $"more {s.more}");
+    let d = kit.field(d, kit.asks("name", "Name"), s.name, Msg.name);
+    let d = draw.done(
+      draw.on(
+        draw.value(
+          draw.typed(
+            draw.name(draw.open(d, draw.Role.field, look.tall(look.full(look.plain()), look.px(66))), "Note"),
+            draw.Typed.lines(3)
+          ), s.note
+        ), draw.On.edit, Msg.note
+      )
+    );
+    let d = kit.button(d, kit.Kind.plain, "Save", Msg.save);
+    let d = kit.button(d, kit.Kind.plain, "Load", Msg.load);
+    let d = kit.button(d, kit.Kind.plain, "Ask", Msg.ask);
+    let d = kit.button(d, kit.Kind.plain, "Open", Msg.old);
+    let c = s.chosen;
+    let id = "rows";
+    let d = kit.list(d, "rows", "Rows", 10000, 24, look.px(144), c, fn(x) => Msg.pick(x.i), fn(d, from, to) => rows(d, id, c, std.max(from, 0), to));
+    Str.drop(id);
+    if s.sure {
+      kit.dialog(d, "sure", "Sure?", Msg.close, fn(d) => kit.button(d, kit.Kind.plain, "Yes", Msg.close))
+    } else {
+      d
+    }
+  })
+}
+proc main() {}
+
+// ----- Doing something -----
+
+proc ev(x: P, kind: i64, wait: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> P {
+  match x { p(p, ok) => {
+    let now = p.s.now + wait;
+    let p = shell.step(p, shell.event(kind, now, a, b, c, d, said), update, show);
+    P.p(p, ok)
+  } }
+}
+// Another picture; what is on the canvas is what all of it drawn anew would be.
+proc frame(x: P) -> P {
+  match ev(x, shell.FRAME(), 16, 0, 0, 0, 0, "") { p(p, ok) => match p { shell(s, v, c, at, told, hurt, orders, urls, url) => {
+    let new = paint.canvas(c.w, c.h, 255);
+    let all = paint.all(new);
+    match view.paint(s.d, v, new, all) { painted(v, new) => {
+      let a = picture.rows(c);
+      let b = picture.rows(new);
+      let same = Str.eq(a, b);
+      if !same { io.print_str("the canvas is not what a new one is\n") }
+      Str.drop(a);
+      Str.drop(b);
+      paint.drop(new);
+      P.p(shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url), ok && same)
+    } }
+  } } }
+}
+proc begun() -> P {
+  let p = P.p(shell.start("", "", init, face.built()), true);
+  frame(ev(p, shell.SIZE(), 1, i64.or(400, i64.shl(700, 32)), f64.to_bits(1.0), 0, 0, ""))
+}
+proc finish(x: P) -> Bool {
+  match frame(x) { p(p, ok) => {
+    let quiet = Str.len(p.s.trouble) == 0;
+    shell.free(p, fn(s) => free_model(s));
+    ok && quiet
+  } }
+}
+proc must(x: P, what: Str, is: Bool) -> P {
+  if !is { print_line($"not so: {what}") }
+  Str.drop(what);
+  match x { p(p, ok) => P.p(p, ok && is) }
+}
+// The middle of what has this role and this name.
+type Spot { spot(x: i64, y: i64) }
+proc spot(ref x: P, role: draw.Role, name: Str) -> Spot {
+  let i = stage.find_from(x.p.s.d, x.p.v.nodes, draw.role_number(role), name, -1, 0);
+  if i < 0 { print_line($"there is no {name}") }
+  Str.drop(name);
+  let b = layout.get_box(x.p.v.w.boxes, i);
+  Spot.spot(b.x + i64.div(b.w, 2), b.y + i64.div(b.h, 2))
+}
+proc click(x: P, at: Spot, times: i64) -> P {
+  let x = ev(x, shell.MOVE(), 5, at.x, at.y, 0, 0, "");
+  ev(ev(x, shell.DOWN(), 5, at.x, at.y, 0, times, ""), shell.UP(), 5, at.x, at.y, 0, times, "")
+}
+proc press(x: P, name: Str) -> P {
+  let at = spot(x, draw.Role.button, name);
+  click(x, at, 1)
+}
+proc key(x: P, name: Str) -> P { ev(x, shell.KEY(), 5, 0, 0, 0, 0, name) }
+proc typed(x: P, s: Str) -> P { ev(x, shell.TYPED(), 5, 0, 0, 0, 0, s) }
+proc in_name(x: P) -> P {
+  let at = spot(x, draw.Role.field, "Name");
+  click(x, at, 1)
+}
+proc name_is(x: P, want: Str) -> P {
+  let same = Str.eq(x.p.s.state.name, want);
+  if !same { print_line($"the name is {x.p.s.state.name}") }
+  must(x, want, same)
+}
+// Whether there is an order of this kind with this text first.
+fn ordered(ref v: vec.Vec(stage.Todo), kind: i64, ref a: Str, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].kind == kind && Str.eq(v[i].a, a) { i } else { ordered(v, kind, a, i + 1) }
+  } else {
+    -1
+  }
+}
+proc orders(x: P, kind: i64, a: Str) -> P {
+  let i = ordered(x.p.orders, kind, a, 0);
+  let what = $"order {kind} {a}";
+  Str.drop(a);
+  must(x, what, 0 <= i)
+}
+
+proc sees(x: P, role: draw.Role, name: Str) -> P {
+  let i = stage.find_from(x.p.s.d, x.p.v.nodes, draw.role_number(role), name, -1, 0);
+  must(x, name, 0 <= i)
+}
+
+// ----- Tests -----
+
+proc test.a_button_is_pressed_where_it_was_taken() -> Bool {
+  let x = press(press(begun(), "More"), "More");
+  let n = x.p.s.state.more;
+  let x = must(x, "two", n == 2);
+  // The button that goes down on it and up elsewhere presses nothing.
+  let at = spot(x, draw.Role.button, "More");
+  let x = ev(x, shell.DOWN(), 5, at.x, at.y, 0, 1, "");
+  let x = ev(ev(x, shell.MOVE(), 5, at.x, at.y + 6400, 0, 0, ""), shell.UP(), 5, at.x, at.y + 6400, 0, 1, "");
+  let n = x.p.s.state.more;
+  finish(must(x, "still two", n == 2))
+}
+
+proc test.keys_press_buttons_and_tab_goes_round() -> Bool {
+  let x = key(key(key(begun(), "Tab"), "Enter"), " ");
+  let n = x.p.s.state.more;
+  let ring = x.p.at.ring;
+  let x = must(must(x, "two by the keys", n == 2), "the focus is shown", ring);
+  let x = typed(key(frame(x), "Tab"), "Ane");
+  let x = key(name_is(x, "Ane"), "Shift+Tab");
+  let x = key(x, "Enter");
+  let n = x.p.s.state.more;
+  let x = key(must(x, "three", n == 3), "Ctrl+h");
+  let n = x.p.s.state.ticks;
+  finish(must(x, "a shortcut", n == 100))
+}
+
+proc test.text_is_typed_chosen_and_taken_back() -> Bool {
+  let x = typed(typed(in_name(begun()), "Ane"), " Holm");
+  let x = key(key(name_is(x, "Ane Holm"), "Ctrl+Shift+ArrowLeft"), "Backspace");
+  let x = key(name_is(x, "Ane "), "Ctrl+z");
+  let x = key(name_is(x, "Ane Holm"), "Ctrl+Shift+z");
+  let x = name_is(x, "Ane ");
+  // As in a page, a field of one line leaves out the end of a line. A letter of three bytes is one step.
+  let x = typed(x, "\u{304b}\nb");
+  let x = key(name_is(x, "Ane \u{304b}b"), "ArrowLeft");
+  let x = key(x, "Backspace");
+  let x = name_is(x, "Ane b");
+  // Two presses choose a word.
+  let at = spot(x, draw.Role.field, "Name");
+  let i = shell.focused(x.p);
+  let b = layout.get_box(x.p.v.w.boxes, i);
+  let x = click(x, Spot.spot(b.x + 1000, at.y), 1);
+  finish(name_is(typed(click(x, Spot.spot(b.x + 1000, at.y), 2), "Bo"), "Bo b"))
+}
+
+proc test.a_field_of_many_lines() -> Bool {
+  let at = begun();
+  let where = spot(at, draw.Role.field, "Note");
+  let x = key(key(click(at, where, 1), "Ctrl+Home"), "ArrowDown");
+  let x = key(typed(x, "a"), "Enter");
+  let want = "one\na\ntwo";
+  let same = Str.eq(x.p.s.state.note, want);
+  Str.drop(want);
+  finish(must(x, "a line more", same))
+}
+
+proc test.the_clipboard() -> Bool {
+  let x = key(key(typed(in_name(begun()), "Ane"), "Ctrl+a"), "Ctrl+c");
+  let x = key(orders(x, 30, "Ane"), "Ctrl+x");
+  let x = key(name_is(x, ""), "Ctrl+v");
+  let x = orders(x, 31, "");
+  let x = ev(x, shell.PASTED(), 5, 0, 0, 0, 0, "Bo\nHolm");
+  finish(name_is(x, "BoHolm"))
+}
+
+proc test.an_input_method_shows_what_it_works_on() -> Bool {
+  let x = typed(in_name(begun()), "a");
+  let x = frame(ev(x, shell.WORKED(), 5, 1, 0, 0, 0, "k"));
+  let x = frame(ev(x, shell.WORKED(), 5, 3, 0, 0, 0, "\u{304b}"));
+  // The program hears of the text when it is done.
+  let x = typed(x, "\u{304b}");
+  let x = name_is(x, "a\u{304b}");
+  let x = ev(ev(x, shell.WORKED(), 5, 1, 0, 0, 0, "n"), shell.WORKED(), 5, 0, 0, 0, 0, "");
+  finish(name_is(x, "a\u{304b}"))
+}
+
+proc test.a_list_of_ten_thousand() -> Bool {
+  let x = begun();
+  let n = vec.len(x.p.v.nodes);
+  let x = must(x, "only some lines are there", n < 150);
+  let at = spot(x, draw.Role.choices, "Rows");
+  let x = frame(ev(x, shell.WHEEL(), 5, at.x, at.y, 0, 5000 * 24 * 64, ""));
+  let x = click(x, at, 1);
+  let c = x.p.s.state.chosen;
+  let x = must(x, "a line in the middle", 5000 <= c && c < 5006);
+  let x = key(frame(x), "ArrowDown");
+  let d = x.p.s.state.chosen;
+  let x = key(must(x, "the next one", d == c + 1), "End");
+  let d = x.p.s.state.chosen;
+  let x = frame(must(x, "the last one", d == 9999));
+  finish(sees(x, draw.Role.choice, "Row 9999"))
+}
+proc test.a_dialog_goes_away_with_escape() -> Bool {
+  let x = frame(press(begun(), "Ask"));
+  let sure = x.p.s.state.sure;
+  let x = must(x, "it is there", sure);
+  // What lies below it gets nothing.
+  let x = click(x, Spot.spot(40 * 64, 30 * 64), 1);
+  let n = x.p.s.state.more;
+  let x = must(x, "nothing below it is pressed", n == 0);
+  let x = if x.p.s.state.sure { x } else { frame(press(x, "Ask")) };
+  let x = key(x, "Escape");
+  let sure = x.p.s.state.sure;
+  finish(must(x, "it is gone", !sure))
+}
+
+proc test.effects_and_timers() -> Bool {
+  let x = orders(press(begun(), "Save"), 10, "name");
+  let x = ev(x, shell.TIME(), 400, 0, 0, 0, 0, "");
+  let n = x.p.s.state.ticks;
+  let x = ev(must(x, "not yet", n == 0), shell.TIME(), 100, 0, 0, 0, 0, "");
+  let n = x.p.s.state.ticks;
+  let x = press(must(x, "a timer", n == 1), "Load");
+  let name = "name";
+  let i = ordered(x.p.orders, 6, name, 0);
+  Str.drop(name);
+  let id = if 0 <= i && i < vec.len(x.p.orders) { x.p.orders[i].id } else { 0 };
+  let x = ev(x, shell.ANSWER(), 5, id, 1, 0, 0, "Ane");
+  // An answer comes once; a second one is for nobody.
+  let x = ev(x, shell.ANSWER(), 5, id, 1, 0, 0, "Bo");
+  let want = "Ane";
+  let same = Str.eq(x.p.s.state.was, want);
+  Str.drop(want);
+  finish(orders(press(must(x, "what was stored", same), "Open"), 15, "https://vow.example/"))
+}
+
+// Someone who does not see the screen.
+proc test.things_are_used_by_their_number() -> Bool {
+  let x = begun();
+  let name = "Name";
+  let i = stage.find_from(x.p.s.d, x.p.v.nodes, draw.role_number(draw.Role.field), name, -1, 0);
+  Str.drop(name);
+  let x = name_is(ev(x, shell.USED(), 5, i, 2, 0, 0, "Ane"), "Ane");
+  let more = "More";
+  let i = stage.find_from(x.p.s.d, x.p.v.nodes, draw.role_number(draw.Role.button), more, -1, 0);
+  Str.drop(more);
+  let x = ev(x, shell.USED(), 5, i, 0, 0, 0, "");
+  let n = x.p.s.state.more;
+  let x = ev(ev(must(x, "pressed", n == 1), shell.USED(), 5, 100000, 0, 0, 0, ""), shell.USED(), 5, -1, 2, 0, 0, "x");
+  finish(x)
+}
+
+proc size(x: P, w: i64, h: i64, scale: f64) -> P {
+  frame(ev(x, shell.SIZE(), 5, i64.or(w, i64.shl(h, 32)), f64.to_bits(scale), 1, 0, ""))
+}
+// Sizes that a system could send while a window is closed or moved to another screen.
+proc test.odd_sizes() -> Bool {
+  let x = size(begun(), 0, 0, 1.0);
+  let x = size(size(size(x, 1, 1, 2.0), 3000, 10, 1.0), 10, 3000, 1.25);
+  finish(size(x, 400, 700, 0.0 /. 0.0))
+}

@@ -533,7 +533,9 @@ proc view.arrange(
       let nodes = draw.flat(d);
       let faces = face.tidy(layout.finish(w));
       let dark = draw.in_dark(d);
-      let eases = view.next_eases(eases);
+      // Laid out again without having been drawn: the picture before is still the same one.
+      let eases = if vec.len(dress) == 0 { view.again(eases) } else { view.next_eases(eases) };
+      vec.drop(dress);
       loop (
         faces: face.Faces = faces, eases: view.Eases = eases,
         scrolls: vec.Vec(view.Scroll) = scrolls, turn: i64 = 0
@@ -560,7 +562,7 @@ proc view.arrange(
                 } else {
                   break(
                     view.View.view(
-                      nodes, view.inlines(nodes, w), ids, tops, dress, eases, ops, turns, was,
+                      nodes, view.inlines(nodes, w), ids, tops, vec.new(), eases, ops, turns, was,
                       scrolls, edits, text, dark
                     )
                   )

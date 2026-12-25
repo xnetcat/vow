@@ -1712,6 +1712,22 @@ proc layout.stands(
   }
 }
 
+// A picture that is higher than the window: the outermost box is as high as the window and scrolls.
+fn layout.page(ghost F: Own, w: layout.Work(F), height: i64) -> layout.Work(F) {
+  let b = layout.get_box(w.boxes, 0);
+  let n = layout.get_node(w.nodes, 0);
+  let l = layout.get_look(w.looks, 0);
+  w with {
+    boxes = layout.set_box(w.boxes, 0, b with { h = height }),
+    nodes = layout.set_node(w.nodes, 0, n with { inw = b.w, inh = std.max(b.h, n.inh) }),
+    looks = if 0 < vec.len(w.looks) {
+      vec.set(w.looks, 0, l with { flow = i64.or(l.flow, 2048) })
+    } else {
+      w.looks
+    },
+  }
+}
+
 // Lays out the whole picture for a window of `width` by `height` 64ths of a pixel. `scrolled(i)` says how far node `i` is scrolled to the right and down. Afterwards `boxes` has the
 // places in the window, and `clips` what of each can be seen. A box that scrolls less far than it is told has its content at the end.
 proc layout.run(
@@ -1722,5 +1738,6 @@ proc layout.run(
   let w = w with { width = width, height = height };
   let w = layout.place(d, v, w, 0, width, -1, -1, measure);
   let w = if w.out < height { layout.place(d, v, w, 0, width, height, height, measure) } else { w };
+  let w = if height < w.out { layout.page(w, height) } else { w };
   layout.stands(d, v, w, scrolled, measure)
 }

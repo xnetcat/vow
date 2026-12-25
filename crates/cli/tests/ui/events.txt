@@ -1,0 +1,62 @@
+// Put after a program of `examples/ui/` by crates/cli/tests/view.rs: STEPS events made of the number SEED go into it, and after each fourth the canvas is compared with a new one.
+
+proc ev(p: shell.Shell(Model, Msg), kind: i64, now: i64, a: i64, b: i64, c: i64, d: i64, s: Str) -> shell.Shell(Model, Msg) {
+  shell.step(p, shell.event(kind, now, a, b, c, d, s), update, show)
+}
+proc same(p: shell.Shell(Model, Msg)) -> shell.Did(Model, Msg) {
+  match p { shell(s, v, c, at, told, hurt, orders, urls, url) => {
+    let new = paint.canvas(c.w, c.h, 255);
+    let all = paint.all(new);
+    match view.paint(s.d, v, new, all) { painted(v, new) => {
+      let a = picture.rows(c); let b = picture.rows(new);
+      let ok = Str.eq(a, b);
+      Str.drop(a); Str.drop(b); paint.drop(new);
+      shell.Did.did(shell.Shell.shell(s, v, c, at, told, hurt, orders, urls, url), ok)
+    } }
+  } }
+}
+proc names(i: i64) -> Str {
+  if i == 0 { "Tab" } else if i == 1 { "Shift+Tab" } else if i == 2 { "Enter" } else if i == 3 { " " } else if i == 4 { "ArrowDown" } else if i == 5 { "ArrowUp" }
+  else if i == 6 { "ArrowLeft" } else if i == 7 { "ArrowRight" } else if i == 8 { "Escape" } else if i == 9 { "Home" } else if i == 10 { "End" } else if i == 11 { "Backspace" }
+  else if i == 12 { "Ctrl+a" } else if i == 13 { "Ctrl+x" } else if i == 14 { "Ctrl+z" } else if i == 15 { "Ctrl+Shift+z" } else if i == 16 { "Shift+ArrowLeft" } else if i == 17 { "Ctrl+k" }
+  else if i == 18 { "PageDown" } else if i == 19 { "Shift+ArrowDown" } else if i == 20 { "Delete" } else if i == 21 { "Ctrl+ArrowLeft" } else { "a" }
+}
+proc main() -> i64 {
+  let p = shell.start("", "", start, face.built());
+  let p = ev(p, shell.SIZE(), 1, i64.or(900, i64.shl(700, 32)), f64.to_bits(1.0), 0, 0, "");
+  let p = ev(p, shell.FRAME(), 2, 0, 0, 0, 0, "");
+  loop (p: shell.Shell(Model, Msg) = p, i: i64 = 0, r: i64 = SEED, now: i64 = 10, bad: i64 = 0) -> i64 {
+    if STEPS <= i || 0 < bad {
+      print_line($"{i} {bad} nodes {vec.len(p.v.nodes)} orders {vec.len(p.orders)}");
+      shell.free(p, fn(s) => free_model(s));
+      break(bad)
+    } else {
+      let r = table.mix(r + 1);
+      let k = i64.and(i64.shr_u(r, 5), 31);
+      let x = i64.and(i64.shr_u(r, 10), 65535);
+      let y = i64.and(i64.shr_u(r, 26), 65535);
+      let x = i64.rem(x, std.max(p.at.width * 64, 1));
+      let y = i64.rem(y, std.max(p.at.height * 64, 1));
+      let z = i64.and(i64.shr_u(r, 42), 1023);
+      let now = now + i64.rem(z, 40);
+      let p = if k < 8 { ev(p, shell.MOVE(), now, x, y, 0, 0, "") }
+        else if k < 14 { let p = ev(p, shell.DOWN(), now, x, y, 0, 1 + i64.rem(z, 3), ""); ev(p, shell.UP(), now, x, y, 0, 1 + i64.rem(z, 3), "") }
+        else if k < 16 { ev(p, shell.DOWN(), now, x, y, i64.rem(z, 5) * 0, 1, "") }
+        else if k < 17 { ev(p, shell.UP(), now, x, y, 0, 1, "") }
+        else if k < 24 { ev(p, shell.KEY(), now, 0, 0, 0, 0, names(i64.rem(z, 23))) }
+        else if k < 26 { ev(p, shell.TYPED(), now, 0, 0, 0, 0, if i64.rem(z, 3) == 0 { "Aar \u{e6}h" } else if i64.rem(z, 3) == 1 { "7" } else { "a@b.dk\nx" }) }
+        else if k == 26 { ev(p, shell.WHEEL(), now, x, y, 0, (z - 500) * 64, "") }
+        else if k == 27 { ev(p, shell.WORKED(), now, i64.rem(z, 4), 0, 0, 0, if i64.rem(z, 2) == 0 { "" } else { "\u{304b}n" }) }
+        else if k == 28 { ev(p, shell.TIME(), now + 300, 0, 0, 0, 0, "") }
+        else if k == 29 { if i64.rem(z, 4) == 0 { ev(p, shell.SIZE(), now, i64.or(300 + z, i64.shl(200 + z, 32)), f64.to_bits(if i64.rem(z, 3) == 0 { 1.5 } else { 1.0 }), i64.rem(z, 4), 0, "") } else { ev(p, shell.LEAVE(), now, 0, 0, 0, 0, "") } }
+        else if k == 30 { ev(p, shell.DOWN(), now, x, y, 2, 1, "") }
+        else { ev(p, shell.USED(), now, i64.rem(z, 400), i64.rem(z, 3), 0, 0, "5") };
+      let p = ev(p, shell.FRAME(), now + 1, 0, 0, 0, 0, "");
+      if i64.rem(i, 4) == 0 {
+        match same(p) { did(p, ok) => {
+          if !ok { print_line($"differs after {i}, event {k} {z}") }
+          continue(p, i + 1, r, now + 1, if ok { 0 } else { 1 }) } }
+      } else { continue(p, i + 1, r, now + 1, 0) }
+    }
+  }
+}
