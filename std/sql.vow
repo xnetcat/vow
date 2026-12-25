@@ -1,0 +1,839 @@
+// Databases: one interface for std/sqlite.vow, std/postgres.vow and whatever else answers queries.
+// `import "std/sql.vow";`
+//
+//   let ok(c) = sqlite.open("shop.db") else { .. };
+//   let who = sql.with(sql.none(), sql.of_int(7));
+//   let r = sql.first(c, "select id, name from users where id = ?", who, User.columns(), User.of_row, User.free);
+//   sql.close(c);
+//
+// Values never become part of the text of a query: they are parameters, `?` or `?1` in every database. A name that a
+// program chooses, such as that of a table, goes through `sql.quoted`.
+//
+// ----- The contract for rows -----
+//
+// A type `T` is a row when it has these three, which one writes by hand or gets from `derive (row)`:
+//
+//   fn T.columns() -> Str                                 // "id integer not null, name text not null, score real"
+//   proc T.to_row(ref x: T) -> vec.Vec(sql.Value)         // the fields in the order of `T.columns`
+//   proc T.of_row(ref r: sql.Rows, row: i64) -> sql.As(T) // row number `row` of `r`
+//
+// `T.columns` has for each field its name, its type (`integer`, `real`, `text`, `blob` or `any`) and `not null` unless
+// it may be null, with commas between them: it can stand in a `create table`, and a query is checked against it. A
+// field number `k` of a type `F` is read by `sql.field(r, row, k, F.of_value)`, and written by `F.to_value(x.f)`, where
+//
+//   fn F.to_value(ref x: F) -> sql.Value,  fn F.of_value(ref v: sql.Value) -> sql.As(F)
+//
+// are for the types of the language and the library `sql.of_int`, `sql.read_int` and so on: see "Fields" below.
+
+import "std/chan.vow";
+import "std/float.vow";
+import "std/fun.vow";
+import "std/option.vow";
+import "std/shared.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Values -----
+
+// What a cell holds. A text is a string of bytes, UTF-8 when the program that wrote it says so.
+type sql.Value : Own {
+  null,
+  int(value: i64),
+  real(value: f64),
+  text(value: Str),
+  blob(value: Str),
+} derive (free, clone, eq, show)
+
+// A field with bytes that are no text.
+type sql.Blob : Own { blob(bytes: Str) } derive (free, clone, eq, show)
+
+fn sql.is_null(ref v: sql.Value) -> Bool {
+  match v {
+    null => true,
+    _ => false,
+  }
+}
+
+// ----- Parameters -----
+
+fn sql.none() -> vec.Vec(sql.Value) { vec.new() }
+
+// The parameters `args` and one more.
+fn sql.with(args: vec.Vec(sql.Value), v: sql.Value) -> vec.Vec(sql.Value) { vec.push(args, v) }
+
+fn sql.free_values(v: vec.Vec(sql.Value)) -> Unit { vec.free_all(v, sql.Value.free) }
+
+// ----- Errors -----
+
+type sql.Kind {
+  wrong,        // the text of the query, a name or a parameter
+  unique,       // a key that is there already
+  constraint,   // another rule of the schema: `not null`, `check`, a foreign key
+  busy,         // somebody else has the lock, or the transactions exclude each other: try again
+  mismatch,     // a value that does not fit the type it is read as
+  refused,      // no permission, wrong password
+  full,         // no space
+  damaged,      // the file or an answer is not what it should be
+  lost,         // no connection, or an error of input and output: this connection is over
+  unsupported,
+} derive (eq, show)
+
+type sql.Error : Own { error(kind: sql.Kind, why: Str) } derive (free, clone, show)
+
+fn sql.fault(kind: sql.Kind, why: Str) -> sql.Error { sql.Error.error(kind, why) }
+
+// The text for people, `unique: users.email is there already`. It frees `e`.
+fn sql.message(e: sql.Error) -> Str {
+  let error(kind, why) = e;
+  let s = $"{kind}: {why}";
+  Str.drop(why);
+  s
+}
+
+type sql.Done : Own { ok, error(e: sql.Error) }
+
+type sql.Count : Own { ok(value: i64), error(e: sql.Error) }
+
+// ----- Results -----
+
+// `count` rows with the columns `names`: the cells of the first row, then those of the second. `order[k]` is the column
+// that belongs to field `k` of the type that is read from it. `changed`: how many rows were inserted, changed or
+// deleted. `last`: the number of the row that was inserted last, where the database has such numbers.
+type sql.Rows : Own {
+  rows(
+    names: vec.Vec(Str), cells: vec.Vec(sql.Value), order: vec.Vec(i64), count: i64, changed: i64,
+    last: i64
+  ),
+} derive (free, clone, show)
+
+type sql.Answer : Own { ok(rows: sql.Rows), error(e: sql.Error) }
+
+fn sql.answer_free(a: sql.Answer) -> Unit {
+  match a {
+    ok(r) => sql.Rows.free(r),
+    error(e) => sql.Error.free(e),
+  }
+}
+
+fn sql.wrong(kind: sql.Kind, why: Str) -> sql.Answer { sql.Answer.error(sql.fault(kind, why)) }
+
+fn sql.no_rows(changed: i64, last: i64) -> sql.Rows {
+  sql.Rows.rows(vec.new(), vec.new(), vec.new(), 0, changed, last)
+}
+
+fn sql.identity(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) decreases n - i {
+  if i < n { sql.identity(vec.push(v, i), i + 1, n) } else { v }
+}
+
+// Rows whose fields are the columns in their order.
+fn sql.rows_of(names: vec.Vec(Str), cells: vec.Vec(sql.Value), count: i64) -> sql.Rows {
+  let n = vec.len(names);
+  sql.Rows.rows(names, cells, sql.identity(vec.new(), 0, n), count, 0, 0)
+}
+
+// Where the cell for field `k` of row `row` is; -1 when there is none.
+fn sql.place(ref r: sql.Rows, row: i64, k: i64) -> i64 {
+  let width = vec.len(r.names);
+  if row in 0..r.count && k in 0..vec.len(r.order) {
+    let at = row * width + r.order[k];
+    if at in 0..vec.len(r.cells) { at } else { -1 }
+  } else {
+    -1
+  }
+}
+
+fn sql.cell(ref r: sql.Rows, row: i64, k: i64) -> sql.Value {
+  let at = sql.place(r, row, k);
+  if at in 0..vec.len(r.cells) { sql.Value.clone(r.cells[at]) } else { sql.Value.null }
+}
+
+// ----- Fields -----
+
+// A value of the program, or why the cell does not fit it.
+type sql.As(T: Own) : Own { ok(value: T), error(why: Str) }
+
+fn sql.expected(ghost T: Own, ref v: sql.Value, what: Str) -> sql.As(T) {
+  let is = match v {
+    null => "null",
+    int(n) => "a whole number",
+    real(x) => "a real number",
+    text(s) => "a text",
+    blob(s) => "a blob",
+  };
+  let why = $"{what} is expected and {is} is there";
+  let _ = Str.drop(what);
+  let _ = Str.drop(is);
+  sql.As.error(why)
+}
+
+// Field `k` of row `row`, as `read` understands it. The message says which column does not fit.
+proc sql.field(
+  ghost T: Own, ref r: sql.Rows, row: i64, k: i64, read: proc(ref v: sql.Value) -> sql.As(T)
+) -> sql.As(T) {
+  let at = sql.place(r, row, k);
+  if at in 0..vec.len(r.cells) && k in 0..vec.len(r.order) {
+    match read(r.cells[at]) {
+      ok(x) => sql.As.ok(x),
+      error(why) => {
+        let column = r.order[k];
+        let s = if column in 0..vec.len(r.names) {
+          $"{r.names[column]}: {why}"
+        } else {
+          Str.clone(why)
+        };
+        Str.drop(why);
+        sql.As.error(s)
+      },
+    }
+  } else {
+    sql.As.error($"row {row} has no field {k}")
+  }
+}
+
+fn sql.of_int(n: i64) -> sql.Value { sql.Value.int(n) }
+
+fn sql.of_real(x: f64) -> sql.Value { sql.Value.real(x) }
+
+// 1 or 0: SQLite has no other truth values, and Postgres reads them as such.
+fn sql.of_bool(b: Bool) -> sql.Value { sql.Value.int(if b { 1 } else { 0 }) }
+
+fn sql.of_str(ref s: Str) -> sql.Value { sql.Value.text(Str.clone(s)) }
+
+fn sql.of_blob(ref b: sql.Blob) -> sql.Value { sql.Value.blob(Str.clone(b.bytes)) }
+
+proc sql.of_option(
+  ghost T: Type, o: option.Option(T), to: proc(x: T) -> sql.Value
+) -> sql.Value {
+  match o {
+    none => sql.Value.null,
+    some(x) => to(x),
+  }
+}
+
+proc sql.of_owned(
+  ghost T: Own, ref o: option.Owned(T), to: proc(ref x: T) -> sql.Value
+) -> sql.Value {
+  match o {
+    none => sql.Value.null,
+    some(x) => to(x),
+  }
+}
+
+fn sql.read_int(ref v: sql.Value) -> sql.As(i64) {
+  match v {
+    int(n) => sql.As.ok(n),
+    _ => sql.expected(v, "a whole number"),
+  }
+}
+
+fn sql.read_real(ref v: sql.Value) -> sql.As(f64) {
+  match v {
+    real(x) => sql.As.ok(x),
+    int(n) => sql.As.ok(f64.from_i64(n)),
+    _ => sql.expected(v, "a number"),
+  }
+}
+
+fn sql.read_bool(ref v: sql.Value) -> sql.As(Bool) {
+  match v {
+    int(0) => sql.As.ok(false),
+    int(1) => sql.As.ok(true),
+    _ => sql.expected(v, "0 or 1"),
+  }
+}
+
+fn sql.read_str(ref v: sql.Value) -> sql.As(Str) {
+  match v {
+    text(s) => sql.As.ok(Str.clone(s)),
+    _ => sql.expected(v, "a text"),
+  }
+}
+
+fn sql.read_blob(ref v: sql.Value) -> sql.As(sql.Blob) {
+  match v {
+    blob(s) => sql.As.ok(sql.Blob.blob(Str.clone(s))),
+    _ => sql.expected(v, "a blob"),
+  }
+}
+
+proc sql.read_option(
+  ghost T: Type, ref v: sql.Value, read: proc(ref v: sql.Value) -> sql.As(T)
+) -> sql.As(option.Option(T)) {
+  if sql.is_null(v) {
+    sql.As.ok(option.Option.none())
+  } else {
+    match read(v) {
+      ok(x) => sql.As.ok(option.Option.some(x)),
+      error(why) => sql.As.error(why),
+    }
+  }
+}
+
+proc sql.read_owned(
+  ghost T: Own, ref v: sql.Value, read: proc(ref v: sql.Value) -> sql.As(T)
+) -> sql.As(option.Owned(T)) {
+  if sql.is_null(v) {
+    sql.As.ok(option.Owned.none())
+  } else {
+    match read(v) {
+      ok(x) => sql.As.ok(option.Owned.some(x)),
+      error(why) => sql.As.error(why),
+    }
+  }
+}
+
+// ----- Names -----
+
+fn sql.quoted_from(out: Str, ref name: Str, i: i64) -> Str
+  where 0 <= i decreases Str.len(name) - i {
+  if i < Str.len(name) {
+    let b = name[i];
+    // A zero byte ends the text of a query in Postgres; no database has a name with one.
+    let out = if b == 0 {
+      out
+    } else if b == '"' {
+      Str.concat(out, "\"\"")
+    } else {
+      text.push_byte(out, b)
+    };
+    sql.quoted_from(out, name, i + 1)
+  } else {
+    Str.push(out, '"')
+  }
+}
+
+// `name` as SQL writes a name, whatever is in it: `"a ""b"""`.
+fn sql.quoted(ref name: Str) -> Str { sql.quoted_from("\"", name, 0) }
+
+// Whether a byte belongs to a name that stands without quotes. Bytes from 128 on are letters of UTF-8.
+fn sql.in_name(b: i64) -> Bool {
+  b in 'a'..='z' || b in 'A'..='Z' || b in '0'..='9' || b == '_' || b == '$' || 128 <= b
+}
+
+// The end of the name that begins at `i`.
+fn sql.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if sql.in_name(s[i]) { sql.name_end(s, i + 1) } else { i } } else { i }
+}
+
+// The names in the text of `T.columns()`: the first word of each part.
+proc sql.names(ref columns: Str) -> vec.Vec(Str) {
+  loop (i: i64 = 0, out: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) where 0 <= i {
+    let from = text.skip(columns, i, true);
+    if from in 0..Str.len(columns) {
+      let out = vec.push(out, text.slice(columns, from, sql.name_end(columns, from)));
+      match text.find_byte(columns, ',', from) {
+        some(at) => if 0 <= at && at < Str.len(columns) {
+          continue(at + 1, out)
+        } else {
+          break(out)
+        },
+        none => break(out),
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+fn sql.index_of(ref names: vec.Vec(Str), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(names) - i {
+  if i < vec.len(names) {
+    if text.same_ignoring_case(names[i], name) { i } else { sql.index_of(names, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// `r` with its fields in the order of `columns`, whatever the order in the query was. A column that is missing is an error;
+// one that nobody wants is not.
+proc sql.fit(r: sql.Rows, ref columns: Str) -> sql.Answer {
+  let rows(names, cells, order, count, changed, last) = r;
+  vec.drop(order);
+  let want = sql.names(columns);
+  let order = loop (i: i64 = 0, order: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) where 0 <= i {
+    if i < vec.len(want) {
+      continue(i + 1, vec.push(order, sql.index_of(names, want[i], 0)))
+    } else {
+      break(order)
+    }
+  };
+  let missing = loop (i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(order) && i < vec.len(want) {
+      if order[i] < 0 { break(Str.clone(want[i])) } else { continue(i + 1) }
+    } else {
+      break("")
+    }
+  };
+  vec.free_all(want, Str.drop);
+  let r = sql.Rows.rows(names, cells, order, count, changed, last);
+  if missing == "" || count == 0 {
+    Str.drop(missing);
+    sql.Answer.ok(r)
+  } else {
+    sql.Rows.free(r);
+    let why = $"the query has no column `{missing}`";
+    Str.drop(missing);
+    sql.wrong(sql.Kind.mismatch, why)
+  }
+}
+
+// ----- Connections -----
+
+// What a driver is asked. `begin(write)` with `true` gets the right to write at once, where there is such a thing.
+// `check` answers `ok` when the connection can be used again by somebody else; it ends a transaction that is open.
+type sql.Ask : Own {
+  query(q: Str, args: vec.Vec(sql.Value)),
+  script(text: Str),
+  begin(write: Bool),
+  commit,
+  rollback,
+  check,
+}
+
+// A connection to a database. Several threads may use one: they take turns. It is closed once, by `sql.close`.
+type sql.Conn : Own { conn(ask: fun.Proc(sql.Ask, sql.Answer)) }
+
+// A connection over a driver with the state `S`.
+proc sql.conn(
+  ghost S: Own, state: S, answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer), free: proc(s: S)
+) -> sql.Conn {
+  sql.Conn.conn(
+    fun.new(
+      shared.new(state), proc(ref c: shared.Cell(S), a: sql.Ask) => shared.use(c, a, answer),
+      proc(c: shared.Cell(S)) => shared.drop(c, free)
+    )
+  )
+}
+
+// Ends the connection, and with it a transaction that was not ended by a commit.
+proc sql.close(c: sql.Conn) {
+  let conn(ask) = c;
+  fun.drop(ask)
+}
+
+type sql.Opened : Own { ok(c: sql.Conn), error(e: sql.Error) }
+
+proc sql.ask(ref c: sql.Conn, a: sql.Ask) -> sql.Answer { fun.call(c.ask, a) }
+
+// ----- Queries -----
+
+// Runs one statement and gives its rows as they are.
+proc sql.run(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.Answer {
+  sql.ask(c, sql.Ask.query(Str.clone(q), args))
+}
+
+// Runs one statement: how many rows it inserted, changed or deleted.
+proc sql.exec(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.Count {
+  let r = sql.run(c, q, args)?;
+  let n = r.changed;
+  sql.Rows.free(r);
+  sql.Count.ok(n)
+}
+
+// Runs all statements of a text, separated by `;`, without parameters.
+proc sql.script(ref c: sql.Conn, ref text: Str) -> sql.Done {
+  let r = sql.ask(c, sql.Ask.script(Str.clone(text)))?;
+  sql.Rows.free(r);
+  sql.Done.ok
+}
+
+type sql.All(T: Own) : Own { ok(rows: vec.Vec(T)), error(e: sql.Error) }
+
+type sql.First(T: Own) : Own { ok(found: option.Owned(T)), error(e: sql.Error) }
+
+// All rows of a query as values of `T`. The columns are found by their names.
+proc sql.all(
+  ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
+  read: proc(ref r: sql.Rows, row: i64) -> sql.As(T), free: proc(x: T)
+) -> sql.All(T) {
+  let r = match sql.run(c, q, args) {
+    ok(r) => sql.fit(r, columns),
+    error(e) => sql.Answer.error(e),
+  };
+  Str.drop(columns);
+  let r = r?;
+  let all = loop (i: i64 = 0, out: vec.Vec(T) = vec.with_capacity(r.count)) -> sql.All(T) {
+    if i < r.count {
+      match read(r, i) {
+        ok(x) => continue(i + 1, vec.push(out, x)),
+        error(why) => {
+          vec.drain(out, free);
+          break(sql.All.error(sql.fault(sql.Kind.mismatch, why)))
+        },
+      }
+    } else {
+      break(sql.All.ok(out))
+    }
+  };
+  sql.Rows.free(r);
+  all
+}
+
+// The first row of a query, or `none`.
+proc sql.first(
+  ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
+  read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
+) -> sql.First(T) {
+  let r = match sql.run(c, q, args) {
+    ok(r) => sql.fit(r, columns),
+    error(e) => sql.Answer.error(e),
+  };
+  Str.drop(columns);
+  let r = r?;
+  let found = if 0 < r.count {
+    match read(r, 0) {
+      ok(x) => sql.First.ok(option.Owned.some(x)),
+      error(why) => sql.First.error(sql.fault(sql.Kind.mismatch, why)),
+    }
+  } else {
+    sql.First.ok(option.Owned.none())
+  };
+  sql.Rows.free(r);
+  found
+}
+
+// The one value of a query such as `select count(*) from t`; `null` when there is no row.
+type sql.One : Own { ok(value: sql.Value), error(e: sql.Error) }
+
+proc sql.one(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.One {
+  let r = sql.run(c, q, args)?;
+  let v = sql.cell(r, 0, 0);
+  sql.Rows.free(r);
+  sql.One.ok(v)
+}
+
+// The same for a whole number; an error for anything else.
+proc sql.number(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.Count {
+  let v = sql.one(c, q, args)?;
+  let r = sql.read_int(v);
+  sql.Value.free(v);
+  match r {
+    ok(n) => sql.Count.ok(n),
+    error(why) => sql.Count.error(sql.fault(sql.Kind.mismatch, why)),
+  }
+}
+
+// `insert into TABLE (NAMES) values (?, ..)` for the columns of `T.columns()`.
+proc sql.insert_text(ref table: Str, ref columns: Str) -> Str {
+  let names = sql.names(columns);
+  let t = sql.quoted(table);
+  let head = std.append(std.append("insert into ", t), " (");
+  let both = loop (i: i64 = 0, head: Str = head, marks: Str = "") -> Str where 0 <= i {
+    if i < vec.len(names) {
+      let comma = if 0 < i { ", " } else { "" };
+      let head = std.append(Str.concat(head, comma), sql.quoted(names[i]));
+      let marks = Str.concat(Str.concat(marks, comma), "?");
+      Str.drop(comma);
+      continue(i + 1, head, marks)
+    } else {
+      break(std.append(std.append(Str.concat(head, ") values ("), marks), ")"))
+    }
+  };
+  vec.free_all(names, Str.drop);
+  both
+}
+
+// Inserts one row: `sql.insert(c, "users", User.columns(), User.to_row(u))`. The number of the new row, where the
+// database has such numbers, else 0.
+proc sql.insert(ref c: sql.Conn, ref table: Str, columns: Str, row: vec.Vec(sql.Value)) -> sql.Count {
+  let q = sql.insert_text(table, columns);
+  Str.drop(columns);
+  let r = sql.run(c, q, row);
+  Str.drop(q);
+  let r = r?;
+  let n = r.last;
+  sql.Rows.free(r);
+  sql.Count.ok(n)
+}
+
+// ----- Transactions -----
+
+// A transaction that is open. It owns the connection, so nothing else can happen on it, and there are two ways to
+// get the connection back: `sql.commit` and `sql.rollback`. A program that does neither is not accepted. Queries
+// go through `t.c`.
+type sql.Tx : Own { tx(c: sql.Conn) }
+
+type sql.Begun : Own { ok(t: sql.Tx), error(c: sql.Conn, e: sql.Error) }
+
+type sql.Ended : Own { ended(c: sql.Conn, r: sql.Done) }
+
+fn sql.done(a: sql.Answer) -> sql.Done {
+  match a {
+    ok(r) => {
+      let _ = sql.Rows.free(r);
+      sql.Done.ok
+    },
+    error(e) => sql.Done.error(e),
+  }
+}
+
+proc sql.begin_as(c: sql.Conn, write: Bool) -> sql.Begun {
+  match sql.done(sql.ask(c, sql.Ask.begin(write))) {
+    ok => sql.Begun.ok(sql.Tx.tx(c)),
+    error(e) => sql.Begun.error(c, e),
+  }
+}
+
+// Begins a transaction that writes.
+proc sql.begin(c: sql.Conn) -> sql.Begun { sql.begin_as(c, true) }
+
+// Begins one that only reads, or that writes only perhaps.
+proc sql.begin_read(c: sql.Conn) -> sql.Begun { sql.begin_as(c, false) }
+
+// `ended(c, ok)`: everything the transaction did is there for good. `ended(c, error(..))`: nothing of it is.
+proc sql.commit(t: sql.Tx) -> sql.Ended {
+  let tx(c) = t;
+  match sql.done(sql.ask(c, sql.Ask.commit)) {
+    ok => sql.Ended.ended(c, sql.Done.ok),
+    error(e) => {
+      sql.answer_free(sql.ask(c, sql.Ask.rollback));
+      sql.Ended.ended(c, sql.Done.error(e))
+    },
+  }
+}
+
+proc sql.rollback(t: sql.Tx) -> sql.Ended {
+  let tx(c) = t;
+  let r = sql.done(sql.ask(c, sql.Ask.rollback));
+  sql.Ended.ended(c, r)
+}
+
+// What the body of `sql.within` gives: only `ok` is kept.
+type sql.Result(T: Own) : Own { ok(value: T), error(e: sql.Error) }
+
+// Runs `body` in a transaction on a connection that is only lent: commits when it gives `ok`, else undoes everything.
+proc sql.within(
+  ghost T: Own, ref c: sql.Conn, body: proc(ref c: sql.Conn) -> sql.Result(T), free: proc(x: T)
+) -> sql.Result(T) {
+  let r = sql.ask(c, sql.Ask.begin(true))?;
+  sql.Rows.free(r);
+  match body(c) {
+    ok(x) => {
+      match sql.done(sql.ask(c, sql.Ask.commit)) {
+        ok => sql.Result.ok(x),
+        error(e) => {
+          free(x);
+          sql.answer_free(sql.ask(c, sql.Ask.rollback));
+          sql.Result.error(e)
+        },
+      }
+    },
+    error(e) => {
+      sql.answer_free(sql.ask(c, sql.Ask.rollback));
+      sql.Result.error(e)
+    },
+  }
+}
+
+// ----- Migrations -----
+
+// A step in the history of a schema. Steps are only ever added at the end.
+type sql.Step : Own { step(name: Str, text: Str) } derive (free, clone)
+
+fn sql.steps() -> vec.Vec(sql.Step) { vec.new() }
+
+fn sql.then(v: vec.Vec(sql.Step), name: Str, text: Str) -> vec.Vec(sql.Step) {
+  vec.push(v, sql.Step.step(name, text))
+}
+
+// What is known of step `i`: 0 it was not run, 1 it was, with the same text.
+proc sql.step_state(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
+  let r = sql.run(
+    c, "select name, body from vow_migrations where id = ?", sql.with(sql.none(), sql.of_int(i))
+  )?;
+  if r.count == 0 {
+    sql.Rows.free(r);
+    sql.Count.ok(0)
+  } else {
+    let name = sql.cell(r, 0, 0);
+    let body = sql.cell(r, 0, 1);
+    sql.Rows.free(r);
+    let same = match ref name {
+      text(n) => match ref body {
+        text(b) => n == s.name && b == s.text,
+        _ => false,
+      },
+      _ => false,
+    };
+    sql.Value.free(name);
+    sql.Value.free(body);
+    if same {
+      sql.Count.ok(1)
+    } else {
+      sql.Count.error(
+        sql.fault(
+          sql.Kind.wrong,
+          $"step {i + 1} of the migrations, `{s.name}`, is not the one that this database has: steps are only added, never changed"
+        )
+      )
+    }
+  }
+}
+
+proc sql.run_step(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
+  let done = sql.within(c, proc(ref c: sql.Conn) => {
+    // Another process that is at the same step waits here, and then fails, as the row is there.
+    let row = sql.with(sql.with(sql.with(sql.none(), sql.of_int(i)), sql.of_str(s.name)), sql.of_str(s.text));
+    let n = sql.exec(c, "insert into vow_migrations (id, name, body) values (?, ?, ?)", row)?;
+    sql.script(c, s.text)?;
+    sql.Result.ok(n)
+  }, proc(n: i64) => Unit.unit);
+  match done {
+    ok(n) => sql.Count.ok(1),
+    error(e) => {
+      if e.kind == sql.Kind.unique {
+        sql.Error.free(e);
+        // The other process did it: it has to be the same step.
+        sql.step_state(c, i, s)?;
+        sql.Count.ok(0)
+      } else {
+        let error(kind, why) = e;
+        let more = $"migration `{s.name}`: {why}";
+        Str.drop(why);
+        sql.Count.error(sql.fault(kind, more))
+      }
+    },
+  }
+}
+
+// Runs the steps that this database has not had yet, each in a transaction of its own: how many. The table
+// `vow_migrations` says which it had. Several processes may do this at the same time.
+proc sql.migrate(ref c: sql.Conn, steps: vec.Vec(sql.Step)) -> sql.Count {
+  let r = match sql.exec(
+    c, "create table if not exists vow_migrations (id bigint primary key, name text not null, body text not null)",
+    sql.none()
+  ) {
+    error(e) => sql.Count.error(e),
+    ok(n) => {
+      loop (i: i64 = 0, new: i64 = 0) -> sql.Count where 0 <= i {
+        if i < vec.len(steps) {
+          match sql.step_state(c, i, steps[i]) {
+            ok(1) => continue(i + 1, new),
+            ok(_) => match sql.run_step(c, i, steps[i]) {
+              ok(n) => continue(i + 1, new + n),
+              error(e) => break(sql.Count.error(e)),
+            },
+            error(e) => break(sql.Count.error(e)),
+          }
+        } else {
+          break(sql.Count.ok(new))
+        }
+      }
+    },
+  };
+  vec.free_all(steps, sql.Step.free);
+  r
+}
+
+// ----- A pool -----
+
+type sql.Slot : Own { empty, open(c: sql.Conn) }
+
+// Up to `size` connections that threads take and give back. Whoever finds none waits. `sql.pool_share` makes the
+// handle for another thread.
+type sql.Pool : Own {
+  pool(
+    back: chan.Sender(sql.Slot), out: chan.Receiver(sql.Slot),
+    open: shared.Cell(fun.Proc(Unit, sql.Opened))
+  ),
+}
+
+proc sql.put_slot(ref back: chan.Sender(sql.Slot), s: sql.Slot) {
+  match chan.send(back, s) {
+    sent => Unit.unit,
+    // Never: whoever has a pool has a receiver of its channel.
+    refused(s) => sql.put_slot(back, s),
+  }
+}
+
+// The connections are opened by `open` when they are needed.
+proc sql.pool_new(size: i64, open: fun.Proc(Unit, sql.Opened)) -> sql.Pool {
+  let size = std.max(1, size);
+  let ends(back, out) = chan.new(sql.Slot, if 0 < size { size } else { 1 });
+  loop (i: i64 = 0) -> Unit {
+    if i < size {
+      sql.put_slot(back, sql.Slot.empty);
+      continue(i + 1)
+    } else {
+      break(Unit.unit)
+    }
+  };
+  sql.Pool.pool(back, out, shared.new(open))
+}
+
+// A pool of this one connection, such as a database in memory for a test.
+proc sql.pool_of(c: sql.Conn) -> sql.Pool {
+  let ends(back, out) = chan.new(sql.Slot, 1);
+  sql.put_slot(back, sql.Slot.open(c));
+  let none = fun.new(Unit.unit, proc(ref u: Unit, a: Unit) => {
+    sql.Opened.error(sql.fault(sql.Kind.lost, "the one connection of this pool is over"))
+  }, proc(u: Unit) => Unit.unit);
+  sql.Pool.pool(back, out, shared.new(none))
+}
+
+proc sql.pool_share(ref p: sql.Pool) -> sql.Pool {
+  sql.Pool.pool(chan.clone_sender(p.back), chan.clone_receiver(p.out), shared.clone(p.open))
+}
+
+// Gives the handle back. With the last one the connections are closed; one that somebody still has is closed when it comes back.
+proc sql.pool_close(p: sql.Pool) {
+  let pool(back, out, open) = p;
+  chan.close(back);
+  chan.finish(out, proc(s) => match s {
+    empty => Unit.unit,
+    open(c) => sql.close(c),
+  });
+  shared.drop(open, proc(f) => fun.drop(f))
+}
+
+// `sql.Source.take` for a pool.
+proc sql.pool.take(ref p: sql.Pool) -> sql.Opened {
+  match chan.recv(p.out) {
+    // Never: `p` has a sender.
+    closed => sql.Opened.error(sql.fault(sql.Kind.lost, "the pool is closed")),
+    got(s) => match s {
+      open(c) => sql.Opened.ok(c),
+      empty => match shared.use(p.open, Unit.unit, proc(f, u) => {
+        let r = fun.call(f, u);
+        shared.Did.did(f, r)
+      }) {
+        ok(c) => sql.Opened.ok(c),
+        error(e) => {
+          sql.put_slot(p.back, sql.Slot.empty);
+          sql.Opened.error(e)
+        },
+      },
+    },
+  }
+}
+
+// `sql.Source.give`: a connection that is broken makes room for a new one.
+proc sql.pool.give(ref p: sql.Pool, c: sql.Conn) {
+  match sql.done(sql.ask(c, sql.Ask.check)) {
+    ok => sql.put_slot(p.back, sql.Slot.open(c)),
+    error(e) => {
+      sql.Error.free(e);
+      sql.close(c);
+      sql.put_slot(p.back, sql.Slot.empty)
+    },
+  }
+}
+
+// ----- As a service (LANGUAGE.md 5.10) -----
+
+// Where connections come from. A program gives a pool, `provide sql.Source = sql.pool(p) { .. }`, and a test a pool of
+// one database in memory: `sql.pool_of(sqlite.memory())`.
+service sql.Source { take() -> sql.Opened, give(c: sql.Conn) }
+
+// Runs `body` with a connection that is given back afterwards.
+proc sql.use(ghost T: Own, body: proc(ref c: sql.Conn) -> sql.Result(T)) -> sql.Result(T)
+  needs sql.Source {
+  match sql.Source.take() {
+    error(e) => sql.Result.error(e),
+    ok(c) => {
+      let r = body(c);
+      sql.Source.give(c);
+      r
+    },
+  }
+}

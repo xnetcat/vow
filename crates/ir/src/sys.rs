@@ -72,10 +72,14 @@ pub enum SysOp {
     /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
     /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
     Discard,
+    /// `ftruncate`: the file has this many bytes afterwards; new ones are zeros.
+    Truncate,
+    /// `fcntl` with `F_OFD_SETLK`: takes, changes or gives back a lock on a range of bytes, which belongs to the open file.
+    Lock,
 }
 
 /// What an operand is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SysArg {
     /// A number, passed as it is.
     Int,
@@ -94,7 +98,7 @@ pub enum SysArg {
 }
 
 /// How many bytes an operand's address stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extent {
     Bytes(i64),
     /// As many as this operand, a number, says.
@@ -146,6 +150,11 @@ pub const NONBLOCK: i64 = 0x5421;
 const SIGNALS: i64 = 8;
 /// `MADV_DONTNEED`.
 pub const DISCARD: i64 = 4;
+/// `F_OFD_SETLK`.
+pub const SET_LOCK: i64 = 37;
+/// `sizeof(struct flock)`: the kind (0 to read, 1 to write, 2 none) and where the range counts from, 16 bits each, 4 bytes of
+/// nothing, the first byte and the number of bytes of the range (0: up to the end), 64 bits each, and 8 bytes that have to be 0.
+pub const LOCK_BYTES: i64 = 32;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
@@ -197,6 +206,8 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
+    row(SysOp::Truncate, "ftruncate", 77, &[Int, Int]),
+    row(SysOp::Lock, "fcntl", 72, &[Int, Is(SET_LOCK), Reads(Bytes(LOCK_BYTES))]),
 ];
 
 impl SysOp {
@@ -211,12 +222,13 @@ mod tests {
 
     #[test]
     fn the_table_is_in_order_and_its_rows_make_sense() {
-        let mut numbers = std::collections::BTreeSet::new();
+        let mut numbers = std::collections::HashSet::new();
         for (i, r) in SYS_TABLE.iter().enumerate() {
             assert_eq!(r.op as usize, i, "{:?} is out of place", r.op);
             assert_eq!(r.op.row(), r);
             assert!(r.args.len() <= MAX_SYS_ARGS);
-            assert!(numbers.insert(r.number), "{} twice", r.number);
+            // `fcntl` is several operations, which its command tells apart.
+            assert!(numbers.insert((r.number, r.args.get(1).filter(|_| r.name == "fcntl"))), "{} twice", r.number);
             for a in r.args {
                 let (Reads(e) | Writes(e) | Updates(e)) = a else { continue };
                 match e {

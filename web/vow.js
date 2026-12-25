@@ -597,6 +597,8 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       return (f.at = to);
     },
     72: (h, command) => {
+      // Node has no locks on files.
+      if (command === 37n) throw oserr("ENOSYS");
       if (command !== 1030n) throw oserr("EINVAL");
       const f = file(h);
       f.users++;
@@ -606,6 +608,12 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       const f = file(h);
       if (f.fd === undefined) throw oserr("EINVAL");
       need().fsyncSync(f.fd);
+      return 0;
+    },
+    77: (h, size) => {
+      const f = file(h);
+      if (f.fd === undefined || !f.regular || size < 0n) throw oserr("EINVAL");
+      need().ftruncateSync(f.fd, Number(size));
       return 0;
     },
     82: (from, to) => (need().renameSync(named(from), named(to)), 0),
