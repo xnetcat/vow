@@ -20,7 +20,7 @@ use crate::library::{self, DEPTH, LOCK, OWNER, STARTED};
 use crate::ra::{on_stack, Place};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, CValue, Entry, Foreign as Import, Pass};
-use vow_ir::{Program, Ty};
+use vow_ir::Program;
 
 /// The state, from `Runtime::foreign_state` on: the address of the memory, the key under which the C library keeps
 /// the block of each thread, what `library.rs` describes, and the selectors.
@@ -109,7 +109,7 @@ fn store_number(asm: &mut Asm, n: CNumber, structure: bool, r: u8, at: i64) {
 }
 
 /// `r` = the number at `n + at`, as the program has it.
-fn load_number(asm: &mut Asm, n: CNumber, truth: bool, r: u8, from: u8, at: i64) {
+fn load_number(asm: &mut Asm, n: CNumber, r: u8, from: u8, at: i64) {
     let signed = n.signed && !n.float;
     let m = match (n.bytes, signed) {
         (2, true) => Mem::Sh,
@@ -120,7 +120,7 @@ fn load_number(asm: &mut Asm, n: CNumber, truth: bool, r: u8, from: u8, at: i64)
     match (n.bytes, signed) {
         (4, _) if n.float => asm.put(a64::widen(r, r)),
         (1, true) => asm.put(a64::extract(true, r, r, 0, 8)),
-        (1, false) if truth => {
+        (1, false) if n.truth => {
             asm.put(a64::cmp_imm(r, 0));
             asm.put(a64::cset(r, Cc::Ne));
         }
@@ -129,14 +129,14 @@ fn load_number(asm: &mut Asm, n: CNumber, truth: bool, r: u8, from: u8, at: i64)
 }
 
 /// `r` = the number of C that a register has in its lower bytes, as the program has it.
-fn extend(asm: &mut Asm, n: CNumber, truth: bool, r: u8) {
+fn extend(asm: &mut Asm, n: CNumber, r: u8) {
     if n.float {
         if n.bytes == 4 {
             asm.put(a64::widen(r, r));
         }
     } else if n.bytes < 8 {
         asm.put(a64::extract(n.signed, r, r, 0, 8 * n.bytes));
-        if truth {
+        if n.truth {
             asm.put(a64::cmp_imm(r, 0));
             asm.put(a64::cset(r, Cc::Ne));
         }
@@ -214,13 +214,8 @@ impl<'b> Stub<'_, 'b> {
         args.retain(|a| !matches!(a, Arg::Pass(Pass::Rest)));
         let places = ARM64.places(c.takes().map(class));
         let results = ARM64.places(results(c));
-        // The truth values among the results.
-        let truths: Vec<bool> = match import.ret {
-            Ty::Data(_) => c.gives().map(|n| n.bytes == 1 && !n.signed).collect(),
-            ty => vec![ty == Ty::Bool],
-        };
         if only_numbers(c) && plan.stack == 0 && on_stack(&places) == 0 {
-            return self.in_registers(import, c, &args, &plan, &places, truths[0], message.is_some());
+            return self.in_registers(import, c, &args, &plan, &places, message.is_some());
         }
 
         // The images of the arguments and of the result, from `sp` up, behind what C gets on the stack.
@@ -310,12 +305,12 @@ impl<'b> Stub<'_, 'b> {
         let gives: Vec<(i64, CNumber)> = ret.chain(outs).collect();
         let (tag, to) = results.split_at(results.len() - gives.len());
         let above = frame + 8 * on_stack(&places) as i64;
-        for (((from, n), to), truth) in gives.iter().zip(to).zip(&truths) {
+        for ((from, n), to) in gives.iter().zip(to) {
             match to {
-                Place::Reg(r) => load_number(asm, *n, *truth, *r, SP, *from),
+                Place::Reg(r) => load_number(asm, *n, *r, SP, *from),
                 Place::Stack(i) => {
                     let r = if n.float { FTEMP } else { X16 };
-                    load_number(asm, *n, *truth, r, SP, *from);
+                    load_number(asm, *n, r, SP, *from);
                     at_sp(asm, false, bits(8, n.float), r, above + 8 * i64::from(*i));
                 }
             }
@@ -345,16 +340,7 @@ impl<'b> Stub<'_, 'b> {
     /// never in a higher register than C has it in, since C gets all of them in the same order and
     /// some that the program does not know: so moving them from the last to the first loses none.
     #[allow(clippy::too_many_arguments)]
-    fn in_registers(
-        &mut self,
-        import: &'b vow_ir::Import,
-        c: &'b Import,
-        args: &[Arg<'b>],
-        plan: &Plan,
-        places: &[Place],
-        truth: bool,
-        message: bool,
-    ) {
+    fn in_registers(&mut self, import: &'b vow_ir::Import, c: &'b Import, args: &[Arg<'b>], plan: &Plan, places: &[Place], message: bool) {
         let mut from = places.iter().rev();
         for (a, given) in args.iter().zip(&plan.given).rev() {
             let Given::Pieces(p) = given else { unreachable!("no copies of numbers") };
@@ -390,7 +376,7 @@ impl<'b> Stub<'_, 'b> {
         let Some(n) = ret else { return self.asm.put(a64::br(X16)) };
         self.asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
         self.asm.put(a64::blr(X16));
-        extend(self.asm, n, truth, if n.float { V0 } else { 0 });
+        extend(self.asm, n, if n.float { V0 } else { 0 });
         self.asm.put(pair(true, LR, X17, SP, 16, Step::After));
         self.asm.put(a64::RET);
     }
@@ -415,8 +401,8 @@ pub(crate) fn enter(rt: &mut Runtime, asm: &mut Asm) {
     asm.bind(main);
 }
 
-/// What C calls for a function of the program, whose code is at `to` and whose parameters are `params`.
-fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
+/// What C calls for a function of the program, whose code is at `to`.
+fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     let shapes: Vec<Shape> = e.args.iter().map(shape).collect();
     let plan = plan(abi(rt), &shapes, e.ret.as_ref());
     let kinds: Vec<_> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| class(*n))).collect();
@@ -477,11 +463,11 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
     rt.state(asm, 9, state + BASE);
     asm.put(load(Mem::X, MEMORY, 9, 0));
 
-    let mut place = places.iter().zip(params);
+    let mut place = places.iter();
     for ((a, given), at) in e.args.iter().zip(&plan.given).zip(&images) {
         let behind = matches!(a, Pass::In(_)) || matches!(given, Given::Copy(_));
         for (offset, n) in a.takes() {
-            let (to, ty) = place.next().expect("a place for each number");
+            let to = place.next().expect("a place for each number");
             let r = match to {
                 Place::Reg(r) => *r,
                 Place::Stack(_) => {
@@ -492,12 +478,11 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
                     }
                 }
             };
-            let truth = *ty == Ty::Bool;
             if behind {
                 at_sp(asm, true, Mem::X, X17, *at);
-                load_number(asm, *n, truth, r, X17, i64::from(*offset));
+                load_number(asm, *n, r, X17, i64::from(*offset));
             } else {
-                load_number(asm, *n, truth, r, SP, at + i64::from(*offset));
+                load_number(asm, *n, r, SP, at + i64::from(*offset));
             }
             if let Place::Stack(i) = to {
                 at_sp(asm, false, bits(8, n.float), r, 8 * i64::from(*i));
@@ -607,10 +592,9 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     // In a library every thread is welcome.
     let any = !entries.is_empty() && !rt.way.library;
     for (label, e) in entries {
-        let f = &program.funcs[e.func.0 as usize];
         asm.align(16);
         asm.bind(label);
-        entry(rt, asm, e, &f.locals[..f.params as usize], labels[e.func.0 as usize]);
+        entry(rt, asm, e, labels[e.func.0 as usize]);
     }
     let state = rt.foreign_state();
     asm.align(16);

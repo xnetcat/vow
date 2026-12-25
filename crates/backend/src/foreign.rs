@@ -72,9 +72,9 @@ pub(crate) fn message_of(import: &Import) -> Option<Message<'_>> {
 /// The invariants of [`vow_ir::foreign`].
 pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendError> {
     let number = |n: CNumber, ty: Ty| match ty {
-        Ty::F64 => n.float && n.bytes >= 4,
-        Ty::Bool => !n.float && n.bytes == 1 && !n.signed,
-        Ty::I64 => !n.float,
+        Ty::F64 => n.float && n.bytes >= 4 && !n.truth,
+        Ty::Bool => n == CNumber::TRUTH,
+        Ty::I64 => !n.float && !n.truth,
         _ => false,
     };
     for (i, import) in program.imports.iter().enumerate() {

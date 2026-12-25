@@ -11,18 +11,23 @@ use crate::FuncId;
 /// [`Pass::Function`]s are the functions of the library.
 pub const LIBRARY: &str = "vow.library";
 
-/// A number as C has it. In the program it is an `F64` when `float`, and otherwise an `I64` (or a `Bool`,
-/// for one byte without a sign), which holds the same number.
+/// A number as C has it. In the program it is an `F64` when `float`, a `Bool` when `truth`, and otherwise an `I64`
+/// which holds the same number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CNumber {
     /// 1, 2, 4 or 8; of a float 4 or 8.
     pub bytes: u8,
     pub signed: bool,
     pub float: bool,
+    /// A `bool` of C: one byte without a sign. Whatever C left in it, the program gets 0 or 1.
+    pub truth: bool,
 }
 
 impl CNumber {
-    pub const WORD: CNumber = CNumber { bytes: 8, signed: true, float: false };
+    pub const WORD: CNumber = CNumber { bytes: 8, signed: true, float: false, truth: false };
+    pub const DOUBLE: CNumber = CNumber { bytes: 8, signed: true, float: true, truth: false };
+    pub const FLOAT: CNumber = CNumber { bytes: 4, ..CNumber::DOUBLE };
+    pub const TRUTH: CNumber = CNumber { bytes: 1, signed: false, float: false, truth: true };
 }
 
 /// A value of C: a number, or a struct of them.

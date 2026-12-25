@@ -705,6 +705,35 @@ fn foreign_errors() {
     p("extern \"C\" proc f(n: c.int) -> Eq(i64, 0, 1) = \"c\" \"f\";");
     p("extern \"C\" proc f(f: proc(ghost n: i64) -> c.int) = \"c\" \"f\";");
     p("extern \"C\" type S { s(n: c.int, ghost p: Eq(i64, n, 5)) }");
+    // Memory that C gives is what the caller gave, and nothing in its type is up to C.
+    p("extern \"C\" proc f(ghost n: i64) -> c.data(Array(i64, n)) = \"c\" \"f\";");
+    p("extern \"C\" proc f() -> c.data(Array(i64, 1000)) = \"c\" \"f\";");
+    p("extern \"C\" proc f(ghost T: Own, g: proc(ref d: c.data(T)) -> Unit) = \"c\" \"f\";");
+    p("extern \"C\" proc f(ghost T: Own, ref d: c.data(T), g: proc(d: c.data(T)) -> Unit) = \"c\" \"f\";");
+    p("extern \"C\" proc f(ghost n: i64, d: c.data(Array(i64, n)), g: proc(n: c.int, ref d: c.data(Array(i64, n))) -> Unit) = \"c\" \"f\";");
+    // A type of the program with the name of the one in the library.
+    e("E4042", "type option.Owned(T: Own) : Own { none(ghost p: Eq(Bool, 1 <= 0, true)), some(value: T) } extern \"C\" proc f() -> option.Owned(H) = \"c\" \"f\";");
+    // C may write any number, and not every type takes any.
+    t("ghost n: i64, d: c.inout(Array(Bool, n))");
+    t("ghost T: Type, ghost n: i64, d: c.inout(Array(T, n))");
+    e(
+        "E4042",
+        "type B { b(x: i64, ghost p: Eq(Bool, x < 3, true)) } extern \"C\" proc f(ghost n: i64, d: c.inout(Array(B, n))) = \"c\" \"f\";",
+    );
+    // No name in a declaration takes the place of another, or of a type that the generated declaration mentions.
+    let m = t("x: c.uint, x: c.int");
+    assert!(m.contains("`x` twice"), "{m}");
+    t("ghost n: i64, n: c.int");
+    t("f: proc(x: c.uint, x: c.int) -> Unit");
+    e("E4042", "extern \"C\" type S { s(x: c.uint, x: c.int) }");
+    for name in ["i64", "Bool", "f64", "Unit", "Str", "Bytes", "Array", "I32s", "I16s", "F32s", "Eq", "H"] {
+        for ty in ["Unit", "c.int", "c.bool", "c.double", "H", "option.Owned(H)", "option.Owned(c.string)"] {
+            e("E4042", &format!("extern \"C\" proc f(ghost {name}: Type) -> {ty} = \"c\" \"f\";"));
+        }
+        t(&format!("ghost n: i64, {name}: c.int, b: c.inout(Bytes(n))"));
+        t(&format!("f: proc({name}: c.int) -> Unit"));
+        e("E4042", &format!("extern \"C\" type S {{ s({name}: c.uint) }}"));
+    }
     // Names.
     let n = |library: &str, symbol: &str| e("E4044", &format!("extern \"C\" proc f(n: c.int) = \"{library}\" \"{symbol}\";"));
     n("c", "");

@@ -33,9 +33,6 @@ pub fn library_functions(interface: &Interface) -> Vec<LibraryFunction> {
     interface.exports.iter().map(all(true)).chain(without).collect()
 }
 
-const DOUBLE: CNumber = CNumber { bytes: 8, signed: true, float: true };
-const TRUTH: CNumber = CNumber { bytes: 1, signed: false, float: false };
-
 fn number(n: CNumber) -> Pass {
     Pass::Value(CValue::number(n))
 }
@@ -75,8 +72,8 @@ impl Lowerer<'_> {
         let (mut args, mut types) = (Vec::new(), Vec::new());
         for (ty, _) in &f.sig.params {
             let (pass, ty) = match ty {
-                HostType::F64 => (number(DOUBLE), Ty::F64),
-                HostType::Bool => (number(TRUTH), Ty::Bool),
+                HostType::F64 => (number(CNumber::DOUBLE), Ty::F64),
+                HostType::Bool => (number(CNumber::TRUTH), Ty::Bool),
                 HostType::Str => {
                     args.push(Pass::Address);
                     types.push(Ty::I64);
@@ -89,8 +86,8 @@ impl Lowerer<'_> {
         }
         let (ret, given) = match f.sig.ret {
             HostType::Unit => (Ty::Unit, None),
-            HostType::F64 => (Ty::F64, Some(DOUBLE)),
-            HostType::Bool => (Ty::Bool, Some(TRUTH)),
+            HostType::F64 => (Ty::F64, Some(CNumber::DOUBLE)),
+            HostType::Bool => (Ty::Bool, Some(CNumber::TRUTH)),
             _ => (Ty::I64, Some(CNumber::WORD)),
         };
         if f.sig.ret == HostType::Str {

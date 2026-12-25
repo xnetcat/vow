@@ -56,7 +56,8 @@ assumed of C by package count: 1 function
   count.crc is "z" uint64_t crc32(uint64_t, const void *, uint32_t)
 ```
 
-- Only a file of a package with the line `ffi` in its `vow.pkg` can declare one (`E4040`).
+- Only a file of a package with the line `ffi` in its `vow.pkg` can declare a function (`E4040`). A type for C alone (`extern "C" type`)
+  assumes nothing, so it needs no `ffi`.
 - A package that uses such a package, directly or through others, says `ffi` at the end of the `dep` line (`E4041`): `dep count path "../count" ffi`.
 - `vow check --json` has them under `"foreign"`.
 

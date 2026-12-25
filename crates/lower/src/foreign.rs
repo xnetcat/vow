@@ -26,10 +26,10 @@ const LIBC: &str = "c";
 /// How C sees the scalar `t`.
 fn number(t: &CType) -> CNumber {
     match t {
-        CType::Int { bytes, signed } => CNumber { bytes: *bytes, signed: *signed, float: false },
-        CType::Bool => CNumber { bytes: 1, signed: false, float: false },
-        CType::Float => CNumber { bytes: 4, signed: true, float: true },
-        CType::Double => CNumber { bytes: 8, signed: true, float: true },
+        CType::Int { bytes, signed } => CNumber { bytes: *bytes, signed: *signed, float: false, truth: false },
+        CType::Bool => CNumber::TRUTH,
+        CType::Float => CNumber::FLOAT,
+        CType::Double => CNumber::DOUBLE,
         _ => CNumber::WORD,
     }
 }

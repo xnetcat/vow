@@ -309,9 +309,9 @@ impl Imports {
 mod tests {
     use super::*;
 
-    const INT: CNumber = CNumber { bytes: 4, signed: true, float: false };
-    const FLOAT: CNumber = CNumber { bytes: 4, signed: true, float: true };
-    const DOUBLE: CNumber = CNumber { bytes: 8, signed: true, float: true };
+    const INT: CNumber = CNumber { bytes: 4, ..CNumber::WORD };
+    const FLOAT: CNumber = CNumber::FLOAT;
+    const DOUBLE: CNumber = CNumber::DOUBLE;
 
     fn structure(ns: &[CNumber]) -> CValue {
         let (mut at, mut align) = (0, 1);

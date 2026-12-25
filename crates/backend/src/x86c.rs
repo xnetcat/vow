@@ -21,7 +21,7 @@ use crate::x86rt::Labels;
 use crate::{macho, object, x86mac, x86rt, BackendError, Target};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, Entry, Foreign as Import, Pass};
-use vow_ir::{Program, Ty};
+use vow_ir::Program;
 
 /// The address of the pointers: above the largest program, and far enough below the state of the runtime.
 pub(crate) const POINTERS: i32 = 0x1800_0000;
@@ -214,11 +214,11 @@ fn store_number(asm: &mut Asm, n: CNumber, structure: bool, r: u8, to: Rm) {
 }
 
 /// `r` = the number at `from`, as the program has it.
-fn load_number(asm: &mut Asm, n: CNumber, is_truth: bool, r: u8, from: Rm) {
+fn load_number(asm: &mut Asm, n: CNumber, r: u8, from: Rm) {
     load_as(asm, n, r, from);
     if n.float && n.bytes == 4 {
         widen(asm, r, r);
-    } else if is_truth {
+    } else if n.truth {
         truth(asm, r);
     }
 }
@@ -345,11 +345,6 @@ impl<'b> Stub<'_, 'b> {
         args.retain(|a| !matches!(a, Arg::Pass(Pass::Rest)));
         let from = places(self.plain, c.takes().map(class));
         let results = places(self.plain, results(c));
-        // The truth values among the results.
-        let truths: Vec<bool> = match import.ret {
-            Ty::Data(_) => c.gives().map(|n| n.bytes == 1 && !n.signed).collect(),
-            ty => vec![ty == Ty::Bool],
-        };
         let floats = plan.variadic.then_some(plan.floats);
         // rbp has the stack pointer of the program, which need not be a multiple of 16.
         x86rt::push(self.asm, RBP);
@@ -368,7 +363,7 @@ impl<'b> Stub<'_, 'b> {
                     if n.bytes == 8 {
                         mov_r_rm(self.asm, to, Rm::R(RAX));
                     }
-                    if truths[0] {
+                    if n.truth {
                         truth(self.asm, to);
                     }
                 } else if n.bytes == 4 {
@@ -457,12 +452,12 @@ impl<'b> Stub<'_, 'b> {
         let gives: Vec<(u32, CNumber)> = ret.chain(outs).collect();
         let (tag, to) = results.split_at(results.len() - gives.len());
         let skip = on_stack(&from) as u32;
-        for (((from, n), to), truth) in gives.iter().zip(to).zip(&truths) {
+        for ((from, n), to) in gives.iter().zip(to) {
             match to {
-                Place::Reg(r) => load_number(self.asm, *n, *truth, *r, sp(*from)),
+                Place::Reg(r) => load_number(self.asm, *n, *r, sp(*from)),
                 Place::Stack(i) => {
                     let r = if n.float { FTEMP } else { RAX };
-                    load_number(self.asm, *n, *truth, r, sp(*from));
+                    load_number(self.asm, *n, r, sp(*from));
                     mov_rm_r(self.asm, above(skip + i), r);
                 }
             }
@@ -485,7 +480,7 @@ impl<'b> Stub<'_, 'b> {
     fn pass(&mut self, p: &Piece, at: u32) {
         let from = sp(at + p.at);
         match (p.to, reg(p.to)) {
-            (To::Float(_), Some(r)) => load_as(self.asm, CNumber { bytes: p.bytes, signed: true, float: true }, r, from),
+            (To::Float(_), Some(r)) => load_as(self.asm, CNumber { bytes: p.bytes, ..CNumber::DOUBLE }, r, from),
             (_, Some(r)) => mov_r_rm(self.asm, r, from),
             (To::Stack(k), _) => {
                 // What is above a smaller number does not matter: the images have 8 bytes.
@@ -533,8 +528,8 @@ impl<'b> Stub<'_, 'b> {
     }
 }
 
-/// What C calls for a function of the program, whose code is at `to` and whose parameters are `params`.
-fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
+/// What C calls for a function of the program, whose code is at `to`.
+fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     let plain = used(asm).plain;
     let shapes: Vec<Shape> = e.args.iter().map(shape).collect();
     let plan = plan(Abi::SystemV, &shapes, e.ret.as_ref());
@@ -586,10 +581,10 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
         take_memory(asm);
     }
 
-    let mut place = places.iter().zip(params);
+    let mut place = places.iter();
     for (a, at) in e.args.iter().zip(&images) {
         for (offset, n) in a.takes() {
-            let (to, ty) = place.next().expect("a place for each number");
+            let to = place.next().expect("a place for each number");
             let r = match to {
                 Place::Reg(r) => *r,
                 Place::Stack(_) if n.float => FTEMP,
@@ -601,7 +596,7 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
             } else {
                 sp(at + offset)
             };
-            load_number(asm, *n, *ty == Ty::Bool, r, from);
+            load_number(asm, *n, r, from);
             if let Place::Stack(i) = to {
                 mov_rm_r(asm, sp(8 * i), r);
             }
@@ -746,9 +741,8 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
     // In a library every thread is welcome.
     let any = !entries.is_empty() && used(asm).library.is_none();
     for (label, e) in entries {
-        let f = &program.funcs[e.func.0 as usize];
         asm.bind(label);
-        entry(asm, e, &f.locals[..f.params as usize], labels[e.func.0 as usize]);
+        entry(asm, e, labels[e.func.0 as usize]);
     }
     // `rsp` is a multiple of 16 where this is called.
     let start = used(asm).start;

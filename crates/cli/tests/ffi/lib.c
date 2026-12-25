@@ -59,6 +59,8 @@ bool grow(point *p, const point *by, uint8_t *times) {
     return true;
 }
 void fill(uint8_t *to, size_t n) { for (size_t i = 0; i < n; i++) to[i] = (uint8_t)('a' + i % 26); }
+int32_t resize(size_t *size, uint8_t *b) { memset(b, 9, *size); *size = 1000000; return 7; }
+int32_t seven(int64_t n, uint8_t *b) { return 7; }
 int64_t sum(const int64_t *a, size_t n) { int64_t s = 0; for (size_t i = 0; i < n; i++) s += a[i]; return s; }
 
 // ----- Pointers -----

@@ -216,6 +216,106 @@ fn the_caller_proves_what_c_needs() {
     p(&format!("{fill}proc main() {{ Bytes.drop(t.fill(Bytes.new(4, 0), 5)); }}")).refused("E2035", "");
 }
 
+/// What C writes into a number does not change the size of the buffer beside it, whatever the names are.
+#[test]
+fn c_does_not_say_how_long_a_buffer_is() {
+    let p = |src: &str| {
+        let resize = "extern \"C\" proc t.resize(size: c.inout(c.size), b: c.inout(Bytes(size))) -> c.int = \"test\" \"resize\";";
+        Project::with_library(&format!(
+            "{resize}\nproc main() {{ let got(r, size, b) = t.resize(16, Bytes.new(16, 0)); {src} Bytes.drop(b); }}"
+        ))
+    };
+    p("print_line($\"{r} {size} {b[15]}\");").gives(Some(0), "7 1000000 9\n", "");
+    p("if 900000 < size { print_line(b[900000]); }").refused("E2035", "");
+    // Nor does a function whose name is that of a result.
+    let src = "fn result() -> i64 { 16 }
+extern \"C\" proc t.open(n: c.long, b: c.inout(Bytes(result()))) -> c.int = \"test\" \"seven\";
+proc main() { let got(r, b) = t.open(1, Bytes.new(16, 0)); print_line($\"{r} {b[15]}\"); Bytes.drop(b); }";
+    Project::with_library(src).gives(Some(0), "7 0\n", "");
+}
+
+/// Every number of a narrow type is the same on both sides, in every place where it can be: also where C leaves something
+/// else in the rest of the register.
+#[test]
+fn narrow_numbers_are_what_they_were() {
+    let types: [(&str, &str, i64, i64); 7] = [
+        ("schar", "signed char", -128, 127),
+        ("uchar", "unsigned char", 0, 255),
+        ("short", "short", -32768, 32767),
+        ("ushort", "unsigned short", 0, 65535),
+        ("int", "int", -(1 << 31), (1 << 31) - 1),
+        ("uint", "unsigned", 0, (1 << 32) - 1),
+        ("bool", "_Bool", 0, 1),
+    ];
+    let mut values = vec![];
+    for bits in [7, 8, 15, 16, 31, 32] {
+        values.extend([(1 << bits) - 1, 1 << bits, -(1i64 << bits), -(1 << bits) - 1, 200 << (bits - 7)]);
+    }
+    values.extend([0, 1, -1, 200, -56]);
+    values.sort_unstable();
+    values.dedup();
+    let (mut c, mut vow, mut main, mut expected) = (String::new(), String::new(), String::new(), String::new());
+    let (mut plain, mut cases) = (String::new(), 0);
+    for (name, in_c, min, max) in types {
+        // `rest` is in the bits that do not count.
+        c += &format!(
+            "typedef {in_c} T_{name}; typedef struct {{ T_{name} a, b, c; }} S_{name}; typedef T_{name} (*F_{name})(T_{name}, T_{name});
+T_{name} one_{name}(long long v, long long rest) {{ return (T_{name})(v + rest); }}
+T_{name} two_{name}(long long v, long long rest, T_{name} *o, T_{name} *io) {{ T_{name} was = *io; *o = *io = (T_{name})(v + rest); return was; }}
+S_{name} three_{name}(S_{name} s) {{ S_{name} r = {{ s.c, s.a, s.b }}; return r; }}
+long long same_{name}(T_{name} v, long long w) {{ return v == w; }}
+T_{name} back_{name}(F_{name} f, long long v, long long rest) {{ return f((T_{name})(v + rest), (T_{name})v); }}\n"
+        );
+        vow += &format!(
+            "extern \"C\" type t.S_{name} {{ s_{name}(a: c.{name}, b: c.{name}, c: c.{name}) }}
+extern \"C\" proc t.one_{name}(v: c.long, rest: c.long) -> c.{name} = \"narrow\" \"one_{name}\";
+extern \"C\" proc t.two_{name}(v: c.long, rest: c.long, o: c.out(c.{name}), io: c.inout(c.{name})) -> c.{name} = \"narrow\" \"two_{name}\";
+extern \"C\" proc t.three_{name}(s: t.S_{name}) -> t.S_{name} = \"narrow\" \"three_{name}\";
+extern \"C\" proc t.same_{name}(v: c.{name}, w: c.long) -> c.long = \"narrow\" \"same_{name}\";
+extern \"C\" proc t.back_{name}(f: proc(a: c.{name}, b: c.{name}) -> c.{name}, v: c.long, rest: c.long) -> c.{name} = \"narrow\" \"back_{name}\";
+proc hear_{name}(a: {of}, b: {of}) -> {of} {{ print_line($\"heard {{a}} {{b}}\"); a }}\n",
+            of = if name == "bool" { "Bool" } else { "i64" }
+        );
+        let bits = match in_c {
+            "int" | "unsigned" => 32,
+            _ if max > 255 || min < -128 => 16,
+            _ => 8,
+        };
+        for &v in values.iter().filter(|v| (min..=max).contains(v)) {
+            let rest = if name == "bool" { 0 } else { 0x5A5A_5A5A_5A5A_i64 >> bits << bits };
+            let w = if name == "bool" { (v == 1).to_string() } else { v.to_string() };
+            let one = if name == "bool" { "true" } else { "1" };
+            plain += &format!(
+                "proc case{cases}() {{
+  print_line($\"{name} {{t.one_{name}({v}, {rest})}} {{t.same_{name}({w}, {v})}}\");
+  let got(result, o, io) = t.two_{name}({v}, {rest}, {w});
+  print_line($\"{{result}} {{o}} {{io}}\");
+  let s_{name}(a, b, c) = t.three_{name}(t.S_{name}.s_{name}({w}, {one}, {w}));
+  print_line($\"{{a}} {{b}} {{c}} {{t.back_{name}(hear_{name}, {v}, {rest})}}\");
+}}\n"
+            );
+            main += &format!("case{cases}(); ");
+            expected += &format!("{name} {w} 1\n{w} {w} {w}\nheard {w} {w}\n{w} {w} {one} {w}\n");
+            cases += 1;
+        }
+    }
+    assert!(cases > 60, "{cases}");
+    let dir = TempDir::new("narrow");
+    std::fs::write(dir.path("narrow.c"), c).expect("write");
+    for level in ["-O0", "-O2"] {
+        let library = dir.path(&format!("libnarrow{level}.so"));
+        let mut cc = Command::new("cc");
+        if cfg!(target_os = "macos") {
+            cc.args(["-arch", "arm64", "-arch", "x86_64"]);
+        }
+        cc.args(["-shared", "-fPIC", level, "-o"]).arg(&library).arg(dir.path("narrow.c"));
+        let out = run_cmd(&mut cc, Duration::from_secs(60));
+        assert_eq!(out.status, Some(0), "cc: {}", out.stderr);
+        let lines = format!("ffi\nlink narrow {SYSTEM} \"{}\"\n", s(&library));
+        Project::new(&lines, &format!("{vow}{plain}proc main() {{ {main}}}")).gives(Some(0), &expected, "");
+    }
+}
+
 /// A thread of C has none of what a proc needs, so the program ends with a message.
 #[test]
 fn c_calls_only_on_threads_that_the_program_started() {
@@ -244,6 +344,9 @@ fn only_a_package_that_says_ffi_calls_c() {
     let src = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() -> i64 { t.abs(-3) }";
     Project::new("", src).refused("E4040", "`t.abs` is a function of C");
     Project::new("ffi\n", src).gives(Some(3), "", "");
+    // A type for C says nothing about what C does.
+    let ty = "extern \"C\" type t.H;\nextern \"C\" type t.S { s(x: c.int) }\nproc main() -> i64 { let s(x) = t.S.s(4); x }";
+    Project::new("", ty).gives(Some(4), "", "");
     let dir = TempDir::new("ffi");
     std::fs::write(dir.path("p.vow"), src).expect("write");
     let out = vow(&["check", s(&dir.path("p.vow"))]);
