@@ -4,15 +4,13 @@
 
 Vow is young. Nobody outside of the project has audited it, and it has no package registry. It looks like Rust and is not Rust: there is no assignment, no `while` or `for`, no `return`, no method, no trait. Do not guess the syntax.
 
-## Set up
+## Set up and work
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh   # ~/.local/bin/vow; Linux, macOS
 vow new NAME    # a package, with an AGENTS.md that has the commands and the rules
 vow guide       # the first document below, for the version that is installed; `vow guide instead library` is the part to begin with
 ```
-
-## Work
 
 Write one function, run `vow check FILE`, correct the first error. This loop goes one too far:
 
@@ -22,9 +20,7 @@ proc sum(ref a: Array(i64, 8)) -> i64 {
     if i <= 8 { continue(i + 1, s + a[i]) } else { break(s) }
   }
 }
-
 ```
-
 ```
 prog.vow:3:39: error[E2035]: the arithmetic solver could not prove `hi`, argument 6 of `Array.get`
   |
