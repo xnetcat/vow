@@ -542,9 +542,7 @@ impl Completer<'_> {
             ExprKind::Binary { ops, .. } => ops.iter().any(|(op, _)| op.level() == Level::Comparison),
             ExprKind::Logic { .. } | ExprKind::Not { .. } | ExprKind::Bool(_) => true,
             // `x in ..` where `x` is not a name.
-            ExprKind::Block(b) if short::starts_with(b, short::TESTED) => {
-                self.is_condition(&b.tail)
-            }
+            ExprKind::Block(b) if short::starts_with(b, short::TESTED) => self.is_condition(&b.tail),
             _ => self.gives(e) == Gives::Bool,
         }
     }

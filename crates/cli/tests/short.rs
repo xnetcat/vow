@@ -888,9 +888,8 @@ fn random_equal_forms_in_one_statement() {
         // Mostly the same kind, so that the texts have the same length.
         let kind = below(FORMS);
         let n = 2 + below(3);
-        let forms: Vec<(String, i64)> = (0..n)
-            .map(|_| form(if below(4) == 0 { below(FORMS) } else { kind }, below(8) as i64 + 1, below(8) as i64 + 1))
-            .collect();
+        let forms: Vec<(String, i64)> =
+            (0..n).map(|_| form(if below(4) == 0 { below(FORMS) } else { kind }, below(8) as i64 + 1, below(8) as i64 + 1)).collect();
         let texts: Vec<&str> = forms.iter().map(|f| f.0.as_str()).collect();
         let values: Vec<i64> = forms.iter().map(|f| f.1).collect();
         let all = |by: &str| texts.iter().map(|t| format!("{{{t}}}")).collect::<Vec<_>>().join(by);

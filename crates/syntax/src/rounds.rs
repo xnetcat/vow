@@ -141,9 +141,9 @@ pub fn written_out(
     let mut before = Vec::new();
     // A part of what the first value of the variable after `with` takes is gone when the loop starts.
     let taken = |e: &Expr| match (&e.kind, &carried) {
-        (ExprKind::Name(path), Some(c)) => path
-            .split_once('.')
-            .is_some_and(|(x, _)| local(x) && !global(path) && par::mention(&c.init, &[x], global).is_some()),
+        (ExprKind::Name(path), Some(c)) => {
+            path.split_once('.').is_some_and(|(x, _)| local(x) && !global(path) && par::mention(&c.init, &[x], global).is_some())
+        }
         _ => false,
     };
     let mut once = |mut e: Expr, like: &str, spent: &mut Spent| {
