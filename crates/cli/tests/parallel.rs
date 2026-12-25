@@ -1175,8 +1175,25 @@ proc main() -> i64 {
 "#;
     // 16 vectors of 16 MiB.
     let sum = (2 * 8 * (0..2_000_000i64).sum::<i64>() + 2_000_000 * (0..8).map(|i| i + i + 10).sum::<i64>()).to_string();
-    for (name, both) in [("back-one", "let a = table(0); let b = table(10)"), ("back-two", "par let a = table(0), b = table(10)")] {
-        let built = built(name, &SOURCE.replace("BOTH", both));
+    let mut programs: Vec<(&str, String, String)> =
+        [("back-one", "let a = table(0); let b = table(10)"), ("back-two", "par let a = table(0), b = table(10)")]
+            .map(|(name, both)| (name, SOURCE.replace("BOTH", both), sum.clone()))
+            .into();
+    // Six arrays in turn give way to ones twice as large, up to 32 MiB each: they take 1.3 times as much memory from the system as
+    // they have in the end. That is new memory, so it does not use up what the program may give back.
+    let mut arrays: String = (0..6).map(|a| format!("  let a{a}_0 = Array.new(131072, k);\n")).collect();
+    for r in 1..=5 {
+        for a in (0..6).rev() {
+            arrays += &format!("  let a{a}_{r} = Array.new({}, k); Array.drop(a{a}_{});\n", 131072 << r, r - 1);
+        }
+    }
+    arrays.extend((0..6).map(|a| format!("  Array.drop(a{a}_5);\n")));
+    let main = &SOURCE[SOURCE.find("proc main").expect("the program begins there")..];
+    let source =
+        format!("import \"std/io.vow\";\n\nproc doubled(k: i64) -> i64 {{\n{arrays}  k\n}}\n\n{}", main.replace("round()", "doubled(7)"));
+    programs.push(("back-doubled", source, "7".into()));
+    for (name, source, sum) in programs {
+        let built = built(name, &source);
         for mode in MODES {
             let mut child =
                 Command::new(built.dir.path(mode)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");

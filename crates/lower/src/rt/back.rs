@@ -6,7 +6,8 @@
 //! program that allocates and frees the same large blocks in a loop does not pay that each time, there is a budget: for
 //! each byte that was given back and is needed again four nanoseconds have to pass before more is given back, and the budget may run
 //! ahead of that by three quarters of the bytes of the heap ([`NEXT`], [`CREDIT`]). What is allocated is taken to be memory that was given
-//! back as long as there is any ([`CLEAN`]). So a loop that frees the whole heap in each round gets all of it again once at the start.
+//! back as long as there is any ([`CLEAN`]), but for what the heap has grown by, which is new ([`USED`]): vectors that grow by copying
+//! allocate twice what they hold in the end. So a loop that frees the whole heap in each round gets all of it again once at the start.
 //! A program that drops what it has and does not allocate any more pays nothing for that.
 //!
 //! With threads all of this runs with the lock held. Blocks in quick lists, in the store and those that
@@ -26,7 +27,9 @@ const NOW: i64 = FREED + 16;
 const LIVED: i64 = FREED + 32;
 /// The bytes that were given back and, as far as is known, not needed again.
 const CLEAN: i64 = FREED + 40;
-const _: () = assert!(CLEAN + 8 <= HEAP_START);
+/// The end of what was ever used of the heap, when it was last looked.
+const USED: i64 = FREED + 48;
+const _: () = assert!(USED + 8 <= HEAP_START);
 /// A program for tests does not wait: its clock stands still, and its blocks are small.
 const NS_PER_BYTE: i64 = if cfg!(test) { 0 } else { 4 };
 /// How far the budget may run ahead, for each byte of the heap: as if three quarters of them were needed again.
@@ -73,33 +76,38 @@ impl FnTable {
                 let clock = prim(PrimOp::Sys(SysOp::ClockGettime), vec![int(MONOTONIC), int(NOW)]);
                 let clock = fb.let_(Ty::I64, clock, |_, _| Expr::Unit);
                 let now = add(mul(load(int(NOW)), int(1_000_000_000)), load(int(NOW + 8)));
-                let look = fb.let_(Ty::I64, now, |fb, now| {
-                    // What was allocated since it was last looked: what became free, and what there is more of.
-                    let more = add(n.clone(), sub(load(int(LIVE_BYTES)), load(int(LIVED))));
-                    let again = max(fb, int(0), more);
-                    let again = fb.let_(Ty::I64, again, |_, a| if_(lt(load(int(CLEAN)), a.clone()), load(int(CLEAN)), a, Ty::I64));
-                    let charge = fb.let_(Ty::I64, again, |fb, again| {
-                        let from = max(fb, load(int(NEXT)), now.clone());
-                        let next = store(int(NEXT), add(from, mul(again.clone(), int(NS_PER_BYTE))));
-                        fb.seqs(vec![next, store(int(LIVED), load(int(LIVE_BYTES)))], store(int(CLEAN), sub(load(int(CLEAN)), again)))
-                    });
-                    let heap = untouched(fb);
-                    let give = fb.let_(Ty::I64, heap, |fb, heap| {
-                        // What is above the used part was never touched.
-                        let above = fb.let_(Ty::I64, load(int(HEAP_TOP)), |_, top| {
-                            if_(
-                                le(add(top.clone(), int(LEAST)), heap.clone()),
-                                call(discard, vec![top, heap.clone()]),
-                                Expr::Unit,
-                                Ty::Unit,
-                            )
+                let heap = untouched(fb);
+                let look = fb.let_(Ty::I64, heap, |fb, heap| {
+                    fb.let_(Ty::I64, now, |fb, now| {
+                        // What was allocated since it was last looked is what became free and what there is more of. What the heap
+                        // has grown by is new.
+                        let more = add(n.clone(), sub(load(int(LIVE_BYTES)), load(int(LIVED))));
+                        let more = sub(more, sub(heap.clone(), load(int(USED))));
+                        let again = max(fb, int(0), more);
+                        let again = fb.let_(Ty::I64, again, |_, a| if_(lt(load(int(CLEAN)), a.clone()), load(int(CLEAN)), a, Ty::I64));
+                        let charge = fb.let_(Ty::I64, again, |fb, again| {
+                            let from = max(fb, load(int(NEXT)), now.clone());
+                            let next = store(int(NEXT), add(from, mul(again.clone(), int(NS_PER_BYTE))));
+                            let looked = vec![next, store(int(LIVED), load(int(LIVE_BYTES))), store(int(USED), heap.clone())];
+                            fb.seqs(looked, store(int(CLEAN), sub(load(int(CLEAN)), again)))
                         });
-                        let clean = store(int(CLEAN), sub(heap.clone(), load(int(LIVE_BYTES))));
-                        let all = call(me, vec![int(FIRST), load(int(FIRST))]);
-                        let time = le(load(int(NEXT)), add(now, mul(heap, int(CREDIT))));
-                        if_(time, fb.seqs(vec![clean, above], all), Expr::Unit, Ty::Unit)
-                    });
-                    fb.seq(charge, give)
+                        let give = {
+                            // What is above the used part was never touched.
+                            let above = fb.let_(Ty::I64, load(int(HEAP_TOP)), |_, top| {
+                                if_(
+                                    le(add(top.clone(), int(LEAST)), heap.clone()),
+                                    call(discard, vec![top, heap.clone()]),
+                                    Expr::Unit,
+                                    Ty::Unit,
+                                )
+                            });
+                            let clean = store(int(CLEAN), sub(heap.clone(), load(int(LIVE_BYTES))));
+                            let all = call(me, vec![int(FIRST), load(int(FIRST))]);
+                            let time = le(load(int(NEXT)), add(now, mul(heap, int(CREDIT))));
+                            if_(time, fb.seqs(vec![clean, above], all), Expr::Unit, Ty::Unit)
+                        };
+                        fb.seq(charge, give)
+                    })
                 });
                 let look = fb.seqs(vec![store(int(FREED), int(0)), clock], look);
                 if_(lt(n.clone(), int(every)), store(int(FREED), n), look, Ty::Unit)

@@ -20,7 +20,7 @@
 //! | [`GROUP_BASE`] (80) + 8 g | how many size classes of group g have a free block, for g in 0..39; group g is the classes 8 g to 8 g + 7 |
 //! | [`CLASS_BASE`] (392) + 8 c | the first free block of size class c, or 0, for c in 0..312 |
 //! | [`QUICK_BASE`] (2888) + s / 2 | the contents of the first block in the quick list for blocks of s bytes, or 0, for s below 1024 |
-//! | [`back::FREED`] (3400) .. | six words for giving memory back to the system |
+//! | [`back::FREED`] (3400) .. | seven words for giving memory back to the system |
 //! | [`HEAP_START`] (3456) .. | blocks, one after another up to the heap top |
 //!
 //! # Blocks
