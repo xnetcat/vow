@@ -187,8 +187,8 @@ struct Token<'s> {
 }
 
 /// Longer ones first.
-const SIGNS: [&str; 38] = [
-    "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")",
+const SIGNS: [&str; 41] = [
+    "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "+%", "-%", "*%", "&&", "||", "(", ")",
     "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
 ];
 
@@ -852,7 +852,7 @@ impl<'s> Reader<'s> {
 
     fn sum(&mut self) -> R<Expr<'s>> {
         let mut a = self.product()?;
-        while let Some(op) = self.operator(&["+", "-", "+.", "-."]) {
+        while let Some(op) = self.operator(&["+", "-", "+%", "-%", "+.", "-."]) {
             self.link()?;
             a = Expr::Two(op, Box::new(a), Box::new(self.product()?));
         }
@@ -861,7 +861,7 @@ impl<'s> Reader<'s> {
 
     fn product(&mut self) -> R<Expr<'s>> {
         let mut a = self.unary()?;
-        while let Some(op) = self.operator(&["*", "*.", "/."]) {
+        while let Some(op) = self.operator(&["*", "*%", "*.", "/."]) {
             self.link()?;
             a = Expr::Two(op, Box::new(a), Box::new(self.unary()?));
         }

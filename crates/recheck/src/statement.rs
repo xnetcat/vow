@@ -1459,9 +1459,10 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
 /// The function of an operator (3.3), and whether it takes the operands the other way round.
 pub(crate) fn operator(op: &str) -> Option<(&'static str, bool)> {
     Some(match op {
-        "+" => (I64_ADD, false),
-        "-" => (I64_SUB, false),
-        "*" => (I64_MUL, false),
+        // Nothing is computed in a statement, so a sum that does not fit is the one that wraps around (5.12).
+        "+" | "+%" => (I64_ADD, false),
+        "-" | "-%" => (I64_SUB, false),
+        "*" | "*%" => (I64_MUL, false),
         "<" => (I64_LT, false),
         "<=" => (I64_LE, false),
         ">" => (I64_LT, true),
