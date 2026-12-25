@@ -312,3 +312,27 @@ fn only_functions_of_the_library() {
         assert!(out.status == Some(1) && out.stderr.contains("error[E1041]") && out.stderr.contains(said), "{}", out.stderr);
     }
 }
+
+/// `with` for a value that has an owner is written as a `match`. A field it replaces has no variable there, since that could have the
+/// name of a constructor.
+#[test]
+fn a_replaced_field_with_the_name_of_a_constructor() {
+    let dir = TempDir::new("expand-with");
+    let text = "type t.Way { left, right }
+type t.Box : Own { box(n: i64, left: t.Way, s: Str) }
+
+proc t.turn(b: t.Box) -> t.Box { b with { left = t.Way.right } }
+proc t.up(b: t.Box) -> t.Box { b with { n = b.n + 1 } }
+";
+    let file = dir.path("a.vow");
+    std::fs::write(&file, text).expect("write");
+    let o = vow(&["expand", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let types = text.split_once("proc").expect("a proc").0;
+    let full = dir.path("b.vow");
+    std::fs::write(&full, format!("{types}{}", o.stdout)).expect("write");
+    let checked = vow(&["check", s(&full), "--no-cache"]);
+    assert_eq!(checked.status, Some(0), "{}\n{}", o.stdout, checked.stderr);
+    assert!(o.stdout.contains("box(n, _, s) => t.Box.box(n, t.Way.right, s)"), "{}", o.stdout);
+    assert!(o.stdout.contains("box(n, left, s) => t.Box.box(n + 1, left, s)"), "{}", o.stdout);
+}

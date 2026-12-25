@@ -307,7 +307,7 @@ impl Names {
     }
 
     /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
-    fn typed(&self, at: usize) -> String {
+    pub(crate) fn typed(&self, at: usize) -> String {
         let first = self.tokens.partition_point(|t| range(t).start < at);
         let first = first + usize::from(self.tokens[first].tok == Tok::Colon);
         let mut depth = 0usize;

@@ -211,7 +211,8 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
   holds, and keeps its place in the pattern.
 - A variable of a pattern that is not used and has the name of a constructor without fields of
-  that type is `E2083`: `cons(x, nil)` would match every list.
+  that type is `E2083`: `cons(x, nil)` would match every list. Only patterns in the program count: a field `left: Way`
+  may be read and replaced when `Way` has a constructor `left`.
 - `let C(x, y) = e;` is for a type with one constructor. With more,
   `let C(x, y) = e else { arms };` has an arm for each other constructor (one without fields is
   written `let ok() = e else ..`). Such an arm is the value of the whole block, like a `return`
