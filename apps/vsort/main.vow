@@ -674,9 +674,13 @@ proc vsort.merged(
 
 // ----- Reading and sorting -----
 
-// `limit`: the bytes of memory to use. `dir`: where parts wait. `parts`: those that wait, in the order of the input. `fault`: what went wrong.
+// `limit`: the bytes of memory to use. `dir`: where parts wait. `parts`: those that wait, in the order of the input. `most`: how many may wait
+// at the same time, or 0 as long as none was made. `fault`: what went wrong.
 type vsort.Job : Own {
-  job(o: vsort.Order, limit: i64, dir: Str, parts: vec.Vec(io.Handle), made: i64, fault: Str),
+  job(
+    o: vsort.Order, limit: i64, dir: Str, parts: vec.Vec(io.Handle), most: i64, made: i64,
+    fault: Str
+  ),
 }
 
 proc vsort.fail(j: vsort.Job, ref what: Str, code: i64) -> vsort.Job {
@@ -755,9 +759,28 @@ proc vsort.sources(parts: vec.Vec(io.Handle)) -> vec.Vec(vsort.Source) {
 
 fn vsort.is_good(ref j: vsort.Job) -> Bool { Str.len(j.fault) == 0 }
 
+// How many parts may wait, each of which is an open file: 200, or fewer where the system lets a program have only a few. One more
+// is needed for what they are put together into.
+proc vsort.most_parts() -> i64 {
+  loop (v: vec.Vec(io.Handle) = vec.new()) -> i64 {
+    let next = if vec.len(v) < 201 { fs.open("/") } else { io.Open.error(0) };
+    match next {
+      ok(h) => continue(vec.push(v, h)),
+      error(_) => {
+        let n = vec.len(v);
+        vec.drain(v, proc(h) => {
+          let _ = io.close(h);
+        });
+        break(std.max(n - 1, 2))
+      },
+    }
+  }
+}
+
 // All parts into one, so that no more files are open than a program may have.
 proc vsort.shorten(j: vsort.Job) -> vsort.Job {
-  if vec.len(j.parts) < 200 || !vsort.is_good(j) {
+  let j = if j.most == 0 { j with { most = vsort.most_parts() } } else { j };
+  if vec.len(j.parts) < j.most || !vsort.is_good(j) {
     j
   } else {
     match vsort.nameless(j.dir, j.made) {
@@ -768,9 +791,9 @@ proc vsort.shorten(j: vsort.Job) -> vsort.Job {
         j
       },
       ok(h) => {
-        let job(o, limit, dir, parts, made, fault) = j;
+        let job(o, limit, dir, parts, most, made, fault) = j;
         let written(w, code) = vsort.merged(o, vsort.sources(parts), vsort.Out.out(h, "", 0));
-        let j = vsort.Job.job(o, limit, dir, vec.new(), made, fault);
+        let j = vsort.Job.job(o, limit, dir, vec.new(), most, made, fault);
         let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
         vsort.keep(j, w)
       },
@@ -886,7 +909,7 @@ proc vsort.finish(j: vsort.Job, s: Str, ref output: Str) -> vsort.Job {
       error(code) => vsort.fail_to(j, output, code),
       ok(h) => {
         let w = vsort.Out.out(h, "", 0);
-        let job(o, limit, dir, parts, made, fault) = j;
+        let job(o, limit, dir, parts, most, made, fault) = j;
         let written(w, code) = if whole {
           vec.drain(parts, proc(h) => {
             let _ = io.close(h);
@@ -895,7 +918,7 @@ proc vsort.finish(j: vsort.Job, s: Str, ref output: Str) -> vsort.Job {
         } else {
           vsort.merged(o, vsort.sources(parts), w)
         };
-        let j = vsort.Job.job(o, limit, dir, vec.new(), made, fault);
+        let j = vsort.Job.job(o, limit, dir, vec.new(), most, made, fault);
         let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
         let code = vsort.close(w);
         if code == 0 || code == io.broken_pipe() { j } else { vsort.fail_to(j, output, code) }
@@ -1109,6 +1132,13 @@ proc vsort.free_memory() -> i64 {
   }
 }
 
+fn vsort.is_there(ref a: args.Result, key: args.Text) -> Bool {
+  let v = args.get(a, key);
+  let r = option.has(v);
+  let _ = option.free(v, Str.drop);
+  r
+}
+
 proc main() -> i64 {
   let p = args.program("vsort", "Sorts the lines of files.");
   let added(p, numbers) = args.flag(p, "numeric-sort", "n", "By the number at the beginning.");
@@ -1191,7 +1221,10 @@ proc main() -> i64 {
       };
       let end = if args.has(a, zero) { 0 } else { 10 };
       let given = args.texts(a, keys);
-      let fault = if all.kind < 0 { "-n, -g, -h, -M and -V do not go together" } else { "" };
+      let both = "-n, -g, -h, -M and -V do not go together";
+      // They may if every key has an order of its own. -2 is what the others get.
+      let all = if all.kind < 0 { all with { kind = -2 } } else { all };
+      let fault = if all.kind < 0 && vec.len(given) == 0 { Str.clone(both) } else { "" };
       let plain = all.kind == 0 && !b && !all.fold && !all.words && !all.seen;
       let keys = loop (i: i64 = 0, v: vec.Vec(vsort.Key) = vec.new()) -> vec.Vec(vsort.Key)
         where 0 <= i {
@@ -1205,7 +1238,11 @@ proc main() -> i64 {
       let fault = loop (i: i64 = 0, fault: Str = fault) -> Str where 0 <= i {
         if i < vec.len(given) && i < vec.len(keys) {
           let k = keys[i];
-          let fault = if k.kind < 0 && Str.len(fault) == 0 {
+          let fault = if Str.len(fault) != 0 {
+            fault
+          } else if k.kind == -2 {
+            Str.concat(fault, both)
+          } else if k.kind < 0 {
             json.push_all(fault, $"{given[i]} is no key; 2, 2,2nr and 1.3,1.5 are")
           } else {
             fault
@@ -1233,8 +1270,10 @@ proc main() -> i64 {
         fault
       };
       vsort.free_texts(given);
+      Str.drop(both);
+      let tab_option = tab;
       let tab = args.or(a, tab, "");
-      let fault = if 1 < Str.len(tab) && tab != "\\0" {
+      let fault = if vsort.is_there(a, tab_option) && Str.len(tab) != 1 && tab != "\\0" {
         json.push_all(fault, "-t takes one byte")
       } else {
         fault
@@ -1274,11 +1313,21 @@ proc main() -> i64 {
       let files = args.texts(a, files);
       let files = if vec.len(files) == 0 { vec.push(files, "-") } else { files };
       let silent = args.has(a, silent);
+      let two = args.has(a, check) && silent;
       let check = args.has(a, check) || silent;
+      let written = vsort.is_there(a, output);
       let output = args.or(a, output, "");
       args.free_result(a);
-      let fault = if check && 1 < vec.len(files) {
-        json.push_all(fault, "-c looks at one file")
+      let fault = if Str.len(fault) != 0 {
+        fault
+      } else if two {
+        json.push_all(fault, "-c and -C do not go together")
+      } else if check && written {
+        json.push_all(fault, "-c and -C write nothing, so that -o has no meaning")
+      } else if written && Str.len(output) == 0 {
+        json.push_all(fault, "-o needs the name of a file")
+      } else if check && 1 < vec.len(files) {
+        json.push_all(fault, "-c and -C look at one file")
       } else {
         fault
       };
@@ -1293,7 +1342,7 @@ proc main() -> i64 {
         r
       } else {
         // At least enough for a few lines.
-        let j = vsort.Job.job(o, std.max(limit, 262144), dir, vec.new(), 0, "");
+        let j = vsort.Job.job(o, std.max(limit, 262144), dir, vec.new(), 0, 0, "");
         let read(j, s) = loop (i: i64 = 0, r: vsort.Read = vsort.Read.read(j, "")) -> vsort.Read
           where 0 <= i {
           if i < vec.len(files) && vsort.is_good(r.j) {
@@ -1312,7 +1361,7 @@ proc main() -> i64 {
           Str.drop(s);
           j
         };
-        let job(o, _, dir, parts, _, fault) = j;
+        let job(o, _, dir, parts, _, _, fault) = j;
         vsort.free_order(o);
         Str.drop(dir);
         vec.drain(parts, proc(h) => {

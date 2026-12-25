@@ -3061,3 +3061,134 @@ in	\nnan\n
 out	
 out	nan
 status	0
+
+# Orders that do not go together, but where every key has its own, and options without a meaning.
+
+run	-t		words
+status	2
+
+run	-o		words
+status	2
+
+run	-c	-C	words
+status	2
+
+run	-C	-c	words
+status	2
+
+run	-n	-h	units
+status	2
+
+run	-n	-h	-k1,1	units
+status	2
+
+run	-n	-h	-k1,1n	units
+out	-2M
+out	-1K
+out	0K
+out	1G
+out	1K
+out	1k
+out	1.5K
+out	2M
+out	2T
+out	3K
+out	5
+out	10M
+out	512
+out	1024
+status	0
+
+run	-n	-h	-k1,1h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+
+run	-n	-h	-k1,1r	units
+out	512
+out	5
+out	3K
+out	2T
+out	2M
+out	1k
+out	1K
+out	1G
+out	10M
+out	1024
+out	1.5K
+out	0K
+out	-2M
+out	-1K
+status	0
+
+run	-n	-h	-k1,1b	units
+out	-1K
+out	-2M
+out	0K
+out	1.5K
+out	1024
+out	10M
+out	1G
+out	1K
+out	1k
+out	2M
+out	2T
+out	3K
+out	5
+out	512
+status	0
+
+run	-n	-h	-k1,1n	-k2,2	units
+status	2
+
+run	-n	-M	-V	-k1,1h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+
+run	-d	-n	-k1,1h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+
+run	-c	-o	x	words
+status	2
+
+run	-C	words	words
+status	2

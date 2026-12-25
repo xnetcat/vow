@@ -32,6 +32,16 @@ fn vsort_prints_what_sort_prints() {
         (0..1000).map(|key| text.lines().find(|l| l.starts_with(&format!("{key} "))).expect("a line").to_string() + "\n").collect();
     assert!(parts(&["-u", "-n", "-k1,1"], text.as_bytes()).0 == first, "the first ones, in parts");
 
+    // Fewer parts wait where a program may have few open files, and they are put together more often.
+    std::fs::write(files.join("many"), &text).expect("a file");
+    for most in [14, 40] {
+        let script = format!("ulimit -n {most}; exec {} -S 1b -s -n -k1,1 many", s(&exe));
+        let ran = say(&mut Command::new("sh"), &["-c", &script], b"", &files);
+        assert_eq!((ran.1.as_str(), ran.2), ("", Some(0)), "{most} open files");
+        assert!(ran.0 == expected.0, "{most} open files");
+    }
+    std::fs::remove_file(files.join("many")).expect("removed");
+
     // Nothing is left where the parts were.
     let waiting = files.join("waiting");
     std::fs::create_dir(&waiting).expect("a directory");
@@ -58,6 +68,16 @@ fn vsort_prints_what_sort_prints() {
 
     let (_, err, status) = say(&mut Command::new(&exe), &["-c", "words"], b"", &files);
     assert_eq!((err.as_str(), status), ("vsort: words:2: disorder: apple\n", Some(1)));
+    // Options without a meaning.
+    for (args, why) in [
+        (&["-t", ""][..], "-t takes one byte"),
+        (&["-o", ""], "-o needs the name of a file"),
+        (&["-c", "-C"], "-c and -C do not go together"),
+        (&["-n", "-h", "-k1,1n", "-k2"], "-n, -g, -h, -M and -V do not go together"),
+    ] {
+        let (out, err, status) = say(&mut Command::new(&exe), &[args, &["words"]].concat(), b"", &files);
+        assert_eq!((out.as_str(), err, status), ("", format!("vsort: {why}\n"), Some(2)), "{args:?}");
+    }
     if cfg!(target_os = "linux") {
         let (_, err, status) = say(&mut Command::new(&exe), &["words", "-o", "/dev/full"], b"", &files);
         assert_eq!(status, Some(2), "{err}");
