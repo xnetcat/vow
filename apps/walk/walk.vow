@@ -14,18 +14,20 @@ import "std/task.vow";
 // above, too; `git`: those of git; `dot`: `.ignore` and `.rgignore`. `follow`: links are what they lead to. `depth`: how many
 // directories deep. `down`: in the opposite order of the names. `globs`: those of the command line, of which one that fits lets a file in, or leaves it out if it began with
 // `!`; `folded`: the same in small letters, for names in any. `only`: whether a file has to fit one of them. `types`: names of files
-// to take, `not`: names to leave out. `extra`: the rules of `--ignore-file`.
+// to take, `not`: names to leave out. `extra`: the rules of `--ignore-file`. `own`: the name of the files with rules for this tool alone.
+// `dead`: a link that leads nowhere is an entry like others, also when links are followed.
 type walk.Options : Own {
   options(
     hidden: Bool, rules: Bool, around: Bool, git: Bool, dot: Bool, follow: Bool, depth: i64,
     down: Bool, globs: vec.Vec(walk.ignore.Rule), folded: vec.Vec(walk.ignore.Rule), only: Bool,
     types: vec.Vec(walk.ignore.Rule), not: vec.Vec(walk.ignore.Rule),
-    extra: vec.Vec(walk.ignore.Rule), stop: task.Stop
+    extra: vec.Vec(walk.ignore.Rule), own: Str, dead: Bool, stop: task.Stop
   ),
 }
 
 proc walk.free_options(o: walk.Options) {
-  let options(_, _, _, _, _, _, _, _, a, b, _, c, d, e, stop) = o;
+  let options(_, _, _, _, _, _, _, _, a, b, _, c, d, e, own, _, stop) = o;
+  Str.drop(own);
   vec.free_all(a, walk.ignore.free_rule);
   vec.free_all(b, walk.ignore.free_rule);
   vec.free_all(c, walk.ignore.free_rule);
@@ -160,7 +162,7 @@ proc walk.rules_in(
   } else {
     old
   };
-  let own = if o.dot { walk.more_rules(own, dir, ".rgignore", base, above) } else { own };
+  let own = if o.dot { walk.more_rules(own, dir, o.own, base, above) } else { own };
   let plain = if o.dot { walk.more_rules(plain, dir, ".ignore", base, above) } else { plain };
   let old = if o.git { walk.more_rules(old, dir, ".gitignore", base, above) } else { old };
   walk.ignore.Rules.rules(own, plain, old, repository || git)
@@ -341,7 +343,7 @@ fn walk.only_files(ref v: vec.Vec(walk.Entry), i: i64, hi: i64) -> Bool
 fn walk.in_circles() -> i64 { 40 }
 
 // The procs below call each other: a directory has entries, each of which can be a directory. `c` is what all calls of `visit` read. `r` is
-// what was made so far, and each branch begins with a `fresh` one.
+// what was made so far, and each branch begins with a `fresh` one. `into` says whether to go into a directory that was visited.
 rec {
   // Everything in the directory `path`, which is the current one if it is empty. `ids`: the directories around it, if links are
   // followed.
@@ -349,6 +351,7 @@ rec {
     ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
     ref ids: vec.Vec(walk.Id), ref path: Str, depth: i64, fresh: proc(ref c: C) -> R,
     visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+    into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
     fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
   ) -> R {
     let place = if Str.len(path) == 0 { "." } else { Str.clone(path) };
@@ -363,17 +366,17 @@ rec {
         let r = if o.rules
           && (
             git || walk.has(v, ".gitignore", 0) || walk.has(v, ".ignore", 0)
-              || walk.has(v, ".rgignore", 0)
+              || walk.has(v, o.own, 0)
           ) {
           let rules = walk.rules_in(o, walk.ignore.copy(rules), place, walk.base_of(path), "", git);
           let r = walk.each(
-            c, o, r, rules, ids, path, v, 0, vec.len(v), depth + 1, fresh, visit, fail, join
+            c, o, r, rules, ids, path, v, 0, vec.len(v), depth + 1, fresh, visit, into, fail, join
           );
           walk.ignore.free(rules);
           r
         } else {
           walk.each(
-            c, o, r, rules, ids, path, v, 0, vec.len(v), depth + 1, fresh, visit, fail, join
+            c, o, r, rules, ids, path, v, 0, vec.len(v), depth + 1, fresh, visit, into, fail, join
           )
         };
         Str.drop(place);
@@ -389,13 +392,14 @@ rec {
     ref ids: vec.Vec(walk.Id), ref path: Str, ref v: vec.Vec(walk.Entry), lo: i64, hi: i64,
     depth: i64, fresh: proc(ref c: C) -> R,
     visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+    into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
     fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
   ) -> R {
     if par.whole(lo, hi, 1) || 0 <= lo && hi - lo <= 12 && walk.only_files(v, lo, hi) {
       loop (i: i64 = lo, r: R = r) -> R {
         if 0 <= i && i < hi && i < vec.len(v) && !task.stopped(o.stop) {
           let r = walk.entry(
-            c, o, r, rules, ids, path, v[i].name, v[i].kind, depth, fresh, visit, fail, join
+            c, o, r, rules, ids, path, v[i].name, v[i].kind, depth, fresh, visit, into, fail, join
           );
           continue(i + 1, r)
         } else {
@@ -404,9 +408,11 @@ rec {
       }
     } else {
       let mid = par.middle(lo, hi);
-      par let a = walk.each(c, o, r, rules, ids, path, v, lo, mid, depth, fresh, visit, fail, join),
+      par let a = walk.each(
+        c, o, r, rules, ids, path, v, lo, mid, depth, fresh, visit, into, fail, join
+      ),
         b = walk.each(
-          c, o, fresh(c), rules, ids, path, v, mid, hi, depth, fresh, visit, fail, join
+          c, o, fresh(c), rules, ids, path, v, mid, hi, depth, fresh, visit, into, fail, join
         );
       join(a, b)
     }
@@ -416,6 +422,7 @@ rec {
     ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
     ref ids: vec.Vec(walk.Id), ref dir: Str, ref name: Str, kind: i64, depth: i64,
     fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+    into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
     fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
   ) -> R {
     let path = fs.join(dir, name);
@@ -431,7 +438,7 @@ rec {
     let found = if link {
       match fs.metadata(path) {
         ok(kind, _, _, _) => io.Value.ok(kind),
-        error(code) => io.Value.error(code),
+        error(code) => if o.dead { io.Value.ok(kind) } else { io.Value.error(code) },
       }
     } else {
       io.Value.ok(kind)
@@ -452,7 +459,11 @@ rec {
             visit(c, r, path, place)
           } else if !o.follow {
             let r = visit(c, r, path, place);
-            walk.directory(c, o, r, rules, ids, path, depth, fresh, visit, fail, join)
+            if into(c, path, place) {
+              walk.directory(c, o, r, rules, ids, path, depth, fresh, visit, into, fail, join)
+            } else {
+              r
+            }
           } else {
             match walk.identity(path) {
               error(code) => fail(r, path, code),
@@ -464,7 +475,11 @@ rec {
                   walk.Id.id(device, number)
                 );
                 let r = visit(c, r, path, place);
-                let r = walk.directory(c, o, r, rules, ids, path, depth, fresh, visit, fail, join);
+                let r = if into(c, path, place) {
+                  walk.directory(c, o, r, rules, ids, path, depth, fresh, visit, into, fail, join)
+                } else {
+                  r
+                };
                 vec.drop(ids);
                 r
               },
@@ -482,6 +497,7 @@ rec {
 proc walk.below(
   ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref path: Str,
   fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+  into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
   fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
 ) -> R {
   let rules = walk.rules_around(o, path);
@@ -491,7 +507,7 @@ proc walk.below(
     error(_) => vec.new(walk.Id),
   };
   Str.drop(place);
-  let r = walk.directory(c, o, r, rules, ids, path, 0, fresh, visit, fail, join);
+  let r = walk.directory(c, o, r, rules, ids, path, 0, fresh, visit, into, fail, join);
   vec.drop(ids);
   walk.ignore.free(rules);
   r

@@ -266,7 +266,7 @@ proc vgrep.below(
     proc(ref c, k, ref path, at) => {
       if files { vgrep.name(c, k, path, at) } else { vgrep.visit(c, k, path, at) }
     },
-    vgrep.failed, proc(a, b) => vgrep.join(c, a, b)
+    proc(ref _c, ref _path, _at) => true, vgrep.failed, proc(a, b) => vgrep.join(c, a, b)
   )
 }
 
@@ -689,7 +689,7 @@ proc main() -> i64 {
         args.has(a, hidden) || 1 < less, !args.has(a, no_rules) && less == 0,
         !args.has(a, no_parent), !args.has(a, no_git), !args.has(a, no_dot), args.has(a, follow),
         args.int(a, depth, 1000000000), vgrep.is_there(a, back), globs, folded, some, yes, no,
-        extra, task.share(stop)
+        extra, ".rgignore", false, task.share(stop)
       );
       let how = if args.has(a, whole) { 2 } else if args.has(a, word) { 1 } else { 0 };
       let plain = args.has(a, plain);

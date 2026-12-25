@@ -1,0 +1,881 @@
+// Finds files and directories by their names, and prints what fd prints:
+//
+//   vow build apps/vfd/main.vow -o vfd
+//   ./vfd [OPTION...] [PATTERN] [DIRECTORY...]
+//
+// It goes through the directories on all processors, but for hidden names and those that `.gitignore`, `.ignore` and `.fdignore` leave out. The paths come in
+// the order of their names, whatever is faster.
+import "entry.vow";
+import "pkg:walk/ignore.vow";
+import "pkg:walk/walk.vow";
+import "std/args.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/json.vow";
+import "std/regex.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+// Whether somebody reads the output on a screen: it is a device, and not the one that forgets everything.
+proc vfd.on_screen() -> Bool {
+  match io.stdout() {
+    error(_) => false,
+    ok(h) => {
+      let r = match fs.metadata_of_handle(h) {
+        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
+          "/dev/null", h
+        ) {
+          ok => true,
+          error(_) => false,
+        },
+        error(_) => false,
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+fn vfd.free_texts(v: vec.Vec(Str)) -> Unit { vec.free_all(v, fn(s) => Str.drop(s)) }
+
+// What to print. `full`: the patterns are for the whole path, which begins at the root of the file system with `here`. `kinds`: a bit for each kind of
+// `fs.Metadata`, or 0 for all. `exe`, `empty`: only programs, only what has nothing in it. `cut`: the bytes in front of a path that are
+// not printed; `front`: what stands there instead. `end`: the byte behind each path. `limit`: how many, or -1. `quiet`: nothing is
+// printed. `prune`: a directory that was printed is not gone through. `device`: that of the directory where the walk began, or -1.
+type vfd.Job : Own {
+  job(
+    patterns: vec.Vec(vfd.Pattern), extensions: vec.Vec(Str), full: Bool, here: Str, kinds: i64,
+    exe: Bool, empty: Bool, least: i64, sizes: vec.Vec(vfd.Range), times: vec.Vec(vfd.Range),
+    colors: vec.Vec(vfd.Color), colored: Bool, separator: Str, cut: i64, front: Str, end: i64,
+    limit: i64, quiet: Bool, prune: Bool, device: i64, loud: Bool, stop: task.Stop
+  ),
+}
+
+proc vfd.free_job(c: vfd.Job) {
+  let job(
+    patterns, extensions, _, here, _, _, _, _, sizes, times, colors, _, separator, _, front, _, _,
+    _, _, _, _, stop
+  ) = c;
+  vec.drain(patterns, vfd.free_pattern);
+  vfd.free_texts(extensions);
+  Str.drop(here);
+  vec.drop(sizes);
+  vec.drop(times);
+  vec.free_all(colors, vfd.Color.free);
+  Str.drop(separator);
+  Str.drop(front);
+  task.drop(stop);
+}
+
+// What was found on one branch. Only the first branch writes; what the others found waits in `held`.
+type vfd.Sink : Own {
+  sink(w: option.Owned(io.Writer), held: vec.Vec(Str), count: i64, errors: Str),
+}
+
+proc vfd.fresh(ref _c: vfd.Job) -> vfd.Sink { vfd.Sink.sink(option.Owned.none(), vec.new(), 0, "") }
+
+// A program behind a pipe that does not listen any more stops everything.
+proc vfd.emit(ref c: vfd.Job, k: vfd.Sink, s: Str) -> vfd.Sink {
+  let sink(w, held, count, errors) = k;
+  match w {
+    some(w) => {
+      let w = io.put(w, s);
+      Str.drop(s);
+      if w.code != 0 { task.stop(c.stop) }
+      vfd.Sink.sink(option.Owned.some(w), held, count, errors)
+    },
+    none => {
+      let n = vec.len(held);
+      // With a limit each one stands alone, so that some can be left out.
+      let held = if c.limit < 0 && 0 < n && Str.len(held[n - 1]) < 65536 {
+        let taken(held, last) = vec.pop(held);
+        let last = Str.concat(last, s);
+        Str.drop(s);
+        vec.push(held, last)
+      } else {
+        vec.push(held, s)
+      };
+      vfd.Sink.sink(option.Owned.none(), held, count, errors)
+    },
+  }
+}
+
+proc vfd.found(ref c: vfd.Job, k: vfd.Sink, s: Str) -> vfd.Sink {
+  if 0 <= c.limit && c.limit <= k.count {
+    Str.drop(s);
+    k
+  } else {
+    let k = k with { count = k.count + 1 };
+    if c.quiet || k.count == c.limit && option.has(k.w) { task.stop(c.stop) }
+    vfd.emit(c, k, s)
+  }
+}
+
+proc vfd.join(ref c: vfd.Job, a: vfd.Sink, b: vfd.Sink) -> vfd.Sink {
+  let sink(w, held, count, errors) = b;
+  match w {
+    none => {},
+    some(w) => {
+      let _ = io.finish(w);
+    },
+  }
+  let a = a with { errors = json.push_all(a.errors, errors) };
+  let a = if c.limit < 0 { a with { count = a.count + count } } else { a };
+  // From the end, where a piece can be taken without a copy.
+  let turned = loop (v: vec.Vec(Str) = held, r: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(r, x))
+    } else {
+      vfd.free_texts(v);
+      break(r)
+    }
+  };
+  loop (v: vec.Vec(Str) = turned, a: vfd.Sink = a) -> vfd.Sink {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, if c.limit < 0 { vfd.emit(c, a, x) } else { vfd.found(c, a, x) })
+    } else {
+      vfd.free_texts(v);
+      break(a)
+    }
+  }
+}
+
+proc vfd.failed(k: vfd.Sink, ref path: Str, code: i64) -> vfd.Sink {
+  k with {
+    errors = json.push_all(
+      json.push_all(Str.concat(json.push_all(k.errors, "vfd: "), path), ": "),
+      Str.push(io.message(code), 10)
+    ),
+  }
+}
+
+// ----- One entry -----
+
+fn vfd.in_all(ref v: vec.Vec(vfd.Range), x: i64, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { v[i].least <= x && x <= v[i].most && vfd.in_all(v, x, i + 1) } else { true }
+}
+
+type vfd.Facts { facts(size: i64, mode: i64, modified: i64) }
+
+proc vfd.is_empty(ref path: Str, kind: i64, size: i64) -> Bool {
+  if kind == fs.directory() {
+    match walk.entries(path, false) {
+      ok(v) => {
+        let n = vec.len(v);
+        vec.free_all(v, walk.Entry.free);
+        n == 0
+      },
+      error(_) => false,
+    }
+  } else {
+    kind == fs.file() && size == 0
+  }
+}
+
+proc vfd.leads_to_file(ref path: Str) -> Bool {
+  match fs.metadata(path) {
+    ok(kind, _, _, _) => kind == fs.file(),
+    error(_) => false,
+  }
+}
+
+fn vfd.has_kind(kinds: i64, kind: i64) -> Bool {
+  0 <= kind && kind < 16 && i64.and(kinds, i64.shl(1, kind)) != 0
+}
+
+proc vfd.accepts(ref c: vfd.Job, ref path: Str, at: walk.Place) -> Bool {
+  if at.depth < c.least {
+    false
+  } else {
+    let base = walk.last_slash(path, Str.len(path));
+    let base = if text.byte_at(path, base) == '/' { base + 1 } else { base };
+    let named = vec.len(c.patterns) == 0 || {
+      let name = if !c.full {
+        text.slice(path, base, Str.len(path))
+      } else if text.byte_at(path, 0) == '/' {
+        Str.clone(path)
+      } else {
+        let from = if text.starts_with(path, "./") { 2 } else { 0 };
+        text.append_range(Str.push(Str.clone(c.here), '/'), path, from, Str.len(path))
+      };
+      let r = vfd.all_fit(c.patterns, name, 0);
+      Str.drop(name);
+      r
+    };
+    if !named || 0 < vec.len(c.extensions) && !vfd.has_extension(c.extensions, path, base, 0) {
+      false
+    } else if c.kinds != 0 && !vfd.has_kind(c.kinds, at.kind) {
+      false
+    } else if !c.exe && !c.empty && vec.len(c.sizes) == 0 && vec.len(c.times) == 0 {
+      true
+    } else {
+      match if at.link { fs.metadata(path) } else { fs.link_metadata(path) } {
+        error(_) => false,
+        ok(kind, size, mode, modified) => (!c.exe || i64.and(mode, 73) != 0)
+          && (
+            vec.len(c.sizes) == 0
+              || (kind == fs.file() || kind == fs.link() && vfd.leads_to_file(path))
+                && vfd.in_all(c.sizes, size, 0)
+          ) && vfd.in_all(c.times, modified, 0) && (!c.empty || vfd.is_empty(path, kind, size)),
+      }
+    }
+  }
+}
+
+// `s` with the separator of the command line in the place of each `/`.
+proc vfd.separated(ref c: vfd.Job, s: Str) -> Str {
+  if c.separator == "/" {
+    s
+  } else {
+    let r = loop (i: i64 = 0, r: Str = "") -> Str where 0 <= i {
+      if i < Str.len(s) {
+        continue(i + 1, if s[i] == '/' { Str.concat(r, c.separator) } else { Str.push(r, s[i]) })
+      } else {
+        break(r)
+      }
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+// The place of the colour for an entry, or -1.
+proc vfd.color(ref c: vfd.Job, ref path: Str, kind: i64) -> i64 {
+  let n = vec.len(c.colors);
+  let special = if kind == fs.directory() {
+    vfd.color_of(c.colors, "di", n)
+  } else if kind == fs.link() {
+    let k = vfd.color_of(c.colors, "or", n);
+    if 0 <= k && !fs.exists(path) { k } else { vfd.color_of(c.colors, "ln", n) }
+  } else if kind == fs.pipe() {
+    vfd.color_of(c.colors, "pi", n)
+  } else if kind == fs.socket() {
+    vfd.color_of(c.colors, "so", n)
+  } else if kind == fs.block_device() {
+    vfd.color_of(c.colors, "bd", n)
+  } else if kind == fs.character_device() {
+    vfd.color_of(c.colors, "cd", n)
+  } else {
+    let k = vfd.color_of(c.colors, "ex", n);
+    match if k < 0 { fs.Metadata.error(0) } else { fs.metadata(path) } {
+      ok(_, _, mode, _) => if i64.and(mode, 73) != 0 { k } else { -1 },
+      error(_) => -1,
+    }
+  };
+  if 0 <= special || kind != fs.file() {
+    special
+  } else {
+    let k = vfd.color_of_name(c.colors, path, n);
+    if k < 0 { vfd.color_of(c.colors, "fi", n) } else { k }
+  }
+}
+
+proc vfd.visit(ref c: vfd.Job, k: vfd.Sink, ref path: Str, at: walk.Place) -> vfd.Sink {
+  if !vfd.accepts(c, path, at) {
+    k
+  } else if c.quiet {
+    vfd.found(c, k, "")
+  } else {
+    let n = Str.len(path);
+    let dir = at.kind == fs.directory();
+    let r = text.with_capacity(Str.len(c.front) + n + 2);
+    let s = if !c.colored {
+      let s = text.append_range(Str.concat(r, c.front), path, c.cut, n);
+      vfd.separated(c, if dir { Str.push(s, '/') } else { s })
+    } else {
+      let slash = walk.last_slash(path, n);
+      let base = if text.byte_at(path, slash) == '/' { slash + 1 } else { 0 };
+      let di = vfd.color_of(c.colors, "di", vec.len(c.colors));
+      let above = vfd.separated(
+        c, text.append_range(Str.concat(r, c.front), path, c.cut, std.max(base, c.cut))
+      );
+      let name = text.slice(path, std.max(base, c.cut), n);
+      let r = vfd.push_colored("", c.colors, di, above);
+      let r = vfd.push_colored(r, c.colors, vfd.color(c, path, at.kind), name);
+      Str.drop(above);
+      Str.drop(name);
+      if dir { vfd.push_colored(r, c.colors, di, c.separator) } else { r }
+    };
+    vfd.found(c, k, text.push_byte(s, c.end))
+  }
+}
+
+// Whether to go through the directory `path`.
+proc vfd.into(ref c: vfd.Job, ref path: Str, at: walk.Place) -> Bool {
+  !(c.prune && vfd.accepts(c, path, at)) && (
+    c.device < 0 || match walk.identity(path) {
+      some(device, _) => device == c.device,
+      error(_) => false,
+    }
+  )
+}
+
+// ----- The command line -----
+
+proc vfd.complain(s: Str) -> i64 {
+  io.eprint_line(json.push_all("vfd: ", s));
+  1
+}
+
+// Whether a letter in `p` is a capital one, but for those behind a `\`.
+fn vfd.has_capital(ref p: Str, i: i64) -> Bool where 0 <= i decreases Str.len(p) - i {
+  if i < Str.len(p) {
+    let c = p[i];
+    if c == '\\' && i < Str.len(p) - 1 {
+      vfd.has_capital(p, i + 2)
+    } else {
+      'A' <= c && c <= 'Z' || vfd.has_capital(p, i + 1)
+    }
+  } else {
+    false
+  }
+}
+
+fn vfd.some_capital(ref v: vec.Vec(Str), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && (vfd.has_capital(v[i], 0) || vfd.some_capital(v, i + 1))
+}
+
+// `fault`: what is wrong, or nothing.
+type vfd.Patterns : Own { patterns(v: vec.Vec(vfd.Pattern), fault: Str) }
+
+// `how`: 0 expressions, 1 globs, 2 texts.
+proc vfd.patterns_of(texts: vec.Vec(Str), how: i64, fold: Bool) -> vfd.Patterns {
+  let r = loop (i: i64 = 0, x: vfd.Patterns = vfd.Patterns.patterns(vec.new(), "")) -> vfd.Patterns
+    where 0 <= i {
+    if vec.len(texts) <= i {
+      break(x)
+    } else if Str.len(texts[i]) == 0 {
+      continue(i + 1, x)
+    } else {
+      let patterns(v, fault) = x;
+      if how == 1 {
+        let v = vec.push(
+          v,
+          vfd.Pattern.globs(
+            walk.ignore.choices(if fold { walk.lower(texts[i]) } else { Str.clone(texts[i]) }), fold
+          ),
+        );
+        continue(i + 1, vfd.Patterns.patterns(v, fault))
+      } else {
+        let p = if how == 2 { regex.escape(texts[i]) } else { Str.clone(texts[i]) };
+        let r = regex.compile_with(p, fold, false);
+        Str.drop(p);
+        match r {
+          ok(r) => continue(
+            i + 1, vfd.Patterns.patterns(vec.push(v, vfd.Pattern.expression(r)), fault)
+          ),
+          bad(at, why) => {
+            let fault = json.push_all(fault, $"the pattern {texts[i]}, at byte {at}: {why}");
+            Str.drop(why);
+            continue(i + 1, vfd.Patterns.patterns(v, fault))
+          },
+        }
+      }
+    }
+  };
+  vfd.free_texts(texts);
+  r
+}
+
+// The bit of `fs.Metadata` for a kind of files, 65536 for programs, 131072 for what is empty, and 0 for another text.
+fn vfd.kind_of(ref s: Str) -> i64 {
+  if s == "f" || s == "file" {
+    i64.shl(1, fs.file())
+  } else if s == "d" || s == "dir" || s == "directory" {
+    i64.shl(1, fs.directory())
+  } else if s == "l" || s == "symlink" {
+    i64.shl(1, fs.link())
+  } else if s == "s" || s == "socket" {
+    i64.shl(1, fs.socket())
+  } else if s == "p" || s == "pipe" {
+    i64.shl(1, fs.pipe())
+  } else if s == "b" || s == "block-device" {
+    i64.shl(1, fs.block_device())
+  } else if s == "c" || s == "char-device" {
+    i64.shl(1, fs.character_device())
+  } else if s == "x" || s == "executable" {
+    65536
+  } else if s == "e" || s == "empty" {
+    131072
+  } else {
+    0
+  }
+}
+
+type vfd.Kinds : Own { kinds(set: i64, fault: Str) }
+
+proc vfd.kinds_of(texts: vec.Vec(Str)) -> vfd.Kinds {
+  let r = loop (i: i64 = 0, x: vfd.Kinds = vfd.Kinds.kinds(0, "")) -> vfd.Kinds where 0 <= i {
+    if i < vec.len(texts) {
+      let k = vfd.kind_of(texts[i]);
+      let kinds(set, fault) = x;
+      let fault = if k == 0 {
+        json.push_all(fault, $"there is no type {texts[i]}; f, d, l, s, p, b, c, x and e are types")
+      } else {
+        fault
+      };
+      continue(i + 1, vfd.Kinds.kinds(i64.or(set, k), fault))
+    } else {
+      break(x)
+    }
+  };
+  vfd.free_texts(texts);
+  r
+}
+
+type vfd.Ranges : Own { ranges(v: vec.Vec(vfd.Range), fault: Str) }
+
+// `what`: 0 sizes, 1 times to be later than, 2 times to be earlier than.
+proc vfd.ranges_of(texts: vec.Vec(Str), what: i64, x: vfd.Ranges, now: i64) -> vfd.Ranges {
+  let r = loop (i: i64 = 0, x: vfd.Ranges = x) -> vfd.Ranges where 0 <= i {
+    if vec.len(texts) <= i {
+      break(x)
+    } else {
+      let limit = if what == 0 {
+        vfd.size(texts[i])
+      } else {
+        match vfd.when(texts[i], now) {
+          bad => vfd.Limit.bad,
+          at(ns) => vfd.Limit.limit(
+            if what == 1 {
+              vfd.Range.range(ns + (if ns < vfd.last() { 1 } else { 0 }), vfd.last())
+            } else {
+              vfd.Range.range(-9223372036854775807 - 1, ns - (if 0 < ns { 1 } else { 0 }))
+            },
+          ),
+        }
+      };
+      let ranges(v, fault) = x;
+      match limit {
+        limit(r) => continue(i + 1, vfd.Ranges.ranges(vec.push(v, r), fault)),
+        bad => {
+          let s = if what == 0 {
+            $"{texts[i]} is no size; +10k, -1mi and 512b are"
+          } else {
+            $"{texts[i]} is no time; 2weeks, \"1d 12h\", 2018-10-27 and \"2018-10-27 10:00:00\" are"
+          };
+          continue(i + 1, vfd.Ranges.ranges(v, json.push_all(fault, s)))
+        },
+      }
+    }
+  };
+  vfd.free_texts(texts);
+  r
+}
+
+proc vfd.rule(v: vec.Vec(walk.ignore.Rule), ref glob: Str) -> vec.Vec(walk.ignore.Rule) {
+  let s = Str.concat("!", glob);
+  let v = walk.ignore.add(v, s, 0, 0, "");
+  Str.drop(s);
+  v
+}
+
+type vfd.Split : Own { split(paths: vec.Vec(Str), patterns: vec.Vec(Str)) }
+
+type vfd.Rules : Own { rules(v: vec.Vec(walk.ignore.Rule), fault: Str) }
+
+// The rules in the files with these names.
+proc vfd.rules_in(paths: vec.Vec(Str), x: vfd.Rules) -> vfd.Rules {
+  let r = loop (i: i64 = 0, x: vfd.Rules = x) -> vfd.Rules where 0 <= i {
+    if i < vec.len(paths) {
+      let rules(v, fault) = x;
+      match fs.read(paths[i]) {
+        ok(s) => {
+          let v = walk.ignore.add(v, s, 0, 0, "");
+          Str.drop(s);
+          continue(i + 1, vfd.Rules.rules(v, fault))
+        },
+        error(code) => {
+          let fault = json.push_all(json.push_all(fault, $"{paths[i]}: "), io.message(code));
+          continue(i + 1, vfd.Rules.rules(v, fault))
+        },
+      }
+    } else {
+      break(x)
+    }
+  };
+  vfd.free_texts(paths);
+  r
+}
+
+// Those that somebody has for this tool in every directory.
+proc vfd.own_rules(v: vec.Vec(walk.ignore.Rule)) -> vec.Vec(walk.ignore.Rule) {
+  let dir = match env.var("XDG_CONFIG_HOME") {
+    value(dir) => dir,
+    missing => match env.var("HOME") {
+      value(dir) => json.push_all(dir, "/.config"),
+      missing => "",
+      error(_) => "",
+    },
+    error(_) => "",
+  };
+  let v = if Str.len(dir) == 0 { v } else { walk.more_rules(v, dir, "fd/ignore", 0, "") };
+  Str.drop(dir);
+  v
+}
+
+fn vfd.is_there(ref a: args.Result, key: args.Text) -> Bool {
+  let v = args.get(a, key);
+  let r = option.has(v);
+  let _ = option.free(v, Str.drop);
+  r
+}
+
+// Without the dot in front of them.
+proc vfd.extensions(texts: vec.Vec(Str)) -> vec.Vec(Str) {
+  let r = loop (i: i64 = 0, r: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) where 0 <= i {
+    if i < vec.len(texts) {
+      let dot = if text.byte_at(texts[i], 0) == '.' { "" } else { "." };
+      continue(i + 1, vec.push(r, Str.concat(dot, texts[i])))
+    } else {
+      break(r)
+    }
+  };
+  vfd.free_texts(texts);
+  r
+}
+
+type vfd.Going : Own { going(c: vfd.Job, k: vfd.Sink, good: i64) }
+
+// Goes through the directories `paths`, or through the current one, and prints.
+proc vfd.run(
+  c: vfd.Job, ref w: walk.Options, ref paths: vec.Vec(Str), ref dir: Str, absolute: Bool,
+  dotted: Bool, one: Bool
+) -> i64 {
+  match io.stdout() {
+    error(code) => {
+      vfd.free_job(c);
+      vfd.complain($"the output cannot be written: {code}")
+    },
+    ok(h) => {
+      let fresh = vfd.Sink.sink(option.Owned.some(io.writer(h)), vec.new(), 0, "");
+      let all = std.max(vec.len(paths), 1);
+      let going(c, k, good) = loop (
+        i: i64 = 0, g: vfd.Going = vfd.Going.going(c, fresh, 0)
+      ) -> vfd.Going where 0 <= i {
+        if all <= i || task.stopped(g.c.stop) {
+          break(g)
+        } else {
+          let going(c, k, good) = g;
+          let given = if i < vec.len(paths) { Str.clone(paths[i]) } else { "" };
+          let there = if Str.len(dir) == 0 { Str.clone(given) } else { fs.join(dir, given) };
+          let place = if Str.len(there) == 0 { "." } else { Str.clone(there) };
+          let is_dir = match fs.metadata(place) {
+            ok(kind, _, _, _) => kind == fs.directory(),
+            error(_) => false,
+          };
+          let device = if !one {
+            -1
+          } else {
+            match walk.identity(place) {
+              some(device, _) => device,
+              error(_) => -1,
+            }
+          };
+          Str.drop(place);
+          if !is_dir {
+            Str.drop(there);
+            let k = k with { errors = json.push_all(k.errors, $"vfd: {given} is no directory\n") };
+            Str.drop(given);
+            continue(i + 1, vfd.Going.going(c, k, good))
+          } else {
+            let root = if absolute { walk.absolute(there) } else { Str.clone(there) };
+            // What was given in front of `given` is not printed.
+            let cut = if absolute || Str.len(dir) == 0 || text.byte_at(given, 0) == '/' {
+              0
+            } else {
+              Str.len(there) - Str.len(given) + (if Str.len(given) == 0 { 1 } else { 0 })
+            };
+            let cut = if Str.len(given) == 0 && text.ends_with(there, "/") { cut - 1 } else { cut };
+            let front = if dotted && Str.len(given) == 0 && !absolute { "./" } else { "" };
+            let job(
+              patterns, extensions, full, here, kinds, exe, empty, least, sizes, times, colors,
+              colored, separator, _, old, end, limit, quiet, prune, _, loud, stop
+            ) = c;
+            Str.drop(old);
+            let c = vfd.Job.job(
+              patterns, extensions, full, here, kinds, exe, empty, least, sizes, times, colors,
+              colored, separator, cut, front, end, limit, quiet, prune, device, loud, stop
+            );
+            let k = walk.below(
+              c, w, k, root, vfd.fresh, vfd.visit, vfd.into, vfd.failed,
+              proc(a, b) => vfd.join(c, a, b)
+            );
+            Str.drop(root);
+            Str.drop(there);
+            Str.drop(given);
+            continue(i + 1, vfd.Going.going(c, k, good + 1))
+          }
+        }
+      };
+      let sink(w, held, count, errors) = k;
+      vfd.free_texts(held);
+      let code = match w {
+        none => 0,
+        some(w) => match io.finish(w) {
+          ok => 0,
+          error(code) => code,
+        },
+      };
+      if c.loud || good < vec.len(paths) { io.eprint_str(errors) }
+      Str.drop(errors);
+      let quiet = c.quiet;
+      vfd.free_job(c);
+      if code != 0 && code != io.broken_pipe() {
+        vfd.complain(json.push_all("the output: ", io.message(code)))
+      } else if good == 0 || quiet && count == 0 {
+        1
+      } else {
+        0
+      }
+    },
+  }
+}
+
+proc main() -> i64 {
+  let p = args.program("vfd", "Finds files and directories by their names.");
+  // What to look for.
+  let added(p, exact) = args.flag(
+    p, "case-sensitive", "s",
+    "Large and small letters are different, also if the pattern has none that are large."
+  );
+  let added(p, fold) = args.flag(p, "ignore-case", "i", "Large and small letters are the same.");
+  let added(p, glob) = args.flag(
+    p, "glob", "g", "The pattern is a glob, which has to fit the whole name."
+  );
+  let added(p, expression) = args.flag(
+    p, "regex", "", "The pattern is a regular expression, as without this."
+  );
+  let added(p, plain) = args.flag(p, "fixed-strings", "F", "The pattern is a text.");
+  let added(p, more) = args.option(
+    p, "and", "", "PATTERN", "One more pattern, which has to be there, too."
+  );
+  let p = args.many(p);
+  let added(p, full) = args.flag(
+    p, "full-path", "p", "The pattern is for the whole path, from the root on."
+  );
+  let added(p, kinds) = args.option(
+    p, "type", "t", "TYPE",
+    "Only f (files), d (directories), l (links), s (sockets), p (pipes), b and c (devices), x (programs) or e (empty ones).",
+  );
+  let p = args.many(p);
+  let added(p, extensions) = args.option(
+    p, "extension", "e", "TEXT", "Only names that end with a dot and this text."
+  );
+  let p = args.many(p);
+  let added(p, sizes) = args.option(
+    p, "size", "S", "SIZE", "Only files of this size: +10k for at least, -1mi for at most, 512b."
+  );
+  let p = args.many(p);
+  let added(p, newer) = args.option(
+    p, "changed-within", "", "TIME",
+    "Only what was changed since then: 2weeks, 1d or a date, which is in UTC."
+  );
+  let p = args.many(p);
+  let added(p, older) = args.option(
+    p, "changed-before", "", "TIME", "Only what was changed before."
+  );
+  let p = args.many(p);
+  // Where to look for it.
+  let added(p, hidden) = args.flag(p, "hidden", "H", "Names that begin with a dot, too.");
+  let added(p, no_rules) = args.flag(
+    p, "no-ignore", "I", "Reads no rules about files to leave out."
+  );
+  let added(p, no_git) = args.flag(p, "no-ignore-vcs", "", "Not those of git.");
+  let added(p, no_parent) = args.flag(
+    p, "no-ignore-parent", "", "Not those of the directories above."
+  );
+  let added(p, all) = args.flag(p, "unrestricted", "u", "The same as --no-ignore --hidden.");
+  let added(p, exclude) = args.option(p, "exclude", "E", "GLOB", "Leaves out what fits.");
+  let p = args.many(p);
+  let added(p, extra) = args.option(
+    p, "ignore-file", "", "FILE", "Reads more rules about files to leave out."
+  );
+  let p = args.many(p);
+  let added(p, follow) = args.flag(p, "follow", "L", "Links are what they lead to.");
+  let added(p, one) = args.flag(
+    p, "one-file-system", "", "Stays in the file system of each directory."
+  );
+  let added(p, most) = args.number(
+    p, "max-depth", "d", "N", 0, 1000000000, "Goes N directories deep."
+  );
+  let added(p, least) = args.number(
+    p, "min-depth", "", "N", 0, 1000000000, "Only what is N deep or deeper."
+  );
+  let added(p, same) = args.number(
+    p, "exact-depth", "", "N", 0, 1000000000, "Only what is N deep."
+  );
+  let added(p, prune) = args.flag(p, "prune", "", "Does not go into directories that fit.");
+  let added(p, dir) = args.option(p, "base-directory", "", "DIRECTORY", "Paths begin there.");
+  // How to print it.
+  let added(p, absolute) = args.flag(p, "absolute-path", "a", "Prints paths from the root on.");
+  let added(p, zero) = args.flag(p, "print0", "0", "A zero byte ends each path, for xargs -0.");
+  let added(p, bare) = args.flag(
+    p, "strip-cwd-prefix", "", "No ./ in front of paths with --print0."
+  );
+  let added(p, separator) = args.option(p, "path-separator", "", "TEXT", "What is printed for /.");
+  let added(p, color) = args.option(
+    p, "color", "c", "WHEN", "auto, always or never; the colours are those of LS_COLORS."
+  );
+  let added(p, limit) = args.number(
+    p, "max-results", "", "N", 0, 1000000000000, "Prints the first N."
+  );
+  let added(p, first) = args.flag(p, "first", "1", "Prints the first one.");
+  let added(p, quiet) = args.flag(
+    p, "quiet", "q", "Prints nothing; the status is 0 if there is something and 1 if not."
+  );
+  let added(p, loud) = args.flag(p, "show-errors", "", "Says which directories cannot be read.");
+  let added(p, paths) = args.positional(p, "PATTERN DIRECTORY", "What to look for, and where.");
+  let p = args.many(args.optional(p));
+  match args.read(p) {
+    stop(status) => status,
+    ok(a) => {
+      let given = args.texts(a, paths);
+      let texts = args.texts(a, more);
+      let split(paths, texts) = loop (
+        i: i64 = 0, x: vfd.Split = vfd.Split.split(vec.new(), texts)
+      ) -> vfd.Split where 0 <= i {
+        if i < vec.len(given) {
+          let split(paths, texts) = x;
+          let s = Str.clone(given[i]);
+          continue(
+            i + 1,
+            if i == 0 {
+              vfd.Split.split(paths, vec.push(texts, s))
+            } else {
+              vfd.Split.split(vec.push(paths, s), texts)
+            },
+          )
+        } else {
+          break(x)
+        }
+      };
+      vfd.free_texts(given);
+      let everything = args.has(a, all);
+      let rules = !args.has(a, no_rules) && !everything;
+      let git = rules && !args.has(a, no_git);
+      let full = args.has(a, full);
+      let fold = args.has(a, fold) || !args.has(a, exact) && !vfd.some_capital(texts, 0);
+      let how = if args.has(a, expression) {
+        0
+      } else if args.has(a, plain) {
+        2
+      } else if args.has(a, glob) {
+        1
+      } else {
+        0
+      };
+      // Somebody forgot the pattern: a name has no slash.
+      let slashed = !full && 0 < vec.len(texts) && text.contains(texts[0], "/")
+        && fs.exists(texts[0]);
+      let fault = if slashed {
+        $"no name has a / in it; to see what is in {texts[0]}: vfd . {texts[0]}"
+      } else {
+        ""
+      };
+      let patterns(patterns, wrong) = vfd.patterns_of(texts, how, fold);
+      let fault = json.push_all(fault, wrong);
+      let kinds(set, wrong) = vfd.kinds_of(args.texts(a, kinds));
+      let fault = json.push_all(fault, wrong);
+      let now = time.now();
+      let ranges(sizes, fault) = vfd.ranges_of(
+        args.texts(a, sizes), 0, vfd.Ranges.ranges(vec.new(), fault), now
+      );
+      let x = vfd.ranges_of(args.texts(a, newer), 1, vfd.Ranges.ranges(vec.new(), fault), now);
+      let ranges(times, fault) = vfd.ranges_of(args.texts(a, older), 2, x, now);
+      let rules(extra, fault) = vfd.rules_in(
+        args.texts(a, extra),
+        vfd.Rules.rules(if rules { vfd.own_rules(vec.new()) } else { vec.new() }, fault)
+      );
+      let excluded = args.texts(a, exclude);
+      let globs = loop (i: i64 = 0, v: vec.Vec(walk.ignore.Rule) = vec.new()) -> vec.Vec(
+        walk.ignore.Rule
+      )
+        where 0 <= i {
+        if i < vec.len(excluded) { continue(i + 1, vfd.rule(v, excluded[i])) } else { break(v) }
+      };
+      vfd.free_texts(excluded);
+      let globs = if git { vfd.rule(globs, ".git/") } else { globs };
+      let when = args.or(a, color, "auto");
+      let fault = if when != "auto" && when != "always" && when != "never" {
+        json.push_all(fault, "--color is auto, always or never")
+      } else {
+        fault
+      };
+      let no_color = match env.var("NO_COLOR") {
+        value(s) => {
+          let some = 0 < Str.len(s);
+          Str.drop(s);
+          some
+        },
+        missing => false,
+        error(_) => false,
+      };
+      let colored = when == "always" || when == "auto" && !no_color && vfd.on_screen();
+      Str.drop(when);
+      let colors = if colored {
+        let s = match env.var("LS_COLORS") {
+          // The last one counts.
+          value(s) => {
+            let all = Str.concat(vfd.default_colors(), s);
+            Str.drop(s);
+            all
+          },
+          missing => vfd.default_colors(),
+          error(_) => vfd.default_colors(),
+        };
+        let v = vfd.colors(s);
+        Str.drop(s);
+        v
+      } else {
+        vec.new()
+      };
+      let dir = args.or(a, dir, "");
+      let absolute = args.has(a, absolute);
+      let here = if full { walk.absolute(dir) } else { "" };
+      let types = i64.and(set, 65535);
+      let types = if types == 0 && i64.and(set, 65536) != 0 {
+        i64.shl(1, fs.file())
+      } else if types == 0 && i64.and(set, 131072) != 0 {
+        i64.or(i64.shl(1, fs.file()), i64.shl(1, fs.directory()))
+      } else {
+        types
+      };
+      let same = args.int(a, same, -1);
+      let quiet = args.has(a, quiet);
+      let limit = if args.has(a, first) { 1 } else { args.int(a, limit, -1) };
+      let stop = task.new();
+      let w = walk.Options.options(
+        args.has(a, hidden) || everything, rules, !args.has(a, no_parent), git, rules,
+        args.has(a, follow), if 0 <= same { same } else { args.int(a, most, 1000000000) }, false,
+        globs, vec.new(), false, vec.new(), vec.new(), extra, ".fdignore", true, task.share(stop)
+      );
+      let c = vfd.Job.job(
+        patterns, vfd.extensions(args.texts(a, extensions)), full, here, types,
+        i64.and(set, 65536) != 0, i64.and(set, 131072) != 0,
+        if 0 <= same { same } else { args.int(a, least, 0) }, sizes, times, colors, colored,
+        args.or(a, separator, "/"), 0, "", if args.has(a, zero) { 0 } else { 10 },
+        if quiet { -1 } else if limit == 0 { -1 } else { limit }, quiet, args.has(a, prune), -1,
+        args.has(a, loud), stop
+      );
+      let dotted = args.has(a, zero) && !args.has(a, bare);
+      let one = args.has(a, one);
+      args.free_result(a);
+      let status = if 0 < Str.len(fault) {
+        vfd.free_job(c);
+        vfd.complain(Str.clone(fault))
+      } else {
+        vfd.run(c, w, paths, dir, absolute, dotted, one)
+      };
+      Str.drop(fault);
+      Str.drop(dir);
+      vfd.free_texts(paths);
+      walk.free_options(w);
+      status
+    },
+  }
+}

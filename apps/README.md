@@ -5,6 +5,7 @@ stands in its README.
 
 | Tool | Like | For |
 |---|---|---|
+| [`vfd`](vfd/README.md) | fd | finding files and directories by their names |
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
