@@ -19,8 +19,8 @@ vow query prog.vow --at 7:3    # type, goal and scope at a place
 Write a function, check, correct the **first** error, check again. Where you do not know a term write `?`: E2001 answers with the type that is wanted and
 what is in scope. Exit status: 0 ok, 1 errors in the program, 2 wrong use of the command (`vow run`: 125 does not check, 126 cannot start).
 
-`vow query FILE --symbols` lists all declarations of a file, also of a library module with its laws and helpers. `vow expand FILE` shows what short
-forms and `derive` stand for ([example](LANGUAGE.md#vow-lsp-and-vow-query)).
+`vow query FILE --symbols` lists all declarations of a file, also of a library module with its laws and helpers. `vow fmt --light FILE` writes the short
+forms of this guide wherever they mean the same, and `vow expand FILE` shows what they and `derive` stand for ([example](LANGUAGE.md#vow-lsp-and-vow-query)).
 
 ## A program
 
@@ -32,13 +32,7 @@ type Item : Own { item(name: Str, qty: i64) } derive (free)   // `: Own`, becaus
 fn double(ref x: Item) -> i64 { x.qty * 2 } // `fn`: pure, always ends; `ref`: lent, not given away
 
 proc total(ref v: vec.Vec(Item)) -> i64 {   // `proc`: may loop and do input and output
-  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
-    if i < vec.len(v) {
-      continue(i + 1, sum + double(v[i]))   // the index is proved, not checked
-    } else {
-      break(sum)
-    }
-  }
+  for x in v with sum: i64 = 0 { sum + double(x) }   // the body gives the next `sum`, the loop the last one
 }
 
 proc main() {                               // or `proc main() -> i64`, for another exit status than 0
@@ -50,9 +44,9 @@ proc main() {                               // or `proc main() -> i64`, for anot
 // prints: total: 14
 ```
 
-- Declare before use. Procs that call each other go in one `rec { .. }`; two `fn`s cannot call each other. A `fn` contains no `loop` and calls no `proc`.
+- Declare before use. Procs that call each other go in one `rec { .. }`; two `fn`s cannot call each other. A `fn` contains no loop and calls no `proc`.
 - A block is statements and then its value: `{ let x = 1; x + 1 }`. One that ends with `;` gives `Unit.unit`.
-- `if`, `match` and `loop` as statements need no `;`. A `proc` without `-> T` gives `Unit`.
+- `if`, `match`, `for` and `loop` as statements need no `;`. A `proc` without `-> T` gives `Unit`.
 - An import adds no name in front: `import "lib.vow";` makes its `f` callable as `f`. In a package `app` every name of an imported file starts with
   `app.`, as in `fn app.parse(..)`.
 
@@ -60,9 +54,9 @@ proc main() {                               // or `proc main() -> i64`, for anot
 
 | Write | Not | |
 |---|---|---|
-| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
+| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `for` and no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
 | `let n = n + 1;` | `n = n + 1;` | no assignment: a new `n` hides the old one |
-| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`; a count is `for i in 0..n { .. }`, the elements `for x in v { .. }` |
+| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`. Prefer `for i in 0..n { .. }` to count and `for x in v { .. }` for elements |
 | `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
 | `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
 | `s == "a"` | `s == 'a'` | `==` is for two values of one type: `i64`, `Bool`, `Str`, or yours with `derive (eq)`; `'a'` is a number |
@@ -84,8 +78,9 @@ proc main() {                               // or `proc main() -> i64`, for anot
 | `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
 | `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |
 
-More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `let p(x, y) = q; P.p(x, 5)`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
-`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place; there are no default values. `const LIMIT: i64 = 64;` is a constant, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` a table that is lent like any `vec.Vec(i64)`. `x as f64` is `f64.from_i64(x)`.
+More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `q with { y = 5 }`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
+`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place. There are no default values: `Options.new() with { width = 80 }`.
+`const LIMIT: i64 = 64;` is a constant, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` a table that is lent like any `vec.Vec(i64)`. What is owned in a constant is only lent: `vec.clone` and `Str.clone` copy it. `x as f64` is `f64.from_i64(x)`.
 
 ## What need not be written
 
@@ -106,7 +101,7 @@ your own types, `vec.Vec(T)` and the other containers.
 Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.
 
 - Numbers: `std.min(a, b)`, `std.max(a, b)`, `std.abs(n)`. Bits: `i64.and(a, b)`, `i64.or`, `i64.xor`, `i64.shl`, `i64.shr_u`, `i64.shr_s`. `vow guide i64` has them all.
-- `'a'` is the number 97, so `s[i] == 'a'` compares a byte.
+- `'a'` is the number 97, so `s[i] == 'a'` compares a byte. `n in 1..=12` and `c in 'a'..='z'` test a range, `c in "+-*/"` one of several bytes.
 - Floats: `1.0`, `2.5e-3`; `f64.from_i64(n)`, `f64.to_i64(x)`, `f64.sqrt(x)`; `float.parse` and `float.to_fixed` are in `std/float.vow`, `math.sin` in `std/math.vow`.
 
 ## Data types, match, errors as values
@@ -116,7 +111,7 @@ import "std/text.vow";
 
 type Point { point(x: i64, y: i64) }
 type Shape { dot, line(a: Point, b: Point), circle(at: Point, r: i64) }
-type Age { ok(years: i64), not_a_number, out_of_range(limit: i64) }   // an error is a constructor
+type Age { ok(years: i64), not_a_number, out_of_range(limit: i64) } derive (show)   // an error is a constructor
 
 fn size(s: Shape) -> i64 {
   match s {
@@ -136,32 +131,37 @@ fn next_year(ref s: Str) -> Age {
   Age.ok(n + 1)
 }
 
-fn show(a: Age) -> Str {
-  match a {
-    ok(n) => $"age {n}",
-    not_a_number => "not a number",          // `not_a_number()` only inside of another pattern
-    out_of_range(m) => $"limit is {m}",
-  }
-}
-
 proc main() {
   print_line(size(Shape.line(Point.point(0, 2), Point.point(1, 0))));
-  print_line(show(next_year("42")));
-  print_line(show(next_year("old")));
+  print_line(next_year("42"));
+  print_line(next_year("old"));
 }
 // prints: 3
-// prints: age 43
-// prints: not a number
+// prints: ok(43)
+// prints: not_a_number
 ```
 
-- Every constructor needs an arm, or a last arm `_`. A name alone in a pattern is a constructor, not a variable. `_` may not stand for a constructor
-  with an owned field (E2081).
-- `x.name` reads a field of a type with one constructor.
+- Every constructor needs an arm, or a last arm `_`, or `other => ..`, which gives the rest a name. A name alone in a pattern is otherwise a constructor,
+  not a variable; inside another pattern it is a variable, and the constructor `not_a_number()`. `_` may not stand for a constructor with an owned field (E2081); `other` may, and is used up like any owned value.
+- `x.name` reads a field of a type with one constructor, and `x with { f = e }` is `x` with another `f`. In `e`, `x.f` is the old value.
 - A type that contains itself is `: Own`: `type Tree : Own { leaf, node(l: Tree, v: i64, r: Tree) }`.
 - A generic type is `type Box(T: Own) : Own { box(x: T) }`, a function on it `fn unbox(ghost T: Own, b: Box(T)) -> T`. `T: Own` stands for any type, `T: Type` for those that
   may be copied.
 - `e?` needs a constructor `ok` or `some` in `e`, and the others in the result type of the function (E2061). It frees what is owned. For what has no `free`, such as an
   open file, write `let .. else` (E2062). In a loop it is a `break`.
+
+```vow
+type Log : Own { log(title: Str, size: i64) } derive (free)
+type Event : Own { note(text: Str), count(n: i64), stop } derive (free)
+
+fn apply(l: Log, e: Event) -> Log {
+  let size = match ref e { note(t) => Str.len(t), _ => 0 };      // `match ref` only looks: `e` stays whole
+  match e {
+    count(n) => l with { size = l.size + n },
+    other => { Event.free(other); l with { size = l.size + size } },   // all the others
+  }
+}
+```
 
 **Do not write `free`, `clone`, `eq`, `show` or JSON by hand.** `derive` after a type writes `T.free`, `T.clone`, `T.eq`, `T.cmp`, `T.hash`, `T.show`, `T.to_json` and `T.from_json`:
 
@@ -223,7 +223,8 @@ A type may contain itself through a vector, a `list.List` or an `option.Owned`, 
 
 - Look first, use up last (E2501, E2502). `Str.concat(s, s)` lends and uses up at once: E2507.
 - All arms of an `if` or `match` use up the same outer variables (E2504).
-- A loop body cannot use up an outer variable (E2508): make it a loop variable and `break` with it.
+- A loop body cannot use up an outer variable (E2508), except in the value of a `break(..)`, after which it does not run again. Make it a variable of the loop.
+- What a call reads of a value that it also uses up is read first: `vec.set(v, i, 2 * v[i])`.
 - What a function got as `ref` it can read, lend and match, not return, store or free (E2505). Return `Str.clone(x)`.
 - A `ref` argument is a variable, a field, an element or a literal (E2506): a new `Str` needs a name first.
 - An owned element `v[i]` cannot be bound by `let` (E2050): lend it, match it, or take it out with `vec.remove`.
@@ -239,7 +240,7 @@ proc main() { let s = $"{6 * 7}"; print_line(s); }
 An index demands `0 <= i` and `i < n`, a divisor `b != 0`. `auto` proves such facts from
 
 - the conditions of the `if`s around: every part of an `&&`, and in an `else` the negations of an `||`,
-- `where` of the function and of the loop, and conditions in the types of values whose fields you read,
+- the bounds of a `for`, `where` of the function and of the loop, and conditions in the types of values whose fields you read,
 - `let` definitions, the arm of a `match`, and laws like `0 <= Str.len(s)`.
 
 It decides what follows about `+ - *` (modulo 2^64), division by literals and positive numbers, `min`, `max`, masks and shifts. It also
@@ -268,22 +269,27 @@ The last line is the case that was forgotten. Then, in this order:
    `0 <= j && j < n - i`.
 2. **Test the missing fact**: `if 0 <= i && i < n { a[i] } else { .. }`. This is right for everything that comes from outside, and for the result of a loop.
 3. **Demand it from the caller**, who writes nothing for it: `fn get(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i, i < n { a[i] }`.
-4. **In a loop, state it** after `where`.
+4. **In a loop, state it** after `where`. A `for` knows its bounds without it, a `loop` knows nothing else.
 5. **Bind a lemma** about a function: `ghost let _ = vec.len_set(v, i, x);`.
 
 An impossible case means that `auto` lacks a fact, not that the code is wrong.
 
 ### Facts in types
 
-What a function promises goes into its result type, and whoever has the value has the fact:
+What a function promises goes into its result type, and whoever has the value has the fact. A number with a fact is used like any number:
 
 ```vow
-type Clamped(n: i64) { c(i: i64) where ok: 0 <= i && i < n }
+import "std/option.vow";
 
-fn clamp(n: i64, x: i64) -> Clamped(n) where 0 < n { if x < 0 { Clamped.c(0) } else { Clamped.c(if x < n { x } else { n - 1 }) } }
+type Below(n: i64) = i64 where self in 0..n
+type Month = i64 where self in 1..=12
 
-fn nearest(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 < n { let k = clamp(n, x); a[k.i] }
+fn clamp(n: i64, x: i64) -> Below(n) where 0 < n { if x < 0 { 0 } else if x < n { x } else { n - 1 } }   // each proved to be below `n`
+fn nearest(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 < n { a[clamp(n, x)] }
+fn month_or_1(n: i64) -> Month { match Month.check(n) { some(m) => m, none => 1 } }   // `check` tests what comes from outside
 ```
+
+With several constructors or fields the facts stand after the fields: `type Found(n: i64) { at(i: i64) where ok: 0 <= i && i < n, missing }`.
 
 ### Recursion
 
@@ -313,12 +319,32 @@ Never write an `axiom` to get through: a false one proves everything. The report
 
 ## Loops and invariants
 
+**Write a `for`** to go through numbers or elements. It stands in a `proc`; in a `fn` use `vec.fold` or recursion.
+
+```vow
+import "std/vec.vow";
+
+proc index_of(ref v: vec.Vec(i64), x: i64) -> i64 {
+  for i in 0..vec.len(v) with at: i64 = -1 { if v[i] == x { break(i) } else { at } }   // `v[i]` needs no test
+}
+
+proc double(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  let n = vec.len(v);
+  for i in 0..n with w: vec.Vec(i64) = v where vec.len(w) == n { vec.set(w, i, 2 * w[i]) }
+}
+```
+
+`0..n` ends before `n`, `0..=n` with it; both ends are computed once. The body gives the value after `with` for the next round, or `continue(w)` does, and `break(w)`
+ends the loop with it. Without `with` they are `continue()` and `break()`. An owned element `x` of `for x in v` is lent.
+
+**Write a `loop`** for the rest: another step than 1, an end that moves, several values that change, or going on until something happens.
+
 ```text
 loop (x: A = init, ..) -> R where fact, .. { body }
 ```
 
-Each way through the body ends with `continue(new values)` or `break(result)`. **A loop forgets every fact but those after `where`.** They are proved at the start and at every
-`continue`. After the loop only the type `R` is known: test the result, or put the fact into a result type.
+Each way through the body ends with `continue(new values)` or `break(result)`. **A loop forgets every fact about its variables but those after `where`**, and in a `for` the bounds.
+They are proved at the start and at every `continue`. After the loop only the type `R` is known: test the result, or put the fact into a result type.
 
 The usual ones are `0 <= i` for an index that goes up, `i <= n` to know the end, `0 <= lo, lo <= hi, hi <= n` for two ends, and `1 <= k, k <= n - i` for the length of a piece at `i`.
 
@@ -333,18 +359,9 @@ proc search(n: i64, ref a: Array(i64, n), key: i64) -> Found(n) where 0 <= n {
       if x == key { break(Found.at(mid)) }
       else if x < key { continue(mid + 1, hi) }
       else { continue(lo, mid) }
-    } else {
-      break(Found.missing())
-    }
+    } else { break(Found.missing()) }
   }
 }
-
-proc main() {
-  let a = Array.set(Array.new(4, 3), 3, 8);
-  print_line(match search(a, 8) { at(i) => i, missing => -1 });
-  Array.drop(a);
-}
-// prints: 3
 ```
 
 A piece of a text, with a loop in a loop. The inner result is tested, since only its type is known:
@@ -357,23 +374,18 @@ proc runs(ref s: Str) -> Str {
   loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
     if i < Str.len(s) {
       let c = s[i];
-      let k = loop (k: i64 = 1) -> i64 where 1 <= k, k <= Str.len(s) - i {
-        if k < Str.len(s) - i { if s[i + k] == c { continue(k + 1) } else { break(k) } } else { break(k) }
-      };
+      let k = for k in 1..Str.len(s) - i with n: i64 = 1 { if s[i + k] == c { k + 1 } else { break(n) } };
       let out = text.push_byte(std.push_i64(out, k), c);
       if 1 <= k && k <= Str.len(s) - i { continue(i + k, out) } else { break(out) }
-    } else {
-      break(out)
-    }
+    } else { break(out) }
   }
 }
-
 proc main() { std.print_line(runs("aaabb")); }
 // prints: 3a2b
 ```
 
 **The stack.** A loop, a call in tail position and one directly under a constructor, `cons(x, f(rest))`, take none. Any other recursion takes stack for its depth: a few hundred
-thousand calls natively, about ten thousand in WebAssembly. For something as deep as the input is long write a `loop`, or pass along what is built.
+thousand calls natively, about ten thousand in WebAssembly. For something as deep as the input is long write a loop, or pass along what is built.
 
 ## Strings
 
@@ -391,9 +403,7 @@ proc main() -> i64 {
   Str.drop(tail);
   print_line($"value: {rest}");
   let v = text.to_vec(text.split(rest, ", "));           // `split` gives a text.List
-  let joined = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
-    if i < vec.len(v) { continue(i + 1, text.push_byte(Str.concat(out, v[i]), '|')) } else { break(out) }
-  };
+  let joined = for x in v with out: Str = "" { text.push_byte(Str.concat(out, x), '|') };
   print_line($"{vec.len(v)}: {joined}");
   vec.free_all(v, Str.drop);
   Str.drop(joined);
@@ -405,7 +415,7 @@ proc main() -> i64 {
 // prints: 2: ada|36|
 ```
 
-Literals have `\n \t \r \0 \\ \" \xHH \u{e9}`; in `$"..."` a brace is `{{`. `s[i]` is a byte, 0 to 255.
+Literals have `\n \t \r \0 \\ \" \xHH \u{e9}`; in `$"..."` a brace is `{{`. `r"\d+"` has no escapes, `"""` begins a text of several lines. `s[i]` is a byte, 0 to 255.
 
 ## Containers
 
@@ -460,10 +470,6 @@ fn copy_of(ref m: map.Map(Str), ref key: Str) -> option.Owned(Str) {
 
 fn put(m: map.Map(Str), ref key: Str, value: Str) -> map.Map(Str) {
   match map.insert(m, Str.clone(key), value) { fresh(m) => m, replaced(m, old) => { Str.drop(old); m } }
-}
-
-fn take(m: map.Map(Str), ref key: Str) -> map.Map(Str) {
-  match map.remove(m, key) { missing(m) => m, removed(m, key, value) => { Str.drop(key); Str.drop(value); m } }
 }
 ```
 
@@ -594,8 +600,6 @@ proc main() -> i64 {
 - A client: `http.fetch(url, http.limits())` gives `ok(r)`, with `r.status` and `r.body`, or `error(code)`, whose text is `tls.message(code)`. It takes `https://`, too.
 - HTTPS as a server: `http.serve_secure` with `tls.identity(chain_file, key_file)` ([`TLS.md`](TLS.md)).
 
-`vow guide std/http.vow` lists all functions.
-
 ## A page in the browser
 
 A page is `init`, `update` and `view` over a state of your own. The three exports are always the same. Build it with `vow build page.vow --target web -o site` and serve the directory.
@@ -614,11 +618,7 @@ fn view(ref s: Model) -> html.Node(Msg) {
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(0)) }
 
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
-  let model(count) = s;
-  match m {
-    add(n) => ui.done(Model.model(count + n)),   // `input.text`: what was typed
-    reset => ui.done(Model.model(0)),
-  }
+  ui.done(s with { count = match m { add(n) => s.count + n, reset => 0 } })   // `input.text`: what was typed
 }
 
 proc free(s: Model) { match s { model(count) => Unit.unit } }
@@ -838,7 +838,7 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509
 | E2029 | `ref` on a type that is copied | leave the `ref` out |
 | E2038, E2691 | a function too large to check | split it |
 | E2061, E2062 | `?` without a place for the error, or before something that has no `free` | the `let .. else` of the message |
-| E2081 | `_` stands for a constructor with an owned field | write those arms out |
+| E2081 | `_` stands for a constructor with an owned field | write those arms out, or `other => ..` and use `other` up |
 | E3060 | a page's own thread would wait | `spawn`, and `work.receive` |
 
 ## What Vow cannot do

@@ -53,5 +53,3 @@ proc main() -> i64 {
 - `net.local(port)` is 127.0.0.1, `net.any(port)` every address.
 - A client: `http.fetch(url, http.limits())` gives `ok(r)`, with `r.status` and `r.body`, or `error(code)`, whose text is `tls.message(code)`. It takes `https://`, too.
 - HTTPS as a server: `http.serve_secure` with `tls.identity(chain_file, key_file)` ([TLS](https://xnetcat.github.io/vow/docs/tls.md)).
-
-`vow guide std/http.vow` lists all functions.

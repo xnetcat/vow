@@ -2,9 +2,9 @@
 
 | Write | Not | |
 |---|---|---|
-| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
+| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `for` and no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
 | `let n = n + 1;` | `n = n + 1;` | no assignment: a new `n` hides the old one |
-| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`; a count is `for i in 0..n { .. }`, the elements `for x in v { .. }` |
+| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`. Prefer `for i in 0..n { .. }` to count and `for x in v { .. }` for elements |
 | `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
 | `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
 | `s == "a"` | `s == 'a'` | `==` is for two values of one type: `i64`, `Bool`, `Str`, or yours with `derive (eq)`; `'a'` is a number |
@@ -26,5 +26,6 @@
 | `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
 | `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |
 
-More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `let p(x, y) = q; P.p(x, 5)`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
-`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place; there are no default values. `const LIMIT: i64 = 64;` is a constant, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` a table that is lent like any `vec.Vec(i64)`. `x as f64` is `f64.from_i64(x)`.
+More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `q with { y = 5 }`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
+`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place. There are no default values: `Options.new() with { width = 80 }`.
+`const LIMIT: i64 = 64;` is a constant, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` a table that is lent like any `vec.Vec(i64)`. What is owned in a constant is only lent: `vec.clone` and `Str.clone` copy it. `x as f64` is `f64.from_i64(x)`.

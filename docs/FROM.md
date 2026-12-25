@@ -17,11 +17,9 @@ fn read_price(ref s: Str) -> Price {
   if n < 0 { Price.negative } else { Price.ok(n) }
 }
 
-// `ref` borrows. A loop has variables, and facts about them after `where`.
+// `ref` borrows. The body of a loop gives the value after `with` for the next round.
 proc total(ref items: vec.Vec(Item)) -> i64 {
-  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
-    if i < vec.len(items) { continue(i + 1, sum + items[i].price) } else { break(sum) }
-  }
+  for x in items with sum: i64 = 0 { sum + x.price }
 }
 
 proc main() {

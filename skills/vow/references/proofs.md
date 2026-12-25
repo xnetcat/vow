@@ -3,7 +3,7 @@
 An index demands `0 <= i` and `i < n`, a divisor `b != 0`. `auto` proves such facts from
 
 - the conditions of the `if`s around: every part of an `&&`, and in an `else` the negations of an `||`,
-- `where` of the function and of the loop, and conditions in the types of values whose fields you read,
+- the bounds of a `for`, `where` of the function and of the loop, and conditions in the types of values whose fields you read,
 - `let` definitions, the arm of a `match`, and laws like `0 <= Str.len(s)`.
 
 It decides what follows about `+ - *` (modulo 2^64), division by literals and positive numbers, `min`, `max`, masks and shifts. It also
@@ -32,22 +32,27 @@ The last line is the case that was forgotten. Then, in this order:
    `0 <= j && j < n - i`.
 2. **Test the missing fact**: `if 0 <= i && i < n { a[i] } else { .. }`. This is right for everything that comes from outside, and for the result of a loop.
 3. **Demand it from the caller**, who writes nothing for it: `fn get(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i, i < n { a[i] }`.
-4. **In a loop, state it** after `where`.
+4. **In a loop, state it** after `where`. A `for` knows its bounds without it, a `loop` knows nothing else.
 5. **Bind a lemma** about a function: `ghost let _ = vec.len_set(v, i, x);`.
 
 An impossible case means that `auto` lacks a fact, not that the code is wrong.
 
 ### Facts in types
 
-What a function promises goes into its result type, and whoever has the value has the fact:
+What a function promises goes into its result type, and whoever has the value has the fact. A number with a fact is used like any number:
 
 ```vow
-type Clamped(n: i64) { c(i: i64) where ok: 0 <= i && i < n }
+import "std/option.vow";
 
-fn clamp(n: i64, x: i64) -> Clamped(n) where 0 < n { if x < 0 { Clamped.c(0) } else { Clamped.c(if x < n { x } else { n - 1 }) } }
+type Below(n: i64) = i64 where self in 0..n
+type Month = i64 where self in 1..=12
 
-fn nearest(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 < n { let k = clamp(n, x); a[k.i] }
+fn clamp(n: i64, x: i64) -> Below(n) where 0 < n { if x < 0 { 0 } else if x < n { x } else { n - 1 } }   // each proved to be below `n`
+fn nearest(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 < n { a[clamp(n, x)] }
+fn month_or_1(n: i64) -> Month { match Month.check(n) { some(m) => m, none => 1 } }   // `check` tests what comes from outside
 ```
+
+With several constructors or fields the facts stand after the fields: `type Found(n: i64) { at(i: i64) where ok: 0 <= i && i < n, missing }`.
 
 ### Recursion
 
