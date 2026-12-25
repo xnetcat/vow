@@ -23,6 +23,13 @@ about = "Elements are values, and nothing in a name can become markup."
 files = ["examples/page.vow"]
 
 [[example]]
+id = "seat"
+group = "Bounds"
+name = "Booking a seat"
+about = "Whoever calls `book` has to prove that the seat exists."
+files = ["site/programs/seat.vow"]
+
+[[example]]
 id = "sum"
 group = "Bounds"
 name = "A loop that goes too far"
@@ -137,7 +144,7 @@ group = "Tests and models"
 name = "A test that fails"
 about = "It makes lists at random. The one that fails is made smaller until nothing can be left out."
 files = ["site/programs/search.vow", "site/programs/unique.vow"]
-args = "1"
+args = "5"
 
 [[example]]
 id = "gate"

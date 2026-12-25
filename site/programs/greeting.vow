@@ -1,6 +1,6 @@
 import "std/env.vow";
-import "std/fake.vow";
 import "std/text.vow";
+import "std/time.vow";
 
 proc greeting() -> Str needs time.Clock {
   let hour = i64.rem(i64.div(time.Clock.now(), 3600000000000), 24);
@@ -9,10 +9,11 @@ proc greeting() -> Str needs time.Clock {
 
 // With a clock that stands still at this hour.
 proc greeting_at(hour: i64) -> Str {
-  let c = fake.clock.new(hour * 3600000000000);
-  let s = provide time.Clock = fake.clock(c) { greeting() };
-  fake.clock.drop(c);
-  s
+  provide time.Clock {
+    now() => hour * 3600000000000,
+    monotonic() => 0,
+    sleep(ns) => io.Done.ok,
+  } { greeting() }
 }
 
 proc main() needs time.Clock {

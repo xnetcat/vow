@@ -6,8 +6,8 @@ import { plain } from "../js/text.js";
 import { $, choice, css, run, source, stage } from "../js/demo.js";
 
 const MISTAKE = "let seen = 0 < i && v[i] == v[i - 1];", REPAIRED = "let seen = 0 < times(out, v[i]);";
-// What seed 1 gives, until the program has run here.
-const FIRST = { seed: 1, at: 48, tried: 57, lists: [["0", "0", "9", "-2147483649", "-2147483649", "0", "2047040422035616054"], ["0", "9", "-2147483649", "-2147483649", "0", "2047040422035616054"], ["0", "-2147483649", "-2147483649", "0", "2047040422035616054"], ["0", "-2147483649", "0", "2047040422035616054"], ["0", "-2147483649", "0"], ["0", "1", "0"]] };
+// What seed 5 gives, until the program has run here.
+const FIRST = { seed: 5, at: 30, tried: 21, lists: [["-23", "-122", "-88", "-122", "26"], ["-122", "-88", "-122", "26"], ["-122", "-88", "-122"], ["0", "-88", "0"], ["0", "1", "0"]] };
 
 /** A rope around the pegs of `visits`, always the same way round: along the tangents, and around each peg from one to the next. */
 function wound(visits, from, to) {
@@ -43,7 +43,7 @@ const short = (n) => (n.length > 9 ? `${n.slice(0, n[0] === "-" ? 4 : 3)}…${n.
 
 export default function (root) {
   const side = $(".side", root), list = $(".lists", root), pre = $(".code pre", root), slot = {};
-  let kind = "bad", seed = 1, found = FIRST, part = 1;
+  let kind = "bad", seed = FIRST.seed, found = FIRST, part = 1;
   const last = () => found.lists.at(-1);
   const twice = (l) => l.find((x, i) => l.indexOf(x) !== i);
 

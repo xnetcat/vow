@@ -13,6 +13,7 @@ the console, or has text that is hard to read.
 Standard library only; Node and a Chromium (as crates/cli/tests/browser/cdp.mjs finds one) for the pages."""
 
 import argparse
+import contextlib
 import functools
 import html.parser
 import http.server
@@ -402,6 +403,11 @@ class Server(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def copyfile(self, source, outputfile):
+        # A page that is left does not wait for the rest of its files.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            super().copyfile(source, outputfile)
 
     def translate_path(self, path):
         return super().translate_path(path[4:] if path.startswith("/vow/") else "/not-in-the-site")
