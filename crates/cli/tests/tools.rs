@@ -348,6 +348,10 @@ fn vjq_does_more(command: &(impl Fn() -> Command + Sync), files: &Path, step: us
     let (o, e, status) = say(&["-c", ".a"], text.as_bytes());
     assert!(o == out, "the output of a long text, of {} and {} bytes", o.len(), out.len());
     assert_eq!((e.as_str(), status), (err.as_str(), Some(0)));
+    // One value over many lines, and with something behind it.
+    let list = format!("[\n{}{{\"a\":2}}\n]\n", " {\"a\": 1},\n".repeat(60_000));
+    assert_eq!(say(&["-c", "map(.a)|add,length"], list.as_bytes()), ("60002\n60001\n".into(), String::new(), Some(0)));
+    assert_eq!(say(&["-c", "length"], (list + "[]").as_bytes()), ("60001\n0\n".into(), String::new(), Some(0)));
     let (at, printed, line) = damaged.expect("a place");
     text.replace_range(at..at + 1, "}");
     let (o, e, status) = say(&["-c", ".a"], text.as_bytes());
