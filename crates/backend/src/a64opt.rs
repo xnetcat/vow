@@ -64,7 +64,7 @@ use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, S
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
-use crate::{a64par, vector, BackendError, Options, Vectors};
+use crate::{a64c, a64par, foreign, vector, BackendError, Options, Vectors};
 use vow_ir::{FuncId, Program};
 
 mod lanes;
@@ -1256,7 +1256,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.bounds_checks, true, &records, functions)
+    executable(program, validated, way, options.bounds_checks, true, &records, &module.imports, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
@@ -1278,11 +1278,13 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
         mopt::check(&f, "plain");
         Ok((i, f, None))
     });
-    executable(program, validated, way, true, false, &records, functions)
+    let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
+    executable(program, validated, way, true, false, &records, &imports, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
 
+#[allow(clippy::too_many_arguments)]
 fn executable(
     program: &Program,
     validated: &Validated,
@@ -1290,6 +1292,8 @@ fn executable(
     checks: bool,
     optimized: bool,
     records: &Records,
+    // The functions of C that are called.
+    imports: &[usize],
     functions: impl Iterator<Item = Made>,
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
@@ -1298,6 +1302,8 @@ fn executable(
     let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
     // `run` comes behind the program's functions.
     func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
+    let first_stub = func_labels.len();
+    func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
@@ -1319,6 +1325,12 @@ fn executable(
         }
     }
     kernels.emit(&mut asm);
+    if program.calls_c() {
+        a64c::code(&mut runtime, &mut asm, program, imports, &func_labels, first_stub);
+        if asm.len() > limit {
+            return Err(BackendError::limit("the program exceeds the code size limit"));
+        }
+    }
     // Functions no longer called have no code; nothing refers to them either.
     runtime.finish(asm, limit)
 }

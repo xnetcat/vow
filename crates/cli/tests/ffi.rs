@@ -1,0 +1,360 @@
+//! Programs that call C (docs/FFI.md). The C side, `ffi/lib.c`, is compiled by the C compiler of the system, so that its
+//! convention is the one that counts, and the programs run with the shared library that it makes.
+
+mod common;
+use common::*;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// The name of this system in a `link` line.
+const SYSTEM: &str = if cfg!(target_os = "macos") { "macos" } else { "linux" };
+
+/// The shared library of `ffi/lib.c`.
+fn library() -> &'static Path {
+    static LIBRARY: OnceLock<PathBuf> = OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ffi");
+        std::fs::create_dir_all(&dir).expect("directory");
+        let file = dir.join("libtest.so");
+        let source = root().join("crates/cli/tests/ffi/lib.c");
+        // Without optimisation too much would be on the stack, and with more of it calls could disappear.
+        let mut cc = Command::new("cc");
+        cc.args(["-shared", "-fPIC", "-O1", "-pthread", "-o"]).arg(&file).arg(source);
+        let out = run_cmd(&mut cc, Duration::from_secs(60));
+        assert_eq!(out.status, Some(0), "cc: {}", out.stderr);
+        file
+    })
+}
+
+/// A package `t` with `lines` in its manifest and the program `src`.
+struct Project(TempDir);
+
+impl Project {
+    fn new(lines: &str, src: &str) -> Project {
+        let dir = TempDir::new("ffi");
+        std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\n{lines}")).expect("write");
+        std::fs::write(dir.path("p.vow"), src).expect("write");
+        Project(dir)
+    }
+
+    /// With the library of the tests.
+    fn with_library(src: &str) -> Project {
+        Project::new(&format!("ffi\nlink test {SYSTEM} \"{}\"\n", s(library())), src)
+    }
+
+    fn vow(&self, args: &[&str]) -> Out {
+        let file = self.0.path("p.vow");
+        vow(&[&args[..1], &[s(&file)], &args[1..]].concat())
+    }
+
+    /// What the program does, built without and with the optimiser: the same.
+    fn run(&self) -> Out {
+        let run = |options: &[&str]| {
+            let exe = self.0.path(&format!("p{}", options.len()));
+            let out = self.vow(&[&["build", "-o", s(&exe)], options].concat());
+            assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+            run_cmd(&mut Command::new(exe), Duration::from_secs(60))
+        };
+        let (plain, out) = (run(&["--no-opt"]), run(&[]));
+        // The loader says which file it is, and more.
+        assert_eq!(
+            (plain.status, &plain.stdout),
+            (out.status, &out.stdout),
+            "without the optimiser and with it: {} {}",
+            plain.stderr,
+            out.stderr
+        );
+        assert!(!out.timed_out);
+        out
+    }
+
+    /// The program ends with this status and output, and says this on standard error.
+    fn gives(&self, status: Option<i32>, stdout: &str, says: &str) {
+        let out = self.run();
+        assert_eq!((out.status, &out.stdout[..]), (status, stdout), "{}", out.stderr);
+        assert!(if says.is_empty() { out.stderr.is_empty() } else { out.stderr.contains(says) }, "{:?} lacks {says:?}", out.stderr);
+    }
+
+    /// The program is refused with this one diagnostic.
+    fn refused(&self, code: &str, says: &str) {
+        let target = native();
+        let out = self.vow(&["build", "--target", target, "-o", s(&self.0.path("none"))]);
+        assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
+        assert_eq!(out.stderr.matches("error[").count(), 1, "{}", out.stderr);
+        assert!(out.stderr.contains(&format!("error[{code}]")) && out.stderr.contains(says), "{code} {says}: {}", out.stderr);
+        assert!(!self.0.path("none").exists());
+    }
+}
+
+const COUNTER: &str = r#"
+extern "C" type t.Counter;
+extern "C" proc t.sure(n: c.long) -> t.Counter = "test" "counter_new";
+extern "C" proc t.count(ref c: t.Counter) -> c.long = "test" "counter_next";
+extern "C" proc t.Counter.free(c: t.Counter) = "test" "counter_free";
+"#;
+
+#[test]
+fn every_kind_of_value_reaches_c_and_comes_back() {
+    let src = std::fs::read_to_string(root().join("crates/cli/tests/ffi/calls.vow")).expect("read");
+    let output = std::fs::read_to_string(root().join("crates/cli/tests/ffi/calls.out")).expect("read");
+    Project::with_library(&src).gives(Some(0), &output, "");
+}
+
+/// The memory grows while C runs, and C calls a proc that calls C.
+#[test]
+fn a_proc_that_c_calls_does_what_any_other_does() {
+    let src = r#"
+import "std/vec.vow";
+extern "C" proc t.each(ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int, x: c.float) -> c.int) -> c.long = "test" "each";
+extern "C" proc t.labs(n: c.long) -> c.long = "c" "labs";
+
+proc fill(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { if n <= 0 { v } else { fill(vec.push(v, n), n - 1) } }
+
+proc small(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 { 1 }
+
+proc grow(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 {
+  let v = fill(vec.new(i64), 300000);
+  let last = if 299999 < vec.len(v) { v[299999] } else { 0 };
+  vec.drop(v);
+  let inner = if n <= 0 || 9 < n { 0 } else { t.each(n, data, small) };
+  let first = if 0 < vec.len(data) { data[0] } else { 0 };
+  let sum = first + last + inner + t.labs(0 - n);
+  if 0 <= sum && sum < 1000000 { sum } else { 0 - 1 }
+}
+
+proc main() {
+  let v = vec.push(vec.new(i64), 40);
+  print_line(t.each(3, v, grow));
+  let more = fill(vec.new(i64), 1000000);
+  print_line(vec.len(more));
+  vec.drop(more);
+  vec.drop(v);
+}
+"#;
+    Project::with_library(src).gives(Some(0), "129\n1000000\n", "");
+}
+
+/// The output of both sides is written at the end, and the status of the program is what C gets.
+#[test]
+fn c_ends_with_the_program() {
+    let src = "extern \"C\" proc t.puts(ref s: c.string) -> c.int = \"c\" \"puts\";
+proc main() -> i64 { let n = t.puts(\"from C\"); print_line(\"from Vow\"); 7 }";
+    let out = Project::new("ffi\n", src).run();
+    assert_eq!(out.status, Some(7), "{}", out.stderr);
+    let mut lines: Vec<&str> = out.stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["from C", "from Vow"]);
+}
+
+#[test]
+fn a_wrong_library_or_symbol_is_found_before_the_program_starts() {
+    let src = "extern \"C\" proc t.f(n: c.int) -> c.int = \"nothing\" \"no_such_function\";\nproc main() { print_line(\"started\"); print_line(t.f(1)); }";
+    // No file for the library, on Linux: there the names have versions. macOS has a rule for them.
+    let p = Project::new("ffi\n", src);
+    if SYSTEM == "linux" {
+        p.refused("E4046", "nothing says which file the library `nothing` is");
+    }
+    let out = Project::new(&format!("ffi\nlink nothing {SYSTEM} \"/no/such/library.so\"\n"), src).run();
+    assert!(out.status != Some(0) && out.stdout.is_empty(), "{:?} {}", out.status, out.stdout);
+    assert!(out.stderr.contains("/no/such/library.so"), "{}", out.stderr);
+    // The library is there, and the function is not in it.
+    let out = Project::new(&format!("ffi\nlink nothing {SYSTEM} \"{}\"\n", s(library())), src).run();
+    assert!(out.status != Some(0) && out.stdout.is_empty(), "{:?} {}", out.status, out.stdout);
+    assert!(out.stderr.contains("no_such_function"), "{}", out.stderr);
+}
+
+#[test]
+fn a_handle_is_freed_once_and_not_used_again() {
+    let p = |body: &str| Project::with_library(&format!("{COUNTER}\nproc main() -> i64 {{ let c = t.sure(1); {body} }}"));
+    p("t.Counter.free(c); t.count(c)").refused("E2501", "`c`");
+    p("t.Counter.free(c); t.Counter.free(c); 0").refused("E2502", "`c`");
+    p("t.count(c)").refused("E2503", "`c`");
+    p("let n = t.count(c); t.Counter.free(c); n").gives(Some(2), "", "");
+}
+
+/// What C gives is tested where the declaration says more than its type.
+#[test]
+fn what_c_gives_is_tested() {
+    let null = "C gave a null pointer where the declaration says that there is a value\n";
+    let main = "proc main() -> i64 { let c = t.sure(0 - 1); let n = t.count(c); t.Counter.free(c); n }";
+    Project::with_library(&format!("{COUNTER}{main}")).gives(Some(134), "", null);
+    let text = "extern \"C\" proc t.name(n: c.int) -> c.string = \"test\" \"name_of\";\nproc main() { let s = t.name(0); print_line(s); Str.drop(s); }";
+    Project::with_library(text).gives(Some(134), "", null);
+    let zero = "extern \"C\" proc t.strlen(ref s: c.string) -> c.size = \"c\" \"strlen\";
+proc main() { let s = \"a\\0b\"; print_line(\"before\"); print_line(t.strlen(s)); Str.drop(s); }";
+    Project::with_library(zero).gives(Some(134), "before\n", "a text for C has a zero byte inside");
+}
+
+/// The number has to fit in the type of C, and the range in the buffer.
+#[test]
+fn the_caller_proves_what_c_needs() {
+    let abs = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\n";
+    let p = |src: &str| Project::with_library(&format!("{abs}{src}"));
+    p("proc main() -> i64 { t.abs(2147483648) }").refused("E2035", "");
+    p("proc f(n: i64) -> i64 { t.abs(n) }\nproc main() -> i64 { f(1) }").refused("E2035", "");
+    p("proc main() -> i64 { t.abs(-2147483647) - 2147483640 }").gives(Some(7), "", "");
+    let fill = "extern \"C\" proc t.fill(ghost n: i64, to: c.inout(Bytes(n)), size: c.size) where size <= n = \"test\" \"fill\";\n";
+    p(&format!("{fill}proc main() {{ Bytes.drop(t.fill(Bytes.new(4, 0), 5)); }}")).refused("E2035", "");
+}
+
+/// A thread of C has none of what a proc needs, so the program ends with a message.
+#[test]
+fn c_calls_only_on_threads_that_the_program_started() {
+    let src = "extern \"C\" proc t.on_a_thread(f: proc(ref s: c.string) -> Unit) = \"test\" \"on_a_thread\";
+proc hear(ref s: Str) -> Unit { print_line(s); }
+proc main() { print_line(\"before\"); t.on_a_thread(hear); print_line(\"after\"); }";
+    let out = Project::with_library(src).run();
+    assert_eq!(out.status, Some(134), "{}", out.stderr);
+    assert!(!out.stdout.contains("another") && !out.stdout.contains("after"), "{}", out.stdout);
+    assert!(out.stderr.contains("C called a proc of the program on a thread that the program did not start"), "{}", out.stderr);
+}
+
+/// A recursion through C runs out of stack like any other.
+#[test]
+fn a_recursion_through_c_ends_with_a_message() {
+    let src = "extern \"C\" proc t.call_text(f: proc(ref s: c.string) -> Unit) = \"test\" \"call_text\";
+proc again(ref s: Str) -> Unit { t.call_text(again); print_line(s); }
+proc main() { t.call_text(again); }";
+    let out = Project::with_library(src).run();
+    assert!(out.status != Some(0) && out.stdout.is_empty(), "{:?} {}", out.status, out.stdout);
+    assert!(out.stderr.contains("stack overflow"), "{}", out.stderr);
+}
+
+#[test]
+fn only_a_package_that_says_ffi_calls_c() {
+    let src = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() -> i64 { t.abs(-3) }";
+    Project::new("", src).refused("E4040", "`t.abs` is a function of C");
+    Project::new("ffi\n", src).gives(Some(3), "", "");
+    let dir = TempDir::new("ffi");
+    std::fs::write(dir.path("p.vow"), src).expect("write");
+    let out = vow(&["check", s(&dir.path("p.vow"))]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E4040]"), "{}", out.stderr);
+
+    // The package of the program says so too when one that it uses calls C.
+    let write = |file: &str, text: &str| {
+        let file = dir.path(file);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("directory");
+        std::fs::write(file, text).expect("write");
+    };
+    write("a/vow.pkg", "package a\nversion 0.1.0\nffi\n");
+    write("a/a.vow", "extern \"C\" proc a.abs(n: c.int) -> c.int = \"c\" \"abs\";\n");
+    write("m/m.vow", "import \"pkg:a/a.vow\";\nproc main() -> i64 { a.abs(-4) }");
+    let check = |dep: &str| {
+        write("m/vow.pkg", &format!("package m\nversion 0.1.0\ndep a path \"../a\"{dep}\n"));
+        let fetched = run_cmd(Command::new(vow_bin()).arg("fetch").current_dir(dir.path("m")), Duration::from_secs(60));
+        if fetched.status != Some(0) {
+            return fetched;
+        }
+        vow(&["check", s(&dir.path("m/m.vow"))])
+    };
+    let out = check("");
+    assert!(out.status == Some(1) && out.stderr.contains("error[E4041]"), "{}", out.stderr);
+    let out = check(" ffi");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert!(out.stdout.contains("assumed of C by package a: 1 function\n  a.abs is \"c\" int32_t abs(int32_t)"), "{}", out.stdout);
+}
+
+/// The program at the start of docs/FFI.md.
+#[test]
+fn the_example_of_the_guide() {
+    let guide = std::fs::read_to_string(root().join("docs/FFI.md")).expect("read");
+    let blocks: Vec<&str> = guide.split("```").skip(1).step_by(2).map(|b| b.strip_prefix("text\n").expect("a language")).collect();
+    let dir = TempDir::new("ffi");
+    std::fs::write(dir.path("vow.pkg"), blocks[0]).expect("write");
+    std::fs::write(dir.path("count.vow"), blocks[1]).expect("write");
+    let out = vow(&["run", s(&dir.path("count.vow"))]);
+    assert_eq!((out.status, &out.stderr[..]), (Some(0), ""));
+    assert_eq!(blocks[2], format!("$ vow run count.vow\n{}", out.stdout));
+    let out = vow(&["check", s(&dir.path("count.vow"))]);
+    let lines = |s: &str| s.lines().skip_while(|l| !l.starts_with("assumed")).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(lines(blocks[3]), lines(&out.stdout));
+}
+
+/// An exception of C++ stops at a proc: the program ends, and the `catch` further out does not run.
+#[test]
+fn an_exception_does_not_pass_through_a_proc() {
+    let dir = TempDir::new("ffi");
+    let throw = r#"
+extern "C" void thrower(void) { throw 1; }
+extern "C" int catches(void (*f)(void)) { try { f(); } catch (...) { return 1; } return 0; }
+"#;
+    std::fs::write(dir.path("throw.cpp"), throw).expect("write");
+    let library = dir.path("libthrow.so");
+    let out =
+        run_cmd(Command::new("c++").args(["-shared", "-fPIC", "-o"]).arg(&library).arg(dir.path("throw.cpp")), Duration::from_secs(60));
+    assert_eq!(out.status, Some(0), "c++: {}", out.stderr);
+    let src = r#"
+extern "C" proc t.thrower() = "throw" "thrower";
+extern "C" proc t.catches(f: proc(none: c.int) -> Unit) -> c.int = "throw" "catches";
+proc through(none: i64) -> Unit { t.thrower(); }
+proc main() -> i64 { print_line("before"); let n = t.catches(through); print_line("after"); n }
+"#;
+    let out = Project::new(&format!("ffi\nlink throw {SYSTEM} \"{}\"\n", s(&library)), src).run();
+    assert!(out.status.is_none() && !out.stdout.contains("after"), "{:?} {}", out.status, out.stdout);
+    assert!(out.stderr.contains("terminat"), "{}", out.stderr);
+}
+
+/// The example with the SQLite of the system.
+#[test]
+fn the_example_with_sqlite() {
+    let there = |f: &str| Path::new(f).exists();
+    if SYSTEM == "linux"
+        && !["/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64"].iter().any(|d| there(&format!("{d}/libsqlite3.so.0")))
+    {
+        println!("skipped: this system has no libsqlite3.so.0");
+        return;
+    }
+    let dir = root().join("examples/sqlite");
+    let out = vow(&["run", s(&dir.join("main.vow"))]);
+    assert_eq!((out.status, &out.stderr[..]), (Some(0), ""));
+    assert_eq!(out.stdout, std::fs::read_to_string(dir.join("output.txt")).expect("read"));
+}
+
+/// The example with a window: a button of AppKit calls a method that is a proc.
+#[test]
+fn the_example_with_a_window() {
+    let main = root().join("examples/cocoa/main.vow");
+    if SYSTEM == "linux" {
+        let out = vow(&["check", s(&main)]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        return;
+    }
+    let out = vow(&["run", s(&main), "--", "test"]);
+    assert_eq!((out.status, &out.stderr[..]), (Some(0), ""));
+    assert_eq!(out.stdout, std::fs::read_to_string(main.with_file_name("output.txt")).expect("read"));
+}
+
+/// What C calls is an address alone.
+#[test]
+fn a_proc_for_c_has_no_variables_from_outside() {
+    let src = "extern \"C\" proc t.call_text(f: proc(ref s: c.string) -> Unit) = \"test\" \"call_text\";
+proc go(n: i64) { t.call_text(proc(ref s: Str) => print_line(n)); }
+proc main() { go(3); }";
+    Project::with_library(src).refused("E4045", "a variable from outside");
+}
+
+/// What C keeps for a program is one word.
+#[test]
+fn a_value_that_c_passes_on_is_one_word() {
+    let src = "type two : Own { two(a: i64, b: i64) }
+extern \"C\" proc t.each(ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int, x: c.float) -> c.int) -> c.long = \"test\" \"each\";
+proc step(ref data: two, n: i64, x: f64) -> i64 { 1 }
+proc main() -> i64 { let d = two.two(1, 2); let n = t.each(3, d, step); let two(a, b) = d; n }";
+    Project::with_library(src).refused("E4045", "has to be one word");
+}
+
+#[test]
+fn other_targets() {
+    let src = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() -> i64 { t.abs(-3) }";
+    let p = Project::new("ffi\n", src);
+    let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
+    let out = build("wasm");
+    assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64"] {
+        let out = build(target);
+        assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
+    }
+}

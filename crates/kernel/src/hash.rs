@@ -254,6 +254,10 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
                     put_str(b, module);
                     put_str(b, name);
                 }
+                Link::C(f) => {
+                    b.push(2);
+                    put_str(b, &f.to_text());
+                }
             }
         }
         Decl::TypeConst(t) => {

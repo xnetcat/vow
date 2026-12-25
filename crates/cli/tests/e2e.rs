@@ -195,7 +195,8 @@ fn every_lowering_code_has_a_rejected_program() {
         covered.insert(code);
     }
     for (code, _) in vow_lower::codes::ALL {
-        if *code != vow_lower::codes::E_INTERNAL {
+        // Only a package may call C: the programs for this one are in `ffi.rs`.
+        if ![vow_lower::codes::E_INTERNAL, vow_lower::codes::E_FOREIGN_FUNCTION].contains(code) {
             assert!(covered.contains(*code), "no rejected program for {code}");
         }
     }

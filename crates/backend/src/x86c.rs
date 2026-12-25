@@ -1,0 +1,696 @@
+//! Between a program and C on x86-64, for both emitters: the stubs through which it calls functions of C, and the
+//! code through which C calls functions of the program. What `a64c.rs` says holds here, too.
+//!
+//! `x86opt.rs` passes numbers in registers, and `x86.rs` all of them on the stack. The registers `rbx`, `rbp` and
+//! `r12`-`r15` belong to the caller on both sides. In `x86.rs` five of them describe the memory, which
+//! may grow while C calls the program: they are in the state around each call.
+//!
+//! The pointers to the functions and the state have fixed addresses, like everything on x86-64.
+
+use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Imports, Piece, Shape, To};
+use crate::elfdyn::{self, Machine, Zeros};
+use crate::foreign::{self, class, message_of, results, OBJC};
+use crate::ra::{
+    on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
+};
+use crate::x86::{Asm, Label, BASE};
+use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA};
+use crate::{x86rt, BackendError, Target};
+use vow_core::foreign::Message;
+use vow_ir::foreign::{CNumber, Entry, Foreign as Import, Pass};
+use vow_ir::{Program, Ty};
+
+/// The address of the pointers: above the largest program, and far enough below the state of the runtime.
+pub(crate) const POINTERS: i32 = 0x1800_0000;
+/// The room for them.
+pub(crate) const ROOM: i32 = 1 << 14;
+/// The state: the key under which the C library keeps what belongs to each thread, the registers of `x86.rs`, and the
+/// selectors.
+const STATE: i32 = POINTERS + ROOM;
+const KEY: Rm = Rm::Abs(STATE);
+const MEMORY: i32 = STATE + 8;
+const SELECTORS: i32 = STATE + 64;
+/// The registers in which `x86.rs` has the memory.
+const KEPT: [u8; 5] = [RBX, R12, R13, R14, R15];
+
+/// The registers in which C gets integers and gives them.
+const INTS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+const BACK: [u8; 2] = [RAX, RDX];
+
+/// What a program has that uses a shared library.
+pub(crate) struct Foreign {
+    pub(crate) imports: Imports,
+    /// Whether the code is that of `x86.rs`.
+    pub(crate) plain: bool,
+    pub(crate) macos: bool,
+    /// Fills in the state.
+    pub(crate) start: Label,
+    /// Ends the program on a thread that it did not start.
+    stranger: Label,
+    selectors: Vec<String>,
+}
+
+impl Foreign {
+    pub(crate) fn new(asm: &mut Asm, imports: Imports, plain: bool, macos: bool) -> Foreign {
+        Foreign { imports, plain, macos, start: asm.label(), stranger: asm.label(), selectors: Vec::new() }
+    }
+
+    /// The bytes behind the pointers.
+    pub(crate) fn state(&self) -> u64 {
+        (SELECTORS - STATE) as u64 + 8 * self.selectors.len() as u64
+    }
+
+    /// Where the pointer to `name` (its name in the file) in this library is, or in that of the runtime.
+    fn pointer(&mut self, library: Option<&str>, name: &str) -> Rm {
+        let k = match library {
+            Some(l) => self.imports.pointer(l, name),
+            None => self.imports.pointer(&self.imports.libraries[0].clone(), name),
+        };
+        Rm::Abs(POINTERS + 8 * k as i32)
+    }
+
+    fn symbol(&self, name: &str) -> String {
+        if self.macos {
+            format!("_{name}")
+        } else {
+            name.into()
+        }
+    }
+
+    fn selector(&mut self, name: &str) -> Rm {
+        let k = self.selectors.iter().position(|s| s == name).unwrap_or_else(|| {
+            self.selectors.push(name.into());
+            self.selectors.len() - 1
+        });
+        Rm::Abs(SELECTORS + 8 * k as i32)
+    }
+}
+
+fn used(asm: &mut Asm) -> &mut Foreign {
+    asm.foreign.as_mut().expect("a program with a shared library")
+}
+
+/// `call [m]`
+fn call_at(asm: &mut Asm, m: Rm) {
+    enc(asm, false, false, &[0xFF], 2, m);
+}
+
+/// Calls a function of the C library, by its name in C. The stack pointer is a multiple of 16.
+pub(crate) fn libc(asm: &mut Asm, name: &str) {
+    let f = used(asm);
+    let symbol = f.symbol(name);
+    let at = f.pointer(None, &symbol);
+    call_at(asm, at);
+}
+
+/// What moves a number between a register and memory: extends an integer to 64 bits, and leaves a float as it is.
+fn load_as(asm: &mut Asm, n: CNumber, r: u8, from: Rm) {
+    if n.float {
+        if n.bytes == 4 {
+            asm.bytes(&[0xF3]);
+            return enc(asm, false, false, &[0x0F, 0x10], r, from); // movss
+        }
+        return mov_r_rm(asm, r, from);
+    }
+    match (n.bytes, n.signed) {
+        (1, false) => enc(asm, false, true, &[0x0F, 0xB6], r, from),
+        (1, true) => enc(asm, true, false, &[0x0F, 0xBE], r, from),
+        (2, false) => enc(asm, false, false, &[0x0F, 0xB7], r, from),
+        (2, true) => enc(asm, true, false, &[0x0F, 0xBF], r, from),
+        (4, false) => enc(asm, false, false, &[0x8B], r, from),
+        (4, true) => enc(asm, true, false, &[0x63], r, from),
+        _ => mov_r_rm(asm, r, from),
+    }
+}
+
+/// Writes the lowest `bytes` of `r`, which are the bits of a float in a register for these.
+fn store_as(asm: &mut Asm, bytes: u8, r: u8, to: Rm) {
+    if r >= XMM0 {
+        if bytes == 4 {
+            asm.bytes(&[0xF3]);
+            return enc(asm, false, false, &[0x0F, 0x11], r, to); // movss
+        }
+        return mov_rm_r(asm, to, r);
+    }
+    match bytes {
+        1 => enc(asm, false, true, &[0x88], r, to),
+        2 => {
+            asm.bytes(&[0x66]);
+            enc(asm, false, false, &[0x89], r, to);
+        }
+        4 => enc(asm, false, false, &[0x89], r, to),
+        _ => mov_rm_r(asm, to, r),
+    }
+}
+
+/// `d` = the float `s` with 32 bits, or the other way round.
+fn narrow(asm: &mut Asm, d: u8, s: u8) {
+    asm.bytes(&[0xF2]);
+    enc(asm, false, false, &[0x0F, 0x5A], d, Rm::R(s)); // cvtsd2ss
+}
+
+fn widen(asm: &mut Asm, d: u8, s: u8) {
+    asm.bytes(&[0xF3]);
+    enc(asm, false, false, &[0x0F, 0x5A], d, Rm::R(s)); // cvtss2sd
+}
+
+/// `r` = 1 if it is not 0.
+fn truth(asm: &mut Asm, r: u8) {
+    enc(asm, true, false, &[0x85], r, Rm::R(r)); // test
+    enc(asm, false, true, &[0x0F, 0x95], 0, Rm::R(r)); // setne
+    enc(asm, false, true, &[0x0F, 0xB6], r, Rm::R(r)); // movzx
+}
+
+/// Writes the number in the register `r` of the program to memory: for a struct in the bytes that it has there, and
+/// otherwise extended.
+fn store_number(asm: &mut Asm, n: CNumber, structure: bool, r: u8, to: Rm) {
+    if n.float && n.bytes == 4 {
+        narrow(asm, FTEMP, r);
+        return store_as(asm, 4, FTEMP, to);
+    }
+    store_as(asm, if structure { n.bytes } else { 8 }, r, to);
+}
+
+/// `r` = the number at `from`, as the program has it.
+fn load_number(asm: &mut Asm, n: CNumber, is_truth: bool, r: u8, from: Rm) {
+    load_as(asm, n, r, from);
+    if n.float && n.bytes == 4 {
+        widen(asm, r, r);
+    } else if is_truth {
+        truth(asm, r);
+    }
+}
+
+fn lea(asm: &mut Asm, r: u8, m: Rm) {
+    enc(asm, true, false, &[LEA], r, m);
+}
+
+fn zero(asm: &mut Asm, at: Rm) {
+    enc(asm, true, false, &[0xC7], 0, at);
+    asm.bytes(&[0; 4]);
+}
+
+/// Where the program has numbers of these kinds in a call.
+fn places(plain: bool, kinds: impl IntoIterator<Item = crate::mir::Class>) -> Vec<Place> {
+    if plain {
+        kinds.into_iter().zip(0..).map(|(_, i)| Place::Stack(i)).collect()
+    } else {
+        X86.places(kinds)
+    }
+}
+
+/// An argument of a function of C.
+#[derive(Clone, Copy)]
+enum Arg<'a> {
+    Pass(&'a Pass),
+    /// The class that gets a message.
+    Class(&'a str),
+    Selector(&'a str),
+}
+
+struct Stub<'a, 'b> {
+    asm: &'a mut Asm,
+    plain: bool,
+    /// The code for each function that C may call, which has to be written.
+    entries: &'a mut Vec<(Label, &'b Entry)>,
+}
+
+/// `rsp + at`
+fn sp(at: u32) -> Rm {
+    based(RSP, at as i32)
+}
+
+fn reg(to: To) -> Option<u8> {
+    match to {
+        To::Int(r) => Some(INTS[r as usize]),
+        To::Float(r) => Some(XMM0 + r),
+        To::Stack(_) => None,
+    }
+}
+
+impl<'b> Stub<'_, 'b> {
+    /// `r` = what a parameter without a number of the program is.
+    fn fixed(&mut self, r: u8, arg: Arg<'b>, library: &str) {
+        match arg {
+            Arg::Class(name) => {
+                let at = used(self.asm).pointer(Some(library), &format!("_OBJC_CLASS_$_{name}"));
+                mov_r_rm(self.asm, r, at);
+            }
+            Arg::Selector(name) => {
+                let at = used(self.asm).selector(name);
+                mov_r_rm(self.asm, r, at);
+            }
+            Arg::Pass(Pass::Is(n)) => mov_r_imm(self.asm, r, *n, false),
+            Arg::Pass(Pass::Function(e)) => {
+                let known = self.entries.iter().find(|(_, k)| *k == &**e).map(|(l, _)| *l);
+                let l = known.unwrap_or_else(|| {
+                    let l = self.asm.label();
+                    self.entries.push((l, e));
+                    l
+                });
+                self.asm.address_of(r, l);
+            }
+            Arg::Pass(_) => unreachable!("it has a number"),
+        }
+    }
+
+    /// Calls the function. `memory`: its result is a struct in memory.
+    fn call(&mut self, import: &vow_ir::Import, message: bool, memory: bool, floats: Option<u8>) {
+        if let Some(n) = floats {
+            mov_r_imm(self.asm, RAX, n.into(), false);
+        }
+        let f = used(self.asm);
+        let at = if message {
+            f.pointer(Some(OBJC), if memory { "_objc_msgSend_stret" } else { "_objc_msgSend" })
+        } else {
+            let symbol = f.symbol(&import.name);
+            f.pointer(Some(&import.module), &symbol)
+        };
+        if self.plain {
+            // The size of the memory may change while C runs.
+            KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(self.asm, Rm::Abs(MEMORY + 8 * k), *r));
+        }
+        call_at(self.asm, at);
+        if self.plain {
+            KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(self.asm, *r, Rm::Abs(MEMORY + 8 * k)));
+        }
+    }
+
+    /// `d` = the pointer for the address of the program in `r`.
+    fn pointer(&mut self, d: u8, r: u8) {
+        if self.plain {
+            lea(self.asm, d, Rm::M { base: Some(r), index: Some((R15, 0)), disp: 0 });
+        } else {
+            lea(self.asm, d, based(r, HEAP));
+        }
+    }
+
+    fn write(&mut self, import: &'b vow_ir::Import, c: &'b Import) {
+        let message = message_of(import);
+        let mut args: Vec<Arg> = c.args.iter().map(Arg::Pass).collect();
+        if let Some(Message { to_class, class, selector }) = message {
+            if to_class {
+                args.insert(0, Arg::Class(class));
+            }
+            args.insert(1, Arg::Selector(selector));
+        }
+        let shapes: Vec<Shape> = args.iter().map(|a| if let Arg::Pass(p) = a { shape(p) } else { Shape::Word }).collect();
+        let plan = plan(Abi::SystemV, &shapes, c.ret.as_ref());
+        args.retain(|a| !matches!(a, Arg::Pass(Pass::Rest)));
+        let from = places(self.plain, c.takes().map(class));
+        let results = places(self.plain, results(c));
+        // The truth values among the results.
+        let truths: Vec<bool> = match import.ret {
+            Ty::Data(_) => c.gives().map(|n| n.bytes == 1 && !n.signed).collect(),
+            ty => vec![ty == Ty::Bool],
+        };
+        let floats = plan.variadic.then_some(plan.floats);
+        // rbp has the stack pointer of the program, which need not be a multiple of 16.
+        x86rt::push(self.asm, RBP);
+        mov_r_rm(self.asm, RBP, Rm::R(RSP));
+        if only_numbers(c) && plan.stack == 0 && on_stack(&from) == 0 {
+            alu_imm(self.asm, 4, Rm::R(RSP), -16);
+            let given: Vec<To> =
+                plan.given.iter().map(|g| if let Given::Pieces(p) = g { p[0].to } else { unreachable!("a number") }).collect();
+            self.in_registers(import, &args, &given, &from);
+            self.call(import, message.is_some(), false, floats);
+            if let Some(v) = &c.ret {
+                let n = v.numbers[0].1;
+                let to = if n.float { XMM0 } else { ARG_REGS[0] };
+                if !n.float {
+                    load_as(self.asm, n, to, Rm::R(RAX));
+                    if n.bytes == 8 {
+                        mov_r_rm(self.asm, to, Rm::R(RAX));
+                    }
+                    if truths[0] {
+                        truth(self.asm, to);
+                    }
+                } else if n.bytes == 4 {
+                    widen(self.asm, to, to);
+                }
+            }
+            return self.leave();
+        }
+
+        // The images of the arguments and of the result, behind what C gets on the stack.
+        let mut room = plan.stack.next_multiple_of(16);
+        let mut take = |bytes: u32| {
+            room += bytes;
+            room - bytes
+        };
+        let value = |a: &Arg<'b>| match a {
+            Arg::Pass(Pass::Value(v) | Pass::In(v) | Pass::Out(v) | Pass::InOut(v)) => Some(v),
+            _ => None,
+        };
+        let images: Vec<u32> = args.iter().map(|a| take(value(a).map_or(8, image))).collect();
+        let result = take(c.ret.as_ref().map_or(0, image));
+        alu_imm(self.asm, 5, Rm::R(RSP), room as i32);
+        alu_imm(self.asm, 4, Rm::R(RSP), -16);
+        // Above rbp are its old value and the return address.
+        let above = |i: u32| based(RBP, 16 + 8 * i as i32);
+
+        let mut next = from.iter();
+        for (a, at) in args.iter().zip(&images) {
+            let Arg::Pass(p) = a else { continue };
+            let single = matches!(p, Pass::Value(v) if !v.structure) || **p == Pass::Address;
+            if let (Some(v), false) = (value(a), single) {
+                // What lies between the numbers is 0.
+                (0..image(v)).step_by(8).for_each(|k| zero(self.asm, sp(at + k)));
+            }
+            for (offset, n) in p.takes() {
+                let mut r = match next.next().expect("a place for each number") {
+                    Place::Reg(r) => *r,
+                    Place::Stack(i) => {
+                        let r = if n.float { FTEMP } else { RAX };
+                        mov_r_rm(self.asm, r, above(*i));
+                        r
+                    }
+                };
+                if **p == Pass::Address {
+                    self.pointer(RAX, r);
+                    r = RAX;
+                }
+                store_number(self.asm, *n, !single, r, sp(at + offset));
+            }
+        }
+
+        for ((a, given), at) in args.iter().zip(&plan.given).zip(&images) {
+            let Given::Pieces(pieces) = given else { unreachable!("x86-64 has no copies") };
+            if matches!(a, Arg::Pass(Pass::Value(_) | Pass::Address)) {
+                pieces.iter().for_each(|p| self.pass(p, *at));
+                continue;
+            }
+            let r = reg(pieces[0].to).unwrap_or(RAX);
+            match a {
+                Arg::Pass(Pass::In(_) | Pass::Out(_) | Pass::InOut(_)) => lea(self.asm, r, sp(*at)),
+                a => self.fixed(r, *a, &import.module),
+            }
+            if let To::Stack(k) = pieces[0].to {
+                mov_rm_r(self.asm, sp(k), RAX);
+            }
+        }
+        if plan.back == Back::Memory {
+            lea(self.asm, INTS[0], sp(result));
+        }
+        self.call(import, message.is_some(), plan.back == Back::Memory, floats);
+
+        if let Back::Pieces(pieces) = &plan.back {
+            for p in pieces {
+                match p.to {
+                    To::Int(r) => mov_rm_r(self.asm, sp(result + p.at), BACK[r as usize]),
+                    To::Float(r) => store_as(self.asm, p.bytes, XMM0 + r, sp(result + p.at)),
+                    To::Stack(_) => unreachable!("a result is in registers"),
+                }
+            }
+        }
+        // Every number that comes back, with its place in the frame.
+        let ret = c.ret.iter().flat_map(|v| v.numbers.iter().map(|(at, n)| (result + at, *n)));
+        let outs = args.iter().zip(&images).filter_map(|(a, at)| if let Arg::Pass(p) = a { Some((p, at)) } else { None });
+        let outs = outs.flat_map(|(p, at)| p.gives().iter().map(move |(k, n)| (at + k, *n)));
+        let gives: Vec<(u32, CNumber)> = ret.chain(outs).collect();
+        let (tag, to) = results.split_at(results.len() - gives.len());
+        let skip = on_stack(&from) as u32;
+        for (((from, n), to), truth) in gives.iter().zip(to).zip(&truths) {
+            match to {
+                Place::Reg(r) => load_number(self.asm, *n, *truth, *r, sp(*from)),
+                Place::Stack(i) => {
+                    let r = if n.float { FTEMP } else { RAX };
+                    load_number(self.asm, *n, *truth, r, sp(*from));
+                    mov_rm_r(self.asm, above(skip + i), r);
+                }
+            }
+        }
+        match tag {
+            [Place::Reg(r)] => mov_r_imm(self.asm, *r, 0, false),
+            [Place::Stack(i)] => zero(self.asm, above(skip + i)),
+            _ => {}
+        }
+        self.leave();
+    }
+
+    fn leave(&mut self) {
+        mov_r_rm(self.asm, RSP, Rm::R(RBP));
+        x86rt::pop(self.asm, RBP);
+        self.asm.bytes(&[0xC3]);
+    }
+
+    /// Puts a part of the image at `rsp + at` where C has it.
+    fn pass(&mut self, p: &Piece, at: u32) {
+        let from = sp(at + p.at);
+        match (p.to, reg(p.to)) {
+            (To::Float(_), Some(r)) => load_as(self.asm, CNumber { bytes: p.bytes, signed: true, float: true }, r, from),
+            (_, Some(r)) => mov_r_rm(self.asm, r, from),
+            (To::Stack(k), _) => {
+                // What is above a smaller number does not matter: the images have 8 bytes.
+                mov_r_rm(self.asm, RAX, from);
+                mov_rm_r(self.asm, sp(k), RAX);
+            }
+            _ => unreachable!("a place that is no register"),
+        }
+    }
+
+    /// Puts the arguments, which are numbers in registers on both sides, where C has them. No two of these moves
+    /// are in each other's way in both directions: C has an integer in the register that the
+    /// program has it in, or in one further on in the order of C.
+    fn in_registers(&mut self, import: &vow_ir::Import, args: &[Arg<'b>], given: &[To], from: &[Place]) {
+        let mut from = from.iter();
+        let mut moves: Vec<(u8, u8, bool)> = Vec::new();
+        for (a, to) in args.iter().zip(given) {
+            let to = reg(*to).expect("nothing is on the stack");
+            let (n, address) = match a {
+                Arg::Pass(Pass::Value(v)) => (v.numbers[0].1, false),
+                Arg::Pass(Pass::Address) => (CNumber::WORD, true),
+                _ => continue,
+            };
+            let Some(Place::Reg(r)) = from.next() else { unreachable!("a register for each number") };
+            if !n.float {
+                moves.push((to, *r, address));
+            } else if n.bytes == 4 {
+                narrow(self.asm, to, *r);
+            }
+        }
+        while !moves.is_empty() {
+            let free = moves.iter().position(|(to, r, _)| !moves.iter().any(|m| m.1 == *to && m.1 != *r));
+            let (to, r, address) = moves.remove(free.expect("there is no circle of moves"));
+            if address {
+                self.pointer(to, r);
+            } else {
+                mov_r_rm(self.asm, to, Rm::R(r));
+            }
+        }
+        for (a, to) in args.iter().zip(given) {
+            if !matches!(a, Arg::Pass(Pass::Value(_) | Pass::Address)) {
+                self.fixed(reg(*to).expect("nothing is on the stack"), *a, &import.module);
+            }
+        }
+    }
+}
+
+/// What C calls for a function of the program, whose code is at `to` and whose parameters are `params`.
+fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
+    let plain = used(asm).plain;
+    let shapes: Vec<Shape> = e.args.iter().map(shape).collect();
+    let plan = plan(Abi::SystemV, &shapes, e.ret.as_ref());
+    let kinds: Vec<_> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| class(*n))).collect();
+    let places = places(plain, kinds);
+    let given = on_stack(&places) as u32;
+    let mut room = (8 * (given + 1)).next_multiple_of(16);
+    let images: Vec<u32> = e
+        .args
+        .iter()
+        .map(|a| {
+            let bytes = if let Pass::Value(v) = a { image(v) } else { 8 };
+            room += bytes;
+            room - bytes
+        })
+        .collect();
+    x86rt::push(asm, RBP);
+    mov_r_rm(asm, RBP, Rm::R(RSP));
+    let saved = CALLEE_SAVED.iter().filter(|r| **r != RBP);
+    saved.clone().for_each(|r| x86rt::push(asm, *r));
+    alu_imm(asm, 5, Rm::R(RSP), room as i32);
+    alu_imm(asm, 4, Rm::R(RSP), -16);
+
+    // What C gave goes to the frame, since the next call destroys the registers.
+    for (given, at) in plan.given.iter().zip(&images) {
+        let Given::Pieces(pieces) = given else { unreachable!("x86-64 has no copies") };
+        for p in pieces {
+            let r = reg(p.to).unwrap_or(RAX);
+            if let To::Stack(k) = p.to {
+                mov_r_rm(asm, RAX, based(RBP, 16 + k as i32));
+            }
+            store_as(asm, if r >= XMM0 { p.bytes } else { 8 }, r, sp(at + p.at));
+        }
+    }
+    mov_r_rm(asm, RDI, KEY);
+    libc(asm, "pthread_getspecific");
+    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
+    let stranger = used(asm).stranger;
+    asm.jcc(0x4, stranger);
+    if plain {
+        KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(asm, *r, Rm::Abs(MEMORY + 8 * k)));
+    }
+
+    let mut place = places.iter().zip(params);
+    for (a, at) in e.args.iter().zip(&images) {
+        for (offset, n) in a.takes() {
+            let (to, ty) = place.next().expect("a place for each number");
+            let r = match to {
+                Place::Reg(r) => *r,
+                Place::Stack(_) if n.float => FTEMP,
+                Place::Stack(_) => RAX,
+            };
+            let from = if let Pass::In(_) = a {
+                mov_r_rm(asm, R11, sp(*at));
+                based(R11, *offset as i32)
+            } else {
+                sp(at + offset)
+            };
+            load_number(asm, *n, *ty == Ty::Bool, r, from);
+            if let Place::Stack(i) = to {
+                mov_rm_r(asm, sp(8 * i), r);
+            }
+        }
+    }
+    asm.call(to);
+    if let Some(v) = &e.ret {
+        let n = v.numbers[0].1;
+        let (from, to) = if n.float { (XMM0, XMM0) } else { (ARG_REGS[0], RAX) };
+        mov_r_rm(asm, to, if plain { sp(8 * given) } else { Rm::R(from) });
+        if n.float && n.bytes == 4 {
+            narrow(asm, to, to);
+        }
+    }
+    if plain {
+        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
+    }
+    lea(asm, RSP, based(RBP, -8 * (CALLEE_SAVED.len() as i32 - 1)));
+    saved.rev().for_each(|r| x86rt::pop(asm, *r));
+    x86rt::pop(asm, RBP);
+    asm.bytes(&[0xC3]);
+}
+
+/// The entry point of an executable for Linux that uses the C library, which wants to call the program itself:
+/// what follows is its `main`.
+pub(crate) fn enter(asm: &mut Asm) {
+    let main = asm.label();
+    // __libc_start_main(main, argc, argv, nothing before, nothing after, what the loader has for the end, the stack)
+    mov_r_rm(asm, R9, Rm::R(RDX));
+    mov_r_rm(asm, RSI, based(RSP, 0));
+    lea(asm, RDX, based(RSP, 8));
+    x86rt::push(asm, RAX);
+    x86rt::push(asm, RSP);
+    asm.address(RDI, main);
+    mov_r_imm(asm, RCX, 0, false);
+    mov_r_imm(asm, R8, 0, false);
+    mov_r_imm(asm, RBP, 0, false);
+    libc(asm, "__libc_start_main");
+    asm.bytes(&[0x0F, 0x0B]); // ud2
+    asm.bind(main);
+    // The code behind expects what the kernel gives: a stack pointer that is a multiple of 16.
+    alu_imm(asm, 5, Rm::R(RSP), 8);
+}
+
+/// Before the first instruction of a program that calls C.
+pub(crate) fn start(asm: &mut Asm, plain: bool, macos: bool) {
+    let imports = foreign::imports(if macos { Target::Arm64Macos } else { Target::X86_64Linux });
+    let f = Foreign::new(asm, imports, plain, macos);
+    asm.foreign = Some(f);
+    if !macos {
+        enter(asm);
+    }
+}
+
+/// Before the program runs, and after everything else is ready.
+pub(crate) fn call_start(asm: &mut Asm) {
+    if let Some(f) = &asm.foreign {
+        let start = f.start;
+        asm.call(start);
+    }
+}
+
+/// Where the code starts. `more`: there is another segment.
+pub(crate) fn code_address(more: bool) -> u64 {
+    BASE + elfdyn::code_start(1 + usize::from(more))
+}
+
+/// Far above the memory: the system lets the C library take its own memory behind the last segment.
+const BEHIND: Zeros = (3 << 40, 4096);
+
+/// The executable for Linux. `segment` is that of the runtime.
+pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>) -> Result<Vec<u8>, BackendError> {
+    let f = asm.foreign.take().expect("a program with a shared library");
+    let (imports, state) = (&f.imports, f.state());
+    if 8 * imports.functions.len() as u64 + elfdyn::dynamic_size(imports) > ROOM as u64 || imports.libraries.len() > 200 {
+        return Err(BackendError::limit(format!("the program uses more than {} functions of C", ROOM / 8)));
+    }
+    let code = asm.finish()?;
+    let machine = Machine::X86_64;
+    let end = code_address(true) + code.len() as u64 + elfdyn::tables_size(machine, imports) + 4096;
+    if end > POINTERS as u64 || state > 1 << 20 {
+        return Err(BackendError::limit("the program exceeds the code size limit"));
+    }
+    let zeros: Vec<Zeros> = segment.into_iter().chain([BEHIND]).collect();
+    let place = elfdyn::Place { machine, base: BASE, pointers: POINTERS as u64, room: ROOM as u64, state, zeros: &zeros };
+    Ok(elfdyn::executable(&code, imports, &place))
+}
+
+/// The stubs of the imports `called`, whose labels are in `labels` from `first` on, the functions that C calls, and what
+/// both need.
+pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &[Label], first: usize) {
+    let plain = used(asm).plain;
+    let mut entries = Vec::new();
+    for k in called {
+        let import = &program.imports[*k];
+        let Some(c) = &import.c else { continue };
+        asm.bind(labels[first + k]);
+        Stub { asm, plain, entries: &mut entries }.write(import, c);
+    }
+    let any = !entries.is_empty();
+    for (label, e) in entries {
+        let f = &program.funcs[e.func.0 as usize];
+        asm.bind(label);
+        entry(asm, e, &f.locals[..f.params as usize], labels[e.func.0 as usize]);
+    }
+    // `rsp` is a multiple of 16 where this is called.
+    let start = used(asm).start;
+    asm.bind(start);
+    alu_imm(asm, 5, Rm::R(RSP), 8);
+    if any {
+        mov_r_imm(asm, RDI, STATE.into(), false);
+        mov_r_imm(asm, RSI, 0, false);
+        libc(asm, "pthread_key_create");
+        let made = asm.label();
+        enc(asm, false, false, &[0x85], RAX, Rm::R(RAX)); // test eax, eax
+        asm.jcc(0x4, made);
+        emit_complain(asm, b"the C library has no room for a key for each thread\n");
+        mov_r_imm(asm, RDI, 134, false);
+        x86rt::emit_exit(asm);
+        asm.bind(made);
+        mov_r_rm(asm, RDI, KEY);
+        mov_r_imm(asm, RSI, 1, false);
+        libc(asm, "pthread_setspecific");
+    }
+    let selectors = used(asm).selectors.clone();
+    let texts: Vec<Label> = selectors.iter().map(|_| asm.label()).collect();
+    for (k, text) in texts.iter().enumerate() {
+        asm.address(RDI, *text);
+        let register = used(asm).pointer(Some(OBJC), "_sel_registerName");
+        call_at(asm, register);
+        mov_rm_r(asm, Rm::Abs(SELECTORS + 8 * k as i32), RAX);
+    }
+    alu_imm(asm, 0, Rm::R(RSP), 8);
+    asm.bytes(&[0xC3]);
+    for (text, name) in texts.iter().zip(&selectors) {
+        asm.bind(*text);
+        asm.bytes(name.as_bytes());
+        asm.bytes(&[0]);
+    }
+    let stranger = used(asm).stranger;
+    asm.bind(stranger);
+    if any {
+        emit_complain(asm, b"C called a proc of the program on a thread that the program did not start\n");
+        mov_r_imm(asm, RDI, 134, false);
+        x86rt::emit_exit(asm);
+    }
+}

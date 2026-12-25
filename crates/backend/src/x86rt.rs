@@ -39,6 +39,7 @@
 use crate::check::Uses;
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
+use crate::x86c;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86par::{self, Threads};
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
@@ -122,7 +123,7 @@ pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
 pub(crate) struct Labels {
     pub(crate) print_i64: Label,
     pub(crate) print_bytes: Label,
-    /// Ends the program with the status in `rdi`; only in a program that prints.
+    /// Ends the program with the status in `rdi`; only in a program that prints or calls C.
     pub(crate) quit: Label,
     pub(crate) flush: Label,
     /// Appends `rdx > 0` bytes at `rsi` to the output.
@@ -191,7 +192,7 @@ pub(crate) fn emit_exit(asm: &mut Asm) {
 
 /// Ends the program with the status in `rdi`.
 pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
-    if uses.prints() {
+    if uses.prints() || uses.foreign {
         asm.jmp(rt.quit);
     } else {
         emit_exit(asm);
@@ -227,12 +228,19 @@ pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
 
 /// The routines the program uses.
 pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: Option<&Threads>) {
-    if uses.prints() {
+    if uses.prints() || uses.foreign {
         asm.bind(rt.quit);
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
         emit_call_flush(asm, uses, rt, threads);
         mov_r_rm(asm, RDI, Rm::R(RBX));
+        if uses.foreign {
+            // C may have output of its own.
+            alu_imm(asm, 4, Rm::R(RSP), -16);
+            x86c::libc(asm, "exit");
+        }
         emit_exit(asm);
+    }
+    if uses.prints() {
         if let Some(t) = threads {
             x86par::emit_output(asm, t, rt);
         }

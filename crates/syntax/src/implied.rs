@@ -253,7 +253,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             }
             vec![(name.name.clone(), of_params(&params, gives(&params, ty), &all_shown(ty, &is_type), &is_type))]
         }
-        Decl::TypeConst { .. } => Vec::new(),
+        Decl::TypeConst { .. } | Decl::Foreign { .. } => Vec::new(),
         Decl::Service { name, ops, .. } => ops
             .iter()
             .map(|o| {
@@ -315,6 +315,8 @@ pub fn complete(
             }
             Decl::TypeConst { params, .. } => c.params(params),
             Decl::Axiom { ty, .. } => c.ty(ty),
+            // It is not yet an ordinary declaration.
+            Decl::Foreign { .. } => {}
             Decl::Service { params, ops, .. } => {
                 c.params(params);
                 for op in ops {
@@ -404,7 +406,7 @@ impl Completer<'_> {
                     self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n)));
                 }
             }
-            Decl::TypeConst { .. } | Decl::Axiom { .. } => {}
+            Decl::TypeConst { .. } | Decl::Axiom { .. } | Decl::Foreign { .. } => {}
         }
     }
 

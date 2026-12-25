@@ -91,7 +91,7 @@ use crate::simd::lanewise::{self, Has};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{split, vector, BackendError, Options, Vectors};
+use crate::{foreign, split, vector, x86c, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -713,7 +713,7 @@ struct Far {
 struct Runtime {
     /// Output and the outside world.
     io: Labels,
-    /// Whether output may be held back, so that it must be written out at the end.
+    /// Whether output may be held back, or C has something to do at the end: the program ends through `quit`.
     prints: bool,
     grow: Label,
     fill: Label,
@@ -2034,15 +2034,20 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let twice = |f: &Fun| vectors == Vectors::Auto && lanewise::any(f);
     let detect = detect || module.funs.iter().flatten().any(twice);
     let mut asm = Asm::default();
+    if program.calls_c() {
+        x86c::start(&mut asm, false, false);
+    }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
     let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
     if let (Some(t), false) = (&threads, records.targets.is_empty()) {
         func_labels.push(t.run);
     }
+    let first_stub = func_labels.len();
+    func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints(),
+        prints: uses.prints() || uses.foreign,
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
@@ -2053,7 +2058,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
-    let origin = x86::code_address(segment.is_some());
+    let origin = if uses.foreign { x86c::code_address(segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
@@ -2068,6 +2073,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
+    x86c::call_start(&mut asm);
     // _start: main's result comes back in rdi, the exit status argument.
     asm.call(func_labels[program.main.0 as usize]);
     x86rt::emit_quit(&mut asm, &uses, &rt.io);
@@ -2138,8 +2144,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         }
     }
     kernels.emit(&mut asm, origin);
+    if uses.foreign {
+        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub);
+    }
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, data);
+    if asm.foreign.is_some() {
+        return x86c::finish(asm, segment);
+    }
     let code = asm.finish()?;
     Ok(x86::elf_with_bss(&code, segment))
 }

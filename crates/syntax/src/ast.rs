@@ -404,6 +404,12 @@ pub enum Decl {
         ops: Vec<Op>,
         span: Span,
     },
+    /// `extern "C" ..`, which [`crate::foreign`] turns into ordinary declarations.
+    Foreign {
+        name: Ident,
+        what: crate::foreign::Declared,
+        span: Span,
+    },
 }
 
 impl Decl {
@@ -414,7 +420,8 @@ impl Decl {
             | Decl::Extern { span, .. }
             | Decl::TypeConst { span, .. }
             | Decl::Axiom { span, .. }
-            | Decl::Service { span, .. } => *span,
+            | Decl::Service { span, .. }
+            | Decl::Foreign { span, .. } => *span,
         }
     }
 }

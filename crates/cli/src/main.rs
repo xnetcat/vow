@@ -240,7 +240,7 @@ fn status(ok: bool) -> ExitCode {
     ExitCode::from(if ok { 0 } else { 1 })
 }
 
-fn summary(c: &Checked) -> String {
+fn summary(args: &Args, c: &Checked) -> String {
     let axioms = if c.axioms.is_empty() { "none".to_string() } else { c.axioms.join(", ") };
     let laws = if c.laws.is_empty() { String::new() } else { format!("; library laws used: {}", c.laws.join(", ")) };
     let second = match c.checker.rechecked() {
@@ -256,10 +256,18 @@ fn summary(c: &Checked) -> String {
         }
     }
     format!(
-        "ok: {} declarations, {} reused from cache, {second}; axioms used: {axioms}{laws}{packages}",
+        "ok: {} declarations, {} reused from cache, {second}; axioms used: {axioms}{laws}{packages}{}",
         c.declarations,
-        c.checker.reused()
+        c.checker.reused(),
+        vow_cli::foreign::listed(&c.foreign, args.cmd == Cmd::Check)
     )
+}
+
+/// A function of C that is assumed to do what its declaration says.
+fn assumed(a: &vow_cli::foreign::Assumed) -> Json {
+    let text = |s: &str| Json::str(s.to_string());
+    let fields = [("package", &a.package), ("name", &a.name), ("library", &a.library), ("prototype", &a.prototype)];
+    Json::Obj(fields.map(|(k, v)| (k, text(v))).into())
 }
 
 /// Prints diagnostics and the summary (text) or the JSON document.
@@ -290,6 +298,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
                         .collect(),
                 ),
             ),
+            ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
         ]);
         say!("{}", doc.encode());
         return;
@@ -301,9 +310,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
     if diags.is_empty() {
         // Beside what the program prints this would be noise, unless something was assumed.
         if args.cmd != Cmd::Run {
-            say!("{}", summary(c));
+            say!("{}", summary(args, c));
         } else if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
-            let _ = writeln!(err, "{}", summary(c));
+            let _ = writeln!(err, "{}", summary(args, c));
         }
     } else {
         let _ = write!(err, "{} error(s)\n{}", diags.len(), guide::more(diags));

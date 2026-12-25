@@ -63,15 +63,19 @@
 //! the interface of a Wasm module.
 
 mod a64;
+mod a64c;
 mod a64low;
 mod a64mac;
 mod a64opt;
 mod a64par;
 mod a64rt;
 mod a64twins;
+mod cabi;
 mod check;
 mod elf;
+mod elfdyn;
 mod float;
+mod foreign;
 mod freq;
 mod interp;
 mod layout;
@@ -100,6 +104,7 @@ mod wasmpar;
 mod wide;
 mod world;
 mod x86;
+mod x86c;
 mod x86opt;
 mod x86par;
 mod x86rt;
@@ -230,6 +235,10 @@ impl Target {
             Target::Arm64Linux => "ARM64 Linux",
             Target::Arm64Macos => "ARM64 macOS",
         }
+    }
+
+    pub(crate) fn macos(self) -> bool {
+        self == Target::Arm64Macos
     }
 }
 

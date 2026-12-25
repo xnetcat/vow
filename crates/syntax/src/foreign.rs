@@ -1,0 +1,661 @@
+//! `extern "C"` (docs/FFI.md): declarations of types and functions of C. Each is rewritten here,
+//! on the surface tree, into ordinary declarations, and what C needs to know stands beside them in
+//! a [`Foreign`]. So the kernel and the second checker see an `extern proc` like any other:
+//!
+//! - `extern "C" type T;` is an opaque type of the sort `Own`.
+//! - `extern "C" type T { c(x: c.int) }` is a data type whose numbers are proved to fit.
+//! - `extern "C" proc p(x: c.int) -> R` takes an `i64` with the conditions that it fits. A function
+//!   with places for results gives a value of the type `p.Result`, declared here too.
+//!
+//! The words `c.int`, `c.string` and so on mean something only in these declarations.
+
+use std::rc::Rc;
+
+use vow_core::builtins::{ARRAY, BOOL, BYTES, F32S, F64, I16S, I32S, I64, PROC, SPECIAL_EQ, STR, UNIT};
+use vow_core::foreign::{message, CArg, CFunction, CStruct, CType, Foreign, MAX_NESTING};
+use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
+
+use crate::ast::*;
+use crate::{codes, Globals, Lookup, Vis};
+
+/// What the parser gives for `extern "C" ..`.
+#[derive(Clone, Debug)]
+pub enum Declared {
+    /// `type name;`
+    Opaque,
+    /// `type name { ctor(fields) }`.
+    Struct(Ctor),
+    Proc {
+        /// Its parameters, then the conditions of its `where`.
+        params: Vec<Param>,
+        ret: Expr,
+        library: (String, Span),
+        symbol: (String, Span),
+    },
+}
+
+/// What is known of a type that an `extern "C" type` declared.
+#[derive(Clone, Debug)]
+pub enum Known {
+    Opaque,
+    Struct(Rc<CStruct>),
+}
+
+/// The type of what a function gives that has more than one result, after its name.
+pub const RESULT: &str = "Result";
+/// Its constructor, and the field for what the function of C returns.
+pub const GOT: &str = "got";
+pub const RETURNED: &str = "result";
+
+/// The library's type of a value that may be missing.
+const OWNED: &str = "option.Owned";
+
+/// The words for types that have no name in Vow, with what each is. `char` is none of them: it has a
+/// sign on some machines and none on others.
+const WORDS: &[(&str, CType)] = &[
+    ("c.schar", CType::Int { bytes: 1, signed: true }),
+    ("c.uchar", CType::Int { bytes: 1, signed: false }),
+    ("c.short", CType::Int { bytes: 2, signed: true }),
+    ("c.ushort", CType::Int { bytes: 2, signed: false }),
+    ("c.int", CType::Int { bytes: 4, signed: true }),
+    ("c.uint", CType::Int { bytes: 4, signed: false }),
+    ("c.long", CType::Int { bytes: 8, signed: true }),
+    ("c.ulong", CType::Int { bytes: 8, signed: false }),
+    ("c.size", CType::Size),
+    ("c.bool", CType::Bool),
+    ("c.float", CType::Float),
+    ("c.double", CType::Double),
+    ("c.address", CType::Address),
+    (I64, CType::Int { bytes: 8, signed: true }),
+    (BOOL, CType::Bool),
+    (F64, CType::Double),
+];
+
+const FORMS: &str = "a parameter is a number (`c.int`, `c.uint`, `c.long`, `c.size`, `c.double`, ..), `ref s: c.string`, a lent buffer such as \
+                     `ref b: Bytes(n)`, a type declared with `extern \"C\" type`, `c.in(T)`, `c.out(T)`, `c.inout(T)`, `c.data(T)`, `c.address`, \
+                     `c.null`, `c.is(N)`, `c.rest` or a proc (docs/FFI.md)";
+
+fn at(kind: ExprKind, span: Span) -> Expr {
+    Expr { kind, span }
+}
+
+fn name(n: &str, span: Span) -> Expr {
+    at(ExprKind::Name(n.into()), span)
+}
+
+/// `f(a)`, written in one argument list.
+fn applied(e: &Expr) -> Option<(&str, &[Expr])> {
+    let ExprKind::Call { callee, groups } = &e.kind else { return None };
+    match (&callee.kind, &groups[..]) {
+        (ExprKind::Name(n), [g]) => Some((n, &g.args)),
+        _ => None,
+    }
+}
+
+/// The type of Vow for the scalar `t`.
+fn scalar(t: &CType) -> &'static str {
+    match t {
+        CType::Bool => BOOL,
+        CType::Float | CType::Double => F64,
+        _ => I64,
+    }
+}
+
+/// `lo <= x` and `x <= hi` for the number `x`, where `t` does not hold every one.
+fn bounds(x: &Ident, t: &CType) -> Vec<Expr> {
+    let Some((lo, hi)) = t.range() else { return Vec::new() };
+    let (s, int) = (x.span, |n| at(ExprKind::Int(n), x.span));
+    let le = |a, b| at(ExprKind::Binary { ops: vec![(BinOp::Le, s)], operands: vec![a, b] }, s);
+    let mut out = vec![le(int(lo), name(&x.name, s))];
+    if hi != i64::MAX {
+        out.push(le(name(&x.name, s), int(hi)));
+    }
+    out
+}
+
+fn condition_param(cond: Expr) -> Param {
+    let span = cond.span;
+    let none = Ident { name: "_".into(), span: Span::new(span.file, span.start, span.start) };
+    Param { mult: Mult::Ghost, name: none, ty: at(ExprKind::Condition(Box::new(cond)), span), span }
+}
+
+/// A field of the result.
+struct Got {
+    name: String,
+    ty: Expr,
+    linear: bool,
+}
+
+struct Declare<'a> {
+    globals: &'a Globals,
+    vis: Vis<'a>,
+    diags: &'a mut Vec<Diag>,
+}
+
+/// The ordinary declarations that `extern "C"` stands for, and what is known of a type.
+pub(crate) fn declare(
+    id: &Ident,
+    d: Declared,
+    span: Span,
+    globals: &Globals,
+    vis: Vis,
+    diags: &mut Vec<Diag>,
+) -> (Vec<Decl>, Option<Known>) {
+    let mut w = Declare { globals, vis, diags };
+    match d {
+        Declared::Opaque => (vec![Decl::TypeConst { name: id.clone(), params: Vec::new(), sort: Sort::Own, span }], Some(Known::Opaque)),
+        Declared::Struct(c) => match w.structure(id, c, span) {
+            Some((d, s)) => (vec![d], Some(Known::Struct(s))),
+            None => (Vec::new(), None),
+        },
+        Declared::Proc { params, ret, library, symbol } => (w.procedure(id, params, ret, library, symbol, span).unwrap_or_default(), None),
+    }
+}
+
+impl Declare<'_> {
+    fn refuse<T>(&mut self, span: Span, what: impl Into<String>, note: &str) -> Option<T> {
+        self.diags.push(Diag::new(codes::FOREIGN_TYPE, span, what).note(note));
+        None
+    }
+
+    /// A number, a truth value or an address.
+    fn number(e: &Expr) -> Option<CType> {
+        let ExprKind::Name(n) = &e.kind else { return None };
+        WORDS.iter().find(|(w, _)| w == n).map(|(_, t)| t.clone())
+    }
+
+    fn known<'e>(&self, e: &'e Expr) -> Option<(&'e str, &Known)> {
+        let ExprKind::Name(n) = &e.kind else { return None };
+        let seen = matches!(self.globals.lookup(n, self.vis), Lookup::Found(_));
+        self.globals.foreign.get(n).filter(|_| seen).map(|k| (n.strip_prefix("%.").unwrap_or(n), k))
+    }
+
+    /// A number or a struct, with the type of Vow for it.
+    fn plain(&self, e: &Expr) -> Option<(CType, Expr)> {
+        if let Some(t) = Self::number(e) {
+            let ty = name(scalar(&t), e.span);
+            return Some((t, ty));
+        }
+        match self.known(e)? {
+            (_, Known::Struct(s)) => Some((CType::Struct(s.clone()), e.clone())),
+            _ => None,
+        }
+    }
+
+    /// `H` or `option.Owned(H)` for an opaque type `H`.
+    fn handle(&self, e: &Expr) -> Option<CType> {
+        let (inner, maybe) = match applied(e) {
+            Some((OWNED, [inner])) => (inner, true),
+            _ => (e, false),
+        };
+        match self.known(inner)? {
+            (n, Known::Opaque) => Some(CType::Handle { name: Rc::from(n), maybe }),
+            _ => None,
+        }
+    }
+
+    /// The word `c.string`, or `option.Owned(c.string)`, with the type of Vow for it.
+    fn text(e: &Expr) -> Option<(bool, Expr)> {
+        let is = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if n == "c.string");
+        if is(e) {
+            return Some((false, name(STR, e.span)));
+        }
+        match applied(e) {
+            Some((OWNED, [inner])) if is(inner) => {
+                let mut ty = e.clone();
+                if let ExprKind::Call { groups, .. } = &mut ty.kind {
+                    groups[0].args[0] = name(STR, inner.span);
+                }
+                Some((true, ty))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_buffer(e: &Expr) -> bool {
+        match (&e.kind, applied(e)) {
+            (ExprKind::Name(n), _) => n == STR,
+            (_, Some((n, _))) => [BYTES, ARRAY, I32S, I16S, F32S].contains(&n),
+            _ => false,
+        }
+    }
+
+    /// Whether `e` is written as a condition or an equation: a proof.
+    fn is_proof(e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Binary { .. } | ExprKind::Logic { .. } | ExprKind::Not { .. })
+            || applied(e).is_some_and(|(n, _)| n == SPECIAL_EQ)
+    }
+
+    fn structure(&mut self, id: &Ident, mut c: Ctor, span: Span) -> Option<(Decl, Rc<CStruct>)> {
+        let before = self.diags.len();
+        let mut fields = Vec::new();
+        let mut conditions = Vec::new();
+        for f in &mut c.fields {
+            if f.mult == Mult::Ghost {
+                let message = format!("expected fields that C fills in, found a proof: C can put anything into a `{}`", id.name);
+                self.diags.push(Diag::new(codes::FOREIGN_PROOF, f.span, message).note("test it at run time where the value is used"));
+                continue;
+            }
+            let Some((t, ty)) = self.plain(&f.ty) else {
+                self.refuse::<()>(
+                    f.ty.span,
+                    format!("expected a type of a field in C for `{}`, found another", f.name.name),
+                    "a field is a number (`c.int`, `c.double`, ..), `c.address` or a struct declared with `extern \"C\" type`",
+                );
+                continue;
+            };
+            conditions.extend(bounds(&f.name, &t));
+            f.ty = ty;
+            fields.push((Rc::from(f.name.name.as_str()), t));
+        }
+        if fields.is_empty() && self.diags.len() == before {
+            self.refuse::<()>(
+                c.span,
+                format!("expected fields in `{}`, found none, and C has no such struct", id.name),
+                "write `extern \"C\" type NAME;` for a type whose contents are unknown",
+            );
+        }
+        let s = Rc::new(CStruct { name: Rc::from(id.name.as_str()), fields });
+        if nesting(&s) > MAX_NESTING {
+            self.refuse::<()>(
+                span,
+                format!("expected at most {MAX_NESTING} structs in each other, found more in `{}`", id.name),
+                "take them apart",
+            );
+        }
+        if self.diags.len() > before {
+            return None;
+        }
+        // A constructor has one condition.
+        if let Some(first) = conditions.first() {
+            let s = first.span;
+            let ops = vec![s; conditions.len() - 1];
+            let all = if ops.is_empty() { conditions.remove(0) } else { at(ExprKind::Logic { and: true, ops, operands: conditions }, s) };
+            c.fields.push(condition_param(all));
+        }
+        let d = Decl::Data { name: id.clone(), params: Vec::new(), sort: Sort::Type(0), ctors: vec![c], derives: Vec::new(), span };
+        Some((d, s))
+    }
+
+    /// The parameter `p`, which is not ghost: how C gets it. What it has as a parameter in Vow, the
+    /// conditions on it and what comes back go to the lists.
+    fn param(&mut self, p: &Param, params: &mut Vec<Param>, facts: &mut Vec<Param>, got: &mut Vec<Got>) -> Option<CArg> {
+        let lent = p.mult == Mult::Ref;
+        let mut keep = |ty: Expr| params.push(Param { ty, ..p.clone() });
+        let by_value = |w: &mut Self, arg: CArg| {
+            if lent {
+                let message = format!("expected no `ref` at `{}`, found one: C gets a value of its own", p.name.name);
+                return w.refuse(p.span, message, "leave out `ref`");
+            }
+            Some(arg)
+        };
+        if let Some((t, ty)) = self.plain(&p.ty) {
+            facts.extend(bounds(&p.name, &t).into_iter().map(condition_param));
+            keep(ty);
+            return by_value(self, CArg::Value(t));
+        }
+        if let Some(t) = self.handle(&p.ty) {
+            if let (CType::Handle { maybe: true, .. }, true) = (&t, lent) {
+                return self.refuse(
+                    p.span,
+                    format!("expected a value that is there, found `{}`, which may be missing and is lent", p.name.name),
+                    "lend the value inside, and declare the function again with `c.null` for the case without one",
+                );
+            }
+            keep(p.ty.clone());
+            return Some(CArg::Value(t));
+        }
+        if let Some((maybe, ty)) = Self::text(&p.ty) {
+            if !lent || maybe {
+                return self.refuse(
+                    p.span,
+                    format!("expected `ref` at `{}`, which is text that C only reads, found none", p.name.name),
+                    "write `ref NAME: c.string`",
+                );
+            }
+            keep(ty);
+            return Some(CArg::Text);
+        }
+        if Self::is_buffer(&p.ty) {
+            if !lent {
+                let note = "write `ref NAME: ..` for a buffer that C reads and `NAME: c.inout(..)` for one that it writes to, which then comes back";
+                return self.refuse(
+                    p.span,
+                    format!("expected `ref` or `c.inout` at the buffer `{}`, found neither, and C cannot free it", p.name.name),
+                    note,
+                );
+            }
+            keep(p.ty.clone());
+            return Some(CArg::Lent);
+        }
+        if let ExprKind::Pi { .. } = &p.ty.kind {
+            let mut ty = p.ty.clone();
+            let f = self.function(&mut ty)?;
+            keep(ty);
+            return by_value(self, CArg::Function(Rc::new(f)));
+        }
+        if let ExprKind::Name(w) = &p.ty.kind {
+            match w.as_str() {
+                "c.null" => return by_value(self, CArg::Is(0)),
+                "c.rest" => return by_value(self, CArg::Rest),
+                _ => {}
+            }
+        }
+        match applied(&p.ty) {
+            Some(("c.is", [n])) => match n.kind {
+                ExprKind::Int(n) => by_value(self, CArg::Is(n)),
+                _ => self.refuse(n.span, "expected a number for the constant, found something else", "write `c.is(5)`"),
+            },
+            Some(("c.data", [t])) => {
+                keep(t.clone());
+                Some(CArg::Value(CType::Data))
+            }
+            Some(("c.in", [t])) => match self.plain(t) {
+                Some((c, ty)) => {
+                    facts.extend(bounds(&p.name, &c).into_iter().map(condition_param));
+                    keep(ty);
+                    by_value(self, CArg::In(c))
+                }
+                None => self.refuse(
+                    t.span,
+                    "expected a type that C can get a pointer to, found another",
+                    "`c.in` takes a number or a struct; a buffer is `ref NAME: ..`",
+                ),
+            },
+            Some(("c.out", [t])) => {
+                let (c, ty, linear) = if let Some((c, ty)) = self.plain(t) {
+                    (c, ty, false)
+                } else if let Some(c) = self.handle(t) {
+                    (c, t.clone(), true)
+                } else if let Some((maybe, ty)) = Self::text(t) {
+                    (CType::Text { maybe }, ty, true)
+                } else {
+                    let note = "`c.out` takes a number, a struct, `c.string`, or a type of an `extern \"C\" type`; a buffer that C fills is made by the caller: `c.inout(Bytes(n))`";
+                    return self.refuse(t.span, "expected a type that C can fill in, found another", note);
+                };
+                got.push(Got { name: p.name.name.clone(), ty, linear });
+                by_value(self, CArg::Out(c))
+            }
+            Some(("c.inout", [t])) => {
+                let (arg, ty, linear) = if let Some((c, ty)) = self.plain(t) {
+                    facts.extend(bounds(&p.name, &c).into_iter().map(condition_param));
+                    (CArg::InOut(c), ty, false)
+                } else if Self::is_buffer(t) {
+                    (CArg::Buffer, t.clone(), true)
+                } else if let Some(c @ CType::Handle { maybe: false, .. }) = self.handle(t) {
+                    (CArg::InOut(c), t.clone(), true)
+                } else {
+                    return self.refuse(
+                        t.span,
+                        "expected a type that C can change, found another",
+                        "`c.inout` takes a number, a struct, a buffer or a type of an `extern \"C\" type`",
+                    );
+                };
+                got.push(Got { name: p.name.name.clone(), ty: ty.clone(), linear });
+                keep(ty);
+                by_value(self, arg)
+            }
+            _ if Self::is_proof(&p.ty) => {
+                self.diags.push(
+                    Diag::new(codes::FOREIGN_PROOF, p.ty.span, format!("expected a value for C, found the proof `{}`", p.name.name))
+                        .note("what the caller has to prove goes into the `where` of the declaration, or is a `ghost` parameter"),
+                );
+                None
+            }
+            _ => self.refuse(p.ty.span, format!("expected a type with a counterpart in C for `{}`, found another", p.name.name), FORMS),
+        }
+    }
+
+    /// What C gives back, with the type of Vow for it; `None`: refused.
+    fn result(&mut self, ret: &Expr) -> Option<Option<(CType, Expr, bool)>> {
+        if matches!(&ret.kind, ExprKind::Name(n) if n == UNIT) || matches!(ret.kind, ExprKind::Global(UNIT)) {
+            return Some(None);
+        }
+        if let Some((t, ty)) = self.plain(ret) {
+            return Some(Some((t, ty, false)));
+        }
+        if let Some(t) = self.handle(ret) {
+            return Some(Some((t, ret.clone(), true)));
+        }
+        if let Some((maybe, ty)) = Self::text(ret) {
+            return Some(Some((CType::Text { maybe }, ty, true)));
+        }
+        if let Some(("c.data", [t])) = applied(ret) {
+            return Some(Some((CType::Data, t.clone(), true)));
+        }
+        if Self::is_proof(ret) {
+            let d = Diag::new(codes::FOREIGN_PROOF, ret.span, "expected a value from C, found a proof, which it cannot give");
+            self.diags.push(d.note("let it give a number and test that at run time: after `if 0 <= n {` it is known in the branch"));
+            return None;
+        }
+        let note = "a result is a number (`c.int`, `c.double`, ..), `c.string`, a type declared with `extern \"C\" type`, one of these two in `option.Owned(..)` when it may be null, `c.data(T)`, `c.address` or nothing";
+        self.refuse(ret.span, "expected a result with a counterpart in C, found another", note)
+    }
+
+    /// A proc type, whose C side this is. The type is changed to the one of Vow.
+    fn function(&mut self, ty: &mut Expr) -> Option<CFunction> {
+        let mut args = Vec::new();
+        let ret = self.called(ty, &mut args)?;
+        Some(CFunction { args, ret })
+    }
+
+    /// The parameters that are left in `t` go to `args`; the result is that of the proc.
+    fn called(&mut self, t: &mut Expr, args: &mut Vec<CArg>) -> Option<Option<CType>> {
+        if let ExprKind::Pi { binder, dom, cod } = &mut t.kind {
+            let mult = binder.as_ref().map_or(Mult::Many, |(m, _)| *m);
+            let refused = "expected a parameter that C can give to the proc, found another";
+            let note = "a parameter of a proc that C calls is a number, `ref s: c.string`, a type of an `extern \"C\" type`, `c.in(T)`, `c.data(T)` or `c.address`";
+            if mult == Mult::Ghost {
+                self.diags.push(Diag::new(
+                    codes::FOREIGN_PROOF,
+                    dom.span,
+                    "expected a parameter that C can give to the proc, found a ghost one",
+                ));
+                return None;
+            }
+            let lent = mult == Mult::Ref;
+            let (arg, vow) = if let (Some((c, vow)), false) = (self.plain(dom), lent) {
+                (CArg::Value(c), vow)
+            } else if let Some(c) = self.handle(dom).filter(|c| !lent || matches!(c, CType::Handle { maybe: false, .. })) {
+                (CArg::Value(c), (**dom).clone())
+            } else if let (Some((false, vow)), true) = (Self::text(dom), lent) {
+                (CArg::Text, vow)
+            } else {
+                match applied(dom) {
+                    Some(("c.data", [t])) => (CArg::Value(CType::Data), t.clone()),
+                    Some(("c.in", [t])) if !lent => match self.plain(t) {
+                        Some((c, vow)) => (CArg::In(c), vow),
+                        None => return self.refuse(t.span, refused, note),
+                    },
+                    _ => return self.refuse(dom.span, refused, note),
+                }
+            };
+            **dom = vow;
+            args.push(arg);
+            return self.called(cod, args);
+        }
+        let refused = "expected a result that C can get from the proc, found another";
+        let note = "the result of a proc that C calls is a number, `c.address`, `c.data(T)` or `Unit`";
+        let ExprKind::Call { callee, groups } = &mut t.kind else {
+            return self.refuse(t.span, "expected `proc(..) -> ..`, which is all that C can call, found something else", note);
+        };
+        let is_proc = matches!(callee.kind, ExprKind::Global(PROC)) || matches!(&callee.kind, ExprKind::Name(n) if n == PROC);
+        let ([group], true) = (&mut groups[..], is_proc) else {
+            return self.refuse(t.span, "expected `proc(..) -> ..`, which is all that C can call, found something else", note);
+        };
+        let Some(ret) = group.args.first_mut() else { return self.refuse(group.span, refused, note) };
+        match self.result(ret)? {
+            Some((CType::Struct(_) | CType::Text { .. } | CType::Handle { .. }, ..)) => self.refuse(ret.span, refused, note),
+            Some((c, vow, _)) => {
+                *ret = vow;
+                Some(Some(c))
+            }
+            None => Some(None),
+        }
+    }
+
+    fn procedure(
+        &mut self,
+        id: &Ident,
+        declared: Vec<Param>,
+        ret: Expr,
+        (library, at_library): (String, Span),
+        (symbol, at_symbol): (String, Span),
+        span: Span,
+    ) -> Option<Vec<Decl>> {
+        let before = self.diags.len();
+        let (mut params, mut facts, mut own, mut got, mut args) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let result = self.result(&ret).flatten();
+        for p in declared {
+            if matches!(p.ty.kind, ExprKind::Condition(_)) {
+                own.push(p);
+            } else if p.mult == Mult::Ghost {
+                params.push(p);
+            } else {
+                args.extend(self.param(&p, &mut params, &mut facts, &mut got));
+            }
+        }
+        if args.iter().filter(|a| **a == CArg::Rest).count() > 1 || args.first() == Some(&CArg::Rest) {
+            self.refuse::<()>(
+                span,
+                "expected `c.rest` once and after the first parameter, found it elsewhere",
+                "the parameters after it are those of the `...` in C",
+            );
+        }
+        if args.iter().skip_while(|a| **a != CArg::Rest).any(|a| *a == CArg::Value(CType::Float)) {
+            self.refuse::<()>(
+                span,
+                "expected `c.double` after `c.rest`, found `c.float`",
+                "C passes every `float` that stands for the `...` as a `double`",
+            );
+        }
+        let is_name = |s: &str| {
+            !s.is_empty()
+                && s.len() < 1024
+                && !s.starts_with(|c: char| c.is_ascii_digit())
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+        };
+        let m = message(&symbol);
+        if !is_name(&symbol) && m.is_none() {
+            let d = Diag::new(codes::FOREIGN_SYMBOL, at_symbol, format!("expected the name of a function of C, found `{symbol}`"));
+            self.diags
+                .push(d.note("a message of Objective-C is written `-[Class message:]`, or `+[Class message:]` when the class gets it"));
+        }
+        if library.is_empty()
+            || library.len() > 200
+            || !library.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
+        {
+            let d = Diag::new(codes::FOREIGN_SYMBOL, at_library, format!("expected the name of a library, found `{library}`"));
+            self.diags.push(d.note("name it as a linker does (`\"sqlite3\"`), and say in `vow.pkg` which file it is: `link NAME macos \"PATH\" linux \"SONAME\"`"));
+        }
+        if let Some(m) = m {
+            let object = matches!(
+                args.first(),
+                Some(CArg::Value(CType::Handle { maybe: false, .. } | CType::Address) | CArg::InOut(CType::Handle { .. }))
+            );
+            let given = args.len() - usize::from(!m.to_class && object);
+            if !m.to_class && !object {
+                self.refuse::<()>(
+                    at_symbol,
+                    "expected the object that gets the message as the first parameter, found something else",
+                    "it is one of the types of an `extern \"C\" type`, or a `c.address`",
+                );
+            } else if given != m.selector.matches(':').count() && !args.contains(&CArg::Rest) && self.diags.len() == before {
+                let message =
+                    format!("expected {} arguments of the message `{}`, found {given}", m.selector.matches(':').count(), m.selector);
+                self.refuse::<()>(at_symbol, message, "each `:` in it stands for one");
+            }
+        }
+        if self.diags.len() > before {
+            return None;
+        }
+        let foreign = Foreign { library: library.into(), symbol: symbol.into(), args, ret: result.as_ref().map(|r| r.0.clone()) };
+        let mut fields: Vec<Got> = result.map(|(_, ty, linear)| Got { name: RETURNED.into(), ty, linear }).into_iter().collect();
+        fields.extend(got);
+        let mut out = Vec::new();
+        let ret = match fields.len() {
+            0 => ret,
+            1 => fields.remove(0).ty,
+            _ => {
+                let (d, ty) = self.record(id, &params, fields, span)?;
+                out.push(d);
+                ty
+            }
+        };
+        params.extend(facts);
+        params.extend(own);
+        out.push(Decl::Extern { kind: FnKind::Proc, name: id.clone(), params, ret, link: Link::C(Rc::new(foreign)), span });
+        Some(out)
+    }
+
+    /// The type `id.Result` with one constructor for `fields`, over those of `params` that their
+    /// types mention, and the type applied to these.
+    fn record(&mut self, id: &Ident, params: &[Param], fields: Vec<Got>, span: Span) -> Option<(Decl, Expr)> {
+        let mut used: Vec<bool> = vec![false; params.len()];
+        let mark = |ty: &Expr, used: &mut Vec<bool>| {
+            for n in names(ty) {
+                if let Some(i) = params.iter().rposition(|p| p.name.name == n) {
+                    used[i] = true;
+                }
+            }
+        };
+        fields.iter().for_each(|f| mark(&f.ty, &mut used));
+        for i in (0..params.len()).rev() {
+            if used[i] {
+                mark(&params[i].ty, &mut used);
+            }
+        }
+        for (i, f) in fields.iter().enumerate() {
+            let twice = fields[..i].iter().any(|g| g.name == f.name);
+            if twice || f.name == "_" {
+                return self.refuse(
+                    span,
+                    format!("expected a name of its own for each result of `{}`, found `{}` twice", id.name, f.name),
+                    "give each parameter with `c.out` or `c.inout` a name of its own, which is not `result`",
+                );
+            }
+        }
+        let of: Vec<&Param> = params.iter().zip(&used).filter(|(_, u)| **u).map(|(p, _)| p).collect();
+        let full = Ident { name: format!("{}.{RESULT}", id.name), span: id.span };
+        let sort = if fields.iter().any(|f| f.linear) { Sort::Own } else { Sort::Type(0) };
+        let place = id.span;
+        let named = |n: &str| Ident { name: n.into(), span: place };
+        let fields = fields.into_iter().map(|f| Param { mult: Mult::Many, name: named(&f.name), span: f.ty.span, ty: f.ty }).collect();
+        let ctors = vec![Ctor { name: named(GOT), fields, span: place }];
+        let ty = match of.is_empty() {
+            true => name(&full.name, place),
+            false => {
+                let args = of.iter().map(|p| name(&p.name.name, place)).collect();
+                at(ExprKind::Call { callee: Box::new(name(&full.name, place)), groups: vec![ArgGroup { args, span: place }] }, place)
+            }
+        };
+        let own = of.into_iter().map(|p| Param { mult: Mult::Many, ..p.clone() }).collect();
+        Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), span }, ty))
+    }
+}
+
+fn nesting(s: &CStruct) -> u32 {
+    let inner = s.fields.iter().map(|(_, t)| if let CType::Struct(s) = t { nesting(s) } else { 0 });
+    1 + inner.max().unwrap_or(0)
+}
+
+/// Every name in the type `ty`, whether it means a variable or not.
+fn names(ty: &Expr) -> Vec<String> {
+    struct Names(Vec<String>);
+    impl crate::walk::Pass for Names {
+        fn expr(&mut self, e: &mut Expr) {
+            if let ExprKind::Name(n) = &e.kind {
+                self.0.push(n.clone());
+            }
+            crate::walk::parts(self, e);
+        }
+        fn bind(&mut self, _: &mut Ident) {}
+        fn mark(&self) -> usize {
+            0
+        }
+        fn leave(&mut self, _: usize) {}
+    }
+    let mut n = Names(Vec::new());
+    crate::walk::Pass::expr(&mut n, &mut ty.clone());
+    n.0
+}

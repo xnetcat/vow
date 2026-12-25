@@ -792,6 +792,9 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     }
     asm.add_imm(9, BLOCK, HANDLER);
     rt.signal_stack(asm);
+    if rt.uses.foreign {
+        asm.call(rt.foreign.thread);
+    }
     asm.put(pair(true, 0, MEMORY, BLOCK, TASK, Step::None));
     if rt.uses.par {
         asm.jump_zero(0, t.search);

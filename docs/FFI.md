@@ -1,0 +1,210 @@
+# Calling C
+
+A program can call functions of a shared library: one of the system, a framework of macOS or one of your own. The compiler writes the
+calls and the tables for the loader itself. It needs no C compiler, no linker and no headers.
+
+`vow.pkg`:
+
+```text
+package count
+version 0.1.0
+ffi
+link z macos "/usr/lib/libz.dylib" linux "libz.so.1"
+```
+
+`count.vow` beside it:
+
+```text
+extern "C" proc count.crc(start: c.ulong, ref data: Str, size: c.uint) -> c.ulong
+  where size <= Str.len(data) = "z" "crc32";
+
+proc main() {
+  let s = "hello";
+  print_line(count.crc(0, s, 5));
+  Str.drop(s);
+}
+```
+
+```text
+$ vow run count.vow
+907060870
+```
+
+`examples/sqlite` uses the SQLite of the system, and `examples/cocoa` opens a window on macOS.
+
+| | macOS on ARM64 | Linux on ARM64 and x86-64 | WebAssembly |
+|---|---|---|---|
+| Functions of C | yes | with the C library of GNU | `E3900` |
+| Messages of Objective-C | yes | refused | `E3900` |
+| Together with `spawn`, `par let` and channels | yes | refused | |
+
+## What is assumed
+
+Nothing checks that a function does what its declaration says. If the declaration is wrong (another number of parameters, a buffer
+that C keeps, a handle that is freed elsewhere), the program can read or write anywhere, like one in C.
+Everything around the calls is checked as usual: a proof never depends on what C gives, because a declaration
+cannot contain a promise by C (`E4043`), and the caller proves what the `where` demands.
+
+`vow check` lists each function that the program or one of its packages declares:
+
+```text
+$ vow check count.vow
+ok: 161 declarations, 159 reused from cache, 2 re-checked by the second checker; axioms used: none
+assumed of C by package count: 1 function
+  count.crc is "z" uint64_t crc32(uint64_t, const void *, uint32_t)
+```
+
+- Only a file of a package with the line `ffi` in its `vow.pkg` can declare one (`E4040`).
+- A package that uses such a package, directly or through others, says `ffi` at the end of the `dep` line (`E4041`): `dep count path "../count" ffi`.
+- `vow check --json` has them under `"foreign"`.
+
+## Declarations
+
+```text
+extern "C" type NAME;                                     a pointer to something that only C knows
+extern "C" type NAME { CTOR(FIELD: CTYPE, ..) }           a struct
+extern "C" proc NAME(PARAMS) -> RESULT where .. = "LIBRARY" "FUNCTION";
+```
+
+`where` and `ghost` parameters say what the caller has to prove. C gets none of it.
+
+### Numbers
+
+| Type | In C | In Vow |
+|---|---|---|
+| `c.schar`, `c.short`, `c.int`, `c.long` | `signed char`, `short`, `int`, `long` | `i64` |
+| `c.uchar`, `c.ushort`, `c.uint`, `c.ulong` | the same without a sign | `i64` |
+| `i64` | `int64_t` | `i64` |
+| `c.size` | `size_t` | `i64` |
+| `c.bool`, `Bool` | `bool` | `Bool` |
+| `c.float`, `c.double`, `f64` | `float`, `double`, `double` | `f64` |
+| `c.address` | `void *` | `i64` |
+
+An argument has to fit. `count.crc(0, s, 4294967296)` is refused, since `c.uint` ends before. For a `c.size` the caller proves
+that it is not negative. A `c.ulong` of 2^63 or more is a negative number in Vow, and a `c.size` in a struct
+that C gives and that is so large ends the program.
+
+### Pointers to one value
+
+| Parameter | C gets | The caller |
+|---|---|---|
+| `p: c.in(T)` | a pointer to a copy | passes a number or a struct |
+| `p: c.out(T)` | a pointer to room for one | passes nothing, and gets the value back |
+| `p: c.inout(T)` | a pointer to a copy that it may change | passes one, and gets it back |
+
+When more than one thing comes back, the result is a record `NAME.Result` with the constructor `got`: first `result`, if the function has one,
+then the parameters by name.
+
+```text
+extern "C" proc t.divide(a: c.int, b: c.int, q: c.out(c.int), r: c.out(c.int)) where b != 0 = "t" "divide";
+
+let got(q, r) = t.divide(17, 5);
+```
+
+### Buffers and texts
+
+- `ref s: c.string` is a `Str` that C gets as `const char *`. A zero byte in it ends the program with a message, because C would see a shorter text.
+- A result `c.string` is copied to a new `Str`, which the program owns. C keeps its own. Declare a text that has to be freed as an `extern "C" type`.
+- `ref a: Str`, `Bytes(n)`, `Array(i64, n)`, `I32s(n)`, `I16s(n)` or `F32s(n)` gives a pointer to the contents. C must not write there or keep the pointer.
+- `a: c.inout(Bytes(n))`, and the same for the other buffers, takes the buffer and gives it back. C may write to it during the call.
+
+C gets no length on its own. Pass it, and let the `where` tie it to the buffer: `where size <= n`.
+
+### Handles
+
+A type without contents stands for a pointer that C hands out. Values of it are linear. The function that frees one takes it,
+the others borrow it with `ref`:
+
+```text
+extern "C" type notes.Db;
+extern "C" proc notes.open(ref path: c.string, db: c.out(option.Owned(notes.Db))) -> c.int = "sqlite3" "sqlite3_open";
+extern "C" proc notes.close(db: notes.Db) -> c.int = "sqlite3" "sqlite3_close_v2";
+```
+
+Using one after it was freed, freeing it twice or forgetting it does not compile (`E2501`, `E2502`, `E2503`).
+
+A pointer that may be null has the type `option.Owned(T)`, also for `c.string`. Where the declaration has no `option.Owned` and C
+gives null, the program ends with status 134 and a message.
+
+Lifetimes between two handles are not in the types. If a query must be freed before its database, wrap both in one type of your own.
+
+### Constants, and `...`
+
+`p: c.is(5)` always passes 5, and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
+a variadic function begins, and the parameters behind it are the arguments for this declaration. A function can be declared several times.
+
+```text
+extern "C" proc t.print(ref format: c.string, rest: c.rest, n: c.int, x: c.double) -> c.int = "c" "printf";
+```
+
+A `float` is always passed as a `double` there: write `c.double`.
+
+### Calls back
+
+A parameter of a proc type is a function pointer. C can call it as often as it likes, also after the call has returned.
+
+```text
+extern "C" proc t.each(
+  ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int) -> Unit,
+) = "t" "each";
+```
+
+- C gets the address of the code alone, so the proc must be a declared one or a lambda without variables from outside (`E4045`). `c.data(T)` is the
+  usual way to give it something: a value that C passes on as `void *`. That both have the same `T` is a promise of the declaration.
+- A function pointer without parameters, `void (*)(void)`, is `proc(none: c.int) -> Unit`: the proc gets a number that means nothing.
+- The numbers are not proved to be in range: test them with `if`.
+- C may call it on a thread that the program started, `main` included. On any other thread the program ends with status 134 and a message.
+- An exception of C++ or Objective-C, or a `longjmp`, must not pass through a proc. An exception that gets there ends the program.
+
+## Libraries
+
+The first string of a declaration names a library, as `-l` does for a linker. Which file that is stands in `vow.pkg`:
+
+```text
+link NAME macos "PATH" linux "SONAME"
+```
+
+Without a line for it:
+
+- on macOS `"c"` and `"m"` are the C library, a name with a capital letter is a framework of the system (`"AppKit"`), and any other name is `/usr/lib/libNAME.dylib`;
+- on Linux `"c"` and `"m"` are the C library, and any other name is `E4046`, because the file name has a version in it that you have to choose.
+
+All functions are looked up before the program starts. If a library or a function is missing, the loader says which, and
+nothing of the program runs. A program that calls no C is linked as before: on Linux it is static.
+
+An executable for Linux that calls C needs the C library of GNU (Debian, Ubuntu, Fedora, Arch). On a system with another one (Alpine) it does not start.
+
+What the program has printed is held back in a buffer of its own, so its order with what C prints is not fixed. Both are written at the end.
+
+## Objective-C
+
+`"-[Class message:]"` as the name of a function sends a message to the first parameter, and `"+[Class message:]"` to the class:
+
+```text
+extern "C" proc app.text(ref s: c.string) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
+extern "C" proc app.length(text: c.address) -> c.ulong = "Foundation" "-[NSString length]";
+```
+
+The class of `-[..]` is only for the reader; the object decides which method runs. There is one parameter for each `:`.
+
+**Who owns an object.** A message whose name starts with `alloc`, `new`, `copy` or `init` gives an object that the program has to release. Give it
+an `extern "C" type`, whose freeing function is `objc_release`. Every other message gives one that somebody else keeps: `c.address`, valid until the pool is emptied. To keep it,
+pass it to `objc_retain`, declared as `(object: c.address) -> app.Object`.
+
+**Pools.** Make one with `objc_autoreleasePoolPush` at the start of `main`, and empty it with `objc_autoreleasePoolPop` at the end. Inside of
+`-[NSApplication run]` AppKit has its own for every event.
+
+**Actions and delegates.** Make a class while the program runs: `objc_allocateClassPair`, `class_addMethod` with a proc
+for each method, `objc_registerClassPair`. The proc has the object and the selector as its first parameters, both `c.address`.
+`examples/cocoa/objc.vow` has these declarations, and `main.vow` beside it is a window with a button that works. State belongs in an object that the
+method can reach: the view that sent the message, or an associated object (`objc_setAssociatedObject`).
+
+Only the first thread, the one of `main`, may use AppKit.
+
+## How a call is made
+
+The compiler makes a small function, a *stub*, for each declared one that is reached. It moves the arguments from the registers of Vow's
+own convention to those of C (AAPCS64, Apple's variant of it, or System V for x86-64), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
+When all arguments are numbers in registers, a call costs a few moves more than one in C.
+`crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs` and `elfdyn.rs` the tables of the loader.
+`crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.

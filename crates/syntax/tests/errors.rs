@@ -409,7 +409,10 @@ fn every_code_is_documented_and_unique() {
     for (code, desc) in codes::ALL {
         assert!(seen.insert(*code), "duplicate code {code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
-        assert!(code.len() == 5 && (code.starts_with("E0") || code.starts_with("E1") || *code == codes::PAR_EARLIER_RESULT));
+        assert!(
+            code.len() == 5
+                && (code.starts_with("E0") || code.starts_with("E1") || code.starts_with("E404") || *code == codes::PAR_EARLIER_RESULT)
+        );
     }
 }
 
@@ -655,6 +658,64 @@ proc c(n: i64) -> i64 needs Fake {{ b(n) }}"
     );
 }
 
+#[test]
+fn foreign_errors() {
+    let e = |code, src: &str| only(code, &format!("extern \"C\" type H; {src}"));
+    let t = |params: &str| e("E4042", &format!("extern \"C\" proc f({params}) = \"c\" \"f\";"));
+    // Types without a counterpart in C.
+    let m = t("n: Nat");
+    assert!(m.contains("`n`"), "{m}");
+    t("n: Pair(i64, i64)");
+    t("n: Bytes(4)");
+    t("s: c.string");
+    t("ref n: c.int");
+    t("ref h: option.Owned(H)");
+    t("n: c.is(five())");
+    t("n: c.in(Nat)");
+    t("n: c.out(Nat)");
+    t("n: c.out(Bytes(4))");
+    t("n: c.inout(Nat)");
+    t("n: c.inout(c.string)");
+    // One name for two results.
+    t("result: c.out(c.int), a: c.out(c.int), a: c.out(c.int)");
+    e("E4042", "extern \"C\" proc f() -> Nat = \"c\" \"f\";");
+    e("E4042", "extern \"C\" proc f(result: c.out(c.int)) -> c.int = \"c\" \"f\";");
+    // What stands for the dots.
+    t("dots: c.rest, n: c.int");
+    t("n: c.int, dots: c.rest, more: c.rest");
+    let m = t("n: c.int, dots: c.rest, x: c.float");
+    assert!(m.contains("`c.double`"), "{m}");
+    // Procs that C calls.
+    t("f: proc(n: Nat) -> c.int");
+    t("f: proc(n: c.int) -> Nat");
+    t("f: proc(n: c.int) -> c.string");
+    t("f: proc(s: c.string) -> c.int");
+    // Structs.
+    e("E4042", "extern \"C\" type S { s(n: Nat) }");
+    e("E4042", "extern \"C\" type S { s(h: H) }");
+    e("E4042", "extern \"C\" type S { s }");
+    // A promise that C cannot keep.
+    let p = |src: &str| e("E4043", src);
+    p("extern \"C\" proc f(n: c.int) -> n < 5 = \"c\" \"f\";");
+    p("extern \"C\" proc f(n: c.int, p: Eq(i64, n, 5)) = \"c\" \"f\";");
+    p("extern \"C\" proc f(n: c.int) -> Eq(i64, 0, 1) = \"c\" \"f\";");
+    p("extern \"C\" proc f(f: proc(ghost n: i64) -> c.int) = \"c\" \"f\";");
+    p("extern \"C\" type S { s(n: c.int, ghost p: Eq(i64, n, 5)) }");
+    // Names.
+    let n = |library: &str, symbol: &str| e("E4044", &format!("extern \"C\" proc f(n: c.int) = \"{library}\" \"{symbol}\";"));
+    n("c", "");
+    n("c", "a b");
+    n("c", "4a");
+    n("c", "-[Class]");
+    n("", "f");
+    n("/usr/lib/libz.dylib", "f");
+    n("../z", "f");
+    // Messages: without an object, and with the wrong number of arguments.
+    e("E4042", "extern \"C\" proc f(n: c.int) = \"Foundation\" \"-[NSString length]\";");
+    e("E4042", "extern \"C\" proc f(ref h: H, n: c.int) = \"Foundation\" \"-[NSString length]\";");
+    e("E4042", "extern \"C\" proc f() -> H = \"Foundation\" \"+[NSString stringWithInt:]\";");
+}
+
 /// Test order is not guaranteed, so this test reruns every error test itself and then
 /// checks that together they trigger every code in `codes::ALL`.
 #[test]
@@ -680,6 +741,7 @@ fn every_code_is_exercised() {
     short_form_errors();
     service_errors();
     service_syntax_and_name_errors();
+    foreign_errors();
     // Its places are tested in `tests/hoist.rs`.
     only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");

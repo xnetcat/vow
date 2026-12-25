@@ -72,7 +72,7 @@ impl ProgramBuilder {
 
     /// Declares a host import.
     pub fn import(&mut self, module: &str, name: &str, params: &[Ty], ret: Ty) -> ImportId {
-        self.imports.push(Import { module: module.into(), name: name.into(), params: params.to_vec(), ret });
+        self.imports.push(Import { module: module.into(), name: name.into(), params: params.to_vec(), ret, c: None });
         ImportId(self.imports.len() as u32 - 1)
     }
 

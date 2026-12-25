@@ -29,9 +29,11 @@ use crate::a64::{
 };
 use crate::a64low::MEMORY;
 use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
+use crate::cabi::Imports;
 use crate::check::Uses;
+use crate::elfdyn::{self, Machine};
 use crate::x86par::Records;
-use crate::{a64mac, a64par, elf, macho, BackendError};
+use crate::{a64c, a64mac, a64par, elf, foreign, macho, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +90,9 @@ pub(crate) enum Call {
 
 const WRITE: Call = Call::Both(64, "_write");
 const EXIT: Call = Call::Both(94, "__exit");
+/// The same after the C library has done what it does at the end of a program, such as writing out what its files
+/// hold back. For programs that call it.
+const EXIT_OF_C: &str = "exit";
 const MMAP: Call = Call::Both(222, "_mmap");
 const MUNMAP: Call = Call::Both(215, "_munmap");
 const MPROTECT: Call = Call::Both(226, "_mprotect");
@@ -137,8 +142,11 @@ pub(crate) struct Runtime {
     checks: bool,
     pub(crate) labels: Labels,
     pub(crate) shared: a64mac::Shared,
-    /// The functions of libSystem used so far, in the order of their pointers.
-    functions: Vec<&'static str>,
+    /// The functions of libraries used so far, in the order of their pointers: of libSystem, and those that the
+    /// program calls.
+    pub(crate) imports: Imports,
+    /// What a program that calls C has besides.
+    pub(crate) foreign: a64c::Foreign,
 }
 
 /// `x` rounded up to a multiple of `to`, a power of two.
@@ -183,7 +191,8 @@ impl Runtime {
             error,
             sys,
         };
-        Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), functions: Vec::new() }
+        let imports = foreign::imports(if way.os == Os::Mac { Target::Arm64Macos } else { Target::Arm64Linux });
+        Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), imports, foreign: a64c::Foreign::new(asm) }
     }
 
     /// The code for threads.
@@ -203,6 +212,11 @@ impl Runtime {
         self.way.os == Os::Linux
     }
 
+    /// Whether no library is loaded with the program.
+    pub(crate) fn is_static(&self) -> bool {
+        self.linux() && !self.uses.foreign
+    }
+
     /// Whether the program has the linear memory; the secret is in front of it.
     fn memory(&self) -> bool {
         self.uses.memory || self.uses.secret != 0
@@ -210,19 +224,39 @@ impl Runtime {
 
     /// `d` = the address of this place of the state.
     pub(crate) fn state(&self, asm: &mut Asm, d: u8, at: u64) {
-        asm.data(d, at + if self.linux() { 0 } else { POINTERS });
+        asm.data(d, at + if self.is_static() { 0 } else { POINTERS });
     }
 
     /// Calls a function of libSystem. What it returns is in `x0`; `x0`-`x17` are destroyed, and
     /// `v0`-`v7` and `v16`-`v31`.
     pub(crate) fn function(&mut self, asm: &mut Asm, name: &'static str) {
-        let k = self.functions.iter().position(|f| *f == name).unwrap_or_else(|| {
-            self.functions.push(name);
-            self.functions.len() - 1
-        });
-        asm.data(a64::X16, 8 * k as u64);
-        asm.put(load(Mem::X, a64::X16, a64::X16, 0));
+        self.pointer(asm, a64::X16, None, name);
         asm.put(a64::blr(a64::X16));
+    }
+
+    /// The same for one of the C library, by its name in C.
+    pub(crate) fn libc(&mut self, asm: &mut Asm, name: &str) {
+        self.pointer(asm, a64::X16, None, &self.symbol(name));
+        asm.put(a64::blr(a64::X16));
+    }
+
+    /// The name in a file of what C calls `name`.
+    pub(crate) fn symbol(&self, name: &str) -> String {
+        if self.linux() {
+            name.into()
+        } else {
+            format!("_{name}")
+        }
+    }
+
+    /// `d` = the address of `name` (its name in the file) in this library, or in that of the runtime.
+    pub(crate) fn pointer(&mut self, asm: &mut Asm, d: u8, library: Option<&str>, name: &str) {
+        let k = match library {
+            Some(l) => self.imports.pointer(l, name),
+            None => self.imports.pointer(&self.imports.libraries[0].clone(), name),
+        };
+        asm.data(d, 8 * k as u64);
+        asm.put(load(Mem::X, d, d, 0));
     }
 
     /// The same for one that returns an `int`, and -1 for an error: `x0` is minus the number of
@@ -269,6 +303,7 @@ impl Runtime {
     /// Ends the program with the status in `x0`.
     pub(crate) fn exit(&mut self, asm: &mut Asm) {
         match EXIT {
+            _ if self.uses.foreign => self.libc(asm, EXIT_OF_C),
             Call::Both(number, _) if self.linux() => self.svc(asm, number),
             Call::Both(_, name) => self.function(asm, name),
         }
@@ -322,6 +357,9 @@ impl Runtime {
     /// The entry point: sets everything up, calls `main` and ends with its result.
     pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label) {
         let (handler, data) = (asm.label(), asm.label());
+        if self.linux() && self.uses.foreign {
+            a64c::enter(self, asm);
+        }
         if !self.linux() {
             // main(argc, argv, envp, apple)
             self.state(asm, 9, ARGUMENTS);
@@ -351,6 +389,9 @@ impl Runtime {
                 asm.put(mov(MEMORY, ZR));
             }
             a64par::start(self, asm);
+        }
+        if self.uses.foreign {
+            asm.call(self.foreign.start);
         }
         asm.call(main);
         asm.jump(self.labels.abort);
@@ -1132,17 +1173,39 @@ impl Runtime {
         BYTES + if self.uses.prints() { BUFFER as u64 } else { 0 }
     }
 
+    /// Where the state of `a64c.rs` is, behind everything else.
+    pub(crate) fn foreign_state(&self) -> u64 {
+        self.handler_stack() + HANDLER_STACK as u64
+    }
+
     /// The whole executable: `asm` has all code. `Err`: this is more than `most` bytes.
     pub(crate) fn finish(self, asm: Asm, most: u64) -> Result<Vec<u8>, BackendError> {
-        let state = self.handler_stack() + HANDLER_STACK as u64;
+        let state = self.foreign_state() + self.foreign.state();
+        if 8 * self.imports.functions.len() as u64 + elfdyn::dynamic_size(&self.imports) > POINTERS || self.imports.libraries.len() > 200 {
+            return Err(BackendError::limit(format!("the program uses more than {} functions of C", POINTERS / 8)));
+        }
+        let libraries = &self.imports.libraries;
         match self.way.os {
+            Os::Linux if self.uses.foreign => {
+                let machine = Machine::Arm64;
+                let start = elf::BASE + elfdyn::code_start(0);
+                let tables = elfdyn::tables_size(machine, &self.imports) + 8;
+                let pointers = |size: u64| round_up(start + size + tables, 1 << 16);
+                let mut at = 0;
+                let code = asm.finish(start, most, |size| {
+                    at = pointers(size);
+                    at
+                })?;
+                let place = elfdyn::Place { machine, base: elf::BASE, pointers: at, room: POINTERS, state, zeros: &[] };
+                Ok(elfdyn::executable(&code, &self.imports, &place))
+            }
             Os::Linux => {
                 let code = asm.finish(elf::CODE, most, elf::state_address)?;
                 Ok(elf::executable(&code, state))
             }
             Os::Mac => {
-                let code = asm.finish(macho::CODE_ADDRESS, most, macho::data_address)?;
-                Ok(macho::executable(&code, &self.functions, state))
+                let code = asm.finish(macho::code_address(libraries), most, |size| macho::data_address(libraries, size))?;
+                Ok(macho::executable(&code, &self.imports, state))
             }
         }
     }

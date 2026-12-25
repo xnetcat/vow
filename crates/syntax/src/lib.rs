@@ -12,6 +12,7 @@ mod ast;
 pub mod codes;
 mod depth;
 mod derive;
+mod foreign;
 mod habits;
 mod hoist;
 mod implied;
@@ -37,6 +38,7 @@ use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
+pub use foreign::{GOT, RESULT, RETURNED};
 pub use lexer::{passes_on, Tok, Token};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
@@ -64,6 +66,8 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// The types that an `extern "C" type` declared.
+    foreign: HashMap<String, foreign::Known>,
 }
 
 impl Globals {
@@ -82,6 +86,7 @@ impl Globals {
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            foreign: HashMap::new(),
         }
     }
 

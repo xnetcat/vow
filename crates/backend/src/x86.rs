@@ -86,7 +86,7 @@ use crate::resources::Resources;
 use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::BackendError;
+use crate::{x86c, BackendError};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -111,6 +111,8 @@ pub(crate) struct Asm {
     labels: Vec<Option<usize>>,
     /// (position of a rel32 field, its target)
     fixups: Vec<(usize, Label)>,
+    /// Only in a program that uses a shared library.
+    pub(crate) foreign: Option<x86c::Foreign>,
 }
 
 const RAX: u8 = 0;
@@ -185,6 +187,12 @@ impl Asm {
     /// `lea reg, [rip + l]` for one of the first eight registers.
     pub(crate) fn address(&mut self, reg: u8, l: Label) {
         self.bytes(&[0x48, 0x8D, reg << 3 | 5]);
+        self.rel32(l);
+    }
+
+    /// The same for any of the sixteen.
+    pub(crate) fn address_of(&mut self, reg: u8, l: Label) {
+        self.bytes(&[0x48 | (reg >> 3) << 2, 0x8D, (reg & 7) << 3 | 5]);
         self.rel32(l);
     }
 
@@ -274,7 +282,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
-    let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    if program.calls_c() {
+        func_labels.extend(program.imports.iter().map(|_| asm.label()));
+        x86c::start(&mut asm, true, false);
+    }
     let records = Records::new(program, layout);
     let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
     let abort_134 = asm.label();
@@ -304,6 +316,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
+    x86c::call_start(&mut asm);
     // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
     // bytes of padding, call main (P = 0, R = 1), and exit with its result.
     asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
@@ -350,7 +363,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
     }
 
+    if program.calls_c() {
+        let all: Vec<usize> = (0..program.imports.len()).collect();
+        x86c::code(&mut asm, program, &all, &func_labels, program.funcs.len());
+    }
     emit_data_bytes(&mut asm, program, data);
+    if asm.foreign.is_some() {
+        return x86c::finish(asm, x86rt::segment(&uses, uses.secret != 0 || threads.is_some()));
+    }
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
     Ok(elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())))
@@ -777,7 +797,15 @@ impl<'a> FuncGen<'a> {
             Expr::Unit => {}
             Expr::F64(bits) => self.constant(*bits as i64, d)?,
             Expr::Call { func, args } => self.call(*func, args, d, tail)?,
-            Expr::CallImport { .. } => return Err(BackendError::new("internal error: a host import reached the x86 emitter")),
+            Expr::CallImport { import, args } => {
+                let k = import.0 as usize;
+                let import = &self.program.imports[k];
+                if import.c.is_none() {
+                    return Err(BackendError::new("internal error: a host import reached the x86 emitter"));
+                }
+                let to = self.func_labels[self.program.funcs.len() + k];
+                self.call_label(to, &import.params, import.ret, args, d)?;
+            }
             Expr::Spawn { func, args } => {
                 let callee = &self.program.funcs[func.0 as usize];
                 let mut next = d;
@@ -976,15 +1004,30 @@ impl<'a> FuncGen<'a> {
             self.asm.jmp(self.entry);
             return Ok(());
         }
+        self.call_with(self.func_labels[func.0 as usize], params, callee.ret, d)
+    }
+
+    /// Calls the code at `to`, which is not a function of the program.
+    fn call_label(&mut self, to: Label, types: &[Ty], ret: Ty, args: &'a [Expr], d: u32) -> Result<(), BackendError> {
+        let mut next = d;
+        for (arg, ty) in args.iter().zip(types) {
+            self.expr(arg, next, false)?;
+            next += self.layout.slots(*ty);
+        }
+        self.call_with(to, next - d, ret, d)
+    }
+
+    /// Calls the code at `to` with the `params` temporaries from `d` on, where the result goes, too.
+    fn call_with(&mut self, to: Label, params: u32, ret: Ty, d: u32) -> Result<(), BackendError> {
         for i in 0..params {
             let (to, from) = (self.out(i)?, self.temp(d + i)?);
             self.asm.copy(to, from);
         }
-        let results = self.layout.slots(callee.ret);
+        let results = self.layout.slots(ret);
         if results > 0 {
             self.out(params + results - 1)?;
         }
-        self.asm.call(self.func_labels[func.0 as usize]);
+        self.asm.call(to);
         for j in 0..results {
             let (to, from) = (self.temp(d + j)?, self.out(params + j)?);
             self.asm.copy(to, from);
@@ -1451,7 +1494,7 @@ impl<'a> FuncGen<'a> {
 const REP_WORDS: i32 = 128;
 
 /// Virtual address of the file's first byte.
-const BASE: u64 = 0x40_0000;
+pub(crate) const BASE: u64 = 0x40_0000;
 const EHDR_SIZE: u64 = 64;
 const PHDR_SIZE: u64 = 56;
 const PHDRS: u64 = 2;

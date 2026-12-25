@@ -188,6 +188,9 @@ lines and test modules.
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
 
+A program that calls C ([`docs/FFI.md`](docs/FFI.md)) also trusts every `extern "C"` declaration, which `vow check` lists, the library behind it, and the code that
+moves values between the two calling conventions (`cabi.rs`, `a64c.rs`, `x86c.rs`): a mistake in one of them can read or write anywhere.
+
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever
 can write to the proof cache (`--no-cache` checks everything again). `--no-recheck` leaves the kernel alone.
@@ -232,6 +235,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |
 | [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
 | [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
+| [`docs/FFI.md`](docs/FFI.md) | calling C, SQLite and macOS frameworks |
 | [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | what is open |
 | [`examples/README.md`](examples/README.md), [`bench/README.md`](bench/README.md) | example programs; how benchmarks are run |

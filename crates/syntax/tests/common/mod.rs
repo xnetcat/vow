@@ -228,6 +228,7 @@ pub fn decl(d: &Decl) -> String {
                 Link::Import { module, name } => {
                     format!("extern {kw} {}{ps} -> {ret} = {module:?} {name:?}", e.name)
                 }
+                Link::C(c) => format!("extern \"C\" {kw} {}{ps} -> {ret} = {:?} {c}", e.name, c.library),
             }
         }
         Decl::TypeConst(t) => {

@@ -1,0 +1,214 @@
+//! Executables for Linux that use shared libraries. The system starts the loader of the C library
+//! (`ld.so`), which loads the libraries, writes the address of each function to its pointer, and then
+//! jumps to the program. Every pointer is there before the first instruction runs, or the loader
+//! says which library or function is missing and the program does not start; nobody can write to the pointers
+//! afterwards.
+//!
+//! ```text
+//! code        the headers, the code and the tables that the loader reads
+//! pointers    one for each function, and `.dynamic`, which says where the tables are
+//! state       zeros behind them, which are not in the file
+//! ```
+//!
+//! The symbols have no versions: the loader takes the first version that a library has of each, as it does for
+//! every program without them. The programs are for the C library of GNU, whose loader has these names.
+
+use crate::a64rt::round_up;
+use crate::cabi::Imports;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Machine {
+    X86_64,
+    Arm64,
+}
+
+impl Machine {
+    fn number(self) -> u16 {
+        if self == Machine::X86_64 {
+            62
+        } else {
+            183
+        }
+    }
+
+    /// "Write the address of the symbol here": `R_X86_64_GLOB_DAT`, `R_AARCH64_GLOB_DAT`.
+    fn relocation(self) -> u64 {
+        if self == Machine::X86_64 {
+            6
+        } else {
+            1025
+        }
+    }
+
+    fn loader(self) -> &'static str {
+        if self == Machine::X86_64 {
+            "/lib64/ld-linux-x86-64.so.2"
+        } else {
+            "/lib/ld-linux-aarch64.so.1"
+        }
+    }
+
+    /// The largest page of a kernel for it.
+    fn page(self) -> u64 {
+        if self == Machine::X86_64 {
+            1 << 12
+        } else {
+            1 << 16
+        }
+    }
+}
+
+const HEADER: u64 = 64;
+const SEGMENT: u64 = 56;
+const SYMBOL: u64 = 24;
+const RELOCATION: u64 = 24;
+
+/// Zeros in memory: the address and the bytes.
+pub(crate) type Zeros = (u64, u64);
+
+/// Where the parts of an executable are.
+pub(crate) struct Place<'a> {
+    pub(crate) machine: Machine,
+    /// The address of the first byte of the file.
+    pub(crate) base: u64,
+    /// The address of the pointers: a multiple of the largest page.
+    pub(crate) pointers: u64,
+    /// The room for the pointers and `.dynamic`, which nobody writes to once the program runs.
+    pub(crate) room: u64,
+    /// The bytes of zeros behind that.
+    pub(crate) state: u64,
+    /// Other zeros.
+    pub(crate) zeros: &'a [Zeros],
+}
+
+/// Bytes of headers with `zeros` segments of zeros: the code starts behind them.
+pub(crate) fn code_start(zeros: usize) -> u64 {
+    round_up(HEADER + SEGMENT * (6 + zeros as u64), 16)
+}
+
+/// The tables for the loader, which are behind the code: the bytes, and where each is in them.
+struct Tables {
+    bytes: Vec<u8>,
+    symbols: u64,
+    hash: u64,
+    names: u64,
+    names_size: u64,
+    relocations: u64,
+    /// The places of the names of the libraries among the names.
+    libraries: Vec<u64>,
+}
+
+/// The bytes of [`Tables`].
+pub(crate) fn tables_size(machine: Machine, imports: &Imports) -> u64 {
+    tables(machine, imports, 0).bytes.len() as u64
+}
+
+/// The bytes of `.dynamic`.
+pub(crate) fn dynamic_size(imports: &Imports) -> u64 {
+    16 * (13 + imports.libraries.len() as u64)
+}
+
+fn tables(machine: Machine, imports: &Imports, pointers: u64) -> Tables {
+    let mut names = vec![0];
+    let mut name = |s: &str| {
+        let at = names.len() as u64;
+        names.extend(s.as_bytes());
+        names.push(0);
+        at
+    };
+    let libraries = imports.libraries.iter().map(|l| name(l)).collect();
+    let functions: Vec<u64> = imports.functions.iter().map(|(_, f)| name(f)).collect();
+    let mut out: Vec<u8> = machine.loader().as_bytes().to_vec();
+    out.push(0);
+    let longs = |out: &mut Vec<u8>, k: &[u64]| k.iter().for_each(|k| out.extend(k.to_le_bytes()));
+    out.resize(out.len().next_multiple_of(8), 0);
+    let symbols = out.len() as u64;
+    longs(&mut out, &[0; 3]);
+    // Of any kind, global, from elsewhere.
+    functions.iter().for_each(|f| longs(&mut out, &[f | 1 << 36, 0, 0]));
+    // Nobody finds a symbol here: one bucket, which is empty.
+    let hash = out.len() as u64;
+    for word in [1, 1 + functions.len() as u32, 0] {
+        out.extend(word.to_le_bytes());
+    }
+    out.resize(out.len() + 4 * (1 + functions.len()), 0);
+    out.resize(out.len().next_multiple_of(8), 0);
+    let relocations = out.len() as u64;
+    for k in 0..functions.len() as u64 {
+        longs(&mut out, &[pointers + 8 * k, (k + 1) << 32 | machine.relocation(), 0]);
+    }
+    let start = out.len() as u64;
+    out.extend(&names);
+    Tables { bytes: out, symbols, hash, names: start, names_size: names.len() as u64, relocations, libraries }
+}
+
+/// The executable of `code`, whose first instruction is where it starts, at `code_start` from the base.
+pub(crate) fn executable(code: &[u8], imports: &Imports, place: &Place) -> Vec<u8> {
+    let Place { machine, base, pointers, room, state, zeros } = *place;
+    let start = code_start(zeros.len());
+    let read = round_up(start + code.len() as u64, 8);
+    let t = tables(machine, imports, pointers);
+    let size = read + t.bytes.len() as u64;
+    let page = machine.page();
+    let at = base + read;
+    let functions = imports.functions.len() as u64;
+
+    let dynamic_at = 8 * functions;
+    let mut entries: Vec<[u64; 2]> = t.libraries.iter().map(|l| [1, *l]).collect(); // DT_NEEDED
+    entries.extend([
+        [4, at + t.hash],
+        [5, at + t.names],
+        [6, at + t.symbols],
+        [10, t.names_size],
+        [11, SYMBOL],
+        [7, at + t.relocations],
+        [8, RELOCATION * functions],
+        [9, RELOCATION],
+        // Everything is looked up at the start.
+        [30, 8],
+        [0x6FFF_FFFB, 1],
+        // For debuggers: the loader writes here.
+        [21, 0],
+        [0, 0],
+    ]);
+    let filled = dynamic_at + 16 * entries.len() as u64;
+    assert!(filled <= room, "the pointers have {room} bytes and need {filled}");
+    // The place in the file: as far into a page as in memory.
+    let data = round_up(size, page) + pointers % page;
+
+    let mut out: Vec<u8> = Vec::with_capacity((data + filled) as usize);
+    out.extend([0x7F, b'E', b'L', b'F', 2, 1, 1, 0]); // 64 bits, little-endian, version 1, System V
+    out.extend([0; 8]);
+    let half = |out: &mut Vec<u8>, k: &[u16]| k.iter().for_each(|k| out.extend(k.to_le_bytes()));
+    let word = |out: &mut Vec<u8>, k: &[u32]| k.iter().for_each(|k| out.extend(k.to_le_bytes()));
+    let long = |out: &mut Vec<u8>, k: &[u64]| k.iter().for_each(|k| out.extend(k.to_le_bytes()));
+    let (read_only, read_write, read_execute) = (4, 6, 5);
+    // (type, flags, place in the file, address, bytes in the file, bytes, alignment)
+    let loader = machine.loader().len() as u64 + 1;
+    let dynamic = pointers + dynamic_at;
+    let mut segments = vec![
+        (3, read_only, read, at, loader, loader, 1),                 // PT_INTERP
+        (1, read_execute, 0, base, size, size, page),                // PT_LOAD
+        (1, read_write, data, pointers, filled, room + state, page), // PT_LOAD
+        (2, read_write, data + dynamic_at, dynamic, filled - dynamic_at, filled - dynamic_at, 8), // PT_DYNAMIC
+        (0x6474_E551, read_write, 0, 0, 0, 0, 16),                   // PT_GNU_STACK
+        (0x6474_E552, read_only, data, pointers, filled, room, 1),   // PT_GNU_RELRO
+    ];
+    segments.extend(zeros.iter().map(|(at, bytes)| (1, read_write, 0, *at, 0, *bytes, page)));
+    half(&mut out, &[2, machine.number()]); // ET_EXEC
+    word(&mut out, &[1]);
+    long(&mut out, &[base + start, HEADER, 0]); // entry, segments, no sections
+    word(&mut out, &[0]);
+    half(&mut out, &[HEADER as u16, SEGMENT as u16, segments.len() as u16, 64, 0, 0]);
+    for (kind, flags, offset, address, in_file, bytes, align) in segments {
+        word(&mut out, &[kind, flags]);
+        long(&mut out, &[offset, address, address, in_file, bytes, align]);
+    }
+    out.resize(start as usize, 0);
+    out.extend(code);
+    out.resize(read as usize, 0);
+    out.extend(&t.bytes);
+    out.resize((data + dynamic_at) as usize, 0);
+    entries.iter().for_each(|e| long(&mut out, e));
+    out
+}

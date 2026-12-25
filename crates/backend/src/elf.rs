@@ -4,7 +4,7 @@
 //! the largest. No page can be written and executed.
 
 /// Where the file is loaded.
-const BASE: u64 = 0x40_0000;
+pub(crate) const BASE: u64 = 0x40_0000;
 const HEADER: u64 = 64;
 const SEGMENT: u64 = 56;
 const SEGMENTS: u64 = 3;

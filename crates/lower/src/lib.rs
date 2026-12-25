@@ -46,6 +46,7 @@
 
 mod built;
 mod chan;
+mod foreign;
 mod funcs;
 mod holes;
 mod host;
@@ -116,6 +117,7 @@ pub mod codes {
     pub use vow_linear::codes::E_HOLDER_KEPT;
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
+    pub const E_FOREIGN_FUNCTION: &str = "E4045";
 
     // E3050 was for `spawn` and channels on a target without threads, and there is none any more.
 
@@ -147,6 +149,7 @@ pub mod codes {
             E_PAGE_WAITS,
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
+        (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
 }
 
@@ -1071,7 +1074,7 @@ impl<'e> Lowerer<'e> {
             }
         }
         let id = ImportId(u32::try_from(self.imports.len()).unwrap_or(u32::MAX));
-        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret });
+        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret, c: None });
         self.import_by_name.insert(e.name.clone(), (id, params.clone()));
         Ok((id, params))
     }
@@ -1287,6 +1290,10 @@ impl<'e> Lowerer<'e> {
                     return Ok(Some(Ty::I64));
                 }
                 _ => {}
+            }
+            // The builtin types are above, so this is an `extern "C" type`: a pointer.
+            if args.is_empty() && matches!(self.env.decl(name), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Own) {
+                return Ok(Some(Ty::I64));
             }
             if let Some(Decl::Data(d)) = self.env.decl(name) {
                 if d.name == *name && d.params.len() == args.len() {
@@ -1865,6 +1872,7 @@ impl<'e> Lowerer<'e> {
                         None => self.lower_builtin(cx, &e, &args, span),
                     },
                     Link::Import { .. } => self.lower_import(cx, &e, &args, want, span),
+                    Link::C(f) => self.lower_foreign(cx, &e, f, &args, want, span),
                 }
             }
             Some(Decl::Data(d)) if *d.name != *name => {
