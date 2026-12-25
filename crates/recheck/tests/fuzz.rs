@@ -483,7 +483,7 @@ fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
 
 /// Runs `n` mutants (spread over the corpus) with `seed`.
 fn campaign(n: usize, seed: u64) -> Report {
-    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.retry).collect();
+    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.file).collect();
     let elaborated: Vec<(String, Vec<Decl>)> = vow_kernel::with_big_stack(|| {
         // Elaborating needs the kernel; the result is moved back as plain data.
         Carry(programs.iter().filter_map(elaborate).map(|e| (e.name, e.decls)).collect::<Vec<_>>())
