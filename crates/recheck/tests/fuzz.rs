@@ -10,7 +10,7 @@
 //!   being an elaborator, recomputes and the rechecker, being a checker, verifies. This
 //!   is the documented, justified difference.
 //! - `kernel-proves`: the mutation put an `auto` where the kernel searches for a proof (LANGUAGE.md
-//!   8.1). The rechecker does not search, so it rejects the `auto` itself, and accepts the
+//!   8.3). The rechecker does not search, so it rejects the `auto` itself, and accepts the
 //!   proof that the kernel wrote in its place.
 //! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.

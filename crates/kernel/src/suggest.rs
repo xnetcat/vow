@@ -146,8 +146,8 @@ impl Checker<'_> {
         Some(format!("left to prove{place}: {says}"))
     }
 
-    /// A lemma from which `goal` follows, as text; `left` is what a search left of it.
-    pub(crate) fn lemma_for(&self, ctx: &Ctx, goal: &V, left: Option<&Left>, span: Span) -> Option<String> {
+    /// A lemma from which `goal` follows, as text, and whether `auto` proves it; `left` is what a search left of the goal.
+    pub(crate) fn lemma_for(&self, ctx: &Ctx, goal: &V, left: Option<&Left>, span: Span) -> Option<(String, bool)> {
         let recursive = |n: &Name| match self.ev.g.get(n).map(|g| (&g.kind, g.decl.as_deref())) {
             Some((Kind::Fn { rec_arg: Some(_), .. }, _)) => true,
             Some((_, Some(Decl::Fn(f)))) => f.decreases.is_some(),
@@ -164,7 +164,7 @@ impl Checker<'_> {
                 let text = written(&f, s.params);
                 let helps = if before.as_ref() == Some(&text) { true } else { self.follows_with(&f, ctx, goal, span) };
                 if helps && before.as_ref() != Some(&text) && self.proves(&f, span) {
-                    return Some(format!("hint: declare this lemma before, which `auto` proves and then uses here: {text}"));
+                    return Some((format!("hint: declare this lemma before, which `auto` proves and then uses here: {text}"), true));
                 }
                 // The lemma that is being checked is not one to write, and neither is one that says the goal again when there is
                 // nothing in it that takes an induction.
@@ -175,9 +175,8 @@ impl Checker<'_> {
             }
         }
         open.map(|text| {
-            format!(
-                "hint: it follows from this lemma, which `auto` uses here when it is declared before; its proof has to be written: {text}"
-            )
+            let hint = "hint: it follows from this lemma, which `auto` uses here when it is declared before; its proof has to be written";
+            (format!("{hint}: {text}"), false)
         })
     }
 

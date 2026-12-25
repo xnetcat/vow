@@ -1,4 +1,4 @@
-//! What `auto` finds by unfolding, equations, lemmas, cases and induction (LANGUAGE.md 8.1): the programs of `search.txt`, and
+//! What `auto` finds by unfolding, equations, lemmas, cases and induction (LANGUAGE.md 8.3): the programs of `search.txt`, and
 //! random equations about recursive functions, each compared with its values.
 
 mod common;

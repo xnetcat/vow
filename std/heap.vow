@@ -38,7 +38,6 @@ fn heap.up(
     if le(v[above], v[i]) {
       vec.Sized.sized(v)
     } else {
-      ghost let _ = vec.len_exchange(v, i, above);
       heap.up(le, n, vec.exchange(v, i, above), above)
     }
   } else {
@@ -57,7 +56,6 @@ fn heap.down(
     if le(v[i], v[below]) {
       vec.Sized.sized(v)
     } else {
-      ghost let _ = vec.len_exchange(v, i, below);
       heap.down(le, n, vec.exchange(v, i, below), below)
     }
   } else {
@@ -101,63 +99,7 @@ fn heap.first_stays(
   ghost is: Eq(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(rest, x))
 ) -> Eq(T, vec.at(T, rest, 0, lo, more), vec.at(T, v, 0, lo, hi))
   where lo: 0 <= 0, more: 0 < vec.len(rest), hi: 0 < vec.len(v) {
-  ghost let n: i64 = vec.len(v) - 1;
-  ghost let whole: vec.Taken(T) = vec.Taken.taken(vec.prefix(v, n), v[n]);
-  Eq.elim(
-    vec.Taken(T), whole, vec.Taken.taken(rest, x),
-    fn(t: vec.Taken(T), e: Eq(vec.Taken(T), whole, t)) => (ghost m: 0 < vec.len(t.rest)) -> Eq(
-      T, vec.at(T, t.rest, 0, lo, m), vec.at(T, v, 0, lo, hi)
-    ),
-    eq.trans(eq.sym(vec.Taken(T), vec.pop(T, v, some), whole, vec.pop_is(T, v, some)), is),
-    fn(ghost m) => vec.at_prefix(T, v, n, auto, auto, 0, lo, hi, m)
-  )(more)
-}
-
-// The element that `vec.pop` takes out of a vector with one element is the first.
-fn heap.last_is_first(
-  ghost T: Own, ghost v: vec.Vec(T), ghost some: 0 < vec.len(v), ghost rest: vec.Vec(T), ghost x: T,
-  ghost is: Eq(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(rest, x))
-) -> Eq(T, x, vec.at(T, v, 0, lo, hi))
-  where lo: 0 <= 0, one: Eq(i64, vec.len(v) - 1, 0), hi: 0 < vec.len(v) {
-  ghost let n: i64 = vec.len(v) - 1;
-  ghost let whole: vec.Taken(T) = vec.Taken.taken(vec.prefix(v, n), v[n]);
-  eq.trans(
-    eq.cong(
-      fn(t: vec.Taken(T)) => t.value, vec.Taken.taken(rest, x), whole,
-      eq.trans(
-        vec.Taken(T), vec.Taken.taken(rest, x), vec.pop(T, v, some), whole, eq.sym(is),
-        vec.pop_is(T, v, some)
-      ),
-    ),
-    Eq.elim(
-      i64, n, 0,
-      fn(y: i64, e: Eq(i64, n, y)) => (ghost ylo: 0 <= y) -> (ghost yhi: y < vec.len(v))
-        -> Eq(T, v[n], vec.at(T, v, y, ylo, yhi)),
-      one, fn(ghost ylo, ghost yhi) => vec.at_irrel(T, v, n, auto, auto, ylo, yhi)
-    )(lo, hi),
-  )
-}
-
-// `vec.swap` gives out the element that was there.
-fn heap.swapped_first(
-  ghost T: Own, ghost v: vec.Vec(T), ghost y: T, ghost lo: 0 <= 0, ghost hi: 0 < vec.len(v),
-  ghost rest: vec.Vec(T), ghost x: T,
-  ghost is: Eq(vec.Taken(T), vec.swap(T, v, 0, y, lo, hi), vec.Taken.taken(rest, x))
-) -> Eq(T, x, vec.at(T, v, 0, lo2, hi2))
-  where lo2: 0 <= 0, hi2: 0 < vec.len(v) {
-  ghost let whole: vec.Taken(T) = vec.Taken.taken(
-    vec.put(T, v, 0, y, lo, hi), vec.at(T, v, 0, lo, hi)
-  );
-  eq.trans(
-    eq.cong(
-      fn(t: vec.Taken(T)) => t.value, vec.Taken.taken(rest, x), whole,
-      eq.trans(
-        vec.Taken(T), vec.Taken.taken(rest, x), vec.swap(T, v, 0, y, lo, hi), whole, eq.sym(is),
-        vec.swap_is(T, v, 0, y, lo, hi)
-      ),
-    ),
-    vec.at_irrel(T, v, 0, lo, hi, lo2, hi2)
-  )
+  auto
 }
 
 // Takes the first value out, and proves that it is the one.
@@ -170,17 +112,14 @@ fn heap.pop_first(
   ghost let from: heap.Heap(T, le) = heap.Heap.heap(v);
   match vec.pop(T, v, some) with popped {
     taken(rest, last) => {
-      ghost let shorter = vec.len_pop(v, some, rest, last, popped);
       if 0 < vec.len(rest) with more {
         match vec.swap(T, rest, 0, last, auto, more) with swapped {
           taken(all, first) => {
-            ghost let len = vec.len_swap(rest, 0, last, auto, more, all, first, swapped);
             let sized(v) = heap.down(le, vec.len(all), all, 0);
             heap.First.first(
               T, le, from, heap.Heap.heap(v), first, auto,
               fn(ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items)) => eq.trans(
-                T, first, vec.at(T, rest, 0, lo, more), vec.at(T, from.items, 0, lo, hi),
-                heap.swapped_first(T, rest, last, auto, more, all, first, swapped, lo, more),
+                T, first, vec.at(T, rest, 0, lo, more), vec.at(T, from.items, 0, lo, hi), auto,
                 heap.first_stays(T, from.items, some, rest, last, popped, lo, more, hi)
               ),
             )
@@ -189,9 +128,7 @@ fn heap.pop_first(
       } else {
         heap.First.first(
           T, le, from, heap.Heap.heap(rest), last, auto,
-          fn(ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items)) => heap.last_is_first(
-            T, from.items, some, rest, last, popped, lo, auto, hi
-          ),
+          fn(ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items)) => auto
         )
       }
     },
@@ -216,7 +153,6 @@ fn heap.replace(
   ghost let n: i64 = vec.len(v);
   match vec.swap(v, 0, x) with swapped {
     taken(all, first) => {
-      ghost let len = vec.len_swap(v, 0, x, auto, auto, all, first, swapped);
       let sized(w) = heap.down(le, vec.len(all), all, 0);
       heap.Popped.popped(T, le, n, heap.Heap.heap(w), first)
     },

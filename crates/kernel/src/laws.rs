@@ -402,7 +402,7 @@ impl Checker<'_> {
     /// facts and what would help. It is to be proved for `argument`. `false_for` are values that make it false, if some are known,
     /// and `left` is what `what_is_left` says.
     pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, why: Unproved<'_>) -> R<T> {
-        let (argument, false_for, [case, lemma]) = why;
+        let (argument, false_for, (case, lemma)) = why;
         let names = unique_names(&ctx.names);
         let is_law = |l: usize| self.ev.g.contains_key(&ctx.names[l]);
         let problem = || {
@@ -431,6 +431,12 @@ impl Checker<'_> {
             d = d.note(false_when(if facts.is_empty() { "" } else { ", and the facts hold," }, &values));
             d.values = values;
             self.diags.push(d);
+            return Err(());
+        }
+        // Then the goal is true, and values that the solver finds for the unknowns in it say nothing.
+        if let Some((lemma, true)) = lemma {
+            d.notes.extend(case);
+            self.diags.push(d.note(lemma));
             return Err(());
         }
         let Some(goal) = goal else {
@@ -476,7 +482,8 @@ impl Checker<'_> {
             if shown.is_empty() {
                 d = d.note(GOAL_FALSE.to_string());
             } else {
-                d = d.note(format!("the goal is false{holding} when {}{more}", shown.join(", ")));
+                let known = if called(&goal, &atoms).is_some() { "; the solver does not know what excludes this" } else { "" };
+                d = d.note(format!("the goal is false{holding} when {}{more}{known}", shown.join(", ")));
                 wraps = found.wraps.is_some();
                 if let Some((t, x)) = found.wraps.and_then(|(e, x)| Some((term(&e, &atoms)?, x))) {
                     d = d.note(format!("`{}` does not fit into an `i64` then: it wraps around to {x}", pretty(&t, &ctx.names)));
@@ -514,7 +521,7 @@ impl Checker<'_> {
             ));
         }
         d.notes.extend(case);
-        if let Some(lemma) = lemma {
+        if let Some((lemma, _)) = lemma {
             d = d.note(lemma);
         } else if !d.notes.iter().any(|n| n == GOAL_FALSE) && (result.is_none() || argument.is_some()) {
             let by_hand = match argument {
@@ -574,8 +581,8 @@ impl Checker<'_> {
     }
 }
 
-/// The argument that the goal is for, values that make it false, and the case and the lemma of `what_is_left`.
-pub(crate) type Unproved<'a> = (&'a Option<Param>, Option<Vec<(String, String)>>, [Option<String>; 2]);
+/// The argument that the goal is for, values that make it false, and what `what_is_left` says.
+pub(crate) type Unproved<'a> = (&'a Option<Param>, Option<Vec<(String, String)>>, (Option<String>, Option<(String, bool)>));
 
 /// The number `e` as a term, when it is made of unknowns, literals, sums and products.
 fn term(e: &Expr, atoms: &Atoms) -> Option<TermRef> {

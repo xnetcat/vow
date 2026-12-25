@@ -1,5 +1,5 @@
 //! `auto` for what the solver alone does not prove: equations of any type, and what follows by unfolding, by a lemma, by cases
-//! and by induction (LANGUAGE.md 8.1).
+//! and by induction (LANGUAGE.md 8.3).
 //!
 //! The search works in rounds on the equal terms of `closure`. In each round
 //! - the solver is asked which way an `if` or a `match` on a `Bool` goes, and whether two numbers are equal that are all that

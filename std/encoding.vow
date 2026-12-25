@@ -36,7 +36,6 @@ fn encoding.sized(s: Str, n: i64) -> encoding.Text(n) {
   } else {
     // It does not come to this.
     let u = Str.drop(s);
-    ghost let _ = Bytes.to_str_len(Bytes.new(n, 0));
     encoding.Text.text(Bytes.to_str(Bytes.new(n, 0)))
   }
 }
@@ -217,10 +216,7 @@ fn encoding.sextet_back(
   n: i64, web: Bool
 ) -> Eq(i64, encoding.sextet_value(encoding.sextet(n, web), web), n)
   where 0 <= n && n < 64 {
-  match web {
-    true => auto,
-    false => auto,
-  }
+  auto
 }
 
 // The characters for eight sextets.

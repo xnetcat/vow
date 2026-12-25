@@ -1554,7 +1554,8 @@ impl<'g> Checker<'g> {
                     d = d.note(false_when("", &values));
                     d.values = values;
                 } else {
-                    d.notes.extend(self.what_is_left(ctx, goal, left.as_deref(), span).into_iter().flatten());
+                    let (case, lemma) = self.what_is_left(ctx, goal, left.as_deref(), span);
+                    d.notes.extend(case.into_iter().chain(lemma.map(|l| l.0)));
                 }
             }
             self.diags.push(d);
@@ -1592,14 +1593,15 @@ impl<'g> Checker<'g> {
         }
         let (argument, left) = why;
         let false_for = self.false_for(ctx, goal);
-        let left = if false_for.is_some() { [None, None] } else { self.what_is_left(ctx, goal, left.as_deref(), span) };
+        let left = if false_for.is_some() { (None, None) } else { self.what_is_left(ctx, goal, left.as_deref(), span) };
         self.unproved(known, self.auto_failed(ctx, argument, goal, span), goal, (argument, false_for, left))
     }
 
-    /// The case that a search left of `goal`, if it says more than the goal, and a lemma that would prove it.
-    fn what_is_left(&self, ctx: &Ctx, goal: &V, left: Option<&Left>, span: Span) -> [Option<String>; 2] {
+    /// The case that a search left of `goal`, if it says more than the goal, and a lemma that would prove it, with whether `auto`
+    /// proves the lemma.
+    fn what_is_left(&self, ctx: &Ctx, goal: &V, left: Option<&Left>, span: Span) -> (Option<String>, Option<(String, bool)>) {
         let case = left.and_then(|l| self.case_left(ctx, goal, l));
-        [case, self.lemma_for(ctx, goal, left, span)]
+        (case, self.lemma_for(ctx, goal, left, span))
     }
 
     /// `refl` for `goal`, an equation, when its two sides are equal by definition.
@@ -1672,6 +1674,6 @@ impl<'g> Checker<'g> {
         let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)]
             .into_iter()
             .fold(d, |d, (a, op, b)| d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b))));
-        self.unproved(&told(ctx, &laws), d, failed, (&None, None, [None, None]))
+        self.unproved(&told(ctx, &laws), d, failed, (&None, None, (None, None)))
     }
 }
