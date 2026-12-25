@@ -13,7 +13,7 @@
 mod common;
 use common::{STD, VEC};
 use std::collections::BTreeMap;
-use vow_core::{Decl, Term, TermRef};
+use vow_core::{Decl, Form, Term, TermRef};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
 /// What `std/vec.vow` uses.
@@ -213,6 +213,8 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         Term::Pi { .. } => return ty(Ty::All(all_hold(head, &mut env.to_vec()))),
         Term::Eq { lhs, rhs, .. } => return ty(Ty::Eq(eval(lhs, env), eval(rhs, env))),
         Term::Global { name, .. } => &**name,
+        // In a law only numbers are compared: the kernel makes this `i64.eq`.
+        Term::ByType { form: Form::Equal, args: [x, y], .. } => return V::Int(i64::from(int(&eval(x, env)) == int(&eval(y, env)))),
         Term::Match { scrut, eq_name, arms, .. } => {
             let truth = if int(&eval(scrut, env)) == 1 { "true" } else { "false" };
             let arm = arms.iter().find(|a| &*a.ctor == truth && a.binders.is_empty()).expect("an `if`");

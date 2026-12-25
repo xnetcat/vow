@@ -7,8 +7,8 @@
 //! - a call of a function with `decreases`, which never unfolds by itself, is equal to its body by the lemma `f.unfold`, when it is
 //!   known which way the body goes;
 //! - a lemma is used whose name is that of a function here followed by `_` and more, that is declared where a law may be
-//!   (`laws`), and that has a result that is an equation. A call in it that mentions the parameters is matched with the terms
-//!   here. So is a function in scope that returns an equation, `(ghost k: i64) -> p(k)`.
+//!   (`laws`), and that has a result that is an equation. A call in it that mentions the parameters, or one in a condition when
+//!   it has none, is matched with the terms here. So is a function in scope that returns an equation, `(ghost k: i64) -> p(k)`.
 //!
 //! If the goal does not follow then, the search goes on in each case of an `if` or a `match` in the goal that is still open.
 //!
@@ -573,7 +573,16 @@ impl<'s, 'g> Search<'s, 'g> {
         let Term::Eq { ty, lhs, rhs, .. } = &*f.result else { return None };
         let says = [ty.clone(), lhs.clone(), rhs.clone()];
         let mut trigger: Option<(usize, usize, TermRef)> = None;
-        for side in &says[1..] {
+        // `T.eq_true(a, b, h: T.eq(a, b)) -> Eq(T, a, b)` has a call only in its condition.
+        let conditions = (0..n).filter_map(|p| match &*f.params[p] {
+            Term::Eq { lhs, .. } => Some(shift(lhs, u32::try_from(n - p).ok()?)),
+            _ => None,
+        });
+        let sides: Vec<TermRef> = says[1..].iter().cloned().chain(conditions).collect();
+        for (i, side) in sides.iter().enumerate() {
+            if i >= 2 && trigger.is_some() {
+                break;
+            }
             let mut calls = Vec::new();
             calls_in(side, &mut calls);
             for t in calls {

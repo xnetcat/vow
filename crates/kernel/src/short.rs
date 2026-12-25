@@ -14,7 +14,10 @@
 
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, F64, FLOAT_PUSH, I64, INDEXED, PROC, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT};
+use vow_core::builtins::{
+    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT,
+    STR_EQ,
+};
 use vow_core::rewrite::Slot;
 use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 
@@ -173,11 +176,15 @@ impl Checker<'_> {
             };
             t = next;
         }
+        let mut from_goal = vec![None; m];
+        if let Some(g) = goal {
+            self.read(ctx.depth(), ctx.depth(), &t, g, &mut from_goal);
+        }
+        // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
+        for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
+            call.found[k] = v.clone().filter(|v| self.refined(v).is_some());
+        }
         if shown.contains(&false) {
-            let mut from_goal = vec![None; m];
-            if let Some(g) = goal {
-                self.read(ctx.depth(), ctx.depth(), &t, g, &mut from_goal);
-            }
             for (k, v) in from_goal.into_iter().enumerate().filter(|(k, _)| !shown[*k]) {
                 match v {
                     Some(v) => call.found[k] = Some(v),
@@ -289,6 +296,7 @@ impl Checker<'_> {
                         self.diags.push(d);
                         return Err(());
                     }
+                    let (ae, ty) = self.with_head_of(ctx, (ae, ty), &dom.ty, arg.span(), (am, pos))?;
                     self.read(ctx.depth(), ctx.depth(), &dom.ty, &ty, &mut call.found);
                     (ae, ty)
                 }
@@ -320,6 +328,13 @@ impl Checker<'_> {
         Ok((ae, av))
     }
 
+    /// `found`, a value of a refinement of the type that `dom` is an open form of, as one of that type.
+    fn with_head_of(&mut self, ctx: &mut Ctx, found: (TermRef, V), dom: &V, span: Span, (mode, pos): (Mode, Pos)) -> R<(TermRef, V)> {
+        let Val::Neu(Head::Global(head), _) = &**dom else { return Ok(found) };
+        let same = |_: &Checker, ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), _) if n == head);
+        self.look_through(ctx, found, &same, span, mode, pos)
+    }
+
     /// Checks `arg`, argument `i`, whose parameter has a type `dom` that is not known completely.
     fn read_argument(
         &mut self,
@@ -345,7 +360,8 @@ impl Checker<'_> {
         if let Term::Lam { .. } = arg {
             return self.read_lambda(ctx, call, i, arg, &mut Vec::new(), mode);
         }
-        let (ae, ty) = self.infer(ctx, arg, mode, pos)?;
+        let found = self.infer(ctx, arg, mode, pos)?;
+        let (ae, ty) = self.with_head_of(ctx, found, dom, arg.span(), (mode, pos))?;
         self.read(ctx.depth(), ctx.depth(), dom, &ty, &mut call.found);
         Ok((ae, ty))
     }
@@ -471,6 +487,7 @@ impl Checker<'_> {
             Form::At => self.element(ctx, args, span, mode, pos),
             Form::Show { floats } => self.shown_value(ctx, args, (false, floats), span, mode, pos),
             Form::Take { floats } => self.shown_value(ctx, args, (true, floats), span, mode, pos),
+            Form::Equal => self.equal(ctx, args, span, mode, pos),
         }
     }
 
@@ -479,27 +496,51 @@ impl Checker<'_> {
         matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Extern(e)) if e.link == Link::Builtin && e.kind == FnKind::Total)
     }
 
-    /// `a[i]`: the call of the function that reads an element of the type of `a`, with `auto` for
-    /// the proofs that `i` is in bounds.
-    fn element(&mut self, ctx: &mut Ctx, [a, i]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let (ae, aty) = self.infer(ctx, a, mode, Pos::Place)?;
+    /// `a`, elaborated, with its type, the function that `table` has for the type and the number of
+    /// parameters of the type. `form` is what needs elements.
+    fn with_elements(
+        &mut self,
+        ctx: &mut Ctx,
+        a: &TermRef,
+        table: &[(&str, &'static str)],
+        form: &str,
+        mode: Mode,
+    ) -> R<(TermRef, V, &'static str, usize)> {
+        let found = self.infer(ctx, a, mode, Pos::Place)?;
+        let indexed = |_: &Checker, ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), _) if INDEXED.iter().any(|(t, _)| *t == &**n));
+        let (ae, aty) = self.look_through(ctx, found, &indexed, a.span(), mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
         }
         let found = match &*aty {
             Val::Neu(Head::Global(n), sp) => {
-                INDEXED.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len()))
+                table.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len()))
             }
             _ => None,
         };
         let Some((f, of)) = found else {
             let types: Vec<String> = INDEXED.iter().map(|(t, _)| format!("`{t}`")).collect();
-            let d = Diag::new(E_NOT_INDEXED, a.span(), "`a[i]` needs a value that has elements by number")
+            let d = Diag::new(E_NOT_INDEXED, a.span(), format!("{form} needs a value that has elements by number"))
                 .note(format!("actual: {}", self.show(ctx, &aty)))
                 .note(format!("the types that have them: {}", types.join(", ")));
             self.diags.push(d);
             return Err(());
         };
+        Ok((ae, aty, f, of))
+    }
+
+    /// The number of elements of `a`, for `for x in a`.
+    pub(crate) fn length(&mut self, ctx: &mut Ctx, a: &TermRef, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let (ae, aty, f, of) = self.with_elements(ctx, a, COUNTED, "`for x in a`", mode)?;
+        let mut args: Vec<TermRef> = (0..of).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
+        args.push(a.clone());
+        self.call_of(ctx, f, args, vec![(ae, aty)], span, mode, pos)
+    }
+
+    /// `a[i]`: the call of the function that reads an element of the type of `a`, with `auto` for
+    /// the proofs that `i` is in bounds.
+    fn element(&mut self, ctx: &mut Ctx, [a, i]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let (ae, aty, f, of) = self.with_elements(ctx, a, INDEXED, "`a[i]`", mode)?;
         // The parameters of the type come first in `f`, too, and follow from `a`.
         let mut args: Vec<TermRef> = (0..of).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.extend([a.clone(), i.clone()]);
@@ -508,6 +549,78 @@ impl Checker<'_> {
         let r = self.call_of(ctx, f, args, vec![(ae, aty.clone())], span, mode, pos)?;
         self.find(span, Slot::Element, |me| me.started(ctx, f, &r.0, of));
         Ok(r)
+    }
+
+    /// `a == b`: the call of the function that compares two values of the type of `a`. A value of a refinement type
+    /// is the value in it, whether the refinement has an `eq` or not: nothing remembers that one was missing.
+    fn equal(&mut self, ctx: &mut Ctx, [a, b]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        // What a block or a branch gives is a value of its own, never a place.
+        let place = if matches!(&**a, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
+        let found = self.infer(ctx, a, mode, place)?;
+        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), span, mode, Pos::Place)?;
+        if is_hole(&aty) {
+            return Err(());
+        }
+        let head = match &*aty {
+            Val::Neu(Head::Global(n), _) => Some(n.clone()),
+            _ => None,
+        };
+        let (f, first) = match head.as_deref() {
+            Some(I64) => (I64_EQ.to_string(), 0),
+            Some(BOOL) => (STD_EQ_BOOL.to_string(), 0),
+            Some(STR) => (STR_EQ.to_string(), 0),
+            Some(of) => match self.function_of(of, "eq", 2, span) {
+                (f, Some(n)) => (f, n - 2),
+                _ => return self.no_equality(ctx, &aty, span),
+            },
+            None => return self.no_equality(ctx, &aty, span),
+        };
+        // The parameters of the type are left out.
+        let mut args: Vec<TermRef> = (0..first).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
+        args.extend([a.clone(), b.clone()]);
+        let r = self.call_of(ctx, &f, args, vec![(ae, aty.clone())], span, mode, pos)?;
+        if !self.ev.conv(ctx.depth(), &r.1, &vglobal(BOOL)) {
+            return self.no_equality(ctx, &aty, span);
+        }
+        let number = f == I64_EQ;
+        for not in [false, true] {
+            let sign = if not { "!" } else { "" };
+            self.find(span, Slot::Compares(not), |me| {
+                if number {
+                    String::new()
+                } else {
+                    format!("{sign}{}", me.started(ctx, &f, &r.0, first))
+                }
+            });
+            let operator = if not { " != " } else { " == " };
+            self.find(span, Slot::Between(not), |_| if number { operator } else { ", " }.to_string());
+        }
+        self.find(span, Slot::Closes, |_| if number { "" } else { ")" }.to_string());
+        Ok(r)
+    }
+
+    fn no_equality<T>(&mut self, ctx: &Ctx, ty: &V, span: Span) -> R<T> {
+        let hint = match &**ty {
+            Val::Neu(Head::Global(n), _) if &**n == F64 => {
+                "hint: `==.` compares two `f64`s as numbers, `Eq(f64, a, b)` says that they are the same value".to_string()
+            }
+            Val::Neu(Head::Global(n), _) if self.ev.g.get(format!("{n}.eq").as_str()).is_some() => {
+                format!(
+                    "hint: `{n}.eq` is no `fn` of two such values with the result `Bool` that stands in the file of the type or in this one; call it by its name"
+                )
+            }
+            Val::Neu(Head::Global(n), _) => {
+                // `ref` is refused where there is nothing to lend.
+                let lent = if self.is_linear(ctx, ty) { "ref " } else { "" };
+                format!("hint: `i64`, `Bool` and `Str` have one, and so has a type with a function `fn {n}.eq({lent}a: .., {lent}b: ..) -> Bool` in its file or in this one; `derive (eq)` writes it")
+            }
+            _ => "hint: `i64`, `Bool` and `Str` have one, and a type `D` with a function `D.eq`".to_string(),
+        };
+        let d = Diag::new(E_NO_EQUALITY, span, "`==` and `!=` do not compare values of this type")
+            .note(format!("actual: {}", self.show(ctx, ty)))
+            .note(hint);
+        self.diags.push(d);
+        Err(())
     }
 
     /// `buf` with the text of the value `x` after it. With `take`, `x` is a variable that is used only
@@ -525,7 +638,8 @@ impl Checker<'_> {
         let be = self.check(ctx, buf, &vglobal(STR), mode, Pos::Other)?;
         // What a block or a branch gives is a value of its own, never a place.
         let place = if matches!(&**x, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
-        let (xe, xty) = self.infer(ctx, x, mode, place)?;
+        let found = self.infer(ctx, x, mode, place)?;
+        let (xe, xty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), x.span(), mode, Pos::Place)?;
         if is_hole(&xty) {
             return Err(());
         }
@@ -571,17 +685,23 @@ impl Checker<'_> {
     }
 
     /// The function `of.show` and the number of its parameters when a text may use it for a value of
-    /// the type `of` at `span`: all but the last are ghost, and that one is lent or copied. As for a law
-    /// (laws.rs), it has to be declared in the file of the type or in that of the text, so that
-    /// nothing else in a program decides what a file means.
+    /// the type `of` at `span`.
     fn show_function(&self, of: &str, span: Span) -> (String, Option<usize>) {
-        let show = format!("{of}.show");
+        self.function_of(of, "show", 1, span)
+    }
+
+    /// The function `of.what` and the number of its parameters when a form at `span` may use it for
+    /// `values` values of the type `of`: these are lent or copied and come last, and all before them are
+    /// ghost. As for a law (laws.rs), it has to be declared in the file of the type or in that of the
+    /// form, so that nothing else in a program decides what a file means.
+    fn function_of(&self, of: &str, what: &str, values: usize, span: Span) -> (String, Option<usize>) {
+        let show = format!("{of}.{what}");
         let decl = |name: &str| self.ev.g.get(name)?.decl.as_deref();
         let params = match (decl(&show), decl(of)) {
             (Some(Decl::Fn(f)), Some(of)) if f.kind == FnKind::Total => {
                 let near = f.span.file == of.span().file || f.span.file == span.file;
-                let taken = f.params.split_last().is_some_and(|(last, first)| {
-                    matches!(last.mult, Mult::Ref | Mult::Many) && first.iter().all(|p| p.mult == Mult::Ghost)
+                let taken = f.params.len().checked_sub(values).map(|n| f.params.split_at(n)).is_some_and(|(first, last)| {
+                    last.iter().all(|p| matches!(p.mult, Mult::Ref | Mult::Many)) && first.iter().all(|p| p.mult == Mult::Ghost)
                 });
                 (near && taken).then_some(f.params.len())
             }

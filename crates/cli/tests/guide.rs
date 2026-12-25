@@ -174,7 +174,7 @@ fn every_row_of_write_this_not_that_is_true() {
         ("loop (i: i64", "proc f(n: i64) -> i64 { @ }".into()),
         ("if n < 0", "fn f(n: i64) -> i64 { @ }".into()),
         ("i64.div(", "fn f(n: i64) -> i64 { @ }".into()),
-        ("Str.eq(", "fn f(ref s: Str) -> Bool { @ }".into()),
+        ("s == ", "fn f(ref s: Str) -> Bool { @ }".into()),
         ("if b {", "fn f(b: Bool) -> i64 { @ }".into()),
         ("x *. 2.0", "fn f(x: f64) -> Bool { @ }".into()),
         ("Str.len(s)", "fn f(ref s: Str) -> i64 { @ }".into()),

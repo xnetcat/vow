@@ -154,7 +154,15 @@ impl Before {
         let all: Vec<&Change> = changes.iter().collect();
         let known = |at: Span, slot| found.iter().find(|f| f.at == at && f.slot == slot).map(|f| f.text.clone());
         let long = apply(text, whole(text, self.file), &all, &known).ok_or_else(Vec::new)?;
-        let exact = self.meaning(text).is_ok_and(|m| self.meaning(&long).is_ok_and(|n| m == n));
+        // `a == b` between numbers is what it says.
+        if long == *text {
+            return Ok(None);
+        }
+        let exact = self.meaning(text).is_ok_and(|m| {
+            // A refinement also has a function `T.check`, which its type in full does not say.
+            let rest = |n: &Meaning| m.iter().filter(|d| !d.0.ends_with(".check") || n.contains(d)).eq(n.iter());
+            self.meaning(&long).is_ok_and(|n| rest(&n))
+        });
         Ok(Some((long, exact)))
     }
 }

@@ -232,17 +232,23 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
 /// Rebuilds `t`, replacing every free variable `Var(k + j)` (where `k` binders have been
 /// crossed) by `f(j, k, its span)`, a term in scope of those `k` binders too.
 pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRef) -> TermRef {
-    let go = |x: &TermRef| map_vars(x, k, f);
-    let under = |x: &TermRef, n: usize| map_vars(x, bump(k, n), f);
+    map_terms(t, k, &|t, k| match &**t {
+        Term::Var { idx, span } if *idx >= k => Some(f(*idx - k, k, *span)),
+        _ => None,
+    })
+}
+
+/// Rebuilds `t` with `f(x, k)` in the place of every part `x`, below `k` binders, for which that is
+/// something.
+pub(crate) fn map_terms(t: &TermRef, k: u32, f: &dyn Fn(&TermRef, u32) -> Option<TermRef>) -> TermRef {
+    if let Some(new) = f(t, k) {
+        return new;
+    }
+    let go = |x: &TermRef| map_terms(x, k, f);
+    let under = |x: &TermRef, n: usize| map_terms(x, bump(k, n), f);
     match &**t {
-        Term::Var { idx, span } => {
-            if *idx >= k {
-                f(*idx - k, k, *span)
-            } else {
-                t.clone()
-            }
-        }
-        Term::Global { .. }
+        Term::Var { .. }
+        | Term::Global { .. }
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }

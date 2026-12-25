@@ -309,6 +309,29 @@ fn the_layout_of_short_forms() {
         ("type T{a(n:i64)where 0<=n,b where ok:1<2,c}", "type T { a(n: i64) where 0 <= n, b where ok: 1 < 2, c }\n".to_string()),
         ("proc p(f:proc(i:i64)where 0<=i){f(1,auto)}", "proc p(f: proc(i: i64) where 0 <= i) { f(1, auto) }\n".to_string()),
         ("proc main(){}", "proc main() {}\n".to_string()),
+        // `for`, `in`, `with { .. }` and refinements.
+        ("proc f(){for i in 0 .. n{print(i)}for x in v{g(x)}print(1)}", "proc f() {\n  for i in 0..n { print(i) }\n  for x in v { g(x) }\n  print(1)\n}\n".to_string()),
+        ("proc f()->i64{for i in a+1..=b with s:i64=0 where 0<=s,s<9{s}}", "proc f() -> i64 { for i in a + 1..=b with s: i64 = 0 where 0 <= s, s < 9 { s } }\n".to_string()),
+        ("fn f(p:P)->P{p with{x=1,y=p.x,}with{y=2}}", "fn f(p: P) -> P { p with { x = 1, y = p.x } with { y = 2 } }\n".to_string()),
+        ("fn f(p:P)->i64{match p with{x=1}{p(x)=>x}}", "fn f(p: P) -> i64 { match p with { x = 1 } { p(x) => x } }\n".to_string()),
+        (
+            "fn f(p:P)->P{p with{the_first_field=some_function(p.the_first_field),the_second_field=another_function(p.the_first_field)}}",
+            "fn f(p: P) -> P {\n  p with {\n    the_first_field = some_function(p.the_first_field),\n    the_second_field = another_function(p.the_first_field),\n  }\n}\n".to_string(),
+        ),
+        (
+            "proc f(){for some_index in some_function(1,2)..another_function(3,4)with the_value:vec.Vec(i64)=vec.new()where 0<=some_index{vec.push(the_value,1)}}",
+            "proc f() {\n  for some_index in some_function(1, 2)..another_function(3, 4)\n    with the_value: vec.Vec(i64) = vec.new()\n    where 0 <= some_index {\n    vec.push(the_value, 1)\n  }\n}\n".to_string(),
+        ),
+        ("type M=i64 where self in 1..=12 derive(eq)type N(n:i64):Own=T where self<n;fn f(ref m:M)->i64{m}", "type M = i64 where self in 1..=12 derive (eq)\ntype N(n: i64) : Own = T where self < n;\nfn f(ref m: M) -> i64 { m }\n".to_string()),
+        ("fn f(b:i64)->Bool{b in\"ab\"&&match ref b{other=>other}}", "fn f(b: i64) -> Bool { b in \"ab\" && match ref b { other => other } }\n".to_string()),
+        // A condition that ends in a `)` is no body, and a word before a `(` makes no call.
+        ("type U=i64 where p(self)derive(show)", "type U = i64 where p(self) derive (show)\n".to_string()),
+        ("type U=i64 where(0<self)derive(show)fn f(n:i64)->Bool{n in(1)..2}", "type U = i64 where (0 < self) derive (show)\nfn f(n: i64) -> Bool { n in (1)..2 }\n".to_string()),
+        // The lines of a string in a value of a text belong to the program.
+        (
+            "proc f(){if true{print_line($\"a {g(\"\"\"\n    x\n      y\n    \"\"\")} b\")}else{}}",
+            "proc f() {\n  if true {\n    print_line(\n      $\"a {g(\"\"\"\n    x\n      y\n    \"\"\")} b\",\n    )\n  } else {}\n}\n".to_string(),
+        ),
         ("proc main(){print(1);}", "proc main() {\n  print(1);\n}\n".to_string()),
         ("fn f(a:A)->i64{a [ 0 ] [i+1].x[a[0]]}", "fn f(a: A) -> i64 { a[0][i + 1].x[a[0]] }\n".to_string()),
         ("fn f()->i64{g(fn(a,ref x)=>a+0xFF)}", "fn f() -> i64 { g(fn(a, ref x) => a + 0xFF) }\n".to_string()),

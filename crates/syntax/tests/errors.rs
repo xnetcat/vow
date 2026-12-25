@@ -351,7 +351,6 @@ fn version_1_syntax_errors() {
     only("E0100", "extern proc e() -> i64 { 0 }");
     only("E0100", "export type T { a }");
     only("E0100", "export axiom a: i64;");
-    only("E0100", "proc t() -> i64 { break() }");
     only("E0100", "proc t() -> i64 { break(1, 2) }");
     only("E0100", "proc t() -> i64 { continue }");
     only("E0100", "proc t() -> i64 { loop (i: i64) -> i64 { break(i) } }");
@@ -374,6 +373,7 @@ fn version_1_resolution_errors() {
     only("E1012", "builtin type T : Own;");
     only("E1013", "proc t() -> i64 { continue(1) }");
     only("E1013", "proc t() -> i64 { break(0) }");
+    only("E1013", "proc t() -> i64 { break() }");
     let m = only("E1013", "proc t() -> i64 { loop () -> i64 { let f = fn(x: i64) => break(x); break(0) } }");
     assert!(m.contains("inside a lambda"), "{m}");
     only("E1014", "proc t() -> i64 { loop (i: i64 = 0) -> i64 { continue(1, 2) } }");
@@ -552,6 +552,20 @@ fn short_form_errors() {
     only("E0100", "fn t(a: i64) -> i64 { a[1 }");
     only("E0100", "proc t(x) { 1 }");
     only("E0100", "fn t(f: proc(x)) -> i64 { 1 }");
+    // More of these in `tests/forms.rs`.
+    only("E0120", "fn t() -> i64 { \"\"\"a\"\"\" }");
+    only("E0121", "fn t(x: i64) -> Bool { x in 3..3 }");
+    only("E0122", "type P { p(x: i64) } fn t(p: P) -> P { p with { x = 1, x = 2 } }");
+    only("E0123", "type T = i64");
+    only("E0124", "proc t() { for i in 0..3 { continue(i) } }");
+    only("E0124", "proc t() -> i64 { for i in 0..3 with s: i64 = 0 { continue(1, 2) } }");
+    only("E0125", "fn g(n: i64) -> i64 { n } proc t() { for b in g(1) { b; } }");
+    only("E1005", "proc t() -> i64 { for i in 0..3 with i: i64 = 0 { i } }");
+    only("E0100", "proc t() { for i 0..3 {} }");
+    only("E0100", "proc t() { for i in 0.. {} }");
+    only("E0100", "proc t() { for i in 0..3 with s {} }");
+    only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with {} }");
+    only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with { x: 1 } }");
 }
 
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB,
-    PROC,
+    PROC, REFINED, REFINED_VALUE,
 };
 use vow_core::{canonical_f64, Form, Mult, Name, Run, Term};
 
@@ -247,7 +247,17 @@ pub(crate) fn mult_prefix(m: Mult) -> &'static str {
     }
 }
 
+/// `x` for `x.self`, the value in a refinement: a program writes it that way, too.
+fn unrefined(t: &Term) -> Option<&Term> {
+    let Term::Match { arms, .. } = t else { return None };
+    let (scrut, field) = field_access(t)?;
+    (&**field == REFINED_VALUE && arms.first().is_some_and(|a| &*a.ctor == REFINED)).then_some(scrut)
+}
+
 fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
+    if let Some(value) = unrefined(t) {
+        return pp(value, s, prec, o);
+    }
     let level = match t {
         Term::Pi { .. } | Term::Lam { .. } => TOP,
         Term::Loop { .. } => UN,
@@ -261,6 +271,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             Some((Logic::Not(x), _)) if matches!(infix(x), Some(("==" | "==.", ..))) => CMP,
             _ => UN,
         },
+        Term::ByType { form: Form::Equal, .. } => CMP,
         _ => POST,
     };
     let paren = level < prec;
@@ -314,6 +325,9 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push('[');
             pp(i, s, 0, o);
             o.push(']');
+        }
+        Term::ByType { form: Form::Equal, args: [a, b], .. } => {
+            pp_infix("==", CMP, a, b, s, o);
         }
         Term::ByType { form: Form::Show { .. } | Form::Take { .. }, args: [buf, x], .. } => {
             o.push_str("$\"{");
