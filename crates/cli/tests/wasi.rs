@@ -1,0 +1,398 @@
+//! `vow build --target wasi`: programs for hosts of WASI preview 1, which is `node:wasi` here. That files, streams, arguments and
+//! clocks do what they do elsewhere is in `io.rs`; this is what only such a host has. With the path of `wasmtime` in `VOW_WASMTIME` some of it runs there, too.
+
+mod outside;
+
+use outside::{program, root, run, source, Dir, Ran, Target};
+use std::process::Command;
+use vow_backend::Options;
+
+fn files(dirs: &str, dir: &Dir, input: &str) -> Ran {
+    let p = program("crates/cli/tests/outside/files.vow");
+    run(p.command(Target::Wasi).env("WASI_DIRS", dirs).current_dir(&dir.0), input.as_bytes())
+}
+
+/// A path belongs to the directory with the longest name that it begins with, by whole parts, and to nothing if there is none.
+#[test]
+fn a_program_sees_the_directories_it_was_given() {
+    let dir = Dir::new("dirs");
+    for (name, text) in [("one/f", "1"), ("one/in/f", "2"), ("two/f", "3"), ("f", "4"), ("one/data/f", "5")] {
+        let path = dir.path(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, text).expect("write");
+    }
+    let cases: [(&str, &[(&str, &str)]); 7] = [
+        // Nothing at all.
+        ("", &[("f", "13"), ("/f", "13"), (".", "13"), ("/", "13"), ("", "2")]),
+        // An absolute path is not looked for where the program was started.
+        (".=.", &[("f", "ok 4"), ("./f", "ok 4"), (".//./f", "ok 4"), ("one/f", "ok 1"), ("/f", "13"), ("one/", "21"), ("none", "2")]),
+        // Without a directory for them, relative paths begin at `/`.
+        ("/=.", &[("f", "ok 4"), ("/f", "ok 4"), ("//./one/f", "ok 1")]),
+        ("/data=one", &[("/data/f", "ok 1"), ("data/f", "ok 1"), ("/dat/f", "13"), ("/data2/f", "13"), ("/dataf", "13"), ("f", "13")]),
+        // The longest name counts, whatever the order.
+        ("/a=one,/a/in=two", &[("/a/f", "ok 1"), ("/a/in/f", "ok 3"), ("/a/inner", "2"), ("/a/data/f", "ok 5")]),
+        ("/a/in=two,/a=one", &[("/a/f", "ok 1"), ("/a/in/f", "ok 3"), ("/a", "21"), ("/a/", "21")]),
+        // A name with a `/` at its end, and one that is relative beside one that is not.
+        ("/a/=one,a=two", &[("/a/f", "ok 1"), ("a/f", "ok 3"), ("./a/f", "ok 3"), ("b", "13")]),
+    ];
+    for (dirs, paths) in cases {
+        let encode = |s: &str| s.bytes().map(|b| format!("%{b:02x}")).collect::<String>();
+        let input: String = paths.iter().map(|(path, _)| format!("read {} \n", encode(path))).collect();
+        let ran = files(dirs, &dir, &input);
+        let want: String = paths.iter().map(|(_, r)| r.replace("ok ", "ok %3") + "\n").collect();
+        let got = ran.text().lines().map(|l| if l.starts_with("ok ") && !l.contains('%') { l.replace("ok ", "ok %3") } else { l.into() });
+        assert_eq!(got.map(|l| l + "\n").collect::<String>(), want, "{dirs}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// What is outside of the directories stays there, whatever the path.
+#[test]
+fn no_path_leads_out_of_a_directory() {
+    let dir = Dir::new("sandbox");
+    std::fs::create_dir(dir.path("in")).expect("directory");
+    std::fs::write(dir.path("secret"), "secret").expect("write");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../secret", dir.path("in/link")).expect("link");
+    let paths = ["../secret", "./../secret", "x/../../secret", "link", "/../secret", "..", "../"];
+    let input: String = paths
+        .iter()
+        .flat_map(|p| [format!("read {p} \n"), format!("write {p} x\n"), format!("remove {p} \n"), format!("rename {p} got\n")])
+        .collect();
+    let ran = files(".=in", &dir, &input);
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(ran.text().lines().count(), input.lines().count());
+    for (line, answer) in input.lines().zip(ran.text().lines()) {
+        // The link itself is in the directory.
+        let own = line.starts_with("remove link") || line.starts_with("rename link");
+        assert!(own || answer.parse::<u32>().is_ok(), "{line}: {answer}");
+    }
+    assert_eq!(std::fs::read(dir.path("secret")).expect("read"), b"secret");
+}
+
+/// WASI has 64 bits without a sign for a time, and hosts give one before 1970 as if there were a sign.
+#[test]
+fn times_that_only_a_host_has() {
+    let dir = Dir::new("ages");
+    std::fs::write(dir.path("f"), "").expect("write");
+    let p = program("crates/cli/tests/outside/files.vow");
+    let most = i64::MAX as u64;
+    let before = |seconds: u64| (seconds * 1_000_000_000).wrapping_neg();
+    for (host, want) in [
+        (0, 0),
+        (most, i64::MAX),
+        (most + 1, i64::MAX),
+        (15_000_000_000_000_000_000, i64::MAX),
+        // The last time of XFS, in 2486, and the first of file systems with 32 bits, in 1901.
+        (16_299_260_424_999_999_999, i64::MAX),
+        (before(1 << 31), -(1i64 << 31) * 1_000_000_000),
+        (before(1), -1_000_000_000),
+        (u64::MAX, -1),
+    ] {
+        let ran =
+            run(p.command(Target::Wasi).env("WASI_FAKE", format!("{{\"modified\": \"{host}\"}}")).current_dir(&dir.0), b"modified f \n");
+        assert_eq!(ran.text(), format!("ok {want}\n"), "{host}");
+    }
+}
+
+/// A clock that fails while the program waits does not look like the end of the wait.
+#[test]
+fn a_clock_that_fails() {
+    let text =
+        "import \"std/time.vow\";\nproc main() -> i64 {\n  match time.sleep_until(time.monotonic()) { ok => 0, error(code) => code }\n}\n";
+    let p = source("clock.vow", text);
+    let dir = Dir::new("clock");
+    assert_eq!(run(p.command(Target::Wasi).current_dir(&dir.0), b"").status, Some(0));
+    // 28 is "invalid argument" in WASI.
+    assert_eq!(run(p.command(Target::Wasi).env("WASI_FAKE", "{\"clock\": 28}").current_dir(&dir.0), b"").status, Some(22));
+}
+
+/// Hosts may refuse to wait for a stream, and may return from a wait at once. A program looks again as often as it has to, and its stack does not
+/// grow with that: what is read and written is whole after 50,000 looks, and a pause is as long as it should be.
+#[cfg(unix)]
+#[test]
+fn a_host_that_does_not_wait() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    let copy = "proc main() -> i64 {\n  OPEN\n  match io.read_stdin() {\n    error(code) => code,\n    ok(s) => {\n      io.print_str(s);\n      Str.drop(s);\n      \
+                for i in 0..30000 { io.print_i64(i); }\n      0\n    },\n  }\n}\n";
+    let sleep = "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(100000000); io.print_i64(7); 0 }\n";
+    let long = "late\n".to_string() + &(0..30_000).map(|i| format!("{i}\n")).collect::<String>();
+    // A program that opens files reads in another way.
+    let plain = format!("import \"std/io.vow\";\n{}", copy.replace("OPEN", ""));
+    let opens = format!(
+        "import \"std/fs.vow\";\n{}",
+        copy.replace("OPEN", "match fs.open(\"none\") { ok(h) => io.close(h), error(code) => io.Done.ok };")
+    );
+    let cases = [
+        ("reads", &*plain, true, &*long),
+        ("opens and reads", &*opens, true, &*long),
+        ("writes", &*plain, false, &*long),
+        ("sleeps", sleep, false, "7\n"),
+    ];
+    let dir = Dir::new("hurried");
+    let run_all = |n: usize, options: Options| {
+        for (k, (what, text, input_is_late, want)) in cases.into_iter().enumerate() {
+            let what = format!("{what}, {options:?}");
+            let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
+            let module = dir.path(&format!("{n}-{k}.wasm"));
+            std::fs::write(&module, vow_cli::build(&checked, vow_cli::Target::Wasi, &options).unwrap_or_else(|e| panic!("{e:?}")))
+                .expect("write");
+            let ends = || {
+                let (ours, theirs) = UnixStream::pair().expect("a pair");
+                theirs.set_nonblocking(true).expect("not to block");
+                (ours, Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+            };
+            let ((to, stdin), (mut from, stdout)) = (ends(), ends());
+            // A program that has ended says below why.
+            let give = |mut to: UnixStream| drop(to.write_all(b"late\n"));
+            let to = if input_is_late {
+                Some(to)
+            } else {
+                give(to);
+                None
+            };
+            let mut command = Command::new("node");
+            command.args(["--no-warnings", "--no-turbo-fast-api-calls"]).arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(&module);
+            command.env("WASI_FAKE", "{\"hurried\": true}").current_dir(&dir.0);
+            let mut child = command.stdin(stdin).stdout(stdout).stderr(Stdio::piped()).spawn().expect("start");
+            drop(command); // which has their ends, too
+            let mut errors = BufReader::new(child.stderr.take().expect("stderr"));
+            let mut said = Vec::new();
+            // Nobody gives or takes anything before that.
+            while !said.ends_with(b"50000 pauses\n") && errors.read_until(b'\n', &mut said).expect("read") > 0 {}
+            if let Some(to) = to {
+                give(to);
+            }
+            let mut got = String::new();
+            from.read_to_string(&mut got).expect("read");
+            errors.read_to_end(&mut said).expect("read");
+            let status = child.wait().expect("wait").code();
+            let said = String::from_utf8_lossy(&said);
+            assert_eq!((status, &*said), (Some(0), "50000 pauses\n"), "{what}: {} bytes", got.len());
+            assert!(got == want, "{what}: {} bytes and not {}", got.len(), want.len());
+        }
+    };
+    let options = [Options::default(), Options { optimize: false, ..Default::default() }, Options { small: true, ..Default::default() }];
+    std::thread::scope(|s| {
+        for (n, options) in options.into_iter().enumerate() {
+            let run_all = &run_all;
+            s.spawn(move || run_all(n, options));
+        }
+    });
+}
+
+/// A handle that was opened for the other direction is a bad one, on every target and with every host.
+#[test]
+fn the_wrong_direction() {
+    let text = "import \"std/fs.vow\";\nproc shut(r: io.Open, use: proc(ref h: io.Handle) -> i64) -> Unit {\n  match r {\n    error(code) => io.print_i64(1000 + code),\n    \
+                ok(h) => {\n      io.print_i64(use(h));\n      io.close(h);\n    },\n  }\n}\n\
+                proc main() -> i64 {\n  shut(fs.create(\"f\"), proc(ref h: io.Handle) => match io.read_all(h) {\n    ok(s) => { Str.drop(s); 0 },\n    error(code) => code,\n  });\n  \
+                shut(fs.open(\"f\"), proc(ref h: io.Handle) => match io.write_all(h, \"x\") { ok => 0, error(code) => code });\n  0\n}\n";
+    let p = source("direction.vow", text);
+    let dir = Dir::new("direction");
+    for target in [Target::Native, Target::Wasm, Target::Wasi] {
+        let ran = run(p.command(target).current_dir(&dir.0), b"");
+        assert!(ran.text().starts_with("9\n9\n"), "{target:?}: {}", ran.text());
+    }
+    if Command::new("bun").arg("--version").output().is_err() {
+        println!("skipped: Bun is not installed");
+        return;
+    }
+    let ran =
+        run(Command::new("bun").arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(p.build(Target::Wasi)).current_dir(&dir.0), b"");
+    assert_eq!(ran.text(), "9\n9\n", "Bun: {}", String::from_utf8_lossy(&ran.stderr));
+}
+
+/// The names of the streams, where a host shows no `/dev` or cannot open them.
+#[test]
+fn streams_by_name() {
+    let p = program("crates/cli/tests/outside/files.vow");
+    let dir = Dir::new("streams");
+    let ran = run(
+        p.command(Target::Wasi).env("WASI_DIRS", ".=.").current_dir(&dir.0),
+        b"write %2fdev%2fstdout there%0a\nread %2fdev%2fnull \nread %2fdev%2fstdin \nlast",
+    );
+    assert!(ran.text().starts_with("there\n") && ran.text().contains("\n13\n"), "{}", ran.text());
+    assert_eq!(ran.status, Some(0));
+    let wc = program("examples/wc.vow");
+    let ran = run(wc.command(Target::Wasi).env("WASI_DIRS", "").arg("/dev/stdin").current_dir(&dir.0), b"a b\n");
+    assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n"), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+/// The host gets the low eight bits of what `main` returns, and nothing is lost of what was printed before.
+#[test]
+fn status_and_output() {
+    let dir = Dir::new("status");
+    for (result, status) in [(0, 0), (3, 3), (256, 0), (-1, 255), (300, 44)] {
+        let p = source(&format!("status{result}.vow"), &format!("proc main() -> i64 {{\n  io.print_i64({result});\n  {result}\n}}\n"));
+        let ran = p.run::<&str>(Target::Wasi, &[], b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(status), &format!("{result}\n")[..]));
+    }
+    let numbers = "proc main() -> i64 {\n  io.print_i64(-9223372036854775807 - 1);\n  io.print_i64(9223372036854775807);\n  io.print_i64(-10);\n  io.print_i64(10);\n  io.print_i64(-9);\n  0\n}\n";
+    let ran = source("numbers.vow", numbers).run::<&str>(Target::Wasi, &[], b"", &dir.0);
+    assert_eq!(ran.text(), "-9223372036854775808\n9223372036854775807\n-10\n10\n-9\n");
+    // An output that nobody can write to ends the program with status 1. This file is only open for reading.
+    std::fs::write(dir.path("file"), "").expect("write");
+    let file = std::fs::File::open(dir.path("file")).expect("open");
+    let status = source("numbers.vow", numbers).command(Target::Wasi).stdout(file).status().expect("run");
+    assert_eq!(status.code(), Some(1));
+}
+
+fn build(text: &str) -> Result<Vec<u8>, String> {
+    let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
+    assert!(checked.ok(), "{:?}", checked.diags);
+    vow_cli::build(&checked, vow_cli::Target::Wasi, &Options::default())
+        .map_err(|d| d.iter().map(|d| format!("{} {}", d.code, d.message)).collect::<Vec<_>>().join("\n"))
+}
+
+/// The modules and names that a module imports, and the names that it exports, each with its kind.
+fn interface(module: &[u8]) -> (Vec<String>, Vec<String>) {
+    let (mut imports, mut exports, mut at) = (Vec::new(), Vec::new(), 8);
+    let number = |at: &mut usize| {
+        let (mut n, mut shift) = (0, 0);
+        loop {
+            let b = module[*at];
+            *at += 1;
+            n |= usize::from(b & 127) << shift;
+            shift += 7;
+            if b < 128 {
+                return n;
+            }
+        }
+    };
+    let name = |at: &mut usize| {
+        let n = number(at);
+        *at += n;
+        String::from_utf8(module[*at - n..*at].to_vec()).expect("a name")
+    };
+    while at < module.len() {
+        let kind = module[at];
+        at += 1;
+        let size = number(&mut at);
+        let mut p = at;
+        at += size;
+        if kind == 2 {
+            for _ in 0..number(&mut p) {
+                let from = name(&mut p);
+                imports.push(format!("{from}.{}", name(&mut p)));
+                assert_eq!(module[p], 0, "only functions are imported");
+                p += 1;
+                number(&mut p);
+            }
+        } else if kind == 7 {
+            for _ in 0..number(&mut p) {
+                exports.push(name(&mut p));
+                p += 1;
+                number(&mut p);
+            }
+        }
+    }
+    (imports, exports)
+}
+
+/// A module asks its host for what it uses and for nothing else, least of all for `vow.*`.
+#[test]
+fn what_a_module_imports() {
+    let of = |names: &[&str]| names.iter().map(|n| format!("wasi_snapshot_preview1.{n}")).collect::<Vec<_>>();
+    let (imports, exports) = interface(&build("proc main() -> i64 { 0 }\n").expect("built"));
+    assert_eq!((imports, exports), (of(&["proc_exit"]), ["main", "_start", "memory"].map(String::from).to_vec()));
+    let (mut imports, _) =
+        interface(&build("proc main() -> i64 { print(1); let s = Str.push(\"\", 'a'); Str.drop(s); 0 }\n").expect("built"));
+    imports.sort();
+    // The second is for a pipe that does not block.
+    assert_eq!(imports, of(&["fd_write", "poll_oneoff", "proc_exit"]));
+    // A program without `main` is there for its exports. A function that it has from its host is imported as it says.
+    let text = "extern proc next(n: i64) -> i64 = \"host\" \"next\";\nexport proc twice(n: i64) -> i64 { next(next(n)) }\n";
+    let (imports, exports) = interface(&build(text).expect("built"));
+    assert!(imports.contains(&"host.next".into()), "{imports:?}");
+    assert!(exports.contains(&"twice".into()) && !exports.contains(&"_start".into()), "{exports:?}");
+}
+
+#[test]
+fn what_such_a_host_does_not_have_is_an_error() {
+    let spawn = std::fs::read_to_string(root().join("examples/http_server.vow")).expect("read");
+    assert!(build(&spawn).expect_err("threads").starts_with("E3900 not supported on this target: WASI preview 1 has no threads"));
+    let socket = "import \"std/net.vow\";\nproc main() -> i64 {\n  match net.listen(net.local(0)) {\n    ok(l) => { net.close_listener(l); 0 },\n    error(code) => code,\n  }\n}\n";
+    assert!(build(socket)
+        .expect_err("sockets")
+        .starts_with("E3900 not supported on this target: WASI preview 1 has no way to open a socket"));
+    assert!(build("export proc _start() -> i64 { 0 }\nproc main() -> i64 { 0 }\n").expect_err("a name").starts_with("E3057"));
+}
+
+/// The secret of the hash maps is drawn by the host, once for each run.
+#[test]
+fn maps_have_a_secret() {
+    let text = "import \"std/table.vow\";\nproc main() -> i64 {\n  io.print_i64(table.secret0());\n  io.print_i64(table.secret0());\n  io.print_i64(table.secret4());\n  0\n}\n";
+    let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "s.vow", text);
+    if !checked.ok() {
+        panic!("{:?}", checked.diags);
+    }
+    let dir = Dir::new("secret");
+    let once = || source("secret.vow", text).run::<&str>(Target::Wasi, &[], b"", &dir.0).text().to_string();
+    let (a, b) = (once(), once());
+    let words: Vec<&str> = a.lines().collect();
+    assert!(words[0] == words[1] && words[0] != words[2] && a != b, "{a} {b}");
+}
+
+/// A command that runs a program in wasmtime, with the directory where it starts and nothing else.
+fn wasmtime(p: &outside::Program, options: &[&str]) -> Option<Command> {
+    let Some(host) = std::env::var_os("VOW_WASMTIME") else {
+        println!("skipped: VOW_WASMTIME does not name a wasmtime");
+        return None;
+    };
+    let mut c = Command::new(host);
+    c.args(["run", "--dir", "."]).args(options).arg(p.build(Target::Wasi));
+    Some(c)
+}
+
+/// The examples print what they print elsewhere, and end with the same status.
+#[test]
+fn examples_in_wasmtime() {
+    let dir = Dir::new("wasmtime");
+    for name in ["bank", "config", "csv", "dates", "floats", "generic", "handlers", "links", "script", "strings", "tokens", "word_index"] {
+        let Some(mut c) = wasmtime(program(&format!("examples/{name}.vow")), &[]) else { return };
+        let ran = run(c.current_dir(&dir.0), b"");
+        let expected = std::fs::read_to_string(root().join(format!("examples/{name}.expected"))).expect("read");
+        let (text, main) = expected.trim_end().rsplit_once('\n').expect("two lines");
+        let status = main.strip_prefix("main: ").and_then(|n| n.parse::<i64>().ok()).expect("a status") & 255;
+        assert_eq!(ran.text(), format!("{text}\n"), "{name}: {}", String::from_utf8_lossy(&ran.stderr));
+        // It has no statuses from 126 on, and ends with another one for them.
+        assert!(ran.status == Some(status as i32) || status > 125 && ran.status != Some(0), "{name}: {:?} and not {status}", ran.status);
+    }
+}
+
+/// Files, arguments, the environment, clocks and random numbers.
+#[test]
+fn the_outside_world_in_wasmtime() {
+    let p = program("crates/cli/tests/outside/files.vow");
+    let Some(mut c) = wasmtime(p, &[]) else { return };
+    let input = "write a hello\nread a \nappend a %20you\nread a \nnew a x\nnew b x\npatch a XY\nread a \ncopy a c\nread c \nread none \n\
+                 mkdir d \nmkdir d \nmkdirs d/e/f \nwrite d/g 1\nwrite d/a-longer-name 2\nlist d \nlist . \nlist a \nrmdir d \nrename c d/c\n\
+                 stat d \nstat d/c \nstat none \nexists d/c \nexists c \nremove d/c \nremove d/c \nread d \nread \n";
+    let (native, there) = (Dir::new("native"), Dir::new("there"));
+    let want = p.run::<&str>(Target::Native, &[], input.as_bytes(), &native.0);
+    let ran = run(c.current_dir(&there.0), input.as_bytes());
+    assert_eq!((ran.status, ran.text()), (Some(0), want.text()), "{}", String::from_utf8_lossy(&ran.stderr));
+    // A list of many files, whose entries come in several pieces.
+    std::fs::create_dir(there.path("many")).expect("directory");
+    for i in 0..3000 {
+        std::fs::write(there.path(&format!("many/{i:050}")), "").expect("write");
+    }
+    let ran = run(wasmtime(p, &[]).expect("wasmtime").current_dir(&there.0), b"list many \nread %2fetc%2fpasswd \nread ../native/a \n");
+    let lines: Vec<&str> = ran.text().lines().collect();
+    let names: std::collections::BTreeSet<&str> = lines[0].trim_start_matches("ok ").split_terminator(',').collect();
+    assert_eq!((names.len(), lines[0].matches(',').count()), (3000, 3000));
+    assert_eq!((ran.status, lines.len()), (Some(0), 3), "{:?}", &lines[1..]);
+    assert!(lines[1..].iter().all(|l| l.parse::<u32>().is_ok()), "{:?}", &lines[1..]);
+
+    let p = program("crates/cli/tests/outside/environment.vow");
+    let mut c = wasmtime(p, &["--env", "VOW_TEST=a=b", "--env", "VOW_TEST_EMPTY="]).expect("wasmtime");
+    let ran = run(c.args(["a", "", "x y", "\u{fc}"]).current_dir(&there.0), b"");
+    assert_eq!(
+        (ran.status, ran.text()),
+        (Some(0), "a\n\nx y\n\u{fc}\na=b\n\nmissing\n0\n0\nend\n"),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}

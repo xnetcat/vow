@@ -167,11 +167,14 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
+            if code == "E3060" && ["wasi", "component"].contains(&target) {
+                continue;
+            }
             // Only a page must not wait, and only an export of WebAssembly cannot test every condition:
             // everywhere else the program builds.
             let only = match code.as_str() {
                 "E3060" => Some("web"),
-                "E4048" => Some("wasm"),
+                "E4048" if !["wasi", "component"].contains(&target) => Some("wasm"),
                 _ => None,
             };
             let target = if let Some(only) = only.filter(|only| *only != target) {
@@ -181,6 +184,8 @@ fn every_lowering_code_has_a_rejected_program() {
             } else {
                 target
             };
+            // A component has no `main`: without an export it is refused for that.
+            let code = if target == "component" && c.status == Some(0) && !text.contains("export ") { "E3900" } else { &code };
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
             assert_eq!(b.status, Some(1), "{}: {}", p.display(), b.stdout);
             assert!(!out_file.exists(), "{}: an output was written", p.display());
@@ -278,9 +283,9 @@ fn axioms_listed_are_only_those_the_program_uses() {
     )
     .expect("write");
     let c = vow(&["check", s(&p)]);
-    assert!(c.stdout.ends_with("axioms used: Bytes.set_ok; library laws used: Str.len_nonneg\n"), "{}", c.stdout);
+    assert!(c.stdout.ends_with("axioms used: Bytes.set_ok; library laws used: std.mem.nonneg\n"), "{}", c.stdout);
     let c = vow(&["check", s(&p), "--json"]);
-    assert_eq!(node_json(&c.stdout, "[j.axioms.join(','), j.laws.join(',')].join(';')"), "Bytes.set_ok;Str.len_nonneg");
+    assert_eq!(node_json(&c.stdout, "[j.axioms.join(','), j.laws.join(',')].join(';')"), "Bytes.set_ok;std.mem.nonneg");
 }
 
 #[test]

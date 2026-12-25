@@ -58,6 +58,7 @@ dll kernel32 {
   u64 GetEnvironmentStringsW();
   u32 GetEnvironmentVariableW(name, to, room);
   u32 FreeEnvironmentStringsW(strings);
+  u32 SetEnvironmentVariableW(name, text);
   u32 GetSystemDirectoryW(to, room);
   u64 GetProcessHeap();
   u64 HeapAlloc(heap, flags, size);
@@ -630,6 +631,24 @@ fn given_files() {
   number_for(u64[handles + 8], PIPE, WRITE_ONLY, 0, 0);
 }
 
+// The size of the file 5 of an executable with several tests: which of them runs. `vow test` gives it in a variable, which
+// is gone afterwards, so that neither the test nor what it starts finds it.
+fn test_number() {
+  let text[40];
+  let n = GetEnvironmentVariableW(L"VOW_TEST_NUMBER", text, 20);
+  if n == 0 || n > 18 { return -EBADF; }
+  SetEnvironmentVariableW(L"VOW_TEST_NUMBER", 0);
+  let which = 0;
+  let k = 0;
+  while k < n {
+    let c = u16[text + 2 * k];
+    if c < '0' || c > '9' { return -EBADF; }
+    which = 10 * which + c - '0';
+    k = k + 1;
+  }
+  return which;
+}
+
 fn sys_dup(number, command, first) {
   if number == 3 || number == 4 { given_files(); }
   let d = take(number);
@@ -1048,7 +1067,10 @@ fn write_to(d, from, count) {
 
 fn sys_lseek(number, distance, from) {
   let d = take(number);
-  if d == 0 { return -EBADF; }
+  if d == 0 {
+    if number == 5 && from == 2 { return test_number(); }
+    return -EBADF;
+  }
   let to = seek(d, distance, from);
   drop(d);
   return to;

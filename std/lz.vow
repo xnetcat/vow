@@ -1,0 +1,128 @@
+// Copies in a buffer for output, which every format that unpacks needs: `std/inflate.vow`, `std/lz4.vow`, `std/snappy.vow`,
+// `std/zstd.vow`, `std/brotli.vow`.
+//
+// They go 16 bytes at a time and write up to 32 too many, which what comes next overwrites. So a buffer has some bytes more than
+// are wanted, and the types ask for them.
+
+import "std/simd.vow";
+import "std/text.vow";
+
+// `b[at .. end]` from `from` on, which is 16 bytes or more before it.
+fn lz.copy_on(ghost cap: i64, b: Bytes(cap), from: i64, at: i64, end: i64) -> Bytes(cap)
+  where 0 <= from, from <= at, end <= cap - 32 decreases end - at + 16 {
+  if at < end {
+    let v = simd.u8x16.load(b, from);
+    lz.copy_on(simd.u8x16.store(b, at, v), from + 16, at + 16, end)
+  } else {
+    b
+  }
+}
+
+// `v` again and again every `step` bytes.
+fn lz.repeat(
+  ghost cap: i64, b: Bytes(cap), at: i64, end: i64, step: i64, v: simd.u8x16
+) -> Bytes(cap)
+  where 0 <= at, 0 < step, step <= 16, end <= cap - 32 decreases end - at + 16 {
+  if at < end { lz.repeat(simd.u8x16.store(b, at, v), at + step, end, step, v) } else { b }
+}
+
+// The copy of `length` bytes that begins `distance` bytes before `at`. It may overlap itself.
+fn lz.copy(ghost cap: i64, b: Bytes(cap), distance: i64, at: i64, length: i64) -> Bytes(cap)
+  where 0 < distance, distance <= at, 0 < length, length <= 0x100000000000,
+    at <= cap - 40 - length {
+  let from = at - distance;
+  let v = simd.u8x16.load(b, from);
+  if 16 <= distance {
+    let b = simd.u8x16.store(b, at, v);
+    let v = simd.u8x16.load(b, from + 16);
+    let b = simd.u8x16.store(b, at + 16, v);
+    if length <= 32 { b } else { lz.copy_on(b, from + 32, at + 32, at + length) }
+  } else {
+    // The first `distance` bytes over and over, and as many whole times as fit are kept.
+    let k = i64.and(distance, 15);
+    let v = simd.u8x16.shuffle(
+      v,
+      simd.u8x16.load_str(
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x02\x00\x01\x02\x00\x01\x02\x00\x01\x02\x00\x01\x02\x00\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03\x04\x00\x01\x02\x03\x04\x00\x01\x02\x03\x04\x00\x00\x01\x02\x03\x04\x05\x00\x01\x02\x03\x04\x05\x00\x01\x02\x03\x00\x01\x02\x03\x04\x05\x06\x00\x01\x02\x03\x04\x05\x06\x00\x01\x00\x01\x02\x03\x04\x05\x06\x07\x00\x01\x02\x03\x04\x05\x06\x07\x00\x01\x02\x03\x04\x05\x06\x07\x08\x00\x01\x02\x03\x04\x05\x06\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x00\x01\x02\x03\x04\x05\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x00\x01\x02\x03\x04\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x00\x01\x02\x03\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x00\x01\x02\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x00\x01\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x00",
+        16 * k
+      ),
+    );
+    let step = 1
+      + i64.and(
+        Str.byte("\x00\x0f\x0f\x0e\x0f\x0e\x0b\x0d\x0f\x08\x09\x0a\x0b\x0c\x0d\x0e", k), 15
+      );
+    lz.repeat(b, at, at + length, step, v)
+  }
+}
+
+// `n` bytes of `s` from `from` on, to `at`.
+fn lz.bring(ghost cap: i64, b: Bytes(cap), ref s: Str, from: i64, at: i64, n: i64) -> Bytes(cap)
+  where 0 <= from, 0 <= at, 0 <= n, n <= 0x100000000000, n <= Str.len(s) - from,
+    at <= cap - 40 - n decreases n {
+  if 16 <= n {
+    let b = simd.u8x16.store(b, at, simd.u8x16.load_str(s, from));
+    lz.bring(b, s, from + 16, at + 16, n - 16)
+  } else if from <= Str.len(s) - 16 {
+    simd.u8x16.store(b, at, simd.u8x16.load_str(s, from))
+  } else if 0 < n {
+    let b = Bytes.set(b, at, s[from]);
+    lz.bring(b, s, from + 1, at + 1, n - 1)
+  } else {
+    b
+  }
+}
+
+// `b[from .. from + n]` to the front, from the first byte on, so the two may overlap.
+fn lz.to_front(ghost cap: i64, b: Bytes(cap), from: i64, i: i64, n: i64) -> Bytes(cap)
+  where 0 <= i, 0 <= from, 0 <= n, n <= 0x100000000000, from <= cap - 16 - n decreases n - i + 16 {
+  if i < n {
+    let v = simd.u8x16.load(b, from + i);
+    lz.to_front(simd.u8x16.store(b, i, v), from, i + 16, n)
+  } else {
+    b
+  }
+}
+
+type lz.Buffer : Own { buffer(cap: i64, b: Bytes(cap)) }
+
+fn lz.move(ghost n: i64, ref a: Bytes(n), ghost m: i64, b: Bytes(m), i: i64, end: i64) -> Bytes(m)
+  where 0 <= i && 0 <= end && end <= n && end <= m decreases end - i {
+  if i <= end - 16 {
+    lz.move(a, m, simd.u8x16.store(b, i, simd.u8x16.load(a, i)), i + 16, end)
+  } else if i < end {
+    lz.move(a, m, Bytes.set(b, i, a[i]), i + 1, end)
+  } else {
+    b
+  }
+}
+
+// A buffer of `size` bytes that begins with the first `at` of `b`.
+fn lz.grow(cap: i64, b: Bytes(cap), at: i64, size: i64) -> lz.Buffer {
+  if 0 <= at && at <= cap && at <= size {
+    let more = lz.move(b, size, Bytes.new(size, 0), 0, at);
+    let _ = Bytes.drop(b);
+    lz.Buffer.buffer(more)
+  } else {
+    lz.Buffer.buffer(b)
+  }
+}
+
+type lz.Room : Own { room(cap: i64, b: Bytes(cap), at: i64) }
+
+// Room for `max` bytes more behind the `at` that are there. When there are half as many again as a copy may reach back, those that no
+// copy can reach any more go away, if that is enough: `max` can be more than it was before.
+fn lz.room(cap: i64, b: Bytes(cap), at: i64, window: i64, max: i64) -> lz.Room {
+  let need = at + max + 128;
+  let keep = window + 262144 + i64.shr_u(window, 1);
+  if need <= cap {
+    lz.Room.room(cap, b, at)
+  } else if keep < at && 0 <= window && window <= 0x100000000000 && at <= cap - 16
+    && window + max + 128 <= cap {
+    lz.Room.room(cap, lz.to_front(b, at - window, 0, window), window)
+  } else {
+    let most = keep + max + 128;
+    let size = if 2 * cap < most { 2 * cap } else { most };
+    let buffer(now, b) = lz.grow(cap, b, at, if size < need { need } else { size });
+    lz.Room.room(now, b, at)
+  }
+}

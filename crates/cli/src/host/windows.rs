@@ -34,6 +34,8 @@ extern "system" {
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
     fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
     fn GetCurrentProcess() -> Handle;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn DuplicateHandle(from: Handle, handle: Handle, to: Handle, made: *mut Handle, access: u32, inherit: i32, options: u32) -> i32;
 }
 
@@ -151,6 +153,56 @@ impl Given {
         child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(&said))
     }
 }
+
+/// The variable that says which of several tests in an executable is meant. The program finds it as the size of a file 5
+/// (`sys_lseek` in `system.rt`), and removes it then.
+const NUMBER: &str = "VOW_TEST_NUMBER";
+
+/// The number of a test in its executable.
+pub type Which = usize;
+
+/// An executable that `vow test` or `vow bench` made, and what it has to be told so that it does its part.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub exe: std::path::PathBuf,
+    pub which: Option<Which>,
+}
+
+impl Program {
+    /// What asks for number `n`.
+    pub fn number(_dir: &Path, n: usize) -> std::io::Result<Which> {
+        Ok(n)
+    }
+
+    /// Starts it.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.exe);
+        match self.which {
+            Some(n) => command.env(NUMBER, n.to_string()),
+            None => command.env_remove(NUMBER),
+        };
+        command
+    }
+}
+
+/// Whether there is no process `pid` any more. When that is not known, there may be one.
+pub fn has_ended(pid: u32) -> bool {
+    const SYNCHRONIZE: u32 = 0x10_0000;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    // SAFETY: the calls take numbers and a handle that the first one made, which is closed once.
+    unsafe {
+        let process = OpenProcess(SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER);
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        // Somebody may still have a handle of a process that has ended.
+        WaitForSingleObject(process.as_raw_handle(), 0) == 0
+    }
+}
+
+/// Nothing to do before a process starts: [`Watch`] ends it with this one.
+pub fn ends_with_us(_command: &mut Command) {}
 
 /// Nothing has to be held: see [`give`].
 pub struct Numbers;

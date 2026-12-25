@@ -359,7 +359,7 @@ fn builtins_and_derived_lemmas_are_never_listed_as_axioms() {
     );
     let out = vow(&["check", s(&dir.path("a.vow")), "--json"]);
     assert_eq!(out.status, Some(0), "{}", out.stdout);
-    assert_eq!(node_json(&out.stdout, "[j.axioms.length, j.laws.join(',')].join(';')"), "0;Str.len_nonneg");
+    assert_eq!(node_json(&out.stdout, "[j.axioms.length, j.laws.join(',')].join(';')"), "0;std.mem.nonneg");
     let out = vow(&["check", s(&v1_fixtures().join("countdown.vow")), "--json"]);
     let axioms = node_json(&out.stdout, "j.axioms.concat(j.laws).join(',')");
     assert!(!axioms.contains(".unfold") && !axioms.contains("Array.new"), "{axioms}");

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use vow_cli::load::load_open;
+use vow_cli::load::load_to_read;
 use vow_cli::{check_loaded, new_checker, FIRST_USER_FILE};
 use vow_core::Span;
 use vow_lsp::engine::identity;
@@ -131,7 +131,7 @@ pub struct Said {
 /// What `vow check PATH` says when the files have the texts `open`.
 pub fn fresh(path: &Path, shown: &str, open: &HashMap<PathBuf, String>, cached: bool) -> Vec<Said> {
     let text = open.get(path).cloned();
-    let loaded = load_open(shown, text, FIRST_USER_FILE, &|p| open.get(p).cloned()).expect("the root is there");
+    let loaded = load_to_read(shown, text, FIRST_USER_FILE, &|p| open.get(p).cloned()).expect("the root is there");
     let checked = check_loaded(new_checker(!cached, true), &loaded);
     let said = checked.diags.iter().map(|d| {
         let none = d.span == Span::NONE;

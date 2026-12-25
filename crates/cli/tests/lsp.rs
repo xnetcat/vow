@@ -159,6 +159,9 @@ fn every_request_on_every_file() {
                         // The results of a function of C are declared with it.
                         let part =
                             part || (written == vow_syntax::GOT && names.sites.iter().any(|s| s.name == *found && names.is_c(s.item)));
+                        // What a `derive` of the program made is at the word that made it.
+                        let word = c.bytes(&there, place.get("range"));
+                        let part = part || Names::of(there.as_str().into()).clauses.iter().any(|c| c.words.iter().any(|w| w.1 == word));
                         assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
                     }
                 }
@@ -184,6 +187,10 @@ fn every_request_on_every_file() {
                         Err(e) => panic!("{e:?}: {}", what(method, at)),
                     }
                 }
+            }
+            let part = format!(r#","range":{}"#, c.range(&text, &(0..text.len())));
+            for method in ["textDocument/inlayHint", "textDocument/codeLens"] {
+                assert!(c.request(method, &c.about(&uri, &part)).is_ok(), "{method} in {}", path.display());
             }
             c.close(&uri);
         }
@@ -237,7 +244,8 @@ fn edits_leave_what_vow_check_says() {
             // What a request finds out on its way is told all the same.
             let now = c.texts[&uri].0.clone();
             let at = (0..=r.below(now.len() + 1)).rev().find(|a| now.is_char_boundary(*a)).unwrap_or(0);
-            match r.below(6) {
+            match r.below(7) {
+                6 => c.request("textDocument/inlayHint", &c.about(&uri, &format!(r#","range":{}"#, c.range(&now, &(0..now.len()))))).ok(),
                 0 => c.request("textDocument/hover", &c.at(&uri, at, "")).ok(),
                 1 => c.request("textDocument/completion", &c.at(&uri, at, "")).ok(),
                 2 => c.request("textDocument/references", &c.at(&uri, at, "")).ok(),
@@ -566,6 +574,332 @@ fn derived_functions() {
         "{help:?}"
     );
     assert_eq!(help.get("activeParameter").as_int(), Some(1));
+    c.shut_down();
+}
+
+/// The same for a `derive` that the program imports: its word, what it made, and what is wrong with a type that it refuses.
+#[test]
+fn functions_that_a_derive_of_the_program_makes() {
+    let dir = directory("made");
+    let label = "import \"std/derive.vow\";\n\n// Names it.\nproc label.derive(ref d: derive.Data) -> derive.Made {\n  \
+        if 1 < vec.len(d.ctors) { derive.Made.wrong(d.ctors[1].at, \"one is enough\") } else {\n    \
+        derive.Made.made(\"ctor.to(text)\", $\"fn {d.name}.label() -> Str {{ \\\"{d.name}\\\" }}\\n\")\n  }\n}\n";
+    std::fs::write(dir.join("label.vow"), label).expect("a file");
+    let text = "import \"label.vow\";\n\ntype A { a @to(\"b\") } derive (label)\n\nfn f() -> Str { A.label() }\n";
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    assert_eq!(c.diagnostics(&uri), []);
+    let labels = |c: &mut Client, from: &str, to: &str| {
+        // What was made is known once a text was looked at that has it.
+        c.set(&uri, text);
+        c.diagnostics(&uri);
+        let (text, at) = cursor(&text.replacen(from, to, 1));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut c, "(label)", "(l|)"), ["label"]);
+    assert_eq!(labels(&mut c, "A.label()", "A.|"), ["a", "label"]);
+    // Each change of the type runs it again.
+    let said = |c: &mut Client, from: &str, to: &str| -> Vec<String> {
+        c.set(&uri, &text.replacen(from, to, 1));
+        let all = c.diagnostics(&uri);
+        all.iter().map(|d| format!("{} {}", d.get("code").as_str().unwrap_or(""), d.get("message").as_str().unwrap_or(""))).collect()
+    };
+    let refused = said(&mut c, "a @to(\"b\")", "a, b");
+    assert!(refused.iter().any(|m| m.starts_with("E1088 cannot derive `label` for `A`: one is enough")), "{refused:?}");
+    let refused = said(&mut c, "@to", "@is");
+    assert!(refused.iter().any(|m| m.starts_with("E1089 ")), "{refused:?}");
+    assert_eq!(said(&mut c, "A", "A"), Vec::<String>::new());
+    c.shut_down();
+}
+
+/// A `derive` of the program makes a function with a comment, one with a longer name, and a type.
+const WRITES: &str = r#"import "std/derive.vow";
+
+// Writes sums.
+proc NAME.derive(ref d: derive.Data) -> derive.Made {
+  derive.Made.made("", $"""
+  // Adds both.
+  fn {d.name}.sum(left: i64, right: i64) -> i64 {{ left + right }}
+  fn {d.name}.more.twice(n: i64) -> i64 {{ n + n }}
+  type {d.name}.Pair {{ pair(first: i64, second: i64) }} derive (eq)
+
+  """)
+}
+"#;
+
+/// Uses all of that from another file.
+const READS: &str = "fn f(n: i64) -> i64 { TYPE.sum(left = n, right = TYPE.more.twice(n)) }
+fn g(p: TYPE.Pair) -> i64 { let q = TYPE.Pair.pair(1, p.second); if TYPE.Pair.eq(p, q) { p.first } else { 0 } }
+fn h(p: TYPE.Pair) -> i64 { match p { pair(a, b) => a + b } }
+proc main() { io.print_i64(f(1)) }
+";
+
+/// Asks about everything in [`READS`], which is in the open file `uri` with the text `text`. `data` is the type, and `word` the bytes
+/// in the text of `host`, its file, of the `derive` that made it.
+fn ask_about_what_is_made(
+    c: &mut Client,
+    uri: &str,
+    text: &str,
+    data: &str,
+    (host, declares, word): (&Path, &str, std::ops::Range<usize>),
+) {
+    let place = |what: &str, part: &str| {
+        let what = what.replace("TYPE", data);
+        text.find(&what).unwrap_or_else(|| panic!("no {what}")) + what.rfind(part).expect("a part")
+    };
+    let name = &declares[word.clone()];
+    let by = format!("Written by `derive ({name})` of `{data}`.");
+    let (sum, all) = (format!("fn {data}.sum(left: i64, right: i64) -> i64"), r#","context":{"includeDeclaration":true}"#);
+    for (at, says) in [
+        (place("TYPE.sum(", "sum"), vec![sum.as_str(), "Adds both.", &by]),
+        (place("TYPE.more.twice(n)", "twice"), vec![&format!("fn {data}.more.twice(n: i64) -> i64"), &by]),
+        (place("TYPE.more.twice(n)", "more"), vec![&format!("fn {data}.more.twice(n: i64) -> i64"), &by]),
+        (place("(p: TYPE.Pair", "Pair"), vec![&format!("type {data}.Pair"), &by]),
+        (place("TYPE.Pair.pair(1", "pair"), vec!["pair(first: i64, second: i64)", &by]),
+        (place("TYPE.Pair.eq(", "eq"), vec![&format!("fn {data}.Pair.eq("), &format!("Written by `derive (eq)` of `{data}.Pair`.")]),
+        (place("left = n", "left"), vec!["left: i64"]),
+        (place("right = ", "right"), vec!["right: i64"]),
+        (place("p.second", "second"), vec!["second: i64"]),
+        (place("{ pair(a, b)", "pair"), vec!["pair(first: i64, second: i64)", &by]),
+    ] {
+        let hover = c.request("textDocument/hover", &c.at(uri, at, "")).expect("an answer");
+        let shown = hover.at(&["contents", "value"]).as_str().unwrap_or_default();
+        assert!(says.iter().all(|s| shown.contains(s)), "{}: {shown}, not {says:?}", &text[at..]);
+        // It is at the word, whatever it is.
+        let found = c.request("textDocument/definition", &c.at(uri, at, "")).expect("an answer");
+        assert_eq!(found.items().len(), 1, "{}: {found:?}", &text[at..]);
+        let file = vow_lsp::server::path_of(found.items()[0].get("uri").as_str().expect("a URI")).expect("a path");
+        assert_eq!((file.as_path(), c.bytes(declares, found.items()[0].get("range"))), (host, word.clone()), "{}", &text[at..]);
+        for (method, more) in [("textDocument/prepareRename", ""), ("textDocument/rename", r#","newName":"other""#)] {
+            let refused = c.request(method, &c.at(uri, at, more)).expect_err("a refusal");
+            assert!(
+                refused.1.contains(&format!("`derive ({name})` of `{data}` writes `")) || refused.1.contains("`derive` writes `"),
+                "{refused:?}"
+            );
+        }
+    }
+    // The type in front is a name of its own.
+    let hover =
+        c.request("textDocument/hover", &c.at(uri, place("TYPE.sum(", "TYPE".replace("TYPE", data).as_str()), "")).expect("an answer");
+    assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|s| s.contains(&format!("type {data} "))), "{hover:?}");
+    // Everything that uses it.
+    for (at, uses) in [
+        (place("TYPE.sum(", "sum"), place("TYPE.sum(", "sum")..place("TYPE.sum(", "(")),
+        (place("p.second", "second"), place("p.second", "second")..place("p.second", "second") + 6),
+        (place("left = n", "left"), place("left = n", "left")..place("left = n", " =")),
+    ] {
+        let found = c.request("textDocument/references", &c.at(uri, at, all)).expect("an answer");
+        let (here, there): (Vec<_>, Vec<_>) = found.items().iter().partition(|p| p.get("uri").as_str() == Some(uri));
+        assert_eq!(here.iter().map(|p| c.bytes(text, p.get("range"))).collect::<Vec<_>>(), std::slice::from_ref(&uses), "{}", &text[at..]);
+        assert_eq!(there.iter().map(|p| c.bytes(declares, p.get("range"))).collect::<Vec<_>>(), std::slice::from_ref(&word));
+    }
+    // The type: each use of what was made for it is one of it.
+    let at = place("TYPE.sum(", "TYPE".replace("TYPE", data).as_str());
+    let found = c.request("textDocument/references", &c.at(uri, at, all)).expect("an answer");
+    let here = found.items().iter().filter(|p| p.get("uri").as_str() == Some(uri)).count();
+    assert_eq!(here, text.matches(data).count());
+
+    let tokens = painted(c, uri, text);
+    let last = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+    let part = |n: &str, k: &str| format!("{}:{k}", last(n));
+    for want in ["sum:function", "twice:function", "Pair:type", "pair:enumMember", "eq:function", "left:parameter", "second:property"] {
+        assert!(
+            tokens.iter().any(|t| *t == part(want.split(':').next().unwrap_or_default(), want.split(':').nth(1).unwrap_or_default())),
+            "{want}: {tokens:?}"
+        );
+    }
+
+    // While it is written.
+    let labels = |c: &mut Client, from: &str, to: &str| {
+        let (text, at) = cursor(&text.replacen(&from.replace("TYPE", data), &to.replace("TYPE", data), 1));
+        c.set(uri, &text);
+        let found = c.request("textDocument/completion", &c.at(uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    let there = labels(c, "TYPE.sum(left = n, right = TYPE.more.twice(n))", "TYPE.|");
+    assert!(["Pair", "more", "sum"].iter().all(|l| there.iter().any(|t| t == l)), "{there:?}");
+    assert_eq!(labels(c, "TYPE.sum(left = n, right = TYPE.more.twice(n))", "TYPE.more.|"), ["twice"]);
+    assert_eq!(labels(c, "TYPE.Pair.pair(1, p.second)", "TYPE.Pair.|"), ["eq", "eq_true", "pair"]);
+    assert_eq!(labels(c, "TYPE.Pair.pair(1, p.second)", "p.|"), ["first", "second"]);
+    let (typed, at) =
+        cursor(&text.replacen(&format!("{data}.sum(left = n, right = {data}.more.twice(n))"), &format!("{data}.sum(left = n, |"), 1));
+    c.set(uri, &typed);
+    let help = c.request("textDocument/signatureHelp", &c.at(uri, at, "")).expect("an answer");
+    let label = help.get("signatures").items()[0].get("label").as_str();
+    assert_eq!((label, help.get("activeParameter").as_int()), (Some(sum.as_str()), Some(1)), "{help:?}");
+    c.set(uri, text);
+}
+
+/// The words of the text of `uri`, each with its kind.
+fn painted(c: &mut Client, uri: &str, text: &str) -> Vec<String> {
+    let found = c.request("textDocument/semanticTokens/full", &c.about(uri, "")).expect("tokens");
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut line, mut column) = (0, 0);
+    let numbers: Vec<usize> = found.get("data").items().iter().map(|n| n.as_int().expect("a number") as usize).collect();
+    let word = |t: &[usize]| {
+        (line, column) = if t[0] > 0 { (line + t[0], t[1]) } else { (line, column + t[1]) };
+        format!("{}:{}", &lines[line][column..column + t[2]], vow_lsp::paint::KINDS[t[3]].1)
+    };
+    numbers.chunks(5).map(word).collect()
+}
+
+/// Functions that a `derive` of the program makes have no text. All that is known of them is known in other files, too: beside the
+/// type, over an import, and over a package.
+#[test]
+fn what_a_derive_made_in_another_file() {
+    let folder = directory("made-elsewhere").canonicalize().expect("a directory");
+    let write = |name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+        std::fs::write(&path, text).expect("a file");
+        path
+    };
+    write("two/w.vow", &WRITES.replace("NAME", "w"));
+    let shop = "import \"w.vow\";\n\n// What there is.\ntype Shop { a } derive (eq, w)\n";
+    let shop_file = write("two/shop.vow", shop);
+    let main = format!("import \"shop.vow\";\n{}", READS.replace("TYPE", "Shop"));
+    let main_file = write("two/main.vow", &main);
+    let own = format!("{shop}{}", READS.replace("TYPE", "Shop"));
+    let own_file = write("two/own.vow", &own);
+
+    write("dep/vow.pkg", "package dep\nversion 0.1.0\n");
+    write("dep/write.vow", &WRITES.replace("NAME", "dep"));
+    let dep = "import \"write.vow\";\n\n// What there is.\ntype dep.Shop { a } derive (dep)\n";
+    let dep_file = write("dep/dep.vow", dep);
+    write("app/vow.pkg", "package app\nversion 0.1.0\nallow output\ndep dep path \"../dep\" allow none\n");
+    write("app/vow.lock", "// Written by `vow fetch`. Do not edit.\nlock 1\npath dep \"../dep\" version 0.1.0 deps\n");
+    let app = format!("import \"pkg:dep/dep.vow\";\n{}", READS.replace("TYPE", "dep.Shop"));
+    let app_file = write("app/main.vow", &app);
+
+    for (path, text, data, host, declares, word) in [
+        (&main_file, &main, "Shop", &shop_file, shop, "w"),
+        (&own_file, &own, "Shop", &own_file, own.as_str(), "w"),
+        (&app_file, &app, "dep.Shop", &dep_file, dep, "dep"),
+    ] {
+        let at = declares.find(&format!("{word})")).expect("the word");
+        let mut c = Client::start(path.parent().expect("a folder"), ALL, &[]);
+        let uri = c.open(path, text);
+        if path == &own_file {
+            // The first request comes before anything is checked; another time everything is.
+            assert_eq!(c.diagnostics(&uri), []);
+        }
+        if path != &own_file {
+            ask_about_what_is_made(&mut c, &uri, text, data, (host, declares, at..at + word.len()));
+        } else {
+            let used = text.find("Shop.sum").expect("a use") + 5;
+            let hover = c.request("textDocument/hover", &c.at(&uri, used, "")).expect("an answer");
+            assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|s| s.contains("Adds both.")), "{hover:?}");
+            // The word is a use of the function that writes them, and says what it wrote.
+            let hover = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+            let shown = hover.at(&["contents", "value"]).as_str().unwrap_or_default();
+            assert!(
+                ["proc w.derive(", "Writes sums.", "`Shop.sum`, `Shop.more.twice`, `Shop.Pair`"].iter().all(|s| shown.contains(s)),
+                "{shown}"
+            );
+            let found = c.request("textDocument/definition", &c.at(&uri, at, "")).expect("an answer");
+            assert!(found.items()[0].get("uri").as_str().is_some_and(|u| u.ends_with("/w.vow")), "{found:?}");
+        }
+        assert_eq!(c.diagnostics(&uri), []);
+        c.shut_down();
+    }
+
+    // The type changes while its user is open: what is known changes with it.
+    let mut c = Client::start(&folder.join("two"), ALL, &[]);
+    let uri = c.open(&main_file, &main);
+    let used = main.find("Shop.sum").expect("a use") + 5;
+    assert!(!c.request("textDocument/hover", &c.at(&uri, used, "")).expect("an answer").is_null());
+    let open = c.open(&shop_file, &shop.replace("(eq, w)", "(eq)"));
+    assert!(c.request("textDocument/hover", &c.at(&uri, used, "")).expect("an answer").is_null());
+    c.set(&open, shop);
+    assert!(!c.request("textDocument/hover", &c.at(&uri, used, "")).expect("an answer").is_null());
+    c.shut_down();
+}
+
+/// `examples/books`: the type says what the server must do, and `derive (api)` makes the router in another file.
+#[test]
+fn the_router_of_an_api() {
+    let folder = repository().join("examples/books");
+    let (path, host) = (folder.join("server.vow"), folder.join("books.vow"));
+    let [text, declares] = [&path, &host].map(|p| std::fs::read_to_string(p).expect("a file"));
+    let word = declares.rfind("api)").expect("the word");
+    let mut c = Client::start(&folder, ALL, &[]);
+    let uri = c.open(&path, &text);
+    let at = text.find("Shop.route(").expect("the router");
+    let hover = c.request("textDocument/hover", &c.at(&uri, at + 6, "")).expect("an answer");
+    let shown = hover.at(&["contents", "value"]).as_str().unwrap_or_default();
+    assert!(shown.contains("proc Shop.route(") && shown.contains("Written by `derive (api)` of `Shop`."), "{shown}");
+    let found = c.request("textDocument/definition", &c.at(&uri, at + 6, "")).expect("an answer");
+    assert_eq!(found.items().len(), 1, "{found:?}");
+    assert_eq!(c.bytes(&declares, found.items()[0].get("range")), word..word + 3);
+    let argument = at + text[at..].find("list = ").expect("an argument");
+    let hover = c.request("textDocument/hover", &c.at(&uri, argument, "")).expect("an answer");
+    assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|s| s.contains("list: ")), "{hover:?}");
+    let help = c.request("textDocument/signatureHelp", &c.at(&uri, argument, "")).expect("an answer");
+    let label = help.get("signatures").items()[0].get("label").as_str().unwrap_or_default();
+    assert!(label.starts_with("proc Shop.route(") && label.contains("list: ") && label.contains("remove: "), "{label}");
+    // Every name in the example that belongs to one of its types, and every argument.
+    let mut seen = 0;
+    for name in ["server.vow", "client.vow", "page.vow", "books.vow"] {
+        let path = folder.join(name);
+        let text = std::fs::read_to_string(&path).expect("a file");
+        let uri = c.open(&path, &text);
+        let names = Names::of(text.as_str().into());
+        let own = |u: &&Use| {
+            let made = |p: &str| ["Shop.", "Book.", "Kind."].iter().any(|t| p.starts_with(t)) || p.ends_with(".derive");
+            matches!(&u.kind, UseKind::Argument { of } if made(of)) || made(&u.path)
+        };
+        for u in names.uses.iter().filter(own) {
+            seen += 1;
+            let at = u.at().end;
+            let hover = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+            assert!(!hover.is_null(), "{name}: {u:?}");
+            let found = c.request("textDocument/definition", &c.at(&uri, at, "")).expect("an answer");
+            assert_eq!(found.items().len(), 1, "{name}: {u:?}");
+        }
+    }
+    assert!(seen > 30, "{seen}");
+    c.shut_down();
+}
+
+/// Types whose `derive` never ends, or ends late, leave the editor usable: an answer comes in seconds, also while they are tried.
+#[test]
+fn derives_that_do_not_end() {
+    let dir = directory("endless");
+    let w = "import \"std/derive.vow\";\nproc w.derive(ref d: derive.Data) -> derive.Made { loop (i: i64 = 0) -> derive.Made { continue(i + 1) } }\n";
+    std::fs::write(dir.join("w.vow"), w).expect("a file");
+    let types: String = (0..40).map(|i| format!("type T{i} {{ a }} derive (w)\n")).collect();
+    let text = format!("import \"w.vow\";\n{types}fn f(number: i64) -> i64 {{ number }}\n");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let start = std::time::Instant::now();
+    let uri = c.open(&dir.join("a.vow"), &text);
+    let all = c.diagnostics(&uri);
+    let first = start.elapsed();
+    let endless = all.iter().filter(|d| d.get("code").as_str() == Some("E1086")).count();
+    assert_eq!(endless, 40, "{all:?}");
+    // A second on a machine that does nothing else.
+    assert!(first < std::time::Duration::from_secs(30), "{first:?}");
+    // The next changes run them no more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        c.set(&uri, &format!("{text}// {i}\n"));
+        assert_eq!(c.diagnostics(&uri).len(), all.len());
+    }
+    assert!(start.elapsed() < first.max(std::time::Duration::from_secs(5)) * 2, "{first:?}, then {:?}", start.elapsed());
+    // While new ones run there are answers, also to a request that is not wanted any more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        let text = text.replace("{ a }", &format!("{{ a{i} }}"));
+        c.set(&uri, &text);
+        let id = c.ask("textDocument/hover", &c.at(&uri, text.rfind("number").expect("a name"), ""));
+        c.notify("$/cancelRequest", &format!(r#"{{"id":{id}}}"#));
+        let _ = c.answer(id);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    let at = text.rfind("number").expect("a name");
+    c.set(&uri, &text);
+    assert!(c.request("textDocument/hover", &c.at(&uri, at, "")).is_ok());
     c.shut_down();
 }
 

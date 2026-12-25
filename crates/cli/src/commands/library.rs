@@ -36,9 +36,10 @@ fn module(name: &str) -> Option<(String, &'static str)> {
     let name = name.strip_prefix(load::LIBRARY).unwrap_or(name);
     let name = name.strip_suffix(".vow").unwrap_or(name);
     let always = STD_FILES.iter().map(|(path, text)| (path.strip_prefix("<std>/").unwrap_or(path), *text));
-    let mut all = always.chain(STD_MODULES.iter().copied());
-    all.find(|(file, _)| file.strip_suffix(".vow") == Some(name) || module_name(file) == name)
-        .map(|(file, text)| (format!("{}{file}", load::LIBRARY), text))
+    let all: Vec<_> = always.chain(STD_MODULES.iter().copied()).collect();
+    // `map` is `std/map.vow` and not `std/laws/map.vow`, which has the same names.
+    let path = all.iter().find(|(file, _)| file.strip_suffix(".vow") == Some(name));
+    path.or_else(|| all.iter().find(|(file, _)| module_name(file) == name)).map(|(file, text)| (format!("{}{file}", load::LIBRARY), *text))
 }
 
 fn symbols(text: &str) -> Vec<Symbol> {

@@ -72,6 +72,25 @@ fn a_stack_overflow_ends_a_program_as_natively() {
     let _ = std::fs::remove_file(wasm);
 }
 
+#[test]
+fn a_page_that_never_ends_does_not_stop_its_tab() {
+    let dir = work_dir("endless-site");
+    let (site, module, small) = (dir.join("site"), dir.join("app.wasm"), dir.join("small"));
+    let source = root().join("crates/cli/tests/browser/endless.vow");
+    for (out, more) in [(&site, &[][..]), (&small, &["--small"])] {
+        let res = build_site(&source, out, more);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    }
+    let (own, given) = (dir.join("own.js"), dir.join("given"));
+    std::fs::write(&own, "export const patience = 400;\n").unwrap();
+    let res = build_site(&source, &given, &["--script", own.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let wasm = names(&small).into_iter().find(|n| n.ends_with(".wasm")).expect("a module");
+    std::fs::copy(small.join(wasm), &module).unwrap();
+    script("endless", &[&site, &module, &given], 120);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Of the browser that these tests drive nothing is left when it was closed.
 #[test]
 fn a_closed_browser_leaves_no_process() {
@@ -254,6 +273,22 @@ fn the_example_application_works_on_both_sides() {
     let res = vow(&["build", app.join("main.vow").to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     script("webapp", &[&server, &site], 600);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `examples/books`: one type is the API of the server, of the client for a terminal and of the page.
+#[test]
+fn one_description_of_an_api_works_on_three_sides() {
+    let dir = work_dir("books-build");
+    let app = root().join("examples/books");
+    let (site, server, client) = (dir.join("site"), dir.join("server"), dir.join("client"));
+    let res = build_site(&app.join("page.vow"), &site, &["--base", "/", "--title", "Books"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    for (name, out) in [("server.vow", &server), ("client.vow", &client)] {
+        let res = vow(&["build", app.join(name).to_str().unwrap(), "--target", native(), "-o", out.to_str().unwrap()]);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    }
+    script("books", &[&server, &client, &site], 300);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

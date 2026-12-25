@@ -40,8 +40,8 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
 /// directory: there every mode is the same, and nothing is changed.
 #[cfg(unix)]
 mod modes {
-    use std::fs::{DirBuilder, OpenOptions, Permissions};
-    use std::io::Result;
+    use std::fs::{DirBuilder, Metadata, OpenOptions, Permissions};
+    use std::io::{Read, Result};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::Path;
 
@@ -55,6 +55,18 @@ mod modes {
 
     pub fn mode_of(path: &Path) -> Result<u32> {
         Ok(std::fs::metadata(path)?.permissions().mode() & 0o7777)
+    }
+
+    /// Bytes that nobody can know before.
+    pub fn random() -> Result<[u8; 16]> {
+        let mut out = [0; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut out)?;
+        Ok(out)
+    }
+
+    /// The number that tells a file from another one that was moved to its place.
+    pub fn number_of(m: &Metadata) -> u64 {
+        m.ino()
     }
 
     /// Makes a directory that nobody else can look into.
@@ -73,8 +85,10 @@ mod modes {
 
 #[cfg(windows)]
 mod modes {
-    use std::fs::{File, OpenOptions};
+    use std::fs::{File, Metadata, OpenOptions};
+    use std::hash::{BuildHasher, RandomState};
     use std::io::Result;
+    use std::os::windows::fs::MetadataExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
@@ -88,6 +102,18 @@ mod modes {
 
     pub fn mode_of(path: &Path) -> Result<u32> {
         std::fs::metadata(path).map(|_| 0o644)
+    }
+
+    /// Bytes that nobody can know before: the system chooses the keys of a `RandomState`.
+    pub fn random() -> Result<[u8; 16]> {
+        let keys = RandomState::new();
+        let [a, b] = [0u8, 1].map(|n| keys.hash_one(n).to_le_bytes());
+        Ok(std::array::from_fn(|i| if i < 8 { a[i] } else { b[i - 8] }))
+    }
+
+    /// The number of a file is known only for one that is open. When it was made tells it from others well enough.
+    pub fn number_of(m: &Metadata) -> u64 {
+        m.creation_time()
     }
 
     /// The directory for temporary files is the user's own, and what is made there is, too.
@@ -119,4 +145,4 @@ mod modes {
 }
 
 #[cfg(any(unix, windows))]
-pub use modes::{mode_of, private_dir, same_file, set_mode, with_mode};
+pub use modes::{mode_of, number_of, private_dir, random, same_file, set_mode, with_mode};
