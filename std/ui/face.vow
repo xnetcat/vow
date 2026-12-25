@@ -194,13 +194,12 @@ proc face.word(f: face.Faces, ref s: Str, from: i64, to: i64, style: i64) -> lay
 
 type face.Ink : Own { ink(size: i64, ink: Bytes(size)) }
 proc face.larger(size: i64, ink: Bytes(size), used: i64, more: i64) -> face.Ink {
-  let used = std.max(used, 0);
-  if used + more <= size {
+  let kept = std.max(used, 0);
+  if kept + more <= size {
     face.Ink.ink(size, ink)
   } else {
-    let n = std.max(2 * size, used + more);
-    let n = std.max(n, 0);
-    let new = paint.move_from(n, Bytes.new(n, 0), 0, size, ink, 0, used);
+    let n = std.max(std.max(2 * size, kept + more), 0);
+    let new = paint.move_from(n, Bytes.new(n, 0), 0, size, ink, 0, kept);
     Bytes.drop(ink);
     face.Ink.ink(n, new)
   }
@@ -211,14 +210,14 @@ proc face.learn(f: face.Faces, key: i64, check: i64, m: paint.Mask) -> face.Foun
   match f {
     faces(host, scale, find, words, signs, look, known, size, ink, used, asked) => match m {
       mask(w, h, x, y, n, px) => match face.larger(size, ink, used, n) {
-        ink(size, ink) => {
-          let ink = paint.move_from(size, ink, used, n, px, 0, n);
+        ink(room, old) => {
+          let all = paint.move_from(room, old, used, n, px, 0, n);
           Bytes.drop(px);
           let i = vec.len(known);
           face.Found.found(
             face.Faces.faces(
               host, scale, find, words, signs, intmap.set(look, key, i),
-              vec.push(known, face.Known.known(check, used, w, h, x, y)), size, ink, used + n,
+              vec.push(known, face.Known.known(check, used, w, h, x, y)), room, all, used + n,
               asked + 1
             ),
             i
