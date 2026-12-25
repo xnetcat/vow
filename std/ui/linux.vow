@@ -1,4 +1,4 @@
-// Windows on Linux: `std/ui/x11.vow` shows what `std/ui/shell.vow` draws and tells it what happens. No program can import this module; `vow run --window` adds it.
+// Windows on Linux: `std/ui/wayland.vow` or `std/ui/x11.vow` show what `std/ui/shell.vow` draws and tell it what happens. No program can import this module; `vow run --window` adds it.
 
 import "std/text.vow";
 import "std/vec.vow";
@@ -21,42 +21,20 @@ import "std/ui/window.vow";
 import "std/ui/face.vow";
 import "std/ui/fonts.vow";
 import "std/ui/wire.vow";
+import "std/ui/desk.vow";
 import "std/ui/x11.vow";
+import "std/ui/wayland.vow";
 
-extern "C" proc linux.children(signal: c.is(17), how: c.is(1)) -> c.address = "c" "signal";
-extern "C" proc linux.fork() -> c.int = "c" "fork";
 extern "C" proc linux.exec(
   ref file: c.string, ref name: c.string, ref url: c.string, end: c.null
 ) -> c.int = "c" "execlp";
-extern "C" proc linux.exit(code: c.int) = "c" "_exit";
-
-extern "C" type linux.Pipe { pipe(from: c.int, to: c.int) }
-extern "C" proc linux.pipe(p: c.out(linux.Pipe)) -> c.int = "c" "pipe";
-extern "C" proc linux.write(fd: c.int, ref s: Str, n: c.size) -> c.long
-  where 0 <= n && n <= Str.len(s) = "c" "write";
-extern "C" proc linux.read(ghost n: i64, fd: c.int, b: c.inout(Bytes(n)), many: c.size) -> c.long
-  where 0 <= many && many <= n = "c" "read";
-
-proc linux.write_all(to: i64, ref s: Str) -> Bool {
-  loop (s: Str = Str.clone(s)) -> Bool {
-    let n = if Str.len(s) == 0 { 0 } else { linux.write(wire.int(to), s, Str.len(s)) };
-    let rest = text.slice(s, std.max(n, 0), Str.len(s));
-    Str.drop(s);
-    if n <= 0 {
-      Str.drop(rest);
-      break(n == 0)
-    } else {
-      continue(rest)
-    }
-  }
-}
 
 // Opens the address with the program of the user.
 proc linux.browse(ref url: Str) {
-  let before = linux.children();
-  if linux.fork() == 0 {
+  let before = wire.children();
+  if wire.fork() == 0 {
     let r = linux.exec("xdg-open", "xdg-open", url);
-    linux.exit(127)
+    wire.exit(127)
   }
 }
 
@@ -65,9 +43,9 @@ type linux.Asked { asked(id: i64, from: i64) }
 
 // Sends the request from a process of its own: this one goes on. The answer comes as eight bytes with the status, and the text.
 proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, bell: i64) -> linux.Asked {
-  let before = linux.children();
-  let got(result, p) = linux.pipe();
-  if result == 0 && linux.fork() == 0 {
+  let before = wire.children();
+  let got(result, p) = wire.pipe();
+  if result == 0 && wire.fork() == 0 {
     let limits = http.Limits.mk(8192, 65536, 100, 16777216, 30000000000, 30000000000);
     let fields = if Str.len(body) == 0 {
       http.Headers.nil
@@ -84,9 +62,9 @@ proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, bell: i64) -> li
       error(code) => wire.join(wire.put("", 0, 8), io.message(code)),
     };
     wire.ring(bell);
-    let ok = linux.write_all(p.to, s);
+    let ok = wire.write_all(p.to, s);
     Str.drop(s);
-    linux.exit(0);
+    wire.exit(0);
     linux.Asked.asked(id, -1)
   } else {
     Str.drop(method);
@@ -99,20 +77,118 @@ proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, bell: i64) -> li
     }
   }
 }
-// All that the other process says until its end.
-proc linux.read_all(from: i64) -> Str {
-  loop (s: Str = "") -> Str {
-    let got(result, b) = linux.read(65536, wire.int(from), Bytes.new(65536, 0), 65536);
-    let all = Bytes.to_str(b);
-    let part = text.slice(all, 0, std.max(result, 0));
-    Str.drop(all);
-    let s = wire.join(s, part);
-    if result <= 0 { break(s) } else { continue(s) }
-  }
-}
-
 proc linux.without(v: vec.Vec(linux.Asked), i: i64) -> vec.Vec(linux.Asked) {
   if 0 <= i && i < vec.len(v) { match vec.remove(v, i) { removed(rest, a) => rest } } else { v }
+}
+
+// ----- The connection -----
+
+type linux.Link : Own { x(l: x11.Link), way(l: wayland.Link) }
+// The window in pixels of the screen, and in those of the layout.
+type linux.Size { size(wide: i64, high: i64, width: i64, height: i64, scale: f64) }
+
+fn linux.size(ref l: linux.Link) -> linux.Size {
+  match l {
+    x(l) => {
+      // The last pixel of the layout may lie half outside.
+      let scale = l.d.scale;
+      let px = fn(n: i64) => std.max(f64.to_i64(f64.from_i64(n) /. scale +. 0.999), 1);
+      linux.Size.size(l.d.wide, l.d.high, px(l.d.wide), px(l.d.high), scale)
+    },
+    way(l) => linux.Size.size(l.d.wide, l.d.high, l.n.wide, l.n.high, l.d.scale),
+  }
+}
+proc linux.free(l: linux.Link) {
+  match l {
+    x(l) => x11.free(l),
+    way(l) => wayland.free(l),
+  }
+}
+// A part of the canvas is new; `linux.flush` comes after the last one.
+proc linux.show(l: linux.Link, ref c: paint.Canvas, a: paint.Area) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.show(l, c, a)),
+    way(l) => linux.Link.way(wayland.show(l, c, a)),
+  }
+}
+proc linux.flush(l: linux.Link, ref c: paint.Canvas) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(l),
+    way(l) => linux.Link.way(wayland.present(l, c)),
+  }
+}
+proc linux.poll(l: linux.Link, bell: i64, ms: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.poll(l, bell, ms)),
+    way(l) => linux.Link.way(wayland.poll(l, bell, ms)),
+  }
+}
+type linux.Events : Own { events(l: linux.Link, out: vec.Vec(Str)) }
+proc linux.happened(l: linux.Link) -> linux.Events {
+  match l {
+    x(l) => match x11.events(l) { events(l, out) => linux.Events.events(linux.Link.x(l), out) },
+    way(l) => match wayland.events(l) {
+      events(l, out) => linux.Events.events(linux.Link.way(l), out),
+    },
+  }
+}
+proc linux.title(l: linux.Link, ref s: Str) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.title(l, s)),
+    way(l) => linux.Link.way(wayland.title(l, s)),
+  }
+}
+proc linux.cursor(l: linux.Link, kind: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.cursor(l, kind)),
+    way(l) => linux.Link.way(wayland.cursor(l, kind)),
+  }
+}
+proc linux.copy(l: linux.Link, ref s: Str) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.copy(l, s)),
+    way(l) => linux.Link.way(wayland.copy(l, s)),
+  }
+}
+proc linux.paste(l: linux.Link) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.paste(l)),
+    way(l) => linux.Link.way(wayland.paste(l)),
+  }
+}
+proc linux.resize(l: linux.Link, wide: i64, high: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.resize(l, wide, high)),
+    way(l) => linux.Link.way(wayland.resize(l, wide, high)),
+  }
+}
+proc linux.fake(
+  l: linux.Link, kind: i64, detail: i64, x: i64, y: i64, state: i64, time: i64
+) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.fake(l, kind, detail, x, y, state, time)),
+    way(l) => linux.Link.way(wayland.fake(l, kind, detail, x, y, state, time)),
+  }
+}
+proc linux.find_key(ref l: linux.Link, ref name: Str) -> desk.Key {
+  match l {
+    x(l) => desk.find_key(l.d, name),
+    way(l) => desk.find_key(l.d, name),
+  }
+}
+// Where the input method has to show what it proposes, in pixels of the layout; `high` 0: nothing is written.
+proc linux.write_at(l: linux.Link, x: i64, y: i64, high: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(l),
+    way(l) => linux.Link.way(wayland.write_at(l, x, y, high)),
+  }
+}
+type linux.Shot : Own { shot(l: linux.Link, c: paint.Canvas) }
+proc linux.shot(l: linux.Link) -> linux.Shot {
+  match l {
+    x(l) => match x11.shot(l) { shot(l, c) => linux.Shot.shot(linux.Link.x(l), c) },
+    way(l) => match wayland.shot(l) { shot(l, c) => linux.Shot.shot(linux.Link.way(l), c) },
+  }
 }
 
 // ----- What is kept -----
@@ -121,7 +197,7 @@ proc linux.without(v: vec.Vec(linux.Asked), i: i64) -> vec.Vec(linux.Asked) {
 // `wide`, `high`: the size that the program knows, in pixels of the screen. `lines`: the script of a test, `line` the next line of it, which waits until the time `until`.
 type linux.Host(S: Own, M: Type) : Own {
   host(
-    app: window.Program(S, M), l: x11.Link, p: shell.Shell(S, M), dir: Str, home: Str, faces: Str,
+    app: window.Program(S, M), l: linux.Link, p: shell.Shell(S, M), dir: Str, home: Str, faces: Str,
     cursor: i64, last: i64, asks: vec.Vec(linux.Asked), bell: i64, wide: i64, high: i64, dark: Bool,
     test: Bool, lines: vec.Vec(Str), line: i64, until: i64, quit: Bool
   ),
@@ -164,9 +240,10 @@ proc linux.present(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Ho
       until, quit
     ) => match p {
       shell(s, v, c, at, told, hurt, orders, urls, url) => {
-        let l = loop (l: x11.Link = l, i: i64 = 0) -> x11.Link where 0 <= i {
-          if i < vec.len(hurt) { continue(x11.show(l, c, hurt[i]), i + 1) } else { break(l) }
+        let l = loop (l: linux.Link = l, i: i64 = 0) -> linux.Link where 0 <= i {
+          if i < vec.len(hurt) { continue(linux.show(l, c, hurt[i]), i + 1) } else { break(l) }
         };
+        let l = linux.flush(l, c);
         vec.drop(hurt);
         let p = shell.Shell.shell(s, v, c, at, told, vec.new(paint.Area), orders, urls, url);
         linux.Host.host(
@@ -175,6 +252,30 @@ proc linux.present(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Ho
         )
       },
     },
+  }
+}
+
+// Tells the input method which field it writes into. Passwords are none of its business.
+proc linux.writing(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  let i = shell.focused(h.p);
+  if !shell.is_field(h.p, i) || 0 <= view.has_fact(h.p.s.d, view.node(h.p.v, i), 16, 1) {
+    h with { l = linux.write_at(h.l, 0, 0, 0) }
+  } else {
+    match h {
+      host(
+        app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
+        until, quit
+      ) => match shell.caret(p, i) {
+        caret(p, at) => {
+          let px = fn(n: i64) => std.max(i64.shr_s(n, 6), 0);
+          let l = linux.write_at(l, px(at.x), px(at.y), std.max(px(at.h), 1));
+          linux.Host.host(
+            app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
+            line, until, quit
+          )
+        },
+      },
+    }
   }
 }
 
@@ -198,7 +299,7 @@ proc linux.picture(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Ho
     Str.drop(faces);
     linux.tell(h, shell.FRAME(), 0, 0, 0, 0, "")
   };
-  linux.present(h with { last = wire.now() })
+  linux.writing(linux.present(h with { last = wire.now() }))
 }
 
 // What the server has for the window as a file.
@@ -210,7 +311,7 @@ proc linux.save(ghost S: Own, ghost M: Type, h: linux.Host(S, M), ref path: Str)
       app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
       until, quit
     ) => {
-      match x11.shot(l) {
+      match linux.shot(l) {
         shot(l, c) => {
           let png = picture.png(c);
           paint.drop(c);
@@ -235,19 +336,15 @@ proc linux.save(ghost S: Own, ghost M: Type, h: linux.Host(S, M), ref path: Str)
 
 // The window has another size.
 proc linux.sized(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
-  if h.wide == h.l.wide && h.high == h.l.high {
+  let to = linux.size(h.l);
+  if h.wide == to.wide && h.high == to.high && h.p.at.scale ==. to.scale {
     h
   } else {
-    let wide = h.l.wide;
-    let high = h.l.high;
-    // The last pixel of the layout may lie half outside.
-    let px = fn(n: i64) => std.max(f64.to_i64(f64.from_i64(n) /. h.l.scale +. 0.999), 1);
     let screen = (if h.dark { 1 } else { 0 }) + (if h.test { 2 } else { 0 });
-    let size = i64.or(px(wide), i64.shl(px(high), 32));
-    let scale = f64.to_bits(h.l.scale);
-    linux.picture(
-      linux.tell(h with { wide = wide, high = high }, shell.SIZE(), size, scale, screen, 0, "")
-    )
+    let size = i64.or(to.width, i64.shl(to.height, 32));
+    let scale = f64.to_bits(to.scale);
+    let h = h with { wide = to.wide, high = to.high };
+    linux.picture(linux.tell(h, shell.SIZE(), size, scale, screen, 0, ""))
   }
 }
 
@@ -257,17 +354,17 @@ proc linux.event(ghost S: Own, ghost M: Type, h: linux.Host(S, M), event: Str) -
   let kind = draw.word(event, 0);
   let a = draw.word(event, 16);
   let b = draw.word(event, 24);
-  if kind == x11.CLOSE() {
+  if kind == desk.CLOSE() {
     Str.drop(event);
     h with { quit = true }
-  } else if kind == x11.EXPOSED() {
+  } else if kind == desk.EXPOSED() {
     Str.drop(event);
     let low = fn(x: i64) => i64.and(x, 4294967295);
     let area = paint.Area.area(
       low(a), i64.shr_u(a, 32), low(a) + low(b), i64.shr_u(a, 32) + i64.shr_u(b, 32)
     );
-    h with { l = x11.show(h.l, h.p.c, area) }
-  } else if kind == x11.PRESSED() {
+    linux.writing(h with { l = linux.flush(linux.show(h.l, h.p.c, area), h.p.c) })
+  } else if kind == desk.PRESSED() {
     let name = text.slice(event, 48, 48 + a);
     let typed = text.slice(event, 48 + a, Str.len(event));
     Str.drop(event);
@@ -337,11 +434,11 @@ proc linux.order(ghost S: Own, ghost M: Type, h: linux.Host(S, M), t: stage.Todo
         if window.opens(a) && !h.test { linux.browse(a) }
         h
       } else if kind == 18 {
-        h with { l = x11.title(h.l, a) }
+        h with { l = linux.title(h.l, a) }
       } else if kind == 30 {
-        h with { l = x11.copy(h.l, a) }
+        h with { l = linux.copy(h.l, a) }
       } else if kind == 31 {
-        h with { l = x11.paste(h.l) }
+        h with { l = linux.paste(h.l) }
       } else {
         h
       };
@@ -409,13 +506,13 @@ proc linux.press(
   };
   text.drop_list(marks);
   match got {
-    named(s, state) => match x11.find_key(h.l, s) {
+    named(s, state) => match linux.find_key(h.l, s) {
       key(code, more) => {
         if code == 0 { io.eprint_line($"no key gives {s}") }
         Str.drop(s);
         let held = i64.or(state, more);
-        let h = h with { l = x11.fake(h.l, 2, code, 0, 0, held, time) };
-        h with { l = x11.fake(h.l, 3, code, 0, 0, held, time + 1) }
+        let h = h with { l = linux.fake(h.l, 2, code, 0, 0, held, time) };
+        h with { l = linux.fake(h.l, 3, code, 0, 0, held, time + 1) }
       },
     },
   }
@@ -444,7 +541,7 @@ proc linux.script(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
   let time = 1000 * (i + 1);
   let mouse: proc(h: linux.Host(S, M), kind: i64, button: i64) -> linux.Host(S, M) = proc(
     h, kind, button
-  ) => h with { l = x11.fake(h.l, kind, button, x, y, if kind == 5 { 256 } else { 0 }, time) };
+  ) => h with { l = linux.fake(h.l, kind, button, x, y, if kind == 5 { 256 } else { 0 }, time) };
   let h = h with { line = if there { i + 1 } else { i } };
   let h = if !there {
     h with { until = wire.now() + 10 }
@@ -458,7 +555,7 @@ proc linux.script(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
       "key" => linux.press(h, rest, time),
       "text" => linux.tell(h, shell.TYPED(), 0, 0, 0, 0, Str.clone(rest)),
       "work" => linux.tell(h, shell.WORKED(), Str.len(rest), 0, 0, 0, Str.clone(rest)),
-      "size" => h with { l = x11.resize(h.l, x, y) },
+      "size" => h with { l = linux.resize(h.l, x, y) },
       "wait" => h with { until = wire.now() + x },
       "stored" => h,
       "" => h,
@@ -498,7 +595,7 @@ proc linux.answered(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.H
         if !wire.wait(a.from, a.from, 0) {
           continue(h, i + 1)
         } else {
-          let all = linux.read_all(a.from);
+          let all = wire.read_all(a.from);
           let done = wire.close(wire.int(a.from));
           let status = if Str.len(all) < 8 { 0 } else { wire.get(all, 0, 8) };
           let s = text.slice(all, 8, Str.len(all));
@@ -518,7 +615,7 @@ proc linux.events(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
       app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
       until, quit
     ) => {
-      match x11.events(l) {
+      match linux.happened(l) {
         events(l, out) => {
           let h = linux.Host.host(
             app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
@@ -562,7 +659,7 @@ proc linux.loop_(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host
     } else {
       let ms = linux.rest(h);
       let bell = h.bell;
-      let h = linux.sized(linux.events(h with { l = x11.poll(h.l, bell, ms) }));
+      let h = linux.sized(linux.events(h with { l = linux.poll(h.l, bell, ms) }));
       let h = linux.orders(linux.tell(linux.answered(h), shell.TIME(), 0, 0, 0, 0, ""));
       let now = wire.now();
       let h = if shell.rest(h.p, now) == 0 && h.last + 16 <= now {
@@ -572,7 +669,7 @@ proc linux.loop_(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host
       };
       let kind = shell.pointer(h.p);
       let h = if kind != h.cursor && h.p.at.inside {
-        h with { cursor = kind, l = x11.cursor(h.l, kind) }
+        h with { cursor = kind, l = linux.cursor(h.l, kind) }
       } else {
         h
       };
@@ -616,6 +713,41 @@ proc linux.var(name: Str, other: Str) -> Str {
   r
 }
 
+type linux.Opened : Own { ok(l: linux.Link), error(why: Str) }
+// By Wayland, and by X11 when that does not go.
+proc linux.open(ref name: Str, wide: i64, high: i64, test: Bool) -> linux.Opened {
+  let display = linux.var("DISPLAY", "");
+  let socket = linux.var("WAYLAND_DISPLAY", "");
+  let alone = Str.len(display) == 0;
+  let first = if Str.len(socket) == 0 {
+    wayland.Opened.error("there is no display: DISPLAY and WAYLAND_DISPLAY are empty")
+  } else if text.byte_at(socket, 0) == 47 {
+    wayland.open(socket, name, wide, high, alone)
+  } else {
+    let dir = linux.var("XDG_RUNTIME_DIR", "/tmp");
+    let path = $"{dir}/{socket}";
+    Str.drop(dir);
+    let r = wayland.open(path, name, wide, high, alone);
+    Str.drop(path);
+    r
+  };
+  Str.drop(socket);
+  let r = match first {
+    ok(l) => linux.Opened.ok(linux.Link.way(l)),
+    error(why) => if alone {
+      linux.Opened.error(why)
+    } else {
+      Str.drop(why);
+      match x11.open(display, name, wide, high, test) {
+        ok(l) => linux.Opened.ok(linux.Link.x(l)),
+        error(why) => linux.Opened.error(why),
+      }
+    },
+  };
+  Str.drop(display);
+  r
+}
+
 proc linux.run(
   ghost S: Own, ghost M: Type, name: Str, start: proc(data: Str, url: Str) -> dom.Page(S, M),
   step: proc(p: dom.Page(S, M), event: Str) -> dom.Page(S, M), stop: proc(p: dom.Page(S, M))
@@ -652,14 +784,8 @@ proc linux.run(
     Str.drop(data);
     d
   };
-  let display = linux.var("DISPLAY", "");
   let dark = !test && linux.is_dark(home);
-  let opened = if Str.len(display) == 0 {
-    x11.Opened.error("there is no display: the variable DISPLAY is empty")
-  } else {
-    x11.open(display, name, 1000, 720, test)
-  };
-  Str.drop(display);
+  let opened = linux.open(name, 1000, 720, test);
   match opened {
     error(why) => {
       io.eprint_line($"{name}: {why}");
@@ -684,7 +810,7 @@ proc linux.run(
           app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
           line, until, quit
         ) => {
-          x11.free(l);
+          linux.free(l);
           fun.call(app.stop, p);
           window.free(app);
           Str.drop(dir);

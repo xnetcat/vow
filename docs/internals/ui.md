@@ -150,6 +150,26 @@ Escape sends `dismiss` to the topmost layer, then to the one below it, until one
 `motion.at(run, now)` is the only place where something is, on every screen. `draw.moving` draws with it and sets `MOVING`. What a look says about motion (`eased`, `arriving`) the screen does by itself, with the same function (`motion.after`), without asking the program. When the user
 wants no motion, things are at their goal at once.
 
+## A window that draws its own pixels
+
+`vow run --window` puts these modules in place of `std/ui/dom.vow`. Each knows only those above it, and only the last row knows a system.
+
+| Module | What it does |
+|---|---|
+| `layout.vow` | where each box is, for any screen that says how large a text is. The view calls it with typefaces; a terminal can call it with cells. |
+| `paint.vow`, `truetype.vow`, `face.vow` | pixels: boxes, shadows, paths, letters |
+| `view.vow` | keeps for each node its place and what was painted, and finds the areas that differ in the next picture |
+| `shell.vow` | the window without a system: events go in (`shell.event`), and out come the pixels, the areas of them that are new (`hurt`), and orders such as "copy this text" |
+| `mac.vow` with `macfonts.vow` and `macread.vow`; `linux.vow` with `x11.vow` and `wayland.vow` | show the pixels and make events of what the system says. `desk.vow` has what X11 and Wayland share: keys, dead keys, double presses. `keymap.vow` reads the keyboard map of Wayland. |
+
+- Lengths are 64ths of a pixel of the layout, so places are the same at every size of the screen.
+- When a box only scrolls, `view.slide` moves what is in it instead of a new layout. Boxes that are pinned, lie above the page or move by themselves
+  inside of it make a whole layout necessary.
+- A record with `with` costs stack slots by the square of its fields (`E3012` says when a function has too many), so what a connection knows is in four records of 10 to 18 fields.
+- The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C.
+
+`crates/cli/tests/view.rs` plays 400 events in a random order on each program of `examples/ui/`, and compares the picture and the layout after each fourth with new ones that have no past.
+
 ## What the tests check
 
 `crates/cli/tests/kit.rs` runs the kit's tests on the stage, and the pages of `examples/ui` in Chromium with the keyboard only. A new screen should pass the first kind of test with its own events, and show the

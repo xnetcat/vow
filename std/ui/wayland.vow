@@ -1,0 +1,1137 @@
+// A window by the protocol of Wayland, spoken over the socket of the compositor. No program can import it: `std/ui/linux.vow` uses it as it uses `std/ui/x11.vow`.
+//
+// Used are wl_compositor, wl_shm, wl_seat, xdg_wm_base and wl_data_device_manager, and where the compositor has them xdg-decoration, viewporter with fractional-scale,
+// cursor-shape and text-input for input methods.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/io.vow";
+import "std/float.vow";
+import "std/ui/paint.vow";
+import "std/ui/shell.vow";
+import "std/ui/wire.vow";
+import "std/ui/keymap.vow";
+import "std/ui/desk.vow";
+
+// A `struct msghdr` and what it points to are built in the memory of C.
+extern "C" proc wayland.receive(
+  fd: c.int, m: c.address, how: c.is(1073741824)
+) -> c.long = "c" "recvmsg";
+extern "C" proc wayland.transmit(
+  fd: c.int, m: c.address, how: c.is(16384)
+) -> c.long = "c" "sendmsg";
+extern "C" proc wayland.fetch(ghost n: i64, to: c.inout(Bytes(n)), from: c.address, many: c.size)
+  where 0 <= many, many <= n = "c" "memcpy";
+extern "C" proc wayland.new_file(ref name: c.string, how: c.is(1)) -> c.int = "c" "memfd_create";
+extern "C" proc wayland.set_size(fd: c.int, n: c.long) -> c.int = "c" "ftruncate";
+extern "C" proc wayland.map(
+  at: c.null, n: c.size, may: c.is(3), how: c.is(1), fd: c.int, from: c.is(0)
+) -> c.address
+  where 0 <= n = "c" "mmap";
+extern "C" proc wayland.map_to_read(
+  at: c.null, n: c.size, may: c.is(1), how: c.is(2), fd: c.int, from: c.is(0)
+) -> c.address
+  where 0 <= n = "c" "mmap";
+extern "C" proc wayland.unmap(at: c.address, n: c.size) -> c.int where 0 <= n = "c" "munmap";
+
+// The numbers of what the compositor has, 0 for what it lacks.
+type wayland.Has {
+  has(
+    compositor: i64, shm: i64, seat: i64, base: i64, deco: i64, views: i64, fractions: i64,
+    shapes: i64, clips: i64, inputs: i64
+  ),
+}
+// The numbers of the objects, 0 for one that is not there. `next`: the next one that is free. `asked`: a question whose answer (`answered`) says that all before it is done.
+// `offer`: what another program has copied, `texts`: in which forms.
+type wayland.Ids {
+  ids(
+    next: i64, asked: i64, answered: i64, surface: i64, shell: i64, top: i64, view: i64,
+    fraction: i64, pointer: i64, keyboard: i64, shape: i64, device: i64, input: i64, offer: i64,
+    texts: i64, source: i64, arrow: i64
+  ),
+}
+// `map`, `size`, `file`, `pool`: the memory that both sides have; `a` and `b` are two pictures in it, `busya` and `busyb` while the compositor reads them, `lacksa` and `lacksb` what they lack, `last` the one that is shown,
+// `hurt` what is new since then. `waits`: there is a picture to show.
+type wayland.Pictures {
+  pictures(
+    map: i64, size: i64, file: i64, pool: i64, a: i64, b: i64, busya: Bool, busyb: Bool,
+    lacksa: paint.Area, lacksb: paint.Area, hurt: paint.Area, last: i64, bufw: i64, bufh: i64,
+    waits: Bool
+  ),
+}
+// `wide`, `high`: the size in the units of the layout. `serial`: the number of the last press, `enter`: that of the pointer's coming. `state`: the keys that are held, as X11 counts them.
+// `held`: the key that repeats, from `due` on. `typing`: the input method works for a field, whose caret is at `caret`. `mem`: memory of C for messages with files.
+type wayland.Now {
+  now(
+    owns: Bool, wide: i64, high: i64, ready: Bool, serial: i64, enter: i64, state: i64, rate: i64,
+    delay: i64, held: i64, due: i64, x: i64, y: i64, wheel: Bool, kind: i64, typing: Bool,
+    caret: i64, mem: i64
+  ),
+}
+// `got`, `at`: what has come and how far it is read; `fds`: the files that came with it. `own`: the text that other programs get from here. `work`, `said`: what the input method has said and not finished.
+type wayland.Link : Own {
+  link(
+    fd: i64, got: Str, at: i64, fds: vec.Vec(i64), gone: Bool, own: Str, work: Str, said: Str,
+    d: desk.Desk, h: wayland.Has, i: wayland.Ids, p: wayland.Pictures, n: wayland.Now
+  ),
+}
+
+proc wayland.free(l: wayland.Link) {
+  match l {
+    link(fd, got, at, fds, gone, own, work, said, d, h, i, p, n) => {
+      if p.map != 0 {
+        let done = wayland.unmap(p.map, std.max(p.size, 0));
+      }
+      if p.file != 0 {
+        let done = wire.close(wire.int(p.file));
+      }
+      let done = wire.close(wire.int(fd));
+      wire.give(n.mem);
+      Str.drop(got);
+      vec.drain(fds, proc(f) => {
+        let done = wire.close(wire.int(f));
+      });
+      Str.drop(own);
+      Str.drop(work);
+      Str.drop(said);
+      desk.free(d)
+    },
+  }
+}
+
+// ----- Messages -----
+
+fn wayland.string(s: Str, ref x: Str) -> Str {
+  let s = Str.concat(wire.put(s, Str.len(x) + 1, 4), x);
+  wire.pad(text.push_byte(s, 0))
+}
+fn wayland.message(object: i64, op: i64, rest: Str) -> Str {
+  let head = wire.put(wire.put("", object, 4), i64.or(i64.shl(8 + Str.len(rest), 16), op), 4);
+  wire.join(head, rest)
+}
+// Sends messages.
+proc wayland.give(l: wayland.Link, s: Str) -> wayland.Link {
+  let ok = wire.send(l.fd, s);
+  Str.drop(s);
+  l with { gone = l.gone || !ok }
+}
+proc wayland.send(l: wayland.Link, object: i64, op: i64, rest: Str) -> wayland.Link {
+  wayland.give(l, wayland.message(object, op, rest))
+}
+// The head of a message with files, `struct msghdr`: `n` bytes at mem + 1024, and `extra` bytes at mem + 128 for the files.
+proc wayland.head(mem: i64, n: i64, extra: i64) {
+  let s = wire.put(wire.put("", 0, 8), 0, 8);
+  let s = wire.put(wire.put(wire.put(wire.put(s, mem + 64, 8), 1, 8), mem + 128, 8), extra, 8);
+  let s = wire.put(wire.put(s, 0, 8), 0, 8);
+  let s = wire.put(wire.put(s, mem + 1024, 8), n, 8);
+  wire.copy_text(mem, s, Str.len(s));
+  Str.drop(s)
+}
+// Sends a message, with a file that the other side can use then, too.
+proc wayland.send_file(
+  l: wayland.Link, object: i64, op: i64, rest: Str, file: i64
+) -> wayland.Link {
+  let s = wayland.message(object, op, rest);
+  let n = Str.len(s);
+  let mem = l.n.mem;
+  wayland.head(mem, n, 24);
+  let files = wire.put(
+    wire.put(wire.put(wire.put(wire.put("", 20, 8), 1, 4), 1, 4), file, 4), 0, 4
+  );
+  wire.copy_text(mem + 128, files, Str.len(files));
+  Str.drop(files);
+  wire.copy_text(mem + 1024, s, n);
+  Str.drop(s);
+  let sent = wayland.transmit(wire.int(l.fd), mem);
+  l with { gone = l.gone || sent != n }
+}
+
+proc wayland.copied(from: i64, n: i64) -> Str {
+  let n = std.max(n, 0);
+  Bytes.to_str(wayland.fetch(n, Bytes.new(n, 0), from, n))
+}
+proc wayland.turned(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  loop (v: vec.Vec(i64) = v, out: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if 0 < vec.len(v) {
+      match vec.take_last(v) { removed(v, x) => continue(v, vec.push(out, x)) }
+    } else {
+      vec.free(v);
+      break(out)
+    }
+  }
+}
+
+// Reads what is there.
+proc wayland.read(l: wayland.Link) -> wayland.Link {
+  let mem = l.n.mem;
+  wayland.head(mem, 65536, 512);
+  let n = wayland.receive(wire.int(l.fd), mem);
+  if n <= 0 {
+    l with { gone = true }
+  } else {
+    let s = wayland.copied(mem + 1024, n);
+    let head = wayland.copied(mem, 56);
+    let used = std.min(wire.get(head, 40, 8), 512);
+    Str.drop(head);
+    let files = wayland.copied(mem + 128, used);
+    let fds = loop (v: vec.Vec(i64) = vec.new(i64), i: i64 = 0) -> vec.Vec(i64) {
+      let long = wire.get(files, i, 8);
+      if used < i + 20 || long < 20 {
+        break(v)
+      } else {
+        let v = if wire.get(files, i + 8, 4) == 1 && wire.get(files, i + 12, 4) == 1 {
+          loop (v: vec.Vec(i64) = v, k: i64 = i + 16) -> vec.Vec(i64) {
+            if k + 4 <= i + long && k + 4 <= used {
+              continue(vec.push(v, wire.get(files, k, 4)), k + 4)
+            } else {
+              break(v)
+            }
+          }
+        } else {
+          v
+        };
+        continue(v, i + i64.and(long + 7, 0 - 8))
+      }
+    };
+    Str.drop(files);
+    let rest = text.slice(l.got, l.at, Str.len(l.got));
+    let l = l with { got = wire.instead(l.got, wire.join(rest, s)), at = 0 };
+    loop (l: wayland.Link = l, v: vec.Vec(i64) = wayland.turned(fds)) -> wayland.Link {
+      if 0 < vec.len(v) {
+        match vec.take_last(v) { removed(v, f) => continue(l with { fds = vec.push(l.fds, f) }, v) }
+      } else {
+        vec.free(v);
+        break(l)
+      }
+    }
+  }
+}
+type wayland.File : Own { file(l: wayland.Link, fd: i64) }
+// The next file that came, or -1.
+proc wayland.file(l: wayland.Link) -> wayland.File {
+  match l {
+    link(fd, got, at, fds, gone, own, work, said, d, h, i, p, n) => if vec.len(fds) == 0 {
+      wayland.File.file(
+        wayland.Link.link(fd, got, at, fds, gone, own, work, said, d, h, i, p, n), -1
+      )
+    } else {
+      match vec.remove(fds, 0) {
+        removed(fds, f) => wayland.File.file(
+          wayland.Link.link(fd, got, at, fds, gone, own, work, said, d, h, i, p, n), f
+        ),
+      }
+    },
+  }
+}
+
+proc wayland.tell(
+  l: wayland.Link, kind: i64, a: i64, b: i64, c: i64, d: i64, said: Str
+) -> wayland.Link {
+  l with { d = desk.tell(l.d, kind, a, b, c, d, said) }
+}
+
+type wayland.New : Own { new(l: wayland.Link, id: i64) }
+// Makes an object: `rest` comes after its number, `before` ahead of it.
+proc wayland.make(l: wayland.Link, object: i64, op: i64, before: Str, rest: Str) -> wayland.New {
+  let id = l.i.next;
+  let l = wayland.send(l, object, op, wire.join(wire.put(before, id, 4), rest));
+  wayland.New.new(l with { i = l.i with { next = id + 1 } }, id)
+}
+
+// ----- What the compositor says -----
+
+fn wayland.bound(was: wayland.Has, ref what: Str, n: i64) -> wayland.Has {
+  match what {
+    "wl_compositor" => was with { compositor = n },
+    "wl_shm" => was with { shm = n },
+    "wl_seat" => was with { seat = n },
+    "xdg_wm_base" => was with { base = n },
+    "zxdg_decoration_manager_v1" => was with { deco = n },
+    "wp_viewporter" => was with { views = n },
+    "wp_fractional_scale_manager_v1" => was with { fractions = n },
+    "wp_cursor_shape_manager_v1" => was with { shapes = n },
+    "wl_data_device_manager" => was with { clips = n },
+    _ => was with { inputs = n },
+  }
+}
+// Something that the compositor has. What is of use here is bound at once.
+proc wayland.global(l: wayland.Link, ref s: Str) -> wayland.Link {
+  let long = wire.get(s, 12, 4);
+  let what = text.slice(s, 16, 16 + long - 1);
+  let there = wire.get(s, 16 + i64.and(long + 3, 0 - 4), 4);
+  let most = match what {
+    "wl_compositor" => 4,
+    "wl_shm" => 1,
+    "wl_seat" => 5,
+    "xdg_wm_base" => 1,
+    "zxdg_decoration_manager_v1" => 1,
+    "wp_viewporter" => 1,
+    "wp_fractional_scale_manager_v1" => 1,
+    "wp_cursor_shape_manager_v1" => 1,
+    "wl_data_device_manager" => 3,
+    "zwp_text_input_manager_v3" => 1,
+    _ => 0,
+  };
+  if most == 0 || (Str.eq(what, "wl_seat") && l.h.seat != 0) {
+    Str.drop(what);
+    l
+  } else {
+    let n = l.i.next;
+    let s = wayland.string(wire.put("", wire.get(s, 8, 4), 4), what);
+    let s = wire.put(wire.put(s, std.min(there, most), 4), n, 4);
+    let h = wayland.bound(l.h, what, n);
+    Str.drop(what);
+    wayland.send(l with { h = h, i = l.i with { next = n + 1 } }, 2, 0, s)
+  }
+}
+
+// The seat has a pointer (1) and a keyboard (2), now or later.
+proc wayland.pointing(l: wayland.Link) -> wayland.Link {
+  let n = l.i.next;
+  let s = wayland.message(l.h.seat, 0, wire.put("", n, 4));
+  if l.h.shapes == 0 {
+    wayland.give(l with { i = l.i with { pointer = n, next = n + 1 } }, s)
+  } else {
+    let s = wire.join(s, wayland.message(l.h.shapes, 1, wire.put(wire.put("", n + 1, 4), n, 4)));
+    wayland.give(l with { i = l.i with { pointer = n, shape = n + 1, next = n + 2 } }, s)
+  }
+}
+proc wayland.typing(l: wayland.Link) -> wayland.Link {
+  let n = l.i.next;
+  let seat = l.h.seat;
+  wayland.send(l with { i = l.i with { keyboard = n, next = n + 1 } }, seat, 1, wire.put("", n, 4))
+}
+proc wayland.seated(l: wayland.Link, has: i64) -> wayland.Link {
+  let l = if i64.and(has, 1) != 0 && l.i.pointer == 0 { wayland.pointing(l) } else { l };
+  if i64.and(has, 2) != 0 && l.i.keyboard == 0 { wayland.typing(l) } else { l }
+}
+
+// A pointer for compositors that draw none themselves: rows of 12 signs, `#` black and `.` white.
+fn wayland.ARROW() -> Str {
+  "#           ##          #.#         #..#        #...#       #....#      #.....#     #......#    #.......#   #........#  #.....##### #..#..#     #.# #..#    ##  #..#    #    #..#        #..#         ##   "
+}
+proc wayland.pixels() -> Str {
+  let rows = wayland.ARROW();
+  let s = loop (s: Str = "", k: i64 = 0) -> Str {
+    if 204 <= k {
+      break(s)
+    } else {
+      let b = text.byte_at(rows, k);
+      let color = if b == 35 { 4278190080 } else if b == 46 { 4294967295 } else { 0 };
+      continue(wire.put(s, color, 4), k + 1)
+    }
+  };
+  Str.drop(rows);
+  s
+}
+// Makes a picture from `pool` and a surface with it; their numbers follow that of the pool.
+fn wayland.arrow_of(pool: i64, compositor: i64) -> Str {
+  let picture = pool + 1;
+  let surface = pool + 2;
+  let form = wire.put(wire.put(wire.put("", picture, 4), 0, 4), 12, 4);
+  let s = wayland.message(pool, 0, wire.put(wire.put(wire.put(form, 17, 4), 48, 4), 0, 4));
+  let s = wire.join(s, wayland.message(compositor, 0, wire.put("", surface, 4)));
+  let s = wire.join(s, wayland.message(surface, 1, wire.put(wire.put("", picture, 4), 0, 8)));
+  let all = wire.put(wire.put(wire.put("", 0, 8), 12, 4), 17, 4);
+  wire.join(wire.join(s, wayland.message(surface, 9, all)), wayland.message(surface, 6, ""))
+}
+proc wayland.arrow(l: wayland.Link) -> wayland.Link {
+  let file = wire.int(wayland.new_file("vow-pointer"));
+  let sized = wayland.set_size(file, 816);
+  let map = if sized == 0 { wayland.map(816, file) } else { -1 };
+  if map == -1 {
+    l
+  } else {
+    let s = wayland.pixels();
+    wire.copy_text(map, s, Str.len(s));
+    Str.drop(s);
+    let done = wayland.unmap(map, 816);
+    let pool = l.i.next;
+    let shm = l.h.shm;
+    let s = wayland.arrow_of(pool, l.h.compositor);
+    let l = wayland.send_file(l, shm, 0, wire.put(wire.put("", pool, 4), 816, 4), file);
+    let done = wire.close(file);
+    wayland.give(l with { i = l.i with { arrow = pool + 2, next = pool + 3 } }, s)
+  }
+}
+
+// `kind` as `shell.pointer` has it. It counts only while the pointer is in the window.
+proc wayland.cursor(l: wayland.Link, kind: i64) -> wayland.Link {
+  let l = l with { n = l.n with { kind = kind } };
+  let enter = l.n.enter;
+  if l.i.pointer == 0 || enter == 0 {
+    l
+  } else if l.i.shape != 0 {
+    let shape = match kind {
+      1 => 4,
+      2 => 9,
+      3 => 16,
+      4 => 17,
+      5 => 26,
+      6 => 27,
+      7 => 15,
+      _ => 1,
+    };
+    let device = l.i.shape;
+    wayland.send(l, device, 1, wire.put(wire.put("", enter, 4), shape, 4))
+  } else {
+    let l = if l.i.arrow == 0 { wayland.arrow(l) } else { l };
+    let pointer = l.i.pointer;
+    let arrow = l.i.arrow;
+    wayland.send(l, pointer, 0, wire.put(wire.put(wire.put("", enter, 4), arrow, 4), 0, 8))
+  }
+}
+
+// A number with 8 bits behind the point, in pixels of the screen.
+fn wayland.pixel(scale: f64, n: i64) -> i64 { f64.to_i64(f64.from_i64(n) *. scale /. 256.0) }
+
+fn wayland.pointer_ids(was: wayland.Now, scale: f64, op: i64, ref s: Str) -> wayland.Now {
+  let px = fn(at: i64) => wayland.pixel(scale, wire.signed(s, at, 4));
+  if op == 0 {
+    was with { enter = wire.get(s, 8, 4), x = px(16), y = px(20) }
+  } else if op == 2 {
+    was with { x = px(12), y = px(16) }
+  } else if op == 3 {
+    was with { serial = wire.get(s, 8, 4) }
+  } else if op == 6 {
+    was with { wheel = wire.get(s, 8, 4) == 0 }
+  } else {
+    was
+  }
+}
+proc wayland.pointed_at(
+  d: desk.Desk, op: i64, x: i64, y: i64, state: i64, wheel: Bool, ref s: Str
+) -> desk.Desk {
+  let a = desk.place(d.scale, x);
+  let b = desk.place(d.scale, y);
+  if op == 0 || op == 2 {
+    desk.tell(d, shell.MOVE(), a, b, 0, 0, "")
+  } else if op == 1 {
+    desk.tell(d, shell.LEAVE(), 0, 0, 0, 0, "")
+  } else if op == 3 {
+    let k = wire.get(s, 16, 4);
+    let n = if k == 272 { 1 } else if k == 273 { 3 } else { 0 };
+    desk.button(d, n, wire.get(s, 20, 4) == 1, x, y, state, wire.get(s, 12, 4))
+  } else if op == 4 {
+    // A wheel counts 10 or 15 for each notch.
+    let far = i64.shr_s(wire.signed(s, 16, 4), 2) * if wheel { 4 } else { 1 };
+    let down = wire.get(s, 12, 4) == 0;
+    desk.tell(d, shell.WHEEL(), a, b, if down { 0 } else { far }, if down { far } else { 0 }, "")
+  } else {
+    d
+  }
+}
+proc wayland.pointed(l: wayland.Link, op: i64, ref s: Str) -> wayland.Link {
+  let l = l with { n = wayland.pointer_ids(l.n, l.d.scale, op, s) };
+  let kind = l.n.kind;
+  let l = if op == 0 { wayland.cursor(l, kind) } else { l };
+  l with { d = wayland.pointed_at(l.d, op, l.n.x, l.n.y, l.n.state, l.n.wheel, s) }
+}
+
+fn wayland.repeats(sym: i64) -> Bool {
+  sym != 0 && !(65505 <= sym && sym <= 65518) && sym != 65027 && sym != 65406 && sym != 65407
+}
+// `again`: the key repeats.
+proc wayland.key_ids(was: wayland.Now, op: i64, again: Bool, ref s: Str) -> wayland.Now {
+  let n = wire.get(s, 8, 4);
+  let m = wire.get(s, 12, 4);
+  if op == 1 {
+    was with { serial = n }
+  } else if op == 2 {
+    was with { held = 0 }
+  } else if op == 3 {
+    let code = wire.get(s, 16, 4) + 8;
+    if wire.get(s, 20, 4) == 0 {
+      was with { held = if was.held == code { 0 } else { was.held } }
+    } else {
+      was with {
+        serial = n,
+        held = if again { code } else { was.held },
+        due = wire.now() + was.delay,
+      }
+    }
+  } else if op == 4 {
+    let state = i64.or(i64.or(m, wire.get(s, 16, 4)), wire.get(s, 20, 4));
+    was with { state = i64.or(i64.and(state, 255), i64.shl(wire.get(s, 24, 4), 13)) }
+  } else if op == 5 {
+    was with { rate = n, delay = m }
+  } else {
+    was
+  }
+}
+proc wayland.key_at(d: desk.Desk, op: i64, state: i64, ref s: Str) -> desk.Desk {
+  if op == 1 || op == 2 {
+    desk.tell(d with { dead = 0 }, shell.AWAKE(), 2 - op, 0, 0, 0, "")
+  } else if op == 3 && wire.get(s, 20, 4) != 0 {
+    let time = wire.get(s, 12, 4);
+    desk.key(d with { up = time - 1 }, wire.get(s, 16, 4) + 8, state, time)
+  } else {
+    d
+  }
+}
+// What the keys type, from the file `f` with `n` bytes.
+proc wayland.keymap(d: desk.Desk, f: i64, n: i64) -> desk.Desk {
+  let at = if f < 0 || n <= 0 { -1 } else { wayland.map_to_read(n, wire.int(f)) };
+  if at == -1 {
+    d
+  } else {
+    let all = wayland.copied(at, n);
+    let done = wayland.unmap(at, std.max(n, 0));
+    let k = keymap.read(all);
+    Str.drop(all);
+    d with { keys = desk.new_keys(d.keys, k), least = 8, per = keymap.PER() }
+  }
+}
+proc wayland.keyed(l: wayland.Link, op: i64, ref s: Str) -> wayland.Link {
+  if op == 0 {
+    match wayland.file(l) {
+      file(l, f) => {
+        let n = if wire.get(s, 8, 4) == 1 { wire.get(s, 12, 4) } else { 0 };
+        let l = l with { d = wayland.keymap(l.d, f, n) };
+        if 0 <= f {
+          let done = wire.close(wire.int(f));
+        }
+        l
+      },
+    }
+  } else {
+    let again = l.n.rate != 0 && wayland.repeats(desk.sym(l.d, wire.get(s, 16, 4) + 8, 0));
+    let n = wayland.key_ids(l.n, op, again, s);
+    l with { n = n, d = wayland.key_at(l.d, op, n.state, s) }
+  }
+}
+
+// The size in the units of the layout, and with it that in pixels.
+fn wayland.sized(l: wayland.Link, wide: i64, high: i64, scale: f64) -> wayland.Link {
+  let px = fn(n: i64) => std.max(f64.to_i64(f64.from_i64(n) *. scale +. 0.5), 1);
+  l with {
+    n = l.n with { wide = wide, high = high },
+    d = l.d with { scale = scale, wide = px(wide), high = px(high) },
+  }
+}
+// Tells the loop that the picture has to be shown.
+proc wayland.again(l: wayland.Link) -> wayland.Link {
+  wayland.tell(l, desk.EXPOSED(), 0, 0, 0, 0, "")
+}
+
+// Another program wants the text that was copied here.
+proc wayland.hand_over(l: wayland.Link) -> wayland.Link {
+  match wayland.file(l) {
+    file(l, f) => {
+      if 0 <= f {
+        wire.children();
+        // Another process writes: who asked may take their time, or be gone.
+        if wire.fork() == 0 {
+          let done = wire.write_all(f, l.own);
+          wire.exit(0)
+        }
+        let done = wire.close(wire.int(f));
+      }
+      l
+    },
+  }
+}
+fn wayland.offered(i: wayland.Ids, offer: i64, texts: i64) -> wayland.Ids {
+  i with { offer = offer, texts = texts }
+}
+// The clipboard, from our side (`source`) and from that of others.
+proc wayland.clipped(l: wayland.Link, object: i64, op: i64, ref s: Str) -> wayland.Link {
+  let n = wire.get(s, 8, 4);
+  if object == l.i.source {
+    if op == 1 {
+      wayland.hand_over(l)
+    } else if op == 2 {
+      l with { n = l.n with { owns = false }, i = l.i with { source = 0 } }
+    } else {
+      l
+    }
+  } else {
+    let texts = if object == l.i.device {
+      if op == 0 { 0 } else { l.i.texts }
+    } else {
+      let kind = text.slice(s, 12, 12 + n - 1);
+      let bit = match kind {
+        "text/plain;charset=utf-8" => 1,
+        "UTF8_STRING" => 2,
+        "text/plain" => 4,
+        _ => 0,
+      };
+      Str.drop(kind);
+      i64.or(l.i.texts, bit)
+    };
+    // 0 a new one, 5 the one that counts from now on.
+    let offer = if object == l.i.device && (op == 0 || op == 5) { n } else { l.i.offer };
+    l with { i = wayland.offered(l.i, offer, texts) }
+  }
+}
+
+// The input method. What it says counts when it says that it is done.
+proc wayland.written(l: wayland.Link) -> wayland.Link {
+  let l = if Str.len(l.said) == 0 {
+    l
+  } else {
+    let s = Str.clone(l.said);
+    wayland.tell(l with { said = text.clear(l.said) }, shell.TYPED(), 0, 0, 0, 0, s)
+  };
+  // Nothing is worked on: that has to be said once.
+  let n = wire.get(l.work, 0, 4);
+  let work = text.slice(l.work, 4, Str.len(l.work));
+  wayland.tell(l with { work = text.clear(l.work) }, shell.WORKED(), n, 0, 0, 0, work)
+}
+// What the message has as a text; with `at` the place of the caret in it comes first.
+fn wayland.says(ref s: Str, at: Bool) -> Str {
+  let long = wire.get(s, 8, 4);
+  let said = if long == 0 { "" } else { text.slice(s, 12, 12 + long - 1) };
+  if at {
+    let k = wire.signed(s, 12 + i64.and(long + 3, 0 - 4), 4);
+    let n = if k < 0 { Str.len(said) } else { std.min(k, Str.len(said)) };
+    wire.join(wire.put("", n, 4), said)
+  } else {
+    said
+  }
+}
+proc wayland.leaves(l: wayland.Link) -> wayland.Link {
+  let input = l.i.input;
+  let end = wire.join(wayland.message(input, 2, ""), wayland.message(input, 7, ""));
+  wayland.give(l with { n = l.n with { caret = 0, typing = false } }, end)
+}
+proc wayland.inputs(l: wayland.Link, op: i64, ref s: Str) -> wayland.Link {
+  if op == 2 {
+    l with { work = wire.instead(l.work, wayland.says(s, true)) }
+  } else if op == 3 {
+    l with { said = wire.instead(l.said, wayland.says(s, false)) }
+  } else if op == 5 {
+    wayland.written(l)
+  } else if op == 0 {
+    // Only from now on it hears what is wanted.
+    wayland.again(l with { n = l.n with { caret = -1, typing = false } })
+  } else if op == 1 {
+    wayland.leaves(l)
+  } else {
+    l
+  }
+}
+
+// The compositor has decided on the size. It counts from the next picture on, also when that is no other one.
+proc wayland.settled(l: wayland.Link, serial: i64) -> wayland.Link {
+  let shell = l.i.shell;
+  let l = wayland.again(l with { n = l.n with { ready = true }, p = l.p with { waits = true } });
+  wayland.send(l, shell, 4, wire.put("", serial, 4))
+}
+proc wayland.resized(l: wayland.Link, w: i64, h: i64) -> wayland.Link {
+  let wide = if w == 0 { l.n.wide } else { w };
+  let high = if h == 0 { l.n.high } else { h };
+  let scale = l.d.scale;
+  wayland.sized(l, wide, high, scale)
+}
+proc wayland.finer(l: wayland.Link, n: i64) -> wayland.Link {
+  let wide = l.n.wide;
+  let high = l.n.high;
+  wayland.sized(l, wide, high, f64.from_i64(std.max(std.min(n, 960), 60)) /. 120.0)
+}
+// The compositor has read a picture. There may be one that waits.
+proc wayland.released(l: wayland.Link, first: Bool) -> wayland.Link {
+  let p = l.p;
+  let l = l with { p = p with { busya = p.busya && !first, busyb = p.busyb && first } };
+  if p.waits { wayland.again(l) } else { l }
+}
+proc wayland.shown(l: wayland.Link, object: i64, op: i64, ref s: Str) -> wayland.Link {
+  let n = wire.get(s, 8, 4);
+  if object == l.i.shell {
+    wayland.settled(l, n)
+  } else if object == l.i.top {
+    if op == 1 {
+      wayland.tell(l, desk.CLOSE(), 0, 0, 0, 0, "")
+    } else if op == 0 {
+      wayland.resized(l, n, wire.get(s, 12, 4))
+    } else {
+      l
+    }
+  } else if object == l.i.fraction {
+    wayland.finer(l, n)
+  } else {
+    let first = object == l.p.a;
+    wayland.released(l, first)
+  }
+}
+
+proc wayland.heard(l: wayland.Link, ref s: Str) -> wayland.Link {
+  let object = wire.get(s, 0, 4);
+  let op = i64.and(wire.get(s, 4, 4), 65535);
+  if object == 1 {
+    if op == 0 {
+      let long = wire.get(s, 16, 4);
+      let why = text.slice(s, 20, 20 + long - 1);
+      io.eprint_line($"the compositor says: {why}");
+      Str.drop(why);
+      l with { gone = true }
+    } else {
+      l
+    }
+  } else if object == 2 {
+    if op == 0 { wayland.global(l, s) } else { l }
+  } else if object == l.i.asked {
+    l with { i = l.i with { answered = object } }
+  } else if object == l.h.base {
+    wayland.send(l, object, 3, wire.put("", wire.get(s, 8, 4), 4))
+  } else if object == l.h.seat {
+    if op == 0 { wayland.seated(l, wire.get(s, 8, 4)) } else { l }
+  } else if object == l.i.pointer {
+    wayland.pointed(l, op, s)
+  } else if object == l.i.keyboard {
+    wayland.keyed(l, op, s)
+  } else if object == l.i.shell || object == l.i.top || object == l.i.fraction
+    || (op == 0 && (object == l.p.a || object == l.p.b)) {
+    wayland.shown(l, object, op, s)
+  } else if object == l.i.source || object == l.i.device || (object == l.i.offer && op == 0) {
+    wayland.clipped(l, object, op, s)
+  } else if object == l.i.input {
+    wayland.inputs(l, op, s)
+  } else {
+    l
+  }
+}
+
+proc wayland.sort(l: wayland.Link) -> wayland.Link {
+  loop (l: wayland.Link = l) -> wayland.Link {
+    let left = Str.len(l.got) - l.at;
+    let n = wire.get(l.got, l.at + 6, 2);
+    if left < 8 || left < n || l.gone {
+      break(l)
+    } else if n < 8 {
+      break(l with { gone = true })
+    } else {
+      let s = text.slice(l.got, l.at, l.at + n);
+      let l = wayland.heard(l with { at = l.at + n }, s);
+      Str.drop(s);
+      continue(l)
+    }
+  }
+}
+
+// Until the compositor has done all that it was asked for, and said what it has to say.
+proc wayland.sync(l: wayland.Link) -> wayland.Link {
+  match wayland.make(l, 1, 0, "", "") {
+    new(l, n) => loop (l: wayland.Link = l with { i = l.i with { asked = n } }) -> wayland.Link {
+      let l = wayland.sort(l);
+      if l.gone || l.i.answered == n { break(l) } else { continue(wayland.read(l)) }
+    },
+  }
+}
+
+// Waits at most `ms` milliseconds for something to happen, or until the bell rings; below 0 for ever. A key that is held down types again.
+proc wayland.poll(l: wayland.Link, bell: i64, ms: i64) -> wayland.Link {
+  let l = wayland.sort(l);
+  let rest = std.max(l.n.due - wire.now(), 0);
+  let ms = if l.n.held == 0 { ms } else if ms < 0 { rest } else { std.min(ms, rest) };
+  let l = if vec.len(l.d.out) != 0 || l.gone || !wire.wait(l.fd, bell, ms) {
+    l
+  } else {
+    wayland.sort(wayland.read(l))
+  };
+  if l.gone {
+    wayland.tell(l, desk.CLOSE(), 0, 0, 0, 0, "")
+  } else if l.n.held != 0 && l.n.due <= wire.now() {
+    let code = l.n.held;
+    let state = l.n.state;
+    let next = wire.now() + i64.div(1000, std.max(l.n.rate, 1));
+    let l = l with { n = l.n with { due = next } };
+    // The same key at the time when it went up: that is how X11 says it.
+    l with { d = desk.key(l.d with { up = 1 }, code, state, 1) }
+  } else {
+    l
+  }
+}
+
+type wayland.Events : Own { events(l: wayland.Link, out: vec.Vec(Str)) }
+// Takes what has happened.
+proc wayland.events(l: wayland.Link) -> wayland.Events {
+  match l {
+    link(fd, got, at, fds, gone, own, work, said, d, h, i, p, n) => match desk.events(d) {
+      events(d, out) => wayland.Events.events(
+        wayland.Link.link(fd, got, at, fds, gone, own, work, said, d, h, i, p, n), out
+      ),
+    },
+  }
+}
+
+// ----- What the window shows -----
+
+// Gives the memory of the pictures back.
+proc wayland.empty(l: wayland.Link) -> wayland.Link {
+  let p = l.p;
+  if p.pool == 0 {
+    l
+  } else {
+    let done = wayland.unmap(p.map, std.max(p.size, 0));
+    let done = wire.close(wire.int(p.file));
+    let s = wire.join(wayland.message(p.a, 0, ""), wayland.message(p.b, 0, ""));
+    let p = p with { pool = 0, map = 0, file = 0, a = 0, b = 0 };
+    wayland.give(l with { p = p }, wire.join(s, wayland.message(l.p.pool, 1, "")))
+  }
+}
+// Two pictures from `pool`, whose numbers follow its own.
+fn wayland.pictures(pool: i64, w: i64, h: i64) -> Str {
+  let one = fn(id: i64, at: i64) => {
+    let form = wire.put(wire.put(wire.put(wire.put("", id, 4), at, 4), w, 4), h, 4);
+    wayland.message(pool, 0, wire.put(wire.put(form, w * 4, 4), 1, 4))
+  };
+  wire.join(one(pool + 1, 0), one(pool + 2, w * h * 4))
+}
+fn wayland.roomy(
+  was: wayland.Pictures, pool: i64, map: i64, size: i64, file: i64, w: i64, h: i64
+) -> wayland.Pictures {
+  let all = paint.Area.area(0, 0, w, h);
+  was with {
+    pool = pool,
+    a = pool + 1,
+    b = pool + 2,
+    map = map,
+    size = size,
+    file = file,
+    busya = false,
+    busyb = false,
+    lacksa = all,
+    lacksb = all,
+    hurt = all,
+    bufw = w,
+    bufh = h,
+  }
+}
+// Other memory for two pictures of this size.
+proc wayland.room(l: wayland.Link, w: i64, h: i64) -> wayland.Link {
+  let l = wayland.empty(l);
+  let both = std.max(w * h * 8, 0);
+  let file = wire.int(wayland.new_file("vow"));
+  let sized = wayland.set_size(file, both);
+  let map = if sized == 0 { wayland.map(both, file) } else { -1 };
+  if map == -1 {
+    io.eprint_line("there is no memory for a picture");
+    l with { gone = true }
+  } else {
+    let pool = l.i.next;
+    let shm = l.h.shm;
+    let l = l with {
+      i = l.i with { next = pool + 3 },
+      p = wayland.roomy(l.p, pool, map, both, file, w, h),
+    };
+    let l = wayland.send_file(l, shm, 0, wire.put(wire.put("", pool, 4), both, 4), file);
+    wayland.give(l, wayland.pictures(pool, w, h))
+  }
+}
+
+// A part of the canvas is new.
+proc wayland.show(l: wayland.Link, ref c: paint.Canvas, a: paint.Area) -> wayland.Link {
+  let l = if c.w != l.p.bufw || c.h != l.p.bufh { wayland.room(l, c.w, c.h) } else { l };
+  let a = paint.meet(a, paint.all(c));
+  if paint.is_empty(a) {
+    l
+  } else {
+    let p = l.p;
+    l with {
+      p = p with {
+        lacksa = paint.join(p.lacksa, a),
+        lacksb = paint.join(p.lacksb, a),
+        hurt = paint.join(p.hurt, a),
+        waits = true,
+      },
+    }
+  }
+}
+
+// Copies a part of the canvas to the picture at `to`.
+proc wayland.fill(to: i64, ref c: paint.Canvas, a: paint.Area) {
+  let wide = std.max((a.x1 - a.x0) * 4, 0);
+  let from = wire.address(c.n, c.px);
+  loop (y: i64 = a.y0) -> Unit {
+    if a.y1 <= y {
+      break(Unit.unit)
+    } else {
+      let at = (y * c.w + a.x0) * 4;
+      wire.copy(to + at, from + at, wide);
+      continue(y + 1)
+    }
+  }
+}
+// What makes the compositor show `picture`; `h` is new in it.
+fn wayland.shows(surface: i64, picture: i64, h: paint.Area) -> Str {
+  let s = wayland.message(surface, 1, wire.put(wire.put("", picture, 4), 0, 8));
+  let size = wire.put(wire.put("", h.x1 - h.x0, 4), h.y1 - h.y0, 4);
+  wire.join(
+    s, wayland.message(surface, 9, wire.join(wire.put(wire.put("", h.x0, 4), h.y0, 4), size))
+  )
+}
+fn wayland.given(was: wayland.Pictures, first: Bool) -> wayland.Pictures {
+  let none = paint.nothing();
+  was with {
+    waits = false,
+    hurt = none,
+    last = if first { 1 } else { 2 },
+    busya = was.busya || first,
+    busyb = was.busyb || !first,
+    lacksa = if first { none } else { was.lacksa },
+    lacksb = if first { was.lacksb } else { none },
+  }
+}
+// Gives the compositor all that is new. When it still reads both pictures, this waits until it has read one.
+proc wayland.present(l: wayland.Link, ref c: paint.Canvas) -> wayland.Link {
+  let fits = c.w == l.d.wide && c.h == l.d.high && c.w == l.p.bufw && c.h == l.p.bufh;
+  if l.gone || !l.p.waits || l.p.pool == 0 || (l.p.busya && l.p.busyb) || !fits {
+    l
+  } else {
+    let first = !l.p.busya;
+    if first {
+      wayland.fill(l.p.map, c, l.p.lacksa)
+    } else {
+      wayland.fill(l.p.map + c.w * c.h * 4, c, l.p.lacksb)
+    }
+    let s = wayland.shows(l.i.surface, if first { l.p.a } else { l.p.b }, l.p.hurt);
+    let s = if l.i.view == 0 {
+      s
+    } else {
+      wire.join(s, wayland.message(l.i.view, 2, wire.put(wire.put("", l.n.wide, 4), l.n.high, 4)))
+    };
+    let s = wire.join(s, wayland.message(l.i.surface, 6, ""));
+    wayland.give(l with { p = wayland.given(l.p, first) }, s)
+  }
+}
+
+proc wayland.title(l: wayland.Link, ref s: Str) -> wayland.Link {
+  let top = l.i.top;
+  wayland.send(l, top, 2, wayland.string("", s))
+}
+
+// What it takes to say that the text of the object `source` is the clipboard now.
+proc wayland.offers(source: i64, device: i64, serial: i64) -> Str {
+  let kind = fn(s: Str) => {
+    let r = wayland.message(source, 0, wayland.string("", s));
+    Str.drop(s);
+    r
+  };
+  let s = wire.join(kind("text/plain;charset=utf-8"), kind("UTF8_STRING"));
+  let s = wire.join(s, kind("text/plain"));
+  wire.join(s, wayland.message(device, 1, wire.put(wire.put("", source, 4), serial, 4)))
+}
+proc wayland.offer(l: wayland.Link) -> wayland.Link {
+  let clips = l.h.clips;
+  let source = l.i.next;
+  let s = wayland.message(clips, 0, wire.put("", source, 4));
+  let s = wire.join(s, wayland.offers(source, l.i.device, l.n.serial));
+  wayland.give(l with { i = l.i with { source = source, next = source + 1 } }, s)
+}
+proc wayland.copy(l: wayland.Link, ref s: Str) -> wayland.Link {
+  let l = l with { own = Str.concat(text.clear(l.own), s), n = l.n with { owns = true } };
+  if l.i.device == 0 { l } else { wayland.offer(l) }
+}
+proc wayland.paste(l: wayland.Link) -> wayland.Link {
+  if l.n.owns {
+    let s = Str.clone(l.own);
+    wayland.tell(l, shell.PASTED(), 0, 0, 0, 0, s)
+  } else if l.i.offer == 0 || l.i.texts == 0 {
+    l
+  } else {
+    let kind = if i64.and(l.i.texts, 1) != 0 {
+      "text/plain;charset=utf-8"
+    } else if i64.and(l.i.texts, 2) != 0 {
+      "UTF8_STRING"
+    } else {
+      "text/plain"
+    };
+    let got(result, p) = wire.pipe();
+    if result != 0 {
+      Str.drop(kind);
+      l
+    } else {
+      let l = wayland.send_file(l, l.i.offer, 1, wayland.string("", kind), p.to);
+      Str.drop(kind);
+      let done = wire.close(p.to);
+      // A program that says nothing for a second has nothing to say.
+      let s = loop (s: Str = "") -> Str {
+        if 16777216 < Str.len(s) || !wire.ready(p.from, 1000) {
+          break(s)
+        } else {
+          let part = wire.read_part(p.from);
+          let ended = Str.len(part) == 0;
+          let s = wire.join(s, part);
+          if ended { break(s) } else { continue(s) }
+        }
+      };
+      let done = wire.close(p.from);
+      if Str.len(s) == 0 {
+        Str.drop(s);
+        l
+      } else {
+        wayland.tell(l, shell.PASTED(), 0, 0, 0, 0, s)
+      }
+    }
+  }
+}
+
+// The field at the caret `x`, `y`, `high` in pixels of the layout gets what the input method types; `high` 0: there is none.
+proc wayland.write_at(l: wayland.Link, x: i64, y: i64, high: i64) -> wayland.Link {
+  let input = l.i.input;
+  let place = i64.or(i64.and(x, 1048575), i64.shl(i64.and(y, 1048575), 20));
+  let caret = i64.or(place, i64.shl(high, 40));
+  if input == 0 || l.n.caret == caret {
+    l
+  } else {
+    let on = high != 0;
+    let s = if on == l.n.typing { "" } else { wayland.message(input, if on { 1 } else { 2 }, "") };
+    let s = if on {
+      let area = wire.put(wire.put(wire.put(wire.put("", x, 4), y, 4), 1, 4), high, 4);
+      wire.join(s, wayland.message(input, 6, area))
+    } else {
+      s
+    };
+    let s = wire.join(s, wayland.message(input, 7, ""));
+    wayland.give(l with { n = l.n with { caret = caret, typing = on } }, s)
+  }
+}
+
+// ----- The window -----
+
+type wayland.Opened : Own { ok(l: wayland.Link), error(why: Str) }
+
+// The clipboard and the input method of the seat.
+proc wayland.device(l: wayland.Link) -> wayland.Link {
+  let clips = l.h.clips;
+  if clips == 0 || l.h.seat == 0 {
+    l
+  } else {
+    let seat = wire.put("", l.h.seat, 4);
+    match wayland.make(l, clips, 1, "", seat) {
+      new(l, n) => l with { i = l.i with { device = n } },
+    }
+  }
+}
+proc wayland.input(l: wayland.Link) -> wayland.Link {
+  let inputs = l.h.inputs;
+  if inputs == 0 || l.h.seat == 0 {
+    l
+  } else {
+    let seat = wire.put("", l.h.seat, 4);
+    match wayland.make(l, inputs, 1, "", seat) {
+      new(l, n) => l with { i = l.i with { input = n } },
+    }
+  }
+}
+proc wayland.box(l: wayland.Link) -> wayland.Link {
+  let compositor = l.h.compositor;
+  let base = l.h.base;
+  let new(l, surface) = wayland.make(l, compositor, 0, "", "");
+  let new(l, box) = wayland.make(l, base, 2, "", wire.put("", surface, 4));
+  let new(l, top) = wayland.make(l, box, 1, "", "");
+  l with { i = l.i with { surface = surface, shell = box, top = top } }
+}
+proc wayland.named(l: wayland.Link, ref name: Str) -> wayland.Link {
+  let top = l.i.top;
+  let l = wayland.send(wayland.title(l, name), top, 3, wayland.string("", name));
+  wayland.send(l, top, 8, wire.put(wire.put("", 280, 4), 200, 4))
+}
+proc wayland.bar(l: wayland.Link) -> wayland.Link {
+  let deco = l.h.deco;
+  if deco == 0 {
+    l
+  } else {
+    let top = wire.put("", l.i.top, 4);
+    match wayland.make(l, deco, 1, "", top) {
+      new(l, n) => wayland.send(l, n, 1, wire.put("", 2, 4)),
+    }
+  }
+}
+// Parts of a pixel need both, viewporter and fractional-scale.
+proc wayland.fine(l: wayland.Link) -> wayland.Link {
+  let views = l.h.views;
+  let fractions = l.h.fractions;
+  if views == 0 || fractions == 0 {
+    l
+  } else {
+    let surface = l.i.surface;
+    let new(l, view) = wayland.make(l, views, 1, "", wire.put("", surface, 4));
+    let new(l, fraction) = wayland.make(l, fractions, 1, "", wire.put("", surface, 4));
+    l with { i = l.i with { view = view, fraction = fraction } }
+  }
+}
+proc wayland.begin(l: wayland.Link, ref name: Str, wide: i64, high: i64) -> wayland.Link {
+  let l = wayland.box(wayland.input(wayland.device(l)));
+  let l = wayland.fine(wayland.bar(wayland.named(l, name)));
+  let l = wayland.sized(l, wide, high, 1.0);
+  let surface = l.i.surface;
+  let l = wayland.sync(wayland.send(l, surface, 6, ""));
+  loop (l: wayland.Link = l) -> wayland.Link {
+    if l.gone || l.n.ready { break(l) } else { continue(wayland.sort(wayland.read(l))) }
+  }
+}
+
+// A window of `wide` by `high` pixels of the layout, at the socket `path`. `alone`: X11 is not there. With it, a compositor that draws no title bars is left to it, as it draws them for X11.
+proc wayland.open(
+  ref path: Str, ref name: Str, wide: i64, high: i64, alone: Bool
+) -> wayland.Opened {
+  let fd = wire.open(path, false);
+  if fd < 0 {
+    wayland.Opened.error($"nothing answers at {path}")
+  } else {
+    let none = paint.nothing();
+    let l = wayland.Link.link(
+      fd, "", 0, vec.new(i64), false, "", "", "", desk.new(),
+      wayland.Has.has(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      wayland.Ids.ids(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      wayland.Pictures.pictures(0, 0, 0, 0, 0, 0, false, false, none, none, none, 0, 0, 0, false),
+      wayland.Now.now(
+        false, wide, high, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, false, 0, wire.room(70000)
+      ),
+    );
+    let l = wayland.sync(wayland.send(l, 1, 1, wire.put("", 2, 4)));
+    if l.gone || l.h.compositor == 0 || l.h.shm == 0 || l.h.base == 0 {
+      wayland.free(l);
+      wayland.Opened.error($"the compositor at {path} lacks what a window needs")
+    } else if l.h.deco == 0 && !alone {
+      wayland.free(l);
+      wayland.Opened.error("the compositor draws no title bars")
+    } else {
+      let l = wayland.begin(l, name, wide, high);
+      if l.gone {
+        wayland.free(l);
+        wayland.Opened.error($"the compositor at {path} has ended the connection")
+      } else {
+        wayland.Opened.ok(l)
+      }
+    }
+  }
+}
+
+// ----- For tests -----
+
+// As if this had come from the compositor: 4 and 5 a button, 6 the pointer, 2 and 3 a key, as for `x11.fake`.
+proc wayland.fake(
+  l: wayland.Link, kind: i64, detail: i64, x: i64, y: i64, state: i64, time: i64
+) -> wayland.Link {
+  let scale = l.d.scale;
+  let px = fn(n: i64) => f64.to_i64(f64.from_i64(n) *. scale);
+  if kind == 2 {
+    l with { d = desk.key(l.d with { up = time - 1 }, detail, state, time) }
+  } else if kind == 4 || kind == 5 {
+    l with { d = desk.button(l.d, detail, kind == 4, px(x), px(y), state, time) }
+  } else if kind == 6 {
+    wayland.tell(l, shell.MOVE(), x * 64, y * 64, 0, 0, "")
+  } else {
+    l
+  }
+}
+proc wayland.resize(l: wayland.Link, wide: i64, high: i64) -> wayland.Link {
+  let scale = l.d.scale;
+  wayland.sized(l, wide, high, scale)
+}
+
+type wayland.Shot : Own { shot(l: wayland.Link, c: paint.Canvas) }
+// The picture that the compositor was given last.
+proc wayland.shot(l: wayland.Link) -> wayland.Shot {
+  let c = paint.canvas(l.p.bufw, l.p.bufh, 0);
+  if l.p.map != 0 && c.n * 2 <= l.p.size {
+    wire.copy(
+      wire.address(c.n, c.px), l.p.map + if l.p.last == 2 { c.n } else { 0 }, std.max(c.n, 0)
+    )
+  }
+  wayland.Shot.shot(l, c)
+}

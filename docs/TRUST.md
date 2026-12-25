@@ -18,7 +18,7 @@ Also trusted:
 - The parser and what it rewrites. Both checkers see its output, so a mistake there is a mistake for both.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
-- In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A mistake in one of them can read or write
+- In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of the library, and `vow check --window` lists them. A mistake in one of them can read or write
   anywhere.
 - In a library for C (`vow build --emit`): whoever calls it. A function tests its conditions where a program can test them; the header lists the others.
 - Whoever can write to the directory `.vow-cache`, which says what was checked already. `vow check --no-cache` checks everything again.

@@ -163,3 +163,52 @@ proc wire.back_first(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) {
     }
   }
 }
+
+// ----- Other processes -----
+
+extern "C" proc wire.children(signal: c.is(17), how: c.is(1)) -> c.address = "c" "signal";
+extern "C" proc wire.fork() -> c.int = "c" "fork";
+extern "C" proc wire.exit(code: c.int) = "c" "_exit";
+
+extern "C" type wire.Pipe { pipe(from: c.int, to: c.int) }
+extern "C" proc wire.pipe(p: c.out(wire.Pipe)) -> c.int = "c" "pipe";
+extern "C" proc wire.write(fd: c.int, ref s: Str, n: c.size) -> c.long
+  where 0 <= n && n <= Str.len(s) = "c" "write";
+extern "C" proc wire.read_some(
+  ghost n: i64, fd: c.int, b: c.inout(Bytes(n)), many: c.size
+) -> c.long
+  where 0 <= many && many <= n = "c" "read";
+
+proc wire.write_all(to: i64, ref s: Str) -> Bool {
+  loop (s: Str = Str.clone(s)) -> Bool {
+    let n = if Str.len(s) == 0 { 0 } else { wire.write(wire.int(to), s, Str.len(s)) };
+    let rest = text.slice(s, std.max(n, 0), Str.len(s));
+    Str.drop(s);
+    if n <= 0 {
+      Str.drop(rest);
+      break(n == 0)
+    } else {
+      continue(rest)
+    }
+  }
+}
+
+// What is there, or "" at the end.
+proc wire.read_part(from: i64) -> Str {
+  let got(result, b) = wire.read_some(65536, wire.int(from), Bytes.new(65536, 0), 65536);
+  let all = Bytes.to_str(b);
+  let part = text.slice(all, 0, std.max(result, 0));
+  Str.drop(all);
+  part
+}
+// Whether there is something to read, or the other side has ended, within `ms` milliseconds.
+proc wire.ready(fd: i64, ms: i64) -> Bool { wire.wait(fd, fd, ms) }
+// All that the other process says until its end.
+proc wire.read_all(from: i64) -> Str {
+  loop (s: Str = "") -> Str {
+    let part = wire.read_part(from);
+    let ended = Str.len(part) == 0;
+    let s = wire.join(s, part);
+    if ended { break(s) } else { continue(s) }
+  }
+}

@@ -1,0 +1,185 @@
+// What the windows of X11 and Wayland share: the keyboard and what its keys type, presses that follow each other, and what has happened until the program hears of it. No program can import it.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/float.vow";
+import "std/ui/shell.vow";
+import "std/ui/wire.vow";
+import "std/ui/keys.vow";
+
+fn desk.CLOSE() -> i64 { 200 } // the user closes the window
+fn desk.EXPOSED() -> i64 { 201 } // x | y << 32, width | height << 32, in pixels of the screen
+fn desk.PRESSED() -> i64 { 202 } // the length of the name, 1 when it is held down; the text is the name and then what the key types
+
+// `out`: events for the program. `keys`: `per` numbers for each key from `least` on: the first two of the first layout, the first two of the second one, and the third and fourth level of the first one.
+// `scale`: pixels of the screen for one of the layout; `wide`, `high`: the window in pixels of the screen. `last*`: the press before. `up`: when the last key went up. `dead`: a mark that waits for its letter.
+type desk.Desk : Own {
+  desk(
+    out: vec.Vec(Str), keys: vec.Vec(i64), least: i64, per: i64, scale: f64, wide: i64, high: i64,
+    lasttime: i64, lastx: i64, lasty: i64, lastkey: i64, times: i64, up: i64, dead: i64
+  ),
+}
+proc desk.new() -> desk.Desk {
+  desk.Desk.desk(vec.new(Str), vec.new(i64), 8, 1, 1.0, 0, 0, -9999, 0, 0, 0, 0, 0, 0)
+}
+proc desk.free(d: desk.Desk) {
+  match d {
+    desk(
+      out, keys, least, per, scale, wide, high, lasttime, lastx, lasty, lastkey, times, up, dead
+    ) => {
+      vec.free_all(out, fn(s) => Str.drop(s));
+      vec.drop(keys)
+    },
+  }
+}
+type desk.Events : Own { events(d: desk.Desk, out: vec.Vec(Str)) }
+// Takes what has happened.
+proc desk.events(d: desk.Desk) -> desk.Events {
+  match d {
+    desk(
+      out, keys, least, per, scale, wide, high, lasttime, lastx, lasty, lastkey, times, up, dead
+    ) => desk.Events.events(
+      desk.Desk.desk(
+        vec.new(Str), keys, least, per, scale, wide, high, lasttime, lastx, lasty, lastkey, times,
+        up, dead
+      ),
+      out
+    ),
+  }
+}
+fn desk.new_keys(old: vec.Vec(i64), new: vec.Vec(i64)) -> vec.Vec(i64) {
+  vec.drop(old);
+  new
+}
+
+proc desk.tell(d: desk.Desk, kind: i64, a: i64, b: i64, c: i64, e: i64, said: Str) -> desk.Desk {
+  d with { out = vec.push(d.out, shell.event(kind, wire.now(), a, b, c, e, said)) }
+}
+// Pixels of the screen in 64ths of one of the layout.
+fn desk.place(scale: f64, n: i64) -> i64 { f64.to_i64(f64.from_i64(n) *. 64.0 /. scale) }
+
+fn desk.sym(ref d: desk.Desk, code: i64, i: i64) -> i64 {
+  let at = (code - d.least) * d.per + i;
+  if 0 <= at && at < vec.len(d.keys) && 0 <= i && i < d.per { d.keys[at] } else { 0 }
+}
+fn desk.is_letter(c: i64) -> Bool { (97 <= c && c <= 122) || (223 <= c && c != 247) }
+// What the key types with this state: Shift 1, Caps Lock 2, Num Lock 16, the third level 128, and the group in the bits 13 and 14.
+fn desk.level(ref d: desk.Desk, code: i64, state: i64) -> i64 {
+  let has = fn(bit: i64) => i64.and(state, bit) != 0;
+  let second = has(24576) && 2 < d.per;
+  let col = if has(128) && second && 6 < d.per && desk.sym(d, code, 6) != 0 {
+    6
+  } else if has(128) && 4 < d.per {
+    4
+  } else if second {
+    2
+  } else {
+    0
+  };
+  let small = keys.sign(desk.sym(d, code, col));
+  let letter = keys.sign(desk.sym(d, code, col + 1)) != small && small != 0
+    && desk.is_letter(small);
+  let pad = desk.sym(d, code, 1);
+  let up = if has(16) && 65408 <= pad && pad <= 65469 {
+    !has(1)
+  } else if has(2) && letter {
+    !has(1)
+  } else {
+    has(1)
+  };
+  let s = desk.sym(d, code, col + if up { 1 } else { 0 });
+  let t = if s != 0 { s } else { desk.sym(d, code, col) };
+  if t != 0 || col == 0 { t } else { desk.sym(d, code, if up { 1 } else { 0 }) }
+}
+
+proc desk.key(d: desk.Desk, code: i64, state: i64, time: i64) -> desk.Desk {
+  let sym = desk.level(d, code, state);
+  let bit = fn(b: i64, to: i64) => if i64.and(state, b) != 0 { to } else { 0 };
+  let held = bit(1, 1) + bit(4, 2) + bit(8, 4) + bit(64, 8);
+  let again = d.lastkey == code && d.up == time;
+  let d = d with { lastkey = code };
+  // Shift, Ctrl and the others alone.
+  if 65505 <= sym && sym <= 65518 || sym == 65027 || sym == 65406 || sym == 65407 || sym == 0 {
+    d
+  } else if keys.is_dead(sym) && d.dead == 0 {
+    d with { dead = sym }
+  } else {
+    let name = keys.pressed(sym, desk.sym(d, code, 0), held);
+    let sign = if keys.is_dead(sym) { 32 } else { keys.sign(sym) };
+    let types = i64.and(held, 14) == 0 && 32 <= sign;
+    let made = if d.dead != 0 && types { keys.compose(d.dead, sign) } else { 0 };
+    // A letter that the mark cannot stand on comes after it.
+    let typed = if !types {
+      ""
+    } else if d.dead != 0 && made == 0 {
+      text.push_char(text.push_char("", keys.mark(d.dead)), sign)
+    } else {
+      text.push_char("", if made != 0 { made } else { sign })
+    };
+    let name = if d.dead != 0 && types {
+      Str.drop(name);
+      Str.clone(typed)
+    } else {
+      name
+    };
+    let n = Str.len(name);
+    desk.tell(
+      d with { dead = 0 }, desk.PRESSED(), n, if again { 1 } else { 0 }, 0, 0,
+      wire.join(name, typed)
+    )
+  }
+}
+
+proc desk.button(
+  d: desk.Desk, n: i64, down: Bool, x: i64, y: i64, state: i64, time: i64
+) -> desk.Desk {
+  let px = desk.place(d.scale, x);
+  let py = desk.place(d.scale, y);
+  if 4 <= n && n <= 7 {
+    let far = 64 * 60;
+    let right = if n == 6 { 0 - far } else if n == 7 { far } else { 0 };
+    let below = if n == 4 { 0 - far } else if n == 5 { far } else { 0 };
+    if down { desk.tell(d, shell.WHEEL(), px, py, right, below, "") } else { d }
+  } else if n == 1 || n == 3 {
+    let near = fn(a: i64, b: i64) => a - b < 6 && b - a < 6;
+    let more = time - d.lasttime < 400 && near(x, d.lastx) && near(y, d.lasty);
+    let times = if !down { d.times } else if more { d.times + 1 } else { 1 };
+    let d = if down { d with { lasttime = time, lastx = x, lasty = y, times = times } } else { d };
+    let other = n == 3 || i64.and(state, 4) != 0;
+    let count = i64.or(std.min(times, 255), if down && i64.and(state, 1) != 0 { 256 } else { 0 });
+    desk.tell(
+      d, if down { shell.DOWN() } else { shell.UP() }, px, py, if n == 3 { 2 } else { 0 }, count, ""
+    )
+  } else {
+    d
+  }
+}
+
+// The key that types `name`, a sign or the name of a key or `#` and the number of a dead key, and whether Shift (1) or the third level (128) has to be held for it; the code is 0 when none does.
+type desk.Key { key(code: i64, state: i64) }
+proc desk.find_key(ref d: desk.Desk, ref name: Str) -> desk.Key {
+  loop (i: i64 = 0) -> desk.Key where 0 <= i {
+    if vec.len(d.keys) <= i {
+      break(desk.Key.key(0, 0))
+    } else {
+      let col = i64.rem(i, std.max(d.per, 1));
+      let sym = d.keys[i];
+      let special = keys.name(sym);
+      let c = keys.sign(sym);
+      let s = if Str.len(special) != 0 {
+        special
+      } else {
+        Str.drop(special);
+        if keys.is_dead(sym) { $"#{sym}" } else if c == 0 { "" } else { text.push_char("", c) }
+      };
+      let same = Str.eq(s, name) && (col < 2 || col == 4 || col == 5);
+      Str.drop(s);
+      if same {
+        let state = (if i64.and(col, 1) == 1 { 1 } else { 0 }) + if 4 <= col { 128 } else { 0 };
+        break(desk.Key.key(d.least + i64.div(i, std.max(d.per, 1)), state))
+      } else {
+        continue(i + 1)
+      }
+    }
+  }
+}

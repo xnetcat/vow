@@ -1,5 +1,5 @@
 //! Real windows: `--window`. The windows of these tests are worked by a script (`VOW_WINDOW`), which nobody sees: on Linux
-//! they open on a screen of their own, Xvfb.
+//! they open on a screen of their own, Xvfb, or in a compositor of their own.
 #![cfg(unix)]
 
 mod common;
@@ -249,6 +249,95 @@ fn a_keyboard_with_dead_keys() {
     let script = "size 420 400\npress 200 65\nkey #65105\nkey e\nkey #65104\nkey q\nkey ü\nkey €\nkey Shift+z\nkey @\nquit\n";
     let dir = work.run(&exe, "a", script);
     assert_eq!(read(&dir, "typed"), "é`qü€Z@");
+}
+
+/// A window by Wayland. `ui/wayland.py` is the compositor: it checks every request, and does what the plan says.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_window_by_wayland() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        println!("skipping a_window_by_wayland: python3 is not installed");
+        return;
+    }
+    let work = Work(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-wayland-{}", std::process::id())), None);
+    std::fs::create_dir_all(&work.0).expect("create work dir");
+    let exe = work.build(PROGRAM, native());
+    let run = |name: &str, without: &str, plan: &str| {
+        let (file, home) = (work.0.join(format!("{name}.txt")), work.0.join(name));
+        std::fs::create_dir_all(&home).expect("create home");
+        std::fs::write(&file, plan.replace(", ", "\n")).expect("write");
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg(root().join("crates/cli/tests/ui/wayland.py")).arg(&file).arg(&exe);
+        cmd.env("WITHOUT", without).env("HOME", &home).env("XDG_DATA_HOME", &home);
+        cmd.env_remove("DISPLAY").env_remove("VOW_WINDOW");
+        let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+        assert_eq!((res.status, &*res.stderr), (Some(0), ""), "{name}: {}", res.stdout);
+        (res.stdout, home.join("window"))
+    };
+    // Keys on two levels and two layouts, one that is held down, a dead key, an input method, and the clipboard in both directions.
+    let keys = "50 enter 200 65, 50 press, 50 focus, 50 hold 1 0, 50 key AC03, 50 hold 0 0, 600 down AC01, 50 up AC01, 50 key AE12, \
+        50 key AD03, 50 hold 128 0, 50 key AD03, 50 hold 0 1, 50 key AD01, 50 hold 0 0, 50 work かん, 50 text 漢字, 50 hold 4 0, \
+        50 key AC01, 50 key AB03, 300 take, 50 offer, 50 key AB04, 300 hold 0 0, 50 close";
+    let (said, dir) = run("keys", "", keys);
+    let copied = said.lines().find_map(|l| l.strip_prefix("copied ")).expect("a text");
+    let many = copied.chars().filter(|c| *c == 'a').count();
+    assert!((3..60).contains(&many), "the key repeats {many} times");
+    assert_eq!(copied.replace('a', ""), "Dé€й漢字");
+    assert_eq!(read(&dir, "typed"), "from another program");
+    assert!(said.contains("input method on") && said.ends_with("exit 0\n"), "{said}");
+    // Other sizes, pictures that the compositor keeps, and parts of a pixel.
+    let sizes = "50 enter 200 65, 50 press, 50 focus, 50 ping, 300 size 500 450, 50 is 500 450, 50 keep, 200 key AC01, 200 key AC01, \
+        200 key AC01, 300 give, 50 more, 300 scale 150, 50 is 625 563, 100 move 200 197, 50 leave, 50 close";
+    let (said, _) = run("sizes", "", sizes);
+    assert!(said.contains("pong") && said.contains("shape 4") && said.ends_with("exit 0\n"), "{said}");
+    // Compositors that have less, and one that ends.
+    let few = "wp_cursor_shape_manager_v1 wp_viewporter wl_data_device_manager zwp_text_input_manager_v3 zxdg_decoration_manager_v1";
+    let (said, _) = run("few", few, "50 enter 200 65, 50 press, 50 focus, 300 key AC01, 50 close");
+    assert!(said.contains("cursor surface") && said.ends_with("exit 0\n"), "{said}");
+    let (said, _) = run("blind", "wl_seat", "300 size 500 450, 50 is 500 450, 50 close");
+    assert!(said.ends_with("exit 0\n"), "{said}");
+    let (said, _) = run("end", "", "50 die");
+    assert!(said.ends_with("exit 0\n"), "{said}");
+}
+
+/// The same in Weston, which others have written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_window_in_weston() {
+    let work = Work(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-weston-{}", std::process::id())), None);
+    let folder = work.0.join("run");
+    std::fs::create_dir_all(&folder).expect("create work dir");
+    std::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("permissions");
+    let log = std::fs::File::create(work.0.join("weston.txt")).expect("create");
+    let mut cmd = std::process::Command::new("weston");
+    cmd.args(["--backend=headless", "--socket=vow", "--idle-time=0", "--no-config"]).env("XDG_RUNTIME_DIR", &folder);
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").stdout(log.try_clone().expect("log")).stderr(log);
+    let Ok(child) = cmd.spawn() else {
+        println!("skipping a_window_in_weston: weston is not installed");
+        return;
+    };
+    let _weston = Screen(child, String::new());
+    let start = std::time::Instant::now();
+    while !folder.join("vow").exists() {
+        let said = std::fs::read_to_string(work.0.join("weston.txt")).unwrap_or_default();
+        assert!(start.elapsed().as_secs() < 30, "weston does not start: {said}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let exe = work.build(PROGRAM, native());
+    let png = work.0.join("weston.png");
+    let script = work.0.join("script.txt");
+    let lines =
+        format!("built\nsize 420 400\npress 200 65\ntext 漢字\nwait 100\nsize 500 450\nwait 100\npicture {}\nquit\n", png.display());
+    std::fs::write(&script, lines).expect("write");
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.env("XDG_RUNTIME_DIR", &folder).env("WAYLAND_DISPLAY", "vow").env("VOW_WINDOW", &script).env("TMPDIR", &work.0);
+    cmd.env_remove("DISPLAY");
+    let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+    let said = std::fs::read_to_string(work.0.join("weston.txt")).unwrap_or_default();
+    assert_eq!((res.status, &*res.stdout, &*res.stderr), (Some(0), "", ""), "{said}");
+    assert_eq!(read(&work.0.join("vow-window"), "typed"), "漢字");
+    let shown = std::fs::read(&png).expect("a picture");
+    assert_eq!((&shown[16..20], &shown[20..24]), (&500u32.to_be_bytes()[..], &450u32.to_be_bytes()[..]));
 }
 
 #[test]

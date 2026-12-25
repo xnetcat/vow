@@ -369,7 +369,7 @@ Windows exist on macOS and Linux, for ARM64 and x86-64.
 | | On macOS | On Linux |
 |---|---|---|
 | Letters | those of the system, through CoreText, so all scripts. Emoji have no colours. | the TrueType typefaces (`.ttf`, `.ttc`) in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`; without any, that of the library. Arabic letters are not joined, and those of India not put together. |
-| Keys | the shortcuts of the program, and in fields those of macOS. Input methods write into the field and show there what they work on. | the shortcuts of the program, and in fields the usual ones with Ctrl. The layout is that of the system, with dead keys and AltGr. Input methods (IBus, Fcitx) do not work yet. |
+| Keys | the shortcuts of the program, and in fields those of macOS. Input methods write into the field and show there what they work on. | the shortcuts of the program, and in fields the usual ones with Ctrl. The layout is that of the system, with dead keys and AltGr. Input methods (IBus, Fcitx) write into the field by Wayland, and not at all by X11. |
 | Menus | About, Hide and Quit, New Window, Undo, Cut, Copy, Paste, Select All, and those of the windows. Each new window begins with the first state of the program. | none, and one window for each process |
 | Screen readers | VoiceOver and others get the roles, names, values and states, can press, fill and move the focus, and hear what `alert` and `status` say. The tests ask AppKit for it as they do; nobody has tried it with VoiceOver itself. | nothing (AT-SPI) |
 | `ui.store`, `ui.stored` | files in `~/Library/Application Support/NAME`, one for each key. NAME is that of the program's file without `.vow`. | files in `$XDG_DATA_HOME/NAME` or `~/.local/share/NAME` |
@@ -378,8 +378,16 @@ Windows exist on macOS and Linux, for ARM64 and x86-64.
 | `ui.load`, links to other sites | open the address with the program that the user has for `https://`, `http://` or `mailto:`; other addresses do nothing | the same, through `xdg-open` |
 | `ui.custom` | fails: there is no JavaScript | the same |
 
-On Linux the program speaks to the X server over its socket and needs no library but that of C (glibc). A desktop with Wayland runs it through XWayland. The
-server has to be on the same computer. The size of the letters follows `Xft.dpi`, and dark or light what the settings of GTK or KDE say when the window opens.
+On Linux the program speaks to the compositor or the X server over its socket and needs no library but that of C (glibc). Both have to be on the same computer.
+
+- By Wayland, when `WAYLAND_DISPLAY` is there and the compositor draws title bars (`xdg-decoration`: KDE, Sway and others built on wlroots). The size of the
+  letters follows the compositor, also by parts such as 1.25, where it has `fractional-scale` and `viewporter`; without them it enlarges the picture itself.
+- Otherwise by X11, when `DISPLAY` is there. GNOME draws no title bars for windows by Wayland, so there the program goes through XWayland and gets one. The size of
+  the letters follows `Xft.dpi`.
+- By Wayland without a title bar, when there is no `DISPLAY`.
+
+The tests run it by X11 in Xvfb, and by Wayland in Weston and in a compositor of their own that checks each request. Nobody has tried it on a desktop of KDE, GNOME or Sway yet.
+Dark or light is what the settings of GTK or KDE say when the window opens.
 
 A picture takes 0.4 ms while the 100,000 messages of `examples/ui/mail.vow` scroll, and 6 ms for 10,000 rows of two texts without
 `kit.list`, all of them in the tree (the median of 300 on an Apple M4, 2000 by 1440 pixels, by `std/ui/shell.vow` alone). A new picture of all 10,000 rows, after a
@@ -388,7 +396,7 @@ message, takes 15 ms.
 Text can be selected in fields only, and pictures from an address (`draw.source`) stay empty.
 
 For a test, the variable `VOW_WINDOW` names a file with one thing to do in each line. On macOS nobody sees the window then, it does not get
-the keyboard, and its clipboard is its own. On Linux it opens on the screen that `DISPLAY` names, so tests start an `Xvfb` for it. `ui.store` writes into
+the keyboard, and its clipboard is its own. On Linux it opens where `WAYLAND_DISPLAY` or `DISPLAY` say, so tests start an `Xvfb` for it. `ui.store` writes into
 `$TMPDIR/vow-window`.
 
 ```text
@@ -404,7 +412,7 @@ quit
 |---|---|
 | `press X Y`, `down X Y`, `up X Y`, `move X Y` | the pointer, in pixels from the top left corner |
 | `wheel X Y N` | scrolls N pixels down there |
-| `key NAME` | a key, named as for `draw.on_key`. On Linux `#65105` is the dead key with that number in X11. |
+| `key NAME` | a key, named as for `draw.on_key`. On Linux `#65105` is the dead key with that number (a keysym). |
 | `text T`, `work T` | what an input method writes, and what it still works on |
 | `size W H` | another size |
 | `wait N` | N milliseconds |

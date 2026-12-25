@@ -35,9 +35,10 @@ TOOLS = {
     "taskset": "the tests of threads fail",
     "readelf": "the headers of executables are not checked with readelf",
     "Xvfb": "the tests that open windows skip",
+    "weston": "windows by Wayland are tried only with the compositor of the tests",
     "browser": "the parts of the web tests that need a browser are skipped",
 }
-LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb")
+LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb", "weston")
 
 
 def targets():

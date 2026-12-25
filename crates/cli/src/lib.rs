@@ -42,7 +42,10 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
     ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
     ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
+    ("ui/keymap.vow", include_str!("../../../std/ui/keymap.vow")),
+    ("ui/desk.vow", include_str!("../../../std/ui/desk.vow")),
     ("ui/x11.vow", include_str!("../../../std/ui/x11.vow")),
+    ("ui/wayland.vow", include_str!("../../../std/ui/wayland.vow")),
     ("ui/linux.vow", include_str!("../../../std/ui/linux.vow")),
 ];
 /// The modules of the standard library that a program gets only when it imports them, as
