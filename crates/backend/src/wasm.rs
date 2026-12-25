@@ -85,7 +85,7 @@ use crate::resources::Resources;
 use crate::wasmopt::turns;
 use crate::wasmpar::{self, atomic, Part, Threads};
 use crate::x86par::{Records, Routine, CODE, THIEF, VALUES};
-use crate::{wasi, BackendError};
+use crate::{abi, BackendError};
 use std::collections::HashMap;
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
@@ -453,8 +453,9 @@ pub(crate) fn assemble(
     };
     let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], vec![], &mut imports);
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
-    let exit = if threads.is_none() { wasi::exit(program) } else { None };
-    let mut abort = builtin((uses.abort || uses.grow) && exit.is_none(), "abort", vec![op::I64], vec![], &mut imports);
+    let exit = if threads.is_none() { abi::exit(program) } else { None };
+    let component = abi::is_canonical(program);
+    let mut abort = builtin((uses.abort || uses.grow) && exit.is_none() && !component, "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     let tick = builtin(uses.turns, "tick", vec![], vec![], &mut imports);
     if let Some(t) = &mut threads {
@@ -469,11 +470,11 @@ pub(crate) fn assemble(
     let user_imports = imports.len() as u32;
     for import in &program.imports {
         let params = import.params.iter().flat_map(|t| values(layout, *t)).collect();
-        let t = match wasi::type_of(import, types) {
+        let t = match abi::import_type(import, types) {
             Some(t) => t,
             None => types.index_of(params, values(layout, import.ret)),
         };
-        imports.push((&import.module, &import.name, t));
+        imports.push((abi::plain(&import.module), &import.name, t));
     }
     let first = imports.len() as u32;
     let mut funcs = vec![u32::MAX; program.funcs.len() + 1];
@@ -487,14 +488,19 @@ pub(crate) fn assemble(
     let mut hosts: Vec<u32> = (user_imports..first).collect();
     let mut adapters = Vec::new();
     for (host, import) in hosts.iter_mut().zip(&program.imports) {
-        if let Some(code) = wasi::adapter(import, *host) {
-            adapters.push((types.index_of(vec![op::I64; import.params.len()], values(layout, import.ret)), code));
+        if let Some(code) = abi::import_adapter(import, *host) {
+            let params = import.params.iter().flat_map(|t| values(layout, *t)).collect();
+            adapters.push((types.index_of(params, values(layout, import.ret)), code));
             *host = extra;
             extra += 1;
         }
     }
     if let Some(i) = exit {
         abort = hosts[i];
+    } else if component {
+        adapters.push((types.index(1, 0), vec![0, op::UNREACHABLE, op::END]));
+        abort = extra;
+        extra += 1;
     }
     if let Some(t) = &mut threads {
         t.first = extra;
@@ -564,6 +570,12 @@ pub(crate) fn assemble(
         let target = idx.funcs[export.func.0 as usize];
         // An address that the host passes may be one that another thread got.
         let refresh = idx.threads.as_ref().filter(|t| t.grows && params.contains(&Ty::I64)).map(|t| t.function(Part::Refresh));
+        if let Some((ty, code)) = abi::export_adapter(&export.name, target, &mut types) {
+            func_types.push(ty);
+            bodies.push(code);
+            export_index.push(first + bodies.len() as u32 - 1);
+            continue;
+        }
         export_index.push(if params.contains(&Ty::Bool) || func.ret == Ty::F64 || refresh.is_some() {
             *entries.entry(export.func).or_insert_with(|| {
                 func_types.push(func_types[(target - first) as usize]);
@@ -676,12 +688,14 @@ pub(crate) fn assemble(
 
     let mut sec = Vec::new();
     let thread = idx.threads.as_ref().filter(|t| t.starts()).map(|t| t.function(Part::Thread));
-    uleb(&mut sec, 1 + program.exports.len() as u64 + u64::from(memory) + u64::from(thread.is_some()));
-    name(&mut sec, "main");
-    sec.push(0x00);
-    uleb(&mut sec, u64::from(idx.funcs[program.main.0 as usize]));
+    uleb(&mut sec, u64::from(!component) + program.exports.len() as u64 + u64::from(memory) + u64::from(thread.is_some()));
+    if !component {
+        name(&mut sec, "main");
+        sec.push(0x00);
+        uleb(&mut sec, u64::from(idx.funcs[program.main.0 as usize]));
+    }
     for (export, index) in program.exports.iter().zip(&export_index) {
-        name(&mut sec, &export.name);
+        name(&mut sec, abi::plain(&export.name));
         sec.push(0x00);
         uleb(&mut sec, u64::from(*index));
     }

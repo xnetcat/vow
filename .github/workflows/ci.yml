@@ -103,7 +103,7 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/w.tar.xz" | sha256sum -c
           tar -xJf "$RUNNER_TEMP/w.tar.xz" -C "$RUNNER_TEMP"
           echo "VOW_WASMTIME=$RUNNER_TEMP/$NAME/wasmtime" >> "$GITHUB_ENV"
-      - run: cargo test -p vow-cli --test wasi
+      - run: cargo test -p vow-cli --test wasi --test component
 
   examples:
     runs-on: ubuntu-24.04

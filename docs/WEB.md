@@ -849,6 +849,54 @@ The module imports functions of WASI preview 1 and nothing else, so it needs no 
 - WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
 - wasmtime takes a status from 126 on for an error of its own and ends with another one.
 
+## A component
+
+```text
+type Tally : Own { mk(name: Str, n: i64) }
+
+export fn new(name: Str) -> Tally { Tally.mk(name, 0) }
+export fn add(t: Tally, n: i64) -> Tally { match t { mk(name, m) => Tally.mk(name, m + n) } }
+export fn count(ref t: Tally) -> i64 { match t { mk(name, n) => n } }
+export fn end(t: Tally) -> Str { match t { mk(name, n) => name } }
+```
+
+`vow build tally.vow --target component` writes `tally.wasm`, a component as the
+[component model](https://component-model.bytecodealliance.org) describes it, and `tally.wit`, from which tools for Rust, C, Go, Python and JavaScript make what
+calls it:
+
+```text
+package vow:tally;
+
+interface api {
+  resource tally;
+  add: func(t: tally, n: s64) -> tally;
+  count: func(t: borrow<tally>) -> s64;
+  end: func(t: tally) -> string;
+  new: func(name: string) -> tally;
+}
+
+world tally {
+  export api;
+}
+```
+
+| Vow | WIT |
+|---|---|
+| `i64`, `f64`, `Bool` | `s64`, `f64`, `bool` |
+| `Str`, `ref Str` | `string` |
+| a linear type `T`, `ref T` | a resource `t`, `borrow<t>` |
+| `Unit` as a result | no result |
+| `extern proc f(..) = "host" "name"` | an import `name` of the interface `host` |
+
+- Without a linear type among the exports there is no interface, and the world exports the functions: `wasmtime run --invoke 'add(1, 2)' prog.wasm`.
+- WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`.
+- A host that drops a resource without giving it to a function that takes it leaks its memory, as with `loadVow`. Export a function that ends it.
+- A `Str` that is not UTF-8 ends the component when it is a result.
+- The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters
+  (a string counts as two) and an `extern proc` with a string.
+- `main` is not in a component. For a whole program, `--target wasi` makes a module, and `wasm-tools component new prog.wasm --adapt
+  wasi_snapshot_preview1.command.wasm` a component of WASI 0.2 with the adapter that wasmtime publishes.
+
 ## Servers
 
 A program that opens a socket has threads as WebAssembly, also without a `spawn` of its own. In Node, Bun and Deno the thread that loaded it does what is asked of

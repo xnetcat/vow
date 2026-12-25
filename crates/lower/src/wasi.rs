@@ -1,5 +1,5 @@
 //! Programs for a host of WASI preview 1 (`vow build --target wasi`): what a program does with the outside world
-//! becomes calls of functions made here, and those call the host (`vow_backend::wasi`).
+//! becomes calls of functions made here, and those call the host (`vow_backend::abi`).
 //!
 //! The library knows the numbers and the layouts of Linux, so each function takes and gives those of `vow_ir::SYS_TABLE`:
 //! minus the error number of Linux, its `stat` and its entries of directories.
@@ -21,7 +21,7 @@
 
 use crate::rt::{add, and, call, div, eq, if_, int, le, load, load8, lt, mul, ne0, prim, rem, store, store8, sub};
 use crate::rt::{Fb, FnTable, STR_BYTES};
-use vow_backend::wasi::EXIT;
+use vow_backend::abi::EXIT;
 use vow_ir::{Expr, FuncId, Import, ImportId, LocalId, ParCall, PrimOp, SysOp, Ty, FIRST_HANDLE, SECRET_WORDS, STAT_BYTES};
 
 /// The first handle of a file, and of a block.
@@ -59,34 +59,38 @@ pub(crate) const NO_THREADS: &str = "WASI preview 1 has no threads, which `spawn
 pub(crate) const NO_SOCKETS: &str = "WASI preview 1 has no way to open a socket";
 
 /// The body of a function, step by step.
-struct Steps {
-    fb: Fb,
+pub(crate) struct Steps {
+    pub fb: Fb,
     steps: Vec<(LocalId, Expr)>,
 }
 
 impl Steps {
+    pub(crate) fn new(params: &[Ty]) -> Steps {
+        Steps { fb: Fb::new(params), steps: Vec::new() }
+    }
+
     /// The value of `e`, computed here.
-    fn set(&mut self, e: Expr) -> Expr {
+    pub(crate) fn set(&mut self, e: Expr) -> Expr {
         let local = self.fb.fresh(Ty::I64);
         self.steps.push((local, e));
         Expr::Local(local)
     }
 
     /// Does `e`, of type `Unit`.
-    fn run(&mut self, e: Expr) {
+    pub(crate) fn run(&mut self, e: Expr) {
         let local = self.fb.fresh(Ty::Unit);
         self.steps.push((local, e));
     }
 
     /// Steps of their own, for a branch.
-    fn branch(&mut self, f: impl FnOnce(&mut Steps) -> Expr) -> Expr {
+    pub(crate) fn branch(&mut self, f: impl FnOnce(&mut Steps) -> Expr) -> Expr {
         let outer = std::mem::take(&mut self.steps);
         let last = f(self);
         let steps = std::mem::replace(&mut self.steps, outer);
         steps.into_iter().rev().fold(last, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
     }
 
-    fn p(&self, i: u32) -> Expr {
+    pub(crate) fn p(&self, i: u32) -> Expr {
         self.fb.p(i)
     }
 }
@@ -124,11 +128,11 @@ pub(crate) struct Wasi<'a> {
     opens: bool,
 }
 
-fn load32(a: Expr) -> Expr {
+pub(crate) fn load32(a: Expr) -> Expr {
     and(prim(PrimOp::Load32, vec![a]), 0xFFFF_FFFF)
 }
 
-fn store32(a: Expr, v: Expr) -> Expr {
+pub(crate) fn store32(a: Expr, v: Expr) -> Expr {
     prim(PrimOp::Store32, vec![a, v])
 }
 
@@ -148,8 +152,46 @@ fn either(a: Expr, b: Expr) -> Expr {
     if_(a, Expr::Bool(true), b, Ty::Bool)
 }
 
-fn word(cond: Expr, then: Expr, els: Expr) -> Expr {
+pub(crate) fn word(cond: Expr, then: Expr, els: Expr) -> Expr {
     if_(cond, then, els, Ty::I64)
+}
+
+/// Replaces the operations in `e` for which `by` gives a function, which may change the arguments.
+pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -> Option<FuncId>) {
+    // Long programs nest deeply to the right, in the body of a `Let`.
+    let mut e = e;
+    loop {
+        match e {
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => return,
+            Expr::Let { val, body, .. } => {
+                rewrite(val, by);
+                e = body;
+            }
+            Expr::Par { calls, body } => {
+                calls.iter_mut().flat_map(|c: &mut ParCall| &mut c.args).for_each(|a| rewrite(a, by));
+                e = body;
+            }
+            Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
+                return args.iter_mut().for_each(|a| rewrite(a, by));
+            }
+            Expr::If { cond, then, els, .. } => {
+                rewrite(cond, by);
+                rewrite(then, by);
+                e = els;
+            }
+            Expr::Match { scrut, arms, .. } => {
+                rewrite(scrut, by);
+                return arms.iter_mut().for_each(|a| rewrite(&mut a.body, by));
+            }
+            Expr::Prim { op, args } => {
+                args.iter_mut().for_each(|a| rewrite(a, by));
+                if let Some(func) = by(*op, args) {
+                    *e = call(func, std::mem::take(args));
+                }
+                return;
+            }
+        }
+    }
 }
 
 /// Makes a lowered program one for WASI: `_start`, which calls `main` and ends the program with its status, is returned.
@@ -161,7 +203,7 @@ pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<F
     let mut i = 0;
     while i < w.fns.funcs.len() {
         if let Some(mut f) = w.fns.funcs[i].take() {
-            w.rewrite(&mut f.body);
+            rewrite(&mut f.body, &mut |op, args| w.replaced(op, args));
             w.fns.funcs[i] = Some(f);
         }
         i += 1;
@@ -177,73 +219,37 @@ pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<F
 }
 
 impl Wasi<'_> {
-    fn rewrite(&mut self, e: &mut Expr) {
-        // Long programs nest deeply to the right, in the body of a `Let`.
-        let mut e = e;
-        loop {
-            match e {
-                Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => return,
-                Expr::Let { val, body, .. } => {
-                    self.rewrite(val);
-                    e = body;
-                }
-                Expr::Par { calls, body } => {
-                    calls.iter_mut().flat_map(|c: &mut ParCall| &mut c.args).for_each(|a| self.rewrite(a));
-                    e = body;
-                }
-                Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
-                    return args.iter_mut().for_each(|a| self.rewrite(a));
-                }
-                Expr::If { cond, then, els, .. } => {
-                    self.rewrite(cond);
-                    self.rewrite(then);
-                    e = els;
-                }
-                Expr::Match { scrut, arms, .. } => {
-                    self.rewrite(scrut);
-                    return arms.iter_mut().for_each(|a| self.rewrite(&mut a.body));
-                }
-                Expr::Prim { op, args } => {
-                    args.iter_mut().for_each(|a| self.rewrite(a));
-                    let func = match op {
-                        PrimOp::Sys(op) => self.operation(*op),
-                        PrimOp::PrintI64 => self.print_i64(),
-                        PrimOp::PrintBytes => self.print_bytes(),
-                        PrimOp::Secret(k) => {
-                            args.push(int(i64::from(*k)));
-                            self.secret()
-                        }
-                        PrimOp::Abort => {
-                            // The backend ends the program with the function that is imported here.
-                            self.import(EXIT);
-                            return;
-                        }
-                        // It ends the program where the memory cannot grow.
-                        PrimOp::MemGrow => {
-                            self.import(EXIT);
-                            return;
-                        }
-                        _ => return,
-                    };
-                    *e = call(func, std::mem::take(args));
-                    return;
-                }
+    /// The function that does what `op` does, if that needs one.
+    fn replaced(&mut self, op: PrimOp, args: &mut Vec<Expr>) -> Option<FuncId> {
+        Some(match op {
+            PrimOp::Sys(op) => self.operation(op),
+            PrimOp::PrintI64 => self.print_i64(),
+            PrimOp::PrintBytes => self.print_bytes(),
+            PrimOp::Secret(k) => {
+                args.push(int(i64::from(k)));
+                self.secret()
             }
-        }
+            // The backend ends the program with the function that is imported here, also where the memory cannot grow.
+            PrimOp::Abort | PrimOp::MemGrow => {
+                self.import(EXIT);
+                return None;
+            }
+            _ => return None,
+        })
     }
 
     fn func(&mut self, name: &str, params: usize, ret: Ty, body: impl FnOnce(&mut Wasi, &mut Steps, FuncId) -> Expr) -> FuncId {
         let (imports, room, errors, opens) = (&mut *self.imports, self.room, self.errors, self.opens);
         self.fns.memo(name, |fns, me| {
             let mut w = Wasi { fns, imports, room, errors, opens };
-            let mut steps = Steps { fb: Fb::new(&vec![Ty::I64; params]), steps: Vec::new() };
+            let mut steps = Steps::new(&vec![Ty::I64; params]);
             let body = steps.branch(|b| body(&mut w, b, me));
             steps.fb.finish(name, ret, body)
         })
     }
 
     fn import(&mut self, name: &str) -> ImportId {
-        let import = vow_backend::wasi::import(name).expect("a function of WASI");
+        let import = vow_backend::abi::import(name).expect("a function of WASI");
         let at = self.imports.iter().position(|i| *i == import).unwrap_or_else(|| {
             self.imports.push(import);
             self.imports.len() - 1

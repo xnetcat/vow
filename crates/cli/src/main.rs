@@ -17,7 +17,7 @@ use vow_cli::{
 };
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, wasi, linux-x86_64, linux-arm64, macos-arm64 or web";
+const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -184,7 +184,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
     }
     if args.small && !args.target.is_some_and(Target::is_wasm) {
-        return Err("--small is an option of --target wasm, wasi and web".into());
+        return Err("--small is an option of --target wasm, wasi, component and web".into());
     }
     if args.small && args.no_opt {
         return Err("--small asks for a small module, and --no-opt for one that is not optimised".into());
@@ -429,23 +429,31 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(site) = &args.site {
         return cmd_build_site(args, c, site, &output_path(args, target));
     }
-    let bytes = match compile(c, target, &options(args)) {
+    let out = output_path(args, target);
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // The module and the files that belong beside it.
+    let built = if target == Target::Component {
+        vow_cli::component::build(c, &stem, &options(args)).map(|c| (c.bytes, vec![(format!("{stem}.wit"), c.wit)]))
+    } else {
+        compile(c, target, &options(args)).map(|bytes| {
+            let loader = args.loader.then(|| web::loader(&bytes, &stem, &vow_lower::interface(c.checker.env())));
+            (bytes, loader.unwrap_or_default())
+        })
+    };
+    let (bytes, beside) = match built {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);
             return ExitCode::from(1);
         }
     };
-    let out = output_path(args, target);
-    let loader = if args.loader {
-        let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        web::loader(&bytes, &stem, &vow_lower::interface(c.checker.env()))
-    } else {
-        Vec::new()
-    };
-    for (name, text) in &loader {
+    for (name, text) in &beside {
         // A file of this name that is not one of ours is somebody's work.
         let path = out.with_file_name(name);
+        if path == out {
+            complain!("vow: {} is the name of the file that is written beside it; choose another one", out.display());
+            return ExitCode::from(2);
+        }
         let ours = |old: &[u8]| String::from_utf8_lossy(old).lines().nth(1) == text.lines().nth(1);
         if path.symlink_metadata().is_ok() && !std::fs::read(&path).is_ok_and(|old| ours(&old)) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
@@ -457,7 +465,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
         complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);
     }
-    for (name, text) in &loader {
+    for (name, text) in &beside {
         let path = out.with_file_name(name);
         if let Err(e) = write_file(&path, text.as_bytes(), 0o644) {
             complain!("vow: cannot write {}: {e}", path.display());
@@ -466,7 +474,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     }
     report(args, c, &[]);
     if !args.json {
-        let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
+        let beside: String = beside.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), bytes.len());
     }
     ExitCode::from(0)

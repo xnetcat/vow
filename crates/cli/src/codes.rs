@@ -15,8 +15,8 @@ pub const E_IMPORT_ABSOLUTE: &str = "E4004";
 pub const E_IMPORT_NOT_UTF8: &str = "E4005";
 /// A program of more files than [`crate::load::MAX_FILES`].
 pub const E_TOO_MANY_FILES: &str = "E4006";
-/// A program that uses something the chosen target does not provide: an `extern proc`
-/// in a native program.
+/// A program that uses something the chosen target does not provide, such as an `extern proc`
+/// in a native program or a socket for WASI.
 pub const E_UNSUPPORTED_ON_TARGET: &str = "E3900";
 /// `vow build --target web` of a program that does not have the exports of a page.
 pub const E_NO_PAGE: &str = "E3058";
@@ -77,7 +77,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_IMPORT_ABSOLUTE, "an absolute import path"),
     (E_IMPORT_NOT_UTF8, "an imported file that is not valid UTF-8"),
     (E_TOO_MANY_FILES, "a program of more than 10,000 files"),
-    (E_UNSUPPORTED_ON_TARGET, "an `extern proc` in a program built for a native target"),
+    (E_UNSUPPORTED_ON_TARGET, "something that the target does not have: an `extern proc` in a native program or for WASI, a socket or thread for WASI, the outside world in a component"),
     (E_MANIFEST_SYNTAX, "a malformed `vow.pkg`"),
     (E_PACKAGE_NAME, "a name that no package may have"),
     (E_PACKAGE_VERSION, "a package version that is not MAJOR.MINOR.PATCH"),

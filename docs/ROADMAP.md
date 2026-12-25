@@ -70,6 +70,9 @@ links. The order within a part is not a schedule.
 ## Targets
 
 - **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
+- **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
+  streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
+- **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.
