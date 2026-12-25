@@ -352,10 +352,13 @@ fn cli.shell(ref s: Str) -> Str { cli.shell_from("", s, 0) }
 
 // The words of `s`, each in single quotes for bash and zsh, which look at nothing in there.
 proc cli.quoted(ref s: Str) -> Str {
-  for w in text.words(s) with out: Str = "" {
+  let words = text.to_vec(text.words(s));
+  let r = for w in words with out: Str = "" {
     let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
     std.append(out, $"'{cli.shell(w)}'")
-  }
+  };
+  vec.free_all(words, Str.drop);
+  r
 }
 
 fn cli.fish_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
@@ -370,10 +373,12 @@ fn cli.fish_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str
 
 // The words of `s` for `complete -a` of fish. That is a text which fish reads once more, so each word has quotes of its own in it.
 proc cli.fish_words(ref s: Str) -> Str {
-  let all = for w in text.words(s) with out: Str = "" {
+  let words = text.to_vec(text.words(s));
+  let all = for w in words with out: Str = "" {
     let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
     std.append(out, $"'{cli.fish_from("", w, 0)}'")
   };
+  vec.free_all(words, Str.drop);
   let r = cli.fish_from("", all, 0);
   Str.drop(all);
   r
@@ -1336,7 +1341,12 @@ proc cli.uses(ref d: derive.Data, ref name: Str) -> i64 {
     let own = cli.outer(c.attrs, c.name);
     let n = if own == name { n + 1 } else { n };
     Str.drop(own);
-    for w in text.words(cli.aliases(c.attrs)) with n: i64 = n { if w == name { n + 1 } else { n } }
+    let words = cli.aliases(c.attrs);
+    let aliases = text.to_vec(text.words(words));
+    Str.drop(words);
+    let n = for w in aliases with n: i64 = n { if w == name { n + 1 } else { n } };
+    vec.free_all(aliases, Str.drop);
+    n
   }
 }
 
