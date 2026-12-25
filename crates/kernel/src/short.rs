@@ -138,6 +138,12 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the type `ty` is a refinement or shows one as an argument, as `Array(Month, 3)` does.
+    fn mentions_refinement(&self, ty: &V) -> bool {
+        self.refined(ty).is_some()
+            || matches!(&**ty, Val::Neu(Head::Global(g), sp) if self.shows_arguments(g) && sp.iter().any(|a| self.mentions_refinement(a)))
+    }
+
     /// `ty` as a term, unless it mentions an argument that is not known yet.
     fn known(&self, ctx: &Ctx, ty: &V) -> Option<TermRef> {
         self.ev.quote_folded(ctx.depth(), &ctx.env, &ctx.tys, ty).filter(|t| !has_hole(t))
@@ -180,9 +186,14 @@ impl Checker<'_> {
         if let Some(g) = goal {
             self.read(ctx.depth(), ctx.depth(), &t, g, &mut from_goal);
         }
+        // The goal can itself mention what the call around this one leaves out: that says nothing yet.
+        for v in &mut from_goal {
+            *v = v.take().filter(|v| self.known(ctx, v).is_some());
+        }
+        let goal = goal.filter(|g| self.known(ctx, g).is_some());
         // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
         for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
-            call.found[k] = v.clone().filter(|v| self.refined(v).is_some());
+            call.found[k] = v.clone().filter(|v| self.mentions_refinement(v));
         }
         if shown.contains(&false) {
             for (k, v) in from_goal.into_iter().enumerate().filter(|(k, _)| !shown[*k]) {
@@ -360,6 +371,7 @@ impl Checker<'_> {
         if let Term::Lam { .. } = arg {
             return self.read_lambda(ctx, call, i, arg, &mut Vec::new(), mode);
         }
+        self.expected = leaves_out(arg).then(|| dom.clone());
         let found = self.infer(ctx, arg, mode, pos)?;
         let (ae, ty) = self.with_head_of(ctx, found, dom, arg.span(), (mode, pos))?;
         self.read(ctx.depth(), ctx.depth(), dom, &ty, &mut call.found);

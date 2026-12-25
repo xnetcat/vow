@@ -201,7 +201,7 @@ pub(crate) struct Checker<'g> {
     pub(crate) argument: Option<Param>,
     /// What the call that is checked next has to be, when it leaves out arguments that may
     /// follow from that (short.rs).
-    expected: Option<V>,
+    pub(crate) expected: Option<V>,
     /// How many laws are being checked, one in the other.
     pub(crate) in_laws: u8,
     /// Checking what a search found (`search.rs`): an `auto` in it stands for the one in a value, so it stays one.

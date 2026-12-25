@@ -362,7 +362,8 @@ function with arguments that follow, one that waits for the rest is written `fn(
 variable, and one with a second argument list, leave nothing out.
 
 The kernel then reads each argument off *one* type: that of the first given argument whose parameter
-mentions it, or, when there is none, the type that the call is expected to have. This is plain
+mentions it, or, when there is none, the type that the call is expected to have. An expected type with a refinement in it (5.11)
+comes before the arguments: `Array.new(3, 100)` is an `Array(Month, 3)` where one is expected. This is plain
 matching, with nothing tried and taken back, and the call is checked with what was found like any
 other. `E2070` says what does not follow, and how the call is written in full. It also refuses two
 arguments that would be right but hide something: one that is owned, which the call would take
@@ -1120,6 +1121,8 @@ proc main() {
   call a `Month.eq` or `Month.show`: these are called by their names. The condition of a `Month` is a fact for `auto` wherever its value is read. This
   looks at the types of the two values and goes no further: a `vec.Vec(Month)` is no `vec.Vec(i64)`, and a `(m: Month) -> i64` no
   `(n: i64) -> i64`.
+- A call that leaves out a type takes it from the type that is expected: `Array.new(3, 1)` for an `Array(Month, 3)` makes `Month`s, also as an
+  argument of another call. Without an expected type it makes numbers.
 - `m + 1` is an `i64`. A `let x = m + 1` is one, too; `let x: Month = ..` is not.
 - `Month.check(x)` tests the condition when the program runs and gives an `option.Option(Month)`, or for an owned type an
   `option.Owned(Full)`, which frees a value that does not pass. The type has it when `std/option.vow` is imported before it, the condition can be

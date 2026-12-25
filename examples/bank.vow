@@ -35,7 +35,7 @@ fn transfer(n: i64, b: Bank(n), from: i64, to: i64, amount: i64) -> Bank(n) {
 }
 
 proc main() -> i64 {
-  let b = Bank.bank(Array.new(Balance, 3, 100), 0);
+  let b = Bank.bank(Array.new(3, 100), 0);
   let b = transfer(b, 0, 1, 60);
   let b = transfer(b, 1, 2, 130);
   let b = transfer(b, 0, 2, 50);

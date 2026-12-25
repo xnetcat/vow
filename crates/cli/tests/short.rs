@@ -535,6 +535,57 @@ fn used_well() {
     }
 }
 
+/// A call that leaves out a type takes a refinement from the type that is expected, also as an argument of a
+/// call that leaves something out itself.
+#[test]
+fn refinements_from_what_is_expected() {
+    let before = r#"import "std/option.vow";
+import "std/vec.vow";
+type Month = i64 where 1 <= self && self <= 12
+type Two(T: Type) { two(a: T, b: T) }
+type Year(n: i64) : Own { year(months: Array(Month, n), at: i64) }
+fn free(ghost n: i64, y: Year(n)) -> Unit { match y { year(a, _) => Array.drop(a) } }
+fn first(ghost n: i64, ref a: Array(Month, n), k: Month) -> i64 { k }
+"#;
+    prints(
+        &format!(
+            "{before}fn whole() -> Year(3) {{ Year.year(Array.new(3, 7), 0) }}
+fn some() -> option.Option(Two(Month)) {{ option.Option.some(Two.two(1, 12)) }}
+fn list() -> vec.Vec(Month) {{ vec.push(vec.push(vec.new(), 1), 2) }}
+proc main() {{
+  let y = Year.year(Array.new(3, 100 - 98), 4);
+  match ref y {{ year(a, at) => print_line(a[2] + at) }}
+  free(y);
+  free(whole());
+  match some() {{ some(two(a, b)) => print_line(a + b), none => {{}} }}
+  let v = list();
+  print_line(v[1] + vec.len(v));
+  vec.drop(v);
+}}
+"
+        ),
+        "6\n13\n4\n",
+    );
+    wrong(
+        before,
+        &[
+            ("fn f() -> Unit { free(Year.year(Array.new(3, 13), 0)) }", "E1104", "13 is no `Month`"),
+            ("fn f(n: i64) -> Unit { free(Year.year(Array.new(3, n), 0)) }", "E1104", "`n` is not known to be a `Month`"),
+            ("fn f() -> option.Option(Two(Month)) { option.Option.some(Two.two(1, 0)) }", "E1104", "0 is no `Month`"),
+            ("fn f() -> Unit { free(Year.year(Array.new(3, \"a\"), 0)) }", "E2002", "expected: Month"),
+            // One that is there keeps its type.
+            ("fn f(a: Array(i64, 3)) -> Unit { free(Year.year(a, 0)) }", "E2002", "expected: Array(Month, 3)"),
+            ("fn f(v: vec.Vec(i64)) -> vec.Vec(Month) { vec.push(v, 1) }", "E2002", "actual: vec.Vec(i64)"),
+            // What the call around it leaves out as well says nothing.
+            (
+                "type W(T: Type) : Own { w(v: vec.Vec(T), x: T) }\nfn f() -> W(i64) { let w = W.w(vec.new(), 3); w }",
+                "E2070",
+                "cannot tell `T`",
+            ),
+        ],
+    );
+}
+
 /// A name that the form binds, or that its body binds, hides nothing that is written outside of the form.
 #[test]
 fn a_form_means_what_it_says() {
