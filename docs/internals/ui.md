@@ -38,14 +38,13 @@ numbers are little-endian. A frame begins with a word of 8 bytes: its size in by
 | 2 box | size, role (8), flags (16) | a word: offset of the children from the start of the frame (32), mask of the look (16); the numbers of the look that are not 0, lowest bit of the mask first; the facts; the frames of the children |
 | 3 parts | 16, 0 | a word: number of the first part in `kids` of this scope (32), how many (32). Each stands for one box in a scope of its own |
 
-Flags of a box: 1 it has a key (fact 24). 2 it, or something in it, keeps a state that the tree does not tell: a field, what scrolls, a dialog, a layer. A
+Flags of a box: 1 it has a key (fact 24) or an id (fact 3). 2 it, or something in it, keeps a state that the tree does not tell: a field, what scrolls, a dialog, a layer. A
 screen that copies parts of itself must not copy such a box.
 
 Two parts of the same scope number are the same part, unchanged: `Kid.was` says which one of the old scope a part was, or -1 for a new one. When `was` is
 not -1 and the scope is another one, the part was drawn again, and the two scopes are to be compared. `Kid.key` stays the same for the same thing in a list.
 
-The box that a child of a box became is found by comparing. `std/ui/dom.vow` takes two boxes for the same one when they have the same role and the same
-key, first from the start of the children and then from the end; what is left in the middle is new.
+The box that a child of a box became is found by comparing. `std/ui/dom.vow` takes two boxes for the same one when they have the same role, key and id, first from the start of the children and then from the end; what is left in the middle is new.
 
 ### Looks
 
@@ -119,6 +118,7 @@ and `dismiss` bubble: they go to the nearest box around the place that does some
 | 5, 6 | focus, blur | the focus came into the box or left it | |
 | 7, 8 | enter, leave | the pointer | |
 | 9, 10, 11 | grab, drag, drop | the pointer went down on the box; moved, wherever it is; went up or was taken away | |
+| 18 | lift | the pointer went down on the box and moved by 4 pixels, or a finger rested on it for a third of a second. Then `drag` and `drop`, and no press | |
 | 12 | scroll | | how far down, in pixels |
 | 13 | size | the box has another height, and once when it appears | the height |
 | 14 | submit | Enter in a field inside of a `form` | |

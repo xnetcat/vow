@@ -73,6 +73,392 @@ function details(e, target) {
   return [target.isContentEditable ? target.textContent : "", 0];
 }
 
+// ----- Pages of std/ui/dom.vow -----
+
+// The elements for the roles of `draw.Role` in their order, each with its ARIA role; then the headings and the field of several lines.
+const KINDS = ("div|p||button|a|button checkbox|button switch|button radio|div slider|input|main|nav|header|footer|section|article|aside|form|" +
+  "div group|div toolbar|div search|ul list|li|div listbox|div option|div radiogroup|div tablist|button tab|div tabpanel|div menu|button menuitem|" +
+  "dialog|div alert|div status|div tooltip|div table|div rowgroup|div row|div columnheader|div cell|div tree|div treeitem|img|svg|path|" +
+  "div progressbar|div separator|label|h1|h2|h3|h4|h5|h6|textarea").split("|");
+const ATTRIBUTES = ("aria-label aria-description id aria-labelledby aria-describedby aria-controls aria-activedescendant aria-checked aria-selected " +
+  "aria-expanded aria-disabled aria-busy aria-invalid aria-required aria-modal aria-readonly aria-pressed aria-current aria-hidden aria-sort " +
+  "aria-multiselectable aria-orientation aria-level aria-posinset aria-setsize aria-valuenow aria-valuemin aria-valuemax aria-rowindex aria-colindex " +
+  "aria-rowcount aria-colcount aria-valuetext href target placeholder type rows src d data-roam data-target autocomplete for alt disabled readonly " +
+  "viewBox data-grab inputmode tabindex data-lift").split(" ");
+const DIALOG = 31, CELL = 39;
+// What can have the focus in a box in which the arrow keys move it.
+const ENTRIES = "button,a[href],input,textarea,[role=slider],[role=option],[role=treeitem],[role=row],[role=cell],[role=gridcell]";
+
+/**
+ * What a page of std/ui/dom.vow needs besides the changes of its elements: layers above the page, the focus, and the events of docs/internals/ui.md.
+ * `host` has what the page itself does: `step`, `attempt`, `schedule`, `redraw`, `keyName`, `encoder`, `touched`, `busy`.
+ */
+function kitOf(root, host) {
+  const theme = new CSSStyleSheet(), looks = new CSSStyleSheet();
+  document.adoptedStyleSheets.push(theme, looks);
+  root.classList.add("vow");
+  if (parentOf.call(root) === document.body) document.body.classList.add("vow-page");
+  const over = new AbortController();
+  const models = []; // an empty element of each kind, to be copied
+  const heard = new Set(); // the numbers of the events that the program wants to know
+  const grids = new WeakSet(), groups = new Set(), LAST = Symbol("last");
+  let layers = []; // what lies above the page, the topmost last
+  let hooks = [];
+  let held = null; // what is dragged, or may be
+  let quiet = false; // the click after dragging
+  let unit = 1; // one pixel of the program in those of the browser
+  const measure = () => { unit = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 || 1; };
+  const on = (target, type, f, options) => target.addEventListener(type, (e) => { if (!host.busy()) host.attempt(() => f(e)); }, { capture: true, signal: over.signal, ...options });
+  const sizes = new ResizeObserver((all) => host.attempt(() => { for (const { target: e } of all) if (isConnected.call(e)) tell(13, e, { number: e.clientHeight / unit, bubbles: false }); }));
+
+  // ----- Changing the page -----
+
+  function model(kind) {
+    const [tag, role] = KINDS[kind].split(" ");
+    const e = tag === "svg" || tag === "path" ? document.createElementNS(SVG, tag) : document.createElement(tag);
+    if (role) e.setAttribute("role", role);
+    if (tag === "button") e.type = "button";
+    if (tag === "form") e.noValidate = true;
+    if (tag === "input") e.type = "text";
+    if (role === "slider") e.tabIndex = 0;
+    return (models[kind] = e);
+  }
+
+  /** A new element of this kind inside of `parent`, which is inside of those in `outer`. */
+  function make(kind, look, parent, outer) {
+    const e = cloneNode.call(models[kind] ?? model(kind), false);
+    if (look) setAttribute.call(e, "class", `k${look}`);
+    if (kind === DIALOG) hooks.push([2, e]);
+    else if (kind === CELL && (grids.has(parent) || outer.some((n) => n && grids.has(n)))) setAttribute.call(e, "role", "gridcell");
+    return e;
+  }
+
+  let left = 0; // the first half of a place
+  function place(e, what, y) {
+    const { style } = e, none = y === -2147483648, px = `${(y / 100) * unit}px`;
+    if (what === 1) style.width = none ? "" : px;
+    else if (what === 2) style.height = none ? "" : px;
+    else if (what === 3) left = px;
+    else if (what === 4) style.translate = none ? "" : `${left} ${px}`;
+    else if (what === 5) style.scale = none ? "" : y / 10000;
+    else if (what === 6) style.opacity = none ? "" : y / 10000;
+    else style.rotate = none ? "" : `${y / 10000}turn`;
+  }
+
+  function hook(kind, e, y, outer) {
+    if (kind === 7) {
+      groups.add(e);
+      const table = [...outer, e].findLast((n) => n && getAttribute.call(n, "role") === "table");
+      if (table) { grids.add(table); setAttribute.call(table, "role", "grid"); }
+    } else hooks.push([kind & 255, e, y, kind >>> 8]);
+  }
+
+  // ----- Layers -----
+
+  function show(e, layer) {
+    layers.push({ e, back: document.activeElement, ...layer });
+    if (layer.dialog) { if (getAttribute.call(e, "aria-modal") === "true") e.showModal(); else e.show(); } else { e.popover = "manual"; e.showPopover(); }
+  }
+
+  /** Puts the layers next to what they belong to. */
+  function arrange() {
+    for (const { e, y, z } of layers) {
+      if (y === undefined) continue;
+      const { style } = e, gap = z * unit, edge = 8;
+      if (!e.vowBeside) {
+        const across = y & 3, down = y >> 2;
+        style.inset = `${down === 3 ? "auto" : `${gap}px`} ${across === 1 ? "auto" : `${gap}px`} ${down === 1 ? "auto" : `${gap}px`} ${across === 3 ? "auto" : `${gap}px`}`;
+        style.marginInline = across === 2 ? "auto" : "";
+        style.marginBlock = down === 2 ? "auto" : "";
+        continue;
+      }
+      const a = parentOf.call(e).getBoundingClientRect(), side = y & 15, along = y >> 4;
+      if (along === 3) style.minWidth = `${a.width}px`;
+      style.maxWidth = `${innerWidth - 2 * edge}px`;
+      const w = e.offsetWidth, h = e.offsetHeight, upright = side < 2;
+      const start = upright ? a.left : a.top, end = upright ? a.right : a.bottom, own = upright ? w : h, room = upright ? innerWidth : innerHeight;
+      let at = along === 1 ? (start + end - own) / 2 : along === 2 ? end - own : start;
+      at = Math.max(edge, Math.min(at, room - edge - own));
+      // The other side when there is more room.
+      const [near, far, size, all] = upright ? [a.top, a.bottom, h, innerHeight] : [a.left, a.right, w, innerWidth];
+      const after = all - far - gap - edge, before = near - gap - edge;
+      const follows = side === 0 || side === 2 ? size <= after || before <= after : !(size <= before || after <= before);
+      const to = Math.max(edge, follows ? far + gap : near - gap - Math.min(size, before));
+      if (upright && size > (follows ? after : before)) style.maxHeight = `${follows ? after : before}px`;
+      style.left = `${upright ? at : to}px`;
+      style.top = `${upright ? to : at}px`;
+      style.transformOrigin = upright ? `${(start + end) / 2 - at}px ${follows ? 0 : 100}%` : `${follows ? 0 : 100}% 50%`;
+    }
+  }
+
+  /** After the page was changed: layers are shown or are gone, boxes are scrolled, and the focus goes where it has to. */
+  function settle() {
+    const mine = hooks;
+    hooks = [];
+    let last = null;
+    for (const l of layers) if (!isConnected.call(l.e)) last ??= l;
+    layers = layers.filter((l) => isConnected.call(l.e));
+    if (last && (document.activeElement === document.body || !document.activeElement) && last.back && isConnected.call(last.back)) last.back.focus({ preventScroll: true });
+    for (const [kind, e, y, z] of mine) {
+      if (!isConnected.call(e)) continue;
+      if (kind === 2) show(e, { dialog: true });
+      else if (kind === 3 || kind === 4) {
+        const l = layers.find((l) => l.e === e);
+        e.vowBeside = kind === 3;
+        if (l) { l.y = y & 255; l.z = y >>> 8; } else show(e, { y: y & 255, z: y >>> 8 });
+      } else if (kind === 5) sizes.observe(e);
+    }
+    arrange();
+    tune();
+    for (const [kind, e, y, z] of mine) {
+      if (kind === 6) {
+        const from = y * unit, to = (y + z) * unit;
+        if (from < e.scrollTop) e.scrollTop = from; else if (to > e.scrollTop + e.clientHeight) e.scrollTop = to - e.clientHeight;
+      } else if (kind === 1 && isConnected.call(e)) e.focus();
+    }
+  }
+
+  // ----- The focus -----
+
+  function entries(g) {
+    const all = [...g.querySelectorAll(ENTRIES)].filter((e) => !e.disabled && getAttribute.call(e, "aria-disabled") !== "true"), known = new Set(all);
+    return all.filter((e) => {
+      for (let n = parentOf.call(e); n !== g; n = parentOf.call(n)) if (known.has(n) || n.hasAttribute("data-roam")) return false;
+      return true;
+    });
+  }
+  const marked = (e) => ["aria-selected", "aria-checked", "aria-current"].some((n) => { const v = getAttribute.call(e, n); return v !== null && v !== "false"; });
+
+  /** In a box in which the arrow keys move the focus Tab stops once. */
+  function tune() {
+    for (const g of groups) {
+      if (!isConnected.call(g)) { groups.delete(g); continue; }
+      const all = entries(g), stop = all.find((e) => e === g[LAST]) ?? all.find(marked) ?? all[0];
+      for (const e of all) { const t = e === stop ? "0" : "-1"; if (getAttribute.call(e, "tabindex") !== t) setAttribute.call(e, "tabindex", t); }
+    }
+  }
+
+  /** What the arrow keys do in a box with `draw.roam`. Whether they did something. */
+  function roam(e, target) {
+    const g = closest.call(target, "[data-roam]");
+    if (!g || target.localName === "textarea" || (target.localName === "input" && !["ArrowUp", "ArrowDown"].includes(e.key)) || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const axis = Number(getAttribute.call(g, "data-roam")), all = entries(g);
+    const at = all.findIndex((n) => n.contains(target));
+    const { key } = e;
+    let to = -1;
+    if ((axis & 1 && key === "ArrowDown") || (axis & 2 && key === "ArrowRight")) to = (at + 1) % all.length;
+    else if ((axis & 1 && key === "ArrowUp") || (axis & 2 && key === "ArrowLeft")) to = at < 1 ? all.length - 1 : at - 1;
+    else if (key === "Home") to = 0;
+    else if (key === "End") to = all.length - 1;
+    else if ([...key].length === 1 && key !== " " && target.localName !== "input") {
+      const letter = key.toLowerCase();
+      for (let i = 1; i <= all.length && to < 0; i++) if (all[(at + i) % all.length].textContent.trim().toLowerCase().startsWith(letter)) to = (at + i) % all.length;
+    }
+    if (to < 0 || !all[to]) return false;
+    g[LAST] = all[to];
+    all[to].focus();
+    tune();
+    return true;
+  }
+
+  // ----- Events -----
+
+  /** Tells the program that the event `n` of `draw.On` happened to `target`. What it says is `how` of `draw.deliver`. */
+  function tell(n, target, { key = "", text = "", number = 0, x = 0, y = 0, target: below = -1, bubbles = true } = {}) {
+    if (!heard.has(n)) return 0;
+    const how = host.step(encode());
+    if (how !== 4) return how;
+    host.redraw(true); // the page is not what it was shown as
+    return host.step(encode()) & 3;
+
+    function encode() {
+      const path = [], way = [];
+      const top = firstOf.call(root);
+      let e = target === root ? top : target;
+      for (; e && e !== top; e = parentOf.call(e)) {
+        let k = 0;
+        for (let s = previousOf.call(e); s; s = previousOf.call(s)) k++;
+        path.push(k);
+        way.push(e);
+      }
+      if (!e) return new Uint8Array(0); // it was removed by an earlier listener
+      way.push(e);
+      const names = host.encoder.encode(key), bytes = host.encoder.encode(text), from = 48 + 8 * path.length, keys = from + 8 * way.length;
+      const out = new Uint8Array(keys + names.length + bytes.length), d = new DataView(out.buffer);
+      const word = (at, a, b) => { d.setInt32(at, a, true); d.setInt32(at + 4, b, true); };
+      word(0, 1 | (bubbles ? 256 : 0), path.length);
+      d.setBigInt64(8, BigInt(Math.round(number) || 0), true);
+      word(16, x / unit, y / unit);
+      word(24, n, names.length);
+      word(32, below, 0);
+      d.setBigInt64(40, BigInt(Math.round(performance.now())), true);
+      path.reverse().forEach((k, i) => word(48 + 8 * i, k, 0));
+      // The places are for the events of the pointer and of keys.
+      if (n < 3 || (n > 8 && n < 12) || n > 15) {
+        way.reverse().forEach((e, i) => {
+          const r = e.getBoundingClientRect(), at = from + 8 * i;
+          [r.left, r.top].forEach((v, k) => d.setInt16(at + 2 * k, Math.max(-32768, Math.min(32767, Math.round(v / unit))), true));
+          [r.width, r.height].forEach((v, k) => d.setUint16(at + 4 + 2 * k, Math.min(65535, Math.round(v / unit)), true));
+        });
+      }
+      out.set(names, keys);
+      out.set(bytes, keys + names.length);
+      return out;
+    }
+  }
+
+  const at = (e) => { let n = e.target; if (kindOf.call(n) !== 1) n = parentOf.call(n); return n; };
+
+  on(root, "click", (e) => {
+    if (quiet) { quiet = false; e.preventDefault(); return; }
+    const target = at(e);
+    const link = closest.call(target, "a[href]");
+    if (link && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button)) return;
+    host.touched.add(target);
+    if (tell(1, target, { x: e.clientX, y: e.clientY, text: link ? getAttribute.call(link, "href") : "" })) e.preventDefault();
+  });
+  on(root, "dblclick", (e) => tell(17, at(e), { x: e.clientX, y: e.clientY }));
+  on(root, "contextmenu", (e) => { if (tell(16, at(e), { x: e.clientX, y: e.clientY })) e.preventDefault(); });
+  for (const [type, n] of [["input", 3], ["change", 4]]) on(root, type, (e) => {
+    if (e.isComposing) return;
+    host.touched.add(e.target);
+    tell(n, e.target, { text: String(e.target.value ?? "") });
+    host.schedule(); // the field shows what the program says
+  });
+  on(root, "compositionend", (e) => { host.touched.add(e.target); tell(3, e.target, { text: String(e.target.value ?? "") }); });
+  on(root, "focusin", (e) => {
+    const g = closest.call(e.target, "[data-roam]");
+    if (g) { const mine = entries(g).find((n) => n.contains(e.target)); if (mine) { g[LAST] = mine; tune(); } }
+    tell(5, e.target);
+  });
+  on(root, "focusout", (e) => { if (e.relatedTarget !== e.target) tell(6, e.target); });
+  // A finger does not hover.
+  on(root, "pointerenter", (e) => { if (e.pointerType !== "touch" && e.target !== root) tell(7, e.target, { bubbles: false }); });
+  on(root, "pointerleave", (e) => { if (e.pointerType !== "touch" && e.target !== root) tell(8, e.target, { bubbles: false }); });
+  on(root, "scroll", (e) => { if (e.target.nodeType === 1) tell(12, e.target, { number: e.target.scrollTop / unit, bubbles: false }); }, { passive: true });
+  on(document, "scroll", () => arrange(), { passive: true });
+  on(root, "submit", (e) => e.preventDefault());
+  on(root, "cancel", (e) => e.preventDefault());
+
+  on(document, "keydown", (e) => {
+    if (e.isComposing) return;
+    const inside = root.contains(e.target);
+    if (!inside && e.target !== document.body) return;
+    const target = inside ? e.target : firstOf.call(root), key = host.keyName(e);
+    if (!target) return;
+    if (held?.moving && key === "Escape") { release(e, -1); e.preventDefault(); return; }
+    if (tell(2, target, { key, text: key, number: e.repeat ? 1 : 0 })) { e.preventDefault(); return; }
+    if (key === "Escape") {
+      // Of a dialog that stays the browser would close it by itself.
+      if (layers.some((l) => l.dialog)) e.preventDefault();
+      for (const l of layers.toReversed()) if (tell(15, l.e, { bubbles: false })) { e.preventDefault(); break; } else if (l.dialog) break;
+      return;
+    }
+    if (inside && roam(e, target)) { e.preventDefault(); return; }
+    if (key === "Enter" && target.localName === "input") {
+      const form = closest.call(target, "form");
+      if (form && tell(14, form, { bubbles: false })) e.preventDefault();
+    } else if ((key === "Enter" || key === " ") && !e.repeat && ["option", "treeitem", "row", "cell", "gridcell"].includes(getAttribute.call(target, "role"))) {
+      if (tell(1, target)) e.preventDefault();
+    }
+  });
+
+  // ----- The pointer -----
+
+  /** The number of the `draw.target` below the pointer that is not in what is dragged. */
+  function below(e) {
+    for (const n of document.elementsFromPoint(e.clientX, e.clientY)) {
+      if (held.box.contains(n)) continue;
+      const t = root.contains(n) && closest.call(n, "[data-target]");
+      if (t && !held.box.contains(t)) return Number(getAttribute.call(t, "data-target"));
+    }
+    return -1;
+  }
+
+  function hold(e) {
+    held.moving = true;
+    try { root.setPointerCapture(held.id); } catch {} // the finger is gone already
+    getSelection()?.removeAllRanges();
+  }
+  function lift(e) {
+    clearTimeout(held.timer);
+    if (tell(18, held.target, { x: held.x, y: held.y })) { hold(e); quiet = true; } else held = null;
+  }
+  function release(e, over) {
+    const { target, x, y } = held;
+    clearTimeout(held.timer);
+    if (held.moving) tell(11, target, { x: e.clientX ?? x, y: e.clientY ?? y, target: over ?? below(e) });
+    held = null;
+    setTimeout(() => { quiet = false; });
+  }
+  on(document, "pointerdown", (e) => {
+    quiet = false;
+    // A press outside of the topmost layer, and then of the one below it.
+    for (const l of layers.toReversed()) {
+      const r = l.e.getBoundingClientRect(), shade = l.dialog && e.target === l.e && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+      if (!shade && (l.e.contains(e.target) || (e.target instanceof Node && l.e.vowBeside && parentOf.call(l.e).contains(e.target)))) break;
+      if (tell(15, l.e, { bubbles: false }) === 0 && l.dialog) break;
+    }
+    if (e.button !== 0 || held || !root.contains(e.target)) return;
+    const target = at(e), base = { id: e.pointerId, target, x: e.clientX, y: e.clientY };
+    const grab = closest.call(target, "[data-grab]"), free = closest.call(target, "[data-lift]");
+    if (grab && tell(9, target, { x: e.clientX, y: e.clientY })) { held = { ...base, box: grab }; hold(e); }
+    else if (free && !closest.call(target, "input,textarea")) {
+      held = { ...base, box: free, touch: e.pointerType === "touch" };
+      if (held.touch) held.timer = setTimeout(() => { if (held) host.attempt(() => lift(e)); }, 330);
+    }
+  });
+  on(document, "pointermove", (e) => {
+    if (!held || e.pointerId !== held.id) return;
+    if (!held.moving) {
+      if (Math.hypot(e.clientX - held.x, e.clientY - held.y) < 4) return;
+      if (held.touch) { clearTimeout(held.timer); held = null; return; } // it scrolls
+      lift(e);
+      if (!held) return;
+    }
+    tell(10, held.target, { x: e.clientX, y: e.clientY, target: below(e) });
+  });
+  on(document, "pointerup", (e) => { if (held && e.pointerId === held.id) release(e); });
+  on(document, "pointercancel", (e) => { if (held && e.pointerId === held.id) release(e, -1); });
+  on(document, "touchmove", (e) => { if (held?.moving) e.preventDefault(); }, { passive: false });
+  on(document, "selectstart", (e) => { if (held?.moving) e.preventDefault(); });
+
+  // ----- The screen -----
+
+  const dark = matchMedia("(prefers-color-scheme: dark)"), calm = matchMedia("(prefers-reduced-motion: reduce)"), finger = matchMedia("(pointer: coarse)");
+  // Kept, since asking for them makes the browser lay out the page.
+  let width = 0, height = 0, set = 0;
+  const look = () => {
+    measure();
+    [width, height] = [Math.round(innerWidth / unit), Math.round(innerHeight / unit)];
+    set = (dark.matches ? 1 : 0) | (calm.matches ? 2 : 0) | (finger.matches ? 4 : 0);
+  };
+  look();
+  for (const m of [dark, calm, finger]) m.addEventListener("change", () => { look(); host.schedule(); }, { signal: over.signal });
+  on(window, "resize", () => { look(); arrange(); host.schedule(); });
+
+  /** What the program is told before it draws. */
+  function screen(anew) {
+    const out = new Uint8Array(32), d = new DataView(out.buffer);
+    d.setInt32(0, 3 | (anew ? 256 : 0), true);
+    d.setBigInt64(8, BigInt(Math.round(performance.now())), true);
+    d.setInt32(16, width, true);
+    d.setInt32(20, height, true);
+    d.setInt32(24, set, true);
+    return out;
+  }
+
+  function stop() {
+    over.abort();
+    sizes.disconnect();
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== theme && s !== looks);
+  }
+
+  return { theme, looks, heard, make, place, hook, settle, screen, stop };
+}
+
+// ----- A page -----
+
 export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors } = {}) {
   const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let page = null; // the handle of the program's state
@@ -87,6 +473,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   let later = []; // effects that wait for the next frame
   const listening = new Map(); // events listened to: whether their listener may prevent
   const scrolled = new Set(); // elements that the user scrolled
+  let kit = null; // for a page of std/ui/dom.vow
 
   // ----- Changing the page -----
 
@@ -187,7 +574,11 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           outer.push(p, c); p = e; c = firstOf.call(e);
           break;
         }
-        case 11: for (let n = y; n > 0; n--) { const e = c; c = nextOf.call(c); removeNode(e); } break;
+        case 11:
+          // All children at once are gone faster than one after the other.
+          if (y > 8 && !previousOf.call(c) && p.childNodes.length === y) { setText.call(p, ""); c = null; break; }
+          for (let n = y; n > 0; n--) { const e = c; c = nextOf.call(c); removeNode(e); }
+          break;
         case 12: listen(text(x), y === 1); break;
         case 13: {
           list = [];
@@ -234,6 +625,31 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           if (has) has.add(key);
           break;
         }
+        // Pages of std/ui/dom.vow.
+        case 22: kit.looks.insertRule(text(y), kit.looks.cssRules.length); break;
+        case 23: if (x) removeAttribute.call(p, "class"); else setAttribute.call(p, "class", `k${y}`); break;
+        case 24: kit.place(p, x, y); break;
+        case 25: {
+          const e = kit.make(y, x, p, outer);
+          if (adopting) {
+            while (c && kindOf.call(c) === 8) { const n = c; c = nextOf.call(c); n.remove(); }
+            outer.push(has);
+            if (c && kindOf.call(c) === 1 && nameOf.call(c) === nameOf.call(e) && getAttribute.call(c, "role") === getAttribute.call(e, "role")) {
+              outer.push(p, c); p = c; c = firstOf.call(p); has = new Set(["role", "type", "style", "tabindex", "open", "popover", "novalidate"]);
+              if (x) { has.add("class"); setAttribute.call(p, "class", `k${x}`); }
+              break;
+            }
+            has = null;
+          }
+          outer.push(p, c); p = e; c = null;
+          break;
+        }
+        case 26: kit.theme.replaceSync(text(y)); break;
+        case 27: { const key = ATTRIBUTES[x]; if (has) has.add(key.toLowerCase()); setAttribute.call(p, key, text(y)); break; }
+        case 28: removeAttribute.call(p, ATTRIBUTES[x]); break;
+        case 29: kit.hook(x, p, y, outer); break;
+        case 30: kit.heard.add(y); break;
+        case 31: firstOf.call(c).data = text(y); c = nextOf.call(c); break;
       }
     }
     // What else a server or something else has put after the page.
@@ -335,18 +751,19 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const from = inside ? active.selectionStart : null, to = inside ? active.selectionEnd : null;
     applying = true;
     adopting = anew || foreign;
-    try { step(new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); } finally {
+    try { step(kit ? kit.screen(adopting) : new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); if (kit) kit.settle(); } finally {
       applying = adopting = foreign = false;
       observer.observe(root, { childList: true, characterData: true, subtree: true });
     }
     for (const e of touched) assert(e);
     touched.clear();
-    if (inside && document.activeElement !== active && active.isConnected) {
+    if (inside && document.activeElement !== active && active.isConnected && (!kit || document.activeElement === document.body)) {
       applying = true;
       active.focus({ preventScroll: true });
       if (from !== null) try { active.setSelectionRange(from, to); } catch {}
       applying = false;
     }
+    if (caught & 8) schedule(); // something moves
     const effects = later;
     later = [];
     for (const f of effects) f();
@@ -356,11 +773,12 @@ export async function mount(root, module, { name = "page", effects = {}, imports
 
   function answer(id, ok, number, text, x = 0, y = 0) {
     if (!running.has(id)) return 0; // it was ended, or another one took its place
-    const bytes = encoder.encode(text), out = new Uint8Array(32 + bytes.length), d = new DataView(out.buffer);
-    d.setInt32(0, 2 | (ok ? 0 : 256), true);
+    const bytes = encoder.encode(text), from = kit ? 40 : 32, out = new Uint8Array(from + bytes.length), d = new DataView(out.buffer);
+    d.setInt32(0, (kit ? 4 : 2) | (ok ? 0 : 256), true);
     d.setInt32(8, id, true);
     numbers(d, number, x, y, 16);
-    out.set(bytes, 32);
+    if (kit) d.setBigInt64(32, BigInt(Math.round(performance.now())), true);
+    out.set(bytes, from);
     return attempt(() => step(out));
   }
   const once = (id, ...rest) => { answer(id, ...rest); running.delete(id); };
@@ -461,7 +879,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
       ...imports,
       // A module imports only what its program can need: one without effects has no `effect`.
       "vow-ui": {
-        apply: { params: ["view", "view"], result: "unit", fn: apply },
+        apply: { params: ["view", "view"], result: "unit", fn: apply, optional: true },
+        paint: { params: ["view", "view"], result: "unit", fn: apply, optional: true },
         effect: { params: ["i64", "i64", "i64", "str", "str", "str"], result: "unit", fn: (id, kind, number, a, b, c) => start[kind](id, number, a, b, c), optional: true },
         cancel: { params: ["i64"], result: "unit", fn: (id) => { running.get(id)?.(); running.delete(id); }, optional: true },
         caught: { params: ["i64"], result: "unit", fn: (what) => { caught |= what; }, optional: true },
@@ -477,6 +896,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     cancelAnimationFrame(frame);
     observer.disconnect();
     for (const type of listening.keys()) root.removeEventListener(type, dispatch, { capture: true });
+    if (kit) kit.stop();
     root.removeEventListener("scroll", onScroll, { capture: true });
     for (const end of running.values()) end();
     running.clear();
@@ -488,6 +908,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
 
   const onScroll = (e) => { if (e.target.nodeType === 1) scrolled.add(e.target); };
   if (!moveBefore) root.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  if (app.uses?.("vow-ui", "paint")) kit = kitOf(root, { step, attempt, schedule, redraw: draw, keyName, encoder, touched, busy: () => applying || stopped });
   attempt(() => {
     page = app.exports[`${name}.start`](document.getElementById("vow-data")?.textContent ?? "", address());
     draw(true);

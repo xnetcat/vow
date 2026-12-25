@@ -64,6 +64,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("ui/motion.vow", include_str!("../../../std/ui/motion.vow")),
     ("ui/draw.vow", include_str!("../../../std/ui/draw.vow")),
     ("ui/stage.vow", include_str!("../../../std/ui/stage.vow")),
+    ("ui/dom.vow", include_str!("../../../std/ui/dom.vow")),
     ("json.vow", include_str!("../../../std/json.vow")),
     ("site.vow", include_str!("../../../std/site.vow")),
     ("chan.vow", include_str!("../../../std/chan.vow")),

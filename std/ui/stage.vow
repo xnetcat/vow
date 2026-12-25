@@ -440,7 +440,7 @@ proc stage.tell(
 ) -> stage.Told(S, M) {
   match s {
     stage(state, d, now, waits, focus, wanted, trouble) => match draw.deliver(d, path, draw.on_number(e), bubbles, key, number) {
-      did(d, m, how) => {
+      did(d, m, how, level) => {
         let s = stage.Stage.stage(state, d, now, waits, focus, wanted, trouble);
         stage.Told.told(stage.send(s, m, stage.input(input_text, number, 10, 10, over, now), update, show), i64.and(how, 1) == 1)
       }
@@ -725,6 +725,7 @@ proc stage.act(
       key(key) => stage.press_key(s, key, update, show),
       drag(role, name, target) => stage.use(s, role, name, update, show, proc(s, ref p) => {
         let s = stage.told(stage.tell(s, p, draw.On.grab, true, none, 0, "", -1, update, show));
+        let s = stage.told(stage.tell(s, p, draw.On.lift, true, none, 0, "", -1, update, show));
         let s = stage.told(stage.tell(s, p, draw.On.drag, true, none, 0, "", target, update, show));
         stage.told(stage.tell(s, p, draw.On.drop, true, none, 0, "", target, update, show))
       }),

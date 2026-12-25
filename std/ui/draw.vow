@@ -66,6 +66,7 @@ type draw.On {
   dismiss,        // the user wants what is open to go: Escape, or a press outside of it
   menu,           // the other button of the mouse, or the key for menus
   twice,          // pressed twice
+  lift,           // the pointer was pressed on it and moved away a little, or a finger rested on it: then come `drag` and `drop`, as after `grab`
 }
 
 // What came with a message. `text`: of a field; for keys the name of the key; for a link its address. `number`: see above.
@@ -102,7 +103,7 @@ type draw.Do(M: Type) {
 //
 //   [bytes that follow, 32 bits | a small number, 16 bits | which, 8 bits | kind, 8 bits]
 //
-// Flags of a box: 1 has a key (the fact 24); 2 keeps something that the tree does not say (a field, what scrolls, what lies above the page), or has such
+// Flags of a box: 1 has a key (the fact 24) or an id; 2 keeps something that the tree does not say (a field, what scrolls, what lies above the page), or has such
 // a box or parts inside.
 
 // A part in a scope. `stamp`: what it was drawn from. `scope`: its number in the store. `was`: which one it was in the scope before, or -1.
@@ -279,7 +280,7 @@ fn draw.role_number(r: draw.Role) -> i64 {
 fn draw.on_number(e: draw.On) -> i64 {
   match e {
     press => 1, key => 2, edit => 3, commit => 4, focus => 5, blur => 6, enter => 7, leave => 8, grab => 9, drag => 10, drop => 11,
-    scroll => 12, size => 13, submit => 14, dismiss => 15, menu => 16, twice => 17,
+    scroll => 12, size => 13, submit => 14, dismiss => 15, menu => 16, twice => 17, lift => 18,
   }
 }
 
@@ -409,7 +410,10 @@ fn draw.name(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) { draw.fact_t
 fn draw.about(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) { draw.fact_text(t, 2, 0, 0, s) }
 
 // 3: a name for the box itself, one in the picture: for the focus (`ui.focus`) and for the functions below.
-fn draw.id(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.fact_text(t, 3, 0, 0, id) }
+fn draw.marked(ghost M: Type, t: draw.Tag(M), flag: i64) -> draw.Tag(M) {
+  match t { tag(d, at) => match d { draw(body, msgs, back) => draw.Tag.tag(draw.Draw.draw(draw.mark(body, at + 5, flag), msgs, back), at) } }
+}
+fn draw.id(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.marked(draw.fact_text(t, 3, 0, 0, id), 1) }
 
 // 4 to 7: the box with this id names this one, says more about it, is opened or changed by it, or is the one in it that
 // the keys are for while the focus stays here.
@@ -500,7 +504,7 @@ fn draw.beside(ghost M: Type, t: draw.Tag(M), side: draw.Side, along: i64, gap: 
 fn draw.roam(ghost M: Type, t: draw.Tag(M), axis: i64) -> draw.Tag(M) { draw.fact_text(t, 20, axis, 0, "") }
 
 // 21: the focus goes there when the box appears.
-fn draw.focused(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(t, 21, 0, 0, "") }
+fn draw.focused(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(draw.live_tag(t), 21, 0, 0, "") }
 
 // 22: something that is dragged can be dropped here: `draw.Input.over` is then `n`.
 fn draw.target(ghost M: Type, t: draw.Tag(M), n: i64) -> draw.Tag(M) { draw.fact_word(t, 22, 0, 0, n) }
@@ -511,11 +515,7 @@ fn draw.reach(ghost M: Type, t: draw.Tag(M), from: i64, to: i64) -> draw.Tag(M) 
 }
 
 // 24: what tells the box from the others around it when one before it comes or goes.
-fn draw.key(ghost M: Type, t: draw.Tag(M), key: i64) -> draw.Tag(M) {
-  match draw.fact_word(t, 24, 0, 0, key) {
-    tag(d, at) => match d { draw(body, msgs, back) => draw.Tag.tag(draw.Draw.draw(draw.mark(body, at + 5, 1), msgs, back), at) }
-  }
-}
+fn draw.key(ghost M: Type, t: draw.Tag(M), key: i64) -> draw.Tag(M) { draw.marked(draw.fact_word(t, 24, 0, 0, key), 1) }
 
 // 27: the focus can be given to the box, though it is not something that can be used by itself: a table whose rows the keys choose.
 fn draw.stop(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(t, 27, 0, 0, "") }
@@ -536,6 +536,7 @@ fn draw.filled(ghost M: Type, t: draw.Tag(M), what: Str) -> draw.Tag(M) { draw.f
 
 fn draw.does(ghost M: Type, t: draw.Tag(M), e: draw.On, ref key: Str, what: draw.Do(M)) -> draw.Tag(M) {
   let first = draw.get(t.d, draw.MSGS());
+  let t = if draw.on_number(e) == 13 { draw.live_tag(t) } else { t };
   match t {
     tag(d, at) => match d {
       draw(body, msgs, back) => {
@@ -1054,6 +1055,17 @@ fn draw.find_fact(ref s: Str, at: i64, end: i64, kind: i64, which: i64) -> i64 d
   } else { -1 }
 }
 
+// The first fact of this kind there, or -1.
+fn draw.find_kind(ref s: Str, at: i64, end: i64, kind: i64) -> i64 decreases end - at {
+  if at < end {
+    let w = draw.word(s, at);
+    if draw.kind(w) == kind { at } else {
+      let n = draw.fact_size(w);
+      if 0 < n && 0 <= at && n < end - at { draw.find_kind(s, at + n, end, kind) } else { -1 }
+    }
+  } else { -1 }
+}
+
 // A box: the scope it is in and the byte there. `kid`: which part it is of the scope around it, or -1 when it is in the same one.
 type draw.Spot { spot(scope: i64, at: i64, kid: i64) }
 
@@ -1116,7 +1128,7 @@ fn draw.follow(
       let to = draw.children_at(store[here.scope].body, here.at);
       let own = draw.handler(store[here.scope].body, from, to, e, key, -1);
       if own == -2 { draw.Spot.spot(-1, -1, 0) } else {
-        let best = if 0 <= own && (bubbles || last) { draw.Spot.spot(here.scope, own, 0) } else { best };
+        let best = if 0 <= own && (bubbles || last) { draw.Spot.spot(here.scope, own, i) } else { best };
         if i < vec.len(path) { draw.follow(store, path, i + 1, draw.in_box(store, here, path[i]), e, bubbles, key, best) } else { best }
       }
     } else { draw.Spot.spot(-1, -1, -2) }
@@ -1188,10 +1200,10 @@ fn draw.value_at(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), ref way: vec.
 }
 
 // What became of an event: the message that it sends, if any. `how`: 0 nothing was done, 1 something was, 3 and the picture has to be drawn again; 4 when
-// the picture has no such box.
-type draw.Did(M: Type) : Own { did(d: draw.Draw(M), m: option.Option(M), how: i64) }
+// the picture has no such box. `level`: how far down the path the box is that did it.
+type draw.Did(M: Type) : Own { did(d: draw.Draw(M), m: option.Option(M), how: i64, level: i64) }
 
-fn draw.nothing_did(ghost M: Type, d: draw.Draw(M), how: i64) -> draw.Did(M) { draw.Did.did(d, option.Option.none(), how) }
+fn draw.nothing_did(ghost M: Type, d: draw.Draw(M), how: i64) -> draw.Did(M) { draw.Did.did(d, option.Option.none(), how, 0) }
 
 // Gives the event `e` to the box at the end of `path`, which counts from the outermost box on. When that does nothing about it, the box around it gets it if the
 // event `bubbles`, and so on. `key`: the name of the key. `number`: what comes with the event, for `draw.Do.take`.
@@ -1204,7 +1216,7 @@ fn draw.deliver(ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, 
     let sends = i64.and(flags, 1);
     let n = draw.word(d.back.store[f.scope].body, f.at + 8);
     let m = if sends == 1 && 0 <= n && n < vec.len(d.back.store[f.scope].msgs) { option.Option.some(M, d.back.store[f.scope].msgs[n]) } else { option.Option.none(M) };
-    if i64.and(flags, 6) == 0 { draw.Did.did(d, m, 3) } else {
+    if i64.and(flags, 6) == 0 { draw.Did.did(d, m, 3, f.kid) } else {
       let id = draw.word(d.back.store[f.scope].body, f.at + 8 + 8 * sends);
       let x = draw.word(d.back.store[f.scope].body, f.at + 16 + 8 * sends);
       let value = if i64.and(flags, 4) == 0 { x } else if x < 2 { number } else { i64.div(number, x) };
@@ -1212,14 +1224,14 @@ fn draw.deliver(ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, 
       let same = vec.len(way) == 0 || draw.value_at(d.back.store, way) == value;
       if same {
         vec.drop(way);
-        draw.Did.did(d, m, if sends == 1 { 3 } else { 1 })
+        draw.Did.did(d, m, if sends == 1 { 3 } else { 1 }, f.kid)
       } else {
         match d {
           draw(body, msgs, back) => match back {
             back(kids, locals, store, spare, gone, find, nums, theme) => {
               let store = draw.along_way(store, way, 0, value);
               vec.drop(way);
-              draw.Did.did(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)), m, 3)
+              draw.Did.did(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)), m, 3, f.kid)
             }
           }
         }

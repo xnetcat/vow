@@ -1,0 +1,198 @@
+// The table of `rows.vow` with `std/ui/dom.vow`: a row whose number, label and choice are the same is not drawn again. `bench/web/run.mjs` drives it.
+import "std/ui/dom.vow";
+
+type Row : Own { row(id: i64, label: Str) }
+
+type Model : Own { model(rows: vec.Vec(Row), selected: i64, next: i64, seed: i64) }
+
+type Msg { run, more, add, update, clear, swap, select(id: i64), remove(id: i64) }
+
+fn free_row(r: Row) -> Unit { match r { row(id, label) => Str.drop(label) } }
+
+fn free_rows(rows: vec.Vec(Row)) -> Unit { vec.free_all(rows, fn(r) => free_row(r)) }
+
+// ----- Random labels -----
+
+proc word(ref words: Str, n: i64) -> Str {
+  loop (from: i64 = 0, n: i64 = n) -> Str {
+    let end = option.or(text.find_byte(words, 32, from), Str.len(words));
+    if n == 0 { break(text.slice(words, from, end)) } else { continue(end + 1, n - 1) }
+  }
+}
+
+fn random(seed: i64) -> i64 { (seed * 6364136223846793005) + 1442695040888963407 }
+
+fn below(seed: i64, n: i64) -> i64 { i64.shr_u(i64.shr_u(seed, 33) * n, 31) }
+
+proc label(seed: i64) -> Str {
+  let a = "pretty large big small tall short long handsome plain quaint clean elegant easy angry crazy helpful mushy odd unsightly adorable important inexpensive cheap expensive fancy";
+  let c = "red yellow blue green pink brown purple brown white black orange";
+  let n = "table chair house bbq desk car pony cookie sandwich burger pizza mouse keyboard";
+  let s = word(a, below(seed, 25));
+  let t = word(c, below(random(seed), 11));
+  let u = word(n, below(random(random(seed)), 13));
+  let s = Str.concat(text.push_byte(s, 32), t);
+  let s = Str.concat(text.push_byte(s, 32), u);
+  Str.drop(a);
+  Str.drop(c);
+  Str.drop(n);
+  Str.drop(t);
+  Str.drop(u);
+  s
+}
+
+proc create(rows: vec.Vec(Row), n: i64, next: i64, seed: i64, selected: i64) -> Model {
+  loop (i: i64 = 0, rows: vec.Vec(Row) = rows, seed: i64 = seed) -> Model {
+    if i < n {
+      let seed = random(random(random(seed)));
+      continue(i + 1, vec.push(rows, Row.row(next + i, label(seed))), seed)
+    } else {
+      break(Model.model(rows, selected, next + n, seed))
+    }
+  }
+}
+
+// ----- Changes -----
+
+proc update_every_tenth(rows: vec.Vec(Row)) -> vec.Vec(Row) {
+  loop (i: i64 = 0, rows: vec.Vec(Row) = rows) -> vec.Vec(Row) where lo: 0 <= i {
+    if i < vec.len(rows) with hi {
+      match vec.update(
+        Row, rows, i,
+        fn(r) => match r { row(id, label) => Row.row(id, html.push_all(label, " !!!")) }, lo, hi
+      ) {
+        sized(rows, len) => if i < 9223372036854775000 with small {
+          continue(i + 10, rows)
+        } else {
+          break(rows)
+        },
+      }
+    } else {
+      break(rows)
+    }
+  }
+}
+
+fn swap(rows: vec.Vec(Row)) -> vec.Vec(Row) {
+  if 998 < vec.len(rows) with some { vec.exchange(rows, 1, 998) } else { rows }
+}
+
+// Without the row `id`, in the same order.
+proc without(rows: vec.Vec(Row), id: i64) -> vec.Vec(Row) {
+  let n = vec.len(rows);
+  let at = loop (i: i64 = 0) -> i64 where lo: 0 <= i {
+    if i < vec.len(rows) with hi {
+      match vec.at(Row, rows, i, lo, hi) {
+        row(id2, label) => if id == id2 { break(i) } else { continue(i + 1) },
+      }
+    } else {
+      break(0 - 1)
+    }
+  };
+  if at < 0 {
+    rows
+  } else {
+    loop (i: i64 = at, rows: vec.Vec(Row) = rows) -> vec.Vec(Row) {
+      let last = vec.len(rows) - 1;
+      ghost let nonneg = vec.len_nonneg(rows);
+      if 0 <= i with lo {
+        if i < last with hi {
+          continue(i + 1, vec.exchange(Row, rows, i, i + 1, lo))
+        } else if 0 < vec.len(rows) with some {
+          match vec.pop(Row, rows, some) {
+            taken(rows, r) => {
+              free_row(r);
+              break(rows)
+            },
+          }
+        } else {
+          break(rows)
+        }
+      } else {
+        break(rows)
+      }
+    }
+  }
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match s {
+    model(rows, selected, next, seed) => ui.done(
+      match m {
+        run => {
+          free_rows(rows);
+          create(vec.new(), 1000, next, seed, 0)
+        },
+        more => {
+          free_rows(rows);
+          create(vec.new(), 10000, next, seed, 0)
+        },
+        add => create(rows, 1000, next, seed, selected),
+        update => Model.model(update_every_tenth(rows), selected, next, seed),
+        clear => {
+          free_rows(rows);
+          Model.model(vec.new(), 0, next, seed)
+        },
+        swap => Model.model(swap(rows), selected, next, seed),
+        select(id) => Model.model(rows, id, next, seed),
+        remove(id) => Model.model(without(rows, id), selected, next, seed),
+      },
+    ),
+  }
+}
+
+// ----- What it looks like -----
+
+fn button(d: draw.Draw(Msg), id: Str, label: Str, m: Msg) -> draw.Draw(Msg) {
+  let l = look.border(look.pad_xy(look.row(0), 10, 6), look.line());
+  let d = draw.within(draw.on(draw.id(draw.open(d, draw.Role.button, l), id), draw.On.press, m), fn(d) => draw.show(d, label));
+  Str.drop(label);
+  d
+}
+
+fn cell(width: i64) -> look.Look { look.rigid(look.width(look.plain(), width)) }
+
+fn show_row(d: draw.Draw(Msg), ref r: Row, chosen: Bool) -> draw.Draw(Msg) {
+  let l = look.edges(look.pad_xy(look.row(8), 8, 6), look.line(), 1, 0, 0, 0);
+  draw.within(draw.open(d, draw.Role.row, if chosen { look.fill(l, look.tint()) } else { l }), fn(d) => {
+    let d = draw.within(draw.open(d, draw.Role.cell, cell(80)), fn(d) => draw.number(d, r.id));
+    let d = draw.within(draw.open(d, draw.Role.cell, cell(320)), fn(d) =>
+      draw.within(draw.on(draw.open(d, draw.Role.button, look.pointer(look.colour(look.plain(), look.accent()), 1)), draw.On.press, Msg.select(r.id)), fn(d) => draw.show(d, r.label)));
+    let d = draw.within(draw.open(d, draw.Role.cell, cell(80)), fn(d) =>
+      draw.done(draw.name(draw.on(draw.open(d, draw.Role.button, look.fill(look.square(look.plain(), 12), look.faint())), draw.On.press, Msg.remove(r.id)), "Remove")));
+    draw.done(draw.open(d, draw.Role.cell, look.grow(look.plain())))
+  })
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  draw.box(d, look.pad(look.col(16), 16), fn(d) => {
+    let d = draw.box(d, look.wrap(look.row(8)), fn(d) => {
+      let d = button(d, "run", "Create 1,000 rows", Msg.run);
+      let d = button(d, "runlots", "Create 10,000 rows", Msg.more);
+      let d = button(d, "add", "Append 1,000 rows", Msg.add);
+      let d = button(d, "update", "Update every 10th row", Msg.update);
+      let d = button(d, "clear", "Clear", Msg.clear);
+      button(d, "swaprows", "Swap Rows", Msg.swap)
+    });
+    draw.within(draw.open(d, draw.Role.table, look.col(0)), fn(d) => draw.each(
+      d, s.rows, fn(ref r) => r.id, fn(i, ref r) => table.mix(r.id + Str.len(r.label) * 4294967296) + (if r.id == s.selected { 1 } else { 0 }),
+      fn(d, i, ref r) => show_row(d, r, r.id == s.selected)
+    ))
+  })
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model(vec.new(), 0, 1, 42))
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, init) }
+
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+
+export proc page.stop(p: dom.Page(Model, Msg)) {
+  dom.stop(p, fn(s) => match s { model(rows, a, b, c) => free_rows(rows) })
+}
+
+proc main() {}
