@@ -838,7 +838,8 @@ fn every_operation_runs_on_every_target() {
     vow_backend::validate(&p).expect("valid");
     // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
     let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait);
-    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op)).collect();
+    // And the one that finds nothing wrong (`only_the_pages_that_are_discarded_change`).
+    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op) && r.op != SysOp::Discard).collect();
     let mut s = Steps::new();
     for row in &table {
         s.sys(row.op, &harmless(row.op));
@@ -991,6 +992,39 @@ fn memory_is_not_carried_across_an_operation() {
     let outcome = check("memory across operations", p);
     let read = i64::from_le_bytes(stdin_bytes()[..8].try_into().expect("eight"));
     assert_eq!(String::from_utf8_lossy(&outcome.output), format!("1\n8\n{}\nstored.\n8\n2\n", read));
+}
+
+/// What is before and behind discarded pages stays, and they can be written again.
+#[test]
+fn only_the_pages_that_are_discarded_change() {
+    const PAGES: i64 = 1 << 16;
+    let mut s = Steps::new();
+    s.push(prim(PrimOp::MemGrow, vec![int(8 * PAGES)]));
+    let words = [PAGES - 8, PAGES, 2 * PAGES + 4096, 3 * PAGES - 8, 3 * PAGES];
+    for (i, at) in words.iter().enumerate() {
+        s.push(store64(int(*at), int(i as i64 + 10)));
+    }
+    s.sys(SysOp::Discard, &[PAGES, 2 * PAGES, 4]);
+    for at in [words[0], words[4]] {
+        s.push(print(load64(int(at))));
+    }
+    // What was stored before is not known any more.
+    for i in 1..4 {
+        s.push(print(if_(eq(load64(int(words[i])), int(i as i64 + 10)), int(1), int(0), Ty::I64)));
+    }
+    for at in &words[1..4] {
+        s.push(store64(int(*at), int(*at)));
+        s.push(print(load64(int(*at))));
+    }
+    let p = s.program(int(0));
+    let again: String = words[1..4].iter().map(|at| format!("{at}\n")).collect();
+    let want = format!("0\n10\n14\n0\n0\n0\n{again}");
+    // Not in WebAssembly, whose hosts do not have the operation.
+    assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), want);
+    for mode in NATIVE_MODES {
+        let got = output(&mut Command::new(&install(&p, mode).0));
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want.clone(), Some(0)), "{mode:?}");
+    }
 }
 
 /// An operation whose result nobody uses still happens, once, in order.
