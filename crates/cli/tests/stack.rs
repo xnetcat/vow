@@ -42,7 +42,7 @@ fn what_has_no_bound_is_named_with_the_reason() {
         "type Tree: Own { leaf, node(l: Tree, x: i64, r: Tree) }
 fn total(t: Tree) -> i64 { match t { leaf => 0, node(l, x, r) => total(l) + x + total(r) } }
 fn free(n: i64) -> i64 decreases n { if n < 2 { n } else { free(n - 1) + i64.xor(free(n - 2), n) } }
-proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let r = down(n - 1); r + n } }
+proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let r = down(n - 1); i64.xor(r * 3, n) + 1 } }
 proc main() -> i64 { let d = down(3); total(Tree.node(Tree.leaf, 1, Tree.leaf)) + free(3) + d }
 ",
     );
@@ -58,8 +58,10 @@ proc main() -> i64 { let d = down(3); total(Tree.node(Tree.leaf, 1, Tree.leaf)) 
 #[test]
 fn attack_a_circle_that_is_hidden() {
     let out = said(
-        "rec proc even(n: i64) -> Bool { if n == 0 { true } else { let r = odd(n - 1); io.print_i64(n); !r } }
-and proc odd(n: i64) -> Bool { if n == 0 { false } else { let r = even(n - 1); io.print_i64(n); !r } }
+        "rec {
+proc even(n: i64) -> Bool { if n == 0 { true } else { let r = odd(n - 1); io.print_i64(n); !r } }
+proc odd(n: i64) -> Bool { if n == 0 { false } else { let r = even(n - 1); io.print_i64(n); !r } }
+}
 proc main() -> i64 { if even(4) { 0 } else { 1 } }
 ",
     );
