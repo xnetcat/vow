@@ -28,7 +28,7 @@ use crate::{Globals, Vis};
 mod given;
 mod making;
 mod property;
-pub(crate) use given::{given, place};
+pub(crate) use given::{given, place, plain};
 pub(crate) use property::property;
 pub use property::CASE;
 

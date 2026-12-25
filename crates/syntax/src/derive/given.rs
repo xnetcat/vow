@@ -32,7 +32,7 @@ impl Out {
 }
 
 /// `src` from `start` to `end` with one space where there is any, and without comments.
-fn plain(src: &str, span: Span) -> String {
+pub(crate) fn plain(src: &str, span: Span) -> String {
     let text = src.get(span.start as usize..span.end as usize).unwrap_or("");
     let (mut out, mut at) = (String::new(), 0);
     for t in lexer::lex(0, text, &mut Vec::new()) {

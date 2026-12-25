@@ -143,19 +143,14 @@ proc rest(ref s: Server, ref q: http.Request) -> http.Response {
 }
 
 proc answer(s: Server, w: http.Waiting, q: http.Request) -> http.Turn(Server) {
-  // A page of another site can make a browser on this machine ask, too.
-  let r = if !site.is_own(q) {
-    http.text(403, "This request comes from another site.\n")
-  } else {
-    match wire.answer(
-      q,
-      proc(ref method, ref target, ref body) => Shop.route(
-        s.books, method, target, body, list = list, one = one, add = add, remove = remove
-      ),
-    ) {
-      some(r) => r,
-      none => rest(s, q),
-    }
+  let r = match wire.answer(
+    q,
+    proc(ref method, ref target, ref body) => Shop.route(
+      s.books, method, target, body, list = list, one = one, add = add, remove = remove
+    ),
+  ) {
+    some(r) => r,
+    none => rest(s, q),
   };
   http.drop_request(q);
   http.Turn.go(s, http.respond(w, r))

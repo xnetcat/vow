@@ -218,6 +218,11 @@ several times as long, because it merges in place: O(n log n) comparisons, O(n l
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
 gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
 
+`sort.by_key(v, key)` sorts by the number that `key` gives for each element, `sort.by_key(players, fn(ref p) => p.score)`, the
+smallest first; for the largest first give `-1 - p.score`. From a thousand elements on it looks at the digits of the numbers
+instead of comparing them, which takes about four fifths of the time of `sort.vec` for five million random numbers. It works in
+place, with memory for a few lists of 256 numbers, and is not stable. `sort.sorted_by_key` gives the proofs of `sort.sorted`.
+
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
 is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
@@ -1144,7 +1149,7 @@ proc main() {
 
 `@get`, `@post`, `@put`, `@patch` and `@delete` say the path and the type of the answer; without a type a call answers nothing (204). A field that the path has in braces is there.
 Any other is in the query of a `get` or `delete`, and a member of a JSON object in the body of the rest. `@query` puts one into the query, and with `@body` it is the whole body.
-A field may be missing when it is an `option.Option`, an `option.Owned`, a `vec.Vec` in a query, or has a `@default(value)`. `@rename("other")` is its name outside, and `@status(201)`
+A field may be missing when it is an `option.Option`, an `option.Owned`, a `vec.Vec` in a query, where it is an empty list, or has a `@default(value)`. `@rename("other")` is its name outside, and `@status(201)`
 the status of a call that went well. A condition after `where` is tested before the call.
 
 | Made for `Shop` | What it is |
@@ -1162,12 +1167,24 @@ only its name is there.
 
 | Function | What it does |
 |---|---|
-| `wire.answer(q, route)` | the `http.Response` to an `http.Request`, or none. A body that does not say that it is JSON is 415, so a form of another site cannot call anything |
+| `wire.answer(q, route)` | the `http.Response` to an `http.Request`, or none when no call has the path |
+| `wire.answer_to(sites, q, route)` | the same, and pages of `sites` may call everything, too: `"https://app.example.com https://shop.example.com"` |
 | `wire.server(base)`, `wire.with_header(s, name, value)`, `wire.with_limits(s, l)`, `wire.Server.free(s)` | where a client sends to |
 | `wire.send` | sends a request over HTTP or HTTPS: `Shop.call.one(s, wire.send, 7)`. When there is no answer the status is 0 |
 
 `std/api/page.vow` has `page.fetch(step, name, Shop.request(x), ok, failed)`, which sends a request from a page ([`WEB.md`](WEB.md)). `examples/books/` has a server, a client for the
 terminal and a page for one such type.
+
+**Pages of other sites.** Any page can make a browser send a request here, with the cookies for this server. `wire.answer` calls nothing for these:
+
+- 415: a body that does not say that it is `application/json`, which a form cannot say.
+- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. A program such as `curl` sends neither header and is
+  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`.
+
+A `GET` comes through from everywhere, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
+
+**What JSON cannot say.** With an infinity or a `NaN` in a call nothing is sent: `Shop.call.one` gives `failed(0, ..)`, and `Shop.request` gives a request without a method, which `wire.send` does not send. In the
+answer of a server it is 500. An object with the same member twice is 400, like a field that is twice in a query.
 
 Who may call what is for the server to decide: before `wire.answer`, or in the functions with what is in `s`.
 

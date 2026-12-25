@@ -1,5 +1,6 @@
 // `std/api.vow`: what a client sends, what the router makes of it, and what comes back. The router stands in for the server.
 import "std/api.vow";
+import "std/float.vow";
 import "std/io.vow";
 
 type Kind { novel, poems @rename("poetry") } derive (json, eq, show, api.schema)
@@ -48,6 +49,11 @@ type Shop : Own {
   // The names of the variables that are made are other ones.
   odd(method: Str, body: Str, s: Str, x0: Str, json: Str, v: Str, a: Str)
     @post("/odd", map.Map(i64)),
+  count(words: map.Map(i64), of: map.Map(vec.Vec(Str)) @default(map.new(vec.Vec(Str))))
+    @post("/count", map.Map(vec.Vec(Str))),
+  // What is no number of JSON.
+  half(x: f64, max: option.Option(f64), all: vec.Vec(f64) @query)
+    @post("/half/{x}", option.Option(f64)),
 } derive (free, api)
 
 // ----- A server and a way to it -----
@@ -116,11 +122,39 @@ proc odd(
   api.Answer.ok(m)
 }
 
+// The keys of `words` as often as their numbers say, after what `of` has.
+proc count(ref s: Str, words: map.Map(i64), of: map.Map(vec.Vec(Str))) -> api.Answer(
+  map.Map(vec.Vec(Str))
+) {
+  let r = for i in 0..vec.len(words.keys) with of: map.Map(vec.Vec(Str)) = of {
+    let n = if i < vec.len(words.values) { words.values[i] } else { 0 };
+    let all = for k in 0..n with v: vec.Vec(Str) = vec.new(Str) {
+      vec.push(v, Str.clone(words.keys[i]))
+    };
+    match map.insert(of, Str.clone(words.keys[i]), all) {
+      fresh(m) => m,
+      replaced(m, old) => {
+        vec.free_all(old, Str.drop);
+        m
+      },
+    }
+  };
+  map.drain(words, proc(x: i64) => Unit.unit);
+  api.Answer.ok(r)
+}
+
+proc half(ref s: Str, x: f64, max: option.Option(f64), all: vec.Vec(f64)) -> api.Answer(
+  option.Option(f64)
+) {
+  vec.drop(all);
+  api.Answer.ok(option.Option.some(if x ==. 0.0 { float.inf() } else { x /. 2.0 }))
+}
+
 proc ask(ref method: Str, ref target: Str, ref body: Str) -> api.Reply {
   let s = "shop";
   let r = Shop.route(
     s, method, target, body, list = list, one = one, newest = newest, add = add, remove = remove,
-    change = change, tag = tag, odd = odd
+    change = change, tag = tag, odd = odd, count = count, half = half
   );
   Str.drop(s);
   match r {
@@ -288,6 +322,148 @@ proc test.requests_that_are_wrong() -> Bool {
     && replied("PUT", "/books/3?by=x", "", "400 {\"error\":\"the body: an object is expected\"}")
     && replied("PUT", "/books/3", "{}", "400 {\"error\":\"the body: .id: is missing\"}")
     && replied("DELETE", "/books/3", "anything", "204 ")
+}
+
+// Which of two members with one name counts, nobody can tell.
+proc test.members_are_there_once() -> Bool {
+  replied(
+    "POST", "/books", "{\"title\":\"a\",\"price\":1,\"price\":2}",
+    "400 {\"error\":\"price is there more than once\"}"
+  )
+    && replied(
+      "POST", "/books",
+      "{\"title\":\"a\",\"x\":[1,{\"y\":{\"a\":1,\"b\":2,\"\\u0061\":1}}],\"price\":2}",
+      "400 {\"error\":\"a is there more than once\"}"
+    )
+    && replied(
+      "POST", "/count", "{\"words\":{\"a\":1,\"a\":2}}",
+      "400 {\"error\":\"a is there more than once\"}"
+    )
+    && replied(
+      "PUT", "/books/3?by=x", "{\"id\":1,\"id\":1}",
+      "400 {\"error\":\"id is there more than once\"}"
+    )
+}
+
+proc lists(a: api.Answer(map.Map(vec.Vec(Str)))) -> Str {
+  said(
+    a,
+    proc(ref m: map.Map(vec.Vec(Str))) => json.of_map(
+      vec.Vec(Str), m, proc(ref v: vec.Vec(Str)) => json.of_vec(Str, v, json.of_str)
+    ),
+    proc(m: map.Map(vec.Vec(Str))) => map.drain(
+      m, proc(v: vec.Vec(Str)) => vec.free_all(v, Str.drop)
+    ),
+  )
+}
+
+proc test.maps_there_and_back() -> Bool {
+  let u = "a connection";
+  let words = map.set(map.set(map.set(map.new(i64), "", 1), "a \"b\"\\\n", 0), "ü&=%", 2);
+  let of = map.insert(map.new(vec.Vec(Str)), "__proto__", vec.push(vec.new(Str), "null"));
+  let of = match of {
+    fresh(m) => m,
+    replaced(m, old) => {
+      vec.free_all(old, Str.drop);
+      m
+    },
+  };
+  let r = is(
+    lists(Shop.call.count(u, send, words, of)),
+    "{\"__proto__\":[\"null\"],\"\":[\"\"],\"a \\\"b\\\"\\\\\\n\":[],\"ü&=%\":[\"ü&=%\",\"ü&=%\"]}"
+  ) && is(lists(Shop.call.count(u, send, map.new(i64), map.new(vec.Vec(Str)))), "{}");
+  Str.drop(u);
+  r
+}
+
+proc halved(a: api.Answer(option.Option(f64))) -> Str {
+  match a {
+    ok(x) => match x {
+      none => "none",
+      some(x) => $"{x}",
+    },
+    failed(status, why) => std.append($"{status}: ", why),
+  }
+}
+
+// JSON has no infinity, and `null` in its place would be a value that is missing: nothing is sent, and a server says so.
+proc test.numbers_that_json_does_not_have() -> Bool {
+  let u = "a connection";
+  let none: option.Option(f64) = option.Option.none();
+  let why = "0: not sent: it has a number that JSON cannot say";
+  let nan = float.inf() -. float.inf();
+  let r = is(halved(Shop.call.half(u, send, 3.0, option.Option.some(1.0), vec.new(f64))), "1.5")
+    && is(
+      halved(Shop.call.half(u, send, 3.0, option.Option.some(float.inf()), vec.new(f64))),
+      Str.clone(why)
+    ) && is(halved(Shop.call.half(u, send, nan, none, vec.new(f64))), Str.clone(why))
+    && is(
+      halved(Shop.call.half(u, send, 3.0, none, vec.push(vec.new(f64), 0.0 -. float.inf()))),
+      Str.clone(why)
+    )
+    && is(
+      halved(Shop.call.half(u, send, 0.0, none, vec.new(f64))),
+      "500: the answer has a number that JSON cannot say"
+    ) && is(text_of(Shop.call.one(u, send, 7)), "\"book 7\"");
+  Str.drop(why);
+  Str.drop(u);
+  r
+}
+
+// A name in a `@default` means what it means outside, not the field that is called like it.
+const level: i64 = 3;
+
+type Deep : Own {
+  go(level: i64 @default(1), depth: i64 @default(level), size: i64 @default(4)) @get("/o", Str),
+  down(level: i64 @default(1), size: Str @default("level")) @post("/o", Str)
+    where 0 < Str.len(size),
+} derive (free, api)
+
+proc deep(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply) {
+  let s = "";
+  let r = Deep.route(
+    s, method, target, body,
+    go = proc(ref s: Str, level: i64, depth: i64, size: i64) => api.Answer.ok(
+      $"{level} {depth} {size}"
+    ),
+    down = proc(ref s: Str, level: i64, size: Str) => api.Answer.ok(std.append($"{level} ", size))
+  );
+  Str.drop(s);
+  r
+}
+
+proc deep_send(ref c: Str, q: api.Request) -> api.Reply {
+  let request(method, target, body) = q;
+  let r = deep(method, target, body);
+  Str.drop(method);
+  Str.drop(target);
+  Str.drop(body);
+  match r {
+    none => api.Reply.reply(-1, "", ""),
+    some(r) => r,
+  }
+}
+
+proc deep_said(method: Str, target: Str, body: Str) -> Str {
+  let c = "";
+  let reply(status, allow, body) = deep_send(c, api.Request.request(method, target, body));
+  Str.drop(c);
+  Str.drop(allow);
+  std.append($"{status} ", body)
+}
+
+proc test.a_default_is_not_a_field() -> Bool {
+  let u = "";
+  let r = is(deep_said("GET", "/o?level=9", ""), "200 \"9 3 4\"")
+    && is(deep_said("GET", "/o?depth=9", ""), "200 \"1 9 4\"")
+    && is(deep_said("POST", "/o", "{\"level\":9}"), "200 \"9 level\"")
+    && is(
+      deep_said("POST", "/o", "{\"size\":\"\"}"),
+      "400 {\"error\":\"this does not hold: 0 < Str.len(size)\"}"
+    ) && is(text_of(Deep.call.go(u, deep_send, level_value = 7, depth = 8, size = 9)), "\"7 8 9\"")
+    && is(text_of(Deep.call.down(u, deep_send, 5, "x")), "\"5 x\"");
+  Str.drop(u);
+  r
 }
 
 // An answer that is none: another server, a page that says what is wrong, or nothing at all.

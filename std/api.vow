@@ -32,6 +32,7 @@ import "std/derive.vow";
 import "std/encoding.vow";
 import "std/json.vow";
 import "std/option.vow";
+import "std/set.vow";
 import "std/text.vow";
 import "std/url.vow";
 import "std/vec.vow";
@@ -55,6 +56,45 @@ proc api.refusal(status: i64, why: Str) -> api.Reply {
   api.Reply.reply(status, "", json.to_str(json.put_str(json.object(), "error", why)))
 }
 
+// ----- What JSON cannot say -----
+
+// Whether every number in `v` is finite. Of others `json.to_str` makes `null`, which would be read as a value that is missing.
+proc api.sayable(ref v: json.Value) -> Bool {
+  match v {
+    num(x) => f64.abs(x) <=. 1.7976931348623157e308,
+    list(items) => for x in items with r: Bool = true { r && api.sayable(x) },
+    object(names, values) => for x in values with r: Bool = true { r && api.sayable(x) },
+    _ => true,
+  }
+}
+
+// `s` with the byte 1, which nothing else puts into a URL or into JSON: `api.asking` sees that something could not be said.
+fn api.mark(s: Str) -> Str { text.push_byte(s, 1) }
+
+// `v` as the body of a request.
+proc api.text(v: json.Value) -> Str {
+  if api.sayable(v) {
+    json.to_str(v)
+  } else {
+    json.free(v);
+    api.mark("")
+  }
+}
+
+// The request with these parts. One that cannot be sent has no method, and its body says why.
+proc api.asking(method: Str, url: Str, body: Str) -> api.Request {
+  let marked = option.is_some(text.find_byte(url, 1, 0))
+    || option.is_some(text.find_byte(body, 1, 0));
+  if marked {
+    Str.drop(method);
+    Str.drop(url);
+    Str.drop(body);
+    api.Request.request("", "", "not sent: it has a number that JSON cannot say")
+  } else {
+    api.Request.request(method, url, body)
+  }
+}
+
 // The reply for what the function of a call gave. A `null` is an empty body, and then 200 is 204.
 proc api.reply(
   ghost T: Own, status: i64, a: api.Answer(T), to: proc(ref x: T) -> json.Value, free: proc(x: T)
@@ -64,7 +104,10 @@ proc api.reply(
     ok(x) => {
       let v = to(x);
       free(x);
-      if json.is_null(v) {
+      if !api.sayable(v) {
+        json.free(v);
+        api.refusal(500, "the answer has a number that JSON cannot say")
+      } else if json.is_null(v) {
         json.free(v);
         api.Reply.reply(if status == 200 { 204 } else { status }, "", "")
       } else {
@@ -109,6 +152,14 @@ proc api.answer(
   }
 }
 
+// What a client gives for a request that has no method.
+proc api.unsent(ghost T: Own, q: api.Request) -> api.Answer(T) {
+  let request(method, url, body) = q;
+  Str.drop(method);
+  Str.drop(url);
+  api.Answer.failed(0, body)
+}
+
 // ----- Values in a path and a query -----
 
 // A value of JSON as it stands in a path or a query: a text without its quotation marks.
@@ -142,6 +193,7 @@ proc api.of_plain(ghost T: Own, ref s: Str, read: proc(ref v: json.Value) -> jso
 
 // `path` and one more segment.
 proc api.add_segment(path: Str, v: json.Value) -> Str {
+  let path = if api.sayable(v) { path } else { api.mark(path) };
   let s = api.plain(v);
   json.free(v);
   let path = std.append(Str.push(path, '/'), encoding.percent(s));
@@ -150,6 +202,7 @@ proc api.add_segment(path: Str, v: json.Value) -> Str {
 }
 
 proc api.add_one(query: Str, ref name: Str, ref v: json.Value) -> Str {
+  let query = if api.sayable(v) { query } else { api.mark(query) };
   let s = api.plain(v);
   let q = url.add_field(query, name, s);
   Str.drop(s);
@@ -342,6 +395,45 @@ proc api.fields(
   }
 }
 
+// The name of a member that an object in `v` has twice, or nothing. The readers would take one of the two, and something in front of the
+// server perhaps the other one.
+proc api.doubled(ref v: json.Value) -> Str {
+  match v {
+    list(items) => for x in items with r: Str = "" {
+      if Str.len(r) == 0 {
+        Str.drop(r);
+        api.doubled(x)
+      } else {
+        r
+      }
+    },
+    object(names, values) => {
+      let twice = loop (i: i64 = 0, seen: set.Set = set.new()) -> Str where 0 <= i {
+        if i < vec.len(names) {
+          if set.has(seen, names[i]) {
+            set.free(seen);
+            break(Str.clone(names[i]))
+          } else {
+            continue(i + 1, set.add(seen, names[i]))
+          }
+        } else {
+          set.free(seen);
+          break("")
+        }
+      };
+      for x in values with r: Str = twice {
+        if Str.len(r) == 0 {
+          Str.drop(r);
+          api.doubled(x)
+        } else {
+          r
+        }
+      }
+    },
+    _ => "",
+  }
+}
+
 // The body of a request as JSON. An empty one is `empty`.
 proc api.body(ref body: Str, empty: json.Value) -> json.As(json.Value) {
   if Str.len(body) == 0 {
@@ -349,7 +441,16 @@ proc api.body(ref body: Str, empty: json.Value) -> json.As(json.Value) {
   } else {
     json.free(empty);
     match json.parse(body) {
-      ok(v) => json.As.ok(v),
+      ok(v) => {
+        let name = api.doubled(v);
+        if Str.len(name) == 0 {
+          Str.drop(name);
+          json.As.ok(v)
+        } else {
+          json.free(v);
+          json.As.error(std.append(name, " is there more than once"))
+        }
+      },
       error(e) => json.As.error(std.append("the body is no JSON: ", json.message(body, e))),
     }
   }
@@ -1025,7 +1126,9 @@ proc api.field_fault(ref d: derive.Data, ref c: derive.Ctor, ref f: derive.Field
       } else {
         ""
       },
-      query => if api.is_query(f.ty) {
+      query => if f.ty.name == "vec.Vec" && derive.has(f.attrs, "default") {
+        "in a query an empty list and one that is missing are the same, so a `@default` cannot be told from an empty one"
+      } else if api.is_query(f.ty) {
         ""
       } else {
         $"a `{f.ty.text}` is no field of a query: that is a text, a number, a `Bool` or a type of these, or a list or an option of them"
@@ -1217,16 +1320,44 @@ proc api.pattern(ref c: derive.Ctor, ref t: Str) -> Str {
   }
 }
 
-// The names of the fields as arguments.
-proc api.arguments(ref c: derive.Ctor) -> Str {
-  if vec.len(c.fields) == 0 {
-    ""
-  } else {
-    let s = for j in 0..vec.len(c.fields) with s: Str = "(" {
-      Str.concat(if j == 0 { s } else { Str.concat(s, ", ") }, c.fields[j].name)
-    };
-    Str.push(s, ')')
+// Whether the expression `code` uses the name `word`, by itself and not as a part of another name.
+proc api.uses(ref code: Str, ref word: Str) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    match text.find(code, word, i) {
+      none => break(false),
+      some(at) => if text.starts_with(code, "\"") {
+        break(false)
+      } else if text.byte_at(code, at - 1) == '.' || derive.is_word(text.byte_at(code, at - 1))
+        || derive.is_word(text.byte_at(code, at + Str.len(word))) {
+        continue(at + 1)
+      } else {
+        break(true)
+      },
+    }
   }
+}
+
+// The parameter of a function for the field `f`. It has the name of the field, unless a `@default` means something else by it and no
+// condition needs it.
+proc api.param_name(ref d: derive.Data, ref c: derive.Ctor, ref f: derive.Field) -> Str {
+  let taken = for c in d.ctors with r: Bool = false {
+    for o in c.fields with r: Bool = r {
+      let code = derive.code(o.attrs, "default", "");
+      let u = api.uses(code, f.name);
+      Str.drop(code);
+      r || u
+    }
+  };
+  if taken && !derive.mentions(c.fact, f.name) {
+    derive.fresh(d, $"{f.name}_value")
+  } else {
+    Str.clone(f.name)
+  }
+}
+
+// Whether field `f` of `c` moves into a variable with its name before the condition is tested.
+proc api.moves(ref c: derive.Ctor, ref f: derive.Field) -> Bool {
+  f.ty.owned && derive.mentions(c.fact, f.name)
 }
 
 // Field `j` of a call, as a value of JSON.
@@ -1243,57 +1374,83 @@ proc api.put_at(ref ty: derive.Term, j: i64, ref t: Str) -> Str {
   }
 }
 
+// `s` and the line of `T.of_request.show` that reads field `j` of the call, which is `f`.
+proc api.read_line(s: Str, ref c: derive.Ctor, ref f: derive.Field, j: i64, ref t: Str) -> Str {
+  let own = api.outer(f);
+  let name = derive.quote(own);
+  let from = if derive.has(f.attrs, "default") {
+    let from = api.from(f.ty);
+    let other = derive.code(f.attrs, "default", "");
+    let r = $"proc(ref v{t}: json.Value) => if json.is_null(v{t}) {{ json.As.ok({f.ty.text}, {other}) }} else {{ api.through({f.ty.text}, v{t}, {from}) }}";
+    Str.drop(from);
+    Str.drop(other);
+    r
+  } else {
+    api.from(f.ty)
+  };
+  let how = match api.place(c, f) {
+    path => $"api.param({f.ty.text}, a{t}, {api.segment_of(c, own)}, {name}, {from})",
+    query => if f.ty.name == "vec.Vec" {
+      let of = api.inner(f.ty, proc(ref t) => Str.clone(t.text));
+      let from = api.inner(f.ty, api.from);
+      let free = api.inner(f.ty, api.free);
+      let r = $"api.fields({of}, a{t}, {name}, {from}, {free})";
+      Str.drop(of);
+      Str.drop(from);
+      Str.drop(free);
+      r
+    } else {
+      $"api.field({f.ty.text}, a{t}, {name}, {from})"
+    },
+    member => $"json.field({f.ty.text}, v{t}, {name}, {from})",
+    body => $"api.whole({f.ty.text}, body{t}, {from})",
+  };
+  let s = std.append(s, $"  let x{j}{t} = {how}?;\n");
+  Str.drop(own);
+  Str.drop(name);
+  Str.drop(from);
+  Str.drop(how);
+  s
+}
+
 // Reads one call of a request: `T.of_request.show(a, body)`.
 proc api.reader(ref d: derive.Data, ref c: derive.Ctor, ref t: Str) -> Str {
   let has_member = for f in c.fields with r: Bool = false {
     if r { r } else { api.place(c, f) == api.Place.member }
   };
   let start = if has_member { $"  let v{t} = api.body(body{t}, json.object())?;\n" } else { "" };
-  let reads = for f in c.fields with s: Str = start {
-    let own = api.outer(f);
-    let name = derive.quote(own);
-    let from = if derive.has(f.attrs, "default") {
-      let from = api.from(f.ty);
-      let other = derive.code(f.attrs, "default", "");
-      let r = $"proc(ref v{t}: json.Value) => if json.is_null(v{t}) {{ json.As.ok({f.ty.text}, {other}) }} else {{ api.through({f.ty.text}, v{t}, {from}) }}";
-      Str.drop(from);
-      Str.drop(other);
-      r
-    } else {
-      api.from(f.ty)
-    };
-    let how = match api.place(c, f) {
-      path => $"api.param({f.ty.text}, a{t}, {api.segment_of(c, own)}, {name}, {from})",
-      query => if f.ty.name == "vec.Vec" {
-        let of = api.inner(f.ty, proc(ref t) => Str.clone(t.text));
-        let from = api.inner(f.ty, api.from);
-        let free = api.inner(f.ty, api.free);
-        let r = $"api.fields({of}, a{t}, {name}, {from}, {free})";
-        Str.drop(of);
-        Str.drop(from);
-        Str.drop(free);
-        r
-      } else {
-        $"api.field({f.ty.text}, a{t}, {name}, {from})"
-      },
-      member => $"json.field({f.ty.text}, v{t}, {name}, {from})",
-      body => $"api.whole({f.ty.text}, body{t}, {from})",
-    };
-    let s = std.append(s, $"  let {f.name} = {how}?;\n");
-    Str.drop(own);
-    Str.drop(name);
-    Str.drop(from);
-    Str.drop(how);
-    s
+  let reads = for j in 0..vec.len(c.fields) with s: Str = start {
+    api.read_line(s, c, c.fields[j], j, t)
   };
-  let args = api.arguments(c);
+  // The condition knows the fields by their names.
+  let named = for j in 0..vec.len(c.fields) with s: Str = "" {
+    if derive.mentions(c.fact, c.fields[j].name) {
+      std.append(s, $"  let {c.fields[j].name} = x{j}{t};\n")
+    } else {
+      s
+    }
+  };
+  let args = for j in 0..vec.len(c.fields) with s: Str = "" {
+    let s = Str.concat(s, if j == 0 { "(" } else { ", " });
+    if api.moves(c, c.fields[j]) {
+      Str.concat(s, c.fields[j].name)
+    } else {
+      std.append(s, $"x{j}{t}")
+    }
+  };
+  let args = if Str.len(args) == 0 { args } else { Str.push(args, ')') };
   let value = $"json.As.ok({d.name}, {d.name}.{c.name}{args})";
   let end = if Str.len(c.fact) == 0 {
     Str.clone(value)
   } else {
-    let drops = for f in c.fields with s: Str = "" {
-      if f.ty.owned {
-        std.append(s, $"api.free_with({f.ty.text}, {f.name}, {api.free(f.ty)}); ")
+    let drops = for j in 0..vec.len(c.fields) with s: Str = "" {
+      if c.fields[j].ty.owned {
+        let x = if api.moves(c, c.fields[j]) { Str.clone(c.fields[j].name) } else { $"x{j}{t}" };
+        let s = std.append(
+          s, $"api.free_with({c.fields[j].ty.text}, {x}, {api.free(c.fields[j].ty)}); "
+        );
+        Str.drop(x);
+        s
       } else {
         s
       }
@@ -1307,11 +1464,12 @@ proc api.reader(ref d: derive.Data, ref c: derive.Ctor, ref t: Str) -> Str {
   let free = if has_member { $"  json.free(v{t});\n" } else { "" };
   let r = $"""
   proc {d.name}.of_request.{c.name}(ref a{t}: api.Asked, ref body{t}: Str) -> json.As({d.name}) {{
-  {reads}{free}  {end}
+  {reads}{free}{named}  {end}
   }}
 
   """;
   Str.drop(reads);
+  Str.drop(named);
   Str.drop(args);
   Str.drop(value);
   Str.drop(end);
@@ -1378,12 +1536,12 @@ proc api.writer(ref c: derive.Ctor, ref t: Str) -> Str {
         s
       }
     };
-    std.append(s, $"      let body{t} = json.to_str(v{t});\n")
+    std.append(s, $"      let body{t} = api.text(v{t});\n")
   } else {
     for j in 0..vec.len(c.fields) with s: Str = $"      let body{t} = \"\";\n" {
       if api.place(c, c.fields[j]) == api.Place.body {
         Str.drop(s);
-        $"      let body{t} = json.to_str({api.put_at(c.fields[j].ty, j, t)});\n"
+        $"      let body{t} = api.text({api.put_at(c.fields[j].ty, j, t)});\n"
       } else {
         s
       }
@@ -1391,7 +1549,7 @@ proc api.writer(ref c: derive.Ctor, ref t: Str) -> Str {
   };
   let r = $"""
       {c.name}{pattern} => {{
-  {start}{body}      api.Request.request("{upper}", api.url(path{t}, query{t}), body{t})
+  {start}{body}      api.asking("{upper}", api.url(path{t}, query{t}), body{t})
       }},
 
   """;
@@ -1445,10 +1603,16 @@ proc api.router(ref d: derive.Data, ref t: Str) -> Str {
 // `T.answer.show` and `T.call.show`.
 proc api.client(ref d: derive.Data, ref c: derive.Ctor, ref t: Str) -> Str {
   let answer = api.answer_type(c);
-  let params = for f in c.fields with s: Str = "" { std.append(s, $", {f.name}: {f.ty.text}") };
+  let params = for f in c.fields with s: Str = "" {
+    std.append(s, $", {api.param_name(d, c, f)}: {f.ty.text}")
+  };
   let fact = if Str.len(c.fact) == 0 { "" } else { $" where {c.fact}" };
   let free = if d.owned { $"  {d.name}.free(x{t});\n" } else { "" };
-  let args = api.arguments(c);
+  let args = for f in c.fields with s: Str = "" {
+    let s = if Str.len(s) == 0 { Str.push(s, '(') } else { Str.concat(s, ", ") };
+    std.append(s, api.param_name(d, c, f))
+  };
+  let args = if Str.len(args) == 0 { args } else { Str.push(args, ')') };
   let r = $"""
   // What a reply to `{c.name}` says.
   proc {d.name}.answer.{c.name}(status{t}: i64, ref body{t}: Str) -> api.Answer({answer}) {{
@@ -1460,11 +1624,16 @@ proc api.client(ref d: derive.Data, ref c: derive.Ctor, ref t: Str) -> Str {
     send{t}: proc(ref c{t}: C{t}, q{t}: api.Request) -> api.Reply{params}
   ) -> api.Answer({answer}){fact} {{
     let x{t}: {d.name} = {d.name}.{c.name}{args};
-    let reply(status{t}, allow{t}, body{t}) = send{t}(c{t}, {d.name}.request(x{t}));
-  {free}  Str.drop(allow{t});
-    let r{t} = {d.name}.answer.{c.name}(status{t}, body{t});
-    Str.drop(body{t});
-    r{t}
+    let q{t} = {d.name}.request(x{t});
+  {free}  if Str.len(q{t}.method) == 0 {{
+      api.unsent({answer}, q{t})
+    }} else {{
+      let reply(status{t}, allow{t}, body{t}) = send{t}(c{t}, q{t});
+      Str.drop(allow{t});
+      let r{t} = {d.name}.answer.{c.name}(status{t}, body{t});
+      Str.drop(body{t});
+      r{t}
+    }}
   }}
 
   """;

@@ -31,6 +31,11 @@ assert.equal((await ask("PUT", "/api/books/1", "{}"))[0], 405);
 assert.equal((await ask("GET", "/nothing"))[0], 404);
 assert.equal((await fetch(`${URL_}/api/books/1`, { method: "DELETE", headers: { origin: "http://example.com" } })).status, 403);
 
+// A form of a page elsewhere, and doubled members.
+const form = await fetch(`${URL_}/api/books`, { method: "POST", body: "a=b", headers: { origin: "http://evil.example", "content-type": "text/plain" } });
+assert.equal(form.status, 403);
+assert.deepEqual(await ask("POST", "/api/books", '{"title":"Emma","cents":1,"cents":2}'), [400, '{"error":"cents is there more than once"}']);
+
 // ----- The description -----
 
 const doc = JSON.parse((await ask("GET", "/openapi.json"))[1]);
@@ -78,6 +83,21 @@ await page.until("document.querySelector('[role=status]').textContent === 'a boo
 await page.click("li button");
 await page.until(`${rows}.length === 1`);
 assert.deepEqual(client("list"), [0, "3  Persuasion, novel, 0 cents\n"]);
+
+// Text of the API is text in the page, whatever it looks like.
+const odd = [`<script>window.bad = 1</script>`, `"><img src=x onerror="window.bad = 2">`, `'"&lt;\\ \u2028</li>`];
+for (const title of odd) {
+  assert.equal((await ask("POST", "/api/books", JSON.stringify({ title, cents: 1 })))[0], 201);
+}
+await page.goto(`${URL_}/`);
+await page.until(`${rows}.length === 4`);
+assert.deepEqual((await page.eval(rows)).slice().sort(), ["Persuasion, novel", ...odd.map((t) => `${t}, novel`)].sort());
+await page.click("input");
+await page.type(odd[0]);
+await page.key("Enter");
+await page.until(`${rows}.length === 5`);
+assert.equal(await page.eval("document.querySelector('[role=status]').textContent"), `${odd[0]} is number 7.`);
+assert.equal(await page.eval("window.bad === undefined && document.querySelectorAll('#app script, #app img').length === 0"), true);
 await browser.close();
 console.log("ok");
 process.exit(0);

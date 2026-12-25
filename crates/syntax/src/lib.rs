@@ -13,6 +13,7 @@ pub mod codes;
 mod constant;
 mod depth;
 mod derive;
+mod foreign;
 mod habits;
 mod hoist;
 mod implied;
@@ -45,6 +46,7 @@ use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
+pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
 pub use lexer::{passes_on, Tok, Token};
 pub use made::{
     check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
@@ -84,6 +86,8 @@ pub struct Globals {
     sees: HashMap<u32, Rc<HashSet<u32>>>,
     /// What is resolved is what a `derive` of the program made, which sees these files.
     making: Option<Rc<made::Making>>,
+    /// The types that an `extern "C" type` declared.
+    foreign: HashMap<String, foreign::Known>,
     /// What `const` declares. A use of it looks like one of a variable or of its field.
     constants: HashSet<String>,
 }
@@ -118,6 +122,7 @@ impl Globals {
             derives: made::Runner::default(),
             sees: HashMap::new(),
             making: None,
+            foreign: HashMap::new(),
             constants: HashSet::new(),
         }
     }

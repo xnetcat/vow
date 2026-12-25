@@ -371,13 +371,15 @@ impl Runner {
             order: Vec::new(),
             diags: Vec::new(),
             limits: Vec::new(),
+            ffi: BTreeMap::new(),
         };
         let number = |n: u32| match n < FIRST_USER_FILE {
             true => Some(n),
             false => self.files.iter().position(|f| f.number == n).map(|i| FIRST_USER_FILE + i as u32),
         };
         let made = MadeBy::new();
-        let found: BTreeMap<_, _> = Effects::numbered(checker.env(), &loaded, &number, &made).reach(&[Name::from(function)], &|_, _| false).ways();
+        let found: BTreeMap<_, _> =
+            Effects::numbered(checker.env(), &loaded, &number, &made).reach(&[Name::from(function)], &|_, _| false).ways();
         let (kind, way) = found.into_iter().next()?;
         Some((kind, way.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ")))
     }
@@ -408,7 +410,11 @@ impl Derives for Runner {
                         false
                     }
                 };
-                if good { k.clone() } else { Rc::new(Known::Endless(left)) }
+                if good {
+                    k.clone()
+                } else {
+                    Rc::new(Known::Endless(left))
+                }
             }
             // An editor asks for the same after each change, so nothing is tried that cannot end.
             None if left == 0 => Rc::new(Known::Endless(0)),

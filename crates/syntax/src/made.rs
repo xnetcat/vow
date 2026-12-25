@@ -18,7 +18,7 @@ use vow_core::builtins::GlobalKind;
 use vow_core::{Decl, Diag, Span};
 
 use crate::ast::{self, Ident, Place};
-use crate::derive::{given, place, WORDS};
+use crate::derive::{given, place, plain as as_given, WORDS};
 use crate::lexer::Tok;
 use crate::notes::Noted;
 use crate::parser::{self, Item};
@@ -37,10 +37,10 @@ pub const MOST_MADE: usize = 1 << 20;
 
 /// The steps that all `derive`s of a program have together: calls, rounds of loops and primitive operations, so that copying costs
 /// what it takes.
-pub const MOST_STEPS: u64 = 1_000_000_000;
+pub const MOST_STEPS: u64 = 100_000_000;
 
 /// The same in an editor, where somebody waits: about a second.
-pub const MOST_STEPS_IN_EDITOR: u64 = 30_000_000;
+pub const MOST_STEPS_IN_EDITOR: u64 = 15_000_000;
 
 /// Says whether to give up, asked every few milliseconds.
 pub type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -171,7 +171,47 @@ pub(crate) struct Making {
     pub its: HashSet<u32>,
     /// The names in the expressions and conditions of the type that mean something outside of it.
     pub meant: HashSet<String>,
+    /// Where the conditions of the type are in the text, or parts of them, and the fields that they are about.
+    conditions: Vec<(std::ops::Range<usize>, Rc<HashSet<String>>)>,
     pub data: String,
+}
+
+impl Making {
+    /// Whether `path` at `span` of the text is a field in a condition of the type: there it means the field.
+    pub fn is_field(&self, path: &str, span: Span) -> bool {
+        let first = path.split('.').next().unwrap_or(path);
+        let inside = |r: &std::ops::Range<usize>| r.start <= span.start as usize && span.end as usize <= r.end;
+        self.conditions.iter().any(|(r, fields)| inside(r) && fields.contains(first))
+    }
+}
+
+/// The places in `text` where a condition of `d` stands, or a part of one between its `&&`. Nothing of an option counts as one.
+fn conditions(d: &ast::Decl, src: &str, text: &str) -> Vec<(std::ops::Range<usize>, Rc<HashSet<String>>)> {
+    let ast::Decl::Data { ctors, attrs, .. } = d else { return Vec::new() };
+    let options: Vec<String> = attrs.iter().flat_map(|a| &a.args).map(|e| as_given(src, e.span)).collect();
+    let mut found = Vec::new();
+    for c in ctors {
+        let Some(fact) = ast::condition(&c.fields) else { continue };
+        let fact = as_given(src, fact.ty.span);
+        let (mut parts, mut start, mut depth) = (vec![fact.as_str()], 0, 0usize);
+        for t in lexer::lex(0, &fact, &mut Vec::new()) {
+            match t.tok {
+                Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBrace | Tok::RBracket => depth = depth.saturating_sub(1),
+                Tok::AndAnd if depth == 0 => {
+                    parts.push(fact[start..t.span.start as usize].trim());
+                    start = t.span.end as usize;
+                }
+                _ => {}
+            }
+        }
+        parts.push(fact[start..].trim());
+        let fields = Rc::new(c.fields.iter().map(|f| f.name.name.clone()).collect::<HashSet<_>>());
+        for part in parts.into_iter().filter(|p| !p.is_empty() && options.iter().all(|o| !o.contains(p))) {
+            found.extend(text.match_indices(part).map(|(i, _)| (i..i + part.len(), fields.clone())));
+        }
+    }
+    found
 }
 
 /// Every name in the text at `span` with all its parts, as `a.b` in `a.b(c)`, but not that of a field behind something else.
@@ -229,7 +269,7 @@ fn meant(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis: Vis) -> H
 /// `s`, which a `derive` says, for a message: without what a terminal would obey, and not too long.
 fn plain(s: &str) -> String {
     let hides = |c: char| c.is_control() || matches!(c, '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let shown: String = s.chars().map(|c| if hides(c) { ' ' } else { c }).take(1001).collect();
+    let shown: String = s.chars().map(|c| if hides(c) { ' ' } else { c }).collect();
     cut(shown.trim(), 1000)
 }
 
@@ -287,7 +327,9 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     let its: HashSet<u32> = globals.sees.get(&from).into_iter().flat_map(|s| s.iter().copied()).chain([from]).collect();
     let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
     let vis = Vis { file: vis.file, visible: seen.as_ref() };
-    let making = Making { its, meant: meant(d, &word.name, file.src, globals, file.vis), data: name.name.clone() };
+    let meant = meant(d, &word.name, file.src, globals, file.vis);
+    let conditions = if meant.is_empty() { Vec::new() } else { conditions(d, file.src, text) };
+    let making = Making { its, meant, conditions, data: name.name.clone() };
     let mut inner = Vec::new();
     let decls = declarations(globals, &of, vis, making, &mut inner, diags);
     for x in &mut diags[before..] {
@@ -394,14 +436,7 @@ pub fn check_made(decl: &Decl, from: Option<&Derived>, check: impl FnOnce(&Decl)
 }
 
 /// The declarations of the text. What the words in it stand for goes to `inner`.
-fn declarations(
-    globals: &mut Globals,
-    of: &Of,
-    vis: Vis,
-    making: Making,
-    inner: &mut Vec<Derived>,
-    diags: &mut Vec<Diag>,
-) -> Vec<Decl> {
+fn declarations(globals: &mut Globals, of: &Of, vis: Vis, making: Making, inner: &mut Vec<Derived>, diags: &mut Vec<Diag>) -> Vec<Decl> {
     let before = diags.len();
     let tokens = lexer::lex(MADE_FILE, of.text, diags);
     if let Some(t) = tokens.first().filter(|t| t.tok == Tok::Import) {
@@ -433,6 +468,7 @@ fn allowed(of: &Of, d: &ast::Decl, diags: &mut Vec<Diag>) {
     let (name, what) = match d {
         ast::Decl::Axiom { name, .. } => (name, Some("an `axiom`")),
         ast::Decl::Extern { name, .. } => (name, Some("an `extern` or a `builtin`")),
+        ast::Decl::Foreign { name, .. } => (name, Some("an `extern \"C\"`")),
         ast::Decl::TypeConst { name, .. } => (name, Some("a `builtin`")),
         ast::Decl::Fn { name, export, .. } => (name, export.then_some("an `export`")),
         ast::Decl::Data { name, derives, .. } => {

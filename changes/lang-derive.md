@@ -1,8 +1,8 @@
 ### The language and its checkers
 
 - `derive` takes words that a program declares: `derive (cli)` with `import "std/cli.vow";` calls `cli.derive`, a Vow function that gets the type as data and returns the text of
-  the new functions. It runs in the compiler, ends after a limit, cannot reach the system, and gives the same answer each time. What it makes is checked like other code, and an error in it shows the
-  line. `docs/DERIVE.md` says how to write one.
+  the new functions. It runs in the compiler, ends after a limit that all of a program share, cannot reach the system, and gives the same answer each time. What it makes is checked like other code, and an error in it shows the
+  line. `vow effects` and the `allow` lines count it for the package that has the `derive`. `docs/DERIVE.md` says how to write one.
 - Options behind fields, constructors and types: `port: i64 @default(8080)`. An option that nothing reads is an error (`E1089`).
 - `derive (json)` reads `@rename("userId")`, `@omit_empty` and `@default(5)`.
 - A pattern variable with the name of its own field is no longer an error (`E2083`) in every case where it was one by mistake.

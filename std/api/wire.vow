@@ -46,30 +46,83 @@ proc wire.is_json(ref q: http.Request) -> Bool {
   }
 }
 
-// What `route`, the router of an API, answers to `q`, or none when no call has the path. A call takes a body only as
-// `application/json`, which a form of a page elsewhere cannot send; another one is 415.
-proc wire.answer(
-  ref q: http.Request,
+// The part of `http://host:port` after the scheme, or nothing for another text such as `null`.
+proc wire.host_of(ref origin: Str) -> Str {
+  match text.find(origin, "://", 0) {
+    some(at) => text.slice(origin, at + 3, Str.len(origin)),
+    none => "",
+  }
+}
+
+// Whether a page of this site sent `q`, or no page at all. A browser says where a request comes from, in headers that a page cannot set. `sites` has
+// other origins that may, with spaces between them: `https://app.example.com`.
+proc wire.is_ours(ref q: http.Request, ref sites: Str) -> Bool {
+  let origin = http.get(q.headers, "origin", "");
+  let from = http.get(q.headers, "sec-fetch-site", "");
+  let host = http.get(q.headers, "host", "");
+  let list = text.to_vec(text.words(sites));
+  let named = for s in list with r: Bool = false { r || text.same_ignoring_case(s, origin) };
+  vec.free_all(list, Str.drop);
+  let own = wire.host_of(origin);
+  let same = 0 < Str.len(own) && text.same_ignoring_case(own, host);
+  let r = if Str.len(origin) == 0 && Str.len(from) == 0 {
+    true
+  } else if 1 < http.count(q.headers, "origin") {
+    false
+  } else {
+    named || from == "same-origin" || from == "none" || Str.len(from) == 0 && same
+  };
+  Str.drop(origin);
+  Str.drop(from);
+  Str.drop(host);
+  Str.drop(own);
+  r
+}
+
+// `wire.answer`, and the pages of `sites` may call everything, too: `"https://app.example.com https://shop.example.com"`. That a browser shows them
+// the answers takes headers and a reply to `OPTIONS` that the program gives.
+proc wire.answer_to(
+  ref sites: Str, ref q: http.Request,
   route: proc(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply)
 ) -> option.Owned(http.Response) {
   // `http://host/books?all=true`, as a proxy is asked, is `/books?all=true`.
   let path = http.path(q.target);
   let rest = option.or(text.find_byte(q.target, '?', 0), Str.len(q.target));
   let target = text.append_range(path, q.target, rest, Str.len(q.target));
-  let good = wire.is_json(q);
-  // Two words are no JSON, so nothing that needs a body is called.
-  let r = if good { route(q.method, target, q.body) } else { route(q.method, target, "not JSON") };
+  let json_ = wire.is_json(q);
+  let ours = q.method == "GET" || q.method == "HEAD" || wire.is_ours(q, sites);
+  // No call has a method without a name, so this carries out nothing and says only whether there is one with the path.
+  let r = if json_ && ours { route(q.method, target, q.body) } else { route("", target, "") };
   Str.drop(target);
   match r {
     none => option.Owned.none(),
-    some(r) => if good || r.status != 400 {
-      option.Owned.some(wire.response(r))
-    } else {
-      api.Reply.free(r);
-      let why = "a body has to be JSON, with the content type `application/json`";
-      option.Owned.some(wire.response(api.refusal(415, why)))
+    some(r) => {
+      if json_ && ours {
+        option.Owned.some(wire.response(r))
+      } else {
+        api.Reply.free(r);
+        option.Owned.some(
+          wire.response(
+            if ours {
+              api.refusal(415, "a body has to be JSON, with the content type `application/json`")
+            } else {
+              api.refusal(403, "a page of another site cannot ask for this")
+            },
+          ),
+        )
+      }
     },
   }
+}
+
+// What `route`, the router of an API, answers to `q`, or none when no call has the path. A page of another site calls nothing: a body
+// has to be `application/json`, else the answer is 415, and what is neither a `GET` nor a `HEAD` may not come from elsewhere, else it is 403.
+// A `GET` can come from every page, so a call that changes something is none.
+proc wire.answer(
+  ref q: http.Request,
+  route: proc(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply)
+) -> option.Owned(http.Response) {
+  wire.answer_to("", q, route)
 }
 
 // ----- A client -----
@@ -107,9 +160,7 @@ proc wire.copy(ref hs: http.Headers, onto: http.Headers) -> http.Headers {
   }
 }
 
-// Sends a request and waits for the reply. When there is none its status is 0, and its body says why.
-proc wire.send(ref s: wire.Server, q: api.Request) -> api.Reply {
-  let request(method, path, body) = q;
+proc wire.send_to(ref s: wire.Server, method: Str, path: Str, body: Str) -> api.Reply {
   let hs = http.add(wire.copy(s.headers, http.Headers.nil), "accept", "application/json");
   let hs = if Str.len(body) == 0 { hs } else { http.add(hs, "content-type", "application/json") };
   let base = text.slice(
@@ -125,5 +176,17 @@ proc wire.send(ref s: wire.Server, q: api.Request) -> api.Reply {
       http.drop_headers(headers);
       api.Reply.reply(status, "", body)
     },
+  }
+}
+
+// Sends a request and waits for the reply. When there is none its status is 0, and its body says why.
+proc wire.send(ref s: wire.Server, q: api.Request) -> api.Reply {
+  let request(method, path, body) = q;
+  if Str.len(method) == 0 {
+    Str.drop(method);
+    Str.drop(path);
+    api.Reply.reply(0, "", body)
+  } else {
+    wire.send_to(s, method, path, body)
   }
 }

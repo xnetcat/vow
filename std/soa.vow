@@ -388,6 +388,11 @@ proc soa.derive(ref d: derive.Data) -> derive.Made {
           d.ctors[0].at,
           "it has a condition, and nothing would say that it holds of the fields that `get` puts together",
         )
+      } else if d.owned {
+        derive.Made.wrong(
+          d.at,
+          "a value of it has one owner, and `get` copies a record: leave out `: Own`, which none of its fields needs",
+        )
       } else {
         let tail = soa.tail(d, vec.len(d.ctors[0].fields));
         let code = soa.make(d, d.ctors[0]);
