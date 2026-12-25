@@ -88,6 +88,17 @@ fn vdiff_applies_all_or_nothing() {
         assert_eq!(tree(&files.join("c")), before);
     }
 
+    // The disk takes no more in the middle of the second file: the first is not changed either.
+    write("e/one", "1\n");
+    write("e/two", &"2\n".repeat(400_000));
+    let patch = "--- one\n+++ one\n@@ -1 +1 @@\n-1\n+3\n--- two\n+++ two\n@@ -1,4 +1,5 @@\n+3\n 2\n 2\n 2\n 2\n";
+    let before = tree(&files.join("e"));
+    let mut short = Command::new("sh");
+    short.args(["-c", "trap '' XFSZ; ulimit -f 200; exec \"$0\" \"$@\""]).arg(&exe);
+    let (_, err, status) = say(&mut short, &["--apply"], patch.as_bytes(), &files.join("e"));
+    assert_eq!((err.as_str(), status), ("vdiff: two: File too large\nvdiff: no file was changed\n", Some(2)));
+    assert!(tree(&files.join("e")) == before);
+
     // Names that lead out of the directory.
     write("d/in", "1\n");
     write("out", "1\n");

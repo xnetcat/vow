@@ -67,7 +67,17 @@ fn vreplace_changes_files() {
         assert_eq!(read("d/sub/n\nl"), "2 2");
     }
     std::fs::set_permissions(files.join("d/sub"), PermissionsExt::from_mode(0o755)).expect("rights");
-    assert_eq!(left_over(&files.join("d")), Vec::<PathBuf>::new());
+    // The disk takes no more in the middle of a file: that one stays, and the others are changed.
+    write("e/a", "two\n");
+    write("e/b", &"two\n".repeat(200_000));
+    write("e/c", "two\n");
+    let mut short = Command::new("sh");
+    short.args(["-c", "trap '' XFSZ; ulimit -f 200; exec \"$0\" \"$@\""]).arg(&exe);
+    let (_, err, status) = super::say(&mut short, &["two", "three", "e/a", "e/b", "e/c"], b"", &files);
+    assert_eq!((err.as_str(), status), ("vreplace: e/b: File too large\n", Some(1)));
+    assert_eq!((read("e/a").as_str(), read("e/c").as_str()), ("three\n", "three\n"));
+    assert!(read("e/b") == "two\n".repeat(200_000));
+    assert_eq!([left_over(&files.join("d")), left_over(&files.join("e"))], [Vec::<PathBuf>::new(), Vec::new()]);
 }
 
 /// A pipe in the list holds vreplace between reading the files and putting them in place.
