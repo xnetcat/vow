@@ -627,7 +627,8 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
             // PENDIN, which an editor of lines leaves: the system takes it away when somebody reads.
             asm.mov_imm(11, 0x2000_0000);
             for r in [9, 10] {
-                asm.put(a64::logic(a64::Logic::And, true, r, r, 11, Shift::Lsl, 0)); // bic
+                asm.put(a64::logic(a64::Logic::And, true, r, r, 11, Shift::Lsl, 0));
+                // bic
             }
         }
         asm.put(a64::cmp(9, 10));

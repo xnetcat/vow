@@ -137,7 +137,8 @@ fn programs_and_terminals() {
     let out = vow(&["build", s(&outside.join("held.vow")), "--target", "macos-x86_64", "-o", s(&held)]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     both(&dir, &outside.join("pty.vow"), &["ends", s(&held)], |out| {
-        let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
+        let want =
+            "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
             screen false, mouse false, cursor true, paste false, wraps true, keys 0\nexited(0)\n";
         assert_eq!((out.status, &out.stdout[..]), (Some(0), want), "{}", out.stderr);
     });

@@ -65,7 +65,12 @@ fn a_program_gets_three_files() {
     for target in NATIVE {
         let program = program("crates/cli/tests/outside/process.vow").build(target);
         let ran = run(Command::new("/bin/bash").args(["-c", opens]).arg(program), b"");
-        assert_eq!((ran.text(), ran.status), ("exited(0) [closed\n] []\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(
+            (ran.text(), ran.status),
+            ("exited(0) [closed\n] []\n", Some(0)),
+            "{target:?}: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
     }
 }
 
@@ -98,7 +103,8 @@ fn a_program_is_told_what_happens_in_its_terminal() {
 /// Returned, ended, with a full stack, and by a signal, of which the first cannot be noticed by the program.
 #[test]
 fn the_terminal_is_what_it_was_after_every_end() {
-    let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
+    let want =
+        "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
         screen false, mouse false, cursor true, paste false, wraps true, keys 0\nexited(0)\n";
     terminal("ends", want);
 }

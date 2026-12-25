@@ -1283,9 +1283,8 @@ fn a_process_has_no_number_beyond_32_bits() {
     s.sys(SysOp::Kill, &[i64::from(i32::MAX), 0]);
     s.sys(SysOp::Wait, &[i64::from(i32::MAX), BUF, 0, 0]);
     let p = s.program(int(0));
-    let lines = |out: Vec<u8>| -> Vec<i64> {
-        String::from_utf8(out).expect("text").lines().map(|l| l.parse().expect("a number")).collect()
-    };
+    let lines =
+        |out: Vec<u8>| -> Vec<i64> { String::from_utf8(out).expect("text").lines().map(|l| l.parse().expect("a number")).collect() };
     let there = lines(interp(&p, |_| {}).0);
     assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-38, -38][..]));
     for mode in NATIVE_MODES {

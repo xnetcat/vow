@@ -5,6 +5,8 @@
 mod common;
 use common::*;
 
+use vow_lsp::json::{parse, Value};
+
 const FILE: &str = "crates/cli/tests/orders/threads.vow";
 
 fn test_with(args: &[&str]) -> Out {
@@ -49,6 +51,14 @@ fn a_deadlock_step_by_step() {
     let at = format!("(`shared.use` at threads.vow:{inner}, in `add` at threads.vow:{call}, in `shared.use` at threads.vow:{outer})");
     let want = format!(
         "FAIL threads.vow: test.two_ways: a deadlock: both threads wait for ever
+       main                  thread 1
+    1. starts thread 1       begins
+    2. |                     takes cell 2
+    3. takes cell 1          |
+    4. takes cell 2: waits   |
+    5. :                     takes cell 1: waits
+       waits for cell 2      waits for cell 1
+
   cell 1 was made by main (`shared.new` at threads.vow:{a})
   cell 2 was made by main (`shared.new` at threads.vow:{b})
     1. main starts thread 1 (`task.start` at threads.vow:{start})
@@ -64,6 +74,28 @@ fn a_deadlock_step_by_step() {
 "
     );
     assert_eq!((said(&out).as_str(), out.status), (want.as_str(), Some(1)));
+
+    // The same for programs.
+    let json = test_with(&["--schedules", "1000", "--filter", "two_ways", "--json"]);
+    let doc = parse(&json.stdout).unwrap_or_else(|e| panic!("{e}: {}", json.stdout));
+    let failed = doc.get("tests").items()[0].get("orders").get("failed");
+    let drawing: Vec<&str> = failed.get("drawing").items().iter().filter_map(Value::as_str).collect();
+    let drawn: Vec<&str> = want.lines().skip(1).take(7).map(|l| &l[2..]).collect();
+    assert_eq!(drawing, drawn);
+    let threads: Vec<_> = failed.get("threads").items().iter().filter_map(Value::as_int).collect();
+    assert_eq!(threads, [0, 1]);
+    let steps = failed.get("steps").items().iter();
+    let steps: Vec<_> = steps
+        .map(|s| (s.get("thread").as_int(), s.get("does").as_str().unwrap(), s.get("waits").as_bool().unwrap(), s.get("starts").as_int()))
+        .collect();
+    let want_steps = [
+        (Some(0), "starts thread 1", false, Some(1)),
+        (Some(1), "takes cell 2", false, None),
+        (Some(0), "takes cell 1", false, None),
+        (Some(0), "takes cell 2: waits", true, None),
+        (Some(1), "takes cell 1: waits", true, None),
+    ];
+    assert_eq!(steps, want_steps);
 
     // The line that it prints does that again, and other numbers are another order.
     let again = said(&test_with(&["--filter", "test.two_ways", "--order", "1:1"]));
@@ -137,7 +169,7 @@ fn what_a_program_reads() {
         "\"passed\":0,\"failed\":1",
         "\"reason\":\"a deadlock: both threads wait for ever\"",
         "\"orders\":{\"orders\":1,\"all\":false",
-        "\"steps\":[{\"number\":1,\"text\":\"main starts thread 1 (`spawn` at threads.vow:",
+        "\"steps\":[{\"number\":1,\"thread\":0,\"does\":\"starts thread 1\",\"waits\":false,\"starts\":1,\"text\":\"main starts thread 1 (`spawn` at threads.vow:",
         "\"order\":\"0\"",
         "main waits for a value in channel 2; nobody has sent, and it is not closed (`chan.recv` at threads.vow:",
     ] {

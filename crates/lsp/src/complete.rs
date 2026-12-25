@@ -314,7 +314,22 @@ impl Session {
                 let functions: Vec<String> = derived(w).iter().filter(|f| f.1).map(|f| format!("{owner}.{}", f.0)).collect();
                 Completion { label: w.to_string(), kind: Kind::Word, detail: functions.join(", "), comment: String::new() }
             });
-            return Ok(Some(Completions { range: start..at, items: items.collect() }));
+            // `cli` for a `cli.derive` of another file.
+            let mut items: Vec<Completion> = items.collect();
+            for f in view.visible(view.root).filter(|f| *f != view.root) {
+                let names = &view.files[f].names;
+                for site in names.sites.iter().filter(|s| matches!(s.kind, SiteKind::Fn | SiteKind::Proc)) {
+                    let Some(word) = site.name.strip_suffix(".derive").filter(|w| !w.contains('.') && w.starts_with(&text[start..at]))
+                    else {
+                        continue;
+                    };
+                    if clause.words.iter().all(|(there, _)| there != word) {
+                        let comment = names.comment_above(names.items[site.item].span.start);
+                        items.push(Completion { label: word.to_string(), kind: Kind::Word, detail: site.name.clone(), comment });
+                    }
+                }
+            }
+            return Ok(Some(Completions { range: start..at, items }));
         }
         let Some((u, part)) = names.use_at(start + 1) else { return Ok(None) };
         if names_parameter(&names, start) {
@@ -322,8 +337,14 @@ impl Session {
         }
         let texts: HashMap<u32, Rc<[Derived]>> =
             view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
-        let written = |f: &FileView, data: &str| written(texts.get(&f.file).map_or(&[], |t| t), data);
-        let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written);
+        let of = |f: &FileView| texts.get(&f.file).map_or(&[][..], |t| t);
+        let written = |f: &FileView, data: &str| written(of(f), data);
+        // Of a word that is not built in only its text says what it writes.
+        let made = |f: &FileView| {
+            let own = of(f).iter().filter(|d| !DERIVE_WORDS.contains(&d.word.as_str()));
+            own.flat_map(|d| crate::session::written(std::slice::from_ref(d), &d.data)).collect::<Vec<_>>()
+        };
+        let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written, &made);
         let mut items = match &u.kind {
             UseKind::Constructor if part == 0 => {
                 let Some(m) = names.matches.iter().filter(|m| m.arms.contains(&start)).min_by_key(|m| m.arms.len()) else {
@@ -498,13 +519,23 @@ fn parameters(label: &str) -> Vec<Range<usize>> {
 type Written<'a> = &'a dyn Fn(&FileView, &str) -> Vec<(String, String)>;
 
 /// The names under `prefix` that can be used in the root of `view`, before byte `at`. `written`
-/// tells what a file derives for a type.
-fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Completion> {
+/// tells what a file derives for a type, and `made` all that a `derive` of the program made in a file.
+fn globals(view: &View, prefix: &str, at: usize, written: Written, made: &dyn Fn(&FileView) -> Vec<(String, String)>) -> Vec<Completion> {
     let mut out: Vec<Completion> = Vec::new();
     let mut modules = std::collections::BTreeSet::new();
     let mut known = std::collections::HashSet::new();
     for f in view.visible(view.root) {
         let names = &view.files[f].names;
+        for (name, detail) in made(&view.files[f]) {
+            let label = name.strip_prefix(prefix).filter(|l| !l.contains('.'));
+            // In its own file it is there after the type.
+            let type_end = || names.sites.iter().filter(|s| name.starts_with(&s.name)).map(|s| names.items[s.item].span.end).max();
+            let there = f != view.root || type_end().is_some_and(|end| end <= at);
+            if let Some(label) = label.filter(|l| there && known.insert(l.to_string())) {
+                let kind = Kind::Site(SiteKind::Derived { certain: true });
+                out.push(Completion { label: label.to_string(), kind, detail, comment: String::new() });
+            }
+        }
         for site in &names.sites {
             // What is declared further down cannot be used yet, but for a function in its own body,
             // and the procs of a group.
