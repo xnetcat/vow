@@ -1877,8 +1877,8 @@ as much as the optimiser leaves it (9.5). How deep a recursion goes is known whe
 - Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
 
 Calls in tail position that are loops do not count here. If all recursion in a native program has a bound, the compiler adds up what the calls take
-in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less: such a program
-does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
+in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
+in any case): such a program does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
 has no bound: one on data is as deep as the data, and a `proc` that calls itself may do so for ever.
 
 A program without a bound has the stack that the system gives to `main`, for every thread. A native executable that overflows it
@@ -2053,13 +2053,20 @@ Says how much stack `main` and the thread that needs the most take at most, with
 (9.1). The numbers are those of a program that `vow build` makes for this machine.
 
 ```text
-stack of main (linux-x86_64): at most 5960 bytes
-  main 24 -> fib 40 x 26
+stack of main (linux-x86_64): at most 4728 bytes
+  main 8 -> fib 24 x 26
+```
+
+`fib 24 x 26`: one call takes 24 bytes, and at most 26 are active at once. The 4096 bytes that the runtime may take are in the
+sum. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
+
+```text
+stack of main (linux-x86_64): no bound
+  main 16 -> total 56 x ?
 no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
-`fib 40 x 26`: one call takes 40 bytes, and at most 26 are active at once; `x ?` stands where nobody knows. What the
-runtime takes comes on top. With `--most 64K` (bytes, or `K`, `M`, `G`) it is an error if a thread may need more (`E2701`) or
+With `--most 64K` (bytes, or `K`, `M`, `G`) it is an error if a thread may need more (`E2701`) or
 has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "threads", "unbounded"}`: `main` and
 `threads` are `{"bytes", "way": [{"name", "file", "line", "column", "bytes", "times"}]}`, with `null` for what is not known and for `threads` if the program starts none, and
 `unbounded` is a list of `{"why", "functions"}`, where `why` is `data`, `measure`, `proc`, `runtime` or `other`.

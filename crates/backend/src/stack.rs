@@ -38,6 +38,8 @@ pub(crate) const ROUTINES_MACOS: u64 = 64 << 10;
 /// The most that a stack is made for. A program that may need more gets the usual one.
 pub(crate) const MOST_MAIN: u64 = 64 << 30;
 pub(crate) const MOST_THREAD: u64 = 1 << 30;
+/// What the system gives to `main` in any case: a program that needs no more does not ask how much it is.
+const ALWAYS: u64 = 64 << 10;
 const PAGE: u64 = 16 << 10;
 
 /// An executable, and how much stack it needs.
@@ -236,9 +238,10 @@ impl StackUse {
         StackUse { main, threads, frames }
     }
 
-    /// The bytes that the stack of `main` has to have, a number of whole pages; 0: as many as there are.
+    /// The bytes that the stack of `main` has to have, a number of whole pages; 0: as many as there are, because nobody knows or
+    /// because any stack has them.
     pub(crate) fn for_main(&self) -> u64 {
-        self.main.map(whole).filter(|b| *b <= MOST_MAIN).unwrap_or(0)
+        self.main.map(whole).filter(|b| (ALWAYS + 1..=MOST_MAIN).contains(b)).unwrap_or(0)
     }
 
     /// The same for the other threads; 0: as many as for the first one.
@@ -299,6 +302,8 @@ mod tests {
         assert_eq!(s.main, Some(316));
         assert_eq!(s.frames[1].func, Some(FuncId(2)));
         assert_eq!(s.frames[1].circle, [FuncId(2)]);
-        assert_eq!((s.for_main(), s.for_threads()), (PAGE, 0));
+        assert_eq!((s.for_main(), s.for_threads()), (0, 0));
+        let large = StackUse { main: Some(ALWAYS + 1), ..s };
+        assert_eq!(large.for_main(), ALWAYS + PAGE);
     }
 }

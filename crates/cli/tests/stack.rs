@@ -66,8 +66,8 @@ proc main() -> i64 { if even(4) { 0 } else { 1 } }
 ",
     );
     let passed = said(
-        "proc with(n: i64, f: proc(x: i64) -> i64) -> i64 { let r = f(n); io.print_i64(r); r }
-proc again(n: i64) -> i64 { if n <= 0 { 0 } else { let r = with(n - 1, fn(x: i64) => again(x)); r + 1 } }
+        "proc through(n: i64, f: proc(x: i64) -> i64) -> i64 { let r = f(n); io.print_i64(r); r }
+proc again(n: i64) -> i64 { if n <= 0 { 0 } else { let r = through(n - 1, proc(x: i64) => again(x)); r + 1 } }
 proc main() -> i64 { again(3) }
 ",
     );
