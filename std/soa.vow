@@ -72,7 +72,14 @@ fn soa.set_same(
   ghost T: Type, ghost v: vec.Vec(T), ghost i: i64, ghost x: T, ghost lo: 0 <= i,
   ghost hi: i < vec.len(v), ghost hi2: i < vec.len(vec.set(T, v, i, x, lo, hi))
 ) -> Eq(T, vec.at(T, vec.set(T, v, i, x, lo, hi), i, lo, hi2), x) {
-  auto
+  Eq.elim(
+    vec.Vec(T), vec.swap(T, v, i, x, lo, hi).rest, vec.set(T, v, i, x, lo, hi),
+    fn(w: vec.Vec(T), h: Eq(vec.Vec(T), vec.swap(T, v, i, x, lo, hi).rest, w)) => (
+      ghost hi3: i < vec.len(w)
+    ) -> Eq(T, vec.at(T, w, i, lo, hi3), x),
+    eq.sym(vec.set_is(T, v, i, x, lo, hi)),
+    fn(ghost hi3) => vec.at_put_same(T, v, i, x, lo, hi, lo, hi3)
+  )(hi2)
 }
 
 fn soa.set_other(
@@ -80,7 +87,14 @@ fn soa.set_other(
   ghost hi: i < vec.len(v), ghost jlo: 0 <= j, ghost jhi: j < vec.len(v), ghost ne: i != j,
   ghost hi2: j < vec.len(vec.set(T, v, i, x, lo, hi))
 ) -> Eq(T, vec.at(T, vec.set(T, v, i, x, lo, hi), j, jlo, hi2), vec.at(T, v, j, jlo, jhi)) {
-  auto
+  Eq.elim(
+    vec.Vec(T), vec.swap(T, v, i, x, lo, hi).rest, vec.set(T, v, i, x, lo, hi),
+    fn(w: vec.Vec(T), h: Eq(vec.Vec(T), vec.swap(T, v, i, x, lo, hi).rest, w)) => (
+      ghost hi3: j < vec.len(w)
+    ) -> Eq(T, vec.at(T, w, j, jlo, hi3), vec.at(T, v, j, jlo, jhi)),
+    eq.sym(vec.set_is(T, v, i, x, lo, hi)),
+    fn(ghost hi3) => vec.at_put_other(T, v, i, x, lo, hi, j, jlo, jhi, hi3, auto)
+  )(hi2)
 }
 
 fn soa.trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost ab: a == b, ghost bc: b == c) -> a
