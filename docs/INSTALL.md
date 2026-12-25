@@ -20,6 +20,9 @@ The [tools that are written in Vow](../apps/README.md), such as `vgrep` and `vjq
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s -- --tools
 ```
 
+All programs are tried before the first one is replaced. A program with the name of a tool that `install.sh` did not put there, say another `vfd`, stays, and
+`install.sh` says so. `--tools --force` replaces it, too.
+
 To try Vow without installing it, use the [playground](https://xnetcat.github.io/vow/play/).
 
 ## Which systems

@@ -5,6 +5,7 @@
 mod common;
 use common::*;
 
+mod install;
 mod vfd;
 mod vgrep;
 mod vjq;
@@ -149,10 +150,10 @@ struct Ran {
     status: Option<i32>,
 }
 
-/// Runs a tool in `dir`. Without `input` there is none, as from `/dev/null`.
+/// Runs a tool in `dir`. Without `input` there is none, as from `/dev/null`. `PWD` stays that of the tests, which is another directory.
 fn run(tool: &mut Command, args: &[String], input: &[u8], dir: &Path) -> Ran {
     let stdin = if input.is_empty() { Stdio::null() } else { Stdio::piped() };
-    tool.args(args).current_dir(dir).env("PWD", dir).env("HOME", dir).env_remove("XDG_CONFIG_HOME");
+    tool.args(args).current_dir(dir).env("HOME", dir).env_remove("XDG_CONFIG_HOME");
     let mut child = tool.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
     if let Some(mut to) = child.stdin.take() {
         // A program that found a mistake in its arguments does not read.
@@ -211,7 +212,7 @@ fn place(tag: &str) -> (TempDir, PathBuf) {
     let top = TempDir::new(tag);
     let files = top.path("files");
     std::fs::create_dir_all(&files).expect("a directory");
-    // The path without links, which is the one in `PWD`.
+    // The path without links, which is the one that the system gives a program that runs there.
     let files = files.canonicalize().expect("a path");
     (top, files)
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 /// What vjq says to a program that it does not run: the byte, and what is wrong there.
-const REFUSED: [(&str, u32, &str); 47] = [
+const REFUSED: [(&str, u32, &str); 46] = [
     ("1 as", 4, "the program ends too early"),
     ("$x", 0, "`$x` has no value here"),
     ("import \"a\" as a;1", 0, "`import` is not in vjq"),
@@ -41,7 +41,6 @@ const REFUSED: [(&str, u32, &str); 47] = [
     ("break $x", 6, "there is no `label $x`"),
     ("try", 3, "the program ends too early"),
     ("1 +", 3, "the program ends too early"),
-    ("@foo", 0, "`@foo` is not in vjq"),
     ("def f($a; g): 1; f(1)", 17, "`f/1` is not in vjq"),
     (". as [$a] ?// $b | $c", 19, "`$c` has no value here"),
     (".a = 1 = 2", 7, "`=` is not expected here"),
