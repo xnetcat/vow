@@ -1,0 +1,1016 @@
+// Pictures in memory: to look at pixels and change them, to crop, turn, resize and blend. `import "std/image.vow";`
+//
+// `std/png.vow` and `std/jpeg.vow` read and write files of them, `std/gif.vow` reads. A picture has eight bits each of red, green, blue and alpha for a
+// pixel, row by row from the top, the colours not multiplied by alpha. Alpha 255 covers what is behind, 0 is not to be seen.
+//
+// A colour is a number `0xRRGGBBAA`: `0xff8000ff` is orange. `image.rgb(r, g, b)` and `image.rgba(r, g, b, a)` make one.
+
+import "std/simd.vow";
+import "std/simd32.vow";
+import "std/math.vow";
+import "std/option.vow";
+
+// Sides up to 1048576. A constructor of it needs `size == 4 * (width * height)`.
+type image.Image : Own {
+  image(width: i64, height: i64, size: i64, pixels: Bytes(size))
+    where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576
+      && size == 4 * (width * height),
+}
+
+fn image.width(ref p: image.Image) -> i64 { p.width }
+fn image.height(ref p: image.Image) -> i64 { p.height }
+
+fn image.free(p: image.Image) -> Unit {
+  let image(w, h, size, b) = p;
+  Bytes.drop(b)
+}
+
+// ----- Colours -----
+
+fn image.byte(x: i64) -> i64 { if x < 0 { 0 } else if 255 < x { 255 } else { x } }
+
+// From 0 to 255 each; the nearest of them for anything else.
+fn image.rgba(r: i64, g: i64, b: i64, a: i64) -> i64 {
+  ((image.byte(r) * 256 + image.byte(g)) * 256 + image.byte(b)) * 256 + image.byte(a)
+}
+
+fn image.rgb(r: i64, g: i64, b: i64) -> i64 { image.rgba(r, g, b, 255) }
+fn image.red(c: i64) -> i64 { i64.and(i64.shr_u(c, 24), 255) }
+fn image.green(c: i64) -> i64 { i64.and(i64.shr_u(c, 16), 255) }
+fn image.blue(c: i64) -> i64 { i64.and(i64.shr_u(c, 8), 255) }
+fn image.alpha(c: i64) -> i64 { i64.and(c, 255) }
+
+// The pixel at the byte `i`, and `c` put there.
+fn image.load(ghost n: i64, ref b: Bytes(n), i: i64) -> i64 where 0 <= i, i <= n - 4 {
+  i64.shl(b[i], 24) + i64.shl(b[i + 1], 16) + i64.shl(b[i + 2], 8) + b[i + 3]
+}
+
+fn image.store(ghost n: i64, b: Bytes(n), i: i64, c: i64) -> Bytes(n) where 0 <= i, i <= n - 4 {
+  let b = Bytes.set(b, i, image.red(c));
+  let b = Bytes.set(b, i + 1, image.green(c));
+  let b = Bytes.set(b, i + 2, image.blue(c));
+  Bytes.set(b, i + 3, image.alpha(c))
+}
+
+// The colour at `x` from the left and `y` from the top, or 0, which is transparent, outside of the picture.
+fn image.get(ref p: image.Image, x: i64, y: i64) -> i64 {
+  if 0 <= x && x < p.width && 0 <= y && y < p.height {
+    image.load(p.pixels, 4 * (y * p.width + x))
+  } else {
+    0
+  }
+}
+
+// Outside of the picture nothing changes.
+fn image.set(p: image.Image, x: i64, y: i64, c: i64) -> image.Image {
+  let image(w, h, size, b) = p;
+  if 0 <= x && x < w && 0 <= y && y < h {
+    image.Image.image(w, h, size, image.store(b, 4 * (y * w + x), c))
+  } else {
+    image.Image.image(w, h, size, b)
+  }
+}
+
+// `n` bytes of `a` from `from` on, to `at`; `n` is a number of pixels times 4.
+fn image.bring(
+  ghost n: i64, ref a: Bytes(n), from: i64, ghost m: i64, b: Bytes(m), at: i64, left: i64
+) -> Bytes(m)
+  where 0 <= from && from <= n - left && 0 <= at && at <= m - left && 0 <= left decreases left {
+  if 16 <= left {
+    let b = simd.u8x16.store(b, at, simd.u8x16.load(a, from));
+    image.bring(a, from + 16, m, b, at + 16, left - 16)
+  } else if 4 <= left {
+    let b = image.store(b, at, image.load(a, from));
+    image.bring(a, from + 4, m, b, at + 4, left - 4)
+  } else {
+    b
+  }
+}
+
+// ----- Making and changing all pixels -----
+
+// Four of the same pixel.
+fn image.four(c: i64) -> simd.u8x16 {
+  let v = simd.i32x4.splat(
+    image.red(c) + 256 * (image.green(c) + 256 * (image.blue(c) + 256 * image.alpha(c)))
+  );
+  simd.i32x4.bytes(v)
+}
+
+fn image.fill(n: i64, b: Bytes(n), i: i64, c: i64) -> Bytes(n) where 0 <= i decreases n - i {
+  if i <= n - 16 {
+    image.fill(n, simd.u8x16.store(b, i, image.four(c)), i + 16, c)
+  } else if i <= n - 4 {
+    image.fill(n, image.store(b, i, c), i + 4, c)
+  } else {
+    b
+  }
+}
+
+// A picture of one colour.
+fn image.new(width: i64, height: i64, c: i64) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  let size = 4 * (width * height);
+  image.Image.image(width, height, size, image.fill(size, Bytes.new(size, 0), 0, c))
+}
+
+// Red, green, blue and alpha of each pixel, a byte each, row by row: a text of `4 * width * height` bytes, or `none`.
+fn image.of_bytes(width: i64, height: i64, s: Str) -> option.Owned(image.Image) {
+  let n = Str.len(s);
+  let b = Str.to_bytes(s);
+  if 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576
+    && n == 4 * (width * height) {
+    option.Owned.some(image.Image.image(width, height, n, b))
+  } else {
+    let _ = Bytes.drop(b);
+    option.Owned.none(image.Image)
+  }
+}
+
+fn image.bytes(ref p: image.Image) -> Str {
+  let n = p.size;
+  Bytes.to_str(image.bring(p.pixels, 0, n, Bytes.new(n, 0), 0, n))
+}
+
+fn image.map_from(n: i64, b: Bytes(n), i: i64, f: (c: i64) -> i64) -> Bytes(n)
+  where 0 <= i decreases n - i {
+  if i <= n - 4 {
+    let c = image.load(b, i);
+    image.map_from(n, image.store(b, i, f(c)), i + 4, f)
+  } else {
+    b
+  }
+}
+
+// `f(c)` in the place of each colour `c`.
+fn image.map(p: image.Image, f: (c: i64) -> i64) -> image.Image {
+  let image(w, h, size, b) = p;
+  image.Image.image(w, h, size, image.map_from(size, b, 0, f))
+}
+
+fn image.draw_from(
+  n: i64, b: Bytes(n), i: i64, width: i64, x: i64, y: i64, f: (x: i64, y: i64) -> i64
+) -> Bytes(n)
+  where 0 <= i decreases n - i {
+  if i <= n - 4 {
+    let b = image.store(b, i, f(x, y));
+    if x + 1 < width {
+      image.draw_from(n, b, i + 4, width, x + 1, y, f)
+    } else {
+      image.draw_from(n, b, i + 4, width, 0, y + 1, f)
+    }
+  } else {
+    b
+  }
+}
+
+// The picture with the colour `f(x, y)` at `x` from the left and `y` from the top.
+fn image.draw(width: i64, height: i64, f: (x: i64, y: i64) -> i64) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  let size = 4 * (width * height);
+  image.Image.image(
+    width, height, size, image.draw_from(size, Bytes.new(size, 0), 0, width, 0, 0, f)
+  )
+}
+
+// Whether all pixels cover what is behind them.
+fn image.opaque_from(n: i64, ref b: Bytes(n), i: i64) -> Bool where 0 <= i decreases n - i {
+  if i <= n - 16 {
+    let v = simd.u8x16.eq(simd.u8x16.load(b, i), simd.u8x16.splat(255));
+    if i64.and(simd.u8x16.bits(v), 0x8888) == 0x8888 {
+      image.opaque_from(n, b, i + 16)
+    } else {
+      false
+    }
+  } else if i <= n - 4 {
+    if b[i + 3] == 255 { image.opaque_from(n, b, i + 4) } else { false }
+  } else {
+    true
+  }
+}
+
+fn image.is_opaque(ref p: image.Image) -> Bool { image.opaque_from(p.size, p.pixels, 0) }
+
+fn image.grey_from(n: i64, ref b: Bytes(n), i: i64) -> Bool where 0 <= i decreases n - i {
+  if i <= n - 16 {
+    let v = simd.u8x16.load(b, i);
+    let k = simd.u8x16.load_str(
+      "\x01\x02\x00\x03\x05\x06\x04\x07\x09\x0a\x08\x0b\x0d\x0e\x0c\x0f", 0
+    );
+    let same = simd.u8x16.eq(v, simd.u8x16.shuffle(v, k));
+    if simd.u8x16.bits(same) == 0xffff { image.grey_from(n, b, i + 16) } else { false }
+  } else if i <= n - 4 {
+    if b[i] == b[i + 1] && b[i] == b[i + 2] { image.grey_from(n, b, i + 4) } else { false }
+  } else {
+    true
+  }
+}
+
+// Whether red, green and blue are the same in every pixel.
+fn image.is_grey(ref p: image.Image) -> Bool { image.grey_from(p.size, p.pixels, 0) }
+
+fn image.same_from(ghost m: i64, n: i64, ref a: Bytes(n), ref b: Bytes(m), i: i64) -> Bool
+  where 0 <= i && n == m decreases n - i {
+  if i <= n - 16 {
+    let v = simd.u8x16.eq(simd.u8x16.load(a, i), simd.u8x16.load(b, i));
+    if simd.u8x16.bits(v) == 0xffff { image.same_from(m, n, a, b, i + 16) } else { false }
+  } else if i < n {
+    if a[i] == b[i] { image.same_from(m, n, a, b, i + 1) } else { false }
+  } else {
+    true
+  }
+}
+
+// Whether they have the same size and the same pixels.
+fn image.equal(ref a: image.Image, ref b: image.Image) -> Bool {
+  if a.width == b.width && a.height == b.height {
+    image.same_from(b.size, a.size, a.pixels, b.pixels, 0)
+  } else {
+    false
+  }
+}
+
+// ----- Cropping and turning -----
+
+fn image.crop_rows(
+  n: i64, ref a: Bytes(n), from: i64, stride: i64, m: i64, b: Bytes(m), at: i64, to: i64, take: i64,
+  rows: i64
+) -> Bytes(m)
+  where 0 <= from && 0 <= stride && stride <= 4194304 && 0 <= at && 0 <= to && to <= 4194304
+    && 0 <= take && n <= 0x100000000000 && m <= 0x100000000000
+    decreases rows {
+  if 0 < rows && from <= n - take && at <= m - take {
+    let b = image.bring(a, from, m, b, at, take);
+    image.crop_rows(n, a, from + stride, stride, m, b, at + to, to, take, rows - 1)
+  } else {
+    b
+  }
+}
+
+fn image.max(a: i64, b: i64) -> i64 { if a < b { b } else { a } }
+fn image.min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+// A copy of the part of `width` by `height` pixels whose corner is at `x`, `y`. What lies outside of the picture is transparent.
+fn image.crop(ref p: image.Image, x: i64, y: i64, width: i64, height: i64) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  let size = 4 * (width * height);
+  let b = Bytes.new(size, 0);
+  let w = p.width;
+  let h = p.height;
+  if x <= -width || w <= x || y <= -height || h <= y {
+    image.Image.image(width, height, size, b)
+  } else {
+    let x1 = image.max(x, 0);
+    let y1 = image.max(y, 0);
+    let take = 4 * (image.min(x + width, w) - x1);
+    let rows = image.min(y + height, h) - y1;
+    let from = 4 * (y1 * w + x1);
+    let at = 4 * ((y1 - y) * width + (x1 - x));
+    let b = image.crop_rows(p.size, p.pixels, from, 4 * w, size, b, at, 4 * width, take, rows);
+    image.Image.image(width, height, size, b)
+  }
+}
+
+// Rows of `width` pixels to `at`, `a`'s pixels from `from` on: `across` bytes from one to the next in a row, and `down` from the
+// first of a row to that of the next.
+fn image.turn_rows(
+  n: i64, ref a: Bytes(n), from: i64, first: i64, across: i64, down: i64, m: i64, b: Bytes(m),
+  at: i64, width: i64, left: i64
+) -> Bytes(m)
+  where 0 <= at decreases m - at {
+  if at <= m - 4 && 0 <= from && from <= n - 4 {
+    let b = image.store(b, at, image.load(a, from));
+    if 1 < left {
+      image.turn_rows(n, a, from + across, first, across, down, m, b, at + 4, width, left - 1)
+    } else {
+      let first = first + down;
+      image.turn_rows(n, a, first, first, across, down, m, b, at + 4, width, width)
+    }
+  } else {
+    b
+  }
+}
+
+fn image.turned(
+  ref p: image.Image, width: i64, height: i64, from: i64, across: i64, down: i64
+) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  let size = 4 * (width * height);
+  let b = image.turn_rows(
+    p.size, p.pixels, from, from, across, down, size, Bytes.new(size, 0), 0, width, width
+  );
+  image.Image.image(width, height, size, b)
+}
+
+// A quarter turn to the right, one to the left, and half a turn.
+fn image.turn_right(ref p: image.Image) -> image.Image {
+  let w = p.width;
+  let h = p.height;
+  image.turned(p, h, w, 4 * (h - 1) * w, -4 * w, 4)
+}
+
+fn image.turn_left(ref p: image.Image) -> image.Image {
+  let w = p.width;
+  let h = p.height;
+  image.turned(p, h, w, 4 * (w - 1), 4 * w, -4)
+}
+
+fn image.turn_over(ref p: image.Image) -> image.Image {
+  let w = p.width;
+  let h = p.height;
+  image.turned(p, w, h, 4 * (w * h - 1), -4, -4 * w)
+}
+
+// Left and right exchanged, and top and bottom.
+fn image.mirror(ref p: image.Image) -> image.Image {
+  let w = p.width;
+  image.turned(p, w, p.height, 4 * (w - 1), -4, 4 * w)
+}
+
+fn image.upside_down(ref p: image.Image) -> image.Image {
+  let w = p.width;
+  let h = p.height;
+  image.turned(p, w, h, 4 * (h - 1) * w, 4, -4 * w)
+}
+
+// ----- Laying one over another -----
+
+// `x / 255`, rounded, for `x` from 0 to 65025, in lanes without a sign.
+fn image.over_255(x: simd.i16x8) -> simd.i16x8 {
+  let x = simd.i16x8.add(x, simd.i16x8.splat(128));
+  simd.i16x8.shr_u(simd.i16x8.add(x, simd.i16x8.shr_u(x, 8)), 8)
+}
+
+// Two pixels over two that cover all: `a` is the alpha of the upper ones, four times each.
+fn image.mix(over: simd.i16x8, under: simd.i16x8, a: simd.i16x8) -> simd.i16x8 {
+  let rest = simd.i16x8.sub(simd.i16x8.splat(255), a);
+  image.over_255(simd.i16x8.add(simd.i16x8.mul(over, a), simd.i16x8.mul(under, rest)))
+}
+
+// One colour over another, the upper one with `opacity` from 0 to 255.
+fn image.over(c: i64, under: i64, opacity: i64) -> i64 {
+  let a = i64.div(image.alpha(c) * image.byte(opacity) + 127, 255);
+  let wa = a * 255;
+  let wb = image.alpha(under) * (255 - a);
+  let all = wa + wb;
+  let half = i64.shr_s(all, 1);
+  if all <= 0 {
+    0
+  } else {
+    image.rgba(
+      i64.div(image.red(c) * wa + image.red(under) * wb + half, all),
+      i64.div(image.green(c) * wa + image.green(under) * wb + half, all),
+      i64.div(image.blue(c) * wa + image.blue(under) * wb + half, all), i64.div(all + 127, 255)
+    )
+  }
+}
+
+fn image.over_row(
+  ghost n: i64, ref a: Bytes(n), from: i64, ghost m: i64, b: Bytes(m), at: i64, left: i64,
+  opacity: i64
+) -> Bytes(m)
+  where 0 <= from && from <= n - left && 0 <= at && at <= m - left && 0 <= left decreases left {
+  if 16 <= left {
+    let over = simd.u8x16.load(a, from);
+    let under = simd.u8x16.load(b, at);
+    let ones = simd.u8x16.splat(255);
+    let covers = i64.and(simd.u8x16.bits(simd.u8x16.eq(under, ones)), 0x8888);
+    let b = if covers == 0x8888 {
+      let k = simd.u8x16.load_str(
+        "\x03\x03\x03\x03\x07\x07\x07\x07\x0b\x0b\x0b\x0b\x0f\x0f\x0f\x0f", 0
+      );
+      let a = simd.u8x16.shuffle(over, k);
+      let o = simd.i16x8.splat(opacity);
+      let a1 = image.over_255(simd.i16x8.mul(simd.i16x8.widen_lo(a), o));
+      let a2 = image.over_255(simd.i16x8.mul(simd.i16x8.widen_hi(a), o));
+      let over = simd.u8x16.or(over, image.four(255));
+      let lo = image.mix(simd.i16x8.widen_lo(over), simd.i16x8.widen_lo(under), a1);
+      let hi = image.mix(simd.i16x8.widen_hi(over), simd.i16x8.widen_hi(under), a2);
+      simd.u8x16.store(b, at, simd.u8x16.narrow(lo, hi))
+    } else {
+      let c = image.over(image.load(a, from), image.load(b, at), opacity);
+      let b = image.store(b, at, c);
+      let c = image.over(image.load(a, from + 4), image.load(b, at + 4), opacity);
+      let b = image.store(b, at + 4, c);
+      let c = image.over(image.load(a, from + 8), image.load(b, at + 8), opacity);
+      let b = image.store(b, at + 8, c);
+      let c = image.over(image.load(a, from + 12), image.load(b, at + 12), opacity);
+      image.store(b, at + 12, c)
+    };
+    image.over_row(a, from + 16, m, b, at + 16, left - 16, opacity)
+  } else if 4 <= left {
+    let c = image.over(image.load(a, from), image.load(b, at), opacity);
+    let b = image.store(b, at, c);
+    image.over_row(a, from + 4, m, b, at + 4, left - 4, opacity)
+  } else {
+    b
+  }
+}
+
+fn image.over_rows(
+  n: i64, ref a: Bytes(n), from: i64, stride: i64, m: i64, b: Bytes(m), at: i64, to: i64, take: i64,
+  rows: i64, opacity: i64
+) -> Bytes(m)
+  where 0 <= from && 0 <= stride && stride <= 4194304 && 0 <= at && 0 <= to && to <= 4194304
+    && 0 <= take && n <= 0x100000000000 && m <= 0x100000000000
+    decreases rows {
+  if 0 < rows && from <= n - take && at <= m - take {
+    let b = image.over_row(a, from, m, b, at, take, opacity);
+    image.over_rows(n, a, from + stride, stride, m, b, at + to, to, take, rows - 1, opacity)
+  } else {
+    b
+  }
+}
+
+// `p` with `over` laid upon it, its corner at `x`, `y`. `opacity`: 255 takes `over` as it is, less lets more of `p` through.
+fn image.blend(p: image.Image, ref over: image.Image, x: i64, y: i64, opacity: i64) -> image.Image {
+  let image(w, h, size, b) = p;
+  let ow = over.width;
+  let oh = over.height;
+  if x <= -ow || w <= x || y <= -oh || h <= y {
+    image.Image.image(w, h, size, b)
+  } else {
+    let x1 = image.max(x, 0);
+    let y1 = image.max(y, 0);
+    let take = 4 * (image.min(x + ow, w) - x1);
+    let rows = image.min(y + oh, h) - y1;
+    let from = 4 * ((y1 - y) * ow + (x1 - x));
+    let at = 4 * (y1 * w + x1);
+    let b = image.over_rows(
+      over.size, over.pixels, from, 4 * ow, size, b, at, 4 * w, take, rows, image.byte(opacity)
+    );
+    image.Image.image(w, h, size, b)
+  }
+}
+
+// ----- Colour spaces -----
+
+type image.Three { three(a: f64, b: f64, c: f64) }
+
+// Light from 0 to 1 for a value of sRGB from 0 to 1, and back.
+fn image.light(x: f64) -> f64 {
+  if x <=. 0.04045 { x /. 12.92 } else { math.pow((x +. 0.055) /. 1.055, 2.4) }
+}
+
+fn image.unlight(x: f64) -> f64 {
+  if x <=. 0.0031308 { x *. 12.92 } else { 1.055 *. math.pow(x, 1.0 /. 2.4) -. 0.055 }
+}
+
+fn image.unit(x: i64) -> f64 { f64.from_i64(x) /. 255.0 }
+
+// The nearest byte for a number from 0 to 1.
+fn image.nearest(x: f64) -> i64 { image.byte(f64.to_i64(f64.round(x *. 255.0))) }
+
+// Red, green and blue as light, each from 0 to 1.
+fn image.linear(c: i64) -> image.Three {
+  image.Three.three(
+    image.light(image.unit(image.red(c))), image.light(image.unit(image.green(c))),
+    image.light(image.unit(image.blue(c)))
+  )
+}
+
+fn image.of_linear(x: image.Three, alpha: i64) -> i64 {
+  image.rgba(
+    image.nearest(image.unlight(x.a)), image.nearest(image.unlight(x.b)),
+    image.nearest(image.unlight(x.c)), alpha
+  )
+}
+
+// The brightness from 0 to 255 after BT.601, as JPEG has it.
+fn image.luma(c: i64) -> i64 {
+  i64.shr_u(19595 * image.red(c) + 38470 * image.green(c) + 7471 * image.blue(c) + 32768, 16)
+}
+
+// The picture without colour.
+fn image.grey(p: image.Image) -> image.Image {
+  image.map(
+    p, fn(c: i64) => image.rgba(image.luma(c), image.luma(c), image.luma(c), image.alpha(c))
+  )
+}
+
+// Brightness `a` and the two differences `b` and `c` of JPEG, from 0 to 255.
+fn image.ycc(c: i64) -> image.Three {
+  let r = f64.from_i64(image.red(c));
+  let g = f64.from_i64(image.green(c));
+  let b = f64.from_i64(image.blue(c));
+  image.Three.three(
+    0.299 *. r +. 0.587 *. g +. 0.114 *. b,
+    128.0 -. 0.168735892 *. r -. 0.331264108 *. g +. 0.5 *. b,
+    128.0 +. 0.5 *. r -. 0.418687589 *. g -. 0.081312411 *. b
+  )
+}
+
+fn image.of_ycc(x: image.Three, alpha: i64) -> i64 {
+  let u = x.b -. 128.0;
+  let v = x.c -. 128.0;
+  image.rgba(
+    f64.to_i64(f64.round(x.a +. 1.402 *. v)),
+    f64.to_i64(f64.round(x.a -. 0.344136286 *. u -. 0.714136286 *. v)),
+    f64.to_i64(f64.round(x.a +. 1.772 *. u)), alpha
+  )
+}
+
+// Hue `a` in degrees from 0 to 360, saturation `b` and lightness `c` from 0 to 1.
+fn image.hsl(c: i64) -> image.Three {
+  let r = image.unit(image.red(c));
+  let g = image.unit(image.green(c));
+  let b = image.unit(image.blue(c));
+  let hi = f64.max(r, f64.max(g, b));
+  let lo = f64.min(r, f64.min(g, b));
+  let d = hi -. lo;
+  let l = (hi +. lo) /. 2.0;
+  if d ==. 0.0 {
+    image.Three.three(0.0, 0.0, l)
+  } else {
+    let h = if hi ==. r {
+      if g <. b { (g -. b) /. d +. 6.0 } else { (g -. b) /. d }
+    } else if hi ==. g {
+      (b -. r) /. d +. 2.0
+    } else {
+      (r -. g) /. d +. 4.0
+    };
+    image.Three.three(60.0 *. h, d /. (1.0 -. f64.abs(2.0 *. l -. 1.0)), l)
+  }
+}
+
+fn image.hsl_part(x: image.Three, n: f64) -> i64 {
+  let k = math.fmod(n +. x.a /. 30.0, 12.0);
+  let k = if k <. 0.0 { k +. 12.0 } else { k };
+  let a = x.b *. f64.min(x.c, 1.0 -. x.c);
+  image.nearest(x.c -. a *. f64.max(-1.0, f64.min(f64.min(k -. 3.0, 9.0 -. k), 1.0)))
+}
+
+fn image.of_hsl(x: image.Three, alpha: i64) -> i64 {
+  image.rgba(image.hsl_part(x, 0.0), image.hsl_part(x, 8.0), image.hsl_part(x, 4.0), alpha)
+}
+
+// Oklab, where equal steps look equal: lightness `a` from 0 to 1, green to red in `b`, blue to yellow in `c`.
+fn image.oklab(c: i64) -> image.Three {
+  let x = image.linear(c);
+  let l = math.cbrt(0.4122214708 *. x.a +. 0.5363325363 *. x.b +. 0.0514459929 *. x.c);
+  let m = math.cbrt(0.2119034982 *. x.a +. 0.6806995451 *. x.b +. 0.1073969566 *. x.c);
+  let s = math.cbrt(0.0883024619 *. x.a +. 0.2817188376 *. x.b +. 0.6299787005 *. x.c);
+  image.Three.three(
+    0.2104542553 *. l +. 0.7936177850 *. m -. 0.0040720468 *. s,
+    1.9779984951 *. l -. 2.4285922050 *. m +. 0.4505937099 *. s,
+    0.0259040371 *. l +. 0.7827717662 *. m -. 0.8086757660 *. s
+  )
+}
+
+fn image.of_oklab(x: image.Three, alpha: i64) -> i64 {
+  let l = x.a +. 0.3963377774 *. x.b +. 0.2158037573 *. x.c;
+  let m = x.a -. 0.1055613458 *. x.b -. 0.0638541728 *. x.c;
+  let s = x.a -. 0.0894841775 *. x.b -. 1.2914855480 *. x.c;
+  let l = l *. l *. l;
+  let m = m *. m *. m;
+  let s = s *. s *. s;
+  let r = 4.0767416621 *. l -. 3.3077115913 *. m +. 0.2309699292 *. s;
+  let g = 2.6097574011 *. m -. 1.2684380046 *. l -. 0.3413193965 *. s;
+  let b = 1.7076147010 *. s -. 0.0041960863 *. l -. 0.7034186147 *. m;
+  image.of_linear(image.Three.three(r, g, b), alpha)
+}
+
+// ----- Resizing -----
+
+// How a new pixel is made of old ones. `box`: the mean of those it covers, or the nearest one. `triangle`: weights that fall off
+// evenly. `cubic`: Catmull and Rom. `lanczos`: the sharpest, with three lobes.
+type image.Filter { box, triangle, cubic, lanczos }
+
+// How far it reaches, in new pixels when it makes smaller.
+fn image.reach(f: image.Filter) -> f64 {
+  match f {
+    box => 0.5,
+    triangle => 1.0,
+    cubic => 2.0,
+    lanczos => 3.0,
+  }
+}
+
+fn image.sinc(x: f64) -> f64 {
+  let x = x *. math.pi();
+  if x ==. 0.0 { 1.0 } else { math.sin(x) /. x }
+}
+
+fn image.weight(f: image.Filter, x: f64) -> f64 {
+  let d = f64.abs(x);
+  match f {
+    box => if -0.5 <. x && x <=. 0.5 { 1.0 } else { 0.0 },
+    triangle => if d <. 1.0 { 1.0 -. d } else { 0.0 },
+    cubic => if d <. 1.0 {
+      (1.5 *. d -. 2.5) *. d *. d +. 1.0
+    } else {
+      if d <. 2.0 { ((2.5 -. 0.5 *. d) *. d -. 4.0) *. d +. 2.0 } else { 0.0 }
+    },
+    lanczos => if d <. 3.0 { image.sinc(d) *. image.sinc(d /. 3.0) } else { 0.0 },
+  }
+}
+
+// For each new pixel: the first old one, how many, and their weights, which make 32768 together.
+type image.Plan : Own { plan(n: i64, w: I32s(n)) where n <= 0x1000000000 }
+
+// How far an old pixel is from the middle of a new one is `d` of `wide`, in whole numbers: sums of fractions come out beside an edge that a pixel
+// lies on.
+fn image.weights(f: image.Filter, d: i64, step: i64, wide: f64, left: i64, sum: f64) -> f64
+  decreases left {
+  if 0 < left {
+    let w = image.weight(f, f64.from_i64(d) /. wide);
+    image.weights(f, d + step, step, wide, left - 1, sum +. w)
+  } else {
+    sum
+  }
+}
+
+// Each weight is the difference of two rounded sums, so that they make the whole exactly.
+fn image.put_weights(
+  ghost n: i64, w: I32s(n), at: i64, left: i64, f: image.Filter, d: i64, step: i64, wide: f64,
+  sum: f64, whole: f64, before: i64
+) -> I32s(n)
+  where 0 <= at && 0 <= left && at <= n - left decreases left {
+  if 0 < left {
+    let sum = sum +. image.weight(f, f64.from_i64(d) /. wide);
+    let to = f64.to_i64(f64.round(sum /. whole *. 32768.0));
+    let k = to - before;
+    let k = if k < -65536 { -65536 } else if 65536 < k { 65536 } else { k };
+    image.put_weights(I32s.set(w, at, k), at + 1, left - 1, f, d + step, step, wide, sum, whole, to)
+  } else {
+    w
+  }
+}
+
+// The middle of the old pixel `j` is `(2 * j + 1) * to` in a measure in which that of the new pixel `x` is `(2 * x + 1) * old`; the filter
+// is `2 * most` wide there for each 1 that it reaches.
+fn image.plan_from(
+  n: i64, w: I32s(n), at: i64, x: i64, to: i64, old: i64, most: i64, f: image.Filter
+) -> I32s(n)
+  where 0 <= at && 0 <= x && 1 <= to && 1 <= old && old <= 1048576 && n <= 0x1000000000
+    decreases to - x {
+  if x < to {
+    let center = (2 * x + 1) * old;
+    let far = f64.to_i64(2.0 *. image.reach(f)) * most;
+    let first = i64.div(image.max(center - far - to, 0) + 2 * to - 1, 2 * to);
+    let last = i64.div(image.max(center + far - to, 0), 2 * to);
+    let first = if first < 0 { 0 } else if old - 1 < first { old - 1 } else { first };
+    let last = if last < first { first } else if old - 1 < last { old - 1 } else { last };
+    let k = last - first + 1;
+    if at <= n - 2 - k {
+      let d = (2 * first + 1) * to - center;
+      let wide = f64.from_i64(2 * most);
+      let whole = image.weights(f, d, 2 * to, wide, k, 0.0);
+      let w = I32s.set(w, at, first);
+      let w = I32s.set(w, at + 1, k);
+      let w = image.put_weights(w, at + 2, k, f, d, 2 * to, wide, 0.0, whole, 0);
+      image.plan_from(n, w, at + 2 + k, x + 1, to, old, most, f)
+    } else {
+      w
+    }
+  } else {
+    w
+  }
+}
+
+fn image.plan(old: i64, to: i64, f: image.Filter) -> image.Plan
+  where 1 <= old && old <= 1048576 && 1 <= to && to <= 1048576 {
+  let each = i64.div(6 * old, to) + 10;
+  let n = to * each;
+  image.Plan.plan(n, image.plan_from(n, I32s.new(n, 0), 0, 0, to, old, image.max(old, to), f))
+}
+
+// Rows of numbers of 16 bits between the two directions: 0 to 16256 for 0 to 255, and room above and below, for the filters
+// go beyond. With `alpha`, colours are multiplied by it. With `light`, they are light.
+type image.Tables : Own {
+  // `to`: for a value of sRGB. `from`: the value for a number of 14 bits.
+  tables(to: I16s(256), from: Bytes(16384)),
+  none,
+}
+
+fn image.to_table(t: I16s(256), i: i64) -> I16s(256) where 0 <= i decreases 256 - i {
+  if i < 256 {
+    let x = f64.to_i64(f64.round(image.light(image.unit(i)) *. 16256.0));
+    let x = if x < 0 { 0 } else if 16256 < x { 16256 } else { x };
+    image.to_table(I16s.set(t, i, x), i + 1)
+  } else {
+    t
+  }
+}
+
+fn image.from_table(t: Bytes(16384), i: i64) -> Bytes(16384) where 0 <= i decreases 16384 - i {
+  if i < 16384 {
+    let c = image.nearest(image.unlight(f64.from_i64(i) /. 16256.0));
+    image.from_table(Bytes.set(t, i, if c < 0 { 0 } else if 255 < c { 255 } else { c }), i + 1)
+  } else {
+    t
+  }
+}
+
+fn image.tables(light: Bool) -> image.Tables {
+  if light {
+    image.Tables.tables(
+      image.to_table(I16s.new(256, 0), 0), image.from_table(Bytes.new(16384, 0), 0)
+    )
+  } else {
+    image.Tables.none
+  }
+}
+
+fn image.free_tables(t: image.Tables) -> Unit {
+  match t {
+    tables(a, b) => {
+      let _ = I16s.drop(a);
+      Bytes.drop(b)
+    },
+    none => Unit.unit,
+  }
+}
+
+fn image.small(x: i64) -> i64 { if x < 0 { 0 } else if 16383 < x { 16383 } else { x } }
+
+// The colours times their alpha: `x * a / 4` for `x` and `a` from 0 to 255.
+fn image.widen_two(v: simd.i16x8, a: simd.i16x8) -> simd.i16x8 {
+  simd.i16x8.shr_u(simd.i16x8.mul(v, a), 2)
+}
+
+// `left` pixels to numbers.
+fn image.widen_row(
+  ghost n: i64, ref a: Bytes(n), from: i64, ghost m: i64, r: I16s(m), at: i64, left: i64
+) -> I16s(m)
+  where 0 <= from && 0 <= left && left <= 1048576 && from <= n - 4 * left && 0 <= at
+    && at <= m - 8 - 4 * left
+    decreases left {
+  if 4 <= left {
+    let v = simd.u8x16.load(a, from);
+    let k = simd.u8x16.load_str(
+      "\x03\x03\x03\x03\x07\x07\x07\x07\x0b\x0b\x0b\x0b\x0f\x0f\x0f\x0f", 0
+    );
+    let k = simd.u8x16.shuffle(v, k);
+    // Alpha itself goes times 255.
+    let v = simd.u8x16.or(v, image.four(255));
+    let lo = image.widen_two(simd.i16x8.widen_lo(v), simd.i16x8.widen_lo(k));
+    let hi = image.widen_two(simd.i16x8.widen_hi(v), simd.i16x8.widen_hi(k));
+    let r = simd.i16x8.store(simd.i16x8.store(r, at, lo), at + 8, hi);
+    image.widen_row(a, from + 16, m, r, at + 16, left - 4)
+  } else if 0 < left {
+    let c = image.load(a, from);
+    let k = image.alpha(c);
+    let r = I16s.set(r, at, image.small(i64.shr_u(image.red(c) * k, 2)));
+    let r = I16s.set(r, at + 1, image.small(i64.shr_u(image.green(c) * k, 2)));
+    let r = I16s.set(r, at + 2, image.small(i64.shr_u(image.blue(c) * k, 2)));
+    let r = I16s.set(r, at + 3, image.small(i64.shr_u(255 * k, 2)));
+    image.widen_row(a, from + 4, m, r, at + 4, left - 1)
+  } else {
+    r
+  }
+}
+
+// The same with light from the table.
+fn image.light_row(
+  ghost n: i64, ref a: Bytes(n), from: i64, ghost m: i64, r: I16s(m), at: i64, left: i64,
+  ref t: I16s(256)
+) -> I16s(m)
+  where 0 <= from && 0 <= left && left <= 1048576 && from <= n - 4 * left && 0 <= at
+    && at <= m - 8 - 4 * left
+    decreases left {
+  if 0 < left {
+    let k = a[from + 3];
+    let r = I16s.set(r, at, image.small(i64.div(t[a[from]] * k + 127, 255)));
+    let r = I16s.set(r, at + 1, image.small(i64.div(t[a[from + 1]] * k + 127, 255)));
+    let r = I16s.set(r, at + 2, image.small(i64.div(t[a[from + 2]] * k + 127, 255)));
+    let r = I16s.set(r, at + 3, image.small(i64.shr_u(255 * k, 2)));
+    image.light_row(a, from + 4, m, r, at + 4, left - 1, t)
+  } else {
+    r
+  }
+}
+
+// `left` pixels of a row times their weights.
+fn image.across(
+  ghost n: i64, ref r: I16s(n), i: i64, ghost k: i64, ref w: I32s(k), j: i64, left: i64,
+  sum: simd.i32x4
+) -> simd.i32x4
+  where 0 <= i && 0 <= j && 0 <= left && left <= 1048576 && i <= n - 8 - 4 * left && j <= k - left
+    decreases left {
+  if 2 <= left {
+    let v = simd.i16x8.load(r, i);
+    let a = simd.i32x4.mul(simd.i32x4.widen_lo(v), simd.i32x4.splat(w[j]));
+    let b = simd.i32x4.mul(simd.i32x4.widen_hi(v), simd.i32x4.splat(w[j + 1]));
+    image.across(r, i + 8, k, w, j + 2, left - 2, simd.i32x4.add(sum, simd.i32x4.add(a, b)))
+  } else if 0 < left {
+    let v = simd.i32x4.widen_lo(simd.i16x8.load(r, i));
+    simd.i32x4.add(sum, simd.i32x4.mul(v, simd.i32x4.splat(w[j])))
+  } else {
+    sum
+  }
+}
+
+// One row of old pixels from the front of `r`, to `left` new ones in `b`.
+fn image.across_row(
+  n: i64, ref r: I16s(n), k: i64, ref w: I32s(k), j: i64, ghost m: i64, b: I16s(m), at: i64,
+  left: i64
+) -> I16s(m)
+  where 0 <= j && 0 <= at && 0 <= left && left <= 1048576 && at <= m - 8 - 4 * left
+    && k <= 0x1000000000 && n <= 0x1000000000
+    decreases left {
+  if 0 < left && j <= k - 2 {
+    let first = w[j];
+    let count = w[j + 1];
+    if 0 <= first && 0 <= count && count <= 1048576 && 4 * first <= n - 8 - 4 * count
+      && j + 2 <= k - count {
+      let sum = image.across(r, 4 * first, k, w, j + 2, count, simd.i32x4.splat(16384));
+      let v = simd.i32x4.shr_s(sum, 15);
+      let b = simd.i16x8.store(b, at, simd.i16x8.narrow(v, v));
+      image.across_row(n, r, k, w, j + 2 + count, m, b, at + 4, left - 1)
+    } else {
+      b
+    }
+  } else {
+    b
+  }
+}
+
+fn image.across_rows(
+  n: i64, ref a: Bytes(n), from: i64, old: i64, k: i64, ref w: I32s(k), m: i64, b: I16s(m), at: i64,
+  to: i64, wide: i64, r: I16s(wide), rows: i64, ref t: image.Tables
+) -> I16s(m)
+  where 0 <= from && 1 <= old && old <= 1048576 && 1 <= to && to <= 1048576 && 0 <= at
+    && k <= 0x1000000000 && n <= 0x100000000000 && m <= 0x200000000000 && wide == 4 * old + 16
+    decreases rows {
+  if 0 < rows && from <= n - 4 * old && at <= m - 8 - 4 * to {
+    let r = match t {
+      tables(t, _) => image.light_row(a, from, wide, r, 0, old, t),
+      none => image.widen_row(a, from, wide, r, 0, old),
+    };
+    let b = image.across_row(wide, r, k, w, 0, m, b, at, to);
+    image.across_rows(n, a, from + 4 * old, old, k, w, m, b, at + 4 * to, to, wide, r, rows - 1, t)
+  } else {
+    let _ = I16s.drop(r);
+    b
+  }
+}
+
+type image.Sums { sums(a: simd32.i32x8, b: simd32.i32x8) }
+
+// 16 numbers next to each other from each of `left` rows, times their weights.
+fn image.down(
+  ghost n: i64, ref r: I16s(n), i: i64, stride: i64, ghost k: i64, ref w: I32s(k), j: i64,
+  left: i64, a: simd32.i32x8, b: simd32.i32x8
+) -> image.Sums
+  where 0 <= i && 1 <= stride && stride <= 4194304 && 0 <= j && 0 <= left && left <= 1048576
+    && n <= 0x200000000000 && i <= n - 16 - stride * (left - 1) && j <= k - left
+    decreases left {
+  if 0 < left {
+    let v = simd32.i16x16.load(r, i);
+    let x = simd32.i32x8.splat(w[j]);
+    let a = simd32.i32x8.add(a, simd32.i32x8.mul(simd32.i32x8.widen_lo(v), x));
+    let b = simd32.i32x8.add(b, simd32.i32x8.mul(simd32.i32x8.widen_hi(v), x));
+    if 1 < left {
+      image.down(r, i + stride, stride, k, w, j + 1, left - 1, a, b)
+    } else {
+      image.Sums.sums(a, b)
+    }
+  } else {
+    image.Sums.sums(a, b)
+  }
+}
+
+// One new row of `end` numbers.
+fn image.down_row(
+  n: i64, ref r: I16s(n), from: i64, stride: i64, ghost k: i64, ref w: I32s(k), j: i64, count: i64,
+  ghost m: i64, b: I16s(m), i: i64, end: i64
+) -> I16s(m)
+  where 0 <= from && from <= n && 1 <= stride && stride <= 4194304 && 0 <= j && 1 <= count
+    && count <= 1048576 && n <= 0x200000000000 && j <= k - count && 0 <= i && end <= m - 16
+    && m <= 0x100000000
+    decreases end - i + 16 {
+  if i < end && from + i <= n - 16 - stride * (count - 1) {
+    let half = simd32.i32x8.splat(16384);
+    let sums(x, y) = image.down(r, from + i, stride, k, w, j, count, half, half);
+    let v = simd32.i16x16.narrow(simd32.i32x8.shr_s(x, 15), simd32.i32x8.shr_s(y, 15));
+    image.down_row(n, r, from, stride, k, w, j, count, m, simd32.i16x16.store(b, i, v), i + 16, end)
+  } else {
+    b
+  }
+}
+
+// The byte for a number, `x / 63.75` rounded, and for one that was multiplied by the alpha `a`.
+fn image.narrow_four(v: simd32.i16x16) -> simd.u8x16 {
+  let v = simd32.i16x16.add_sat(v, simd32.i16x16.shr_s(v, 8));
+  let v = simd32.i16x16.shr_s(simd32.i16x16.add_sat(v, simd32.i16x16.splat(32)), 6);
+  simd.u8x16.narrow(simd32.i16x16.lo(v), simd32.i16x16.hi(v))
+}
+
+fn image.narrow(x: i64) -> i64 { image.byte(i64.shr_s(x + i64.shr_s(x, 8) + 32, 6)) }
+
+fn image.divided(x: i64, a: i64) -> i64 {
+  if a <= 0 { 0 } else { image.byte(i64.div(2 * 255 * image.max(x, 0) + a, 2 * a)) }
+}
+
+// `left` pixels made of numbers. `opaque`: all alpha was 255.
+fn image.narrow_row(
+  ghost n: i64, ref r: I16s(n), i: i64, ghost m: i64, b: Bytes(m), at: i64, left: i64, opaque: Bool,
+  ref t: image.Tables
+) -> Bytes(m)
+  where 0 <= i && 0 <= left && left <= 1048576 && i <= n - 16 - 4 * left && 0 <= at
+    && at <= m - 4 * left
+    decreases left {
+  if left <= 0 {
+    b
+  } else {
+    let x = r[i];
+    let y = r[i + 1];
+    let z = r[i + 2];
+    let a = r[i + 3];
+    match t {
+      tables(_, back) => {
+        let k = if opaque || a <= 0 { 16256 } else { image.min(a, 16256) };
+        let half = i64.shr_u(k, 1);
+        let b = Bytes.set(b, at, back[image.small(i64.div(image.small(x) * 16256 + half, k))]);
+        let b = Bytes.set(b, at + 1, back[image.small(i64.div(image.small(y) * 16256 + half, k))]);
+        let b = Bytes.set(b, at + 2, back[image.small(i64.div(image.small(z) * 16256 + half, k))]);
+        let b = Bytes.set(b, at + 3, if opaque { 255 } else { image.narrow(a) });
+        image.narrow_row(r, i + 4, m, b, at + 4, left - 1, opaque, t)
+      },
+      none => if opaque && 8 <= left {
+        let v = simd32.i16x16.load(r, i);
+        let w = simd32.i16x16.load(r, i + 16);
+        let v = image.narrow_four(v);
+        let w = image.narrow_four(w);
+        let b = simd.u8x16.store(b, at, v);
+        let b = simd.u8x16.store(b, at + 16, w);
+        image.narrow_row(r, i + 32, m, b, at + 32, left - 8, opaque, t)
+      } else {
+        let c = if opaque {
+          image.rgba(image.narrow(x), image.narrow(y), image.narrow(z), 255)
+        } else {
+          image.rgba(image.divided(x, a), image.divided(y, a), image.divided(z, a), image.narrow(a))
+        };
+        image.narrow_row(r, i + 4, m, image.store(b, at, c), at + 4, left - 1, opaque, t)
+      },
+    }
+  }
+}
+
+fn image.down_rows(
+  n: i64, ref r: I16s(n), stride: i64, k: i64, ref w: I32s(k), j: i64, m: i64, b: Bytes(m), at: i64,
+  to: i64, wide: i64, row: I16s(wide), opaque: Bool, ref t: image.Tables, rows: i64
+) -> Bytes(m)
+  where 0 <= j && 0 <= at && 1 <= to && to <= 1048576 && stride == 4 * to && wide == 4 * to + 32
+    && n <= 0x200000000000 && k <= 0x1000000000 && m <= 0x100000000000
+    decreases rows {
+  if 0 < rows && j <= k - 2 && at <= m - 4 * to {
+    let first = w[j];
+    let count = w[j + 1];
+    let from = first * stride;
+    if 0 <= first && 1 <= count && count <= 1048576 && j + 2 <= k - count && from <= n {
+      let row = image.down_row(n, r, from, stride, k, w, j + 2, count, wide, row, 0, 4 * to);
+      let b = image.narrow_row(row, 0, m, b, at, to, opaque, t);
+      image.down_rows(
+        n, r, stride, k, w, j + 2 + count, m, b, at + 4 * to, to, wide, row, opaque, t, rows - 1
+      )
+    } else {
+      let _ = I16s.drop(row);
+      b
+    }
+  } else {
+    let _ = I16s.drop(row);
+    b
+  }
+}
+
+fn image.resized(
+  ref p: image.Image, width: i64, height: i64, f: image.Filter, light: Bool
+) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  let w = p.width;
+  let h = p.height;
+  let t = image.tables(light);
+  let opaque = image.is_opaque(p);
+  let plan(k, x) = image.plan(w, width, f);
+  let plan(l, y) = image.plan(h, height, f);
+  let n = 4 * (width * h) + 32;
+  let r = I16s.new(n, 0);
+  let row = I16s.new(4 * w + 16, 0);
+  let r = image.across_rows(p.size, p.pixels, 0, w, k, x, n, r, 0, width, 4 * w + 16, row, h, t);
+  let _ = I32s.drop(x);
+  let size = 4 * (width * height);
+  let row = I16s.new(4 * width + 32, 0);
+  let b = image.down_rows(
+    n, r, 4 * width, l, y, 0, size, Bytes.new(size, 0), 0, width, 4 * width + 32, row, opaque, t,
+    height
+  );
+  let _ = I32s.drop(y);
+  let _ = I16s.drop(r);
+  let _ = image.free_tables(t);
+  image.Image.image(width, height, size, b)
+}
+
+// The picture in another size, through a filter: `lanczos` for photos, `box` with a whole number of times for pixels that should
+// stay sharp. It averages the values as they are stored, as most programs do.
+fn image.resize(ref p: image.Image, width: i64, height: i64, f: image.Filter) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  image.resized(p, width, height, f, false)
+}
+
+// The same with the mean of the light, as an eye far away sees it: fine bright lines on dark keep their brightness.
+fn image.resize_light(ref p: image.Image, width: i64, height: i64, f: image.Filter) -> image.Image
+  where 1 <= width && width <= 1048576 && 1 <= height && height <= 1048576 {
+  image.resized(p, width, height, f, true)
+}

@@ -24,11 +24,30 @@ need() {
   command -v "$1" >/dev/null 2>&1 || fail "needs \`$1\`"
 }
 
+# `wget --https-only` is about the links in pages, and lets a redirect lead to http. So it follows none
+# here, and each address that it is led to has to begin with https://.
+wget_https() {
+  url=$1
+  for _ in 1 2 3 4 5 6; do
+    said=$(LC_ALL=C wget -nv -S --max-redirect=0 -O "$2" "$url" 2>&1) && return 0
+    url=$(printf '%s\n' "$said" | tr -d '\r' | sed -n 's/^ *[Ll]ocation: *\([^ ]*\).*/\1/p' | tail -n 1)
+    case $url in
+      https://*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
 download() {
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL ${VOW_HTTPS_ONLY:+--proto =https} -o "$2" "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q ${VOW_HTTPS_ONLY:+--https-only} -O "$2" "$1"
+    if [ -n "$VOW_HTTPS_ONLY" ]; then
+      wget_https "$1" "$2"
+    else
+      wget -q -O "$2" "$1"
+    fi
   else
     fail "needs \`curl\` or \`wget\`"
   fi || fail "cannot download $1"

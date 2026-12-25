@@ -18,7 +18,8 @@ links. The order within a part is not a schedule.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
 - **Some properties of the library are only tested**: that `ordmap` keeps its order when a key is put in or taken out, what
   `map.change` does, that a regex finds the leftmost match, that base64, hex, UTF-8, varints and JSON read back what was written, that
-  unpacking gives back what was packed, that a `deque` is a list, and that products and quotients of `bigint` are right.
+  unpacking gives back what was packed (`gzip.checked` proves it for one text, by unpacking it), that a `deque` is a list, and that
+  products and quotients of `bigint` are right.
 
 ## Proving
 
@@ -47,8 +48,6 @@ links. The order within a part is not a schedule.
 ## The library
 
 - **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
-- **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
-  goes on from where it stopped, as `csv` does.
 - **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
   the time. Expressions without a word, with bytes at the beginning that are everywhere (`[0-9]+`), take up to 1.9 times what Rust's take.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
@@ -58,6 +57,9 @@ links. The order within a part is not a schedule.
 - **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes.
 - **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
   loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
+- **`std/fs.vow` opens files by their whole path**, not below an open directory (`openat`, `O_NOFOLLOW`). So
+  `archive.create` cannot keep out a process that puts a link in the place of a directory while an archive is
+  unpacked, nor can a program that packs a directory.
 
 ## Safety
 

@@ -1,0 +1,129 @@
+// What `vow bench` runs. `import "std/bench.vow";`
+//
+//   bench "push 1000 numbers" {
+//     let v = fill(1000);
+//     let n = vec.len(v);
+//     vec.drop(v);
+//     n
+//   }
+//
+// A block is run as a whole, again and again. One that has something to prepare calls `bench.each` or `bench.fresh`
+// itself, once: what stands before the call runs before the clock starts, and what stands after it when all is over.
+//
+// The value of a round is kept until the next one, so what it takes to compute it is not left out. But a computation that is
+// the same in each round, and only computes, may be done once: let it use the number `i` of the round.
+
+import "std/gen.vow";
+import "std/time.vow";
+
+// Runs `run(from)`, `run(from + 1)`, .., `n` rounds, and keeps the last value in `kept`.
+proc bench.rounds(
+  ghost T: Type, run: proc(i: i64) -> T, from: i64, n: i64, kept: Array(T, 1)
+) -> Array(T, 1) {
+  loop (i: i64 = 0, kept: Array(T, 1) = kept) -> Array(T, 1) {
+    if i < n { continue(i + 1, Array.set(kept, 0, run(from + i))) } else { break(kept) }
+  }
+}
+
+// What two looks at the clock take when nothing is between them, in nanoseconds.
+proc bench.clock_cost() -> i64 {
+  loop (i: i64 = 0, least: i64 = 1000000) -> i64 {
+    if i < 16 {
+      let t = time.monotonic();
+      continue(i + 1, std.min(least, time.monotonic() - t))
+    } else {
+      break(least)
+    }
+  }
+}
+
+// The state after some rounds, and how many nanoseconds they took.
+type bench.Took(S: Own) : Own { took(state: S, ns: i64) }
+
+// Answers `vow bench`. A line asks with three numbers how long `run` takes for so many rounds, which begin with the round of the second
+// number; the third is how many values may be made at a time. `letter` says what kind of measurement this is.
+proc bench.serve(
+  ghost S: Own, letter: i64, state: S,
+  run: proc(s: S, from: i64, n: i64, batch: i64) -> bench.Took(S)
+) -> S {
+  let ok(from) = gen.requests_once() else { error(code) => state };
+  let ok(to) = gen.replies_once() else {
+    error(code) => {
+      io.close(from);
+      state
+    },
+  };
+  gen.say(to, std.push_newline(text.push_byte("", letter)));
+  let state = loop (r: io.Reader = io.reader(from), state: S = state) -> S {
+    match io.read_line(r) {
+      end(r) => {
+        io.close_reader(r);
+        break(state)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        break(state)
+      },
+      line(r, s) => {
+        let q = gen.numbers(s, 0);
+        Str.drop(s);
+        let took(state, ns) = run(state, gen.nth(q, 1), gen.nth(q, 0), gen.nth(q, 2));
+        vec.drop(q);
+        gen.say(to, std.push_newline(std.push_i64("", ns)));
+        continue(r, state)
+      },
+    }
+  };
+  io.close(to);
+  state
+}
+
+// Measures `run`, whose argument is the number of the round.
+proc bench.each(ghost T: Type, run: proc(i: i64) -> T) {
+  let kept = bench.serve('e', Array.new(1, run(0)), proc(kept, from, n, batch) => {
+    let start = time.monotonic();
+    let kept = bench.rounds(run, from, n, kept);
+    bench.Took.took(kept, time.monotonic() - start)
+  });
+  Array.drop(kept)
+}
+
+// Runs `run` for each value in `v`.
+proc bench.use_all(
+  ghost A: Own, ghost T: Type, run: proc(a: A) -> T, v: vec.Vec(A), kept: Array(T, 1)
+) -> Array(T, 1) {
+  loop (v: vec.Vec(A) = v, kept: Array(T, 1) = kept) -> Array(T, 1) {
+    if 0 < vec.len(v) {
+      let taken(v, a) = vec.pop(v);
+      continue(v, Array.set(kept, 0, run(a)))
+    } else {
+      vec.free(v);
+      break(kept)
+    }
+  }
+}
+
+// Measures `run`, which gets a value of its own in each round. What `make` does, whose argument is the number of the round, is not
+// part of the time. When a round takes less than 4 microseconds, the values for up to 1024 rounds are there at the same time.
+proc bench.fresh(ghost A: Own, ghost T: Type, make: proc(i: i64) -> A, run: proc(a: A) -> T) {
+  let cost = bench.clock_cost();
+  let kept = bench.serve(
+    'f', Array.new(1, run(make(0))), proc(kept, from, n, batch) => loop (
+      done: i64 = 0, ns: i64 = 0, kept: Array(T, 1) = kept
+    ) -> bench.Took(Array(T, 1)) {
+      if done < n {
+        let size = std.min(n - done, std.max(batch, 1));
+        let v = loop (i: i64 = 0, v: vec.Vec(A) = vec.with_capacity(size)) -> vec.Vec(A) {
+          if i < size { continue(i + 1, vec.push(v, make(from + done + i))) } else { break(v) }
+        };
+        let start = time.monotonic();
+        let kept = bench.use_all(run, v, kept);
+        let t = time.monotonic() - start;
+        continue(done + size, ns + std.max(t - cost, 0), kept)
+      } else {
+        break(bench.Took.took(kept, ns))
+      }
+    },
+  );
+  Array.drop(kept)
+}

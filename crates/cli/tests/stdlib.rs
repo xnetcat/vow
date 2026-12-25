@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap sort map set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
+modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -82,6 +82,7 @@ fn agrees_with_node(name: &str) {
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("node").arg(peer.join(format!("{name}.mjs"))).arg(&program), Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name}:\n{}{}", out.stdout, out.stderr);
+    out.stdout.lines().filter(|l| l.starts_with("skipped")).for_each(|l| println!("{l}"));
 }
 
 macro_rules! peers {
@@ -93,7 +94,23 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif }
+
+/// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
+#[test]
+fn what_the_types_of_the_library_refuse() {
+    let mut n = 0;
+    for file in std::fs::read_dir(root().join("crates/cli/tests/std/rejected")).expect("read") {
+        let file = file.expect("read").path();
+        let text = std::fs::read_to_string(&file).expect("read");
+        let code = text.lines().next().and_then(|l| l.strip_prefix("// expect: ")).expect("an `// expect: CODE` line");
+        let r = vow(&["check", s(&file)]);
+        assert_eq!(r.status, Some(1), "{}", file.display());
+        assert!(r.stderr.contains(&format!("error[{code}]")) && r.stderr.contains("\n1 error(s)"), "{}: {}", file.display(), r.stderr);
+        n += 1;
+    }
+    assert!(n > 2, "{n} files");
+}
 
 /// Compares `std/NAME.vow` with Python and what it has in its own library: `ci/data_test.py` makes the inputs and knows the answers.
 fn agrees_with_python(name: &str) {
@@ -224,6 +241,51 @@ fn the_example_with_arguments() {
         assert_eq!((web.status, web.stderr.as_str()), (Some(0), error), "{args:?} in WebAssembly");
         assert_eq!(web.stdout, format!("{}main: {status}\n", native.stdout), "{args:?} in WebAssembly");
     }
+}
+
+/// `examples/todo.vow` with arguments: what it says, in which file it writes, and that bash completes
+/// its commands, options and choices.
+#[test]
+fn the_example_with_commands() {
+    let file = root().join("examples/todo.vow");
+    let dir = TempDir::new("todo");
+    let exe = dir.path("todo");
+    let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    let list = dir.path("list.txt");
+    let run = |args: &[&str]| {
+        let mut c = Command::new(&exe);
+        let out = run_cmd(c.args(args).env("TODO_FILE", &list), Duration::from_secs(60));
+        (out.status, out.stdout, out.stderr)
+    };
+    let said = |status: i32, out: &str, err: &str| (Some(status), out.to_string(), err.to_string());
+    assert_eq!(run(&["list"]), said(0, "", ""));
+    assert_eq!(run(&["add", "water the plants", "--priority", "high"]), said(0, "", ""));
+    assert_eq!(
+        run(&["add", "-pLOW", "x"]).2,
+        "todo add: --priority: \"LOW\" is none of low, normal, high\n`todo add --help` shows how it is used\n"
+    );
+    assert_eq!(run(&["add", "sleep"]), said(0, "", ""));
+    assert_eq!(run(&["done", "1"]), said(0, "", ""));
+    assert_eq!(run(&["list"]), said(0, "2. sleep (normal)\n", ""));
+    assert_eq!(run(&["list", "-an", "1"]), said(0, "1. x water the plants (high)\n", ""));
+    assert_eq!(run(&["done", "0"]), said(2, "", "todo done: this does not hold: 1 <= number\n`todo done --help` shows how it is used\n"));
+    assert_eq!(run(&["done", "7"]), said(1, "", "there is no number 7\n"));
+    assert_eq!(run(&["--file", s(&dir.path("no")), "list"]), said(0, "", ""));
+    assert_eq!(run(&["--version"]), said(0, "todo 1.0\n", ""));
+    assert_eq!(std::fs::read_to_string(&list).expect("the list"), "x water the plants (high)\nsleep (normal)\n");
+    // What bash offers for the last word.
+    let ask = r#"eval "$("$TODO" --completions bash)"
+c() { COMP_WORDS=("$@"); COMP_CWORD=$(($#-1)); COMPREPLY=(); _todo; echo "${COMPREPLY[*]}"; }
+c todo ""; c todo a; c todo -f add ""; c todo add x --p; c todo add x -p ""; c todo list -"#;
+    let out = run_cmd(Command::new("bash").args(["--norc", "-c", ask]).env("TODO", &exe), Duration::from_secs(60));
+    assert_eq!(
+        (out.stdout.as_str(), out.stderr.as_str()),
+        (
+            "add list done --file -f --help\nadd\nadd list done --file -f --help\n--priority\nlow normal high\n--all -a --most -n --help\n",
+            ""
+        )
+    );
 }
 
 /// `examples/pages.vow` makes the pages of two files that link to each other, and says which file it could not read.
