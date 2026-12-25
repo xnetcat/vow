@@ -202,6 +202,7 @@ impl Lowerer<'_> {
             export: false,
             decreases: None,
             constant: false,
+            member: None,
             span: f.span,
         };
         // Whether it has code is known once it was made.

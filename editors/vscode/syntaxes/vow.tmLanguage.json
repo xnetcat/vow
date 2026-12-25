@@ -126,12 +126,14 @@
           }
         },
         {
-          "match": "\\b(service)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "match": "\\b(service|interface|instance)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
           "captures": {
             "1": { "name": "storage.type.service.vow" },
             "2": { "name": "entity.name.type.service.vow" }
           }
         },
+        { "name": "storage.type.law.vow", "match": "\\blaw(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\()" },
+        { "name": "keyword.control.derive.vow", "match": "\\bby\\s+derive\\b" },
         { "name": "keyword.control.service.vow", "match": "\\b(?:needs|provide)(?=\\s+[A-Za-z_])" },
         { "name": "keyword.operator.try.vow", "match": "(?<=[A-Za-z0-9_)\\]}\"'?])\\?" }
       ]

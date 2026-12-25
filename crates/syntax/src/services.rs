@@ -65,20 +65,20 @@ pub(crate) struct Needs {
     uses: Vec<(String, String)>,
 }
 
-fn at(kind: ExprKind, span: Span) -> Expr {
+pub(crate) fn at(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
 }
 
-fn named(name: impl Into<String>, span: Span) -> Expr {
+pub(crate) fn named(name: impl Into<String>, span: Span) -> Expr {
     at(ExprKind::Name(name.into()), span)
 }
 
-fn call(callee: Expr, args: Vec<Expr>, span: Span) -> Expr {
+pub(crate) fn call(callee: Expr, args: Vec<Expr>, span: Span) -> Expr {
     at(ExprKind::Call { callee: Box::new(callee), groups: vec![ArgGroup::new(args, span)] }, span)
 }
 
 /// The global `name`, whichever file declared it and whatever hides it here.
-fn absolute(name: &str) -> String {
+pub(crate) fn absolute(name: &str) -> String {
     format!("%.{name}")
 }
 
@@ -171,20 +171,20 @@ impl Service {
 }
 
 /// Marks the names in the types of an operation as the module comment says.
-struct Recorder<'a> {
-    globals: &'a Globals,
-    vis: Vis<'a>,
-    service: &'a [Param],
+pub(crate) struct Recorder<'a> {
+    pub globals: &'a Globals,
+    pub vis: Vis<'a>,
+    pub service: &'a [Param],
     /// The variables in scope, and what each is called now.
-    names: Vec<(String, String)>,
-    next: usize,
+    pub names: Vec<(String, String)>,
+    pub next: usize,
 }
 
 impl Pass for Recorder<'_> {
     fn expr(&mut self, e: &mut Expr) {
         if let ExprKind::Name(path) = &mut e.kind {
-            // How a proc type is marked, and no name that anything could hide.
-            if path == PROC {
+            // How a proc type is marked, and no name that anything could hide. An interface marks the names of its members itself.
+            if path == PROC || path.starts_with("%.") {
                 return;
             }
             let first = path.split('.').next().unwrap_or(path);
@@ -225,14 +225,14 @@ impl Pass for Recorder<'_> {
 
 /// Copies what a [`Recorder`] made: with the arguments of the service, other names for the
 /// parameters of the operation, and all of it at one place.
-struct Copy<'a> {
-    args: &'a [Expr],
-    names: HashMap<String, String>,
-    at: Option<Span>,
+pub(crate) struct Copy<'a> {
+    pub args: &'a [Expr],
+    pub names: HashMap<String, String>,
+    pub at: Option<Span>,
 }
 
 impl Copy<'_> {
-    fn of(&mut self, e: &Expr) -> Expr {
+    pub(crate) fn of(&mut self, e: &Expr) -> Expr {
         let mut e = e.clone();
         self.expr(&mut e);
         e
@@ -455,8 +455,8 @@ pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(Str
             new("", FnKind::Total, diags).expr(ty);
             Vec::new()
         }
-        // `declare` takes these.
-        Decl::Service { .. } | Decl::Foreign { .. } => Vec::new(),
+        // `declare` takes these, and `resolve_items` replaces the others.
+        Decl::Service { .. } | Decl::Interface { .. } | Decl::Instance(_) | Decl::Foreign { .. } => Vec::new(),
     }
 }
 

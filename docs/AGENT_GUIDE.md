@@ -854,7 +854,7 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509
 ## What Vow cannot do
 
 - **Not caught:** a sum that wraps and only makes a number wrong, a loop or `proc` that never ends, recursion that is too deep (the program stops with `stack overflow`), deadlock.
-- **Not there:** assignment, exceptions, `return`, tuples, traits, overloading, methods, two `fn`s that call each other, unsigned numbers.
+- **Not there:** assignment, exceptions, `return`, tuples, overloading, methods, two `fn`s that call each other, unsigned numbers.
 - **Strings** are bytes. Keys of hash maps are `Str` or `i64`; `std/ordmap.vow` takes any.
 - **Targets:** Linux and macOS, each on x86-64 and ARM64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.
 - **TLS** is 1.3 only, and nobody outside has audited its cryptography.

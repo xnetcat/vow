@@ -315,6 +315,17 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str("break");
             list(&[value], s, o);
         }
+        // A law of an instance, without the names that it rests on (instances.rs).
+        Term::Field { scrut, field, .. } if field.contains('.') && !matches!(**scrut, Term::LeftOut { .. }) => {
+            let mut law = scrut;
+            while let Term::App { fun, arg, .. } = &**law {
+                law = fun;
+                if matches!(**arg, Term::LeftOut { .. }) {
+                    break;
+                }
+            }
+            pp(law, s, prec, o);
+        }
         Term::Field { scrut, field, .. } => {
             pp(scrut, s, POST, o);
             o.push('.');

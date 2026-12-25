@@ -149,6 +149,7 @@ fn reflexive(name: &str, a: u64, b: u64) -> Decl {
         body,
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         span: Span::NONE,
     })
@@ -192,6 +193,7 @@ fn a_literal_needs_the_builtin_type() {
         body: float(0),
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         span: Span::NONE,
     });

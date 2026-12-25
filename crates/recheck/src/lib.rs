@@ -78,7 +78,9 @@ mod env;
 mod facts;
 mod foreign;
 mod hidden;
+mod interfaces;
 mod machine;
+mod member;
 mod own;
 mod par;
 mod place;
@@ -124,6 +126,8 @@ thread_local! {
 struct Core {
     globals: Globals,
     assumptions: Vec<String>,
+    /// How many steps the body of the last function took.
+    steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for Rechecker {
@@ -247,6 +251,12 @@ impl Rechecker {
         Rechecker { core: Core::new() }
     }
 
+    /// How many steps the body of the last function took, for tests.
+    #[doc(hidden)]
+    pub fn steps(&self) -> u64 {
+        self.core.steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Checks one elaborated declaration against those already added. On success it is
     /// added (with its constructors, or its derived `f.unfold` lemma).
     pub fn add(&mut self, decl: &Decl) -> Result<(), Vec<Diag>> {
@@ -329,7 +339,7 @@ fn extern_kind(e: &ExternDecl) -> Kind {
 
 impl Core {
     fn new() -> Self {
-        let mut rc = Core { globals: Globals::default(), assumptions: Vec::new() };
+        let mut rc = Core { globals: Globals::default(), assumptions: Vec::new(), steps: Default::default() };
         rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque });
         let effect =
             Term::Pi { mult: Mult::Many, name: "_".into(), dom: sort_term(Sort::Own), cod: sort_term(Sort::Type(0)), span: Span::NONE };
@@ -517,7 +527,7 @@ impl Core {
                 if f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
                     // As in `check_fn`: declared, but not unfoldable, while the decreasing
                     // parameter is found.
-                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false };
+                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() };
                     self.globals.insert(f.name.clone(), Global { ty: ty.clone(), kind });
                     let found = termination::rec_arg(&Machine::new(&self.globals, FUEL, f.span), &f.name, arity, &f.body);
                     rec_arg = match found {
@@ -534,7 +544,10 @@ impl Core {
                     };
                 }
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                self.globals.insert(f.name.clone(), Global { ty, kind: Kind::Fn { arity, body, rec_arg, constant: f.constant } });
+                self.globals.insert(
+                    f.name.clone(),
+                    Global { ty, kind: Kind::Fn { arity, body, rec_arg, constant: f.constant, member: f.member.clone() } },
+                );
                 if f.decreases.is_some() {
                     let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
                     self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque });
@@ -656,7 +669,11 @@ impl Core {
         }
         self.check_signature(f)?;
         let arity = f.params.len();
-        let kind = if is_proc { Kind::Proc { arity, body: true } } else { Kind::Fn { arity, body: None, rec_arg: None, constant: false } };
+        let kind = if is_proc {
+            Kind::Proc { arity, body: true }
+        } else {
+            Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() }
+        };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
         let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f).map(|()| found));
         let (rec_arg, lemma) = match r {
@@ -669,7 +686,7 @@ impl Core {
         if let Some(g) = self.globals.get_mut(&f.name) {
             if !is_proc {
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant };
+                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant, member: f.member.clone() };
             }
         }
         if let (Some(l), Some(ty)) = (lemma_name, lemma) {
@@ -688,6 +705,7 @@ impl Core {
         ck.rec = f.decreases.as_ref().map(|m| Rec { name: f.name.clone(), arity, measure: m.clone() });
         let pos = if is_proc { Pos::Stmt } else { Pos::Other };
         ck.check(&mut ctx, &f.body, &f.ret, Mode::Runtime, pos)?;
+        self.steps.store(FUEL - ck.m.left(), std::sync::atomic::Ordering::Relaxed);
         let mut rec_arg = None;
         if !is_proc && f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
             rec_arg = termination::rec_arg(&ck.m, &f.name, arity, &f.body)?;

@@ -6,7 +6,7 @@ vow-cli:test:e2e	334
 vow-syntax:test:robust	291
 vow-recheck:test:agreement	240
 vow-cli:lib:vow_cli	229
-vow-recheck:test:fuzz	196
+vow-recheck:test:fuzz	256
 vow-backend:test:par	174
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
@@ -100,6 +100,7 @@ vow-lower:test:borrowing	7
 vow-lower:test:linear	7
 vow-lower:test:stress	7
 vow-recheck:test:groups	7
+vow-recheck:test:instances	7
 vow-arith:test:robust	6
 vow-cli:test:derive	6
 vow-cli:test:web	6

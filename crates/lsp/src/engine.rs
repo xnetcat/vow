@@ -1010,6 +1010,9 @@ impl Engine {
                 if let Some(from) = from {
                     diags = diags.into_iter().map(|d| d.note(derived_note(&from.word))).collect();
                 }
+                if let Some(note) = globals.member_note(decl.name()) {
+                    diags = diags.into_iter().map(|d| d.note(note)).collect();
+                }
                 if let Decl::Data(d) = &*decl {
                     current.refused.insert(d.name.clone());
                 }

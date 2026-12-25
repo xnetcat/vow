@@ -139,6 +139,11 @@ impl Checker<'_> {
         if !matches!(*t, Val::Pi(..)) || self.is_proc_type(ctx.depth(), &t) {
             return Ok(None);
         }
+        self.expanded(ctx, arg, dom).map(Some)
+    }
+
+    /// The lambda that calls `arg`, a function of the type `dom`.
+    pub(crate) fn expanded(&mut self, ctx: &Ctx, arg: &Term, dom: &V) -> R<TermRef> {
         let span = arg.span();
         let mut binders = Vec::new();
         let mut inner = ctx.clone();
@@ -158,7 +163,7 @@ impl Checker<'_> {
         for (mult, name, dom) in binders.into_iter().rev() {
             body = mk(Term::Lam { mult, name, dom, body, span });
         }
-        Ok(Some(body))
+        Ok(body)
     }
 
     /// The elaborated type `te` of a binder that exists at run time, whose value is `tv`:

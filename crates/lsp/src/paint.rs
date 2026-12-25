@@ -52,7 +52,7 @@ fn of_site(kind: SiteKind) -> Kind {
         SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } | SiteKind::Operation => Kind::Function,
         SiteKind::Const => Kind::Variable,
         // What it is to its operations.
-        SiteKind::Service => Kind::Module,
+        SiteKind::Service | SiteKind::Interface => Kind::Module,
         SiteKind::Constructor => Kind::Constructor,
     }
 }
@@ -80,16 +80,16 @@ pub fn words(view: &View) -> Vec<Word> {
                 Kind::Keyword
             }
             Tok::Ident(w)
-                if w == "const" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Const && i.span.start == at.start) =>
+                if ["service", "interface", "instance", "const"].contains(&&**w)
+                    && names.items.iter().any(|i| i.kind.keyword() == w && i.span.start == at.start) =>
             {
                 Kind::Keyword
             }
             Tok::Ident(w)
-                if w == "service" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Service && i.span.start == at.start) =>
+                if ["needs", "provide", "for", "in", "self", "law", "by", "derive"].contains(&&**w) && names.words.contains(&at) =>
             {
                 Kind::Keyword
             }
-            Tok::Ident(w) if ["needs", "provide", "for", "in", "self"].contains(&&**w) && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
@@ -146,6 +146,9 @@ pub fn words(view: &View) -> Vec<Word> {
                             out.extend((n > 1).then(|| (u.parts[0].start..u.parts[n - 2].end, Kind::Module, false)));
                             out.push((u.parts[n - 1].clone(), Kind::Variable, false));
                             out.extend(u.parts[n..].iter().map(|p| (p.clone(), Kind::Field, false)));
+                        } else if view.of_instance(view.root, &u.path).is_some() {
+                            out.extend(before(Kind::Type));
+                            out.push((u.parts[last].clone(), Kind::Function, false));
                         } else if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
                         } else if names.c_word(u).is_some() {

@@ -1212,6 +1212,113 @@ fn bodies_with_every_short_form_are_skipped() {
     assert!(s.written("B").is_some() && s.written("b").is_some());
 }
 
+/// `text` is equal to what was checked for it, and no text is that comes out when one of `changes` is made in it.
+fn changes(text: &str, changes: &[(&str, &str)]) {
+    let made: Vec<String> = changes
+        .iter()
+        .map(|(old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "`{old}` has to be there once");
+            text.replace(old, new)
+        })
+        .collect();
+    pairs(&[(text, &made.iter().map(String::as_str).collect::<Vec<_>>())]);
+}
+
+/// What stands for the members of an interface has the types that the interface says (5.12).
+#[test]
+fn interfaces_and_instances() {
+    changes(
+        "interface Same(T: Own) { fn eq(ref a: T, ref b: T) -> Bool; law eq_refl(a: T) -> eq(a, a); }
+interface Rank(T: Own) where T: Same {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_total(a: T, b: T) -> le(a, b) || le(b, a);
+  law le_trans(a: T, b: T, c: T) -> Rank.le(a, c) where le(a, b), h: le(b, c);
+  fn below(ref a: T, ref b: T) -> Bool { !le(b, a) }
+  law le_self(d: T) -> le(d, d) { le_total(d, d); auto }
+}
+type Seat { at(row: i64, col: i64) }
+instance Same(Seat) { fn eq(a, b) { a.row == b.row && a.col == b.col } }
+instance Rank(Seat) { fn le(p, q) { p.row < q.row || p.row == q.row && p.col <= q.col } }
+instance Same(i64) { fn eq(a, b) { a == b } }
+instance Rank(i64) { fn le(a, b) { a <= b } fn below(a, b) { a < b } }
+type Pair(A: Own, B: Own) : Own { of(a: A, b: B) }
+instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same { fn eq(x, y) { Same.eq(x.a, y.a) && Same.eq(x.b, y.b) } }
+type Many { none, more(first: i64, rest: Many) }
+instance Same(Many) {
+  fn eq(v, w) { match v { none => match w { none => true, more(_, _) => false }, more(a, b) => match w { none => false, more(c, d) => a == c && eq(b, d) } } }
+  law eq_refl(v) { match v { none => auto, more(_, r) => { eq_refl(r); auto } } }
+}
+interface Down(T: Own) { fn down(ref k: T, v: i64) -> i64; }
+instance Down(i64) { fn down(v, k) decreases k { if 0 < k { down(v, k - 1) } else { v } } }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b) where T: Rank { Rank.le_self(b); auto }
+fn seats(a: Seat, b: Seat) -> Rank.le(least(a, b), b) where s: Same.eq(a, b) { is_least(a, b) }
+fn pairs(ref a: Pair(i64, Seat), ref b: Pair(i64, Seat)) -> Same.eq(a, a) where Same.eq(a, b) { auto }
+",
+        &[
+            // The interface.
+            ("law eq_refl(a: T) -> eq(a, a)", "law eq_refl(a: T) -> !eq(a, a)"),
+            ("law le_total(a: T, b: T) -> le(a, b) || le(b, a)", "law le_total(a: T, b: T) -> le(a, b)"),
+            ("law le_total(a: T, b: T) -> le(a, b) || le(b, a)", "law le_total(a: T, b: T) -> eq(a, b) || le(b, a)"),
+            ("law le_total(a: T, b: T) -> le(a, b) || le(b, a)", "law le_total(a: T, b: T) -> le(a, b) || Same.eq(b, a)"),
+            ("Rank.le(a, c)", "Rank.le(c, a)"),
+            (" where le(a, b), h: le(b, c)", ""),
+            ("h: le(b, c)", "h: le(c, b)"),
+            ("fn below(ref a: T, ref b: T) -> Bool", "fn below(ref a: T, b: T) -> Bool"),
+            ("fn below(ref a: T, ref b: T) -> Bool", "fn below(ref a: T, ref b: T) -> i64"),
+            ("fn below(ref a: T, ref b: T) -> Bool { !le(b, a) }", "fn below(ref a: T, ref b: T) -> Bool;"),
+            ("law le_self(d: T) -> le(d, d) { le_total(d, d); auto }", ""),
+            ("law le_self(d: T) -> le(d, d)", "law le_self(d: T) -> le_total(d, d)"),
+            ("interface Rank(T: Own) where T: Same", "interface Rank(T: Own)"),
+            ("interface Rank(T: Own)", "interface Rank(T: Type)"),
+            ("law le_trans", "fn le_trans"),
+            // The instances.
+            ("instance Same(i64) { fn eq(a, b) { a == b } }", ""),
+            ("instance Rank(Seat)", "instance Rank(Many)"),
+            ("instance Rank(Seat)", "instance Same(Seat)"),
+            ("fn le(p, q)", "fn le(q, p)"),
+            ("fn le(p, q)", "law le(p, q)"),
+            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Same"),
+            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Rank, B: Same"),
+            ("instance Same(Pair(A: Own, B: Own))", "instance Same(Pair(B: Own, A: Own))"),
+            ("fn down(v, k) decreases k", "fn down(v, k) decreases v"),
+            ("fn down(v, k) decreases k", "fn down(v, k)"),
+            // What asks for them.
+            ("fn least(ghost T: Type, a: T, b: T) -> T where T: Rank", "fn least(ghost T: Type, a: T, b: T) -> T"),
+            ("fn least(ghost T: Type, a: T, b: T) -> T where T: Rank", "fn least(ghost T: Type, a: T, b: T) -> T where T: Same"),
+            ("fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b)", "fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(b, least(a, b))"),
+            ("fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b)", "fn is_least(ghost T: Type, a: T, b: T) -> Rank.below(least(a, b), b)"),
+            ("fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b)", "fn is_least(ghost T: Type, a: T, b: T) -> Same.eq(least(a, b), b)"),
+            ("where s: Same.eq(a, b)", "where s: Rank.le(a, b)"),
+            ("where s: Same.eq(a, b)", "where s: Same.eq(b, a)"),
+            ("-> Same.eq(a, a) where", "-> Same.eq(a, b) where"),
+        ],
+    );
+}
+
+/// The text of an interface sees nothing of the place where a parameter for it stands.
+#[test]
+fn the_names_of_an_interface_are_its_own() {
+    changes(
+        "type A { a }
+type B { b }
+interface Of(T: Own) { fn one(ref x: T, y: A) -> B; law same(x: T, A: B) -> Eq(B, one(x, A.a), A); }
+type Box(A: Own, le: i64) : Own { of(a: A) }
+instance Of(Box(A: Own, le: i64)) { fn one(x, T) { B.b } law same(x, y) { match y { b => refl(B, B.b) } } }
+fn f(ghost A: Own, ghost T: Own, ref one: T, y: B) -> B where T: Of, A: Of { y }
+fn g(ghost T: Own, ref x: T, same: A) -> Eq(B, Of.one(x, same), Of.one(T, x, y = same)) where T: Of { refl(B, Of.one(x, same)) }
+",
+        &[
+            ("fn one(ref x: T, y: A) -> B", "fn one(ref x: T, y: B) -> B"),
+            ("fn one(ref x: T, y: A) -> B", "fn one(ref x: T, y: T) -> B"),
+            ("fn one(ref x: T, y: A) -> B", "fn one(ref x: A, y: A) -> B"),
+            ("where T: Of, A: Of", "where A: Of"),
+            ("Of.one(T, x, y = same)", "Of.one(T, x, x = same)"),
+            ("Of.one(T, x, y = same)", "Of.one(A, x, y = same)"),
+        ],
+    );
+}
+
 /// Every form of docs/FFI.md.
 const FOREIGN: &str = r#"
 const n: i64 = 4;

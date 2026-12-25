@@ -158,6 +158,22 @@ pub const ARGUMENT_NAME: &str = "E0126";
 pub const CONST_VALUE: &str = "E0127";
 /// A pattern would give the name of a constant to whatever value is there.
 pub const CONST_PATTERN: &str = "E0128";
+/// An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters.
+pub const INTERFACE: &str = "E1120";
+/// Something that is no interface after `instance` or after `T:` in a `where`.
+pub const NOT_AN_INTERFACE: &str = "E1121";
+/// `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it.
+pub const BOUND: &str = "E1122";
+/// An instance for something that is no type, or for some of the types that a type with parameters makes.
+pub const INSTANCE_TYPE: &str = "E1123";
+/// An instance that is neither in the file of its interface nor in that of its type.
+pub const INSTANCE_PLACE: &str = "E1124";
+/// A second instance of an interface for a type.
+pub const INSTANCE_TWICE: &str = "E1125";
+/// An instance that lacks a function, or that has a member which does not fit its interface.
+pub const INSTANCE_MEMBER: &str = "E1126";
+/// `by derive` for an interface of which nothing says how.
+pub const INSTANCE_DERIVE: &str = "E1129";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -231,4 +247,12 @@ pub const ALL: &[(&str, &str)] = &[
     (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
     (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
     (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
+    (INTERFACE, "an interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters"),
+    (NOT_AN_INTERFACE, "something that is no interface after `instance`, or after `T:` in a `where`"),
+    (BOUND, "`where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it"),
+    (INSTANCE_TYPE, "an instance for something that is no type, or for only some of the types that a type with parameters makes"),
+    (INSTANCE_PLACE, "an instance that is neither in the file of its interface nor in that of its type"),
+    (INSTANCE_TWICE, "a second instance of an interface for a type"),
+    (INSTANCE_MEMBER, "an instance that lacks a function or an instance that its interface asks for, or has a member that does not fit"),
+    (INSTANCE_DERIVE, "`instance .. by derive` for an interface of which nothing says how to derive it"),
 ];

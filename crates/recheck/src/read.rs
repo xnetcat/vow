@@ -9,6 +9,7 @@ use vow_core::builtins::{REFINED, REFINED_VALUE};
 use vow_core::{Mult, Span};
 
 use crate::foreign::{structure, Procedure};
+use crate::interfaces::instance_name;
 use crate::text;
 
 /// An expression as it is written.
@@ -76,6 +77,8 @@ pub(crate) struct Param<'s> {
     pub mult: Mult,
     pub name: &'s str,
     pub ty: Expr<'s>,
+    /// Whether it stands behind `where`.
+    pub condition: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +126,55 @@ pub(crate) struct Operation<'s> {
     pub real: Option<String>,
 }
 
+/// `T: Name` behind `where` (5.12).
+#[derive(Clone, Debug)]
+pub(crate) struct Asked<'s> {
+    pub of: &'s str,
+    pub interface: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Interface<'s> {
+    pub param: Param<'s>,
+    /// The interfaces that it asks for.
+    pub asks: Vec<Asked<'s>>,
+    pub members: Vec<Member<'s>>,
+}
+
+/// `fn name(params) -> ret;` or `law ..` in an interface.
+#[derive(Clone, Debug)]
+pub(crate) struct Member<'s> {
+    pub law: bool,
+    pub name: &'s str,
+    /// Those of a law are ghost.
+    pub params: Vec<Param<'s>>,
+    pub ret: Expr<'s>,
+    /// Whether it has a body, for instances without it.
+    pub default: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Instance<'s> {
+    pub interface: String,
+    /// The name of the type.
+    pub of: String,
+    pub params: Vec<Param<'s>>,
+    /// The type with its parameters.
+    pub whole: Expr<'s>,
+    pub asks: Vec<Asked<'s>>,
+    /// None of them with `by derive`.
+    pub members: Vec<Given<'s>>,
+}
+
+/// `fn name(x, y) { .. }` or `law ..` in an instance.
+#[derive(Clone, Debug)]
+pub(crate) struct Given<'s> {
+    pub law: bool,
+    pub name: &'s str,
+    pub params: Vec<&'s str>,
+    pub decreases: Option<Expr<'s>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sort {
     Type(u32),
@@ -164,6 +216,8 @@ pub(crate) enum Says<'s> {
         params: Vec<Param<'s>>,
         ops: Vec<Operation<'s>>,
     },
+    Interface(Interface<'s>),
+    Instance(Instance<'s>),
 }
 
 #[derive(Clone, Debug)]
@@ -500,7 +554,8 @@ impl<'s> Reader<'s> {
 
     /// After a declaration that starts at `from` and is not understood, to the next that follows an end.
     fn next_declaration(&mut self, from: usize) {
-        const FIRST: [&str; 11] = ["fn", "proc", "type", "const", "axiom", "builtin", "extern", "export", "import", "service", "rec"];
+        const FIRST: [&str; 13] =
+            ["fn", "proc", "type", "const", "axiom", "builtin", "extern", "export", "import", "service", "rec", "interface", "instance"];
         self.at = from;
         let mut depth = 0i32;
         while *self.peek() != Tok::End {
@@ -559,6 +614,14 @@ impl<'s> Reader<'s> {
                 let params = self.params_if_any()?;
                 self.need("{")?;
                 (name, Says::Service { params, ops: self.list("}", Self::operation)? })
+            }
+            "interface" => {
+                let name = self.named()?;
+                (name, Says::Interface(self.interface()?))
+            }
+            "instance" => {
+                let i = self.instance()?;
+                (instance_name(&i.interface, &i.of), Says::Instance(i))
             }
             "const" => {
                 let name = self.named()?;
@@ -691,11 +754,17 @@ impl<'s> Reader<'s> {
     fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
-            while self.sign(",") {
+            while self.sign(",") && !self.ends_conditions() {
                 params.push(self.condition()?);
             }
         }
         Ok(())
+    }
+
+    /// Whether what follows a `where` ends here: the last condition can have a comma behind it.
+    fn ends_conditions(&self) -> bool {
+        let by = self.is_word("by") && matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Word(_), .. }));
+        self.is_sign("{") || self.is_sign(";") || self.is_sign("=") || self.is_word("decreases") || self.is_word("needs") || by
     }
 
     fn condition(&mut self) -> R<Param<'s>> {
@@ -706,7 +775,7 @@ impl<'s> Reader<'s> {
         } else {
             "_"
         };
-        Ok(Param { mult: Mult::Ghost, name, ty: self.expr()? })
+        Ok(Param { mult: Mult::Ghost, name, ty: self.expr()?, condition: true })
     }
 
     fn mult(&mut self) -> Mult {
@@ -723,7 +792,7 @@ impl<'s> Reader<'s> {
         let mult = self.mult();
         let name = self.identifier()?;
         self.need(":")?;
-        Ok(Param { mult, name, ty: self.expr()? })
+        Ok(Param { mult, name, ty: self.expr()?, condition: false })
     }
 
     fn params_if_any(&mut self) -> R<Vec<Param<'s>>> {
@@ -747,7 +816,7 @@ impl<'s> Reader<'s> {
         let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
         let ctors = if self.sign("=") {
             // A refinement is the type `{ of(self: base) where condition }` (5.11).
-            let base = Param { mult: Mult::Many, name: REFINED_VALUE, ty: self.expr()? };
+            let base = Param { mult: Mult::Many, name: REFINED_VALUE, ty: self.expr()?, condition: false };
             if !self.word("where") {
                 return self.unread("a refinement without a condition");
             }
@@ -770,6 +839,101 @@ impl<'s> Reader<'s> {
             self.skip()?;
         }
         Ok(Says::Data { params, sort, ctors, of_c: None })
+    }
+
+    /// The conditions of an interface or an instance, which are all of the form `T: Name`.
+    fn asks(&mut self) -> R<Vec<Asked<'s>>> {
+        let mut out = Vec::new();
+        if self.word("where") {
+            loop {
+                let of = self.identifier()?;
+                self.need(":")?;
+                out.push(Asked { of, interface: self.path()?.join(".") });
+                if !self.sign(",") || self.ends_conditions() {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `fn` or `law` before a member. Whether it is a law.
+    fn is_law(&mut self) -> R<bool> {
+        match self.identifier()? {
+            "law" => Ok(true),
+            "fn" => Ok(false),
+            _ => self.unread("something else than a member"),
+        }
+    }
+
+    fn interface(&mut self) -> R<Interface<'s>> {
+        self.need("(")?;
+        let mut params = self.list(")", Self::param)?;
+        let (Some(param), true) = (params.pop(), params.is_empty()) else {
+            return self.unread("an interface with other parameters than one");
+        };
+        let asks = self.asks()?;
+        if asks.iter().any(|a| a.of != param.name) {
+            return self.unread("a condition of an interface about something else");
+        }
+        self.need("{")?;
+        let mut members = Vec::new();
+        while !self.sign("}") {
+            let law = self.is_law()?;
+            let name = self.identifier()?;
+            self.need("(")?;
+            let mut params = self.list(")", Self::param)?;
+            self.need("->")?;
+            let ret = self.expr()?;
+            self.conditions(&mut params)?;
+            if law {
+                params.iter_mut().for_each(|p| p.mult = Mult::Ghost);
+            }
+            let default = self.is_sign("{");
+            if default {
+                self.skip()?;
+            } else {
+                self.need(";")?;
+            }
+            members.push(Member { law, name, params, ret, default });
+        }
+        Ok(Interface { param, asks, members })
+    }
+
+    fn instance(&mut self) -> R<Instance<'s>> {
+        let interface = self.path()?.join(".");
+        self.name = format!("instance {interface}");
+        self.need("(")?;
+        let of = self.path()?;
+        let params = self.params_if_any()?;
+        self.sign(",");
+        self.need(")")?;
+        let whole = match params.is_empty() {
+            true => Expr::Name(of.clone()),
+            false => Expr::Call(Box::new(Expr::Name(of.clone())), params.iter().map(|p| Expr::Name(vec![p.name])).collect()),
+        };
+        let of = of.join(".");
+        self.name = instance_name(&interface, &of);
+        let asks = self.asks()?;
+        let mut members = Vec::new();
+        if self.word("by") {
+            if !self.word("derive") {
+                return self.unread("something else than `derive`");
+            }
+            self.sign(";");
+        } else {
+            self.need("{")?;
+            while !self.sign("}") {
+                let law = self.is_law()?;
+                let name = self.identifier()?;
+                self.need("(")?;
+                let params = self.list(")", Self::identifier)?;
+                let decreases = if self.word("decreases") { Some(self.expr()?) } else { None };
+                self.skip_body()?;
+                members.push(Given { law, name, params, decreases });
+            }
+        }
+        Ok(Instance { interface, of, params, whole, asks, members })
     }
 
     fn operation(&mut self) -> R<Operation<'s>> {
@@ -819,7 +983,7 @@ impl<'s> Reader<'s> {
             let mut params = Vec::new();
             for b in binders {
                 let Some(ty) = b.ty else { return self.unread("a parameter without a type") };
-                params.push(Param { mult: b.mult, name: b.name, ty });
+                params.push(Param { mult: b.mult, name: b.name, ty, condition: false });
             }
             let ret = if self.sign("->") { Some(Box::new(self.expr()?)) } else { None };
             if self.word("where") {
@@ -830,7 +994,7 @@ impl<'s> Reader<'s> {
         let e = self.or()?;
         if self.sign("->") {
             let to = self.expr()?;
-            return Ok(Expr::Arrow(vec![Param { mult: Mult::Many, name: "_", ty: e }], Box::new(to)));
+            return Ok(Expr::Arrow(vec![Param { mult: Mult::Many, name: "_", ty: e, condition: false }], Box::new(to)));
         }
         Ok(e)
     }

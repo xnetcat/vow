@@ -217,6 +217,7 @@ impl Lowerer<'_> {
             export: false,
             decreases: None,
             constant: false,
+            member: None,
             span: e.span,
         };
         let params = loop {

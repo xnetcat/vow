@@ -348,10 +348,12 @@ where
         let fields = |of: TermRef, ctx: &mut Ctx, after: usize| path[after..].iter().fold(of, |of, name| field_term(m, ctx, of, name));
         let what = match path {
             ["_"] | [SPECIAL_EQ] | [SPECIAL_REFL] | [SPECIAL_EQ, "elim"] => return Some(hole()),
-            [name] => match self.names.iter().rev().find(|(n, _)| n == name) {
-                Some((_, Means::Variable(level))) => Path::Variable(*level),
-                Some((_, Means::Given(e, scope))) => Path::Given(e, *scope),
-                None => Path::Global,
+            // Which function it is depends on the type.
+            path if self.is_member(path) => return Some(hole()),
+            [name] => match self.variable(name) {
+                Some(Means::Variable(level)) => Path::Variable(level),
+                Some(Means::Given(e, scope)) => Path::Given(e, scope),
+                Some(Means::Barrier) | None => Path::Global,
             },
             _ => match self.means(path) {
                 (what, None) => what,
@@ -408,6 +410,10 @@ where
                 let (ty, val) = (self.term(m, ctx, ty)?, self.term(m, ctx, val)?);
                 return Some(mk(Term::Refl { ty, val, span: Span::NONE }));
             }
+        }
+        // Which functions these get depends on the types.
+        if matches!(head, Expr::Name(path) if self.is_member(path) || self.asks(&path.join("."))) {
+            return Some(hole());
         }
         let f = self.term(m, ctx, head)?;
         let mut args = Vec::with_capacity(given.len());

@@ -85,7 +85,8 @@ pub enum Term {
     /// infinity.
     Float { bits: u64, span: Span },
     /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
-    /// a `Match` that has one arm (docs/LANGUAGE.md 6.4).
+    /// a `Match` that has one arm (docs/LANGUAGE.md 6.4). With a dot in `field` it is a member of an interface: from
+    /// the parser a mark for one, and from the kernel a law in its short form (docs/LANGUAGE.md 5.12, `crates/kernel/src/instances.rs`).
     Field { scrut: TermRef, field: Name, span: Span },
     /// An argument of a call, or the type of a parameter of a lambda, that the program leaves out
     /// because it follows from the rest (docs/LANGUAGE.md 3.7). Only the parser writes it, in front

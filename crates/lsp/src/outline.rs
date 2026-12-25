@@ -14,6 +14,9 @@ pub enum Kind {
     Proc,
     Axiom,
     Service,
+    Interface,
+    /// It has no name of its own: the item has none.
+    Instance,
     Const,
 }
 
@@ -25,6 +28,8 @@ impl Kind {
             Kind::Proc => "proc",
             Kind::Axiom => "axiom",
             Kind::Service => "service",
+            Kind::Interface => "interface",
+            Kind::Instance => "instance",
             Kind::Const => "const",
         }
     }
@@ -83,8 +88,22 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         // A keyword without the rest is a declaration that is being written.
         Tok::Export | Tok::Extern | Tok::Builtin => Some(kind(i + 1).map_or((Kind::Fn, i), |k| (k, i + 1))),
         Tok::Type | Tok::Axiom => kind(i).map(|k| (k, i)),
-        // `service` can be a name elsewhere, but not before another one.
-        Tok::Ident(ref w) if w == "service" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => Some((Kind::Service, i)),
+        // These can be names elsewhere, but not before another one.
+        Tok::Ident(ref w)
+            if ["service", "interface", "instance"].contains(&w.as_str())
+                && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) =>
+        {
+            Some((
+                if w == "service" {
+                    Kind::Service
+                } else if w == "interface" {
+                    Kind::Interface
+                } else {
+                    Kind::Instance
+                },
+                i,
+            ))
+        }
         // So can `const`.
         Tok::Ident(ref w) if w == "const" => {
             let (_, _, next) = path(tokens, i + 1)?;
@@ -93,6 +112,26 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         Tok::Fn | Tok::Proc if matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => kind(i).map(|k| (k, i)),
         _ => None,
     }
+}
+
+/// The end of the members of the interface or the instance whose words go on at token `i`: after its `}`, or where
+/// something starts that is no member.
+fn members_end(tokens: &[Token], i: usize) -> usize {
+    let mut open = 0usize;
+    for (j, t) in tokens.iter().enumerate().skip(i) {
+        match t.tok {
+            Tok::LBrace => open += 1,
+            Tok::RBrace if open <= 1 => return j + 1,
+            Tok::RBrace => open -= 1,
+            Tok::Eof => return j,
+            _ => match start(tokens, j) {
+                Some((Kind::Fn, k)) if open > 0 && tokens[k].tok == Tok::Fn && k == j => {}
+                Some(_) => return j,
+                None => {}
+            },
+        }
+    }
+    tokens.len()
 }
 
 /// The last token of the group `rec { proc NAME ..` at token `i`, if one starts there, and whether
@@ -153,19 +192,21 @@ pub fn items(tokens: &[Token]) -> Vec<Item> {
             i += 1;
             continue;
         };
-        let name = path(tokens, keyword + 1);
+        let name = path(tokens, keyword + 1).filter(|_| kind != Kind::Instance);
         let rest = name.as_ref().map_or(keyword + 1, |n| n.2);
         let from = range(&tokens[i]).start;
         let to = range(&tokens[rest - 1]).end;
+        let members = matches!(kind, Kind::Interface | Kind::Instance);
+        let end = if members { members_end(tokens, rest).max(rest) } else { rest };
         out.push(Item {
             kind,
             name: name.map(|(n, at, _)| (n, at)),
-            tokens: i..rest,
+            tokens: i..end,
             rest,
-            span: from..to,
+            span: from..range(&tokens[end - 1]).end.max(to),
             group: within.as_ref().map(|w| w.0.clone()),
         });
-        i = rest;
+        i = end;
     }
     out
 }
@@ -214,6 +255,34 @@ mod tests {
             [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own)
         );
         assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
+    }
+
+    #[test]
+    fn the_members_of_an_interface_are_no_declarations() {
+        let shown = |text: &str| -> Vec<(Kind, String, String)> {
+            let part = |r: Range<usize>| text[r].to_string();
+            items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.kind, i.name.map(|n| n.0).unwrap_or_default(), part(i.span))).collect()
+        };
+        let own = |(k, a, b): (Kind, &str, &str)| (k, a.to_string(), b.to_string());
+        let (a, b) = ("interface a.I(T: Own) { fn f(x: T) -> T; law g(x: T) -> f(x) { auto } }", "instance a.I(i64) { fn f(x) { x } }");
+        let by = "instance a.I(S) by derive";
+        assert_eq!(
+            shown(&format!("{a} fn c() -> i64 {{ 1 }} {b} {by} proc d() {{ }}")),
+            [
+                (Kind::Interface, "a.I", a),
+                (Kind::Fn, "c", "fn c() -> i64 { 1 }"),
+                (Kind::Instance, "", b),
+                (Kind::Instance, "", by),
+                (Kind::Proc, "d", "proc d() { }")
+            ]
+            .map(own)
+        );
+        // One that is being written ends where something else starts.
+        let open = "interface a.I(T: Own) { fn f(x: T) -> ";
+        assert_eq!(
+            shown(&format!("{open}proc d() {{ }}")),
+            [(Kind::Interface, "a.I", open.trim_end()), (Kind::Proc, "d", "proc d() { }")].map(own)
+        );
     }
 
     #[test]
