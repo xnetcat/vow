@@ -1,0 +1,687 @@
+// Dense matrices of floats whose sizes stand in their types. `import "std/matrix.vow";`
+//
+//   matrix.mul(a, b)        // `Matrix(2, 3)` times `Matrix(3, 4)` is a `Matrix(2, 4)`; times a `Matrix(2, 4)` it does not check
+//   matrix.solve(a, b)      // the x with a x == b
+//   matrix.fit(a, b)        // the x for which a x is nearest to b
+//   matrix.eigen(a)         // the eigenvalues and vectors of a symmetric matrix
+//
+// The functions lend their arguments (`ref`) and make a new matrix, but for `set`, `map` and `scale`, which take theirs. A vector is a matrix
+// with one column. A side has at most 1000000 rows or columns.
+//
+// Proved: that the sizes fit together, that all places are in bounds and that everything ends. The numbers are rounded as floats are, and
+// what is right about them is tested, against fractions in Python.
+
+import "std/float.vow";
+import "std/option.vow";
+import "std/vec.vow";
+
+// `h` rows and `w` columns. Element `c` of row `r` is `d[r * w + c]`.
+type matrix.Matrix(h: i64, w: i64) : Own {
+  matrix(d: Array(f64, h * w)) where ok: 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000,
+}
+
+fn matrix.free(ghost h: i64, ghost w: i64, a: matrix.Matrix(h, w)) -> Unit {
+  let matrix(d) = a;
+  Array.drop(d)
+}
+
+// ----- Making -----
+
+fn matrix.new(h: i64, w: i64, x: f64) -> matrix.Matrix(h, w)
+  where 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000 {
+  matrix.Matrix.matrix(Array.new(h * w, x))
+}
+
+fn matrix.filled(
+  h: i64, w: i64, d: Array(f64, h * w), r: i64, c: i64, f: (r: i64, c: i64) -> f64
+) -> Array(f64, h * w)
+  where 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000 && 0 <= r && r <= h && 0 <= c && c <= w
+    decreases (h - r) * (w + 1) - c {
+  if r < h {
+    if c < w {
+      matrix.filled(h, w, Array.set(d, r * w + c, f(r, c)), r, c + 1, f)
+    } else {
+      matrix.filled(h, w, d, r + 1, 0, f)
+    }
+  } else {
+    d
+  }
+}
+
+// The matrix whose element at row `r` and column `c` is `f(r, c)`.
+fn matrix.of(h: i64, w: i64, f: (r: i64, c: i64) -> f64) -> matrix.Matrix(h, w)
+  where 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000 {
+  matrix.Matrix.matrix(matrix.filled(h, w, Array.new(h * w, 0.0), 0, 0, f))
+}
+
+// Ones from the upper left to the lower right, and zeros.
+fn matrix.identity(n: i64) -> matrix.Matrix(n, n) where 0 <= n && n <= 1000000 {
+  matrix.of(n, n, fn(r, c) => if r == c { 1.0 } else { 0.0 })
+}
+
+// The numbers of `v`, one row after the other; `none` if there are not exactly `h * w`.
+fn matrix.of_vec(h: i64, w: i64, ref v: vec.Vec(f64)) -> option.Owned(matrix.Matrix(h, w))
+  where 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000 {
+  if vec.len(v) == h * w {
+    option.Owned.some(
+      matrix.of(h, w, fn(r, c) => {
+        let i = r * w + c;
+        if 0 <= i && i < vec.len(v) { v[i] } else { 0.0 }
+      }),
+    )
+  } else {
+    option.Owned.none()
+  }
+}
+
+// ----- Single elements -----
+
+fn matrix.at(ghost h: i64, w: i64, ref a: matrix.Matrix(h, w), r: i64, c: i64) -> f64
+  where 0 <= r && r < h && 0 <= c && c < w {
+  a.d[r * w + c]
+}
+
+fn matrix.set(
+  ghost h: i64, w: i64, a: matrix.Matrix(h, w), r: i64, c: i64, x: f64
+) -> matrix.Matrix(h, w)
+  where 0 <= r && r < h && 0 <= c && c < w {
+  let matrix(d) = a;
+  matrix.Matrix.matrix(Array.set(d, r * w + c, x))
+}
+
+// ----- Rows -----
+
+// `out[at + i] += x * b[from + i]` for `i < len`: one loop that the compiler makes a vector loop.
+fn matrix.add_row(
+  ghost n: i64, out: Array(f64, n), at: i64, x: f64, ghost m: i64, ref b: Array(f64, m), from: i64,
+  len: i64, i: i64
+) -> Array(f64, n)
+  where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= m - len decreases len - i {
+  if i < len {
+    let y = out[at + i] +. x *. b[from + i];
+    matrix.add_row(Array.set(out, at + i, y), at, x, m, b, from, len, i + 1)
+  } else {
+    out
+  }
+}
+
+// Four rows at once: `out[at + i]` is read and written once for them.
+fn matrix.add_rows(
+  ghost n: i64, out: Array(f64, n), at: i64, x0: f64, x1: f64, x2: f64, x3: f64, ghost m: i64,
+  ref b: Array(f64, m), f0: i64, f1: i64, f2: i64, f3: i64, len: i64, i: i64
+) -> Array(f64, n)
+  where 0 <= i && 0 <= at && at <= n - len && 0 <= f0 && f0 <= m - len && 0 <= f1 && f1 <= m - len
+    && 0 <= f2 && f2 <= m - len && 0 <= f3 && f3 <= m - len
+    decreases len - i {
+  if i < len {
+    let y = out[at + i] +. x0 *. b[f0 + i] +. x1 *. b[f1 + i] +. x2 *. b[f2 + i] +. x3 *. b[f3 + i];
+    matrix.add_rows(Array.set(out, at + i, y), at, x0, x1, x2, x3, m, b, f0, f1, f2, f3, len, i + 1)
+  } else {
+    out
+  }
+}
+
+// `d[at + i] += x * d[from + i]` for `i < len`, within one array.
+fn matrix.shift_row(
+  ghost n: i64, d: Array(f64, n), at: i64, x: f64, from: i64, len: i64, i: i64
+) -> Array(f64, n)
+  where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= n - len decreases len - i {
+  if i < len {
+    let y = d[at + i] +. x *. d[from + i];
+    matrix.shift_row(Array.set(d, at + i, y), at, x, from, len, i + 1)
+  } else {
+    d
+  }
+}
+
+fn matrix.swap_rows(
+  ghost n: i64, d: Array(f64, n), at: i64, from: i64, len: i64, i: i64
+) -> Array(f64, n)
+  where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= n - len decreases len - i {
+  if i < len {
+    let x = d[at + i];
+    let y = d[from + i];
+    matrix.swap_rows(Array.set(Array.set(d, at + i, y), from + i, x), at, from, len, i + 1)
+  } else {
+    d
+  }
+}
+
+fn matrix.scale_row(
+  ghost n: i64, d: Array(f64, n), at: i64, x: f64, len: i64, i: i64
+) -> Array(f64, n)
+  where 0 <= i && 0 <= at && at <= n - len decreases len - i {
+  if i < len {
+    let y = d[at + i] *. x;
+    matrix.scale_row(Array.set(d, at + i, y), at, x, len, i + 1)
+  } else {
+    d
+  }
+}
+
+// The sum of `a[at + i] * b[from + i]` for `i < len`, added up in four parts.
+fn matrix.dot_from(
+  ghost n: i64, ref a: Array(f64, n), at: i64, ghost m: i64, ref b: Array(f64, m), from: i64,
+  len: i64, i: i64, s0: f64, s1: f64, s2: f64, s3: f64
+) -> f64
+  where 0 <= i && 0 <= at && 0 <= from && 0 <= len && at <= n - len && from <= m - len
+    decreases len - i {
+  if i < len - 3 {
+    matrix.dot_from(
+      a, at, m, b, from, len, i + 4, s0 +. a[at + i] *. b[from + i],
+      s1 +. a[at + i + 1] *. b[from + i + 1], s2 +. a[at + i + 2] *. b[from + i + 2],
+      s3 +. a[at + i + 3] *. b[from + i + 3]
+    )
+  } else if i < len {
+    matrix.dot_from(a, at, m, b, from, len, i + 1, s0 +. a[at + i] *. b[from + i], s1, s2, s3)
+  } else {
+    s0 +. s2 +. (s1 +. s3)
+  }
+}
+
+// ----- Sums, products -----
+
+fn matrix.mapped(
+  ghost n: i64, d: Array(f64, n), i: i64, len: i64, f: (x: f64) -> f64
+) -> Array(f64, n)
+  where 0 <= i && len == n decreases len - i {
+  if i < len {
+    let y = f(d[i]);
+    matrix.mapped(Array.set(d, i, y), i + 1, len, f)
+  } else {
+    d
+  }
+}
+
+// `f` of each element.
+fn matrix.map(h: i64, w: i64, a: matrix.Matrix(h, w), f: (x: f64) -> f64) -> matrix.Matrix(h, w) {
+  let matrix(d) = a;
+  matrix.Matrix.matrix(matrix.mapped(d, 0, h * w, f))
+}
+
+fn matrix.scale(h: i64, w: i64, a: matrix.Matrix(h, w), x: f64) -> matrix.Matrix(h, w) {
+  let matrix(d) = a;
+  matrix.Matrix.matrix(matrix.scale_row(d, 0, x, h * w, 0))
+}
+
+fn matrix.clone(h: i64, w: i64, ref a: matrix.Matrix(h, w)) -> matrix.Matrix(h, w) {
+  matrix.of(h, w, fn(r, c) => if 0 <= r && r < h && 0 <= c && c < w { a.d[r * w + c] } else { 0.0 })
+}
+
+// `a + x * b`.
+fn matrix.add_scaled(
+  h: i64, w: i64, ref a: matrix.Matrix(h, w), x: f64, ref b: matrix.Matrix(h, w)
+) -> matrix.Matrix(h, w) {
+  let matrix(d) = matrix.clone(h, w, a);
+  matrix.Matrix.matrix(matrix.add_row(d, 0, x, h * w, b.d, 0, h * w, 0))
+}
+
+fn matrix.add(
+  h: i64, w: i64, ref a: matrix.Matrix(h, w), ref b: matrix.Matrix(h, w)
+) -> matrix.Matrix(h, w) {
+  matrix.add_scaled(h, w, a, 1.0, b)
+}
+
+fn matrix.sub(
+  h: i64, w: i64, ref a: matrix.Matrix(h, w), ref b: matrix.Matrix(h, w)
+) -> matrix.Matrix(h, w) {
+  matrix.add_scaled(h, w, a, -1.0, b)
+}
+
+// Rows and columns changed places.
+fn matrix.transpose(h: i64, w: i64, ref a: matrix.Matrix(h, w)) -> matrix.Matrix(w, h) {
+  matrix.of(w, h, fn(r, c) => if 0 <= r && r < w && 0 <= c && c < h { a.d[c * w + r] } else { 0.0 })
+}
+
+// Adds row `i` of the product from the element `k` of the row of `a` on.
+fn matrix.product_row(
+  ghost h: i64, n: i64, w: i64, out: Array(f64, h * w), ref a: Array(f64, h * n),
+  ref b: Array(f64, n * w), r: i64, k: i64
+) -> Array(f64, h * w)
+  where 0 <= r && r < h && h <= 1000000 && 0 <= n && n <= 1000000 && 0 <= w && w <= 1000000
+    && 0 <= k
+    decreases n - k {
+  if k < n - 3 {
+    let i = r * n + k;
+    let out = matrix.add_rows(
+      out, r * w, a[i], a[i + 1], a[i + 2], a[i + 3], n * w, b, k * w, (k + 1) * w, (k + 2) * w,
+      (k + 3) * w, w, 0
+    );
+    matrix.product_row(h, n, w, out, a, b, r, k + 4)
+  } else if k < n {
+    let out = matrix.add_row(out, r * w, a[r * n + k], n * w, b, k * w, w, 0);
+    matrix.product_row(h, n, w, out, a, b, r, k + 1)
+  } else {
+    out
+  }
+}
+
+fn matrix.product_from(
+  h: i64, n: i64, w: i64, out: Array(f64, h * w), ref a: Array(f64, h * n),
+  ref b: Array(f64, n * w), r: i64
+) -> Array(f64, h * w)
+  where 0 <= r && h <= 1000000 && 0 <= n && n <= 1000000 && 0 <= w && w <= 1000000 decreases h - r {
+  if r < h {
+    matrix.product_from(h, n, w, matrix.product_row(h, n, w, out, a, b, r, 0), a, b, r + 1)
+  } else {
+    out
+  }
+}
+
+fn matrix.mul(
+  h: i64, n: i64, w: i64, ref a: matrix.Matrix(h, n), ref b: matrix.Matrix(n, w)
+) -> matrix.Matrix(h, w) {
+  matrix.Matrix.matrix(matrix.product_from(h, n, w, Array.new(h * w, 0.0), a.d, b.d, 0))
+}
+
+// The sum of the products of the elements at the same places.
+fn matrix.dot(h: i64, w: i64, ref a: matrix.Matrix(h, w), ref b: matrix.Matrix(h, w)) -> f64 {
+  matrix.dot_from(a.d, 0, h * w, b.d, 0, h * w, 0, 0.0, 0.0, 0.0, 0.0)
+}
+
+// The root of the sum of all squares: the length of a vector.
+fn matrix.norm(h: i64, w: i64, ref a: matrix.Matrix(h, w)) -> f64 {
+  f64.sqrt(matrix.dot(h, w, a, a))
+}
+
+// ----- Solving -----
+
+// The row from `r` on in which column `c` has its largest element, by size. `best`: the one so far.
+fn matrix.pivot(n: i64, ref d: Array(f64, n * n), c: i64, r: i64, best: i64) -> i64
+  where 0 <= c && c < n && 0 <= r && 0 <= best && best < n && n <= 1000000 decreases n - r {
+  if r < n {
+    let more = f64.abs(d[best * n + c]) <. f64.abs(d[r * n + c]);
+    matrix.pivot(n, d, c, r + 1, if more { r } else { best })
+  } else {
+    best
+  }
+}
+
+// What stands above and on the diagonal of `d` (U), below it the factors (L without its ones), and `x`, on which the same was done.
+// `sign`: 1, -1 for an odd number of rows that changed places, or 0 if there was nothing to divide by.
+type matrix.Factors(n: i64, w: i64) : Own {
+  factors(d: Array(f64, n * n), x: Array(f64, n * w), sign: f64),
+}
+
+// Takes column `c` out of row `r` and those after it.
+fn matrix.eliminate(
+  n: i64, w: i64, d: Array(f64, n * n), x: Array(f64, n * w), c: i64, r: i64
+) -> matrix.Factors(n, w)
+  where 0 <= c && c < r && n <= 1000000 && 0 <= w && w <= 1000000 && c < n decreases n - r {
+  if r < n {
+    let f = d[r * n + c] /. d[c * n + c];
+    let from = c * n + c + 1;
+    let d = matrix.shift_row(d, r * n + c + 1, 0.0 -. f, from, n - c - 1, 0);
+    let d = Array.set(d, r * n + c, f);
+    let x = matrix.shift_row(x, r * w, 0.0 -. f, c * w, w, 0);
+    matrix.eliminate(n, w, d, x, c, r + 1)
+  } else {
+    matrix.Factors.factors(d, x, 1.0)
+  }
+}
+
+fn matrix.factored(
+  n: i64, w: i64, d: Array(f64, n * n), x: Array(f64, n * w), c: i64, sign: f64
+) -> matrix.Factors(n, w)
+  where 0 <= c && n <= 1000000 && 0 <= w && w <= 1000000 decreases n - c {
+  if c < n {
+    let p = matrix.pivot(n, d, c, c + 1, c);
+    if 0 <= p && p < n {
+      let big = f64.abs(d[p * n + c]);
+      if 0.0 <. big && big <. float.inf() {
+        let d = if p == c { d } else { matrix.swap_rows(d, c * n, p * n, n, 0) };
+        let x = if p == c { x } else { matrix.swap_rows(x, c * w, p * w, w, 0) };
+        let factors(d, x, _) = matrix.eliminate(n, w, d, x, c, c + 1);
+        matrix.factored(n, w, d, x, c + 1, if p == c { sign } else { 0.0 -. sign })
+      } else {
+        matrix.Factors.factors(d, x, 0.0)
+      }
+    } else {
+      matrix.Factors.factors(d, x, 0.0)
+    }
+  } else {
+    matrix.Factors.factors(d, x, sign)
+  }
+}
+
+// Row `r` of `x` less the rows after it from `k` on, each times the element of `d` that belongs to it.
+fn matrix.less_rows(
+  n: i64, w: i64, ref d: Array(f64, n * n), x: Array(f64, n * w), r: i64, k: i64
+) -> Array(f64, n * w)
+  where 0 <= r && r < n && n <= 1000000 && 0 <= w && w <= 1000000 && 0 <= k decreases n - k {
+  if k < n {
+    matrix.less_rows(
+      n, w, d, matrix.shift_row(x, r * w, 0.0 -. d[r * n + k], k * w, w, 0), r, k + 1
+    )
+  } else {
+    x
+  }
+}
+
+// The first `r` rows of the solution, from the last one up.
+fn matrix.back(
+  n: i64, w: i64, ref d: Array(f64, n * n), x: Array(f64, n * w), r: i64
+) -> Array(f64, n * w)
+  where r <= n && n <= 1000000 && 0 <= w && w <= 1000000 decreases r {
+  if 0 < r {
+    let x = matrix.less_rows(n, w, d, x, r - 1, r);
+    let x = matrix.scale_row(x, (r - 1) * w, 1.0 /. d[(r - 1) * n + (r - 1)], w, 0);
+    matrix.back(n, w, d, x, r - 1)
+  } else {
+    x
+  }
+}
+
+// The `x` with `mul(a, x) == b`, up to rounding; `none` if `a` has no inverse. Rows change places so that the largest element is
+// divided by (Gauss, partial pivoting). A matrix that is nearly without an inverse gives a result with large errors.
+fn matrix.solve(
+  n: i64, w: i64, ref a: matrix.Matrix(n, n), ref b: matrix.Matrix(n, w)
+) -> option.Owned(matrix.Matrix(n, w)) {
+  let matrix(d) = matrix.clone(n, n, a);
+  let matrix(x) = matrix.clone(n, w, b);
+  let factors(d, x, sign) = matrix.factored(n, w, d, x, 0, 1.0);
+  if sign ==. 0.0 {
+    let _ = Array.drop(d);
+    let _ = Array.drop(x);
+    option.Owned.none()
+  } else {
+    let x = matrix.back(n, w, d, x, n);
+    let _ = Array.drop(d);
+    let x: matrix.Matrix(n, w) = matrix.Matrix.matrix(x);
+    option.Owned.some(x)
+  }
+}
+
+fn matrix.inverse(n: i64, ref a: matrix.Matrix(n, n)) -> option.Owned(matrix.Matrix(n, n)) {
+  let one = matrix.identity(n);
+  let r = matrix.solve(n, n, a, one);
+  let _ = matrix.free(one);
+  r
+}
+
+fn matrix.diagonal(n: i64, ref d: Array(f64, n * n), i: i64, x: f64) -> f64
+  where 0 <= i && n <= 1000000 decreases n - i {
+  if i < n { matrix.diagonal(n, d, i + 1, x *. d[i * n + i]) } else { x }
+}
+
+// The determinant.
+fn matrix.det(n: i64, ref a: matrix.Matrix(n, n)) -> f64 {
+  let matrix(d) = matrix.clone(n, n, a);
+  let factors(d, x, sign) = matrix.factored(n, 0, d, Array.new(n * 0, 0.0), 0, 1.0);
+  let r = matrix.diagonal(n, d, 0, sign);
+  let _ = Array.drop(d);
+  let _ = Array.drop(x);
+  r
+}
+
+// ----- Least squares -----
+
+// Turns row `r` of `y` and those after it by the vector `v` at `at`, as Householder does: each becomes
+// `y - beta * (v . y) * v`, from the place `c` on.
+fn matrix.turn_rows(
+  rows: i64, h: i64, y: Array(f64, rows * h), ghost n: i64, ref v: Array(f64, n), c: i64, beta: f64,
+  r: i64
+) -> Array(f64, rows * h)
+  where 0 <= r && rows <= 1000000 && 0 <= c && c < h && h <= 1000000 && h <= n decreases rows - r {
+  if r < rows {
+    let s = matrix.dot_from(v, c, rows * h, y, r * h + c, h - c, 0, 0.0, 0.0, 0.0, 0.0);
+    let y = matrix.add_row(y, r * h + c, 0.0 -. beta *. s, n, v, c, h - c, 0);
+    matrix.turn_rows(rows, h, y, n, v, c, beta, r + 1)
+  } else {
+    y
+  }
+}
+
+fn matrix.copy_row(
+  h: i64, v: Array(f64, h), ghost m: i64, ref d: Array(f64, m), from: i64, i: i64
+) -> Array(f64, h)
+  where 0 <= i && 0 <= from && from <= m - h decreases h - i {
+  if i < h { matrix.copy_row(Array.set(v, i, d[from + i]), m, d, from, i + 1) } else { v }
+}
+
+type matrix.Turned(w: i64, k: i64, h: i64) : Own {
+  turned(t: Array(f64, w * h), y: Array(f64, k * h), good: Bool),
+}
+
+// `t` has the columns of the matrix as rows, and `y` those of the right side.
+fn matrix.triangle(
+  w: i64, k: i64, h: i64, t: Array(f64, w * h), y: Array(f64, k * h), v: Array(f64, h), c: i64
+) -> matrix.Turned(w, k, h)
+  where 0 <= c && w <= h && h <= 1000000 && 0 <= k && k <= 1000000 decreases w - c {
+  if c < w {
+    let v = matrix.copy_row(v, w * h, t, c * h, 0);
+    let all = f64.sqrt(matrix.dot_from(v, 0, h, v, 0, h, 0, 0.0, 0.0, 0.0, 0.0));
+    let norm = f64.sqrt(matrix.dot_from(v, c, h, v, c, h - c, 0, 0.0, 0.0, 0.0, 0.0));
+    // Less than this is what is left of a column that the ones before it can make up.
+    if all *. 1.0e-13 <. norm && norm <. float.inf() {
+      let x = v[c];
+      let alpha = if 0.0 <. x { 0.0 -. norm } else { norm };
+      let beta = 1.0 /. (norm *. (norm +. f64.abs(x)));
+      let v = Array.set(v, c, x -. alpha);
+      let t = matrix.turn_rows(w, h, t, h, v, c, beta, c + 1);
+      let y = matrix.turn_rows(k, h, y, h, v, c, beta, 0);
+      matrix.triangle(w, k, h, Array.set(t, c * h + c, alpha), y, v, c + 1)
+    } else {
+      let _ = Array.drop(v);
+      matrix.Turned.turned(t, y, false)
+    }
+  } else {
+    let _ = Array.drop(v);
+    matrix.Turned.turned(t, y, true)
+  }
+}
+
+// Row `q` of `y` becomes the solution for it, from its element `c - 1` down.
+fn matrix.back_row(
+  w: i64, k: i64, h: i64, ref t: Array(f64, w * h), y: Array(f64, k * h), q: i64, c: i64
+) -> Array(f64, k * h)
+  where 0 <= q && q < k && k <= 1000000 && c <= w && w <= h && h <= 1000000 decreases c {
+  if 0 < c {
+    let x = y[q * h + (c - 1)] /. t[(c - 1) * h + (c - 1)];
+    let y = Array.set(y, q * h + (c - 1), x);
+    let y = matrix.add_row(y, q * h, 0.0 -. x, w * h, t, (c - 1) * h, c - 1, 0);
+    matrix.back_row(w, k, h, t, y, q, c - 1)
+  } else {
+    y
+  }
+}
+
+fn matrix.back_rows(
+  w: i64, k: i64, h: i64, ref t: Array(f64, w * h), y: Array(f64, k * h), q: i64
+) -> Array(f64, k * h)
+  where 0 <= q && k <= 1000000 && 0 <= w && w <= h && h <= 1000000 decreases k - q {
+  if q < k { matrix.back_rows(w, k, h, t, matrix.back_row(w, k, h, t, y, q, w), q + 1) } else { y }
+}
+
+// The `x` for which `mul(a, x)` is nearest to `b`: the sum of the squares of the differences is the least. `a` has at least as many rows as
+// columns. `none` if one column of `a` is made up of others. (QR, by reflections: as exact as the numbers allow.)
+fn matrix.fit(
+  h: i64, w: i64, k: i64, ref a: matrix.Matrix(h, w), ref b: matrix.Matrix(h, k)
+) -> option.Owned(matrix.Matrix(w, k))
+  where w <= h {
+  let matrix(t) = matrix.transpose(h, w, a);
+  let matrix(y) = matrix.transpose(h, k, b);
+  let turned(t, y, good) = matrix.triangle(w, k, h, t, y, Array.new(h, 0.0), 0);
+  if good {
+    let y = matrix.back_rows(w, k, h, t, y, 0);
+    let x = matrix.of(
+      w, k, fn(r, c) => if 0 <= r && r < h && 0 <= c && c < k { y[c * h + r] } else { 0.0 }
+    );
+    let _ = Array.drop(t);
+    let _ = Array.drop(y);
+    option.Owned.some(x)
+  } else {
+    let _ = Array.drop(t);
+    let _ = Array.drop(y);
+    option.Owned.none()
+  }
+}
+
+// ----- Eigenvalues -----
+
+// Turns the rows at `a` and `b`: they become `c * a - s * b` and `s * a + c * b`.
+fn matrix.turn_two(
+  ghost m: i64, d: Array(f64, m), a: i64, b: i64, n: i64, c: f64, s: f64, i: i64
+) -> Array(f64, m)
+  where 0 <= i && 0 <= a && a <= m - n && 0 <= b && b <= m - n decreases n - i {
+  if i < n {
+    let x = d[a + i];
+    let y = d[b + i];
+    let d = Array.set(Array.set(d, a + i, c *. x -. s *. y), b + i, s *. x +. c *. y);
+    matrix.turn_two(d, a, b, n, c, s, i + 1)
+  } else {
+    d
+  }
+}
+
+// The same with the columns `a` and `b`.
+fn matrix.turn_columns(
+  n: i64, d: Array(f64, n * n), a: i64, b: i64, c: f64, s: f64, i: i64
+) -> Array(f64, n * n)
+  where 0 <= i && n <= 1000000 && 0 <= a && a < n && 0 <= b && b < n decreases n - i {
+  if i < n {
+    let x = d[i * n + a];
+    let y = d[i * n + b];
+    let d = Array.set(Array.set(d, i * n + a, c *. x -. s *. y), i * n + b, s *. x +. c *. y);
+    matrix.turn_columns(n, d, a, b, c, s, i + 1)
+  } else {
+    d
+  }
+}
+
+// `d`, and in the rows of `v` the turns that led to it.
+type matrix.Work(n: i64) : Own { work(d: Array(f64, n * n), v: Array(f64, n * n)) }
+
+// One turn for each element beside the diagonal, from row `p` and column `q` on, that makes it 0 (Jacobi).
+fn matrix.sweep(n: i64, x: matrix.Work(n), p: i64, q: i64) -> matrix.Work(n)
+  where 0 <= p && p < q && q <= n && n <= 1000000 decreases (n - p) * (n + 1) - q {
+  if q < n && p < n {
+    let work(d, v) = x;
+    let off = d[p * n + q];
+    let one = d[p * n + p];
+    let two = d[q * n + q];
+    if f64.abs(off) <=. 1.0e-17 *. (f64.abs(one) +. f64.abs(two)) {
+      matrix.sweep(
+        n, matrix.Work.work(Array.set(Array.set(d, p * n + q, 0.0), q * n + p, 0.0), v), p, q + 1
+      )
+    } else {
+      let theta = (two -. one) /. (2.0 *. off);
+      let size = 1.0 /. (f64.abs(theta) +. f64.sqrt(theta *. theta +. 1.0));
+      let t = if theta <. 0.0 { 0.0 -. size } else { size };
+      let c = 1.0 /. f64.sqrt(t *. t +. 1.0);
+      let s = t *. c;
+      let d = matrix.turn_two(d, p * n, q * n, n, c, s, 0);
+      let d = matrix.turn_columns(n, d, p, q, c, s, 0);
+      let v = matrix.turn_two(v, p * n, q * n, n, c, s, 0);
+      matrix.sweep(n, matrix.Work.work(d, v), p, q + 1)
+    }
+  } else if p < n - 2 {
+    matrix.sweep(n, x, p + 1, p + 2)
+  } else {
+    x
+  }
+}
+
+// The sum of the squares beside the diagonal, above it.
+fn matrix.beside(n: i64, ref d: Array(f64, n * n), r: i64, sum: f64) -> f64
+  where 0 <= r && n <= 1000000 decreases n - r {
+  if r < n {
+    let from = r * n + r + 1;
+    let len = n - r - 1;
+    matrix.beside(
+      n, d, r + 1, sum +. matrix.dot_from(d, from, n * n, d, from, len, 0, 0.0, 0.0, 0.0, 0.0)
+    )
+  } else {
+    sum
+  }
+}
+
+fn matrix.sweeps(n: i64, x: matrix.Work(n), left: i64) -> matrix.Work(n)
+  where 2 <= n && n <= 1000000 decreases left {
+  if left <= 0 || matrix.beside(n, x.d, 0, 0.0) ==. 0.0 {
+    x
+  } else {
+    matrix.sweeps(n, matrix.sweep(n, x, 0, 1), left - 1)
+  }
+}
+
+// The place of the smallest number on the diagonal from `r` on.
+fn matrix.least(n: i64, ref d: Array(f64, n * n), r: i64, best: i64) -> i64
+  where 0 <= r && 0 <= best && best < n && n <= 1000000 decreases n - r {
+  if r < n {
+    matrix.least(n, d, r + 1, if d[r * n + r] <. d[best * n + best] { r } else { best })
+  } else {
+    best
+  }
+}
+
+fn matrix.in_order(n: i64, x: matrix.Work(n), r: i64) -> matrix.Work(n)
+  where 0 <= r && n <= 1000000 decreases n - r {
+  if r < n {
+    let work(d, v) = x;
+    let p = matrix.least(n, d, r, r);
+    if r < p && p < n {
+      let a = d[r * n + r];
+      let b = d[p * n + p];
+      let d = Array.set(Array.set(d, r * n + r, b), p * n + p, a);
+      matrix.in_order(n, matrix.Work.work(d, matrix.swap_rows(v, r * n, p * n, n, 0)), r + 1)
+    } else {
+      matrix.in_order(n, matrix.Work.work(d, v), r + 1)
+    }
+  } else {
+    x
+  }
+}
+
+type matrix.Eigen(n: i64) : Own { eigen(values: matrix.Matrix(n, 1), vectors: matrix.Matrix(n, n)) }
+
+fn matrix.free_eigen(ghost n: i64, x: matrix.Eigen(n)) -> Unit {
+  let eigen(values, vectors) = x;
+  let _ = matrix.free(values);
+  matrix.free(vectors)
+}
+
+// The eigenvalues of a symmetric matrix, the smallest first, and in column `i` the vector of length 1 for the one in row `i`. Of what is not
+// symmetric the mean of both sides is taken. Every number has to be finite.
+fn matrix.eigen(n: i64, ref a: matrix.Matrix(n, n)) -> matrix.Eigen(n) {
+  let matrix(d) = matrix.of(
+    n, n,
+    fn(r, c) => if 0 <= r && r < n && 0 <= c && c < n {
+      0.5 *. a.d[r * n + c] +. 0.5 *. a.d[c * n + r]
+    } else {
+      0.0
+    },
+  );
+  let matrix(v) = matrix.identity(n);
+  let x: matrix.Work(n) = matrix.Work.work(d, v);
+  let x = if 2 <= n { matrix.sweeps(n, x, 40) } else { x };
+  let work(d, v) = matrix.in_order(n, x, 0);
+  let values = matrix.of(n, 1, fn(r, _) => if 0 <= r && r < n { d[r * n + r] } else { 0.0 });
+  let vectors = matrix.of(
+    n, n, fn(r, c) => if 0 <= r && r < n && 0 <= c && c < n { v[c * n + r] } else { 0.0 }
+  );
+  let _ = Array.drop(d);
+  let _ = Array.drop(v);
+  matrix.Eigen.eigen(values, vectors)
+}
+
+// ----- Text -----
+
+fn matrix.push_from(out: Str, h: i64, w: i64, ref d: Array(f64, h * w), r: i64, c: i64) -> Str
+  where 0 <= r && h <= 1000000 && 0 <= c && c <= w && w <= 1000000 decreases (h - r) * (w + 1) - c {
+  if r < h {
+    if c < w {
+      let out = if 0 < c { Str.push(out, ' ') } else { out };
+      matrix.push_from(float.push(out, d[r * w + c]), h, w, d, r, c + 1)
+    } else {
+      matrix.push_from(Str.push(out, '\n'), h, w, d, r + 1, 0)
+    }
+  } else {
+    out
+  }
+}
+
+// A line for each row, with a space between numbers.
+fn matrix.text(h: i64, w: i64, ref a: matrix.Matrix(h, w)) -> Str {
+  matrix.push_from("", h, w, a.d, 0, 0)
+}
