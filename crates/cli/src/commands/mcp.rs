@@ -440,7 +440,13 @@ impl Runner {
     /// Runs the command. What it says is right for the client also when it found mistakes (status 1); a wrong use is a failure.
     fn run(&self, args: &[String], stop: &AtomicBool) -> Result<String, String> {
         let mut command = Command::new(&self.vow);
-        command.args(args).env(load::ONLY_IN_VAR, &self.dir).current_dir(&self.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .args(args)
+            .env(load::ONLY_IN_VAR, &self.dir)
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("vow cannot be started: {e}"))?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let start = Instant::now();

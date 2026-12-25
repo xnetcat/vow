@@ -206,7 +206,8 @@ pub fn refused(path: &Path) -> Option<String> {
     }
     // Links are followed when there is something to follow.
     let inside = identity(path).unwrap_or(plain).starts_with(&only);
-    (!inside).then(|| format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display()))
+    (!inside)
+        .then(|| format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display()))
 }
 
 /// Where the text of a file comes from before the disk is asked: what an editor has open, by
