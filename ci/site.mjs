@@ -8,7 +8,7 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, gzipSync } from "node:zlib";
 import { Browser } from "../crates/cli/tests/browser/cdp.mjs";
 
 const { values: { shots, part }, positionals: [address] } = parseArgs({ allowPositionals: true, options: { shots: { type: "string" }, part: { type: "string" } } });
@@ -368,10 +368,18 @@ async function light(tab) {
     await tab.goto("about:blank");
     await tab.goto(address + place);
     if ((await tab.eval("document.documentElement.dataset.theme")) !== "dark") wrong.add(`/${place}: does not follow the dark setting`);
-    // All that was asked for before the page was there, without the compiler, as it is on the disk.
-    const bytes = await tab.eval("(async () => { await new Promise((r) => setTimeout(r, 1200)); const end = performance.getEntriesByType('navigation')[0], all = performance.getEntriesByType('resource').filter((e) => e.startTime < end.loadEventEnd && !/\\/compiler\\//.test(e.name)); return end.decodedBodySize + all.reduce((n, e) => n + e.decodedBodySize, 0); })()");
+    // All that is asked for without scrolling, but the compiler: text compressed, as GitHub Pages sends it. What the browser says about
+    // sizes leaves out what it had already.
+    await tab.eval("new Promise((r) => setTimeout(r, 1200))");
+    const asked = await tab.eval("[location.href, ...performance.getEntriesByType('resource').map((e) => e.name)].map((a) => a.replace(/#.*/, ''))");
+    let bytes = 0;
+    for (const url of new Set(asked.filter((a) => a.startsWith(address) && !a.includes("/compiler/")))) {
+      const body = Buffer.from(await (await fetch(url)).arrayBuffer());
+      bytes += /\.(woff2|png)$/.test(url) ? body.length : gzipSync(body).length;
+    }
+    if (bytes < 50e3) wrong.add(`/${place} at ${width}: only ${bytes} bytes were counted, and the fonts are more than that`);
     if (bytes > 150e3) wrong.add(`/${place} at ${width}: the first view loads ${bytes} bytes`);
-    if (width === 1440) console.log(`/${place}: ${(bytes / 1000).toFixed(0)} kB for the first view`);
+    if (width === 1440) console.log(`/${place}: ${(bytes / 1000).toFixed(0)} kB for the first view, compressed`);
     if (!place) await wake(tab);
     await tab.eval("new Promise((r) => setTimeout(r, 1500))");
     const moved = await tab.eval("new Promise((done) => { let all = []; const see = new PerformanceObserver((l) => { all.push(...l.getEntries()); }); see.observe({ type: 'layout-shift', buffered: true }); setTimeout(() => done({ sum: all.reduce((n, e) => n + (e.hadRecentInput ? 0 : e.value), 0), what: all.flatMap((e) => e.sources.map((s) => { const n = s.node; return `${n?.nodeName ?? '?'}.${n?.className ?? ''}#${n?.closest?.('[id]')?.id ?? ''}`; })).slice(0, 5).join(' ') }), 100); })");
