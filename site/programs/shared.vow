@@ -1,0 +1,11 @@
+proc add(a: Array(i64, 4), x: i64) -> Array(i64, 4) {
+  let sum = a[0] + x;
+  Array.set(a, 0, sum)
+}
+
+proc main() {
+  let a = Array.new(4, 0);
+  par let b = add(a, 1), c = add(a, 2);
+  Array.drop(b);
+  Array.drop(c);
+}

@@ -27,6 +27,7 @@ use crate::check::prim_signature;
 use crate::float;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
+use crate::range::calls::Given;
 use crate::simd::lanewise::{self, Lanewise};
 use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
@@ -1140,6 +1141,11 @@ pub(crate) struct Fun {
     /// What [`Cfg::new`] returned last.
     cfg: RefCell<Option<Rc<Cfg>>>,
     pub(crate) classes: Classes,
+    /// What the calls of the program tell about the parameters and the results of calls.
+    pub(crate) given: Given,
+    /// Results of divisions by a variable whose operands both are in 0..2^32. This holds at the division, which
+    /// is not moved to where less is known; a copy of it under another name is not here.
+    pub(crate) narrow: Vec<V>,
 }
 
 impl Fun {

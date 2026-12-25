@@ -187,18 +187,23 @@ fn a_law_about_a_function_of_a_call_is_used_by_its_name() {
     ));
     // Its condition has to hold.
     rejected(&format!("{VEC}) -> Eq(i64, vec.len(T, vec.push(T, v, x)), vec.len(T, v) + 1) {{ auto }}"), "E2035");
+    // `L.back` takes a list apart onto another one: induction on `l` needs a statement about every list to put it onto.
     const SIZE: &str = "type L { nil, cons(n: i64, l: L) }
         fn size(l: L) -> i64 { match l { nil => 0, cons(n, r) => size(r) } }
-        fn L.twice(l: L) -> L { match l { nil => L.nil, cons(n, r) => L.cons(n, L.cons(n, L.twice(r))) } }";
-    let law = "fn size_twice(l: L) -> Eq(i64, size(L.twice(l)), 0) { match l { nil => auto, cons(n, r) => size_twice(r) } }";
-    let goal = "fn f(ghost l: L) -> Eq(i64, size(L.twice(l)), 0) { auto }";
+        fn L.onto(l: L, on: L) -> L { match l { nil => on, cons(n, r) => L.onto(r, L.cons(n, on)) } }
+        fn L.back(l: L) -> L { L.onto(l, L.nil) }
+        fn onto_all(l: L, on: L) -> Eq(i64, size(L.onto(l, on)), size(on)) {
+          match l { nil => auto, cons(n, r) => onto_all(r, L.cons(n, on)) }
+        }";
+    let law = "fn size_back(l: L) -> Eq(i64, size(L.back(l)), 0) { onto_all(l, L.nil) }";
+    let goal = "fn f(ghost l: L) -> Eq(i64, size(L.back(l)), 0) { auto }";
     both(&format!("{SIZE} {law} {goal}"));
     rejected(&format!("{SIZE} {goal}"), "E2035");
     // Not one of another name, not one declared after the goal, and not one that needs more than facts.
-    rejected(&format!("{SIZE} {} {goal}", law.replace("size_twice", "size_double")), "E2035");
+    rejected(&format!("{SIZE} {} {goal}", law.replace("size_back", "turned")), "E2035");
     rejected(&format!("{SIZE} {goal} {law}"), "E2035");
-    let more = "fn size_twice(l: L, n: i64) -> Eq(i64, size(L.twice(l)) * n, 0) { ghost let _ = size_twice_(l); auto }";
-    rejected(&format!("{SIZE} {} {more} {goal}", law.replace("size_twice", "size_twice_")), "E2035");
+    let more = "fn size_back(l: L, n: i64) -> Eq(i64, size(L.back(l)) * n, 0) { ghost let _ = turned(l); auto }";
+    rejected(&format!("{SIZE} {} {more} {goal}", law.replace("size_back", "turned")), "E2035");
 }
 
 /// The second checker sees the law as a proof in the term, and rejects the term without it.

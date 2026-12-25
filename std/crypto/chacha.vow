@@ -259,7 +259,6 @@ proc chacha.absorb_blocks(
   ghost n: i64, ref b: Bytes(n), from: i64, len: i64, m: chacha.Mac, k: chacha.MacKey
 ) -> chacha.Mac
   where 0 <= from, 0 <= len, len <= n - from {
-  ghost let _ = Bytes.len_nonneg(b);
   loop (i: i64 = 0, m: chacha.Mac = m) -> chacha.Mac where 0 <= i {
     if i <= len - 16 {
       continue(i + 16, chacha.absorb(m, k, word.load(b, from + i), word.load(b, from + i + 8)))
@@ -392,7 +391,6 @@ proc chacha.seal(
   nonce: chacha.Nonce
 ) -> Bytes(n)
   where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
-  ghost let _ = Bytes.len_nonneg(b);
   // Block 0 is for the tag, those from 1 on for the text.
   let x = chacha.stream(
     I32s.new(512, 0), key, nonce, 0, chacha.lanes(if len < 1920 { len + 64 } else { 2048 })
@@ -416,7 +414,6 @@ proc chacha.open(
   nonce: chacha.Nonce
 ) -> chacha.Opened(n)
   where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
-  ghost let _ = Bytes.len_nonneg(b);
   let x = chacha.stream(
     I32s.new(512, 0), key, nonce, 0, chacha.lanes(if len < 1920 { len + 64 } else { 2048 })
   );

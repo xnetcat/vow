@@ -26,6 +26,8 @@
 //! - An access of 16 bytes covers the bytes of two accesses that the program makes anyway, both in
 //!   this block. (Without proofs of the bounds, when each access is tested, the pass does not run.)
 
+pub(crate) mod four;
+
 use crate::freq::{frequencies, Asks};
 use crate::mir::{Addr, BinOp, Block, Cfg, Class, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, WideOp, B, NONE, V};
 use crate::mopt::apart;
@@ -144,6 +146,8 @@ struct Slp<'a> {
     cfg: &'a Cfg,
     /// Whose costs count.
     arm64: bool,
+    /// Groups are of two pairs, and not of two numbers ([`four`]).
+    four: bool,
     freq: Vec<u64>,
     /// The block and place of each definition.
     def: Vec<(B, u32)>,
@@ -218,6 +222,8 @@ fn splat_cost(c: Class) -> i64 {
 
 fn lane_cost(c: Class, lane: u8) -> i64 {
     match (c, lane) {
+        // A copy, or nothing.
+        (Class::Pair, 0) => 1,
         // A scalar instruction reads the lower half of the register.
         (Class::Float, 0) => 0,
         (Class::Int, 1) => 3,
@@ -271,6 +277,7 @@ impl Slp<'_> {
             f,
             cfg,
             arm64,
+            four: false,
             freq: frequencies(f, cfg, &vec![Asks::Never; funcs]),
             def,
             uses,
@@ -396,7 +403,11 @@ impl Slp<'_> {
         let mut known: Map<(Addr, Class), usize> = Map::default();
         let f = self.f;
         for (k, i) in f.blocks[b as usize].insts.iter().enumerate() {
-            let Inst::Store { wide: true, addr, val } = i else { continue };
+            let (addr, val) = match i {
+                Inst::Store { wide: true, addr, val } if !self.four => (addr, val),
+                Inst::StoreAs { elem: Elem::Pair, addr, val } if self.four => (addr, val),
+                _ => continue,
+            };
             let key = (Addr { disp: 0, ..*addr }, f.class_of(*val));
             let n = *known.entry(key).or_insert_with(|| {
                 lists.push(Vec::new());
@@ -404,6 +415,8 @@ impl Slp<'_> {
             });
             lists[n].push((addr.disp, k as u32));
         }
+        let bytes = if self.four { 16 } else { 8 };
+        let mut together: Vec<Group> = Vec::new();
         for mut list in lists {
             // Of several stores to one place none can be left out: the last ones are tried.
             list.sort_by_key(|(d, k)| (*d, std::cmp::Reverse(*k)));
@@ -411,24 +424,43 @@ impl Slp<'_> {
             let mut i = 0;
             while i + 1 < list.len() {
                 let ((d, x), (e, y)) = (list[i], list[i + 1]);
-                i += if d.checked_add(8) == Some(e) && self.seed_stores(b, [x, y]) { 2 } else { 1 };
+                let next = d.checked_add(bytes) == Some(e);
+                let seed = if next { self.store_group(b, [x, y]) } else { None };
+                let Some(seed) = seed else {
+                    i += 1;
+                    continue;
+                };
+                if self.seed(vec![seed.clone()]) {
+                    i += 2;
+                } else if !self.arm64 && together.last().is_none_or(|g| g.at[1] != x) {
+                    together.push(seed);
+                    i += 1;
+                } else {
+                    i += 1;
+                }
             }
+        }
+        // What does not pay for one of them may for several: they share what they take.
+        together.retain(|g| g.at.iter().all(|k| !self.member(b, *k)));
+        if together.len() > 1 {
+            self.seed(together);
         }
     }
 
-    fn seed_stores(&mut self, b: B, at: [u32; 2]) -> bool {
+    /// The group of two stores, if it may be one.
+    fn store_group(&mut self, b: B, at: [u32; 2]) -> Option<Group> {
         let value = |k: u32| match &self.f.blocks[b as usize].insts[k as usize] {
-            Inst::Store { val, .. } => *val,
+            Inst::Store { val, .. } | Inst::StoreAs { val, .. } => *val,
             _ => unreachable!("a store"),
         };
         let operands = vec![at.map(value)];
         if at.iter().all(|k| self.updates(b, *k)) {
-            return false;
+            return None;
         }
         if self.arm64 && self.carries(b, at) {
-            return false;
+            return None;
         }
-        self.seed(Group { kind: Kind::Store, block: b, at, lanes: [NONE; 2], operands, active: true })
+        Some(Group { kind: Kind::Store, block: b, at, lanes: [NONE; 2], operands, active: true })
     }
 
     /// Whether this store of an integer puts back what was read there after one operation, which is a
@@ -469,8 +501,8 @@ impl Slp<'_> {
         if l == NONE || self.cfg.loops[l as usize].header != b {
             return;
         }
-        let floats: Vec<V> =
-            self.f.blocks[b as usize].params.iter().copied().filter(|p| self.f.class(*p) == Class::Float).take(16).collect();
+        let class = if self.four { Class::Pair } else { Class::Float };
+        let floats: Vec<V> = self.f.blocks[b as usize].params.iter().copied().filter(|p| self.f.class(*p) == class).take(16).collect();
         for (i, x) in floats.iter().enumerate() {
             for y in &floats[i + 1..] {
                 if self.of[*x as usize].0 == NONE && self.of[*y as usize].0 == NONE {
@@ -486,9 +518,12 @@ impl Slp<'_> {
         let mut long: [Vec<V>; 2] = [Vec::new(), Vec::new()];
         for i in &f.blocks[b as usize].insts {
             match i {
-                Inst::FBin { op: FBinOp::Div, dst, .. } => long[0].push(*dst),
-                Inst::FUn { op: FUnOp::Sqrt, dst, .. } => long[1].push(*dst),
-                Inst::FBin { op: FBinOp::Add | FBinOp::Mul, a: Op::V(x), b: Op::V(y), .. } => {
+                Inst::FBin { op: FBinOp::Div, dst, .. } if !self.four => long[0].push(*dst),
+                Inst::FUn { op: FUnOp::Sqrt, dst, .. } if !self.four => long[1].push(*dst),
+                Inst::Wide { op: WideOp::Float(FBinOp::Div), dst, .. } if self.four => long[0].push(*dst),
+                Inst::Wide { op: WideOp::Unary(FUnOp::Sqrt), dst, .. } if self.four => long[1].push(*dst),
+                Inst::FBin { op: FBinOp::Add | FBinOp::Mul, a: Op::V(x), b: Op::V(y), .. }
+                | Inst::Wide { op: WideOp::Float(FBinOp::Add | FBinOp::Mul), a: Op::V(x), b: Op::V(y), .. } => {
                     self.seed_values([*x, *y]);
                 }
                 _ => {}
@@ -507,7 +542,7 @@ impl Slp<'_> {
 
     fn seed_values(&mut self, lanes: [V; 2]) -> bool {
         match self.group(lanes.map(Op::V)) {
-            Some(g) => self.seed(g),
+            Some(g) => self.seed(vec![g]),
             None => false,
         }
     }
@@ -520,7 +555,7 @@ impl Slp<'_> {
         let [Op::V(x), Op::V(y)] = pair else { return None };
         let f = self.f;
         let ((b, i), (c, j)) = (self.def[x as usize], self.def[y as usize]);
-        if x == y || b != c || b == NONE || f.class(x) != f.class(y) || f.class(x) == Class::Pair {
+        if x == y || b != c || b == NONE || f.class(x) != f.class(y) || (f.class(x) == Class::Pair) != self.four {
             return None;
         }
         if self.of[x as usize].0 != NONE || self.of[y as usize].0 != NONE {
@@ -534,6 +569,10 @@ impl Slp<'_> {
             return None;
         }
         let insts = &f.blocks[b as usize].insts;
+        if self.four {
+            let (kind, operands) = self.group_of_pairs(&insts[i as usize], &insts[j as usize])?;
+            return new(kind, operands);
+        }
         match (&insts[i as usize], &insts[j as usize]) {
             (Inst::Load { wide: true, addr: p, .. }, Inst::Load { wide: true, addr: q, .. }) => {
                 let next = Addr { disp: p.disp.checked_add(8)?, ..*p };
@@ -610,6 +649,17 @@ impl Slp<'_> {
                     1
                 }
             }
+            (Inst::LoadAs { elem: Elem::Pair, addr: p, .. }, Inst::LoadAs { elem: Elem::Pair, addr: q, .. }) => {
+                if p.disp.checked_add(16).is_some_and(|disp| Addr { disp, ..*p } == *q) {
+                    10
+                } else {
+                    1
+                }
+            }
+            (Inst::Wide { op, a, b, .. }, Inst::Wide { op: o, a: c, b: d, .. }) if op == o && op.two() => {
+                6 + below([*a, *b], [*c, *d], op.commutes())
+            }
+            (Inst::Wide { op, .. }, Inst::Wide { op: o, .. }) if op == o => 6,
             (Inst::FBin { op, a, b, .. }, Inst::FBin { op: o, a: c, b: d, .. }) if op == o => 6 + below([*a, *b], [*c, *d], op.commutes()),
             (Inst::Bin { op, a, b, .. }, Inst::Bin { op: o, a: c, b: d, .. }) if op == o => 6 + below([*a, *b], [*c, *d], op.commutes()),
             (Inst::FUn { op, a, .. }, Inst::FUn { op: o, a: b, .. }) if op == o => {
@@ -694,13 +744,15 @@ impl Slp<'_> {
         self.into[g.block as usize].iter().map(edge).collect()
     }
 
-    /// Lets groups grow from `seed`; whether some of them stay.
-    fn seed(&mut self, seed: Group) -> bool {
+    /// Lets groups grow from `seeds`, all of them at once; whether some of them stay.
+    fn seed(&mut self, seeds: Vec<Group>) -> bool {
         let first = self.groups.len();
-        if first >= MAX_GROUPS || self.left == 0 {
-            return false;
+        for seed in seeds {
+            if self.groups.len() < MAX_GROUPS && self.left > 0 {
+                self.add(seed);
+            }
         }
-        if !self.add(seed) {
+        if self.groups.len() == first {
             return false;
         }
         self.grow(first);
@@ -782,7 +834,7 @@ impl Slp<'_> {
         // The pairs that are not groups, each made once in a place.
         let mut others: Map<Pair, i64> = Map::default();
         for g in self.groups.iter().filter(|g| g.active) {
-            sum -= cost(g.kind, self.arm64) * self.freq[g.block as usize] as i64;
+            sum -= if self.four { four::cost(g.kind) } else { cost(g.kind, self.arm64) } * self.freq[g.block as usize] as i64;
             if g.kind == Kind::Load && !self.stored.is_empty() {
                 let (addr, _) = self.f.blocks[g.block as usize].insts[g.at[0] as usize].access().expect("a load");
                 sum += self.stall(g.block, *addr);
@@ -790,21 +842,26 @@ impl Slp<'_> {
             for (pair, b) in self.taken(g) {
                 let of = pair.map(|o| if let Op::V(v) = o { self.of[v as usize] } else { (NONE, 0) });
                 let grouped = of[0].0 != NONE && of[1].0 != NONE;
+                let whole = grouped && of[0].0 == of[1].0 && (of[0].1, of[1].1) == (0, 1);
+                // Lanes of different groups go together without being taken out, unless they are pairs.
+                let grouped = whole || grouped && !self.four;
                 if grouped {
                     for o in pair {
                         if let Op::V(v) = o {
                             *served.entry(v).or_insert(0) += 1;
                         }
                     }
-                    if of[0].0 == of[1].0 && (of[0].1, of[1].1) == (0, 1) {
+                    if whole {
                         continue;
                     }
                 }
                 let class = self.f.class_of(pair[0]);
-                let constants = pair.iter().all(|o| !matches!(o, Op::V(_)));
+                let constant = |o: &Op| if self.four { self.constant(*o).is_some() } else { !matches!(o, Op::V(_)) };
+                let zero = |o: &Op| if self.four { self.constant(*o) == Some((0, 0)) } else { *o == Op::zero(class) };
+                let constants = pair.iter().all(constant);
                 let each = match () {
                     _ if grouped => 2,
-                    _ if constants => i64::from(self.cfg.loop_of[b as usize] == NONE && pair.iter().any(|o| *o != Op::zero(class))),
+                    _ if constants => i64::from(self.cfg.loop_of[b as usize] == NONE && !pair.iter().all(zero)),
                     _ if pair[0] == pair[1] => splat_cost(class),
                     _ => join_cost(class),
                 };
@@ -851,7 +908,17 @@ impl Slp<'_> {
                 }
             }
         }
-        Plan { groups: self.groups, of: self.of, stores: self.stores, blocks }
+        let mut known = Map::default();
+        if self.four {
+            for (pair, _) in self.groups.iter().filter(|g| g.active).flat_map(|g| self.taken(g)) {
+                for v in pair.into_iter().filter_map(|o| if let Op::V(v) = o { Some(v) } else { None }) {
+                    if let Some((_, _, i @ Inst::Wide { op: WideOp::Const(..) | WideOp::Splat(_), .. })) = self.inst(v) {
+                        known.insert(v, i.clone());
+                    }
+                }
+            }
+        }
+        Plan { groups: self.groups, of: self.of, stores: self.stores, blocks, four: self.four, known }
     }
 
     /// The instructions of a block in the order in which they should come, as far as they can: a
@@ -922,11 +989,13 @@ impl Slp<'_> {
     }
 }
 
-struct Plan {
+pub(crate) struct Plan {
     groups: Vec<Group>,
     of: Vec<(u32, u8)>,
     stores: Map<(B, u32), u32>,
     blocks: Vec<(B, Vec<u32>)>,
+    four: bool,
+    known: Map<V, Inst>,
 }
 
 /// Writes instructions for groups and what they take.
@@ -938,11 +1007,14 @@ struct Writer {
     /// What was made in the current block for pairs that are not groups.
     made: Map<Pair, V>,
     out: Vec<Inst>,
+    /// Groups are of two pairs, and these of the pairs that they take are constants or one number twice.
+    four: bool,
+    known: Map<V, Inst>,
 }
 
 impl Writer {
-    fn fresh(f: &mut Fun) -> V {
-        f.fresh_of(Class::Pair)
+    fn fresh(f: &mut Fun, four: bool) -> V {
+        f.fresh_of(if four { Class::Quad } else { Class::Pair })
     }
 
     /// The register with these two.
@@ -954,6 +1026,13 @@ impl Writer {
         }
         if let Some(v) = self.made.get(&pair) {
             return Op::V(*v);
+        }
+        if self.four {
+            let taken = self.take_pairs(f, pair);
+            if let Op::V(v) = taken {
+                self.made.insert(pair, v);
+            }
+            return taken;
         }
         let class = f.class_of(pair[0]);
         let bits = |o: Op| match o {
@@ -971,7 +1050,7 @@ impl Writer {
         } else {
             (WideOp::Join(class), pair[0], pair[1])
         };
-        let dst = Writer::fresh(f);
+        let dst = Writer::fresh(f, false);
         self.out.push(Inst::Wide { op, dst, a, b });
         self.made.insert(pair, dst);
         Op::V(dst)
@@ -981,7 +1060,11 @@ impl Writer {
     /// drops them where nothing does.
     fn lanes(&mut self, f: &Fun, g: usize) {
         for (k, &v) in (0..).zip(&self.groups[g].lanes) {
-            self.out.push(Inst::Wide { op: WideOp::Lane(f.class(v), k), dst: v, a: Op::V(self.pair[g]), b: Op::I(0) });
+            self.out.push(if self.four {
+                Writer::half(v, k, self.pair[g])
+            } else {
+                Inst::Wide { op: WideOp::Lane(f.class(v), k), dst: v, a: Op::V(self.pair[g]), b: Op::I(0) }
+            });
         }
     }
 
@@ -990,22 +1073,26 @@ impl Writer {
         let (kind, dst) = (self.groups[g].kind, self.pair[g]);
         let operands = std::mem::take(&mut self.groups[g].operands);
         let taken: Vec<Op> = operands.iter().map(|p| self.take(f, *p)).collect();
-        self.out.push(match (kind, first) {
-            (Kind::Load, Inst::Load { addr, .. }) => Inst::LoadAs { elem: Elem::Pair, dst, addr },
-            (Kind::Store, Inst::Store { addr, .. }) => Inst::StoreAs { elem: Elem::Pair, addr, val: taken[0] },
-            (Kind::Op(op), _) => Inst::Wide { op, dst, a: taken[0], b: taken.get(1).copied().unwrap_or(Op::I(0)) },
+        let second = taken.get(1).copied().unwrap_or(Op::I(0));
+        let elem = if self.four { Elem::Quad } else { Elem::Pair };
+        let inst = match (kind, first) {
+            (Kind::Load, Inst::Load { addr, .. } | Inst::LoadAs { addr, .. }) => Inst::LoadAs { elem, dst, addr },
+            (Kind::Store, Inst::Store { addr, .. } | Inst::StoreAs { addr, .. }) => Inst::StoreAs { elem, addr, val: taken[0] },
+            (Kind::Op(op), _) if self.four => self.on_four(f, op, dst, taken[0], second),
+            (Kind::Op(op), _) => Inst::Wide { op, dst, a: taken[0], b: second },
             (kind, first) => unreachable!("{kind:?} of {first:?}"),
-        });
+        };
+        self.out.push(inst);
         if kind != Kind::Store {
             self.lanes(f, g);
         }
     }
 }
 
-fn apply(f: &mut Fun, plan: Plan) {
-    let Plan { groups, of, stores, blocks } = plan;
-    let pair: Vec<V> = groups.iter().map(|g| if g.active && g.kind != Kind::Store { Writer::fresh(f) } else { NONE }).collect();
-    let mut w = Writer { groups, of, pair, made: Map::default(), out: Vec::new() };
+pub(crate) fn apply(f: &mut Fun, plan: Plan) {
+    let Plan { groups, of, stores, blocks, four, known } = plan;
+    let pair: Vec<V> = groups.iter().map(|g| if g.active && g.kind != Kind::Store { Writer::fresh(f, four) } else { NONE }).collect();
+    let mut w = Writer { groups, of, pair, made: Map::default(), out: Vec::new(), four, known };
     // The variables of each block that are groups.
     let mut variables: Map<B, Vec<usize>> = Map::default();
     for (g, group) in w.groups.iter().enumerate().filter(|(_, g)| g.active && g.kind == Kind::Phi) {

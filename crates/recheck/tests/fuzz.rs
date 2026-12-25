@@ -9,6 +9,9 @@
 //!   annotation (a binder or arm multiplicity, a recorded scrutinee type) that the kernel,
 //!   being an elaborator, recomputes and the rechecker, being a checker, verifies. This
 //!   is the documented, justified difference.
+//! - `kernel-proves`: the mutation put an `auto` where the kernel searches for a proof (LANGUAGE.md
+//!   8.3). The rechecker does not search, so it rejects the `auto` itself, and accepts the
+//!   proof that the kernel wrote in its place.
 //! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.
 //! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
@@ -530,6 +533,8 @@ fn campaign(n: usize, seed: u64) -> Report {
                             // and the rechecker accepts the kernel's version.
                             let class = if same_modulo_annotations(&m, elab) && rc.add(&again).is_ok() {
                                 "kernel-recomputes"
+                            } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(&again).is_ok() {
+                                "kernel-proves"
                             } else {
                                 "kernel-accepts-only"
                             };
@@ -577,9 +582,10 @@ fn print(rep: &Report) {
     }
 }
 
-/// Unexplained disagreements: everything except the kernel recomputing an annotation.
+/// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof.
 fn unexplained(rep: &Report) -> Vec<String> {
-    rep.classes.keys().filter(|c| !c.starts_with("kernel-recomputes") && !c.starts_with("ownership-only")).cloned().collect()
+    let known = ["kernel-recomputes", "kernel-proves", "ownership-only"];
+    rep.classes.keys().filter(|c| !known.iter().any(|k| c.starts_with(k))).cloned().collect()
 }
 
 #[test]

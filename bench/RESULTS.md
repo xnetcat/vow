@@ -701,6 +701,8 @@ less than 2%, but for `sieve`, whose runs differ by more than that.
 
 `deque` came down later that day, from 1,582 to 1,313 (the median of 12 interleaved runs): two words are loaded one by one if one of them was just
 stored. No other program changed by more than 1.5% with that.
+`maps` executes 8% fewer instructions with the changes to the optimiser made for x86-64 (next section), 582 and not 629 million, and takes 4 to 5% fewer cycles
+(17 interleaved runs). The other programs take what they took. The tables above were measured before.
 
 **Threads** (the programs of `bench/threads/`, with the number of threads written into the source, as macOS cannot take processors away from a process).
 The best wall time of 13 interleaved runs, in milliseconds, at a load of 4 on 10 processors, 4 of them fast ones. `blocks` allocates and frees
@@ -718,6 +720,47 @@ blocks of 1 to 32 KB, `trees` small ones.
 |  | C | 797.3 | 464.6 | 250.5 | 229.0 |
 |  | C with jemalloc | 774.5 | 384.7 | 195.6 | 133.4 |
 |  | Rust | 903.8 | 528.8 | 338.8 | 250.6 |
+
+## x86-64, 25 December 2026
+
+The optimiser and the code generator for x86-64 before and after the work in
+[`docs/internals/speed.md`](../docs/internals/speed.md#x86-64-25-december-2026) and
+[`docs/VECTORS.md`](../docs/VECTORS.md#which-straight-line-code). The sources are the same. Cycles divided by those of plain C with `clang -O3`, the lower
+quartile of 17 to 22 interleaved runs (`results/x86.json`). Other work kept the machine at a load of 40 to 70 for its 12 logical
+processors, so the numbers compare the columns here, not this table with the first one.
+
+| App | Vow, before | Vow | Rust | Vow tuned, before | Vow, tuned | tuned C | tuned C, native | tuned Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| life | 0.06 | 0.06 | 1.24 | 0.03 | 0.03 | 0.04 | 0.03 | 0.04 |
+| blur | 0.26 | 0.26 | 0.35 | 0.20 | 0.20 | 0.34 | 0.27 | 0.28 |
+| trees | 0.31 | 0.32 | 0.76 | 0.29 | 0.31 | 0.59 | 0.63 | - |
+| sorting | 0.54 | 0.52 | 0.47 | - | - | - | - | - |
+| matmul | 0.53 | 0.53 | 1.00 | 0.08 | 0.08 | 0.09 | 0.10 | 0.13 |
+| saxpy | 0.60 | 0.62 | 1.04 | - | - | - | - | - |
+| wc | 0.66 | 0.65 | 1.11 | 0.04 | 0.04 | 0.06 | 0.06 | 0.04 |
+| path | 1.01 | 0.71 | 0.89 | 0.61 | 0.61 | 0.58 | 0.62 | 0.60 |
+| nbody | 0.78 | 0.76 | 0.96 | 0.88 | 0.84 | 0.76 | 0.68 | 0.91 |
+| json | 0.84 | 0.83 | 0.96 | 0.72 | 0.71 | 0.70 | 0.72 | 0.79 |
+| vm | 0.84 | 0.83 | 1.01 | 0.67 | 0.66 | 0.69 | 0.70 | 0.77 |
+| mandelbrot | 0.98 | 0.98 | 1.00 | 0.23 | 0.23 | 0.38 | 0.21 | 0.32 |
+| sieve | 0.95 | 1.00 | 1.13 | 0.17 | 0.18 | 0.21 | 0.19 | 0.24 |
+| wordcount | 1.06 | 1.02 | 1.18 | 0.64 | 0.63 | 0.63 | 0.61 | 0.68 |
+| queens | 1.02 | 1.02 | 1.05 | 0.14 | 0.14 | 0.14 | 0.14 | 0.14 |
+| editdist | 1.27 | 1.27 | 0.91 | 0.05 | 0.05 | 0.10 | 0.05 | 0.08 |
+| maps | 1.55 | 1.33 | 2.28 | - | - | - | - | - |
+| **geometric mean** | **0.65** | **0.63** | **0.95** | **0.26** | **0.25** | **0.33** | **0.29** | **0.34** |
+
+- `path` takes 0.70 of the cycles it took and is ahead of Rust; `maps` takes 0.86. The tuned `nbody` takes 0.95 and the plain one 0.97 (with 13% fewer
+  instructions, because four numbers go at once). `json` and the tuned `wordcount` take 2 and 7% fewer instructions, and about as many cycles.
+- The others take what they took. `trees` waits for memory: the same executable differs by a third from run to run, and the medians of
+  36 more runs were 0.99 for the plain and 1.03 for the tuned port, with 1% fewer instructions.
+- `editdist` was level with C on the quiet machine of the first table and takes 1.27 times as many here, before and after. Its inner loop is the
+  same code as it was. Why a busy machine slows it more than C's is not known.
+- **Behind C**: `maps` (1.33), the tuned `nbody` (1.11 of tuned C, and level when it names its vectors:
+  0.66 against 0.68 for C compiled for this processor), and `path` (1.05 of tuned C).
+- `sums.array` of [`std/sums.vow`](../docs/LIBRARY.md#stdsumsvow) adds 4,096 floats in 0.13 of the cycles of a plain loop.
+- Checking and compiling the 41 sources in `bench/apps` takes 0 to 5% more instructions than before, and 10% for the tuned `trees`, the
+  most.
 
 ## Machine
 

@@ -253,6 +253,13 @@ fn shapes() -> Vec<(String, Program)> {
             leave: Some(eq(load(e, &p[2], p[0].clone()), int(100))),
             ..turn(vec![], vec![])
         }));
+        // Up to and with the element that ends it.
+        all.push(shape(&format!("copy up to an element {e:?}"), z, (A, C), &[], |fb, p| {
+            let (x, none) = (fb.fresh(Ty::I64), fb.fresh(Ty::Unit));
+            let write = store(e, &p[3], p[0].clone(), Expr::Local(x));
+            let leave = Expr::Let { local: none, val: Box::new(write), body: Box::new(eq(Expr::Local(x), int(100))) };
+            Turn { first: Some((x, load(e, &p[2], p[0].clone()))), leave: Some(leave), ..turn(vec![], vec![]) }
+        }));
         all.push(shape(&format!("search and a sum of 32 bits {e:?}"), z, (A, B), &[i64s((1 << 40) + 7)], |_, p| {
             let x = load(e, &p[2], p[0].clone());
             Turn { leave: Some(eq(x.clone(), int(100))), ..turn(vec![], vec![wrapped(Elem::I32, add(p[4].clone(), x))]) }
@@ -770,7 +777,7 @@ fn the_loops_that_stay_as_they_are() {
             let by = prim(PrimOp::Or, vec![load(w, &p[2], p[0].clone()), int(1)]);
             turn(vec![], vec![add(p[4].clone(), div(load(w, &p[3], p[0].clone()), by))])
         }),
-        shape("a write before the way out", 8, (A, B), &[], |fb, p| {
+        shape("a write before what the way out reads", 8, (A, B), &[], |fb, p| {
             let x = load(w, &p[2], p[0].clone());
             let mut t = turn(vec![], vec![]);
             let zero = fb.fresh(Ty::Unit);

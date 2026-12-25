@@ -1,0 +1,50 @@
+# What `vow guide MODULE` shows of a module of the library: the names that programs use, in the order of the module. A name is
+# without its module. Of a module without a line here everything is shown but laws. A test looks up every name.
+args: program flag option number positional positional_number required optional many preset help parse read has get int ints texts count stop free
+bigint: Int of parse text to_i64 add sub mul div rem pow pow_mod gcd compare eq neg abs sign is_zero clone free
+calendar: Date Moment is_date date_of weekday add_months days ns at of_ns add_seconds compare text parse date_text parse_date http parse_http
+chan: Sender Receiver Ends new clone_sender clone_receiver send put recv close stop drop
+csv: parse next reader close push push_field free_row free_rows count field
+decimal: Dec Rounding of of_int parse text add sub mul div round compare eq neg abs sign is_zero clone free
+deque: Deque new of_vec len push_back push_front pop_front pop_back get swap fold each to_vec free
+encoding: hex unhex base64 base64url unbase64 unbase64url percent unpercent form unform is_utf8 chars of_chars count repaired
+env: args var
+fs: read write append_text open create create_new append exists metadata Metadata list create_dir create_dir_all remove remove_dir rename copy_all seek join Files
+fun: Proc Once new call drop once run drop_once
+hash: add of_bool of_float of_vec of_list of_option
+heap: Heap new len push pop of_vec to_vec free
+html: Node el text number show label add each attr flag class key checked selected on on_key frame render free document unchecked_html
+http: Request Response Waiting Conn Limits limits with_body with_times text json html fill put add get path query drop_request drop_response drop_headers open next respond close start send finish Step serve Turn serve_with serve_until serve_secure fetch fetch_until request Answer parse_url Web
+io: Handle Text Done Value Open stdin read_stdin read_line reader close_reader Reader Line writer put put_line finish read_all write_all eprint_line eprint_str message close flush stdout stderr not_found no_space broken_pipe
+json: Value parse to_str read write member items as_str as_int as_num as_bool as_items int num bool str object array put put_int put_num put_bool put_str list_of read_vec of_vec message free
+intmap: Map new len has get look find set update change insert remove fold each free drain clone eq show
+intset: Set new len has add insert remove free fold each to_vec of_vec union intersection difference subset same
+list: List push pop len reverse map fold each append to_vec of_vec clone free_all
+log: Level Log start close debug info warn error send str int num bool Logger
+map: Map new len has get look find set update change insert remove fold each free drain clone eq show
+math: pi e exp log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tanh hypot cbrt fmod
+md: parse to_html to_text headings Heading Dialect github plain Allow safe free
+net: local any get Listener listen accept close_listener dial dial_until set_timeouts lookup udp send_to receive_from finish_writing share_listener
+option: Option Owned or is_some has free
+ordmap: Map new len has find get set update insert remove first last floor below above fold fold_range each free
+par: fold fold_vec each map fill tabulate sort
+path: normal join resolve name parent extension stem with_extension relative is_absolute
+random: Rng seed from next below fill Random
+regex: Regex compile compile_with is_match find find_after find_all captures group Span replace replace_by split escape free
+search: find count twice words word free
+semver: parse text compare free
+set: Set new len has add insert remove free fold each to_vec of_vec union intersection difference subset same
+shared: Cell Did new clone use read drop
+site: Site read open file page is_own free
+sort: vec stable array sorted stable_sorted both str_le
+sums: array dot vec vec_dot
+table: Inserted Removed Place
+task: Stop new new_for child share drop stop stopped left sleep recv send all all_ok first_ok race each jobs add retry every on_signals
+text: List split lines words nth length reverse join to_vec of_vec sort drop_list slice truncate clear trim find find_byte contains starts_with ends_with byte_at compare is_space is_digit lower_byte same_ignoring_case skip parse_i64 parse_hex push_byte push_char append append_range utf8_at
+time: now monotonic sleep after civil Civil rfc3339 http_date Clock
+tls: connect connect_until accept accept_until read write close identity message roots system_roots
+toml: Value parse read member as_int as_str as_items int num bool str items table put put_int put_str to_str message free
+ui: Input Step Page done fetch after every listen shortcut cancel store stored forget go replace back load focus select reveal title op start step stop run
+url: Url parse resolve text decoded query_of fields field add_field free_fields free
+uuid: Uuid v4 v7 nil parse text compare eq version milliseconds
+vec: Vec new with_capacity len push pop at set swap exchange remove update truncate fold each clone free_all drain drop Taken Removed Sized

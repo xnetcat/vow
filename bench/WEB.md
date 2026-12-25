@@ -89,5 +89,57 @@ checked to stay inside of its memory and to end, only the changes cross the bord
 page in JavaScript (see the memory), and the experiment leaves out taking over a server's page and the live values of fields,
 which would make it slower and larger.
 
-The WebAssembly comes from the compiler of this commit. A `view` that skips parts that did not change would help the small
-changes most, and does not exist yet.
+The WebAssembly comes from the compiler of this commit.
+
+## The controls of `std/ui/`
+
+`web/rows_kit.vow` is the same table drawn with `std/ui/draw.vow`, where a row that did not change is skipped, and
+`web/boxes.js` is a page written by hand that makes the same elements as it. The rows of both are `div`s and not
+those of a `<table>`, so they are not to be compared with the tables above. `vow` is `web/rows.vow` from above.
+
+```sh
+vow build bench/web/rows.vow --target web -o target/bench/web/site --base /site/
+vow build bench/web/rows_kit.vow --target web -o target/bench/web/kit --base /kit/
+node bench/web/run.mjs target/bench/web --only vow,kit,boxes --rounds 12 --cpu
+```
+
+12 rounds (6 for 10,000 rows) on the same machine with a load of about 50. With `--cpu` the time counts in which the main thread was running, and not
+the time that went by. Lower quartile, median in parentheses. React and Preact were not on the machine and were not measured again.
+
+Script, layout and painting, ms:
+
+| | vow | kit | by hand | kit / by hand |
+|---|--:|--:|--:|--:|
+| create 1,000 rows | 67.5 (72.3) | 50.6 (52.5) | 49.5 (51.9) | 1.02 |
+| replace 1,000 rows | 76.3 (86.5) | 56.7 (62.2) | 59.3 (60.1) | 0.96 |
+| update every 10th of 1,000 | 34.7 (36.6) | 10.7 (10.9) | 9.6 (10.4) | 1.11 |
+| select a row of 1,000 | 2.1 (2.3) | 3.3 (3.6) | 2.5 (2.7) | 1.32 |
+| swap two of 1,000 | 17.9 (21.2) | 8.7 (9.0) | 6.9 (8.2) | 1.26 |
+| remove one of 1,000 | 24.2 (26.2) | 13.0 (14.1) | 11.9 (13.9) | 1.09 |
+| append 1,000 to 1,000 | 92.2 (102.9) | 58.9 (69.7) | 55.7 (57.8) | 1.06 |
+| clear 1,000 rows | 9.4 (9.9) | 6.1 (6.4) | 5.9 (6.9) | 1.03 |
+| create 10,000 rows | 777.6 (833.8) | 539.8 (565.6) | 511.7 (557.2) | 1.05 |
+
+Script, ms:
+
+| | vow | kit | by hand |
+|---|--:|--:|--:|
+| create 1,000 rows | 6.5 (7.0) | 7.1 (7.7) | 5.4 (5.8) |
+| replace 1,000 rows | 16.6 (17.5) | 11.1 (12.8) | 10.1 (10.9) |
+| update every 10th of 1,000 | 2.7 (2.9) | 1.8 (2.0) | 0.8 (0.9) |
+| select a row of 1,000 | 2.1 (2.3) | 1.3 (1.4) | 0.5 (0.6) |
+| swap two of 1,000 | 2.7 (2.9) | 1.6 (1.6) | 0.6 (0.7) |
+| remove one of 1,000 | 2.4 (3.0) | 1.3 (1.4) | 0.5 (0.6) |
+| append 1,000 to 1,000 | 8.5 (9.2) | 7.7 (8.2) | 5.1 (5.5) |
+| clear 1,000 rows | 8.8 (9.2) | 5.4 (5.7) | 5.2 (6.2) |
+| create 10,000 rows | 85.7 (103.8) | 56.1 (65.3) | 56.8 (61.2) |
+
+| | vow | kit | by hand |
+|---|--:|--:|--:|
+| memory when ready, KiB | 601 | 678 | 461 |
+| memory with 1,000 rows, KiB | 831 | 938 | 729 |
+| size, KiB | 101 | 199 | 6 |
+| size, gzip, KiB | 33 | 67 | 3 |
+
+A small change costs 0.8 to 1.0 ms more script than by hand: the stamps of 1,000 rows are compared. Choosing a row and swapping two are
+more than 1.2 times the page by hand. The page is twice as large as one with `std/ui.vow`, since the program has the themes, layers and keys of all controls.

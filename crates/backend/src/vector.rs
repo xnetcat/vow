@@ -428,7 +428,7 @@ impl Kernel {
 /// The kinds of vectors that x86 code may use.
 pub(crate) fn x86_isas(v: Vectors) -> &'static [Isa] {
     match v {
-        Vectors::Auto => &[Isa::Avx2, Isa::Sse2],
+        Vectors::Auto | Vectors::Avx2 => &[Isa::Avx2, Isa::Sse2],
         Vectors::Base => &[Isa::Sse2],
         Vectors::Off | Vectors::Words => &[],
     }

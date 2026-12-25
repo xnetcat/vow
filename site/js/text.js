@@ -4,3 +4,9 @@ const AS = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 export const plain = (s) => String(s).replace(/[&<>"']/g, (c) => AS[c]);
 /** `plain`, and what stands between backquotes as code. */
 export const ticked = (s) => plain(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+/** Copies `s`, and says on the button for a moment whether that was allowed. */
+export async function copy(button, s) {
+  const name = (button.dataset.name ??= button.textContent);
+  try { await navigator.clipboard.writeText(s); button.textContent = "Copied"; } catch { button.textContent = "Not allowed"; }
+  setTimeout(() => (button.textContent = name), 1400);
+}

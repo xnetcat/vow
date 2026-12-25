@@ -189,6 +189,7 @@ import "std/table.vow";
 import "std/vec.vow";
 import "std/html.vow";
 import "std/net.vow";
+import "std/ui/draw.vow";
 type P: Type { p(a: i64, b: Bool) } derive(eq, hash)
 type Q: Type { q(p: P, n: i64) } derive(eq, hash)
 fn P.word(x: P) -> i64 { P.hash(x) }
@@ -210,6 +211,8 @@ proc test.index() -> Bool {
   match map.set(i64, map.new(i64), "k", 1) { table(keys, values, index, _) => { let r = vec.len(i64, index) > 0; let u = vec.free_all(Str, keys, Str.drop); let u = vec.drop(i64, values); let u = vec.drop(i64, index); r } }
 }
 proc test.key() -> Bool { let e = html.key_text(i64, html.el(i64, "li"), "k"); let s = html.render(i64, e); let r = Str.len(s) > 0; let u = Str.drop(s); let u = html.free(i64, e); r }
+proc test.picture_key() -> Bool { let d = draw.local(i64, draw.new(i64), "menu", 0, fn(d, slot) => d); let r = vec.len(draw.Local, d.back.locals) == 1; draw.free(i64, d); r }
+proc test.picture() -> Bool { let d = draw.local(i64, draw.new(i64), "menu", 0, fn(d, slot) => draw.text(i64, d, "a")); let r = 0 < Str.len(d.body); draw.free(i64, d); r }
 proc test.map() -> Bool { let m = map.set(i64, map.new(i64), "k", 1); let r = map.len(i64, m) == 1; let u = map.free(i64, m, fn(x: i64) => Unit.unit); r }
 "#;
 
@@ -221,10 +224,12 @@ fn what_depends_on_the_outside_always_runs() {
     let first = test_in(&dir, &["t.vow"]);
     assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
     let mut want = said(&first);
-    assert_eq!(want.len(), 15);
-    let last = want.last_mut().expect("a line");
-    *last = last.replace(" ran", " unchanged");
-    assert!(last.starts_with("t.vow: test.map"), "the one with nothing outside");
+    assert_eq!(want.len(), 17);
+    // Those that keep a hash inside of a map or a picture and do not look at it have nothing outside.
+    for (line, name) in want[15..].iter_mut().zip(["picture", "map"]) {
+        assert!(line.starts_with(&format!("t.vow: test.{name}:")) || line.starts_with(&format!("t.vow: test.{name} ")), "{line}");
+        *line = line.replace(" ran", " unchanged");
+    }
     let second = test_in(&dir, &["t.vow"]);
     assert_eq!(said(&second), want);
     // It is not only said.
@@ -540,7 +545,10 @@ fn hashes_do_not_leave_the_library_unseen() {
     let maps = ["table.", "map.", "intmap.", "set.", "intset.", "model."];
     using.retain(|n| !maps.iter().any(|m| n.starts_with(m)));
     // JSON objects go through the entries of a map. `ui` has a table like those of the maps for keyed children. The
-    // fakes and `md` take an entry by its number, which is the one of its turn.
-    let seen = ["fake.env.var", "fake.files.read", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
+    // fakes and `md` take an entry by its number, which is the one of its turn. `draw` names its parts and locals by the hash of a
+    // text, and `dom` finds the class of a look by one; both only compare them, and who opens one of `HOLDERS` is noticed.
+    let ui = ["dom.class", "dom.grown", "draw.each_in", "draw.fill_index", "draw.local", "draw.look_up", "draw.part"];
+    let others = ["fake.env.var", "fake.files.read", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
+    let seen = [&ui[..], &others[..]].concat();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
 }

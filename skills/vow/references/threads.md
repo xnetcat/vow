@@ -1,26 +1,22 @@
 # Threads
 
-`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc calls inside the arguments come first). A branch may not use an
-earlier result, not even a proof through `auto`, and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait. Threads talk
-over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use`
-of the same cell, and take several in one order. `vow test FILE --schedules 1000` tries many orders of the threads, or all, and shows a deadlock or a wrong result step by step.
+- **`par let a = f(x), b = g(y);`** runs the calls at the same time and waits for all. It means the two `let`s in order. A branch may not use an earlier result.
+- **`spawn f(owned, args);`** starts a `proc` that returns `Unit`. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`).
+- **`std/par.vow`** has folds, maps and sorting over many threads.
+- **`std/task.vow`** has many calls that wait: `task.all(n, limit, proc(i) => ..)` gives the results in order, and there are `task.race`, `task.retry` and `task.each`. A `task.Stop`
+  ends waits: `task.new_for(ns)`, lent to `task.sleep`, `task.recv`, `net.dial_until`, `http.fetch_until`, and freed with `task.drop`.
 
-**Many calls that wait, limits of time, stopping** (`std/task.vow`, [Threads](https://xnetcat.github.io/vow/docs/threads.md) 7): `task.all(n, limit, proc(i) => ..)` returns when all have, with the results in
-order, and may borrow; also `task.all_ok`, `race`, `first_ok`, `each`, `jobs`, `retry`. A `task.Stop` ends waits: `task.new_for(ns)`, passed as `ref s`, to `task.recv`, `task.sleep`,
-`net.dial_until`, `http.fetch_until`; ask `task.stopped(s)` in long loops; free it with `task.drop`. `http.serve_until` with `task.on_signals(s)` ends cleanly at Ctrl-C.
-
-In WebAssembly threads are workers. There `par let` alone runs in order unless built with `--threads`; `spawn` and channels need no flag. From JavaScript call
-`await app.main()` and `await app.call("name", ..)`: an export that waits for a thread must not run on the page's own. A page needs two headers (`std/site.vow`
-sends them); in it `spawn` the work and let `work.receive` (`std/work.vow`) bring the results to `update`: `chan.recv` or `chan.send` there is E3060.
+Deadlock is possible: never use a cell inside of a `shared.use` of the same cell, and take several in one order. `vow test FILE --schedules 1000` tries many orders of the threads.
 
 ```vow
 import "std/shared.vow";
+import "std/chan.vow";
 
 proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) {
-  // The function gets the value and `n * n`, and returns the new value and a result. It could borrow, but consume nothing from outside.
+  // The proc gets the value and `n * n`, and returns the new value and a result.
   let before = shared.use(sum, n * n, proc(s, x) => shared.Did.did(s + x, s));
   shared.drop(sum, proc(s) => Unit.unit);
-  chan.put(done, n);                  // `chan.put`: copyable values; else `chan.send`
+  chan.put(done, n);                  // `chan.put`: values that are copied; else `chan.send`
   chan.close(done)
 }
 
@@ -36,3 +32,6 @@ proc main() {
 }
 // prints: 257
 ```
+
+In WebAssembly threads are workers. A page needs two headers, which `std/site.vow` sends. Its own thread may not wait: `chan.recv` in `update` is E3060, and `work.receive` of
+`std/work.vow` brings the results instead. `par let` runs in order there unless the program is built with `--threads`. More in [Threads and channels](https://xnetcat.github.io/vow/docs/threads.md).

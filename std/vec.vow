@@ -187,12 +187,7 @@ fn vec.len_push_is(ghost T: Own, ghost v: vec.Vec(T), ghost x: T) -> Eq(
 fn vec.len_with_capacity(ghost T: Own, ghost n: i64) -> Eq(
   i64, vec.len(T, vec.with_capacity(n)), 0
 ) {
-  eq.trans(
-    eq.cong(
-      fn(v: vec.Vec(T)) => vec.len(v), vec.with_capacity(n), vec.new(), vec.with_capacity_new(n)
-    ),
-    vec.len_new(T)
-  )
+  auto
 }
 
 // A vector that an element was taken out of, with what is known about its length.
@@ -307,7 +302,6 @@ fn vec.update(ghost T: Own, v: vec.Vec(T), i: i64, f: (x: T) -> T) -> vec.Sized(
   let y = f(x);
   ghost let l2 = vec.len_push(rest, y);
   let w: vec.Vec(T) = vec.push(rest, y);
-  ghost let l3 = vec.len_exchange(T, w, i, last, lo);
   vec.Sized.sized(vec.exchange(T, w, i, last, lo))
 }
 
@@ -401,7 +395,6 @@ fn vec.clone_onto(
 fn vec.clone_sized(ghost T: Own, ref v: vec.Vec(T), clone: (ref x: T) -> T) -> vec.Sized(
   T, vec.len(v)
 ) {
-  ghost let nonneg = vec.len_nonneg(v);
   vec.clone_onto(v, vec.new(), clone)
 }
 
@@ -413,9 +406,7 @@ fn vec.clone(ghost T: Own, ref v: vec.Vec(T), clone: (ref x: T) -> T) -> vec.Vec
 proc vec.clone_sized_with(ghost T: Own, ref v: vec.Vec(T), clone: proc(ref x: T) -> T) -> vec.Sized(
   T, vec.len(v)
 ) {
-  ghost let nonneg = vec.len_nonneg(v);
   loop (out: vec.Vec(T) = vec.new()) -> vec.Sized(T, vec.len(v)) where vec.len(out) <= vec.len(v) {
-    ghost let lo = vec.len_nonneg(out);
     if vec.len(out) < vec.len(v) {
       let x = clone(v[vec.len(out)]);
       continue(vec.push(out, x))

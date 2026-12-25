@@ -28,9 +28,6 @@ type press.Page : Own {
   ),
 } derive (free)
 
-// A program that the playground offers.
-type press.Example : Own { example(name: Str, file: Str) } derive (free)
-
 // A part of the agent guide that is a file of the skill, and that `vow guide NAME` prints.
 type press.Topic : Own { topic(name: Str, heading: Str, when: Str) } derive (free)
 
@@ -60,8 +57,7 @@ type press.Plan : Own {
   plan(
     // Where the site will be, and the repository, both with a `/` at the end.
     base: Str,
-    code: Str, pages: vec.Vec(press.Page), examples: vec.Vec(press.Example),
-    topics: vec.Vec(press.Topic),
+    code: Str, pages: vec.Vec(press.Page), topics: vec.Vec(press.Topic),
     // The groups whose pages are in llms-full.txt, in their order there.
     full: vec.Vec(Str),
     docs: vec.Vec(press.Document),
@@ -509,7 +505,7 @@ proc press.check_pages(ref pages: vec.Vec(press.Page), wrong: vec.Vec(Str)) -> v
 proc press.plan(ref list: Str) -> press.Plan {
   match toml.parse(list) {
     error(e) => press.Plan.plan(
-      "", "", vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), intmap.new(i64),
+      "", "", vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), intmap.new(i64),
       intmap.new(Str),
       vec.push(Str, vec.new(), press.join("site/pages.toml: ", toml.message(list, e)))
     ),
@@ -517,10 +513,6 @@ proc press.plan(ref list: Str) -> press.Plan {
       let base = toml.str(v, "base", "");
       let code = toml.str(v, "code", "");
       let pages = toml.items(v, "page", press.page_of);
-      let examples = toml.items(
-        v, "example",
-        fn(ref x) => press.Example.example(toml.str(x, "name", ""), toml.str(x, "file", ""))
-      );
       let topics = toml.items(
         v, "topic",
         fn(ref x) => press.Topic.topic(
@@ -532,9 +524,7 @@ proc press.plan(ref list: Str) -> press.Plan {
       let read(docs, wrong) = press.read_docs(pages, press.check_pages(pages, vec.new()));
       let parts(parts, owners, wrong) = press.inherit(press.claims(pages, docs, wrong), docs);
       let anchors = press.place_all(pages, docs, parts, owners);
-      press.Plan.plan(
-        base, code, pages, examples, topics, full, docs, parts, owners, anchors, wrong
-      )
+      press.Plan.plan(base, code, pages, topics, full, docs, parts, owners, anchors, wrong)
     },
   }
 }

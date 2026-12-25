@@ -17,6 +17,7 @@ own document:
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
+| [`UI.md`](UI.md) | interfaces from controls, and tests of them |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
@@ -336,7 +337,8 @@ and `needs` come after `where`. An `extern proc` has none: the host does not kno
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
 first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
 that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
-result type. This is read from the text of the declaration; what `needs`
+result type. A `fn` that is another name for a type which shows all its parameters, such as
+`fn map.Map(V: Own) -> Own { table.Table(Str, V) }`, shows them, too. This is read from the text of the declaration; what `needs`
 adds (5.10) does not count. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
@@ -419,7 +421,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
 ### 4.3 Packages
 
@@ -1061,7 +1063,7 @@ this form, which has exactly one arm per constructor, in any order, each binding
 - `s` must have a data type `D(args)` after normalisation.
 - Field binders take the multiplicity of the field. With `with h`, the arm also binds
   `ghost h : Eq(D(args), s, D.c(args, x1, .., xk))` after the fields. A match on a variable binds
-  this equation without a name when the program gives none, for `auto` (8.2); so does one on a
+  this equation without a name when the program gives none, for `auto` (8.2); so does one on a call, on `v[i]` and on a
   `Bool`. The exception is `match x { c(a, b) => a }`, which is the place `x.a` (7.3).
 - **Result type.** With `returns T`, the motive is `T` with `z` bound to the scrutinee (`as z` is
   optional and only meaningful with `returns`); arm `c` is checked against
@@ -1475,11 +1477,11 @@ without the results of the branches before it.
 must be checked against a known goal. The goal and every hypothesis in scope are put in normal
 form. A **fact** is an equation or comparison of `i64` terms (`Eq(Bool, c, true)`,
 `Eq(Bool, c, false)` with `c` made of `i64.eq`, `i64.lt`, `i64.le`, `&&`, `||` and `!`, or
-`Eq(i64, a, b)`), and an equation of `Bool`s. A goal of type `Eq(Bool, ..)` or `Eq(i64, ..)` whose
-two sides are definitionally equal is accepted and elaborated to `refl` without the solver (so
-every true fact about literals: `0 <= 4`); a false one is `E2034`. A goal that is not a fact is
-`E2034`; one the solver cannot prove is `E2035` and lists the goal, the facts and, when it finds
-one, a counterexample.
+`Eq(i64, a, b)`), and an equation of `Bool`s. A goal whose two sides are definitionally equal is
+accepted and elaborated to `refl` without the solver (so every true fact about literals: `0 <= 4`).
+What the solver does not prove, laws (8.2) and then a search (8.3) may. A goal that is not proved is
+`E2035` when it is a fact, which lists the goal, the facts and, when it finds one, a counterexample,
+and `E2034` when it is an equation of another type, or something else.
 
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of
@@ -1490,7 +1492,7 @@ names it; `auto` uses it anyway).
 
 | It decides over | |
 |---|---|
-| Sums and products | every rearrangement, modulo 2^64: `g * (a + b) == g * a + g * b` |
+| Sums and products | every rearrangement, modulo 2^64: `g * (a + b) == g * a + g * b`; and what is a sum of multiples of the equations in scope |
 | Bounds of a product | from proved bounds of its factors. It never assumes that a product does not wrap |
 | `i64.div`, `i64.rem` | by a literal, and by a divisor that is shown to be positive. For `q`, `r` of `a` by `d`: `a == d * q + r`, `\|r\| < \|d\|`, the sign of `r` that of `a` |
 | `if` between numbers | `min`, `max`, `abs`, saturation, tables of values: the cases that matter, also of several `if`s at once |
@@ -1508,8 +1510,8 @@ fn slot(hash: i64, size: i64) -> 0 <= i64.rem(i64.and(hash, 9223372036854775807)
 fn nibbles(b: i64) -> Eq(i64, i64.or(i64.shl(i64.shr_u(b, 4), 4), i64.and(b, 15)), b) where 0 <= b && b < 256 { auto }
 ```
 
-It does not: use induction, open a recursive function, know anything about division by a number
-that may be negative, or find a case split for products of three unknowns. Its work is counted in
+The solver does not know anything about division by a number that may be negative, or find a case split for products of
+three unknowns. Its work is counted in
 steps, so it always ends, within a fraction of a second; when it stops for that reason the
 diagnostic says so, and a `ghost let` with a step in between helps. Facts that do not matter may
 be in scope: they only cost steps. That the proof does not matter is sound because `Eq(Bool, a, b)`
@@ -1545,18 +1547,70 @@ laws for it. Other lemmas are brought into scope with `ghost let _ = lemma(..);`
 fn clamp(x: i64, n: i64) -> i64 { if x < 0 || n <= 0 { 0 } else if x < n { x } else { n - 1 } }
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
 
-fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {
-  ghost let _ = half.unfold(n);
-  if n <= 1 { auto } else {
-    ghost let _ = half_lo(n - 2);
-    auto
-  }
-}
+// By induction on `n` (8.3).
+fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) { auto }
 
 // `clamp` computes, so nothing has to be said about it; `half` is recursive and has a law.
 fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
   if n <= 0 { 0 } else { a[clamp(half(x), n)] }
 }
+```
+
+### 8.3 Equations, cases and induction
+
+When neither the facts nor the laws prove a goal that is an equation of any type, `auto` searches for a proof:
+
+- **Equations.** What is equal can stand for each other in any call, constructor and field, and also in the bounds proofs that
+  come with an index. Equal constructors have equal fields; different ones prove everything. An `i` and a `j` that the solver
+  proves equal give equal `v[i]` and `v[j]`.
+- **Unfolding.** A call computes when it is known what its `match` or `if` looks at, also for a function with `decreases`.
+- **Cases.** An open `if` or `match` in the goal is looked at in each of its cases.
+- **Lemmas.** Of every function `f` in the goal or the facts, the lemmas `f_..` whose result is an equation are used, where a law
+  may be declared (8.2). Their arguments are found by comparing a call in the lemma with those that are there, and their
+  conditions have to follow. A parameter or a field of the type `(ghost k: i64) -> p(k)` is used like a lemma. For two values of a type
+  `D`, or of `m.D`, the lemma `D.ext` or `m.ext` that says when they are equal is: `vec.ext` for vectors.
+- **Induction.** The body of a lemma may use the lemma for something smaller: a part of the argument that a function in its
+  result recurses on, or arguments for which the measure of such a function decreases.
+
+```vow
+type Nat { zero, succ(n: Nat) }
+type Steps { done, step(at: i64, rest: Steps) }
+
+fn add(a: Nat, b: Nat) -> Nat { match a { zero => b, succ(k) => Nat.succ(add(k, b)) } }
+fn add_zero(a: Nat) -> Eq(Nat, add(a, Nat.zero), a) { auto }
+fn add_succ(a: Nat, b: Nat) -> Eq(Nat, add(a, Nat.succ(b)), Nat.succ(add(a, b))) { auto }
+fn add_comm(a: Nat, b: Nat) -> Eq(Nat, add(a, b), add(b, a)) { auto }
+
+fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) + n } }
+fn sum_is(n: i64) -> Eq(i64, 2 * sum(n), n * (n + 1)) where 0 <= n { auto }
+
+fn count(s: Steps) -> i64 { match s { done => 0, step(_, r) => count(r) + 1 } }
+fn onto(s: Steps, t: Steps) -> Steps { match s { done => t, step(a, r) => onto(r, Steps.step(a, t)) } }
+fn onto_count(s: Steps, t: Steps) -> Eq(i64, count(onto(s, t)), count(s) + count(t)) { auto }
+fn same(ghost v: Array(Nat, 8), i: i64, j: i64) -> Eq(Nat, v[i], v[j]) where 0 <= i, i < 8, i <= j, j <= i { auto }
+```
+
+A lemma has to say enough for its own induction. `auto` does not find that `count(onto(s, Steps.done))` is `count(s)`, because the case of
+a step is about another list than `Steps.done`: it proves the statement about every `t`, `onto_count`, and then uses that.
+In the same way `add_comm` needs `add_zero` and `add_succ` in front of it.
+
+The proof is a term of the language with `Eq.elim`, `match` and calls, which stands in the place of `auto` in the elaborated
+program, and both checkers check it like a proof that was written. A lemma that is proved by induction is a recursive function
+like any other, with its check of termination. So the search is not trusted.
+
+Its limits count steps, not time, so the answer is the same on every machine: 8 rounds, 32 cases of which 4 are inside each other, 64
+uses of lemmas and 64 unfolded calls in one case, and the work of one search. A search also stops after a few questions that the solver
+does not settle. The searches of a declaration that find nothing share one amount of work, about 0.2 s; those that find a proof do not count.
+A proof that is cut off by one of these needs a `ghost let` with a step in between, or a lemma.
+
+A message says small values for which the goal is false, computed also through functions with `decreases`. It does so only if every fact
+in scope was computed for them too and holds. Where the solver alone has values, the message says that it cannot exclude them, and which fact
+it did not look at. Otherwise there is the case that is left, and a lemma to write, if the goal follows from it and no values refute it:
+
+```text
+error[E2035]: the arithmetic solver could not prove `h`, argument 3 of `need`
+  = goal: count(app(a, b)) == count(a) + count(b)
+  = hint: declare this lemma before, which `auto` proves and then uses here: `fn count_app(ghost a: Steps, ghost b: Steps) -> ..`
 ```
 
 ## 9. Runtime and targets
@@ -1731,9 +1785,9 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
-vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
+vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
          [--no-cache] [--no-recheck] [--no-opt]
@@ -2097,7 +2151,7 @@ code is missing here):
 | `E2031` | A loop outside a proc body, in ghost code, inside a lambda, or not where a proc call may appear |
 | `E2032` | A continue or break that is not in tail position of a loop body, or a loop-body tail that is neither |
 | `E2033` | A continue whose number of arguments differs from the number of loop variables |
-| `E2034` | An auto whose goal is unknown or is not an arithmetic fact |
+| `E2034` | An auto whose goal is unknown, or is no arithmetic fact and was not proved |
 | `E2035` | An auto goal the arithmetic solver could not prove; lists the goal and the facts available |
 | `E2036` | A decreases clause on a proc, or a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
@@ -2243,8 +2297,8 @@ code is missing here):
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
   numbers of any size), no characters (a byte is an `i64`), no Unicode type.
-- In `auto`: induction, recursive functions, division by a number that may be negative, products
-  of three unknowns. Floats are opaque to proofs.
+- In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
+  negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
 - Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
 

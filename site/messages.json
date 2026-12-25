@@ -20,8 +20,12 @@
   "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one"
  },
  {
+  "program": "type Shape { dot, square(side: i64) }\nfn unit() -> Shape { square(1) }",
+  "message": "prog.vow:2:22: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n2 | fn unit() -> Shape { square(1) }\n  |                      ^^^^^^\n  = hint: in an expression a constructor has its type in front: `Shape.square`"
+ },
+ {
   "program": "fn sum_to(n: i64) -> i64 {\n  loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n}",
-  "message": "prog.vow:2:3: error[E1010]: loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`\n  |\n2 |   loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n  |   ^^^^"
+  "message": "prog.vow:2:3: error[E1010]: loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`\n  |\n2 |   loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n  |   ^^^^\n  = hint: write `proc` instead of `fn`: only a proc may loop and call procs; then its callers are procs, too"
  },
  {
   "program": "fn area(width: i64, height: i64) -> i64 { width * ? }",
@@ -30,6 +34,14 @@
  {
   "program": "fn label(n: i64) -> Str { Str.concat(\"no. \", n) }",
   "message": "prog.vow:1:46: error[E2002]: type mismatch\n  |\n1 | fn label(n: i64) -> Str { Str.concat(\"no. \", n) }\n  |                                              ^\n  = expected: Str\n  = actual: i64\n  = hint: `Str.from_i64` converts it\n  = argument 2 is for the parameter `ref b: Str` of `Str.concat(a: Str, ref b: Str) -> Str`"
+ },
+ {
+  "program": "import \"std/option.vow\";\n\nfn nothing() -> option.Option(i64) { option.Option.none }",
+  "message": "prog.vow:3:38: error[E2002]: type mismatch\n  |\n3 | fn nothing() -> option.Option(i64) { option.Option.none }\n  |                                      ^^^^^^^^^^^^^^^^^^\n  = expected: option.Option(i64)\n  = actual: (ghost T: Type) -> option.Option(T)\n  = hint: write `option.Option.none()`; the type follows from the one that is expected"
+ },
+ {
+  "program": "type Colour { red, green }\n\nfn is_red(c: Colour) -> Bool { c == Colour.red }",
+  "message": "prog.vow:3:32: error[E2002]: type mismatch\n  |\n3 | fn is_red(c: Colour) -> Bool { c == Colour.red }\n  |                                ^\n  = expected: i64\n  = actual: Colour\n  = hint: `==` is for numbers; `derive (eq)` after a type `T` writes `T.eq(a, b)`, and `match` looks at one value"
  },
  {
   "program": "fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }",
@@ -108,8 +120,8 @@
   "message": "prog.vow:1:48: error[E2002]: type mismatch\n  |\n1 | fn one_and_one() -> Eq(f64, 1.0 +. 1.0, 2.0) { refl(f64, 2.0) }\n  |                                                ^^^^^^^^^^^^^^\n  = expected: Eq(f64, 1.0 +. 1.0, 2.0)\n  = actual: Eq(f64, 2.0, 2.0)"
  },
  {
-  "program": "import \"std/fs.vow\";\n\nproc leak(ref path: Str) -> i64 {\n  match fs.open(path) {\n    error(code) => code,\n    ok(h) => 0,\n  }\n}",
-  "message": "prog.vow:6:5: error[E2503]: `h` is never consumed\n  |\n6 |     ok(h) => 0,\n  |     ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 6:14\n  = hint: close it with `io.close`, return it or pass it on"
+  "program": "import \"std/fs.vow\";\n\nproc leak(ref path: Str) -> i64 {\n  match fs.open(path) { error(code) => code, ok(h) => 0 }\n}",
+  "message": "prog.vow:4:46: error[E2503]: `h` is never consumed\n  |\n4 |   match fs.open(path) { error(code) => code, ok(h) => 0 }\n  |                                              ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 4:55\n  = hint: close it with `io.close`, return it or pass it on"
  },
  {
   "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",
@@ -158,6 +170,22 @@
  {
   "program": "// The first byte of a text.\nfn first(ref s: Str) -> i64 { s[0] }\n\nproc main() {\n  print_line(first(\"abc\"));\n}",
   "message": "prog.vow:2:33: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n2 | fn first(ref s: Str) -> i64 { s[0] }\n  |                                 ^\n  = goal: 0 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when Str.len(s) = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "import \"std/ui/valid.vow\";\n\ntype Order : Own { order(mail: valid.Text(valid.is_mail), cups: valid.Within(1, 6)) }\n\nfn order(mail: Str) -> Order { Order.order(mail, valid.Within.within(2)) }",
+  "message": "prog.vow:5:44: error[E2002]: type mismatch\n  |\n5 | fn order(mail: Str) -> Order { Order.order(mail, valid.Within.within(2)) }\n  |                                            ^^^^\n  = expected: valid.Text(valid.is_mail)\n  = actual: Str\n  = argument 1 is for the parameter `mail: valid.Text(valid.is_mail)` of `Order.order(mail: valid.Text(valid.is_mail), cups: valid.Within(1, 6))`"
+ },
+ {
+  "program": "import \"std/ui/valid.vow\";\n\nfn cups(n: i64) -> valid.Within(1, 6) { valid.Within.within(n) }",
+  "message": "prog.vow:3:62: error[E2035]: the arithmetic solver could not prove `lo`, argument 4 of `valid.Within.within`, which was left out\n  |\n3 | fn cups(n: i64) -> valid.Within(1, 6) { valid.Within.within(n) }\n  |                                                              ^\n  = goal: 1 <= n\n  = the goal is false when n = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "import \"std/ui/kit.vow\";\n\ntype Msg { close }\n\nfn show(d: draw.Draw(Msg)) -> draw.Draw(Msg) {\n  kit.dialog(d, \"leave\", \"Cross the guest off?\", fn(d) => kit.prose(d, \"The cups are free again.\"))\n}",
+  "message": "prog.vow:6:14: error[E2002]: type mismatch\n  |\n6 |   kit.dialog(d, \"leave\", \"Cross the guest off?\", fn(d) => kit.prose(d, \"The cups are free again.\"))\n  |              ^\n  = expected: Type\n  = actual: draw.Draw(Msg)\n  = argument 1 is for the parameter `ghost M: Type` of `kit.dialog(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, out: M, inside: draw.Draw(M) -> draw.Draw(M)) -> draw.Draw(M)`\n  = hint: the call gives 4 of 6 arguments: give all of them, or leave out all of those at the start that the others say"
+ },
+ {
+  "program": "import \"std/ui/kit.vow\";\n\ntype Msg { add, close }\n\nfn after(n: i64, m: Msg) -> i64 { match m { add => n + 1 } }",
+  "message": "prog.vow:5:35: error[E2017]: missing arm for `close`\n  |\n5 | fn after(n: i64, m: Msg) -> i64 { match m { add => n + 1 } }\n  |                                   ^^^^^^^^^^^^^^^^^^^^^^^^\n  = add the arm `close => ..`; after a `let`, `else { close => .. }`"
  },
  {
   "program": "fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }",

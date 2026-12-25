@@ -1,0 +1,79 @@
+// `std/sums.vow` against the order of additions that it promises, for every length from 0 to 40, on numbers whose sum depends on
+// the order.
+
+import "std/sums.vow";
+
+// Numbers of very different sizes, some negative.
+fn number(k: i64) -> f64 {
+  let x = f64.from_i64(i64.rem(k * 7919 + 13, 1009) - 400) /. 7.0;
+  if i64.rem(k, 5) == 3 { x *. 1.0e12 } else { x }
+}
+
+fn second(k: i64) -> f64 { number(k + 100) /. 3.0 }
+
+// Element `k` of those that are added.
+fn term(k: i64, product: Bool) -> f64 { if product { number(k) *. second(k) } else { number(k) } }
+
+// The sum of the elements `k`, `k + 8`, .. below `end`, one after the other.
+proc every_eighth(k: i64, end: i64, product: Bool) -> f64 {
+  loop (k: i64 = k, s: f64 = 0.0) -> f64 {
+    if k < end { continue(k + 8, s +. term(k, product)) } else { break(s) }
+  }
+}
+
+proc wanted(n: i64, product: Bool) -> f64 {
+  let end = n - i64.rem(n, 8);
+  let a = every_eighth(0, end, product) +. every_eighth(4, end, product);
+  let b = every_eighth(2, end, product) +. every_eighth(6, end, product);
+  let c = every_eighth(1, end, product) +. every_eighth(5, end, product);
+  let d = every_eighth(3, end, product) +. every_eighth(7, end, product);
+  loop (k: i64 = end, s: f64 = a +. b +. (c +. d)) -> f64 {
+    if k < n { continue(k + 1, s +. term(k, product)) } else { break(s) }
+  }
+}
+
+proc filled(n: i64, shift: Bool) -> vec.Vec(f64) {
+  loop (k: i64 = 0, v: vec.Vec(f64) = vec.new()) -> vec.Vec(f64) {
+    if k < n {
+      continue(k + 1, vec.push(v, if shift { second(k) } else { number(k) }))
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc array_of(n: i64, shift: Bool, ghost pos: 0 <= n) -> Array(f64, n) {
+  loop (k: i64 = 0, a: Array(f64, n) = Array.new(n, 0.0)) -> Array(f64, n) where 0 <= k {
+    if k < n {
+      continue(k + 1, Array.set(a, k, if shift { second(k) } else { number(k) }))
+    } else {
+      break(a)
+    }
+  }
+}
+
+fn same(a: f64, b: f64) -> i64 { if f64.to_bits(a) == f64.to_bits(b) { 0 } else { 1 } }
+
+proc test.every_length() -> Bool {
+  let bad = loop (n: i64 = 0, bad: i64 = 0) -> i64 where 0 <= n {
+    if n <= 40 {
+      let v = filled(n, false);
+      let w = filled(n + 3, true);
+      let a = array_of(n, false);
+      let b = array_of(n, true);
+      let sum = wanted(n, false);
+      let dot = wanted(n, true);
+      let bad = bad + same(sums.vec(v), sum) + same(sums.array(a), sum) + same(sums.dot(a, b), dot);
+      // The second vector is longer, and then the first one.
+      let bad = bad + same(sums.vec_dot(v, w), dot) + same(sums.vec_dot(w, v), dot);
+      vec.drop(v);
+      vec.drop(w);
+      Array.drop(a);
+      Array.drop(b);
+      continue(n + 1, bad)
+    } else {
+      break(bad)
+    }
+  };
+  bad == 0
+}
