@@ -97,13 +97,17 @@ pub struct Report {
 }
 
 impl Report {
-    /// For a checked program built for `target`, a native one. One without a `main` that exports functions is a library for C.
-    pub fn of(checked: &Checked, target: Target) -> Result<Report, Vec<Diag>> {
+    /// For a checked program built for `target`, a native one. One without a `main` that exports functions is a library for C. `window`: it
+    /// is a page with its window, from what `load::load_window` gave; its `main` is what `vow build --window` starts.
+    pub fn of(checked: &Checked, target: Target, window: bool) -> Result<Report, Vec<Diag>> {
         let env = checked.checker.env();
         let options = vow_backend::Options::default();
         let functions = if env.decl("main").is_none() { library_functions(&vow_lower::interface(env)) } else { Vec::new() };
-        if functions.is_empty() {
-            let (program, nesting) = vow_lower::lower_counted(env, target.backend())?;
+        if window || functions.is_empty() {
+            let (program, nesting) = match window {
+                true => vow_lower::lower_tests_counted(env, &[crate::load::WINDOW_START], 0, 1)?,
+                false => vow_lower::lower_counted(env)?,
+            };
             let (_, used) = crate::emit_native(checked, program.clone(), &nesting, target, &options)?;
             return Ok(Report::new(checked, target, &program, &nesting, &used, &[]));
         }

@@ -95,7 +95,7 @@ use crate::stack::{self, Frames, Native, Nested, StackUse};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, slp, split, vector, x86c, x86mac, BackendError, Options, Vectors};
+use crate::{foreign, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -1685,6 +1685,7 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                     RtFn::Sys(op) => self.rt.io.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };
@@ -2184,6 +2185,7 @@ pub(crate) fn emit(
 ) -> Result<Native, BackendError> {
     let library = options.library.as_ref();
     mopt::start_checks();
+    symbols::restart();
     let uses = validated.uses;
     let mut records = Records::new(program, &validated.layout);
     if mac.is_some() {
@@ -2350,6 +2352,7 @@ pub(crate) fn emit(
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
+            let start = asm.code.len();
             asm.bind(label.unwrap_or(func_labels[i]));
             if let (Some(to), None) = (second, label) {
                 enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
@@ -2360,8 +2363,9 @@ pub(crate) fn emit(
             destroys[i] = CALLER_SAVED;
             let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
             let made = (&mut asks[..], &mut destroys[..], &mut frames);
-            function(f, frame, vex, options.bounds_checks, made, i, &func_labels, &kernels, rt, &mut asm, origin)
+            let on_stack = function(f, frame, vex, options.bounds_checks, made, i, &func_labels, &kernels, rt, &mut asm, origin)
                 .map_err(|e| in_func(program, i, e))?;
+            symbols::function(program, i, start, asm.code.len(), on_stack);
             destroyed |= destroys[i];
         }
         destroys[i] = destroyed;
@@ -2455,7 +2459,7 @@ fn function(
     rt: Runtime,
     asm: &mut Asm,
     origin: u64,
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
@@ -2638,7 +2642,7 @@ fn function(
     gen.generate(&cfg, &order, &aligned);
     gen.a.flush(asm, origin);
     destroys[index] = writes & CALLER_SAVED;
-    Ok(())
+    Ok(8 * slots)
 }
 
 // ---------------------------------------------------------------------------------------

@@ -31,6 +31,8 @@ pub(crate) fn scalar(program: &Program) -> Option<Program> {
     let record = |name: &str, field: Ty| TypeDef { name: name.into(), ctors: vec![CtorDef { name: "of".into(), fields: vec![field; 2] }] };
     p.types.iter_mut().flat_map(|t| &mut t.ctors).flat_map(|c| &mut c.fields).for_each(|t| *t = retype(*t));
     p.types.splice(0..0, [record("V128", Ty::I64), record("V256", Ty::Data(NARROW))]);
+    // A function of C can give several numbers at once.
+    p.imports.iter_mut().for_each(|i| i.ret = retype(i.ret));
     let words = Words::of(program);
     let mut made = Made { ids: HashMap::new(), funcs: Vec::new(), first: p.funcs.len() as u32, words: &words };
     for (id, f) in p.funcs.iter_mut().enumerate() {

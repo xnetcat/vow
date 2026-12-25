@@ -70,6 +70,7 @@ mod a64opt;
 mod a64par;
 mod a64rt;
 mod a64twins;
+pub mod abi;
 mod cabi;
 mod check;
 mod elf;
@@ -93,12 +94,14 @@ mod ra;
 mod range;
 mod recent;
 mod resources;
+mod same;
 pub mod schedule;
 mod simd;
 mod slp;
 mod split;
 pub mod stack;
 mod strength;
+pub mod symbols;
 mod thin;
 mod threads;
 mod unroll;
@@ -296,6 +299,12 @@ pub struct Options {
     /// need one ([`stack`]). A number that is too small is no danger: the program may end as one does that
     /// overflows its stack.
     pub nested: Vec<u64>,
+    /// In WebAssembly, the program counts what it does, and calls the import `vow.tick` now and then, which can
+    /// end it (`wasmopt/turns.rs`): nothing else can, on the thread where it runs. Always so in a module with threads.
+    pub stoppable: bool,
+    /// In WebAssembly, the smallest module instead of the fastest: no copies of loops, no loops in vector
+    /// instructions, and few functions inlined.
+    pub small: bool,
     /// The program is a library for C, whose functions are those that its import [`vow_ir::foreign::LIBRARY`] gets, and the
     /// result is this kind of file. Not for macOS on Intel, whose programs need addresses that a library cannot have.
     pub library: Option<Library>,
@@ -329,6 +338,8 @@ impl Default for Options {
             deletes_itself: false,
             threads: false,
             nested: Vec::new(),
+            stoppable: false,
+            small: false,
             library: None,
         }
     }
@@ -400,9 +411,11 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
         if in_halves.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
-        if validated.uses.threads() || validated.uses.sync {
+        let threads = validated.uses.threads() || validated.uses.sync;
+        if threads {
             check::names_for_threads(program)?;
         }
+        validated.uses.turns = options.stoppable || threads;
         if options.optimize {
             match optimizing_wasm(program, &validated, options, wasm::emit) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
@@ -422,7 +435,7 @@ fn optimizing_wasm(
     options: &Options,
     instead: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
-    let Some((optimized, mut v, _)) = optimized(program, validated, Target::Wasm)? else {
+    let Some((optimized, mut v, _)) = optimized(program, validated, Target::Wasm, options.small)? else {
         return wasmopt::emit(program, validated, options);
     };
     // The module keeps the interface of the program as written: the builtin imports and the
@@ -438,12 +451,18 @@ fn optimizing_wasm(
 /// emitter. For tests: a program that is not optimised is slow, not wrong.
 #[doc(hidden)]
 pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
+    optimized_wasm_with(program, &Options { bounds_checks, ..Options::default() })
+}
+
+/// The same with other options.
+#[doc(hidden)]
+pub fn optimized_wasm_with(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
-        let validated = check::validate_for(program, Target::Wasm)?;
-        let options = Options { optimize: true, bounds_checks, ..Options::default() };
-        optimizing_wasm(program, &validated, &options, |_, _| Err(BackendError::limit("no other emitter")))
+        let mut validated = check::validate_for(program, Target::Wasm)?;
+        validated.uses.turns = options.stoppable;
+        optimizing_wasm(program, &validated, options, |_, _| Err(BackendError::limit("no other emitter")))
     })
 }
 
@@ -504,7 +523,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         }
         foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
-            let result = match optimized(program, &validated, target)? {
+            let result = match optimized(program, &validated, target, false)? {
                 Some((optimized, v, origin)) => arm(origin, &|n| a64opt::emit(&optimized, &v, options, way, n)),
                 None => arm(as_given(program), &|n| a64opt::emit(program, &validated, options, way, n)),
             };
@@ -559,7 +578,7 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<N
         }
         foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
-            let result = match optimized(program, &validated, target)? {
+            let result = match optimized(program, &validated, target, false)? {
                 Some((optimized, v, origin)) => intel(origin, &|n| x86opt::emit(&optimized, &v, options, mac, n)),
                 None => intel(as_given(program), &|n| x86opt::emit(program, &validated, options, mac, n)),
             };
@@ -604,7 +623,11 @@ fn without_vectors<T>(
     emit: impl FnOnce(&Program, &check::Validated) -> Result<T, BackendError>,
 ) -> Result<T, BackendError> {
     match if validated.uses.simd { simd::scalar::scalar(program) } else { None } {
-        Some(plain) => emit(&plain, &check::validate_for(&plain, target)?),
+        Some(plain) => {
+            let mut v = check::validate_for(&plain, target)?;
+            v.uses.turns = validated.uses.turns;
+            emit(&plain, &v)
+        }
         None => emit(program, validated),
     }
 }
@@ -619,8 +642,10 @@ fn optimized(
     program: &Program,
     validated: &check::Validated,
     target: Target,
+    small: bool,
 ) -> Result<Option<(Program, check::Validated, Vec<u32>)>, BackendError> {
     let small = match target {
+        Target::Wasm if small => opt::INLINE_SMALLEST,
         Target::Wasm => opt::INLINE_SMALL_WASM,
         Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos | Target::X86_64Macos => opt::INLINE_SMALL,
     };

@@ -1,0 +1,61 @@
+// `std/deflate.vow` below the formats: every level, and data that goes on after what was packed before.
+import "std/deflate.vow";
+import "std/gzip.vow";
+
+fn noise(n: i64, x: i64, out: Str) -> Str decreases n {
+  if 0 < n {
+    let x = x * 6364136223846793005 + 1442695040888963407;
+    let out = std.push_i64(out, i64.and(i64.shr_u(x, 40), 4095));
+    noise(
+      n - 1, x, if i64.and(x, 12582912) == 0 { text.push_byte(out, i64.shr_u(x, 50)) } else { out }
+    )
+  } else {
+    out
+  }
+}
+
+proc comes_back(packed: Str, ref s: Str) -> Bool {
+  let good = match gzip.inflate(packed, Str.len(s)) {
+    ok(r) => {
+      let good = Str.eq(r, s);
+      Str.drop(r);
+      good
+    },
+    too_long => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(packed);
+  good
+}
+
+// A higher level is not longer by more than one percent.
+proc test.levels() -> Bool {
+  let s = noise(60000, 3, "");
+  let good = loop (level: i64 = 0, least: i64 = 1000000000) -> Bool {
+    if level <= 10 {
+      let p = deflate.push("", s, level);
+      let n = Str.len(p);
+      if comes_back(p, s) && n < least + i64.div(least, 100) {
+        continue(level + 1, if n < least { n } else { least })
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  };
+  Str.drop(s);
+  good
+}
+
+proc test.fixed_and_stored() -> Bool {
+  let short = deflate.push("", "abcabc", 6);
+  let none = deflate.push("", "", 1);
+  let small = Str.len(short) <= 8 && Str.len(none) == 2;
+  let one = comes_back(short, "abcabc");
+  let two = comes_back(none, "");
+  small && one && two
+}

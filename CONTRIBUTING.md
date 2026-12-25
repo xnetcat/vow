@@ -18,7 +18,7 @@ cannot do, such as `ulimit -v` on macOS, is skipped and says so. The tests use
 
 | Tool | For | Without it |
 |---|---|---|
-| Node 22 | running WebAssembly | those tests fail; the web tests skip |
+| Node 22; 22.15 for zstd | running WebAssembly, comparing `std/` with other programs | those tests fail; the web tests skip, and before 22.15 the comparison of zstd |
 | Bun, Deno | programs with threads as WebAssembly, which run in Node, too | left out |
 | Git | tests of git packages | they fail |
 | `openssl`, version 3 or later | TLS and certificates | their tests fail |
