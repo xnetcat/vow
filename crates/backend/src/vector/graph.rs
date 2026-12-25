@@ -601,7 +601,11 @@ impl Reader<'_> {
         let (mut found, mut k) = (vec![a], 0);
         while let Some(&n) = found.get(k).filter(|n| b != TRUE && **n != b) {
             if let Node::And(p, q) = self.get(n) {
-                [p, q].into_iter().for_each(|n| if !found.contains(&n) { found.push(n) });
+                [p, q].into_iter().for_each(|n| {
+                    if !found.contains(&n) {
+                        found.push(n)
+                    }
+                });
             }
             k += 1;
         }
