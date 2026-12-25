@@ -327,8 +327,8 @@ fn third(v: simd.i32x4, x: i64) -> Eq(
 ```
 
 For a search there are theorems that need no table: `no_byte` (the mask is 0, so the byte is none of the 16), `first_byte` (else `i64.ctz` of the
-mask is where it is) and `no_byte_before` (and it is not before that). They are there for `simd.u8x16` and `simd32.u8x32`. Here the type of the
-result says that the search finds the first place:
+mask is where it is) and `no_byte_before` (and it is not before that). For 16 bytes they start with `simd.u8x16.`, for 32
+with `simd.u8x32.`. Here the type of the result says that the search finds the first place:
 
 ```vow
 import "std/laws/simd.vow";
