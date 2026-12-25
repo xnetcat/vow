@@ -109,6 +109,7 @@ those that did least in the moment before.
   and freed by several threads (a fork at each of its first levels), and then many small ones
   are, each by one.
 - `threads/mandelbrot` is a loop over rows that take very different times.
+- `threads/blocks` gives buffers of 1 to 32 KB back and takes new ones, on every thread at the same time (not in C#).
 - `threads/start` and `threads/pingpong` are only in Vow, to compare its WebAssembly modules with the native program:
   one thread is started and heard from, and two threads hand a number to and fro 100,000 times over two channels, so that at
   each step one of them waits for the other.

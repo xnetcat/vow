@@ -83,7 +83,7 @@ links. The order within a part is not a schedule.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.
-- **Threads allocate large blocks under one lock**, and `trees` gains less from four processors than C
-  and Rust do.
+- **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
+- **Memory that a program has freed stays with it** until it ends, and is not given back to the system.
 - **`view` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs; a way to skip unchanged parts does not exist.

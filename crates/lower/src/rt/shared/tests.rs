@@ -236,6 +236,8 @@ fn check_heap(mem: &[u8], threads: i64) {
             assert_eq!(word(mem, a + STORED + size), 0, "a batch is left in the store");
         }
         assert_eq!(word(mem, a + REGION_AT), 0, "a region is left");
+        assert_eq!((word(mem, a + KEPT_BYTES), word(mem, a + KEPT_BLOCKS)), (0, 0), "large blocks are left");
+        assert!((0..KEPT_CLASSES + 3).all(|k| word(mem, a + KEPT + 8 * k) == 0), "a large block is left in a list");
         a = word(mem, a + NEXT);
     }
     // Each thread starts its successor before it gives its area back.
@@ -464,6 +466,9 @@ fn one_thread_at_a_time() {
     for spread in [16, 100, 900, 3000] {
         interpret(&Shape { threads: 3, turns: 1, ops: 3000, slots: 40, fill: 9, one_way: false, spread }, 0);
     }
+    // Some blocks are too large to be kept.
+    const { assert!(40 * 9000 > KEPT_LIMIT) };
+    interpret(&Shape { threads: 3, turns: 1, ops: 300, slots: 20, fill: 9, one_way: false, spread: 9000 }, 0);
 }
 
 #[test]
@@ -490,6 +495,8 @@ fn blocks_that_always_go_one_way() {
     for seed in 0..4 {
         interpret(&Shape { threads: 2, turns: 1, ops: 40_000, slots: 200, fill: 0, one_way: true, spread: 1 }, seed * 55_555);
         interpret(&Shape { threads: 4, turns: 1, ops: 5000, slots: 20, fill: 0, one_way: true, spread: 200 }, seed * 55_555);
+        // Large ones: what the second keeps goes back to the heap.
+        interpret(&Shape { threads: 2, turns: 1, ops: 3000, slots: 60, fill: 0, one_way: true, spread: 3000 }, seed * 55_555);
     }
 }
 
@@ -516,11 +523,13 @@ fn neighbours(turns: i64) -> Program {
     let main = t.reserve();
     let (area, large, free_large, leave) = (t.area(), t.large(), t.free_large(), t.leave());
     let (new, slice, release, list, uncount) = (t.new_region(), t.slice(), t.release(), t.release_list(), t.uncount_record());
+    // From the heap and back to it: `rt.large` would keep the block.
+    let (fresh, give) = (t.fresh_large(), t.give_large());
     let other = t.memo("test.other", |_, me| {
         let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
         let (table, n) = (fb.p(0), fb.p(1));
-        let one = fb.let_(Ty::I64, call(large, vec![int(2000)]), |fb, p| {
-            let gone = call(free_large, vec![p.clone(), size_of(prim(PrimOp::LoadWord, vec![sub(p, int(8))]))]);
+        let one = fb.let_(Ty::I64, call(fresh, vec![call(area, vec![]), int(2000)]), |fb, p| {
+            let gone = call(give, vec![p.clone(), size_of(prim(PrimOp::LoadWord, vec![sub(p, int(8))]))]);
             fb.seq(gone, call(me, vec![table.clone(), sub(n.clone(), int(1))]))
         });
         let done = vec![call(leave, vec![]), prim(PrimOp::StoreWord, vec![table.clone(), int(1)])];
@@ -646,6 +655,7 @@ fn native(s: &Shape, runs: usize) {
 
 #[test]
 fn native_threads() {
+    native(&Shape { threads: 4, turns: 1, ops: 20_000, slots: 60, fill: 9, one_way: false, spread: 9000 }, 2);
     for spread in [16, 100, 900, 3000] {
         native(&Shape { threads: 4, turns: 1, ops: 100_000, slots: 300, fill: 9, one_way: false, spread }, 4);
         native(&Shape { threads: 4, turns: 1, ops: 100_000, slots: 100, fill: 0, one_way: true, spread }, 2);
@@ -700,4 +710,51 @@ fn small_blocks_are_cleared_whatever_their_header_says() {
         let mut it = Interpreter::new(&p).expect("valid program");
         assert_eq!(it.run_main().expect("runs"), Exit::Return(0), "{bytes} bytes");
     }
+}
+
+/// Every block in a list of kept ones is as large as any request that looks there, and a request is rounded up by
+/// less than an eighth: for all sizes.
+#[test]
+fn the_classes_of_large_blocks() {
+    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let main = t.reserve();
+    let sizes = t.memo("test.sizes", |_, me| {
+        let mut fb = Fb::new(&[Ty::I64]);
+        let size = fb.p(0);
+        let class = add(kept_class(sub(size.clone(), int(1))), int(1));
+        let one = fb.let_(Ty::I64, class, |fb, k| {
+            fb.let_(Ty::I64, kept_size(k.clone()), |fb, first| {
+                let steps = vec![
+                    check(le(size.clone(), first.clone()), 1),
+                    check(le(mul(first.clone(), int(8)), mul(size.clone(), int(9))), 2),
+                    check(le(int(1), k.clone()), 3),
+                    // The heap may give 16 bytes more.
+                    check(eq(kept_class(first.clone()), k.clone()), 4),
+                    check(eq(kept_class(add(first.clone(), int(16))), k.clone()), 5),
+                    check(eq(kept_class(sub(first, int(16))), sub(k.clone(), int(1))), 6),
+                    check(le(k, int(KEPT_CLASSES)), 7),
+                    check(
+                        if_(
+                            le(int(0), kept_class(size.clone())),
+                            lt(kept_class(size.clone()), int(KEPT_CLASSES)),
+                            Expr::Bool(false),
+                            Ty::Bool,
+                        ),
+                        8,
+                    ),
+                ];
+                fb.seqs(steps, call(me, vec![add(size.clone(), int(16))]))
+            })
+        });
+        fb.finish("test.sizes", Ty::Unit, if_(lt(size, int(KEPT_LIMIT)), one, Expr::Unit, Ty::Unit))
+    });
+    let mut fb = Fb::new(&[]);
+    // `2^k` bytes of a vector are the first size of a class.
+    let exact = (10..18).map(|k| check(eq(kept_size(kept_class(int(str_block(1 << k)))), int(str_block(1 << k))), 9));
+    let body = fb.seqs(exact.chain([call(sizes, vec![int(SMALL_LIMIT)])]).collect(), int(0));
+    t.define(main, fb.finish("main", Ty::I64, body));
+    let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
+    let p = Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: vec![] };
+    vow_backend::validate(&p).expect("a valid program");
+    assert_eq!(Interpreter::new(&p).expect("valid program").run_main().expect("runs"), Exit::Return(0));
 }

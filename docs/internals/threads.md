@@ -74,7 +74,15 @@ blocks. A thread first gets back from it what it put there itself, and what othe
 store holds more than half of the memory in use; so what one thread only allocates and
 another only frees goes round, and the memory of such a pair does not grow. The price of lists that are not shared:
 a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
-and size of block. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
+and size of block.
+
+Blocks from 1 to 256 KiB stay with the thread that frees them, too, in a list for each of 64 classes of sizes, and
+the thread looks there before it goes to the shared heap. A request is rounded up to the size with which a class begins, at most an
+eighth more, so any block of the class will do. A thread keeps at most 4 MiB in this way, or its part of a quarter of the heap if that is more.
+When it has more it gives half of it back in one go, the largest blocks first, and when the heap would have to grow
+for a thread that keeps more than 4 MiB, it gives back all of them before. Larger requests go to the shared heap under the lock. `bench/threads/blocks.vow` replaces buffers of 1 to
+32 KB: on an Apple M4, eight threads take 1.2 times the cycles of one for it, and took 4.6 times as many when
+each of these requests needed the lock. The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
 **Tokens and groups** (`crates/lower/src/rt/task.rs`, which begins with the details; [`../THREADS.md`](../THREADS.md), section 7). A token is a block with a lock, a word that says whether it was stopped, and
