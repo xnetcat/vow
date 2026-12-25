@@ -80,14 +80,12 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
-- **On ARM64 a pair may still be put together from words that the last round stored one by one.** An Apple M4 takes some seven cycles for that.
-  `Slp::carries` looks for a word that comes back to its own place after at most two operations; two that change places in each
-  round, for example, are not found. No program in `bench/` does it.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.
-- **Threads allocate large blocks under one lock**, and `trees` gains less from four processors than C
-  and Rust do.
+- **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
+- **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
+  free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
 - **The controls of `std/ui/` are only on pages.** There is no window of an operating system for them, no first picture from the server, and

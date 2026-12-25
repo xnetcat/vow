@@ -292,7 +292,7 @@ when the proofs are in the cache, most for `gzip` and `regex`, which take 0.4 an
   middle ends with that test, if at least three of four turns that pass it get to the end (in an interpreter, `vm`, most leave
   through a `switch`, and a jump behind the test cost 16%). These change the order of blocks, and only for x86-64.
 - **What a number is that came through a call** (`range/calls.rs`, all targets). The interval of each parameter and result is found from all
-  calls of the program, starting with none and growing until nothing changes, or given up after 8 changes. Only what a
+  calls of the program, starting with none and growing until nothing changes; an end that moved 8 times is given up. Only what a
   division in a loop, or in a function that a loop calls, depends on is looked at. A remainder in `maps` that went through a call is
   known not to be negative, and dividing it needs no repair of the sign.
 - **Short divisions** (`Fun::narrow`). A division by a variable tested when it ran whether both numbers fit in 32 bits. Where

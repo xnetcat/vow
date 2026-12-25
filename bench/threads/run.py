@@ -14,7 +14,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
-APPS = ["trees", "mandelbrot"]
+APPS = ["trees", "mandelbrot", "blocks"]
 CHANNELS = ["start", "pingpong"]
 LANGS = {"vow": "vow", "c": "clang", "rust": "rustc", "cs": "dotnet", "node": "node", "bun": "bun", "deno": "deno"}
 # Vow as WebAssembly: how each engine runs a script.
@@ -22,6 +22,11 @@ ENGINES = {"node": ["node"], "bun": ["bun"], "deno": ["deno", "run", "-A"]}
 HOST = os.path.join(ROOT, "crates", "cli", "tests", "program.mjs")
 
 ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
+
+
+def source_of(app, lang):
+    """The program in C, Rust or C#; not every one is written in each."""
+    return os.path.join(HERE, app) + {"c": ".c", "rust": ".rs", "cs": ".cs"}[lang]
 
 
 def build(app, lang, out):
@@ -113,7 +118,8 @@ def main():
     langs = [lang for lang in args.langs.split(",") if shutil.which(LANGS[lang]) or lang == "vow"]
     results = {}
     for app in args.apps.split(","):
-        programs = {lang: build(app, lang, args.out) for lang in langs if app in APPS or lang == "vow" or lang in ENGINES}
+        there = [lang for lang in langs if lang == "vow" or lang in ENGINES or os.path.exists(source_of(app, lang))]
+        programs = {lang: build(app, lang, args.out) for lang in there}
         cases = [(lang, t) for lang in programs for t in counts]
         runs = {case: [] for case in cases}
         counted = {case: [] for case in cases}

@@ -84,6 +84,7 @@ mod opt;
 mod par;
 mod ra;
 mod range;
+mod recent;
 mod resources;
 pub mod schedule;
 mod simd;

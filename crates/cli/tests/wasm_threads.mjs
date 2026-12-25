@@ -396,12 +396,12 @@ const cases = {
       outputs++;
       if (inside) during++;
     } }));
-    app.exports.clatters(5);
+    app.exports.take_blocks(5);
     for (const from = performance.now(); performance.now() - from < 2500;) {
       inside = true;
-      const bad = app.exports.build(500);
+      const done = app.exports.blocks(500);
       inside = false;
-      assert.equal(bad, 0);
+      assert.equal(done, 500);
       await sleep(0);
     }
     assert(outputs > 0);

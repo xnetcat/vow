@@ -8,7 +8,7 @@ fn assembled(name: &str, lines: &[String]) -> Option<Vec<u32>> {
     std::fs::create_dir_all(&dir).unwrap();
     let (text, object) = (dir.join("forms.s"), dir.join("forms.o"));
     std::fs::write(&text, format!(".text\n{}\n", lines.join("\n"))).unwrap();
-    let run = Command::new(clang).args(["-target", "aarch64-linux-gnu", "-march=armv8-a", "-c", "-o"]).arg(&object).arg(&text).output();
+    let run = Command::new(clang).args(["-target", "aarch64-linux-gnu", "-march=armv8.1-a", "-c", "-o"]).arg(&object).arg(&text).output();
     let bytes = match run {
         Err(_) => {
             println!("skipped: no clang to compare with");
@@ -346,6 +346,12 @@ fn accesses_of_several_threads_are_encoded_as_clang_does() {
             for (order, a, l) in [(Order::None, "", ""), (Order::Acquire, "a", ""), (Order::Release, "", "l"), (Order::Both, "a", "l")] {
                 forms.push((load_exclusive(wide, order, t, n), format!("ld{}xr {}, [{}]", a, sized(wide, t), rs(n))));
                 forms.push((store_exclusive(wide, order, s, t, n), format!("st{}xr {}, {}, [{}]", l, w(s), sized(wide, t), rs(n))));
+                let ends = |s: u8, t: u8| format!("{a}{l} {}, {}, [{}]", sized(wide, s), sized(wide, t), rs(n));
+                forms.push((compare_swap(wide, order, s, t, n), format!("cas{}", ends(s, t))));
+                if t != ZR {
+                    forms.push((fetch(false, wide, order, s, t, n), format!("swp{}", ends(s, t))));
+                    forms.push((fetch(true, wide, order, s, t, n), format!("ldadd{}", ends(s, t))));
+                }
             }
         }
     }
@@ -649,6 +655,10 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
             (V3::ShiftS, "sshl", 4),
             (V3::ShiftU, "ushl", 4),
             (V3::Pairs, "addp", 4),
+            (V3::MulAdd, "mla", 3),
+            (V3::MulSub, "mls", 3),
+            (V3::NotLess, "cmge", 4),
+            (V3::NotLessU, "cmhs", 4),
         ];
         for (op, name, lanes) in ints {
             for l in 0..lanes {
@@ -713,6 +723,12 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
                         mul_long(signed, high, l, a, b, c),
                         format!("{}mull{} {}, {}, {}", s, two, vt(a, l + 1, false), vt(b, l, half), vt(c, l, half)),
                     ));
+                    for (sub, name) in [(false, "mlal"), (true, "mlsl")] {
+                        forms.push((
+                            neon::mul_add_long(sub, signed, high, l, a, b, c),
+                            format!("{}{}{} {}, {}, {}", s, name, two, vt(a, l + 1, false), vt(b, l, half), vt(c, l, half)),
+                        ));
+                    }
                     for k in [0, 1, (8 << l) - 1] {
                         forms.push((
                             neon::extend(signed, high, l, a, b, k),
@@ -768,9 +784,11 @@ fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
                 forms.push((shr(true, l, a, b, k + 1), format!("sshr {}, {}, #{}", to, from, k + 1)));
                 forms.push((shr(false, l, a, b, k + 1), format!("ushr {}, {}, #{}", to, from, k + 1)));
                 if l < 3 {
-                    forms
-                        .push((shr_narrow(false, l, a, b, k + 1), format!("shrn {}, {}, #{}", vt(a, l, true), vt(b, l + 1, false), k + 1)));
-                    forms.push((shr_narrow(true, l, a, b, k + 1), format!("shrn2 {}, {}, #{}", to, vt(b, l + 1, false), k + 1)));
+                    let (half, wide) = (vt(a, l, true), vt(b, l + 1, false));
+                    for (round, name) in [(false, "shrn"), (true, "rshrn")] {
+                        forms.push((shr_narrow(round, false, l, a, b, k + 1), format!("{name} {half}, {wide}, #{}", k + 1)));
+                        forms.push((shr_narrow(round, true, l, a, b, k + 1), format!("{name}2 {to}, {wide}, #{}", k + 1)));
+                    }
                 }
             }
             let name = ["b", "h", "s", "d"][l as usize];
