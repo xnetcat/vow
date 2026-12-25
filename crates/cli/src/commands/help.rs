@@ -61,6 +61,11 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--path", "--path DIR    the package in a directory, relative to this package"),
     ("--git", "--git URL     the package in a git repository, at the commit --rev, given in full"),
     ("--list", "--list        the names of the parts, each with when to read it"),
+    ("--watch", "--watch       run again after each change of a file, until Ctrl-C"),
+    ("--cli", "--cli         a tool for the command line that reads options, files and its input"),
+    ("--lib", "--lib         a library alone, with a test over many values"),
+    ("--server", "--server      a web server that answers with JSON, and tests of its answers"),
+    ("--page", "--page        a page written with std/ui.vow, and a server that sends it with its first view"),
 ];
 
 /// Those that the overview explains.
@@ -69,10 +74,10 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--json] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--json", "--no-cache", "--no-recheck"],
+        options: &["--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
@@ -94,11 +99,11 @@ Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "new",
-        usage: "  vow new NAME",
-        about: "Makes a package in the new directory NAME: vow.pkg and vow.lock, a library, a program, a test, and AGENTS.md with
-CLAUDE.md, which tell coding agents how to work there.",
-        options: &[],
-        example: "vow new app",
+        usage: "  vow new NAME [--cli|--lib|--server|--page]",
+        about: "Makes a package in the new directory NAME that checks, passes its tests and runs: vow.pkg and vow.lock, a library, a
+program, tests, .gitignore, and AGENTS.md with CLAUDE.md, which tell coding agents how to work there.",
+        options: &["--cli", "--lib", "--server", "--page"],
+        example: "vow new app --server",
     },
     Command {
         name: "add",
@@ -118,14 +123,15 @@ CLAUDE.md, which tell coding agents how to work there.",
         name: "test",
         usage: "  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
-           [--schedules N] [--order ORDER] [--rerun] [--no-cache] [--no-recheck] [--no-opt]",
+           [--schedules N] [--order ORDER] [--rerun] [--watch] [--no-cache] [--no-recheck] [--no-opt]",
         about: "Runs every `proc test.NAME(..) -> Bool` of the files, without files those of the package here, each in a process of its
 own. `true` passes. One with parameters has to hold for all values: it runs with many, and the smallest that fail are printed.
 With --schedules one with threads runs in many orders of them, and the simplest that fails is told step by step.
-One that passed and cannot end otherwise is not run again. Exit status: 0 all passed, 1 one failed or a file does not check,
+One that passed and cannot end otherwise is not run again, and the output says what changed for those that are.
+Exit status: 0 all passed, 1 one failed or a file does not check,
 2 usage or IO error.",
         options: &[
-            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt",
+            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--watch", "--json", "--no-cache", "--no-recheck", "--no-opt",
         ],
         example: "vow test --filter parse",
     },

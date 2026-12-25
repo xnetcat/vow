@@ -202,7 +202,8 @@ fn run() -> ExitCode {
         say!("vow {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {
+    let text: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if commands::watch::asked(&text) || text.first().is_some_and(|c| commands::NAMES.contains(&c.as_str())) {
         let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {
             complain!("error: an argument is not valid UTF-8");
             return ExitCode::from(2);

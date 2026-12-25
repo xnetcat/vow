@@ -19,6 +19,8 @@ mod project;
 mod property;
 #[cfg(not(target_arch = "wasm32"))]
 mod test;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod watch;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
@@ -39,9 +41,12 @@ pub enum Failure {
     Rejected(String),
 }
 
-/// Runs the command `argv[0]`, one of [`NAMES`].
+/// Runs the command `argv[0]`, one of [`NAMES`], or any with `--watch`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(argv: &[String]) -> ExitCode {
+    if watch::asked(argv) {
+        return ended(argv, watch::watch(argv));
+    }
     let rest = &argv[1..];
     let done = match argv.first().map(String::as_str) {
         Some("new") => project::new(rest),
@@ -56,6 +61,12 @@ pub fn run(argv: &[String]) -> ExitCode {
         Some("effects") => effects::effects(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
+    ended(argv, done)
+}
+
+/// Says why the command `argv` did not succeed, and gives its exit status.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ended(argv: &[String], done: Result<u8, Failure>) -> ExitCode {
     match done {
         Ok(status) => ExitCode::from(status),
         Err(Failure::Usage(e)) => {

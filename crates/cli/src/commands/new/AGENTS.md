@@ -1,4 +1,4 @@
-# Working in this project
+This package is written in Vow, which looks like Rust and is not. Read `vow guide` once before you write any of it.
 
 It is written in Vow, a small language in which the compiler proves every index and that each owned value is freed exactly once. It looks like
 Rust and is not Rust. Before you write any of it, run `vow guide instead library`: what to write for what you know from other languages, and the signatures
@@ -7,14 +7,14 @@ of the library. Both come out of the compiler you have here. The library has no 
 ## Commands
 
 ```sh
-vow check main.vow          # is it right? add --json for diagnostics as data
-vow run main.vow -- ARG     # check, build and run it
+vow check MAIN          # is it right? add --json for diagnostics as data
+vow run MAIN -- ARG     # check, build and run it
 vow test                    # every `proc test.WHAT() -> Bool`; one with parameters gets many values, with `import "std/gen.vow";`
-vow fmt main.vow            # the one layout; write files in it
+vow fmt MAIN            # the one layout; write files in it
 vow guide vec               # the functions of a library module; `vow guide vec.push` for one of them
 vow guide E2035             # an error, with a program that has it and its repair
 vow guide --list            # the parts of the guide, such as `strings`, `files`, `http`, `tests`
-vow query main.vow --at 7:3 # type, goal and scope at a place
+vow query MAIN --at 7:3 # type, goal and scope at a place
 vow add NAME --path DIR     # a dependency; vow.pkg and vow.lock are written for you
 ```
 
@@ -23,7 +23,7 @@ vow add NAME --path DIR     # a dependency; vow.pkg and vow.lock are written for
 1. Write one function, then run `vow check`.
 2. Correct the first error and check again. Later errors often follow from it.
 3. Where you do not know a term, write `?`: the error E2001 gives the type that is wanted and what is in scope.
-4. Before you are done: `vow test`, and `vow fmt` on what you changed.
+4. Before you are done: `vow test`, `vow lint`, and `vow fmt` on what you changed.
 
 Do not get rid of an error by weakening what is proved: no `axiom`, no test removed, no condition dropped that a caller needs.
 

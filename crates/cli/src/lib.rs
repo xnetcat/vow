@@ -653,10 +653,22 @@ pub fn build_test(
     (pass, fail): (u8, u8),
     options: &vow_backend::Options,
 ) -> Result<Vec<u8>, Vec<Diag>> {
+    build_tests(checked, target, &[name], (pass, fail), options)
+}
+
+/// [`build_test`] for several tests in one executable: a process of it runs the one whose place in `names` is the size
+/// of its file `vow_lower::WHICH`.
+pub fn build_tests(
+    checked: &Checked,
+    target: Target,
+    names: &[&str],
+    (pass, fail): (u8, u8),
+    options: &vow_backend::Options,
+) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    let program = vow_lower::lower_tests(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
     emit(checked, &program, target, options)
 }
 

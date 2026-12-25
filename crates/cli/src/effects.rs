@@ -84,6 +84,10 @@ impl Kinds {
         Kinds(self.0 | other.0)
     }
 
+    pub fn without(self, other: Kinds) -> Kinds {
+        Kinds(self.0 & !other.0)
+    }
+
     pub fn iter(self) -> impl Iterator<Item = Kind> {
         Kind::ALL.into_iter().map(|(k, ..)| k).filter(move |k| self.has(*k))
     }
