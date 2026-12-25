@@ -278,7 +278,9 @@ something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `ea
 
 **`std/ordmap.vow`.** What `std/map.vow` has, for keys of any type with an order, and `first`, `last`,
 `floor` (the last key not after `k`), `ceiling`, `below` and `above`, all as an `ordmap.Place`;
-`ordmap.read` gives what a function makes of the key and the value there. `fold_range` and `each_from` go through
+`ordmap.read` gives what a function makes of the key and the value there. It is proved, for every `le`, that
+the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
+(`ordmap.floor_is` and so on); that no key is overlooked is tested. `fold_range` and `each_from` go through
 a part of the keys, `pop_first` and `pop_last` take out one at an end.
 
 ```vow
