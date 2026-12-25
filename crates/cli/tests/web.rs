@@ -711,7 +711,7 @@ fn a_module_comes_with_what_loads_it() {
 
     let out = build("team.vow", &["--loader"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
-    assert!(there("vow-threads.js") && there("vow-worker.js"));
+    assert!(there("vow-threads.js") && there("vow-worker.js") && there("vow-net.js"));
 
     std::fs::remove_file(dir.path("lib.wasm")).expect("remove");
     for mine in [&b"export const mine = 1;\n"[..], b"", b"\xff\xfe\n\x00"] {

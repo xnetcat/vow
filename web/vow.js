@@ -25,10 +25,10 @@
  *
  * The outside world (std/io.vow and the modules on it) is the import `vow.sys`, which this file
  * implements (`systemCalls` below). In Node: files and directories through `node:fs`, the standard
- * streams, clocks, waiting and random bytes; without `stdin` and `env` the process's own are used, and
- * without `output` its standard error. In a browser: the streams given here, arguments, environment, clocks and random bytes; waiting
- * only in a worker. Everything else, and every socket in both, is the error ENOSYS (38, "not supported
- * here"), which the program sees as a value.
+ * streams, clocks, waiting and random bytes, and for a program with threads sockets, pipes and signals (vow-net.js); without `stdin` and
+ * `env` the process's own are used, and without `output` its standard error. In a browser: the streams given here, arguments, environment,
+ * clocks and random bytes; waiting only in a worker. Everything else is the error ENOSYS (38, "not supported here"), which the program sees
+ * as a value.
  *
  * Imports: `extern proc f(..) -> R = "module" "name";` is the import (module, name). Declare each one
  * either way; externs that share a module and name are one import.
@@ -411,7 +411,10 @@ export function secrets(names = Array.from({ length: SECRETS }, (_, k) => `secre
 const ERRNO = {
   EPERM: 1, ENOENT: 2, EINTR: 4, EIO: 5, EBADF: 9, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EBUSY: 16, EEXIST: 17, EXDEV: 18,
   ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ENFILE: 23, EMFILE: 24, ETXTBSY: 26, EFBIG: 27, ENOSPC: 28, ESPIPE: 29, EROFS: 30,
-  EMLINK: 31, EPIPE: 32, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40,
+  EMLINK: 31, EPIPE: 32, EDOM: 33, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40, EPROTO: 71, ENOTSOCK: 88,
+  EDESTADDRREQ: 89, EMSGSIZE: 90, ENOPROTOOPT: 92, EPROTONOSUPPORT: 93, EOPNOTSUPP: 95, EAFNOSUPPORT: 97, EADDRINUSE: 98,
+  EADDRNOTAVAIL: 99, ENETDOWN: 100, ENETUNREACH: 101, ECONNABORTED: 103, ECONNRESET: 104, ENOBUFS: 105, EISCONN: 106,
+  ENOTCONN: 107, ETIMEDOUT: 110, ECONNREFUSED: 111, EHOSTDOWN: 112, EHOSTUNREACH: 113, EALREADY: 114, EINPROGRESS: 115,
 };
 const oserr = (name) => Object.assign(new Error(name), { code: name });
 
@@ -423,9 +426,10 @@ const oserr = (name) => Object.assign(new Error(name), { code: name });
  *   output: (stream, bytes) => {}  what is written to stream 1 or 2; it may throw an Error with a `code`
  *   stdin, args, env               as for `loadVow`
  *   nap: (ms) => {}                sleeps; `false` when this thread is to do nothing more
+ *   sockets                        of vow-net.js: then operations can wait, and those are promises. See `asked` below
  *   origin                         where the monotonic clock starts in a browser, so that all threads have the same
  */
-export function systemCalls({ memory, base = 0, output, stdin, args = [], env, origin = performance.timeOrigin, nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
+export function systemCalls({ memory, base = 0, output, stdin, args = [], env, origin = performance.timeOrigin, nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), sockets }) {
   const node = typeof process === "object" ? process.getBuiltinModule?.("node:fs") : undefined;
   const utf8 = new TextEncoder();
   const bytesOf = (v) => (typeof v === "string" ? utf8.encode(v) : v);
@@ -474,6 +478,15 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       throw oserr("ENOSYS"); // the main thread of a page must not wait
     }
     if (on === false) throw oserr("EINTR");
+  };
+
+  // Sockets and pipes, which only a thread that can wait for a promise has.
+  let waits = false;
+  const isNet = (h) => {
+    const f = files.get(Number(h));
+    if (f?.kind !== "socket" && f?.kind !== "pipe") return false;
+    if (!waits) throw oserr("ENOSYS");
+    return true;
   };
 
   const read = (h, to) => {
@@ -534,7 +547,9 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
   const close = (h) => {
     const f = file(h);
     files.delete(Number(h));
-    if (--f.users === 0 && f.fd !== undefined) need().closeSync(f.fd);
+    if (--f.users > 0) return 0;
+    if (f.fd !== undefined) need().closeSync(f.fd);
+    else if (f.kind === "socket" || f.kind === "pipe") net.close(f);
     return 0;
   };
   const stat = (addr, s) => {
@@ -597,8 +612,8 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
   };
 
   const operations = {
-    0: (h, addr, len) => read(h, at(addr, len)),
-    1: (h, addr, len) => write(h, at(addr, len)),
+    0: (h, addr, len) => (isNet(h) ? net.read(file(h), addr, len) : read(h, at(addr, len))),
+    1: (h, addr, len) => (isNet(h) ? net.write(file(h), addr, len) : write(h, at(addr, len))),
     2: (addr, flags, mode) => open(addr, Number(flags), Number(mode)),
     3: close,
     4: (p, addr) => stat(addr, need().statSync(named(p), { bigint: true })),
@@ -608,7 +623,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       // The input of Node is what it is: a file, a pipe or a terminal.
       if (f.kind === "stdin" && node) return stat(addr, node.fstatSync(0, { bigint: true }));
       // Other streams look like pipes, and what is shown at /proc like an empty file, as on Linux.
-      return stat(addr, { mode: f.kind === "bytes" && f !== input ? 0o100444n : 0o010600n });
+      return stat(addr, { mode: f.kind === "bytes" && f !== input ? 0o100444n : f.kind === "socket" ? 0o140777n : 0o010600n });
     },
     6: (p, addr) => stat(addr, need().lstatSync(named(p), { bigint: true })),
     8: (h, offset, whence) => {
@@ -646,19 +661,38 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       return to.length;
     },
   };
+  const net = sockets?.({ file, add, at, words, oserr });
+  const refused = (e) => {
+    // An address outside the memory (a RangeError without a code) is a broken module, not an error
+    // of the outside world.
+    if (typeof e?.code !== "string") throw e;
+    return BigInt(-(ERRNO[e.code] ?? (e.code.startsWith("ERR_") ? 22 : 5))); // ERR_: refused by Node
+  };
   const call = (number, ...operands) => {
     const run = operations[number];
     if (!run) return -38n;
     try {
       return BigInt(run(...operands));
     } catch (e) {
-      // An address outside the memory (a RangeError without a code) is a broken module, not an error
-      // of the outside world.
-      if (typeof e?.code !== "string") throw e;
-      return BigInt(-(ERRNO[e.code] ?? (e.code.startsWith("ERR_") ? 22 : 5))); // ERR_: refused by Node
+      return refused(e);
     }
   };
-  // For threads. What reading from the handle `h` or writing to it may wait for: a terminal, a pipe. The thread that
+  // For threads. The result of an operation, or a promise of it if that takes a while.
+  call.asked = (number, ...operands) => {
+    const run = operations[number] ?? net?.operations[number];
+    if (!run) return -38n;
+    waits = net !== undefined;
+    try {
+      const result = run(...operands);
+      return result instanceof Promise ? result.then(BigInt, refused) : BigInt(result);
+    } catch (e) {
+      return refused(e);
+    } finally {
+      waits = false;
+    }
+  };
+  call.over = () => net?.over();
+  // What reading from the handle `h` or writing to it may wait for: a terminal, a pipe. The thread that
   // asks does that itself, with the function that the second one makes there.
   call.waits = (h) => {
     const f = files.get(Number(h));
@@ -673,8 +707,11 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
 
 // ----- Threads -----
 
-// A module with threads is run by another file, which most programs do not need.
-const threads = () => import("./vow-threads.js");
+// A module with threads is run by another file, which most programs do not need. The one with sockets is for Node, Bun and Deno.
+const threads = async () => ({
+  ...await import("./vow-threads.js"),
+  ...(typeof process === "object" && process.getBuiltinModule ? await import("./vow-net.js") : {}),
+});
 
 export async function loadVow(source, options = {}) {
   const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended, patience } = options;
@@ -707,7 +744,7 @@ export async function loadVow(source, options = {}) {
   const state = { over: null, end: (error) => { state.over ??= { error }; return error; }, run: async (name, raw) => {
     try { return instance.exports[name](...raw); } catch (error) { throw state.end(error); }
   } };
-  let instance, team = null;
+  let instance, team = null, sockets;
   const at = (addr, len) => {
     if (team) return team.at(addr, len);
     const mem = instance.exports.memory;
@@ -728,13 +765,14 @@ export async function loadVow(source, options = {}) {
   });
 
   if (shares) {
-    const { gather } = await threads();
+    const { gather, sockets: some } = await threads();
+    sockets = some;
     team = gather({ module, layout: JSON.parse(new TextDecoder().decode(shares)), put, processors, state, ended, VowAbort });
   }
   const written = (f) => (team ? team.write(f) : f());
   const secretWords = secret.length > 0 ? secrets(secret) : {};
   const system = systemCalls({
-    memory: (end) => (team ? team.buffer(end) : at(0, 0).buffer), base: team?.base, args, env: environment, stdin,
+    memory: (end) => (team ? team.buffer(end) : at(0, 0).buffer), base: team?.base, sockets, args, env: environment, stdin,
     output: (stream, data) => written(() => put(stream, data)),
   });
 

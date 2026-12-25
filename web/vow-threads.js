@@ -32,6 +32,8 @@
  * From it: `{ output }`, `{ thread, argument }` starts one, `{ ask, args }` calls an import, whose result goes to
  * the memory `answer` of the worker, `{ result }` of a call, and `{ over }` when the program has ended.
  *
+ * vow-net.js has the sockets of Node, Bun and Deno.
+ *
  * This file goes into every page with threads that `vow build --target web` makes. You may use, copy and
  * change it for any purpose, without conditions: web/LICENSE.
  * SPDX-License-Identifier: 0BSD
@@ -184,6 +186,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     Atomics.store(common, CLOSED, 1);
     const workers = [...all], waiting = [...calls].map((w) => w.call);
     all.clear();
+    given?.system?.over?.();
     calls.clear();
     idle.length = 0;
     // A thread that computes ends itself: the module calls `tick` now and then. Bun and Deno could not end it.
@@ -243,7 +246,11 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     }
     // A read or a write that may wait for something outside: the worker does it itself.
     const file = args[0] <= 1n ? given.system.waits(args[1]) : null;
-    if (!file) return set(1, given.system(...args));
+    if (!file) {
+      const result = given.system.asked(...args);
+      if (result instanceof Promise) result.then((value) => set(1, value), fault); else set(1, result);
+      return;
+    }
     set(file.kind === "stdin" ? 2 : 3, BigInt(file.fd ?? 0));
   }
 

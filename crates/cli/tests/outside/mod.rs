@@ -45,6 +45,8 @@ pub enum Target {
     /// Native without the optimiser.
     Plain,
     Wasm,
+    /// WebAssembly as `vow build` makes it, loaded by `web/vow.js`: a program with sockets has threads there.
+    Loaded,
 }
 
 pub const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Wasm];
@@ -188,6 +190,12 @@ impl Program {
                 std::fs::create_dir_all(&dir).expect("directory");
                 let out = dir.join(format!("{}-{n}", std::process::id()));
                 let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
+                if target == Target::Loaded {
+                    let name = self.path.to_str().expect("path");
+                    let checked = vow_cli::check_program(vow_cli::new_checker(true, false), name, &self.text);
+                    std::fs::write(&out, vow_cli::build_wasm(&checked, &options).expect("build")).expect("write");
+                    return out;
+                }
                 let bytes = match target {
                     Target::Wasm => vow_backend::emit_wasm(&self.ir, &options),
                     _ => vow_backend::emit_native(&self.ir, &options, vow_backend::Target::host().expect("a native target")),
@@ -204,6 +212,13 @@ impl Program {
         if target == Target::Wasm {
             let mut c = Command::new("node");
             c.arg(root().join("crates/cli/tests/run_wasm.mjs")).arg(built);
+            c
+        } else if target == Target::Loaded {
+            // `VOW_ENGINE`: `bun`, or `deno run -A`.
+            let engine = std::env::var("VOW_ENGINE").unwrap_or("node".into());
+            let mut words = engine.split(' ');
+            let mut c = Command::new(words.next().expect("an engine"));
+            c.args(words).arg(root().join("crates/cli/tests/program.mjs")).arg(built);
             c
         } else {
             Command::new(built)

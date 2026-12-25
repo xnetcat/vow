@@ -180,7 +180,7 @@ pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
 /// (`vow_backend::Options::threads`), also when nothing else in the program does.
 pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true }, Start::Main))
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
@@ -189,7 +189,9 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// export that may wait for another thread is an error ([`E_PAGE_WAITS`]): the exports of a page
 /// run on the browser's own thread.
 pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Page))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true }, Start::Page)
+    })
 }
 
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
@@ -235,8 +237,8 @@ enum Threads {
     /// of the process.
     Process,
     /// In WebAssembly a `spawn`, or a channel: the host may call one export while another waits.
-    /// A `par let` only with `parallel`.
-    Module { parallel: bool },
+    /// A `par let` only with `parallel`. Sockets: hosts have none that wait, so a thread waits for them; a page has none at all.
+    Module { parallel: bool, sockets: bool },
 }
 
 /// What a lowered program has of the things that threads are for.
@@ -246,13 +248,14 @@ struct Concurrency {
     par: bool,
     spawn: bool,
     channel: bool,
+    socket: bool,
 }
 
 impl Threads {
     fn needed(self, has: Concurrency) -> bool {
         match self {
             Threads::Process => has.par || has.spawn,
-            Threads::Module { parallel } => has.spawn || has.channel || (parallel && has.par),
+            Threads::Module { parallel, sockets } => has.spawn || has.channel || (parallel && has.par) || (sockets && has.socket),
         }
     }
 }

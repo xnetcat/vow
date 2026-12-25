@@ -306,6 +306,7 @@ impl Lowerer<'_> {
             let out = l.outcome(b.name, give, want, span)?;
             Ok(match &b.how {
                 Op(op, args, give) => {
+                    l.concurrency.socket |= *op == SysOp::Socket;
                     let args = args.iter().map(|a| operand(*a, &v)).collect();
                     let handle = matches!(give, Handle).then(|| l.fns.handle());
                     let e = perform(cx, *op, args, *give, handle, &out, &v);

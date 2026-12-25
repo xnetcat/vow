@@ -807,8 +807,8 @@ To put a page into one that exists, build with `--target wasm` and call `mount(e
 vow build prog.vow --target wasm --loader    # prog.wasm, and vow.js beside it
 ```
 
-`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets `vow-threads.js` and
-`vow-worker.js` as well. This runs a program with Node:
+`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets
+`vow-threads.js`, `vow-worker.js` and `vow-net.js` as well. This runs a program with Node:
 
 ```text
 import { readFile } from "node:fs/promises";
@@ -820,6 +820,31 @@ process.exitCode = await app.main();
 
 What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
 them as `app.exports.add(2, 3)`.
+
+## Servers
+
+A program that opens a socket has threads as WebAssembly, also without a `spawn` of its own. In Node, Bun and Deno the thread that loaded it does what is asked of
+its sockets, and each other thread sleeps until it has its answer. `net`, `http` and `tls` work as natively, with deadlines, tokens and signals:
+
+```sh
+vow build examples/http_server.vow --target wasm --loader -o server.wasm
+```
+
+```text
+import { readFile } from "node:fs/promises";
+import { loadVow } from "./vow.js";
+
+const app = await loadVow(readFile("server.wasm"), { args: ["8080"] });
+process.exitCode = await app.main();
+```
+
+- The example answered 79,000 requests a second in Node, 87,000 in Bun, 63,000 in Deno and 180,000 as a native program: 8 connections that stay open, from
+  one client in Node on the same Mac (ARM64).
+- `main` and `app.call(..)` may use sockets. `app.exports.f(..)` runs on the thread that loaded the program, which must not wait: there they are the error
+  `io.unsupported()`, as in a browser.
+- A token that waits for the standard input as well (`task.ready`) is that error, too: Node cannot tell whether something is there without taking it.
+- A signal that was ignored when Node started has its usual effect after the program has stopped listening for it.
+- What was sent before the program ends still goes out, for at most two seconds if the other side does not take it.
 
 ## What JavaScript may pass to a program
 
@@ -895,7 +920,7 @@ app.exports.search("text");       // throws after 200 ms, and then every call do
 
 ## Threads
 
-A module with threads ([`THREADS.md`](THREADS.md), section 5) is loaded like any other. `vow-threads.js` and `vow-worker.js` have to be beside `web/vow.js`; `--target web`
+A module with threads ([`THREADS.md`](THREADS.md), section 5) is loaded like any other. `vow-threads.js`, `vow-worker.js` and `vow-net.js` have to be beside `web/vow.js`; `--target web`
 writes what it needs itself. In a page the two headers from "Work in the background" are needed.
 
 ```text

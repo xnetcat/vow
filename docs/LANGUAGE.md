@@ -1972,7 +1972,7 @@ Lowering (`crates/lower`) does this:
 | Files and directories | yes | yes | yes | `io.unsupported()` |
 | Clocks, random bytes | yes | yes | yes | yes |
 | Waiting | yes | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| Sockets, so `net` and `http` | yes | yes | in workers | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `export` | no effect | no effect | yes | yes |
 | `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
@@ -2550,7 +2550,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in a browser.
 
 ## Reference: every operator, builtin and form
 

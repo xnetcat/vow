@@ -6,7 +6,7 @@ mod outside;
 use outside::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vow_backend::{Event, World};
@@ -15,7 +15,7 @@ fn net() -> &'static Program {
     program("crates/cli/tests/outside/net.vow")
 }
 
-const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
+const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Loaded];
 
 fn have_ipv6() -> bool {
     TcpListener::bind("[::1]:0").is_ok()
@@ -32,7 +32,7 @@ fn versions() -> &'static [&'static str] {
 #[test]
 fn a_program_talks_to_itself() {
     let dir = Dir::new("talk");
-    for target in NATIVE {
+    for target in TARGETS {
         for version in versions() {
             let ran = net().run(target, &["talk", version], b"", &dir.0);
             let want = "nobody: timed out\nagain: address in use\ntoo late: timed out\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
@@ -45,6 +45,26 @@ fn a_program_talks_to_itself() {
     }
 }
 
+/// `web/vow-net.js` in the other engines that are here.
+#[test]
+fn a_program_talks_to_itself_in_bun_and_deno() {
+    let module = net().build(Target::Loaded);
+    let script = root().join("crates/cli/tests/program.mjs");
+    for (engine, args) in [("bun", &[][..]), ("deno", &["run", "--quiet", "--no-lock", "-A"])] {
+        if !Command::new(engine).arg("--version").output().is_ok_and(|o| o.status.success()) {
+            println!("skipped: {engine} is not installed");
+            continue;
+        }
+        let ran = |what: &str| outside::run(Command::new(engine).args(args).arg(&script).arg(&module).args([what, "4"]), b"");
+        let want = "nobody: timed out\nagain: address in use\ntoo late: timed out\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
+                    client read: good bye\nthen the pipe is broken\n";
+        let talk = ran("talk");
+        assert_eq!((talk.status, talk.text()), (Some(0), want), "{engine}: {}", String::from_utf8_lossy(&talk.stderr));
+        let want = "received one datagram\nreceived \nreceived one datagram\nsilence: timed out\nlong: too long\n";
+        assert_eq!(ran("datagrams").text(), want, "{engine}");
+    }
+}
+
 /// A number that is no port is an error of every operation that takes one, and not another port
 /// with the same low bits.
 #[test]
@@ -52,7 +72,7 @@ fn numbers_that_are_no_ports() {
     let dir = Dir::new("ports");
     // A port that is free, and one more than the last: its low bits are those of the free one.
     let port = i64::from(TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("address").port());
-    for target in NATIVE {
+    for target in TARGETS {
         for port in [-1, 65536, 65536 + port, port - 65536, i64::MIN, i64::MAX] {
             let ran = net().run(target, &["port", &port.to_string()], b"", &dir.0);
             let error = |what: &str| format!("{what}: invalid argument\n");
@@ -68,7 +88,7 @@ fn numbers_that_are_no_ports() {
 
 #[test]
 fn datagrams_with_rust() {
-    for target in NATIVE {
+    for target in TARGETS {
         for version in versions() {
             let sizes = [0usize, 1, 1000, 65_000];
             let count = sizes.len().to_string();
@@ -96,7 +116,7 @@ fn datagrams_with_rust() {
 /// The program in `examples/`, which answers by lines.
 #[test]
 fn the_example_echo_server_works() {
-    for target in NATIVE {
+    for target in TARGETS {
         let mut child = program("examples/echo_server.vow").command(target).stdout(Stdio::piped()).spawn().expect("start");
         let mut line = String::new();
         BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("line");
@@ -417,7 +437,7 @@ fn a_name_server_that_answers_slowly() {
 fn a_real_name_server_that_answers_slowly() {
     let dir = Dir::new("slow-dns");
     let pause = || std::thread::sleep(Duration::from_millis(350));
-    for target in NATIVE {
+    for target in TARGETS {
         let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {
@@ -459,7 +479,7 @@ fn both() -> (UdpSocket, TcpListener) {
 #[test]
 fn a_real_name_server() {
     let dir = Dir::new("dns");
-    for target in NATIVE {
+    for target in TARGETS {
         let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {

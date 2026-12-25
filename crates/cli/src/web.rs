@@ -71,13 +71,14 @@ const LOADER: &str = include_str!("../../../web/vow.js");
 const RUNTIME: &str = include_str!("../../../web/vow-ui.js");
 const TEAM: &str = include_str!("../../../web/vow-threads.js");
 const WORKER: &str = include_str!("../../../web/vow-worker.js");
+const NET: &str = include_str!("../../../web/vow-net.js");
 
 /// The files that load `module` where it is not a page made by `--target web`: `vow.js`, and for a module with threads
 /// what that needs next to it.
 pub fn loader(module: &[u8]) -> Vec<(&'static str, &'static str)> {
     let mut files = vec![("vow.js", LOADER)];
     if module.windows(THREADED.len()).any(|w| w == THREADED) {
-        files.extend([("vow-threads.js", TEAM), ("vow-worker.js", WORKER)]);
+        files.extend([("vow-threads.js", TEAM), ("vow-worker.js", WORKER), ("vow-net.js", NET)]);
     }
     files
 }

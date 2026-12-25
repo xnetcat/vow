@@ -10,7 +10,7 @@ use std::net::TcpStream;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
+const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Loaded];
 
 fn tasks() -> &'static Program {
     program("crates/cli/tests/outside/tasks.vow")
@@ -22,7 +22,7 @@ fn tasks() -> &'static Program {
 fn everything_that_waits_for_a_socket() {
     let want = "accept 125 125 125\nread 125 125 125\nwrite 125 125 125\n0\ndatagram 125 125 125\nlookup 125 125 125\n\
         request 125 125 125\nhandshake 125 125 125\n111\n";
-    for target in NATIVE {
+    for target in TARGETS {
         let ran = run(tasks().command(target).arg("sockets"), b"");
         assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
@@ -31,7 +31,7 @@ fn everything_that_waits_for_a_socket() {
 /// On macOS nothing wakes who waits for a listener when it ends, and a listener with a limit of time does not wait by itself.
 #[test]
 fn the_end_of_listening() {
-    for target in NATIVE {
+    for target in TARGETS {
         let ran = run(tasks().command(target).arg("ends"), b"");
         assert_eq!(
             (ran.text(), ran.status),
@@ -46,7 +46,7 @@ fn the_end_of_listening() {
 #[test]
 #[cfg(target_os = "linux")]
 fn connecting() {
-    for target in NATIVE {
+    for target in TARGETS {
         let ran = run(tasks().command(target).arg("connect"), b"");
         assert_eq!(
             (ran.text(), ran.status),
@@ -106,7 +106,7 @@ impl Drop for Running {
 /// The first signal stops the token, and the second ends the program as if nothing had been asked for.
 #[test]
 fn the_second_signal_ends_the_program() {
-    for target in NATIVE {
+    for target in TARGETS {
         for (first, second, number) in [("INT", "INT", 2), ("TERM", "INT", 2), ("INT", "TERM", 15)] {
             let mut p = Running::start(target, &["signal"]);
             assert_eq!(p.line(), "ready");
@@ -123,7 +123,8 @@ fn the_second_signal_ends_the_program() {
 /// A shell that starts a program with `&` has it ignore SIGINT. Who asks for signals hears it all the same, and it is ignored again afterwards.
 #[test]
 fn a_signal_that_was_ignored() {
-    for target in NATIVE {
+    // Node does not remember that a signal was ignored when it started.
+    for target in [Target::Native, Target::Plain] {
         let there = tasks().command(target);
         let mut shell = Command::new("sh");
         shell.args(["-c", "trap '' INT; exec \"$0\" \"$@\""]).arg(there.get_program()).args(there.get_args()).arg("signal");
@@ -190,7 +191,7 @@ const SOON: Duration = Duration::from_millis(100);
 /// soon as that is done, long before the time for it is over.
 #[test]
 fn a_server_ends_after_what_it_has_begun() {
-    for target in NATIVE {
+    for target in TARGETS {
         let mut server = Server::start(target, "30000", &[]);
         let mut idle = server.ask("/");
         let mut first = [0; 128];
@@ -227,7 +228,7 @@ fn a_server_ends_after_what_it_has_begun() {
 /// answer, and one that waits for ever.
 #[test]
 fn a_server_does_not_wait_longer_than_it_says() {
-    for target in NATIVE {
+    for target in TARGETS {
         let server = Server::start(target, "700", &[]);
         let mut half = server.connect();
         write!(half, "GET / HTTP/1.1\r\nho").expect("send");
@@ -248,7 +249,7 @@ fn a_server_does_not_wait_longer_than_it_says() {
 /// An answer can end the server, too: `http.Step.stop`.
 #[test]
 fn an_answer_ends_the_server() {
-    for target in NATIVE {
+    for target in TARGETS {
         let server = Server::start(target, "30000", &[]);
         let idle = server.connect();
         let slow = server.ask("/slow");
@@ -277,7 +278,7 @@ fn a_server_with_tls() {
         return;
     }
     let identity = [cert.to_str().expect("a path"), key.to_str().expect("a path")];
-    for target in NATIVE {
+    for target in TARGETS {
         let server = Server::start(target, "30000", &identity);
         let ask = |path: &str| {
             let url = format!("https://localhost:{}{path}", server.port);
@@ -351,7 +352,7 @@ fn site(never: bool) -> (u16, std::sync::Arc<std::sync::Mutex<(i64, i64)>>) {
 #[test]
 fn the_crawler() {
     let crawl = program("examples/crawl.vow");
-    for target in NATIVE {
+    for target in TARGETS {
         let ran = run(&mut crawl.command(target), b"");
         let text = ran.text();
         let port: String = text.split("127.0.0.1:").nth(1).expect("an address").chars().take_while(char::is_ascii_digit).collect();

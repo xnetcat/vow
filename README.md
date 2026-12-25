@@ -80,7 +80,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 - Arithmetic on `i64` wraps around. An overflow that only makes a number wrong is accepted, unless you state a bound for it.
 - A loop may run for ever, and threads may wait for each other for ever.
 - There is one integer type, `i64`, and there are no traits, methods or exceptions.
-- Native programs cannot call C libraries. WebAssembly has no sockets. There is no Windows and no package registry.
+- Native programs cannot call C libraries. WebAssembly in a browser has no sockets. There is no Windows and no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
 [Roadmap](docs/ROADMAP.md) has what is missing.

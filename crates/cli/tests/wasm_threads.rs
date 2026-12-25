@@ -46,7 +46,7 @@ fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &s
 /// A directory with the files of `web/`, with each `(file, from, to)` of `changes` done.
 fn changed_web(web: &std::path::Path, changes: &[(&str, &str, &str)]) {
     std::fs::create_dir(web).unwrap();
-    for name in ["vow.js", "vow-threads.js", "vow-worker.js"] {
+    for name in ["vow.js", "vow-threads.js", "vow-worker.js", "vow-net.js"] {
         let mut text = std::fs::read_to_string(root().join("web").join(name)).unwrap();
         for (file, from, to) in changes {
             if name == format!("vow-{file}.js") || name == format!("{file}.js") {
