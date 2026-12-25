@@ -3397,7 +3397,7 @@ type regex.Near { near(word: i64, from: i64, finds: i64) }
 
 // `word`: the word that was found last, or -1. If it is not before `i`, a match can start at `i`: the bytes in front of the word were
 // looked at when it was found, and reading went on where a match with it can start. `finds`: the credit of these searches. When it is used
-// up, the last byte of the text counts as the word.
+// up, the byte 4096 places on, or the last one, counts as the word, and then a smaller credit has to do.
 fn regex.near_word(ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64) -> regex.Near {
   if i <= word || vec.len(r.words) <= 0 {
     regex.Near.near(word, i, finds)
@@ -3409,7 +3409,7 @@ fn regex.near_word(ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64
         if word < 0 {
           regex.Near.near(-1, i, finds)
         } else if finds <= 0 {
-          regex.Near.near(Str.len(s) - 1, i, 0)
+          regex.Near.near(i + std.min(4096, Str.len(s) - 1 - i), i, 300)
         } else if 0 <= before {
           regex.Near.near(word, if i < word - before { word - before } else { i }, finds)
         } else if Str.len(ends) == 256 && 0 <= i && word <= Str.len(s) {

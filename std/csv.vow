@@ -265,10 +265,10 @@ fn csv.why(mode: i64) -> Str {
   }
 }
 
-// Records from an input.
 // `n` and how many line feeds there are from byte `i` on.
 fn csv.newlines(ref s: Str, i: i64, n: i64) -> i64 { n + search.count(s, '\n', i, Str.len(s)) }
 
+// Records from an input.
 type csv.Reader : Own {
   mk(
     r: io.Reader, separator: i64, most: i64,
