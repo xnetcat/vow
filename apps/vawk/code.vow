@@ -1,0 +1,1168 @@
+// The instructions for the machine, made from the tree.
+import "std/map.vow";
+import "std/vec.vow";
+import "std/text.vow";
+import "std/option.vow";
+import "pkg:posix/posix.vow";
+import "format.vow";
+import "syntax.vow";
+
+// ----- Values and instructions -----
+
+// `input` is a text that was read: where it looks like a number it is compared as one. An array is the number of its place in the machine.
+type vawk.Value : Own { num(x: f64), str(s: Str), input(s: Str), none }
+
+fn vawk.drop(v: vawk.Value) -> Unit {
+  match v {
+    num(_) => Unit.unit,
+    str(s) => Str.drop(s),
+    input(s) => Str.drop(s),
+    none => Unit.unit,
+  }
+}
+
+fn vawk.clone(ref v: vawk.Value) -> vawk.Value {
+  match ref v {
+    num(x) => vawk.Value.num(x),
+    str(s) => vawk.Value.str(Str.clone(s)),
+    input(s) => vawk.Value.input(Str.clone(s)),
+    none => vawk.Value.none,
+  }
+}
+
+// What an instruction works with is given by a number: from 0 on a cell of the machine (first the variables, then the constants), -1 the
+// value on top of the stack, which it takes, -2 and below a parameter of the function, and from `FIELD` on a field of the line.
+const vawk.FIELD: i64 = 1000000000;
+
+// The field that the instruction 49 has chosen.
+const vawk.CHOSEN: i64 = 2000000000;
+
+// `op`, with x, y for such numbers, L for a place to go on, and "push" for a value put on the stack:
+//    0 end                       1 push x                    2 take one away             3 x = y, and push if c
+//    4 split the line up to field a, or all of it and count the fields if a is 0            5 join its fields           6 to L                      7 if x is false to L        8 if x is true to L
+//   10 + 11 - 12 * 13 / 14 % 15 ^ of x and y into c, or push          16..21 push whether x < <= == != > >= y
+//   22..27 the same: if it is false, to L                             30 count x (b, as in the tree), and push if c
+//   31 x = x op y; c is the operator (0 for +) times 2, and push      32 push -x     33 push +x     34 push !x
+//   36 a new text on the stack, or the one of x        37 add x to the text on the stack
+//   40 push x[y]                41 x[y] = what is on the stack; push if c                      42 count x[y]: c as in 30, times 2, and push
+//   43 x[y] = x[y] op what is on the stack, c as in 31                44 push whether y is in x    45 delete x[y]    46 delete x    47 push how many x has
+//   48 push how long x is       49 choose the field $x
+//   50 push $x                  51 $x = what is on the stack; push if c      52 count $x      53 $x = $x op what is on the stack
+//   54 there is a field $x from now on
+//   60 push whether x matches expression b      61 the same for the expression y        62 if x does not match expression b to L
+//   70 print x     71 print OFS     72 print ORS     73 print to file x, b: at its end     74 print to the output again
+//   76 print a values from the stack     77 printf with a values from the stack         78 sprintf
+//   80 call the function at L with b cells     81 return what is on the stack      82 push a new array
+//   90 built-in function a with b values from the stack      91 split(top, x, expression b; -1 FS, -2 what is on the stack above)
+//   92 sub or gsub (b) on the text on the stack with what stands for a match below it, and expression a, or -1 for one below that:
+//      push the text and how many       93 if the number on top is 0, take away the text below it and go to L; else exchange them
+//   94 the same as 92 for the line, push how many             95 for x: a the expression, b x, c gsub
+//   96 getline (a: 0 the line, 1 push the text), then push the status      97 the same from the file on the stack
+//   98 match(text, expression a, or -1 for one on the stack above)
+//  100 read a line, or to L   101 next   102 nextfile   103 exit with x (-3: none)
+//  104 begin with the keys of x     105 push the next key, or to L        106 done with them
+//  108 the variable a has changed that the machine looks at
+// At the end those of a group have the number of the first of them, and `d` says which it is.
+type vawk.Op { op(op: i64, a: i64, b: i64, c: i64, d: i64) }
+
+// `begin`, `next`, `last`: where BEGIN, the reading of lines and END begin. `arrays` are the variables that are arrays. `counts`: somebody asks for NR or FNR.
+type vawk.Program : Own {
+  program(
+    ops: vec.Vec(vawk.Op), cells: vec.Vec(vawk.Value), regs: vec.Vec(posix.Regex), lines: i64,
+    last: i64, arrays: vec.Vec(i64), vars: map.Map(i64), why: Str, at: i64, counts: Bool
+  ),
+}
+
+fn vawk.free_program(p: vawk.Program) -> Unit {
+  match p {
+    program(ops, cells, regs, _, _, arrays, vars, why, _, _) => {
+      let _ = vec.drop(ops);
+      let _ = vec.free_all(cells, vawk.drop);
+      let _ = vec.free_all(regs, posix.free);
+      let _ = vec.drop(arrays);
+      let _ = map.free(vars, fn(n) => Unit.unit);
+      Str.drop(why)
+    },
+  }
+}
+
+// ----- Which names are arrays -----
+
+// The variables come first, then the parameters of all functions; `firsts` says where those of a function begin.
+type vawk.Kinds : Own { kinds(array: vec.Vec(i64), firsts: vec.Vec(i64)) }
+
+fn vawk.slot(ref k: vawk.Kinds, v: i64, func: i64) -> i64 {
+  if 0 <= v { v } else { posix.number_at(k.firsts, func, 0) - 1 - v }
+}
+
+fn vawk.is_array(ref k: vawk.Kinds, v: i64, func: i64) -> Bool {
+  posix.number_at(k.array, vawk.slot(k, v, func), 0) == 1
+}
+
+fn vawk.unwrapped(ref t: vawk.Tree, i: i64, left: i64) -> vawk.Node decreases left {
+  let n = vawk.node(t, i);
+  if n.op == '(' && 0 < left { vawk.unwrapped(t, n.a, left - 1) } else { n }
+}
+
+type vawk.Spread : Own { spread(k: vawk.Kinds, more: Bool) }
+
+proc vawk.kinds(ref t: vawk.Tree) -> vawk.Kinds {
+  let vars = map.len(t.vars);
+  let firsts = for f in t.known with v: vec.Vec(i64) = vec.push(vec.new(i64), vars) {
+    let n = posix.number_at(v, vec.len(v) - 1, 0) + f.params;
+    vec.push(v, n)
+  };
+  let total = posix.number_at(firsts, vec.len(firsts) - 1, vars);
+  // ENVIRON and ARGV.
+  let start = posix.put(posix.put(posix.filled(total, 0), 13, 1), 15, 1);
+  let k = for n in t.nodes with k: vawk.Kinds = vawk.Kinds.kinds(start, firsts) {
+    let v = if n.op == '[' || n.op == 'D' || n.op == 'i' {
+      vawk.slot(k, n.a, n.d)
+    } else if n.op == 'e' {
+      vawk.slot(k, n.b, n.d)
+    } else if n.op == 'B' && n.a == 3 {
+      let second = vawk.unwrapped(t, vawk.node(t, vawk.node(t, n.b).b).a, 9);
+      if second.op == 'v' { vawk.slot(k, second.a, n.d) } else { -1 }
+    } else {
+      -1
+    };
+    k with { array = posix.put(k.array, v, 1) }
+  };
+  // What is given to a parameter that is an array is one, and the other way round.
+  loop (k: vawk.Kinds = k) -> vawk.Kinds {
+    let r = for n in t.nodes with r: vawk.Spread = vawk.Spread.spread(k, false) {
+      if n.op == 'f' {
+        loop (r: vawk.Spread = r, list: i64 = n.b, p: i64 = 0) -> vawk.Spread {
+          let x = vawk.node(t, list);
+          if x.op != 'L' {
+            break(r)
+          } else {
+            let a = vawk.node(t, x.a);
+            let spread(k, more) = r;
+            if a.op == 'v' && n.a in 0..vec.len(t.known) && p < t.known[n.a].params {
+              let from = vawk.slot(k, a.a, n.d);
+              let to = posix.number_at(k.firsts, n.a, 0) + p;
+              let x1 = posix.number_at(k.array, from, 0);
+              let x2 = posix.number_at(k.array, to, 0);
+              if x1 == x2 {
+                continue(vawk.Spread.spread(k, more), x.b, p + 1)
+              } else {
+                continue(
+                  vawk.Spread.spread(
+                    k with { array = posix.put(posix.put(k.array, from, 1), to, 1) }, true
+                  ),
+                  x.b, p + 1
+                )
+              }
+            } else {
+              continue(vawk.Spread.spread(k, more), x.b, p + 1)
+            }
+          }
+        }
+      } else {
+        r
+      }
+    };
+    let spread(k, more) = r;
+    if more { continue(k) } else { break(k) }
+  }
+}
+
+// ----- Making instructions -----
+
+type vawk.Loop { loop_(next: i64, end: i64, keys: Bool) }
+
+// Places to go on are numbers of `labels` until the end. `extra`: variables without a name behind the others.
+type vawk.Gen : Own {
+  gen(
+    ops: vec.Vec(vawk.Op), cells: vec.Vec(vawk.Value), regs: vec.Vec(posix.Regex),
+    known: map.Map(i64), labels: vec.Vec(i64), loops: vec.Vec(vawk.Loop), kinds: vawk.Kinds,
+    first: i64, utf8: Bool, why: Str, at: i64, extra: i64
+  ),
+}
+
+type vawk.At : Own { at(g: vawk.Gen, x: i64) }
+
+type vawk.Two : Own { two(g: vawk.Gen, x: i64, y: i64) }
+
+fn vawk.emit(g: vawk.Gen, op: i64, a: i64, b: i64, c: i64) -> vawk.Gen {
+  g with { ops = vec.push(g.ops, vawk.Op.op(op, a, b, c, 0)) }
+}
+
+fn vawk.refuse(g: vawk.Gen, at: i64, why: Str) -> vawk.Gen {
+  if 0 < Str.len(g.why) {
+    let _ = Str.drop(why);
+    g
+  } else {
+    g with { why = std.append(g.why, why), at = at }
+  }
+}
+
+fn vawk.label(g: vawk.Gen) -> vawk.At {
+  let n = vec.len(g.labels);
+  vawk.At.at(g with { labels = vec.push(g.labels, -1) }, n)
+}
+
+fn vawk.here(g: vawk.Gen, label: i64) -> vawk.Gen {
+  let n = vec.len(g.ops);
+  g with { labels = posix.put(g.labels, label, n) }
+}
+
+fn vawk.constant(g: vawk.Gen, v: vawk.Value) -> vawk.At {
+  let n = vec.len(g.cells);
+  vawk.At.at(g with { cells = vec.push(g.cells, v) }, n)
+}
+
+// A variable without a name.
+fn vawk.hidden(g: vawk.Gen) -> vawk.At { vawk.constant(g, vawk.Value.none) }
+
+proc vawk.regex(g: vawk.Gen, ref s: Str, at: i64) -> vawk.At {
+  let n = map.get(g.known, s, -1);
+  if 0 <= n {
+    vawk.At.at(g, n)
+  } else {
+    match posix.compile(s, posix.Options.options(2, false, false, g.utf8, false, false)) {
+      error(why) => vawk.At.at(
+        vawk.refuse(g, at, std.append(why, ", in this regular expression")), 0
+      ),
+      ok(r) => {
+        let n = vec.len(g.regs);
+        vawk.At.at(g with { regs = vec.push(g.regs, r), known = map.set(g.known, s, n) }, n)
+      },
+    }
+  }
+}
+
+// The regular expression that a node is, or -1 if that is known only when the program runs.
+proc vawk.regex_of(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.At {
+  let n = vawk.unwrapped(t, i, 9);
+  if n.op == 'r' || n.op == 's' {
+    let s = vawk.text_of(w, n.a);
+    let r = vawk.regex(g, s, n.at);
+    Str.drop(s);
+    r
+  } else {
+    vawk.At.at(g, -1)
+  }
+}
+
+fn vawk.place(v: i64) -> i64 { if 0 <= v { v } else { v - 1 } }
+
+// Whether something else changes when the value is worked out.
+// Whether working out the node itself can fail.
+fn vawk.may_end(ref t: vawk.Tree, n: vawk.Node) -> Bool {
+  let a = vawk.unwrapped(t, n.a, 9);
+  let b = vawk.unwrapped(t, n.b, 9);
+  if n.op == '/' || n.op == '%' {
+    b.op != 'n'
+  } else if n.op == '$' {
+    a.op != 'n' && !(a.op == 'v' && a.a == 1)
+  } else {
+    n.op == '~' && b.op != 'r' && b.op != 's'
+  }
+}
+
+// `ends`: whether it can end the program is asked too, as a division by zero does.
+proc vawk.finds(ref t: vawk.Tree, i: i64, ends: Bool) -> Bool {
+  // The nodes that are still to be looked at.
+  loop (v: vec.Vec(i64) = vec.push(vec.new(i64), i)) -> Bool {
+    if vec.len(v) == 0 {
+      vec.drop(v);
+      break(false)
+    } else {
+      let taken(v, i) = vec.pop(v);
+      let n = vawk.node(t, i);
+      if i < 0 {
+        continue(v)
+      } else if ends && vawk.may_end(t, n) || n.op == '=' || n.op == 'I' || n.op == 'f'
+        || n.op == 'g' || n.op == 'B' && (n.a in 3..7 || 15 <= n.a) && n.a != 17 && n.a != 18 {
+        vec.drop(v);
+        break(true)
+      } else if n.op == 'n' || n.op == 's' || n.op == 'r' || n.op == 'v' {
+        continue(v)
+      } else {
+        let v = if n.op == '[' || n.op == 'i' || n.op == 'B' { v } else { vec.push(v, n.a) };
+        continue(vec.push(vec.push(v, n.b), if n.op == '<' || n.op == '~' { -1 } else { n.c }))
+      }
+    }
+  }
+}
+
+proc vawk.acts(ref t: vawk.Tree, i: i64) -> Bool { vawk.finds(t, i, false) }
+
+// Whether the node or one below it is the variable.
+proc vawk.mentions(ref t: vawk.Tree, i: i64, v: i64) -> Bool {
+  loop (all: vec.Vec(i64) = vec.push(vec.new(i64), i)) -> Bool {
+    if vec.len(all) == 0 {
+      vec.drop(all);
+      break(false)
+    } else {
+      let taken(all, i) = vec.pop(all);
+      let n = vawk.node(t, i);
+      if 0 <= i && n.op == 'v' && n.a == v {
+        vec.drop(all);
+        break(true)
+      } else if i < 0 || n.op == 'n' || n.op == 's' || n.op == 'r' || n.op == 'v' {
+        continue(all)
+      } else {
+        let all = if n.op == '[' || n.op == 'i' || n.op == 'B' { all } else { vec.push(all, n.a) };
+        continue(vec.push(vec.push(all, n.b), if n.op == '<' || n.op == '~' { -1 } else { n.c }))
+      }
+    }
+  }
+}
+
+fn vawk.math(op: i64) -> i64 {
+  match op {
+    '+' => 0,
+    '-' => 1,
+    '*' => 2,
+    '/' => 3,
+    '%' => 4,
+    '^' => 5,
+    _ => -1,
+  }
+}
+
+// Tells the machine that a variable has changed that it looks at: NF, FS, RS and the like.
+fn vawk.told(g: vawk.Gen, place: i64) -> vawk.Gen {
+  if place in 1..7 && place != 2 && place != 4 && place != 5 {
+    vawk.emit(g, 108, place, 0, 0)
+  } else {
+    g
+  }
+}
+
+fn vawk.is_simple(ref g: vawk.Gen, ref t: vawk.Tree, i: i64) -> Bool {
+  let n = vawk.unwrapped(t, i, 9);
+  let inner = vawk.unwrapped(t, n.a, 9);
+  n.op == 'n' || n.op == 's' || n.op == 'v' && !vawk.is_array(g.kinds, n.a, n.d)
+    || n.op == '$' && inner.op == 'n'
+}
+
+// A value on the stack is put into a cell without a name, so that it can be used twice.
+fn vawk.settled(x: vawk.At) -> vawk.At {
+  let at(g, k) = x;
+  if k == -1 || k == vawk.CHOSEN {
+    let at(g, h) = vawk.hidden(g);
+    vawk.At.at(vawk.emit(g, 3, h, k, 0), h)
+  } else {
+    vawk.At.at(g, k)
+  }
+}
+
+// A field whose number is worked out: one at a time can be the chosen one.
+fn vawk.is_chosen(ref g: vawk.Gen, ref t: vawk.Tree, i: i64) -> Bool {
+  vawk.unwrapped(t, i, 9).op == '$' && !vawk.is_simple(g, t, i)
+}
+
+rec {
+  // What an instruction can work with: the value itself where that is known, else the value is put on the stack.
+  proc vawk.operand(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.At {
+    let n = vawk.unwrapped(t, i, 9);
+    if n.op == 'n' {
+      let x = if n.a in 0..vec.len(w.nums) { w.nums[n.a] } else { 0.0 };
+      vawk.constant(g, vawk.Value.num(x))
+    } else if n.op == 's' {
+      vawk.constant(g, vawk.Value.str(vawk.text_of(w, n.a)))
+    } else if n.op == 'v' && !vawk.is_array(g.kinds, n.a, n.d) {
+      vawk.At.at(if n.a == 1 { vawk.emit(g, 4, 0, 0, 0) } else { g }, vawk.place(n.a))
+    } else if n.op == '$' {
+      let inner = vawk.unwrapped(t, n.a, 9);
+      let k = if inner.op == 'n' && inner.a in 0..vec.len(w.nums) { w.nums[inner.a] } else { -1.0 };
+      if 0.0 <=. k && k <. 1000000.0 {
+        let k = f64.to_i64(k);
+        vawk.At.at(
+          if k == 0 { vawk.emit(g, 5, 0, 0, 0) } else { vawk.emit(g, 4, k, 0, 0) }, vawk.FIELD + k
+        )
+      } else {
+        let at(g, k) = vawk.operand(g, t, w, n.a);
+        vawk.At.at(vawk.emit(g, 49, k, 0, 0), vawk.CHOSEN)
+      }
+    } else {
+      vawk.At.at(vawk.push(g, t, w, i), -1)
+    }
+  }
+
+  // Two of them, of which the second may change the first: then that is put on the stack in time.
+  proc vawk.operands(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, a: i64, b: i64) -> vawk.Two {
+    if vawk.is_simple(g, t, a) && vawk.acts(t, b) || vawk.is_chosen(g, t, a) {
+      let g = vawk.push(g, t, w, a);
+      let at(g, y) = vawk.operand(g, t, w, b);
+      vawk.Two.two(g, -1, y)
+    } else {
+      let at(g, x) = vawk.operand(g, t, w, a);
+      let at(g, y) = vawk.operand(g, t, w, b);
+      vawk.Two.two(g, x, y)
+    }
+  }
+
+  // The keys of an element as one text.
+  proc vawk.key(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.At {
+    let n = vawk.unwrapped(t, i, 9);
+    if n.op == 'L' {
+      let g = vawk.emit(g, 36, -1, 0, 0);
+      let g = loop (g: vawk.Gen = g, list: i64 = i, first: Bool = true) -> vawk.Gen {
+        let x = vawk.unwrapped(t, list, 9);
+        if x.op != 'L' {
+          break(g)
+        } else {
+          let g = if first { g } else { vawk.emit(g, 37, 7, 0, 0) };
+          let at(g, a) = vawk.operand(g, t, w, x.a);
+          continue(vawk.emit(g, 37, a, 0, 0), x.b, false)
+        }
+      };
+      vawk.At.at(g, -1)
+    } else {
+      vawk.operand(g, t, w, i)
+    }
+  }
+
+  // Puts the value on the stack.
+  proc vawk.push(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    vawk.value(g, t, w, i, true)
+  }
+
+  // `want`: the value is put on the stack; else only what the node does counts.
+  proc vawk.value(
+    g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64, want: Bool
+  ) -> vawk.Gen {
+    let n = vawk.unwrapped(t, i, 9);
+    let wanted = if want { 1 } else { 0 };
+    let math = vawk.math(n.op);
+    if n.op == '=' {
+      vawk.assign(g, t, w, n, want)
+    } else if n.op == 'I' {
+      let x = vawk.unwrapped(t, n.a, 9);
+      if x.op == 'v' {
+        let g = if x.a == 1 { vawk.emit(g, 4, 0, 0, 0) } else { g };
+        vawk.told(vawk.emit(vawk.scalar(g, x), 30, vawk.place(x.a), n.c, wanted), x.a)
+      } else if x.op == '[' {
+        let at(g, key) = vawk.key(g, t, w, x.b);
+        vawk.emit(g, 42, vawk.place(x.a), key, n.c * 2 + wanted)
+      } else {
+        let at(g, k) = vawk.operand(g, t, w, x.a);
+        vawk.emit(g, 52, k, 0, n.c * 2 + wanted)
+      }
+    } else if n.op == 'f' {
+      vawk.call(g, t, w, n, want)
+    } else if n.op == 'B' {
+      let g = vawk.built_in(g, t, w, n, i);
+      if want { g } else { vawk.emit(g, 2, 0, 0, 0) }
+    } else if n.op == 'g' {
+      let g = vawk.getline(g, t, w, n);
+      if want { g } else { vawk.emit(g, 2, 0, 0, 0) }
+    } else if !want {
+      // Nothing takes the value, but working it out may do something.
+      if vawk.acts(t, i) || n.op == '[' { vawk.emit(vawk.push(g, t, w, i), 2, 0, 0, 0) } else { g }
+    } else if 0 <= math {
+      let two(g, a, b) = vawk.operands(g, t, w, n.a, n.b);
+      vawk.emit(g, 10 + math, a, b, -1)
+    } else if n.op == '<' {
+      let two(g, a, b) = vawk.operands(g, t, w, n.a, n.b);
+      vawk.emit(g, 16 + n.c, a, b, 0)
+    } else if n.op == 'm' || n.op == 'P' || n.op == '!' {
+      let inner = vawk.unwrapped(t, n.a, 9);
+      if n.op == '!' && (inner.op == 'r' || inner.op == '&' || inner.op == '|') {
+        vawk.truth(g, t, w, i)
+      } else {
+        let at(g, a) = vawk.operand(g, t, w, n.a);
+        vawk.emit(g, if n.op == 'm' { 32 } else if n.op == 'P' { 33 } else { 34 }, a, 0, 0)
+      }
+    } else if n.op == '&' || n.op == '|' {
+      vawk.truth(g, t, w, i)
+    } else if n.op == '?' {
+      let at(g, other) = vawk.label(g);
+      let at(g, end) = vawk.label(g);
+      let g = vawk.unless(g, t, w, n.a, other);
+      let g = vawk.emit(vawk.push(g, t, w, n.b), 6, end, 0, 0);
+      vawk.here(vawk.push(vawk.here(g, other), t, w, n.c), end)
+    } else if n.op == '.' {
+      let g = vawk.emit(g, 36, -1, 0, 0);
+      vawk.join(g, t, w, i)
+    } else if n.op == '~' {
+      let at(g, r) = vawk.regex_of(g, t, w, n.b);
+      let g = if 0 <= r {
+        let at(g, a) = vawk.operand(g, t, w, n.a);
+        vawk.emit(g, 60, a, r, 0)
+      } else {
+        let two(g, a, b) = vawk.operands(g, t, w, n.a, n.b);
+        vawk.emit(g, 61, a, b, 0)
+      };
+      if n.c == 1 { vawk.emit(g, 34, -1, 0, 0) } else { g }
+    } else if n.op == 'r' {
+      let at(g, r) = vawk.regex_of(g, t, w, i);
+      vawk.emit(vawk.emit(g, 5, 0, 0, 0), 60, vawk.FIELD, r, 0)
+    } else if n.op == '[' {
+      let at(g, key) = vawk.key(g, t, w, n.b);
+      vawk.emit(g, 40, vawk.place(n.a), key, 0)
+    } else if n.op == 'i' {
+      let at(g, key) = vawk.key(g, t, w, n.b);
+      vawk.emit(g, 44, vawk.place(n.a), key, 0)
+    } else if n.op == '$' && !vawk.is_simple(g, t, i) {
+      let at(g, a) = vawk.operand(g, t, w, n.a);
+      vawk.emit(g, 50, a, 0, 0)
+    } else if n.op == 'L' {
+      vawk.refuse(g, n.at, "a list of expressions does not belong here")
+    } else {
+      let g = vawk.scalar(g, n);
+      if 0 < Str.len(g.why) {
+        g
+      } else {
+        let at(g, a) = vawk.operand(g, t, w, i);
+        vawk.emit(g, 1, a, 0, 0)
+      }
+    }
+  }
+
+  proc vawk.scalar(g: vawk.Gen, n: vawk.Node) -> vawk.Gen {
+    if n.op == 'v' && vawk.is_array(g.kinds, n.a, n.d) {
+      vawk.refuse(g, n.at, "this is the name of an array")
+    } else {
+      g
+    }
+  }
+
+  // Adds the parts of a joined text to the one on the stack.
+  proc vawk.join(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    let n = vawk.unwrapped(t, i, 9);
+    if n.op == '.' {
+      let left = vawk.unwrapped(t, n.a, 9);
+      if left.op != '.' && vawk.is_simple(g, t, n.a) && vawk.acts(t, n.b) {
+        let g = vawk.emit(vawk.push(g, t, w, n.a), 37, -1, 0, 0);
+        vawk.join(g, t, w, n.b)
+      } else {
+        vawk.join(vawk.join(g, t, w, n.a), t, w, n.b)
+      }
+    } else {
+      let at(g, a) = vawk.operand(g, t, w, i);
+      vawk.emit(g, 37, a, 0, 0)
+    }
+  }
+
+  // 1 or 0 on the stack for a condition.
+  proc vawk.truth(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    let at(g, no) = vawk.label(g);
+    let at(g, end) = vawk.label(g);
+    let g = vawk.unless(g, t, w, i, no);
+    let at(g, one) = vawk.constant(g, vawk.Value.num(1.0));
+    let at(g, zero) = vawk.constant(g, vawk.Value.num(0.0));
+    let g = vawk.emit(vawk.emit(g, 1, one, 0, 0), 6, end, 0, 0);
+    vawk.here(vawk.emit(vawk.here(g, no), 1, zero, 0, 0), end)
+  }
+
+  // Goes to the place if the condition is false.
+  proc vawk.unless(
+    g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64, label: i64
+  ) -> vawk.Gen {
+    let n = vawk.unwrapped(t, i, 9);
+    if n.op == '&' {
+      vawk.unless(vawk.unless(g, t, w, n.a, label), t, w, n.b, label)
+    } else if n.op == '|' {
+      let at(g, yes) = vawk.label(g);
+      vawk.here(vawk.unless(vawk.when(g, t, w, n.a, yes), t, w, n.b, label), yes)
+    } else if n.op == '!' {
+      vawk.when(g, t, w, n.a, label)
+    } else if n.op == '<' {
+      let two(g, a, b) = vawk.operands(g, t, w, n.a, n.b);
+      vawk.emit(g, 22 + n.c, a, b, label)
+    } else if n.op == 'r' {
+      let at(g, r) = vawk.regex_of(g, t, w, i);
+      vawk.emit(vawk.emit(g, 5, 0, 0, 0), 62, vawk.FIELD, r, label)
+    } else {
+      let at(g, r) = if n.op == '~' && n.c == 0 {
+        vawk.regex_of(g, t, w, n.b)
+      } else {
+        vawk.At.at(g, -1)
+      };
+      if 0 <= r {
+        let at(g, a) = vawk.operand(g, t, w, n.a);
+        vawk.emit(g, 62, a, r, label)
+      } else {
+        let at(g, a) = vawk.operand(vawk.scalar(g, n), t, w, i);
+        vawk.emit(g, 7, a, label, 0)
+      }
+    }
+  }
+
+  // Goes to the place if the condition is true.
+  proc vawk.when(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64, label: i64) -> vawk.Gen {
+    let n = vawk.unwrapped(t, i, 9);
+    if n.op == '|' {
+      vawk.when(vawk.when(g, t, w, n.a, label), t, w, n.b, label)
+    } else if n.op == '&' {
+      let at(g, no) = vawk.label(g);
+      vawk.here(vawk.when(vawk.unless(g, t, w, n.a, no), t, w, n.b, label), no)
+    } else if n.op == '!' {
+      vawk.unless(g, t, w, n.a, label)
+    } else {
+      let at(g, a) = vawk.operand(vawk.scalar(g, n), t, w, i);
+      vawk.emit(g, 8, a, label, 0)
+    }
+  }
+
+  proc vawk.assign(
+    g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, n: vawk.Node, want: Bool
+  ) -> vawk.Gen {
+    let x = vawk.unwrapped(t, n.a, 9);
+    let value = vawk.unwrapped(t, n.b, 9);
+    let wanted = if want { 1 } else { 0 };
+    let math = vawk.math(n.c);
+    let place = vawk.place(x.a);
+    if x.op == 'v' {
+      let g = vawk.scalar(g, x);
+      let special = place in 0..16;
+      let first = if value.op == '.' { vawk.leftmost(t, n.b) } else { -1 };
+      let leading = vawk.unwrapped(t, first, 9);
+      if 0 <= math {
+        let g = if place == 1 { vawk.emit(g, 4, 0, 0, 0) } else { g };
+        let at(g, y) = vawk.operand(g, t, w, n.b);
+        vawk.told(vawk.emit(g, 31, place, y, math * 2 + wanted), place)
+      } else if !want && !special && 0 <= vawk.math(value.op) {
+        let two(g, a, b) = vawk.operands(g, t, w, value.a, value.b);
+        vawk.emit(g, 10 + vawk.math(value.op), a, b, place)
+      } else if !want && !special && leading.op == 'v' && leading.a == x.a && !vawk.acts(t, n.b)
+        && vawk.once(t, n.b, x.a) {
+        // `s = s x` goes on writing where `s` ends.
+        let g = vawk.emit(g, 36, place, 0, 0);
+        let g = vawk.join_rest(g, t, w, n.b);
+        vawk.emit(g, 3, place, -1, 0)
+      } else {
+        let at(g, y) = vawk.operand(g, t, w, n.b);
+        vawk.told(vawk.emit(g, 3, place, y, wanted), place)
+      }
+    } else if x.op == '[' {
+      let g = vawk.push(g, t, w, n.b);
+      let at(g, key) = vawk.key(g, t, w, x.b);
+      if 0 <= math {
+        vawk.emit(g, 43, place, key, math * 2 + wanted)
+      } else {
+        vawk.emit(g, 41, place, key, wanted)
+      }
+    } else {
+      let g = vawk.push(g, t, w, n.b);
+      let at(g, k) = vawk.operand(g, t, w, x.a);
+      if 0 <= math {
+        vawk.emit(g, 53, k, 0, math * 2 + wanted)
+      } else {
+        vawk.emit(g, 51, k, 0, wanted)
+      }
+    }
+  }
+
+  proc vawk.leftmost(ref t: vawk.Tree, i: i64) -> i64 {
+    loop (i: i64 = i) -> i64 {
+      if vawk.unwrapped(t, i, 9).op == '.' { continue(vawk.unwrapped(t, i, 9).a) } else { break(i) }
+    }
+  }
+
+  // Whether the variable stands only at the beginning of the joined text.
+  proc vawk.once(ref t: vawk.Tree, i: i64, v: i64) -> Bool {
+    loop (i: i64 = i) -> Bool {
+      let n = vawk.unwrapped(t, i, 9);
+      if n.op != '.' {
+        break(true)
+      } else if vawk.mentions(t, n.b, v) {
+        break(false)
+      } else {
+        continue(n.a)
+      }
+    }
+  }
+
+  proc vawk.join_rest(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    let n = vawk.unwrapped(t, i, 9);
+    if n.op == '.' { vawk.join(vawk.join_rest(g, t, w, n.a), t, w, n.b) } else { g }
+  }
+
+  proc vawk.call(
+    g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, n: vawk.Node, want: Bool
+  ) -> vawk.Gen {
+    let f = if n.a in 0..vec.len(t.known) { t.known[n.a] } else { vawk.Func.func(0, -1, 0, false) };
+    let first = posix.number_at(g.kinds.firsts, n.a, 0);
+    let g = if f.known { g } else { vawk.refuse(g, n.at, "there is no function with this name") };
+    let g = loop (g: vawk.Gen = g, list: i64 = n.b, p: i64 = 0) -> vawk.Gen {
+      let x = vawk.node(t, list);
+      let array = posix.number_at(g.kinds.array, first + p, 0) == 1;
+      if x.op == 'L' && f.params <= p {
+        break(vawk.refuse(g, n.at, "this function has fewer parameters"))
+      } else if x.op == 'L' {
+        let a = vawk.node(t, x.a);
+        if array && a.op != 'v' {
+          break(vawk.refuse(g, a.at, "this function takes an array here"))
+        } else if array {
+          continue(vawk.emit(g, 1, vawk.place(a.a), 0, 0), x.b, p + 1)
+        } else {
+          continue(vawk.push(g, t, w, x.a), x.b, p + 1)
+        }
+      } else if p < f.params {
+        let g = if array {
+          vawk.emit(g, 82, 0, 0, 0)
+        } else {
+          let at(g, none) = vawk.hidden(g);
+          vawk.emit(g, 1, none, 0, 0)
+        };
+        continue(g, -1, p + 1)
+      } else {
+        break(g)
+      }
+    };
+    // The labels of the functions come first.
+    let g = vawk.emit(g, 80, n.a, f.params, 0);
+    if want { g } else { vawk.emit(g, 2, 0, 0, 0) }
+  }
+
+  // Puts what is on the stack where the node says: a variable, an element or a field.
+  proc vawk.store(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    let x = vawk.unwrapped(t, i, 9);
+    if x.op == 'v' {
+      vawk.told(vawk.emit(vawk.scalar(g, x), 3, vawk.place(x.a), -1, 0), x.a)
+    } else if x.op == '[' {
+      let at(g, key) = vawk.key(g, t, w, x.b);
+      vawk.emit(g, 41, vawk.place(x.a), key, 0)
+    } else {
+      let at(g, k) = vawk.operand(g, t, w, x.a);
+      vawk.emit(g, 51, k, 0, 0)
+    }
+  }
+
+  proc vawk.getline(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, n: vawk.Node) -> vawk.Gen {
+    let text = if 0 <= n.a { 1 } else { 0 };
+    let g = if 0 <= n.b {
+      vawk.emit(vawk.push(g, t, w, n.b), 97, text, 0, 0)
+    } else {
+      vawk.emit(g, 96, text, 0, 0)
+    };
+    if n.a < 0 { g } else { vawk.keep_if(g, t, w, n.a) }
+  }
+
+  // On the stack are a text and a number. If the number is above 0 the text is put where the node says. The number stays.
+  proc vawk.keep_if(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    let at(g, end) = vawk.label(g);
+    vawk.here(vawk.store(vawk.emit(g, 93, 0, end, 0), t, w, i), end)
+  }
+
+  proc vawk.built_in(
+    g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, n: vawk.Node, i: i64
+  ) -> vawk.Gen {
+    let count = loop (list: i64 = n.b, k: i64 = 0) -> i64 {
+      let x = vawk.node(t, list);
+      if x.op == 'L' && 0 <= list { continue(x.b, k + 1) } else { break(k) }
+    };
+    let one = vawk.node(t, n.b);
+    let two = vawk.node(t, one.b);
+    let three = vawk.node(t, two.b);
+    // The least and the most values of each function.
+    let least = match n.a {
+      1 => 2,
+      2 => 2,
+      3 => 2,
+      4 => 2,
+      5 => 2,
+      6 => 2,
+      7 => 1,
+      10 => 2,
+      0 => 0,
+      15 => 0,
+      16 => 0,
+      20 => 0,
+      22 => 0,
+      23 => 3,
+      _ => 1,
+    };
+    let most = match n.a {
+      0 => 1,
+      1 => 3,
+      2 => 2,
+      3 => 3,
+      4 => 3,
+      5 => 3,
+      6 => 2,
+      7 => 1000000,
+      10 => 2,
+      15 => 0,
+      22 => 0,
+      23 => 4,
+      _ => 1,
+    };
+    let first = vawk.unwrapped(t, one.a, 9);
+    if count < least || most < count {
+      vawk.refuse(g, n.at, "this function takes another number of values")
+    } else if n.a == 0 && count == 1 && first.op == 'v'
+      && vawk.is_array(g.kinds, first.a, first.d) {
+      vawk.emit(g, 47, vawk.place(first.a), 0, 0)
+    } else if n.a == 0 && count == 0 {
+      vawk.emit(vawk.emit(g, 5, 0, 0, 0), 48, vawk.FIELD, 0, 0)
+    } else if n.a == 0 {
+      let at(g, a) = vawk.operand(g, t, w, one.a);
+      vawk.emit(g, 48, a, 0, 0)
+    } else if n.a == 3 {
+      let target = vawk.unwrapped(t, two.a, 9);
+      let g = if target.op == 'v' {
+        g
+      } else {
+        vawk.refuse(g, target.at, "`split` takes an array here")
+      };
+      let g = vawk.push(g, t, w, one.a);
+      let place = vawk.place(target.a);
+      if count == 2 {
+        vawk.emit(g, 91, place, -1, 0)
+      } else {
+        let by = vawk.unwrapped(t, three.a, 9);
+        if by.op == 'r' {
+          let at(g, r) = vawk.regex_of(g, t, w, three.a);
+          vawk.emit(g, 91, place, r, 0)
+        } else {
+          vawk.emit(vawk.push(g, t, w, three.a), 91, place, -2, 0)
+        }
+      }
+    } else if n.a == 4 || n.a == 5 {
+      let all = n.a - 4;
+      let at(g, r) = vawk.regex_of(g, t, w, one.a);
+      let g = if r < 0 { vawk.push(g, t, w, one.a) } else { g };
+      let g = vawk.push(g, t, w, two.a);
+      let target = vawk.unwrapped(t, three.a, 9);
+      if count == 2 || target.op == '$' && vawk.is_zero(t, w, target.a) {
+        vawk.emit(vawk.emit(g, 5, 0, 0, 0), 94, r, 0, all)
+      } else if target.op == 'v' && !(target.a in 0..16) {
+        vawk.emit(vawk.scalar(g, target), 95, r, vawk.place(target.a), all)
+      } else if !vawk.can_be_set(target.op) {
+        // A value that is no variable is changed for nothing.
+        let g = vawk.emit(vawk.push(g, t, w, three.a), 92, r, all, 0);
+        let at(g, end) = vawk.label(g);
+        vawk.here(vawk.emit(vawk.emit(g, 93, 0, end, 0), 2, 0, 0, 0), end)
+      } else {
+        // The place is worked out once: `sub(/a/, "b", $(i++))` counts `i` once.
+        let is_field = target.op == '$';
+        let at(g, k) = if is_field {
+          vawk.settled(vawk.operand(g, t, w, target.a))
+        } else if target.op == '[' {
+          vawk.settled(vawk.key(g, t, w, target.b))
+        } else {
+          vawk.At.at(g, 0)
+        };
+        let array = vawk.place(target.a);
+        let g = if is_field {
+          vawk.emit(vawk.emit(g, 54, k, 0, 0), 50, k, 0, 0)
+        } else if target.op == '[' {
+          vawk.emit(g, 40, array, k, 0)
+        } else {
+          vawk.push(g, t, w, three.a)
+        };
+        let at(g, end) = vawk.label(vawk.emit(g, 92, r, all, 0));
+        let g = vawk.emit(g, 93, 0, end, 0);
+        let g = if is_field {
+          vawk.emit(g, 51, k, 0, 0)
+        } else if target.op == '[' {
+          vawk.emit(g, 41, array, k, 0)
+        } else {
+          vawk.store(g, t, w, three.a)
+        };
+        vawk.here(g, end)
+      }
+    } else if n.a == 6 {
+      let at(g, r) = vawk.regex_of(g, t, w, two.a);
+      let g = vawk.push(g, t, w, one.a);
+      let g = if r < 0 { vawk.push(g, t, w, two.a) } else { g };
+      vawk.emit(g, 98, r, 0, 0)
+    } else {
+      let g = loop (g: vawk.Gen = g, list: i64 = n.b) -> vawk.Gen {
+        let x = vawk.node(t, list);
+        let value = vawk.unwrapped(t, x.a, 9);
+        if x.op != 'L' || list < 0 {
+          break(g)
+        } else if n.a == 23 && list == n.b && value.op == 'r' {
+          let at(g, k) = vawk.constant(g, vawk.Value.str(vawk.text_of(w, value.a)));
+          continue(vawk.emit(g, 1, k, 0, 0), x.b)
+        } else {
+          continue(vawk.push(g, t, w, x.a), x.b)
+        }
+      };
+      if n.a == 7 { vawk.emit(g, 78, count, 0, 0) } else { vawk.emit(g, 90, n.a, count, 0) }
+    }
+  }
+
+  proc vawk.is_zero(ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> Bool {
+    let n = vawk.unwrapped(t, i, 9);
+    n.op == 'n' && (if n.a in 0..vec.len(w.nums) { w.nums[n.a] ==. 0.0 } else { false })
+  }
+}
+
+// ----- Statements -----
+
+proc vawk.print(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, n: vawk.Node) -> vawk.Gen {
+  let format = i64.and(n.c, 1) == 1;
+  let end = i64.and(n.c, 2);
+  if n.a < 0 {
+    let g = if 0 <= n.b {
+      let at(g, file) = vawk.operand(g, t, w, n.b);
+      vawk.emit(g, 73, file, end, 0)
+    } else {
+      g
+    };
+    let g = vawk.emit(vawk.emit(vawk.emit(g, 5, 0, 0, 0), 70, vawk.FIELD, 0, 0), 72, 0, 0, 0);
+    if 0 <= n.b { vawk.emit(g, 74, 0, 0, 0) } else { g }
+  } else if format || vawk.finds(t, n.a, true) || 0 <= n.b && vawk.acts(t, n.b) {
+    // All values are known before the first is printed.
+    let r = loop (g: vawk.Gen = g, list: i64 = n.a, k: i64 = 0) -> vawk.At {
+      let x = vawk.node(t, list);
+      if x.op == 'L' && 0 <= list {
+        continue(vawk.push(g, t, w, x.a), x.b, k + 1)
+      } else {
+        break(vawk.At.at(g, k))
+      }
+    };
+    let at(g, count) = r;
+    let g = if 0 <= n.b { vawk.emit(vawk.push(g, t, w, n.b), 73, -1, end, 0) } else { g };
+    let g = vawk.emit(g, if format { 77 } else { 76 }, count, 0, 0);
+    if 0 <= n.b { vawk.emit(g, 74, 0, 0, 0) } else { g }
+  } else {
+    let g = if 0 <= n.b {
+      let at(g, file) = vawk.operand(g, t, w, n.b);
+      vawk.emit(g, 73, file, end, 0)
+    } else {
+      g
+    };
+    let g = loop (g: vawk.Gen = g, list: i64 = n.a, first: Bool = true) -> vawk.Gen {
+      let x = vawk.node(t, list);
+      if x.op == 'L' && 0 <= list {
+        let g = if first { g } else { vawk.emit(g, 71, 0, 0, 0) };
+        let at(g, a) = vawk.operand(g, t, w, x.a);
+        continue(vawk.emit(g, 70, a, 0, 0), x.b, false)
+      } else {
+        break(vawk.emit(g, 72, 0, 0, 0))
+      }
+    };
+    if 0 <= n.b { vawk.emit(g, 74, 0, 0, 0) } else { g }
+  }
+}
+
+fn vawk.enter(g: vawk.Gen, next: i64, end: i64, keys: Bool) -> vawk.Gen {
+  g with { loops = vec.push(g.loops, vawk.Loop.loop_(next, end, keys)) }
+}
+
+fn vawk.leave(g: vawk.Gen) -> vawk.Gen {
+  let n = vec.len(g.loops);
+  if 0 < n { g with { loops = vec.truncate(g.loops, n - 1, fn(x) => Unit.unit) } } else { g }
+}
+
+rec {
+  proc vawk.do(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> vawk.Gen {
+    let n = vawk.node(t, i);
+    match n.op {
+      ';' => loop (g: vawk.Gen = g, i: i64 = i) -> vawk.Gen {
+        let n = vawk.node(t, i);
+        if n.op == ';' && 0 <= i { continue(vawk.do(g, t, w, n.a), n.b) } else { break(g) }
+      },
+      'E' => vawk.value(g, t, w, n.a, false),
+      'p' => vawk.print(g, t, w, n),
+      'c' => {
+        let at(g, no) = vawk.label(g);
+        let g = vawk.do(vawk.unless(g, t, w, n.a, no), t, w, n.b);
+        if n.c < 0 {
+          vawk.here(g, no)
+        } else {
+          let at(g, end) = vawk.label(g);
+          vawk.here(vawk.do(vawk.here(vawk.emit(g, 6, end, 0, 0), no), t, w, n.c), end)
+        }
+      },
+      'w' => vawk.while_loop(g, t, w, n.a, -1, n.b),
+      'o' => {
+        let rest = vawk.node(t, n.c);
+        vawk.while_loop(vawk.do(g, t, w, n.a), t, w, n.b, rest.a, rest.b)
+      },
+      'd' => {
+        let at(g, top) = vawk.label(g);
+        let at(g, next) = vawk.label(g);
+        let at(g, end) = vawk.label(g);
+        let g = vawk.leave(vawk.do(vawk.enter(vawk.here(g, top), next, end, false), t, w, n.b));
+        vawk.here(vawk.when(vawk.here(g, next), t, w, n.a, top), end)
+      },
+      'e' => {
+        let at(g, next) = vawk.label(g);
+        let at(g, end) = vawk.label(g);
+        let g = vawk.here(vawk.emit(g, 104, vawk.place(n.b), 0, 0), next);
+        let g = vawk.store(vawk.emit(g, 105, 0, end, 0), t, w, n.a);
+        let g = vawk.leave(vawk.do(vawk.enter(g, next, end, true), t, w, n.c));
+        vawk.emit(vawk.here(vawk.emit(g, 6, next, 0, 0), end), 106, 0, 0, 0)
+      },
+      'b' => {
+        let k = vec.len(g.loops);
+        let end = if 0 < k { g.loops[k - 1].end } else { 0 };
+        vawk.emit(g, 6, end, 0, 0)
+      },
+      'C' => {
+        let k = vec.len(g.loops);
+        let next = if 0 < k { g.loops[k - 1].next } else { 0 };
+        vawk.emit(g, 6, next, 0, 0)
+      },
+      'N' => vawk.emit(g, 101, 0, 0, 0),
+      'F' => vawk.emit(g, 102, 0, 0, 0),
+      'X' => if n.a < 0 {
+        vawk.emit(g, 103, -3, 0, 0)
+      } else {
+        let at(g, a) = vawk.operand(g, t, w, n.a);
+        vawk.emit(g, 103, a, 0, 0)
+      },
+      'R' => {
+        let g = if n.a < 0 {
+          let at(g, none) = vawk.hidden(g);
+          vawk.emit(g, 1, none, 0, 0)
+        } else {
+          vawk.push(g, t, w, n.a)
+        };
+        vawk.emit(g, 81, 0, 0, 0)
+      },
+      'D' => if n.b < 0 {
+        vawk.emit(g, 46, vawk.place(n.a), 0, 0)
+      } else {
+        let at(g, key) = vawk.key(g, t, w, n.b);
+        vawk.emit(g, 45, vawk.place(n.a), key, 0)
+      },
+      _ => g,
+    }
+  }
+
+  // The condition stands at the end too, so that a round has one jump.
+  proc vawk.while_loop(
+    g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, cond: i64, step: i64, body: i64
+  ) -> vawk.Gen {
+    let at(g, top) = vawk.label(g);
+    let at(g, next) = vawk.label(g);
+    let at(g, end) = vawk.label(g);
+    let g = if cond < 0 { g } else { vawk.unless(g, t, w, cond, end) };
+    let g = vawk.leave(vawk.do(vawk.enter(vawk.here(g, top), next, end, false), t, w, body));
+    let g = vawk.here(g, next);
+    let g = if step < 0 { g } else { vawk.do(g, t, w, step) };
+    let g = if cond < 0 {
+      vawk.emit(g, 6, top, 0, 0)
+    } else {
+      vawk.emit(vawk.unless(g, t, w, cond, end), 6, top, 0, 0)
+    };
+    vawk.here(g, end)
+  }
+}
+
+// ----- The whole program -----
+
+proc vawk.rule_code(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, r: vawk.Rule) -> vawk.Gen {
+  let at(g, end) = vawk.label(g);
+  let g = if r.kind == 3 {
+    vawk.unless(g, t, w, r.a, end)
+  } else if r.kind == 4 {
+    let at(g, inside) = vawk.hidden(g);
+    let at(g, one) = vawk.constant(g, vawk.Value.num(1.0));
+    let at(g, zero) = vawk.constant(g, vawk.Value.num(0.0));
+    let at(g, on) = vawk.label(g);
+    let at(g, body) = vawk.label(g);
+    let g = vawk.unless(vawk.emit(g, 8, inside, on, 0), t, w, r.a, end);
+    let g = vawk.here(vawk.emit(g, 3, inside, one, 0), on);
+    vawk.here(vawk.emit(vawk.unless(g, t, w, r.b, body), 3, inside, zero, 0), body)
+  } else {
+    g
+  };
+  let g = if r.body < 0 {
+    vawk.emit(vawk.emit(vawk.emit(g, 5, 0, 0, 0), 70, vawk.FIELD, 0, 0), 72, 0, 0, 0)
+  } else {
+    vawk.do(g, t, w, r.body)
+  };
+  vawk.here(g, end)
+}
+
+fn vawk.group(op: i64) -> i64 {
+  if op in 10..16 {
+    10
+  } else if op in 16..22 {
+    16
+  } else if op in 22..28 {
+    22
+  } else if op in 32..35 {
+    32
+  } else if op in 40..46 {
+    40
+  } else if op == 71 {
+    70
+  } else if op == 95 {
+    94
+  } else {
+    op
+  }
+}
+
+proc vawk.compile(t: vawk.Tree, ref w: vawk.Words, utf8: Bool) -> vawk.Program {
+  let kinds = vawk.kinds(t);
+  let vars = map.len(t.vars);
+  let cells = for i in 0..vars with v: vec.Vec(vawk.Value) = vec.new() {
+    vec.push(v, vawk.Value.none)
+  };
+  let labels = posix.filled(vec.len(t.known), -1);
+  let counts = for n in t.nodes with r: Bool = false { r || n.op == 'v' && (n.a == 0 || n.a == 2) };
+  let g = vawk.Gen.gen(
+    vec.new(), cells, vec.new(), map.new(), labels, vec.new(), kinds, 0, utf8, Str.clone(t.why),
+    t.at, 0
+  );
+  let some = for r in t.rules with some: i64 = 0 { if r.kind == 0 { some } else { some + 1 } };
+  let g = for r in t.rules with g: vawk.Gen = g {
+    if r.kind == 0 { vawk.do(g, t, w, r.body) } else { g }
+  };
+  let at(g, top) = vawk.label(g);
+  let at(g, end) = vawk.label(g);
+  let g = if some == 0 { vawk.emit(g, 0, 0, 0, 0) } else { g };
+  let lines = vec.len(g.ops);
+  let g = vawk.emit(vawk.here(g, top), 100, 0, end, 0);
+  let g = for r in t.rules with g: vawk.Gen = g {
+    if 2 <= r.kind { vawk.rule_code(g, t, w, r) } else { g }
+  };
+  let g = vawk.here(vawk.emit(g, 6, top, 0, 0), end);
+  let last = vec.len(g.ops);
+  let g = for r in t.rules with g: vawk.Gen = g {
+    if r.kind == 1 { vawk.do(g, t, w, r.body) } else { g }
+  };
+  let g = vawk.emit(g, 0, 0, 0, 0);
+  let g = for k in 0..vec.len(t.known) with g: vawk.Gen = g {
+    let f = t.known[k];
+    if f.known {
+      let g = vawk.do(vawk.here(g, k), t, w, f.body);
+      let at(g, none) = vawk.hidden(g);
+      vawk.emit(vawk.emit(g, 1, none, 0, 0), 81, 0, 0, 0)
+    } else {
+      g
+    }
+  };
+  let gen(ops, cells, regs, known, labels, loops, kinds, _, _, why, at, _) = g;
+  let ops = loop (ops: vec.Vec(vawk.Op) = ops, k: i64 = 0) -> vec.Vec(vawk.Op) where 0 <= k {
+    if k < vec.len(ops) {
+      let x = ops[k];
+      let y = if x.op == 6 || x.op == 80 {
+        x with { a = posix.number_at(labels, x.a, 0) }
+      } else if x.op == 7 || x.op == 8 || x.op == 93 || x.op == 100 || x.op == 105 {
+        x with { b = posix.number_at(labels, x.b, 0) }
+      } else if x.op in 22..28 || x.op == 62 {
+        x with { c = posix.number_at(labels, x.c, 0) }
+      } else {
+        x
+      };
+      let first = vawk.group(y.op);
+      continue(vec.set(ops, k, y with { op = first, d = y.op - first }), k + 1)
+    } else {
+      break(ops)
+    }
+  };
+  let arrays = for i in 0..vars with v: vec.Vec(i64) = vec.new() {
+    if posix.number_at(kinds.array, i, 0) == 1 { vec.push(v, i) } else { v }
+  };
+  let kinds(array, firsts) = kinds;
+  vec.drop(array);
+  vec.drop(firsts);
+  vec.drop(labels);
+  vec.drop(loops);
+  map.free(known, fn(n) => Unit.unit);
+  let tree(nodes, vars, funcs, known, rules, here, _, other, _, _, _, _) = t;
+  vec.drop(nodes);
+  map.free(funcs, fn(n) => Unit.unit);
+  vec.drop(known);
+  vec.drop(rules);
+  vec.free_all(here, Str.drop);
+  Str.drop(other);
+  vawk.Program.program(ops, cells, regs, lines, last, arrays, vars, why, at, counts)
+}

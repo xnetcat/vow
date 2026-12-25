@@ -1,0 +1,1724 @@
+// The machine that does the instructions of `code.vow`.
+import "std/map.vow";
+import "std/vec.vow";
+import "std/text.vow";
+import "std/option.vow";
+import "std/search.vow";
+import "std/random.vow";
+import "std/time.vow";
+import "std/math.vow";
+import "std/io.vow";
+import "std/fs.vow";
+import "pkg:posix/posix.vow";
+import "pkg:posix/files.vow";
+import "format.vow";
+import "syntax.vow";
+import "code.vow";
+import "line.vow";
+import "values.vow";
+import "files.vow";
+
+// The keys that a `for` still goes through, the next one at the end.
+type vawk.Walk : Own { walk(keys: vec.Vec(Str)) }
+
+fn vawk.free_walk(x: vawk.Walk) -> Unit {
+  let walk(keys) = x;
+  vec.free_all(keys, Str.drop)
+}
+
+fn vawk.free_array(m: map.Map(vawk.Value)) -> Unit { map.free(m, vawk.drop) }
+
+// `cells`: the variables, the constants, and above them the stack, on which a function finds its parameters from `fp` on. `frames`: four numbers
+// for each call. `key` is room for a text. `rs` as in `vawk.read`.
+type vawk.Machine : Own {
+  machine(
+    cells: vec.Vec(vawk.Value), fp: i64, frames: vec.Vec(i64), arrays: vec.Vec(map.Map(vawk.Value)),
+    walks: vec.Vec(vawk.Walk), line: vawk.Line, by: vawk.Separator, src: posix.Source, rs: i64,
+    out: posix.Sink, key: Str, cold: vawk.Cold
+  ),
+}
+
+fn vawk.down(cells: vec.Vec(vawk.Value), n: i64) -> vec.Vec(vawk.Value) decreases n {
+  if 0 < n && 0 < vec.len(cells) {
+    let taken(cells, v) = vec.pop(cells);
+    let _ = vawk.drop(v);
+    vawk.down(cells, n - 1)
+  } else {
+    cells
+  }
+}
+
+fn vawk.push_number_on(cells: vec.Vec(vawk.Value), x: f64) -> vec.Vec(vawk.Value) {
+  vec.push(cells, vawk.Value.num(x))
+}
+
+fn vawk.truth_of(x: Bool) -> f64 { if x { 1.0 } else { 0.0 } }
+
+// ----- Arrays -----
+
+type vawk.Lent : Own { lent(arrays: vec.Vec(map.Map(vawk.Value)), m: map.Map(vawk.Value)) }
+
+fn vawk.lend(arrays: vec.Vec(map.Map(vawk.Value)), k: i64) -> vawk.Lent {
+  if k in 0..vec.len(arrays) {
+    let taken(arrays, m) = vec.swap(arrays, k, map.new(vawk.Value));
+    vawk.Lent.lent(arrays, m)
+  } else {
+    vawk.Lent.lent(arrays, map.new())
+  }
+}
+
+fn vawk.give_back(arrays: vec.Vec(map.Map(vawk.Value)), k: i64, m: map.Map(vawk.Value)) -> vec.Vec(
+  map.Map(vawk.Value)
+) {
+  if k in 0..vec.len(arrays) {
+    let taken(arrays, none) = vec.swap(arrays, k, m);
+    let _ = vawk.free_array(none);
+    arrays
+  } else {
+    let _ = vawk.free_array(m);
+    arrays
+  }
+}
+
+// Where the key is in array `k`, or -1.
+fn vawk.place_in(ref arrays: vec.Vec(map.Map(vawk.Value)), k: i64, ref key: Str) -> i64 {
+  if k in 0..vec.len(arrays) {
+    match map.find(arrays[k], key) {
+      absent => -1,
+      at(i) => i,
+    }
+  } else {
+    -1
+  }
+}
+
+fn vawk.element(ref arrays: vec.Vec(map.Map(vawk.Value)), k: i64, i: i64) -> vawk.Value {
+  if k in 0..vec.len(arrays) && i in 0..vec.len(arrays[k].values) {
+    vawk.clone(arrays[k].values[i])
+  } else {
+    vawk.Value.none
+  }
+}
+
+proc vawk.element_number(ref arrays: vec.Vec(map.Map(vawk.Value)), k: i64, i: i64) -> f64 {
+  if k in 0..vec.len(arrays) && i in 0..vec.len(arrays[k].values) {
+    vawk.as_number(arrays[k].values[i])
+  } else {
+    0.0
+  }
+}
+
+// Puts the value at place `i` of array `k`, or at the new key if `i` is -1.
+proc vawk.set_element(
+  arrays: vec.Vec(map.Map(vawk.Value)), k: i64, i: i64, ref key: Str, v: vawk.Value
+) -> vec.Vec(map.Map(vawk.Value)) {
+  let lent(arrays, m) = vawk.lend(arrays, k);
+  if i in 0..vec.len(m.values) {
+    let replaced(m, old) = table.replace_at(m, i, v);
+    vawk.drop(old);
+    vawk.give_back(arrays, k, m)
+  } else {
+    match map.insert(m, Str.clone(key), v) {
+      fresh(m) => vawk.give_back(arrays, k, m),
+      replaced(m, old) => {
+        vawk.drop(old);
+        vawk.give_back(arrays, k, m)
+      },
+    }
+  }
+}
+
+proc vawk.remove_element(arrays: vec.Vec(map.Map(vawk.Value)), k: i64, ref key: Str) -> vec.Vec(
+  map.Map(vawk.Value)
+) {
+  let lent(arrays, m) = vawk.lend(arrays, k);
+  match map.remove(m, key) {
+    missing(m) => vawk.give_back(arrays, k, m),
+    removed(m, key, v) => {
+      Str.drop(key);
+      vawk.drop(v);
+      vawk.give_back(arrays, k, m)
+    },
+  }
+}
+
+proc vawk.walk_of(ref arrays: vec.Vec(map.Map(vawk.Value)), k: i64) -> vawk.Walk {
+  let none: vec.Vec(Str) = vec.new();
+  if k in 0..vec.len(arrays) {
+    vawk.Walk.walk(
+      loop (v: vec.Vec(Str) = none, i: i64 = map.len(arrays[k]) - 1) -> vec.Vec(Str) {
+        if i in 0..vec.len(arrays[k].keys) {
+          continue(vec.push(v, Str.clone(arrays[k].keys[i])), i - 1)
+        } else {
+          break(v)
+        }
+      },
+    )
+  } else {
+    vawk.Walk.walk(none)
+  }
+}
+
+// An array with the pieces of a text, at "1", "2" and so on.
+proc vawk.pieces(ref s: Str, ref bounds: vec.Vec(i64), n: i64) -> map.Map(vawk.Value) {
+  for i in 0..n with m: map.Map(vawk.Value) = map.new() {
+    let v = vawk.Value.input(
+      text.slice(s, posix.number_at(bounds, 2 * i, 0), posix.number_at(bounds, 2 * i + 1, 0))
+    );
+    match map.insert(m, std.push_i64("", i + 1), v) {
+      fresh(m) => m,
+      replaced(m, old) => {
+        vawk.drop(old);
+        m
+      },
+    }
+  }
+}
+
+// ----- What the machine looks at when it has changed -----
+
+proc vawk.text_cell(ref cells: vec.Vec(vawk.Value), i: i64) -> Str {
+  if i in 0..vec.len(cells) { vawk.push_value("", cells[i], cells, 8) } else { "" }
+}
+
+proc vawk.with_separator(m: vawk.Machine) -> vawk.Machine {
+  let s = vawk.text_cell(m.cells, 3);
+  let parted = vawk.separator(s, m.rs == -1, m.cold.utf8);
+  Str.drop(s);
+  match parted {
+    wrong(why) => m with { cold = vawk.failed(m.cold, why) },
+    ok(x) => {
+      let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+      vawk.free_separator(by);
+      vawk.Machine.machine(cells, fp, frames, arrays, walks, line, x, src, rs, out, key, cold)
+    },
+  }
+}
+
+fn vawk.with_between(c: vawk.Cold, r: posix.Regex) -> vawk.Cold {
+  c with { between = vec.push(vec.truncate(c.between, 0, posix.free), r) }
+}
+
+proc vawk.with_records(m: vawk.Machine) -> vawk.Machine {
+  let s = vawk.text_cell(m.cells, 6);
+  let n = Str.len(s);
+  let first = text.byte_at(s, 0);
+  let m = if n < 2 {
+    m with { rs = if n == 0 { -1 } else { first } }
+  } else {
+    match posix.compile(s, posix.Options.options(2, false, false, m.cold.utf8, false, false)) {
+      error(why) => m with { cold = vawk.failed(m.cold, std.append(why, $": /{s}/")) },
+      ok(r) => m with { rs = -2, cold = vawk.with_between(m.cold, r) },
+    }
+  };
+  Str.drop(s);
+  vawk.with_separator(m)
+}
+
+// Splits the line to its end.
+proc vawk.split_all(m: vawk.Machine) -> vawk.Machine {
+  if m.line.rest < 0 {
+    m
+  } else {
+    let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+    let line = vawk.split(line, 4000000000000000000, by, cold.utf8);
+    vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold)
+  }
+}
+
+// The variable `a` has a new value: 1 is NF, 3 FS, 6 RS.
+proc vawk.told_of(m: vawk.Machine, a: i64) -> vawk.Machine {
+  let m = vawk.split_all(m);
+  if a == 1 {
+    let n = vawk.whole(vawk.number_at(m.cells, m.line, 1));
+    if n < 0 || 100000000 < n {
+      m with { cold = vawk.failed(m.cold, "NF is set to a number that cannot be") }
+    } else {
+      m with { line = vawk.with_count(m.line, n) }
+    }
+  } else if a == 3 {
+    vawk.with_separator(m)
+  } else {
+    vawk.with_records(m)
+  }
+}
+
+// ----- Reading -----
+
+type vawk.Got2 : Own { got(m: vawk.Machine, some: Bool) }
+
+fn vawk.add_one(cells: vec.Vec(vawk.Value), i: i64, x: f64) -> vec.Vec(vawk.Value) {
+  vawk.put_number(cells, i, x +. 1.0)
+}
+
+// NR and FNR count one more line.
+proc vawk.counted(m: vawk.Machine) -> vawk.Machine {
+  let a = vawk.number_at(m.cells, m.line, 0);
+  let b = vawk.number_at(m.cells, m.line, 2);
+  m with { cells = vawk.add_one(vawk.add_one(m.cells, 0, a), 2, b) }
+}
+
+fn vawk.is_assignment(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  let b = text.byte_at(s, i);
+  if i < Str.len(s) && vawk.is_name(b) && !(i == 0 && text.is_digit(b)) {
+    vawk.is_assignment(s, i + 1)
+  } else if 0 < i && b == '=' {
+    i
+  } else {
+    -1
+  }
+}
+
+// `name=value` among the files: the variable gets the value.
+proc vawk.assign_to(m: vawk.Machine, ref s: Str, end: i64) -> vawk.Machine {
+  let name = text.slice(s, 0, end);
+  let raw = text.slice(s, end + 1, Str.len(s));
+  let value = vawk.unescaped(raw);
+  Str.drop(raw);
+  let k = map.get(m.cold.vars, name, -1);
+  Str.drop(name);
+  // The new text comes in only after the line was split the old way.
+  let m = if k == 1 || k == 3 || k == 6 { vawk.split_all(m) } else { m };
+  if k < 0 || k == 13 || k == 15 {
+    Str.drop(value);
+    m
+  } else {
+    let m = m with { cells = vawk.put_value(m.cells, k, vawk.Value.input(value)) };
+    if k == 1 || k == 3 || k == 6 { vawk.told_of(m, k) } else { m }
+  }
+}
+
+proc vawk.with_source(m: vawk.Machine, h: io.Handle, name: Str) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let src = posix.reuse(src, io.Open.ok(h));
+  let cells = vawk.put_number(vawk.put_value(cells, 12, vawk.Value.input(name)), 2, 0.0);
+  vawk.Machine.machine(
+    cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold with { started = true }
+  )
+}
+
+// Opens the next file of the arguments; without one at all it is the standard input.
+proc vawk.next_file(m: vawk.Machine) -> vawk.Got2 {
+  let code = m.src.code;
+  let m = if code == 0 {
+    m
+  } else {
+    let name = vawk.text_cell(m.cells, 12);
+    let why = posix.error(code);
+    vawk.complain(
+      if code == 21 { $"`{name}' is a directory: skipped" } else { $"cannot read `{name}': {why}" }
+    );
+    Str.drop(name);
+    Str.drop(why);
+    m with {
+      cold = m.cold with { status = if code == 21 { m.cold.status } else { 2 } },
+      src = m.src with { code = 0 },
+    }
+  };
+  loop (m: vawk.Machine = m) -> vawk.Got2 {
+    let argc = vawk.whole(vawk.number_at(m.cells, m.line, 14));
+    let k = m.cold.arg;
+    if 0 < Str.len(m.cold.why) {
+      break(vawk.Got2.got(m, false))
+    } else if k < argc {
+      let m = m with { cold = m.cold with { arg = k + 1 } };
+      let key = std.push_i64("", k);
+      let args = vawk.whole(vawk.number_at(m.cells, m.line, 15));
+      let v = vawk.element(m.arrays, args, vawk.place_in(m.arrays, args, key));
+      Str.drop(key);
+      let name = vawk.push_value("", v, m.cells, 8);
+      vawk.drop(v);
+      let end = vawk.is_assignment(name, 0);
+      if name == "" {
+        Str.drop(name);
+        continue(m)
+      } else if 0 <= end {
+        let m = vawk.assign_to(m, name, end);
+        Str.drop(name);
+        continue(m)
+      } else {
+        match (if name == "-" || name == "/dev/stdin" { io.stdin() } else { fs.open(name) }) {
+          error(code) => {
+            let why = posix.error(code);
+            let all = $"cannot open file `{name}' for reading: {why}";
+            Str.drop(why);
+            Str.drop(name);
+            break(vawk.Got2.got(m with { cold = vawk.failed(m.cold, all) }, false))
+          },
+          ok(h) => break(vawk.Got2.got(vawk.with_source(m, h, name), true)),
+        }
+      }
+    } else if m.cold.started {
+      break(vawk.Got2.got(m, false))
+    } else {
+      match io.stdin() {
+        error(code) => {
+          let why = posix.error(code);
+          break(
+            vawk.Got2.got(
+              m with {
+                cold = vawk.failed(m.cold, std.append("cannot read the standard input: ", why)),
+              },
+              false
+            )
+          )
+        },
+        ok(h) => break(vawk.Got2.got(vawk.with_source(m, h, "-"), true)),
+      }
+    }
+  }
+}
+
+// Reads the next line as the line that is worked on. What was written goes out before a wait.
+proc vawk.fetch(m: vawk.Machine) -> vawk.Got2 {
+  loop (m: vawk.Machine = m) -> vawk.Got2 {
+    let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+    let out = if cold.into < 0 { posix.flush(out) } else { out };
+    let line(s, extra, spare, bounds, nums, n, rest, whole, most, at) = line;
+    // The old line stays until there is a new one: END sees the last.
+    let line(src, spare, some, _) = vawk.read(src, text.clear(spare), rs, cold.between);
+    let line = if some {
+      vawk.renewed(vawk.Line.line(spare, extra, s, bounds, nums, n, rest, whole, most, at))
+    } else {
+      vawk.Line.line(s, extra, spare, bounds, nums, n, rest, whole, most, at)
+    };
+    let m = vawk.Machine.machine(
+      cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+    );
+    if some {
+      break(vawk.Got2.got(vawk.counted(m), true))
+    } else {
+      let got(m, more) = vawk.next_file(m);
+      if more { continue(m) } else { break(vawk.Got2.got(m, false)) }
+    }
+  }
+}
+
+// ----- Instructions that need more of the machine -----
+
+fn vawk.with_key(m: vawk.Machine, s: Str) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let _ = Str.drop(key);
+  vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, s, cold)
+}
+
+type vawk.Popped2 : Own { popped(m: vawk.Machine, s: Str) }
+
+// The value on top of the stack as a text; it is taken away.
+proc vawk.pop_text(m: vawk.Machine) -> vawk.Popped2 {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let popped(cells, v) = vawk.pop(cells);
+  let s = match v {
+    str(s) => s,
+    input(s) => s,
+    num(x) => vawk.push_num("", x, cells, 8),
+    none => "",
+  };
+  vawk.Popped2.popped(
+    vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), s
+  )
+}
+
+proc vawk.fail(m: vawk.Machine, why: Str) -> vawk.Machine {
+  m with { cold = vawk.failed(m.cold, why) }
+}
+
+// Writes to the file with this name from now on.
+proc vawk.redirect(m: vawk.Machine, i: i64, append: Bool) -> vawk.Machine {
+  let name = vawk.push_at("", m.cells, m.line, i, 8);
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let turned(cold, out) = vawk.turn(cold, out, name, append);
+  vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold)
+}
+
+proc vawk.direct(m: vawk.Machine) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let turned(cold, out) = vawk.turn_back(cold, out);
+  vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold)
+}
+
+type vawk.Chosen : Own { chosen(m: vawk.Machine, k: i64) }
+
+// The expression that the text on top of the stack is: its number in `cold.made`, or -1.
+proc vawk.choose(m: vawk.Machine) -> vawk.Chosen {
+  let popped(m, s) = vawk.pop_text(m);
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let known(cold, k) = vawk.made(cold, s);
+  Str.drop(s);
+  vawk.Chosen.chosen(
+    vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), k
+  )
+}
+
+// The text of `with` and an expression, -1 for the one below on the stack, replaced in `s`.
+proc vawk.change(
+  m: vawk.Machine, ref p: vawk.Program, s: Str, reg: i64, which: i64
+) -> vawk.Machine {
+  let popped(m, new) = vawk.pop_text(m);
+  let chosen(m, k) = if reg < 0 { vawk.choose(m) } else { vawk.Chosen.chosen(m, -1) };
+  let r = if reg in 0..vec.len(p.regs) {
+    vawk.replaced("", p.regs[reg], s, new, which, false)
+  } else if k in 0..vec.len(m.cold.made) {
+    vawk.replaced("", m.cold.made[k], s, new, which, false)
+  } else {
+    vawk.Changed.changed("", 0)
+  };
+  Str.drop(new);
+  Str.drop(s);
+  let changed(s, n) = r;
+  m with { cells = vawk.push_number_on(vec.push(m.cells, vawk.Value.str(s)), f64.from_i64(n)) }
+}
+
+// The text on the stack becomes the line.
+proc vawk.set_line(m: vawk.Machine, s: Str) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let line(old, extra, spare, bounds, nums, n, rest, whole, most, at) = line;
+  Str.drop(old);
+  let line = vawk.renewed(vawk.Line.line(s, extra, spare, bounds, nums, n, rest, whole, most, at));
+  vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold)
+}
+
+// Sets field `k` to a value.
+proc vawk.store_field(m: vawk.Machine, k: i64, v: vawk.Value) -> vawk.Machine {
+  if k < 0 || 100000000 < k {
+    vawk.drop(v);
+    vawk.fail(m, $"there can be no field {k}")
+  } else if k == 0 {
+    let s = vawk.push_value("", v, m.cells, 8);
+    vawk.drop(v);
+    vawk.set_line(m, s)
+  } else {
+    let m = vawk.split_all(m);
+    let format = vawk.text_cell(m.cells, 8);
+    let m = m with { line = vawk.set_field(m.line, k, v, format) };
+    vawk.drop(v);
+    Str.drop(format);
+    m
+  }
+}
+
+proc vawk.ready(m: vawk.Machine, k: i64) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let line = if k == 0 {
+    let between = vawk.text_cell(cells, 4);
+    let line = vawk.rejoin(line, between);
+    Str.drop(between);
+    line
+  } else {
+    vawk.split(line, k, by, cold.utf8)
+  };
+  vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold)
+}
+
+// `getline`: `text` puts the line on the stack instead of making it the line that is worked on.
+proc vawk.get_line(m: vawk.Machine, text: Bool) -> vawk.Machine {
+  if text {
+    loop (m: vawk.Machine = m) -> vawk.Machine {
+      let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+      let line(src, s, some, _) = vawk.read(src, "", rs, cold.between);
+      let m = vawk.Machine.machine(
+        cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+      );
+      let got(m, more) = if some {
+        vawk.Got2.got(vawk.counted(m), false)
+      } else {
+        vawk.next_file(m)
+      };
+      if more {
+        Str.drop(s);
+        continue(m)
+      } else {
+        break(
+          m with {
+            cells = vawk.push_number_on(
+              vec.push(m.cells, vawk.Value.input(s)), if some { 1.0 } else { 0.0 }
+            ),
+          }
+        )
+      }
+    }
+  } else {
+    let got(m, some) = vawk.fetch(m);
+    m with { cells = vawk.push_number_on(m.cells, if some { 1.0 } else { 0.0 }) }
+  }
+}
+
+proc vawk.get_from(m: vawk.Machine, text: Bool) -> vawk.Machine {
+  let popped(m, name) = vawk.pop_text(m);
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let taken(cold, s, got) = vawk.read_from(cold, name, rs);
+  let m = vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold);
+  let m = if text {
+    m with { cells = vec.push(m.cells, vawk.Value.input(s)) }
+  } else if got == 1 {
+    vawk.set_line(m, s)
+  } else {
+    Str.drop(s);
+    m
+  };
+  m with { cells = vawk.push_number_on(m.cells, f64.from_i64(got)) }
+}
+
+proc vawk.split_text(m: vawk.Machine, ref p: vawk.Program, array: i64, reg: i64) -> vawk.Machine {
+  let id = vawk.whole(vawk.number_at(m.cells, m.line, array));
+  let popped(m, by) = if reg == -2 { vawk.pop_text(m) } else { vawk.Popped2.popped(m, "") };
+  let n = Str.len(by);
+  // A separator that is made for this call alone, or an expression that is known already.
+  let own = if reg != -2 || 1 < n {
+    vawk.Separator.separator(-3, 0, vec.new())
+  } else if by == " " {
+    vawk.Separator.separator(-1, 0, vec.new())
+  } else if n == 1 {
+    vawk.Separator.separator(text.byte_at(by, 0), text.byte_at(by, 0), vec.new())
+  } else {
+    vawk.Separator.separator(-3, 0, vec.new())
+  };
+  let chosen(m, k) = if reg == -2 && 1 < n {
+    vawk.choose(m with { cells = vec.push(m.cells, vawk.Value.str(by)) })
+  } else {
+    Str.drop(by);
+    vawk.Chosen.chosen(m, -1)
+  };
+  let popped(m, s) = vawk.pop_text(m);
+  let most = 4000000000000000000;
+  let none: vec.Vec(i64) = vec.new();
+  let cut = if reg in 0..vec.len(p.regs) {
+    vawk.cut_matches(s, none, p.regs[reg])
+  } else if reg == -1 {
+    vawk.cut(s, none, 0, 0, most, m.by, m.cold.utf8)
+  } else if 1 < n {
+    if k in 0..vec.len(m.cold.made) {
+      vawk.cut_matches(s, none, m.cold.made[k])
+    } else {
+      vawk.Cut.cut(none, 0, -1)
+    }
+  } else {
+    vawk.cut(s, none, 0, 0, most, own, m.cold.utf8)
+  };
+  let cut(bounds, n, _) = cut;
+  vawk.free_separator(own);
+  let a = vawk.pieces(s, bounds, n);
+  vec.drop(bounds);
+  Str.drop(s);
+  m with {
+    arrays = vawk.give_back(m.arrays, id, a),
+    cells = vawk.push_number_on(m.cells, f64.from_i64(n)),
+  }
+}
+
+proc vawk.match_text(m: vawk.Machine, ref p: vawk.Program, reg: i64) -> vawk.Machine {
+  let chosen(m, k) = if reg < 0 { vawk.choose(m) } else { vawk.Chosen.chosen(m, -1) };
+  let popped(m, s) = vawk.pop_text(m);
+  let span = if reg in 0..vec.len(p.regs) {
+    posix.find(p.regs[reg], s, 0)
+  } else if k in 0..vec.len(m.cold.made) {
+    posix.find(m.cold.made[k], s, 0)
+  } else {
+    posix.Span.none
+  };
+  let utf8 = m.cold.utf8;
+  let start = match span {
+    none => 0,
+    span(a, b) => vawk.count(s, 0, a, utf8) + 1,
+  };
+  let size = match span {
+    none => -1,
+    span(a, b) => vawk.count(s, a, b, utf8),
+  };
+  Str.drop(s);
+  let x = f64.from_i64(start);
+  m with {
+    cells = vawk.push_number_on(
+      vawk.put_number(vawk.put_number(m.cells, 10, x), 11, f64.from_i64(size)), x
+    ),
+  }
+}
+
+// `gensub(r, s, h, t)`: the values are on the stack.
+proc vawk.general(m: vawk.Machine, count: i64) -> vawk.Machine {
+  let popped(m, target) = if count == 4 {
+    vawk.pop_text(m)
+  } else {
+    let m = vawk.ready(m, 0);
+    let s = Str.clone(m.line.text);
+    vawk.Popped2.popped(m, s)
+  };
+  let popped(m, how) = vawk.pop_text(m);
+  let popped(m, new) = vawk.pop_text(m);
+  let chosen(m, k) = vawk.choose(m);
+  let first = text.byte_at(how, 0);
+  let which = if first == 'g' || first == 'G' {
+    0
+  } else {
+    std.max(vawk.whole(vawk.number(how, 0, Str.len(how)).x), 1)
+  };
+  Str.drop(how);
+  let r = if k in 0..vec.len(m.cold.made) {
+    vawk.replaced("", m.cold.made[k], target, new, which, true)
+  } else {
+    vawk.Changed.changed("", 0)
+  };
+  Str.drop(new);
+  Str.drop(target);
+  let changed(s, _) = r;
+  m with { cells = vec.push(m.cells, vawk.Value.str(s)) }
+}
+
+type vawk.Drawn { drawn(x: f64, rng: random.Rng) }
+
+fn vawk.draw(rng: random.Rng) -> vawk.Drawn {
+  let mk(x, rng) = random.next(rng);
+  vawk.Drawn.drawn(f64.from_i64(i64.shr_u(x, 11)) *. 1.1102230246251565e-16, rng)
+}
+
+// The other functions of the language: they change the machine.
+proc vawk.other(m: vawk.Machine, own: i64, count: i64) -> vawk.Machine {
+  match own {
+    15 => {
+      let drawn(x, rng) = vawk.draw(m.cold.rng);
+      m with { cells = vawk.push_number_on(m.cells, x), cold = m.cold with { rng = rng } }
+    },
+    16 => {
+      let old = m.cold.seed;
+      let new = if count == 0 {
+        f64.from_i64(i64.div(time.now(), 1000000000))
+      } else {
+        vawk.number_at(m.cells, m.line, vec.len(m.cells) - 1)
+      };
+      m with {
+        cells = vawk.push_number_on(vawk.down(m.cells, count), old),
+        cold = m.cold with { rng = random.from(f64.to_bits(new)), seed = new },
+      }
+    },
+    19 => {
+      let popped(m, name) = vawk.pop_text(m);
+      let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+      let closed(cold, code) = vawk.close(cold, name);
+      Str.drop(name);
+      vawk.Machine.machine(
+        vawk.push_number_on(cells, f64.from_i64(code)), fp, frames, arrays, walks, line, by, src,
+        rs, out, key, cold
+      )
+    },
+    20 => m with {
+      cells = vawk.push_number_on(vawk.down(m.cells, count), 0.0),
+      out = posix.flush(m.out),
+      cold = vawk.flush_all(m.cold),
+    },
+    23 => vawk.general(m, count),
+    _ => m,
+  }
+}
+
+proc vawk.print_values(m: vawk.Machine, count: i64) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let first = vec.len(cells) - count;
+  let sink(h, held, open, code) = out;
+  let held = for i in 0..count with held: Str = held {
+    let held = if i == 0 { held } else { vawk.push_at(held, cells, line, 4, 9) };
+    vawk.push_at(held, cells, line, first + i, 9)
+  };
+  let out = posix.Sink.sink(h, vawk.push_at(held, cells, line, 5, 9), open, code);
+  vawk.Machine.machine(
+    vawk.down(cells, count), fp, frames, arrays, walks, line, by, src, rs, posix.ease(out), key,
+    cold
+  )
+}
+
+// Back from a function with the value on top of the stack: the place to go on.
+type vawk.Returned : Own { returned(m: vawk.Machine, pc: i64) }
+
+proc vawk.back(m: vawk.Machine) -> vawk.Returned {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let k = vec.len(frames) - 4;
+  let pc = posix.number_at(frames, k, -1);
+  let before = posix.number_at(frames, k + 1, 0);
+  let arrays = vec.truncate(arrays, posix.number_at(frames, k + 2, 0), vawk.free_array);
+  let walks = vec.truncate(walks, posix.number_at(frames, k + 3, 0), vawk.free_walk);
+  let popped(cells, v) = vawk.pop(cells);
+  let cells = vec.push(vec.truncate(cells, fp, vawk.drop), v);
+  let frames = vec.truncate(frames, std.max(k, 0), fn(x) => Unit.unit);
+  vawk.Returned.returned(
+    vawk.Machine.machine(cells, before, frames, arrays, walks, line, by, src, rs, out, key, cold),
+    pc
+  )
+}
+
+// Leaves all functions and loops.
+proc vawk.unwound(m: vawk.Machine, ref p: vawk.Program) -> vawk.Machine {
+  m with {
+    cells = vec.truncate(m.cells, vec.len(p.cells), vawk.drop),
+    fp = 0,
+    frames = vec.truncate(m.frames, 0, fn(x) => Unit.unit),
+    arrays = vec.truncate(m.arrays, vec.len(p.arrays), vawk.free_array),
+    walks = vec.truncate(m.walks, 0, vawk.free_walk),
+  }
+}
+
+type vawk.Step : Own { step(m: vawk.Machine, key: Str, some: Bool) }
+
+// The next key of the innermost `for`.
+proc vawk.next_key(m: vawk.Machine) -> vawk.Step {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let k = vec.len(walks);
+  if k < 1 {
+    vawk.Step.step(
+      vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), "",
+      false
+    )
+  } else {
+    let taken(walks, w) = vec.pop(walks);
+    let walk(keys) = w;
+    if 0 < vec.len(keys) {
+      let taken(keys, s) = vec.pop(keys);
+      let walks = vec.push(walks, vawk.Walk.walk(keys));
+      vawk.Step.step(
+        vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold),
+        s, true
+      )
+    } else {
+      let walks = vec.push(walks, vawk.Walk.walk(keys));
+      vawk.Step.step(
+        vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold),
+        "", false
+      )
+    }
+  }
+}
+
+// ----- The loop -----
+
+fn vawk.push_frame(v: vec.Vec(i64), a: i64, b: i64, c: i64, d: i64) -> vec.Vec(i64) {
+  vec.push(vec.push(vec.push(vec.push(v, a), b), c), d)
+}
+
+proc vawk.arithmetic(op: i64, x: f64, y: f64) -> f64 {
+  match op {
+    0 => x +. y,
+    1 => x -. y,
+    2 => x *. y,
+    3 => x /. y,
+    4 => math.fmod(x, y),
+    _ => vawk.raised(x, y),
+  }
+}
+
+// Whether the machine has to stop: there is no message for a reader that has gone.
+// Where a division by zero goes.
+const vawk.ZERO: i64 = -2;
+
+// Where a `printf` goes that has too few values.
+const vawk.SHORT: i64 = -3;
+
+fn vawk.is_over(ref m: vawk.Machine) -> Bool { 0 < Str.len(m.cold.why) || m.out.code != 0 }
+
+proc vawk.count_field(
+  m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64, one: i64
+) -> vawk.Returned {
+  let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+  let m = vawk.ready(
+    m with { cells = if x.a == -1 { vawk.down(m.cells, 1) } else { m.cells } }, std.max(k, 0)
+  );
+  let old = vawk.number_of(m.line, vawk.field(m.line, k));
+  let how = i64.shr_u(x.c, 1);
+  let new = if i64.and(how, 1) == 0 { old +. 1.0 } else { old -. 1.0 };
+  let m = vawk.store_field(m, k, vawk.Value.num(new));
+  let m = if i64.and(x.c, 1) == 0 {
+    m
+  } else {
+    m with { cells = vawk.push_number_on(m.cells, if how < 2 { new } else { old }) }
+  };
+  vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+}
+
+proc vawk.change_field(
+  m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64, one: i64
+) -> vawk.Returned {
+  let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+  let m = if x.a == -1 { m with { cells = vawk.down(m.cells, 1) } } else { m };
+  let b = vawk.number_at(m.cells, m.line, vec.len(m.cells) - 1);
+  let m = vawk.ready(m with { cells = vawk.down(m.cells, 1) }, std.max(k, 0));
+  let old = vawk.number_of(m.line, vawk.field(m.line, k));
+  let op = i64.shr_u(x.c, 1);
+  if (op == 3 || op == 4) && b ==. 0.0 {
+    vawk.Returned.returned(vawk.fail(m, "division by zero"), -1)
+  } else {
+    let new = vawk.arithmetic(op, old, b);
+    let m = vawk.store_field(m, k, vawk.Value.num(new));
+    let m = if i64.and(x.c, 1) == 0 {
+      m
+    } else {
+      m with { cells = vawk.push_number_on(m.cells, new) }
+    };
+    vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+  }
+}
+
+proc vawk.sub_place(
+  m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64, one: i64
+) -> vawk.Returned {
+  let place = if 0 <= x.b { x.b } else { m.fp - 2 - x.b };
+  let s = if x.d == 0 {
+    Str.clone(m.line.text)
+  } else {
+    vawk.push_at("", m.cells, m.line, place, 8)
+  };
+  let m = vawk.change(m, p, s, x.a, 1 - x.c);
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let popped(cells, n) = vawk.pop(cells);
+  let popped(cells, s) = vawk.pop(cells);
+  let some = 0.0 <. vawk.as_number(n);
+  let cells = vec.push(cells, n);
+  if !some {
+    vawk.drop(s);
+    let m = vawk.Machine.machine(
+      cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+    );
+    vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+  } else if x.d == 1 {
+    vawk.Returned.returned(
+      vawk.Machine.machine(
+        vawk.put_value(cells, place, s), fp, frames, arrays, walks, line, by, src, rs, out, key,
+        cold
+      ),
+      next
+    )
+  } else {
+    let s = match s {
+      str(s) => s,
+      input(s) => s,
+      _ => "",
+    };
+    vawk.Returned.returned(
+      vawk.set_line(
+        vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), s
+      ),
+      next
+    )
+  }
+}
+
+// The instructions that need the whole machine.
+proc vawk.slow(m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64) -> vawk.Returned {
+  let top = vec.len(m.cells) - 1;
+  let ia = if 0 <= x.a {
+    x.a
+  } else if x.a == -1 {
+    if x.b == -1 { top - 1 } else { top }
+  } else {
+    m.fp - 2 - x.a
+  };
+  let ib = if 0 <= x.b { x.b } else if x.b == -1 { top } else { m.fp - 2 - x.b };
+  let gone = (if x.a == -1 { 1 } else { 0 }) + (if x.b == -1 { 1 } else { 0 });
+  let one = if x.a == -1 { top } else { ia };
+  match x.op {
+    46 => {
+      let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+      vawk.Returned.returned(m with { arrays = vawk.give_back(m.arrays, k, map.new()) }, next)
+    },
+    47 => {
+      let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+      let n = if k in 0..vec.len(m.arrays) { map.len(m.arrays[k]) } else { 0 };
+      vawk.Returned.returned(m with { cells = vawk.push_number_on(m.cells, f64.from_i64(n)) }, next)
+    },
+    50 => {
+      let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+      if k < 0 {
+        vawk.Returned.returned(vawk.fail(m, $"there is no field {k}"), -1)
+      } else {
+        let m = vawk.ready(m, k);
+        let v = vawk.field_value(m.line, k);
+        vawk.Returned.returned(
+          m with { cells = vec.push(if x.a == -1 { vawk.down(m.cells, 1) } else { m.cells }, v) },
+          next
+        )
+      }
+    },
+    51 => {
+      let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+      let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+      let popped(cells, v) = vawk.pop(if x.a == -1 { vawk.down(cells, 1) } else { cells });
+      let cells = if x.c == 1 { vec.push(cells, vawk.clone(v)) } else { cells };
+      let m = vawk.store_field(
+        vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold),
+        k, v
+      );
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    52 => vawk.count_field(m, p, x, next, one),
+    53 => vawk.change_field(m, p, x, next, one),
+    54 => {
+      let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+      if m.line.rest < 0 && k <= m.line.n || k < 1 || 100000000 < k {
+        vawk.Returned.returned(m, next)
+      } else {
+        let m = vawk.split_all(m);
+        let n = m.line.n;
+        vawk.Returned.returned(
+          if n < k { m with { line = vawk.with_count(m.line, k) } } else { m }, next
+        )
+      }
+    },
+    49 => {
+      let k = vawk.whole(vawk.number_at(m.cells, m.line, one));
+      if k < 0 {
+        vawk.Returned.returned(vawk.fail(m, $"there is no field {k}"), -1)
+      } else {
+        let m = vawk.ready(if x.a == -1 { m with { cells = vawk.down(m.cells, 1) } } else { m }, k);
+        vawk.Returned.returned(m with { line = m.line with { at = k } }, next)
+      }
+    },
+    61 => {
+      let s = vawk.push_at("", m.cells, m.line, ia, 8);
+      let r = vawk.value_at(m.cells, m.line, ib);
+      let m = vawk.with_key(m with { cells = vec.push(vawk.down(m.cells, gone), r) }, s);
+      let chosen(m, k) = vawk.choose(m);
+      let yes = k in 0..vec.len(m.cold.made) && posix.matches(m.cold.made[k], m.key);
+      vawk.Returned.returned(
+        m with { cells = vawk.push_number_on(m.cells, vawk.truth_of(yes)) },
+        if k < 0 { -1 } else { next }
+      )
+    },
+    73 => {
+      let m = vawk.redirect(m, one, x.b != 0);
+      let m = if x.a == -1 { m with { cells = vawk.down(m.cells, 1) } } else { m };
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    74 => {
+      let m = vawk.direct(m);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    76 => {
+      let m = vawk.print_values(m, x.a);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    81 => vawk.back(m),
+    90 => {
+      let m = vawk.other(m, x.a, x.b);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    91 => {
+      let m = vawk.split_text(m, p, if 0 <= x.a { x.a } else { m.fp - 2 - x.a }, x.b);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    92 => {
+      let popped(m, s) = vawk.pop_text(m);
+      let m = vawk.change(m, p, s, x.a, 1 - x.b);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    93 => {
+      let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+      let popped(cells, n) = vawk.pop(cells);
+      let popped(cells, s) = vawk.pop(cells);
+      if vawk.as_number(n) <=. 0.0 {
+        vawk.drop(s);
+        vawk.Returned.returned(
+          vawk.Machine.machine(
+            vec.push(cells, n), fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+          ),
+          x.b
+        )
+      } else {
+        vawk.Returned.returned(
+          vawk.Machine.machine(
+            vec.push(vec.push(cells, n), s), fp, frames, arrays, walks, line, by, src, rs, out, key,
+            cold
+          ),
+          next
+        )
+      }
+    },
+    94 => vawk.sub_place(m, p, x, next, one),
+    96 => {
+      let m = vawk.get_line(m, x.a == 1);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    97 => vawk.Returned.returned(vawk.get_from(m, x.a == 1), next),
+    98 => {
+      let m = vawk.match_text(m, p, x.a);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    100 => {
+      let i = if 0 <= m.rs { option.or(search.byte(m.src.held, m.rs, m.src.at), -1) } else { -1 };
+      if 0 <= i {
+        let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+        let line(s, extra, spare, bounds, nums, _, _, _, most, at) = line;
+        let s = text.append_range(text.clear(s), src.held, src.at, i);
+        let line = vawk.renewed(
+          vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, true, most, at)
+        );
+        let m = vawk.Machine.machine(
+          cells, fp, frames, arrays, walks, line, by, src with { at = i + 1 }, rs, out, key, cold
+        );
+        vawk.Returned.returned(vawk.counted(m), next)
+      } else {
+        let got(m, some) = vawk.fetch(m);
+        if vawk.is_over(m) {
+          vawk.Returned.returned(m, -1)
+        } else if some {
+          vawk.Returned.returned(m, next)
+        } else {
+          vawk.Returned.returned(m with { cold = m.cold with { last = true } }, x.b)
+        }
+      }
+    },
+    101 => {
+      let to = if m.cold.last { -1 } else { p.lines };
+      vawk.Returned.returned(vawk.unwound(m, p), to)
+    },
+    102 => vawk.Returned.returned(
+      vawk.unwound(m with { src = posix.reuse(m.src, io.Open.error(0)) }, p), p.lines
+    ),
+    103 => {
+      let status = if x.a == -3 {
+        m.cold.status
+      } else {
+        i64.and(vawk.whole(vawk.number_at(m.cells, m.line, one)), 255)
+      };
+      let last = m.cold.last;
+      vawk.Returned.returned(
+        vawk.unwound(m with { cold = m.cold with { status = status, last = true } }, p),
+        if last { -1 } else { p.last }
+      )
+    },
+    104 => {
+      let walk = vawk.walk_of(m.arrays, vawk.whole(vawk.number_at(m.cells, m.line, one)));
+      vawk.Returned.returned(m with { walks = vec.push(m.walks, walk) }, next)
+    },
+    105 => {
+      let step(m, key, some) = vawk.next_key(m);
+      if some {
+        vawk.Returned.returned(m with { cells = vec.push(m.cells, vawk.Value.input(key)) }, next)
+      } else {
+        Str.drop(key);
+        vawk.Returned.returned(m, x.b)
+      }
+    },
+    106 => vawk.Returned.returned(
+      m with { walks = vec.truncate(m.walks, vec.len(m.walks) - 1, vawk.free_walk) }, next
+    ),
+    108 => {
+      let m = vawk.told_of(m, x.a);
+      vawk.Returned.returned(m, if vawk.is_over(m) { -1 } else { next })
+    },
+    _ => vawk.Returned.returned(m, next),
+  }
+}
+
+// What the quick loop only carries along.
+type vawk.Rest : Own { rest(walks: vec.Vec(vawk.Walk), rs: i64, cold: vawk.Cold) }
+
+proc vawk.free_rest(x: vawk.Rest) {
+  let rest(walks, _, cold) = x;
+  vec.free_all(walks, vawk.free_walk);
+  vawk.free_cold(cold);
+}
+
+fn vawk.keep_rest(walks: vec.Vec(vawk.Walk), rs: i64, cold: vawk.Cold) -> vec.Vec(vawk.Rest) {
+  vec.push(vec.new(vawk.Rest), vawk.Rest.rest(walks, rs, cold))
+}
+
+// There is always one.
+proc vawk.take_rest(v: vec.Vec(vawk.Rest)) -> vawk.Rest {
+  if 0 < vec.len(v) {
+    let removed(v, x) = vec.take_last(v);
+    vec.drain(v, vawk.free_rest);
+    x
+  } else {
+    vec.drain(v, vawk.free_rest);
+    vawk.Rest.rest(vec.new(), 10, vawk.cold(map.new(), true))
+  }
+}
+
+fn vawk.text_in(v: vawk.Value) -> Str {
+  match v {
+    str(s) => s,
+    input(s) => s,
+    num(_) => "",
+    none => "",
+  }
+}
+
+// The place that x or y of an instruction means: `top` is that of a value on the stack.
+fn vawk.spot(a: i64, top: i64, fp: i64) -> i64 {
+  if 0 <= a { a } else if a == -1 { top } else { fp - 2 - a }
+}
+
+fn vawk.moved(cells: vec.Vec(vawk.Value), place: i64) -> vec.Vec(vawk.Value) {
+  let popped(cells, v) = vawk.pop(cells);
+  vawk.put_value(cells, place, v)
+}
+
+// Does an instruction with the whole machine, put together again.
+proc vawk.aside(
+  ref p: vawk.Program, x: vawk.Op, next: i64, rs: i64, fp: i64, cells: vec.Vec(vawk.Value),
+  frames: vec.Vec(i64), arrays: vec.Vec(map.Map(vawk.Value)), line: vawk.Line, by: vawk.Separator,
+  src: posix.Source, out: posix.Sink, key: Str, rest: vec.Vec(vawk.Rest)
+) -> vawk.Returned {
+  let rest(walks, _, cold) = vawk.take_rest(rest);
+  vawk.slow(
+    vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), p, x,
+    next
+  )
+}
+
+proc vawk.run(m: vawk.Machine, ref p: vawk.Program, pc: i64) -> vawk.Machine {
+  let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+  let utf8 = cold.utf8;
+  let rest = vawk.keep_rest(walks, rs, cold);
+  loop (
+    pc: i64 = pc, rs: i64 = rs, fp: i64 = fp, cells: vec.Vec(vawk.Value) = cells,
+    frames: vec.Vec(i64) = frames, arrays: vec.Vec(map.Map(vawk.Value)) = arrays,
+    line: vawk.Line = line, by: vawk.Separator = by, src: posix.Source = src, out: posix.Sink = out,
+    key: Str = key, rest: vec.Vec(vawk.Rest) = rest
+  ) -> vawk.Machine {
+    let x = if pc in 0..vec.len(p.ops) { p.ops[pc] } else { vawk.Op.op(0, 0, 0, 0, 0) };
+    let next = pc + 1;
+    let top = vec.len(cells) - 1;
+    match x.op {
+      1 => {
+        let v = vawk.value_at(cells, line, vawk.spot(x.a, top, fp));
+        continue(next, rs, fp, vec.push(cells, v), frames, arrays, line, by, src, out, key, rest)
+      },
+      2 => continue(
+        next, rs, fp, vawk.down(cells, 1), frames, arrays, line, by, src, out, key, rest
+      ),
+      3 => {
+        let place = vawk.spot(x.a, top, fp);
+        let cells = if x.b == -1 {
+          vawk.moved(cells, place)
+        } else {
+          let v = vawk.value_at(cells, line, vawk.spot(x.b, top, fp));
+          vawk.put_value(cells, place, v)
+        };
+        let cells = if x.c == 1 {
+          let v = vawk.value_at(cells, line, place);
+          vec.push(cells, v)
+        } else {
+          cells
+        };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      4 => {
+        let line = if line.rest < 0 || 0 < x.a && x.a <= line.n {
+          line
+        } else {
+          vawk.split(line, if x.a == 0 { 4000000000000000000 } else { x.a }, by, utf8)
+        };
+        let cells = if x.a == 0 { vawk.put_number(cells, 1, f64.from_i64(line.n)) } else { cells };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      5 => {
+        let line = if line.whole {
+          line
+        } else {
+          let between = vawk.text_cell(cells, 4);
+          let line = vawk.rejoin(line, between);
+          Str.drop(between);
+          line
+        };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      6 => continue(x.a, rs, fp, cells, frames, arrays, line, by, src, out, key, rest),
+      7 => {
+        let yes = vawk.is_true(cells, line, vawk.spot(x.a, top, fp));
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          if yes { next } else { x.b }, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+        )
+      },
+      8 => {
+        let yes = vawk.is_true(cells, line, vawk.spot(x.a, top, fp));
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          if yes { x.b } else { next }, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+        )
+      },
+      10 => {
+        let below = if x.b == -1 { top - 1 } else { top };
+        let a = vawk.number_at(cells, line, vawk.spot(x.a, below, fp));
+        let b = vawk.number_at(cells, line, vawk.spot(x.b, top, fp));
+        let bad = (x.d == 3 || x.d == 4) && b ==. 0.0;
+        let r = match x.d {
+          0 => a +. b,
+          1 => a -. b,
+          2 => a *. b,
+          3 => a /. b,
+          _ => if bad { 0.0 } else { vawk.arithmetic(x.d, a, b) },
+        };
+        let cells = if x.b == -1 { vawk.down(cells, 1) } else { cells };
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        let cells = if x.c == -1 {
+          vawk.push_number_on(cells, r)
+        } else {
+          vawk.put_number(cells, vawk.spot(x.c, 0, fp), r)
+        };
+        continue(
+          if bad { vawk.ZERO } else { next }, rs, fp, cells, frames, arrays, line, by, src, out,
+          key, rest
+        )
+      },
+      16 => {
+        let below = if x.b == -1 { top - 1 } else { top };
+        let r = vawk.test(x.d, cells, line, vawk.spot(x.a, below, fp), vawk.spot(x.b, top, fp));
+        let cells = if x.b == -1 { vawk.down(cells, 1) } else { cells };
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          next, rs, fp, vawk.push_number_on(cells, vawk.truth_of(r)), frames, arrays, line, by, src,
+          out, key, rest
+        )
+      },
+      22 => {
+        let below = if x.b == -1 { top - 1 } else { top };
+        let r = vawk.test(x.d, cells, line, vawk.spot(x.a, below, fp), vawk.spot(x.b, top, fp));
+        let cells = if x.b == -1 { vawk.down(cells, 1) } else { cells };
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          if r { next } else { x.c }, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+        )
+      },
+      30 => {
+        let place = vawk.spot(x.a, top, fp);
+        let old = vawk.number_at(cells, line, place);
+        let new = if i64.and(x.b, 1) == 0 { old +. 1.0 } else { old -. 1.0 };
+        let cells = vawk.put_number(cells, place, new);
+        let cells = if x.c == 0 {
+          cells
+        } else {
+          vawk.push_number_on(cells, if x.b < 2 { new } else { old })
+        };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      31 => {
+        let place = vawk.spot(x.a, top, fp);
+        let b = vawk.number_at(cells, line, vawk.spot(x.b, top, fp));
+        let a = vawk.number_at(cells, line, place);
+        let op = i64.shr_u(x.c, 1);
+        let bad = (op == 3 || op == 4) && b ==. 0.0;
+        let r = if op == 0 { a +. b } else if bad { 0.0 } else { vawk.arithmetic(op, a, b) };
+        let cells = if x.b == -1 { vawk.down(cells, 1) } else { cells };
+        let cells = vawk.put_number(cells, place, r);
+        let cells = if i64.and(x.c, 1) == 0 { cells } else { vawk.push_number_on(cells, r) };
+        continue(
+          if bad { vawk.ZERO } else { next }, rs, fp, cells, frames, arrays, line, by, src, out,
+          key, rest
+        )
+      },
+      32 => {
+        let one = vawk.spot(x.a, top, fp);
+        let r = if x.d == 2 {
+          vawk.truth_of(!vawk.is_true(cells, line, one))
+        } else {
+          let a = vawk.number_at(cells, line, one);
+          if x.d == 0 { f64.neg(a) } else { a }
+        };
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          next, rs, fp, vawk.push_number_on(cells, r), frames, arrays, line, by, src, out, key, rest
+        )
+      },
+      36 => {
+        // A variable gives its text away: with what is added it comes back.
+        let one = vawk.spot(x.a, top, fp);
+        let cells = if x.a != -1 && one in 0..vec.len(cells) {
+          let taken(cells, v) = vec.swap(cells, one, vawk.Value.none);
+          let s = match v {
+            str(s) => s,
+            input(s) => s,
+            num(x) => vawk.push_num("", x, cells, 8),
+            none => "",
+          };
+          vec.push(cells, vawk.Value.str(s))
+        } else {
+          vec.push(cells, vawk.Value.str(""))
+        };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      37 => {
+        let cells = if x.a == -1 {
+          let popped(cells, v) = vawk.pop(cells);
+          let popped(cells, s) = vawk.pop(cells);
+          let s = vawk.push_value(vawk.text_in(s), v, cells, 8);
+          vawk.drop(v);
+          vec.push(cells, vawk.Value.str(s))
+        } else {
+          let popped(cells, s) = vawk.pop(cells);
+          let s = vawk.push_at(vawk.text_in(s), cells, line, vawk.spot(x.a, top, fp), 8);
+          vec.push(cells, vawk.Value.str(s))
+        };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      40 => {
+        let key = vawk.push_at(text.clear(key), cells, line, vawk.spot(x.b, top, fp), 8);
+        let cells = if x.b == -1 { vawk.down(cells, 1) } else { cells };
+        let k = vawk.whole(vawk.number_at(cells, line, vawk.spot(x.a, top, fp)));
+        let i = if x.d == 5 { -1 } else { vawk.place_in(arrays, k, key) };
+        let want = i64.and(x.c, 1) == 1;
+        match x.d {
+          0 => {
+            let arrays = if i < 0 {
+              vawk.set_element(arrays, k, -1, key, vawk.Value.none)
+            } else {
+              arrays
+            };
+            let v = if i < 0 { vawk.Value.none } else { vawk.element(arrays, k, i) };
+            continue(
+              next, rs, fp, vec.push(cells, v), frames, arrays, line, by, src, out, key, rest
+            )
+          },
+          1 => {
+            let popped(cells, v) = vawk.pop(cells);
+            let cells = if want { vec.push(cells, vawk.clone(v)) } else { cells };
+            continue(
+              next, rs, fp, cells, frames, vawk.set_element(arrays, k, i, key, v), line, by, src,
+              out, key, rest
+            )
+          },
+          2 => {
+            let old = vawk.element_number(arrays, k, i);
+            let how = i64.shr_u(x.c, 1);
+            let new = if i64.and(how, 1) == 0 { old +. 1.0 } else { old -. 1.0 };
+            let arrays = vawk.set_element(arrays, k, i, key, vawk.Value.num(new));
+            let cells = if want {
+              vawk.push_number_on(cells, if how < 2 { new } else { old })
+            } else {
+              cells
+            };
+            continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+          },
+          3 => {
+            let b = vawk.number_at(cells, line, vec.len(cells) - 1);
+            let cells = vawk.down(cells, 1);
+            let op = i64.shr_u(x.c, 1);
+            let bad = (op == 3 || op == 4) && b ==. 0.0;
+            let r = if bad {
+              0.0
+            } else {
+              vawk.arithmetic(op, vawk.element_number(arrays, k, i), b)
+            };
+            let arrays = vawk.set_element(arrays, k, i, key, vawk.Value.num(r));
+            let cells = if want { vawk.push_number_on(cells, r) } else { cells };
+            continue(
+              if bad { vawk.ZERO } else { next }, rs, fp, cells, frames, arrays, line, by, src, out,
+              key, rest
+            )
+          },
+          4 => {
+            let cells = vawk.push_number_on(cells, vawk.truth_of(0 <= i));
+            continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+          },
+          _ => continue(
+            next, rs, fp, cells, frames, vawk.remove_element(arrays, k, key), line, by, src, out,
+            key, rest
+          ),
+        }
+      },
+      60 => {
+        let one = vawk.spot(x.a, top, fp);
+        let key = if one == 1000000000 {
+          key
+        } else {
+          vawk.push_at(text.clear(key), cells, line, one, 8)
+        };
+        let yes = x.b in 0..vec.len(p.regs)
+          && (
+            if one == 1000000000 {
+              posix.matches(p.regs[x.b], line.text)
+            } else {
+              posix.matches(p.regs[x.b], key)
+            }
+          );
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          next, rs, fp, vawk.push_number_on(cells, vawk.truth_of(yes)), frames, arrays, line, by,
+          src, out, key, rest
+        )
+      },
+      62 => {
+        let one = vawk.spot(x.a, top, fp);
+        let key = if one == 1000000000 {
+          key
+        } else {
+          vawk.push_at(text.clear(key), cells, line, one, 8)
+        };
+        let yes = x.b in 0..vec.len(p.regs)
+          && (
+            if one == 1000000000 {
+              posix.matches(p.regs[x.b], line.text)
+            } else {
+              posix.matches(p.regs[x.b], key)
+            }
+          );
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          if yes { next } else { x.c }, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+        )
+      },
+      70 => {
+        let i = if x.d == 1 { 4 } else { vawk.spot(x.a, top, fp) };
+        let sink(h, held, open, code) = out;
+        let out = posix.Sink.sink(h, vawk.push_at(held, cells, line, i, 9), open, code);
+        let cells = if x.d == 0 && x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      72 => {
+        let sink(h, held, open, code) = out;
+        let out = posix.ease(posix.Sink.sink(h, vawk.push_at(held, cells, line, 5, 9), open, code));
+        let next = if out.code == 0 { next } else { -1 };
+        continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+      },
+      80 => {
+        let depth = if 0 < vec.len(rest) { vec.len(rest[0].walks) } else { 0 };
+        let frames = vawk.push_frame(frames, next, fp, vec.len(arrays), depth);
+        continue(
+          x.a, rs, vec.len(cells) - x.b, cells, frames, arrays, line, by, src, out, key, rest
+        )
+      },
+      82 => {
+        let k = vec.len(arrays);
+        continue(
+          next, rs, fp, vawk.push_number_on(cells, f64.from_i64(k)), frames,
+          vec.push(arrays, map.new(vawk.Value)), line, by, src, out, key, rest
+        )
+      },
+      48 => {
+        let n = vawk.size_at(cells, line, vawk.spot(x.a, top, fp), utf8);
+        let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+        continue(
+          next, rs, fp, vawk.push_number_on(cells, f64.from_i64(n)), frames, arrays, line, by, src,
+          out, key, rest
+        )
+      },
+      49 => {
+        let k = vawk.whole(vawk.number_at(cells, line, vawk.spot(x.a, top, fp)));
+        if k < 0 || k == 0 && !line.whole {
+          let returned(m, pc) = vawk.aside(
+            p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+          );
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        } else {
+          let line = if k <= line.n || line.rest < 0 {
+            line
+          } else {
+            vawk.split(line, k, by, utf8)
+          };
+          let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+          continue(
+            next, rs, fp, cells, frames, arrays, line with { at = k }, by, src, out, key, rest
+          )
+        }
+      },
+      50 => {
+        let k = vawk.whole(vawk.number_at(cells, line, vawk.spot(x.a, top, fp)));
+        let line = if k < 1 || k <= line.n || line.rest < 0 {
+          line
+        } else {
+          vawk.split(line, k, by, utf8)
+        };
+        if k < 1 && !(k == 0 && line.whole) {
+          let returned(m, pc) = vawk.aside(
+            p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+          );
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        } else {
+          let v = vawk.field_value(line, k);
+          let cells = if x.a == -1 { vawk.down(cells, 1) } else { cells };
+          continue(next, rs, fp, vec.push(cells, v), frames, arrays, line, by, src, out, key, rest)
+        }
+      },
+      51 => {
+        let k = vawk.whole(vawk.number_at(cells, line, vawk.spot(x.a, top, fp)));
+        if x.c == 1 || k < 1 || 1000000 < k {
+          let returned(m, pc) = vawk.aside(
+            p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+          );
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        } else {
+          let popped(cells, v) = vawk.pop(if x.a == -1 { vawk.down(cells, 1) } else { cells });
+          let line = if line.rest < 0 {
+            line
+          } else {
+            vawk.split(line, 4000000000000000000, by, utf8)
+          };
+          let format = match ref v {
+            num(n) => if vawk.is_short(n) { "" } else { vawk.text_cell(cells, 8) },
+            _ => "",
+          };
+          let line = vawk.set_field(line, k, v, format);
+          vawk.drop(v);
+          Str.drop(format);
+          continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
+        }
+      },
+      77 => {
+        let first = top + 1 - x.a;
+        let sink(h, held, open, code) = out;
+        let before = Str.len(held);
+        let printed(held, short) = vawk.printf(held, cells, line, first, x.a, utf8);
+        let out = posix.ease(
+          posix.Sink.sink(h, if short { text.truncate(held, before) } else { held }, open, code)
+        );
+        let next = if short { vawk.SHORT } else if out.code == 0 { next } else { -1 };
+        continue(next, rs, fp, vawk.down(cells, x.a), frames, arrays, line, by, src, out, key, rest)
+      },
+      78 => {
+        let printed(s, short) = vawk.printf("", cells, line, top + 1 - x.a, x.a, utf8);
+        let cells = vec.push(vawk.down(cells, x.a), vawk.Value.str(s));
+        continue(
+          if short { vawk.SHORT } else { next }, rs, fp, cells, frames, arrays, line, by, src, out,
+          key, rest
+        )
+      },
+      81 => {
+        let k = vec.len(frames) - 4;
+        let depth = if 0 < vec.len(rest) { vec.len(rest[0].walks) } else { 0 };
+        if posix.number_at(frames, k + 3, 0) < depth || k < 0 {
+          let returned(m, pc) = vawk.aside(
+            p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+          );
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        } else {
+          let pc = posix.number_at(frames, k, -1);
+          let before = posix.number_at(frames, k + 1, 0);
+          let arrays = if posix.number_at(frames, k + 2, 0) < vec.len(arrays) {
+            vec.truncate(arrays, posix.number_at(frames, k + 2, 0), vawk.free_array)
+          } else {
+            arrays
+          };
+          let popped(cells, v) = vawk.pop(cells);
+          let cells = vec.push(vawk.down(cells, vec.len(cells) - fp), v);
+          let frames = posix.shorter(posix.shorter(posix.shorter(posix.shorter(frames))));
+          continue(pc, rs, before, cells, frames, arrays, line, by, src, out, key, rest)
+        }
+      },
+      90 => if x.a in 0..3 || x.a in 8..15 || x.a == 17 || x.a == 18 || x.a == 22 {
+        let v = vawk.pure(x.a, cells, line, top + 1 - x.b, x.b, utf8);
+        continue(
+          next, rs, fp, vec.push(vawk.down(cells, x.b), v), frames, arrays, line, by, src, out, key,
+          rest
+        )
+      } else {
+        let rest(walks, _, cold) = vawk.take_rest(rest);
+        let m = vawk.Machine.machine(
+          cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+        );
+        if x.op == 0 {
+          break(
+            if pc == vawk.ZERO {
+              vawk.fail(m, "division by zero")
+            } else if pc == vawk.SHORT {
+              vawk.fail(m, "there are not enough values for the format")
+            } else {
+              m
+            }
+          )
+        } else {
+          let returned(m, pc) = vawk.slow(m, p, x, next);
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        }
+      },
+      94 => if x.d == 0 && x.a in 0..vec.len(p.regs) && !posix.matches(p.regs[x.a], line.text) {
+        // Most lines have nothing to replace.
+        continue(
+          next, rs, fp, vawk.push_number_on(vawk.down(cells, 1), 0.0), frames, arrays, line, by,
+          src, out, key, rest
+        )
+      } else {
+        let rest(walks, _, cold) = vawk.take_rest(rest);
+        let m = vawk.Machine.machine(
+          cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+        );
+        if x.op == 0 {
+          break(
+            if pc == vawk.ZERO {
+              vawk.fail(m, "division by zero")
+            } else if pc == vawk.SHORT {
+              vawk.fail(m, "there are not enough values for the format")
+            } else {
+              m
+            }
+          )
+        } else {
+          let returned(m, pc) = vawk.slow(m, p, x, next);
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        }
+      },
+      100 => {
+        let i = if 0 <= rs { option.or(search.byte(src.held, rs, src.at), -1) } else { -1 };
+        if 0 <= i {
+          let line(s, extra, spare, bounds, nums, _, _, _, most, at) = line;
+          let s = text.append_range(text.clear(s), src.held, src.at, i);
+          let line = vawk.renewed(
+            vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, true, most, at)
+          );
+          let cells = if p.counts {
+            let a = vawk.number_at(cells, line, 0);
+            let b = vawk.number_at(cells, line, 2);
+            vawk.add_one(vawk.add_one(cells, 0, a), 2, b)
+          } else {
+            cells
+          };
+          continue(
+            next, rs, fp, cells, frames, arrays, line, by, src with { at = i + 1 }, out, key, rest
+          )
+        } else {
+          let returned(m, pc) = vawk.aside(
+            p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+          );
+          let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+          continue(
+            pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+            vawk.keep_rest(walks, rs, cold)
+          )
+        }
+      },
+      0 => {
+        let rest(walks, _, cold) = vawk.take_rest(rest);
+        let m = vawk.Machine.machine(
+          cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold
+        );
+        if pc == vawk.ZERO {
+          break(vawk.fail(m, "division by zero"))
+        } else if pc == vawk.SHORT {
+          break(vawk.fail(m, "there are not enough values for the format"))
+        } else {
+          break(m)
+        }
+      },
+      _ => {
+        let returned(m, pc) = vawk.aside(
+          p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
+        );
+        let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
+        continue(
+          pc, rs, fp, cells, frames, arrays, line, by, src, out, key,
+          vawk.keep_rest(walks, rs, cold)
+        )
+      },
+    }
+  }
+}

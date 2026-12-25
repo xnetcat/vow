@@ -1213,6 +1213,16 @@ fn posix.number_at(ref v: vec.Vec(i64), i: i64, other: i64) -> i64 {
   if i in 0..vec.len(v) { v[i] } else { other }
 }
 
+// Without the last one.
+fn posix.shorter(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  if 0 < vec.len(v) {
+    let taken(v, _) = vec.pop(v);
+    v
+  } else {
+    v
+  }
+}
+
 fn posix.put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
   if i in 0..vec.len(v) { vec.set(v, i, x) } else { v }
 }

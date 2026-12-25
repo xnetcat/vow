@@ -7,6 +7,7 @@ use common::*;
 
 mod vgrep;
 mod vjq;
+mod vawk;
 mod vsed;
 mod vwc;
 

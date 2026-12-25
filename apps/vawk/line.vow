@@ -1,0 +1,354 @@
+// The line that is worked on and its fields. It is split only as far as somebody asks, and joined again only when somebody looks at it.
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/search.vow";
+import "pkg:posix/posix.vow";
+import "format.vow";
+import "code.vow";
+
+// `fs`: the byte that separates fields, or -1 for blanks, -2 for the expression in `by`, -3 for a field for each character. `more`: another
+// such byte, for paragraphs, or `fs` again.
+type vawk.Separator : Own { separator(fs: i64, more: i64, by: vec.Vec(posix.Regex)) }
+
+fn vawk.free_separator(x: vawk.Separator) -> Unit {
+  let separator(_, _, by) = x;
+  vec.free_all(by, posix.free)
+}
+
+// `bounds` has where each field begins and ends. A field that was set lies in `extra`: then its beginning has `SET` added once for a text,
+// twice for a text that was read, and k + 3 times for the number `nums[k]`. `rest` is where splitting goes on, or -1. `whole`: `text` is what the
+// fields say. `most`: when `extra` is longer it is worth to tidy it. `at`: the chosen field.
+type vawk.Line : Own {
+  line(
+    text: Str, extra: Str, spare: Str, bounds: vec.Vec(i64), nums: vec.Vec(f64), n: i64, rest: i64,
+    whole: Bool, most: i64, at: i64
+  ),
+}
+
+const vawk.SET: i64 = 1099511627776;
+
+fn vawk.line() -> vawk.Line {
+  vawk.Line.line("", "", "", vec.new(), vec.new(), 0, 0, true, 65536, 0)
+}
+
+fn vawk.free_line(x: vawk.Line) -> Unit {
+  let line(a, b, c, bounds, nums, _, _, _, _, _) = x;
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(c);
+  vec.drop(bounds);
+  vec.drop(nums)
+}
+
+// The line has a new text, which is not split yet.
+fn vawk.renewed(x: vawk.Line) -> vawk.Line {
+  let line(s, extra, spare, bounds, nums, _, _, _, most, at) = x;
+  let extra = if Str.len(extra) == 0 { extra } else { text.clear(extra) };
+  let nums = if vec.len(nums) == 0 { nums } else { vec.truncate(nums, 0, fn(x) => Unit.unit) };
+  vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, true, most, at)
+}
+
+fn vawk.add_bound(v: vec.Vec(i64), k: i64, x: i64) -> vec.Vec(i64) {
+  if k in 0..vec.len(v) { vec.set(v, k, x) } else { vec.push(v, x) }
+}
+
+type vawk.Cut : Own { cut(bounds: vec.Vec(i64), n: i64, rest: i64) }
+
+// Fields between blanks.
+proc vawk.cut_blanks(ref s: Str, v: vec.Vec(i64), n: i64, at: i64, most: i64) -> vawk.Cut {
+  let size = Str.len(s);
+  loop (v: vec.Vec(i64) = v, n: i64 = n, i: i64 = at, from: i64 = -1) -> vawk.Cut {
+    if 0 <= i && i < size {
+      let b = Str.byte(s, i);
+      if b == ' ' || b == 9 || b == 10 {
+        if from < 0 {
+          continue(v, n, i + 1, -1)
+        } else {
+          let v = vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, i);
+          if most <= n + 1 {
+            break(vawk.Cut.cut(v, n + 1, i))
+          } else {
+            continue(v, n + 1, i + 1, -1)
+          }
+        }
+      } else {
+        continue(v, n, i + 1, if from < 0 { i } else { from })
+      }
+    } else if from < 0 {
+      break(vawk.Cut.cut(v, n, -1))
+    } else {
+      break(
+        vawk.Cut.cut(vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, size), n + 1, -1)
+      )
+    }
+  }
+}
+
+// Fields between single bytes. An empty text has no field.
+proc vawk.cut_bytes(
+  ref s: Str, v: vec.Vec(i64), n: i64, at: i64, most: i64, a: i64, b: i64
+) -> vawk.Cut {
+  let size = Str.len(s);
+  if size == 0 {
+    vawk.Cut.cut(v, 0, -1)
+  } else {
+    loop (v: vec.Vec(i64) = v, n: i64 = n, i: i64 = at, from: i64 = at) -> vawk.Cut {
+      if 0 <= i && i < size {
+        let c = Str.byte(s, i);
+        if c == a || c == b {
+          let v = vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, i);
+          if most <= n + 1 {
+            break(vawk.Cut.cut(v, n + 1, i + 1))
+          } else {
+            continue(v, n + 1, i + 1, i + 1)
+          }
+        } else {
+          continue(v, n, i + 1, from)
+        }
+      } else {
+        break(
+          vawk.Cut.cut(vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, size), n + 1, -1)
+        )
+      }
+    }
+  }
+}
+
+// Fields between the matches of an expression, all at once. An empty match separates nothing.
+proc vawk.cut_matches(ref s: Str, v: vec.Vec(i64), ref r: posix.Regex) -> vawk.Cut {
+  let size = Str.len(s);
+  if size == 0 {
+    vawk.Cut.cut(v, 0, -1)
+  } else {
+    let all = posix.all(r, s);
+    loop (
+      v: vec.Vec(i64) = v, n: i64 = 0, from: i64 = 0, at: i64 = 0, all: posix.Matches = all
+    ) -> vawk.Cut {
+      let next(all, span) = posix.next(r, s, all, at);
+      match span {
+        none => {
+          posix.free_matches(all);
+          break(
+            vawk.Cut.cut(vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, size), n + 1, -1)
+          )
+        },
+        span(a, b) => if b <= a {
+          if size <= b {
+            posix.free_matches(all);
+            break(
+              vawk.Cut.cut(
+                vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, size), n + 1, -1
+              )
+            )
+          } else {
+            continue(v, n, from, b + 1, all)
+          }
+        } else {
+          continue(vawk.add_bound(vawk.add_bound(v, 2 * n, from), 2 * n + 1, a), n + 1, b, b, all)
+        },
+      }
+    }
+  }
+}
+
+proc vawk.cut_chars(ref s: Str, v: vec.Vec(i64), utf8: Bool) -> vawk.Cut {
+  loop (v: vec.Vec(i64) = v, n: i64 = 0, i: i64 = 0) -> vawk.Cut {
+    if i < Str.len(s) {
+      let to = if utf8 { std.max(posix.char_at(s, i, true).next, i + 1) } else { i + 1 };
+      continue(vawk.add_bound(vawk.add_bound(v, 2 * n, i), 2 * n + 1, to), n + 1, to)
+    } else {
+      break(vawk.Cut.cut(v, n, -1))
+    }
+  }
+}
+
+// Splits `s` from byte `at` on, where field `n` begins, up to field `most`.
+proc vawk.cut(
+  ref s: Str, v: vec.Vec(i64), n: i64, at: i64, most: i64, ref by: vawk.Separator, utf8: Bool
+) -> vawk.Cut {
+  if by.fs == -1 {
+    vawk.cut_blanks(s, v, n, at, most)
+  } else if 0 <= by.fs {
+    vawk.cut_bytes(s, v, n, at, most, by.fs, by.more)
+  } else if by.fs == -2 && 0 < vec.len(by.by) {
+    vawk.cut_matches(s, v, by.by[0])
+  } else {
+    vawk.cut_chars(s, v, utf8)
+  }
+}
+
+// Splits the line up to field `most`.
+proc vawk.split(x: vawk.Line, most: i64, ref by: vawk.Separator, utf8: Bool) -> vawk.Line {
+  if x.rest < 0 || most <= x.n {
+    x
+  } else {
+    let line(s, extra, spare, bounds, nums, n, rest, whole, tidy, chosen) = x;
+    let cut(bounds, n, rest) = vawk.cut(s, bounds, n, rest, most, by, utf8);
+    vawk.Line.line(s, extra, spare, bounds, nums, n, rest, whole, tidy, chosen)
+  }
+}
+
+type vawk.Range { range(from: i64, to: i64, kind: i64) }
+
+// Where field `k` lies, counted from 1; 0 is the line. `kind`: -1 there is none, 0 in `text`, 1 a text in `extra`, 2 one that was read,
+// and from 3 on the number `nums[kind - 3]`.
+fn vawk.field(ref x: vawk.Line, k: i64) -> vawk.Range {
+  let k = if k == 1000000000 { x.at } else { k };
+  let i = 2 * k - 2;
+  if k == 0 {
+    vawk.Range.range(0, Str.len(x.text), 0)
+  } else if 0 <= i && k <= x.n && i + 1 < vec.len(x.bounds) {
+    let from = x.bounds[i];
+    let to = x.bounds[i + 1];
+    if from < 1099511627776 {
+      vawk.Range.range(from, to, 0)
+    } else {
+      vawk.Range.range(i64.and(from, 1099511627775), to, i64.shr_u(from, 40))
+    }
+  } else {
+    vawk.Range.range(0, 0, -1)
+  }
+}
+
+fn vawk.push_range(s: Str, ref x: vawk.Line, r: vawk.Range) -> Str {
+  if r.kind == 0 {
+    text.append_range(s, x.text, r.from, r.to)
+  } else {
+    text.append_range(s, x.extra, r.from, r.to)
+  }
+}
+
+proc vawk.number_of(ref x: vawk.Line, r: vawk.Range) -> f64 {
+  if r.kind == 0 {
+    vawk.number(x.text, r.from, r.to).x
+  } else if r.kind < 0 {
+    0.0
+  } else if r.kind < 3 {
+    vawk.number(x.extra, r.from, r.to).x
+  } else {
+    let k = r.kind - 3;
+    if k in 0..vec.len(x.nums) { x.nums[k] } else { 0.0 }
+  }
+}
+
+proc vawk.field_value(ref x: vawk.Line, k: i64) -> vawk.Value {
+  let r = vawk.field(x, k);
+  if r.kind < 0 {
+    vawk.Value.input("")
+  } else if r.kind < 3 {
+    let s = vawk.push_range("", x, r);
+    if r.kind == 1 { vawk.Value.str(s) } else { vawk.Value.input(s) }
+  } else {
+    vawk.Value.num(vawk.number_of(x, r))
+  }
+}
+
+// The line has `n` fields from now on. It was split to its end.
+proc vawk.with_count(x: vawk.Line, n: i64) -> vawk.Line {
+  let line(s, extra, spare, bounds, nums, old, rest, _, most, at) = x;
+  let bounds = for k in std.max(old, 0)..n with bounds: vec.Vec(i64) = bounds {
+    vawk.add_bound(vawk.add_bound(bounds, 2 * k, 0), 2 * k + 1, 0)
+  };
+  vawk.Line.line(s, extra, spare, bounds, nums, std.max(n, 0), rest, false, most, at)
+}
+
+// Keeps of `extra` only what a field needs.
+proc vawk.tidy(x: vawk.Line) -> vawk.Line {
+  let line(s, extra, spare, bounds, nums, n, rest, whole, _, at) = x;
+  let r = loop (
+    i: i64 = 0, bounds: vec.Vec(i64) = bounds, all: Str = "", kept: vec.Vec(f64) = vec.new()
+  ) -> vawk.Line where 0 <= i {
+    if i + 1 < vec.len(bounds) && i < 2 * n {
+      let from = bounds[i];
+      let to = bounds[i + 1];
+      let kind = i64.shr_u(from, 40);
+      let start = Str.len(all);
+      let all = if kind == 0 {
+        all
+      } else {
+        text.append_range(all, extra, i64.and(from, 1099511627775), to)
+      };
+      let old = kind - 3;
+      let number = if old in 0..vec.len(nums) { nums[old] } else { 0.0 };
+      let kind = if kind < 3 { kind } else { vec.len(kept) + 3 };
+      let kept = if kind < 3 { kept } else { vec.push(kept, number) };
+      let bounds = if kind == 0 {
+        bounds
+      } else {
+        posix.put(posix.put(bounds, i, i64.or(start, i64.shl(kind, 40))), i + 1, Str.len(all))
+      };
+      continue(i + 2, bounds, all, kept)
+    } else {
+      break(vawk.Line.line("", all, "", bounds, kept, n, rest, whole, 0, at))
+    }
+  };
+  vec.drop(nums);
+  let line(none, all, other, bounds, nums, n, rest, whole, _, at) = r;
+  Str.drop(none);
+  Str.drop(other);
+  let size = Str.len(all);
+  let extra = text.append_range(text.clear(extra), all, 0, size);
+  Str.drop(all);
+  vawk.Line.line(s, extra, spare, bounds, nums, n, rest, whole, 2 * size + 65536, at)
+}
+
+// Sets field `k` (from 1 on) of a line that was split to its end. `format` is for numbers.
+proc vawk.set_field(x: vawk.Line, k: i64, ref v: vawk.Value, ref format: Str) -> vawk.Line {
+  let x = if x.n < k { vawk.with_count(x, k) } else { x };
+  let x = if x.most < Str.len(x.extra) { vawk.tidy(x) } else { x };
+  let line(s, extra, spare, bounds, nums, n, rest, _, most, at) = x;
+  let from = Str.len(extra);
+  let kind = match ref v {
+    num(_) => vec.len(nums) + 3,
+    input(_) => 2,
+    _ => 1,
+  };
+  let nums = match ref v {
+    num(x) => vec.push(nums, x),
+    _ => nums,
+  };
+  let extra = match ref v {
+    num(x) => vawk.push_plain(extra, x, format),
+    str(s) => Str.concat(extra, s),
+    input(s) => Str.concat(extra, s),
+    none => extra,
+  };
+  let to = Str.len(extra);
+  let bounds = posix.put(
+    posix.put(bounds, 2 * k - 2, i64.or(from, i64.shl(kind, 40))), 2 * k - 1, to
+  );
+  vawk.Line.line(s, extra, spare, bounds, nums, n, rest, false, most, at)
+}
+
+type vawk.Joined : Own { joined(bounds: vec.Vec(i64), out: Str) }
+
+// Makes the line out of its fields again.
+proc vawk.rejoin(x: vawk.Line, ref between: Str) -> vawk.Line {
+  if x.whole {
+    x
+  } else {
+    let line(s, extra, spare, bounds, nums, n, rest, _, most, at) = x;
+    let joined = loop (
+      i: i64 = 0, bounds: vec.Vec(i64) = bounds, out: Str = text.clear(spare)
+    ) -> vawk.Joined where 0 <= i {
+      if i + 1 < vec.len(bounds) && i < 2 * n {
+        let from = bounds[i];
+        let to = bounds[i + 1];
+        let out = if i == 0 { out } else { Str.concat(out, between) };
+        if from < 1099511627776 {
+          let start = Str.len(out);
+          let out = text.append_range(out, s, from, to);
+          let end = Str.len(out);
+          continue(i + 2, posix.put(posix.put(bounds, i, start), i + 1, end), out)
+        } else {
+          continue(i + 2, bounds, text.append_range(out, extra, i64.and(from, 1099511627775), to))
+        }
+      } else {
+        break(vawk.Joined.joined(bounds, out))
+      }
+    };
+    let joined(bounds, out) = joined;
+    vawk.Line.line(out, extra, s, bounds, nums, n, rest, true, most, at)
+  }
+}

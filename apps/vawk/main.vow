@@ -1,0 +1,329 @@
+// The language for lines and fields: does what gawk does with the programs of POSIX.
+//
+//   vow build apps/vawk/main.vow -o vawk
+//   ./vawk '{ n[$1] += $2 } END { for (k in n) print k, n[k] }' FILE
+import "std/env.vow";
+import "std/vec.vow";
+import "std/map.vow";
+import "std/text.vow";
+import "std/random.vow";
+import "std/option.vow";
+import "std/search.vow";
+import "pkg:posix/posix.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "syntax.vow";
+import "code.vow";
+import "line.vow";
+import "values.vow";
+import "files.vow";
+import "machine.vow";
+
+fn vawk.usage() -> Str { """
+  Usage: vawk [OPTION]... 'PROGRAM' [FILE | NAME=VALUE]...
+         vawk [OPTION]... -f PROGFILE [FILE | NAME=VALUE]...
+
+    -F SEPARATOR, --field-separator=SEPARATOR
+                                what separates the fields of a line: a character or a regular expression
+    -v NAME=VALUE, --assign=NAME=VALUE
+                                sets a variable before BEGIN
+    -f FILE, --file=FILE        reads the program from a file; more of them belong together
+    -b, --characters-as-bytes   counts bytes where it would count characters
+        --help, --version
+
+  Without a file it reads the standard input.
+  """ }
+
+const vawk.SPECIAL: vec.Table(Str, _) = [
+  "NR", "NF", "FNR", "FS", "OFS", "ORS", "RS", "SUBSEP", "CONVFMT", "OFMT", "RSTART", "RLENGTH",
+  "FILENAME", "ENVIRON", "ARGC", "ARGV"
+];
+
+// What is wrong in the program, with the line it is in and a mark below the place.
+proc vawk.blame(ref source: Str, at: i64, ref why: Str) {
+  let at = std.max(std.min(at, Str.len(source)), 0);
+  let from = loop (i: i64 = at) -> i64 {
+    if i <= 0 || text.byte_at(source, i - 1) == 10 { break(i) } else { continue(i - 1) }
+  };
+  let to = option.or(text.find_byte(source, 10, at), Str.len(source));
+  let line = 1 + search.count(source, 10, 0, from);
+  let shown = text.slice(source, from, to);
+  let gap = for i in from..at with s: Str = "" {
+    Str.push(s, if text.byte_at(source, i) == 9 { 9 } else { ' ' })
+  };
+  vawk.complain($"line {line}: {why}");
+  io.eprint_line($"  {shown}");
+  io.eprint_line($"  {gap}^");
+  Str.drop(shown);
+  Str.drop(gap);
+}
+
+fn vawk.insert(m: map.Map(vawk.Value), key: Str, v: vawk.Value) -> map.Map(vawk.Value) {
+  match map.insert(m, key, v) {
+    fresh(m) => m,
+    replaced(m, old) => {
+      let _ = vawk.drop(old);
+      m
+    },
+  }
+}
+
+proc vawk.environment() -> map.Map(vawk.Value) {
+  match env.strings("/proc/self/environ") {
+    error(_) => map.new(),
+    ok(list) => {
+      let all = text.to_vec(list);
+      let m = for s in all with m: map.Map(vawk.Value) = map.new() {
+        let i = option.or(text.find_byte(s, '=', 0), -1);
+        if i < 0 {
+          m
+        } else {
+          vawk.insert(m, text.slice(s, 0, i), vawk.Value.input(text.slice(s, i + 1, Str.len(s))))
+        }
+      };
+      vec.free_all(all, Str.drop);
+      m
+    },
+  }
+}
+
+// Ends everything: the exit status.
+proc vawk.finish(m: vawk.Machine) -> i64 {
+  let machine(cells, _, frames, arrays, walks, line, by, src, _, out, key, cold) = m;
+  let k = cold.into;
+  let turned(cold, out) = if 0 <= k {
+    vawk.exchange(cold, out, k)
+  } else {
+    vawk.Turned.turned(cold, out)
+  };
+  let code = posix.close_sink(out);
+  let status = cold.status;
+  let cold(vars, outs, _, ins, made, known, between, _, _, _, _, _, why, _, _) = cold;
+  let status = if 0 < Str.len(why) {
+    vawk.complain(Str.clone(why));
+    2
+  } else {
+    status
+  };
+  let status = loop (outs: vec.Vec(vawk.Out) = outs, status: i64 = status) -> i64 {
+    if 0 < vec.len(outs) {
+      let taken(outs, x) = vec.pop(outs);
+      let out(name, x) = x;
+      let code = posix.close_sink(x);
+      let status = if code == 0 || code == io.broken_pipe() {
+        status
+      } else {
+        let why = posix.error(code);
+        vawk.complain($"cannot write to `{name}': {why}");
+        Str.drop(why);
+        2
+      };
+      Str.drop(name);
+      continue(outs, status)
+    } else {
+      vec.free(outs);
+      break(status)
+    }
+  };
+  let status = if code == 0 {
+    status
+  } else {
+    if code != io.broken_pipe() {
+      let why = posix.error(code);
+      vawk.complain($"cannot write to the standard output: {why}");
+      Str.drop(why);
+    }
+    2
+  };
+  Str.drop(why);
+  vec.drain(ins, proc(x) => {
+    let in_(name, x) = x;
+    Str.drop(name);
+    Str.drop(posix.close_source(x));
+  });
+  map.free(vars, fn(n) => Unit.unit);
+  map.free(known, fn(n) => Unit.unit);
+  vec.free_all(made, posix.free);
+  vec.free_all(between, posix.free);
+  vec.free_all(cells, vawk.drop);
+  vec.drop(frames);
+  vec.free_all(arrays, vawk.free_array);
+  vec.free_all(walks, vawk.free_walk);
+  vawk.free_line(line);
+  vawk.free_separator(by);
+  Str.drop(posix.close_source(src));
+  Str.drop(key);
+  status
+}
+
+// `sets`: the variables that are set before BEGIN, as `name=value`. `args`: the arguments behind the program.
+proc vawk.start(source: Str, sets: vec.Vec(Str), args: vec.Vec(Str), utf8: Bool) -> i64 {
+  let w = vawk.words(source);
+  let t = vawk.parse(w, vawk.SPECIAL);
+  // gawk ends with 1 for what it cannot read and with 2 for what it cannot do.
+  let wrong = if 0 < Str.len(t.why) { 1 } else { 2 };
+  let vars = map.clone(t.vars, fn(ref n) => n);
+  let p = vawk.compile(t, w, utf8);
+  let words(words, texts, nums, why, _) = w;
+  vec.drop(words);
+  vec.free_all(texts, Str.drop);
+  vec.drop(nums);
+  Str.drop(why);
+  let status = if 0 < Str.len(p.why) {
+    vawk.blame(source, p.at, p.why);
+    map.free(vars, fn(n) => Unit.unit);
+    vec.free_all(sets, Str.drop);
+    vec.free_all(args, Str.drop);
+    wrong
+  } else {
+    let cells = vec.clone(p.cells, vawk.clone);
+    let cells = for i in 0..vec.len(p.arrays) with cells: vec.Vec(vawk.Value) = cells {
+      vawk.put_number(cells, p.arrays[i], f64.from_i64(i))
+    };
+    let arrays = for i in p.arrays with v: vec.Vec(map.Map(vawk.Value)) = vec.new() {
+      vec.push(
+        v,
+        if i == 13 {
+          vawk.environment()
+        } else if i == 15 {
+          for k in 0..vec.len(args)
+            with m: map.Map(vawk.Value) = vawk.insert(map.new(), "0", vawk.Value.str("vawk")) {
+            vawk.insert(m, std.push_i64("", k + 1), vawk.Value.input(Str.clone(args[k])))
+          }
+        } else {
+          map.new()
+        },
+      )
+    };
+    let cells = vawk.put_number(cells, 14, f64.from_i64(vec.len(args) + 1));
+    let cells = vawk.put_value(cells, 3, vawk.Value.str(" "));
+    let cells = vawk.put_value(cells, 4, vawk.Value.str(" "));
+    let cells = vawk.put_value(cells, 5, vawk.Value.str("\n"));
+    let cells = vawk.put_value(cells, 6, vawk.Value.str("\n"));
+    let cells = vawk.put_value(cells, 7, vawk.Value.str("\x1c"));
+    let cells = vawk.put_value(cells, 8, vawk.Value.str("%.6g"));
+    let cells = vawk.put_value(cells, 9, vawk.Value.str("%.6g"));
+    let cells = for i in 0..3 with cells: vec.Vec(vawk.Value) = cells {
+      vawk.put_number(cells, i, 0.0)
+    };
+    let cells = vawk.put_number(vawk.put_number(cells, 10, 0.0), 11, -1.0);
+    let cold = vawk.cold(vars, utf8);
+    let by = vawk.Separator.separator(-1, 0, vec.new());
+    let m = vawk.Machine.machine(
+      cells, 0, vec.new(), arrays, vec.new(), vawk.line(), by, posix.no_source(), 10,
+      posix.standard(), "", cold
+    );
+    let m = for s in sets with m: vawk.Machine = m {
+      let end = vawk.is_assignment(s, 0);
+      if end < 0 {
+        vawk.fail(m, $"`{s}' is not of the form NAME=VALUE")
+      } else {
+        vawk.assign_to(m, s, end)
+      }
+    };
+    vec.free_all(sets, Str.drop);
+    vec.free_all(args, Str.drop);
+    vawk.finish(if 0 < Str.len(m.cold.why) { m } else { vawk.run(m, p, 0) })
+  };
+  vawk.free_program(p);
+  Str.drop(source);
+  status
+}
+
+type vawk.Asked : Own { asked(source: Str, sets: vec.Vec(Str), status: i64) }
+
+fn vawk.add_source(all: Str, s: Str) -> Str {
+  let all = if Str.len(all) == 0 { all } else { Str.push(all, 10) };
+  std.append(all, s)
+}
+
+// All but the first.
+proc vawk.behind_first(v: vec.Vec(Str)) -> vec.Vec(Str) {
+  let r = for i in 1..vec.len(v) with r: vec.Vec(Str) = vec.new() { vec.push(r, Str.clone(v[i])) };
+  vec.free_all(v, Str.drop);
+  r
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 2 };
+  let given = posix.options(
+    text.to_vec(list), "F:v:f:b",
+    "field-separator:=F assign:=v file:=f characters-as-bytes=b posix=P traditional=c help=h version=V",
+    false
+  );
+  match given {
+    wrong(why) => {
+      vawk.complain(why);
+      let s = vawk.usage();
+      io.eprint_str(s);
+      Str.drop(s);
+      2
+    },
+    ok(options, rest) => {
+      let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+      if has("h") {
+        let s = vawk.usage();
+        io.print_str(s);
+        Str.drop(s);
+        posix.free_given(options, rest);
+        0
+      } else if has("V") {
+        print_line("vawk 0.1.0, after gawk 5.2");
+        posix.free_given(options, rest);
+        0
+      } else {
+        let read = for x in options with r: vawk.Asked = vawk.Asked.asked("", vec.new(), 0) {
+          let asked(source, sets, status) = r;
+          let value = match ref x.value {
+            some(s) => Str.clone(s),
+            none => "",
+          };
+          if x.name == "v" {
+            vawk.Asked.asked(source, vec.push(sets, value), status)
+          } else if x.name == "F" {
+            let set = Str.concat("FS=", value);
+            Str.drop(value);
+            vawk.Asked.asked(source, vec.push(sets, set), status)
+          } else if x.name == "f" {
+            match (if value == "-" { io.read_stdin() } else { fs.read(value) }) {
+              error(code) => {
+                let why = posix.error(code);
+                vawk.complain($"cannot open source file `{value}' for reading: {why}");
+                Str.drop(why);
+                Str.drop(value);
+                vawk.Asked.asked(source, sets, 2)
+              },
+              ok(s) => {
+                Str.drop(value);
+                vawk.Asked.asked(vawk.add_source(source, s), sets, status)
+              },
+            }
+          } else {
+            Str.drop(value);
+            vawk.Asked.asked(source, sets, status)
+          }
+        };
+        let asked(source, sets, status) = read;
+        let from_files = has("f");
+        let utf8 = posix.is_utf8() && !has("b");
+        vec.free_all(options, posix.Option.free);
+        if status != 0 || !from_files && vec.len(rest) == 0 {
+          if status == 0 {
+            let s = vawk.usage();
+            io.eprint_str(s);
+            Str.drop(s);
+          }
+          Str.drop(source);
+          vec.free_all(sets, Str.drop);
+          vec.free_all(rest, Str.drop);
+          2
+        } else if from_files {
+          vawk.start(source, sets, rest, utf8)
+        } else {
+          let source = if 0 < vec.len(rest) { Str.concat(source, rest[0]) } else { source };
+          vawk.start(source, sets, vawk.behind_first(rest), utf8)
+        }
+      }
+    },
+  }
+}
