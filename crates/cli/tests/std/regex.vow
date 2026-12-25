@@ -514,11 +514,21 @@ proc expression(s: Str, rng: random.Rng, depth: i64) -> Random {
   }
 }
 
-// `n` parts of words, so that one of them often stands there.
+// `n` parts of words, so that one of them often stands there. One text in four has parts of characters, too, often at the beginning.
 proc random_text(rng: random.Rng, n: i64) -> Random {
-  loop (i: i64 = 0, s: Str = "", rng: random.Rng = rng) -> Random {
+  let mk(broken, rng) = pick(rng, 4);
+  let random(start, rng) = if broken == 0 {
+    one_of("", "\x80 \x80 \xbf \xa9a \x80\x80b \xc3 a", rng)
+  } else {
+    Random.random("", rng)
+  };
+  loop (i: i64 = 0, s: Str = start, rng: random.Rng = rng) -> Random {
     if i < n {
-      let random(s, rng) = one_of(s, "a b A B _ x 1 ab aab x1 bA_ \u{e9} \u{e9}a - - -", rng);
+      let random(s, rng) = if broken == 0 {
+        one_of(s, "a b A _ x 1 ab aab bA_ \u{e9} \x80 \xbf \xc3 \xe2\x82 \xff - -", rng)
+      } else {
+        one_of(s, "a b A B _ x 1 ab aab x1 bA_ \u{e9} \u{e9}a - - -", rng)
+      };
       let mk(k, rng) = pick(rng, 12);
       continue(
         i + 1, if k == 0 { Str.push(s, ' ') } else if k == 1 { Str.push(s, 10) } else { s }, rng
@@ -779,6 +789,37 @@ proc test.a_word_that_begins_another() -> Bool {
   let all = one_word("\"[^\"]*\"", "a \"\" \"b\"", "2-4 5-8")
     && one_word("/\\*[^*]*\\*/", "/**/ /* a */ /*", "0-4 5-12");
   all && one_word("lock|lock|locked", "unlocked lock", "2-6 9-13")
+}
+
+// Whether nothing is found at 0 and `rest` after it, or if not `first` only `rest`, with states made in advance and without.
+proc at_a_tail(p: Str, ref s: Str, first: Bool, ref rest: Str) -> Bool {
+  let want = Str.concat(if first { "0-0" } else { "" }, rest);
+  let q = Str.concat(too_much(), p);
+  let one = made(p);
+  let two = made(q);
+  let groups = fn(ref r: regex.Regex) => {
+    let v = regex.captures(r, s, 0);
+    let n = vec.len(v);
+    let u = vec.drop(v);
+    n == 2 * r.groups && 0 < n || n == 0
+  };
+  let good = found(p, s, want) && found(q, s, want) && all_say_the_same(one, s)
+    && all_say_the_same(two, s) && groups(one) && groups(two)
+    && std.eq_bool(after(one, s, 0) == 0, first) && std.eq_bool(after(two, s, 0) == 0, first);
+  regex.free(one);
+  regex.free(two);
+  Str.drop(p);
+  Str.drop(q);
+  Str.drop(want);
+  good
+}
+// The first byte continues a character that has no beginning. Before it nothing can be matched, between others not.
+proc test.a_text_that_begins_in_a_character() -> Bool {
+  at_a_tail("", "\x80", true, " 1-1") && at_a_tail("^", "\x80", true, "")
+    && at_a_tail("(?m)^", "\x80\n", true, " 2-2") && at_a_tail("x*", "\x80\xbfx", true, " 2-3")
+    && at_a_tail("(a|\\B)", "\x80a", true, " 1-2") && at_a_tail("(b*)|a", "\x80", true, " 1-1")
+    && at_a_tail("$", "\x80", false, "1-1") && at_a_tail("\\b", "\x80a", false, "1-1 2-2")
+    && at_a_tail("a", "\x80a", false, "1-2") && at_a_tail("^a*$", "\x80", false, "")
 }
 
 // The longest matches that count as such with a bound, and the first ones without.

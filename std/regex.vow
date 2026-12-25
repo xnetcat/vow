@@ -2686,7 +2686,8 @@ fn regex.lead_all(
   } else if e < end {
     let i = regex.number_at(lists, e, 0);
     if i < 0 {
-      // No match begins between the bytes of a character: only what matches nothing could.
+      // No match begins between the bytes of a character: only what matches nothing could. At the beginning of a text
+      // it can, see `regex.nothing_first`.
       let i = if r.empty && text.is_tail(c) { -1 } else { 0 };
       regex.lead_all(
         r, e + 1, end, c, before, after, i, 0, true, lists, marks, seen, stamp, stack, left - 1
@@ -3954,19 +3955,40 @@ fn regex.end_from(
   }
 }
 
+// An odd number if nothing is matched at the beginning of a text whose first byte continues a character. There a match can
+// begin, as nothing stands before it, but the states have no match in front of such a byte. No expression takes it as the
+// first one, so what they have for a space is the answer: it is no letter and no end of a line either.
+fn regex.nothing_first(m: i64, ref r: regex.Regex, ref s: Str, a: regex.Ahead(m)) -> regex.Gone(m) {
+  let row = regex.waiting_at(r, s, 0);
+  if r.ahead.full {
+    let at = row + ' ';
+    let to = if 0 <= at && at < r.ahead.n { r.ahead.table[at] } else { 0 };
+    regex.Gone.gone(a, to)
+  } else {
+    regex.go_ahead(r, a, i64.shr_u(row, 8), ' ')
+  }
+}
+
 // The end of the first match that starts at `i` or later; with a `block`, as in `regex.end_from`, one of the places where it can end.
 fn regex.end_of(
   m: i64, ref r: regex.Regex, ref s: Str, a: regex.Ahead(m), i: i64, word: i64, finds: i64,
   skips: i64, block: i64
 ) -> regex.Ended(m)
   where 0 <= m && m <= 100000 {
+  let gone(a, first) = if i == 0 && !regex.is_place(r, s, 0) {
+    regex.nothing_first(m, r, s, a)
+  } else {
+    regex.Gone.gone(a, 0)
+  };
   let worded = 0 < vec.len(r.words);
   let near(word, from, finds) = if worded {
     regex.near_word(r, s, i, word, finds)
   } else {
     regex.Near.near(-1, i, finds)
   };
-  if from < 0 || Str.len(s) < from || worded && word < 0 {
+  if i64.and(first, 1) == 1 {
+    regex.Ended.ended(a, word, finds, skips, 0, 0)
+  } else if from < 0 || Str.len(s) < from || worded && word < 0 {
     regex.Ended.ended(a, word, finds, skips, -1, i)
   } else {
     // Each round makes a state, or goes on by a byte at least.
@@ -4258,7 +4280,7 @@ fn regex.is_match_from(m: i64, ref r: regex.Regex, ref s: Str, i: i64, row: i64)
 fn regex.is_match(ref r: regex.Regex, ref s: Str) -> Bool {
   let m = vec.len(r.code);
   if m <= 100000 {
-    if r.ahead.full && vec.len(r.words) == 0 {
+    if r.ahead.full && vec.len(r.words) == 0 && regex.is_place(r, s, 0) {
       // Most texts are short, or have a match near the beginning.
       let halt(i, row, end, x) = regex.run_first(
         r.ahead.table, r.ahead.n, s, 0, std.min(64, Str.len(s)), regex.waiting_at(r, s, 0)
