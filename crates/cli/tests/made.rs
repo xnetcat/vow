@@ -490,6 +490,24 @@ proc main() {
     }
 }
 
+/// An option that another word reads is nothing to a `derive` that does not read it.
+#[test]
+fn an_option_of_another_word_is_in_nobodys_way() {
+    let sum = a_derive(
+        "w",
+        "",
+        "proc",
+        "let code = for c in d.ctors with s: Str = \"\" { for f in c.fields with s: Str = s { std.append(s, $\"  let {f.name} = 1;\\n\") } }; \
+         let sum = for c in d.ctors with s: Str = \"0\" { for f in c.fields with s: Str = s { std.append(s, $\" + {f.name}\") } }; \
+         let all = $\"fn {d.name}.sum() -> i64 {{\\n{code}  {sum}\\n}}\\n\"; Str.drop(code); Str.drop(sum); derive.Made.made(\"\", all)",
+    );
+    let user = "import \"w.vow\";\nimport \"std/json.vow\";\nconst level: i64 = 3;\n\
+                type T { t(level: i64, depth: i64 @default(level), more: i64 @json.default(level)) } derive (json, w)\nproc main() { print_line(T.sum()) }\n";
+    let dir = TempDir::new("made-other-option");
+    let out = vow_in(&dir, &[("w.vow", &sum), ("use.vow", user)], &["run", "use.vow"]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "3\n"), "{}", out.stderr);
+}
+
 /// All `derive`s of a program have one limit together, whose message says who used it up, and what is over it is not tried again.
 #[test]
 fn derives_of_a_program_have_one_limit() {

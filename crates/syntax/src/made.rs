@@ -240,12 +240,16 @@ fn names_in(src: &str, span: Span, out: &mut Vec<String>) {
 }
 
 /// The names that the user's parts of `d` mean outside of it: in the arguments of its options, in its conditions and in its types.
-/// In a text that has such a part, a variable must not have one of these names.
-fn meant(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis: Vis) -> HashSet<String> {
+/// In a text that has such a part, a variable must not have one of these names. `head` says which options the `derive` reads.
+fn meant(d: &ast::Decl, word: &str, head: &str, src: &str, globals: &Globals, vis: Vis) -> HashSet<String> {
     let ast::Decl::Data { params, ctors, attrs, .. } = d else { return HashSet::new() };
     let mut found = Vec::new();
     let word = word.split('.').next().unwrap_or(word);
-    let of_word = |a: &&ast::Attr| a.name.name.split_once('.').is_none_or(|(w, _)| w == word);
+    let read: HashSet<&str> = head.split_whitespace().filter_map(|o| o.split_once('.')?.1.split('(').next()).collect();
+    let of_word = |a: &&ast::Attr| {
+        let (of, name) = a.name.name.split_once('.').unwrap_or((word, &a.name.name));
+        of == word && read.contains(name)
+    };
     for e in attrs.iter().filter(of_word).flat_map(|a| &a.args) {
         names_in(src, e.span, &mut found);
     }
@@ -327,7 +331,7 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     let its: HashSet<u32> = globals.sees.get(&from).into_iter().flat_map(|s| s.iter().copied()).chain([from]).collect();
     let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
     let vis = Vis { file: vis.file, visible: seen.as_ref() };
-    let meant = meant(d, &word.name, file.src, globals, file.vis);
+    let meant = meant(d, &word.name, head, file.src, globals, file.vis);
     let conditions = if meant.is_empty() { Vec::new() } else { conditions(d, file.src, text) };
     let making = Making { its, meant, conditions, data: name.name.clone() };
     let mut inner = Vec::new();
