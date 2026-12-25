@@ -128,13 +128,14 @@ fn a_library_has_a_number_for_each_function() {
     let library = format!(
         "{FIB}export fn small(n: i64) -> i64 {{ i64.xor(n, 5) }}
 export fn deep(n: i64) -> i64 where n <= 25 {{ fib(n) }}
-export proc words(s: Str) -> Str {{ s ++ s }}
+export proc words(ref s: Str) -> Str {{ $\"{{s}}{{s}}\" }}
 "
     );
     let out = said(&library);
     for name in ["small", "deep", "words"] {
         assert!(out.contains(&format!("stack of {name}, called by C (")), "{out}");
     }
+    // `words` gives a copy that `malloc` made.
     assert!(!out.contains("no bound") && !out.contains("stack of main"), "{out}");
     let doc = json(&library, &[]);
     let stack = doc.get("stack");
@@ -146,6 +147,8 @@ export proc words(s: Str) -> Str {{ s ++ s }}
     assert!(bytes("deep") > bytes("small") + 20 * 16, "{out}");
     let out = check(&library, &["--most", "1K"]);
     assert!(out.status == Some(1) && out.stderr.contains("E2701") && out.stderr.contains("`small` may need"), "{}", out.stderr);
+    let out = check("proc work(n: i64) -> Unit { io.print_i64(n) }\nexport proc f(n: i64) -> i64 { spawn work(n); n }", &[]);
+    assert!(out.status == Some(1) && out.stderr.contains("a library for C cannot use threads"), "{}", out.stderr);
     // One without a bound is named, and the others keep their numbers.
     let out = said(
         "export proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let r = down(n - 1); i64.xor(r * 3, n) + 1 } }

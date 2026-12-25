@@ -2338,7 +2338,7 @@ pub(crate) fn emit(
     // What each does about memory, once its code is there.
     let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
-    let mut frames = Frames::new(program.funcs.len(), first_stub);
+    let mut frames = Frames::new(program, first_stub);
     for Versions { number: i, f, wide } in ready {
         let mut versions = vec![(None, f)];
         versions.extend(wide.map(|f| (Some(asm.label()), f)));
@@ -3173,7 +3173,7 @@ mod tests {
                 None,
                 None,
                 false,
-                (&mut [Asks::Never], &mut [CALLER_SAVED], &mut Frames::new(1, 2)),
+                (&mut [Asks::Never], &mut [CALLER_SAVED], &mut Frames::of_one()),
                 0,
                 &[main],
                 &kernels,
