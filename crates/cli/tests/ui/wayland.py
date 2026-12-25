@@ -2,7 +2,8 @@
 
 It has no screen. It stops with a message when the program breaks a rule of the protocol: numbers of objects with a gap, a picture before
 the size is known, a buffer that is not in its memory, pixels that change outside of the damage, a wrong size. A line of the plan says how
-many milliseconds to wait after it, and what happens. The names in WITHOUT are parts of the protocol that it does not have.
+many milliseconds to wait after it, and what happens. The names in WITHOUT are parts of the protocol that it does not have. LONGER: the
+message about the keyboard says that its file has so many bytes more than it has.
 """
 
 import mmap
@@ -13,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 GLOBALS = [
@@ -84,6 +86,8 @@ files, pools, buffers, state = [], {}, {}, {}
 window = configured = destination = source = shown = None
 hold, held, now_wanted, pictures = False, [], (0, 0), 0
 offers = 0xFF000000
+# How the other program gives its text, the questions whether the program is there, the answers, and the pipe of an old question.
+gives, pings, pongs, old = "", 0, 0, None
 
 
 def new(i, kind):
@@ -115,9 +119,48 @@ def tell(i, op, body=b"", file=None):
         pass
 
 
+def send_keymap(i):
+    with tempfile.TemporaryFile() as f:
+        f.write(keymap())
+        f.flush()
+        tell(i, 0, numbers(1, len(keymap()) + int(os.environ.get("LONGER", 0))), f.fileno())
+
+
+def give(file):
+    """The other program writes its text: at once, a byte now and then, or so many MiB."""
+    try:
+        if not gives:
+            os.write(file, OFFER.encode())
+        elif gives == "drips":
+            while True:
+                os.write(file, b"x")
+                time.sleep(0.2)
+        else:
+            for _ in range(int(gives) * 16):
+                part = b"y" * 65536
+                while part:
+                    part = part[os.write(file, part) :]
+            print("all was taken")
+    except BrokenPipeError:
+        print("nobody reads any more")
+    os.close(file)
+
+
+def ask_for(i):
+    start, end = os.pipe()
+    tell(i, 1, string("UTF8_STRING"), end)
+    os.close(end)
+    return start
+
+
+def first_source():
+    return min(i for i, k in objects.items() if k == "source")
+
+
 def configure(wide, high):
     global now_wanted
-    now_wanted = (wide, high)
+    # More than that does not fit into the memory of the pictures.
+    now_wanted = (min(wide, 16383), min(high, 16383))
     tell(find("xdg_toplevel"), 0, numbers(wide, high, 4, 4))
     tell(find("xdg_surface"), 0, numbers(next_serial()))
 
@@ -153,7 +196,7 @@ def commit(i):
 
 
 def request(i, op, a):
-    global window, configured, destination, source
+    global window, configured, destination, source, pongs
     kind = objects.get(i)
     check(kind, f"a request to {i}, which is not there")
     call = (kind, op)
@@ -203,6 +246,7 @@ def request(i, op, a):
         n, window = a.n(), a.n()
         new(n, "xdg_surface")
     elif call == ("xdg_wm_base", 3):
+        pongs += 1
         print("pong")
     elif call == ("xdg_surface", 1):
         new(a.n(), "xdg_toplevel")
@@ -237,10 +281,7 @@ def request(i, op, a):
     elif call == ("wl_seat", 1):
         n = a.n()
         new(n, "keyboard")
-        with tempfile.TemporaryFile() as f:
-            f.write(keymap())
-            f.flush()
-            tell(n, 0, numbers(1, len(keymap())), f.fileno())
+        send_keymap(n)
         tell(n, 5, numbers(20, 200))
     elif call == ("wl_data_device_manager", 0):
         new(a.n(), "source")
@@ -253,11 +294,13 @@ def request(i, op, a):
         check(objects.get(source) == "source" and 100 < a.n() <= serial, "a clipboard without a press")
     elif call == ("offer", 1):
         check(a.s() == "text/plain;charset=utf-8", "a kind of text that was not offered")
-        file = files.pop(0)
-        os.write(file, OFFER.encode())
-        os.close(file)
+        threading.Thread(target=give, args=(files.pop(0),), daemon=True).start()
     elif call == ("offer", 2):
         objects[i] = "gone"
+    elif call == ("source", 1):
+        check(i != source, "the clipboard is given up")
+        objects[i] = "gone"
+        tell(1, 1, numbers(i))
     elif call == ("zwp_text_input_manager_v3", 1):
         new(a.n(), "input")
     elif call in (("input", 1), ("input", 2)):
@@ -280,7 +323,7 @@ def announce(*kinds):
 
 
 def happen(line):
-    global hold, source, pictures
+    global hold, source, pictures, gives, pings, old
     what, _, rest = line.partition(" ")
     n = [int(x) for x in rest.split()] if rest.replace(" ", "").isdigit() else []
     pointer, keys, time_ = find("pointer"), find("keyboard"), int(time.time() * 1000) & 0x7FFFFFFF
@@ -313,7 +356,21 @@ def happen(line):
     elif what == "is":
         check(shown[1:] == tuple(n), f"the picture has the size {shown[1:]} instead of {n}")
     elif what == "ping":
+        pings += 1
         tell(find("xdg_wm_base"), 0, numbers(next_serial()))
+    elif what == "answers":
+        check(pings == pongs, f"{pongs} answers to {pings} questions")
+    elif what == "keymaps":
+        for _ in range(n[0]):
+            send_keymap(keys)
+    elif what == "strays":
+        for _ in range(n[0]):
+            os.close(ask_for(first_source()))
+    elif what == "files":
+        count = len(os.listdir(f"/proc/{program.pid}/fd"))
+        check(count < n[0], f"{count} files are open")
+    elif what == "gives":
+        gives = rest
     elif what == "keep":
         hold = True
     elif what == "give":
@@ -332,7 +389,9 @@ def happen(line):
         tell(find("input"), 5, numbers(1))
     elif what == "offer":
         tell(find("device"), 5, numbers(announce("text/html", "text/plain;charset=utf-8")))
-        tell(source, 2)
+        if source:
+            tell(source, 2)
+            source = None
     elif what == "drag":
         # Something passes over the window: that is not the clipboard.
         offer = announce("text/plain")
@@ -340,11 +399,16 @@ def happen(line):
         tell(find("device"), 1, numbers(next_serial(), window, 0, 0, offer))
         tell(find("device"), 2)
     elif what == "take":
-        start, end = os.pipe()
-        tell(source, 1, string("UTF8_STRING"), end)
-        os.close(end)
-        with os.fdopen(start) as f:
+        with os.fdopen(ask_for(source)) as f:
             print("copied", f.read())
+    elif what == "early":
+        # The program has copied another text and does not know yet that this one is gone.
+        old = ask_for(first_source())
+    elif what == "replaced":
+        tell(first_source(), 2)
+    elif what == "late":
+        with os.fdopen(old) as f:
+            print("before", f.read())
     elif what == "close":
         tell(find("xdg_toplevel"), 1)
     elif what == "die":

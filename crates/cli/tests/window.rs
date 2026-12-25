@@ -92,6 +92,52 @@ fn read(dir: &Path, key: &str) -> String {
 }
 
 const PROGRAM: &str = "crates/cli/tests/ui/window.vow";
+/// Long texts, bytes that are no text, and a hundred requests at once.
+const ODD: &str = "crates/cli/tests/ui/odd.vow";
+
+#[cfg(target_os = "linux")]
+fn python(test: &str) -> bool {
+    let there = std::process::Command::new("python3").arg("--version").output().is_ok();
+    if !there {
+        println!("skipping {test}: python3 is not installed");
+    }
+    there
+}
+
+#[cfg(target_os = "linux")]
+impl Work {
+    fn by_wayland(name: &str) -> Work {
+        let work = Work(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-{name}-{}", std::process::id())), None);
+        std::fs::create_dir_all(&work.0).expect("create work dir");
+        work
+    }
+
+    /// Runs the program in the compositor `ui/wayland.py`, and returns what that says, what the program says, and the folder of its store.
+    fn plan(&self, exe: &Path, name: &str, set: (&str, &str), plan: &str) -> (String, String, PathBuf) {
+        let (file, home) = (self.0.join(format!("{name}.txt")), self.0.join(name));
+        std::fs::create_dir_all(&home).expect("create home");
+        std::fs::write(&file, plan.replace(", ", "\n")).expect("write");
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg(root().join("crates/cli/tests/ui/wayland.py")).arg(&file).arg(exe);
+        cmd.env(set.0, set.1).env("HOME", &home).env("XDG_DATA_HOME", &home);
+        cmd.env_remove("DISPLAY").env_remove("VOW_WINDOW");
+        let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+        assert_eq!(res.status, Some(0), "{name}: {}{}", res.stdout, res.stderr);
+        (res.stdout, res.stderr, home.join("window"))
+    }
+
+    /// Starts `ui/clipboard.py`, which is another program with a text to paste.
+    fn clipboard(&self, how: &[&str]) -> Screen {
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg(root().join("crates/cli/tests/ui/clipboard.py")).args(how);
+        cmd.env("DISPLAY", &self.1.as_ref().expect("a screen").1).stdout(std::process::Stdio::piped());
+        let mut child = cmd.spawn().expect("python3");
+        let mut line = String::new();
+        let out = child.stdout.take().expect("standard output");
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).expect("a line");
+        Screen(child, line.trim().to_string())
+    }
+}
 
 #[test]
 fn keys_the_clipboard_and_an_input_method() {
@@ -307,24 +353,15 @@ fn a_keyboard_with_dead_keys() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_window_by_wayland() {
-    if std::process::Command::new("python3").arg("--version").output().is_err() {
-        println!("skipping a_window_by_wayland: python3 is not installed");
+    if !python("a_window_by_wayland") {
         return;
     }
-    let work = Work(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-wayland-{}", std::process::id())), None);
-    std::fs::create_dir_all(&work.0).expect("create work dir");
+    let work = Work::by_wayland("wayland");
     let exe = work.build(PROGRAM, native());
     let run = |name: &str, without: &str, plan: &str| {
-        let (file, home) = (work.0.join(format!("{name}.txt")), work.0.join(name));
-        std::fs::create_dir_all(&home).expect("create home");
-        std::fs::write(&file, plan.replace(", ", "\n")).expect("write");
-        let mut cmd = std::process::Command::new("python3");
-        cmd.arg(root().join("crates/cli/tests/ui/wayland.py")).arg(&file).arg(&exe);
-        cmd.env("WITHOUT", without).env("HOME", &home).env("XDG_DATA_HOME", &home);
-        cmd.env_remove("DISPLAY").env_remove("VOW_WINDOW");
-        let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
-        assert_eq!((res.status, &*res.stderr), (Some(0), ""), "{name}: {}", res.stdout);
-        (res.stdout, home.join("window"))
+        let (said, wrong, dir) = work.plan(&exe, name, ("WITHOUT", without), plan);
+        assert_eq!(wrong, "", "{name}: {said}");
+        (said, dir)
     };
     // Keys on two levels and two layouts, one that is held down, a dead key, an input method, and the clipboard in both directions.
     let keys = "50 enter 200 65, 50 press, 50 focus, 50 hold 1 0, 50 key AC03, 50 hold 0 0, 600 down AC01, 50 up AC01, 50 key AE12, \
@@ -390,6 +427,183 @@ fn a_window_in_weston() {
     assert_eq!(read(&work.0.join("vow-window"), "typed"), "漢字");
     let shown = std::fs::read(&png).expect("a picture");
     assert_eq!((&shown[16..20], &shown[20..24]), (&500u32.to_be_bytes()[..], &450u32.to_be_bytes()[..]));
+}
+
+/// A title and a label that are no UTF-8 and have a zero in them.
+#[test]
+fn bytes_that_are_no_text() {
+    let Some(work) = Work::new("broken") else { return };
+    let script = "size 420 400\npress 200 228\nstored broken\nwait 20\npress 200 65\ntext still here\nquit\n";
+    let dir = work.run(&work.build(ODD, native()), "a", script);
+    assert_eq!(read(&dir, "typed"), "still here");
+}
+
+/// Answers that come at once must not be lost, however the processes take turns; and a process that is ended gives an answer, too.
+#[test]
+fn a_hundred_requests() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let port = server.local_addr().expect("address").port();
+    // What asks for `/wait` waits for ever.
+    std::thread::spawn(move || {
+        let mut waiting = Vec::new();
+        for mut stream in server.incoming().flatten() {
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if buf[..n].starts_with(b"GET /wait") {
+                waiting.push(stream);
+            } else {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+            }
+        }
+    });
+    let Some(work) = Work::new("many") else { return };
+    let exe = work.build(ODD, native());
+    let script =
+        |path: &str| format!("size 420 400\npress 200 65\ntext http://127.0.0.1:{port}/{path}\npress 200 282\nstored answers\nquit\n");
+    for i in 0..3 {
+        assert_eq!(read(&work.run(&exe, &format!("{i}"), &script("")), "answers"), "100 good, 0 bad");
+    }
+    if cfg!(target_os = "linux") {
+        let (mut cmd, dir) = work.command(&exe, "one", &script(""));
+        let mut one = std::process::Command::new("taskset");
+        one.args(["-c", "0"]).arg(&exe).envs(cmd.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        one.env_remove("XAUTHORITY").env_remove("WAYLAND_DISPLAY");
+        let res = run_cmd(&mut one, std::time::Duration::from_secs(60));
+        assert_eq!((res.status, &*res.stderr, &*read(&dir, "answers")), (Some(0), "", "100 good, 0 bad"), "on one core");
+        // Requests are sent by processes of their own.
+        let ended;
+        (cmd, ended) = work.command(&exe, "ended", &script("wait"));
+        let mut program = cmd.spawn().expect("it starts");
+        let start = std::time::Instant::now();
+        let file = format!("/proc/{0}/task/{0}/children", program.id());
+        let children = loop {
+            let all = std::fs::read_to_string(&file).expect("the processes of the requests");
+            if all.split_whitespace().count() == 100 {
+                break all;
+            }
+            assert!(start.elapsed().as_secs() < 30, "{all}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(std::process::Command::new("kill").arg("-9").args(children.split_whitespace()).status().expect("kill").success());
+        assert!(program.wait().expect("an end").success());
+        assert_eq!(read(&ended, "answers"), "0 good, 100 bad");
+        assert!(read(&ended, "why").contains("has ended before it had the answer"));
+    }
+}
+
+/// A request of the X server has a length of two bytes. A longer text once was requests of its own from some place on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_text_is_no_request() {
+    if !python("a_text_is_no_request") {
+        return;
+    }
+    let Some(work) = Work::new("long") else { return };
+    let exe = work.build(ODD, native());
+    work.run(&exe, "title", "size 420 400\npress 200 174\nstored titled\nquit\n");
+    assert_eq!(work.clipboard(&["atom", "_NET_WM_NAME"]).1, "True");
+    assert_eq!(work.clipboard(&["atom", "VOW_INJECTED_BY_TEXT"]).1, "False");
+    // A copied text goes out in parts.
+    let script = "size 420 400\npress 200 120\nstored filled\npress 200 65\nkey Ctrl+a\nkey Ctrl+c\ntext x\nstored go\nquit\n";
+    let (mut cmd, from) = work.command(&exe, "from", script);
+    let mut owner = Screen(cmd.spawn().expect("it starts"), String::new());
+    let start = std::time::Instant::now();
+    while !from.join("typed.txt").exists() {
+        assert!(start.elapsed().as_secs() < 30, "nothing is copied");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let to = work.run(&exe, "to", "size 420 400\npress 200 65\nkey Ctrl+v\nstored typed\nquit\n");
+    let all: String = (0..60000).map(|i| format!("{i} ")).collect();
+    assert!(read(&to, "typed") == all, "{} bytes instead of {}", read(&to, "typed").len(), all.len());
+    std::fs::write(from.join("go.txt"), "").expect("write");
+    assert!(owner.0.wait().expect("an end").success());
+}
+
+/// Programs that begin to give a text and then do something else.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_text_that_does_not_come() {
+    if !python("a_text_that_does_not_come") {
+        return;
+    }
+    let Some(work) = Work::new("owners") else { return };
+    let exe = work.build(ODD, native());
+    let paste = |how: &str, keys: &str| {
+        let owner = work.clipboard(&[how]);
+        assert_eq!(owner.1, "ready");
+        let (mut cmd, dir) = work.command(&exe, how, &format!("size 420 400\npress 200 65\nkey Ctrl+v\n{keys}stored typed\nquit\n"));
+        let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+        assert_eq!((res.status, &*res.stdout), (Some(0), ""), "{how}: {}", res.stderr);
+        (read(&dir, "typed"), res.stderr)
+    };
+    // The next text has nothing of the one before.
+    let late = "the other program does not give the text to paste\n";
+    assert_eq!(paste("abort", "key Ctrl+v\n"), ("whole".to_string(), late.to_string()));
+    let long = "the text to paste is longer than 16 MiB\n";
+    assert_eq!(paste("endless", "key Ctrl+v\n"), ("whole".to_string(), long.to_string()));
+    assert_eq!(paste("silent", "text a\n"), ("a".to_string(), String::new()));
+    let (typed, said) = paste("2000000", "");
+    assert!(typed.len() == 2_000_000 && typed.bytes().all(|b| b == b'z') && said.is_empty(), "{} bytes, {said}", typed.len());
+}
+
+/// A compositor that does what it should not, or what the program does not expect.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_odd_compositor() {
+    if !python("an_odd_compositor") {
+        return;
+    }
+    let work = Work::by_wayland("odd");
+    let exe = work.build(PROGRAM, native());
+    let run = |name: &str, longer: &str, plan: &str| {
+        let plan = format!("50 enter 200 65, 50 press, 50 focus, {plan}, 50 hold 0 0, 50 key AC01, 50 close");
+        let (said, wrong, dir) = work.plan(&exe, name, ("LONGER", longer), &plan);
+        assert!(said.ends_with("exit 0\n"), "{name}: {said}{wrong}");
+        (said, wrong, read(&dir, "typed"))
+    };
+    // The file with the keys ends before the length that the message has.
+    let (_, wrong, typed) = run("short", "100000", "50 key AC03");
+    assert_eq!((&*wrong, &*typed), ("", "da"));
+    // Files that nobody uses are closed, and none is taken for another one.
+    let copy = "50 hold 4 0, 50 key AC01, 100 key AB03, 50 hold 0 0";
+    let plan = format!(
+        "50 text one, {copy}, 50 text two, {copy}, 50 early, 50 take, 50 late, 300 strays 1200, 300 keymaps 1200, 50 files 40, \
+         50 take, 50 replaced, 50 take"
+    );
+    let (said, wrong, _) = run("files", "0", &plan);
+    assert_eq!((said.matches("copied two\n").count(), &*wrong), (3, ""), "{said}");
+    assert!(said.contains("before \n") || said.contains("before one\n"), "{said}");
+    // The window goes on while a text comes slowly, and refuses one that is too long.
+    let (_, wrong, typed) = run("slow", "0", "50 gives drips, 50 offer, 50 hold 4 0, 200 key AB04, 200 ping, 50 answers");
+    assert_eq!((&*wrong, &*typed), ("", "a"));
+    let plan = "50 gives 20, 50 offer, 50 hold 4 0, 900 key AB04, 50 hold 0 0, 50 text b, 50 gives, 50 hold 4 0, 200 key AB04";
+    let (said, wrong, typed) = run("long", "0", plan);
+    assert!(said.contains("nobody reads any more"), "{said}");
+    assert_eq!((&*wrong, &*typed), ("the text to paste is longer than 16 MiB\n", "bfrom another programa"));
+    // A size that no picture has.
+    let (_, wrong, _) = run("wide", "0", "900 size 100000 40, 50 is 16383 40, 200 size 420 400");
+    assert_eq!(wrong, "");
+}
+
+/// A program with a window starts processes that are copies of it, so it must not have threads: one of them could hold a lock at that moment.
+#[test]
+fn a_window_has_no_threads_on_linux() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-threads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create work dir");
+    let page = std::fs::read_to_string(root().join(ODD)).expect("read");
+    let line = "proc numbers(n: i64) -> Str {";
+    assert_eq!(page.matches(line).count(), 1);
+    let threads =
+        page.replace(line, &format!("proc one(n: i64) -> i64 {{ n }}\n{line}\n  par let a = one(n), b = one(0);\n  let n = a + b;"));
+    let file = dir.join("threads.vow");
+    std::fs::write(&file, threads).expect("write");
+    for target in ["linux-x86_64", "linux-arm64"] {
+        let exe = dir.join(target);
+        let res = vow(&["build", "--window", file.to_str().unwrap(), "--target", target, "-o", exe.to_str().unwrap()]);
+        let said = format!("{}{}", res.stdout, res.stderr);
+        assert!(res.status == Some(1) && !exe.exists() && said.contains("thread"), "{target}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

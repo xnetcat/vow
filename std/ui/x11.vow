@@ -15,22 +15,30 @@ import "std/ui/shell.vow";
 import "std/ui/wire.vow";
 import "std/ui/desk.vow";
 
-// `seq`: how many requests were sent. `at`: how far `got` is read. `raw`: messages that are not looked at yet. `most`: the bytes of the largest request.
-// `own`: the text that other programs get from here. `part`, `parts`: a text that comes from another one in parts. `d`: the keyboard, the size and what has happened.
+// A text on its way to another program, which wants it in the property `prop` of its window `to`. It takes parts of it, as `INCR` of X11 says: `at` is where the next one begins.
+// When it takes none until the time `until`, it is gone.
+type x11.Giving : Own { giving(to: i64, prop: i64, kind: i64, s: Str, at: i64, until: i64) }
+// `coming`: the text that is to be pasted. Each time it is asked for by a window of its own, which nobody sees, so that a late answer to an earlier question ends nowhere; `asked` counts them.
+type x11.Clip : Own { clip(coming: wire.Coming, asked: i64, gives: vec.Vec(x11.Giving)) }
+
+// `seq`: how many requests were sent. `at`: how far `got` is read. `raw`: messages that are not looked at yet. `most`: the bytes of the largest request that the server takes.
+// `own`: the text that other programs get from here. `d`: the keyboard, the size and what has happened.
 type x11.Link : Own {
   link(
     fd: i64, seq: i64, got: Str, at: i64, raw: vec.Vec(Str), gone: Bool, id: i64, root: i64,
-    win: i64, gc: i64, font: i64, most: i64, big: Bool, buf: i64, closes: i64, clip: i64,
-    targets: i64, utf8: i64, prop: i64, incr: i64, own: Str, owns: Bool, part: Str, parts: Bool,
-    d: desk.Desk
+    win: i64, gc: i64, font: i64, most: i64, buf: i64, closes: i64, clip: i64, targets: i64,
+    utf8: i64, prop: i64, incr: i64, own: Str, owns: Bool, board: x11.Clip, d: desk.Desk
   ),
 }
 
+fn x11.free_giving(g: x11.Giving) -> Unit {
+  match g { giving(to, prop, kind, s, at, until) => Str.drop(s) }
+}
 proc x11.free(l: x11.Link) {
   match l {
     link(
-      fd, seq, got, at, raw, gone, id, root, win, gc, font, most, big, buf, closes, clip, targets,
-      utf8, prop, incr, own, owns, part, parts, d
+      fd, seq, got, at, raw, gone, id, root, win, gc, font, most, buf, closes, clip, targets, utf8,
+      prop, incr, own, owns, board, d
     ) => {
       let done = wire.close(wire.int(fd));
       wire.give(buf);
@@ -38,7 +46,12 @@ proc x11.free(l: x11.Link) {
       vec.free_all(raw, fn(s) => Str.drop(s));
       desk.free(d);
       Str.drop(own);
-      Str.drop(part)
+      match board {
+        clip(coming, asked, gives) => {
+          wire.free_coming(coming);
+          vec.free_all(gives, x11.free_giving)
+        },
+      }
     },
   }
 }
@@ -62,8 +75,14 @@ proc x11.take(l: x11.Link) -> x11.Taken {
 proc x11.read(l: x11.Link) -> x11.Link {
   match wire.read(l.fd) {
     read(s, ended) => {
-      let rest = text.slice(l.got, l.at, Str.len(l.got));
-      l with { got = wire.instead(l.got, wire.join(rest, s)), at = 0, gone = l.gone || ended }
+      let gone = l.gone || ended;
+      // What was not read yet is moved to the beginning only when something before it was: a long answer comes in many parts.
+      if l.at == 0 {
+        l with { got = wire.join(l.got, s), gone = gone }
+      } else {
+        let rest = text.slice(l.got, l.at, Str.len(l.got));
+        l with { got = wire.instead(l.got, wire.join(rest, s)), at = 0, gone = gone }
+      }
     },
   }
 }
@@ -98,18 +117,39 @@ proc x11.ask(l: x11.Link, s: Str) -> x11.Reply {
   }
 }
 
-// A request: its number, the byte after it, and all the rest in units of four bytes.
-fn x11.request(op: i64, more: i64, rest: Str) -> Str {
+// A request: its number, the byte after it, and all the rest in units of four bytes. The length has two bytes, and what does not fit would be read as the next request.
+// Every server takes the 4096 units that this has at most.
+fn x11.request(op: i64, more: i64, rest: Str) -> Str where Str.len(rest) <= 16380 {
   let rest = wire.pad(rest);
   let n = 1 + i64.shr_u(Str.len(rest), 2);
   wire.join(wire.put(wire.put(wire.put("", op, 1), more, 1), n, 2), rest)
 }
 fn x11.words(s: Str, a: i64, b: i64, c: i64) -> Str {
-  wire.put(wire.put(wire.put(s, a, 4), b, 4), c, 4)
+  wire.put(wire.put(s, i64.or(i64.and(a, 4294967295), i64.shl(b, 32)), 8), c, 4)
+}
+// Four numbers of two bytes.
+fn x11.halves(s: Str, a: i64, b: i64, c: i64, d: i64) -> Str {
+  let two = fn(x: i64, y: i64) => i64.or(i64.and(x, 65535), i64.shl(i64.and(y, 65535), 16));
+  wire.put(s, i64.or(two(a, b), i64.shl(two(c, d), 32)), 8)
+}
+
+// Has the server send the event `e` to a window.
+fn x11.event(to: i64, e: Str) -> Str where Str.len(e) <= 100 {
+  x11.request(25, 0, wire.join(wire.put("", i64.and(to, 4294967295), 8), e))
+}
+
+// Says that a text is in the property `prop` of the window `to`, which has asked for it; 0 that there is none.
+fn x11.notify(time: i64, to: i64, selection: i64, target: i64, prop: i64) -> Str {
+  x11.event(to, wire.fill(x11.words(x11.words("", 31, time, to), selection, target, prop), 8))
+}
+// Makes the window that is shown. What is there stays at its top left corner.
+fn x11.window(win: i64, root: i64, wide: i64, high: i64, events: i64) -> Str {
+  let s = x11.halves(x11.words("", win, root, 0), wide, high, 0, 1);
+  x11.request(1, 0, wire.put(wire.put(s, i64.shl(2064, 32), 8), i64.or(1, i64.shl(events, 32)), 8))
 }
 
 type x11.Number : Own { number(l: x11.Link, n: i64) }
-proc x11.atom(l: x11.Link, name: Str) -> x11.Number {
+proc x11.atom(l: x11.Link, name: Str) -> x11.Number where Str.len(name) <= 100 {
   match x11.ask(l, x11.request(16, 0, wire.join(wire.put("", Str.len(name), 4), name))) {
     reply(l, s) => {
       let n = if Str.len(s) == 0 { 0 } else { wire.get(s, 8, 4) };
@@ -118,22 +158,28 @@ proc x11.atom(l: x11.Link, name: Str) -> x11.Number {
     },
   }
 }
+// How much of a text goes into one request.
+fn x11.PART() -> i64 { 16000 }
 // Sets a property. `bits`: 8, 16 or 32 for each thing in `s`.
-proc x11.set(l: x11.Link, win: i64, prop: i64, kind: i64, bits: i64, s: Str) -> x11.Link {
+proc x11.set(l: x11.Link, win: i64, prop: i64, kind: i64, bits: i64, s: Str) -> x11.Link
+  where Str.len(s) <= x11.PART() {
   let n = i64.div(Str.len(s) * 8, std.max(bits, 1));
   let head = wire.put(x11.words("", win, prop, kind), bits, 4);
+  ghost let few: Str.len(head) <= 100 = auto;
   x11.send(l, x11.request(18, 0, wire.join(wire.put(head, n, 4), s)))
 }
-type x11.Property : Own { property(l: x11.Link, kind: i64, s: Str) }
+// `more`: how many bytes are left, for one that is longer than 16 MiB.
+type x11.Property : Own { property(l: x11.Link, kind: i64, more: i64, s: Str) }
 proc x11.get(l: x11.Link, win: i64, prop: i64, delete: Bool) -> x11.Property {
-  let rest = wire.put(wire.put(x11.words("", win, prop, 0), 0, 4), 16777216, 4);
+  let rest = wire.put(wire.put(x11.words("", win, prop, 0), 0, 4), i64.div(wire.MOST(), 4), 4);
   match x11.ask(l, x11.request(20, if delete { 1 } else { 0 }, rest)) {
     reply(l, r) => {
       let n = i64.div(wire.get(r, 16, 4) * std.max(wire.get(r, 1, 1), 8), 8);
       let s = text.slice(r, 32, 32 + n);
       let kind = wire.get(r, 8, 4);
+      let more = wire.get(r, 12, 4);
       Str.drop(r);
-      x11.Property.property(l, kind, s)
+      x11.Property.property(l, kind, more, s)
     },
   }
 }
@@ -249,11 +295,27 @@ proc x11.scale_of(ref s: Str) -> f64 {
   r
 }
 
-fn x11.size_hints(scale: f64) -> Str {
+// The least size of the window.
+proc x11.least(l: x11.Link) -> x11.Link {
+  let scale = l.d.scale;
   let px = fn(n: f64) => f64.to_i64(n *. scale);
-  wire.fill(wire.put(wire.put(wire.fill(wire.put("", 16, 4), 16), px(280.0), 4), px(200.0), 4), 44)
+  // Of 18 numbers the first says that the sixth and the seventh count.
+  let s = wire.fill(
+    wire.put(wire.put(wire.fill(wire.put("", 16, 4), 16), px(280.0), 4), px(200.0), 4), 44
+  );
+  let win = l.win;
+  x11.set(l, win, 40, 41, 32, s)
 }
-
+// What the desktop knows the program by, twice: as this window and as all of its windows.
+proc x11.class(l: x11.Link, ref name: Str) -> x11.Link {
+  let short = wire.short(name, 1000);
+  let both = $"{short}\0{short}\0";
+  Str.drop(short);
+  let win = l.win;
+  let l = x11.set(l, win, 67, 31, 8, wire.part("", both, 0, x11.PART()));
+  Str.drop(both);
+  l
+}
 // The rest of `x11.open`, once the server has said what it has.
 proc x11.begin(l: x11.Link, ref name: Str, wide: i64, high: i64, quiet: Bool) -> x11.Opened {
   let get = fn(at: i64, n: i64) => wire.get(l.got, at, n);
@@ -282,41 +344,21 @@ proc x11.begin(l: x11.Link, ref name: Str, wide: i64, high: i64, quiet: Bool) ->
       d = l.d with { least = least },
     };
     let l = x11.keymap(l, last);
-    // Larger requests.
-    let l = match x11.ask(l, x11.request(98, 0, wire.join(wire.put("", 12, 4), "BIG-REQUESTS"))) {
-      reply(l, s) => {
-        let op = if Str.len(s) == 0 || wire.get(s, 8, 1) == 0 { 0 } else { wire.get(s, 9, 1) };
-        Str.drop(s);
-        if op == 0 {
-          l
-        } else {
-          match x11.ask(l, x11.request(op, 0, "")) {
-            reply(l, s) => {
-              let n = wire.get(s, 8, 4);
-              let ok = 65536 <= n && Str.len(s) != 0;
-              Str.drop(s);
-              if ok { l with { most = n * 4, big = true } } else { l }
-            },
-          }
-        }
-      },
-    };
     let l = match x11.get(l, root, 23, false) {
-      property(l, kind, s) => {
+      property(l, kind, more, s) => {
         let scale = x11.scale_of(s);
         Str.drop(s);
         l with { d = l.d with { scale = scale } }
       },
     };
-    let need: proc(l: x11.Link, name: Str) -> x11.Number = proc(l, name) => x11.atom(l, name);
-    let number(l, closes) = need(l, "WM_DELETE_WINDOW");
-    let number(l, protocols) = need(l, "WM_PROTOCOLS");
-    let number(l, clip) = need(l, "CLIPBOARD");
-    let number(l, targets) = need(l, "TARGETS");
-    let number(l, utf8) = need(l, "UTF8_STRING");
-    let number(l, prop) = need(l, "VOW_TEXT");
-    let number(l, incr) = need(l, "INCR");
-    let number(l, since) = need(l, "_NET_WM_USER_TIME");
+    let number(l, closes) = x11.atom(l, "WM_DELETE_WINDOW");
+    let number(l, protocols) = x11.atom(l, "WM_PROTOCOLS");
+    let number(l, clip) = x11.atom(l, "CLIPBOARD");
+    let number(l, targets) = x11.atom(l, "TARGETS");
+    let number(l, utf8) = x11.atom(l, "UTF8_STRING");
+    let number(l, prop) = x11.atom(l, "VOW_TEXT");
+    let number(l, incr) = x11.atom(l, "INCR");
+    let number(l, since) = x11.atom(l, "_NET_WM_USER_TIME");
     let l = l with {
       closes = closes,
       clip = clip,
@@ -327,20 +369,17 @@ proc x11.begin(l: x11.Link, ref name: Str, wide: i64, high: i64, quiet: Bool) ->
     };
     let w = f64.to_i64(f64.from_i64(wide) *. l.d.scale);
     let h = f64.to_i64(f64.from_i64(high) *. l.d.scale);
-    // Keys, buttons, the pointer, what has to be drawn, the size, the focus and properties; what is there stays at the top left corner.
+    // Keys, buttons, the pointer, what has to be drawn, the size, the focus and properties.
     let events = 1 + 2 + 4 + 8 + 16 + 32 + 64 + 32768 + 131072 + 2097152 + 4194304;
-    let s = wire.put(
-      wire.put(wire.put(wire.put(x11.words("", l.win, root, 0), w, 2), h, 2), 0, 2), 1, 2
-    );
-    let l = x11.send(l, x11.request(1, 0, wire.put(x11.words(s, 0, 2064, 1), events, 4)));
+    let l = x11.send(l, x11.window(l.win, root, w, h, events));
     let l = x11.send(l, x11.request(55, 0, x11.words("", l.gc, l.win, 0)));
     let l = x11.send(
       l, x11.request(45, 0, wire.join(wire.put(wire.put("", l.font, 4), 6, 4), "cursor"))
     );
     let win = l.win;
     let l = x11.set(l, win, protocols, 4, 32, wire.put("", closes, 4));
-    let l = x11.set(l, win, 67, 31, 8, $"{name}\0{name}\0");
-    let l = x11.set(l, win, 40, 41, 32, x11.size_hints(l.d.scale));
+    let l = x11.class(l, name);
+    let l = x11.least(l);
     let l = if quiet { x11.set(l, win, since, 6, 32, wire.put("", 0, 4)) } else { l };
     let l = x11.send(l, x11.request(8, 0, wire.put("", win, 4)));
     x11.Opened.ok(l with { d = l.d with { wide = w, high = h } })
@@ -365,8 +404,8 @@ proc x11.open(ref display: Str, ref name: Str, wide: i64, high: i64, quiet: Bool
         let s = wire.join(wire.put(s, Str.len(cookie), 4), magic);
         let s = wire.pad(wire.join(wire.pad(s), cookie));
         let l = x11.Link.link(
-          fd, 0, "", 0, vec.new(Str), false, 0, 0, 0, 0, 0, 262140, false, wire.room(4194304), 0, 0,
-          0, 0, 0, 0, "", false, "", false, desk.new()
+          fd, 0, "", 0, vec.new(Str), false, 0, 0, 0, 0, 0, 262140, wire.room(262144), 0, 0, 0, 0,
+          0, 0, "", false, x11.Clip.clip(wire.nothing(), 0, vec.new(x11.Giving)), desk.new()
         );
         // The first message has no number.
         let l = x11.send(l, s) with { seq = 0 };
@@ -397,7 +436,81 @@ proc x11.open(ref display: Str, ref name: Str, wide: i64, high: i64, quiet: Bool
 proc x11.tell(l: x11.Link, kind: i64, a: i64, b: i64, c: i64, d: i64, said: Str) -> x11.Link {
   l with { d = desk.tell(l.d, kind, a, b, c, d, said) }
 }
-// Tells another program what became of its wish for a text.
+// ----- The clipboard -----
+
+// Whether another transfer goes to the window `to`.
+fn x11.gives_to(ref v: vec.Vec(x11.Giving), to: i64) -> Bool {
+  vec.fold(v, false, fn(b, ref g) => b || g.to == to)
+}
+// Hears of the properties of another program's window from now on, or no more.
+proc x11.watch(l: x11.Link, win: i64, on: Bool) -> x11.Link {
+  x11.send(l, x11.request(2, 0, x11.words("", win, 2048, if on { 4194304 } else { 0 })))
+}
+fn x11.without(v: vec.Vec(x11.Giving), i: i64) -> vec.Vec(x11.Giving) {
+  if 0 <= i && i < vec.len(v) {
+    match vec.remove(v, i) {
+      removed(rest, g) => {
+        x11.free_giving(g);
+        rest
+      },
+    }
+  } else {
+    v
+  }
+}
+fn x11.moved_on(v: vec.Vec(x11.Giving), i: i64, now: i64) -> vec.Vec(x11.Giving) {
+  if 0 <= i && i < vec.len(v) {
+    match vec.remove(v, i) {
+      removed(rest, g) => vec.push(rest, g with { at = g.at + x11.PART(), until = now + 10000 }),
+    }
+  } else {
+    v
+  }
+}
+// The transfer `i` is over.
+proc x11.given(l: x11.Link, i: i64, to: i64) -> x11.Link {
+  let l = l with { board = l.board with { gives = x11.without(l.board.gives, i) } };
+  if x11.gives_to(l.board.gives, to) { l } else { x11.watch(l, to, false) }
+}
+// The other program has taken a part: here is the next one. An empty one is the end.
+proc x11.go_on(l: x11.Link, to: i64, prop: i64) -> x11.Link {
+  loop (l: x11.Link = l, i: i64 = 0) -> x11.Link where 0 <= i {
+    if vec.len(l.board.gives) <= i {
+      break(l)
+    } else if l.board.gives[i].to != to || l.board.gives[i].prop != prop {
+      continue(l, i + 1)
+    } else {
+      let kind = l.board.gives[i].kind;
+      let ended = Str.len(l.board.gives[i].s) <= l.board.gives[i].at;
+      let s = wire.part("", l.board.gives[i].s, l.board.gives[i].at, x11.PART());
+      let l = x11.set(l, to, prop, kind, 8, s);
+      let now = wire.now();
+      break(
+        if ended {
+          x11.given(l, i, to)
+        } else {
+          l with { board = l.board with { gives = x11.moved_on(l.board.gives, i, now) } }
+        }
+      )
+    }
+  }
+}
+// Ends the transfers to this property of this window, and those that have waited until `now`.
+proc x11.stop(l: x11.Link, to: i64, prop: i64, now: i64) -> x11.Link {
+  loop (l: x11.Link = l, i: i64 = 0) -> x11.Link where 0 <= i {
+    if vec.len(l.board.gives) <= i {
+      break(l)
+    } else {
+      let win = l.board.gives[i].to;
+      if (win == to && l.board.gives[i].prop == prop) || l.board.gives[i].until <= now {
+        continue(x11.given(l, i, win), i)
+      } else {
+        continue(l, i + 1)
+      }
+    }
+  }
+}
+// Another program wants the text that was copied here, or to know in which forms there is one.
 proc x11.answer(l: x11.Link, ref s: Str) -> x11.Link {
   let time = wire.get(s, 4, 4);
   let to = wire.get(s, 12, 4);
@@ -407,43 +520,110 @@ proc x11.answer(l: x11.Link, ref s: Str) -> x11.Link {
     let p = wire.get(s, 24, 4);
     if p == 0 { target } else { p }
   };
-  let good = l.owns && (target == l.targets || target == l.utf8 || target == 31)
-    && Str.len(l.own) + 64 < l.most;
+  let long = x11.PART() < Str.len(l.own);
+  // A window of this program does not ask, and at most eight others at a time.
+  let good = l.owns && (target == l.targets || target == l.utf8 || target == 31) && prop != 0
+    && !(l.id <= to && to < l.id + 65536) && (!long || vec.len(l.board.gives) < 8);
   let l = if !good {
     l
   } else if target == l.targets {
     let list = x11.words("", l.targets, l.utf8, 31);
     x11.set(l, to, prop, 4, 32, list)
-  } else {
-    let s = Str.clone(l.own);
+  } else if !long {
+    let s = wire.part("", l.own, 0, x11.PART());
     x11.set(l, to, prop, target, 8, s)
+  } else {
+    let g = x11.Giving.giving(to, prop, target, Str.clone(l.own), 0, wire.now() + 10000);
+    let l = x11.watch(x11.stop(l, to, prop, 0), to, true);
+    let l = x11.set(l, to, prop, l.incr, 32, wire.put("", Str.len(g.s), 4));
+    l with { board = l.board with { gives = vec.push(l.board.gives, g) } }
   };
-  let e = wire.put(wire.put("", 31, 4), time, 4);
-  let e = wire.fill(
-    wire.put(x11.words(e, to, selection, target), if good { prop } else { 0 }, 4), 8
-  );
-  x11.send(l, x11.request(25, 0, wire.join(wire.put(wire.put("", to, 4), 0, 4), e)))
+  x11.send(l, x11.notify(time, to, selection, target, if good { prop } else { 0 }))
 }
 
-// A part of the text of another program has come.
-proc x11.received(l: x11.Link, time: i64) -> x11.Link {
-  match x11.get(l, l.win, l.prop, true) {
-    property(l, kind, s) => if kind == l.incr {
-      Str.drop(s);
-      l with { parts = true }
-    } else if l.parts && Str.len(s) != 0 {
-      l with { part = wire.join(l.part, s) }
-    } else {
-      let all = wire.join(Str.clone(l.part), s);
-      let l = l with { part = text.clear(l.part), parts = false };
-      if Str.len(all) == 0 {
-        Str.drop(all);
+// Asks for the text that another program has copied, with a new window for the answer.
+proc x11.want(l: x11.Link) -> x11.Link {
+  let win = l.id + 1024 + i64.and(l.board.asked, 1023);
+  let l = l with {
+    board = l.board with { coming = wire.begins(l.board.coming, win), asked = l.board.asked + 1 },
+  };
+  // It has no pixels, and hears of its properties.
+  let s = x11.halves(x11.words("", win, l.root, 0), 1, 1, 0, 2);
+  let l = x11.send(l, x11.request(1, 0, x11.words(s, 0, 2048, 4194304)));
+  let s = wire.put(wire.put(x11.words("", win, l.clip, l.utf8), l.prop, 4), 0, 4);
+  x11.send(l, x11.request(24, 0, s))
+}
+// Nothing more comes: the program gets what there is, and the next question may be asked.
+proc x11.pasted(l: x11.Link) -> x11.Link {
+  let win = l.board.coming.from;
+  let l = x11.send(l, x11.request(4, 0, wire.put("", win, 4)));
+  let s = Str.clone(l.board.coming.s);
+  let more = l.board.coming.more;
+  let none = wire.nothing() with { more = std.max(more - 1, 0) };
+  let l = l with { board = l.board with { coming = wire.instead_of(l.board.coming, none) } };
+  let l = if Str.len(s) == 0 {
+    Str.drop(s);
+    l
+  } else {
+    x11.tell(l, shell.PASTED(), 0, 0, 0, 0, s)
+  };
+  if 0 < more { x11.want(l) } else { l }
+}
+// Without what has come so far.
+proc x11.refused(l: x11.Link) -> x11.Link {
+  let l = l with { board = l.board with { coming = wire.emptied(l.board.coming) } };
+  x11.pasted(l)
+}
+// The text of the other program is in the property, or a part of it.
+proc x11.received(l: x11.Link) -> x11.Link {
+  let win = l.board.coming.from;
+  let prop = l.prop;
+  match x11.get(l, win, prop, true) {
+    property(l, kind, more, s) => {
+      let parts = l.board.coming.parts;
+      let begins = kind == l.incr && !parts;
+      let size = if begins { wire.get(s, 0, 4) } else { more + Str.len(s) };
+      let last = Str.len(s) == 0;
+      if parts && kind == 0 {
+        // The part was read already: only one that is there and empty is the end.
+        Str.drop(s);
         l
+      } else if wire.MOST() < Str.len(l.board.coming.s) + size {
+        Str.drop(s);
+        wire.too_long();
+        x11.refused(l)
+      } else if begins {
+        Str.drop(s);
+        l with {
+          board = l.board with { coming = wire.goes_on(l.board.coming, "") with { parts = true } },
+        }
       } else {
-        x11.tell(l, shell.PASTED(), 0, 0, 0, 0, all)
+        let l = l with { board = l.board with { coming = wire.goes_on(l.board.coming, s) } };
+        if parts && !last { l } else { x11.pasted(l) }
       }
     },
   }
+}
+// A property of a window has another value, or none (`gone`).
+proc x11.changed(l: x11.Link, win: i64, prop: i64, gone: Bool) -> x11.Link {
+  if gone {
+    x11.go_on(l, win, prop)
+  } else if l.board.coming.parts && win == l.board.coming.from && prop == l.prop {
+    x11.received(l)
+  } else {
+    l
+  }
+}
+// Gives up what takes too long, in both directions.
+proc x11.late(l: x11.Link) -> x11.Link {
+  let l = if wire.patience(l.board.coming) == 0 {
+    wire.too_late();
+    x11.refused(l)
+  } else {
+    l
+  };
+  let now = wire.now();
+  x11.stop(l, 0, 0, now)
 }
 
 proc x11.message(l: x11.Link, ref s: Str) -> x11.Link {
@@ -480,17 +660,19 @@ proc x11.message(l: x11.Link, ref s: Str) -> x11.Link {
   } else if kind == 22 {
     l with { d = l.d with { wide = wire.get(s, 20, 2), high = wire.get(s, 22, 2) } }
   } else if kind == 28 {
-    if l.parts && wire.get(s, 8, 4) == l.prop && wire.get(s, 16, 1) == 0 {
-      x11.received(l, 0)
-    } else {
-      l
-    }
+    x11.changed(l, wire.get(s, 4, 4), wire.get(s, 8, 4), wire.get(s, 16, 1) == 1)
   } else if kind == 29 {
     l with { owns = false }
   } else if kind == 30 {
     x11.answer(l, s)
   } else if kind == 31 {
-    if wire.get(s, 20, 4) == 0 { l } else { x11.received(l, time) }
+    if l.board.coming.from != wire.get(s, 8, 4) {
+      l
+    } else if wire.get(s, 20, 4) == 0 {
+      x11.pasted(l)
+    } else {
+      x11.received(l)
+    }
   } else if kind == 33 {
     if wire.get(s, 12, 4) == l.closes { x11.tell(l, desk.CLOSE(), 0, 0, 0, 0, "") } else { l }
   } else if kind == 34 {
@@ -514,12 +696,12 @@ proc x11.sort(l: x11.Link) -> x11.Link {
     } else {
       match l {
         link(
-          fd, seq, got, at, raw, gone, id, root, win, gc, font, most, big, buf, closes, clip,
-          targets, utf8, prop, incr, own, owns, part, parts, d
+          fd, seq, got, at, raw, gone, id, root, win, gc, font, most, buf, closes, clip, targets,
+          utf8, prop, incr, own, owns, board, d
         ) => {
           let l = x11.Link.link(
-            fd, seq, got, at, vec.new(Str), gone, id, root, win, gc, font, most, big, buf, closes,
-            clip, targets, utf8, prop, incr, own, owns, part, parts, d
+            fd, seq, got, at, vec.new(Str), gone, id, root, win, gc, font, most, buf, closes, clip,
+            targets, utf8, prop, incr, own, owns, board, d
           );
           let l = loop (l: x11.Link = l, i: i64 = 0) -> x11.Link where 0 <= i {
             if i < vec.len(raw) { continue(x11.message(l, raw[i]), i + 1) } else { break(l) }
@@ -532,13 +714,14 @@ proc x11.sort(l: x11.Link) -> x11.Link {
   }
 }
 
-// Waits at most `ms` milliseconds for something to happen, or until the bell rings; below 0 for ever.
-proc x11.poll(l: x11.Link, bell: i64, ms: i64) -> x11.Link {
+// Waits at most `ms` milliseconds for something to happen, or until there is something from one of `others`; below 0 for ever.
+proc x11.poll(l: x11.Link, ref others: vec.Vec(i64), ms: i64) -> x11.Link {
   let l = x11.sort(l);
-  if vec.len(l.d.out) != 0 || l.gone || !wire.wait(l.fd, bell, ms) {
-    l
+  let ms = wire.sooner(ms, wire.patience(l.board.coming));
+  if vec.len(l.d.out) != 0 || l.gone || !wire.wait(l.fd, others, ms) {
+    x11.late(l)
   } else {
-    let l = x11.sort(x11.read(l));
+    let l = x11.late(x11.sort(x11.read(l)));
     if l.gone { x11.tell(l, desk.CLOSE(), 0, 0, 0, 0, "") } else { l }
   }
 }
@@ -557,13 +740,13 @@ type x11.Events : Own { events(l: x11.Link, out: vec.Vec(Str)) }
 proc x11.events(l: x11.Link) -> x11.Events {
   match l {
     link(
-      fd, seq, got, at, raw, gone, id, root, win, gc, font, most, big, buf, closes, clip, targets,
-      utf8, prop, incr, own, owns, part, parts, d
+      fd, seq, got, at, raw, gone, id, root, win, gc, font, most, buf, closes, clip, targets, utf8,
+      prop, incr, own, owns, board, d
     ) => match desk.events(d) {
       events(d, out) => x11.Events.events(
         x11.Link.link(
-          fd, seq, got, at, raw, gone, id, root, win, gc, font, most, big, buf, closes, clip,
-          targets, utf8, prop, incr, own, owns, part, parts, d
+          fd, seq, got, at, raw, gone, id, root, win, gc, font, most, buf, closes, clip, targets,
+          utf8, prop, incr, own, owns, board, d
         ),
         out
       ),
@@ -577,7 +760,7 @@ proc x11.events(l: x11.Link) -> x11.Events {
 proc x11.show(l: x11.Link, ref c: paint.Canvas, a: paint.Area) -> x11.Link {
   let a = paint.meet(a, paint.all(c));
   let wide = a.x1 - a.x0;
-  let room = std.min(l.most, 4194304) - 64;
+  let room = std.min(l.most, 262140) - 64;
   let rows = if wide <= 0 { 0 } else { i64.div(i64.shr_u(room, 2), wide) };
   let from = wire.address(c.n, c.px);
   loop (l: x11.Link = l, y: i64 = a.y0) -> x11.Link {
@@ -585,9 +768,9 @@ proc x11.show(l: x11.Link, ref c: paint.Canvas, a: paint.Area) -> x11.Link {
     if n <= 0 || wide <= 0 || l.gone {
       break(l)
     } else {
-      let units = 6 + wide * n + if l.big { 1 } else { 0 };
       let s = wire.put(wire.put("", 72, 1), 2, 1);
-      let s = if l.big { wire.put(wire.put(s, 0, 2), units, 4) } else { wire.put(s, units, 2) };
+      // At most 65535 units, as `room` says.
+      let s = wire.put(s, 6 + wide * n, 2);
       let s = wire.put(wire.put(wire.put(wire.put(s, l.win, 4), l.gc, 4), wide, 2), n, 2);
       let s = wire.put(wire.put(wire.put(wire.put(s, a.x0, 2), y, 2), 0, 1), 24, 3);
       let head = Str.len(s);
@@ -612,8 +795,9 @@ proc x11.show(l: x11.Link, ref c: paint.Canvas, a: paint.Area) -> x11.Link {
 proc x11.title(l: x11.Link, ref s: Str) -> x11.Link {
   let number(l, name) = x11.atom(l, "_NET_WM_NAME");
   let win = l.win;
-  let l = x11.set(l, win, name, l.utf8, 8, Str.clone(s));
-  x11.set(l, win, 39, l.utf8, 8, Str.clone(s))
+  // No title bar has room for more.
+  let l = x11.set(l, win, name, l.utf8, 8, wire.short(s, 4096));
+  x11.set(l, win, 39, l.utf8, 8, wire.short(s, 4096))
 }
 
 // `kind` as `shell.pointer` has it.
@@ -646,9 +830,10 @@ proc x11.paste(l: x11.Link) -> x11.Link {
   if l.owns {
     let s = Str.clone(l.own);
     x11.tell(l, shell.PASTED(), 0, 0, 0, 0, s)
+  } else if 0 <= l.board.coming.from {
+    l with { board = l.board with { coming = wire.once_more(l.board.coming) } }
   } else {
-    let s = wire.put(wire.put(x11.words("", l.win, l.clip, l.utf8), l.prop, 4), 0, 4);
-    x11.send(l, x11.request(24, 0, s))
+    x11.want(l)
   }
 }
 
@@ -659,11 +844,10 @@ proc x11.fake(
   l: x11.Link, kind: i64, detail: i64, x: i64, y: i64, state: i64, time: i64
 ) -> x11.Link {
   let px = fn(n: i64) => f64.to_i64(f64.from_i64(n) *. l.d.scale);
-  let s = wire.put(wire.put(wire.put("", kind, 1), detail, 3), time, 4);
-  let s = wire.put(x11.words(s, l.root, l.win, 0), 0, 4);
-  let s = wire.put(wire.put(wire.put(wire.put(s, px(x), 2), px(y), 2), state, 2), 1, 2);
+  let s = x11.words("", i64.or(kind, i64.shl(detail, 8)), time, l.root);
+  let s = x11.halves(x11.words(s, l.win, 0, 0), px(x), px(y), state, 1);
   let win = l.win;
-  x11.sync(x11.send(l, x11.request(25, 0, wire.join(wire.put(wire.put("", win, 4), 0, 4), s))))
+  x11.sync(x11.send(l, x11.event(win, s)))
 }
 proc x11.resize(l: x11.Link, wide: i64, high: i64) -> x11.Link {
   let px = fn(n: i64) => f64.to_i64(f64.from_i64(n) *. l.d.scale);

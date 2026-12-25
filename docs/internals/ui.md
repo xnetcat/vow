@@ -166,7 +166,13 @@ wants no motion, things are at their goal at once.
 - When a box only scrolls, `view.slide` moves what is in it instead of a new layout. Boxes that are pinned, lie above the page or move by themselves
   inside of it make a whole layout necessary.
 - A record with `with` costs stack slots by the square of its fields (`E3012` says when a function has too many), so what a connection knows is in four records of 10 to 18 fields.
-- The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C.
+- The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C. A file at the path `std/ui/NAME` can import them for
+  `vow check` and in an editor (`load_to_read`), so that they can be worked on. No command that makes or runs a program allows that.
+- On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`wire.wait`). A request is sent by a copy of
+  the process, which writes the status, the length and the text into its pipe. An answer that is shorter than its length counts as failed, so a process that is ended gives an answer, too.
+- `x11.request` and `wayland.message` ask for a proof (`where`) that the text fits into the two bytes that a message has for its length. X11 gets longer copied texts in
+  parts of 16,000 bytes (INCR). By Wayland a file belongs to the message whose signature has one, and is taken from the queue before anything looks at the object.
+- `truetype.vow` counts the work for each sign (`WORK`, `STEPS`, `LOOKUPS`), so a broken typeface gives wrong letters in a bounded time.
 
 `crates/cli/tests/view.rs` plays 400 events in a random order on each program of `examples/ui/`, and compares the picture and the layout after each fourth with new ones that have no past.
 

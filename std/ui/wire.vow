@@ -4,18 +4,18 @@ import "std/text.vow";
 import "std/vec.vow";
 import "std/option.vow";
 import "std/time.vow";
+import "std/io.vow";
+import "std/ui/shell.vow";
 
-// Two of the C type `struct pollfd` after each other.
-extern "C" type wire.Poll {
-  poll(fd: c.int, events: c.short, got: c.short, fd2: c.int, events2: c.short, got2: c.short),
-}
 extern "C" proc wire.socket(
   domain: c.is(1), kind: c.int, protocol: c.is(0)
 ) -> c.int = "c" "socket";
 extern "C" proc wire.connect(fd: c.int, ref address: Str, n: c.uint) -> c.int
   where n <= Str.len(address) = "c" "connect";
 extern "C" proc wire.close(fd: c.int) -> c.int = "c" "close";
-extern "C" proc wire.poll(p: c.inout(wire.Poll), n: c.is(2), ms: c.int) -> c.int = "c" "poll";
+// `p`: `many` of the C type `struct pollfd` after each other, of 8 bytes each.
+extern "C" proc wire.poll(ghost n: i64, p: c.inout(Bytes(n)), many: c.ulong, ms: c.int) -> c.int
+  where 0 <= many, many <= 100000000, many * 8 <= n = "c" "poll";
 extern "C" proc wire.recv(
   ghost n: i64, fd: c.int, b: c.inout(Bytes(n)), many: c.size, how: c.is(0)
 ) -> c.long
@@ -43,6 +43,16 @@ fn wire.int(x: i64) -> i64 { std.max(std.min(x, 2147483647), -2147483648) }
 fn wire.put(s: Str, x: i64, n: i64) -> Str decreases n {
   if n <= 0 { s } else { wire.put(text.push_byte(s, x), i64.shr_u(x, 8), n - 1) }
 }
+// How long texts get, for the functions that send messages of a limited length.
+fn wire.put_long(ghost s: Str, x: i64, n: i64) -> Str.len(wire.put(s, x, n)) <= Str.len(s) + n
+  where 0 <= n, n <= 1000, Str.len(s) <= 1000000 - n decreases n {
+  if n <= 0 {
+    auto
+  } else {
+    let _ = wire.put_long(text.push_byte(s, x), i64.shr_u(x, 8), n - 1);
+    auto
+  }
+}
 fn wire.get(ref s: Str, at: i64, n: i64) -> i64 decreases n {
   if n <= 0 {
     0
@@ -55,9 +65,7 @@ fn wire.signed(ref s: Str, at: i64, n: i64) -> i64 {
   let half = i64.shl(1, 8 * n - 1);
   if half <= x { x - 2 * half } else { x }
 }
-fn wire.fill(s: Str, n: i64) -> Str decreases n {
-  if n <= 0 { s } else { wire.fill(text.push_byte(s, 0), n - 1) }
-}
+fn wire.fill(s: Str, n: i64) -> Str { wire.put(s, 0, n) }
 // Zeros up to a length that four divides.
 fn wire.pad(s: Str) -> Str {
   let n = i64.and(0 - Str.len(s), 3);
@@ -67,6 +75,42 @@ fn wire.join(a: Str, b: Str) -> Str {
   let s = Str.concat(a, b);
   Str.drop(b);
   s
+}
+
+// `out` and the `n` bytes of `s` from `i` on, or as many as there are.
+fn wire.part(out: Str, ref s: Str, i: i64, n: i64) -> Str decreases n {
+  if n <= 0 || Str.len(s) <= i {
+    out
+  } else {
+    wire.part(text.push_byte(out, text.byte_at(s, i)), s, i + 1, n - 1)
+  }
+}
+fn wire.part_long(ghost out: Str, ref s: Str, i: i64, n: i64) -> Str.len(wire.part(out, s, i, n))
+  <= Str.len(out) + n
+  where 0 <= n, n <= 100000, Str.len(out) <= 1000000 - n decreases n {
+  if n <= 0 || Str.len(s) <= i {
+    auto
+  } else {
+    let _ = wire.part_long(text.push_byte(out, text.byte_at(s, i)), s, i + 1, n - 1);
+    auto
+  }
+}
+// Where a character begins, at `n` or just before it.
+fn wire.border(ref s: Str, n: i64) -> i64 {
+  let tail = fn(i: i64) => text.is_tail(text.byte_at(s, i));
+  if !tail(n) { n } else if !tail(n - 1) { n - 1 } else if !tail(n - 2) { n - 2 } else { n - 3 }
+}
+// The text for a title or a name, `most` bytes at most: the end is left out, by whole characters.
+fn wire.short(ref s: Str, most: i64) -> Str {
+  let all = shell.plain(s);
+  let end = if Str.len(all) <= most { Str.len(all) } else { wire.border(all, most) };
+  let r = wire.part("", all, 0, std.max(std.min(end, most), 0));
+  Str.drop(all);
+  r
+}
+fn wire.short_long(ref s: Str, most: i64) -> Str.len(wire.short(s, most)) <= most
+  where 0 <= most, most <= 100000 {
+  auto
 }
 
 fn wire.instead(old: Str, new: Str) -> Str {
@@ -93,25 +137,34 @@ proc wire.open(ref path: Str, hidden: Bool) -> i64 {
     }
   }
 }
-// Whether there is something to read from `fd` within `ms` milliseconds; below 0 it waits for ever. Something from `bell` ends the waiting, too.
-proc wire.wait(fd: i64, bell: i64, ms: i64) -> Bool {
-  let got(result, p) = wire.poll(
-    wire.Poll.poll(wire.int(fd), 1, 0, wire.int(bell), 1, 0), std.max(std.min(ms, 1000000), -1)
+// Whether there is something to read from `fd`, or it has ended, within `ms` milliseconds; below 0 it waits for ever. The same from one of `others` ends the waiting, too.
+proc wire.wait(fd: i64, ref others: vec.Vec(i64), ms: i64) -> Bool {
+  // Each is its number, and 1 for what there is to read.
+  let s = loop (s: Str = wire.put(wire.put("", fd, 4), 1, 4), i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(others) {
+      continue(wire.put(wire.put(s, others[i], 4), 1, 4), i + 1)
+    } else {
+      break(s)
+    }
+  };
+  let many = std.min(i64.div(Str.len(s), 8), 100000000);
+  let got(result, b) = wire.poll(
+    Str.len(s), Str.to_bytes(s), many, std.max(std.min(ms, 1000000), -1)
   );
-  0 < result && p.got != 0
+  let all = Bytes.to_str(b);
+  let r = 0 < result && wire.get(all, 6, 2) != 0;
+  Str.drop(all);
+  r
 }
-// A bell that any thread can ring. 526336: closed when another program is started, and nobody waits for it to ring.
-extern "C" proc wire.new_bell(n: c.is(0), how: c.is(526336)) -> c.int = "c" "eventfd";
-extern "C" proc wire.add_to(fd: c.int, n: c.in(i64), size: c.is(8)) -> c.long = "c" "write";
-extern "C" proc wire.take_from(fd: c.int, n: c.out(i64), size: c.is(8)) -> c.long = "c" "read";
-proc wire.ring(bell: i64) {
-  let done = wire.add_to(wire.int(bell), 1);
+// The same for `fd` alone.
+proc wire.ready(fd: i64, ms: i64) -> Bool {
+  let none = vec.new(i64);
+  let r = wire.wait(fd, none, ms);
+  vec.drop(none);
+  r
 }
-// How often it was rung since the last time.
-proc wire.rung(bell: i64) -> i64 {
-  let got(result, n) = wire.take_from(wire.int(bell));
-  if result == 8 { n } else { 0 }
-}
+// The shorter of two times to wait, where one below 0 has no end.
+fn wire.sooner(a: i64, b: i64) -> i64 { if a < 0 { b } else if b < 0 { a } else { std.min(a, b) } }
 type wire.Read : Own { read(s: Str, ended: Bool) }
 // What is there: at least one byte, unless the connection has ended.
 proc wire.read(fd: i64) -> wire.Read {
@@ -171,7 +224,10 @@ extern "C" proc wire.fork() -> c.int = "c" "fork";
 extern "C" proc wire.exit(code: c.int) = "c" "_exit";
 
 extern "C" type wire.Pipe { pipe(from: c.int, to: c.int) }
-extern "C" proc wire.pipe(p: c.out(wire.Pipe)) -> c.int = "c" "pipe";
+// 524288: closed when another program is started.
+extern "C" proc wire.pipe(p: c.out(wire.Pipe), how: c.is(524288)) -> c.int = "c" "pipe2";
+// The process ends in so many seconds.
+extern "C" proc wire.alarm(seconds: c.uint) -> c.uint = "c" "alarm";
 extern "C" proc wire.write(fd: c.int, ref s: Str, n: c.size) -> c.long
   where 0 <= n && n <= Str.len(s) = "c" "write";
 extern "C" proc wire.read_some(
@@ -201,14 +257,51 @@ proc wire.read_part(from: i64) -> Str {
   Str.drop(all);
   part
 }
-// Whether there is something to read, or the other side has ended, within `ms` milliseconds.
-proc wire.ready(fd: i64, ms: i64) -> Bool { wire.wait(fd, fd, ms) }
-// All that the other process says until its end.
-proc wire.read_all(from: i64) -> Str {
-  loop (s: Str = "") -> Str {
-    let part = wire.read_part(from);
-    let ended = Str.len(part) == 0;
-    let s = wire.join(s, part);
-    if ended { break(s) } else { continue(s) }
+type wire.Piped : Own { piped(s: Str, ended: Bool) }
+// Adds what is in the pipe now to `s`, 1 MiB at most: the window has other things to do.
+proc wire.read_now(from: i64, s: Str) -> wire.Piped {
+  loop (s: Str = s, i: i64 = 0) -> wire.Piped {
+    if 16 <= i || !wire.ready(from, 0) {
+      break(wire.Piped.piped(s, false))
+    } else {
+      let part = wire.read_part(from);
+      let ended = Str.len(part) == 0;
+      let s = wire.join(s, part);
+      if ended { break(wire.Piped.piped(s, true)) } else { continue(s, i + 1) }
+    }
   }
 }
+
+// ----- Texts of other programs -----
+
+// The text that is to be pasted, while it comes in parts. `from`: where from, -1 when none is awaited. `parts`: X11 gives it in parts. `more`: how many more times it is wanted.
+// It has to go on before the time `until`, and be whole before `end`: a text that takes longer than 10 seconds for a part or 30 in all, or is longer than 16 MiB, is not pasted at all.
+type wire.Coming : Own { coming(from: i64, parts: Bool, s: Str, until: i64, end: i64, more: i64) }
+fn wire.MOST() -> i64 { 16777216 }
+
+fn wire.nothing() -> wire.Coming { wire.Coming.coming(-1, false, "", 0, 0, 0) }
+fn wire.free_coming(c: wire.Coming) -> Unit {
+  match c { coming(from, parts, s, until, end, more) => Str.drop(s) }
+}
+proc wire.begins(c: wire.Coming, from: i64) -> wire.Coming {
+  let now = wire.now();
+  c with { from = from, parts = false, s = text.clear(c.s), until = now + 10000, end = now + 30000 }
+}
+fn wire.instead_of(old: wire.Coming, new: wire.Coming) -> wire.Coming {
+  wire.free_coming(old);
+  new
+}
+fn wire.emptied(c: wire.Coming) -> wire.Coming { c with { s = text.clear(c.s) } }
+// The text is wanted once more, when it is there.
+fn wire.once_more(c: wire.Coming) -> wire.Coming { c with { more = std.min(c.more + 1, 100) } }
+// A part has come.
+proc wire.goes_on(c: wire.Coming, s: Str) -> wire.Coming {
+  let end = c.end;
+  c with { s = wire.join(c.s, s), until = std.min(wire.now() + 10000, end) }
+}
+// How long it may still take, or -1 when nothing is awaited.
+proc wire.patience(ref c: wire.Coming) -> i64 {
+  if c.from < 0 { -1 } else { std.max(c.until - wire.now(), 0) }
+}
+proc wire.too_long() { io.eprint_line("the text to paste is longer than 16 MiB") }
+proc wire.too_late() { io.eprint_line("the other program does not give the text to paste") }

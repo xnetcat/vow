@@ -38,14 +38,31 @@ proc linux.browse(ref url: Str) {
   }
 }
 
-// A request that has no answer yet: another process sends it to `from`.
-type linux.Asked { asked(id: i64, from: i64) }
+// A request that has no answer yet: another process sends it through the pipe `from`. `got` is what has come of it.
+type linux.Asked : Own { asked(id: i64, from: i64, got: Str) }
+proc linux.free_asked(a: linux.Asked) {
+  match a {
+    asked(id, from, got) => {
+      let done = wire.close(wire.int(from));
+      Str.drop(got)
+    },
+  }
+}
 
-// Sends the request from a process of its own: this one goes on. The answer comes as eight bytes with the status, and the text.
-proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, bell: i64) -> linux.Asked {
+// What the other process writes: the status, the length of the text, and the text. A process that is ended before has written less.
+fn linux.reply(status: i64, s: Str) -> Str {
+  wire.join(wire.put(wire.put("", status, 8), Str.len(s), 8), s)
+}
+// Sends the request from a process of its own: this one goes on. That is safe although the other one is no fresh program, because it is a copy of this one
+// thread, and there is no other that could hold a lock: a program that calls C cannot start threads (`crates/backend/src/foreign.rs`).
+// `window`: the connection of the window, which would stay open for as long as the request takes.
+proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, window: i64) -> linux.Asked {
   let before = wire.children();
   let got(result, p) = wire.pipe();
   if result == 0 && wire.fork() == 0 {
+    let done = wire.close(wire.int(window));
+    // With this end closed, writing fails once nobody reads any more.
+    let done = wire.close(p.from);
     let limits = http.Limits.mk(8192, 65536, 100, 16777216, 30000000000, 30000000000);
     let fields = if Str.len(body) == 0 {
       http.Headers.nil
@@ -56,29 +73,25 @@ proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, bell: i64) -> li
       ok(r) => match r {
         mk(status, headers, body) => {
           http.drop_headers(headers);
-          wire.join(wire.put("", status, 8), body)
+          linux.reply(status, body)
         },
       },
-      error(code) => wire.join(wire.put("", 0, 8), io.message(code)),
+      error(code) => linux.reply(0, io.message(code)),
     };
-    wire.ring(bell);
     let ok = wire.write_all(p.to, s);
     Str.drop(s);
     wire.exit(0);
-    linux.Asked.asked(id, -1)
+    linux.Asked.asked(id, -1, "")
   } else {
     Str.drop(method);
     Str.drop(body);
     if result == 0 {
       let done = wire.close(p.to);
-      linux.Asked.asked(id, p.from)
+      linux.Asked.asked(id, p.from, "")
     } else {
-      linux.Asked.asked(id, -1)
+      linux.Asked.asked(id, -1, "")
     }
   }
-}
-proc linux.without(v: vec.Vec(linux.Asked), i: i64) -> vec.Vec(linux.Asked) {
-  if 0 <= i && i < vec.len(v) { match vec.remove(v, i) { removed(rest, a) => rest } } else { v }
 }
 
 // ----- The connection -----
@@ -117,10 +130,20 @@ proc linux.flush(l: linux.Link, ref c: paint.Canvas) -> linux.Link {
     way(l) => linux.Link.way(wayland.present(l, c)),
   }
 }
-proc linux.poll(l: linux.Link, bell: i64, ms: i64) -> linux.Link {
+proc linux.poll(l: linux.Link, others: vec.Vec(i64), ms: i64) -> linux.Link {
   match l {
-    x(l) => linux.Link.x(x11.poll(l, bell, ms)),
-    way(l) => linux.Link.way(wayland.poll(l, bell, ms)),
+    x(l) => {
+      let l = x11.poll(l, others, ms);
+      vec.drop(others);
+      linux.Link.x(l)
+    },
+    way(l) => linux.Link.way(wayland.poll(l, others, ms)),
+  }
+}
+fn linux.window(ref l: linux.Link) -> i64 {
+  match l {
+    x(l) => l.fd,
+    way(l) => l.fd,
   }
 }
 type linux.Events : Own { events(l: linux.Link, out: vec.Vec(Str)) }
@@ -193,12 +216,12 @@ proc linux.shot(l: linux.Link) -> linux.Shot {
 
 // ----- What is kept -----
 
-// `faces`: the names of the typefaces that the letters come from. `cursor`: the pointer that is shown. `last`: when the last picture was drawn. `asks`: the requests that have no answer yet; `bell` rings when one comes.
+// `faces`: the names of the typefaces that the letters come from. `cursor`: the pointer that is shown. `last`: when the last picture was drawn. `asks`: the requests that have no answer yet.
 // `wide`, `high`: the size that the program knows, in pixels of the screen. `lines`: the script of a test, `line` the next line of it, which waits until the time `until`.
 type linux.Host(S: Own, M: Type) : Own {
   host(
     app: window.Program(S, M), l: linux.Link, p: shell.Shell(S, M), dir: Str, home: Str, faces: Str,
-    cursor: i64, last: i64, asks: vec.Vec(linux.Asked), bell: i64, wide: i64, high: i64, dark: Bool,
+    cursor: i64, last: i64, asks: vec.Vec(linux.Asked), wide: i64, high: i64, dark: Bool,
     test: Bool, lines: vec.Vec(Str), line: i64, until: i64, quit: Bool
   ),
 }
@@ -236,8 +259,8 @@ proc linux.letters(ref home: Str, ref body: Str, ref code: Str) -> fun.Proc(
 proc linux.present(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
   match h {
     host(
-      app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
-      until, quit
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
     ) => match p {
       shell(s, v, c, at, told, hurt, orders, urls, url) => {
         let l = loop (l: linux.Link = l, i: i64 = 0) -> linux.Link where 0 <= i {
@@ -247,8 +270,8 @@ proc linux.present(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Ho
         vec.drop(hurt);
         let p = shell.Shell.shell(s, v, c, at, told, vec.new(paint.Area), orders, urls, url);
         linux.Host.host(
-          app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-          line, until, quit
+          app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+          until, quit
         )
       },
     },
@@ -263,15 +286,15 @@ proc linux.writing(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Ho
   } else {
     match h {
       host(
-        app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
-        until, quit
+        app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+        quit
       ) => match shell.caret(p, i) {
         caret(p, at) => {
           let px = fn(n: i64) => std.max(i64.shr_s(n, 6), 0);
           let l = linux.write_at(l, px(at.x), px(at.y), std.max(px(at.h), 1));
           linux.Host.host(
-            app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-            line, until, quit
+            app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+            until, quit
           )
         },
       },
@@ -308,8 +331,8 @@ proc linux.save(ghost S: Own, ghost M: Type, h: linux.Host(S, M), ref path: Str)
 ) {
   match h {
     host(
-      app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
-      until, quit
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
     ) => {
       match linux.shot(l) {
         shot(l, c) => {
@@ -325,8 +348,8 @@ proc linux.save(ghost S: Own, ghost M: Type, h: linux.Host(S, M), ref path: Str)
           }
           Str.drop(png);
           linux.Host.host(
-            app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-            line, until, quit
+            app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+            until, quit
           )
         },
       }
@@ -401,8 +424,9 @@ proc linux.order(ghost S: Own, ghost M: Type, h: linux.Host(S, M), t: stage.Todo
         Str.drop(safe);
         Str.drop(plain);
         if web {
-          let r = linux.fetch(id, Str.clone(a), b, Str.clone(c), h.bell);
+          let r = linux.fetch(id, Str.clone(a), b, Str.clone(c), linux.window(h.l));
           if r.from < 0 {
+            linux.free_asked(r);
             answer(h, false, "cannot start another process")
           } else {
             h with { asks = vec.push(h.asks, r) }
@@ -457,14 +481,14 @@ proc linux.orders(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
     } else {
       match h {
         host(
-          app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-          line, until, quit
+          app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+          until, quit
         ) => match p {
           shell(s, v, c, at, told, hurt, orders, urls, url) => {
             let p = shell.Shell.shell(s, v, c, at, told, hurt, vec.new(stage.Todo), urls, url);
             let h = linux.Host.host(
-              app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-              line, until, quit
+              app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+              until, quit
             );
             let h = loop (
               h: linux.Host(S, M) = h, v: vec.Vec(stage.Todo) = wire.back_first(orders)
@@ -582,44 +606,76 @@ proc linux.script(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
 
 // ----- The loop -----
 
-// The answers that have come since the last time.
-proc linux.answered(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
-  if wire.rung(h.bell) <= 0 {
-    h
+type linux.Next : Own {
+  none(v: vec.Vec(linux.Asked)),
+  some(v: vec.Vec(linux.Asked), a: linux.Asked),
+}
+fn linux.first(v: vec.Vec(linux.Asked)) -> linux.Next {
+  if 0 < vec.len(v) {
+    match vec.remove(v, 0) { removed(rest, a) => linux.Next.some(rest, a) }
   } else {
-    loop (h: linux.Host(S, M) = h, i: i64 = 0) -> linux.Host(S, M) where 0 <= i {
-      if vec.len(h.asks) <= i {
-        break(h)
-      } else {
-        let a = h.asks[i];
-        if !wire.wait(a.from, a.from, 0) {
-          continue(h, i + 1)
-        } else {
-          let all = wire.read_all(a.from);
-          let done = wire.close(wire.int(a.from));
-          let status = if Str.len(all) < 8 { 0 } else { wire.get(all, 0, 8) };
-          let s = text.slice(all, 8, Str.len(all));
-          Str.drop(all);
-          let ok = 200 <= status && status < 300;
-          let h = h with { asks = linux.without(h.asks, i) };
-          continue(linux.tell(h, shell.ANSWER(), a.id, if ok { 1 } else { 0 }, status, 0, s), i)
+    linux.Next.none(v)
+  }
+}
+// The answer to a request, once the other process has ended.
+proc linux.answer(
+  ghost S: Own, ghost M: Type, h: linux.Host(S, M), id: i64, ref all: Str
+) -> linux.Host(S, M) {
+  if Str.len(all) < 16 || wire.get(all, 8, 8) != Str.len(all) - 16 {
+    let why = "the process that sent the request has ended before it had the answer";
+    linux.tell(h, shell.ANSWER(), id, 0, 0, 0, why)
+  } else {
+    let status = wire.get(all, 0, 8);
+    let ok = 200 <= status && status < 300;
+    let s = text.slice(all, 16, Str.len(all));
+    linux.tell(h, shell.ANSWER(), id, if ok { 1 } else { 0 }, status, 0, s)
+  }
+}
+// Reads what has come for the requests. A process that ends ends its pipe, too, so there is always an answer.
+proc linux.answered(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  match h {
+    host(
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
+    ) => {
+      let h = linux.Host.host(
+        app, l, p, dir, home, faces, cursor, last, vec.new(linux.Asked), wide, high, dark, test,
+        lines, line, until, quit
+      );
+      loop (h: linux.Host(S, M) = h, v: vec.Vec(linux.Asked) = asks) -> linux.Host(S, M) {
+        match linux.first(v) {
+          none(v) => {
+            vec.free(v);
+            break(h)
+          },
+          some(v, a) => match a {
+            asked(id, from, got) => match wire.read_now(from, got) {
+              piped(got, ended) => if ended {
+                let h = linux.answer(h, id, got);
+                linux.free_asked(linux.Asked.asked(id, from, got));
+                continue(h, v)
+              } else {
+                continue(h with { asks = vec.push(h.asks, linux.Asked.asked(id, from, got)) }, v)
+              },
+            },
+          },
         }
       }
-    }
+    },
   }
 }
 
 proc linux.events(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
   match h {
     host(
-      app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines, line,
-      until, quit
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
     ) => {
       match linux.happened(l) {
         events(l, out) => {
           let h = linux.Host.host(
-            app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-            line, until, quit
+            app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+            until, quit
           );
           loop (h: linux.Host(S, M) = h, v: vec.Vec(Str) = wire.back_first(out)) -> linux.Host(
             S, M
@@ -658,8 +714,8 @@ proc linux.loop_(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host
       break(h)
     } else {
       let ms = linux.rest(h);
-      let bell = h.bell;
-      let h = linux.sized(linux.events(h with { l = linux.poll(h.l, bell, ms) }));
+      let pipes = vec.fold(h.asks, vec.new(i64), fn(v, ref a) => vec.push(v, a.from));
+      let h = linux.sized(linux.events(h with { l = linux.poll(h.l, pipes, ms) }));
       let h = linux.orders(linux.tell(linux.answered(h), shell.TIME(), 0, 0, 0, 0, ""));
       let now = wire.now();
       let h = if shell.rest(h.p, now) == 0 && h.last + 16 <= now {
@@ -801,14 +857,13 @@ proc linux.run(
       let app = window.program(start, step, stop);
       let p = fun.call(app.start, "/");
       let h = linux.Host.host(
-        app, l, p, dir, home, "", -1, 0, vec.new(linux.Asked), wire.new_bell(), 0, 0, dark, test,
-        lines, 0, 0, false
+        app, l, p, dir, home, "", -1, 0, vec.new(linux.Asked), 0, 0, dark, test, lines, 0, 0, false
       );
       let h = linux.loop_(linux.orders(linux.sized(h)));
       match h {
         host(
-          app, l, p, dir, home, faces, cursor, last, asks, bell, wide, high, dark, test, lines,
-          line, until, quit
+          app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+          until, quit
         ) => {
           linux.free(l);
           fun.call(app.stop, p);
@@ -818,7 +873,7 @@ proc linux.run(
           Str.drop(faces);
           vec.free_all(lines, fn(l) => Str.drop(l));
           // Nobody waits for requests that have no answer yet.
-          vec.drop(asks);
+          vec.drain(asks, linux.free_asked);
           true
         },
       }

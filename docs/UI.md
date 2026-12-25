@@ -363,6 +363,10 @@ vow run --window examples/ui/gallery.vow
 vow build --window examples/ui/gallery.vow -o gallery
 ```
 
+A window does things for the program that it calls no proc for: it connects to any address that `ui.fetch` names, reads and writes files (typefaces, settings,
+`ui.store`), uses the clipboard, and starts other programs (the browser for a link, and a copy of itself for a request on Linux). In a package with an `allow`, `--window` needs the
+kind `window` for all of that together ([LANGUAGE.md 4.4](LANGUAGE.md)); `vow effects --window FILE` shows it.
+
 The program is one file, which needs nothing that has to be installed. `vow` draws the window itself, as `picture.of` does, and only what has changed.
 Windows exist on macOS and Linux, for ARM64 and x86-64.
 
@@ -374,11 +378,14 @@ Windows exist on macOS and Linux, for ARM64 and x86-64.
 | Screen readers | VoiceOver and others get the roles, names, values and states, can press, fill and move the focus, and hear what `alert` and `status` say. The tests ask AppKit for it as they do; nobody has tried it with VoiceOver itself. | nothing (AT-SPI) |
 | `ui.store`, `ui.stored` | files in `~/Library/Application Support/NAME`, one for each key. NAME is that of the program's file without `.vow`. | files in `$XDG_DATA_HOME/NAME` or `~/.local/share/NAME` |
 | `ui.fetch` | addresses that begin with `https://` or `http://`. Cookies are forgotten when the window closes. An answer over 16 MiB fails. | the same. The certificates are those of the system. |
+| Texts from other programs | as macOS gives them | up to 16 MiB. The window goes on while a text comes. A longer one, one that pauses for 10 seconds and one that takes longer than 30 are not pasted, and a line on standard error says so. |
+| Titles | of any length | the first 4,096 bytes by X11, 4,000 by Wayland |
 | `ui.go`, `ui.back` | change the address that the program hears of; nothing shows it | the same |
 | `ui.load`, links to other sites | open the address with the program that the user has for `https://`, `http://` or `mailto:`; other addresses do nothing | the same, through `xdg-open` |
 | `ui.custom` | fails: there is no JavaScript | the same |
 
 On Linux the program speaks to the compositor or the X server over its socket and needs no library but that of C (glibc). Both have to be on the same computer.
+Like every program for Linux that calls C, it cannot use `par let`, threads, channels or locks: `vow build --window` refuses it.
 
 - By Wayland, when `WAYLAND_DISPLAY` is there and the compositor draws title bars (`xdg-decoration`: KDE, Sway and others built on wlroots). The size of the
   letters follows the compositor, also by parts such as 1.25, where it has `fractional-scale` and `viewporter`; without them it enlarges the picture itself.
