@@ -171,6 +171,116 @@ ls -l /usr/bin  34.2 ms  ±7.00 % !  28.9 ms .. 55.2 ms  20.8M instructions
 "errors"}`. Times are in nanoseconds and memory in bytes, `samples` has a list for each process, `verdict` is `faster`, `slower`, `same` or `unclear`, and what is not known is `null`.
 With programs there is `"among": [{"name", "than", "verdict", "ratio", "low", "high"}]`.
 
+## Documentation
+
+`vow doc` writes pages about the package here: a page for each file that has something for others, which is each without a `main` and without tests. `vow doc FILE...`
+does it for some files, `vow doc std/vec.vow` for a module of the library, and `vow doc std` for all of it. The files have to check.
+
+````vow
+// Lengths in whole millimetres.
+
+// Two times `x`.
+//
+// ```vow
+// geom.twice(4) == 8
+// ```
+fn geom.twice(x: i64) -> i64 { x + x }
+
+// Doubling is adding.
+fn geom.twice_add(ghost x: i64) -> Eq(i64, geom.twice(x), x + x) { refl(i64, x + x) }
+````
+
+```text
+$ vow doc
+2 declarations in 1 files, 0 of them without a comment; 1 example was tried
+wrote doc/index.html
+```
+
+A declaration has its signature, in which each name of these files is a link, the comment above it, and what the compiler knows:
+
+- **Laws**: the functions whose result is an equation or a condition about it, such as `geom.twice_add` for `geom.twice`, with what they say.
+- **What it assumes**: the axioms that it needs, itself or through others, and the laws of what is built into the language, such as that a length is not negative.
+- **What it reaches**, for a `proc`: files, the network, the clock and so on, as `vow effects` has it.
+- **`derive`**: the functions that it wrote for a type.
+
+The comment at the top of a file, with an empty line behind it, is about the file. Comments can have paragraphs, lists (`- `), headings (`# `), blocks between lines of three backquotes, and code between
+backquotes, which is a link when it is the name of a declaration.
+
+A block that begins with ```` ```vow ```` is an example, and `vow doc` tries it. It is what stands in a test: it ends with a `Bool` that has to be true. The declarations of its file are there, and it can begin with other imports. With
+declarations in it, it is a program of its own; it has to check, its `main` runs, and a block ```` ```text ```` behind it is what it prints. An example that does not hold is [`E5101`](LANGUAGE.md#11-diagnostics) at its place in the
+comment, and nothing is written. `vow doc --check` only checks and tries, for a CI job.
+
+The pages work from a disk and load nothing from elsewhere; `/` goes to the search. `--markdown` writes Markdown. `-o DIR` names another directory than `doc`. What an earlier run wrote is replaced, and a directory with other files is left alone.
+`--json` also prints `{"ok", "title", "examples", "modules": [{"name", "file", "comment", "declarations": [{"name", "kind", "line", "signature", "comment", "derived", "laws", "axioms", "built_in_laws", "reaches"}]}]}`;
+`kind` is `type`, `fn`, `proc`, `law`, `axiom` or `service`.
+
+## Where the time goes
+
+```text
+$ vow profile words.vow
+done
+248 samples in 0.32 s; its exit status is 3
+  itself with all  function
+  41.5 %   41.5 %  words     words.vow:10
+  35.9 %   36.7 %  mixed     words.vow:4
+  21.8 %   21.8 %  fib       words.vow:33
+   0.8 %    0.8 %  rt.flush
+   0.0 %  100.0 %  main      words.vow:35
+   0.0 %   36.7 %  filling   words.vow:22
+wrote words.profile.html
+```
+
+`vow profile FILE` runs the program and looks up to a thousand times a second at which functions it is in. "With all" counts the functions that it calls, too. The page
+has a flame graph: each function lies under the one that called it, as wide as its share. It is one file that loads nothing from elsewhere. `-o` says where it goes.
+
+`--seconds S` stops a program that does not end by itself. Ctrl-C does it as well, and the profile is still written. What follows `--` are arguments for the program. The table goes to the standard error,
+where the output of the program is not. The exit status is 0 whatever that of the program is, 1 when it does not check.
+
+It needs no other tool and no rights, and runs on Linux on x86-64. A program that waits is not sampled: the shares are of the time in which it runs. Of a stack, the innermost 400 calls are followed; above them stands `(deeper)`.
+
+The program is optimised as by `vow build`, with one difference: a function of yours that calls others of yours, or has a loop, stays a function. Small ones, and most of the library,
+become a part of those that call them, and so does their time. A function that ends with a call of another one is not above it on the stack, since it is done by then. `--no-opt` shows every function,
+of a program that is several times slower and may spend its time elsewhere.
+
+`--heap` counts allocations and not time:
+
+```text
+$ vow profile words.vow --heap
+done
+3030629 allocations in 9.02 s, 151 MB together; its exit status is 3
+ allocations     bytes  with all  function
+     3000000    143 MB    143 MB  Str.from_i64
+       18000   6624 KB   6624 KB  Vec.alloc.8
+       12628    606 KB    606 KB  Str.concat
+           1      32 B    151 MB  main           words.vow:35
+           0       0 B    144 MB  words          words.vow:10
+..
+```
+
+Every allocation is counted, with the size of its block. The program is built without optimisation for it, so allocations that the optimiser removes are there, too. A `Str` or `Vec` that grows
+in the block it has does not allocate. Memory that was freed is not taken off.
+
+`--json` prints `{"ok", "diagnostics", "file", "kind", "seconds", "status", "end", "times", "in_system", "period_ns", "page", "functions": [{"name", "file", "line", "self", "total"}], "stacks": [{"frames", "times"}]}`.
+`kind` is `time` or `heap`, `times` the number of samples or allocations, `frames` has places in `functions`, the outermost call first, and `status` is `null` when the program did not end by itself.
+With `--heap` there are `bytes`, `self_bytes` and `total_bytes`. The output of the program then goes to the standard error.
+
+## Symbols for `perf` and `gdb`
+
+`vow build FILE --symbols` puts a table of the functions behind the program, and DWARF tables that give each function the line of its declaration. The program itself is the same, byte for byte, as without. It
+is for the targets `linux-x86_64` and `linux-arm64`.
+
+```text
+$ vow build words.vow --symbols -o words
+$ perf record ./words && perf report --stdio
+    59.47%  words    words              [.] main
+    38.30%  words    words              [.] fib
+$ addr2line -f -e words 0x401b30
+fib
+words.vow:33
+```
+
+There are no lines for single expressions, and no names of variables.
+
 ## What a program can do without
 
 ```text

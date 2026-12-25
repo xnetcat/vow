@@ -69,6 +69,13 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--fix", "--fix         change the files, where there is a fix"),
     ("--rule", "--rule NAMES  look only for these, or for `all`"),
     ("--rules", "--rules       the names of the rules, each with what it finds"),
+    ("pages", "-o DIR        the directory to write to, not `doc`; one with files that are not from `vow doc` is left alone"),
+    ("--markdown", "--markdown    write Markdown and no web pages"),
+    ("tries", "--check       write nothing: only check the files and try the examples"),
+    ("symbols", "--symbols     for Linux: with the names of the functions and the lines of their declarations, for perf and gdb"),
+    ("--heap", "--heap        count what each function allocates; the program is then built without optimisation"),
+    ("profiled", "--seconds S   stop the program after this time, for one that does not end by itself (Ctrl-C does it, too)"),
+    ("flames", "-o OUT        the page to write; without it, FILE with .profile.html for .vow"),
     ("--cli", "--cli         a tool for the command line that reads options, files and its input"),
     ("--lib", "--lib         a library alone, with a test over many values"),
     ("--server", "--server      a web server that answers with JSON, and tests of its answers"),
@@ -89,11 +96,11 @@ Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader]
+        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--symbols]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "web", "--loader", "--threads", "symbols", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
@@ -163,6 +170,25 @@ declaration or on a line keeps what is meant like that. Exit status: 0 nothing f
 file does not check, 2 usage or IO error.",
         options: &["--fix", "--rule", "--rules", "--json", "--watch", "--no-cache"],
         example: "vow lint --fix",
+    },
+    Command {
+        name: "doc",
+        usage: "  vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]",
+        about: "Writes the documentation of the files, without files that of the package here: each declaration with its comment, the laws that
+are proved about it, what it assumes and what it reaches of the system, with links and a search. FILE may be a module of the library,
+such as std/vec.vow, and `std` is all of it. A block ```vow in a comment is an example: it is run, and has to be true.
+Exit status: 0 written, 1 a file does not check or an example does not hold, 2 usage or IO error.",
+        options: &["pages", "--markdown", "tries", "--json", "--no-cache"],
+        example: "vow doc -o out/doc",
+    },
+    Command {
+        name: "profile",
+        usage: "  vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]",
+        about: "Runs a program and says in which functions it spends its time: a table, and a flame graph as a page without outside
+addresses. It looks at the program up to a thousand times a second, and needs no other tool. On Linux for x86-64.
+Exit status: 0 it ran, whatever its own status, 1 it does not check, 2 usage or IO error.",
+        options: &["--heap", "profiled", "flames", "--json", "--", "--no-cache", "--no-recheck", "--no-opt", "--no-simd"],
+        example: "vow profile prog.vow -- input.txt",
     },
     Command {
         name: "fmt",

@@ -87,6 +87,12 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     Ok(0)
 }
 
+/// What each `derive` in `text`, that of `file`, wrote.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn derived_in(file: &str, text: &str) -> Vec<vow_syntax::Derived> {
+    Session::new(Engine::new(Box::new(Driver), None, true)).derived_in(file, text)
+}
+
 /// The driver, as `vow-lsp` uses it.
 pub struct Driver;
 

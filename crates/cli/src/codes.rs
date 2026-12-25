@@ -105,3 +105,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NOT_ALLOWED, "a program or a dependency that reaches more of the system than an `allow` of `vow.pkg` lists"),
     (E_ORDERS_OUTSIDE, "a test for `vow test --schedules` that reaches the outside world"),
 ];
+/// An example in a comment that does not hold (`vow doc`).
+pub const E_EXAMPLE: &str = "E5101";

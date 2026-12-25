@@ -90,6 +90,7 @@ mod simd;
 mod slp;
 mod split;
 mod strength;
+pub mod symbols;
 mod thin;
 mod threads;
 mod unroll;

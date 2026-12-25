@@ -12,8 +12,8 @@ use vow_cli::commands::{guide, help};
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{
-    build, check_loaded, commands, complain, host, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target,
-    FIRST_USER_FILE, NO_HOST,
+    build, build_with_symbols, check_loaded, commands, complain, host, load, new_checker, new_checker_with, render, say, web, Checked,
+    DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
 };
 use vow_core::Diag;
 
@@ -50,6 +50,8 @@ struct Args {
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
+    /// For Linux: with the functions, for `perf` and `gdb`.
+    symbols: bool,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -96,6 +98,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         cpu: None,
         threads: false,
         loader: false,
+        symbols: false,
         target: None,
         out: None,
         site: None,
@@ -123,6 +126,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             }
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
+            "--symbols" if cmd == Cmd::Build => args.symbols = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -177,6 +181,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if args.loader && (web || args.target != Some(Target::Wasm)) {
         return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
+    }
+    if args.symbols && !matches!(args.target, Some(Target::LinuxX86_64 | Target::LinuxArm64)) {
+        return Err("--symbols is an option of the targets linux-x86_64 and linux-arm64".into());
     }
     if web {
         args.site = Some(site);
@@ -399,7 +406,11 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(site) = &args.site {
         return cmd_build_site(args, c, site, &output_path(args, target));
     }
-    let bytes = match compile(c, target, &options(args)) {
+    let built = match args.symbols {
+        true => build_with_symbols(c, target, &options(args), false).map(|b| b.file()),
+        false => compile(c, target, &options(args)),
+    };
+    let bytes = match built {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);

@@ -29,6 +29,12 @@ pub fn current_package() -> Result<PathBuf, Failure> {
         .ok_or_else(|| Failure::Io(format!("no {MANIFEST} here or in a directory above (`vow new NAME` creates a package)")))
 }
 
+/// The name of the package at `dir`, if its manifest has one.
+pub fn name(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
+    manifest::parse_manifest(0, &text).ok().map(|m| m.name)
+}
+
 fn read(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))
 }
@@ -190,7 +196,7 @@ const KINDS: &[Kind] = &[
     },
 ];
 
-const IGNORED: &str = ".vow-cache/\n# What `vow build` writes\n/NAME\n/main\n/out/\n*.wasm\n";
+const IGNORED: &str = ".vow-cache/\n# What `vow build` writes\n/NAME\n/main\n/out/\n*.wasm\n# What `vow profile` writes\n*.profile.html\n";
 
 pub fn new(args: &[String]) -> Result<u8, Failure> {
     let (mut name, mut kind) = (None, None);

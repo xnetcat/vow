@@ -21,6 +21,7 @@ pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use vow_backend::symbols::{Place, Symbol};
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
 use vow_syntax::{derived_note, parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
@@ -681,15 +682,24 @@ pub fn build_tests(
 
 /// Emits the lowered program of a checked one.
 fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    emit_by(checked, program, target, options, |options| match target {
+        Target::Wasm => vow_backend::emit_wasm(program, options),
+        native => vow_backend::emit_native(program, options, native.backend()),
+    })
+}
+
+fn emit_by(
+    checked: &Checked,
+    program: &vow_ir::Program,
+    target: Target,
+    options: &vow_backend::Options,
+    emitter: impl FnOnce(&vow_backend::Options) -> Result<Vec<u8>, vow_backend::BackendError>,
+) -> Result<Vec<u8>, Vec<Diag>> {
     if let (Some(import), true) = (program.imports.first(), target != Target::Wasm) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
-    let bytes = match target {
-        Target::Wasm => vow_backend::emit_wasm(program, &options),
-        native => vow_backend::emit_native(program, &options, native.backend()),
-    };
-    bytes.map_err(|e| {
+    emitter(&options).map_err(|e| {
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
@@ -697,6 +707,51 @@ fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &
             _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
         }]
     })
+}
+
+/// An executable with its functions, and where each of them is declared, as far as it is a declaration or a part of one.
+pub struct WithSymbols {
+    pub bytes: Vec<u8>,
+    pub symbols: Vec<Symbol>,
+    pub places: Vec<Option<Place>>,
+}
+
+impl WithSymbols {
+    /// The executable with tables that `perf`, `gdb` and others read.
+    pub fn file(&self) -> Vec<u8> {
+        vow_backend::symbols::with_sections(&self.bytes, &self.symbols, &self.places)
+    }
+}
+
+/// [`build`], for Linux, with the functions. With `apart`, optimised code keeps the larger ones that the user wrote apart from their callers
+/// ([`vow_backend::symbols::emit`]); without, it is the same as that of [`build`].
+pub fn build_with_symbols(
+    checked: &Checked,
+    target: Target,
+    options: &vow_backend::Options,
+    apart: bool,
+) -> Result<WithSymbols, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let mut lines: HashMap<&str, Place> = HashMap::new();
+    for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
+        if let Some(source) = checked.sources.get(span.file as usize) {
+            let line = render::position(&source.text, span.start as usize).line as u32;
+            lines.entry(name).or_insert(Place { file: source.path.clone(), line });
+        }
+    }
+    let own = if apart { lines.keys().map(|n| n.to_string()).collect() } else { HashSet::new() };
+    let mut symbols = Vec::new();
+    let bytes = emit_by(checked, &program, target, options, |options| {
+        let (bytes, all) = vow_backend::symbols::emit(&program, options, target.backend(), &own)?;
+        symbols = all;
+        Ok(bytes)
+    })?;
+    let place = |s: &Symbol| vow_backend::symbols::declaration(&s.name, |n| lines.contains_key(n)).map(|n| lines[n].clone());
+    let places = symbols.iter().map(place).collect();
+    Ok(WithSymbols { bytes, symbols, places })
 }
 
 /// `E3900` at the `extern proc` that is linked to `module` `name`.

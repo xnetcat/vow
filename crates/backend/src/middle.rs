@@ -7,7 +7,7 @@ use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
 use crate::simd::lanewise::fuse;
 use crate::x86par::Records;
-use crate::{opt, range, thin, BackendError};
+use crate::{opt, range, symbols, thin, BackendError};
 use vow_ir::{FuncId, Program};
 
 /// The simplified and inlined functions, `None` for those no longer called, and the order
@@ -75,11 +75,14 @@ pub(crate) fn middle(
     let mut is_root = vec![false; n];
     roots.iter().for_each(|f| is_root[*f as usize] = true);
     let mut effects = vec![mopt::ANY_EFFECT; n];
+    let mut apart = symbols::apart(program);
+    apart.resize(n, false);
     let mut inl = Inliner {
         bodies: vec![None; n],
         sizes: vec![0; n],
         calls,
         recursive,
+        apart,
         budget: [4 * total + 4_000, total + 4_000],
         in_loop: traits.inline_in_loop,
         roots: is_root,
@@ -100,8 +103,8 @@ pub(crate) fn middle(
         inl.sizes[i] = f.size();
         inl.bodies[i] = Some(f);
     }
-    let mut funs = inl.bodies;
-    inline_in_cycles(&mut funs, &effects, total);
+    let (mut funs, apart) = (inl.bodies, inl.apart);
+    inline_in_cycles(&mut funs, &apart, &effects, total);
     let reached = reached(&funs, &roots);
     for (f, r) in funs.iter_mut().zip(&reached) {
         if !r {
@@ -131,12 +134,12 @@ fn reached(funs: &[Option<Fun>], roots: &[u32]) -> Vec<bool> {
 /// a recursive function is a function of its own in the IR, and most of its calls are to
 /// one that only decides whether to call it back. The program grows by less than `room`
 /// instructions.
-fn inline_in_cycles(funs: &mut [Option<Fun>], effects: &[Effects], mut room: usize) {
+fn inline_in_cycles(funs: &mut [Option<Fun>], apart: &[bool], effects: &[Effects], mut room: usize) {
     let small: Vec<Option<Fun>> = funs
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let f = f.as_ref().filter(|f| f.size() <= mopt::INLINE_SMALL)?;
+            let f = f.as_ref().filter(|f| f.size() <= mopt::INLINE_SMALL && !apart[i])?;
             let mut own = false;
             call_sites(f, |g| own |= g as usize == i);
             (!own).then(|| f.clone())
