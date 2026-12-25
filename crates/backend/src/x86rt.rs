@@ -41,6 +41,7 @@ use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86par::{self, Threads};
+use crate::x86proc;
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
 /// Bytes of output held back at most.
@@ -110,6 +111,7 @@ const EINTR: i32 = 4;
 /// The writable segment of a program: its address and size, if it has one. `state`: it
 /// needs the state page for something else than output.
 pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
+    let state = state || uses.holds();
     if uses.prints() {
         Some((BYTES as u64, BUFFER as u64 + 4096))
     } else {
@@ -131,16 +133,18 @@ pub(crate) struct Labels {
     /// others.
     pub(crate) raw_flush: Label,
     pub(crate) raw_out: Label,
+    /// [`x86proc::emit_release`], in a program that has `Hold` or `Release`.
+    pub(crate) release: Label,
     /// The first of the stubs, one label per row of the table.
     sys: Label,
 }
 
 impl Labels {
     pub(crate) fn new(asm: &mut Asm, threads: bool) -> Labels {
-        let [print_i64, print_bytes, quit, flush, out] = std::array::from_fn(|_| asm.label());
+        let [print_i64, print_bytes, quit, flush, out, release] = std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let (raw_flush, raw_out) = if threads { (asm.label(), asm.label()) } else { (flush, out) };
-        Labels { print_i64, print_bytes, quit, flush, out, raw_flush, raw_out, sys }
+        Labels { print_i64, print_bytes, quit, flush, out, raw_flush, raw_out, release, sys }
     }
 
     pub(crate) fn sys(&self, op: SysOp) -> Label {
@@ -172,7 +176,7 @@ impl Place {
     }
 }
 
-const SYSCALL: [u8; 2] = [0x0F, 0x05];
+pub(crate) const SYSCALL: [u8; 2] = [0x0F, 0x05];
 
 fn cmp(asm: &mut Asm, a: u8, b: Rm) {
     enc(asm, true, false, &[0x3B], a, b);
@@ -249,6 +253,10 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
     for row in SYS_TABLE.iter().filter(|r| uses.has_sys(r.op)) {
         asm.bind(rt.sys(row.op));
         emit_stub(asm, row, uses, rt, place, fault, threads.is_some());
+    }
+    if uses.holds() {
+        asm.bind(rt.release);
+        x86proc::emit_release(asm);
     }
 }
 
@@ -456,9 +464,25 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
             place.pointer(asm, reg(i));
         }
     }
-    mov_r_imm(asm, RAX, row.number, false);
-    asm.bytes(&SYSCALL);
-    asm.bytes(&[0xC3]);
+    match row.op {
+        SysOp::Spawn => x86proc::emit_spawn(asm),
+        SysOp::Pty => x86proc::emit_pty(asm),
+        SysOp::Screen => x86proc::emit_screen(asm),
+        SysOp::Hold => x86proc::emit_hold(asm, place, rt.release),
+        SysOp::Release => asm.jmp(rt.release),
+        _ => {
+            mov_r_imm(asm, RAX, row.number, false);
+            asm.bytes(&SYSCALL);
+            asm.bytes(&[0xC3]);
+        }
+    }
+}
+
+/// Before a program that may hold a terminal says why it ends: what it says is to be on the screen that was there before.
+pub(crate) fn emit_let_go(asm: &mut Asm, uses: &Uses, rt: &Labels) {
+    if uses.has_sys(SysOp::Hold) {
+        asm.call(rt.release);
+    }
 }
 
 pub(crate) fn push(asm: &mut Asm, r: u8) {
