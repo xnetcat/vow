@@ -684,6 +684,33 @@ proc apart(p: Str) -> Bool {
 }
 proc test.words_far_apart() -> Bool { apart(".*ab.*") && apart("_-*(ab)") && apart("(-*)ab.*1$") }
 
+// Whether one word is looked for: another one begins with it, and stands nowhere where it does not.
+proc one_word(p: Str, s: Str, ref want: Str) -> Bool {
+  let r = made(p);
+  let one = vec.len(r.words) == 1 && (
+    match r.words[0] {
+      words(x, _, _, _) => (
+        match x {
+          one(_, _, _) => true,
+          many(_, _, _) => false,
+          always => false,
+          never => false,
+        }
+      ),
+    }
+  );
+  regex.free(r);
+  let good = one && found(p, s, want);
+  Str.drop(p);
+  Str.drop(s);
+  good
+}
+proc test.a_word_that_begins_another() -> Bool {
+  let all = one_word("\"[^\"]*\"", "a \"\" \"b\"", "2-4 5-8")
+    && one_word("/\\*[^*]*\\*/", "/**/ /* a */ /*", "0-4 5-12");
+  all && one_word("lock|lock|locked", "unlocked lock", "2-6 9-13")
+}
+
 // The longest matches that count as such with a bound, and the first ones without.
 proc long(p: Str, n: i64) -> Bool {
   let r = made(p);
