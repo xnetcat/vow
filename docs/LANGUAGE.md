@@ -1255,6 +1255,11 @@ proc main() {
 - For a proof all of these are the same number. `a + b == a +% b` holds by definition, and a test is no fact for what comes after it.
 - In a type, a condition, a `ghost` argument and a function that returns an `Eq`, nothing is computed when the program runs, and `+`, `-`, `*` wrap
   around. So `where i + 1 < n` says something about the sum that wraps; `where i < n - 1`, with a bound for `n`, may be what is meant.
+- A condition means the same where a program tests it: `T.check`, `from_json`, `gen`, a test with parameters and a `derive` of your own compute it with
+  `+%`, `-%` and `*%`. So no value from outside ends the program there, and what they accept is what a proof accepts. That can be more than was meant.
+  `type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }` has the value `stay(9223372036854775807, 1)`: its sum wraps and is
+  negative. Bound each number first: `where start in 0..366 && nights in 1..366 && start + nights <= 365`. A function that a condition calls is one like all others,
+  and a sum in it that does not fit ends the program.
 - Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
 - Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
   recursive call under a constructor comes before that call (9.1).

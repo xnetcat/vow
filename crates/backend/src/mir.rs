@@ -734,6 +734,14 @@ pub(crate) enum Until {
 }
 
 impl Inst {
+    /// The result of a sum that stops the program if it does not fit, and that needs no register if nothing reads it.
+    pub(crate) fn tested_sum(&self) -> Option<V> {
+        match self {
+            Inst::Exact { dst, .. } | Inst::BinMem { dst, text: Some(_), .. } => Some(*dst),
+            _ => None,
+        }
+    }
+
     /// Calls `f` with each operand, how long it is needed, and whether the encoder accepts
     /// it in memory (a spilled vreg then needs no register).
     pub(crate) fn operands(&self, mut f: impl FnMut(Op, Until, bool)) {
@@ -1421,6 +1429,8 @@ const FEW: i64 = 1 << 31;
 ///
 /// Another test, like that of `n - 1` in `1 + f(n - 1)`, has another message, and the recursion comes to all of them before it adds
 /// anything. So then each part has to be a constant up to [`FEW`]: the sums cannot fail before calls that no stack has room for.
+/// Where each part is one, a call that ends the recursion may return any number `x`: the sums grow from it, so that one of them does
+/// not fit just when `x` and all parts together do not, and that is the last sum of the loop.
 fn only_grows(f: &Fun, fid: u32, sites: &[Accumulation]) -> bool {
     let mut results = BTreeSet::<V>::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -1436,11 +1446,11 @@ fn only_grows(f: &Fun, fid: u32, sites: &[Accumulation]) -> bool {
         Op::F(_) => false,
     };
     let tests = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Fits { .. })).count();
-    let few = |o: &Op| matches!(o, Op::I(0..=FEW));
-    (tests == sites.iter().map(|s| s.tests.len()).sum::<usize>() || sites.iter().all(|s| s.parts.iter().all(|(_, p)| few(p))))
+    let few = sites.iter().all(|s| s.parts.iter().all(|(_, p)| matches!(p, Op::I(0..=FEW))));
+    (few || tests == sites.iter().map(|s| s.tests.len()).sum::<usize>())
         && sites.iter().all(|s| s.parts.iter().all(|(op, p)| *op == BinOp::Add && grows(p)))
         && f.blocks.iter().enumerate().all(|(b, block)| match &block.term {
-            Term::Ret(ret) => sites.iter().any(|s| s.block == b as B) || ret.iter().all(grows),
+            Term::Ret(ret) => few || sites.iter().any(|s| s.block == b as B) || ret.iter().all(grows),
             Term::Tail { .. } | Term::Exit(_) => false,
             _ => true,
         })

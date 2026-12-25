@@ -8,7 +8,7 @@
 use vow_core::builtins::GlobalKind;
 use vow_core::{Mult, Sort, Span};
 
-use super::{head, param_sorts, ParamSort};
+use super::{head, param_sorts, wraps, Names, ParamSort};
 use crate::ast::{self, Attr, Expr, ExprKind, Place};
 use crate::lexer::{self, Tok};
 use crate::{Globals, Vis};
@@ -197,7 +197,8 @@ pub(crate) fn given(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis
             g.term(&f.ty, out);
             g.attributes(Place::Field(*i, *j), out);
         });
-        out.text(&fact.map_or(String::new(), |f| plain(src, f.ty.span)));
+        // Its text is for code that tests it.
+        out.text(&fact.map_or(String::new(), |f| wraps::written(src, &f.ty, &Names::new(), true)));
         out.text(fact.filter(|f| f.name.name != "_").map_or("", |f| &f.name.name));
     });
     // What the types in it have. Those of the library are the same everywhere, so nothing is said of them.

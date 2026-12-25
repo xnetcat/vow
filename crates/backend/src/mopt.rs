@@ -2025,8 +2025,9 @@ fn escaping(f: &Fun) -> Vec<bool> {
 
 /// The instructions of block `s`, to be computed whether `cond` holds, which leads to it, or not. A sum that
 /// has to fit adds 0 if it does not, which always fits. `args` are the values that leave the block, and
-/// `others` those in their places on the other way: a sum whose first part stands there is what both need, and goes into `same`.
-fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Vec<Op>) -> Vec<Inst> {
+/// `others` those in their places on the other way: a sum whose first part stands there is what both need in that place, and goes
+/// into `same` with that part. Another place can get the same sum and something else on the other way.
+fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Vec<(Op, Op)>) -> Vec<Inst> {
     let mut insts = f.blocks[s as usize].insts.clone();
     let mut out: Vec<Inst> = Vec::with_capacity(insts.len() + 2);
     for k in 0..insts.len() {
@@ -2034,9 +2035,10 @@ fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Ve
             let sum = |i: &Inst| matches!(i, Inst::Bin { op: o, a: x, b: y, .. } if (*o, *x, *y) == (op, a, b));
             let at = (k + 1..insts.len()).find(|j| sum(&insts[*j]));
             let dst = at.and_then(|j| insts[j].dst());
-            // What the sum has to be if the side is not taken, if that is one of its parts.
-            let kept = dst.and_then(|d| args.iter().position(|a| *a == Op::V(d))).map(|k| others[k]);
-            let (stays, added) = if op == BinOp::Add && kept == Some(b) { (b, a) } else { (a, b) };
+            // Whether the sum has to be this one of its parts somewhere if the side is not taken.
+            let kept = |x: Op| dst.is_some_and(|d| args.iter().zip(others).any(|(a, o)| (*a, *o) == (Op::V(d), x)));
+            let (stays, added) = if op == BinOp::Add && !kept(a) && kept(b) { (b, a) } else { (a, b) };
+            let is_same = kept(stays);
             let g = f.fresh();
             let added = match added {
                 Op::I(1) => Inst::Set { dst: g, cond },
@@ -2051,8 +2053,8 @@ fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Ve
             out.push(Inst::Fits { op, a: stays, b: Op::V(g), text });
             if let (Some(at), Some(dst)) = (at, dst) {
                 insts[at] = Inst::Bin { op, dst, a: stays, b: Op::V(g) };
-                if kept == Some(stays) {
-                    same.push(Op::V(dst));
+                if is_same {
+                    same.push((Op::V(dst), stays));
                 }
             }
         } else {
@@ -2163,8 +2165,8 @@ fn convert_branches(f: &mut Fun) -> bool {
                 let v = t.when.value(f, &mut insts);
                 cond = Cond::cmp(Cc::Ne, v, Op::I(0));
             }
-            // Sums that are what the other side has where theirs is not taken.
-            let mut same: Vec<Op> = Vec::new();
+            // Sums, each with what it is where its side is not taken.
+            let mut same: Vec<(Op, Op)> = Vec::new();
             for (s, args, others, cond) in [(x.1, &x.0.args, &y.0.args, cond), (y.1, &y.0.args, &x.0.args, cond.negate())] {
                 let Some(s) = s else { continue };
                 if !f.blocks[s as usize].insts.iter().any(|i| matches!(i, Inst::Fits { .. })) {
@@ -2204,15 +2206,15 @@ fn convert_branches(f: &mut Fun) -> bool {
                     });
                     insts.push(i);
                 }
-                edge.args.iter_mut().chain(&mut same).for_each(|o| rename(&names, o));
+                edge.args.iter_mut().chain(same.iter_mut().map(|(sum, _)| sum)).for_each(|o| rename(&names, o));
             }
             let mut args = Vec::with_capacity(x.0.args.len());
             for (a, b) in x.0.args.iter().zip(&y.0.args) {
-                if a == b || same.contains(a) {
+                if a == b || same.contains(&(*a, *b)) {
                     args.push(*a);
                     continue;
                 }
-                if same.contains(b) {
+                if same.contains(&(*b, *a)) {
                     args.push(*b);
                     continue;
                 }

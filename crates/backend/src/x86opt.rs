@@ -2546,7 +2546,8 @@ fn function(
             }
             Inst::Vector { .. } => writes |= destroyed(f, i),
             Inst::Rt { .. } => writes |= CALLER_SAVED,
-            Inst::Fits { .. } => writes |= 1 << RAX,
+            // Also a sum whose result nothing reads (`ra::tested_only`).
+            Inst::Fits { .. } | Inst::Exact { .. } | Inst::BinMem { text: Some(_), .. } => writes |= 1 << RAX,
             Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => {

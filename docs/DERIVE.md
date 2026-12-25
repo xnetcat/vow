@@ -86,7 +86,7 @@ and that file is imported. Words are carried out from left to right, and `d.func
 | Part | What it is |
 |---|---|
 | `d.name`, `d.params`, `d.owned` | the name, the parameters and whether the type is linear (`: Own`) |
-| `d.ctors` | the constructors: `name`, `fields`, `fact` (the condition after `where`, as text), `doc`, `attrs`, `at` |
+| `d.ctors` | the constructors: `name`, `fields`, `fact` (the condition after `where`, as text for code that tests it: with `+%` for `+`, [because it wraps](LANGUAGE.md#512-sums-that-do-not-fit)), `doc`, `attrs`, `at` |
 | `c.fields` | the fields: `name`, `ty`, `erased` (a `ghost` field), `doc`, `attrs`, `at` |
 | `f.ty` | a type: `text` as it is written, `name` (`vec.Vec` of `vec.Vec(Str)`), `args`, `owned` |
 | `d.refines` | the type is written `type T = i64 where ..`; it has one constructor with the field `self` |

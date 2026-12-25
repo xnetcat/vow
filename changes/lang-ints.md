@@ -8,6 +8,8 @@
 - `a +% b`, `a -% b` and `a *% b` wrap around in every package.
 - `i64.add_fits(a, b)`, `i64.sub_fits` and `i64.mul_fits` tell whether the exact result is an `i64`, and `auto` knows what they mean.
   `i64.add_or_stop(a, b)` and so on end the program under every setting.
+- In a condition `+`, `-` and `*` still wrap around, and so they do where `T.check`, `from_json`, `gen` or a test with parameters computes it.
+  `start + nights <= 365` alone holds for the largest `start`: bound each number first.
 
 ### The compiler and the tools
 

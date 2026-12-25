@@ -66,7 +66,7 @@ pub(crate) enum Pos {
     Other,
 }
 
-/// The largest universe level (LANGUAGE.md 5.12).
+/// The largest universe level (LANGUAGE.md 3.8).
 pub(crate) const MAX_LEVEL: u32 = u32::MAX - 1;
 
 /// The level above `l`, when it is a level: `Type(l)` has a type only then. Every level
