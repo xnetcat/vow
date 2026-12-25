@@ -1450,7 +1450,7 @@ fn remove_dead(f: &mut Fun) {
 
 /// Merges blocks with their only successor, skips empty blocks, and copies returns into
 /// the blocks that jump to them.
-fn clean_blocks(f: &mut Fun) -> bool {
+pub(crate) fn clean_blocks(f: &mut Fun) -> bool {
     let cfg = Cfg::new(f);
     clear_unreachable(f, &cfg);
     let mut rep = Rep::new(f.nv);
@@ -2235,7 +2235,7 @@ pub(crate) type Redefined = (V, B, Vec<(B, Op)>);
 
 /// For each group of edges into `j` (block, edge number) makes a copy of `j` they go to
 /// instead. Uses of what `j` defines are wrong until [`repair`] gets the result.
-fn duplicate(f: &mut Fun, j: B, groups: &[Vec<(B, usize)>]) -> Vec<Redefined> {
+pub(crate) fn duplicate(f: &mut Fun, j: B, groups: &[Vec<(B, usize)>]) -> Vec<Redefined> {
     let mut defined: Vec<V> = f.blocks[j as usize].params.clone();
     f.blocks[j as usize].insts.iter().for_each(|i| i.defs(|v| defined.push(v)));
     let mut others: Vec<Vec<(B, Op)>> = vec![Vec::new(); defined.len()];
@@ -2907,12 +2907,13 @@ fn lower(f: &mut Fun, traits: &Traits) {
         def_block: crate::mir::def_blocks(f),
         cfg: &cfg,
         needed: needed_values(f, &cfg),
-        dividends: dividends(f, &cfg),
+        dividends: dividends(f, &cfg, traits.x86_forms),
         here: NONE,
         out: Vec::new(),
         mul_high: traits.mul_high,
         half_registers: traits.x86_forms || traits.arm64_forms,
     };
+    let mut narrow = Vec::new();
     for &b in &cfg.rpo {
         lo.here = cfg.loop_of[b as usize];
         let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
@@ -2923,6 +2924,7 @@ fn lower(f: &mut Fun, traits: &Traits) {
                     lo.divide(rem, dst, a, d);
                     continue;
                 }
+                Inst::Div { dst, b: Op::V(_), .. } if lo.dividends.get(&dst).is_some_and(|r| crate::range::short(*r)) => narrow.push(dst),
                 Inst::Bin { op: BinOp::Mul, dst, a, b: Op::I(k) } => {
                     let r = lo.multiply(a, k);
                     lo.out.push(Inst::Copy { dst, src: r });
@@ -2959,6 +2961,7 @@ fn lower(f: &mut Fun, traits: &Traits) {
         f.blocks[b as usize].insts = std::mem::replace(&mut lo.out, insts);
     }
     f.nv = lo.def.at.len() as V;
+    f.narrow = narrow;
 }
 
 /// Puts what does not fit the form of an instruction in a register: constants wider than
@@ -3554,6 +3557,9 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
     if traits.x86_forms {
         fold_memory(f);
         check(f, "fold_memory");
+        if crate::x86opt::tails::run(f) {
+            check(f, "tails");
+        }
     }
     if let Some(registers) = traits.frame {
         tail_calls(f, registers);

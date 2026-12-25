@@ -98,6 +98,7 @@ use vow_ir::Program;
 
 pub(crate) mod lanes;
 mod place;
+pub(crate) mod tails;
 mod upper;
 
 const CC_AE: u8 = 0x3;
@@ -1362,7 +1363,8 @@ impl Gen<'_> {
             }
             Inst::Div { rem, dst, a, b } => {
                 let Some(d) = self.dst(*dst) else { return };
-                self.div(*rem, d, self.src(*a), self.src(*b).rm());
+                let narrow = self.f.narrow.contains(dst);
+                self.div(*rem, narrow, d, self.src(*a), self.src(*b).rm());
             }
             Inst::MulHi { dst, a, k } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -1790,8 +1792,14 @@ impl Gen<'_> {
     }
 
     /// Division by a variable. The 64-bit instruction takes several times as long as the
-    /// 32-bit one, which gives the same answer when both operands are below 2^32.
-    fn div(&mut self, rem: bool, d: u8, a: Src, b: Rm) {
+    /// 32-bit one, which gives the same answer when both operands are below 2^32. `short`: they are.
+    fn div(&mut self, rem: bool, short: bool, d: u8, a: Src, b: Rm) {
+        if short {
+            self.load(RAX, a, false);
+            mov_r_imm(&mut self.a, RDX, 0, false);
+            enc(&mut self.a, false, false, &[0xF7], 6, b); // div b32
+            return mov_r_rm(&mut self.a, d, Rm::R(if rem { RDX } else { RAX }));
+        }
         let (wide, narrow, done) = (self.a.label(), self.a.label(), self.a.label());
         self.load(RAX, a, false);
         mov_r_rm(&mut self.a, RDX, b);

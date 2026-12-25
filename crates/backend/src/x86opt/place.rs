@@ -5,6 +5,9 @@
 //! end, and from there one back to the start. If most turns end like that, the end goes in front of the
 //! start, and what comes after it is the start of the next turn. Then a turn takes one jump again. For
 //! that each entry of the loop takes one, over the end to the start.
+//!
+//! A loop that is left from its middle ends in a jump back to its start. There the part behind the way out goes in
+//! front: the test is then last and jumps back itself.
 
 use crate::mir::{Cfg, Fun, Term, B};
 
@@ -34,30 +37,61 @@ pub(super) fn turn_loops(f: &Fun, cfg: &Cfg, freq: &[u64], order: &mut [B]) {
         if !f.blocks[last as usize].term.edges().any(|e| e.to == lp.header) {
             continue;
         }
-        // The end of a turn: back to where several ways meet.
-        let mut at = end - 1;
-        while at > first && matches!(cfg.preds[order[at] as usize][..], [p] if p == order[at - 1]) {
-            at -= 1;
+        let order = &mut order[first..];
+        if !end_first(f, cfg, freq, l as u32, order, lp.blocks.len()) {
+            test_last(f, cfg, l as u32, order, lp.blocks.len());
         }
-        // Blocks that only jump on have no code, mostly.
-        let empty = |b: B| f.blocks[b as usize].insts.is_empty() && matches!(f.blocks[b as usize].term, Term::Jmp(_));
-        let Some(before) = order[first..at].iter().rfind(|b| !empty(**b)).copied() else { continue };
-        let latch = order[at];
-        let edges = f.blocks[before as usize].term.edges().count() as u64;
-        let falls: u64 = f.blocks[before as usize]
-            .term
-            .edges()
-            .map(|e| match &f.blocks[e.to as usize].term {
-                _ if e.to == latch => freq[before as usize] / edges,
-                Term::Jmp(on) if on.to == latch && empty(e.to) => freq[e.to as usize],
-                _ => 0,
-            })
-            .sum();
-        let entered: u64 = cfg.preds[lp.header as usize].iter().filter(|p| !inside(**p)).map(|p| freq[*p as usize]).sum();
-        let turns = freq[last as usize];
-        if turns.saturating_sub(falls + entered) > turns / SHARE {
-            order[first..end].rotate_left(at - first);
-        }
+    }
+}
+
+/// `order` begins with the `n` blocks of loop `l`. Puts the end in front if enough turns jump to it.
+fn end_first(f: &Fun, cfg: &Cfg, freq: &[u64], l: u32, order: &mut [B], n: usize) -> bool {
+    let (header, last) = (order[0], order[n - 1]);
+    // The end of a turn: back to where several ways meet.
+    let mut at = n - 1;
+    while at > 0 && matches!(cfg.preds[order[at] as usize][..], [p] if p == order[at - 1]) {
+        at -= 1;
+    }
+    // Blocks that only jump on have no code, mostly.
+    let empty = |b: B| f.blocks[b as usize].insts.is_empty() && matches!(f.blocks[b as usize].term, Term::Jmp(_));
+    let Some(before) = order[..at].iter().rfind(|b| !empty(**b)).copied() else { return false };
+    let latch = order[at];
+    let edges = f.blocks[before as usize].term.edges().count() as u64;
+    let falls: u64 = f.blocks[before as usize]
+        .term
+        .edges()
+        .map(|e| match &f.blocks[e.to as usize].term {
+            _ if e.to == latch => freq[before as usize] / edges,
+            Term::Jmp(on) if on.to == latch && empty(e.to) => freq[e.to as usize],
+            _ => 0,
+        })
+        .sum();
+    let entered: u64 = cfg.preds[header as usize].iter().filter(|p| !cfg.in_loop(**p, l)).map(|p| freq[*p as usize]).sum();
+    let turns = freq[last as usize];
+    let pays = turns.saturating_sub(falls + entered) > turns / SHARE;
+    if pays {
+        order[..n].rotate_left(at);
+    }
+    pays
+}
+
+/// A loop that is left from its middle and otherwise ends in a jump to its start: what stands behind the way out goes in
+/// front. Then the last instruction is the test, and it jumps back.
+fn test_last(f: &Fun, cfg: &Cfg, l: u32, order: &mut [B], n: usize) {
+    if !matches!(f.blocks[order[n - 1] as usize].term, Term::Jmp(_)) {
+        return;
+    }
+    // Whether the block in front of `order[k]` goes on there or out of the loop: the place it goes to then.
+    let out = |k: usize| {
+        let Term::Br { t, f: e, .. } = &f.blocks[order[k - 1] as usize].term else { return None };
+        let out = if t.to == order[k] { e.to } else { t.to };
+        ((t.to == order[k] || e.to == order[k]) && !cfg.in_loop(out, l)).then_some(out)
+    };
+    // Best the way to what follows the loop, which then takes no jump either.
+    let next = order.get(n).copied();
+    let ways = || (1..n).rev().filter(|k| out(*k).is_some());
+    if let Some(at) = ways().find(|k| out(*k) == next).or_else(|| ways().next()) {
+        order[..n].rotate_left(at);
     }
 }
 
@@ -104,6 +138,17 @@ mod tests {
         let (before, after) = turned(vec![jump(1), branch(0, 5, 2), branch(0, 5, 3), branch(0, 5, 4), jump(5), branch(0, 1, 6), ret()]);
         assert_eq!(before, [0, 1, 2, 3, 4, 5, 6]);
         assert_eq!(after, [0, 5, 1, 2, 3, 4, 6]);
+    }
+
+    /// A test, work, and a jump back: the test comes last. Of two ways out it is the one to what follows the loop.
+    #[test]
+    fn a_loop_that_ends_in_a_jump_ends_with_its_test() {
+        let (before, after) = turned(vec![jump(1), branch(0, 2, 3), jump(1), ret()]);
+        assert_eq!((before, after), (vec![0, 1, 2, 3], vec![0, 2, 1, 3]));
+        let (before, after) = turned(vec![jump(1), branch(0, 2, 5), branch(0, 3, 4), jump(1), ret(), ret()]);
+        assert_eq!(before[..4], [0, 1, 2, 3]);
+        let last = if before[4] == 5 { 1 } else { 2 };
+        assert_eq!(after[3], last, "{before:?} {after:?}");
     }
 
     /// Where a turn goes on into the end anyway there is nothing to save.

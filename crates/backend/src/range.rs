@@ -184,11 +184,20 @@ pub(crate) fn wanted(i: &Inst) -> bool {
     matches!(i, Inst::Div { b: Op::I(d), .. } if !matches!(d, -1..=1))
 }
 
+/// Numbers that the short form of a division takes, for processors that have one.
+const SHORT: Range = Range { lo: 0, hi: u32::MAX as i64 };
+
+/// Whether a division of numbers from `r` by another such number has the short form.
+pub(crate) fn short(r: Range) -> bool {
+    r.lo >= SHORT.lo && r.hi <= SHORT.hi
+}
+
 /// The interval of the dividend of each division by a constant, under the result of the
-/// division. A division that is not there may have any dividend.
-pub(crate) fn dividends(f: &Fun, cfg: &Cfg) -> Map<V, Range> {
+/// division. A division that is not there may have any dividend. With `variables` the divisions by variables are
+/// there, too, with an interval that holds both operands.
+pub(crate) fn dividends(f: &Fun, cfg: &Cfg, variables: bool) -> Map<V, Range> {
     let insts = || cfg.rpo.iter().flat_map(|b| &f.blocks[*b as usize].insts);
-    if !insts().any(wanted) {
+    if !insts().any(|i| wanted(i) || variables && matches!(i, Inst::Div { b: Op::V(_), .. })) {
         return Map::default();
     }
     Walk::new(f, cfg, 0).map_or(Map::default(), |w| w.dividends)
@@ -439,6 +448,9 @@ impl<'a> Walk<'a> {
         if let (true, Inst::Div { dst, a, .. }) = (wanted(i), i) {
             self.dividends.insert(*dst, self.at(*a));
         }
+        if let Inst::Div { dst, a, b: b @ Op::V(_), .. } = i {
+            self.dividends.insert(*dst, self.at(*a).join(self.at(*b)));
+        }
         if let Inst::Call { func, rets, .. } = i {
             if let Some(Some(ranges)) = self.results.get(*func as usize) {
                 rets.iter().zip(ranges).for_each(|(v, r)| self.now[*v as usize] = *r);
@@ -566,7 +578,7 @@ mod tests {
         ];
         f.add_block(vec![], body, Term::Jmp(edge(1, vec![Op::V(up), Op::V(next)])));
         f.add_block(vec![], vec![], Term::Exit(Op::V(x)));
-        let found = dividends(&f, &Cfg::new(&f));
+        let found = dividends(&f, &Cfg::new(&f), false);
         assert_eq!(found.len(), 2);
         (found[&next], found[&tenth])
     }

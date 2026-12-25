@@ -1143,6 +1143,9 @@ pub(crate) struct Fun {
     pub(crate) classes: Classes,
     /// What the calls of the program tell about the parameters and the results of calls.
     pub(crate) given: Given,
+    /// Results of divisions by a variable whose operands both are in 0..2^32. This holds at the division, which
+    /// is not moved to where less is known; a copy of it under another name is not here.
+    pub(crate) narrow: Vec<V>,
 }
 
 impl Fun {

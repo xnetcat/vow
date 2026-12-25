@@ -153,3 +153,64 @@ fn a_number_that_grows_with_each_call() {
     });
     check_all(&[("growing".to_string(), pb.finish(main))]);
 }
+
+/// Divisions of two numbers out of memory that a mask or a comparison bounds, around the 32 bits below which x86-64 has
+/// a short form: each bound by itself, too large by one, or for one of the two only.
+#[test]
+fn divisions_by_a_variable_with_known_bounds() {
+    const EDGES: [i64; 14] = [
+        0,
+        1,
+        2,
+        3,
+        1000,
+        i32::MAX as i64,
+        1 << 31,
+        u32::MAX as i64 - 1,
+        u32::MAX as i64,
+        1 << 32,
+        (1 << 32) + 1,
+        i64::MAX,
+        -1,
+        i64::MIN,
+    ];
+    let bounds = [0xFF, i32::MAX as i64, u32::MAX as i64, 1 << 32, 0x1_FFFF_FFFF, i64::MAX, -1];
+    let programs: Vec<(String, Program)> = (0..80)
+        .map(|s| {
+            let rng = &mut Rng(s * 31 + 7);
+            let mut pb = ProgramBuilder::new();
+            // `x` within a bound, or 1 where a divisor would be 0 or a comparison says that it is not.
+            let mut within = |x: Expr, divisor: bool, fb: &mut Fb| {
+                let k = int(bounds[rng.below(bounds.len())]);
+                let lowest = i64::from(divisor);
+                let masked = rng.chance(50);
+                fb.let_(Ty::I64, if masked { prim(PrimOp::And, vec![x, k.clone()]) } else { x }, |_, x| {
+                    let least = if masked { if_(eq(x.clone(), int(0)), int(lowest), x, Ty::I64) } else { if_(lt(x.clone(), int(lowest)), int(1), x, Ty::I64) };
+                    if masked { least } else { if_(le(least.clone(), k), least, int(1), Ty::I64) }
+                })
+            };
+            let f = pb.func("f", &[Ty::I64, Ty::I64], Ty::Unit, |fb, p| {
+                let mut all = print(int(7));
+                for op in [PrimOp::Div, PrimOp::Rem, PrimOp::Div, PrimOp::Rem] {
+                    let (a, b) = (within(p[0].clone(), false, fb), within(p[1].clone(), true, fb));
+                    let one = fb.let_(Ty::I64, a, |fb, a| fb.let_(Ty::I64, b, |_, b| print(prim(op, vec![a, b]))));
+                    all = fb.seq(one, all);
+                }
+                all
+            });
+            let main = pb.func("main", &[], Ty::I64, |fb, _| {
+                let mut all = int(0);
+                for k in 0..(EDGES.len() * EDGES.len()) as i64 {
+                    let n = EDGES.len() as i64;
+                    let one = call(f, vec![load64(int(64 + 8 * (k / n))), load64(int(64 + 8 * (k % n)))]);
+                    all = fb.seq(one, all);
+                }
+                all
+            });
+            let mut p = pb.finish(main);
+            p.data = vec![(64, EDGES.iter().flat_map(|e| e.to_le_bytes()).collect())];
+            (format!("bounds {s}"), p)
+        })
+        .collect();
+    check_all(&programs);
+}
