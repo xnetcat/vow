@@ -32,7 +32,7 @@ fn posix.has(s: posix.Set, b: i64) -> Bool {
   i64.and(i64.shr_u(w, i64.and(b, 63)), 1) == 1
 }
 
-fn posix.with(s: posix.Set, b: i64) -> posix.Set {
+fn posix.with_byte(s: posix.Set, b: i64) -> posix.Set {
   let x = i64.shl(1, i64.and(b, 63));
   if b < 64 {
     s with { a = i64.or(s.a, x) }
@@ -46,7 +46,7 @@ fn posix.with(s: posix.Set, b: i64) -> posix.Set {
 }
 
 fn posix.with_range(s: posix.Set, lo: i64, hi: i64) -> posix.Set decreases hi - lo + 1 {
-  if 0 <= lo && lo <= hi && hi < 256 { posix.with_range(posix.with(s, lo), lo + 1, hi) } else { s }
+  if 0 <= lo && lo <= hi && hi < 256 { posix.with_range(posix.with_byte(s, lo), lo + 1, hi) } else { s }
 }
 
 fn posix.is_letter(b: i64) -> Bool { 'a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z' && b < 128 }
@@ -54,8 +54,8 @@ fn posix.is_letter(b: i64) -> Bool { 'a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z
 fn posix.is_word(b: i64) -> Bool { posix.is_letter(b) || text.is_digit(b) || b == '_' || 128 <= b }
 
 fn posix.one_byte(b: i64, fold: Bool) -> posix.Set {
-  let s = posix.with(posix.no_bytes(), b);
-  if fold && posix.is_letter(b) { posix.with(s, i64.xor(b, 32)) } else { s }
+  let s = posix.with_byte(posix.no_bytes(), b);
+  if fold && posix.is_letter(b) { posix.with_byte(s, i64.xor(b, 32)) } else { s }
 }
 
 // ----- What an expression consists of -----
@@ -897,6 +897,10 @@ fn posix.mirrored(kind: i64) -> i64 {
   }
 }
 
+fn posix.patch(c: posix.Code, i: i64, x: posix.Inst) -> posix.Code {
+  if i in 0..vec.len(c.v) { c with { v = vec.set(c.v, i, x) } } else { c }
+}
+
 // The instructions for part `i` that go on at `to`; the result is where they begin. `way`: 0 forward, 1 from the end of the
 // text to its beginning, 2 forward with the places of the groups. In 0 and 1 a reference to a group takes any text.
 proc posix.compile_node(ref t: posix.Tree, c: posix.Code, i: i64, to: i64, way: i64) -> posix.Built {
@@ -965,13 +969,9 @@ proc posix.compile_node(ref t: posix.Tree, c: posix.Code, i: i64, to: i64, way: 
   }
 }
 
-fn posix.patch(c: posix.Code, i: i64, x: posix.Inst) -> posix.Code {
-  if i in 0..vec.len(c.v) { c with { v = vec.set(c.v, i, x) } } else { c }
-}
-
 // Instruction 0 is the end of the match.
 proc posix.code_of(ref t: posix.Tree, root: i64, way: i64) -> posix.Code {
-  let c = posix.Code.code(vec.push(vec.new(), posix.Inst.done), 2 * t.groups + 2, 0);
+  let c = posix.Code.code(vec.push(vec.new(posix.Inst), posix.Inst.done), 2 * t.groups + 2, 0);
   let built(c, start) = posix.compile_node(t, c, root, 0, way);
   c with { start = start }
 }
@@ -1036,7 +1036,7 @@ proc posix.filled(n: i64, x: i64) -> vec.Vec(i64) {
 
 // For every byte the first byte that all instructions treat alike.
 proc posix.classes(ref c: posix.Code, looks: Bool) -> vec.Vec(i64) {
-  let same = proc(a: i64, b: i64) => loop (i: i64 = 0) -> Bool where 0 <= i {
+  let same: proc(a: i64, b: i64) -> Bool = proc(a: i64, b: i64) => loop (i: i64 = 0) -> Bool where 0 <= i {
     if i < vec.len(c.v) {
       match c.v[i] {
         bytes(s, _) => if posix.has(s, a) == posix.has(s, b) { continue(i + 1) } else { break(false) },
@@ -1205,11 +1205,11 @@ type posix.Rows : Own { rows(s: posix.States, rows: vec.Vec(i64), ends: vec.Vec(
 proc posix.determine(ref c: posix.Code, kind: i64) -> posix.Dfa {
   let looks = posix.looks(c);
   let classes = posix.classes(c, looks != 0);
-  let first = proc(s: posix.States, beside: i64) => {
+  let first: proc(s: posix.States, beside: i64) -> posix.StateAt = proc(s: posix.States, beside: i64) => {
     let key = posix.key_number(text.push_byte("", posix.seen(looks, beside)), c.start);
     posix.state(s, key)
   };
-  let none = posix.States.states(vec.push(vec.new(), ""), map.new(i64));
+  let none = posix.States.states(vec.push(vec.new(Str), ""), map.new(i64));
   let at(s, s0) = first(none, 0);
   let at(s, s1) = first(s, 1);
   let at(s, s2) = first(s, 2);
@@ -1217,13 +1217,13 @@ proc posix.determine(ref c: posix.Code, kind: i64) -> posix.Dfa {
   let more = if kind == 2 { -1 } else { c.start };
   // Row 0 is that of the state from which there is no match.
   let made = loop (
-    k: i64 = 1, s: posix.States = s, rows: vec.Vec(i64) = posix.filled(256, 0), ends: vec.Vec(i64) = vec.push(vec.new(), 0)
+    k: i64 = 1, s: posix.States = s, rows: vec.Vec(i64) = posix.filled(256, 0), ends: vec.Vec(i64) = vec.push(vec.new(i64), 0)
   ) -> posix.Rows
     where 1 <= k {
     if k < vec.len(s.keys) && k <= posix.most_states() {
       let key = Str.clone(s.keys[k]);
       let left = text.byte_at(key, 0);
-      let reached = proc(right: i64) => posix.reach(c, key, left, right);
+      let reached: proc(right: i64) -> posix.Reached = proc(right: i64) => posix.reach(c, key, left, right);
       let edge = reached(0);
       let ends = vec.push(ends, if edge.matched { 1 } else { 0 });
       let line = reached(posix.seen(looks, 1));
@@ -1392,6 +1392,15 @@ proc posix.copy(ref v: vec.Vec(i64)) -> vec.Vec(i64) {
   }
 }
 
+// Whether the `n` bytes at `a` are those at `b`.
+fn posix.same(ref s: Str, a: i64, b: i64, n: i64) -> Bool {
+  if 0 <= n && a in 0..=Str.len(s) && b in 0..=Str.len(s) && n <= Str.len(s) - a && n <= Str.len(s) - b {
+    n == 0 || text.common(s, a, s, b, n) == n
+  } else {
+    false
+  }
+}
+
 // The way through the instructions from `from` on that comes first of those that end at `goal`, or, if that is -1, of the
 // longest ones. `whole`: a place that was visited with an instruction is not visited again, so the work has a bound; not
 // with references to groups, whose texts differ from way to way.
@@ -1402,7 +1411,7 @@ proc posix.walk(ref c: posix.Code, ref s: Str, from: i64, goal: i64, whole: Bool
   let words = if whole { i64.shr_u(m * (far - from + 1), 6) + 1 } else { 0 };
   // Three numbers for each thing left to do: the instruction and the place, or -1 less a slot, and what it had.
   loop (
-    stack: vec.Vec(i64) = vec.push(vec.push(vec.new(), c.start), from), seen: vec.Vec(i64) = posix.filled(words, 0),
+    stack: vec.Vec(i64) = vec.push(vec.push(vec.new(i64), c.start), from), seen: vec.Vec(i64) = posix.filled(words, 0),
     slots: vec.Vec(i64) = posix.filled(c.slots, -1), best: i64 = -1, found: vec.Vec(i64) = vec.new()
   ) -> posix.Walked {
     let k = vec.len(stack);
@@ -1478,15 +1487,6 @@ proc posix.walk(ref c: posix.Code, ref s: Str, from: i64, goal: i64, whole: Bool
         continue(stack, seen, slots, best, found)
       }
     }
-  }
-}
-
-// Whether the `n` bytes at `a` are those at `b`.
-fn posix.same(ref s: Str, a: i64, b: i64, n: i64) -> Bool {
-  if 0 <= n && a in 0..=Str.len(s) && b in 0..=Str.len(s) && n <= Str.len(s) - a && n <= Str.len(s) - b {
-    n == 0 || text.common(s, a, s, b, n) == n
-  } else {
-    false
   }
 }
 
@@ -1620,27 +1620,6 @@ fn posix.lacks(ref r: posix.Regex, ref s: Str, from: i64) -> Bool {
   }
 }
 
-proc posix.matches(ref r: posix.Regex, ref s: Str) -> Bool {
-  if r.exact {
-    text.contains(s, r.word)
-  } else if posix.lacks(r, s, 0) {
-    false
-  } else if r.back {
-    match posix.find(r, s, 0) {
-      span(_, _) => true,
-      none => false,
-    }
-  } else {
-    match r.any {
-      dfa(n, rows, ends, s0, _, _, _) => posix.scan_any(n, rows, ends, s, 0, s0),
-      none => match posix.find(r, s, 0) {
-        span(_, _) => true,
-        none => false,
-      },
-    }
-  }
-}
-
 type posix.Span { span(from: i64, to: i64), none }
 
 // The end of the longest match at `at`, or -1.
@@ -1658,6 +1637,25 @@ proc posix.longest(ref r: posix.Regex, ref s: Str, at: i64) -> i64 {
         vec.drop(slots);
         end
       },
+    }
+  }
+}
+
+// The match at the first of the places in `v`, the first of which is the last, where there is one. It frees `v`.
+proc posix.first_of(ref r: posix.Regex, ref s: Str, v: vec.Vec(i64)) -> posix.Span {
+  loop (v: vec.Vec(i64) = v) -> posix.Span {
+    if 0 < vec.len(v) {
+      let taken(v, i) = vec.pop(v);
+      let end = posix.longest(r, s, i);
+      if end < 0 {
+        continue(v)
+      } else {
+        vec.drop(v);
+        break(posix.Span.span(i, end))
+      }
+    } else {
+      vec.drop(v);
+      break(posix.Span.none)
     }
   }
 }
@@ -1692,21 +1690,23 @@ proc posix.find(ref r: posix.Regex, ref s: Str, from: i64) -> posix.Span {
   }
 }
 
-// The match at the first of the places in `v`, the first of which is the last, where there is one. It frees `v`.
-proc posix.first_of(ref r: posix.Regex, ref s: Str, v: vec.Vec(i64)) -> posix.Span {
-  loop (v: vec.Vec(i64) = v) -> posix.Span {
-    if 0 < vec.len(v) {
-      let taken(v, i) = vec.pop(v);
-      let end = posix.longest(r, s, i);
-      if end < 0 {
-        continue(v)
-      } else {
-        vec.drop(v);
-        break(posix.Span.span(i, end))
-      }
-    } else {
-      vec.drop(v);
-      break(posix.Span.none)
+proc posix.matches(ref r: posix.Regex, ref s: Str) -> Bool {
+  if r.exact {
+    text.contains(s, r.word)
+  } else if posix.lacks(r, s, 0) {
+    false
+  } else if r.back {
+    match posix.find(r, s, 0) {
+      span(_, _) => true,
+      none => false,
+    }
+  } else {
+    match r.any {
+      dfa(n, rows, ends, s0, _, _, _) => posix.scan_any(n, rows, ends, s, 0, s0),
+      none => match posix.find(r, s, 0) {
+        span(_, _) => true,
+        none => false,
+      },
     }
   }
 }
@@ -1715,7 +1715,7 @@ proc posix.first_of(ref r: posix.Regex, ref s: Str, v: vec.Vec(i64)) -> posix.Sp
 // took no part. Group 0 is the match.
 proc posix.groups(ref r: posix.Regex, ref s: Str, from: i64, to: i64) -> vec.Vec(i64) {
   if r.groups == 0 {
-    vec.push(vec.push(vec.new(), from), to)
+    vec.push(vec.push(vec.new(i64), from), to)
   } else {
     let walked(_, slots) = posix.walk(r.code, s, from, to, !r.back);
     posix.put(posix.put(slots, 0, from), 1, to)
