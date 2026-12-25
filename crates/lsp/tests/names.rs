@@ -118,11 +118,33 @@ fn variables_have_the_scopes_of_the_compiler() {
                 let from = u.at().start;
                 let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
                 let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
-                let special = special || names.c_word(u).is_some();
+                let special = special || names.c_word(u).is_some() || operation(&names, &u.path);
                 assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
             }
         }
     });
+}
+
+/// Whether `path` is an operation of a service of this text. One without a standard is no global name of the compiler, as
+/// nothing is declared for it: only a proc that `needs` the service can call it.
+fn operation(names: &Names, path: &str) -> bool {
+    names.declared_index(path).is_some_and(|i| names.sites[i].kind == SiteKind::Operation)
+}
+
+#[test]
+fn an_operation_without_a_standard_is_known_where_its_service_is() {
+    let text = "service s.S { take() -> i64, now() -> i64 = time.now }
+proc s.f() -> i64 needs s.S { s.S.take() + s.S.now() + s.S.tak() }
+";
+    let names = Names::of(text.into());
+    let calls: Vec<(&str, bool)> =
+        names.uses.iter().filter(|u| u.path.starts_with("s.S.")).map(|u| (u.path.as_str(), operation(&names, &u.path))).collect();
+    assert_eq!(calls, [("s.S.take", true), ("s.S.now", true), ("s.S.tak", false)]);
+    let mut globals = Globals::with_builtins();
+    let text = "service S { take() -> i64 }\nproc f() -> i64 needs S { S.take() }\n";
+    parse_file(&mut globals, 0, text, &ParseOptions { allow_builtin: true, visible: None }).expect("it parses");
+    assert!(globals.kind("S").is_some() && globals.kind("S.take").is_none());
+    assert!(operation(&Names::of(text.into()), "S.take"));
 }
 
 /// A parameter that comes back from C with something else is also a field of the type of the results. One that comes back
