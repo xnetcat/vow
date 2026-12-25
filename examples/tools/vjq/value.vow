@@ -16,6 +16,18 @@ type value.Made : Own { made(m: value.Memory, v: i64) }
 
 fn value.new(pool: Str) -> value.Memory { value.Memory.memory(pool, vec.new(), vec.new(), 0) }
 
+// `m` with room for `n` numbers on the tape if nothing is on it: for a long text this saves copies while it grows.
+fn value.reserve(m: value.Memory, n: i64) -> value.Memory {
+  let memory(pool, tape, stack, error) = m;
+  let tape = if vec.len(tape) == 0 {
+    let _ = vec.drop(tape);
+    vec.with_capacity(i64, n)
+  } else {
+    tape
+  };
+  value.Memory.memory(pool, tape, stack, error)
+}
+
 fn value.free(m: value.Memory) -> Unit {
   let memory(pool, tape, stack, _) = m;
   let _ = Str.drop(pool);
