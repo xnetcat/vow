@@ -2817,36 +2817,36 @@ fn sort.sorted_by_key(ghost T: Own, v: vec.Vec(T), key: (ref x: T) -> i64) -> so
   ghost let le: sort.Compare(T) = fn(ref x: T, ref y: T) => key(x) <= key(y);
   let done(w, sized, swaps, same, ordered) = sort.run_by(
     sort.theory(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
-      fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => key(vec.at(T, v, i, ilo, ihi))
-        <= key(vec.at(T, v, j, jlo, jhi)),
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      vec.Vec(T), T, fn(u) => vec.len(u), le,
+      fn(u, i, ghost lo, ghost hi) => vec.at(T, u, i, lo, hi),
+      fn(ref u, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => key(vec.at(T, u, i, ilo, ihi))
+        <= key(vec.at(T, u, j, jlo, jhi)),
+      fn(u, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, u, i, j, ilo, ihi, jlo, jhi
       ),
       sort.vec_cells(T, le)
     ),
-    fn(ref v: vec.Vec(T), i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)) => key(
-      vec.at(T, v, i, lo, hi)
+    fn(ref u: vec.Vec(T), i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(u)) => key(
+      vec.at(T, u, i, lo, hi)
     ),
     v, n
   );
   sort.Sorted.sorted(
     T, le, v, w, sized, swaps, same,
     fn(ghost order, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi, ghost ij) => sort.rel_le(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      vec.Vec(T), T, fn(u) => vec.len(u), le,
+      fn(u, k, ghost lo, ghost hi) => vec.at(T, u, k, lo, hi),
+      fn(u, k, m, ghost klo, ghost khi, ghost mlo, ghost mhi) => vec.exchange(
+        T, u, k, m, klo, khi, mlo, mhi
       ),
       w, i, j, ilo, ihi, jlo, jhi, true,
       ordered(
         sort.laws(
-          fn(v: vec.Vec(T), i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)) => vec.at(
-            T, v, i, lo, hi
+          fn(u: vec.Vec(T), k: i64, ghost lo: 0 <= k, ghost hi: k < vec.len(u)) => vec.at(
+            T, u, k, lo, hi
           ),
-          fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-            T, v, i, j, ilo, ihi, jlo, jhi
+          fn(u, k, m, ghost klo, ghost khi, ghost mlo, ghost mhi) => vec.exchange(
+            T, u, k, m, klo, khi, mlo, mhi
           ),
           order
         ),
