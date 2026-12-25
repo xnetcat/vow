@@ -361,6 +361,52 @@ proc main() {
     assert!(text.contains("error[E1041]") && text.contains("needs `U.schema`"), "{text}");
 }
 
+/// The schema has the names that `json` writes, and does not ask for a member that `json` does without. A comment may stand behind an option.
+#[test]
+fn schemas_follow_the_options_of_json() {
+    let dir = TempDir::new("derive-schema");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+type Kind { open @rename(\"is open\"), // Work goes on.
+  closed @rename(\"done \\\"yes\\\"\"), other } derive (json, schema)
+type Job : Own {
+  job(
+    id: i64 @rename(\"jobId\"), // its number
+    note: Str @omit_empty,
+    tries: i64 @default(3) @json.rename(\"max//tries\"), // how often
+    kind: Kind,
+  ) where 0 < id && tries < 10,
+} derive (free, json, schema)
+type Way : Own { by(road: Str) @rename(\"on\"), none } derive (free, json, schema)
+proc main() {
+  print_line(json.to_str(Kind.schema()));
+  print_line(json.to_str(Job.schema()));
+  print_line(json.to_str(Way.schema()));
+  let job = Job.job(1, \"\", 2, Kind.closed, auto);
+  print_line(json.to_str(Job.to_json(job)));
+  Job.free(job);
+  let way = Way.by(\"A 4\");
+  print_line(json.to_str(Way.to_json(way)));
+  Way.free(way)
+}
+";
+    std::fs::write(&file, source).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let want = [
+        r#"{"anyOf":[{"type":"string","enum":["done \"yes\"","other"]},{"type":"string","enum":["is open"],"description":"Work goes on."}]}"#,
+        r#"{"type":"object","properties":{"jobId":{"type":"integer","minimum":1,"description":"its number"},"note":{"type":"string"},"max//tries":{"type":"integer","maximum":9,"description":"how often"},"kind":{"anyOf":[{"type":"string","enum":["done \"yes\"","other"]},{"type":"string","enum":["is open"],"description":"Work goes on."}]}},"required":["jobId","kind"]}"#,
+        r#"{"anyOf":[{"type":"string","enum":["none"]},{"type":"object","properties":{"on":{"type":"object","properties":{"road":{"type":"string"}},"required":["road"]}},"required":["on"]}]}"#,
+        r#"{"jobId":1,"max//tries":2,"kind":"done \"yes\""}"#,
+        r#"{"on":{"road":"A 4"}}"#,
+    ];
+    assert_eq!(o.stdout.lines().collect::<Vec<_>>(), want, "{}", o.stdout);
+    // Without `json` there is no text that the option would be about.
+    std::fs::write(&file, "import \"std/json.vow\";\ntype T { t(x: i64 @rename(\"y\")) } derive (schema)\n").expect("write");
+    let o = vow(&["check", s(&file)]);
+    assert!(o.status == Some(1) && o.stderr.contains("error[E1089]"), "{}", o.stderr);
+}
+
 /// The JSON of a refinement type is that of its value, and so is its schema.
 #[test]
 fn schemas_of_refinements() {

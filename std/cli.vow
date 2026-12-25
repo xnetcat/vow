@@ -1,0 +1,1624 @@
+// A command line from a type: `derive (cli)`. `import "std/cli.vow";`
+//
+//   // Makes pictures smaller.
+//   type Resize : Own {
+//     resize(
+//       input: Str,                                            // The picture.
+//       width: i64 @short("w") @value("PIXELS") @default(640), // The new width.
+//       verbose: Bool @short("v"),                             // Says what it does.
+//     )
+//       where 1 <= width && width <= 10000,
+//   } derive (free, cli)
+//
+//   proc main() -> i64 {
+//     let ok(o) = Resize.read() else { stop(status) => status };
+//     ..
+//   }
+//
+// What has to be there is an argument in its place, and what may be missing is an option `--name`: a `Bool`, an
+// `option.Option` or `option.Owned`, a `vec.Vec`, and what has a `@default`. Each constructor of a type with several is a command,
+// and so is each one of a field whose type is such a type. Comments are the help text, and a condition is tested. There are `--help`,
+// `--version` for a type with `@version`, and `--completions bash`, `zsh` and `fish`. docs/LIBRARY.md has all options.
+//
+// The first half is what the made code calls. The second half is the `derive`.
+
+import "std/args.vow";
+import "std/derive.vow";
+import "std/env.vow";
+import "std/float.vow";
+import "std/io.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- What a command line can be -----
+
+// One option or argument. `values` are all that it can be, with a space after each, or nothing.
+type cli.Item : Own { item(spec: args.Spec, hidden: Bool, env: Str, values: Str) }
+
+// A command: its options and arguments, and the commands in it. `aliases` are other names.
+type cli.Node : Own {
+  node(
+    name: Str, aliases: vec.Vec(Str), about: Str, version: Str, hidden: Bool,
+    items: vec.Vec(cli.Item), subs: vec.Vec(cli.Node)
+  ),
+}
+
+fn cli.free_item(i: cli.Item) -> Unit {
+  let item(spec, _, env, values) = i;
+  let _ = args.free_spec(spec);
+  let _ = Str.drop(env);
+  Str.drop(values)
+}
+
+proc cli.free_node(n: cli.Node) {
+  let node(name, aliases, about, version, _, items, subs) = n;
+  Str.drop(name);
+  vec.free_all(aliases, Str.drop);
+  Str.drop(about);
+  Str.drop(version);
+  vec.free_all(items, cli.free_item);
+  vec.drain(subs, cli.free_node)
+}
+
+// A command without anything in it. `aliases` has spaces between the names.
+proc cli.command(name: Str, ref aliases: Str, about: Str, version: Str, hidden: Bool) -> cli.Node {
+  let others = text.to_vec(text.words(aliases));
+  cli.Node.node(name, others, about, version, hidden, vec.new(), vec.new())
+}
+
+// An item: `flag` has no value, and `positional` no name. `what` stands for the value in the help text, and `preset` says what
+// it is when it is missing.
+fn cli.item(
+  flag: Bool, positional: Bool, name: Str, short: Str, what: Str, help: Str, needed: Bool,
+  many: Bool, preset: option.Owned(Str), hidden: Bool, env: Str, values: Str
+) -> cli.Item {
+  let kind = if flag { args.Kind.flag } else { args.Kind.text };
+  let spec = args.Spec.spec(
+    kind, positional, name, short, what, help, needed, many || flag, preset
+  );
+  cli.Item.item(spec, hidden, env, values)
+}
+
+proc cli.add(n: cli.Node, i: cli.Item) -> cli.Node {
+  let node(name, aliases, about, version, hidden, items, subs) = n;
+  cli.Node.node(name, aliases, about, version, hidden, vec.push(items, i), subs)
+}
+
+proc cli.add_command(n: cli.Node, sub: cli.Node) -> cli.Node {
+  let node(name, aliases, about, version, hidden, items, subs) = n;
+  cli.Node.node(name, aliases, about, version, hidden, items, vec.push(subs, sub))
+}
+
+// `n` with the commands of `other` after its own. They keep their order, since their numbers say which one was given.
+proc cli.adopt(n: cli.Node, other: cli.Node) -> cli.Node {
+  let node(a, b, c, d, _, items, more) = other;
+  cli.free_node(cli.Node.node(a, b, c, d, false, items, vec.new()));
+  let node(name, aliases, about, version, hidden, items, subs) = n;
+  // The last ones of `more` first, and then all of them the other way round.
+  let back = loop (v: vec.Vec(cli.Node) = more, w: vec.Vec(cli.Node) = vec.new()) -> vec.Vec(
+    cli.Node
+  ) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(w, x))
+    } else {
+      vec.free(v);
+      break(w)
+    }
+  };
+  let subs = loop (v: vec.Vec(cli.Node) = back, w: vec.Vec(cli.Node) = subs) -> vec.Vec(cli.Node) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(w, x))
+    } else {
+      vec.free(v);
+      break(w)
+    }
+  };
+  cli.Node.node(name, aliases, about, version, hidden, items, subs)
+}
+
+// ----- Values -----
+
+// What a text is as a value of `T`, or why it is none: `is not a whole number`. A type of your own can be a field of a command
+// line when it has a function `T.cli_value(ref s: Str) -> cli.As(T)`.
+type cli.As(T: Own) : Own { ok(value: T), error(why: Str) } derive (free)
+
+fn cli.str(ref s: Str) -> cli.As(Str) { cli.As.ok(Str.clone(s)) }
+
+fn cli.int(ref s: Str) -> cli.As(i64) {
+  match text.parse_i64(s) {
+    some(n) => cli.As.ok(n),
+    none => cli.As.error("is not a whole number"),
+  }
+}
+
+fn cli.float(ref s: Str) -> cli.As(f64) {
+  match float.parse(s) {
+    some(x) => cli.As.ok(x),
+    none => cli.As.error("is not a number"),
+  }
+}
+
+// What was given: for each item how it is called in a message, how often it was there and with which values. `rest` is the
+// command and what follows it.
+type cli.Got : Own {
+  got(names: vec.Vec(Str), counts: vec.Vec(i64), values: vec.Vec(vec.Vec(Str)), rest: text.List),
+}
+
+proc cli.Got.free(g: cli.Got) {
+  let got(names, counts, values, rest) = g;
+  vec.free_all(names, Str.drop);
+  vec.drop(counts);
+  vec.drain(values, proc(v) => vec.free_all(v, Str.drop));
+  text.drop_list(rest)
+}
+
+fn cli.count(ref g: cli.Got, i: i64) -> i64 {
+  if i in 0..vec.len(g.counts) { g.counts[i] } else { 0 }
+}
+
+// The command that was given, and what follows it.
+proc cli.rest(ref g: cli.Got) -> text.List {
+  loop (i: i64 = 0, l: text.List = text.List.nil) -> text.List {
+    if i < text.length(g.rest) {
+      continue(i + 1, text.List.cons(text.nth(g.rest, i, ""), l))
+    } else {
+      break(text.reverse(l))
+    }
+  }
+}
+
+fn cli.has(ref g: cli.Got, i: i64) -> Bool { 0 < cli.count(g, i) }
+
+fn cli.name(ref g: cli.Got, i: i64) -> Str {
+  if i in 0..vec.len(g.names) { Str.clone(g.names[i]) } else { "" }
+}
+
+// `NAME: "TEXT" WHY`.
+fn cli.unfit(name: Str, ref s: Str, why: Str) -> Str {
+  std.append(Str.push(args.quoted(Str.concat(name, ": "), s), ' '), why)
+}
+
+// The values `all` of item `i`.
+proc cli.each(
+  ghost T: Own, ref g: cli.Got, i: i64, ref all: vec.Vec(Str), read: proc(ref s: Str) -> cli.As(T),
+  free: proc(x: T) -> Unit
+) -> cli.As(vec.Vec(T)) {
+  for s in all with r: cli.As(vec.Vec(T)) = cli.As.ok(vec.new(T)) {
+    match r {
+      error(why) => cli.As.error(why),
+      ok(v) => match read(s) {
+        ok(x) => cli.As.ok(vec.push(v, x)),
+        error(why) => {
+          vec.drain(v, free);
+          break(cli.As.error(cli.unfit(cli.name(g, i), s, why)))
+        },
+      },
+    }
+  }
+}
+
+// Every value of item `i`.
+proc cli.many(
+  ghost T: Own, ref g: cli.Got, i: i64, read: proc(ref s: Str) -> cli.As(T),
+  free: proc(x: T) -> Unit
+) -> cli.As(vec.Vec(T)) {
+  if i in 0..vec.len(g.values) {
+    cli.each(g, i, g.values[i], read, free)
+  } else {
+    cli.As.ok(vec.new(T))
+  }
+}
+
+// The value of item `i`, which has to be there.
+proc cli.one(ghost T: Own, ref g: cli.Got, i: i64, read: proc(ref s: Str) -> cli.As(T)) -> cli.As(
+  T
+) {
+  if i in 0..vec.len(g.values) {
+    if 0 < vec.len(g.values[i]) {
+      match read(g.values[i][0]) {
+        ok(x) => cli.As.ok(x),
+        error(why) => cli.As.error(cli.unfit(cli.name(g, i), g.values[i][0], why)),
+      }
+    } else {
+      cli.As.error(Str.concat(cli.name(g, i), " is missing"))
+    }
+  } else {
+    cli.As.error(Str.concat(cli.name(g, i), " is missing"))
+  }
+}
+
+proc cli.maybe(
+  ghost T: Type, ref g: cli.Got, i: i64, read: proc(ref s: Str) -> cli.As(T)
+) -> cli.As(option.Option(T)) {
+  if cli.has(g, i) {
+    let x = cli.one(T, g, i, read)?;
+    cli.As.ok(option.Option.some(x))
+  } else {
+    cli.As.ok(option.Option.none(T))
+  }
+}
+
+proc cli.maybe_owned(
+  ghost T: Own, ref g: cli.Got, i: i64, read: proc(ref s: Str) -> cli.As(T)
+) -> cli.As(option.Owned(T)) {
+  if cli.has(g, i) {
+    match cli.one(T, g, i, read) {
+      ok(x) => cli.As.ok(option.Owned.some(x)),
+      error(why) => cli.As.error(why),
+    }
+  } else {
+    cli.As.ok(option.Owned.none(T))
+  }
+}
+
+// ----- Help -----
+
+fn cli.clone_spec(ref s: args.Spec) -> args.Spec {
+  let what = Str.clone(s.what);
+  args.Spec.spec(
+    s.kind, s.positional, Str.clone(s.name), Str.clone(s.short), what, Str.clone(s.help), s.needed,
+    s.many, args.preset_of(s)
+  )
+}
+
+// What `--help` shows of the command `n`, which is called as `path`.
+proc cli.help(ref n: cli.Node, ref path: Str) -> Str {
+  let specs = for i in n.items with v: vec.Vec(args.Spec) = vec.new() {
+    if i.hidden {
+      v
+    } else {
+      let s = cli.clone_spec(i.spec);
+      let more = if Str.len(i.values) == 0 {
+        ""
+      } else {
+        let all = text.slice(i.values, 0, Str.len(i.values) - 1);
+        let l = text.split(all, " ");
+        let r = std.append(" One of: ", std.append(text.join(l, ", "), "."));
+        Str.drop(all);
+        text.drop_list(l);
+        r
+      };
+      let more = if Str.len(i.env) == 0 { more } else { std.append(more, $" Also from ${i.env}.") };
+      let help = text.trim(more);
+      Str.drop(more);
+      let help = if Str.len(s.help) == 0 || Str.len(help) == 0 {
+        help
+      } else {
+        std.append(" ", help)
+      };
+      match s {
+        spec(kind, positional, name, short, what, own, needed, many, preset) => vec.push(
+          v,
+          args.Spec.spec(
+            kind, positional, name, short, what, std.append(own, help), needed, many, preset
+          ),
+        ),
+      }
+    }
+  };
+  let commands = 0 < vec.len(n.subs);
+  let r = args.usage(specs, 0, true, args.usage(specs, 0, false, $"Usage: {path} [OPTIONS]"));
+  let r = if commands { Str.concat(r, " COMMAND ..") } else { r };
+  let r = if Str.len(n.about) == 0 {
+    r
+  } else {
+    args.wrapped(Str.concat(r, "\n\n"), n.about, 0, 0, 0)
+  };
+  let margin = for sub in n.subs with m: i64 = args.margin(specs, 0, 14) {
+    let k = args.width(sub.name, 0, 4);
+    if m < k && k <= 30 { k } else { m }
+  };
+  let list = args.entries(specs, 0, true, margin, "");
+  let r = if Str.len(list) == 0 { r } else { Str.concat(Str.concat(r, "\n\nArguments:\n"), list) };
+  let r = if Str.len(list) == 0 { Str.push(r, '\n') } else { r };
+  Str.drop(list);
+  let r = if commands { Str.concat(r, "\nCommands:\n") } else { r };
+  let r = for sub in n.subs with r: Str = r {
+    if sub.hidden { r } else { args.entry(r, Str.clone(sub.name), Str.clone(sub.about), margin) }
+  };
+  let r = args.entries(specs, 0, false, margin, Str.concat(r, "\nOptions:\n"));
+  let h = if args.by_short(specs, 'h', 0) < 0 { "-h, --help" } else { "    --help" };
+  let r = args.entry(r, h, "Shows this text.", margin);
+  let r = if Str.len(n.version) == 0 {
+    r
+  } else {
+    args.entry(r, "    --version", "Shows the version.", margin)
+  };
+  vec.free_all(specs, args.free_spec);
+  r
+}
+
+// ----- Completions -----
+
+// `s` for the inside of single quotes of a shell, in one line. A backslash means something there in fish and in the texts for
+// `_describe` of zsh: only with `exact` it stays.
+fn cli.shell_from(out: Str, ref s: Str, exact: Bool, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = s[i];
+    let out = if c == '\'' {
+      Str.concat(out, "'\\''")
+    } else {
+      text.push_byte(out, if c < 32 || c == 127 || c == '\\' && !exact { ' ' } else { c })
+    };
+    cli.shell_from(out, s, exact, i + 1)
+  } else {
+    out
+  }
+}
+
+fn cli.shell(ref s: Str) -> Str { cli.shell_from("", s, false, 0) }
+
+// The words of `s`, each in single quotes for bash and zsh, which look at nothing in there.
+proc cli.quoted(ref s: Str) -> Str {
+  let words = text.to_vec(text.words(s));
+  let r = for w in words with out: Str = "" {
+    let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
+    std.append(out, $"'{cli.shell_from("", w, true, 0)}'")
+  };
+  vec.free_all(words, Str.drop);
+  r
+}
+
+fn cli.fish_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = s[i];
+    let out = if c == '\'' || c == '\\' { Str.push(out, '\\') } else { out };
+    cli.fish_from(text.push_byte(out, if c < 32 || c == 127 { ' ' } else { c }), s, i + 1)
+  } else {
+    out
+  }
+}
+
+// The words of `s` for `complete -a` of fish. That is a text which fish reads once more, so each word has quotes of its own in it.
+proc cli.fish_words(ref s: Str) -> Str {
+  let words = text.to_vec(text.words(s));
+  let all = for w in words with out: Str = "" {
+    let out = if Str.len(out) == 0 { out } else { Str.push(out, ' ') };
+    std.append(out, $"'{cli.fish_from("", w, 0)}'")
+  };
+  vec.free_all(words, Str.drop);
+  let r = cli.fish_from("", all, 0);
+  Str.drop(all);
+  r
+}
+
+// `each` for `n`, called as `path`, and then for each command in it.
+proc cli.walk(
+  ref n: cli.Node, ref path: Str, out: Str,
+  each: proc(out: Str, ref n: cli.Node, ref path: Str) -> Str
+) -> Str {
+  let out = each(out, n, path);
+  for sub in n.subs with out: Str = out {
+    if sub.hidden {
+      out
+    } else {
+      let p = $"{path} {sub.name}";
+      let out = cli.walk(sub, p, out, each);
+      Str.drop(p);
+      out
+    }
+  }
+}
+
+// The options of `n` that take the next word as their value, each as `one` writes it, for the command `path`.
+proc cli.taking(ref n: cli.Node, ref path: Str, out: Str, one: proc(names: Str) -> Str) -> Str {
+  for i in n.items with out: Str = out {
+    if i.spec.positional || args.flag_kind(i.spec) {
+      out
+    } else {
+      let names = $"'{path} --{i.spec.name}'";
+      let short = if Str.len(i.spec.short) == 0 { "" } else { $"'{path} -{i.spec.short}'" };
+      std.append(std.append(out, one(names)), if Str.len(short) == 0 { short } else { one(short) })
+    }
+  }
+}
+
+// The branches of a `case "$at $word"` that go on to a command, `'git rm'|'git remove') at='git rm';;`, and those that leave out
+// the value of an option.
+proc cli.steps(ref n: cli.Node) -> Str {
+  cli.walk(n, n.name, "", proc(out: Str, ref n: cli.Node, ref path: Str) => {
+    let out = cli.taking(n, path, out, proc(names: Str) => {
+      std.append("      ", std.append(names, ") ((i++));;\n"))
+    });
+    for sub in n.subs with out: Str = out {
+      if sub.hidden {
+        out
+      } else {
+        let out = std.append(out, $"      '{path} {sub.name}'");
+        let out = for a in sub.aliases with out: Str = out { std.append(out, $"|'{path} {a}'") };
+        std.append(out, $") at='{path} {sub.name}';;\n")
+      }
+    }
+  })
+}
+
+// The branches of the same for the options that have a value, with what `each` says about the texts that it can be.
+proc cli.values(ref n: cli.Node, each: proc(ref values: Str) -> Str) -> Str {
+  cli.walk(n, n.name, "", proc(out: Str, ref n: cli.Node, ref path: Str) => {
+    for i in n.items with out: Str = out {
+      if i.spec.positional || i.hidden || args.flag_kind(i.spec) {
+        out
+      } else {
+        let out = std.append(out, $"    '{path} --{i.spec.name}'");
+        let out = if Str.len(i.spec.short) == 0 {
+          out
+        } else {
+          std.append(out, $"|'{path} -{i.spec.short}'")
+        };
+        let known = cli.quoted(i.values);
+        let out = std.append(Str.concat(out, ") "), each(known));
+        Str.drop(known);
+        Str.concat(out, ";;\n")
+      }
+    }
+  })
+}
+
+// What can stand at each command, as `one` writes a name and what it is for.
+proc cli.words(ref n: cli.Node, one: proc(name: Str, ref about: Str) -> Str) -> Str {
+  cli.walk(n, n.name, "", proc(out: Str, ref n: cli.Node, ref path: Str) => {
+    let out = std.append(out, $"    '{path}') found=(");
+    let out = for sub in n.subs with out: Str = out {
+      if sub.hidden { out } else { std.append(out, one(Str.clone(sub.name), sub.about)) }
+    };
+    let out = for i in n.items with out: Str = out {
+      if i.spec.positional || i.hidden {
+        out
+      } else {
+        let out = std.append(out, one($"--{i.spec.name}", i.spec.help));
+        if Str.len(i.spec.short) == 0 {
+          out
+        } else {
+          std.append(out, one($"-{i.spec.short}", i.spec.help))
+        }
+      }
+    };
+    Str.concat(std.append(out, one("--help", "Shows this text.")), " );;\n")
+  })
+}
+
+proc cli.bash(ref n: cli.Node, ref f: Str) -> Str {
+  let steps = cli.steps(n);
+  let values = cli.values(n, proc(ref v: Str) => $"found=({v})");
+  let words = cli.words(n, proc(name: Str, ref about: Str) => std.append(" ", name));
+  let r = $"""
+  # Completions of {n.name} for bash: eval "$({n.name} --completions bash)"
+  {f}() {{
+    local at='{n.name}' cur="${{COMP_WORDS[COMP_CWORD]}}" before="${{COMP_WORDS[COMP_CWORD-1]}}" i found=()
+    for ((i = 1; i < COMP_CWORD; i++)); do
+      case "$at ${{COMP_WORDS[i]}}" in
+  {steps}      *) ;;
+      esac
+    done
+    case "$at $before" in
+  {values}    *) case "$at" in
+  {words}    esac;;
+    esac
+    COMPREPLY=()
+    for i in "${{found[@]}}"; do
+      if [[ $i == "$cur"* ]]; then
+        printf -v i %q "$i"
+        COMPREPLY+=("$i")
+      fi
+    done
+  }}
+  complete -o default -F {f} {n.name}
+
+  """;
+  Str.drop(steps);
+  Str.drop(values);
+  Str.drop(words);
+  r
+}
+
+proc cli.zsh(ref n: cli.Node, ref f: Str) -> Str {
+  let steps = cli.steps(n);
+  let values = cli.values(n, proc(ref v: Str) => $"found=({v}); value=1");
+  let words = cli.words(n, proc(name: Str, ref about: Str) => {
+    let s = cli.shell(about);
+    let r = $" '{name}:{s}'";
+    Str.drop(name);
+    Str.drop(s);
+    r
+  });
+  let r = $"""
+  #compdef {n.name}
+  # Completions of {n.name} for zsh, after compinit: eval "$({n.name} --completions zsh)"
+  {f}() {{
+    local at='{n.name}' before="${{words[CURRENT-1]}}" i value=
+    local -a found
+    for ((i = 2; i < CURRENT; i++)); do
+      case "$at ${{words[i]}}" in
+  {steps}      *) ;;
+      esac
+    done
+    case "$at $before" in
+  {values}    *) case "$at" in
+  {words}    esac;;
+    esac
+    if [[ -n $value ]]; then
+      (( ${{#found}} )) && compadd -a found || _files
+    else
+      _describe '{n.name}' found || _files
+    fi
+  }}
+  compdef {f} {n.name}
+
+  """;
+  Str.drop(steps);
+  Str.drop(values);
+  Str.drop(words);
+  r
+}
+
+proc cli.fish_option(ref program: Str, ref f: Str, ref path: Str, ref i: cli.Item) -> Str {
+  let help = cli.shell(i.spec.help);
+  let known = cli.fish_words(i.values);
+  let r = $"complete -c {program} -n \"{f}_at '{path}'\" -l {i.spec.name}";
+  let r = if Str.len(i.spec.short) == 0 { r } else { std.append(r, $" -s {i.spec.short}") };
+  let r = if args.flag_kind(i.spec) {
+    r
+  } else if Str.len(known) == 0 {
+    Str.concat(r, " -r")
+  } else {
+    std.append(r, $" -x -a '{known}'")
+  };
+  let r = std.append(r, $" -d '{help}'\n");
+  Str.drop(help);
+  Str.drop(known);
+  r
+}
+
+proc cli.fish(ref n: cli.Node, ref f: Str) -> Str {
+  let steps = cli.walk(n, n.name, "", proc(out: Str, ref n: cli.Node, ref path: Str) => {
+    let out = cli.taking(n, path, out, proc(names: Str) => {
+      std.append("      case ", std.append(names, "\n        set skip 1\n"))
+    });
+    for sub in n.subs with out: Str = out {
+      if sub.hidden {
+        out
+      } else {
+        let out = std.append(out, $"      case '{path} {sub.name}'");
+        let out = for a in sub.aliases with out: Str = out { std.append(out, $" '{path} {a}'") };
+        std.append(out, $"\n        set at '{path} {sub.name}'\n")
+      }
+    }
+  });
+  let lines = cli.walk(n, n.name, "", proc(out: Str, ref m: cli.Node, ref path: Str) => {
+    let out = for sub in m.subs with out: Str = out {
+      if sub.hidden {
+        out
+      } else {
+        let about = cli.shell(sub.about);
+        let out = std.append(
+          out, $"complete -c {n.name} -n \"{f}_at '{path}'\" -f -a {sub.name} -d '{about}'\n"
+        );
+        Str.drop(about);
+        out
+      }
+    };
+    for i in m.items with out: Str = out {
+      if i.spec.positional || i.hidden {
+        out
+      } else {
+        std.append(out, cli.fish_option(n.name, f, path, i))
+      }
+    }
+  });
+  let r = $"""
+  # Completions of {n.name} for fish: {n.name} --completions fish | source
+  function {f}_at
+    set -l at '{n.name}'
+    set -l skip 0
+    for word in (commandline -opc)[2..-1]
+      if test $skip = 1
+        set skip 0
+        continue
+      end
+      switch "$at $word"
+  {steps}    end
+    end
+    test "$at" = "$argv[1]"
+  end
+  complete -c {n.name} -l help -s h -d 'Shows this text.'
+  {lines}
+  """;
+  Str.drop(steps);
+  Str.drop(lines);
+  r
+}
+
+// The text of completions for `shell`, which is `bash`, `zsh` or `fish`.
+proc cli.completions(ref n: cli.Node, ref shell: Str) -> cli.As(Str) {
+  let f = for i in 0..Str.len(n.name) with f: Str = "_" {
+    text.push_byte(f, if n.name[i] == '-' { '_' } else { n.name[i] })
+  };
+  let r = match shell {
+    "bash" => cli.As.ok(cli.bash(n, f)),
+    "zsh" => cli.As.ok(cli.zsh(n, f)),
+    "fish" => cli.As.ok(cli.fish(n, f)),
+    _ => cli.As.error("is no shell with completions: there are bash, zsh and fish"),
+  };
+  Str.drop(f);
+  r
+}
+
+// ----- Reading -----
+
+// What came of a command line: a value, a text to show instead, or what is wrong, in one line without its end.
+type cli.Parsed(T: Own) : Own { ok(value: T), help(text: Str), error(why: Str) } derive (free)
+
+// The same for `main`: a value, or the status to end with, after everything was said.
+type cli.Read(T: Own) : Own { ok(value: T), stop(status: i64) } derive (free)
+
+// The items for `args.parse`, which looks at names and forms alone: what is missing is found out later, since it may be in the
+// environment.
+proc cli.program(ref items: vec.Vec(cli.Item), ref path: Str) -> args.Program {
+  let specs = for i in items with v: vec.Vec(args.Spec) = vec.new() {
+    let spec = cli.clone_spec(i.spec) with { needed = false };
+    match spec {
+      spec(kind, positional, name, short, what, help, needed, many, preset) => {
+        let _ = option.free(preset, Str.drop);
+        let none = option.Owned.none(Str);
+        vec.push(v, args.Spec.spec(kind, positional, name, short, what, help, needed, many, none))
+      },
+    }
+  };
+  args.Program.program(Str.clone(path), "", specs)
+}
+
+// Whether the last of the letters in `a`, from byte `j` on, is an option that takes the next argument as its value.
+fn cli.takes_next(ref v: vec.Vec(args.Spec), ref a: Str, j: i64) -> Bool
+  where 0 <= j decreases Str.len(a) - j {
+  if j < Str.len(a) {
+    let i = args.by_short(v, a[j], 0);
+    if 0 <= i && !args.is_flag(v, i) { j == Str.len(a) - 1 } else { cli.takes_next(v, a, j + 1) }
+  } else {
+    false
+  }
+}
+
+type cli.Parts : Own { parts(before: text.List, rest: text.List) }
+
+// `l` up to the first argument that is no option and no value of one, which is a command, and the rest from there.
+proc cli.split(ref v: vec.Vec(args.Spec), l: text.List) -> cli.Parts {
+  loop (l: text.List = l, before: text.List = text.List.nil, value: Bool = false) -> cli.Parts {
+    match l {
+      nil => break(cli.Parts.parts(text.reverse(before), text.List.nil)),
+      cons(a, rest) => {
+        if value {
+          continue(rest, text.List.cons(a, before), false)
+        } else if !args.is_option(a) {
+          break(cli.Parts.parts(text.reverse(before), text.List.cons(a, rest)))
+        } else {
+          let next = if text.byte_at(a, 1) == '-' {
+            let name = text.slice(a, 2, Str.len(a));
+            let i = args.by_name(v, name, 0);
+            Str.drop(name);
+            0 <= i && !args.is_flag(v, i)
+          } else {
+            cli.takes_next(v, a, 1)
+          };
+          continue(rest, text.List.cons(a, before), next)
+        }
+      },
+    }
+  }
+}
+
+// The value of the environment variable `name`, if it is there and not empty.
+proc cli.from_env(ref name: Str) -> option.Owned(Str) {
+  if Str.len(name) == 0 {
+    option.Owned.none()
+  } else {
+    match env.var(name) {
+      value(s) => if Str.len(s) == 0 {
+        Str.drop(s);
+        option.Owned.none()
+      } else {
+        option.Owned.some(s)
+      },
+      missing => option.Owned.none(),
+      error(_) => option.Owned.none(),
+    }
+  }
+}
+
+proc cli.collect(ref n: cli.Node, r: args.Result, rest: text.List) -> cli.Got {
+  let result(all) = r;
+  let start = cli.Got.got(vec.new(Str), vec.new(i64), vec.new(vec.Vec(Str)), rest);
+  let g = for i in 0..vec.len(n.items) with g: cli.Got = start {
+    let got(names, counts, values, rest) = g;
+    let shown = args.name_of(n.items[i].spec);
+    let count = args.count_at(all, i);
+    let own = if i < vec.len(all) { vec.clone(all[i].values, Str.clone) } else { vec.new(Str) };
+    if count == 0 {
+      match cli.from_env(n.items[i].env) {
+        none => cli.Got.got(
+          vec.push(names, shown), vec.push(counts, 0), vec.push(values, own), rest
+        ),
+        some(s) => {
+          let on = !(args.flag_kind(n.items[i].spec) && (s == "0" || s == "false"));
+          let shown = std.append(
+            std.append(shown, " (from "), Str.concat(Str.clone(n.items[i].env), ")")
+          );
+          let count = if on { 1 } else { 0 };
+          cli.Got.got(
+            vec.push(names, shown), vec.push(counts, count), vec.push(values, vec.push(own, s)),
+            rest
+          )
+        },
+      }
+    } else {
+      cli.Got.got(vec.push(names, shown), vec.push(counts, count), vec.push(values, own), rest)
+    }
+  };
+  vec.free_all(all, args.free_got);
+  g
+}
+
+// Reads the options and arguments of the command `n`, which was called as `path`.
+proc cli.read(ref n: cli.Node, ref path: Str, l: text.List) -> cli.Parsed(cli.Got) {
+  let p = cli.program(n.items, path);
+  let parts(own, rest) = if 0 < vec.len(n.subs) {
+    cli.split(p.specs, l)
+  } else {
+    cli.Parts.parts(l, text.List.nil)
+  };
+  let r = args.parse(p, own);
+  args.free(p);
+  match r {
+    ok(r) => cli.Parsed.ok(cli.collect(n, r, rest)),
+    help(s) => {
+      Str.drop(s);
+      text.drop_list(rest);
+      cli.Parsed.help(cli.help(n, path))
+    },
+    error(s) => {
+      text.drop_list(rest);
+      cli.Parsed.error(s)
+    },
+  }
+}
+
+// The command with the number `i`, how it was called, and its arguments.
+type cli.Chosen : Own { chosen(i: i64, path: Str, rest: text.List) }
+
+proc cli.is_called(ref n: cli.Node, ref s: Str) -> Bool {
+  for a in n.aliases with r: Bool = n.name == s { r || a == s }
+}
+
+// Which command of `n` the first of `l` is.
+proc cli.choose(ref n: cli.Node, ref path: Str, l: text.List) -> cli.Parsed(cli.Chosen) {
+  match l {
+    nil => cli.Parsed.error("a command is missing"),
+    cons(a, rest) => {
+      let i = for i in 0..vec.len(n.subs) with found: i64 = -1 {
+        if cli.is_called(n.subs[i], a) { break(i) } else { found }
+      };
+      if i in 0..vec.len(n.subs) {
+        Str.drop(a);
+        cli.Parsed.ok(cli.Chosen.chosen(i, $"{path} {n.subs[i].name}", rest))
+      } else {
+        text.drop_list(rest);
+        if a == "--help" || a == "-h" {
+          Str.drop(a);
+          cli.Parsed.help(cli.help(n, path))
+        } else {
+          let near = for sub in n.subs with near: Str = "" {
+            if Str.len(near) == 0 && !sub.hidden && args.is_near(sub.name, a) {
+              std.append(near, $", did you mean `{sub.name}`?")
+            } else {
+              near
+            }
+          };
+          let what = if args.is_option(a) { "unknown option " } else { "unknown command " };
+          let why = std.append(args.quoted(what, a), near);
+          Str.drop(a);
+          cli.Parsed.error(why)
+        }
+      }
+    },
+  }
+}
+
+// For a number that no command has.
+proc cli.none(ghost T: Own, l: text.List) -> cli.Parsed(T) {
+  text.drop_list(l);
+  cli.Parsed.error("a command is missing")
+}
+
+// What `--version` and `--completions SHELL` ask for as the first argument, or `l` itself.
+proc cli.first(ref n: cli.Node, l: text.List) -> cli.Parsed(text.List) {
+  match l {
+    nil => cli.Parsed.ok(text.List.nil),
+    cons(a, rest) => {
+      if a == "--version" && Str.len(n.version) != 0 {
+        Str.drop(a);
+        text.drop_list(rest);
+        cli.Parsed.help($"{n.name} {n.version}\n")
+      } else if a == "--completions" {
+        Str.drop(a);
+        let shell = text.nth(rest, 0, "");
+        text.drop_list(rest);
+        let r = match cli.completions(n, shell) {
+          ok(s) => cli.Parsed.help(text.List, s),
+          error(why) => cli.Parsed.error(text.List, cli.unfit("--completions", shell, why)),
+        };
+        Str.drop(shell);
+        r
+      } else {
+        cli.Parsed.ok(text.List.cons(a, rest))
+      }
+    },
+  }
+}
+
+// How the command that `l` gives to `n` is called, as far as there is one: `git remote rm`.
+proc cli.called(ref n: cli.Node, path: Str, l: text.List) -> Str {
+  let p = cli.program(n.items, path);
+  let parts(own, rest) = cli.split(p.specs, l);
+  args.free(p);
+  text.drop_list(own);
+  let first = text.nth(rest, 0, "");
+  let after = match rest {
+    nil => text.List.nil,
+    cons(a, more) => {
+      Str.drop(a);
+      more
+    },
+  };
+  let i = for i in 0..vec.len(n.subs) with found: i64 = -1 {
+    if cli.is_called(n.subs[i], first) { break(i) } else { found }
+  };
+  Str.drop(first);
+  if i in 0..vec.len(n.subs) {
+    cli.called(n.subs[i], std.append(path, $" {n.subs[i].name}"), after)
+  } else {
+    text.drop_list(after);
+    path
+  }
+}
+
+// Reads the arguments of this program, which `n` describes, with `parse`, and says what has to be said: help on the standard output, and what is
+// wrong on the standard error.
+proc cli.run(ghost T: Own, n: cli.Node, parse: proc(l: text.List) -> cli.Parsed(T)) -> cli.Read(T) {
+  let name = Str.clone(n.name);
+  let r = match env.args() {
+    error(code) => {
+      io.eprint_line(std.append(Str.concat(name, ": "), io.message(code)));
+      cli.Read.stop(1)
+    },
+    ok(l) => match parse(l) {
+      ok(x) => {
+        Str.drop(name);
+        cli.Read.ok(x)
+      },
+      help(s) => {
+        Str.drop(name);
+        std.print(s);
+        cli.Read.stop(0)
+      },
+      error(why) => {
+        let name = match env.args() {
+          ok(l) => cli.called(n, name, l),
+          error(code) => name,
+        };
+        io.eprint_line(std.append($"{name}: ", why));
+        io.eprint_line($"`{name} --help` shows how it is used");
+        Str.drop(name);
+        cli.Read.stop(2)
+      },
+    },
+  };
+  cli.free_node(n);
+  r
+}
+
+// ----- The derive -----
+
+fn cli.is_upper(b: i64) -> Bool { b in 'A'..='Z' }
+
+// `s` from byte `i` on as it is written in a command line: `dry_run` is `dry-run`, and `BigTool` is `big-tool`.
+fn cli.dashed_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = s[i];
+    let out = if cli.is_upper(c) && 0 < Str.len(out) && !cli.is_upper(text.byte_at(s, i - 1)) {
+      Str.push(out, '-')
+    } else {
+      out
+    };
+    cli.dashed_from(text.push_byte(out, if c == '_' { '-' } else { text.lower_byte(c) }), s, i + 1)
+  } else {
+    out
+  }
+}
+
+// The same for the last part of a name with dots.
+fn cli.dashed(ref s: Str, from: i64) -> Str where 0 <= from decreases Str.len(s) - from {
+  match text.find_byte(s, '.', from) {
+    some(i) => if from <= i && i < Str.len(s) { cli.dashed(s, i + 1) } else { "" },
+    none => cli.dashed_from("", s, from),
+  }
+}
+
+// `s` in one line.
+proc cli.line(ref s: Str) -> Str {
+  for i in 0..Str.len(s) with out: Str = "" {
+    text.push_byte(out, if s[i] < 32 { ' ' } else { s[i] })
+  }
+}
+
+// A literal of `s`.
+fn cli.literal(s: Str) -> Str {
+  let r = derive.quote(s);
+  let _ = Str.drop(s);
+  r
+}
+
+// The name of what has these options and is called `name` in the type.
+proc cli.outer(ref attrs: vec.Vec(derive.Attr), ref name: Str) -> Str {
+  let other = cli.dashed(name, 0);
+  let r = derive.value(attrs, "name", other);
+  Str.drop(other);
+  r
+}
+
+proc cli.is_name(ref s: Str) -> Bool {
+  for i in 0..Str.len(s) with r: Bool = 0 < Str.len(s) && s != "help" {
+    let c = s[i];
+    r && (derive.is_word(c) || (c == '-' || c == '.') && 0 < i)
+  }
+}
+
+// How a value of a type is read: the function, the one that frees it or nothing, and what gives the texts that it can be.
+type cli.Way : Own { way(read: Str, drop: Str, values: Str), bad(why: Str) }
+
+proc cli.way(ref d: derive.Data, ref t: derive.Term) -> cli.Way {
+  match t.name {
+    "i64" => cli.Way.way("cli.int", "", "\"\""),
+    "f64" => cli.Way.way("cli.float", "", "\"\""),
+    "Str" => cli.Way.way("cli.str", "Str.drop", "\"\""),
+    _ => if !derive.can(d, t.name, "cli_value") || 0 < vec.len(t.args) {
+      cli.Way.bad(
+        $"a value of `{t.text}` cannot be read from a command line: write `cli` in the `derive` of the type, or a `fn {t.name}.cli_value(ref s: Str) -> cli.As({t.name})`",
+      )
+    } else if t.owned && !derive.can(d, t.name, "free") {
+      cli.Way.bad($"`{t.name}` has no `free`: write it in the `derive` of the type")
+    } else {
+      cli.Way.way(
+        $"{t.name}.cli_value", if t.owned { $"{t.name}.free" } else { "" },
+        if derive.can(d, t.name, "cli_values") { $"{t.name}.cli_values()" } else { "\"\"" }
+      )
+    },
+  }
+}
+
+// What a field is: a `Bool`, how often an option is there, one value, one that may be missing, any number of them, or a command.
+type cli.Form { flag, count, one, maybe, maybe_owned, many, command } derive (eq)
+
+type cli.Plan : Own { plan(form: cli.Form, ty: Str, way: cli.Way) }
+
+proc cli.plan(ref d: derive.Data, ref f: derive.Field) -> cli.Plan {
+  let none = cli.Way.way("", "", "\"\"");
+  let form = match f.ty.name {
+    "Bool" => cli.Form.flag,
+    "option.Option" => cli.Form.maybe,
+    "option.Owned" => cli.Form.maybe_owned,
+    "vec.Vec" => cli.Form.many,
+    "i64" => if derive.has(f.attrs, "count") { cli.Form.count } else { cli.Form.one },
+    _ => if derive.can(d, f.ty.name, "cli_commands")
+      && (derive.has(f.attrs, "command") || !derive.can(d, f.ty.name, "cli_value")) {
+      cli.Form.command
+    } else {
+      cli.Form.one
+    },
+  };
+  let inner = form == cli.Form.maybe || form == cli.Form.maybe_owned || form == cli.Form.many;
+  if form == cli.Form.flag || form == cli.Form.count || form == cli.Form.command {
+    cli.Plan.plan(form, Str.clone(f.ty.text), none)
+  } else {
+    match none {
+      way(a, b, c) => {
+        Str.drop(a);
+        Str.drop(b);
+        Str.drop(c)
+      },
+      bad(s) => Str.drop(s),
+    }
+    if inner && 0 < vec.len(f.ty.args) {
+      cli.Plan.plan(form, Str.clone(f.ty.args[0].text), cli.way(d, f.ty.args[0]))
+    } else {
+      cli.Plan.plan(form, Str.clone(f.ty.text), cli.way(d, f.ty))
+    }
+  }
+}
+
+// The names of the variables of the made code beside those of the fields, which are read into `x0`, `x1` and so on: a default
+// value may mean something outside by the name of a field.
+type cli.Names : Own { names(node: Str, path: Str, got: Str, list: Str) } derive (free)
+
+// What is made for the fields so far. `late` is 1 after an argument that may be missing, and 2 after one that takes all that are
+// left. `why` is what is wrong, at `at`.
+type cli.Making : Own {
+  making(items: Str, reads: Str, named: Str, drops: Str, call: Str, late: i64, at: i64, why: Str),
+}
+
+proc cli.option_name(ref f: derive.Field) -> Str {
+  let name = cli.outer(f.attrs, f.name);
+  let preset = derive.code(f.attrs, "default", "");
+  let r = if f.ty.name == "Bool" && preset == "true" {
+    std.append("no-", Str.clone(name))
+  } else {
+    Str.clone(name)
+  };
+  Str.drop(name);
+  Str.drop(preset);
+  r
+}
+
+fn cli.upper_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    cli.upper_from(text.push_byte(out, if s[i] in 'a'..='z' { s[i] - 32 } else { s[i] }), s, i + 1)
+  } else {
+    out
+  }
+}
+
+// What the help text says about `@default(..)`: the text itself, or the last part of `Color.red`.
+proc cli.shown_default(ref attrs: vec.Vec(derive.Attr)) -> Str {
+  let i = derive.find_from(attrs, "default", 0);
+  if i in 0..vec.len(attrs) {
+    if 0 < vec.len(attrs[i].args) {
+      // A constructor alone is a choice, and is shown as it is given.
+      if attrs[i].args[0].kind == derive.Kind.other || 0 < vec.len(attrs[i].args[0].args) {
+        Str.clone(attrs[i].args[0].text)
+      } else if attrs[i].args[0].kind == derive.Kind.text {
+        derive.quote(attrs[i].args[0].name)
+      } else if attrs[i].args[0].kind == derive.Kind.name {
+        cli.dashed(attrs[i].args[0].name, 0)
+      } else {
+        Str.clone(attrs[i].args[0].name)
+      }
+    } else {
+      ""
+    }
+  } else {
+    ""
+  }
+}
+
+// What is wrong with field `j` of `c`, as far as the other fields and its options say it, or nothing.
+proc cli.trouble(
+  ref c: derive.Ctor, ref f: derive.Field, j: i64, positional: Bool, form: cli.Form, late: i64
+) -> Str {
+  let name = cli.option_name(f);
+  let short = derive.value(f.attrs, "short", "");
+  let twice = for g in c.fields with r: i64 = -1 {
+    let other = cli.option_name(g);
+    let letter = derive.value(g.attrs, "short", "");
+    let same = g.at < f.at && (other == name || 0 < Str.len(short) && letter == short);
+    Str.drop(other);
+    Str.drop(letter);
+    if same { break(1) } else { r }
+  };
+  let has_default = derive.has(f.attrs, "default");
+  let preset = derive.code(f.attrs, "default", "true");
+  let why = if f.erased {
+    "a ghost field cannot come from a command line"
+  } else if 0 <= twice {
+    $"the option `--{name}` or its letter is there twice"
+  } else if !cli.is_name(name) {
+    $"no option can be called `--{name}`"
+  } else if derive.has(f.attrs, "short")
+    && (Str.len(short) != 1 || !derive.is_word(text.byte_at(short, 0))) {
+    "`@short` takes one letter"
+  } else if form == cli.Form.command && (j != vec.len(c.fields) - 1 || positional) {
+    "a field with commands is the last one, and all before it are options"
+  } else if positional && (form == cli.Form.flag || form == cli.Form.count) {
+    "this can only be an option"
+  } else if positional && late == 2 {
+    "it follows a field that takes all arguments that are left"
+  } else if positional && late == 1 && form == cli.Form.one && !has_default {
+    "it has to be there, but follows an argument that may be missing"
+  } else if has_default && form == cli.Form.flag && preset != "true" && preset != "false" {
+    "the default of a `Bool` is `true` or `false`"
+  } else if has_default && form != cli.Form.flag && form != cli.Form.one {
+    "`@default` is for a field with one value that has to be there"
+  } else {
+    ""
+  };
+  Str.drop(preset);
+  Str.drop(name);
+  Str.drop(short);
+  why
+}
+
+// `m` with field `j` of `c`.
+proc cli.field(
+  ref d: derive.Data, ref c: derive.Ctor, ref f: derive.Field, j: i64, ref v: cli.Names,
+  m: cli.Making
+) -> cli.Making {
+  let making(items, reads, named, drops, call, late, at, old) = m;
+  let plan(form, ty, way) = cli.plan(d, f);
+  let has_default = derive.has(f.attrs, "default");
+  let needed = form == cli.Form.one && !has_default;
+  let positional = derive.has(f.attrs, "arg")
+    || needed && !derive.has(f.attrs, "option") && !derive.has(f.attrs, "short")
+      && !derive.has(f.attrs, "name");
+  let why = if 0 < Str.len(old) {
+    old
+  } else {
+    Str.drop(old);
+    cli.trouble(c, f, j, positional, form, late)
+  };
+  let at = if at == 0 && 0 < Str.len(why) { f.at } else { at };
+  let after = if positional && form == cli.Form.many {
+    2
+  } else if positional && !needed {
+    std.max(late, 1)
+  } else {
+    late
+  };
+  match way {
+    bad(more) => {
+      Str.drop(ty);
+      let at = if Str.len(why) == 0 { f.at } else { at };
+      let why = if Str.len(why) == 0 {
+        Str.drop(why);
+        more
+      } else {
+        Str.drop(more);
+        why
+      };
+      cli.Making.making(items, reads, named, drops, call, after, at, why)
+    },
+    way(read, drop, values) => {
+      let x0 = derive.fresh(d, $"x{j}");
+      // The condition knows the fields by their names.
+      let x = if derive.mentions(c.fact, f.name) { Str.clone(f.name) } else { Str.clone(x0) };
+      let flag = form == cli.Form.flag || form == cli.Form.count;
+      let items = if form == cli.Form.command {
+        std.append(items, $"  let {v.node} = cli.adopt({v.node}, {ty}.cli_node(\"\"));\n")
+      } else {
+        let quoted = cli.literal(cli.option_name(f));
+        let short = cli.literal(derive.value(f.attrs, "short", ""));
+        let named = derive.value(f.attrs, "name", f.name);
+        let upper = cli.upper_from("", named, 0);
+        Str.drop(named);
+        let what = cli.literal(derive.value(f.attrs, "value", upper));
+        let help = cli.literal(cli.line(f.doc));
+        let env = cli.literal(derive.value(f.attrs, "env", ""));
+        let preset = if has_default && !flag {
+          let s = cli.literal(cli.shown_default(f.attrs));
+          let r = $"option.Owned.some({s})";
+          Str.drop(s);
+          r
+        } else {
+          "option.Owned.none(Str)"
+        };
+        let hidden = derive.has(f.attrs, "hidden");
+        let r = $"  let {v.node} = cli.add(\n    {v.node},\n    cli.item(\n      {flag}, {positional}, {quoted}, {short}, {what}, {help}, {needed}, {form == cli.Form.many}, {preset}, {hidden}, {env}, {values}\n    )\n  );\n";
+        Str.drop(quoted);
+        Str.drop(short);
+        Str.drop(upper);
+        Str.drop(what);
+        Str.drop(help);
+        Str.drop(env);
+        Str.drop(preset);
+        std.append(items, r)
+      };
+      let free = if Str.len(drop) == 0 { "Unit.unit" } else { $"{drop}(it)" };
+      let from = match form {
+        flag => {
+          let preset = derive.code(f.attrs, "default", "false");
+          let r = $"{if preset == "true" { "!" } else { "" }}cli.has({v.got}, {j})";
+          Str.drop(preset);
+          r
+        },
+        count => $"cli.count({v.got}, {j})",
+        one => if has_default {
+          let preset = derive.code(f.attrs, "default", "");
+          let r = $"(if cli.has({v.got}, {j}) {{ cli.one({ty}, {v.got}, {j}, {read}) }} else {{ cli.As.ok({ty}, {preset}) }})?";
+          Str.drop(preset);
+          r
+        } else {
+          $"cli.one({ty}, {v.got}, {j}, {read})?"
+        },
+        maybe => $"cli.maybe({ty}, {v.got}, {j}, {read})?",
+        maybe_owned => $"cli.maybe_owned({ty}, {v.got}, {j}, {read})?",
+        many => $"cli.many({ty}, {v.got}, {j}, {read}, proc(it: {ty}) => {free})?",
+        command => $"{ty}.cli_parse({v.node}, {v.path}, cli.rest({v.got}))?",
+      };
+      let reads = std.append(reads, $"  let {x0} = {from};\n");
+      let named = if x == x0 { named } else { std.append(named, $"  let {x} = {x0};\n") };
+      let drops = match form {
+        one => if Str.len(drop) == 0 { drops } else { std.append(drops, $"    {drop}({x});\n") },
+        maybe_owned => std.append(
+          drops, $"    match {x} {{ none => Unit.unit, some(it) => {free} }};\n"
+        ),
+        many => if Str.len(drop) == 0 {
+          std.append(drops, $"    vec.drop({x});\n")
+        } else {
+          std.append(drops, $"    vec.drain({x}, proc(it: {ty}) => {free});\n")
+        },
+        command => if f.ty.owned { std.append(drops, $"    {ty}.free({x});\n") } else { drops },
+        _ => drops,
+      };
+      // Only a value that is owned has moved.
+      let arg = if f.ty.owned {
+        Str.drop(x0);
+        x
+      } else {
+        Str.drop(x);
+        x0
+      };
+      let call = if Str.len(call) == 0 {
+        std.append(call, arg)
+      } else {
+        std.append(Str.concat(call, ", "), arg)
+      };
+      Str.drop(from);
+      Str.drop(free);
+      Str.drop(read);
+      Str.drop(drop);
+      Str.drop(values);
+      Str.drop(ty);
+      cli.Making.making(items, reads, named, drops, call, after, at, why)
+    },
+  }
+}
+
+// What was made, or what is wrong.
+type cli.Half : Own { half(code: Str), fault(at: i64, why: Str) }
+
+// The two functions for the constructor `c`, whose names end with `suffix`: what it can have, and how it is read.
+proc cli.ctor(
+  ref d: derive.Data, ref c: derive.Ctor, ref suffix: Str, head: Str, ref v: cli.Names
+) -> cli.Half {
+  let start = cli.Making.making("", "", "", "", "", 0, 0, "");
+  let made = for j in 0..vec.len(c.fields) with m: cli.Making = start {
+    cli.field(d, c, c.fields[j], j, v, m)
+  };
+  let making(items, reads, named, drops, call, _, at, why) = made;
+  let reads = std.append(reads, named);
+  if 0 < Str.len(why) {
+    Str.drop(items);
+    Str.drop(reads);
+    Str.drop(drops);
+    Str.drop(call);
+    Str.drop(head);
+    cli.Half.fault(at, why)
+  } else {
+    Str.drop(why);
+    let value = if vec.len(c.fields) == 0 {
+      $"{d.name}.{c.name}"
+    } else {
+      $"{d.name}.{c.name}({call})"
+    };
+    let end = if Str.len(c.fact) == 0 {
+      $"  cli.Parsed.ok({d.name}, {value})\n"
+    } else {
+      let why = derive.broken(c.fact);
+      let r = $"  if {c.fact} {{\n    cli.Parsed.ok({d.name}, {value})\n  }} else {{\n    let {v.list} = {why};\n{drops}    cli.Parsed.error({d.name}, std.append(\"this does not hold: \", {v.list}))\n  }}\n";
+      Str.drop(why);
+      r
+    };
+    // The names of the functions end before their parameters.
+    let name = option.or(text.find_byte(suffix, '(', 0), Str.len(suffix));
+    let word = text.slice(suffix, 0, name);
+    let r = $"proc {d.name}.cli_node{suffix} -> cli.Node {{\n  let {v.node} = {head};\n{items}  {v.node}\n}}\n\n";
+    let r = std.append(
+      r,
+      $"proc {d.name}.cli_parse{word}(ref {v.node}: cli.Node, ref {v.path}: Str, {v.list}: text.List) -> cli.Parsed({d.name}) {{\n",
+    );
+    let r = std.append(
+      r,
+      $"  let {v.got} = cli.read({v.node}, {v.path}, {v.list})?;\n{reads}  cli.Got.free({v.got});\n{end}}}\n\n",
+    );
+    Str.drop(word);
+    Str.drop(end);
+    Str.drop(value);
+    Str.drop(head);
+    Str.drop(items);
+    Str.drop(reads);
+    Str.drop(drops);
+    Str.drop(call);
+    cli.Half.half(r)
+  }
+}
+
+// The aliases of a constructor, with spaces between them.
+proc cli.aliases(ref attrs: vec.Vec(derive.Attr)) -> Str {
+  let at = derive.find_from(attrs, "alias", 0);
+  if at in 0..vec.len(attrs) {
+    for a in attrs[at].args with out: Str = "" { Str.push(Str.concat(out, a.name), ' ') }
+  } else {
+    ""
+  }
+}
+
+// How often `name` is the name or an alias of a constructor.
+proc cli.uses(ref d: derive.Data, ref name: Str) -> i64 {
+  for c in d.ctors with n: i64 = 0 {
+    let own = cli.outer(c.attrs, c.name);
+    let n = if own == name { n + 1 } else { n };
+    Str.drop(own);
+    let words = cli.aliases(c.attrs);
+    let aliases = text.to_vec(text.words(words));
+    Str.drop(words);
+    let n = for w in aliases with n: i64 = n { if w == name { n + 1 } else { n } };
+    vec.free_all(aliases, Str.drop);
+    n
+  }
+}
+
+// What is wrong with `name` for a command, or nothing: no two of all of them may be the same, since one would hide the other.
+proc cli.name_fault(ref d: derive.Data, ref name: Str) -> Str {
+  if !cli.is_name(name) {
+    $"no command can be called `{name}`"
+  } else if 1 < cli.uses(d, name) {
+    $"the command `{name}` is there twice"
+  } else {
+    ""
+  }
+}
+
+// The same for the name and the aliases of `c`.
+proc cli.taken(ref d: derive.Data, ref c: derive.Ctor) -> Str {
+  let own = cli.outer(c.attrs, c.name);
+  let r = cli.name_fault(d, own);
+  Str.drop(own);
+  for a in c.attrs with r: Str = r {
+    for w in a.args with r: Str = r {
+      if a.name != "alias" || 0 < Str.len(r) {
+        r
+      } else {
+        Str.drop(r);
+        cli.name_fault(d, w.name)
+      }
+    }
+  }
+}
+
+// A function for a type whose values are single texts: one constructor for each.
+proc cli.choice(ref d: derive.Data) -> Str {
+  let arms = for c in d.ctors with out: Str = "" {
+    let name = cli.literal(cli.outer(c.attrs, c.name));
+    let out = std.append(out, $"    {name} => cli.As.ok({d.name}, {d.name}.{c.name}),\n");
+    Str.drop(name);
+    let at = derive.find_from(c.attrs, "alias", 0);
+    if at in 0..vec.len(c.attrs) {
+      for a in c.attrs[at].args with out: Str = out {
+        let name = derive.quote(a.name);
+        let out = std.append(out, $"    {name} => cli.As.ok({d.name}, {d.name}.{c.name}),\n");
+        Str.drop(name);
+        out
+      }
+    } else {
+      out
+    }
+  };
+  let names = for c in d.ctors with out: Str = "" {
+    if derive.has(c.attrs, "hidden") {
+      out
+    } else {
+      Str.push(std.append(out, cli.outer(c.attrs, c.name)), ' ')
+    }
+  };
+  let shown = for c in d.ctors with out: Str = "is none of" {
+    if derive.has(c.attrs, "hidden") {
+      out
+    } else {
+      let sep = if out == "is none of" { " " } else { ", " };
+      let out = std.append(out, sep);
+      std.append(out, cli.outer(c.attrs, c.name))
+    }
+  };
+  let why = cli.literal(shown);
+  let all = cli.literal(names);
+  let r = $"fn {d.name}.cli_value(ref s: Str) -> cli.As({d.name}) {{\n  match s {{\n{arms}    _ => cli.As.error({d.name}, {why}),\n  }}\n}}\n\nfn {d.name}.cli_values() -> Str {{ {all} }}\n\n";
+  Str.drop(arms);
+  Str.drop(why);
+  Str.drop(all);
+  r
+}
+
+// The same for a refinement type.
+proc cli.refined(ref d: derive.Data) -> cli.Half {
+  if vec.len(d.ctors) == 1 {
+    if 0 < vec.len(d.ctors[0].fields) {
+      match cli.way(d, d.ctors[0].fields[0].ty) {
+        bad(why) => cli.Half.fault(d.at, why),
+        way(read, drop, values) => {
+          let why = cli.literal(Str.concat("does not fit: ", d.ctors[0].fact));
+          let r = $"proc {d.name}.cli_value(ref s: Str) -> cli.As({d.name}) {{\n  let it = {read}(s)?;\n  match {d.name}.check(it) {{ some(x) => cli.As.ok({d.name}, x), none => cli.As.error({d.name}, {why}) }}\n}}\n";
+          Str.drop(why);
+          Str.drop(read);
+          Str.drop(drop);
+          Str.drop(values);
+          cli.Half.half(r)
+        },
+      }
+    } else {
+      cli.Half.fault(d.at, "it has no value")
+    }
+  } else {
+    cli.Half.fault(d.at, "it has no value")
+  }
+}
+
+proc cli.commands(
+  ref d: derive.Data, name: Str, about: Str, version: Str, ref v: cli.Names
+) -> cli.Half {
+  let empty = cli.Half.half("");
+  let parts = for c in d.ctors with r: cli.Half = empty {
+    match r {
+      fault(at, why) => cli.Half.fault(at, why),
+      half(code) => {
+        let outer = cli.outer(c.attrs, c.name);
+        let why = cli.taken(d, c);
+        if 0 < Str.len(why) {
+          Str.drop(code);
+          Str.drop(outer);
+          cli.Half.fault(c.at, why)
+        } else {
+          Str.drop(why);
+          let called = cli.literal(outer);
+          let aliases = cli.literal(cli.aliases(c.attrs));
+          let about = cli.literal(cli.line(c.doc));
+          let suffix = $"_{c.name}()";
+          let head = $"cli.command({called}, {aliases}, {about}, \"\", {derive.has(c.attrs, "hidden")})";
+          let r = match cli.ctor(d, c, suffix, head, v) {
+            half(more) => cli.Half.half(std.append(code, more)),
+            fault(at, why) => {
+              Str.drop(code);
+              cli.Half.fault(at, why)
+            },
+          };
+          Str.drop(suffix);
+          Str.drop(called);
+          Str.drop(aliases);
+          Str.drop(about);
+          r
+        }
+      },
+    }
+  };
+  match parts {
+    fault(at, why) => {
+      Str.drop(name);
+      Str.drop(about);
+      Str.drop(version);
+      cli.Half.fault(at, why)
+    },
+    half(code) => {
+      let nodes = for c in d.ctors with out: Str = "" {
+        std.append(
+          out, $"  let {v.node} = cli.add_command({v.node}, {d.name}.cli_node_{c.name}());\n"
+        )
+      };
+      let arms = for i in 0..vec.len(d.ctors) with out: Str = "" {
+        std.append(
+          out,
+          $"      {i} => {d.name}.cli_parse_{d.ctors[i].name}({v.node}.subs[i], {v.path}, {v.list}),\n",
+        )
+      };
+      let r = $"proc {d.name}.cli_node(name: Str) -> cli.Node {{\n  let {v.node} = cli.command(name, \"\", {about}, {version}, false);\n{nodes}  {v.node}\n}}\n\n";
+      let r = std.append(r, $"fn {d.name}.cli_commands() -> i64 {{ {vec.len(d.ctors)} }}\n\n");
+      let r = std.append(
+        r,
+        $"proc {d.name}.cli_parse(ref {v.node}: cli.Node, ref path: Str, {v.list}: text.List) -> cli.Parsed({d.name}) {{\n  let chosen(i, {v.path}, {v.list}) = cli.choose({v.node}, path, {v.list})?;\n",
+      );
+      let r = std.append(
+        r,
+        $"  let r = if i in 0..vec.len({v.node}.subs) {{\n    match i {{\n{arms}      _ => cli.none({d.name}, {v.list}),\n    }}\n  }} else {{\n    cli.none({d.name}, {v.list})\n  }};\n  Str.drop({v.path});\n  r\n}}\n\n",
+      );
+      Str.drop(nodes);
+      Str.drop(arms);
+      Str.drop(name);
+      Str.drop(about);
+      Str.drop(version);
+      cli.Half.half(std.append(code, r))
+    },
+  }
+}
+
+// What programs call, for the command line `name`.
+proc cli.entries(ref t: Str, ref name: Str) -> Str { $"""
+  // The arguments `l`, without the name of the program.
+  proc {t}.parse(l: text.List) -> cli.Parsed({t}) {{
+    let n = {t}.cli_node({name});
+    let r = match cli.first(n, l) {{
+      ok(l) => {{
+        let path = Str.clone(n.name);
+        let r = {t}.cli_parse(n, path, l);
+        Str.drop(path);
+        r
+      }}
+      help(s) => cli.Parsed.help({t}, s),
+      error(s) => cli.Parsed.error({t}, s),
+    }};
+    cli.free_node(n);
+    r
+  }}
+
+  // The arguments of this program. When there is no value, everything was said that has to be said.
+  proc {t}.read() -> cli.Read({t}) {{ cli.run({t}, {t}.cli_node({name}), proc(l: text.List) => {t}.parse(l)) }}
+
+  proc {t}.help() -> Str {{
+    let n = {t}.cli_node({name});
+    let r = cli.help(n, n.name);
+    cli.free_node(n);
+    r
+  }}
+
+  // The completions for `shell`: `bash`, `zsh` or `fish`.
+  proc {t}.completions(ref shell: Str) -> cli.As(Str) {{
+    let n = {t}.cli_node({name});
+    let r = cli.completions(n, shell);
+    cli.free_node(n);
+    r
+  }}
+
+  """ }
+
+proc cli.derive(ref d: derive.Data) -> derive.Made {
+  let options = "type.name(text) type.version(text) ctor.name(text) ctor.alias(text*) ctor.hidden field.name(text) field.short(text) field.value(text) field.default(any) field.env(text) field.hidden field.arg field.option field.count field.command";
+  if 0 < vec.len(d.params) {
+    Str.drop(options);
+    derive.Made.wrong(d.at, "a type with parameters is no command line")
+  } else if vec.len(d.ctors) == 0 {
+    Str.drop(options);
+    derive.Made.wrong(d.at, "it has no constructor")
+  } else if d.owned && !derive.can(d, d.name, "free") {
+    Str.drop(options);
+    derive.Made.wrong(d.at, "it has no `free`: write that in the `derive`, too")
+  } else {
+    let v = cli.Names.names(
+      derive.fresh(d, "n"), derive.fresh(d, "path"), derive.fresh(d, "got"), derive.fresh(d, "l")
+    );
+    let bare = for c in d.ctors with r: Bool = !d.refines { r && vec.len(c.fields) == 0 };
+    let name = cli.outer(d.attrs, d.name);
+    let quoted = cli.literal(Str.clone(name));
+    let about = cli.literal(cli.line(d.doc));
+    let version = cli.literal(derive.value(d.attrs, "version", ""));
+    let made = if !cli.is_name(name) {
+      cli.Half.fault(d.at, "a program can only be called with letters, digits, `-`, `_` and `.`")
+    } else if d.refines {
+      cli.refined(d)
+    } else if vec.len(d.ctors) == 1 {
+      cli.ctor(
+        d, d.ctors[0], "(name: Str)", $"cli.command(name, \"\", {about}, {version}, false)", v
+      )
+    } else {
+      cli.commands(d, Str.clone(name), Str.clone(about), Str.clone(version), v)
+    };
+    let r = match made {
+      fault(at, why) => {
+        Str.drop(options);
+        derive.Made.wrong(at, why)
+      },
+      half(code) => {
+        let code = if bare && 1 < vec.len(d.ctors) {
+          std.append(cli.choice(d), code)
+        } else {
+          code
+        };
+        derive.Made.made(
+          options, if d.refines { code } else { std.append(code, cli.entries(d.name, quoted)) }
+        )
+      },
+    };
+    Str.drop(name);
+    Str.drop(quoted);
+    Str.drop(about);
+    Str.drop(version);
+    cli.Names.free(v);
+    r
+  }
+}

@@ -81,7 +81,7 @@ proc test.what_is_read() -> Bool {
 }
 
 proc test.what_is_wrong() -> Bool {
-  is(run(""), "INPUT is missing") && is(run("a --widht 5"), "unknown option \"--widht\"")
+  is(run(""), "INPUT is missing") && is(run("a --widht 5"), "unknown option \"--widht\", did you mean `--width`?")
     && is(run("a -vz"), "unknown option \"-z\" in \"-vz\"")
     && is(run("a -z"), "unknown option \"-z\"") && is(run("a --width"), "--width needs a value")
     && is(run("a -vw"), "-w needs a value")

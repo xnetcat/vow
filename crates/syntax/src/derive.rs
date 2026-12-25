@@ -20,13 +20,15 @@ use std::collections::{HashMap, HashSet};
 use vow_core::builtins::{GlobalKind, BOOL, SPECIAL_EQ};
 use vow_core::{Diag, Mult, Sort, Span};
 
-use crate::ast::{self, BinOp, Expr, ExprKind, Param};
+use crate::ast::{self, Attr, BinOp, Expr, ExprKind, Param, Place};
 use crate::codes;
 use crate::lexer::{self, Tok};
 use crate::{Globals, Vis};
 
+mod given;
 mod making;
 mod property;
+pub(crate) use given::{given, place, plain};
 pub(crate) use property::property;
 pub use property::CASE;
 
@@ -111,6 +113,15 @@ pub(crate) fn read_with<'a>(d: &ast::Decl, known: &dyn Fn(&str) -> Option<&'a Ty
 
 /// The words, in the order in which their declarations are written: `json` and `gen` use `free`.
 pub const WORDS: [&str; 9] = ["free", "clone", "eq", "cmp", "hash", "show", "json", "gen", "schema"];
+
+/// The options that the built-in word `word` reads, each with the part that it stands behind.
+pub(crate) fn options(word: &str) -> &'static [&'static str] {
+    if word == "json" {
+        &["ctor.rename", "field.rename", "field.omit_empty", "field.default"]
+    } else {
+        &[]
+    }
+}
 
 /// What a refinement type has without a word, where the file sees `option.Option`.
 pub(crate) const CHECK: &str = "check";
@@ -277,11 +288,19 @@ struct Field<'a> {
     ghost: bool,
     ty: &'a Expr,
     span: Span,
+    /// Its name in JSON, as it stands in a literal.
+    json: String,
+    /// `@omit_empty`.
+    omit: bool,
+    /// The text of `e` in `@default(e)`.
+    default: Option<String>,
 }
 
 struct Ctor<'a> {
     name: &'a str,
     span: Span,
+    /// Its name in JSON, as it stands in a literal.
+    json: String,
     fields: Vec<Field<'a>>,
 }
 
@@ -411,13 +430,82 @@ struct Gen<'a> {
     diags: Vec<Diag>,
 }
 
+/// The options of a type, as `json` reads them.
+struct Options<'a>(&'a [Attr]);
+
+impl<'a> Options<'a> {
+    /// `@json.name` behind `on`, or `@name`, which is for every word.
+    fn find(&self, on: Place, name: &str) -> Option<&'a Attr> {
+        let is = |a: &&Attr, own: bool| a.on == on && a.name.name.strip_prefix("json.").filter(|_| own).unwrap_or(&a.name.name) == name;
+        self.0.iter().find(|a| is(a, true) && a.name.name != name).or_else(|| self.0.iter().find(|a| is(a, false)))
+    }
+
+    /// The name in JSON of what stands at `on` and is called `name`, as it stands between the quotes of a literal.
+    fn name(&self, on: Place, name: &str) -> String {
+        match self.find(on, "rename").and_then(|a| a.args.first()).map(|e| &e.kind) {
+            Some(ExprKind::Str(bytes)) => bytes.iter().map(|b| escaped(*b)).collect(),
+            _ => name.to_string(),
+        }
+    }
+
+    /// Whether the arguments are those that `json` reads, and no two names are the same.
+    fn check(&self, ctors: &'a [ast::Ctor]) -> Result<(), Vec<Diag>> {
+        let refuse = |a: &Attr, what: String| Err(vec![Diag::new(codes::DERIVE_OPTION, a.span, what)]);
+        let clash = |on: Vec<(Place, &str)>| {
+            let names: Vec<_> = on.iter().map(|(p, n)| (self.find(*p, "rename"), self.name(*p, n))).collect();
+            let twice = |(i, (a, n)): (usize, &(Option<&'a Attr>, String))| {
+                a.filter(|_| names.iter().enumerate().any(|(j, (_, m))| i != j && m == n)).map(|a| (a, n.clone()))
+            };
+            names.iter().enumerate().find_map(twice)
+        };
+        let places = |i: usize, c: &'a ast::Ctor| (0..c.fields.len()).map(move |j| (Place::Field(i, j), c.fields[j].name.name.as_str()));
+        let own = ctors.iter().enumerate().map(|(i, c)| (Place::Ctor(i), c.name.name.as_str()));
+        for (on, _) in own.clone().chain(ctors.iter().enumerate().flat_map(|(i, c)| places(i, c))) {
+            if let Some(a) = self.find(on, "rename").filter(|a| !matches!(&a.args[..], [Expr { kind: ExprKind::Str(_), .. }])) {
+                return refuse(a, "the option `@rename` takes the name in JSON as a string: `@rename(\"name\")`".into());
+            }
+            if let Some(a) = self.find(on, "omit_empty").filter(|a| !a.args.is_empty()) {
+                return refuse(a, "the option `@omit_empty` takes no argument".into());
+            }
+            if let Some(a) = self.find(on, "default").filter(|a| a.args.len() != 1) {
+                return refuse(a, "the option `@default` takes one argument, the value when the member is missing".into());
+            }
+        }
+        let fields = ctors.iter().enumerate().map(|(i, c)| places(i, c).collect());
+        match std::iter::once(own.collect()).chain(fields).find_map(clash) {
+            Some((a, n)) => refuse(a, format!("another one is called `{n}` in JSON, too")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `b` as it stands between the quotes of a literal, also of one with `{..}` in it.
+fn escaped(b: u8) -> String {
+    match b {
+        b' ' | b'!' | b'#'..=b'[' | b']'..=b'z' | b'|' | b'~' => char::from(b).to_string(),
+        _ => format!("\\x{b:02x}"),
+    }
+}
+
+/// `span`, which is at `on`, to the end of its options if it has some and they are `right` behind it: a comment may follow them.
+fn behind(attrs: &[Attr], on: Place, right: bool, span: Span) -> Span {
+    let end = attrs.iter().filter(|a| right && a.on == on).map(|a| a.span.end).fold(span.end, u32::max);
+    Span { end, ..span }
+}
+
 /// The declarations for `word`, one of [`WORDS`], of the type `d` with the source text `src`.
 pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: &Globals, vis: Vis) -> Result<String, Vec<Diag>> {
-    let ast::Decl::Data { name, params, sort, ctors, refines, .. } = d else { return Ok(String::new()) };
+    let ast::Decl::Data { name, params, sort, ctors, refines, attrs, .. } = d else { return Ok(String::new()) };
+    // A schema is that of the text that `json` writes. `json` reads the options of both, and without it nobody does.
+    let options = Options(if matches!(word, "json" | "schema") { attrs } else { &[] });
+    if word == "json" {
+        options.check(ctors)?;
+    }
     let slice = |s: Span| src.get(s.start as usize..s.end as usize).unwrap_or("").to_string();
     let mut taken = HashSet::from([name.name.split('.').next().unwrap_or_default().to_string()]);
     taken.extend(params.iter().map(|p| p.name.name.clone()));
-    for ty in params.iter().map(|p| &p.ty).chain(ctors.iter().flat_map(|c| c.fields.iter().map(|f| &f.ty))) {
+    let given = options.0.iter().flat_map(|a| &a.args);
+    for ty in params.iter().map(|p| &p.ty).chain(ctors.iter().flat_map(|c| c.fields.iter().map(|f| &f.ty))).chain(given) {
         let mut after_dot = false;
         for t in lexer::lex(0, &slice(ty.span), &mut Vec::new()) {
             if let (Tok::Ident(n), false) = (&t.tok, after_dot) {
@@ -436,14 +524,25 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
         ctors: ctors
             .iter()
             .zip(&named)
-            .map(|(c, names)| Ctor {
+            .enumerate()
+            .map(|(i, (c, names))| Ctor {
                 name: &c.name.name,
-                span: c.name.span,
+                span: behind(attrs, Place::Ctor(i), c.fields.is_empty(), c.name.span),
+                json: options.name(Place::Ctor(i), &c.name.name),
                 fields: c
                     .fields
                     .iter()
                     .zip(names)
-                    .map(|(f, name)| Field { name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span })
+                    .enumerate()
+                    .map(|(j, (f, name))| Field {
+                        name,
+                        ghost: f.mult == Mult::Ghost,
+                        ty: &f.ty,
+                        span: behind(attrs, Place::Field(i, j), true, f.span),
+                        json: options.name(Place::Field(i, j), name),
+                        omit: options.find(Place::Field(i, j), "omit_empty").is_some(),
+                        default: options.find(Place::Field(i, j), "default").and_then(|a| a.args.first()).map(|e| slice(e.span)),
+                    })
                     .collect(),
             })
             .collect(),
@@ -1201,13 +1300,14 @@ impl<'a> Gen<'a> {
             let mut text = format!("let {v} = json.object(); ");
             for f in c.fields.iter().filter(|f| !f.ghost && !is_proof(f.ty)) {
                 let p = self.one(Op::ToJson, f, &names, &["x"]).text;
-                text += &format!("let {v} = json.put({v}, \"{}\", {p}); ", f.name);
+                let put = if f.omit { "json.put_full" } else { "json.put" };
+                text += &format!("let {v} = {put}({v}, \"{}\", {p}); ", f.json);
             }
             let pattern = self.pattern(c, "x", |_, f| mentions(&text, &self.field_var("x", f.name)));
             arms += &match (ctors.len(), c.is_bare()) {
                 (1, _) => format!("    {pattern} => {{ {text}{v} }},\n"),
-                (_, true) => format!("    {pattern} => json.Value.text(\"{}\"),\n", c.name),
-                _ => format!("    {pattern} => {{ {text}json.put(json.object(), \"{}\", {v}) }},\n", c.name),
+                (_, true) => format!("    {pattern} => json.Value.text(\"{}\"),\n", c.json),
+                _ => format!("    {pattern} => {{ {text}json.put(json.object(), \"{}\", {v}) }},\n", c.json),
             };
         }
         self.header("to_json", &self.first(), "json.Value") + &format!("  match {x} {{\n{arms}  }}\n}}\n")
@@ -1239,12 +1339,12 @@ impl<'a> Gen<'a> {
             text = if c.fields.is_empty() {
                 format!(
                     "if json.is_text({v}, \"{}\") {{ json.As.ok({whole}, {}) }}\n  else {{ {text} }}",
-                    c.name,
+                    c.json,
                     self.build(self.data, c.name, &[])
                 )
             } else {
                 let read = self.read(c, 0, &mut Vec::new(), &mut Names::new());
-                format!("if json.has({v}, \"{0}\") {{ json.field({whole}, {v}, \"{0}\", proc(ref {v}: json.Value) => {{\n{read}\n  }}) }}\n  else {{ {text} }}", c.name)
+                format!("if json.has({v}, \"{0}\") {{ json.field({whole}, {v}, \"{0}\", proc(ref {v}: json.Value) => {{\n{read}\n  }}) }}\n  else {{ {text} }}", c.json)
             };
         }
         self.header("from_json", &first, &result) + &format!("  {text}\n}}\n")
@@ -1299,7 +1399,12 @@ impl<'a> Gen<'a> {
         } else {
             let ty = self.ty(f.ty, names);
             let Some(read) = self.func(Op::FromJson, f, f.ty, names) else { return String::new() };
-            format!("  let ok({var}) = json.field({ty}, {v}, \"{}\", {}) else {{ error({why}) => {no} }};\n", f.name, read.text)
+            let field = if f.omit { "json.field_or_empty" } else { "json.field" };
+            let mut value = format!("{field}({ty}, {v}, \"{}\", {})", f.json, read.text);
+            if let Some(e) = &f.default {
+                value = format!("(if json.has({v}, \"{}\") {{ {value} }} else {{ json.As.ok({ty}, {e}) }})", f.json);
+            }
+            format!("  let ok({var}) = {value} else {{ error({why}) => {no} }};\n")
         };
         if self.is_linear(f.ty) {
             held.push(self.one(Op::Free, f, names, &["x"]).text);
@@ -1383,7 +1488,8 @@ impl<'a> Gen<'a> {
             }
             let schema = Self::described(schema, self.comment(f.span));
             let needed = !head(f.ty).is_some_and(|(h, _)| matches!(h, "option.Option" | "option.Owned"));
-            out = format!("json.schema_field({out}, \"{}\", {needed}, {schema})", f.name);
+            let needed = needed && !f.omit && f.default.is_none();
+            out = format!("json.schema_field({out}, \"{}\", {needed}, {schema})", f.json);
         }
         Self::described(format!("json.schema_object({out})"), text)
     }
@@ -1402,15 +1508,16 @@ impl<'a> Gen<'a> {
             format!("json.put(json.schema_str(), \"enum\", {list})")
         };
         // Constructors that are only a name are together, unless something is said about them.
-        let plain: Vec<&str> = ctors.iter().filter(|c| c.fields.is_empty() && self.comment(c.span).is_none()).map(|c| c.name).collect();
+        let plain: Vec<&str> =
+            ctors.iter().filter(|c| c.fields.is_empty() && self.comment(c.span).is_none()).map(|c| &c.json[..]).collect();
         let mut kinds = if plain.is_empty() { Vec::new() } else { vec![one(&plain)] };
-        for c in ctors.iter().filter(|c| !plain.contains(&c.name)) {
+        for c in ctors.iter().filter(|c| !plain.contains(&&c.json[..])) {
             let text = self.comment(c.span);
             kinds.push(match c.is_bare() {
-                true => Self::described(one(&[c.name]), text),
+                true => Self::described(one(&[&c.json[..]]), text),
                 false => {
                     let inside = self.members(c, text);
-                    format!("json.schema_object(json.schema_field(json.schema_fields(), \"{}\", true, {inside}))", c.name)
+                    format!("json.schema_object(json.schema_field(json.schema_fields(), \"{}\", true, {inside}))", c.json)
                 }
             });
         }

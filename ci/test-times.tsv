@@ -29,6 +29,7 @@ vow-backend:test:loops	87
 vow-cli:test:io	80
 vow-cli:test:tls	76
 vow-backend:test:vector_shapes	74
+vow-cli:test:made	45
 vow-cli:test:guide	71
 vow-cli:test:short	67
 vow-backend:test:simd	61

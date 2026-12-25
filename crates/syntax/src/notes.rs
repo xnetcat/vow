@@ -193,9 +193,9 @@ impl Notes<'_> {
         false
     }
 
-    /// Adds `c` unless it would take a comment away.
+    /// Adds `c` unless it would take a comment away. A `for` through `v[i].items` reads that place several times.
     fn add(&mut self, c: Change) {
-        if !c.edits.iter().any(|e| self.has_comment(e.span)) {
+        if !self.changes.contains(&c) && !c.edits.iter().any(|e| self.has_comment(e.span)) {
             self.changes.push(c);
         }
     }

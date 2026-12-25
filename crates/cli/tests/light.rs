@@ -1234,6 +1234,14 @@ fn rounds_in_full() {
                loop (i: i64 = 0, s: i64 = 0, ghost _: Eq(Bool, 0 <= i, true) = auto) -> i64 {
                  if i < to { continue(i + 1, s + vec.at(Row, v, i, auto, auto).n, auto) } else { break(s) } } } }",
         ),
+        // A part of an element of something else.
+        (
+            "proc t(ref v: vec.Vec(L), n: i64) -> i64 where 0 <= n, n < vec.len(v) { for x in v[n].items with s: i64 = 0 { s + x } }",
+            "proc t(ref v: vec.Vec(L), n: i64, ghost _: Eq(Bool, 0 <= n, true), ghost _: Eq(Bool, n < vec.len(L, v), true)) -> i64 {
+               { let to: i64 = vec.len(i64, vec.at(L, v, n, auto, auto).items);
+               loop (i: i64 = 0, s: i64 = 0, ghost _: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+                 if i < to { let x = vec.at(i64, vec.at(L, v, n, auto, auto).items, i, auto, auto); continue(i + 1, s + x, auto) } else { break(s) } } } }",
+        ),
         // The variable of the round is called as its own bound is.
         (
             "proc t(n: i64) { for n in 0..n { print(n); } }",
@@ -1436,4 +1444,25 @@ fn light_is_done_at_once() {
     let once = vow_cli::fmt::format_light("p.vow", src).unwrap_or_else(|_| panic!("{src}"));
     assert_eq!(once, "proc main() { for i in 0..5 { if i == 2 { break() } } }\n");
     assert_eq!(vow_cli::fmt::format_light("p.vow", &once).ok(), Some(once.clone()));
+}
+
+/// A function after `derive` can say what the type says, so its text stays; everything else is written in full.
+#[test]
+fn a_type_that_a_derive_reads_keeps_what_it_says() {
+    let src = "import \"std/cli.vow\";\ntype Some { some(n: i64) where 1 <= n } derive (cli)\ntype Other { other(n: i64) where 1 <= n } derive (show)\n";
+    let before = Before::new("t.vow", src, &|_| None).expect("the imports check");
+    let full = in_full(before.clone(), src).expect("it checks");
+    let texts: Vec<(&str, bool)> = full.iter().map(|l| (l.name.as_str(), l.text.as_ref().is_some_and(|t| t.1))).collect();
+    assert_eq!(texts, [("Other", true)]);
+    both_ways("types", &before, src, &mut Vec::new());
+    // This one says a comment and no condition.
+    let about =
+        "import \"std/derive.vow\";\nproc about.derive(ref d: derive.Data) -> derive.Made { let c = for c in d.ctors with s: Str = \"\" { \
+                 for f in c.fields with s: Str = s { std.append(s, derive.quote(f.doc)) } }; \
+                 let code = $\"fn {d.name}.about() -> Str {{ {c} }}\"; Str.drop(c); derive.Made.made(\"\", code) }\n";
+    let src = "import \"about.vow\";\ntype Some {\n  some(\n    n: i64, // How many.\n  ) where 1 <= n,\n} derive (about)\n";
+    let before = Before::new("t.vow", src, &|p| p.ends_with("about.vow").then(|| about.to_string())).expect("the import checks");
+    let full = in_full(before.clone(), src).expect("it checks");
+    assert!(matches!(&full[..], [l] if l.text.as_ref().is_some_and(|t| t.1 && t.0.contains("// How many.") && t.0 != src)));
+    both_ways("comments of types", &before, src, &mut Vec::new());
 }

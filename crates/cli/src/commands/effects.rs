@@ -6,7 +6,7 @@ use vow_lsp::json::Json;
 
 use super::test::{driver, tests_of};
 use super::Failure;
-use crate::effects::{Effects, Kinds, Step, Ways};
+use crate::effects::{shown, Effects, Kinds, Step, Ways};
 use crate::{check_tests, load, new_checker, render, say, Checked, FIRST_USER_FILE};
 
 /// `dir/file.vow:3:7`, or nothing for a place that is unknown.
@@ -20,7 +20,10 @@ fn ways_json(checked: &Checked, name: &str, ways: &Ways) -> Json {
     let step = |s: &Step| {
         let (file, line, column) = place(checked, s).unwrap_or_default();
         let number = |n: usize| Json::Num(n as i64);
-        Json::Obj(vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))])
+        let mut all =
+            vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))];
+        all.extend(s.by.as_ref().map(|by| ("made_by", Json::str(by.as_str()))));
+        Json::Obj(all)
     };
     let kinds = ways
         .iter()
@@ -33,8 +36,7 @@ fn ways_text(name: &str, ways: &Ways) -> String {
     let kinds: Vec<_> = ways.keys().copied().collect();
     let mut out = format!("{name}: {}\n", Kinds::of(&kinds).words());
     for (kind, way) in ways {
-        let names: Vec<&str> = way.iter().map(|s| s.name.as_str()).collect();
-        out.push_str(&format!("  {}: {}\n", kind.word(), names.join(" -> ")));
+        out.push_str(&format!("  {}: {}\n", kind.word(), shown(way)));
     }
     out
 }

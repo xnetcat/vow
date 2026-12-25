@@ -94,6 +94,19 @@ pub fn interpret(program: &Program, fuel: u64) -> Result<Run, BackendError> {
     Ok(Run { output: interpreter.take_output(), exit })
 }
 
+/// A program that was validated, for more than one [`Interpreter`].
+pub struct ValidProgram {
+    program: Program,
+    spawns: bool,
+}
+
+impl ValidProgram {
+    pub fn new(program: Program) -> Result<ValidProgram, BackendError> {
+        let uses = on_big_stack(|| check::validate(&program).map(|v| v.uses))?;
+        Ok(ValidProgram { program, spawns: uses.spawn })
+    }
+}
+
 /// A program instance for the reference semantics, keeping its memory and output across
 /// calls, as a WebAssembly instance does.
 pub struct Interpreter<'p, 'h> {
@@ -103,8 +116,20 @@ pub struct Interpreter<'p, 'h> {
     state: State<'h>,
 }
 
+type StopFn<'h> = Box<dyn FnMut() -> bool + Send + 'h>;
+
+/// So many steps come between two questions whether to give up: a few milliseconds.
+const STEPS_BETWEEN: u64 = 1 << 16;
+/// The bytes that are filled or added to the memory in one step.
+const BYTES_IN_A_STEP: u64 = 256;
+
 pub(crate) struct State<'h> {
     fuel: u64,
+    /// What is left of `set_steps`.
+    steps: u64,
+    /// Asked now and then whether to give up.
+    stop: Option<StopFn<'h>>,
+    stopped: bool,
     /// When the program is to end, which is looked at now and then.
     until: Option<Instant>,
     max_memory: i64,
@@ -136,6 +161,20 @@ fn initial_memory(program: &Program) -> Vec<u8> {
 }
 
 impl State<'_> {
+    /// Takes `n` steps of those that are left.
+    fn step(&mut self, n: u64) -> Result<(), BackendError> {
+        let before = self.steps;
+        self.steps = before.saturating_sub(n);
+        if self.steps == 0 {
+            return Err(BackendError::runtime("out of steps"));
+        }
+        if before / STEPS_BETWEEN != self.steps / STEPS_BETWEEN && self.stop.as_mut().is_some_and(|s| s()) {
+            self.stopped = true;
+            return Err(BackendError::runtime("asked to stop"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
@@ -153,6 +192,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         Ok(Interpreter::valid(program, uses.spawn))
     }
 
+    /// [`Interpreter::new`] for a program that was validated before.
+    pub fn of(program: &'p ValidProgram) -> Self {
+        Interpreter::valid(&program.program, program.spawns)
+    }
+
     /// [`Interpreter::new`] for a program that is known to be valid.
     fn valid(program: &'p Program, spawns: bool) -> Self {
         Interpreter {
@@ -160,6 +204,9 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             spawns,
             state: State {
                 fuel: u64::MAX,
+                steps: u64::MAX,
+                stop: None,
+                stopped: false,
                 until: None,
                 max_memory: DEFAULT_MAX_MEMORY,
                 memory: initial_memory(program),
@@ -183,6 +230,27 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// The calls that are left of what `set_fuel` gave, which measures the work done.
     pub fn fuel(&self) -> u64 {
         self.state.fuel
+    }
+
+    /// Bounds the work from now on. Every call, every round of a loop and every primitive operation is a step, so copying costs what
+    /// it takes; filling memory and making it larger costs a step for each [`BYTES_IN_A_STEP`] bytes.
+    pub fn set_steps(&mut self, steps: u64) {
+        self.state.steps = steps;
+    }
+
+    /// The steps that are left of what `set_steps` gave.
+    pub fn steps(&self) -> u64 {
+        self.state.steps
+    }
+
+    /// Ends a run with an error soon after `stop` gives true.
+    pub fn stop_when(&mut self, stop: impl FnMut() -> bool + Send + 'h) {
+        self.state.stop = Some(Box::new(stop));
+    }
+
+    /// Whether `stop_when` ended a run.
+    pub fn was_stopped(&self) -> bool {
+        self.state.stopped
     }
 
     /// Lets threads that `Spawn` started run in an order that `seed` decides, interrupting
@@ -345,6 +413,9 @@ fn run_with_threads(
     let seed = state.threads.seed;
     let empty = State {
         fuel: 0,
+        steps: 0,
+        stop: None,
+        stopped: false,
         until: None,
         max_memory: 0,
         memory: Vec::new(),
@@ -619,6 +690,7 @@ where
         if self.state.fuel == 0 {
             return Err(BackendError::runtime("out of fuel"));
         }
+        self.state.step(1)?;
         self.state.fuel -= 1;
         // The clock costs more than a call.
         if self.state.fuel.is_multiple_of(4096) && self.state.until.is_some_and(|u| Instant::now() >= u) {
@@ -942,6 +1014,7 @@ where
             return Err(Halt::Abort(134));
         }
         memory.resize(new as usize, 0);
+        state.step(n as u64 / BYTES_IN_A_STEP)?;
         Ok(Value::Int(size))
     }
 
@@ -1117,6 +1190,7 @@ where
     }
 
     fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
+        self.state.step(1)?;
         if let PrimOp::Simd(simd) = op {
             return self.simd(fid, simd, args, env);
         }
@@ -1229,6 +1303,9 @@ where
             }
             PrimOp::Fill64 => {
                 if b > 0 {
+                    // It takes as long as so many calls: what has a limit for these has to end.
+                    self.state.fuel = self.state.fuel.saturating_sub(b as u64 / 1024);
+                    self.state.step((b as u64).saturating_mul(8) / BYTES_IN_A_STEP)?;
                     // Too many words for an `i64` of bytes are outside every memory.
                     let r = self.range(op, a, b.saturating_mul(8))?;
                     self.state.memory[r].as_chunks_mut::<8>().0.fill(c.to_le_bytes());
