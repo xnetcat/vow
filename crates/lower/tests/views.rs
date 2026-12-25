@@ -77,6 +77,49 @@ proc main() -> i64 {
     );
 }
 
+/// New values as views: none of them needs a block, also not those of a type whose other constructors do. Given in one arm,
+/// in a field, at the end of a loop, in its variable, and to a call at the end of a proc.
+#[test]
+fn a_new_value_is_a_view_where_it_needs_no_block() {
+    prints(
+        r##"
+type Expr : Own { num(n: i64), text(s: Str), add(a: Expr, b: Expr) }
+type Parsed : Own { ok(e: Expr, next: i64), none }
+type Stmt(E: Own) : Own { skip, set(e: E, n: i64) }
+type Code : Own { stop(n: i64), one(s: Stmt(Code)) }
+fn sum(ref e: Expr) -> i64 { match e { num(n) => n, text(s) => Str.len(s), add(a, b) => sum(a) + sum(b) } }
+fn gone(e: Expr) -> Unit { match e { num(n) => Unit.unit, text(s) => Str.drop(s), add(a, b) => { gone(a); gone(b) } } }
+fn number(ref e: Expr, n: i64) -> ref Parsed { if n < 0 { Parsed.none } else { Parsed.ok(if n < 5 { Expr.num(n) } else { e }, n) } }
+fn worth(ref p: Parsed) -> i64 { match p { ok(e, next) => sum(e) + next, none => -1 } }
+fn code(ref e: Expr, n: i64) -> ref Stmt(Code) { if n < 0 { Stmt.skip() } else { Stmt.set(Code.stop(n), n) } }
+fn steps(ref s: Stmt(Code)) -> i64 { match s { skip => 0, set(e, n) => match e { stop(k) => k + n, one(t) => 100 } } }
+proc walk(ref e: Expr, n: i64) -> ref Expr { loop (ref x: Expr = e, i: i64 = 0) -> Expr { if i < n { continue(Expr.num(i + sum(x)), i + 1) } else { break(x) } } }
+rec {
+  proc even(ref e: Expr, n: i64, acc: i64) -> i64 { if n <= 0 { acc + sum(e) } else { odd(Expr.num(n), n - 1, acc + sum(e)) } }
+  proc odd(ref e: Expr, n: i64, acc: i64) -> i64 { if n <= 0 { acc } else { even(e, n - 1, acc + 1) } }
+}
+proc main() -> i64 {
+  let s = Str.clone("seven77");
+  let e = Expr.add(Expr.text(s), Expr.num(1));
+  let k = loop (i: i64 = 0, k: i64 = 0) -> i64 { if i < 1000 { continue(i + 1, k + worth(number(e, i - 1)) + steps(code(e, i - 1))) } else { break(k) } };
+  io.print_i64(k);
+  io.print_i64(sum(walk(e, 0)));
+  io.print_i64(sum(walk(e, 5)));
+  io.print_i64(even(e, 1000, 0));
+  gone(e);
+  0
+}
+"##,
+        &format!("{} 8 18 {}", new_values_sum(), 8 + (1..=500).map(|i| 2 * i + 1).sum::<i64>()),
+    );
+}
+
+/// The first number of the program above.
+fn new_values_sum() -> i64 {
+    let worth = |n: i64| if n < 0 { -1 } else { n + if n < 5 { n } else { 8 } };
+    (-1..999).map(|n| worth(n) + if n < 0 { 0 } else { 2 * n }).sum()
+}
+
 /// A constant is a part of the program, and nothing else has to stay for it.
 #[test]
 fn a_constant_is_a_view() {

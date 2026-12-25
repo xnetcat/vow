@@ -39,7 +39,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_SPAWN_BORROWS, "a `ref` parameter of what `spawn` starts"),
     (E_HOLDS_CONSUMED, "a function that borrows a variable is used after that variable was consumed"),
     (E_HOLDER_KEPT, "a function that borrows a variable is kept beyond the call that it was given to"),
-    (E_VIEW_IN_BLOCKS, "a view put together with a constructor whose values may be in blocks of the heap"),
+    (E_VIEW_IN_BLOCKS, "a view put together with a constructor that has a field of its own type, which is in a block of the heap"),
     (E_VIEW_LEAVES, "a view goes where something that it is a part of is not known or not there any more"),
     (E_INTERNAL, "malformed input: the declaration was not elaborated by the kernel as expected"),
 ];

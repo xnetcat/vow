@@ -1792,8 +1792,9 @@ What this leaves out, and why:
 
 - A view is not a new kind of type. A `T` whose values may be copied needs no view, since the function gives the value (`E2551`).
 - `vec.Part(T)` and `text.Part` are views of a run of elements or bytes, made with a constructor (2): a vector and two bounds, proved to be
-  inside of it. A type of your own works the same way, as long as none of its values has a value of the same type inside. Those
-  are blocks on the heap, which nobody would free (`E2552`).
+  inside of it. A type of your own works the same way. Only a constructor with a field whose type names the type itself makes no
+  view: that field is a block on the heap, which nobody would free (`E2552`). So with `type Expr : Own { num(n: i64), add(a: Expr, b: Expr) }`
+  `Expr.num(1)` can be a view, `Expr.add(x, y)` cannot. Ghost fields do not count.
 - A new value inside a view would have no owner: `if b { p.a } else { Str.from_i64(1) }` is `E2506`.
 - A view cannot be changed. To change a part, take it out, change it and put it back (`vec.replace`, `x with { f = e }`).
 - A function `-> ref T` is called by its name and with all its arguments (`E2051`); a function type has no such arrow.
@@ -1801,7 +1802,7 @@ What this leaves out, and why:
 - In types and proofs the arrow means nothing: `longer(p)` is the text.
 
 **Why it is sound.** By induction on the form, what a view shows is stored in its anchors, is static data, or is held in registers that
-show such parts: constructors of types without themselves inside allocate nothing. An anchor that is owned is consumed at
+show such parts: a constructor allocates only for a field that has its own type inside, and such a one is no view. An anchor that is owned is consumed at
 most once, and no use of the view comes after that (4). An anchor that is a `ref` parameter is owned by a caller, who keeps it
 as long as the call and, by the signature, as long as its result (3). A loop cannot consume what is outside of it, so the
 anchors of its `ref` variables are there in every round (4). No anchor leaves its scope (5). A view is never
@@ -2618,7 +2619,7 @@ code is missing here):
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
 | `E2551` | `-> ref T` where a `T` may be copied |
-| `E2552` | A view put together with a constructor whose values may be in blocks of the heap |
+| `E2552` | A view put together with a constructor that has a field of its own type, which is in a block of the heap |
 | `E2553` | A view goes where something that it is a part of is not known or not there any more |
 | `E2560` | The second checker: a view that is `E2552` or `E2553` |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |

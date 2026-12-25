@@ -115,7 +115,7 @@ impl<'a> Checker<'a> {
             Some(Step::Ctor(built, params)) => {
                 if built == Built::InBlocks {
                     let d = vow_core::Diag::new(E_VIEW_IN_BLOCKS, t.span(), "a view cannot be put together with this constructor")
-                        .note("a value of its type may be in blocks of the heap, and nothing would free the new one")
+                        .note("it has a field of its own type, which is put in a block of the heap, and nothing would free that")
                         .note("hint: pass on a part that is there already, or make a type of your own for the view");
                     self.diags.push(d);
                 }

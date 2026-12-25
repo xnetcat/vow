@@ -513,7 +513,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 if let Kind::Ctor { data, index } = &g.kind {
                     match data.ctors.get(*index) {
                         Some(c) if data.params.len() + c.fields.len() == args.len() => {
-                            self.assembled(t.span(), data, &c.fields, &args[data.params.len()..])?
+                            self.assembled(t.span(), &data.name, &c.fields, &args[data.params.len()..])?
                         }
                         _ => return Ok(None),
                     }
@@ -542,11 +542,14 @@ impl<'g, 'a> Owner<'g, 'a> {
         Ok(Some((uses, anchors)))
     }
 
-    /// A value of `data` put together from views for its linear `fields`. It has to have no block of its own, which
-    /// nothing would free: one is made only for a type that has itself inside.
-    fn assembled(&mut self, span: Span, data: &vow_core::DataDecl, fields: &[vow_core::Param], args: &[&'a TermRef]) -> R<(Uses, Anchors)> {
-        if data.ctors.iter().flat_map(|c| &c.fields).any(|f| crate::termination::mentions(&f.ty, &data.name)) {
-            return self.refuse(E_OWN_VIEW, span, format!("a view of `{}`, whose values may be blocks of the heap", data.name));
+    /// A value of the type `data` put together from views for its linear `fields`. None of them may be in a block of its own,
+    /// which nothing would free. One is made around a field whose type names `data`, however deep, as `List(Expr)` does in
+    /// `Expr`, and around nothing else: the other constructors of such a type, as `num(n: i64)` beside `add(a: Expr, b: Expr)`,
+    /// are their fields side by side. (`vec.Vec(Expr)` needs none, but is refused with the rest.) The declaration tells it all:
+    /// what a parameter stands for was made before, by itself. What is ghost is not there at run time.
+    fn assembled(&mut self, span: Span, data: &str, fields: &[vow_core::Param], args: &[&'a TermRef]) -> R<(Uses, Anchors)> {
+        if fields.iter().any(|f| f.mult != Mult::Ghost && crate::termination::mentions(&f.ty, data)) {
+            return self.refuse(E_OWN_VIEW, span, format!("a new `{data}` as a view, with a field in a block of the heap"));
         }
         let mut uses = Uses::default();
         let mut anchors = Anchors::new();

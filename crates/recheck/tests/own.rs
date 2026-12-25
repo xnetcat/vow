@@ -643,6 +643,14 @@ fn a_function_returns_a_part_of_what_it_borrows() {
         ("ok", "fn f(a: Str, b: Str) -> Str { let x = key(a, b); Str.drop(b); let n = length(x); Str.drop(a); Str.from_i64(n) }"),
         ("ok", "proc f(ref v: vec.Vec(Str)) -> ref Str { let n = vec.len(v); loop (i: i64 = 0) -> Str where 0 <= i { if i < n { if length(v[i]) == 3 { break(v[i]) } else { continue(i + 1) } } else { break(\"\") } } }"),
         ("ok", "rec { proc f(ref p: Pair, n: i64) -> ref Str { if n < 1 { p.a } else { g(p, n - 1) } } proc g(ref p: Pair, n: i64) -> ref Str { f(p, n) } }"),
+        // Only a field of the type itself is in a block.
+        ("ok", "fn f(ref a: Str) -> ref List { List.nil }"),
+        ("ok", "type E : Own { num(n: i64), add(a: E, b: E) } type P : Own { ok(e: E, n: i64), none } fn f(ref s: Str, n: i64) -> ref P { if n < 0 { P.none } else { P.ok(E.num(n), n) } }"),
+        ("ok", "type G : Own { z, g(s: Str, ghost o: G) } fn f(ref a: Str) -> ref G { G.g(a, G.z) }"),
+        ("E2560", "type E : Own { num(n: i64), add(a: E, b: E) } fn f(ref e: E) -> ref E { E.add(e, e) }"),
+        ("E2560", "type S(E: Own) : Own { skip, set(e: E) } type C : Own { stop, one(s: S(C)) } fn f(ref a: Str) -> ref C { C.one(S.skip()) }"),
+        ("ok", "type S(E: Own) : Own { skip, set(e: E) } type C : Own { stop, one(s: S(C)) } fn f(ref a: Str) -> ref S(C) { S.set(C.stop) }"),
+        ("E2560", "type T : Own { tip, many(all: vec.Vec(T)) } fn f(ref v: vec.Vec(T)) -> ref T { T.many(v) }"),
         // What it says is in the signature, also for the one who knows better.
         ("E4100", "fn f(a: Str, b: Str) -> i64 { let x = longer(a, b); Str.drop(b); let n = length(x); Str.drop(a); n }"),
         // A new value, or something that is not named, is none.

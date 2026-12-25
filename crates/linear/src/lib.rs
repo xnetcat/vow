@@ -45,7 +45,7 @@ use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run,
 pub enum Built {
     /// Its fields side by side.
     InPlace,
-    /// It may be in a block of the heap: a value of its type may have another inside.
+    /// A field of it may be in a block of the heap: one whose type has the type of the value inside.
     InBlocks,
 }
 
