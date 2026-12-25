@@ -43,12 +43,12 @@ type wayland.Has {
   ),
 }
 // The numbers of the objects, 0 for one that is not there. `next`: the next one that is free. `asked`: a question whose answer (`answered`) says that all before it is done.
-// `offer`: what another program has copied, `texts`: in which forms.
+// `offer`: what another program has copied, `texts`: in which forms. `fresh`, `kinds`: the same of the last one that was announced; it can be something that is dragged.
 type wayland.Ids {
   ids(
     next: i64, asked: i64, answered: i64, surface: i64, shell: i64, top: i64, view: i64,
     fraction: i64, pointer: i64, keyboard: i64, shape: i64, device: i64, input: i64, offer: i64,
-    texts: i64, source: i64, arrow: i64
+    texts: i64, fresh: i64, kinds: i64, source: i64, arrow: i64
   ),
 }
 // `map`, `size`, `file`, `pool`: the memory that both sides have; `a` and `b` are two pictures in it, `busya` and `busyb` while the compositor reads them, `lacksa` and `lacksb` what they lack, `last` the one that is shown,
@@ -532,8 +532,26 @@ proc wayland.hand_over(l: wayland.Link) -> wayland.Link {
     },
   }
 }
-fn wayland.offered(i: wayland.Ids, offer: i64, texts: i64) -> wayland.Ids {
-  i with { offer = offer, texts = texts }
+fn wayland.announced(i: wayland.Ids, fresh: i64, kinds: i64) -> wayland.Ids {
+  i with { fresh = fresh, kinds = kinds }
+}
+// `offer` is the clipboard now, or 0. The one before is not used any more.
+proc wayland.selected(l: wayland.Link, offer: i64) -> wayland.Link {
+  let old = l.i.offer;
+  let texts = if offer == l.i.fresh { l.i.kinds } else { 0 };
+  let l = l with { i = l.i with { offer = offer, texts = texts } };
+  if old == 0 || old == offer { l } else { wayland.send(l, old, 2, "") }
+}
+fn wayland.kind_of(ref s: Str) -> i64 {
+  let kind = text.slice(s, 12, 12 + wire.get(s, 8, 4) - 1);
+  let bit = match kind {
+    "text/plain;charset=utf-8" => 1,
+    "UTF8_STRING" => 2,
+    "text/plain" => 4,
+    _ => 0,
+  };
+  Str.drop(kind);
+  bit
 }
 // The clipboard, from our side (`source`) and from that of others.
 proc wayland.clipped(l: wayland.Link, object: i64, op: i64, ref s: Str) -> wayland.Link {
@@ -546,23 +564,15 @@ proc wayland.clipped(l: wayland.Link, object: i64, op: i64, ref s: Str) -> wayla
     } else {
       l
     }
+  } else if object == l.i.fresh {
+    let kinds = i64.or(l.i.kinds, wayland.kind_of(s));
+    l with { i = wayland.announced(l.i, object, kinds) }
+  } else if op == 0 {
+    l with { i = wayland.announced(l.i, n, 0) }
+  } else if op == 5 {
+    wayland.selected(l, n)
   } else {
-    let texts = if object == l.i.device {
-      if op == 0 { 0 } else { l.i.texts }
-    } else {
-      let kind = text.slice(s, 12, 12 + n - 1);
-      let bit = match kind {
-        "text/plain;charset=utf-8" => 1,
-        "UTF8_STRING" => 2,
-        "text/plain" => 4,
-        _ => 0,
-      };
-      Str.drop(kind);
-      i64.or(l.i.texts, bit)
-    };
-    // 0 a new one, 5 the one that counts from now on.
-    let offer = if object == l.i.device && (op == 0 || op == 5) { n } else { l.i.offer };
-    l with { i = wayland.offered(l.i, offer, texts) }
+    l
   }
 }
 
@@ -684,7 +694,7 @@ proc wayland.heard(l: wayland.Link, ref s: Str) -> wayland.Link {
   } else if object == l.i.shell || object == l.i.top || object == l.i.fraction
     || (op == 0 && (object == l.p.a || object == l.p.b)) {
     wayland.shown(l, object, op, s)
-  } else if object == l.i.source || object == l.i.device || (object == l.i.offer && op == 0) {
+  } else if object == l.i.source || object == l.i.device || (object == l.i.fresh && op == 0) {
     wayland.clipped(l, object, op, s)
   } else if object == l.i.input {
     wayland.inputs(l, op, s)
@@ -1076,7 +1086,7 @@ proc wayland.open(
     let l = wayland.Link.link(
       fd, "", 0, vec.new(i64), false, "", "", "", desk.new(),
       wayland.Has.has(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
-      wayland.Ids.ids(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      wayland.Ids.ids(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
       wayland.Pictures.pictures(0, 0, 0, 0, 0, 0, false, false, none, none, none, 0, 0, 0, false),
       wayland.Now.now(
         false, wide, high, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, false, 0, wire.room(70000)

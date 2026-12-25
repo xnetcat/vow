@@ -277,7 +277,7 @@ fn a_window_by_wayland() {
     // Keys on two levels and two layouts, one that is held down, a dead key, an input method, and the clipboard in both directions.
     let keys = "50 enter 200 65, 50 press, 50 focus, 50 hold 1 0, 50 key AC03, 50 hold 0 0, 600 down AC01, 50 up AC01, 50 key AE12, \
         50 key AD03, 50 hold 128 0, 50 key AD03, 50 hold 0 1, 50 key AD01, 50 hold 0 0, 50 work かん, 50 text 漢字, 50 hold 4 0, \
-        50 key AC01, 50 key AB03, 300 take, 50 offer, 50 key AB04, 300 hold 0 0, 50 close";
+        50 key AC01, 50 key AB03, 300 take, 50 offer, 50 offer, 50 drag, 50 key AB04, 300 hold 0 0, 50 close";
     let (said, dir) = run("keys", "", keys);
     let copied = said.lines().find_map(|l| l.strip_prefix("copied ")).expect("a text");
     let many = copied.chars().filter(|c| *c == 'a').count();

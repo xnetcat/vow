@@ -83,6 +83,7 @@ objects, last, serial = {1: "wl_display"}, 1, 100
 files, pools, buffers, state = [], {}, {}, {}
 window = configured = destination = source = shown = None
 hold, held, now_wanted, pictures = False, [], (0, 0), 0
+offers = 0xFF000000
 
 
 def new(i, kind):
@@ -255,6 +256,8 @@ def request(i, op, a):
         file = files.pop(0)
         os.write(file, OFFER.encode())
         os.close(file)
+    elif call == ("offer", 2):
+        objects[i] = "gone"
     elif call == ("zwp_text_input_manager_v3", 1):
         new(a.n(), "input")
     elif call in (("input", 1), ("input", 2)):
@@ -263,6 +266,17 @@ def request(i, op, a):
         pass
     else:
         check(False, f"request {op} to {kind}")
+
+
+def announce(*kinds):
+    global offers
+    # Numbers from here on are those of the compositor.
+    offers += 1
+    objects[offers] = "offer"
+    tell(find("device"), 0, numbers(offers))
+    for kind in kinds:
+        tell(offers, 0, string(kind))
+    return offers
 
 
 def happen(line):
@@ -317,14 +331,14 @@ def happen(line):
         tell(find("input"), 3, string(rest))
         tell(find("input"), 5, numbers(1))
     elif what == "offer":
-        # Numbers from here on are those of the compositor.
-        offer = 0xFF000000
-        objects[offer] = "offer"
-        tell(find("device"), 0, numbers(offer))
-        tell(offer, 0, string("text/html"))
-        tell(offer, 0, string("text/plain;charset=utf-8"))
-        tell(find("device"), 5, numbers(offer))
+        tell(find("device"), 5, numbers(announce("text/html", "text/plain;charset=utf-8")))
         tell(source, 2)
+    elif what == "drag":
+        # Something passes over the window: that is not the clipboard.
+        offer = announce("text/plain")
+        objects[offer] = "what is dragged"
+        tell(find("device"), 1, numbers(next_serial(), window, 0, 0, offer))
+        tell(find("device"), 2)
     elif what == "take":
         start, end = os.pipe()
         tell(source, 1, string("UTF8_STRING"), end)
