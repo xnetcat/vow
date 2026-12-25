@@ -116,8 +116,10 @@ def features(a):
 
     def one(row):
         vow = row["vow"]
-        tried = {p: attempt(p, work, help_text) for p in vow.get("all", []) + vow.get("any", [])}
+        tried = {p: attempt(p, work, help_text) for p in vow.get("all", []) + vow.get("any", []) + vow.get("full", [])}
         has = all(tried[p] for p in vow.get("all", [])) and (not vow.get("any") or any(tried[p] for p in vow["any"]))
+        if has and vow.get("full") and all(tried[p] for p in vow["full"]):
+            return {"answer": "yes", "note": ""}
         return {"answer": vow.get("yes", "yes") if has else "no", "note": vow.get("note" if has else "without", "")}
 
     try:

@@ -7,9 +7,9 @@
   "logical_cpus": 12,
   "kernel": "6.8.0-147-generic",
   "load_average": [
-   36.39013671875,
-   27.2314453125,
-   24.6962890625
+   29.2626953125,
+   30.13623046875,
+   26.96484375
   ]
  },
  "versions": {
@@ -22,7 +22,7 @@
   "vow": {
    "path": "target/release/vow",
    "sha256": "f6dbde0b11867ca8f90652550ac9f25c59fe86ad077500ded16c33a54eb9e69f",
-   "commit": "996d9db302"
+   "commit": "2b334d3c59"
   },
   "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
   "rg": "ripgrep 14.1.0",

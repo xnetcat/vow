@@ -10,39 +10,44 @@ Vow next to Blood, Rust, C and Python, and in the features also Rattle: speed, s
 
 ### Speed, memory and size
 
-In 27 of 66 comparisons Vow is ahead of all others, by 5 % or more. It is behind the best of them by 10 % or more in these 31:
+In 23 of 66 comparisons Vow is ahead of all others, by 5 % or more. It is behind the best of them by 10 % or more in these 36:
 
 | What | Vow takes, times the best | in instructions | The best | Why, where it is known |
 |---|---:|---:|---|---|
-| Library: expression `[0-9A-Za-z_]+` | 14.8 | 21.5 | Blood | each text is read twice, first from its end |
-| Library: SHA-256 of 512 MiB | 7.70 | 34.7 | Blood | it does not use the SHA instructions of the processor |
-| Library: gzip, 6 MB of text packed three times | 6.40 | 3.38 | Blood |  |
-| Library: gzip, unpacked ten times | 5.89 | 3.43 | Blood |  |
-| Library: Base64 of 1 MiB, there and back, 200 times | 5.72 | 10.2 | Blood | `std/encoding.vow` uses no vector instructions |
-| Library: expression `timeout\|cache\|request [a-z]+` | 4.71 | 4.76 | Blood | each text is read twice, first from its end |
-| Library: expression `([0-9]{4})-([0-9]{2})-([0-9]{2})` | 4.64 | 3.55 | Blood | each text is read twice, first from its end |
+| Compiler: build, nothing changed | 28.9 |  | Blood | every declaration is read, elaborated and hashed again before its proof is found in the cache, and `build` writes the program again |
+| Compiler: check, nothing changed | 18.7 |  | Blood | every declaration is read, elaborated and hashed again before its proof is found in the cache, and `build` writes the program again |
+| Library: expression `[0-9A-Za-z_]+` | 14.2 | 21.5 | Blood | each text is read twice, first from its end |
+| Library: SHA-256 of 512 MiB | 7.93 | 27.1 | Rust | it does not use the SHA instructions of the processor |
+| Compiler: check, one number changed | 6.51 |  | Blood | as when nothing changed |
+| Library: gzip, 6 MB of text packed three times | 6.35 | 3.38 | Blood |  |
+| Library: Base64 of 1 MiB, there and back, 200 times | 5.55 | 10.2 | Blood | `std/encoding.vow` uses no vector instructions |
+| Library: gzip, unpacked ten times | 4.90 | 3.43 | Blood |  |
+| Library: expression `timeout\|cache\|request [a-z]+` | 4.37 | 4.76 | Blood | each text is read twice, first from its end |
+| Library: expression `([0-9]{4})-([0-9]{2})-([0-9]{2})` | 4.29 | 3.55 | Blood | each text is read twice, first from its end |
 | Size: `sieve` as WebAssembly, packed | 3.62 |  | C |  |
 | Tools: vjq `list: map(select(.public)) \| length` | 3.54 | 5.56 | bjq (Blood) |  |
-| Library: expression `[a-z]+ing\b` | 3.12 | 2.58 | Blood | each text is read twice, first from its end |
+| Library: expression `[a-z]+ing\b` | 3.41 | 2.58 | Blood | each text is read twice, first from its end |
+| Library: expression `[a-z0-9.]+@[a-z0-9]+\.(com\|org)` | 3.26 | 2.87 | Blood | each text is read twice, first from its end |
 | Tools: vjq `lines: -c .` | 2.64 | 3.15 | bjq (Blood) |  |
-| Library: expression `[a-z0-9.]+@[a-z0-9]+\.(com\|org)` | 2.51 | 2.87 | Blood | each text is read twice, first from its end |
 | Tools: vjq `lines: -c select(.score > 50) \| {id, title}` | 2.31 | 2.78 | bjq (Blood) |  |
-| Compiler: check, nothing changed | 2.07 |  | C | every declaration is read, elaborated and hashed again before its proof is found in the cache, and `build` writes the program again |
-| Library: 5,000,000 numbers sorted, three times | 1.96 | 2.45 | Blood | `sort.vec` compares and exchanges; Blood has a sort of its own for numbers |
+| Compiler: build, one number changed | 1.91 |  | C | as when nothing changed |
 | Tools: vjq `lines: -r .actor.login` | 1.88 | 2.92 | bjq (Blood) |  |
-| Library: numbers of 300,000 bits multiplied | 1.83 | 2.04 | Rust |  |
-| Library: 6,000 bits divided by 3,000 | 1.83 | 1.36 | Blood |  |
 | Programs: `sorting` | 1.81 | 0.73 | Blood |  |
+| Library: a number of 9,500 digits read | 1.68 | 2.97 | Blood |  |
 | Memory: `sorting`, peak of memory | 1.68 |  | Blood |  |
-| Library: a number of 9,500 digits read | 1.60 | 2.97 | Blood |  |
-| Library: a number of 9,500 digits printed | 1.56 | 1.79 | Rust |  |
-| Library: power modulo a number of 2,000 bits | 1.52 | 1.58 | Rust |  |
-| Library: a queue with two ends | 1.52 | 1.64 | Rust | two vectors back to back, not a ring |
+| Library: numbers of 300,000 bits multiplied | 1.66 | 2.04 | Rust |  |
+| Library: 5,000,000 numbers sorted, three times | 1.62 | 1.27 | Rust | `sort.vec` compares and exchanges; Blood has a sort of its own for numbers |
+| Library: 6,000 bits divided by 3,000 | 1.58 | 1.36 | Blood |  |
+| Library: a number of 9,500 digits printed | 1.57 | 1.79 | Rust |  |
+| Library: a map in order: get, next, range, remove | 1.55 | 1.46 | Rust |  |
+| Library: power modulo a number of 2,000 bits | 1.47 | 1.58 | Rust |  |
 | Programs: `maps` | 1.39 | 1.27 | C, this processor | keys and values lie apart from the index, so a lookup reads memory twice |
 | Programs: `editdist` | 1.36 | 0.97 | Rust |  |
-| Library: a priority queue | 1.31 | 1.13 | Blood |  |
+| Library: a priority queue | 1.32 | 1.63 | Rust |  |
 | Programs: `matmul` | 1.30 | 1.23 | C, this processor |  |
-| Library: a map in order: get, next, range, remove | 1.29 | 1.46 | Rust |  |
+| Library: a queue with two ends | 1.28 | 1.64 | Rust | two vectors back to back, not a ring |
+| Library: numbers of 3,000 bits multiplied | 1.25 | 1.44 | Rust |  |
+| Compiler: check, from nothing | 1.24 |  | Rust |  |
 | Tools: vgrep `0x[0-9a-f]{8}\b` | 1.17 | 1.42 | bgrep (Blood) |  |
 | Programs: `wordcount` | 1.13 | 1.10 | Blood |  |
 
@@ -207,32 +212,32 @@ Cycles, as above:
 
 | Work | Vow, 10⁹ cycles | Blood | Rust | C | Python |
 |---|---:|---:|---:|---:|---:|
-| SHA-256 of 512 MiB | 8.84 | 0.13 | 0.13 |  | 0.14 |
-| JSON read into values, five times 20 MB | 2.72 | 0.96 | 1.10 |  | 1.64 |
-| 5,000,000 numbers sorted, three times | 1.79 | 0.51 | 0.63 | 4.44 |  |
-| Base64 of 1 MiB, there and back, 200 times | 1.74 | 0.17 | 0.51 |  |  |
-| gzip, 6 MB of text packed three times | 4.15 | 0.16 | 1.27 |  |  |
-| gzip, unpacked ten times | 1.91 | 0.17 | 1.29 |  |  |
-| expression `([0-9]{4})-([0-9]{2})-([0-9]{2})` | 0.50 | 0.22 | 0.32 |  |  |
-| expression `[0-9A-Za-z_]+` | 1.38 | 0.07 | 0.93 |  |  |
-| expression `[a-z0-9.]+@[a-z0-9]+\.(com\|org)` | 0.12 | 0.40 | 0.63 |  |  |
-| expression `(?m)^.*ERROR.*$` | 0.07 | 2.12 | 2.84 |  |  |
-| expression `[a-z]+ing\b` | 0.53 | 0.32 | 0.66 |  |  |
-| expression `timeout\|cache\|request [a-z]+` | 0.65 | 0.21 | 0.58 |  |  |
-| numbers of 3,000 bits multiplied | 0.16 | 1.24 | 1.06 |  |  |
-| numbers of 300,000 bits multiplied | 0.26 | 3.53 | 0.55 |  |  |
-| 6,000 bits divided by 3,000 | 0.39 | 0.55 | 0.73 |  |  |
-| a number of 9,500 digits printed | 0.13 | 1.90 | 0.64 |  |  |
-| a number of 9,500 digits read | 0.06 | 0.63 | 0.78 |  |  |
-| power modulo a number of 2,000 bits | 0.26 | 1.25 | 0.66 |  |  |
-| greatest common divisor of 3,700 bits | 0.19 | 3.51 | 1.95 |  |  |
-| a queue with two ends | 1.66 | 0.78 | 0.66 |  |  |
-| a priority queue | 12.82 | 0.76 | 0.91 |  |  |
-| a map in order: get, next, range, remove | 10.48 | 0.94 | 0.78 |  |  |
+| SHA-256 of 512 MiB | 9.15 | 0.13 | 0.13 |  | 0.14 |
+| JSON read into values, five times 20 MB | 2.65 | 0.97 | 1.04 |  | 1.58 |
+| 5,000,000 numbers sorted, three times | 1.70 | 0.64 | 0.62 | 4.61 |  |
+| Base64 of 1 MiB, there and back, 200 times | 1.65 | 0.18 | 0.56 |  |  |
+| gzip, 6 MB of text packed three times | 4.07 | 0.16 | 1.29 |  |  |
+| gzip, unpacked ten times | 1.75 | 0.20 | 1.35 |  |  |
+| expression `([0-9]{4})-([0-9]{2})-([0-9]{2})` | 0.47 | 0.23 | 0.34 |  |  |
+| expression `[0-9A-Za-z_]+` | 1.36 | 0.07 | 0.88 |  |  |
+| expression `[a-z0-9.]+@[a-z0-9]+\.(com\|org)` | 0.14 | 0.31 | 0.51 |  |  |
+| expression `(?m)^.*ERROR.*$` | 0.06 | 1.97 | 3.41 |  |  |
+| expression `[a-z]+ing\b` | 0.53 | 0.29 | 0.63 |  |  |
+| expression `timeout\|cache\|request [a-z]+` | 0.58 | 0.23 | 0.59 |  |  |
+| numbers of 3,000 bits multiplied | 0.18 | 1.07 | 0.80 |  |  |
+| numbers of 300,000 bits multiplied | 0.22 | 4.17 | 0.60 |  |  |
+| 6,000 bits divided by 3,000 | 0.36 | 0.63 | 0.79 |  |  |
+| a number of 9,500 digits printed | 0.12 | 1.97 | 0.64 |  |  |
+| a number of 9,500 digits read | 0.06 | 0.59 | 0.65 |  |  |
+| power modulo a number of 2,000 bits | 0.26 | 1.18 | 0.68 |  |  |
+| greatest common divisor of 3,700 bits | 0.19 | 3.41 | 1.99 |  |  |
+| a queue with two ends | 1.37 | 0.99 | 0.78 |  |  |
+| a priority queue | 9.19 | 0.78 | 0.76 |  |  |
+| a map in order: get, next, range, remove | 12.40 | 0.67 | 0.64 |  |  |
 
 ## Tools
 
-A search through the headers of Linux (`linux-headers-6.8.0-155`) and a filter for 30 MB of JSON, against the tools that everybody uses and those that Blood has. All print the same. Cycles of all threads together, as above:
+A search through the headers of Linux (`linux-headers-6.8.0-155`) and a filter for 30 MB of JSON, against the tools that everybody uses and those that Blood has. All print the same. Cycles of all threads together, as above, without what the system does to open and read the files:
 
 | Arguments | vgrep (Vow), 10⁹ cycles | bgrep (Blood) | ripgrep (Rust) |
 |---|---:|---:|---:|
@@ -254,19 +259,19 @@ A search through the headers of Linux (`linux-headers-6.8.0-155`) and a filter f
 
 ## Compilers
 
-One program of 4 files with 24 functions, written by a script in each language (Vow 201, Blood 191, Rust 229, C 241 lines). Seconds, and in brackets the time of all processors together. A check of Vow includes the proofs and the second checker; a check of C is `-fsyntax-only`. Vow has no build without optimisation that is meant to be faster.
+One program of 50 files with 2,000 functions, written by a script in each language (Vow 16,755, Blood 15,257, Rust 18,355, C 18,771 lines). Seconds, and in brackets the time of all processors together. A check of Vow includes the proofs and the second checker; a check of C is `-fsyntax-only`. Vow has no build without optimisation that is meant to be faster.
 
 | What | Vow | Blood | Rust | C |
 |---|---:|---:|---:|---:|
-| check, from nothing | 0.12 (0.11) | 0.68 (0.52) | 0.22 (0.09) | 0.18 (0.28) |
-| check, nothing changed | 0.04 (0.04) | 0.05 (0.01) | 0.10 (0.05) | 0.02 (0.03) |
-| check, one number changed | 0.06 (0.04) | 0.06 (0.04) | 0.18 (0.05) | 0.07 (0.07) |
-| build, from nothing | 0.15 (0.13) | 4.23 (1.78) | 1.13 (0.39) | 0.65 (0.55) |
-| build, nothing changed | 0.07 (0.06) | 0.06 (0.03) | 0.46 (0.15) | 0.10 (0.08) |
-| build, one number changed | 0.07 (0.06) | 0.97 (0.53) | 0.83 (0.21) | 0.22 (0.19) |
-| build, not optimised, from nothing |  | 3.49 (1.28) | 0.38 (0.26) | 0.42 (0.37) |
-| build, not optimised, nothing changed |  | 0.04 (0.03) | 0.22 (0.16) | 0.09 (0.08) |
-| build, not optimised, one number changed |  | 0.85 (0.35) | 0.23 (0.18) | 0.15 (0.15) |
+| check, from nothing | 1.70 (1.18) | 2.84 (1.93) | 1.37 (1.10) | 2.71 (3.55) |
+| check, nothing changed | 0.66 (0.54) | 0.04 (0.02) | 1.00 (0.33) | 0.27 (0.20) |
+| check, one number changed | 0.73 (0.59) | 0.11 (0.05) | 0.95 (0.34) | 0.26 (0.27) |
+| build, from nothing | 3.46 (2.43) | 27.43 (38.87) | 13.03 (24.31) | 15.43 (18.73) |
+| build, nothing changed | 1.82 (1.56) | 0.06 (0.03) | 1.18 (0.52) | 0.43 (0.31) |
+| build, one number changed | 1.61 (1.55) | 4.11 (2.37) | 1.18 (0.99) | 0.84 (0.65) |
+| build, not optimised, from nothing |  | 10.36 (5.79) | 4.32 (2.94) | 3.80 (4.56) |
+| build, not optimised, nothing changed |  | 0.05 (0.02) | 1.26 (0.56) | 0.32 (0.29) |
+| build, not optimised, one number changed |  | 1.28 (0.68) | 0.98 (0.67) | 0.31 (0.36) |
 
 ## Size
 
@@ -417,6 +422,6 @@ Twelve tasks that a small model gets with the compiler and its guide alone ([ben
 
 ## How it was measured
 
-On an AMD EPYC Processor (with IBPB) with 12 logical processors, Linux 6.8.0, with clang 18.1.3, rustc 1.100.1, Node 22.24.0, Python 3.12.3, blood 0.0.23, ripgrep 14.1.0, jq-1.7, and Vow at commit 171c26e595 and 996d9db302.
+On an AMD EPYC Processor (with IBPB) with 12 logical processors, Linux 6.8.0, with clang 18.1.3, rustc 1.100.1, Node 22.24.0, Python 3.12.3, blood 0.0.23, ripgrep 14.1.0, jq-1.7, and Vow at commit 2b334d3c59 and 996d9db302.
 
 User-mode cycles and instructions are counted with `perf stat`; of several runs the least counts. [bench/compare/README.md](../bench/compare/README.md) says how to run it, and what is not fair about it yet.

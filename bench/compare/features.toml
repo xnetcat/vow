@@ -9,6 +9,7 @@
 #   PROBE       check:PROGRAM     `vow check` accepts it          refuse:CODE:PROGRAM   it is refused with this code
 #               file:PATTERN      such a file is in the repository   help:TEXT           `vow --help` says it
 #               build:TARGET      `vow build --target` makes something
+#   full        what has to succeed, too, for a "yes" where `yes` is "part"
 #   yes         the answer when the probes succeed ("yes" if left out); note: with it; without: the note when they fail
 # weight: 3 whole kinds of programs need it, 2 many programs are longer or slower without it, 1 the rest. It is our judgement and only
 # orders the list of what Vow lacks.
@@ -298,7 +299,7 @@ rattle = ["part", "rattle/README.md", "Rattle only supports x86-64 Linux"]
 group = "Where programs run"
 name = "macOS"
 weight = 1
-vow = { all = ["build:macos-arm64"], yes = "part", note = "ARM64 only", doc = "docs/ROADMAP.md" }
+vow = { all = ["build:macos-arm64"], full = ["build:macos-x86_64"], yes = "part", note = "ARM64 only", doc = "docs/ROADMAP.md" }
 blood = ["yes", "docs/targets.md", "`macos-arm64`"]
 rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support.html"]
 c = ["yes", "https://clang.llvm.org/docs/CrossCompilation.html"]
