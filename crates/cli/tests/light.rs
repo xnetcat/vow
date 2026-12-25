@@ -361,6 +361,8 @@ fn every_module_of_the_library_both_ways() {
     let known = [
         "crypto/hkdf.vow: hkdf.expand",
         "regex.vow: regex.go",
+        "regex.vow: regex.go_ahead",
+        "regex.vow: regex.start_from",
         "sort.vow: sort.same_proof",
         "sort.vow: sort.sorted_array",
         "sort.vow: sort.sorted_as",
