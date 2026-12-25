@@ -75,14 +75,7 @@ impl Checker<'_> {
 
     /// The arms of the match `t`, whose value is `se` of the type `sty`, with the name that the last
     /// one gives it replaced by the value, unless the match takes the value apart.
-    pub(crate) fn named_rest<'a>(
-        &mut self,
-        ctx: &Ctx,
-        t: &'a Term,
-        (se, sty): (&Term, &V),
-        borrow: bool,
-        mode: Mode,
-    ) -> R<Named<'a>> {
+    pub(crate) fn named_rest<'a>(&mut self, ctx: &Ctx, t: &'a Term, (se, sty): (&Term, &V), borrow: bool, mode: Mode) -> R<Named<'a>> {
         let Term::Match { scrut, eq_name, arms, span, .. } = t else { return Err(()) };
         let Some((last, before)) = arms.split_last() else { return Ok(Named::Arms(Cow::Borrowed(arms))) };
         let (REST | REST_IF_ANY, [name]) = (&*last.ctor, last.binders.as_slice()) else { return Ok(Named::Arms(Cow::Borrowed(arms))) };
@@ -223,7 +216,11 @@ impl Checker<'_> {
             };
             out.push(Arm {
                 ctor: c.name.clone(),
-                binders: if named.is_some() { c.fields.iter().map(|f| f.name.clone()).collect() } else { vec![Name::from("_"); c.fields.len()] },
+                binders: if named.is_some() {
+                    c.fields.iter().map(|f| f.name.clone()).collect()
+                } else {
+                    vec![Name::from("_"); c.fields.len()]
+                },
                 mults: Vec::new(),
                 body,
                 span: rest.span,

@@ -8,7 +8,8 @@
 use crate::ast::*;
 use crate::short;
 use vow_core::builtins::{
-    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, REFINED, REFINED_VALUE, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT,
+    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, REFINED, REFINED_VALUE, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64,
+    STD_SHOW_BOOL, STR_CONCAT,
 };
 use vow_core::rewrite::{Change, Piece, Slot};
 use vow_core::Span;
@@ -187,11 +188,8 @@ impl Notes<'_> {
     pub fn condition(&mut self, span: Span) {
         if self.full() && span.start < span.end {
             let mut change = Change::default();
-            change.before(span.start, span.file, vec![format!("{SPECIAL_EQ}({BOOL}, ").as_str().into()]).after(
-                span.end,
-                span.file,
-                vec![", true)".into()],
-            );
+            change.before(span.start, span.file, vec![format!("{SPECIAL_EQ}({BOOL}, ").as_str().into()]);
+            change.after_all(span, vec![", true)".into()]);
             self.add(change);
         }
     }
@@ -287,9 +285,13 @@ impl Notes<'_> {
         }
         let mut change = Change::default();
         change.replace(sign.len() as u32, of.start, of.file, vec![format!("{{ {REFINED}({REFINED_VALUE}: ").as_str().into()]);
-        change.after(of.end, of.file, vec![") }".into()]);
         self.add(change);
-        self.facts(all, 1, of.start, of.end, None, "");
+        self.facts(all, 1, of.start, of.end, None, ") }");
+    }
+
+    /// Whether `word` is written at the start of `span`. A `loop` that a `for` stands for is not.
+    pub fn starts_with(&self, span: Span, word: &str) -> bool {
+        self.src.get(span.start as usize..).is_some_and(|s| s.starts_with(word))
     }
 
     // ---- procs without a result ----
@@ -513,7 +515,8 @@ impl Notes<'_> {
 
     /// `a[i]` at `span`.
     pub fn element(&mut self, span: Span, a: &Expr, i: &Expr) {
-        if self.full() {
+        // The one that a `for x in v` makes is written nowhere.
+        if self.full() && a.span.end < i.span.start && i.span.end < span.end {
             let (file, mut change) = (span.file, Change::default());
             change.before(span.start, file, vec![Piece::Found(span, Slot::Element)]);
             change.replace(a.span.end, i.span.start, file, vec![", ".into()]);
@@ -764,6 +767,7 @@ impl Notes<'_> {
         (before.ends_with(['(', ',', '{', ';'])
             || before.ends_with("=>")
             || word("if")
+            || word("where")
             || (before.ends_with('=') && !before.ends_with("==")))
             && after.starts_with([')', ',', '{', '}', ';'])
     }
@@ -795,18 +799,19 @@ impl Notes<'_> {
                 let equal = |x: &str, bytes: &[u8]| bytes.iter().map(|b| format!("{x} == {}", byte(*b))).collect::<Vec<_>>().join(" || ");
                 if short::is_simple(value) {
                     let x = self.of(value.span);
-                    let mut by = match within {
+                    let (open, close) = if self.alone(from, to) { ("", "") } else { ("(", ")") };
+                    match within {
+                        // The bounds stay where they are, so what others write after the last one comes after the `)`.
                         Within::Range { lo, hi, closed } => {
                             let below = if *closed { "<=" } else { "<" };
-                            vec![Piece::Source(lo.span), format!(" <= {x} && {x} {below} ").as_str().into(), Piece::Source(hi.span)]
+                            change.replace(from, lo.span.start, file, vec![open.into()]);
+                            change.replace(lo.span.end, hi.span.start, file, vec![format!(" <= {x} && {x} {below} ").as_str().into()]);
+                            change.after(to, file, vec![close.into()]);
                         }
-                        Within::Bytes(bytes, _) => vec![equal(x, bytes).as_str().into()],
-                    };
-                    if !self.alone(from, to) {
-                        by.insert(0, "(".into());
-                        by.push(")".into());
+                        Within::Bytes(bytes, _) => {
+                            change.replace(from, to, file, vec![format!("{open}{}{close}", equal(x, bytes)).as_str().into()]);
+                        }
                     }
-                    change.replace(from, to, file, by);
                 } else {
                     let x = self.unused(short::TESTED.trim_start_matches('%'));
                     change.before(from, file, vec![format!("{{ let {x} = ").as_str().into()]);

@@ -128,7 +128,8 @@ impl Checker<'_> {
                 let i = u32::try_from(i).unwrap_or(u32::MAX);
                 mk(Term::Var { idx: (n - 1 - i).saturating_add(k), span })
             };
-            let u = Update { at: arm.span, ctor: name, args, fields: &ctor.fields, binders, proof: (proof, proof), bound: n, field: &field };
+            let u =
+                Update { at: arm.span, ctor: name, args, fields: &ctor.fields, binders, proof: (proof, proof), bound: n, field: &field };
             let body = u.term(&arm.body, proof);
             let binders = ctor.fields.iter().map(|f| f.name.clone()).collect();
             let arm = Arm { ctor: ctor.name.clone(), binders, mults: Vec::new(), body, span: arm.span };

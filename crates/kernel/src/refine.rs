@@ -34,12 +34,12 @@ impl Checker<'_> {
     /// The type that `ty` is a refinement of.
     pub(crate) fn refined(&self, ty: &V) -> Option<V> {
         let (_, decl, args) = self.data_type(ty).filter(|(_, d, _)| is_refinement(d))?;
-        Some(self.ev.eval(&args.to_vec(), &decl.ctors.first()?.fields.first()?.ty))
+        Some(self.ev.eval(args, &decl.ctors.first()?.fields.first()?.ty))
     }
 
     /// The value inside `se`, a value of the refinement `sty` of `base`. An owned one is taken out,
     /// unless its place is wanted.
-    fn unwrapped(&mut self, ctx: &mut Ctx, se: TermRef, sty: V, base: &V, span: Span, mode: Mode, pos: Pos) -> R<TermRef> {
+    fn unwrapped(&mut self, ctx: &mut Ctx, (se, sty): (TermRef, V), base: &V, span: Span, mode: Mode, pos: Pos) -> R<TermRef> {
         let takes = mode == Mode::Runtime && pos != Pos::Place && self.is_linear(ctx, base) && !self.borrows(ctx, &se);
         if !takes {
             return self.field_of(ctx, (&se.clone(), se, sty), &REFINED_VALUE.into(), span, mode, pos).map(|r| r.0);
@@ -75,14 +75,22 @@ impl Checker<'_> {
         }
         let mut e = se;
         for layer in types.windows(2) {
-            e = self.unwrapped(ctx, e, layer[0].clone(), &layer[1], span, mode, pos)?;
+            e = self.unwrapped(ctx, (e, layer[0].clone()), &layer[1], span, mode, pos)?;
         }
         Ok((e, types.pop().unwrap_or(sty)))
     }
 
     /// `e`, the elaborated form of `t` with the type `ty`, as a value of the type `goal`, when one of
     /// them is a refinement of the other or both are of the same type. `None` when they are not.
-    pub(crate) fn refine(&mut self, ctx: &mut Ctx, t: &Term, (e, ty): (&TermRef, &V), goal: &V, mode: Mode, pos: Pos) -> Option<R<TermRef>> {
+    pub(crate) fn refine(
+        &mut self,
+        ctx: &mut Ctx,
+        t: &Term,
+        (e, ty): (&TermRef, &V),
+        goal: &V,
+        mode: Mode,
+        pos: Pos,
+    ) -> Option<R<TermRef>> {
         let layers = |me: &Self, ty: &V| {
             let mut all = vec![ty.clone()];
             while let Some(base) = all.last().filter(|_| all.len() <= MAX_LAYERS).and_then(|t| me.refined(t)) {
@@ -105,7 +113,7 @@ impl Checker<'_> {
         let pos = if to.len() > 1 { Pos::Other } else { pos };
         let mut e = e.clone();
         for layer in from.windows(2) {
-            e = self.unwrapped(ctx, e, layer[0].clone(), &layer[1], span, mode, pos)?;
+            e = self.unwrapped(ctx, (e, layer[0].clone()), &layer[1], span, mode, pos)?;
         }
         for layer in to.windows(2).rev() {
             e = self.wrapped(ctx, t, e, &layer[0])?;

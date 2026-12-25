@@ -1293,18 +1293,19 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
 ```vow
 import "std/vec.vow";
 
-// prints: 0 1 2
+// prints: 012
 // prints: 14
-// prints: ab cd
+// prints: abcd
 proc main() {
-  for i in 0..3 { print($"{i} ") }
+  for i in 0..3 { print(i) }
   print_line("");
   let v = for i in 0..4 with v: vec.Vec(i64) = vec.new() { vec.push(v, i) };
   print_line(
     for x in v with sum: i64 = 0 { if sum in 0..100 && x in 0..10 { sum + x * x } else { sum } }
   );
   let words = vec.push(vec.push(vec.new(Str), Str.clone("ab")), Str.clone("cd"));
-  for w in words { print($"{w} ") }
+  for w in words { print(w) }
+  print_line("");
   vec.free_all(words, Str.drop);
   vec.drop(v);
 }
@@ -2069,7 +2070,7 @@ means and what is cached of it do not change. A long form with a comment inside 
 Prints what the file does not say itself, in its order. In the layout of `vow fmt`: the declarations that each `derive` stands
 for (5.8), and each declaration that uses short forms (3.7), without its comments and with every argument that the checkers and
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
-declaration says. A `for`, a `with` and the name of a last arm (`other =>`) stay as they are written. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+declaration says. A `for`, a `with` and the name of a last arm (`other =>`) stay as they are written, and so does a value that goes into a refinement type (5.11). And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27

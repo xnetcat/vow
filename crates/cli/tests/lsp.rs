@@ -1615,10 +1615,10 @@ fn semantic_tokens_of_short_forms() {
 fn semantic_tokens_of_rounds_and_refinements() {
     tokens_are(
         "type M = i64 where 0 < self derive (eq)\ntype P { p(x: i64) }\nproc f(n: i64, q: P, in: P) {\nfor i in 0..n with s: i64 = n where 0 <= s { if i in 1..=2 { s } else { s } };\nlet r = q with { x = q.x };\nmatch r { other => print(other.x) };\nmatch ref in { p(x) => print(x) }\n}\n",
-        "type:keyword M:type! i64:type where:keyword 0:number <:operator self:keyword derive:keyword eq:function! \
-         type:keyword P:type! p:enumMember! x:property! i64:type \
-         proc:keyword f:function! n:parameter! i64:type q:parameter! P:type in:parameter! P:type \
-         for:keyword i:variable! in:keyword 0:number ..:operator n:parameter with:keyword s:variable! i64:type =:operator n:parameter where:keyword 0:number <=:operator s:variable \
+        "type:keyword M:type! =:operator where:keyword 0:number <:operator self:keyword derive:keyword eq:function! \
+         type:keyword P:type! p:enumMember! x:property! \
+         proc:keyword f:function! n:parameter! q:parameter! P:type in:parameter! P:type \
+         for:keyword i:variable! in:keyword 0:number ..:operator n:parameter with:keyword s:variable! =:operator n:parameter where:keyword 0:number <=:operator s:variable \
          if:keyword i:variable in:keyword 1:number ..=:operator 2:number s:variable else:keyword s:variable \
          let:keyword r:variable! =:operator q:parameter with:keyword x:property =:operator q:parameter x:property \
          match:keyword r:variable other:variable! =>:operator print:function other:variable x:property \

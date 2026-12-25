@@ -292,6 +292,8 @@ fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -
     let mut long = short.clone();
     for l in in_full(before.clone(), &short).unwrap_or_else(|d| panic!("{what}: {d:?}")).into_iter().rev() {
         match l.text {
+            // In full it is a type without the function `T.check`, which others may use.
+            Some((text, true)) if is_refinement(&text) => {}
             Some((text, true)) => long.replace_range(l.span.start as usize..l.span.end as usize, &text),
             Some((_, false)) => hidden.push(format!("{what}: {}", l.name)),
             None => panic!("{what}: `{}` has no text in full", l.name),
@@ -302,8 +304,13 @@ fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -
     let differ: Vec<&String> = now.iter().zip(&wanted).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
     assert!(now.len() == wanted.len() && differ.is_empty(), "{what}: in full {differ:?} are other declarations");
     let left = in_full(before.clone(), &long).unwrap_or_default();
-    assert!(left.iter().all(|l| matches!(l.text, Some((_, false)))), "{what}: a short form is left");
+    let left = left.iter().filter_map(|l| l.text.as_ref());
+    assert!(left.clone().all(|(text, exact)| !exact || is_refinement(text)), "{what}: a short form is left");
     short
+}
+
+fn is_refinement(text: &str) -> bool {
+    text.contains("{ of(self: ")
 }
 
 /// The text of `src` near `span`.
@@ -973,7 +980,7 @@ proc b(ref a: Array(i64, 3), s: Str) -> S needs Put(i64) {
     let short =
         vow_cli::fmt::format_file("p.vow", &both_ways("services", &before, &src, &mut hidden)).unwrap_or_else(|_| panic!("the layout"));
     for part in [
-        ") -> R\n  where i in 0..n needs Disk {",
+        "i: i64) -> R where i in 0..n needs Disk {",
         "at(a, i)?",
         "Disk.log(Disk.read(x * 0))",
         "print($\"{sum(a, i)}\")",
@@ -1031,4 +1038,41 @@ proc test.a(e: Even, ref v: vec.Vec(i64), i: i64, ghost h: Eq(Bool, 0 <= i && i 
     assert!(a.iter().any(|(n, _)| n == "test.a.Case.serve") && a.iter().any(|(n, _)| n == "Even.gen"), "{a:?}");
     let differ: Vec<&String> = a.iter().zip(&b).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
     assert!(a.len() == b.len() && differ.is_empty(), "{differ:?}");
+}
+
+/// A range in a condition, whose last bound ends where the condition does, and the loop of a `for`, which is written nowhere.
+#[test]
+fn ranges_in_conditions_in_full() {
+    let head = "fn f(ref a: Array(i64, 3), i: i64";
+    same(
+        &format!("{head}) -> i64 where i in 0..3 {{ a[i] }}"),
+        &format!("{head}, ghost _: Eq(Bool, 0 <= i && i < 3, true)) -> i64 {{ Array.get(i64, 3, a, i, auto, auto) }}"),
+    );
+    // What is left out comes after a range that ends an argument.
+    let head = "fn g(b: Bool, n: i64) -> i64 where 0 <= n { n }\nfn f(b: Bool, n: i64) -> i64";
+    same(
+        &format!("{head} {{ g(b || n in 1..=g(b, 5), 3) + g(b || n in 1..=i64.rem(n, 7), 3) }}"),
+        &format!("{head} {{ g(b || (1 <= n && n <= g(b, 5, auto)), 3, auto) + g(b || (1 <= n && n <= i64.rem(n, 7)), 3, auto) }}"),
+    );
+    same(
+        "fn h(b: Bool, ghost _: Eq(Bool, 0 < 1, true)) -> Bool { b } fn t(n: i64, k: i64) -> Bool { h(n == 3 || n in 0..k) }",
+        "fn h(b: Bool, ghost _: Eq(Bool, 0 < 1, true)) -> Bool { b } fn t(n: i64, k: i64) -> Bool { h(n == 3 || (0 <= n && n < k), auto) }",
+    );
+    let src = "fn f(ref a: Array(i64, 3), i: i64) -> i64 where i in 0..3 { a[i] }
+proc g(ref a: Array(i64, 3), n: i64) -> i64 where n in 0..=3 {
+  for i in 0..n with s: i64 = 0 where i in 0..=n { s + f(a, i) }
+}
+proc h(ref a: Array(i64, 3)) { for x in a { print(x) } }
+fn m(b: Bool, n: i64) -> i64 where 0 <= n { n }
+fn k(b: Bool, n: i64) -> i64 { m(b || n in 1..=m(b, 5), 3) + m(b || n in 1..=i64.rem(n, 7), 3) }
+fn only(b: Bool, ghost _: Eq(Bool, 0 < 1, true)) -> Bool { b }
+fn q(n: i64, k: i64) -> Bool { only(n == 3 || n in 0..k) && only(n in \"ab\") && only(n + 1 in 0..k) }
+type Month = i64 where self in 1..=12
+type Below(n: i64) = i64 where 0 <= self && self < n derive (eq)
+type Full : Own = Bytes(4) where Bytes.get(4, self, 0) == 1
+";
+    let before = Before::new("p.vow", src, &|_| None).expect("the library");
+    let mut hidden = Vec::new();
+    both_ways("ranges", &before, src, &mut hidden);
+    assert!(hidden.is_empty(), "{hidden:?}");
 }

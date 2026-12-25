@@ -215,13 +215,25 @@ pub enum ExprKind {
 #[derive(Clone, Debug)]
 pub enum Short {
     /// `value in lo..hi` and `value in ".."`; `at` is the `in`.
-    In { value: Expr, at: Span, within: Within },
+    In {
+        value: Expr,
+        at: Span,
+        within: Within,
+    },
     /// A match with nested patterns whose last arm is a name alone, `name => used`: what it is when
     /// that is a constructor, and when it is the name of the value.
-    Rest { name: String, used: Expr, ctor: Expr, value: Expr },
+    Rest {
+        name: String,
+        used: Expr,
+        ctor: Expr,
+        value: Expr,
+    },
     /// `value with { field = e, .. }`.
-    With { value: Expr, fields: Vec<(Ident, Expr)> },
-    For(For),
+    With {
+        value: Expr,
+        fields: Vec<(Ident, Expr)>,
+    },
+    For(Box<For>),
 }
 
 /// `for var in over with carried where conditions { body }`.
@@ -237,7 +249,11 @@ pub struct For {
 
 #[derive(Clone, Debug)]
 pub enum Over {
-    Range { lo: Expr, hi: Expr, closed: bool },
+    Range {
+        lo: Expr,
+        hi: Expr,
+        closed: bool,
+    },
     /// The elements of a value.
     Each(Expr),
 }

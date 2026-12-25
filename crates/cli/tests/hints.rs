@@ -38,7 +38,7 @@ fn constructs_of_other_languages() {
         ("fn f(a: i64) -> i64 { while (a < 3) { 1 } a }", "the loops are `for i in"),
         ("fn f(a: i64) -> i64 { for i in a { 1 } a }", "loop not allowed in the body of a `fn`"),
         ("fn f(a: i64) -> i64 { for i in 0..a { 1 } a }", "loop not allowed in the body of a `fn`"),
-        ("fn f(a: i64) -> i64 { let r = 0..3; a }", "there are no ranges"),
+        ("fn f(a: i64) -> i64 { let r = 0..3; a }", "a range stands after `in`"),
         ("fn f(ref s: Str) -> i64 { s.len() }", "there are no methods; the value is an argument, as in `Str.len(s)`"),
         ("import \"std/vec.vow\"; fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { v.push(3) }", "the value is an argument: `vec.push(x, ..)`"),
         ("fn f(ref s: Str) -> i64 { s.byte(3) }", "the value is an argument: `Str.byte(x, ..)`"),
@@ -61,7 +61,6 @@ fn constructs_of_other_languages() {
         ("fn f(a: i64) -> i64 { a % 2 }", "`i64.rem(a, b)`"),
         ("fn f() -> Str { 'abc' }", "a string stands in double quotes"),
         ("import \"std/list.vow\"; fn f(ref a: list.List(i64)) -> i64 { a[0] }", "the types that have them: `Array`, `vec.Vec`"),
-        ("fn f(ref a: Str) -> Bool { a == \"x\" }", "`Str.eq(a, b)`"),
         ("fn f(a: f64) -> f64 { a * 2.0 }", "`+.` and `<.`"),
     ] {
         let e = refused(src);

@@ -56,6 +56,7 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
     match here {
         Tok::Lt if expected == "`(`" => return Some("hint: a type is a parameter like any other: `fn f(ghost T: Type, x: T) -> T`"),
         Tok::LBrace if expected == "`->`" => return Some("hint: a `fn` has a result type, `fn f(..) -> T { .. }`; only a `proc` may give nothing"),
+        Tok::DotDot => return Some("hint: a range stands after `in`: `for i in 0..n { .. }`, or the test `i in 0..n`"),
         Tok::Comma if expected == "`)`" => return Some("hint: there are no tuples; declare a type such as `type Pair { pair(a: i64, b: i64) }`"),
         Tok::Colon if expected == "`,` or `}`" => return Some(TYPE_DECL),
         Tok::Arrow if expected.contains("`=>`") => return Some("hint: an arm is `pattern => value`"),

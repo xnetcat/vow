@@ -135,8 +135,12 @@ pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
         Over::Each(of) => {
             if !matches!(of.kind, ExprKind::Name(_) | ExprKind::At { .. } | ExprKind::Field { .. } | ExprKind::Str(_)) {
                 diags.push(
-                    Diag::new(codes::FOR_OVER, of.span, "`for x in v` looks at the elements of `v`: expected a variable or a part of one, found a new value")
-                        .note("hint: give it a name with a `let` before the loop, and an owner after it"),
+                    Diag::new(
+                        codes::FOR_OVER,
+                        of.span,
+                        "`for x in v` looks at the elements of `v`: expected a variable or a part of one, found a new value",
+                    )
+                    .note("hint: give it a name with a `let` before the loop, and an owner after it"),
                 );
             }
             let callee = Box::new(expr(ExprKind::Global(LENGTH), of.span));
@@ -169,15 +173,11 @@ pub fn written_out(f: For, span: Span, diags: &mut Vec<Diag>) -> Expr {
     let more = binary(if closed { BinOp::Le } else { BinOp::Lt }, name(&counter.name, at), to, at);
     let done = expr(ExprKind::Break { value: Box::new(done) }, at);
     let all = expr(ExprKind::If { cond: Box::new(more), with_name: None, then_: Box::new(round), else_: Box::new(done) }, of);
-    let auto = || expr(ExprKind::Auto, Span::new(at.file, at.end, at.end));
-    let above = binary(BinOp::Le, from.clone(), name(&counter.name, at), at);
-    let bound = LoopVar {
-        ghost: true,
-        name: ident("_", at),
-        ty: expr(ExprKind::Condition(Box::new(above)), at),
-        init: auto(),
-        span: at,
-    };
+    // This condition is written nowhere, so its place is empty: `vow expand` changes only what is there.
+    let nowhere = Span::new(at.file, at.end, at.end);
+    let above = binary(BinOp::Le, from.clone(), name(&counter.name, nowhere), nowhere);
+    let above = expr(ExprKind::Condition(Box::new(above)), nowhere);
+    let bound = LoopVar { ghost: true, name: ident("_", at), ty: above, init: expr(ExprKind::Auto, nowhere), span: at };
     let first = LoopVar { ghost: false, name: counter, ty: expr(ExprKind::Global(I64), at), init: from, span: at };
     let vars = [first].into_iter().chain(carried).chain([bound]).chain(conditions).collect();
     let whole = expr(ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(all) }, span);

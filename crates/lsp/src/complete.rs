@@ -193,7 +193,9 @@ pub fn closed(text: &str, cut: usize, others: bool) -> String {
                 body |= outside;
                 match open.last_mut() {
                     Some(o) if o.0 == Open::Match => *o = (Open::Arms(Arms { pattern: true, literal: false }), false),
-                    Some(o) if o.0 == Open::Loop || (o.0 == Open::For && !matches!(tokens[i - 1].tok, Tok::With)) => *o = (Open::Block, false),
+                    Some(o) if o.0 == Open::Loop || (o.0 == Open::For && !matches!(tokens[i - 1].tok, Tok::With)) => {
+                        *o = (Open::Block, false)
+                    }
                     Some(o) if o.0 == Open::If => *o = (Open::Then, false),
                     Some(o) if *o == (Open::Provide, true) => *o = (Open::Block, false),
                     Some(o) if o.0 == Open::Provide => {

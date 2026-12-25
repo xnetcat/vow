@@ -559,7 +559,7 @@ fn short_form_errors() {
     only("E0123", "type T = i64");
     only("E0124", "proc t() { for i in 0..3 { continue(i) } }");
     only("E0124", "proc t() -> i64 { for i in 0..3 with s: i64 = 0 { continue(1, 2) } }");
-    only("E0125", "fn g() -> Str { \"\" } proc t() { for b in g() { b; } }");
+    only("E0125", "fn g(n: i64) -> i64 { n } proc t() { for b in g(1) { b; } }");
     only("E1005", "proc t() -> i64 { for i in 0..3 with i: i64 = 0 { i } }");
     only("E0100", "proc t() { for i 0..3 {} }");
     only("E0100", "proc t() { for i in 0.. {} }");

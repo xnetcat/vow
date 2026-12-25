@@ -1116,9 +1116,14 @@ impl<'a> Gen<'a> {
         let first = self.first();
         if let (true, [c]) = (self.refines, ctors) {
             let (names, why, value) = (Names::new(), self.var("why"), self.field_var("x", c.fields[0].name));
-            let read = self.apply(Op::FromJson, &c.fields[0], c.fields[0].ty, &names, std::slice::from_ref(&v)).map(|p| p.text).unwrap_or_default();
+            let read = self
+                .apply(Op::FromJson, &c.fields[0], c.fields[0].ty, &names, std::slice::from_ref(&v))
+                .map(|p| p.text)
+                .unwrap_or_default();
             let error = format!("json.As.error({whole}, {why})");
-            let rest = self.tested_value(c, &format!("json.As.ok({whole}, "), |shown| format!("json.As.error({whole}, \"this does not hold: {shown}\")"));
+            let rest = self.tested_value(c, &format!("json.As.ok({whole}, "), |shown| {
+                format!("json.As.error({whole}, \"this does not hold: {shown}\")")
+            });
             let text = format!("  let ok({value}) = {read} else {{ error({why}) => {error} }};\n  {rest}");
             return self.header("from_json", &first, &result) + &format!("{text}\n}}\n");
         }

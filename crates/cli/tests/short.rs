@@ -54,7 +54,7 @@ fn errors(src: &str) -> Vec<(usize, String, String)> {
 fn wrong(before: &str, lines: &[(&str, &str, &str)]) {
     let handles: Vec<_> = lines
         .iter()
-        .map(|&(line, code, text)| {
+        .map(|&(line, ..)| {
             let src = format!("{before}{line}\n");
             std::thread::spawn(move || errors(&src))
         })

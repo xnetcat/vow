@@ -456,9 +456,26 @@ impl Formatter<'_> {
             if !services.is_empty() {
                 after.push(group(Doc::Concat(vec![Doc::Line, filled(self.sequence(services, header, false))])));
             }
-            return group(Doc::Concat(vec![filled(self.sequence(head, header, true)), nest(Doc::Concat(after))]));
+            return group(Doc::Concat(vec![self.carried(head, header, true), nest(Doc::Concat(after))]));
         }
-        filled(self.sequence(nodes, header, false))
+        if head == nodes.len() {
+            self.carried(nodes, header, false)
+        } else {
+            filled(self.sequence(nodes, header, false))
+        }
+    }
+
+    /// `i in a..b with s: T = e`, the head of a `for`, broken before the `with` first. Anything else is filled.
+    fn carried(&self, nodes: &[Node], header: bool, before_where: bool) -> Doc {
+        let tok = |i: usize| match nodes.get(i) {
+            Some(Node::Tok(t)) => Some(self.s.tok(*t)),
+            _ => None,
+        };
+        let carries = |i: &usize| matches!((tok(*i), tok(i + 1), tok(i + 2)), (Some(Tok::With), Some(Tok::Ident(_)), Some(Tok::Colon)));
+        let Some(at) = (1..nodes.len()).find(carries) else { return filled(self.sequence(nodes, header, before_where)) };
+        let (over, variable) = nodes.split_at(at);
+        let variable = nest(Doc::Concat(vec![Doc::Line, filled(self.sequence(variable, header, before_where))]));
+        group(Doc::Concat(vec![filled(self.sequence(over, header, false)), variable]))
     }
 
     /// `where c, d`, broken between the conditions first.
@@ -962,6 +979,15 @@ impl Formatter<'_> {
                 self.token(*word, &mut out);
                 out.push(text(" "));
                 out.push(self.bracket(list, true));
+                return group(Doc::Concat(out));
+            }
+        }
+        // `type T = A where c derive (..)`.
+        if let ([head @ .., Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
+            if self.is_word(*word, "derive") && !head.is_empty() {
+                let mut out = vec![self.line(head, true), text(" ")];
+                self.token(*word, &mut out);
+                out.extend([text(" "), self.bracket(list, true)]);
                 return group(Doc::Concat(out));
             }
         }

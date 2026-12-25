@@ -94,8 +94,10 @@ impl Checker<'_> {
     /// The arguments of a call that have to be computed before it, in this order: when one consumes
     /// an owned variable that a later one reads, all that are not variables.
     pub(crate) fn read_first(&mut self, ctx: &Ctx, args: &[Passed], span: Span) -> R<Vec<Lent>> {
-        let consumers: Vec<usize> =
-            (1..args.len()).map(|i| i - 1).filter(|&i| !matches!(args[i].0, Mult::Ghost | Mult::Ref) && self.is_linear(ctx, &args[i].2)).collect();
+        let consumers: Vec<usize> = (1..args.len())
+            .map(|i| i - 1)
+            .filter(|&i| !matches!(args[i].0, Mult::Ghost | Mult::Ref) && self.is_linear(ctx, &args[i].2))
+            .collect();
         if consumers.is_empty() {
             return Ok(Vec::new());
         }
@@ -117,6 +119,8 @@ impl Checker<'_> {
         }
         let moves = |i: &usize| match (args[*i].0, &*args[*i].1) {
             (Mult::Ghost, _) | (_, Term::Var { .. } | Term::Int { .. } | Term::Str { .. } | Term::Global { .. }) => false,
+            // A lambda reads when it is called, which is after this.
+            (_, Term::Lam { .. }) => false,
             (Mult::Ref, t) => !self.may_lend(ctx, t),
             _ => true,
         };

@@ -15,7 +15,8 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{
-    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT, STR_EQ,
+    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT,
+    STR_EQ,
 };
 use vow_core::rewrite::Slot;
 use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
@@ -325,14 +326,7 @@ impl Checker<'_> {
     }
 
     /// `found`, a value of a refinement of the type that `dom` is an open form of, as one of that type.
-    fn with_head_of(
-        &mut self,
-        ctx: &mut Ctx,
-        found: (TermRef, V),
-        dom: &V,
-        span: Span,
-        (mode, pos): (Mode, Pos),
-    ) -> R<(TermRef, V)> {
+    fn with_head_of(&mut self, ctx: &mut Ctx, found: (TermRef, V), dom: &V, span: Span, (mode, pos): (Mode, Pos)) -> R<(TermRef, V)> {
         let Val::Neu(Head::Global(head), _) = &**dom else { return Ok(found) };
         let same = |_: &Checker, ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), _) if n == head);
         self.look_through(ctx, found, &same, span, mode, pos)
@@ -501,7 +495,14 @@ impl Checker<'_> {
 
     /// `a`, elaborated, with its type, the function that `table` has for the type and the number of
     /// parameters of the type. `form` is what needs elements.
-    fn with_elements(&mut self, ctx: &mut Ctx, a: &TermRef, table: &[(&str, &'static str)], form: &str, mode: Mode) -> R<(TermRef, V, &'static str, usize)> {
+    fn with_elements(
+        &mut self,
+        ctx: &mut Ctx,
+        a: &TermRef,
+        table: &[(&str, &'static str)],
+        form: &str,
+        mode: Mode,
+    ) -> R<(TermRef, V, &'static str, usize)> {
         let found = self.infer(ctx, a, mode, Pos::Place)?;
         let indexed = |_: &Checker, ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), _) if INDEXED.iter().any(|(t, _)| *t == &**n));
         let (ae, aty) = self.look_through(ctx, found, &indexed, a.span(), mode, Pos::Place)?;

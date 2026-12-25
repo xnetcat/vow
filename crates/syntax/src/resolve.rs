@@ -1105,7 +1105,7 @@ impl<'a> Resolver<'a> {
                 }
                 // A `continue` that `rounds` left as it is stands in a wrong place, whatever is in it.
                 let round = names.iter().any(|(id, _)| id.name == rounds::AT);
-                let vars = if round { self.loops.last_mut().map(|l| std::mem::replace(l, Some(ANY))) } else { None };
+                let vars = if round { self.loops.last_mut().map(|l| l.replace(ANY)) } else { None };
                 let body = self.expr(body);
                 if let (Some(vars), Some(l)) = (vars, self.loops.last_mut()) {
                     *l = vars;

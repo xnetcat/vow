@@ -598,15 +598,17 @@ impl<'a> Parser<'a> {
     fn refinement(&mut self, start: Span, name: Ident, params: Vec<Param>, sort: Sort) -> P<Decl> {
         let at = self.span();
         let base = self.expr()?;
+        let of = self.since(at);
         if !self.at_word(WHERE) {
             let found = self.cur().describe();
-            let message = format!("a type that is another type with a condition: expected `where` after `type {} = ..`, found {found}", name.name);
+            let message =
+                format!("a type that is another type with a condition: expected `where` after `type {} = ..`, found {found}", name.name);
             let hint = "hint: `type Port = i64 where 0 < self && self < 65536`; a new type without a condition is `type Port { port(number: i64) }`";
             self.diags.push(Diag::new(codes::NO_BOUND, self.span(), message).note(hint));
             return Err(());
         }
         self.bump();
-        let value = Param { mult: Mult::Many, name: Ident { name: REFINED_VALUE.into(), span: at }, ty: base, span: self.since(at) };
+        let value = Param { mult: Mult::Many, name: Ident { name: REFINED_VALUE.into(), span: at }, ty: base, span: of };
         let fields = vec![value, self.condition()?];
         let span = self.since(at);
         let ctors = vec![Ctor { name: Ident { name: REFINED.into(), span: at }, fields, span }];
@@ -1602,7 +1604,11 @@ impl<'a> Parser<'a> {
             };
             let mut cases = vec![Case { pattern: l.pattern, body, span: l.span }];
             cases.extend(l.others);
-            tail = self.match_with(Match { lent: false, scrut: l.value, as_name: None, with_name: None, returns: None, arms: Vec::new() }, cases, Span::new(l.span.file, l.span.start, whole.end))?;
+            tail = self.match_with(
+                Match { lent: false, scrut: l.value, as_name: None, with_name: None, returns: None, arms: Vec::new() },
+                cases,
+                Span::new(l.span.file, l.span.start, whole.end),
+            )?;
             self.leave();
         }
         Ok(Expr { kind: ExprKind::Block(Block { stmts, tail: Box::new(tail) }), span: whole })
@@ -1869,7 +1875,7 @@ impl<'a> Parser<'a> {
         }
         let body = self.block()?;
         let f = For { var, over, carried, conditions, body };
-        Ok(Expr { kind: ExprKind::Short(Box::new(Short::For(f))), span: self.since(start) })
+        Ok(Expr { kind: ExprKind::Short(Box::new(Short::For(Box::new(f)))), span: self.since(start) })
     }
 
     /// What a `where` says is true when the loop starts, too.

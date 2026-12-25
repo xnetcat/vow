@@ -295,7 +295,8 @@ pub fn complete(
     notes: Notes,
     diags: &mut Vec<Diag>,
 ) -> Vec<(String, Implied)> {
-    let mut c = Completer { own: Vec::new(), globals, vis, later, locals: Vec::new(), loops: Vec::new(), notes, diags };
+    let mut c =
+        Completer { own: Vec::new(), globals, vis, later, locals: Vec::new(), loops: Vec::new(), written: Vec::new(), notes, diags };
     // No type of theirs mentions one of them, so what may be left out is known before the bodies.
     for d in ds.iter_mut() {
         c.locals.clear();
@@ -369,6 +370,8 @@ struct Completer<'a> {
     locals: Vec<Local>,
     /// What `continue` may leave out in the enclosing loops, innermost last.
     loops: Vec<Implied>,
+    /// Whether each of them is written, and not what a `for` stands for.
+    written: Vec<bool>,
     notes: Notes<'a>,
     diags: &'a mut Vec<Diag>,
 }
@@ -673,7 +676,7 @@ impl Completer<'_> {
         *e = match *s {
             Short::In { value, at, within } => short::is_in(value, at, within, span, self.diags),
             Short::With { value, .. } => value,
-            Short::For(f) => rounds::written_out(f, span, self.diags),
+            Short::For(f) => rounds::written_out(*f, span, self.diags),
             Short::Rest { name, used, ctor, value } => {
                 if self.names_rest(&name, &used) {
                     value
@@ -727,10 +730,15 @@ impl Completer<'_> {
                 };
                 let all: Vec<_> = vars.iter().map(|v| (&v.name, &v.ty, v.span)).collect();
                 let starts = vars.iter().rev().take(facts).take_while(|v| matches!(v.init.kind, ExprKind::Auto)).count();
-                self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
+                let written = self.notes.starts_with(span, "loop");
+                self.written.push(written);
+                if written {
+                    self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
+                }
                 self.loops.push(Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() });
                 self.expr(body);
                 self.loops.pop();
+                self.written.pop();
                 self.locals.truncate(mark);
             }
             ExprKind::Continue { args } => {
@@ -738,8 +746,15 @@ impl Completer<'_> {
                     self.expr(a);
                 }
                 let i = self.loops.last().copied().unwrap_or_default();
-                let word = Span::new(span.file, span.start, span.start + 8);
-                self.fill(args, i, word, span);
+                if self.written.last() == Some(&false) {
+                    // It gives the number and all values: only the proofs are left out.
+                    let (_, last) = i.left_out(args.len(), false);
+                    let at = Span::new(span.file, span.end, span.end);
+                    args.extend((0..last).map(|_| Expr { kind: ExprKind::Auto, span: at }));
+                } else {
+                    let word = Span::new(span.file, span.start, span.start + 8);
+                    self.fill(args, i, word, span);
+                }
             }
             ExprKind::Break { value } => self.expr(value),
             ExprKind::Call { callee, groups } => {

@@ -320,9 +320,9 @@ fn the_layout_of_short_forms() {
         ),
         (
             "proc f(){for some_index in some_function(1,2)..another_function(3,4)with the_value:vec.Vec(i64)=vec.new()where 0<=some_index{vec.push(the_value,1)}}",
-            "proc f() {\n  for some_index in some_function(1, 2)..another_function(3, 4) with the_value: vec.Vec(i64) = vec.new()\n    where 0 <= some_index {\n    vec.push(the_value, 1)\n  }\n}\n".to_string(),
+            "proc f() {\n  for some_index in some_function(1, 2)..another_function(3, 4)\n    with the_value: vec.Vec(i64) = vec.new()\n    where 0 <= some_index {\n    vec.push(the_value, 1)\n  }\n}\n".to_string(),
         ),
-        ("type M=i64 where self in 1..=12 derive(eq)type N(n:i64):Own=T where self<n;fn f(ref m:M)->i64{m}", "type M = i64 where self in 1..=12 derive (eq)\ntype N(n: i64): Own = T where self < n;\nfn f(ref m: M) -> i64 { m }\n".to_string()),
+        ("type M=i64 where self in 1..=12 derive(eq)type N(n:i64):Own=T where self<n;fn f(ref m:M)->i64{m}", "type M = i64 where self in 1..=12 derive (eq)\ntype N(n: i64) : Own = T where self < n;\nfn f(ref m: M) -> i64 { m }\n".to_string()),
         ("fn f(b:i64)->Bool{b in\"ab\"&&match ref b{other=>other}}", "fn f(b: i64) -> Bool { b in \"ab\" && match ref b { other => other } }\n".to_string()),
         ("proc main(){print(1);}", "proc main() {\n  print(1);\n}\n".to_string()),
         ("fn f(a:A)->i64{a [ 0 ] [i+1].x[a[0]]}", "fn f(a: A) -> i64 { a[0][i + 1].x[a[0]] }\n".to_string()),

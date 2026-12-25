@@ -13,14 +13,14 @@ use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
-use crate::rest::Named;
-use crate::uses::Passed;
 use crate::place::{bind_before, bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
+use crate::rest::Named;
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
+use crate::uses::Passed;
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
 
 pub(crate) type R<T> = Result<T, ()>;

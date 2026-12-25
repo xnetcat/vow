@@ -158,7 +158,11 @@ impl Before {
         if long == *text {
             return Ok(None);
         }
-        let exact = self.meaning(text).is_ok_and(|m| self.meaning(&long).is_ok_and(|n| m == n));
+        let exact = self.meaning(text).is_ok_and(|m| {
+            // A refinement also has a function `T.check`, which its type in full does not say.
+            let rest = |n: &Meaning| m.iter().filter(|d| !d.0.ends_with(".check") || n.contains(d)).eq(n.iter());
+            self.meaning(&long).is_ok_and(|n| rest(&n))
+        });
         Ok(Some((long, exact)))
     }
 }

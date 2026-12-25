@@ -136,15 +136,8 @@ pub const INDEXED: &[(&str, &str)] =
     &[(ARRAY, ARRAY_GET), (VEC, VEC_AT), (STR, STR_BYTE), (BYTES, BYTES_GET), (I32S, "I32s.get"), (I16S, "I16s.get"), (F32S, "F32s.get")];
 
 /// The function that counts the elements of each of [`INDEXED`].
-pub const COUNTED: &[(&str, &str)] = &[
-    (ARRAY, ARRAY_LEN),
-    (VEC, VEC_LEN),
-    (STR, STR_LEN),
-    (BYTES, BYTES_LEN),
-    (I32S, "I32s.len"),
-    (I16S, "I16s.len"),
-    (F32S, "F32s.len"),
-];
+pub const COUNTED: &[(&str, &str)] =
+    &[(ARRAY, ARRAY_LEN), (VEC, VEC_LEN), (STR, STR_LEN), (BYTES, BYTES_LEN), (I32S, "I32s.len"), (I16S, "I16s.len"), (F32S, "F32s.len")];
 
 /// The functions of the standard library that the parts of `$"..{x}.."` are, together with
 /// `Str.concat`: each adds something to a text, and `std.append` frees what it added.

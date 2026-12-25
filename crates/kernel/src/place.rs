@@ -144,7 +144,9 @@ impl<'g> Checker<'g> {
     /// believed.
     pub(crate) fn field(&mut self, ctx: &mut Ctx, scrut: &Term, field: &Name, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let found = self.infer(ctx, scrut, mode, Pos::Place)?;
-        let has = |me: &Checker, ty: &V| me.data_type(ty).is_some_and(|(_, d, _)| d.ctors.iter().any(|c| c.fields.iter().any(|f| f.name == *field)));
+        let has = |me: &Checker, ty: &V| {
+            me.data_type(ty).is_some_and(|(_, d, _)| d.ctors.iter().any(|c| c.fields.iter().any(|f| f.name == *field)))
+        };
         let (se, sty) = self.look_through(ctx, found, &has, span, mode, Pos::Place)?;
         self.field_of(ctx, (scrut, se, sty), field, span, mode, pos)
     }

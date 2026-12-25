@@ -321,7 +321,7 @@ impl Session {
         let Some(binder) = view.binder(target) else { return Ok(None) };
         let written = &names.text[found.at.clone()];
         // The type at a use can be more special than that of the declaration.
-        if let Some((u, part)) = names.use_at(at) {
+        if let Some((u, part)) = names.use_at(at).filter(|(u, _)| !matches!(u.kind, UseKind::Changed { .. })) {
             let step = if u.kind == UseKind::Field { 0 } else { part };
             let look = self.look(path, u.at(), stop)?;
             let ty = look.and_then(|l| if u.kind == UseKind::Field { l.types.last().cloned() } else { l.types.get(step).cloned() });

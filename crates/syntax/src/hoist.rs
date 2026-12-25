@@ -1020,8 +1020,10 @@ fn finish(mut stmts: Vec<Stmt>, mut tail: Expr, exit: Exit) -> Block {
         };
         let arm = |ctor: &str, binders, body| Arm { ctor: Ident { name: ctor.into(), span: at }, binders, body, span: at };
         let arms = vec![arm(passing::SUCCESS, vec![name], body), arm(passing::FAILURE, Vec::new(), failure)];
-        tail =
-            Expr { kind: ExprKind::Match(Box::new(Match { lent: false, scrut: value, as_name: None, with_name: None, returns: None, arms })), span: at };
+        tail = Expr {
+            kind: ExprKind::Match(Box::new(Match { lent: false, scrut: value, as_name: None, with_name: None, returns: None, arms })),
+            span: at,
+        };
     }
     rest.reverse();
     Block { stmts: rest, tail: Box::new(tail) }

@@ -92,7 +92,9 @@ pub fn match_(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: 
     // A name alone is a constructor or, in the last arm, may be the value.
     let last = match cases.split_last() {
         Some((Case { pattern: Pattern::Ctor { name, args }, body, span }, before))
-            if args.is_empty() && !matches!(name.name.as_str(), "true" | "false") && par::mention(body, &[&name.name], &|_| false).is_some() =>
+            if args.is_empty()
+                && !matches!(name.name.as_str(), "true" | "false")
+                && par::mention(body, &[&name.name], &|_| false).is_some() =>
         {
             let case = Case { pattern: Pattern::Any(name.clone()), body: body.clone(), span: *span };
             Some((name.name.clone(), body.clone(), before.iter().cloned().chain([case]).collect::<Vec<_>>()))
