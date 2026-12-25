@@ -220,3 +220,23 @@ proc posix.standard() -> posix.Sink {
     error(code) => posix.Sink.sink(option.Owned.none(), "", false, code),
   }
 }
+
+// Whether the standard output shows colors when nobody says `always` or `never`: it is a terminal, and the environment does not forbid them.
+proc posix.shows_colors() -> Bool {
+  match io.stdout() {
+    error(_) => false,
+    ok(h) => {
+      let device = match fs.metadata_of_handle(h) {
+        ok(kind, _, _, _) => kind == fs.character_device(),
+        error(_) => false,
+      };
+      io.close(h);
+      let no = posix.variable("NO_COLOR");
+      let term = posix.variable("TERM");
+      let r = device && Str.len(no) == 0 && 0 < Str.len(term) && term != "dumb";
+      Str.drop(no);
+      Str.drop(term);
+      r
+    },
+  }
+}

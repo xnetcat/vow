@@ -6,6 +6,7 @@ stands in its README.
 | Tool | Like | For |
 |---|---|---|
 | [`vawk`](vawk/README.md) | gawk | working on lines and their fields by a program |
+| [`vdiff`](vdiff/README.md) | GNU diff, patch | what two files or directories have different, and applying it |
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
