@@ -1,4 +1,4 @@
-// node talk.mjs PEER: clients that stop in the middle, against `peer.vow`. PARTS chooses among stalls, drips, cuts, end and memory. DIR: an empty directory,
+// node talk.mjs PEER: clients that stop in the middle, against `peer.vow`. PARTS chooses among stalls, drips, cuts, end, goodbye, memory and fields. DIR: an empty directory,
 // for a certificate.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,7 +9,7 @@ import { Duplex } from "node:stream";
 import { memory, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
-const parts = (process.env.PARTS ?? "stalls,drips,cuts,end,memory").split(",");
+const parts = (process.env.PARTS ?? "stalls,drips,cuts,end,goodbye,memory,fields").split(",");
 const dir = process.env.DIR;
 let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what, JSON.stringify(saw)?.slice(0, 200)); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`.slice(0, 1200)); } };
@@ -19,9 +19,9 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
 const cert = `${dir}/cert.pem`, key = `${dir}/key.pem`;
 execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
 
-async function serve({ threads = 2, wait = 20000, total = 60000, secure = false } = {}) {
+async function serve({ threads = 2, wait = 20000, total = 60000, secure = false, until = false } = {}) {
   const port = await freePort();
-  const p = spawn(peer, [port, threads, wait, total, ...(secure ? [cert, key] : [])].map(String), { stdio: ["ignore", "pipe", "inherit"] });
+  const p = spawn(peer, [port, threads, wait, total, ...(secure ? [cert, key] : [])].map(String), { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...(until ? { UNTIL: "1" } : {}) } });
   await new Promise((r) => readline.createInterface({ input: p.stdout }).once("line", r));
   return { p, port, secure, over: new Promise((r) => p.on("exit", r)), stop: () => p.kill() };
 }
@@ -159,6 +159,8 @@ if (parts.includes("drips")) {
   const list = [
     [false, "a head", drip("", bytes(HEAD.repeat(9))), "408"],
     [false, "fields", drip(HEAD, bytes("x-a: b\r\n")), "408"],
+    [false, "an empty line and a head", drip("\r\n", bytes(HEAD.repeat(9))), "408"],
+    [false, "a block of fields", drip(Buffer.concat([HELLO, frame(1, 1, 1, fields(GET2))]), () => frame(9, 0, 1, Buffer.from("\0"))), ""],
     [false, "a body", drip(`${HEAD}content-length: 999\r\n\r\n`, bytes("abc")), "408"],
     [false, "chunks", drip(`${HEAD}transfer-encoding: chunked\r\n\r\n`, () => "1\r\nx\r\n"), "408"],
     [false, "trailers", drip(`${HEAD}transfer-encoding: chunked\r\n\r\n0\r\n`, bytes("x-a: b\r\n")), "408"],
@@ -227,6 +229,19 @@ if (parts.includes("cuts")) {
     check(`${name}: cut at each of ${n - 1} places`, bad.length === 0, bad);
   }));
   check("the same over all four", new Set(Object.values(wants).map((w) => JSON.stringify(w.filter((x) => !x.includes("/3"))))).size === 1, wants);
+  // One empty line may come before a request, wherever the bytes are cut, and two may not.
+  for (const [what, text, want] of [["one empty line", `\r\n${HELLO1}`, "HTTP/1.1 200"], ["two empty lines", `\r\n\r\n${HELLO1}`, "HTTP/1.1 400"]]) {
+    const got = await Promise.all([null, 1, 2, 3, 4, 5, 6].map(async (k) => {
+      const c = open(s.port);
+      await c.ready;
+      if (k !== null) { c.s.write(text.slice(0, k)); await sleep(60); }
+      c.s.write(text.slice(k ?? 0));
+      for (const from = Date.now(); c.had.length < 12 && !c.ended && Date.now() - from < 8000;) await sleep(2);
+      c.s.destroy();
+      return c.had.toString("latin1").slice(0, 12);
+    }));
+    check(`${what}, cut at each byte`, got.every((g) => g === want), got);
+  }
   // The handshake, too.
   const bad = [];
   const cutAt = async (k) => { const c = await openTls(t.port, { hold: true }); while (!c.held.length) await sleep(1); const b = Buffer.concat(c.held); c.held = null; c.s.write(b.subarray(0, k)); await sleep(4); c.s.write(b.subarray(k)); await Promise.race([c.secure, sleep(8000)]); c.t.write(text); const from = Date.now(); while (bodies(c.said).length < 4 && Date.now() - from < 8000) await sleep(2); if (bodies(c.said).length !== 4) bad.push(k); c.s.destroy(); };
@@ -256,6 +271,100 @@ if (parts.includes("end")) {
   }
 }
 
+if (parts.includes("goodbye")) {
+  // The frames that a server sent, and what its last GOAWAY says.
+  const frames = (b) => { const all = []; for (let at = 0; at + 9 <= b.length;) { const n = b.readUIntBE(at, 3); all.push([b[at + 3], b.subarray(at + 9, at + 9 + n)]); at += 9 + n; } return all; };
+  const goodbye = (b) => frames(b).filter(([kind]) => kind === 7).map(([, x]) => [x.readUInt32BE(0), x.readUInt32BE(4)]).pop();
+  // Clients of HTTP/2 that wait for nothing hear that the connection ends: when their time is over, and when the server is stopped.
+  const idle = async (port) => { const c = open(port, Buffer.concat([HELLO, frame(4, 1, 0), frame(1, 5, 1, fields(GET2))])); while (!c.had.includes("GET /two 0 0") && !c.ended) await sleep(2); return c; };
+  await Promise.all([
+    (async () => {
+      const s = await serve({ wait: 800 });
+      const all = await Promise.all(Array.from({ length: 5 }, () => idle(s.port)));
+      await Promise.race([Promise.all(all.map((c) => c.over)), sleep(8000)]);
+      check("silence for too long: goodbye", all.every((c) => c.ended && String(goodbye(c.had)) === "1,0"), all.map((c) => [c.ended, goodbye(c.had)]));
+      s.stop();
+    })(),
+    (async () => {
+      const s = await serve({ secure: true, wait: 800 });
+      const c = await openTls(s.port, { alpn: "h2" });
+      await c.secure;
+      c.t.write(Buffer.concat([HELLO, frame(4, 1, 0), frame(1, 5, 1, fields(GET2))]));
+      await Promise.race([c.over, sleep(8000)]);
+      check("TLS: silence for too long: goodbye", c.ended && String(goodbye(c.said)) === "1,0", [c.ended, goodbye(c.said)]);
+      s.stop();
+    })(),
+    (async () => {
+      const s = await serve({ until: true });
+      const all = await Promise.all(Array.from({ length: 5 }, () => idle(s.port)));
+      const old = open(s.port, HELLO1), blank = open(s.port, "\r\n");
+      while (!old.had.includes("GET /a 0 0")) await sleep(2);
+      await blank.ready;
+      await sleep(100);
+      const from = Date.now();
+      s.p.kill("SIGTERM");
+      const code = await Promise.race([s.over, sleep(9000).then(() => "never")]);
+      const ms = Date.now() - from;
+      check("the end of a server: goodbye", all.every((c) => String(goodbye(c.had)) === "1,0"), all.map((c) => goodbye(c.had)));
+      check("and it waits for nobody", code === 0 && ms < 4000, [code, ms]);
+    })(),
+    (async () => {
+      // A block of fields in many frames.
+      const s = await serve();
+      const many = async (n) => { const c = open(s.port, Buffer.concat([HELLO, frame(1, 1, 1, fields(GET2)), ...Array.from({ length: n - 1 }, () => frame(9, 0, 1)), frame(9, 4, 1)])); for (const t = Date.now(); !c.ended && !c.had.includes("GET /two 0 0") && Date.now() - t < 8000;) await sleep(2); c.s.destroy(); return [c.had.includes("GET /two 0 0"), goodbye(c.had)?.[1]]; };
+      const got = [await many(20), await many(60)];
+      check("so many pieces of a block", String(got) === "true,,false,11", got);
+      s.stop();
+    })(),
+  ]);
+}
+
+// The most memory that a server has while `run` goes on.
+async function peak(s, run) {
+  let most = 0;
+  const t = setInterval(() => { most = Math.max(most, memory(s.p)); }, 50);
+  await run();
+  clearInterval(t);
+  return Math.max(most, memory(s.p));
+}
+// Sends all of them `bytes`, and waits until the server has read what it wants to read.
+async function flood(s, n, bytes) {
+  const all = await Promise.all(Array.from({ length: n }, async () => { const c = open(s.port); await c.ready; return c; }));
+  for (const c of all) c.s.write(bytes);
+  for (let from = Date.now(), last = -1, still = 0; Date.now() - from < 40000 && still < 12;) {
+    await sleep(100);
+    const now = all.reduce((sum, c) => sum + (c.ended ? 0 : c.s.writableLength + 1), 0);
+    still = now === last ? still + 1 : 0;
+    last = now;
+  }
+  return all;
+}
+
+if (parts.includes("fields")) {
+  // What fields hold, which can be much more than what was sent: a byte names a field of the table, and the server has a copy for each.
+  const post = fields(POST2), field = (k, v) => Buffer.concat([Buffer.from([64, k.length]), Buffer.from(k), v.length < 127 ? Buffer.from([v.length]) : Buffer.from([127, 128 | ((v.length - 127) & 127), (v.length - 127) >> 7]), Buffer.from(v)]);
+  const named = (value, times) => Buffer.concat([HELLO, frame(1, 4, 1, Buffer.concat([post, field("x", value)])), ...Array.from({ length: 99 }, (_, i) => frame(1, 4, 3 + 2 * i, Buffer.concat([post, Buffer.alloc(times, 128 | 62)])))]);
+  const refused = (b) => { let n = 0; for (let at = 0; at + 9 <= b.length; at += 9 + b.readUIntBE(at, 3)) if (b[at + 3] === 3 && b.readUInt32BE(at + 9) === 7) n++; return n; };
+  for (const [what, n, bytes, most] of [
+    ["one long field, 15 times in each of 100 streams", 200, named("y".repeat(3900), 15), 250000],
+    ["one short field, 94 times in each of 100 streams", 400, named("y", 94), 400000],
+    ["heads without their end", 1500, Buffer.from(`${HEAD}${Array.from({ length: 95 }, (_, i) => `x-${i}: ${"v".repeat(640)}\r\n`).join("")}`), 180000],
+  ]) {
+    const s = await serve({ wait: 90000, total: 90000 });
+    let all;
+    const rss = await peak(s, async () => { all = await flood(s, n, bytes); });
+    if (process.env.LOUD) console.error(what, rss, all.filter((c) => c.ended).length);
+    check(`${what}: the memory`, rss < most, rss);
+    check(`${what}: some are closed`, all.some((c) => c.ended) && !all.every((c) => c.ended), all.filter((c) => c.ended).length);
+    // A connection has room for 1 MiB of them, and the other streams go elsewhere.
+    if (bytes.length < 13000 && n === 200) { const c = all.find((c) => !c.ended); check(`${what}: streams of one connection`, refused(c.had) > 50 && refused(c.had) < 90, refused(c.had)); }
+    const [good, ms] = await ask(s);
+    check(`next to ${what}`, good && ms < SOON, [good, ms]);
+    for (const c of all) c.s.destroy();
+    s.stop();
+  }
+}
+
 if (parts.includes("memory")) {
   // 100 bodies of 1 MB without their last byte: the server keeps 64 MB and one for each thread, and closes the others.
   const s = await serve({ wait: 90000, total: 90000 });
@@ -276,6 +385,15 @@ if (parts.includes("memory")) {
   check("those that are left get their answers", left.every(heard), left.map((c) => c.had.toString("latin1").slice(0, 40)));
   for (const c of all) c.s.destroy();
   s.stop();
+  // More of them at once: the limit holds at every moment, and not once in a while.
+  const u = await serve({ wait: 90000, total: 90000 });
+  const bytes = Buffer.concat([Buffer.from(`${HEAD}content-length: 1048576\r\n\r\n`), body]);
+  let many;
+  const most = await peak(u, async () => { many = await flood(u, 400, bytes); });
+  if (process.env.LOUD) console.error("400 bodies", most);
+  check("400 unfinished bodies: the most memory", most < 200000, most);
+  for (const c of many) c.s.destroy();
+  u.stop();
 }
 
 console.log(`${parts.join(",")}: ${checks} checked, ${wrong} wrong`);

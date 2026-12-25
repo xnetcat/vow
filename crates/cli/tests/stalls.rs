@@ -41,3 +41,13 @@ fn the_end_of_a_server() {
 fn unfinished_bodies() {
     talk("memory");
 }
+
+#[test]
+fn fields_that_hold_more_than_was_sent() {
+    talk("fields");
+}
+
+#[test]
+fn goodbye_to_silent_clients() {
+    talk("goodbye");
+}

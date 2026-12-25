@@ -1,5 +1,5 @@
 // A server for `talk.mjs`: `PORT THREADS WAIT TOTAL [CERT KEY]`, the times in milliseconds. It answers with the method, the target, and the length and a sum of
-// the body, and speaks HTTP/1.1 and HTTP/2, with and without TLS. `/stop` ends it.
+// the body, and speaks HTTP/1.1 and HTTP/2, with and without TLS. `/stop` ends it, and with UNTIL in the environment SIGTERM.
 import "std/http.vow";
 import "std/env.vow";
 
@@ -42,8 +42,25 @@ proc serve(l: net.Listener, limits: http.Limits, ref cert: Str, ref key: Str) ->
   let threads = number(1, 2);
   let limits = http.with_known_two(limits);
   if Str.len(cert) == 0 {
-    print_line("ready");
-    http.serve(l, threads, limits, answer)
+    match env.var("UNTIL") {
+      value(s) => {
+        Str.drop(s);
+        let s = task.new();
+        task.on_signals(s);
+        print_line("ready");
+        let r = http.serve_until(l, threads, limits, s, 5000000000, answer);
+        task.drop(s);
+        r
+      },
+      missing => {
+        print_line("ready");
+        http.serve(l, threads, limits, answer)
+      },
+      error(code) => {
+        net.close_listener(l);
+        io.Done.error(code)
+      },
+    }
   } else {
     match tls.identity(cert, key) {
       error(code) => {

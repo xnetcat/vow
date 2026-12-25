@@ -287,7 +287,7 @@ if (parts.includes("tools")) {
   put("good.vow", 'fn double(n: i64) -> i64 where 0 <= n && n < 100 { n + n }\nproc test.four() -> Bool { double(2) == 4 }\nproc test.five() -> Bool { double(2) == 5 }\ntype P { p(x: i64) } derive (eq)\n');
   put("bad.vow", "fn double(n: i64) -> i64 where 0 <= n && n < 100 { n + n }\nfn no() -> i64 { double(100) }\n");
   put("ever.vow", "proc test.ever() -> Bool { loop (i: i64 = 0) -> Bool { if i < 0 { break(true) } else { continue(i) } } }\n");
-  put("notes.txt", "private\n");
+  put("notes.txt", "unspoken\n");
   const v = program(process.env.VOW, ["mcp", dir, "--timeout", "20"]);
   let r = await v.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
   same("vow mcp", [r.result.protocolVersion, r.result.serverInfo.name, /guide/.test(r.result.instructions)], ["2025-06-18", "vow", true]);
@@ -313,7 +313,7 @@ if (parts.includes("tools")) {
   for (const [name, args, why] of [["check", {}, "missing"], ["check", { file: 5 }, "text"], ["check", { file: "gone.vow" }, "cannot read"], ["check", { file: "notes.txt" }, "no .vow file"], ["check", { file: "../x.vow" }, ""],
     ["check", { file: "/etc/passwd" }, "not in the directory"], ["check", { file: "--json" }, "cannot read"], ["query", { file: "good.vow", line: 0 }, "from 1"], ["guide", { topics: ["--list"] }, "no part"], ["guide", { topics: ["nothing"] }, "nothing"], ["test", { name: "x" }, "no argument `name`"]]) {
     r = await v.tool(name, args);
-    check(`wrong use of ${name}: ${JSON.stringify(args)}`, r.failed && r.text.includes(why) && !r.text.includes("private"), r);
+    check(`wrong use of ${name}: ${JSON.stringify(args)}`, r.failed && r.text.includes(why) && !r.text.includes("unspoken"), r);
   }
   same("no such tool", (await v.tool("rm", {})).error.code, -32602);
   // A call that is cancelled is not answered, and what it started ends.
@@ -339,7 +339,7 @@ if (parts.includes("tools")) {
   same("and the server goes on", await w.over, 0);
   // Imports that lead out of the directory, by name, through a link, in a package and to one: none is read, and nobody hears whether it is there.
   for (const d of ["in/sub", "in/pack", "out", "above/inner"]) fs.mkdirSync(`${dir}/${d}`, { recursive: true });
-  put("out/x.vow", "fn private() -> i64 { true }\n");
+  put("out/x.vow", "fn unspoken() -> i64 { true }\n");
   put("in/named.vow", 'import "../out/x.vow";\nproc test.a() -> Bool { true }\n');
   put("in/gone.vow", 'import "../out/gone.vow";\nproc test.a() -> Bool { true }\n');
   fs.symlinkSync(`${dir}/out/x.vow`, `${dir}/in/link.vow`);
@@ -348,7 +348,7 @@ if (parts.includes("tools")) {
   put("in/pack/vow.pkg", 'package inner\nversion 0.1.0\ndep out path "../../out"\n');
   put("out/vow.pkg", "package out\nversion 0.1.0\n");
   execFileSync(process.env.VOW, ["fetch"], { cwd: `${dir}/in/pack` });
-  put("out/vow.pkg", "package out\nversion 0.1.0\nprivate\n");
+  put("out/vow.pkg", "package out\nversion 0.1.0\nunspoken\n");
   put("in/pack/main.vow", 'import "pkg:out/x.vow";\nproc test.a() -> Bool { true }\n');
   put("in/fine.vow", 'import "std/vec.vow";\nimport "sub/../sub/fine.vow";\nproc test.a() -> Bool { four() == 4 }\n');
   put("in/sub/fine.vow", 'import "../../in/four.vow";\n');
@@ -357,7 +357,7 @@ if (parts.includes("tools")) {
   for (const file of ["named.vow", "gone.vow", "linked.vow", "pack/main.vow"]) {
     for (const [name, args] of [["check", {}], ["expand", {}], ["test", {}], ["query", { line: 2 }]]) {
       r = await inside.tool(name, { file, ...args });
-      check(`${name} of ${file}`, !/private|No such/.test(r.text) && (name === "query" || r.text.includes("start `vow mcp` in a directory that has both")), r);
+      check(`${name} of ${file}`, !/unspoken|No such/.test(r.text) && (name === "query" || r.text.includes("start `vow mcp` in a directory that has both")), r);
     }
   }
   r = await inside.tool("test", { file: "fine.vow" });
@@ -365,10 +365,10 @@ if (parts.includes("tools")) {
   inside.stdin.end();
   // The package around the directory has tests that are outside of it.
   put("above/vow.pkg", "package above\nversion 0.1.0\n");
-  put("above/x.vow", "proc test.private() -> Bool { true }\n");
+  put("above/x.vow", "proc test.unspoken() -> Bool { true }\n");
   const inner = program(process.env.VOW, ["mcp", `${dir}/above/inner`]);
   r = await inner.tool("test", {});
-  check("test of the package above", r.failed && !r.text.includes("private") && r.text.includes("start `vow mcp`"), r);
+  check("test of the package above", r.failed && !r.text.includes("unspoken") && r.text.includes("start `vow mcp`"), r);
   inner.stdin.end();
 }
 

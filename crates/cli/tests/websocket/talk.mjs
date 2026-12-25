@@ -190,15 +190,17 @@ const silence = async () => {
 // Random, cut and changed input for `seconds`: the server lives on, and says nothing that is no frame.
 const noise = async (s, seconds) => {
   const until = Date.now() + seconds * 1000, h = hello("/echo", {}, s.port);
-  let runs = 0;
+  let runs = 0, open = 0;
   const one = async () => {
-    while (Date.now() < until) {
+    // Each is a connection of its own, and its port is not free again for half a minute: macOS has 16,384 for all tests together.
+    while (Date.now() < until && runs + open < 1500) {
+      open++;
       const good = [frame(1, "abc"), frame(0x89, "p"), frame(0x80, "def"), frame(0x82, crypto.randomBytes(crypto.randomInt(300))), frame(0x88, goodbye(1000))];
       let b = Buffer.concat(crypto.randomInt(4) === 0 ? [crypto.randomBytes(crypto.randomInt(1, 200))] : good.sort(() => Math.random() - 0.5));
       for (let k = crypto.randomInt(4); k > 0; k--) b[crypto.randomInt(b.length)] = crypto.randomInt(256);
       if (crypto.randomInt(3) === 0) b = b.subarray(0, crypto.randomInt(b.length + 1));
       const r = await raw(s.port, [h, b], { half: true, limit: 15000 });
-      runs++;
+      runs++; open--;
       if (r.cut === "time" || r.frames.some((f) => f.wrong || ![0x81, 0x82, 0x88, 0x89, 0x8a].includes(f.first))) check(`noise ${b.toString("hex")}`, false, r.cut);
     }
   };

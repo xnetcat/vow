@@ -99,11 +99,12 @@ type http2.Phase {
 }
 
 // What the other side sends on a stream. `head`: the fields, until somebody takes them; `fits`: whether they were within the limits. `tail`: the
-// trailers. `body`: what has come and was not taken. `window`: how much more may come. `code`: why the stream was cut off.
+// trailers. `body`: what has come and was not taken. `window`: how much more may come. `code`: why the stream was cut off. `held`: what `head` and
+// `tail` hold (`hpack.held`).
 type http2.Inbox : Own {
   mk(
     head: option.Owned(hpack.Fields), fits: Bool, tail: hpack.Fields, body: Str, window: i64,
-    phase: http2.Phase, code: i64
+    phase: http2.Phase, code: i64, held: i64
   ),
 }
 
@@ -124,7 +125,7 @@ proc http2.drop_head(h: option.Owned(hpack.Fields)) {
 
 proc http2.drop_stream(x: http2.Stream) {
   let mk(id, in, out) = x;
-  let mk(head, fits, tail, body, window, phase, code) = in;
+  let mk(head, fits, tail, body, window, phase, code, held) = in;
   http2.drop_head(head);
   hpack.drop_fields(tail);
   Str.drop(body);
@@ -133,8 +134,10 @@ proc http2.drop_stream(x: http2.Stream) {
   hpack.drop_fields(tail)
 }
 
-fn http2.new_in(fs: option.Owned(hpack.Fields), fits: Bool, phase: http2.Phase) -> http2.Inbox {
-  http2.Inbox.mk(fs, fits, hpack.Fields.nil, "", 65535, phase, 0)
+fn http2.new_in(
+  fs: option.Owned(hpack.Fields), held: i64, fits: Bool, phase: http2.Phase
+) -> http2.Inbox {
+  http2.Inbox.mk(fs, fits, hpack.Fields.nil, "", 65535, phase, 0, held)
 }
 
 fn http2.new_out(room: i64) -> http2.Outbox {
@@ -188,12 +191,15 @@ type http2.Ours {
 // `left` frames may come that carry nothing, and ten more in each second after `at`.
 type http2.Patience { mk(left: i64, at: i64) }
 
-// The connection. `s`: what is to be sent next. `block`: the beginning of the fields of stream `open`, whose `flags` are kept; 0: of none.
+// Of a block that is not complete: the flags of its first frame, and how many frames it has.
+type http2.Pieces { pieces(flags: i64, count: i64) }
+
+// The connection. `s`: what is to be sent next. `block`: the beginning of the fields of stream `open`, which came in `begun`; 0: of none.
 // `fault`: why the connection has to end, or -1. `room` and `count`: limits for fields.
 type http2.State : Own {
   mk(
     v: vec.Vec(http2.Stream), theirs: http2.Theirs, ours: http2.Ours, in: hpack.Table,
-    out: hpack.Table, s: Str, block: Str, open: i64, flags: i64, patience: http2.Patience,
+    out: hpack.Table, s: Str, block: Str, open: i64, begun: http2.Pieces, patience: http2.Patience,
     fault: i64, room: i64, count: i64
   ),
 }
@@ -210,6 +216,14 @@ proc http2.drop(c: http2.State) {
 // How many streams the other side may have at one time, and how much may come on all together: enough that no stream waits for another.
 fn http2.most_streams() -> i64 { 100 }
 fn http2.whole_credit() -> i64 { 8388608 }
+
+// How many bytes the fields of all streams of a connection may hold that nobody has taken yet. A field of the table takes one byte to name and 4 KB to keep.
+fn http2.most_fields() -> i64 { 1048576 }
+
+// How many frames a block may have: 16, and more where fields may be long.
+fn http2.most_pieces(room: i64) -> i64 { 16 + i64.div(room, 4096) }
+
+fn http2.no_pieces() -> http2.Pieces { http2.Pieces.pieces(0, 0) }
 
 // How much may come on the stream that is being read. The others have 65535 bytes.
 fn http2.wide() -> i64 { 1048576 }
@@ -237,7 +251,8 @@ proc http2.new(client: Bool, room: i64, count: i64, now: i64) -> http2.State {
       client, if client { http2.Greeting.settings } else { http2.Greeting.preface },
       http2.whole_credit(), 1, 0, 0, false
     ),
-    hpack.table(4096), hpack.table(4096), s, "", 0, 0, http2.Patience.mk(1000, now), -1, room, count
+    hpack.table(4096), hpack.table(4096), s, "", 0, http2.no_pieces(), http2.Patience.mk(1000, now),
+    -1, room, count
   )
 }
 
@@ -374,7 +389,9 @@ proc http2.cut(c: http2.State, x: http2.Stream, code: i64) -> http2.State {
       c,
       http2.Stream.mk(
         id,
-        http2.Inbox.mk(option.Owned.none(), true, hpack.Fields.nil, "", 0, http2.Phase.cut, code),
+        http2.Inbox.mk(
+          option.Owned.none(), true, hpack.Fields.nil, "", 0, http2.Phase.cut, code, 0
+        ),
         http2.new_out(0)
       ),
     )
@@ -462,9 +479,11 @@ proc http2.on_data(c: http2.State, flags: i64, id: i64, ref s: Str, now: i64) ->
         http2.refuse(c, x, http2.flow_error(), now)
       } else {
         let mk(id, in, out) = x;
-        let mk(head, fits, tail, body, window, phase, code) = in;
+        let mk(head, fits, tail, body, window, phase, code, held) = in;
         let body = text.append_range(body, s, from, to);
-        let in = http2.Inbox.mk(head, fits, tail, body, window - n, http2.after(phase, ends), code);
+        let in = http2.Inbox.mk(
+          head, fits, tail, body, window - n, http2.after(phase, ends), code, held
+        );
         http2.back(c, http2.Stream.mk(id, in, out))
       },
     }
@@ -483,46 +502,62 @@ proc http2.is_early(ref fs: hpack.Fields) -> Bool {
   }
 }
 
+// How many bytes the fields hold that nobody has taken.
+proc http2.fields_held(ref v: vec.Vec(http2.Stream)) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) { continue(i + 1, n + vec.at(v, i).in.held) } else { break(n) }
+  }
+}
+
+// Whether `more` bytes of fields are too many beside what the others hold. The fields of one stream alone are never: `room` limits them.
+fn http2.is_over(held: i64, more: i64) -> Bool { 0 < held && http2.most_fields() < held + more }
+
 // The fields of a stream are complete.
 proc http2.on_block(
   c: http2.State, id: i64, ends: Bool, fs: hpack.Fields, fits: Bool, now: i64
 ) -> http2.State {
+  let more = hpack.held(fs);
   match http2.pick(c, id) {
     some(c, x) => {
       let mk(id, in, out) = x;
-      let mk(head, was, tail, body, window, phase, code) = in;
+      let mk(head, was, tail, body, window, phase, code, held) = in;
       match phase {
         silent => if !ends && http2.is_early(fs) {
           hpack.drop_fields(fs);
-          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code);
+          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code, held);
           http2.bear(http2.back(c, http2.Stream.mk(id, in, out)), now)
         } else {
           http2.drop_head(head);
           let in = http2.Inbox.mk(
             option.Owned.some(fs), fits, tail, body, window, http2.after(http2.Phase.open, ends),
-            code
+            code, more
           );
           http2.back(c, http2.Stream.mk(id, in, out))
         },
         open => {
           hpack.drop_fields(tail);
-          let in = http2.Inbox.mk(head, was, fs, body, window, http2.Phase.whole, code);
+          let others = held + http2.fields_held(c.v);
+          let in = http2.Inbox.mk(
+            head, was, fs, body, window, http2.Phase.whole, code, held + more
+          );
           let x = http2.Stream.mk(id, in, out);
           // Trailers end the stream, or they are none.
-          if ends && fits {
-            http2.back(c, x)
-          } else {
+          if !ends || !fits {
             http2.refuse(c, x, http2.protocol_error(), now)
+          } else if http2.is_over(others, more) {
+            http2.refuse(c, x, http2.too_much(), now)
+          } else {
+            http2.back(c, x)
           }
         },
         whole => {
           hpack.drop_fields(fs);
-          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code);
+          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code, held);
           http2.refuse(c, http2.Stream.mk(id, in, out), http2.stream_closed(), now)
         },
         cut => {
           hpack.drop_fields(fs);
-          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code);
+          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code, held);
           http2.bear(http2.back(c, http2.Stream.mk(id, in, out)), now)
         },
       }
@@ -534,11 +569,14 @@ proc http2.on_block(
         http2.passed(c, id, now)
       } else {
         let c = http2.with_ours(c, http2.Ours.mk(client, greeted, credit, next, id, turn, over));
-        if http2.most_streams() <= vec.len(c.v) || over {
+        if http2.most_streams() <= vec.len(c.v) || over
+          || http2.is_over(http2.fields_held(c.v), more) {
           hpack.drop_fields(fs);
           http2.bear(http2.say(c, 4, http2.reset(), 0, id, http2.refused(), 0), now)
         } else {
-          let in = http2.new_in(option.Owned.some(fs), fits, http2.after(http2.Phase.open, ends));
+          let in = http2.new_in(
+            option.Owned.some(fs), more, fits, http2.after(http2.Phase.open, ends)
+          );
           let room = c.theirs.first;
           http2.back(c, http2.Stream.mk(id, in, http2.new_out(room)))
         }
@@ -555,39 +593,48 @@ proc http2.unpack(c: http2.State, id: i64, flags: i64, block: Str, now: i64) -> 
     bad(in) => {
       Str.drop(block);
       http2.goodbye(
-        http2.State.mk(v, theirs, ours, in, out, s, "", 0, 0, patience, fault, room, count),
+        http2.State.mk(
+          v, theirs, ours, in, out, s, "", 0, http2.no_pieces(), patience, fault, room, count
+        ),
         http2.compression_error()
       )
     },
     ok(in, fs, fits) => {
       Str.drop(block);
       http2.on_block(
-        http2.State.mk(v, theirs, ours, in, out, s, "", 0, 0, patience, fault, room, count), id,
-        i64.and(flags, 1) != 0, fs, fits, now
+        http2.State.mk(
+          v, theirs, ours, in, out, s, "", 0, http2.no_pieces(), patience, fault, room, count
+        ),
+        id, i64.and(flags, 1) != 0, fs, fits, now
       )
     },
   }
 }
 
-// A piece of a block. When it is the last (flag 4) the fields are read. The pieces together may be as long as the fields.
+// A piece of a block. When it is the last (flag 4) the fields are read. The pieces together may be as long as the fields, and there may be only so
+// many: each of them is a frame that says little.
 proc http2.on_piece(
-  c: http2.State, id: i64, first: i64, flags: i64, piece: Str, now: i64
+  c: http2.State, id: i64, first: http2.Pieces, flags: i64, piece: Str, now: i64
 ) -> http2.State {
   let mk(v, theirs, ours, in, out, s, block, open, old, patience, fault, room, count) = c;
   let empty = Str.len(piece) == 0;
   let block = Str.concat(block, piece);
   Str.drop(piece);
-  let long = room < Str.len(block);
+  let pieces(begun, n) = first;
+  let long = room < Str.len(block) || http2.most_pieces(room) <= n;
   let c = http2.State.mk(
-    v, theirs, ours, in, out, s, block, id, first, patience, fault, room, count
+    v, theirs, ours, in, out, s, block, id, http2.Pieces.pieces(begun, n + 1), patience, fault,
+    room, count
   );
   if long {
     http2.goodbye(c, http2.too_much())
   } else if i64.and(flags, 4) != 0 {
     let mk(v, theirs, ours, in, out, s, block, open, old, patience, fault, room, count) = c;
     http2.unpack(
-      http2.State.mk(v, theirs, ours, in, out, s, "", 0, 0, patience, fault, room, count), id,
-      first, block, now
+      http2.State.mk(
+        v, theirs, ours, in, out, s, "", 0, http2.no_pieces(), patience, fault, room, count
+      ),
+      id, begun, block, now
     )
   } else if empty {
     http2.bear(c, now)
@@ -602,7 +649,7 @@ proc http2.on_headers(c: http2.State, flags: i64, id: i64, ref s: Str, now: i64)
   if to < from {
     http2.goodbye(c, http2.protocol_error())
   } else {
-    http2.on_piece(c, id, flags, flags, text.slice(s, from, to), now)
+    http2.on_piece(c, id, http2.Pieces.pieces(flags, 0), flags, text.slice(s, from, to), now)
   }
 }
 
@@ -751,7 +798,7 @@ proc http2.receive(c: http2.State, h: http2.Head, ref s: Str, now: i64) -> http2
   } else if c.open != 0 {
     // Nothing may be between the pieces of a block.
     if kind == http2.continuation() && id == c.open {
-      let first = c.flags;
+      let first = c.begun;
       http2.on_piece(c, id, first, flags, Str.clone(s), now)
     } else {
       http2.goodbye(c, http2.protocol_error())
@@ -845,8 +892,9 @@ proc http2.take(c: http2.State, id: i64) -> http2.Taken {
     none(c) => http2.Taken.cut(c, http2.stream_closed()),
     some(c, x) => {
       let mk(id, in, out) = x;
-      let mk(head, fits, tail, body, window, phase, code) = in;
-      let in = http2.Inbox.mk(option.Owned.none(), fits, tail, body, window, phase, code);
+      let mk(head, fits, tail, body, window, phase, code, held) = in;
+      let left = hpack.held(tail);
+      let in = http2.Inbox.mk(option.Owned.none(), fits, tail, body, window, phase, code, left);
       let c = http2.back(c, http2.Stream.mk(id, in, out));
       match head {
         some(fs) => http2.Taken.ok(c, fs, fits),
@@ -871,9 +919,9 @@ proc http2.pull(c: http2.State, id: i64) -> http2.Pulled {
     none(c) => http2.Pulled.cut(c, http2.stream_closed()),
     some(c, x) => {
       let mk(id, in, out) = x;
-      let mk(head, fits, tail, body, window, phase, code) = in;
+      let mk(head, fits, tail, body, window, phase, code, held) = in;
       if http2.is_cut(phase) {
-        let in = http2.Inbox.mk(head, fits, tail, body, window, phase, code);
+        let in = http2.Inbox.mk(head, fits, tail, body, window, phase, code, held);
         http2.Pulled.cut(http2.back(c, http2.Stream.mk(id, in, out)), code)
       } else if 0 < Str.len(body) || http2.is_open(phase) {
         let more = if http2.is_open(phase) && window < i64.div(http2.wide(), 2) {
@@ -881,7 +929,7 @@ proc http2.pull(c: http2.State, id: i64) -> http2.Pulled {
         } else {
           0
         };
-        let in = http2.Inbox.mk(head, fits, tail, "", window + more, phase, code);
+        let in = http2.Inbox.mk(head, fits, tail, "", window + more, phase, code, held);
         let c = http2.back(c, http2.Stream.mk(id, in, out));
         let c = if 0 < more { http2.say(c, 4, http2.window(), 0, id, more, 0) } else { c };
         if 0 < Str.len(body) {
@@ -891,7 +939,8 @@ proc http2.pull(c: http2.State, id: i64) -> http2.Pulled {
           http2.Pulled.wait(c)
         }
       } else {
-        let in = http2.Inbox.mk(head, fits, hpack.Fields.nil, body, window, phase, code);
+        let left = held - hpack.held(tail);
+        let in = http2.Inbox.mk(head, fits, hpack.Fields.nil, body, window, phase, code, left);
         http2.Pulled.end(http2.back(c, http2.Stream.mk(id, in, out)), tail)
       }
     },
@@ -1141,11 +1190,17 @@ proc http2.queued(ref c: http2.State) -> i64 {
   }
 }
 
-// How many bytes of bodies are kept for a connection, of requests and of answers.
+// What a stream needs besides its fields and bodies.
+fn http2.each() -> i64 { 256 }
+
+// How many bytes are kept for a connection: fields and bodies of requests and of answers, a block that is not complete, both tables, and what is to be
+// sent.
 proc http2.held(ref c: http2.State) -> i64 {
-  loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+  let rest = Str.len(c.block) + Str.len(c.s) + hpack.table_held(c.in) + hpack.table_held(c.out);
+  loop (i: i64 = 0, n: i64 = rest) -> i64 where 0 <= i {
     if i < vec.len(c.v) {
-      continue(i + 1, n + Str.len(vec.at(c.v, i).in.body) + http2.waiting(vec.at(c.v, i).out))
+      let in = vec.at(c.v, i).in.held + Str.len(vec.at(c.v, i).in.body);
+      continue(i + 1, n + http2.each() + in + Str.len(vec.at(c.v, i).out.body))
     } else {
       break(n)
     }
@@ -1239,7 +1294,7 @@ proc http2.ask(c: http2.State, fs: hpack.Fields, ends: Bool) -> http2.Asked {
     let room = c.theirs.first;
     let c = http2.with_ours(c, http2.Ours.mk(client, greeted, credit, next + 2, last, next, over));
     let x = http2.Stream.mk(
-      next, http2.new_in(option.Owned.none(), true, http2.Phase.silent), http2.new_out(room)
+      next, http2.new_in(option.Owned.none(), 0, true, http2.Phase.silent), http2.new_out(room)
     );
     http2.Asked.ok(http2.push_head(http2.back(c, x), next, fs, ends), next)
   }

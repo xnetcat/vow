@@ -414,18 +414,21 @@ const clients = async () => {
 };
 
 const answers = async () => {
+  // 3.0.13 is 3.00, and 3.6.1 is 3.06; LibreSSL has no `s_server` that sends answers and is not used here.
+  const [, major, minor] = /^OpenSSL (\d+)\.(\d+)/.exec((await run("openssl", ["version"])).out.toString()) ?? [0, 0, 0], version = Number(major) + Number(minor) / 100;
   const says = (o) => put("answer", ocsp(leafs, "Middle", middle, { now, ...o }));
   const leafs = leaf(), forced = leaf({ exts: [...good, staple()] });
   const id = keep("status", pair("P-256", 3), leafs, between), must = keep("must", pair("P-256", 3), forced, between);
   const about = (cert, o) => put("answer", ocsp(cert, "Middle", middle, { now, ...o }));
   const REVOKED = "handshake: the certificate was revoked", NOTHING = "handshake: nothing was said about whether the certificate was revoked";
   for (const [what, server, file, strict, want] of [
-    ["good", id, () => says({}), "", "new"], ["good, and it has to be", id, () => says({ hash: "sha256" }), "yes", "new"], ["revoked", id, () => says({ status: "revoked" }), "", REVOKED],
+    ["good", id, () => says({}), "", "new"], ["good, and it has to be", id, () => says({}), "yes", "new"], ["good, by SHA-256", id, () => says({ hash: "sha256" }), "yes", "new"], ["revoked", id, () => says({ status: "revoked" }), "", REVOKED],
     ["none", id, null, "", "new"], ["none, and there has to be one", id, null, "yes", NOTHING], ["old", id, () => says({ to: now - 1000 }), "", "new"], ["old, and there has to be one", id, () => says({ to: now - 1000 }), "yes", NOTHING],
     ["the certificate wants one", must, () => about(forced, {}), "", "new"], ["the certificate wants one, and there is none", must, null, "", NOTHING], ["the certificate wants one, and it is of another", must, () => says({}), "", NOTHING],
   ]) {
     const args = file ? ["-status_file", file()] : [];
-    await openssl(server, ["-www", ...args], async (port) => {
+    // From 3.6 on `openssl s_server` looks for the certificate by its hash with SHA-1, and does not send an answer that names it by another.
+    if (what !== "good, by SHA-256" || version < 3.06) await openssl(server, ["-www", ...args], async (port) => {
       const r = await revisit(port, { count: 1, strict });
       check(`answers, client: ${what}`, clean(r) && r.said === want, r.said);
     });

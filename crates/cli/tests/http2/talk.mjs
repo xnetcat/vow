@@ -1,7 +1,7 @@
 // node talk.mjs PEER: talks HTTP/2 with `peer.vow`: with the client and the server of Node, with curl, and with frames made by hand.
 // PARTS chooses among blocks, server, tls, client, wrong, floods, slow and noise (NOISE_MS long, SEEDS at the same time). DIR: an empty directory, for a
 // certificate.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http2 from "node:http2";
 import net from "node:net";
@@ -64,6 +64,8 @@ async function talkTo(name, url, more, server) {
   check(`${name}: 3 MB there and back`, r.body?.equals(bytes(3000000)), [r.status, r.body?.length, r.error, r.reset]);
   r = await send(c, { ":path": "/count" }, bytes(2500000), { "x-last": "z" });
   same(`${name}: a body in pieces, and trailers`, r.body?.toString(), `2500000 ${sum(bytes(2500000))} z`);
+  r = await send(c, { ":path": "/count/all" }, bytes(200000));
+  same(`${name}: a body that was there, in pieces`, r.body?.toString(), `200000 ${sum(bytes(200000))} -`);
   r = await send(c, { ":path": "/drip?n=5" });
   same(`${name}: an answer in pieces`, [r.body?.toString(), r.trailers["x-sum"], r.h?.["content-type"]], ["piece 0\npiece 1\npiece 2\npiece 3\npiece 4\n", "7", "text/plain"]);
   r = await send(c, { ":path": "/bytes?n=5000", ":method": "HEAD" });
@@ -289,11 +291,13 @@ function hand(port, raw, { enough = () => false, ms = 3000, then } = {}) {
   return new Promise((ok) => {
     const s = net.connect(port, "127.0.0.1");
     let had = Buffer.alloc(0);
-    const out = { frames: [], ended: false };
+    const out = { frames: [], ended: false, from: 0 };
+    s.on("connect", () => { out.from = s.localPort; });
     const over = (why) => { clearTimeout(t); s.destroy(); ok({ ...out, why }); };
     const t = setTimeout(() => over("time"), ms);
     s.on("error", () => over("error"));
     s.on("close", () => { out.ended = true; over("end"); });
+    s.on("end", () => { out.ended = true; over("end"); });
     s.on("data", (d) => {
       had = Buffer.concat([had, d]);
       while (had.length >= 9 && had.length >= 9 + had.readUIntBE(0, 3)) {
@@ -423,7 +427,9 @@ if (parts.includes("floods")) {
     ["frames nobody knows", many(5000, () => frame(99, 0, 0))],
   ];
   const got = await Promise.all(list.map(async ([what, raw]) => [what, await hand(s.port, [HELLO, raw], { ms: 8000 })]));
-  for (const [what, r] of got) check(`a flood of ${what}`, (goodbye(r) === 11 || goodbye(r) === undefined) && r.why !== "time", [goodbye(r), r.why]);
+  // On macOS a client whose bytes nobody takes any more is not always told that the server has closed. The system knows it.
+  const closed = (port) => { const r = spawnSync("lsof", ["-a", "-nP", "-p", String(s.p.pid), `-iTCP:${port}`], { encoding: "latin1" }); return r.status === 1 && r.stdout === ""; };
+  for (const [what, r] of got) check(`a flood of ${what}`, (goodbye(r) === 11 || goodbye(r) === undefined) && (r.why !== "time" || closed(r.from)), [goodbye(r), r.why]);
   check("floods: most hear why", got.filter(([, r]) => goodbye(r) === 11).length >= 5, got.map(([w, r]) => [w, goodbye(r), r.why]));
   // An entry of 4000 bytes, and then many references to it, each a byte: 64 MB in 16 KB.
   const bomb = Buffer.concat([Buffer.from([0x40, 1, 0x61, 0x7f, 0xa1, 0x1e]), Buffer.alloc(4000, 0x62), Buffer.alloc(12000, 0xbe)]);

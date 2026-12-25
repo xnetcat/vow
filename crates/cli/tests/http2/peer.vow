@@ -172,7 +172,8 @@ proc made(w: http.Waiting, ref q: http.Request) -> http.Turn(Unit) {
 
 // Whether the body is to come with the request.
 proc bodied(ref q: http.Request) -> Bool {
-  !text.starts_with(q.target, "/count") && !text.starts_with(q.target, "/unread")
+  let all = text.starts_with(q.target, "/count/all");
+  all || !text.starts_with(q.target, "/count") && !text.starts_with(q.target, "/unread")
 }
 
 proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {

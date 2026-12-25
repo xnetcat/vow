@@ -135,7 +135,9 @@ proc trailing(w: http.Waiting) -> http.Conn {
 }
 
 // Whether the body is to come with the request.
-proc bodied(ref q: http.Request) -> Bool { !text.starts_with(q.target, "/count") }
+proc bodied(ref q: http.Request) -> Bool {
+  !text.starts_with(q.target, "/count") || text.starts_with(q.target, "/count/all")
+}
 
 proc serve(port: i64) -> io.Done {
   let l = net.listen(net.local(port))?;

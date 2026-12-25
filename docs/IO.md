@@ -245,8 +245,9 @@ proc run(port: i64) -> io.Done {
   request and for each 64 KiB of the answer. `http.with_body` and `http.with_times` change them.
 - **Slow clients.** With `http.serve` and its relatives a request gets a thread when all of it has come. Before that one more thread keeps the connection, up
   to 10,000 of them, wherever the client stopped: in the handshake of TLS, in a record, a field, the body, a frame. The limit for a request runs from its
-  first byte, and one more byte does not renew it. Unfinished bodies may have 64 MiB together and one body for each thread; beyond that the
-  largest are closed. A client that does not take its answer does hold a thread, once the answer is longer than what the system keeps for a
+  first byte, and one more byte does not renew it. What is kept of all these connections may have 64 MiB together and one body for each thread: unfinished
+  bodies, fields with 112 bytes more for each (what they cost in memory), and with HTTP/2 the tables of fields. Beyond that those are closed of which the most is kept. The process may use up to
+  about three times as much when the fields are small, as every thread has its own free memory. A client that does not take its answer does hold a thread, once the answer is longer than what the system keeps for a
   connection (from about 100 KB on, over a network): for 10 seconds when it takes nothing, and for up to 60 for each 64 KiB. So give a server with long answers more threads, or put a proxy
   that keeps answers in front of it. Your own loop with `http.next` waits for the slowest client with the thread that calls it.
 - **Answering.** `http.respond` adds `date`, `content-length` and `connection`. A name or value that would break the protocol, such as one with a line end,

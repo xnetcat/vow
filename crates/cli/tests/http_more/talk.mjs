@@ -148,6 +148,8 @@ if (parts.includes("server")) {
   const big = Buffer.alloc(300000, "x");
   same("a body in pieces", (await send(port, "/count", { "transfer-encoding": "chunked", trailer: "x-last" }, "POST", [big, big, "y"], { "x-last": "done" })).body.toString(), "600001 done");
   same("a body with a length", (await send(port, "/count", { "content-length": big.length }, "POST", big)).body.toString(), "300000 -");
+  same("a body that was there, in pieces", (await send(port, "/count/all", { "content-length": big.length }, "POST", big)).body.toString(), "300000 -");
+  same("no body, in pieces", (await send(port, "/count/all")).body.toString(), "0 -");
   r = await send(port, "/trailing");
   same("trailers", [r.body.toString(), r.trailers], ["one two", { "x-sum": "7" }]);
   p.kill();

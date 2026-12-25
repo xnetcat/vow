@@ -204,7 +204,8 @@ What is different:
   faster. The answers go out at the same time: one that the client does not take holds up no other.
 - **Answers that take long.** `http.alone(w)` tells the client to use another connection for its other requests, and
   gives back those that have come already. `sse.start` does this by itself.
-- `connection: close` in an answer, and the end of the server, tell the client that it should connect again (`GOAWAY`).
+- `connection: close` in an answer, the end of the server, and silence for longer than `http.Limits` allows tell the client that it should connect again
+  (`GOAWAY`).
   Requests that nobody has looked at are given back to it.
 - An answer before the end of the body (`http.unread`) ends only the stream. So does a request that is wrong, too large,
   or given up by the client. When a body does not come in time, the connection ends after the 408. Also when a body is read in pieces with `http.read` and the client gives it up, the
@@ -247,7 +248,8 @@ proc main() -> i64 {
 Each request has a reply of its own. `io.broken_pipe()` (`broken pipe`) says that the server has not looked at the
 request, so it can be sent again.
 
-The limits are those of `http.Limits`. The others are fixed: 100 streams on a connection, 64 KiB on a stream whose body
+The limits are those of `http.Limits`. The others are fixed: 100 streams on a connection, 1 MiB of fields that wait on all of them together (a stream
+beyond that is refused, so that the client asks again), 16 frames for a block of fields and one more for each 4 KiB that `http.Limits` allows, 64 KiB on a stream whose body
 nobody reads yet and 1 MiB on the one that is being read, 1 MiB of answers that wait for the client, and a table of 4096
 bytes for the fields in each direction. Frames that carry nothing (pings, settings, windows, resets, empty pieces) may
 come 1000 at once and ten in a second; for each piece of an answer that goes out there may be two more. A connection that

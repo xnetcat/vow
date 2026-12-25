@@ -467,13 +467,14 @@ proc hpack.shrink(t: hpack.Table, most: i64) -> hpack.Table {
   }
 }
 
-// Frees the place of those that are gone, when it is more than that of the others.
+// Frees the place of those that are gone, when it is more than that of the others, or than the table may have.
 proc hpack.tidy(t: hpack.Table) -> hpack.Table {
   let mk(s, v, first, size, limit, least) = t;
-  if first < 64 || vec.len(v) < 2 * first {
+  let from = match hpack.entry(v, first) { entry(at, name, value) => at };
+  let few = first < 64 || vec.len(v) < 2 * first;
+  if few && (from < 4096 || from < limit) {
     hpack.Table.mk(s, v, first, size, limit, least)
   } else {
-    let from = match hpack.entry(v, first) { entry(at, name, value) => at };
     let w = loop (
       i: i64 = first, w: vec.Vec(hpack.Entry) = vec.with_capacity(vec.len(v) - first)
     ) -> vec.Vec(hpack.Entry) {
@@ -619,6 +620,24 @@ proc hpack.put(t: hpack.Table, onto: Str, ref name: Str, ref value: Str) -> hpac
 
 // The fields of a block, the last one first.
 type hpack.Fields : Own { nil, cons(name: Str, value: Str, rest: hpack.Fields) }
+
+// How many bytes of memory a list has besides those of the names and values, for each field: more than the 32 that RFC 7541 counts.
+fn hpack.each() -> i64 { 112 }
+
+proc hpack.held_from(ref fs: hpack.Fields, n: i64) -> i64 {
+  match fs {
+    nil => n,
+    cons(name, value, rest) => hpack.held_from(
+      rest, n + Str.len(name) + Str.len(value) + hpack.each()
+    ),
+  }
+}
+
+// How many bytes the fields hold.
+proc hpack.held(ref fs: hpack.Fields) -> i64 { hpack.held_from(fs, 0) }
+
+// How many bytes a table holds.
+proc hpack.table_held(ref t: hpack.Table) -> i64 { Str.len(t.s) + 24 * vec.len(t.v) }
 
 fn hpack.is_empty(ref fs: hpack.Fields) -> Bool {
   match fs {
