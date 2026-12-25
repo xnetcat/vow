@@ -266,15 +266,17 @@ fn heap.order.exchange(
   ) = if 0 <= a && a < vec.len(v) && 0 <= b && b < vec.len(v) {
     ghost let c: i64 = heap.other(i, j, a);
     ghost let d: i64 = heap.other(i, j, b);
-    ghost let x: T = vec.at(T, v, c);
-    ghost let y: T = vec.at(T, v, d);
+    ghost let px: T = vec.at(T, v, c);
+    ghost let py: T = vec.at(T, v, d);
     eq.trans(
       heap.order.in(
-        T, le, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, b, x, y, auto, auto, auto, auto,
+        T, le, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, b, px, py, auto, auto, auto, auto,
         heap.order.at_exchange(T, v, i, j, ilo, ihi, jlo, jhi, a),
         heap.order.at_exchange(T, v, i, j, ilo, ihi, jlo, jhi, b)
       ),
-      eq.sym(heap.order.in(T, le, v, c, d, x, y, auto, auto, auto, auto, refl(T, x), refl(T, y)))
+      eq.sym(
+        heap.order.in(T, le, v, c, d, px, py, auto, auto, auto, auto, refl(T, px), refl(T, py))
+      ),
     )
   } else {
     auto
@@ -288,19 +290,23 @@ fn heap.order.trans(
   ghost hi: b < vec.len(v), ghost ab: heap.rel(T, le, v, a, b), ghost bc: heap.rel(T, le, v, b, c)
 ) -> heap.rel(T, le, v, a, c) {
   ghost let is: heap.rel(T, le, v, a, c) = if 0 <= a && a < vec.len(v) && 0 <= c && c < vec.len(v) {
-    ghost let x: T = vec.at(T, v, a);
-    ghost let y: T = vec.at(T, v, b, lo, hi);
-    ghost let z: T = vec.at(T, v, c);
+    ghost let px: T = vec.at(T, v, a);
+    ghost let py: T = vec.at(T, v, b, lo, hi);
+    ghost let pz: T = vec.at(T, v, c);
     eq.trans(
-      heap.order.in(T, le, v, a, c, x, z, auto, auto, auto, auto, refl(T, x), refl(T, z)),
+      heap.order.in(T, le, v, a, c, px, pz, auto, auto, auto, auto, refl(T, px), refl(T, pz)),
       o.trans(
-        x, y, z,
+        px, py, pz,
         eq.trans(
-          eq.sym(heap.order.in(T, le, v, a, b, x, y, auto, auto, lo, hi, refl(T, x), refl(T, y))),
+          eq.sym(
+            heap.order.in(T, le, v, a, b, px, py, auto, auto, lo, hi, refl(T, px), refl(T, py))
+          ),
           ab
         ),
         eq.trans(
-          eq.sym(heap.order.in(T, le, v, b, c, y, z, lo, hi, auto, auto, refl(T, y), refl(T, z))),
+          eq.sym(
+            heap.order.in(T, le, v, b, c, py, pz, lo, hi, auto, auto, refl(T, py), refl(T, pz))
+          ),
           bc
         ),
       ),
@@ -356,15 +362,15 @@ fn heap.order.total(
   ghost no: Eq(Bool, heap.rel(T, le, v, a, b), false)
 ) -> heap.rel(T, le, v, b, a) {
   ghost let is: heap.rel(T, le, v, b, a) = if 0 <= a && a < vec.len(v) && 0 <= b && b < vec.len(v) {
-    ghost let x: T = vec.at(T, v, a);
-    ghost let y: T = vec.at(T, v, b);
+    ghost let px: T = vec.at(T, v, a);
+    ghost let py: T = vec.at(T, v, b);
     eq.trans(
-      heap.order.in(T, le, v, b, a, y, x, auto, auto, auto, auto, refl(T, y), refl(T, x)),
+      heap.order.in(T, le, v, b, a, py, px, auto, auto, auto, auto, refl(T, py), refl(T, px)),
       o.total(
-        x, y,
+        px, py,
         eq.trans(
           eq.sym(
-            heap.order.in(T, le, v, a, b, x, y, auto, auto, auto, auto, refl(T, x), refl(T, y))
+            heap.order.in(T, le, v, a, b, px, py, auto, auto, auto, auto, refl(T, px), refl(T, py))
           ),
           no
         ),
@@ -642,12 +648,12 @@ fn heap.order.up_ordered(
             T, le, o, n, vec.exchange(T, v, i, heap.above(i)), heap.above(i),
             heap.order.len_same(T, v, i, heap.above(i), n, auto, auto, auto, auto, len), alo,
             heap.order.less_than(heap.above(i), i, n, less, hi),
-            fn(ghost j, ghost some, ghost ne) => heap.order.up_rest(
+            fn(ghost jn, ghost some, ghost ne) => heap.order.up_rest(
               T, le, v, i, heap.above(i), auto, auto, auto, auto, o, auto, refl(i64, heap.above(i)),
-              rest, over, back, j, some, ne
+              rest, over, back, jn, some, ne
             ),
-            fn(ghost j, ghost some, ghost of, ghost up) => heap.order.up_over(
-              T, le, v, i, heap.above(i), auto, auto, auto, auto, o, auto, up, rest, j, some, of
+            fn(ghost jn, ghost some, ghost of, ghost up) => heap.order.up_over(
+              T, le, v, i, heap.above(i), auto, auto, auto, auto, o, auto, up, rest, jn, some, of
             ),
           )(j, some),
         )
@@ -969,11 +975,11 @@ fn heap.order.down_ordered(
         < vec.len(v) = heap.order.less_of(
           i, n, vec.len(v), len, heap.order.half(i, n, heap.order.nonneg(T, v, n, len), lo, inside)
         );
-      ghost let first: (ghost j: i64) -> (ghost some: 0 < j)
-        -> (ghost of: Eq(i64, heap.above(j), i))
-        -> heap.rel(T, le, v, heap.below(T, le, n, v, i), j) = fn(
-          ghost j, ghost some, ghost of
-        ) => heap.order.below_first(T, le, o, n, v, i, len, lo, inside, j, some, of);
+      ghost let first: (ghost jn: i64) -> (ghost some: 0 < jn)
+        -> (ghost of: Eq(i64, heap.above(jn), i))
+        -> heap.rel(T, le, v, heap.below(T, le, n, v, i), jn) = fn(
+          ghost jn, ghost some, ghost of
+        ) => heap.order.below_first(T, le, o, n, v, i, len, lo, inside, jn, some, of);
       if le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))) with fine {
         heap.order.vec(
           T, le, heap.down(T, le, n, v, i, len, lo).value, v, heap.above(j), j,
@@ -1009,13 +1015,13 @@ fn heap.order.down_ordered(
             heap.below(T, le, n, v, i), k,
             heap.order.len_same(T, v, i, heap.below(T, le, n, v, i), n, auto, auto, blo, bhi, len),
             blo, heap.order.le_less(k, i, heap.below(T, le, n, v, i), ki, more),
-            fn(ghost j, ghost some, ghost from, ghost ne) => heap.order.down_rest(
+            fn(ghost jn, ghost some, ghost from, ghost ne) => heap.order.down_rest(
               T, le, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, k, more, up, rest,
-              over, first, back, j, some, from, ne
+              over, first, back, jn, some, from, ne
             ),
-            fn(ghost j, ghost some, ghost of, ghost pos, ghost from) => heap.order.down_over(
+            fn(ghost jn, ghost some, ghost of, ghost pos, ghost from) => heap.order.down_over(
               T, le, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, k, more, up, ki, rest,
-              j, some, of
+              jn, some, of
             ),
           )(j, some, from),
         )
@@ -1226,15 +1232,17 @@ fn heap.order.kept(
   ghost h: heap.rel(T, le, v, i, j)
 ) -> heap.rel(T, le, w, i, j) {
   ghost let is: heap.rel(T, le, w, i, j) = if 0 <= i && i < vec.len(w) && 0 <= j && j < vec.len(w) {
-    ghost let x: T = vec.at(T, v, i);
-    ghost let y: T = vec.at(T, v, j);
+    ghost let px: T = vec.at(T, v, i);
+    ghost let py: T = vec.at(T, v, j);
     eq.trans(
       heap.order.in(
-        T, le, w, i, j, x, y, auto, auto, auto, auto, same(i, auto, auto, auto, auto),
+        T, le, w, i, j, px, py, auto, auto, auto, auto, same(i, auto, auto, auto, auto),
         same(j, auto, auto, auto, auto)
       ),
       eq.trans(
-        eq.sym(heap.order.in(T, le, v, i, j, x, y, auto, auto, auto, auto, refl(T, x), refl(T, y))),
+        eq.sym(
+          heap.order.in(T, le, v, i, j, px, py, auto, auto, auto, auto, refl(T, px), refl(T, py))
+        ),
         h
       ),
     )
@@ -1315,16 +1323,16 @@ fn heap.order.push_items(
         heap.up(T, le, vec.len(vec.push(v, x)), vec.push(v, x), vec.len(v)).value, heap.above(j), j,
         heap.order.push_more(T, le, v, x, more), heap.order.up_ordered(
           T, le, o, vec.len(vec.push(v, x)), vec.push(v, x), vec.len(v), auto, auto, auto, fn(
-            ghost j, ghost some, ghost ne
+            ghost jn, ghost some, ghost ne
           ) => {
-            ghost let r: heap.rel(T, le, vec.push(v, x), heap.above(j), j) = if j < vec.len(v) {
-              kept(j, some, auto)
+            ghost let r: heap.rel(T, le, vec.push(v, x), heap.above(jn), jn) = if jn < vec.len(v) {
+              kept(jn, some, auto)
             } else {
               auto
             };
             auto
           },
-          fn(ghost j, ghost some, ghost of, ghost up) => auto
+          fn(ghost jn, ghost some, ghost of, ghost up) => auto
         )(j, some),
       )
     } else {
@@ -1369,17 +1377,17 @@ fn heap.order.top_ordered(
       ),
       heap.order.down_ordered(
         T, le, o, vec.len(all), all, 0, 0, auto, auto, auto, fn(
-          ghost j, ghost pos, ghost from, ghost ne
+          ghost jn, ghost pos, ghost from, ghost ne
         ) => {
-          ghost let r: heap.rel(T, le, all, heap.above(j), j) = if j < vec.len(v) {
+          ghost let r: heap.rel(T, le, all, heap.above(jn), jn) = if jn < vec.len(v) {
             heap.order.vec(
-              T, le, all, vec.swap(T, v, 0, x, auto, some).rest, heap.above(j), j, is,
+              T, le, all, vec.swap(T, v, 0, x, auto, some).rest, heap.above(jn), jn, is,
               heap.order.kept(
-                T, le, vec.swap(T, v, 0, x, auto, some).rest, v, heap.above(j), j, auto, auto,
+                T, le, vec.swap(T, v, 0, x, auto, some).rest, v, heap.above(jn), jn, auto, auto,
                 fn(ghost k, ghost one, ghost lo, ghost hi, ghost hi2) => vec.at_put_other(
                   T, v, 0, x, auto, some, k, lo, hi2, hi
                 ),
-                was(j, pos)
+                was(jn, pos)
               ),
             )
           } else {
@@ -1387,7 +1395,7 @@ fn heap.order.top_ordered(
           };
           auto
         },
-        fn(ghost j, ghost pos, ghost of, ghost up, ghost from) => auto
+        fn(ghost jn, ghost pos, ghost of, ghost up, ghost from) => auto
       )(j, pos, auto),
     )
   }
@@ -1538,16 +1546,16 @@ fn heap.order.top_least(
         vec.Sized.sized(T, vec.len(all), w, len), heap.down(T, le, vec.len(all), all, 0),
         eq.sym(down)
       ),
-      heap.order.down_after(T, le, vec.len(all), all, 0, auto, auto, z, fn(ghost j) => {
-        ghost let r: heap.after(T, le, z, vec.swap(T, v, 0, x, auto, some).rest, j) = if 0 <= j
-          && j < vec.len(vec.swap(T, v, 0, x, auto, some).rest) with inside {
-          if j == 0 with zero {
+      heap.order.down_after(T, le, vec.len(all), all, 0, auto, auto, z, fn(ghost jn) => {
+        ghost let r: heap.after(T, le, z, vec.swap(T, v, 0, x, auto, some).rest, jn) = if 0 <= jn
+          && jn < vec.len(vec.swap(T, v, 0, x, auto, some).rest) with inside {
+          if jn == 0 with zero {
             eq.trans(
               heap.order.after_in(
-                T, le, z, vec.swap(T, v, 0, x, auto, some).rest, j, x, auto, auto,
+                T, le, z, vec.swap(T, v, 0, x, auto, some).rest, jn, x, auto, auto,
                 eq.trans(
                   heap.order.at_index(
-                    T, vec.swap(T, v, 0, x, auto, some).rest, j, 0, heap.order.same_of(j, 0, zero)
+                    T, vec.swap(T, v, 0, x, auto, some).rest, jn, 0, heap.order.same_of(jn, 0, zero)
                   ),
                   vec.at_put_same(T, v, 0, x, auto, some)
                 ),
@@ -1556,15 +1564,15 @@ fn heap.order.top_least(
             )
           } else {
             heap.order.after_kept(
-              T, le, z, vec.swap(T, v, 0, x, auto, some).rest, v, j, j, auto, auto, auto, auto,
-              vec.at_put_other(T, v, 0, x, auto, some, j), least
+              T, le, z, vec.swap(T, v, 0, x, auto, some).rest, v, jn, jn, auto, auto, auto, auto,
+              vec.at_put_other(T, v, 0, x, auto, some, jn), least
             )
           }
         } else {
-          heap.order.after_out(T, le, z, vec.swap(T, v, 0, x, auto, some).rest, j, inside)
+          heap.order.after_out(T, le, z, vec.swap(T, v, 0, x, auto, some).rest, jn, inside)
         };
         ghost let s = heap.order.after_vec(
-          T, le, z, all, vec.swap(T, v, 0, x, auto, some).rest, j, is, r
+          T, le, z, all, vec.swap(T, v, 0, x, auto, some).rest, jn, is, r
         );
         auto
       })(j),
@@ -1800,8 +1808,8 @@ fn heap.order.settle_ordered(
           T, le, o, n, heap.down(T, le, n, v, i - 1).value, i - 1, auto, auto,
           heap.order.down_ordered(
             T, le, o, n, v, i - 1, i - 1, auto, auto, auto,
-            fn(ghost j, ghost some, ghost from, ghost ne) => is(j, some, auto),
-            fn(ghost j, ghost some, ghost of, ghost up, ghost from) => auto
+            fn(ghost jn, ghost some, ghost from, ghost ne) => is(jn, some, auto),
+            fn(ghost jn, ghost some, ghost of, ghost up, ghost from) => auto
           ),
         )(j, some),
       )
@@ -1828,7 +1836,7 @@ fn heap.of_vec_ordered(
       },
     heap.order.settle_ordered(
       T, le, o, vec.len(v), v, i64.shr_u(vec.len(v), 1), auto, auto,
-      fn(ghost j, ghost some, ghost from) => heap.order.out(T, le, v, heap.above(j), j)
+      fn(ghost jn, ghost some, ghost from) => heap.order.out(T, le, v, heap.above(jn), jn)
     )(j, some),
   )
 }

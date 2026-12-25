@@ -2699,38 +2699,38 @@ fn sort.vec_run_is(
 )
   where vec.len(v) <= 1099511627776 {
   ghost let laws = sort.laws(
-    vec.Vec(T), T, fn(v) => vec.len(v), le,
-    (fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi)),
+    vec.Vec(T), T, fn(c) => vec.len(c), le,
+    (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
     (
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
       )
     ),
     order
   );
   ghost let look = sort.check(
-    vec.Vec(T), fn(v) => vec.len(v),
+    vec.Vec(T), fn(c) => vec.len(c),
     (
-      fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-        vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)
+      fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
       )
     ),
     (
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
       )
     ),
     sort.theory(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      (fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi)),
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
       (
-        fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-          vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)
+        fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+          vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
         )
       ),
       (
-        fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-          T, v, i, j, ilo, ihi, jlo, jhi
+        fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+          T, c, i, j, ilo, ihi, jlo, jhi
         )
       ),
       sort.vec_cells(T, le)
@@ -2738,49 +2738,49 @@ fn sort.vec_run_is(
     v, vec.len(v)
   );
   sort.run_look(
-    vec.Vec(T), fn(v) => vec.len(v),
+    vec.Vec(T), fn(c) => vec.len(c),
     (
-      fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-        vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)
+      fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
       )
     ),
     (
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
       )
     ),
     sort.theory(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      (fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi)),
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
       (
-        fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-          vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)
+        fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+          vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
         )
       ),
       (
-        fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-          T, v, i, j, ilo, ihi, jlo, jhi
+        fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+          T, c, i, j, ilo, ihi, jlo, jhi
         )
       ),
       sort.vec_cells(T, le)
     ),
     v, vec.len(v),
     sort.total_of(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      (fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi)),
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
       (
-        fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-          vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)
+        fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+          vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
         )
       ),
       (
-        fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-          T, v, i, j, ilo, ihi, jlo, jhi
+        fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+          T, c, i, j, ilo, ihi, jlo, jhi
         )
       ),
       sort.vec_cells(T, le), vec.len(v)
     ),
-    sort.ranks_of(vec.Vec(T), fn(v) => vec.len(v), sort.vec_defs(T, le).rel, laws, v, vec.len(v)),
+    sort.ranks_of(vec.Vec(T), fn(c) => vec.len(c), sort.vec_defs(T, le).rel, laws, v, vec.len(v)),
     laws, auto, auto, look
   )
 }
@@ -3086,11 +3086,11 @@ fn sort.keeps_of(
   ghost back: Eq(Bool, le(vec.at(T, v, q, qlo, qhi), vec.at(T, v, p, plo, phi)), true)
 ) -> p <= q {
   ghost let is = sort.rel_is(
-    vec.Vec(T), T, fn(v) => vec.len(v), le,
-    (fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi)),
+    vec.Vec(T), T, fn(c) => vec.len(c), le,
+    (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
     (
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
       )
     ),
     v, q, p, qlo, qhi, plo, phi
