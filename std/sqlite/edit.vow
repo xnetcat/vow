@@ -626,10 +626,9 @@ proc sqlite.run_insert(
         sql.Value.free(said);
         let cells = vec.push(sqlite.put_cell(cells, s.rels[k].alias, sql.Value.int(row)), sql.Value.int(row));
         if sqlite.fine(w.db) {
-          let before = done.count;
           let done = sqlite.insert_row(w, s, plans, k, cells, clash, ups, back, done);
-          let top = if counted && before < done.count { std.max(top, row) } else { top };
-          continue(i + 1, done, top)
+          // The number of a row that was left out is not given again either.
+          continue(i + 1, done, if counted { std.max(top, row) } else { top })
         } else {
           sqlite.free_values(cells);
           break(sqlite.Counting.counting(done, top))

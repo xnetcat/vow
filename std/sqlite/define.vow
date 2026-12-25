@@ -64,6 +64,7 @@ proc sqlite.words_for(ref name: Str, ref columns: vec.Vec(sqlite.Info)) -> Str {
         integer => " INT",
         real => " REAL",
         blob => "",
+        none => "",
       };
       let out = if i == 0 { out } else { std.append(out, ", ") };
       continue(i + 1, std.append(std.append(out, column), kind))

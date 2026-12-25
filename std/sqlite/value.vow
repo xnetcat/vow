@@ -137,6 +137,16 @@ fn sqlite.strip(d: i64, n: i64) -> i64 decreases n {
   if 0 < n && i64.rem(d, 10) == 0 { sqlite.strip(i64.div(d, 10), n - 1) } else { d }
 }
 
+// `d`, the shortest digits of `x`, without the last three, which are 500. Whether the number is above or below the middle
+// between two texts of 15 digits is seen in its exact digits.
+fn sqlite.middle(d: i64, exp: i64, x: f64) -> i64 {
+  let exact = float.to_fixed(f64.abs(x), std.max(0, 40 - exp));
+  let at = if 15 < exp { 15 } else if 0 < exp { 16 } else { 17 - exp };
+  let up = '5' <= text.byte_at(exact, at);
+  let _ = Str.drop(exact);
+  if up { i64.div(d, 1000) + 1 } else { i64.div(d, 1000) }
+}
+
 // As SQLite writes a real number: at most 15 digits, and always a point.
 fn sqlite.real_text(x: f64) -> Str {
   if x ==. float.inf() {
@@ -148,7 +158,7 @@ fn sqlite.real_text(x: f64) -> Str {
   } else {
     // The number is `0.d * 10^exp`, where `d` has 18 digits.
     let mk(d, exp) = float.decimal(f64.to_bits(f64.abs(x)));
-    let r = sqlite.round_digits(d, 3);
+    let r = if i64.rem(d, 1000) == 500 { sqlite.middle(d, exp, x) } else { sqlite.round_digits(d, 3) };
     let point = if 1000000000000000 <= r { exp + 1 } else { exp };
     let digits = sqlite.int_text(sqlite.strip(r, 17));
     let k = Str.len(digits);
@@ -227,6 +237,19 @@ fn sqlite.number_of(ref v: sql.Value) -> sql.Value {
   }
 }
 
+// Whether a text is a whole number of 64 bits, with spaces around it perhaps.
+fn sqlite.is_whole_text(ref s: Str) -> Bool {
+  let x = sqlite.scan_number(s);
+  if x.all && x.from < x.to {
+    let v = sqlite.of_scan(s, x);
+    let r = sqlite.is_int(v);
+    let _ = sql.Value.free(v);
+    r
+  } else {
+    false
+  }
+}
+
 fn sqlite.int_of_text(ref s: Str) -> i64 {
   let from = text.skip(s, 0, false);
   let sign = text.byte_at(s, from);
@@ -293,6 +316,7 @@ fn sqlite.as_number(s: Str) -> sql.Value {
 // What a column with this affinity makes of a value.
 fn sqlite.apply(v: sql.Value, a: sqlite.Affinity) -> sql.Value {
   match a {
+    none => v,
     blob => v,
     text => match v {
       int(n) => sql.Value.text(sqlite.int_text(n)),
@@ -333,6 +357,7 @@ fn sqlite.cast(v: sql.Value, a: sqlite.Affinity) -> sql.Value {
     v
   } else {
     let r = match a {
+      none => sql.Value.clone(v),
       blob => sql.Value.blob(sqlite.text_of(v)),
       text => sql.Value.text(sqlite.text_of(v)),
       real => sql.Value.real(sqlite.real_of(v)),
@@ -1059,7 +1084,16 @@ fn sqlite.quoted(ref v: sql.Value) -> Str {
   match v {
     null => "NULL",
     int(n) => sqlite.int_text(n),
-    real(x) => sqlite.real_text(x),
+    real(x) => {
+      // Enough digits to read the same number again.
+      let s = sqlite.real_text(x);
+      if option.or(float.parse(s), 0.0) ==. x || !float.is_finite(x) {
+        s
+      } else {
+        let _ = Str.drop(s);
+        float.to_str(x)
+      }
+    },
     text(s) => Str.push(sqlite.doubled("'", s, 0), '\''),
     blob(s) => Str.push(sqlite.push_hex(std.append("X", "'"), s, 0), '\''),
   }
@@ -1149,12 +1183,28 @@ proc sqlite.replaced_text(ref s: Str, ref what: Str, ref by: Str) -> Str {
   }
 }
 
+// Whether all digits of `s` from `i` on are zeros.
+fn sqlite.just_zeros(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { s[i] == '0' && sqlite.just_zeros(s, i + 1) } else { true }
+}
+
+// `x` with `n` digits after the point. A number in the middle goes away from zero: 0.125 is 0.13.
+fn sqlite.fixed(x: f64, n: i64) -> Str {
+  let n = text.clamp(n, 0, 350);
+  let long = float.to_fixed(x, n + 20);
+  let at = Str.len(long) - 20;
+  let middle = float.is_finite(x) && text.byte_at(long, at) == '5' && 0 <= at && sqlite.just_zeros(long, at + 1);
+  let _ = Str.drop(long);
+  // The next number is a little further from zero.
+  float.to_fixed(if middle { f64.from_bits(f64.to_bits(x) + 1) } else { x }, n)
+}
+
 fn sqlite.round_to(x: f64, n: i64) -> f64 {
   if f64.abs(x) <. 4503599627370496.0 {
     if n <= 0 {
       f64.from_i64(f64.to_i64(if x <. 0.0 { x -. 0.5 } else { x +. 0.5 }))
     } else {
-      let s = float.to_fixed(x, std.min(n, 30));
+      let s = sqlite.fixed(x, std.min(n, 30));
       let r = option.or(float.parse(s), x);
       let _ = Str.drop(s);
       r
@@ -1217,7 +1267,7 @@ proc sqlite.directive(ref args: vec.Vec(sql.Value), k: i64, c: i64, places: i64)
     sqlite.Directive.directive(sqlite.int_text(sqlite.arg_int(args, k)), true, true)
   } else if c == 'f' {
     let n = if places < 0 { 6 } else { std.min(places, 100) };
-    sqlite.Directive.directive(float.to_fixed(sqlite.arg_real(args, k), n), true, true)
+    sqlite.Directive.directive(sqlite.fixed(sqlite.arg_real(args, k), n), true, true)
   } else if c == 's' || c == 'z' {
     let s = sqlite.arg_text(args, k);
     if places < 0 {
@@ -1380,6 +1430,13 @@ fn sqlite.power(ref args: vec.Vec(sql.Value)) -> sql.Value {
   }
 }
 
+fn sqlite.is_empty_arg(ref args: vec.Vec(sql.Value), i: i64) -> Bool {
+  let s = sqlite.arg_text(args, i);
+  let r = Str.len(s) == 0;
+  let _ = Str.drop(s);
+  r
+}
+
 // The functions of one or more texts and numbers that are null when their first argument is.
 proc sqlite.call_plain(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
   match f {
@@ -1446,17 +1503,17 @@ proc sqlite.call_plain(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
       Str.drop(s);
       sql.Value.text(t)
     },
-    replace => if sqlite.arg_null(args, 1) || sqlite.arg_null(args, 2) {
+    replace => if sqlite.arg_null(args, 1) || sqlite.arg_null(args, 2) && !sqlite.is_empty_arg(args, 1) {
       sql.Value.null
     } else {
       let s = sqlite.arg_text(args, 0);
       let what = sqlite.arg_text(args, 1);
       let by = sqlite.arg_text(args, 2);
-      let r = sqlite.replaced_text(s, what, by);
+      let r = if what == "" { sqlite.arg(args, 0) } else { sql.Value.text(sqlite.replaced_text(s, what, by)) };
       Str.drop(s);
       Str.drop(what);
       Str.drop(by);
-      sql.Value.text(r)
+      r
     },
     round => if vec.len(args) == 2 && sqlite.arg_null(args, 1) {
       sql.Value.null
@@ -1644,7 +1701,8 @@ proc sqlite.call(
     } else {
       let v = sqlite.arg(args, 0);
       let n = if vec.len(args) == 3 { sqlite.arg_int(args, 2) } else { 4611686018427387904 };
-      let r = sqlite.substr(v, sqlite.arg_int(args, 1), n);
+      let none = sqlite.is_blob(v) && sqlite.is_empty_arg(args, 0);
+      let r = if none { sql.Value.null } else { sqlite.substr(v, sqlite.arg_int(args, 1), n) };
       sql.Value.free(v);
       r
     },
@@ -1672,6 +1730,8 @@ proc sqlite.call(
     current_time => sqlite.date_call(f, args),
     current_date => sqlite.date_call(f, args),
     current_timestamp => sqlite.date_call(f, args),
+    // The only one of them that says something about null.
+    hex => if sqlite.arg_null(args, 0) { sql.Value.text("") } else { sqlite.call_plain(f, args) },
     _ => if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.call_plain(f, args) },
   }
 }

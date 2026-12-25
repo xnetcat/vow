@@ -8,7 +8,7 @@ import "std/sqlite/page.vow";
 
 // ----- Expressions -----
 
-type sqlite.Affinity { blob, text, numeric, integer, real } derive (eq, show)
+type sqlite.Affinity { none, blob, text, numeric, integer, real } derive (eq, show)
 
 type sqlite.Op {
   or, and, equal, unequal, is, is_not, lt, le, gt, ge, bit_and, bit_or, shl, shr, add, sub, mul, div, rem,
@@ -935,13 +935,7 @@ rec {
     if sqlite.deep() < depth {
       sqlite.Got.got(sqlite.complain(p, "this is nested too deeply"), sqlite.null())
     } else {
-      let first = if sqlite.at(s, p, "not") && level <= 3 && !sqlite.sees(s, p, 1, "exists") {
-        let got(p, e) = sqlite.expr(s, sqlite.skip(p, 1), 3, depth + 1);
-        sqlite.Got.got(p, sqlite.Expr.un(sqlite.Unary.not, e))
-      } else {
-        sqlite.unary(s, p, depth + 1)
-      };
-      let got(p, a) = first;
+      let got(p, a) = sqlite.unary(s, p, depth + 1);
       loop (p: sqlite.Parser = p, a: sqlite.Expr = a) -> sqlite.Got {
         let sign(strong, op, words) = sqlite.sign_here(s, p);
         if 0 < strong {
@@ -951,6 +945,10 @@ rec {
           } else {
             break(sqlite.Got.got(p, a))
           }
+        } else if sqlite.at(s, p, "collate") {
+          // Behind `in (..)` and the like: this is about the whole.
+          let collated(p, c) = sqlite.collation(s, sqlite.skip(p, 1));
+          continue(p, sqlite.Expr.collate(a, c))
         } else if level <= 4 {
           let no = sqlite.at(s, p, "not");
           let k = if no { 1 } else { 0 };
@@ -967,7 +965,8 @@ rec {
             continue(p, sqlite.negated(sqlite.Expr.call(how, args, false, false, vec.new()), no))
           } else if sqlite.sees(s, p, k, "between") {
             Str.drop(how);
-            let got(p, lo) = sqlite.expr(s, sqlite.skip(p, k + 1), 5, depth + 1);
+            // Everything up to the `and` belongs to the first of the two.
+            let got(p, lo) = sqlite.expr(s, sqlite.skip(p, k + 1), 3, depth + 1);
             let got(p, hi) = sqlite.expr(s, sqlite.expect(s, p, "and"), 5, depth + 1);
             continue(p, sqlite.negated(sqlite.Expr.between(a, lo, hi), no))
           } else if sqlite.sees(s, p, k, "in") {
@@ -1048,6 +1047,10 @@ rec {
     } else if sqlite.at(s, p, "+") {
       let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), depth + 1);
       sqlite.Got.got(p, sqlite.Expr.un(sqlite.Unary.plus, e))
+    } else if sqlite.at(s, p, "not") {
+      // It takes everything up to the next `and` or `or`, wherever it stands: `1 + not a = b`.
+      let got(p, e) = sqlite.expr(s, sqlite.skip(p, 1), 3, depth + 1);
+      sqlite.Got.got(p, sqlite.Expr.un(sqlite.Unary.not, e))
     } else if sqlite.at(s, p, "~") {
       let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), depth + 1);
       sqlite.Got.got(p, sqlite.Expr.un(sqlite.Unary.bit_not, e))
@@ -1664,7 +1667,11 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "default") {
       let from = sqlite.peek_token(p, 1).from;
-      let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), 0);
+      // A `collate` behind it belongs to the column.
+      let less = sqlite.sees(s, p, 1, "-");
+      let signed = less || sqlite.sees(s, p, 1, "+");
+      let got(p, e) = sqlite.primary(s, sqlite.skip(p, if signed { 2 } else { 1 }), 0);
+      let e = if less { sqlite.Expr.un(sqlite.Unary.neg, e) } else { e };
       vec.drain(fallback, sqlite.Expr.free);
       let said = sqlite.Token.token(1, from, sqlite.peek_token(p, -1).to);
       continue(

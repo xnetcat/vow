@@ -736,9 +736,11 @@ proc sqlite.table_renamed(ref s: Str, ref old: Str, ref new: Str, first: Bool) -
 // itself; else only what stands behind `references table` is.
 proc sqlite.column_renamed(ref s: Str, ref table: Str, ref old: Str, ref new: Str, own: Bool) -> Str {
   let v = sqlite.tokens(s);
+  // Behind `where` an index has names without brackets around them.
+  let index = sqlite.is_token(s, sqlite.token_of(v, 1), "index") || sqlite.is_token(s, sqlite.token_of(v, 2), "index");
   // `of`: 0 outside of `references`, 1 behind it and about `table`, 2 about another one. `depth` counts brackets.
   let out = loop (
-    i: i64 = 0, at: i64 = 0, out: Str = "", of: i64 = 0, depth: i64 = 0, base: i64 = 0
+    i: i64 = 0, at: i64 = 0, out: Str = "", of: i64 = 0, depth: i64 = 0, base: i64 = 0, behind: Bool = false
   ) -> Str where 0 <= i {
     if i < vec.len(v) {
       let before = sqlite.token_of(v, i - 1);
@@ -754,14 +756,15 @@ proc sqlite.column_renamed(ref s: Str, ref table: Str, ref old: Str, ref new: St
         of
       };
       let base = if named { depth } else { base };
-      let inside = 0 < depth && !named && !sqlite.is_token(s, before, "constraint")
+      let behind = behind || index && depth == 0 && sqlite.is_token(s, before, "where");
+      let inside = (0 < depth || behind) && !named && !sqlite.is_token(s, before, "constraint")
         && !sqlite.is_token(s, before, "collate");
       let wanted = inside && (if of == 0 { own } else { of == 1 });
       if wanted && sqlite.is_name_here(s, v[i], old) {
         let q = sql.quoted(new);
-        continue(i + 1, v[i].to, std.append(text.append_range(out, s, at, v[i].from), q), of, depth, base)
+        continue(i + 1, v[i].to, std.append(text.append_range(out, s, at, v[i].from), q), of, depth, base, behind)
       } else {
-        continue(i + 1, at, out, of, depth, base)
+        continue(i + 1, at, out, of, depth, base, behind)
       }
     } else {
       break(text.append_range(out, s, at, Str.len(s)))

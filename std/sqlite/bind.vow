@@ -356,6 +356,8 @@ fn sqlite.fitted(a: sqlite.Code, to: sqlite.Affinity) -> sqlite.Code {
 
 type sqlite.Sides : Own { sides(a: sqlite.Code, b: sqlite.Code) }
 
+// A column of a table without a type has the affinity `blob`, and an expression has none. Between two columns a text is not
+// given to a blob; between a column and an expression it is.
 // The two sides of a comparison, with the affinity of one given to the other where SQLite does it.
 fn sqlite.sides(a: sqlite.Code, b: sqlite.Code) -> sqlite.Sides {
   let x = sqlite.affinity(a);
@@ -364,9 +366,9 @@ fn sqlite.sides(a: sqlite.Code, b: sqlite.Code) -> sqlite.Sides {
     sqlite.Sides.sides(a, sqlite.fitted(b, sqlite.Affinity.numeric))
   } else if sqlite.is_numeric(y) && !sqlite.is_numeric(x) {
     sqlite.Sides.sides(sqlite.fitted(a, sqlite.Affinity.numeric), b)
-  } else if x == sqlite.Affinity.text && y == sqlite.Affinity.blob {
+  } else if x == sqlite.Affinity.text && y == sqlite.Affinity.none {
     sqlite.Sides.sides(a, sqlite.fitted(b, sqlite.Affinity.text))
-  } else if y == sqlite.Affinity.text && x == sqlite.Affinity.blob {
+  } else if y == sqlite.Affinity.text && x == sqlite.Affinity.none {
     sqlite.Sides.sides(sqlite.fitted(a, sqlite.Affinity.text), b)
   } else {
     sqlite.Sides.sides(a, b)
@@ -641,7 +643,8 @@ proc sqlite.says(
   bound: i64
 ) -> sqlite.Says {
   match c.c {
-    test(op, coll, a, b) => if coll != by {
+    // `a = null` is never true, and looking for a null would find some.
+    test(op, coll, a, b) => if coll != by || sqlite.is_null_code(a) || sqlite.is_null_code(b) {
       sqlite.Says.says(0, false)
     } else if sqlite.Code.eq(a, term) {
       if sqlite.no_bits(sqlite.mask(plans, b), bound) {
@@ -1499,7 +1502,7 @@ proc sqlite.columns_of(ref items: vec.Vec(sqlite.Code), names: vec.Vec(Str)) -> 
 proc sqlite.value_columns(n: i64) -> vec.Vec(sqlite.Info) {
   loop (i: i64 = 1, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info) {
     if i <= n {
-      continue(i + 1, vec.push(out, sqlite.Info.info($"column{i}", sqlite.Affinity.blob, sqlite.Collation.binary)))
+      continue(i + 1, vec.push(out, sqlite.Info.info($"column{i}", sqlite.Affinity.none, sqlite.Collation.binary)))
     } else {
       break(out)
     }
@@ -1772,17 +1775,17 @@ rec {
             let mine = sqlite.affinity(a);
             let a = if sqlite.is_numeric(own) && !sqlite.is_numeric(mine) {
               sqlite.fitted(a, sqlite.Affinity.numeric)
-            } else if own == sqlite.Affinity.text && mine == sqlite.Affinity.blob {
+            } else if own == sqlite.Affinity.text && mine == sqlite.Affinity.none {
               sqlite.fitted(a, sqlite.Affinity.text)
             } else {
               a
             };
             let to = if sqlite.is_numeric(mine) && !sqlite.is_numeric(own) {
               sqlite.Affinity.numeric
-            } else if mine == sqlite.Affinity.text && own == sqlite.Affinity.blob {
+            } else if mine == sqlite.Affinity.text && own == sqlite.Affinity.none {
               sqlite.Affinity.text
             } else {
-              sqlite.Affinity.blob
+              sqlite.Affinity.none
             };
             sqlite.Coded.coded(b, sqlite.Code.within(a, n, to, by))
           }
@@ -1803,7 +1806,7 @@ rec {
           let planned(b, n) = sqlite.bind_query(s, q, b, select);
           let columns = sqlite.plan_columns(b, n);
           let good = vec.len(columns) == 1;
-          let own = if 0 < vec.len(columns) { columns[0].affinity } else { sqlite.Affinity.blob };
+          let own = if 0 < vec.len(columns) { columns[0].affinity } else { sqlite.Affinity.none };
           vec.free_all(columns, sqlite.Info.free);
           let b = if good { b } else { sqlite.refuse(b, sql.Kind.wrong, "a query that stands for a value has one column") };
           sqlite.Coded.coded(sqlite.only_one(b, n), sqlite.Code.query(n, own))
@@ -1938,7 +1941,7 @@ rec {
       let codes(b, v) = sqlite.bind_exprs(s, q, b, items);
       let to = sqlite.list_affinity(sqlite.affinity(a));
       let by = sqlite.wish(a).by;
-      let v = if to == sqlite.Affinity.blob { v } else { sqlite.map_codes(v, proc(c) => sqlite.fitted(c, to)) };
+      let v = if to == sqlite.Affinity.none || to == sqlite.Affinity.blob { v } else { sqlite.map_codes(v, proc(c) => sqlite.fitted(c, to)) };
       sqlite.Coded.coded(b, sqlite.Code.list(a, v, by))
     }
   }
@@ -2382,6 +2385,14 @@ rec {
     loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()) -> sqlite.Codes where 0 <= i {
       if n in 0..vec.len(q) {
         if i < vec.len(q[n].group) {
+          let number = match q[n].group[i] {
+            lit(v) => sqlite.is_int(v),
+            un(op, a) => match a {
+              lit(v) => op == sqlite.Unary.neg && sqlite.is_int(v),
+              _ => false,
+            },
+            _ => false,
+          };
           let k = match q[n].group[i] {
             lit(v) => if sqlite.is_int(v) { sqlite.int_of(v) } else { 0 },
             _ => 0,
@@ -2395,6 +2406,8 @@ rec {
               ),
             };
             continue(i + 1, b, vec.push(out, c))
+          } else if number {
+            continue(i + 1, sqlite.refuse(b, sql.Kind.wrong, $"`group by {k}`: there is no such column"), out)
           } else {
             let coded(b, c) = sqlite.bind_expr(s, q, b, q[n].group[i]);
             continue(i + 1, b, vec.push(out, c))

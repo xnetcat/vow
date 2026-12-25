@@ -242,11 +242,12 @@ fn sqlite.real_sum(ref a: sqlite.Acc) -> f64 {
   }
 }
 
+// Whether the whole of a text is a whole number.
 fn sqlite.is_int_text(ref v: sql.Value) -> Bool {
-  let n = sqlite.number_of(v);
-  let r = sqlite.is_int(n);
-  let _ = sql.Value.free(n);
-  r
+  match v {
+    text(s) => sqlite.is_whole_text(s),
+    _ => false,
+  }
 }
 
 fn sqlite.add_number(a: sqlite.Acc, ref v: sql.Value) -> sqlite.Acc {
@@ -517,13 +518,6 @@ fn sqlite.row_equal(ref v: sql.Value) -> sqlite.Limit {
       if f64.from_i64(n) ==. x && x <. 9223372036854775807.0 { sqlite.Limit.at(n) } else { sqlite.Limit.none }
     },
     _ => sqlite.Limit.none,
-  }
-}
-
-fn sqlite.is_null_code(ref c: sqlite.Code) -> Bool {
-  match c {
-    lit(v) => sql.is_null(v),
-    _ => false,
   }
 }
 
@@ -950,8 +944,39 @@ proc sqlite.pick(
 }
 
 
-// How the parts of a `union` go together: `a` and then `b`, as `op` says.
-proc sqlite.combined(
+// The rows of both, each once. Of rows that are equal the last one stays, which may be `1.0` in the place of `1`.
+proc sqlite.united(a: sqlite.Held, b: sqlite.Held, ref by: vec.Vec(sqlite.Info)) -> sqlite.Held {
+  let held(width, count, cells) = a;
+  let held(width2, count2, cells2) = b;
+  let width = std.max(width, width2);
+  let cells = sqlite.poured(cells, sqlite.poured(vec.new(sql.Value), cells2));
+  let keyed(keys, cells) = sqlite.keyed(cells, width, count + count2, by);
+  let last = loop (i: i64 = 0, m: map.Map(i64) = map.new()) -> map.Map(i64) where 0 <= i {
+    if i < vec.len(keys) { continue(i + 1, map.set(m, keys[i], i)) } else { break(m) }
+  };
+  let out = loop (i: i64 = 0, out: sqlite.Held = sqlite.Held.held(width, 0, vec.new())) -> sqlite.Held where 0 <= i {
+    if i < vec.len(keys) {
+      if map.get(last, keys[i], -1) == i {
+        let line = for k in 0..width with line: vec.Vec(sql.Value) = vec.new() {
+          let at = i * width + k;
+          if at in 0..vec.len(cells) { vec.push(line, sql.Value.clone(cells[at])) } else { line }
+        };
+        continue(i + 1, sqlite.push_cells(out, line))
+      } else {
+        continue(i + 1, out)
+      }
+    } else {
+      break(out)
+    }
+  };
+  map.free(last, fn(x: i64) => Unit.unit);
+  vec.free_all(keys, Str.drop);
+  sqlite.free_values(cells);
+  out
+}
+
+// `a` and then `b`, or the rows of `a` that are in `b`, or those that are not.
+proc sqlite.reduced(
   a: sqlite.Held, b: sqlite.Held, op: i64, ref by: vec.Vec(sqlite.Info)
 ) -> sqlite.Held {
   let held(width, count, cells) = a;
@@ -970,17 +995,8 @@ proc sqlite.combined(
     let picked(out, seen) = loop (i: i64 = 0, x: sqlite.Picked = start) -> sqlite.Picked where 0 <= i {
       if i < vec.len(keys) {
         let there = map.has(others, keys[i]);
-        let wanted = if op == 3 { there } else if op == 4 { !there } else { true };
+        let wanted = there == (op == 3);
         continue(i + 1, if wanted { sqlite.pick(x, keys[i], cells, i, width) } else { x })
-      } else {
-        break(x)
-      }
-    };
-    let picked(out, seen) = loop (
-      i: i64 = 0, x: sqlite.Picked = sqlite.Picked.picked(out, seen)
-    ) -> sqlite.Picked where 0 <= i {
-      if op == 1 && i < vec.len(keys2) {
-        continue(i + 1, sqlite.pick(x, keys2[i], cells2, i, width))
       } else {
         break(x)
       }
@@ -993,6 +1009,13 @@ proc sqlite.combined(
     sqlite.free_values(cells2);
     out
   }
+}
+
+// How the parts of a `union` go together: `a` and then `b`, as `op` says.
+proc sqlite.combined(
+  a: sqlite.Held, b: sqlite.Held, op: i64, ref by: vec.Vec(sqlite.Info)
+) -> sqlite.Held {
+  if op == 1 { sqlite.united(a, b, by) } else { sqlite.reduced(a, b, op, by) }
 }
 
 fn sqlite.stopped(r: sqlite.Run) -> sqlite.Run { r with { stop = true } }
@@ -1495,7 +1518,7 @@ rec {
     ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref f: sqlite.Frame, ref c: sqlite.Code
   ) -> vec.Vec(sql.Value) {
     match c {
-      list(a, items, by) => sqlite.once(sqlite.eval_all(w, plans, f, items), sqlite.Affinity.blob, by),
+      list(a, items, by) => sqlite.once(sqlite.eval_all(w, plans, f, items), sqlite.Affinity.none, by),
       within(a, n, to, by) => {
         let held(width, count, cells) = sqlite.run_inner(w, plans, f, n);
         sqlite.once(cells, to, by)

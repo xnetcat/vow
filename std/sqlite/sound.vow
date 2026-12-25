@@ -212,10 +212,7 @@ proc sqlite.audit_index(
   if bad { sqlite.note(a, $"the entries of the index `{i.name}` are not in their order") } else { a }
 }
 
-// What is wrong with the file, one text for each thing: none when everything is right.
-proc sqlite.audited(ref w: sqlite.Work, ref s: sqlite.Schema) -> vec.Vec(Str) {
-  let count = shared.read(w.db, Unit.unit, proc(ref p, u) => p.m.count);
-  let size = shared.read(w.db, Unit.unit, proc(ref p, u) => p.m.size);
+proc sqlite.audited_pages(ref w: sqlite.Work, ref s: sqlite.Schema, count: i64, size: i64) -> vec.Vec(Str) {
   let a = sqlite.audit_free(w.db, sqlite.Audit.audit(intmap.new(), vec.new(), 0, 0, count));
   let a = for k in 0..vec.len(s.rels) with a: sqlite.Audit = a {
     if s.rels[k].why == "" {
@@ -244,4 +241,11 @@ proc sqlite.audited(ref w: sqlite.Work, ref s: sqlite.Schema) -> vec.Vec(Str) {
   let audit(seen, bad, rows, last, count) = a;
   intmap.free(seen, sqlite.none);
   bad
+}
+
+// What is wrong with the file, one text for each thing: none when everything is right.
+proc sqlite.audited(ref w: sqlite.Work, ref s: sqlite.Schema) -> vec.Vec(Str) {
+  let count = shared.read(w.db, Unit.unit, proc(ref p, u) => p.m.count);
+  let size = shared.read(w.db, Unit.unit, proc(ref p, u) => p.m.size);
+  if count == 0 { vec.new(Str) } else { sqlite.audited_pages(w, s, count, size) }
 }

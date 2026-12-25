@@ -58,7 +58,7 @@ fn sqlite.affinity(ref c: sqlite.Code) -> sqlite.Affinity {
     cast(a, to) => to,
     query(plan, affinity) => affinity,
     collate(a, by) => sqlite.affinity(a),
-    _ => sqlite.Affinity.blob,
+    _ => sqlite.Affinity.none,
   }
 }
 
@@ -85,6 +85,13 @@ fn sqlite.wish(ref c: sqlite.Code) -> sqlite.Wish {
       if x.level == 2 { x } else { sqlite.Wish.wish(0, sqlite.Collation.binary) }
     },
     _ => sqlite.Wish.wish(0, sqlite.Collation.binary),
+  }
+}
+
+fn sqlite.is_null_code(ref c: sqlite.Code) -> Bool {
+  match c {
+    lit(v) => sql.is_null(v),
+    _ => false,
   }
 }
 
