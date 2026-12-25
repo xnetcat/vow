@@ -50,8 +50,8 @@ links. The order within a part is not a schedule.
 - **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to
   2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help.
 - **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes.
-- **Base64 on x86-64 without AVX2** takes 2.5 times as long as before it had vectors, and 7 times with `--no-simd`: a table of 16 bytes is then
-  looked up one lane at a time.
+- **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
+  loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
 
 ## Safety
 

@@ -317,8 +317,8 @@ A function with vectors is compiled two times for x86-64, and its first instruct
 program runs on every x86-64. `vow build --cpu avx2` leaves the first one out, and `--cpu native` does when this machine has AVX2: the
 file is smaller, all code of numbers may use the instructions of AVX, and on a processor without AVX2 the program says so and
 ends with status 134. Without AVX2, a search that needs `shuffle` can be slower than one
-byte at a time; in the library those for several words (`std/search.vow`) and base64 (`std/encoding.vow`), which takes 2.5 times as long
-there as it did without vectors. `--no-opt`, and a program with `axiom`s of its
+byte at a time; in the library only the search for several words (`std/search.vow`) does. `std/encoding.vow` works without `shuffle`: base64
+from `i64x4`, whose sums, shifts and bits are one instruction for each word also with `--no-simd`. `--no-opt`, and a program with `axiom`s of its
 own, whose accesses are checked when it runs, have no vector instructions.
 
 ## What it brings
@@ -367,18 +367,18 @@ without Unicode):
 
 | Expression | before | now | Rust |
 |---|---:|---:|---:|
-| `define` | 6.1 | 0.79 | 0.72 |
-| `(?i)struct` | 0.80 | 0.42 | 0.65 |
-| `[a-z]+_lock\(` | 0.20 | 0.24 | 0.21 |
-| `unlikely\|likely\|barrier` | 0.28 | 0.35 | 0.38 |
-| `\bint\b` | 6.3 | 1.5 | 1.3 |
-| `struct\s+\w+\s*\*` | 0.70 | 0.40 | 0.35 |
-| `(?m)^#define\s+\w+` | 18.0 | 4.2 | 4.3 |
-| `[A-Z][a-z]+ [A-Z][a-z]+` | 13.7 | 9.5 | 6.2 |
-| `[0-9]+` | 15.5 | 9.3 | 5.1 |
-| `"[^"]*"` | 25.7 | 7.7 | 6.2 |
-| `/\*[^*]*\*/` | 13.8 | 2.0 | 1.7 |
-| `\s+$` | 12.0 | 8.4 | 0.09 |
+| `define` | 6.0 | 0.73 | 0.67 |
+| `(?i)struct` | 0.68 | 0.29 | 0.59 |
+| `[a-z]+_lock\(` | 0.13 | 0.11 | 0.21 |
+| `unlikely\|likely\|barrier` | 0.23 | 0.21 | 0.35 |
+| `\bint\b` | 5.5 | 1.4 | 1.2 |
+| `struct\s+\w+\s*\*` | 0.66 | 0.30 | 0.30 |
+| `(?m)^#define\s+\w+` | 18.8 | 3.7 | 3.6 |
+| `[A-Z][a-z]+ [A-Z][a-z]+` | 13.6 | 8.8 | 6.3 |
+| `[0-9]+` | 15.0 | 8.6 | 4.5 |
+| `"[^"]*"` | 22.9 | 7.5 | 6.2 |
+| `/\*[^*]*\*/` | 14.9 | 1.9 | 1.8 |
+| `\s+$` | 11.2 | 8.4 | 0.07 |
 
 For the last one Rust reads backwards from the end of the text, where every match has to end; `std/regex.vow` does not. Reading 8 MB of JSON
 took 24% fewer cycles when it got vectors. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.

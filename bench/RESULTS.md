@@ -734,23 +734,31 @@ The programs in `apps/`, in millions of cycles:
 
 | App | before | now | Rust | now / Rust |
 |---|---:|---:|---:|---:|
-| base64 | 1695 | 349 | 896 (`base64` 0.22) | 0.39 |
-| regex | 3192 | 1298 | 1968 (`regex` 1) | 0.66 |
+| base64 | 1602 | 663 | 984 (`base64` 0.22) | 0.67 |
+| regex | 3101 | 1313 | 2043 (`regex` 1) | 0.64 |
 | deque | 1351 | 1403 | 1099 (`VecDeque`) | 1.28 |
 
-`deque` takes 17% fewer instructions and as many cycles. As WebAssembly in Node `base64` takes 0.31 of what it took, and `regex` 0.53. On
-x86-64 without AVX2 `regex` takes 0.64 and `base64` 2.5 times as many.
+`deque` takes 17% fewer instructions and as many cycles. The other two in every mode, in parts of the cycles
+that they took before:
+
+| App | AVX2 | x86-64 without AVX2 | `--no-simd` | WebAssembly in Node |
+|---|---:|---:|---:|---:|
+| base64 | 0.41 | 0.63 | 0.90 | 0.62 |
+| regex | 0.42 | 0.55 | 0.60 | 0.59 |
 
 200 times 1 MB, with a sum over the results (about 129) in each number:
 
 | | before | now | crates |
 |---|---:|---:|---|
-| `encoding.base64` | 783 | 183 | `base64` 447, `base64-simd` 0.8 199 |
-| `encoding.unbase64` | 1080 | 168 | `base64` 418, `base64-simd` 187 |
-| `encoding.hex` | 603 | 253 | `faster-hex` 0.10 244, `hex` 0.4 3547 |
-| `encoding.unhex` | 641 | 199 | `faster-hex` 301, `hex` 7337 |
-| UTF-8, characters of 1 to 4 bytes | 1392 | 62 | `simdutf8` 0.1 46, Rust's own 1209 |
-| UTF-8, all ASCII | 87 | 13 | `simdutf8` 15 |
+| `encoding.base64` | 789 | 314 | `base64` 447, `base64-simd` 0.8 199 |
+| `encoding.unbase64` | 1088 | 383 | `base64` 418, `base64-simd` 187 |
+| `encoding.hex` | 708 | 266 | `faster-hex` 0.10 244, `hex` 0.4 3547 |
+| `encoding.unhex` | 705 | 328 | `faster-hex` 301, `hex` 7337 |
+| UTF-8, characters of 1 to 4 bytes | 1359 | 123 | `simdutf8` 0.1 46, Rust's own 1209 |
+| UTF-8, all ASCII | 44 | 16 | `simdutf8` 15 |
+
+Base64 with a table of 16 bytes (`shuffle`) took 183 and 168 with AVX2, but 2.5 times as many as before without it and 7 times with
+`--no-simd`. A program cannot see which it runs on, so the library has the one way that is no slower anywhere.
 
 Twenty times one document of 2.2 to 2.6 MB, against `serde_json` 1 with its `Value`:
 
