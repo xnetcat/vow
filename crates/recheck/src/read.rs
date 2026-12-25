@@ -187,9 +187,9 @@ struct Token<'s> {
 }
 
 /// Longer ones first.
-const SIGNS: [&str; 38] = [
+const SIGNS: [&str; 39] = [
     "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")",
-    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
+    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?", "@",
 ];
 
 /// The number that starts at `at`, and where it ends.
@@ -686,6 +686,23 @@ impl<'s> Reader<'s> {
         }
     }
 
+    /// The options for `derive`, `@name(..)`, behind a field, a constructor or a type (5.8). They say nothing about the type.
+    fn options(&mut self) -> R<()> {
+        while self.sign("@") {
+            self.path()?;
+            if self.is_sign("(") {
+                self.skip()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn field(&mut self) -> R<Param<'s>> {
+        let field = self.param()?;
+        self.options()?;
+        Ok(field)
+    }
+
     fn data(&mut self) -> R<Says<'s>> {
         let params = self.params_if_any()?;
         let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
@@ -702,13 +719,15 @@ impl<'s> Reader<'s> {
             self.need("{")?;
             self.list("}", |r| {
                 let name = r.identifier()?;
-                let mut fields = r.params_if_any()?;
+                let mut fields = if r.sign("(") { r.list(")", Self::field)? } else { Vec::new() };
+                r.options()?;
                 if r.word("where") {
                     fields.push(r.condition()?);
                 }
                 Ok((name, fields))
             })?
         };
+        self.options()?;
         if self.is_word("derive") && self.sign_after("(") {
             self.at += 1;
             self.skip()?;
