@@ -178,7 +178,19 @@ mod tests {
             body.insert(1, vi(Vop::Add(Lane::W8), 0, 0, 3));
             carried.push(0);
         }
-        let mut v = Version { isa: Isa::Words, turns: 2, setup: vec![], body, finish: vec![], regs: 5, consts: vec![], carried };
+        let mut v = Version {
+            isa: Isa::Words,
+            turns: 2,
+            setup: vec![],
+            body,
+            finish: vec![],
+            flush: vec![],
+            clear: vec![],
+            rounds: 0,
+            regs: 5,
+            consts: vec![],
+            carried,
+        };
         join(&mut v);
         v.body.iter().any(|i| i.op == Vop::MulAdd)
     }

@@ -502,6 +502,11 @@ impl Reader<'_> {
         match self.get(m) {
             Node::Mask(b) => N::from(b),
             Node::Not(x) => x,
+            // Two of the three inversions go away.
+            Node::And(a, b) => match (self.get(a), self.get(b)) {
+                (Node::Not(x), Node::Not(y)) => self.or(x, y),
+                _ => self.node(Node::Not(m), ALL),
+            },
             _ => self.node(Node::Not(m), ALL),
         }
     }
@@ -602,10 +607,32 @@ impl Reader<'_> {
             }
             Node::Not(x) => self.select(x, f, t, r),
             _ => {
+                if let Some(both) = self.chosen(m, t, f) {
+                    let (one, zero) = (self.inv(Op::I(1)), self.inv(Op::I(0)));
+                    return self.select(both, one, zero, r);
+                }
                 self.cost += 1;
                 let (a, b) = (self.r(t), self.r(f));
                 self.node(Node::Select(m, t, f), meet(join(a, b), r))
             }
+        }
+    }
+
+    /// The condition that the choice between `t` and `f` is, where one of these is a condition as a number and the other 0 or 1.
+    fn chosen(&mut self, m: N, t: N, f: N) -> Option<N> {
+        match (self.condition(t)?, self.condition(f)?) {
+            (TRUE | FALSE, TRUE | FALSE) => None,
+            (x, FALSE) => Some(self.and(m, x)),
+            (x, TRUE) => {
+                let not = self.not(m);
+                Some(self.or(not, x))
+            }
+            (FALSE, x) => {
+                let not = self.not(m);
+                Some(self.and(not, x))
+            }
+            (TRUE, x) => Some(self.or(m, x)),
+            _ => None,
         }
     }
 
@@ -664,6 +691,17 @@ impl Reader<'_> {
             Cc::FNle => (Cc::FLe, a, b, true),
             Cc::UL | Cc::UGe | Cc::ULe | Cc::UG => unreachable!("not compared without sign, see `cond`"),
         };
+        // A condition as a number, compared with 0 or 1.
+        if let (Cc::E, Some(p), Some(q)) = (cc, self.condition(a), self.condition(b)) {
+            let m = match (p, q) {
+                (x, TRUE) | (TRUE, x) => Some(x),
+                (x, FALSE) | (FALSE, x) => Some(self.not(x)),
+                _ => None,
+            };
+            if let Some(m) = m {
+                return if not { self.not(m) } else { m };
+            }
+        }
         let (x, y) = (self.r(a), self.r(b));
         let known = match cc {
             Cc::E if x.hi < y.lo || y.hi < x.lo => Some(false),
@@ -698,7 +736,39 @@ impl Reader<'_> {
                 return a;
             }
         }
+        // Conditions that are put together as numbers stay conditions.
+        if let (BinOp::And | BinOp::Or | BinOp::Xor, Some(x), Some(y)) = (op, self.condition(a), self.condition(b)) {
+            let m = match (op, x, y) {
+                (BinOp::And, ..) => Some(self.and(x, y)),
+                (BinOp::Or, ..) => Some(self.or(x, y)),
+                (_, x, TRUE) | (_, TRUE, x) => Some(self.not(x)),
+                (_, x, FALSE) | (_, FALSE, x) => Some(x),
+                _ => None,
+            };
+            if let Some(m) = m {
+                let (one, zero, cost) = (self.inv(Op::I(1)), self.inv(Op::I(0)), self.cost);
+                let n = self.select(m, one, zero, r);
+                // The scalar loop does no more than this one operation.
+                self.cost = cost;
+                return n;
+            }
+        }
         self.node(Node::Bin(op, a, b), r)
+    }
+
+    /// The condition of which `n` is 1 where it holds and else 0.
+    fn condition(&mut self, n: N) -> Option<N> {
+        let int = |n: N| if let Node::Inv(Op::I(k)) = self.get(n) { Some(k) } else { None };
+        match self.get(n) {
+            Node::Inv(Op::I(0)) => Some(FALSE),
+            Node::Inv(Op::I(1)) => Some(TRUE),
+            Node::Select(m, t, f) => match (int(t), int(f)) {
+                (Some(1), Some(0)) => Some(m),
+                (Some(0), Some(1)) => Some(self.not(m)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Takes a second exit when `out` holds.

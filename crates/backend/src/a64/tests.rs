@@ -649,6 +649,10 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
             (V3::ShiftS, "sshl", 4),
             (V3::ShiftU, "ushl", 4),
             (V3::Pairs, "addp", 4),
+            (V3::MulAdd, "mla", 3),
+            (V3::MulSub, "mls", 3),
+            (V3::NotLess, "cmge", 4),
+            (V3::NotLessU, "cmhs", 4),
         ];
         for (op, name, lanes) in ints {
             for l in 0..lanes {
@@ -713,6 +717,12 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
                         mul_long(signed, high, l, a, b, c),
                         format!("{}mull{} {}, {}, {}", s, two, vt(a, l + 1, false), vt(b, l, half), vt(c, l, half)),
                     ));
+                    for (sub, name) in [(false, "mlal"), (true, "mlsl")] {
+                        forms.push((
+                            neon::mul_add_long(sub, signed, high, l, a, b, c),
+                            format!("{}{}{} {}, {}, {}", s, name, two, vt(a, l + 1, false), vt(b, l, half), vt(c, l, half)),
+                        ));
+                    }
                     for k in [0, 1, (8 << l) - 1] {
                         forms.push((
                             neon::extend(signed, high, l, a, b, k),

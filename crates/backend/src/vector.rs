@@ -223,6 +223,21 @@ enum Vop {
     },
     /// The upper halves of the products of unsigned lanes of 32 bits (ARM64).
     MulHigh32,
+    /// `a + b * c`, or with `sub` `a - b * c`, integers of up to 32 bits (ARM64, see `arm::join`).
+    MulAddTo {
+        sub: bool,
+        lane: Lane,
+    },
+    /// The same with the products of one half of the lanes, twice as wide.
+    MulAddLong {
+        sub: bool,
+        half: Half,
+    },
+    /// `a >= b` (ARM64).
+    NotLess {
+        lane: Lane,
+        signed: bool,
+    },
     /// The sums of each two lanes, twice as wide (ARM64).
     Pairs {
         from: Lane,
@@ -356,6 +371,11 @@ struct Version {
     body: Vec<Vi>,
     /// Behind it.
     finish: Vec<Vi>,
+    /// Between the two, and in the loop after every so many rounds, if that is not 0: puts what [`Near`](lower::Near) sums
+    /// have collected into the wide ones. Then, in the loop, `clear` makes them 0. (ARM64)
+    flush: Vec<Vi>,
+    clear: Vec<Vi>,
+    rounds: u32,
     regs: Reg,
     /// Only with AVX2 more than the first 16 bytes count.
     consts: Vec<[u64; 4]>,
@@ -810,7 +830,7 @@ fn plan(
     // What is done once has to be worth it, too: the tests, the call, and what is around the loop.
     let gain = f64::from(body.cost) - f64::from(weight(last)) / f64::from(last.turns);
     let pairs = groups.iter().enumerate().map(|(k, a)| groups[k + 1..].iter().filter(|b| a.store || b.store).count()).sum::<usize>();
-    let setup = (last.setup.len() + last.finish.len() + 12 + 2 * groups.len() + 5 * pairs) as f64;
+    let setup = (last.setup.len() + last.flush.len() + last.finish.len() + 12 + 2 * groups.len() + 5 * pairs) as f64;
     let least = ((setup / gain).ceil() as i64).max(last.turns.into());
     if rounds > most || least as u128 > most {
         return None;
