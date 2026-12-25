@@ -1,0 +1,366 @@
+// The other side for `talk.mjs`. `serve PORT`: a server whose answers depend on ranges, tags, codings and cookies, and that reads forms. `ask`: a client that
+// sends the requests that come as lines of JSON, all with one `client.Client`, and says what came back. `ask env` takes the proxies from the environment,
+// `ask PROXY DIRECT` these. `hear URL`: prints the events that come from there. CA: a file with the certificates to trust.
+import "std/http.vow";
+import "std/content.vow";
+import "std/multipart.vow";
+import "std/cookie.vow";
+import "std/client.vow";
+import "std/sse.vow";
+import "std/json.vow";
+import "std/encoding.vow";
+import "std/env.vow";
+
+proc is(ref s: Str, ref what: Str) -> Bool { Str.eq(s, what) }
+
+// `lines(n)`: "line 0", "line 1", ..
+proc lines(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str where 0 <= i {
+    if i < n { continue(i + 1, http.put(s, $"line {i}\n")) } else { break(s) }
+  }
+}
+
+proc bytes(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str where 0 <= i {
+    if i < n { continue(i + 1, text.push_byte(s, i64.rem(i * 7, 251))) } else { break(s) }
+  }
+}
+
+proc number(ref target: Str, ref name: Str, other: i64) -> i64 {
+  match http.query(target, name) {
+    none => other,
+    some(s) => {
+      let n = option.or(text.parse_i64(s), other);
+      Str.drop(s);
+      n
+    },
+  }
+}
+
+proc argument(ref target: Str, ref name: Str) -> Str {
+  match http.query(target, name) {
+    none => "",
+    some(s) => s,
+  }
+}
+
+proc part(ref p: multipart.Part) -> json.Value {
+  let one = json.put_str(json.object(), "name", encoding.base64(p.name));
+  let one = match p.file {
+    none => one,
+    some(s) => json.put_str(one, "file", encoding.base64(s)),
+  };
+  let one = json.put_str(one, "kind", Str.clone(p.kind));
+  json.put_str(one, "body", encoding.base64(p.body))
+}
+
+proc parts(ref q: http.Request) -> http.Response {
+  match multipart.of(q, 20) {
+    bad(why) => http.text(400, why),
+    ok(v) => {
+      let out = loop (i: i64 = 0, out: json.Value = json.array()) -> json.Value where 0 <= i {
+        if i < vec.len(v) { continue(i + 1, json.add(out, part(vec.at(v, i)))) } else { break(out) }
+      };
+      vec.drain(v, multipart.Part.free);
+      http.json(200, json.to_str(out))
+    },
+  }
+}
+
+// Counts the bytes of a body as they come.
+proc count(u: http.Upload) -> http.Turn(Unit) {
+  loop (u: http.Upload = u, n: i64 = 0) -> http.Turn(Unit) {
+    match http.read(u) {
+      some(u, s) => {
+        let n = n + Str.len(s);
+        Str.drop(s);
+        continue(u, n)
+      },
+      end(w, hs) => {
+        let last = http.get(hs, "x-last", "-");
+        http.drop_headers(hs);
+        let r = http.text(200, $"{n} {last}");
+        Str.drop(last);
+        break(http.Turn.go(Unit.unit, http.respond(w, r)))
+      },
+      closed(why) => break(http.Turn.left(Unit.unit)),
+    }
+  }
+}
+
+proc cookies(ref q: http.Request) -> http.Response {
+  let said = match cookie.get(q.headers, "a") {
+    none => "none",
+    some(s) => s,
+  };
+  let r = http.text(200, said);
+  let r = cookie.add(r, cookie.for_days(cookie.new("a", "1"), 1));
+  let r = cookie.add(r, cookie.gone("b"));
+  let wrong = argument(q.target, "wrong");
+  if Str.len(wrong) == 0 {
+    Str.drop(wrong);
+    r
+  } else {
+    cookie.add(r, cookie.new("c", wrong))
+  }
+}
+
+proc made(ref q: http.Request) -> http.Response {
+  let path = http.path(q.target);
+  let r = if is(path, "/lines") {
+    content.fit(q, content.tagged(http.text(200, lines(number(q.target, "n", 1000)))))
+  } else if is(path, "/bytes") {
+    let hs = http.add(http.Headers.nil, "content-type", "application/octet-stream");
+    let hs = http.add(
+      http.add(hs, "etag", "\"v1\""), "last-modified", "Sun, 06 Nov 1994 08:49:37 GMT"
+    );
+    content.fit(q, http.Response.mk(200, hs, bytes(number(q.target, "n", 10000))))
+  } else if is(path, "/form") {
+    parts(q)
+  } else if is(path, "/cookies") {
+    cookies(q)
+  } else if is(path, "/save") {
+    if content.allows(q, "\"v1\"") { http.text(200, "saved") } else { http.text(412, "changed") }
+  } else {
+    http.text(404, "nothing")
+  };
+  Str.drop(path);
+  r
+}
+
+proc trailing(w: http.Waiting) -> http.Conn {
+  let t = http.start(w, 200, http.add(http.Headers.nil, "trailer", "x-sum"));
+  let t = http.send(http.send(t, "one "), "two");
+  http.finish_with(t, http.add(http.Headers.nil, "x-sum", "7"))
+}
+
+proc serve(port: i64) -> io.Done {
+  let l = net.listen(net.local(port))?;
+  print_line("ready");
+  let u = Unit.unit;
+  http.serve_open(
+    l, http.Front.plain, 8, http.limits(), u, proc(ref u: Unit) => u, proc(
+      e: Unit, u: http.Upload, q: http.Request
+    ) => if text.starts_with(q.target, "/count") {
+      http.drop_request(q);
+      count(u)
+    } else {
+      http.on_whole(e, u, q, proc(e: Unit, w: http.Waiting, q: http.Request) => {
+        let r = if text.starts_with(q.target, "/trailing") {
+          trailing(w)
+        } else {
+          http.respond(w, made(q))
+        };
+        http.drop_request(q);
+        http.Turn.go(e, r)
+      })
+    },
+    proc(e: Unit) => e
+  )
+}
+
+// ----- The client -----
+
+proc told(ref hs: http.Headers) -> json.Value {
+  loop (i: i64 = 0, out: json.Value = json.object()) -> json.Value {
+    let name = match i {
+      0 => "content-type",
+      1 => "content-encoding",
+      2 => "x-seen",
+      _ => "location",
+    };
+    let n = http.count(hs, name);
+    let out = if n == 0 { out } else { json.put_str(out, Str.clone(name), http.get(hs, name, "")) };
+    Str.drop(name);
+    if i < 3 { continue(i + 1, out) } else { break(out) }
+  }
+}
+
+proc field(hs: http.Headers, ref name: Str, ref value: json.Value) -> http.Headers {
+  http.add(hs, Str.clone(name), json.as_str(value, ""))
+}
+
+proc asked(v: json.Value) -> http.Headers {
+  let taken(v, given) = json.take(v, "headers");
+  json.free(v);
+  match given {
+    object(names, values) => {
+      let hs = loop (i: i64 = 0, hs: http.Headers = http.Headers.nil) -> http.Headers where 0 <= i {
+        if i < vec.len(names) && i < vec.len(values) {
+          continue(i + 1, field(hs, vec.at(names, i), vec.at(values, i)))
+        } else {
+          break(hs)
+        }
+      };
+      json.free(json.Value.object(names, values));
+      hs
+    },
+    null => http.Headers.nil,
+    bool(b) => http.Headers.nil,
+    int(n) => http.Headers.nil,
+    num(x) => http.Headers.nil,
+    text(s) => {
+      Str.drop(s);
+      http.Headers.nil
+    },
+    list(v) => {
+      json.free(json.Value.list(v));
+      http.Headers.nil
+    },
+  }
+}
+
+proc one(c: client.Client, ref line: Str) -> client.Client {
+  match json.parse(line) {
+    error(e) => {
+      print_line("wrong line");
+      c
+    },
+    ok(v) => {
+      let method = json.str(v, "method", "GET");
+      let url = json.str(v, "url", "");
+      let raw = json.str(v, "body", "");
+      let body = match encoding.unbase64(raw) {
+        ok(s) => s,
+        bad(at) => "",
+      };
+      Str.drop(raw);
+      let wait = json.int(v, "stop", 0);
+      let s = if 0 < wait { task.new_for(wait * 1000000) } else { task.new() };
+      let r = client.send_until(c, method, url, asked(v), body, s);
+      task.drop(s);
+      match r {
+        error(c, code) => {
+          print_line(json.to_str(json.put_str(json.object(), "error", tls.message(code))));
+          c
+        },
+        ok(c, r, url) => {
+          let mk(status, headers, body) = r;
+          let out = json.put_int(json.object(), "status", status);
+          let out = json.put_str(json.put_str(out, "url", url), "body", encoding.base64(body));
+          print_line(json.to_str(json.put(out, "headers", told(headers))));
+          http.drop_headers(headers);
+          Str.drop(body);
+          c
+        },
+      }
+    },
+  }
+}
+
+proc ask(c: client.Client) -> io.Done {
+  let ok(h) = io.stdin() else {
+    error(code) => {
+      client.close(c);
+      io.Done.error(code)
+    },
+  };
+  loop (r: io.Reader = io.reader(h), c: client.Client = c) -> io.Done {
+    match io.read_line(r) {
+      line(r, line) => {
+        let c = one(c, line);
+        Str.drop(line);
+        continue(r, c)
+      },
+      end(r) => {
+        io.close_reader(r);
+        client.close(c);
+        break(io.Done.ok)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        client.close(c);
+        break(io.Done.error(code))
+      },
+    }
+  }
+}
+
+proc heard(t: sse.Source) {
+  loop (t: sse.Source = t) -> Unit {
+    match sse.hear(t) {
+      end => break(print_line("end")),
+      error(code) => break(print_line(io.message(code))),
+      some(t, name, id, data, retry) => {
+        print_line(
+          json.to_str(
+            json.put_int(
+              json.put_str(
+                json.put_str(json.put_str(json.object(), "name", name), "id", id), "data", data
+              ),
+              "retry", retry
+            ),
+          ),
+        );
+        continue(t)
+      },
+    }
+  }
+}
+
+proc hear(url: Str) -> io.Done {
+  let s = task.new();
+  let r = client.begin(client.new(http.limits()), "GET", url, http.Headers.nil, "", s);
+  task.drop(s);
+  match r {
+    error(c, code) => {
+      client.close(c);
+      io.Done.error(code)
+    },
+    ok(c, d, status, headers, url, to) => {
+      http.drop_headers(headers);
+      Str.drop(url);
+      Str.drop(to);
+      heard(sse.listen(d));
+      client.close(c);
+      io.Done.ok
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let what = text.nth(args, 0, "");
+  let where = text.nth(args, 1, "");
+  let direct = text.nth(args, 2, "");
+  text.drop_list(args);
+  let r = if is(what, "serve") {
+    Str.drop(direct);
+    serve(option.or(text.parse_i64(where), 0))
+  } else if is(what, "hear") {
+    Str.drop(direct);
+    hear(Str.clone(where))
+  } else {
+    let c = client.new(http.with_times(http.limits(), 5000000000, 10000000000));
+    let c = match env.var("CA") {
+      value(path) => {
+        let c = match tls.roots(path) {
+          ok(p) => client.trust(c, p),
+          error(code) => c,
+        };
+        Str.drop(path);
+        c
+      },
+      missing => c,
+      error(code) => c,
+    };
+    if is(where, "env") {
+      Str.drop(direct);
+      ask(client.with_env(c))
+    } else if Str.len(where) == 0 {
+      Str.drop(direct);
+      ask(c)
+    } else {
+      ask(client.via(c, where, direct))
+    }
+  };
+  Str.drop(where);
+  Str.drop(what);
+  match r {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}

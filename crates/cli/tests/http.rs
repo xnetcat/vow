@@ -1404,11 +1404,16 @@ fn a_server_on_several_threads() {
 /// The client in the interpreter: what it prints, what it sent, against a server that sends
 /// these pieces.
 fn ask_in_world(events: Vec<Event>, method: &str, times: usize) -> (String, Vec<u8>) {
+    ask_with(events, method, times, "")
+}
+
+/// The same with this in the place of the body, see `ask.vow`.
+fn ask_with(events: Vec<Event>, method: &str, times: usize, body: &str) -> (String, Vec<u8>) {
     let (it, _) = client().interpret(|w| {
         w.add_server("127.0.0.1:81".parse().expect("address"), events);
         let mut args = vec!["ask", "127.0.0.1", "81", "1000", "10000", "60000"];
         for _ in 0..times {
-            args.extend([method, "/a?b", ""]);
+            args.extend([method, "/a?b", body]);
         }
         w.set_args(&args);
     });
@@ -1467,8 +1472,10 @@ fn the_client_reads_right_and_wrong_answers() {
                 continue;
             }
             let events: Vec<Event> = answer.as_bytes().chunks(size).map(|c| Event::Data(c.to_vec())).collect();
-            let (got, _) = ask_in_world(events, "GET", 1);
+            let (got, _) = ask_in_world(events.clone(), "GET", 1);
             assert_eq!(&got, want, "{answer:?}");
+            let (got, _) = ask_with(events, "GET", 1, "pieces");
+            assert_eq!(&got, want, "in pieces: {answer:?}");
         }
     }
     let data = |s: &str| Event::Data(s.as_bytes().to_vec());
@@ -1591,6 +1598,8 @@ fn random_answers() {
         let (first, _) = ask_in_world(whole(&v), "GET", 1);
         let (second, _) = ask_in_world(some_pieces(&mut rng, &v), "GET", 1);
         assert_eq!(first, second, "{:?}", String::from_utf8_lossy(&v));
+        let (pieces, _) = ask_with(some_pieces(&mut rng, &v), "GET", 1, "pieces");
+        assert_eq!(first, pieces, "in pieces: {:?}", String::from_utf8_lossy(&v));
         errors += first.starts_with("error") as i32;
     }
     assert!((100..600).contains(&errors), "{errors} errors");

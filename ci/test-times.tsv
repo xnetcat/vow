@@ -63,6 +63,7 @@ vow-cli:test:rename	22
 vow-arith:test:sound	21
 vow-cli:test:test_runner	20
 vow-cli:test:websocket	20
+vow-cli:test:http_more	20
 vow-backend:test:addresses	19
 vow-backend:test:vectors	18
 vow-lower:test:library	18

@@ -4,6 +4,8 @@
 // other arguments are limits: the longest body, the times for `http.Limits`, in
 // milliseconds, and the longest line; a negative time is the longest there is.
 //
+// Every second request of a connection has its body read in pieces, which must make no difference.
+//
 // The target decides about the form of the answer: `/none` has the status 204, `/reset` 205,
 // `/stream` is sent in pieces, `/reset-stream` too with the status 205, `/bad-name`,
 // `/bad-value`, `/bad-length`, `/bad-status`, `/bad-stream` are mistakes, `/close` asks for the
@@ -88,13 +90,40 @@ proc s.request(w: http.Waiting, q: http.Request) -> s.Next {
   }
 }
 
+// `http.next`, or the same with a body that is read in pieces, the last of them by `http.whole` when the body begins with an `h`.
+proc s.next(c: http.Conn, pieces: Bool) -> http.Next {
+  if !pieces { http.next(c) } else {
+    match http.next_open(c) {
+      closed(why) => http.Next.closed(why),
+      request(u, q) => loop (u: http.Upload = u, q: http.Request = q, all: Str = "") -> http.Next {
+        let mk(method, target, minor, headers, none) = q;
+        Str.drop(none);
+        if text.byte_at(all, 0) == 'h' {
+          break(match http.whole(u, http.Request.mk(method, target, minor, headers, "")) {
+            closed(why) => { Str.drop(all); http.Next.closed(why) },
+            request(w, q) => {
+              let mk(method, target, minor, headers, rest) = q;
+              http.Next.request(w, http.Request.mk(method, target, minor, headers, http.put(all, rest)))
+            }
+          })
+        } else {
+        match http.read(u) {
+          some(u, s) => continue(u, http.Request.mk(method, target, minor, headers, ""), http.put(all, s)),
+          end(w, trailers) => { http.drop_headers(trailers); break(http.Next.request(w, http.Request.mk(method, target, minor, headers, all))) },
+          closed(why) => { Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(all); break(http.Next.closed(why)) },
+        } }
+      },
+    }
+  }
+}
+
 // Serves a connection, and prints why it ended.
 proc s.serve(h: io.Handle, l: http.Limits) -> Unit {
-  loop (c: http.Conn = http.open(h, l)) -> Unit {
-    match http.next(c) {
+  loop (c: http.Conn = http.open(h, l), pieces: Bool = false) -> Unit {
+    match s.next(c, pieces) {
       closed(why) => { io.print_i64(why); break(Unit.unit) },
       request(w, q) => match s.request(w, q) {
-        go(c) => continue(c),
+        go(c) => continue(c, !pieces),
         gone => { let s = "abandoned"; std.print_line(s); break(Unit.unit) },
       },
     }

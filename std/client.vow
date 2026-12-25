@@ -1,0 +1,720 @@
+// An HTTP client for more than one request (`std/http.vow` has the single ones). `import "std/client.vow";`
+//
+//     let c = client.new(http.limits());
+//     match client.get(c, "https://example.org/") {
+//       ok(c, r, url) => ..,             // `url`: where it came from in the end
+//       error(c, code) => ..,            // `tls.message(code)`
+//     }
+//     client.close(c)
+//
+// It keeps connections open for the next request, follows redirections, keeps cookies, unpacks gzip, and goes through a proxy when it is told to.
+// The certificates that the machine trusts are read once.
+
+import "std/http.vow";
+import "std/content.vow";
+import "std/cookie.vow";
+import "std/url.vow";
+import "std/env.vow";
+import "std/encoding.vow";
+
+// A connection that waits for the next request. `to`: what it was made for. `since`: on `time.monotonic`.
+type client.Idle : Own { idle(to: Str, c: http.Client, since: i64) }
+
+// `login`: `name:password`, or "".
+type client.Proxy : Own { none, via(host: Str, port: i64, login: Str) }
+
+type client.Client : Own {
+  client(
+    l: http.Limits, roots: option.Owned(x509.Pool), idle: vec.Vec(client.Idle), jar: cookie.Jar,
+    // For `http://` and for `https://`.
+    plain: client.Proxy,
+    secure: client.Proxy,
+    // Hosts that are asked without the proxy, with commas between them; `*`: all.
+    direct: Str,
+    // Redirections that are followed.
+    hops: i64,
+  ),
+}
+
+// `l`: the limits of each answer; the body also after it was unpacked.
+fn client.new(l: http.Limits) -> client.Client {
+  client.Client.client(
+    l, option.Owned.none(), vec.new(), cookie.jar(), client.Proxy.none, client.Proxy.none, "", 10
+  )
+}
+
+proc client.drop_idle(i: client.Idle) {
+  let idle(to, c, since) = i;
+  Str.drop(to);
+  http.close_client(c)
+}
+
+proc client.drop_proxy(p: client.Proxy) {
+  match p {
+    none => Unit.unit,
+    via(host, port, login) => {
+      Str.drop(host);
+      Str.drop(login)
+    },
+  }
+}
+
+proc client.close(c: client.Client) {
+  let client(l, roots, idle, jar, plain, secure, direct, hops) = c;
+  match roots {
+    none => Unit.unit,
+    some(p) => x509.drop(p),
+  }
+  vec.drain(idle, client.drop_idle);
+  cookie.empty(jar);
+  client.drop_proxy(plain);
+  client.drop_proxy(secure);
+  Str.drop(direct)
+}
+
+// ----- Settings -----
+
+// Trusts only the certificates that `roots` has signed.
+proc client.trust(c: client.Client, roots: x509.Pool) -> client.Client {
+  let client(l, old, idle, jar, plain, secure, direct, hops) = c;
+  match old {
+    none => Unit.unit,
+    some(p) => x509.drop(p),
+  }
+  client.Client.client(l, option.Owned.some(roots), idle, jar, plain, secure, direct, hops)
+}
+
+// Follows at most `hops` redirections; with 0 the answer that asks for one is given back.
+fn client.follow(c: client.Client, hops: i64) -> client.Client {
+  let client(l, roots, idle, jar, plain, secure, direct, old) = c;
+  client.Client.client(l, roots, idle, jar, plain, secure, direct, hops)
+}
+
+// The proxy at `http://name:password@host:port`, or none when `s` is no such address.
+proc client.proxy_at(ref s: Str) -> client.Proxy {
+  let whole = if text.contains(s, "://") { Str.clone(s) } else { Str.concat("http://", s) };
+  let scheme = http.scheme(whole);
+  let end = http.host_end(whole, scheme, Str.len(whole));
+  let at = option.or(text.find_byte(whole, '@', scheme), -1);
+  let known = 0 <= at && at < end;
+  let raw = if known { text.slice(whole, scheme, at) } else { "" };
+  let bare = if known {
+    let host = text.slice(whole, at + 1, end);
+    http.put("http://", host)
+  } else {
+    text.slice(whole, 0, end)
+  };
+  Str.drop(whole);
+  let login = url.decoded(raw);
+  Str.drop(raw);
+  let r = if scheme != 7 {
+    Str.drop(login);
+    client.Proxy.none
+  } else {
+    match http.parse_url(bare) {
+      error(code) => {
+        Str.drop(login);
+        client.Proxy.none
+      },
+      ok(secure, host, port, target) => {
+        Str.drop(target);
+        client.Proxy.via(host, port, login)
+      },
+    }
+  };
+  Str.drop(bare);
+  r
+}
+
+// Asks every server through this proxy, `http://host:port`, but those in `direct`, such as `localhost, .example.org`. TLS goes through it as a tunnel, so
+// it sees only the name of the server.
+proc client.via(c: client.Client, ref proxy: Str, direct: Str) -> client.Client {
+  let client(l, roots, idle, jar, plain, secure, old, hops) = c;
+  client.drop_proxy(plain);
+  client.drop_proxy(secure);
+  Str.drop(old);
+  client.Client.client(
+    l, roots, idle, jar, client.proxy_at(proxy), client.proxy_at(proxy), direct, hops
+  )
+}
+
+proc client.variable(small: Str, large: Str) -> Str {
+  let first = match env.var(small) {
+    value(s) => s,
+    missing => "",
+    error(code) => "",
+  };
+  Str.drop(small);
+  if 0 < Str.len(first) || Str.len(large) == 0 {
+    Str.drop(large);
+    first
+  } else {
+    Str.drop(first);
+    let r = match env.var(large) {
+      value(s) => s,
+      missing => "",
+      error(code) => "",
+    };
+    Str.drop(large);
+    r
+  }
+}
+
+// The proxies that the variables `http_proxy`, `https_proxy` and `no_proxy` name, as for other programs. (`HTTP_PROXY` does not count: in a CGI program
+// it is a header of the client.)
+proc client.with_env(c: client.Client) -> client.Client {
+  let client(l, roots, idle, jar, plain, secure, old, hops) = c;
+  client.drop_proxy(plain);
+  client.drop_proxy(secure);
+  Str.drop(old);
+  let a = client.variable("http_proxy", "");
+  let b = client.variable("https_proxy", "HTTPS_PROXY");
+  let plain = client.proxy_at(a);
+  let secure = client.proxy_at(b);
+  Str.drop(a);
+  Str.drop(b);
+  client.Client.client(
+    l, roots, idle, jar, plain, secure, client.variable("no_proxy", "NO_PROXY"), hops
+  )
+}
+
+// Whether `host` is in the list `s` of `client.via`: itself, or a name under one of them.
+proc client.is_direct(ref s: Str, ref host: Str) -> Bool {
+  loop (at: i64 = 0) -> Bool {
+    let end = option.or(text.find_byte(s, ',', at), Str.len(s));
+    let raw = text.slice(s, at, end);
+    let one = text.trim(raw);
+    Str.drop(raw);
+    let from = if text.byte_at(one, 0) == '.' { 1 } else { 0 };
+    let name = text.slice(one, from, Str.len(one));
+    Str.drop(one);
+    let hit = 0 < Str.len(name) && (http.is_exactly(name, "*") || cookie.is_under(host, name));
+    Str.drop(name);
+    if hit { break(true) } else if end < Str.len(s) { continue(end + 1) } else { break(false) }
+  }
+}
+
+fn client.copy_proxy(ref p: client.Proxy) -> client.Proxy {
+  match p {
+    none => client.Proxy.none,
+    via(host, port, login) => client.Proxy.via(Str.clone(host), port, Str.clone(login)),
+  }
+}
+
+// ----- Connections -----
+
+// Connections that wait, and nanoseconds for which they do: most servers close them after a while.
+fn client.most_idle() -> i64 { 16 }
+fn client.waits() -> i64 { 30000000000 }
+
+// The same for a request that is not sent a second time, such as a `POST`: a server may close a connection that waits just when the request is on its way,
+// and few do so this early.
+fn client.waits_once() -> i64 { 2000000000 }
+
+type client.Found : Own {
+  yes(idle: vec.Vec(client.Idle), c: http.Client),
+  no(idle: vec.Vec(client.Idle)),
+}
+
+// Takes a connection to `to` out of those that wait, and closes those that are too old or that the other side has closed.
+proc client.find(idle: vec.Vec(client.Idle), ref to: Str, again: Bool) -> client.Found {
+  let now = time.monotonic();
+  loop (from: vec.Vec(client.Idle) = idle, onto: vec.Vec(client.Idle) = vec.new()) -> client.Found {
+    if 0 < vec.len(from) {
+      let taken(from, one) = vec.pop(from);
+      let idle(at, c, since) = one;
+      let old = client.waits() < now - since || http.is_stale(c);
+      if old {
+        client.drop_idle(client.Idle.idle(at, c, since));
+        continue(from, onto)
+      } else if Str.eq(at, to) && (again || now - since < client.waits_once()) {
+        Str.drop(at);
+        // The others keep their order, but for being turned: only their age counts.
+        let all = loop (
+          from: vec.Vec(client.Idle) = from, onto: vec.Vec(client.Idle) = onto
+        ) -> vec.Vec(client.Idle) {
+          if 0 < vec.len(from) {
+            let taken(from, one) = vec.pop(from);
+            continue(from, vec.push(onto, one))
+          } else {
+            vec.free(from);
+            break(onto)
+          }
+        };
+        break(client.Found.yes(all, c))
+      } else {
+        continue(from, vec.push(onto, client.Idle.idle(at, c, since)))
+      }
+    } else {
+      vec.free(from);
+      break(client.Found.no(onto))
+    }
+  }
+}
+
+// Keeps a connection for the next request, or closes it.
+proc client.put_back(idle: vec.Vec(client.Idle), to: Str, c: http.Client) -> vec.Vec(client.Idle) {
+  if c.closes || client.most_idle() <= vec.len(idle) {
+    Str.drop(to);
+    http.close_client(c);
+    idle
+  } else {
+    vec.push(idle, client.Idle.idle(to, c, time.monotonic()))
+  }
+}
+
+// The code when the proxy does not want to connect: `connection refused`.
+fn client.refused() -> i64 { 111 }
+
+// The line that says who asks the proxy, or "".
+proc client.login(ref login: Str) -> Str {
+  if Str.len(login) == 0 {
+    ""
+  } else {
+    http.put(http.put("proxy-authorization: Basic ", encoding.base64(login)), "\r\n")
+  }
+}
+
+proc client.proxy_name(ref p: client.Proxy) -> Str {
+  match p {
+    none => "",
+    via(host, port, login) => $"{host} {port}",
+  }
+}
+
+proc client.proxy_login(ref p: client.Proxy) -> Str {
+  match p {
+    none => "",
+    via(host, port, login) => if Str.len(login) == 0 {
+      ""
+    } else {
+      http.put("Basic ", encoding.base64(login))
+    },
+  }
+}
+
+// A connection through a proxy that passes on every byte.
+proc client.tunnel(
+  ref proxy: Str, port: i64, ref login: Str, ref to: Str, l: http.Limits, ref s: task.Stop
+) -> io.Open {
+  match http.connect_until(proxy, port, l, s) {
+    error(code) => io.Open.error(code),
+    ok(c) => {
+      let mk(i, l, host, closes) = c;
+      Str.drop(host);
+      let head = $"CONNECT {to} HTTP/1.1\r\nhost: {to}\r\n{client.login(login)}\r\n";
+      let sent = http.write_in(i, head);
+      Str.drop(head);
+      match sent {
+        error(i, code) => {
+          http.close_in(i);
+          io.Open.error(code)
+        },
+        ok(i) => match http.read_head(i, l) {
+          bad(i, problem) => {
+            http.close_in(i);
+            io.Open.error(http.code(problem))
+          },
+          ok(i, status, minor, hs) => {
+            http.drop_headers(hs);
+            // What a server says first after this would be lost: with TLS the client speaks first.
+            let r = if 200 <= status && status < 300 && http.is_clean(i) {
+              net.share_once(i.r.h)
+            } else {
+              io.Open.error(client.refused())
+            };
+            http.close_in(i);
+            r
+          },
+        },
+      }
+    },
+  }
+}
+
+type client.Joined : Own {
+  ok(roots: option.Owned(x509.Pool), c: http.Client),
+  error(roots: option.Owned(x509.Pool), code: i64),
+}
+
+proc client.join(
+  roots: option.Owned(x509.Pool), secure: Bool, ref host: Str, port: i64, ref proxy: client.Proxy,
+  l: http.Limits, ref s: task.Stop
+) -> client.Joined {
+  if !secure {
+    let r = match proxy {
+      none => http.connect_until(host, port, l, s),
+      via(at, its, login) => http.connect_until(at, its, l, s),
+    };
+    match r {
+      ok(c) => client.Joined.ok(roots, c),
+      error(code) => client.Joined.error(roots, code),
+    }
+  } else {
+    let pool = match roots {
+      some(p) => tls.Roots.ok(p),
+      none => tls.system_roots(),
+    };
+    match pool {
+      error(code) => client.Joined.error(option.Owned.none(), code),
+      ok(p) => {
+        let r = match proxy {
+          none => http.connect_secure_until(host, port, p, l, s),
+          via(at, its, login) => {
+            let to = http.authority(host, port, -1);
+            let h = client.tunnel(at, its, login, to, l, s);
+            Str.drop(to);
+            match h {
+              error(code) => http.Connected.error(code),
+              ok(h) => http.secure_over(h, host, port, p, l, s),
+            }
+          },
+        };
+        match r {
+          ok(c) => client.Joined.ok(option.Owned.some(p), c),
+          error(code) => client.Joined.error(option.Owned.some(p), code),
+        }
+      },
+    }
+  }
+}
+
+// ----- Requests -----
+
+type client.Begun : Own {
+  // `to`: for `client.done`.
+  ok(c: client.Client, d: http.Download, status: i64, headers: http.Headers, url: Str, to: Str),
+  error(c: client.Client, code: i64),
+}
+
+type client.Tried : Own {
+  ok(
+    idle: vec.Vec(client.Idle), roots: option.Owned(x509.Pool), d: http.Download, status: i64,
+    headers: http.Headers
+  ),
+  error(idle: vec.Vec(client.Idle), roots: option.Owned(x509.Pool), code: i64),
+}
+
+// One request, without following. `url` is one that `http.parse_url` takes.
+proc client.once(
+  c: client.Client, method: Str, url: Str, headers: http.Headers, body: Str, ref s: task.Stop
+) -> client.Begun {
+  match http.parse_url(url) {
+    error(code) => {
+      Str.drop(method);
+      Str.drop(url);
+      http.drop_headers(headers);
+      Str.drop(body);
+      client.Begun.error(c, code)
+    },
+    ok(secure, host, port, target) => {
+      let client(l, roots, idle, jar, plain, over, direct, hops) = c;
+      let proxy = if client.is_direct(direct, host) {
+        client.Proxy.none
+      } else if secure {
+        client.copy_proxy(over)
+      } else {
+        client.copy_proxy(plain)
+      };
+      let place = http.authority(host, port, if secure { 443 } else { 80 });
+      let given = client.proxy_name(proxy);
+      let whole = !secure && 0 < Str.len(given);
+      // A plain proxy takes requests for all servers on one connection.
+      let to = if whole {
+        $"proxy {given}"
+      } else if secure {
+        $"https://{place}"
+      } else {
+        $"http://{place}"
+      };
+      Str.drop(given);
+      let hs = if 0 < http.count(headers, "accept-encoding") {
+        headers
+      } else {
+        http.Headers.cons("accept-encoding", "gzip", headers)
+      };
+      let path = http.path(target);
+      let own = if 0 < http.count(hs, "cookie") {
+        ""
+      } else {
+        cookie.given(jar, host, path, secure)
+      };
+      let hs = if Str.len(own) == 0 {
+        Str.drop(own);
+        hs
+      } else {
+        http.Headers.cons("cookie", own, hs)
+      };
+      let hs = if !whole {
+        Str.drop(place);
+        hs
+      } else {
+        let login = client.proxy_login(proxy);
+        let hs = if Str.len(login) == 0 {
+          Str.drop(login);
+          hs
+        } else {
+          http.Headers.cons("proxy-authorization", login, hs)
+        };
+        if http.count(hs, "host") == 0 {
+          http.Headers.cons("host", place, hs)
+        } else {
+          Str.drop(place);
+          hs
+        }
+      };
+      let target = if whole {
+        Str.drop(target);
+        let end = option.or(text.find_byte(url, '#', 0), Str.len(url));
+        text.slice(url, 0, end)
+      } else {
+        target
+      };
+      // Methods that may be sent a second time when a connection that waited turns out to be closed.
+      let again = http.is_exactly(method, "GET") || http.is_exactly(method, "HEAD")
+        || http.is_exactly(method, "PUT") || http.is_exactly(method, "DELETE")
+        || http.is_exactly(method, "OPTIONS");
+      let r = loop (
+        idle: vec.Vec(client.Idle) = idle, roots: option.Owned(x509.Pool) = roots, left: i64 = 2
+      ) -> client.Tried {
+        let found = if 0 < left { client.find(idle, to, again) } else { client.Found.no(idle) };
+        match found {
+          yes(idle, h) => match http.begin_by(
+            http.with_token(h, s), whole, Str.clone(method), Str.clone(target),
+            http.clone_headers(hs), Str.clone(body)
+          ) {
+            ok(d, status, given) => break(client.Tried.ok(idle, roots, d, status, given)),
+            error(code) => if again
+              && (code == io.reset() || code == io.broken_pipe() || code == io.malformed()) {
+              continue(idle, roots, left - 1)
+            } else {
+              break(client.Tried.error(idle, roots, code))
+            },
+          },
+          no(idle) => match client.join(roots, secure, host, port, proxy, l, s) {
+            error(roots, code) => break(client.Tried.error(idle, roots, code)),
+            ok(roots, h) => match http.begin_by(
+              h, whole, Str.clone(method), Str.clone(target), http.clone_headers(hs),
+              Str.clone(body)
+            ) {
+              ok(d, status, given) => break(client.Tried.ok(idle, roots, d, status, given)),
+              error(code) => break(client.Tried.error(idle, roots, code)),
+            },
+          },
+        }
+      };
+      Str.drop(method);
+      Str.drop(target);
+      http.drop_headers(hs);
+      Str.drop(body);
+      client.drop_proxy(proxy);
+      let r = match r {
+        error(idle, roots, code) => {
+          Str.drop(to);
+          Str.drop(url);
+          client.Begun.error(
+            client.Client.client(l, roots, idle, jar, plain, over, direct, hops), code
+          )
+        },
+        ok(idle, roots, d, status, given) => {
+          let jar = cookie.take(jar, host, path, secure, given);
+          client.Begun.ok(
+            client.Client.client(l, roots, idle, jar, plain, over, direct, hops), d, status, given,
+            url, to
+          )
+        },
+      };
+      Str.drop(host);
+      Str.drop(path);
+      r
+    },
+  }
+}
+
+// Gives back a connection whose answer was read to the end by `http.pull`.
+proc client.done(c: client.Client, to: Str, h: http.Client) -> client.Client {
+  let client(l, roots, idle, jar, plain, over, direct, hops) = c;
+  client.Client.client(l, roots, client.put_back(idle, to, h), jar, plain, over, direct, hops)
+}
+
+// Where the answer sends the client, as a whole address; "" when it does not, or to something that is no address of HTTP.
+proc client.leads(status: i64, ref hs: http.Headers, ref url: Str) -> Str {
+  let is = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+  if !is || http.count(hs, "location") != 1 {
+    ""
+  } else {
+    let to = http.get(hs, "location", "");
+    let r = match url.parse(url) {
+      bad(at) => "",
+      ok(base) => {
+        let r = match url.parse(to) {
+          bad(at) => "",
+          ok(u) => {
+            let whole = url.resolve(base, u);
+            let s = url.text(whole);
+            url.free(whole);
+            if http.scheme(s) == 0 {
+              Str.drop(s);
+              ""
+            } else {
+              s
+            }
+          },
+        };
+        url.free(base);
+        r
+      },
+    };
+    Str.drop(to);
+    r
+  }
+}
+
+// Whether two addresses have the same scheme, host and port.
+proc client.same_place(ref a: Str, ref b: Str) -> Bool {
+  match http.parse_url(a) {
+    error(code) => false,
+    ok(secure, host, port, target) => {
+      Str.drop(target);
+      let r = match http.parse_url(b) {
+        error(code) => false,
+        ok(other, name, its, target) => {
+          Str.drop(target);
+          let r = (other && secure || !other && !secure) && its == port
+            && text.same_ignoring_case(name, host);
+          Str.drop(name);
+          r
+        },
+      };
+      Str.drop(host);
+      r
+    },
+  }
+}
+
+// The code of `too many levels of symbolic links`, for redirections without an end.
+fn client.goes_round() -> i64 { 40 }
+
+// Sends a request and gives the beginning of the answer; the body is read with `http.pull`, and then `client.done` takes the connection back.
+// Redirections are followed: 303, and 301 and 302 after a `POST`, with `GET` and without the body, the others with the same request. To another host
+// `authorization` and `cookie` do not go along.
+proc client.begin(
+  c: client.Client, method: Str, url: Str, headers: http.Headers, body: Str, ref s: task.Stop
+) -> client.Begun {
+  let hops = c.hops;
+  loop (
+    c: client.Client = c, method: Str = method, url: Str = url, headers: http.Headers = headers,
+    body: Str = body, left: i64 = hops
+  ) -> client.Begun {
+    match client.once(c, Str.clone(method), url, http.clone_headers(headers), Str.clone(body), s) {
+      error(c, code) => {
+        Str.drop(method);
+        http.drop_headers(headers);
+        Str.drop(body);
+        break(client.Begun.error(c, code))
+      },
+      ok(c, d, status, given, url, to) => {
+        let next = client.leads(status, given, url);
+        if Str.len(next) == 0 || hops <= 0 {
+          Str.drop(next);
+          Str.drop(method);
+          http.drop_headers(headers);
+          Str.drop(body);
+          break(client.Begun.ok(c, d, status, given, url, to))
+        } else if left <= 0 {
+          Str.drop(next);
+          Str.drop(method);
+          http.drop_headers(headers);
+          Str.drop(body);
+          Str.drop(url);
+          Str.drop(to);
+          http.leave(d);
+          http.drop_headers(given);
+          break(client.Begun.error(c, client.goes_round()))
+        } else {
+          // What the answer has besides is not wanted, but the connection is, when it is short.
+          let c = match http.collect(d, status, given) {
+            ok(h, r) => {
+              http.drop_response(r);
+              client.done(c, to, h)
+            },
+            error(code) => {
+              Str.drop(to);
+              c
+            },
+          };
+          let same = client.same_place(url, next);
+          Str.drop(url);
+          let fresh = status == 303 && !http.is_exactly(method, "HEAD")
+            || status < 303 && http.is_exactly(method, "POST");
+          let headers = if same {
+            headers
+          } else {
+            content.without(
+              content.without(headers, "authorization", http.Headers.nil), "cookie",
+              http.Headers.nil
+            )
+          };
+          if fresh {
+            Str.drop(method);
+            Str.drop(body);
+            continue(c, "GET", next, content.kept(headers, http.Headers.nil), "", left - 1)
+          } else {
+            continue(c, method, next, headers, body, left - 1)
+          }
+        }
+      },
+    }
+  }
+}
+
+type client.Reply : Own {
+  // `url`: that of the last redirection.
+  ok(c: client.Client, r: http.Response, url: Str),
+  error(c: client.Client, code: i64),
+}
+
+// Sends a request and waits for the whole answer, no longer than until `s` is stopped: `io.stopped()`.
+proc client.send_until(
+  c: client.Client, method: Str, url: Str, headers: http.Headers, body: Str, ref s: task.Stop
+) -> client.Reply {
+  // Who asks for a coding by hand gets it as it comes.
+  let own = 0 < http.count(headers, "accept-encoding");
+  match client.begin(c, method, url, headers, body, s) {
+    error(c, code) => client.Reply.error(c, code),
+    ok(c, d, status, given, url, to) => match http.collect(d, status, given) {
+      error(code) => {
+        Str.drop(url);
+        Str.drop(to);
+        client.Reply.error(c, code)
+      },
+      ok(h, r) => {
+        let c = client.done(c, to, h);
+        if own {
+          client.Reply.ok(c, r, url)
+        } else {
+          match content.plain(r, c.l.body) {
+            ok(r) => client.Reply.ok(c, r, url),
+            error(code) => {
+              Str.drop(url);
+              client.Reply.error(c, code)
+            },
+          }
+        }
+      },
+    },
+  }
+}
+
+proc client.send(
+  c: client.Client, method: Str, url: Str, headers: http.Headers, body: Str
+) -> client.Reply {
+  let s = task.new();
+  let r = client.send_until(c, method, url, headers, body, s);
+  task.drop(s);
+  r
+}
+
+proc client.get(c: client.Client, url: Str) -> client.Reply {
+  client.send(c, "GET", url, http.Headers.nil, "")
+}

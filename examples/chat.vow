@@ -168,12 +168,13 @@ proc answer(r: Room(), w: http.Waiting, q: http.Request) -> http.Turn(Room()) {
       },
     }
   } else {
-    http.drop_request(q);
-    let mk(status, hs, body) = shared.use(r, path, proc(h, path) => {
+    let found = shared.use(r, path, proc(h, path) => {
       let found = file(h.files, path);
       Str.drop(path);
       shared.Did.did(h, found)
     });
+    let mk(status, hs, body) = content.fit(q, found);
+    http.drop_request(q);
     // The answer is the last one of its connection, so that no page keeps a thread. Each guest has one.
     let hs = http.Headers.cons("connection", "close", hs);
     http.Turn.go(r, http.respond(w, http.Response.mk(status, hs, body)))

@@ -1,0 +1,209 @@
+# HTTP
+
+[`IO.md`](IO.md#http) has the server loop and the first client. This page is about the rest: what an answer depends on
+besides its address, forms with files, cookies, bodies in pieces, and a client that keeps its connections.
+
+| | |
+|---|---|
+| `std/http.vow` | messages, a server on several threads, requests one by one |
+| `std/content.vow` | tags, ranges and compression |
+| `std/multipart.vow` | forms with files |
+| `std/cookie.vow` | cookies, for servers and for clients |
+| `std/client.vow` | a client with open connections, redirections, cookies and proxies |
+| `std/sse.vow` | events that a server sends as they happen |
+| `std/websocket.vow` | WebSocket: [`IO.md`](IO.md#websocket) |
+
+## An answer that fits the request
+
+`content.fit(q, r)` turns the answer `r` into what the request `q` asks for.
+
+```vow
+import "std/content.vow";
+
+proc show(field: Str, value: Str) {
+  let q = http.Request.mk("GET", "/", 1, http.add(http.Headers.nil, field, value), "");
+  let mk(status, hs, body) = content.fit(q, content.tagged(http.text(200, "0123456789")));
+  print_line($"{status} {body}");
+  Str.drop(body);
+  http.drop_headers(hs);
+  http.drop_request(q)
+}
+
+proc main() -> i64 {
+  show("accept", "*/*");
+  show("range", "bytes=2-4");
+  show("range", "bytes=20-");
+  show("if-none-match", "\"hNiYd_DUBB77a_ka\"");
+  0
+}
+// prints: 200 0123456789
+// prints: 206 234
+// prints: 416 
+// prints: 304 
+```
+
+- `content.tagged(r)` gives an answer an `etag`, a part of the SHA-256 of its content. A client that has this content
+  already is answered with 304 and no body. `last-modified` in `r` does the same for a date.
+- `Range` gives one part, or up to ten of them as `multipart/byteranges`. `If-Range` gives the whole when the content
+  has changed.
+- A text, JSON, JavaScript, SVG or WebAssembly of a kilobyte or more is sent with gzip to a client that reads it. The tag then is a weak one.
+  A page that has a secret and also something that an attacker chooses must not be compressed, because its length tells
+  about the secret: give it `cache-control: no-transform`.
+- `content.allows(q, tag)` is for a request that changes something. It is false when the client has seen another version
+  (`If-Match`) or expects none (`If-None-Match: *`). The answer to that is 412.
+
+## Forms with files
+
+`multipart.of(q, most)` reads a body of `multipart/form-data` into at most `most` parts.
+
+```vow
+import "std/multipart.vow";
+
+proc main() -> i64 {
+  let v = vec.push(vec.new(multipart.Part), multipart.Part.part("title", option.Owned.none(Str), "", "A cat"));
+  let v = vec.push(v, multipart.Part.part("photo", option.Owned.some("cat.png"), "image/png", "..."));
+  let form = multipart.write(v);
+  vec.drain(v, multipart.Part.free);
+  let ok(kind, body) = form else { error(code) => code };
+  let r = match multipart.read(kind, body, 10) {
+    bad(why) => { print_line(why); Str.drop(why); 1 },
+    ok(v) => { print_line(vec.show(v, multipart.Part.show)); vec.drain(v, multipart.Part.free); 0 },
+  };
+  Str.drop(kind);
+  Str.drop(body);
+  r
+}
+// prints: [part("title", none, "", "A cat"), part("photo", some("cat.png"), "image/png", "...")]
+```
+
+The file name comes from the client and may be `../../x`: do not use it as the name of a file. The form is in memory as
+a whole, within `http.with_body`. For a longer upload, read the body in pieces.
+
+## Cookies
+
+```vow
+import "std/cookie.vow";
+
+proc main() -> i64 {
+  let r = cookie.add(http.text(200, "hello"), cookie.for_days(cookie.new("session", "c2VjcmV0"), 30));
+  let set = http.get(r.headers, "set-cookie", "");
+  print_line(set);
+  Str.drop(set);
+  http.drop_response(r);
+  let hs = http.add(http.Headers.nil, "cookie", "theme=dark; session=c2VjcmV0");
+  let r = match cookie.get(hs, "session") { none => 1, some(id) => { print_line(id); Str.drop(id); 0 } };
+  http.drop_headers(hs);
+  r
+}
+// prints: session=c2VjcmV0; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax
+// prints: c2VjcmV0
+```
+
+A new cookie is for the whole site, over TLS only (browsers make an exception for `localhost`), out of reach of scripts,
+and not sent with a form of another site. `cookie.Cookie` has fields for all of this. `cookie.secret()` is a random name
+for a session. `cookie.gone(name)` takes a cookie away. A value may have visible ASCII without `"`, `,`, `;` and `\`;
+another one makes the answer a 500 and is never sent. Write other texts with `encoding.percent`.
+
+## Bodies in pieces
+
+`http.serve_open` calls `answer` when the fields of a request are there. The body comes with `http.read`, piece by piece, and
+`http.whole` reads what is left at once. An answer goes out in pieces with `http.start`, `http.send` and
+`http.finish`. `http.finish_with(t, trailers)` puts fields behind it.
+
+```vow
+import "std/http.vow";
+
+// How many bytes the client sends, without keeping them.
+proc count(u: http.Upload) -> http.Turn(Unit) {
+  loop (u: http.Upload = u, n: i64 = 0) -> http.Turn(Unit) {
+    match http.read(u) {
+      some(u, s) => { let n = n + Str.len(s); Str.drop(s); continue(u, n) },
+      end(w, trailers) => {
+        http.drop_headers(trailers);
+        break(http.Turn.go(Unit.unit, http.respond(w, http.text(200, $"{n} bytes"))))
+      },
+      closed(why) => break(http.Turn.left(Unit.unit)),
+    }
+  }
+}
+
+proc serve(l: net.Listener) -> io.Done {
+  let u = Unit.unit;
+  http.serve_open(
+    l, http.Front.plain, 16, http.with_body(http.limits(), 10000000000), u, proc(ref u: Unit) => u,
+    proc(s: Unit, u: http.Upload, q: http.Request) => { http.drop_request(q); count(u) },
+    proc(s: Unit) => s
+  )
+}
+```
+
+`http.unread(u)` gives up the rest of a body to answer at once, for example with 413. The connection then ends with the
+answer. A client reads an answer in pieces with `http.begin` and `http.pull`, and sends a long body with
+`http.begin_sending`, `http.give` and `http.answered`.
+
+## A client
+
+```vow
+import "std/client.vow";
+
+proc main() -> i64 {
+  let c = client.with_env(client.new(http.with_body(http.limits(), 10000000)));
+  match client.get(c, "http://127.0.0.1:1/") {
+    error(c, code) => { print_line(tls.message(code)); client.close(c); 0 },
+    ok(c, r, url) => {
+      print_line($"{r.status} from {url}: {r.body}");
+      http.drop_response(r);
+      Str.drop(url);
+      client.close(c);
+      0
+    },
+  }
+}
+// prints: connection refused
+```
+
+`client.send(c, method, url, headers, body)` sends any request, and `client.send_until` stops with a token
+([`THREADS.md`](THREADS.md)). What the client does by itself:
+
+- **Connections** stay open for the next request to the same server, up to 16 of them and for 30 seconds. A request with
+  `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` is sent again when the server closed such a connection at that moment. A
+  `POST` is never sent twice; it uses an open connection only within two seconds after its last use.
+- **Redirections**: up to ten (`client.follow` changes it). 303, and 301 and 302 after a `POST`, go on with `GET` and
+  without the body; the others repeat the request. To another scheme, host or port `authorization` and `cookie` do not go
+  along. After too many the error is `too many symbolic links`.
+- **Cookies** that servers set are sent back to them, by the rules of browsers, as long as the client lives. It has no
+  list of the domains under which anybody can register a name.
+- **gzip** is asked for and unpacked. The limit for the body holds for the unpacked one.
+- **Proxies**: `client.via(c, "http://proxy:3128", "localhost, .example.org")`, or `client.with_env(c)` for `http_proxy`,
+  `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and
+  nothing else. The connection to the proxy itself has no TLS.
+- **Certificates** that the machine trusts are read once. `client.trust(c, roots)` takes others.
+
+## Events
+
+`std/sse.vow` keeps an answer open and sends events on it. A page hears them with `ui.events` ([`WEB.md`](WEB.md)), and a program
+like this:
+
+```vow
+import "std/sse.vow";
+import "std/client.vow";
+
+proc hear(d: http.Download) {
+  loop (t: sse.Source = sse.listen(d)) -> Unit {
+    match sse.hear(t) {
+      some(t, name, id, data, retry) => {
+        print_line($"{name}: {data}");
+        Str.drop(name);
+        Str.drop(id);
+        Str.drop(data);
+        continue(t)
+      },
+      end => break(Unit.unit),
+      error(code) => break(print_line(io.message(code))),
+    }
+  }
+}
+```
+
+`client.begin` gives the `http.Download`. After an end, connect again with `last-event-id` set to the last `id`. Each
+listener keeps a thread of the server.

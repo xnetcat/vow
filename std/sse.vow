@@ -7,7 +7,7 @@
 //
 // `sse.alive(t)` is false once the client has gone. In a page `ui.events` hears them (`std/ui.vow`).
 //
-// `sse.next` takes the events out of a text again, for a client.
+// A client gives the answer to `sse.listen` and waits for each event with `sse.hear`.
 
 import "std/http.vow";
 
@@ -126,6 +126,60 @@ proc sse.next(ref s: Str, at: i64) -> sse.Next {
           continue(next, name, id, data, lines, retry)
         }
       }
+    }
+  }
+}
+
+// Events that come on an answer: `client.begin` (`std/client.vow`) or `http.begin` gives the `http.Download`. `s`: what has come from `at` on.
+type sse.Source : Own { mk(d: http.Download, s: Str, at: i64) }
+
+type sse.Heard : Own {
+  some(t: sse.Source, name: Str, id: Str, data: Str, retry: i64),
+  // The server has ended the answer; what stood there without the end of an event is lost, as the standard says.
+  end,
+  error(code: i64),
+}
+
+proc sse.listen(d: http.Download) -> sse.Source { sse.Source.mk(d, "", 0) }
+
+// Stops listening, and closes the connection.
+proc sse.stop(t: sse.Source) {
+  let mk(d, s, at) = t;
+  Str.drop(s);
+  http.leave(d)
+}
+
+// Waits for the next event. For all of them together `http.with_body` is the limit, and nothing may come for as long as `http.with_times` says.
+proc sse.hear(t: sse.Source) -> sse.Heard {
+  loop (t: sse.Source = t) -> sse.Heard {
+    let mk(d, s, at) = t;
+    match sse.next(s, at) {
+      some(name, id, data, retry, next) => break(
+        sse.Heard.some(sse.Source.mk(d, s, next), name, id, data, retry)
+      ),
+      none => {
+        // What was heard is not kept.
+        let rest = if at == 0 {
+          s
+        } else {
+          let rest = text.slice(s, at, Str.len(s));
+          Str.drop(s);
+          rest
+        };
+        match http.pull(d) {
+          some(d, more) => continue(sse.Source.mk(d, http.put(rest, more), 0)),
+          end(c, trailers) => {
+            Str.drop(rest);
+            http.drop_headers(trailers);
+            http.close_client(c);
+            break(sse.Heard.end)
+          },
+          error(code) => {
+            Str.drop(rest);
+            break(sse.Heard.error(code))
+          },
+        }
+      },
     }
   }
 }

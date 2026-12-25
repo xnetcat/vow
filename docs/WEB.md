@@ -706,7 +706,7 @@ proc take_json(s: Shelf, ref body: Str) -> Answer() {
 proc route(s: Shelf, ref q: http.Request, ref path: Str) -> Answer() {
   if Str.eq(q.method, "GET") {
     if Str.eq(path, "/") { show_page(s, 200, "") } else {
-      let r = match site.file(s.site, path) { some(file) => file, none => http.text(404, "There is nothing here.") };
+      let r = match site.file(s.site, path) { some(file) => content.fit(q, file), none => http.text(404, "There is nothing here.") };
       answer(s, r)
     }
   }

@@ -129,6 +129,10 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("websocket.vow", include_str!("../../../std/websocket.vow")),
     ("sse.vow", include_str!("../../../std/sse.vow")),
     ("mcp.vow", include_str!("../../../std/mcp.vow")),
+    ("content.vow", include_str!("../../../std/content.vow")),
+    ("multipart.vow", include_str!("../../../std/multipart.vow")),
+    ("cookie.vow", include_str!("../../../std/cookie.vow")),
+    ("client.vow", include_str!("../../../std/client.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

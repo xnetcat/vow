@@ -137,6 +137,12 @@ fn every_sample_about_mcp_checks() {
     assert!(good >= 2 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
+#[test]
+fn every_sample_about_http_checks() {
+    let (good, bad) = check_samples("http-doc", &doc("HTTP.md"));
+    assert!(good >= 6 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
 /// Each of the codes that docs/ERRORS.md treats has programs with exactly this error, and one without it for each.
 #[test]
 fn every_error_that_is_explained_is_shown_and_repaired() {
