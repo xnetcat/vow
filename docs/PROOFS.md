@@ -211,25 +211,17 @@ The result of `largest_is` is a fact, and `auto` finds its proof, for all 2^192 
 
 Only what you state is checked. This one says that no number is larger than the result. It does not say that the result is one of the three.
 
-`auto` is good at sums, differences, products with fixed numbers, comparisons and `if`. It does not look into a function that calls itself.
+`auto` is good at sums, differences, products with fixed numbers, comparisons and `if`.
 
 ## Functions that call themselves
 
-You can skip this until you need it. To know something about such a function, open it once by hand and use the fact for the smaller number:
+You can skip this until you need it. To know something about such a function, state it as a function of its own, with `auto` as its body:
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
 
-// half(n) is never below zero, and above n only when n is below zero.
-fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {
-  // What `half(n)` is, by its definition.
-  ghost let _ = half.unfold(n);
-  if n <= 1 { auto } else {
-    // The same is true for n - 2, which is smaller. So it follows for n.
-    ghost let _ = half_lo(n - 2);
-    auto
-  }
-}
+// half(n) is never below zero and never above n.
+fn half_lo(n: i64) -> 0 <= half(n) && half(n) <= n where 0 <= n { auto }
 
 // The compiler finds `half_lo` by its name. Without it, `0 <= half(x)` would
 // not be known here.
@@ -245,8 +237,8 @@ proc main() {
 ```
 
 - `decreases n` says what gets smaller with each call, so that the function ends.
-- `ghost let` names a fact. What is `ghost` is for the compiler only and is not in the finished program.
-- This way to prove something is called **induction**. A `loop` with an invariant is often shorter.
+- `auto` shows it for the smallest numbers, and for each other number from the smaller ones. This is called **induction**.
+- State both sides. With `0 <= half(n)` alone, `half(n - 2) + 1` could be too large for an `i64`.
 
 ## When you are stuck
 

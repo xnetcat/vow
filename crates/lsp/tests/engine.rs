@@ -286,8 +286,8 @@ fn a_function_that_is_found_by_its_name_is_written_later() {
     let path = dir.join("main.vow");
     let before = "type T : Own { t(s: Str) }
 type R : Own { ok(n: i64), error(code: i64) }
-fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }
-fn grown(n: i64) -> i64 decreases n { if 0 < n { grown(n - 1) } else { 1 } }
+axiom size: (n: i64) -> i64;
+axiom grown: (n: i64) -> i64;
 ";
     let after = "proc r(n: i64) -> R { R.ok(n) }
 proc held(v: T) -> R { let n = r(1)?; match v { t(s) => Str.drop(s) }; R.ok(n) }

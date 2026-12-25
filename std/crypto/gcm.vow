@@ -274,7 +274,6 @@ proc gcm.seal(
   ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: gcm.Key, nonce: chacha.Nonce
 ) -> Bytes(n)
   where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
-  ghost let _ = Bytes.len_nonneg(b);
   let mk(k, h) = key;
   // Block 1 is for the tag, those from 2 on for the text.
   let s = aes.stream(aes.work(), k, nonce, 1);
@@ -292,7 +291,6 @@ proc gcm.open(
   ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: gcm.Key, nonce: chacha.Nonce
 ) -> chacha.Opened(n)
   where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
-  ghost let _ = Bytes.len_nonneg(b);
   let mk(k, h) = key;
   let mk(lo, hi) = gcm.hash(b, from, len, ad, h);
   let s = aes.stream(aes.work(), k, nonce, 1);

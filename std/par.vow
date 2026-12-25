@@ -19,12 +19,6 @@ fn par.whole(lo: i64, hi: i64, grain: i64) -> Bool {
 // right for every such range, and half of it always fits.
 fn par.middle(lo: i64, hi: i64) -> i64 { lo + i64.shr_u(hi - lo, 1) }
 
-// Dividing ends: a range of more than one index has a middle inside it, so both halves are shorter.
-fn par.middle_is(lo: i64, hi: i64) -> lo < par.middle(lo, hi) && par.middle(lo, hi) < hi
-  where lo < hi, Eq(Bool, hi - lo == 1, false) {
-  auto
-}
-
 // ----- Ranges -----
 
 // `par.blocks`, below, where `hi - lo` is right and not negative, so that it is for every part, too.
@@ -125,15 +119,6 @@ proc par.pieces(
   }
 }
 
-// An index of `v` is one of the same vector by another name.
-fn par.within(
-  ghost A: Own, ghost w: vec.Vec(A), ghost v: vec.Vec(A), ghost i: i64,
-  ghost is: Eq(vec.Vec(A), w, v)
-) -> i < vec.len(w)
-  where i < vec.len(v) {
-  auto
-}
-
 // `join(.. join(join(start, at(0, v[0])), at(1, v[1])) .., at(n - 1, v[n - 1]))` for a vector of
 // `n` elements, under the condition of `par.fold`.
 proc par.fold_vec(
@@ -146,7 +131,7 @@ proc par.fold_vec(
       ref w, a, b, ghost is, ghost l, ghost m, ghost h
     ) => loop (i: i64 = a, acc: T = start, ghost l: 0 <= i = l) -> T {
       if i < b with more {
-        let x = at(i, vec.at(A, w, i, l, par.within(i, is, auto)));
+        let x = at(i, vec.at(A, w, i, l));
         let acc = join(acc, x);
         continue(i + 1, acc)
       } else {
@@ -157,15 +142,6 @@ proc par.fold_vec(
   )
 }
 
-fn par.empty(ghost B: Own, ghost n: i64) -> Eq(i64, vec.len(B, vec.with_capacity(n)), 0) {
-  eq.trans(
-    eq.cong(
-      fn(v: vec.Vec(B)) => vec.len(v), vec.with_capacity(n), vec.new(), vec.with_capacity_new(n)
-    ),
-    vec.len_new(B)
-  )
-}
-
 // `a` followed by the elements of `b`, last one first.
 proc par.pour(ghost B: Own, ghost n: i64, a: vec.Vec(B), b: vec.Vec(B)) -> vec.Sized(B, n)
   where sum: Eq(i64, vec.len(a) + vec.len(b), n), fits: vec.len(a) <= n {
@@ -173,8 +149,6 @@ proc par.pour(ghost B: Own, ghost n: i64, a: vec.Vec(B), b: vec.Vec(B)) -> vec.S
     a: vec.Vec(B) = a, b: vec.Vec(B) = b, ghost sum: Eq(i64, vec.len(a) + vec.len(b), n) = sum,
     ghost fits: vec.len(a) <= n = fits
   ) -> vec.Sized(B, n) {
-    ghost let nn = vec.len_nonneg(b);
-    ghost let mm = vec.len_nonneg(a);
     if 0 < vec.len(b) with some {
       match vec.take_last(B, b, some) {
         removed(rest, x, len) => { continue(vec.push(a, x), rest) },
@@ -196,7 +170,6 @@ proc par.fill(
   where l: 0 <= lo, m: lo <= hi, h: hi <= n {
   if par.whole(lo, hi, grain) {
     let v: vec.Vec(B) = vec.with_capacity(hi - lo);
-    ghost let none = par.empty(B, hi - lo);
     if down {
       loop (i: i64 = hi, v: vec.Vec(B) = v, ghost m: lo <= i = m) -> vec.Sized(B, hi - lo)
         where i <= hi, Eq(i64, vec.len(v), hi - i) {
@@ -256,8 +229,7 @@ proc par.map(
   ghost let some = vec.len_nonneg(v);
   match par.fill(
     vec.Vec(A), B, vec.len(v), v, 0, vec.len(v), grain, false,
-    proc(ref w, i, ghost is, ghost l, ghost h) => f(i, vec.at(A, w, i, l, par.within(i, is, h))),
-    auto, some
+    proc(ref w, i, ghost is, ghost l, ghost h) => f(i, vec.at(A, w, i, l)), auto, some
   ) { sized(w, len) => vec.Sized.sized(w, auto) }
 }
 
@@ -275,7 +247,6 @@ type par.Halves(T: Own, n: i64) : Own {
 proc par.halve(ghost T: Own, v: vec.Vec(T), k: i64) -> par.Halves(T, vec.len(v))
   where l: 0 <= k, k <= vec.len(v) {
   ghost let n = vec.len(v);
-  ghost let none = par.empty(T, k);
   let w: vec.Vec(T) = vec.with_capacity(k);
   loop (
     i: i64 = 0, a: vec.Vec(T) = v, b: vec.Vec(T) = w, ghost l: 0 <= i, ghost m: i <= k = l
@@ -301,16 +272,12 @@ proc par.merge(
   ghost T: Own, ghost n: i64, a: vec.Vec(T), b: vec.Vec(T), down: Bool, le: sort.Compare(T)
 ) -> vec.Sized(T, n)
   where sum: Eq(i64, vec.len(a) + vec.len(b), n), vec.len(a) <= n {
-  ghost let na = vec.len_nonneg(a);
-  ghost let nb = vec.len_nonneg(b);
   let room = vec.len(a) + vec.len(b);
-  ghost let none = par.empty(T, room);
   let out: vec.Vec(T) = vec.with_capacity(room);
   loop (a: vec.Vec(T) = a, b: vec.Vec(T) = b, out: vec.Vec(T) = out) -> vec.Sized(T, n)
     where 0 <= vec.len(out), vec.len(out) <= n, rest: vec.len(a) <= n - vec.len(out),
       Eq(i64, vec.len(out) + vec.len(a) + vec.len(b), n) {
     ghost let na = vec.len_nonneg(a);
-    ghost let nb = vec.len_nonneg(b);
     let i = vec.len(a) - 1;
     let j = vec.len(b) - 1;
     if 0 <= i with ha {
@@ -344,7 +311,6 @@ proc par.merge(
 proc par.sort_part(
   ghost T: Own, v: vec.Vec(T), grain: i64, down: Bool, le: sort.Compare(T)
 ) -> vec.Sized(T, vec.len(v)) {
-  ghost let some = vec.len_nonneg(v);
   ghost let n = vec.len(v);
   if par.whole(0, vec.len(v), grain) {
     match sort.sorted(v, fn(ref x, ref y) => par.before(down, le, x, y)) {

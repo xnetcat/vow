@@ -264,7 +264,7 @@ fn passing_on() {
         (
             "",
             "let g = fn(x: i64) => f(d(x)?, 1); p(g(c(1)?))",
-            "(let g = (lam x: i64. (match (d x@0) | %?(t0) => (f t0@0 1) | %! => ?)). (let t1 = (c 1). (match t1@0 with _ | %?(t2) => (p (g@3 t2@1)) | %! => ?)))",
+            "(let g = (lam x: i64. (match (d x@0) with _ | %?(t0) => (f t0@1 1) | %! => ?)). (let t1 = (c 1). (match t1@0 with _ | %?(t2) => (p (g@3 t2@1)) | %! => ?)))",
         ),
         (
             "n: C",
