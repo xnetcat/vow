@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use super::Failure;
 
+// Elsewhere they are only looked at for mistakes.
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
 struct Args {
     file: String,
     heap: bool,

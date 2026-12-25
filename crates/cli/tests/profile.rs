@@ -1,6 +1,5 @@
 //! `vow profile` (docs/TOOLS.md) and `vow build --symbols`: that the time is found where it is spent, that every allocation is counted
 //! once, also with threads and with more of them than the log holds, and that a program does the same as without being looked at.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 mod common;
 use common::*;
@@ -40,53 +39,58 @@ proc main() -> i64 {
 }
 "#;
 
-/// What the test asks of a profile: the share of a function with what it calls, and the edge from its caller.
-const SHARE: &str = "const at = n => j.functions.findIndex(f => f.name === n);
+/// `vow profile` looks at programs of this system alone.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod looked_at {
+    use super::*;
+
+    /// What the test asks of a profile: the share of a function with what it calls, and the edge from its caller.
+    const SHARE: &str = "const at = n => j.functions.findIndex(f => f.name === n);
 const share = n => j.functions[at(n)] ? j.functions[at(n)].total / j.times : 0;
 const calls = (a, b) => j.stacks.some(s => s.frames.some((f, i) => f === at(a) && s.frames[i + 1] === at(b)));";
 
-fn ask(json: &str, expr: &str) -> String {
-    node_json(json, &format!("(() => {{ {SHARE} return {expr}; }})()"))
-}
+    fn ask(json: &str, expr: &str) -> String {
+        node_json(json, &format!("(() => {{ {SHARE} return {expr}; }})()"))
+    }
 
-#[test]
-fn the_time_is_found_where_it_is_spent() {
-    let dir = TempDir::new("profile-time");
-    write(&dir, "b.vow", BUSY);
-    for more in [&[][..], &["--no-opt", "--seconds", "1.5"]] {
-        let out = vow_in(&dir, &[&["profile", "b.vow", "--json"], more].concat());
-        assert_eq!(out.status, Some(0), "{}", out.stderr);
-        let seen = ask(
+    #[test]
+    fn the_time_is_found_where_it_is_spent() {
+        let dir = TempDir::new("profile-time");
+        write(&dir, "b.vow", BUSY);
+        for more in [&[][..], &["--no-opt", "--seconds", "1.5"]] {
+            let out = vow_in(&dir, &[&["profile", "b.vow", "--json"], more].concat());
+            assert_eq!(out.status, Some(0), "{}", out.stderr);
+            let seen = ask(
             &out.stdout,
             "[j.ok, j.kind, j.times >= 20, share('main') > 0.95, share('much') > 0.8, share('mixing') > 0.8, share('little') < 0.1, \
              calls('main', 'much'), calls('much', 'mixing'), j.functions[at('much')].file, j.functions[at('much')].line, j.functions[at('mixing')].line].join()",
         );
-        assert_eq!(seen, "true,time,true,true,true,true,true,true,true,b.vow,11,1", "{more:?}: {}", out.stdout);
-        if more.is_empty() {
-            // Its output does not get into the document, and its status is told.
-            assert_eq!(out.stderr, "done\n");
-            assert_eq!(ask(&out.stdout, "[j.status, j.end].join()"), "7,its exit status is 7");
-        } else {
-            assert_eq!(ask(&out.stdout, "String(j.status) + (j.seconds < 10)"), "nulltrue", "{}", out.stdout);
+            assert_eq!(seen, "true,time,true,true,true,true,true,true,true,b.vow,11,1", "{more:?}: {}", out.stdout);
+            if more.is_empty() {
+                // Its output does not get into the document, and its status is told.
+                assert_eq!(out.stderr, "done\n");
+                assert_eq!(ask(&out.stdout, "[j.status, j.end].join()"), "7,its exit status is 7");
+            } else {
+                assert_eq!(ask(&out.stdout, "String(j.status) + (j.seconds < 10)"), "nulltrue", "{}", out.stdout);
+            }
+            let page = std::fs::read_to_string(dir.path("b.profile.html")).expect("the page");
+            assert!(page.starts_with("<!doctype html>") && page.contains("Where b.vow spends its time") && !page.contains("{{"));
+            assert!(!page.contains("://") && !page.contains("src=") && !page.contains("href="), "the page asks for nothing");
         }
-        let page = std::fs::read_to_string(dir.path("b.profile.html")).expect("the page");
-        assert!(page.starts_with("<!doctype html>") && page.contains("Where b.vow spends its time") && !page.contains("{{"));
-        assert!(!page.contains("://") && !page.contains("src=") && !page.contains("href="), "the page asks for nothing");
     }
-}
 
-#[test]
-fn the_table_goes_beside_the_output() {
-    let dir = TempDir::new("profile-table");
-    write(&dir, "b.vow", BUSY);
-    let out = vow_in(&dir, &["profile", "b.vow", "-o", "here.html"]);
-    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "done\n"), "{}", out.stderr);
-    assert!(out.stderr.contains("its exit status is 7\n  itself with all  function\n"), "{}", out.stderr);
-    assert!(out.stderr.lines().any(|l| l.contains(" %  mixing") && l.ends_with("b.vow:1")), "{}", out.stderr);
-    assert!(out.stderr.ends_with("wrote here.html\n") && dir.path("here.html").exists());
-}
+    #[test]
+    fn the_table_goes_beside_the_output() {
+        let dir = TempDir::new("profile-table");
+        write(&dir, "b.vow", BUSY);
+        let out = vow_in(&dir, &["profile", "b.vow", "-o", "here.html"]);
+        assert_eq!((out.status, out.stdout.as_str()), (Some(0), "done\n"), "{}", out.stderr);
+        assert!(out.stderr.contains("its exit status is 7\n  itself with all  function\n"), "{}", out.stderr);
+        assert!(out.stderr.lines().any(|l| l.contains(" %  mixing") && l.ends_with("b.vow:1")), "{}", out.stderr);
+        assert!(out.stderr.ends_with("wrote here.html\n") && dir.path("here.html").exists());
+    }
 
-const HEAP: &str = r#"import "std/par.vow";
+    const HEAP: &str = r#"import "std/par.vow";
 import "std/vec.vow";
 
 fn word(i: i64) -> Str { Str.from_i64(1000 + i) }
@@ -124,15 +128,15 @@ proc main() -> i64 {
 }
 "#;
 
-#[test]
-fn every_allocation_is_counted_once() {
-    let dir = TempDir::new("profile-heap");
-    write(&dir, "h.vow", HEAP);
-    let out = vow_in(&dir, &["profile", "h.vow", "--heap", "--json"]);
-    assert_eq!(out.status, Some(0), "{}", out.stderr);
-    // Each word is one block of 48 bytes or less. 200000 records do not fit in the log at once, and the words of `together` are made by threads.
-    let sum = "const times = n => j.stacks.filter(s => s.frames.includes(at(n)) && s.frames.includes(at('word'))).reduce((a, s) => a + s.times, 0);";
-    let seen = node_json(
+    #[test]
+    fn every_allocation_is_counted_once() {
+        let dir = TempDir::new("profile-heap");
+        write(&dir, "h.vow", HEAP);
+        let out = vow_in(&dir, &["profile", "h.vow", "--heap", "--json"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        // Each word is one block of 48 bytes or less. 200000 records do not fit in the log at once, and the words of `together` are made by threads.
+        let sum = "const times = n => j.stacks.filter(s => s.frames.includes(at(n)) && s.frames.includes(at('word'))).reduce((a, s) => a + s.times, 0);";
+        let seen = node_json(
         &out.stdout,
         &format!(
             "(() => {{ {SHARE} {sum} const w = j.functions[at('word')];
@@ -140,48 +144,61 @@ fn every_allocation_is_counted_once() {
                       calls('one_by_one', 'one_by_one.loop1') || calls('one_by_one', 'word'), j.functions.some(f => f.name.startsWith('rt.alloc')), j.status].join() }})()"
         ),
     );
-    // Of the stack of `deep`, only the 400 innermost calls are there.
-    assert_eq!(seen, "heap,205003,0,true,200003,3,true,true,false,0", "{}", out.stderr);
-}
-
-#[test]
-fn a_program_that_does_not_end_well_has_a_profile() {
-    let dir = TempDir::new("profile-ends");
-    write(&dir, "c.vow", "axiom broken(n: i64) -> n == n + 1;\n\nproc main() -> i64 { std.abort() }\n");
-    let ran = vow_in(&dir, &["profile", "c.vow", "--json"]);
-    let checks = vow_in(&dir, &["check", "c.vow"]);
-    if checks.status == Some(0) {
-        assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    } else {
-        assert_eq!((ran.status, node_json(&ran.stdout, "j.ok + ':' + (j.diagnostics.length > 0)")), (Some(1), "false:true".into()));
+        // Of the stack of `deep`, only the 400 innermost calls are there.
+        assert_eq!(seen, "heap,205003,0,true,200003,3,true,true,false,0", "{}", out.stderr);
     }
-    // Without end, and asleep: there is nothing to see, and it is stopped in time.
-    write(&dir, "s.vow", "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(100000000000); 0 }\n");
-    let out = vow_in(&dir, &["profile", "s.vow", "--seconds", "0.5"]);
-    assert_eq!(out.status, Some(0), "{}", out.stderr);
-    assert!(out.stderr.contains("it was stopped when the time was up\n"), "{}", out.stderr);
+
+    #[test]
+    fn a_program_that_does_not_end_well_has_a_profile() {
+        let dir = TempDir::new("profile-ends");
+        write(&dir, "c.vow", "axiom broken(n: i64) -> n == n + 1;\n\nproc main() -> i64 { std.abort() }\n");
+        let ran = vow_in(&dir, &["profile", "c.vow", "--json"]);
+        let checks = vow_in(&dir, &["check", "c.vow"]);
+        if checks.status == Some(0) {
+            assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+        } else {
+            assert_eq!((ran.status, node_json(&ran.stdout, "j.ok + ':' + (j.diagnostics.length > 0)")), (Some(1), "false:true".into()));
+        }
+        // Without end, and asleep: there is nothing to see, and it is stopped in time.
+        write(&dir, "s.vow", "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(100000000000); 0 }\n");
+        let out = vow_in(&dir, &["profile", "s.vow", "--seconds", "0.5"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert!(out.stderr.contains("it was stopped when the time was up\n"), "{}", out.stderr);
+    }
+
+    #[test]
+    fn nothing_is_overwritten_that_is_not_a_profile() {
+        let dir = TempDir::new("profile-files");
+        write(&dir, "p.vow", "proc main() -> i64 { 0 }\n");
+        write(&dir, "p.profile.html", "mine\n");
+        let refused = |args: &[&str], why: &str| {
+            let out = vow_in(&dir, args);
+            assert!(out.status == Some(2) && out.stderr.contains(why), "{args:?}: {}", out.stderr);
+        };
+        refused(&["profile", "p.vow"], "p.profile.html is there already and is not from `vow profile`");
+        refused(&["profile", "p.vow", "-o", "p.vow"], "is a file of the program");
+        refused(&["profile"], "missing FILE");
+        refused(&["profile", "p.vow", "--seconds", "0"], "`0` is no number of seconds");
+        refused(&["profile", "p.vow", "x"], "what follows `--` is for the program");
+        refused(&["profile", "none.vow"], "cannot read none.vow");
+        refused(&["build", "p.vow", "--symbols", "--target", "wasm"], "--symbols is an option of the targets linux-x86_64 and linux-arm64");
+        assert_eq!(std::fs::read_to_string(dir.path("p.profile.html")).expect("read"), "mine\n");
+        write(&dir, "p.profile.html", "<!doctype html><!-- vow profile -->\nold");
+        assert_eq!(vow_in(&dir, &["profile", "p.vow"]).status, Some(0));
+        assert_ne!(std::fs::read_to_string(dir.path("p.profile.html")).expect("read").lines().last(), Some("old"));
+    }
 }
 
+/// Elsewhere it says so, before it reads or writes anything.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
-fn nothing_is_overwritten_that_is_not_a_profile() {
-    let dir = TempDir::new("profile-files");
-    write(&dir, "p.vow", "proc main() -> i64 { 0 }\n");
-    write(&dir, "p.profile.html", "mine\n");
-    let refused = |args: &[&str], why: &str| {
-        let out = vow_in(&dir, args);
-        assert!(out.status == Some(2) && out.stderr.contains(why), "{args:?}: {}", out.stderr);
-    };
-    refused(&["profile", "p.vow"], "p.profile.html is there already and is not from `vow profile`");
-    refused(&["profile", "p.vow", "-o", "p.vow"], "is a file of the program");
-    refused(&["profile"], "missing FILE");
-    refused(&["profile", "p.vow", "--seconds", "0"], "`0` is no number of seconds");
-    refused(&["profile", "p.vow", "x"], "what follows `--` is for the program");
-    refused(&["profile", "none.vow"], "cannot read none.vow");
-    refused(&["build", "p.vow", "--symbols", "--target", "wasm"], "--symbols is an option of the targets linux-x86_64 and linux-arm64");
-    assert_eq!(std::fs::read_to_string(dir.path("p.profile.html")).expect("read"), "mine\n");
-    write(&dir, "p.profile.html", "<!doctype html><!-- vow profile -->\nold");
-    assert_eq!(vow_in(&dir, &["profile", "p.vow"]).status, Some(0));
-    assert_ne!(std::fs::read_to_string(dir.path("p.profile.html")).expect("read").lines().last(), Some("old"));
+fn another_system_is_refused() {
+    let dir = TempDir::new("profile-elsewhere");
+    write(&dir, "b.vow", BUSY);
+    let out = vow_in(&dir, &["profile", "b.vow"]);
+    assert!(out.status == Some(2) && out.stderr.contains("runs on Linux on x86-64 only"), "{}", out.stderr);
+    assert_eq!(std::fs::read_dir(&dir.0).expect("it reads").count(), 1);
+    assert_eq!(vow_in(&dir, &["profile"]).status, Some(2));
 }
 
 /// The names of the functions in the symbol table of an ELF file, and the code of each.
@@ -245,6 +262,10 @@ fn symbols_are_added_behind_the_same_program() {
         assert!(with.starts_with(&without), "{target} {plain}: the program itself is another one");
     }
     let out = vow_in(&dir, &["build", "b.vow", "--symbols", "-o", "b"]);
+    if cfg!(target_os = "macos") {
+        assert!(out.status == Some(2) && out.stderr.contains("--symbols is an option of the targets"), "{}", out.stderr);
+        return;
+    }
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let ran = run_cmd(&mut Command::new(dir.path("b")), Duration::from_secs(60));
     assert_eq!((ran.status, ran.stdout.as_str()), (Some(7), "done\n"));

@@ -234,6 +234,7 @@ fn every_command_has_help_and_an_example() {
         let status = match c.name {
             "lsp" => 1,
             "update" => 2,
+            "profile" if !cfg!(all(target_os = "linux", target_arch = "x86_64")) => 2,
             _ => 0,
         };
         assert_eq!(done.status, Some(status), "{}: {}{}", c.example, done.stdout, done.stderr);

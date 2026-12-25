@@ -409,14 +409,45 @@ fn measure(program: &Program, mut old: Option<&Program>, mut row: Row, args: &Ar
         }
     }
     row.change = row.compared();
-    let little = row.now.instructions().map_or(row.median() < 0.3, |n| n < 4.5);
-    if little {
-        row.notes.push(
-            "this is the loop around it alone: the work was done once for all rounds, or not at all; let it use the number of the round"
-                .into(),
-        );
-    }
     row
+}
+
+const COSTS_NOTHING: &str = "this costs no more than the loop around it: the work was done once for all rounds, or not at all, or is too \
+                             little to see; let it use the number of the round";
+/// A round that takes longer, in nanoseconds, is not compared with [`EMPTY`].
+const SHORT: f64 = 20.0;
+const EMPTY: &str = "import \"std/bench.vow\";\nbench \"empty\" { 0 }\n";
+
+fn build_empty(target: Target, options: &vow_backend::Options, args: &Args, dir: &Path) -> Result<Program, Failure> {
+    let fail = |why: String| Failure::Io(format!("cannot measure an empty round: {why}"));
+    let loaded = load::load("empty.vow", Some(EMPTY.into()), FIRST_USER_FILE).map_err(|e| fail(e.to_string()))?;
+    let checked = check_loaded(new_checker(args.no_cache, !args.no_recheck), &loaded);
+    let bytes = build_test(&checked, target, &format!("{}empty\"", vow_syntax::BENCH), (PASS, FAIL), options);
+    let bytes = bytes.map_err(|ds| fail(ds.first().map_or(String::new(), |d| d.message.clone())))?;
+    let exe = dir.join("empty");
+    crate::files::write_file(&exe, &bytes, 0o700).map_err(|e| fail(e.to_string()))?;
+    Ok(Program { exe, which: None })
+}
+
+/// Whether a round of `program` costs no more than one of `empty`. They run in turns, because how long the loop takes depends on the
+/// processor. Where instructions are counted these decide. Of the times it is the shortest: whatever else the machine does makes
+/// them longer. One processor cycle more is about twice the time, so the limit lies between.
+fn is_empty(program: &Program, empty: &Program, watch: &Watch) -> Result<bool, String> {
+    let (mut ours, mut theirs) = (Taken::default(), Taken::default());
+    let mut plans = Vec::new();
+    let end = Instant::now() + Duration::from_millis(500);
+    for _ in 0..LEAST_PROCESSES {
+        processes(&[program, empty], &mut plans, &mut [&mut ours, &mut theirs], watch, end).map_err(|(_, e)| e)?;
+    }
+    let least = |t: &Taken| stats::sorted(&t.samples).first().copied().unwrap_or(f64::MAX);
+    Ok(costs_nothing([&ours, &theirs].map(Taken::instructions), [least(&ours), least(&theirs)]))
+}
+
+fn costs_nothing(instructions: [Option<f64>; 2], times: [f64; 2]) -> bool {
+    match instructions {
+        [Some(ours), Some(empty)] => ours < empty + 0.5,
+        _ => times[0] < 1.5 * times[1],
+    }
 }
 
 /// Runs the programs in turns, so that what happens to the machine happens to all of them.
@@ -686,6 +717,7 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
         let dir = scratch()?;
         let options = vow_backend::Options { optimize: !args.no_opt, ..Default::default() };
         let watch = Watch::new();
+        let mut empty = None;
         for file in &args.files {
             let loaded = load::load(file, None, FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
             let checked = check_loaded(new_checker(args.no_cache, !args.no_recheck), &loaded);
@@ -712,8 +744,19 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
                         crate::files::write_file(&exe, &bytes, 0o700).map_err(fail)?;
                         let exe = std::path::absolute(&exe).map_err(fail)?;
                         let before = saved(&old, &key);
-                        let row = Row { file: Some(key.0), name: key.1, ..Row::default() };
-                        rows.push(measure(&Program { exe, which: None }, before, row, &args, &watch));
+                        let program = Program { exe, which: None };
+                        let mut row = measure(&program, before, Row { file: Some(key.0), name: key.1, ..Row::default() }, &args, &watch);
+                        if row.failure.is_none() && row.median() < SHORT {
+                            if empty.is_none() {
+                                empty = Some(build_empty(target, &options, &args, dir.path())?);
+                            }
+                            match empty.as_ref().map(|e| is_empty(&program, e, &watch)) {
+                                Some(Ok(true)) => row.notes.push(COSTS_NOTHING.into()),
+                                Some(Err(e)) => row.failure = Some(e),
+                                _ => {}
+                            }
+                        }
+                        rows.push(row);
                     }
                     Err(ds) => diags.extend(ds.into_iter().map(|d| d.note(format!("while building the measurement `{name}`")))),
                 }
@@ -841,5 +884,14 @@ mod tests {
         for bad in ["--", "-- a --", "f.vow -- a", "--within 0", "--within x", "--seconds", "--what"] {
             assert!(matches!(parse(&words(bad)), Err(Failure::Usage(_))), "{bad}");
         }
+    }
+
+    /// The processor that takes 0.42 ns for a cycle is no reason to miss it, and what a counter says goes before the times.
+    #[test]
+    fn a_round_is_compared_with_an_empty_one() {
+        let none = [None, None];
+        assert!(costs_nothing(none, [0.42, 0.41]) && costs_nothing(none, [0.29, 0.41]) && costs_nothing(none, [3.1, 2.9]));
+        assert!(!costs_nothing(none, [0.82, 0.41]) && !costs_nothing([None, Some(3.0)], [0.82, 0.41]));
+        assert!(costs_nothing([Some(3.0), Some(3.0)], [0.9, 0.41]) && !costs_nothing([Some(4.0), Some(3.0)], [0.41, 0.41]));
     }
 }

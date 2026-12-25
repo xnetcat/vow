@@ -100,7 +100,7 @@ bench "constant" { 5 }
     let got = node_json(&out.stdout, "j.benches.map(b => b.name + '=' + (b.reason ?? b.notes.join()).split(':')[0]).join('\\n')");
     let want =
         "never=it measures nothing\ntwice=it measures two things\ninside=it measures two things\noverflows=stack overflow (SIGSEGV)\n\
-                constant=this is the loop around it alone";
+                constant=this costs no more than the loop around it";
     assert_eq!(got, want);
     // An error is one of the file, as in `vow check`.
     write(&dir, "bad.vow", "bench \"x\" { 1 }\nbench \"\" { 2 }\n");

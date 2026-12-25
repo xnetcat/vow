@@ -207,7 +207,8 @@ Exit status: 0 written, 1 a file does not check or an example does not hold, 2 u
         name: "profile",
         usage: "  vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]",
         about: "Runs a program and says in which functions it spends its time: a table, and a flame graph as a page without outside
-addresses. It looks at the program up to a thousand times a second, and needs no other tool. On Linux for x86-64.
+addresses. It looks at the program up to a thousand times a second, and needs no other tool. It runs on Linux on
+x86-64 only.
 Exit status: 0 it ran, whatever its own status, 1 it does not check, 2 usage or IO error.",
         options: &["--heap", "profiled", "flames", "--json", "--", "--no-cache", "--no-recheck", "--no-opt", "--no-simd"],
         example: "vow profile prog.vow -- input.txt",
