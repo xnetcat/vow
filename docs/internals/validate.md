@@ -1,7 +1,7 @@
 # The check of the machine code
 
 `crates/validate` compares the finished machine code of a program with the graph that the register allocator was
-given. It runs in every build for x86-64 and ARM64. If the two do not fit, the build ends with `E4120` and writes
+given. It runs in every build for x86-64 and ARM64: programs for Linux and macOS, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
 nothing.
 
 It shares no code with `crates/backend`. It has types of its own for the graph, decoders of its own for both
@@ -27,7 +27,7 @@ understood. Then it checks:
 - **Operands.** In front of the code of an instruction each operand is in its place. The code reads no other register and no other
   word of the function's stack. It does not read an
   operand after it has written over it.
-- **Calls.** Arguments and results are where the called function has them. After the call only those registers are known that the
+- **Calls.** Arguments and results are where the called function has them. Of a function of C that is the code in front of it. After the call only those registers are known that the
   code of the called function leaves alone, which is taken from the check of that function. For a function that is checked later, and for
   the runtime, it is what the convention says.
 - **Jumps.** They go to the block that the graph names, also through a table. Where ways meet, a value is only in the places that
@@ -44,7 +44,8 @@ Routines for vector loops have no graph. Their code is followed for the register
   as the registers fit.
 - **The passes before.** The graph is taken as it comes from the optimiser.
 - **Memory.** Loads and stores outside of the stack are not compared with the graph.
-- **The runtime**, and that a call to it goes to the right routine.
+- **The runtime**, and that a call to it goes to the right routine. The code between a program and C belongs to it. In a library, distances to its
+  data are filled in after the check.
 - **WebAssembly**, where the engine allocates registers, and `--no-opt` for x86-64, where values are on the stack only.
 
 ## How it is tested

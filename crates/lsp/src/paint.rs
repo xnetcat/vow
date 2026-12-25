@@ -112,7 +112,7 @@ pub fn words(view: &View) -> Vec<Word> {
         out.push((start..s.at.end, of_site(s.kind), true));
     }
     let of_binder = |role: Role| match role {
-        Role::Parameter => Kind::Parameter,
+        Role::Parameter | Role::Result(_) => Kind::Parameter,
         Role::Field(_) => Kind::Field,
         Role::Variable | Role::Pattern | Role::Proof => Kind::Variable,
     };
@@ -148,6 +148,9 @@ pub fn words(view: &View) -> Vec<Word> {
                             out.extend(u.parts[n..].iter().map(|p| (p.clone(), Kind::Field, false)));
                         } else if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
+                        } else if names.c_word(u).is_some() {
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Type, false));
                         }
                     }
                 }

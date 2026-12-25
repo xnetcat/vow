@@ -60,7 +60,7 @@ fn simple(number: u32, start: u64, c: &Code, source: Function, at: [Vec<Place>; 
 }
 
 fn image<'a>(arch: Arch, code: &'a [u8], functions: Vec<Compiled>) -> Image<'a> {
-    Image { arch, origin: ORIGIN, code, functions, ends: vec![], leaves: vec![], secret: (None, 0), secret_words: 0 }
+    Image { arch, origin: ORIGIN, code, functions, ends: vec![], leaves: vec![], stubs: vec![], secret: (None, 0), secret_words: 0 }
 }
 
 /// `g(x) = x + 1`, then `f(x, y) = g(x) + y`, as `g` and `f` are written here.
@@ -406,4 +406,69 @@ fn a_routine_may_jump_far_to_an_address_that_it_makes() {
     assert_eq!(keeps_x9("10 32 00 91"), Ok(false));
     assert_eq!(keeps_x9("10 42 00 91"), Ok(true));
     assert!(keeps_x9("f0 03 01 aa").is_err_and(|(at, why)| at == ORIGIN + 8 && why.contains("should call nothing")));
+}
+
+/// `f(x) = if x == 0 { x } else { x }` by a table of two distances behind the code. `jump` ends with the jump, and has the
+/// four bytes from its start `at` that say how far the table is.
+fn by_table(jump: &str, at: usize, distances: [i64; 2]) -> Result<Report, Fault> {
+    let mut bytes = hex(jump);
+    let blocks = [0, 4].map(|k| bytes.len() as u64 + k);
+    // mov rax, rdi; ret
+    bytes.extend(hex("48 89 f8 c3 48 89 f8 c3"));
+    let table = bytes.len();
+    let far = (table - at - 4) as u32;
+    bytes[at..at + 4].copy_from_slice(&far.to_le_bytes());
+    for (to, more) in blocks.iter().zip(distances) {
+        bytes.extend((*to as i64 - table as i64 + more).to_le_bytes());
+    }
+    let edge = |to| Edge { to, args: vec![] };
+    let end = End::Switch { arg: Arg::Value(0), edges: vec![edge(1), edge(2)] };
+    let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
+    let source = Function { name: "by_table".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
+    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args, results: vec![] };
+    let [first, second] = blocks.map(|k| ORIGIN + k);
+    let points =
+        vec![point(0, ORIGIN, first, reg(&[RDI])), point(1, first + 3, first + 4, vec![]), point(2, second + 3, second + 4, vec![])];
+    let blocks = vec![Some(ORIGIN), Some(first), Some(second)];
+    let f = Compiled { number: 0, start: ORIGIN, params: reg(&[RDI]), results: Some(reg(&[RAX])), blocks, points, source };
+    check(&image(Arch::X86_64, &bytes, vec![f]))
+}
+
+#[test]
+fn a_table_of_distances() {
+    // lea rcx, [rip + table]; add rcx, [rcx + 8 * rdi]; jmp rcx
+    let free = ("48 8d 0d 00 00 00 00 48 03 0c f9 ff e1", 3);
+    // push rax; lea rax, [rip + table]; add rax, [rax + 8 * rdi]; xchg [rsp], rax; ret
+    let kept = ("50 48 8d 05 00 00 00 00 48 03 04 f8 48 87 04 24 c3", 4);
+    for (jump, at) in [free, kept] {
+        by_table(jump, at, [0, 0]).unwrap();
+        fails(by_table(jump, at, [1, 0]), "where no block begins");
+        // Both entries go to the second block.
+        fails(by_table(jump, at, [4, 0]), "where no block begins");
+    }
+    // It jumps to rdi, and to the table itself.
+    fails(by_table("48 8d 0d 00 00 00 00 48 03 0c f9 ff e7", 3, [0, 0]), "something else than an entry");
+    fails(by_table("48 8d 0d 00 00 00 00 48 8b 04 f9 ff e1", 3, [0, 0]), "where no block begins");
+    // Without the exchange it returns to what was in rax.
+    fails(by_table("50 48 8d 05 00 00 00 00 48 03 04 f8 c3", 4, [0, 0]), "returns to something else");
+}
+
+#[test]
+fn a_call_of_c_goes_to_the_code_of_that_function() {
+    // `f(x) = c(x)`: call <behind it>; ret; and then that code.
+    let calls = |number, param| {
+        let c = code(ORIGIN, &[("e8 01 00 00 00", true), ("c3", true)]);
+        let bytes = [&c.bytes[..], &hex("c3")].concat();
+        let end = End::Ret(vec![Arg::Value(1)]);
+        let body = vec![block(vec![inst(Does::Call(5), &[0], &[1])], end)];
+        let source = Function { name: "f".into(), words: vec![1; 2], params: vec![0], blocks: body };
+        let places = vec![[reg(&[RDI]), reg(&[RAX])], [vec![], vec![]]];
+        let f = simple(0, ORIGIN, &c, source, [reg(&[RDI]), reg(&[RAX])], places);
+        let mut image = image(Arch::X86_64, &bytes, vec![f]);
+        image.stubs = vec![Stub { number, name: "c".into(), start: ORIGIN + 6, params: reg(&[param]), results: reg(&[RAX]) }];
+        check(&image)
+    };
+    calls(5, RDI).unwrap();
+    fails(calls(6, RDI), "it calls something else");
+    fails(calls(5, RSI), "`c` does not find its arguments");
 }

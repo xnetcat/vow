@@ -42,7 +42,7 @@ impl Lowerer<'_> {
             Some(i) => i,
             None => {
                 let params = vec![Ty::I64; args.len()];
-                self.imports.push(Import { module: MODULE.into(), name: name.into(), params, ret: Ty::Unit });
+                self.imports.push(Import { module: MODULE.into(), name: name.into(), params, ret: Ty::Unit, c: None });
                 self.imports.len() - 1
             }
         };

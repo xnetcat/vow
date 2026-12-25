@@ -6,10 +6,12 @@
 //! theirs.
 
 use crate::a64low::{ArmOp, MEMORY};
+use crate::layout::Layout;
 use crate::mir::{Cfg, Class, Fun, Inst, Op, Term, WideOp, B, V};
 use crate::ra::{self, Machine};
 use crate::{BackendError, ErrorKind};
-use vow_validate::{Arg, Block, Compiled, Does, Edge, End, Function, Place, Point, Value};
+use vow_ir::{Program, Ty};
+use vow_validate::{Arg, Block, Compiled, Does, Edge, End, Function, Place, Point, Stub, Value};
 
 /// The bytes at the start of a function's own part of the stack that a call puts there.
 const PUSHED_X86: i64 = 8;
@@ -118,21 +120,13 @@ pub(crate) struct Told<L> {
 impl<L: Copy> Told<L> {
     /// `f` as it goes to the allocator.
     pub(crate) fn new(f: &Fun, cfg: &Cfg, m: &Machine, name: String) -> Told<L> {
-        let pushed = if m.arm64 { 0 } else { PUSHED_X86 };
-        let places = |ps: Vec<ra::Place>, skip: usize| -> Vec<Place> {
-            let one = |p| match p {
-                ra::Place::Reg(r) => Place::Reg(r),
-                ra::Place::Stack(k) => Place::Stack(pushed + 8 * (skip as i64 + i64::from(k))),
-            };
-            ps.into_iter().map(one).collect()
-        };
         let params = m.v_places(f, &f.params);
         let skip = ra::on_stack(&params);
         let results = cfg.rpo.iter().find_map(|b| match &f.blocks[*b as usize].term {
-            Term::Ret(vals) => Some(places(m.op_places(f, vals), skip)),
+            Term::Ret(vals) => Some(places(m, m.op_places(f, vals), skip)),
             _ => None,
         });
-        Told { source: function(f, cfg, m, name), parts: Vec::new(), names: f.nv, block: 0, next: 0, params: places(params, 0), results }
+        Told { source: function(f, cfg, m, name), parts: Vec::new(), names: f.nv, block: 0, next: 0, params: places(m, params, 0), results }
     }
 
     pub(crate) fn begin(&mut self, b: B) {
@@ -181,6 +175,33 @@ pub(crate) fn with_code(order: &[B], label: &[B]) -> Vec<bool> {
     let mut has = vec![false; label.len()];
     order.iter().filter(|b| label[**b as usize] == **b).for_each(|b| has[*b as usize] = true);
     has
+}
+
+/// `ps` as places above the stack pointer at the start of a function, behind `skip` others on the stack.
+fn places(m: &Machine, ps: Vec<ra::Place>, skip: usize) -> Vec<Place> {
+    let pushed = if m.arm64 { 0 } else { PUSHED_X86 };
+    let one = |p| match p {
+        ra::Place::Reg(r) => Place::Reg(r),
+        ra::Place::Stack(k) => Place::Stack(pushed + 8 * (skip as i64 + i64::from(k))),
+    };
+    ps.into_iter().map(one).collect()
+}
+
+/// The code in front of each function of C, whose labels are `labels` from number `first` on.
+pub(crate) fn stubs<L: Copy>(program: &Program, layout: &Layout, m: &Machine, first: usize, labels: &[L]) -> Vec<(L, Stub)> {
+    let one = |((import, l), number): ((&vow_ir::Import, &L), u32)| {
+        let classes = |ty: Ty| (0..layout.slots(ty)).map(move |s| layout.class(ty, s));
+        let params = m.places(import.params.iter().flat_map(|t| classes(*t)));
+        let behind = ra::on_stack(&params);
+        let results = places(m, m.places(classes(import.ret)), behind);
+        (*l, Stub { number, name: import.name.clone(), start: 0, params: places(m, params, 0), results })
+    };
+    program.imports.iter().zip(labels).zip(first as u32..).map(one).collect()
+}
+
+/// Those that are there, with the address that `at` gives.
+pub(crate) fn placed<L>(stubs: Vec<(L, Stub)>, at: impl Fn(L) -> Option<u64>) -> Vec<Stub> {
+    stubs.into_iter().filter_map(|(l, s)| Some(Stub { start: at(l)?, ..s })).collect()
 }
 
 /// Has the validator look at the program.
