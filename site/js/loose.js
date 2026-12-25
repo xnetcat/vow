@@ -46,5 +46,6 @@ export function loose(canvas) {
   for (const e of ["pointerup", "pointercancel"]) canvas.addEventListener(e, () => { near.held = -1; });
   let size = 0;
   new ResizeObserver(() => { if (canvas.clientWidth !== size) { size = canvas.clientWidth; lay(); draw(); } }).observe(canvas);
-  addEventListener("vow-theme", draw);
+  // The theme can change before the canvas has had a size, and then there is no rope yet.
+  addEventListener("vow-theme", () => { if (chain) draw(); });
 }

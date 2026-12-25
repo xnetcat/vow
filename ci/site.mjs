@@ -97,6 +97,18 @@ async function look(tab, place, width) {
 
 // ----- What a reader does -----
 
+/** The theme changes as soon as something listens for that, before anything has been laid out. A slow machine does it by itself. */
+async function early(tab) {
+  const source = "const add = window.addEventListener; window.addEventListener = function (name, ...more) { add.call(window, name, ...more); if (name === 'vow-theme') queueMicrotask(() => dispatchEvent(new Event(name))); };";
+  await tab.send("Page.addScriptToEvaluateOnNewDocument", { source });
+  for (const place of ["", "play/", "docs/types.html", "docs/no/such/page.html"]) {
+    tab.errors.length = 0;
+    await tab.goto(address + place);
+    await tab.frame();
+    for (const e of tab.errors) if (!/404/.test(e)) wrong.add(`/${place}, when the theme changes early: ${e.split("\n")[0]}`);
+  }
+}
+
 async function search(tab) {
   await tab.size(1440, 900);
   await tab.goto(`${address}docs/types.html`);
@@ -450,7 +462,7 @@ try {
   const alone = async (name, f) => { if (!part || part === name) await f(await browser.page()); };
   const examples = compiler ? await (await fetch(`${address}data/examples.json`)).json() : [];
   const all = examples.length, two = Array.from({ length: 2 }, () => alone("play", async (tab) => { for (let e; (e = examples.shift()); ) await example(tab, e); }));
-  await Promise.all([...tabs, alone("views", search), alone("light", light), ...(compiler ? [alone("light", heights)] : []), ...(compiler ? [alone("start", start), alone("play", play), alone("hostile", hostile), ...two] : [])]);
+  await Promise.all([...tabs, alone("views", search), alone("views", early), alone("light", light), ...(compiler ? [alone("light", heights)] : []), ...(compiler ? [alone("start", start), alone("play", play), alone("hostile", hostile), ...two] : [])]);
   if (compiler && (!part || part === "play")) console.log(`${all} examples of the playground`);
 } finally {
   await browser.close();

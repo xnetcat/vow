@@ -59,7 +59,8 @@ function hero(canvas) {
   for (const e of ["pointerup", "pointercancel", "pointerleave"]) canvas.addEventListener(e, leave);
   let size;
   new ResizeObserver(() => { const now = `${canvas.clientWidth} ${canvas.clientHeight}`; if (now !== size) { size = now; lay(); draw(still); } }).observe(canvas);
-  addEventListener("vow-theme", () => draw(slot.running ? smooth(chain.p) : still));
+  // The theme can change before the canvas has had a size, and then there is no rope yet.
+  addEventListener("vow-theme", () => { if (size) draw(slot.running ? smooth(chain.p) : still); });
 }
 hero($("#word"));
 
