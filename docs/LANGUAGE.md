@@ -1393,8 +1393,9 @@ positions are ignored. Evaluation order is left to right.
    Generic code can make such a call where its own type for the result is only `T`. So no function type may be given
    for a type variable of a function argument that takes something linear or borrowed and returns the variable, or a
    type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
-   value, the motive of an `Eq.elim` and the variables of a loop. `map`, `fold` and `fun.new` with functions
-   as values are not affected: what they pass on may be copied.
+   value, the motive of an `Eq.elim` and the variables of a loop. A `vec.fold` that
+   collects a function is accepted over a `Vec(i64)`, whose elements may be copied, and refused over a `Vec(Str)`, whose elements the
+   step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule.
 
    ```vow-error
    // expect: E2509

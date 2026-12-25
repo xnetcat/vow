@@ -414,6 +414,11 @@ fn a_type_that_is_given_hides_no_function() {
         ("ok", with(&format!("fn t(ghost T: Type, x: T, s: Str, h: (a: Str, x: T) -> i64) -> i64 {{ h(s, x) }} fn f(s: Str, k: {f}) -> i64 {{ t({f}, k, s, fn(a: Str, x: {f}) => len(x(a))) }}")).replace("len(x(a))", "len(a)")),
         ("ok", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = {f}, x: T = Str.clone, i: i64 = 0) -> i64 {{ if i < n {{ continue(T, x, i + 1) }} else {{ break(i) }} }} }}"))),
         ("ok", with("fn f(s: Str, k: (a: Str) -> Pick(i64, N.z)) -> i64 { k(s) }")),
+        // A fold that collects a function: over what may be copied, and over what the step borrows.
+        ("ok", with("fn w(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, (a: i64) -> i64, v, fn(a: i64) => a, fn(acc: (a: i64) -> i64, ref x: i64) => fn(a: i64) => acc(a) + x)(1) }")),
+        ("E4107", with("fn w(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, (a: i64) -> i64, v, fn(a: i64) => a, fn(acc: (a: i64) -> i64, ref x: Str) => fn(a: i64) => acc(a) + 1)(1) }")),
+        ("ok", with("fn map(T: Type, U: Type, x: T, f: (x: T) -> U) -> U { f(x) } fn m(n: i64) -> i64 { map(i64, (a: i64) -> i64, n, fn(x: i64) => fn(a: i64) => a + x)(2) }")),
+        ("ok", with("proc p() -> fun.Proc(i64, i64) { fun.new(Unit.unit, proc(ref e: Unit, a: i64) => a + 1, fn(e: Unit) => Unit.unit) }")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }
