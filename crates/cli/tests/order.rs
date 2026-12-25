@@ -106,9 +106,22 @@ proc main() -> i64 {
 }
 "#;
     let out = on(text, &["run"]);
-    assert_eq!((out.status, &*out.stdout), (Some(0), "4000\n4001\n4002\n4003\n36\n21\n42\n"), "{}", out.stderr);
+    assert_eq!((out.status, &*out.stdout), (Some(0), "4003\n4002\n4001\n4000\n36\n21\n42\n"), "{}", out.stderr);
     let out = on(text, &["check", "--waits"]);
     assert!(out.stdout.contains("no threads can wait for each other in a circle"), "{}{}", out.stdout, out.stderr);
+}
+
+#[test]
+fn the_philosophers_eat() {
+    let dir = TempDir::new("philosophers");
+    let (from, exe) = (root().join("examples/philosophers.vow"), dir.path("p"));
+    for opt in [&[][..], &["--no-opt"]] {
+        let out = vow(&[&["build", s(&from), "-o", s(&exe)][..], opt].concat());
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let out = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(120));
+        let text = format!("5000 meals\n{}", "a fork was used 2000 times\n".repeat(5));
+        assert_eq!((out.status, out.stdout), (Some(0), text), "{}", out.stderr);
+    }
 }
 
 #[test]
@@ -307,11 +320,8 @@ proc go(",
     );
     let check = |text: &str| {
         let dir = TempDir::new("order-c");
-        std::fs::write(
-            dir.path("vow.pkg"),
-            "package t\nversion 0.1.0\nffi\nlink test linux \"libtest.so\"\nlink test macos \"libtest.dylib\"\n",
-        )
-        .unwrap();
+        std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\nlink test linux \"libtest.so\" macos \"libtest.dylib\"\n")
+            .unwrap();
         std::fs::write(dir.path("t.vow"), text).unwrap();
         vow(&["check", dir.path("t.vow").to_str().unwrap()])
     };

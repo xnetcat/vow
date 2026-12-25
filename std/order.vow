@@ -115,7 +115,7 @@ proc order.clone_row(
   order.Row.row(S, first, n, more)
 }
 
-// Gives all handles back. `free` gets each value whose last handle it was.
+// Gives all handles back, the one of the highest level first. `free` gets each value whose last handle it was.
 proc order.drop_row(
   ghost S: Own, ghost first: i64, ghost n: i64, l: order.Row(S, first, n), free: proc(s: S)
 ) {
