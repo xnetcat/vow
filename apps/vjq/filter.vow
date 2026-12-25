@@ -236,20 +236,30 @@ fn vjq.filter.escaped(out: Str, ref s: Str, i: i64, to: i64) -> Str where 0 <= i
 // The functions that are written in Vow: their names, how many arguments they have, their kind (v of values, b with a filter for each
 // element, f with filters) and their number.
 proc vjq.filter.table() -> Str { r"""
-    not/0v2 length/0v3 keys/0v4 keys_unsorted/0v5 type/0v7 add/0v8 min/0v9 max/0v10 sort/0v11 reverse/0v13 to_entries/0v16
-   from_entries/0v17 tostring/0v18 tonumber/0v19 tojson/0v20 ascii_downcase/0v21 ascii_upcase/0v22 fromjson/0v23 utf8bytelength/0v24
-   flatten/0v25 explode/0v26 implode/0v27 trim/0v28 ltrim/0v29 rtrim/0v30 infinite/0v31 nan/0v32 isinfinite/0v33 isnan/0v34
-   isnormal/0v35 now/0v36 mktime/0v37 gmtime/0v38 transpose/0v39 floor/0v40 ceil/0v41 round/0v42 trunc/0v43 fabs/0v44 abs/0v45
-   sqrt/0v46 cbrt/0v47 exp/0v48 exp2/0v49 exp10/0v50 log/0v51 log2/0v52 log10/0v53 sin/0v54 cos/0v55 tan/0v56 asin/0v57 acos/0v58
-   atan/0v59 sinh/0v60 cosh/0v61 tanh/0v62 rint/0v63 nearbyint/0v63 significand/0v64 logb/0v65 pow10/0v50
+    not/0v2 length/0v3 keys/0v4 keys_unsorted/0v5 type/0v7 add/0v8 min/0v9 max/0v10 sort/0v11
+    reverse/0v13 to_entries/0v16
+   from_entries/0v17 tostring/0v18 tonumber/0v19 tojson/0v20 ascii_downcase/0v21 ascii_upcase/0v22
+   fromjson/0v23 utf8bytelength/0v24
+   flatten/0v25 explode/0v26 implode/0v27 trim/0v28 ltrim/0v29 rtrim/0v30 infinite/0v31 nan/0v32
+   isinfinite/0v33 isnan/0v34
+   isnormal/0v35 now/0v36 mktime/0v37 gmtime/0v38 transpose/0v39 floor/0v40 ceil/0v41 round/0v42
+   trunc/0v43 fabs/0v44 abs/0v45
+   sqrt/0v46 cbrt/0v47 exp/0v48 exp2/0v49 exp10/0v50 log/0v51 log2/0v52 log10/0v53 sin/0v54
+   cos/0v55 tan/0v56 asin/0v57 acos/0v58
+   atan/0v59 sinh/0v60 cosh/0v61 tanh/0v62 rint/0v63 nearbyint/0v63 significand/0v64 logb/0v65
+   pow10/0v50
    frexp/0v75 modf/0v76 input_line_number/0v77 halt/0v70 input_filename/0v71 debug/0v72 stderr/0v73
-   has/1v200 contains/1v201 startswith/1v202 endswith/1v203 ltrimstr/1v204 rtrimstr/1v205 split/1v206 join/1v207 flatten/1v208
-   index/1v209 rindex/1v210 indices/1v211 _indices/1v211 strftime/1v212 strptime/1v213 delpaths/1v214 halt_error/1v215
-   getpath/1v216 setpath/2v220 pow/2v221 atan2/2v222 fmin/2v223 fmax/2v224 fmod/2v225 ldexp/2v226 scalb/2v226 scalbln/2v226 copysign/2v240 hypot/2v241 fdim/2v242 drem/2v243 remainder/2v243
+   has/1v200 contains/1v201 startswith/1v202 endswith/1v203 ltrimstr/1v204 rtrimstr/1v205
+   split/1v206 join/1v207 flatten/1v208
+   index/1v209 rindex/1v210 indices/1v211 _indices/1v211 strftime/1v212 strptime/1v213
+   delpaths/1v214 halt_error/1v215
+   getpath/1v216 setpath/2v220 pow/2v221 atan2/2v222 fmin/2v223 fmax/2v224 fmod/2v225 ldexp/2v226
+   scalb/2v226 scalbln/2v226 copysign/2v240 hypot/2v241 fdim/2v242 drem/2v243 remainder/2v243
    _match/3v227
    range/1v230 range/2v231 range/3v232
    sort_by/1b103 group_by/1b104 unique_by/1b105 min_by/1b106 max_by/1b107
-   empty/0f1 error/0f2 error/1f3 select/1f4 recurse/0f5 recurse/1f6 repeat/1f6 path/1f7 limit/2f8 first/1f9 until/2f10
+   empty/0f1 error/0f2 error/1f3 select/1f4 recurse/0f5 recurse/1f6 repeat/1f6 path/1f7 limit/2f8
+   first/1f9 until/2f10
    while/2f11 isempty/1f17 any/2f18 all/2f19 input/0f20 inputs/0f21 _sub/3f22 last/1f23
   """ }
 
@@ -296,15 +306,18 @@ proc vjq.filter.prelude() -> Str { r"""
   def leaf_paths: paths(scalars);
   def pick(f): . as $v | reduce path(f) as $p (null; setpath($p; $v | getpath($p)));
   def add(f): reduce f as $x (null; . + $x);
-  def combinations: if length == 0 then [] else .[0][] as $x | (.[1:] | combinations) as $w | [$x] + $w end;
+  def combinations: if length == 0 then [] else .[0][] as $x | (.[1:] | combinations) as $w
+    | [$x] + $w end;
   def combinations(n): . as $v | [range(n)] | map($v) | combinations;
-  def tostream: path(def r: (.[]? | r), .; r) as $p | getpath($p) | reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
+  def tostream: path(def r: (.[]? | r), .; r) as $p | getpath($p) |
+    reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
   def fromstream(f): {x: null, e: false} as $start | foreach f as $i ($start;
     if .e then $start else . end
     | if $i | length == 2 then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
       else setpath(["e"]; $i[0] | length == 1) end;
     if .e then .x else empty end);
-  def truncate_stream(s): . as $n | null | s | if (.[0] | length) > $n then setpath([0]; .[0][$n:]) else empty end;
+  def truncate_stream(s): . as $n | null | s | if (.[0]
+    | length) > $n then setpath([0]; .[0][$n:]) else empty end;
   def debug(f): (f | debug | empty), .;
   def halt_error: halt_error(5);
   def todate: strftime("%Y-%m-%dT%H:%M:%SZ");
@@ -328,7 +341,8 @@ proc vjq.filter.prelude() -> Str { r"""
   def scan($re; $flags): match($re; "g" + $flags) | if (.captures | length) > 0 then [.captures[].string] else .string end;
   def scan($re): scan($re; null);
   def split($re; flags): . as $s | [foreach (_match($re; flags + "g"; false)[], null) as $m ({at: 0};
-    if $m == null then .part = $s[.at:] else .part = $s[.at:$m.offset] | .at = $m.offset + $m.length end; .part)];
+    if $m == null then .part = $s[.at:] else .part = $s[.at:$m.offset]
+      | .at = $m.offset + $m.length end; .part)];
   def splits($re): split($re; null)[];
   def splits($re; flags): split($re; flags)[];
   def ascii: [.] | implode;
@@ -338,7 +352,8 @@ proc vjq.filter.prelude() -> Str { r"""
     elif $f == "base64d" then @base64d else error($f + " is not a valid format") end;
   def bsearch($x): . as $v | {lo: 0, hi: length, at: null}
     | until(.lo >= .hi; ((.lo + .hi) / 2 | floor) as $i
-      | if $v[$i] == $x then .at = $i | .lo = .hi elif $v[$i] < $x then .lo = $i + 1 else .hi = $i end)
+      | if $v[$i] == $x then .at = $i | .lo = .hi elif $v[$i] < $x then .lo = $i + 1
+        else .hi = $i end)
     | if .at == null then -1 - .lo else .at end;
   def JOIN($all; f): [.[] | [., $all[f]]];
   def JOIN($all; s; f): s | [., $all[f]];
