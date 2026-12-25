@@ -13,7 +13,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | the second ownership checker, in `crates/recheck` too | 1,116 lines | nothing alone; both have to accept a program |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,553 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
-| trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 446 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
 a comparison, only the second checker would find it.

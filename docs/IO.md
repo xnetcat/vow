@@ -118,7 +118,8 @@ pipe has gone.
 | `fs.copy(from, to)`, `fs.copy_all(from, to)` | by path, and between handles; a file is never copied onto itself |
 | `fs.seek`, `fs.position`, `fs.seek_end`, `fs.sync` | on handles of files |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
-| `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
+| `fs.read_link`, `fs.real_path` | where a link leads, and a path from the root on without links, `.` and `..` |
+| `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.current_dir`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
 
 A path is a string of bytes, which need not be UTF-8. A zero byte in it is the error `io.invalid()`. To replace a file so that nobody sees half of
 it, write a new one beside it, `fs.sync` it, and `fs.rename` it over the old one.

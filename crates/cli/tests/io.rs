@@ -554,6 +554,89 @@ fn files_agree_with_rust() {
     }
 }
 
+/// Where a program runs, and paths without links, are what the system says, whatever `PWD` is. Rust's library says the same.
+#[test]
+fn paths_without_links() {
+    let dir = Dir::new("paths");
+    let text = |path: &Path| path.to_str().expect("a text").to_string();
+    let here = dir.0.canonicalize().expect("a path").join("files");
+    std::fs::create_dir_all(here.join("a/b/c")).expect("directories");
+    std::fs::create_dir_all(here.join("x/y")).expect("directories");
+    std::fs::write(here.join("a/b/f"), "").expect("a file");
+    let long = format!("{}a/b", "./".repeat(1500));
+    let absolute = text(&here.join("a/b/../b/c"));
+    let links = [
+        ("a/up", ".."),
+        ("a/b/far", "../../x/y"),
+        ("x/y/back", "../../a/b/far"),
+        ("x/round", "round"),
+        ("x/one", "two"),
+        ("x/two", "one"),
+        ("x/none", "nowhere"),
+        ("x/slash", "../a//b/"),
+        ("x/long", &long),
+        ("x/root", &absolute),
+        ("link", "a/b"),
+    ];
+    for (path, to) in links {
+        std::os::unix::fs::symlink(to, here.join(path)).expect("a link");
+    }
+    // One link after the other, as many as Linux follows, and one more.
+    for i in 0..42 {
+        let to = if i == 0 { "../a".to_string() } else { format!("l{}", i - 1) };
+        std::os::unix::fs::symlink(to, here.join(format!("x/l{i}"))).expect("a link");
+    }
+    let names = [
+        ".", "..", "", "/", "//", "/..", "a/b/f", "a/b/f/", "a/b/f/..", "a/b/f/.", "a/b/far", "a/b/far/..", "a/b/far/../y/back", "x/round",
+        "x/one", "x/none", "x/none/..", "x/slash/c", "x/long/f", "x/root/..", "x/root/../far/../../a", "link", "link/", "link/../b", "x/l39",
+        "x/l41", "a/up/a/up/a/./b//c/", "missing", "missing/..", "a/b/c/../../../../files/x",
+    ];
+    let shown = |r: io::Result<std::path::PathBuf>| match r {
+        Ok(path) => text(&path),
+        Err(e) => format!("error {}", e.raw_os_error().expect("a number")),
+    };
+    let p = program("crates/cli/tests/outside/paths.vow");
+    for run_in in [here.clone(), here.join("link"), here.join("x/root")] {
+        let real = run_in.canonicalize().expect("a path");
+        let mut want = shown(Ok(real.clone()));
+        for name in names {
+            // Joined to a directory, an empty path would be the directory.
+            let full = if name.is_empty() { Path::new("").to_path_buf() } else { real.join(name) };
+            want += &format!("\n{}\n{}", shown(full.canonicalize()), shown(std::fs::read_link(&full)));
+        }
+        for target in TARGETS {
+            for pwd in ["/", "", &text(&run_in)] {
+                let ran = run(p.command(target).args(names).current_dir(&run_in).env("PWD", pwd), b"");
+                assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+                // (What runs a module prints the result behind it.)
+                let got = ran.text().trim_end().trim_end_matches("\nmain: 0").to_string();
+                // Which of the errors it is, macOS and Rust's library say in another way.
+                let plain = |all: &str| match cfg!(target_os = "macos") {
+                    true => all.lines().map(|l| if l.starts_with("error") { "error" } else { l }).collect::<Vec<_>>().join("\n"),
+                    false => all.to_string(),
+                };
+                assert_eq!(plain(&got), plain(&want), "{target:?} in {}", run_in.display());
+            }
+        }
+    }
+    // The directory was removed: that is an error, and neither an empty text nor what `PWD` says.
+    for target in [Target::Native, Target::Plain] {
+        let exe = p.build(target);
+        let script = format!("mkdir gone; cd gone; rmdir ../gone; exec {} . ..", exe.display());
+        let ran = run(std::process::Command::new("sh").arg("-c").arg(script).current_dir(&here), b"");
+        let printed = ran.text();
+        assert_eq!(ran.status, Some(0), "{target:?}: {printed}");
+        assert!(printed.lines().next().is_some_and(|l| l.starts_with("error ")), "{target:?}: {printed}");
+        assert!(!printed.lines().any(|l| l.starts_with('/')), "{target:?}: {printed}");
+    }
+    // In the world of the interpreter there are no links.
+    let (it, _) = p.interpret(|w| {
+        w.add_file("/a", "");
+        w.set_args(&["paths", ".", "a", "b", "/"]);
+    });
+    assert_eq!(String::from_utf8_lossy(it.output()), "/\n/\nerror 22\n/a\nerror 22\nerror 2\nerror 2\n/\nerror 22\n");
+}
+
 // ----- Lines -----
 
 /// What `lines.vow` makes of an input: the numbered lines, or the error.

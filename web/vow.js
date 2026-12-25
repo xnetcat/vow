@@ -387,7 +387,7 @@ export function secrets(names = Array.from({ length: SECRETS }, (_, k) => `secre
 const ERRNO = {
   EPERM: 1, ENOENT: 2, EINTR: 4, EIO: 5, EBADF: 9, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EBUSY: 16, EEXIST: 17, EXDEV: 18,
   ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ENFILE: 23, EMFILE: 24, ETXTBSY: 26, EFBIG: 27, ENOSPC: 28, ESPIPE: 29, EROFS: 30,
-  EMLINK: 31, EPIPE: 32, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40,
+  EMLINK: 31, EPIPE: 32, ERANGE: 34, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40,
 };
 const oserr = (name) => Object.assign(new Error(name), { code: name });
 
@@ -608,10 +608,23 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       need().fsyncSync(f.fd);
       return 0;
     },
+    79: (addr, len) => {
+      need();
+      const name = Buffer.from(`${process.cwd()}\0`);
+      if (name.length > Number(len)) throw oserr("ERANGE");
+      at(addr, len).set(name);
+      return name.length;
+    },
     82: (from, to) => (need().renameSync(named(from), named(to)), 0),
     83: (p, mode) => (need().mkdirSync(named(p), { mode: Number(mode) }), 0),
     84: (p) => (need().rmdirSync(named(p)), 0),
     87: (p) => (need().unlinkSync(named(p)), 0),
+    89: (p, addr, len) => {
+      if (len <= 0n) throw oserr("EINVAL");
+      const to = need().readlinkSync(named(p), { encoding: "buffer" }).subarray(0, Number(len));
+      at(addr, len).set(to);
+      return to.length;
+    },
     217: (h, addr, len) => entries(h, addr, len),
     228: clock,
     230: sleep,
