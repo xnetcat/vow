@@ -1,0 +1,63 @@
+import "counter.vow";
+
+proc state(s: ui.Step(Model, Msg)) -> Model {
+  match s { step(m, effects) => { vec.free_all(effects, fn(e) => ui.free_effect(e)); m } }
+}
+
+proc press(m: Model, msg: Msg, times: i64) -> Model {
+  let input = ui.Input.input("", 0, 0, 0);
+  let m = loop (i: i64 = 0, m: Model = m) -> Model {
+    if i < times { continue(i + 1, state(update(m, msg, input))) } else { break(m) }
+  };
+  match input { input(text, number, x, y) => Str.drop(text) };
+  m
+}
+
+proc places(ref s: Str, ref what: Str) -> i64 {
+  let l = text.split(s, what);
+  let n = text.length(l) - 1;
+  text.drop_list(l);
+  n
+}
+
+// Whether the page shows this number, and which button is off: 0 none, 1 `less`, 2 `more`.
+proc shows(ref m: Model, ref number: Str, off: i64) -> Bool {
+  let e = view(m);
+  let s = html.render(e);
+  html.free(e);
+  let wanted = $">{number}</output>";
+  let l = text.split(s, ">less<");
+  let before = text.nth(l, 0, "");
+  let after = text.nth(l, 1, "");
+  let ok = places(s, "<button") == 2 && text.contains(s, wanted) && text.contains(s, ">more</button>")
+    && places(before, "disabled") == (if off == 1 { 1 } else { 0 })
+    && places(after, "disabled") == (if off == 2 { 1 } else { 0 });
+  Str.drop(before);
+  Str.drop(after);
+  text.drop_list(l);
+  Str.drop(wanted);
+  Str.drop(s);
+  ok
+}
+
+proc test.hidden_counts() -> Bool {
+  let m = state(init("", "/"));
+  let a = shows(m, "0", 1);
+  let m = press(m, Msg.more, 3);
+  let b = shows(m, "3", 0);
+  let m = press(m, Msg.less, 1);
+  let c = shows(m, "2", 0);
+  free_model(m);
+  a && b && c
+}
+
+proc test.hidden_ends() -> Bool {
+  let m = press(state(init("", "/")), Msg.more, 12);
+  let a = shows(m, "10", 2);
+  let m = press(m, Msg.less, 1);
+  let b = shows(m, "9", 0);
+  let m = press(m, Msg.less, 15);
+  let c = shows(m, "0", 1);
+  free_model(m);
+  a && b && c
+}

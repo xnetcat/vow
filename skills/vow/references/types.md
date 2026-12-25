@@ -1,14 +1,10 @@
 # Types and operators
 
-`i64` (the only integer; arithmetic **wraps silently**), `f64`, `Bool`, `Unit` (value `Unit.unit`), `Str` (owned byte string),
-`Array(T, n)`, `Bytes(n)`, your data types, `vec.Vec(T)` and the other containers. There are no tuples: declare a type.
+`i64` is the only whole number, and its arithmetic **wraps silently**. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
+your own types, `vec.Vec(T)` and the other containers.
 
-Operators, from the loosest: `||`; `&&` (both short-circuit); `==` `!=` `<` `<=` `>` `>=`, on `i64` only, and `==.` `!=.` `<.` `<=.` `>.` `>=.`
-for `f64` (`a < b < c` is an error); `+` `-` `+.` `-.`; `*` `*.` `/.`; `!a` `-a`.
+Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.
 
-- **No `/` or `%`**: `i64.div(a, b)` and `i64.rem(a, b)` (toward zero), with `b != 0` proved: a literal divisor or a
-  surrounding `if b != 0` is enough.
-- No `==` on `Str` or `Bool`: `Str.eq(a, b)`, or `match` on the string. `'a'` is the byte 97.
-- Bits: `i64.and/or/xor(a, b)`, `i64.shl/shr_u/shr_s(a, b)`.
-- Floats: literals need digits on both sides (`1.0`, `2.5e-3`); convert with `f64.from_i64(n)`, `f64.to_i64(x)`.
-  `float.print(x)` needs `import "std/float.vow";`, `math.sin` and the like `std/math.vow`; `f64.sqrt` is built in.
+- Numbers: `std.min(a, b)`, `std.max(a, b)`, `std.abs(n)`. Bits: `i64.and(a, b)`, `i64.or`, `i64.xor`, `i64.shl`, `i64.shr_u`, `i64.shr_s`. `vow guide i64` has them all.
+- `'a'` is the number 97, so `s[i] == 'a'` compares a byte.
+- Floats: `1.0`, `2.5e-3`; `f64.from_i64(n)`, `f64.to_i64(x)`, `f64.sqrt(x)`; `float.parse` and `float.to_fixed` are in `std/float.vow`, `math.sin` in `std/math.vow`.

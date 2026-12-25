@@ -1104,6 +1104,22 @@ proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text"
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
 because it needs all of HTTP and TLS.
 
+### `std/ui/`
+
+Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all controls, tests and limits. Effects such as requests and timers are those of
+`std/ui.vow` ([`WEB.md`](WEB.md)).
+
+| Import | Main names |
+|---|---|
+| `std/ui/kit.vow` | `kit.button`, `kit.field`, `kit.select`, `kit.dialog`, `kit.table` and some forty others. A choice is a `kit.One(n)`: `0 <= i < n` is proved. |
+| `std/ui/valid.vow` | `valid.Within(least, most)`, a number between two others; `valid.check(rule, s)` gives a `valid.Text(rule)`, which has the proof of `rule(s)`. The rules `valid.is_filled`, `valid.is_mail`, `valid.is_count`; any `fn(ref Str) -> Bool` is one. |
+| `std/ui/chart.vow` | `chart.bars`, `chart.lines`. |
+| `std/ui/look.vow` | `look.row`, `look.col`, `look.pad`, `look.fill` and others make a `look.Look`, a value of 14 numbers; `look.Theme` says what colours and sizes stand for. |
+| `std/ui/motion.vow` | `motion.at(run, now)`: where a spring is at a time. `motion.go` sends it elsewhere with the speed that it has. |
+| `std/ui/draw.vow` | `draw.open`, `draw.within`, `draw.part`, `draw.each`, `draw.local`: the tree of boxes. A box that is not closed does not check: the picture is linear. |
+| `std/ui/dom.vow` | `dom.start`, `dom.step`, `dom.stop`: the tree as a page. |
+| `std/ui/stage.vow` | `stage.begin`, `stage.act`, `stage.end`: the tree in a test. |
+
 ### Threads
 
 `std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in

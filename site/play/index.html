@@ -6,40 +6,64 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Playground | Vow</title>
 <meta name="description" content="Write Vow and have it checked, compiled and run in your browser. Nothing is sent anywhere.">
+<meta property="og:title" content="Playground | Vow">
+<meta property="og:description" content="Write Vow and have it checked, compiled and run in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{base}}play/">
+<meta property="og:site_name" content="Vow">
+<meta property="og:image" content="{{base}}card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word Vow, written with one orange rope">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="{{base}}play/">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="../icon.svg">
+<link rel="preload" href="../fonts/overpass-mono.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../css/vow.css">
 <link rel="stylesheet" href="../css/play.css">
 <script src="../js/first.js"></script>
 </head>
-<body class="desk">
-<header class="bar">
-  <a class="mark" href="../" aria-label="Vow, start page">Vow</a>
-  <nav aria-label="Pages">
-    <a href="../docs/">Docs</a>
-    <a href="./" aria-current="page">Playground</a>
-    <a href="../#agents">For agents</a>
-    <a href="https://github.com/xnetcat/vow">GitHub</a>
-  </nav>
-  <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+<body class="desk" data-show="code">
+<header class="head">
+  <a class="mark" href="../" aria-label="Vow, start page"><img src="../mark.svg" alt="" width="110" height="27"></a>
+  <nav aria-label="Pages"><a href="../docs/">Docs</a><a href="./" aria-current="page">Playground</a><a href="https://github.com/xnetcat/vow">GitHub</a></nav>
+  <button class="theme" type="button"><span>Dark</span><span>Light</span></button>
 </header>
 <main>
   <h1 class="hide">Playground</h1>
-  <section class="write" aria-label="The program">
-    <div class="tools">
-      <label><span class="hide">Start from</span><select></select></label>
-      <button class="format" type="button">Format</button>
-      <button class="share" type="button">Copy link</button>
-      <button class="go" type="button">Run <kbd>Ctrl Enter</kbd></button>
-    </div>
-    <div class="scroller"><ol class="lines" aria-hidden="true"></ol><div class="editor"><pre aria-hidden="true"></pre><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="A Vow program you can edit"></textarea></div></div>
+  <div class="rail tabs">
+    <button class="pick" type="button" aria-haspopup="dialog">Examples</button>
+    <p class="about"></p>
+    <button class="format" type="button" title="Ctrl S">Format</button>
+    <button class="share" type="button">Copy link</button>
+    <button class="do go" type="button">Run <kbd>Ctrl Enter</kbd></button>
+  </div>
+  <div class="views tabs" role="tablist" aria-label="What to show">
+    <button type="button" role="tab" id="t-code" aria-controls="code">Program</button>
+    <button type="button" role="tab" id="t-out" aria-controls="out">Output</button>
+    <button type="button" role="tab" id="t-proofs" aria-controls="proofs">Proofs</button>
+    <button type="button" role="tab" id="t-long" aria-controls="long">Long form</button>
+    <button type="button" role="tab" id="t-wasm" aria-controls="wasm">WebAssembly</button>
+  </div>
+  <section class="write" id="code" aria-label="The program">
+    <div class="files"></div>
+    <div class="editor"></div>
   </section>
-  <section class="read" aria-label="What the checker says">
-    <div class="stamp small"><div class="seal"><canvas aria-hidden="true"></canvas><div class="word" aria-hidden="true"></div></div>
-      <div class="verdict" role="status" aria-live="polite"></div></div>
-    <ol class="found"></ol>
-    <div class="out"><h2>Output</h2><pre aria-live="polite"></pre><div class="view"></div></div>
+  <div class="state"><p role="status"></p><label><input type="checkbox" checked> Run while typing</label></div>
+  <section class="read" id="out" role="tabpanel" aria-labelledby="t-out" tabindex="0">
+    <form class="call"><label for="args">vow run main.vow</label><input id="args" placeholder="arguments" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" aria-expanded="false" aria-controls="input">Input</button></form>
+    <textarea id="input" hidden rows="4" spellcheck="false" placeholder="What the program reads from the standard input" aria-label="Standard input"></textarea>
+    <pre class="printed"></pre>
+    <div class="view made" hidden></div>
+    <div class="nothing" hidden><canvas class="loose" aria-hidden="true"></canvas><p></p></div>
   </section>
+  <section class="read" id="proofs" role="tabpanel" aria-labelledby="t-proofs" tabindex="0" hidden></section>
+  <section class="read" id="long" role="tabpanel" aria-labelledby="t-long" tabindex="0" hidden></section>
+  <section class="read" id="wasm" role="tabpanel" aria-labelledby="t-wasm" tabindex="0" hidden></section>
 </main>
+<dialog class="examples" aria-labelledby="ex"><form method="dialog"><h2 id="ex">Examples</h2><button>Close</button></form><div></div></dialog>
+<noscript><p class="without">The playground needs JavaScript: the compiler runs in this page.</p></noscript>
 <script type="module" src="../js/play.js"></script>
 </body>
 </html>

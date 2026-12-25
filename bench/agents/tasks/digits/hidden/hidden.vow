@@ -1,0 +1,7 @@
+import "digits.vow";
+
+proc test.hidden_small() -> Bool { digit_sum(0) == 0 && digit_sum(7) == 7 && digit_sum(407) == 11 }
+proc test.hidden_negative() -> Bool { digit_sum(-19) == 10 && digit_sum(-1) == 1 }
+proc test.hidden_largest() -> Bool { digit_sum(9223372036854775807) == 88 }
+proc test.hidden_smallest() -> Bool { digit_sum(-9223372036854775807 - 1) == 89 }
+proc test.hidden_tens() -> Bool { digit_sum(1000000000000000000) == 1 }

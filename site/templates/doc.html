@@ -6,42 +6,44 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}} | Vow</title>
 <meta name="description" content="{{description}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Vow">
+<meta property="og:image" content="{{base}}card.png">
+<meta name="theme-color" content="#f8f9fe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1230" media="(prefers-color-scheme: dark)">
 <link rel="alternate" type="text/markdown" href="{{markdown}}" title="This page as Markdown">
 <link rel="icon" type="image/svg+xml" href="{{root}}icon.svg">
+<link rel="preload" href="{{root}}fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{root}}fonts/overpass-mono.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{root}}css/vow.css">
 <link rel="stylesheet" href="{{root}}css/docs.css">
 <script src="{{root}}js/first.js"></script>
 </head>
 <body class="docs"{{live}}>
 <a class="skip" href="#text">Skip to the text</a>
-<header class="wide bar">
-  <a class="mark" href="{{root}}" aria-label="Vow, start page">Vow</a>
-  <button class="find" type="button"><span>Search the docs</span><kbd>/</kbd></button>
-  <nav aria-label="Pages">
-    <a href="{{root}}docs/" aria-current="true">Docs</a>
-    <a href="{{root}}play/">Playground</a>
-    <a href="{{root}}#agents">For agents</a>
-    <a href="https://github.com/xnetcat/vow">GitHub</a>
-  </nav>
-  <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+<header class="wide head">
+  <a class="mark" href="{{root}}" aria-label="Vow, start page"><img src="{{root}}mark.svg" alt="" width="110" height="27"></a>
+  <button class="find" type="button"><span>Search</span><kbd>/</kbd></button>
+  <nav aria-label="Site"><a href="{{root}}docs/" aria-current="true">Docs</a><a href="{{root}}play/">Playground</a><a href="https://github.com/xnetcat/vow">GitHub</a></nav>
+  <button class="theme" type="button"><span>Dark</span><span>Light</span></button>
 </header>
-<canvas class="braid" aria-hidden="true"></canvas>
 <div class="wide page">
-  <nav class="tree" aria-label="Docs">
-    <details open><summary>All pages</summary>{{tree}}</details>
-  </nav>
+  <nav class="tree" aria-label="Docs"><a class="fold" href="{{root}}docs/">All pages</a><div>{{tree}}</div></nav>
+  <nav class="here" aria-label="On this page"><button class="fold" type="button" aria-expanded="false">On this page</button>{{here}}</nav>
   <main id="text" tabindex="-1">
     <article>{{body}}</article>
     <footer>
-      <nav class="turn" aria-label="Next and previous page">{{previous}}{{next}}</nav>
+      <nav class="turn" aria-label="Previous and next page">{{previous}}{{next}}</nav>
       <p><a href="{{markdown}}">This page as Markdown</a>, <a href="{{source}}">its source</a>. Something wrong here? <a href="https://github.com/xnetcat/vow/issues/new">Tell us</a>.</p>
     </footer>
   </main>
-  <nav class="here" aria-label="On this page">{{here}}</nav>
 </div>
 <dialog class="search" aria-label="Search the docs">
-  <form method="dialog"><input type="search" placeholder="A word, a function or an error code" aria-label="Search for" autocomplete="off" spellcheck="false"><button>Close</button></form>
-  <ol></ol>
+  <form method="dialog"><input type="search" placeholder="A word, a function or an error code" aria-label="Search for" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="found"><button>Close</button></form>
+  <ol id="found" role="listbox" aria-label="Found"></ol>
+  <p class="keys"><kbd>↑</kbd> <kbd>↓</kbd> choose, <kbd>Enter</kbd> opens, <kbd>Esc</kbd> closes</p>
 </dialog>
 <script type="module" src="{{root}}js/docs.js"></script>
 </body>

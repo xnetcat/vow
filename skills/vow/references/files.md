@@ -1,9 +1,6 @@
 # Input and output: a command line tool
 
-Printing is built in; every `io.*` that is not printing needs
-`import "std/io.vow";` (`std/fs.vow` brings it). Everything outside is a `proc`; every failure is a value: `io.Text` (`ok(s)`/`error(code)`),
-`io.Done` (`ok`/`error(code)`), `io.Open` (`ok(h)`/`error(code)`). A handle is linear: close it
-with `io.close` (E2503 if forgotten). `io.message(code)` gives the text of an error.
+Every failure is a value: `io.Text` (`ok(s)`), `io.Value` (`ok(n)`), `io.Done` (`ok`), `io.Open` (`ok(h)`), each with `error(code)`. `io.message(code)` is the text of an error.
 
 ```vow
 // `vow run count.vow -- FILE WORD`: how many lines of FILE contain WORD.
@@ -12,7 +9,7 @@ import "std/env.vow";
 
 proc count(ref path: Str, ref word: Str) -> io.Value {
   let h = fs.open(path)?;                                         // an error is the result of `count`
-  loop (r: io.Reader = io.reader(h), n: i64 = 0) -> io.Value {     // the reader owns the handle
+  loop (r: io.Reader = io.reader(h), n: i64 = 0) -> io.Value {     // the reader owns the file
     match io.read_line(r) {                                       // and every step gives it back
       line(r, s) => {
         let found = text.contains(s, word);
@@ -26,7 +23,7 @@ proc count(ref path: Str, ref word: Str) -> io.Value {
 }
 
 proc main() -> i64 {
-  let ok(args) = env.args() else { error(code) => code };    // a text.List, without the program name
+  let ok(args) = env.args() else { error(code) => code };    // a text.List, without the program's name
   if text.length(args) != 2 {
     text.drop_list(args);
     io.eprint_line("usage: count FILE WORD");
@@ -46,5 +43,5 @@ proc main() -> i64 {
 }
 ```
 
-Standard input: `io.stdin()` gives a handle; `io.read_stdin()` gives it all as `io.Text`. Whole files: `fs.read(path)`,
-`fs.write(path, s)`. Output to a pipe is buffered and written at exit, before anything that waits, and by `io.flush()`.
+A whole file is `fs.read(path)` and `fs.write(path, s)`, the whole standard input `io.read_stdin()`, and line by line `match io.stdin() { ok(h) => .. io.reader(h) .. }`. To write
+much, use `io.writer(h)`, `io.put_line(w, s)` and `io.finish(w)`. For flags and `--help` there is `std/args.vow`.

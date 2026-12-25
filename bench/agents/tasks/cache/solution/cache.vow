@@ -1,0 +1,27 @@
+import "std/map.vow";
+import "std/option.vow";
+import "std/time.vow";
+
+type Entry : Own { entry(value: Str, since: i64) } derive (free)
+type Cache : Own { cache(life: i64, entries: map.Map(Entry)) } derive (free)
+
+proc cache_new(life: i64) -> Cache { Cache.cache(life, map.new(Entry)) }
+
+proc cache_put(c: Cache, ref key: Str, value: Str) -> Cache needs time.Clock {
+  let now = time.Clock.now();
+  let cache(life, entries) = c;
+  match map.insert(entries, Str.clone(key), Entry.entry(value, now)) {
+    fresh(entries) => Cache.cache(life, entries),
+    replaced(entries, old) => { Entry.free(old); Cache.cache(life, entries) }
+  }
+}
+
+proc cache_get(ref c: Cache, ref key: Str) -> option.Owned(Str) needs time.Clock {
+  let now = time.Clock.now();
+  match map.find(c.entries, key) {
+    absent => option.Owned.none(),
+    at(i) => if now - c.entries.values[i].since < c.life { option.Owned.some(Str.clone(c.entries.values[i].value)) } else { option.Owned.none() }
+  }
+}
+
+proc cache_drop(c: Cache) { Cache.free(c) }

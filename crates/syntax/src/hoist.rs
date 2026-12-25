@@ -102,6 +102,16 @@ impl Ctx {
             Ctx::GhostLoopVar => "the value of a ghost loop variable",
         }
     }
+
+    /// Says what to write instead, where one word does it.
+    fn repair(self, d: Diag) -> Diag {
+        match self {
+            Ctx::FnBody => {
+                d.note("hint: write `proc` instead of `fn`: only a proc may loop and call procs; then its callers are procs, too")
+            }
+            _ => d,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,7 +347,7 @@ impl<'a> Hoister<'a> {
             }
             ExprKind::Call { callee, groups } => {
                 if let (Some(name), Some(g)) = (self.proc_name(callee), groups.first()) {
-                    self.diags.push(Diag::new(
+                    let d = Diag::new(
                         codes::PROC_CALL_FORBIDDEN,
                         g.span,
                         format!(
@@ -346,7 +356,8 @@ impl<'a> Hoister<'a> {
                             ctx.describe(),
                             services::shown(name)
                         ),
-                    ));
+                    );
+                    self.diags.push(ctx.repair(d));
                 }
                 self.forbid(callee, ctx);
                 for g in groups {
@@ -443,11 +454,12 @@ impl<'a> Hoister<'a> {
             ExprKind::Loop { vars, ret, body } => {
                 // The keyword `loop`.
                 let kw = Span::new(e.span.file, e.span.start, e.span.start.saturating_add(4).min(e.span.end));
-                self.diags.push(Diag::new(
+                let d = Diag::new(
                     codes::PROC_CALL_FORBIDDEN,
                     kw,
                     format!("loop not allowed in {}: expected a pure expression, found a `loop`", ctx.describe()),
-                ));
+                );
+                self.diags.push(ctx.repair(d));
                 for v in vars {
                     self.forbid(&v.init, ctx);
                 }

@@ -1,0 +1,17 @@
+import "cache.vow";
+import "std/fake.vow";
+
+proc test.expires() -> Bool {
+  let clock = fake.clock.new(0);
+  let r = provide time.Clock = fake.clock(clock) {
+    let c = cache_put(cache_new(5), "a", "b");
+    fake.clock.move(clock, 5);
+    let r = cache_get(c, "a");
+    cache_drop(c);
+    r
+  };
+  fake.clock.drop(clock);
+  let gone = !option.has(r);
+  option.free(r, Str.drop);
+  gone
+}

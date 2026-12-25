@@ -17,6 +17,7 @@ own document:
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
+| [`UI.md`](UI.md) | interfaces from controls, and tests of them |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
@@ -336,7 +337,8 @@ and `needs` come after `where`. An `extern proc` has none: the host does not kno
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
 first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
 that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
-result type. This is read from the text of the declaration; what `needs`
+result type. A `fn` that is another name for a type which shows all its parameters, such as
+`fn map.Map(V: Own) -> Own { table.Table(Str, V) }`, shows them, too. This is read from the text of the declaration; what `needs`
 adds (5.10) does not count. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
@@ -419,7 +421,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
 ### 4.3 Packages
 

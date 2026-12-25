@@ -9,6 +9,7 @@ pub mod expand;
 mod fmt;
 pub mod guide;
 pub mod help;
+pub mod library;
 pub mod lsp;
 #[cfg(not(target_arch = "wasm32"))]
 mod orders;

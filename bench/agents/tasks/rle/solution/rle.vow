@@ -1,0 +1,46 @@
+import "std/text.vow";
+
+// How many bytes from `i` on are the same as the one there, at most nine.
+proc run_at(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  loop (n: i64 = 1) -> i64 {
+    if n < 9 && i + n < Str.len(s) {
+      if text.byte_at(s, i + n) == b { continue(n + 1) } else { break(n) }
+    } else {
+      break(n)
+    }
+  }
+}
+
+proc encode(ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < Str.len(s) {
+      let n = run_at(s, i);
+      continue(i + n, text.push_byte(text.push_byte(out, '0' + n), text.byte_at(s, i)))
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc repeat(out: Str, b: i64, n: i64) -> Str {
+  loop (i: i64 = 0, out: Str = out) -> Str {
+    if i < n { continue(i + 1, text.push_byte(out, b)) } else { break(out) }
+  }
+}
+
+proc decode(ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < Str.len(s) {
+      let n = text.byte_at(s, i) - '0';
+      if 1 <= n && n <= 9 && i + 1 < Str.len(s) {
+        continue(i + 2, repeat(out, text.byte_at(s, i + 1), n))
+      } else {
+        Str.drop(out);
+        break("")
+      }
+    } else {
+      break(out)
+    }
+  }
+}

@@ -28,18 +28,20 @@ products and stencils.
 
 Outside of such loops, two numbers of 8 bytes that go through the same operations are computed
 together, in one register of 16 bytes: two components of a vector in space, two sums that a loop
-carries along, two fields that are read, changed and written. It qualifies if
+carries along, two fields that are read, changed and written. Where an x86-64 processor has AVX2, four of
+them are computed together in one register of 32 bytes. It qualifies if
 
 - the numbers are next to each other in memory, or are used for the same thing: as the two operands of
   one sum or product, as two variables of a loop, or as two square roots or quotients;
-- each of the two is computed the same way (`+. -. *. /.`, `f64.sqrt`, `f64.min`, `f64.max`, `f64.abs`,
+- each of them is computed the same way (`+. -. *. /.`, `f64.sqrt`, `f64.min`, `f64.max`, `f64.abs`,
   `f64.neg`; `+ - & | ^` and shifts by a constant on integers), in one block, and none needs the
   other;
 - no write that may touch what they read or write lies between them. Two places are known to be
   different if they are in one array at different constant distances from the same index.
 
 It is done where it is estimated to pay: two floats that come from different places first have to be put
-into one register.
+into one register. Four at a time also needs a second copy of the function, for processors with AVX2, and has to save more
+than choosing between the copies costs. ARM64 and WebAssembly have registers of 16 bytes, so there it stays at two.
 
 A loop that is entered with constants and ends after a few turns is written out, one turn after the
 other, if that gives at most about 500 instructions; loops inside it too. The turns can then be pairs of

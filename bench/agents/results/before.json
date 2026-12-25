@@ -1,0 +1,888 @@
+{
+ "label": "before",
+ "date": "2026-12-25",
+ "vow": "vow 0.1.0",
+ "runs": [
+  {
+   "task": "digits",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 25,
+   "model": "claude-haiku-5-5",
+   "turns": 10,
+   "tools": 8,
+   "read": 134884,
+   "written": 3559,
+   "dollars": 0.0058,
+   "skill": true,
+   "references": [
+    "loop"
+   ],
+   "guide": [
+    "proofs"
+   ],
+   "queries": 0,
+   "failed": 1,
+   "codes": [
+    "E4004"
+   ],
+   "all_codes": [
+    [
+     "E4004"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "digits",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 22,
+   "model": "claude-haiku-5-5",
+   "turns": 12,
+   "tools": 10,
+   "read": 116047,
+   "written": 3624,
+   "dollars": 0.0052,
+   "skill": true,
+   "references": [
+    "loop",
+    "types"
+   ],
+   "guide": [
+    "all"
+   ],
+   "queries": 0,
+   "failed": 1,
+   "codes": [
+    "E1001"
+   ],
+   "all_codes": [
+    [
+     "E1001"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "rle",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 71,
+   "model": "claude-haiku-5-5",
+   "turns": 19,
+   "tools": 17,
+   "read": 322973,
+   "written": 12202,
+   "dollars": 0.0141,
+   "skill": true,
+   "references": [
+    "program",
+    "short",
+    "strings",
+    "tests",
+    "types"
+   ],
+   "guide": [],
+   "queries": 0,
+   "failed": 5,
+   "codes": [
+    "E2035",
+    "E2035",
+    "E2035",
+    "E4004",
+    "E1001"
+   ],
+   "all_codes": [
+    [
+     "E2035"
+    ],
+    [
+     "E2035"
+    ],
+    [
+     "E2035"
+    ],
+    [
+     "E4004"
+    ],
+    [
+     "E1001"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "rle",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 95,
+   "model": "claude-haiku-5-5",
+   "turns": 22,
+   "tools": 20,
+   "read": 604140,
+   "written": 16242,
+   "dollars": 0.0209,
+   "skill": true,
+   "references": [
+    "short",
+    "strings"
+   ],
+   "guide": [
+    "all"
+   ],
+   "queries": 1,
+   "failed": 5,
+   "codes": [
+    "E2035",
+    "E2035",
+    "E2035",
+    "E2503",
+    "E2503"
+   ],
+   "all_codes": [
+    [
+     "E2035"
+    ],
+    [
+     "E2035"
+    ],
+    [
+     "E2035"
+    ],
+    [
+     "E2503"
+    ],
+    [
+     "E2503"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "repair",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 34,
+   "model": "claude-haiku-5-5",
+   "turns": 9,
+   "tools": 7,
+   "read": 124780,
+   "written": 5010,
+   "dollars": 0.0064,
+   "skill": true,
+   "references": [],
+   "guide": [
+    "E2035"
+   ],
+   "queries": 0,
+   "failed": 2,
+   "codes": [
+    "E1010",
+    "E2503"
+   ],
+   "all_codes": [
+    [
+     "E1010"
+    ],
+    [
+     "E2050",
+     "E2503"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "repair",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 43,
+   "model": "claude-haiku-5-5",
+   "turns": 13,
+   "tools": 11,
+   "read": 283358,
+   "written": 6411,
+   "dollars": 0.0104,
+   "skill": true,
+   "references": [],
+   "guide": [
+    "E1010",
+    "E2035",
+    "E1010",
+    "proofs"
+   ],
+   "queries": 7,
+   "failed": 2,
+   "codes": [
+    "E1010",
+    "E2050"
+   ],
+   "all_codes": [
+    [
+     "E1010"
+    ],
+    [
+     "E2050"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "brackets",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 62,
+   "model": "claude-haiku-5-5",
+   "turns": 14,
+   "tools": 12,
+   "read": 303687,
+   "written": 8238,
+   "dollars": 0.0134,
+   "skill": true,
+   "references": [
+    "short"
+   ],
+   "guide": [
+    "all"
+   ],
+   "queries": 2,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "brackets",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 38,
+   "model": "claude-haiku-5-5",
+   "turns": 10,
+   "tools": 8,
+   "read": 203926,
+   "written": 5433,
+   "dollars": 0.0093,
+   "skill": true,
+   "references": [],
+   "guide": [
+    "all"
+   ],
+   "queries": 2,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "lower",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 25,
+   "model": "claude-haiku-5-5",
+   "turns": 8,
+   "tools": 6,
+   "read": 87078,
+   "written": 4217,
+   "dollars": 0.0057,
+   "skill": true,
+   "references": [
+    "data"
+   ],
+   "guide": [
+    "proofs"
+   ],
+   "queries": 0,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "lower",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 29,
+   "model": "claude-haiku-5-5",
+   "turns": 10,
+   "tools": 8,
+   "read": 136409,
+   "written": 4587,
+   "dollars": 0.0066,
+   "skill": true,
+   "references": [
+    "data",
+    "proofs"
+   ],
+   "guide": [],
+   "queries": 0,
+   "failed": 1,
+   "codes": [
+    "E4004"
+   ],
+   "all_codes": [
+    [
+     "E4004"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "words",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 235,
+   "model": "claude-haiku-5-5",
+   "turns": 20,
+   "tools": 18,
+   "read": 695231,
+   "written": 13483,
+   "dollars": 0.0234,
+   "skill": true,
+   "references": [],
+   "guide": [
+    "all"
+   ],
+   "queries": 8,
+   "failed": 2,
+   "codes": [
+    "E2029",
+    "E2691"
+   ],
+   "all_codes": [
+    [
+     "E2004",
+     "E2029"
+    ],
+    [
+     "E2691"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "words",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 82,
+   "model": "claude-haiku-5-5",
+   "turns": 13,
+   "tools": 11,
+   "read": 381063,
+   "written": 13252,
+   "dollars": 0.0178,
+   "skill": true,
+   "references": [
+    "containers",
+    "files",
+    "loop",
+    "strings"
+   ],
+   "guide": [],
+   "queries": 16,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "adults",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 261,
+   "model": "claude-haiku-5-5",
+   "turns": 18,
+   "tools": 16,
+   "read": 624234,
+   "written": 26000,
+   "dollars": 0.0298,
+   "skill": true,
+   "references": [
+    "containers",
+    "data",
+    "diagnostics",
+    "files",
+    "library",
+    "program",
+    "tests"
+   ],
+   "guide": [
+    "json",
+    "--list"
+   ],
+   "queries": 10,
+   "failed": 1,
+   "codes": [
+    "E2503"
+   ],
+   "all_codes": [
+    [
+     "E2503"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "adults",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 127,
+   "model": "claude-haiku-5-5",
+   "turns": 21,
+   "tools": 19,
+   "read": 520451,
+   "written": 20785,
+   "dollars": 0.0245,
+   "skill": true,
+   "references": [
+    "containers",
+    "data",
+    "files",
+    "short"
+   ],
+   "guide": [
+    "all",
+    "all",
+    "all"
+   ],
+   "queries": 11,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "cache",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 258,
+   "model": "claude-haiku-5-5",
+   "turns": 32,
+   "tools": 30,
+   "read": 995575,
+   "written": 23524,
+   "dollars": 0.032,
+   "skill": true,
+   "references": [
+    "containers",
+    "library",
+    "option",
+    "program",
+    "tests"
+   ],
+   "guide": [
+    "all",
+    "E2035",
+    "provide",
+    "tests"
+   ],
+   "queries": 16,
+   "failed": 5,
+   "codes": [
+    "E1001",
+    "E2002",
+    "E2002",
+    "E2002",
+    "E2002"
+   ],
+   "all_codes": [
+    [
+     "E1001"
+    ],
+    [
+     "E2002"
+    ],
+    [
+     "E2002"
+    ],
+    [
+     "E2002"
+    ],
+    [
+     "E2002"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "cache",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 149,
+   "model": "claude-haiku-5-5",
+   "turns": 30,
+   "tools": 28,
+   "read": 1155455,
+   "written": 22710,
+   "dollars": 0.034,
+   "skill": true,
+   "references": [
+    "library",
+    "tests"
+   ],
+   "guide": [
+    "all",
+    "E2035",
+    "all",
+    "all",
+    "all",
+    "E2050",
+    "all"
+   ],
+   "queries": 12,
+   "failed": 4,
+   "codes": [
+    "E1001",
+    "E2002",
+    "E2503",
+    "E1041"
+   ],
+   "all_codes": [
+    [
+     "E1001"
+    ],
+    [
+     "E2002"
+    ],
+    [
+     "E2503",
+     "E2504"
+    ],
+    [
+     "E1041"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "sums",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 66,
+   "model": "claude-haiku-5-5",
+   "turns": 10,
+   "tools": 8,
+   "read": 247481,
+   "written": 10872,
+   "dollars": 0.0139,
+   "skill": true,
+   "references": [
+    "files",
+    "library",
+    "threads"
+   ],
+   "guide": [],
+   "queries": 8,
+   "failed": 1,
+   "codes": [
+    "E2035"
+   ],
+   "all_codes": [
+    [
+     "E2035"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "sums",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 132,
+   "model": "claude-haiku-5-5",
+   "turns": 22,
+   "tools": 20,
+   "read": 476810,
+   "written": 9744,
+   "dollars": 0.0166,
+   "skill": true,
+   "references": [
+    "files",
+    "library",
+    "program",
+    "strings",
+    "threads"
+   ],
+   "guide": [
+    "all",
+    "threads"
+   ],
+   "queries": 7,
+   "failed": 2,
+   "codes": [
+    "E2035",
+    "E2035"
+   ],
+   "all_codes": [
+    [
+     "E2035"
+    ],
+    [
+     "E2035"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "counter",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 207,
+   "model": "claude-haiku-5-5",
+   "turns": 23,
+   "tools": 21,
+   "read": 587195,
+   "written": 11284,
+   "dollars": 0.0172,
+   "skill": true,
+   "references": [
+    "page",
+    "tests"
+   ],
+   "guide": [
+    "web"
+   ],
+   "queries": 5,
+   "failed": 5,
+   "codes": [
+    "E2015",
+    "E2035",
+    "E2506",
+    "E2503",
+    "E0100"
+   ],
+   "all_codes": [
+    [
+     "E2015"
+    ],
+    [
+     "E2035"
+    ],
+    [
+     "E2506"
+    ],
+    [
+     "E2503"
+    ],
+    [
+     "E0100"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "counter",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 168,
+   "model": "claude-haiku-5-5",
+   "turns": 15,
+   "tools": 13,
+   "read": 366078,
+   "written": 6755,
+   "dollars": 0.012,
+   "skill": true,
+   "references": [
+    "data",
+    "limits",
+    "page",
+    "tests"
+   ],
+   "guide": [
+    "page",
+    "page"
+   ],
+   "queries": 3,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "notes",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 235,
+   "model": "claude-haiku-5-5",
+   "turns": 21,
+   "tools": 19,
+   "read": 549882,
+   "written": 18543,
+   "dollars": 0.0231,
+   "skill": true,
+   "references": [
+    "containers",
+    "http",
+    "library",
+    "short"
+   ],
+   "guide": [
+    "http"
+   ],
+   "queries": 12,
+   "failed": 2,
+   "codes": [
+    "E0110",
+    "E2503"
+   ],
+   "all_codes": [
+    [
+     "E0110"
+    ],
+    [
+     "E2503"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "notes",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 280,
+   "model": "claude-haiku-5-5",
+   "turns": 17,
+   "tools": 15,
+   "read": 533168,
+   "written": 20691,
+   "dollars": 0.0244,
+   "skill": true,
+   "references": [
+    "containers",
+    "http",
+    "library",
+    "short",
+    "threads"
+   ],
+   "guide": [
+    "http"
+   ],
+   "queries": 14,
+   "failed": 0,
+   "codes": [],
+   "all_codes": [],
+   "outside": false
+  },
+  {
+   "task": "calc",
+   "run": 1,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 820,
+   "model": "claude-haiku-5-5",
+   "turns": 20,
+   "tools": 17,
+   "read": 600013,
+   "written": 17348,
+   "dollars": 0.0222,
+   "skill": true,
+   "references": [
+    "data",
+    "files",
+    "program",
+    "proofs",
+    "short",
+    "strings",
+    "types"
+   ],
+   "guide": [
+    "--list",
+    "types",
+    "files"
+   ],
+   "queries": 6,
+   "failed": 1,
+   "codes": [
+    "E0100"
+   ],
+   "all_codes": [
+    [
+     "E0100"
+    ]
+   ],
+   "outside": false
+  },
+  {
+   "task": "calc",
+   "run": 2,
+   "ok": true,
+   "why": "",
+   "ended": "",
+   "seconds": 98,
+   "model": "claude-haiku-5-5",
+   "turns": 16,
+   "tools": 14,
+   "read": 348444,
+   "written": 17869,
+   "dollars": 0.0189,
+   "skill": true,
+   "references": [
+    "data",
+    "files",
+    "library",
+    "program",
+    "short",
+    "strings",
+    "types"
+   ],
+   "guide": [
+    "--list"
+   ],
+   "queries": 1,
+   "failed": 1,
+   "codes": [
+    "E2002"
+   ],
+   "all_codes": [
+    [
+     "E2002"
+    ]
+   ],
+   "outside": false
+  }
+ ]
+}

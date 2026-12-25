@@ -1,0 +1,362 @@
+// The controls of `std/ui/kit.vow` and the rules of `std/ui/draw.vow` on the stage: each with the keys only, as somebody without a pointer uses it.
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+
+type Model : Own {
+  model(
+    boat: i64, stay: i64, tone: i64, page: i64, wide: valid.Within(10, 20), port: Str,
+    day: option.Option(calendar.Date), tree: i64, line: i64, said: Str, dialog: Bool, n: i64
+  ),
+}
+
+type Msg {
+  boat(i: i64),
+  stay(i: i64),
+  tone(i: i64),
+  page(i: i64),
+  wide,
+  port,
+  pick(i: i64),
+  day(x: calendar.Date),
+  line(i: i64),
+  flip(i: i64),
+  say(i: i64),
+  open,
+  close,
+  next,
+}
+
+fn free(s: Model) -> Unit {
+  match s {
+    model(boat, stay, tone, page, wide, port, day, tree, line, said, dialog, n) => {
+      Str.drop(port);
+      Str.drop(said)
+    },
+  }
+}
+
+fn boat_name(i: i64) -> Str {
+  match i {
+    0 => "Ketch",
+    1 => "Sloop",
+    2 => "Yawl",
+    _ => "Barge",
+  }
+}
+fn port_name(i: i64) -> Str {
+  match i {
+    0 => "Aabenraa",
+    1 => "Marstal",
+    2 => "Svaneke",
+    _ => "Ærøskøbing",
+  }
+}
+fn stay_name(i: i64) -> Str {
+  match i {
+    0 => "A night",
+    1 => "A week",
+    _ => "A season",
+  }
+}
+fn page_name(i: i64) -> Str {
+  match i {
+    0 => "Berths",
+    1 => "Visits",
+    _ => "Piers",
+  }
+}
+fn said(i: i64) -> Str {
+  match i {
+    0 => "nothing",
+    1 => "copied",
+    2 => "moved",
+    _ => "gone",
+  }
+}
+
+proc start() -> ui.Step(Model, Msg) {
+  ui.done(
+    Model.model(
+      1, 0, 0, 0, valid.Within.within(12), "", option.Option.none(), 0, -1, said(0), false, 0
+    ),
+  )
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match s {
+    model(boat, stay, tone, page, wide, port, day, tree, line, words, dialog, n) => {
+      let done = fn(
+        boat: i64, stay: i64, tone: i64, page: i64, tree: i64, line: i64, dialog: Bool, n: i64,
+        port: Str, words: Str, day: option.Option(calendar.Date)
+      ) => ui.done(
+        Model, Msg, Model.model(
+          boat, stay, tone, page, match m {
+            wide => kit.slid(10, 20, input, wide, 1),
+            _ => wide,
+          },
+          port, day, tree, line, words, dialog, n
+        ),
+      );
+      match m {
+        boat(i) => done(i, stay, tone, page, tree, line, dialog, n, port, words, day),
+        stay(i) => done(boat, i, tone, page, tree, line, dialog, n, port, words, day),
+        tone(i) => done(boat, stay, i, page, tree, line, dialog, n, port, words, day),
+        page(i) => done(boat, stay, tone, i, tree, line, dialog, n, port, words, day),
+        wide => done(boat, stay, tone, page, tree, line, dialog, n, port, words, day),
+        port => {
+          Str.drop(port);
+          done(boat, stay, tone, page, tree, line, dialog, n, Str.clone(input.text), words, day)
+        },
+        pick(i) => {
+          Str.drop(port);
+          done(boat, stay, tone, page, tree, line, dialog, n, port_name(i), words, day)
+        },
+        day(x) => done(
+          boat, stay, tone, page, tree, line, dialog, n, port, words, option.Option.some(x)
+        ),
+        line(i) => done(boat, stay, tone, page, tree, i, dialog, n, port, words, day),
+        flip(i) => done(boat, stay, tone, page, 1 - tree, line, dialog, n, port, words, day),
+        say(i) => {
+          Str.drop(words);
+          done(boat, stay, tone, page, tree, line, dialog, n, port, said(i), day)
+        },
+        open => done(boat, stay, tone, page, tree, line, true, n, port, words, day),
+        close => done(boat, stay, tone, page, tree, line, false, n, port, words, day),
+        next => done(boat, stay, tone, page, tree, line, dialog, n + 1, port, words, day),
+      }
+    },
+  }
+}
+
+fn a_menu(d: draw.Draw(Msg), id: Str, name: Str) -> draw.Draw(Msg) {
+  let d = kit.menu(
+    d, id, fn(d) => kit.button_tag(d, kit.Kind.plain), fn(d) => draw.show(d, name), fn(d, open) => {
+      let d = kit.entry(d, open, "Copy", "", Msg.say(1));
+      let d = kit.entry(d, open, "Move", "", Msg.say(2));
+      kit.entry(kit.divider(d), open, "Remove", "", Msg.say(3))
+    },
+  );
+  Str.drop(name);
+  d
+}
+
+fn numbers(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) decreases 3 - i {
+  if 0 <= i && i < 3 { numbers(vec.push(v, i), i + 1) } else { v }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let d = draw.within(
+    draw.on_key(draw.open(d, draw.Role.main, look.col(8)), "Ctrl+n", Msg.next), fn(d) => {
+      let d = kit.select(
+        d, kit.asks("boat", "Boat"), 4, fn(i) => boat_name(i), s.boat, fn(x) => Msg.boat(x.i)
+      );
+      let d = kit.combobox(
+        d, kit.asks("port", "Port"), s.port, Msg.port, 4, fn(i) => port_name(i),
+        fn(x) => Msg.pick(x.i)
+      );
+      let d = kit.radios(
+        d, kit.asks("stay", "Stay"), 3, fn(i) => stay_name(i), s.stay, fn(x) => Msg.stay(x.i)
+      );
+      let d = kit.slider(
+        d, kit.asks("wide", "Width"), 10, 20, s.wide, $"{valid.number(s.wide)} m", Msg.wide
+      );
+      let d = kit.date(
+        d, kit.asks("day", "Day"), s.day, calendar.Date.date(2024, 2, 28), fn(x) => Msg.day(x.date)
+      );
+      let d = a_menu(d, "do", "Do");
+      let d = draw.text(d, $"It was {s.said}. ");
+      let d = kit.tree(
+        d, "Places", 3,
+        fn(i) => if i == 0 {
+          if s.tree == 1 { kit.Node.open(1) } else { kit.Node.shut(1) }
+        } else {
+          kit.Node.leaf(2)
+        },
+        fn(i) => boat_name(i), s.line, fn(x) => Msg.line(x.i), fn(x) => Msg.flip(x.i)
+      );
+      let d = kit.button(d, kit.Kind.main, "Ask", Msg.open);
+      kit.tabs(
+        d, "pages", "Pages", 3, fn(i) => page_name(i), s.page, fn(x) => Msg.page(x.i), fn(d) => {
+          // Two lists with the same keys and stamps, of which one or both are there, and a text right after them.
+          let v = numbers(vec.new(), 0);
+          let d = if i64.rem(s.n, 2) == 0 {
+            draw.each(
+              d, "first", v, fn(ref k) => k, fn(i, ref k) => 0,
+              fn(d, i, ref k) => draw.box(d, look.plain(), fn(d) => draw.text(d, $"first {k}"))
+            )
+          } else {
+            d
+          };
+          let d = draw.each(
+            d, "second", v, fn(ref k) => k, fn(i, ref k) => 0,
+            fn(d, i, ref k) => draw.box(d, look.plain(), fn(d) => draw.text(d, $"second {k}"))
+          );
+          vec.drop(v);
+          let d = draw.part(d, "part", 0, fn(d) => draw.text(d, "in a part"));
+          let d = draw.part(d, "other", 0, fn(d) => draw.text(d, "in another"));
+          draw.text(d, $"after both {s.n}")
+        },
+      )
+    },
+  );
+  if s.dialog {
+    kit.dialog(
+      d, "sure", "Is it so?", Msg.close,
+      fn(d) => a_menu(kit.button(d, kit.Kind.plain, "It is", Msg.close), "how", "How")
+    )
+  } else {
+    d
+  }
+}
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+proc begun() -> stage.Stage(Model, Msg) { stage.begin(start(), show) }
+proc end(s: stage.Stage(Model, Msg)) -> Bool { stage.end(s, fn(s) => free(s)) }
+
+// Presses the keys, which have a space between them; `Space` is the space bar.
+proc keys(s: stage.Stage(Model, Msg), all: Str) -> stage.Stage(Model, Msg) {
+  let s = loop (s: stage.Stage(Model, Msg) = s, i: i64 = 0) -> stage.Stage(Model, Msg) {
+    if i < Str.len(all) {
+      let to = option.or(text.find_byte(all, ' ', i), Str.len(all));
+      let key = text.slice(all, i, to);
+      let space = "Space";
+      let is = Str.eq(key, space);
+      Str.drop(space);
+      let key = if is {
+        Str.drop(key);
+        " "
+      } else {
+        key
+      };
+      continue(act(s, stage.key(key)), to + 1)
+    } else {
+      break(s)
+    }
+  };
+  Str.drop(all);
+  s
+}
+
+proc test.a_select_opens_moves_and_chooses() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.button, "Boat: Sloop"));
+  let s = act(s, stage.misses(draw.Role.choice, "Yawl"));
+  let s = keys(s, "ArrowDown ArrowDown Enter");
+  let s = act(s, stage.sees(draw.Role.button, "Boat: Yawl"));
+  let s = act(s, stage.misses(draw.Role.choice, "Yawl"));
+  // Escape leaves what was chosen, and the focus where it was.
+  let s = keys(s, "Enter End Escape");
+  let s = act(s, stage.sees(draw.Role.button, "Boat: Yawl"));
+  let s = keys(s, "Enter End Enter");
+  end(act(s, stage.sees(draw.Role.button, "Boat: Barge")))
+}
+
+proc test.a_combobox_finds_what_is_typed() -> Bool {
+  let s = act(begun(), stage.write("Port", "a"));
+  let s = act(s, stage.sees(draw.Role.choice, "Marstal"));
+  let s = act(s, stage.write("Port", "sv"));
+  let s = act(s, stage.misses(draw.Role.choice, "Marstal"));
+  let s = keys(s, "ArrowDown Enter");
+  let s = act(s, stage.misses(draw.Role.choice, "Svaneke"));
+  // Text that is on no line stays what was typed.
+  let s = act(s, stage.write("Port", "Oslo"));
+  end(keys(s, "Escape Tab"))
+}
+
+proc test.arrow_keys_choose_a_radio_button_and_go_round() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.radio, "A night"));
+  let s = keys(s, "ArrowUp");
+  let s = act(s, stage.focus(draw.Role.radio, "A season"));
+  let s = keys(s, "ArrowDown ArrowDown Tab");
+  // Tab left the group at once: the keys are now those of the slider.
+  let s = keys(s, "ArrowRight");
+  end(act(s, stage.reads("13 m")))
+}
+
+proc test.a_slider_stays_between_its_ends() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.slider, "Width"));
+  let s = act(keys(s, "End"), stage.reads("20 m"));
+  let s = act(keys(s, "ArrowRight ArrowUp PageUp"), stage.reads("20 m"));
+  let s = act(keys(s, "Home ArrowLeft"), stage.reads("10 m"));
+  end(act(keys(s, "ArrowUp"), stage.reads("11 m")))
+}
+
+proc test.a_day_is_chosen_across_the_end_of_february() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.button, "Day"));
+  let s = keys(s, "Enter ArrowRight ArrowRight Enter");
+  // 2024 has a 29 February.
+  let s = act(s, stage.reads("1 March 2024"));
+  let s = keys(s, "Enter PageUp Enter");
+  let s = act(s, stage.reads("1 February 2024"));
+  // The last day of a shorter month, and the focus goes there again when the box of that day stands where one before stood.
+  let s = act(
+    keys(
+      s, "Enter PageUp ArrowDown ArrowDown ArrowDown ArrowDown ArrowRight ArrowRight PageDown Enter"
+    ),
+    stage.reads("29 February 2024")
+  );
+  end(act(keys(s, "Enter PageUp ArrowLeft PageUp Enter"), stage.reads("28 December 2023")))
+}
+
+proc test.a_menu_gives_the_focus_back() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.button, "Do"));
+  let s = keys(s, "Enter ArrowDown Enter");
+  let s = act(s, stage.reads("It was moved."));
+  let s = act(s, stage.misses(draw.Role.entry, "Move"));
+  let s = keys(s, "Enter Escape");
+  let s = act(s, stage.misses(draw.Role.entry, "Move"));
+  let s = keys(s, "Enter End Enter");
+  end(act(s, stage.reads("It was gone.")))
+}
+
+proc test.a_menu_in_a_dialog() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.button, "Ask"));
+  let s = act(s, stage.focus(draw.Role.button, "How"));
+  let s = keys(s, "Enter Enter");
+  let s = act(s, stage.reads("It was copied."));
+  // The first Escape is for the menu, the second one for the dialog.
+  let s = keys(s, "Enter Escape");
+  let s = act(s, stage.sees(draw.Role.dialog, "Is it so?"));
+  let s = keys(s, "Escape");
+  let s = act(s, stage.misses(draw.Role.dialog, "Is it so?"));
+  let s = keys(s, "Enter");
+  end(act(s, stage.sees(draw.Role.dialog, "Is it so?")))
+}
+
+proc test.a_tree_opens_and_shuts() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.branch, "Ketch"));
+  let s = act(keys(s, "ArrowRight"), stage.sees(draw.Role.branch, "Sloop"));
+  let s = keys(s, "ArrowRight ArrowDown ArrowLeft ArrowLeft");
+  end(act(s, stage.misses(draw.Role.branch, "Sloop")))
+}
+
+proc test.lists_with_the_same_keys_stay_apart() -> Bool {
+  let s = act(
+    begun(), stage.reads("first 2 second 0 second 1 second 2 in a part in another after both 0")
+  );
+  let s = act(
+    keys(s, "Ctrl+n"),
+    stage.reads("Piers second 0 second 1 second 2 in a part in another after both 1")
+  );
+  let s = act(
+    keys(s, "Ctrl+n"),
+    stage.reads(
+      "first 0 first 1 first 2 second 0 second 1 second 2 in a part in another after both 2"
+    ),
+  );
+  end(s)
+}
+
+proc test.tabs_show_what_the_keys_lead_to() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.tab, "Berths"));
+  let s = act(keys(s, "ArrowLeft"), stage.sees(draw.Role.panel, "Piers"));
+  end(act(keys(s, "Home ArrowRight"), stage.sees(draw.Role.panel, "Visits")))
+}
+
+proc test.a_press_that_does_nothing_is_said() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.main, ""));
+  !end(s)
+}
+
+proc main() {}

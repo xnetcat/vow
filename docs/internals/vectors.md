@@ -134,6 +134,8 @@ program sets. Only the second has registers of 32 bytes; elsewhere a `V256` is t
 
 The upper halves of the registers have to be cleared (`vzeroupper`) before code that uses SSE encodings. `x86opt/upper.rs` does that
 where the last value of 32 bytes has ended, not at every call and return, so a function that uses them in one branch pays there only.
+Behind the clearing, and in blocks without such values, registers are copied 16 bytes at a time: a copy of 32 may count as writing the
+upper halves again.
 
 A load gets its proof in the front end and loses it there: the back end sees an address, and knows only that all 16 or 32 bytes may be read.
 

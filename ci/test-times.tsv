@@ -38,6 +38,7 @@ vow-recheck:test:types	51
 vow-backend:test:shapes	48
 vow-backend:test:limits	46
 vow-recheck:test:timing	46
+vow-cli:test:kit	43
 vow-backend:test:pressure	39
 vow-backend:test:fours	38
 vow-cli:test:tasks	37

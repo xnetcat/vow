@@ -3,7 +3,9 @@
 
 import "std/random.vow";
 import "press/agents.vow";
+import "press/examples.vow";
 import "press/find.vow";
+import "press/start.vow";
 
 // Whether `got`, which is freed, is `want`. Shows both when it is not.
 proc press.is(got: Str, want: Str) -> Bool {
@@ -329,6 +331,25 @@ proc test.long_code_may_break_behind_a_choice() -> Bool {
   )
 }
 
+// On a phone the cells of a row stand below each other, and say which column they are from. Two columns need no names.
+proc test.a_cell_knows_its_column() -> Bool {
+  let three = press.html_of("|a|b & c||\n|-|-:|-|\n|`1`|2|3|\n", "", "");
+  let two = press.html_of("|a|b|\n|-|-|\n|1|2|\n", "", "");
+  let no_names = !option.is_some(text.find(two, "data-head", 0));
+  Str.drop(two);
+  press.is(
+    three,
+    "<div class=\"table\"><table>\n<thead>\n<tr><th>a</th><th align=\"right\">b &amp; c</th><th></th></tr>\n</thead>\n<tbody>\n<tr><td><code>1</code></td><td align=\"right\" data-head=\"b &amp; c\">2</td><td>3</td></tr>\n</tbody>\n</table></div>\n",
+  ) && no_names
+}
+
+proc test.a_table_with_many_columns_stays_one() -> Bool {
+  press.is(
+    press.html_of("|a|b|c|d|e|\n|-|-|-|-|-|\n", "", ""),
+    "<div class=\"table\"><table class=\"many\">\n<thead>\n<tr><th>a</th><th>b</th><th>c</th><th>d</th><th>e</th></tr>\n</thead>\n</table></div>\n",
+  )
+}
+
 proc test.what_is_for_the_tests_is_not_shown() -> Bool {
   press.is(
     press.shown("// fails: test.a\nproc test.a() -> Bool { false }\n"),
@@ -339,6 +360,13 @@ proc test.what_is_for_the_tests_is_not_shown() -> Bool {
 // The fakes hold their state in shared cells, which need threads.
 proc test.a_program_with_fakes_is_not_run_in_a_page() -> Bool {
   press.is(press.use_of("import \"std/fake.vow\";\nproc main() { }\n"), "native")
+    && press.is(
+      press.use_of("import \"std/io.vow\";\nproc main() { let ok(s) = io.read_stdin(); }\n"),
+      "native"
+    )
+    && press.is(
+      press.use_of("import \"std/io.vow\";\nproc main() { io.eprint_line(\"a\"); }\n"), "run"
+    )
 }
 
 // A file of messages that cannot be read is an error, not a file without messages.
@@ -377,4 +405,92 @@ proc test.the_search_knows_all_columns() -> Bool {
     ),
     "Title|About.|page.html\nOne||page.html#one\nx|two; fake.x|page.html#one\ny|two; fake.x|page.html#one\nz|three|page.html#one\n",
   )
+}
+
+// ----- What stands around a page -----
+
+// The list of the pages with the page `current` open, without the links.
+proc press.tree_of(current: i64) -> Str {
+  let x = press.sample();
+  let prefix = "../";
+  let all = press.tree(x.pages, prefix, current);
+  Str.drop(prefix);
+  press.Plan.free(x);
+  all
+}
+
+proc test.the_group_of_the_page_is_open() -> Bool {
+  press.is(
+    press.tree_of(2),
+    "<details><summary>G</summary>\n<ul><li><a href=\"../rules.html\">The rules</a></li>\n<li><a href=\"../long.html\">Long names</a></li>\n</ul></details>\n<details open><summary>H</summary>\n<ul><li><a href=\"../uses.html\" aria-current=\"page\">Uses</a></li>\n</ul></details>",
+  )
+}
+
+proc test.all_groups_are_open_where_no_page_is() -> Bool {
+  let all = press.tree_of(-1);
+  let ok = !option.is_some(text.find(all, "<details>", 0))
+    && !option.is_some(text.find(all, "aria-current", 0));
+  Str.drop(all);
+  ok
+}
+
+// ----- The start page -----
+
+proc press.excerpt_of(ref s: Str, ref start: Str) -> Str {
+  let painted = press.push_painted("", s);
+  let out = press.excerpt(s, painted, start);
+  Str.drop(painted);
+  let plain = press.unpainted(out);
+  Str.drop(out);
+  plain
+}
+
+proc test.an_excerpt_is_one_declaration() -> Bool {
+  let s = "fn a() -> i64 { 1 }\n\n// Two.\nfn b(x: i64) -> i64 {\n  if x < 2 { x } else {\n    2 }\n}\n\nfn c() -> i64 { 3 }\n";
+  let one = press.is(press.excerpt_of(s, "fn a"), "fn a() -> i64 { 1 }");
+  let two = press.is(
+    press.excerpt_of(s, "// Two"),
+    "// Two.\nfn b(x: i64) -> i64 {\n  if x < 2 { x } else {\n    2 }\n}"
+  );
+  let none = press.is(press.excerpt_of(s, "fn d"), "");
+  Str.drop(s);
+  one && two && none
+}
+
+proc press.start_of(template: Str) -> Str {
+  let x = press.Site.site("target/tmp", 0, 0, vec.new());
+  let shown(x, html) = press.with_programs(x, template);
+  Str.drop(template);
+  let out = $"{html}{vec.len(x.wrong)}";
+  press.Site.free(x);
+  Str.drop(html);
+  out
+}
+
+proc test.a_program_that_is_not_there_is_an_error() -> Bool {
+  press.is(press.start_of("a {{version}}"), "a {{version}}0")
+    && press.is(press.start_of("a{{program no.vow}}b"), "ab1")
+    && press.is(press.start_of("a{{program sum.vow fn nothing}}b"), "ab1")
+}
+
+// ----- The examples of the playground -----
+
+proc press.faults(list: Str) -> Str {
+  let examples(all, wrong) = press.read_examples(list);
+  Str.drop(list);
+  vec.free_all(all, press.Example.free);
+  let out = if 0 < vec.len(wrong) { Str.clone(wrong[0]) } else { "" };
+  vec.free_all(wrong, Str.drop);
+  out
+}
+
+proc test.an_example_needs_all_that_the_list_shows() -> Bool {
+  let e = "[[example]]\nid = \"a\"\ngroup = \"G\"\nname = \"N\"\nabout = \"A\"\nfiles = [\"f.vow\"]\n";
+  let twice = press.is(press.faults($"{e}{e}"), "site/examples.toml: two examples are called `a`");
+  let good = press.is(press.faults(e), "");
+  let bare = press.is(
+    press.faults("[[example]]\nid = \"b\"\n"),
+    "site/examples.toml: `b` needs `group`, `name` and `about`"
+  );
+  twice && good && bare
 }
