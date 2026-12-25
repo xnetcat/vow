@@ -23,7 +23,7 @@ fn delivered(old: Item, n: i64) -> Item {
 
 // Takes `n` pieces out, if there are that many.
 proc sell(stock: map.Map(Item), ref name: Str, n: i64) -> map.Map(Item) {
-  let old = map.get(stock, name, Item.item(0, 0));
+  let old = map.get(stock, name, Item.item(price = 0, count = 0));
   if n <= 0 {
     stock
   } else if n <= old.count {
@@ -43,10 +43,10 @@ fn put_on(old: option.Owned(Shelf), ref label: Str) -> Shelf {
 }
 
 proc main() -> i64 {
-  let stock = map.set(map.new(Item), "bolt", Item.item(5, 100));
-  let stock = map.set(stock, "gear", Item.item(1200, 3));
-  let stock = map.update(stock, "nut", Item.item(2, 0), fn(i) => delivered(i, 250));
-  let stock = map.update(stock, "bolt", Item.item(5, 0), fn(i) => delivered(i, 20));
+  let stock = map.set(map.new(Item), "bolt", Item.item(price = 5, count = 100));
+  let stock = map.set(stock, "gear", Item.item(price = 1200, count = 3));
+  let stock = map.update(stock, "nut", Item.item(price = 2, count = 0), fn(i) => delivered(i, 250));
+  let stock = map.update(stock, "bolt", Item.item(price = 5, count = 0), fn(i) => delivered(i, 20));
   let stock = sell(stock, "bolt", 110);
   let stock = sell(stock, "gear", 4);
   let stock = sell(stock, "gear", 3);

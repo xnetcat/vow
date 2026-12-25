@@ -6,7 +6,7 @@ are in the [reference](LANGUAGE.md#11-diagnostics).
 ## E0100: something the grammar does not allow
 
 The parser says what it expected at that place. Often it is syntax of another language: Vow has no `return`, no
-`while` and no `for`, no assignment, and `if` always has an `else` when its value is used.
+`while`, no assignment, and `if` always has an `else` when its value is used.
 
 ```vow-error
 // expect: E0100
@@ -214,7 +214,7 @@ or the caller has to rule it out:
 fn first(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] }
 ```
 
-In a loop the missing fact is mostly one about a loop variable: add it as an invariant, `loop (i: i64 = 0) -> R where 0 <= i`.
+In a loop the missing fact is mostly one about a loop variable. `for i in 0..n` knows `0 <= i` and `i < n`. Any other is an invariant, and a `loop` knows only these: `loop (i: i64 = 0) -> R where 0 <= i`.
 
 When the numbers are huge, a sum left the range of an `i64` and came out negative. Here `i + 2` does, for the last numbers there are:
 
@@ -431,9 +431,11 @@ loop:
 
 ```vow
 proc dots(n: i64) -> Str {
-  loop (i: i64 = 0, out: Str = "") -> Str { if i < n { continue(i + 1, Str.push(out, '.')) } else { break(out) } }
+  for i in 0..n with out: Str = "" { Str.push(out, '.') }
 }
 ```
+
+Only the value of a `break(..)` may use up something from outside, because the body does not run again after it.
 
 ## E2509: a function value that uses up an owned value
 

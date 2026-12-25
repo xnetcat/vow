@@ -150,7 +150,8 @@ fn what_was_proved_follows_the_text() {
     let said = check(&mut play, &format!("{short}fn wrong() -> i64 {{ low(9) }}\n"));
     let message = text(list(said.get("diagnostics"))[0].get("message"));
     assert!(message.contains("could not prove `n < 9`, argument 3 of `low`, which was left out"), "{message}");
-    // What is derived is not in the text.
+    // How a table is made of its elements, and what is derived, is not in the text.
+    assert_eq!(proved(&mut play, "import \"std/vec.vow\";\nconst T: vec.Table(i64, _) = [1, 2, 3];\n"), []);
     assert_eq!(proved(&mut play, "type Color { red, green } derive(eq, show)\n"), []);
 }
 
