@@ -44,7 +44,7 @@
 //! `brk` has nothing else there. A library is in a process that uses such addresses itself: there everything is as
 //! far from its place here as the base of the segment register `gs` says, see `x86c.rs`.) Its size and the reserved and committed byte counts live
 //! in a small writable segment just below. The range asks for huge pages, which the
-//! kernel uses once the heap has grown past 2 MiB.
+//! kernel uses once the heap has grown past 2 MiB, until `large.rs` sees that there are none.
 //!
 //! With `Options::bounds_checks` each access first compares its address with the size in
 //! that segment, unless the address is a constant in the initial memory or an equal check
