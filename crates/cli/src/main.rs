@@ -57,6 +57,8 @@ struct Args {
     loader: bool,
     /// For Linux: with the functions, for `perf` and `gdb`.
     symbols: bool,
+    /// The program is a page, which gets a window.
+    window: bool,
     /// Not a program, but a library for C.
     emit: Option<library::Kind>,
     target: Option<Target>,
@@ -108,6 +110,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         stoppable: false,
         loader: false,
         symbols: false,
+        window: false,
         emit: None,
         target: None,
         out: None,
@@ -135,6 +138,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                 });
             }
             "--threads" if cmd == Cmd::Build => args.threads = true,
+            "--window" => args.window = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
             "--symbols" if cmd == Cmd::Build => args.symbols = true,
             "--small" if cmd == Cmd::Build => args.small = true,
@@ -220,6 +224,12 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if args.symbols && args.emit.is_some() {
         return Err("--symbols is for a program, and --emit makes a library".into());
     }
+    if args.symbols && args.window {
+        return Err("--symbols is for a program without --window".into());
+    }
+    if args.window && args.emit.is_some() {
+        return Err("--window makes a program, and --emit a library".into());
+    }
     if web {
         args.site = Some(site);
     } else if let Some(o) = only_web {
@@ -266,6 +276,11 @@ fn run() -> ExitCode {
             complain!("vow: `vow build` takes a file; `vow run` and `vow check` take an address");
             return ExitCode::from(2);
         }
+        // A window can do more than `effects` says of the procs of a program, so a stranger gets none.
+        if args.window {
+            complain!("vow: --window takes a file, not an address");
+            return ExitCode::from(2);
+        }
         match remote::program(&args.file) {
             Ok(p) => Some(p),
             Err(e) => {
@@ -277,7 +292,20 @@ fn run() -> ExitCode {
         None
     };
     let loaded = match &far {
-        None => load::load(&args.file, None, FIRST_USER_FILE),
+        None if args.window => {
+            let target = args.target.or(Target::host());
+            let Some(host) = target.and_then(vow_cli::window_host) else {
+                complain!("vow: --window is for macOS and Linux, not for {}", target.map_or("this machine", |t| t.name()));
+                return ExitCode::from(2);
+            };
+            let name = Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            load::load_window(&args.file, FIRST_USER_FILE, host, &name)
+        }
+        // Only `check` may read the library's own modules for windows.
+        None => match args.cmd {
+            Cmd::Check => load::load_to_read(&args.file, None, FIRST_USER_FILE, &|_| None),
+            Cmd::Build | Cmd::Run => load::load(&args.file, None, FIRST_USER_FILE),
+        },
         Some(p) => String::from_utf8(p.text.clone())
             .map(|text| load::load_far(&p.address, text, FIRST_USER_FILE))
             .map_err(|_| load::RootError::NotUtf8),
@@ -308,7 +336,10 @@ fn run() -> ExitCode {
     }
     // Nothing of it stays here, so its proofs are not kept.
     let args = Args { no_cache: args.no_cache || far.is_some(), ..args };
-    let checked = check_loaded(checker(&args), &loaded);
+    let mut checked = check_loaded(checker(&args), &loaded);
+    if args.window {
+        web::explain_window(&mut checked, &loaded);
+    }
     if let Some(remote::Program { address, digest, .. }) = far.filter(|_| checked.ok()) {
         let reached = Effects::new(&checked, &loaded).reach(&["main".into()], &|_, _| false);
         complain!("vow: {address} (SHA-256 {digest}) reaches: {}", reached.kinds().words());
@@ -489,9 +520,12 @@ fn options(args: &Args) -> vow_backend::Options {
     vow_backend::Options { optimize: !args.no_opt, vectors, threads, small, stoppable, ..Default::default() }
 }
 
-fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+fn compile(args: &Args, c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if !c.ok() {
         return Err(c.diags.clone());
+    }
+    if args.window {
+        return vow_cli::build_window(c, target, options);
     }
     build(c, target, options)
 }
@@ -512,7 +546,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     } else if args.symbols {
         build_with_symbols(c, target, &options(args), false).map(|b| (b.file(), Vec::new()))
     } else {
-        compile(c, target, &options(args)).map(|bytes| {
+        compile(args, c, target, &options(args)).map(|bytes| {
             let loader = args.loader.then(|| web::loader(&bytes, &stem, &vow_lower::interface(c.checker.env())));
             (bytes, loader.unwrap_or_default())
         })
@@ -648,7 +682,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
         return ExitCode::from(RUN_NOT_STARTED);
     };
     let options = vow_backend::Options { deletes_itself: true, ..options(args) };
-    let bytes = match compile(c, target, &options) {
+    let bytes = match compile(args, c, target, &options) {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);

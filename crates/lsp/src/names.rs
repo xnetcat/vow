@@ -397,6 +397,9 @@ impl Names {
 
     /// What `u` says if it is one of the words that only `extern "C"` knows, such as `c.int`.
     pub fn c_word(&self, u: &Use) -> Option<&'static str> {
+        if u.kind != (UseKind::Path { variable: None }) {
+            return None;
+        }
         let word = vow_syntax::C_WORDS.iter().find(|w| w.0 == u.path)?;
         self.item_at(u.at().start).is_some_and(|i| self.is_c(i)).then_some(word.1)
     }
@@ -1203,13 +1206,21 @@ impl Scan<'_> {
             UseKind::Path { .. } => {
                 let first = path.split('.').next().unwrap_or_default();
                 let variable = self.visible.iter().rev().copied().find(|b| self.out.binders[*b].name == first);
-                UseKind::Path { variable }
+                UseKind::Path { variable: variable.filter(|_| !self.is_type_of_c(&path)) }
             }
             k => k,
         };
         if path != "_" {
             self.out.uses.push(Use { kind, path, parts });
         }
+    }
+
+    /// Whether `path` is a word such as `c.int` in the types of an `extern "C"` declaration, where no variable called `c` hides it.
+    fn is_type_of_c(&self, path: &str) -> bool {
+        let item = &self.out.items[self.item];
+        vow_syntax::C_WORDS.iter().any(|w| w.0 == path)
+            && of_c(self.tokens, item)
+            && self.out.wheres.last().is_none_or(|w| w.start < item.span.start)
     }
 
     fn field(&mut self) {

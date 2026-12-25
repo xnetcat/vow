@@ -40,6 +40,20 @@ pub const STD_PATH: &str = "<std>/std.vow";
 /// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
 /// declarations allowed and checked before every program.
 pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The modules that show a page in a window (`vow run --window`), which no program can import: they call the system.
+pub static WINDOW_MODULES: &[(&str, &str)] = &[
+    ("ui/window.vow", include_str!("../../../std/ui/window.vow")),
+    ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
+    ("ui/macread.vow", include_str!("../../../std/ui/macread.vow")),
+    ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
+    ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
+    ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
+    ("ui/keymap.vow", include_str!("../../../std/ui/keymap.vow")),
+    ("ui/desk.vow", include_str!("../../../std/ui/desk.vow")),
+    ("ui/x11.vow", include_str!("../../../std/ui/x11.vow")),
+    ("ui/wayland.vow", include_str!("../../../std/ui/wayland.vow")),
+    ("ui/linux.vow", include_str!("../../../std/ui/linux.vow")),
+];
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
 /// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
@@ -77,6 +91,17 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("ui/valid.vow", include_str!("../../../std/ui/valid.vow")),
     ("ui/kit.vow", include_str!("../../../std/ui/kit.vow")),
     ("ui/chart.vow", include_str!("../../../std/ui/chart.vow")),
+    ("ui/layout.vow", include_str!("../../../std/ui/layout.vow")),
+    ("ui/paint.vow", include_str!("../../../std/ui/paint.vow")),
+    ("ui/built.vow", include_str!("../../../std/ui/built.vow")),
+    ("ui/truetype.vow", include_str!("../../../std/ui/truetype.vow")),
+    ("ui/face.vow", include_str!("../../../std/ui/face.vow")),
+    ("ui/edit.vow", include_str!("../../../std/ui/edit.vow")),
+    ("ui/view.vow", include_str!("../../../std/ui/view.vow")),
+    ("ui/picture.vow", include_str!("../../../std/ui/picture.vow")),
+    ("ui/fonts.vow", include_str!("../../../std/ui/fonts.vow")),
+    ("ui/shell.vow", include_str!("../../../std/ui/shell.vow")),
+    ("ui/reader.vow", include_str!("../../../std/ui/reader.vow")),
     ("ui/stage.vow", include_str!("../../../std/ui/stage.vow")),
     ("ui/dom.vow", include_str!("../../../std/ui/dom.vow")),
     ("json.vow", include_str!("../../../std/json.vow")),
@@ -776,6 +801,20 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     }
     let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
     emit(checked, program, target, options)
+}
+
+/// The module that opens windows on `target`.
+pub fn window_host(target: Target) -> Option<&'static str> {
+    match target {
+        Target::MacosArm64 | Target::MacosX86_64 => Some("ui/mac.vow"),
+        Target::LinuxX86_64 | Target::LinuxArm64 => Some("ui/linux.vow"),
+        _ => None,
+    }
+}
+
+/// Builds the program that shows a page in a window, from what [`load::load_window`] gave.
+pub fn build_window(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    build_test(checked, target, load::WINDOW_START, (0, 1), options)
 }
 
 /// [`build`] for [`Target::Wasm`], which uses nothing of the other targets.

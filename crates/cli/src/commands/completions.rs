@@ -5,7 +5,7 @@ use super::Failure;
 use crate::say;
 
 const SHELLS: &str = "bash, zsh or fish";
-const TARGETS: &str = "wasm linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 web";
+const TARGETS: &str = "wasm wasi component linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 web";
 const KINDS: &str = "obj lib shared";
 const HELP: &str = "help";
 
@@ -149,4 +149,13 @@ pub fn completions(argv: &[String]) -> Result<u8, Failure> {
     };
     say!("{}", text.trim_end());
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_target_is_offered() {
+        let names: Vec<&str> = crate::Target::ALL.iter().map(|(n, _)| *n).chain(["web"]).collect();
+        assert_eq!(super::TARGETS.split(' ').collect::<Vec<_>>(), names);
+    }
 }

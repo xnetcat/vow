@@ -68,7 +68,7 @@ jobs:
           package-manager-cache: false
       - name: Tools for the tests
         run: |
-          command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+          command -v strace && command -v Xvfb && command -v weston || { sudo apt-get update && sudo apt-get install -y strace xvfb weston; }
           # What the library is compared with. The other platforms leave out what they do not have.
           python3 ci/data_test.py --peers || {
             sudo apt-get update
@@ -77,7 +77,7 @@ jobs:
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,browser,peers
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,Xvfb,weston,browser,peers
 
   # Modules for WASI and components in a host that is not made of JavaScript.
   wasmtime:
@@ -200,10 +200,10 @@ jobs:
           node-version: 22
           package-manager-cache: false
       # The encoder of ARM64 is compared with clang, the files are read by llvm-objdump and
-      # readelf, and strace counts system calls.
+      # readelf, strace counts system calls, and windows open in Xvfb and Weston.
       - name: Tools for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang llvm strace
+        run: sudo apt-get update && sudo apt-get install -y clang llvm strace xvfb weston
       # The `openssl` that is there is 1.1.1.
       - name: OpenSSL 3 for the tests of TLS
         if: runner.os == 'macOS'

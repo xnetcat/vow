@@ -54,6 +54,7 @@ vow-lower:test:passing	31
 vow-lower:test:sorting	31
 vow-backend:test:turns	31
 vow-cli:test:v1	30
+vow-cli:test:window	45
 vow-lower:test:shared	30
 vow-cli:test:bench	30
 vow-arith:test:explain	28
@@ -129,3 +130,4 @@ vow-recheck:test:lengths	5
 vow-recheck:test:totality	5
 vow-recheck:test:truth	5
 vow-cli:test:simd_laws	55
+vow-cli:test:view	40

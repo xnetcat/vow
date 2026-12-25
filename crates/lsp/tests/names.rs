@@ -46,7 +46,7 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
             return Ok((decls, globals));
         }
     }
-    let loaded = load::load(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE).expect("the text is given");
+    let loaded = load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given");
     assert!(loaded.diags.is_empty(), "{:?}", loaded.diags);
     globals.run_derives_with(Runner::of(&loaded, || None));
     // A file of the library that is opened by itself is the first one, and `loaded` does not know what it is.
@@ -63,6 +63,21 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
 
 fn hashes(decls: &[Decl]) -> HashMap<String, [u8; 32]> {
     decls.iter().map(|d| (d.name().to_string(), vow_kernel::decl_hash(d, &|n| Some(vow_kernel::sha256(n.as_bytes()))))).collect()
+}
+
+/// A parameter called `c` does not hide `c.int` in the types after it; in the condition it is the parameter.
+#[test]
+fn a_parameter_called_c() {
+    let text = "extern \"C\" proc a.f(c: c.int, d: c.address) -> c.int where 0 <= c = \"m\" \"f\";\nfn g(c: i64) -> i64 { c }\n";
+    let names = Names::of(text.into());
+    let mut seen: Vec<(&str, bool, bool)> = Vec::new();
+    for u in &names.uses {
+        if u.path.split('.').next() == Some("c") {
+            seen.push((&u.path, matches!(u.kind, UseKind::Path { variable: Some(_) }), names.c_word(u).is_some()));
+        }
+    }
+    let word = |w| (w, false, true);
+    assert_eq!(seen, [word("c.int"), word("c.address"), word("c.int"), ("c", true, false), ("c", true, false)]);
 }
 
 /// Every variable of `text` gets a name that nothing else has. The program must stay the same.

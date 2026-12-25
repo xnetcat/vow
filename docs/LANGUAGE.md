@@ -623,6 +623,7 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 | `threads` | `par let`, `spawn` |
 | `input`, `output` | opens the standard input; prints, or opens the standard output or error |
 | `host` | calls an `extern proc`, which can do anything |
+| `window` | has a window (`--window`), which connects to any address for `ui.fetch`, reads and writes files, uses the clipboard and starts other programs, such as the browser for a link |
 
 A program in Vow cannot start other processes. A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
@@ -634,7 +635,7 @@ which each process draws when it starts, does not count.
 reaches any other kind (`E5050`, with the shortest way there). `allow none` allows nothing, and `files` stands for `read-files write-files`.
 What counts is `main` and every `export`, with all that they reach in the library and in dependencies; in a file with neither, every
 proc whose name belongs to the package. An `allow` at the end of a `dep` line limits what the declarations of that dependency reach
-in the same way, for this program; what the program gives to them, such as a proc that prints, is the program's own. The `allow` in the `vow.pkg` of a dependency holds, too, so
+in the same way, for this program; what the program gives to them, such as a proc that prints, is the program's own, and so is `window`: `vow effects --window FILE` shows it. The `allow` in the `vow.pkg` of a dependency holds, too, so
 each can only make it less. A file in no package has no limits, and `vow test` does not look at them: a test may reach more than the program.
 
 ```text
@@ -2131,11 +2132,11 @@ write there can make a program "check", and `--no-cache` checks everything from 
 ## 10. Tools
 
 ```sh
-vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow check FILE [--window] [--json] [--watch] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
-vow run FILE|URL [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
+vow run FILE|URL [--window] [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
          [--watch] [--no-cache] [--no-recheck] [--no-opt]

@@ -73,6 +73,7 @@ const OPTIONS: &[(&str, &str)] = &[
               start of all addresses (such as / when it is shown at several) are options;
               --script gives the browser's side of the program's own `extern proc`s",
     ),
+    ("--window", "--window      a page written with std/ui.vow in a window of its own instead of a browser (docs/UI.md, \"Windows\")"),
     ("--", "-- ARG...     arguments for the program (`env.args` of std/env.vow)"),
     ("--filter", "--filter TEXT      run only the tests with TEXT in their names"),
     ("--exact", "--exact            run only the one with exactly the name of --filter"),
@@ -120,29 +121,29 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--window] [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--json", "--watch", "--no-cache", "--no-recheck"],
+        options: &["--window", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
+        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
   vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "--emit", "web", "--loader", "--threads", "--small", "--stoppable", "symbols", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "--emit", "web", "--window", "--loader", "--threads", "--small", "--stoppable", "symbols", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
         name: "run",
-        usage: "  vow run FILE|URL [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [-- ARG...]",
+        usage: "  vow run FILE|URL [--window] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [-- ARG...]",
         about: "Checks a program, builds it for this machine and starts it. URL is a program of one file at https://.. and may end in
 `#sha256=` and the digest that it must have; what it can reach of the system is said before it starts, as `vow effects` does.
 Exit status: that of the program (main's result, low 8 bits), 125 if it does not check or build, 126 if FILE cannot be read or the executable cannot be written or started.",
-        options: &["--", "--no-opt", "--no-simd", "--cpu", "--no-cache", "--no-recheck"],
+        options: &["--", "--window", "--no-opt", "--no-simd", "--cpu", "--no-cache", "--no-recheck"],
         example: "vow run prog.vow -- input.txt",
     },
     Command {
@@ -244,10 +245,10 @@ meaning; `vow expand` shows the way back. Exit status: 0 done, 1 a file cannot b
     },
     Command {
         name: "effects",
-        usage: "  vow effects FILE [--json]",
+        usage: "  vow effects FILE [--window] [--json]",
         about: "Says what a program reaches of the system (files, the network, the clock, threads, ..), with a shortest way to each,
 and what of it each dependency reaches. `allow` in vow.pkg sets limits that `vow check` and `vow build` enforce.",
-        options: &["--json"],
+        options: &["--window", "--json"],
         example: "vow effects prog.vow",
     },
     Command {

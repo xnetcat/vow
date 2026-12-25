@@ -11,7 +11,7 @@ use vow_lower::{HostType, Interface};
 use crate::codes;
 use crate::files::write_file;
 use crate::json::Json;
-use crate::{Checked, Target};
+use crate::{load, Checked, Target};
 use vow_core::sha256::{hex, Sha256};
 
 /// The custom section that describes the exports of a module to `web/vow.js`.
@@ -206,6 +206,25 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
     let mut module = crate::emit(checked, program, Target::Wasm, &options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
+}
+
+/// Says what a program for a window has to export, where the file that shows it does not fit it.
+pub fn explain_window(checked: &mut Checked, loaded: &load::Loaded) {
+    let own = |d: &Diag| loaded.file(d.span.file).is_some_and(|f| f.path == load::WINDOW_FILE);
+    if !checked.diags.iter().any(own) {
+        return;
+    }
+    checked.diags.retain(|d| !own(d));
+    // Another mistake is reason enough that something is not there.
+    if checked.diags.is_empty() {
+        let d = Diag::new(codes::E_NO_PAGE, Span::NONE, "the program is not a page that a window can show")
+            .note("for a page with the state `S` and the messages `M`, std/ui/dom.vow has the bodies of its three exports:")
+            .note("export proc page.start(data: Str, url: Str) -> dom.Page(S, M) { dom.start(data, url, init) }")
+            .note("export proc page.step(p: dom.Page(S, M), event: Str) -> dom.Page(S, M) { dom.step(p, event, update, show) }")
+            .note("export proc page.stop(p: dom.Page(S, M)) { dom.stop(p, fn(s) => free(s)) }")
+            .note("a page that is written in HTML, with std/ui.vow, needs a browser");
+        checked.diags.push(d);
+    }
 }
 
 /// A page needs its three exports (std/ui.vow), with these parameters and results.
