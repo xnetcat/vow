@@ -80,7 +80,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
 ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
@@ -94,6 +94,7 @@ axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
+bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
@@ -103,8 +104,9 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service` and `needs` are words
-with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `needs` and `bench` are words
+with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -420,7 +422,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
 ### 4.3 Packages
@@ -1790,6 +1792,8 @@ vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-reche
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
          [--watch] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [FILE...] [--filter TEXT] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
 vow effects FILE [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
@@ -1933,6 +1937,37 @@ Below the last line are the steps that lead there, who waits for what and who ha
 fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
 `{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "steps": [{"number", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
+
+### `vow bench`
+
+`bench "name" { .. }` is a declaration that only `vow bench` runs: a proc without a name to call it by. The file has to import
+`std/bench.vow`. The block is one round, whose value is kept so that it is computed. A block that calls `bench.each` or
+`bench.fresh` itself measures what it gives to that call, and what stands around the call is preparation. In a package, only its own files
+have such blocks. [`TOOLS.md`](TOOLS.md) says how it measures and compares, and what `--json` prints.
+
+```vow
+import "std/bench.vow";
+import "std/vec.vow";
+
+proc fill(n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, vec.push(v, i)) } else { break(v) }
+  }
+}
+
+bench "fill 1000" {
+  let v = fill(1000);
+  let n = vec.len(v);
+  vec.drop(v);
+  n
+}
+
+bench "free 1000" {
+  bench.fresh(proc(i) => fill(1000), proc(v) => vec.drop(v));
+}
+
+proc main() {}
+```
 
 ### `vow effects`
 
@@ -2289,6 +2324,7 @@ code is missing here):
 | `E4029` | Fetching a git dependency failed |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
+| `E5100` | The name of a `bench` block that is empty, too long, or has a control character, a quote, a backslash or a backquote |
 
 ## 12. What the language does not have
 

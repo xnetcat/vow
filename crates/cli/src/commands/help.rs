@@ -62,6 +62,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--git", "--git URL     the package in a git repository, at the commit --rev, given in full"),
     ("--list", "--list        the names of the parts, each with when to read it"),
     ("--watch", "--watch       run again after each change of a file, until Ctrl-C"),
+    ("--within", "--within PERCENT   measure until the median is known this well, not to 1 %"),
+    ("--seconds", "--seconds S        the most time for each, not 3 s"),
+    ("--save", "--save DIR         keep the results and the executables in a new directory"),
+    ("--against", "--against DIR      run the executables of an earlier --save in turns with the new ones, and say what is slower"),
     ("--cli", "--cli         a tool for the command line that reads options, files and its input"),
     ("--lib", "--lib         a library alone, with a test over many values"),
     ("--server", "--server      a web server that answers with JSON, and tests of its answers"),
@@ -134,6 +138,17 @@ Exit status: 0 all passed, 1 one failed or a file does not check,
             "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--watch", "--json", "--no-cache", "--no-recheck", "--no-opt",
         ],
         example: "vow test --filter parse",
+    },
+    Command {
+        name: "bench",
+        usage: "  vow bench [FILE...] [--filter TEXT] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json]
+           [--no-cache] [--no-recheck] [--no-opt]
+  vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...",
+        about: "Measures every `bench \"name\" { .. }` of the files, without files those of the package here, or whole programs, which it runs in
+turns. Prints the median, how far it can be off, the range of 80 % of the samples, and the instructions where the system counts them.
+Exit status: 0 measured, 1 one failed, is slower than the one of --against, or a file does not check, 2 usage or IO error.",
+        options: &["--filter", "--within", "--seconds", "--save", "--against", "--json", "--no-cache", "--no-recheck", "--no-opt"],
+        example: "vow bench --filter sort --save before",
     },
     Command {
         name: "fmt",

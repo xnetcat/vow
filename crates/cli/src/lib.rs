@@ -10,6 +10,8 @@ pub mod fmt;
 pub mod host;
 pub use vow_lsp::{disk, json};
 pub mod load;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod measure;
 pub mod pkg;
 pub mod remember;
 pub mod render;
@@ -123,6 +125,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("fake.vow", include_str!("../../../std/fake.vow")),
     ("fake_http.vow", include_str!("../../../std/fake_http.vow")),
     ("gen.vow", include_str!("../../../std/gen.vow")),
+    ("bench.vow", include_str!("../../../std/bench.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
 ];
@@ -453,7 +456,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
 /// may also declare `main` and tests.
 fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag> {
     let first = name.split('.').next().unwrap_or(name);
-    if first == p.name || (!p.dependency && (first == "test" || name == "main")) {
+    if first == p.name || (!p.dependency && (first == "test" || name.starts_with(vow_syntax::BENCH) || name == "main")) {
         return None;
     }
     let d = Diag::new(
@@ -461,7 +464,11 @@ fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag
         span,
         format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
     );
-    Some(if p.dependency && first == "test" { d.note("put tests in a file of their own that other packages do not import") } else { d })
+    Some(if p.dependency && (first == "test" || name.starts_with(vow_syntax::BENCH)) {
+        d.note("put tests and measurements in a file of their own that other packages do not import")
+    } else {
+        d
+    })
 }
 
 fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name: &str, decls: &[Decl]) {

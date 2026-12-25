@@ -409,7 +409,10 @@ fn every_code_is_documented_and_unique() {
     for (code, desc) in codes::ALL {
         assert!(seen.insert(*code), "duplicate code {code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
-        assert!(code.len() == 5 && (code.starts_with("E0") || code.starts_with("E1") || *code == codes::PAR_EARLIER_RESULT));
+        assert!(
+            code.len() == 5
+                && (code.starts_with("E0") || code.starts_with("E1") || [codes::PAR_EARLIER_RESULT, codes::BENCH_NAME].contains(code))
+        );
     }
 }
 
@@ -554,6 +557,20 @@ fn short_form_errors() {
     only("E0100", "fn t(f: proc(x)) -> i64 { 1 }");
 }
 
+#[test]
+fn bench_errors() {
+    let long = "x".repeat(101);
+    for name in ["", "  ", "a`b", "a\\\"b", "a\\\\b", "a\\nb", &long] {
+        only("E5100", &format!("proc bench.each(run: proc(i: i64) -> i64) {{ }} bench \"{name}\" {{ 1 }}"));
+    }
+    // Its own proc for the round, which the library has.
+    only("E1001", "bench \"a\" { 1 }");
+    only("E1003", "proc bench.each(run: proc(i: i64) -> i64) { } bench \"a\" { 1 } bench \"a\" { 2 }");
+    only("E0100", "bench \"a\" 1");
+    // The word is a name elsewhere, and a block never has the name of a proc.
+    ok("proc bench.each(run: proc(i: i64) -> i64) { } proc bench(bench: i64) -> i64 { bench } bench \"each\" { bench(1) }");
+}
+
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";
 
 #[test]
@@ -680,6 +697,7 @@ fn every_code_is_exercised() {
     short_form_errors();
     service_errors();
     service_syntax_and_name_errors();
+    bench_errors();
     // Its places are tested in `tests/hoist.rs`.
     only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");

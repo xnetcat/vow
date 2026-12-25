@@ -113,6 +113,8 @@ pub const GROUP_MEMBER: &str = "E1044";
 pub const GEN_ENDLESS: &str = "E1060";
 /// A parameter of a test for which no value can be made.
 pub const PROPERTY_PARAM: &str = "E1061";
+/// The name of a `bench "..." { .. }` that cannot be one.
+pub const BENCH_NAME: &str = "E5100";
 /// A `}` in a text with values that ends no value.
 pub const TEXT_BRACE: &str = "E1070";
 /// A `where` with something that is not a condition.
@@ -200,4 +202,5 @@ pub const ALL: &[(&str, &str)] = &[
     (TRY_NO_REST, "`e?` where the function cannot be left"),
     (GEN_ENDLESS, "`derive (gen)` for a type without a constructor that a value could end with"),
     (PROPERTY_PARAM, "a parameter of a test for which no value can be made at random"),
+    (BENCH_NAME, "the name of a `bench` block that is empty, too long, or has a control character, a quote or a backslash"),
 ];

@@ -95,6 +95,11 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
     }
 }
 
+/// Lets a process die with this one, however that ends (on macOS, [`Watch`] sees to it).
+pub fn ends_with_us(command: &mut Command) {
+    limit(command, u64::MAX, u64::MAX);
+}
+
 /// What the system lets a new program use of the processor, its data, its stack and its addresses. The size of the
 /// stack decides how deep it can recurse.
 pub fn inherited_limits() -> [u64; 4] {

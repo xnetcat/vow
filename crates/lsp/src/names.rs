@@ -148,6 +148,49 @@ pub struct Match {
     pub covered: Vec<String>,
 }
 
+/// A `let` of one variable, or of none (`_`).
+#[derive(Clone, Debug)]
+pub struct Let {
+    /// Its bytes, with `ghost` and the semicolon.
+    pub whole: Range<usize>,
+    pub ghost: bool,
+    /// The bytes of the name.
+    pub name: Range<usize>,
+    /// The variable, by index in [`Names::binders`].
+    pub binder: Option<usize>,
+    pub value: Range<usize>,
+}
+
+/// `e;`, or the last expression of a block, which is its value.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub whole: Range<usize>,
+    pub value: Range<usize>,
+    /// Whether it is the value of the block.
+    pub last: bool,
+}
+
+/// `if c { .. } else ..`.
+#[derive(Clone, Debug)]
+pub struct If {
+    pub whole: Range<usize>,
+    pub condition: Range<usize>,
+    /// With the braces.
+    pub then: Range<usize>,
+    /// A block with its braces, or another `if`.
+    pub other: Option<Range<usize>>,
+}
+
+/// `loop (..) -> T { .. }`.
+#[derive(Clone, Debug)]
+pub struct Loop {
+    pub whole: Range<usize>,
+    /// From the first variable on.
+    pub inside: Range<usize>,
+    /// With the braces.
+    pub body: Range<usize>,
+}
+
 /// The names of a text.
 pub struct Names {
     pub text: Rc<str>,
@@ -158,6 +201,11 @@ pub struct Names {
     /// In the order of the text.
     pub uses: Vec<Use>,
     pub matches: Vec<Match>,
+    /// What blocks consist of, but for a `let` with a pattern, `par let` and `spawn`.
+    pub lets: Vec<Let>,
+    pub steps: Vec<Step>,
+    pub ifs: Vec<If>,
+    pub loops: Vec<Loop>,
     pub clauses: Vec<Clause>,
     /// The bytes of each `where`.
     pub wheres: Vec<Range<usize>>,
@@ -185,6 +233,10 @@ impl Names {
             binders: Vec::new(),
             uses: Vec::new(),
             matches: Vec::new(),
+            lets: Vec::new(),
+            steps: Vec::new(),
+            ifs: Vec::new(),
+            loops: Vec::new(),
             clauses: Vec::new(),
             wheres: Vec::new(),
             words: Vec::new(),
@@ -202,6 +254,7 @@ impl Names {
                 outline::Kind::Proc => SiteKind::Proc,
                 outline::Kind::Axiom => SiteKind::Axiom,
                 outline::Kind::Service => SiteKind::Service,
+                outline::Kind::Bench => SiteKind::Proc,
             };
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
@@ -323,7 +376,7 @@ impl Names {
     /// The declaration `item` without its body, and a type or a service with what it has.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
-        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc);
+        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
         let mut end = item.span.end;
         let mut depth = 0usize;
         // What follows can be of a form that the server does not know.
@@ -888,7 +941,16 @@ impl Scan<'_> {
                 Tok::Ident(_) if self.word(0, "par") && self.ahead(1) == &Tok::Let => self.par(),
                 Tok::Ident(_) if self.word(0, "spawn") && matches!(self.ahead(1), Tok::Ident(_)) => self.i += 1,
                 Tok::Ghost | Tok::Semi => self.i += 1,
-                _ => self.expr(false),
+                _ => {
+                    let from = self.here();
+                    self.expr(false);
+                    if self.i > start {
+                        let value = from..self.before();
+                        let last = self.tok() == &Tok::RBrace;
+                        let end = if self.tok() == &Tok::Semi { range(&self.tokens[self.i]).end } else { value.end };
+                        self.out.steps.push(Step { whole: from..end, value, last });
+                    }
+                }
             }
             self.i += usize::from(self.i == start);
         }
@@ -912,7 +974,7 @@ impl Scan<'_> {
     }
 
     fn let_(&mut self) {
-        let start = self.here();
+        let (first, start) = (self.i, self.here());
         self.i += 1;
         let mut names = Vec::new();
         let mut role = Role::Variable;
@@ -934,10 +996,23 @@ impl Scan<'_> {
             self.arms(&mut covered);
             arms = open..self.before();
         }
+        let single = if role == Role::Variable { names.first().copied() } else { None };
+        let of = value.clone();
         if role == Role::Pattern {
             self.out.matches.push(Match { head, value, arms, covered });
         }
         self.eat(&Tok::Semi);
+        if let Some(name) = single {
+            let ghost = first.checked_sub(1).map(|i| &self.tokens[i]).filter(|t| t.tok == Tok::Ghost);
+            let named = !matches!(&self.tokens[name].tok, Tok::Ident(n) if n == "_");
+            self.out.lets.push(Let {
+                whole: ghost.map_or(start, |t| range(t).start)..self.before(),
+                ghost: ghost.is_some(),
+                name: range(&self.tokens[name]),
+                binder: named.then_some(self.out.binders.len()),
+                value: of,
+            });
+        }
         for n in names {
             self.bind(n, role);
         }
@@ -1066,26 +1141,40 @@ impl Scan<'_> {
 
     fn if_(&mut self) {
         self.depth += 1;
+        let start = self.here();
         self.i += 1;
+        let condition = self.here();
         self.expr(true);
+        let condition = condition..self.before().max(condition);
         let mark = self.visible.len();
         self.proof();
-        if self.tok() == &Tok::LBrace {
+        let then = self.here();
+        let whole = self.tok() == &Tok::LBrace;
+        if whole {
             self.block();
         }
+        let then = then..self.before().max(then);
+        let mut other = None;
         if self.eat(&Tok::Else) && self.depth < MAX_DEPTH {
+            let from = self.here();
             match self.tok() {
                 Tok::If => self.if_(),
                 Tok::LBrace => self.block(),
                 _ => {}
             }
+            other = Some(from..self.before().max(from));
+        }
+        if whole {
+            self.out.ifs.push(If { whole: start..self.before(), condition, then, other });
         }
         self.leave(mark);
         self.depth -= 1;
     }
 
     fn loop_(&mut self) {
+        let start = self.here();
         self.i += 1;
+        let inside = self.before();
         let mark = self.visible.len();
         if self.eat(&Tok::LParen) {
             loop {
@@ -1119,7 +1208,10 @@ impl Scan<'_> {
             self.conditions(Role::Variable, true, None);
         }
         if self.tok() == &Tok::LBrace {
+            let open = self.here();
             self.block();
+            let end = self.before();
+            self.out.loops.push(Loop { whole: start..end, inside: inside..end, body: open..end });
         }
         self.leave(mark);
     }

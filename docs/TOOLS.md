@@ -1,6 +1,6 @@
 # Tools
 
-What the `vow` command does around a program: a new package, tests that run again by themselves, and more. The options of
+What the `vow` command does around a program: a new package, tests that run again by themselves, measurements. The options of
 `check`, `build`, `run`, `test`, `fmt` and the others are in [`LANGUAGE.md`](LANGUAGE.md), chapter 10. `vow COMMAND --help` prints
 those of one command.
 
@@ -77,3 +77,96 @@ The site of Vow is the largest package here: 3700 lines, 1770 declarations with 
 
 The rest of `vow check` is reading and parsing the files and what they import, and looking up each declaration. In `vow test` it is building
 the tests that run, which share an executable for each file.
+
+## Measurements
+
+```vow
+import "std/bench.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+proc mixed(n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, x: i64 = 1, v: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, x * 6364136223846793005 + 1, vec.push(v, x)) } else { break(v) }
+  }
+}
+
+fn up(a: i64, b: i64) -> Bool { a <= b }
+
+// The whole block is one round.
+bench "make 1000 numbers" {
+  let v = mixed(1000);
+  let n = vec.len(v);
+  vec.drop(v);
+  n
+}
+
+// Only the second proc is measured. It gets a new vector each time.
+bench "sort 1000 numbers" {
+  bench.fresh(proc(i) => mixed(1000), proc(v) => vec.drop(sort.vec(v, up)));
+}
+
+// What stands around the call is not measured. `i` is the number of the round.
+bench "add 1000 numbers" {
+  let v = sort.vec(mixed(1000), up);
+  bench.each(proc(i) => vec.fold(v, 0, fn(n, x) => n + x));
+  vec.drop(v);
+}
+
+proc main() {}
+```
+
+```text
+$ vow bench sort.vow
+sort.vow
+  make 1000 numbers  2.27 µs  ±19.6 % !  1.49 µs .. 5.85 µs  14.1k instructions
+  sort 1000 numbers  18.5 µs  ±9.49 % !  15.7 µs .. 43.3 µs
+  add 1000 numbers   90.3 ns  ±3.42 % !  76.9 ns .. 157 ns     505 instructions
+! less exact than 1.00 %: the time was up (3.00 s for each); --seconds gives it more
+```
+
+`vow bench` runs the `bench` blocks of a file, without a file those of the package. The columns are the median time of a round, how far that can be off, the
+times between which 80 % of the samples lie, and the instructions of a round. The last are there where the system lets a program count its own (on Linux
+`perf_event_paranoid` is at most 2, and most virtual machines and containers have none), and not for `bench.fresh`, where they would include the preparation.
+
+**How it measures.** A program is started again and again, since where its memory lies can change its speed more than all noise within one process. Each process
+warms up for 20 ms and gives 20 samples of at least 2 ms. After five processes it stops as soon as the median is known to ±1 % (`--within 1`) with 95 % confidence,
+and after 3 s (`--seconds 3`) in any case; a `!` then says that it is less exact. The interval comes from drawing processes and samples again at random
+(a bootstrap). The value of a round is kept, so it is computed; a computation that is the same in every round may still be done once for all of them, which the output says.
+
+**Before and after.** `--save DIR` keeps the results and the executables, and `--against DIR` runs those again, in turns with the new ones, a sample each. So
+what happens to the machine happens to both, and a machine that is slower today changes nothing:
+
+```text
+$ vow bench sort.vow --save before
+$ vow bench sort.vow --against before     # vec.new() in place of vec.with_capacity(n)
+sort.vow
+  make 1000 numbers  2.56 µs  ±6.91 % !  2.04 µs .. 4.85 µs  17.4k instructions
+    slower by 41.8 % (+34.8 to +52.0 %); the saved one takes 1.80 µs, +23.3 % instructions
+  sort 1000 numbers  19.3 µs  ±4.86 % !  16.4 µs .. 31.5 µs
+    no verdict: between -2.08 and +9.02 %; the saved one takes 18.7 µs
+  add 1000 numbers   93.8 ns  ±5.58 % !  78.9 ns .. 174 ns     505 instructions
+    no verdict: between -4.16 and +6.45 %; the saved one takes 95.3 ns, +0.0 % instructions
+```
+
+Both outputs are from a machine with 8 threads that builds and tests ran on at the same time.
+
+The verdict is `slower` or `faster` when 95 % of the interval is beyond 2 % and the processes agree, `the same` when all of it is within 2 %, and otherwise there is none: the noise is larger
+than the difference. Exit status 1 when something is slower. `DIR` is one that `vow bench` made, or none yet. It has executables that `--against` runs, so use only your own.
+
+**Whole programs.** `vow bench -- CMD -- CMD` runs commands in turns, their output thrown away, and compares each with the first:
+
+```text
+$ vow bench --seconds 2 -- ls /usr/bin -- ls -l /usr/bin
+ls /usr/bin     7.07 ms  ±6.33 % !  6.14 ms .. 14.9 ms  5.41M instructions
+  6.49 ms of all processors, 3.75 MiB
+ls -l /usr/bin  34.2 ms  ±7.00 % !  28.9 ms .. 55.2 ms  20.8M instructions
+  30.6 ms of all processors, 3.75 MiB
+! less exact than 1.00 %: the time was up (2.00 s for each); --seconds gives it more
+`ls -l /usr/bin` is 4.68 times slower (4.47 to 4.85) than `ls /usr/bin`
+```
+
+**`--json`** prints one document, which is also the file `bench.json` in the directory of `--save`: `{"format", "ok", "compiler", "target", "confidence", "within", "filtered", "benches":
+[{"file", "name", "ok", "reason", "ns", "low", "high", "p10", "p90", "instructions", "cpu", "memory", "against": {"ns", "instructions", "verdict", "ratio", "low", "high"}, "notes", "samples"}],
+"errors"}`. Times are in nanoseconds and memory in bytes, `samples` has a list for each process, `verdict` is `faster`, `slower`, `same` or `unclear`, and what is not known is `null`.
+With programs there is `"among": [{"name", "than", "verdict", "ratio", "low", "high"}]`.

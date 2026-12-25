@@ -133,9 +133,9 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
     Ok(a)
 }
 
-/// The `.vow` files of the package at `dir` that declare tests, sorted: not those of
+/// The `.vow` files of the package at `dir` whose text is `wanted`, sorted: not those of
 /// nested packages or hidden directories.
-fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
+pub(super) fn package_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, Failure> {
     let cwd = std::env::current_dir().and_then(std::fs::canonicalize).ok();
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -154,7 +154,7 @@ fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
                 }
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "vow") {
                 let text = crate::disk::read(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
-                if vow_syntax::declares_tests(&String::from_utf8_lossy(&text)) {
+                if wanted(&String::from_utf8_lossy(&text)) {
                     let shown = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).unwrap_or(&path);
                     found.push(shown.display().to_string());
                 }
@@ -328,7 +328,7 @@ fn conditions(args: &Args, checked: &Checked, target: Target, options: &vow_back
 }
 
 /// A directory for the executables, removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Result<Scratch, Failure> {
@@ -337,6 +337,17 @@ impl Scratch {
         let dir = std::env::temp_dir().join(format!("vow-tests-{}-{nanos}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
         Ok(Scratch(dir))
+    }
+}
+
+/// A new directory for executables, which goes with the value.
+pub(super) fn scratch() -> Result<Scratch, Failure> {
+    Scratch::new()
+}
+
+impl Scratch {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
     }
 }
 
@@ -390,7 +401,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let mut args = parse(argv)?;
     if args.files.is_empty() {
         let dir = super::project::current_package()?;
-        args.files = package_tests(&dir)?;
+        args.files = package_files(&dir, vow_syntax::declares_tests)?;
     } else {
         // A file of the package above: say so early when there is none.
         for f in &args.files {
@@ -403,7 +414,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let target = Target::host().ok_or_else(|| Failure::Io(NO_HOST.into()))?;
     // Before any file is opened that a test process gets.
     let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
-    let scratch = Scratch::new()?;
+    let scratch = scratch()?;
     let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
     let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
     let store = (!args.no_cache && args.replay.is_none()).then(|| Store::open(&cache_dir())).flatten();

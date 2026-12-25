@@ -3,6 +3,8 @@
 //! error.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod bench;
+#[cfg(not(target_arch = "wasm32"))]
 mod effects;
 pub mod expand;
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,7 +31,7 @@ use std::process::ExitCode;
 use crate::complain;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "effects", "query", "guide", "lsp"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt", "expand", "effects", "query", "guide", "lsp", "bench"];
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -53,6 +55,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         Some("add") => project::add(rest),
         Some("fetch") => project::fetch(rest),
         Some("test") => test::test(rest),
+        Some("bench") => bench::bench(rest),
         Some("fmt") => fmt::fmt(rest),
         Some("expand") => expand::expand(rest),
         Some("query") => lsp::query(rest),

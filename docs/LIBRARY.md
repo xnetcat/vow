@@ -1255,6 +1255,18 @@ States may own memory, such as a vector of messages; then `next` borrows the sta
 million states of three numbers in a second, and 600,000 of eight fields with seven steps from each. A state takes the words of its fields (LANGUAGE.md 9.3) and 20 to 40 bytes. That the search misses nothing is tested against
 another algorithm on random graphs, but not proved.
 
+### `std/bench.vow`
+
+What `bench "name" { .. }` blocks call ([`TOOLS.md`](TOOLS.md), Measurements). One of these is called once in a block:
+
+| Function | What it does |
+|---|---|
+| `bench.each(T, run)` | Measures `run(i)`, a `proc(i: i64) -> T`, where `i` is the number of the round. |
+| `bench.fresh(A, T, make, run)` | Measures `run(a)` for an `a` of its own, `make(i)`, in each round. The time for `make` does not count. |
+
+`T` is a type that may be copied. The last value is kept, so what it takes to compute it is not left out. What is the same in every round and only computes, such as
+`f(3)` for a small `fn`, may still be done once for all of them: compute with `i`.
+
 ## 8. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is

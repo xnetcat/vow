@@ -6,3 +6,6 @@
 - `vow test` says why a test ran again: which declarations changed, that it failed the last time, or what makes it always run.
   With `--json` each test has `why` and `because`.
 - The tests of a file share one executable; each still has a process of its own. The 26 tests of the site take 7 s from an empty cache and not 48 s.
+- `bench "name" { .. }` blocks and `vow bench`: median, spread and instructions, over several processes. `--save` and `--against`
+  compare with an earlier version, run in turns with the new one; `vow bench -- CMD -- CMD` compares whole programs. `std/bench.vow` has
+  `each` and `fresh`.

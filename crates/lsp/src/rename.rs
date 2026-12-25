@@ -664,6 +664,9 @@ fn known_outside(old: &str, new: &str, known: &Known) -> Option<String> {
     if let Some(why) = fixed_name(old, known.exported) {
         return Some(why);
     }
+    if old.starts_with(vow_syntax::BENCH) {
+        return Some("the name of a measurement is a text: change it there".to_string());
+    }
     if new == "main" {
         return Some("a program starts at `main`: nothing else can get that name".to_string());
     }
