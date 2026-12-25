@@ -1,0 +1,24 @@
+import "std/vec.vow";
+
+fn times(ref v: vec.Vec(i64), x: i64) -> i64 {
+  vec.fold(v, 0, fn(n, ref y) => if x == y { n + 1 } else { n })
+}
+
+// The numbers of a list, each once.
+proc unique(ref v: vec.Vec(i64)) -> vec.Vec(i64) {
+  loop (i: i64 = 0, out: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) where 0 <= i {
+    if i < vec.len(v) {
+      let seen = 0 < i && v[i] == v[i - 1];
+      continue(i + 1, if seen { out } else { vec.push(out, v[i]) })
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc test.each_only_once(ref v: vec.Vec(i64)) -> Bool {
+  let u = unique(v);
+  let ok = vec.fold(u, true, fn(ok, ref x) => ok && times(u, x) == 1);
+  vec.drop(u);
+  ok
+}

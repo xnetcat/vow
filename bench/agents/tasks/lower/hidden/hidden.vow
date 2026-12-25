@@ -1,0 +1,19 @@
+import "lower.vow";
+
+proc finds(ref a: Array(i64, 5), x: i64, wanted: i64) -> Bool {
+  let p = lower_bound(5, a, x);
+  p.at == wanted
+}
+
+proc test.hidden_places() -> Bool {
+  let a = Array.set(Array.set(Array.set(Array.set(Array.new(5, 1), 1, 3), 2, 3), 3, 7), 4, 9);
+  let ok = finds(a, 0, 0) && finds(a, 1, 0) && finds(a, 2, 1) && finds(a, 3, 1) && finds(a, 4, 3) && finds(a, 9, 4) && finds(a, 10, 5);
+  Array.drop(a);
+  ok
+}
+proc test.hidden_nothing() -> Bool {
+  let a = Array.new(0, 0);
+  let p = lower_bound(0, a, 4);
+  Array.drop(a);
+  p.at == 0
+}

@@ -203,6 +203,13 @@ impl vow_linear::Signatures for Sigs<'_> {
         d.ctors.iter().find(|c| c.name == *bare)?.fields.get(index).cloned()
     }
 
+    fn result(&self, global: &str) -> Option<Term> {
+        match self.env.globals.get(global)?.decl.as_deref() {
+            Some(Decl::Fn(f)) if *f.name == *global => Some((*f.ret).clone()),
+            _ => None,
+        }
+    }
+
     fn projection(&self, global: &str) -> bool {
         let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
         ck.projection(global).is_some()

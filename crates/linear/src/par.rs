@@ -48,7 +48,7 @@ impl<'a> Checker<'a> {
             last = *run == Run::Here;
             tasks.push(Task::Eval(val, false));
             tasks.push(if last { Task::ParEnd(val) } else { Task::ParBranch(val) });
-            tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val: val.span() });
+            tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val });
             spans.push(*span);
             cur = body;
         }
@@ -159,7 +159,7 @@ impl<'a> Checker<'a> {
             Term::Global { name, .. } => Runs { kind: self.sigs.runs(name)?, params: self.sigs.params(name)? },
             Term::Var { idx, .. } => {
                 let mut t = match self.binders[self.level(*idx)?].origin {
-                    Origin::Named(t) | Origin::Let(t, _) => t?,
+                    Origin::Named(t) | Origin::Let(t, ..) => t?,
                     Origin::Field(..) => return None,
                 };
                 let mut params = Vec::new();

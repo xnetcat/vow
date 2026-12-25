@@ -1,0 +1,27 @@
+import "rle.vow";
+import "std/gen.vow";
+
+proc encodes(ref s: Str, ref wanted: Str) -> Bool {
+  let e = encode(s);
+  let ok = Str.eq(e, wanted);
+  Str.drop(e);
+  ok
+}
+
+proc decodes(ref s: Str, ref wanted: Str) -> Bool {
+  let d = decode(s);
+  let ok = Str.eq(d, wanted);
+  Str.drop(d);
+  ok
+}
+
+proc test.hidden_encode() -> Bool { encodes("aaab", "3a1b") && encodes("", "") && encodes("x", "1x") && encodes("111", "31") }
+proc test.hidden_long_run() -> Bool { encodes("xxxxxxxxxxxx", "9x3x") && encodes("xxxxxxxxx", "9x") }
+proc test.hidden_decode() -> Bool { decodes("3a1b", "aaab") && decodes("", "") && decodes("9x3x", "xxxxxxxxxxxx") }
+proc test.hidden_wrong() -> Bool { decodes("3a1", "") && decodes("0a", "") && decodes("xa", "") && decodes("1a:b", "") }
+proc test.hidden_there_and_back(ref s: Str) -> Bool {
+  let e = encode(s);
+  let ok = decodes(e, s);
+  Str.drop(e);
+  ok
+}

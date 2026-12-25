@@ -130,6 +130,8 @@ jobs:
           package-manager-cache: false
       - run: cargo build --release -p vow-cli
       - run: python3 ci/bench_smoke.py
+      # The hidden tests of the tasks for agents, against the solutions here; no model.
+      - run: python3 bench/agents/run.py --solutions
 
   # The platforms beside Linux x86-64 that are switched on in ci/platforms.json.
   platforms:

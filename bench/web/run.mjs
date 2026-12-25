@@ -2,10 +2,12 @@
 // headless Chromium. Nothing is downloaded.
 //
 //   vow build bench/web/rows.vow --target web -o target/bench/web/site --base /site/
+//   vow build bench/web/rows_kit.vow --target web -o target/bench/web/kit --base /kit/                (may be left out)
 //   vow build bench/web/rows_frame.vow --target wasm -o target/bench/web/rows_frame.wasm     (may be left out)
-//   node bench/web/run.mjs target/bench/web [--modules DIR]... [--rounds N] [--only a,b] [--json FILE]
+//   node bench/web/run.mjs target/bench/web [--modules DIR]... [--rounds N] [--only a,b] [--ops TEXT] [--cpu] [--json FILE]
 //
-// DIR: a `node_modules` directory that holds `react`, `react-dom` and `scheduler`, or `preact`.
+// DIR: a `node_modules` directory that holds `react`, `react-dom` and `scheduler`, or `preact`. TEXT: only the operations with it in their name.
+// With --cpu the time that the thread was running is counted and not the time that went by, for a machine that does other work, too.
 // The times are taken from the browser's own trace of the main thread, as js-framework-benchmark takes them: script is
 // what runs in JavaScript and WebAssembly from the click on, with the calls into the document that they make;
 // the second table adds style, layout and painting.
@@ -18,12 +20,14 @@ import { gzipSync } from "node:zlib";
 
 const here = dirname(fileURLToPath(import.meta.url)), web = join(here, "../../web");
 const args = process.argv.slice(2), modules = [];
-let dir = null, rounds = 12, only = null, json = null;
+let dir = null, rounds = 12, only = null, some = "", cpu = false, json = null;
 while (args.length) {
   const a = args.shift();
   if (a === "--modules") modules.push(args.shift());
   else if (a === "--rounds") rounds = Number(args.shift());
   else if (a === "--only") only = args.shift().split(",");
+  else if (a === "--cpu") cpu = true;
+  else if (a === "--ops") some = args.shift();
   else if (a === "--json") json = args.shift();
   else dir = a;
 }
@@ -36,9 +40,20 @@ const site = readdirSync(join(dir, "site")).map((f) => `/site/${f}`);
 for (const f of site) files[f] = [types[f.split(".").pop()], readFileSync(join(dir, f))];
 const page = (script, map = "") => ["text/html; charset=utf-8", `<!doctype html><meta charset="utf-8"><title>rows</title><link rel="icon" href="data:,">${map}<body><div id="app"></div><script type="module">${script}</script>`];
 const kinds = {};
-const add = (name, script, uses, map) => { kinds[name] = { page: page(script, map), uses }; };
-kinds.vow = { page: files["/site/index.html"], uses: site };
+// The table of a page: its rows, the button that chooses one, and that which removes it. A page of `std/ui/dom.vow` has no `<table>`.
+const TABLE = { row: "tbody>tr", pick: "td:nth-child(2)>a", remove: "td:nth-child(3)>a>span" };
+const BOXES = { row: "[role=table]>[role=row]", pick: "[role=cell]:nth-child(2)>button", remove: "[role=cell]:nth-child(3)>button" };
+const add = (name, script, uses, map, table = TABLE) => { kinds[name] = { page: page(script, map), uses, table }; };
+kinds.vow = { page: files["/site/index.html"], uses: site, table: TABLE };
 add("vanilla", 'import { start } from "/vanilla.js"; start(document.getElementById("app"));', ["/vanilla.js"]);
+if (existsSync(join(dir, "kit"))) {
+  const kit = readdirSync(join(dir, "kit")).map((f) => `/kit/${f}`);
+  for (const f of kit) files[f] = [types[f.split(".").pop()], readFileSync(join(dir, f))];
+  kinds["kit"] = { page: files["/kit/index.html"], uses: kit, table: BOXES };
+  // The same document and the same style sheet, by hand.
+  files["/boxes.js"] = js(join(here, "boxes.js"));
+  add("boxes by hand", 'import { start } from "/boxes.js"; start(document.getElementById("app"));', ["/boxes.js", "/vanilla.js"], "", BOXES);
+}
 if (existsSync(join(dir, "rows_frame.wasm"))) {
   Object.assign(files, { "/vow.js": js(join(web, "vow.js")), "/jsdiff.js": js(join(here, "jsdiff.js")), "/rows_frame.wasm": ["application/wasm", readFileSync(join(dir, "rows_frame.wasm"))] });
   add("vow, difference in JavaScript", 'import { mount } from "/jsdiff.js"; await mount(document.getElementById("app"), fetch("/rows_frame.wasm"));', ["/vow.js", "/jsdiff.js", "/rows_frame.wasm"]);
@@ -72,18 +87,19 @@ const browser = await Browser.start(join(here, "../../target/tmp", `bench-web-${
 
 const click = (s) => `document.querySelector(${JSON.stringify(s)}).click()`;
 const SETTLE = "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => r(0)))))";
-const rows = (n) => `document.querySelectorAll("tbody>tr").length === ${n}`;
+const rows = (n) => (t) => `document.querySelectorAll("${t.row}").length === ${n}`;
 const OPS = {
   "create 1,000 rows": { before: ["#clear"], run: () => "#run", after: rows(1000) },
   "replace 1,000 rows": { before: ["#run"], run: () => "#run", after: rows(1000) },
-  "update every 10th of 1,000": { before: ["#run"], run: () => "#update", after: "document.querySelector('tbody>tr:nth-child(11) a').textContent.endsWith('!!!')" },
-  "select a row of 1,000": { before: ["#run"], run: () => "tbody>tr:nth-child(2)>td:nth-child(2)>a", after: "document.querySelector('tbody>tr:nth-child(2)').className === 'danger'" },
+  "update every 10th of 1,000": { before: ["#run"], run: () => "#update", after: (t) => `document.querySelector("${t.row}:nth-child(11) ${t.pick.split(">")[1]}").textContent.endsWith("!!!")` },
+  "select a row of 1,000": { before: ["#run"], run: (t) => `${t.row}:nth-child(2)>${t.pick}`, after: (t) => `document.querySelector("${t.row}:nth-child(2)").className !== document.querySelector("${t.row}:nth-child(3)").className` },
   "swap two of 1,000": { before: ["#run"], run: () => "#swaprows", after: rows(1000) },
-  "remove one of 1,000": { before: ["#run"], run: () => "tbody>tr:nth-child(4)>td:nth-child(3)>a>span", after: rows(999) },
+  "remove one of 1,000": { before: ["#run"], run: (t) => `${t.row}:nth-child(4)>${t.remove}`, after: rows(999) },
   "append 1,000 to 1,000": { before: ["#run"], run: () => "#add", after: rows(2000) },
   "clear 1,000 rows": { before: ["#run"], run: () => "#clear", after: rows(0) },
   "create 10,000 rows": { before: ["#clear"], run: () => "#runlots", after: rows(10000), rounds: Math.min(rounds, 6) },
 };
+for (const op of Object.keys(OPS)) if (!op.includes(some)) delete OPS[op];
 
 const SCRIPT = new Set(["EventDispatch", "EvaluateScript", "FunctionCall", "TimerFire", "FireAnimationFrame", "FireIdleCallback", "RunMicrotasks", "v8.callFunction", "v8.run"]);
 const DRAW = new Set(["Layout", "UpdateLayoutTree", "RecalculateStyles", "PrePaint", "Paint", "Layerize", "Commit", "UpdateLayer", "CompositeLayers", "HitTest"]);
@@ -105,7 +121,8 @@ async function timed(p, selector) {
   if (!first) throw new Error("no click in the trace");
   const mine = events.filter((e) => e.pid === first.pid && e.tid === first.tid && e.ph === "X" && e.ts >= first.ts - 1000 && e.dur !== undefined);
   // `SETTLE` itself is script too, but of no length that counts.
-  const of = (names) => mine.filter((e) => names.has(e.name)).map((e) => [Math.max(e.ts, first.ts), e.ts + e.dur]).filter(([a, b]) => b > a);
+  const [start, length] = cpu ? ["tts", "tdur"] : ["ts", "dur"];
+  const of = (names) => mine.filter((e) => names.has(e.name) && e[length] !== undefined).map((e) => [Math.max(e[start], first[start]), e[start] + e[length]]).filter(([a, b]) => b > a);
   const script = of(SCRIPT), draw = of(DRAW);
   return { script: covered(script), all: covered([...script, ...draw]) };
 }
@@ -130,8 +147,9 @@ for (const [op, { before, run, after, rounds: r = rounds }] of Object.entries(OP
     for (const b of before) { await p.eval(click(b)); await p.eval(SETTLE); }
     await p.send("HeapProfiler.collectGarbage");
     await p.eval(SETTLE);
-    const time = await timed(p, run());
-    if (!(await p.eval(after))) throw new Error(`${n}: ${op} did not do what it should`);
+    const { table } = kinds[n];
+    const time = await timed(p, run(table));
+    if (!(await p.eval(after(table)))) throw new Error(`${n}: ${op} did not do what it should`);
     if (round < 0) continue;
     (results[n].times[op] ??= []).push(time);
   }

@@ -1,0 +1,4 @@
+proc first(n: i64) -> i64 where 0 < n {
+  let a = Array.new(n, 7);
+  a[0]
+}

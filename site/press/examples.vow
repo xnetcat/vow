@@ -1,0 +1,135 @@
+// The programs that the playground offers: site/examples.toml becomes data/examples.json, the list, and data/examples/ID.json
+// for each of them, its files. So the page loads the list and one program.
+
+import "std/fs.vow";
+import "std/json.vow";
+import "std/path.vow";
+import "std/set.vow";
+import "std/toml.vow";
+import "std/vec.vow";
+import "output.vow";
+
+type press.Example : Own {
+  example(
+    id: Str, group: Str, name: Str, about: Str, files: vec.Vec(Str), args: Str, refused: Bool
+  ),
+} derive (free)
+
+fn press.example_of(ref x: toml.Value) -> press.Example {
+  press.Example.example(
+    toml.str(x, "id", ""), toml.str(x, "group", ""), toml.str(x, "name", ""),
+    toml.str(x, "about", ""), toml.items(x, "files", fn(ref f) => toml.as_str(f, "")),
+    toml.str(x, "args", ""), toml.bool(x, "wrong", false)
+  )
+}
+
+// The examples in the text of the list, and what is wrong with it.
+type press.Examples : Own { examples(all: vec.Vec(press.Example), wrong: vec.Vec(Str)) }
+
+// What is missing in an example, or that another one has its id.
+fn press.example_fault(ref e: press.Example, ref known: set.Set) -> Str {
+  if Str.len(e.id) == 0 {
+    $"site/examples.toml: `{e.name}` has no id"
+  } else if set.has(known, e.id) {
+    $"site/examples.toml: two examples are called `{e.id}`"
+  } else if Str.len(e.group) == 0 || Str.len(e.name) == 0 || Str.len(e.about) == 0 {
+    $"site/examples.toml: `{e.id}` needs `group`, `name` and `about`"
+  } else if vec.len(e.files) == 0 {
+    $"site/examples.toml: `{e.id}` has no files"
+  } else {
+    ""
+  }
+}
+
+proc press.example_faults(ref all: vec.Vec(press.Example)) -> vec.Vec(Str) {
+  loop (known: set.Set = set.new(), wrong: vec.Vec(Str) = vec.new(), i: i64 = 0) -> vec.Vec(Str)
+    where 0 <= i {
+    if i < vec.len(all) {
+      let why = press.example_fault(all[i], known);
+      let known = set.add(known, all[i].id);
+      if Str.len(why) == 0 {
+        Str.drop(why);
+        continue(known, wrong, i + 1)
+      } else {
+        continue(known, vec.push(wrong, why), i + 1)
+      }
+    } else {
+      set.free(known);
+      break(wrong)
+    }
+  }
+}
+
+proc press.read_examples(ref list: Str) -> press.Examples {
+  match toml.parse(list) {
+    error(e) => press.Examples.examples(
+      vec.new(), vec.push(Str, vec.new(), $"site/examples.toml: {toml.message(list, e)}")
+    ),
+    ok(v) => {
+      let all = toml.items(v, "example", press.example_of);
+      toml.free(v);
+      let wrong = press.example_faults(all);
+      press.Examples.examples(all, wrong)
+    },
+  }
+}
+
+// What the list says of an example.
+proc press.example_entry(ref e: press.Example) -> json.Value {
+  let o = json.put_str(json.object(), "id", Str.clone(e.id));
+  let o = json.put_str(o, "group", Str.clone(e.group));
+  let o = json.put_str(o, "name", Str.clone(e.name));
+  let o = json.put_str(o, "about", Str.clone(e.about));
+  let o = json.put_str(o, "args", Str.clone(e.args));
+  json.put_bool(o, "wrong", e.refused)
+}
+
+// Writes the files of an example: a list of names and texts.
+proc press.write_example(x: press.Site, ref e: press.Example) -> press.Site {
+  let to = $"data/examples/{e.id}.json";
+  let x = loop (x: press.Site = x, out: vec.Vec(json.Value) = vec.new(), i: i64 = 0) -> press.Site
+    where 0 <= i {
+    if i < vec.len(e.files) {
+      match fs.read(e.files[i]) {
+        ok(s) => {
+          let name = path.name(e.files[i]);
+          let pair = vec.push(
+            vec.push(json.Value, vec.new(), json.Value.text(name)), json.Value.text(s)
+          );
+          continue(x, vec.push(out, json.Value.list(pair)), i + 1)
+        },
+        error(code) => {
+          let x = press.after(x, e.files[i], io.Done.error(code), 0);
+          continue(x, out, i + 1)
+        },
+      }
+    } else {
+      break(press.write(x, to, json.to_str(json.Value.list(out))))
+    }
+  };
+  Str.drop(to);
+  x
+}
+
+proc press.write_examples(x: press.Site) -> press.Site {
+  match fs.read("site/examples.toml") {
+    error(code) => press.after(x, "site/examples.toml", io.Done.error(code), 0),
+    ok(list) => {
+      let examples(all, wrong) = press.read_examples(list);
+      Str.drop(list);
+      let x = press.make_dir(press.fail_all(x, wrong), "data/examples");
+      let made = loop (
+        x: press.Site = x, out: vec.Vec(json.Value) = vec.new(), i: i64 = 0
+      ) -> press.Site where 0 <= i {
+        if i < vec.len(all) {
+          let entry = press.example_entry(all[i]);
+          continue(press.write_example(x, all[i]), vec.push(out, entry), i + 1)
+        } else {
+          break(press.write(x, "data/examples.json", json.to_str(json.Value.list(out))))
+        }
+      };
+      vec.free_all(all, press.Example.free);
+      made
+    },
+  }
+}

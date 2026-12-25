@@ -850,10 +850,18 @@ impl<'g> Checker<'g> {
                         return self.err(E_PROC_IN_FN, *span, format!("proc `{name}` used in the body of a fn"));
                     }
                     if self.lam_depth > 0 || pos != Pos::Stmt || args.len() != arity {
+                        if args.is_empty() && arity > 0 {
+                            let message = format!("`{name}` is a proc, and a `fn` is wanted here");
+                            let hint = "hint: the library has operations that take a proc, such as `vec.drain` for `vec.free_all`; or declare it as a `fn`";
+                            self.diags.push(Diag::new(E_PROC_PLACEMENT, t.span(), message).note(hint));
+                            return Err(());
+                        }
                         return self.err(
                             E_PROC_PLACEMENT,
                             t.span(),
-                            format!("a call to proc `{name}` must be saturated and be the value of a let or the tail of a proc body"),
+                            format!(
+                                "a call to proc `{name}` must have all its arguments and be the value of a let or the end of a proc body"
+                            ),
                         );
                     }
                 }

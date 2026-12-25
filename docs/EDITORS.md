@@ -1,51 +1,17 @@
 # Vow in an editor
 
-`vow lsp` is the language server: any editor that speaks LSP can use it. Put `vow` in your `PATH`
-and set the editor up as below.
-
-| | |
-|---|---|
-| Diagnostics | while you type, from the texts in the editor: those of `vow check`, and with an unfinished declaration also those of the others |
-| Hover | the type, with conditions as they are written (`0 <= i`, not `Eq(Bool, 0 <= i, true)`); for a name its declaration and comment; for `?` and a failed `auto` the goal and what is in scope: the variables that the program can name, and as `fact:` what is proved without a name |
-| Go to definition, references | in all files of the program and the workspace, packages and the library. A function that `derive` writes is at its word in the clause. When the program of a file that has the name does not load (an unfinished `import`, no `vow.lock`), its references are not known, and the editor shows a message with the file |
-| Symbols | of the file and the workspace |
-| Completion | names in scope, members after `std.`, fields after `x.`, in a `match` the constructors that have no arm yet, and after `derive (` the words that are not there yet |
-| Signature help | for functions, constructors and variables that are functions |
-| Rename | variables, fields, constructors and declarations in all files; see below |
-| Formatting | as `vow fmt` |
-| Semantic tokens | types, constructors, functions, parameters, variables and fields told apart |
-| Code actions | add the missing arms of a `match`, import the module that has a name, write what the message of an error says |
-
-**Rename.** What belongs to a declaration by its name is renamed with it: the functions that `derive`
-writes for a type or that are written for it by hand (`T.free`), the laws of a function that `auto`
-finds by their names (`f_nonneg`), and the operations of the service with those of the module in
-`provide S = m`. Every file that has one of the names, edited or not, must mean the same afterwards. If one
-would not, nothing is renamed and the message says why:
-
-- the new name is taken, or means something else somewhere;
-- `?`, `auto`, `derive` or `provide` would find another function, or none, and so do something else;
-- somebody outside knows the name: `main`, a test, an `export`, the first part of the names of a package;
-- the program of a file that has the name does not load.
-
-The functions of `derive (show, json)` print the names of constructors and fields, so what they print
-changes with these.
-
-A file is checked as `vow check FILE` checks it, so a module that only makes sense in a program
-shows the same errors as there. Files on disk are read when no editor has them open. The files of a
-workspace are the regular files in it that end in `.vow`: not a device, nor a link that leads out of
-it. Definitions in the library open as a copy in `~/.cache/vow/library`.
+`vow lsp` is a language server for every editor that speaks LSP. Put `vow` in your `PATH` and set the editor up as below.
 
 ## VS Code
 
-From a clone, link the extension into the extensions folder and restart VS Code:
+From a clone, link the extension into the folder of extensions and restart VS Code:
 
 ```sh
 ln -s "$PWD/editors/vscode" ~/.vscode/extensions/xnetcat.vow-0.1.0
 ```
 
-If `vow` is not in the `PATH` of VS Code, set `vow.path`. A workspace that you do not trust cannot
-set it. The command "Vow: Restart the language server" does that; the output channel "Vow" has
-what went wrong.
+Set `vow.path` if `vow` is not in the `PATH` of VS Code; a workspace that you do not trust cannot set it. "Vow: Restart the language server" is a
+command, and the output channel "Vow" has what went wrong.
 
 ## Neovim
 
@@ -57,8 +23,8 @@ vim.lsp.config("vow", { cmd = { "vow", "lsp" }, filetypes = { "vow" }, root_mark
 vim.lsp.enable("vow")
 ```
 
-Neovim has keys for most of it: `K` hover, `grn` rename, `grr` references, `gra` code actions,
-`CTRL-]` definition. Completion while typing and formatting when saving have to be turned on:
+`K` is hover, `grn` rename, `grr` references, `gra` code actions, `CTRL-]` definition. Completion while typing and formatting when saving
+have to be turned on:
 
 ```lua
 vim.api.nvim_create_autocmd("LspAttach", {
@@ -96,9 +62,8 @@ Helix takes its colours from a Tree-sitter grammar, and there is none for Vow ye
 
 ## Zed
 
-Zed starts language servers only from extensions. Run "zed: install dev extension" and choose
-`editors/zed` of a clone; Zed builds it, for which it needs Rust from rustup. The colours come from
-the server, in `settings.json`:
+Run "zed: install dev extension" and choose `editors/zed` of a clone. Zed builds it, for which it needs Rust from rustup. In `settings.json`, the first line
+turns the colours on, and the second is for a `vow` that is not in the `PATH`:
 
 ```json
 {
@@ -107,22 +72,39 @@ the server, in `settings.json`:
 }
 ```
 
-The second line is needed only when `vow` is not in the `PATH`.
-
 ## Other editors
 
-Start `vow lsp` for files that end in `.vow`; it speaks over standard input and output and needs no
-options. Positions are in UTF-8, UTF-16 or UTF-32, whichever the client offers. The first workspace
-folder says where the cache of checked declarations is, and in which files references and names to
-import are looked for.
+Start `vow lsp` for files that end in `.vow`. It speaks over standard input and output, without options. Positions are in UTF-8, UTF-16 or UTF-32, whichever the
+client offers.
+
+## What it does
+
+| | |
+|---|---|
+| Diagnostics | those of `vow check` while you type, also when another declaration is unfinished |
+| Hover | type, declaration and comment of a name; for `?` and a failed `auto` the goal and what is in scope |
+| Definition, references | in the program, the workspace, packages and the library, which opens as a copy in `~/.cache/vow/library` |
+| Symbols | of the file and the workspace |
+| Completion | names, members after `std.`, fields after `x.`, the constructors that a `match` lacks, the words of `derive (` |
+| Signature help | for functions, constructors and variables that are functions |
+| Rename | in all files; see below |
+| Formatting | as `vow fmt` |
+| Semantic tokens | types, constructors, functions, parameters, variables and fields told apart |
+| Code actions | add the missing arms of a `match`, import the module that has a name, write what the message of an error says |
+
+A file is checked as by `vow check FILE`. The files of a workspace are the regular files in it that end in `.vow`.
+
+**Rename** takes along what belongs to a declaration by its name: the functions that `derive` writes (`T.free`), the laws that `auto` finds
+(`f_nonneg`), and the operations of a service with those of the modules that provide it. Every file must mean the same afterwards. If one would not, nothing
+is renamed, and the message says why: the new name is taken, somebody outside knows the old one (`main`, a test, an `export`), or a file
+that has it does not load. What `derive (show, json)` prints changes with the names.
 
 ## How long things take
 
-The server checks again only what changed and what is built on it. In `std/tls.vow`, the largest
-module of the library (2,740 lines, 30 files with what it imports), on a busy machine with twelve
-threads, in milliseconds:
+Measured in `std/tls.vow`, the largest module of the library (2,740 lines, 30 files with what it imports), on a busy machine with twelve
+threads, in milliseconds. The server checks again only what changed and what is built on it.
 
-| | median | nine of ten below |
+| | Median | Nine of ten below |
 |---|---|---|
 | Open, nothing checked before | 1,700 to 3,000 | |
 | Open, checked before | 300 to 500 | |
@@ -134,10 +116,6 @@ threads, in milliseconds:
 | Rename in `examples/` | 2 to 65, in `webapp` 350 | 200, in `webapp` 1,200 |
 | Formatting | 300 | 500 |
 
-A keystroke takes longer than 100 ms when the declaration itself is slow to check (`tls.seal` alone
-takes 90 ms, the slowest in the library, `rsa.secret`, half a second), or when many others compute
-with it. A name that most programs of the workspace have, such as a constructor `error`, needs the
-types of all of them: the first search takes some seconds for sixty programs, the next ones half a
-second. A rename that changes what `?`, `auto` or a `provide` finds by its name checks every program that
-has the name twice, which takes as long as `vow check` of them. To measure again, but for the rename:
-`cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.
+A keystroke takes longer in a declaration that is slow to check: 90 ms for `tls.seal`, half a second for `rsa.secret`, the slowest in the library. The
+first search for a name that most programs of a workspace have, such as a constructor `error`, takes some seconds for sixty programs. To measure
+again: `cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.

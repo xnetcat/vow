@@ -1,88 +1,61 @@
-# Input and output
+# Files, streams and the network
 
-How a Vow program reads files and streams, talks to other programs over the network, and
-serves HTTP. The library is written in Vow over a small set of trusted operations. The
-examples here are checked by `crates/cli/tests/guide.rs`.
-
-## The modules
+Everything here is a `proc`, returns its errors as values, and closes what it opened exactly once, or the program does not check.
 
 | Import | Has |
 |---|---|
-| `std/io.vow` | handles, the standard streams, reading and writing, buffered readers and writers, error codes |
+| `std/io.vow` | handles, the standard streams, buffered readers and writers, error codes |
 | `std/fs.vow` | files and directories |
 | `std/env.vow` | arguments and environment variables |
-| `std/time.vow` | clocks, waiting, dates |
-| `std/random.vow` | random bytes from the system, and a generator that repeats itself |
-| `std/net.vow` | TCP and UDP over IPv4 and IPv6, addresses, names |
-| `std/http.vow` | an HTTP/1.1 server and client, with and without TLS |
-| `std/tls.vow` | TLS 1.3 over a connection: [`TLS.md`](TLS.md) |
-| `std/text.vow` | searching, splitting, trimming, parsing, sorting strings |
+| `std/time.vow`, `std/random.vow` | clocks, waiting, dates; random numbers |
+| `std/net.vow` | TCP and UDP over IPv4 and IPv6, names |
+| `std/http.vow` | an HTTP/1.1 server and client; with [`TLS.md`](TLS.md) also HTTPS |
+| `std/text.vow` | searching, splitting, trimming and parsing strings |
 
-Each module is an ordinary source file with a comment on every declaration: read it for the
-details. A module imports what it needs, and a file that imports `std/http.vow` can use all of
-the others.
+`vow guide fs` lists the functions of a module with their types. A file that imports `std/http.vow` can use all the others.
 
-## Three rules
-
-**Effects are procs.** Everything that touches the outside world is a `proc`. A `fn` cannot call
-one, so a type or a proof never depends on what a file says.
-
-**A handle is owned.** An open file, stream or connection is an `io.Handle`, a linear value. It is
-closed exactly once, by `io.close`; a program that forgets it, closes it twice, or uses it after
-closing does not check. It comes only from an operation that opens something: it cannot be made
-from a number. Operations that only use it take it as `ref`.
-
-**An error is a value.** What can fail returns a type with a constructor `error(code)`. The code is
-the Linux error number, the same on every target. The common ones have names (`io.not_found()`,
-`io.timed_out()`, `io.broken_pipe()`), and `io.message(code)` gives the text of any. There are no
-exceptions, and nothing is a signal: writing to a closed pipe is `error(32)`. `let s = fs.read(path)?;` passes an error on to the
-caller ([`LANGUAGE.md`](LANGUAGE.md) 6.9), and `needs fs.Files` lets a test say what the disk does (5.10,
-[`LIBRARY.md`](LIBRARY.md)).
+## Reading a file
 
 ```vow
 import "std/fs.vow";
 
-proc size_of(ref path: Str) -> i64 {
-  match fs.open(path) {
-    error(code) => 0 - code,
-    ok(h) => {
-      let r = match io.read_all(h) {
-        ok(s) => { let n = Str.len(s); Str.drop(s); n },
-        error(code) => 0 - code,
-      };
-      io.close(h);
-      r
-    },
-  }
+proc size_of(ref path: Str) -> io.Value {
+  let s = fs.read(path)?;                    // an error is the result of `size_of`
+  let n = Str.len(s);
+  Str.drop(s);
+  io.Value.ok(n)
 }
 
 proc main() {
-  let path = "/no/such/file";
-  print_line(size_of(path));
-  Str.drop(path);
-  print_line(io.message(io.not_found()));
+  match size_of("/no/such/file") {
+    ok(n) => print_line(n),
+    error(code) => print_line(io.message(code)),
+  };
 }
-// prints: -2
 // prints: no such file or directory
 ```
+
+The results are `io.Text` (`ok(s)`), `io.Value` (`ok(n)`), `io.Done` (`ok`) and `io.Open` (`ok(h)`), each with `error(code)`. The code is the
+Linux error number on every target. The common ones have names, such as `io.not_found()` and `io.timed_out()`. Writing to a closed pipe is
+`io.broken_pipe()` and no signal.
+
+An open file, stream or connection is an `io.Handle`, which has one owner. `io.close` uses it up. Forgetting it is an error:
 
 ```vow-error
 // expect: E2503
 import "std/fs.vow";
 
 proc leak(ref path: Str) -> i64 {
-  match fs.open(path) {
-    error(code) => code,
-    ok(h) => 0,
-  }
+  match fs.open(path) { error(code) => code, ok(h) => 0 }
 }
 ```
 
-## Arguments, lines, and the standard streams
+A proc with `needs fs.Files` after its result type can be tested with a disk that the test makes up:
+[`TESTING.md`](TESTING.md), and [`COOKBOOK.md`](COOKBOOK.md#test-a-full-disk) with a full one.
 
-`vow run FILE -- ARG...` passes arguments, and a built program takes them as usual. `env.args()`
-gives them without the program's name. `io.reader` reads a handle in pieces of 64 KiB and owns it
-until `io.close_reader`; every operation on it gives it back.
+## Reading lines
+
+`io.reader` reads a handle in pieces of 64 KiB and owns it until `io.close_reader`. Every operation on it gives it back.
 
 ```vow
 import "std/fs.vow";
@@ -104,54 +77,39 @@ proc matching(h: io.Handle, ref wanted: Str) -> io.Value {
 }
 
 proc main() -> i64 {
-  match env.args() {
-    error(code) => code,
-    ok(args) => {
-      let wanted = text.nth(args, 0, "");
-      text.drop_list(args);
-      let r = match io.stdin() { ok(h) => matching(h, wanted), error(code) => io.Value.error(code) };
-      Str.drop(wanted);
-      match r {
-        ok(n) => { print_line(n); 0 },
-        error(code) => { io.eprint_line(io.message(code)); 1 },
-      }
-    },
+  let ok(args) = env.args() else { error(code) => code };      // without the program's name
+  let wanted = text.nth(args, 0, "");
+  text.drop_list(args);
+  let r = match io.stdin() { ok(h) => matching(h, wanted), error(code) => io.Value.error(code) };
+  Str.drop(wanted);
+  match r {
+    ok(n) => { print_line(n); 0 },
+    error(code) => { io.eprint_line(io.message(code)); 1 },
   }
 }
 // prints: 0
 ```
 
-- `io.read_line` allows a line of any length. For input from strangers use
-  `io.read_line_max(r, most)`.
-- `io.take_exact(r, s, n)`, `io.take_until(r, s, stop, most)` and `io.fill(r)` are for formats that
-  are not lines. `io.write_back(r, s)` writes to the connection a reader reads from.
-- `io.writer(h)` gathers what `io.put` and `io.put_line` give it. The first error stays in the
-  writer, so that only `io.finish` needs to be looked at: it writes the rest, closes, and is `ok`
-  when everything was written.
-- `io.eprint_line(s)` writes to the standard error at once.
+- `io.read_line` takes a line of any length. For input from strangers use `io.read_line_max(r, most)`.
+- For formats that are not lines there are `io.take_exact(r, s, n)`, `io.take_until(r, s, stop, most)` and `io.fill(r)`.
+- `io.write_back(r, s)` writes to the connection that a reader reads from.
 
-### When printed output is written
+## Writing
 
-`io.print_str`, `io.print_i64` and `std.print_line` hold output back, up to 64 KiB, when the
-standard output is a file or a pipe; to a terminal every call writes. What is held back is written
+`fs.write(path, s)` writes a whole file. `io.writer(h)` gathers what `io.put` and `io.put_line` give it, and keeps the first error, so that only
+`io.finish` needs to be looked at: it writes the rest, closes, and is `ok` when everything was written. `io.eprint_line(s)` writes to the
+standard error at once.
 
-- when the program ends: by returning, `abort`, running out of memory or stack, or an invalid
-  memory access;
-- before an operation that can wait: a read, `accept`, `connect`, receiving, sleeping, and a write
-  to anything else, so that a prompt is seen before the answer is awaited and the order of
-  output to different streams is the order in the program;
+`print` and `print_line` write at once to a terminal. To a file or a pipe they hold up to 64 KiB back, which is written
+
+- when the program ends, also by `abort`, too little memory or stack, or an invalid access,
+- before every operation that can wait, and before a write to anything else, so that the order of output stays,
 - by `io.flush()`.
 
-When the standard output cannot be written, the program ends there, with status 1. On a full disk or
-another error it says so on the standard error; when the reader of a pipe has gone it says nothing,
-as `head` expects of the programs before it.
+When the standard output cannot be written, the program ends with status 1. It says why on the standard error, except when the reader of a
+pipe has gone.
 
-`io.stdout()` gives a handle on the same stream. Mixing it with `print` keeps the order.
-
-## Files
-
-Paths are strings of bytes: they need not be UTF-8, and nothing in them is changed. A zero byte
-in a path is the error `io.invalid()`.
+## Files and directories
 
 | | |
 |---|---|
@@ -162,19 +120,21 @@ in a path is the error `io.invalid()`.
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
 | `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
 
-To replace a file so that nobody ever sees half of it, write a new file beside it, `fs.sync` it, and
-`fs.rename` it over the old one.
+A path is a string of bytes, which need not be UTF-8. A zero byte in it is the error `io.invalid()`. To replace a file so that nobody sees half of
+it, write a new one beside it, `fs.sync` it, and `fs.rename` it over the old one.
 
 ## Time and random numbers
 
-`time.now()` is the time in nanoseconds since 1970, `time.monotonic()` a clock for measuring that is
-never set back. `time.sleep(ns)`; `time.after(at, ns)` is the end of a wait that begins at `at`, and
-the largest number instead of one that wraps. `time.rfc3339(ns)` and `time.http_date(ns)` format,
-`time.civil(ns)` gives the parts. All dates are in UTC; `std/calendar.vow` reads dates, counts with them and knows distances from
-UTC ([`LIBRARY.md`](LIBRARY.md), section 5).
+| | |
+|---|---|
+| `time.now()` | nanoseconds since 1970 |
+| `time.monotonic()` | a clock for measuring, which is never set back |
+| `time.sleep(ns)`, `time.after(at, ns)` | waiting; the end of a wait that begins at `at`, without wrapping |
+| `time.rfc3339(ns)`, `time.http_date(ns)`, `time.civil(ns)` | a date as text, and in parts, in UTC |
+| `random.fill`, `random.seed` | bytes from the system that are fit for keys |
+| `random.from`, `random.next`, `random.below` | a generator that gives the same numbers for the same seed; not for secrets |
 
-`random.fill` and `random.seed` get bytes from the system that are fit for keys. The generator
-(`random.from`, `random.next`, `random.below`) is a pure function of its seed, not fit for secrets:
+`std/calendar.vow` reads dates and counts with them ([`LIBRARY.md`](LIBRARY.md#stdcalendarvow)).
 
 ```vow
 import "std/random.vow";
@@ -183,7 +143,7 @@ proc main() -> i64 {
   loop (i: i64 = 0, rng: random.Rng = random.from(42)) -> i64 {
     if i == 3 { break(0) } else {
       match random.below(6, rng) {
-        mk(value, rng, lo, hi) => { print_line(value + 1); continue(i + 1, rng) },
+        mk(value, rng) => { print_line(value + 1); continue(i + 1, rng) },
       }
     }
   }
@@ -199,164 +159,112 @@ proc main() -> i64 {
 import "std/net.vow";
 
 // Sends one line and gives back the first line of the answer.
-proc ask(ref host: Str, port: i64, line: Str) -> io.Text {
-  match net.dial(host, port, 5000000000) {
-    error(code) => { Str.drop(line); io.Text.error(code) },
-    ok(h) => {
-      net.set_timeouts(h, 5000000000, 5000000000);
-      let r = io.reader(h);
-      let whole = std.push_newline(line);
-      let sent = io.write_back(r, whole);
-      Str.drop(whole);
-      match sent {
-        error(code) => { io.close_reader(r); io.Text.error(code) },
-        ok => match io.read_line_max(r, 1000) {
-          line(r, s) => { io.close_reader(r); io.Text.ok(s) },
-          end(r) => { io.close_reader(r); io.Text.error(io.reset()) },
-          error(r, code) => { io.close_reader(r); io.Text.error(code) },
-        },
-      }
+proc ask(ref host: Str, port: i64, ref line: Str) -> io.Text {
+  let h = net.dial(host, port, 5000000000)?;             // at most 5 seconds
+  net.set_timeouts(h, 5000000000, 5000000000);           // for each read and each write
+  let r = io.reader(h);
+  let whole = $"{line}\n";
+  let sent = io.write_back(r, whole);
+  Str.drop(whole);
+  match sent {
+    error(code) => { io.close_reader(r); io.Text.error(code) },
+    ok => match io.read_line_max(r, 1000) {
+      line(r, s) => { io.close_reader(r); io.Text.ok(s) },
+      end(r) => { io.close_reader(r); io.Text.error(io.reset()) },
+      error(r, code) => { io.close_reader(r); io.Text.error(code) },
     },
   }
 }
 
 proc main() {
-  let s = "::1";
-  match net.parse_ip(s, 80) { some(a) => print_line(net.show(a)), none => Unit.unit };
-  Str.drop(s);
+  match net.parse_ip("::1", 80) { some(a) => print_line(net.show(a)), none => Unit.unit };
 }
 // prints: [::1]:80
 ```
 
-- A connection is an `io.Handle`: everything of `io` works on it.
-- `net.listen(net.local(port))` listens on 127.0.0.1, which only this machine can reach;
-  `net.any(port)` on every address. Port 0 is any free one, and `net.listener_address` says which.
-  `net.accept` waits for the next connection. A listener is owned like a handle
-  (`net.close_listener`).
-- Everything waits. `net.set_timeouts(h, reading, writing)` limits each single read and write; after
-  that it is the error `io.timed_out()`. Set it on every connection with someone you do not trust.
-  0 is no limit; less than a microsecond, or a negative number, is a microsecond.
-- A port is a number from 0 to 65535. With any other one every operation is the error
-  `io.invalid()`, and `net.parse_ip` gives `none`.
-- `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
-- `net.udp(address)`, `net.send_to`, `net.receive_from` for datagrams.
-- `net.lookup(name, port)` finds the addresses of a name: in `/etc/hosts`, then from the name
-  servers in `/etc/resolv.conf`, over UDP and, for long answers, TCP. Search domains and other
-  options there are not used. It asks up to 3 servers twice, for at most 2 seconds each, however
-  slowly an answer comes. IPv4 addresses come first. `io.not_found()` means that there is no such
-  name; a file that cannot be read, or servers that do not answer, are other errors.
-  `net.dial(name, port, wait)` connects to the first address that answers.
+A connection is an `io.Handle`, so everything of `io` works on it.
 
-A thread serves one connection at a time. `http.serve` uses several threads, and `http.serve_with` gives each
-of them a state, such as a handle to what they share ([`THREADS.md`](THREADS.md), section 4). For a server of
-your own, `net.share_listener` gives each thread its own handle of the same listener.
+- **Listening.** `net.listen(net.local(port))` listens on 127.0.0.1, which only this machine can reach, `net.any(port)` on every address. Port 0 is
+  any free one, and `net.listener_address` says which. `net.accept` waits for the next connection, `net.close_listener` ends it.
+- **Limits of time.** `net.set_timeouts(h, reading, writing)` limits each single read and write; then the error is `io.timed_out()`. Set it on every
+  connection with someone you do not trust. 0 is no limit.
+- **Ports** are 0 to 65535. With another number every operation is `io.invalid()`, and `net.parse_ip` gives `none`.
+- **Half closed.** `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
+- **Datagrams.** `net.udp(address)`, `net.send_to`, `net.receive_from`.
+- **Names.** `net.dial(name, port, wait)` connects to the first address that answers. `net.lookup(name, port)` gives all, IPv4 first, from `/etc/hosts` and
+  then from the servers in `/etc/resolv.conf`: up to 3, each asked twice, for at most 2 seconds. Search domains and the other options there are not
+  used. `io.not_found()` means that there is no such name.
+- **Several threads.** `net.share_listener` gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
 
-**Waiting that can be stopped.** `net.accept_until`, `connect_until`, `dial_until`, `lookup_until`, `fill_until`, `write_until` and `receive_until` take a `task.Stop` as their
-last argument ([`THREADS.md`](THREADS.md), section 7) and return `io.stopped()` when it is stopped or its deadline is over, whatever they wait for. Three things to know:
+### Waiting that can be stopped
 
-- The limits of `net.set_timeouts` do not hold for them. For a limit of one operation give it a child with a deadline, `task.child_for(s, ns)`.
-- `net.accept_until` makes the listener one that does not wait, for everybody who shares it: from then on `net.accept` on it returns `io.timed_out()` when nobody is there.
-- After `io.stopped()` from `net.write_until` a part of the text may have been sent, so the connection is of no more use for a protocol.
+`net.accept_until`, `connect_until`, `dial_until`, `lookup_until`, `fill_until`, `write_until` and `receive_until` take a `task.Stop` as their last
+argument ([`THREADS.md`](THREADS.md), section 7). They return `io.stopped()` when it is stopped or its time is over.
+
+- The limits of `net.set_timeouts` do not hold for them. To limit one operation, give it `task.child_for(s, ns)`.
+- After `net.accept_until`, `net.accept` on the same listener no longer waits: it returns `io.timed_out()` when nobody is there.
+- After `io.stopped()` from `net.write_until` a part of the text may have been sent. Close the connection.
 
 ## HTTP
 
-A server is a loop over connections, and in each a loop over requests. `http.next` gives a request
-and a linear `http.Waiting`; the only way on is to answer it, so that every request gets exactly one
-answer.
+`http.next` gives a request and an `http.Waiting`, which only an answer uses up. So every request gets exactly one.
 
 ```vow
 import "std/http.vow";
 
-proc answer(w: http.Waiting, q: http.Request) -> http.Conn {
-  match q {
-    mk(method, target, minor, headers, body) => {
-      let path = http.path(target);
-      let root = "/";
-      let found = text.compare(path, root) == 0;
-      Str.drop(root);
-      Str.drop(path);
-      Str.drop(method);
-      Str.drop(target);
-      http.drop_headers(headers);
-      Str.drop(body);
-      http.respond(w, if found { http.text(200, "hello\n") } else { http.text(404, "nothing here\n") })
-    },
-  }
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  let path = http.path(q.target);
+  let r = match path {
+    "/" => http.text(200, "hello\n"),
+    _ => http.text(404, "nothing here\n"),
+  };
+  Str.drop(path);
+  http.drop_request(q);
+  http.Step.go(http.respond(w, r))
 }
 
-proc serve(h: io.Handle) {
-  loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
-    match http.next(c) {
-      closed(why) => break(Unit.unit),
-      request(w, q) => continue(answer(w, q)),
-    }
-  }
-}
-
-proc run(l: net.Listener) -> i64 {
-  loop (l: net.Listener = l) -> i64 {
-    match net.accept(l) {
-      ok(h) => { serve(h); continue(l) },
-      error(code) => { net.close_listener(l); break(code) },
-    }
-  }
+proc run(port: i64) -> io.Done {
+  let l = net.listen(net.local(port))?;
+  http.serve(l, 4, http.limits(), answer)                    // four threads
 }
 ```
 
-`examples/http_server.vow` is a complete one. What the library does by itself:
+`examples/http_server.vow` is a complete server, with state that its threads share. What the library does by itself:
 
-- **Reading.** Bodies by length and chunked, several requests on a connection, `Expect:
-  100-continue`, HTTP/1.0 clients. A request comes as a whole, with its body in memory.
-- **Targets.** `/path?query`, `*` for `OPTIONS`, and `http://host/path?query`, which clients send to a
-  proxy; of visible ASCII, without a `#`. When the target names a host, that is the host of the
-  request: the field `host`, whatever it said, has it instead, so that a program sees one answer.
-- **Refusing.** Anything that is not exactly the form of RFC 9112 is answered with a status from 400
-  on and ends the connection; `http.next` then says `closed(status)`. That includes everything by
-  which one request can be hidden in another: `Content-Length` twice, with a sign, or together with
-  `Transfer-Encoding`; `Transfer-Encoding` that is not just `chunked`, or in HTTP/1.0; lines that end
-  with LF alone; a space before a colon; continued lines; wrong chunk sizes; more than one `Host`,
-  or none in HTTP/1.1; a `Host` that is not a name or an address with perhaps a port.
-- **Limits.** `http.limits()` has the defaults: a first line of 8 KiB, fields of 64 KiB together and at
-  most 100, a body of 1 MiB, 10 seconds without a byte, 60 seconds for a request and for the client to
-  take each 64 KiB of an answer. `http.with_body` and `http.with_times` change them.
-- **Answering.** `http.respond` adds `date`, `content-length` and `connection`. A response that would
-  break the protocol (a name that is no token, a line end in a value, a `content-length` of its own)
-  is replaced by the status 500, so text from outside in a header cannot add another header. The
-  statuses 204, 205 and 304 are sent without the body. `http.start`, `http.send` and `http.finish`
-  send an answer in pieces.
-- **Paths.** `http.path`, `http.query(target, name)` and `http.decoded`. A path is not decoded and not
-  cleaned of `..`: do both before using it as the name of a file.
+- **Reading.** Bodies by length and in chunks, several requests on a connection, `Expect: 100-continue`, HTTP/1.0 clients. A request comes as a
+  whole, with its body in memory.
+- **Refusing.** What does not have exactly the form of RFC 9112 is answered with a status from 400 on and ends the connection; `http.next` then says
+  `closed(status)`. That includes what could hide one request in another: two `Content-Length`, one with a sign or together with
+  `Transfer-Encoding`, a line that ends with LF alone, a space before a colon, a wrong size of a chunk, two `Host` or none.
+- **Limits.** `http.limits()` allows a first line of 8 KiB, 100 fields of together 64 KiB, a body of 1 MiB, 10 seconds without a byte, and 60 seconds for a
+  request and for each 64 KiB of the answer. `http.with_body` and `http.with_times` change them.
+- **Answering.** `http.respond` adds `date`, `content-length` and `connection`. A name or value that would break the protocol, such as one with a line end,
+  makes it the status 500, so text from outside cannot add a header. `http.start`, `http.send` and `http.finish` send an answer in pieces.
+- **Targets.** `http.path`, `http.query(target, name)`, `http.decoded`. A path is not decoded and still has its `..`: treat both before it is the name of a
+  file. When a target names a host, that is the field `host` of the request.
 
-A client fetches one document with `http.fetch(url, limits)`, sends any request with `http.request`, or
-several on one connection with `http.connect` and `http.ask`. It has the same limits and is as strict.
-`http.fetch_until`, `http.request_until` and `http.connect_until` give up when a token is stopped, and `http.serve_until` is a server that ends with one, after the requests
-that have begun ([`THREADS.md`](THREADS.md), section 7).
-Redirections are not followed. An `https://` address is fetched with TLS from a server whose certificate this
-machine trusts, and `http.serve_secure` is a server with a certificate of its own: [`TLS.md`](TLS.md).
+As a client, `http.fetch(url, limits)` gets one document, `http.request` sends any request, and `http.connect` with `http.ask` several on one connection, with
+the same limits. Redirections are not followed. `https://` works, with certificates that this machine trusts, and `http.serve_secure` is a server with
+its own ([`TLS.md`](TLS.md)). `http.fetch_until`, `http.request_until`, `http.connect_until` and `http.serve_until` can be stopped.
 
 ```vow
 import "std/http.vow";
 
 proc main() -> i64 {
-  let url = "ftp://localhost/";
-  let r = match http.fetch(url, http.with_body(http.limits(), 10000000)) {
-    // `io.message` too, but it does not know the errors of TLS.
-    error(code) => { print_line(tls.message(code)); 1 },
-    ok(r) => match r {
-      mk(status, headers, body) => {
-        http.drop_headers(headers);
-        std.print_line(body);
-        if status == 200 { 0 } else { 1 }
-      },
+  match http.fetch("ftp://localhost/", http.with_body(http.limits(), 10000000)) {
+    error(code) => { print_line(tls.message(code)); 1 },     // `io.message` does not know the errors of TLS
+    ok(r) => {
+      let ok = r.status == 200;
+      print_line(r.body);
+      http.drop_response(r);
+      if ok { 0 } else { 1 }
     },
-  };
-  Str.drop(url);
-  r
+  }
 }
 // prints: invalid argument
 ```
 
-## Targets
+## What works where
 
 | | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
 |---|---|---|---|
@@ -364,52 +272,23 @@ proc main() -> i64 {
 | Files and directories | yes | yes | `io.unsupported()` |
 | Clocks, random bytes | yes | yes | yes |
 | Waiting | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | `io.unsupported()` | `io.unsupported()` |
+| `net` and `http` | yes | `io.unsupported()` | `io.unsupported()` |
 
-A module imports the one function `vow.sys`, and only when it uses an operation. `web/vow.js` implements
-it (`loadVow`, and `systemCalls` for other loaders). Sockets are missing in Node because Node has none
-that a program can wait on.
+A WebAssembly module imports the one function `vow.sys`, and only when it uses an operation. `web/vow.js` implements it.
 
-A program that does not use an operation has none of this in it.
-
-A program for macOS gives the same error numbers as on Linux, also where macOS has others or none, and the same
-one of several. What the systems themselves do differently stays: the usual file system of macOS takes
-`a` and `A` for the same name, takes only names that are UTF-8 (error 84), and has no `/proc`; a path has at most
-1023 bytes there (error 36), and the time of a file ends in the year 2262.
+On macOS the error numbers are those of Linux. What the system does differently stays: `a` and `A` are usually the same file, names must be UTF-8 (error
+84), there is no `/proc`, a path has at most 1023 bytes (error 36), and the time of a file ends in the year 2262.
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 41 and the type
-`io.Handle`. Each does one operation of the system, or one step on a string, and the comment on each says why it is safe. In general:
+The declarations with `builtin` in the modules are believed, not proved. There are 41 and the type `io.Handle`. Each does one operation of the system
+or one step on a string, and its comment says why it is safe:
 
-- An address given to the system is the start of a `Bytes` or `Str` the program owns or borrows,
-  plus an offset; the declaration demands proofs that the offset and the length lie inside.
-- An operation that writes into a buffer consumes it and gives it back. What the bytes are is never
-  stated: no proof can rest on what a file said, or on two reads giving the same.
-- What is stated is only that the count that came back is between 0 and what was asked for. The
-  generated code checks that before it gives the `ok`, and makes any other answer the error 5, so the
-  promise does not rest on the host.
-- `net.option_once` demands a proof that the option is one of eight whose value is only numbers: there
-  are options whose value has an address in it, which the system would follow.
+- The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the
+  length lie inside.
+- What is stated of the result is that the count is between 0 and what was asked for, and the generated code tests it. Nothing is stated about the
+  bytes, so no proof can rest on what a file says.
+- `net.option_once` demands a proof that the option is one of eight whose value is only numbers. Others have an address in it, which the system would
+  follow.
 
-## For work on the compiler
-
-The intermediate language has one operation for all of this, `Sys { op, args }`, and one table for what
-each `op` is: `crates/ir/src/sys.rs`. A row gives the Linux number and, for each operand, whether it is a
-number, an address the system reads or writes (and which operand is the length, or how many bytes a
-structure has), or a path. Everything else follows from the row: the check of the operands
-(`check.rs`), the test that every range lies in the memory before the system sees it, which memory the
-optimiser must take for read or written, and whether the output held back is
-written first (every row that is not `quiet`). The result
-is an `i64`: a value, or minus the error number.
-
-To add an operation: a row in the table, its behaviour in the interpreter's world
-(`crates/backend/src/world.rs`), its number in `web/vow.js` if it makes sense there, a row in
-`crates/lower/src/sys.rs` for the builtin, and the declaration in the module that owns it. The random
-tests of the back end take it up from the table.
-
-The world of the interpreter is in memory: files, streams, clocks, random bytes from a seed, and
-connections whose other side is a script. `World::fail_at` makes one operation fail and
-`World::limit_transfers` makes every transfer short. `with_faults` in
-`crates/cli/tests/outside/mod.rs` runs a program once for each operation and error, and demands that it
-leaves no block and no handle behind. Use it for every new module.
+[How the compiler treats these operations](internals/io.md) is for work on the compiler.
