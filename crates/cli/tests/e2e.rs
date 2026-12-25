@@ -1,5 +1,7 @@
 //! End-to-end tests of the `vow` binary: examples and parser fixtures on both targets,
 //! the reference interpreter, rejected programs, diagnostics, JSON and exit statuses.
+// Not on Windows: this makes symbolic links and changes permissions.
+#![cfg(unix)]
 
 mod common;
 use common::*;

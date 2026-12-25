@@ -8,7 +8,6 @@ pub mod race;
 pub mod vectors;
 
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -875,21 +874,44 @@ pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcom
     run_wasm_sessions_in(engine, &jobs).into_iter().map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] })).collect()
 }
 
+/// Writes a program that can be started.
+pub fn write_executable(path: &Path, bytes: &[u8]) {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
+    options.open(path).expect("create a program").write_all(bytes).expect("write a program");
+}
+
+/// The command that starts the program at `path`.
+pub fn program(path: &Path) -> Command {
+    Command::new(path)
+}
+
+/// How a program ended: its status, or the signal that ended it. Windows has numbers for the same faults.
+pub fn ended(status: std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    return (status.code(), std::os::unix::process::ExitStatusExt::signal(&status));
+    #[cfg(windows)]
+    match status.code().map(|c| c as u32) {
+        Some(0xC000_0005 | 0xC000_00FD) => (None, Some(11)),
+        Some(0xC000_001D) => (None, Some(4)),
+        _ => (status.code(), None),
+    }
+}
+
 /// Runs an executable for this machine (an ELF file, or a Mach-O file on macOS), under
 /// `ulimit -v limit_kib` if given, which macOS does not have. Returns its standard output and
 /// exit status.
 pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i32), String> {
     let path = scratch_path("program", "elf");
-    {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).expect("create elf");
-        f.write_all(elf).expect("write elf");
-    }
+    write_executable(&path, elf);
     // Another test thread may fork while this file is open for writing, which makes exec
     // fail with ETXTBSY until that child execs; retry briefly (the shell reports 126).
     let mut attempt = 0;
     let output = loop {
         let mut command = match limit_kib {
-            None => Command::new(&path),
+            None => program(&path),
             Some(kib) => {
                 let mut c = Command::new("sh");
                 c.arg("-c").arg(format!("ulimit -v {} && exec '{}'", kib, path.display()));
@@ -905,9 +927,9 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let _ = std::fs::remove_file(&path);
-    match output.status.code() {
-        Some(code) => Ok((output.stdout, code)),
-        None => Err(killed(output.status, &output.stdout)),
+    match ended(output.status) {
+        (Some(code), _) => Ok((output.stdout, code)),
+        (None, _) => Err(killed(output.status, &output.stdout)),
     }
 }
 
@@ -923,7 +945,7 @@ pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
 /// Which signal ended a program. The number alone: the status also says whether a core was written, which
 /// depends on the machine.
 fn killed(status: std::process::ExitStatus, out: &[u8]) -> String {
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    let (_, signal) = ended(status);
     format!("killed by signal {}; printed {:?}", signal.unwrap_or(0), String::from_utf8_lossy(out))
 }
 
@@ -969,9 +991,9 @@ pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
     match run_elf_status(elf, RUN_LIMIT) {
         None => Err(format!("still running after {:?}", RUN_LIMIT)),
-        Some((out, status)) => match status.code() {
-            Some(code) => Ok((out, code)),
-            None => Err(killed(status, &out)),
+        Some((out, status)) => match ended(status) {
+            (Some(code), _) => Ok((out, code)),
+            (None, _) => Err(killed(status, &out)),
         },
     }
 }
@@ -979,18 +1001,15 @@ pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
 /// Runs an ELF executable for at most `timeout`: its output and exit status, or `None`
 /// if it was still running.
 pub fn run_elf_timeout(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, i32)> {
-    run_elf_status(elf, timeout).map(|(out, status)| (out, status.code().unwrap_or(-1)))
+    run_elf_status(elf, timeout).map(|(out, status)| (out, ended(status).0.unwrap_or(-1)))
 }
 
 fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     let path = scratch_path("program", "elf");
-    {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).expect("create elf");
-        f.write_all(elf).expect("write elf");
-    }
+    write_executable(&path, elf);
     let mut attempt = 0;
     let child = loop {
-        match Command::new(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).spawn() {
+        match program(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).spawn() {
             Err(e) if e.raw_os_error() == Some(26) && attempt < 100 => {}
             other => break other.expect("spawn elf"),
         }
@@ -1057,7 +1076,9 @@ pub fn runs_natively(i: usize, n: usize) -> bool {
 /// The way in which program `i` runs as a library, too, in place of all of them. On ARM64 the code of a library reaches its
 /// memory as that of a program does, so a few are enough there.
 fn library_mode(i: usize) -> Option<(bool, bool)> {
-    (host() == Target::X86_64Linux || i % 16 == 7).then_some(NATIVE_MODES[i % 3]).filter(|_| host() != Target::X86_64Macos)
+    (host() == Target::X86_64Linux || i % 16 == 7)
+        .then_some(NATIVE_MODES[i % 3])
+        .filter(|_| !matches!(host(), Target::X86_64Macos | Target::X86_64Windows))
 }
 
 /// Runs every program on all three implementations and asserts that they agree: the

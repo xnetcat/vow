@@ -183,5 +183,7 @@ jobs:
         if: matrix.shard == 1
       - run: python3 ci/examples.py
         if: matrix.shard == 1
+      - run: python3 ci/try_installer.py
+        if: matrix.shard == 1
       # What a system cannot run prints a line that begins with `skipped:`.
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/${{ matrix.shards }} --require node,git

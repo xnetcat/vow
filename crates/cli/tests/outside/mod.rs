@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use vow_backend::{Exit, Interpreter, World};
 
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root")
+    vow_cli::disk::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("workspace root")
 }
 
 /// A fresh, empty directory, removed on drop.
@@ -228,6 +228,7 @@ impl Program {
 
 /// Writes an executable that no other thread's child process holds open for writing: a
 /// child forked between the write and the close would make starting it fail with `ETXTBSY`.
+#[cfg(unix)]
 fn write_executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let temp = path.with_extension("tmp");
@@ -236,6 +237,11 @@ fn write_executable(path: &Path, bytes: &[u8]) {
     assert!(status.success());
     let _ = std::fs::remove_file(&temp);
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+#[cfg(windows)]
+fn write_executable(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write");
 }
 
 /// SplitMix64: test data that is the same on every run.

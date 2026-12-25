@@ -5,7 +5,6 @@
 //! (`remember.rs`).
 
 use std::io::{Read, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -263,10 +262,9 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Result<Scratch, Failure> {
-        use std::os::unix::fs::DirBuilderExt;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let dir = std::env::temp_dir().join(format!("vow-tests-{}-{nanos}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
+        crate::files::private_dir(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
         Ok(Scratch(dir))
     }
 }
@@ -340,7 +338,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
             }
             match build_test(&checked, target, &entry, (PASS, FAIL), &options) {
                 Ok(bytes) => {
-                    let exe = scratch.0.join(format!("t{}", jobs.len()));
+                    let exe = scratch.0.join(format!("t{}{}", jobs.len(), std::env::consts::EXE_SUFFIX));
                     crate::files::write_file(&exe, &bytes, 0o700)
                         .map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())))?;
                     jobs.push(Job { file: index, name, property, key, what: What::Run(exe) });
@@ -361,7 +359,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     if args.order.is_some() && broken.is_empty() && !matches!(&*jobs, [Job { what: What::Order(_), .. }]) {
         return Err(Failure::Usage("--order runs one test with threads: name it with --filter".into()));
     }
-    let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
+    let _numbers = host::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
     let outcomes = run_all(&jobs, &args, store.as_ref());
     Ok(report(&args, &outcomes, &broken, filtered))
 }
@@ -524,7 +522,7 @@ fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
         Ok(c) => c,
         Err(e) => return outcome(Some(format!("cannot be started: {e}")), String::new(), String::new()),
     };
-    watch.started(child.id());
+    watch.started(&child);
     let (out, err) = (child.stdout.take(), child.stderr.take());
     std::thread::scope(|scope| {
         let out = scope.spawn(move || out.map(capture).unwrap_or_default());
@@ -546,11 +544,14 @@ fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
                 Err(e) => break Err(format!("cannot be waited for: {e}")),
             }
         };
-        watch.ended(child.id());
+        watch.ended(&child);
         let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
         let failure = match status {
             Err(e) => Some(e),
-            Ok(s) => verdict(s.code(), s.signal(), &stderr),
+            Ok(s) => {
+                let (code, signal) = host::ended(s);
+                verdict(code, signal, &stderr)
+            }
         };
         outcome(failure, stdout, stderr)
     })

@@ -292,6 +292,12 @@ fn is_hex(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether `path` does not start at the directory it is read from: `/a`, and on Windows also `C:\a`, `C:a` and `\a`.
+fn starts_at_root(path: &str) -> bool {
+    use std::path::Component;
+    path.starts_with('/') || matches!(std::path::Path::new(path).components().next(), Some(Component::Prefix(_) | Component::RootDir))
+}
+
 /// Why a git address is refused, or `None` if it may be fetched. Only `https:`, `ssh:` and
 /// `file:` addresses are allowed, so that no other transport of `git` (some run commands)
 /// can be reached and no part can be mistaken for an option; an address may not carry a
@@ -470,7 +476,7 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                     diags.push(Diag::new(codes::E_PACKAGE_NAME, n.span, e));
                 }
                 match &source {
-                    Source::Path(p) if p.is_empty() || p.starts_with('/') => diags.push(Diag::new(
+                    Source::Path(p) if p.is_empty() || starts_at_root(p) => diags.push(Diag::new(
                         codes::E_DEPENDENCY_SOURCE,
                         at,
                         format!("`{p}` is not a relative directory: a path dependency is relative to the directory of vow.pkg"),

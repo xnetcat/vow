@@ -1262,7 +1262,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::arm64(options.bounds_checks) };
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
-    vector::run(&mut module, vector::arm64_isas(vectors));
+    vector::run(&mut module, vector::arm64_isas(vectors), vector::MAX_ARGS);
     let effects = std::mem::take(&mut module.effects);
     let order = std::mem::take(&mut module.order);
     let functions = order.into_iter().map(|i| {

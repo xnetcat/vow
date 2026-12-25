@@ -33,7 +33,7 @@ use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
 use crate::mir::{Fun, Inst, Map};
 use crate::ra::*;
 use crate::x86::{Asm, Label};
-use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Rm, CMP, HEAP, LEA, STATE};
+use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Reach, Rm, CMP, HEAP, LEA, STATE};
 use std::rc::Rc;
 
 /// A byte that is not 0 if the processor has AVX2 and the system saves its registers.
@@ -271,7 +271,14 @@ impl Kernels {
         for k in &self.all {
             asm.bind(self.of[k]);
             let mut b = Body::default();
-            b.gs = asm.gs();
+            b.reach = asm.reach();
+            if b.reach == Reach::R15 {
+                // An address has no room for `r15` beside the pointer and the turns.
+                b.pointers = true;
+                for p in 0..k.ptrs.len() {
+                    enc(&mut b, true, false, &[0x03], VECTOR_ARGS[1 + p], Rm::R(R15));
+                }
+            }
             emit(&mut b, k);
             b.put(&[0xC3]); // ret
             b.flush(asm, origin);
@@ -638,6 +645,9 @@ impl Gen<'_> {
     fn mem(&self, m: Mem) -> Rm {
         let ptr = VECTOR_ARGS[1 + m.ptr as usize];
         let index = scale(self.k.ptrs[m.ptr as usize]).map(|s| (RAX, s));
+        if self.b.reach == Reach::R15 {
+            return Rm::M { base: Some(ptr), index, disp: m.disp };
+        }
         Rm::Heap { base: Some(ptr), index, disp: m.disp + HEAP }
     }
 

@@ -43,6 +43,7 @@ use crate::x86c;
 use crate::x86mac;
 use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86par::{self, Threads};
+use crate::x86win;
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
 /// Bytes of output held back at most.
@@ -195,9 +196,14 @@ pub(crate) fn emit_exit(asm: &mut Asm) {
     asm.bytes(&[0x0F, 0x0B]); // ud2
 }
 
+/// Whether the program ends through a routine.
+fn has_quit(asm: &Asm, uses: &Uses) -> bool {
+    uses.prints() || uses.foreign || x86mac::is_mac(asm) || asm.windows.is_some()
+}
+
 /// Ends the program with the status in `rdi`.
 pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
-    if uses.prints() || uses.foreign || x86mac::is_mac(asm) {
+    if has_quit(asm, uses) {
         asm.jmp(rt.quit);
     } else {
         emit_exit(asm);
@@ -217,7 +223,7 @@ pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: 
 /// At the start of a program that can write to a pipe or connection, as every one that
 /// prints: `SIGPIPE` is ignored. Every printing program has this, so it is short.
 pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
-    if x86mac::is_mac(asm) || !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
+    if x86mac::is_mac(asm) || asm.windows.is_some() || !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
         return;
     }
     // rt_sigaction(SIGPIPE, &{ SIG_IGN, 0, 0, no signals }, NULL, 8)
@@ -233,7 +239,8 @@ pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
 
 /// The routines the program uses.
 pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: Option<&Threads>) {
-    if uses.prints() || uses.foreign || x86mac::is_mac(asm) {
+    x86win::end_of_start(asm);
+    if has_quit(asm, uses) {
         asm.bind(rt.quit);
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
         emit_call_flush(asm, uses, rt, threads);
@@ -277,6 +284,8 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     if x86mac::is_mac(asm) {
         // The function that writes needs some, and what is held back counts as written before it is called.
         x86mac::probe(asm);
+    } else if asm.windows.is_some() {
+        x86win::probe(asm);
     }
     mov_r_rm(asm, RDX, HELD);
     address(asm, RSI, BYTES.into());
@@ -476,6 +485,9 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
     }
     if x86mac::is_mac(asm) {
         return x86mac::perform(asm, row, threads);
+    }
+    if asm.windows.is_some() {
+        return x86win::perform(asm, row);
     }
     mov_r_imm(asm, RAX, row.number, false);
     asm.bytes(&SYSCALL);

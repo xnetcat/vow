@@ -1,0 +1,65 @@
+# Windows on x86-64
+
+`vow build --target windows-x86_64` makes a program for Windows 10 (version 1809) or later, on every machine and without other
+tools. The file uses `kernel32.dll`, for sockets `ws2_32.dll`, for threads `ntdll.dll`, and nothing else that it names; a few functions of other
+libraries of the system are looked up when a program needs them (random numbers, certificates, the addresses of name servers).
+
+A program does the same as on the other targets. What of Windows shows through:
+
+| | |
+|---|---|
+| Names of files | are UTF-8; one that is not gives the error 84. A `/` and a `\` both separate. Capitals do not matter, as the disk has it. |
+| `nul`, `com1.txt`, `a.`, `a `, `a:b` | give the error 22. Windows takes them for devices, for `a`, and for data that is hidden in `a`; a program that puts a name from elsewhere behind a directory would not get the file that it asked for. |
+| `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
+| `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
+| Permissions | only "read-only" of the owner's write permission |
+| Links | `fs.lstat` sees them, and removing one leaves what it leads to |
+| The environment | has names in capitals: `PATH`, also where Windows has `Path` |
+| Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
+| The console | shows UTF-8 and colours. A line that is typed arrives as UTF-8. The settings of the terminal stay as they are. |
+| Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
+| The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
+| Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
+| Renaming over an empty directory | takes two steps, and another program can see that there is none for a moment |
+
+Calls of C and libraries for C do not exist for Windows yet (`E4070`).
+
+## How it works
+
+The code of the program and most of the runtime are those of x86-64 Linux (`x86opt.rs`, `x86.rs`, `x86rt.rs`, `x86par.rs`). Four things differ.
+
+**Where the memory is.** On Linux it starts at a fixed address below 4 GiB. Windows chooses addresses itself and other programs may be in the way, so
+the start is in `r15` for the whole run, and an access is `[r15 + index + offset]`. The program has one register less for that. The code does not
+depend on its own address either, so the file can be loaded anywhere (`HIGH_ENTROPY_VA`). The memory is reserved at the start
+and a part becomes usable when the program needs it. In front of it are the output buffer and the state of the runtime.
+
+**The stack.** Windows makes it usable page by page, and only in order. A function with a frame of more than a page touches each page of it
+first. Nothing is kept below `rsp`.
+
+**What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
+a file that is open cannot be removed, and a name can be a device. All of that is in
+`x86win/system.rt`, 2200 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
+A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
+
+- *Handles* are numbers from 3 on, in a table that counts who uses each.
+- *Waiting* for sockets is `select`. For what is no socket (a pipe, the console) `task.ready` looks every 10 ms.
+- *Threads* sleep with `RtlWaitOnAddress`. The address of a thread's block is in a slot of `TlsAlloc`.
+- *A pipe* between threads of a program is a pair of sockets on this machine, because Windows can wait for those with a time limit.
+
+**The file.** `x86win/pe.rs` writes it. `.text` has no address that the loader would change, and nothing that can be written can be run.
+
+## Safety
+
+- `DYNAMICBASE`, `HIGHENTROPYVA` and `NXCOMPAT` are set.
+- Control Flow Guard: the file lists the functions that may be called by address. The calls that the runtime makes through an address ask
+  Windows first. Those of a program through its tables of functions stay inside of the table by their check, as on every target.
+- Libraries are loaded only from the directory of the system, so a `ws2_32.dll` next to the program is not used.
+- Every function has unwind data, so a debugger or a profiler can walk the stack. The hand-written routines of `x86rt.rs` and `x86par.rs` have none; a
+  walk that begins inside of one of them goes wrong.
+
+## Tests
+
+`crates/cli/tests/windows.rs` reads the files that the compiler writes on every system. On Windows `python3 ci/test.py` runs the tests that need no
+other tools of Unix, among them all that compare compiled programs with the interpreter, and `crates/backend/tests/sys.rs`, which gives the same thousands of
+operations on files to Windows and to the model of Linux in `crates/backend/src/world.rs`.

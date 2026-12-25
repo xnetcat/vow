@@ -1,5 +1,7 @@
 //! Programs that call C (docs/FFI.md). The C side, `ffi/lib.c`, is compiled by the C compiler of the system, so that its
 //! convention is the one that counts, and the programs run with the shared library that it makes.
+// Not on Windows, where a program cannot call C yet.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -570,6 +572,8 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
+    let out = build("windows-x86_64");
+    assert!(out.status == Some(1) && out.stderr.contains("error[E4070]"), "{}", out.stderr);
     for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);

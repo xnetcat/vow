@@ -10,9 +10,18 @@ mod real {
     use std::io::{Error, ErrorKind, Read, Result};
     use std::path::Path;
 
+    #[cfg(not(windows))]
     pub use std::fs::canonicalize;
 
     use super::MAX_SOURCE;
+
+    /// The canonical path, `C:\a` and not `\\?\C:\a` where both mean the same: people read it, and editors send the first.
+    #[cfg(windows)]
+    pub fn canonicalize(path: impl AsRef<Path>) -> Result<std::path::PathBuf> {
+        let canon = std::fs::canonicalize(path)?;
+        let plain = canon.to_str().and_then(super::without_marker).map(Into::into);
+        Ok(plain.unwrap_or(canon))
+    }
 
     /// The bytes of a source file that something else than the command line names. It is a regular
     /// file: a device may have no end, and a pipe nobody who writes to it.
@@ -106,6 +115,25 @@ mod given {
     }
 }
 
+/// The path without the `\\?\` of Windows, if it means the same: a disk, short enough, and no name that would be a device or
+/// would be written another way.
+#[cfg(any(windows, test))]
+fn without_marker(path: &str) -> Option<&str> {
+    let plain = path.strip_prefix(r"\\?\")?;
+    let [disk, b':', b'\\', ..] = plain.as_bytes() else { return None };
+    let same = |name: &str| {
+        let stem = name.split('.').next().unwrap_or(name).trim_end();
+        let device = |d: &str| stem.eq_ignore_ascii_case(d);
+        let numbered =
+            stem.chars().count() == 4 && stem.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("com") || s.eq_ignore_ascii_case("lpt"));
+        !numbered
+            && !["con", "prn", "aux", "nul", "conin$", "conout$"].into_iter().any(device)
+            && !name.ends_with(['.', ' '])
+            && !name.contains('/')
+    };
+    (disk.is_ascii_alphabetic() && plain.encode_utf16().count() < 248 && plain[3..].split('\\').all(same)).then_some(plain)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use given::{canonicalize, is_entry, put, read, read_named, read_to_string};
 #[cfg(not(target_arch = "wasm32"))]
@@ -113,6 +141,17 @@ pub use real::{canonicalize, is_entry, read, read_named, read_to_string};
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_path_loses_its_marker_only_if_it_stays_the_same() {
+        use super::without_marker;
+        assert_eq!(without_marker(r"\\?\C:\a b\c.vow"), Some(r"C:\a b\c.vow"));
+        assert_eq!(without_marker(r"\\?\C:\"), Some(r"C:\"));
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        for kept in [r"\\?\UNC\server\a", r"\\?\C:\nul.vow", r"\\?\C:\COM1\a", r"\\?\C:\a.\b", r"\\?\C:\a ", r"C:\a", &long] {
+            assert_eq!(without_marker(kept), None, "{kept}");
+        }
+    }
+
     use super::given::*;
     use std::path::{Path, PathBuf};
 

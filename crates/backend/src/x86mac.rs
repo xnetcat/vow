@@ -34,7 +34,7 @@ use crate::x86c::{self, POINTERS, ROOM};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, RESERVED, SIZE, SIZE_7};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
-use crate::{a64mac, a64opt, Options};
+use crate::{a64mac, a64opt, x86win, Options};
 use vow_ir::{Row, SysOp};
 
 pub(crate) mod arm;
@@ -158,6 +158,9 @@ const SYSCALL: [u8; 2] = [0x0F, 0x05];
 ///
 /// On macOS for one that the runtime has no use for there.
 pub(crate) fn kernel(asm: &mut Asm, number: i64) {
+    if asm.windows.is_some() {
+        return x86win::kernel(asm, number);
+    }
     if !is_mac(asm) {
         return asm.bytes(&SYSCALL);
     }

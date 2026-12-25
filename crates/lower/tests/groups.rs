@@ -82,6 +82,7 @@ proc main() -> i64 {{ let x = ping(1); io.print_str(\"past\"); 0 }}"
             let path =
                 std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("never-{}-{optimize}-{}", std::process::id(), body.len()));
             std::fs::write(&path, exe).unwrap();
+            #[cfg(unix)]
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let mut child = std::process::Command::new(&path)
                 .stdout(std::process::Stdio::piped())

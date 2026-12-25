@@ -1,0 +1,38 @@
+# Temporary: runs what is there of the target for Windows, until the branch has a job in ci/platforms.json.
+name: Try on Windows
+on:
+  push:
+    branches: ["target/windows"]
+    paths: [".github/workflows/windows-try.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: windows-try
+  cancel-in-progress: true
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  programs:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: windows-try
+      - run: cargo build --release -p vow-cli
+      - run: python ci/examples.py
+        if: success() || failure()
+      - run: cargo test -p vow-cli --no-fail-fast --test windows --test net --test threads --test test_runner --test properties --test stdlib
+        if: success() || failure()
+      - run: cargo test -p vow-backend --no-fail-fast --test sys --test programs --test shapes --test memory --test par --test data
+        if: success() || failure()
+      - run: python ci/try_installer.py
+        if: success() || failure()
+      - run: rustup target add x86_64-pc-windows-msvc && bash ci/package.sh x86_64-pc-windows-msvc dist
+        shell: bash
+        if: success() || failure()

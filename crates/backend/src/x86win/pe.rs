@@ -1,0 +1,310 @@
+//! The file of a program for Windows (PE32+).
+//!
+//! ```text
+//! .text    the code
+//! .rdata   the pointers to the functions of Windows, their names, and what Windows reads about the code: where functions
+//!          have their return addresses, and which may be called through a pointer
+//! .data    the state of `system.rt`, all 0 at the start
+//! .reloc   the three addresses in the file, which change with the place where Windows loads it
+//! ```
+//!
+//! Nothing can be written and executed, the place is random in the whole address space, and libraries are looked for only
+//! in the directory of the system.
+
+use super::{Step, Unwind};
+use crate::cabi::Imports;
+use crate::ra::RBP;
+use crate::BackendError;
+use std::collections::HashMap;
+
+/// Where the program would like to be.
+pub(super) const BASE: u64 = 0x1_4000_0000;
+/// The code, relative to that as all addresses in the file.
+pub(super) const TEXT: u32 = 0x1000;
+/// What `Asm::data_refs` has for the state, and for the pointer to what checks pointers.
+pub(super) const STATE: u64 = 1 << 32;
+pub(super) const CHECK: u64 = u64::MAX;
+
+const PAGE: u32 = 0x1000;
+const FILE: u32 = 0x200;
+/// As large as the stack of the first thread is on Linux, if nobody changed it.
+const STACK: u64 = 8 << 20;
+const COMMITTED: u64 = 64 << 10;
+
+pub(super) struct Program {
+    pub(super) code: Vec<u8>,
+    pub(super) refs: Vec<(usize, u64)>,
+    pub(super) imports: Imports,
+    /// Where in the code the functions start that may be called through a pointer.
+    pub(super) targets: Vec<u64>,
+    pub(super) unchecked: u64,
+    pub(super) unwind: Vec<Unwind>,
+    pub(super) state: u64,
+}
+
+fn half(out: &mut Vec<u8>, v: u16) {
+    out.extend(v.to_le_bytes());
+}
+
+fn word(out: &mut Vec<u8>, v: u32) {
+    out.extend(v.to_le_bytes());
+}
+
+fn long(out: &mut Vec<u8>, v: u64) {
+    out.extend(v.to_le_bytes());
+}
+
+fn align(out: &mut Vec<u8>, to: usize) {
+    out.resize(out.len().next_multiple_of(to), 0);
+}
+
+/// What `.rdata` holds.
+struct Data {
+    bytes: Vec<u8>,
+    /// Where the pointer to each imported function is.
+    pointers: Vec<u32>,
+    /// Those of the header's directories that are in it, as (number, address, size).
+    directories: Vec<(usize, u32, u32)>,
+    /// Where it has a real address.
+    addresses: Vec<u32>,
+}
+
+/// `at` is where it will be, and `text(x)` where byte `x` of the code is.
+fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
+    let mut out = Vec::new();
+    let here = |out: &Vec<u8>| at + out.len() as u32;
+    // The pointer that checks pointers.
+    long(&mut out, BASE + u64::from(text(p.unchecked)));
+
+    // The pointers, those of each library together with a 0 behind them.
+    let mut pointers = vec![0; p.imports.functions.len()];
+    let mut tables = Vec::new();
+    let of = |l: usize| p.imports.functions.iter().enumerate().filter(move |(_, f)| f.0 == l);
+    let first = here(&out);
+    for l in 0..p.imports.libraries.len() {
+        tables.push(here(&out));
+        for (k, _) in of(l) {
+            pointers[k] = here(&out);
+            long(&mut out, 0);
+        }
+        long(&mut out, 0);
+    }
+    let mut directories = vec![(12, first, here(&out) - first)];
+
+    // The names, first those of functions, each behind a number that says where to look first.
+    let names = p.imports.functions.iter().map(|(_, name)| {
+        align(&mut out, 2);
+        let at = here(&out);
+        half(&mut out, 0);
+        out.extend(name.as_bytes());
+        out.push(0);
+        at
+    });
+    let names: Vec<u32> = names.collect();
+    let libraries = p.imports.libraries.iter().map(|name| {
+        let at = here(&out);
+        out.extend(name.as_bytes());
+        out.push(0);
+        at
+    });
+    let libraries: Vec<u32> = libraries.collect();
+    align(&mut out, 8);
+    // Before the program is loaded the pointers are these.
+    let mut lookups = Vec::new();
+    for l in 0..libraries.len() {
+        lookups.push(here(&out));
+        for (k, _) in of(l) {
+            let slot = (pointers[k] - at) as usize;
+            out[slot..slot + 8].copy_from_slice(&u64::from(names[k]).to_le_bytes());
+            long(&mut out, names[k].into());
+        }
+        long(&mut out, 0);
+    }
+    let imports = here(&out);
+    for l in 0..libraries.len() {
+        [lookups[l], 0, 0, libraries[l], tables[l]].iter().for_each(|v| word(&mut out, *v));
+    }
+    out.extend([0; 20]);
+    directories.push((1, imports, here(&out) - imports));
+
+    // The functions that may be called through a pointer.
+    let mut targets: Vec<u32> = p.targets.iter().map(|t| text(*t)).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    let table = here(&out);
+    targets.iter().for_each(|t| word(&mut out, *t));
+    align(&mut out, 8);
+
+    // The load configuration (`IMAGE_LOAD_CONFIG_DIRECTORY64`), of which most is 0.
+    let config = here(&out);
+    let mut fields = [0u8; 148];
+    let mut set = |at: usize, v: &[u8]| fields[at..at + v.len()].copy_from_slice(v);
+    set(0, &148u32.to_le_bytes());
+    set(78, &0x800u16.to_le_bytes()); // LOAD_LIBRARY_SEARCH_SYSTEM32 for the libraries above
+    set(112, &(BASE + u64::from(at)).to_le_bytes());
+    set(128, &(BASE + u64::from(table)).to_le_bytes());
+    set(136, &(targets.len() as u64).to_le_bytes());
+    set(144, &0x500u32.to_le_bytes()); // it checks pointers, and has the table
+    out.extend(fields);
+    directories.push((10, config, 148));
+
+    let (functions, size) = unwinding(&mut out, p, at, text);
+    directories.push((3, functions, size));
+    Data { bytes: out, pointers, directories, addresses: vec![at, config + 112, config + 128] }
+}
+
+/// What the unwinder reads: for each piece of code what its prologue did, and a sorted table of the pieces.
+fn unwinding(out: &mut Vec<u8>, p: &Program, at: u32, text: impl Fn(u64) -> u32) -> (u32, u32) {
+    let mut known: HashMap<Vec<u8>, u32> = HashMap::new();
+    let mut pieces: Vec<&Unwind> = p.unwind.iter().collect();
+    pieces.sort_by_key(|u| u.start);
+    let mut table = Vec::new();
+    for u in pieces {
+        align(out, 4);
+        let info = *known.entry(unwind_info(&u.steps)).or_insert_with_key(|bytes| {
+            let here = at + out.len() as u32;
+            out.extend(bytes);
+            here
+        });
+        [text(u.start as u64), text(u.end as u64), info].iter().for_each(|v| word(&mut table, *v));
+    }
+    align(out, 4);
+    let start = at + out.len() as u32;
+    out.extend(&table);
+    (start, table.len() as u32)
+}
+
+/// `UNWIND_INFO`: the steps of a prologue, the last one first.
+fn unwind_info(steps: &[(u8, Step)]) -> Vec<u8> {
+    let mut codes: Vec<u8> = Vec::new();
+    let mut frame = 0;
+    for (at, step) in steps.iter().rev() {
+        let (op, more) = match step {
+            Step::Push(r) => (r << 4, None),
+            Step::Frame => {
+                frame = RBP;
+                (3, None)
+            }
+            Step::Lower(bytes) if *bytes <= 128 => (((*bytes / 8 - 1) as u8) << 4 | 2, None),
+            Step::Lower(bytes) => (1, Some((*bytes / 8) as u16)),
+        };
+        codes.extend([*at, op]);
+        if let Some(more) = more {
+            half(&mut codes, more);
+        }
+    }
+    let count = (codes.len() / 2) as u8;
+    let size = steps.iter().map(|s| s.0).max().unwrap_or(0);
+    let mut out = vec![1, size, count, frame];
+    out.extend(codes);
+    align(&mut out, 4);
+    out
+}
+
+/// `.reloc`: Windows adds how far the program is from [`BASE`] to each of these.
+fn relocations(addresses: &[u32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = addresses;
+    while let Some(page) = rest.first().map(|a| a & !(PAGE - 1)) {
+        let n = rest.iter().take_while(|a| **a & !(PAGE - 1) == page).count();
+        word(&mut out, page);
+        word(&mut out, (8 + 2 * n.next_multiple_of(2)) as u32);
+        rest[..n].iter().for_each(|a| half(&mut out, 0xA << 12 | (a & (PAGE - 1)) as u16));
+        align(&mut out, 4);
+        rest = &rest[n..];
+    }
+    out
+}
+
+struct Section {
+    name: &'static [u8; 8],
+    at: u32,
+    /// In the memory.
+    size: u32,
+    bytes: Vec<u8>,
+    flags: u32,
+}
+
+pub(super) fn executable(p: &Program) -> Result<Vec<u8>, BackendError> {
+    let limit = || BackendError::limit("the program exceeds the code size limit");
+    let size = |bytes: &[u8]| u32::try_from(bytes.len()).ok().filter(|n| *n < 1 << 30).ok_or_else(limit);
+    let mut code = p.code.clone();
+    let rdata_at = (TEXT + size(&code)?).next_multiple_of(PAGE);
+    let rdata = read_only(p, rdata_at, |x| TEXT + x as u32);
+    let data_at = (rdata_at + size(&rdata.bytes)?).next_multiple_of(PAGE);
+    let state = u32::try_from(p.state.max(8)).map_err(|_| limit())?;
+    for (at, to) in &p.refs {
+        let to = match *to {
+            CHECK => rdata_at,
+            to if to >= STATE => data_at + (to - STATE) as u32,
+            to => rdata.pointers[to as usize / 8],
+        };
+        code[*at..*at + 4].copy_from_slice(&(to.wrapping_sub(TEXT + *at as u32 + 4)).to_le_bytes());
+    }
+    let reloc_at = (data_at + state).next_multiple_of(PAGE);
+    let relocs = relocations(&rdata.addresses);
+    let mut directories = [(0, 0); 16];
+    rdata.directories.iter().for_each(|(k, at, size)| directories[*k] = (*at, *size));
+    directories[5] = (reloc_at, relocs.len() as u32);
+    let whole = |name, at, bytes: Vec<u8>, flags| Section { name, at, size: bytes.len() as u32, bytes, flags };
+    let sections = [
+        whole(b".text\0\0\0", TEXT, code, 0x6000_0020),           // code: read, execute
+        whole(b".rdata\0\0", rdata_at, rdata.bytes, 0x4000_0040), // data: read
+        Section { name: b".data\0\0\0", at: data_at, size: state, bytes: Vec::new(), flags: 0xC000_0080 }, // zeros: read, write
+        whole(b".reloc\0\0", reloc_at, relocs, 0x4200_0040),      // data: read, and not needed later
+    ];
+    Ok(file(&sections, &directories))
+}
+
+fn file(sections: &[Section], directories: &[(u32, u32); 16]) -> Vec<u8> {
+    let on_disk = |s: &Section| (s.bytes.len() as u32).next_multiple_of(FILE);
+    let last = sections.last().expect("there are four");
+    let mut out = b"MZ".to_vec();
+    out.resize(60, 0);
+    word(&mut out, 64); // where the real header is
+    out.extend(b"PE\0\0");
+    half(&mut out, 0x8664);
+    half(&mut out, sections.len() as u16);
+    [0, 0, 0].iter().for_each(|v| word(&mut out, *v)); // no date, so that the same program is the same file; no symbols
+    half(&mut out, 240);
+    half(&mut out, 0x22); // an executable, which may be above 2 GiB
+
+    half(&mut out, 0x20B);
+    half(&mut out, 0);
+    let initialised = sections[1..].iter().map(on_disk).sum();
+    for v in [on_disk(&sections[0]), initialised, sections[2].size, TEXT, TEXT] {
+        word(&mut out, v); // the last but one: where the program starts
+    }
+    long(&mut out, BASE);
+    word(&mut out, PAGE);
+    word(&mut out, FILE);
+    // Windows 10 is the first that has all of what `system.rt` calls.
+    [10, 0, 0, 0, 10, 0].iter().for_each(|v| half(&mut out, *v));
+    word(&mut out, 0);
+    word(&mut out, (last.at + last.size).next_multiple_of(PAGE));
+    word(&mut out, FILE); // the headers
+    word(&mut out, 0);
+    half(&mut out, 3); // a program for a terminal
+                       // Anywhere in 64 bits, data is no code, pointers to functions are checked, and it knows of several sessions.
+    half(&mut out, 0x20 | 0x40 | 0x100 | 0x4000 | 0x8000);
+    [STACK, COMMITTED, 1 << 20, 4096].iter().for_each(|v| long(&mut out, *v));
+    word(&mut out, 0);
+    word(&mut out, 16);
+    for (at, size) in directories {
+        word(&mut out, *at);
+        word(&mut out, *size);
+    }
+    let mut offset = FILE;
+    for s in sections {
+        out.extend(s.name);
+        let size = on_disk(s);
+        [s.size, s.at, size, if size == 0 { 0 } else { offset }, 0, 0, 0, s.flags].iter().for_each(|v| word(&mut out, *v));
+        offset += size;
+    }
+    for s in sections {
+        align(&mut out, FILE as usize);
+        out.extend(&s.bytes);
+    }
+    align(&mut out, FILE as usize);
+    out
+}

@@ -15,7 +15,6 @@ pub fn write_file(_path: &Path, _bytes: &[u8], _mode: u32) -> std::io::Result<()
 /// regular file (a device such as `/dev/null`, or a pipe), writes to it directly.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
         let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
         return f.write_all(bytes);
@@ -24,11 +23,11 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
     let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        let mut f = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), mode).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        set_mode(&tmp, mode)?;
         std::fs::rename(&tmp, path)
     })();
     if r.is_err() {
@@ -36,3 +35,88 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     }
     r
 }
+
+/// The permissions of a file, as [`write_file`] takes them. Windows has other ones, which a new file gets from its
+/// directory: there every mode is the same, and nothing is changed.
+#[cfg(unix)]
+mod modes {
+    use std::fs::{DirBuilder, OpenOptions, Permissions};
+    use std::io::Result;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::path::Path;
+
+    pub fn with_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
+        options.mode(mode)
+    }
+
+    pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+        std::fs::set_permissions(path, Permissions::from_mode(mode))
+    }
+
+    pub fn mode_of(path: &Path) -> Result<u32> {
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o7777)
+    }
+
+    /// Makes a directory that nobody else can look into.
+    pub fn private_dir(path: &Path) -> Result<()> {
+        DirBuilder::new().mode(0o700).create(path)
+    }
+
+    /// Whether `a` and `b` name the same file, through any path, symlink or hard link.
+    pub fn same_file(a: &Path, b: &Path) -> bool {
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod modes {
+    use std::fs::{File, OpenOptions};
+    use std::io::Result;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    pub fn with_mode(options: &mut OpenOptions, _mode: u32) -> &mut OpenOptions {
+        options
+    }
+
+    pub fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn mode_of(path: &Path) -> Result<u32> {
+        std::fs::metadata(path).map(|_| 0o644)
+    }
+
+    /// The directory for temporary files is the user's own, and what is made there is, too.
+    pub fn private_dir(path: &Path) -> Result<()> {
+        std::fs::create_dir(path)
+    }
+
+    /// Whether `a` and `b` name the same file, through any path, symlink or hard link.
+    pub fn same_file(a: &Path, b: &Path) -> bool {
+        /// `BY_HANDLE_FILE_INFORMATION`: the volume is word 7, the number of the file words 11 and 12.
+        type Information = [u32; 13];
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetFileInformationByHandle(file: *mut std::ffi::c_void, information: *mut Information) -> i32;
+        }
+        let identity = |path: &Path| {
+            let file = File::open(path).ok()?;
+            let mut i: Information = [0; 13];
+            // SAFETY: the handle is open, and the call writes 52 bytes, which `i` has.
+            let known = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut i) };
+            // The file stays open until both are known, so that its number is not given to another one.
+            (known != 0).then_some((file, [i[7], i[11], i[12]]))
+        };
+        match (identity(a), identity(b)) {
+            (Some((_x, x)), Some((_y, y))) => x == y,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+pub use modes::{mode_of, private_dir, same_file, set_mode, with_mode};

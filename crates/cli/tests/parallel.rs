@@ -3,6 +3,8 @@
 //! length, more branches than processors, faults and signals. The rules are in `threads.rs`,
 //! the order in which threads meet is explored in `crates/lower/tests/chan.rs`, and what a host in JavaScript
 //! does with such a module is in `wasm_threads.rs`.
+// Not on Windows: this limits memory and processors with a shell.
+#![cfg(unix)]
 
 mod common;
 use common::*;

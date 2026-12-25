@@ -403,7 +403,7 @@ impl Loader<'_> {
                 return None;
             };
             let canon = Path::new(LIBRARY_DIR).join(name);
-            return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+            return self.target(import, format!("{LIBRARY_DIR}/{name}"), canon, From::Library(text));
         }
         if let Some(rest) = import.path.strip_prefix(PACKAGE) {
             return self.resolve_package(from, import, rest);

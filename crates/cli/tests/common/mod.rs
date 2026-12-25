@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root")
+    vow_cli::disk::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("workspace root")
 }
 
 pub fn vow_bin() -> &'static str {
@@ -37,15 +37,13 @@ pub const ULIMIT: bool = cfg!(target_os = "linux");
 
 /// Builds `file` for this machine so that its memory cannot grow over `kib`.
 pub fn build_limited(file: &Path, exe: &Path, optimize: bool, kib: u64) {
-    use std::os::unix::fs::PermissionsExt;
     let loaded = vow_cli::load::load(s(file), None, vow_cli::FIRST_USER_FILE).expect("read");
     let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
     let options = vow_backend::Options { optimize, most_memory: Some(kib << 10), ..Default::default() };
     let bytes = vow_cli::build(&checked, vow_cli::Target::host().expect("a native target"), &options);
     // Removed first: macOS remembers the signature of a file that was run.
     let _ = std::fs::remove_file(exe);
-    std::fs::write(exe, bytes.unwrap_or_else(|d| panic!("{d:?}"))).expect("write");
-    std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    vow_cli::files::write_file(exe, &bytes.unwrap_or_else(|d| panic!("{d:?}")), 0o755).expect("write");
 }
 
 /// A shell command that runs `exe` with at most `kib` of memory. `exe` is built again for that

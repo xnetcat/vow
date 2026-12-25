@@ -213,7 +213,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         roots.push(program.funcs.len() as u32);
     }
     if vectors {
-        vector::run(&mut module, &[Isa::Wasm]);
+        vector::run(&mut module, &[Isa::Wasm], vector::MAX_ARGS);
     }
     let order = std::mem::take(&mut module.order);
     let rare = rare(&module.funs, &order, &roots);

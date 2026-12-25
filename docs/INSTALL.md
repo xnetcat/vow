@@ -6,7 +6,14 @@ vow --version
 ```
 
 The [script](../install.sh) downloads the latest release for your system, compares its SHA-256 with the one in the release, and puts one program, `vow`, into
-`~/.local/bin`. It does not use `sudo`. Vow needs no other compiler and no linker.
+`~/.local/bin`. It does not use `sudo`. On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex
+vow --version
+```
+
+[`install.ps1`](../install.ps1) does the same and puts `vow.exe` into `%LOCALAPPDATA%\Programs\Vow`, which it adds to your `PATH`. It needs no administrator. Vow needs no other compiler and no linker.
 
 If the second line says that there is no such command, `~/.local/bin` is not in your `PATH`. Add this to `~/.bashrc` or `~/.zshrc` and open a new terminal:
 
@@ -24,17 +31,18 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 | Linux on ARM64 | `vow-aarch64-unknown-linux-musl.tar.gz` | any distribution |
 | macOS on Apple processors | `vow-aarch64-apple-darwin.tar.gz` | from macOS 11 |
 | macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | from macOS 11; a program can use 32 GiB of memory at most |
-| Windows | none | Linux programs run in WSL; nobody has tried it with Vow |
+| Windows on x86-64 | `vow-x86_64-pc-windows-msvc.tar.gz` | from Windows 10, version 1809; on ARM64 from Windows 11, which runs programs for x86-64 |
 
 ## Other ways
 
-**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.1.0 sh`.
+**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.1.0 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.1.0'`.
 
 | Variable | |
 |---|---|
 | `VOW_VERSION` | the release to install, such as `v0.1.0` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
 | `VOW_BASE_URL` | the address of the archive and `SHA256SUMS` |
+| `VOW_KEEP_PATH` | `1`: do not change `PATH` (only Windows) |
 
 **By hand.**
 
@@ -66,6 +74,7 @@ rm -rf ~/.cache/vow
 ```
 
 `~/.cache/vow` has the packages that were fetched and a copy of the library for editors. If you built Vow from source, the first line is
-`cargo uninstall vow-cli`. The directory `.vow-cache` where you ran `vow` remembers what was checked; you can delete it at any time.
+`cargo uninstall vow-cli`. On Windows the two are `%LOCALAPPDATA%\Programs\Vow` and
+`%LOCALAPPDATA%\vow`. The directory `.vow-cache` where you ran `vow` remembers what was checked; you can delete it at any time.
 
 Next: [A first program](FIRST.md), [editors](EDITORS.md), or [setting up an agent](AGENT_SETUP.md).

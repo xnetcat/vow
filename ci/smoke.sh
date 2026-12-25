@@ -13,7 +13,11 @@ tar -xzf "$archive" -C "$work"
 cd "$work"
 
 vow() {
-  env -i HOME="$work" PATH=/usr/bin:/bin "$work/vow" "$@"
+  if [ -f vow.exe ]; then
+    env -i USERPROFILE="$work" SYSTEMROOT="$SYSTEMROOT" TEMP="$work" TMP="$work" PATH=/usr/bin:/bin "$work/vow.exe" "$@"
+  else
+    env -i HOME="$work" PATH=/usr/bin:/bin "$work/vow" "$@"
+  fi
 }
 
 cat > hello.vow <<'VOW'

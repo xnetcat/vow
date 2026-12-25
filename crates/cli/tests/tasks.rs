@@ -1,6 +1,8 @@
 //! `std/task.vow` with the outside world, as executables: everything that waits for a socket ends with a token, SIGINT and
 //! SIGTERM stop one, and `http.serve_until` ends in the way it says. The order of threads is explored in
 //! `crates/lower/tests/task.rs`, and with real threads but without sockets in `parallel.rs`.
+// Not on Windows: this sends signals.
+#![cfg(unix)]
 
 mod outside;
 

@@ -7,8 +7,6 @@ mod common;
 use common::*;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use vow_backend::{Event, World};
@@ -89,8 +87,7 @@ impl Drop for Program_ {
 
 fn install(p: &Program, mode: (bool, bool)) -> Program_ {
     let path = scratch_path("sys", "elf");
-    std::fs::write(&path, emit_native(p, mode).expect("emit")).expect("write elf");
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    write_executable(&path, &emit_native(p, mode).expect("emit"));
     Program_(path)
 }
 
@@ -110,7 +107,7 @@ fn output(c: &mut Command) -> Output {
     for _ in 0..200 {
         let got = spawn(c).wait_with_output().expect("wait");
         // How a shell says that the executable is busy, as in `spawn`.
-        if got.status.code() != Some(126) {
+        if ended(got.status).0 != Some(126) {
             return got;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -123,7 +120,7 @@ fn output(c: &mut Command) -> Output {
 /// that moment by another thread gets it.
 fn with_own_handles(program: &Path) -> Command {
     if !cfg!(target_os = "macos") {
-        return Command::new(program);
+        return common::program(program);
     }
     let mut c = Command::new("/bin/sh");
     c.arg("-c").arg("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec \"$0\"").arg(program);
@@ -223,8 +220,8 @@ fn files_in_the_world_and_on_linux_agree() {
         it.run_main().unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
         for mode in NATIVE_MODES {
             let dir = temp_dir();
-            let program = install(&p, mode);
-            let got = output(with_own_handles(&program.0).current_dir(&dir));
+            let installed = install(&p, mode);
+            let got = output(with_own_handles(&installed.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -258,7 +255,11 @@ fn every_kind_of_name_gives_the_same_answer() {
     type Work = (String, SysOp, i64, Vec<&'static str>);
     let mut work: Vec<Work> = Vec::new();
     // Between two file systems, Linux says only that.
+    #[cfg(unix)]
     let device = |path: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(path).expect("metadata"));
+    // There, `/` is the root of the disk that the program is on.
+    #[cfg(windows)]
+    let device = |_: &Path| 0;
     let here = temp_dir();
     let elsewhere = device(&here) != device(Path::new("/"));
     std::fs::remove_dir(&here).expect("remove temp dir");
@@ -324,8 +325,8 @@ fn every_kind_of_name_gives_the_same_answer() {
         let mut different = Vec::new();
         for mode in NATIVE_MODES {
             let dir = temp_dir();
-            let program = install(&p, mode);
-            let got = output(with_own_handles(&program.0).current_dir(&dir));
+            let installed = install(&p, mode);
+            let got = output(with_own_handles(&installed.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             assert!(got.status.success(), "{:?}", got.status);
@@ -409,7 +410,7 @@ fn directories_list_their_entries_in_every_buffer_size() {
     names.iter().for_each(|n| std::fs::write(dir.join(n), "").expect("write"));
     for mode in NATIVE_MODES {
         let got = output(with_own_handles(&install(&p, mode).0).current_dir(&dir));
-        assert_eq!((got.status.code(), sorted(&got.stdout)), (Some(0), want.clone()));
+        assert_eq!((ended(got.status).0, sorted(&got.stdout)), (Some(0), want.clone()));
     }
     std::fs::remove_dir_all(&dir).expect("remove");
 }
@@ -460,8 +461,8 @@ fn a_connection_works_in_the_world_and_on_linux() {
     assert_eq!(it.world().open_handles(), 0);
 
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let installed = install(&p, mode);
+        let mut child = spawn(program(&installed.0).stdout(Stdio::piped()));
         let mut out = child.stdout.take().expect("piped");
         // The port is visible before the program waits for a connection.
         let mut text = String::new();
@@ -539,8 +540,8 @@ fn files_that_are_waited_for() {
     assert_eq!(out, want(&port(&out), 16));
 
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let installed = install(&p, mode);
+        let mut child = spawn(program(&installed.0).stdout(Stdio::piped()));
         let mut out = child.stdout.take().expect("piped");
         let mut text = String::new();
         let mut byte = [0];
@@ -605,9 +606,9 @@ fn datagrams_of_every_length() {
         let (out, exit, _) = interp(&p, |w| w.set_datagrams(|at, bytes| vec![(at, bytes.to_vec())]));
         assert_eq!((String::from_utf8_lossy(&out).as_ref(), exit), (&want[..], Exit::Return(0)));
         for mode in NATIVE_MODES {
-            let program = install(&p, mode);
-            let out = output(&mut Command::new(&program.0));
-            assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.status.code()), (&want[..], Some(0)), "{mode:?}, {family}");
+            let installed = install(&p, mode);
+            let out = output(&mut common::program(&installed.0));
+            assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), ended(out.status).0), (&want[..], Some(0)), "{mode:?}, {family}");
         }
     }
 }
@@ -664,14 +665,14 @@ fn output_survives_every_way_to_end() {
             if *name == "outside" && !mode.1 {
                 continue; // nothing is checked in this mode, and nothing is promised
             }
-            let program = install(p, mode);
-            let got = output(&mut Command::new(&program.0));
+            let installed = install(p, mode);
+            let got = output(&mut common::program(&installed.0));
             let err = String::from_utf8_lossy(&got.stderr);
             assert!(got.stdout == countdown(1000), "{} {:?}: {} bytes, {:?}", name, mode, got.stdout.len(), got.status);
-            assert_eq!(got.status.code(), *status, "{} {:?}: {}", name, mode, err);
+            assert_eq!(ended(got.status).0, *status, "{} {:?}: {}", name, mode, err);
             assert!(err.contains(message), "{} {:?}: {}", name, mode, err);
             if status.is_none() {
-                let signal = got.status.signal();
+                let signal = ended(got.status).1;
                 assert!(matches!(signal, Some(4 | 11)), "{} {:?}: {:?}", name, mode, signal);
             }
         }
@@ -694,12 +695,12 @@ fn ordered_with_every_other_way_to_the_same_output() {
     let (out, _, _) = interp(&p, |_| {});
     assert_eq!(String::from_utf8_lossy(&out), want);
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        assert_eq!(String::from_utf8_lossy(&output(&mut Command::new(&program.0)).stdout), want, "{:?}", mode);
+        let installed = install(&p, mode);
+        assert_eq!(String::from_utf8_lossy(&output(&mut common::program(&installed.0)).stdout), want, "{:?}", mode);
         // Into a file, too.
         let path = scratch_path("out", "txt");
         let file = std::fs::File::create(&path).expect("create");
-        assert!(spawn(Command::new(&program.0).stdout(file)).wait().expect("wait").success());
+        assert!(spawn(program(&installed.0).stdout(file)).wait().expect("wait").success());
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
         std::fs::remove_file(&path).expect("remove");
     }
@@ -733,6 +734,9 @@ fn large_pieces_and_every_length_come_out_whole() {
     check("large pieces", b.finish(main));
 }
 
+/// The device that is always empty.
+const NOTHING: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 #[test]
 fn a_closed_or_full_output_ends_the_program() {
     // Many prints: the buffer runs over long before the end.
@@ -740,33 +744,37 @@ fn a_closed_or_full_output_ends_the_program() {
     let short = printing(10, |_| int(0));
     for mode in NATIVE_MODES {
         for p in [&long, &short] {
-            let program = install(p, mode);
+            let installed = install(p, mode);
             // A file that is only read takes no output either, where there is no device for this.
             let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
-            let full = full.unwrap_or_else(|_| std::fs::File::open("/dev/null").expect("/dev/null"));
-            let got = spawn(Command::new(&program.0).stdout(full).stderr(Stdio::piped())).wait_with_output().expect("wait");
-            assert_eq!(got.status.code(), Some(1), "{:?}", mode);
+            let full = full.unwrap_or_else(|_| std::fs::File::open(NOTHING).expect("the empty device"));
+            let got = spawn(program(&installed.0).stdout(full).stderr(Stdio::piped())).wait_with_output().expect("wait");
+            assert_eq!(ended(got.status).0, Some(1), "{:?}", mode);
             assert_eq!(String::from_utf8_lossy(&got.stderr), "cannot write to standard output\n");
 
+            if cfg!(windows) {
+                continue; // `printing_to_a_closed_pipe_ends_with_status_1` has the rest.
+            }
             // A reader that is gone: the signal, as for every filter. (Rust ignores it, and
             // a program inherits that; so the default is set again.)
             let (reader, writer) = std::io::pipe().expect("pipe");
             drop(reader);
             let mut c = Command::new("sh");
-            c.arg("-c").arg("exec \"$0\"").arg(&program.0).stdout(writer).stderr(Stdio::piped());
+            c.arg("-c").arg("exec \"$0\"").arg(&installed.0).stdout(writer).stderr(Stdio::piped());
             let got = spawn(&mut c).wait_with_output().expect("wait");
-            assert!(got.status.signal() == Some(13) || got.status.code() == Some(1), "{:?} {:?}", mode, got.status);
+            assert!(ended(got.status).1 == Some(13) || ended(got.status).0 == Some(1), "{:?} {:?}", mode, got.status);
             assert!(got.stderr.is_empty(), "nothing is said about a reader that is gone");
 
             // No standard output at all.
             let mut c = Command::new("sh");
-            c.arg("-c").arg("exec \"$0\" >&-").arg(&program.0).stderr(Stdio::piped());
+            c.arg("-c").arg("exec \"$0\" >&-").arg(&installed.0).stderr(Stdio::piped());
             let got = spawn(&mut c).wait_with_output().expect("wait");
-            assert_eq!(got.status.code(), Some(1), "{:?}", mode);
+            assert_eq!(ended(got.status).0, Some(1), "{:?}", mode);
         }
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_output_that_does_not_block_is_waited_for() {
     let p = printing(200_000, |_| int(0));
@@ -774,8 +782,8 @@ fn an_output_that_does_not_block_is_waited_for() {
         // One end of a socket pair in non-blocking mode; the other is read slowly.
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("pair");
         theirs.set_nonblocking(true).expect("nonblocking");
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(OwnedFd::from(theirs)));
+        let installed = install(&p, mode);
+        let mut child = spawn(program(&installed.0).stdout(std::os::fd::OwnedFd::from(theirs)));
         std::thread::sleep(std::time::Duration::from_millis(100));
         let (mut got, mut ours) = (Vec::new(), ours);
         ours.read_to_end(&mut got).expect("read");
@@ -791,11 +799,11 @@ fn output_is_written_in_large_pieces() {
         return;
     }
     let trace = |p: &Program, mode| {
-        let program = install(p, mode);
+        let installed = install(p, mode);
         let log = scratch_path("strace", "log");
         // A copy that nothing holds open for writing: strace cannot tell us it was busy.
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let got = output(Command::new("strace").arg("-f").arg("-o").arg(&log).arg(&program.0));
+        let got = output(Command::new("strace").arg("-f").arg("-o").arg(&log).arg(&installed.0));
         assert!(got.status.success(), "{:?}: {}", got.status, String::from_utf8_lossy(&got.stderr));
         let calls: Vec<String> = std::fs::read_to_string(&log)
             .expect("log")
@@ -963,7 +971,7 @@ fn no_operation_leaves_the_memory() {
         assert!(e.message.contains("outside the memory"), "{}: {}", name, e);
         for mode in NATIVE_MODES {
             let got = output(&mut with_own_handles(&install(p, mode).0));
-            assert_eq!((got.status.signal(), &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
+            assert_eq!((ended(got.status).1, &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
         }
     });
 }
@@ -987,8 +995,8 @@ fn the_edges_of_the_memory_are_inside() {
     let (out, _, _) = interp(&p, |w| w.set_stdin("Z"));
     assert_eq!(String::from_utf8_lossy(&out), want);
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdin(Stdio::piped()).stdout(Stdio::piped()));
+        let installed = install(&p, mode);
+        let mut child = spawn(program(&installed.0).stdin(Stdio::piped()).stdout(Stdio::piped()));
         child.stdin.take().expect("piped").write_all(b"Z").expect("write");
         let got = child.wait_with_output().expect("wait");
         assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{:?}", mode);
@@ -1042,8 +1050,8 @@ fn only_the_pages_that_are_discarded_change() {
     // Not in WebAssembly, whose hosts do not have the operation.
     assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), want);
     for mode in NATIVE_MODES {
-        let got = output(&mut Command::new(&install(&p, mode).0));
-        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want.clone(), Some(0)), "{mode:?}");
+        let got = output(&mut program(&install(&p, mode).0));
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), ended(got.status).0), (want.clone(), Some(0)), "{mode:?}");
     }
 }
 
@@ -1089,9 +1097,12 @@ fn a_duplicate_is_never_a_standard_stream() {
         w.add_file("/dev/null", "");
     });
     assert_eq!(out, b"0\n3\n");
+    if cfg!(windows) {
+        return; // No shell starts a program without a standard input there.
+    }
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
+        let installed = install(&p, mode);
+        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&installed.0));
         assert_eq!(String::from_utf8_lossy(&got.stdout), "0\n3\n", "{:?}", mode);
     }
 }
@@ -1115,10 +1126,10 @@ fn a_program_that_prints_nothing_says_why_it_ends() {
         ("abort", gives_up, Some(134), "out of memory\n"),
     ] {
         for mode in NATIVE_MODES {
-            let program = install(&p, mode);
-            let got = output(&mut Command::new(&program.0));
+            let installed = install(&p, mode);
+            let got = output(&mut common::program(&installed.0));
             assert_eq!(String::from_utf8_lossy(&got.stderr), message, "{} {:?}", name, mode);
-            assert_eq!((got.status.code(), got.stdout.len()), (status, 0), "{} {:?}", name, mode);
+            assert_eq!((ended(got.status).0, got.stdout.len()), (status, 0), "{} {:?}", name, mode);
         }
     }
 }
@@ -1171,11 +1182,11 @@ fn a_thread_that_fails_says_why_the_program_ends() {
         ("no memory", memory, Some(134), "out of memory\n"),
     ] {
         for mode in NATIVE_MODES {
-            let program = install(&p, mode);
+            let installed = install(&p, mode);
             for i in 0..10 {
-                let got = output(&mut Command::new(&program.0));
+                let got = output(&mut common::program(&installed.0));
                 assert_eq!(String::from_utf8_lossy(&got.stderr), message, "{name} {mode:?} run {i}");
-                assert_eq!((got.status.code(), got.stdout.len()), (status, 0), "{name} {mode:?} run {i}");
+                assert_eq!((ended(got.status).0, got.stdout.len()), (status, 0), "{name} {mode:?} run {i}");
             }
         }
     }
@@ -1192,9 +1203,9 @@ fn printing_to_a_closed_pipe_ends_with_status_1() {
         for mode in NATIVE_MODES {
             let (reader, writer) = std::io::pipe().expect("pipe");
             drop(reader);
-            let program = install(&p, mode);
-            let got = spawn(Command::new(&program.0).stdout(writer).stderr(Stdio::piped())).wait_with_output().expect("wait");
-            assert_eq!(got.status.code(), Some(1), "{:?} {:?}", mode, got.status);
+            let installed = install(&p, mode);
+            let got = spawn(program(&installed.0).stdout(writer).stderr(Stdio::piped())).wait_with_output().expect("wait");
+            assert_eq!(ended(got.status).0, Some(1), "{:?} {:?}", mode, got.status);
             assert_eq!(String::from_utf8_lossy(&got.stderr), "", "{:?}", mode);
         }
     }
@@ -1210,8 +1221,8 @@ fn writing_to_a_closed_pipe_is_an_error_value() {
     for mode in NATIVE_MODES {
         let (reader, writer) = std::io::pipe().expect("pipe");
         drop(reader);
-        let program = install(&p, mode);
-        let status = spawn(Command::new(&program.0).stdout(writer)).wait().expect("wait");
-        assert_eq!(status.code(), Some(9), "{:?} {:?}", mode, status);
+        let installed = install(&p, mode);
+        let status = spawn(program(&installed.0).stdout(writer)).wait().expect("wait");
+        assert_eq!(ended(status).0, Some(9), "{:?} {:?}", mode, status);
     }
 }

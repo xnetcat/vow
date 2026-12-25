@@ -1,5 +1,7 @@
 //! `examples/tools`: programs that do the work of well-known ones, and print the same. What is expected is what the
 //! well-known ones printed (`tests/tools/cases.py`).
+// Not on Windows: this compares with the tools of Unix.
+#![cfg(unix)]
 
 mod common;
 use common::*;

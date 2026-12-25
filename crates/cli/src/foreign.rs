@@ -80,6 +80,7 @@ fn system(target: Target) -> Option<&'static str> {
         Target::Wasm => None,
         Target::LinuxX86_64 | Target::LinuxArm64 => Some("linux"),
         Target::MacosArm64 | Target::MacosX86_64 => Some("macos"),
+        Target::WindowsX86_64 => Some("windows"),
     }
 }
 
@@ -140,14 +141,26 @@ pub(crate) fn find_libraries(checked: &Checked, program: &mut vow_ir::Program, t
     }
 }
 
+/// The declaration of a function of C, for a diagnostic: where it is and what to call it.
+fn declared(checked: &Checked, library: &str, symbol: &str) -> (Span, String) {
+    let declared = checked.foreign.iter().find(|a| a.library == library && a.prototype.contains(symbol));
+    declared.map_or_else(|| (Span::NONE, format!("\"{library}\" \"{symbol}\"")), |a| (a.span, format!("`{}`", a.name)))
+}
+
 /// `E3900` for a program that calls C on a target without it.
 pub(crate) fn no_c(checked: &Checked, target: Target, library: &str, symbol: &str) -> Diag {
-    let declared = checked.foreign.iter().find(|a| a.library == library && a.prototype.contains(symbol));
-    let what = declared.map_or_else(|| format!("\"{library}\" \"{symbol}\""), |a| format!("`{}`", a.name));
+    let (span, what) = declared(checked, library, symbol);
     Diag::new(
         codes::E_UNSUPPORTED_ON_TARGET,
-        declared.map_or(Span::NONE, |a| a.span),
+        span,
         format!("{what} is a function of C and is reachable at run time, but {} has no C", target.name()),
     )
     .note("build for a native target, or do not call it from `main`")
+}
+
+/// `E4070` for a program that calls C and is built for Windows.
+pub(crate) fn not_on_windows(checked: &Checked, library: &str, symbol: &str) -> Diag {
+    let (span, what) = declared(checked, library, symbol);
+    Diag::new(codes::E_NO_C_ON_WINDOWS, span, format!("{what} is a function of C, and a program for Windows cannot call C yet"))
+        .note("build for Linux or macOS, or do not call it from `main`")
 }

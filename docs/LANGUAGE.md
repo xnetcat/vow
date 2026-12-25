@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for Linux and macOS, on x86-64 and ARM64
+The compiler emits WebAssembly modules and executables for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -1869,7 +1869,7 @@ Lowering (`crates/lower`) does this:
 - Memory is one linear address space managed by an allocator that is part of every program that
   allocates. Adjacent free blocks are merged, small ones at the latest before the heap would grow,
   so a program whose live memory is bounded has a bounded heap. A string or vector that is the last
-  block in the heap grows where it is. On Linux and macOS the pages inside of free space of 1 MiB and more may go
+  block in the heap grows where it is. In native programs the pages inside of free space of 1 MiB and more may go
   back to the system while the program runs.
 - `Array(T, n)` is a pointer to a block holding the length and `n` elements. `T` must be a closed,
   non-linear runtime type. An element takes the 8-byte words of its representation, except in
@@ -1919,25 +1919,26 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|---|
-| Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | yes | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes | yes |
-| Waiting | yes | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
-| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
-| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
-| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | yes | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E4070` when reached | `E3900` when reached | `E3900` when reached |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | no | yes | yes |
+| `spawn`, channels | yes | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
 macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
 [`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
-grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)). One for Windows needs Windows 10 (version 1809) or later and
+libraries of the system only; its default name ends in `.exe`. [`internals/windows.md`](internals/windows.md) says what of Windows shows through.
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -1969,7 +1970,7 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
@@ -2492,6 +2493,7 @@ code is missing here):
 | `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
 | `E4050` | A library (`vow build --emit`) of a program without an `export` |
 | `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
+| `E4070` | A program that calls C and is built for `windows-x86_64` |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 
@@ -2507,7 +2509,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in WebAssembly.
+- Native targets other than Linux and macOS on x86-64 and ARM64 and Windows on x86-64; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

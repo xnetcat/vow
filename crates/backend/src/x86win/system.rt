@@ -1,0 +1,2450 @@
+// What a program asks of the system, for Windows. `lang.rs` describes the language.
+//
+// The functions `sys_..` are the operations of the IR's `SYS_TABLE`. A program gets from them what Linux on x86-64 gives:
+// its numbers for errors, flags and signals, and its structs. The others have names of their own.
+
+dll kernel32 {
+  u64 AddVectoredExceptionHandler(first, handler);
+  u32 SetThreadStackGuarantee(size);
+  u64 VirtualAlloc(at, size, kind, protection);
+  u32 DiscardVirtualMemory(at, size);
+  u64 GetModuleHandleW(name);
+  u64 GetCurrentProcess();
+  u64 GetCurrentThread();
+  u32 TerminateProcess(process, status);
+  u32 ExitProcess(status);
+  u32 GetLastError();
+  u64 GetStdHandle(number);
+  u32 SetStdHandle(number, handle);
+  u32 GetConsoleMode(handle, mode);
+  u32 SetConsoleMode(handle, mode);
+  u32 WriteConsoleW(handle, from, count, written, zero);
+  u32 ReadConsoleW(handle, to, count, got, control);
+  u32 GetNumberOfConsoleInputEvents(handle, count);
+  u32 SetConsoleCtrlHandler(handler, add);
+  u32 MultiByteToWideChar(page, flags, from, count, to, room);
+  u32 WideCharToMultiByte(page, flags, from, count, to, room, instead, used);
+  u32 WriteFile(handle, from, count, written, overlapped);
+  u32 ReadFile(handle, to, count, got, overlapped);
+  u32 PeekNamedPipe(handle, to, room, got, available, left);
+  u64 CreateFileW(path, access, share, security, disposition, flags, template);
+  u64 ReOpenFile(handle, access, share, flags);
+  u32 CloseHandle(handle);
+  u32 GetFileType(handle);
+  u32 GetFullPathNameW(path, room, to, part);
+  u32 GetFileAttributesW(path);
+  u32 SetFileAttributesW(path, attributes);
+  u32 GetFileInformationByHandle(handle, to);
+  u32 GetFileInformationByHandleEx(handle, class, to, room);
+  u32 SetFileInformationByHandle(handle, class, from, count);
+  u32 SetFilePointerEx(handle, distance, now, from);
+  u32 FlushFileBuffers(handle);
+  u32 CreateDirectoryW(path, security);
+  u32 RemoveDirectoryW(path);
+  u32 MoveFileExW(from, to, flags);
+  u32 GetSystemTimePreciseAsFileTime(to);
+  u32 QueryPerformanceCounter(to);
+  u32 QueryPerformanceFrequency(to);
+  u32 GetProcessTimes(process, made, ended, kernel, user);
+  u32 GetThreadTimes(thread, made, ended, kernel, user);
+  u64 CreateWaitableTimerExW(security, name, flags, access);
+  u32 SetWaitableTimer(timer, due, period, routine, argument, resume);
+  u32 WaitForSingleObject(handle, milliseconds);
+  u32 Sleep(milliseconds);
+  u64 LoadLibraryExW(name, zero, flags);
+  u64 GetProcAddress(library, name);
+  u64 GetCommandLineW();
+  u64 GetEnvironmentStringsW();
+  u32 GetEnvironmentVariableW(name, to, room);
+  u32 FreeEnvironmentStringsW(strings);
+  u32 GetSystemDirectoryW(to, room);
+  u64 GetProcessHeap();
+  u64 HeapAlloc(heap, flags, size);
+  u32 HeapFree(heap, flags, at);
+  u32 AcquireSRWLockExclusive(lock);
+  u32 ReleaseSRWLockExclusive(lock);
+  u32 GetProcessAffinityMask(process, own, all);
+  u32 GetActiveProcessorCount(group);
+  u64 CreateThread(security, stack, start, argument, flags, number);
+  u32 TlsAlloc();
+  u32 TlsSetValue(slot, value);
+  u32 SetHandleInformation(handle, mask, flags);
+}
+
+dll ntdll {
+  u32 RtlWaitOnAddress(word, old, size, limit);
+  u32 RtlWakeAddressSingle(word);
+  u32 RtlWakeAddressAll(word);
+}
+
+dll ws2_32 {
+  u32 WSAStartup(version, to);
+  u32 WSAGetLastError();
+  u64 WSASocketW(family, type, protocol, info, group, flags);
+  i32 WSAIoctl(socket, code, from, count, to, room, got, overlapped, routine);
+  i32 ioctlsocket(socket, code, value);
+  i32 closesocket(socket);
+  i32 connect(socket, address, size);
+  u64 accept(socket, address, size);
+  i32 bind(socket, address, size);
+  i32 listen(socket, waiting);
+  i32 shutdown(socket, how);
+  i32 send(socket, from, count, flags);
+  i32 sendto(socket, from, count, flags, address, size);
+  i32 recv(socket, to, count, flags);
+  i32 recvfrom(socket, to, count, flags, address, size);
+  i32 select(zero, read, write, except, limit);
+  i32 getsockname(socket, address, size);
+  i32 getpeername(socket, address, size);
+  i32 setsockopt(socket, level, name, value, size);
+  i32 getsockopt(socket, level, name, value, size);
+}
+
+// The numbers of errors on Linux.
+const EPERM = 1;
+const ENOENT = 2;
+const EINTR = 4;
+const EIO = 5;
+const EBADF = 9;
+const EAGAIN = 11;
+const ENOMEM = 12;
+const EACCES = 13;
+const EFAULT = 14;
+const EBUSY = 16;
+const EEXIST = 17;
+const EXDEV = 18;
+const ENODEV = 19;
+const ENOTDIR = 20;
+const EISDIR = 21;
+const EINVAL = 22;
+const EMFILE = 24;
+const ENOSPC = 28;
+const ESPIPE = 29;
+const EROFS = 30;
+const EPIPE = 32;
+const ENAMETOOLONG = 36;
+const ENOTEMPTY = 39;
+const ELOOP = 40;
+const EILSEQ = 84;
+const ENOTSOCK = 88;
+const EDESTADDRREQ = 89;
+const EMSGSIZE = 90;
+const EPROTOTYPE = 91;
+const ENOPROTOOPT = 92;
+const EPROTONOSUPPORT = 93;
+const EOPNOTSUPP = 95;
+const EAFNOSUPPORT = 97;
+const EADDRINUSE = 98;
+const EADDRNOTAVAIL = 99;
+const ENETDOWN = 100;
+const ENETUNREACH = 101;
+const ENETRESET = 102;
+const ECONNABORTED = 103;
+const ECONNRESET = 104;
+const ENOBUFS = 105;
+const EISCONN = 106;
+const ENOTCONN = 107;
+const ETIMEDOUT = 110;
+const ECONNREFUSED = 111;
+const EHOSTUNREACH = 113;
+const EALREADY = 114;
+const EINPROGRESS = 115;
+
+// ---------------------------------------------------------------------------------------
+// The start and the end
+
+const FRONT = 0x20000;            // in front of the memory: what `x86rt.rs` holds back, and the state page
+const RESERVE = 0x2000;
+const COMMIT = 0x1000;
+const READ_WRITE = 4;
+const NO_ACCESS = 1;
+const SLOT = 0x1000 - 3072;       // `SLOT` of `x86win.rs`, from the memory downwards
+
+state heap[8];
+state room[8];
+
+// Before anything else: `most` bytes for the memory, or as many as there are, of which `least` can be used at once.
+// The result is where it starts.
+fn start(most, least) {
+  AddVectoredExceptionHandler(1, &fault);
+  keep_stack();
+  let base = VirtualAlloc(0, FRONT + most, RESERVE, NO_ACCESS);
+  while base == 0 {
+    most = most >> 1 & -0x10000;
+    if most == 0 || below(most, least) { no_memory(); }
+    base = VirtualAlloc(0, FRONT + most, RESERVE, NO_ACCESS);
+  }
+  if !VirtualAlloc(base, FRONT + least, COMMIT, READ_WRITE) { no_memory(); }
+  u64[heap] = base + FRONT;
+  u64[room] = most;
+  return base + FRONT;
+}
+
+fn no_memory() {
+  complain("out of memory\n");
+  ExitProcess(134);
+}
+
+// After the stack ran out there are so many bytes left to say so.
+fn keep_stack() {
+  let size[8];
+  u32[size] = 0x10000;
+  SetThreadStackGuarantee(size);
+}
+
+fn quit(status) { ExitProcess(status & 255); }
+
+fn complain(text) { say(2, text, length(text)); }
+
+const STACK_OVERFLOW = 0xC00000FD;
+const ACCESS_VIOLATION = 0xC0000005;
+const ILLEGAL_INSTRUCTION = 0xC000001D;
+
+// Windows calls this first when something is wrong, on the thread where it is. What the program did ends it with the
+// number of the exception as its status, and what others did in this process is theirs.
+fn fault(info) {
+  let record = u64[info];
+  let code = u32[record];
+  let at = u64[record + 16];
+  if code == STACK_OVERFLOW {
+    flush_held();
+    complain("stack overflow: the recursion is too deep\n");
+    TerminateProcess(GetCurrentProcess(), code);
+  }
+  if code != ACCESS_VIOLATION && code != ILLEGAL_INSTRUCTION { return 0; }
+  let image = GetModuleHandleW(0);
+  let size = u32[image + u32[image + 60] + 80];
+  if !below(at - image, size) { return 0; }
+  // Code that stops itself with this instruction has written out what it held back.
+  if code == ACCESS_VIOLATION { flush_held(); }
+  TerminateProcess(GetCurrentProcess(), code);
+}
+
+// ---------------------------------------------------------------------------------------
+// Memory
+
+fn map(at, size) {
+  let to = VirtualAlloc(at, size, RESERVE | COMMIT, READ_WRITE);
+  if to { return to; }
+  return -ENOMEM;
+}
+
+fn commit(at, size) {
+  if VirtualAlloc(at, size, COMMIT, READ_WRITE) { return 0; }
+  return -ENOMEM;
+}
+
+fn sys_discard(at, size, advice) {
+  if size == 0 { return 0; }
+  let status = DiscardVirtualMemory(at, size);
+  if status { return -errno(status); }
+  return 0;
+}
+
+fn allocate(size) { return HeapAlloc(GetProcessHeap(), 0, size); }
+
+fn free(at) { HeapFree(GetProcessHeap(), 0, at); }
+
+fn copy(to, from, count) {
+  let k = 0;
+  while k + 8 <= count {
+    u64[to + k] = u64[from + k];
+    k = k + 8;
+  }
+  while k < count {
+    u8[to + k] = u8[from + k];
+    k = k + 1;
+  }
+}
+
+fn clear(to, count) {
+  let k = 0;
+  while k < count {
+    u8[to + k] = 0;
+    k = k + 1;
+  }
+}
+
+fn length(text) {
+  let n = 0;
+  while u8[text + n] { n = n + 1; }
+  return n;
+}
+
+fn wide_length(text) {
+  let n = 0;
+  while u16[text + 2 * n] { n = n + 1; }
+  return n;
+}
+
+fn same_text(a, b) {
+  let k = 0;
+  while u8[a + k] == u8[b + k] {
+    if u8[a + k] == 0 { return 1; }
+    k = k + 1;
+  }
+  return 0;
+}
+
+fn least(a, b) {
+  if below(a, b) { return a; }
+  return b;
+}
+
+// ---------------------------------------------------------------------------------------
+// Errors
+
+
+// Minus the number of the last error of kernel32.
+fn failure() { return -errno(GetLastError()); }
+
+fn errno(code) {
+  if code == 2 || code == 3 || code == 15 || code == 53 || code == 67 || code == 161 { return ENOENT; }
+  if code == 4 { return EMFILE; }
+  if code == 5 || code == 1920 { return EACCES; }
+  if code == 6 { return EBADF; }
+  if code == 8 || code == 14 || code == 1450 || code == 1455 { return ENOMEM; }
+  if code == 16 || code == 32 || code == 33 || code == 170 { return EBUSY; }
+  if code == 17 { return EXDEV; }
+  if code == 19 { return EROFS; }
+  if code == 20 || code == 21 { return ENODEV; }
+  if code == 39 || code == 112 { return ENOSPC; }
+  if code == 50 { return EOPNOTSUPP; }
+  if code == 80 || code == 183 { return EEXIST; }
+  if code == 87 || code == 123 || code == 131 || code == 487 { return EINVAL; }
+  if code == 109 || code == 232 || code == 233 { return EPIPE; }
+  if code == 145 { return ENOTEMPTY; }
+  if code == 206 { return ENAMETOOLONG; }
+  if code == 267 { return ENOTDIR; }
+  if code == 998 { return EFAULT; }
+  if code == 1314 { return EPERM; }
+  if code == 1921 { return ELOOP; }
+  return EIO;
+}
+
+// ---------------------------------------------------------------------------------------
+// The console, in UTF-8
+
+const UTF8 = 65001;
+
+// What each of the two streams has of a character whose other bytes are not there yet: how many bytes, and the bytes.
+state unfinished[32];
+
+// Writes some of `count` bytes to standard output (1) or standard error (2), without the table of files. This is what
+// `print` uses, and it has to work at any time.
+fn say(number, from, count) {
+  let handle = GetStdHandle(-10 - number);
+  if handle == 0 || handle == -1 { return -EBADF; }
+  return write_handle(handle, from, count, unfinished + 8 * number);
+}
+
+// The same to a handle, which may be of a console.
+fn write_handle(handle, from, count, rest) {
+  let mode[8];
+  if GetConsoleMode(handle, mode) { return write_console(handle, from, count, rest); }
+  let written[8];
+  if !WriteFile(handle, from, least(count, 0x7FFFF000), written, 0) { return failure(); }
+  if u32[written] == 0 && count > 0 { return -EAGAIN; }
+  return u32[written];
+}
+
+fn write_console(handle, from, count, rest) {
+  let bytes[1040];
+  let units[2080];
+  let done = 0;
+  while below(done, count) {
+    let n = u8[rest];
+    copy(bytes, rest + 1, n);
+    let more = least(count - done, 1024);
+    copy(bytes + n, from + done, more);
+    done = done + more;
+    n = n + more;
+    let whole = finished(bytes, n);
+    copy(rest + 1, bytes + whole, n - whole);
+    u8[rest] = n - whole;
+    if whole {
+      let all = MultiByteToWideChar(UTF8, 0, bytes, whole, units, 1040);
+      let at = 0;
+      while at < all {
+        let written[8];
+        if !WriteConsoleW(handle, units + 2 * at, all - at, written, 0) { return failure(); }
+        at = at + u32[written];
+      }
+    }
+  }
+  return count;
+}
+
+// How many of `n` bytes come before a character that does not end there.
+fn finished(text, n) {
+  let k = 1;
+  while k <= 3 && k <= n {
+    let c = u8[text + n - k];
+    if c < 0x80 { return n; }
+    if c >= 0xC0 {
+      let size = 2;
+      if c >= 0xE0 { size = 3; }
+      if c >= 0xF0 { size = 4; }
+      if size > k { return n - k; }
+      return n;
+    }
+    k = k + 1;
+  }
+  return n;
+}
+
+// 0 if standard stream `number` is a terminal, which then also knows the sequences for colours and the like.
+fn terminal(number) {
+  return -!show_colours(GetStdHandle(-10 - number));
+}
+
+fn show_colours(handle) {
+  let mode[8];
+  if !GetConsoleMode(handle, mode) { return 0; }
+  SetConsoleMode(handle, u32[mode] | 1 | 4);
+  return 1;
+}
+
+fn pause() {
+  Sleep(1);
+  return 0;
+}
+
+// Reading from a console gives UTF-16, and lines that end with two characters. What does not fit waits here in UTF-8.
+state typed[4096];
+state typed_at[8];
+state typed_end[8];
+state typed_half[8];
+state typing[8];
+
+fn read_console(handle, to, count) {
+  if count == 0 { return 0; }
+  AcquireSRWLockExclusive(typing);
+  while u64[typed_at] == u64[typed_end] {
+    let units[2056];
+    let got[8];
+    let have = 0;
+    if u64[typed_half] {
+      u16[units] = u64[typed_half];
+      have = 1;
+    }
+    if !ReadConsoleW(handle, units + 2 * have, 1000, got, 0) {
+      let e = failure();
+      ReleaseSRWLockExclusive(typing);
+      return e;
+    }
+    let n = have + u32[got];
+    // Ctrl-Z at the start of a line is the end.
+    if u32[got] == 0 || u16[units] == 26 {
+      ReleaseSRWLockExclusive(typing);
+      return 0;
+    }
+    u64[typed_half] = 0;
+    if u16[units + 2 * n - 2] & 0xFC00 == 0xD800 {
+      n = n - 1;
+      u64[typed_half] = u16[units + 2 * n];
+    }
+    let k = 0;
+    let kept = 0;
+    while k < n {
+      let c = u16[units + 2 * k];
+      if c != 13 {
+        u16[units + 2 * kept] = c;
+        kept = kept + 1;
+      }
+      k = k + 1;
+    }
+    u64[typed_at] = 0;
+    u64[typed_end] = 0;
+    if kept { u64[typed_end] = WideCharToMultiByte(UTF8, 0, units, kept, typed, 4096, 0, 0); }
+  }
+  let n = least(count, u64[typed_end] - u64[typed_at]);
+  copy(to, typed + u64[typed_at], n);
+  u64[typed_at] = u64[typed_at] + n;
+  ReleaseSRWLockExclusive(typing);
+  return n;
+}
+
+// ---------------------------------------------------------------------------------------
+// Open files
+//
+// A number leads to a description, which several numbers can share, as on Linux: it has the handle and is counted. A
+// thread that uses one counts it, too, so that it stays while another thread closes its numbers.
+
+const NUMBERS = 8192;
+state numbers[4 * NUMBERS];       // the number of a description plus 1, or 0
+state descriptions[64 * NUMBERS];
+state files[8];                   // the lock of both
+state standard[8];                // whether the first three are there
+
+// The offsets in a description.
+const HANDLE = 0;
+const KIND = 8;
+const COUNT = 12;
+const FLAGS = 16;                 // those of `open`
+const TYPE = 20;                  // of a socket
+const RECEIVE_LIMIT = 24;         // in milliseconds, or 0
+const SEND_LIMIT = 28;
+const BUFFER = 32;
+const AT = 40;
+const END = 48;
+const REST = 56;                  // as `unfinished`
+
+const FILE = 1;
+const DIRECTORY = 2;
+const PIPE = 3;
+const CONSOLE = 4;
+const SOCKET = 5;
+const DEVICE = 6;
+const TEXT = 7;                   // a file that is not there, whose bytes are in the buffer
+const PAIR = 8;                   // a socket that is one end of a pipe
+
+const WRITE_ONLY = 1;
+const BOTH = 2;
+const NONBLOCK = 0x800;
+const APPEND = 0x400;
+
+fn kind_of(handle) {
+  let type = GetFileType(handle);
+  if type == 1 { return FILE; }
+  if type == 3 { return PIPE; }
+  let mode[8];
+  if GetConsoleMode(handle, mode) { return CONSOLE; }
+  return DEVICE;
+}
+
+fn standard_files() {
+  let k = 0;
+  while k < 3 {
+    let handle = GetStdHandle(-10 - k);
+    if handle != 0 && handle != -1 {
+      let d = descriptions + 64 * k;
+      u64[d + HANDLE] = handle;
+      u32[d + KIND] = kind_of(handle);
+      u32[d + COUNT] = 1;
+      u32[d + FLAGS] = k != 0;
+      u32[numbers + 4 * k] = k + 1;
+      if k && u32[d + KIND] == CONSOLE { show_colours(handle); }
+    }
+    k = k + 1;
+  }
+}
+
+fn lock_files() {
+  AcquireSRWLockExclusive(files);
+  if u64[standard] == 0 {
+    u64[standard] = 1;
+    standard_files();
+  }
+}
+
+// The description behind a number, counted, or 0.
+fn take(number) {
+  let d = 0;
+  lock_files();
+  if below(number, NUMBERS) && u32[numbers + 4 * number] {
+    d = descriptions + 64 * (u32[numbers + 4 * number] - 1);
+    u32[d + COUNT] = u32[d + COUNT] + 1;
+  }
+  ReleaseSRWLockExclusive(files);
+  return d;
+}
+
+fn drop(d) {
+  lock_files();
+  let count = u32[d + COUNT] - 1;
+  let kind = u32[d + KIND];
+  let handle = u64[d + HANDLE];
+  let buffer = u64[d + BUFFER];
+  u32[d + COUNT] = count;
+  if count == 0 { clear(d, 64); }
+  ReleaseSRWLockExclusive(files);
+  if count { return 0; }
+  if buffer { free(buffer); }
+  return close_handle(handle, kind);
+}
+
+fn close_handle(handle, kind) {
+  if SOCKETS && (kind == SOCKET || kind == PAIR) { return closesocket(handle); }
+  if handle { CloseHandle(handle); }
+}
+
+// A number for what has just been opened, or an error and it is closed.
+fn number_for(handle, kind, flags, buffer, end) {
+  lock_files();
+  let k = 3;
+  while k < NUMBERS && u32[descriptions + 64 * k + COUNT] { k = k + 1; }
+  let number = 0;
+  if k < NUMBERS {
+    number = free_number();
+    if number {
+      let d = descriptions + 64 * k;
+      u64[d + HANDLE] = handle;
+      u32[d + KIND] = kind;
+      u32[d + COUNT] = 1;
+      u32[d + FLAGS] = flags;
+      u64[d + BUFFER] = buffer;
+      u64[d + END] = end;
+      u32[numbers + 4 * number] = k + 1;
+    }
+  }
+  ReleaseSRWLockExclusive(files);
+  if number { return number; }
+  if buffer { free(buffer); }
+  close_handle(handle, kind);
+  return -EMFILE;
+}
+
+// The lowest free one from 3 on, or 0.
+fn free_number() {
+  let k = 3;
+  while k < NUMBERS {
+    if u32[numbers + 4 * k] == 0 { return k; }
+    k = k + 1;
+  }
+  return 0;
+}
+
+state given[8];
+
+// The files 3 and 4 of a test with parameters: `vow test` writes their handles to the standard input, see
+// `crates/cli/src/host/windows.rs`. Elsewhere no program starts with more than three files.
+fn given_files() {
+  if u64[given] { return 0; }
+  u64[given] = 1;
+  let text[8];
+  if GetEnvironmentVariableW(L"VOW_TEST_FILES", text, 4) != 1 { return 0; }
+  let handles[16];
+  let n = 0;
+  while n < 16 {
+    let k = sys_read(0, handles + n, 16 - n);
+    if k <= 0 { return 0; }
+    n = n + k;
+  }
+  number_for(u64[handles], PIPE, 0, 0, 0);
+  number_for(u64[handles + 8], PIPE, WRITE_ONLY, 0, 0);
+}
+
+fn sys_dup(number, command, first) {
+  if number == 3 || number == 4 { given_files(); }
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  lock_files();
+  let new = free_number();
+  if new {
+    u32[numbers + 4 * new] = u32[numbers + 4 * number];
+    // Somebody may have closed the number meanwhile.
+    if u32[numbers + 4 * new] == 0 || descriptions + 64 * (u32[numbers + 4 * new] - 1) != d {
+      u32[numbers + 4 * new] = (d - descriptions) / 64 + 1;
+    }
+    u32[d + COUNT] = u32[d + COUNT] + 1;
+  }
+  ReleaseSRWLockExclusive(files);
+  drop(d);
+  if new { return new; }
+  return -EMFILE;
+}
+
+fn sys_close(number) {
+  let d = 0;
+  lock_files();
+  if below(number, NUMBERS) && u32[numbers + 4 * number] {
+    d = descriptions + 64 * (u32[numbers + 4 * number] - 1);
+    u32[numbers + 4 * number] = 0;
+  }
+  ReleaseSRWLockExclusive(files);
+  if d == 0 { return -EBADF; }
+  // What prints does not ask this table.
+  if number < 3 { SetStdHandle(-10 - number, 0); }
+  drop(d);
+  return 0;
+}
+
+fn sys_nonblock(number, request, on) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  lock_files();
+  let flags = u32[d + FLAGS] & ~NONBLOCK;
+  if u32[on] { flags = flags | NONBLOCK; }
+  u32[d + FLAGS] = flags;
+  ReleaseSRWLockExclusive(files);
+  drop(d);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Paths
+
+const UNITS = 8192;               // what a path may have in UTF-16, and twice that in bytes
+
+// The path `text` as Windows wants it, in the 2 * UNITS bytes at `to`: 0, or an error. One that ends with a slash has it
+// no more, and `slash` becomes 1.
+fn path(text, to, slash) {
+  let n = length(text);
+  u64[slash] = 0;
+  if n == 0 { return -ENOENT; }
+  if n > 4095 { return -ENAMETOOLONG; }
+  if same_text(text, "/dev/null") {
+    copy(to, L"\\\\.\\NUL", 16);
+    return 0;
+  }
+  let units[8200];
+  let count = MultiByteToWideChar(UTF8, 8, text, n + 1, units, 4096);
+  if count == 0 { return -EILSEQ; }
+  // `//a` is `/a`. A machine in the network has backslashes in front.
+  let from = units;
+  while slash(u16[from]) && slash(u16[from + 2]) && (u16[from] == '/' || u16[from + 2] == '/') { from = from + 2; }
+  let e = names(from);
+  if e { return e; }
+  let whole = GetFullPathNameW(from, UNITS - 16, to, 0);
+  if whole == 0 { return failure(); }
+  if whole >= UNITS - 16 { return -ENAMETOOLONG; }
+  // `C:\` and `\\server\share\` need theirs.
+  if whole > 3 && u16[to + 2 * whole - 2] == '\' {
+    u64[slash] = 1;
+    whole = whole - 1;
+    u16[to + 2 * whole] = 0;
+  }
+  if whole < 248 { return 0; }
+  // Longer ones need a prefix, which some have.
+  if u16[to] != '\' {
+    move_up(to, 8, 2 * whole + 2);
+    copy(to, L"\\\\?\\", 8);
+  } else if u16[to + 4] != '?' && u16[to + 4] != '.' {
+    move_up(to, 12, 2 * whole + 2);
+    copy(to, L"\\\\?\\UNC", 14);
+  }
+  return 0;
+}
+
+// Whether every part of a path is a name that Windows takes for that file and nothing else: 0, or an error. `a.` and `a ` would be
+// `a`, `a:b` something that is hidden in `a`, and `nul.txt` a device. So a program that looks at the end of a
+// name, or puts one behind a directory, gets what it has looked at.
+fn names(at) {
+  let marked = 0;
+  if u16[at] == '\' && u16[at + 2] == '\' {
+    at = at + 4;
+    if (u16[at] == '?' || u16[at] == '.') && slash(u16[at + 2]) {
+      // `\\?\C:\a` and `\\?\UNC\a\b` are paths, and all others of this kind devices.
+      if u16[at] == '.' { return -EINVAL; }
+      at = at + 4;
+      marked = 1;
+    }
+  }
+  if letter(u16[at]) && u16[at + 2] == ':' {
+    if !slash(u16[at + 4]) { return -EINVAL; }
+    at = at + 4;
+  } else if marked && !(capital(u16[at]) == 'U' && capital(u16[at + 2]) == 'N' && capital(u16[at + 4]) == 'C' && slash(u16[at + 6])) {
+    return -EINVAL;
+  }
+  while u16[at] {
+    let size = 0;
+    while u16[at + 2 * size] && !slash(u16[at + 2 * size]) {
+      if u16[at + 2 * size] == ':' { return -EINVAL; }
+      size = size + 1;
+    }
+    if size > 255 { return -ENAMETOOLONG; }
+    if size {
+      let last = u16[at + 2 * size - 2];
+      let up = u16[at] == '.' && (size == 1 || size == 2 && last == '.');
+      if !up && (last == '.' || last == ' ' || device(at, size)) { return -EINVAL; }
+    }
+    at = at + 2 * size;
+    if u16[at] { at = at + 2; }
+  }
+  return 0;
+}
+
+fn slash(c) { return c == '/' || c == '\'; }
+
+fn capital(c) {
+  if c >= 'a' && c <= 'z' { return c - 32; }
+  return c;
+}
+
+fn letter(c) { return capital(c) >= 'A' && capital(c) <= 'Z'; }
+
+// Whether a name is that of a device, with whatever end and in any capitals.
+fn device(name, size) {
+  let n = 0;
+  while n < size && u16[name + 2 * n] != '.' { n = n + 1; }
+  while n && u16[name + 2 * n - 2] == ' ' { n = n - 1; }
+  if n == 4 {
+    let c = u16[name + 6];
+    let digit = c >= '0' && c <= '9' || c == 0xB9 || c == 0xB2 || c == 0xB3;
+    return digit && (starts(name, "COM") || starts(name, "LPT"));
+  }
+  if n == 3 { return starts(name, "CON") || starts(name, "PRN") || starts(name, "AUX") || starts(name, "NUL"); }
+  if n == 6 { return starts(name, "CONIN$"); }
+  return n == 7 && starts(name, "CONOUT$");
+}
+
+// Whether the name starts with this text, which is in capitals.
+fn starts(name, text) {
+  while u8[text] {
+    if capital(u16[name]) != u8[text] { return 0; }
+    name = name + 2;
+    text = text + 1;
+  }
+  return 1;
+}
+
+// Moves `count` bytes so many upwards.
+fn move_up(at, by, count) {
+  while count > 0 {
+    count = count - 2;
+    u16[at + by + count] = u16[at + count];
+  }
+}
+
+const NO_FILE = 0xFFFFFFFF;
+const IS_READ_ONLY = 1;
+const IS_DIRECTORY = 0x10;
+const IS_LINK = 0x400;
+
+// The error of a function that got the path `to`: Windows does not say whether a part of it is missing or no directory.
+fn path_failure(to) {
+  let code = GetLastError();
+  if code != 3 { return -errno(code); }
+  let k = wide_length(to);
+  while k > 3 {
+    k = k - 1;
+    if u16[to + 2 * k] == '\' {
+      u16[to + 2 * k] = 0;
+      let attributes = GetFileAttributesW(to);
+      u16[to + 2 * k] = '\';
+      if attributes != NO_FILE {
+        if attributes & IS_DIRECTORY { return -ENOENT; }
+        return -ENOTDIR;
+      }
+    }
+  }
+  return -ENOENT;
+}
+
+const SHARE = 7;                  // others may read, write, rename and delete it meanwhile, as on Linux
+const EXISTING = 3;
+const ANY_KIND = 0x02000000;      // also directories
+const LINK_ITSELF = 0x00200000;
+const READ = 0x80000000;
+const WRITE = 0x40000000;
+const DELETE = 0x10000;
+const ATTRIBUTES = 0x80;
+
+// ---------------------------------------------------------------------------------------
+// Files
+
+fn sys_open(text, flags, mode) {
+  let made = made_up(text, flags);
+  if made { return made; }
+  let to[2 * UNITS];
+  let slash[8];
+  let e = path(text, to, slash);
+  if e { return e; }
+  let writes = flags & 3;
+  let access = READ;
+  if writes == WRITE_ONLY { access = WRITE; }
+  if writes == BOTH { access = READ | WRITE; }
+  let creates = flags & 0x40;
+  let disposition = EXISTING;
+  if creates {
+    if u64[slash] { return -EISDIR; }
+    disposition = 4;
+    if flags & 0x80 { disposition = 1; }
+  }
+  let how = ANY_KIND;
+  if flags & 0x20000 { how = how | LINK_ITSELF; }
+  if creates && mode & 0x80 == 0 { how = how | IS_READ_ONLY; }
+  let handle = CreateFileW(to, access | ATTRIBUTES, SHARE, 0, disposition, how, 0);
+  if handle == -1 { return path_failure(to); }
+  let kind = kind_of(handle);
+  if kind == FILE {
+    let info[56];
+    if !GetFileInformationByHandle(handle, info) {
+      e = failure();
+      CloseHandle(handle);
+      return e;
+    }
+    let attributes = u32[info];
+    e = 0;
+    if attributes & IS_LINK && flags & 0x20000 && is_link(handle) { e = -ELOOP; }
+    if attributes & IS_DIRECTORY {
+      kind = DIRECTORY;
+      if writes || creates { e = -EISDIR; }
+    } else if flags & 0x10000 || u64[slash] {
+      e = -ENOTDIR;
+    } else if flags & 0x200 && writes && e == 0 {
+      let none[8];
+      u64[none] = 0;
+      if !SetFileInformationByHandle(handle, 6, none, 8) { e = failure(); }
+    }
+    if e {
+      CloseHandle(handle);
+      return e;
+    }
+  } else if flags & 0x10000 || u64[slash] {
+    CloseHandle(handle);
+    return -ENOTDIR;
+  }
+  return number_for(handle, kind, flags & (3 | APPEND | NONBLOCK), 0, 0);
+}
+
+// Whether what is open is a symbolic link or a mount point, and nothing else that has the attribute.
+fn is_link(handle) {
+  let tag[8];
+  if !GetFileInformationByHandleEx(handle, 9, tag, 8) { return 0; }
+  return u32[tag + 4] == 0xA000000C || u32[tag + 4] == 0xA0000003;
+}
+
+fn sys_read(number, to, count) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let n = read_from(d, to, count);
+  drop(d);
+  return n;
+}
+
+fn read_from(d, to, count) {
+  let kind = u32[d + KIND];
+  let handle = u64[d + HANDLE];
+  if SOCKETS && (kind == SOCKET || kind == PAIR) { return receive(d, to, count, 0, 0, 0); }
+  if u32[d + FLAGS] & 3 == WRITE_ONLY { return -EBADF; }
+  if kind == DIRECTORY { return -EISDIR; }
+  if kind == TEXT { return read_text(d, to, count); }
+  if kind == CONSOLE { return read_console(handle, to, count); }
+  if kind == PIPE && u32[d + FLAGS] & NONBLOCK {
+    let ready = in_pipe(handle);
+    if ready == 0 { return -EAGAIN; }
+    if ready == -1 { return 0; }
+  }
+  let got[8];
+  if !ReadFile(handle, to, least(count, 0x7FFFF000), got, 0) {
+    let code = GetLastError();
+    // Nobody writes to the pipe any more, or the file ends here.
+    if code == 109 || code == 38 { return 0; }
+    return -errno(code);
+  }
+  return u32[got];
+}
+
+// How many bytes a pipe has, or -1 if nobody writes to it any more and it has none.
+fn in_pipe(handle) {
+  let ready[8];
+  if !PeekNamedPipe(handle, 0, 0, 0, ready, 0) { return -1; }
+  return u32[ready];
+}
+
+fn read_text(d, to, count) {
+  lock_files();
+  let n = 0;
+  if below(u64[d + AT], u64[d + END]) {
+    n = least(count, u64[d + END] - u64[d + AT]);
+    copy(to, u64[d + BUFFER] + u64[d + AT], n);
+    u64[d + AT] = u64[d + AT] + n;
+  }
+  ReleaseSRWLockExclusive(files);
+  return n;
+}
+
+fn sys_write(number, from, count) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let n = write_to(d, from, count);
+  drop(d);
+  return n;
+}
+
+fn write_to(d, from, count) {
+  let kind = u32[d + KIND];
+  let handle = u64[d + HANDLE];
+  if SOCKETS && (kind == SOCKET || kind == PAIR) { return transmit(d, from, count, 0, 0, 0); }
+  if u32[d + FLAGS] & 3 == 0 { return -EBADF; }
+  if count == 0 { return 0; }
+  if u32[d + FLAGS] & APPEND {
+    let end[32];
+    clear(end, 32);
+    u64[end + 16] = -1;
+    let written[8];
+    if !WriteFile(handle, from, least(count, 0x7FFFF000), written, end) { return failure(); }
+    return u32[written];
+  }
+  return write_handle(handle, from, count, d + REST);
+}
+
+fn sys_lseek(number, distance, from) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let to = seek(d, distance, from);
+  drop(d);
+  return to;
+}
+
+fn seek(d, distance, from) {
+  let kind = u32[d + KIND];
+  if kind == PIPE || kind == CONSOLE || kind == SOCKET || kind == PAIR { return -ESPIPE; }
+  if !below(from, 3) { return -EINVAL; }
+  if kind == DIRECTORY {
+    if distance || from { return -EINVAL; }
+    lock_files();
+    u64[d + AT] = 0;
+    u64[d + END] = 0;
+    u32[d + TYPE] = 0;
+    ReleaseSRWLockExclusive(files);
+    return 0;
+  }
+  if kind == TEXT {
+    lock_files();
+    let to = distance;
+    if from == 1 { to = to + u64[d + AT]; }
+    if from == 2 { to = to + u64[d + END]; }
+    if to >= 0 { u64[d + AT] = to; }
+    ReleaseSRWLockExclusive(files);
+    if to < 0 { return -EINVAL; }
+    return to;
+  }
+  let now[8];
+  if !SetFilePointerEx(u64[d + HANDLE], distance, now, from) { return failure(); }
+  return u64[now];
+}
+
+fn sys_fsync(number) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let e = store(d);
+  drop(d);
+  return e;
+}
+
+fn store(d) {
+  let kind = u32[d + KIND];
+  // Windows writes what it knows about directories by itself.
+  if kind == DIRECTORY || kind == TEXT { return 0; }
+  if kind != FILE { return -EINVAL; }
+  if u32[d + FLAGS] & 3 {
+    if !FlushFileBuffers(u64[d + HANDLE]) { return failure(); }
+    return 0;
+  }
+  // Only who may write to a file can ask for that.
+  let handle = ReOpenFile(u64[d + HANDLE], WRITE, SHARE, 0);
+  if handle == -1 { return failure(); }
+  let e = 0;
+  if !FlushFileBuffers(handle) { e = failure(); }
+  CloseHandle(handle);
+  return e;
+}
+
+// ---------------------------------------------------------------------------------------
+// What files are
+
+fn sys_stat(text, to) { return stat_path(text, to, 0); }
+
+fn sys_lstat(text, to) { return stat_path(text, to, LINK_ITSELF); }
+
+fn stat_path(text, to, how) {
+  let number = made_up(text, 0);
+  if number < 0 { return number; }
+  if number {
+    let e = sys_fstat(number, to);
+    sys_close(number);
+    return e;
+  }
+  let at[2 * UNITS];
+  let slash[8];
+  let e = path(text, at, slash);
+  if e { return e; }
+  if u64[slash] { how = 0; }
+  let handle = CreateFileW(at, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | how, 0);
+  if handle == -1 { return path_failure(at); }
+  e = stat_handle(handle, kind_of(handle), to);
+  CloseHandle(handle);
+  if e == 0 && u64[slash] && u32[to + 24] & 0xF000 != 0x4000 { return -ENOTDIR; }
+  return e;
+}
+
+fn sys_fstat(number, to) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let kind = u32[d + KIND];
+  let e = stat_handle(u64[d + HANDLE], kind, to);
+  if kind == TEXT { u64[to + 48] = u64[d + END]; }
+  drop(d);
+  return e;
+}
+
+fn stat_handle(handle, kind, to) {
+  clear(to, 144);
+  u64[to + 16] = 1;
+  u64[to + 56] = 4096;
+  let mode = 0x2190;
+  if kind == PIPE || kind == PAIR { mode = 0x1180; }
+  if kind == SOCKET { mode = 0xC1FF; }
+  if kind == TEXT { mode = 0x8124; }
+  u32[to + 24] = mode;
+  if kind != FILE && kind != DIRECTORY { return 0; }
+  let info[56];
+  let times[40];
+  if !GetFileInformationByHandle(handle, info) { return failure(); }
+  let attributes = u32[info];
+  mode = 0x81A4;
+  if attributes & IS_READ_ONLY { mode = 0x8124; }
+  if attributes & IS_DIRECTORY { mode = 0x41ED; }
+  if attributes & IS_LINK && is_link(handle) { mode = 0xA1FF; }
+  u32[to + 24] = mode;
+  let size = u32[info + 32] << 32 | u32[info + 36];
+  u64[to] = u32[info + 28];
+  u64[to + 8] = u32[info + 44] << 32 | u32[info + 48];
+  u64[to + 16] = u32[info + 40];
+  u64[to + 48] = size;
+  u64[to + 64] = (size + 511) / 512;
+  if !GetFileInformationByHandleEx(handle, 0, times, 40) { return failure(); }
+  moment(u64[times + 8], to + 72);
+  moment(u64[times + 16], to + 88);
+  moment(u64[times + 24], to + 104);
+  return 0;
+}
+
+// From tenths of microseconds since 1601 to a `struct timespec` since 1970.
+fn moment(time, to) {
+  u64[to] = time / 10000000 - 11644473600;
+  u64[to + 8] = time % 10000000 * 100;
+}
+
+const LIST = 0x10000;
+
+fn sys_getdents(number, to, size) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let n = -ENOTDIR;
+  if u32[d + KIND] == DIRECTORY {
+    // Of several threads that read one directory each gets other names.
+    lock_files();
+    n = list(d, to, size);
+    ReleaseSRWLockExclusive(files);
+  }
+  drop(d);
+  return n;
+}
+
+// `AT` and `END` say what is left in the buffer, and `TYPE` whether anything was read since the start.
+fn list(d, to, size) {
+  if u64[d + BUFFER] == 0 {
+    u64[d + BUFFER] = allocate(LIST);
+    if u64[d + BUFFER] == 0 { return -ENOMEM; }
+  }
+  let done = 0;
+  while 1 {
+    if u64[d + AT] == u64[d + END] {
+      // The class with a bit more starts again.
+      if !GetFileInformationByHandleEx(u64[d + HANDLE], 11 - u32[d + TYPE], u64[d + BUFFER], LIST) {
+        let code = GetLastError();
+        if code == 18 || done { return done; }
+        return -errno(code);
+      }
+      u32[d + TYPE] = 1;
+      u64[d + AT] = 0;
+      u64[d + END] = LIST;
+    }
+    let entry = u64[d + BUFFER] + u64[d + AT];
+    let name[1024];
+    let n = WideCharToMultiByte(UTF8, 0, entry + 104, u32[entry + 60] / 2, name, 1023, 0, 0);
+    u8[name + n] = 0;
+    let bytes = 19 + n + 8 & -8;
+    if done + bytes > size {
+      if done { return done; }
+      return -EINVAL;
+    }
+    let out = to + done;
+    clear(out + bytes - 8, 8);
+    u64[out] = u64[entry + 96];
+    u64[out + 8] = done + 1;
+    u16[out + 16] = bytes;
+    let attributes = u32[entry + 56];
+    let type = 8;
+    if attributes & IS_DIRECTORY { type = 4; }
+    if attributes & IS_LINK && (u32[entry + 64] == 0xA000000C || u32[entry + 64] == 0xA0000003) { type = 10; }
+    u8[out + 18] = type;
+    copy(out + 19, name, n + 1);
+    done = done + bytes;
+    if u32[entry] { u64[d + AT] = u64[d + AT] + u32[entry]; } else { u64[d + AT] = u64[d + END]; }
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Changes of directories
+
+fn sys_mkdir(text, mode) {
+  let to[2 * UNITS];
+  let slash[8];
+  let e = path(text, to, slash);
+  if e { return e; }
+  if !CreateDirectoryW(to, 0) { return path_failure(to); }
+  return 0;
+}
+
+fn sys_rmdir(text) { return remove(text, 1); }
+
+fn sys_unlink(text) { return remove(text, 0); }
+
+// The name goes at once, also if somebody has the file open, as on Linux.
+fn remove(text, directory) {
+  let to[2 * UNITS];
+  let slash[8];
+  let e = path(text, to, slash);
+  if e { return e; }
+  let handle = CreateFileW(to, DELETE | ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
+  if handle == -1 { return path_failure(to); }
+  let info[56];
+  let attributes = 0;
+  if GetFileInformationByHandle(handle, info) { attributes = u32[info]; }
+  let is_directory = attributes & IS_DIRECTORY && !(attributes & IS_LINK && is_link(handle));
+  if directory && !is_directory { e = -ENOTDIR; }
+  if !directory && is_directory { e = -EISDIR; }
+  if !directory && !is_directory && u64[slash] { e = -ENOTDIR; }
+  if e == 0 {
+    // Delete it, as on Linux, also if it may only be read.
+    let how[8];
+    u32[how] = 1 | 2 | 0x10;
+    if !SetFileInformationByHandle(handle, 21, how, 4) {
+      let code = GetLastError();
+      e = -errno(code);
+      if code == 1 || code == 50 || code == 87 {
+        // A file system that knows only the old way.
+        e = 0;
+        if attributes & IS_READ_ONLY { SetFileAttributesW(to, attributes & ~IS_READ_ONLY); }
+        u8[how] = 1;
+        if !SetFileInformationByHandle(handle, 4, how, 1) { e = failure(); }
+      }
+    }
+  }
+  CloseHandle(handle);
+  return e;
+}
+
+fn sys_rename(old, new) {
+  let from[2 * UNITS];
+  // The struct that Windows wants, with the new path at its end.
+  let info[2 * UNITS + 32];
+  let to = info + 20;
+  let slash[8];
+  let new_slash[8];
+  let e = path(old, from, slash);
+  if e { return e; }
+  e = path(new, to, new_slash);
+  if e { return e; }
+  let handle = CreateFileW(from, DELETE | ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
+  if handle == -1 { return path_failure(from); }
+  e = rename_handle(handle, from, info, u64[slash] | u64[new_slash]);
+  CloseHandle(handle);
+  return e;
+}
+
+fn rename_handle(handle, from, info, slash) {
+  let to = info + 20;
+  let mine[56];
+  let other[56];
+  if !GetFileInformationByHandle(handle, mine) { return failure(); }
+  let directory = u32[mine] & IS_DIRECTORY && !(u32[mine] & IS_LINK && is_link(handle));
+  if slash && !directory { return -ENOTDIR; }
+  let there = CreateFileW(to, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
+  if there != -1 {
+    let known = GetFileInformationByHandle(there, other);
+    let target = u32[other] & IS_DIRECTORY && !(u32[other] & IS_LINK && is_link(there));
+    CloseHandle(there);
+    if !known { return failure(); }
+    let same = u32[mine + 28] == u32[other + 28] && u64[mine + 44] == u64[other + 44];
+    if !same {
+      if directory && !target { return -ENOTDIR; }
+      if !directory && target { return -EISDIR; }
+      // Windows does not replace a directory, not even one without files.
+      if target && !RemoveDirectoryW(to) { return failure(); }
+    }
+  }
+  // Into itself?
+  if directory && inside(from, to) { return -EINVAL; }
+  u64[info] = 1 | 2 | 0x40;
+  u64[info + 8] = 0;
+  let size = 2 * wide_length(to);
+  u32[info + 16] = size;
+  if SetFileInformationByHandle(handle, 22, info, 20 + size + 2) { return 0; }
+  let code = GetLastError();
+  if code == 1 || code == 50 || code == 87 {
+    // A file system that knows only the old way, in which nobody may have the replaced file open.
+    if MoveFileExW(from, to, 1) { return 0; }
+    code = GetLastError();
+  }
+  return -errno(code);
+}
+
+// Whether the path `b` is in the directory `a`. Windows takes capitals and small letters for the same, but if the names differ
+// in that, it says so itself.
+fn inside(a, b) {
+  let k = 0;
+  while u16[a + 2 * k] {
+    if u16[a + 2 * k] != u16[b + 2 * k] { return 0; }
+    k = k + 1;
+  }
+  return u16[b + 2 * k] == '\';
+}
+
+// ---------------------------------------------------------------------------------------
+// Files that Linux has and Windows has not
+
+// A number for the file `text` if it is one of these, an error, or 0.
+fn made_up(text, flags) {
+  if u8[text] != '/' { return 0; }
+  if same_text(text, "/proc/self/cmdline") { return made(flags, arguments()); }
+  if same_text(text, "/proc/self/environ") { return made(flags, environment()); }
+  if SOCKETS {
+    if same_text(text, "/etc/hosts") { return hosts(flags); }
+    if same_text(text, "/etc/resolv.conf") { return made(flags, name_servers()); }
+    if same_text(text, "/etc/ssl/certs/ca-certificates.crt") { return made(flags, certificates()); }
+  }
+  return 0;
+}
+
+// `text` is where its bytes are, with their number in the 8 bytes before the first; it was allocated.
+fn made(flags, text) {
+  if text == 0 { return -EIO; }
+  if flags & 3 {
+    free(text);
+    return -EACCES;
+  }
+  let n = u64[text];
+  copy(text, text + 8, n);
+  return number_for(0, TEXT, 0, text, n);
+}
+
+// The arguments, each with a 0 behind it.
+fn arguments() {
+  let line = GetCommandLineW();
+  let n = wide_length(line);
+  let units = allocate(2 * n + 8);
+  if units == 0 { return 0; }
+  let count = split_arguments(line, units);
+  let to = allocate(3 * count + 16);
+  if to {
+    u64[to] = 0;
+    if count { u64[to] = WideCharToMultiByte(UTF8, 0, units, count, to + 8, 3 * count, 0, 0); }
+  }
+  free(units);
+  return to;
+}
+
+// As the C library of Windows splits a command line: the name of the program ends at a space or its second quotation mark.
+// In the others spaces between quotation marks are part of the argument. Before a quotation mark two backslashes are one, and
+// an odd one makes the mark a character. Two marks inside a quoted part are one character.
+fn split_arguments(from, to) {
+  let n = 0;
+  let quoted = 0;
+  let c = u16[from];
+  while c && (quoted || c != ' ' && c != 9) {
+    if c == '"' { quoted = !quoted; } else {
+      u16[to + 2 * n] = c;
+      n = n + 1;
+    }
+    from = from + 2;
+    c = u16[from];
+  }
+  u16[to + 2 * n] = 0;
+  n = n + 1;
+  while 1 {
+    while u16[from] == ' ' || u16[from] == 9 { from = from + 2; }
+    if u16[from] == 0 { return n; }
+    quoted = 0;
+    while u16[from] && (quoted || u16[from] != ' ' && u16[from] != 9) {
+      let slashes = 0;
+      while u16[from] == '\' {
+        slashes = slashes + 1;
+        from = from + 2;
+      }
+      let mark = u16[from] == '"';
+      if mark {
+        let odd = slashes & 1;
+        slashes = slashes / 2;
+        if odd { mark = 2; }
+      }
+      while slashes {
+        u16[to + 2 * n] = '\';
+        n = n + 1;
+        slashes = slashes - 1;
+      }
+      if mark == 1 && quoted && u16[from + 2] == '"' {
+        mark = 2;
+        from = from + 2;
+      }
+      if mark == 1 {
+        quoted = !quoted;
+        from = from + 2;
+      } else if u16[from] && (mark || quoted || u16[from] != ' ' && u16[from] != 9) {
+        u16[to + 2 * n] = u16[from];
+        n = n + 1;
+        from = from + 2;
+      }
+    }
+    u16[to + 2 * n] = 0;
+    n = n + 1;
+  }
+}
+
+// The environment. Windows does not care about capitals in a name (`Path`), so all names have capitals here. It also has
+// the directory of each drive there, under names that start with `=`.
+fn environment() {
+  let all = GetEnvironmentStringsW();
+  if all == 0 { return 0; }
+  let end = all;
+  while u16[end] { end = end + 2 * wide_length(end) + 2; }
+  let units = (end - all) / 2;
+  let to = allocate(3 * units + 16);
+  if to {
+    let n = 0;
+    let at = all;
+    while u16[at] {
+      let size = wide_length(at) + 1;
+      if u16[at] != '=' {
+        let k = WideCharToMultiByte(UTF8, 0, at, size, to + 8 + n, 3 * units - n, 0, 0);
+        let c = to + 8 + n;
+        while u8[c] && u8[c] != '=' {
+          if u8[c] >= 'a' && u8[c] <= 'z' { u8[c] = u8[c] - 32; }
+          c = c + 1;
+        }
+        n = n + k;
+      }
+      at = at + 2 * size;
+    }
+    u64[to] = n;
+  }
+  FreeEnvironmentStringsW(all);
+  return to;
+}
+
+// ---------------------------------------------------------------------------------------
+// Time
+
+fn sys_clockgettime(clock, to) {
+  let time[8];
+  if clock == 0 {
+    GetSystemTimePreciseAsFileTime(time);
+    moment(u64[time], to);
+    return 0;
+  }
+  if clock == 1 || clock == 4 || clock == 7 {
+    let now = nanoseconds();
+    u64[to] = now / 1000000000;
+    u64[to + 8] = now % 1000000000;
+    return 0;
+  }
+  if clock == 2 || clock == 3 {
+    let made[8];
+    let ended[8];
+    let kernel[8];
+    let user[8];
+    if clock == 2 {
+      if !GetProcessTimes(GetCurrentProcess(), made, ended, kernel, user) { return failure(); }
+    } else if !GetThreadTimes(GetCurrentThread(), made, ended, kernel, user) { return failure(); }
+    let used = u64[kernel] + u64[user];
+    u64[to] = used / 10000000;
+    u64[to + 8] = used % 10000000 * 100;
+    return 0;
+  }
+  return -EINVAL;
+}
+
+// Since the start of the machine.
+fn nanoseconds() {
+  let ticks[8];
+  let each[8];
+  QueryPerformanceCounter(ticks);
+  QueryPerformanceFrequency(each);
+  let f = u64[each];
+  return u64[ticks] / f * 1000000000 + u64[ticks] % f * 1000000000 / f;
+}
+
+const FOREVER = 0xFFFFFFFF;
+
+fn sys_sleep(clock, flags, time) {
+  let seconds = u64[time];
+  let rest = u64[time + 8];
+  if !below(rest, 1000000000) || seconds < 0 { return -EINVAL; }
+  if clock != 0 && clock != 1 && clock != 7 { return -EINVAL; }
+  // More than 200 years are for ever.
+  if seconds > 6000000000 { seconds = 6000000000; }
+  let wait = seconds * 1000000000 + rest;
+  if flags & 1 {
+    let now[16];
+    sys_clockgettime(clock, now);
+    wait = wait - (u64[now] * 1000000000 + u64[now + 8]);
+  }
+  let end = nanoseconds() + wait;
+  // A timer that is exact to half a millisecond; an old Windows has only the others.
+  let timer = CreateWaitableTimerExW(0, 0, 2, 0x1F0003);
+  if timer == 0 { timer = CreateWaitableTimerExW(0, 0, 0, 0x1F0003); }
+  if timer == 0 { return failure(); }
+  while wait > 0 {
+    let due[8];
+    u64[due] = -((wait + 99) / 100);
+    if !SetWaitableTimer(timer, due, 0, 0, 0, 0) { Sleep(1); } else { WaitForSingleObject(timer, FOREVER); }
+    wait = end - nanoseconds();
+  }
+  CloseHandle(timer);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Random numbers
+
+state random[8];
+
+// `ProcessPrng` is what fills keys on Windows, and never fails. It is looked up, so that a program that wants no random
+// numbers does not load the library.
+fn sys_getrandom(to, count, flags) {
+  let f = u64[random];
+  if f == 0 {
+    f = found(L"bcryptprimitives.dll", "ProcessPrng");
+    if f == 0 { return -EIO; }
+    u64[random] = f;
+  }
+  if !(invoke(f, to, count) & 0xFFFFFFFF) { return -EIO; }
+  return count;
+}
+
+// A function of a library in the directory of the system, or 0.
+fn found(library, name) {
+  let l = LoadLibraryExW(library, 0, 0x800);
+  if l == 0 { return 0; }
+  return GetProcAddress(l, name);
+}
+
+// ---------------------------------------------------------------------------------------
+// Threads
+
+// The page with the state of the runtime, right below the memory, says where a thread has the address of its block.
+fn own_block(block) {
+  keep_stack();
+  let gs = u64[u64[heap] - SLOT];
+  TlsSetValue((gs - 0x1480) / 8, block);
+  return u64[heap];
+}
+
+fn first_block(block) {
+  let slot = TlsAlloc();
+  // The others are not in the block of the thread itself. A program that has just started gets one of the first.
+  if slot >= 64 {
+    complain("cannot start a thread\n");
+    ExitProcess(134);
+  }
+  u64[u64[heap] - SLOT] = 0x1480 + 8 * slot;
+  own_block(block);
+}
+
+fn launch(block) {
+  let thread = CreateThread(0, 0, &child, block, 0, 0);
+  if thread == 0 { return -EAGAIN; }
+  CloseHandle(thread);
+  return 0;
+}
+
+fn processors() {
+  let own[8];
+  let all[8];
+  if GetProcessAffinityMask(GetCurrentProcess(), own, all) && u64[own] {
+    let mask = u64[own];
+    let n = 0;
+    while mask {
+      mask = mask & mask - 1;
+      n = n + 1;
+    }
+    return n;
+  }
+  // One that runs on more than 64 processors has no mask.
+  return GetActiveProcessorCount(0xFFFF);
+}
+
+// Sleeps if the 32 bits at `word` are `old`, at most for the `struct timespec` at `limit` if that is not 0.
+fn park(word, operation, old, limit) {
+  let value[8];
+  u32[value] = old;
+  if limit == 0 {
+    RtlWaitOnAddress(word, value, 4, 0);
+    return 0;
+  }
+  let time[8];
+  let seconds = u64[limit];
+  if !below(seconds, 6000000000) { seconds = 6000000000; }
+  u64[time] = -(seconds * 10000000 + (u64[limit + 8] + 99) / 100);
+  RtlWaitOnAddress(word, value, 4, time);
+  return 0;
+}
+
+fn wake(word, operation, count) {
+  if count > 64 {
+    RtlWakeAddressAll(word);
+    return 0;
+  }
+  while count > 0 {
+    RtlWakeAddressSingle(word);
+    count = count - 1;
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Signals: Ctrl-C is SIGINT, and the end of the console or the session SIGTERM
+
+state blocked[8];
+state came[8];
+state listens[8];
+
+fn sys_sigmask(how, set) {
+  let old = u32[blocked];
+  let new = u32[set];
+  if how == 0 { new = old | new; }
+  if how == 1 { new = old & ~u32[set]; }
+  if !below(how, 3) { return -EINVAL; }
+  u32[blocked] = new;
+  if new && swap(listens, 1) == 0 { SetConsoleCtrlHandler(&on_signal, 1); }
+  return 0;
+}
+
+// Windows calls this on a thread of its own.
+fn on_signal(event) {
+  let signal = 15;
+  if event < 2 { signal = 2; }
+  let bit = 1 << signal - 1;
+  if u32[blocked] & bit == 0 { return 0; }
+  let old = u32[came];
+  while cas(came, old, old | bit) != old { old = u32[came]; }
+  RtlWakeAddressAll(came);
+  // After the others Windows ends the program as soon as this returns, or a few seconds later.
+  if event >= 2 { Sleep(FOREVER); }
+  return 1;
+}
+
+fn sys_sigwait(set) {
+  let want = u32[set];
+  while 1 {
+    let old = u32[came];
+    let bits = old & want;
+    if bits {
+      let bit = bits & -bits;
+      if cas(came, old, old & ~bit) == old {
+        let signal = 1;
+        while bit > 1 {
+          bit = bit >> 1;
+          signal = signal + 1;
+        }
+        return signal;
+      }
+    } else {
+      let value[8];
+      u32[value] = old;
+      RtlWaitOnAddress(came, value, 4, 0);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Sockets
+//
+// For Windows none of them ever waits. A read or a write that has to wait does so in `select`, with the limit that the
+// program set, unless the program wants no waiting.
+
+const STREAM = 1;
+const CONNECTING = 0x40000000;    // in the flags: `connect` was called and is not done
+const WOULD_BLOCK = 10035;
+
+state started[8];
+
+fn start_sockets() {
+  if u32[started] == 0 {
+    let info[512];
+    WSAStartup(0x202, info);
+    u32[started] = 1;
+  }
+}
+
+// Minus the number of the last error of ws2_32.
+fn socket_failure() { return -socket_errno(WSAGetLastError()); }
+
+fn socket_errno(code) {
+  if code < 10035 { return code - 10000; }
+  if code == 10035 { return EAGAIN; }
+  if code == 10036 { return EINPROGRESS; }
+  if code == 10037 { return EALREADY; }
+  if code == 10053 { return ECONNRESET; }
+  if code == 10058 { return EPIPE; }
+  if code == 10062 { return ELOOP; }
+  if code == 10063 { return ENAMETOOLONG; }
+  if code == 10064 { return EHOSTUNREACH; }
+  if code == 10065 { return EHOSTUNREACH; }
+  if code <= 10061 { return code - 9950; }
+  return EIO;
+}
+
+// The description of a socket, counted, or an error.
+fn take_socket(number) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  if u32[d + KIND] == SOCKET { return d; }
+  drop(d);
+  return -ENOTSOCK;
+}
+
+fn new_socket(family, type, protocol) {
+  start_sockets();
+  // Usable by `select`, and no other process gets it.
+  return WSASocketW(family, type, protocol, 0, 0, 1 | 0x80);
+}
+
+fn never_waits(socket) {
+  let on[8];
+  u32[on] = 1;
+  ioctlsocket(socket, 0x8004667E, on);
+}
+
+fn sys_socket(family, type, protocol) {
+  if family == 10 { family = 23; } else if family != 2 { return -EAFNOSUPPORT; }
+  let flags = type & NONBLOCK;
+  type = type & 15;
+  let s = new_socket(family, type, protocol);
+  if s == -1 { return socket_failure(); }
+  never_waits(s);
+  let off[8];
+  let got[8];
+  u32[off] = 0;
+  // Linux takes both kinds of addresses on one socket.
+  if family == 23 { setsockopt(s, 41, 27, off, 4); }
+  // A datagram that did not arrive somewhere is no error of the next one that is received.
+  if type == 2 { WSAIoctl(s, 0x9800000C, off, 4, 0, 0, got, 0, 0); }
+  return number_with_type(s, SOCKET, BOTH | flags, type, family);
+}
+
+fn number_with_type(s, kind, flags, type, family) {
+  let number = number_for(s, kind, flags, 0, 0);
+  if number > 0 {
+    let d = take(number);
+    if d {
+      u32[d + TYPE] = type;
+      u64[d + AT] = family;
+      drop(d);
+    }
+  }
+  return number;
+}
+
+// An address from the program, in the 128 bytes at `to`. Only the numbers of the families differ.
+fn address_in(from, size, to) {
+  if !below(size, 129) || size < 2 { return -EINVAL; }
+  copy(to, from, size);
+  if u16[to] == 10 { u16[to] = 23; }
+  return 0;
+}
+
+// An address for the program: as much as there is room for, and how long it is.
+fn address_out(from, size, to, room) {
+  if u16[from] == 23 { u16[from] = 10; }
+  copy(to, from, least(size, u32[room]));
+  u32[room] = size;
+}
+
+fn local_address(a) {
+  if u16[a] == 2 { return u8[a + 4] == 127; }
+  return u64[a + 8] == 0 && u64[a + 16] == 1 << 56;
+}
+
+fn sys_connect(number, address, size) {
+  let a[128];
+  let e = address_in(address, size, a);
+  if e { return e; }
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  e = connect_to(d, a, size);
+  drop(d);
+  return e;
+}
+
+fn connect_to(d, a, size) {
+  let s = u64[d + HANDLE];
+  if u32[d + FLAGS] & CONNECTING { return connected(d, 1); }
+  if u32[d + TYPE] == STREAM && local_address(a) {
+    // On this machine nothing gets lost, so "refused" is the answer at once, and not after three attempts in two seconds.
+    let how[8];
+    let got[8];
+    u32[how] = 0xFE << 16 | 0xFFFF;
+    WSAIoctl(s, 0x98000011, how, 4, 0, 0, got, 0, 0);
+  }
+  if connect(s, a, size) == 0 { return 0; }
+  let code = WSAGetLastError();
+  if code != WOULD_BLOCK { return -socket_errno(code); }
+  mark(d, CONNECTING, 1);
+  return connected(d, 0);
+}
+
+fn mark(d, flag, on) {
+  lock_files();
+  u32[d + FLAGS] = u32[d + FLAGS] & ~flag | flag * on;
+  ReleaseSRWLockExclusive(files);
+}
+
+// Waits for the end of `connect`, if the program wants that. `again`: it asks for the second time.
+fn connected(d, again) {
+  let s = u64[d + HANDLE];
+  let limit = -1;
+  if u32[d + SEND_LIMIT] { limit = u32[d + SEND_LIMIT]; }
+  if u32[d + FLAGS] & NONBLOCK { limit = 0; }
+  let what = wait_for(s, 2, limit);
+  if what == 0 {
+    if again && limit == 0 { return -EALREADY; }
+    return -EINPROGRESS;
+  }
+  mark(d, CONNECTING, 0);
+  let e[8];
+  let size[8];
+  u32[e] = 0;
+  u32[size] = 4;
+  getsockopt(s, 0xFFFF, 0x1007, e, size);
+  if u32[e] { return -socket_errno(u32[e]); }
+  if what == 2 { return -ECONNREFUSED; }
+  return 0;
+}
+
+// Waits until one can read (0), write (1), or has a connection or an error (2), at most so many milliseconds if that is not
+// negative. The result is 0 after that, and 2 for an error.
+fn wait_for(s, what, limit) {
+  let set[16];
+  let errors[16];
+  let time[8];
+  u64[set] = 1;
+  u64[set + 8] = s;
+  u64[errors] = 1;
+  u64[errors + 8] = s;
+  let t = 0;
+  if limit >= 0 {
+    t = time;
+    u32[time] = limit / 1000;
+    u32[time + 4] = limit % 1000 * 1000;
+  }
+  let n = 0;
+  if what == 0 { n = select(0, set, 0, 0, t); }
+  if what == 1 { n = select(0, 0, set, 0, t); }
+  if what == 2 { n = select(0, 0, set, errors, t); }
+  if n < 0 { return 2; }
+  if n && what == 2 && u32[errors] { return 2; }
+  return n;
+}
+
+fn sys_accept(number, zero, nothing, flags) {
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  let r = accept_from(d, flags);
+  drop(d);
+  return r;
+}
+
+fn accept_from(d, flags) {
+  let s = u64[d + HANDLE];
+  while 1 {
+    let new = accept(s, 0, 0);
+    if new != -1 {
+      never_waits(new);
+      SetHandleInformation(new, 1, 0);
+      return number_with_type(new, SOCKET, BOTH | flags & NONBLOCK, STREAM, 0);
+    }
+    let code = WSAGetLastError();
+    // Who wanted a connection and is gone again leaves the next one.
+    if code != WOULD_BLOCK && code != 10054 { return -socket_errno(code); }
+    if code == WOULD_BLOCK && !may_wait(d, 0, 0) { return -EAGAIN; }
+  }
+}
+
+// Waits until one can read (0) or write (1), or says at once that the program does not want to wait, or that it took too long.
+fn may_wait(d, what, flags) {
+  if u32[d + FLAGS] & NONBLOCK || flags & 0x40 { return 0; }
+  let limit = u32[d + RECEIVE_LIMIT + 4 * what];
+  if limit == 0 { limit = -1; }
+  return wait_for(u64[d + HANDLE], what, limit);
+}
+
+fn sys_sendto(number, from, count, flags, address, size) {
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  if size == 0 { address = 0; }
+  let n = transmit(d, from, count, flags, address, size);
+  drop(d);
+  return n;
+}
+
+fn transmit(d, from, count, flags, address, size) {
+  let s = u64[d + HANDLE];
+  let stream = u32[d + TYPE] == STREAM;
+  let a[128];
+  if address {
+    let e = address_in(address, size, a);
+    if e { return e; }
+  }
+  if u32[d + KIND] == PAIR {
+    if u32[d + FLAGS] & 3 == 0 { return -EBADF; }
+    // Linux says at once that nobody reads any more.
+    let one[8];
+    let n = recv(s, one, 1, 2);
+    if n == 0 || n < 0 && WSAGetLastError() != WOULD_BLOCK { return -EPIPE; }
+  }
+  let done = 0;
+  while 1 {
+    let part = least(count - done, 0x7FFFF000);
+    let n = 0;
+    if address && !stream { n = sendto(s, from + done, part, flags & 5, a, size); } else { n = send(s, from + done, part, flags & 5); }
+    if n >= 0 {
+      done = done + n;
+      if done == count || !stream { return done; }
+    } else {
+      let e = socket_errno(WSAGetLastError());
+      if e != EAGAIN {
+        if done { return done; }
+        if u32[d + KIND] == PAIR && e == ECONNRESET || stream && e == ENOTCONN { return -EPIPE; }
+        return -e;
+      }
+      if !may_wait(d, 1, flags) {
+        if done { return done; }
+        return -EAGAIN;
+      }
+    }
+  }
+}
+
+fn sys_recvfrom(number, to, count, flags, address, size) {
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  let n = receive(d, to, count, flags, address, size);
+  drop(d);
+  return n;
+}
+
+fn receive(d, to, count, flags, address, room) {
+  let s = u64[d + HANDLE];
+  let stream = u32[d + TYPE] == STREAM;
+  if u32[d + KIND] == PAIR && u32[d + FLAGS] & 3 { return -EBADF; }
+  if stream && count == 0 { return 0; }
+  let done = 0;
+  while 1 {
+    let from[128];
+    let size[8];
+    u32[size] = 128;
+    let n = recvfrom(s, to + done, least(count - done, 0x7FFFF000), flags & 3, from, size);
+    if n < 0 {
+      let code = WSAGetLastError();
+      if code == 10040 {
+        // Linux cuts off what does not fit.
+        n = count;
+      } else if code == 10058 || code == 10054 && u32[d + KIND] == PAIR {
+        n = 0;
+      } else if code != WOULD_BLOCK {
+        if done { return done; }
+        return -socket_errno(code);
+      } else if !may_wait(d, 0, flags) {
+        if done { return done; }
+        return -EAGAIN;
+      } else { continue; }
+    }
+    done = done + n;
+    // Only a stream may give less than is asked for, and only MSG_WAITALL minds.
+    if n == 0 || done == count || !stream || flags & 0x100 == 0 {
+      if room {
+        if stream { u32[room] = 0; } else { address_out(from, u32[size], address, room); }
+      }
+      return done;
+    }
+  }
+}
+
+fn sys_shutdown(number, how) {
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  let e = 0;
+  if shutdown(u64[d + HANDLE], how) { e = socket_failure(); }
+  drop(d);
+  return e;
+}
+
+fn sys_bind(number, address, size) {
+  let a[128];
+  let e = address_in(address, size, a);
+  if e { return e; }
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  if bind(u64[d + HANDLE], a, size) { e = socket_failure(); }
+  drop(d);
+  return e;
+}
+
+fn sys_listen(number, waiting) {
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  let e = 0;
+  if listen(u64[d + HANDLE], waiting) { e = socket_failure(); }
+  drop(d);
+  return e;
+}
+
+fn sys_getsockname(number, to, room) { return name_of(number, to, room, 0); }
+
+fn sys_getpeername(number, to, room) { return name_of(number, to, room, 1); }
+
+fn name_of(number, to, room, other) {
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  let s = u64[d + HANDLE];
+  let a[128];
+  let size[8];
+  clear(a, 128);
+  u32[size] = 128;
+  let failed = 0;
+  if other { failed = getpeername(s, a, size); } else { failed = getsockname(s, a, size); }
+  let e = 0;
+  if failed {
+    let code = WSAGetLastError();
+    e = -socket_errno(code);
+    if code == 10022 && !other {
+      // One without an address, which Linux describes with zeros.
+      clear(a, 128);
+      u16[a] = u64[d + AT];
+      u32[size] = 16;
+      if u16[a] == 23 { u32[size] = 28; }
+      e = 0;
+    }
+  }
+  if e == 0 { address_out(a, u32[size], to, room); }
+  drop(d);
+  return e;
+}
+
+fn sys_setsockopt(number, level, name, value, size) {
+  if size < 4 { return -EINVAL; }
+  let d = take_socket(number);
+  if d < 0 { return d; }
+  let e = set_option(d, level, name, value, size);
+  drop(d);
+  return e;
+}
+
+fn set_option(d, level, name, value, size) {
+  let new = 0;
+  let v[16];
+  u64[v] = u32[value];
+  size = 4;
+  if level == 1 {
+    level = 0xFFFF;
+    // A port that was in use a moment ago is free on Windows, and this option would share one that is in use now.
+    if name == 2 && u32[d + TYPE] == STREAM { return 0; }
+    if name == 2 { new = 4; }
+    if name == 5 { new = 0x10; }
+    if name == 6 { new = 0x20; }
+    if name == 7 { new = 0x1001; }
+    if name == 8 { new = 0x1002; }
+    if name == 9 { new = 8; }
+    if name == 10 { new = 0x100; }
+    if name == 13 {
+      new = 0x80;
+      u16[v] = u32[value] != 0;
+      u16[v + 2] = least(u32[value + 4], 0xFFFF);
+    }
+    if name == 20 || name == 21 {
+      // A `struct timeval`. Less than a millisecond is one.
+      let seconds = u64[value];
+      let more = u64[value + 8];
+      if !below(more, 1000000) { return -33; }
+      if seconds < 0 { seconds = 0; }
+      if seconds > 2000000 { seconds = 2000000; }
+      u32[d + RECEIVE_LIMIT + 4 * (name - 20)] = seconds * 1000 + (more + 999) / 1000;
+      return 0;
+    }
+  } else if level == 6 {
+    if name == 1 { new = 1; }
+    if name == 4 { new = 3; }
+    if name == 5 { new = 17; }
+    if name == 6 { new = 16; }
+  } else if level == 41 && name == 26 { new = 27; }
+  if new == 0 { return -ENOPROTOOPT; }
+  if setsockopt(u64[d + HANDLE], level, new, v, size) { return socket_failure(); }
+  return 0;
+}
+
+// A pipe is a connection of this process with itself, since `select` knows only sockets, and one waits for a pipe
+// together with others.
+fn sys_pipe(to, flags) {
+  let a[16];
+  let mine[16];
+  let other[16];
+  let size[8];
+  let on[8];
+  u32[on] = 1;
+  u64[a] = 0x0100007F00000002;
+  u64[a + 8] = 0;
+  let l = new_socket(2, STREAM, 6);
+  if l == -1 { return socket_failure(); }
+  let w = new_socket(2, STREAM, 6);
+  let r = -1;
+  u32[size] = 16;
+  if w != -1 && bind(l, a, 16) == 0 && listen(l, 1) == 0 && getsockname(l, a, size) == 0 && connect(w, a, 16) == 0
+      && getsockname(w, mine, size) == 0 {
+    while r == -1 {
+      r = accept(l, 0, 0);
+      if r == -1 { break; }
+      u32[size] = 16;
+      getpeername(r, other, size);
+      // Another program may have been faster.
+      if u64[mine] != u64[other] {
+        closesocket(r);
+        r = -1;
+      }
+    }
+  }
+  if r == -1 {
+    let e = socket_failure();
+    closesocket(l);
+    if w != -1 { closesocket(w); }
+    return e;
+  }
+  closesocket(l);
+  setsockopt(w, 6, 1, on, 4);
+  SetHandleInformation(r, 1, 0);
+  never_waits(r);
+  never_waits(w);
+  let reads = number_with_type(r, PAIR, flags & NONBLOCK, STREAM, 0);
+  let writes = number_with_type(w, PAIR, WRITE_ONLY | flags & NONBLOCK, STREAM, 0);
+  if reads < 0 || writes < 0 {
+    if reads > 0 { sys_close(reads); }
+    if writes > 0 { sys_close(writes); }
+    return -EMFILE;
+  }
+  u32[to] = reads;
+  u32[to + 4] = writes;
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Waiting for one of two files
+
+const IN = 1;
+const OUT = 4;
+const ERROR = 8;
+const OVER = 0x10;
+const NO_NUMBER = 0x20;
+
+fn sys_poll(asked, count, limit) {
+  let d[16];
+  let k = 0;
+  while k < 2 {
+    u64[d + 8 * k] = 0;
+    if i32[asked + 8 * k] >= 0 { u64[d + 8 * k] = take(u32[asked + 8 * k]); }
+    k = k + 1;
+  }
+  let n = poll_both(asked, d, limit);
+  if u64[d] { drop(u64[d]); }
+  if u64[d + 8] { drop(u64[d + 8]); }
+  return n;
+}
+
+fn poll_both(asked, d, limit) {
+  let end = nanoseconds() + limit * 1000000;
+  while 1 {
+    let ready = 0;
+    let looks = 0;
+    let k = 0;
+    while k < 2 {
+      let p = asked + 8 * k;
+      u16[p + 6] = 0;
+      if i32[p] >= 0 && !waits_in_select(u64[d + 8 * k]) {
+        u16[p + 6] = look_at(u64[d + 8 * k], u16[p + 4]);
+        looks = 1;
+        if u16[p + 6] { ready = ready + 1; }
+      }
+      k = k + 1;
+    }
+    // Nothing tells when there is something in a pipe or at a console, so this looks again and again.
+    let wait = -1;
+    if looks { wait = 10; }
+    if limit >= 0 {
+      let left = end - nanoseconds();
+      if left < 0 { left = 0; }
+      left = (left + 999999) / 1000000;
+      if wait < 0 || left < wait { wait = left; }
+    }
+    if ready { wait = 0; }
+    ready = ready + poll_sockets(asked, d, wait);
+    if ready || limit >= 0 && nanoseconds() >= end { return ready; }
+  }
+}
+
+fn waits_in_select(d) {
+  if SOCKETS && d { return u32[d + KIND] == SOCKET || u32[d + KIND] == PAIR; }
+  return 0;
+}
+
+// What is so for something that is no socket.
+fn look_at(d, asked) {
+  if d == 0 { return NO_NUMBER; }
+  let kind = u32[d + KIND];
+  let handle = u64[d + HANDLE];
+  if kind == CONSOLE && asked & IN {
+    let events[8];
+    u32[events] = 0;
+    GetNumberOfConsoleInputEvents(handle, events);
+    if u64[typed_at] != u64[typed_end] || u32[events] { return asked & (IN | OUT); }
+    return asked & OUT;
+  }
+  if kind == PIPE && asked & IN {
+    let ready = in_pipe(handle);
+    if ready == -1 { return asked & OUT | OVER; }
+    if ready == 0 { return asked & OUT; }
+  }
+  return asked & (IN | OUT);
+}
+
+fn poll_sockets(asked, d, wait) {
+  let sockets = 0;
+  if SOCKETS {
+    let read[24];
+    let write[24];
+    let errors[24];
+    u64[read] = 0;
+    u64[write] = 0;
+    u64[errors] = 0;
+    let k = 0;
+    while k < 2 {
+      let x = u64[d + 8 * k];
+      if waits_in_select(x) {
+        let what = u16[asked + 8 * k + 4];
+        sockets = 1;
+        if what & IN { put(read, u64[x + HANDLE]); }
+        if what & OUT { put(write, u64[x + HANDLE]); }
+        put(errors, u64[x + HANDLE]);
+      }
+      k = k + 1;
+    }
+    if sockets {
+      let time[8];
+      let t = 0;
+      if wait >= 0 {
+        t = time;
+        u32[time] = wait / 1000;
+        u32[time + 4] = wait % 1000 * 1000;
+      }
+      let n = select(0, read, write, errors, t);
+      let ready = 0;
+      k = 0;
+      while k < 2 {
+        let x = u64[d + 8 * k];
+        if waits_in_select(x) {
+          let so = 0;
+          let s = u64[x + HANDLE];
+          if n < 0 { so = ERROR; }
+          if n > 0 {
+            if has(read, s) { so = IN; }
+            if has(write, s) { so = so | OUT; }
+            // Data out of band is there, too, which nobody asked for.
+            if has(errors, s) && u32[x + FLAGS] & CONNECTING { so = so | ERROR | OVER | u16[asked + 8 * k + 4] & OUT; }
+          }
+          u16[asked + 8 * k + 6] = so;
+          if so { ready = ready + 1; }
+        }
+        k = k + 1;
+      }
+      return ready;
+    }
+  }
+  if wait < 0 { Sleep(FOREVER); }
+  if wait > 0 { Sleep(wait); }
+  return 0;
+}
+
+// An `fd_set`: how many sockets, and which.
+fn put(set, s) {
+  if has(set, s) { return 0; }
+  u64[set + 8 + 8 * u32[set]] = s;
+  u32[set] = u32[set] + 1;
+}
+
+fn has(set, s) {
+  let k = 0;
+  while k < u32[set] {
+    if u64[set + 8 + 8 * k] == s { return 1; }
+    k = k + 1;
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// What Linux has in `/etc`
+
+// Windows has a file in the same form.
+fn hosts(flags) {
+  let to[1024];
+  if flags & 3 { return -EACCES; }
+  let n = GetSystemDirectoryW(to, 300);
+  if n == 0 || n >= 300 { return -EIO; }
+  copy(to + 2 * n, L"\\drivers\\etc\\hosts", 38);
+  let handle = CreateFileW(to, READ, SHARE, 0, EXISTING, 0, 0);
+  if handle == -1 { return failure(); }
+  return number_for(handle, FILE, 0, 0, 0);
+}
+
+// `nameserver` and the address of each server that a connection of this machine names, first those of connections that lead
+// further.
+fn name_servers() {
+  let f = found(L"iphlpapi.dll", "GetAdaptersAddresses");
+  let text = allocate(4096);
+  let size[8];
+  u32[size] = 0x8000;
+  let all = allocate(u32[size]);
+  if f == 0 || text == 0 || all == 0 { return 0; }
+  // No other addresses, and the gateways.
+  let e = invoke(f, 0, 1 | 2 | 4 | 0x20 | 0x80, 0, all, size) & 0xFFFFFFFF;
+  if e == 111 {
+    free(all);
+    all = allocate(u32[size] + 4096);
+    if all == 0 { return 0; }
+    u32[size] = u32[size] + 4096;
+    e = invoke(f, 0, 1 | 2 | 4 | 0x20 | 0x80, 0, all, size) & 0xFFFFFFFF;
+  }
+  let n = 0;
+  let further = 1;
+  while e == 0 && further >= 0 {
+    let a = all;
+    while a {
+      if u32[a + 104] == 1 && (u64[a + 208] != 0) == further {
+        let server = u64[a + 48];
+        while server {
+          if n < 3900 { n = n + server_line(u64[server + 16], text + 8 + n); }
+          server = u64[server + 8];
+        }
+      }
+      a = u64[a + 8];
+    }
+    further = further - 1;
+  }
+  free(all);
+  u64[text] = n;
+  return text;
+}
+
+// One line for the server with this address: how many bytes it has.
+fn server_line(a, to) {
+  // The addresses `fec0:0:0:ffff::1` to `3` are there when nobody set any, and nobody answers.
+  if u16[a] == 23 && u16[a + 8] == 0xC0FE { return 0; }
+  if u16[a] != 23 && u16[a] != 2 { return 0; }
+  copy(to, "nameserver ", 11);
+  let n = 11;
+  let k = 0;
+  if u16[a] == 2 {
+    while k < 4 {
+      let v = u8[a + 4 + k];
+      if v >= 100 {
+        u8[to + n] = '0' + v / 100;
+        n = n + 1;
+      }
+      if v >= 10 {
+        u8[to + n] = '0' + v / 10 % 10;
+        n = n + 1;
+      }
+      u8[to + n] = '0' + v % 10;
+      u8[to + n + 1] = '.';
+      n = n + 2;
+      k = k + 1;
+    }
+  } else {
+    while k < 32 {
+      u8[to + n] = u8["0123456789abcdef" + (u8[a + 8 + k / 2] >> 4 * (1 - k % 2) & 15)];
+      n = n + 1;
+      if k % 4 == 3 {
+        u8[to + n] = ':';
+        n = n + 1;
+      }
+      k = k + 1;
+    }
+  }
+  u8[to + n - 1] = '\n';
+  return n;
+}
+
+// The certificates that this Windows trusts to speak for a server, as the files with them on Linux have them.
+fn certificates() {
+  let library = L"crypt32.dll";
+  let open = found(library, "CertOpenSystemStoreW");
+  let next = found(library, "CertEnumCertificatesInStore");
+  let find = found(library, "CertFindCertificateInStore");
+  let uses = found(library, "CertGetEnhancedKeyUsage");
+  let release = found(library, "CertFreeCertificateContext");
+  let close = found(library, "CertCloseStore");
+  if open == 0 || next == 0 || find == 0 || uses == 0 || release == 0 || close == 0 { return 0; }
+  let store = invoke(open, 0, L"ROOT");
+  let bad = invoke(open, 0, L"Disallowed");
+  if store == 0 { return 0; }
+  let room = 0x40000;
+  let text = allocate(room);
+  let n = 8;
+  let c = invoke(next, store, 0);
+  while c && text {
+    let size = u32[c + 16];
+    let forbidden = 0;
+    if bad { forbidden = invoke(find, bad, 1, 0, 0xD0000, c, 0); }
+    if forbidden { invoke(release, forbidden); }
+    if !forbidden && for_servers(uses, c) {
+      let more = size * 2 + 128;
+      if n + more > room {
+        let larger = allocate(2 * room + more);
+        if larger { copy(larger, text, n); }
+        free(text);
+        text = larger;
+        room = 2 * room + more;
+      }
+      if text { n = n + certificate(u64[c + 8], size, text + n); }
+    }
+    c = invoke(next, store, c);
+  }
+  invoke(close, store, 0);
+  if bad { invoke(close, bad, 0); }
+  if text { u64[text] = n - 8; }
+  return text;
+}
+
+// Whether the settings of Windows allow the certificate for servers.
+fn for_servers(uses, c) {
+  let info[4096];
+  let size[8];
+  u32[size] = 4096;
+  if !(invoke(uses, c, 0, info, size) & 0xFFFFFFFF) { return 0; }
+  // Without any: either nothing is said, which allows everything, or everything is forbidden.
+  if u32[info] == 0 { return GetLastError() == 0x80092004; }
+  let k = 0;
+  while k < u32[info] {
+    if same_text(u64[u64[info + 8] + 8 * k], "1.3.6.1.5.5.7.3.1") { return 1; }
+    k = k + 1;
+  }
+  return 0;
+}
+
+fn certificate(from, size, to) {
+  let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  copy(to, "-----BEGIN CERTIFICATE-----\n", 28);
+  let n = 28;
+  let k = 0;
+  while k < size {
+    let v = u8[from + k] << 16;
+    if k + 1 < size { v = v | u8[from + k + 1] << 8; }
+    if k + 2 < size { v = v | u8[from + k + 2]; }
+    u8[to + n] = u8[digits + (v >> 18)];
+    u8[to + n + 1] = u8[digits + (v >> 12 & 63)];
+    u8[to + n + 2] = '=';
+    u8[to + n + 3] = '=';
+    if k + 1 < size { u8[to + n + 2] = u8[digits + (v >> 6 & 63)]; }
+    if k + 2 < size { u8[to + n + 3] = u8[digits + (v & 63)]; }
+    n = n + 4;
+    k = k + 3;
+    if k % 48 == 0 || k >= size {
+      u8[to + n] = '\n';
+      n = n + 1;
+    }
+  }
+  copy(to + n, "-----END CERTIFICATE-----\n", 26);
+  return n + 26;
+}

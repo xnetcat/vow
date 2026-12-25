@@ -112,6 +112,7 @@ mod x86mac;
 mod x86opt;
 mod x86par;
 mod x86rt;
+mod x86win;
 
 use std::fmt;
 use vow_ir::Program;
@@ -212,11 +213,13 @@ pub enum Target {
     Arm64Linux,
     Arm64Macos,
     X86_64Macos,
+    X86_64Windows,
 }
 
 impl Target {
     /// Those that are programs for a machine.
-    pub const NATIVE: [Target; 4] = [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos, Target::X86_64Macos];
+    pub const NATIVE: [Target; 5] =
+        [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos, Target::X86_64Macos, Target::X86_64Windows];
 
     /// The one whose programs run where this code runs, if there is one.
     pub fn host() -> Option<Target> {
@@ -225,6 +228,7 @@ impl Target {
             ("linux", "aarch64") => Some(Target::Arm64Linux),
             ("macos", "aarch64") => Some(Target::Arm64Macos),
             ("macos", "x86_64") => Some(Target::X86_64Macos),
+            ("windows", "x86_64") => Some(Target::X86_64Windows),
             _ => None,
         }
     }
@@ -242,6 +246,7 @@ impl Target {
             Target::Arm64Linux => "ARM64 Linux",
             Target::Arm64Macos => "ARM64 macOS",
             Target::X86_64Macos => "x86-64 macOS",
+            Target::X86_64Windows => "x86-64 Windows",
         }
     }
 
@@ -274,9 +279,9 @@ pub struct Options {
     /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
     /// vector loop makes one access of many.
     pub vectors: Vectors,
-    /// The most bytes the linear memory of an ARM64 program may grow to, for one that has to
+    /// The most bytes the linear memory of a program for ARM64, macOS or Windows may grow to, for one that has to
     /// be kept from taking all there is: macOS cannot limit the memory of a process. `None`: as
-    /// many as the system gives. (On x86-64 `setrlimit` limits it.)
+    /// many as the system gives. (On x86-64 Linux `setrlimit` limits it.)
     pub most_memory: Option<u64>,
     /// A program for macOS deletes its own file when it starts: `vow run` wants to leave none, and
     /// a file that is gone cannot be started there. For the other targets this does nothing.
@@ -449,7 +454,7 @@ pub fn emit_native(program: &Program, options: &Options, target: Target) -> Resu
         Target::X86_64Linux => emit_elf_x86_64(program, options),
         Target::Arm64Linux => emit_arm64(program, options, a64rt::Os::Linux, a64::Reach::FULL),
         Target::Arm64Macos => emit_arm64(program, options, a64rt::Os::Mac, a64::Reach::FULL),
-        Target::X86_64Macos => emit_x86_64(program, options, target),
+        Target::X86_64Macos | Target::X86_64Windows => emit_x86_64(program, options, target),
     }
 }
 
@@ -514,7 +519,11 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
 
 /// [`emit_native`] for x86-64.
 fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
-    let mac = target.macos().then(|| x86mac::Settings::new(options));
+    let system = match target {
+        Target::X86_64Macos => x86::System::Mac(x86mac::Settings::new(options)),
+        Target::X86_64Windows => x86::System::Windows(x86win::Settings::new(options)),
+        _ => x86::System::Linux,
+    };
     on_big_stack(|| {
         // A library has no threads.
         let in_order = if options.library.is_some() { par::in_order(program) } else { None };
@@ -533,8 +542,8 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<V
         foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
             let result = match optimized(program, &validated, target)? {
-                Some((optimized, v)) => x86opt::emit(&optimized, &v, options, mac),
-                None => x86opt::emit(program, &validated, options, mac),
+                Some((optimized, v)) => x86opt::emit(&optimized, &v, options, system),
+                None => x86opt::emit(program, &validated, options, system),
             };
             match result {
                 // Over one of the optimising emitter's own limits: the plain emitter's
@@ -543,7 +552,7 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<V
                 other => return other,
             }
         }
-        without_vectors(program, &validated, target, |p, v| x86::emit(p, v, mac, options.library.as_ref()))
+        without_vectors(program, &validated, target, |p, v| x86::emit(p, v, system, options.library.as_ref()))
     })
 }
 
@@ -579,7 +588,7 @@ fn without_vectors(
 fn optimized(program: &Program, validated: &check::Validated, target: Target) -> Result<Option<(Program, check::Validated)>, BackendError> {
     let small = match target {
         Target::Wasm => opt::INLINE_SMALL_WASM,
-        Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos | Target::X86_64Macos => opt::INLINE_SMALL,
+        _ => opt::INLINE_SMALL,
     };
     let Some(optimized) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
     match check::validate_for(&optimized, target) {

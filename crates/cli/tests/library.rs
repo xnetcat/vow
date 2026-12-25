@@ -1,5 +1,7 @@
 //! Programs as libraries for C (docs/FFI.md): `vow build --emit obj|lib|shared`. The callers are compiled and linked by the
 //! tools of the system, which so also read the files.
+// Not on Windows, for which there are no libraries yet.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -611,7 +613,7 @@ fn what_is_no_library() {
         assert!(out.stderr.contains(says), "{says}: {}", out.stderr);
     };
     usage(&["--emit", "exe"], "unknown kind of library `exe`");
-    for other in ["wasm", "web", "macos-x86_64"] {
+    for other in ["wasm", "web", "macos-x86_64", "windows-x86_64"] {
         usage(&["--emit", "lib", "--target", other], &format!("not for {other}"));
     }
     // Names that C has already, because of the name of the file.

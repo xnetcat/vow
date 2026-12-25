@@ -1,6 +1,8 @@
 //! The library over the outside world (`std/text.vow`, `io`, `fs`, `env`, `time`, `random`):
 //! compared with what Rust's standard library and the system's tools say, on every target,
 //! and in the interpreter's world when that goes wrong.
+// Not on Windows: this compares with calls and tools of Unix.
+#![cfg(unix)]
 
 mod outside;
 
