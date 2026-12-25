@@ -411,10 +411,10 @@ setting chooses between light and dark. `look.accented` changes the accent and `
 
 | Program | Shows | WebAssembly, bytes (gzip) |
 |---|---|--:|
-| `examples/ui/gallery.vow` | every control | 347,522 (103,655) |
-| `examples/ui/settings.vow` | a form that is saved in the browser only when all of it is right | 216,653 (66,505) |
-| `examples/ui/mail.vow` | a list of 100,000 messages with a search in all of them | 184,034 (59,834) |
-| `examples/ui/board.vow` | cards moved by pointer, finger and keyboard | 170,172 (54,162) |
+| `examples/ui/gallery.vow` | every control | 347,799 (103,847) |
+| `examples/ui/settings.vow` | a form that is saved in the browser only when all of it is right | 216,930 (66,659) |
+| `examples/ui/mail.vow` | a list of 100,000 messages with a search in all of them | 184,311 (59,995) |
+| `examples/ui/board.vow` | cards moved by pointer, finger and keyboard | 170,449 (54,342) |
 
 Each has 57 KB of JavaScript besides, which is the same for all.
 

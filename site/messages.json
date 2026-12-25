@@ -160,6 +160,22 @@
   "message": "prog.vow:2:33: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n2 | fn first(ref s: Str) -> i64 { s[0] }\n  |                                 ^\n  = goal: 0 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when Str.len(s) = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
  },
  {
+  "program": "import \"std/ui/valid.vow\";\n\ntype Order : Own { order(mail: valid.Text(valid.is_mail), cups: valid.Within(1, 6)) }\n\nfn order(mail: Str) -> Order { Order.order(mail, valid.Within.within(2)) }",
+  "message": "prog.vow:5:44: error[E2002]: type mismatch\n  |\n5 | fn order(mail: Str) -> Order { Order.order(mail, valid.Within.within(2)) }\n  |                                            ^^^^\n  = expected: valid.Text(valid.is_mail)\n  = actual: Str\n  = argument 1 is for the parameter `mail: valid.Text(valid.is_mail)` of `Order.order(mail: valid.Text(valid.is_mail), cups: valid.Within(1, 6))`"
+ },
+ {
+  "program": "import \"std/ui/valid.vow\";\n\nfn cups(n: i64) -> valid.Within(1, 6) { valid.Within.within(n) }",
+  "message": "prog.vow:3:62: error[E2035]: the arithmetic solver could not prove `lo`, argument 4 of `valid.Within.within`, which was left out\n  |\n3 | fn cups(n: i64) -> valid.Within(1, 6) { valid.Within.within(n) }\n  |                                                              ^\n  = goal: 1 <= n\n  = the goal is false when n = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "import \"std/ui/kit.vow\";\n\ntype Msg { close }\n\nfn show(d: draw.Draw(Msg)) -> draw.Draw(Msg) {\n  kit.dialog(d, \"leave\", \"Cross the guest off?\", fn(d) => kit.prose(d, \"The cups are free again.\"))\n}",
+  "message": "prog.vow:6:14: error[E2002]: type mismatch\n  |\n6 |   kit.dialog(d, \"leave\", \"Cross the guest off?\", fn(d) => kit.prose(d, \"The cups are free again.\"))\n  |              ^\n  = expected: Type\n  = actual: draw.Draw(Msg)\n  = argument 1 is for the parameter `ghost M: Type` of `kit.dialog(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, out: M, inside: draw.Draw(M) -> draw.Draw(M)) -> draw.Draw(M)`\n  = hint: the call gives 4 of 6 arguments: give all of them, or leave out all of those at the start that the others say"
+ },
+ {
+  "program": "import \"std/ui/kit.vow\";\n\ntype Msg { add, close }\n\nfn after(n: i64, m: Msg) -> i64 { match m { add => n + 1 } }",
+  "message": "prog.vow:5:35: error[E2017]: missing arm for `close`\n  |\n5 | fn after(n: i64, m: Msg) -> i64 { match m { add => n + 1 } }\n  |                                   ^^^^^^^^^^^^^^^^^^^^^^^^\n  = add the arm `close => ..`; after a `let`, `else { close => .. }`"
+ },
+ {
   "program": "fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }",
   "message": "prog.vow:1:66: error[E2035]: the arithmetic solver could not prove `vlo`, argument 7 of `I32s.set`, which was left out\n  |\n1 | fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }\n  |                                                                  ^\n  = goal: -2147483648 <= x * 3\n  = the goal is false when x = -715827883\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 7"
  },
