@@ -260,6 +260,14 @@ proc n(ref words: vec.Vec(Str)) -> i64 { vec.len(words) }
 proc main() { match env.args() { ok(words) => { print_line(n(words)); text.drop_list(words) }, error(_) => {} } }";
     assert!(refused(args).contains("hint: `text.to_vec` converts it"), "{}", refused(args));
     assert!(refused("fn h(n: i64) -> Str { n }").contains("hint: `Str.from_i64` converts it"));
+    // A slice is made of a text without a copy.
+    let part = refused("import \"std/http.vow\"; proc f(ref s: Str) -> i64 { http.digits(s) }");
+    assert!(part.contains("expected: text.Part") && part.contains("hint: `text.whole` converts it"), "{part}");
+    // A loop variable that is a part of nothing at first.
+    let list = "type L : Own { nil, cons(x: Str, r: L) }
+proc last(ref l: L) -> i64 { loop (ref best: Str = \"\", ref l: L = l) -> i64 { match l { nil => break(Str.len(best)), cons(x, r) => continue(x, r) } } }";
+    let first = refused(list);
+    assert!(first.contains("E2553") && first.contains("begin with a part of this one, too"), "{first}");
     // Functions that make something else of it do not count.
     assert!(!refused("fn h(s: Str) -> i64 { s }").contains("converts it"));
     assert!(refused("type P { p(x: i64) } fn f(ref p: P) -> i64 { p.x }").contains("leave out `ref`; where it is needed"));

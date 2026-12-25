@@ -726,6 +726,9 @@ fn a_view_does_not_outlive_what_it_is_a_part_of() {
         ("E2560", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { break(p.a) }; length(x) }"),
         ("E4100", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { let y = p.a; free(p); break(y) }; length(x) }"),
         ("E4102", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); if i < n { free(p); continue(i + 1) } else { break(p.a) } }; length(x) }"),
+        // No path comes to the end of the block with the owner, so only the `break` tells.
+        ("E2560", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); break(p.a) }; length(x) }"),
+        ("E2560", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { match new(i) { pair(a, b) => { Str.drop(b); break(longer(a, a)) } } }; length(x) }"),
     ]);
 }
 
@@ -780,6 +783,52 @@ fn a_function_that_borrows_is_not_in_what_a_call_returns() {
     ];
     let cases: Vec<(&str, String)> = cases.iter().map(|(c, s)| (*c, format!("{decls} {s}"))).collect();
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// A data type computes the types of its fields, so with one argument it has a function in it and with another it has not. Both checkers
+/// looked into it once, with the arguments that came first.
+#[test]
+fn a_type_is_another_one_with_other_arguments() {
+    let decls = "fn G(n: i64) -> Type { if n == 0 { (a: i64) -> i64 } else { i64 } }
+        type A(n: i64) : Type { a(x: G(n)) }
+        type In(T: Type) : Type { in(x: T, n: i64) }
+        type Of(n: i64) : Type { end, of(a: A(n), next: Of(n)) }
+        type Up(n: i64) : Type { end, up(k: i64, next: Up(n + 1)) }
+        type Down(n: i64) : Type { end, down(a: A(n), next: Down(n - 1)) }
+        type Two : Type { two(p: A(1), q: A(0)) }
+        type Same : Type { same(p: A(1), q: A(1), r: A(2 - 1)) }
+        type Far : Type { far(p: A(1), q: In(In(A(0)))) }
+        type Deep : Type { deep(k: i64, p: In(A(1)), q: A(1)) }
+        type Lists : Type { lists(p: In(i64), q: In(Bool), r: In(In(i64))) }";
+    let call = |ty: &str| format!("{decls} proc g(f: (a: i64) -> i64) -> {ty} {{ g(f) }} proc f(ref s: Str) -> i64 {{ let r = g(fn(a: i64) => a + Str.len(s)); 0 }}");
+    let cases = [
+        ("E4107", call("A(0)")),
+        ("ok", call("A(1)")),
+        ("E4107", call("Two")),
+        ("E4107", call("Far")),
+        ("ok", call("Same")),
+        // The second `A(1)` stands under fewer variables than the first.
+        ("ok", call("Deep")),
+        ("ok", call("Lists")),
+        ("ok", call("Of(1)")),
+        ("E4107", call("Of(0)")),
+        // Another one in each step, without an end.
+        ("ok", call("Up(1)")),
+        ("E4107", call("Down(5)")),
+        ("E4107", call("Down(-1)")),
+    ];
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// Each line makes a view out of the one before in two ways. The list of what it is a part of got twice as long with each: 24 lines
+/// took a gigabyte.
+#[test]
+fn a_view_of_a_view_has_no_more_owners() {
+    let line = "let p = if length(p) < 9 { longer(p, p) } else { p }; let p = match both(p, p) { pair(a, b) => longer(a, b) };";
+    let round = "loop (ref x: Str = p, i: i64 = 0) -> Str { if i < 3 { continue(longer(x, p), i + 1) } else if i < 4 { break(p) } else { break(x) } }";
+    let start = std::time::Instant::now();
+    views(&[("ok", &format!("proc f(ref s: Str) -> i64 {{ let p = s; {} let p = {round}; length(p) }}", line.repeat(200)))]);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 /// A constant is a place that nobody owns (3.7, 7.3).

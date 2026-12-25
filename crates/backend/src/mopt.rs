@@ -1687,18 +1687,7 @@ fn thread(f: &mut Fun) -> bool {
                     continue;
                 }
                 let args = e.args.clone();
-                let target = match &block.term {
-                    Term::Br { cond, t, f } => {
-                        let c = Cond { a: subst1(cond.a, &block.params, &args), b: subst1(cond.b, &block.params, &args), ..*cond };
-                        c.known().map(|b| if b { t } else { f })
-                    }
-                    Term::Switch { v, edges, .. } => match subst1(*v, &block.params, &args) {
-                        Op::I(k) => Some(&edges[switch_edge(k, edges.len())]),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let Some(target) = target else { continue };
+                let Some(target) = known_edge(&block.term, &block.params, &args) else { continue };
                 let to = Edge { to: target.to, args: subst(&target.args, &block.params, &args) };
                 let copy = f.add_block(vec![], vec![], Term::Jmp(to));
                 *edge_mut(&mut f.blocks[p as usize].term, i) = Edge { to: copy, args: vec![] };
@@ -2265,6 +2254,82 @@ pub(crate) fn duplicate(f: &mut Fun, j: B, groups: &[Vec<(B, usize)>]) -> Vec<Re
         defined.iter().zip(&mut others).for_each(|(v, o)| o.push((at, Op::V(names[v]))));
     }
     defined.into_iter().zip(others).map(|(v, o)| (v, j, o)).collect()
+}
+
+/// The most jumps past a dispatch in a function, and the most tests that one of them leaves out.
+const MAX_PAST: usize = 4096;
+const MAX_LEFT_OUT: usize = 64;
+
+/// The edge that `t`, the end of a block, takes when each of `params` has the value in `args`, if these tell.
+fn known_edge<'a>(t: &'a Term, params: &[V], args: &[Op]) -> Option<&'a Edge> {
+    match t {
+        Term::Br { cond, t, f } => {
+            let c = Cond { a: subst1(cond.a, params, args), b: subst1(cond.b, params, args), ..*cond };
+            c.known().map(|b| if b { t } else { f })
+        }
+        Term::Switch { v, edges, .. } => match subst1(*v, params, args) {
+            Op::I(k) => Some(&edges[switch_edge(k, edges.len())]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A loop that begins by asking a number which of its parts comes next, where the jump back to it says so: each such jump goes to that
+/// part. This is what the procs of a `rec` group are after `jumps.rs` in `vow-lower` made one function of them, and it leaves the jumps
+/// that the program has: from one state of a machine to the next. What [`thread`] does for other blocks, and the graph is not reducible
+/// after it, so only where a jump may lead anywhere.
+fn past_dispatch(f: &mut Fun) -> bool {
+    let headers: Vec<B> = Cfg::new(f).loops.iter().map(|l| l.header).collect();
+    let mut budget = MAX_PAST;
+    let mut changed = false;
+    for h in headers {
+        let block = &f.blocks[h as usize];
+        if h == 0 || !block.insts.is_empty() || block.params.is_empty() || !matches!(block.term, Term::Br { .. } | Term::Switch { .. }) {
+            continue;
+        }
+        let block = block.clone();
+        let cfg = Cfg::new(f);
+        clear_unreachable(f, &cfg);
+        let mut preds = cfg.preds[h as usize].to_vec();
+        preds.sort_unstable();
+        preds.dedup();
+        let mut copies: Vec<(B, Vec<V>)> = Vec::new();
+        for p in preds {
+            for i in 0..f.blocks[p as usize].term.edges().count() {
+                let e = edge_at(&f.blocks[p as usize].term, i);
+                if e.to != h || budget == 0 {
+                    continue;
+                }
+                let Some(mut on) = known_edge(&block.term, &block.params, &e.args) else { continue };
+                for _ in 0..MAX_LEFT_OUT {
+                    let next = &f.blocks[on.to as usize];
+                    if on.to == h || !next.insts.is_empty() || !next.params.is_empty() {
+                        break;
+                    }
+                    let Some(further) = known_edge(&next.term, &block.params, &e.args) else { break };
+                    on = further;
+                }
+                let on = on.clone();
+                // The values that the header gets have names of their own on this way.
+                let names: Vec<V> = block.params.iter().map(|v| f.fresh_like(*v)).collect();
+                let ops: Vec<Op> = names.iter().map(|v| Op::V(*v)).collect();
+                let to = Edge { to: on.to, args: subst(&on.args, &block.params, &ops) };
+                let copy = f.add_block(names.clone(), vec![], Term::Jmp(to));
+                edge_mut(&mut f.blocks[p as usize].term, i).to = copy;
+                copies.push((copy, names));
+                budget -= 1;
+            }
+        }
+        if copies.is_empty() {
+            continue;
+        }
+        changed = true;
+        let values =
+            block.params.iter().enumerate().map(|(k, v)| (*v, h, copies.iter().map(|(c, names)| (*c, Op::V(names[k]))).collect()));
+        repair(f, values.collect());
+    }
+    changed
 }
 
 /// Limits for copying a dispatch: instructions in it, and copies.
@@ -3540,6 +3605,10 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
         check(f, "strength");
         simplify_as(f, funcs, true, ROUNDS);
     }
+    if traits.free_jumps && past_dispatch(f) {
+        check(f, "past_dispatch");
+        simplify_as(f, funcs, true, ROUNDS);
+    }
     if traits.free_jumps && spread_dispatch(f) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
@@ -3792,6 +3861,42 @@ mod tests {
         assert_eq!((f.blocks[1].insts.len(), f.blocks[3].insts.len()), (1, 2));
         split_exits(&mut f);
         assert_eq!(f.blocks.len(), 4);
+    }
+
+    /// Five states, of which each says which one comes next, found by number in a tree of tests: every jump that knows it goes there, and
+    /// the tests are left for the call from outside and for the one jump that does not.
+    #[test]
+    fn a_jump_that_knows_its_state_goes_there() {
+        let mut f = Fun::default();
+        let [first, k, n] = [(); 3].map(|()| f.fresh());
+        f.params = vec![first];
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        let test = |mid: i64, t: B, e: B| Term::Br { cond: Cond::cmp(Cc::L, Op::V(k), Op::I(mid)), t: to(t, vec![]), f: to(e, vec![]) };
+        // 1 is the dispatch, 2 to 4 are tests, 5 to 9 the states, 10 the end.
+        f.add_block(vec![], vec![], Term::Jmp(to(1, vec![Op::V(first), Op::I(9)])));
+        f.add_block(vec![k, n], vec![], test(2, 2, 3));
+        f.add_block(vec![], vec![], test(1, 5, 6));
+        f.add_block(vec![], vec![], test(3, 7, 4));
+        f.add_block(vec![], vec![], test(4, 8, 9));
+        for state in 0..5 {
+            let less = f.fresh();
+            let next = if state == 3 { Op::V(n) } else { Op::I((state * 2 + 1) % 5) };
+            let done = Cond::cmp(Cc::L, Op::V(n), Op::I(state));
+            let sub = Inst::Bin { op: BinOp::Sub, dst: less, a: Op::V(n), b: Op::I(1) };
+            f.add_block(vec![], vec![sub], Term::Br { cond: done, t: to(10, vec![]), f: to(1, vec![next, Op::V(less)]) });
+        }
+        f.add_block(vec![], vec![], Term::Exit(Op::V(n)));
+        verify(&f, "the program");
+        assert!(past_dispatch(&mut f));
+        verify(&f, "past_dispatch");
+        let after = |b: usize| {
+            let Term::Br { f: e, .. } = &f.blocks[b].term else { panic!("a test") };
+            match &f.blocks[e.to as usize].term {
+                Term::Jmp(e) => e.to,
+                _ => e.to,
+            }
+        };
+        assert_eq!([5, 6, 7, 8, 9].map(after), [6, 8, 5, 1, 9]);
     }
 
     /// Tests of `w & 7` one after the other, some of them as a test of the bits of `w` against 0.

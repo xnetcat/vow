@@ -56,6 +56,9 @@ pub(crate) enum How {
     View(At),
 }
 
+const LEAVES: &str =
+    "hint: a view can go where all that it is a part of is still there; to give away the value, clone it";
+
 impl How {
     pub(crate) fn of(self, t: &Term) -> Task<'_> {
         match self {
@@ -164,7 +167,7 @@ impl<'a> Checker<'a> {
         let (stay, leave): (Vec<_>, Vec<_>) = lent.anchors.drain(..).partition(|(l, ..)| *l < keep);
         lent.anchors = stay;
         for (level, span, _) in leave {
-            self.not_there(level, span, "which ends with this block");
+            self.not_there(level, span, "which ends with this block", LEAVES);
         }
     }
 
@@ -172,7 +175,8 @@ impl<'a> Checker<'a> {
     pub(crate) fn next_is_part(&mut self, of: &[usize]) {
         for (level, span, _) in self.lent_end() {
             if !of.contains(&level) {
-                self.not_there(level, span, "and the first value of this loop variable is not");
+                let first = "hint: the first value says what a loop variable is a part of in every round; begin with a part of this one, too";
+                self.not_there(level, span, "and the first value of this loop variable is not", first);
             }
         }
     }
@@ -181,22 +185,18 @@ impl<'a> Checker<'a> {
     pub(crate) fn result_is_part(&mut self, of: &[u32]) {
         for (level, span, _) in self.lent_end() {
             if !of.iter().any(|p| *p as usize == level) {
-                self.not_there(level, span, "which `-> ref` does not name");
+                self.not_there(level, span, "which `-> ref` does not name", LEAVES);
             }
         }
     }
 
-    fn not_there(&mut self, level: usize, span: Span, why: &str) {
+    fn not_there(&mut self, level: usize, span: Span, why: &str, hint: &str) {
         let b = &self.binders[level];
         if b.quiet {
             return;
         }
         let msg = format!("this is a part of `{}`, {why}", b.name);
-        let notes = vec![
-            format!("variable: {}", b.name),
-            format!("declared here: {}", show(b.span)),
-            "hint: a view can go where all that it is a part of is still there; to give away the value, clone it".into(),
-        ];
+        let notes = vec![format!("variable: {}", b.name), format!("declared here: {}", show(b.span)), hint.into()];
         self.report(level, E_VIEW_LEAVES, span, msg, notes);
     }
 }

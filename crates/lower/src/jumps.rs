@@ -75,9 +75,18 @@ pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> bool {
     !cycles.is_empty()
 }
 
-/// Whether `body` after `let local = ..` gives just this value.
-fn gives(local: LocalId, body: &Expr, locals: &[Ty]) -> bool {
-    matches!(body, Expr::Local(l) if *l == local) || (matches!(body, Expr::Unit) && locals[local.0 as usize] == Ty::Unit)
+/// Whether `body` after `let local = ..` gives just this value, under any number of names: `let r = a(n); let q = r; q`.
+fn gives(mut local: LocalId, mut body: &Expr, locals: &[Ty]) -> bool {
+    let is = |local: LocalId, e: &Expr| {
+        matches!(e, Expr::Local(l) if *l == local) || (matches!(e, Expr::Unit) && locals[local.0 as usize] == Ty::Unit)
+    };
+    while let Expr::Let { local: next, val, body: rest } = body {
+        if !is(local, val) {
+            return false;
+        }
+        (local, body) = (*next, rest);
+    }
+    is(local, body)
 }
 
 /// `f` with `e` for each `let r = e; r` at its end, so that every call that [`ends`] finds stands there itself.

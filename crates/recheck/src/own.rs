@@ -123,8 +123,15 @@ struct Called {
 /// The anchors that a call borrows until it returns.
 type Held = Vec<(u32, Span)>;
 
-/// The levels of the anchors of what is lent, in any order.
+/// The levels of the anchors of what is lent, each of them once: a view that is made of itself twice, line after line, has no more.
 type Anchors = Vec<u32>;
+
+/// Adds the anchors `more` to `to`.
+fn join(to: &mut Anchors, more: &[u32]) {
+    to.extend(more);
+    to.sort_unstable();
+    to.dedup();
+}
 
 /// A loop around a term.
 struct Round<'a> {
@@ -402,7 +409,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 let lent = self.loops.last().is_some_and(|l| l.gives.is_some());
                 let (uses, anchors) = self.end(value, lent)?;
                 if let Some(gives) = self.loops.last_mut().and_then(|l| l.gives.as_mut()) {
-                    gives.extend(anchors);
+                    join(gives, &anchors);
                 }
                 Ok(uses)
             }
@@ -563,7 +570,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 Mult::Linear | Mult::Ref => {
                     let (lent, more) = self.end(a, true)?;
                     uses = self.then(uses, lent)?;
-                    anchors.extend(more);
+                    join(&mut anchors, &more);
                 }
             }
         }
@@ -624,7 +631,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                     uses = self.then(uses, lent)?;
                     held.extend(anchors.iter().map(|l| (*l, a.span())));
                     if let (Some(part), true) = (&mut part, of.is_some_and(|of| of.contains(&level(i)))) {
-                        part.extend(anchors);
+                        join(part, &anchors);
                     }
                 }
                 Mult::Many if how.complete && how.lends => match self.lent_function(a)? {
@@ -923,7 +930,7 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
             let (mut uses, of) = self.end(&a.body, lent)?;
             self.close(a.binders.len() + usize::from(eq_name.is_some()), &mut uses, &of)?;
-            anchors.extend(of);
+            join(&mut anchors, &of);
             all = Some(match all {
                 Some(before) => self.either(before, uses, a.span)?,
                 None => uses,

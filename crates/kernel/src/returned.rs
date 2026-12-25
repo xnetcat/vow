@@ -45,6 +45,13 @@ pub(crate) fn borrows_around(ctx: &Ctx, t: &Term) -> bool {
     }
 }
 
+/// A data type that [`Checker::has_function`] looks into: its arguments are values under `under` variables.
+struct Opened {
+    data: Name,
+    args: Vec<V>,
+    under: usize,
+}
+
 impl Checker<'_> {
     /// Checks the call of what gets functions that borrow, at `borrowing`: its result, of the type `result`, is there
     /// for longer than the call, so it must have no place for one of them.
@@ -62,8 +69,8 @@ impl Checker<'_> {
     }
 
     /// Whether a value of the type `v` may have a function in it that is not ghost. (What `fun.Proc` keeps is known
-    /// when its instance is made: `kept.rs` in `vow-lower`.) `seen` are the data types that are looked into.
-    fn has_function(&self, v: &V, d: usize, seen: &mut Vec<Name>) -> bool {
+    /// when its instance is made: `kept.rs` in `vow-lower`.) `seen` are the data types that are looked into, with their arguments.
+    fn has_function(&self, v: &V, d: usize, seen: &mut Vec<Opened>) -> bool {
         if self.may_be_function(v, d) {
             return true;
         }
@@ -72,10 +79,23 @@ impl Checker<'_> {
             return true;
         }
         let Some(Decl::Data(data)) = self.ev.g.get(name).and_then(|g| g.decl.as_deref()) else { return false };
-        if *data.name != **name || seen.contains(name) {
+        if *data.name != **name {
             return false;
         }
-        seen.push(name.clone());
+        // `A(0)` may have in it what `A(1)` has not. A type that comes again with other arguments, as `List(n + 1)` in `List(n)` does
+        // without an end, is looked into once more, with arguments that nothing is known of: that tells what any others can do to it.
+        // (What they are themselves was looked at above.)
+        let mut before = seen.iter().filter(|o| o.data == *name);
+        let args = match (before.next(), before.next()) {
+            (None, _) => args.clone(),
+            // A variable is the same at any depth below it.
+            (Some(o), None) if !args.iter().zip(&o.args).all(|(a, b)| self.ev.conv(d.max(o.under), a, b)) => {
+                (d..d + args.len()).map(vvar).collect()
+            }
+            _ => return false,
+        };
+        seen.push(Opened { data: name.clone(), args: args.clone(), under: d + args.len() });
+        let d = d + args.len();
         data.ctors.iter().any(|c| {
             let mut env = args.clone();
             c.fields.iter().enumerate().any(|(i, f)| {
