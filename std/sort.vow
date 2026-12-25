@@ -9,6 +9,8 @@
 // - `sort.stable` and `sort.stable_sorted` keep the order of elements that may stand before
 //   each other. They allocate nothing either, but need O(n log n log n) exchanges: they take
 //   several times as long. A `sort.vec` that compares by a number of the place last is faster.
+// - `sort.by_key` and `sort.sorted_by_key` sort by a number that each element has. They count the
+//   elements by the digits of their numbers, which takes fewer steps than to compare them.
 // - `sort.i64_order`, `sort.key_order` and `sort.str_order` prove that for common orders,
 //   `sort.both` compares by one order and then by another, and `sort.both_order` proves it for
 //   that.
@@ -906,11 +908,129 @@ fn sort.insert_all(
   }
 }
 
+// Puts the elements at `i` and `j` in order. The comparison decides a position and not which way the program goes, so that
+// the processor has no branch to predict: an element that is in order is exchanged with itself.
+fn sort.order(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, ghost n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), i: i64, j: i64
+) -> sort.Moved(C, size, th.after, c0, n)
+  where 0 <= i, i < n, 0 <= j, j < n {
+  let k = if test(s.c, i, j, auto, auto, auto, auto) { i } else { j };
+  sort.exchanged(th, c0, n, s, k, i)
+}
+
+// Sorts eight elements or fewer. Each case is a sorting network: the pairs that it puts in order are always the same, and
+// most of them do not wait for the one before.
+fn sort.few(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, ghost n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), lo: i64, hi: i64
+) -> sort.Moved(C, size, th.after, c0, n)
+  where 0 <= lo, lo <= hi, hi <= n {
+  let count = hi - lo;
+  if count == 2 {
+    sort.order(th, c0, n, s, lo, lo + 1)
+  } else if count == 3 {
+    let s = sort.order(th, c0, n, s, lo, lo + 2);
+    let s = sort.order(th, c0, n, s, lo, lo + 1);
+    sort.order(th, c0, n, s, lo + 1, lo + 2)
+  } else if count == 4 {
+    let s = sort.order(th, c0, n, s, lo, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 3);
+    let s = sort.order(th, c0, n, s, lo, lo + 1);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 3);
+    sort.order(th, c0, n, s, lo + 1, lo + 2)
+  } else if count == 5 {
+    let s = sort.order(th, c0, n, s, lo, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 4);
+    let s = sort.order(th, c0, n, s, lo, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 3);
+    let s = sort.order(th, c0, n, s, lo, lo + 1);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 4);
+    sort.order(th, c0, n, s, lo + 2, lo + 3)
+  } else if count == 6 {
+    let s = sort.order(th, c0, n, s, lo, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 4);
+    let s = sort.order(th, c0, n, s, lo, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 5);
+    let s = sort.order(th, c0, n, s, lo, lo + 1);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 4, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 2);
+    sort.order(th, c0, n, s, lo + 3, lo + 4)
+  } else if count == 7 {
+    let s = sort.order(th, c0, n, s, lo, lo + 6);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 4, lo + 5);
+    let s = sort.order(th, c0, n, s, lo, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 6);
+    let s = sort.order(th, c0, n, s, lo, lo + 1);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 4, lo + 6);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 4, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 4);
+    sort.order(th, c0, n, s, lo + 5, lo + 6)
+  } else if count == 8 {
+    let s = sort.order(th, c0, n, s, lo, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 4, lo + 6);
+    let s = sort.order(th, c0, n, s, lo + 5, lo + 7);
+    let s = sort.order(th, c0, n, s, lo, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 6);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 7);
+    let s = sort.order(th, c0, n, s, lo, lo + 1);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 3);
+    let s = sort.order(th, c0, n, s, lo + 4, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 6, lo + 7);
+    let s = sort.order(th, c0, n, s, lo + 2, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 5);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 4);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 6);
+    let s = sort.order(th, c0, n, s, lo + 1, lo + 2);
+    let s = sort.order(th, c0, n, s, lo + 3, lo + 4);
+    sort.order(th, c0, n, s, lo + 5, lo + 6)
+  } else {
+    s
+  }
+}
+
 // Two parts: the positions from `lo` to `m` and those from `m` to `hi`.
 type sort.Cut(
   C: Own, size: (c: C) -> i64, after: (c: C, i: i64, j: i64) -> C, c0: C, n: i64, lo: i64, hi: i64
 ) : Own {
   cut(s: sort.Moved(C, size, after, c0, n), m: i64, ghost low: lo < m, ghost high: m <= hi),
+}
+
+// What one element of `sort.cut_less` leaves: `m` stays or is one more.
+type sort.Step(
+  C: Own, size: (c: C) -> i64, after: (c: C, i: i64, j: i64) -> C, c0: C, n: i64, i: i64, m: i64
+) : Own {
+  step(
+    s: sort.Moved(C, size, after, c0, n), next: i64, ghost least: m <= next,
+    ghost most: next <= i + 1
+  ),
+}
+
+fn sort.cut_step(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, ghost n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), lo: i64, i: i64, m: i64
+) -> sort.Step(C, size, th.after, c0, n, i, m)
+  where 0 <= lo, lo < m, m <= i, i < n {
+  let next = if test(s.c, lo, i, auto, auto, auto, auto) { m } else { m + 1 };
+  sort.Step.step(sort.exchanged(th, c0, n, s, i, m), next)
 }
 
 // Divides the positions after `lo`, where the pivot is: first what has to stand before the
@@ -924,9 +1044,15 @@ fn sort.cut_less(
   s: sort.Moved(C, size, th.after, c0, n), lo: i64, hi: i64, i: i64, m: i64
 ) -> sort.Cut(C, size, th.after, c0, n, lo, hi)
   where 0 <= lo, lo < m, m <= i, i <= hi, hi <= n decreases hi - i {
-  if i < hi {
-    let next = if test(s.c, lo, i, auto, auto, auto, auto) { m } else { m + 1 };
-    sort.cut_less(th, c0, n, sort.exchanged(th, c0, n, s, i, m), lo, hi, i + 1, next)
+  if i <= hi - 4 {
+    let step(s, m) = sort.cut_step(th, c0, n, s, lo, i, m);
+    let step(s, m) = sort.cut_step(th, c0, n, s, lo, i + 1, m);
+    let step(s, m) = sort.cut_step(th, c0, n, s, lo, i + 2, m);
+    let step(s, m) = sort.cut_step(th, c0, n, s, lo, i + 3, m);
+    sort.cut_less(th, c0, n, s, lo, hi, i + 4, m)
+  } else if i < hi {
+    let step(s, m) = sort.cut_step(th, c0, n, s, lo, i, m);
+    sort.cut_less(th, c0, n, s, lo, hi, i + 1, m)
   } else {
     sort.Cut.cut(s, m)
   }
@@ -1016,8 +1142,8 @@ fn sort.quick(
 ) -> sort.Work(C, size, th.after, c0, n)
   where 0 <= lo, lo <= hi, hi <= n decreases hi - lo {
   let count = hi - lo;
-  if count < 18 {
-    sort.Work.work(sort.insert_all(th, c0, n, s, lo, hi, lo), left)
+  if count < 9 {
+    sort.Work.work(sort.few(th, c0, n, s, lo, hi), left)
   } else if left < count {
     sort.Work.work(s, -1)
   } else {
@@ -2453,4 +2579,284 @@ fn sort.str_order() -> sort.Preorder(Str, sort.str_le) {
       a: Str, b: Str, c: Str, ghost ab: sort.str_le(a, b), ghost bc: sort.str_le(b, c)
     ) => sort.str_trans(a, b, c, 0, auto, ab, bc),
   )
+}
+
+// ----- Sorting by a number -----
+//
+// When the order is that of a number that each element has, its digits say where the element belongs, and few
+// comparisons are left: the elements are counted by eight bits of their numbers and then exchanged into 256 parts, as
+// often as parts of a thousand elements or more are left. `sort.quick` does the rest. As there, nothing is proved about the
+// order: `sort.finish` looks at the result.
+
+// The number that decides about the element at a position.
+fn sort.Rank(C: Own, size: (c: C) -> i64) -> Type {
+  (ref c: C, i: i64, ghost ilo: 0 <= i, ghost ihi: i < size(c)) -> i64
+}
+
+// Eight bits of `k` from `shift` on, so that a smaller number does not have larger ones.
+fn sort.digit(k: i64, shift: i64) -> i64 {
+  i64.and(i64.shr_u(i64.xor(k, -9223372036854775808), shift), 255)
+}
+
+// The bits in which the numbers from `i` to `hi` differ from `first`.
+fn sort.differing(
+  ghost C: Own, ghost size: (c: C) -> i64, rank: sort.Rank(C, size), ref c: C, i: i64, hi: i64,
+  first: i64, bits: i64
+) -> i64
+  where 0 <= i, hi <= size(c) decreases hi - i {
+  if i < hi {
+    sort.differing(
+      size, rank, c, i + 1, hi, first, i64.or(bits, i64.xor(rank(c, i, auto, auto), first))
+    )
+  } else {
+    bits
+  }
+}
+
+// The place of the lowest of the eight highest bits of `bits`.
+fn sort.shift_of(bits: i64, shift: i64) -> i64 decreases shift {
+  if shift <= 0 {
+    0
+  } else if i64.shr_u(bits, shift + 7) == 0 {
+    sort.shift_of(bits, shift - 1)
+  } else {
+    shift
+  }
+}
+
+fn sort.count(
+  ghost C: Own, ghost size: (c: C) -> i64, rank: sort.Rank(C, size), ref c: C, i: i64, hi: i64,
+  shift: i64, counts: Array(i64, 256)
+) -> Array(i64, 256)
+  where 0 <= i, hi <= size(c) decreases hi - i {
+  if i < hi {
+    let d = sort.digit(rank(c, i, auto, auto), shift);
+    let k = counts[d] + 1;
+    sort.count(size, rank, c, i + 1, hi, shift, Array.set(counts, d, k))
+  } else {
+    counts
+  }
+}
+
+// Where each part begins, for the number of elements in each, when the first one begins at `at`.
+fn sort.starts(counts: Array(i64, 256), d: i64, at: i64) -> Array(i64, 256)
+  where 0 <= d decreases 256 - d {
+  if d < 256 {
+    let k = counts[d];
+    sort.starts(Array.set(counts, d, at), d + 1, at + k)
+  } else {
+    counts
+  }
+}
+
+fn sort.copied(ref a: Array(i64, 256), b: Array(i64, 256), d: i64) -> Array(i64, 256)
+  where 0 <= d decreases 256 - d {
+  if d < 256 { sort.copied(a, Array.set(b, d, a[d]), d + 1) } else { b }
+}
+
+// Elements, and for each part the position of the next element that comes into it.
+type sort.Dealt(
+  C: Own, size: (c: C) -> i64, after: (c: C, i: i64, j: i64) -> C, c0: C, n: i64
+) : Own {
+  dealt(s: sort.Moved(C, size, after, c0, n), next: Array(i64, 256)),
+}
+
+// Exchanges each element from `i` to `hi` with the next one of the part that it belongs to. No turn needs what the one before
+// has read, so that the processor does several at once.
+fn sort.deal_from(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), rank: sort.Rank(C, size), ghost c0: C, n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), next: Array(i64, 256), i: i64, hi: i64, shift: i64
+) -> sort.Dealt(C, size, th.after, c0, n)
+  where 0 <= i, hi <= n decreases hi - i {
+  if i < hi {
+    let d = sort.digit(rank(s.c, i, auto, auto), shift);
+    let j = next[d];
+    if 0 <= j && j < n {
+      let s = sort.exchanged(th, c0, n, s, i, j);
+      sort.deal_from(th, rank, c0, n, s, Array.set(next, d, j + 1), i + 1, hi, shift)
+    } else {
+      sort.Dealt.dealt(s, next)
+    }
+  } else {
+    sort.Dealt.dealt(s, next)
+  }
+}
+
+// Goes through what is not in its place yet of part `d` and the ones after it; part `d` ends where the next one starts.
+// Every exchange brings one element into its part, so that there are at most `left` rounds for `left` elements.
+fn sort.deal(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), rank: sort.Rank(C, size), ghost c0: C, n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), next: Array(i64, 256), ref starts: Array(i64, 256),
+  d: i64, hi: i64, shift: i64, left: i64
+) -> sort.Dealt(C, size, th.after, c0, n)
+  where 0 <= d, hi <= n, left <= 1099511627776 decreases left + (256 - d) {
+  if d < 256 && 0 < left {
+    let i = next[d];
+    let end = if d < 255 { starts[d + 1] } else { hi };
+    if 0 <= i && i < end && end <= hi {
+      let dealt(s, next) = sort.deal_from(th, rank, c0, n, s, next, i, end, shift);
+      sort.deal(th, rank, c0, n, s, next, starts, d, hi, shift, left - 1)
+    } else {
+      sort.deal(th, rank, c0, n, s, next, starts, d + 1, hi, shift, left)
+    }
+  } else {
+    sort.Dealt.dealt(s, next)
+  }
+}
+
+// Positions that are still to be sorted.
+type sort.Range { range(lo: i64, hi: i64) }
+
+type sort.Parts(
+  C: Own, size: (c: C) -> i64, after: (c: C, i: i64, j: i64) -> C, c0: C, n: i64
+) : Own {
+  parts(s: sort.Moved(C, size, after, c0, n), todo: vec.Vec(sort.Range), left: i64),
+}
+
+// Sorts the parts from `d` on if they are small, and puts the others on the list.
+fn sort.each_part(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), todo: vec.Vec(sort.Range), ref starts: Array(i64, 256),
+  d: i64, hi: i64, left: i64
+) -> sort.Parts(C, size, th.after, c0, n)
+  where 0 <= d, hi <= n decreases 256 - d {
+  if d < 256 {
+    let lo = starts[d];
+    let end = if d < 255 { starts[d + 1] } else { hi };
+    if 0 <= lo && lo < end && end <= hi {
+      if end - lo < 1024 {
+        let work(s, left) = sort.quick(th, c0, n, s, lo, end, left);
+        sort.each_part(th, c0, n, s, todo, starts, d + 1, hi, left)
+      } else {
+        sort.each_part(
+          th, c0, n, s, vec.push(todo, sort.Range.range(lo, end)), starts, d + 1, hi, left
+        )
+      }
+    } else {
+      sort.each_part(th, c0, n, s, todo, starts, d + 1, hi, left)
+    }
+  } else {
+    sort.Parts.parts(s, todo, left)
+  }
+}
+
+// Sorts what is on the list. Each of the eight bytes of a number is looked at once at most, so `rounds` is never used up.
+fn sort.radix(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), rank: sort.Rank(C, size), ghost c0: C, n: i64,
+  s: sort.Moved(C, size, th.after, c0, n), todo: vec.Vec(sort.Range), left: i64, rounds: i64
+) -> sort.Moved(C, size, th.after, c0, n)
+  where n <= 1099511627776 decreases rounds {
+  if 0 < vec.len(todo) && 0 < rounds {
+    let removed(todo, r) = vec.take_last(todo);
+    let lo = r.lo;
+    let hi = r.hi;
+    if 0 <= lo && lo < hi && hi <= n {
+      let bits = sort.differing(size, rank, s.c, lo, hi, rank(s.c, lo, auto, auto), 0);
+      if bits == 0 {
+        sort.radix(th, rank, c0, n, s, todo, left, rounds - 1)
+      } else {
+        let shift = sort.shift_of(bits, 56);
+        let counts = sort.count(size, rank, s.c, lo, hi, shift, Array.new(256, 0));
+        let starts = sort.starts(counts, 0, lo);
+        let next = sort.copied(starts, Array.new(256, 0), 0);
+        let dealt(s, next) = sort.deal(th, rank, c0, n, s, next, starts, 0, hi, shift, hi - lo);
+        let _ = Array.drop(next);
+        if shift == 0 {
+          // The numbers of a part are equal now.
+          let _ = Array.drop(starts);
+          sort.radix(th, rank, c0, n, s, todo, left, rounds - 1)
+        } else {
+          let parts(s, todo, left) = sort.each_part(th, c0, n, s, todo, starts, 0, hi, left);
+          let _ = Array.drop(starts);
+          sort.radix(th, rank, c0, n, s, todo, left, rounds - 1)
+        }
+      }
+    } else {
+      sort.radix(th, rank, c0, n, s, todo, left, rounds - 1)
+    }
+  } else {
+    let _ = vec.drop(todo);
+    s
+  }
+}
+
+// Sorts `c` by the numbers of its elements, which `test` compares.
+fn sort.run_by(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), rank: sort.Rank(C, size), c: C, n: i64
+) -> sort.Done(C, size, th.rel, th.after, c)
+  where sized: Eq(i64, size(c), n), pos: 0 <= n {
+  if n < 1024 || 1099511627776 < n {
+    sort.run(th, c, n, false)
+  } else {
+    ghost let c0: C = c;
+    match sort.check(th, c, n) {
+      yes(ordered) => sort.Done.done(
+        C, size, th.rel, th.after, c0, c, auto, sort.Swaps.start, refl(C, c), ordered
+      ),
+      no => {
+        let s = sort.Moved.moved(C, size, th.after, c0, n, c, sized, sort.Swaps.start, refl(C, c));
+        let todo = vec.push(sort.Range, vec.new(), sort.Range.range(0, n));
+        sort.finish(th, c0, n, sort.radix(th, rank, c0, n, s, todo, sort.budget(n, n, 0), n))
+      },
+    }
+  }
+}
+
+// Sorts `v` in place by the number that `key` gives for each element, the smallest first, in the time of a few
+// looks at each of them whatever they are. Elements with the same number can end up in any order. It takes
+// memory for a few lists of 256 numbers.
+fn sort.sorted_by_key(ghost T: Own, v: vec.Vec(T), key: (ref x: T) -> i64) -> sort.Sorted(
+  T, fn(ref x, ref y) => key(x) <= key(y), v
+) {
+  let n = vec.len(v);
+  ghost let le: sort.Compare(T) = fn(ref x: T, ref y: T) => key(x) <= key(y);
+  let done(w, sized, swaps, same, ordered) = sort.run_by(
+    sort.theory(
+      vec.Vec(T), T, fn(v) => vec.len(v), le,
+      fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
+      fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => key(vec.at(T, v, i, ilo, ihi))
+        <= key(vec.at(T, v, j, jlo, jhi)),
+      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, v, i, j, ilo, ihi, jlo, jhi
+      ),
+      sort.vec_cells(T, le)
+    ),
+    fn(ref v: vec.Vec(T), i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)) => key(
+      vec.at(T, v, i, lo, hi)
+    ),
+    v, n
+  );
+  sort.Sorted.sorted(
+    T, le, v, w, sized, swaps, same,
+    fn(ghost order, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi, ghost ij) => sort.rel_le(
+      vec.Vec(T), T, fn(v) => vec.len(v), le,
+      fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
+      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, v, i, j, ilo, ihi, jlo, jhi
+      ),
+      w, i, j, ilo, ihi, jlo, jhi, true,
+      ordered(
+        sort.laws(
+          fn(v: vec.Vec(T), i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)) => vec.at(
+            T, v, i, lo, hi
+          ),
+          fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+            T, v, i, j, ilo, ihi, jlo, jhi
+          ),
+          order
+        ),
+        i, j, ilo, ij, jhi
+      ),
+    ),
+  )
+}
+
+fn sort.by_key(ghost T: Own, v: vec.Vec(T), key: (ref x: T) -> i64) -> vec.Vec(T) {
+  let sorted(w, len, swaps) = sort.sorted_by_key(v, key);
+  w
 }

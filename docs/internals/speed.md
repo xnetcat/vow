@@ -50,6 +50,9 @@ step by a comparison that the processor cannot predict. Now it is a quicksort:
 - *Its work is limited.* `sort.quick` gives up after about twice the comparisons that good pivots need
   (`sort.budget`), and the heapsort does the rest. An input made against the pivots is among the tests.
   The smaller part is sorted first, so the stack holds at most log2 n calls.
+- *Eight elements or fewer go through a sorting network* (`sort.few`), a fixed list of pairs. The comparison of a pair decides a
+  position and not a branch, and most pairs do not wait for the one before. Five million random numbers take 1.46 Gcycles where
+  insertion took 1.67, with half the wrong guesses of the processor.
 - Input that is in order takes n comparisons, input in the opposite order 2 n and one pass of exchanges, and many equal
   elements are taken out together.
 
@@ -57,6 +60,11 @@ step by a comparison that the processor cannot predict. Now it is a quicksort:
 for it as well and it allocates nothing, but it needs O(n log n log n) exchanges. For a million pairs of numbers it takes
 1480 cycles per element, `sort.vec` 137 and Rust's stable sort, which takes memory, 170. Where that matters, sort with
 `sort.vec` by a number of the place after everything else (`sort.both`).
+
+`sort.by_key` sorts by a number: it counts the elements by the highest eight bits in which they differ, exchanges them into 256 parts
+(`sort.deal`), does the same with parts of more than a thousand, and leaves the rest to `sort.quick`. All of it is exchanges, so
+the proof is the same look at the result with the same heapsort behind it. Rust's `sort_unstable` is a tenth faster on five million
+random numbers. It keeps one element outside of the vector while it moves others, which is no exchange.
 
 `par.sort` sorts its pieces with `sort.vec`, so it is faster too. On one processor it is now slower than `sort.vec`.
 
