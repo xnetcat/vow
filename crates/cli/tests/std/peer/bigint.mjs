@@ -61,6 +61,17 @@ const row = (digit, n) => { let x = 0n; for (let i = 0; i < n; i++) x = (x << 28
 const ones = row(0xfffffffn, 700), half = row(0x7ffffffn, 700);
 for (const b of [ones, ones - 1n, ones >> 5n]) for (const q of [half, half + 1n, ones, ones >> 27n]) binary(q * b + (random(2) ? b - 1n : 0n), b);
 for (const x of [ones >> 1n, half, ones - 5n]) same("powmod", hex(x), `3 ${hex(ones)}`, hex(power(x, 3n, ones)));
+for (const n of [99, 201, 301, 640]) { const m = size(28 * n) | 1n | (1n << BigInt(28 * n - 1)), x = m - 1n, e = 0xb5n; same("powmod", hex(x), `${hex(e)} ${hex(m)}`, hex(power(x, e, m))); const y = size(28 * n + 9); same("powmod", hex(y), `${hex(e)} ${hex(m)}`, hex(power(y, e, m))); }
+// Divisors of which the first digit is the least or the largest, and the others 0 or the largest: the quotient's digits are guessed from
+// these alone. As many digits as the blocks of four and the sixteen or 32 rows between two carries have, and one more or less.
+for (const n of [2, 3, 9, 10, 11, 12, 33, 100]) for (const k of [1, 3, 4, 5, 31, 32, 33, 36, 130]) {
+  const B = 1n << BigInt(28 * (n - 1)), b = pick([B, B + 1n, 2n * B - 1n, (1n << BigInt(28 * n)) - 1n, B + size(28 * (n - 1)), 0xfffffffn * B]);
+  binary(row(pick([0n, 1n, 0x7ffffffn, 0x8000000n, 0xfffffffn]), k) * b + pick([0n, 1n, b - 1n]), b);
+}
+// Text whose carries go through all digits, at the lengths where the way of converting changes.
+for (const n of [1, 8, 9, 255, 256, 257, 264, 511, 512, 513, 1024, 5000]) for (const d of [-1n, 0n, 1n]) unary(10n ** BigInt(n) + d);
+for (const n of [31, 32, 33, 64, 65, 127, 128, 129, 1000]) for (const x of [row(0xfffffffn, n), row(1n, n), 1n << BigInt(28 * n)]) { unary(x); same("pow", hex(x), "2", hex(x * x)); }
+for (const n of [299, 300, 301, 602]) { const x = size(28 * n); same("pow", hex(x), "3", hex(x ** 3n)); }
 for (const s of ["", "-", "+", "--1", "1-", "1 ", " 1", "0x1", "1_0", "1.", "a", "٣", "1\0", "-+1", "9".repeat(100) + "x"]) { same("parse", s, "", "none"); if (s !== "a") same("unhex", s, "", "none"); }
 same("unhex", "-00FfA", "", "-ffa"); same("parse", "-0", "", "0"); same("powmod", "5", "-1 7", "none"); same("powmod", "5", "1 0", "none"); same("powmod", "0", "0 1", "0"); same("powmod", "0", "0 5", "1");
 finish();
