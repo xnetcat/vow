@@ -968,7 +968,7 @@ impl Env {
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> Result<Decl, Vec<Diag>> {
-        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+        if e.link != Link::Builtin && e.kind != FnKind::Proc {
             return Err(vec![Diag::new(E_EXTERN_LINK, e.span, "a function implemented by the host must be a proc")]);
         }
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());

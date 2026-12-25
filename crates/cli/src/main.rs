@@ -13,13 +13,13 @@ use vow_cli::commands::{guide, help};
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{
-    build, cache_dir, check_loaded, commands, complain, disk, host, load, new_checker, new_checker_with, render, say, web, Checked,
-    DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
+    build, cache_dir, check_loaded, commands, complain, disk, host, library, load, new_checker, new_checker_with, render, say, web,
+    Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
 };
 use vow_core::sha256::sha256;
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64 or web";
+const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -52,6 +52,8 @@ struct Args {
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
+    /// Not a program, but a library for C.
+    emit: Option<library::Kind>,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -98,6 +100,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         cpu: None,
         threads: false,
         loader: false,
+        emit: None,
         target: None,
         out: None,
         site: None,
@@ -135,6 +138,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     None => return Err("--target needs a value".into()),
                 });
             }
+            "--emit" if cmd == Cmd::Build => {
+                let name = it.next().ok_or("--emit needs a value")?;
+                let unknown = || format!("unknown kind of library `{name}`; expected obj, lib or shared");
+                args.emit = Some(library::kind(name).ok_or_else(unknown)?);
+            }
             "-o" if cmd == Cmd::Build => match it.next() {
                 Some(o) => args.out = Some(o.clone()),
                 None => return Err("-o needs a value".into()),
@@ -163,6 +171,12 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     args.file = file.ok_or("missing FILE")?;
     if cmd == Cmd::Build && args.target.is_none() {
         args.target = Some(Target::host().ok_or_else(|| format!("{NO_HOST}; --target is one of {TARGETS}"))?);
+    }
+    if let (Some(_), Some(target)) = (args.emit, args.target) {
+        if web || !library::possible(target) {
+            let name = if web { "web" } else { target.name() };
+            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64 and macos-arm64, not for {name}"));
+        }
     }
     if (args.no_simd || args.no_opt) && args.cpu.is_some() {
         return Err("--cpu chooses vector instructions, and --no-simd and --no-opt use none".into());
@@ -303,6 +317,9 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
     };
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
     let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes()];
+    if let (Some(kind), Some(target)) = (args.emit, target) {
+        conditions.push(format!("{kind:?} {}", library_file(args, target)).into_bytes());
+    }
     if let Some((site, (style, script))) = args.site.as_ref().zip(page) {
         for text in [&site.title, &site.lang, &site.base] {
             conditions.push(format!("{text:?}").into_bytes());
@@ -323,7 +340,7 @@ fn repeat(args: &Args, again: &Again) -> Option<ExitCode> {
     if replaces_an_input(args, &found.inputs) {
         return Some(ExitCode::from(2));
     }
-    let single = args.cmd == Cmd::Build && args.site.is_none() && !args.loader && found.ok;
+    let single = args.cmd == Cmd::Build && args.site.is_none() && args.emit.is_none() && !args.loader && found.ok;
     let there = args.target.filter(|_| single).zip(found.files.first()).filter(|(t, f)| f.is_at(&output_path(args, *t), mode(*t)));
     let files = match there {
         Some(_) => Vec::new(),
@@ -369,7 +386,7 @@ fn in_units(args: &Args, loaded: &load::Loaded) -> Option<Checked> {
 /// How many declarations were taken from the cache and how many the second checker checked, if it runs.
 type Counts = (usize, Option<usize>);
 
-fn summary(c: &Checked, (reused, rechecked): Counts) -> String {
+fn summary(args: &Args, c: &Checked, (reused, rechecked): Counts) -> String {
     let axioms = if c.axioms.is_empty() { "none".to_string() } else { c.axioms.join(", ") };
     let laws = if c.laws.is_empty() { String::new() } else { format!("; library laws used: {}", c.laws.join(", ")) };
     let second = match rechecked {
@@ -384,7 +401,15 @@ fn summary(c: &Checked, (reused, rechecked): Counts) -> String {
             }
         }
     }
-    format!("ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}", c.declarations,)
+    let foreign = vow_cli::foreign::listed(&c.foreign, args.cmd == Cmd::Check);
+    format!("ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}{foreign}", c.declarations)
+}
+
+/// A function of C that is assumed to do what its declaration says.
+fn assumed(a: &vow_cli::foreign::Assumed) -> Json {
+    let text = |s: &str| Json::str(s.to_string());
+    let fields = [("package", &a.package), ("name", &a.name), ("library", &a.library), ("prototype", &a.prototype)];
+    Json::Obj(fields.map(|(k, v)| (k, text(v))).into())
 }
 
 /// The names, each with something about it that is called `key`.
@@ -422,6 +447,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
                         .collect(),
                 ),
             ),
+            ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
         ]);
         return (doc.encode(), String::new());
     }
@@ -432,7 +458,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
     if diags.is_empty() {
         // Beside what the program prints this would be noise, unless something was assumed.
         if args.cmd != Cmd::Run {
-            let mut out = summary(c, counts);
+            let mut out = summary(args, c, counts);
             for (_, says) in &c.said.exports {
                 out.push_str(&format!("\n{says}"));
             }
@@ -442,7 +468,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
             return (out, err);
         }
         if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
-            err.push_str(&format!("{}\n", summary(c, counts)));
+            err.push_str(&format!("{}\n", summary(args, c, counts)));
         }
     } else {
         err.push_str(&format!("{} error(s)\n{}", diags.len(), guide::more(diags)));
@@ -474,7 +500,21 @@ fn output_path(args: &Args, target: Target) -> PathBuf {
         dir.push("-web");
         return dir.into();
     }
-    args.out.clone().map(PathBuf::from).unwrap_or_else(|| default_output(&args.file, target))
+    let default = || match args.emit {
+        Some(kind) => Path::new(&args.file).with_file_name(library::file_name(&library_name(args), kind, target)),
+        None => default_output(&args.file, target),
+    };
+    args.out.clone().map_or_else(default, PathBuf::from)
+}
+
+/// The name of the library that the program is to be.
+fn library_name(args: &Args) -> String {
+    library::name_of(&Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy())
+}
+
+/// What its file will be called, which a shared library says of itself.
+fn library_file(args: &Args, target: Target) -> String {
+    output_path(args, target).file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Whether `a` and `b` name the same file, through any path, symlink or hard link.
@@ -526,6 +566,11 @@ fn make(args: &Args, c: &Checked, page: Option<&(Part, Part)>) -> Result<Result<
         }
         return Ok(if c.ok() { Ok(Vec::new()) } else { Err(c.diags.clone()) });
     };
+    if let Some(kind) = args.emit {
+        let name = library_name(args);
+        let built = library::build(c, target, kind, (&name, &library_file(args, target)), &options(args));
+        return Ok(built.map(|b| vec![(String::new(), b.bytes), (format!("{name}.h"), b.header.into_bytes())]));
+    }
     let Some((site, (style, script))) = args.site.as_ref().zip(page) else {
         let options = vow_backend::Options { deletes_itself: args.cmd == Cmd::Run, ..options(args) };
         return Ok(one(build(c, target, &options)));
@@ -577,7 +622,14 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
                 }
             }
         }
-        (Cmd::Build, Some(target)) => return write(args, ran, target, there),
+        (Cmd::Build, Some(target)) => {
+            return match (args.emit, ran.files.as_slice()) {
+                (Some(kind), [(_, bytes), (name, header)]) => {
+                    write_library(args, ran, (kind, bytes), (name, header), &output_path(args, target))
+                }
+                _ => write(args, ran, target, there),
+            }
+        }
     }
     ExitCode::SUCCESS
 }
@@ -612,6 +664,32 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
     if !args.json {
         let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), there.unwrap_or(bytes.len()));
+    }
+    ExitCode::SUCCESS
+}
+
+/// Writes a library, and its header beside it.
+fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), (name, text): (&str, &[u8]), out: &Path) -> ExitCode {
+    let header = out.with_file_name(name);
+    if header == out {
+        complain!("vow: {} is where the header goes; choose another -o", out.display());
+        return ExitCode::from(2);
+    }
+    let ours = |old: &[u8]| old.starts_with(library::MARK.as_bytes());
+    if header.symlink_metadata().is_ok() && !std::fs::read(&header).is_ok_and(|old| ours(&old)) {
+        complain!("vow: {} is there already and is not from `vow build`; move it, or write the library elsewhere", header.display());
+        return ExitCode::from(2);
+    }
+    let mode = if kind == library::Kind::Shared { 0o755 } else { 0o644 };
+    for (path, bytes, mode) in [(out, bytes, mode), (&header, text, 0o644)] {
+        if let Err(e) = write_file(path, bytes, mode) {
+            complain!("vow: cannot write {}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    }
+    show(ran);
+    if !args.json {
+        say!("wrote {} ({} bytes), and {name} beside it", out.display(), bytes.len());
     }
     ExitCode::SUCCESS
 }

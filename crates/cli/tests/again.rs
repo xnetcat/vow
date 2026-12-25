@@ -552,3 +552,98 @@ fn what_comes_out_of_a_pipe_is_checked_each_time() {
         assert_eq!(run(|mut p| p.write_all(b"fn f(x: i64) -> Bool { x }\n").expect("write")), Some(1));
     }
 }
+
+/// What a program says of C is in several files: the types in one, the functions in another, and in the manifest who may call C and where the
+/// libraries are. A change to each of them counts.
+#[test]
+fn a_program_that_calls_c() {
+    let dir = TempDir::new("again-c");
+    let cache = dir.path("cache");
+    let pair = "extern \"C\" type app.P { p(x: c.double, y: c.double) }\n\nextern \"C\" type app.H;\n";
+    let calls = "import \"pair.vow\";\n\nextern \"C\" proc app.size(p: c.in(app.P)) -> c.double = \"m\" \"hypot\";\n\n\
+                 extern \"C\" proc app.both(x: c.double, n: c.out(c.int)) -> c.double = \"m\" \"frexp\";\n";
+    let main = "import \"pair.vow\";\nimport \"calls.vow\";\n\nproc main() -> i64 {\n  let d = app.size(app.P.p(3.0, 4.0));\n  \
+                match app.both(d) {\n    got(r, n) => if r <. 1.0 { n } else { 0 },\n  }\n}\n";
+    let manifest = "package app\nversion 0.1.0\nffi\n";
+    let same = |text: &str| text.to_string();
+    // The file, its text, and whether the program is built then.
+    let steps: Vec<(&str, String, bool)> = vec![
+        ("vow.pkg", same(manifest), true),
+        // In Vow the fields are the same numbers.
+        ("pair.vow", pair.replace("c.double", "c.float"), true),
+        ("pair.vow", pair.replace("c.double, y", "c.float, y"), true),
+        ("pair.vow", same(pair), true),
+        ("pair.vow", pair.replace("extern \"C\" type app.P { p(x: c.double, y: c.double) }", "type app.P { p(x: f64, y: f64) }"), false),
+        ("pair.vow", same(pair), true),
+        ("calls.vow", calls.replace("n: c.out(c.int)", "n: c.out(c.long)"), true),
+        ("calls.vow", calls.replace("\"hypot\"", "\"cabs\""), true),
+        ("vow.pkg", manifest.replace("ffi\n", ""), false),
+        ("vow.pkg", format!("{manifest}link m linux \"libother.so.1\" macos \"/usr/lib/libother.dylib\"\n"), true),
+        ("calls.vow", calls.replace("\"m\" \"hypot\"", "\"q\" \"hypot\""), cfg!(target_os = "macos")),
+        ("vow.pkg", format!("{manifest}link q linux \"libq.so.1\" macos \"/usr/lib/libq.dylib\"\n"), true),
+        ("main.vow", main.replace("3.0", "5.0"), true),
+        ("calls.vow", same(calls), true),
+    ];
+    for (name, text) in [("pair.vow", pair), ("calls.vow", calls), ("main.vow", main)] {
+        std::fs::write(dir.path(name), text).expect("write");
+    }
+    let mut built: Vec<Vec<u8>> = Vec::new();
+    for (i, (name, text, fine)) in steps.iter().enumerate() {
+        std::fs::write(dir.path(name), text).expect("write");
+        let what = format!("after step {i}, {name}");
+        // The second checker compares with the text what C is told, and would hide that something else is out of date.
+        let alone = [&build()[..], &["--no-recheck"]].concat();
+        for args in [&["check", "main.vow"][..], &["check", "main.vow", "--json"], &alone, &build(), &build()] {
+            let (status, out, err, made) = same_without_cache(&dir.0, &cache, args, &what);
+            // Where a library is matters only for the code.
+            let needed = args[0] == "build" || *name != "calls.vow";
+            assert!(!needed || (status == Some(0)) == *fine, "{what}: {args:?}\n{out}{err}");
+            built.extend(made.filter(|_| status == Some(0)));
+        }
+    }
+    built.dedup();
+    assert!(built.len() >= 10, "{}: nearly every step makes another program", built.len());
+}
+
+/// `vow build --emit` makes two files, and both are there again.
+#[test]
+fn a_library_and_its_header_are_there_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("again-library");
+    let cache = dir.path("cache");
+    let text = std::fs::read_to_string(root().join("examples/library/series.vow")).expect("the example");
+    let build = |kind: &str, to: &str, text: &str, more: &[&str]| {
+        std::fs::write(dir.path("series.vow"), text).expect("write");
+        let args = ["build", "series.vow", "--emit", kind, "-o", to, "--target", "linux-x86_64"];
+        let out = vow(&dir.0, &cache, &[&args, more].concat());
+        assert_eq!(out.status, Some(0), "{kind} {to}: {}", out.stderr);
+        let mode = dir.path(to).metadata().expect("built").permissions().mode() & 0o777;
+        let read = |name: &str| std::fs::read(dir.path(name)).expect("a file");
+        let files = (mode, read(to), read("series.h"));
+        std::fs::remove_file(dir.path(to)).expect("rm");
+        std::fs::remove_file(dir.path("series.h")).expect("rm");
+        (plain(&out.stdout), files)
+    };
+    let other = text
+        .replace("export fn series.count(ref s: series.Series)", "export fn series.count(ref all: series.Series)")
+        .replace("{ s.count }", "{ all.count }");
+    assert_ne!(other, text);
+    let mut seen = Vec::new();
+    // A shared library has its own name in it.
+    for (kind, to) in [("obj", "built"), ("shared", "built"), ("shared", "another.so")] {
+        for text in [&text, &other, &text] {
+            let all = build(kind, to, text, &["--no-cache"]);
+            assert_eq!(build(kind, to, text, &[]), all, "{kind} {to}");
+            assert_eq!(build(kind, to, text, &[]), all, "{kind} {to}, again");
+            seen.push(all.1);
+        }
+    }
+    let names: Vec<bool> = seen.chunks(3).map(|c| c[0] == c[2] && c[0].2 != c[1].2).collect();
+    assert_eq!(names, [true; 3], "the header has the names of the parameters");
+    assert!(seen[3].1 != seen[6].1);
+    // A header that somebody wrote stays, also when nothing has changed.
+    std::fs::write(dir.path("series.h"), "mine").expect("write");
+    let out = vow(&dir.0, &cache, &["build", "series.vow", "--emit", "obj", "-o", "built", "--target", "linux-x86_64"]);
+    assert_eq!(out.status, Some(2), "{}", out.stdout);
+    assert_eq!(std::fs::read(dir.path("series.h")).expect("the header"), b"mine");
+}

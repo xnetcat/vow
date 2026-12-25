@@ -3,7 +3,7 @@
 //!
 //! What is said about a program is the same as [`crate::check_loaded`] says. In what seldom happens, this gives up and
 //! leaves it to that: when a file does not parse, when two files declare one name, when a unit turns out to be damaged,
-//! and when a package has limits, for which all effects of the program are needed.
+//! when a file calls C and may not, and when a package has limits, for which all effects of the program are needed.
 //!
 //! The key of a unit ([`Known::key`]) covers all that parsing a file depends on: the text, the compiler, whether the file is
 //! the library's or a package's, and what the files it imports add to the names (`vow_syntax::Globals::part`), directly or
@@ -19,6 +19,7 @@ use vow_core::sha256::sha256;
 use vow_core::{Decl, Name};
 use vow_syntax::{parse_file_expanding, Derived, Globals, ParseOptions};
 
+use crate::foreign::{assumed, undeclared, Assumed};
 use crate::load::Loaded;
 use crate::remember::COMPILER;
 use crate::statements::Said;
@@ -222,6 +223,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     let mut fresh: Vec<Option<Unit>> = files.iter().map(|_| None).collect();
     let mut taken = vec![None; files.len()];
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
+    let mut foreign = Vec::new();
     let mut laws = Laws { files: &files, units: units.clone(), now: HashMap::new() };
     let (mut axioms, mut library_axioms, mut used) = (Vec::new(), Vec::new(), HashSet::new());
     for i in 0..files.len() {
@@ -237,7 +239,9 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
                 if !f.library {
                     used.extend(unit.laws().cloned());
                     let host = unit.those(Is::Extern).chain(unit.those(Is::Linked));
-                    checking.user_decls.extend(host.filter_map(|n| checker.env().decl(n)).cloned());
+                    let host: Vec<Decl> = host.filter_map(|n| checker.env().decl(n)).cloned().collect();
+                    foreign.extend(calls_c(loaded, f.number, &host)?);
+                    checking.user_decls.extend(host);
                 }
                 if let Some(p) = dependency {
                     record_assumptions(&mut packages, &p.name, unit.those(Is::Axiom).map(|n| (true, n)));
@@ -254,6 +258,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         if let Some(p) = dependency {
             record_assumptions(&mut packages, &p.name, decls.iter().filter_map(assumption));
         }
+        foreign.extend(calls_c(loaded, f.number, &decls)?);
         let before = checker.before_file(&decls);
         checking.derived(derived);
         let size = decls.len();
@@ -319,9 +324,21 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         user_decls,
         packages: packages.into_values().collect(),
         derived: made,
+        foreign,
+        libraries: loaded.ffi.clone(),
         code: None,
         said,
     })
+}
+
+/// The functions of C among `decls`, of the file `number`. Whether it may have any is in the manifest, which no unit knows.
+fn calls_c(loaded: &Loaded, number: u32, decls: &[Decl]) -> Result<Vec<Assumed>, String> {
+    let Some(f) = loaded.file(number) else { return Ok(Vec::new()) };
+    let calls = assumed(f, decls);
+    match calls.first().and_then(|c| undeclared(f, c, &loaded.ffi)) {
+        Some(d) => Err(d.message),
+        None => Ok(calls),
+    }
 }
 
 /// Whether something that `checked` needed later, as for its code, was damaged. Then it is worth nothing, and the unit with

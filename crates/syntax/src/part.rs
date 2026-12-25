@@ -2,14 +2,17 @@
 //! files that import it.
 //!
 //! The bytes are the same for two texts exactly if every other file is parsed the same after them: they say which names
-//! there are, of which kind, and what calls may leave out. They do not say what the names mean; that is for the checkers.
+//! there are, of which kind, what calls may leave out, and what a type of C is in C, which nothing else says to a file that
+//! gives C a value of it. They do not say what the names mean; that is for the checkers.
 //! A file with services has no such bytes: what it adds is source text, which other files copy.
 
 use std::rc::Rc;
 
 use vow_core::builtins::GlobalKind;
+use vow_core::foreign::{CType, Foreign};
 
 use crate::derive::{ParamSort, TypeInfo};
+use crate::foreign::Known;
 use crate::implied::{Gives, Implied};
 use crate::Globals;
 
@@ -134,6 +137,23 @@ fn type_info(r: &mut Reader) -> Option<TypeInfo> {
     Some(TypeInfo { linear, params, read_with: r.list(|r| r.u32().map(|n| n as usize))? })
 }
 
+/// A struct as what a function of C gives, for which there is a text that is read as it was written.
+fn put_foreign(out: &mut Vec<u8>, k: &Known) {
+    let ret = match k {
+        Known::Opaque => None,
+        Known::Struct(s) => Some(CType::Struct(s.clone())),
+    };
+    put_str(out, &Foreign { library: "".into(), symbol: "".into(), args: Vec::new(), ret }.to_text());
+}
+
+fn foreign(r: &mut Reader) -> Option<Known> {
+    match Foreign::from_text(r.str()?)?.ret {
+        None => Some(Known::Opaque),
+        Some(CType::Struct(s)) => Some(Known::Struct(s)),
+        Some(_) => None,
+    }
+}
+
 fn put_option<T>(out: &mut Vec<u8>, x: Option<T>, one: impl FnOnce(&mut Vec<u8>, T)) {
     out.push(u8::from(x.is_some()));
     if let Some(x) = x {
@@ -162,6 +182,7 @@ impl Globals {
                 put(out, names.len());
                 names.iter().for_each(|n| put_str(out, n));
             });
+            put_option(&mut out, self.foreign.get(name), put_foreign);
         }
         Some(out)
     }
@@ -195,6 +216,10 @@ impl Globals {
                 let names: Rc<[String]> = r.list(|r| r.str().map(str::to_string))?.into();
                 self.names.insert(name.clone(), names);
             }
+            if r.u8()? == 1 {
+                let known = foreign(&mut r)?;
+                self.foreign.insert(name.clone(), known);
+            }
             self.insert(name, kind, file);
         }
         r.0.is_empty().then_some(())
@@ -225,6 +250,7 @@ impl Globals {
             self.services.remove(&n);
             self.needs.remove(&n);
             self.constants.remove(&n);
+            self.foreign.remove(&n);
         }
         self.library.remove(&file);
     }
