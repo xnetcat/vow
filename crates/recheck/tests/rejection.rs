@@ -714,6 +714,39 @@ fn what_a_function_lends() {
     mutant("", "export fn f(ref a: Str) -> i64 { Str.len(a) }", lends(Some(vec![0])), "E2625", Kernel::Rejects);
 }
 
+/// The host and C know nothing of borrowing: no view goes to them or comes from them. The parser says so (`E2550`); each
+/// checker says it, too.
+#[test]
+fn no_view_at_the_border() {
+    use vow_core::foreign::{CArg, CType, Foreign};
+    let part = "fn f(ref a: Str) -> ref Str { a }";
+    let exported = |d: &Decl| Decl::Fn(FnDecl { export: true, ..fn_decl(d) });
+    mutant("", part, exported, "E2625", Kernel::Rejects);
+    mutant("", "proc f(ref a: Str) -> ref Str { a }", exported, "E2625", Kernel::Rejects);
+    let text = CArg::Text;
+    let c = Foreign { library: "c".into(), symbol: "f".into(), args: vec![text], ret: Some(CType::Text { maybe: false }) };
+    let from = |link: &Link, lends: Option<Vec<u32>>| {
+        let params = fn_decl(&func("f", vec![p("a", x("Str"))], x("Str"), x("a"))).params;
+        let params = params.into_iter().map(|p| vow_core::Param { mult: Mult::Ref, ..p }).collect();
+        let (kind, name, ret) = (FnKind::Proc, "g".into(), gl("Str"));
+        Decl::Extern(ExternDecl { kind, name, params, ret, link: link.clone(), span: Span::NONE, lends })
+    };
+    for link in [Link::Import { module: "m".into(), name: "g".into() }, Link::C(std::rc::Rc::new(c))] {
+        direct("", from(&link, Some(vec![0])), "E2625", Kernel::Rejects);
+        // Without the arrow the caller owns what it gets.
+        let mut s = setup("", "");
+        let made = s.env.check_decl(&from(&link, None)).unwrap_or_else(|e| panic!("{e:?}"));
+        s.rc.add(&made).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+    // A proc that somebody else calls, such as C: its type does not say that the result is lent, so it may not be.
+    let taken = "proc copy(ref s: Str) -> Str { Str.clone(s) } proc part(ref s: Str) -> ref Str { s } \
+                 proc take(f: proc(ref s: Str) -> Str) -> Unit { Unit.unit }";
+    let other = |t: &TermRef| is_global(t, "copy").then(|| gl("part"));
+    mutant(taken, "proc go() -> Unit { take(copy) }", body_edit(other), "E2650", Kernel::Rejects);
+    let itself = |t: &TermRef| matches!(&**t, Term::App { fun, .. } if is_global(fun, "Str.clone")).then(|| var(0));
+    mutant(taken, "proc go() -> Unit { take(proc(ref s: Str) => Str.clone(s)) }", body_edit(itself), "E4103", Kernel::Rejects);
+}
+
 #[test]
 fn ref_in_a_pi() {
     // Allowed on a parameter of linear type (docs/LANGUAGE.md 5.5), like in a

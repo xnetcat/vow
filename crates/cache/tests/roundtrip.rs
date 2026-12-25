@@ -25,6 +25,20 @@ fn round_trip(d: &Decl) {
     assert_eq!(bytes, testing::encode_decl(&back));
 }
 
+/// A function of C, whose text in the cache has names, numbers and structs in it.
+fn foreign() -> Link {
+    use vow_core::foreign::{CArg, CStruct, CType, Foreign};
+    let int = CType::Int { bytes: 4, signed: true };
+    let pair = CStruct { name: "a.Pair".into(), fields: vec![("x".into(), int.clone()), ("日".into(), CType::Double)] };
+    let args = vec![
+        CArg::Value(CType::Handle { name: "z".into(), maybe: true }),
+        CArg::In(CType::Struct(Rc::new(pair))),
+        CArg::Is(-3),
+        CArg::Rest,
+    ];
+    Link::C(Rc::new(Foreign { library: "sqlite3".into(), symbol: "-[A b:]".into(), args, ret: Some(int) }))
+}
+
 const BASE: Span = Span { file: 2, start: 100, end: 900 };
 
 fn sp(start: u32) -> Span {
@@ -194,6 +208,7 @@ fn every_decl_and_term_shape_by_hand() {
         ext(FnKind::Proc, "bp", Link::Builtin),
         ext(FnKind::Proc, "e", Link::Import { module: "env".into(), name: "log".into() }),
         ext(FnKind::Proc, "e2", Link::Import { module: "".into(), name: "日本 \" x".into() }),
+        ext(FnKind::Proc, "c", foreign()),
         Decl::TypeConst(TypeConstDecl { name: "Array".into(), params: ps.clone(), sort: Sort::Own, span: BASE }),
         Decl::TypeConst(TypeConstDecl { name: "K".into(), params: vec![], sort: Sort::Type(2), span: Span::NONE }),
         Decl::Axiom(AxiomDecl { name: "ax".into(), ty: t, span: BASE }),
@@ -383,7 +398,11 @@ impl Rng {
             1 => Decl::Fn(self.function(name)),
             2 => {
                 let kind = self.kind();
-                let link = if self.below(2) == 0 { Link::Builtin } else { Link::Import { module: self.name(), name: self.name() } };
+                let link = match self.below(3) {
+                    0 => Link::Builtin,
+                    1 => Link::Import { module: self.name(), name: self.name() },
+                    _ => foreign(),
+                };
                 Decl::Extern(ExternDecl { kind, name, params: self.params(), ret: self.term(4), link, span: BASE, lends: None })
             }
             3 => Decl::TypeConst(TypeConstDecl { name, params: self.params(), sort: self.sort(), span: BASE }),

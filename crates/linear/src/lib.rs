@@ -1017,9 +1017,20 @@ impl<'a> Checker<'a> {
         };
         let mut mults = Vec::new();
         let (mut f, mut n) = (f, n);
+        // The types of the variables that are bound on the way.
+        let mut bound: Vec<Option<&Term>> = Vec::new();
         loop {
             f = match f {
-                Term::Let { body, .. } => body,
+                Term::Let { ty, body, .. } => {
+                    bound.push(ty.as_deref());
+                    body
+                }
+                Term::Var { idx, .. } => {
+                    if let Some(ty) = bound.iter().rev().nth(*idx as usize).copied().flatten() {
+                        arrows(ty, &mut mults);
+                    }
+                    break;
+                }
                 Term::App { .. } => {
                     let (head, args) = spine(f);
                     n += args.len();

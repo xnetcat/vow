@@ -643,6 +643,9 @@ fn a_function_returns_a_part_of_what_it_borrows() {
         ("ok", "fn f(a: Str, b: Str) -> Str { let x = key(a, b); Str.drop(b); let n = length(x); Str.drop(a); Str.from_i64(n) }"),
         ("ok", "proc f(ref v: vec.Vec(Str)) -> ref Str { let n = vec.len(v); loop (i: i64 = 0) -> Str where 0 <= i { if i < n { if length(v[i]) == 3 { break(v[i]) } else { continue(i + 1) } } else { break(\"\") } } }"),
         ("ok", "rec { proc f(ref p: Pair, n: i64) -> ref Str { if n < 1 { p.a } else { g(p, n - 1) } } proc g(ref p: Pair, n: i64) -> ref Str { f(p, n) } }"),
+        // A function that is a block with a name at its end: the type of the name says which arguments are ghost.
+        ("ok", "type Q { q(n: i64, ghost g: (a: Str) -> i64) } fn f() -> Q { ({ let x = Q.q; x(1) })(fn(a: Str) => 1) }"),
+        ("E4101", "type Q { q(n: i64, g: (a: Str) -> i64) } fn f() -> Q { ({ let x = Q.q; x(1) })(fn(a: Str) => 1) }"),
         // Only a field of the type itself is in a block.
         ("ok", "fn f(ref a: Str) -> ref List { List.nil }"),
         ("ok", "type E : Own { num(n: i64), add(a: E, b: E) } type P : Own { ok(e: E, n: i64), none } fn f(ref s: Str, n: i64) -> ref P { if n < 0 { P.none } else { P.ok(E.num(n), n) } }"),

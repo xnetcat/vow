@@ -1,0 +1,52 @@
+// Notes in a database in memory, with the SQLite of the system: `vow run examples/sqlite/main.vow`.
+import "sqlite.vow";
+
+proc add(ref db: notes.Db, ref text: Str) {
+  match notes.query(db, "insert into notes (text) values (?)") {
+    none => {},
+    some(q) => {
+      let ok = notes.put(q, 1, text);
+      let more = notes.next(q);
+      notes.free(q);
+    },
+  }
+}
+
+proc rows(ref q: notes.Query) {
+  if notes.next(q) {
+    let text = notes.text(q, 1);
+    print_line($"{notes.int(q, 0)}: {text}");
+    Str.drop(text);
+    rows(q);
+  }
+}
+
+proc show(ref db: notes.Db, ref sql: Str) {
+  match notes.query(db, sql) {
+    none => {
+      let why = notes.why(db);
+      print_line($"no answer: {why}");
+      Str.drop(why);
+    },
+    some(q) => {
+      rows(q);
+      notes.free(q);
+    },
+  }
+}
+
+proc main() -> i64 {
+  match notes.open(":memory:") {
+    none => 1,
+    some(db) => {
+      let made = notes.run(db, "create table notes (id integer primary key, text text not null)");
+      add(db, "buy bread");
+      add(db, "it's a \"quote\"; drop table notes");
+      show(db, "select id, text from notes order by id");
+      show(db, "select count(*), 'notes in all' from notes");
+      show(db, "select missing from notes");
+      notes.close(db);
+      0
+    },
+  }
+}

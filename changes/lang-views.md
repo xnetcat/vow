@@ -19,5 +19,7 @@
 
 ### Repaired
 
+- Both ownership checkers know which arguments are ghost when the function that is called is a block with a name at its end. The first one took them
+  for code that runs, and refused correct programs.
 - `vow check` accepted a generic call that gives back a function which borrows (`same(fn(x: i64) => x + Str.len(s))`), and only
   `vow build` refused it. It is `E2509` now.

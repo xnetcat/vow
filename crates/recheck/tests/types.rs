@@ -681,6 +681,9 @@ fn a_part_is_never_a_value_of_its_own() {
         // The type of the elements is a parameter, or computes to a linear type.
         ("fn f(ghost T: Own, ref v: vec.Vec(T), ghost h: Eq(Bool, 0 < vec.len(T, v), true)) -> T { vec.at(T, v, 0, auto, h) }", "E2050"),
         ("fn Id(T: Own) -> Own { T } fn f(ref v: vec.Vec(Id(Str)), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Unit { let s = vec.at(Id(Str), v, 0, auto, h); Str.drop(s) }", "E2505"),
+        // As a proc that somebody else calls, such as C: its type would not say that the result is lent.
+        ("proc g(ref s: Str) -> ref Str { s } proc take(f: proc(ref s: Str) -> Str) { } proc f() { take(g); }", "E2050"),
+        ("proc take(f: proc(ref s: Str) -> Str) { } proc f() { take(proc(ref s: Str) => s); }", "E2505"),
         // In a loop: its start value, its result.
         ("proc f(ref v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Str { loop (s: Str = vec.at(Str, v, 0, auto, h)) -> Str { break(s) } }", "E2050"),
         ("proc f(ref v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Str { loop (i: i64 = 0) -> Str { break(vec.at(Str, v, 0, auto, h)) } }", "E2050"),
