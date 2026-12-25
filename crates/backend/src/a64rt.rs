@@ -31,7 +31,7 @@ use crate::a64low::MEMORY;
 use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
 use crate::check::Uses;
 use crate::x86par::Records;
-use crate::{a64mac, a64par, elf, macho, BackendError};
+use crate::{a64mac, a64par, crypt, elf, macho, BackendError};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +322,9 @@ impl Runtime {
     /// The entry point: sets everything up, calls `main` and ends with its result.
     pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label) {
         let (handler, data) = (asm.label(), asm.label());
+        if self.uses.crypt() && self.linux() {
+            crypt::a64::detect(self, asm, true);
+        }
         if !self.linux() {
             // main(argc, argv, envp, apple)
             self.state(asm, 9, ARGUMENTS);
@@ -329,6 +332,9 @@ impl Runtime {
             if self.way.deletes_itself {
                 a64mac::delete_itself(self, asm);
             }
+        }
+        if self.uses.crypt() && !self.linux() {
+            crypt::a64::detect(self, asm, false);
         }
         asm.put(mov(29, ZR));
         self.handle_faults(asm, handler);
@@ -1004,7 +1010,9 @@ impl Runtime {
         for (i, _) in row.args.iter().enumerate().filter(|(_, a)| extent(a).is_some()) {
             asm.put(a64::add(i as u8, i as u8, MEMORY));
         }
-        if self.linux() {
+        if crypt::is(row.op) {
+            crypt::a64::operation(self, asm, row.op);
+        } else if self.linux() {
             self.linux_operation(asm, row.op);
         } else {
             a64mac::operation(self, asm, row.op);
@@ -1100,6 +1108,12 @@ impl Runtime {
             SysOp::Nonblock => self.svc(asm, 29),
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
+            SysOp::Watch => {
+                // The size of the entries becomes their number.
+                asm.put(a64::extract(false, 1, 1, 3, 61));
+                self.svc(asm, 73);
+            }
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
         }
     }
 

@@ -6,6 +6,7 @@
 // of the tags. The time depends on lengths only.
 
 import "std/crypto/aes.vow";
+import "std/crypto/hard.vow";
 
 // ----- The tag -----
 //
@@ -203,10 +204,15 @@ proc gcm.hash(
 
 // ----- Together -----
 
-type gcm.Key : Own { mk(k: aes.Key, h: I32s(144)) }
+// `hard`: for the instructions of the processor (`std/crypto/hard.vow`): the round keys, how many there are but one, and the first eight powers of
+// the key of the tags, in the order of the bytes in memory.
+type gcm.Key : Own {
+  mk(k: aes.Key, h: I32s(144)),
+  hard(keys: Bytes(240), rounds: i64, powers: Bytes(128)),
+}
 
-// The key with the bytes `s`: 16 of them, or 32 when `size` is 32.
-proc gcm.key(size: i64, ref s: Str) -> gcm.Key {
+// The key with the bytes `s`, 16 of them, or 32 when `size` is 32, for what every processor has.
+proc gcm.plain_key(size: i64, ref s: Str) -> gcm.Key {
   let k = aes.key(size, s);
   let s = aes.stream(aes.work(), k, chacha.Nonce.mk(0, 0), 0);
   let h = gcm.hash_key(word.swap(aes.half(s, 0, 0)), word.swap(aes.half(s, 0, 1)));
@@ -220,10 +226,14 @@ proc gcm.drop(k: gcm.Key) {
       aes.drop(k);
       aes.wipe(h)
     },
+    hard(keys, rounds, powers) => {
+      ct.wipe(keys);
+      ct.wipe(powers)
+    },
   }
 }
 
-type gcm.Mixed(n: i64) : Own { mk(b: Bytes(n), s: aes.Work) }
+// ----- With the instructions of the processor -----
 
 // Combines fewer than 16 bytes of `b` from `at` on with a block of the key stream.
 proc gcm.mix_rest(ghost n: i64, b: Bytes(n), at: i64, len: i64, k0: i64, k1: i64) -> Bytes(n)
@@ -238,6 +248,195 @@ proc gcm.mix_rest(ghost n: i64, b: Bytes(n), at: i64, len: i64, k0: i64, k1: i64
     }
   }
 }
+
+// Word `i` of the round keys.
+fn gcm.word_of(ref keys: Bytes(240), i: i64) -> i64 {
+  if 0 <= i && i < 60 {
+    let w = word.load(keys, 8 * i64.shr_u(i, 1));
+    if i64.and(i, 1) == 0 { word.low32(w) } else { i64.shr_u(w, 32) }
+  } else {
+    0
+  }
+}
+
+fn gcm.with_word(keys: Bytes(240), i: i64, w: i64) -> Bytes(240) {
+  if 0 <= i && i < 60 {
+    let at = 8 * i64.shr_u(i, 1);
+    let old = word.load(keys, at);
+    word.store(
+      keys, at,
+      if i64.and(i, 1) == 0 {
+        i64.or(i64.and(old, -4294967296), word.low32(w))
+      } else {
+        i64.or(word.low32(old), i64.shl(w, 32))
+      },
+    )
+  } else {
+    keys
+  }
+}
+
+type gcm.Subbed : Own { subbed(none: Bytes(240), w: i64) }
+
+// The S-box for each byte of a word: one round with keys of zeros, `none`, does that to four equal columns.
+proc gcm.sub_word(none: Bytes(240), w: i64) -> gcm.Subbed {
+  let both = i64.or(word.low32(w), i64.shl(w, 32));
+  let c = word.store(word.store(Bytes.new(16, 0), 0, both), 8, both);
+  let r = hard.done(hard.cipher_once(none, 1, c, Bytes.new(16, 0), 0, 16));
+  let w = word.low32(word.load(r, 0));
+  ct.wipe(c);
+  ct.wipe(r);
+  gcm.Subbed.subbed(none, w)
+}
+
+proc gcm.hard_key(size: i64, ref s: Str) -> gcm.Key {
+  let size = if size == 32 { 8 } else { 4 };
+  let rounds = size + 6;
+  let n = Str.len(s);
+  let keys = word.put_text(Bytes.new(240, 0), 0, s, 0, if n < 4 * size { n } else { 4 * size });
+  let end = 4 * rounds + 4;
+  let keys = loop (
+    i: i64 = size, keys: Bytes(240) = keys, none: Bytes(240) = Bytes.new(240, 0), part: i64 = 0,
+    round: i64 = 1
+  ) -> Bytes(240) {
+    if i < end {
+      let last = gcm.word_of(keys, i - 1);
+      let subbed(none, t) = if part == 0 {
+        gcm.sub_word(none, word.turn32(last, 8))
+      } else if part == 4 {
+        gcm.sub_word(none, last)
+      } else {
+        gcm.Subbed.subbed(none, last)
+      };
+      let t = if part == 0 { i64.xor(t, round) } else { t };
+      let round = if part == 0 {
+        if round == 128 { 27 } else { i64.and(2 * round, 255) }
+      } else {
+        round
+      };
+      let y = i64.xor(t, gcm.word_of(keys, i - size));
+      continue(
+        i + 1, gcm.with_word(keys, i, y), none, if part + 1 == size { 0 } else { part + 1 }, round
+      )
+    } else {
+      Bytes.drop(none);
+      break(keys)
+    }
+  };
+  let none = Bytes.new(16, 0);
+  let h = hard.done(hard.cipher_once(keys, rounds, none, Bytes.new(16, 0), 0, 16));
+  let mk(lo, hi) = gcm.hash_key(word.load_high(h, 0), word.load_high(h, 8));
+  let powers = word.store(word.store(Bytes.new(128, 0), 0, lo), 8, hi);
+  let powers = loop (
+    k: i64 = 1, powers: Bytes(128) = powers, x: Bytes(16) = word.store(word.store(h, 0, lo), 8, hi)
+  ) -> Bytes(128) where 1 <= k {
+    if k < 8 {
+      // `x` and a block of zeros, times the key.
+      let x = hard.done(hard.multiply_once(x, powers, none, 0, 16));
+      let powers = word.store(
+        word.store(powers, 16 * k, word.load(x, 0)), 16 * k + 8, word.load(x, 8)
+      );
+      continue(k + 1, powers, x)
+    } else {
+      ct.wipe(x);
+      break(powers)
+    }
+  };
+  Bytes.drop(none);
+  gcm.Key.hard(keys, rounds, powers)
+}
+
+// The key with the bytes `s`: 16 of them, or 32 when `size` is 32.
+proc gcm.key(size: i64, ref s: Str) -> gcm.Key {
+  if hard.has(hard.aes()) { gcm.hard_key(size, s) } else { gcm.plain_key(size, s) }
+}
+
+fn gcm.counter(nonce: chacha.Nonce, count: i64) -> Bytes(16) {
+  let b = word.store(Bytes.new(16, 0), 4, nonce.rest);
+  let b = word.store(b, 0, i64.or(word.low32(nonce.first), i64.shl(nonce.rest, 32)));
+  word.store(b, 8, i64.or(i64.shr_u(nonce.rest, 32), i64.shl(word.low32(aes.big(count)), 32)))
+}
+
+// Combines the `len` bytes of `b` from `from` on with the key stream from block number 2 on.
+proc gcm.hard_apply(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, ref keys: Bytes(240), rounds: i64,
+  nonce: chacha.Nonce
+) -> Bytes(n)
+  where 0 <= from, 0 <= len, len <= n - from {
+  ghost let _ = Bytes.len_nonneg(b);
+  let whole = 16 * i64.shr_u(len, 4);
+  let left = len - whole;
+  let c = gcm.counter(nonce, 2);
+  let b = if whole <= len && 0 <= whole {
+    hard.done(hard.cipher_once(keys, rounds, c, b, from, whole))
+  } else {
+    b
+  };
+  Bytes.drop(c);
+  if 0 < left && 0 <= whole {
+    let c = gcm.counter(nonce, 2 + i64.shr_u(len, 4));
+    let k = hard.done(hard.cipher_once(keys, rounds, c, Bytes.new(16, 0), 0, 16));
+    let b = gcm.mix_rest(b, from + whole, left, word.load(k, 0), word.load(k, 8));
+    Bytes.drop(c);
+    ct.wipe(k);
+    b
+  } else {
+    b
+  }
+}
+
+// Goes on with the hash for the `len` bytes of `b` from `from` on, and zeros up to a multiple of 16.
+proc gcm.hard_absorb(
+  ghost n: i64, sum: Bytes(16), ref powers: Bytes(128), ref b: Bytes(n), from: i64, len: i64
+) -> Bytes(16)
+  where 0 <= from, 0 <= len, len <= n - from {
+  ghost let _ = Bytes.len_nonneg(b);
+  let whole = 16 * i64.shr_u(len, 4);
+  let left = len - whole;
+  let sum = if whole <= len && 0 <= whole {
+    hard.done(hard.multiply_once(sum, powers, b, from, whole))
+  } else {
+    sum
+  };
+  if 0 < left && left <= 16 && 0 <= whole {
+    let last = word.put_bytes(Bytes.new(16, 0), 0, n, b, from + whole, left);
+    let sum = hard.done(hard.multiply_once(sum, powers, last, 0, 16));
+    Bytes.drop(last);
+    sum
+  } else {
+    sum
+  }
+}
+
+type gcm.Halves { halves(a: i64, b: i64) }
+
+// The tag of `ad` and the `len` bytes of `b` from `from` on, in the order of the bytes in memory.
+proc gcm.hard_tag(
+  ghost n: i64, ref b: Bytes(n), from: i64, len: i64, ref ad: Str, ref keys: Bytes(240),
+  rounds: i64, ref powers: Bytes(128), nonce: chacha.Nonce
+) -> gcm.Halves
+  where 0 <= from, 0 <= len, len <= n - from {
+  let m = Str.len(ad);
+  let a = word.put_text(Bytes.new(m, 0), 0, ad, 0, m);
+  let sum = gcm.hard_absorb(Bytes.new(16, 0), powers, a, 0, m);
+  Bytes.drop(a);
+  let sum = gcm.hard_absorb(sum, powers, b, from, len);
+  let last = word.store_high(word.store_high(Bytes.new(16, 0), 0, 8 * m), 8, 8 * len);
+  let sum = hard.done(hard.multiply_once(sum, powers, last, 0, 16));
+  Bytes.drop(last);
+  let c = gcm.counter(nonce, 1);
+  let k = hard.done(hard.cipher_once(keys, rounds, c, Bytes.new(16, 0), 0, 16));
+  let r = gcm.Halves.halves(
+    i64.xor(word.load(k, 0), word.swap(word.load(sum, 8))),
+    i64.xor(word.load(k, 8), word.swap(word.load(sum, 0)))
+  );
+  Bytes.drop(c);
+  Bytes.drop(sum);
+  ct.wipe(k);
+  r
+}
+
+type gcm.Mixed(n: i64) : Own { mk(b: Bytes(n), s: aes.Work) }
 
 // Combines the `len` bytes of `b` from `from` on with the key stream from block number 2 on. In `s`
 // are blocks 1 to 256.
@@ -274,7 +473,13 @@ proc gcm.seal(
   ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: gcm.Key, nonce: chacha.Nonce
 ) -> Bytes(n)
   where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
-  let mk(k, h) = key;
+  let mk(k, h) = key else {
+    hard(keys, rounds, powers) => {
+      let b = gcm.hard_apply(b, from, len, keys, rounds, nonce);
+      let halves(t0, t1) = gcm.hard_tag(b, from, len, ad, keys, rounds, powers, nonce);
+      word.store(word.store(b, from + len, t0), from + len + 8, t1)
+    },
+  };
   // Block 1 is for the tag, those from 2 on for the text.
   let s = aes.stream(aes.work(), k, nonce, 1);
   let m0 = aes.half(s, 0, 0);
@@ -291,7 +496,19 @@ proc gcm.open(
   ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: gcm.Key, nonce: chacha.Nonce
 ) -> chacha.Opened(n)
   where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
-  let mk(k, h) = key;
+  let mk(k, h) = key else {
+    hard(keys, rounds, powers) => {
+      let halves(t0, t1) = gcm.hard_tag(b, from, len, ad, keys, rounds, powers, nonce);
+      let differ = i64.or(
+        i64.xor(t0, word.load(b, from + len)), i64.xor(t1, word.load(b, from + len + 8))
+      );
+      if differ == 0 {
+        chacha.Opened.ok(gcm.hard_apply(b, from, len, keys, rounds, nonce))
+      } else {
+        chacha.Opened.forged(b)
+      }
+    },
+  };
   let mk(lo, hi) = gcm.hash(b, from, len, ad, h);
   let s = aes.stream(aes.work(), k, nonce, 1);
   let t0 = i64.xor(aes.half(s, 0, 0), word.swap(hi));

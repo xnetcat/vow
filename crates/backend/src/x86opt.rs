@@ -2147,6 +2147,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if detect {
         vector::x86::emit_detect(&mut asm);
     }

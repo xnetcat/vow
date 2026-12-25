@@ -1259,7 +1259,7 @@ fn every_thread_has_a_state_of_its_own() {
     }
 }
 
-/// When a listener cannot be shared, or none accepts any more, the states that were made are freed as well.
+/// When something fails, the states that were made are freed as well.
 #[test]
 fn states_are_freed_after_every_error() {
     let setup = |w: &mut World| {
@@ -1268,7 +1268,7 @@ fn states_are_freed_after_every_error() {
     };
     let end = |o: &[u8]| String::from_utf8_lossy(o).lines().last().filter(|l| l.contains(' ')).map(at_the_end);
     let operations = states().interpret(setup).0.world().operations();
-    let (mut fewer, mut unwritten) = (0, 0);
+    let mut unwritten = 0;
     for (at, error) in (0..operations).flat_map(|at| [(at, 24), (at, 104)]) {
         let (it, result) = states().interpret(|w| {
             setup(w);
@@ -1284,9 +1284,7 @@ fn states_are_freed_after_every_error() {
             continue;
         };
         assert_eq!((e[0], e[2], e[3]), (e[1], e[4], e[4]), "operation {at} failed with {error}");
-        fewer += i64::from(e[0] == 1);
     }
-    assert!(fewer > 0, "the second listener never failed");
     assert!(unwritten <= 2, "{unwritten} runs did not say how they ended");
 }
 
@@ -1320,6 +1318,43 @@ fn states_under_load() {
         }
         assert_eq!(at_the_end(&s.line()), [5, 5, n, n, n], "{target:?}");
         assert_eq!(s.end(), Some(0));
+    }
+}
+
+/// Connections on which nothing comes hold no thread: with six of them 300 are open, and each is answered whenever it asks, also when it sends several
+/// requests at once, or all at the same time as the others.
+#[test]
+fn silent_clients_hold_no_thread() {
+    for target in NATIVE {
+        let mut s = Running::start(program("examples/http_server.vow"), target, &["0", "6"]);
+        let all: Vec<TcpStream> = (0..300).map(|_| s.connect()).collect();
+        for round in 0..3 {
+            for (i, c) in all.iter().enumerate().skip(round).step_by(7) {
+                echo(c, &mut BufReader::new(c), &format!("{round}-{i}"));
+            }
+            // 250 in one piece: more than a thread answers before it lets others in between.
+            let c = &all[round];
+            let get = "GET /hello?name=a HTTP/1.1\r\nHost: h\r\n\r\n".repeat(250);
+            let mut to = c;
+            to.write_all(get.as_bytes()).expect("write");
+            let mut from = BufReader::new(c);
+            for _ in 0..250 {
+                assert_eq!(read_answer(&mut from, false).expect("answer").body, b"Hello, a\n");
+            }
+            for mut c in &all {
+                c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n").expect("write");
+            }
+            for c in &all {
+                assert_eq!(read_answer(&mut BufReader::new(c), false).expect("answer").status, 200, "{target:?}");
+            }
+        }
+        // Those that go are forgotten, and the server ends when the others have gone.
+        let mut stop = s.connect();
+        drop(all);
+        stop.write_all(b"POST /stop HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n").expect("write");
+        assert_eq!(read_answer(&mut BufReader::new(&stop), false).expect("answer").status, 200);
+        drop(stop);
+        assert_eq!(s.end(), Some(0), "{target:?}");
     }
 }
 
@@ -1369,7 +1404,7 @@ fn a_server_on_several_threads() {
             }
         });
         // Every connection was closed: what is open is as much as at the start, the standard
-        // streams and one listener for each thread.
+        // streams, the listener and the bell that wakes the thread that waits for all of them.
         let id = s.child.id();
         let open = || match std::fs::read_dir(format!("/proc/{id}/fd")) {
             Ok(files) => files.count(),
@@ -1380,7 +1415,7 @@ fn a_server_on_several_threads() {
             }
         };
         let start = Instant::now();
-        while open() > 3 + 6 {
+        while open() > 3 + 2 {
             assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());
             std::thread::sleep(Duration::from_millis(5));
         }

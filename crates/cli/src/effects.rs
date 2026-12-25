@@ -177,6 +177,13 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("task.mask_once", &[]),
     ("task.signal_once", &[Kind::Wait]),
     ("net.blocking_once", &[Kind::Network]),
+    ("net.number", &[]),
+    ("net.watch_once", &[Kind::Network]),
+    ("hard.processor_once", &[]),
+    ("hard.cipher_once", &[]),
+    ("hard.multiply_once", &[]),
+    ("hard.digest_once", &[]),
+    ("hard.digest_text_once", &[]),
 ];
 
 /// Procs of the library whose call says more than their body: the kinds of `env.args` and `env.var`,

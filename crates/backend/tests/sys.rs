@@ -504,16 +504,41 @@ fn files_that_are_waited_for() {
     poll(&mut s, 6, 3, 1, -1); // POLLHUP
     s.sys(SysOp::Nonblock, &[6, 0x5421, no]);
     poll(&mut s, 99, 3, 1, -1); // POLLNVAL
+                                // The same with `Watch`, of three and of one: 5 ms, and never less than nothing.
+    let watch = |s: &mut Steps, handles: &[i64], ns: i64| {
+        s.push(store64(int(BUF + 128), int(0)));
+        s.push(store64(int(BUF + 136), int(ns)));
+        for (i, h) in handles.iter().enumerate() {
+            s.push(store64(int(BUF + 144 + 8 * i as i64), int(h | 1 << 32)));
+        }
+        s.sys(SysOp::Watch, &[BUF + 144, 8 * handles.len() as i64, BUF + 128, 0, 0]);
+        for i in 0..handles.len() as i64 {
+            s.push(print(prim(PrimOp::ShrU, vec![load64(int(BUF + 144 + 8 * i)), int(48)])));
+        }
+    };
+    watch(&mut s, &[3, 6, 99], 5_000_000);
+    watch(&mut s, &[6], 5_000_000);
+    watch(&mut s, &[], 0);
     let p = s.program(int(7));
     // On macOS what is over can be read as well: `POLLHUP | POLLIN`.
     let want = |port: &str, over: i64| {
         let first = format!("0\n{}\n0\n0\n0\n0\n0\n0\n0\n5\n0\n0\nport {port}\n", 3 | 4i64 << 32);
-        first + &format!("1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n")
+        first
+            + &format!(
+                "1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n2\n{over}\n0\n32\n0\n0\n0\n"
+            )
     };
     let port = |out: &str| out.lines().find_map(|l| l.strip_prefix("port ").map(String::from)).expect("a port");
 
     let mut it = Interpreter::new(&p).expect("valid");
-    it.world_mut().add_incoming(vec![Event::Pause(3_000_000), Event::Data(b"hello".to_vec()), Event::Silence, Event::Silence]);
+    it.world_mut().add_incoming(vec![
+        Event::Pause(3_000_000),
+        Event::Data(b"hello".to_vec()),
+        Event::Silence,
+        Event::Silence,
+        Event::Silence,
+        Event::Silence,
+    ]);
     assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
     let out = String::from_utf8(it.take_output()).expect("text");
     assert_eq!(out, want(&port(&out), 16));
@@ -810,7 +835,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
         .map(|(i, a)| match a {
             SysArg::Is(n) => *n,
             SysArg::Text => TEXT, // empty text: no such file
-            SysArg::Reads(_) | SysArg::Writes(_) => BUF + 256 * i as i64,
+            SysArg::Reads(_) | SysArg::Writes(_) | SysArg::Updates(Extent::Operand(_)) => BUF + 256 * i as i64,
             SysArg::Updates(_) => TEXT + 8, // a length of 0
             // No flags: a newer Linux may give one a meaning that the world does not know.
             SysArg::Int if op == SysOp::Open => 0,
@@ -819,7 +844,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
                 if row
                     .args
                     .iter()
-                    .any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) if *j as usize == i)) =>
+                    .any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) | SysArg::Updates(Extent::Operand(j)) if *j as usize == i)) =>
             {
                 8
             }
@@ -830,15 +855,17 @@ fn harmless(op: SysOp) -> Vec<i64> {
 
 #[test]
 fn every_operation_runs_on_every_target() {
+    // `crypt.rs` has the last four, which no system performs.
+    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor);
     let mut s = Steps::new();
-    for row in SYS_TABLE {
+    for row in rows() {
         s.sys(row.op, &harmless(row.op));
     }
     let p = s.program(int(0));
     vow_backend::validate(&p).expect("valid");
-    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
-    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait);
-    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op)).collect();
+    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line), and one that is no error.
+    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait | SysOp::Watch);
+    let table: Vec<_> = rows().filter(|r| !waits(r.op)).collect();
     let mut s = Steps::new();
     for row in &table {
         s.sys(row.op, &harmless(row.op));
@@ -858,8 +885,7 @@ fn every_operation_runs_on_every_target() {
         }
     }
     // The module passes each number, the operands and zeros to `vow.sys`.
-    let calls = SYS_TABLE
-        .iter()
+    let calls = rows()
         .map(|r| {
             let mut c = vec![r.number];
             c.extend(harmless(r.op));
@@ -927,7 +953,7 @@ fn no_operation_leaves_the_memory() {
             try_("negative", &|a| a[i] = -len);
             try_("far away", &|a| a[i] = i64::MAX - 3);
             try_("wrapping", &|a| a[i] = -1);
-            if let SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) = a {
+            if let SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) | SysArg::Updates(Extent::Operand(j)) = a {
                 try_("negative count", &|a| a[*j as usize] = -1);
                 try_("smallest count", &|a| a[*j as usize] = i64::MIN);
                 try_("largest count", &|a| a[*j as usize] = i64::MAX);

@@ -37,6 +37,7 @@
 //! `flush` did.
 
 use crate::check::Uses;
+use crate::crypt;
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
@@ -455,6 +456,13 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
         if extent(a).is_some() {
             place.pointer(asm, reg(i));
         }
+    }
+    if crypt::is(row.op) {
+        return crypt::x86::emit_operation(asm, row.op);
+    }
+    if row.op == SysOp::Watch {
+        // The size of the entries becomes their number: shr rsi, 3.
+        asm.bytes(&[0x48, 0xC1, 0xEE, 0x03]);
     }
     mov_r_imm(asm, RAX, row.number, false);
     asm.bytes(&SYSCALL);

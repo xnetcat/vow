@@ -9,6 +9,8 @@ import "std/crypto/chacha.vow";
 import "std/crypto/aead.vow";
 import "std/crypto/hkdf.vow";
 import "std/crypto/x25519.vow";
+import "std/crypto/ed25519.vow";
+import "std/crypto/mlkem.vow";
 import "std/crypto/mont.vow";
 import "std/crypto/ecdsa.vow";
 import "std/crypto/rsa.vow";
@@ -113,9 +115,18 @@ proc chacha_open(ref a: text.List) -> Str {
   r
 }
 
-// `aead-seal SUITE KEY NONCE AD TEXT`, with the numbers of `std/crypto/aead.vow`.
+// With 10000 more than the number of `std/crypto/aead.vow`: without the instructions that not every processor has.
+proc key_for(suite: i64, s: Str) -> aead.Key {
+  if suite < 10000 { aead.key(suite, s) } else {
+    let k = gcm.plain_key(aead.size(suite - 10000), s);
+    Str.drop(s);
+    aead.Key.gcm(k)
+  }
+}
+
+// `aead-seal SUITE KEY NONCE AD TEXT`
 proc aead_seal(ref a: text.List) -> Str {
-  let key = aead.key(number(a, 1), data(a, 2));
+  let key = key_for(number(a, 1), data(a, 2));
   let ad = data(a, 4);
   let s = data(a, 5);
   let len = Str.len(s);
@@ -133,7 +144,7 @@ proc aead_seal(ref a: text.List) -> Str {
 }
 
 proc aead_open(ref a: text.List) -> Str {
-  let key = aead.key(number(a, 1), data(a, 2));
+  let key = key_for(number(a, 1), data(a, 2));
   let ad = data(a, 4);
   let s = data(a, 5);
   let n = Str.len(s);
@@ -175,7 +186,7 @@ proc poly1305(ref a: text.List) -> Str {
 proc aead_speed(suite: i64, size: i64, times: i64) -> Unit {
   if 0 <= size && size <= 1000000 {
     let n = size + 16;
-    let key = aead.key(suite, "0123456789abcdef0123456789abcdef");
+    let key = key_for(suite, "0123456789abcdef0123456789abcdef");
     let ad = "12345";
     let b = loop (i: i64 = 0, b: Bytes(n) = Bytes.new(n, 1)) -> Bytes(n) {
       if i < times {
@@ -207,6 +218,19 @@ proc chacha_speed(size: i64, times: i64) -> Unit {
     Bytes.drop(32, key);
     Str.drop(ad)
   }
+}
+
+// SHA-256 with what every processor has: the hash of nothing in particular.
+proc plain_speed(size: i64, times: i64) -> Unit {
+  let k = sha2.Work.mk(sha2.start(256), Bytes.new(128, 1), Array.new(i64, 80, 0));
+  let k = loop (i: i64 = 0, k: sha2.Work = k) -> sha2.Work {
+    if i < times * i64.div(size, 64) { continue(i + 1, sha2.plain_half(k, 0)) } else { break(k) }
+  };
+  let mk(s, b, w) = k;
+  Bytes.drop(128, b);
+  Array.drop(i64, 80, w);
+  print(i64.and(s.a, 0));
+  print_line("")
 }
 
 proc sha_speed(kind: i64, size: i64, times: i64) -> Unit {
@@ -326,6 +350,168 @@ proc f25519_test(ref a: text.List) -> Str {
   )
 }
 
+// `ed-sign KEY TEXT`: the public key and the signature. `ed-verify KEY TEXT SIGNATURE`.
+proc ed_sign(ref a: text.List) -> Str {
+  let k = data(a, 1);
+  let s = data(a, 2);
+  let r = match ed25519.public(k) {
+    bad_key => "bad key",
+    ok(p) => match ed25519.sign(k, s) {
+      bad_key => { Str.drop(p); "bad key" },
+      ok(sig) => { let r = Str.concat(p, sig); Str.drop(sig); hex(r) },
+    },
+  };
+  Str.drop(k);
+  Str.drop(s);
+  r
+}
+
+proc ed_verify(ref a: text.List) -> Str {
+  let k = data(a, 1);
+  let s = data(a, 2);
+  let sig = data(a, 3);
+  let ok = ed25519.verify(k, s, sig);
+  Str.drop(k);
+  Str.drop(s);
+  Str.drop(sig);
+  if ok { "good" } else { "bad" }
+}
+
+proc ed_speed(times: i64, checks: Bool) -> Unit {
+  let k = "0123456789abcdef0123456789abcdef";
+  match ed25519.sign(k, "message") {
+    bad_key => Unit.unit,
+    ok(sig) => match ed25519.public(k) {
+      bad_key => Str.drop(sig),
+      ok(p) => {
+        loop (i: i64 = 0) -> Unit {
+          if i < times {
+            if checks {
+              if !ed25519.verify(p, "message", sig) { print("wrong"); }
+            } else {
+              match ed25519.sign(k, "message") { ok(s) => Str.drop(s), bad_key => Unit.unit }
+            }
+            continue(i + 1)
+          } else {
+            break(Unit.unit)
+          }
+        }
+        Str.drop(p);
+        Str.drop(sig)
+      },
+    },
+  }
+  Str.drop(k)
+}
+
+// `sha3 KIND TEXT` and `shake KIND TEXT LENGTH`
+proc sha3_of(ref a: text.List, long: Bool) -> Str {
+  let s = data(a, 2);
+  let r = if long { sha3.shake(number(a, 1), s, number(a, 3)) } else { sha3.of(number(a, 1), s) };
+  Str.drop(s);
+  hex(r)
+}
+
+// `mlkem-keys D Z`: the public key and the secret one; `mlkem-digest D Z M`: SHA3-256 of both, of what is sent
+// for `M`, and of the two common keys, which have to be the same.
+proc mlkem_keys(ref a: text.List, short: Bool) -> Str {
+  let d = data(a, 1);
+  let z = data(a, 2);
+  let mk(secret, public) = mlkem.keys(d, z);
+  Str.drop(d);
+  Str.drop(z);
+  if short {
+    let m = data(a, 3);
+    let r = match mlkem.seal(public, m) {
+      refused => "refused",
+      ok(key, sealed) => {
+        let same = match mlkem.open(secret, sealed) {
+          refused => false,
+          ok(other) => { let same = Str.eq(other, key); Str.drop(other); same },
+        };
+        let all = Str.concat(Str.concat(Str.concat(Str.clone(public), secret), sealed), key);
+        Str.drop(key);
+        Str.drop(sealed);
+        let r = sha3.of(256, all);
+        Str.drop(all);
+        if same { hex(r) } else { Str.drop(r); "two keys" }
+      },
+    };
+    Str.drop(m);
+    Str.drop(secret);
+    Str.drop(public);
+    r
+  } else {
+    let r = Str.concat(public, secret);
+    Str.drop(secret);
+    hex(r)
+  }
+}
+
+// `mlkem-seal PUBLIC M`: the key and what is sent.
+proc mlkem_seal(ref a: text.List) -> Str {
+  let public = data(a, 1);
+  let m = data(a, 2);
+  let r = match mlkem.seal(public, m) {
+    refused => "refused",
+    ok(key, sealed) => { let r = Str.concat(key, sealed); Str.drop(sealed); hex(r) },
+  };
+  Str.drop(public);
+  Str.drop(m);
+  r
+}
+
+// `mlkem-open SECRET SEALED`, and `mlkem-open-seed D Z SEALED`
+proc mlkem_open(ref a: text.List, seed: Bool) -> Str {
+  let first = data(a, 1);
+  let second = data(a, 2);
+  let secret = if seed {
+    let mk(secret, public) = mlkem.keys(first, second);
+    Str.drop(public);
+    secret
+  } else {
+    Str.clone(first)
+  };
+  let third = if seed { data(a, 3) } else { Str.clone(second) };
+  let r = match mlkem.open(secret, third) { refused => "refused", ok(key) => hex(key) };
+  Str.drop(first);
+  Str.drop(second);
+  Str.drop(secret);
+  Str.drop(third);
+  r
+}
+
+proc mlkem_speed(times: i64, what: i64) -> Unit {
+  let d = "0123456789abcdef0123456789abcdef";
+  let mk(secret, public) = mlkem.keys(d, d);
+  match mlkem.seal(public, d) {
+    refused => Unit.unit,
+    ok(key, sealed) => {
+      loop (i: i64 = 0) -> Unit {
+        if i < times {
+          if what == 0 {
+            let mk(s, p) = mlkem.keys(d, d);
+            Str.drop(s);
+            Str.drop(p);
+          } else if what == 1 {
+            match mlkem.seal(public, d) { ok(k, c) => { Str.drop(k); Str.drop(c) }, refused => Unit.unit }
+          } else {
+            match mlkem.open(secret, sealed) { ok(k) => Str.drop(k), refused => Unit.unit }
+          }
+          continue(i + 1)
+        } else {
+          break(Unit.unit)
+        }
+      }
+      Str.drop(key);
+      Str.drop(sealed)
+    },
+  }
+  Str.drop(d);
+  Str.drop(secret);
+  Str.drop(public)
+}
+
 proc x25519_speed(times: i64) -> Unit {
   let k = Bytes.new(32, 7);
   loop (i: i64 = 0) -> Unit {
@@ -379,6 +565,20 @@ proc ecdsa_verify(ref a: text.List) -> Str {
   let ok = ecdsa.verify(number(a, 1), point, hash, sig);
   Str.drop(point);
   Str.drop(hash);
+  Str.drop(sig);
+  if ok { "good" } else { "bad" }
+}
+
+// `ecdsa-der BITS POINT HASH SIGNATURE`, the signature as certificates have it.
+proc ecdsa_der(ref a: text.List) -> Str {
+  let point = data(a, 2);
+  let hash = data(a, 3);
+  let s = data(a, 4);
+  let sig = der.signature(s, 0, Str.len(s), ec.size(number(a, 1)));
+  let ok = ecdsa.verify(number(a, 1), point, hash, sig);
+  Str.drop(point);
+  Str.drop(hash);
+  Str.drop(s);
   Str.drop(sig);
   if ok { "good" } else { "bad" }
 }
@@ -617,6 +817,11 @@ proc speed(ref a: text.List) -> Str {
     "sha256" => sha_speed(256, size, times),
     "sha384" => sha_speed(384, size, times),
     "x25519" => x25519_speed(times),
+    "mlkem-keys" => mlkem_speed(times, 0),
+    "mlkem-seal" => mlkem_speed(times, 1),
+    "mlkem-open" => mlkem_speed(times, 2),
+    "ed-sign" => ed_speed(times, false),
+    "ed-verify" => ed_speed(times, true),
     "sign256" => sign_speed(256, times),
     "sign384" => sign_speed(384, times),
     "verify256" => verify_speed(256, times),
@@ -624,6 +829,8 @@ proc speed(ref a: text.List) -> Str {
     "chacha" => chacha_speed(size, times),
     "aes128" => aead_speed(4865, size, times),
     "aes256" => aead_speed(4866, size, times),
+    "aes128-plain" => aead_speed(14865, size, times),
+    "sha256-plain" => plain_speed(size, times),
     _ => Unit.unit,
   }
   Str.drop(what);
@@ -649,6 +856,16 @@ proc answer(ref a: text.List) -> Str {
     "hkdf-expand" => hkdf_expand(a),
     "hkdf-label" => hkdf_label(a),
     "x25519" => x25519_shared(a),
+    "sha3" => sha3_of(a, false),
+    "shake" => sha3_of(a, true),
+    "mlkem-keys" => mlkem_keys(a, false),
+    "mlkem-digest" => mlkem_keys(a, true),
+    "mlkem-seal" => mlkem_seal(a),
+    "mlkem-open" => mlkem_open(a, false),
+    "mlkem-open-seed" => mlkem_open(a, true),
+    "ecdsa-der" => ecdsa_der(a),
+    "ed-sign" => ed_sign(a),
+    "ed-verify" => ed_verify(a),
     "x25519-public" => x25519_public(a),
     "x25519-iterated" => x25519_iterated(number(a, 1)),
     "f25519" => f25519_test(a),

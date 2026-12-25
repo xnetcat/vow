@@ -159,6 +159,7 @@ proc main() -> i64 {
     },
   }
 }
+// native only
 // prints: connection refused
 ```
 

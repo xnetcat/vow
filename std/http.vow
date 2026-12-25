@@ -27,6 +27,8 @@
 import "std/net.vow";
 import "std/tls.vow";
 import "std/chan.vow";
+import "std/shared.vow";
+import "std/watch.vow";
 
 // ----- Limits -----
 
@@ -2815,44 +2817,531 @@ proc http.drop_front(f: http.Front) {
   }
 }
 
-proc http.converse_as(
-  ghost S: Own, h: io.Handle, ref f: http.Front, l: http.Limits, s: S,
+// ----- The threads of a server -----
+//
+// One thread, the porter, accepts connections and waits for all on which nobody says anything (`std/watch.vow`). The others work: each takes a
+// connection on which something has come, reads the request, answers it, and gives the connection back when no other request follows at once. So
+// a client that is silent costs a file and a few bytes, and no thread.
+
+type http.Job : Own {
+  // Just accepted; its first bytes are there.
+  fresh(h: io.Handle),
+  // One that waited between two requests.
+  known(h: io.Handle, w: http.Wire),
+  // One of which more was read than has been answered, for a thread that has done enough for it.
+  whole(c: http.Conn),
+  // For a thread to end.
+  end,
+}
+
+// A connection that waits.
+type http.Rest : Own { fresh, known(w: http.Wire) }
+
+proc http.drop_rest(r: http.Rest) {
+  match r {
+    fresh => Unit.unit,
+    known(w) => http.drop_wire(w),
+  }
+}
+
+proc http.drop_job(j: http.Job) {
+  match j {
+    fresh(h) => {
+      io.close(h);
+    },
+    known(h, w) => {
+      http.drop_wire(w);
+      io.close(h);
+    },
+    whole(c) => http.close(c),
+    end => Unit.unit,
+  }
+}
+
+// What the threads tell the porter. `coming`: connections that are to wait. `sleeps`: whether it has to be woken. `left`: how many jobs are done.
+// `idle`: how many threads have none. `ends`: whether an answer has ended the server.
+type http.Lobby : Own {
+  lobby(coming: vec.Vec(http.Job), sleeps: Bool, left: i64, idle: i64, ends: Bool),
+}
+
+// The tokens of a server that can be stopped. `over` is stopped by the porter at its end, and `either` then or with `soft`.
+type http.Ends : Own { ends(soft: task.Stop, hard: task.Stop, over: task.Stop, either: task.Stop) }
+
+type http.Hall : Own {
+  hall(
+    lobby: shared.Cell(http.Lobby), bell: watch.Bell, jobs: chan.Sender(http.Job),
+    work: chan.Receiver(http.Job), until: option.Owned(http.Ends)
+  ),
+}
+
+// Requests on one connection after which others are let in between, when it has sent the next one already.
+fn http.turns() -> i64 { 100 }
+
+// A job is done. `j`: what is left to do with the connection, or `end`.
+proc http.give_back(ref a: http.Hall, j: http.Job, ends: Bool) {
+  let wake = shared.use(a.lobby, j, proc(b, j) => {
+    let lobby(coming, sleeps, left, idle, old) = b;
+    let coming = match j {
+      end => coming,
+      fresh(h) => vec.push(coming, http.Job.fresh(h)),
+      known(h, w) => vec.push(coming, http.Job.known(h, w)),
+      whole(c) => vec.push(coming, http.Job.whole(c)),
+    };
+    shared.Did.did(http.Lobby.lobby(coming, false, left + 1, idle, old || ends), sleeps)
+  });
+  if wake { watch.ring(a.bell) }
+}
+
+// How many threads have nothing to do, after `more` was added.
+proc http.idle(ref a: http.Hall, more: i64) -> i64 {
+  shared.use(a.lobby, more, proc(b, more) => {
+    let lobby(coming, sleeps, left, idle, ends) = b;
+    shared.Did.did(http.Lobby.lobby(coming, sleeps, left, idle + more, ends), idle + more)
+  })
+}
+
+// What a thread has after a connection: its own, and the buffer, when it is left.
+type http.Served(S: Own) : Own { served(s: S, b: option.Owned(Bytes(65536))) }
+
+// Answers what comes on a connection, until it ends or nothing comes for the moment.
+proc http.attend(
+  ghost S: Own, ref a: http.Hall, c: http.Conn, s: S,
   answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S)
-) -> http.Talked(S) {
+) -> http.Served(S) {
+  loop (c: http.Conn = c, s: S = s, n: i64 = 1) -> http.Served(S) {
+    match http.next_open(c) {
+      closed(why) => {
+        http.give_back(a, http.Job.end, false);
+        break(http.Served.served(s, option.Owned.none()))
+      },
+      request(u, q) => match answer(s, u, q) {
+        left(s) => {
+          http.give_back(a, http.Job.end, false);
+          break(http.Served.served(s, option.Owned.none()))
+        },
+        stop(s, c) => {
+          http.close(c);
+          http.give_back(a, http.Job.end, true);
+          break(http.Served.served(s, option.Owned.none()))
+        },
+        go(s, c) => if c.closes {
+          continue(c, s, n)
+        } else if !http.is_clean(c.i) {
+          if n < http.turns() {
+            continue(c, s, n + 1)
+          } else {
+            http.give_back(a, http.Job.whole(c), false);
+            break(http.Served.served(s, option.Owned.none()))
+          }
+        } else if 0 < http.idle(a, 0) && watch.readable(c.i.r.h, 2000000) {
+          // Somebody else is there for the others, and the next request came at once.
+          continue(c, s, 1)
+        } else {
+          let mk(i, l, closes) = c;
+          let mk(r, until, total, w) = i;
+          let mk(h, b, at, end, ended) = r;
+          http.give_back(a, http.Job.known(h, w), false);
+          break(http.Served.served(s, option.Owned.some(b)))
+        },
+      },
+    }
+  }
+}
+
+proc http.resumed(
+  h: io.Handle, w: http.Wire, b: option.Owned(Bytes(65536)), l: http.Limits
+) -> http.Conn {
+  let b = match b {
+    some(b) => b,
+    none => Bytes.new(65536, 0),
+  };
+  http.Conn.mk(http.In.mk(io.Reader.mk(h, b, 0, 0, false), 0, l.total, w), l, false)
+}
+
+// `http.open` with a buffer that is there.
+proc http.open_with(h: io.Handle, b: option.Owned(Bytes(65536)), l: http.Limits) -> http.Conn {
+  net.set_no_delay(h);
+  net.set_timeouts(h, l.wait, l.wait);
+  http.resumed(h, http.Wire.plain, b, l)
+}
+
+// The connection of somebody who has just come.
+proc http.welcome(
+  h: io.Handle, b: option.Owned(Bytes(65536)), ref f: http.Front, l: http.Limits,
+  ref until: option.Owned(http.Ends)
+) -> http.Opened {
   match f {
-    plain => http.converse_on(http.open(h, l), s, answer),
-    secure(id) => match http.open_secure(h, id, l) {
-      ok(c) => http.converse_on(c, s, answer),
-      // A client that cannot or will not go on is no trouble of the server's.
-      error(code) => http.Talked.talked(s, true),
+    plain => match until {
+      none => http.Opened.ok(http.open_with(h, b, l)),
+      some(e) => {
+        let mk(i, l, closes) = http.open_with(h, b, l);
+        net.set_at_once(i.r.h, true);
+        http.Opened.ok(
+          http.Conn.mk(http.within(i, task.share(e.soft), task.share(e.hard), l.wait), l, closes)
+        )
+      },
+    },
+    secure(id) => {
+      option.free(b, proc(b) => Bytes.drop(b));
+      match until {
+        none => http.open_secure(h, id, l),
+        some(e) => http.open_secure_until(h, id, l, e.soft, e.hard),
+      }
     },
   }
 }
 
-type http.Over(S: Own) : Own { over(s: S, code: i64) }
-
-// Takes connections until `answer` ends the server or accepting one fails, also on another
-// thread. Sends 0 or the code first, so that it comes before what the others then send, and
-// closes `over` last: when all have, no thread has anything any more.
-proc http.serve_on(
-  ghost S: Own, l: net.Listener, f: http.Front, over: chan.Sender(i64), limits: http.Limits, s: S,
-  answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S), free: proc(s: S)
-) {
-  let over(s, code) = loop (s: S = s) -> http.Over(S) {
-    match net.accept(l) {
-      ok(h) => {
-        let talked(s, goes) = http.converse_as(h, f, limits, s, answer);
-        if goes { continue(s) } else { break(http.Over.over(s, 0)) }
+proc http.work(
+  ghost S: Own, ref a: http.Hall, ref f: http.Front, l: http.Limits, s: S,
+  answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S)
+) -> S {
+  loop (s: S = s, b: option.Owned(Bytes(65536)) = option.Owned.none()) -> S {
+    http.idle(a, 1);
+    let got = chan.recv(a.work);
+    http.idle(a, -1);
+    let job = match got {
+      closed => http.Job.end,
+      got(j) => j,
+    };
+    match job {
+      end => {
+        option.free(b, proc(b) => Bytes.drop(b));
+        break(s)
       },
-      error(code) => break(http.Over.over(s, code)),
+      whole(c) => {
+        option.free(b, proc(b) => Bytes.drop(b));
+        let served(s, b) = http.attend(a, c, s, answer);
+        continue(s, b)
+      },
+      known(h, w) => {
+        let served(s, b) = http.attend(a, http.resumed(h, w, b, l), s, answer);
+        continue(s, b)
+      },
+      fresh(h) => match http.welcome(h, b, f, l, a.until) {
+        ok(c) => {
+          let served(s, b) = http.attend(a, c, s, answer);
+          continue(s, b)
+        },
+        // A client that cannot or will not go on is no trouble of the server's.
+        error(code) => {
+          http.give_back(a, http.Job.end, false);
+          continue(s, option.Owned.none())
+        },
+      },
+    }
+  }
+}
+
+type http.News : Own { news(coming: vec.Vec(http.Job), left: i64, ends: Bool) }
+
+// `sent`: how many jobs were given out.
+type http.Guests : Own { guests(s: watch.Set(http.Rest), sent: i64) }
+
+proc http.hand_out(ref a: http.Hall, j: http.Job) {
+  match chan.send(a.jobs, j) {
+    sent => Unit.unit,
+    // Never: the hall has a receiver.
+    refused(j) => http.drop_job(j),
+  }
+}
+
+type http.Room : Own { room(s: watch.Set(http.Rest), made: Bool) }
+
+proc http.make_room(s: watch.Set(http.Rest)) -> http.Room {
+  match watch.oldest(s) {
+    none(s) => http.Room.room(s, false),
+    some(s, h, r) => {
+      http.drop_rest(r);
+      io.close(h);
+      http.Room.room(s, true)
+    },
+  }
+}
+
+// Puts a connection among those that wait. When there is no room the one goes whose time is over first.
+proc http.seat(s: watch.Set(http.Rest), h: io.Handle, until: i64, r: http.Rest) -> watch.Set(
+  http.Rest
+) {
+  let s = if watch.is_full(s) {
+    let room(s, made) = http.make_room(s);
+    s
+  } else {
+    s
+  };
+  watch.add(s, h, until, r, http.drop_rest)
+}
+
+// Takes those that the threads gave back.
+proc http.take_in(
+  ref a: http.Hall, s: watch.Set(http.Rest), sent: i64, coming: vec.Vec(http.Job), until: i64
+) -> http.Guests {
+  loop (
+    s: watch.Set(http.Rest) = s, sent: i64 = sent, coming: vec.Vec(http.Job) = coming
+  ) -> http.Guests {
+    if 0 < vec.len(coming) {
+      let taken(coming, j) = vec.pop(coming);
+      match j {
+        end => continue(s, sent, coming),
+        fresh(h) => continue(http.seat(s, h, until, http.Rest.fresh), sent, coming),
+        known(h, w) => continue(http.seat(s, h, until, http.Rest.known(w)), sent, coming),
+        whole(c) => {
+          http.hand_out(a, http.Job.whole(c));
+          continue(s, sent + 1, coming)
+        },
+      }
+    } else {
+      vec.free(coming);
+      break(http.Guests.guests(s, sent))
+    }
+  }
+}
+
+// `code`: why no more can come in, or 0. `again`: when to look for others, because there were no files left.
+type http.Entered : Own { entered(s: watch.Set(http.Rest), code: i64, again: i64) }
+
+// The system has no file, or no memory, for one more: EMFILE, ENFILE, ENOBUFS, ENOMEM.
+fn http.is_short(code: i64) -> Bool { code == 24 || code == 23 || code == 105 || code == 12 }
+
+// Lets in those who wait at the door.
+proc http.enter(
+  s: watch.Set(http.Rest), ref door: option.Owned(net.Listener), now: i64, wait: i64
+) -> http.Entered {
+  match door {
+    none => http.Entered.entered(s, 0, 0),
+    some(l) => loop (s: watch.Set(http.Rest) = s, left: i64 = 64) -> http.Entered {
+      if left <= 0 {
+        break(http.Entered.entered(s, 0, 0))
+      } else {
+        match net.accept_now(l) {
+          ok(h) => continue(http.seat(s, h, time.after(now, wait), http.Rest.fresh), left - 1),
+          error(code) => if code == io.timed_out() {
+            break(http.Entered.entered(s, 0, 0))
+          } else if http.is_short(code) {
+            // Somebody who is silent goes, and otherwise the others have to end first.
+            let room(s, made) = http.make_room(s);
+            if made {
+              continue(s, left - 1)
+            } else {
+              break(http.Entered.entered(s, 0, time.after(now, 100000000)))
+            }
+          } else {
+            break(http.Entered.entered(s, code, 0))
+          },
+        }
+      }
+    },
+  }
+}
+
+// Gives out all connections on which something has come.
+proc http.call(ref a: http.Hall, s: watch.Set(http.Rest), sent: i64) -> http.Guests {
+  loop (s: watch.Set(http.Rest) = s, sent: i64 = sent) -> http.Guests {
+    match watch.next(s) {
+      none(s) => break(http.Guests.guests(s, sent)),
+      some(s, h, r) => {
+        http.hand_out(
+          a, match r {
+            fresh => http.Job.fresh(h),
+            known(w) => http.Job.known(h, w),
+          },
+        );
+        continue(s, sent + 1)
+      },
+    }
+  }
+}
+
+// Closes those that were silent for too long.
+proc http.sweep(s: watch.Set(http.Rest), now: i64) -> watch.Set(http.Rest) {
+  loop (s: watch.Set(http.Rest) = s) -> watch.Set(http.Rest) {
+    match watch.late(s, now) {
+      none(s) => break(s),
+      some(s, h, r) => {
+        http.drop_rest(r);
+        io.close(h);
+        continue(s)
+      },
+    }
+  }
+}
+
+fn http.sooner(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+// Whether the token of the server is stopped.
+proc http.is_told(ref a: http.Hall) -> Bool {
+  match a.until {
+    none => false,
+    some(e) => task.stopped(e.soft),
+  }
+}
+
+proc http.close_door(door: option.Owned(net.Listener)) {
+  match door {
+    none => Unit.unit,
+    some(l) => {
+      net.close_listener(l);
+    },
+  }
+}
+
+// Until the server ends and all jobs are done. Gives why accepting failed, or 0.
+proc http.keep_door(
+  ref a: http.Hall, ref door: option.Owned(net.Listener), crew: i64, wait: i64
+) -> i64 {
+  let shut: option.Owned(net.Listener) = option.Owned.none();
+  // How exactly the time of those who are silent is kept.
+  let tick = http.sooner(1000000000, i64.div(if wait < 0 { 0 } else { wait }, 8) + 1000000);
+  let end = loop (
+    s: watch.Set(http.Rest) = watch.new(), sent: i64 = 0, open: Bool = true, code: i64 = 0,
+    again: i64 = 0, sweep: i64 = 0
+  ) -> i64 {
+    let news(coming, left, ends) = shared.use(a.lobby, Unit.unit, proc(b, u) => {
+      let lobby(coming, sleeps, left, idle, ends) = b;
+      shared.Did.did(
+        http.Lobby.lobby(vec.new(), true, left, idle, ends), http.News.news(coming, left, ends)
+      )
+    });
+    if ends {
+      match a.until {
+        none => Unit.unit,
+        some(e) => task.stop(e.soft),
+      }
+    }
+    let told = http.is_told(a);
+    let over = ends || told || code != 0;
+    if open && over {
+      match door {
+        none => Unit.unit,
+        some(l) => {
+          net.stop_listening(l);
+        },
+      }
+    }
+    let open = open && !over;
+    let now = time.monotonic();
+    let guests(s, sent) = http.take_in(a, s, sent, coming, time.after(now, wait));
+    // Between two requests nobody has to be waited for any more.
+    let s = if told { watch.empty(s, http.drop_rest) } else { s };
+    if !open && watch.count(s) == 0 && sent == left {
+      watch.drop(s, http.drop_rest);
+      break(code)
+    } else {
+      let rests = now < again;
+      let ns = if 0 < watch.count(s) || rests { tick } else { 3600000000000 };
+      let s = if open && !rests {
+        watch.wait(s, a.bell, door, ns)
+      } else {
+        watch.wait(s, a.bell, shut, if rests { http.sooner(ns, again - now) } else { ns })
+      };
+      let now = time.monotonic();
+      let knocks = open && !rests && watch.knocks(s);
+      let guests(s, sent) = http.call(a, s, sent);
+      let entered(s, code, again) = if knocks {
+        http.enter(s, door, now, wait)
+      } else {
+        http.Entered.entered(s, code, again)
+      };
+      if sweep <= now {
+        continue(http.sweep(s, now), sent, open, code, again, time.after(now, tick))
+      } else {
+        continue(s, sent, open, code, again, sweep)
+      }
     }
   };
-  let heard = chan.put(over, code);
-  net.stop_listening(l);
-  net.close_listener(l);
-  http.drop_front(f);
-  free(s);
-  chan.close(over)
+  http.close_door(shut);
+  match a.until {
+    none => Unit.unit,
+    some(e) => {
+      task.stop(e.over);
+      task.stop(e.either)
+    },
+  }
+  loop (i: i64 = 0) -> Unit {
+    if i < crew {
+      http.hand_out(a, http.Job.end);
+      continue(i + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  end
+}
+
+proc http.drop_until(until: option.Owned(http.Ends)) {
+  match until {
+    none => Unit.unit,
+    some(e) => {
+      let ends(soft, hard, over, either) = e;
+      task.drop(either);
+      task.drop(over);
+      task.drop(hard);
+      task.drop(soft)
+    },
+  }
+}
+
+// Serves until `answer`, a token or an error ends it. `seats` has something for each of the `crew` threads. `grace`: see `http.serve_until`.
+proc http.host(
+  ghost S: Own, l: net.Listener, f: http.Front, crew: i64, limits: http.Limits,
+  until: option.Owned(http.Ends), grace: i64, seats: chan.Receiver(S),
+  answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S), free: proc(s: S)
+) -> io.Done {
+  match watch.bell() {
+    error(code) => {
+      net.close_listener(l);
+      http.drop_front(f);
+      http.drop_until(until);
+      chan.finish(seats, free);
+      io.Done.error(code)
+    },
+    ok(bell) => {
+      net.set_at_once(l.h, true);
+      let ends(jobs, work) = chan.new(http.Job, 1024);
+      let ends(tell, told) = chan.new(i64, 1);
+      let more = if option.has(until) { 2 } else { 1 };
+      let a = http.Hall.hall(
+        shared.new(http.Lobby.lobby(vec.new(), false, 0, 0, false)), bell, jobs, work, until
+      );
+      let door = option.Owned.some(l);
+      task.start(
+        crew + more, proc(i) => if i == 0 {
+          let heard = chan.put(tell, http.keep_door(a, door, crew, limits.wait));
+        } else if i <= crew {
+          match chan.recv(seats) {
+            closed => Unit.unit,
+            got(s) => free(http.work(a, f, limits, s, answer)),
+          }
+        } else {
+          match a.until {
+            none => Unit.unit,
+            some(e) => {
+              task.wait(e.either);
+              watch.ring(a.bell);
+              // Also when the end came by itself: then `over` is stopped, and this does not wait.
+              if task.sleep(e.over, grace) { task.stop(e.hard) }
+            },
+          }
+        },
+      );
+      http.close_door(door);
+      http.drop_front(f);
+      let hall(lobby, bell, jobs, work, until) = a;
+      http.drop_until(until);
+      watch.drop_bell(bell);
+      chan.close(jobs);
+      chan.finish(work, http.drop_job);
+      shared.drop(lobby, proc(b) => {
+        let lobby(coming, sleeps, left, idle, ends) = b;
+        vec.drain(coming, http.drop_job)
+      });
+      chan.finish(seats, free);
+      chan.close(tell);
+      match task.first(told, proc(code) => Unit.unit) {
+        none => io.Done.ok,
+        some(code) => if code == 0 { io.Done.ok } else { io.Done.error(code) },
+      }
+    },
+  }
 }
 
 proc http.serve_as(
@@ -2860,35 +3349,21 @@ proc http.serve_as(
   ref c: C, make: proc(ref c: C) -> S,
   answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S), free: proc(s: S)
 ) -> io.Done {
-  let ends(over, news) = chan.new(i64, 1);
-  let failed = loop (n: i64 = 1) -> i64 {
-    if n < threads {
-      match net.share_listener(l) {
-        ok(other) => {
-          spawn http.serve_on(
-            other, http.clone_front(f), chan.clone_sender(over), limits, make(c), answer, free
-          );
-          continue(n + 1)
-        },
-        error(code) => {
-          net.stop_listening(l);
-          break(code)
-        },
+  let crew = if threads < 1 { 1 } else { threads };
+  let ends(give, seats) = chan.new(S, crew);
+  loop (n: i64 = 0) -> Unit {
+    if n < crew {
+      match chan.send(give, make(c)) {
+        sent => Unit.unit,
+        refused(s) => free(s),
       }
+      continue(n + 1)
     } else {
-      break(0)
+      break(Unit.unit)
     }
-  };
-  spawn http.serve_on(l, f, over, limits, make(c), answer, free);
-  let first = loop (first: i64 = 0 - 1) -> i64 {
-    match chan.recv(news) {
-      closed => break(first),
-      got(code) => continue(if first < 0 { code } else { first }),
-    }
-  };
-  chan.drop(news);
-  let code = if failed == 0 { first } else { failed };
-  if code == 0 { io.Done.ok } else { io.Done.error(code) }
+  }
+  chan.close(give);
+  http.host(l, f, crew, limits, option.Owned.none(), 0, seats, answer, free)
 }
 
 proc http.serve_only(
@@ -2967,86 +3442,31 @@ proc http.serve_open(
 
 // ----- A server that can be stopped -----
 
-// Answers the requests on a connection. Whether the server goes on.
-proc http.converse_until(
-  h: io.Handle, ref f: http.Front, l: http.Limits, ref soft: task.Stop, ref hard: task.Stop,
-  answer: proc(w: http.Waiting, q: http.Request) -> http.Step
-) -> Bool {
-  let opened = match f {
-    plain => http.Opened.ok(http.open_until(h, l, soft, hard)),
-    secure(id) => http.open_secure_until(h, id, l, soft, hard),
-  };
-  match opened {
-    ok(c) => {
-      let talked(u, goes) = http.converse_on(
-        c, Unit.unit,
-        proc(s, u, q) => http.on_whole(s, u, q, proc(s, w, q) => http.only(answer(w, q)))
-      );
-      goes
-    },
-    error(code) => true,
-  }
-}
-
 proc http.serve_front_until(
   l: net.Listener, f: http.Front, threads: i64, limits: http.Limits, ref s: task.Stop, grace: i64,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step
 ) -> io.Done {
   let crew = if threads < 1 { 1 } else { threads };
-  let soft = task.child(s);
-  let hard = task.new();
-  // Stopped by the last thread that serves, and `either` then or with `soft`.
-  let over = task.new();
-  let either = task.child(soft);
-  let ends(fail, failed) = chan.new(i64, 1);
-  // This thread waits for the end, and the others serve.
-  task.start(
-    crew + 1, proc(i) => if i == 0 {
-      task.wait(either);
-      net.stop_listening(l);
-      // Also when the threads that serve are the reason: then `over` is stopped, and this does not wait.
-      if task.sleep(over, grace) { task.stop(hard) }
+  let ends(give, seats) = chan.new(Unit, crew);
+  loop (n: i64 = 0) -> Unit {
+    if n < crew {
+      let heard = chan.put(give, Unit.unit);
+      continue(n + 1)
     } else {
-      loop () -> Unit {
-        match net.accept_until(l, soft) {
-          ok(h) => if http.converse_until(h, f, limits, soft, hard, answer) {
-            continue()
-          } else {
-            task.stop(soft);
-            break(Unit.unit)
-          },
-          error(code) => {
-            // The first error has room, and the others say the same.
-            if code != io.stopped() {
-              match task.send_once(fail, over, code, 0) {
-                sent => Unit.unit,
-                stopped(code) => Unit.unit,
-                refused(code) => Unit.unit,
-              }
-            }
-            task.stop(soft);
-            break(Unit.unit)
-          },
-        }
-      }
-      if task.ticket(over) == crew - 1 {
-        task.stop(over);
-        task.stop(either)
-      }
-    },
-  );
-  task.drop(either);
-  task.drop(over);
-  task.drop(hard);
-  task.drop(soft);
-  net.close_listener(l);
-  http.drop_front(f);
-  chan.close(fail);
-  let first = task.first(failed, proc(code) => Unit.unit);
-  match first {
-    none => io.Done.ok,
-    some(code) => io.Done.error(code),
+      break(Unit.unit)
+    }
   }
+  chan.close(give);
+  let soft = task.child(s);
+  let either = task.child(soft);
+  let until = http.Ends.ends(soft, task.new(), task.new(), either);
+  http.host(
+    l, f, crew, limits, option.Owned.some(until), grace, seats,
+    proc(s: Unit, u: http.Upload, q: http.Request) => http.on_whole(
+      s, u, q, proc(s, w, q) => http.only(answer(w, q))
+    ),
+    proc(s: Unit) => s
+  )
 }
 
 // `http.serve` that ends when `s` is stopped, and which `answer` ends with `http.Step.stop`, too. It returns when everything is over, so `answer`

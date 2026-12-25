@@ -70,6 +70,7 @@ mod a64par;
 mod a64rt;
 mod a64twins;
 mod check;
+mod crypt;
 mod elf;
 mod float;
 mod freq;
@@ -345,6 +346,11 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm)?;
+        let bare = validated.uses.crypt().then(|| crypt::without(program));
+        let program = bare.as_ref().unwrap_or(program);
+        if bare.is_some() {
+            validated = check::validate_for(program, Target::Wasm)?;
+        }
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {

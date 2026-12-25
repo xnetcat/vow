@@ -809,6 +809,24 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             rt.checked(asm, "_sigprocmask");
             asm.add_imm(SP, SP, 80);
         }
+        SysOp::Watch => {
+            // poll(x0, how many entries, milliseconds, rounded up)
+            asm.put(a64::extract(false, 1, 1, 3, 61));
+            asm.put(load(Mem::X, 9, 2, 0));
+            asm.put(load(Mem::X, 10, 2, 8));
+            asm.mov_imm(11, 2_000_000);
+            asm.put(a64::cmp(9, 11));
+            asm.put(a64::select(a64::Else::Same, 9, 9, 11, Cc::Lo));
+            asm.mov_imm(11, 1000);
+            asm.put(a64::madd(false, 9, 9, 11, ZR));
+            asm.mov_imm(11, 999_999);
+            asm.put(a64::add(10, 10, 11));
+            asm.mov_imm(11, 1_000_000);
+            asm.put(a64::udiv(10, 10, 11));
+            asm.put(a64::add(2, 9, 10));
+            rt.checked(asm, "_poll");
+        }
+        SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
         SysOp::Sigwait => {
             // It gives the number of an error, and the signal in memory.
             let failed = asm.label();

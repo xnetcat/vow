@@ -301,6 +301,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         });
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
@@ -353,7 +356,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     emit_data_bytes(&mut asm, program, data);
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
-    Ok(elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())))
+    Ok(elf_with_bss(&code, x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some())))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into

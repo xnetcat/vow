@@ -1,4 +1,5 @@
-//! The operations of the outside world: files, sockets, clocks, random bytes.
+//! The operations of the outside world: files, sockets, clocks, random bytes. And four that only use what a processor has for
+//! cryptography, since they take ranges of the memory in the same way.
 //!
 //! `PrimOp::Sys(op)` performs one of them. Its operands are `I64`, one per entry of the
 //! operation's [`Row::args`], and its result is an `I64`: what the operation yields, or
@@ -69,6 +70,15 @@ pub enum SysOp {
     Sigmask,
     /// `rt_sigtimedwait` without a limit: the number of a signal of the set that has come.
     Sigwait,
+    /// `ppoll` of many descriptors, without a set of signals. The second operand is the size of their entries in bytes, 8 for
+    /// each, where the system call has their number; the third is how long to wait, which may hold anything afterwards.
+    Watch,
+    /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
+    /// they do. Which of the others there are: a sum of bits.
+    Processor,
+    Cipher,
+    Multiply,
+    Digest,
 }
 
 /// What an operand is.
@@ -141,6 +151,8 @@ pub const POLL_BYTES: i64 = 16;
 pub const NONBLOCK: i64 = 0x5421;
 /// The bytes of a set of signals.
 const SIGNALS: i64 = 8;
+/// Fifteen keys of 16 bytes, for the 14 rounds of AES with a key of 32 bytes.
+pub const ROUND_KEYS: i64 = 240;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
@@ -191,6 +203,12 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Nonblock, "ioctl", 16, &[Int, Is(NONBLOCK), Reads(Bytes(4))]),
     quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
+    row(SysOp::Watch, "ppoll", 271, &[Updates(Operand(1)), Int, Updates(Bytes(TIMESPEC_BYTES)), Is(0), Is(0)]),
+    // The numbers are none that Linux has.
+    quiet(SysOp::Processor, "processor", 100_000, &[]),
+    quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),
+    quiet(SysOp::Multiply, "multiply", 100_002, &[Updates(Bytes(16)), Reads(Bytes(128)), Reads(Operand(3)), Int]),
+    quiet(SysOp::Digest, "digest", 100_003, &[Updates(Bytes(32)), Reads(Operand(2)), Int]),
 ];
 
 impl SysOp {
