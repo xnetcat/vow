@@ -73,7 +73,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
   with a meaning only where 3.2 puts them, so are `for` and `in`, `derive` is one only after a type and `where` only after
   what its conditions belong to (3.1).
 - Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * +% -% *% ! && || ? ` and the float operators
-  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range.
+  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range. `@` starts an option of a type (3.1).
 
 ## 3. Grammar
 
@@ -86,10 +86,11 @@ file     := import* (decl | group)*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
-type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
-              | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
-derive       := "derive" "(" IDENT,+ ")"
-ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
+type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
+              | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
+derive       := "derive" "(" path,+ ")"
+option       := "@" path ("(" expr,* ")")?                    for a word of `derive`, 5.8; also behind the type of a param of a ctor
+ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
@@ -1029,6 +1030,9 @@ proc main() -> i64 {
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
 both checkers like the rest of the program, so nothing about `derive` has to be trusted.
 
+Any other word is a function that the program imports. `derive (cli)` with `import "std/cli.vow";` calls `cli.derive`, and `derive (shop.table)`, with a dot, `shop.table`
+itself. It runs while the file is read, gets the type as data and gives the text of the functions. [`DERIVE.md`](DERIVE.md) says how to write one, and items 9 and 10 below what it may do.
+
 1. **By name.** Nothing is looked up: a field of a type `D` calls `D.eq`, whoever wrote it, and the error `E1041` names the
    field and the function when there is none. For the types of the library it is the function that the module
    has, such as `vec.eq`, `map.clone`, `Str.drop` or `decimal.compare` (by value, so 1.50 is equal to 1.5). A field of a function type cannot be compared, hashed or shown (`E1042`).
@@ -1056,7 +1060,16 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
    an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
-   an error, unless it is an option. The error says where, as in the program above.
+   an error, unless it is an option or has a `@default`. The error says where, as in the program above.
+8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
+   something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
+   when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
+   `json` alone. An option that no word reads there is `E1089`.
+9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, where all of a program have 100 million steps together, with
+   64 MiB (`E1086`), and cannot reach the system (`E1087`). So the answer for a type is always the same. When it refuses a type, that is `E1088` at the part
+   that does not fit.
+10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
+   Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
 ### 5.9 Procs that call each other
 
@@ -2315,10 +2328,10 @@ ok   t.vow: test.many (1000 orders, not all)
 FAIL t.vow: test.two_ways: a deadlock: both threads wait for ever
 ```
 
-Below the last line are the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
+Below the last line are a drawing with a column for each thread, the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
 `--order` runs one test in the one order that a failure printed. Tests without threads and channels, and those with parameters, run as always. One with threads that reaches the outside world is `E5070`: give it
 fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
-`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "steps": [{"number", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
+`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "threads", "drawing", "steps": [{"number", "thread", "does", "waits", "starts", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
 
 ### `vow effects`
@@ -2503,7 +2516,7 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen` and no function of an imported file, or one that comes twice |
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
@@ -2521,6 +2534,13 @@ code is missing here):
 | `E1070` | A `}` in a text with values `$".."` that ends no value |
 | `E1071` | A `where` with something that is not a condition |
 | `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
+| `E1085` | A word after `derive` whose function has another type than `(ref d: derive.Data) -> derive.Made`, or is declared in the file that uses it |
+| `E1086` | A `derive` that cannot run, does not end, needs too much memory, stops with an error or makes too much text |
+| `E1087` | A `derive` that could reach the system: files, the clock, output, threads; says which way |
+| `E1088` | A type for which a `derive` says that it cannot be used, or an option with other arguments than it wants |
+| `E1089` | An option `@name` that no word of the `derive` reads there, that is there twice, or that does not fit its field |
+| `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
+| `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
 | `E1101` | `match ref` on a new value, which nothing would free |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |

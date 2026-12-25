@@ -108,13 +108,13 @@ fn gen.answer(s: gen.State, q: gen.Ask) -> shared.Did(gen.State, i64) {
     if kind < 2 {
       old
     } else if kind == 2 {
-      old + 1
+      old +% 1
     } else if kind == 3 {
-      old - 1
+      old -% 1
     } else if kind == 4 {
-      old + 2
+      old +% 2
     } else if kind == 5 {
-      old - 2
+      old -% 2
     } else {
       wish
     }
@@ -376,7 +376,7 @@ proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
     }
     // The choices for `lo` and `hi`, whichever comes later in the order last.
     else if kind == 0 {
-      if i64.and(a, 8) == 0 { n - 1 } else { n - 2 }
+      if i64.and(a, 8) == 0 { n -% 1 } else { n -% 2 }
     } else if (0 < n && n <= 256) || kind < 4 {
       gen.scale(b, n)
     } else {
@@ -387,7 +387,7 @@ proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
 }
 
 // One of `0 .. n - 1`; 0 when `n` is not positive.
-proc gen.below(ref t: gen.Tape, n: i64) -> i64 { gen.between(t, 0, n - 1) }
+proc gen.below(ref t: gen.Tape, n: i64) -> i64 { if n <= 1 { 0 } else { gen.between(t, 0, n - 1) } }
 
 proc gen.bool(ref t: gen.Tape) -> Bool {
   let r = gen.random(t);

@@ -90,6 +90,8 @@ pub enum Tok {
     // The range after `in`.
     DotDot,
     DotDotEq,
+    /// Before the name of an option of a `derive`: `@default(8080)`.
+    At,
     /// The parts of a text with values, `$"a {x} b {y} c"`: up to its first `{`, from a `}` to
     /// the next `{` and from the last `}`, with the escapes decoded. The tokens of the values
     /// are between them. A text without values is a `Str`.
@@ -177,6 +179,7 @@ impl Tok {
             Tok::RBracket => p("]"),
             Tok::DotDot => p(".."),
             Tok::DotDotEq => p("..="),
+            Tok::At => p("@"),
             Tok::TextOpen(_) => "a text with values `$\"..`".to_string(),
             Tok::TextNext(_) | Tok::TextClose(_) => "`}`, the end of the value".to_string(),
             Tok::Error => "an invalid token".to_string(),
@@ -451,6 +454,10 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                     b'?' => {
                         i += 1;
                         Tok::Question
+                    }
+                    b'@' => {
+                        i += 1;
+                        Tok::At
                     }
                     b'!' => two(b'=', Tok::NotEq, Tok::Bang, &mut i),
                     b'&' if bytes.get(i + 1) == Some(&b'&') => {

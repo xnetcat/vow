@@ -32,10 +32,13 @@ impl Link {
     /// The interval of the parameter where that of the counter is `r`.
     pub(super) fn apply(&self, r: Range) -> Option<Range> {
         let far = if self.up { i128::from(r.hi) - self.start } else { self.start - i128::from(r.lo) };
-        let (lo, hi) = times(self.added, far.max(0) / self.step)?;
-        let (lo, hi) = (i128::from(self.first.lo) + lo, i128::from(self.first.hi) + hi);
+        let (lo, hi) = plus(wide(self.first), times(self.added, far.max(0) / self.step)?)?;
         Some(Range { lo: lo.try_into().ok()?, hi: hi.try_into().ok()? })
     }
+}
+
+fn wide(r: Range) -> (i128, i128) {
+    (r.lo.into(), r.hi.into())
 }
 
 /// What is added in at most `n` rounds.
@@ -160,10 +163,11 @@ impl Finder<'_> {
         for (k, d) in added.iter().enumerate() {
             let (Some((lo, hi)), i) = (*d, params[k]) else { continue };
             let (Some(first), Some(last)) = (self.seen.first.get(&i).copied(), self.seen.last.get(&i).copied()) else { continue };
-            // It must not wrap round on the way.
-            let (up, step, start, far) = if lo > 0 && i128::from(last.hi) + hi <= i64::MAX.into() {
+            // It must not wrap round on the way. What loops inside add can be near the ends of `i128`.
+            let Some((least, most)) = plus(wide(last), (lo, hi)) else { continue };
+            let (up, step, start, far) = if lo > 0 && most <= i64::MAX.into() {
                 (true, lo, i128::from(first.lo), i128::from(last.hi) - i128::from(first.lo))
-            } else if hi < 0 && i128::from(last.lo) + lo >= i64::MIN.into() {
+            } else if hi < 0 && least >= i64::MIN.into() {
                 (false, -hi, i128::from(first.hi), i128::from(first.hi) - i128::from(last.lo))
             } else {
                 continue;
@@ -232,7 +236,6 @@ impl Finder<'_> {
                 Inst::Select { t, f, .. } => self.join(w, (l, header), [*t, *f].into_iter(), known)?,
                 Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), a, b, .. } => {
                     let (x, y) = *self.seen.operands.get(&v)?;
-                    let wide = |r: Range| (i128::from(r.lo), i128::from(r.hi));
                     let sub = *op == BinOp::Sub;
                     if let Some(d) = self.added(w, (l, header), *a, known) {
                         let (lo, hi) = wide(y);
@@ -279,4 +282,30 @@ pub(super) fn counters(links: &[Link]) -> Map<V, (usize, usize)> {
         at.entry(l.counter).or_insert((k, k)).1 = k + 1;
     }
     at
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2^64 rounds that each add any `i64` add up to the ends of `i128`, and the value on the way in comes on top.
+    #[test]
+    fn what_is_added_can_reach_the_ends_of_i128() {
+        const LOW: i128 = i64::MIN as i128;
+        const HIGH: i128 = i64::MAX as i128;
+        let all = Range { lo: i64::MIN, hi: i64::MAX };
+        for added in [(LOW, 0), (0, HIGH + 1), (LOW, HIGH), (i128::MIN, 0), (0, i128::MAX), (i128::MIN, i128::MAX)] {
+            for up in [true, false] {
+                for x in [i64::MIN, -1, 0, i64::MAX] {
+                    let start = if up { LOW } else { HIGH };
+                    let link = Link { counter: 0, up, step: 1, start, of: 1, first: Range { lo: x, hi: x }, added };
+                    assert!(link.apply(all).is_none(), "{added:?} {up} {x}");
+                }
+            }
+        }
+        for a in [i128::MIN, -1, 0, 1, i128::MAX] {
+            let sum = plus(wide(all), (a, a));
+            assert_eq!(sum.is_none(), a == i128::MIN || a == i128::MAX, "{a}");
+        }
+    }
 }
