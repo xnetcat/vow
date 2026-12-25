@@ -358,26 +358,40 @@ rec {
       || kind != 3 && kind != 6 && kind != 7 {
       vbat.no_object()
     } else {
-      // Deflate makes nothing much longer than it is.
-      let packed = vbat.read_at(h, from + start, size + i64.div(size, 1000) + 128);
-      let s = vbat.inflated(packed, 0, size);
-      Str.drop(packed);
-      if kind == 3 {
-        vbat.Object.object(if Str.len(s) == size { 3 } else { 0 }, s)
+      // The base comes first: with a circle in a damaged pack, nothing large is held on the way.
+      let object(sort, base) = if kind == 3 {
+        vbat.Object.object(3, "")
+      } else if kind == 6 {
+        let back = vbat.offset(head, after);
+        if 0 < back { vbat.in_pack(objects, h, from - back, left - 1) } else { vbat.no_object() }
       } else {
-        let object(sort, base) = if kind == 6 {
-          vbat.in_pack(objects, h, from - vbat.offset(head, after), left - 1)
-        } else {
-          let id = text.slice(head, after, after + 20);
-          let r = vbat.object(objects, id, left - 1);
-          Str.drop(id);
-          r
-        };
-        let made = if sort == 3 { vbat.patched(base, s) } else { "" };
-        let good = sort == 3 && Str.len(made) == vbat.size_at(s, vbat.after_offset(s, 0));
+        let id = text.slice(head, after, after + 20);
+        let r = vbat.object(objects, id, left - 1);
+        Str.drop(id);
+        r
+      };
+      if sort != 3 {
         Str.drop(base);
-        Str.drop(s);
-        vbat.Object.object(if good { 3 } else { 0 }, made)
+        vbat.no_object()
+      } else {
+        // Deflate makes nothing much longer than it is.
+        let packed = vbat.read_at(h, from + start, size + i64.div(size, 1000) + 128);
+        let s = vbat.inflated(packed, 0, size);
+        Str.drop(packed);
+        if Str.len(s) != size {
+          Str.drop(base);
+          Str.drop(s);
+          vbat.no_object()
+        } else if kind == 3 {
+          Str.drop(base);
+          vbat.Object.object(3, s)
+        } else {
+          let made = vbat.patched(base, s);
+          let good = Str.len(made) == vbat.size_at(s, vbat.after_offset(s, 0));
+          Str.drop(base);
+          Str.drop(s);
+          vbat.Object.object(if good { 3 } else { 0 }, made)
+        }
       }
     };
     Str.drop(head);

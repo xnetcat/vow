@@ -11,6 +11,7 @@ fn vbat_prints_what_bat_prints() {
     compare("vbat", &files, false, 6, || in_engine("node", &module));
 }
 
+#[cfg(unix)]
 /// The marks that vbat puts before the lines of a file, a character for each line.
 fn marks(exe: &Path, dir: &Path, name: &str) -> String {
     let args = ["--color=never", "--decorations=always", "--style=changes", "--wrap=never", name];
@@ -20,6 +21,7 @@ fn marks(exe: &Path, dir: &Path, name: &str) -> String {
 }
 
 #[test]
+#[cfg(unix)]
 fn vbat_marks_what_git_has_not() {
     let (top, files) = place("vbat_git");
     let exe = top.path("vbat");
@@ -70,7 +72,16 @@ fn vbat_marks_what_git_has_not() {
     git(&files, &["clone", "-q", "--shared", "repo", "shared"]);
     check(&files.join("shared"), "a clone without objects of its own");
     // Only the lines that have changed, and those around them.
-    let args = ["--color=never", "--decorations=always", "--style=numbers,snip", "--terminal-width=60", "--diff-context=0", "-d", "a/b/c d", "other"];
+    let args = [
+        "--color=never",
+        "--decorations=always",
+        "--style=numbers,snip",
+        "--terminal-width=60",
+        "--diff-context=0",
+        "-d",
+        "a/b/c d",
+        "other",
+    ];
     let (out, _, _) = say(&mut Command::new(&exe), &args, b"", &repo);
     assert_eq!(out.lines().map(|l| l[..4].trim()).collect::<Vec<_>>(), ["2", "...", "4", "...", "398"]);
     // Damage: no marks, and no more than that.
@@ -94,6 +105,40 @@ fn vbat_marks_what_git_has_not() {
     }
     assert_eq!(std::fs::read(git_dir.join("index")).expect("the index"), index);
     check(&repo, "whole again");
+    // An object that is a change of itself, by its name or by its place: 4000 times 4 MB if each step kept what it unpacks.
+    let circle = files.join("circle");
+    std::fs::create_dir_all(&circle).expect("a directory");
+    git(&circle, &["init", "-q"]);
+    std::fs::write(circle.join("f"), "a\n").expect("a file");
+    git(&circle, &["add", "f"]);
+    // The name of a file with `a` in it.
+    let id = "78981922613b2afb6025042ff6bd878ac1994e85";
+    let id: Vec<u8> = (0..20).map(|i| u8::from_str_radix(&id[2 * i..2 * i + 2], 16).expect("a byte")).collect();
+    let objects = circle.join(".git/objects");
+    std::fs::remove_dir_all(objects.join("78")).expect("the object");
+    const SIZE: usize = 64 * 65535;
+    let mut deflated = vec![0x78, 0x01];
+    for block in 0..64 {
+        deflated.extend([u8::from(block == 63), 0xff, 0xff, 0, 0]);
+        deflated.resize(deflated.len() + 65535, 0);
+    }
+    for (kind, base) in [(7, &id[..]), (6, &[0][..])] {
+        let mut object = vec![0x80 | (kind << 4) | (SIZE & 15) as u8];
+        let mut rest = SIZE >> 4;
+        while rest != 0 {
+            object.push((rest & 127) as u8 | if rest < 128 { 0 } else { 128 });
+            rest >>= 7;
+        }
+        let pack = [b"PACK\0\0\0\x02\0\0\0\x01", &object[..], base, &deflated, &[0; 24]].concat();
+        let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+        index.extend((0..=255u8).flat_map(|b| [0, 0, 0, u8::from(id[0] <= b)]));
+        index.extend([&id[..], &[0; 4], &[0, 0, 0, 12], &[0; 40]].concat());
+        std::fs::write(objects.join("pack/pack-1.pack"), pack).expect("a pack");
+        std::fs::write(objects.join("pack/pack-1.idx"), index).expect("an index");
+        let mut capped = Command::new("sh");
+        capped.args(["-c", "ulimit -v 2000000 2>/dev/null; exec \"$0\" --decorations=always --color=never --style=changes f"]).arg(&exe);
+        assert_eq!(say(&mut capped, &[], b"", &circle), ("  a\n".into(), String::new(), Some(0)));
+    }
 }
 
 #[test]
@@ -106,7 +151,8 @@ fn vbat_holds_out() {
     let say = |args: &[&str], input: &[u8]| say(&mut Command::new(&exe), args, input, &files);
     let all = ["--color=always", "--decorations=always", "--terminal-width=80"];
     // One line of 3 MB, broken into rows; many comments in each other; every byte.
-    let (out, _, status) = say(&["--decorations=always", "--color=never", "--style=numbers", "--terminal-width=85"], "a".repeat(3_200_000).as_bytes());
+    let (out, _, status) =
+        say(&["--decorations=always", "--color=never", "--style=numbers", "--terminal-width=85"], "a".repeat(3_200_000).as_bytes());
     assert_eq!((out.lines().count(), status), (40_000, Some(0)));
     let deep = format!("{}{}\nx\n", "/*".repeat(300_000), "*/".repeat(300_000));
     assert_eq!(say(&[&all[..], &["-l", "rust", "--wrap=never"]].concat(), deep.as_bytes()).2, Some(0));

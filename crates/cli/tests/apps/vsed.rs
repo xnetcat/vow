@@ -2,8 +2,7 @@ use super::*;
 
 /// Lines of many kinds, more than are read at once; some with letters beyond ASCII, some with bytes that are no text.
 fn lines(count: usize, plain: bool) -> Vec<u8> {
-    let words: [&[u8]; 12] =
-        [b"one", b"two", b"", b"b", b"aab", b"x", "é".as_bytes(), "日本".as_bytes(), b"o_n", b"-", b"\t", b"\xff"];
+    let words: [&[u8]; 12] = [b"one", b"two", b"", b"b", b"aab", b"x", "é".as_bytes(), "日本".as_bytes(), b"o_n", b"-", b"\t", b"\xff"];
     let (mut out, mut seed) = (Vec::new(), 7u64);
     let mut random = |n: usize| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -33,7 +32,25 @@ fn vsed_prints_what_sed_prints() {
     let say = |args: &[&str]| say(&mut Command::new(&exe), args, b"", &files);
     std::fs::write(files.join("plain"), lines(20_000, true)).expect("a file");
     std::fs::write(files.join("mixed"), lines(20_000, false)).expect("a file");
-    for expression in ["one", "o*", "^", "$", "^$", " *", "\\s*$", "[^o]*", "\\bo", "\\w*\\b", ".", "..$", "\\(.\\)\\1", "\\(o\\)\\(n\\)*", "\\n", "\\`o", "é"] {
+    for expression in [
+        "one",
+        "o*",
+        "^",
+        "$",
+        "^$",
+        " *",
+        "\\s*$",
+        "[^o]*",
+        "\\bo",
+        "\\w*\\b",
+        ".",
+        "..$",
+        "\\(.\\)\\1",
+        "\\(o\\)\\(n\\)*",
+        "\\n",
+        "\\`o",
+        "é",
+    ] {
         for (quick, slow) in [
             (format!("s/{expression}/<&>/"), format!("{{s/{expression}/<&>/}}")),
             (format!("s/{expression}/<&>/g"), format!("{{s/{expression}/<&>/g}}")),
@@ -116,7 +133,8 @@ fn vsed_changes_files_and_loses_none() {
     }
 
     // Nobody reads what it prints, and the disk is full.
-    let mut child = Command::new(&exe).args(["p", "big"]).current_dir(&files).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    let mut child =
+        Command::new(&exe).args(["p", "big"]).current_dir(&files).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
     let mut first = [0; 10];
     child.stdout.take().expect("an output").read_exact(&mut first).expect("ten bytes");
     let out = child.wait_with_output().expect("the end");

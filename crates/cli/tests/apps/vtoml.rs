@@ -41,7 +41,10 @@ fn vtoml_changes_files() {
     std::fs::write(files.join("n\nl"), "a=1").expect("a file");
     assert_eq!(say(&["fmt", "n\nl"], ""), fine);
     assert_eq!(read("n\nl"), "a = 1\n");
-    let left = std::fs::read_dir(&files).expect("a directory").filter(|e| e.as_ref().expect("an entry").file_name().to_string_lossy().starts_with(".vtoml")).count();
+    let left = std::fs::read_dir(&files)
+        .expect("a directory")
+        .filter(|e| e.as_ref().expect("an entry").file_name().to_string_lossy().starts_with(".vtoml"))
+        .count();
     assert_eq!(left, 0);
     // Much, and much inside of each other.
     let many: String = (0..20_000).map(|i| format!("[t{i}]\nx={i} # {i}\n")).collect();
@@ -57,7 +60,8 @@ fn vtoml_changes_files() {
     assert_eq!((out.contains("[1]"), status), (true, Some(0)));
     if cfg!(target_os = "linux") {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
-        let out = Command::new(&exe).args(["get", "a.toml"]).current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");
+        let out =
+            Command::new(&exe).args(["get", "a.toml"]).current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");
         assert_eq!(String::from_utf8_lossy(&out.stderr), "vtoml: standard output: No space left on device\n");
         assert_eq!(out.status.code(), Some(1));
     }

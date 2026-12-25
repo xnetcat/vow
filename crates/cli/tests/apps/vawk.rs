@@ -26,7 +26,10 @@ fn vawk_holds_out() {
 
     // One line of 20 MB with four million fields, set one after the other.
     std::fs::write(files.join("long"), "word ".repeat(4_000_000)).expect("a file");
-    assert_eq!(good(&["{ print NF, length($0), $4000000; $1 = \"x\"; print substr($0, 1, 8) }", "long"]), "4000000 20000000 word\nx word w\n");
+    assert_eq!(
+        good(&["{ print NF, length($0), $4000000; $1 = \"x\"; print substr($0, 1, 8) }", "long"]),
+        "4000000 20000000 word\nx word w\n"
+    );
     assert_eq!(good(&["NR == 1 { for (i = 1; i < 300000; i++) $1 = $1 + i; print $1 }", "long"]), "44999850000\n");
 
     // All bytes, more expressions than are kept, and calls that go deep.
@@ -53,12 +56,8 @@ fn vawk_holds_out() {
     assert_eq!(err, "vawk: cannot redirect to `none/x': No such file or directory\n");
 
     // Nobody reads what it prints, and the disk is full.
-    let mut child = Command::new(&exe)
-        .args(["BEGIN { while (1) print \"y\" }"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start");
+    let mut child =
+        Command::new(&exe).args(["BEGIN { while (1) print \"y\" }"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
     let mut first = [0; 10];
     child.stdout.take().expect("an output").read_exact(&mut first).expect("ten bytes");
     let out = child.wait_with_output().expect("the end");
