@@ -82,9 +82,9 @@ impl Checker<'_> {
         if *data.name != **name {
             return false;
         }
-        // `A(0)` may have in it what `A(1)` has not. A type that comes again with other arguments, as `List(n + 1)` in `List(n)` does
-        // without an end, is looked into once more, with arguments that nothing is known of: that tells what any others can do to it.
-        // (What they are themselves was looked at above.)
+        // `A(0)` may have in it what `A(1)` has not. A type that comes again with other arguments is looked into once more, with
+        // arguments that nothing is known of. That tells what any others can do to it, so there is no third time, however many
+        // there are. (What they are themselves was looked at above.)
         let mut before = seen.iter().filter(|o| o.data == *name);
         let args = match (before.next(), before.next()) {
             (None, _) => args.clone(),

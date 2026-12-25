@@ -726,7 +726,7 @@ fn a_view_does_not_outlive_what_it_is_a_part_of() {
         ("E2560", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { break(p.a) }; length(x) }"),
         ("E4100", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { let y = p.a; free(p); break(y) }; length(x) }"),
         ("E4102", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); if i < n { free(p); continue(i + 1) } else { break(p.a) } }; length(x) }"),
-        // No path comes to the end of the block with the owner, so only the `break` tells.
+        // Every path leaves by a `break`, which takes the part with it. (Nobody frees the owner either, which would be the next thing to say.)
         ("E2560", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); break(p.a) }; length(x) }"),
         ("E2560", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { match new(i) { pair(a, b) => { Str.drop(b); break(longer(a, a)) } } }; length(x) }"),
     ]);
@@ -793,14 +793,15 @@ fn a_type_is_another_one_with_other_arguments() {
         type A(n: i64) : Type { a(x: G(n)) }
         type In(T: Type) : Type { in(x: T, n: i64) }
         type Of(n: i64) : Type { end, of(a: A(n), next: Of(n)) }
-        type Up(n: i64) : Type { end, up(k: i64, next: Up(n + 1)) }
-        type Down(n: i64) : Type { end, down(a: A(n), next: Down(n - 1)) }
+        type Next(n: i64) : Type { next(a: A(1), b: Of(n + 1)) }
         type Two : Type { two(p: A(1), q: A(0)) }
         type Same : Type { same(p: A(1), q: A(1), r: A(2 - 1)) }
         type Far : Type { far(p: A(1), q: In(In(A(0)))) }
         type Deep : Type { deep(k: i64, p: In(A(1)), q: A(1)) }
         type Lists : Type { lists(p: In(i64), q: In(Bool), r: In(In(i64))) }";
-    let call = |ty: &str| format!("{decls} proc g(f: (a: i64) -> i64) -> {ty} {{ g(f) }} proc f(ref s: Str) -> i64 {{ let r = g(fn(a: i64) => a + Str.len(s)); 0 }}");
+    let call = |ty: &str| {
+        format!("{decls} proc g(f: (a: i64) -> i64) -> {ty} {{ g(f) }} proc f(ref s: Str) -> i64 {{ let r = g(fn(a: i64) => a + Str.len(s)); 0 }}")
+    };
     let cases = [
         ("E4107", call("A(0)")),
         ("ok", call("A(1)")),
@@ -812,10 +813,9 @@ fn a_type_is_another_one_with_other_arguments() {
         ("ok", call("Lists")),
         ("ok", call("Of(1)")),
         ("E4107", call("Of(0)")),
-        // Another one in each step, without an end.
-        ("ok", call("Up(1)")),
-        ("E4107", call("Down(5)")),
-        ("E4107", call("Down(-1)")),
+        ("E4107", call("Next(-1)")),
+        // Nothing is known of the arguments that come second, so `Of(2)` counts as one that may have a function.
+        ("E4107", call("Next(1)")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }

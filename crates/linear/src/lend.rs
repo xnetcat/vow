@@ -56,8 +56,7 @@ pub(crate) enum How {
     View(At),
 }
 
-const LEAVES: &str =
-    "hint: a view can go where all that it is a part of is still there; to give away the value, clone it";
+const LEAVES: &str = "hint: a view can go where all that it is a part of is still there; to give away the value, clone it";
 
 impl How {
     pub(crate) fn of(self, t: &Term) -> Task<'_> {
@@ -175,7 +174,8 @@ impl<'a> Checker<'a> {
     pub(crate) fn next_is_part(&mut self, of: &[usize]) {
         for (level, span, _) in self.lent_end() {
             if !of.contains(&level) {
-                let first = "hint: the first value says what a loop variable is a part of in every round; begin with a part of this one, too";
+                let first =
+                    "hint: the first value says what a loop variable is a part of in every round; begin with a part of this one, too";
                 self.not_there(level, span, "and the first value of this loop variable is not", first);
             }
         }

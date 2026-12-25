@@ -2325,8 +2325,7 @@ fn past_dispatch(f: &mut Fun) -> bool {
             continue;
         }
         changed = true;
-        let values =
-            block.params.iter().enumerate().map(|(k, v)| (*v, h, copies.iter().map(|(c, names)| (*c, Op::V(names[k]))).collect()));
+        let values = block.params.iter().enumerate().map(|(k, v)| (*v, h, copies.iter().map(|(c, names)| (*c, Op::V(names[k]))).collect()));
         repair(f, values.collect());
     }
     changed

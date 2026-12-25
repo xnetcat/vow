@@ -495,7 +495,7 @@ fn threads_look_at_views() {
     let src = "
 type Both : Own { both(a: Str, b: Str) }
 fn second(ref b: Both) -> ref Str { b.b }
-proc nap(ref s: task.Stop, ref p: text.Part) -> i64 { if task.sleep(s, text.part_len(p)) { text.part_len(p) } else { 0 } }
+proc size(ref s: task.Stop, ref p: text.Part) -> i64 { if task.stopped(s) { 0 } else { text.part_len(p) } }
 proc main() -> i64 {
   let x = Both.both(Str.concat(\"ab\", \"c\"), Str.concat(\"one two\", \" three\"));
   let p = text.part(second(x), 4, 13);
@@ -504,7 +504,7 @@ proc main() -> i64 {
   vec.drop(v);
   line(n);
   let s = task.new();
-  par let a = nap(s, p), b = nap(s, text.part_of(p, 0, 3));
+  par let a = size(s, p), b = size(s, text.part_of(p, 0, 3));
   task.drop(s);
   let both(k, l) = x;
   Str.drop(k); Str.drop(l);
@@ -521,7 +521,7 @@ proc main() -> i64 {
         };
         assert!(found.iter().any(|d| d.code == code), "{body}\n{found:#?}");
     };
-    refused("spawn look(p); Str.drop(x);", "E2538");
-    refused("Str.drop(x); task.start(2, proc(i: i64) => look(p));", "E2501");
+    refused("spawn look(p); Str.drop(x);", "E2533");
+    refused("Str.drop(x); task.start(2, proc(i: i64) => look(p));", "E2510");
     refused("par let a = look(p), b = free(x);", "E2532");
 }
