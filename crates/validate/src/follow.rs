@@ -820,7 +820,10 @@ impl<'a> Follower<'a> {
         e.flags.extend(more);
         let test = e.test.zip(self.state.test).and_then(|((and, x, y), (now, a, b))| {
             let same = |c: u32, t: Token| if holds[c as usize] == t { Some(c) } else { other(&new, c, t) };
-            Some((and, same(x, a)?, same(y, b)?)).filter(|_| and == now)
+            if and != now {
+                return None;
+            }
+            Some((and, same(x, a)?, same(y, b)?))
         });
         less |= e.test != test;
         e.test = test;
@@ -1072,7 +1075,7 @@ impl<'a> Follower<'a> {
             _ => (self.tokens.of(Kind::Const(1)), self.tokens.of(Kind::Const(0))),
         };
         // What is made of the second one is not compared.
-        let (t, f) = (Some(t), Some(f).filter(|_| !test.made));
+        let (t, f) = (Some(t), (!test.made).then_some(f));
         let wants = if same { [t, f] } else { [f, t] };
         for (x, want) in [yes, no].into_iter().zip(wants) {
             let has = self.state.item(x, &mut self.tokens, &self.around);
