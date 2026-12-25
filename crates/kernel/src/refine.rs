@@ -12,7 +12,7 @@ use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Name, Run, Span, Term, TermRef
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::pretty::FIELD_MOTIVE;
-use crate::term_util::{mk, shift};
+use crate::term_util::{has_loop, mk, shift};
 use crate::value::{vvar, V};
 
 /// How many refinements of refinements are looked through.
@@ -119,8 +119,8 @@ impl Checker<'_> {
 
     fn convert(&mut self, ctx: &mut Ctx, t: &Term, e: &TermRef, (from, to): (&[V], &[V]), mode: Mode, pos: Pos) -> R<TermRef> {
         let span = t.span();
-        if self.mentions_proc(e) {
-            // A proc is called in a `let` or at the end, not in the middle of a term.
+        if self.mentions_proc(e) || has_loop(e) {
+            // A proc is called in a `let` or at the end, not in the middle of a term, and a loop stands there, too.
             let Some(of) = from.first() else { return Err(()) };
             let mult = if self.is_linear(ctx, of) { Mult::Linear } else { Mult::Many };
             let (name, ty) = (Name::from("%value"), self.quote(ctx, of, span)?);

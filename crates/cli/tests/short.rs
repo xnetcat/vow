@@ -663,6 +663,31 @@ proc main() -> i64 {
     );
 }
 
+/// The result of a loop goes into a refinement type or out of it, too.
+#[test]
+fn refinements_of_what_a_loop_gives() {
+    prints(
+        r#"import "std/vec.vow";
+type Any = i64 where true
+type Two = Any where true
+type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
+proc a() -> Any { loop (i: i64 = 0) -> i64 { if i < 3 { continue(i + 1) } else { break(i) } } }
+proc b() -> Two { for i in 0..3 with s: i64 = 7 { s } }
+proc c() -> i64 { let p: i64 = loop (i: i64 = 0) -> Two { if i < 3 { continue(i + 1) } else { break(i) } }; p }
+proc d(yes: Bool) -> Any { if yes { loop (i: i64 = 0) -> i64 { if i < 5 { continue(i + 1) } else { break(i) } } } else { 4 } }
+proc e(v: Full) -> vec.Vec(i64) { for i in 0..3 with w: Full = v { if i == 1 { break(w) } else { w } } }
+proc f() -> i64 { match loop (i: i64 = 0) -> Any { if i < 3 { continue(i + 1) } else { break(i) } } { 3 => 30, n => n } }
+proc g() -> Bool { (for i in 0..3 with s: Two = 7 { s }) == 7 }
+proc main() {
+  let v = e(vec.push(vec.new(i64), 1));
+  print_line($"{a()} {b()} {c()} {d(true)} {d(false)} {vec.len(v)} {f()} {g()}");
+  vec.drop(v);
+}
+"#,
+        "3 7 3 5 4 1 30 true\n",
+    );
+}
+
 /// `==` and a text look at the value in a refinement, whatever functions the refinement has.
 #[test]
 fn a_refinement_is_its_value() {

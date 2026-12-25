@@ -12,4 +12,5 @@
 
 ### The compiler and the tools
 
+- A loop whose result goes into a refinement type or out of it, as in `let p: Month = loop ..`, was refused with `E2627`. It is accepted now.
 - `vow check` prints the statement of each `export`ed function; with `--json` they are in `exports`.
