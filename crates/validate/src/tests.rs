@@ -169,6 +169,18 @@ fn moves_at_the_same_time() {
 }
 
 #[test]
+fn below_the_stack_a_function_only_touches() {
+    // or qword [rsp - 0x1000], 0, as in front of a large frame of a library; and then the exchange.
+    swap("48 83 8c 24 00 f0 ff ff 00 48 87 c8").unwrap();
+    // With 1, and a store: mov [rsp - 0x1000], rax.
+    for writes in ["48 83 8c 24 00 f0 ff ff 01", "48 89 84 24 00 f0 ff ff"] {
+        fails(swap(&format!("{writes} 48 87 c8")), "below the end of the stack");
+    }
+    // Above the function's own part it writes nothing at all: or qword [rsp + 0x10], 0.
+    fails(swap("48 83 4c 24 10 00 48 87 c8"), "above its own part of the stack");
+}
+
+#[test]
 fn the_same_for_arm64() {
     // g: add x0, x0, #1; ret. f: str x30, [sp, #-16]!; bl g; add x0, x0, x1; ldr x30, [sp], #16; ret
     let g = [("", false), ("00 04 00 91", true), ("c0 03 5f d6", true)];
