@@ -140,15 +140,20 @@ a misspelt one is not lost, and so is one that is there twice. Several words can
 The text sees what the file of the `derive` sees and what the file of the type sees. A program that uses `label` needs no import of what `label.vow` imports.
 
 **Names of variables.** The text is one text, and a field can have any name. If a field is called `size` and the text calls a function `size` of your file, it would mean the
-field. This is an error (`E1091`) and never another meaning. Functions with a dot in the name cannot be mistaken in this way. For a variable of your
-own, `derive.fresh(d, "out")` finds a name that is free.
+field. The same can happen to a name in the type: in `o(level: i64, depth: i64 @default(level))` the default is the constant `level` of the program, and in a text that reads
+the first field into a variable `level` it would be that field. Both are an error (`E1091`) and never another meaning. In a condition of the type a field is the field.
+
+So read fields into variables that `derive.fresh(d, "x0")` names: it finds a name that neither the type nor its options use. Where a condition is tested, the
+variables need the names of the fields, and `derive.mentions(c.fact, f.name)` says which.
 
 ## When something is wrong
 
 - **The type does not fit.** Return `derive.Made.wrong(at, why)`, with the `at` of the part. The program gets `E1088` at this place: ``cannot derive `label` for `T`: it has fields``.
 - **The text does not check.** The error is at the word in the clause and shows the line of the text that it is about. `vow expand` prints all of it, also when it does
   not check.
-- **The `derive` does not end.** After 20 million calls or with more than 64 MiB of memory it is stopped (`E1086`).
+- **The `derive` does not end.** All `derive`s of a program have 100 million steps together, and each has 64 MiB of memory; what needs more is stopped (`E1086`). A step is a
+  call, a round of a loop or one operation, so copying a long text costs what it takes. `cli` needs up to half a million for a type. All 100 million
+  take about 6 seconds. An editor gives them 15 million after each change, about a second, and what is in the cache costs it nothing.
 
 ## What it cannot do
 
@@ -157,7 +162,8 @@ could is refused before it runs, with the way there (`E1087`). It gives the same
 file that did not change does not run it again.
 
 So importing a package never runs anything of it on your machine that could do harm. It may still make a function that does something you do not want when your program
-calls it, as any code of a package can. `vow effects` shows what a program reaches, and made code counts.
+calls it, as any code of a package can. `vow effects` shows what a program reaches, and made code counts for the package that has the `derive`: with `dep lib allow none` in `vow.pkg` a function that
+`lib.derive` made may not read a file either. It is shown as `T.peek (made by lib.derive)`.
 
 ## What it costs
 

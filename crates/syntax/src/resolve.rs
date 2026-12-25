@@ -10,6 +10,7 @@ use crate::codes;
 use crate::constant;
 use crate::depth::{self, MAX_CORE_DEPTH};
 use crate::derive;
+use crate::foreign::{self, Declared};
 use crate::habits::instead_of_name;
 use crate::hoist;
 use crate::implied;
@@ -174,6 +175,33 @@ pub(crate) fn resolve_items(
                 let service = service.checked(diags.len() == before);
                 globals.services.entry(name.name).or_insert(Rc::new(service));
             }
+            Item::Decl(d) if matches!(*d, ast::Decl::Foreign { .. }) => {
+                let header = crate::parser::header_of(&d);
+                let ast::Decl::Foreign { name, what, span } = *d else { continue };
+                let before = diags.len();
+                let (decls, known) = foreign::declare(&name, what, span, globals, vis, diags);
+                if diags.len() > before {
+                    register_header(globals, header, vis.file);
+                }
+                for d in decls {
+                    // The one that uses the other is the later one.
+                    if diags.len() == before {
+                        // An opaque type is written like a builtin one, which only the library may declare.
+                        let file = File { allow_builtin: matches!(d, ast::Decl::TypeConst { .. }), ..file };
+                        out.extend(resolve_items(
+                            globals,
+                            vec![Item::Decl(Box::new(d))],
+                            file,
+                            &mut Noted::default(),
+                            &mut Vec::new(),
+                            diags,
+                        ));
+                    }
+                }
+                if let Some(k) = known.filter(|_| diags.len() == before) {
+                    globals.foreign.insert(name.name, k);
+                }
+            }
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
@@ -237,7 +265,15 @@ pub(crate) fn resolve_items(
                         };
                         out.extend(written_for(globals, &text, word.span, &word.name, file, diags));
                         if let ast::Decl::Data { name, .. } = &*d {
-                            derived.push(Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text, made: None });
+                            derived.push(Derived {
+                                data: name.name.clone(),
+                                word: word.name.clone(),
+                                span: word.span,
+                                text,
+                                made: None,
+                                inner: Vec::new(),
+                                by: None,
+                            });
                         }
                     }
                 }
@@ -315,7 +351,7 @@ fn property(globals: &mut Globals, d: &ast::Decl, file: File, derived: &mut Vec<
             let of = globals.tested.take();
             let out = written_for(globals, &text, name.span, crate::TEST_WORD, file, diags);
             globals.tested = of;
-            derived.push(Derived { data, word: crate::TEST_WORD.into(), span: name.span, text, made: None });
+            derived.push(Derived { data, word: crate::TEST_WORD.into(), span: name.span, text, made: None, inner: Vec::new(), by: None });
             out
         }
     }
@@ -339,7 +375,9 @@ fn declared(item: &Item) -> Vec<String> {
 fn is_proc(item: &Item) -> bool {
     match item {
         Item::Group(..) => true,
-        Item::Decl(d) => matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. }),
+        Item::Decl(d) => {
+            matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. } | ast::Decl::Foreign { what: Declared::Proc { .. }, .. })
+        }
         Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
     }
 }
@@ -353,6 +391,8 @@ fn declared_by(d: &ast::Decl) -> Vec<String> {
         ast::Decl::Fn { name, .. } | ast::Decl::Extern { name, .. } | ast::Decl::TypeConst { name, .. } | ast::Decl::Axiom { name, .. } => {
             vec![name.name.clone()]
         }
+        ast::Decl::Foreign { name, what: Declared::Struct(c), .. } => with_ctors(&name.name, vec![&c.name.name]),
+        ast::Decl::Foreign { name, .. } => vec![name.name.clone()],
     }
 }
 
@@ -671,7 +711,7 @@ impl<'a> Resolver<'a> {
                 Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
             }
             // `resolve_items` has replaced it.
-            ast::Decl::Service { .. } => None,
+            ast::Decl::Service { .. } | ast::Decl::Foreign { .. } => None,
             ast::Decl::Fn { .. } => {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
@@ -809,12 +849,24 @@ impl<'a> Resolver<'a> {
     }
 
     /// Reports a variable in what a `derive` of the program made that is in the way of something that the file of that
-    /// `derive` sees under the same name. One of the two is a name of the type, and which of them is meant nobody can tell.
+    /// `derive` sees under the same name, or of something that an expression of the type means by it. Which of them is meant nobody
+    /// can tell.
     fn captured(&mut self, path: &str, span: Span) {
-        let Some(its) = &self.globals.making else { return };
+        let Some(making) = &self.globals.making else { return };
+        let its = &making.its;
         let vis = Vis { file: self.vis.file, visible: Some(its) };
         let sees = |g: &Globals| g.file_of(path).is_some_and(|f| its.contains(&f)) && g.visible_kind(path, vis).is_some();
-        if sees(self.globals) && matches!(self.classify(path), Head::Local(_) | Head::Field(_)) {
+        let (seen, meant) = (sees(self.globals), making.meant.contains(path) && !making.is_field(path, span));
+        if !(seen || meant) || !matches!(self.classify(path), Head::Local(_) | Head::Field(_)) {
+            return;
+        }
+        if meant {
+            let data = &making.data;
+            let message = format!("`{path}` is a variable here, and `{data}` means something else by that name: it could be either");
+            let note =
+                "a `derive` reads fields into variables of its own, which `derive.fresh` names; else give what the type means another name";
+            self.diags.push(Diag::new(codes::DERIVE_CAPTURE, span, message).note(note));
+        } else {
             let message = format!("`{path}` is a variable here, and also a name that the `derive` sees: it could mean either");
             let note = "give one of the two another name; in a `derive`, `derive.fresh` makes one for a variable";
             self.diags.push(Diag::new(codes::DERIVE_CAPTURE, span, message).note(note));

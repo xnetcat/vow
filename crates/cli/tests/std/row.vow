@@ -143,3 +143,40 @@ proc test.names_that_are_in_the_way() -> Bool {
   sql.Rows.free(rows);
   r
 }
+
+// A name in a `@default` means what it means outside, not the field that is called like it, and the condition knows the fields.
+const level: i64 = 3;
+
+type Deep {
+  deep(level: i64 @default(1), depth: i64 @default(level), size: i64 @default(4)) where size < 9,
+} derive (row, show)
+
+proc deep_of(cells: vec.Vec(sql.Value)) -> Str {
+  let columns = Deep.columns();
+  let rows = sql.rows_of(sql.names(columns), cells, 1);
+  Str.drop(columns);
+  let r = match Deep.of_row(rows, 0) {
+    error(why) => why,
+    ok(d) => $"{d}",
+  };
+  sql.Rows.free(rows);
+  r
+}
+
+proc test.a_default_is_not_a_field() -> Bool {
+  let a = deep_of(
+    vec.push(
+      vec.push(vec.push(vec.new(sql.Value), sql.Value.int(7)), sql.Value.null), sql.Value.null
+    ),
+  );
+  let b = deep_of(
+    vec.push(
+      vec.push(vec.push(vec.new(sql.Value), sql.Value.int(7)), sql.Value.int(8)), sql.Value.int(9)
+    ),
+  );
+  let r = a == "deep(7, 3, 4)" && b == "this does not hold: size < 9";
+  if !r { io.eprint_line($"{a}, {b}") }
+  Str.drop(a);
+  Str.drop(b);
+  r
+}

@@ -66,6 +66,16 @@ fn a_derive_that_does_something_else_is_refused() {
             "loop (i: i64 = 0) -> derive.Made { let a = Array.new(4000000, 1); Array.drop(a); continue(i + 1) }".into(),
             &["E1086", "did not end within"],
         ),
+        // Each round copies 8 MB, so a limit for rounds alone is none.
+        (
+            "copies",
+            "",
+            "proc",
+            "let big = loop (s: Str = \"aaaaaaaa\") -> Str { if 8000000 < Str.len(s) { break(s) } else { let t = Str.clone(s); continue(std.append(s, t)) } }; \
+             loop (i: i64 = 0, big: Str = big) -> derive.Made { let t = Str.clone(big); Str.drop(t); continue(i + 1, big) }"
+                .into(),
+            &["E1086", "did not end within"],
+        ),
         (
             "large",
             "",
@@ -124,6 +134,8 @@ fn a_derive_that_does_something_else_is_refused() {
         ("prefix", "", "fn", made("fn T2.x() -> i64 { 1 }"), &["E1090", "found `T2.x`"]),
         ("axiom", "", "fn", made("axiom T.no: Eq(i64, 0, 1);"), &["E1090", "cannot make an `axiom`"]),
         ("extern", "", "fn", made("extern proc T.e(a: i64) -> Unit = \\\"m\\\" \\\"n\\\";"), &["E1090", "`extern`"]),
+        ("extern c", "", "fn", made("extern \\\"C\\\" proc T.e(a: c.int) -> c.int = \\\"c\\\" \\\"abs\\\";"), &["E1090", "`extern \"C\"`"]),
+        ("extern c type", "", "fn", made("extern \\\"C\\\" type T.H;"), &["E1090", "`extern \"C\"`"]),
         ("export", "", "fn", made("export fn T.e(a: i64) -> i64 { a }"), &["E1090", "`export`"]),
         ("import", "", "fn", made("import \\\"std/fs.vow\\\";"), &["E1090", "cannot import"]),
         ("nested", "", "fn", made("type T.U { u } derive (w)"), &["E1090", "only the built-in words"]),
@@ -144,6 +156,9 @@ fn a_derive_that_does_something_else_is_refused() {
             made("fn T.twice(x: T) -> i64 { match x { a(size) => size(size), b => 0 } }"),
             &["E1091", "`size` is a variable here"],
         ),
+        // A place that is none, and one that is too large to add to another.
+        ("far", "", "fn", "derive.Made.wrong(4294967295, \"no\")".into(), &["E1088", "cannot derive `w` for `T`: no"]),
+        ("farther", "", "fn", "derive.Made.wrong(9223372036854775807, \"no\")".into(), &["E1088", "cannot derive `w` for `T`: no"]),
         ("refuses", "", "fn", "derive.Made.wrong(d.ctors[1].at, \"not this\")".into(), &["E2035"]),
         ("own file", "", "fn", "let x: i64 = true; derive.Made.made(\"\", \"\")".into(), &["E1086", "its file does not check", "E2002"]),
     ];
@@ -460,4 +475,250 @@ fn what_row_refuses() {
         ("{ a, b @rename(\"a\") }", "row", "another choice has the same name"),
     ];
     refusals("row", "std/row.vow", "type Shade { red }", &cases);
+}
+
+/// A name in an expression of the type means what it means outside, also when a field has it: in what the library makes, and an
+/// error in what another `derive` makes without care.
+#[test]
+fn a_default_means_the_same_in_every_derive() {
+    let program = r#"import "std/cli.vow";
+import "std/json.vow";
+const level: i64 = 3;
+const x1: i64 = 4;
+fn size(n: i64) -> i64 { n * 2 }
+type O : Own {
+  o(level: i64 @default(1), depth: i64 @default(level), size: i64 @default(size(5)), x0: i64 @default(x1)) where level < 100 && x0 < 9
+} derive (free, json, cli, show)
+proc main() {
+  match O.parse(text.words("--level 9 --size 1")) { ok(o) => { print_line(o); O.free(o) }, help(s) => std.print_line(s), error(s) => std.print_line(s) };
+  match O.parse(text.words("--x0 9")) { ok(o) => { print_line(o); O.free(o) }, help(s) => std.print_line(s), error(s) => std.print_line(s) };
+  match json.read("{\"level\":9,\"size\":1}", O.from_json) { ok(o) => { print_line(o); O.free(o) }, error(s) => std.print_line(s) };
+}
+"#;
+    let dir = TempDir::new("made-default");
+    let out = vow_in(&dir, &[("o.vow", program)], &["run", "o.vow"]);
+    let want = "o(9, 3, 1, 4)\nthis does not hold: x0 < 9\no(9, 3, 1, 4)\n";
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), want), "{}", out.stderr);
+
+    // An owned value moves into the variable that the condition reads, so here it cannot be told apart.
+    let owned = "import \"std/cli.vow\";\nconst name: i64 = 3;\ntype P : Own { p(name: Str, n: i64 @default(name)) where 0 < Str.len(name) } derive (free, cli)\nproc main() {}\n";
+    let out = checked(&dir, &[("use.vow", owned)]);
+    assert!(out.stdout.contains("error[E1091]: `name` is a variable here, and `P` means something else"), "{}", out.stdout);
+
+    // It binds the fields by their names and puts the text of the option among them.
+    let careless = a_derive(
+        "w",
+        "",
+        "proc",
+        "let code = for c in d.ctors with s: Str = \"\" { for f in c.fields with s: Str = s { std.append(s, $\"  let {f.name} = {derive.code(f.attrs, \"default\", \"0\")};\\n\") } }; \
+         let sum = for c in d.ctors with s: Str = \"0\" { for f in c.fields with s: Str = s { std.append(s, $\" + {f.name}\") } }; \
+         let all = $\"fn {d.name}.sum() -> i64 {{\\n{code}  {sum}\\n}}\\n\"; Str.drop(code); Str.drop(sum); derive.Made.made(\"field.default(any)\", all)",
+    );
+    let before = "import \"w.vow\";\ntype conf { conf(level: i64) }\nconst level: i64 = 3;\nconst conf.level: i64 = 5;\nfn size(n: i64) -> i64 { n }\n";
+    for (fields, wants) in [
+        ("level: i64 @default(1), depth: i64 @default(level)", "`level` is a variable here, and `T` means something else by that name"),
+        ("size: i64 @default(1), depth: i64 @default(size(2))", "`size` is a variable here, and `T` means something else by that name"),
+        ("depth: i64 @default(size(level)), size: i64 @default(1)", "`size` is a variable here, and `T` means something else by that name"),
+        ("size: i64 @default(1), depth: i64 @default(level)", ""),
+        ("size: i64 @default(1), depth: i64 @default(2)", ""),
+        ("conf: i64 @default(1), depth: i64 @default(conf.level)", "`conf.level` is a variable here"),
+    ] {
+        let user = format!("{before}type T {{ t({fields}) }} derive (w)\nproc main() {{ io.print_i64(T.sum()) }}\n");
+        let out = checked(&dir, &[("w.vow", &careless), ("use.vow", &user)]);
+        let good = if wants.is_empty() { out.status == Some(0) } else { out.stdout.contains("error[E1091]") && out.stdout.contains(wants) };
+        assert!(good, "{fields}: no {wants:?} in\n{}", out.stdout);
+    }
+}
+
+/// An option that another word reads is nothing to a `derive` that does not read it.
+#[test]
+fn an_option_of_another_word_is_in_nobodys_way() {
+    let sum = a_derive(
+        "w",
+        "",
+        "proc",
+        "let code = for c in d.ctors with s: Str = \"\" { for f in c.fields with s: Str = s { std.append(s, $\"  let {f.name} = 1;\\n\") } }; \
+         let sum = for c in d.ctors with s: Str = \"0\" { for f in c.fields with s: Str = s { std.append(s, $\" + {f.name}\") } }; \
+         let all = $\"fn {d.name}.sum() -> i64 {{\\n{code}  {sum}\\n}}\\n\"; Str.drop(code); Str.drop(sum); derive.Made.made(\"\", all)",
+    );
+    let user = "import \"w.vow\";\nimport \"std/json.vow\";\nconst level: i64 = 3;\n\
+                type T { t(level: i64, depth: i64 @default(level), more: i64 @json.default(level)) } derive (json, w)\nproc main() { print_line(T.sum()) }\n";
+    let dir = TempDir::new("made-other-option");
+    let out = vow_in(&dir, &[("w.vow", &sum), ("use.vow", user)], &["run", "use.vow"]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "3\n"), "{}", out.stderr);
+}
+
+/// All `derive`s of a program have one limit together, whose message says who used it up, and what is over it is not tried again.
+#[test]
+fn derives_of_a_program_have_one_limit() {
+    let dir = TempDir::new("made-together");
+    let loops = a_derive(
+        "w",
+        "",
+        "proc",
+        "loop (i: i64 = 0) -> derive.Made { if 10000000 < i { break(derive.Made.made(\"\", \"\")) } else { continue(i + 1) } }",
+    );
+    let user = |n: usize| -> String {
+        "import \"w.vow\";\n".to_string()
+            + &(0..n).map(|i| format!("type T{i} {{ a }} derive (w)\n")).collect::<String>()
+            + "proc main() {}\n"
+    };
+    let one = checked(&dir, &[("w.vow", &loops), ("use.vow", &user(1))]);
+    assert_eq!(one.status, Some(0), "{}", one.stdout);
+    let start = std::time::Instant::now();
+    let many = checked(&dir, &[("use.vow", &user(40))]);
+    assert!(
+        many.stdout.contains("`w.derive` did not end within the 100 million steps that all `derive`s of a program have together"),
+        "{}",
+        many.stdout
+    );
+    assert!(many.stdout.contains("those before it took ") && !many.stdout.contains("use.vow:2:"), "{}", many.stdout);
+    let first = start.elapsed();
+    assert!(first < Duration::from_secs(90), "{first:?}");
+    // The answers are kept, and cost the same as before: a cache does not decide what a program may do.
+    let again = checked(&dir, &[]);
+    assert_eq!(again.stdout, many.stdout);
+    assert!(start.elapsed() < first * 2, "{first:?} {:?}", start.elapsed());
+}
+
+/// A type that a `derive` makes can have a `derive` with words of the language, whose functions are checked and shown like others.
+#[test]
+fn a_derive_in_what_is_made() {
+    let w = "import \"std/json.vow\";\n".to_string()
+        + &a_derive(
+            "w",
+            "",
+            "proc",
+            "derive.Made.made(\"\", $\"type {d.name}.Row : Own {{ row(id: i64, name: Str) }} derive (free, eq, json, show)\\n\
+             proc {d.name}.x() -> Str {{ let r = {d.name}.Row.row(1, \\\"a\\\"); let s = json.write(r, {d.name}.Row.to_json); {d.name}.Row.free(r); s }}\\n\")",
+        );
+    let user = "import \"w.vow\";\ntype T { a } derive (w)\ntype U { a } derive (w)\nproc main() { std.print_line(T.x()); std.print_line(U.x()); }\n";
+    let dir = TempDir::new("made-inner");
+    let out = vow_in(&dir, &[("w.vow", &w), ("use.vow", user)], &["run", "use.vow"]);
+    let line = "{\"id\":1,\"name\":\"a\"}\n";
+    assert_eq!((out.status, out.stdout), (Some(0), line.repeat(2)), "{}", out.stderr);
+    let shown = vow_in(&dir, &[], &["expand", "use.vow"]);
+    assert_eq!(shown.status, Some(0), "{}", shown.stderr);
+    for part in ["// `w` of `T`\ntype T.Row : Own", "// `eq` of `T.Row`\nfn T.Row.eq(", "// `json` of `U.Row`\n"] {
+        assert!(shown.stdout.contains(part), "no {part} in\n{}", shown.stdout);
+    }
+}
+
+/// What a `derive` says comes from a package, so a terminal does not obey it, and it is not endless.
+#[test]
+fn a_message_of_a_derive_is_plain() {
+    let long = a_derive(
+        "w",
+        "",
+        "proc",
+        "derive.Made.wrong(d.at, for i in 0..5000 with s: Str = \"\\x1b[2J\\x1b]0;x\\x07\\nerror\\r \\xe2\\x80\\xae\" { Str.concat(s, \"ab\") })",
+    );
+    let out = told("made-message", &long);
+    assert!(out.stdout.contains("cannot derive `w` for `T`: [2J ]0;x  error"), "{}", out.stdout);
+    let odd = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
+    assert!(!out.stdout.contains(odd) && out.stdout.contains(" ..") && out.stdout.len() < 2000, "{:?}", out.stdout);
+}
+
+/// What `cli` refuses: two names for one command, however they come together.
+#[test]
+fn cli_names_are_there_once() {
+    let dir = TempDir::new("made-names");
+    for (ctors, wants) in [
+        ("add, remove @alias(\"add\")", "the command `add` is there twice"),
+        ("add @alias(\"rm\"), remove @alias(\"rm\")", "the command `rm` is there twice"),
+        ("add @alias(\"a\", \"a\")", "the command `a` is there twice"),
+        ("add @alias(\"add\")", "the command `add` is there twice"),
+        ("add, new @name(\"add\")", "the command `add` is there twice"),
+        ("add @alias(\"a b\")", "no command can be called `a b`"),
+        ("add @alias(\"-x\")", "no command can be called `-x`"),
+        ("add @alias(\"a\"), remove @alias(\"rm\", \"del\")", ""),
+    ] {
+        let user = format!("import \"std/cli.vow\";\ntype T : Own {{ {ctors}, other(x: i64) }} derive (free, cli)\nproc main() {{}}\n");
+        let out = checked(&dir, &[("use.vow", &user)]);
+        let good = if wants.is_empty() { out.status == Some(0) } else { out.stdout.contains("error[E1088]") && out.stdout.contains(wants) };
+        assert!(good, "{ctors}: no {wants:?} in\n{}", out.stdout);
+    }
+}
+
+/// The part of a condition that does not hold, and all of it where it is no list of parts.
+#[test]
+fn which_part_does_not_hold() {
+    let program = r#"import "std/cli.vow";
+type A { a(code: i64, by: i64) where code != '&' && code != '\'' && (by == 1 || by == 2) } derive (cli)
+type B { b(code: i64, by: i64) where code == 1 && by == 2 || by == 3 } derive (cli)
+"#;
+    let calls = [("A", "38 1"), ("A", "39 1"), ("A", "1 3"), ("B", "2 2")];
+    let calls: String = calls
+        .iter()
+        .map(|(t, l)| format!("  match {t}.parse(text.words(\"{l}\")) {{ ok(_) => std.print_line(\"ok\"), help(s) => std.print_line(s), error(s) => std.print_line(s) }};\n"))
+        .collect();
+    let program = format!("{program}proc main() {{\n{calls}}}\n");
+    let dir = TempDir::new("made-parts");
+    let out = vow_in(&dir, &[("use.vow", &program)], &["run", "use.vow"]);
+    let want = "this does not hold: code != '&'\nthis does not hold: code != '\\''\nthis does not hold: (by == 1 || by == 2)\nthis does not hold: code == 1 && by == 2 || by == 3\n";
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), want), "{}", out.stderr);
+}
+
+/// Words that a type of the program has for its values are no commands for the shell which completes them.
+#[cfg(unix)]
+#[test]
+fn a_shell_does_not_run_what_it_completes() {
+    let program = r#"import "std/cli.vow";
+type C { c(n: i64) }
+proc C.cli_value(ref s: Str) -> cli.As(C) { cli.As.ok(C.c(Str.len(s))) }
+fn C.cli_values() -> Str { "$(touch${IFS}pwned) `touch${IFS}pwned` *.vow a;b c'd \"q $HOME x\\y plain" }
+type T { t(code: option.Option(C), d: C @arg) } @name("tool") derive (cli)
+proc main() {
+  match T.completions("SHELL") { ok(s) => std.print(s), error(s) => std.print_line(s) }
+}
+"#;
+    let words = ["$(touch${IFS}pwned)", "`touch${IFS}pwned`", "*.vow", "a;b", "c'd", "\"q", "$HOME", "x\\y", "plain"];
+    let dir = TempDir::new("made-shell");
+    let script = |shell: &str| {
+        let out = vow_in(&dir, &[("use.vow", &program.replace("SHELL", shell))], &["run", "use.vow"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        std::fs::write(dir.path(&format!("tool.{shell}")), &out.stdout).expect("a file");
+        out.stdout
+    };
+    script("bash");
+    // Each answer is put into the line as it is, so it is read once more: that has to give the words again.
+    let ask = "source ./tool.bash; f=$(complete -p tool | sed 's/.*-F \\([^ ]*\\).*/\\1/'); \
+               for line in 'tool --code ' 'tool --code pl'; do COMP_WORDS=(tool --code \"${line#tool --code }\"); COMP_CWORD=2; COMP_LINE=$line; COMP_POINT=${#line}; \
+               COMPREPLY=(); $f tool \"${COMP_WORDS[2]}\" --code; for w in \"${COMPREPLY[@]}\"; do eval \"printf '%s\\n' $w\"; done; echo ==; done";
+    let out = run_cmd(Command::new("bash").args(["--norc", "-c", ask]).current_dir(dir.path(".")), Duration::from_secs(20));
+    assert_eq!(out.stdout, words.join("\n") + "\n==\nplain\n==\n", "{}", out.stderr);
+    script("zsh");
+    script("fish");
+    let have = |shell: &str| Command::new(shell).arg("--version").output().is_ok();
+    for shell in ["zsh", "fish"].into_iter().filter(|s| have(s)) {
+        let out = run_cmd(Command::new(shell).args(["-n", &format!("tool.{shell}")]).current_dir(dir.path(".")), Duration::from_secs(20));
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+    }
+    assert!(!dir.path("pwned").exists());
+}
+
+/// A `derive` does not call C, whichever way it gets there. Its file may declare functions of C for the program.
+#[test]
+fn a_derive_does_not_reach_c() {
+    let dir = TempDir::new("made-c");
+    let declared = "extern \"C\" proc w.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc w.go(f: proc(n: i64) -> i64) -> i64 { f(3) }\nproc w.deep() -> i64 { w.abs(3) }";
+    let package = "package w\nversion 0.1.0\nffi\nlink c linux \"libc.so.6\" macos \"/usr/lib/libSystem.B.dylib\"\n";
+    let user = "import \"w.vow\";\ntype T { a } derive (w)\nproc main() { print_line(0 < T.n()) }\nproc other() -> i64 { w.abs(3) }\n";
+    for (value, wants) in [
+        ("w.abs(3)", "w.derive -> w.abs"),
+        ("w.deep()", "w.derive -> w.deep -> w.abs"),
+        ("{ let f: proc(n: i64) -> i64 = proc(n) => w.deep(); w.go(f) }", "-> w.abs"),
+        ("w.go(proc(n) => if n in 0..9 { w.abs(n) } else { 0 })", "-> w.abs"),
+        ("7", ""),
+    ] {
+        let w = a_derive(
+            "w",
+            declared,
+            "proc",
+            &format!("let n = {value}; derive.Made.made(\"\", $\"fn {{d.name}}.n() -> i64 {{{{ {{n}} }}}}\\n\")"),
+        );
+        let out = checked(&dir, &[("vow.pkg", package), ("w.vow", &w), ("use.vow", user)]);
+        let good = if wants.is_empty() { out.status == Some(0) } else { out.stdout.contains("error[E1087]") && out.stdout.contains(wants) };
+        assert!(good, "{value}: no {wants:?} in\n{}", out.stdout);
+    }
 }

@@ -98,9 +98,10 @@ proc row.way(ref d: derive.Data, ref t: derive.Term) -> row.Way {
   }
 }
 
-// What the fields before one have made: the columns, what writes them, reads them and frees them, and the arguments of the constructor.
+// What the fields before one have made: the columns, what writes them, reads them, gives them the names that the condition knows, and frees them, and
+// the arguments of the constructor.
 type row.Making : Own {
-  making(columns: Str, writes: Str, reads: Str, drops: Str, call: Str),
+  making(columns: Str, writes: Str, reads: Str, named: Str, drops: Str, call: Str),
   wrong(at: i64, why: Str),
 }
 
@@ -110,12 +111,13 @@ proc row.wrong(m: row.Making, at: i64, why: Str) -> row.Making {
       Str.drop(why);
       row.Making.wrong(at0, why0)
     },
-    making(a, b, c, d, e) => {
+    making(a, b, c, d, e, f) => {
       Str.drop(a);
       Str.drop(b);
       Str.drop(c);
       Str.drop(d);
       Str.drop(e);
+      Str.drop(f);
       row.Making.wrong(at, why)
     },
   }
@@ -175,12 +177,14 @@ proc row.field(
         Str.drop(drop);
         row.Making.wrong(at, why)
       },
-      making(columns, writes, reads, drops, call) => {
+      making(columns, writes, reads, named, drops, call) => {
         let comma = if j == 0 { "" } else { ", " };
         let empty = if maybe || has_default { "" } else { " not null" };
         let extra = if Str.len(more) == 0 { "" } else { $" {row.inner(more)}" };
         let columns = std.append(columns, $"{comma}{name} {kind}{empty}{extra}");
-        let x = Str.clone(f.name);
+        // The value is in `x0`, `x1` and so on: a default must not mean a field by its name. The condition knows the fields by their names.
+        let x0 = derive.fresh(d, $"x{j}");
+        let x = if derive.mentions(c.fact, f.name) { Str.clone(f.name) } else { Str.clone(x0) };
         let ty = if maybe && vec.len(f.ty.args) == 1 {
           Str.clone(f.ty.args[0].text)
         } else {
@@ -189,9 +193,9 @@ proc row.field(
         let of = if copied { "option" } else { "owned" };
         let lent = if copied { "" } else { "ref " };
         let value = if maybe {
-          $"sql.of_{of}({ty}, {v.x}.{x}, proc({lent}{v.v}: {ty}) => {write}({v.v}))"
+          $"sql.of_{of}({ty}, {v.x}.{f.name}, proc({lent}{v.v}: {ty}) => {write}({v.v}))"
         } else {
-          $"{write}({v.x}.{x})"
+          $"{write}({v.x}.{f.name})"
         };
         let writes = std.append(writes, $"  let {v.out} = vec.push({v.out}, {value});\n");
         Str.drop(value);
@@ -206,9 +210,10 @@ proc row.field(
           Str.clone(read)
         };
         let reads = std.append(
-          reads, $"  let {x} = sql.field({f.ty.text}, {v.rows}, {v.row}, {j}, {from})?;\n"
+          reads, $"  let {x0} = sql.field({f.ty.text}, {v.rows}, {v.row}, {j}, {from})?;\n"
         );
         Str.drop(from);
+        let named = if x == x0 { named } else { std.append(named, $"  let {x} = {x0};\n") };
         let drops = if Str.len(drop) == 0 {
           drops
         } else if maybe {
@@ -218,7 +223,8 @@ proc row.field(
         } else {
           std.append(drops, $"    {drop}({x});\n")
         };
-        let call = std.append(call, $"{comma}{x}");
+        // Only a value that is owned has moved.
+        let call = std.append(call, if f.ty.owned { $"{comma}{x}" } else { $"{comma}{x0}" });
         Str.drop(comma);
         Str.drop(empty);
         Str.drop(extra);
@@ -230,7 +236,8 @@ proc row.field(
         Str.drop(drop);
         Str.drop(ty);
         Str.drop(x);
-        row.Making.making(columns, writes, reads, drops, call)
+        Str.drop(x0);
+        row.Making.making(columns, writes, reads, named, drops, call)
       },
     },
   };
@@ -242,12 +249,12 @@ proc row.field(
 // The functions for a type with one constructor.
 proc row.record(ref d: derive.Data, ref c: derive.Ctor, ref v: row.Names) -> derive.Made {
   let made = for j in 0..vec.len(c.fields)
-    with m: row.Making = row.Making.making("", "", "", "", "") {
+    with m: row.Making = row.Making.making("", "", "", "", "", "") {
     row.field(d, c, c.fields[j], j, v, m)
   };
   match made {
     wrong(at, why) => derive.Made.wrong(at, why),
-    making(columns, writes, reads, drops, call) => {
+    making(columns, writes, reads, named, drops, call) => {
       let lent = if d.owned { "ref " } else { "" };
       let value = $"sql.As.ok({d.name}, {d.name}.{c.name}({call}))";
       let end = if Str.len(c.fact) == 0 {
@@ -270,7 +277,7 @@ proc row.record(ref d: derive.Data, ref c: derive.Ctor, ref v: row.Names) -> der
 
       // Row `{v.row}`, or why it is none.
       proc {d.name}.of_row(ref {v.rows}: sql.Rows, {v.row}: i64) -> sql.As({d.name}) {{
-      {reads}  {end}
+      {reads}{named}  {end}
       }}
 
       """;
@@ -280,6 +287,7 @@ proc row.record(ref d: derive.Data, ref c: derive.Ctor, ref v: row.Names) -> der
       Str.drop(columns);
       Str.drop(writes);
       Str.drop(reads);
+      Str.drop(named);
       Str.drop(drops);
       Str.drop(call);
       derive.Made.made("field.rename(text) field.column(text) field.default(any)", code)

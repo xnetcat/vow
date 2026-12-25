@@ -11,7 +11,7 @@ use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
 use vow_lsp::json::Json;
 use vow_lsp::session::Session;
 use vow_lsp::{query, server};
-use vow_syntax::{DeriveFile, Derives};
+use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
 use super::Failure;
 use crate::fmt::FormatError;
@@ -105,11 +105,17 @@ impl Rules for Loaded {
 
     fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag> {
         let package = self.0.file(file).filter(|_| file != self.0.first_file).and_then(|f| f.package.as_ref());
-        package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span))).collect()
+        let outside = package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span)));
+        let calls_c = self.0.file(file).and_then(|f| {
+            let first = crate::foreign::assumed(f, std::slice::from_ref(decl)).pop()?;
+            crate::foreign::undeclared(f, &first, &self.0.ffi)
+        });
+        outside.chain(calls_c).collect()
     }
 
-    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>) -> Vec<Diag> {
-        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number))
+    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>, derived: &[&Derived]) -> Vec<Diag> {
+        let made = crate::effects::made_by(derived.iter().copied());
+        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number, &made))
     }
 }
 
@@ -129,7 +135,14 @@ impl Host for Driver {
     fn load(&self, root: &str, text: &str, open: Open) -> Program {
         let loaded = load::load_open(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
             // Unreachable: the root's text is given.
-            load::Loaded { first_file: FIRST_USER_FILE, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() }
+            load::Loaded {
+                first_file: FIRST_USER_FILE,
+                files: Vec::new(),
+                order: Vec::new(),
+                diags: Vec::new(),
+                limits: Vec::new(),
+                ffi: Default::default(),
+            }
         });
         let numbers = FIRST_USER_FILE..;
         let files = numbers.zip(&loaded.files).map(|(n, f)| ProgramFile {
@@ -149,8 +162,8 @@ impl Host for Driver {
         }
     }
 
-    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<dyn Derives> {
-        crate::derives::Runner::new(files, cache)
+    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>, budget: Rc<Budget>) -> Rc<dyn Derives> {
+        crate::derives::Runner::new(files, cache, budget)
     }
 
     fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted> {

@@ -1,6 +1,6 @@
-//! `std/sort.vow` on vectors longer than its insertion sort takes, compared with Rust's sort:
-//! inputs with a pattern, elements that own memory, orders that are none, and an input made
-//! against the choice of the pivots. Everything runs on all targets with leak checks.
+//! `std/sort.vow` on vectors longer than its sorting networks take, compared with Rust's sort:
+//! inputs with a pattern, elements that own memory, numbers of any size as keys, orders that
+//! are none, and an input made against the choice of the pivots. Everything runs on all targets with leak checks.
 
 mod common;
 
@@ -67,7 +67,7 @@ fn keys(pattern: i64, n: i64) -> Vec<i64> {
 }
 
 /// Lengths around the one from which on a range is divided, and around the growth of vectors.
-const LENGTHS: [i64; 14] = [0, 1, 2, 3, 16, 17, 18, 19, 32, 33, 64, 65, 129, 1000];
+const LENGTHS: [i64; 20] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 19, 32, 33, 64, 65, 129, 1000];
 
 /// Records of a key, a string that they own, and where they were: in order, and still the
 /// same records.
@@ -145,6 +145,92 @@ proc main() -> i64 {{
     assert_eq!(run_all_files(&[VEC, SORT, &src]), (want, 0));
 }
 
+/// The keys that `sort.by_key` gets: all bits, few bits, both ends of the numbers, numbers whose
+/// first digits are the same for many, and an order that is there already or turned round.
+const KEYS: &str = "
+fn key(pattern: i64, i: i64, n: i64, x: i64) -> i64 {
+  match pattern {
+    0 => x,
+    1 => i64.shr_s(x, i64.and(x, 63)),
+    2 => if i64.and(x, 1048576) == 0 { -9223372036854775808 + i64.and(x, 3) } else { 9223372036854775807 - i64.and(x, 3) },
+    3 => i64.and(i64.shr_u(x, 30), 1) - 1,
+    4 => i64.shl(i64.and(i64.shr_u(x, 30), 4095), 52),
+    5 => 5 - i,
+    6 => i64.div(i, 3) - 700,
+    7 => if i == n - 1 { -1 } else { i },
+    _ => 1311768467463790320 + i64.and(i64.shr_u(x, 30), 65535),
+  }
+}
+fn next(x: i64) -> i64 { x * 6364136223846793005 + 1442695040888963407 }
+";
+
+fn key(pattern: i64, i: i64, n: i64, x: i64) -> i64 {
+    match pattern {
+        0 => x,
+        1 => x >> (x & 63),
+        2 if x & 1_048_576 == 0 => i64::MIN + (x & 3),
+        2 => i64::MAX - (x & 3),
+        3 => ((x as u64 >> 30) & 1) as i64 - 1,
+        4 => (((x as u64 >> 30) & 4095) << 52) as i64,
+        5 => 5 - i,
+        6 => i / 3 - 700,
+        7 if i == n - 1 => -1,
+        7 => i,
+        _ => 1_311_768_467_463_790_320 + ((x as u64 >> 30) & 65535) as i64,
+    }
+}
+
+/// Records by a number: in order, and still the same records.
+#[test]
+fn records_by_a_number() {
+    const BY: [i64; 4] = [7, 1023, 1024, 6000];
+    let src = format!(
+        r#"{KEYS}
+type Item : Own {{ item(key: i64, name: Str, at: i64) }}
+fn drop(i: Item) -> Unit {{ let item(key, name, at) = i; Str.drop(name) }}
+proc one(pattern: i64, n: i64) -> Unit {{
+  let v = loop (i: i64 = 0, x: i64 = n, v: vec.Vec(Item) = vec.new(Item)) -> vec.Vec(Item) {{
+    if i < n {{
+      let x = next(x);
+      let k = key(pattern, i, n, x);
+      continue(i + 1, x, vec.push(Item, v, Item.item(k, Str.from_i64(k), i)))
+    }} else {{ break(v) }}
+  }};
+  let v = sort.by_key(v, fn(ref i: Item) => i.key);
+  io.print_i64(vec.fold(Item, i64, v, 7, fn(h: i64, ref i: Item) => h * 31 + i.key));
+  io.print_i64(vec.fold(Item, i64, v, 0, fn(h: i64, ref i: Item) => h + (i.key + 1) * (i.at * i.at + 5) + Str.len(i.name)));
+  vec.free_all(Item, v, drop)
+}}
+proc main() -> i64 {{
+  loop (p: i64 = 0) -> Unit {{
+    if p < {PATTERNS} {{ {} continue(p + 1) }} else {{ break(Unit.unit) }}
+  }};
+  0
+}}
+"#,
+        BY.map(|n| format!("one(p, {n}); ")).concat()
+    );
+    let mut want = String::new();
+    for p in 0..PATTERNS {
+        for n in BY {
+            let mut x = n;
+            let mut all: Vec<(i64, i64)> = (0..n)
+                .map(|i| {
+                    x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    (key(p, i, n, x), i)
+                })
+                .collect();
+            all.sort_unstable();
+            let order = all.iter().fold(7i64, |h, (k, _)| h.wrapping_mul(31).wrapping_add(*k));
+            let same = all.iter().fold(0i64, |h, (k, at)| {
+                h.wrapping_add(k.wrapping_add(1).wrapping_mul(at * at + 5)).wrapping_add(k.to_string().len() as i64)
+            });
+            want.push_str(&format!("{order}\n{same}\n"));
+        }
+    }
+    assert_eq!(run_all_files(&[VEC, SORT, &src]), (want, 0));
+}
+
 /// No order of the elements makes the stable sort much slower: the interpreter counts.
 #[test]
 fn stable_for_any_input() {
@@ -204,6 +290,20 @@ proc main() -> i64 { all(5); all(18); all(100); all(700); 0 }
     }
     assert_eq!(run_all_files(&[VEC, SORT, src]), (want, 0));
 }
+
+/// The pairs that `sort.few` puts in order, for each number of elements.
+#[rustfmt::skip]
+const NETWORKS: [&[(usize, usize)]; 9] = [
+    &[],
+    &[],
+    &[(0, 1)],
+    &[(0, 2), (0, 1), (1, 2)],
+    &[(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)],
+    &[(0, 3), (1, 4), (0, 2), (1, 3), (0, 1), (2, 4), (1, 2), (3, 4), (2, 3)],
+    &[(0, 5), (1, 3), (2, 4), (1, 2), (3, 4), (0, 3), (2, 5), (0, 1), (2, 3), (4, 5), (1, 2), (3, 4)],
+    &[(0, 6), (2, 3), (4, 5), (0, 2), (1, 4), (3, 6), (0, 1), (2, 5), (3, 4), (1, 2), (4, 6), (2, 3), (4, 5), (1, 2), (3, 4), (5, 6)],
+    &[(0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1), (2, 3), (4, 5), (6, 7), (2, 4), (3, 5), (1, 4), (3, 6), (1, 2), (3, 4), (5, 6)],
+];
 
 /// The same steps as `sort.quick`, without its limit, on elements whose order an adversary
 /// chooses while it is asked (M. D. McIlroy, "A Killer Adversary for Quicksort").
@@ -268,7 +368,7 @@ impl Killer {
     }
 
     fn quick(&mut self, mut lo: usize, mut hi: usize) {
-        while hi - lo >= 18 {
+        while hi - lo > 8 {
             let p = self.pivot(lo, (hi - lo) / 8);
             let least = lo > 0 && self.test(p, lo - 1);
             self.v.swap(lo, p);
@@ -291,11 +391,9 @@ impl Killer {
                 hi = m - 1;
             }
         }
-        for i in lo..hi {
-            let mut j = i;
-            while lo < j && !self.test(j - 1, j) {
-                self.v.swap(j - 1, j);
-                j -= 1;
+        for (i, j) in NETWORKS[hi - lo] {
+            if !self.test(lo + i, lo + j) {
+                self.v.swap(lo + i, lo + j);
             }
         }
     }
