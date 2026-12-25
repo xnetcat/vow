@@ -391,7 +391,7 @@ fn vec.whole(ghost T: Own, ref v: vec.Vec(T)) -> ref vec.Part(T) { vec.Part.part
 
 fn vec.part_len(ghost T: Own, ref p: vec.Part(T)) -> i64 { p.to - p.from }
 
-// Element `i` of the part.
+// Element `i` of the part: what `p[i]` calls.
 fn vec.part_at(ghost T: Own, ref p: vec.Part(T), i: i64) -> ref T where 0 <= i, i < p.to - p.from {
   match p { part(v, from, to) => v[from + i] }
 }

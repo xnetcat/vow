@@ -196,6 +196,8 @@ struct LoopCtx {
     /// `Checker::frame` when the loop was entered.
     frame: usize,
     mults: Vec<Mult>,
+    /// For each `ref` variable what its first value is a part of: so are the values of all rounds.
+    of: Vec<Vec<usize>>,
     span: Span,
     /// The state after the initial values, which is also the state after the loop.
     snapshot: Vec<Status>,
@@ -286,6 +288,12 @@ enum Task<'a> {
     },
     LoopExit {
         n: usize,
+    },
+    /// The value of a `ref` variable for the next round starts here.
+    Lend(&'a Term),
+    /// After the arguments of a `continue`, of which so many are `ref`.
+    RoundEnd {
+        refs: usize,
     },
     /// The end of a path at `continue` or `break`.
     Jump {
@@ -683,23 +691,28 @@ impl<'a> Checker<'a> {
             }
             Task::LoopEnter { vars, body, span, gives } => {
                 self.depth += 1;
+                let mut of: Vec<Vec<usize>> = vars
+                    .iter()
+                    .filter(|v| v.mult == Mult::Ref)
+                    .map(|_| self.lent_end().into_iter().map(|(l, ..)| l).collect())
+                    .collect();
+                of.reverse();
                 self.loops.push(LoopCtx {
                     depth: self.depth,
                     frame: self.frame,
                     mults: vars.iter().map(|v| v.mult).collect(),
+                    of: of.clone(),
                     span,
                     snapshot: self.status.clone(),
                     snap_reachable: self.reachable,
                     gives,
                 });
+                let mut of = of.into_iter();
                 for v in vars {
-                    let mult = if v.mult == Mult::Ref {
-                        self.internal(v.span, format!("loop variable `{}` has multiplicity `ref`", v.name));
-                        Mult::Ghost
-                    } else {
-                        v.mult
-                    };
-                    self.push_binder(mult, v.name.clone(), v.span, Origin::Named(Some(&v.ty)));
+                    self.push_binder(v.mult, v.name.clone(), v.span, Origin::Named(Some(&v.ty)));
+                    if let (Mult::Ref, Some(b)) = (v.mult, self.binders.last_mut()) {
+                        b.owners = of.next().unwrap_or_default();
+                    }
                 }
                 self.tasks.push(Task::LoopExit { n: vars.len() });
                 self.tasks.push(Task::Eval(body, true));
@@ -715,6 +728,16 @@ impl<'a> Checker<'a> {
                 self.depth -= 1;
                 self.status = ctx.snapshot;
                 self.reachable = ctx.snap_reachable;
+            }
+            Task::Lend(t) => {
+                let at = self.lend(By::Round);
+                self.view(t, At { span: t.span(), ..at });
+            }
+            Task::RoundEnd { refs } => {
+                for i in (0..refs).rev() {
+                    let of = self.loops.last().and_then(|l| l.of.get(i)).cloned().unwrap_or_default();
+                    self.next_is_part(&of);
+                }
             }
             Task::Jump { span, what } => {
                 if self.reachable {
@@ -770,6 +793,7 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 let mults = ctx.mults.clone();
+                let refs = mults.iter().filter(|m| **m == Mult::Ref).count();
                 self.tasks.push(Task::Jump { span: *span, what: "continue" });
                 if mults.len() != args.len() {
                     self.internal(*span, format!("`continue` has {} arguments for {} loop variables", args.len(), mults.len()));
@@ -777,11 +801,8 @@ impl<'a> Checker<'a> {
                         self.tasks.push(Task::Eval(a, false));
                     }
                 } else {
-                    for (a, m) in args.iter().zip(mults).rev() {
-                        if m != Mult::Ghost {
-                            self.tasks.push(Task::Eval(a, false));
-                        }
-                    }
+                    self.tasks.push(Task::RoundEnd { refs });
+                    self.passed_on(args.iter().zip(mults));
                 }
             }
             Term::Break { value, span } => {
@@ -797,6 +818,16 @@ impl<'a> Checker<'a> {
                 });
             }
         }
+    }
+
+    /// The values for the variables of a loop, in this order. The `ref` ones stay lent until the end of all.
+    fn passed_on<I: Iterator<Item = (&'a TermRef, Mult)>>(&mut self, values: I) {
+        let first = self.tasks.len();
+        self.tasks.extend(values.filter(|(_, m)| *m != Mult::Ghost).map(|(t, m)| match m {
+            Mult::Ref => Task::Lend(t),
+            _ => Task::Eval(t, false),
+        }));
+        self.tasks[first..].reverse();
     }
 
     /// Walks a `let`, a match or a loop, whose value is that of the terms at its ends.
@@ -852,11 +883,7 @@ impl<'a> Checker<'a> {
             }
             Term::Loop { vars, body, span, .. } => {
                 self.tasks.push(Task::LoopEnter { vars, body, span: *span, gives: how });
-                for v in vars.iter().rev() {
-                    if v.mult != Mult::Ghost {
-                        self.tasks.push(Task::Eval(&v.init, false));
-                    }
-                }
+                self.passed_on(vars.iter().map(|v| (&v.init, v.mult)));
             }
             _ => self.tasks.push(how.of(t)),
         }

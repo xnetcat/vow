@@ -1372,7 +1372,7 @@ impl<'a> Resolver<'a> {
         for (v, init) in vars.iter().zip(inits) {
             let ty = self.expr(&v.ty);
             self.locals.push(v.name.name.clone());
-            core_vars.push(LoopVar { mult: mult(v.ghost), name: name(&v.name.name), ty, init, span: v.span });
+            core_vars.push(LoopVar { mult: v.mult, name: name(&v.name.name), ty, init, span: v.span });
         }
         self.loops.push(Some(vars.len()));
         let body = self.expr(body);

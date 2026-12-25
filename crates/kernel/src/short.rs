@@ -15,7 +15,7 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{
-    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT,
+    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT, TEXT_PART, VEC_PART,
     STR_EQ,
 };
 use vow_core::rewrite::Slot;
@@ -505,9 +505,14 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the global `name` is a builtin function, not one that a program declares by itself.
-    fn is_builtin_fn(&self, name: &str) -> bool {
-        matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Extern(e)) if e.link == Link::Builtin && e.kind == FnKind::Total)
+    /// Whether the global `name` is a builtin function, not one that a program declares by itself; for a `part`, which
+    /// the library declares, a function.
+    fn is_total(&self, name: &str, part: bool) -> bool {
+        match self.ev.g.get(name).and_then(|g| g.decl.as_deref()) {
+            Some(Decl::Extern(e)) => e.link == Link::Builtin && e.kind == FnKind::Total,
+            Some(Decl::Fn(f)) => part && f.kind == FnKind::Total,
+            _ => false,
+        }
     }
 
     /// `a`, elaborated, with its type, the function that `table` has for the type and the number of
@@ -528,7 +533,7 @@ impl Checker<'_> {
         }
         let found = match &*aty {
             Val::Neu(Head::Global(n), sp) => {
-                table.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len()))
+                table.iter().find(|(t, _)| *t == &**n).filter(|(t, f)| self.is_total(f, [VEC_PART, TEXT_PART].contains(t))).map(|(_, f)| (*f, sp.len()))
             }
             _ => None,
         };

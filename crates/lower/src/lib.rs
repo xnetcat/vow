@@ -514,8 +514,8 @@ struct DataInst {
 /// The loop whose body is being lowered.
 struct LoopCx {
     func: FuncId,
-    /// Per loop variable, whether it exists at run time, and its representation.
-    vars: Vec<(bool, Rt)>,
+    /// Per loop variable, how it takes its values, and its representation.
+    vars: Vec<(Mult, Rt)>,
     /// The function's parameters that pass the captured variables along.
     captured: Vec<LocalId>,
     /// Whether what a `break` gives is a part of something else.
@@ -2168,7 +2168,7 @@ impl<'e> Lowerer<'e> {
             let vspan = cx.span_or(v.span);
             let runtime = v.mult != Mult::Ghost;
             let rt = if runtime { self.rt_of(&entries, &v.ty, vspan, &format!("loop variable `{}`", v.name))? } else { None };
-            var_info.push((runtime, rt));
+            var_info.push((v.mult, rt));
             entries.push(Entry::new(&v.name, &v.ty, Def::Abstract, Slot::Erased));
         }
         // The initial values, in the scope outside the loop, left to right.
@@ -2184,7 +2184,7 @@ impl<'e> Lowerer<'e> {
         cx: &mut Cx,
         vars: &[vow_core::LoopVar],
         (body, lent): (&TermRef, bool),
-        var_info: Vec<(bool, Rt)>,
+        var_info: Vec<(Mult, Rt)>,
         ret_rt: Rt,
         span: Span,
         mut inits: Vec<Expr>,
@@ -2202,7 +2202,7 @@ impl<'e> Lowerer<'e> {
         let id = self.fns.reserve();
         cx.loops += 1;
         let name = format!("{}.loop{}", cx.name, cx.loops);
-        let mut locals: Vec<Ty> = var_info.iter().filter(|(r, _)| *r).map(|(_, rt)| ir(*rt)).collect();
+        let mut locals: Vec<Ty> = var_info.iter().filter(|(m, _)| *m != Mult::Ghost).map(|(_, rt)| ir(*rt)).collect();
         let mut inner_entries: Vec<Entry> = cx.entries.iter().map(|e| Entry { slot: Slot::Erased, ..e.clone() }).collect();
         let mut captured_outer = Vec::new();
         let mut captured_inner = Vec::new();
@@ -2217,8 +2217,8 @@ impl<'e> Lowerer<'e> {
             captured_inner.extend(inner);
         }
         let mut next = 0u32;
-        for (v, (runtime, rt)) in vars.iter().zip(&var_info) {
-            let slot = if *runtime {
+        for (v, (mult, rt)) in vars.iter().zip(&var_info) {
+            let slot = if *mult != Mult::Ghost {
                 next += 1;
                 if rt.is_some() {
                     Slot::Local(LocalId(next - 1))
@@ -2356,13 +2356,13 @@ impl<'e> Lowerer<'e> {
     }
 }
 
-/// The position of a loop variable's values: whether it is a runtime variable, and its
-/// representation. The loop's function takes one parameter per runtime variable.
-fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
-    if runtime {
-        ArgPos::Passed(rt)
-    } else {
-        ArgPos::Ghost
+/// The position of a loop variable's values. The loop's function takes one parameter per variable that is not
+/// ghost, also for one whose type is erased.
+fn loop_pos((mult, rt): (Mult, Rt)) -> ArgPos {
+    match mult {
+        Mult::Ghost => ArgPos::Ghost,
+        Mult::Ref => ArgPos::Borrowed(rt),
+        Mult::Many | Mult::Linear => ArgPos::Passed(rt),
     }
 }
 

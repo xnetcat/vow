@@ -23,6 +23,8 @@ const MAX_REPEATED: u64 = 200_000;
 struct Uses {
     read: BTreeSet<u32>,
     consumed: BTreeSet<u32>,
+    /// How the loops around take what a `continue` gives them, the innermost last.
+    rounds: Vec<Vec<Mult>>,
 }
 
 /// An argument: how it is passed, the term, its type and what its parameter is called.
@@ -83,10 +85,17 @@ impl Checker<'_> {
             Term::Lam { body, .. } => self.uses(ctx, body, under(1), false, out),
             Term::EqElim { base, .. } => self.uses(ctx, base, k, place, out),
             Term::Loop { vars, body, .. } => {
-                vars.iter().filter(|v| v.mult != Mult::Ghost).for_each(|v| self.uses(ctx, &v.init, k, false, out));
+                vars.iter().filter(|v| v.mult != Mult::Ghost).for_each(|v| self.uses(ctx, &v.init, k, v.mult == Mult::Ref, out));
+                out.rounds.push(vars.iter().map(|v| v.mult).collect());
                 self.uses(ctx, body, under(vars.len()), place, out);
+                out.rounds.pop();
             }
-            Term::Continue { args, .. } => args.iter().for_each(|a| self.uses(ctx, a, k, false, out)),
+            Term::Continue { args, .. } => {
+                let mults = out.rounds.last().cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    self.uses(ctx, a, k, mults.get(i) == Some(&Mult::Ref), out);
+                }
+            }
             Term::Break { value, .. } => self.uses(ctx, value, k, place, out),
             _ => {}
         }
@@ -183,7 +192,8 @@ impl Checker<'_> {
         let Term::Loop { vars, ret, body: source, span } = t else { return Ok(None) };
         let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
         let (mut ends, mut goes_on) = (BTreeSet::new(), BTreeSet::new());
-        self.paths(ctx, body, (n, lends), Uses::default(), (&mut ends, &mut goes_on));
+        let before = Uses { rounds: vec![vars.iter().map(|v| v.mult).collect()], ..Uses::default() };
+        self.paths(ctx, body, (n, lends), before, (&mut ends, &mut goes_on));
         // What is gone in the next round cannot be carried there: that stays an error.
         // The oldest first: the type of a variable can mention those before it.
         let mut carried: Vec<u32> = ends.iter().rev().filter(|v| !goes_on.contains(v)).copied().collect();

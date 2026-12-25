@@ -67,7 +67,7 @@ A `fn` is pure and always ends: **it has no `for`, no `loop` and calls no `proc`
 | `match c { red => 1, green => 2 }` | `match c { Colour.red => 1, Colour.green => 2 }` | in a pattern without it |
 | `option.Option.none()` | `option.Option.none` | `()` where the type has parameters, |
 | `vec.new(i64)` | `vec.new()` | a type is written where no argument and no annotation says it |
-| `match v[0] { item(name, qty) => qty }` | `let first = v[0]; first.qty` | an owned element is looked at in place, or cloned |
+| `let first = v[0]; first.qty` | `let item(name, qty) = v[0]; Str.drop(name); qty` | an owned element is looked at in place, or cloned |
 | `vec.drain(v, close_item)` | `vec.free_all(v, close_item)` | `free_all` takes a `fn`, `drain` a `proc` |
 | `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
 | `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |

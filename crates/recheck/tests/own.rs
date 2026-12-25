@@ -660,6 +660,35 @@ fn a_function_returns_a_part_of_what_it_borrows() {
 }
 
 #[test]
+fn a_loop_variable_is_a_part_of_the_same_in_every_round() {
+    views(&[
+        ("ok", "proc f(ref l: List) -> i64 { loop (ref r: List = l, n: i64 = 0) -> i64 { match r { nil => break(n), cons(head, tail) => continue(tail, n + length(head)) } } }"),
+        ("ok", "proc f(ref l: List) -> ref Str { loop (ref r: List = l) -> Str { match r { nil => break(\"\"), cons(head, tail) => if length(head) < 3 { break(head) } else { continue(tail) } } } }"),
+        ("ok", "proc f(p: Pair) -> i64 { let n = loop (ref x: Str = p.a, i: i64 = 0) -> i64 { if i < 3 { continue(longer(x, p.b), i + 1) } else { break(length(x)) } }; free(p); n }"),
+        ("ok", "proc f(p: Pair) -> i64 { let n = loop (i: i64 = 0, ref q: Pair = p) -> i64 { if i < 3 { continue(i + 1, Pair.pair(q.b, q.a)) } else { break(length(q.a)) } }; free(p); n }"),
+        ("ok", "proc f(ref a: Str, ref b: Str) -> ref(a) Str { loop (ref x: Str = a, ref y: Str = b) -> Str { if length(y) < length(x) { continue(\"\", y) } else { break(x) } } }"),
+        // Of something else.
+        ("E2560", "proc f(ref a: Str, ref b: Str) -> i64 { loop (ref x: Str = a) -> i64 { if length(x) < 3 { continue(b) } else { break(0) } } }"),
+        ("E2560", "proc f(ref a: Str, ref b: Str) -> i64 { loop (ref x: Str = a, ref y: Str = b) -> i64 { if length(x) < 3 { continue(y, x) } else { break(0) } } }"),
+        ("E2560", "proc f(ref a: Str, ref b: Str) -> ref(a) Str { loop (ref x: Str = b) -> Str { break(x) } }"),
+        // Of a value of the round, or one that goes on.
+        ("E2560", "proc f(p: Pair) -> i64 { loop (ref x: Str = \"\", q: Pair = p) -> i64 { if length(x) < 1 { continue(q.a, q) } else { free(q); break(0) } } }"),
+        ("E4100", "proc f(p: Pair) -> i64 { loop (ref x: Str = \"\", q: Pair = p) -> i64 { let y = q.a; if length(x) < 1 { free(q); continue(y, new(1)) } else { free(q); break(0) } } }"),
+        // Together with its owner.
+        ("E4105", "proc f(p: Pair) -> i64 { loop (ref x: Str = p.a, q: Pair = p) -> i64 { free(q); break(0) } }"),
+        ("E4100", "proc f(p: Pair) -> i64 { loop (q: Pair = p, ref x: Str = p.a) -> i64 { free(q); break(0) } }"),
+        ("E4106", "proc f(p: Pair) -> i64 { loop (ref x: Str = p.a) -> i64 { free(p); if length(\"\") < 1 { continue(\"\") } else { break(0) } } }"),
+        // Given away, or new.
+        ("E4103", "proc f(ref p: Pair) -> i64 { loop (ref x: Str = p.a) -> i64 { Str.drop(x); break(0) } }"),
+        ("E4103", "proc f(ref p: Pair) -> Str { loop (ref x: Str = p.a) -> Str { break(x) } }"),
+        ("E4104", "proc f(n: i64) -> i64 { loop (ref x: Str = Str.from_i64(n)) -> i64 { break(0) } }"),
+        ("E4104", "proc f(n: i64) -> i64 { loop (ref x: Str = \"\") -> i64 { if length(x) < 1 { continue(Str.from_i64(n)) } else { break(0) } } }"),
+        ("E2560", "proc f(ref a: Str) -> i64 { loop (ref l: List = List.nil, i: i64 = 0) -> i64 { if i < 3 { continue(List.cons(a, l), i + 1) } else { break(0) } } }"),
+        ("E4100", "proc f(p: Pair) -> i64 { let x = loop (ref x: Str = p.a) -> Str { break(x) }; free(p); length(x) }"),
+    ]);
+}
+
+#[test]
 fn a_view_does_not_outlive_what_it_is_a_part_of() {
     views(&[
         ("E4100", "fn f(p: Pair) -> i64 { let x = first(p); free(p); length(x) }"),

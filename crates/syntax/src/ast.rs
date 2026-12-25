@@ -415,7 +415,8 @@ pub struct Arm {
 /// `ghost? name: ty = init`.
 #[derive(Clone, Debug)]
 pub struct LoopVar {
-    pub ghost: bool,
+    /// `Ghost`, `Many`, or `Ref` for one that is a view.
+    pub mult: Mult,
     pub name: Ident,
     pub ty: Expr,
     pub init: Expr,

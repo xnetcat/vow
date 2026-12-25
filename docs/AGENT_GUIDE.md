@@ -72,7 +72,7 @@ proc main() {                               // or `proc main() -> i64`, for anot
 | `Colour.green` | `Colour.green()` | and none where it has not |
 | `vec.new(i64)` | `vec.new()` | a type is written where no argument and no annotation says it |
 | `vec.push(v, 1)` | `vec.push(i64, v)` | leave out all types or none |
-| `match v[0] { item(name, qty) => qty }` | `let first = v[0]; first.qty` | an owned element is looked at in place, or cloned |
+| `let first = v[0]; first.qty` | `let item(name, qty) = v[0]; Str.drop(name); qty` | an owned element is looked at in place, or cloned |
 | `vec.drain(v, close_item)` | `vec.free_all(v, close_item)` | `free_all` takes a `fn`, `drain` a `proc` |
 | `fn(x: i64) => x + 1` | `(x: i64) => x + 1` | `proc(x: i64) => e` when `e` has effects |
 | `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
@@ -754,7 +754,7 @@ fn text.lower_byte(b: i64) -> i64
 fn vec.new(ghost T: Own) -> vec.Vec(T)
 fn vec.len(ghost T: Own, ref v: vec.Vec(T)) -> i64
 fn vec.push(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T)
-fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> T where 0 <= i, i < vec.len(v)  // write `v[i]`
+fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> ref T where 0 <= i, i < vec.len(v)  // write `v[i]`
 fn vec.set(ghost T: Type, v: vec.Vec(T), i: i64, x: T) -> vec.Vec(T) where 0 <= i, i < vec.len(v)
 fn vec.pop(ghost T: Own, v: vec.Vec(T)) -> vec.Taken(T) where 0 < vec.len(v)
 type vec.Taken(T: Own) : Own { taken(rest: vec.Vec(T), value: T) }

@@ -1189,8 +1189,8 @@ where
         // The number of arguments before the array.
         let before = match &**name {
             "Array.get" => 2,
-            "vec.at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
-            "Str.byte" => 0,
+            "vec.at" | "vec.part_at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
+            "Str.byte" | "text.part_at" => 0,
             _ => return false,
         };
         let [of, at, facts @ ..] = args.get(before..).unwrap_or_default() else { return false };

@@ -7,7 +7,8 @@
 //!   its result, too;
 //! - the variables of a `let` and of a borrowing match have them for as long as they are in scope: no use of
 //!   such a variable comes after an anchor was consumed;
-//! - what a function `-> ref T` gives has only the parameters named there.
+//! - what a function `-> ref T` gives has only the parameters named there;
+//! - a `ref` variable of a loop has those of its first value, and its value for the next round no others.
 //!
 //! Neither a view nor what it is put together from is evaluated in a consuming position. An anchor is in scope
 //! for longer than the view: this is asked at the end of every scope.
@@ -24,6 +25,8 @@ pub(crate) enum By {
     Match,
     Let,
     Result,
+    /// A `ref` variable of a loop.
+    Round,
 }
 
 /// Where a view stands.
@@ -162,6 +165,15 @@ impl<'a> Checker<'a> {
         lent.anchors = stay;
         for (level, span, _) in leave {
             self.not_there(level, span, "which ends with this block");
+        }
+    }
+
+    /// Checks that the value of a `ref` variable in the next round is a part of what the first one is a part of.
+    pub(crate) fn next_is_part(&mut self, of: &[usize]) {
+        for (level, span, _) in self.lent_end() {
+            if !of.contains(&level) {
+                self.not_there(level, span, "and the first value of this loop variable is not");
+            }
         }
     }
 

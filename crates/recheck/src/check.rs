@@ -81,6 +81,15 @@ fn ghost_if(m: Mult, mode: Mode) -> Mode {
     }
 }
 
+/// Where the value for a loop variable stands.
+fn looked_at(m: Mult) -> Pos {
+    if m == Mult::Ref {
+        Pos::Place
+    } else {
+        Pos::Other
+    }
+}
+
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
         Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0 }
@@ -110,7 +119,7 @@ impl<'g> Checker<'g> {
         let linear = sort == Sort::Own;
         match m {
             Mult::Ghost => Ok(()),
-            Mult::Ref if !allow_ref => err(E_REF, span, "`ref` on a binder that is not a function parameter"),
+            Mult::Ref if !allow_ref => err(E_REF, span, "`ref` on a binder that is not a parameter or a loop variable"),
             Mult::Ref if !linear => err(E_REF, span, "a `ref` parameter must have a linear type"),
             Mult::Ref => Ok(()),
             Mult::Linear if !linear && sort != Sort::Type(0) => err(E_MULT_SORT, span, "a `linear` binder whose type is not linear"),
@@ -684,7 +693,7 @@ impl<'g> Checker<'g> {
         let r = (|| {
             for v in vars {
                 let s = self.check_type(ctx, &v.ty)?;
-                self.binder_ok(v.mult, s, false, v.span)?;
+                self.binder_ok(v.mult, s, true, v.span)?;
                 ctx.push(v.name.clone(), v.ty.clone(), v.mult);
             }
             Ok(())
@@ -696,7 +705,7 @@ impl<'g> Checker<'g> {
         let inits: Vec<TermRef> = vars.iter().map(|v| v.init.clone()).collect();
         for (i, v) in vars.iter().enumerate() {
             let goal = self.m.rebind(&v.ty, &inits[..i], 0)?;
-            self.check(ctx, &v.init, &goal, ghost_if(v.mult, mode), Pos::Other)?;
+            self.check(ctx, &v.init, &goal, ghost_if(v.mult, mode), looked_at(v.mult))?;
         }
         for v in vars {
             ctx.push(v.name.clone(), v.ty.clone(), v.mult);
@@ -736,7 +745,7 @@ impl<'g> Checker<'g> {
                 }
                 for (i, a) in args.iter().enumerate() {
                     let goal = self.m.rebind(&tys[i], &args[..i], lift)?;
-                    self.check(ctx, a, &goal, ghost_if(mults[i], mode), Pos::Other)?;
+                    self.check(ctx, a, &goal, ghost_if(mults[i], mode), looked_at(mults[i]))?;
                 }
                 Ok(())
             }

@@ -905,7 +905,7 @@ impl Completer<'_> {
                 }
                 let facts = {
                     let list: Vec<_> =
-                        vars.iter().map(|v| (if v.ghost { Mult::Ghost } else { Mult::Many }, v.name.name.as_str(), &v.ty)).collect();
+                        vars.iter().map(|v| (v.mult, v.name.name.as_str(), &v.ty)).collect();
                     let shadowed = |n: &str| self.locals.get(..mark).is_some_and(|l| l.iter().any(|x| x.name == n));
                     let shadowed = [SPECIAL_EQ, BOOL, I64].into_iter().any(shadowed);
                     // What is written as a condition is one whatever those names are.

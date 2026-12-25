@@ -129,6 +129,8 @@ type Anchors = Vec<u32>;
 /// A loop around a term.
 struct Round<'a> {
     vars: &'a [LoopVar],
+    /// For each `ref` variable the anchors of its first value, which are those of its value in every round.
+    of: Rc<[Anchors]>,
     /// How many variables are in scope outside.
     outside: usize,
     /// For a loop whose value is lent: the anchors of what a `break` gives.
@@ -382,13 +384,16 @@ impl<'g, 'a> Owner<'g, 'a> {
             Term::Match { .. } => self.arms(t, false).map(|(uses, _)| uses),
             Term::Loop { .. } => self.rounds(t, false).map(|(uses, _)| uses),
             Term::Continue { args, span } => {
-                let Some((vars, outside)) = self.loops.last().map(|l| (l.vars, l.outside)) else { return self.confused(*span) };
+                let Some((vars, of, outside)) = self.loops.last().map(|l| (l.vars, l.of.clone(), l.outside)) else {
+                    return self.confused(*span);
+                };
                 let vals: Vec<&TermRef> = args.iter().collect();
                 self.round_hides(vars, &vals, level(self.scope.len() - outside), *span)?;
-                let mut uses = Uses::default();
-                for (a, v) in args.iter().zip(vars) {
-                    if v.mult != Mult::Ghost {
-                        uses = self.after(uses, a)?;
+                let (uses, parts) = self.passed_on(args.iter().zip(vars.iter().map(|v| v.mult)))?;
+                for (now, first) in parts.iter().zip(of.iter()) {
+                    if let Some(l) = now.iter().find(|l| !first.contains(l)) {
+                        let msg = format!("a loop variable becomes a part of `{}`, and its first value is not one", self.name(*l));
+                        return self.refuse(E_OWN_VIEW, *span, msg);
                     }
                 }
                 Ok(uses)
@@ -422,6 +427,29 @@ impl<'g, 'a> Owner<'g, 'a> {
         }
         let next = self.value(t)?;
         self.then(first, next)
+    }
+
+    /// The values for the variables of a loop, one after the other. For each `ref` one the anchors: they are there
+    /// when all values are, and no other of the values consumes one.
+    fn passed_on(&mut self, values: impl Iterator<Item = (&'a TermRef, Mult)>) -> R<(Uses, Vec<Anchors>)> {
+        let mut uses = Uses::default();
+        let mut parts = Vec::new();
+        for (t, mult) in values.filter(|(_, m)| *m != Mult::Ghost) {
+            if uses.never {
+                break;
+            }
+            let (next, anchors) = self.end(t, mult == Mult::Ref)?;
+            uses = self.then(uses, next)?;
+            if mult == Mult::Ref {
+                parts.push(anchors);
+            }
+        }
+        for l in parts.iter().flatten() {
+            if let Some(at) = uses.of.iter().find(|(o, _)| o == l).and_then(|(_, u)| u.consumed) {
+                return self.refuse(E_OWN_SHARED, at, format!("`{}` is consumed, and a loop variable is a part of it", self.name(*l)));
+            }
+        }
+        Ok((uses, parts))
     }
 
     /// The lambda `t`: what it borrows from around it. It must not consume anything there, for it may
@@ -905,17 +933,18 @@ impl<'g, 'a> Owner<'g, 'a> {
         let Term::Loop { vars, body, span, .. } = &**t else { return self.confused(t.span()) };
         let inits: Vec<&TermRef> = vars.iter().map(|v| &v.init).collect();
         self.round_hides(vars, &inits, 0, *span)?;
-        let mut before = Uses::default();
-        for v in vars.iter().filter(|v| v.mult != Mult::Ghost) {
-            before = self.after(before, &v.init)?;
-        }
+        let (before, of) = self.passed_on(vars.iter().map(|v| (&v.init, v.mult)))?;
         if before.never {
             return Ok((before, Anchors::new()));
         }
+        let mut parts = of.iter();
         for v in vars {
             self.bind(&v.name, v.mult, Ty::Known(&v.ty), v.span);
+            if let (Mult::Ref, Some(b)) = (v.mult, self.scope.last_mut()) {
+                b.owns = Owns::Part(parts.next().cloned().unwrap_or_default().into());
+            }
         }
-        self.loops.push(Round { vars, outside: self.scope.len() - vars.len(), gives: lent.then(Anchors::new) });
+        self.loops.push(Round { vars, of: of.into(), outside: self.scope.len() - vars.len(), gives: lent.then(Anchors::new) });
         let mut uses = self.value(body)?;
         let anchors = self.loops.pop().and_then(|l| l.gives).unwrap_or_default();
         self.close(vars.len(), &mut uses, &anchors)?;

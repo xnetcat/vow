@@ -177,6 +177,66 @@ proc main() -> i64 {
     );
 }
 
+/// A view that is a variable of a loop: the rest of a list, of a vector, of a text.
+#[test]
+fn a_loop_walks_along_a_view() {
+    prints(
+        r##"
+proc count(ref l: List) -> i64 {
+  loop (ref rest: List = l, n: i64 = 0) -> i64 {
+    match rest { nil => break(n), cons(head, tail) => continue(tail, n + Str.len(head)) }
+  }
+}
+proc nth(ref l: List, n: i64) -> ref Str {
+  loop (ref rest: List = l, i: i64 = n) -> Str {
+    match rest { nil => break("end"), cons(head, tail) => if i <= 0 { break(head) } else { continue(tail, i - 1) } }
+  }
+}
+proc longest(ref v: vec.Vec(Str), ref other: Str) -> ref Str {
+  for i in 0..vec.len(v) with ref best: Str = longer(other, if vec.len(v) > 0 { v[0] } else { "" }) { longer(best, v[i]) }
+}
+proc words(ref s: Str) -> i64 {
+  loop (ref p: text.Part = text.whole(s), n: i64 = 0) -> i64 {
+    if text.part_len(p) <= 0 { break(n) }
+    else { continue(text.part_of(p, 1, text.part_len(p)), if text.part_byte(p, 0) == ' ' { n + 1 } else { n }) }
+  }
+}
+proc swaps(ref p: Pair) -> Unit {
+  loop (i: i64 = 0, ref q: Pair = p) -> Unit {
+    if i < 3 { io.print_str(q.a); continue(i + 1, Pair.pair(q.b, q.a)) } else { break(Unit.unit) }
+  }
+}
+fn list_free(l: List) -> Unit { match l { nil => Unit.unit, cons(head, tail) => { Str.drop(head); list_free(tail) } } }
+proc main() -> i64 {
+  let l = List.cons(Str.clone("abc"), List.cons(Str.clone("de"), List.nil));
+  io.print_i64(count(l));
+  io.print_str(nth(l, 1));
+  io.print_str(nth(l, 5));
+  list_free(l);
+  let v = vec.push(vec.push(vec.new(Str), Str.clone("long")), Str.clone("longer"));
+  let s = Str.clone("one two three");
+  io.print_str(longest(v, "x"));
+  io.print_str(longest(v, s));
+  io.print_i64(words(s));
+  vec.free_all(v, Str.drop);
+  Str.drop(s);
+  let p = new();
+  swaps(p);
+  free(p);
+  let m = Str.clone("m");
+  let n = loop (ref x: Str = m, i: i64 = 0, own: Str = Str.clone("mm")) -> i64 {
+    if i < 3 { continue(longer(x, "const"), i + 1, Str.concat(own, x)) }
+    else { let n = Str.len(own) + Str.len(x); Str.drop(own); break(n) }
+  };
+  Str.drop(m);
+  io.print_i64(n);
+  0
+}
+"##,
+        "5 de end longer one two three 2 a b a 18",
+    );
+}
+
 /// Each line is a program that would read memory that was freed, free it twice or never, or let a caller believe that
 /// something else is borrowed.
 #[test]
@@ -209,6 +269,19 @@ fn f(ref a: Str, ref b: Str) -> ref(a) Str { g(a, b) }"#,
             "E2505",
             r#"proc main() -> i64 { let p = new(); let x = first(p); let n = loop (s: Str = x) -> i64 { Str.drop(s); break(0) }; free(p); n }"#,
         ),
+        // A variable of a loop is a part of the same in every round.
+        ("E2553", r#"proc main() -> i64 { let p = new(); let n = loop (ref x: Str = "") -> i64 { if length(x) < 1 { continue(p.a) } else { break(0) } }; free(p); n }"#),
+        ("E2510", r#"proc main() -> i64 { loop (ref x: Str = "", i: i64 = 0) -> i64 { let p = new(); let y = p.a; free(p); continue(y, i) } }"#),
+        ("E2553", r#"proc f(ref a: Str, ref b: Str) -> ref(a) Str { loop (ref x: Str = a) -> Str { if length(x) < 1 { continue(b) } else { break(x) } } }"#),
+        ("E2553", r#"proc f(ref a: Str, ref b: Str) -> ref(a) Str { loop (ref x: Str = b) -> Str { break(x) } }"#),
+        ("E2507", r#"proc main() -> i64 { let p = new(); loop (ref x: Str = p.a, q: Pair = p) -> i64 { free(q); break(0) } }"#),
+        ("E2501", r#"proc main() -> i64 { let p = new(); loop (q: Pair = p, ref x: Str = p.a) -> i64 { free(q); break(0) } }"#),
+        ("E2505", r#"proc main() -> i64 { let p = new(); let n = loop (ref x: Str = p.a) -> i64 { Str.drop(x); break(0) }; free(p); n }"#),
+        ("E2506", r#"proc main() -> i64 { loop (ref x: Str = Str.clone("a")) -> i64 { break(length(x)) } }"#),
+        ("E2506", r#"proc main() -> i64 { loop (ref x: Str = "a") -> i64 { if length(x) < 3 { continue(Str.concat(Str.clone("a"), x)) } else { break(0) } } }"#),
+        ("E2552", r#"proc f(ref a: Str) -> i64 { loop (ref l: List = List.cons(a, List.nil)) -> i64 { break(0) } }"#),
+        ("E2510", r#"proc main() -> i64 { let p = new(); let x = loop (ref x: Str = p.a) -> Str { break(x) }; free(p); length(x) }"#),
+        ("E2505", r#"proc main() -> i64 { let p = new(); let n = loop (ref x: Str = p.a) -> Str { break(x) }; Str.drop(n); free(p); 0 }"#),
         ("E2505", r#"proc main() -> i64 { let p = new(); let x = first(p); Str.drop(x); free(p); 0 }"#),
         ("E2505", r#"fn steal(ref p: Pair) -> Str { let x = first(p); x }"#),
         (

@@ -73,6 +73,15 @@ pub(crate) enum Pos {
 }
 
 impl Pos {
+    /// Where an argument for a parameter with the multiplicity `m` stands.
+    pub(crate) fn of_arg(m: Mult) -> Pos {
+        if m == Mult::Ref {
+            Pos::Place
+        } else {
+            Pos::Other
+        }
+    }
+
     /// Whether a proc may be called here.
     pub(crate) fn runs(self) -> bool {
         matches!(self, Pos::Stmt | Pos::LetStmt | Pos::LendStmt)
@@ -519,9 +528,9 @@ impl<'g> Checker<'g> {
     pub fn binder_mult(&mut self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<Mult> {
         match m {
             Mult::Ghost => Ok(Mult::Ghost),
-            Mult::Ref if !allow_ref => self.err(E_REF, span, "`ref` is allowed only on a parameter of a function"),
+            Mult::Ref if !allow_ref => self.err(E_REF, span, "`ref` is allowed only on a parameter of a function and on a loop variable"),
             Mult::Ref if sort != Sort::Own => {
-                let d = Diag::new(E_REF, span, "a `ref` parameter must have a linear type");
+                let d = Diag::new(E_REF, span, "what is `ref` must have a linear type");
                 self.diags.push(d.note(
                     "hint: values of this type may be copied, so nothing has to be lent: leave out `ref`; where it is needed, such as for \
                      the state of a page, declare the type as an owned one: `type T : Own { .. }`",
@@ -1583,13 +1592,13 @@ impl<'g> Checker<'g> {
         for v in vars {
             let (te, sort) = self.check_type(&mut inner, &v.ty)?;
             names.push(if &*v.name == "_" { crate::pretty::render(&te, &inner.names).into() } else { v.name.clone() });
-            let m = self.binder_mult(v.mult, sort, false, v.span)?;
+            let m = self.binder_mult(v.mult, sort, true, v.span)?;
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
             if let Term::Auto { .. } = &*v.init {
                 self.argument = names.last().map(|n| Param { of: Of::Start, name: n.clone(), position: out.len() + 1, whole: *span });
             }
-            let ie = self.check(ctx, &v.init, &goal, imode, Pos::Other);
+            let ie = self.check(ctx, &v.init, &goal, imode, Pos::of_arg(m));
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
             }
@@ -1640,14 +1649,17 @@ impl<'g> Checker<'g> {
                     if let (Term::Auto { .. }, Some(name)) = (&**a, frame.names.get(out.len())) {
                         self.argument = Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1, whole: *span });
                     }
-                    let ae = self.check(ctx, a, &g, amode, Pos::Other);
+                    let ae = self.check(ctx, a, &g, amode, Pos::of_arg(*m));
                     if ae.is_err() {
                         self.show_false_fact(ctx, a, &g, &env, te);
                     }
                     self.note_written(ctx, a, &env, te);
                     let ae = self.or_hole(ae, a.span())?;
                     env.push(self.eval(ctx, &ae));
-                    let how = if *m == Mult::Ghost { Mult::Ghost } else { Mult::Many };
+                    let how = match m {
+                        Mult::Ghost | Mult::Ref => *m,
+                        Mult::Many | Mult::Linear => Mult::Many,
+                    };
                     passed.push((how, ae.clone(), g, frame.names.get(out.len()).cloned().unwrap_or_else(|| "_".into())));
                     out.push(ae);
                 }

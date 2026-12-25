@@ -193,7 +193,7 @@ fn every_row_of_write_this_not_that_is_true() {
         ("vec.new(i64)", "import \"std/vec.vow\";\nproc f() { let v = @; vec.drop(v) }".into()),
         ("vec.push(v, 1)", "import \"std/vec.vow\";\nfn f(v: vec.Vec(i64)) -> vec.Vec(i64) { @ }".into()),
         (
-            "match v[0] {",
+            "let first = v[0]; first.qty",
             "import \"std/vec.vow\";\ntype Item : Own { item(name: Str, qty: i64) }\n\
              fn f(ref v: vec.Vec(Item)) -> i64 where 0 < vec.len(v) { @ }"
                 .into(),
@@ -927,7 +927,7 @@ fn the_guide_is_in_the_binary() {
     let start = guide.find("\n## ").expect("a heading") + 1;
     assert_eq!(all.trim_end(), guide[start..].trim_end());
     let codes = explained();
-    assert_eq!(codes.len(), 21);
+    assert_eq!(codes.len(), 23);
     for (code, part) in codes {
         assert_eq!(out(&[&code.to_lowercase()]).trim_end(), part);
         assert!(list.contains(code), "{list}");

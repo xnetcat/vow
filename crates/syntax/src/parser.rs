@@ -2056,7 +2056,7 @@ impl<'a> Parser<'a> {
             Over::Each(of)
         };
         let carried = if self.eat(Tok::With) { Some(self.loop_var()?) } else { None };
-        if let Some(v) = carried.as_ref().filter(|v| v.ghost) {
+        if let Some(v) = carried.as_ref().filter(|v| v.mult == Mult::Ghost) {
             self.diags.push(Diag::new(codes::UNEXPECTED_TOKEN, v.span, "after `with` in a `for`: expected a value, found a `ghost` one"));
         }
         let conditions = self.loop_conditions(start)?;
@@ -2071,7 +2071,7 @@ impl<'a> Parser<'a> {
     /// What a `where` says is true when the loop starts, too.
     fn loop_conditions(&mut self, start: Span) -> P<Vec<LoopVar>> {
         let as_variable = |c: Param| LoopVar {
-            ghost: true,
+            mult: Mult::Ghost,
             name: c.name,
             init: Expr { kind: ExprKind::Auto, span: Span::new(start.file, c.span.end, c.span.end) },
             ty: c.ty,
@@ -2080,14 +2080,12 @@ impl<'a> Parser<'a> {
         Ok(self.conditions()?.into_iter().map(as_variable).collect())
     }
 
-    /// `IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`
+    /// `"ref"? IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`
     /// proves when the loop starts needs no initial value.
     fn loop_var(&mut self) -> P<LoopVar> {
         let start = self.span();
-        if self.at(&Tok::Ref) {
-            self.ref_not_allowed("a loop variable");
-        }
-        let ghost = self.eat(Tok::Ghost);
+        let lent = self.eat(Tok::Ref);
+        let ghost = !lent && self.eat(Tok::Ghost);
         let name = self.ident(if ghost { "a variable name" } else { "a loop variable or `)`" })?;
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.expr()?;
@@ -2097,7 +2095,12 @@ impl<'a> Parser<'a> {
             self.expect(Tok::Assign, "`=` and the initial value")?;
             self.expr()?
         };
-        Ok(LoopVar { ghost, name, ty, init, span: self.since(start) })
+        let mult = match (lent, ghost) {
+            (true, _) => Mult::Ref,
+            (_, true) => Mult::Ghost,
+            _ => Mult::Many,
+        };
+        Ok(LoopVar { mult, name, ty, init, span: self.since(start) })
     }
 
     fn lambda(&mut self) -> P<Expr> {
