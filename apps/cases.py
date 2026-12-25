@@ -18,7 +18,7 @@ The lines of `cases.txt` have fields with tabs between them, in which \\n, \\t, 
     err     LINE             the same for errors
     status  N
 
-Lines that begin with # are comments. A case after `# ours` is about something in which the tool is different on purpose, or that the
+Lines that begin with # are comments. A case after a comment that begins with `# ours` is about something in which the tool is different on purpose, or that the
 other program lacks: what it expects was written by hand and stays. `crates/cli/tests/apps` runs the cases with our tools.
 """
 
@@ -85,10 +85,10 @@ def main():
         i = 0
         while i < len(source):
             fields = source[i].split(b"\t")
-            if fields[0] == b"# ours":
+            if fields[0].startswith(b"# ours"):
                 # Kept as it is, up to the next empty line, comment or case after its own.
                 end = i + 2
-                while end < len(source) and source[end] and source[end].split(b"\t")[0] not in (b"run", b"# ours"):
+                while end < len(source) and source[end] and not source[end].startswith((b"run\t", b"# ours")):
                     end += 1
                 out += source[i:end]
                 i = end
@@ -125,4 +125,5 @@ def main():
         f.write(b"\n".join(out))
 
 
-main()
+if __name__ == "__main__":
+    main()
