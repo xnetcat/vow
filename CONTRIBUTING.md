@@ -117,8 +117,8 @@ in `std/`. If it has to be a builtin:
 
 ## Changes
 
-Keep a pull request to one thing, say what you ran, and add a line to
-[`CHANGELOG.md`](CHANGELOG.md) when users notice the change. A new keyword or operator also goes
+Keep a pull request to one thing, say what you ran, and describe what users notice in
+[`changes/BRANCH.md`](changes/README.md). A new keyword or operator also goes
 into the grammar in [`editors/`](editors/README.md); a test says so.
 
 Contributions are under the same terms as the project,
