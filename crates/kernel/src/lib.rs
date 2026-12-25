@@ -33,6 +33,7 @@ mod place;
 mod pretty;
 mod procs;
 mod proofs;
+mod refine;
 mod rest;
 mod returned;
 mod search;
@@ -42,6 +43,8 @@ mod stack;
 mod structural;
 mod suggest;
 mod term_util;
+mod update;
+mod uses;
 mod value;
 
 use std::cell::RefCell;

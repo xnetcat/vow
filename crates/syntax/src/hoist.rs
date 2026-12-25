@@ -31,7 +31,7 @@
 //! when the value of the loop is that of the function, or has a `?` itself. Elsewhere it is `E1058`.
 
 use crate::ast::*;
-use crate::{codes, services, Globals, Vis};
+use crate::{codes, services, short, Globals, Vis};
 use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::{passing, Diag, FnKind, Span};
 
@@ -383,8 +383,8 @@ impl<'a> Hoister<'a> {
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
-            // `services` has replaced it.
-            ExprKind::Provide(_) => {}
+            // `services` and `implied` have replaced them.
+            ExprKind::Provide(_) | ExprKind::Short(_) => {}
             ExprKind::Pi { binder, dom, cod } => {
                 self.forbid(dom, ctx);
                 let name = binder.as_ref().map_or("_", |(_, id)| id.name.as_str());
@@ -671,13 +671,14 @@ impl<'a> Hoister<'a> {
                 self.pass_on(result, None, value, at, span, out);
                 return of;
             }
-            // Only ever the body of an arm, a branch or a lambda, so nothing is moved out of it.
+            // Nothing is moved out of it: the names mean something else there.
             ExprKind::Rename { names, body } => {
+                let before = self.effects;
                 let mark = self.scope.len();
                 self.bind_aliases(&names);
                 let body = Box::new(self.seq_point(*body, pos == Pos::Tail));
                 self.scope.truncate(mark);
-                ExprKind::Rename { names, body }
+                return self.finish_container(ExprKind::Rename { names, body }, span, before, out, pos);
             }
             kind @ ExprKind::Pi { .. } => {
                 let e = Expr { kind, span };
@@ -711,13 +712,22 @@ impl<'a> Hoister<'a> {
                     _ => return e,
                 }
             }
+            ExprKind::Block(b) if short::is_before(&b) => {
+                for s in b.stmts {
+                    let Stmt::Let { ghost, name, ty, val, span } = s else { continue };
+                    let val = self.expr(val, out, Pos::Inner);
+                    self.bind_let(&name, ty.as_ref(), &val);
+                    out.push(Stmt::Let { ghost, name, ty, val, span });
+                }
+                return self.expr(*b.tail, out, pos);
+            }
             ExprKind::Block(b) => {
                 let before = self.effects;
                 let kind = ExprKind::Block(self.block(b, pos == Pos::Tail));
                 return self.finish_container(kind, span, before, out, pos);
             }
             ExprKind::Match(m) => {
-                let Match { scrut, as_name, with_name, returns, arms } = *m;
+                let Match { lent, scrut, as_name, with_name, returns, arms } = *m;
                 let scrut = self.expr(scrut, out, Pos::Inner);
                 if let Some(r) = &returns {
                     let name = as_name.as_ref().map_or("_", |id| id.name.as_str());
@@ -737,7 +747,7 @@ impl<'a> Hoister<'a> {
                         Arm { body, ..arm }
                     })
                     .collect();
-                let kind = ExprKind::Match(Box::new(Match { scrut, as_name, with_name, returns, arms }));
+                let kind = ExprKind::Match(Box::new(Match { lent, scrut, as_name, with_name, returns, arms }));
                 return self.finish_container(kind, span, before, out, pos);
             }
             ExprKind::If { cond, with_name, then_, else_ } => {
@@ -1023,8 +1033,10 @@ fn finish(mut stmts: Vec<Stmt>, mut tail: Expr, exit: Exit) -> Block {
         };
         let arm = |ctor: &str, binders, body| Arm { ctor: Ident { name: ctor.into(), span: at }, binders, body, span: at };
         let arms = vec![arm(passing::SUCCESS, vec![name], body), arm(passing::FAILURE, Vec::new(), failure)];
-        tail =
-            Expr { kind: ExprKind::Match(Box::new(Match { scrut: value, as_name: None, with_name: None, returns: None, arms })), span: at };
+        tail = Expr {
+            kind: ExprKind::Match(Box::new(Match { lent: false, scrut: value, as_name: None, with_name: None, returns: None, arms })),
+            span: at,
+        };
     }
     rest.reverse();
     Block { stmts: rest, tail: Box::new(tail) }

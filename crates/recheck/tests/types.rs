@@ -532,7 +532,7 @@ fn nothing_comes_out_of_a_handle_in_the_logic() {
         ("fn f(ghost A: Own, s: chan.Sender(A)) -> chan.Receiver(A) { s }", "E2002"),
         ("fn f(ghost a: chan.Sender(i64), ghost b: chan.Sender(i64)) -> Eq(chan.Sender(i64), a, b) { refl(chan.Sender(i64), a) }", "E2002"),
         ("fn f(ghost a: chan.Sender(i64), ghost b: chan.Sender(i64)) -> Eq(chan.Sender(i64), a, b) { auto }", "E2034"),
-        ("fn f(ref a: chan.Sender(i64), ref b: chan.Sender(i64)) -> Bool { a == b }", "E2002"),
+        ("fn f(ref a: chan.Sender(i64), ref b: chan.Sender(i64)) -> Bool { a == b }", "E1100"),
         // A handle of such a type is linear as ever.
         ("type C { c(f: fun.Proc(C, i64)) }", "E2028"),
         ("fn f(b: Bad) -> Unit { Unit.unit }", "E2503"),

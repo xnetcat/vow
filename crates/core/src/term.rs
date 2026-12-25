@@ -107,6 +107,8 @@ pub enum Form {
     /// [`Form::Show`] for a value that was computed for this and that nothing else has: a call of a
     /// proc, which the parser moved before the text. It is used up, not lent.
     Take { floats: bool },
+    /// `a == b`: `i64.eq`, `Str.eq` or the `T.eq` of another type, by the type of `a`.
+    Equal,
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).

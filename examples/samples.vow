@@ -27,14 +27,9 @@ proc tone(step: i64, limit: i64) -> I16s(48000) {
 
 // a[i] = clip(a[i] * gain / 256 + b[i])
 proc mix(a: I16s(48000), ref b: I16s(48000), gain: i64) -> I16s(48000) {
-  loop (i: i64 = 0, out: I16s(48000) = a) -> I16s(48000) where 0 <= i {
-    if i < 48000 {
-      let x = i64.shr_s(out[i] * gain, 8) + b[i];
-      let mk(v) = clip(x);
-      continue(i + 1, I16s.set(out, i, v))
-    } else {
-      break(out)
-    }
+  for i in 0..48000 with out: I16s(48000) = a {
+    let mk(v) = clip(i64.shr_s(out[i] * gain, 8) + b[i]);
+    I16s.set(out, i, v)
   }
 }
 

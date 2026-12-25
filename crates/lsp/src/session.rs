@@ -178,7 +178,16 @@ impl Session {
                 names: self.names(&f.text),
             });
         }
-        View { files, primitives: self.primitives.clone(), root: all.len() }
+        let mut view = View { files, primitives: self.primitives.clone(), root: all.len() };
+        // A name alone as a last arm is a constructor when another file declares it.
+        for f in 0..view.files.len() {
+            let names = view.files[f].names.clone();
+            let taken: HashSet<String> = names.wholes.iter().filter(|n| view.global(f, n).is_some()).cloned().collect();
+            if !taken.is_empty() {
+                view.files[f].names = Rc::new(Names::beside(names.text.clone(), &taken));
+            }
+        }
+        view
     }
 
     /// The program of the open file `path`.
@@ -321,7 +330,7 @@ impl Session {
         let Some(binder) = view.binder(target) else { return Ok(None) };
         let written = &names.text[found.at.clone()];
         // The type at a use can be more special than that of the declaration.
-        if let Some((u, part)) = names.use_at(at) {
+        if let Some((u, part)) = names.use_at(at).filter(|(u, _)| !matches!(u.kind, UseKind::Changed { .. })) {
             let step = if u.kind == UseKind::Field { 0 } else { part };
             let look = self.look(path, u.at(), stop)?;
             let ty = look.and_then(|l| if u.kind == UseKind::Field { l.types.last().cloned() } else { l.types.get(step).cloned() });

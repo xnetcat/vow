@@ -131,20 +131,18 @@ import "std/option.vow";
 fn nothing() -> option.Option(i64) { option.Option.none() }
 ```
 
-`==` compares numbers. A truth value is its own test, strings have `Str.eq`, and `derive (eq)` writes the comparison of a type:
+`==` compares two values of one type. `'a'` is a number, the byte of the letter, and `"a"` a string:
 
 ```vow-error
 // expect: E2002
-type Colour { red, green }
-
-fn is_red(c: Colour) -> Bool { c == Colour.red }
+fn is_a(ref s: Str) -> Bool { s == 'a' }
 ```
 
 ```vow
-type Colour { red, green } derive (eq)
-
-fn is_red(c: Colour) -> Bool { Colour.eq(c, Colour.red) }
+fn is_a(ref s: Str) -> Bool { s == "a" }
 ```
+
+A type of your own needs `derive (eq)` for it; `E1100` says so.
 
 ## E2011: a recursion that is not seen to end
 
@@ -422,13 +420,14 @@ The body runs many times, and the value is there once.
 
 ```vow-error
 // expect: E2508
-proc dots(n: i64) -> Str {
-  let out = "";
-  loop (i: i64 = 0) -> Str { if i < n { continue(i + 1) } else { break(Str.push(out, '.')) } }
+proc dots(n: i64) {
+  let dot = ".";
+  for i in 0..n { std.print(dot) }
 }
 ```
 
-What changes, or is used up at the end, is a variable of the loop:
+`std.print` frees what it prints. `print(dot)` only looks at it, and `Str.drop(dot)` comes after the loop. What each round changes is a variable of the
+loop:
 
 ```vow
 proc dots(n: i64) -> Str {

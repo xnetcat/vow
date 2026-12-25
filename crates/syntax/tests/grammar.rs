@@ -91,7 +91,10 @@ fn operators() {
     assert_eq!(body(p, "i64", "a + b + c"), "(i64.add (i64.add a@2 b@1) c@0)");
     assert_eq!(body(p, "i64", "a - b - c"), "(i64.sub (i64.sub a@2 b@1) c@0)");
     assert_eq!(body(p, "i64", "a * b * c"), "(i64.mul (i64.mul a@2 b@1) c@0)");
-    assert_eq!(body(p, "Bool", "a == b"), "(i64.eq a@2 b@1)");
+    assert_eq!(body(p, "Bool", "a == 1"), "(i64.eq a@2 1)");
+    assert_eq!(body(p, "Bool", "-a == b"), "(i64.eq (i64.sub 0 a@2) b@1)");
+    // By the type of what is compared.
+    assert_eq!(body(p, "Bool", "a == b"), "(Equal a@2 b@1)");
     assert_eq!(body(p, "Bool", "a < b"), "(i64.lt a@2 b@1)");
     assert_eq!(body(p, "Bool", "a <= b"), "(i64.le a@2 b@1)");
     assert_eq!(body(p, "Bool", "a > b"), "(i64.lt b@1 a@2)");

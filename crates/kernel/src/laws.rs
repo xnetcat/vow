@@ -421,6 +421,8 @@ impl Checker<'_> {
             d = d.note(match &*ctx.names[*l] {
                 "_" => format!("fact: {ty}"),
                 n if is_law(*l) => format!("fact: {n}: {ty}"),
+                // The condition of a refinement type has no name.
+                _ if names[*l].ends_with("._") => format!("fact: {ty}"),
                 _ => format!("fact: {}: {ty}", names[*l]),
             });
         }

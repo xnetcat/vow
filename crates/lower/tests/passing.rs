@@ -427,6 +427,19 @@ fn result_type_unknown() {
     refused("fn f(n: i64) -> i64 { let g = fn(k: i64) => Num.ok(small(k)? + 1); n }", "E2064", &["result type is not known"]);
 }
 
+/// The last round may consume what is outside of the loop. A `?` that leaves an earlier one frees it.
+#[test]
+fn consumed_by_the_last_round() {
+    let out = run("proc f(l: Loud, k: i64) -> Num {
+  loop (i: i64 = k) -> Num {
+    let x = num(i)?;
+    if x < 5 { continue(x * 3) } else { Loud.free(l); break(Num.ok(x)) }
+  }
+}
+proc main() -> i64 { show(f(loud(1), 2)); show(f(loud(2), 4)); show(f(loud(3), 11)); 0 }");
+    assert_eq!(out, "num 2, num 6, free 1, 6, num 4, num 12, free 2, error 12, num 11, free 3, error 11");
+}
+
 /// The mistakes of the program are reported as they are without a `?`: the frees are neither blamed nor do
 /// they hide any.
 #[test]
@@ -440,7 +453,7 @@ fn mistakes_stay_mistakes() {
         ("proc f(l: Loud) -> Num { Loud.free(l); let x = num(1)?; Loud.free(l); Num.ok(x) }", "E2502", "variable: l"),
         ("proc f(s: Str) -> Num { let x = num(1)?; Str.drop(s); let y = num(1)?; Num.ok(Str.len(s)) }", "E2501", "variable: s"),
         // In a loop, whatever is outside of it.
-        ("proc f(l: Loud) -> Num { loop (i: i64 = 0) -> Num { let x = num(i)?; Loud.free(l); break(Num.ok(x)) } }", "E2508", "variable: l"),
+        ("proc f(l: Loud) -> Num { loop (i: i64 = 0) -> Num { let x = num(i)?; Loud.free(l); if x < 3 { continue(x + 1) } else { break(Num.ok(x)) } } }", "E2508", "variable: l"),
         ("proc f(l: Loud) -> Num { loop (i: i64 = 0, l: Loud = l) -> Num { let x = num(i)?; if i < 3 { continue(x, loud(i)) } else { Loud.free(l); break(Num.ok(x)) } } }", "E2503", "variable: l"),
         // Consumed on one of two ways.
         ("proc f(l: Loud, n: i64) -> Num { let x = num(n)?; if n < 3 { Loud.free(l); Num.ok(x) } else { Num.ok(n) } }", "E2504", "variable: l"),
