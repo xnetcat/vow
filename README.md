@@ -185,7 +185,7 @@ lines and test modules.
 | `crates/linear`, ownership | 1,285 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, with no law about them | a signature that promises more than the code does |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,372 lines | in a program that calls C, or in a library: read or write anywhere |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,442 lines | in a program that calls C, or in a library: read or write anywhere |
 
 A program that calls C ([`docs/FFI.md`](docs/FFI.md)) also trusts every `extern "C"` declaration, which `vow check` lists, and the library behind it: a mistake in one of them can
 read or write anywhere, too.

@@ -319,6 +319,28 @@ int main(int argc, char **argv) {
     }
 }
 
+/// Where a process may have little address space, a library takes a part of it, or says that there is not enough.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_with_little_address_space() {
+    let dir = TempDir::new("little");
+    std::fs::write(dir.path("up.vow"), "export fn up.up(s: Str) -> Str { Str.push(s, '!') }").expect("write");
+    let c = "#include \"up.h\"\n#include <stdio.h>\nint main(void) { size_t n = 0; char *s = up_up(\"a\", 1, &n); printf(\"%s %zu\\n\", s, n); }\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let up = emit(&dir, "up.vow", "shared", options);
+        let exe = link(&dir, &dir.path("main.c"), &up, "main");
+        let with = |kib: u32| run_cmd(Command::new("sh").arg("-c").arg(format!("ulimit -v {kib}; exec \"$0\"")).arg(&exe), TIME);
+        for kib in [4 << 20, 1 << 20] {
+            let out = with(kib);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "a! 2\n", ""), "{kib} {options:?}");
+        }
+        let out = with(20 << 10);
+        let good = out.status == Some(0) && out.stdout == "a! 2\n";
+        assert!(good || (out.status, &out.stderr[..]) == (Some(134), "out of memory\n"), "{options:?} {:?} {}", out.status, out.stderr);
+    }
+}
+
 /// A function of a library takes the place of none in the C library, whatever it is called: the threads of the host still
 /// have their locks. In the header no name is one that C has, in the mode of each compiler.
 #[test]
