@@ -120,6 +120,7 @@ const OPTS: Options = Options {
     threads: false,
     small: false,
     stoppable: false,
+    library: None,
 };
 
 /// The target whose programs run here.

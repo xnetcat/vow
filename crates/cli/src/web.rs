@@ -203,7 +203,7 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
         return Err(problems);
     }
     let options = vow_backend::Options { stoppable: true, ..options.clone() };
-    let mut module = crate::emit(checked, &program, Target::Wasm, &options)?;
+    let mut module = crate::emit(checked, program, Target::Wasm, &options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
 }

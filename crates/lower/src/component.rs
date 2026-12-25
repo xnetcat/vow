@@ -150,6 +150,7 @@ impl Lowerer<'_> {
             name: name.into(),
             params: vec![Ty::I64; params.len()],
             ret: if ret.is_empty() { Ty::Unit } else { Ty::I64 },
+            c: None,
         };
         let at = self.imports.iter().position(|i| *i == import).unwrap_or_else(|| {
             self.imports.push(import);

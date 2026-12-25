@@ -24,7 +24,6 @@
 
 use crate::a64low::ArmOp;
 use crate::check::prim_signature;
-use crate::float;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
 use crate::range::calls::Given;
@@ -32,6 +31,7 @@ use crate::simd::lanewise::{self, Lanewise};
 use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
 use crate::BackendError;
+use crate::{float, foreign};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -1681,6 +1681,17 @@ impl Builder<'_> {
             Expr::Bool(b) => vec![Op::I(i64::from(*b))],
             Expr::Unit => vec![],
             Expr::F64(bits) => vec![Op::F(*bits)],
+            Expr::CallImport { import, args } if self.program.imports[import.0 as usize].c.is_some() => {
+                let mut a = Vec::with_capacity(args.len());
+                for arg in args {
+                    a.push(self.one(arg)?);
+                }
+                let func = foreign::first_stub(self.program, self.records) as u32 + import.0;
+                let ty = self.program.imports[import.0 as usize].ret;
+                let rets = self.fresh(ty);
+                self.push(Inst::Call { func, args: a, rets: rets.clone() })?;
+                rets.into_iter().map(Op::V).collect()
+            }
             Expr::CallImport { import, args } => {
                 let mut a = Vec::with_capacity(args.len());
                 for (arg, ty) in args.iter().zip(&self.program.imports[import.0 as usize].params) {

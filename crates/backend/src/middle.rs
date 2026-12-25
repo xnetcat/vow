@@ -7,7 +7,7 @@ use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
 use crate::simd::lanewise::fuse;
 use crate::x86par::Records;
-use crate::{opt, range, same, thin, BackendError};
+use crate::{foreign, opt, range, same, thin, BackendError};
 use vow_ir::{FuncId, Program};
 
 /// The simplified and inlined functions, `None` for those no longer called, and the order
@@ -16,6 +16,8 @@ pub(crate) struct Module {
     pub(crate) funs: Vec<Option<Fun>>,
     pub(crate) order: Vec<usize>,
     pub(crate) effects: Vec<Effects>,
+    /// The functions of C that are called.
+    pub(crate) imports: Vec<usize>,
 }
 
 pub(crate) fn call_sites(f: &Fun, mut g: impl FnMut(u32)) {
@@ -55,6 +57,13 @@ pub(crate) fn middle(
         roots.push(n as u32);
         n += 1;
     }
+    // Functions of C, and those that it calls.
+    let first_stub = n;
+    if foreign::stubs(program) > 0 {
+        funs.extend(program.imports.iter().enumerate().map(|(k, i)| Some(foreign::stand_in(k, i))));
+        roots.extend(program.entries().map(|f| f.0).chain((n..funs.len()).map(|f| f as u32)));
+        n = funs.len();
+    }
     let mut calls = vec![0; n];
     let mut succ: Vec<Vec<u32>> = vec![Vec::new(); n];
     for (i, f) in funs.iter().enumerate() {
@@ -65,6 +74,9 @@ pub(crate) fn middle(
             });
         }
     }
+    for (k, import) in program.imports.iter().enumerate().take(n - first_stub) {
+        succ[first_stub + k].extend(import.c.iter().flat_map(|c| c.entries()).map(|e| e.func.0));
+    }
     let total: usize = funs.iter().flatten().map(Fun::size).sum();
     let mut recursive = vec![false; n];
     let comps = opt::sccs(&succ);
@@ -72,6 +84,8 @@ pub(crate) fn middle(
         let cyclic = comp.len() > 1 || succ[comp[0]].contains(&(comp[0] as u32));
         comp.iter().for_each(|f| recursive[*f] = cyclic);
     }
+    // Nothing takes the place of a call of C.
+    recursive[first_stub..].fill(true);
     let mut is_root = vec![false; n];
     roots.iter().for_each(|f| is_root[*f as usize] = true);
     let mut effects = vec![mopt::ANY_EFFECT; n];
@@ -85,7 +99,7 @@ pub(crate) fn middle(
         in_loop: traits.inline_in_loop,
         roots: is_root,
     };
-    let mut order: Vec<usize> = comps.into_iter().flatten().collect();
+    let mut order: Vec<usize> = comps.into_iter().flatten().filter(|i| *i < first_stub).collect();
     for &i in &order {
         let mut f = funs[i].take().expect("each function is in one component");
         let mut calls = false;
@@ -101,11 +115,15 @@ pub(crate) fn middle(
         inl.sizes[i] = f.size();
         inl.bodies[i] = Some(f);
     }
+    let mut stubs = funs.split_off(first_stub);
     let mut funs = inl.bodies;
     if !traits.small {
         inline_in_cycles(&mut funs, &effects, total);
     }
-    let reached = reached(&funs, &roots);
+    funs.truncate(first_stub);
+    funs.append(&mut stubs);
+    let called: Vec<u32> = roots.iter().copied().filter(|f| (*f as usize) < first_stub).collect();
+    let reached = reached(&funs, &called);
     for (f, r) in funs.iter_mut().zip(&reached) {
         if !r {
             *f = None;
@@ -121,10 +139,13 @@ pub(crate) fn middle(
         for (f, succ) in funs.iter().zip(&mut succ) {
             f.iter().for_each(|f| call_sites(f, |g| succ.push(g)));
         }
-        order = opt::sccs(&succ).into_iter().flatten().collect();
+        order = opt::sccs(&succ).into_iter().flatten().filter(|i| *i < first_stub).collect();
     }
+    // C calls some of them, and nothing is known about what it gives back.
     range::calls::find(&mut funs, &roots, &order);
-    Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects })
+    funs[first_stub..].fill(None);
+    let imports = (0..n - first_stub).filter(|k| kept[first_stub + k]).collect();
+    Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects, imports })
 }
 
 /// What the roots call, themselves or through others.

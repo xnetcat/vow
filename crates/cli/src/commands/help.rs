@@ -43,6 +43,11 @@ const OPTIONS: &[(&str, &str)] = &[
               (docs/WEB.md)",
     ),
     (
+        "--emit",
+        "--emit KIND   not a program, but its `export`s as a library for C, and the header for it (docs/FFI.md):
+              obj (an object file), lib (a static library) or shared (a shared library)",
+    ),
+    (
         "web",
         "--target web  write a directory for a web server: a page written with std/ui.vow as a module, the
               scripts that run it, and index.html, whose title, language (en), style sheet and
@@ -83,11 +88,12 @@ Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader]
+        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader]
+  vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
-        about: "Checks a program and writes an executable, a WebAssembly module or a page.
+        about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "web", "--loader", "--threads", "--small", "--stoppable", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "--emit", "web", "--loader", "--threads", "--small", "--stoppable", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {

@@ -47,7 +47,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
 pub fn import(name: &str) -> Option<Import> {
     let (_, params) = FUNCTIONS.iter().find(|(n, _)| *n == name)?;
     let ret = if name == EXIT { Ty::Unit } else { Ty::I64 };
-    Some(Import { module: MODULE.into(), name: name.into(), params: vec![Ty::I64; params.len()], ret })
+    Some(Import { module: MODULE.into(), name: name.into(), params: vec![Ty::I64; params.len()], ret, c: None })
 }
 
 /// What a name begins with that says the types of a function.

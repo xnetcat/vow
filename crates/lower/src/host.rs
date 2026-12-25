@@ -25,6 +25,7 @@
 //! host name a length that is not that of the array.
 
 use super::*;
+use crate::term::map_terms;
 
 /// The exports by which the host makes and frees a string. No program may export a name that
 /// starts with [`RESERVED`].
@@ -49,9 +50,21 @@ pub struct ExportSig {
     pub name: String,
     /// Each parameter's type, and whether the function only borrows it (`ref`).
     pub params: Vec<(HostType, bool)>,
-    /// The names of these parameters.
-    pub names: Vec<String>,
     pub ret: HostType,
+    /// The name of each parameter.
+    pub names: Vec<String>,
+    /// What has to be true of the arguments (`where`).
+    pub conditions: Vec<Condition>,
+}
+
+/// A condition that the caller of a function has to meet. The host proves nothing, so a function tests the condition before anything else
+/// and ends the program if it is false.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Condition {
+    /// As a program writes it.
+    pub text: String,
+    /// `false`: there is no way to test it while a program runs. The host promises it.
+    pub tested: bool,
 }
 
 /// What the host has to know about the exports of a program to call them.
@@ -125,6 +138,7 @@ impl Lowerer<'_> {
             err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
                 "an export's parameters may be `i64`, `f64`, `Bool`, `Str`, `ref Str` and one value of a linear type (`T` or `ref T`), and its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a value of a linear type (LANGUAGE.md 9.4)",
             )
+            .note("instead of a type with a condition, `type T = i64 where ..`, take the number, with the condition in a `where`, which is tested")
         };
         if &*f.name == "memory" {
             return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
@@ -136,14 +150,24 @@ impl Lowerer<'_> {
             return Err(err(E_EXPORT_NAME, f.span, format!("`export {}`: names that start with `{RESERVED}.` are the runtime's", f.name)));
         }
         let mut entries = Vec::new();
-        let mut params = Vec::new();
+        let (mut params, mut names, mut conditions) = (Vec::new(), Vec::new(), Vec::new());
         let mut handle: Option<&Name> = None;
-        for p in &f.params {
+        for (i, p) in f.params.iter().enumerate() {
             let pspan = param_span(f, p);
             let nf = self.normalize_in(&entries, &p.ty, pspan)?;
             if p.mult == Mult::Ghost {
-                return Err(bad(pspan, format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name)));
+                // Proofs have nothing that could be passed; numbers and types would have.
+                if !self.is_proposition(&nf) {
+                    return Err(bad(pspan, format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name)));
+                }
+                let tested = self.condition(f, i).is_some();
+                let stated = self.with_values(library::truth_of(&p.ty).unwrap_or(&p.ty))?;
+                let shown = pretty(&stated, &f.params[..i].iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+                conditions.push(Condition { text: shown, tested });
+                entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased).bound(p.mult));
+                continue;
             }
+            names.push(p.name.to_string());
             let Some(ty) = self.host_type(&nf) else {
                 return Err(bad(pspan, format!("parameter `{}` has type `{}`", p.name, nf.show())));
             };
@@ -170,8 +194,22 @@ impl Lowerer<'_> {
         if let HostType::Handle(_) = ret {
             self.closed_handle(f, &nf, f.span, "the result")?;
         }
-        let names = f.params.iter().map(|p| p.name.to_string()).collect();
-        Ok(ExportSig { name: f.name.to_string(), params, names, ret })
+        Ok(ExportSig { name: f.name.to_string(), params, ret, names, conditions })
+    }
+
+    /// `t` with the values of the constants in it instead of their names, which the host does not know.
+    fn with_values(&mut self, t: &TermRef) -> LResult<TermRef> {
+        let mut failed = None;
+        let out = map_terms(t, 0, &mut |t, _| {
+            let Term::Global { name, span } = &**t else { return None };
+            let Some(Decl::Fn(d)) = self.env.decl(name) else { return None };
+            let simple = matches!(&*d.ret, Term::Global { name, .. } if [I64, BOOL, F64, STR].contains(&&**name));
+            if !d.constant || !simple {
+                return None;
+            }
+            self.normalize_in(&[], t, *span).map(|nf| nf.term.clone()).map_err(|e| failed = Some(e)).ok()
+        });
+        failed.map_or(Ok(out), Err)
     }
 
     fn closed_handle(&self, f: &FnDecl, nf: &Nf, span: Span, what: &str) -> LResult<()> {
@@ -191,10 +229,17 @@ impl Lowerer<'_> {
     /// runtime that strings need.
     pub(crate) fn exports(&mut self) {
         for f in self.export_decls() {
-            let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
             let made = self.export_sig(&f).and_then(|sig| {
-                let (id, _) = self.func_instance(&f, &cx, &[], f.span)?;
-                let entry = self.host_entry(&sig, id, f.span)?;
+                if let Some(c) = sig.conditions.iter().find(|c| !c.tested) {
+                    return Err(err(
+                        E_EXPORT_PROMISE,
+                        f.span,
+                        format!("`export {}`: nothing can test `{}` while the program runs", f.name, c.text),
+                    )
+                    .note("JavaScript proves nothing, so a condition of an `export` is tested when it is called")
+                    .note("only a library for C (`vow build --emit`) may have such an `export`: there it is a promise of the caller"));
+                }
+                let entry = self.export_entry(&f, &sig, true)?;
                 Ok((sig, entry))
             });
             match made {
@@ -217,10 +262,39 @@ impl Lowerer<'_> {
         }
     }
 
-    /// The function the host calls for the export `sig` of the function `target`.
-    fn host_entry(&mut self, sig: &ExportSig, target: FuncId, span: Span) -> LResult<FuncId> {
+    /// The signatures of all exports; an error goes to the list.
+    pub(crate) fn signatures(&mut self) {
+        for f in self.export_decls() {
+            match self.export_sig(&f) {
+                Ok(sig) => self.interface.exports.push(sig),
+                Err(d) => self.push_diag(d),
+            }
+        }
+    }
+
+    /// The function the host calls for the export `f`, with or without the tests of its conditions.
+    pub(crate) fn export_entry(&mut self, f: &FnDecl, sig: &ExportSig, tests: bool) -> LResult<FuncId> {
+        let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
+        let (target, _) = self.func_instance(f, &cx, &[], f.span)?;
+        let mut tested = Vec::new();
+        for i in (0..f.params.len()).filter(|i| tests && f.params[*i].mult == Mult::Ghost) {
+            if let Some(test) = self.condition(f, i) {
+                let before = test.params.iter().filter(|p| p.mult != Mult::Ghost).count();
+                tested.push((self.condition_function(&test)?, before));
+            }
+        }
+        self.host_entry(sig, target, &tested, f.span)
+    }
+
+    fn is_proposition(&self, nf: &Nf) -> bool {
+        ends_in_eq(&nf.term)
+    }
+
+    /// The function the host calls for the export `sig` of the function `target`. `tests`: functions that say whether the
+    /// arguments are allowed, each with how many of them it takes.
+    fn host_entry(&mut self, sig: &ExportSig, target: FuncId, tests: &[(FuncId, usize)], span: Span) -> LResult<FuncId> {
         let plain = |t: &HostType| !matches!(t, HostType::Handle(_));
-        if plain(&sig.ret) && sig.params.iter().all(|(t, borrowed)| plain(t) && !(*borrowed && *t == HostType::Str)) {
+        if tests.is_empty() && plain(&sig.ret) && sig.params.iter().all(|(t, borrowed)| plain(t) && !(*borrowed && *t == HostType::Str)) {
             return Ok(target);
         }
         let inner = self.sigs.get(&target).cloned().ok_or_else(|| internal(span, "an export without a signature"))?;
@@ -257,10 +331,21 @@ impl Lowerer<'_> {
             _ => (rt::loc(result), ret),
         };
         let then = fb.seqs(after, out);
-        let call = Expr::Let { local: result, val: Box::new(rt::call(target, args)), body: Box::new(then) };
+        let mut made = rt::call(target, args.clone());
+        for (k, (test, takes)) in tests.iter().enumerate().rev() {
+            let refused = self.refused(sig, k, ret);
+            made = rt::if_(rt::call(*test, args[..*takes].to_vec()), made, rt::call(refused, Vec::new()), ret);
+        }
+        let call = Expr::Let { local: result, val: Box::new(made), body: Box::new(then) };
         let body = lets.into_iter().rev().fold(call, |acc, (local, v)| Expr::Let { local, val: Box::new(v), body: Box::new(acc) });
         let id = self.fns.reserve();
         self.fns.define(id, fb.finish(&format!("export {}", sig.name), out_ty, body));
         Ok(id)
+    }
+
+    /// Ends the program because of the condition `k` among those that are tested.
+    fn refused(&mut self, sig: &ExportSig, k: usize, ret: Ty) -> FuncId {
+        let text = sig.conditions.iter().filter(|c| c.tested).nth(k).map_or("", |c| &c.text);
+        self.fns.c_failure(&format!("{}: the caller has to make sure of `{text}`\n", sig.name), ret)
     }
 }
