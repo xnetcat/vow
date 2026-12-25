@@ -65,6 +65,11 @@ fn every_kind_is_found() {
         ("proc quiet(n: i64) -> Unit { let a = n; }", "spawn quiet(1)", "threads"),
         ("proc one(n: i64) -> i64 { n }", "par let a = one(1), b = one(2)", "threads"),
         ("extern proc h.f(n: i64) -> i64 = \"h\" \"f\";", "let a = h.f(1)", "host"),
+        ("import \"std/process.vow\";", "let a = process.send(1, 0)", "programs"),
+        // It ends this program.
+        ("import \"std/process.vow\";", "process.end(1)", "programs"),
+        ("import \"std/process.vow\";", "process.exit(Unit, 1)", "programs"),
+        ("import \"std/process.vow\";", "let a = process.id()", "none"),
     ];
     for (before, body, want) in cases {
         assert_eq!(kinds(before, body), want, "{before} {body}");
@@ -185,6 +190,48 @@ fn a_dependency_answers_for_its_extern_procs() {
     assert!(out.stderr.contains("  = main -> lib.send\n"), "{}", out.stderr);
     let out = vow_in(&dir, "app", &["effects", "main.vow"]);
     assert!(out.stdout.contains("\npackage lib: host\n  host: main -> lib.send\n"), "{}", out.stdout);
+}
+
+/// A package that may do nothing starts, signals or ends no program, however it is written.
+#[test]
+fn a_package_that_may_nothing_starts_no_program() {
+    let dir = packages(&format!("{LIB} allow none"), "", "");
+    let run = "import \"std/process.vow\"; proc lib.run(n: i64) -> i64 { match process.run(process.command(\"true\")) { exited(s) => s, killed(s) => s, error(s) => s } }";
+    let cases = [
+        // By itself, in a closure, and as an argument of another proc.
+        "proc lib.go(n: i64) -> i64 { lib.run(n) }".to_string(),
+        "proc on(f: proc(n: i64) -> i64) -> i64 { f(3) } proc lib.go(n: i64) -> i64 { on(proc(m: i64) => { let r = lib.run(m); r + n }) }"
+            .to_string(),
+        "proc on(f: proc(n: i64) -> i64) -> i64 { 3 } proc lib.go(n: i64) -> i64 { on(lib.run) }".to_string(),
+        // Kept in a value, and called from there or only thrown away.
+        "import \"std/fun.vow\"; proc free(e: Str) -> Unit { Str.drop(e) } proc call(ref e: Str, a: i64) -> i64 { lib.run(a) } \
+         proc lib.go(n: i64) -> i64 { let f = fun.new(Str, i64, i64, \"x\", call, free); let a = fun.call(i64, i64, f, n); fun.drop(i64, i64, f); a }"
+            .to_string(),
+        "import \"std/fun.vow\"; proc free(e: Str) -> Unit { lib.run(1); Str.drop(e) } proc call(ref e: Str, a: i64) -> i64 { a } \
+         proc lib.go(n: i64) -> i64 { fun.drop(i64, i64, fun.new(Str, i64, i64, \"x\", call, free)); n }"
+            .to_string(),
+        // A type of its own that has one.
+        "type Job : Own { job(run: proc(n: i64) -> i64, s: Str) } proc make() -> Job { Job.job(lib.run, \"\") } \
+         proc lib.go(n: i64) -> i64 { match make() { job(run, s) => { Str.drop(s); run(n) } } }"
+            .to_string(),
+        // The smaller parts of the library, the others that count, and the operations themselves.
+        "proc lib.go(n: i64) -> i64 { process.send(n, 0); n }".to_string(),
+        "proc lib.go(n: i64) -> i64 { process.exit(i64, n) }".to_string(),
+        "proc lib.go(n: i64) -> i64 { process.end(n); n }".to_string(),
+        "import \"std/term.vow\"; proc lib.go(n: i64) -> i64 { match term.open(0) { error(c) => c, ok(t) => match term.suspend(t) { error(c) => c, ok(t) => { term.close(t); 0 } } } }".to_string(),
+        "import \"std/pty.vow\"; proc lib.go(n: i64) -> i64 { match pty.start(process.command(\"true\"), 9, 9) { error(c) => c, ok(p) => { pty.finish(p, 1); 0 } } }".to_string(),
+    ];
+    put(&dir, "app/main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { lib.go(3) }\n");
+    for text in &cases {
+        put(&dir, "lib/lib.vow", &format!("{run}\n{text}\n"));
+        let out = vow_in(&dir, "app", &["check", "main.vow"]);
+        assert_eq!(out.status, Some(1), "{text}\n{}{}", out.stdout, out.stderr);
+        assert!(out.stderr.contains("error[E5050]: package `lib` reaches `programs`, which is not allowed"), "{text}\n{}", out.stderr);
+    }
+    // One that does nothing of this passes.
+    put(&dir, "lib/lib.vow", &format!("{run}\nproc lib.go(n: i64) -> i64 {{ process.id() }}\n"));
+    let out = vow_in(&dir, "app", &["check", "main.vow"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
 #[test]

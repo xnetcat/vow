@@ -46,6 +46,29 @@ fn a_thousand_programs_leave_nothing_open() {
     processes("many", "500 600\n", 0);
 }
 
+/// No number means a group, or everybody, because the system reads less of it.
+#[test]
+fn a_signal_goes_to_one_process() {
+    processes("numbers", "0\n3\n22\n22\n22\n22\n", 0);
+}
+
+#[test]
+fn nobody_waits_for_what_others_write() {
+    processes("waits", "error 2\nexited(4)\nstill runs, killed(15)\nstill runs, killed(15)\ntrue\n", 0);
+    processes("throws", "exited(0)\nexited(0) [0\n] []\n", 0);
+}
+
+/// Files that this program got from the one that started it stay with it, also those whose numbers are above its limit.
+#[test]
+fn a_program_gets_three_files() {
+    let opens = "ulimit -n 2000 && exec 5</etc/passwd 200</etc/passwd 1100</etc/passwd && ulimit -n 256 && exec \"$0\" files";
+    for target in NATIVE {
+        let program = program("crates/cli/tests/outside/process.vow").build(target);
+        let ran = run(Command::new("/bin/bash").args(["-c", opens]).arg(program), b"");
+        assert_eq!((ran.text(), ran.status), ("exited(0) [closed\n] []\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
 /// What was printed is written before the program ends.
 #[test]
 fn a_program_ends_with_its_status() {
@@ -75,7 +98,7 @@ fn a_program_is_told_what_happens_in_its_terminal() {
 /// Returned, ended, with a full stack, and by a signal, of which the first cannot be noticed by the program.
 #[test]
 fn the_terminal_is_what_it_was_after_every_end() {
-    let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\n\
+    let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
         screen false, mouse false, cursor true, paste false, wraps true, keys 0\nexited(0)\n";
     terminal("ends", want);
 }
@@ -166,6 +189,43 @@ fn questions_of_a_script() {
     }
 }
 
+/// `Ctrl+z` stops every program of the job, so that the shell has the terminal, and `fg` has all of them go on.
+#[test]
+fn a_job_of_two_programs_is_stopped() {
+    let dir = folder("job");
+    for target in NATIVE {
+        let held = program("crates/cli/tests/outside/held.vow").build(target);
+        // What is typed is on the screen, too, but not with these words.
+        let job = format!("=yes | {} end", held.to_str().expect("a path"));
+        let steps = [
+            "=PS1='ready''> '",
+            "Enter",
+            "+ready> ",
+            &job,
+            "Enter",
+            "+size 200x20",
+            "Ctrl+z",
+            "+Stopped",
+            "=echo 'the shell 'answers",
+            "Enter",
+            "+the shell answers",
+            "=fg",
+            "Enter",
+            "+back 200x20",
+            "q",
+            "+ready> fg",
+            "=echo 'after 'it",
+            "Enter",
+            "+after it",
+            "=exit 0",
+            "Enter",
+        ];
+        let shown = driven("200x20", &steps, Path::new("/bin/bash"), &["--norc", "--noprofile", "-i"], &dir);
+        assert_eq!(shown, format!("{AS_BEFORE}exited(0)\n"), "{target:?}");
+    }
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
 /// Killed, told to end, and with other sizes while it draws, a program of `std/tui.vow` leaves the terminal as it was.
 #[test]
 fn an_interface_that_is_disturbed() {
@@ -176,7 +236,14 @@ fn an_interface_that_is_disturbed() {
     let files = program("examples/tui/files.vow").build(Target::Native);
     let at = dir.to_str().expect("a path");
     for (signal, end) in [("!9", "killed(9)\n"), ("!15", "killed(15)\n"), ("!1", "killed(1)\n")] {
-        assert_eq!(driven("60x14", &["+file0", signal], &files, &[at], &dir), format!("{AS_BEFORE}{end}"));
+        let shown = driven("60x14", &["+file0", signal], &files, &[at], &dir);
+        // This program leads its session. When such a one ends, macOS takes the terminal away from everybody, and nobody can do
+        // anything between that and `kill -9`.
+        if cfg!(target_os = "macos") && signal == "!9" {
+            assert!(shown.ends_with(end), "{shown}");
+        } else {
+            assert_eq!(shown, format!("{AS_BEFORE}{end}"));
+        }
     }
     let mut steps = vec!["+file0"];
     for size in ["%1x1", "%200x60", "%2x1", "%1x40", "%61x3", "%9x9", "%300x100", "%30x5"] {
@@ -318,5 +385,39 @@ fn the_examples_pass_their_tests() {
         let out =
             Command::new(env!("CARGO_BIN_EXE_vow")).arg("test").arg(root().join(format!("examples/tui/{name}.vow"))).output().expect("vow");
         assert!(out.status.success(), "{name}:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// `SIGSEGV` from outside ends a program, though the handler for a full stack gets it first and there is no access that fails again: on
+/// ARM64 the program went on, with the terminal let go. With threads, and while it waits.
+#[test]
+fn a_signal_for_a_fault_ends_a_program_that_has_none() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    let alone = "import \"std/time.vow\";\nproc main() -> i64 { print_line(1); io.flush(); time.sleep(60000000000); 0 }\n";
+    let threads = "import \"std/time.vow\";\nproc nap(n: i64) -> i64 { time.sleep(n); n }\n\
+        proc main() -> i64 { print_line(1); io.flush(); par let a = nap(60000000000), b = nap(50000000000); a - b }\n";
+    for (name, text) in [("fault.vow", alone), ("faults.vow", threads)] {
+        for target in NATIVE {
+            let mut child = source(name, text).command(target).stdout(Stdio::piped()).spawn().expect("start");
+            let mut one = [0; 2];
+            child.stdout.take().expect("stdout").read_exact(&mut one).expect("a line");
+            // Both threads sleep then. If not, it is another case.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let sent = Command::new("kill").args(["-SEGV", &child.id().to_string()]).status().expect("kill");
+            assert!(sent.success());
+            let start = std::time::Instant::now();
+            let end = loop {
+                match child.try_wait().expect("wait") {
+                    Some(end) => break end,
+                    None if start.elapsed().as_secs() > 40 => {
+                        let _ = child.kill();
+                        panic!("{name} {target:?} goes on: {:?}", child.wait());
+                    }
+                    None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            };
+            assert_eq!(end.signal(), Some(11), "{name} {target:?}: {end}");
+        }
     }
 }

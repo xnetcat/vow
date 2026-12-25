@@ -53,10 +53,20 @@ proc events(ref held: Str) {
 proc said(p: pty.Pty, ref word: Str) -> pty.Pty {
   let good = $"{word} good";
   let p = pty.wait_text(p, good, LONG);
-  print_line($"{word} {vt.has(p.screen, good)}");
+  let so = vt.has(p.screen, good);
   Str.drop(good);
-  pty.press(p, "Enter");
-  p
+  print_line($"{word} {so}");
+  if so {
+    // Who waits too long for this program sees how far it came.
+    io.flush();
+    pty.press(p, "Enter");
+    p
+  } else {
+    // What comes after it would only wait as long again.
+    show(p);
+    print_line(pty.finish(p, 1));
+    process.exit(pty.Pty, 1)
+  }
 }
 
 proc quit(p: pty.Pty, ref word: Str) -> pty.Pty {
@@ -65,10 +75,11 @@ proc quit(p: pty.Pty, ref word: Str) -> pty.Pty {
   said(p, word)
 }
 
-// However it ends, the terminal reads as it did before, and shows it.
+// However it ends, and wherever its input and output lead, the terminal reads as it did before, and shows it. macOS has a bit
+// (`PENDIN`, 0x20000000) that says that there is something to read, which `stty` prints with the others.
 proc ends(ref held: Str) {
   let p = sh(
-    "ulimit -c 0; a=$(stty -g); same() { [ \"$a\" = \"$(stty -g)\" ]; }; check() { i=0; until same || [ $i = 500 ]; do sleep 0.02; i=$((i+1)); done; same && echo \"$1 good\" || echo \"$1 BAD\"; read -r x; }; for s in close end deep; do \"$1\" $s 2>/dev/null; check $s; done; for s in KILL TERM ABRT SEGV HUP; do { \"$1\" & p=$!; while same; do sleep 0.02; done; kill -$s $p; wait $p; } 2>/dev/null; check $s; done; echo over",
+    "ulimit -c 0; read_modes() { stty -g </dev/tty | sed 's/lflag=2000*/lflag=/'; }; a=$(read_modes); same() { [ \"$a\" = \"$(read_modes)\" ]; }; check() { i=0; until same || [ $i = 500 ]; do sleep 0.02; i=$((i+1)); done; same && echo \"$1 good\" || echo \"$1 BAD\"; read -r x; }; for s in close end deep; do \"$1\" $s 2>/dev/null; check $s; done; for s in KILL TERM ABRT SEGV HUP; do { \"$1\" & p=$!; while same; do sleep 0.02; done; kill -$s $p; wait $p; } 2>/dev/null; check $s; done; x=$(\"$1\" end); check output; \"$1\" end </dev/null; check input; { \"$1\" </dev/null >/dev/null & p=$!; while same; do sleep 0.02; done; kill -KILL $p; wait $p; } 2>/dev/null; check both; echo over",
     Str.clone(held)
   );
   let p = quit(p, "close");
@@ -79,6 +90,9 @@ proc ends(ref held: Str) {
   let p = said(p, "ABRT");
   let p = said(p, "SEGV");
   let p = said(p, "HUP");
+  let p = quit(p, "output");
+  let p = quit(p, "input");
+  let p = said(p, "both");
   let p = pty.wait_text(p, "over", LONG);
   modes(p);
   print_line(pty.finish(p, LONG))

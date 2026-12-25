@@ -621,7 +621,7 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 | `threads` | `par let`, `spawn` |
 | `input`, `output` | opens the standard input; prints, or opens the standard output or error |
 | `host` | calls an `extern proc`, which can do anything |
-| `programs` | starts other programs, which can do anything, or sends them signals |
+| `programs` | starts, signals or ends programs, this one too; those that it starts can do anything |
 
 A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that

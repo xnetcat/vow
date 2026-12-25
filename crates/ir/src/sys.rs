@@ -127,6 +127,9 @@ pub const HOLD_TEXT: i64 = 1024;
 pub enum SysArg {
     /// A number, passed as it is.
     Int,
+    /// A number of which the system reads 32 bits, with their sign. One that does not fit is the error `EINVAL`, and nothing
+    /// happens: 4294967295 is not the process -1, which means every one.
+    Short,
     /// A number that must be the literal given here. (0 where the call takes a pointer
     /// that may be null: the operand is never an address.)
     Is(i64),
@@ -198,7 +201,7 @@ pub const DISCARD: i64 = 4;
 pub const FIRST_HANDLE: i64 = 3;
 
 use Extent::{At, Bytes, Operand};
-use SysArg::{Int, Is, Reads, Text, Updates, Writes};
+use SysArg::{Int, Is, Reads, Short, Text, Updates, Writes};
 
 const fn row(op: SysOp, name: &'static str, number: i64, args: &'static [SysArg]) -> Row {
     Row { op, name, number, args, quiet: false }
@@ -246,8 +249,8 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
     row(SysOp::Spawn, "execve", 59, &[Updates(Operand(1)), Int, Int, Int, Int, Int]),
-    row(SysOp::Wait, "wait4", 61, &[Int, Writes(Bytes(4)), Int, Is(0)]),
-    row(SysOp::Kill, "kill", 62, &[Int, Int]),
+    row(SysOp::Wait, "wait4", 61, &[Short, Writes(Bytes(4)), Short, Is(0)]),
+    row(SysOp::Kill, "kill", 62, &[Short, Short]),
     quiet(SysOp::Getpid, "getpid", 39, &[]),
     quiet(SysOp::Screen, "winsize", 1000, &[Int, Updates(Bytes(8)), Int]),
     quiet(SysOp::Pty, "openpty", 1001, &[Writes(Bytes(8))]),

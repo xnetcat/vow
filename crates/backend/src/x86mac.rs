@@ -284,6 +284,35 @@ fn delete_itself(asm: &mut Asm) {
     asm.bind(done);
 }
 
+/// `a64proc::let_go_on_signals`, as a function. The system calls the handler, so it is not one of the translated routines.
+fn let_go_on_signals(asm: &mut Asm, release: Label) {
+    let handler = asm.label();
+    routine(asm, |asm| {
+        alu_imm(asm, 5, Rm::R(RSP), 16);
+        for signal in a64proc::SIGNALS {
+            let other = asm.label();
+            imm(asm, RDI, signal);
+            imm(asm, RSI, 0);
+            move_to(asm, RDX, RSP);
+            x86c::system(asm, "_sigaction");
+            alu_imm(asm, 7, sp(0), 0);
+            asm.jcc(CC_NE, other);
+            asm.address(RAX, handler);
+            on_signal(asm, signal, 5); // SA_ONSTACK | SA_RESETHAND
+            asm.bind(other);
+        }
+    });
+    asm.bind(handler);
+    push(asm, RBX);
+    mov_r_rm(asm, RBX, Rm::R(RDI));
+    asm.call(release);
+    move_to(asm, RDI, RBX);
+    // It waits until the handler returns.
+    x86c::system(asm, "_raise");
+    pop(asm, RBX);
+    asm.bytes(&[0xC3]);
+}
+
 /// Has the system call the function in `rax` on a signal, with these flags. `rax` may be `SIG_DFL` or `SIG_IGN`.
 fn on_signal(asm: &mut Asm, signal: i64, flags: i64) {
     // { handler, no signals (32 bits), flags (32 bits) }
@@ -324,16 +353,16 @@ pub(crate) fn handle_faults(asm: &mut Asm, handler: Label, threads: bool) {
 }
 
 /// `x86opt::emit_fault_handler`: `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`. When it returns, the
-/// access is tried again, and the signal, no longer handled, ends the program: always as `SIGSEGV`.
+/// signal comes once more, no longer handled, and ends the program: always as `SIGSEGV`.
 pub(crate) fn fault_handler(asm: &mut Asm, handler: Label, uses: &Uses, io: &Labels, threads: Option<&Threads>) {
-    let (other, same) = (asm.label(), asm.label());
+    let other = asm.label();
     asm.bind(handler);
+    // The third one only makes the stack pointer a multiple of 16.
     let saved = [RBX, RBP, R12];
     saved.iter().for_each(|r| push(asm, *r));
     mov_r_rm(asm, RBX, based(RSI, 24)); // si_addr
     mov_r_rm(asm, RDX, based(RDX, 48)); // uc_mcontext
     enc(asm, true, false, &[0x2B], RBX, based(RDX, 72)); // __ss.__rsp
-    move_to(asm, R12, RDI);
     match threads {
         // Also when there is nothing to write: a second thread waits here.
         Some(t) if !uses.prints() => {
@@ -349,11 +378,9 @@ pub(crate) fn fault_handler(asm: &mut Asm, handler: Label, uses: &Uses, io: &Lab
     asm.bind(other);
     imm(asm, RAX, 0); // SIG_DFL
     on_signal(asm, SIGSEGV, 0);
-    alu_imm(asm, 7, Rm::R(R12), SIGSEGV as i32);
-    asm.jcc(CC_E, same);
+    // It waits until the handler returns, unless that is one for `SIGBUS`.
     imm(asm, RDI, SIGSEGV);
     x86c::system(asm, "_raise");
-    asm.bind(same);
     saved.iter().rev().for_each(|r| pop(asm, *r));
     asm.bytes(&[0xC3]);
 }
@@ -567,6 +594,15 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
     for (op, l) in operations {
         asm.bind(l);
         let n = op.row().args.len();
+        if op == SysOp::Hold {
+            let signals = asm.label();
+            asm.call(signals);
+            let after = asm.label();
+            asm.jmp(after);
+            asm.bind(signals);
+            let_go_on_signals(asm, release.expect("a program that may hold a terminal"));
+            asm.bind(after);
+        }
         // The fourth operand of a system call is in r10.
         bridge(asm, arm::label(first, rt.labels.sys(op)), &[RDI, RSI, RDX, R10, R8, R9][..n], has_threads);
         asm.bytes(&[0xC3]);

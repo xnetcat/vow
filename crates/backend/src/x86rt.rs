@@ -468,7 +468,7 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
         // At least the first byte. The zero byte at the end is the caller's promise; the
         // kernel stops at the end of what is mapped, and only reads.
         SysArg::Text => Some(Extent::Bytes(1)),
-        SysArg::Int | SysArg::Is(_) => None,
+        SysArg::Int | SysArg::Short | SysArg::Is(_) => None,
     };
     // A count that lies in memory is read once its own four bytes are known to be there.
     for in_memory in [false, true] {
@@ -491,6 +491,23 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
             place.pointer(asm, reg(i));
         }
     }
+    let long = asm.label();
+    let short = || row.args.iter().enumerate().filter(|(_, a)| **a == SysArg::Short);
+    for (i, _) in short() {
+        enc(asm, true, false, &[0x63], RAX, Rm::R(reg(i))); // movsxd
+        enc(asm, true, false, &[0x3B], RAX, Rm::R(reg(i)));
+        asm.jcc(CC_NE, long);
+    }
+    perform(asm, row, rt, place, threads);
+    if short().count() > 0 {
+        asm.bind(long);
+        mov_r_imm(asm, RAX, -22, false); // EINVAL
+        asm.bytes(&[0xC3]);
+    }
+}
+
+/// The operation itself, which returns.
+fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
     if x86mac::is_mac(asm) {
         return x86mac::perform(asm, row, threads);
     }

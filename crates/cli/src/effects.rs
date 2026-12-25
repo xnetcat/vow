@@ -55,7 +55,7 @@ impl Kind {
         (Kind::Output, "output", "prints, or opens the standard output or error"),
         (Kind::Wait, "wait", "sleeps"),
         (Kind::Host, "host", "calls an `extern proc`, which can do anything"),
-        (Kind::Programs, "programs", "starts other programs, which can do anything, or sends them signals"),
+        (Kind::Programs, "programs", "starts, signals or ends programs, this one too; those that it starts can do anything"),
     ];
 
     pub fn word(self) -> &'static str {
@@ -185,7 +185,7 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("process.wait_once", &[Kind::Wait]),
     ("process.signal_once", &[Kind::Programs]),
     ("process.id_once", &[]),
-    ("process.end", &[]),
+    ("process.end", &[Kind::Programs]),
     ("pty.open_once", &[]),
     ("term.screen_once", &[]),
     ("term.hold_once", &[]),

@@ -2681,8 +2681,8 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
 }
 
 /// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
-/// back, and says so if the stack is full. Either way the access is then tried again, and the signal, no longer handled, ends
-/// the program as it would have at first.
+/// back, and says so if the stack is full. Either way the signal then comes once more, no longer handled, and ends the program as it
+/// would have at first. (The access alone, which is tried again, would not do: a signal that somebody sent has none.)
 pub(crate) fn emit_fault_handler(
     asm: &mut Asm,
     handler: Label,
@@ -2710,10 +2710,10 @@ pub(crate) fn emit_fault_handler(
     enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
     alu_imm(asm, 7, Rm::R(RAX), 2 * NEAR_STACK);
-    asm.jcc(CC_A, end);
+    let other = asm.label();
+    asm.jcc(CC_A, other);
     emit_complain(asm, b"stack overflow: the recursion is too deep\n");
-    asm.bytes(&[0xC3]); // ret, to `end`
-    asm.bind(end);
+    asm.bind(other);
     if threads.is_some() {
         // rt_sigaction(SIGSEGV, &{ SIG_DFL, 0, 0, no signals }, NULL, 8)
         asm.bytes(&[0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00]); // push 0, four times
@@ -2725,6 +2725,15 @@ pub(crate) fn emit_fault_handler(
         asm.bytes(&[0x0F, 0x05]); // syscall
         alu_imm(asm, 0, Rm::R(RSP), 32);
     }
+    // kill(getpid(), SIGSEGV), which waits until the handler has returned
+    mov_r_imm(asm, RAX, 39, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    mov_r_rm(asm, RDI, Rm::R(RAX));
+    mov_r_imm(asm, RSI, 11, false);
+    mov_r_imm(asm, RAX, 62, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    asm.bytes(&[0xC3]); // ret, to `end`
+    asm.bind(end);
     mov_r_imm(asm, RAX, 15, false); // rt_sigreturn
     asm.bytes(&[0x0F, 0x05]); // syscall
 }

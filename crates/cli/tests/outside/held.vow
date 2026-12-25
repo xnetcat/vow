@@ -1,4 +1,4 @@
-// Shows what happens in its terminal, until `q`. How it ends then is its argument.
+// Shows what happens in its terminal, until `q`; `Ctrl+z` stops it. How it ends then is its argument.
 import "std/env.vow";
 import "std/term.vow";
 
@@ -26,11 +26,29 @@ proc main() -> i64 {
         match term.next(t, 5000000) {
           event(t, e) => {
             let q = term.is(e, "q");
+            let stops = term.is(e, "Ctrl+z");
             let s = $"{e}\r\n";
             term.Event.free(e);
             term.write(t, s);
             Str.drop(s);
-            if q { break(t) } else { continue(t) }
+            if stops {
+              match term.suspend(t) {
+                ok(t) => {
+                  let s = $"back {t.columns}x{t.rows}\r\n";
+                  term.write(t, s);
+                  Str.drop(s);
+                  continue(t)
+                },
+                error(code) => {
+                  print_line($"gone: {code}");
+                  break(process.exit(term.Term, 5))
+                },
+              }
+            } else if q {
+              break(t)
+            } else {
+              continue(t)
+            }
           },
           quiet(t) => continue(t),
           over(t) => break(

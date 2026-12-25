@@ -540,7 +540,7 @@ mod tests {
             assert_eq!(args.len(), row.args.len(), "{}", b.name);
             for (a, want) in args.iter().zip(row.args) {
                 let fits = match want {
-                    SysArg::Int => matches!(a, K(_) | V(_)),
+                    SysArg::Int | SysArg::Short => matches!(a, K(_) | V(_)),
                     SysArg::Is(n) => matches!(a, K(k) if k == n),
                     _ => matches!(a, Data(..) | At(..)) || matches!((op, a), (SysOp::Write, K(0))),
                 };

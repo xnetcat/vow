@@ -843,7 +843,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
             {
                 8
             }
-            SysArg::Int => -1,
+            SysArg::Int | SysArg::Short => -1,
         })
         .collect()
 }
@@ -918,7 +918,7 @@ fn no_operation_leaves_the_memory() {
     for row in SYS_TABLE {
         for (i, a) in row.args.iter().enumerate() {
             let len = match a {
-                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
                 SysArg::Text => 1,
                 SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => match e {
                     Extent::Bytes(n) => *n,
@@ -1262,6 +1262,35 @@ fn programs_are_started() {
         let got = output(&mut with_own_handles(&install(&p, mode).0));
         let want = "zero a b v w  /usr 1\n1792\n-2\n-2\n-10\n0\n";
         assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{mode:?}: {:?}", got.status);
+    }
+}
+
+/// The system reads 32 bits of these numbers: of 4294967295 it would see -1, which is every process for a signal and every child
+/// for a wait. Only signal 0 is sent here, which does nothing.
+#[test]
+fn a_process_has_no_number_beyond_32_bits() {
+    let mut s = Steps::new();
+    let beyond = [1 << 31, (1 << 32) - 1, 1 << 32, (1 << 32) + 1, -(1 << 31) - 1, -(1 << 32), i64::MAX, i64::MIN];
+    for n in beyond {
+        s.sys(SysOp::Kill, &[n, 0]);
+        s.sys(SysOp::Wait, &[n, BUF, 0, 0]);
+    }
+    // Their lower halves are the signal 0 and no option.
+    s.sys(SysOp::Kill, &[0, 1 << 32]);
+    s.sys(SysOp::Wait, &[-1, BUF, 1 << 32, 0]);
+    let refused = 2 * beyond.len() + 2;
+    // The largest number is one, though nobody has it.
+    s.sys(SysOp::Kill, &[i64::from(i32::MAX), 0]);
+    s.sys(SysOp::Wait, &[i64::from(i32::MAX), BUF, 0, 0]);
+    let p = s.program(int(0));
+    let lines = |out: Vec<u8>| -> Vec<i64> {
+        String::from_utf8(out).expect("text").lines().map(|l| l.parse().expect("a number")).collect()
+    };
+    let there = lines(interp(&p, |_| {}).0);
+    assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-38, -38][..]));
+    for mode in NATIVE_MODES {
+        let here = lines(output(&mut with_own_handles(&install(&p, mode).0)).stdout);
+        assert_eq!((&here[..refused], &here[refused..]), (&vec![-22; refused][..], &[-3, -10][..]), "{mode:?}");
     }
 }
 

@@ -12,8 +12,13 @@ use vow_ir::{hold, spawn, HOLD_TEXT, SPAWN_WORDS};
 const WAITER: u64 = 640;
 const PIPE: u64 = 648;
 
+const EAGAIN: u64 = 11;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
+/// What [`every_file`] needs: a `struct proc_bsdinfo` of macOS.
+const FILES_ROOM: i64 = 144;
+/// SIGHUP, SIGINT, SIGQUIT and SIGTERM, on both systems.
+pub(crate) const SIGNALS: [i64; 4] = [1, 2, 3, 15];
 /// The same on both systems and all processors.
 const O_RDWR: i64 = 2;
 
@@ -101,6 +106,41 @@ fn close_later(rt: &mut Runtime, asm: &mut Asm, file: To) {
     call(rt, asm, 25, "_fcntl", &[file, N(2)]); // F_SETFD
 }
 
+/// Closes all files from 3 on (`close_range` with these flags) or, on macOS and an older Linux, does `one` with each number in `r`
+/// that this process may have. The [`FILES_ROOM`] bytes at `room` are free.
+fn every_file(rt: &mut Runtime, asm: &mut Asm, flags: i64, r: u8, room: i64, one: impl FnOnce(&mut Runtime, &mut Asm)) {
+    let [done, next, known] = std::array::from_fn(|_| asm.label());
+    if rt.linux() {
+        call(rt, asm, 436, "", &[N(3), N(0xFFFF_FFFF), N(flags)]);
+        asm.jump_zero(0, done);
+        call(rt, asm, 163, "", &[N(7), A(room)]); // getrlimit: RLIMIT_NOFILE
+        asm.put(load(Mem::X, r, SP, room));
+        // What a kernel allows if nobody has told it otherwise. A limit of a thousand million would take a minute.
+        asm.mov_imm(9, 1 << 20);
+        asm.put(a64::cmp(r, 9));
+        asm.jump_if(Cc::Lo, known);
+        asm.put(mov(r, 9));
+    } else {
+        // proc_pidinfo(.., PROC_PIDTBSDINFO, ..) says how large the table of the files is: `pbi_nfiles`.
+        call(rt, asm, 0, "_getpid", &[]);
+        asm.put(mov(9, 0));
+        call(rt, asm, 0, "_proc_pidinfo", &[R(9), N(3), N(0), A(room), N(136)]);
+        asm.put(load(Mem::W, r, SP, room + 96));
+        asm.put(a64::cmp_imm(0, 136));
+        asm.jump_if(Cc::Eq, known);
+        call(rt, asm, 0, "_getdtablesize", &[]);
+        asm.put(mov(r, 0));
+    }
+    asm.bind(known);
+    asm.bind(next);
+    asm.add_imm(r, r, -1);
+    asm.put(a64::cmp_imm(r, 3));
+    asm.jump_if(Cc::Lt, done);
+    one(rt, asm);
+    asm.jump(next);
+    asm.bind(done);
+}
+
 /// `dup2`
 fn dup(rt: &mut Runtime, asm: &mut Asm, file: To, to: i64) {
     call(rt, asm, 24, "_dup2", &[file, N(to), N(0)]);
@@ -130,14 +170,15 @@ fn reap(rt: &mut Runtime, asm: &mut Asm, from: impl Fn(&Runtime, &mut Asm)) {
 
 /// `Spawn`: `x0` = the description, `x1` its size, `x2`, `x3`, `x4` the files, `x5` = [`spawn`].
 pub(crate) fn emit_spawn(rt: &mut Runtime, asm: &mut Asm) {
-    // From 16 on: all signals, those that waited before, the error of the child, its number, 32 zeros and a pipe.
+    // From 16 on: all signals, those that waited before, the error of the child, its number, 32 zeros, a pipe, and room for `every_file`.
     const ALL: i64 = 16;
     const OLD: i64 = 24;
     const ERROR: i64 = 32;
     const CHILD: i64 = 40;
     const ZEROS: i64 = 48;
     const PIPES: i64 = 80;
-    const KEPT: i64 = 96;
+    const FILES: i64 = 96;
+    const KEPT: i64 = FILES + FILES_ROOM;
     const FRAME: i64 = KEPT + 64;
     let [this, input, output, errors, how, around]: [u8; 6] = [19, 20, 21, 22, 23, 24];
     let [bad, next, done, child, out, fail, fine] = std::array::from_fn(|_| asm.label());
@@ -247,16 +288,15 @@ pub(crate) fn emit_spawn(rt: &mut Runtime, asm: &mut Asm) {
     call(rt, asm, 49, "_chdir", &[R(9)]);
     asm.jump_bit(true, 0, 63, fail);
     asm.bind(here);
-    if mac {
-        // A file is opened there first and marked then, and another thread may have done only the one.
-        let each = asm.label();
-        asm.mov_imm(input, 3);
-        asm.bind(each);
-        close_later(rt, asm, R(input));
-        asm.add_imm(input, input, 1);
-        asm.put(a64::cmp_imm(input, 1024));
-        asm.jump_if(Cc::Lo, each);
-    }
+    // The other program gets no other file, also none that this one was started with, or that another thread of it has opened on
+    // macOS and not marked yet.
+    every_file(rt, asm, 4, input, FILES, |rt, asm| {
+        if mac {
+            close_later(rt, asm, R(input));
+        } else {
+            call(rt, asm, 25, "", &[R(input), N(2), N(1)]); // fcntl: F_SETFD, FD_CLOEXEC
+        }
+    });
     mask(rt, asm, ZEROS, None);
     asm.put(load(Mem::X, 0, this, 16));
     asm.add_imm(1, this, 8 * SPAWN_WORDS);
@@ -402,6 +442,9 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.jump_not_zero(11, take);
     attributes(rt, asm, R(file), false, WAS);
     asm.jump_not_zero(0, free);
+    if !linux && !rt.is_library() && rt.memory_at().is_none() {
+        let_go_on_signals(rt, asm, PIPES, release);
+    }
     pipe(rt, asm, PIPES, free);
     // No signal ends the child before it is out of the way.
     asm.mov_imm(9, -1);
@@ -483,24 +526,20 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.jump(after);
 
     asm.bind(child);
-    let [closed, shut, copy, copied, wait, over, restore, same, end_] = std::array::from_fn(|_| asm.label());
-    call(rt, asm, 157, "_setsid", &[]);
+    let [copy, copied, wait, over, restore, same, end_] = std::array::from_fn(|_| asm.label());
+    if linux {
+        call(rt, asm, 157, "", &[]); // setsid
+    } else {
+        // It stays in the session, as `/dev/tty` is the terminal of whoever uses it there. A process in the background may set the
+        // terminal and write to it if `SIGTTOU` waits, as all signals do here.
+        call(rt, asm, 0, "_setpgid", &[N(0), N(0)]);
+    }
     // The files of the caller have numbers from 3 on, so none is lost here.
     dup(rt, asm, W(PIPES), 1);
     dup(rt, asm, R(to), 2);
     dup(rt, asm, R(file), 0);
     call(rt, asm, 57, "_close", &[W(PIPES + 4)]);
-    if linux {
-        call(rt, asm, 436, "", &[N(3), N(0xFFFF_FFFF), N(0)]); // close_range
-        asm.jump_zero(0, closed);
-    }
-    asm.mov_imm(come, 1023);
-    asm.bind(shut);
-    call(rt, asm, 57, "_close", &[R(come)]);
-    asm.add_imm(come, come, -1);
-    asm.put(a64::cmp_imm(come, 3));
-    asm.jump_if(Cc::Hs, shut);
-    asm.bind(closed);
+    every_file(rt, asm, 0, come, TEXT, |rt, asm| call(rt, asm, 57, "_close", &[R(come)]));
     asm.mov_imm(9, 0);
     asm.add_imm(10, SP, TEXT);
     asm.bind(copy);
@@ -543,7 +582,40 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.put(a64::add(come, come, 0));
     asm.jump(wait);
     asm.bind(restore);
-    call(rt, asm, 64, "_write", &[N(2), A(TEXT), R(length)]);
+    // A terminal that does not wait may have no room now: up to five seconds.
+    let [again, full, written] = std::array::from_fn(|_| asm.label());
+    let [sent, tries] = [from, to];
+    asm.mov_imm(sent, 0);
+    asm.mov_imm(tries, 50);
+    asm.bind(again);
+    asm.put(a64::addsub(true, true, 2, length, sent, Shift::Lsl, 0));
+    asm.jump_if(Cc::Eq, written);
+    asm.add_imm(1, SP, TEXT);
+    asm.put(a64::add(1, 1, sent));
+    asm.mov_imm(0, 2);
+    call(rt, asm, 64, "_write", &[]);
+    asm.put(addsub_imm(false, true, ZR, 0, EINTR));
+    asm.jump_if(Cc::Eq, again);
+    asm.put(addsub_imm(false, true, ZR, 0, EAGAIN));
+    asm.jump_if(Cc::Eq, full);
+    asm.put(a64::cmp_imm(0, 0));
+    asm.jump_if(Cc::Le, written);
+    asm.put(a64::add(sent, sent, 0));
+    asm.jump(again);
+    asm.bind(full);
+    asm.add_imm(tries, tries, -1);
+    asm.jump_zero(tries, written);
+    asm.mov_imm(9, 2 | 4 << 32); // { 2, POLLOUT }
+    asm.put(store(Mem::X, 9, SP, PIPES));
+    if linux {
+        asm.mov_imm(9, 100_000_000); // ns
+        keep(asm, ZR, 9, NOW);
+        call(rt, asm, 73, "", &[A(PIPES), N(1), A(NOW), N(0)]); // ppoll
+    } else {
+        call(rt, asm, 0, "_poll", &[A(PIPES), N(1), N(100)]);
+    }
+    asm.jump(again);
+    asm.bind(written);
     // It ended before it sent anything: then nobody else can have set the terminal.
     asm.put(a64::cmp_imm(come, size as u64));
     asm.jump_if(Cc::Ne, same);
@@ -551,6 +623,13 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     for at in (0..size).step_by(4) {
         asm.put(load(Mem::W, 9, SP, NOW + at));
         asm.put(load(Mem::W, 10, SP, NEW + at));
+        if !linux && at == 24 {
+            // PENDIN, which an editor of lines leaves: the system takes it away when somebody reads.
+            asm.mov_imm(11, 0x2000_0000);
+            for r in [9, 10] {
+                asm.put(a64::logic(a64::Logic::And, true, r, r, 11, Shift::Lsl, 0)); // bic
+            }
+        }
         asm.put(a64::cmp(9, 10));
         asm.jump_if(Cc::Ne, end_);
     }
@@ -558,6 +637,36 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     attributes(rt, asm, N(0), true, WAS);
     asm.bind(end_);
     end(rt, asm, 0);
+    asm.bind(after);
+}
+
+/// macOS takes the terminal away from everybody when the process that leads its session ends, and then nothing can be restored
+/// afterwards. So the signals that end programs in a terminal first let go of it, and then end the program as before; if it
+/// ignores one or waits for it itself, that stays so. The 16 bytes at `room` are free. (`x86mac::let_go_on_signals` is the same.)
+fn let_go_on_signals(rt: &mut Runtime, asm: &mut Asm, room: i64, release: Label) {
+    let (handler, after) = (asm.label(), asm.label());
+    for signal in SIGNALS {
+        let other = asm.label();
+        call(rt, asm, 0, "_sigaction", &[N(signal), N(0), A(room)]);
+        asm.put(load(Mem::X, 9, SP, room));
+        asm.jump_not_zero(9, other);
+        // { handler, no signals (32 bits), SA_ONSTACK | SA_RESETHAND (32 bits) }
+        asm.address(9, handler);
+        asm.mov_imm(10, 5 << 32);
+        keep(asm, 9, 10, room);
+        call(rt, asm, 0, "_sigaction", &[N(signal), A(room), N(0)]);
+        asm.bind(other);
+    }
+    asm.jump(after);
+    asm.bind(handler);
+    asm.put(pair(false, 19, a64::LR, SP, -16, Step::Before));
+    asm.put(mov(19, 0));
+    asm.call(release);
+    asm.put(mov(0, 19));
+    // It waits until the handler returns.
+    rt.function(asm, "_raise");
+    asm.put(pair(true, 19, a64::LR, SP, 16, Step::After));
+    asm.put(a64::RET);
     asm.bind(after);
 }
 

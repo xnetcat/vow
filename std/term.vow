@@ -7,7 +7,7 @@
 //
 // While it is open every key comes at once, and none ends the program: `Ctrl+c` is a key like others. `term.close` makes the terminal
 // what it was. So does the end of the program, whatever it is: `process.exit`, an access outside of the memory, a full stack, a signal, and `kill -9`,
-// since a small process of its own waits for it. If the size changes, that is an event, too.
+// since a small process of its own waits for it (on macOS not after `kill -9` of a program that leads its session: docs/TERMINAL.md). If the size changes, that is an event, too.
 //
 // Text that comes from elsewhere does not belong on a terminal as it is: what is in it could be orders. `term.clean` makes them signs, and
 // `std/cells.vow` and `std/tui.vow` do that by themselves. Works in native programs; elsewhere opening is an error.
@@ -671,11 +671,13 @@ proc term.close(t: term.Term) {
   task.drop(stop)
 }
 
-// Closes the terminal, stops this program as Ctrl+Z does elsewhere, and opens the terminal again when the shell has it go on.
+// Closes the terminal, stops this program as Ctrl+Z does elsewhere, and opens the terminal again when the shell has it go on. The
+// signal goes to every program of the job, such as `yes | this`: a shell waits until all of them have stopped. Where no shell
+// could have it go on, the system stops nothing.
 proc term.suspend(t: term.Term) -> term.Opened {
   let how = t.how;
   term.close(t);
-  process.send(process.id(), process.halt());
+  process.signal_once(0, process.pause());
   term.open(how)
 }
 

@@ -271,6 +271,11 @@ impl Runtime {
         self.or_error(asm);
     }
 
+    /// Whether the program is a library, whose signals are those of its host.
+    pub(crate) fn is_library(&self) -> bool {
+        self.way.library
+    }
+
     /// `Way::memory`
     pub(crate) fn memory_at(&self) -> Option<(i64, i64)> {
         self.way.memory
@@ -583,15 +588,13 @@ impl Runtime {
     }
 
     /// `handler(x0 = signal, x1 = siginfo_t *, x2 = ucontext_t *)`: writes out what is held
-    /// back, and says so if the stack is full. Then the access is tried again, and the signal, no
-    /// longer handled, ends the program as it would have at first: on both systems it is `SIGSEGV`.
+    /// back, and says so if the stack is full. Then the signal comes once more, no longer handled, and ends the program as it would
+    /// have at first: on both systems it is `SIGSEGV`. (The access alone would not do: one that somebody sent has none.)
     fn fault_handler(&mut self, asm: &mut Asm, handler: Label) {
         let threads = self.has_threads();
         asm.bind(handler);
-        asm.put(pair(false, 19, LR, SP, -48, Step::Before));
+        asm.put(pair(false, 19, LR, SP, -32, Step::Before));
         keep(asm, MEMORY, 29, 16);
-        asm.put(store(Mem::X, 20, SP, 32));
-        asm.put(mov(20, 0));
         if self.linux() {
             asm.put(load(Mem::X, 9, 1, 16)); // si_addr
             asm.put(load(Mem::X, 10, 2, 432)); // uc_mcontext.sp
@@ -618,18 +621,17 @@ impl Runtime {
             asm.mov_imm(9, 0); // SIG_DFL
             self.on_signal(asm, SIGSEGV, 0);
         }
-        if !self.linux() {
-            // SIGBUS would end the program under another name.
-            let same = asm.label();
-            asm.put(a64::cmp_imm(20, SIGSEGV as u64));
-            asm.jump_if(Cc::Eq, same);
+        // It waits until the handler returns. For `SIGBUS` it is the right name, too.
+        if self.linux() {
+            self.svc(asm, 172); // getpid
+            asm.mov_imm(1, SIGSEGV);
+            self.svc(asm, 129); // kill
+        } else {
             asm.mov_imm(0, SIGSEGV);
             self.function(asm, "_raise");
-            asm.bind(same);
         }
-        asm.put(load(Mem::X, 20, SP, 32));
         back(asm, MEMORY, 29, 16);
-        asm.put(pair(true, 19, LR, SP, 48, Step::After));
+        asm.put(pair(true, 19, LR, SP, 32, Step::After));
         asm.put(a64::RET);
     }
 
@@ -1112,7 +1114,7 @@ impl Runtime {
             // At least the first byte. The zero byte at the end is the caller's promise; the
             // system stops at the end of what is there, and only reads.
             SysArg::Text => Some(Extent::Bytes(1)),
-            SysArg::Int | SysArg::Is(_) => None,
+            SysArg::Int | SysArg::Short | SysArg::Is(_) => None,
         };
         // A count that lies in memory is read once its own four bytes are known to be there.
         for in_memory in [false, true] {
@@ -1129,10 +1131,23 @@ impl Runtime {
         for (i, _) in row.args.iter().enumerate().filter(|(_, a)| extent(a).is_some()) {
             asm.put(a64::add(i as u8, i as u8, MEMORY));
         }
+        let (long, done) = (asm.label(), asm.label());
+        let short = || row.args.iter().enumerate().filter(|(_, a)| **a == SysArg::Short);
+        for (i, _) in short() {
+            asm.put(a64::extract(true, 9, i as u8, 0, 32)); // sxtw
+            asm.put(a64::cmp(9, i as u8));
+            asm.jump_if(Cc::Ne, long);
+        }
         if self.linux() {
             self.linux_operation(asm, row.op);
         } else {
             a64mac::operation(self, asm, row.op);
+        }
+        if short().count() > 0 {
+            asm.jump(done);
+            asm.bind(long);
+            asm.mov_imm(0, -22); // EINVAL
+            asm.bind(done);
         }
         asm.put(pair(true, LR, ZR, SP, 16, Step::After));
         asm.put(a64::RET);

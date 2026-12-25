@@ -1034,7 +1034,8 @@ where
         let prim = PrimOp::Sys(op);
         for (arg, &addr) in op.row().args.iter().zip(args) {
             let extent = match arg {
-                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Short if i32::try_from(addr).is_err() => return Ok(-22), // EINVAL
+                SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
                 SysArg::Text => {
                     let start = self.range(prim, addr, 1)?.start;
                     if !self.state.memory[start..].contains(&0) {

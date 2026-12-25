@@ -592,20 +592,37 @@ proc process.feed_all(h: option.Owned(io.Handle), s: Str) -> Unit {
   Str.drop(s)
 }
 
+// Reads until the end, and keeps nothing.
+proc process.drain(h: option.Owned(io.Handle)) -> Unit {
+  match h {
+    none => Unit.unit,
+    some(h) => {
+      let b = loop (b: Bytes(65536) = Bytes.new(65536, 0)) -> Bytes(65536) {
+        match io.read_once(h, b, 0, 65536) {
+          ok(b, count) => if count == 0 { break(b) } else { continue(b) },
+          error(b, code) => if code == io.interrupted() { continue(b) } else { break(b) },
+        }
+      };
+      Bytes.drop(b);
+      io.close(h);
+    },
+  }
+}
+
 // Waits for the end of the program. Its input is closed first, and what it still writes into its pipes is read and
 // thrown away: so neither of the two waits for the other for ever.
 proc process.wait(c: process.Child) -> process.End {
   let child(pid, input, output, errors) = c;
   process.close_some(input);
   match output {
-    none => Str.drop(process.all_of(errors)),
+    none => process.drain(errors),
     some(output) => match errors {
-      none => Str.drop(process.all_of(option.Owned.some(output))),
+      none => process.drain(option.Owned.some(output)),
       some(errors) => {
-        par let a = process.all_of(option.Owned.some(output)),
-          b = process.all_of(option.Owned.some(errors));
-        Str.drop(a);
-        Str.drop(b)
+        par let a = process.drain(option.Owned.some(output)),
+          b = process.drain(option.Owned.some(errors));
+        a;
+        b
       },
     },
   }
@@ -633,16 +650,59 @@ proc process.try_wait(c: process.Child) -> process.Asked {
   }
 }
 
-// Waits until it has ended, or the token is stopped. Asks again and again, 50 times a second in the end: no system has another
+// `came`: there was something.
+type process.Skipped : Own { skipped(h: option.Owned(io.Handle), came: Bool) }
+
+// Throws away what is in a pipe, once, without waiting for more.
+proc process.skip(h: option.Owned(io.Handle), ref s: task.Stop) -> process.Skipped {
+  match h {
+    none => process.Skipped.skipped(option.Owned.none(), false),
+    some(h) => {
+      let ready = match task.ready_once(s, h, false, 0) {
+        ok(so) => so != 0,
+        error(code) => false,
+      };
+      if ready {
+        match io.read_once(h, Bytes.new(65536, 0), 0, 65536) {
+          ok(b, count) => {
+            Bytes.drop(b);
+            if count == 0 {
+              io.close(h);
+              process.Skipped.skipped(option.Owned.none(), false)
+            } else {
+              process.Skipped.skipped(option.Owned.some(h), true)
+            }
+          },
+          error(b, code) => {
+            Bytes.drop(b);
+            process.Skipped.skipped(option.Owned.some(h), false)
+          },
+        }
+      } else {
+        process.Skipped.skipped(option.Owned.some(h), false)
+      }
+    },
+  }
+}
+
+// Waits until it has ended, or the token is stopped. What it writes into its pipes meanwhile is read and thrown away, as in
+// `process.wait`: a full pipe would keep it from ending. Asks again and again, 50 times a second in the end: no system has another
 // way that all of them have.
 proc process.wait_until(c: process.Child, ref s: task.Stop) -> process.Asked {
   loop (c: process.Child = c, ns: i64 = 200000) -> process.Asked {
     match process.try_wait(c) {
       ended(end) => break(process.Asked.ended(end)),
-      running(c) => if task.sleep(s, ns) {
-        continue(c, if ns < 10000000 { 2 * ns } else { 20000000 })
-      } else {
-        break(process.Asked.running(c))
+      running(c) => {
+        let child(pid, input, output, errors) = c;
+        let skipped(output, a) = process.skip(output, s);
+        let skipped(errors, b) = process.skip(errors, s);
+        let c = process.Child.child(pid, input, output, errors);
+        // One that writes much gets no pause.
+        if if a || b { !task.stopped(s) } else { task.sleep(s, ns) } {
+          continue(c, if a || b { 200000 } else if ns < 10000000 { 2 * ns } else { 20000000 })
+        } else {
+          break(process.Asked.running(c))
+        }
       },
     }
   }
@@ -740,7 +800,8 @@ proc process.output_of(c: process.Command, input: Str, feeds: Bool) -> process.O
   }
 }
 
-// Runs the program and gives what it writes to its output and to its errors. These two are what the command says unless it
+// Runs the program and gives what it writes to its output and to its errors, until both are closed: programs that it leaves behind
+// may keep them open for longer than it runs. These two are what the command says unless it
 // says nothing: `process.Stream.same` becomes a pipe.
 proc process.output(c: process.Command) -> process.Output { process.output_of(c, "", false) }
 
@@ -764,7 +825,7 @@ proc process.reversed(v: vec.Vec(process.Command)) -> vec.Vec(process.Command) {
 }
 
 // Runs all of them at once, each with the output of the one before as its input, and gives the output of the last: `a | b | c`. The end is that
-// of the first one that did not end well.
+// of the first one that did not end well. When one of them cannot be started the others are killed, and that is the error.
 proc process.pipeline(all: vec.Vec(process.Command)) -> process.Output {
   loop (
     all: vec.Vec(process.Command) = process.reversed(all),
@@ -779,6 +840,10 @@ proc process.pipeline(all: vec.Vec(process.Command)) -> process.Output {
       match process.start(process.output_to(c, process.Stream.pipe)) {
         error(code) => {
           vec.drain(all, proc(c) => process.free(c));
+          // All at once: one of them may wait for something else than its pipes.
+          vec.each(running, proc(i, pid) => {
+            process.signal_once(pid, process.kill());
+          });
           vec.each(running, proc(i, pid) => {
             process.reap(pid);
           });
@@ -819,6 +884,8 @@ fn process.user1() -> i64 { 10 }
 fn process.user2() -> i64 { 12 }
 fn process.go_on() -> i64 { 18 }
 fn process.halt() -> i64 { 19 }
+// What `Ctrl+z` sends.
+fn process.pause() -> i64 { 20 }
 
 // The name of a signal, such as `SIGTERM`.
 fn process.signal_name(n: i64) -> Str {
@@ -863,8 +930,8 @@ proc process.signal_group(ref c: process.Child, signal: i64) -> io.Done {
 
 // Sends a signal to any process, by its number, if this program may. With 0 it only asks whether there is one.
 proc process.send(pid: i64, signal: i64) -> io.Done {
-  // The others mean groups, or everybody.
-  if 0 < pid { process.signal_once(pid, signal) } else { io.Done.error(io.invalid()) }
+  // The others mean groups, or everybody, and the system only reads 32 bits: of 4294967295 it sees -1.
+  if 0 < pid && pid <= 2147483647 { process.signal_once(pid, signal) } else { io.Done.error(io.invalid()) }
 }
 
 // The number of this process.

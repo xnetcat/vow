@@ -29,12 +29,15 @@ const CC_NE: u8 = 0x5;
 const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
 const CC_NS: u8 = 0x9;
+const CC_L: u8 = 0xC;
 
 const EINTR: i32 = 4;
+const EAGAIN: i32 = 11;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
 
 const CLOEXEC: i64 = 0x80000;
+const MOST_FILES: i32 = 1 << 20;
 
 /// What a system call gets in a register.
 enum To {
@@ -203,6 +206,10 @@ pub(crate) fn emit_spawn(asm: &mut Asm) {
     call(asm, 80, &[M(based(RBX, 24))]); // chdir
     asm.jcc(CC_S, fail);
     asm.bind(here);
+    // The other program gets no other file, also none that this one was started with.
+    every_file(asm, 4, R12, ZEROS + 16, |asm| {
+        call(asm, 72, &[R(R12), N(2), N(1)]); // fcntl: F_SETFD, FD_CLOEXEC
+    });
     call(asm, 14, &[N(SIG_SETMASK), A(stack(ZEROS)), N(0), N(8)]);
     call(asm, 59, &[M(based(RBX, 16)), A(based(RBX, 8 * SPAWN_WORDS as i32)), R(RBP)]); // execve
     asm.bind(fail);
@@ -214,6 +221,28 @@ pub(crate) fn emit_spawn(asm: &mut Asm) {
     alu_imm(asm, 0, Rm::R(RSP), FRAME);
     KEPT.iter().rev().for_each(|r| pop(asm, *r));
     asm.bytes(&[0xC3]);
+}
+
+/// Has the kernel close all files from 3 on (`close_range` with these flags) or, where it is older than that, does `one` with each
+/// number in `r` that this process may have. The 16 bytes at `room` are free.
+fn every_file(asm: &mut Asm, flags: i64, r: u8, room: i32, one: impl FnOnce(&mut Asm)) {
+    let [done, next, fits] = std::array::from_fn(|_| asm.label());
+    call(asm, 436, &[N(3), N(0xFFFF_FFFF), N(flags)]);
+    asm.jcc(CC_NS, done);
+    call(asm, 97, &[N(7), A(stack(room))]); // getrlimit: RLIMIT_NOFILE
+    mov_r_rm(asm, r, stack(room));
+    // What a kernel allows if nobody has told it otherwise. A limit of a thousand million would take a minute.
+    alu_imm(asm, 7, Rm::R(r), MOST_FILES);
+    asm.jcc(CC_B, fits);
+    mov_r_imm(asm, r, MOST_FILES.into(), false);
+    asm.bind(fits);
+    asm.bind(next);
+    alu_imm(asm, 5, Rm::R(r), 1);
+    alu_imm(asm, 7, Rm::R(r), 3);
+    asm.jcc(CC_L, done);
+    one(asm);
+    asm.jmp(next);
+    asm.bind(done);
 }
 
 /// Waits for the end of the child with this number.
@@ -400,22 +429,16 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     asm.bytes(&[0xC3]);
 
     asm.bind(child);
-    let [closed, close, wait, over, restore, same, end] = std::array::from_fn(|_| asm.label());
+    let [wait, over, restore, same, end] = std::array::from_fn(|_| asm.label());
     call(asm, 112, &[]); // setsid
                          // The files of the caller have numbers from 3 on, so none is lost here.
     half(asm, RDI, stack(PIPES));
     call(asm, 33, &[R(RDI), N(1)]); // dup2
     call(asm, 33, &[R(R9), N(2)]);
     call(asm, 33, &[R(RBX), N(0)]);
-    call(asm, 436, &[N(3), N(0xFFFF_FFFF), N(0)]); // close_range
-    asm.jcc(CC_NS, closed);
-    mov_r_imm(asm, RBX, 1023, false);
-    asm.bind(close);
-    call(asm, 3, &[R(RBX)]);
-    alu_imm(asm, 5, Rm::R(RBX), 1);
-    alu_imm(asm, 7, Rm::R(RBX), 3);
-    asm.jcc(CC_AE, close);
-    asm.bind(closed);
+    every_file(asm, 0, RBX, TEXT, |asm| {
+        call(asm, 3, &[R(RBX)]);
+    });
     enc(asm, true, false, &[LEA], RDI, stack(TEXT));
     mov_r_rm(asm, RSI, Rm::R(R13));
     mov_r_rm(asm, RCX, Rm::R(RBP));
@@ -450,8 +473,35 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     enc(asm, true, false, &[0x03], R12, Rm::R(RAX));
     asm.jmp(wait);
     asm.bind(restore);
-    call(asm, 1, &[N(2), A(stack(TEXT)), R(RBP)]); // write
-                                                   // It ended before it sent anything: then nobody else can have set the terminal.
+    // A terminal that does not wait may have no room now: up to five seconds.
+    let [again, full, written] = std::array::from_fn(|_| asm.label());
+    mov_r_imm(asm, R13, 0, false);
+    mov_r_imm(asm, RBX, 50, false);
+    asm.bind(again);
+    mov_r_rm(asm, RDX, Rm::R(RBP));
+    enc(asm, true, false, &[0x2B], RDX, Rm::R(R13));
+    asm.jcc(CC_E, written);
+    enc(asm, true, false, &[LEA], RSI, Rm::M { base: Some(RSP), index: Some((R13, 0)), disp: TEXT });
+    mov_r_imm(asm, RDI, 2, false);
+    call(asm, 1, &[]); // write
+    alu_imm(asm, 7, Rm::R(RAX), -EINTR);
+    asm.jcc(CC_E, again);
+    alu_imm(asm, 7, Rm::R(RAX), -EAGAIN);
+    asm.jcc(CC_E, full);
+    test(asm, RAX);
+    asm.jcc(CC_E, written);
+    asm.jcc(CC_S, written);
+    enc(asm, true, false, &[0x03], R13, Rm::R(RAX));
+    asm.jmp(again);
+    asm.bind(full);
+    alu_imm(asm, 5, Rm::R(RBX), 1);
+    asm.jcc(CC_E, written);
+    mov_r_imm(asm, RAX, 2 | 4 << 32, false); // { 2, POLLOUT }
+    mov_rm_r(asm, stack(PIPES), RAX);
+    call(asm, 7, &[A(stack(PIPES)), N(1), N(100)]); // poll
+    asm.jmp(again);
+    asm.bind(written);
+    // It ended before it sent anything: then nobody else can have set the terminal.
     alu_imm(asm, 7, Rm::R(R12), SENT as i32);
     asm.jcc(CC_NE, same);
     call(asm, 16, &[N(0), N(0x5401), A(stack(NOW))]);

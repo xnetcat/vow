@@ -150,6 +150,81 @@ proc stops() {
   );
 }
 
+// Numbers of processes that the system would take for others. Nothing but signal 0, which does nothing.
+proc numbers() {
+  print_line(code(process.send(process.id(), 0)));
+  print_line(code(process.send(2147483647, 0)));
+  print_line(code(process.send(2147483648, 0)));
+  print_line(code(process.send(4294967295, 0)));
+  print_line(code(process.send(4294967296 + process.id(), 0)));
+  print_line(code(process.send(0, 0)));
+}
+
+// What other programs still write does not keep this one waiting.
+proc waits() {
+  let begin = time.monotonic();
+  // The later one is not there, and the first would sleep.
+  let v = vec.push(vec.new(process.Command), process.arg(process.command("sleep"), "100"));
+  let v = vec.push(vec.push(v, process.command("no-such-program-anywhere")), process.command("cat"));
+  show(process.pipeline(v));
+  // More than a pipe holds, on both, before it ends.
+  let c = process.pipes(
+    process.shell("head -c 3000000 /dev/zero; head -c 3000000 /dev/zero >&2; exit 4")
+  );
+  let s = task.new_for(60000000000);
+  match process.start(c) {
+    ok(c) => match process.wait_until(c, s) {
+      ended(end) => print_line(end),
+      running(c) => print_line($"still runs, {process.stop(c, 1)}"),
+    },
+    error(code) => print_line(code),
+  }
+  task.drop(s);
+  // One that never stops writing, and one that does nothing after it has closed its output.
+  let v = vec.push(vec.new(Str), "exec yes");
+  let v = vec.push(v, "exec >&- 2>&-; exec sleep 100");
+  for i in 0..vec.len(v) {
+    let s = task.new_for(300000000);
+    match process.start(process.pipes(process.shell(Str.clone(v[i])))) {
+      ok(c) => match process.wait_until(c, s) {
+        ended(end) => print_line(end),
+        running(c) => print_line($"still runs, {process.stop(c, 5000000000)}"),
+      },
+      error(code) => print_line(code),
+    }
+    task.drop(s)
+  }
+  vec.free_all(v, Str.drop);
+  print_line(time.monotonic() - begin < 50000000000)
+}
+
+// What is thrown away is not kept: 300 MB, and what this program has had at most, where the system says it.
+proc throws() {
+  match process.start(process.pipes(process.shell("head -c 300000000 /dev/zero"))) {
+    ok(c) => print_line(process.wait(c)),
+    error(code) => print_line(code),
+  }
+  show(
+    process.output(
+      process.arg(
+        process.shell(
+          "[ ! -e /proc/$1/status ] || [ $(sed -n 's/^VmHWM:[^0-9]*\\([0-9]*\\).*/\\1/p' /proc/$1/status) -lt 100000 ]; echo $?",
+        ),
+        $"{process.id()}"
+      ),
+    ),
+  )
+}
+
+// The files of this program that a child has.
+proc files() {
+  show(
+    process.output(
+      process.shell("for f in 3 5 9 200 1100; do [ ! -e /dev/fd/$f ] || echo open $f; done; echo closed")
+    ),
+  )
+}
+
 // A thousand programs leave neither a process nor a file behind.
 proc many() {
   let n = for i in 0..500 with n: i64 = 0 {
@@ -183,6 +258,10 @@ proc main() -> i64 {
     "gets" => gets(),
     "much" => much(),
     "stops" => stops(),
+    "numbers" => numbers(),
+    "waits" => waits(),
+    "throws" => throws(),
+    "files" => files(),
     "many" => many(),
     "exit" => {
       print_line("written first");

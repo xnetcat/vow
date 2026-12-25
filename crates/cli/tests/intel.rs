@@ -131,11 +131,13 @@ fn programs_and_terminals() {
     let wrong = "error(2)\nerror(13)\nerror(13)\nerror(2)\nerror(2)\nerror(22)\nerror(22)\nerror(22)\nerror(22)\nerror(2)\n";
     process("ends", &format!("exited(0)\nexited(3)\nkilled(9)\n{wrong}"));
     process("stops", "killed(15)\n0\nkilled(9)\n22\nfalse\nstill runs\nkilled(15)\ntrue\nexited(1) [0\n] []\n");
+    process("numbers", "0\n3\n22\n22\n22\n22\n");
+    process("waits", "error 2\nexited(4)\nstill runs, killed(15)\nstill runs, killed(15)\ntrue\n");
     let held = dir.path("held");
     let out = vow(&["build", s(&outside.join("held.vow")), "--target", "macos-x86_64", "-o", s(&held)]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     both(&dir, &outside.join("pty.vow"), &["ends", s(&held)], |out| {
-        let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\n\
+        let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
             screen false, mouse false, cursor true, paste false, wraps true, keys 0\nexited(0)\n";
         assert_eq!((out.status, &out.stdout[..]), (Some(0), want), "{}", out.stderr);
     });

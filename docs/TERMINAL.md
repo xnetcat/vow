@@ -42,16 +42,19 @@ A `process.Command` is built from the program and its arguments with `process.ar
 |---|---|
 | `process.run(c)` | starts it and waits for the end: a `process.End`, which is `exited(status)`, `killed(signal)` or `error(code)` |
 | `process.output(c)`, `process.feed(c, input)` | also collects what it writes, on both streams at once, so that no pipe can fill up |
-| `process.pipeline(all)` | each reads what the one before it writes |
+| `process.pipeline(all)` | each reads what the one before it writes. When one cannot be started, the others are killed |
 | `process.start(c)` | a `process.Child` that runs beside this program, with pipes after `process.pipes(c)` |
-| `process.wait(child)`, `process.wait_until(child, stop)`, `process.stop(child, ns)` | its end; until a `task.Stop`; asks it to end and kills it after a while |
+| `process.wait(child)`, `process.wait_until(child, stop)`, `process.stop(child, ns)` | its end; until a `task.Stop`; asks it to end and kills it after a while. What the child still writes into its pipes is thrown away meanwhile |
 | `process.signal(child, n)`, `process.send(pid, n)` | sends a signal |
 | `process.exit(T, status)` | ends this program, after what it printed is written |
 
 A child is owned: a program that forgets to wait for it does not check. A program that cannot be started is the error of `process.start`, also when the system finds
 out late. It gets its three streams and no other file of this program. `process.group` and `process.session` start it apart from this terminal's signals.
 
-`vow effects` calls this `programs`, and a package can leave it out of its `allow` ([`LANGUAGE.md`](LANGUAGE.md#44-what-a-program-reaches)).
+`process.output` and `process.feed` read until the pipes are closed. A program that the child leaves behind can keep them open, as in
+`process.shell("sleep 60 & echo done")`: give that one other streams (`>/dev/null 2>&1`).
+
+`vow effects` calls this `programs`, also when a program ends itself with `process.exit`, and a package can leave it out of its `allow` ([`LANGUAGE.md`](LANGUAGE.md#44-what-a-program-reaches)).
 
 ## Questions of a script
 
@@ -163,7 +166,13 @@ proc main() {
 ```
 
 After `term.open` every key arrives at once, and `Ctrl+c` is a key like others. The terminal is what it was before when the program ends, in whatever way: `term.close`, `process.exit`, an
-error of the system, a full stack, a signal. `kill -9` too, because a small process waits for the end of the program and does it. If that one is killed as well, `reset` helps.
+error of the system, a full stack, a signal. `kill -9` too, because a small process waits for the end of the program and does it. If that one is killed as well, `reset` helps: `killall -9 NAME`
+does that, because both have the same name.
+
+There is one exception to `kill -9`: on macOS, a program that leads its session, as under `std/pty.vow`, `ssh -t HOST PROGRAM` or in a window that a terminal opens for it alone. The system takes the
+terminal away from everybody when that one ends. Started from a shell, a program does not lead the session.
+
+`term.suspend` does what `Ctrl+z` does elsewhere, and `tui.run` calls it for that key: every program of the job stops, such as `yes | ./app`.
 
 An event is a key, pasted text (which can hold anything and is never taken for keys), the mouse, a new size, or the attention of the user that comes and goes.
 
@@ -207,6 +216,6 @@ proc main() {
 - One terminal can be open at a time.
 - A program that calls C ([`FFI.md`](FFI.md)) has no threads and locks on Linux. There `process.start`, `process.try_wait`, `term.hold` and
   `std/prompt.vow` work, and `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.run`, `process.output` and `process.feed` are `E3900`.
-- In a library for C, `process.output` and `process.feed` serve one pipe after the other. A program that writes more to its errors than a pipe holds
+- In a library for C, `process.output`, `process.feed` and `process.wait` serve one pipe after the other. A program that writes more to its errors than a pipe holds
   (64 KiB on Linux), or does so before it has read its input, waits for ever: give its errors a file with `process.errors_to` there.
 - An answer of the terminal that comes after a program has ended at once is typed into the shell. `term.open` asks two questions.
