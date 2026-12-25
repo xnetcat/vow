@@ -84,6 +84,9 @@ fn look.on_bad() -> i64 { look.named(19) }       // text on `bad`
 fn look.shade() -> i64 { look.named(20) }        // over the page while a dialog is open
 fn look.on_ink() -> i64 { look.named(21) }       // text on a box filled with `ink`
 
+// The colour that the text has there, for pictures next to it.
+fn look.as_text() -> i64 { look.named(0) }
+
 // How many colours have a name, from 1 on.
 fn look.names() -> i64 { 21 }
 
@@ -337,7 +340,7 @@ type look.Theme : Own {
 
 fn look.colour_or(ref v: vec.Vec(i64), i: i64, other: i64) -> i64 { if 0 <= i && i < vec.len(v) { v[i] } else { other } }
 
-// The colour `c` of a look as RRGGBBAA in the theme.
+// The colour `c` of a look as RRGGBBAA in the theme, or 0 for none and for `look.as_text`, which only the screen knows.
 fn look.resolve(ref t: look.Theme, dark: Bool, c: i64) -> i64 {
   if look.bits(c, 0, 8) == 0 {
     let n = look.bits(c, 24, 8);

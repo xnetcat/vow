@@ -1242,10 +1242,9 @@ fn draw.deliver(ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, 
 
 // ----- Long lists -----
 
-// A list of `n` lines, each `high` pixels high, of which only those that can be seen are drawn, with some before and after. `begin` begins the box that scrolls;
-// `lines` draws those from `from` to `to`, mostly with `draw.each_in`. `name` tells the list from others in the same part.
-fn draw.long(
-  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64, begin: (d: draw.Draw(M)) -> draw.Tag(M),
+// `draw.long` with something above the lines that scrolls with them, which `head` draws, such as the names of the columns. `role`: what the box around the lines is.
+fn draw.long_below(
+  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64, begin: (d: draw.Draw(M)) -> draw.Tag(M), head: (d: draw.Draw(M)) -> draw.Draw(M), role: draw.Role,
   lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let high = if high < 1 { 1 } else { high };
@@ -1255,9 +1254,9 @@ fn draw.long(
     let to = look.within((top.value + 2) * 8 + i64.div(room.value, high) + 1, from, n);
     let t = draw.on_do(begin(d), draw.On.scroll, draw.Do.take(top, high * 8));
     draw.within(draw.on_do(t, draw.On.size, draw.Do.take(room, 1)), fn(d) => {
-      let t = draw.at(draw.open(d, draw.Role.none, look.rigid(look.stack())), draw.Put.height, f64.from_i64(n * high));
+      let t = draw.at(draw.open(head(d), draw.Role.none, look.rigid(look.stack())), draw.Put.height, f64.from_i64(n * high));
       draw.within(t, fn(d) => {
-        let t = draw.open(d, draw.Role.none, look.place(look.col(0), 0, 1, 0, 0));
+        let t = draw.open(d, role, look.place(look.col(0), 0, 1, 0, 0));
         draw.within(draw.at(t, draw.Put.y, f64.from_i64(from * high)), fn(d) => lines(d, from, to))
       })
     })
@@ -1265,6 +1264,13 @@ fn draw.long(
   Str.drop(other);
   d
 }
+
+// A list of `n` lines, each `high` pixels high, of which only those that can be seen are drawn, with some before and after. `begin` begins the box that scrolls;
+// `lines` draws those from `from` to `to`, mostly with `draw.each_in`. `name` tells the list from others in the same part.
+fn draw.long(
+  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64, begin: (d: draw.Draw(M)) -> draw.Tag(M),
+  lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
+) -> draw.Draw(M) { draw.long_below(d, name, n, high, begin, fn(d) => d, draw.Role.none, lines) }
 
 // ----- Reading a picture -----
 

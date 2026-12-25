@@ -69,7 +69,7 @@ Fourteen numbers of 64 bits (`look.Look`), in the order of the mask. Bits are co
 
 **Lengths** have a unit in the highest 4 of 32 bits and a number in the rest: 0 nothing said, 1 pixels, 2 hundredths of a percent of the box around, 3 the
 same of the window, 4 as large as its content, 5 hundredths of the width of the digit 0. **Colours** are RRGGBBAA. One with AA = 0 is a name: the highest 8 bits are its number in the theme, the next 8
-how much of it covers what is below, in percent; `look.resolve` turns it into a colour. 0 is no colour. Gaps and padding are multiplied by the theme's `space`, in percent. Type, weight, typeface, colour of the text and how it is broken into lines hold for all boxes inside
+how much of it covers what is below, in percent; `look.resolve` turns it into a colour. The name 0 is the colour that the text has there. 0 is no colour. Gaps and padding are multiplied by the theme's `space`, in percent. Type, weight, typeface, colour of the text and how it is broken into lines hold for all boxes inside
 that say nothing else. `draw.tone` and `draw.theme` leave the tree as it is: `DRESS` counts the changes of the theme.
 
 Layout is that of CSS flexible boxes and grids with these defaults: a size includes padding and border; a box may be made smaller than it wants to be, but not smaller than its content, unless
@@ -85,16 +85,16 @@ A fact is a word, `[bytes that follow (32) | small (16) | which (8) | kind (8)]`
 | 3 | `draw.id` | a name of the box for the facts 4 to 7 and `ui.focus` |
 | 4-7 | `named_by`, `about_by`, `controls`, `active` | the id of the other box |
 | 8 | `draw.is` | `which`: 1 checked, 2 chosen, 3 open, 4 off, 5 busy, 6 wrong, 7 needed, 8 modal, 9 locked, 10 pressed, 11 current, 12 silent, 13 rising, 14 falling, 15 many, 16 upright. `small`: 0 no, 1 yes, 2 partly |
-| 9 | `draw.has` | a number; `which`: 1 level, 2 place, 3 of how many, 4 value, 5 least, 6 most, 7 row, 8 column, 9 rows, 10 columns. In a `drawing` 10 and 9 are the width and height that its paths count in |
+| 9 | `draw.has` | a number; `which`: 1 level, 2 place, 3 of how many, 4 value, 5 least, 6 most, 7 row, 8 column, 9 rows, 10 columns. In a `drawing` 10 and 9 are the width and height that its paths count in; it is stretched to the size of the box |
 | 10 | `draw.value_text` | the value in words |
 | 11 | `draw.leads` | an address; `small` 1: in a window of its own |
 | 12 | `draw.on` | what is done about an event: see below |
 | 13 | `draw.at` | a 64-bit float; `which`: 1 width, 2 height, 3 x, 4 y in pixels, 5 scale, 6 how much of it is there, 0 to 1, 7 turn in full turns. x to turn move the box after the layout |
 | 14-16 | `value`, `hint`, `typed` | the text in a field; what is shown while it is empty; `which`: 0 a line, 1 secret, 2 number, 3 mail, 4 search, 5 address, 6 phone, 7 `small` lines |
-| 17, 18 | `source`, `along` | the address of a picture; a path: `M L C Q Z` with absolute places |
+| 17, 18 | `source`, `along` | the address of a picture; a path: `M L C Q Z` with absolute places, which is as large as its `drawing` makes it and drawn as thick as the top border of its look says, in pixels |
 | 19 | `draw.beside` | a layer next to the box around it. `which`: 0-3 side: 0 below, 1 above, 2 right, 3 left; 4-5 along: 0 starts level, 1 middles, 2 ends, 3 at least as wide. `small`: gap. On the other side when there is no room, and always inside of the window |
 | 20 | `draw.roam` | arrow keys move the focus. `which`: 1 up and down, 2 left and right, 3 both |
-| 21 | `draw.focused` | the focus goes there when the box appears |
+| 21 | `draw.focused` | the focus goes there when the box appears, or to where Tab would stop first in it when the box cannot have it |
 | 22 | `draw.target` | the number for `Input.over` |
 | 23 | `draw.reach` | 32 bits each: from and to, the pixels that are to be seen in a box that scrolls |
 | 24 | `draw.key` | a number that tells the box from its siblings |
@@ -117,8 +117,8 @@ and `dismiss` bubble: they go to the nearest box around the place that does some
 | 3, 4 | edit, commit | the text of a field changed; it was left or Enter was pressed after that | the text |
 | 5, 6 | focus, blur | the focus came into the box or left it | |
 | 7, 8 | enter, leave | the pointer | |
-| 9, 10, 11 | grab, drag, drop | the pointer went down on the box; moved, wherever it is; went up or was taken away | |
-| 18 | lift | the pointer went down on the box and moved by 4 pixels, or a finger rested on it for a third of a second. Then `drag` and `drop`, and no press | |
+| 9, 10, 11 | grab, drag, drop | the pointer went down on the box; moved, wherever it is; went up or was taken away | how far the pointer is from the left edge of the box around the one that is dragged, in pixels |
+| 18 | lift | the pointer went down on the box and moved by 4 pixels, or a finger rested on it for a third of a second. Then `drag` and `drop`, and no press | as for grab |
 | 12 | scroll | | how far down, in pixels |
 | 13 | size | the box has another height, and once when it appears | the height |
 | 14 | submit | Enter in a field inside of a `form` | |
@@ -129,18 +129,21 @@ and `dismiss` bubble: they go to the nearest box around the place that does some
 
 ## The focus and the keyboard
 
-- What can be used can have the focus: the roles button, link, check, switch, radio, slider, field, tab and entry; choice, branch, row and cell in a box with `roam`; and a box with `stop`. Not when it is `off`.
-- Tab goes through them in the order of the tree. It stops once in a box with `roam`: where the focus was last, else at the entry that is chosen, checked or current, else at the first.
+- What can be used can have the focus: the roles button, link, check, switch, radio, slider, field, tab and entry; in a box with `roam` also choice, branch, a row that says whether it is `chosen`, and a cell in a row that does not; and a box with `stop`. Not when it is `off`.
+- Tab goes through them in the order of the tree. It stops once in a box with `roam`: where the focus was last, else at the entry that is chosen or checked, else at the current one, else at the first.
 - In a box with `roam` the arrow keys go to the next entry and from the last to the first, Home and End to the ends, and a letter to the next entry whose text begins with it.
+  When the keys of both directions do so and the entries are in rows, up and down lead to the same place of the next row. In a tree right leads into an open branch and left to the one around it.
+  Among `radio` and `tab` boxes the arrow keys also press what they lead to.
 - The program is told about a key first. Only when nothing was done about it does the screen do any of this, press what has the focus, or scroll.
-- The focus must be seen when it came by the keyboard, and it stays where it is when boxes around it move. When the box that has it goes, and nothing else gets it, it goes back to where it was before the layer with it appeared.
+- A press on a `choice` that cannot have the focus leaves the focus where it is.
+- The focus must be seen when it came by the keyboard, and it stays where it is when boxes around it move. When the box that has it goes, and nothing else gets it, it goes back to where it was before the layer with it appeared, or to the first thing in the nearest box around there that can have it.
 
 ## Layers
 
 A box with `beside` or `above`, and a `dialog`, lie above the page and are not cut off by the boxes around them. Later ones lie above earlier ones. While a dialog with `modal` is there, nothing else can be used or read, and the focus stays in it; it goes to the
 box with `focused`, or to the first that can have it.
 
-Escape sends `dismiss` to the topmost layer that does something about it, or else to the last box in the order of the tree that does. A press outside of the topmost layer and of the box that it is next to does the same, for a modal dialog a press on the shade around it. The screen never closes a layer by itself: the program does, by not drawing it.
+Escape sends `dismiss` to the topmost layer, then to the one below it, until one does something about it; it does not go past a dialog. A press outside of the topmost layer and of the box that it is next to does the same, for a modal dialog a press on the shade around it. The screen never closes a layer by itself: the program does, by not drawing it.
 
 ## Motion
 

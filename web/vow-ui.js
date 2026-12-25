@@ -86,8 +86,9 @@ const ATTRIBUTES = ("aria-label aria-description id aria-labelledby aria-describ
   "aria-rowcount aria-colcount aria-valuetext href target placeholder type rows src d data-roam data-target autocomplete for alt disabled readonly " +
   "viewBox data-grab inputmode tabindex data-lift").split(" ");
 const DIALOG = 31, CELL = 39;
-// What can have the focus in a box in which the arrow keys move it.
-const ENTRIES = "button,a[href],input,textarea,[role=slider],[role=option],[role=treeitem],[role=row],[role=cell],[role=gridcell]";
+// What can have the focus; and of that what the arrow keys lead to.
+const FOCUS = "button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),[tabindex]";
+const ENTRIES = "button,a[href],input,textarea,[role=slider],[role=option],[role=treeitem],[role=row][aria-selected],[role=cell],[role=gridcell]";
 
 /**
  * What a page of std/ui/dom.vow needs besides the changes of its elements: layers above the page, the focus, and the events of docs/internals/ui.md.
@@ -119,6 +120,7 @@ function kitOf(root, host) {
     if (role) e.setAttribute("role", role);
     if (tag === "button") e.type = "button";
     if (tag === "form") e.noValidate = true;
+    if (tag === "svg") e.setAttribute("preserveAspectRatio", "none");
     if (tag === "input") e.type = "text";
     if (role === "slider") e.tabIndex = 0;
     return (models[kind] = e);
@@ -131,6 +133,13 @@ function kitOf(root, host) {
     if (kind === DIALOG) hooks.push([2, e]);
     else if (kind === CELL && (grids.has(parent) || outer.some((n) => n && grids.has(n)))) setAttribute.call(e, "role", "gridcell");
     return e;
+  }
+
+  /** What an attribute, of which `x` is the number, says about the role of an element. */
+  function also(x, e) {
+    if (x === 9 && e.localName === "input") { setAttribute.call(e, "role", "combobox"); setAttribute.call(e, "aria-autocomplete", "list"); }
+    else if ((x === 6 || x === 50) && getAttribute.call(e, "role") === "table") { grids.add(e); setAttribute.call(e, "role", "grid"); }
+    else if (x === 0 && e.localName === "svg") setAttribute.call(e, "role", "img");
   }
 
   let left = 0; // the first half of a place
@@ -156,7 +165,9 @@ function kitOf(root, host) {
   // ----- Layers -----
 
   function show(e, layer) {
-    layers.push({ e, back: document.activeElement, ...layer });
+    const back = [];
+    for (let n = document.activeElement; n && n !== root && n !== document.body; n = parentOf.call(n)) back.push(n);
+    layers.push({ e, back, ...layer });
     if (layer.dialog) { if (getAttribute.call(e, "aria-modal") === "true") e.showModal(); else e.show(); } else { e.popover = "manual"; e.showPopover(); }
   }
 
@@ -198,10 +209,17 @@ function kitOf(root, host) {
     let last = null;
     for (const l of layers) if (!isConnected.call(l.e)) last ??= l;
     layers = layers.filter((l) => isConnected.call(l.e));
-    if (last && (document.activeElement === document.body || !document.activeElement) && last.back && isConnected.call(last.back)) last.back.focus({ preventScroll: true });
+    const lost = () => document.activeElement === document.body || !document.activeElement;
+    // Back to where the focus was, or near it when that is gone or cannot have it any more.
+    if (last && lost()) for (const n of last.back) {
+      if (!isConnected.call(n)) continue;
+      n.focus({ preventScroll: true });
+      if (lost()) [...n.querySelectorAll(FOCUS)].find((k) => k.tabIndex >= 0)?.focus({ preventScroll: true });
+      if (!lost()) break;
+    }
     for (const [kind, e, y, z] of mine) {
       if (!isConnected.call(e)) continue;
-      if (kind === 2) show(e, { dialog: true });
+      if (kind === 2) show(e, { dialog: mine.every(([k, n]) => n !== e || (k !== 3 && k !== 4)) });
       else if (kind === 3 || kind === 4) {
         const l = layers.find((l) => l.e === e);
         e.vowBeside = kind === 3;
@@ -214,7 +232,11 @@ function kitOf(root, host) {
       if (kind === 6) {
         const from = y * unit, to = (y + z) * unit;
         if (from < e.scrollTop) e.scrollTop = from; else if (to > e.scrollTop + e.clientHeight) e.scrollTop = to - e.clientHeight;
-      } else if (kind === 1 && isConnected.call(e)) e.focus();
+      } else if (kind === 1 && isConnected.call(e)) {
+        e.focus();
+        // In a box that cannot have the focus it goes to where Tab would stop first.
+        if (document.activeElement !== e) [...e.querySelectorAll(FOCUS)].find((n) => n.tabIndex >= 0)?.focus();
+      }
     }
   }
 
@@ -227,13 +249,13 @@ function kitOf(root, host) {
       return true;
     });
   }
-  const marked = (e) => ["aria-selected", "aria-checked", "aria-current"].some((n) => { const v = getAttribute.call(e, n); return v !== null && v !== "false"; });
+  const marked = (e, names) => names.some((n) => { const v = getAttribute.call(e, n); return v !== null && v !== "false"; });
 
   /** In a box in which the arrow keys move the focus Tab stops once. */
   function tune() {
     for (const g of groups) {
       if (!isConnected.call(g)) { groups.delete(g); continue; }
-      const all = entries(g), stop = all.find((e) => e === g[LAST]) ?? all.find(marked) ?? all[0];
+      const all = entries(g), stop = all.find((e) => e === g[LAST]) ?? all.find((e) => marked(e, ["aria-selected", "aria-checked"])) ?? all.find((e) => marked(e, ["aria-current"])) ?? all[0];
       for (const e of all) { const t = e === stop ? "0" : "-1"; if (getAttribute.call(e, "tabindex") !== t) setAttribute.call(e, "tabindex", t); }
     }
   }
@@ -246,7 +268,19 @@ function kitOf(root, host) {
     const at = all.findIndex((n) => n.contains(target));
     const { key } = e;
     let to = -1;
-    if ((axis & 1 && key === "ArrowDown") || (axis & 2 && key === "ArrowRight")) to = (at + 1) % all.length;
+    // With both directions the keys up and down lead to the same place of the next row.
+    const rowOf = (n) => closest.call(n, "[role=row]"), row = axis === 3 && all[at] && rowOf(all[at]) !== all[at] ? rowOf(all[at]) : null;
+    if (row && (key === "ArrowDown" || key === "ArrowUp")) {
+      const step = key === "ArrowDown" ? 1 : -1, k = all.filter((n) => rowOf(n) === row).indexOf(all[at]);
+      let i = at;
+      while (all[i] && rowOf(all[i]) === row) i += step;
+      if (all[i]) { const next = rowOf(all[i]), mine = all.filter((n) => rowOf(n) === next); to = all.indexOf(mine[Math.min(k, mine.length - 1)]); }
+    } else if (axis === 1 && getAttribute.call(g, "role") === "tree" && (key === "ArrowRight" || key === "ArrowLeft")) {
+      // In a tree they lead into an open branch and to the one around it.
+      const level = (n) => Number(getAttribute.call(n, "aria-level") ?? 1);
+      if (key === "ArrowLeft") to = all.findLastIndex((n, i) => i < at && level(n) < level(all[at]));
+      else if (getAttribute.call(all[at], "aria-expanded") === "true") to = at + 1;
+    } else if ((axis & 1 && key === "ArrowDown") || (axis & 2 && key === "ArrowRight")) to = (at + 1) % all.length;
     else if ((axis & 1 && key === "ArrowUp") || (axis & 2 && key === "ArrowLeft")) to = at < 1 ? all.length - 1 : at - 1;
     else if (key === "Home") to = 0;
     else if (key === "End") to = all.length - 1;
@@ -254,10 +288,12 @@ function kitOf(root, host) {
       const letter = key.toLowerCase();
       for (let i = 1; i <= all.length && to < 0; i++) if (all[(at + i) % all.length].textContent.trim().toLowerCase().startsWith(letter)) to = (at + i) % all.length;
     }
-    if (to < 0 || !all[to]) return false;
+    if (at < 0 || to < 0 || !all[to]) return false;
     g[LAST] = all[to];
     all[to].focus();
     tune();
+    // Among radio buttons and tabs the keys choose, too.
+    if (["radio", "tab"].includes(getAttribute.call(all[to], "role"))) tell(1, all[to]);
     return true;
   }
 
@@ -365,6 +401,9 @@ function kitOf(root, host) {
 
   // ----- The pointer -----
 
+  /** How far the pointer is from the left edge of the box around what is dragged. */
+  const along = (e, box) => (e.clientX - parentOf.call(box).getBoundingClientRect().left) / unit;
+
   /** The number of the `draw.target` below the pointer that is not in what is dragged. */
   function below(e) {
     for (const n of document.elementsFromPoint(e.clientX, e.clientY)) {
@@ -382,12 +421,12 @@ function kitOf(root, host) {
   }
   function lift(e) {
     clearTimeout(held.timer);
-    if (tell(18, held.target, { x: held.x, y: held.y })) { hold(e); quiet = true; } else held = null;
+    if (tell(18, held.target, { x: held.x, y: held.y, number: along({ clientX: held.x }, held.box) })) { hold(e); quiet = true; } else held = null;
   }
   function release(e, over) {
     const { target, x, y } = held;
     clearTimeout(held.timer);
-    if (held.moving) tell(11, target, { x: e.clientX ?? x, y: e.clientY ?? y, target: over ?? below(e) });
+    if (held.moving) tell(11, target, { x: e.clientX ?? x, y: e.clientY ?? y, number: along({ clientX: e.clientX ?? x }, held.box), target: over ?? below(e) });
     held = null;
     setTimeout(() => { quiet = false; });
   }
@@ -402,12 +441,14 @@ function kitOf(root, host) {
     if (e.button !== 0 || held || !root.contains(e.target)) return;
     const target = at(e), base = { id: e.pointerId, target, x: e.clientX, y: e.clientY };
     const grab = closest.call(target, "[data-grab]"), free = closest.call(target, "[data-lift]");
-    if (grab && tell(9, target, { x: e.clientX, y: e.clientY })) { held = { ...base, box: grab }; hold(e); }
+    if (grab && tell(9, target, { x: e.clientX, y: e.clientY, number: along(e, grab) })) { held = { ...base, box: grab }; hold(e); }
     else if (free && !closest.call(target, "input,textarea")) {
       held = { ...base, box: free, touch: e.pointerType === "touch" };
       if (held.touch) held.timer = setTimeout(() => { if (held) host.attempt(() => lift(e)); }, 330);
     }
   });
+  // What cannot have the focus itself, like the lines below a field in which one types, leaves it where it is.
+  on(root, "mousedown", (e) => { const o = closest.call(at(e), "[role=option]"); if (o && !o.hasAttribute("tabindex")) e.preventDefault(); });
   on(document, "pointermove", (e) => {
     if (!held || e.pointerId !== held.id) return;
     if (!held.moving) {
@@ -416,7 +457,7 @@ function kitOf(root, host) {
       lift(e);
       if (!held) return;
     }
-    tell(10, held.target, { x: e.clientX, y: e.clientY, target: below(e) });
+    tell(10, held.target, { x: e.clientX, y: e.clientY, number: along(e, held.box), target: below(e) });
   });
   on(document, "pointerup", (e) => { if (held && e.pointerId === held.id) release(e); });
   on(document, "pointercancel", (e) => { if (held && e.pointerId === held.id) release(e, -1); });
@@ -454,7 +495,7 @@ function kitOf(root, host) {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== theme && s !== looks);
   }
 
-  return { theme, looks, heard, make, place, hook, settle, screen, stop };
+  return { theme, looks, heard, make, place, also, hook, settle, screen, stop };
 }
 
 // ----- A page -----
@@ -645,7 +686,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           break;
         }
         case 26: kit.theme.replaceSync(text(y)); break;
-        case 27: { const key = ATTRIBUTES[x]; if (has) has.add(key.toLowerCase()); setAttribute.call(p, key, text(y)); break; }
+        case 27: { const key = ATTRIBUTES[x]; if (has) has.add(key.toLowerCase()); setAttribute.call(p, key, text(y)); kit.also(x, p); break; }
         case 28: removeAttribute.call(p, ATTRIBUTES[x]); break;
         case 29: kit.hook(x, p, y, outer); break;
         case 30: kit.heard.add(y); break;

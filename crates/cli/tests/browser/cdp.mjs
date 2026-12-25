@@ -36,6 +36,8 @@ const KEYS = {
   ArrowRight: { code: "ArrowRight", keyCode: 39 },
   Home: { code: "Home", keyCode: 36 },
   End: { code: "End", keyCode: 35 },
+  PageUp: { code: "PageUp", keyCode: 33 },
+  PageDown: { code: "PageDown", keyCode: 34 },
   " ": { code: "Space", keyCode: 32, text: " " },
 };
 const MODIFIERS = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
@@ -190,7 +192,7 @@ export class Page {
     const key = parts.pop();
     let modifiers = 0;
     for (const m of parts) modifiers |= MODIFIERS[m];
-    const k = KEYS[key] ?? { code: /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : "", keyCode: key.toUpperCase().charCodeAt(0), text: key };
+    const k = KEYS[key] ?? { code: /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : "", keyCode: /[a-z0-9]/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0, text: key };
     const text = modifiers & ~MODIFIERS.Shift ? undefined : k.text;
     const base = { key, code: k.code, windowsVirtualKeyCode: k.keyCode, modifiers };
     await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...base });

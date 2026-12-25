@@ -400,12 +400,129 @@ fn stage.has_any(ghost M: Type, ref d: draw.Draw(M), kind: i64, which: i64) -> B
   0 <= i
 }
 
+// ----- The focus -----
+
+// Whether the arrow keys move the focus in a box around node `i`: the number of that box, or -1.
+fn stage.group(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, left: i64) -> i64 decreases left {
+  if 0 <= i && i < vec.len(v) && 0 < left {
+    let p = v[i].parent;
+    if 0 <= p && p < vec.len(v) {
+      if stage.has_fact(d, v[p], 20, 1) || stage.has_fact(d, v[p], 20, 2) || stage.has_fact(d, v[p], 20, 3) { p } else { stage.group(d, v, p, left - 1) }
+    } else { -1 }
+  } else { -1 }
+}
+
+// The row that node `i` is in, or -1.
+fn stage.row_of(ref v: vec.Vec(draw.Node), i: i64, left: i64) -> i64 decreases left {
+  if 0 <= i && i < vec.len(v) && 0 < left { if v[i].role == 37 { i } else { stage.row_of(v, v[i].parent, left - 1) } } else { -1 }
+}
+
+// Whether the focus can be at node `i`: at what can be used, at a box with `draw.stop`, and at the entries of lists in a box with `draw.roam`.
+fn stage.focusable(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64) -> Bool {
+  if 0 <= i && i < vec.len(v) {
+    let n = v[i];
+    let role = n.role;
+    if n.kind != 2 || stage.is(d, n, draw.Is.off) == 1 { false }
+    else if (3 <= role && role <= 9) || role == 27 || role == 30 || stage.has_fact(d, n, 27, 0) { true }
+    else if role == 24 || role == 41 { 0 <= stage.group(d, v, i, vec.len(v)) }
+    // A row of a table is an entry when it says whether it is chosen, and else its cells are.
+    else if role == 37 { 0 <= stage.is(d, n, draw.Is.chosen) && 0 <= stage.group(d, v, i, vec.len(v)) }
+    else if role == 39 {
+      let row = stage.row_of(v, i, vec.len(v));
+      0 <= stage.group(d, v, i, vec.len(v)) && !(0 <= row && row < vec.len(v) && 0 <= stage.is(d, v[row], draw.Is.chosen))
+    }
+    else { false }
+  } else { false }
+}
+
+// The one of the group `g` at which Tab stops: the one that is chosen or checked, or else the current one, or else the first. `best`: the current one so far.
+fn stage.stop_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), g: i64, end: i64, i: i64, first: i64, best: i64) -> i64 decreases end - i {
+  if 0 <= i && i < end && i < vec.len(v) {
+    let mine = stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g;
+    if mine && (stage.is(d, v[i], draw.Is.chosen) == 1 || stage.is(d, v[i], draw.Is.checked) == 1) { i } else {
+      let current = mine && best < 0 && 0 < stage.is(d, v[i], draw.Is.current);
+      stage.stop_from(d, v, g, end, i + 1, if mine && first < 0 { i } else { first }, if current { i } else { best })
+    }
+  } else if best < 0 { first } else { best }
+}
+
+fn stage.stops(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64) -> Bool {
+  if stage.focusable(d, v, i) {
+    let g = stage.group(d, v, i, vec.len(v));
+    if 0 <= g && g < vec.len(v) { stage.stop_from(d, v, g, v[g].next, g, -1, -1) == i } else { true }
+  } else { false }
+}
+
+// The next node from `i` on in steps of `by` at which Tab stops, inside of node `within`.
+fn stage.next_stop(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, within: i64, same: i64, left: i64) -> i64 decreases left {
+  if left <= 0 { -1 } else {
+    let n = vec.len(v);
+    let i = if i < 0 { n - 1 } else if n <= i { 0 } else { i };
+    let other = same < 0 || stage.group(d, v, i, n) != same;
+    if other && stage.stops(d, v, i) && stage.inside(v, within, i) { i } else { stage.next_stop(d, v, i + by, by, within, same, left - 1) }
+  }
+}
+
+// The next node of the group `g` from `i` on in steps of `by`; past an end it goes on at the other one.
+fn stage.next_in(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || g < 0 || vec.len(v) <= g { -1 } else {
+    let end = v[g].next;
+    let i = if i <= g { end - 1 } else if end <= i { g + 1 } else { i };
+    if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g { i } else { stage.next_in(d, v, i + by, by, g, left - 1) }
+  }
+}
+
+// How many nodes of the group `g` there are from `i` to `end`; and the one with the number `k` of them, or the last.
+fn stage.members(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, g: i64, n: i64) -> i64 decreases end - i {
+  if 0 <= i && i < end { stage.members(d, v, i + 1, end, g, if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g { n + 1 } else { n }) } else { n }
+}
+fn stage.member(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, g: i64, k: i64, best: i64) -> i64 decreases end - i {
+  if 0 <= i && i < end && 0 <= k {
+    let mine = stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g;
+    stage.member(d, v, i + 1, end, g, if mine { k - 1 } else { k }, if mine { i } else { best })
+  } else { best }
+}
+
+// The node of `g` at the same place as `i` in the next row, in steps of `by` from `at` on, or -1.
+fn stage.other_row(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), at: i64, by: i64, g: i64, k: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || at <= g || vec.len(v) <= at || g < 0 || vec.len(v) <= g { -1 }
+  else if v[g].next <= at { -1 }
+  else {
+    let there = if v[at].role == 37 { stage.member(d, v, at, v[at].next, g, k, -1) } else { -1 };
+    if 0 <= there { there } else { stage.other_row(d, v, at + by, by, g, k, left - 1) }
+  }
+}
+
+// Where the arrow up or down leads in a box in which the keys of both directions move the focus.
+fn stage.up_down(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64) -> i64 {
+  let n = vec.len(v);
+  let row = stage.row_of(v, i, n);
+  if row < 0 || row <= g || n <= row || row == i { stage.next_in(d, v, i + by, by, g, n) } else {
+    stage.other_row(d, v, if 0 < by { v[row].next } else { row - 1 }, by, g, stage.members(d, v, row, i, g, 0), n)
+  }
+}
+
+// The branch that the branch `i` of a tree is in, or -1.
+fn stage.outer(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, g: i64, level: i64) -> i64 decreases i {
+  if g < i && 0 < i && i < vec.len(v) {
+    if v[i].role == 41 && stage.number(d, v[i], draw.Has.level, level) < level { i } else { stage.outer(d, v, i - 1, g, level) }
+  } else { -1 }
+}
+
+fn stage.near(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, kind: i64, which: i64, left: i64) -> i64 decreases left {
+  if 0 <= i && i < vec.len(v) && 0 < left { if stage.has_fact(d, v[i], kind, which) { i } else { stage.near(d, v, v[i].parent, kind, which, left - 1) } } else { -1 }
+}
+
+// ----- What happens -----
+
 // Puts the focus where an effect wanted it, or into the box that takes it when it appears: `had` says that there was such a box before.
 proc stage.settle(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), had: Bool) -> stage.Stage(S, M) {
   match s {
     stage(state, d, now, waits, focus, wanted, trouble) => {
       let v = draw.flat(d);
       let i = if 0 < Str.len(wanted) { stage.with_fact(d, v, -1, 3, wanted, 0) } else if had { -1 } else { stage.last_with(d, v, 21, 0, 0, -1) };
+      // In a box that cannot have the focus it goes to where Tab would stop first.
+      let i = if i < 0 || vec.len(v) <= i || stage.focusable(d, v, i) { i } else { let k = stage.next_stop(d, v, i + 1, 1, i, -1, v[i].next - i); if k < 0 { i } else { k } };
       let focus = if i < 0 { focus } else { vec.drop(focus); draw.path(v, i) };
       vec.drop(v);
       Str.drop(wanted);
@@ -472,69 +589,6 @@ proc stage.move(
   }
 }
 
-// ----- The focus -----
-
-// Whether the arrow keys move the focus in a box around node `i`: the number of that box, or -1.
-fn stage.group(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, left: i64) -> i64 decreases left {
-  if 0 <= i && i < vec.len(v) && 0 < left {
-    let p = v[i].parent;
-    if 0 <= p && p < vec.len(v) {
-      if stage.has_fact(d, v[p], 20, 1) || stage.has_fact(d, v[p], 20, 2) || stage.has_fact(d, v[p], 20, 3) { p } else { stage.group(d, v, p, left - 1) }
-    } else { -1 }
-  } else { -1 }
-}
-
-// Whether the focus can be at node `i`: at what can be used, at a box with `draw.stop`, and at the entries of lists in a box with `draw.roam`.
-fn stage.focusable(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64) -> Bool {
-  if 0 <= i && i < vec.len(v) {
-    let n = v[i];
-    let role = n.role;
-    if n.kind != 2 || stage.is(d, n, draw.Is.off) == 1 { false }
-    else if (3 <= role && role <= 9) || role == 27 || role == 30 || stage.has_fact(d, n, 27, 0) { true }
-    else if role == 24 || role == 41 || role == 37 || role == 39 { 0 <= stage.group(d, v, i, vec.len(v)) }
-    else { false }
-  } else { false }
-}
-
-// The one of the group `g` at which Tab stops: the one that is chosen, checked or current, or else the first.
-fn stage.stop_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), g: i64, end: i64, i: i64, first: i64) -> i64 decreases end - i {
-  if 0 <= i && i < end && i < vec.len(v) {
-    let mine = stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g;
-    let marked = mine && (stage.is(d, v[i], draw.Is.chosen) == 1 || stage.is(d, v[i], draw.Is.checked) == 1 || 0 < stage.is(d, v[i], draw.Is.current));
-    if marked { i } else { stage.stop_from(d, v, g, end, i + 1, if mine && first < 0 { i } else { first }) }
-  } else { first }
-}
-
-fn stage.stops(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64) -> Bool {
-  if stage.focusable(d, v, i) {
-    let g = stage.group(d, v, i, vec.len(v));
-    if 0 <= g && g < vec.len(v) { stage.stop_from(d, v, g, v[g].next, g, -1) == i } else { true }
-  } else { false }
-}
-
-// The next node from `i` on in steps of `by` at which Tab stops, inside of node `within`.
-fn stage.next_stop(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, within: i64, same: i64, left: i64) -> i64 decreases left {
-  if left <= 0 { -1 } else {
-    let n = vec.len(v);
-    let i = if i < 0 { n - 1 } else if n <= i { 0 } else { i };
-    let other = same < 0 || stage.group(d, v, i, n) != same;
-    if other && stage.stops(d, v, i) && stage.inside(v, within, i) { i } else { stage.next_stop(d, v, i + by, by, within, same, left - 1) }
-  }
-}
-
-// The next node of the group `g` from `i` on in steps of `by`; past an end it goes on at the other one.
-fn stage.next_in(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64, left: i64) -> i64 decreases left {
-  if left <= 0 || g < 0 || vec.len(v) <= g { -1 } else {
-    let end = v[g].next;
-    let i = if i <= g { end - 1 } else if end <= i { g + 1 } else { i };
-    if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g { i } else { stage.next_in(d, v, i + by, by, g, left - 1) }
-  }
-}
-
-fn stage.near(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, kind: i64, which: i64, left: i64) -> i64 decreases left {
-  if 0 <= i && i < vec.len(v) && 0 < left { if stage.has_fact(d, v[i], kind, which) { i } else { stage.near(d, v, v[i].parent, kind, which, left - 1) } } else { -1 }
-}
-
 // ----- Acts -----
 
 // What a key does by itself, when the picture did nothing about it: where the focus goes, or what is told to which node.
@@ -556,10 +610,15 @@ fn stage.default(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), 
       if f < 0 { stage.Then.tell(i, draw.On.commit) } else { stage.Then.tell(f, draw.On.submit) }
     } else if stage.focusable(d, v, i) && role != 8 { stage.Then.tell(i, draw.On.press) } else { stage.Then.nothing },
     " " => if stage.focusable(d, v, i) && role != 4 && role != 8 && role != 9 { stage.Then.tell(i, draw.On.press) } else { stage.Then.nothing },
-    "ArrowDown" => if i64.and(axis, 1) == 1 { go(stage.next_in(d, v, i + 1, 1, g, n)) } else { stage.Then.nothing },
-    "ArrowUp" => if i64.and(axis, 1) == 1 { go(stage.next_in(d, v, i - 1, -1, g, n)) } else { stage.Then.nothing },
-    "ArrowRight" => if i64.and(axis, 2) == 2 { go(stage.next_in(d, v, i + 1, 1, g, n)) } else { stage.Then.nothing },
-    "ArrowLeft" => if i64.and(axis, 2) == 2 { go(stage.next_in(d, v, i - 1, -1, g, n)) } else { stage.Then.nothing },
+    "ArrowDown" => if axis == 3 { go(stage.up_down(d, v, i, 1, g)) } else if axis == 1 { go(stage.next_in(d, v, i + 1, 1, g, n)) } else { stage.Then.nothing },
+    "ArrowUp" => if axis == 3 { go(stage.up_down(d, v, i, -1, g)) } else if axis == 1 { go(stage.next_in(d, v, i - 1, -1, g, n)) } else { stage.Then.nothing },
+    // In a tree they lead into an open branch and to the one around it.
+    "ArrowRight" => if 1 < axis { go(stage.next_in(d, v, i + 1, 1, g, n)) }
+      else if role == 41 && 0 <= i && i < n { if stage.is(d, v[i], draw.Is.open) == 1 { go(stage.next_in(d, v, i + 1, 1, g, n)) } else { stage.Then.nothing } }
+      else { stage.Then.nothing },
+    "ArrowLeft" => if 1 < axis { go(stage.next_in(d, v, i - 1, -1, g, n)) }
+      else if role == 41 && 0 <= i && i < n { go(stage.outer(d, v, i, g, stage.number(d, v[i], draw.Has.level, 1))) }
+      else { stage.Then.nothing },
     "Home" => if 0 < axis { go(stage.next_in(d, v, g + 1, 1, g, n)) } else { stage.Then.nothing },
     "End" => if 0 < axis { go(stage.next_in(d, v, -1, -1, g, n)) } else { stage.Then.nothing },
     _ => stage.Then.nothing,
@@ -578,9 +637,22 @@ proc stage.press_key(
         let v = draw.flat(s.d);
         let i = if vec.len(s.focus) == 0 { -1 } else { stage.follow(v, s.focus, 0, 0) };
         let then = stage.default(s.d, v, i, key);
+        let tab = "Tab";
+        let back = "Shift+Tab";
         let s = match then {
           nothing => s,
-          go(i) => stage.move(s, draw.path(v, i), update, show),
+          go(i) => {
+            let p = draw.path(v, i);
+            // Among radio buttons and tabs the arrow keys choose, too.
+            let role = if 0 <= i && i < vec.len(v) { v[i].role } else { 0 };
+            let chooses = (role == 7 || role == 27) && !text.starts_with(key, tab) && !text.starts_with(key, back);
+            let s = stage.move(s, vec.clone(p, fn(ref x) => x), update, show);
+            let none = "";
+            let s = if chooses { stage.told(stage.tell(s, p, draw.On.press, true, none, 0, "", -1, update, show)) } else { s };
+            Str.drop(none);
+            vec.drop(p);
+            s
+          },
           tell(i, e) => {
             let p = draw.path(v, i);
             let none = "";
@@ -590,6 +662,8 @@ proc stage.press_key(
             s
           }
         };
+        Str.drop(tab);
+        Str.drop(back);
         vec.drop(v);
         s
       };
