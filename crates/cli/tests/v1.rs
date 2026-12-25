@@ -76,10 +76,27 @@ fn a_diamond_of_imports_checks_builds_and_runs() {
         assert_eq!(b.status, Some(0), "{}", b.stderr);
         assert!(std::fs::read(&wasm).expect("wasm").starts_with(b"\0asm"));
     }
+    let r = vow_in(&cache, &["run", s(&main), "--cpu", "native"]);
+    assert_eq!((r.status, r.stdout.as_str()), (Some(6), "12\n10\n"), "{}", r.stderr);
+    let out = dir.path("out");
+    let build = |more: &[&str]| vow_in(&cache, &[&["build", s(&main), "-o", s(&out)][..], more].concat());
+    assert_eq!(build(&["--cpu", "avx2", "--target", "linux-x86_64"]).status, Some(0));
+    for (args, why) in [
+        (&["--cpu"][..], "native or avx2"),
+        (&["--cpu", "i386"], "unknown processor `i386`"),
+        (&["--cpu", "avx2", "--target", "linux-arm64"], "option of --target linux-x86_64"),
+        (&["--cpu", "native", "--target", "wasm"], "names another one"),
+        (&["--cpu", "native", "--no-simd"], "use none"),
+        (&["--cpu", "native", "--no-opt"], "use none"),
+    ] {
+        let b = build(args);
+        assert!(b.status == Some(2) && b.stderr.contains(why), "{args:?}: {}", b.stderr);
+    }
     // These are for build and run only.
     for opt in ["--no-opt", "--no-simd"] {
         assert_eq!(vow_in(&cache, &["check", s(&main), opt]).status, Some(2));
     }
+    assert_eq!(vow_in(&cache, &["check", s(&main), "--cpu", "native"]).status, Some(2));
 }
 
 #[test]

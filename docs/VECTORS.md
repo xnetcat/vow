@@ -312,7 +312,9 @@ to the other. `bits` has all lanes in a row.
 | WebAssembly with `--no-simd` | numbers in ordinary registers | the same |
 
 A function with vectors is compiled two times for x86-64, and its first instruction picks the one for the processor. So the
-program runs on every x86-64, and there is no option for it. Without AVX2, a search that needs `shuffle` can be slower than one
+program runs on every x86-64. `vow build --cpu avx2` leaves the first one out, and `--cpu native` does when this machine has AVX2: the
+file is smaller, all code of numbers may use the instructions of AVX, and on a processor without AVX2 the program says so and
+ends with status 134. Without AVX2, a search that needs `shuffle` can be slower than one
 byte at a time; in the library only that for several words (`std/search.vow`) does. `--no-opt`, and a program with `axiom`s of its
 own, whose accesses are checked when it runs, have no vector instructions.
 
@@ -380,8 +382,8 @@ than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a 
 - **Sums of floats** stay scalar, as in C without `-ffast-math`. A program that may add up in
   another order can keep 16 sums in an array and add 16 elements to them in an inner loop,
   which is a vector loop. For an array of 4,096 numbers that took half the time of one sum.
-- **Two at a time outside of loops**, and only numbers of 8 bytes. Four in a register of AVX2, or
-  floats of 4 bytes, are only computed in vector loops.
+- **Two or four at a time outside of loops** (four with AVX2), and only numbers of 8 bytes. Floats of 4 bytes
+  are only computed in vector loops.
 - **Innermost loops only.** `mandelbrot` as it is usually written iterates one point at a time and
   stays scalar; `mandelbrot.tuned.vow` keeps 16 points in an array and has a loop over them inside.
 - **Steps through memory** other than one element ahead or back are read one element after another,

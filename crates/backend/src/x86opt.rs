@@ -2070,31 +2070,33 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
     let detect = vector::run(&mut module, vector::x86_isas(vectors));
     // A function with operations on vectors, or with four numbers that go the same way, has a second
-    // body, for processors with AVX2.
+    // body, for processors with AVX2; or its only one is for them.
+    let only = vectors == Vectors::Avx2;
+    let first = if only { Has::Avx2 } else { Has::Sse2 };
     let mut ready: Vec<Versions> = Vec::with_capacity(module.order.len());
     for &i in &module.order {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         let mut wide = (vectors == Vectors::Auto && lanewise::any(&f)).then(|| f.clone());
-        let mut begin = |f: &mut Fun, has: Has| {
+        let begin = |f: &mut Fun, has: Has| {
             if a64twins::run(f) {
                 mopt::check(f, "twins");
             }
             mopt::begin(f, &module.effects, &Traits { has, ..traits });
         };
-        begin(&mut f, Has::Sse2);
+        begin(&mut f, first);
         if let Some(wide) = &mut wide {
             begin(wide, Has::Avx2);
         }
-        if vectors == Vectors::Auto {
+        if matches!(vectors, Vectors::Auto | Vectors::Avx2) {
             if let Some(plan) = slp::four::plan(wide.as_ref().unwrap_or(&f), module.effects.len()) {
-                let wide = wide.get_or_insert_with(|| f.clone());
+                let wide = if only { &mut f } else { wide.get_or_insert_with(|| f.clone()) };
                 slp::apply(wide, plan);
                 mopt::check(wide, "four at a time");
             }
         }
         ready.push(Versions { number: i, f, wide });
     }
-    let detect = detect || ready.iter().any(|v| v.wide.is_some());
+    let detect = detect || only || ready.iter().any(|v| v.wide.is_some());
     let mut asm = Asm::default();
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
@@ -2126,6 +2128,16 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
         vector::x86::emit_detect(&mut asm);
+    }
+    if only {
+        let found = asm.label();
+        enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
+        asm.bytes(&[0]);
+        asm.jcc(CC_NE, found);
+        emit_complain(&mut asm, b"this program was built for a processor with AVX2, and this one has none\n");
+        asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
+        exit(&mut asm);
+        asm.bind(found);
     }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
@@ -2173,7 +2185,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         let second = versions.last().and_then(|v| v.0);
         let mut destroyed = 0;
         for (label, mut f) in versions {
-            let has = if label.is_some() { Has::Avx2 } else { Has::Sse2 };
+            let has = if label.is_some() { Has::Avx2 } else { first };
             let frame = mopt::complete(&mut f, &module.effects, &Traits { has, ..traits });
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
@@ -2186,7 +2198,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             }
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;
-            let vex = label.is_some().then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
+            let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
             function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
                 .map_err(|e| in_func(program, i, e))?;
             destroyed |= destroys[i];

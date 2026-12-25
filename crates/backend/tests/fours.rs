@@ -324,3 +324,19 @@ fn random_programs_with_fours() {
 fn more_random_programs_with_fours() {
     check_seeds(1000);
 }
+
+/// Without a second body, a processor that lacks AVX2 gets a message and no output.
+#[test]
+fn a_program_for_avx2_alone_says_so_elsewhere() {
+    let p = random_program(3);
+    let alone = native(&p, Vectors::Avx2);
+    assert!(alone != native(&p, Vectors::Auto));
+    if host() != Target::X86_64Linux {
+        return;
+    }
+    let exe = without_avx2(&alone).expect("it asks for the processor");
+    let (output, status) = run_elf_bounded(&exe).expect("it runs");
+    assert_eq!((output.len(), status), (0, 134));
+    let message = b"this program was built for a processor with AVX2, and this one has none\n";
+    assert!(alone.windows(message.len()).any(|w| w == message));
+}
