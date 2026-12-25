@@ -100,23 +100,31 @@ pub(crate) struct Frames {
     made: Vec<Option<Made>>,
     /// The bytes that the routines for vector loops take at most.
     pub(crate) kernels: u64,
-    /// In the graph, calls of the functions from this one on are calls of C (`foreign.rs`).
+    /// In the graph, a call of the function `first_stub + k` is one of the import `k`, a function of C (`foreign.rs`).
     first_stub: usize,
+    /// For each import whether nobody knows how much stack it takes.
+    unknown: Vec<bool>,
 }
 
 impl Frames {
-    /// For a program with so many functions.
-    pub(crate) fn new(functions: usize, first_stub: usize) -> Frames {
-        Frames { made: vec![None; functions + 1], kernels: 0, first_stub }
+    pub(crate) fn new(program: &Program, first_stub: usize) -> Frames {
+        let unknown = program.imports.iter().map(crate::foreign::takes_any_stack).collect();
+        Frames { made: vec![None; program.funcs.len() + 1], kernels: 0, first_stub, unknown }
+    }
+
+    /// For a test of one function that calls no other.
+    #[cfg(test)]
+    pub(crate) fn of_one() -> Frames {
+        Frames { made: vec![None; 2], kernels: 0, first_stub: 2, unknown: Vec::new() }
     }
 
     /// Function `index` has this frame and the calls of `f`. One with two versions is added twice.
     pub(crate) fn add(&mut self, index: usize, frame: u64, f: &Fun) {
         let made = self.made[index].get_or_insert_with(Made::default);
         made.frame = made.frame.max(frame);
-        crate::middle::call_sites(f, |g| match (g as usize) < self.first_stub {
-            true => made.calls.push(g),
-            false => made.calls_c = true,
+        crate::middle::call_sites(f, |g| match (g as usize).checked_sub(self.first_stub) {
+            None => made.calls.push(g),
+            Some(k) => made.calls_c |= self.unknown[k],
         });
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         made.waits |= insts().any(|i| matches!(i, Inst::Rt { f: RtFn::Thread(Routine::Await), .. }));
@@ -133,7 +141,7 @@ impl Frames {
                     made.waits = true;
                 }
                 Called::Thread(_) => {}
-                Called::Import(k) => made.calls_c |= program.imports[k.0 as usize].c.is_some(),
+                Called::Import(k) => made.calls_c |= self.unknown[k.0 as usize],
             });
         }
         self.made[index] = Some(made);
@@ -331,7 +339,7 @@ mod tests {
         let mut made: Vec<Option<Made>> = of.iter().map(made).collect();
         // Nothing runs the calls of other threads.
         made.push(None);
-        Frames { made, kernels: 0, first_stub: usize::MAX }
+        Frames { made, kernels: 0, first_stub: usize::MAX, unknown: Vec::new() }
     }
 
     fn need(of: &[(u64, &[u32])], nested: &[u64]) -> Option<u64> {

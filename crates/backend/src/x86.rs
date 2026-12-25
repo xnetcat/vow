@@ -399,7 +399,7 @@ pub(crate) fn emit(
         emit_fill(&mut asm, rt.fault, size, base);
     }
 
-    let mut frames = Frames::new(program.funcs.len(), usize::MAX);
+    let mut frames = Frames::new(program, usize::MAX);
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
         let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, &records, FuncId(index as u32), func);

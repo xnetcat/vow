@@ -1339,7 +1339,7 @@ fn executable(
     let mut asks = vec![Asks::Never; func_labels.len()];
     // The routines for loops in vector instructions.
     let mut kernels = Kernels::default();
-    let mut frames = Frames::new(program.funcs.len(), first_stub);
+    let mut frames = Frames::new(program, first_stub);
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });

@@ -2256,8 +2256,9 @@ goes on `forever`: `serve` (t.vow:2:1): it has a loop that goes on `forever` (t.
 Says how much stack `main` and the thread that needs the most take at most, with the deepest way there, and which recursion has no bound
 (9.1). The numbers are those of a program that `vow build` makes for this machine.
 
-A file without a `main` that has an `export` is taken as a library for C ([`FFI.md`](FFI.md)): there is one number for each function, `stack of mean, called by C (linux-x86_64): at most 4128 bytes`. So
-much has to be left of the stack of the thread that calls it.
+A file without a `main` that has an `export` is taken as a library for C ([`FFI.md`](FFI.md)): there is one number for each function, as in
+`stack of series.add, called by C (linux-x86_64): at most 65800 bytes`. So much has to be left of the stack of the thread that calls it. 64 KB of it
+are for the functions of the C library and of the system that the runtime calls, such as `malloc` for a text that C gets.
 
 ```text
 stack of main (linux-x86_64): at most 4728 bytes
