@@ -148,8 +148,10 @@ fn a_new_package_tells_agents_how_to_work_in_it() {
     w.ok("app", &["fmt", "--check", "app.vow", "main.vow", "tests.vow"]);
     // A package without a `main` has no command that runs it.
     for (kind, runs) in [("--cli", 1), ("--lib", 0), ("--server", 1), ("--page", 1)] {
-        w.ok(".", &["new", kind, &kind[2..]]);
-        let text = w.read(&format!("{}/AGENTS.md", &kind[2..]));
+        // The library has names like `cli`.
+        let name = format!("p{}", &kind[2..]);
+        w.ok(".", &["new", kind, &name]);
+        let text = w.read(&format!("{name}/AGENTS.md"));
         assert_eq!(text.lines().filter(|l| l.starts_with("vow ") && l.contains("vow run ")).count(), runs, "{kind}: {text}");
         assert_eq!(text.contains("vow run serve.vow"), kind == "--page");
         assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
