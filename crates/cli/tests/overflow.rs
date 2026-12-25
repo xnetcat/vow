@@ -44,7 +44,7 @@ fn everywhere(dir: &TempDir) -> Out {
     let plain = run(&["--no-opt"]);
     assert_eq!((&plain.stdout, &plain.stderr, plain.status), (&out.stdout, &out.stderr, out.status), "without the optimiser");
     let module = dir.path("m.wasm");
-    let built = vow(&["build", s(&main), "--target", "wasm32", "-o", s(&module), "--no-cache"]);
+    let built = vow(&["build", s(&main), "--target", "wasm", "-o", s(&module), "--no-cache"]);
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/run_wasm.mjs");
     let wasm = run_cmd(Command::new("node").arg(runner).arg(&module), Duration::from_secs(60));

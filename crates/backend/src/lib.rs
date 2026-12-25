@@ -359,25 +359,31 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
         if changed.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
-        let by_tests = overflow::by_tests(program);
-        let program = by_tests.as_ref().unwrap_or(program);
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
-        if by_tests.is_some() || in_halves.is_some() {
+        if in_halves.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
         if validated.uses.threads() || validated.uses.sync {
             check::names_for_threads(program)?;
         }
         if options.optimize {
-            match optimizing_wasm(program, &validated, options, wasm::emit) {
+            match optimizing_wasm(program, &validated, options, plain_wasm) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
                 Err(e) if e.kind == ErrorKind::Limit => {}
                 other => return other,
             }
         }
-        without_vectors(program, &validated, Target::Wasm, wasm::emit)
+        without_vectors(program, &validated, Target::Wasm, plain_wasm)
     })
+}
+
+/// The plain emitter, which knows nothing of sums that stop the program: it gets the tests as other operations.
+fn plain_wasm(program: &Program, validated: &check::Validated) -> Result<Vec<u8>, BackendError> {
+    match overflow::by_tests(program) {
+        Some(p) => wasm::emit(&p, &check::validate_for(&p, Target::Wasm)?),
+        None => wasm::emit(program, validated),
+    }
 }
 
 /// What the optimising emitter makes of `program`, with `instead` in its place if the optimised
@@ -405,8 +411,6 @@ fn optimizing_wasm(
 #[doc(hidden)]
 pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
-        let by_tests = overflow::by_tests(program);
-        let program = by_tests.as_ref().unwrap_or(program);
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
         let validated = check::validate_for(program, Target::Wasm)?;

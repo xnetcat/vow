@@ -432,7 +432,7 @@ pub(crate) fn assemble(
     };
     let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], vec![], &mut imports);
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
-    let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], vec![], &mut imports);
+    let abort = builtin(uses.abort || uses.grow || uses.stops, "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     if let Some(t) = &mut threads {
         t.abort = abort;

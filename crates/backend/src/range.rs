@@ -234,13 +234,15 @@ pub(crate) fn dividends(f: &Fun, cfg: &Cfg, variables: bool) -> Map<V, Range> {
     Walk::new(f, cfg, 0).map_or(Map::default(), |w| w.dividends)
 }
 
-/// Takes away the tests ([`Inst::Fits`]) that always hold. Returns whether there were any.
-pub(crate) fn drop_checks(f: &mut Fun) -> bool {
+/// Takes away the tests ([`Inst::Fits`]) that always hold, and makes comparisons of the others if `written`. Returns whether
+/// something changed.
+pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
     let tests = |f: &Fun| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Fits { .. })));
     if !tests(f) {
         return false;
     }
-    let mut gone: Vec<(B, usize)> = Vec::new();
+    // With the intervals of the operands of a test that stays.
+    let mut found: Vec<(B, usize, Option<(Range, Range)>)> = Vec::new();
     let cfg = Cfg::new(f);
     let Some(mut w) = Walk::new(f, &cfg, 0) else { return false };
     let links = loops::find(&mut w);
@@ -259,8 +261,11 @@ pub(crate) fn drop_checks(f: &mut Fun) -> bool {
         stack.push((b, Some(mark)));
         for (k, i) in f.blocks[b as usize].insts.iter().enumerate() {
             if let Inst::Fits { op, a, b: c, .. } = i {
-                if fits(*op, w.at(*a), w.at(*c)) {
-                    gone.push((b, k));
+                let (x, y) = (w.at(*a), w.at(*c));
+                if fits(*op, x, y) {
+                    found.push((b, k, None));
+                } else if written {
+                    found.push((b, k, Some((x, y))));
                 }
             }
             w.step(i);
@@ -268,8 +273,14 @@ pub(crate) fn drop_checks(f: &mut Fun) -> bool {
         stack.extend(children[b as usize].iter().map(|c| (*c, None)));
     }
     // From the last one of each block to the first.
-    gone.iter().rev().for_each(|(b, k)| drop(f.blocks[*b as usize].insts.remove(*k)));
-    !gone.is_empty()
+    let mut stops = Map::default();
+    for (b, k, left) in found.iter().rev() {
+        match left {
+            None => drop(f.blocks[*b as usize].insts.remove(*k)),
+            Some(ranges) => crate::overflow::write_out(f, (*b, *k), *ranges, &mut stops),
+        }
+    }
+    !found.is_empty()
 }
 
 impl<'a> Walk<'a> {
@@ -737,7 +748,7 @@ mod tests {
         f.add_block(vec![], body, Term::Jmp(edge(1, vec![Op::V(next), Op::V(more)])));
         f.add_block(vec![], vec![], Term::Exit(Op::V(sum)));
         f.add_block(vec![], vec![], Term::Exit(Op::I(0)));
-        drop_checks(&mut f);
+        drop_checks(&mut f, false);
         f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Fits { .. })).count()
     }
 
