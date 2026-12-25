@@ -492,7 +492,11 @@ fn the_text_on_interfaces_checks() {
         // `draw.Role.form` is a constructor of `draw.Role`.
         let declared = name.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
         let source = std::fs::read_to_string(root().join(format!("std/ui/{module}.vow"))).expect("module");
-        let is = |k: &str| source.lines().any(|l| l.strip_prefix(k).and_then(|l| l.strip_prefix(declared.as_str())).is_some_and(|l| l.starts_with([' ', '('])));
+        let is = |k: &str| {
+            source
+                .lines()
+                .any(|l| l.strip_prefix(k).and_then(|l| l.strip_prefix(declared.as_str())).is_some_and(|l| l.starts_with([' ', '('])))
+        };
         assert!(["fn ", "proc ", "type "].into_iter().any(is), "docs/UI.md names `{name}`, which is not declared");
         seen += 1;
     }
