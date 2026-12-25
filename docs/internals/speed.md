@@ -167,8 +167,9 @@ where steps that grow fourfold per doubling show work that grows with the square
 
 The server reads a message within `http.limits()`: a first line of 8 KiB, fields of 64 KiB together and at most
 100 of them, a body of 1 MiB, 10 seconds without a byte and 60 for a message. A connection takes one thread of
-`http.serve` while it lasts, so as many clients as there are threads that each send a byte every 9 seconds keep
-the server busy for a minute per message; nothing here stops that. Put a proxy in front that buffers requests.
+`http.serve` from the first byte of a request to the end of its answer; one on which nothing comes takes none. So as many
+clients as there are threads that each send a byte every 9 seconds keep the server busy for a minute per message;
+nothing here stops that. Put a proxy in front that buffers requests.
 
 ## 4. Text: `std/text.vow`
 

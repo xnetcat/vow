@@ -62,11 +62,20 @@ def memory(pid):
     return total / 1024
 
 
+def used(pid):
+    """The CPU time of a process and those it has started, in microseconds."""
+    total = 0
+    for p in processes(pid):
+        with open(f"/proc/{p}/stat") as f:
+            total += sum(int(x) for x in f.read().rsplit(")", 1)[1].split()[11:13])
+    return total * 1e6 / os.sysconf("SC_CLK_TCK")
+
+
 def many(path, seconds, threads, runs):
     subprocess.run([VOW, "build", os.path.join(HERE, "many.vow"), "-o", path("many-vow")], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["clang", "-O2", os.path.join(HERE, "many.c"), "-o", path("many")], check=True)
     commands = {"vow": [path("many-vow")], "node": ["node", os.path.join(HERE, "many.mjs")]}
-    print(f"{'connections':>12}{'idle':>7}{'':6}{'requests/s':>11}{'half us':>9}{'99 % us':>9}{'silent':>8}{'MB':>6}"
+    print(f"{'connections':>12}{'idle':>7}{'':6}{'requests/s':>11}{'half us':>9}{'99 % us':>9}{'silent':>8}{'CPU us':>8}{'MB':>6}"
           f"   (middle of {runs} runs of {seconds} s, {threads} threads or processes)")
     for connections, idle in MANY:
         got = {name: [] for name in commands}
@@ -77,18 +86,19 @@ def many(path, seconds, threads, runs):
                 try:
                     if process.stdout.readline().strip() != "ready":
                         sys.exit(f"{name} did not start")
+                    before = used(process.pid)
                     done = subprocess.run([path("many"), port, str(connections), str(seconds), str(idle)],
                                           capture_output=True, text=True, timeout=seconds + 60)
                     if done.returncode != 0:
                         sys.exit(f"{name}: {done.stderr}")
                     rate, half, most, _, _, silent = (float(x) for x in done.stdout.split())
-                    got[name].append((rate, half, most, silent, memory(process.pid)))
+                    got[name].append((rate, half, most, silent, (used(process.pid) - before) / (rate * seconds), memory(process.pid)))
                 finally:
                     process.send_signal(signal.SIGTERM)
                     process.wait(timeout=30)
         for name, samples in got.items():
-            rate, half, most, silent, mb = sorted(samples)[len(samples) // 2]
-            print(f"{connections:12}{idle:7}  {name:4}{rate:11.0f}{half:9.0f}{most:9.0f}{silent:8.0f}{mb:6.0f}")
+            rate, half, most, silent, cpu, mb = sorted(samples)[len(samples) // 2]
+            print(f"{connections:12}{idle:7}  {name:4}{rate:11.0f}{half:9.0f}{most:9.0f}{silent:8.0f}{cpu:8.0f}{mb:6.0f}")
 
 
 def main():
