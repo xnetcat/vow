@@ -8,6 +8,7 @@ stands in its README.
 | [`vfd`](vfd/README.md) | fd | finding files and directories by their names |
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
+| [`vsort`](vsort/README.md) | GNU sort | sorting lines, also of files that are larger than the memory |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
 ```sh

@@ -8,6 +8,7 @@ use common::*;
 mod vfd;
 mod vgrep;
 mod vjq;
+mod vsort;
 mod vwc;
 
 use std::io::{Read, Write};
