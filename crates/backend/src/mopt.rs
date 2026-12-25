@@ -3447,13 +3447,58 @@ fn split_frame(f: &mut Fun) -> Option<B> {
 /// Afterwards only `Jmp` passes arguments: other edges with arguments go through a new
 /// block, where the moves for them go.
 pub(crate) fn split_edges(f: &mut Fun) {
+    split_some(f, |_, _| true);
+}
+
+/// The same for edges that leave a loop with something that is computed in it and only needed behind it: [`sink`] then has
+/// a place for that.
+fn split_exits(f: &mut Fun) {
+    let cfg = Cfg::new(f);
+    if cfg.loops.is_empty() {
+        return;
+    }
+    let mut late = vec![false; f.nv as usize];
+    let in_loops = || cfg.rpo.iter().filter(|b| cfg.loop_of[**b as usize] != NONE);
+    let leaves = |b: B, to: B| cfg.loop_of[b as usize] != NONE && !cfg.in_loop(to, cfg.loop_of[b as usize]);
+    for i in in_loops().flat_map(|b| &f.blocks[*b as usize].insts).filter(|i| i.pure()) {
+        i.defs(|v| late[v as usize] = true);
+    }
+    for &b in in_loops() {
+        let block = &f.blocks[b as usize];
+        block.insts.iter().for_each(|i| i.uses(|v| late[v as usize] = false));
+        if let Term::Br { cond: Cond { a, b, .. }, .. } = &block.term {
+            [a, b].into_iter().for_each(|o| {
+                if let Op::V(v) = o {
+                    late[*v as usize] = false;
+                }
+            });
+        }
+        block.term.edges().filter(|e| !leaves(b, e.to)).flat_map(|e| &e.args).for_each(|a| {
+            if let Op::V(v) = a {
+                late[*v as usize] = false;
+            }
+        });
+    }
+    let args = |b: B, i: usize| edge_at(&f.blocks[b as usize].term, i).args.iter().any(|a| matches!(a, Op::V(v) if late[*v as usize]));
+    let found: Vec<(B, usize)> = in_loops()
+        .flat_map(|b| f.blocks[*b as usize].term.edges().enumerate().map(|(i, e)| (*b, i, e.to)))
+        .filter(|(b, i, to)| leaves(*b, *to) && args(*b, *i))
+        .map(|(b, i, _)| (b, i))
+        .collect();
+    if !found.is_empty() {
+        split_some(f, |b, i| found.contains(&(b, i)));
+    }
+}
+
+/// Gives each edge that passes something from a branch, and that `which` picks by its block and number, a block of its own.
+fn split_some(f: &mut Fun, which: impl Fn(B, usize) -> bool) {
     for b in 0..f.blocks.len() {
         if matches!(f.blocks[b].term, Term::Jmp(_)) {
             continue;
         }
         for i in 0..f.blocks[b].term.edges().count() {
             let e = edge_at(&f.blocks[b].term, i);
-            if e.args.is_empty() {
+            if e.args.is_empty() || !which(b as B, i) {
                 continue;
             }
             let on = e.clone();
@@ -3550,6 +3595,7 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
     if traits.arm64_forms {
         a64low::legalize(f);
     }
+    split_exits(f);
     sink(f);
     check(f, "sink");
     sink_updates(f);
@@ -3718,6 +3764,34 @@ mod tests {
             }
         }
         assert!(short > 1000 && long > 1000 && none > 100, "{short} {long} {none}");
+    }
+
+    /// `loop i, x { y = i * 7; z = y ^ 3; if i < n { continue(i + 1) } else { break(z) } }`, entered from two places: `y` and
+    /// `z` are only needed behind the loop, once.
+    #[test]
+    fn what_is_only_needed_behind_a_loop_is_computed_there() {
+        let mut f = Fun::default();
+        let [n, i, y, z, up, out] = [(); 6].map(|()| f.fresh());
+        f.params = vec![n];
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        let zero = Cond::cmp(Cc::L, Op::V(n), Op::I(0));
+        f.add_block(vec![], vec![], Term::Br { cond: zero, t: to(2, vec![Op::I(5)]), f: to(1, vec![Op::I(0)]) });
+        let body = vec![
+            Inst::Bin { op: BinOp::Mul, dst: y, a: Op::V(i), b: Op::I(7) },
+            Inst::Bin { op: BinOp::Xor, dst: z, a: Op::V(y), b: Op::I(3) },
+            Inst::Bin { op: BinOp::Add, dst: up, a: Op::V(i), b: Op::I(1) },
+        ];
+        let more = Cond::cmp(Cc::L, Op::V(i), Op::V(n));
+        f.add_block(vec![i], body, Term::Br { cond: more, t: to(1, vec![Op::V(up)]), f: to(2, vec![Op::V(z)]) });
+        f.add_block(vec![out], vec![], Term::Exit(Op::V(out)));
+        split_exits(&mut f);
+        verify(&f, "split_exits");
+        assert_eq!(f.blocks.len(), 4, "one edge got a block");
+        sink(&mut f);
+        verify(&f, "sink");
+        assert_eq!((f.blocks[1].insts.len(), f.blocks[3].insts.len()), (1, 2));
+        split_exits(&mut f);
+        assert_eq!(f.blocks.len(), 4);
     }
 
     /// Tests of `w & 7` one after the other, some of them as a test of the bits of `w` against 0.

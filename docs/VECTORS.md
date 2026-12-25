@@ -19,7 +19,7 @@ A loop qualifies if it
   or a minimum or maximum, also under a condition. The sum of floats is not one.
 
 Branches inside are fine if the two sides meet again. A second way out of the loop, as in a
-search, is fine if no write comes before it. What this covers: element-wise maps over any
+search, is fine if what it tests was not read behind a write in the same turn. What this covers: element-wise maps over any
 number of arrays, fills, copies, sums, counts of a condition, minima and maxima, updates
 under a condition, searches, comparisons of two ranges, and the inner loops of matrix
 products and stencils.
@@ -379,9 +379,8 @@ than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a 
 
 - **Vectors that a program names** are the subset above: no table of 32 bytes, no gather and scatter, no masks of AVX-512, no
   product of `u8` or `i64` lanes, no fused multiply-add, whose result is another one than that of two operations.
-- **Sums of floats** stay scalar, as in C without `-ffast-math`. A program that may add up in
-  another order can keep 16 sums in an array and add 16 elements to them in an inner loop,
-  which is a vector loop. For an array of 4,096 numbers that took half the time of one sum.
+- **Sums of floats** stay scalar, as in C without `-ffast-math`, because another order gives another result.
+  [`std/sums.vow`](LIBRARY.md#stdsumsvow) adds in an order of its own, in vectors.
 - **Two or four at a time outside of loops** (four with AVX2), and only numbers of 8 bytes. Floats of 4 bytes
   are only computed in vector loops.
 - **Innermost loops only.** `mandelbrot` as it is usually written iterates one point at a time and
@@ -396,4 +395,4 @@ than before. [`examples/tools`](../examples/tools/README.md) has a `grep` and a 
 - **Division and remainder** need a constant above 1 and a value known to be in 0..2^32. **Shifts**
   need a constant. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
   call that is not inlined. `f64.floor` and its like need AVX2, NEON or Wasm.
-- **Two ways out.** A search must not write before it knows that it goes on.
+- **Two ways out.** What a second way out tests must be read before the turn writes anything.

@@ -283,6 +283,25 @@ move and meet, and more values than registers. Of the 24 plain ports `deque` tak
 took, natively and as WebAssembly; files are 2% smaller to 2% larger. The compiler executes 2 to 14% more instructions
 when the proofs are in the cache, most for `gzip` and `regex`, which take 0.4 and 0.7 seconds.
 
+### x86-64, 25 December 2026
+
+- **Two sides that are alike** (`a64twins.rs`, before only on ARM64): a branch whose sides do the same with other values becomes
+  conditional moves and one side. The heap of `path` takes 0.73 of the cycles.
+- **One jump for each turn** (`x86opt/place.rs`, `x86opt/tails.rs`). A loop with many `continue`s begins with its end, so that they
+  need no second jump; an end of at most three instructions is copied to each way into it; and a loop that is left from its
+  middle ends with that test. These change the order of blocks, and only for x86-64.
+- **What a number is that came through a call** (`range/calls.rs`, all targets). The interval of each parameter and result is found from all
+  calls of the program, starting with none and growing until nothing changes, or given up after 8 changes. Only what a
+  division in a loop, or in a function that a loop calls, depends on is looked at. A remainder in `maps` that went through a call is
+  known not to be negative, and dividing it needs no repair of the sign.
+- **Short divisions** (`Fun::narrow`). A division by a variable tested when it ran whether both numbers fit in 32 bits. Where
+  their intervals say so, the short instruction stands alone.
+- **What is only needed behind a loop** is computed there (`split_exits`, all targets) also when it is passed along the way out,
+  which had no block to put it in. A sum in four parts took its registers apart in each turn.
+- **Four numbers at a time** in straight-line code: [`vectors.md`](vectors.md#straight-line-code).
+
+`tests/turns.rs`, `tests/across.rs` and `tests/fours.rs` in `crates/backend` have random programs of these shapes.
+
 ## 7. The benchmarks
 
 [`bench/RESULTS.md`](../../bench/RESULTS.md#the-library-and-scalar-code-23-december-2026) has all 15 programs before and after,
@@ -338,11 +357,14 @@ The optimiser and the allocator:
   written at an unknown index may be part of it, for all that the optimiser knows.
 - Asking for memory in pieces of 2 MB: no difference. (The heap asks for huge pages already, so what `maps` waits for
   is memory that is in no cache, twice for each lookup, and not the translation of addresses.)
-- Straight-line code four numbers at a time, with AVX2. The tuned C for `nbody` gets 18% from it. As pairs of pairs, with
-  a test at each place whether the processor can, it brings little: in C with intrinsics, two at a time but for the square
-  roots and divisions, four of those at once take 8% fewer cycles, and 4% with the tests and the clearing of the upper
-  halves. That is on a Zen 2, which divides four numbers in the time of two; processors of Intel take twice as long for
-  four. To get more, each such function would need a second copy in which every instruction is one of AVX.
+- Straight-line code four numbers at a time in the tuned `nbody`: its operands lie so far apart that putting them together
+  costs more than four at once save, so it stays with pairs. (Other code has it since, see section 6.)
+- Telling straight-line code that arrays with different addresses do not overlap, by a test in front of a second copy of the
+  block. With all of them simply taken to be apart, the most that this could give, the tuned `nbody` took 1.15 times the
+  cycles of the tuned C, and without that 1.07.
+- A small block that several ways lead to, copied to each of them everywhere in loops and not only at their ends: no
+  difference.
+- The instructions of BMI2 for shifts by a variable with `--cpu native`: the programs in `bench/` have next to none.
 - `nbody` with all positions, speeds and masses in one array, laid out for pairs: as fast as the plain program
   (969 against 963 million cycles).
 - Two stores of 8 bytes that are read again as one pair: the processor waits 21 cycles until both are in the cache. The

@@ -1,0 +1,124 @@
+// Sums and products of many floats, several at a time. `import "std/sums.vow";`
+//
+// A sum of floats depends on the order of the additions, because each one is rounded. The compiler keeps the order that is
+// written, so a loop that adds one number after another cannot do several at a time. These functions have another order,
+// which is always the same: element `i` goes to sum `i mod 8`, the eight sums are added up, and then the elements that are
+// left when the length is no multiple of 8, one after another. The result is the same on every target. It is another one
+// than that of a plain loop, mostly in the last digits, and on average nearer to the exact sum.
+//
+//   array  dot          of an `Array(f64, n)`, and of the products of two with the same length
+//   vec    vec_dot      of a `vec.Vec(f64)`, and of the products of two, up to the end of the shorter one
+//
+// Nothing is proved about the result.
+
+import "std/vec.vow";
+
+// The eight sums together.
+fn sums.join(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64) -> f64 {
+  a +. e +. (c +. g) +. (b +. f +. (d +. h))
+}
+
+fn sums.array_rest(n: i64, ref x: Array(f64, n), i: i64, sum: f64) -> f64
+  where 0 <= i decreases n - i {
+  if i < n { sums.array_rest(x, i + 1, sum +. x[i]) } else { sum }
+}
+
+fn sums.array_from(
+  n: i64, ref x: Array(f64, n), i: i64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64,
+  h: f64
+) -> f64
+  where 0 <= i decreases n - i {
+  if i < n - 7 {
+    sums.array_from(
+      x, i + 8, a +. x[i], b +. x[i + 1], c +. x[i + 2], d +. x[i + 3], e +. x[i + 4],
+      f +. x[i + 5], g +. x[i + 6], h +. x[i + 7]
+    )
+  } else {
+    sums.array_rest(x, i, sums.join(a, b, c, d, e, f, g, h))
+  }
+}
+
+// The sum of all elements; 0.0 if there are none.
+fn sums.array(n: i64, ref x: Array(f64, n)) -> f64 {
+  sums.array_from(x, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+fn sums.dot_rest(n: i64, ref x: Array(f64, n), ref y: Array(f64, n), i: i64, sum: f64) -> f64
+  where 0 <= i decreases n - i {
+  if i < n { sums.dot_rest(x, y, i + 1, sum +. x[i] *. y[i]) } else { sum }
+}
+
+fn sums.dot_from(
+  n: i64, ref x: Array(f64, n), ref y: Array(f64, n), i: i64, a: f64, b: f64, c: f64, d: f64,
+  e: f64, f: f64, g: f64, h: f64
+) -> f64
+  where 0 <= i decreases n - i {
+  if i < n - 7 {
+    sums.dot_from(
+      x, y, i + 8, a +. x[i] *. y[i], b +. x[i + 1] *. y[i + 1], c +. x[i + 2] *. y[i + 2],
+      d +. x[i + 3] *. y[i + 3], e +. x[i + 4] *. y[i + 4], f +. x[i + 5] *. y[i + 5],
+      g +. x[i + 6] *. y[i + 6], h +. x[i + 7] *. y[i + 7]
+    )
+  } else {
+    sums.dot_rest(x, y, i, sums.join(a, b, c, d, e, f, g, h))
+  }
+}
+
+// The sum of `x[i] *. y[i]` over all `i`.
+fn sums.dot(n: i64, ref x: Array(f64, n), ref y: Array(f64, n)) -> f64 {
+  sums.dot_from(x, y, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+fn sums.vec_rest(ref x: vec.Vec(f64), i: i64, sum: f64) -> f64
+  where 0 <= i decreases vec.len(x) - i {
+  if i < vec.len(x) { sums.vec_rest(x, i + 1, sum +. x[i]) } else { sum }
+}
+
+fn sums.vec_from(
+  ref x: vec.Vec(f64), i: i64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64
+) -> f64
+  where 0 <= i decreases vec.len(x) - i {
+  if i < vec.len(x) - 7 {
+    sums.vec_from(
+      x, i + 8, a +. x[i], b +. x[i + 1], c +. x[i + 2], d +. x[i + 3], e +. x[i + 4],
+      f +. x[i + 5], g +. x[i + 6], h +. x[i + 7]
+    )
+  } else {
+    sums.vec_rest(x, i, sums.join(a, b, c, d, e, f, g, h))
+  }
+}
+
+// The sum of all elements; 0.0 if there are none.
+fn sums.vec(ref x: vec.Vec(f64)) -> f64 {
+  sums.vec_from(x, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+fn sums.vec_dot_rest(ref x: vec.Vec(f64), ref y: vec.Vec(f64), i: i64, sum: f64) -> f64
+  where 0 <= i decreases vec.len(x) - i {
+  if i < vec.len(x) && i < vec.len(y) {
+    sums.vec_dot_rest(x, y, i + 1, sum +. x[i] *. y[i])
+  } else {
+    sum
+  }
+}
+
+fn sums.vec_dot_from(
+  ref x: vec.Vec(f64), ref y: vec.Vec(f64), i: i64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64,
+  g: f64, h: f64
+) -> f64
+  where 0 <= i decreases vec.len(x) - i {
+  if i < vec.len(x) - 7 && i < vec.len(y) - 7 {
+    sums.vec_dot_from(
+      x, y, i + 8, a +. x[i] *. y[i], b +. x[i + 1] *. y[i + 1], c +. x[i + 2] *. y[i + 2],
+      d +. x[i + 3] *. y[i + 3], e +. x[i + 4] *. y[i + 4], f +. x[i + 5] *. y[i + 5],
+      g +. x[i + 6] *. y[i + 6], h +. x[i + 7] *. y[i + 7]
+    )
+  } else {
+    sums.vec_dot_rest(x, y, i, sums.join(a, b, c, d, e, f, g, h))
+  }
+}
+
+// The sum of `x[i] *. y[i]` up to the end of the shorter one.
+fn sums.vec_dot(ref x: vec.Vec(f64), ref y: vec.Vec(f64)) -> f64 {
+  sums.vec_dot_from(x, y, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}

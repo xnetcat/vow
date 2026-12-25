@@ -280,6 +280,13 @@ from = ["docs/LIBRARY.md#std/search.vow"]
 
 [[page]]
 group = "The library"
+title = "Sums of floats"
+url = "sums"
+about = "std/sums.vow: the sum of many floats, eight at a time."
+from = ["docs/LIBRARY.md#std/sums.vow"]
+
+[[page]]
+group = "The library"
 title = "CSV and TOML"
 url = "csv-toml"
 about = "std/csv.vow and std/toml.vow."

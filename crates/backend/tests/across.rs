@@ -158,22 +158,8 @@ fn a_number_that_grows_with_each_call() {
 /// a short form: each bound by itself, too large by one, or for one of the two only.
 #[test]
 fn divisions_by_a_variable_with_known_bounds() {
-    const EDGES: [i64; 14] = [
-        0,
-        1,
-        2,
-        3,
-        1000,
-        i32::MAX as i64,
-        1 << 31,
-        u32::MAX as i64 - 1,
-        u32::MAX as i64,
-        1 << 32,
-        (1 << 32) + 1,
-        i64::MAX,
-        -1,
-        i64::MIN,
-    ];
+    const EDGES: [i64; 14] =
+        [0, 1, 2, 3, 1000, i32::MAX as i64, 1 << 31, u32::MAX as i64 - 1, u32::MAX as i64, 1 << 32, (1 << 32) + 1, i64::MAX, -1, i64::MIN];
     let bounds = [0xFF, i32::MAX as i64, u32::MAX as i64, 1 << 32, 0x1_FFFF_FFFF, i64::MAX, -1];
     let programs: Vec<(String, Program)> = (0..80)
         .map(|s| {
@@ -185,8 +171,16 @@ fn divisions_by_a_variable_with_known_bounds() {
                 let lowest = i64::from(divisor);
                 let masked = rng.chance(50);
                 fb.let_(Ty::I64, if masked { prim(PrimOp::And, vec![x, k.clone()]) } else { x }, |_, x| {
-                    let least = if masked { if_(eq(x.clone(), int(0)), int(lowest), x, Ty::I64) } else { if_(lt(x.clone(), int(lowest)), int(1), x, Ty::I64) };
-                    if masked { least } else { if_(le(least.clone(), k), least, int(1), Ty::I64) }
+                    let least = if masked {
+                        if_(eq(x.clone(), int(0)), int(lowest), x, Ty::I64)
+                    } else {
+                        if_(lt(x.clone(), int(lowest)), int(1), x, Ty::I64)
+                    };
+                    if masked {
+                        least
+                    } else {
+                        if_(le(least.clone(), k), least, int(1), Ty::I64)
+                    }
                 })
             };
             let f = pb.func("f", &[Ty::I64, Ty::I64], Ty::Unit, |fb, p| {
