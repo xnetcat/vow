@@ -35,6 +35,7 @@ TOOLS = {
     "taskset": "the tests of threads fail",
     "readelf": "the headers of executables are not checked with readelf",
     "browser": "the parts of the web tests that need a browser are skipped",
+    "peers": "the modules of the library that `python3 ci/data_test.py --peers` names are not compared with another program",
 }
 LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf")
 
@@ -91,13 +92,18 @@ def native():
     return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"))
 
 
+def peers():
+    """Whether everything that `ci/data_test.py` compares with works here."""
+    return subprocess.run([sys.executable, os.path.join(ROOT, "ci", "data_test.py"), "--peers"]).returncode == 0
+
+
 def missing_tools():
     linux = platform.system() == "Linux"
     missing = []
     for tool in TOOLS:
         if not linux and tool in LINUX_ONLY_TOOLS:
             continue
-        if not (browser() if tool == "browser" else shutil.which(tool)):
+        if not (browser() if tool == "browser" else peers() if tool == "peers" else shutil.which(tool)):
             missing.append(tool)
     return missing
 

@@ -1,0 +1,149 @@
+// `std/stats.vow`: cases that can be done by hand. `ci/data_test.py stats` compares it with Python's `statistics` and with fractions.
+import "std/stats.vow";
+import "std/text.vow";
+
+proc numbers(ref s: Str) -> vec.Vec(f64) {
+  let l = text.words(s);
+  let v = for i in 0..text.length(l) with v: vec.Vec(f64) = vec.new() {
+    let t = text.nth(l, i, "");
+    let x = option.or(f64, float.parse(t), 0.0);
+    Str.drop(t);
+    vec.push(v, x)
+  };
+  text.drop_list(l);
+  v
+}
+
+fn near(x: f64, y: f64) -> Bool { f64.abs(x -. y) <=. 1.0e-15 *. f64.abs(y) }
+
+proc test.of_one_series() -> Bool {
+  let v = numbers("2 4 4 4 5 5 7 9");
+  if 1 < vec.len(v) {
+    let good = stats.sum(v) ==. 40.0 && stats.mean(v) ==. 5.0 && stats.variance_all(v) ==. 4.0
+      && stats.deviation_all(v) ==. 2.0 && near(stats.variance(v), 32.0 /. 7.0);
+    vec.drop(v);
+    good
+  } else {
+    vec.drop(v);
+    false
+  }
+}
+
+// Added up plainly this is 0, and its variance is off in the first digit.
+proc test.small_beside_large() -> Bool {
+  let v = numbers("1e100 1 -1e100");
+  let good = stats.sum(v) ==. 1.0;
+  vec.drop(v);
+  let v = numbers("1000000004 1000000007 1000000013 1000000016");
+  let good = good && (if 1 < vec.len(v) { stats.variance(v) ==. 30.0 } else { false });
+  vec.drop(v);
+  good
+}
+
+proc test.in_order() -> Bool {
+  let v = numbers("3 1 -2 10 4");
+  if 0 < vec.len(v) {
+    let s = stats.sort(v);
+    let how = stats.Method.inclusive;
+    let good = stats.median(s) ==. 3.0 && stats.least(s) ==. -2.0 && stats.greatest(s) ==. 10.0
+      && stats.quantile(s, 1, 4, how) ==. 1.0 && stats.quantile(s, 0, 4, how) ==. -2.0
+      && stats.quantile(s, 4, 4, how) ==. 10.0
+      && stats.quantile(s, 1, 4, stats.Method.exclusive) ==. -0.5;
+    stats.free(s);
+    good
+  } else {
+    vec.drop(v);
+    false
+  }
+}
+
+proc test.one_number() -> Bool {
+  let s = stats.sort(vec.push(vec.new(f64), 7.0));
+  let good = stats.median(s) ==. 7.0 && stats.quantile(s, 9, 10, stats.Method.exclusive) ==. 7.0
+    && stats.quantile(s, 9, 10, stats.Method.inclusive) ==. 7.0;
+  stats.free(s);
+  good
+}
+
+proc test.of_two_series() -> Bool {
+  let x = numbers("1 2 3 4");
+  let y = numbers("3 5 7 9");
+  let same = numbers("6 6 6 6");
+  let good = if 1 < vec.len(x) && vec.len(x) == vec.len(y) && vec.len(x) == vec.len(same) {
+    let fits = match stats.line(x, y) {
+      none => false,
+      some(l) => l.slope ==. 2.0 && l.start ==. 1.0,
+    };
+    fits && near(option.or(f64, stats.correlation(x, y), 0.0), 1.0)
+      && !option.is_some(stats.correlation(x, same)) && !option.is_some(stats.line(same, y))
+      && near(stats.covariance(x, y), 10.0 /. 3.0)
+  } else {
+    false
+  };
+  vec.drop(x);
+  vec.drop(y);
+  vec.drop(same);
+  good
+}
+
+proc test.counts() -> Bool {
+  let v = numbers("0 0.5 1 1.5 2 3 -1 2.5");
+  let c = stats.histogram(v, 0.0, 2.0, 2);
+  let good = vec.len(c) == 2 && (if vec.len(c) == 2 { c[0] == 2 && c[1] == 3 } else { false });
+  vec.drop(v);
+  vec.drop(c);
+  good
+}
+
+proc test.a_stream() -> Bool {
+  let r = for i in 1..=5 with r: stats.Running = stats.running() { stats.add(r, f64.from_i64(i)) };
+  r.n == 5 && r.mean ==. 3.0 && option.or(f64, stats.running_variance(r), 0.0) ==. 2.5
+    && r.least ==. 1.0 && r.greatest ==. 5.0
+    && !option.is_some(stats.running_variance(stats.running()))
+}
+
+proc test.normal() -> Bool {
+  stats.cdf(0.0) ==. 0.5 && near(stats.erf(1.0), 0.8427007929497149)
+    && f64.abs(stats.inverse(0.975) -. 1.959963984540054) <. 1.0e-14
+    && stats.inverse(0.0) ==. f64.neg(float.inf()) && float.is_nan(stats.inverse(2.0))
+}
+
+fn of(a: f64, b: f64, c: f64) -> vec.Vec(f64) {
+  vec.push(vec.push(vec.push(vec.new(f64), a), b), c)
+}
+
+fn is_near(x: f64, want: f64) -> Bool { f64.abs(x -. want) <=. f64.abs(want) *. 1.0e-15 }
+
+// The sum, the square or the product of two of these is too large or too small, and the result is not.
+proc test.large_and_small() -> Bool {
+  let v = of(1.0e308, 1.5e308, 0.5e308);
+  let w = of(1.0e200, -1.0e200, 0.0);
+  let x = of(1.0e-200, -1.0e-200, 0.0);
+  let y = of(3.0e-200, 1.0e-200, 2.0e-200);
+  let good = if vec.len(v) == 3 && vec.len(w) == 3 && vec.len(x) == 3 && vec.len(y) == 3 {
+    let r = option.or(f64, stats.correlation(x, y), 0.0);
+    let l = option.or(stats.Line, stats.line(y, x), stats.Line.line(0.0, 0.0));
+    let s = stats.sorted(v);
+    let q = stats.quantile(s, 1, 4, stats.Method.inclusive);
+    stats.free(s);
+    is_near(stats.mean(v), 1.0e308) && is_near(stats.deviation(w), 1.0e200)
+      && is_near(stats.deviation(x), 1.0e-200) && is_near(stats.covariance(w, x), 1.0)
+      && is_near(r, 1.0) && is_near(l.slope, 1.0) && is_near(q, 0.75e308)
+  } else {
+    false
+  };
+  vec.drop(v);
+  vec.drop(w);
+  vec.drop(x);
+  vec.drop(y);
+  good
+}
+
+// A NaN in one half is there in both.
+proc test.nan_in_a_stream() -> Bool {
+  let a = stats.add(stats.add(stats.running(), 1.0), 2.0);
+  let b = stats.add(stats.running(), float.nan());
+  let gone = fn(r: stats.Running) => r.least ==. r.least || r.greatest ==. r.greatest
+    || r.mean ==. r.mean;
+  !gone(stats.join(a, b)) && !gone(stats.join(b, a)) && !gone(stats.add(b, 1.0))
+}

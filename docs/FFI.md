@@ -318,7 +318,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 The compiler makes a small function, a *stub*, for each declared one that is reached. It moves the arguments from the registers of Vow's
 own convention to those of C (AAPCS64, Apple's variant of it, or System V for x86-64), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
 When all arguments are numbers in registers, a call costs a few moves more than one in C, and the look at the register with the mode for floats
-(`mxcsr`, `fpcr`): about half a nanosecond on a Mac with ARM64.
+(`mxcsr`, `fpcr`): about half a nanosecond on ARM64, and up to four on x86-64.
 `crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs` and `elfdyn.rs` the tables of the loader.
 `crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.
 

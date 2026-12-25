@@ -1,0 +1,31 @@
+// Answers for `ci/data_test.py cron`: when `a` is next due after the moment and in the zone in `b`.
+import "cases.vow";
+import "std/cron.vow";
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let at = option.or(text.find_byte(b, ' ', 0), 0);
+  let number = text.slice(b, 0, at);
+  let name = text.slice(b, at + 1, Str.len(b));
+  let t = option.or(text.parse_i64(number), 0);
+  let r = match cron.parse(a) {
+    wrong(field) => $"wrong {field}",
+    ok(c) => match zone.open(name) {
+      ok(z) => {
+        let r = cron.next(c, z, t);
+        zone.free(z);
+        match r {
+          none => "never",
+          some(x) => Str.from_i64(x),
+        }
+      },
+      _ => "no zone",
+    },
+  };
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(number);
+  Str.drop(name);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

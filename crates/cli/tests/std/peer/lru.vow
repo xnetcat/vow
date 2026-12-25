@@ -1,0 +1,81 @@
+// Answers for `ci/data_test.py lru`: `a` is a list of operations, each with a key, and `b` how many entries there is room for.
+import "cases.vow";
+import "std/lru.vow";
+import "std/text.vow";
+
+type Run : Own { run(c: lru.Cache(Str), out: Str) }
+
+proc said(c: lru.Cache(Str), out: Str, what: Str) -> Run {
+  let r = $"{out}{what} ";
+  Str.drop(out);
+  Str.drop(what);
+  Run.run(c, r)
+}
+
+proc taken(x: lru.Taken(Str), out: Str) -> Run {
+  match x {
+    nothing(c) => said(c, out, "-"),
+    entry(c, key, value) => {
+      let s = $"{key}={value}";
+      Str.drop(key);
+      Str.drop(value);
+      said(c, out, s)
+    },
+  }
+}
+
+proc step(r: Run, ref op: Str, ref key: Str, i: i64) -> Run {
+  let run(c, out) = r;
+  if op == "p" {
+    taken(lru.put(c, Str.clone(key), $"{i}"), out)
+  } else if op == "g" {
+    match lru.find(c, key) {
+      miss(c) => said(c, out, "none"),
+      hit(c, i) => {
+        let s = Str.clone(c.m.values[i]);
+        said(c, out, s)
+      },
+    }
+  } else if op == "h" {
+    let there = lru.has(c, key);
+    said(c, out, $"{there}")
+  } else if op == "r" {
+    taken(lru.remove(c, key), out)
+  } else {
+    taken(lru.pop(c), out)
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let most = option.or(i64, text.parse_i64(b), 1);
+  Str.drop(b);
+  let v = text.to_vec(text.words(a));
+  Str.drop(a);
+  let r = loop (
+    i: i64 = 0, r: Run = Run.run(lru.new(Str, if 0 < most { most } else { 1 }), "")
+  ) -> Run where 0 <= i {
+    if i + 1 < vec.len(v) && i < 1000000 {
+      continue(i + 2, step(r, v[i], v[i + 1], i64.div(i, 2)))
+    } else {
+      break(r)
+    }
+  };
+  vec.free_all(v, Str.drop);
+  let run(c, out) = r;
+  // All that is left, the one used last first, as `each` has it.
+  let v = loop (
+    i: i64 = c.newest, left: i64 = lru.len(c), v: Str = Str.push(Str.push(out, 124), 32)
+  ) -> Str {
+    if 0 < left && i in 0..vec.len(c.m.keys) && i < vec.len(c.m.values) {
+      let s = $"{v}{c.m.keys[i]}={c.m.values[i]} ";
+      Str.drop(v);
+      continue(lru.get_at(c.older, i), left - 1, s)
+    } else {
+      break(v)
+    }
+  };
+  lru.free(c, Str.drop);
+  v
+}
+
+proc main() -> i64 { cases.run(answer) }

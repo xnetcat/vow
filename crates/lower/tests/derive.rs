@@ -11,6 +11,7 @@ const LIBRARY: [&str; 12] = [
     "std/option.vow",
     "std/vec.vow",
     "std/text.vow",
+    "std/simd.vow",
     "std/float.vow",
     "std/list.vow",
     "std/table.vow",
@@ -18,7 +19,6 @@ const LIBRARY: [&str; 12] = [
     "std/intmap.vow",
     "std/fun.vow",
     "std/hash.vow",
-    "std/simd.vow",
     "std/json.vow",
 ];
 

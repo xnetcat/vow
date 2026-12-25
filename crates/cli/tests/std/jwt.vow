@@ -1,0 +1,195 @@
+// `std/jwt.vow`: the tokens in RFC 7515 (A.1, A.3), what a key refuses, times and names. `ci/data_test.py jwt` compares it with PyJWT.
+import "std/jwt.vow";
+
+// The key of A.1 as a JWK, and of A.3, whose tokens were good until second 1300819380.
+fn first_keys() -> Str {
+  "{\"keys\": [{\"kty\": \"oct\", \"alg\": \"HS256\", \"k\": \"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow\"}, {\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\", \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}]}"
+}
+
+proc says(c: jwt.Checked, ref want: Str) -> Bool {
+  let s = match c {
+    ok(v) => json.to_str(v),
+    error(why) => why,
+  };
+  let good = Str.eq(s, want);
+  Str.drop(s);
+  good
+}
+
+proc first(ref token: Str, now: i64, ref want: Str) -> Bool {
+  let file = first_keys();
+  let v = jwt.keys(file);
+  Str.drop(file);
+  let rules = jwt.Rules.rules(now, 0, "joe", "", false);
+  let good = says(jwt.verify_any(v, token, rules), want);
+  jwt.free_rules(rules);
+  jwt.free_keys(v);
+  good
+}
+
+proc test.the_tokens_of_the_standard() -> Bool {
+  let hs = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+  let es = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q";
+  let want = "{\"iss\":\"joe\",\"exp\":1300819380,\"http://example.com/is_root\":true}";
+  let good = first(hs, 1300819379, want) && first(es, 1300819379, want)
+    && first(hs, 1300819380, "the token has expired")
+    && first(es, 1300819380, "the token has expired")
+    && first("eyJhbGciOiJub25lIn0.e30.", 0, "no key fits the token");
+  Str.drop(hs);
+  Str.drop(es);
+  Str.drop(want);
+  good
+}
+
+type Claims : Own { claims(sub: Str, exp: i64) } derive (free, json)
+
+// A token that ends at 1000, checked at `now` with this leeway, for this audience.
+proc judged(now: i64, leeway: i64, audience: Str, ref want: Str) -> Bool {
+  match jwt.secret(jwt.Alg.hs256, "a secret of at least 32 bytes, as it must be") {
+    error(why) => {
+      Str.drop(audience);
+      Str.drop(why);
+      false
+    },
+    ok(k) => {
+      let c = Claims.claims("tea", 1000);
+      let rules = jwt.Rules.rules(now, leeway, "", audience, false);
+      let good = match jwt.write(k, c, Claims.to_json) {
+        error(why) => {
+          Str.drop(why);
+          false
+        },
+        ok(token) => {
+          let r = match jwt.read(k, token, rules, Claims.from_json) {
+            ok(d) => {
+              let good = Str.eq(d.sub, want);
+              Claims.free(d);
+              good
+            },
+            error(why) => {
+              let good = Str.eq(why, want);
+              Str.drop(why);
+              good
+            },
+          };
+          Str.drop(token);
+          r
+        },
+      };
+      Claims.free(c);
+      jwt.free_rules(rules);
+      jwt.free(k);
+      good
+    },
+  }
+}
+
+proc test.types_and_times() -> Bool {
+  judged(999, 0, "", "tea") && judged(1000, 0, "", "the token has expired")
+    && judged(1009, 10, "", "tea") && judged(1010, 10, "", "the token has expired")
+    && judged(0, 0, "me", "the token does not say for whom it is")
+}
+
+proc refused(m: jwt.Made, ref want: Str) -> Bool {
+  match m {
+    ok(k) => {
+      jwt.free(k);
+      false
+    },
+    error(why) => {
+      let good = Str.eq(why, want);
+      Str.drop(why);
+      good
+    },
+  }
+}
+
+proc test.keys_that_are_none() -> Bool {
+  refused(jwt.secret(jwt.Alg.hs256, "short"), "the secret needs at least 32 bytes")
+    && refused(jwt.secret(jwt.Alg.es256, "x"), "this algorithm takes a pair of keys: `jwt.pem`")
+    && refused(jwt.pem(jwt.Alg.rs256, "nothing"), "there is no key in this text")
+}
+
+fn secret_of(ref id: Str) -> Str {
+  Str.concat(Str.concat("a secret of 32 bytes or more: ", id), " aaaaaaaa")
+}
+
+// What is said about a token with these claims that the first secret signed, by a set of keys with these secrets.
+proc judged_by(ref claims: Str, ref secrets: Str, endless: Bool, ref want: Str) -> Bool {
+  let token = match jwt.secret(jwt.Alg.hs256, secret_of("a")) {
+    error(why) => why,
+    ok(k) => {
+      let r = match json.parse(claims) {
+        error(_) => "",
+        ok(v) => match jwt.sign(k, v) {
+          ok(s) => s,
+          error(why) => why,
+        },
+      };
+      jwt.free(k);
+      r
+    },
+  };
+  let keys = loop (keys: vec.Vec(jwt.Key) = vec.new(), i: i64 = 0) -> vec.Vec(jwt.Key) {
+    if i < Str.len(secrets) {
+      let id = text.slice(secrets, i, i + 1);
+      let made = jwt.secret(jwt.Alg.hs256, secret_of(id));
+      Str.drop(id);
+      match made {
+        ok(k) => continue(vec.push(keys, k), i + 1),
+        error(why) => {
+          Str.drop(why);
+          break(keys)
+        },
+      }
+    } else {
+      break(keys)
+    }
+  };
+  let rules = jwt.Rules.rules(1000, 0, "", "", endless);
+  let good = says(jwt.verify_any(keys, token, rules), want);
+  jwt.free_rules(rules);
+  jwt.free_keys(keys);
+  Str.drop(token);
+  good
+}
+
+// A token without an end is refused unless the rules allow it, and then `exp` still counts where it is.
+proc test.tokens_without_an_end() -> Bool {
+  judged_by("{\"sub\":\"x\"}", "a", false, "the token does not say when it ends")
+    && judged_by("{\"sub\":\"x\"}", "a", true, "{\"sub\":\"x\"}")
+    && judged_by("{\"exp\":1000}", "a", true, "the token has expired")
+    && judged_by("{\"exp\":null}", "a", true, "the token has expired")
+    && judged_by("{\"exp\":1001}", "a", false, "{\"exp\":1001}")
+}
+
+// The key that signed has the last word, whatever other keys are tried.
+proc test.the_right_key_says_why() -> Bool {
+  judged_by("{\"exp\":1}", "ab", false, "the token has expired")
+    && judged_by("{\"exp\":1}", "ba", false, "the token has expired")
+    && judged_by("{\"exp\":1}", "bc", false, "the signature is wrong")
+}
+
+// The key of A.3 with something added, and what the set then has.
+proc has_keys(ref more: Str, ref crv: Str, n: i64) -> Bool {
+  let s = Str.concat(Str.concat("{\"keys\":[{\"kty\":\"EC\",\"crv\":\"", crv), "\",");
+  let s = Str.concat(
+    Str.concat(s, more),
+    "\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\"y\":\"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}]}",
+  );
+  let v = jwt.keys(s);
+  let good = vec.len(v) == n;
+  Str.drop(s);
+  jwt.free_keys(v);
+  good
+}
+
+// What a key is for, and that its curve is that of the algorithm.
+proc test.keys_for_something_else() -> Bool {
+  has_keys("", "P-256", 1) && has_keys("\"use\":\"sig\",", "P-256", 1)
+    && has_keys("\"use\":\"enc\",", "P-256", 0)
+    && has_keys("\"key_ops\":[\"sign\",\"verify\"],", "P-256", 1)
+    && has_keys("\"key_ops\":[\"sign\"],", "P-256", 0) && has_keys("\"alg\":\"ES256\",", "P-256", 1)
+    && has_keys("\"alg\":\"ES256\",", "secp256k1", 0) && has_keys("\"alg\":\"ES256\",", "P-384", 0)
+    && has_keys("\"alg\":\"ES384\",", "P-256", 0)
+}

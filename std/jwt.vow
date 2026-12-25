@@ -1,0 +1,799 @@
+// JSON Web Tokens (RFC 7519): signing and checking them. `import "std/jwt.vow";`
+//
+//   let ok(key) = jwt.secret(jwt.Alg.hs256, secret) else { error(why) => .. };
+//   jwt.sign(key, claims)                     // the token of a `json.Value`; `jwt.write` for a type with `derive (json)`
+//   jwt.verify(key, token, rules)             // its claims, or why they are not to be believed; `jwt.read` for a type
+//
+// A key is made for one algorithm, and a token that names another one is refused: so nobody can have a public key taken for a
+// secret, or have no signature at all. `exp`, `nbf` and `iat` are always looked at. A token without `exp` is good for ever and is refused unless the
+// rules have `endless`. A token that says for whom it is is refused unless the rules name one of them. A header with `crit` is refused, since nothing that could stand there is known here.
+//
+// Secrets are compared without telling by the time how much was right. The cryptography is that of `std/crypto`
+// (docs/TLS.md): nobody from outside has looked at it.
+
+import "std/crypto/keys.vow";
+import "std/encoding.vow";
+import "std/json.vow";
+import "std/random.vow";
+import "std/time.vow";
+
+type jwt.Alg {
+  // With a secret that both sides have.
+  hs256,
+  hs384,
+  hs512,
+  // RSA with padding of version 1.5, and with PSS.
+  rs256,
+  rs384,
+  rs512,
+  ps256,
+  ps384,
+  ps512,
+  // On the curves P-256 and P-384.
+  es256,
+  es384,
+}
+
+fn jwt.name(a: jwt.Alg) -> Str {
+  match a {
+    hs256 => "HS256",
+    hs384 => "HS384",
+    hs512 => "HS512",
+    rs256 => "RS256",
+    rs384 => "RS384",
+    rs512 => "RS512",
+    ps256 => "PS256",
+    ps384 => "PS384",
+    ps512 => "PS512",
+    es256 => "ES256",
+    es384 => "ES384",
+  }
+}
+
+// The hash, and 0 for a secret, 1 for RSA, 2 for RSA with PSS, or the bits of the curve.
+type jwt.How { how(hash: i64, kind: i64) }
+
+fn jwt.how(a: jwt.Alg) -> jwt.How {
+  match a {
+    hs256 => jwt.How.how(256, 0),
+    hs384 => jwt.How.how(384, 0),
+    hs512 => jwt.How.how(512, 0),
+    rs256 => jwt.How.how(256, 1),
+    rs384 => jwt.How.how(384, 1),
+    rs512 => jwt.How.how(512, 1),
+    ps256 => jwt.How.how(256, 2),
+    ps384 => jwt.How.how(384, 2),
+    ps512 => jwt.How.how(512, 2),
+    es256 => jwt.How.how(256, 256),
+    es384 => jwt.How.how(384, 384),
+  }
+}
+
+// ----- Keys -----
+
+type jwt.Material : Own {
+  secret(s: Str),
+  // It signs, and it checks.
+  private(k: keys.Key),
+  // These only check: a point of a curve, and the two numbers of RSA.
+  point(p: Str),
+  modulus(n: Str, e: Str),
+}
+
+// `id`: the `kid` that tokens have, or "".
+type jwt.Key : Own { key(alg: jwt.Alg, id: Str, m: jwt.Material) }
+
+type jwt.Made : Own { ok(key: jwt.Key), error(why: Str) }
+
+proc jwt.free(k: jwt.Key) {
+  let key(_, id, m) = k;
+  Str.drop(id);
+  match m {
+    secret(s) => ct.wipe_text(s),
+    private(k) => keys.drop(k),
+    point(p) => Str.drop(p),
+    modulus(n, e) => {
+      Str.drop(n);
+      Str.drop(e)
+    },
+  }
+}
+
+// The same key for tokens with this `kid`.
+fn jwt.with_id(k: jwt.Key, id: Str) -> jwt.Key {
+  let key(alg, old, m) = k;
+  let _ = Str.drop(old);
+  jwt.Key.key(alg, id, m)
+}
+
+// A key from a secret, for `hs256`, `hs384` and `hs512`. It has to have at least as many bytes as the hash, 32, 48 or 64
+// (RFC 7518, 3.2): a shorter one, as people think them up, is found by trying.
+proc jwt.secret(alg: jwt.Alg, s: Str) -> jwt.Made {
+  let how(hash, kind) = jwt.how(alg);
+  let least = sha2.size(hash);
+  if kind != 0 {
+    ct.wipe_text(s);
+    jwt.Made.error("this algorithm takes a pair of keys: `jwt.pem`")
+  } else if Str.len(s) < least {
+    ct.wipe_text(s);
+    jwt.Made.error($"the secret needs at least {least} bytes")
+  } else {
+    jwt.Made.ok(jwt.Key.key(alg, "", jwt.Material.secret(s)))
+  }
+}
+
+// The two numbers of a public key in the form of PKCS #1, or "" twice.
+type jwt.Two : Own { two(n: Str, e: Str) }
+
+proc jwt.no_two(a: Str) -> jwt.Two {
+  Str.drop(a);
+  jwt.Two.two("", "")
+}
+
+proc jwt.numbers(ref s: Str, from: i64, to: i64) -> jwt.Two {
+  let ok(_, a, b) = der.only(s, 48, from, to) else { bad => jwt.Two.two("", "") };
+  let ok(_, a1, b1) = der.expect(s, 2, a, b) else { bad => jwt.Two.two("", "") };
+  let ok(_, a2, b2) = der.only(s, 2, b1, b) else { bad => jwt.Two.two("", "") };
+  match der.number(s, a1, b1) {
+    bad => jwt.Two.two("", ""),
+    ok(n) => match der.number(s, a2, b2) {
+      bad => jwt.no_two(n),
+      ok(e) => jwt.Two.two(n, e),
+    },
+  }
+}
+
+// The key `kind` (1 for RSA, or the bits of a curve) that stands in `s`, if it is one for `alg`.
+proc jwt.public(alg: jwt.Alg, ref s: Str, kind: i64, from: i64, to: i64) -> jwt.Made {
+  let how(_, want) = jwt.how(alg);
+  if kind == 1 && (want == 1 || want == 2) {
+    let two(n, e) = jwt.numbers(s, from, to);
+    let bits = mont.bits(n);
+    if 2048 <= bits && bits <= 4096 {
+      jwt.Made.ok(jwt.Key.key(alg, "", jwt.Material.modulus(n, e)))
+    } else {
+      Str.drop(n);
+      Str.drop(e);
+      jwt.Made.error("an RSA key needs from 2048 to 4096 bits")
+    }
+  } else if kind == want && 2 < kind {
+    if to - from == 1 + 2 * ec.size(kind) && text.byte_at(s, from) == 4 {
+      jwt.Made.ok(jwt.Key.key(alg, "", jwt.Material.point(text.slice(s, from, to))))
+    } else {
+      jwt.Made.error("this is no point of the curve")
+    }
+  } else {
+    jwt.Made.error($"the key is not one for {jwt.name(alg)}")
+  }
+}
+
+// SubjectPublicKeyInfo ::= SEQUENCE { AlgorithmIdentifier, BIT STRING }
+proc jwt.public_info(alg: jwt.Alg, ref s: Str) -> jwt.Made {
+  let bad = "the public key cannot be read";
+  let ok(_, a, b) = der.only(s, 48, 0, Str.len(s)) else { bad => jwt.Made.error(bad) };
+  let ok(_, a1, b1) = der.expect(s, 48, a, b) else { bad => jwt.Made.error(bad) };
+  let bits = x509.bits(s, der.only(s, 3, b1, b));
+  Str.drop(bad);
+  jwt.public(alg, s, x509.kind(s, a1, b1), bits.from, bits.to)
+}
+
+fn jwt.fits(ref k: keys.Key, want: i64) -> Bool {
+  match k {
+    ec(bits, _) => bits == want,
+    rsa(_) => want == 1 || want == 2,
+  }
+}
+
+proc jwt.private(alg: jwt.Alg, ref file: Str) -> jwt.Made {
+  let how(_, want) = jwt.how(alg);
+  match keys.read(file) {
+    bad => jwt.Made.error("the private key cannot be read, or is of a kind that cannot sign here"),
+    ok(k) => {
+      let good = jwt.fits(k, want);
+      if good {
+        jwt.Made.ok(jwt.Key.key(alg, "", jwt.Material.private(k)))
+      } else {
+        keys.drop(k);
+        jwt.Made.error($"the key is not one for {jwt.name(alg)}")
+      }
+    },
+  }
+}
+
+// The key in a file: a private one, which signs and checks, or a public one or a certificate, which only check.
+proc jwt.pem(alg: jwt.Alg, ref file: Str) -> jwt.Made {
+  if text.contains(file, "PRIVATE KEY-----") {
+    jwt.private(alg, file)
+  } else {
+    match pem.find(file, "PUBLIC KEY", 0) {
+      ok(s, _) => {
+        let r = jwt.public_info(alg, s);
+        Str.drop(s);
+        r
+      },
+      bad => jwt.Made.error("the public key cannot be read"),
+      none => match pem.find(file, "RSA PUBLIC KEY", 0) {
+        ok(s, _) => {
+          let r = jwt.public(alg, s, 1, 0, Str.len(s));
+          Str.drop(s);
+          r
+        },
+        bad => jwt.Made.error("the public key cannot be read"),
+        none => match pem.find(file, "CERTIFICATE", 0) {
+          ok(s, _) => {
+            let r = match x509.read(s, 0, Str.len(s)) {
+              ok(c) => jwt.public(alg, s, c.kind, c.key.from, c.key.to),
+              bad => jwt.Made.error("the certificate cannot be read"),
+            };
+            Str.drop(s);
+            r
+          },
+          bad => jwt.Made.error("the certificate cannot be read"),
+          none => jwt.Made.error("there is no key in this text"),
+        },
+      },
+    }
+  }
+}
+
+// ----- Signatures -----
+
+type jwt.Token : Own { ok(s: Str), error(why: Str) }
+
+proc jwt.signature(ref k: jwt.Key, ref s: Str) -> jwt.Token {
+  let how(hash, kind) = jwt.how(k.alg);
+  match k.m {
+    secret(key) => jwt.Token.ok(hmac.of(hash, key, s)),
+    point(_) => jwt.Token.error("a public key cannot sign"),
+    modulus(_, _) => jwt.Token.error("a public key cannot sign"),
+    private(key) => {
+      let digest = sha2.of(hash, s);
+      let r = match key {
+        ec(bits, d) => match ecdsa.sign(hash, bits, d, digest) {
+          ok(s) => jwt.Token.ok(s),
+          bad_key => jwt.Token.error("the key cannot sign"),
+        },
+        rsa(key) => {
+          let made = if kind == 1 {
+            let block = rsa.padded(hash, digest, Str.len(key.n));
+            let r = rsa.secret(key, block);
+            Str.drop(block);
+            r
+          } else {
+            match random.fill(Bytes.new(64, 0)) {
+              error(b, _) => {
+                Bytes.drop(b);
+                rsa.Signed.bad_key
+              },
+              ok(b) => {
+                let salt = text.append_bytes("", 64, b, 0, sha2.size(hash));
+                Bytes.drop(b);
+                let r = rsa.sign_pss(hash, key, digest, salt);
+                Str.drop(salt);
+                r
+              },
+            }
+          };
+          match made {
+            ok(s) => jwt.Token.ok(s),
+            bad_key => jwt.Token.error("the key cannot sign"),
+          }
+        },
+      };
+      Str.drop(digest);
+      r
+    },
+  }
+}
+
+proc jwt.is_signed(ref k: jwt.Key, ref s: Str, ref sig: Str) -> Bool {
+  let how(hash, kind) = jwt.how(k.alg);
+  let digest = sha2.of(hash, s);
+  let r = match k.m {
+    secret(key) => {
+      let want = hmac.of(hash, key, s);
+      let same = ct.same_text(want, sig);
+      ct.wipe_text(want);
+      same
+    },
+    point(p) => ecdsa.verify(kind, p, digest, sig),
+    modulus(n, e) => if kind == 1 {
+      rsa.verify(hash, n, e, digest, sig)
+    } else {
+      rsa.verify_pss(hash, n, e, digest, sig)
+    },
+    private(key) => match key {
+      ec(bits, d) => match ecdsa.public(bits, d) {
+        bad_key => false,
+        ok(p) => {
+          let r = ecdsa.verify(bits, p, digest, sig);
+          Str.drop(p);
+          r
+        },
+      },
+      rsa(key) => if kind == 1 {
+        rsa.verify(hash, key.n, key.e, digest, sig)
+      } else {
+        rsa.verify_pss(hash, key.n, key.e, digest, sig)
+      },
+    },
+  };
+  Str.drop(digest);
+  r
+}
+
+// ----- Making tokens -----
+
+// The token that says `claims`, an object. Takes them. `exp`, when it ends, is a number of seconds: `time.now()` divided by 1000000000,
+// and as many as it is to be good for.
+proc jwt.sign(ref k: jwt.Key, claims: json.Value) -> jwt.Token {
+  let alg = jwt.name(k.alg);
+  let head = Str.concat(Str.concat("{\"alg\":\"", alg), "\",\"typ\":\"JWT\"");
+  Str.drop(alg);
+  let head = if 0 < Str.len(k.id) {
+    json.push_str(Str.concat(head, ",\"kid\":"), k.id)
+  } else {
+    head
+  };
+  let head = Str.push(head, '}');
+  let body = json.to_str(claims);
+  let a = encoding.base64url(head, false);
+  let b = encoding.base64url(body, false);
+  let r = if text.byte_at(body, 0) == '{' {
+    let s = $"{a}.{b}";
+    match jwt.signature(k, s) {
+      error(why) => {
+        Str.drop(s);
+        jwt.Token.error(why)
+      },
+      ok(sig) => {
+        let c = encoding.base64url(sig, false);
+        let s = Str.concat(Str.push(s, '.'), c);
+        Str.drop(c);
+        Str.drop(sig);
+        jwt.Token.ok(s)
+      },
+    }
+  } else {
+    jwt.Token.error("the claims have to be an object")
+  };
+  Str.drop(head);
+  Str.drop(body);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+// The token of a value of a type with `derive (json)`: `jwt.write(key, claims, Claims.to_json)`.
+proc jwt.write(
+  ghost T: Own, ref k: jwt.Key, ref x: T, to: proc(ref x: T) -> json.Value
+) -> jwt.Token {
+  jwt.sign(k, to(x))
+}
+
+// ----- Checking tokens -----
+
+// What a token has to say. `now`: the time in seconds since 1970 began, and `leeway`: by how many seconds clocks may differ.
+// `issuer`: what `iss` has to be, and `audience`: what `aud` has to be or to have. "": this is not asked; but a token with an `aud`
+// is refused then, since it is for somebody else. `endless`: whether a token may come without `exp`, so that it never ends. Who takes such tokens
+// needs another way to call one back.
+type jwt.Rules : Own { rules(now: i64, leeway: i64, issuer: Str, audience: Str, endless: Bool) }
+
+fn jwt.free_rules(r: jwt.Rules) -> Unit {
+  let rules(_, _, issuer, audience, _) = r;
+  let _ = Str.drop(issuer);
+  Str.drop(audience)
+}
+
+// The rules for a token that is used now: no leeway, nobody named, and it has to say when it ends.
+proc jwt.now() -> jwt.Rules { jwt.Rules.rules(i64.div(time.now(), 1000000000), 0, "", "", false) }
+
+type jwt.Checked : Own { ok(claims: json.Value), error(why: Str) }
+
+proc jwt.wrong(v: json.Value, why: Str) -> jwt.Checked {
+  json.free(v);
+  jwt.Checked.error(why)
+}
+
+// The object that `s[from .. to]` stands for.
+proc jwt.part(ref s: Str, from: i64, to: i64, what: Str) -> jwt.Checked {
+  let t = text.slice(s, from, to);
+  let r = match encoding.unbase64url(t, false) {
+    bad(_) => jwt.Checked.error($"the {what} is not base64url"),
+    ok(bytes) => {
+      let r = match json.parse(bytes) {
+        error(_) => jwt.Checked.error($"the {what} is not JSON"),
+        ok(v) => if text.byte_at(bytes, json.skip(bytes, 0)) == '{' {
+          jwt.Checked.ok(v)
+        } else {
+          jwt.wrong(v, $"the {what} is not an object")
+        },
+      };
+      Str.drop(bytes);
+      r
+    },
+  };
+  Str.drop(t);
+  Str.drop(what);
+  r
+}
+
+// What stands before the first `.`, which nobody has checked: `json.str(v, "kid", "")` may choose a key.
+proc jwt.header(ref token: Str) -> jwt.Checked {
+  jwt.part(token, 0, option.or(text.find_byte(token, '.', 0), 0), "header")
+}
+
+fn jwt.is_text(ref v: json.Value, ref s: Str) -> Bool {
+  match json.maybe_str(v) {
+    none => false,
+    some(t) => {
+      let good = Str.eq(s, t);
+      let _ = Str.drop(t);
+      good
+    },
+  }
+}
+
+fn jwt.has_text(ref v: vec.Vec(json.Value), ref s: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { jwt.is_text(v[i], s) || jwt.has_text(v, s, i + 1) } else { false }
+}
+
+// Whether `v` is the text `s` or a list that has it.
+fn jwt.names(ref v: json.Value, ref s: Str) -> Bool {
+  match v {
+    text(t) => Str.eq(t, s),
+    list(items) => jwt.has_text(items, s, 0),
+    null => false,
+    bool(_) => false,
+    int(_) => false,
+    num(_) => false,
+    object(_, _) => false,
+  }
+}
+
+// The time that the claim `name` is, or `other` if there is none; -infinity or infinity, whichever refuses, for what is no number.
+fn jwt.time_of(ref v: json.Value, name: Str, other: f64, bad: f64) -> f64 {
+  match json.member(v, name, fn(ref x) => option.or(json.maybe_num(x), bad)) {
+    none => other,
+    some(x) => x,
+  }
+}
+
+// What is wrong with the claims, or "".
+fn jwt.fault(ref v: json.Value, ref r: jwt.Rules) -> Str {
+  let inf = 1.0 /. 0.0;
+  let early = f64.from_i64(r.now) +. f64.from_i64(r.leeway);
+  let late = f64.from_i64(r.now) -. f64.from_i64(r.leeway);
+  let exp = jwt.time_of(v, "exp", inf, 0.0 -. inf);
+  let nbf = jwt.time_of(v, "nbf", 0.0 -. inf, inf);
+  let iat = jwt.time_of(v, "iat", 0.0 -. inf, inf);
+  let named = match json.member(v, "aud", fn(ref x) => jwt.names(x, r.audience)) {
+    none => if Str.len(r.audience) == 0 { 0 } else { 1 },
+    some(good) => if Str.len(r.audience) == 0 { 2 } else if good { 0 } else { 3 },
+  };
+  let from = match json.member(v, "iss", fn(ref x) => jwt.is_text(x, r.issuer)) {
+    none => Str.len(r.issuer) == 0,
+    some(good) => good || Str.len(r.issuer) == 0,
+  };
+  if !r.endless && !json.has(v, "exp") {
+    "the token does not say when it ends"
+  } else if !(late <. exp) {
+    "the token has expired"
+  } else if !(nbf <=. early) || !(iat <=. early) {
+    "the token is not good yet"
+  } else if !from {
+    "the token is not from the issuer that was asked for"
+  } else if named == 1 {
+    "the token does not say for whom it is"
+  } else if named != 0 {
+    "the token is for somebody else"
+  } else {
+    ""
+  }
+}
+
+// `unsigned`: this key did not sign the token. `error`: it did, and the claims are wrong.
+type jwt.Judged : Own { ok(claims: json.Value), error(why: Str), unsigned(why: Str) }
+
+proc jwt.judge(ref k: jwt.Key, ref token: Str, ref r: jwt.Rules) -> jwt.Judged {
+  let a = option.or(text.find_byte(token, '.', 0), -1);
+  let b = option.or(text.find_byte(token, '.', a + 1), -1);
+  if a < 0 || b < 0 || option.is_some(text.find_byte(token, '.', b + 1)) {
+    jwt.Judged.unsigned("this is not three parts with a `.` between them")
+  } else {
+    match jwt.header(token) {
+      error(why) => jwt.Judged.unsigned(why),
+      ok(head) => {
+        let alg = json.str(head, "alg", "");
+        let want = jwt.name(k.alg);
+        let same = Str.eq(alg, want);
+        Str.drop(alg);
+        let crit = json.has(head, "crit");
+        json.free(head);
+        if !same || crit {
+          let why = if same {
+            "the header has `crit`"
+          } else {
+            $"the token is not signed with {want}"
+          };
+          Str.drop(want);
+          jwt.Judged.unsigned(why)
+        } else {
+          Str.drop(want);
+          let s = text.slice(token, 0, b);
+          let t = text.slice(token, b + 1, Str.len(token));
+          let good = match encoding.unbase64url(t, false) {
+            bad(_) => false,
+            ok(sig) => {
+              let good = jwt.is_signed(k, s, sig);
+              Str.drop(sig);
+              good
+            },
+          };
+          Str.drop(s);
+          Str.drop(t);
+          if good {
+            match jwt.part(token, a + 1, b, "claims") {
+              error(why) => jwt.Judged.error(why),
+              ok(v) => {
+                let why = jwt.fault(v, r);
+                if Str.len(why) == 0 {
+                  Str.drop(why);
+                  jwt.Judged.ok(v)
+                } else {
+                  json.free(v);
+                  jwt.Judged.error(why)
+                }
+              },
+            }
+          } else {
+            jwt.Judged.unsigned("the signature is wrong")
+          }
+        }
+      },
+    }
+  }
+}
+
+// The claims of `token` if it is signed with this key and the rules allow it; else why not.
+proc jwt.verify(ref k: jwt.Key, ref token: Str, ref r: jwt.Rules) -> jwt.Checked {
+  match jwt.judge(k, token, r) {
+    ok(claims) => jwt.Checked.ok(claims),
+    error(why) => jwt.Checked.error(why),
+    unsigned(why) => jwt.Checked.error(why),
+  }
+}
+
+// The claims as a value of a type with `derive (json)`: `jwt.read(key, token, rules, Claims.from_json)`.
+proc jwt.read(
+  ghost T: Own, ref k: jwt.Key, ref token: Str, ref r: jwt.Rules,
+  from: proc(ref v: json.Value) -> json.As(T)
+) -> json.As(T) {
+  match jwt.verify(k, token, r) {
+    error(why) => json.As.error(why),
+    ok(v) => {
+      let x = from(v);
+      json.free(v);
+      x
+    },
+  }
+}
+
+// ----- Sets of keys (RFC 7517) -----
+
+proc jwt.bytes_of(ref v: json.Value, name: Str) -> Str {
+  let s = json.str(v, name, "");
+  let r = match encoding.unbase64url(s, false) {
+    ok(b) => b,
+    bad(_) => "",
+  };
+  Str.drop(s);
+  r
+}
+
+fn jwt.alg_of(ref s: Str, ref kty: Str, ref crv: Str) -> option.Option(jwt.Alg) {
+  if Str.len(s) == 0 {
+    if Str.eq(kty, "RSA") {
+      option.Option.some(jwt.Alg.rs256)
+    } else if Str.eq(crv, "P-256") {
+      option.Option.some(jwt.Alg.es256)
+    } else if Str.eq(crv, "P-384") {
+      option.Option.some(jwt.Alg.es384)
+    } else {
+      option.Option.none()
+    }
+  } else if Str.eq(s, "HS256") {
+    option.Option.some(jwt.Alg.hs256)
+  } else if Str.eq(s, "HS384") {
+    option.Option.some(jwt.Alg.hs384)
+  } else if Str.eq(s, "HS512") {
+    option.Option.some(jwt.Alg.hs512)
+  } else if Str.eq(s, "RS256") {
+    option.Option.some(jwt.Alg.rs256)
+  } else if Str.eq(s, "RS384") {
+    option.Option.some(jwt.Alg.rs384)
+  } else if Str.eq(s, "RS512") {
+    option.Option.some(jwt.Alg.rs512)
+  } else if Str.eq(s, "PS256") {
+    option.Option.some(jwt.Alg.ps256)
+  } else if Str.eq(s, "PS384") {
+    option.Option.some(jwt.Alg.ps384)
+  } else if Str.eq(s, "PS512") {
+    option.Option.some(jwt.Alg.ps512)
+  } else if Str.eq(s, "ES256") {
+    option.Option.some(jwt.Alg.es256)
+  } else if Str.eq(s, "ES384") {
+    option.Option.some(jwt.Alg.es384)
+  } else {
+    option.Option.none()
+  }
+}
+
+proc jwt.of_parts(alg: jwt.Alg, ref v: json.Value, ref kty: Str, ref crv: Str) -> jwt.Made {
+  let how(_, kind) = jwt.how(alg);
+  if Str.eq(kty, "oct") && kind == 0 {
+    jwt.secret(alg, jwt.bytes_of(v, "k"))
+  } else if Str.eq(kty, "RSA") && (kind == 1 || kind == 2) {
+    let n = jwt.bytes_of(v, "n");
+    let e = jwt.bytes_of(v, "e");
+    let bits = mont.bits(n);
+    if 2048 <= bits && bits <= 4096 && 0 < Str.len(e) && 0 < text.byte_at(n, 0) {
+      jwt.Made.ok(jwt.Key.key(alg, "", jwt.Material.modulus(n, e)))
+    } else {
+      Str.drop(n);
+      Str.drop(e);
+      jwt.Made.error("an RSA key needs from 2048 to 4096 bits")
+    }
+  } else if Str.eq(kty, "EC")
+    && (kind == 256 && Str.eq(crv, "P-256") || kind == 384 && Str.eq(crv, "P-384")) {
+    let x = jwt.bytes_of(v, "x");
+    let y = jwt.bytes_of(v, "y");
+    let good = Str.len(x) == ec.size(kind) && Str.len(y) == ec.size(kind);
+    let p = Str.concat(Str.concat("\x04", x), y);
+    Str.drop(x);
+    Str.drop(y);
+    if good {
+      jwt.Made.ok(jwt.Key.key(alg, "", jwt.Material.point(p)))
+    } else {
+      Str.drop(p);
+      jwt.Made.error("this is no point of the curve")
+    }
+  } else {
+    jwt.Made.error("the key and its algorithm do not belong together")
+  }
+}
+
+proc jwt.usable_jwk(ref v: json.Value) -> jwt.Made {
+  let alg = json.str(v, "alg", "");
+  let kty = json.str(v, "kty", "");
+  let crv = json.str(v, "crv", "");
+  let r = match jwt.alg_of(alg, kty, crv) {
+    none => jwt.Made.error("this algorithm is not known"),
+    some(a) => match jwt.of_parts(a, v, kty, crv) {
+      error(why) => jwt.Made.error(why),
+      ok(k) => jwt.Made.ok(jwt.with_id(k, json.str(v, "kid", ""))),
+    },
+  };
+  Str.drop(alg);
+  Str.drop(kty);
+  Str.drop(crv);
+  r
+}
+
+// Why the key may not check a signature, or "": `use` and `key_ops` say what it is for.
+fn jwt.not_for_checking(ref v: json.Value) -> Str {
+  let used = match json.member(v, "use", fn(ref x) => jwt.is_text(x, "sig")) {
+    none => true,
+    some(good) => good,
+  };
+  let checks = match json.member(v, "key_ops", fn(ref x) => match x {
+    list(items) => jwt.has_text(items, "verify", 0),
+    _ => false,
+  }) {
+    none => true,
+    some(good) => good,
+  };
+  if used && checks { "" } else { "the key is not one for checking signatures" }
+}
+
+// The key that a JWK describes, with its `kid`. One whose `use` or `key_ops` say that it is for something else than checking signatures is refused. Without an `alg` a key for RSA is one for RS256. A private one gives its public half.
+proc jwt.of_jwk(ref v: json.Value) -> jwt.Made {
+  let why = jwt.not_for_checking(v);
+  if Str.len(why) == 0 {
+    Str.drop(why);
+    jwt.usable_jwk(v)
+  } else {
+    jwt.Made.error(why)
+  }
+}
+
+proc jwt.known(ref v: vec.Vec(json.Value)) -> vec.Vec(jwt.Key) {
+  loop (out: vec.Vec(jwt.Key) = vec.new(), i: i64 = 0) -> vec.Vec(jwt.Key) {
+    if 0 <= i && i < vec.len(v) {
+      match jwt.of_jwk(v[i]) {
+        ok(k) => continue(vec.push(out, k), i + 1),
+        error(why) => {
+          Str.drop(why);
+          continue(out, i + 1)
+        },
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc jwt.set(ref v: json.Value, inside: Bool) -> vec.Vec(jwt.Key) {
+  match v {
+    list(items) => if inside { jwt.known(items) } else { vec.new() },
+    object(names, values) => {
+      let i = json.find_from(names, "keys", vec.len(names));
+      if 0 <= i && i < vec.len(values) && !inside { jwt.set(values[i], true) } else { vec.new() }
+    },
+    null => vec.new(),
+    bool(_) => vec.new(),
+    int(_) => vec.new(),
+    num(_) => vec.new(),
+    text(_) => vec.new(),
+  }
+}
+
+// The keys in a JWK set, `{"keys": [..]}`, as a server that signs publishes it. Those of a kind that is not known here are left out,
+// so a text that is no such set has none.
+proc jwt.keys(ref s: Str) -> vec.Vec(jwt.Key) {
+  match json.parse(s) {
+    error(_) => vec.new(),
+    ok(v) => {
+      let r = jwt.set(v, false);
+      json.free(v);
+      r
+    },
+  }
+}
+
+proc jwt.free_keys(v: vec.Vec(jwt.Key)) { vec.drain(v, jwt.free) }
+
+// The same as `jwt.verify` with the key among `v` that has the algorithm and the `kid` of the token. A key without a `kid` is tried with every
+// token.
+proc jwt.verify_any(ref v: vec.Vec(jwt.Key), ref token: Str, ref r: jwt.Rules) -> jwt.Checked {
+  match jwt.header(token) {
+    error(why) => jwt.Checked.error(why),
+    ok(head) => {
+      let id = json.str(head, "kid", "");
+      let alg = json.str(head, "alg", "");
+      json.free(head);
+      let r = loop (i: i64 = 0, last: Str = "no key fits the token") -> jwt.Checked {
+        if 0 <= i && i < vec.len(v) {
+          let name = jwt.name(v[i].alg);
+          let fits = Str.eq(name, alg) && (Str.len(v[i].id) == 0 || Str.eq(v[i].id, id));
+          Str.drop(name);
+          if fits {
+            match jwt.judge(v[i], token, r) {
+              ok(claims) => {
+                Str.drop(last);
+                break(jwt.Checked.ok(claims))
+              },
+              error(why) => {
+                // This is the key, so no other one can say more.
+                Str.drop(last);
+                break(jwt.Checked.error(why))
+              },
+              unsigned(why) => {
+                Str.drop(last);
+                continue(i + 1, why)
+              },
+            }
+          } else {
+            continue(i + 1, last)
+          }
+        } else {
+          break(jwt.Checked.error(last))
+        }
+      };
+      Str.drop(id);
+      Str.drop(alg);
+      r
+    },
+  }
+}

@@ -1,0 +1,42 @@
+// Answers for `ci/data_test.py msgpack`: `parse` says what the bytes `a` hold and writes them again, `json` goes from JSON to msgpack and back.
+import "cases.vow";
+import "std/msgpack.vow";
+import "show.vow";
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  Str.drop(b);
+  let r = if Str.eq(op, "parse") {
+    match msgpack.parse(a) {
+      ok(v) => {
+        let out = Str.push(show.value("", v), ' ');
+        let bytes = msgpack.to_str(v);
+        let hex = encoding.hex(bytes);
+        Str.drop(bytes);
+        std.append(out, hex)
+      },
+      error(e) => {
+        let error(what, at) = e;
+        $"error {what} {at}"
+      },
+    }
+  } else {
+    match json.parse(a) {
+      ok(v) => {
+        let p = pack.of_json(v);
+        json.free(v);
+        let bytes = msgpack.to_str(p);
+        let r = match msgpack.read(bytes, proc(ref v: json.Value) => json.As.ok(json.push("", v))) {
+          ok(s) => s,
+          error(why) => why,
+        };
+        Str.drop(bytes);
+        r
+      },
+      error(e) => json.message(a, e),
+    }
+  };
+  Str.drop(a);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }
