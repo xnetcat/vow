@@ -4,7 +4,7 @@ args: program flag option number positional positional_number required optional 
 bigint: Int of parse text to_i64 add sub mul div rem pow pow_mod gcd compare eq neg abs sign is_zero clone free
 calendar: Date Moment is_date date_of weekday add_months days ns at of_ns add_seconds compare text parse date_text parse_date http parse_http
 chan: Sender Receiver Ends new clone_sender clone_receiver send put recv close stop drop
-client: Client new trust follow with_env via close get send Reply
+client: Client new trust follow allow_http with_env via close get send Reply
 content: fit tagged wanted plain
 cookie: Site Cookie new for_seconds for_days gone text add get Jar jar empty hear take given
 csv: parse next reader close push push_field free_row free_rows count field
@@ -17,7 +17,7 @@ fun: Proc Once new call drop once run drop_once
 hash: add of_bool of_float of_vec of_list of_option
 heap: Heap new len push pop of_vec to_vec free
 html: Node el text number show label add each attr flag class key checked selected on on_key frame render free document unchecked_html
-http: Request Response Waiting Conn Limits limits with_body with_times text json html fill put add get path query drop_request drop_response drop_headers open next respond close start send finish Step serve Turn serve_with serve_until serve_secure fetch fetch_until request Reply parse_url Web Upload serve_open read Part pull collect with_two alone Client Connected connect connect_two ask ask_all Answers close_client
+http: Request Response Waiting Conn Limits limits with_body with_times text json html fill put add get path query drop_request drop_response drop_headers open next respond close start send finish Step serve Turn serve_with serve_until serve_secure fetch fetch_until request Reply parse_url Web Upload serve_open read Part pull collect with_two with_known_two alone Client Connected connect connect_two ask ask_all Answers close_client
 io: Handle Text Done Value Open stdin read_stdin read_line reader close_reader Reader Line writer put put_line finish read_all write_all eprint_line eprint_str message close flush stdout stderr not_found no_space broken_pipe
 json: Value parse to_str read write member items as_str as_int as_num as_bool as_items int num bool str object array put put_int put_num put_bool put_str list_of read_vec of_vec message free
 intmap: Map new len has get look find set update change insert remove fold each free drain clone eq show

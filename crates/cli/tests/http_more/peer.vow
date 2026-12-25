@@ -1,6 +1,6 @@
 // The other side for `talk.mjs`. `serve PORT`: a server whose answers depend on ranges, tags, codings and cookies, and that reads forms. `ask`: a client that
 // sends the requests that come as lines of JSON, all with one `client.Client`, and says what came back. `ask env` takes the proxies from the environment,
-// `ask PROXY DIRECT` these. `hear URL`: prints the events that come from there. CA: a file with the certificates to trust.
+// `ask PROXY DIRECT` these. A line with `set` changes the client: `trust` FILE, `via` PROXY, `env`, `allow`; with `during` between the beginning of an answer from there and its end. `hear URL`: prints the events that come from there. CA: a file with the certificates to trust.
 import "std/http.vow";
 import "std/content.vow";
 import "std/multipart.vow";
@@ -210,13 +210,75 @@ proc asked(v: json.Value) -> http.Headers {
   }
 }
 
+proc changed(c: client.Client, ref what: Str, ref to: Str) -> client.Client {
+  if is(what, "trust") {
+    match tls.roots(to) {
+      ok(p) => client.trust(c, p),
+      error(code) => c,
+    }
+  } else if is(what, "via") {
+    client.via(c, to, "")
+  } else if is(what, "env") {
+    client.with_env(c)
+  } else {
+    client.allow_http(c)
+  }
+}
+
+// The change while an answer from `url` is on its way, whose connection the client gets back afterwards.
+proc changed_during(c: client.Client, ref what: Str, ref to: Str, url: Str) -> client.Client {
+  let s = task.new();
+  let r = client.begin(c, "GET", url, http.Headers.nil, "", s);
+  task.drop(s);
+  match r {
+    error(c, code) => c,
+    downgrade(c, url) => {
+      Str.drop(url);
+      c
+    },
+    ok(c, d, status, hs, url, place) => {
+      Str.drop(url);
+      let c = changed(c, what, to);
+      match http.collect(d, status, hs) {
+        ok(h, r) => {
+          http.drop_response(r);
+          client.done(c, place, h)
+        },
+        error(code) => {
+          Str.drop(place);
+          c
+        },
+      }
+    },
+  }
+}
+
+proc set(c: client.Client, v: json.Value) -> client.Client {
+  let what = json.str(v, "set", "");
+  let to = json.str(v, "to", "");
+  let during = json.str(v, "during", "");
+  json.free(v);
+  let c = if Str.len(during) == 0 {
+    Str.drop(during);
+    changed(c, what, to)
+  } else {
+    changed_during(c, what, to, during)
+  };
+  Str.drop(what);
+  Str.drop(to);
+  print_line("{}");
+  c
+}
+
 proc one(c: client.Client, ref line: Str) -> client.Client {
   match json.parse(line) {
     error(e) => {
       print_line("wrong line");
       c
     },
-    ok(v) => {
+    ok(v) => if json.has(v, "set") {
+      set(c, v)
+    } else {
       let method = json.str(v, "method", "GET");
       let url = json.str(v, "url", "");
       let raw = json.str(v, "body", "");
@@ -232,6 +294,10 @@ proc one(c: client.Client, ref line: Str) -> client.Client {
       match r {
         error(c, code) => {
           print_line(json.to_str(json.put_str(json.object(), "error", tls.message(code))));
+          c
+        },
+        downgrade(c, url) => {
+          print_line(json.to_str(json.put_str(json.object(), "downgrade", url)));
           c
         },
         ok(c, r, url) => {
@@ -306,6 +372,11 @@ proc hear(url: Str) -> io.Done {
     error(c, code) => {
       client.close(c);
       io.Done.error(code)
+    },
+    downgrade(c, url) => {
+      Str.drop(url);
+      client.close(c);
+      io.Done.error(io.refused())
     },
     ok(c, d, status, headers, url, to) => {
       http.drop_headers(headers);

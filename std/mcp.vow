@@ -1479,7 +1479,7 @@ proc mcp.differs(ref s: mcp.Server, ref hs: http.Headers, ref q: mcp.Request) ->
 }
 
 // Whether the request came under a name of the server and, when a page made it, from a page of the server.
-proc mcp.is_for(ref s: mcp.Server, ref q: http.Request) -> Bool {
+proc mcp.is_for(ref s: mcp.Server, ref w: http.Waiting, ref q: http.Request) -> Bool {
   let host = http.get(q.headers, "host", "");
   // What is behind the name is the port; an address of IPv6 has colons of its own, in brackets.
   let from = if text.byte_at(host, 0) == '[' {
@@ -1490,7 +1490,7 @@ proc mcp.is_for(ref s: mcp.Server, ref q: http.Request) -> Bool {
   let name = text.slice(host, 0, option.or(text.find_byte(host, ':', from), Str.len(host)));
   Str.drop(host);
   let known = http.lists(s.hosts, name);
-  known && http.is_own(q)
+  known && http.is_own(w, q)
 }
 
 fn mcp.is_wrong(status: i64) -> http.Response { http.Response.mk(status, http.Headers.nil, "") }
@@ -1522,7 +1522,7 @@ proc mcp.last(ref out: shared.Cell(mcp.Out), reply: mcp.Reply) -> http.Step {
 
 // Answers a request to the address of the server. Whoever may not use the server has to be sent away before: there is no login here.
 proc mcp.respond(ref s: mcp.Server, w: http.Waiting, q: http.Request) -> http.Step {
-  let status = if !mcp.is_for(s, q) {
+  let status = if !mcp.is_for(s, w, q) {
     403
   } else if !Str.eq(q.method, "POST") {
     405

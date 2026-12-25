@@ -3,6 +3,7 @@
 //     let c = client.new(http.limits());
 //     match client.get(c, "https://example.org/") {
 //       ok(c, r, url) => ..,             // `url`: where it came from in the end
+//       downgrade(c, url) => ..,         // from `https://` it was sent to this `http://` address, and did not go
 //       error(c, code) => ..,            // `tls.message(code)`
 //     }
 //     client.close(c)
@@ -18,6 +19,7 @@ import "std/env.vow";
 import "std/encoding.vow";
 
 // A connection that waits for the next request. `to`: what it was made for. `since`: on `time.monotonic`.
+// `to` begins with the turn of the client in which it was made.
 type client.Idle : Own { idle(to: Str, c: http.Client, since: i64) }
 
 // `login`: `name:password`, or "".
@@ -33,13 +35,18 @@ type client.Client : Own {
     direct: Str,
     // Redirections that are followed.
     hops: i64,
+    // Also from `https://` to `http://`.
+    down: Bool,
+    // How often what decides who is asked, and who is trusted, has changed. A connection serves only the turn in which it was made.
+    turn: i64,
   ),
 }
 
 // `l`: the limits of each answer; the body also after it was unpacked.
 fn client.new(l: http.Limits) -> client.Client {
   client.Client.client(
-    l, option.Owned.none(), vec.new(), cookie.jar(), client.Proxy.none, client.Proxy.none, "", 10
+    l, option.Owned.none(), vec.new(), cookie.jar(), client.Proxy.none, client.Proxy.none, "", 10,
+    false, 0
   )
 }
 
@@ -60,7 +67,7 @@ proc client.drop_proxy(p: client.Proxy) {
 }
 
 proc client.close(c: client.Client) {
-  let client(l, roots, idle, jar, plain, secure, direct, hops) = c;
+  let client(l, roots, idle, jar, plain, secure, direct, hops, down, turn) = c;
   match roots {
     none => Unit.unit,
     some(p) => x509.drop(p),
@@ -74,20 +81,30 @@ proc client.close(c: client.Client) {
 
 // ----- Settings -----
 
-// Trusts only the certificates that `roots` has signed.
+// Trusts only the certificates that `roots` has signed, also on connections that are open: they are closed.
 proc client.trust(c: client.Client, roots: x509.Pool) -> client.Client {
-  let client(l, old, idle, jar, plain, secure, direct, hops) = c;
+  let client(l, old, idle, jar, plain, secure, direct, hops, down, turn) = c;
   match old {
     none => Unit.unit,
     some(p) => x509.drop(p),
   }
-  client.Client.client(l, option.Owned.some(roots), idle, jar, plain, secure, direct, hops)
+  vec.drain(idle, client.drop_idle);
+  client.Client.client(
+    l, option.Owned.some(roots), vec.new(), jar, plain, secure, direct, hops, down, turn + 1
+  )
 }
 
 // Follows at most `hops` redirections; with 0 the answer that asks for one is given back.
 fn client.follow(c: client.Client, hops: i64) -> client.Client {
-  let client(l, roots, idle, jar, plain, secure, direct, old) = c;
-  client.Client.client(l, roots, idle, jar, plain, secure, direct, hops)
+  let client(l, roots, idle, jar, plain, secure, direct, old, down, turn) = c;
+  client.Client.client(l, roots, idle, jar, plain, secure, direct, hops, down, turn)
+}
+
+// Follows redirections from `https://` to `http://` too, where everybody on the way can read and change what is sent. Without it they are
+// `downgrade`.
+fn client.allow_http(c: client.Client) -> client.Client {
+  let client(l, roots, idle, jar, plain, secure, direct, hops, down, turn) = c;
+  client.Client.client(l, roots, idle, jar, plain, secure, direct, hops, true, turn)
 }
 
 // The proxy at `http://name:password@host:port`, or none when `s` is no such address.
@@ -127,14 +144,16 @@ proc client.proxy_at(ref s: Str) -> client.Proxy {
 }
 
 // Asks every server through this proxy, `http://host:port`, but those in `direct`, such as `localhost, .example.org`. TLS goes through it as a tunnel, so
-// it sees only the name of the server.
+// it sees only the name of the server. Connections that are open are closed.
 proc client.via(c: client.Client, ref proxy: Str, direct: Str) -> client.Client {
-  let client(l, roots, idle, jar, plain, secure, old, hops) = c;
+  let client(l, roots, idle, jar, plain, secure, old, hops, down, turn) = c;
   client.drop_proxy(plain);
   client.drop_proxy(secure);
+  vec.drain(idle, client.drop_idle);
   Str.drop(old);
   client.Client.client(
-    l, roots, idle, jar, client.proxy_at(proxy), client.proxy_at(proxy), direct, hops
+    l, roots, vec.new(), jar, client.proxy_at(proxy), client.proxy_at(proxy), direct, hops, down,
+    turn + 1
   )
 }
 
@@ -163,9 +182,10 @@ proc client.variable(small: Str, large: Str) -> Str {
 // The proxies that the variables `http_proxy`, `https_proxy` and `no_proxy` name, as for other programs. (`HTTP_PROXY` does not count: in a CGI program
 // it is a header of the client.)
 proc client.with_env(c: client.Client) -> client.Client {
-  let client(l, roots, idle, jar, plain, secure, old, hops) = c;
+  let client(l, roots, idle, jar, plain, secure, old, hops, down, turn) = c;
   client.drop_proxy(plain);
   client.drop_proxy(secure);
+  vec.drain(idle, client.drop_idle);
   Str.drop(old);
   let a = client.variable("http_proxy", "");
   let b = client.variable("https_proxy", "HTTPS_PROXY");
@@ -174,7 +194,8 @@ proc client.with_env(c: client.Client) -> client.Client {
   Str.drop(a);
   Str.drop(b);
   client.Client.client(
-    l, roots, idle, jar, plain, secure, client.variable("no_proxy", "NO_PROXY"), hops
+    l, roots, vec.new(), jar, plain, secure, client.variable("no_proxy", "NO_PROXY"), hops, down,
+    turn + 1
   )
 }
 
@@ -384,6 +405,8 @@ proc client.join(
 type client.Begun : Own {
   // `to`: for `client.done`.
   ok(c: client.Client, d: http.Download, status: i64, headers: http.Headers, url: Str, to: Str),
+  // A server with TLS sends the client on to `url`, which is without: see `client.allow_http`.
+  downgrade(c: client.Client, url: Str),
   error(c: client.Client, code: i64),
 }
 
@@ -408,7 +431,7 @@ proc client.once(
       client.Begun.error(c, code)
     },
     ok(secure, host, port, target) => {
-      let client(l, roots, idle, jar, plain, over, direct, hops) = c;
+      let client(l, roots, idle, jar, plain, over, direct, hops, down, turn) = c;
       let proxy = if client.is_direct(direct, host) {
         client.Proxy.none
       } else if secure {
@@ -421,11 +444,11 @@ proc client.once(
       let whole = !secure && 0 < Str.len(given);
       // A plain proxy takes requests for all servers on one connection.
       let to = if whole {
-        $"proxy {given}"
+        $"{turn} proxy {given}"
       } else if secure {
-        $"https://{place}"
+        $"{turn} https://{place}"
       } else {
-        $"http://{place}"
+        $"{turn} http://{place}"
       };
       Str.drop(given);
       let hs = if 0 < http.count(headers, "accept-encoding") {
@@ -513,14 +536,14 @@ proc client.once(
           Str.drop(to);
           Str.drop(url);
           client.Begun.error(
-            client.Client.client(l, roots, idle, jar, plain, over, direct, hops), code
+            client.Client.client(l, roots, idle, jar, plain, over, direct, hops, down, turn), code
           )
         },
         ok(idle, roots, d, status, given) => {
           let jar = cookie.take(jar, host, path, secure, given);
           client.Begun.ok(
-            client.Client.client(l, roots, idle, jar, plain, over, direct, hops), d, status, given,
-            url, to
+            client.Client.client(l, roots, idle, jar, plain, over, direct, hops, down, turn), d,
+            status, given, url, to
           )
         },
       };
@@ -531,10 +554,19 @@ proc client.once(
   }
 }
 
-// Gives back a connection whose answer was read to the end by `http.pull`.
+// Gives back a connection whose answer was read to the end by `http.pull`. One from before a change of `client.trust` or the proxy is closed.
 proc client.done(c: client.Client, to: Str, h: http.Client) -> client.Client {
-  let client(l, roots, idle, jar, plain, over, direct, hops) = c;
-  client.Client.client(l, roots, client.put_back(idle, to, h), jar, plain, over, direct, hops)
+  let client(l, roots, idle, jar, plain, over, direct, hops, down, turn) = c;
+  let mine = $"{turn} ";
+  let idle = if text.starts_with(to, mine) {
+    client.put_back(idle, to, h)
+  } else {
+    Str.drop(to);
+    http.close_client(h);
+    idle
+  };
+  Str.drop(mine);
+  client.Client.client(l, roots, idle, jar, plain, over, direct, hops, down, turn)
 }
 
 // Where the answer sends the client, as a whole address; "" when it does not, or to something that is no address of HTTP.
@@ -595,9 +627,17 @@ proc client.same_place(ref a: Str, ref b: Str) -> Bool {
 // The code of `too many levels of symbolic links`, for redirections without an end.
 fn client.goes_round() -> i64 { 40 }
 
+// The fields of a request without those that are only for the place that it was meant for.
+proc client.for_others(hs: http.Headers) -> http.Headers {
+  let hs = content.without(hs, "authorization", http.Headers.nil);
+  let hs = content.without(hs, "proxy-authorization", http.Headers.nil);
+  let hs = content.without(hs, "cookie", http.Headers.nil);
+  content.without(hs, "host", http.Headers.nil)
+}
+
 // Sends a request and gives the beginning of the answer; the body is read with `http.pull`, and then `client.done` takes the connection back.
-// Redirections are followed: 303, and 301 and 302 after a `POST`, with `GET` and without the body, the others with the same request. To another host
-// `authorization` and `cookie` do not go along.
+// Redirections are followed: 303, and 301 and 302 after a `POST`, with `GET` and without the body, the others with the same request. To another place
+// `authorization`, `proxy-authorization`, `cookie` and `host` do not go along.
 proc client.begin(
   c: client.Client, method: Str, url: Str, headers: http.Headers, body: Str, ref s: task.Stop
 ) -> client.Begun {
@@ -607,6 +647,12 @@ proc client.begin(
     body: Str = body, left: i64 = hops
   ) -> client.Begun {
     match client.once(c, Str.clone(method), url, http.clone_headers(headers), Str.clone(body), s) {
+      downgrade(c, url) => {
+        Str.drop(method);
+        http.drop_headers(headers);
+        Str.drop(body);
+        break(client.Begun.downgrade(c, url))
+      },
       error(c, code) => {
         Str.drop(method);
         http.drop_headers(headers);
@@ -631,6 +677,15 @@ proc client.begin(
           http.leave(d);
           http.drop_headers(given);
           break(client.Begun.error(c, client.goes_round()))
+        } else if !c.down && http.scheme(url) == 8 && http.scheme(next) == 7 {
+          Str.drop(method);
+          http.drop_headers(headers);
+          Str.drop(body);
+          Str.drop(url);
+          Str.drop(to);
+          http.leave(d);
+          http.drop_headers(given);
+          break(client.Begun.downgrade(c, next))
         } else {
           // What the answer has besides is not wanted, but the connection is, when it is short.
           let c = match http.collect(d, status, given) {
@@ -647,14 +702,7 @@ proc client.begin(
           Str.drop(url);
           let fresh = status == 303 && !http.is_exactly(method, "HEAD")
             || status < 303 && http.is_exactly(method, "POST");
-          let headers = if same {
-            headers
-          } else {
-            content.without(
-              content.without(headers, "authorization", http.Headers.nil), "cookie",
-              http.Headers.nil
-            )
-          };
+          let headers = if same { headers } else { client.for_others(headers) };
           if fresh {
             Str.drop(method);
             Str.drop(body);
@@ -671,6 +719,8 @@ proc client.begin(
 type client.Reply : Own {
   // `url`: that of the last redirection.
   ok(c: client.Client, r: http.Response, url: Str),
+  // A server with TLS sends the client on to `url`, which is without. Nothing was sent there. `client.allow_http` allows it.
+  downgrade(c: client.Client, url: Str),
   error(c: client.Client, code: i64),
 }
 
@@ -682,6 +732,7 @@ proc client.send_until(
   let own = 0 < http.count(headers, "accept-encoding");
   match client.begin(c, method, url, headers, body, s) {
     error(c, code) => client.Reply.error(c, code),
+    downgrade(c, url) => client.Reply.downgrade(c, url),
     ok(c, d, status, given, url, to) => match http.collect(d, status, given) {
       error(code) => {
         Str.drop(url);

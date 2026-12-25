@@ -1,5 +1,5 @@
 // The other side for `talk.mjs`.
-// `serve PORT THREADS [CERT KEY]`: a server. Without a certificate it speaks HTTP/2 with whoever begins with that.
+// `serve PORT THREADS [CERT KEY]`: a server. Without a certificate it speaks HTTP/2 with whoever begins with that, but not with `OLD=1`.
 // `ask PORT [CA]`: a client with one connection. Each line from outside is a request, `METHOD TARGET BYTES`, and each line it prints the answer. With `+` before the
 // bytes the body goes out in pieces.
 // `blocks LIMIT`: reads blocks of fields, one in each line, in hexadecimal digits, and prints the fields.
@@ -129,6 +129,8 @@ proc made(w: http.Waiting, ref q: http.Request) -> http.Turn(Unit) {
     8
   } else if Str.eq(path, "/events") {
     9
+  } else if Str.eq(path, "/own") {
+    10
   } else {
     0
   };
@@ -157,6 +159,10 @@ proc made(w: http.Waiting, ref q: http.Request) -> http.Turn(Unit) {
       http.Turn.go(u, http.respond(w, http.text(200, "late")))
     },
     9 => http.Turn.go(u, events(w, number(q.target, "n", 3))),
+    10 => {
+      let r = http.text(200, if http.is_own(w, q) { "own" } else { "another" });
+      http.Turn.go(u, http.respond(w, r))
+    },
     _ => {
       let r = told(q, w);
       http.Turn.go(u, http.respond(w, r))
@@ -168,6 +174,14 @@ proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {
   print_line("ready");
   let u = Unit.unit;
   let limits = http.with_times(http.with_body(http.limits(), 20000000), wait, 6 * wait);
+  let limits = match env.var("OLD") {
+    value(s) => {
+      Str.drop(s);
+      limits
+    },
+    missing => http.with_known_two(limits),
+    error(code) => limits,
+  };
   http.serve_open(
     l, f, threads, limits, u, proc(ref u: Unit) => u, proc(
       e: Unit, u: http.Upload, q: http.Request
@@ -317,6 +331,21 @@ proc all(c: http.Client, ref target: Str, n: i64) -> Asked {
   }
 }
 
+// `whole TARGET 0`: with `http.ask`, which gives the time of one message for all of the answer.
+proc whole_answer(c: http.Client, target: Str) -> Asked {
+  match http.ask(c, "GET", target, http.Headers.nil, "") {
+    ok(c, r) => {
+      print_line($"{r.status} {Str.len(r.body)}");
+      http.drop_response(r);
+      Asked.ok(c)
+    },
+    error(code) => {
+      print_line($"error {code}");
+      Asked.gone
+    },
+  }
+}
+
 proc one(c: http.Client, ref s: Str) -> Asked {
   let line(method, target, n, pieces) = read(s);
   if Str.eq(method, "all") {
@@ -324,6 +353,9 @@ proc one(c: http.Client, ref s: Str) -> Asked {
     Str.drop(method);
     Str.drop(target);
     r
+  } else if Str.eq(method, "whole") {
+    Str.drop(method);
+    whole_answer(c, target)
   } else {
     single(c, method, target, n, pieces)
   }

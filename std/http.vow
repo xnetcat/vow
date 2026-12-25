@@ -41,21 +41,29 @@ type http.Limits {
     body: i64, // bytes in a body
     wait: i64, // nanoseconds in which nothing comes, or nothing is taken
     total: i64, // nanoseconds for a message to come, and for each 64 KiB sent to be taken
+    known: Bool, // whether a client of a server without TLS may begin with HTTP/2
   ),
 }
 
 fn http.limits() -> http.Limits {
-  http.Limits.mk(8192, 65536, 100, 1048576, 10000000000, 60000000000)
+  http.Limits.mk(8192, 65536, 100, 1048576, 10000000000, 60000000000, false)
 }
 
 fn http.with_body(l: http.Limits, most: i64) -> http.Limits {
-  let mk(line, headers, count, body, wait, total) = l;
-  http.Limits.mk(line, headers, count, most, wait, total)
+  let mk(line, headers, count, body, wait, total, known) = l;
+  http.Limits.mk(line, headers, count, most, wait, total, known)
 }
 
 fn http.with_times(l: http.Limits, wait: i64, total: i64) -> http.Limits {
-  let mk(line, headers, count, body, w, t) = l;
-  http.Limits.mk(line, headers, count, body, wait, total)
+  let mk(line, headers, count, body, w, t, known) = l;
+  http.Limits.mk(line, headers, count, body, wait, total, known)
+}
+
+// For a server without TLS: HTTP/2 as well, with clients that begin with it because they know the server (RFC 9113, 3.3), such as a proxy in front
+// of it. Without this such a client gets the status 505. With TLS, `http.with_two` offers it.
+fn http.with_known_two(l: http.Limits) -> http.Limits {
+  let mk(line, headers, count, body, wait, total, known) = l;
+  http.Limits.mk(line, headers, count, body, wait, total, true)
 }
 
 // ----- Header fields -----
@@ -894,7 +902,7 @@ proc http.chunks(i: http.In, most: i64, extra: i64, count: i64) -> http.Piece {
 }
 
 proc http.body(i: http.In, frame: http.Frame, l: http.Limits) -> http.Piece {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   match frame {
     length(n) => if body < n { http.Piece.bad(i, 413) } else { http.exactly(i, "", n) },
     chunked => http.chunks(i, body, headers, count),
@@ -1263,7 +1271,7 @@ type http.Waiting : Own { mk(i: http.In, l: http.Limits, closes: Bool, minor: i6
 
 // Takes a connection from `net.accept`.
 proc http.open(h: io.Handle, l: http.Limits) -> http.Conn {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   net.set_no_delay(h);
   net.set_timeouts(h, wait, wait);
   http.Conn.mk(http.In.mk(io.reader(h), 0, total, http.Wire.plain), l, false)
@@ -1271,7 +1279,7 @@ proc http.open(h: io.Handle, l: http.Limits) -> http.Conn {
 
 // How long a handshake may take: as long as a message.
 fn http.handshake(l: http.Limits) -> i64 {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   if total < 1 { 1 } else { total }
 }
 
@@ -1280,7 +1288,7 @@ type http.Opened : Own { ok(c: http.Conn), error(code: i64) }
 // The same after the handshake of TLS, for which the limits are those of a message: `wait` for each read and write,
 // and `total` for all of it.
 proc http.open_as(o: tls.Opened, client: Bool, l: http.Limits) -> http.Opened {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   let c = o?;
   tls.set_timeouts(c, wait, wait);
   let protocol = tls.spoken(c);
@@ -1975,11 +1983,10 @@ proc http.some_of(i: http.In, most: i64) -> http.Piece {
   }
 }
 
-// The next piece of a body, as it comes.
+// The next piece of a body, as it comes. The time for it is that of `i`: who takes one piece at a time gives each its own with `http.with_until(i, 0)`,
+// and who takes all of them gives it once, else a body that comes byte by byte would hold a thread for ever.
 proc http.draw(i: http.In, c: http.Course, l: http.Limits) -> http.Drawn {
-  loop (
-    i: http.In = http.with_until(i, 0), at: http.Place = c.at, extra: i64 = c.extra
-  ) -> http.Drawn {
+  loop (i: http.In = i, at: http.Place = c.at, extra: i64 = c.extra) -> http.Drawn {
     let room = l.body - c.seen;
     match at {
       begin(f, asks) => match f {
@@ -2124,9 +2131,9 @@ fn http.course(f: http.Frame, asks: Bool, l: http.Limits) -> http.Course {
   http.Course.mk(http.Place.begin(f, asks), 0, l.headers)
 }
 
-// Everything from `c` on, piece by piece.
+// Everything from `c` on, piece by piece. There is as much time for all of it as for a message.
 proc http.gather(i: http.In, c: http.Course, l: http.Limits) -> http.Piece {
-  loop (i: http.In = i, c: http.Course = c, s: Str = "") -> http.Piece {
+  loop (i: http.In = http.with_until(i, 0), c: http.Course = c, s: Str = "") -> http.Piece {
     match http.draw(i, c, l) {
       bad(i, problem) => {
         Str.drop(s);
@@ -2157,7 +2164,7 @@ proc http.whole_body(i: http.In, c: http.Course, l: http.Limits) -> http.Piece {
       };
       http.body(i, f, l)
     },
-    left(n) => http.exactly(i, "", n),
+    left(n) => http.exactly(http.with_until(i, 0), "", n),
     rest => http.gather(i, c, l),
     stream(n, asks) => http.gather(i, c, l),
     size => http.gather(i, c, l),
@@ -2320,7 +2327,7 @@ proc http.request_headers(hs: http.Headers, ref target: Str) -> http.Headers {
 
 // The rest of a request after its first line.
 proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor: i64) -> http.Got {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   let ok(i, hs, room) = http.fields(i, headers, count) else {
     bad(i, problem) => {
       Str.drop(method);
@@ -2378,7 +2385,7 @@ proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor:
 
 // Reads a request, of which at least one byte is there.
 proc http.read_request(i: http.In, l: http.Limits, again: Bool) -> http.Got {
-  let mk(most, headers, count, body, wait, total) = l;
+  let mk(most, headers, count, body, wait, total, known) = l;
   let ok(i, s) = http.line(i, most, 414) else { bad(i, problem) => http.Got.bad(i, problem) };
   let n = Str.len(s);
   if n == 0 {
@@ -2393,7 +2400,7 @@ proc http.read_request(i: http.In, l: http.Limits, again: Bool) -> http.Got {
     let target = text.slice(s, first + 1, second);
     let named = http.is_token(s, 0, first);
     // With TLS a client has to ask for it in the handshake.
-    let known = n == 14 && http.is_exactly(s, "PRI * HTTP/2.0") && !http.wire_secure(i.w);
+    let known = known && n == 14 && http.is_exactly(s, "PRI * HTTP/2.0") && !http.wire_secure(i.w);
     Str.drop(s);
     // A tunnel is not this library's work.
     let tunnel = if text.byte_at(method, 0) == 'C' {
@@ -2742,7 +2749,7 @@ type http.Part : Own {
 proc http.read(u: http.Upload) -> http.Part {
   let mk(w, c) = u;
   let mk(i, l, closes, minor, bare) = w;
-  match http.draw(i, c, l) {
+  match http.draw(http.with_until(i, 0), c, l) {
     some(i, s, c) => http.Part.some(
       http.Upload.mk(http.Waiting.mk(i, l, closes, minor, bare), c), s
     ),
@@ -2775,8 +2782,9 @@ proc http.wholly(u: http.Upload, q: http.Request) -> http.Wholly {
     bad(i, problem) => {
       http.drop_request(q);
       if 0 < problem && http.is_two(i) && http.fault(i) < 0 {
+        // After one body that did not come in time nobody waits for the next, else a hundred requests without their bodies would hold a thread.
         match http.reply_wrong(i, problem) {
-          ok(i) => http.Wholly.over(http.Conn.mk(i, l, closes)),
+          ok(i) => http.Wholly.over(http.Conn.mk(i, l, closes || problem == 408)),
           error(i, code) => http.Wholly.over(http.Conn.mk(i, l, true)),
         }
       } else {
@@ -3085,14 +3093,15 @@ proc http.finish(t: http.Stream) -> http.Conn { http.finish_with(t, http.Headers
 
 // Whether the request comes from a page of this server, or from none (a program, an address that was typed): a page of any
 // site can make a browser send a form here, with what the browser keeps for this server. For a request that changes
-// something, this must be true.
-proc http.is_own(ref q: http.Request) -> Bool {
+// something, this must be true. A page that came without TLS is none of a server with TLS, also under the same name: on its way anybody could have
+// changed it. A server without TLS cannot tell, since a proxy with TLS may be in front of it.
+proc http.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool {
   let from = http.get(q.headers, "origin", "");
   let to = http.get(q.headers, "host", "");
   let given = http.count(q.headers, "origin");
   let plain = Str.concat("http://", to);
   let secure = Str.concat("https://", to);
-  let same = Str.eq(from, plain) || Str.eq(from, secure);
+  let same = Str.eq(from, secure) || Str.eq(from, plain) && !http.wire_secure(w.i.w);
   Str.drop(from);
   Str.drop(to);
   Str.drop(plain);
@@ -3192,7 +3201,7 @@ proc http.authority(ref host: Str, port: i64, usual: i64) -> Str {
 
 // Connects to a server, by name or address.
 proc http.connect(ref host: Str, port: i64, l: http.Limits) -> http.Connected {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   let mk(i, l, closes) = http.open(net.dial(host, port, wait)?, l);
   http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 80), false))
 }
@@ -3202,7 +3211,7 @@ proc http.connect(ref host: Str, port: i64, l: http.Limits) -> http.Connected {
 proc http.connect_secure(
   ref host: Str, port: i64, ref roots: x509.Pool, l: http.Limits
 ) -> http.Connected {
-  let mk(line, headers, count, body, wait, total) = l;
+  let mk(line, headers, count, body, wait, total, known) = l;
   let h = net.dial(host, port, wait)?;
   let mk(i, l, closes) = http.open_tls(
     tls.connect(h, host, "http/1.1", roots, wait, http.handshake(l)), l
@@ -3503,7 +3512,7 @@ type http.Pulled : Own {
 // is the time for a message.
 proc http.pull(d: http.Download) -> http.Pulled {
   let mk(i, l, host, closes, failed, c) = d;
-  match http.draw(i, c, l) {
+  match http.draw(http.with_until(i, 0), c, l) {
     some(i, s, c) => http.Pulled.some(http.Download.mk(i, l, host, closes, failed, c), s),
     end(i, hs) => http.Pulled.end(
       http.after_answer(i, l, host, closes, failed), http.reverse_headers(hs)
@@ -3889,7 +3898,8 @@ type http.Slot : Own {
 }
 
 type http.Moved : Own {
-  going(s: http2.State, x: http.Slot, moved: Bool),
+  // `n`: the bytes that came for the body.
+  going(s: http2.State, x: http.Slot, n: i64),
   over(s: http2.State, i: i64, r: http.Reply),
 }
 
@@ -3909,7 +3919,7 @@ proc http.advance(s: http2.State, x: http.Slot, l: http.Limits) -> http.Moved {
   let slot(i, id, bare, status, length, hs, body) = x;
   if status == 0 {
     match http2.take(s, id) {
-      wait(s) => http.Moved.going(s, http.Slot.slot(i, id, bare, 0, length, hs, body), false),
+      wait(s) => http.Moved.going(s, http.Slot.slot(i, id, bare, 0, length, hs, body), 0),
       cut(s, code) => http.lose(
         s, http.Slot.slot(i, id, bare, 0, length, hs, body), http.cut_code(code)
       ),
@@ -3927,22 +3937,23 @@ proc http.advance(s: http2.State, x: http.Slot, l: http.Limits) -> http.Moved {
           } else if status < 0 || said < 0 - 1 {
             http.lose(s, x, io.malformed())
           } else {
-            http.Moved.going(s, x, true)
+            http.Moved.going(s, x, 0)
           }
         },
       },
     }
   } else {
     match http2.pull(s, id) {
-      wait(s) => http.Moved.going(s, http.Slot.slot(i, id, bare, status, length, hs, body), false),
+      wait(s) => http.Moved.going(s, http.Slot.slot(i, id, bare, status, length, hs, body), 0),
       cut(s, code) => http.lose(
         s, http.Slot.slot(i, id, bare, status, length, hs, body), http.cut_code(code)
       ),
       some(s, t) => {
+        let n = Str.len(t);
         let body = http.put(body, t);
         let long = l.body < Str.len(body);
         let x = http.Slot.slot(i, id, bare, status, length, hs, body);
-        if long { http.lose(s, x, io.too_long()) } else { http.Moved.going(s, x, true) }
+        if long { http.lose(s, x, io.too_long()) } else { http.Moved.going(s, x, n) }
       },
       end(s, tail) => {
         hpack.drop_fields(tail);
@@ -3992,7 +4003,8 @@ fn http.may_ask(ref i: http.In) -> i64 {
 }
 
 type http.Swept : Own {
-  swept(i: http.In, on: vec.Vec(http.Slot), done: vec.Vec(http.Reply), moved: Bool),
+  // `news`: the bytes that came for bodies; an answer that is complete counts for 64 KiB.
+  swept(i: http.In, on: vec.Vec(http.Slot), done: vec.Vec(http.Reply), news: i64),
 }
 
 // Takes what has come for each request that is on its way.
@@ -4001,7 +4013,7 @@ proc http.sweep_slots(
 ) -> http.Swept {
   loop (
     i: http.In = i, on: vec.Vec(http.Slot) = on, kept: vec.Vec(http.Slot) = vec.new(),
-    done: vec.Vec(http.Reply) = done, any: Bool = false
+    done: vec.Vec(http.Reply) = done, news: i64 = 0
   ) -> http.Swept {
     if 0 < vec.len(on) {
       let taken(on, x) = vec.pop(on);
@@ -4011,18 +4023,18 @@ proc http.sweep_slots(
           let slot(k, id, bare, status, length, hs, body) = x;
           http.drop_headers(hs);
           Str.drop(body);
-          continue(i, on, kept, done, any)
+          continue(i, on, kept, done, news)
         },
         two(s, i) => match http.advance(s, x, l) {
-          going(s, x, moved) => continue(
-            http.joined(s, i), on, vec.push(kept, x), done, any || moved
+          going(s, x, n) => continue(http.joined(s, i), on, vec.push(kept, x), done, news + n),
+          over(s, k, r) => continue(
+            http.joined(s, i), on, kept, http.settle_one(done, k, r), news + 65536
           ),
-          over(s, k, r) => continue(http.joined(s, i), on, kept, http.settle_one(done, k, r), true),
         },
       }
     } else {
       vec.free(on);
-      break(http.Swept.swept(i, kept, done, any))
+      break(http.Swept.swept(i, kept, done, news))
     }
   }
 }
@@ -4035,7 +4047,8 @@ proc http.ask_two_all(
   let n = vec.len(qs);
   let r = loop (
     i: http.In = http.with_until(i, 0), qs: vec.Vec(http.Request) = qs,
-    on: vec.Vec(http.Slot) = vec.new(), done: vec.Vec(http.Reply) = done, before: i64 = 0
+    on: vec.Vec(http.Slot) = vec.new(), done: vec.Vec(http.Reply) = done, before: i64 = 0,
+    came: i64 = 0
   ) -> http.Answers {
     let may = http.may_ask(i);
     if 0 < vec.len(qs) && may != 1 {
@@ -4043,14 +4056,16 @@ proc http.ask_two_all(
       let k = n - 1 - vec.len(qs);
       if may == 2 {
         http.drop_request(q);
-        continue(i, qs, on, http.settle_one(done, k, http.Reply.error(io.broken_pipe())), before)
+        continue(
+          i, qs, on, http.settle_one(done, k, http.Reply.error(io.broken_pipe())), before, came
+        )
       } else {
         let bare = http.is_head(q);
         let mk(method, target, minor, hs, body) = q;
         match http.ask_two(i, host, method, target, hs, Str.len(body)) {
           error(i, code) => {
             Str.drop(body);
-            continue(i, qs, on, http.settle_one(done, k, http.Reply.error(code)), before)
+            continue(i, qs, on, http.settle_one(done, k, http.Reply.error(code)), before, came)
           },
           ok(i) => {
             let id = http.current(i);
@@ -4061,12 +4076,12 @@ proc http.ask_two_all(
               http.append(i, body, true, hpack.Fields.nil)
             };
             let x = http.Slot.slot(k, id, bare, 0, 0 - 1, http.Headers.nil, "");
-            continue(i, qs, vec.push(on, x), done, before)
+            continue(i, qs, vec.push(on, x), done, before, came)
           },
         }
       }
     } else {
-      let swept(i, on, done, moved) = http.sweep_slots(i, on, done, l);
+      let swept(i, on, done, news) = http.sweep_slots(i, on, done, l);
       if vec.len(on) == 0 && vec.len(qs) == 0 {
         vec.drain(on, proc(x) => {
           let slot(k, id, bare, status, length, hs, body) = x;
@@ -4075,19 +4090,23 @@ proc http.ask_two_all(
         });
         vec.drain(qs, http.drop_request);
         break(http.Answers.mk(option.Owned.some(http.after_two(i, l, Str.clone(host))), done))
-      } else if moved && 0 < vec.len(qs) {
+      } else if 0 < news && 0 < vec.len(qs) {
         // Perhaps there is room for another now.
-        continue(http.with_until(i, 0), qs, on, done, before)
+        continue(i, qs, on, done, before, came + news)
       } else {
         let left = http.queued(i);
-        let far = moved || http.is_far(before, left) || before < left;
+        // There is time for more after each 64 KiB in either direction, so that a server that sends byte by byte does not go on for ever.
+        let came = came + news;
+        let far = 65536 <= came || http.is_far(before, left) || before < left;
         let i = if far { http.with_until(i, 0) } else { i };
         let heard = match http.pump(i) {
           error(i, code) => http.More.bad(i, -code),
           ok(i) => http.listen(i),
         };
         match heard {
-          some(i) => continue(i, qs, on, done, if far { left } else { before }),
+          some(i) => continue(
+            i, qs, on, done, if far { left } else { before }, if far { 0 } else { came }
+          ),
           bad(i, problem) => {
             // What is still open has failed with the connection.
             let code = http.code(problem);

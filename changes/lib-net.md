@@ -4,9 +4,10 @@
   `examples/chat.vow` is a chat with its page and server.
 - The Model Context Protocol (`std/mcp.vow`): servers and clients over the standard streams and over HTTP. `derive (schema)`
   writes the JSON Schema of a type.
-- HTTP/2, server and client. A server offers it after `http.with_two`; `http.ask_all` sends several requests at once.
+- HTTP/2, server and client. A server offers it after `http.with_two`, and without TLS with `http.with_known_two`; `http.ask_all` sends several requests at once.
 - HTTP/1.1: bodies in pieces, trailers, `Range` and tags, compression, forms with files, cookies, events (`std/sse.vow`, `ui.events`), and
-  `std/client.vow`, a client that keeps connections and cookies and follows redirections, also through a proxy.
+  `std/client.vow`, a client that keeps connections and cookies and follows redirections, also through a proxy. From
+  `https://` to `http://` it goes only after `client.allow_http`.
 - `http.serve` waits for all silent connections with one thread (`std/watch.vow`), so they no longer keep its threads busy.
 - TLS 1.3: sessions are resumed, clients may have certificates, stapled answers about revocation, ML-KEM with X25519, Ed25519, and several
   protocols on one port (`tls.offer`). AES and SHA-256 use the instructions of the processor.

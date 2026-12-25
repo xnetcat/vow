@@ -33,6 +33,12 @@ fn proxies() {
     talk("proxy");
 }
 
+/// Other certificates and proxies hold for connections that are open, too, and nothing leads from TLS to none.
+#[test]
+fn changes() {
+    talk("changes");
+}
+
 #[test]
 fn noise() {
     talk("noise");

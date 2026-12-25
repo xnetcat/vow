@@ -327,7 +327,7 @@ proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
 // Whether the request comes from a page of this server, or from none (a program, an address that was typed): a page of any
 // site can make a browser send a form here, with what the browser keeps for this server. For a request that changes
 // something, this must be true.
-proc site.is_own(ref q: http.Request) -> Bool { http.is_own(q) }
+proc site.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool { http.is_own(w, q) }
 
 // What a page may load and run: only what comes from the same server, scripts only from files. `style` attributes work.
 fn site.policy() -> Str {

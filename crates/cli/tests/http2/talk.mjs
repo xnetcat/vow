@@ -9,7 +9,7 @@ import readline from "node:readline";
 import { promisify } from "node:util";
 
 const [peer] = process.argv.slice(2);
-const parts = (process.env.PARTS ?? "blocks,server,tls,client,wrong,floods,slow").split(",");
+const parts = (process.env.PARTS ?? "blocks,server,tls,client,wrong,floods,slow,drips").split(",");
 const dir = process.env.DIR;
 let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`.slice(0, 1200)); } };
@@ -20,9 +20,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bytes = (n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 7) % 251; return b; };
 const sum = (b, x = 0) => { for (const c of b) x = (x * 31 + c + 1) % 1000000007; return x; };
 
-async function serve({ threads = 4, wait = 5000, secure = false } = {}) {
+async function serve({ threads = 4, wait = 5000, secure = false, old = false } = {}) {
   const port = await freePort();
-  const p = spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait) } });
+  const p = spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), ...(old ? { OLD: "1" } : {}) } });
   const said = [];
   await new Promise((r) => readline.createInterface({ input: p.stdout }).on("line", (l) => { said.push(l); r(); }));
   const over = new Promise((r) => p.on("exit", r));
@@ -125,6 +125,10 @@ if (parts.includes("server")) {
   check("HTTP/1.1 at the same door", (await old.text()).startsWith("http/1.1 GET"), old.status);
   const curl = async (...a) => (await promisify(execFile)("curl", ["-s", "-m", "20", ...a])).stdout;
   check("curl", (await curl("--http2-prior-knowledge", `${url}/what`)).startsWith("h2 GET /what"), "");
+  same("events over HTTP/1.1", await (await fetch(`${url}/events?n=3`)).text(), "data: 0\n\ndata: 1\n\ndata: 2\n\n");
+  // A proxy with TLS may be in front of a server without it, so both forms of the name are its own.
+  for (const [from, want] of [[url, "own"], [url.replace("http:", "https:"), "own"], ["http://other.test", "another"], ["null", "another"]])
+    for (const v of ["--http1.1", "--http2-prior-knowledge"]) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}`, `${url}/own`), want);
   same("curl: two on one connection", await curl("--http2-prior-knowledge", "-w", "%{http_version} %{num_connects};", "-o", "/dev/null", `${url}/a`, "-o", "/dev/null", `${url}/b`), "2 1;2 0;");
   fs.writeFileSync(`${dir}/big`, bytes(2000000));
   same("curl: an upload", await curl("--http2-prior-knowledge", "--data-binary", `@${dir}/big`, `${url}/count`), `2000000 ${sum(bytes(2000000))} -`);
@@ -161,6 +165,9 @@ if (parts.includes("tls")) {
   const curl = async (...a) => (await promisify(execFile)("curl", ["-s", "-m", "20", "--cacert", `${dir}/cert.pem`, ...a])).stdout;
   check("curl chooses HTTP/2", (await curl(`https://localhost:${s.port}/what`)).startsWith("h2 GET /what"), "");
   check("curl with HTTP/1.1", (await curl("--http1.1", `https://localhost:${s.port}/what`)).startsWith("http/1.1 GET /what"), "");
+  // A page of the same name without TLS is another's: anybody on the way could have written it.
+  for (const [from, want] of [["https:", "own"], ["http:", "another"], ["HTTPS:", "another"]])
+    for (const v of ["--http1.1", "--http2"]) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}//localhost:${s.port}`, `https://localhost:${s.port}/own`), want);
   s.p.kill();
 }
 
@@ -388,6 +395,20 @@ function statusOf(f) {
   return out;
 }
 
+if (parts.includes("wrong")) {
+  // Without `http.with_known_two` a server without TLS speaks no HTTP/2.
+  const s = await serve({ old: true });
+  const c = net.connect(s.port, "127.0.0.1").on("error", () => {});
+  let had = "";
+  c.on("data", (d) => { had += d.toString("latin1"); });
+  c.write(Buffer.concat([HELLO, frame(1, 5, 1, fields(get))]));
+  await Promise.race([new Promise((r) => c.on("close", r)), sleep(3000)]);
+  check("HTTP/2 where nobody allowed it", /^HTTP\/1\.1 505 /.test(had) && !had.includes("h2 GET"), had);
+  check("and HTTP/1.1 goes on", (await (await fetch(`http://127.0.0.1:${s.port}/what`)).text()).startsWith("http/1.1 GET /what"), 0);
+  c.destroy();
+  s.p.kill();
+}
+
 if (parts.includes("floods")) {
   const s = await serve({ threads: 2 });
   const memory = () => Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${s.p.pid}/status`, "latin1"))[1]);
@@ -442,6 +463,63 @@ if (parts.includes("slow")) {
   const half = await hand(s.port, [HELLO, frame(1, 4, 1, fields(post)), frame(0, 0, 1, Buffer.from("a"))], { ms: 6000, enough: (f) => f.id === 1 && f.kind === 1 });
   same("half a body", half.frames.filter((f) => f.kind === 1).map((f) => Number(statusOf(f))), [408]);
   s.p.kill();
+}
+
+if (parts.includes("drips")) {
+  // As many clients as there are threads send something every 100 ms that never ends. After six times 300 ms the threads are free again for others.
+  const cut = (b) => (i) => b.subarray(i, i + 1);
+  const start = (h, flags = 4) => Buffer.concat([HELLO, frame(1, flags, 1, fields(h))]);
+  const ping = frame(6, 0, 0, Buffer.alloc(8)), window = frame(8, 0, 0, u32(1)), one = frame(0, 0, 1, Buffer.from("x"));
+  const padded = frame(0, 8, 1, Buffer.concat([Buffer.from([200, 120]), Buffer.alloc(200)])), long = fields({ ...get, "x-long": "y".repeat(4000) });
+  await Promise.all([
+    ["a body", start(post), () => one, 408],
+    ["a body with padding", start(post), () => padded, 408],
+    ["a body and pings", start(post), (i) => (i % 2 ? one : ping), 408],
+    ["pings in a body", start(post), () => ping, 408],
+    ["windows in a body", start(post), () => window, 408],
+    ["requests that are not complete", start(post), (i) => frame(1, 4, 3 + 2 * i, fields(post)), 408],
+    ["a block in pieces", Buffer.concat([HELLO, frame(1, 1, 1, Buffer.alloc(0))]), (i) => frame(9, 0, 1, long.subarray(i, i + 1))],
+    ["a frame in pieces", HELLO, cut(frame(1, 5, 1, long))],
+    ["the first bytes", Buffer.alloc(0), cut(Buffer.concat([PREFACE, frame(4, 0, 0, Buffer.alloc(600))]))],
+    ["a body in HTTP/1.1", Buffer.from("POST /echo HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n"), () => Buffer.from("1\r\nx\r\n")],
+  ].map(async ([what, first, piece, status]) => {
+    const s = await serve({ threads: 2, wait: 300 });
+    const t = Date.now();
+    const slow = Array.from({ length: 2 }, () => {
+      const c = net.connect(s.port, "127.0.0.1");
+      const got = [];
+      let i = 0;
+      const timer = setInterval(() => c.write(piece(i++)), 100);
+      c.on("error", () => {}).on("data", (d) => got.push(d)).on("close", () => clearInterval(timer));
+      c.setNoDelay(true).write(first);
+      return { c, got, stop: () => { clearInterval(timer); c.destroy(); } };
+    });
+    await sleep(300);
+    const r = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { ms: 7000, enough: (f) => f.kind === 0 });
+    check(`${what} byte by byte`, r.why === "enough" && Date.now() - t < 4500, [r.why, Date.now() - t]);
+    if (status) check(`${what}: the client hears why`, slow.some((x) => Buffer.concat(x.got).includes(String(status))), slow.map((x) => Buffer.concat(x.got).toString("latin1")));
+    for (const x of slow) x.stop();
+    s.p.kill();
+  }));
+  // And the other way round: the client has six seconds for each answer. A server that goes on for longer than that, but sends enough, is waited for.
+  const s = http2.createServer();
+  s.on("session", (x) => x.on("error", () => {}));
+  s.on("stream", (q, h) => {
+    q.on("error", () => {}).resume();
+    q.respond({ ":status": 200, "content-type": "x/y" });
+    const much = h[":path"].startsWith("/much");
+    let i = 0;
+    const timer = setInterval(() => { if (much && i++ === 20) { clearInterval(timer); q.end(); } else q.write(much ? bytes(70000) : "x"); }, much ? 400 : 200);
+    q.on("close", () => clearInterval(timer));
+  });
+  const port = await listen(s);
+  const t = Date.now();
+  const all = await Promise.all(["whole /x 0", "all /x 3", "all /much 2"].map(async (l) => [(await asked(port, [l]))[0], Date.now() - t]));
+  check("an answer byte by byte", /^error/.test(all[0][0]) && all[0][1] < 9000, all[0]);
+  check("answers byte by byte", /^all( error\d+){3}$/.test(all[1][0]) && all[1][1] < 9000, all[1]);
+  const x = sum(Buffer.concat(Array.from({ length: 20 }, () => bytes(70000))));
+  same("answers that take long", all[2][0], `all 200:1400000:${x} 200:1400000:${x}`);
+  s.close();
 }
 
 if (parts.includes("noise")) {

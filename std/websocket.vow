@@ -889,7 +889,7 @@ proc websocket.accept_as(
   w: http.Waiting, q: http.Request, ref protocols: Str, anyone: Bool
 ) -> websocket.Accepted {
   let fault = if http.is_two(w.i) { 426 } else { websocket.fault(q, w.minor) };
-  let fault = if fault == 0 && !anyone && !http.is_own(q) { 403 } else { fault };
+  let fault = if fault == 0 && !anyone && !http.is_own(w, q) { 403 } else { fault };
   if fault == 0 {
     let key = http.get(q.headers, "sec-websocket-key", "");
     let theirs = http.get(q.headers, "sec-websocket-protocol", "");

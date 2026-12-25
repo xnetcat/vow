@@ -138,8 +138,8 @@ proc s.number(ref args: text.List, i: i64, other: i64) -> i64 {
 }
 
 fn s.with_line(l: http.Limits, line: i64) -> http.Limits {
-  let mk(old, headers, count, body, wait, total) = l;
-  http.Limits.mk(line, headers, count, body, wait, total)
+  let mk(old, headers, count, body, wait, total, known) = l;
+  http.Limits.mk(line, headers, count, body, wait, total, known)
 }
 
 fn s.time(ms: i64) -> i64 { if ms < 0 { 9223372036854775807 } else { ms * 1000000 } }

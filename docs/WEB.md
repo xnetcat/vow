@@ -712,7 +712,7 @@ proc take_json(s: Shelf, ref body: Str) -> Answer() {
   }
 }
 
-proc route(s: Shelf, ref q: http.Request, ref path: Str) -> Answer() {
+proc route(s: Shelf, own: Bool, ref q: http.Request, ref path: Str) -> Answer() {
   if Str.eq(q.method, "GET") {
     if Str.eq(path, "/") { show_page(s, 200, "") } else {
       let r = match site.file(s.site, path) { some(file) => content.fit(q, file), none => http.text(404, "There is nothing here.") };
@@ -720,7 +720,7 @@ proc route(s: Shelf, ref q: http.Request, ref path: Str) -> Answer() {
     }
   }
   // Only from a page of this server: any other site could make a browser send a form here.
-  else if !(Str.eq(q.method, "POST") && site.is_own(q)) { answer(s, http.text(403, "This is only for the page of this server.")) }
+  else if !(Str.eq(q.method, "POST") && own) { answer(s, http.text(403, "This is only for the page of this server.")) }
   else if Str.eq(path, "/") { take_form(s, q.body) }
   else if Str.eq(path, "/entries") { take_json(s, q.body) }
   else { answer(s, http.text(404, "")) }
@@ -731,9 +731,10 @@ fn Handle() -> Own { shared.Cell(Shelf) }
 
 // The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(h: Handle(), w: http.Waiting, q: http.Request) -> http.Turn(Handle()) {
+  let own = site.is_own(w, q);
   let r = shared.use(h, q, proc(s, q) => {
     let path = http.path(q.target);
-    let r = route(s, q, path);
+    let r = route(s, own, q, path);
     Str.drop(path);
     http.drop_request(q);
     r
@@ -775,7 +776,7 @@ proc main() -> i64 {
   ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
-- `site.is_own(q)` is false for a request that the page of another site made. Ask it before each request that changes something.
+- `site.is_own(w, q)` is false for a request that the page of another site made, and on a server with TLS for one of a page without. Ask it before each request that changes something.
 - The page has a `content-security-policy` that allows scripts only from files of this server.
 - The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that, and a connection
   on which nothing comes holds none.

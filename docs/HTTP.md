@@ -151,6 +151,7 @@ proc main() -> i64 {
   let c = client.with_env(client.new(http.with_body(http.limits(), 10000000)));
   match client.get(c, "http://127.0.0.1:1/") {
     error(c, code) => { print_line(tls.message(code)); client.close(c); 0 },
+    downgrade(c, url) => { print_line($"sent on to {url}"); Str.drop(url); client.close(c); 0 },
     ok(c, r, url) => {
       print_line($"{r.status} from {url}: {r.body}");
       http.drop_response(r);
@@ -171,8 +172,10 @@ proc main() -> i64 {
   `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` is sent again when the server closed such a connection at that moment. A
   `POST` is never sent twice; it uses an open connection only within two seconds after its last use.
 - **Redirections**: up to ten (`client.follow` changes it). 303, and 301 and 302 after a `POST`, go on with `GET` and
-  without the body; the others repeat the request. To another scheme, host or port `authorization` and `cookie` do not go
-  along. After too many the error is `too many symbolic links`.
+  without the body; the others repeat the request. To another scheme, host or port `authorization`, `proxy-authorization`,
+  `cookie` and `host` do not go along. After too many the error is `too many symbolic links`. A server with TLS that sends
+  the client on to an address without, `http://`, is not followed: the result is `downgrade(c, url)` with that address.
+  `client.allow_http(c)` follows it.
 - **Cookies** that servers set are sent back to them, by the rules of browsers, as long as the client lives. It has no
   list of the domains under which anybody can register a name.
 - **gzip** is asked for and unpacked. The limit for the body holds for the unpacked one.
@@ -180,13 +183,16 @@ proc main() -> i64 {
   `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and
   nothing else. The connection to the proxy itself has no TLS.
 - **Certificates** that the machine trusts are read once. `client.trust(c, roots)` takes others.
+- `client.trust`, `client.via` and `client.with_env` close the connections that are open, so what they say holds from the
+  next request on.
 
 ## HTTP/2
 
 `http.serve_secure(l, http.with_two(id), threads, limits, answer)` is a server that offers HTTP/2 and HTTP/1.1, and the
-client chooses. Without `http.with_two` it offers HTTP/1.1. A server without a certificate speaks HTTP/2 with a client that
-begins with it, as a proxy or `curl --http2-prior-knowledge` does. The program is the same for both: requests, answers,
-bodies in pieces, trailers and events. `http.spoken(w)` says which it was, `"h2"` or `"http/1.1"`.
+client chooses. Without `http.with_two` it offers HTTP/1.1. A server without a certificate speaks HTTP/1.1, and with the
+limits `http.with_known_two(limits)` also HTTP/2 with a client that begins with it, as a proxy or
+`curl --http2-prior-knowledge` does. The program is the same for both: requests, answers, bodies in pieces, trailers and
+events. `http.spoken(w)` says which it was, `"h2"` or `"http/1.1"`.
 
 What is different:
 
@@ -199,8 +205,8 @@ What is different:
 - `connection: close` in an answer, and the end of the server, tell the client that it should connect again (`GOAWAY`).
   Requests that nobody has looked at are given back to it.
 - An answer before the end of the body (`http.unread`) ends only the stream. So does a request that is wrong, too large,
-  or given up by the client. Only when a body is read in pieces with `http.read` and the client gives it up does the
-  connection end.
+  or given up by the client. When a body does not come in time, the connection ends after the 408. Also when a body is read in pieces with `http.read` and the client gives it up, the
+  connection ends.
 - There is no WebSocket over HTTP/2 (RFC 8441), no server push, and priorities are read and not used. Browsers open a
   connection with HTTP/1.1 for a WebSocket by themselves.
 

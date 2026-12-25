@@ -53,6 +53,12 @@ fn clients_that_are_slow() {
     talk("slow");
 }
 
+/// What comes byte by byte has the time of one message, and holds no thread or client for longer.
+#[test]
+fn what_drips() {
+    talk("drips");
+}
+
 #[test]
 fn noise() {
     talk("noise");

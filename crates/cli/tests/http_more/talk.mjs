@@ -9,7 +9,7 @@ import readline from "node:readline";
 import zlib from "node:zlib";
 
 const [peer] = process.argv.slice(2);
-const parts = (process.env.PARTS ?? "server,client,proxy").split(",");
+const parts = (process.env.PARTS ?? "server,client,proxy,changes").split(",");
 let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`.slice(0, 1500)); } };
 const same = (what, got, want) => check(what, JSON.stringify(got) === JSON.stringify(want), { got, want });
@@ -215,8 +215,11 @@ if (parts.includes("client")) {
     r = await ask({ url: `${A}/${status}?to=../y%3Fq`, method, body: method === "GET" || method === "HEAD" ? "" : "body", headers: { authorization: "me", "content-type": "x/y" } });
     same(`${status} ${method}`, [r.status, r.url, a.last().method, a.last().url, a.last().body, a.last().h.authorization, a.last().h["content-type"]], [200, `${A}/y?q`, then, "/y?q", body, "me", then === method ? "x/y" : undefined]);
   }
-  r = await ask({ url: `${A}/302?to=${encodeURIComponent(B + "/z")}`, headers: { authorization: "me", cookie: "own=1", "x-other": "1" } });
-  same("to another server", [r.url, b.last().h.authorization, b.last().h.cookie, b.last().h["x-other"], b.last().h.host], [`${B}/z`, undefined, "hop=1", "1", B.slice(7)]);
+  r = await ask({ url: `${A}/302?to=${encodeURIComponent(B + "/z")}`, headers: { authorization: "me", "proxy-authorization": "me", cookie: "own=1", host: "inner.test", "x-other": "1" } });
+  same("to another server", [r.url, b.last().h.authorization, b.last().h["proxy-authorization"], b.last().h.cookie, b.last().h["x-other"], b.last().h.host], [`${B}/z`, undefined, undefined, "hop=1", "1", B.slice(7)]);
+  same("the first one had them", [a.last().h["proxy-authorization"], a.last().h.host], ["me", "inner.test"]);
+  await ask({ url: `${A}/302?to=/z`, headers: { host: "inner.test" } });
+  same("to the same server", a.last().h.host, "inner.test");
   same("round and round", (await ask({ url: `${A}/302?to=/302%3Fto=/302%2526` })).status !== undefined, true);
   a.s.on("request", (q) => 0);
   const loop = http.createServer((q, s) => { s.writeHead(302, { location: "/" }); s.end(); });
@@ -313,6 +316,59 @@ if (parts.includes("proxy")) {
 }
 
 // Random, cut and changed input: the server has to agree with a model or refuse, and has to be there at the end.
+if (parts.includes("changes")) {
+  // What decides who is asked and who is trusted holds from the next request on, also when a connection is open.
+  const dir = process.env.DIR;
+  const pair = (name) => {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+      "-keyout", `${dir}/${name}.key`, "-out", `${dir}/${name}.pem`], { stdio: "ignore" });
+    return { key: fs.readFileSync(`${dir}/${name}.key`), cert: fs.readFileSync(`${dir}/${name}.pem`) };
+  };
+  const a = site(pair("one"), "secure"), b = site(null, "plain");
+  pair("two");
+  const A = `https://localhost:${await listen(a.s)}`, B = `http://localhost:${await listen(b.s)}`;
+  const through = [];
+  const proxy = http.createServer((q, r) => { through.push(q.url); r.end("from the proxy"); });
+  proxy.on("connect", (q, s) => { through.push(q.url); s.end("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"); });
+  const P = `http://127.0.0.1:${await listen(proxy)}`;
+  const start = async () => {
+    const c = client([], { CA: `${dir}/one.pem`, http_proxy: P, https_proxy: P });
+    for (const url of [A, A, B, B]) same("before the change", (await c.ask({ url })).status, 200);
+    return c;
+  };
+  let c = await start();
+  same("one connection each", [a.last().socket, b.last().socket], [1, 1]);
+  for (const during of ["", `${A}/chunks`, `${B}/chunks`]) {
+    const what = during ? `during ${new URL(during).protocol}` : "between";
+    await c.ask({ set: "trust", to: `${dir}/two.pem`, during });
+    let n = a.seen.length;
+    let r = await c.ask({ url: A });
+    check(`${what}: other certificates`, /certificate/.test(r.error ?? "") && a.seen.length === n, r);
+    await c.ask({ set: "trust", to: `${dir}/one.pem` });
+    same(`${what}: and back`, (await c.ask({ url: A })).status, 200);
+    c.p.stdin.end();
+    for (const set of ["via", "env"]) {
+      c = await start();
+      n = [a.seen.length, b.seen.length, through.length];
+      await c.ask({ set, to: P, during });
+      const own = during ? 1 : 0;
+      r = [await c.ask({ url: A }), await c.ask({ url: B })];
+      check(`${what}, ${set}: through the proxy`, r[0].error && r[1].body?.toString() === "from the proxy" && a.seen.length + b.seen.length === n[0] + n[1] + own && through.length === n[2] + 2, [r, n, a.seen.length, b.seen.length, through]);
+      c.p.stdin.end();
+    }
+    c = await start();
+  }
+  // From https:// to http://.
+  const to = `${A}/302?to=${encodeURIComponent(`${B}/z`)}`;
+  let n = b.seen.length;
+  for (const method of ["GET", "POST"]) same(`${method}: not without TLS`, [await c.ask({ url: to, method }), b.seen.length], [{ downgrade: `${B}/z` }, n]);
+  same("and it goes on", (await c.ask({ url: A })).status, 200);
+  await c.ask({ set: "allow" });
+  same("when it is allowed", [(await c.ask({ url: to })).url, b.last().url], [`${B}/z`, "/z"]);
+  c.p.stdin.end();
+  for (const s of [a.s, b.s, proxy]) { s.close(); s.closeAllConnections(); }
+}
+
 if (parts.includes("noise")) {
   const end = Date.now() + Number(process.env.NOISE_MS ?? 3000);
   const { p, port } = await serve();

@@ -2043,7 +2043,7 @@ proc hurried(ref a: text.List) -> Unit {
           ok(x) => std.print_line(Str.from_i64(net.port(x))),
           error(code) => fail("address", code),
         }
-        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, limit(a, 3), limit(a, 4));
+        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, limit(a, 3), limit(a, 4), false);
         http.serve_secure(l, id, 1, l1, hurried_answer);
 
       },
