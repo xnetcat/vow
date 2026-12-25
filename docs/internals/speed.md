@@ -289,7 +289,8 @@ when the proofs are in the cache, most for `gzip` and `regex`, which take 0.4 an
   conditional moves and one side. The heap of `path` takes 0.73 of the cycles.
 - **One jump for each turn** (`x86opt/place.rs`, `x86opt/tails.rs`). A loop with many `continue`s begins with its end, so that they
   need no second jump; an end of at most three instructions is copied to each way into it; and a loop that is left from its
-  middle ends with that test. These change the order of blocks, and only for x86-64.
+  middle ends with that test, if at least three of four turns that pass it get to the end (in an interpreter, `vm`, most leave
+  through a `switch`, and a jump behind the test cost 16%). These change the order of blocks, and only for x86-64.
 - **What a number is that came through a call** (`range/calls.rs`, all targets). The interval of each parameter and result is found from all
   calls of the program, starting with none and growing until nothing changes, or given up after 8 changes. Only what a
   division in a loop, or in a function that a loop calls, depends on is looked at. A remainder in `maps` that went through a call is
