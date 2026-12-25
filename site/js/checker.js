@@ -1,5 +1,4 @@
-// The compiler in the page: loaded when it is first needed. SPDX-License-Identifier: 0BSD
-
+// The compiler in the page, loaded when it is first needed, and what it says as notes in a text. SPDX-License-Identifier: 0BSD
 import { plain, ticked } from "./text.js";
 
 let loading;
@@ -9,63 +8,71 @@ export const compiler = () => (loading ??= import("../compiler/play.js").then(as
   return vow;
 }));
 
-const code = (s) => `<code>${plain(s)}</code>`;
-const list = (all) => (all.length < 3 ? all.join(" and ") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
+/** The compiler, or null: then `say` is told why. */
+export async function load(say) {
+  const slow = setTimeout(() => say("The compiler is loading."), 300);
+  try { return await compiler(); } catch (e) {
+    console.warn(e);
+    say("The compiler did not load. Load the page again.");
+    return null;
+  } finally { clearTimeout(slow); }
+}
 
-// What the checker found, as a sentence or two: `head` and `say` are HTML.
-export function explain(result) {
-  if (result.ok) {
-    const n = result.proved?.length ?? 0;
-    const time = `${Math.max(1, Math.round(result.ms))} ms`;
-    const what = n ? `${n} ${n === 1 ? "fact" : "facts"} proved in ${time}` : `Checked twice, by two checkers, in ${time}`;
-    return { head: "Every proof holds.", say: `${what}. Nothing is left to test when it runs.` };
-  }
-  const d = result.diagnostics[0];
-  const more = result.diagnostics.length > 1 ? ` And ${result.diagnostics.length - 1} more.` : "";
-  const wanted = /could not prove `([^`]+)`, argument \d+ of `([^`]+)`, which was left out/.exec(d.message);
-  const who = wanted ? `${code(wanted[2])} demands it` : "it has to hold here";
-  const message = ticked(d.message);
+const goal = (d) => {
+  const [, what, is] = /^Eq\(Bool, (.*), (true|false)\)$/.exec(d.goal) ?? [0, d.goal, "true"];
+  return is === "true" ? what : / == /.test(what) && !/&&|\|\|/.test(what) ? what.replace(" == ", " != ") : `!(${what})`;
+};
+const first = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
+const code = (d) => `<a href="${new URL("../docs/", import.meta.url).pathname}#find=${plain(d.code)}" data-code="${plain(d.code)}">${plain(d.code)}</a>`;
+
+/** What a diagnostic says, as HTML in three parts: `head`, the `values` that break the program, and `more`. */
+export function parts(d) {
+  const notes = d.notes ?? [], wanted = /could not prove `([^`]+)`, argument \d+ of `([^`]+)`/.exec(d.message);
   if (d.code === "E2035" && d.goal) {
-    const goal = /^Eq\(Bool, (.*), true\)$/.exec(d.goal)?.[1] ?? d.goal;
-    if (d.counterexample?.length) {
-      const when = list(d.counterexample.slice(0, 4).map((v) => `<span class="v">${plain(v.name)} = ${plain(v.value)}</span>`));
-      return { head: `It breaks when ${when}.`, say: `${code(goal)}: ${who}, and what is known allows these numbers.${more}` };
-    }
-    if (goal === "false") return { head: "This can never hold.", say: `The numbers are fixed, and they do not fit ${wanted ? `what ${code(wanted[2])} demands: its ${code(wanted[1])}` : "what is demanded here"}.${more}` };
-    return { head: "This is not proved.", say: `${code(goal)}: ${who}, and nothing that is known gives it.${more}` };
+    const wraps = notes.filter((n) => / does not fit into an? /.test(n)).map((n) => ticked(n.replace(/ then: it wraps around to (.*)$/, ": it becomes $1"))).join(". ");
+    if (d.counterexample?.length) return { head: `<span class="goal">${plain(goal(d))}</span> is false when`, values: d.counterexample, more: wraps && `${wraps}.` };
+    if (d.goal === "false") return { head: wanted ? `<span class="goal">${plain(wanted[1])}</span> is false here` : "This can never hold", more: wanted ? `${ticked(`\`${wanted[2]}\``)} demands it.` : "" };
+    return { head: `<span class="goal">${plain(goal(d))}</span> is not proved`, more: wraps && `${wraps}.` };
   }
-  const hint = d.notes?.filter((n) => n.startsWith("hint: ")).map((n) => ticked(n.slice(6)))[0];
-  return { head: `${message[0].toUpperCase()}${message.slice(1)}.`, say: `${hint ? `${hint[0].toUpperCase()}${hint.slice(1)}.` : ""} <a href="docs/errors.html#${plain(d.code)}">${plain(d.code)}</a>${more}` };
+  const told = notes.map((n) => /^first consumed here: (\d+):/.exec(n)?.[1]).find(Boolean);
+  const hint = notes.map((n) => /^(?:hint: )?((?:free|add|borrow|pass|write|test|return)\b.*)$/.exec(n)?.[1]).find(Boolean);
+  return { head: first(ticked(d.message)), more: `${told ? `It is consumed in line ${plain(told)}. ` : ""}${hint ? `${first(ticked(hint))}.` : ""}` };
 }
 
-// Where a diagnostic is shown. One for an argument that was left out has no width: it stands at the `)` of the call,
-// and the name of the function is the better place.
+/** The same as one piece, to stand under the line. */
+export function note(d) {
+  const { head, values, more } = parts(d);
+  return `<b>${head}</b>${values ? `<span class="values">${values.slice(0, 8).map((v) => `<span>${plain(v.name)} = ${plain(v.value)}</span>`).join("")}</span>` : ""}<span class="more">${more ? `${more} ` : ""}${code(d)}</span>`;
+}
+
+/** Where a diagnostic is shown. For an argument that was left out it has no width: then what is in the brackets of the call. */
 export function place(text, d) {
-  if (d.to > d.from || text[d.from] !== ")") return d;
-  let at = d.from - 1;
-  for (let deep = 0; at >= 0; at--) {
-    if (text[at] === ")") deep++;
-    else if (text[at] === "(" && deep-- === 0) break;
+  let { from, to } = d;
+  if (to === from && text[from] === ")") {
+    let at = from - 1;
+    for (let deep = 0; at >= 0; at--) if (text[at] === ")") deep++; else if (text[at] === "(" && deep-- === 0) break;
+    if (at >= 0 && at + 1 < from) from = at + 1;
   }
-  const name = /[\w.]+$/.exec(text.slice(0, Math.max(at, 0)))?.[0];
-  return name ? { from: at - name.length, to: at } : d;
+  const end = text.slice(from, to).indexOf("\n"); // of several lines the first
+  return { from, to: end > 0 ? from + end : to };
 }
 
-// The places where something was proved.
-export const held = (result) => (result.proved ?? []).filter((p) => p.file === "main.vow").map((p) => ({ from: p.from, to: p.to, kind: "held" }));
-
-// What the seal is drawn from: the hash of the program, or 32 bytes of the text where it does not parse.
-export function print(hash, text) {
-  if (hash) return Uint8Array.from(hash.match(/../g), (h) => parseInt(h, 16));
-  const s = text.replace(/\/\/.*/g, "").replace(/\s+/g, " ");
-  return Uint8Array.from({ length: 32 }, (_, i) => {
-    let h = 0x811c9dc5 ^ (i * 0x9e3779b1);
-    for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 0x01000193);
-    h ^= h >>> 15;
-    h = Math.imul(h, 0x2c1b3c6d);
-    return (h ^ (h >>> 12)) & 255;
-  });
+/** Shows a result in an editor: marks and notes for what is wrong in `file`. */
+export function tell(editor, r, file = "main.vow", most = 20) {
+  const here = r.diagnostics.filter((d) => d.file === file).slice(0, most), at = here.map((d) => place(editor.text, d));
+  editor.show(at.map((p) => ({ ...p, kind: "bad" })), here.map((d, i) => ({ at: at[i].from, html: note(d) })));
 }
+
+// The code of an error leads to where the documentation explains it, on whatever page that is.
+addEventListener("click", async (e) => {
+  const a = e.target.closest?.("a[data-code]");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  const docs = new URL("../docs/", import.meta.url);
+  const index = await fetch(new URL("index.json", docs)).then((r) => r.json()).catch(() => []);
+  const found = index.find((x) => x.name === a.dataset.code) ?? index.find((x) => x.name.includes(a.dataset.code));
+  location.href = found ? new URL(found.url, docs) : a.href;
+});
 
 // The colours that the compiler gives, in the kinds of css/vow.css.
 const KIND = { comment: "c", string: "s", keyword: "k", type: "t", enumMember: "t", number: "n", function: "p" };
@@ -82,3 +89,24 @@ export async function paint(vow, text) {
   }
   return [...known.filter((t) => KIND[t.kind]).map((t) => ({ ...t, kind: KIND[t.kind] })), ...more].sort((a, b) => a.from - b.from);
 }
+
+// ----- Threads -----
+
+/**
+ * Threads share memory, and the browser allows that only on pages that came with two headers, which this host may not send. A service
+ * worker adds them (shared-memory.js), and then the page has to be loaded once more; `again` is kept until then. False when that is not possible.
+ */
+export async function shareMemory(again) {
+  if (crossOriginIsolated || !navigator.serviceWorker || sessionStorage.shared) return false;
+  try {
+    const root = new URL("../", import.meta.url), r = await navigator.serviceWorker.register(new URL("shared-memory.js", root), { scope: root });
+    const it = r.installing ?? r.waiting;
+    if (it) await new Promise((done) => { it.onstatechange = () => { if (["activated", "redundant"].includes(it.state)) done(); }; });
+  } catch (e) { console.warn(e); return false; }
+  sessionStorage.shared = "yes";
+  sessionStorage.again = again;
+  location.reload();
+  return true;
+}
+/** What was to be done after the page was loaded again, once. */
+export function again() { const a = sessionStorage.again; sessionStorage.removeItem("again"); return a; }

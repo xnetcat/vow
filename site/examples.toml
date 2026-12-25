@@ -1,0 +1,218 @@
+# The programs that the playground offers, in groups, in this order. The page is made from this by site/press/examples.vow.
+#
+#   id      the name in the address: play/#x=ID
+#   group   the heading it stands under
+#   name    what the list calls it
+#   about   one sentence: what one can see in it
+#   files   the main file first; in the playground they have their last name
+#   args    the arguments it is run with, if any
+#   wrong   true for a program that is there to be refused
+
+[[example]]
+id = "seats"
+group = "Pages"
+name = "Seats of a hall"
+about = "A page with two buttons. The type of its state has no value with 13 seats taken."
+files = ["site/programs/seats.vow"]
+
+[[example]]
+id = "markup"
+group = "Pages"
+name = "A page as text"
+about = "Elements are values, and nothing in a name can become markup."
+files = ["examples/page.vow"]
+
+[[example]]
+id = "sum"
+group = "Bounds"
+name = "A loop that goes too far"
+about = "The compiler refuses it and gives the numbers for which the index is out of range."
+files = ["site/programs/sum.vow"]
+wrong = true
+
+[[example]]
+id = "window"
+group = "Bounds"
+name = "A sum that wraps around"
+about = "`from + len` can wrap around, and then the test lets a wrong index through."
+files = ["site/programs/window.vow"]
+wrong = true
+
+[[example]]
+id = "search"
+group = "Bounds"
+name = "Sort and binary search"
+about = "Each index into the array is proved, so none is tested at run time."
+files = ["examples/search.vow"]
+
+[[example]]
+id = "matrix"
+group = "Bounds"
+name = "Product of matrices"
+about = "Row and column of a flat array: the proof has to multiply."
+files = ["examples/matrix.vow"]
+
+[[example]]
+id = "queue"
+group = "Bounds"
+name = "Priority queue"
+about = "A heap in a vector that grows."
+files = ["examples/queue.vow"]
+
+[[example]]
+id = "tree"
+group = "Memory"
+name = "Binary tree"
+about = "Built, read through a borrow, and freed. No collector, no counting of references."
+files = ["examples/tree.vow"]
+
+[[example]]
+id = "twice"
+group = "Memory"
+name = "Text used after it was freed"
+about = "The compiler says where it was given away."
+files = ["site/programs/freed.vow"]
+wrong = true
+
+[[example]]
+id = "inventory"
+group = "Memory"
+name = "Hash map of records"
+about = "Records go into a map and come out again; each is freed once."
+files = ["examples/inventory.vow"]
+
+[[example]]
+id = "month"
+group = "Types with conditions"
+name = "Month and quarter"
+about = "A month is from 1 to 12, so the function has nothing to test."
+files = ["site/programs/month.vow"]
+
+[[example]]
+id = "percent"
+group = "Types with conditions"
+name = "Percentage"
+about = "A number that is from 0 to 100 wherever it is used."
+files = ["examples/bounded.vow"]
+
+[[example]]
+id = "bank"
+group = "Types with conditions"
+name = "Accounts"
+about = "A transfer cannot overdraw an account."
+files = ["examples/bank.vow"]
+
+[[example]]
+id = "light"
+group = "Types with conditions"
+name = "Traffic light"
+about = "With a proof that three changes lead back to the same light."
+files = ["examples/light.vow"]
+
+[[example]]
+id = "greeting"
+group = "Effects"
+name = "Greeting by the time of day"
+about = "The function asks for a clock. The tests give it one that always shows the same time."
+files = ["site/programs/greeting.vow"]
+
+[[example]]
+id = "race"
+group = "Effects"
+name = "Four servers, one answer"
+about = "The first answer wins and the other tasks are cancelled. The arguments are the waits in milliseconds."
+files = ["site/programs/race.vow"]
+args = "700 300 900 500"
+
+[[example]]
+id = "ferry"
+group = "Tests and models"
+name = "Wolf, goat and cabbage"
+about = "A model checker tries each way across the river and prints the shortest that works."
+files = ["site/programs/ferry.vow"]
+
+[[example]]
+id = "unique"
+group = "Tests and models"
+name = "A test that fails"
+about = "It makes lists at random. The one that fails is made smaller until nothing can be left out."
+files = ["site/programs/search.vow", "site/programs/unique.vow"]
+args = "1"
+
+[[example]]
+id = "gate"
+group = "Tests and models"
+name = "Turnstile"
+about = "Every way to use it with three coins, and one that lets somebody through for free."
+files = ["examples/gate.vow"]
+
+[[example]]
+id = "lock"
+group = "Tests and models"
+name = "Lock with sleeping threads"
+about = "Every order in which the threads can take their steps."
+files = ["examples/lock.vow"]
+
+[[example]]
+id = "primes"
+group = "Threads"
+name = "Primes on 1 to 8 threads"
+about = "Counts the primes below a limit. The arguments are the number of threads and the limit."
+files = ["site/programs/strands.vow"]
+args = "4 2000000"
+
+[[example]]
+id = "parallel"
+group = "Threads"
+name = "Two halves at once"
+about = "The threads get separate parts of an array, so no lock is needed."
+files = ["examples/parallel.vow"]
+
+[[example]]
+id = "config"
+group = "Text and data"
+name = "Configuration file"
+about = "Reads lines like `key = value`. The first bad line is the error."
+files = ["examples/config.vow"]
+
+[[example]]
+id = "prices"
+group = "Text and data"
+name = "Price list"
+about = "Records in a vector: sorted, summed up and written with derived functions."
+files = ["examples/prices.vow"]
+
+[[example]]
+id = "words"
+group = "Text and data"
+name = "Index of a text"
+about = "Each word with the numbers of its lines."
+files = ["examples/word_index.vow"]
+
+[[example]]
+id = "language"
+group = "Text and data"
+name = "A small language"
+about = "A parser and an interpreter in 369 lines."
+files = ["examples/script.vow"]
+
+[[example]]
+id = "pi"
+group = "Numbers"
+name = "100 digits of pi"
+about = "Whole numbers of any size, 50! and some large primes."
+files = ["examples/pi.vow"]
+
+[[example]]
+id = "sha"
+group = "Numbers"
+name = "SHA-256"
+about = "Written from the standard, with the shifts and rotations of 32 bits."
+files = ["examples/sha256.vow"]
+
+[[example]]
+id = "dates"
+group = "Numbers"
+name = "Days between two dates"
+about = "And the day of the week."
+files = ["examples/dates.vow"]
