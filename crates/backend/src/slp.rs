@@ -158,9 +158,10 @@ struct Slp<'a> {
     groups: Vec<Group>,
     /// The group of each value and its lane there, or `NONE`.
     of: Vec<(u32, u8)>,
-    /// The first of two words that are stored one by one because of [`Slp::carries`], and the block. A load of both would have to
-    /// wait until they are in the cache.
-    apart: Vec<(B, Addr)>,
+    /// The integers that a round of a short loop stores: the loop and where a load of the next round finds the word, by the block and
+    /// the place of the store; and the other way round. Only for ARM64.
+    words: Map<(B, u32), (u32, Addr)>,
+    stored: Map<(u32, Addr), Vec<(B, u32)>>,
     /// The instructions of all groups that write.
     stores: Map<(B, u32), u32>,
     /// What [`Slp::total`] gives now.
@@ -168,6 +169,10 @@ struct Slp<'a> {
     /// What is left of [`MAX_WORK`].
     left: usize,
 }
+
+/// What it costs, in the same measure, to load two integers with one instruction when the round before did not store them with one:
+/// an Apple M4 waits some seven cycles.
+const STALL: i64 = 16;
 
 /// Costs of one operation, in halves of what an addition takes. They stand for the use of
 /// the units and the length of the code on current processors, and not for how long a result takes.
@@ -262,7 +267,7 @@ impl Slp<'_> {
         list.iter().for_each(|(v, _)| uses[*v as usize] += 1);
         let edges =
             || f.blocks.iter().enumerate().flat_map(|(b, block)| (0..).zip(block.term.edges()).map(move |(k, e)| (e.to, (b as B, k))));
-        Slp {
+        let mut s = Slp {
             f,
             cfg,
             arm64,
@@ -274,11 +279,94 @@ impl Slp<'_> {
             orders: f.blocks.iter().map(|_| None).collect(),
             groups: Vec::new(),
             of: vec![(NONE, 0); nv],
-            apart: Vec::new(),
+            words: Map::default(),
+            stored: Map::default(),
             stores: Map::default(),
             sum: 0,
             left: MAX_WORK,
+        };
+        if arm64 {
+            s.words_of_loops();
         }
+        s
+    }
+
+    /// Finds which integers the rounds of short loops store. An Apple M4 hands a word that a general register stored to the next
+    /// load of it almost at once, and 16 bytes seven cycles later. (Floats take that long one by one as well. And in a long
+    /// loop nothing waits for it.)
+    fn words_of_loops(&mut self) {
+        // One with a loop in it takes long, too.
+        let size =
+            |b: &B, l: usize| if self.cfg.loop_of[*b as usize] == l as u32 { self.f.blocks[*b as usize].insts.len() } else { MAX_BLOCK };
+        let long = |l: usize| self.cfg.loops[l].blocks.iter().map(|b| size(b, l)).sum::<usize>() >= WINDOW as usize;
+        let long: Vec<bool> = (0..self.cfg.loops.len()).map(long).collect();
+        for (b, block) in self.f.blocks.iter().enumerate() {
+            let l = self.cfg.loop_of[b];
+            if l == NONE || long[l as usize] {
+                continue;
+            }
+            for (k, i) in (0..).zip(&block.insts) {
+                let Inst::Store { wide: true, addr, val } = i else { continue };
+                if self.f.class_of(*val) != Class::Int {
+                    continue;
+                }
+                if let Some(next) = self.next_round(*addr, l) {
+                    self.words.insert((b as B, k), (l, next));
+                    self.stored.entry((l, next)).or_default().push((b as B, k));
+                }
+            }
+        }
+    }
+
+    /// The address that has the value of `addr` in the round of the loop `l` after this one, as far as each of its variables
+    /// stays the same or grows by a constant.
+    fn next_round(&self, addr: Addr, l: u32) -> Option<Addr> {
+        let by = |o: Op| {
+            let Op::V(v) = o else { return Some(0) };
+            let (b, at) = self.def[v as usize];
+            if b == NONE || !self.cfg.in_loop(b, l) {
+                return Some(0);
+            }
+            if b != self.cfg.loops[l as usize].header || at < PARAM {
+                return None;
+            }
+            let mut step = None;
+            for (from, k) in self.into[b as usize].iter().filter(|(from, _)| self.cfg.in_loop(*from, l)) {
+                let e = self.f.blocks[*from as usize].term.edges().nth(*k as usize)?;
+                let one = match e.args[(at - PARAM) as usize] {
+                    same if same == o => 0,
+                    Op::V(n) => match self.inst(n)?.2 {
+                        Inst::Bin { op: BinOp::Add, a, b: Op::I(s), .. } if *a == o => *s,
+                        Inst::Bin { op: BinOp::Sub, a, b: Op::I(s), .. } if *a == o => s.checked_neg()?,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                if step.is_some_and(|s| s != one) {
+                    return None;
+                }
+                step = Some(one);
+            }
+            step
+        };
+        let moved = by(addr.base)?.checked_add(by(addr.index)?.checked_mul(1 << addr.shift)?)?;
+        Some(Addr { disp: addr.disp.checked_sub(moved)?, ..addr })
+    }
+
+    /// What a load of the pair of words at `addr` waits for what the round before stored, if not as this pair.
+    fn stall(&self, b: B, addr: Addr) -> i64 {
+        let l = self.cfg.loop_of[b as usize];
+        let first = |g: u32| self.words.get(&(self.groups[g as usize].block, self.groups[g as usize].at[0]));
+        let mut most = 0;
+        for disp in [Some(addr.disp), addr.disp.checked_add(8)].into_iter().flatten() {
+            for at in self.stored.get(&(l, Addr { disp, ..addr })).into_iter().flatten() {
+                let whole = self.stores.get(at).is_some_and(|g| first(*g) == Some(&(l, addr)));
+                if !whole {
+                    most = most.max(self.freq[at.0 as usize].min(self.freq[b as usize]));
+                }
+            }
+        }
+        STALL * most as i64
     }
 
     fn inst(&self, v: V) -> Option<(B, u32, &Inst)> {
@@ -337,8 +425,7 @@ impl Slp<'_> {
         if at.iter().all(|k| self.updates(b, *k)) {
             return false;
         }
-        if self.arm64 && at.iter().any(|k| self.carries(b, *k)) {
-            self.apart.extend(self.f.blocks[b as usize].insts[at[0] as usize].access().map(|(a, _)| (b, *a)));
+        if self.arm64 && self.carries(b, at) {
             return false;
         }
         self.seed(Group { kind: Kind::Store, block: b, at, lanes: [NONE; 2], operands, active: true })
@@ -353,26 +440,25 @@ impl Slp<'_> {
         self.uses[v as usize] == 1 && (read(a) || read(b))
     }
 
-    /// Whether this store writes a word that every round of a short loop reads, computes with at most twice and writes again. An
-    /// Apple M4 hands a word to the next load of it almost at once, and 16 bytes seven cycles later, for which every
-    /// round would wait. (In a long loop nothing waits for it.)
-    fn carries(&self, b: B, k: u32) -> bool {
-        let insts = &self.f.blocks[b as usize].insts;
-        let Inst::Store { addr, val, .. } = insts[k as usize] else { return false };
-        let l = self.cfg.loop_of[b as usize];
-        let stays = |o: Op| !matches!(o, Op::V(v) if self.def[v as usize].0 != NONE && self.cfg.in_loop(self.def[v as usize].0, l));
-        l != NONE && insts.len() < WINDOW as usize && stays(addr.base) && stays(addr.index) && self.comes_from(val, addr, 2)
+    /// Whether one of these two stores writes an integer that the next round of a short loop reads, computes with at most twice, and
+    /// writes again, there or to the other of the two places. As a pair every round would wait for it ([`Slp::words_of_loops`]).
+    fn carries(&self, b: B, at: [u32; 2]) -> bool {
+        let next: Vec<Addr> = at.iter().filter_map(|k| self.words.get(&(b, *k))).map(|w| w.1).collect();
+        at.iter().any(|k| {
+            let Inst::Store { val, .. } = self.f.blocks[b as usize].insts[*k as usize] else { return false };
+            self.comes_from(val, &next, 2)
+        })
     }
 
-    /// Whether `o` is what a load from `addr` gave, after at most `depth` operations.
-    fn comes_from(&self, o: Op, addr: Addr, depth: u32) -> bool {
+    /// Whether `o` is what a load from one of these addresses gave, after at most `depth` operations.
+    fn comes_from(&self, o: Op, from: &[Addr], depth: u32) -> bool {
         let Op::V(v) = o else { return false };
         match self.inst(v) {
-            Some((_, _, Inst::Load { wide: true, addr: from, .. })) => *from == addr,
+            Some((_, _, Inst::Load { wide: true, addr, .. })) => from.contains(addr),
             Some((_, _, Inst::Bin { a, b, .. } | Inst::FBin { a, b, .. })) if depth > 0 => {
-                self.comes_from(*a, addr, depth - 1) || self.comes_from(*b, addr, depth - 1)
+                self.comes_from(*a, from, depth - 1) || self.comes_from(*b, from, depth - 1)
             }
-            Some((_, _, Inst::FUn { a, .. })) if depth > 0 => self.comes_from(*a, addr, depth - 1),
+            Some((_, _, Inst::FUn { a, .. })) if depth > 0 => self.comes_from(*a, from, depth - 1),
             _ => false,
         }
     }
@@ -451,7 +537,7 @@ impl Slp<'_> {
         match (&insts[i as usize], &insts[j as usize]) {
             (Inst::Load { wide: true, addr: p, .. }, Inst::Load { wide: true, addr: q, .. }) => {
                 let next = Addr { disp: p.disp.checked_add(8)?, ..*p };
-                if next == *q && !self.apart.contains(&(b, *p)) {
+                if next == *q {
                     new(Kind::Load, Vec::new())
                 } else {
                     None
@@ -697,6 +783,10 @@ impl Slp<'_> {
         let mut others: Map<Pair, i64> = Map::default();
         for g in self.groups.iter().filter(|g| g.active) {
             sum -= cost(g.kind, self.arm64) * self.freq[g.block as usize] as i64;
+            if g.kind == Kind::Load && !self.stored.is_empty() {
+                let (addr, _) = self.f.blocks[g.block as usize].insts[g.at[0] as usize].access().expect("a load");
+                sum += self.stall(g.block, *addr);
+            }
             for (pair, b) in self.taken(g) {
                 let of = pair.map(|o| if let Op::V(v) = o { self.of[v as usize] } else { (NONE, 0) });
                 let grouped = of[0].0 != NONE && of[1].0 != NONE;

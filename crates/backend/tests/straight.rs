@@ -650,27 +650,53 @@ fn what_is_worth_a_join_depends_on_the_machine() {
     compare_all(&[quotients, roots].map(|p| ("a join".to_string(), p)));
 }
 
-/// `a[0]` and `a[1]` are read, changed and written in each round of a loop. An Apple M4 hands a word on to the next round at once, and
-/// a pair only after some cycles: so there is none on ARM64, but if the next round goes on to the next two words there is.
+/// Two integers are read, changed and written in each round of a loop. An Apple M4 hands a word that a general register stored on to the
+/// next round at once, and a pair only after some cycles: so there is none on ARM64 where the next round reads what this one wrote, in
+/// the same place, in the other one's or further on. If it goes on to other words there is one, and floats take as long either way.
 #[test]
-fn what_each_round_passes_on_in_memory_stays_apart_on_arm64() {
-    let program = |step: i64| {
+fn integers_that_each_round_passes_on_in_memory_stay_apart_on_arm64() {
+    // The round at `a` reads word `from(k)` and writes word `to + k`, for `k` 0 and 1. The next one is at `a + step`.
+    let program = |ty: Ty, step: i64, to: i64, from: &dyn Fn(i64) -> i64| {
         let mut pb = ProgramBuilder::new();
         let each = pb.declare("each", &[Ty::I64, Ty::I64], Ty::Unit);
         pb.define(each, |fb, p| {
             let (n, a) = (p[0].clone(), p[1].clone());
-            let new = |k: i64| prim(PrimOp::Xor, vec![add(load64(at(&a, k)), int(3 + k)), load64(at(&a, k + 10))]);
-            let next = call(each, vec![sub(n.clone(), int(1)), add(a.clone(), int(step))]);
-            let rest = fb.seq(store64(at(&a, 1), new(1)), next);
-            let body = fb.seq(store64(a.clone(), new(0)), rest);
+            let new = |k: i64| match ty {
+                Ty::F64 => prim(PrimOp::FAdd, vec![prim(PrimOp::FMul, vec![fload(at(&a, from(k))), fload(at(&a, k + 10))]), float(0.5)]),
+                _ => prim(PrimOp::Xor, vec![add(load64(at(&a, from(k))), int(3 + k)), load64(at(&a, k + 10))]),
+            };
+            let write = |k: i64, x: Expr| if ty == Ty::F64 { fstore(at(&a, to + k), x) } else { store64(at(&a, to + k), x) };
+            let next = call(each, vec![sub(n.clone(), int(1)), add(a.clone(), int(8 * step))]);
+            let body = fb.let_(ty, new(0), |fb, x| {
+                fb.let_(ty, new(1), |fb, y| {
+                    let rest = fb.seq(write(1, y), next);
+                    fb.seq(write(0, x), rest)
+                })
+            });
             if_(eq(n, int(0)), Expr::Unit, body, Ty::Unit)
         });
         on_arrays(pb, |_, a, _| call(each, vec![load64(int(ARGS + 16)), a]))
     };
-    let (stays, goes_on) = (program(0), program(16));
-    assert_eq!(made(&stays, &SUM), [1, 1, 0]);
-    assert_eq!(made(&goes_on, &SUM), [1; 3]);
-    compare_all(&[stays, goes_on].map(|p| ("words".to_string(), p)));
+    // `addpd`, `f64x2.add` and `fadd v.2d, v.2d, v.2d`.
+    let float_sum = Form { x86: &[0x66, 0x0F, 0x58], wasm: &[0xFD, 0xF0, 0x01], arm64: (0x4E60_D400, 21) };
+    let same = |k: i64| k;
+    let other = |k: i64| 1 - k;
+    let mut all = Vec::new();
+    for (name, step, to, from, apart) in [
+        ("in their places", 0, 0, &same as &dyn Fn(i64) -> i64, true),
+        ("that change places", 0, 0, &other, true),
+        ("two words further on", 2, 2, &same, true),
+        ("two words back", -2, -2, &same, true),
+        ("that the next round does not read", 2, 0, &same, false),
+        ("that no round reads", 0, 4, &same, false),
+    ] {
+        let (ints, floats) = (program(Ty::I64, step, to, from), program(Ty::F64, step, to, from));
+        assert_eq!(made(&ints, &SUM)[2], usize::from(!apart), "integers {name}");
+        assert_eq!(made(&floats, &float_sum)[2], 1, "floats {name}");
+        all.extend([(format!("integers {name}"), ints), (format!("floats {name}"), floats)]);
+    }
+    assert_eq!(made(&all[0].1, &SUM), [1, 1, 0]);
+    compare_all(&all);
 }
 
 /// Three pairs change places in each round of a loop, once in a ring and once without, and a call in each round keeps no register

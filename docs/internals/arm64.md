@@ -234,10 +234,21 @@ The costs in `slp.rs` were measured with small programs that go over an array, i
 | a copy of four integers | 2.09 | 1.84 | `ldp` and `stp` against `ldr q` and `str q` |
 | two sums in memory, always the same two words | 3.43 | 8.70 | left alone, see below |
 
-The last line is the one to know. An M4 hands a word that was just stored to the next load of it almost at once, but 16 bytes only after about seven
-cycles. A pair that is changed in memory at one address in each round of a short loop loses by that, so `Slp::carries` finds such words and leaves
-them apart. In a register, or when the next round goes on to other words, a pair loses nothing. It takes as long when 16 bytes are loaded that
-two instructions stored, 8 each.
+The last line is the one to know. An M4 hands a word that a general register stored to the next load of it almost at once, but 16 bytes only after about seven
+cycles, and floats take that long one by one, too. Cycles for one round of a loop that adds to two words in memory and does nothing else:
+
+| each round reads and writes | two integers | two floats |
+|---|---:|---:|
+| word by word | 1 to 4.5 | 9.0 |
+| 16 bytes | 8.0 | 9.1 |
+| 16 bytes, written word by word | 10.5 | 11.5 |
+| word by word, and the two change places | 1 to 4 | |
+| 16 bytes, and the two change places | 10.1 | |
+
+So `Slp::words_of_loops` finds the integers that a round of a short loop stores and where the next round finds them, at the same address or one that
+moved by a constant. `Slp::carries` leaves two apart that the next round reads, changes with at most two operations and writes again, in their places or
+in each other's. And a pair of integers that a round loads costs more in the estimate (`STALL`) if the round before did not
+store it as this pair. In a register, or when the next round goes on to other words, a pair loses nothing.
 
 On x86-64 the pass also moves square roots and divisions to the front of long blocks. Here that is off: an M4 finds them itself, and `nbody` spilled
 so much for it that it executed 25% more instructions and took 5% more cycles.
