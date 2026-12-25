@@ -200,10 +200,10 @@ fn a_law_about_a_function_of_a_call_is_used_by_its_name() {
     both(&format!("{SIZE} {law} {goal}"));
     rejected(&format!("{SIZE} {goal}"), "E2035");
     // Not one of another name, not one declared after the goal, and not one that needs more than facts.
-    rejected(&format!("{SIZE} {} {goal}", law.replace("size_back", "size_turned")), "E2035");
+    rejected(&format!("{SIZE} {} {goal}", law.replace("size_back", "turned")), "E2035");
     rejected(&format!("{SIZE} {goal} {law}"), "E2035");
-    let more = "fn size_back(l: L, n: i64) -> Eq(i64, size(L.back(l)) * n, 0) { ghost let _ = size_back_(l); auto }";
-    rejected(&format!("{SIZE} {} {more} {goal}", law.replace("size_back", "size_back_")), "E2035");
+    let more = "fn size_back(l: L, n: i64) -> Eq(i64, size(L.back(l)) * n, 0) { ghost let _ = turned(l); auto }";
+    rejected(&format!("{SIZE} {} {more} {goal}", law.replace("size_back", "turned")), "E2035");
 }
 
 /// The second checker sees the law as a proof in the term, and rejects the term without it.

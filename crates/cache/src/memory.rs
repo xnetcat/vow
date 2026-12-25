@@ -29,17 +29,20 @@ use vow_kernel::sha256;
 use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
 /// What the kernel adds to a name to look for another one that no declaration mentions: the laws of
-/// `auto` (LANGUAGE.md 8.1), which are `f_nonneg`, or `f_g` for `f(g(..))`, and the functions that
+/// `auto` (LANGUAGE.md 8.2), which are `f_nonneg`, or `f_g` for `f(g(..))`, `D.ext` and the functions that
 /// `$"..{x}.."` finds by a type (3.7). With those that `a[i]` finds, all of them are called laws here.
 const BEHIND_A_TYPE: [&str; 2] = [".len_nonneg", ".show"];
+const EXT: &str = ".ext";
 const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
 
 /// What `name` is about if it is a law or a function that is found by its name: each of these that is
 /// declared.
 pub fn about(name: &str) -> impl Iterator<Item = &str> {
     let last = name.rfind('.').map_or(0, |i| i + 1);
+    // `vec.ext` is about `vec.Vec`, so it counts as one about itself.
+    let itself = name.ends_with(EXT).then_some(name);
     let functions = name[last..].match_indices('_').map(move |(i, _)| &name[..last + i]);
-    functions.chain(BEHIND_A_TYPE.iter().filter_map(move |s| name.strip_suffix(s)))
+    functions.chain(itself).chain(BEHIND_A_TYPE.iter().filter_map(move |s| name.strip_suffix(s)))
 }
 
 /// The results of earlier checks, shared by every [`CachedEnv`] they are given to.
@@ -462,7 +465,7 @@ impl CachedEnv {
             self.owe(d);
         }
         let Some(r) = &mut self.recall else { return };
-        let declared_there = |n: &str| r.texts.contains_key(n) || self.env.global_type(n).is_some();
+        let declared_there = |n: &str| decl.names().any(|own| &**own == n) || r.texts.contains_key(n) || self.env.global_type(n).is_some();
         let is_law = |n: &str| about(n).any(declared_there) || BY_TYPE.contains(&n) || INDEXED.iter().any(|(_, f)| *f == n);
         let laws: Vec<Name> = decl.names().filter(|n| is_law(n)).cloned().collect();
         r.laws.extend(laws.into_iter().map(|n| (n, decl.span().file, text)));

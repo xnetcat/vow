@@ -556,7 +556,8 @@ impl<'s, 'g> Search<'s, 'g> {
         for (law, g) in self.ck.ev.g {
             let about = |(at, _): (usize, char)| new.get(&law[..at]).is_some_and(|f| self.ck.is_law(law, f, self.span));
             let states = matches!(&*g.ty, Val::Pi(..)) && matches!(g.kind, Kind::Axiom | Kind::Fn { .. });
-            if states && law.char_indices().filter(|(_, ch)| *ch == '_').any(about) {
+            let last = law.rfind('.').map_or(0, |at| at + 1);
+            if states && law.char_indices().filter(|(at, ch)| *at >= last && *ch == '_').any(about) {
                 names.push(law);
             }
         }
@@ -959,13 +960,13 @@ fn calls_in(t: &TermRef, out: &mut Vec<TermRef>) {
     }
 }
 
-/// Whether one of the `n` innermost variables is in `t`.
 fn has_auto(t: &TermRef) -> bool {
     let mut found = false;
     walk(t, 0, &mut |t, _| found |= matches!(t, Term::Auto { .. }));
     found
 }
 
+/// Whether one of the `n` innermost variables is in `t`.
 fn mentions(t: &Term, n: usize) -> bool {
     let mut found = false;
     walk(t, 0, &mut |t, k| {

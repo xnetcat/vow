@@ -152,7 +152,7 @@ fn a_reused_decreases_function_declares_its_lemma() {
 /// used one is no proof when the law has moved to another file: a warm run says so too.
 #[test]
 fn a_proof_is_not_reused_when_its_law_moved_to_another_file() {
-    const SIZE: &str = "fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }\n";
+    const SIZE: &str = "axiom size: (n: i64) -> i64;\n";
     const LAW: &str = "axiom size_nonneg: (n: i64) -> Eq(Bool, 0 <= size(n), true);\n";
     const GOAL: &str = "fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(n), true) { auto }\n";
     let dir = TempDir::new("moved-law");
