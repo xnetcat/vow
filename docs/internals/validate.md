@@ -1,8 +1,8 @@
 # The check of the machine code
 
 `crates/validate` compares the finished machine code of a program with the graph that the register allocator was
-given. It runs in every build for x86-64 and ARM64. If the two do not fit, the build ends with `E4120` and writes
-nothing.
+given. It runs in every build for x86-64 and ARM64: programs for Linux and macOS, programs that call C, and libraries. If the
+two do not fit, the build ends with `E4120` and writes nothing.
 
 It shares no code with `crates/backend`. It has types of its own for the graph, decoders of its own for both
 machines, and works out by itself which registers a call destroys. `crates/backend/src/told.rs` fills in what it asks for.
@@ -27,13 +27,13 @@ understood. Then it checks:
 - **Operands.** In front of the code of an instruction each operand is in its place. The code reads no other register and no other
   word of the function's stack. It does not read an
   operand after it has written over it.
-- **Calls.** Arguments and results are where the called function has them. After the call only those registers are known that the
+- **Calls.** Arguments and results are where the called function has them. Of a function of C that is the code in front of it. After the call only those registers are known that the
   code of the called function leaves alone, which is taken from the check of that function. For a function that is checked later, and for
   the runtime, it is what the convention says.
 - **Jumps.** They go to the block that the graph names, also through a table. Where ways meet, a value is only in the places that
   it has on all of them; loops are gone through until nothing changes.
-- **Memory.** Code reads and writes the memory of the program only at the addresses of the loads and stores of the graph, as base, index,
-  scale and distance, and as many bytes. All of a store has to be there, and of 64 bits the right value.
+- **Memory.** Outside of the stack, code reads and writes the memory of the program only at the addresses of the loads and stores of the graph, as base, index,
+  scale and distance, and as many bytes. All of a store has to be there, and of 64 bits the right value. In a library for x86-64 each has the segment of the library, and nothing else has it.
 - **Conditions.** A jump, a choice or a result by a comparison of two integers of 64 bits asks what the graph asks, or the opposite with the two
   ways exchanged. Code that uses the flags of an earlier comparison finds those of the same operands.
 - **The caller.** At each return the stack pointer, the return address and the registers of the caller are back, and nothing above the function's own
@@ -48,7 +48,8 @@ Routines for vector loops have no graph. Their code is followed for the register
 - **The passes before.** The graph is taken as it comes from the optimiser.
 - **Bounds.** A load or store is where the graph has it. That this is within the memory comes from the proof and the passes before, and is not checked again.
   Of a number with fewer than 64 bits that is stored, only the address and the size are compared. Vector loops may touch any memory.
-- **The runtime**, and that a call to it goes to the right routine.
+- **The runtime**, and that a call to it goes to the right routine. The code between a program and C belongs to it. In a library, distances to its
+  data are filled in after the check.
 - **WebAssembly**, where the engine allocates registers, and `--no-opt` for x86-64, where values are on the stack only.
 
 ## How it is tested

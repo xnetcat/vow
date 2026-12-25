@@ -265,6 +265,18 @@ pub struct Compiled {
     pub points: Vec<Point>,
 }
 
+/// Code between the program and a function of C, which the graph calls as if it were a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stub {
+    /// The number under which [`Does::Call`] and [`End::Tail`] have it.
+    pub number: u32,
+    pub name: String,
+    pub start: u64,
+    /// Where it finds its arguments and leaves its results, as in [`Compiled`].
+    pub params: Vec<Place>,
+    pub results: Vec<Place>,
+}
+
 /// A program for a processor.
 #[derive(Clone, Debug)]
 pub struct Image<'a> {
@@ -278,11 +290,15 @@ pub struct Image<'a> {
     pub ends: Vec<u64>,
     /// Routines without calls that the code generator made for this program: they are followed, too.
     pub leaves: Vec<u64>,
+    /// The code between the program and C. It is of the runtime, and is not followed.
+    pub stubs: Vec<Stub>,
     /// Where the words of the secret are: relative to a register, or absolute.
     pub secret: (Option<Reg>, i64),
     pub secret_words: u8,
     /// What the code adds to the addresses in the memory of the program, if no value of the graph has that in it.
     pub memory: i64,
+    /// The memory is relative to the segment register `gs`, as in a library for x86-64.
+    pub gs: bool,
 }
 
 /// What was checked.

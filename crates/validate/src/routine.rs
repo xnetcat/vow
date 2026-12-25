@@ -153,7 +153,7 @@ pub(crate) fn follow(image: &Image, start: u64) -> Result<Kept, (u64, String)> {
         seen.insert(at, here.clone());
         let bytes = at.checked_sub(image.origin).and_then(|k| image.code.get(k as usize..)).unwrap_or(&[]);
         let decoded = match image.arch {
-            Arch::X86_64 => x86::decode(bytes, at, &mut step),
+            Arch::X86_64 => x86::decode(bytes, at, false, &mut step),
             Arch::Arm64 => arm64::decode(bytes, at, &mut step),
         };
         decoded.map_err(|m| (at, m))?;

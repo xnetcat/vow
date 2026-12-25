@@ -42,8 +42,8 @@ fn pushed(arch: Arch) -> i64 {
 }
 
 /// The bytes above the stack pointer at its start that a function may write: its arguments and results.
-fn own_above(f: &Compiled, results: &[Place], arch: Arch) -> (i64, i64) {
-    let end = f.params.iter().chain(results).map(|p| if let Place::Stack(at) = p { at + 8 } else { 0 }).max();
+fn own_above(params: &[Place], results: &[Place], arch: Arch) -> (i64, i64) {
+    let end = params.iter().chain(results).map(|p| if let Place::Stack(at) = p { at + 8 } else { 0 }).max();
     (pushed(arch), end.unwrap_or(0).max(pushed(arch)))
 }
 
@@ -86,7 +86,7 @@ pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>) -> Result<Repor
 }
 
 fn results(image: &Image) -> Result<HashMap<u32, Vec<Place>>, Fault> {
-    let mut all: HashMap<u32, Vec<Place>> = HashMap::new();
+    let mut all: HashMap<u32, Vec<Place>> = image.stubs.iter().map(|s| (s.number, s.results.clone())).collect();
     let mut open = Vec::new();
     let wrong = |f: &Compiled| Fault {
         function: f.source.name.clone(),
@@ -120,6 +120,13 @@ fn results(image: &Image) -> Result<HashMap<u32, Vec<Place>>, Fault> {
 impl Program<'_> {
     fn results(&self, number: u32) -> &[Place] {
         self.results.get(&number).map_or(&[], |r| r)
+    }
+
+    /// The name of what begins at `to` and where it finds its arguments, if it is number `n`.
+    fn callee(&self, n: u32, to: u64) -> Option<(&str, &[Place])> {
+        let function = self.at.get(&to).map(|k| &self.image.functions[*k]).filter(|f| f.number == n);
+        let stub = || self.image.stubs.iter().find(|s| (s.number, s.start) == (n, to));
+        function.map(|f| (&f.source.name[..], &f.params[..])).or_else(|| stub().map(|s| (&s.name[..], &s.params[..])))
     }
 
     /// The registers that a call of function `number` leaves as they are, asked by the one at place `from`. Before
@@ -301,7 +308,7 @@ impl<'a> Follower<'a> {
                 secret: image.secret,
                 secret_words: image.secret_words,
                 red_zone: if image.arch == Arch::X86_64 { 128 } else { 0 },
-                above: own_above(f, p.results(f.number), image.arch),
+                above: own_above(&f.params, p.results(f.number), image.arch),
             },
             tokens: Tokens::new(),
             cells,
@@ -505,7 +512,7 @@ impl<'a> Follower<'a> {
         self.steps += 1;
         let bytes = self.around.bytes(at);
         match self.p.image.arch {
-            Arch::X86_64 => x86::decode(bytes, at, &mut self.step)?,
+            Arch::X86_64 => x86::decode(bytes, at, self.p.image.gs, &mut self.step)?,
             Arch::Arm64 => arm64::decode(bytes, at, &mut self.step)?,
         }
         Ok(at + self.step.len)
@@ -547,12 +554,16 @@ impl<'a> Follower<'a> {
         for (a, bytes, stored) in all.into_iter().flatten() {
             let place = self.state.locate(a, &self.tokens);
             if matches!(place, Where::Stack(_) | Where::Below(_)) {
+                if self.step.gs {
+                    return Err("it looks for the stack in the segment of the memory".into());
+                }
                 continue;
             }
             let index = if a.index { self.step.scaled } else { None };
             let part = |r: Reg, shift| (self.state.reg(r, 0), shift);
             let at = self.sum([a.base.map(|r| part(r, 0)), index.map(|(r, shift)| part(r, shift))], a.disp);
-            let clear = !a.index || index.is_some();
+            // Without the segment of a library it would be somewhere else.
+            let clear = (!a.index || index.is_some()) && self.step.gs == self.p.image.gs;
             // In words, as one instruction may do two loads of the graph.
             let mut found = clear;
             for k in (0..bytes).step_by(8).take_while(|_| clear) {
@@ -563,7 +574,9 @@ impl<'a> Follower<'a> {
                 continue;
             }
             let ours = match place {
-                _ if !a.index && self.around.secret(a.base, a.disp).is_some() => true,
+                _ if !a.index && self.around.secret(a.base, a.disp).is_some() => self.step.gs == self.p.image.gs,
+                // The code is not in that segment.
+                _ if self.step.gs => false,
                 Where::Fixed(at) => self.around.bytes(at).len() >= bytes.into(),
                 // An entry of a jump table: [`Follower::table`] looks at all of them.
                 _ => self.tables && a.index && a.base.is_some_and(|r| r != SP && self.in_code(self.state.reg(r, 0))),
@@ -675,6 +688,8 @@ impl<'a> Follower<'a> {
             }
         }
         let first = f.blocks.first().copied().flatten().ok_or("its first block has no code")?;
+        // A word of the runtime says which processor this is.
+        self.runtime = true;
         let mut at = f.start;
         while at < first {
             let next = self.decode(at)?;
@@ -696,6 +711,7 @@ impl<'a> Follower<'a> {
         if at != first {
             return Err("an instruction begins within another one".into());
         }
+        self.runtime = false;
         self.arrive(0)
     }
 
@@ -1249,27 +1265,27 @@ impl<'a> Follower<'a> {
     /// What a call of the address does.
     fn call(&mut self, does: Does, to: u64, p: &Point) -> Result<(), String> {
         let (image, more) = (self.p.image, pushed(self.p.image.arch));
-        let callee = self.p.at.get(&to).map(|k| &image.functions[*k]);
         let mut above = p.args.iter().chain(&p.results).map(|x| if let Place::Stack(at) = x { at + 8 } else { 0 }).max().unwrap_or(0);
-        let kept = match (does, callee) {
-            (Does::Call(n), Some(f)) if f.number == n => {
+        let kept = match does {
+            Does::Call(n) => {
+                let (name, params) = self.p.callee(n, to).ok_or("it calls something else")?;
                 let there = |mine: &Place, its: &Place| match (mine, its) {
                     (Place::Stack(x), Place::Stack(y)) => x + more == *y,
                     _ => mine == its,
                 };
-                if p.args.len() != f.params.len() || !p.args.iter().zip(&f.params).all(|(x, y)| there(x, y)) {
-                    return Err(format!("`{}` does not find its arguments where they are", f.source.name));
+                if p.args.len() != params.len() || !p.args.iter().zip(params).all(|(x, y)| there(x, y)) {
+                    return Err(format!("`{name}` does not find its arguments where they are"));
                 }
                 let results = self.p.results(n);
                 let fit =
                     p.results.len() == results.len() && p.results.iter().zip(results).all(|(x, y)| *x == Place::Nowhere || there(x, y));
                 if !fit && self.p.results.contains_key(&n) {
-                    return Err(format!("the results of `{}` are not where they are read", f.source.name));
+                    return Err(format!("the results of `{name}` are not where they are read"));
                 }
-                above = above.max(own_above(f, self.p.results(n), image.arch).1 - more);
+                above = above.max(own_above(params, self.p.results(n), image.arch).1 - more);
                 self.p.kept(n, self.me)
             }
-            (Does::Routine, None) => self.p.leaves.get(&to).copied().unwrap_or(self.p.convention),
+            Does::Routine if !self.p.at.contains_key(&to) => self.p.leaves.get(&to).copied().unwrap_or(self.p.convention),
             _ => return Err("it calls something else".into()),
         };
         for r in (0..REGS as Reg).filter(|r| self.always() >> r & 1 == 1) {
@@ -1361,6 +1377,8 @@ impl<'a> Follower<'a> {
         // what it knew when it jumped, and the edges that were left.
         let mut ahead: BTreeMap<u64, Way> = BTreeMap::new();
         let mut table = None;
+        // On x86-64 where such a jump goes, once it is computed.
+        let mut entry = None;
         let mut at = p.from;
         let mut falls = true;
         let mut finished = false;
@@ -1377,7 +1395,13 @@ impl<'a> Follower<'a> {
         while at < p.to {
             self.land(ahead.remove(&at), &mut falls, &mut left, edges.len())?;
             let next = self.decode(at)?;
-            if tests {
+            // Without a free register for the jump by a table, one is put on the stack and taken back.
+            let own = matches!(end, End::Switch { .. })
+                && (self.step.sp == SpChange::Add(-8) || self.step.load == Some((Address::based(SP, 0), 8)) && entry.is_some());
+            if own {
+                may |= self.step.reads;
+            }
+            if tests && !own {
                 self.reads(may)?;
                 self.flags()?;
                 may |= self.written();
@@ -1390,7 +1414,12 @@ impl<'a> Follower<'a> {
                 }
                 let flow = self.known(self.step.flow);
                 match flow {
-                    Flow::Next => self.run(at)?,
+                    Flow::Next => {
+                        self.run(at)?;
+                        if let ([Write { to: Slot::Reg(r, 0), .. }], Some((a, 8))) = (&self.step.writes[..], self.step.load) {
+                            entry = (a.index && table.is_some()).then(|| self.state.reg(*r, 0));
+                        }
+                    }
                     Flow::Branch(to) => {
                         let same = match end {
                             End::Branch { test: Some(test), args, .. } => self.outcome(*test, args)?,
@@ -1424,8 +1453,23 @@ impl<'a> Follower<'a> {
                         }
                     }
                     Flow::Table(_, _) | Flow::JumpTo(_) if matches!(end, End::Switch { .. }) => {
+                        if let (Flow::JumpTo(r), Arch::X86_64) = (flow, self.p.image.arch) {
+                            if entry != Some(self.state.reg(r, 0)) {
+                                return Err("it jumps to something else than an entry of a table".into());
+                            }
+                        }
                         (falls, finished) = (false, true);
                         self.table(flow, table, &edges, &mut taken)?;
+                    }
+                    // The address is on the stack if no register is free.
+                    Flow::Ret if matches!(end, End::Switch { .. }) => {
+                        let on_top = self.state.stack.get(self.state.sp);
+                        if on_top.is_none() || on_top != entry {
+                            return Err("it returns to something else than an entry of a table".into());
+                        }
+                        self.state.sp += 8;
+                        (falls, finished) = (false, true);
+                        self.table(Flow::JumpTo(0), table, &edges, &mut taken)?;
                     }
                     Flow::Ret => {
                         let End::Ret(args) = end else { return Err("it returns".into()) };
@@ -1483,13 +1527,17 @@ impl<'a> Follower<'a> {
         Ok(())
     }
 
-    /// A jump by a table: `at` is where it is on ARM64, whose entries are distances.
+    /// A jump by a table: `at` is where it is if its entries are distances, as on ARM64 and in libraries.
     fn table(&mut self, flow: Flow, at: Option<u64>, edges: &[&Edge], taken: &mut [bool]) -> Result<(), String> {
         for k in 0..edges.len() as u64 {
             let to = match flow {
                 Flow::Table(at, _) => {
                     self.around.bytes(at + 8 * k).get(..8).map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes")))
                 }
+                _ if self.p.image.arch == Arch::X86_64 => at.and_then(|at| {
+                    let b = self.around.bytes(at + 8 * k).get(..8)?;
+                    Some(at.wrapping_add(u64::from_le_bytes(b.try_into().expect("eight bytes"))))
+                }),
                 _ => at.and_then(|at| {
                     let b = self.around.bytes(at + 4 * k).get(..4)?;
                     Some(at.wrapping_add_signed(i32::from_le_bytes(b.try_into().expect("four bytes")).into()))
@@ -1546,17 +1594,16 @@ impl<'a> Follower<'a> {
 
     fn tail(&mut self, n: u32, args: &[Arg], to: u64) -> Result<(), String> {
         let arch = self.p.image.arch;
-        let Some(f) = self.p.at.get(&to).map(|k| &self.p.image.functions[*k]).filter(|f| f.number == n) else {
-            return Err("it goes on in another function".into());
-        };
+        let p = self.p;
+        let (name, params) = p.callee(n, to).ok_or("it goes on in another function")?;
         self.leave(self.p.kept(n, self.me))?;
         if self.p.results(n) != self.p.results(self.f.number)
-            || own_above(f, self.p.results(n), arch).1 > self.around.above.1
-            || args.len() != f.params.len()
+            || own_above(params, self.p.results(n), arch).1 > self.around.above.1
+            || args.len() != params.len()
         {
-            return Err(format!("`{}` returns or takes other values", f.source.name));
+            return Err(format!("`{name}` returns or takes other values"));
         }
-        for (k, (a, p)) in args.iter().zip(&f.params).enumerate() {
+        for (k, (a, p)) in args.iter().zip(params).enumerate() {
             self.expect(*a, *p, 0, &format!("argument {k}"))?;
         }
         Ok(())

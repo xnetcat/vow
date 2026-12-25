@@ -123,6 +123,8 @@ pub(crate) struct Step {
     /// The register that is added to the address in memory, and by how many bits it is shifted. None although
     /// [`Address::index`] says that there is something: nobody knows what.
     pub(crate) scaled: Option<(Reg, u8)>,
+    /// The address in memory is relative to the segment of a library.
+    pub(crate) gs: bool,
     /// A [`Flow::Branch`] that is taken if what the instruction before computed is not 0.
     pub(crate) not_zero: bool,
     pub(crate) flags: Flags,
@@ -148,6 +150,7 @@ impl Default for Step {
             sp: SpChange::Add(0),
             flow: Flow::Next,
             scaled: None,
+            gs: false,
             not_zero: false,
             flags: Flags::Keep,
             tests: false,

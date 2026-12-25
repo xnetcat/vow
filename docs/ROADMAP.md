@@ -14,8 +14,8 @@ links. The order within a part is not a schedule.
 - **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
   declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
-  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers is
-  [checked in every build](internals/validate.md). The passes before it, what single machine instructions compute, and that each load and store is in bounds are not yet.
+  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
+  [checked in every build](internals/validate.md). The passes before it, what other machine instructions compute, and that each load and store is in bounds are not yet.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
   from a definition of memory would take them out of the trusted base.
 - **Some properties of the library are only tested.** That a key in a map is found, and that
@@ -70,7 +70,11 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
+- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+  translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+  An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
+- **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.

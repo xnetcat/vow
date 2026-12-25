@@ -854,8 +854,9 @@ fn flags_of_two(op: u8) -> (Flags, bool) {
     }
 }
 
-/// Reads the instruction at the start of `bytes`, whose address is `here`.
-pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String> {
+/// Reads the instruction at the start of `bytes`, whose address is `here`. `gs`: addresses relative to that segment are
+/// those in the memory of the program.
+pub(crate) fn decode(bytes: &[u8], here: u64, gs: bool, s: &mut Step) -> Result<(), String> {
     s.clear();
     let mut d = Decoder { c: Reader { bytes, at: 0, here }, p: Bits::default(), s };
     let op = loop {
@@ -863,6 +864,7 @@ pub(crate) fn decode(bytes: &[u8], here: u64, s: &mut Step) -> Result<(), String
             0x66 => d.p.operand = true,
             0xF3 => d.p.rep = true,
             0xF2 => d.p.repne = true,
+            0x65 if gs => d.s.gs = true,
             0x64 | 0x65 => d.p.segment = true,
             0xF0 => {}
             b @ 0x40..=0x4F => {
