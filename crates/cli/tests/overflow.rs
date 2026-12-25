@@ -381,3 +381,36 @@ fn every_target_is_built() {
         }
     }
 }
+
+/// A recursion that adds a constant to its result is a loop, with a test of `n - 1` in it too, and what ends it is what ends the
+/// recursion: that test where it comes first, and else the sum.
+#[test]
+fn a_recursion_that_counts() {
+    let count = |part: &str, from: &str| {
+        let text = format!(
+            "proc f(n: i64) -> i64 {{ if n == 0 {{ 0 }} else {{ {part} + f(n - 1) }} }}\nproc main() {{ print_line(1); print_line(f({from})); }}\n"
+        );
+        files("overflow-count", &[("main.vow", &text)])
+    };
+    for (part, from, stdout, says) in [
+        ("3", "1000", "1\n3000\n", ""),
+        ("2147483648", "-9223372036854775805", "1\n", "difference"),
+        ("4000000000000000000", "2", "1\n8000000000000000000\n", ""),
+        ("4000000000000000000", "3", "1\n", "sum"),
+        ("4000000000000000000", "-9223372036854775805", "1\n", "difference"),
+        ("-1", "1000", "1\n-1000\n", ""),
+    ] {
+        let out = everywhere(&count(part, from));
+        assert_eq!(
+            (out.stdout.as_str(), out.status),
+            (stdout, Some(if says.is_empty() { 0 } else { 134 })),
+            "{part} {from}: {}",
+            out.stderr
+        );
+        assert!(out.stderr.contains(says), "{part} {from}: {}", out.stderr);
+    }
+    // Deeper than any stack.
+    let dir = count("1", "20000000");
+    let out = vow(&["run", s(&dir.path("main.vow"))]);
+    assert_eq!((out.stdout.as_str(), out.status), ("1\n20000000\n", Some(0)), "{}", out.stderr);
+}

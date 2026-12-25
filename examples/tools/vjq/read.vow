@@ -242,10 +242,10 @@ fn read.cut(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { vec.truncate(v, n, fn(x) 
 
 fn read.hash_bytes(ref s: Str, i: i64, to: i64, h: i64) -> i64 where 0 <= i decreases to - i {
   if 8 <= to && i <= to - 8 && i <= Str.len(s) - 8 {
-    let h = i64.xor(h, text.word(s, i)) * -7046029254386353131;
+    let h = i64.xor(h, text.word(s, i)) *% -7046029254386353131;
     read.hash_bytes(s, i + 8, to, i64.xor(h, i64.shr_u(h, 32)))
   } else if i < to && i < Str.len(s) {
-    let h = i64.xor(h, s[i]) * -7046029254386353131;
+    let h = i64.xor(h, s[i]) *% -7046029254386353131;
     read.hash_bytes(s, i + 1, to, i64.xor(h, i64.shr_u(h, 32)))
   } else {
     h

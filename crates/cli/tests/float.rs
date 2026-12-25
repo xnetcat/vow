@@ -38,8 +38,8 @@ import "std/float.vow";
 fn space(s: Str) -> Str {{ Str.push(s, 32, auto, auto) }}
 
 fn mix(x: i64) -> i64 {{
-  let a = (i64.xor(x, i64.shr_u(x, 30))) * -4658895280553007687;
-  let b = (i64.xor(a, i64.shr_u(a, 27))) * -7723592293110705685;
+  let a = (i64.xor(x, i64.shr_u(x, 30))) *% -4658895280553007687;
+  let b = (i64.xor(a, i64.shr_u(a, 27))) *% -7723592293110705685;
   i64.xor(b, i64.shr_u(b, 31))
 }}
 

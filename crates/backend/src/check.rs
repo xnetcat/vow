@@ -391,12 +391,12 @@ fn check_data(program: &Program) -> Result<u64, BackendError> {
     Ok(total)
 }
 
-/// Whether the data, which is in order, has a text at `at`, below 2^31: its length, and its bytes from 16 further on.
+/// Whether the data, which is in order, has a text at `at`, below 2^31: its length, not 0, and its bytes from 16 further on.
 fn is_text(program: &Program, at: i64) -> bool {
     let piece = program.data.partition_point(|(from, _)| *from <= at).checked_sub(1).map(|i| &program.data[i]);
     let Some((from, bytes)) = piece.filter(|_| (1..=i64::from(i32::MAX)).contains(&at)) else { return false };
     let Some(length) = bytes.get((at - from) as usize..).and_then(|b| b.first_chunk::<8>()) else { return false };
-    (0..=bytes.len() as i64 - 16 - (at - from)).contains(&i64::from_le_bytes(*length))
+    (1..=bytes.len() as i64 - 16 - (at - from)).contains(&i64::from_le_bytes(*length))
 }
 
 /// `I64`, `F64` or `Bool`: what crosses the host interface as a parameter.
