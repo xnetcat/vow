@@ -64,6 +64,8 @@ pub(crate) enum Kind {
         rec_arg: Option<usize>,
         /// A `const`: without parameters, and its value belongs to the program (3.7).
         constant: bool,
+        /// The instance that it is a member of.
+        member: Option<vow_core::MemberOf>,
     },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
     BuiltinFn {

@@ -109,6 +109,7 @@ fn arms_of_different_types_point_at_the_second_arm() {
         body,
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         span: sp(50),
     });

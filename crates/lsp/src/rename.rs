@@ -25,7 +25,7 @@ use vow_syntax::{Derived, Tok, DERIVE_WORDS};
 use crate::edits::Edits;
 use crate::engine::{declared, Front, Loaded, Report};
 use crate::names::{derived, Binder, Names, Role, Site, SiteKind};
-use crate::outline;
+use crate::outline::{self, Item, Kind};
 use crate::program::{children, Reference, Renaming, Target, View};
 use crate::session::{Candidate, Session, Stop, Stopped};
 
@@ -293,6 +293,9 @@ fn is_law_of(decl: &Decl, f: &str, g: &str) -> bool {
     }
     false
 }
+
+/// What the function with the body of a member has behind its name (LANGUAGE.md 5.12).
+const DEFAULT: &str = ".default";
 
 /// A program that is compared, and what the front end makes of it before the changes.
 struct Compared {
@@ -585,6 +588,18 @@ impl Session {
                     }
                 }
             }
+            // So have the functions of an instance, and those of its interface.
+            for f in p.before.iter().flat_map(|f| &f.decls).flat_map(|d| d.fns()) {
+                let after = |n: &str| renaming.globals.get(n).cloned().unwrap_or_else(|| n.to_string());
+                let now = match (&f.member, f.name.strip_suffix(DEFAULT)) {
+                    (Some(m), _) => format!("{}.{}", after(&m.of), after(&m.member)),
+                    (None, Some(m)) if renaming.globals.contains_key(m) => format!("{}{DEFAULT}", after(m)),
+                    _ => continue,
+                };
+                if *now != *f.name {
+                    renaming.globals.entry(f.name.to_string()).or_insert(now);
+                }
+            }
             for (a, b) in p.before.iter().zip(&after) {
                 if done.insert(a.file) {
                     let canon = self.engine.path(a.file).unwrap_or(Path::new(""));
@@ -786,8 +801,14 @@ fn same_file(
     file: &Path,
 ) -> Result<(), Refused> {
     let within = |d: &Decl, at: &Range<usize>| d.span().start as usize <= at.start && at.end <= d.span().end as usize;
-    for (at, _) in changed.iter().flat_map(|f| &f.edits) {
-        if !before.decls.iter().any(|d| within(d, at)) {
+    // The head of an interface or of an instance is part of no declaration that is checked.
+    let in_head = |f: &FileEdits, at: &Range<usize>| {
+        let is = |i: &&Item| matches!(i.kind, Kind::Interface | Kind::Instance) && i.span.start <= at.start && at.end <= i.span.end;
+        let wrong = |i: &Item| before.diags.iter().any(|d| i.span.contains(&(d.span.start as usize)));
+        f.names.items.iter().find(is).is_some_and(|i| !wrong(i))
+    };
+    for (f, at) in changed.iter().flat_map(|f| f.edits.iter().map(move |e| (f, &e.0))) {
+        if !before.decls.iter().any(|d| within(d, at)) && !in_head(f, at) {
             return because("there is an error in a declaration that would change; the names in it are not certain");
         }
     }

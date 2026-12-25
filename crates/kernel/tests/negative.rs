@@ -397,6 +397,7 @@ fn never_panics_on_garbage() {
             body: g.clone(),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             span: sp,
         });

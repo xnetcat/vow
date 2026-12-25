@@ -698,11 +698,17 @@ impl<'s> Reader<'s> {
     fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
-            while self.sign(",") {
+            while self.sign(",") && !self.ends_conditions() {
                 params.push(self.condition()?);
             }
         }
         Ok(())
+    }
+
+    /// Whether what follows a `where` ends here: the last condition can have a comma behind it.
+    fn ends_conditions(&self) -> bool {
+        let by = self.is_word("by") && matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Word(_), .. }));
+        self.is_sign("{") || self.is_sign(";") || self.is_word("decreases") || self.is_word("needs") || by
     }
 
     fn condition(&mut self) -> R<Param<'s>> {
@@ -787,7 +793,7 @@ impl<'s> Reader<'s> {
                 let of = self.identifier()?;
                 self.need(":")?;
                 out.push(Asked { of, interface: self.path()?.join(".") });
-                if !self.sign(",") {
+                if !self.sign(",") || self.ends_conditions() {
                     break;
                 }
             }

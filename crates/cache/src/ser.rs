@@ -18,8 +18,8 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run,
-    Sort, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, MemberOf, Motive, Mult, Name, Param,
+    RecDecl, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -183,6 +183,11 @@ impl<'b> W<'b> {
         self.term(&f.body);
         self.u8(u8::from(f.export));
         self.u8(u8::from(f.constant));
+        self.u8(u8::from(f.member.is_some()));
+        if let Some(m) = &f.member {
+            self.str(&m.of);
+            self.str(&m.member);
+        }
         self.span(f.span);
     }
 
@@ -614,8 +619,9 @@ impl<'a> Reader<'a> {
         let body = self.term()?;
         let export = self.flag()?;
         let constant = self.flag()?;
+        let member = if self.flag()? { Some(MemberOf { of: self.name()?, member: self.name()? }) } else { None };
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, body, export, constant, decreases, span })
+        Ok(FnDecl { kind, name, params, ret, body, export, constant, member, decreases, span })
     }
 
     fn decl(&mut self) -> R<Decl> {

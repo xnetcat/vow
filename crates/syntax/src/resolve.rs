@@ -133,7 +133,7 @@ pub(crate) fn resolve_items(
             Item::Group(mut members, span) => {
                 let before = diags.len();
                 for d in &mut members {
-                    open(globals, d, vis, &later, true, diags);
+                    open(globals, d, vis, &later, diags);
                 }
                 let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), None, diags);
                 let tests: Vec<_> = members.iter().filter_map(|d| tested(globals, d, vis)).collect();
@@ -169,7 +169,7 @@ pub(crate) fn resolve_items(
                 out.extend(instance(globals, &i, file, &later, diags));
             }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
-                open(globals, &mut d, vis, &later, true, diags);
+                open(globals, &mut d, vis, &later, diags);
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), None, diags);
                 globals.insert_own(own);
                 let ast::Decl::Service { name, params, ops, span } = *d else { continue };
@@ -189,7 +189,7 @@ pub(crate) fn resolve_items(
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
                 if members.is_none() {
-                    open(globals, &mut d, vis, &later, true, diags);
+                    open(globals, &mut d, vis, &later, diags);
                 }
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), members, diags);
                 // Its conditions are known as such now.
@@ -255,9 +255,9 @@ pub(crate) fn resolve_items(
 }
 
 /// Writes out what `d` asks of its types, and remembers it for calls of `d`.
-fn open(globals: &mut Globals, d: &mut ast::Decl, vis: Vis, later: &HashMap<String, bool>, laws: bool, diags: &mut Vec<Diag>) {
+fn open(globals: &mut Globals, d: &mut ast::Decl, vis: Vis, later: &HashMap<String, bool>, diags: &mut Vec<Diag>) {
     let env = interfaces::Env { globals, vis, later: &|n| later.contains_key(n) };
-    let Some((name, bounds)) = interfaces::open(d, &env, laws, diags) else { return };
+    let Some((name, bounds)) = interfaces::open(d, &env, diags) else { return };
     let bounds = Rc::new(bounds);
     if let ast::Decl::Fn { decreases: Some(_), .. } = d {
         globals.bounds.entry(unfold_name(&name)).or_insert(bounds.clone());
@@ -324,8 +324,7 @@ fn instance(globals: &mut Globals, i: &ast::Instance, file: File, later: &HashMa
     *globals.instances.entry((i.interface.name.clone(), i.of.name.clone())).or_insert(false) |= diags.len() == before;
     let before = diags.len();
     for mut m in members {
-        let laws = m.member().is_some_and(|m| m.is_law());
-        open(globals, &mut m.decl, file.vis, later, laws, diags);
+        open(globals, &mut m.decl, file.vis, later, diags);
         // Once, and not for every member.
         if diags.len() > before {
             break;
@@ -333,7 +332,16 @@ fn instance(globals: &mut Globals, i: &ast::Instance, file: File, later: &HashMa
         let ast::Decl::Fn { name, .. } = &m.decl else { continue };
         globals.members.insert(name.name.clone(), m.note.clone());
         let bounds = globals.bounds.get(&name.name).map(|b| (**b).clone()).unwrap_or_default();
-        out.extend(made(globals, m, bounds, file, diags));
+        let (name, member) = (name.name.clone(), m.member().map(|k| k.full().to_string()));
+        let mut decls = made(globals, m, bounds, file, diags);
+        for d in &mut decls {
+            if let (Decl::Fn(f), Some(member)) = (d, &member) {
+                if *f.name == *name {
+                    f.member = Some(vow_core::MemberOf { of: i.of.name.as_str().into(), member: member.as_str().into() });
+                }
+            }
+        }
+        out.extend(decls);
     }
     out
 }
@@ -570,13 +578,6 @@ impl<'a> Resolver<'a> {
                 format!("invalid declaration name: expected a name without a `_` segment, found `{}`", id.name),
             );
             false
-        } else if let Some(i) = self.globals.interface_of(&id.name).filter(|_| !self.globals.is_member(&id.name)) {
-            let message = format!(
-                "`{}` is the name of a member of an instance of `{i}`: expected another name, found that of what an `instance` declares",
-                id.name
-            );
-            self.error(codes::INSTANCE_NAME, id.span, message);
-            false
         } else if let Some(prefix) = self.globals.reserved_prefix(&id.name).filter(|_| !self.globals.is_member(&id.name)) {
             let prefix = prefix.to_string();
             self.error(
@@ -678,7 +679,7 @@ impl<'a> Resolver<'a> {
         if let Some(at) = unfold {
             self.declare_unfold(&id.name, count(n), at);
         }
-        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, constant, span })
+        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, constant, member: None, span })
     }
 
     /// Reports the first part of the value `e` of the constant `name` that is not known before the program

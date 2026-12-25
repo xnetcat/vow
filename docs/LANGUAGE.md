@@ -1228,7 +1228,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    says a condition, or any type of a proof; its own conditions stand after `where`. Each member has a parameter, because the values tell which instance is meant.
 2. **`instance I(D) { fn f(a, b) { .. } law l(a) { .. } }`** has every `fn` without a body, and only names for the parameters: their types are those of the
    interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance
-   in a note. `decreases e` may stand before a body. For a type with parameters: `instance I(Pair(A: Own, B: Own)) where A: I, B: I { .. }`, always for all types that `Pair` makes.
+   in a note. `decreases e` may stand before a body. For a type with parameters: `instance I(Pair(A: Own, B: Own)) where A: I, B: I { .. }`, always for
+   all types that `Pair` makes.
    A member may call itself for a part of a value.
 3. **`where T: I, U: J`** stands with the conditions of a `fn` or `proc`, behind the parameters; `T` is a parameter with the type `Own` or `Type`.
    Inside, `I.f(a, b)` is the function for the type of its arguments. The laws are lemmas: `auto` uses them, and `I.l(a)` calls one.
@@ -1237,12 +1238,22 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    in the file of `D` (`E1124`). So who sees both sees the instance too, no import changes which one it is, and a second order for a type
    is a type of its own or an argument (6). The name of the type decides: `I.f` for a `Pair(i64, Str)` is `Pair.I.f`, with what this asks for `i64` and `Str`.
    Nothing is searched or tried and given up. A refinement type (5.11) is a type of its own here; another name of a type is not.
+   When the arguments of a call have two types with an instance each, as a `Month` and an `i64` can, the call says which it means:
+   `least(Month, m, 2)`. The order of the arguments never decides (`E1127`).
 5. **Functions as arguments.** `where T: Rank` stands for parameters right behind `T`, one for each member, and an instance for a function for each,
-   with the names `T.Rank.le` and `Seat.Rank.le`. So neither checker has a rule for interfaces, and both check every
-   law of every instance. `vow expand` lists the parameters and what each call takes. When the program runs nothing is looked up or passed (9.2): `least` for `i64` is the same machine code as a function
-   with `<=` in it. Types in types repeat what they ask for, so the terms of the checker for `L(L(L(T)))` grow with the depth.
+   with the names `T.Rank.le` and `Seat.Rank.le`. Both checkers check every law of every instance like any other function. What makes a function the
+   one of an instance is a record in its declaration, which only `instance` writes: a `fn Seat.Rank.le` is none. `vow expand` lists the parameters and
+   what each call takes. When the program runs nothing is looked up or passed (9.2): `least` for `i64` is the same machine code as a function
+   with `<=` in it.
+   A law of a type with parameters that asks for laws itself is passed in short: the function, the parameters of its type, `_` and the
+   names of the members it rests on. It stands for the call with all arguments, which each checker writes out and checks once for each type.
+   Two of them are the same proof when the function and the parameters are the same.
+   The work for a type in a type grows with the depth. With one function and any number of laws 24 levels are no problem. Each further function
+   that the others of the instance use for the same part multiplies it at each level: with two, about ten levels are checked. Beyond that `E2038` names the
+   interface, the type and the depth. A type of its own around an inner one, with its own instance, starts from the beginning.
 6. **By hand.** A call that gives all arguments, those for the members too, takes another order: `least(i64, ge, trans, total, refl, a, b)`. Its laws are
-   checked in the same way. Without `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
+   checked in the same way. The function of another instance cannot stand there: it is for its own type and member only (`E1128`, `E2661`). Without
+   `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
 
 `interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
 
@@ -2138,7 +2149,8 @@ a refinement type or out of it (5.11), the text says nothing. The comparison loo
 is the same and both checkers check the types.
 
 What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.12), are compared with the types that the
-interface says. So a law that was checked is the law in the file. Which instance a call takes is not shown by the text; the types say it, and both checkers check these.
+interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, and is compared, too. If that type
+has to be computed, the statement is listed as not compared. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
 
 The language server and the playground do not make this comparison.
 
@@ -2526,7 +2538,7 @@ code is missing here):
 | `E1124` | An instance that is neither in the file of its interface nor in that of its type |
 | `E1125` | A second instance of an interface for a type |
 | `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit |
-| `E1127` | A declaration with the name of a member of an instance |
+| `E1127` | A call whose arguments have different types, each with its own instance of the interface that the call needs |
 | `E1128` | A type without the instance that a call needs |
 | `E1129` | `instance .. by derive` for an interface of which nothing says how to derive it |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
@@ -2645,6 +2657,7 @@ code is missing here):
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
 | `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
+| `E2661` | An argument for a member of an interface that is not the one of the type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |

@@ -35,6 +35,7 @@ fn func_raw(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl
         body,
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         span: Span::NONE,
     })

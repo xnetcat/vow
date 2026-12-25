@@ -131,7 +131,16 @@ pub struct FnDecl {
     /// `decreases m`, in scope of the parameters; only on a `Total` function
     /// (LANGUAGE.md 8.1).
     pub decreases: Option<TermRef>,
+    /// The instance that it is a member of (LANGUAGE.md 5.12). Only this makes it one, whatever its name is.
+    pub member: Option<MemberOf>,
     pub span: Span,
+}
+
+/// That a function is `member`, such as `Ord.le`, of the instance for the type `of`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MemberOf {
+    pub of: Name,
+    pub member: Name,
 }
 
 /// `rec { .. }`: procs whose bodies may call every member of the group. Their signatures may

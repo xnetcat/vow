@@ -107,8 +107,19 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    vec![Diag::new(E_GAVE_UP, span, msg)]
+    let mut d = Diag::new(E_GAVE_UP, span, msg);
+    let (deep, interface, of) = &*budget.nested.borrow();
+    if *deep >= NESTED {
+        d = d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
+            "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
+                .to_string(),
+        );
+    }
+    vec![d]
 }
+
+/// From how many types in each other on an instance is worth a word when the steps run out.
+const NESTED: usize = 4;
 
 fn redeclared(name: &str, span: Span) -> Diag {
     Diag::new(E_REDECLARED, span, format!("`{name}` is already declared"))
@@ -365,6 +376,12 @@ impl Env {
     /// the budget ran out is ever registered.
     pub fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         stack::on_big_stack(|| self.check_decl_here(decl))
+    }
+
+    /// How many steps the last declaration took, for tests.
+    #[doc(hidden)]
+    pub fn steps(&self) -> u64 {
+        self.budget.used()
     }
 
     fn check_decl_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {

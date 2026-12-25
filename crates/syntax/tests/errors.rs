@@ -633,9 +633,7 @@ fn instance_errors() {
     e("E1126", "instance Rank(S) { fn le(a) { true } }");
     e("E1126", "instance Rank(S) { fn le(a, b) { true } fn le(a, b) { false } }");
     e("E1126", "interface Same(T: Own) where T: Rank { fn eq(ref a: T, ref b: T) -> Bool; } instance Same(S) { fn eq(a, b) { true } }");
-    // Nothing else has the name of a member, and nothing declares one by hand.
-    e("E1127", "fn S.Rank.le(a: S, b: S) -> Bool { false }");
-    e("E1127", "axiom i64.Rank.le_total: (a: i64) -> i64;");
+    e("E1120", "interface Named(T: Own) { fn f(ref _: T, y: i64) -> i64; }");
     e("E1129", "instance Rank(S) by derive");
 }
 
@@ -763,6 +761,10 @@ fn every_code_is_exercised() {
     property_errors();
     group_errors();
     short_form_errors();
+    interface_errors();
+    bound_errors();
+    an_instance_far_from_both();
+    instance_errors();
     service_errors();
     service_syntax_and_name_errors();
     // Its places are tested in `tests/hoist.rs`.

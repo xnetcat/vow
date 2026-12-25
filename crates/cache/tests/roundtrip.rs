@@ -146,6 +146,7 @@ fn every_decl_and_term_shape_by_hand() {
             body: t.clone(),
             export,
             constant: name == "constant",
+            member: None,
             decreases,
             span: BASE,
         })
@@ -179,6 +180,7 @@ fn every_decl_and_term_shape_by_hand() {
             body: t.clone(),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             span: BASE,
         }),
@@ -361,7 +363,8 @@ impl Rng {
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
         let constant = self.below(2) == 0;
-        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, decreases, span: BASE }
+        let member = (self.below(4) == 0).then(|| vow_core::MemberOf { of: self.name(), member: self.name() });
+        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, member, decreases, span: BASE }
     }
 
     fn decl(&mut self) -> Decl {
@@ -468,6 +471,7 @@ fn deep_fn(n: usize) -> Decl {
         body: deep(n),
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         span: BASE,
     })

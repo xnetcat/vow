@@ -9,15 +9,32 @@
 //!
 //! Nothing found here is believed: the term is checked against the type of its parameter like
 //! one from the source.
+//!
+//! What makes a function a member is its declaration ([`vow_core::FnDecl::member`]), which only an
+//! `instance` gives it. Its name alone says nothing: `A.B.C.m` can be a member of `B.C(A)` and of `C(A.B)`.
+//!
+//! A law of an instance that asks for laws itself is not written out as an argument. Each law of a pair
+//! needs all laws of both halves, so for pairs of pairs that would double with each level. The argument is
+//! `P.Ord.total(A, B)` instead, a [`Term::Field`] with the name of the member behind it: the function
+//! with the parameters of the type alone. It stands for the whole call, and that is what is checked
+//! ([`Checker::instance_law`]), once for each type. Behind the parameters, after a [`Term::LeftOut`], are the names of
+//! all members that the call has in it, so that what depends on them can be read from the term.
+
+use std::rc::Rc;
 
 use vow_core::{Decl, Diag, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
-use crate::globals::Kind;
+use crate::globals::{Globals, Kind};
+use crate::hash::term_bytes;
+use crate::pretty::render;
 use crate::short::left_out;
-use crate::term_util::{mk, spine, walk};
-use crate::value::{vbad, Head, Val, V};
+use crate::term_util::{mk, spine, unshift, walk};
+use crate::value::{vbad, Ev, Head, Val, V};
+
+/// How many characters of a type are shown when the steps run out.
+const MOST_SHOWN: usize = 60;
 
 /// The member that `t` is a mark for.
 pub(crate) fn mark(t: &Term) -> Option<&Name> {
@@ -33,9 +50,130 @@ pub(crate) fn about(args: &[(&TermRef, Span)], i: usize) -> Option<usize> {
     (0..i).rev().find(|k| args.get(*k).is_some_and(|(a, _)| mark(a).is_none()))
 }
 
+/// Whether the field `name` is the member of an interface: no program can write a dot in one.
+pub(crate) fn is_member_name(name: &str) -> bool {
+    name.contains('.')
+}
+
+/// The member that a parameter with this name is for. Only the parser makes a name with a dot.
+pub(crate) fn asked(name: &str) -> Option<&str> {
+    name.split_once('.').filter(|(of, _)| !of.starts_with('%')).map(|(_, m)| m)
+}
+
+/// The member that the parameter `name` behind the type parameter `of` is for. The operation of a service is a
+/// parameter with a dot in its name, too, but behind no parameter with the name of the service.
+pub(crate) fn asked_of<'n>(name: &'n str, of: &str) -> Option<&'n str> {
+    name.strip_prefix(of)?.strip_prefix('.')
+}
+
+/// The member `member` of the instance for the type `of`: its name in the program.
+pub(crate) fn instance(g: &Globals, of: &str, member: &str) -> Option<Name> {
+    let name = format!("{of}.{member}");
+    let decl = g.get(&*name)?.decl.as_deref()?;
+    let f = decl.fns().find(|f| *f.name == *name)?;
+    f.member.as_ref().is_some_and(|m| *m.of == *of && *m.member == *member).then(|| f.name.clone())
+}
+
+/// Whether the global `name` is a member of an instance.
+pub(crate) fn is_member(g: &Globals, name: &str) -> bool {
+    let decl = g.get(name).and_then(|g| g.decl.as_deref());
+    decl.is_some_and(|d| d.fns().any(|f| *f.name == *name && f.member.is_some()))
+}
+
+/// The function, the member and the parameters of the type that `t` has, when it is a law as the module comment says.
+fn short_law(t: &Term) -> Option<(&Name, &Name, Vec<&TermRef>)> {
+    let Term::Field { scrut, field, .. } = t else { return None };
+    let (Term::Global { name, .. }, args) = spine(scrut) else { return None };
+    is_member_name(field)
+        .then(|| (name, field, args.into_iter().map(|(a, _)| a).take_while(|a| !matches!(***a, Term::LeftOut { .. })).collect()))
+}
+
+/// A law as a value. Two are the same proof when they are the same law for the same type.
+pub(crate) struct Law {
+    pub name: Name,
+    pub member: Name,
+    pub args: Vec<V>,
+}
+
+impl Ev<'_> {
+    pub(crate) fn law(&self, env: &[V], t: &Term) -> V {
+        let Some((name, member, args)) = short_law(t) else { return vbad() };
+        let args = args.into_iter().map(|a| self.eval(env, a)).collect();
+        Rc::new(Val::Neu(Head::Law(Rc::new(Law { name: name.clone(), member: member.clone(), args })), Vec::new()))
+    }
+
+    /// `law` as a term, where `args` are those of its type.
+    pub(crate) fn written_law(&self, law: &Law, args: Vec<TermRef>, span: Span) -> TermRef {
+        let mut names = Vec::new();
+        self.rests_on(&law.name, &law.args, &mut Vec::new(), &mut names);
+        names.sort();
+        let app = |fun, arg| mk(Term::App { fun, arg, span });
+        let scrut = args.into_iter().fold(mk(Term::Global { name: law.name.clone(), span }), app);
+        let scrut = app(scrut, mk(Term::LeftOut { span }));
+        let scrut = names.into_iter().map(|name| mk(Term::Global { name, span })).fold(scrut, app);
+        mk(Term::Field { scrut, field: law.member.clone(), span })
+    }
+
+    /// Adds the members that the function `name` of an instance gets when the parameters of its type are `args`, and
+    /// those that these get. `seen` are the types and members that were looked at.
+    fn rests_on(&self, name: &str, args: &[V], seen: &mut Vec<(V, Name)>, out: &mut Vec<Name>) {
+        let Some(f) = self.g.get(name).and_then(|g| g.decl.as_deref()).and_then(|d| d.fns().find(|f| *f.name == *name)) else { return };
+        let (mut args, mut last) = (args.iter(), None);
+        for p in &f.params {
+            let Some((member, of)) = asked(&p.name).zip(last) else {
+                last = args.next();
+                if last.is_none() {
+                    return;
+                }
+                continue;
+            };
+            let Val::Neu(Head::Global(d), sp) = &**of else { continue };
+            self.budget.charge(1 + seen.len() as u64);
+            if self.budget.spent() || seen.iter().any(|(v, m)| Rc::ptr_eq(v, of) && **m == *member) {
+                continue;
+            }
+            seen.push((V::clone(of), member.into()));
+            let Some(member) = instance(self.g, d, member) else { continue };
+            self.rests_on(&member, sp, seen, out);
+            if !out.contains(&member) {
+                out.push(member);
+            }
+        }
+    }
+}
+
+/// The types of the laws that were checked, by what they are and where: a law is the argument of every function on
+/// the way to a nested type, and has the same type each time.
+#[derive(Default)]
+pub(crate) struct Laws {
+    /// By the bytes of the law and, unless it mentions no variable, the value of the innermost one at that place, which is
+    /// another one in each scope.
+    known: std::collections::HashMap<(Vec<u8>, usize), (Option<V>, V)>,
+}
+
 impl Checker<'_> {
-    /// The member `member` of the instance for the type `ty`, as a term that leaves nothing out.
-    pub(crate) fn member(&mut self, ctx: &Ctx, ty: &V, member: &str, span: Span) -> R<TermRef> {
+    /// The member `member` of the instance for the type `ty`, as a term that leaves nothing out. As an argument `for_proof`
+    /// a law is in its short form.
+    pub(crate) fn member(&mut self, ctx: &Ctx, ty: &V, member: &str, for_proof: bool, span: Span) -> R<TermRef> {
+        let deep = self.nested(ty);
+        if deep > self.ev.budget.nested.borrow().0 {
+            let shown = self.show(ctx, ty);
+            let short = shown.char_indices().nth(MOST_SHOWN).map_or_else(|| shown.clone(), |(end, _)| format!("{}..", &shown[..end]));
+            *self.ev.budget.nested.borrow_mut() = (deep, member.rsplit_once('.').map_or(member, |(i, _)| i).to_string(), short);
+        }
+        self.member_of(ctx, ty, member, for_proof, span)
+    }
+
+    /// How many types are in each other in `ty`.
+    fn nested(&self, ty: &V) -> usize {
+        self.ev.budget.charge(1);
+        match &**ty {
+            Val::Neu(Head::Global(_), sp) if !self.ev.budget.spent() => sp.iter().map(|a| self.nested(a) + 1).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn member_of(&mut self, ctx: &Ctx, ty: &V, member: &str, for_proof: bool, span: Span) -> R<TermRef> {
         match &**ty {
             Val::Neu(Head::Var(l), sp) if sp.is_empty() => {
                 let Some(of) = ctx.names.get(*l) else { return Err(()) };
@@ -47,33 +185,137 @@ impl Checker<'_> {
                 }
             }
             Val::Neu(Head::Global(d), sp) if self.ev.g.get(d).is_some_and(|g| matches!(g.kind, Kind::Data { .. } | Kind::Opaque)) => {
-                let name = format!("{d}.{member}");
-                if let Some(g) = self.ev.g.get(&*name) {
-                    let mut rest = g.ty.clone();
-                    let mut t = mk(Term::Global { name: name.as_str().into(), span });
-                    let (mut given, mut last) = (sp.iter(), None);
-                    while let Val::Pi(_, p, _, c) = &*rest {
-                        let (arg, v) = match (p.split_once('.'), &last) {
-                            (Some((_, asked)), Some(of)) => {
-                                let of: V = V::clone(of);
-                                (self.member(ctx, &of, asked, span)?, vbad())
-                            }
-                            _ => {
-                                let Some(a) = given.next() else { break };
-                                last = Some(a.clone());
-                                (self.quote(ctx, a, span)?, a.clone())
-                            }
-                        };
-                        t = mk(Term::App { fun: t, arg, span });
-                        let next = self.ev.inst(c, v);
-                        rest = next;
+                if let Some(name) = instance(self.ev.g, d, member) {
+                    let of_laws = self.ev.g.get(&name).and_then(|g| g.decl.as_deref()).is_some_and(|d| {
+                        d.fns().any(|f| f.name == name && f.params.iter().any(|p| p.mult == Mult::Ghost && asked(&p.name).is_some()))
+                    });
+                    if for_proof && of_laws {
+                        let args = sp.iter().map(|a| self.quote(ctx, a, span)).collect::<R<Vec<_>>>()?;
+                        return Ok(self.ev.written_law(&Law { name, member: member.into(), args: sp.clone() }, args, span));
                     }
-                    return Ok(t);
+                    return self.whole(ctx, &name, sp, span);
                 }
             }
             _ => {}
         }
         self.no_instance(ctx, ty, member, span)
+    }
+
+    /// The function `name` of an instance with the parameters `args` of its type and all members it asks for.
+    fn whole(&mut self, ctx: &Ctx, name: &Name, args: &[V], span: Span) -> R<TermRef> {
+        let Some(g) = self.ev.g.get(name) else { return Err(()) };
+        let mut rest = g.ty.clone();
+        let mut t = mk(Term::Global { name: name.clone(), span });
+        let (mut given, mut last) = (args.iter(), None);
+        while let Val::Pi(m, p, _, c) = &*rest {
+            let (arg, v) = match (asked(p), &last) {
+                (Some(member), Some(of)) => {
+                    let of: V = V::clone(of);
+                    (self.member_of(ctx, &of, member, *m == Mult::Ghost, span)?, vbad())
+                }
+                _ => {
+                    let Some(a) = given.next() else { break };
+                    last = Some(a.clone());
+                    (self.quote(ctx, a, span)?, a.clone())
+                }
+            };
+            t = mk(Term::App { fun: t, arg, span });
+            let next = self.ev.inst(c, v);
+            rest = next;
+        }
+        Ok(t)
+    }
+
+    /// The law `t` in its short form: checks the call that it stands for, whose type is its type.
+    pub(crate) fn instance_law(&mut self, ctx: &mut Ctx, t: &Term) -> R<(TermRef, V)> {
+        let span = t.span();
+        let unknown = |me: &mut Self| me.err(E_NO_INSTANCE, span, "this is no law of an instance");
+        let Some((name, member, args)) = short_law(t) else { return unknown(self) };
+        let is_it = member.rsplit_once('.').is_some()
+            && name.strip_suffix(&**member).and_then(|d| d.strip_suffix('.')).is_some_and(|d| instance(self.ev.g, d, member).is_some());
+        if !is_it {
+            return unknown(self);
+        }
+        let closed = args.iter().all(|a| {
+            let mut free = false;
+            walk(a, 0, &mut |t, k| free |= matches!(t, Term::Var { idx, .. } if *idx as usize >= k as usize));
+            !free
+        });
+        let at = if closed { None } else { ctx.env.last().cloned() };
+        let key = (term_bytes(t), at.as_ref().map_or(0, |v| Rc::as_ptr(v) as usize));
+        self.ev.budget.charge(1 + key.0.len() as u64 / 16);
+        if let Some((_, ty)) = self.laws.known.get(&key) {
+            return Ok((mk(t.clone()), ty.clone()));
+        }
+        let given = args.len();
+        let args: Vec<V> = args.into_iter().map(|a| self.eval(ctx, a)).collect();
+        let call = self.whole(ctx, name, &args, span)?;
+        // Each parameter of the type once, and the names that belong to it.
+        let own = self
+            .ev
+            .g
+            .get(name)
+            .and_then(|g| g.decl.as_deref())
+            .and_then(|d| d.fns().find(|f| f.name == *name))
+            .map_or(0, |f| f.params.iter().take(spine(&call).1.len()).filter(|p| asked(&p.name).is_none()).count());
+        let Some(quoted) = args.iter().map(|a| self.quote(ctx, a, span)).collect::<R<Vec<_>>>().ok().filter(|_| own == given) else {
+            return unknown(self);
+        };
+        let written = self.ev.written_law(&Law { name: name.clone(), member: member.clone(), args }, quoted, span);
+        let (_, ty) = self.infer_call(ctx, &call, Vec::new(), Mode::Ghost, Pos::Other)?;
+        self.laws.known.insert(key, (at, ty.clone()));
+        Ok((written, ty))
+    }
+
+    /// Refuses `a`, the argument for the member `member` of the type `of`, when it is a function of an instance or a
+    /// parameter for a member, but not this one. Any other function is an order that the program gives by hand.
+    pub(crate) fn stands_for_member(&mut self, ctx: &Ctx, a: &TermRef, of: &V, member: &str) -> R<()> {
+        let given = without_eta(a);
+        let wrong = |me: &mut Self| {
+            let (shown, given) = (me.show(ctx, of), render(&given, &ctx.names));
+            let d = Diag::new(E_NO_INSTANCE, a.span(), format!("`{given}` is not `{member}` of `{shown}`"))
+                .note(format!("hint: what an instance has is for its own type only; leave the argument out, or give a function of your own for `{member}`"));
+            me.diags.push(d);
+            Err(())
+        };
+        if let Term::Var { idx, .. } = &*given {
+            let is_member = |l: &usize| {
+                let of = (0..*l).rev().find(|k| asked(&ctx.names[*k]).is_none());
+                of.is_some_and(|k| asked_of(&ctx.names[*l], &ctx.names[k]).is_some())
+            };
+            let level = ctx.depth().checked_sub(*idx as usize + 1).filter(is_member);
+            let Some(level) = level else { return Ok(()) };
+            let its = match &**of {
+                Val::Neu(Head::Var(t), sp) if sp.is_empty() => {
+                    let name = format!("{}.{member}", ctx.names.get(*t).map_or("", |n| &**n));
+                    (*t + 1..ctx.depth()).take_while(|k| ctx.names[*k].contains('.')).find(|k| *ctx.names[*k] == *name)
+                }
+                _ => None,
+            };
+            return if its == Some(level) { Ok(()) } else { wrong(self) };
+        }
+        let (name, own) = if let Some((name, m, args)) = short_law(&given) {
+            if **m != *member {
+                return wrong(self);
+            }
+            (name.clone(), args.into_iter().cloned().collect::<Vec<_>>())
+        } else {
+            let (Term::Global { name, .. }, args) = spine(&given) else { return Ok(()) };
+            let f = self.ev.g.get(name).and_then(|g| g.decl.as_deref()).and_then(|d| d.fns().find(|f| f.name == *name));
+            let Some(f) = f.filter(|f| f.member.is_some()) else { return Ok(()) };
+            (name.clone(), f.params.iter().zip(args).filter(|(p, _)| asked(&p.name).is_none()).map(|(_, (a, _))| a.clone()).collect())
+        };
+        let Val::Neu(Head::Global(d), sp) = &**of else { return wrong(self) };
+        if instance(self.ev.g, d, member).as_ref() != Some(&name) || own.len() != sp.len() {
+            return wrong(self);
+        }
+        for (x, y) in own.iter().zip(sp) {
+            let x = self.eval(ctx, x);
+            if !self.ev.conv(ctx.depth(), &x, y) {
+                return wrong(self);
+            }
+        }
+        Ok(())
     }
 
     /// Whether the last of the `marks` members behind the first parameter of `ty` is a proof.
@@ -132,18 +374,33 @@ impl Checker<'_> {
         }
         let (of, ready) = if left_out(&args) > 0 {
             let fty = g.ty.clone();
-            let mut found = self.follow(ctx, (head, &fty), &args, goal, std::mem::take(given), mode)?.into_iter();
+            let mut found = self.follow(ctx, (head, &fty), &args, goal, std::mem::take(given), mode)?.0.into_iter();
             let Some(of) = found.next() else { return Err(()) };
             (of, found.skip(marks).map(Some).collect())
         } else {
             (self.infer(ctx, args[0].0, Mode::Ghost, Pos::Other)?.0, Vec::new())
         };
         let ty = self.eval(ctx, &of);
-        let f = self.member(ctx, &ty, name, *span)?;
+        let f = self.member(ctx, &ty, name, false, *span)?;
         let own = spine(&f).1.len();
         let call = args.iter().skip(1 + marks).fold(f, |fun, (arg, span)| mk(Term::App { fun, arg: (*arg).clone(), span: *span }));
         Ok(Some((call, std::iter::repeat_n(None, own).chain(ready).collect())))
     }
+}
+
+/// `fn(x, y) => f(x, y)` as `f`.
+fn without_eta(t: &TermRef) -> TermRef {
+    let (mut n, mut body) = (0, t);
+    while let Term::Lam { body: b, .. } = &**body {
+        (n, body) = (n + 1, b);
+    }
+    for i in 0..n {
+        match &**body {
+            Term::App { fun, arg, .. } if matches!(**arg, Term::Var { idx, .. } if idx == i) => body = fun,
+            _ => return t.clone(),
+        }
+    }
+    unshift(body, n).unwrap_or_else(|()| t.clone())
 }
 
 /// Whether `decl`, a declaration of the parser, asks for a member of an instance or is a function that

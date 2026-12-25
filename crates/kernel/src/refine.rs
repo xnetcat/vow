@@ -115,6 +115,9 @@ impl Checker<'_> {
         }
         let pairs = (0..from.len()).flat_map(|i| (0..to.len()).map(move |j| (i, j)));
         let (i, j) = pairs.filter(|(i, j)| self.conv(ctx, &from[*i], &to[*j])).min_by_key(|(i, j)| i + j)?;
+        if i + j > 0 {
+            self.converted.push((t.span(), ty.clone()));
+        }
         if i == 0 && j > 0 {
             self.find(t.span(), Slot::Refines, |me| {
                 let types = to[..j].iter().filter_map(|ty| me.data_type(ty));

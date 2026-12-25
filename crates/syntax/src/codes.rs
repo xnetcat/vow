@@ -166,8 +166,6 @@ pub const INSTANCE_PLACE: &str = "E1124";
 pub const INSTANCE_TWICE: &str = "E1125";
 /// An instance that lacks a function, or that has a member which does not fit its interface.
 pub const INSTANCE_MEMBER: &str = "E1126";
-/// A declaration with the name of a member of an instance.
-pub const INSTANCE_NAME: &str = "E1127";
 /// `by derive` for an interface of which nothing says how.
 pub const INSTANCE_DERIVE: &str = "E1129";
 
@@ -247,6 +245,5 @@ pub const ALL: &[(&str, &str)] = &[
     (INSTANCE_PLACE, "an instance that is neither in the file of its interface nor in that of its type"),
     (INSTANCE_TWICE, "a second instance of an interface for a type"),
     (INSTANCE_MEMBER, "an instance that lacks a function or an instance that its interface asks for, or has a member that does not fit"),
-    (INSTANCE_NAME, "a declaration with the name of a member of an instance"),
     (INSTANCE_DERIVE, "`instance .. by derive` for an interface of which nothing says how to derive it"),
 ];

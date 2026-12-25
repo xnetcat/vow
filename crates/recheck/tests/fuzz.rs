@@ -276,6 +276,25 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
             let other = r.pick(&p.groups[g])?.clone();
             (other != *name).then(|| mk(Term::Global { name: other, span: *span }))
         }),
+        // The function of an instance for that of another type or for another member.
+        "other-member" => {
+            at_random_node(rng, d, &|t| matches!(t, Term::Global { name, .. } if name.matches('.').count() > 1), &mut |r, t| {
+                let Term::Global { name, span } = &**t else { return None };
+                let alike: Vec<&Name> = p.groups[2].iter().filter(|n| n.matches('.').count() > 1 && *n != name).collect();
+                let other = (*r.pick(&alike)?).clone();
+                Some(mk(Term::Global { name: other, span: *span }))
+            })
+        }
+        "other-law" => at_random_node(rng, d, &|t| matches!(t, Term::Field { .. }), &mut |r, t| {
+            let Term::Field { scrut, field, span } = &**t else { return None };
+            if r.below(2) == 0 {
+                let Term::App { fun, .. } = &**scrut else { return None };
+                return Some(mk(Term::Field { scrut: fun.clone(), field: field.clone(), span: *span }));
+            }
+            let fields: Vec<&Name> =
+                p.subterms.iter().filter_map(|t| if let Term::Field { field, .. } = &**t { Some(field) } else { None }).collect();
+            Some(mk(Term::Field { scrut: scrut.clone(), field: (*r.pick(&fields)?).clone(), span: *span }))
+        }),
         "alter-motive" => {
             let pool = &p.subterms;
             at_random_node(rng, d, &|t| matches!(t, Term::Match { motive: Some(_), .. }), &mut |r, t| {
@@ -508,7 +527,11 @@ fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
 
 /// Runs `n` mutants (spread over the corpus) with `seed`.
 fn campaign(n: usize, seed: u64) -> Report {
-    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.retry).collect();
+    campaign_with(corpus().into_iter().filter(|p| p.retry).collect(), OPS, n, seed)
+}
+
+/// Runs `n` mutants of `programs`, each made by one of `ops`.
+fn campaign_with(programs: Vec<Program>, ops: &'static [&'static str], n: usize, seed: u64) -> Report {
     let elaborated: Vec<(String, Vec<Decl>)> = vow_kernel::with_big_stack(|| {
         // Elaborating needs the kernel; the result is moved back as plain data.
         Carry(programs.iter().filter_map(elaborate).map(|e| (e.name, e.decls)).collect::<Vec<_>>())
@@ -540,7 +563,7 @@ fn campaign(n: usize, seed: u64) -> Report {
                     if rep.mutants >= n {
                         break 'all;
                     }
-                    let op = OPS[rng.below(OPS.len())];
+                    let op = ops[rng.below(ops.len())];
                     let Some(m) = mutate(&mut rng, d, &p, op) else { continue };
                     made += 1;
                     id += 1;
@@ -656,6 +679,18 @@ fn fuzz_short() {
     let rep = campaign(3_000, 0x5EED_0001);
     print(&rep);
     assert!(rep.mutants >= 2_900, "too few mutants: {}", rep.mutants);
+    let bad = unexplained(&rep);
+    assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
+}
+
+/// Interfaces are a small part of the corpus: random changes to what was checked for them alone.
+#[test]
+fn fuzz_interfaces() {
+    const OPS_HERE: &[&str] =
+        &["replace-subterm", "swap-args", "change-global", "other-member", "other-member", "other-law", "change-mult"];
+    let programs = corpus().into_iter().filter(|p| p.name == "std" || p.name.ends_with("programs/interfaces.vow")).collect();
+    let rep = campaign_with(programs, OPS_HERE, 4_000, 0x5EED_0002);
+    print(&rep);
     let bad = unexplained(&rep);
     assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
 }

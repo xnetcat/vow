@@ -175,6 +175,8 @@ pub struct Names {
     pub given: Vec<Range<usize>>,
     /// The service and the module of each `provide S = m`: its operations are `m.op`.
     pub provided: Vec<(String, String)>,
+    /// The interface and the type of each `instance I(D)`: its members are `D.I.m`.
+    pub instances: Vec<(String, String)>,
     /// The paths of the imports and their bytes, with the quotes.
     pub imports: Vec<(String, Range<usize>)>,
     /// The names that a last arm gives to the whole value.
@@ -206,6 +208,7 @@ impl Names {
             services: Vec::new(),
             given: Vec::new(),
             provided: Vec::new(),
+            instances: Vec::new(),
             imports: Vec::new(),
             declared: HashMap::new(),
             tokens: Vec::new(),
@@ -526,7 +529,11 @@ impl Scan<'_> {
             let owner = self.unhidden_name();
             // `(D(T: Own))`.
             self.eat(&Tok::LParen);
+            let before = self.out.uses.len();
             self.path(UseKind::Path { variable: None });
+            if let Some(of) = self.out.uses.get(before) {
+                self.out.instances.push((owner.clone(), of.path.clone()));
+            }
             if self.tok() == &Tok::LParen {
                 self.params(Role::Parameter, false);
             }

@@ -265,12 +265,6 @@ impl Globals {
         self.members.get(name)?.as_deref()
     }
 
-    /// The interface whose instances have functions named like `name`.
-    pub(crate) fn interface_of<'n>(&self, name: &'n str) -> Option<&'n str> {
-        let (rest, member) = name.rsplit_once('.')?;
-        rest.match_indices('.').map(|(i, _)| &rest[i + 1..]).find(|i| self.interfaces.get(*i).is_some_and(|x| x.has(i, member)))
-    }
-
     /// Records what calls of `name` may leave out, unless something is known already.
     /// The names of the parameters of the global `name`, if it is visible from the file of `vis`.
     pub(crate) fn names(&self, name: &str, vis: Vis) -> Option<Names> {
@@ -289,7 +283,8 @@ impl Globals {
     }
 
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
-        if implied.says_something() {
+        // Where a function asks for members, the number of its parameters tells a call that gives these from one that does not.
+        if implied.says_something() || self.bounds.contains_key(&name) {
             self.implied.entry(name).or_insert(implied);
         }
     }

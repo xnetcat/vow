@@ -125,6 +125,7 @@ impl<'s> Statements<'s> {
                         Some((of, op)) => look(of, f.span, &|l, _| l.real(f, of, op)),
                         None => look(&f.name, f.span, &|l, s| match self.made(&f.name).filter(|_| !self.all.contains_key(&*f.name)) {
                             Some((made, _)) => l.made(f, &made),
+                            None if f.member.is_some() => Err("the instance it is a member of".into()),
                             None => l.function(f, s),
                         }),
                     }
@@ -390,7 +391,7 @@ where
         for w in own {
             let Some(c) = core.next() else { return Err(format!("the parameter `{}`", w.name)) };
             self.param(w, c)?;
-            self.hidden((w.name, self.depth - 1), &asks, true, &mut core)?;
+            self.hidden((w.name, self.depth - 1), &asks, &mut core)?;
         }
         // The result does not depend on what is needed: it is compared in the scope that it is written in.
         let mut services = core;

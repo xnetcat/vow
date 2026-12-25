@@ -146,6 +146,9 @@ pub fn words(view: &View) -> Vec<Word> {
                             out.extend((n > 1).then(|| (u.parts[0].start..u.parts[n - 2].end, Kind::Module, false)));
                             out.push((u.parts[n - 1].clone(), Kind::Variable, false));
                             out.extend(u.parts[n..].iter().map(|p| (p.clone(), Kind::Field, false)));
+                        } else if view.of_instance(view.root, &u.path).is_some() {
+                            out.extend(before(Kind::Type));
+                            out.push((u.parts[last].clone(), Kind::Function, false));
                         } else if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
                         }

@@ -219,7 +219,7 @@ impl Env<'_> {
     }
 
     /// Takes the conditions `T: Name` out of `params` and puts the parameters that they stand for behind each `T`.
-    fn open(&self, params: &mut Vec<Param>, laws: bool, diags: &mut Vec<Diag>) -> Bounds {
+    fn open(&self, params: &mut Vec<Param>, diags: &mut Vec<Diag>) -> Bounds {
         let mut found: Vec<(Ident, Ident)> = Vec::new();
         let mut keep = Vec::new();
         for p in std::mem::take(params) {
@@ -265,7 +265,7 @@ impl Env<'_> {
                     );
                     continue;
                 }
-                for m in interface.members.iter().filter(|m| laws || !m.law) {
+                for m in &interface.members {
                     let hidden = format!("{}.{}", ident.name, m.full);
                     if names.contains(&hidden) {
                         continue;
@@ -307,11 +307,11 @@ fn no_type_parameter(of: &Ident) -> Diag {
     Diag::new(codes::BOUND, of.span, message)
 }
 
-/// Writes out what `d` asks of its types. `laws` says whether a function gets their laws, too.
-pub(crate) fn open(d: &mut Decl, env: &Env, laws: bool, diags: &mut Vec<Diag>) -> Option<(String, Bounds)> {
+/// Writes out what `d` asks of its types.
+pub(crate) fn open(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Option<(String, Bounds)> {
     match d {
         Decl::Fn { name, params, .. } => {
-            let bounds = env.open(params, laws, diags);
+            let bounds = env.open(params, diags);
             return (bounds.len() > 0).then(|| (name.name.clone(), bounds));
         }
         Decl::Data { params, ctors, .. } => ctors.iter_mut().for_each(|c| env.refuse(&mut c.fields, params, diags)),
@@ -466,6 +466,10 @@ pub(crate) fn declare(
             );
             diags.push(d.note("hint: a value of the type is a function of nothing in particular: `fn zero(u: Unit) -> T;`"));
         }
+        // An instance passes them on, and shows them where it lacks the member.
+        if let Some(p) = m.params.iter().find(|p| p.name.name == "_" && !matches!(p.ty.kind, ExprKind::Condition(_))) {
+            diags.push(error(p.span, format!("a parameter of a member needs a name: expected one in `{}`, found `_`", m.name.name)));
+        }
     }
     (diags.len() == before).then_some(Opened { name: name.clone(), param, interface })
 }
@@ -560,11 +564,6 @@ impl Interface {
     /// One that has an error.
     pub(crate) fn failed(file: u32) -> Interface {
         Interface { linear: true, members: Vec::new(), above: Vec::new(), file, broken: true }
-    }
-
-    /// Whether it has the member `name` of its own.
-    pub(crate) fn has(&self, interface: &str, name: &str) -> bool {
-        self.members.iter().any(|m| m.interface() == interface && m.name() == name)
     }
 }
 
@@ -739,7 +738,9 @@ impl Instance {
         let written = self.members.iter().find(|w| w.name.name == m.name());
         let types: Vec<Ident> = self.params.iter().map(|p| p.name.clone()).collect();
         let span = written.map_or(self.interface.span, |w| w.name.span);
-        let of = applied(&self.of.name, &types, span);
+        // A parameter of the member may have the name of the type.
+        let itself = Ident { name: absolute(&self.of.name), span: self.of.span };
+        let of = applied(&itself.name, &types, span);
         let mut copy = Copy { args: std::slice::from_ref(&of), names: HashMap::new(), at: Some(span) };
         // A parameter that the instance does not name keeps the name that the interface has marked.
         let mut own = Vec::new();
@@ -789,12 +790,12 @@ impl Instance {
         let decreases = written.and_then(|w| w.decreases.clone());
         let at_ = written.map_or(self.interface.span, |w| w.name.span);
         let decl = function(name, at_, params, ret, decreases, body, written.map_or(self.interface.span, |w| w.span));
-        Made { decl, own: Own { members, of: self.of.clone(), params: types }, note, member: Some(m.clone()) }
+        Made { decl, own: Own { members, of: itself, params: types }, note, member: Some(m.clone()) }
     }
 }
 
 impl Known {
-    pub(crate) fn is_law(&self) -> bool {
-        self.law
+    pub(crate) fn full(&self) -> &str {
+        &self.full
     }
 }

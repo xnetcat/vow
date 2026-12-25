@@ -42,6 +42,7 @@ pub const E_TOO_DEEP: &str = "E2690";
 pub const E_GAVE_UP: &str = "E2691";
 pub const E_FLOAT_TYPE: &str = "E2640";
 pub const E_REC_MEMBER: &str = "E2660";
+pub const E_MEMBER: &str = "E2661";
 /// Ownership (own.rs). The kernel's ownership checker has accepted the declaration when one of these is
 /// reported, so each is a disagreement of the two.
 pub const E_OWN_AGAIN: &str = "E4100";
@@ -101,6 +102,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
     (E_RUN_MARK, "a `let` marked as a branch of a `par let` or as spawned that breaks a rule for these"),
     (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_MEMBER, "an argument for a member of an interface that is not the one of the type"),
     (E_OWN_AGAIN, "second ownership checker: a variable, or a part of it, is used after it was consumed"),
     (E_OWN_LEFT, "second ownership checker: a linear variable is not consumed on some path through its scope"),
     (E_OWN_ARMS, "second ownership checker: the arms of a match consume different variables"),
