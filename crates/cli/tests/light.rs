@@ -1407,4 +1407,14 @@ fn a_type_that_a_derive_reads_keeps_what_it_says() {
     let texts: Vec<(&str, bool)> = full.iter().map(|l| (l.name.as_str(), l.text.as_ref().is_some_and(|t| t.1))).collect();
     assert_eq!(texts, [("Other", true)]);
     both_ways("types", &before, src, &mut Vec::new());
+    // This one says a comment and no condition.
+    let about =
+        "import \"std/derive.vow\";\nproc about.derive(ref d: derive.Data) -> derive.Made { let c = for c in d.ctors with s: Str = \"\" { \
+                 for f in c.fields with s: Str = s { std.append(s, derive.quote(f.doc)) } }; \
+                 let code = $\"fn {d.name}.about() -> Str {{ {c} }}\"; Str.drop(c); derive.Made.made(\"\", code) }\n";
+    let src = "import \"about.vow\";\ntype Some {\n  some(\n    n: i64, // How many.\n  ) where 1 <= n,\n} derive (about)\n";
+    let before = Before::new("t.vow", src, &|p| p.ends_with("about.vow").then(|| about.to_string())).expect("the import checks");
+    let full = in_full(before.clone(), src).expect("it checks");
+    assert!(matches!(&full[..], [l] if l.text.as_ref().is_some_and(|t| t.1 && t.0.contains("// How many.") && t.0 != src)));
+    both_ways("comments of types", &before, src, &mut Vec::new());
 }
