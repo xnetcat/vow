@@ -140,6 +140,8 @@ pub const INDEXED: &[(&str, &str)] =
 pub const STD_PUSH_I64: &str = "std.push_i64";
 pub const STD_APPEND: &str = "std.append";
 pub const STD_SHOW_BOOL: &str = "std.show_bool";
+/// What `a == b` is for two `Bool`s.
+pub const STD_EQ_BOOL: &str = "std.eq_bool";
 /// Declared by `std/float.vow`, which a program imports.
 pub const FLOAT_PUSH: &str = "float.push";
 /// What `print(x)` calls: it prints a text and frees it.

@@ -207,6 +207,33 @@ pub enum ExprKind {
     /// `provide S { .. }, .. { body }`. [`crate::services`] turns it into a block before proc
     /// calls are hoisted; nothing after that meets one.
     Provide(Box<Provide>),
+    /// A form that stands for others. [`crate::implied`] writes those in its place, with the names in
+    /// scope at hand ([`crate::short`]); nothing after that meets one.
+    Short(Box<Short>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Short {
+    /// `value in lo..hi` and `value in ".."`; `at` is the `in`.
+    In { value: Expr, at: Span, within: Within },
+}
+
+#[derive(Clone, Debug)]
+pub enum Within {
+    /// `lo..hi`, or `lo..=hi` when `closed`.
+    Range { lo: Expr, hi: Expr, closed: bool },
+    /// The bytes of a string.
+    Bytes(Rc<[u8]>, Span),
+}
+
+impl Short {
+    /// The expressions in it, in the order of the source.
+    pub fn parts(&self) -> Vec<&Expr> {
+        match self {
+            Short::In { value, within: Within::Range { lo, hi, .. }, .. } => vec![value, lo, hi],
+            Short::In { value, within: Within::Bytes(..), .. } => vec![value],
+        }
+    }
 }
 
 /// A service with its type arguments, in a `needs` or a `provide`.

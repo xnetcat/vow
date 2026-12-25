@@ -372,8 +372,8 @@ impl<'a> Hoister<'a> {
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
-            // `services` has replaced it.
-            ExprKind::Provide(_) => {}
+            // `services` and `implied` have replaced them.
+            ExprKind::Provide(_) | ExprKind::Short(_) => {}
             ExprKind::Pi { binder, dom, cod } => {
                 self.forbid(dom, ctx);
                 let name = binder.as_ref().map_or("_", |(_, id)| id.name.as_str());

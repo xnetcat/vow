@@ -16,6 +16,7 @@ use crate::lexer;
 use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
 use crate::services;
+use crate::short;
 use crate::similar::similar;
 use crate::{Derived, Globals, Lookup, Vis};
 use std::collections::{HashMap, HashSet};
@@ -962,9 +963,8 @@ impl<'a> Resolver<'a> {
         match &e.kind {
             ExprKind::Int(value) => Rc::new(Term::Int { value: *value, span }),
             ExprKind::Bool(b) => boolean(*b, span),
-            // `services` has replaced it.
-            // The last two are gone here, but for errors.
-            ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Try { .. } => hole(span),
+            // All but the first are gone here, but for errors.
+            ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Short(_) | ExprKind::Try { .. } => hole(span),
             ExprKind::Str(bytes) => Rc::new(Term::Str { bytes: bytes.clone(), span }),
             ExprKind::Own => Rc::new(Term::Own { span }),
             ExprKind::Float(bits) => Rc::new(Term::Float { bits: *bits, span }),
@@ -1039,6 +1039,14 @@ impl<'a> Resolver<'a> {
                 for (i, (op, op_span)) in ops.iter().enumerate() {
                     let rhs = self.expr(&operands[i + 1]);
                     let s = operands[0].span.to(operands[i + 1].span);
+                    // By the type of what is compared, unless one of them can only be a number.
+                    if matches!(op, BinOp::Eq | BinOp::Ne) && !operands.iter().any(short::is_number) {
+                        acc = Rc::new(Term::ByType { form: Form::Equal, args: [acc, rhs], span: s });
+                        if *op == BinOp::Ne {
+                            acc = not(acc, s);
+                        }
+                        continue;
+                    }
                     let (f, a, b) = match op {
                         BinOp::Add => (I64_ADD, acc, rhs),
                         BinOp::Sub => (I64_SUB, acc, rhs),

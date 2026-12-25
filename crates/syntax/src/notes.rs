@@ -6,8 +6,9 @@
 //! here never decides what a program means.
 
 use crate::ast::*;
+use crate::short;
 use vow_core::builtins::{
-    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, SPECIAL_EQ, STD_APPEND, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT,
+    BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, SPECIAL_EQ, STD_APPEND, STD_EQ_BOOL, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT,
 };
 use vow_core::rewrite::{Change, Piece, Slot};
 use vow_core::Span;
@@ -131,6 +132,12 @@ impl Notes<'_> {
 
     fn of(&self, span: Span) -> &str {
         self.text(span.start, span.end)
+    }
+
+    /// The inside of the string at `span` when it is written on one line, with escapes.
+    fn inside(&self, span: Span) -> Option<&str> {
+        let text = self.of(span);
+        text.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|_| !text.starts_with(LINES))
     }
 
     fn is_word(c: char) -> bool {
@@ -409,13 +416,21 @@ impl Notes<'_> {
             return;
         }
         if let (IO_PRINT_STR, [x]) = (f, args) {
-            let inside = self.of(x.span).strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+            let inside = self.inside(x.span);
             if let (ExprKind::Str(bytes), Some(inside)) = (&x.kind, inside) {
                 let line = bytes.len() > 1 && inside.ends_with("\\n") && bytes.ends_with(b"\n");
                 change.replace(callee.span.start, callee.span.end, file, vec![if line { "print_line" } else { "print" }.into()]);
                 if line {
                     change.replace(x.span.end - 3, x.span.end - 1, file, vec![]);
                 }
+                self.add(change);
+            }
+            return;
+        }
+        if let ([.., a, b], true) = (args, f.ends_with(".eq") || f == STD_EQ_BOOL) {
+            if is_operand(a) && is_operand(b) {
+                change.replace(e.span.start, a.span.start, file, vec![]).replace(a.span.end, b.span.start, file, vec![" == ".into()]);
+                change.replace(b.span.end, e.span.end, file, vec![]);
                 self.add(change);
             }
             return;
@@ -434,8 +449,7 @@ impl Notes<'_> {
         let mut parts: Vec<Result<&Expr, &str>> = Vec::new();
         let mut inner = Vec::new();
         let mut at = e;
-        let literal =
-            |x: &Expr| self.of(x.span).strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|_| matches!(x.kind, ExprKind::Str(_)));
+        let literal = |x: &Expr| self.inside(x.span).filter(|_| matches!(x.kind, ExprKind::Str(_)));
         let start = loop {
             if let Some(start) = literal(at) {
                 break start;
@@ -543,19 +557,34 @@ impl Notes<'_> {
             }
             let mut change = Change::default();
             change.replace(callee.start, callee.end, callee.file, vec![f.into()]);
-            if let Some(x) = one.filter(|x| line && !self.of(x.span).starts_with('$')) {
+            if let Some(x) = one.filter(|x| line && self.inside(x.span).is_some()) {
                 change.after(x.span.end - 1, x.span.file, vec!["\\n".into()]);
             }
             self.add(change);
         }
     }
 
-    /// The string at `span`: `$".."` without a value is one, too.
-    pub fn string(&mut self, span: Span) {
+    /// The string `bytes` at `span`: `$".."` without a value is one, too.
+    pub fn string(&mut self, span: Span, bytes: &[u8]) {
+        let text = self.of(span);
+        let mut change = Change::default();
+        // Not a part of a text with values.
+        let whole = text.ends_with(['"', '#']) && !text.starts_with('}');
+        if self.full() && whole && (text.starts_with('r') || text.trim_start_matches('$').starts_with(LINES)) {
+            change.replace(span.start, span.end, span.file, vec![escaped(bytes).as_str().into()]);
+            self.add(change);
+            return;
+        }
+        if self.short() {
+            if let Some(raw) = self.inside(span).and_then(|s| raw(s, bytes)) {
+                change.replace(span.start, span.end, span.file, vec![raw.as_str().into()]);
+                self.add(change);
+            }
+            return;
+        }
         let inside = self.of(span).strip_prefix("$\"").and_then(|s| s.strip_suffix('"')).filter(|_| self.full());
         if let Some(inside) = inside {
             let end = if self.lines.contains(&span) { "\\n" } else { "" };
-            let mut change = Change::default();
             change.replace(span.start, span.end, span.file, vec![format!("\"{}{end}\"", undoubled(inside)).as_str().into()]);
             self.add(change);
         }
@@ -568,11 +597,16 @@ impl Notes<'_> {
         }
         let line = self.lines.contains(&span);
         let (file, mut change) = (span.file, Change::default());
+        let several = self.of(span).trim_start_matches('$').starts_with(LINES);
         // A string with quotes, if the part is not a value.
         let literal = |i: usize| -> Option<String> {
             let p = parts.get(i)?;
             let ExprKind::Str(bytes) = &p.kind else { return None };
             let text = self.of(p.span);
+            // A value that is a string literal starts with its own quotes.
+            if several && !text.starts_with(['"', 'r']) {
+                return Some(escaped(bytes));
+            }
             let Some(last) = text.len().checked_sub(1) else {
                 return Some(if bytes.is_empty() { "\"\"" } else { "\"\\n\"" }.to_string());
             };
@@ -613,6 +647,245 @@ impl Notes<'_> {
             change.after(from, file, between);
         } else {
             change.replace(from, span.end, file, between);
+        }
+        self.add(change);
+    }
+}
+
+/// The quotes of a string over several lines.
+const LINES: &str = "\"\"\"";
+
+/// `bytes` as a string on one line.
+fn escaped(bytes: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for part in bytes.utf8_chunks() {
+        for c in part.valid().chars() {
+            match c {
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '\r' => out.push_str("\\r"),
+                '\\' | '"' => out.extend(['\\', c]),
+                c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+                c => out.push(c),
+            }
+        }
+        part.invalid().iter().for_each(|b| out.push_str(&format!("\\x{b:02x}")));
+    }
+    out.push('"');
+    out
+}
+
+/// The string `inside`, which stands for `bytes`, without escapes, if that takes away at least two
+/// `\`.
+fn raw(inside: &str, bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if inside.len() < text.len() + 2 || text.contains(char::is_control) {
+        return None;
+    }
+    // Only `\\` and `\"`.
+    let mut chars = inside.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && !matches!(chars.next(), Some('\\' | '"')) {
+            return None;
+        }
+    }
+    let most = text.split('"').skip(1).map(|s| s.len() - s.trim_start_matches('#').len()).max();
+    let hashes = "#".repeat(most.map_or(0, |n| n + 1));
+    let new = format!("r{hashes}\"{text}\"{hashes}");
+    (new.len() < inside.len() + 2 && !text.starts_with("\"\"")).then_some(new)
+}
+
+/// The byte `b` as a number for a comparison.
+fn byte(b: u8) -> String {
+    match b {
+        b'\n' => "'\\n'".into(),
+        b'\t' => "'\\t'".into(),
+        b'\r' => "'\\r'".into(),
+        b'\\' | b'\'' => format!("'\\{}'", char::from(b)),
+        b' '..=b'~' => format!("'{}'", char::from(b)),
+        _ => b.to_string(),
+    }
+}
+
+/// Whether `e` can stand beside a comparison without parentheses.
+fn is_operand(e: &Expr) -> bool {
+    let one = matches!(
+        e.kind,
+        ExprKind::Name(_)
+            | ExprKind::Int(_)
+            | ExprKind::Str(_)
+            | ExprKind::Text(_)
+            | ExprKind::Call { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::At { .. }
+            | ExprKind::Bool(_)
+    );
+    written(e) && (one || short::is_number(e))
+}
+
+/// `a <= b` or `a < b`, however it is written: `a`, `b`, and whether they can be equal.
+fn order(e: &Expr) -> Option<(&Expr, &Expr, bool)> {
+    let ExprKind::Binary { ops, operands } = &e.kind else { return None };
+    let ([(op, _)], [a, b]) = (ops.as_slice(), operands.as_slice()) else { return None };
+    match op {
+        BinOp::Le => Some((a, b, true)),
+        BinOp::Lt => Some((a, b, false)),
+        BinOp::Ge => Some((b, a, true)),
+        BinOp::Gt => Some((b, a, false)),
+        _ => None,
+    }
+}
+
+fn same_name(a: &Expr, b: &Expr) -> bool {
+    matches!((&a.kind, &b.kind), (ExprKind::Name(a), ExprKind::Name(b)) if a == b)
+}
+
+impl Notes<'_> {
+    /// Whether nothing around the bytes from `from` to `to` could take a part of what is there.
+    fn alone(&self, from: u32, to: u32) -> bool {
+        let before = self.text(0, from).trim_end();
+        let after = self.src.get(to as usize..).unwrap_or("").trim_start();
+        let word = |w: &str| before.strip_suffix(w).is_some_and(|b| !b.ends_with(Self::is_word));
+        (before.ends_with(['(', ',', '{', ';'])
+            || before.ends_with("=>")
+            || word("if")
+            || (before.ends_with('=') && !before.ends_with("==")))
+            && after.starts_with([')', ',', '{', '}', ';'])
+    }
+
+    /// `like`, with a number if something in the declaration has that name.
+    fn unused(&self, like: &str) -> String {
+        let text = self.src;
+        let used = |n: &str| {
+            text.match_indices(n).any(|(at, _)| !text[at + n.len()..].starts_with(Self::is_word) && !text[..at].ends_with(Self::is_word))
+        };
+        let numbered = (1..).map(|i| format!("{like}{i}"));
+        std::iter::once(like.to_string()).chain(numbered).find(|n| !used(n)).unwrap_or_default()
+    }
+
+    /// What the short form `s` is in full. It is added when the changes of its parts are.
+    pub fn short_form(&self, s: &Short) -> Option<Change> {
+        if !self.full() {
+            return None;
+        }
+        let mut change = Change::default();
+        match s {
+            Short::In { value, within, .. } => {
+                let (file, from) = (value.span.file, value.span.start);
+                let to = match within {
+                    Within::Range { hi, .. } => hi.span.end,
+                    Within::Bytes(_, set) => set.end,
+                };
+                let equal = |x: &str, bytes: &[u8]| bytes.iter().map(|b| format!("{x} == {}", byte(*b))).collect::<Vec<_>>().join(" || ");
+                if short::is_simple(value) {
+                    let x = self.of(value.span);
+                    let mut by = match within {
+                        Within::Range { lo, hi, closed } => {
+                            let below = if *closed { "<=" } else { "<" };
+                            vec![Piece::Source(lo.span), format!(" <= {x} && {x} {below} ").as_str().into(), Piece::Source(hi.span)]
+                        }
+                        Within::Bytes(bytes, _) => vec![equal(x, bytes).as_str().into()],
+                    };
+                    if !self.alone(from, to) {
+                        by.insert(0, "(".into());
+                        by.push(")".into());
+                    }
+                    change.replace(from, to, file, by);
+                } else {
+                    let x = self.unused(short::TESTED.trim_start_matches('%'));
+                    change.before(from, file, vec![format!("{{ let {x} = ").as_str().into()]);
+                    match within {
+                        Within::Range { lo, hi, closed } => {
+                            let below = if *closed { "<=" } else { "<" };
+                            change.replace(value.span.end, lo.span.start, file, vec!["; ".into()]);
+                            change.replace(lo.span.end, hi.span.start, file, vec![format!(" <= {x} && {x} {below} ").as_str().into()]);
+                            change.after(to, file, vec![" }".into()]);
+                        }
+                        Within::Bytes(bytes, _) => {
+                            change.replace(value.span.end, to, file, vec![format!("; {} }}", equal(&x, bytes)).as_str().into()]);
+                        }
+                    }
+                }
+            }
+        }
+        Some(change)
+    }
+
+    /// Adds what [`Notes::short_form`] gave.
+    pub fn written_out(&mut self, change: Option<Change>) {
+        change.into_iter().for_each(|c| self.add(c));
+    }
+
+    /// `a op b op ..`.
+    pub fn comparison(&mut self, ops: &[(BinOp, Span)], operands: &[Expr]) {
+        let ([(op @ (BinOp::Eq | BinOp::Ne), _)], [a, b]) = (ops, operands) else { return };
+        if !self.full() || !written(a) || !written(b) || short::is_number(a) || short::is_number(b) {
+            return;
+        }
+        let (span, not) = (a.span.to(b.span), *op == BinOp::Ne);
+        let mut change = Change::default();
+        change.before(a.span.start, span.file, vec![Piece::Found(span, Slot::Compares(not))]);
+        change.replace(a.span.end, b.span.start, span.file, vec![Piece::Found(span, Slot::Between(not))]);
+        change.after(b.span.end, span.file, vec![Piece::Found(span, Slot::Closes)]);
+        self.add(change);
+    }
+
+    /// `!e`, whose `!` is at `at`: `a != b` if `e` is a call that compares them.
+    pub fn negated(&mut self, at: Span, e: &Expr) {
+        let Some((_, _, [.., a, b])) = calls(e).filter(|_| self.short() && written(e)) else { return };
+        let is_equal = |c: &Change| {
+            c.start() == e.span.start
+                && matches!(c.edits.as_slice(), [_, x, _] if matches!(x.by.as_slice(), [Piece::Text(t)] if t == " == "))
+        };
+        let Some(i) = self.changes.iter().position(is_equal) else { return };
+        self.changes.remove(i);
+        let (file, mut change) = (e.span.file, Change::default());
+        change.replace(at.start, a.span.start, file, vec![]).replace(a.span.end, b.span.start, file, vec![" != ".into()]);
+        change.replace(b.span.end, e.span.end, file, vec![]);
+        self.add(change);
+    }
+
+    /// `operands`, joined by `&&` or `||`: the last ones can be what an `in` stands for.
+    pub fn logic(&mut self, and: bool, operands: &[Expr]) {
+        if !self.short() {
+            return;
+        }
+        let mut change = Change::default();
+        if and {
+            let [.., a, b] = operands else { return };
+            let (Some((lo, x, true)), Some((y, hi, closed))) = (order(a), order(b)) else { return };
+            if !same_name(x, y) || ![lo, x, hi].into_iter().all(written) {
+                return;
+            }
+            let dots = if closed { "..=" } else { ".." };
+            let by = vec![Piece::Source(x.span), " in ".into(), Piece::Source(lo.span), dots.into(), Piece::Source(hi.span)];
+            change.replace(a.span.start, b.span.end, a.span.file, by);
+        } else {
+            // `x == 'c'`, with the byte as it is written.
+            let test = |e: &'_ Expr| -> Option<(Expr, u8)> {
+                let ExprKind::Binary { ops, operands } = &e.kind else { return None };
+                match (ops.as_slice(), operands.as_slice()) {
+                    ([(BinOp::Eq, _)], [x, c]) if matches!(x.kind, ExprKind::Name(_)) && self.of(c.span).starts_with('\'') => {
+                        match c.kind {
+                            ExprKind::Int(b) => Some((x.clone(), u8::try_from(b).ok().filter(u8::is_ascii)?)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            let mut tests: Vec<(Expr, u8)> = operands.iter().rev().map_while(test).collect();
+            tests.reverse();
+            let Some((x, _)) = tests.last().cloned() else { return };
+            let from = tests.iter().rposition(|(y, _)| !same_name(&x, y)).map_or(0, |i| i + 1);
+            let bytes: Vec<u8> = tests[from..].iter().map(|(_, b)| *b).collect();
+            let (Some(a), Some(b), true) = (operands.get(operands.len() - bytes.len()), operands.last(), bytes.len() > 1) else { return };
+            change.replace(
+                a.span.start,
+                b.span.end,
+                a.span.file,
+                vec![Piece::Source(x.span), format!(" in {}", escaped(&bytes)).as_str().into()],
+            );
         }
         self.add(change);
     }

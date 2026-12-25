@@ -552,6 +552,9 @@ fn short_form_errors() {
     only("E0100", "fn t(a: i64) -> i64 { a[1 }");
     only("E0100", "proc t(x) { 1 }");
     only("E0100", "fn t(f: proc(x)) -> i64 { 1 }");
+    // More of these in `tests/forms.rs`.
+    only("E0120", "fn t() -> i64 { \"\"\"a\"\"\" }");
+    only("E0121", "fn t(x: i64) -> Bool { x in 3..3 }");
 }
 
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";

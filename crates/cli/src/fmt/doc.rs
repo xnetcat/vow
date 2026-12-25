@@ -8,6 +8,8 @@ const INDENT: usize = 2;
 
 pub enum Doc {
     Text(String),
+    /// Text with more lines after it, each indented like the code around it.
+    Lines(String, Vec<String>),
     /// A space, or a line break when its group is broken.
     Line,
     /// Nothing, or a line break when its group is broken.
@@ -45,6 +47,16 @@ pub enum Doc {
     Call(Vec<Doc>),
 }
 
+/// A token: a string over several lines, whose last line is only its closing quotes, is written with these
+/// lines indented like the code around it.
+pub fn literal(s: &str) -> Doc {
+    let mut lines = s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let (Some(first), Some(last)) = (lines.next(), lines.next_back()) else { return text(s) };
+    let indent = &last[..last.len() - last.trim_start().len()];
+    let inside = lines.map(|l| l.strip_prefix(indent).unwrap_or("").to_string());
+    Doc::Lines(first.trim_end().to_string(), inside.chain([last.trim_start().to_string()]).collect())
+}
+
 pub fn text(s: impl Into<String>) -> Doc {
     Doc::Text(s.into())
 }
@@ -56,7 +68,7 @@ fn forced(d: &Doc) -> bool {
         Doc::Concat(v) | Doc::Fill { items: v, .. } | Doc::Call(v) => v.iter().any(forced),
         Doc::Nest(d) | Doc::Last(d) => forced(d),
         Doc::Group { forced, .. } => *forced,
-        Doc::Text(_) | Doc::Line | Doc::Soft | Doc::IfBroken(_) => false,
+        Doc::Text(_) | Doc::Lines(..) | Doc::Line | Doc::Soft | Doc::IfBroken(_) => false,
     }
 }
 
@@ -92,6 +104,7 @@ fn fits(room: usize, first: Cmd, rest: &[Cmd]) -> bool {
         };
         match d {
             Doc::Text(s) => room -= s.chars().count() as isize,
+            Doc::Lines(s, _) => return room >= s.chars().count() as isize,
             Doc::Line if mode == Mode::Flat => room -= 1,
             Doc::Soft if mode == Mode::Flat => {}
             // A comment ends the line, and may run past the width.
@@ -139,6 +152,7 @@ fn fits_to_block(room: usize, items: &[Doc]) -> bool {
                         return room >= 0;
                     }
                 }
+                Doc::Lines(..) => return false,
                 Doc::Line => room -= 1,
                 Doc::Soft | Doc::IfBroken(_) => {}
                 Doc::Hard | Doc::Blank | Doc::Comment { .. } => return false,
@@ -269,6 +283,16 @@ fn run<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, base: usize, cmd: Cmd<'a>) {
         let Some((indent, mode, d)) = todo.pop() else { break };
         match d {
             Doc::Text(s) => out.write(s, indent),
+            Doc::Lines(first, rest) => {
+                out.write(first, indent);
+                for l in rest {
+                    out.text.push('\n');
+                    out.column = if l.is_empty() { 0 } else { indent };
+                    out.text.extend(std::iter::repeat_n(' ', out.column));
+                    out.text.push_str(l);
+                    out.column += l.chars().count();
+                }
+            }
             Doc::Line if mode == Mode::Flat => out.write(" ", indent),
             Doc::Soft if mode == Mode::Flat => {}
             Doc::Line | Doc::Soft | Doc::Hard => out.newline(indent),

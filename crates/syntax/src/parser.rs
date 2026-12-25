@@ -1189,7 +1189,7 @@ impl<'a> Parser<'a> {
         let lhs = self.chain(Level::Sum)?;
         // A chain stops only at a looser operator or at the end of the expression.
         let Some(cmp) = self.bin_op() else {
-            return Ok(lhs);
+            return if self.at_word("in") { self.is_in(lhs) } else { Ok(lhs) };
         };
         let start = lhs.span;
         let cmp_span = self.bump();
@@ -1214,6 +1214,36 @@ impl<'a> Parser<'a> {
             return Err(());
         }
         Ok(Expr { kind: ExprKind::Binary { ops: vec![(cmp, cmp_span)], operands: vec![lhs, rhs] }, span: self.since(start) })
+    }
+
+    /// `value in lo..hi`, `value in lo..=hi` or `value in STRING`, at the `in`. A name is never
+    /// directly behind a value, so `in` stays one.
+    fn is_in(&mut self, value: Expr) -> P<Expr> {
+        let at = self.bump();
+        let within = if let Tok::Str(bytes) = self.cur() {
+            let bytes: Rc<[u8]> = Rc::from(bytes.as_slice());
+            Within::Bytes(bytes, self.bump())
+        } else {
+            let (lo, hi, closed) = self.range()?;
+            Within::Range { lo, hi, closed }
+        };
+        let span = self.since(value.span);
+        if self.bin_op().is_some() || self.at_word("in") {
+            return self.fail("`&&`, `||` or the end of the condition after the range of an `in`");
+        }
+        Ok(Expr { kind: ExprKind::Short(Box::new(Short::In { value, at, within })), span })
+    }
+
+    /// `lo..hi` or `lo..=hi`, which is `true`.
+    fn range(&mut self) -> P<(Expr, Expr, bool)> {
+        let lo = self.chain(Level::Sum)?;
+        let closed = self.at(&Tok::DotDotEq);
+        if !closed && !self.at(&Tok::DotDot) {
+            return self.fail("`..` or `..=`, a range, or a string of bytes, after `in`");
+        }
+        self.bump();
+        let hi = self.chain(Level::Sum)?;
+        Ok((lo, hi, closed))
     }
 
     /// Operands joined by operators of one arithmetic level, or a single operand.

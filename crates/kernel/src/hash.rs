@@ -420,6 +420,7 @@ fn ser_term(t: &Term, b: &mut Out) {
                 Form::Take { floats: false } => 24,
                 Form::Show { floats: true } => 26,
                 Form::Take { floats: true } => 27,
+                Form::Equal => 28,
             });
             args.iter().for_each(|a| ser_term(a, b));
         }
@@ -515,7 +516,7 @@ mod tests {
             Term::LeftOut { span },
         ];
         let shown = [false, true].into_iter().flat_map(|floats| [Form::Show { floats }, Form::Take { floats }]);
-        all.extend([Form::At].into_iter().chain(shown).map(|form| Term::ByType { form, args: [x(), x()], span }));
+        all.extend([Form::At, Form::Equal].into_iter().chain(shown).map(|form| Term::ByType { form, args: [x(), x()], span }));
         let mut tags: Vec<u8> = all.iter().map(|t| term_bytes(t)[0]).collect();
         tags.push(term_bytes_without(&Term::App { fun: global(), arg: x(), span }, &|_| [true].into())[0]);
         let count = tags.len();

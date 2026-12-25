@@ -35,6 +35,7 @@
 use crate::ast::*;
 use crate::codes;
 use crate::notes::Notes;
+use crate::short;
 use crate::{Globals, Vis};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -500,6 +501,10 @@ impl Completer<'_> {
         match &e.kind {
             ExprKind::Binary { ops, .. } => ops.iter().any(|(op, _)| op.level() == Level::Comparison),
             ExprKind::Logic { .. } | ExprKind::Not { .. } | ExprKind::Bool(_) => true,
+            // `x in ..` where `x` is not a name.
+            ExprKind::Block(b) if b.stmts.first().is_some_and(|s| matches!(s, Stmt::Let { name, .. } if name.name == short::TESTED)) => {
+                self.is_condition(&b.tail)
+            }
             _ => self.gives(e) == Gives::Bool,
         }
     }
@@ -622,6 +627,18 @@ impl Completer<'_> {
         self.locals.truncate(mark);
     }
 
+    /// Writes what the short form `e` stands for in its place, and completes that.
+    fn short(&mut self, e: &mut Expr) {
+        let span = e.span;
+        let ExprKind::Short(s) = std::mem::replace(&mut e.kind, ExprKind::Hole) else { return };
+        let full = self.notes.short_form(&s);
+        *e = match *s {
+            Short::In { value, at, within } => short::is_in(value, at, within, span, self.diags),
+        };
+        self.expr(e);
+        self.notes.written_out(full);
+    }
+
     fn expr(&mut self, e: &mut Expr) {
         let span = e.span;
         match &mut e.kind {
@@ -635,7 +652,7 @@ impl Completer<'_> {
             | ExprKind::LeftOut
             | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
-            ExprKind::Str(_) => self.notes.string(span),
+            ExprKind::Str(bytes) => self.notes.string(span, bytes),
             ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
             ExprKind::Loop { vars, ret, body } => {
                 for v in vars.iter_mut() {
@@ -707,10 +724,17 @@ impl Completer<'_> {
                 }
                 self.notes.call(e, &|n| self.locals.iter().all(|l| l.name != n));
             }
-            ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } => {
-                for o in operands {
+            ExprKind::Binary { ops, operands } => {
+                for o in operands.iter_mut() {
                     self.expr(o);
                 }
+                self.notes.comparison(ops, operands);
+            }
+            ExprKind::Logic { and, operands, .. } => {
+                for o in operands.iter_mut() {
+                    self.expr(o);
+                }
+                self.notes.logic(*and, operands);
             }
             ExprKind::Text(parts) => {
                 for p in parts.iter_mut() {
@@ -718,7 +742,11 @@ impl Completer<'_> {
                 }
                 self.notes.parts(span, parts);
             }
-            ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.expr(operand),
+            ExprKind::Neg { operand, .. } => self.expr(operand),
+            ExprKind::Not { op_span, operand } => {
+                self.expr(operand);
+                self.notes.negated(*op_span, operand);
+            }
             ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => self.expr(e),
             ExprKind::At { base, index } => {
                 self.expr(base);
@@ -797,6 +825,7 @@ impl Completer<'_> {
                 }
             }
             ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id), body),
+            ExprKind::Short(_) => self.short(e),
             ExprKind::Provide(p) => {
                 for g in &mut p.given {
                     g.service.args.iter_mut().for_each(|a| self.expr(a));

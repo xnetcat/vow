@@ -19,6 +19,11 @@ pub enum Slot {
     Shows,
     /// There, what ends that call.
     Closes,
+    /// The start of the call that `a == b` at the place stands for, up to `a`: of `a != b` when it is
+    /// `true`. Empty for numbers. [`Slot::Closes`] is what ends it.
+    Compares(bool),
+    /// What stands between the two there: a comma, or for numbers the operator.
+    Between(bool),
 }
 
 /// `text` is what stands for `slot` at `at`.

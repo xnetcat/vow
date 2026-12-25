@@ -400,6 +400,7 @@ impl<'b> W<'b> {
                     Form::Take { floats: false } => 24,
                     Form::Show { floats: true } => 25,
                     Form::Take { floats: true } => 26,
+                    Form::Equal => 27,
                 });
                 args.iter().for_each(|a| self.term(a));
                 self.span(*span);
@@ -824,11 +825,12 @@ impl<'a> Reader<'a> {
                 Term::Field { scrut, field, span: self.span()? }
             }
             21 => Term::LeftOut { span: self.span()? },
-            tag @ (22..=26) => {
+            tag @ (22..=27) => {
                 let floats = 25 <= tag;
                 let form = match tag {
                     22 => Form::At,
                     23 | 25 => Form::Show { floats },
+                    27 => Form::Equal,
                     _ => Form::Take { floats },
                 };
                 Term::ByType { form, args: [self.term()?, self.term()?], span: self.span()? }

@@ -485,6 +485,7 @@ pub fn size(e: &Expr) -> (usize, usize) {
             }
             ExprKind::If { cond, then_, else_, .. } => todo.extend([&**cond, &**then_, &**else_]),
             ExprKind::Rename { body, .. } => todo.push(body),
+            ExprKind::Short(s) => todo.extend(s.parts()),
             ExprKind::Provide(p) => {
                 for g in &p.given {
                     todo.extend(&g.service.args);

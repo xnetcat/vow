@@ -46,6 +46,7 @@ pub const E_LEFT_OUT: &str = "E2070";
 pub const E_PARAMETER_TYPE: &str = "E2071";
 pub const E_NOT_INDEXED: &str = "E2072";
 pub const E_NO_TEXT: &str = "E2073";
+pub const E_NO_EQUALITY: &str = "E1100";
 pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
@@ -121,4 +122,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),
     (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
     (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_NO_EQUALITY, "`a == b` or `a != b` for a type without a function that compares two of its values"),
 ];

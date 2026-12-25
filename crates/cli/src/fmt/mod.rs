@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use vow_core::Diag;
 use vow_syntax::{Tok, Token};
 
-use doc::{group, nest, text, Doc};
+use doc::{group, literal, nest, text, Doc};
 
 /// Why a file was not formatted.
 #[derive(Debug)]
@@ -280,6 +280,8 @@ fn is_operator(t: &Tok) -> bool {
             | Assign
             | FatArrow
             | Bang
+            | DotDot
+            | DotDotEq
     )
 }
 
@@ -325,7 +327,8 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
-            (LParen | LBracket | Dot | Bang, _) | (_, RParen | LBracket | RBracket | Comma | Semi | Dot) => false,
+            (LParen | LBracket | Dot | Bang | DotDot | DotDotEq, _)
+            | (_, RParen | LBracket | RBracket | Comma | Semi | Dot | DotDot | DotDotEq) => false,
             (_, Question) if self.s.passes_on(b) => false,
             (Question, LParen) if self.s.passes_on(a) => false,
             (_, Colon) => header,
@@ -347,7 +350,7 @@ impl Formatter<'_> {
         if !before {
             self.s.before(i, false, out);
         }
-        out.push(text(self.s.spelled(i)));
+        out.push(literal(self.s.spelled(i)));
         if !after {
             self.s.after(i, out);
         }
