@@ -323,6 +323,9 @@ pub struct Parsed {
     pub decls: Vec<(bool, Decl)>,
     /// What each `derive` stands for, in the files' order.
     pub derived: Vec<Derived>,
+    /// The functions that the instances of interfaces stand for, each with what is said of an error in
+    /// one that the program does not write.
+    pub members: HashMap<String, Option<String>>,
     packages: BTreeMap<String, PackageAssumptions>,
 }
 
@@ -364,7 +367,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
                     derived.extend(texts);
                     if let Some(p) = &f.package {
                         if file != loaded.first_file {
-                            diags.extend(ds.iter().flat_map(Decl::named).filter_map(|(name, span)| outside_package(p, name, span)));
+                            diags.extend(ds.iter().flat_map(Decl::named).filter(|(name, _)| !globals.is_member(name)).filter_map(|(name, span)| outside_package(p, name, span)));
                         }
                         if p.dependency {
                             record_assumptions(&mut packages, &p.name, &ds);
@@ -376,7 +379,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
             }
         }
     }
-    Parsed { sources, diags, decls, derived, packages }
+    Parsed { sources, diags, decls, derived, members: globals.members(), packages }
 }
 
 /// Parses the standard library and the loaded files, then checks every declaration in
@@ -400,7 +403,7 @@ pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Chec
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, mut diags, decls, derived, packages } = parsed;
+    let Parsed { sources, mut diags, decls, derived, members, packages } = parsed;
     let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
     let mut declarations = 0;
     let mut user_decls = Vec::new();
@@ -422,9 +425,11 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
                     if let Decl::Data(d) = decl {
                         refused.insert(d.name.to_string());
                     }
-                    diags.extend(ds.into_iter().map(|d| match from {
-                        Some(from) => d.note(derived_note(&from.word)),
-                        None => d,
+                    let member = members.get(&**decl.name()).and_then(Option::as_deref);
+                    diags.extend(ds.into_iter().map(|d| match (from, member) {
+                        (Some(from), _) => d.note(derived_note(&from.word)),
+                        (None, Some(note)) => d.note(note),
+                        (None, None) => d,
                     }));
                     decl.clone()
                 }

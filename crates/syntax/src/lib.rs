@@ -208,6 +208,11 @@ impl Globals {
         self.members.contains_key(name)
     }
 
+    /// All of them, each with its [`Globals::member_note`].
+    pub fn members(&self) -> HashMap<String, Option<String>> {
+        self.members.clone()
+    }
+
     /// What to say of an error in the function `name`, which an instance stands for and the program
     /// does not write.
     pub fn member_note(&self, name: &str) -> Option<&str> {

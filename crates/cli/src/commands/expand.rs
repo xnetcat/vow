@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use vow_core::{Decl, Diag, Name};
+use vow_core::{Decl, Diag, FnDecl, Mult, Name, Span};
 
 use super::Failure;
 use crate::fmt::{format, light, FormatError};
@@ -10,8 +10,8 @@ use crate::{load, new_checker, parse_loaded, render, say, DeclChecker, Parsed, S
 
 /// Prints what the file does not say itself, in its order. In the layout of `vow fmt`, after a comment
 /// that says what it is: for each `derive` the declarations, and each declaration that uses short
-/// forms (LANGUAGE.md 3.7) without them and without its comments. For each `needs` and each `?` a
-/// comment.
+/// forms (LANGUAGE.md 3.7) without them and without its comments. For each `needs`, each `where T: Name`,
+/// each instance, each call that gets functions of one and each `?` a comment.
 pub fn expand(argv: &[String]) -> Result<u8, Failure> {
     let [file] = argv else { return Err(Failure::Usage("`vow expand` takes one FILE".into())) };
     if file.starts_with('-') {
@@ -104,9 +104,9 @@ fn needs(parsed: &Parsed, file: u32) -> Vec<(u32, String)> {
     for (_, d) in &parsed.decls {
         for f in d.fns().filter(|f| f.span.file == file) {
             let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
-            // `SERVICE.operation`: nothing else that a parameter is called has a dot. A service is itself a
-            // proc with its operations as parameters.
-            let of = |n: &str| n.rsplit_once('.').is_some_and(|(service, _)| *service != *f.name);
+            // `SERVICE.operation`: but for the members of interfaces, nothing else that a parameter is called
+            // has a dot. A service is itself a proc with its operations as parameters.
+            let of = |n: &str| n.rsplit_once('.').is_some_and(|(service, _)| *service != *f.name) && !is_member(f, n);
             let added = f.params.iter().enumerate().filter(|(_, p)| of(&p.name));
             let lines: Vec<String> = added.map(|(i, p)| format!("//   {}: {}\n", p.name, vow_kernel::pretty(&p.ty, &names[..i]))).collect();
             if !lines.is_empty() {
@@ -117,7 +117,54 @@ fn needs(parsed: &Parsed, file: u32) -> Vec<(u32, String)> {
     out
 }
 
-/// What each `?` of `file` does with a failure, as comments. That depends on types and on what is
+/// Whether the parameter `name` of `f` is the member of an interface for one of its type parameters: `T.Ord.le`.
+fn is_member(f: &FnDecl, name: &str) -> bool {
+    name.split_once('.').is_some_and(|(of, _)| f.params.iter().take_while(|p| *p.name != *name).any(|p| *p.name == *of))
+}
+
+/// What `d`, a declaration of `file` that is elaborated, gets from instances, as comments: its own parameters, that it is one of
+/// their functions, and what its calls take.
+fn from_instances(parsed: &Parsed, d: &Decl, shown: &str) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for f in d.fns() {
+        let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
+        let ty = |i: usize| {
+            let p = &f.params[i];
+            let ghost = if p.mult == Mult::Ghost { "ghost " } else { "" };
+            format!("{ghost}{}: {}", p.name, vow_kernel::pretty(&p.ty, &names[..i]))
+        };
+        let given: Vec<usize> = (0..names.len()).filter(|i| is_member(f, &names[*i])).collect();
+        let source = parsed.sources.get(f.span.file as usize).map_or("", |s| s.text.as_str());
+        // The functions that check an interface have the names of its members, and say nothing new.
+        let own = given.last().is_some_and(|i| names[*i].split_once('.').is_some_and(|(_, m)| *m == *f.name)) || f.name.ends_with(".default");
+        if parsed.members.contains_key(&*f.name) {
+            let of: Vec<String> = (0..names.len()).map(ty).collect();
+            out.push((f.span.start, format!("// the instance has `{}({}) -> {}`\n", f.name, of.join(", "), vow_kernel::pretty(&f.ret, &names))));
+        } else if !given.is_empty() && !own {
+            let lines: String = given.iter().map(|i| format!("//   {}\n", ty(*i))).collect();
+            out.push((f.span.start, format!("// `{}` takes for its `where`, behind the type\n{lines}", f.name)));
+        }
+        let mut calls: Vec<(Span, Vec<Name>)> = Vec::new();
+        for (at, name) in vow_kernel::members_in(d, &|n| parsed.members.contains_key(n)) {
+            match calls.iter_mut().find(|c| c.0 == at) {
+                Some(c) => c.1.push(name),
+                None => calls.push((at, vec![name])),
+            }
+        }
+        for (at, members) in calls.into_iter().filter(|_| !own) {
+            let (place, text) = (render::position(source, at.start as usize), source.get(at.start as usize..at.end as usize).unwrap_or(""));
+            // A default of the interface that the instance took over calls from the head of the instance.
+            if text.is_empty() || (at.start == f.span.start && parsed.members.contains_key(&*f.name)) {
+                continue;
+            }
+            let members: Vec<String> = members.iter().map(|m| format!("`{m}`")).collect();
+            out.push((at.start, format!("// `{text}` at {shown}:{}:{} takes {}\n", place.line, place.col, members.join(", "))));
+        }
+    }
+    out
+}
+
+/// What each `?` of `file` does with a failure, and what follows from instances, as comments. That depends on types and on what is
 /// alive, so the program is checked, as far as the last of them.
 fn passed(
     parsed: &Parsed,
@@ -125,7 +172,7 @@ fn passed(
     shown: &str,
     checker: impl FnOnce() -> Box<dyn DeclChecker>,
 ) -> Result<Vec<(u32, String)>, Vec<Diag>> {
-    let wanted = |d: &Decl| d.span().file == file && vow_kernel::passes_on(d);
+    let wanted = |d: &Decl| d.span().file == file && (vow_kernel::passes_on(d) || vow_kernel::asks(d) || parsed.members.contains_key(&**d.name()));
     let Some(last) = parsed.decls.iter().rposition(|(_, d)| wanted(d)) else { return Ok(Vec::new()) };
     let mut checker = checker();
     let mut out: Vec<(u32, String)> = Vec::new();
@@ -138,7 +185,10 @@ fn passed(
                 out.push((p.span.start, format!("// `?` at {shown}{at}\n{arms}")));
             }
         }
-        checker.check_decl(d)?;
+        let elaborated = checker.check_decl(d)?;
+        if d.span().file == file && !parsed.members.is_empty() {
+            out.extend(from_instances(parsed, &elaborated, shown));
+        }
     }
     Ok(out)
 }

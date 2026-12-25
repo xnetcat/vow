@@ -215,7 +215,7 @@ fn links(names: &HashMap<&str, Form>, touched: &HashSet<&str>) -> BTreeSet<Link>
     };
     let mut by_last: HashMap<&str, Vec<&str>> = HashMap::new();
     for (n, form) in names {
-        if !matches!(form.kind, SiteKind::Type | SiteKind::Service | SiteKind::Operation) {
+        if !matches!(form.kind, SiteKind::Type | SiteKind::Service | SiteKind::Interface | SiteKind::Operation) {
             by_last.entry(last(n)).or_default().push(n);
         }
     }

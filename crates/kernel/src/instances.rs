@@ -10,13 +10,13 @@
 //! Nothing found here is believed: the term is checked against the type of its parameter like
 //! one from the source.
 
-use vow_core::{Diag, Name, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
 use crate::short::left_out;
-use crate::term_util::{mk, spine};
+use crate::term_util::{mk, spine, walk};
 use crate::value::{vbad, Head, Val, V};
 
 /// The member that `t` is a mark for.
@@ -128,4 +128,31 @@ impl Checker<'_> {
         let call = args.iter().skip(1 + marks).fold(f, |fun, (arg, span)| mk(Term::App { fun, arg: (*arg).clone(), span: *span }));
         Ok(Some((call, std::iter::repeat_n(None, own).chain(ready).collect())))
     }
+}
+
+/// Whether `decl`, a declaration of the parser, asks for a member of an instance or is a function that
+/// asks for some.
+pub fn asks(decl: &Decl) -> bool {
+    let mut found = false;
+    for f in decl.fns() {
+        found |= f.params.iter().any(|p| p.name.contains('.'));
+        walk(&f.body, 0, &mut |t, _| found |= mark(t).is_some());
+    }
+    found
+}
+
+/// The functions that `decl`, elaborated, gets from instances, each with the place of the call.
+/// `is_member` tells the names of these.
+pub fn members_in(decl: &Decl, is_member: &dyn Fn(&str) -> bool) -> Vec<(Span, Name)> {
+    let mut out = Vec::new();
+    for f in decl.fns() {
+        walk(&f.body, 0, &mut |t, _| {
+            if let Term::Global { name, span } = t {
+                if is_member(name) && *f.name != **name && !out.contains(&(*span, name.clone())) {
+                    out.push((*span, name.clone()));
+                }
+            }
+        });
+    }
+    out
 }

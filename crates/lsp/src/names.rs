@@ -28,8 +28,9 @@ pub enum SiteKind {
     Axiom,
     Constructor,
     Service,
-    /// Of a service.
+    /// Of a service or an interface.
     Operation,
+    Interface,
     /// What a word of a `derive` clause stands for, declared at that word: the text says no more
     /// than the name. If it is not `certain`, it depends on the type whether there is such a one.
     Derived {
@@ -116,7 +117,7 @@ pub enum UseKind {
     Field,
     /// A constructor in a pattern.
     Constructor,
-    /// An operation that a `provide` gives. The path is the full name, the parts are only the last.
+    /// An operation that a `provide` gives, or a member in its interface or an instance. The path is the full name, the parts are only the last.
     Operation,
     /// The field `f` in `x with { f = e }`: where `x` ends, and where the whole does.
     Changed { value: usize, whole: usize },
@@ -163,7 +164,7 @@ pub struct Names {
     pub clauses: Vec<Clause>,
     /// The bytes of each `where`.
     pub wheres: Vec<Range<usize>>,
-    /// The bytes of words that are no names there: `needs`, `provide`, `for`, `in`, and `self` in a refinement.
+    /// The bytes of words that are no names there: `needs`, `provide`, `for`, `in`, `law`, `by`, `derive` after it, and `self` in a refinement.
     pub words: Vec<Range<usize>>,
     /// The bytes of the names of services after these.
     pub services: Vec<Range<usize>>,
@@ -213,6 +214,7 @@ impl Names {
                 outline::Kind::Proc => SiteKind::Proc,
                 outline::Kind::Axiom => SiteKind::Axiom,
                 outline::Kind::Service => SiteKind::Service,
+                outline::Kind::Interface | outline::Kind::Instance => SiteKind::Interface,
             };
             if let Some((name, at)) = &item.name {
                 out.site(Site { name: name.clone(), kind, at: at.clone(), item: i, whole: item.span.clone() });
@@ -224,6 +226,7 @@ impl Names {
                 item: i,
                 visible: Vec::new(),
                 depth: 0,
+                own: Vec::new(),
                 globals,
                 out: &mut out,
             };
@@ -379,6 +382,8 @@ struct Scan<'t> {
     /// The variables in scope, by index in `out.binders`.
     visible: Vec<usize>,
     depth: usize,
+    /// The full names of the members that their last part alone means here.
+    own: Vec<String>,
     out: &'t mut Names,
 }
 
@@ -452,6 +457,9 @@ impl Scan<'_> {
     }
 
     fn item(&mut self, item: &Item) {
+        if let outline::Kind::Interface | outline::Kind::Instance = item.kind {
+            return self.members(item.kind == outline::Kind::Instance);
+        }
         if self.tok() == &Tok::LParen {
             self.params(Role::Parameter, false);
         }
@@ -484,6 +492,86 @@ impl Scan<'_> {
         self.leave(0);
     }
 
+    /// An interface behind its name, or an instance behind its word.
+    fn members(&mut self, instance: bool) {
+        let owner = if instance {
+            let owner = self.unhidden_name();
+            // `(D(T: Own))`.
+            self.eat(&Tok::LParen);
+            self.path(UseKind::Path { variable: None });
+            if self.tok() == &Tok::LParen {
+                self.params(Role::Parameter, false);
+            }
+            self.eat(&Tok::RParen);
+            let members = self.out.sites.iter().filter(|s| s.kind == SiteKind::Operation && s.name.rsplit_once('.').is_some_and(|(o, _)| o == owner));
+            self.own = members.map(|s| s.name.clone()).collect();
+            owner
+        } else {
+            if self.tok() == &Tok::LParen {
+                self.params(Role::Parameter, false);
+            }
+            self.out.items[self.item].name.clone().map(|n| n.0).unwrap_or_default()
+        };
+        if self.word(0, WHERE) {
+            self.conditions(Role::Parameter, true, None);
+        }
+        if self.word(0, "by") {
+            self.contextual();
+            if self.word(0, "derive") {
+                self.contextual();
+            }
+            self.eat(&Tok::Semi);
+        }
+        self.eat(&Tok::LBrace);
+        while self.i < self.end && self.tok() != &Tok::RBrace {
+            let start = self.i;
+            if self.word(0, "law") {
+                self.contextual();
+            } else {
+                self.eat(&Tok::Fn);
+            }
+            let Tok::Ident(name) = self.tok() else {
+                self.i = self.i.max(start + 1);
+                continue;
+            };
+            let (name, at) = (format!("{owner}.{name}"), range(&self.tokens[self.i]));
+            self.i += 1;
+            let index = self.out.sites.len();
+            if instance {
+                self.out.uses.push(Use { kind: UseKind::Operation, path: name.clone(), parts: vec![at] });
+            } else {
+                self.out.site(Site { name: name.clone(), kind: SiteKind::Operation, at: at.clone(), item: self.item, whole: at });
+            }
+            let mark = self.visible.len();
+            if self.tok() == &Tok::LParen {
+                self.params(Role::Parameter, instance);
+            }
+            let result = self.result();
+            if self.eat(&Tok::Arrow) {
+                self.expr(true);
+            }
+            if self.word(0, WHERE) {
+                self.conditions(Role::Parameter, true, Some(result));
+            }
+            if let Some(site) = self.out.sites.get_mut(index) {
+                site.whole.end = range(&self.tokens[self.i - 1]).end;
+            }
+            if !self.own.contains(&name) {
+                self.own.push(name);
+            }
+            if self.eat(&Tok::Decreases) {
+                self.expr(true);
+            }
+            if self.tok() == &Tok::LBrace {
+                self.block();
+            }
+            self.leave(mark);
+            self.eat(&Tok::Semi);
+        }
+        self.eat(&Tok::RBrace);
+        self.leave(0);
+    }
+
     /// `= T where c derive (..)` of a type.
     fn refinement(&mut self) {
         self.i += 1;
@@ -511,6 +599,13 @@ impl Scan<'_> {
         loop {
             let name = self.i;
             let named = matches!(self.tok(), Tok::Ident(_)) && self.ahead(1) == &Tok::Colon;
+            // `where T: Ord` is about the parameter `T` and gives nothing a name.
+            let bound = named && matches!(self.tok(), Tok::Ident(n) if self.visible.iter().any(|b| self.out.binders[*b].name == *n));
+            if bound {
+                self.path(UseKind::Path { variable: None });
+                self.i += 1;
+            }
+            let named = named && !bound;
             self.i += if named { 2 } else { 0 };
             self.expr(true);
             if named {
@@ -566,15 +661,20 @@ impl Scan<'_> {
 
     /// A name that no variable hides, and arguments. Returns the name.
     fn unhidden(&mut self) -> String {
+        let name = self.unhidden_name();
+        if self.eat(&Tok::LParen) {
+            self.list();
+        }
+        name
+    }
+
+    fn unhidden_name(&mut self) -> String {
         let count = self.out.uses.len();
         self.path(UseKind::Path { variable: None });
         let mut name = String::new();
         if let Some(u) = self.out.uses[count..].first_mut() {
             u.kind = UseKind::Path { variable: None };
             name.clone_from(&u.path);
-        }
-        if self.eat(&Tok::LParen) {
-            self.list();
         }
         name
     }
@@ -947,6 +1047,11 @@ impl Scan<'_> {
             }
             k => k,
         };
+        let own = self.own.iter().find(|o| o.rsplit_once('.').is_some_and(|(_, n)| n == path));
+        if let (UseKind::Path { variable: None }, Some(own)) = (&kind, own) {
+            self.out.uses.push(Use { kind: UseKind::Operation, path: own.clone(), parts });
+            return;
+        }
         if path != "_" {
             self.out.uses.push(Use { kind, path, parts });
         }

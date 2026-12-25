@@ -66,7 +66,7 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     let given = matches!(names.use_at(offset), Some((u, _)) if u.kind == UseKind::Operation);
     let service = given
         || names.services.contains(&word)
-        || names.sites.iter().any(|s| matches!(s.kind, SiteKind::Service | SiteKind::Operation) && s.at == word);
+        || names.sites.iter().any(|s| matches!(s.kind, SiteKind::Service | SiteKind::Interface | SiteKind::Operation) && s.at == word);
     let look = if service { None } else { session.look(path, word.clone(), &never).unwrap_or(None) };
     let hover = session.hover(path, offset, &never).unwrap_or(None);
     let declared = session.definition(path, offset, &never).unwrap_or_default();
@@ -155,6 +155,7 @@ fn kind(s: &Symbol) -> &'static str {
         SiteKind::Constructor => "constructor",
         SiteKind::Derived { .. } => "derived",
         SiteKind::Service => "service",
+        SiteKind::Interface => "interface",
         SiteKind::Operation => "operation",
     }
 }
