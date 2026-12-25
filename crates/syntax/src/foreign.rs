@@ -750,7 +750,12 @@ impl Declare<'_> {
         let mut out = Vec::new();
         let ret = match fields.len() {
             0 => ret,
-            1 => fields.remove(0).ty,
+            1 => {
+                let Got { mut ty, knows, .. } = fields.remove(0);
+                let mut names = Moved { globals: self.globals, vis: self.vis, params: &params[..knows], outside: false, inner: Vec::new() };
+                crate::walk::Pass::expr(&mut names, &mut ty);
+                ty
+            }
             _ => {
                 let (d, ty) = self.record(id, &params, fields, span)?;
                 out.push(d);
@@ -798,7 +803,7 @@ impl Declare<'_> {
         let of: Vec<(usize, &Param)> = params.iter().enumerate().filter(|(i, _)| used[*i]).collect();
         let moved = |ty: &Expr, knows: usize| {
             let mut ty = ty.clone();
-            crate::walk::Pass::expr(&mut Moved { globals, vis, params: &params[..knows], inner: Vec::new() }, &mut ty);
+            crate::walk::Pass::expr(&mut Moved { globals, vis, params: &params[..knows], outside: true, inner: Vec::new() }, &mut ty);
             ty
         };
         let full = Ident { name: format!("{}.{RESULT}", id.name), span: id.span };
@@ -840,12 +845,15 @@ fn parameter(n: &str, params: &[Param], globals: &Globals, vis: Vis) -> Option<u
     params.iter().rposition(|p| p.name.name == first)
 }
 
-/// Gives the names in a type of a result what they mean outside of the record.
+/// Gives the names in the type of a result what they mean where its parameter stands: a parameter behind it can have the name
+/// of a global.
 struct Moved<'a> {
     globals: &'a Globals,
     vis: Vis<'a>,
     /// Those that the type knows.
     params: &'a [Param],
+    /// In the record, whose parameters have other names.
+    outside: bool,
     /// The variables that the type itself binds.
     inner: Vec<String>,
 }
@@ -856,7 +864,9 @@ impl crate::walk::Pass for Moved<'_> {
             let first = n.split('.').next().unwrap_or(n);
             if !self.inner.iter().any(|i| i == first) && !n.starts_with('%') {
                 if parameter(n, self.params, self.globals, self.vis).is_some() {
-                    *n = format!("%{n}");
+                    if self.outside {
+                        *n = format!("%{n}");
+                    }
                 } else if self.globals.visible_kind(n, self.vis).is_some() || self.globals.is_of_constant(n, self.vis) {
                     *n = format!("%.{n}");
                 }

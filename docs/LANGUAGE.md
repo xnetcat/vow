@@ -357,10 +357,13 @@ and `needs` come after `where`. An `extern proc` has none: the host does not kno
 
 **First arguments.** A call may leave out all of the first arguments that follow from the others, or
 none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
-first `m` parameters *follow* when each stands in the type of a later parameter, where a value of
-that type shows it (`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the
-result type. A `fn` that is another name for a type which shows all its parameters, such as
-`fn map.Map(V: Own) -> Own { table.Table(Str, V) }`, shows them, too. This is read from the text of the declaration; what `needs`
+first `m` parameters *follow* when each is shown by the type of a parameter after the `m`-th that is no fact, or, if it is
+ghost, by the result type. A type shows the variable that it is, what is shown by an argument of a data type or a builtin
+type, by the type or a side of an `Eq`, and by a parameter or the result of a function type: `n` in `Array(T, n)`, but not in
+`Array(T, 2 * n)`, `i < n` or `f(n)` with a `fn f`. A `fn` that is another name for a type which shows all its parameters, such as
+`fn map.Map(V: Own) -> Own { table.Table(Str, V) }`, shows them, too. `m` is the largest such number, and every parameter that is a type is
+among the first `m`; if there is none, `m` is 0. The parameters of a type count as ghost ones of its constructors, and the
+type itself leaves nothing out. This is read from the text of the declaration; what `needs`
 adds (5.10) does not count. A call with one argument list of `g` arguments
 
 - is the call in full, or without some facts (3.6), when `n - k <= g`,
@@ -1136,7 +1139,7 @@ proc main() -> i64 needs Clock { if pauses(0) < 0 { 1 } else { 0 } }
    the same service from there. It may borrow what is around it, for as long as `body` runs (7.2, rule 9), which is how a fake keeps state.
 5. **`provide S = m(a, b) { body }`** gives `m.op(a, b, x, ..)` for each `op(x, ..)`, for operations that somebody has written already. The
    standard library has them for tests (`std/fake.vow`). An `a` that calls something runs once, before `body`. Several services are given at once with commas between them; none of these sees another.
-6. **Where nobody calls.** `main`, an `export`ed proc and a test (`proc test.NAME() -> Bool`) may need only services whose every operation
+6. **Where nobody calls.** `main`, an `export`ed proc and a test without parameters (`proc test.NAME() -> Bool`) may need only services whose every operation
    has a real one (`E1054`), and get those. No other proc can call one of them that `needs` something (`E1056`).
 7. **Names.** The real operations are procs with the names `S.op`, and `S` is taken too. Outside of `needs` and `provide` `S` means nothing (`E1051`).
 
@@ -1598,18 +1601,60 @@ positions are ignored. Evaluation order is left to right.
    consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
 
    These rules see one declaration. The function that is called might itself keep the one it is
-   given, in a `fun.Proc` or for a thread that it starts. When a program is built or run every
+   given, in a `fun.Proc` or for a thread that it starts, or give it back: `fn same(ghost T: Type, x: T) -> T { x }`
+   with a lambda that borrows. `vow check` accepts such a call. When a program is built or run every
    function argument is known by its lambda (5.5), and there one that borrows and is kept is
-   `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
+   `E2521`, and one that is given back is `E3003`. A function cannot be kept in any other way (`E3003`, `E3004`).
 
-   A call with more arguments than the declaration has parameters (possible when the result is
-   itself a function) evaluates every extra argument as consumed.
+   A call whose result is a function takes no linear or borrowed argument either: the result might
+   keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
+   if its type may still become a function type, as `if b { (a: i64) -> i64 } else { i64 }` with an unknown `b`, or if
+   it is that of a proc that returns one.
+
+   Generic code can make such a call where its own type for the result is only `T`. So no function type may be given
+   for a type variable of a function argument that takes something linear or borrowed and returns the variable, or a
+   type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
+   value, the motive of an `Eq.elim` and the variables of a loop. A `vec.fold` that
+   collects a function is accepted over a `Vec(i64)`, whose elements may be copied, and refused over a `Vec(Str)`, whose elements the
+   step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is no
+   function, and write the function that uses it after the call.
+
+   ```vow-error
+   // expect: E2509
+   fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }
+   fn bad(s: Str) -> i64 {
+     twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)
+   }
+   proc main() -> i64 { 0 }
+   ```
+
+   A function without a name (a block, the result of another call, a field of a data value) takes no borrowed
+   argument, since nothing would say who frees it (`E2509`); a linear one it consumes. Such calls are
+   checked because proofs use them. No program is built from them (`E3003`, `E3004`).
+
+   ```vow-error
+   // expect: E2509
+   fn joiner(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat }
+   fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }
+   proc main() -> i64 { 0 }
+   ```
 10. A linear variable that is not consumed on some path is an error. There is no implicit drop:
     free a builtin value with its `drop` function and take a data value apart with `match`.
 
 Violations are `E25xx` errors. Each names the variable, where it was consumed and where it was
-used again or left unconsumed. The second checker does not check these rules (9.6 and README, the
-trusted base).
+used again or left unconsumed. The second checker checks the same rules on its own, by other means
+(`crates/recheck/src/own.rs`), and refuses with `E41xx` what breaks one. `crates/cli/tests/mutants.rs`
+changes functions of the library, the examples and the benchmarks at random, wants both to give the same
+verdict on each, and runs what both accept in the reference interpreter, which watches the heap.
+
+Three things follow from the rules and are easy to overlook:
+
+- A path that reaches a `match` without arms does not exist. Nothing has to be consumed on it, and what stands after
+  it is not looked at.
+- What runs inside an argument runs once, when the call is made: `i64.add({ let n = Str.len(s); Str.drop(s); n })`
+  is a function that holds a number.
+- A copyable projection as a `ref` argument (a generic `ref x: T` with `T` = `i64`) borrows its root for the
+  whole call, like any place.
 
 ### 7.3 Places
 
@@ -2019,10 +2064,43 @@ checks, since every index is proved; a program with axioms of its own gets them 
 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
-form and does not check linear ownership. `--no-recheck` turns it off. Accepted declarations are
+form, ownership included. `--no-recheck` turns it off.
+
+The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
+reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
+and compares it with the terms that were checked: parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
+operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
+the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
+statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
+file`.
+
+A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
+that comes out (5.5). For it the second checker computes the type from the text, and the two have to be equal by definition
+(5.4). In such a type it does not compute a `match`, an `a[i]`, or a first argument that is left out and does not follow
+from the types of the others. If the result depends on one of these, `vow check` lists the parameter as not compared; the rest of the
+statement is compared.
+
+Where a first argument is left out (3.7), the text does not say its value. The comparison does not look at the value that the
+elaborator found. It appears in the types of the other arguments, and both checkers check those.
+
+Whether `a.b` is a field or a function `a.b` of another file depends on the imports (3.5), which this parser does not follow. Where both
+are there, the path is listed as not compared.
+
+The short forms of 3.7 in a statement are read by this parser, too, and compared with what they stand for. It counts the elements of a
+table for `_` itself, and compares the names of arguments with the declaration. Where a value goes into
+a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
+is the same and both checkers check the types.
+
+Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
+what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
+and the symbol. Whether the function in C is as the text says, nobody checks.
+
+The language server and the playground do not make this comparison.
+
+Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
-write there can make a program "check", and `--no-cache` checks everything from scratch. The
-README lists all that is trusted.
+write there can make a program "check", and `--no-cache` checks everything from scratch.
+[`TRUST.md`](TRUST.md) lists all that is trusted.
 
 ## 10. Tools
 
@@ -2050,6 +2128,21 @@ vow --version
 text. Exit status: 0 success, 1 diagnostics, 2 usage or IO error. `vow run` exits with `main`'s
 result modulo 256, 125 when the program does not check or build, and 126 when the file cannot be
 read or the executable cannot be started. `vow help COMMAND` prints the usage of a command, its options and an example.
+
+### `vow check`
+
+Checks a program and prints how much was checked and what it assumes. Under this stands the statement of each function
+that it exports, in the words of its file, comments left out. These are the statements that were compared with
+the checked terms (9.6); `--no-recheck` prints none.
+
+```text
+$ vow check area.vow
+ok: 161 declarations, 0 reused from cache, 161 re-checked by the second checker; axioms used: none
+export fn area(w: i64, h: i64) -> i64
+```
+
+With `--json` they are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
+`{"name": .., "why": ..}`.
 
 ### `vow guide`
 
@@ -2297,9 +2390,9 @@ without a name. What `derive` writes is declared at its word in the clause. `--s
 | `E1xxx` | Name resolution and desugaring |
 | `E2xxx` | Kernel (`E25xx`: the ownership checker; `E26xx`: the second checker) |
 | `E3xxx` | Lowering and code generation |
-| `E4xxx` | The driver: loading the files of a program |
+| `E4xxx` | The driver: loading the files of a program (`E41xx`: ownership and statements in the second checker) |
 
-Codes are stable: a code is never reused or renumbered. An `E26xx` on a declaration the kernel
+Codes are stable: a code is never reused or renumbered. An `E26xx` or `E41xx` on a declaration the kernel
 accepted means the two checkers disagree, a compiler bug to report, except `E2690` and `E2691`,
 which mean the second checker gave up (simplify or split the declaration).
 
@@ -2559,6 +2652,17 @@ code is missing here):
 | `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
 | `E4050` | A library (`vow build --emit`) of a program without an `export` |
 | `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
+| `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
+| `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
+| `E4102` | Second ownership checker: the arms of a match consume different variables |
+| `E4103` | Second ownership checker: a borrowed variable is consumed |
+| `E4104` | Second ownership checker: a linear value is lent and is not a place |
+| `E4105` | Second ownership checker: a variable is borrowed and consumed by one call or by one `par let` |
+| `E4106` | Second ownership checker: a loop consumes a variable from outside of it |
+| `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept |
+| `E4108` | Second ownership checker: a thread is given a borrow |
+| `E4109` | The statement of a declaration that was checked is not the one in the file |
+| `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 

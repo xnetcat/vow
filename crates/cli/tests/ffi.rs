@@ -351,6 +351,22 @@ proc main() {{ let got({names}) = t.f({args}); print_line(b[{at}]); Bytes.drop(b
         p(3).gives(Some(0), "0\n", "");
         p(4).refused("E2035", "4 < 4");
     }
+    // The same when the buffer is all that comes back.
+    for (constants, params, args) in [
+        ("const n: i64 = 4;", "b: c.inout(Bytes(n)), n: c.size", "Bytes.new(4, 0), 4000"),
+        ("const p.n: i64 = 4;", "b: c.inout(Bytes(p.n)), p: t.S", "Bytes.new(4, 0), t.S.s(4000)"),
+        ("const p.n: i64 = 4000;", "p: t.S, b: c.inout(Bytes(p.n))", "t.S.s(4), Bytes.new(4, 0)"),
+        ("const n: i64 = 4000;", "n: c.size, b: c.inout(Bytes(n))", "4, Bytes.new(4, 0)"),
+    ] {
+        let p = |at: i64| {
+            Project::with_library(&format!(
+                "{s}\n{constants}\nextern \"C\" proc t.f({params}) = \"c\" \"getpid\";
+proc main() {{ let b = t.f({args}); print_line(b[{at}]); Bytes.drop(b); }}"
+            ))
+        };
+        p(3).gives(Some(0), "0\n", "");
+        p(4).refused("E2035", "4 < 4");
+    }
 }
 
 /// A proof takes `x *. y` for one value. So the program computes in the same way whatever C did to the processor, also before the
@@ -431,6 +447,17 @@ fn constants_and_names_of_arguments() {
     size("k = 4").refused("E0126", "expected `m`");
     let text = "extern \"C\" proc t.atoi(ref s: c.string) -> c.int = \"c\" \"atoi\";\nconst TWELVE: Str = \"12\";";
     p(&format!("{text}\nproc main() {{ print_line(t.atoi(TWELVE) + t.atoi(s = TWELVE)); }}")).gives(Some(0), "24\n", "");
+}
+
+/// The second checker reads the declarations for C itself, with nothing that it leaves out (docs/LANGUAGE.md 9.6).
+#[test]
+fn the_second_checker_reads_every_declaration() {
+    let calls = include_str!("ffi/calls.vow");
+    assert!(calls.contains("c.inout(") && calls.contains("c.data(") && calls.contains("c.rest"));
+    let p = Project::with_library(calls);
+    let out = p.vow(&["check"]);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(!format!("{}{}", out.stdout, out.stderr).contains("not compared"), "{}{}", out.stdout, out.stderr);
 }
 
 /// Every number of a narrow type is the same on both sides, in every place where it can be: also where C leaves something
