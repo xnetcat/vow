@@ -63,6 +63,16 @@ fn constructs_of_other_languages() {
         ("import \"std/list.vow\"; fn f(ref a: list.List(i64)) -> i64 { a[0] }", "the types that have them: `Array`, `vec.Vec`"),
         ("fn f(ref a: Str) -> Bool { a == \"x\" }", "`Str.eq(a, b)`"),
         ("fn f(a: f64) -> f64 { a * 2.0 }", "`+.` and `<.`"),
+        ("fn f(a: Bool) -> Bool { a == false }", "`std.eq_bool(a, b)`"),
+        ("type C { red, green } fn f(a: C) -> Bool { a == C.red }", "`derive (eq)`"),
+        ("fn f(ref s: Str) -> i64 { Str.len(ref s) }", "a call says nothing about lending"),
+        ("import \"std/option.vow\"; fn f() -> option.Option(i64) { option.Option.none }", "write `option.Option.none()`"),
+        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`"),
+        ("fn g() -> i64 { 1 } fn f() -> i64 { main.g() }", "`g` is there without a name in front"),
+        (
+            "import \"std/vec.vow\"; proc d(s: Str) { Str.drop(s) } proc f(v: vec.Vec(Str)) { vec.free_all(v, d) }",
+            "`d` is a proc, and a `fn` is wanted here",
+        ),
     ] {
         let e = refused(src);
         assert!(e.contains(says), "{src}\nexpected {says}, got\n{e}");
