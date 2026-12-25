@@ -233,13 +233,74 @@ fn vwc.column(s: Str, show: Bool, n: i64, width: i64) -> Str {
   }
 }
 
+type vwc.Char { char(c: i64, next: i64) }
+
+// How a byte that nobody sees stands behind a backslash.
+fn vwc.escaped(s: Str, b: i64) -> Str {
+  let c = match b {
+    7 => 'a',
+    8 => 'b',
+    9 => 't',
+    10 => 'n',
+    11 => 'v',
+    12 => 'f',
+    13 => 'r',
+    _ => 0,
+  };
+  let s = Str.push(s, 92);
+  if c != 0 {
+    Str.push(s, c)
+  } else {
+    let s = text.push_byte(s, '0' + i64.div(b, 64));
+    text.push_byte(text.push_byte(s, '0' + i64.rem(i64.div(b, 8), 8)), '0' + i64.rem(b, 8))
+  }
+}
+
+fn vwc.escaped_all(s: Str, ref name: Str, i: i64, end: i64) -> Str decreases end - i {
+  if 0 <= i && i < end {
+    vwc.escaped_all(vwc.escaped(s, text.byte_at(name, i)), name, i + 1, end)
+  } else {
+    s
+  }
+}
+
+// The name from `i` on, as `wc` writes it so that a shell can read it. `within`: a `$'` is open, and not a `'`.
+fn vwc.quoted(s: Str, ref name: Str, i: i64, within: Bool, left: i64) -> Str decreases left {
+  let c = text.byte_at(name, i);
+  if left <= 0 || i < 0 || c < 0 {
+    Str.push(s, 39)
+  } else if c == 39 {
+    vwc.quoted(Str.concat(s, "'\\''"), name, i + 1, false, left - 1)
+  } else {
+    let char(c, next) = match encoding.char_at(name, i) {
+      char(c, n) => vwc.Char.char(c, i + n),
+      bad(_) => vwc.Char.char(-1, i + 1),
+      done => vwc.Char.char(-1, i + 1),
+    };
+    if c < 32 || 127 <= c && c < 160 {
+      let s = if within { s } else { Str.concat(s, "'$'") };
+      vwc.quoted(vwc.escaped_all(s, name, i, next), name, next, true, left - 1)
+    } else {
+      let s = if within { Str.concat(s, "''") } else { s };
+      vwc.quoted(text.append_range(s, name, i, next), name, next, false, left - 1)
+    }
+  }
+}
+
 proc vwc.line(o: vwc.Options, c: vwc.Count, width: i64, ref name: Str) {
   let s = vwc.column("", o.lines, c.lines, width);
   let s = vwc.column(s, o.words, c.words, width);
   let s = vwc.column(s, o.chars, c.chars, width);
   let s = vwc.column(s, o.bytes, c.bytes, width);
   let s = vwc.column(s, o.width, c.most, width);
-  let s = if Str.len(name) == 0 { s } else { Str.concat(Str.push(s, ' '), name) };
+  let s = if Str.len(name) == 0 {
+    s
+  } else if text.contains(name, "\n") {
+    // A line for each file stays one.
+    vwc.quoted(Str.concat(s, " '"), name, 0, false, Str.len(name) + 1)
+  } else {
+    Str.concat(Str.push(s, ' '), name)
+  };
   std.print_line(s);
 }
 
@@ -280,14 +341,23 @@ proc vwc.all_files(
   )
 }
 
-// The names in a text, each with a zero byte behind it.
-proc vwc.names(ref s: Str) -> vec.Vec(Str) {
-  loop (i: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+type vwc.Names : Own { names(v: vec.Vec(Str), refused: i64) }
+
+// The names in a text, each with a zero byte behind it. `input`: the text is the standard input, so that `-` can be no name.
+proc vwc.names(ref s: Str, input: Bool) -> vwc.Names {
+  loop (i: i64 = 0, v: vec.Vec(Str) = vec.new(), refused: i64 = 0) -> vwc.Names {
     if i < Str.len(s) {
       let end = option.or(text.find_byte(s, 0, i), Str.len(s));
-      continue(end + 1, vec.push(v, text.slice(s, i, end)))
+      let name = text.slice(s, i, end);
+      if input && name == "-" {
+        Str.drop(name);
+        io.eprint_line("vwc: - cannot be one of the names that come from the standard input");
+        continue(end + 1, v, refused + 1)
+      } else {
+        continue(end + 1, vec.push(v, name), refused)
+      }
     } else {
-      break(v)
+      break(vwc.Names.names(v, refused))
     }
   }
 }
@@ -298,9 +368,12 @@ proc vwc.complain(ref name: Str, code: i64) {
   Str.drop(why);
 }
 
-// Counts the files and prints a line for each. `total`: 0 a line with the sums if there are more files, 1 always, 2 nothing else, 3 never. The status.
-proc vwc.report(ref paths: vec.Vec(Str), o: vwc.Options, total: i64, listed: Bool) -> i64 {
-  let n = vec.len(paths);
+// Counts the files and prints a line for each. `total`: 0 a line with the sums if there are more files, 1 always, 2 nothing else, 3 never. `refused`: how many names were
+// no files to read. The status.
+proc vwc.report(
+  ref paths: vec.Vec(Str), o: vwc.Options, total: i64, listed: Bool, refused: i64
+) -> i64 {
+  let n = vec.len(paths) + refused;
   let files = loop (i: i64 = 0, v: vec.Vec(vwc.File) = vec.new()) -> vec.Vec(vwc.File)
     where 0 <= i {
     if i < vec.len(paths) { continue(i + 1, vec.push(v, vwc.look(paths[i]))) } else { break(v) }
@@ -399,7 +472,7 @@ proc main() -> i64 {
           none => if vec.len(paths) == 0 {
             vwc.unnamed(o, when)
           } else {
-            vwc.report(paths, o, when, false)
+            vwc.report(paths, o, when, false, 0)
           },
           some(name) => {
             let r = if 0 < vec.len(paths) {
@@ -412,11 +485,11 @@ proc main() -> i64 {
                   1
                 },
                 ok(s) => {
-                  let v = vwc.names(s);
+                  let names(v, refused) = vwc.names(s, name == "-");
                   Str.drop(s);
-                  let r = vwc.report(v, o, when, name == "-");
+                  let r = vwc.report(v, o, when, name == "-", refused);
                   vec.free_all(v, Str.drop);
-                  r
+                  if 0 < refused { 1 } else { r }
                 },
               }
             };

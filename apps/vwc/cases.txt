@@ -13,6 +13,11 @@ file	sp ace	1 2 3\n
 file	list	a\x00utf8\x00
 file	list1	a\x00utf8
 file	list2	a\x00missing\x00-l\x00
+file	names/a\nb	x\n
+file	names/\nb c\n	x\n
+file	names/\x01\t1\x7f\n\xc3\xa9	x\n
+file	names/q'\n'	x\n
+file	dash	a\x00-\x00
 link	link	a
 run	a
 out	 2  3 14 a
@@ -231,4 +236,54 @@ run	/dev/null	a
 out	      0       0       0 /dev/null
 out	      2       3      14 a
 out	      2       3      14 total
+status	0
+
+# Names with a line feed, and `-` among names that come from the standard input.
+
+run	-l	names/a\nb
+out	1 'names/a'$'\\n''b'
+status	0
+
+run	-l	names/\nb c\n
+out	1 'names/'$'\\n''b c'$'\\n'
+status	0
+
+run	-l	names/\x01\t1\x7f\n\xc3\xa9
+out	1 'names/'$'\\001\\t''1'$'\\177\\n''\xc3\xa9'
+status	0
+
+run	-l	names/q'\n'
+out	1 'names/q'\\'''$'\\n'\\'''
+status	0
+
+run	-l	names/a\nb	names/\nb c\n	names/\x01\t1\x7f\n\xc3\xa9	names/q'\n'
+out	1 'names/a'$'\\n''b'
+out	1 'names/'$'\\n''b c'$'\\n'
+out	1 'names/'$'\\001\\t''1'$'\\177\\n''\xc3\xa9'
+out	1 'names/q'\\'''$'\\n'\\'''
+out	4 total
+status	0
+
+run	-l	--files0-from=-
+in	a\x00-\x00
+out	2 a
+out	2 total
+status	1
+
+run	-lc	--files0-from=-
+in	a\x00-\x00a\x00
+out	2 14 a
+out	2 14 a
+out	4 28 total
+status	1
+
+run	-l	--files0-from=-
+in	-\x00
+status	1
+
+run	-l	--files0-from=dash
+in	x\n
+out	      2 a
+out	      1 -
+out	      3 total
 status	0
