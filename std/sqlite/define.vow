@@ -142,14 +142,93 @@ fn sqlite.weight(ref v: vec.Vec(sql.Value)) -> i64 {
   )
 }
 
+// Whether two entries begin with the same `n` values, none of them null.
+fn sqlite.same_start(
+  ref a: vec.Vec(sql.Value), ref b: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order), n: i64
+) -> Bool decreases n {
+  if n <= 0 {
+    true
+  } else if n - 1 in 0..vec.len(a) && n - 1 in 0..vec.len(b) {
+    let null = match a[n - 1] {
+      null => true,
+      _ => false,
+    };
+    let o = sqlite.order_at(by, n - 1);
+    !null && sqlite.compare(a[n - 1], b[n - 1], o.collation) == 0
+      && sqlite.same_start(a, b, by, n - 1)
+  } else {
+    false
+  }
+}
+
+// Whether the cursor is behind the last entry of the whole tree.
+fn sqlite.at_end(ref c: sqlite.Cursor, i: i64) -> Bool where 0 <= i decreases vec.len(c.at) - i {
+  if i < vec.len(c.at) && i < vec.len(c.pages) {
+    c.at[i] == sqlite.cells(c.pages[i], sqlite.top_of(c.pages[i])) && sqlite.at_end(c, i + 1)
+  } else {
+    true
+  }
+}
+
+// Puts the sorted entry `i` into the tree, and when that is behind all others, as many of the next ones as its page has
+// room for. Gives back the first one that is not in the tree. It stops before one that begins with the same `unique` values
+// as the one before it.
+proc sqlite.put_run(
+  ref db: sqlite.Db(), ref x: sqlite.Index, ref v: vec.Vec(vec.Vec(sql.Value)), i: i64
+) -> i64 {
+  if i in 0..vec.len(v) {
+    let c = sqlite.path_to_entry(db, x.root, v[i], x.orders, true);
+    let last = vec.len(c.pages) - 1;
+    if 0 <= last && sqlite.at_end(c, 0) {
+      let path = sqlite.path_of(c, x.root);
+      let page = sqlite.path_at(path, 2 * last);
+      vec.drop(path);
+      let start = Str.clone(c.pages[last]);
+      sqlite.drop_cursor(c);
+      loop (s: Str = start, k: i64 = i) -> i64 where 0 <= k {
+        let same = x.unique && i < k && k < vec.len(v)
+          && sqlite.same_start(v[k - 1], v[k], x.orders, vec.len(x.terms));
+        if k < vec.len(v) && !same && sqlite.fine(db) {
+          let record = sqlite.record(v[k]);
+          let cell = sqlite.make_cell(db, false, 0, record);
+          Str.drop(record);
+          let new = sqlite.with_cell(s, sqlite.cells(s, sqlite.top_of(s)), cell);
+          if new == "" {
+            // The page is full: it is written, and dividing it is the matter of the usual way.
+            Str.drop(new);
+            sqlite.put(db, page, s);
+            sqlite.insert_at(
+              db, x.root, sqlite.path_to_entry(db, x.root, v[k], x.orders, true), cell
+            );
+            break(k + 1)
+          } else {
+            Str.drop(s);
+            Str.drop(cell);
+            continue(new, k + 1)
+          }
+        } else {
+          sqlite.put(db, page, s);
+          break(std.max(k, i + 1))
+        }
+      }
+    } else {
+      sqlite.drop_cursor(c);
+      sqlite.put_entry(db, x.root, v[i], x.orders);
+      i + 1
+    }
+  } else {
+    i + 1
+  }
+}
+
 // Puts entries into the tree in their order, so that its pages are filled one after the other.
 proc sqlite.put_sorted(
   ref w: sqlite.Work, ref x: sqlite.Index, v: vec.Vec(vec.Vec(sql.Value)), ref table: Str,
   ref name: Str
 ) {
   let v = sort.stable(v, fn(ref a, ref b) => sqlite.entry_le(a, b, x.orders, 0));
-  for i in 0..vec.len(v) {
-    if sqlite.fine(w.db) {
+  loop (i: i64 = 0) -> Unit {
+    if i in 0..vec.len(v) && sqlite.fine(w.db) {
       if x.unique {
         let key = vec.truncate(sqlite.clone_values(v[i]), vec.len(x.terms), sql.Value.free);
         match sqlite.same_key(w.db, x, key, sqlite.Limit.none) {
@@ -161,7 +240,9 @@ proc sqlite.put_sorted(
         }
         sqlite.free_values(key)
       }
-      sqlite.put_entry(w.db, x.root, v[i], x.orders)
+      continue(sqlite.put_run(w.db, x, v, i))
+    } else {
+      break(Unit.unit)
     }
   }
   vec.free_all(v, fn(e) => sqlite.free_values(e))
@@ -179,7 +260,10 @@ proc sqlite.fill_index(
       sqlite.drop_cursor(c);
       break(sqlite.put_sorted(w, x, v, rel.name, name))
     } else {
-      let entered(cells, e) = sqlite.entry_of(w, x, sqlite.read_row(w.db, rel, sqlite.row_here(c)));
+      let s = sqlite.record_here(w.db, c, "");
+      let row = sqlite.row_of(rel, s, sqlite.row_here(c));
+      Str.drop(s);
+      let entered(cells, e) = sqlite.entry_of(w, x, row);
       sqlite.free_values(cells);
       let entry(there, e) = e;
       let more = if there { sqlite.weight(e) } else { 0 };

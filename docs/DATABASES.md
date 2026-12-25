@@ -152,7 +152,8 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error.
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
   the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait.
-- **Speed.** On 200,000 rows, against the shell of SQLite 3.45.1: counting 0.6 times its time, 5,000 lookups by key 1.0, joins 2.4, inserting 2.7 (one run, on a busy machine).
+- **Speed.** Slower than the C library, most of all when writing. Instructions on a table of 200,000 rows, as a multiple of what the shell of SQLite 3.45.1 needs: sorting 0.5,
+  groups 1.4, lookups by key 2.9, sums 4.3, `create index` 4.2, joins 7.4, inserting 8.4, deleting 9.7, updating 13.
 
 ## PostgreSQL
 

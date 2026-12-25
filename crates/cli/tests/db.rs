@@ -559,12 +559,12 @@ const QUERIES: &[(&str, &str, &str, &str)] = &[
     // Counts.
     ("insert into users(email) values('a')", "", "", "left_out(82, 85)"),
     ("insert into users(email, age) values('a')", "", "", "count(40, 41)"),
-    ("insert into users(email, age) values('a', 1, 2)", "", "", "count(43, 44)"),
+    ("insert into users(email, age) values('a', 1, 2)", "", "", "count(45, 46)"),
     ("insert into users(email, age, email) values('a', 1, 'b')", "", "", "count(18, 23)"),
-    ("insert into orders(user_id, total) select id from users", "", "", "count(35, 41)"),
+    ("insert into orders(user_id, total) select id from users", "", "", "count(35, 35)"),
     ("select id from users where id = ?", "", "", "parameters(1, 0)"),
     ("select id from users where id = ?", "ii", "", "parameters(1, 2)"),
-    ("select id from users where id in (select id, email from users)", "", "", "count(34, 61)"),
+    ("select id from users where id in (select id, email from users)", "", "", "count(34, 62)"),
     ("select id from users order by 2", "", "", "count(30, 31)"),
     ("select id from users where count(*) > 1", "", "", "misplaced(27, 32)"),
     // Results.

@@ -100,35 +100,36 @@ proc sqlite.reals(v: vec.Vec(sql.Value), ref columns: vec.Vec(sqlite.Info)) -> v
   }
 }
 
+// The values of the row with the number `row`, from its record.
+proc sqlite.row_of(ref x: sqlite.Rel, ref s: Str, row: i64) -> vec.Vec(sql.Value) {
+  let v = sqlite.values(s);
+  let v = loop (v: vec.Vec(sql.Value) = v) -> vec.Vec(sql.Value) {
+    let k = vec.len(v);
+    if k < vec.len(x.columns) {
+      let other = if k < vec.len(x.others) {
+        match x.others[k] {
+          lit(v) => sql.Value.clone(v),
+          _ => sql.Value.null,
+        }
+      } else {
+        sql.Value.null
+      };
+      continue(vec.push(v, sqlite.apply(other, x.columns[k].affinity)))
+    } else {
+      break(v)
+    }
+  };
+  let v = vec.truncate(v, vec.len(x.columns), sql.Value.free);
+  let v = sqlite.reals(v, x.columns);
+  vec.push(sqlite.put_cell(v, x.alias, sql.Value.int(row)), sql.Value.int(row))
+}
+
 // Row `row` of a table as a list of its columns and its number; empty when it is not there.
 proc sqlite.read_row(ref db: sqlite.Db(), ref x: sqlite.Rel, row: i64) -> vec.Vec(sql.Value) {
   let hit(s, size, next) = sqlite.find_row(db, x.root, row, "");
-  if size < 0 {
-    Str.drop(s);
-    vec.new()
-  } else {
-    let v = sqlite.values(s);
-    Str.drop(s);
-    let v = loop (v: vec.Vec(sql.Value) = v) -> vec.Vec(sql.Value) {
-      let k = vec.len(v);
-      if k < vec.len(x.columns) {
-        let other = if k < vec.len(x.others) {
-          match x.others[k] {
-            lit(v) => sql.Value.clone(v),
-            _ => sql.Value.null,
-          }
-        } else {
-          sql.Value.null
-        };
-        continue(vec.push(v, sqlite.apply(other, x.columns[k].affinity)))
-      } else {
-        break(v)
-      }
-    };
-    let v = vec.truncate(v, vec.len(x.columns), sql.Value.free);
-    let v = sqlite.reals(v, x.columns);
-    vec.push(sqlite.put_cell(v, x.alias, sql.Value.int(row)), sql.Value.int(row))
-  }
+  let v = if size < 0 { vec.new(sql.Value) } else { sqlite.row_of(x, s, row) };
+  Str.drop(s);
+  v
 }
 
 // The entry that a row has in an index: `there` is false when the index is about other rows.
