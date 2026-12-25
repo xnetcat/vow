@@ -7,8 +7,14 @@
 //! loop and grow until nothing changes. One that keeps growing is widened to the next of 0
 //! and the ends of `i64`: a counter that starts at 0 and is below something wherever it is
 //! increased comes out as at least 0.
+//!
+//! What is known of parameters and of the results of calls comes from the whole program
+//! ([`calls`]).
+
+pub(crate) mod calls;
 
 use crate::mir::{Addr, BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
+use calls::Found;
 
 /// All numbers from `lo` to `hi`; never empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +66,20 @@ impl Range {
         match (i64::try_from(lo), i64::try_from(hi)) {
             (Ok(lo), Ok(hi)) => Range { lo, hi },
             _ => ALL,
+        }
+    }
+
+    /// This one, which `old` has grown to, with the ends that moved taken to the next of 0 and those of `i64`.
+    fn widened(self, old: Range) -> Range {
+        Range {
+            lo: if self.lo >= old.lo {
+                self.lo
+            } else if self.lo >= 0 {
+                0
+            } else {
+                i64::MIN
+            },
+            hi: if self.hi <= old.hi { self.hi } else { i64::MAX },
         }
     }
 
@@ -145,8 +165,15 @@ pub(crate) struct Walk<'a> {
     /// What narrowing replaced, to be put back on the way up the dominator tree.
     undo: Vec<(V, Range)>,
     params: Vec<Param>,
+    /// The blocks that something leads to. The others never run.
+    reached: Vec<bool>,
     changed: bool,
     dividends: Map<V, Range>,
+    /// For each function the intervals of its results, `None` if it does not end; empty if nothing
+    /// is known.
+    results: &'a [Option<Vec<Range>>],
+    /// What the last walk came across, if somebody wants to know.
+    found: Option<Found>,
     /// Addresses past this do not occur: an access behind which the program goes on had a
     /// smaller one, and not a negative one. 0 if accesses tell nothing.
     memory: i64,
@@ -171,6 +198,11 @@ impl<'a> Walk<'a> {
     /// The intervals of block parameters, or `None` if they take too long to find. With a
     /// `memory` other than 0 every address behind which the program goes on lies below it.
     pub(crate) fn new(f: &'a Fun, cfg: &'a Cfg, memory: i64) -> Option<Walk<'a>> {
+        Walk::with(f, cfg, memory, &f.given.params, &f.given.results, false)
+    }
+
+    /// The same with these intervals of the parameters and of the results of all functions.
+    fn with(f: &'a Fun, cfg: &'a Cfg, memory: i64, given: &[Range], results: &'a [Option<Vec<Range>>], find: bool) -> Option<Walk<'a>> {
         let size = cfg.rpo.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum::<usize>();
         let n = f.nv as usize;
         let mut w = Walk {
@@ -179,25 +211,30 @@ impl<'a> Walk<'a> {
             now: vec![ALL; n],
             undo: Vec::new(),
             params: vec![Param::default(); n],
+            reached: vec![false; f.blocks.len()],
             changed: true,
             dividends: Map::default(),
+            results,
+            found: None,
             memory,
         };
+        w.reached[0] = true;
+        f.params.iter().zip(given).for_each(|(p, r)| w.now[*p as usize] = *r);
         let children = cfg.children(f.blocks.len());
         for _ in 0..(MAX_VISITS / size).clamp(4, MAX_WALKS) {
             w.changed = false;
+            w.found = find.then(Found::default);
             // (block, next child, length of `undo` before the block)
             let mut stack: Vec<(B, usize, usize)> = vec![(0, 0, 0)];
             while let Some(&(b, child, mark)) = stack.last() {
-                if child == 0 {
-                    w.block(b);
-                }
+                // Every way to a child leads through the end of the block.
+                let ends = child > 0 || w.block(b);
                 match children[b as usize].get(child) {
-                    Some(&c) => {
+                    Some(&c) if ends => {
                         stack.last_mut().expect("non-empty").1 += 1;
                         stack.push((c, 0, w.undo.len()));
                     }
-                    None => {
+                    _ => {
                         w.restore(mark);
                         stack.pop();
                     }
@@ -343,10 +380,25 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn block(&mut self, b: B) {
+    /// Whether the end of the block is reached.
+    fn block(&mut self, b: B) -> bool {
+        if !self.reached[b as usize] {
+            return false;
+        }
         self.enter(b);
         let block: &'a Block = &self.f.blocks[b as usize];
-        block.insts.iter().for_each(|i| self.step(i));
+        for i in &block.insts {
+            if let Inst::Call { func, args, .. } = i {
+                if let Some(mut found) = self.found.take() {
+                    found.calls.push((*func, args.iter().map(|a| self.at(*a)).collect()));
+                    self.found = Some(found);
+                }
+                if matches!(self.results.get(*func as usize), Some(None)) {
+                    return false;
+                }
+            }
+            self.step(i);
+        }
         match &block.term {
             Term::Br { cond, t, f } => {
                 for (e, holds) in [(t, true), (f, false)] {
@@ -356,8 +408,15 @@ impl<'a> Walk<'a> {
                     self.restore(mark);
                 }
             }
+            Term::Ret(vals) => {
+                if let Some(mut found) = self.found.take() {
+                    found.returned(vals.iter().map(|v| self.at(*v)));
+                    self.found = Some(found);
+                }
+            }
             t => t.edges().for_each(|e| self.pass(e)),
         }
+        true
     }
 
     /// To the start of block `b`.
@@ -380,7 +439,11 @@ impl<'a> Walk<'a> {
         if let (true, Inst::Div { dst, a, .. }) = (wanted(i), i) {
             self.dividends.insert(*dst, self.at(*a));
         }
-        // The results of calls, like the parameters of the function, stay at `ALL`.
+        if let Inst::Call { func, rets, .. } = i {
+            if let Some(Some(ranges)) = self.results.get(*func as usize) {
+                rets.iter().zip(ranges).for_each(|(v, r)| self.now[*v as usize] = *r);
+            }
+        }
         let r = self.value(i);
         if let Some(d) = i.dst() {
             self.now[d as usize] = r;
@@ -392,6 +455,7 @@ impl<'a> Walk<'a> {
 
     /// Adds the arguments on `e` to what the parameters of its target may be.
     fn pass(&mut self, e: &Edge) {
+        self.changed |= !std::mem::replace(&mut self.reached[e.to as usize], true);
         for (p, a) in self.f.blocks[e.to as usize].params.iter().zip(&e.args) {
             let r = self.at(*a);
             let s = &mut self.params[*p as usize];
@@ -405,12 +469,7 @@ impl<'a> Walk<'a> {
             }
             s.changes = s.changes.saturating_add(1);
             if s.changes > PATIENCE {
-                if new.lo < old.lo {
-                    new.lo = if new.lo >= 0 { 0 } else { i64::MIN };
-                }
-                if new.hi > old.hi {
-                    new.hi = i64::MAX;
-                }
+                new = new.widened(old);
             }
             (s.range, self.changed) = (Some(new), true);
         }
@@ -467,8 +526,11 @@ mod tests {
                         now: vec![a, b],
                         undo: vec![],
                         params: vec![],
+                        reached: vec![],
                         changed: false,
                         dividends: Map::default(),
+                        results: &[],
+                        found: None,
                         memory: 0,
                     };
                     w.assume(Cond::cmp(cc, Op::V(0), Op::V(1)), holds);

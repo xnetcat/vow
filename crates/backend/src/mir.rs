@@ -27,6 +27,7 @@ use crate::check::prim_signature;
 use crate::float;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
+use crate::range::calls::Given;
 use crate::simd::lanewise::{self, Lanewise};
 use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
@@ -1140,6 +1141,8 @@ pub(crate) struct Fun {
     /// What [`Cfg::new`] returned last.
     cfg: RefCell<Option<Rc<Cfg>>>,
     pub(crate) classes: Classes,
+    /// What the calls of the program tell about the parameters and the results of calls.
+    pub(crate) given: Given,
 }
 
 impl Fun {
