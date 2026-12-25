@@ -322,6 +322,18 @@ time in every language.
 
 ## 8. What was tried and left out
 
+The library, 25 December 2026:
+
+- **A loop that is inlined next to many values** has its own in memory. The loop of `regex.run` in `std/regex.vow` (load a byte, load from the table,
+  note whether a match ends, compare) took 22 instructions for each byte when it was part of `regex.end_from`: the place, the end, the row's table and
+  the text were loaded from the stack in every turn, though the loop has ten values and the machine 15 registers. As a function of its own,
+  `regex.run_ahead`, it is allocated alone. That it is too long to be inlined (it reads two bytes in a turn) is what keeps it so.
+- **Appending digits** loads and stores the length of the text for each one, 5 cycles that the next digit waits for. It is a third of the time of
+  writing a float.
+- Room for a record of `csv` like the one before: 14% fewer instructions than growing, and 10 to 18% more cycles.
+- A credit for searches in `regex` that is never given back when it is used up: `(?m)^#define\s+\w+` took 2.4 times as long, because lines with matches come
+  in blocks. Now searching stops for 4096 bytes.
+
 Sorting:
 
 - Sorting networks for short pieces, partitions that move a gap or a cycle, and other lengths below which insertion
