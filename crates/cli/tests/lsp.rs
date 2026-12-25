@@ -75,9 +75,9 @@ fn every_request_on_every_file() {
     assert!(all.len() > 60);
     let primitives = vow_kernel::Env::primitives();
     let parts: Vec<Vec<PathBuf>> = (0..4).map(|i| all.iter().skip(i).step_by(4).cloned().collect()).collect();
+    // The four servers share what is checked, as those of several windows do. Made once: it removes what is there.
+    let cache = directory("everything");
     at_once(&parts, |n, part| {
-        // The four servers share what is checked, as those of several windows do.
-        let cache = directory("everything");
         let mut c = Client::start(&repository().join("examples"), ALL, &[("VOW_CACHE_DIR", cache.to_str().expect("a path"))]);
         let mut r = Random::new(n as u64 + 1);
         for path in part {

@@ -24,12 +24,7 @@ import "std/vec.vow";
 // Moves the last element down to `i`, and those from `i` on up by one.
 fn ordmap.sink(ghost T: Own, ghost n: i64, v: vec.Vec(T), i: i64, j: i64) -> vec.Sized(T, n)
   where Eq(i64, vec.len(v), n), 0 <= i, j < n decreases j {
-  if i < j {
-    ghost let _ = vec.len_exchange(v, j - 1, j);
-    ordmap.sink(vec.exchange(v, j - 1, j), i, j - 1)
-  } else {
-    vec.Sized.sized(v)
-  }
+  if i < j { ordmap.sink(vec.exchange(v, j - 1, j), i, j - 1) } else { vec.Sized.sized(v) }
 }
 
 // `v` with `x` before element `i`.
@@ -42,12 +37,7 @@ fn ordmap.insert_at(ghost T: Own, v: vec.Vec(T), i: i64, x: T) -> vec.Sized(T, v
 // Moves element `i` to the end, and those after it down by one.
 fn ordmap.rise(ghost T: Own, n: i64, v: vec.Vec(T), i: i64) -> vec.Sized(T, n)
   where Eq(i64, vec.len(v), n), 0 <= i decreases n - i {
-  if i < n - 1 {
-    ghost let _ = vec.len_exchange(v, i, i + 1);
-    ordmap.rise(n, vec.exchange(v, i, i + 1), i + 1)
-  } else {
-    vec.Sized.sized(v)
-  }
+  if i < n - 1 { ordmap.rise(n, vec.exchange(v, i, i + 1), i + 1) } else { vec.Sized.sized(v) }
 }
 
 // Takes element `i` out, and keeps the order of the others.
@@ -210,7 +200,6 @@ fn ordmap.find_in(
 ) -> ordmap.Place(K, V, le, m) decreases left {
   if 0 <= j && j < vec.len(m.nodes) {
     let index(i) = ordmap.lower(le, m.nodes[j].keys, key);
-    ghost let paired = m.nodes[j].paired;
     if i < vec.len(m.nodes[j].keys) && le(m.nodes[j].keys[i], key) {
       ordmap.Place.at(j, i)
     } else if i < vec.len(m.nodes[j].kids) && 0 < left {
@@ -269,7 +258,6 @@ fn ordmap.edge(
   last: Bool, j: i64, best: ordmap.Place(K, V, le, m), left: i64
 ) -> ordmap.Place(K, V, le, m) decreases left {
   if 0 <= j && j < vec.len(m.nodes) {
-    ghost let paired = m.nodes[j].paired;
     let n = vec.len(m.nodes[j].keys);
     let i = if last { n - 1 } else { 0 };
     let best = if 0 <= i && i < n { ordmap.Place.at(K, V, le, m, j, i) } else { best };
@@ -303,7 +291,6 @@ fn ordmap.near(
   best: ordmap.Place(K, V, le, m), left: i64
 ) -> ordmap.Place(K, V, le, m) decreases left {
   if 0 <= j && j < vec.len(m.nodes) {
-    ghost let paired = m.nodes[j].paired;
     let n = vec.len(m.nodes[j].keys);
     let index(c) = ordmap.cut(side, m.nodes[j].keys, key, 0, n);
     let i = if next { c } else { c - 1 };
@@ -365,8 +352,6 @@ fn ordmap.fold_in(
 ) -> A
   where 0 <= i && i <= 32, 0 <= left && left <= 100 decreases left * 64 + 40 - i {
   if 0 <= j && j < vec.len(m.nodes) {
-    ghost let paired = m.nodes[j].paired;
-    ghost let small = m.nodes[j].small;
     let acc = if i < vec.len(m.nodes[j].kids) && 0 < left {
       ordmap.fold_in(m, acc, f, m.nodes[j].kids[i], 0, left - 1)
     } else {
@@ -414,7 +399,6 @@ fn ordmap.range_in(
 ) -> A
   where - 1 <= i && i <= 32, 0 <= left && left <= 100 decreases left * 64 + 40 - i {
   if 0 <= j && j < vec.len(m.nodes) {
-    ghost let paired = m.nodes[j].paired;
     ghost let small = m.nodes[j].small;
     let n = vec.len(m.nodes[j].keys);
     if i < 0 {
@@ -460,7 +444,6 @@ proc ordmap.each_in(
   ref from: K, run: proc(ref key: K, ref value: V) -> Bool, j: i64, i: i64, low: Bool, left: i64
 ) -> Bool {
   if 0 <= j && j < vec.len(m.nodes) {
-    ghost let paired = m.nodes[j].paired;
     if i < 0 {
       let c = if low { ordmap.lower(le, m.nodes[j].keys, from).i } else { 0 };
       ordmap.each_in(m, from, run, j, c, low, left)
@@ -488,7 +471,6 @@ proc ordmap.all_in(
 )
   where 0 <= i {
   if 0 <= j && j < vec.len(m.nodes) {
-    ghost let paired = m.nodes[j].paired;
     if i < vec.len(m.nodes[j].kids) && 0 < left {
       ordmap.all_in(m, run, m.nodes[j].kids[i], 0, left - 1)
     }
@@ -663,10 +645,8 @@ fn ordmap.exchange(
   if i < vec.len(keys) {
     match vec.swap(keys, i, key) with is {
       taken(all_keys, old_key) => {
-        ghost let a = vec.len_swap(keys, i, key, auto, auto, all_keys, old_key, is);
         match vec.swap(values, i, value) with was {
           taken(all_values, old_value) => {
-            ghost let b = vec.len_swap(values, i, value, auto, auto, all_values, old_value, was);
             ordmap.Changed.changed(
               ordmap.fill(nodes, j, ordmap.Node.node(all_keys, all_values, kids)), spare,
               ordmap.Left.some(old_key, old_value)
@@ -952,7 +932,6 @@ fn ordmap.lowered(
   spare: vec.Vec(i64), root: i64, height: i64, count: i64
 ) -> ordmap.Map(K, V, le) {
   let only = if 0 <= root && root < vec.len(nodes) {
-    ghost let _ = nodes[root].fan;
     if vec.len(nodes[root].keys) == 0 && 0 < vec.len(nodes[root].kids) {
       nodes[root].kids[0]
     } else {

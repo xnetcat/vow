@@ -1,26 +1,22 @@
 # Ownership in one page
 
-`Str`, `Array`, `Bytes`, `vec.Vec`, maps, `io.Handle`, channel ends and every `: Own` type are **linear**: one owner,
-**used up exactly once on every path**. There is no garbage collector and no implicit drop.
+`Str`, `Array`, `Bytes`, vectors, maps, files, channels and every type `: Own` have one owner and are **used up exactly once on every path**. Nothing is freed by itself.
 
 | To | Do |
 |---|---|
-| use up | pass to a parameter without `ref`, return it, store it in a constructor, `match` it, make it a loop variable's initial value or a `continue`/`break` argument |
-| free | `Str.drop(s)`, `Array.drop(a)`, `Bytes.drop(b)`, `vec.free_all(v, drop)`, `map.free(m, drop)`; a data value: `match` it and free the parts |
-| only look | pass to a `ref` parameter: `Str.len(s)`, `print_line(s)`, `a[i]`, `$"{s}"`, your own `ref` params |
-| copy | `Str.clone(s)` |
-| update | the function takes it and gives it back: `let v = vec.push(v, x);` |
+| use up | pass to a parameter without `ref`, return, store in a constructor, take apart with `match` or `let p(x, y) = v;`, make it a loop variable or a `continue`/`break` argument |
+| free | `Str.drop(s)`, `Array.drop(a)`, `T.free(x)`, `vec.free_all(v, T.free)`, `vec.drop(v)` for numbers, `map.free(m, T.free)` |
+| only look | pass to a `ref` parameter, `a[i]`, `x.field`, `$"{s}"`, `print_line(s)` |
+| copy | `Str.clone(s)`, `T.clone(x)` |
+| change | give it to the function and take the result: `let v = vec.push(v, x);` |
 
-- After a value is used up, its name is dead (E2501, E2502). Read first, consume last.
-- A `ref` argument is a variable, a field of one (`x.name`), an element `v[i]` of one, or a string literal. Another
-  expression may stand there if its value needs no freeing (`i64`); a new `Str` must be bound with `let` first.
-- A `ref` parameter can only be read or matched (the arms' bindings are then borrowed too):
-  never returned, stored or bound (E2505). Return `Str.clone(x)`.
-- `v[i]` of a linear type is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
-- All arms of an `if`/`match` consume the same outer variables (E2504).
-- A loop body may read an outer linear variable, not consume it (E2508): carry it as a loop variable, `break` with it.
-- A lambda may borrow a linear variable as an argument of a call or in `let f = ..`, never consume it (E2509, E2520).
-- One call cannot borrow and consume the same variable: `Str.concat(s, s)` is E2507.
+- Look first, use up last (E2501, E2502). `Str.concat(s, s)` lends and uses up at once: E2507.
+- All arms of an `if` or `match` use up the same outer variables (E2504).
+- A loop body cannot use up an outer variable (E2508): make it a loop variable and `break` with it.
+- What a function got as `ref` it can read, lend and match, not return, store or free (E2505). Return `Str.clone(x)`.
+- A `ref` argument is a variable, a field, an element or a literal (E2506): a new `Str` needs a name first.
+- An owned element `v[i]` cannot be bound by `let` (E2050): lend it, match it, or take it out with `vec.remove`.
+- A lambda may lend an outer variable, not use it up (E2509).
 
 ```vow-error
 // expect: E2503

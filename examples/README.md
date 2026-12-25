@@ -90,6 +90,15 @@ vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open h
 
 [`tools/`](tools/README.md) has two larger programs that are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`.
 
+[`ui/`](ui/) has interfaces made of the controls in `std/ui/` ([`docs/UI.md`](../docs/UI.md)): `gallery.vow` with all of them, `board.vow` with cards that are dragged or
+moved by keys, `mail.vow` with 100,000 messages, and `settings.vow`, a form that is saved only when it is right. Their tests need no browser:
+
+```sh
+vow test examples/ui/gallery.vow
+vow build examples/ui/gallery.vow --target web -o out/gallery --title "Harbour desk"
+python3 -m http.server -d out/gallery 8000    # then open http://localhost:8000/
+```
+
 `web/queens.vow` is a page that computes in the background with several threads, and its server; `web/README.md` says how to
 build it. `web/index.html` runs a WebAssembly build in a browser:
 

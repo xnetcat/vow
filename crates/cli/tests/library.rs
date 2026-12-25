@@ -83,7 +83,7 @@ fn c_calls_a_library() {
         return;
     }
     let dir = project(&std::fs::read_to_string(source("all.vow")).expect("read"));
-    for options in [&[][..], &["--no-opt"]] {
+    for options in [&[][..], &["--no-opt"], &["--cpu", "native"]] {
         for kind in ["obj", "lib", "shared"] {
             let library = emit(&dir, "all.vow", kind, options);
             let exe = link(&dir, &source("main.c"), &library, kind);

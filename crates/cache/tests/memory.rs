@@ -26,11 +26,12 @@ fn run(mut env: CachedEnv, decls: &[Decl]) -> (Results, CachedEnv) {
 }
 
 /// What a declaration says and where. Its body is left out: a proof that was found without a law
-/// is still one when the law is declared, and then a fresh check would use the law.
+/// is still one when the law is declared, and then a fresh check would use the law. So is the
+/// measure, which `auto` adds to a lemma that it proves by induction.
 fn statement(d: &Decl) -> String {
     let statement = |f: &vow_core::FnDecl| {
         let body = std::rc::Rc::new(vow_core::Term::Hole { span: vow_core::Span::NONE });
-        format!("{:?}", vow_core::FnDecl { body, ..f.clone() })
+        format!("{:?}", vow_core::FnDecl { body, decreases: None, ..f.clone() })
     };
     match d {
         Decl::Fn(_) | Decl::Rec(_) => d.fns().map(statement).collect(),
@@ -195,13 +196,20 @@ fn random_versions_with_the_kernel_alone() {
 #[test]
 fn a_law_counts_only_in_the_files_where_auto_finds_it() {
     vow_kernel::with_big_stack(|| {
-        const SIZE: &str = "fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }\n";
+        const SIZE: &str = "axiom size: (n: i64) -> i64;\n";
         const LAW: &str = "axiom size_nonneg: (n: i64) -> Eq(Bool, 0 <= size(n), true);\n";
         const GOAL: &str = "fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(n), true) { auto }\n";
         let memory = Memory::new(1 << 20);
         let with_law = format!("{LAW}{GOAL}");
-        // The goal has the same text in all three.
-        for (files, accepted) in [([SIZE, LAW, GOAL], false), ([SIZE, "", &with_law], true), ([SIZE, LAW, GOAL], false)] {
+        let together = format!("{SIZE}{LAW}");
+        // The goal has the same text in all of them.
+        for (files, accepted) in [
+            ([SIZE, LAW, GOAL], false),
+            ([SIZE, "", &with_law], true),
+            ([SIZE, LAW, GOAL], false),
+            (["", &together, GOAL], true),
+            ([SIZE, LAW, GOAL], false),
+        ] {
             let mut globals = Globals::with_builtins();
             let mut env = fresh(true).with_memory(&memory);
             let mut last = None;
@@ -255,8 +263,8 @@ fn what_is_found_by_its_name_can_come_later() {
         const TYPES: &str = "type R : Own { ok(s: Str), error(code: i64) }
 type Plain : Own { plain(s: Str) }
 proc r(n: i64) -> R { if 0 < n { R.ok(\"x\") } else { R.error(n) } }
-fn size(n: i64) -> i64 decreases n { if 0 < n { size(n - 1) } else { 0 } }
-fn grown(n: i64) -> i64 decreases n { if 0 < n { grown(n - 1) } else { 1 } }
+axiom size: (n: i64) -> i64;
+axiom grown: (n: i64) -> i64;
 ";
         const USES: &str = "proc parts(v: R) -> R { let s = r(1)?; R.free(v); R.ok(s) }
 proc held(v: Plain) -> R { let s = r(1)?; match v { plain(p) => Str.drop(p) }; R.ok(s) }
@@ -292,6 +300,26 @@ fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
             [true, true, true],
         ];
         assert_eq!(accepted[..6], expected);
+    });
+}
+
+/// Nor is `P.ext`, which says when two values of `P` are equal.
+#[test]
+fn what_makes_values_equal_can_come_later() {
+    vow_kernel::with_big_stack(|| {
+        const P: &str = "type P { p(a: i64, b: i64) }\naxiom sum: (x: P) -> i64;\n";
+        const GOAL: &str = "fn goal(x: P, y: P, ghost h: Eq(i64, sum(x), sum(y))) -> Eq(P, x, y) { auto }\n";
+        let ext = |sum: &str| format!("axiom P.ext: (x: P, y: P, ghost h: Eq(i64, sum(x), {sum})) -> Eq(P, x, y);\n");
+        let memory = Memory::new(1 << 24);
+        let mut accepted = Vec::new();
+        for more in [String::new(), ext("sum(y)"), String::new(), ext("sum(y) + 1"), ext("sum(y)")] {
+            let decls = common::parse_with_std(&[&format!("{P}{more}{GOAL}")]);
+            let (want, _) = run(fresh(true), &decls);
+            let (got, _) = run(fresh(true).with_memory(&memory), &decls);
+            assert_eq!(format!("{want:?}"), format!("{got:?}"), "with {more}");
+            accepted.push(got.iter().any(|r| r.0 == "goal" && r.1.is_ok()));
+        }
+        assert_eq!(accepted, [false, true, false, false, true]);
     });
 }
 

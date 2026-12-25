@@ -164,6 +164,28 @@ fn join_display(dir: &Path, rel: &str) -> String {
     out.to_string_lossy().into_owned()
 }
 
+/// Says how to import a file of the library that was looked for on the disk.
+fn in_the_library(path: &str, d: Diag) -> Diag {
+    match path.rsplit_once(LIBRARY) {
+        Some((before, name)) if before.ends_with('/') && crate::STD_MODULES.iter().any(|(n, _)| *n == name) => {
+            d.note(format!("hint: the library is in the compiler: `import \"{LIBRARY}{name}\";` in every directory"))
+        }
+        _ => d,
+    }
+}
+
+/// How `path` is reached from the directory `dir`, both absolute: `../a/b.vow`. Only the names are looked at.
+fn relative(dir: &Path, path: &Path) -> Option<String> {
+    let same = dir.components().zip(path.components()).take_while(|(a, b)| a == b).count();
+    // With nothing but the root in common, a way up to it would say less than the path itself.
+    if same < 2 {
+        return None;
+    }
+    let up = dir.components().skip(same).map(|_| "..".to_string());
+    let down = path.components().skip(same).map(|c| c.as_os_str().to_string_lossy().into_owned());
+    Some(up.chain(down).collect::<Vec<_>>().join("/"))
+}
+
 /// The canonical path of `path`, which must exist.
 fn identity(path: &Path) -> std::io::Result<PathBuf> {
     disk::canonicalize(path)
@@ -389,7 +411,14 @@ impl Loader<'_> {
         let rel = Path::new(&import.path);
         if rel.is_absolute() || import.path.starts_with('/') {
             let msg = format!("import path `{}` is absolute: expected a path relative to the importing file's directory", import.path);
-            self.loaded.diags.push(err(codes::E_IMPORT_ABSOLUTE, msg));
+            let dir = Path::new(&self.loaded.files[self.index(from)].path).parent().unwrap_or(Path::new("")).to_path_buf();
+            let mut d = err(codes::E_IMPORT_ABSOLUTE, msg);
+            if let Some(path) =
+                identity(if dir.as_os_str().is_empty() { Path::new(".") } else { &dir }).ok().and_then(|dir| relative(&dir, rel))
+            {
+                d = d.note(format!("hint: `import \"{path}\";`"));
+            }
+            self.loaded.diags.push(d);
             return None;
         }
         if rel.extension().is_none_or(|e| e != "vow") || rel.file_stem().is_none() {
@@ -408,8 +437,8 @@ impl Loader<'_> {
         let canon = match identity(&read_path).or_else(|e| self.unsaved(&read_path).ok_or(e)) {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("cannot read imported file `{display}`: {e}");
-                self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+                let d = err(codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {e}"));
+                self.loaded.diags.push(in_the_library(&import.path, d));
                 return None;
             }
         };
@@ -581,8 +610,8 @@ impl Loader<'_> {
         match (self.open)(&canon).map_or_else(|| read_text(&canon), Ok) {
             Ok(text) => Some(self.enter(display, text, canon, false, package)),
             Err(ReadError::Io(e)) => {
-                let msg = format!("cannot read imported file `{display}`: {e}");
-                self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+                let d = err(codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {e}"));
+                self.loaded.diags.push(in_the_library(&import.path, d));
                 None
             }
             Err(ReadError::NotUtf8) => {

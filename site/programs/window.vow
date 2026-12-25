@@ -1,0 +1,10 @@
+// `len` numbers of an array, from `from` on.
+proc window(n: i64, ref a: Array(i64, n), from: i64, len: i64) -> i64 {
+  if 0 <= from && from < n && 0 <= len && from + len <= n {
+    loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+      if i < len { continue(i + 1, sum + a[from + i]) } else { break(sum) }
+    }
+  } else {
+    -1
+  }
+}

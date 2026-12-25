@@ -5,25 +5,20 @@ description: Write, check, test and repair programs in the language Vow (files e
 
 # Vow
 
-A small language in which programs carry proofs. Every value that needs freeing has one owner and is used up exactly once; an
-index, a division and the state of a loop are proved before anything is compiled. It looks like Rust and is not Rust: do not
-guess, look it up here.
+A small language in which the compiler proves every index and division and that each owned value is freed exactly once. It looks like Rust and is not Rust.
 
-## Before you write
+**Everything is in the compiler.** `vow guide` has this text for its own version, and `vow guide vec` the functions of a library module with their types. The library
+has no files on the disk, so do not search for them. If `vow --version` fails: https://xnetcat.github.io/vow/docs/install.md
 
-- Is `vow` there? `vow --version`. If not: https://xnetcat.github.io/vow/docs/install.md
-- The same texts are in the compiler, for its own version: `vow guide`, `vow guide proofs`, `vow guide E2035`. If they differ from
-  the files here, the compiler is right.
+## How to work
 
-## The loop
+1. Read [library](references/library.md), which has the signatures that most programs need, and the references that fit the task, all in one command.
+2. Write one function, then `vow check FILE`. Correct the first error only, and check again.
+3. Need another function? `vow guide MODULE`, as in `vow guide sort`, or `vow guide vec.push`. An error is not clear? `vow guide E2035`.
+4. A term you do not know is `?`: the error E2001 says the type that is wanted and what is in scope.
+5. Run it with your own examples: `vow run FILE -- ARG..`, or tests, `vow test FILE`. At the end `vow fmt FILE`.
 
-1. Write one function, then `vow check FILE`. Do not write a whole file blind.
-2. Correct the first error, check again. Its notes have the goal, the facts and mostly the numbers for which it fails.
-3. A term you do not know is `?`: E2001 answers with the type that is wanted and what is in scope.
-4. `vow query FILE --at LINE:COL` gives the type at a place, `vow query std/vec.vow --symbols` what a module has.
-5. At the end `vow test` and `vow fmt FILE`.
-
-Never make an error go away by proving less: no `axiom`, no dropped invariant that a caller needs, no removed test.
+Never get rid of an error by proving less: no `axiom`, no dropped condition that a caller needs, no removed test.
 
 ## A program
 
@@ -53,57 +48,63 @@ proc main() {
 // prints: total 7
 ```
 
-## What is different from what you know
+A `fn` is pure and always ends: **it has no `loop` and calls no `proc`**. What loops, prints, reads or calls a `proc` is a `proc`. Declare before use. An import adds no name in front of what a file declares.
 
-- No assignment, no `return`, `while`, `for`. State is in the variables of a `loop`; each way through its body ends in
-  `continue(..)` or `break(..)`.
-- `fn` is pure and ends, without loops and without calls of a `proc`. What loops, prints or reads is a `proc`.
-- Declarations are in order: declare before use. Imports come first.
-- There are no methods, traits, overloads or exceptions. An error is a constructor of the result; `let x = f(y)?;` passes it on.
-- Types and sizes that the other arguments say are left out, all or none: `vec.push(v, x)`, but `vec.new(Item)`. So are the proofs
-  at the end of a call, for which `auto` looks.
-- A text of values is `$"{name}: {n + 1}"`. `print_line(x)` prints a number, a text or a type with `derive (show)`, and frees nothing.
-- `Str`, vectors, maps and types `: Own` are used up exactly once on every way: by a call without `ref`, by returning, storing
-  or matching. Free with `Str.drop(s)`, `vec.free_all(v, drop)`.
-- A `ref` argument is a variable, a field, an element or a literal, never a call that makes a new value: name it first.
-- `i64.div(a, b)` and `i64.rem(a, b)`, not `/` and `%`. `Str.eq(a, b)`, not `==`. Floats have `+.`, `<.`, `==.`.
-- Whole numbers wrap silently, and the solver knows it: `i + 1 < n` does not give `i < n`. Write `i < n - 1` with `0 <= n`.
-- A constructor has its type in an expression, `Shape.dot`, and none in a pattern, `dot => ..`.
-- `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these functions.
+## Write this, not that
+
+| Write | Not | |
+|---|---|---|
+| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
+| `let n = n + 1;` | `n = n + 1;` | no assignment: a new `n` hides the old one |
+| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | `for` and `while` are loops with their variables |
+| `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
+| `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
+| `Str.eq(s, "a")` | `s == "a"` | `==` is for `i64`; for a type of yours `derive (eq)` and `T.eq(a, b)` |
+| `if b { 1 } else { 0 }` | `if b == true { 1 } else { 0 }` | a truth value is its own test; `!b` is "not" |
+| `x *. 2.0 <. 1.0` | `x * 2.0 < 1.0` | operators on `f64` end with a dot |
+| `Str.len(s)` | `s.len()` | no methods |
+| `let t = $"{n}"; let k = Str.len(t); Str.drop(t);` | `let k = Str.len($"{n}");` | what is lent has a name, and is freed afterwards |
+| `$"{s}: {n}"` | `s + ": " + n` | `print_line(x)` prints any number, text or type with `derive (show)` |
+| `Colour.red` | `red` | in an expression with the type in front, |
+| `match c { red => 1, green => 2 }` | `match c { Colour.red => 1, Colour.green => 2 }` | in a pattern without it |
+| `option.Option.none()` | `option.Option.none` | `()` where the type has parameters, |
+| `vec.new(i64)` | `vec.new()` | a type is written where no argument and no annotation says it |
+| `match v[0] { item(name, qty) => qty }` | `let first = v[0]; first.qty` | an owned element is looked at in place, or cloned |
+| `vec.drain(v, close_item)` | `vec.free_all(v, close_item)` | `free_all` takes a `fn`, `drain` a `proc` |
+| `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
+| `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |
+
+## Owned values
+
+`Str`, vectors, maps, files and types `: Own` are used up exactly once on every path: by a parameter without `ref`, by returning, storing or matching, or by `Str.drop(s)`, `T.free(x)`,
+`vec.free_all(v, T.free)`. Look first, use up last. What a loop uses up is a variable of the loop. `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these
+functions; do not write them by hand.
 
 ## When `auto` cannot prove something (E2035)
 
-Read the numbers in the last lines: they are the case you forgot. Then, in this order:
+The last lines of the message have numbers: the case that was forgotten. In this order:
 
-1. Test it: `if 0 <= i && i < n { .. } else { .. }`. This is right for everything that comes from outside.
-2. Demand it from the caller: `fn at(..) -> i64 where 0 <= i, i < n { .. }`. Callers write nothing for it.
-3. In a loop, state it: `loop (i: i64 = 0) -> R where 0 <= i { .. }`. A loop forgets everything that is not after its `where`.
-4. Put it into a type, `type Place(n: i64) { place(at: i64) where ok: 0 <= at && at < n }`: whoever has the value has the fact.
-
-A condition is short for a ghost parameter, a ghost variable or a ghost field `ghost ok: Eq(Bool, 0 <= i, true)`. `vow expand FILE`
-shows the long form of everything that is left out.
+1. A huge number in it: a sum wraps. Write `i < n - 1` for `i + 1 < n`, and `0 <= j && j < n - i` for `i + j < n`.
+2. Test it: `if 0 <= i && i < n { .. } else { .. }`. Do this for everything from outside, and for the result of a loop, of which only the type is known.
+3. Demand it from the caller: `fn at(..) -> i64 where 0 <= i, i < n { .. }`.
+4. In a loop, state it: `loop (i: i64 = 0) -> R where 0 <= i { .. }`. A loop forgets every other fact.
+5. Put it into a type: `type Place(n: i64) { place(at: i64) where ok: 0 <= at && at < n }`.
 
 ## References
 
-Read the one that fits, not all of them.
-
-| File | When |
+| File | Read it when |
 |---|---|
-| [loop](references/loop.md) | the commands, and how to ask the compiler instead of reading |
-| [program](references/program.md) | a whole program, and the rules that differ from other languages |
-| [short](references/short.md) | you want the usual, short way to write something, or a message shows a call in full |
-| [types](references/types.md) | numbers, strings, comparisons, and what is linear |
-| [data](references/data.md) | you declare a type, match on it, or return an error |
-| [ownership](references/ownership.md) | an E25xx, or a value that is used twice or not at all |
-| [proofs](references/proofs.md) | `auto` cannot prove something (E2035), or you write a precondition |
-| [invariants](references/invariants.md) | a loop needs a fact about its variables |
+| [library](references/library.md) | always: the signatures of strings, vectors, maps, files, JSON, and the list of modules |
+| [program](references/program.md), [instead](references/instead.md) | the rules, and the whole of the table above |
+| [data](references/data.md) | you declare types, match, pass errors on with `?`, or use `derive` and JSON |
 | [strings](references/strings.md) | you take text apart or build it |
-| [containers](references/containers.md) | vectors, maps, sets, sorting |
+| [containers](references/containers.md) | vectors, maps, sets, sorting, stored functions |
 | [files](references/files.md) | files, arguments, standard input |
-| [http](references/http.md) | you write a server |
-| [page](references/page.md) | the program is a page |
+| [ownership](references/ownership.md) | an E25xx |
+| [proofs](references/proofs.md), [invariants](references/invariants.md) | an E2035 or E2037, a precondition, a loop in a loop |
+| [http](references/http.md), [page](references/page.md) | a server, a page |
 | [threads](references/threads.md) | work on several threads |
-| [tests](references/tests.md) | you write tests, or a package with dependencies |
-| [library](references/library.md) | what there already is, so that you do not write it again |
-| [diagnostics](references/diagnostics.md) | an error code and the usual repair |
-| [limits](references/limits.md) | before you promise a feature |
+| [c](references/c.md) | calls of C, libraries for other languages |
+| [tests](references/tests.md) | tests, a fake clock or disk, packages |
+| [types](references/types.md), [short](references/short.md) | numbers and operators; what a call may leave out |
+| [loop](references/loop.md), [diagnostics](references/diagnostics.md), [limits](references/limits.md) | the commands, error codes, what there is not |

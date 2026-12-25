@@ -14,6 +14,8 @@
 //! `true` only after deriving a contradiction from facts that `s` satisfies. Leaving a fact
 //! out only makes that harder, so whatever is too large or not understood is left out.
 //!
+//! 0. **Equations with products** (`ring.rs`). A goal `a == b` in which terms are multiplied holds when the polynomial `a - b` is a
+//!    sum of multiples of the polynomials `x - y` of the hypotheses `x == y`, modulo `2^bits`. This is looked at first, on its own.
 //! 1. **Conditions** (`form.rs`). A fact about `if c { x } else { y }` is
 //!    `c and x.. or not c and y..`. It is written out when one side becomes true or false by
 //!    that, as in `(if a { b } else { 0 }) == 1`, which is `a && b`, or when only truth
@@ -150,6 +152,7 @@ mod explain;
 mod form;
 mod linear;
 mod num;
+mod ring;
 mod simplex;
 mod solver;
 
@@ -246,7 +249,8 @@ pub fn prove_within(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
 fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
     let mut budget = Budget { left: steps };
     let proved = (2..=64).contains(&bits)
-        && Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget)).unwrap_or(false);
+        && (ring::follows(bits, hyps, goal, &mut budget.part(4)).unwrap_or(false)
+            || Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget)).unwrap_or(false));
     (proved, steps.saturating_sub(budget.left))
 }
 

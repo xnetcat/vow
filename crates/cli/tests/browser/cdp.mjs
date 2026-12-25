@@ -36,6 +36,8 @@ const KEYS = {
   ArrowRight: { code: "ArrowRight", keyCode: 39 },
   Home: { code: "Home", keyCode: 36 },
   End: { code: "End", keyCode: 35 },
+  PageUp: { code: "PageUp", keyCode: 33 },
+  PageDown: { code: "PageDown", keyCode: 34 },
   " ": { code: "Space", keyCode: 32, text: " " },
 };
 const MODIFIERS = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
@@ -75,6 +77,7 @@ export class Browser {
       child.on("error", reject);
       child.on("exit", (code) => reject(new Error(`the browser ended with ${code}:\n${log}`)));
     });
+    child.on("exit", (code, signal) => { for (const w of [...b.waiting.values()]) w.reject(new Error(`the browser ended with ${code ?? signal} before it answered ${w.method}`)); });
     b.socket = new WebSocket(address);
     await new Promise((resolve, reject) => { b.socket.onopen = resolve; b.socket.onerror = () => reject(new Error("no connection to the browser")); });
     b.socket.onmessage = (e) => {
@@ -88,10 +91,16 @@ export class Browser {
     return b;
   }
 
-  send(method, params = {}, sessionId) {
+  /** Rejects when no answer comes: a check that waits for ever says nothing about where it stands. */
+  send(method, params = {}, sessionId, ms = 180000) {
     const id = this.next++;
     return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject, method });
+      const timer = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(new Error(`no answer to ${method} within ${ms} ms: ${JSON.stringify(params).slice(0, 300)}`));
+      }, ms);
+      const done = (then) => (value) => { clearTimeout(timer); then(value); };
+      this.waiting.set(id, { resolve: done(resolve), reject: done(reject), method, timer });
       this.socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
@@ -110,19 +119,19 @@ export class Browser {
   }
 
   async close() {
-    const gone = new Promise((resolve) => this.child.on("exit", resolve));
+    // `exit` comes when the first process ends. Those that it started end a little later and may write into the directory until then,
+    // even make it again. They hold the other end of stderr, so `close` comes after the last of them.
+    const gone = new Promise((resolve) => this.child.on("close", resolve));
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, 10000); });
+    // What nobody has waited for is not answered any more.
+    for (const w of this.waiting.values()) clearTimeout(w.timer);
+    this.waiting.clear();
     this.kill();
-    await gone;
+    await Promise.race([gone, late]);
+    clearTimeout(timer);
     process.off("exit", this.kill);
-    // The processes that it started end a little later than itself, and may write a file into a directory that is being removed.
-    for (let left = 100; ; left--) {
-      try {
-        return rmSync(this.dir, { recursive: true, force: true });
-      } catch (e) {
-        if (left === 0) throw e;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
+    rmSync(this.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
 }
 
@@ -190,7 +199,7 @@ export class Page {
     const key = parts.pop();
     let modifiers = 0;
     for (const m of parts) modifiers |= MODIFIERS[m];
-    const k = KEYS[key] ?? { code: /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : "", keyCode: key.toUpperCase().charCodeAt(0), text: key };
+    const k = KEYS[key] ?? { code: /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : "", keyCode: /[a-z0-9]/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0, text: key };
     const text = modifiers & ~MODIFIERS.Shift ? undefined : k.text;
     const base = { key, code: k.code, windowsVirtualKeyCode: k.keyCode, modifiers };
     await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...base });

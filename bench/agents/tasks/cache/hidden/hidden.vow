@@ -1,0 +1,43 @@
+import "cache.vow";
+import "std/fake.vow";
+
+// Whether `key` has this value now; "" for none.
+proc has(ref c: Cache, ref key: Str, ref wanted: Str) -> Bool needs time.Clock {
+  match cache_get(c, key) {
+    some(s) => { let ok = Str.eq(s, wanted); Str.drop(s); ok }
+    none => Str.len(wanted) == 0
+  }
+}
+
+proc test.hidden_life() -> Bool {
+  let clock = fake.clock.new(1000);
+  let ok = provide time.Clock = fake.clock(clock) {
+    let c = cache_put(cache_new(10), "a", "one");
+    let first = has(c, "a", "one") && has(c, "b", "");
+    fake.clock.move(clock, 9);
+    let still = has(c, "a", "one");
+    fake.clock.move(clock, 1);
+    let gone = has(c, "a", "");
+    cache_drop(c);
+    first && still && gone
+  };
+  fake.clock.drop(clock);
+  ok
+}
+
+proc test.hidden_again() -> Bool {
+  let clock = fake.clock.new(0);
+  let ok = provide time.Clock = fake.clock(clock) {
+    let c = cache_put(cache_new(10), "a", "one");
+    fake.clock.move(clock, 6);
+    let c = cache_put(cache_put(c, "a", "two"), "b", "three");
+    fake.clock.move(clock, 6);
+    let there = has(c, "a", "two") && has(c, "b", "three");
+    fake.clock.move(clock, 100);
+    let gone = has(c, "a", "") && has(c, "b", "");
+    cache_drop(c);
+    there && gone
+  };
+  fake.clock.drop(clock);
+  ok
+}

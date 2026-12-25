@@ -22,7 +22,6 @@ proc ct.same_bytes(
   ghost n: i64, ref a: Bytes(n), i: i64, ghost m: i64, ref b: Bytes(m), j: i64, len: i64
 ) -> Bool
   where 0 <= i, 0 <= j, 0 <= len, len <= n - i, len <= m - j {
-  ghost let _ = Bytes.len_nonneg(a);
   ghost let _ = Bytes.len_nonneg(b);
   let differ = loop (k: i64 = 0, d: i64 = 0) -> i64 where 0 <= k {
     if k < len { continue(k + 1, i64.or(d, i64.xor(a[i + k], b[j + k]))) } else { break(d) }

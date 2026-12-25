@@ -1,22 +1,23 @@
 import "std/ui.vow";
 
 // The state of the page. No state exists with 13 seats taken, or with -1.
-type Hall : Own { hall(taken: i64) where ok: 0 <= taken && taken <= 12 } derive (free)
+type Hall : Own { hall(taken: i64) where 0 <= taken && taken <= 12 } derive (free)
 type Msg { book, cancel }
 
 proc update(s: Hall, m: Msg, ref input: ui.Input) -> ui.Step(Hall, Msg) {
-  let hall(taken, ok) = s;
+  let hall(taken) = s;
   match m {
-    book => if taken < 12 { ui.done(Hall.hall(taken + 1)) } else { ui.done(Hall.hall(taken)) },
-    cancel => if 0 < taken { ui.done(Hall.hall(taken - 1)) } else { ui.done(Hall.hall(taken)) },
+    book => ui.done(Hall.hall(if taken < 12 { taken + 1 } else { taken })),
+    cancel => ui.done(Hall.hall(if 0 < taken { taken - 1 } else { taken })),
   }
 }
 
 proc row(taken: i64) -> html.Node(Msg) {
-  loop (i: i64 = 0, e: html.Node(Msg) = html.class(Msg, html.el("p"), "seats")) -> html.Node(Msg) {
+  let seats = html.class(Msg, html.el("p"), "seats");
+  loop (i: i64 = 0, e: html.Node(Msg) = seats) -> html.Node(Msg) {
     if i < 12 {
-      let seat = html.class(Msg, html.el("i"), if i < taken { "taken" } else { "free" });
-      continue(i + 1, html.add(e, seat))
+      let state = if i < taken { "taken" } else { "free" };
+      continue(i + 1, html.add(e, html.class(Msg, html.el("i"), state)))
     } else {
       break(e)
     }

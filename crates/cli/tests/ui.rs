@@ -70,6 +70,12 @@ fn a_stack_overflow_ends_a_program_as_natively() {
     let _ = std::fs::remove_file(wasm);
 }
 
+/// Of the browser that these tests drive nothing is left when it was closed.
+#[test]
+fn a_closed_browser_leaves_no_process() {
+    script("close", &[], 120);
+}
+
 #[test]
 fn json_agrees_with_node() {
     let wasm = build("json");

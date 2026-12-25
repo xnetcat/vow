@@ -1,0 +1,1 @@
+fn mean(sum: i64, count: i64) -> i64 { i64.div(sum, count) }

@@ -142,8 +142,22 @@ impl Store {
 
 /// Functions of the library whose result has a number in it that depends on the secret of the process, by
 /// the start of their names. A test looks through the library for others.
-pub const HASHES: &[&str] =
-    &["hash.", "table.secret", "table.mix", "table.sip", "table.hash_", "table.probe", "table.slot_of", "ui.slot", "html.key_text"];
+pub const HASHES: &[&str] = &[
+    "hash.",
+    "table.secret",
+    "table.mix",
+    "table.sip",
+    "table.hash_",
+    "table.probe",
+    "table.slot_of",
+    "ui.slot",
+    "html.key_text",
+    "draw.home",
+    "dom.hash",
+];
+
+/// Types of the library in whose values such a number is, besides `table.Table`: whoever opens one can read it.
+pub const HOLDERS: &[&str] = &["draw.Kid", "draw.Local", "draw.Back", "dom.Out"];
 
 /// What a function of the user does with hashes.
 #[derive(PartialEq)]
@@ -194,7 +208,8 @@ fn hashes(effects: &Effects, checked: &Checked, name: &Name) -> Hashes {
             let other = |t: &Term| matches!(t, Term::Var { idx, .. } if matches!(idx, 2 | 3));
             slots |= with || !arms.iter().all(|a| other(&a.body));
         }
-        Mention::Opened(..) | Mention::Threads(_) => {}
+        Mention::Opened(ty, ..) => slots |= HOLDERS.contains(&&**ty),
+        Mention::Threads(_) => {}
     });
     match (made - lent, lent) {
         (0, 0) if !slots => Hashes::Nothing,

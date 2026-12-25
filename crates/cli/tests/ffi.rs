@@ -153,6 +153,26 @@ proc main() {
     Project::with_library(src).gives(Some(0), "129\n1000000\n", "");
 }
 
+/// The compiler finds out what a number may be from all calls of the program, and divides one that is not negative with
+/// shorter code. About one that C gives it knows nothing.
+#[test]
+fn numbers_of_c_may_be_negative() {
+    let src = r#"
+extern "C" proc t.atol(ref s: c.string) -> c.long = "c" "atol";
+
+proc part(x: i64) -> i64 { i64.rem(x, 1000) + i64.div(x, 7) }
+proc sum(ref s: Str, i: i64, all: i64) -> i64 { if i <= 0 { all } else { sum(s, i - 1, all + part(t.atol(s))) } }
+
+proc main() {
+  let s = "-1234567";
+  print_line(sum(s, 3, 0));
+  print_line(part(t.atol(s)));
+  Str.drop(s);
+}
+"#;
+    Project::with_library(src).gives(Some(0), "-530799\n-176933\n", "");
+}
+
 /// The output of both sides is written at the end, and the status of the program is what C gets.
 #[test]
 fn c_ends_with_the_program() {

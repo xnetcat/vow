@@ -436,7 +436,6 @@ proc tls.pack(
 ) -> tls.Packed(n)
   where 0 <= at, 0 <= from, 0 <= len && len <= 16384, at <= n && len <= n - at - 22,
     len <= Str.len(s) - from {
-  ghost let _ = Bytes.len_nonneg(b);
   let b = word.put_text(b, at + 5, s, from, len);
   match out {
     open => tls.Packed.mk(tls.record_head(b, at, kind, len), tls.Keys.open),

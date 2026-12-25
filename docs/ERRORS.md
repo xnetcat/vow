@@ -1,10 +1,7 @@
 # The errors that come up most
 
-The codes that are met again and again. For each: a program that has the error, what is wrong with it, and the same program
-repaired. `vow guide E2035` prints the part on one of them. All codes, each with one line, are in the
-[reference](LANGUAGE.md#11-diagnostics).
-
-`crates/cli/tests/guide.rs` checks all programs here.
+For each code a program that has the error, and the same program repaired. `vow guide E2035` prints one of these parts. All codes, each with one line,
+are in the [reference](LANGUAGE.md#11-diagnostics).
 
 ## E0100: something the grammar does not allow
 
@@ -40,8 +37,8 @@ fn is_digit(b: i64) -> Bool { '0' <= b && b <= '9' }
 
 ## E1001: an unknown name
 
-Declarations are read in order, so a function is declared before it is used. A name of the library needs its
-import, except `Str`, `Array`, `Bytes`, `i64`, `f64`, `io` and `std`. Constructors are written with their type.
+Declarations are read in order, so a function is declared before it is used. A name of the library needs its import, except those of `Str`, `Array`,
+`Bytes`, `i64`, `f64` and `std`. An import adds no name in front: what `lib.vow` calls `f` is `f`, not `lib.f`.
 
 ```vow-error
 // expect: E1001
@@ -52,6 +49,20 @@ fn square(n: i64) -> i64 { n * n }
 ```vow
 fn square(n: i64) -> i64 { n * n }
 fn area(side: i64) -> i64 { square(side) }
+```
+
+In an expression a constructor has its type in front, in a pattern it has not:
+
+```vow-error
+// expect: E1001
+type Shape { dot, square(side: i64) }
+fn unit() -> Shape { square(1) }
+```
+
+```vow
+type Shape { dot, square(side: i64) }
+fn unit() -> Shape { Shape.square(1) }
+fn side(s: Shape) -> i64 { match s { dot => 0, square(n) => n } }
 ```
 
 ## E1010: a loop, or a call of a proc, where only pure code may be
@@ -105,7 +116,35 @@ fn label(n: i64) -> Str { $"no. {n}" }
 ```
 
 In a call of a generic function, look at what is left out: all the first arguments that the others say, as in `vec.push(v, 1)`, or
-none, as in `vec.push(i64, v, 1)`.
+none, as in `vec.push(i64, v, 1)`. A constructor of a type with parameters has brackets also when it has no fields, since the parameters are left out in them:
+
+```vow-error
+// expect: E2002
+import "std/option.vow";
+
+fn nothing() -> option.Option(i64) { option.Option.none }
+```
+
+```vow
+import "std/option.vow";
+
+fn nothing() -> option.Option(i64) { option.Option.none() }
+```
+
+`==` compares numbers. A truth value is its own test, strings have `Str.eq`, and `derive (eq)` writes the comparison of a type:
+
+```vow-error
+// expect: E2002
+type Colour { red, green }
+
+fn is_red(c: Colour) -> Bool { c == Colour.red }
+```
+
+```vow
+type Colour { red, green } derive (eq)
+
+fn is_red(c: Colour) -> Bool { Colour.eq(c, Colour.red) }
+```
 
 ## E2011: a recursion that is not seen to end
 
@@ -138,8 +177,7 @@ fn spare(size: i64, used: i64) -> i64 { size - used }
 
 ## E2014: a fn that mentions a proc
 
-As E1010, for a `proc` that is passed on. Functions of the library that take a `fn` mostly have a sister that takes a
-`proc`.
+As E1010, for a `proc` that is passed on. In the library `vec.drain` takes a `proc` where `vec.free_all` takes a `fn`, and `vec.each` where `vec.fold` does.
 
 ```vow-error
 // expect: E2014

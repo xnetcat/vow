@@ -78,6 +78,19 @@ pub fn without_avx2(elf: &[u8]) -> Option<Vec<u8>> {
     Some(elf)
 }
 
+/// Whether this processor runs programs for AVX2 alone.
+pub fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Whether libraries for x86-64 run here.
+fn runs_x86() -> bool {
+    host() == Target::X86_64Linux
+}
+
 /// Runs all programs in all ways. Returns how many have vector loops.
 pub fn compare(programs: &[(String, Program)]) -> usize {
     compare_in(programs, false)
@@ -97,6 +110,25 @@ fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
     });
     let numbered: Vec<usize> = (0..programs.len()).collect();
     let vectors = AtomicU64::new(0);
+    // Each as a library in one of the ways. The code for x86-64 is made everywhere: `segment` in `x86opt.rs` looks at each
+    // access to the memory.
+    parallel(&numbered, |k| {
+        let (name, p) = &programs[*k];
+        let ways = [Vectors::Auto, Vectors::Base, if has_avx2() || !runs_x86() { Vectors::Avx2 } else { Vectors::Auto }];
+        let options = Options { vectors: ways[k % 3], ..Options::default() };
+        let mut library = library::emit(p, options.clone(), Target::X86_64Linux);
+        if !runs_x86() {
+            if host() == Target::X86_64Macos || k % 16 != 7 {
+                return;
+            }
+            library = library::emit(p, options.clone(), host());
+        }
+        let Some(library) = library else { return };
+        let what = format!("{name} (a library, {:?})", options.vectors);
+        let (output, status) = library::run(&library).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(output == wants[*k].output, "{what}: {}", first_difference(&output, &wants[*k].output));
+        assert_eq!(status, wants[*k].exit.status(), "{what}: status");
+    });
     let jobs: Vec<Vec<Job>> = parallel(&numbered, |k| {
         let p = &programs[*k].1;
         let auto = native(p, Vectors::Auto);
@@ -120,6 +152,9 @@ fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
             return jobs;
         }
         jobs.push((*k, "SSE2 only", native(p, Vectors::Base)));
+        if has_avx2() {
+            jobs.push((*k, "AVX2 only", native(p, Vectors::Avx2)));
+        }
         jobs.extend(without_avx2(&auto).map(|elf| (*k, "AVX2 absent", elf)));
         jobs.push((*k, "AVX2", auto));
         jobs

@@ -91,6 +91,8 @@ const THREADS: (&str, &str) = ("// ----- Threads -----\n", "export async functio
 const SYSTEM: (&str, &str) = ("// ----- The outside world -----\n", THREADS.0);
 /// And this one draws the secret of the hash maps (`vow.secret0` ..), for pages with maps.
 const SECRET: (&str, &str) = ("// ----- The secret -----\n", SYSTEM.0);
+/// The part of `web/vow-ui.js` for pages of std/ui/dom.vow.
+const KIT: (&str, &str) = ("// ----- Pages of std/ui/dom.vow -----\n", "// ----- A page -----\n");
 
 /// How `index.html` says who wrote it.
 const GENERATOR: &str = "<meta name=\"generator\" content=\"vow build --target web\">";
@@ -204,6 +206,7 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     let uses_system = has(&module, "\x03vow\x03sys");
     // `vow.secret0` and so on, which are globals (3) and nothing else.
     let uses_secret = has(&module, "\x03vow\x07secret");
+    let uses_kit = has(&module, "\x06vow-ui\x05paint");
     let worker = has(&module, "\x03vow\x06memory").then(|| {
         let js = worker(uses_system).into_bytes();
         (hashed("worker", "js", &js), js)
@@ -214,7 +217,7 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     if let Some((name, _)) = &own {
         js.push_str(&format!("import * as own from \"./{name}\";\n"));
     }
-    js.push_str(&runtime(uses_system, uses_secret, worker.as_ref().map(|w| &*w.0)));
+    js.push_str(&runtime(uses_system, uses_secret, uses_kit, worker.as_ref().map(|w| &*w.0)));
     // A namespace has the value `undefined` for what the module does not export, which `mount` takes as nothing given.
     let given = if own.is_some() { ", { imports: own.imports, effects: own.effects }" } else { "" };
     js.push_str(&format!("mount(document.getElementById(\"app\"), fetch(new URL(\"{wasm}\", import.meta.url)){given});\n"));
@@ -229,10 +232,10 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the outside world and the
-/// secret when the program does not use them. `worker`: the name of the script for the workers of a program with
+/// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the outside world, the
+/// secret and what std/ui/dom.vow needs when the program does not use them. `worker`: the name of the script for the workers of a program with
 /// threads; `web/vow-threads.js` is then in the piece, too.
-fn runtime(uses_system: bool, uses_secret: bool, worker: Option<&str>) -> String {
+fn runtime(uses_system: bool, uses_secret: bool, uses_kit: bool, worker: Option<&str>) -> String {
     let mut loader = LOADER.to_string();
     // The secret first: its part ends where that of the outside world starts, and so on.
     for (used, (from, to), instead) in [
@@ -246,7 +249,11 @@ fn runtime(uses_system: bool, uses_secret: bool, worker: Option<&str>) -> String
         }
     }
     let team = worker.map(|name| TEAM.replace("./vow-worker.js", &format!("./{name}"))).unwrap_or_default();
-    let ui = RUNTIME.replace("import { loadVow } from \"./vow.js\";\n", "");
+    let mut ui = RUNTIME.replace("import { loadVow } from \"./vow.js\";\n", "");
+    if !uses_kit {
+        let (a, b) = (ui.find(KIT.0).unwrap_or(0), ui.find(KIT.1).unwrap_or(0));
+        ui.replace_range(a..b, "const ATTRIBUTES = [], kitOf = () => null;\n");
+    }
     smaller(&format!("{loader}\n{team}\n{ui}"))
 }
 
@@ -390,8 +397,8 @@ mod tests {
             assert_eq!((LOADER.matches(from).count(), LOADER.matches(to).count()), (1, 1));
             assert!(LOADER.find(from) < LOADER.find(to));
         }
-        let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k, None));
-        let threads = runtime(true, true, Some("worker.0123456789abcdef.js"));
+        let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k, true, None));
+        let threads = runtime(true, true, false, Some("worker.0123456789abcdef.js"));
         for all in all.iter().chain([&threads, &worker(true), &worker(false)]) {
             assert!(
                 !all.contains("import {") && !all.contains("import(") && !all.lines().any(|l| l.starts_with("export ")),

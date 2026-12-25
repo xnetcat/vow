@@ -142,7 +142,7 @@ fn symbols(checked: &Checked, library: &str, functions: &[LibraryFunction], used
                     span(name),
                     format!("`export {name}` would be called `{symbol}` in C, and that name belongs to {who}"),
                 )
-                .note("the first part is the name of the library, which is that of its file; rename the file or the function"),
+                .note("the first part is the name of the library, which is that of its source file, whatever `-o` says; rename that file or the function"),
             );
         }
         seen.push((symbol, name));

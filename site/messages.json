@@ -20,6 +20,10 @@
   "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one"
  },
  {
+  "program": "type Shape { dot, square(side: i64) }\nfn unit() -> Shape { square(1) }",
+  "message": "prog.vow:2:22: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n2 | fn unit() -> Shape { square(1) }\n  |                      ^^^^^^\n  = hint: did you mean `Shape.square`?"
+ },
+ {
   "program": "fn sum_to(n: i64) -> i64 {\n  loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n}",
   "message": "prog.vow:2:3: error[E1010]: loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`\n  |\n2 |   loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n  |   ^^^^"
  },
@@ -30,6 +34,14 @@
  {
   "program": "fn label(n: i64) -> Str { Str.concat(\"no. \", n) }",
   "message": "prog.vow:1:46: error[E2002]: type mismatch\n  |\n1 | fn label(n: i64) -> Str { Str.concat(\"no. \", n) }\n  |                                              ^\n  = expected: Str\n  = actual: i64\n  = hint: `Str.from_i64` converts it\n  = argument 2 is for the parameter `ref b: Str` of `Str.concat(a: Str, ref b: Str) -> Str`"
+ },
+ {
+  "program": "import \"std/option.vow\";\n\nfn nothing() -> option.Option(i64) { option.Option.none }",
+  "message": "prog.vow:3:38: error[E2002]: type mismatch\n  |\n3 | fn nothing() -> option.Option(i64) { option.Option.none }\n  |                                      ^^^^^^^^^^^^^^^^^^\n  = expected: option.Option(i64)\n  = actual: (ghost T: Type) -> option.Option(T)\n  = this is a function: it has no arguments and needs 1, next `T: Type`, of `option.Option.none(T: Type)`"
+ },
+ {
+  "program": "type Colour { red, green }\n\nfn is_red(c: Colour) -> Bool { c == Colour.red }",
+  "message": "prog.vow:3:32: error[E2002]: type mismatch\n  |\n3 | fn is_red(c: Colour) -> Bool { c == Colour.red }\n  |                                ^\n  = expected: i64\n  = actual: Colour"
  },
  {
   "program": "fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }",
@@ -108,8 +120,8 @@
   "message": "prog.vow:1:48: error[E2002]: type mismatch\n  |\n1 | fn one_and_one() -> Eq(f64, 1.0 +. 1.0, 2.0) { refl(f64, 2.0) }\n  |                                                ^^^^^^^^^^^^^^\n  = expected: Eq(f64, 1.0 +. 1.0, 2.0)\n  = actual: Eq(f64, 2.0, 2.0)"
  },
  {
-  "program": "import \"std/fs.vow\";\n\nproc leak(ref path: Str) -> i64 {\n  match fs.open(path) {\n    error(code) => code,\n    ok(h) => 0,\n  }\n}",
-  "message": "prog.vow:6:5: error[E2503]: `h` is never consumed\n  |\n6 |     ok(h) => 0,\n  |     ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 6:14\n  = hint: close it with `io.close`, return it or pass it on"
+  "program": "import \"std/fs.vow\";\n\nproc leak(ref path: Str) -> i64 {\n  match fs.open(path) { error(code) => code, ok(h) => 0 }\n}",
+  "message": "prog.vow:4:46: error[E2503]: `h` is never consumed\n  |\n4 |   match fs.open(path) { error(code) => code, ok(h) => 0 }\n  |                                              ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 4:55\n  = hint: close it with `io.close`, return it or pass it on"
  },
  {
   "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",
@@ -158,6 +170,22 @@
  {
   "program": "// The first byte of a text.\nfn first(ref s: Str) -> i64 { s[0] }\n\nproc main() {\n  print_line(first(\"abc\"));\n}",
   "message": "prog.vow:2:33: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n2 | fn first(ref s: Str) -> i64 { s[0] }\n  |                                 ^\n  = goal: 0 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when Str.len(s) = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "import \"std/ui/valid.vow\";\n\ntype Order : Own { order(mail: valid.Text(valid.is_mail), cups: valid.Within(1, 6)) }\n\nfn order(mail: Str) -> Order { Order.order(mail, valid.Within.within(2)) }",
+  "message": "prog.vow:1:8: error[E4002]: the standard library has no module `std/ui/valid.vow`\n  |\n1 | import \"std/ui/valid.vow\";\n  |        ^^^^^^^^^^^^^^^^^^\n  = its modules are `std/option.vow`, `std/float.vow`, `std/simd.vow`, `std/simd32.vow`, `std/search.vow`, `std/math.vow`, `std/text.vow`, `std/io.vow`, `std/fs.vow`, `std/env.vow`, `std/time.vow`, `std/random.vow`, `std/net.vow`, `std/http.vow`, `std/eq.vow`, `std/vec.vow`, `std/sort.vow`, `std/list.vow`, `std/table.vow`, `std/map.vow`, `std/intmap.vow`, `std/html.vow`, `std/ui.vow`, `std/json.vow`, `std/site.vow`, `std/chan.vow`, `std/par.vow`, `std/crypto/word.vow`, `std/crypto/ct.vow`, `std/crypto/sha2.vow`, `std/crypto/hmac.vow`, `std/crypto/hkdf.vow`, `std/crypto/chacha.vow`, `std/crypto/f25519.vow`, `std/crypto/x25519.vow`, `std/crypto/mont.vow`, `std/crypto/ec.vow`, `std/crypto/ecdsa.vow`, `std/crypto/rsa.vow`, `std/crypto/der.vow`, `std/crypto/pem.vow`, `std/crypto/x509.vow`, `std/crypto/aes.vow`, `std/crypto/gcm.vow`, `std/crypto/aead.vow`, `std/crypto/ecdh.vow`, `std/crypto/keys.vow`, `std/tls.vow`, `std/deque.vow`, `std/heap.vow`, `std/set.vow`, `std/intset.vow`, `std/ordmap.vow`, `std/encoding.vow`, `std/url.vow`, `std/args.vow`, `std/regex.vow`, `std/bigint.vow`, `std/decimal.vow`, `std/csv.vow`, `std/log.vow`, `std/path.vow`, `std/uuid.vow`, `std/semver.vow`, `std/gzip.vow`, `std/calendar.vow`, `std/work.vow`, `std/fun.vow`, `std/hash.vow`, `std/shared.vow`, `std/md.vow`, `std/mdtables.vow`, `std/toml.vow`, `std/diff.vow`, `std/fake.vow`, `std/fake_http.vow`, `std/gen.vow`, `std/model.vow`, `std/task.vow`; for a directory of your own write `./std/ui/valid.vow`"
+ },
+ {
+  "program": "import \"std/ui/valid.vow\";\n\nfn cups(n: i64) -> valid.Within(1, 6) { valid.Within.within(n) }",
+  "message": "prog.vow:1:8: error[E4002]: the standard library has no module `std/ui/valid.vow`\n  |\n1 | import \"std/ui/valid.vow\";\n  |        ^^^^^^^^^^^^^^^^^^\n  = its modules are `std/option.vow`, `std/float.vow`, `std/simd.vow`, `std/simd32.vow`, `std/search.vow`, `std/math.vow`, `std/text.vow`, `std/io.vow`, `std/fs.vow`, `std/env.vow`, `std/time.vow`, `std/random.vow`, `std/net.vow`, `std/http.vow`, `std/eq.vow`, `std/vec.vow`, `std/sort.vow`, `std/list.vow`, `std/table.vow`, `std/map.vow`, `std/intmap.vow`, `std/html.vow`, `std/ui.vow`, `std/json.vow`, `std/site.vow`, `std/chan.vow`, `std/par.vow`, `std/crypto/word.vow`, `std/crypto/ct.vow`, `std/crypto/sha2.vow`, `std/crypto/hmac.vow`, `std/crypto/hkdf.vow`, `std/crypto/chacha.vow`, `std/crypto/f25519.vow`, `std/crypto/x25519.vow`, `std/crypto/mont.vow`, `std/crypto/ec.vow`, `std/crypto/ecdsa.vow`, `std/crypto/rsa.vow`, `std/crypto/der.vow`, `std/crypto/pem.vow`, `std/crypto/x509.vow`, `std/crypto/aes.vow`, `std/crypto/gcm.vow`, `std/crypto/aead.vow`, `std/crypto/ecdh.vow`, `std/crypto/keys.vow`, `std/tls.vow`, `std/deque.vow`, `std/heap.vow`, `std/set.vow`, `std/intset.vow`, `std/ordmap.vow`, `std/encoding.vow`, `std/url.vow`, `std/args.vow`, `std/regex.vow`, `std/bigint.vow`, `std/decimal.vow`, `std/csv.vow`, `std/log.vow`, `std/path.vow`, `std/uuid.vow`, `std/semver.vow`, `std/gzip.vow`, `std/calendar.vow`, `std/work.vow`, `std/fun.vow`, `std/hash.vow`, `std/shared.vow`, `std/md.vow`, `std/mdtables.vow`, `std/toml.vow`, `std/diff.vow`, `std/fake.vow`, `std/fake_http.vow`, `std/gen.vow`, `std/model.vow`, `std/task.vow`; for a directory of your own write `./std/ui/valid.vow`"
+ },
+ {
+  "program": "import \"std/ui/kit.vow\";\n\ntype Msg { close }\n\nfn show(d: draw.Draw(Msg)) -> draw.Draw(Msg) {\n  kit.dialog(d, \"leave\", \"Cross the guest off?\", fn(d) => kit.prose(d, \"The cups are free again.\"))\n}",
+  "message": "prog.vow:1:8: error[E4002]: the standard library has no module `std/ui/kit.vow`\n  |\n1 | import \"std/ui/kit.vow\";\n  |        ^^^^^^^^^^^^^^^^\n  = its modules are `std/option.vow`, `std/float.vow`, `std/simd.vow`, `std/simd32.vow`, `std/search.vow`, `std/math.vow`, `std/text.vow`, `std/io.vow`, `std/fs.vow`, `std/env.vow`, `std/time.vow`, `std/random.vow`, `std/net.vow`, `std/http.vow`, `std/eq.vow`, `std/vec.vow`, `std/sort.vow`, `std/list.vow`, `std/table.vow`, `std/map.vow`, `std/intmap.vow`, `std/html.vow`, `std/ui.vow`, `std/json.vow`, `std/site.vow`, `std/chan.vow`, `std/par.vow`, `std/crypto/word.vow`, `std/crypto/ct.vow`, `std/crypto/sha2.vow`, `std/crypto/hmac.vow`, `std/crypto/hkdf.vow`, `std/crypto/chacha.vow`, `std/crypto/f25519.vow`, `std/crypto/x25519.vow`, `std/crypto/mont.vow`, `std/crypto/ec.vow`, `std/crypto/ecdsa.vow`, `std/crypto/rsa.vow`, `std/crypto/der.vow`, `std/crypto/pem.vow`, `std/crypto/x509.vow`, `std/crypto/aes.vow`, `std/crypto/gcm.vow`, `std/crypto/aead.vow`, `std/crypto/ecdh.vow`, `std/crypto/keys.vow`, `std/tls.vow`, `std/deque.vow`, `std/heap.vow`, `std/set.vow`, `std/intset.vow`, `std/ordmap.vow`, `std/encoding.vow`, `std/url.vow`, `std/args.vow`, `std/regex.vow`, `std/bigint.vow`, `std/decimal.vow`, `std/csv.vow`, `std/log.vow`, `std/path.vow`, `std/uuid.vow`, `std/semver.vow`, `std/gzip.vow`, `std/calendar.vow`, `std/work.vow`, `std/fun.vow`, `std/hash.vow`, `std/shared.vow`, `std/md.vow`, `std/mdtables.vow`, `std/toml.vow`, `std/diff.vow`, `std/fake.vow`, `std/fake_http.vow`, `std/gen.vow`, `std/model.vow`, `std/task.vow`; for a directory of your own write `./std/ui/kit.vow`"
+ },
+ {
+  "program": "import \"std/ui/kit.vow\";\n\ntype Msg { add, close }\n\nfn after(n: i64, m: Msg) -> i64 { match m { add => n + 1 } }",
+  "message": "prog.vow:1:8: error[E4002]: the standard library has no module `std/ui/kit.vow`\n  |\n1 | import \"std/ui/kit.vow\";\n  |        ^^^^^^^^^^^^^^^^\n  = its modules are `std/option.vow`, `std/float.vow`, `std/simd.vow`, `std/simd32.vow`, `std/search.vow`, `std/math.vow`, `std/text.vow`, `std/io.vow`, `std/fs.vow`, `std/env.vow`, `std/time.vow`, `std/random.vow`, `std/net.vow`, `std/http.vow`, `std/eq.vow`, `std/vec.vow`, `std/sort.vow`, `std/list.vow`, `std/table.vow`, `std/map.vow`, `std/intmap.vow`, `std/html.vow`, `std/ui.vow`, `std/json.vow`, `std/site.vow`, `std/chan.vow`, `std/par.vow`, `std/crypto/word.vow`, `std/crypto/ct.vow`, `std/crypto/sha2.vow`, `std/crypto/hmac.vow`, `std/crypto/hkdf.vow`, `std/crypto/chacha.vow`, `std/crypto/f25519.vow`, `std/crypto/x25519.vow`, `std/crypto/mont.vow`, `std/crypto/ec.vow`, `std/crypto/ecdsa.vow`, `std/crypto/rsa.vow`, `std/crypto/der.vow`, `std/crypto/pem.vow`, `std/crypto/x509.vow`, `std/crypto/aes.vow`, `std/crypto/gcm.vow`, `std/crypto/aead.vow`, `std/crypto/ecdh.vow`, `std/crypto/keys.vow`, `std/tls.vow`, `std/deque.vow`, `std/heap.vow`, `std/set.vow`, `std/intset.vow`, `std/ordmap.vow`, `std/encoding.vow`, `std/url.vow`, `std/args.vow`, `std/regex.vow`, `std/bigint.vow`, `std/decimal.vow`, `std/csv.vow`, `std/log.vow`, `std/path.vow`, `std/uuid.vow`, `std/semver.vow`, `std/gzip.vow`, `std/calendar.vow`, `std/work.vow`, `std/fun.vow`, `std/hash.vow`, `std/shared.vow`, `std/md.vow`, `std/mdtables.vow`, `std/toml.vow`, `std/diff.vow`, `std/fake.vow`, `std/fake_http.vow`, `std/gen.vow`, `std/model.vow`, `std/task.vow`; for a directory of your own write `./std/ui/kit.vow`"
  },
  {
   "program": "fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }",

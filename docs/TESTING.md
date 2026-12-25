@@ -1,11 +1,6 @@
 # Tests
 
-A proof covers all cases, but it only says what you stated, and some things are hard to state or to prove. For these there are tests.
-
-## A test
-
-A test is a `proc` whose name begins with `test.` and which says `true` when all is well. Tests stand in a file of their own or beside what
-they test:
+A test is a `proc` whose name begins with `test.` and whose result is `true` when all is well. It stands beside what it tests or in a file of its own:
 
 ```vow
 fn double(x: i64) -> i64 { x + x }
@@ -18,12 +13,12 @@ vow test                # all tests of the package
 vow test numbers.vow    # those of one file
 ```
 
-Each test is a program of its own, so one that hangs or runs out of memory does not take the others with it. A test that passed is not run again
-until something that it uses has changed.
+Each test runs as a program of its own, so one that hangs does not stop the others. A test that passed is not run again until something it uses has changed
+(`--rerun` runs all).
 
-## Let it look for the mistake
+## Tests with parameters
 
-Here is a function with a mistake, and a test that does not find it:
+A test with a parameter has to be true for every value. `vow test` makes 200 values, small, large and extreme. Here the first test passes and the second finds a mistake:
 
 ```vow
 // fails: test.largest_is_in_the_list
@@ -54,10 +49,7 @@ proc test.largest_is_in_the_list(ref v: vec.Vec(i64)) -> Bool
 }
 ```
 
-`vec.fold` goes through a list with a value that it carries along: it begins with 0, and for each `x` the function says what comes next.
-
-The second test has a parameter. It does not say *which* list, but what has to be true for *every* list. `vow test` makes 200 of them, small and large,
-with ordinary numbers and with extreme ones, and finds one for which it is false:
+`vec.fold` goes through a list with a value that it carries along: it begins with 0, and the function says what comes next for each `x`.
 
 ```text
 ok   largest.vow: test.largest_of_three
@@ -67,16 +59,14 @@ FAIL largest.vow: test.largest_is_in_the_list: returned false
   again: vow test largest.vow --filter test.largest_is_in_the_list --replay 1,2
 ```
 
-In a list with only negative numbers, `largest` says 0, because that is what it begins with. The list that failed first may have been longer. `vow test` then looks for the
-smallest one that fails, and mostly that shows you the reason without any search. The last line runs this one case again.
+In a list of negative numbers `largest` gives 0, because it begins with 0. The list that failed first may have been longer: `vow test` looks for the smallest one that
+fails. The last line runs this one case again.
 
-In other languages this is a library: fast-check for JavaScript, Hypothesis for Python. For types of your own, write
-`derive (show, gen)` behind the type, and `free` if it owns something; then tests can have parameters of this type.
+For types of your own write `derive (show, gen)` after the type, and `free` if it owns something.
 
 ## Time, files and chance
 
-A test should give the same result today and tomorrow. But what of a function that looks at the clock? In Vow it says so in its first line, and whoever
-calls it can give it another clock:
+A function that asks for the time says so after `needs`, and a test gives it another clock:
 
 ```vow
 import "std/fake.vow";
@@ -102,17 +92,18 @@ proc test.morning_ends_at_noon() -> Bool {
 }
 ```
 
-- `needs time.Clock` says that `greeting` uses a clock, and `time.Clock.now()` asks it, in billionths of a second since 1970. A proc that calls `greeting` needs one as well, or gives it one.
-- `provide time.Clock = fake.clock(c) { .. }` gives one, for what is called between the braces. This clock stands still. `fake.clock.move(c, ns)` moves it, and so does a pause: a test
-  of something that waits an hour takes no time.
-- `main` gets the real clock, if it says `proc main() needs time.Clock`.
+- `needs time.Clock` says that `greeting` uses a clock. `time.Clock.now()` asks it, in billionths of a second since 1970. A proc that calls `greeting` needs one too, or
+  gives it one.
+- `provide time.Clock = fake.clock(c) { .. }` gives one to what is called between the braces. It stands still. `fake.clock.move(c, ns)` moves it, and so does a pause, so
+  testing something that waits an hour takes no time.
+- `main` gets the real clock when it says `proc main() needs time.Clock`.
 
-There are such fakes for files, random numbers, the environment, the log and HTTP requests, too: a full disk or a server that is down is one line in a test. They
-are in [the library](LIBRARY.md#stdfakevow-and-stdfake_httpvow), and [Services](LANGUAGE.md#510-services) says how to make your own.
+There are fakes for files, random numbers, the environment, the log and HTTP requests, too, so a full disk or a server that is down is one line in a test:
+[the library](LIBRARY.md#stdfakevow-and-stdfake_httpvow). [Services](LANGUAGE.md#510-services) says how to make your own.
 
 ## What a program can reach
 
-The compiler also knows which programs touch the world at all, including every library that they use:
+`vow effects` lists what a program and its libraries do with the world:
 
 ```sh
 vow effects main.vow
@@ -125,13 +116,12 @@ main: clock output wait
   wait: main -> time.Clock.sleep -> time.sleep -> time.sleep_until -> time.wait_once
 ```
 
-This program looks at the clock, prints and may wait. It cannot read a file or open a connection. With the line `allow clock output wait` in `vow.pkg` it
-stays that way: a version that reaches more is not accepted, also when it is a dependency that has learned something new. See
-[What a program reaches](LANGUAGE.md#44-what-a-program-reaches).
+This one looks at the clock, prints and may wait. It cannot read a file or open a connection. With the line `allow clock output wait` in `vow.pkg` a version that
+reaches more is not accepted, also when a dependency changed. See [What a program reaches](LANGUAGE.md#44-what-a-program-reaches).
 
-## Everything that can happen
+## Threads, and orders of events
 
-Some mistakes need two things to happen in an unlucky order. For a protocol, a lock or a game you can describe the states and the steps between them, and
-[`std/model.vow`](LIBRARY.md#stdmodelvow) goes through all of them. If something is wrong in one, it prints the shortest way there.
+`vow test FILE --schedules 1000` runs a test in many orders of its threads, and shows a deadlock or a wrong result step by step ([Threads](THREADS.md)).
 
-Next: [Coming from another language](FROM.md), or [Writing Vow](AGENT_GUIDE.md), which has the whole language on one page.
+For a protocol, a lock or a game you can write down the states and the steps between them. [`std/model.vow`](LIBRARY.md#stdmodelvow) goes through all of them and
+prints the shortest way to a wrong one.

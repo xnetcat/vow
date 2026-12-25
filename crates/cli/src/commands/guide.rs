@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use vow_core::Diag;
 
-use super::Failure;
+use super::{library, Failure};
 use crate::say;
 
 const GUIDE: &str = include_str!("../../../../docs/AGENT_GUIDE.md");
@@ -15,8 +15,13 @@ const REFERENCE: &str = "https://xnetcat.github.io/vow/docs/errors.html";
 /// The parts of the guide: a name, the heading without backticks, and when to read it. The site and the skill take theirs from
 /// `site/pages.toml`; a test compares the two.
 pub const TOPICS: &[(&str, &str, &str)] = &[
-    ("loop", "The loop", "the commands, and how to ask the compiler instead of reading"),
+    ("loop", "The loop", "the commands, and how to ask the compiler"),
     ("program", "A program", "a whole program, and the rules that differ from other languages"),
+    (
+        "instead",
+        "Write this, not that",
+        "you know Rust, Python, Go or TypeScript: what they have and Vow has not, and how it is written here",
+    ),
     ("short", "What need not be written", "you want the usual, short way to write something, or a message shows a call in full"),
     ("types", "Types and operators", "numbers, strings, comparisons, and what is linear"),
     ("data", "Data types, match, errors as values", "you declare a type, match on it, or return an error"),
@@ -30,7 +35,8 @@ pub const TOPICS: &[(&str, &str, &str)] = &[
     ("page", "A page in the browser", "the program is a page"),
     ("threads", "Threads", "work on several threads"),
     ("tests", "Tests and packages", "you write tests, or a package with dependencies"),
-    ("library", "The library", "what there already is, so that you do not write it again"),
+    ("c", "C", "the program calls C, or is a library for another language"),
+    ("library", "The library", "always: the signatures of strings, vectors, maps, files and JSON, and the list of modules"),
     ("diagnostics", "Diagnostics and what to change", "an error code and the usual repair"),
     ("limits", "What Vow cannot do", "before you promise a feature"),
 ];
@@ -88,6 +94,11 @@ fn list() -> String {
     for line in codes.chunks(10) {
         let _ = write!(out, "\n                       {}", line.join(" "));
     }
+    let _ = write!(out, "\nvow guide MODULE       the functions of a module of the library, such as `vec`; `vow guide vec.push` for one:");
+    let modules: Vec<&str> = library::used().map(|(module, _)| module).collect();
+    for line in modules.chunks(12) {
+        let _ = write!(out, "\n                       {}", line.join(" "));
+    }
     out
 }
 
@@ -118,16 +129,27 @@ fn part(name: &str) -> Result<String, Failure> {
     if let Some((_, text)) = explained().into_iter().find(|(c, _)| *c == code) {
         return Ok(text.into());
     }
-    match meaning(&code) {
-        Some(meaning) => Ok(format!("## {code}\n\n{meaning}. All codes: {REFERENCE}#{code}")),
+    if let Some(meaning) = meaning(&code) {
+        return Ok(format!("## {code}\n\n{meaning}. All codes: {REFERENCE}#{code}"));
+    }
+    if let Some(text) = library::of_module(name).or_else(|| library::of_type(name)).or_else(|| library::of_name(name)) {
+        return Ok(text);
+    }
+    let known = |m: &str| library::of_module(m).or_else(|| library::of_type(m)).is_some();
+    let module = name.split('.').next().filter(|m| m.len() < name.len() && known(m));
+    Err(Failure::Usage(match module {
+        Some(module) => format!("the library has no `{name}`: `vow guide {module}` lists what there is"),
         None => {
             let names: Vec<&str> = TOPICS.iter().map(|(n, _, _)| *n).collect();
-            Err(Failure::Usage(format!("the guide has no part `{name}`; it has {}, and the codes of errors", names.join(", "))))
+            format!(
+                "the guide has no part `{name}`; it has {}, the codes of errors, and the modules and functions of the library",
+                names.join(", ")
+            )
         }
-    }
+    }))
 }
 
-/// Prints the guide, or the parts that `argv` names.
+/// Prints the guide, or the parts and the modules that `argv` names.
 pub fn guide(argv: &[String]) -> Result<u8, Failure> {
     match argv {
         [] => say!("{}", linked(GUIDE.trim_end())),

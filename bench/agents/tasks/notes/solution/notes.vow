@@ -1,0 +1,87 @@
+import "std/env.vow";
+import "std/http.vow";
+import "std/map.vow";
+
+type Step : Own { step(c: http.Conn, all: map.Map(Str)) }
+type Done : Own { done(all: map.Map(Str), r: http.Response) }
+
+proc names(ref all: map.Map(Str)) -> Str {
+  let l = map.fold(all, text.List.nil, fn(l, ref k, ref v) => text.List.cons(Str.clone(k), l));
+  let l = text.sort(l);
+  let s = text.join(l, "\n");
+  let any = text.length(l) != 0;
+  text.drop_list(l);
+  if any { std.push_newline(s) } else { s }
+}
+
+proc one(all: map.Map(Str), ref method: Str, name: Str, ref body: Str) -> Done {
+  match method {
+    "GET" => {
+      let r = match map.find(all, name) { absent => http.text(404, ""), at(i) => http.text(200, Str.clone(all.values[i])) };
+      Str.drop(name);
+      Done.done(all, r)
+    }
+    "PUT" => {
+      match map.insert(all, name, Str.clone(body)) {
+        fresh(all) => Done.done(all, http.text(201, "")),
+        replaced(all, old) => { Str.drop(old); Done.done(all, http.text(200, "")) }
+      }
+    }
+    "DELETE" => {
+      let removed = map.remove(all, name);
+      Str.drop(name);
+      match removed {
+        missing(all) => Done.done(all, http.text(404, "")),
+        removed(all, key, old) => { Str.drop(key); Str.drop(old); Done.done(all, http.text(204, "")) }
+      }
+    }
+    _ => { Str.drop(name); Done.done(all, http.text(405, "")) }
+  }
+}
+
+proc answer(w: http.Waiting, q: http.Request, all: map.Map(Str)) -> Step {
+  let path = http.path(q.target);
+  let done(all, r) = if Str.eq(path, "/notes") {
+    let r = if Str.eq(q.method, "GET") { http.text(200, names(all)) } else { http.text(405, "") };
+    Done.done(all, r)
+  } else if text.starts_with(path, "/notes/") && 7 < Str.len(path) {
+    one(all, q.method, text.slice(path, 7, Str.len(path)), q.body)
+  } else {
+    Done.done(all, http.text(404, ""))
+  };
+  Str.drop(path);
+  http.drop_request(q);
+  Step.step(http.respond(w, r), all)
+}
+
+proc connection(h: io.Handle, all: map.Map(Str)) -> map.Map(Str) {
+  loop (c: http.Conn = http.open(h, http.limits()), all: map.Map(Str) = all) -> map.Map(Str) {
+    match http.next(c) {
+      closed(why) => break(all),
+      request(w, q) => match answer(w, q, all) { step(c, all) => continue(c, all) }
+    }
+  }
+}
+
+proc serve(l: net.Listener) -> i64 {
+  loop (l: net.Listener = l, all: map.Map(Str) = map.new(Str)) -> i64 {
+    match net.accept(l) {
+      ok(h) => continue(l, connection(h, all)),
+      error(code) => { net.close_listener(l); map.free(all, Str.drop); break(1) }
+    }
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => 1 };
+  let port = text.nth(args, 0, "");
+  text.drop_list(args);
+  let n = option.or(text.parse_i64(port), 0);
+  Str.drop(port);
+  if n <= 0 { io.eprint_line("usage: notes PORT"); 2 } else {
+    match net.listen(net.local(n)) {
+      ok(l) => serve(l),
+      error(code) => { io.eprint_line(io.message(code)); 1 }
+    }
+  }
+}

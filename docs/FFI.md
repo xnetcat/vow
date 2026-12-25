@@ -246,7 +246,10 @@ double series_mean(series_Series *s);
 - Every name in C starts with that of the library, which is that of the file: in `series.vow` both `series.mean` and `mean` become `series_mean`, and
   `stats.mean` becomes `series_stats_mean`. So a function does not take the place of one that the host or its C library calls.
   `E4051` are two functions with the same name in C, and a name that belongs to the C library, to a header or to a function that the library calls itself
-  (`pthread.vow` with `mutex_lock`). Give a library a name that no other one in the process has.
+  (`pthread.vow` with `mutex_lock`).
+- Two libraries in one process need different names. If both come from a `util.vow`, rename one of the source files, for example to `shop_util.vow`: the names in C change
+  with it. `-o` changes only the name of the file that is written. Otherwise the linker reports the same function twice, or, with shared libraries, one of the two is
+  called in place of the other.
 - A program without an `export` is `E4050`.
 - A parameter whose name is a word or a macro in C or C++ has another one in the header (`linux_` for `linux`), and the comment says so.
 - A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it.
@@ -269,7 +272,8 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - C that a function calls may call the library again.
 - `spawn`, channels and locks are `E3900` in a library. `par let` runs its parts one after the other.
 - The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
-- When memory runs out (status 134), or a condition is false, the whole process ends. An exception or a `longjmp` must not pass through a function of the library, and a signal handler must not call one.
+- When memory runs out (status 134), or a condition is false, the whole process ends. So it does when a library that was built with `--cpu avx2` is called on a processor
+  without AVX2 (status 134). An exception or a `longjmp` must not pass through a function of the library, and a signal handler must not call one.
 - What `print` writes is out when the function returns.
 - A library changes no signal handlers. Its memory stays until the process ends, also after `dlclose`.
 - `env.args` and `env.var` give what the process has that uses the library.
@@ -287,3 +291,6 @@ When all arguments are numbers in registers, a call costs a few moves more than 
 `crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.
 
 For a library, `library.rs` says what happens before and after each of its functions, and `object.rs` writes object files and archives.
+On x86-64 the code of a function reaches the memory through `gs`. `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
+to the memory, in every program. The tests that make up programs also build some of them as a library, load it, and compare what it prints with the interpreter
+(`crates/backend/tests/common/library.rs`).

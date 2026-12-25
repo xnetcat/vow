@@ -1,129 +1,178 @@
 # Coming from another language
 
-What you know, what it is here, and what there is not. Each table can be read alone.
+How the things you know are written in Vow, and which are missing. Each table can be read alone. This program has most of what is in them:
 
-## Python
+```vow
+import "std/vec.vow";
+import "std/text.vow";
 
-Vow is further away from Python than its short programs look: every value has a type, nothing changes after it is made, and you free memory yourself, with
-the compiler watching.
+// A type with one form, and functions that the compiler writes for it.
+type Item : Own { item(name: Str, price: i64) } derive (free)
 
-| In Python | In Vow |
-|---|---|
-| `int`, as large as you like | `i64`, up to about nine quintillion; then it goes round. `std/bigint.vow` has numbers of any size |
-| `float` | `f64`, with operators of its own: `1.5 +. 2.0` |
-| `str`, `f"{name}: {n}"` | `Str`, `$"{name}: {n}"`. A `Str` is a row of bytes, and `s[0]` is a number |
-| `count += 1` | `let count = count + 1;`, or a variable of a `loop` |
-| `list` | `vec.Vec(T)`; all elements have the same type |
-| `dict`, `set` | `map.Map(V)` and `set.Set` for text as keys, `std/intmap.vow` and `std/intset.vow` for numbers |
-| `for x in xs` | `vec.each`, `vec.fold`, or a `loop` |
-| `xs[10]`, an `IndexError` | not accepted until 10 is known to be in the list. There is no `xs[-1]` |
-| `None` | a type with a form for "nothing", such as `option.Option` |
-| `raise`, `try` | the result says what went wrong; `?` passes it on |
-| `with open(p) as f` | a file that is not closed on some way through the program is an error |
-| `@dataclass` | `type`, and behind it `derive (free, clone, eq, show, json)` |
-| `isinstance(x, Circle)` | `match` |
-| `threading`, `multiprocessing` | `par let` and `spawn`, which use all processors |
-| `pytest`, `hypothesis` | `vow test`; a test with a parameter gets 200 values |
-| `mock.patch`, `freezegun` | `needs` and `provide` ([Tests](TESTING.md#time-files-and-chance)) |
-| `pip`, `venv`, `black`, `mypy` | `vow add`, `vow fmt`; each package has its own dependencies, and types are always checked |
+// Errors are forms of the result. `?` passes `none` on.
+type Price { ok(cents: i64), none, negative }
 
-There are no classes, no exceptions, no comprehensions, no generators, no arguments with a name or a default, and nothing like NumPy or pandas. There is no
-interactive prompt; the [playground](https://xnetcat.github.io/vow/play/) comes closest. A program cannot call Python or C.
+fn read_price(ref s: Str) -> Price {
+  let n = text.parse_i64(s)?;
+  if n < 0 { Price.negative } else { Price.ok(n) }
+}
 
-## TypeScript
+// `ref` borrows. A loop has variables, and facts about them after `where`.
+proc total(ref items: vec.Vec(Item)) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(items) { continue(i + 1, sum + items[i].price) } else { break(sum) }
+  }
+}
 
-The largest difference is not the types. Nothing changes after it is made, and memory is freed by you, with the compiler watching.
-
-| In TypeScript | In Vow |
-|---|---|
-| `number` | `i64` for whole numbers, `f64` for others, with operators of its own: `1.5 +. 2.0` |
-| `string`, `` `${name}: ${n}` `` | `Str`, `$"{name}: {n}"`. A `Str` is a row of bytes, usually UTF-8, and its length is in bytes |
-| `count += 1` | `let count = count + 1;`, or a variable of a `loop` |
-| `{ x: number, y: number }` | `type Point { point(x: i64, y: i64) }`, then `p.x` |
-| `{ kind: "circle", .. } \| { kind: "dot" }` | `type Shape { circle(r: i64), dot }`, and `match` has to have an answer for each |
-| `xs[10]`, which may be `undefined` | not accepted until 10 is known to be in range |
-| `null`, `undefined` | a type with a form for "nothing", such as `option.Option` |
-| `throw`, `try` | the result says what went wrong; `?` passes it on |
-| `await fetch(url)` | in a program `http.fetch` waits; in a page `ui.fetch` brings the answer as a message |
-| `Promise.all([f(), g()])` | `par let a = f(), b = g();` |
-| a component with state | `init`, `update` and `view` ([A page](WEB.md)) |
-| `JSON.parse(s) as T` | `derive (json)`, which looks whether the text really has that form |
-| `vitest`, `fast-check`, `vi.mock` | `vow test`; tests with parameters; `needs` and `provide` |
-| `npm`, `prettier` | `vow add`, `vow fmt` |
-
-There is no `any` and no cast. There are no classes, no exceptions, no `return` in the middle, and no npm packages. A page can call a JavaScript
-function that is declared with `extern proc`.
+proc main() {
+  let items = vec.push(vec.new(Item), Item.item("tea", 350));
+  let items = match read_price("120") {
+    ok(n) => vec.push(items, Item.item("salt", n)),
+    _ => items,
+  };
+  vec.each(items, proc(i, ref x) => print_line($"{i}. {x.name}"));
+  print_line(total(items));
+  vec.free_all(items, Item.free);
+}
+// prints: 0. tea
+// prints: 1. salt
+// prints: 470
+```
 
 ## Rust
 
-Vow has ownership, `match` and no garbage collector, and it looks a little like Rust. Do not trust the look: there is no assignment, and the
-compiler asks for proofs where Rust tests when the program runs.
+| | In Rust | In Vow |
+|---|---|---|
+| Borrow | `fn f(s: &str)`, `f(&s)` | `fn f(ref s: Str)`, `f(s)`; there are no lifetimes, because a `ref` cannot be kept or returned |
+| Change in place | `v.push(x);` with `&mut` | `let v = vec.push(v, x);`: the function takes the value and gives it back |
+| Free | `Drop`, at the end of the scope | `Str.drop(s)`, `vec.free_all(v, Item.free)`; the compiler finds what you forget |
+| Index | `v[i]`, which panics | `v[i]`, which needs a proof of `0 <= i && i < vec.len(v)`; there is no test at run time |
+| Loop | `while i < n { i += 1; }` | `loop (i: i64 = 0) -> Unit where 0 <= i { if i < n { continue(i + 1) } else { break(Unit.unit) } }` |
+| For each | `for x in &v { .. }` | `vec.each(v, proc(i, ref x) => ..)`, `vec.fold(v, 0, fn(sum, ref x) => ..)` |
+| Enum | `enum Shape { Dot, Circle(i64) }` | `type Shape { dot, circle(r: i64) }`; in an expression `Shape.circle(3)`, in a pattern `circle(r)` |
+| Errors | `Result<T, E>`, `?`, `From` | a type with `ok` or `some`, and `?`; the result type needs forms with the same names, and nothing is converted |
+| Early return | `let Some(n) = x else { return 0 };` | `let some(n) = x else { none => 0 };` |
+| Derive | `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen` |
+| Format | `format!("{a}: {}", n + 1)` | `$"{a}: {n + 1}"` |
+| Threads | `thread::scope`, `mpsc`, `Arc<Mutex<T>>` | `par let a = f(), b = g();`, `std/chan.vow`, `shared.Cell` |
+| Closure in a field | `Box<dyn Fn(A) -> B>` | `fun.Proc(A, B)` in `std/fun.vow` |
+| Property tests | `proptest! { fn f(n in ..) { .. } }` | `proc test.f(n: i64) -> Bool { .. }` |
+| Commands | `cargo test`, `cargo fmt`, `cargo add` | `vow test`, `vow fmt`, `vow add` |
 
-| In Rust | In Vow |
-|---|---|
-| `v[i]` stops the program when `i` is too large | it is not accepted until `i` is known to be in range; then there is no test |
-| `&T` | a `ref` parameter. It can only be read, and not kept or returned, so there are no lifetimes |
-| `&mut T` | the function takes the value and gives it back: `let v = vec.push(v, x);` |
-| `Drop` | you free it yourself, and forgetting it is an error: `Str.drop(s)`, `vec.free_all(..)` |
-| a leak by `mem::forget` or a cycle of `Rc` | possible only with a channel or a stored function that contains itself |
-| `let mut`, `while`, `for` | `loop` with variables that get new values by `continue(..)` |
-| `Option`, `Result`, `?` | types like these, also of your own, and `?`. It converts nothing: both types name the failure in the same way |
-| `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen` |
-| a closure in a field | `fun.Proc` in `std/fun.vow`. Lambdas can be passed to a function without it |
-| `thread::scope`, `mpsc`, `Arc<Mutex<T>>` | `par let`, `std/chan.vow`, `shared.Cell` |
-| `proptest`; a trait for the sake of a mock | tests with parameters; `needs` and `provide` |
-| overflow stops a debug build | overflow goes round, always |
-| `std::simd` | `std/simd.vow`, `std/simd32.vow` |
-| `cargo`, `rustfmt` | `vow build`, `vow test`, `vow add`, `vow fmt` |
+Missing: assignment and `let mut`, traits, methods, iterators, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
+dependency is a directory or a git commit). Overflow wraps around in every build. Memory leaks only through a channel or a stored function that contains itself.
 
-There are no traits and no methods, no integers but `i64`, no macros, no `async`, no `unsafe`, no way to call C from native code, and
-no registry of packages: a dependency is a directory or a commit in a git repository.
+## Python
+
+| | In Python | In Vow |
+|---|---|---|
+| Function | `def add(a, b): return a + b` | `fn add(a: i64, b: i64) -> i64 { a + b }`; the last expression is the result |
+| Variable | `n += 1` | `let n = n + 1;`, or a variable of a `loop` |
+| Loop | `for x in xs:` | `vec.each(xs, proc(i, ref x) => ..)`, `vec.fold`, or a `loop` |
+| Number | `7 // 2`, `7 % 2`, `0.5 * x` | `i64.div(7, 2)`, `i64.rem(7, 2)`, `0.5 *. x`; an `i64` has 64 bits, `std/bigint.vow` has more |
+| Text | `f"{name}: {n}"`, `a == b`, `s[0]` | `$"{name}: {n}"`, `Str.eq(a, b)`, `s[0]`, which is a byte as a number |
+| List | `[1, 2]`, `xs.append(3)`, `xs[-1]` | `vec.push(vec.push(vec.new(i64), 1), 2)`, `vec.push(xs, 3)`, `xs[vec.len(xs) - 1]` inside of an `if` that says there is one |
+| Dictionary | `d[k] = v`, `d.get(k, 0)` | `let d = map.set(d, k, v);`, `map.get(d, k, 0)`; keys are texts, or numbers with `std/intmap.vow` |
+| Nothing | `None` | a form of the type, such as `option.Option.none()` |
+| Errors | `raise`, `try` | forms of the result type; `?` passes them on |
+| Class | `@dataclass class P: x: int` | `type P { p(x: i64) }`, then `a.x`; `derive (free, clone, eq, show, json)` writes the usual functions |
+| File | `with open(p) as f:` | `fs.read(p)` gives a text or an error; an open file that is not closed is an error of the compiler |
+| Arguments, JSON | `argparse`, `json.loads(s)` | `std/args.vow`, `json.read(s, T.from_json)`, which checks the form |
+| Threads | `ThreadPoolExecutor(4).map(f, xs)` | `task.all(n, 4, proc(i) => ..)`; threads use all processors |
+| Tests | `pytest`, `hypothesis`, `mock.patch` | `vow test`, tests with parameters, `provide` ([Tests](TESTING.md#time-files-and-chance)) |
+| Tools | `pip`, `black`, `mypy` | `vow add`, `vow fmt`, `vow check` |
+
+Missing: classes, exceptions, comprehensions, generators, default and named arguments, an interactive prompt (the
+[playground](https://xnetcat.github.io/vow/play/) comes closest), calls of Python or C, and anything like NumPy. Memory is freed by you; the compiler finds what you forget.
+
+## TypeScript
+
+| | In TypeScript | In Vow |
+|---|---|---|
+| Function | `const add = (a: number, b: number) => a + b` | `fn add(a: i64, b: i64) -> i64 { a + b }` |
+| Number | `number` | `i64` for whole numbers, `f64` with operators of its own: `1.5 +. 2.0` |
+| Text | `` `${name}: ${n}` ``, `s.length` | `$"{name}: {n}"`, `Str.len(s)` in bytes; the text is usually UTF-8 |
+| Variable | `count += 1` | `let count = count + 1;`, or a variable of a `loop` |
+| Object | `{ x: 1, y: 2 }`, `p.x` | `type Point { point(x: i64, y: i64) }`, `Point.point(1, 2)`, `p.x` |
+| Union | `{ kind: "circle", r } \| { kind: "dot" }` | `type Shape { circle(r: i64), dot }`; `match` needs an arm for each |
+| Missing | `undefined`, `xs[10]` | a form of the type; `xs[10]` is not accepted until 10 is known to be in range |
+| Errors | `throw`, `try` | forms of the result type; `?` passes them on |
+| Request | `await fetch(url)` | `http.fetch(url, http.limits())` waits; in a page `ui.fetch` brings the answer as a message |
+| At once | `Promise.all([f(), g()])` | `par let a = f(), b = g();` |
+| Component | `useReducer`, JSX | `init`, `update` and `view` ([A page](WEB.md)) |
+| JSON | `JSON.parse(s) as T` | `derive (json)` and `json.read(s, T.from_json)`, which checks the form |
+| Tests | `vitest`, `fast-check`, `vi.mock` | `vow test`, tests with parameters, `provide` |
+| Tools | `npm`, `prettier`, `tsc` | `vow add`, `vow fmt`, `vow check` |
+
+Missing: assignment, classes, exceptions, `return`, `any` and casts, npm packages. A page can call JavaScript declared with `extern proc`. Memory is freed by you; the
+compiler finds what you forget.
 
 ## Go
 
-Threads and errors will feel familiar. What is new is that the compiler does not let you ignore an error, share a value, or forget to close a file.
+| | In Go | In Vow |
+|---|---|---|
+| Thread | `go f(x)` | `spawn f(x);`, or `par let` when you wait for the results |
+| Channel | `ch <- x`, `x, ok := <-ch`, `close(ch)` | `chan.put(tx, x)`, `match chan.recv(rx) { got(x) => .., closed => .. }`, `chan.close(tx)`; each end has one owner |
+| Lock | `mu.Lock()`, `defer mu.Unlock()` | `shared.use(cell, x, proc(s, x) => ..)`; the value can only be reached through the cell |
+| Group, context | `errgroup`, `context.WithTimeout` | `task.all_ok`, `task.new_for(ns)` |
+| Errors | `v, err := f(); if err != nil { return err }` | `let v = f()?;` |
+| Clean up | `defer f.Close()` | `io.close(f)` on every way out; the compiler finds the one you forget |
+| Struct | `type P struct { X int }` | `type P { p(x: i64) }` |
+| Interface | `type Clock interface { Now() time.Time }` | `service Clock { now() -> i64 = real_now }`, `needs Clock`, `provide` |
+| Slice, map | `append(s, x)`, `m[k]` | `vec.push(s, x)`, `map.get(m, k, 0)` |
+| Loop | `for i := 0; i < n; i++` | a `loop` with `i` as its variable |
+| Server | `http.ListenAndServe` | `http.serve(listener, threads, http.limits(), answer)` |
+| Tests | `go test -race`, `-fuzz` | a data race does not compile; tests with parameters |
+| Tools | `go mod`, `gofmt` | `vow.pkg` with a commit for each dependency, `vow fmt` |
 
-| In Go | In Vow |
-|---|---|
-| `go f(x)` | `spawn f(x);`, or `par let` when you wait for the results |
-| channels | `std/chan.vow`: the ends are values with one owner each |
-| `sync.Mutex` | `shared.Cell`: the value can only be reached through it |
-| `go test -race` | not needed: a program with a data race is not accepted |
-| `v, err := f()` | one result that is either a value or an error, taken apart by `match` |
-| `if err != nil { return err }` | `?` |
-| `defer f.Close()` | a file that is not closed on some way through the code is an error |
-| `nil` | a type with a form for "nothing" |
-| `s[i]` stops the program | it is not accepted until `i` is known to be in range |
-| slices, maps | `vec.Vec(T)`; `map.Map(V)` for text as keys, `std/intmap.vow` for numbers |
-| an interface, so that a test can use a fake | `service`, `needs` and `provide` |
-| `net/http` | `std/http.vow`: HTTP/1.1, with TLS 1.3 |
-| `go test`, `go test -fuzz` | `vow test`, and tests with parameters |
-| `go mod`, `gofmt` | `vow.pkg` with a commit for each dependency, `vow fmt` |
-| a static executable | on Linux, too |
-
-There are no interfaces and no methods, no garbage collector, no `select` over several channels, no reflection, and no integers but `i64`. Threads are
-threads of the system, not goroutines: a hundred thousand of them are too many.
+Missing: a garbage collector, methods, reflection, `select` over several channels, integers other than `i64`, cgo. Threads are those of the system: thousands of them, not a
+hundred thousand.
 
 ## C
 
-You keep the control over memory, and lose the ways to get it wrong.
+| | In C | In Vow |
+|---|---|---|
+| Memory | `malloc`, `free` | `Array.new(n, 0)`, `Array.drop(a)`; freeing twice, too late or never does not compile |
+| Index | `a[i]` | `a[i]`, which needs a proof that `i` is in range; there is no test at run time |
+| Pointer to read | `const T *p` | a `ref` parameter, which cannot be kept |
+| Pointer to write | `T *p` | the function takes the value and gives it back; an array is changed in place |
+| Struct, tagged union | `struct`, `enum` with `union` | `type Shape { dot, circle(r: i64) }` |
+| `NULL` | `if (!p)` | a form of the type |
+| Text | `char *` that ends with 0 | `Str`, which knows its length and may hold any byte |
+| Narrow arrays | `uint8_t b[n]`, `int32_t w[n]` | `Bytes(n)`, `I32s(n)` |
+| Overflow | undefined when signed | wraps around |
+| Errors | `errno`, `strerror` | the result has the code, `io.message(code)` the words |
+| Threads | `pthread_create` | `par let`, `spawn`; a data race does not compile |
+| Vectors | `_mm256_add_epi32` | `std/simd.vow`, `std/simd32.vow`; the same on each processor |
+| Bits | `x >> 3`, `x & 7` | `i64.shr_u(x, 3)`, `i64.and(x, 7)` |
+| Build | `make`, `#include` | `vow build main.vow`, `import` |
 
-| In C | In Vow |
-|---|---|
-| `malloc`, `free` | a value has one owner and is freed once. Freeing it twice, using it afterwards or forgetting it is an error |
-| `a[i]` out of range | not accepted; there is no test in the finished program either |
-| a pointer to look at something | a `ref` parameter, which cannot be kept |
-| a pointer to change something | the function takes the value and gives it back; an array is changed in place |
-| `struct`, `union` with a tag | a `type` with one form or several |
-| `NULL` | a type with a form for "nothing" |
-| `char *` that ends with 0 | `Str`, which knows its length and may contain any byte |
-| `uint8_t b[n]`, `int32_t b[n]` | `Bytes(n)`, `I32s(n)` |
-| signed overflow is undefined | it goes round |
-| `errno` | the result has the code; `io.message(code)` has the words |
-| `pthread_create`, a data race | `par let`, `spawn`; a data race is not accepted |
-| `_mm_cmpeq_epi8` and the like | `std/simd.vow`: vectors with names, the same on each processor |
-| valgrind, the sanitizers | the compiler finds these mistakes, except an overflow of numbers ([Safety](../bench/safety/README.md)) |
-| `#include`, `make` | `import`; `vow build` finds the files itself |
+A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
 
-There is no way to call a C library from native code, no inline assembly, no integers but `i64` in calculations, no pointer arithmetic, and
-no Windows. How fast it is compared to C: [Benchmarks](../bench/RESULTS.md).
+Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
+the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
+
+## Blood
+
+Blood is close to Vow in many ways: ownership without lifetimes, services that a test can replace, property tests, a compiler with a guide in it. The largest difference
+is that Vow proves an index and a divisor where Blood traps at run time.
+
+| | In Blood | In Vow |
+|---|---|---|
+| Borrow, give away | `f(x)`, `f(move x)` | `f(x)` for both; the parameter says `ref` or not |
+| Change in place | `fn f(mut v: Vec<u64>)`, `f(mut v)` | `let v = f(v);` |
+| Free | by itself; `linear` types by hand | by hand; the compiler finds what you forget |
+| Variable | `n = n + 1` | `let n = n + 1;` |
+| Loop | `loop (i: u64 = 0) { if i > n { break i } continue(i + 1) }` | `loop (i: i64 = 0) -> i64 { if i > n { break(i) } else { continue(i + 1) } }` |
+| Overflow | traps, unless `@overflow(wrap)` | wraps around |
+| Refined type | `type Percent = u64 where self <= 100`, which traps | `type Percent { percent(n: i64) where 0 <= n && n <= 100 }`, which is proved |
+| Errors | `fails { E }`, `fail`, `catch`, `??` | forms of the result type, `?`, `option.or(x, other)` |
+| Services | `needs { std.sys.Clock }`, `provide { std.sys.Clock.Fixed }` | `needs time.Clock`, `provide time.Clock = fake.clock(c) { .. }` |
+| Text | `"$name: ${p.n}"` | `$"{name}: {p.n}"` |
+| Derive | `@derive(Eq, Show)` | `derive (eq, show)` after the type |
+| Tasks | `scope`, `fork`, `all`, `race`, `with_timeout` | `par let`, `task.all`, `task.race`, `task.new_for(ns)` |
+| Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
+| Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |
+
+Missing: assignment, traits, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
+not with Blood.

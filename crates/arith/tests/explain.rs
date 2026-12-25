@@ -54,6 +54,24 @@ fn a_sum_that_may_wrap() {
     assert_eq!(wraps(&hyps, &lt(i.clone(), n)), Some((sum(&i, &c(1)), i64::MIN)));
 }
 
+/// An index that moves on by a number of which nothing is known: both of its bounds at once, and only the one that is missing when the other is known.
+#[test]
+fn an_index_that_moves_on() {
+    let (i, k, n) = (a(0), a(1), a(2));
+    let room = le(k.clone(), sub(n.clone(), i.clone()));
+    for less in [lt(i.clone(), n.clone()), le(i.clone(), n.clone())] {
+        let hyps = [le(c(0), i.clone()), less];
+        for sum in [add(i.clone(), k.clone()), add(k.clone(), i.clone())] {
+            for (goal, both) in [(le(c(0), sum.clone()), true), (le(sum, n.clone()), false)] {
+                let missing = if both { vec![le(c(0), k.clone()), room.clone()] } else { vec![room.clone()] };
+                assert_eq!(of(&hyps, &goal).1, missing, "{goal:?}");
+                let known = [&hyps[..], &[le(c(1), k.clone())]].concat();
+                assert_eq!(of(&known, &goal).1, std::slice::from_ref(&room), "{goal:?}");
+            }
+        }
+    }
+}
+
 /// What is said to be missing is no way to say that two values are equal, and no literal
 /// that is only a factor.
 #[test]

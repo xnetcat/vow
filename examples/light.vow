@@ -24,13 +24,7 @@ fn Light.code(l: Light) -> i64 {
   }
 }
 
-fn Light.cycle(l: Light) -> Eq(Light, Light.next(Light.next(Light.next(l))), l) {
-  match l {
-    red => refl(Light, Light.red),
-    green => refl(Light, Light.green),
-    yellow => refl(Light, Light.yellow),
-  }
-}
+fn Light.cycle(l: Light) -> Eq(Light, Light.next(Light.next(Light.next(l))), l) { auto }
 
 // Prints the code of each state visited and returns the final one.
 proc run(l: Light, steps: i64) -> i64 {

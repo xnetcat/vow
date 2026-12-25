@@ -1,0 +1,38 @@
+import "std/hash.vow";
+import "std/model.vow";
+
+// Who is on the other side of the river.
+type River { river(man: Bool, wolf: Bool, goat: Bool, cabbage: Bool) } derive (eq, hash, show, free)
+
+fn same(a: Bool, b: Bool) -> Bool { if a { b } else { !b } }
+
+fn taking(out: model.Steps(River), ref who: Str, here: Bool, r: River) -> model.Steps(River) {
+  if here { model.step(out, who, r) } else { out }
+}
+
+// The man crosses alone, or takes one along that is on his side.
+fn next(r: River, out: model.Steps(River)) -> model.Steps(River) {
+  let river(m, w, g, c) = r;
+  let out = model.step(out, "alone", River.river(!m, w, g, c));
+  let out = taking(out, "wolf", same(w, m), River.river(!m, !w, g, c));
+  let out = taking(out, "goat", same(g, m), River.river(!m, w, !g, c));
+  taking(out, "cabbage", same(c, m), River.river(!m, w, g, !c))
+}
+
+// Nobody is eaten.
+fn safe(r: River) -> Bool {
+  same(r.man, r.goat) || !(same(r.wolf, r.goat) || same(r.goat, r.cabbage))
+}
+
+fn careful(r: River, out: model.Steps(River)) -> model.Steps(River) {
+  if safe(r) { next(r, out) } else { out }
+}
+
+fn over(r: River) -> Bool { safe(r) && r.man && r.wolf && r.goat && r.cabbage }
+
+proc main() {
+  let start = River.river(false, false, false, false);
+  let l = model.may_end(model.at_most(100));
+  model.check(River.eq, River.hash, River.show, River.free, start, next, safe, l);
+  model.reaches(River.eq, River.hash, River.show, River.free, start, careful, over, l);
+}

@@ -1,6 +1,7 @@
 //! The bidirectional checker of LANGUAGE.md section 6. Every successful check returns the
 //! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
@@ -16,8 +17,10 @@ use crate::passing::{is_try, Passing};
 use crate::place::{bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
+use crate::search::{Induction, Left};
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
+use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
 
@@ -189,6 +192,8 @@ pub(crate) struct Checker<'g> {
     /// Set while checking the body of a function with a `decreases` measure: every
     /// occurrence of the function must be a call whose measure provably decreases.
     pub rec: Option<Rc<RecInfo>>,
+    /// The lemma that is being checked, when `auto` may use it for smaller arguments (`search.rs`).
+    pub(crate) induction: Option<Rc<Induction>>,
     /// The parameter whose argument is being checked, when that is an `auto`.
     pub(crate) argument: Option<Param>,
     /// What the call that is checked next has to be, when it leaves out arguments that may
@@ -196,6 +201,14 @@ pub(crate) struct Checker<'g> {
     expected: Option<V>,
     /// How many laws are being checked, one in the other.
     pub(crate) in_laws: u8,
+    /// Checking what a search found (`search.rs`): an `auto` in it stands for the one in a value, so it stays one.
+    pub(crate) searching: bool,
+    /// Whether this only finds out if the declaration checks: an `auto` that fails then needs no notes.
+    pub(crate) quiet: bool,
+    /// Whether the declaration was tried before (`Env::check_proof`).
+    pub(crate) again: bool,
+    /// The questions of a search that the solver did not answer with the work it may do.
+    pub(crate) open_questions: Cell<u32>,
     /// The laws tried for the goal at hand (`laws.rs`).
     pub(crate) tried: Option<Tried>,
     /// Nodes that arms `_` have added to the declaration.
@@ -241,9 +254,14 @@ impl<'g> Checker<'g> {
             loops: Vec::new(),
             proc_uses: 0,
             rec: None,
+            induction: None,
             argument: None,
             expected: None,
             in_laws: 0,
+            searching: false,
+            quiet: false,
+            again: false,
+            open_questions: Cell::new(0),
             tried: None,
             copied: 0,
             passing: Passing::default(),
@@ -832,10 +850,18 @@ impl<'g> Checker<'g> {
                         return self.err(E_PROC_IN_FN, *span, format!("proc `{name}` used in the body of a fn"));
                     }
                     if self.lam_depth > 0 || pos != Pos::Stmt || args.len() != arity {
+                        if args.is_empty() && arity > 0 {
+                            let message = format!("`{name}` is a proc, and a `fn` is wanted here");
+                            let hint = "hint: the library has operations that take a proc, such as `vec.drain` for `vec.free_all`; or declare it as a `fn`";
+                            self.diags.push(Diag::new(E_PROC_PLACEMENT, t.span(), message).note(hint));
+                            return Err(());
+                        }
                         return self.err(
                             E_PROC_PLACEMENT,
                             t.span(),
-                            format!("a call to proc `{name}` must be saturated and be the value of a let or the tail of a proc body"),
+                            format!(
+                                "a call to proc `{name}` must have all its arguments and be the value of a let or the end of a proc body"
+                            ),
                         );
                     }
                 }
@@ -1507,7 +1533,7 @@ impl<'g> Checker<'g> {
                 Val::Neu(Head::Global(n), args) => args.is_empty() && matches!(&**n, BOOL_TRUE | BOOL_FALSE),
                 _ => false,
             };
-            if literal(x) && literal(y) {
+            if literal(x) && literal(y) && !self.searching {
                 if let Some(e) = self.by_refl(ctx, goal, span) {
                     return e;
                 }
@@ -1521,12 +1547,28 @@ impl<'g> Checker<'g> {
             return Ok(under_laws(&laws, e, span));
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
-            return self.auto_unproved(ctx, &told(ctx, &laws), goal, &argument, span);
+            return self.auto_unproved(ctx, &told(ctx, &laws), goal, (&argument, None), span);
         };
         let mut atoms = Atoms::new(self.ev.g);
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
-            let d = Diag::new(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact")
+            if let Some(e) = self.by_refl(ctx, goal, span) {
+                return e;
+            }
+            let left = match self.search(ctx, goal, &[], span) {
+                Ok(e) => return Ok(e),
+                Err(left) => left,
+            };
+            let mut d = Diag::new(E_AUTO_GOAL, span, "`auto` could not prove its goal, which is not an arithmetic fact")
                 .note(format!("goal: {}", self.show(ctx, goal)));
+            if self.in_laws == 0 && !self.quiet {
+                if let Some(values) = self.false_for(ctx, goal) {
+                    d = d.note(false_when("", &values));
+                    d.values = values;
+                } else {
+                    let (case, lemma) = self.what_is_left(ctx, goal, left.as_deref(), span);
+                    d.notes.extend(case.into_iter().chain(lemma.map(|l| l.0)));
+                }
+            }
             self.diags.push(d);
             return Err(());
         };
@@ -1546,17 +1588,74 @@ impl<'g> Checker<'g> {
         if let Some(laws) = [true, false].into_iter().find_map(|shortly| self.needed(ctx, &laws, goal, shortly)) {
             return Ok(under_laws(&laws, e, span));
         }
-        self.auto_unproved(ctx, &told(ctx, &laws), goal, &argument, span)
+        let left = match self.search(ctx, goal, &laws, span) {
+            Ok(e) => return Ok(e),
+            Err(left) => left,
+        };
+        self.auto_unproved(ctx, &told(ctx, &laws), goal, (&argument, left), span)
+    }
+
+    /// A checker for terms that a search makes. The proofs of facts in them need no laws and no search of their own.
+    pub(crate) fn for_search(&self) -> Checker<'g> {
+        let mut ck = Checker::with_budget(self.ev.g, false, self.ev.budget.clone());
+        ck.in_laws = 2;
+        ck.searching = true;
+        ck
+    }
+
+    /// A proof of `goal`, elaborated, that is not found by the solver and `laws` alone; or the case that is left.
+    fn search(&self, ctx: &Ctx, goal: &V, laws: &[Law], span: Span) -> Result<TermRef, Option<Box<Left>>> {
+        // Nobody reads why a second proof fails.
+        if self.in_laws > 0 || !matches!(**goal, Val::Eq(..) | Val::Pi(..)) || (self.quiet && !self.diags.is_empty()) {
+            return Err(None);
+        }
+        let work = self.work_for(span);
+        let found = self.search_within(ctx, goal, laws, span, work.clone());
+        self.searched(span, &work, found.is_ok());
+        found
+    }
+
+    /// `search` with this budget. What `propose` gives is only a term. It is a proof when it checks against `goal` like one that is
+    /// written there, by a checker that shares nothing with the search but the work that is left.
+    pub(crate) fn search_within(
+        &self,
+        ctx: &Ctx,
+        goal: &V,
+        laws: &[Law],
+        span: Span,
+        budget: Rc<Budget>,
+    ) -> Result<TermRef, Option<Box<Left>>> {
+        let mut own = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
+        own.again = self.again;
+        own.induction = self.induction.clone();
+        let (term, left) = own.propose(ctx, goal, laws, span);
+        let mut ck = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
+        ck.rec = self.rec.clone();
+        let checked = term.and_then(|t| ck.check(&mut ctx.clone(), &t, goal, Mode::Ghost, Pos::Other).ok());
+        match checked {
+            Some(e) if ck.diags.is_empty() && !budget.spent() => Ok(e),
+            _ => Err(left),
+        }
     }
 
     /// Reports that `auto` did not prove `goal`, for `argument`; `known` is `ctx` with the laws
     /// that were found.
-    fn auto_unproved<T>(&mut self, ctx: &Ctx, known: &Ctx, goal: &V, argument: &Option<Param>, span: Span) -> R<T> {
+    fn auto_unproved<T>(&mut self, ctx: &Ctx, known: &Ctx, goal: &V, why: (&Option<Param>, Option<Box<Left>>), span: Span) -> R<T> {
         // Nobody reads why a law that was only tried does not apply, and to find out takes long.
-        if self.in_laws > 0 {
+        if self.in_laws > 0 || self.quiet {
             return self.err(E_AUTO_UNPROVED, span, "a condition of a law");
         }
-        self.unproved(known, self.auto_failed(ctx, argument, goal, span), goal, argument)
+        let (argument, left) = why;
+        let false_for = self.false_for(ctx, goal);
+        let left = if false_for.is_some() { (None, None) } else { self.what_is_left(ctx, goal, left.as_deref(), span) };
+        self.unproved(known, self.auto_failed(ctx, argument, goal, span), goal, (argument, false_for, left))
+    }
+
+    /// The case that a search left of `goal`, if it says more than the goal, and a lemma that would prove it, with whether `auto`
+    /// proves the lemma.
+    fn what_is_left(&self, ctx: &Ctx, goal: &V, left: Option<&Left>, span: Span) -> (Option<String>, Option<(String, bool)>) {
+        let case = left.and_then(|l| self.case_left(ctx, goal, l));
+        (case, self.lemma_for(ctx, goal, left, span))
     }
 
     /// `refl` for `goal`, an equation, when its two sides are equal by definition.
@@ -1629,6 +1728,6 @@ impl<'g> Checker<'g> {
         let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)]
             .into_iter()
             .fold(d, |d, (a, op, b)| d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b))));
-        self.unproved(&told(ctx, &laws), d, failed, &None)
+        self.unproved(&told(ctx, &laws), d, failed, (&None, None, (None, None)))
     }
 }
