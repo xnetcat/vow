@@ -329,7 +329,7 @@ impl Formatter<'_> {
         match (x, y) {
             // The list of a `const`.
             (Assign, LBracket) => true,
-            (LParen | LBracket | Dot | Bang | DotDot | DotDotEq, _)
+            (LParen | LBracket | Dot | Bang | DotDot | DotDotEq | At, _)
             | (_, RParen | LBracket | RBracket | Comma | Semi | Dot | DotDot | DotDotEq) => false,
             (_, Question) if self.s.passes_on(b) => false,
             (Question, LParen) if self.s.passes_on(a) => false,
@@ -594,7 +594,15 @@ impl Formatter<'_> {
             self.close(*close, &mut out);
             return group(Doc::Concat(out));
         }
-        let mut body = vec![Doc::Soft, Doc::Fill { items, indent: false }];
+        // Fields with options stand below each other, when not all of them fit into one line.
+        let options = parts.iter().any(|(p, _)| p.iter().any(|n| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::At)));
+        let list = match options {
+            true => {
+                Doc::Concat(items.into_iter().enumerate().flat_map(|(i, d)| [(i > 0).then_some(Doc::Line), Some(d)]).flatten().collect())
+            }
+            false => Doc::Fill { items, indent: false },
+        };
+        let mut body = vec![Doc::Soft, list];
         self.s.before(*close, false, &mut body);
         out.push(nest(Doc::Concat(body)));
         out.push(Doc::Soft);
@@ -984,6 +992,15 @@ impl Formatter<'_> {
         Doc::Concat(out)
     }
 
+    /// Whether `nodes`, behind the `{ .. }` of a type, are its options or `derive (..)`.
+    fn is_type_end(&self, nodes: &[Node]) -> bool {
+        match nodes {
+            [Node::Tok(word), Node::Group { .. }] => self.is_word(*word, "derive"),
+            [Node::Tok(at), ..] => *self.s.tok(*at) == Tok::At,
+            _ => false,
+        }
+    }
+
     fn declaration(&self, nodes: &[Node]) -> Doc {
         if let (Some(Node::Group { open, close, inside }), Node::Tok(word)) = (self.rec_group(nodes), &nodes[0]) {
             return self.members(*word, *open, inside, *close);
@@ -992,15 +1009,23 @@ impl Formatter<'_> {
         // The body, when the declaration ends in one, is laid out after its head, so that
         // a head broken over lines does not indent it further. It shares the
         // declaration's group: when the whole does not fit, the body is broken.
-        if let ([head @ .., body @ Node::Group { open, .. }, Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {
-            // A condition may end in a `(..)`, too.
-            if *self.s.tok(*open) == Tok::LBrace && self.is_word(*word, "derive") && !head.is_empty() {
-                let mut out = vec![self.line(head, true), text(" "), self.braces(body), text(" ")];
-                self.token(*word, &mut out);
-                out.push(text(" "));
-                out.push(self.bracket(list, true));
-                return group(Doc::Concat(out));
+        let brace = |n: &Node| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace);
+        // A condition may have a `{ .. }`, too, but nothing follows the last one of it but operators.
+        let body = nodes.iter().rposition(brace).filter(|b| is_type && *b > 0 && self.is_type_end(&nodes[b + 1..]));
+        if let Some(b) = body {
+            let mut out = vec![self.line(&nodes[..b], true), text(" "), self.braces(&nodes[b]), text(" ")];
+            let end = &nodes[b + 1..];
+            match end {
+                [options @ .., Node::Tok(word), list @ Node::Group { .. }] if self.is_word(*word, "derive") => {
+                    if !options.is_empty() {
+                        out.extend([self.line(options, false), text(" ")]);
+                    }
+                    self.token(*word, &mut out);
+                    out.extend([text(" "), self.bracket(list, true)]);
+                }
+                _ => out.push(self.line(end, false)),
             }
+            return group(Doc::Concat(out));
         }
         // `type T = A where c derive (..)`.
         if let ([head @ .., Node::Tok(word), list @ Node::Group { .. }], true) = (nodes, is_type) {

@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
+modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -177,6 +177,51 @@ fn the_example_with_arguments() {
         assert_eq!((web.status, web.stderr.as_str()), (Some(0), error), "{args:?} in WebAssembly");
         assert_eq!(web.stdout, format!("{}main: {status}\n", native.stdout), "{args:?} in WebAssembly");
     }
+}
+
+/// `examples/todo.vow` with arguments: what it says, in which file it writes, and that bash completes
+/// its commands, options and choices.
+#[test]
+fn the_example_with_commands() {
+    let file = root().join("examples/todo.vow");
+    let dir = TempDir::new("todo");
+    let exe = dir.path("todo");
+    let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    let list = dir.path("list.txt");
+    let run = |args: &[&str]| {
+        let mut c = Command::new(&exe);
+        let out = run_cmd(c.args(args).env("TODO_FILE", &list), Duration::from_secs(60));
+        (out.status, out.stdout, out.stderr)
+    };
+    let said = |status: i32, out: &str, err: &str| (Some(status), out.to_string(), err.to_string());
+    assert_eq!(run(&["list"]), said(0, "", ""));
+    assert_eq!(run(&["add", "water the plants", "--priority", "high"]), said(0, "", ""));
+    assert_eq!(
+        run(&["add", "-pLOW", "x"]).2,
+        "todo add: --priority: \"LOW\" is none of low, normal, high\n`todo add --help` shows how it is used\n"
+    );
+    assert_eq!(run(&["add", "sleep"]), said(0, "", ""));
+    assert_eq!(run(&["done", "1"]), said(0, "", ""));
+    assert_eq!(run(&["list"]), said(0, "2. sleep (normal)\n", ""));
+    assert_eq!(run(&["list", "-an", "1"]), said(0, "1. x water the plants (high)\n", ""));
+    assert_eq!(run(&["done", "0"]), said(2, "", "todo done: this does not hold: 1 <= number\n`todo done --help` shows how it is used\n"));
+    assert_eq!(run(&["done", "7"]), said(1, "", "there is no number 7\n"));
+    assert_eq!(run(&["--file", s(&dir.path("no")), "list"]), said(0, "", ""));
+    assert_eq!(run(&["--version"]), said(0, "todo 1.0\n", ""));
+    assert_eq!(std::fs::read_to_string(&list).expect("the list"), "x water the plants (high)\nsleep (normal)\n");
+    // What bash offers for the last word.
+    let ask = r#"eval "$("$TODO" --completions bash)"
+c() { COMP_WORDS=("$@"); COMP_CWORD=$(($#-1)); COMPREPLY=(); _todo; echo "${COMPREPLY[*]}"; }
+c todo ""; c todo a; c todo -f add ""; c todo add x --p; c todo add x -p ""; c todo list -"#;
+    let out = run_cmd(Command::new("bash").args(["--norc", "-c", ask]).env("TODO", &exe), Duration::from_secs(60));
+    assert_eq!(
+        (out.stdout.as_str(), out.stderr.as_str()),
+        (
+            "add list done --file -f --help\nadd\nadd list done --file -f --help\n--priority\nlow normal high\n--all -a --most -n --help\n",
+            ""
+        )
+    );
 }
 
 /// `examples/pages.vow` makes the pages of two files that link to each other, and says which file it could not read.

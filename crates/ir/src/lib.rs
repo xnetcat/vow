@@ -216,6 +216,16 @@ pub struct Program {
 pub const INITIAL_MEMORY: i64 = 65536;
 
 impl Program {
+    /// The message of a program that ended itself with one, which is at this address ([`PrimOp::AddOrStop`]).
+    pub fn message(&self, at: i64) -> String {
+        let word = |b: &[u8]| Some(i64::from_le_bytes(b.get(..8)?.try_into().ok()?));
+        let found = self.data.iter().find_map(|(start, bytes)| {
+            let rest = bytes.get(usize::try_from(at.checked_sub(*start)?).ok()?..)?;
+            rest.get(16..)?.get(..usize::try_from(word(rest)?).ok()?)
+        });
+        String::from_utf8_lossy(found.unwrap_or(b"a number does not fit")).trim_end().to_string()
+    }
+
     /// The functions that are called from outside, besides `main`: the exports, and those that a function
     /// of C gets.
     pub fn entries(&self) -> impl Iterator<Item = FuncId> + '_ {

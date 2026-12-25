@@ -153,6 +153,7 @@
         { "name": "keyword.operator.logical.vow", "match": "&&|\\|\\||!" },
         { "name": "keyword.operator.arithmetic.vow", "match": "\\+%|-%|\\*%|\\+|-|\\*" },
         { "name": "keyword.operator.assignment.vow", "match": "=" },
+        { "name": "keyword.operator.option.vow", "match": "@" },
         { "name": "keyword.operator.hole.vow", "match": "\\?" },
         { "name": "punctuation.bracket.vow", "match": "\\[|\\]" },
         { "name": "punctuation.vow", "match": "[(){},;:.]" }

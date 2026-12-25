@@ -387,9 +387,7 @@ proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
 }
 
 // One of `0 .. n - 1`; 0 when `n` is not positive.
-proc gen.below(ref t: gen.Tape, n: i64) -> i64 {
-  if n <= 1 { 0 } else { gen.between(t, 0, n - 1) }
-}
+proc gen.below(ref t: gen.Tape, n: i64) -> i64 { if n <= 1 { 0 } else { gen.between(t, 0, n - 1) } }
 
 proc gen.bool(ref t: gen.Tape) -> Bool {
   let r = gen.random(t);

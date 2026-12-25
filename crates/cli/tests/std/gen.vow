@@ -2,8 +2,8 @@ import "std/gen.vow";
 import "std/vec.vow";
 
 const ENDS: vec.Table(i64, _) = [
-  -9223372036854775808, -9223372036854775807, -4611686018427387905, -4611686018427387904, -2, -1, 0, 1, 2, 4611686018427387903,
-  4611686018427387904, 9223372036854775806, 9223372036854775807,
+  -9223372036854775808, -9223372036854775807, -4611686018427387905, -4611686018427387904, -2, -1, 0,
+  1, 2, 4611686018427387903, 4611686018427387904, 9223372036854775806, 9223372036854775807
 ];
 
 // How many of 60 numbers from `lo .. hi` are none of it.
@@ -31,7 +31,11 @@ proc test.every_range() -> Bool {
       let h = i64.rem(i64.div(i, 8), 13);
       let lo = ENDS[l];
       let hi = ENDS[h];
-      if strangers(gen.tape(i, 1 + i64.rem(i, 8) * 8, 60), lo, hi) == 0 { continue(i + 1) } else { break(false) }
+      if strangers(gen.tape(i, 1 + i64.rem(i, 8) * 8, 60), lo, hi) == 0 {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
     } else {
       break(true)
     }
@@ -43,7 +47,14 @@ proc test.what_follows_an_end() -> Bool {
   loop (case: i64 = 0) -> Bool {
     if case < 400 {
       let t = gen.tape(7, case, 400);
-      loop (i: i64 = 0) -> Unit { if i < 100 { let n = gen.int(t); continue(i + 1) } else { break(Unit.unit) } };
+      loop (i: i64 = 0) -> Unit {
+        if i < 100 {
+          let n = gen.int(t);
+          continue(i + 1)
+        } else {
+          break(Unit.unit)
+        }
+      }
       gen.end(t);
       continue(case + 1)
     } else {
