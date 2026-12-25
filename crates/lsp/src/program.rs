@@ -193,6 +193,27 @@ impl View {
         out
     }
 
+    /// The constant that `path` in file `from` starts with, before the names of fields, and how many
+    /// parts its name has.
+    pub fn constant(&self, from: usize, path: &str) -> Option<(usize, Target)> {
+        path.rmatch_indices('.').find_map(|(end, _)| {
+            let target = self.global(from, &path[..end])?;
+            let is = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path[..end]);
+            is.then(|| (path[..end].matches('.').count() + 1, target))
+        })
+    }
+
+    /// The global that the whole of `path` in file `from` is. `variable` says whether its first part is one, which hides
+    /// a name without a dot, and a constant: `x.f` is the field then, and so it is behind a shorter constant.
+    pub fn whole(&self, from: usize, path: &str, variable: bool) -> Option<Target> {
+        if variable && !path.contains('.') {
+            return None;
+        }
+        let target = self.global(from, path)?;
+        let constant = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path);
+        (!constant || !(variable || self.constant(from, path).is_some())).then_some(target)
+    }
+
     /// What the use `u` in file `from` refers to, part by part. `types` are those of the
     /// declaration around it, if that checked.
     pub fn refers(&self, from: usize, u: &Use, types: Option<&Types>) -> Vec<Reference> {
@@ -207,7 +228,7 @@ impl View {
         let mut out = Vec::new();
         match &u.kind {
             UseKind::Path { variable } => {
-                let whole = (last > 0 || variable.is_none()).then(|| self.global(from, &u.path)).flatten();
+                let whole = self.whole(from, &u.path, variable.is_some());
                 if let Some(g) = whole {
                     let site = self.site(g);
                     let own = site.map_or(last + 1, |s| s.name.split('.').count().min(last + 1));
@@ -228,6 +249,12 @@ impl View {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
                     }
+                } else if let Some((n, constant)) = self.constant(from, &u.path) {
+                    out.push(one(u.parts[0].start..u.parts[n - 1].end, constant));
+                    for part in n..=last {
+                        let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
+                        out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
+                    }
                 } else if last > 0 && self.files[from].names.words.contains(&u.parts[0]) {
                     // `self.f` in the condition of a refinement, where `self` is a word.
                     for part in 1..=last {
@@ -245,6 +272,13 @@ impl View {
             UseKind::Changed { whole, .. } => {
                 let types = types.map(|t| t.of_changed(*whole)).unwrap_or_default();
                 out.push(Reference { at: u.at(), targets: self.members(from, &u.path, &types, &UseKind::Field) });
+            }
+            UseKind::Argument { of } => {
+                let parameter = self.global(from, of).and_then(|t| match t {
+                    Target::Site(f, s) => Some(Target::Binder(f, self.files[f].names.parameter(s, &u.path)?)),
+                    Target::Binder(..) => None,
+                });
+                out.extend(parameter.map(|t| one(u.at(), t)));
             }
             UseKind::Operation => out.extend(self.global(from, &u.path).map(|t| one(u.at(), t))),
             UseKind::Constructor => {
@@ -422,7 +456,9 @@ impl Renaming {
     pub fn same(&self, old: &Decl, new: &Decl, derived: bool) -> bool {
         let head = |d: &Decl| match d {
             Decl::Data(d) => format!("{:?} {:?}", d.sort, mults(&d.params)),
-            Decl::Fn(_) | Decl::Rec(_) => d.fns().map(|f| format!("{:?} {:?} {};", f.kind, mults(&f.params), f.export)).collect(),
+            Decl::Fn(_) | Decl::Rec(_) => {
+                d.fns().map(|f| format!("{:?} {:?} {} {};", f.kind, mults(&f.params), f.export, f.constant)).collect()
+            }
             Decl::Extern(e) => format!("{:?} {:?} {:?}", e.kind, mults(&e.params), e.link),
             Decl::TypeConst(t) => format!("{:?} {:?}", t.sort, mults(&t.params)),
             Decl::Axiom(_) => String::new(),

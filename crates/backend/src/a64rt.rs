@@ -304,7 +304,8 @@ impl Runtime {
     /// Ends the program with the status in `x0`.
     pub(crate) fn exit(&mut self, asm: &mut Asm) {
         match EXIT {
-            _ if self.uses.foreign => self.libc(asm, EXIT_OF_C),
+            // What a host does at its end can wait for a thread that waits for the lock, which this one has.
+            _ if self.uses.foreign && !self.way.library => self.libc(asm, EXIT_OF_C),
             Call::Both(number, _) if self.linux() => self.svc(asm, number),
             Call::Both(_, name) => self.function(asm, name),
         }

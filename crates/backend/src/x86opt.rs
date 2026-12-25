@@ -2247,7 +2247,9 @@ pub(crate) fn emit(
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler) = (asm.label(), asm.label());
+    let mut data = Vec::new();
+    let moves = asm.foreign.is_none() && mac.is_none();
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
@@ -2263,7 +2265,7 @@ pub(crate) fn emit(
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
-        x86::emit_data(&mut asm, program, data, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
+        data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
@@ -2362,13 +2364,13 @@ pub(crate) fn emit(
     }
     kernels.emit(&mut asm, origin);
     if uses.foreign {
-        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub);
+        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
     }
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
     }
     // Functions no longer called have no code; nothing refers to them either.
-    x86::emit_data_bytes(&mut asm, program, data);
+    x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
     if let Some(library) = library {
         return x86c::finish_library(asm, library);
     }

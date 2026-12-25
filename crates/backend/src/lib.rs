@@ -77,6 +77,7 @@ mod elfdyn;
 mod float;
 mod foreign;
 mod freq;
+mod heapwatch;
 mod interp;
 mod layout;
 mod library;

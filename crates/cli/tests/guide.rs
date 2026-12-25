@@ -131,6 +131,12 @@ fn every_sample_in_the_library_text_checks() {
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
+#[test]
+fn every_sample_in_the_text_about_data_checks() {
+    let (good, bad) = check_samples("data-doc", &doc("DATA.md"));
+    assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
 /// Each of the codes that docs/ERRORS.md treats has programs with exactly this error, and one without it for each.
 #[test]
 fn every_error_that_is_explained_is_shown_and_repaired() {
@@ -304,9 +310,9 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert_eq!(vow(&["run", s(&file)]).stdout, "-3 -4 -1 -9\n");
     // The name of a part of the guide goes before that of a module.
     assert!(out(&["http"]).starts_with("## An HTTP server"));
-    let wrong = vow(&["guide", "vec.append"]);
+    let wrong = vow(&["guide", "vec.attach"]);
     assert_eq!(wrong.status, Some(2));
-    assert!(wrong.stderr.contains("the library has no `vec.append`: `vow guide vec`"), "{}", wrong.stderr);
+    assert!(wrong.stderr.contains("the library has no `vec.attach`: `vow guide vec`"), "{}", wrong.stderr);
 }
 
 /// agents.txt: the program checks and prints what is shown under the command that runs it.

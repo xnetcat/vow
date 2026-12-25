@@ -314,7 +314,7 @@ def check_files(top):
         fail(f"llms.txt does not show what `vow check` says:\n{message_of(program)}")
     with tempfile.TemporaryDirectory(dir=scratch()) as d:
         with open(os.path.join(d, "prog.vow"), "w", encoding="utf-8") as f:
-            f.write(program.replace("i <= 8", "i < 8"))
+            f.write(program.replace("0..=8", "0..8"))
         if subprocess.run([VOW, "check", "prog.vow"], cwd=d, capture_output=True, timeout=120).returncode != 0:
             fail("llms.txt: the repaired program does not compile")
     if (size := len(texts["llms.txt"].encode())) >= 4096:

@@ -187,6 +187,17 @@ struct Got {
     name: String,
     ty: Expr,
     linear: bool,
+    /// How many of the parameters the type knows: those in front of it.
+    knows: usize,
+}
+
+/// A pointer that C gets, which it takes unless it is `lent`.
+fn passed(t: CType, lent: bool) -> CArg {
+    if lent {
+        CArg::Borrowed(t)
+    } else {
+        CArg::Value(t)
+    }
 }
 
 struct Declare<'a> {
@@ -405,6 +416,7 @@ impl Declare<'_> {
     /// conditions on it and what comes back go to the lists.
     fn param(&mut self, p: &Param, params: &mut Vec<Param>, facts: &mut Vec<Param>, got: &mut Vec<Got>) -> Option<CArg> {
         let lent = p.mult == Mult::Ref;
+        let knows = params.len();
         let mut keep = |ty: Expr| params.push(Param { ty, ..p.clone() });
         let by_value = |w: &mut Self, arg: CArg| {
             if lent {
@@ -427,7 +439,7 @@ impl Declare<'_> {
                 );
             }
             keep(p.ty.clone());
-            return Some(CArg::Value(t));
+            return Some(passed(t, lent));
         }
         if let Some((maybe, ty)) = self.text(&p.ty) {
             if !lent || maybe {
@@ -471,11 +483,14 @@ impl Declare<'_> {
         match applied(&p.ty) {
             Some(("c.is", [n])) => match n.kind {
                 ExprKind::Int(n) => by_value(self, CArg::Is(n)),
-                _ => self.refuse(n.span, "expected a number for the constant, found something else", "write `c.is(5)`"),
+                _ => {
+                    let note = "write `c.is(5)`; for a `const`, write `NAME: c.int` and give it in the call";
+                    self.refuse(n.span, "expected a literal number that C always gets, found something else", note)
+                }
             },
             Some(("c.data", [t])) => {
                 keep(t.clone());
-                Some(CArg::Value(CType::Data))
+                Some(passed(CType::Data, lent))
             }
             Some(("c.in", [t])) => match self.plain(t) {
                 Some((c, ty)) => {
@@ -500,7 +515,7 @@ impl Declare<'_> {
                     let note = "`c.out` takes a number, a struct, `c.string`, or a type of an `extern \"C\" type`; a buffer that C fills is made by the caller: `c.inout(Bytes(n))`";
                     return self.refuse(t.span, "expected a type that C can fill in, found another", note);
                 };
-                got.push(Got { name: p.name.name.clone(), ty, linear });
+                got.push(Got { name: p.name.name.clone(), ty, linear, knows });
                 by_value(self, CArg::Out(c))
             }
             Some(("c.inout", [t])) => {
@@ -521,7 +536,7 @@ impl Declare<'_> {
                         "`c.inout` takes a number, a struct, a buffer or a type of an `extern \"C\" type`",
                     );
                 };
-                got.push(Got { name: p.name.name.clone(), ty: ty.clone(), linear });
+                got.push(Got { name: p.name.name.clone(), ty: ty.clone(), linear, knows });
                 keep(ty);
                 by_value(self, arg)
             }
@@ -594,7 +609,7 @@ impl Declare<'_> {
             let (arg, vow) = if let (Some((c, vow)), false) = (self.plain(dom), lent) {
                 (CArg::Value(c), vow)
             } else if let Some(c) = self.handle(dom).filter(|c| !lent || matches!(c, CType::Handle { maybe: false, .. })) {
-                (CArg::Value(c), (**dom).clone())
+                (passed(c, lent), (**dom).clone())
             } else if let (Some((false, vow)), true) = (self.text(dom), lent) {
                 (CArg::Text, vow)
             } else {
@@ -603,7 +618,7 @@ impl Declare<'_> {
                         if !self.given_back(t, lent, within) {
                             return None;
                         }
-                        (CArg::Value(CType::Data), t.clone())
+                        (passed(CType::Data, lent), t.clone())
                     }
                     Some(("c.in", [t])) if !lent => match self.plain(t) {
                         Some((c, vow)) => (CArg::In(c), vow),
@@ -706,7 +721,11 @@ impl Declare<'_> {
         if let Some(m) = m {
             let object = matches!(
                 args.first(),
-                Some(CArg::Value(CType::Handle { maybe: false, .. } | CType::Address) | CArg::InOut(CType::Handle { .. }))
+                Some(
+                    CArg::Value(CType::Handle { maybe: false, .. } | CType::Address)
+                        | CArg::Borrowed(CType::Handle { .. })
+                        | CArg::InOut(CType::Handle { .. })
+                )
             );
             let given = args.len() - usize::from(!m.to_class && object);
             if !m.to_class && !object {
@@ -725,12 +744,18 @@ impl Declare<'_> {
             return None;
         }
         let foreign = Foreign { library: library.into(), symbol: symbol.into(), args, ret: result.as_ref().map(|r| r.0.clone()) };
-        let mut fields: Vec<Got> = result.map(|(_, ty, linear)| Got { name: RETURNED.into(), ty, linear }).into_iter().collect();
+        let knows = params.len();
+        let mut fields: Vec<Got> = result.map(|(_, ty, linear)| Got { name: RETURNED.into(), ty, linear, knows }).into_iter().collect();
         fields.extend(got);
         let mut out = Vec::new();
         let ret = match fields.len() {
             0 => ret,
-            1 => fields.remove(0).ty,
+            1 => {
+                let Got { mut ty, knows, .. } = fields.remove(0);
+                let mut names = Moved { globals: self.globals, vis: self.vis, params: &params[..knows], outside: false, inner: Vec::new() };
+                crate::walk::Pass::expr(&mut names, &mut ty);
+                ty
+            }
             _ => {
                 let (d, ty) = self.record(id, &params, fields, span)?;
                 out.push(d);
@@ -747,20 +772,22 @@ impl Declare<'_> {
     /// types mention, and the type applied to these.
     ///
     /// The fields have the names of parameters, too, so in the types a parameter `n` gets the name `%n`, and a global is
-    /// marked as one: what C leaves in `n` is not the `n` of a `Bytes(n)`.
+    /// marked as one: what C leaves in `n` is not the `n` of a `Bytes(n)`. A type knows only the parameters in front of it:
+    /// in `f(b: Bytes(n), n: c.size)` the `n` of `b` is a constant.
     fn record(&mut self, id: &Ident, params: &[Param], fields: Vec<Got>, span: Span) -> Option<(Decl, Expr)> {
         let mut used: Vec<bool> = vec![false; params.len()];
-        let mark = |ty: &Expr, used: &mut Vec<bool>| {
+        let (globals, vis) = (self.globals, self.vis);
+        let mark = |ty: &Expr, knows: usize, used: &mut Vec<bool>| {
             for n in names(ty) {
-                if let Some(i) = params.iter().rposition(|p| p.name.name == n) {
+                if let Some(i) = parameter(&n, &params[..knows], globals, vis) {
                     used[i] = true;
                 }
             }
         };
-        fields.iter().for_each(|f| mark(&f.ty, &mut used));
+        fields.iter().for_each(|f| mark(&f.ty, f.knows, &mut used));
         for i in (0..params.len()).rev() {
             if used[i] {
-                mark(&params[i].ty, &mut used);
+                mark(&params[i].ty, i, &mut used);
             }
         }
         for (i, f) in fields.iter().enumerate() {
@@ -773,39 +800,60 @@ impl Declare<'_> {
                 );
             }
         }
-        let of: Vec<&Param> = params.iter().zip(&used).filter(|(_, u)| **u).map(|(p, _)| p).collect();
-        let moved = |ty: &Expr| {
+        let of: Vec<(usize, &Param)> = params.iter().enumerate().filter(|(i, _)| used[*i]).collect();
+        let moved = |ty: &Expr, knows: usize| {
             let mut ty = ty.clone();
-            crate::walk::Pass::expr(&mut Moved { globals: self.globals, vis: self.vis, params: &of, inner: Vec::new() }, &mut ty);
+            crate::walk::Pass::expr(&mut Moved { globals, vis, params: &params[..knows], outside: true, inner: Vec::new() }, &mut ty);
             ty
         };
         let full = Ident { name: format!("{}.{RESULT}", id.name), span: id.span };
         let sort = if fields.iter().any(|f| f.linear) { Sort::Own } else { Sort::Type(0) };
         let place = id.span;
         let named = |n: &str| Ident { name: n.into(), span: place };
-        let fields = fields.iter().map(|f| Param { mult: Mult::Many, name: named(&f.name), span: f.ty.span, ty: moved(&f.ty) }).collect();
+        let fields =
+            fields.iter().map(|f| Param { mult: Mult::Many, name: named(&f.name), span: f.ty.span, ty: moved(&f.ty, f.knows) }).collect();
         let ctors = vec![Ctor { name: named(GOT), fields, span: place }];
         let ty = match of.is_empty() {
             true => name(&full.name, place),
             false => {
-                let args = of.iter().map(|p| name(&p.name.name, place)).collect();
-                at(ExprKind::Call { callee: Box::new(name(&full.name, place)), groups: vec![ArgGroup { args, span: place }] }, place)
+                let args = of.iter().map(|(_, p)| name(&p.name.name, place)).collect();
+                at(
+                    ExprKind::Call {
+                        callee: Box::new(name(&full.name, place)),
+                        groups: vec![ArgGroup { args, names: Vec::new(), span: place }],
+                    },
+                    place,
+                )
             }
         };
-        let inner = |p: &&Param| {
+        let inner = |(i, p): &(usize, &Param)| {
             let name = Ident { name: format!("%{}", p.name.name), span: p.name.span };
-            Param { mult: Mult::Many, name, ty: moved(&p.ty), span: p.span }
+            Param { mult: Mult::Many, name, ty: moved(&p.ty, *i), span: p.span }
         };
         let own = of.iter().map(inner).collect();
         Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), refines: false, span }, ty))
     }
 }
 
-/// Gives the names in a type of a result what they mean outside of the record.
+/// The one of `params` that the path `n` means, or that it starts with. The resolver has the same rule: a function or a type
+/// whose name is `n` wins, a constant does not.
+fn parameter(n: &str, params: &[Param], globals: &Globals, vis: Vis) -> Option<usize> {
+    let first = n.split('.').next().unwrap_or(n);
+    if first != n && globals.beats_variable(n, vis) {
+        return None;
+    }
+    params.iter().rposition(|p| p.name.name == first)
+}
+
+/// Gives the names in the type of a result what they mean where its parameter stands: a parameter behind it can have the name
+/// of a global.
 struct Moved<'a> {
     globals: &'a Globals,
     vis: Vis<'a>,
-    params: &'a [&'a Param],
+    /// Those that the type knows.
+    params: &'a [Param],
+    /// In the record, whose parameters have other names.
+    outside: bool,
     /// The variables that the type itself binds.
     inner: Vec<String>,
 }
@@ -815,12 +863,11 @@ impl crate::walk::Pass for Moved<'_> {
         if let ExprKind::Name(n) = &mut e.kind {
             let first = n.split('.').next().unwrap_or(n);
             if !self.inner.iter().any(|i| i == first) && !n.starts_with('%') {
-                let param = self.params.iter().any(|p| p.name.name == first);
-                let global = matches!(self.globals.lookup(n, self.vis), Lookup::Found(_));
-                // As the resolver has it: a name with a dot is that of a global if there is one.
-                if param && !(global && n.contains('.')) {
-                    *n = format!("%{n}");
-                } else if global {
+                if parameter(n, self.params, self.globals, self.vis).is_some() {
+                    if self.outside {
+                        *n = format!("%{n}");
+                    }
+                } else if self.globals.visible_kind(n, self.vis).is_some() || self.globals.is_of_constant(n, self.vis) {
                     *n = format!("%.{n}");
                 }
             }

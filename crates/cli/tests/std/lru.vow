@@ -1,0 +1,71 @@
+// `std/lru.vow`: which entry goes. `ci/data_test.py lru` compares it with an `OrderedDict` over thousands of operations.
+import "std/lru.vow";
+
+// Each value is the letter of its key, as a text that has to be freed.
+fn full() -> lru.Cache(Str) {
+  let c = lru.set(lru.new(Str, 3), "a", "a", Str.drop);
+  lru.set(lru.set(c, "b", "b", Str.drop), "c", "c", Str.drop)
+}
+
+proc test.the_oldest_goes() -> Bool {
+  let c = lru.set(full(), "d", "d", Str.drop);
+  let good = lru.len(c) == 3 && !lru.has(c, "a") && lru.has(c, "b") && lru.has(c, "c")
+    && lru.has(c, "d");
+  lru.free(c, Str.drop);
+  good
+}
+
+// `a` was looked for, so `b` is the oldest. `has` does not count.
+proc test.finding_is_using() -> Bool {
+  let c = match lru.find(full(), "a") {
+    hit(c, i) => c,
+    miss(c) => c,
+  };
+  let there = lru.has(c, "b");
+  match lru.put(c, "d", "d") {
+    nothing(c) => {
+      lru.free(c, Str.drop);
+      false
+    },
+    entry(c, key, value) => {
+      let good = there && key == "b" && value == "b" && lru.has(c, "a");
+      Str.drop(key);
+      Str.drop(value);
+      lru.free(c, Str.drop);
+      good
+    },
+  }
+}
+
+proc test.taken_out() -> Bool {
+  match lru.remove(full(), "b") {
+    nothing(c) => {
+      lru.free(c, Str.drop);
+      false
+    },
+    entry(c, key, value) => {
+      Str.drop(key);
+      Str.drop(value);
+      // There is room for one again.
+      let c = lru.set(c, "d", "d", Str.drop);
+      let good = lru.len(c) == 3 && lru.has(c, "a") && !lru.has(c, "b");
+      lru.free(c, Str.drop);
+      good
+    },
+  }
+}
+
+proc test.nothing_to_take() -> Bool {
+  match lru.pop(lru.new(Str, 1)) {
+    nothing(c) => {
+      lru.free(c, Str.drop);
+      true
+    },
+    entry(c, key, value) => {
+      Str.drop(key);
+      Str.drop(value);
+      lru.free(c, Str.drop);
+      false
+    },
+  }
+}

@@ -12,7 +12,8 @@
 
 - Look first, use up last (E2501, E2502). `Str.concat(s, s)` lends and uses up at once: E2507.
 - All arms of an `if` or `match` use up the same outer variables (E2504).
-- A loop body cannot use up an outer variable (E2508): make it a loop variable and `break` with it.
+- A loop body cannot use up an outer variable (E2508), except in the value of a `break(..)`, after which it does not run again. Make it a variable of the loop.
+- What a call reads of a value that it also uses up is read first: `vec.set(v, i, 2 * v[i])`.
 - What a function got as `ref` it can read, lend and match, not return, store or free (E2505). Return `Str.clone(x)`.
 - A `ref` argument is a variable, a field, an element or a literal (E2506): a new `Str` needs a name first.
 - An owned element `v[i]` cannot be bound by `let` (E2050): lend it, match it, or take it out with `vec.remove`.

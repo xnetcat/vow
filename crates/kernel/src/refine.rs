@@ -7,12 +7,13 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
+use vow_core::rewrite::Slot;
 use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::pretty::FIELD_MOTIVE;
-use crate::term_util::{mk, shift};
+use crate::term_util::{has_loop, mk, shift};
 use crate::value::{vvar, V};
 
 /// How many refinements of refinements are looked through.
@@ -114,13 +115,20 @@ impl Checker<'_> {
         }
         let pairs = (0..from.len()).flat_map(|i| (0..to.len()).map(move |j| (i, j)));
         let (i, j) = pairs.filter(|(i, j)| self.conv(ctx, &from[*i], &to[*j])).min_by_key(|(i, j)| i + j)?;
+        if i == 0 && j > 0 {
+            self.find(t.span(), Slot::Refines, |me| {
+                let types = to[..j].iter().filter_map(|ty| me.data_type(ty));
+                types.map(|(name, _, args)| me.starts(ctx, &format!("{name}.{REFINED}"), args)).collect()
+            });
+            self.find(t.span(), Slot::Refined, |_| ", auto)".repeat(j));
+        }
         Some(self.convert(ctx, t, e, (&from[..=i], &to[..=j]), mode, pos))
     }
 
     fn convert(&mut self, ctx: &mut Ctx, t: &Term, e: &TermRef, (from, to): (&[V], &[V]), mode: Mode, pos: Pos) -> R<TermRef> {
         let span = t.span();
-        if self.mentions_proc(e) {
-            // A proc is called in a `let` or at the end, not in the middle of a term.
+        if self.mentions_proc(e) || has_loop(e) {
+            // A proc is called in a `let` or at the end, not in the middle of a term, and a loop stands there, too.
             let Some(of) = from.first() else { return Err(()) };
             let mult = if self.is_linear(ctx, of) { Mult::Linear } else { Mult::Many };
             let (name, ty) = (Name::from("%value"), self.quote(ctx, of, span)?);

@@ -14,9 +14,7 @@ proc main() -> i64 {
   Str.drop(tail);
   print_line($"value: {rest}");
   let v = text.to_vec(text.split(rest, ", "));           // `split` gives a text.List
-  let joined = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
-    if i < vec.len(v) { continue(i + 1, text.push_byte(Str.concat(out, v[i]), '|')) } else { break(out) }
-  };
+  let joined = for x in v with out: Str = "" { text.push_byte(Str.concat(out, x), '|') };
   print_line($"{vec.len(v)}: {joined}");
   vec.free_all(v, Str.drop);
   Str.drop(joined);
@@ -28,4 +26,4 @@ proc main() -> i64 {
 // prints: 2: ada|36|
 ```
 
-Literals have `\n \t \r \0 \\ \" \xHH \u{e9}`; in `$"..."` a brace is `{{`. `s[i]` is a byte, 0 to 255.
+Literals have `\n \t \r \0 \\ \" \xHH \u{e9}`; in `$"..."` a brace is `{{`. `r"\d+"` has no escapes, `"""` begins a text of several lines. `s[i]` is a byte, 0 to 255.

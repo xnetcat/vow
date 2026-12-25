@@ -15,7 +15,7 @@ use crate::a64low::{ARM64, FTEMP, MEMORY};
 use crate::a64par::BLOCK;
 use crate::a64rt::Runtime;
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Piece, Plan, Shape, To};
-use crate::foreign::{class, message_of, results, OBJC};
+use crate::foreign::{class, message_of, results, NO_VALUE, OBJC};
 use crate::library::{self, DEPTH, LOCK, OWNER, STARTED};
 use crate::ra::{on_stack, Place};
 use vow_core::foreign::Message;
@@ -36,6 +36,8 @@ pub(crate) struct Foreign {
     pub(crate) thread: Label,
     /// Ends the program on a thread that it did not start.
     stranger: Label,
+    /// Where C gives a null pointer to a value that has to be there.
+    null: Label,
     /// In a library, before and after a function of it that C calls.
     enter: Label,
     leave: Label,
@@ -46,8 +48,8 @@ pub(crate) struct Foreign {
 
 impl Foreign {
     pub(crate) fn new(asm: &mut Asm) -> Foreign {
-        let [start, thread, stranger, enter, leave] = std::array::from_fn(|_| asm.label());
-        Foreign { start, thread, stranger, enter, leave, functions: Vec::new(), selectors: Vec::new() }
+        let [start, thread, stranger, null, enter, leave] = std::array::from_fn(|_| asm.label());
+        Foreign { start, thread, stranger, null, enter, leave, functions: Vec::new(), selectors: Vec::new() }
     }
 
     /// The bytes of the state.
@@ -141,6 +143,25 @@ fn extend(asm: &mut Asm, n: CNumber, r: u8) {
             asm.put(a64::cset(r, Cc::Ne));
         }
     }
+}
+
+/// `r` = `fpcr`, which is 0 where code of the program runs: see `MODE` in `x86c.rs`.
+fn mode(asm: &mut Asm, r: u8) {
+    asm.put(0xD53B_4400 | u32::from(r)); // mrs r, fpcr
+}
+
+/// `fpcr` = `r`
+fn set_mode(asm: &mut Asm, r: u8) {
+    asm.put(0xD51B_4400 | u32::from(r)); // msr fpcr, r
+}
+
+/// Code of the program runs from here on, and code of C did before. Destroys `x9`, which is what the mode was then.
+fn usual_mode(asm: &mut Asm) {
+    let usual = asm.label();
+    mode(asm, 9);
+    asm.jump_zero(9, usual);
+    set_mode(asm, ZR);
+    asm.bind(usual);
 }
 
 /// An argument of a function of C.
@@ -288,6 +309,7 @@ impl<'b> Stub<'_, 'b> {
         self.function(&import.module, &import.name, message.is_some());
         let asm = &mut *self.asm;
         asm.put(a64::blr(X16));
+        usual_mode(asm);
 
         if let Back::Pieces(pieces) = &plan.back {
             for p in pieces {
@@ -372,11 +394,13 @@ impl<'b> Stub<'_, 'b> {
             }
         }
         self.function(&import.module, &import.name, message);
-        let ret = c.ret.as_ref().map(|v| v.numbers[0].1).filter(|n| n.bytes < 8);
-        let Some(n) = ret else { return self.asm.put(a64::br(X16)) };
         self.asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
         self.asm.put(a64::blr(X16));
-        extend(self.asm, n, if n.float { V0 } else { 0 });
+        usual_mode(self.asm);
+        if let Some(v) = &c.ret {
+            let n = v.numbers[0].1;
+            extend(self.asm, n, if n.float { V0 } else { 0 });
+        }
         self.asm.put(pair(true, LR, X17, SP, 16, Step::After));
         self.asm.put(a64::RET);
     }
@@ -419,7 +443,7 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
             i64::from(room - bytes)
         })
         .collect();
-    let frame = i64::from((room + 24).next_multiple_of(16));
+    let frame = i64::from((room + 32).next_multiple_of(16));
     asm.add_imm(SP, SP, -frame);
     at_sp(asm, false, Mem::X, LR, frame - 8);
     at_sp(asm, false, Mem::X, BLOCK, frame - 16);
@@ -448,6 +472,8 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
         }
     }
     let state = rt.foreign_state();
+    usual_mode(asm);
+    at_sp(asm, false, Mem::X, 9, frame - 32);
     if rt.way.library {
         asm.call(rt.foreign.enter);
         asm.mov_imm(BLOCK, 0);
@@ -466,6 +492,10 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     let mut place = places.iter();
     for ((a, given), at) in e.args.iter().zip(&plan.given).zip(&images) {
         let behind = matches!(a, Pass::In(_)) || matches!(given, Given::Copy(_));
+        if let Pass::In(_) = a {
+            at_sp(asm, true, Mem::X, X17, *at);
+            asm.jump_zero(X17, rt.foreign.null);
+        }
         for (offset, n) in a.takes() {
             let to = place.next().expect("a place for each number");
             let r = match to {
@@ -498,6 +528,11 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     if rt.way.library {
         asm.call(rt.foreign.leave);
     }
+    let usual = asm.label();
+    at_sp(asm, true, Mem::X, 9, frame - 32);
+    asm.jump_zero(9, usual);
+    set_mode(asm, 9);
+    asm.bind(usual);
     at_sp(asm, true, Mem::X, MEMORY, frame - 24);
     at_sp(asm, true, Mem::X, BLOCK, frame - 16);
     at_sp(asm, true, Mem::X, LR, frame - 8);
@@ -591,6 +626,7 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     }
     // In a library every thread is welcome.
     let any = !entries.is_empty() && !rt.way.library;
+    let null = entries.iter().any(|(_, e)| e.args.iter().any(|a| matches!(a, Pass::In(_))));
     for (label, e) in entries {
         asm.align(16);
         asm.bind(label);
@@ -600,6 +636,8 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     asm.align(16);
     asm.bind(rt.foreign.start);
     asm.put(pair(false, 19, LR, SP, -16, Step::Before));
+    // The start of a shared library may have changed it.
+    usual_mode(asm);
     if any || rt.way.library {
         rt.state(asm, 9, state + BASE);
         asm.put(store(Mem::X, MEMORY, 9, 0));
@@ -634,6 +672,7 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     }
 
     asm.bind(rt.foreign.thread);
+    usual_mode(asm);
     if any {
         asm.put(pair(false, 19, LR, SP, -16, Step::Before));
         rt.state(asm, 9, state + KEY);
@@ -644,6 +683,12 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
         asm.put(pair(true, 19, LR, SP, 16, Step::After));
     }
     asm.put(a64::RET);
+    asm.bind(rt.foreign.null);
+    if null {
+        rt.complain(asm, NO_VALUE);
+        asm.mov_imm(0, 133);
+        asm.jump(rt.labels.abort);
+    }
     asm.bind(rt.foreign.stranger);
     if any {
         rt.complain(asm, b"C called a proc of the program on a thread that the program did not start\n");

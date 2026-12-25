@@ -138,6 +138,12 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the type `ty` is a refinement or shows one as an argument, as `Array(Month, 3)` does.
+    fn mentions_refinement(&self, ty: &V) -> bool {
+        self.refined(ty).is_some()
+            || matches!(&**ty, Val::Neu(Head::Global(g), sp) if self.shows_arguments(g) && sp.iter().any(|a| self.mentions_refinement(a)))
+    }
+
     /// `ty` as a term, unless it mentions an argument that is not known yet.
     fn known(&self, ctx: &Ctx, ty: &V) -> Option<TermRef> {
         self.ev.quote_folded(ctx.depth(), &ctx.env, &ctx.tys, ty).filter(|t| !has_hole(t))
@@ -180,9 +186,14 @@ impl Checker<'_> {
         if let Some(g) = goal {
             self.read(ctx.depth(), ctx.depth(), &t, g, &mut from_goal);
         }
+        // The goal can itself mention what the call around this one leaves out: that says nothing yet.
+        for v in &mut from_goal {
+            *v = v.take().filter(|v| self.known(ctx, v).is_some());
+        }
+        let goal = goal.filter(|g| self.known(ctx, g).is_some());
         // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
         for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
-            call.found[k] = v.clone().filter(|v| self.refined(v).is_some());
+            call.found[k] = v.clone().filter(|v| self.mentions_refinement(v));
         }
         if shown.contains(&false) {
             for (k, v) in from_goal.into_iter().enumerate().filter(|(k, _)| !shown[*k]) {
@@ -360,6 +371,7 @@ impl Checker<'_> {
         if let Term::Lam { .. } = arg {
             return self.read_lambda(ctx, call, i, arg, &mut Vec::new(), mode);
         }
+        self.expected = leaves_out(arg).then(|| dom.clone());
         let found = self.infer(ctx, arg, mode, pos)?;
         let (ae, ty) = self.with_head_of(ctx, found, dom, arg.span(), (mode, pos))?;
         self.read(ctx.depth(), ctx.depth(), dom, &ty, &mut call.found);
@@ -534,7 +546,9 @@ impl Checker<'_> {
         let (ae, aty, f, of) = self.with_elements(ctx, a, COUNTED, "`for x in a`", mode)?;
         let mut args: Vec<TermRef> = (0..of).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.push(a.clone());
-        self.call_of(ctx, f, args, vec![(ae, aty)], span, mode, pos)
+        let r = self.call_of(ctx, f, args, vec![(ae, aty)], span, mode, pos)?;
+        self.find(span, Slot::Length, |me| me.started(ctx, f, &r.0, of));
+        Ok(r)
     }
 
     /// `a[i]`: the call of the function that reads an element of the type of `a`, with `auto` for
@@ -569,6 +583,15 @@ impl Checker<'_> {
             Some(I64) => (I64_EQ.to_string(), 0),
             Some(BOOL) => (STD_EQ_BOOL.to_string(), 0),
             Some(STR) => (STR_EQ.to_string(), 0),
+            Some(of) if self.in_constant => {
+                // It may compute anything.
+                let message = "expected a value that is known when the program is compiled, found one that a function computes";
+                self.diags.push(
+                    Diag::new(E_CONSTANT, span, message)
+                        .note(format!("here `==` calls `{of}.eq`; in a `const` it compares numbers, truth values and texts")),
+                );
+                return Err(());
+            }
             Some(of) => match self.function_of(of, "eq", 2, span) {
                 (f, Some(n)) => (f, n - 2),
                 _ => return self.no_equality(ctx, &aty, span),
@@ -682,6 +705,12 @@ impl Checker<'_> {
         let args = spine(t).1;
         let first: String = args.into_iter().take(n).map(|(a, _)| format!("{}, ", render(a, &ctx.names))).collect();
         format!("{f}({first}")
+    }
+
+    /// The start of a call of the constructor `ctor`, up to its first field, where `args` are those of the type.
+    pub(crate) fn starts(&self, ctx: &Ctx, ctor: &str, args: &[V]) -> String {
+        let args: String = args.iter().map(|a| self.show(ctx, a) + ", ").collect();
+        format!("{ctor}({args}")
     }
 
     /// The function `of.show` and the number of its parameters when a text may use it for a value of

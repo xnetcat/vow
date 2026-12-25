@@ -337,6 +337,8 @@ impl Session {
                 }
             }
             UseKind::Constructor => Vec::new(),
+            // There is one right name, and the signature shows it.
+            UseKind::Argument { .. } => Vec::new(),
             // What the `provide` does not give yet.
             UseKind::Operation => {
                 let around = |at: usize| names.given.iter().filter(|g| g.start <= at && at <= g.end).min_by_key(|g| g.len());
@@ -369,12 +371,14 @@ impl Session {
                 let prefix = &names.text[u.parts[0].start..u.parts[part].start];
                 let prefix: String = prefix.chars().filter(|c| word(*c) || *c == '.').collect();
                 let mut items = Vec::new();
-                if variable.is_some() {
+                let constant = || view.constant(view.root, &prefix).is_some_and(|(n, _)| n == part);
+                if variable.is_some() || constant() {
                     let base = u.parts[0].start..u.parts[part - 1].end;
                     let data = self.data_at(path, &text, base, Some(part - 1), stop)?;
                     items = data.map(|d| fields(&view, &d)).unwrap_or_default();
                 }
-                items.extend(globals(&prefix));
+                // Behind a variable a constant cannot be reached.
+                items.extend(globals(&prefix).into_iter().filter(|g| variable.is_none() || g.kind != Kind::Site(SiteKind::Const)));
                 // `c.int` and the others, in `extern "C"`.
                 if names.item_at(start).is_some_and(|i| names.is_c(i)) {
                     items.extend(C_WORDS.iter().filter_map(|(word, meaning)| {

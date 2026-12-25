@@ -109,6 +109,64 @@ fn what_is_found_by_its_name() {
             expected: Ok(&[("T.free", "T.kill")]),
         },
         Case {
+            what: "a parameter takes along its name in the calls of every file",
+            files: &[
+                ("a.vow", "fn f(from: i64, |take: i64) -> i64 { from - take }\nfn g() -> i64 { f(3, take = 1) }\n"),
+                ("b.vow", "import \"a.vow\";\nfn h(take: i64) -> i64 { f(from = take, take = f(take, take = take)) }\n"),
+            ],
+            new: "less",
+            expected: Ok(&[
+                (", take: i64", ", less: i64"),
+                ("from - take", "from - less"),
+                (" take = 1", " less = 1"),
+                (", take = f(", ", less = f("),
+                (", take = take", ", less = take"),
+            ]),
+        },
+        Case {
+            what: "also from one of these calls",
+            files: &[
+                ("a.vow", "import \"b.vow\";\nfn h() -> i64 { f(from = 1, |take = 2) }\n"),
+                ("b.vow", "fn f(from: i64, take: i64) -> i64 { from - take }\n"),
+            ],
+            new: "less",
+            expected: Ok(&[("take", "less")]),
+        },
+        Case {
+            what: "a parameter of C that comes back, before arguments and as a field",
+            files: &[
+                ("vow.pkg", "package m\nversion 0.1.0\nffi\nlink c macos \"/usr/lib/libSystem.B.dylib\" linux \"libc.so.6\"\n"),
+                ("a.vow", "extern \"C\" proc m.abs(|n: c.inout(i64), k: c.int) -> c.int where n < k = \"c\" \"abs\";\nproc f() -> i64 { let r = m.abs(n = 3, k = 4); r.n + r.result }\n"),
+                ("b.vow", "import \"a.vow\";\nproc g(n: i64) -> i64 where n < 9 { m.abs(n = n, k = 9).n }\n"),
+            ],
+            new: "size",
+            expected: Ok(&[("n: c.inout", "size: c.inout"), ("n < k", "size < k"), ("(n = 3", "(size = 3"), ("r.n", "r.size"), ("k = 9).n", "k = 9).size"), ("(n = n", "(size = n")]),
+        },
+        Case {
+            what: "one that does not come back",
+            files: &[
+                ("vow.pkg", "package m\nversion 0.1.0\nffi\nlink c macos \"/usr/lib/libSystem.B.dylib\" linux \"libc.so.6\"\n"),
+                ("a.vow", "extern \"C\" proc m.abs(n: c.inout(i64), |k: c.int) -> c.int where n < k = \"c\" \"abs\";\nproc f() -> i64 { m.abs(n = 3, k = 4).n }\n"),
+            ],
+            new: "size",
+            expected: Ok(&[("k: c.int", "size: c.int"), ("n < k", "n < size"), ("k = 4", "size = 4")]),
+        },
+        Case {
+            what: "a constant, also before the names of fields",
+            files: &[
+                ("a.vow", "type P : Own { p(name: Str, n: i64) }\nconst |home.EARTH: P = P.p(\"e\", 1);\nconst N: i64 = 2;\n"),
+                ("b.vow", "import \"a.vow\";\nfn f() -> i64 { home.EARTH.n + Str.len(home.EARTH.name) + N }\n"),
+            ],
+            new: "home.EARTHS",
+            expected: Ok(&[("home.EARTH", "home.EARTHS")]),
+        },
+        Case {
+            what: "a field that is read from a constant",
+            files: &[("a.vow", "type P : Own { p(name: Str, |n: i64) }\nconst E: P = P.p(\"e\", 1);\nfn f() -> i64 { E.n }\n")],
+            new: "size",
+            expected: Ok(&[("n: i64", "size: i64"), ("E.n", "E.size")]),
+        },
+        Case {
             what: "a type takes along what is written for it by hand",
             files: &[("a.vow", "type |T : Own { ok(s: Str), none }\nproc T.free(x: T) -> Unit { io.print_i64(1); match x { ok(s) => Str.drop(s), none => {} } }\nfn T.other(n: i64) -> i64 { n }\ntype R { ok(n: i64), error(code: i64) }\nproc g(x: T, r: R) -> R { let k = r?; T.free(x); R.ok(k) }\n")],
             new: "V",
@@ -285,6 +343,30 @@ fn what_is_found_by_its_name() {
             files: &[("a.vow", "fn |foo(x: i64) -> i64 { x }\n"), ("b.vow", "fn bar(x: i64) -> i64 { x }\n"), ("c.vow", "import \"a.vow\";\nimport \"b.vow\";\n")],
             new: "bar",
             expected: Err("`bar` is declared already"),
+        },
+        Case {
+            what: "a field that a constant is called like",
+            files: &[("a.vow", "const server.port: i64 = 80;\n"), ("b.vow", "import \"a.vow\";\ntype S { s(|port: i64) }\nfn f(server: S) -> i64 { server.port }\nfn g() -> i64 { server.port }\n")],
+            new: "door",
+            expected: Ok(&[("s(port", "s(door"), ("S) -> i64 { server.port", "S) -> i64 { server.door")]),
+        },
+        Case {
+            what: "a constant that a field is called like",
+            files: &[("a.vow", "const |server.port: i64 = 80;\n"), ("b.vow", "import \"a.vow\";\ntype S { s(port: i64) }\nfn f(server: S) -> i64 { server.port }\nfn g() -> i64 { server.port }\n")],
+            new: "server.door",
+            expected: Ok(&[("const server.port", "const server.door"), ("g() -> i64 { server.port", "g() -> i64 { server.door")]),
+        },
+        Case {
+            what: "a variable that would hide a constant",
+            files: &[("a.vow", "const server.port: i64 = 80;\nfn f(|x: i64) -> i64 { x + server.port }\n")],
+            new: "server",
+            expected: Err("`server` means something else in `f`"),
+        },
+        Case {
+            what: "a constant that a pattern would name",
+            files: &[("a.vow", "const |LIM: i64 = 80;\ntype P { p(x: i64) }\nfn f(q: P) -> i64 { let p(a) = q; a }\n")],
+            new: "a",
+            expected: Err("a pattern does not compare with a constant"),
         },
     ];
     at_once(&cases, |i, case| {

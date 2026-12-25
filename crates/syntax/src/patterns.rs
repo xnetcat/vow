@@ -113,7 +113,7 @@ pub fn match_(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: 
         Some((name, body)) if par::mention(body, &[&name.name], &|_| false).is_some() => {
             Expr { kind: ExprKind::Short(Box::new(Short::Rest { m, cases })), span }
         }
-        _ => nested(m, cases, span, spent, diags),
+        _ => nested(m, cases, false, span, spent, diags),
     }
 }
 
@@ -130,11 +130,12 @@ pub fn last_name(cases: &[Case]) -> Option<(&Ident, &Expr)> {
 }
 
 /// What the match `m` with `cases` is, whose last arm is a name alone and `is_value` if that is new and used. If
-/// it is not, it is still the value where the arms leave no room for a constructor.
-pub fn rest(m: Match, mut cases: Vec<Case>, is_value: bool, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
+/// it is not, it is still the value where the arms leave no room for a constructor. `lasting` says that the match looks at
+/// something with a name that is no variable, a constant.
+pub fn rest(m: Match, mut cases: Vec<Case>, is_value: bool, lasting: bool, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
     if !is_value {
         let (mut wrong, copied) = (Vec::new(), spent.copied);
-        let ctor = nested(m.clone(), cases.clone(), span, spent, &mut wrong);
+        let ctor = nested(m.clone(), cases.clone(), lasting, span, spent, &mut wrong);
         if wrong.is_empty() {
             return ctor;
         }
@@ -145,7 +146,7 @@ pub fn rest(m: Match, mut cases: Vec<Case>, is_value: bool, span: Span, spent: &
             c.pattern = Pattern::Any(name.clone());
         }
     }
-    nested(m, cases, span, spent, diags)
+    nested(m, cases, lasting, span, spent, diags)
 }
 
 /// Where the last arm of `m` has a name for the value, and this is a new value: the `let` before the match that
@@ -173,11 +174,11 @@ pub fn levels(cases: &[Case]) -> usize {
     let empty = |c: &Case| Case { pattern: c.pattern.clone(), body: hole(), span: c.span };
     let m = Match { lent: false, scrut: hole(), as_name: None, with_name: None, returns: None, arms: Vec::new() };
     let mut spent = Spent::default();
-    size(&nested(m, cases.iter().map(empty).collect(), Span::NONE, &mut spent, &mut Vec::new())).1
+    size(&nested(m, cases.iter().map(empty).collect(), false, Span::NONE, &mut spent, &mut Vec::new())).1
 }
 
-/// [`match_`] with cases that the core language does not have.
-fn nested(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
+/// [`match_`] with cases that the core language does not have. `lasting` as in [`rest`].
+fn nested(m: Match, cases: Vec<Case>, lasting: bool, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
     let given = [
         ("as", m.as_name.as_ref().map(|n| n.span)),
         ("with", m.with_name.as_ref().map(|n| n.span)),
@@ -211,7 +212,7 @@ fn nested(m: Match, cases: Vec<Case>, span: Span, spent: &mut Spent, diags: &mut
     let named = cases.iter().any(|c| matches!(&c.pattern, Pattern::Any(id) if id.name != "_"));
     // A part of a value. Its owner may keep it, so it cannot be moved into a variable.
     let part = match &m.scrut.kind {
-        ExprKind::Name(path) => path.contains('.') && !path.starts_with('%'),
+        ExprKind::Name(path) => lasting || (path.contains('.') && !path.starts_with('%')),
         ExprKind::Field { .. } | ExprKind::At { .. } => true,
         _ => false,
     };
@@ -539,7 +540,7 @@ fn test(place: &Expr, literal: &Pattern) -> Expr {
         Pattern::Str(bytes, _) => {
             let args = vec![place, Expr { kind: ExprKind::Str(bytes.clone()), span }];
             let callee = Box::new(Expr { kind: ExprKind::Name(STR_EQ.into()), span });
-            ExprKind::Call { callee, groups: vec![ArgGroup { args, span }] }
+            ExprKind::Call { callee, groups: vec![ArgGroup::new(args, span)] }
         }
         Pattern::Int(n, _) => {
             ExprKind::Binary { ops: vec![(BinOp::Eq, span)], operands: vec![place, Expr { kind: ExprKind::Int(*n), span }] }
@@ -581,7 +582,7 @@ pub fn size(e: &Expr) -> (usize, usize) {
                 todo.extend(vars.iter().flat_map(|v| [&v.ty, &v.init]));
                 todo.extend([&**ret, &**body]);
             }
-            ExprKind::Continue { args } => todo.extend(args),
+            ExprKind::Continue { args, .. } => todo.extend(args),
             ExprKind::Break { value } => todo.push(value),
             ExprKind::Call { callee, groups } => {
                 todo.push(callee);
