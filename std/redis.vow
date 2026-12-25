@@ -1,0 +1,644 @@
+// Redis, and servers that speak its protocol. `import "std/redis.vow";`
+//
+//   let ok(c) = redis.open("redis://localhost") else { error(e) => .. };      // rediss:// for TLS
+//   redis.set(c, "user:1", "Ada", 60000);                                    // for a minute; 0: for ever
+//   match redis.get(c, "user:1") { some(s) => .., none => .., error(e) => .. }
+//   redis.ask(c, redis.arg(redis.arg(redis.cmd("lpush"), "queue"), job))      // any command
+//   redis.all(c, commands)            // many at once, with one wait
+//   redis.together(c, commands)       // the same, and nobody else comes between them
+//
+// Every argument is sent with its length, so nothing in it can become part of a command. Both versions of the answers,
+// RESP2 and RESP3, are understood. Threads share a connection with `redis.share` and take turns. A connection that
+// listens, after `redis.subscribe`, is for nothing else.
+
+import "std/deque.vow";
+import "std/float.vow";
+import "std/shared.vow";
+import "std/sql.vow";
+import "std/time.vow";
+import "std/url.vow";
+import "std/wire.vow";
+
+// `said`: the server refuses this command, and the connection goes on. `lost`: the connection is over.
+type redis.Error : Own { said(why: Str), lost(code: i64), address(why: Str) } derive (free, clone)
+
+fn redis.message(e: redis.Error) -> Str {
+  match e {
+    said(why) => why,
+    address(why) => why,
+    lost(code) => {
+      let s = tls.message(code);
+      let r = $"the connection to Redis is over: {s}";
+      let _ = Str.drop(s);
+      r
+    },
+  }
+}
+
+// An answer. `list` holds arrays and sets, and maps as key, value, key, value. `error` stands only inside of a list, such as
+// that of `redis.together`.
+type redis.Value : Own {
+  null,
+  int(n: i64),
+  real(x: f64),
+  text(s: Str),
+  list(v: vec.Vec(redis.Value)),
+  error(why: Str),
+}
+
+proc redis.free_value(v: redis.Value) {
+  match v {
+    null => Unit.unit,
+    int(n) => Unit.unit,
+    real(x) => Unit.unit,
+    text(s) => Str.drop(s),
+    error(s) => Str.drop(s),
+    list(v) => vec.drain(v, redis.free_value),
+  }
+}
+
+type redis.Reply : Own { ok(v: redis.Value), error(e: redis.Error) }
+
+type redis.Done : Own { ok, error(e: redis.Error) }
+
+type redis.Count : Own { ok(n: i64), error(e: redis.Error) }
+
+type redis.Got : Own { some(s: Str), none, error(e: redis.Error) }
+
+type redis.Heard : Own { some(channel: Str, value: Str), none, error(e: redis.Error) }
+
+// What came on a channel.
+type redis.Note : Own { note(channel: Str, value: Str) } derive (free)
+
+type redis.State : Own { state(w: wire.Wire, notes: deque.Deque(redis.Note), wait: i64) }
+
+type redis.Conn : Own { conn(s: shared.Cell(redis.State)) }
+
+type redis.Opened : Own { ok(c: redis.Conn), error(e: redis.Error) }
+
+// ----- Commands -----
+
+// A command with its arguments.
+fn redis.cmd(ref name: Str) -> vec.Vec(Str) { vec.push(vec.new(Str), Str.clone(name)) }
+
+fn redis.arg(v: vec.Vec(Str), ref s: Str) -> vec.Vec(Str) { vec.push(v, Str.clone(s)) }
+
+fn redis.num(v: vec.Vec(Str), n: i64) -> vec.Vec(Str) { vec.push(v, $"{n}") }
+
+// `v` and then `w`. `drop` is for the prover, who does not know that no vector is too long for this.
+fn redis.joined(ghost T: Own, v: vec.Vec(T), w: vec.Vec(T), drop: (x: T) -> Unit) -> vec.Vec(T) {
+  if vec.len(v) < 4611686018427387904 && vec.len(w) < 4611686018427387904 {
+    let sized(v) = vec.append(v, w);
+    v
+  } else {
+    let _ = vec.free_all(w, drop);
+    v
+  }
+}
+
+fn redis.push_command(out: Str, ref v: vec.Vec(Str)) -> Str {
+  let out = std.append(out, $"*{vec.len(v)}\r\n");
+  vec.fold(v, out, fn(out, ref s) => Str.concat(Str.concat(std.append(out, $"${Str.len(s)}\r\n"), s), "\r\n"))
+}
+
+// ----- Answers -----
+
+type redis.Line : Own { line(w: wire.Wire, s: Str) }
+
+// Takes a line without its end. At most 64 kilobytes: longer texts are sent with their length.
+proc redis.line(w: wire.Wire) -> redis.Line {
+  loop (w: wire.Wire = w, i: i64 = 0) -> redis.Line {
+    let b = wire.byte(w, i);
+    if b < 0 {
+      if 65536 < i || !wire.fine(w) {
+        let w = wire.with_code(w, io.malformed());
+        break(redis.Line.line(w, ""))
+      } else {
+        continue(wire.need(w, i + 1), i)
+      }
+    } else if b == '\r' {
+      let w = wire.need(w, i + 2);
+      let s = wire.piece(w, 0, i);
+      let w = if wire.byte(w, i + 1) == '\n' { w } else { wire.with_code(w, io.malformed()) };
+      break(redis.Line.line(wire.skip(w, i + 2), s))
+    } else {
+      continue(w, i + 1)
+    }
+  }
+}
+
+type redis.Read : Own { read(w: wire.Wire, v: redis.Value) }
+
+proc redis.broken(w: wire.Wire) -> redis.Read {
+  redis.Read.read(wire.with_code(w, io.malformed()), redis.Value.null)
+}
+
+rec {
+// Reads one answer. `deep`: how many lists may still stand in each other. After an error the answer is `null` or a part.
+proc redis.read(w: wire.Wire, deep: i64) -> redis.Read {
+  let w = wire.need(w, 1);
+  let kind = wire.byte(w, 0);
+  let line(w, s) = redis.line(wire.skip(w, 1));
+  if !wire.fine(w) {
+    Str.drop(s);
+    redis.Read.read(w, redis.Value.null)
+  } else if kind == '+' || kind == '(' {
+    redis.Read.read(w, redis.Value.text(s))
+  } else if kind == '-' {
+    redis.Read.read(w, redis.Value.error(s))
+  } else if kind == ',' {
+    let x = float.parse(s);
+    let special = if s == "inf" {
+      f64.div(1.0, 0.0)
+    } else if s == "-inf" {
+      f64.div(-1.0, 0.0)
+    } else {
+      f64.div(0.0, 0.0)
+    };
+    Str.drop(s);
+    redis.Read.read(w, redis.Value.real(option.or(x, special)))
+  } else if kind == '#' {
+    let yes = s == "t";
+    Str.drop(s);
+    redis.Read.read(w, redis.Value.int(if yes { 1 } else { 0 }))
+  } else if kind == '_' {
+    Str.drop(s);
+    redis.Read.read(w, redis.Value.null)
+  } else {
+    let n = text.parse_i64(s);
+    Str.drop(s);
+    match n {
+      none => redis.broken(w),
+      some(n) => if kind == ':' {
+        redis.Read.read(w, redis.Value.int(n))
+      } else if n == -1 && (kind == '$' || kind == '*') {
+        redis.Read.read(w, redis.Value.null)
+      } else if n < 0 {
+        redis.broken(w)
+      } else if kind == '$' || kind == '!' || kind == '=' {
+        // The end of the line is counted, too, and must be there.
+        if w.most - 2 < n { redis.broken(w) } else {
+          let w = wire.need(w, n + 2);
+          let good = wire.byte(w, n) == '\r' && wire.byte(w, n + 1) == '\n';
+          let s = wire.piece(w, if kind == '=' { 4 } else { 0 }, n);
+          let w = wire.skip(if good { w } else { wire.with_code(w, io.malformed()) }, n + 2);
+          redis.Read.read(w, if kind == '!' { redis.Value.error(s) } else { redis.Value.text(s) })
+        }
+      } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
+        if deep <= 0 || 1073741824 < n { redis.broken(w) } else {
+          let n = if kind == '%' { 2 * n } else { n };
+          let read(w, v) = redis.items(w, n, deep - 1);
+          redis.Read.read(w, v)
+        }
+      } else {
+        redis.broken(w)
+      },
+    }
+  }
+}
+
+proc redis.items(w: wire.Wire, n: i64, deep: i64) -> redis.Read {
+  loop (w: wire.Wire = w, i: i64 = 0, v: vec.Vec(redis.Value) = vec.new(redis.Value)) -> redis.Read {
+    if i < n && wire.fine(w) {
+      let read(w, x) = redis.read(w, deep);
+      continue(w, i + 1, vec.push(v, x))
+    } else {
+      break(redis.Read.read(w, redis.Value.list(v)))
+    }
+  }
+}
+}
+
+fn redis.is_text(ref v: redis.Value, ref s: Str) -> Bool {
+  match v {
+    text(t) => t == s,
+    null => false,
+    int(n) => false,
+    real(x) => false,
+    list(v) => false,
+    error(e) => false,
+  }
+}
+
+fn redis.text_of(ref v: redis.Value) -> Str {
+  match v {
+    text(t) => Str.clone(t),
+    int(n) => $"{n}",
+    real(x) => $"{x}",
+    error(t) => Str.clone(t),
+    null => "",
+    list(v) => "",
+  }
+}
+
+type redis.Kept : Own { note(x: redis.Note), other(v: redis.Value) }
+
+// Whether an answer is something that came on a channel: `message`, channel, value, or `pmessage`, pattern, channel, value.
+proc redis.kept(v: redis.Value) -> redis.Kept {
+  match v {
+    list(v) => {
+      let n = vec.len(v);
+      let plain = 0 < vec.len(v) && n == 3 && redis.is_text(v[0], "message");
+      let by_pattern = 0 < vec.len(v) && n == 4 && redis.is_text(v[0], "pmessage");
+      if (plain || by_pattern) && 3 <= vec.len(v) {
+        let last = vec.len(v) - 1;
+        let x = redis.Note.note(redis.text_of(v[last - 1]), redis.text_of(v[last]));
+        vec.drain(v, redis.free_value);
+        redis.Kept.note(x)
+      } else {
+        redis.Kept.other(redis.Value.list(v))
+      }
+    },
+    other => redis.Kept.other(other),
+  }
+}
+
+type redis.Told : Own { told(s: redis.State, v: redis.Value) }
+
+// The next answer that is none of these; they are kept for `redis.wait`.
+proc redis.next(s: redis.State) -> redis.Told {
+  let state(w, notes, wait) = s;
+  loop (w: wire.Wire = w, notes: deque.Deque(redis.Note) = notes) -> redis.Told {
+    let read(w, v) = redis.read(w, 64);
+    match redis.kept(v) {
+      note(x) => if wire.fine(w) {
+        continue(w, deque.push_back(notes, x))
+      } else {
+        break(redis.Told.told(redis.State.state(w, deque.push_back(notes, x), wait), redis.Value.null))
+      },
+      other(v) => break(redis.Told.told(redis.State.state(w, notes, wait), v)),
+    }
+  }
+}
+
+fn redis.fine(ref s: redis.State) -> Bool { wire.fine(s.w) }
+
+proc redis.send(s: redis.State, m: Str) -> redis.State {
+  let state(w, notes, wait) = s;
+  let w = wire.send(w, m);
+  Str.drop(m);
+  redis.State.state(w, notes, wait)
+}
+
+// ----- Asking -----
+
+// The answers of many commands. One that was refused is an `error` in its place.
+type redis.Many : Own { ok(v: vec.Vec(redis.Value)), error(e: redis.Error) }
+
+type redis.Piece : Own { piece(s: redis.State, v: vec.Vec(redis.Value)) }
+
+// Sends a piece of the commands and reads its answers.
+proc redis.exchange(s: redis.State, m: Str, n: i64, out: vec.Vec(redis.Value)) -> redis.Piece {
+  loop (s: redis.State = redis.send(s, m), i: i64 = 0, out: vec.Vec(redis.Value) = out) -> redis.Piece {
+    if i < n && redis.fine(s) {
+      let told(s, v) = redis.next(s);
+      continue(s, i + 1, vec.push(out, v))
+    } else {
+      break(redis.Piece.piece(s, out))
+    }
+  }
+}
+
+proc redis.answers(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(redis.State, redis.Many) {
+  let n = vec.len(commands);
+  // Not everything at once: a server that waits for us to read its answers would not read the rest.
+  let piece(s, out) = loop (
+    s: redis.State = s, i: i64 = 0, m: Str = "", held: i64 = 0, out: vec.Vec(redis.Value) = vec.new(redis.Value)
+  ) -> redis.Piece where 0 <= i {
+    if i < vec.len(commands) {
+      let m = redis.push_command(m, commands[i]);
+      if 1000 <= held || 262144 < Str.len(m) {
+        let piece(s, out) = redis.exchange(s, m, held + 1, out);
+        continue(s, i + 1, "", 0, out)
+      } else {
+        continue(s, i + 1, m, held + 1, out)
+      }
+    } else {
+      break(redis.exchange(s, m, held, out))
+    }
+  };
+  vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
+  if redis.fine(s) && vec.len(out) == n {
+    shared.Did.did(s, redis.Many.ok(out))
+  } else {
+    vec.drain(out, redis.free_value);
+    let code = s.w.code;
+    shared.Did.did(s, redis.Many.error(redis.Error.lost(code)))
+  }
+}
+
+// Sends all commands and then reads all answers.
+proc redis.all(ref c: redis.Conn, commands: vec.Vec(vec.Vec(Str))) -> redis.Many {
+  shared.use(c.s, commands, redis.answers)
+}
+
+// The last answer of a list, and the others are freed.
+proc redis.only_last(v: vec.Vec(redis.Value)) -> redis.Value {
+  if 0 < vec.len(v) {
+    let removed(v, x) = vec.take_last(v);
+    vec.drain(v, redis.free_value);
+    x
+  } else {
+    vec.drain(v, redis.free_value);
+    redis.Value.null
+  }
+}
+
+fn redis.reply_of(v: redis.Value) -> redis.Reply {
+  match v {
+    error(why) => redis.Reply.error(redis.Error.said(why)),
+    other => redis.Reply.ok(other),
+  }
+}
+
+// Runs one command.
+proc redis.ask(ref c: redis.Conn, command: vec.Vec(Str)) -> redis.Reply {
+  match redis.all(c, vec.push(vec.new(vec.Vec(Str)), command)) {
+    ok(v) => redis.reply_of(redis.only_last(v)),
+    error(e) => redis.Reply.error(e),
+  }
+}
+
+// Runs the commands as one, between `multi` and `exec`: no command of somebody else runs in the middle. When the server refuses
+// one before it begins, none of them runs. One that fails later stands as an `error` in the list, and the others have run:
+// Redis does not undo.
+proc redis.together(ref c: redis.Conn, commands: vec.Vec(vec.Vec(Str))) -> redis.Many {
+  let n = vec.len(commands);
+  let v = vec.push(vec.new(vec.Vec(Str)), redis.cmd("multi"));
+  let v = redis.joined(v, commands, fn(q) => vec.free_all(q, Str.drop));
+  match redis.all(c, vec.push(v, redis.cmd("exec"))) {
+    error(e) => redis.Many.error(e),
+    ok(v) => match redis.only_last(v) {
+      list(v) => if vec.len(v) == n { redis.Many.ok(v) } else {
+        vec.drain(v, redis.free_value);
+        redis.Many.error(redis.Error.lost(io.malformed()))
+      },
+      error(why) => redis.Many.error(redis.Error.said(why)),
+      other => {
+        redis.free_value(other);
+        redis.Many.error(redis.Error.said("a key that was watched has changed, and nothing was done"))
+      },
+    },
+  }
+}
+
+// ----- Connecting -----
+
+proc redis.free_state(s: redis.State) {
+  let state(w, notes, wait) = s;
+  wire.close(w);
+  deque.free(notes, redis.Note.free)
+}
+
+proc redis.share(ref c: redis.Conn) -> redis.Conn { redis.Conn.conn(shared.clone(c.s)) }
+
+proc redis.close(c: redis.Conn) {
+  let conn(s) = c;
+  shared.drop(s, redis.free_state)
+}
+
+// `password` may be "", and `user` too; `base`: the number of the database. `tls` with the certificates in the file `roots`, or with
+// those of the system when it is "". `wait`: nanoseconds for each step, 0 for any time.
+type redis.Options : Own {
+  options(host: Str, port: i64, user: Str, password: Str, base: i64, tls: Bool, roots: Str, wait: i64),
+} derive (free)
+
+fn redis.options(ref host: Str) -> redis.Options {
+  redis.Options.options(Str.clone(host), 6379, "", "", 0, false, "", 0)
+}
+
+proc redis.connect(o: redis.Options) -> redis.Opened {
+  let r = match wire.dial(o.host, o.port, o.wait) {
+    error(code) => redis.Opened.error(redis.Error.lost(code)),
+    ok(w) => {
+      let w = if o.tls {
+        match if o.roots == "" { tls.system_roots() } else { tls.roots(o.roots) } {
+          error(code) => wire.with_code(w, code),
+          ok(roots) => {
+            let w = wire.secure(w, o.host, roots, o.wait);
+            x509.drop(roots);
+            w
+          },
+        }
+      } else {
+        w
+      };
+      let c = redis.Conn.conn(shared.new(redis.State.state(w, deque.new(), o.wait)));
+      let first = if o.password == "" {
+        vec.new(vec.Vec(Str))
+      } else {
+        let auth = redis.cmd("auth");
+        let auth = if o.user == "" { auth } else { redis.arg(auth, o.user) };
+        vec.push(vec.new(vec.Vec(Str)), redis.arg(auth, o.password))
+      };
+      let first = if o.base == 0 { first } else { vec.push(first, redis.num(redis.cmd("select"), o.base)) };
+      // It also finds out whether this is such a server.
+      let first = vec.push(first, redis.cmd("ping"));
+      match redis.all(c, first) {
+        error(e) => {
+          redis.close(c);
+          redis.Opened.error(e)
+        },
+        ok(v) => {
+          let why = loop (i: i64 = 0) -> option.Owned(Str) where 0 <= i {
+            if i < vec.len(v) {
+              match v[i] {
+                error(why) => break(option.Owned.some(Str.clone(why))),
+                _ => continue(i + 1),
+              }
+            } else {
+              break(option.Owned.none())
+            }
+          };
+          vec.drain(v, redis.free_value);
+          match why {
+            some(why) => {
+              redis.close(c);
+              redis.Opened.error(redis.Error.said(why))
+            },
+            none => redis.Opened.ok(c),
+          }
+        },
+      }
+    },
+  };
+  redis.Options.free(o);
+  r
+}
+
+proc redis.part(p: option.Owned(Str)) -> Str {
+  match p {
+    none => "",
+    some(s) => {
+      let r = match encoding.unpercent(s) { ok(t) => t, bad(at) => "" };
+      Str.drop(s);
+      r
+    },
+  }
+}
+
+// `redis://USER:PASSWORD@HOST:PORT/NUMBER`, all of it but the host as one likes; `rediss://` for TLS.
+proc redis.open(ref address: Str) -> redis.Opened {
+  match url.parse(address) {
+    bad(at) => redis.Opened.error(redis.Error.address($"the address is wrong at character {at}")),
+    ok(u) => {
+      let url(scheme, user, host, port, path, query, fragment) = u;
+      url.free_part(query);
+      url.free_part(fragment);
+      let scheme = redis.part(scheme);
+      let safe = scheme == "rediss";
+      let good = safe || scheme == "redis";
+      Str.drop(scheme);
+      let who = match user { none => "", some(s) => s };
+      let colon = option.or(text.find_byte(who, ':', 0), Str.len(who));
+      let name = redis.part(option.Owned.some(text.slice(who, 0, colon)));
+      let password = redis.part(option.Owned.some(text.slice(who, colon + 1, Str.len(who))));
+      Str.drop(who);
+      let host = redis.part(host);
+      let host = if text.starts_with(host, "[") {
+        let t = text.slice(host, 1, Str.len(host) - 1);
+        Str.drop(host);
+        t
+      } else {
+        host
+      };
+      let number = text.slice(path, 1, Str.len(path));
+      let base = if number == "" { option.Option.some(0) } else { text.parse_i64(number) };
+      Str.drop(number);
+      Str.drop(path);
+      let o = redis.Options.options(host, option.or(port, 6379), name, password, option.or(base, -1), safe, "", 0);
+      if good && o.host != "" && 0 <= o.base {
+        redis.connect(o)
+      } else {
+        redis.Options.free(o);
+        redis.Opened.error(redis.Error.address("an address looks like redis://USER:PASSWORD@HOST:PORT/NUMBER"))
+      }
+    },
+  }
+}
+
+// ----- The usual commands -----
+
+fn redis.wrong_type() -> redis.Error { redis.Error.said("the server gave an answer of another type") }
+
+proc redis.number(r: redis.Reply) -> redis.Count {
+  match r {
+    error(e) => redis.Count.error(e),
+    ok(v) => match v {
+      int(n) => redis.Count.ok(n),
+      other => {
+        redis.free_value(other);
+        redis.Count.error(redis.wrong_type())
+      },
+    },
+  }
+}
+
+proc redis.get(ref c: redis.Conn, ref key: Str) -> redis.Got {
+  match redis.ask(c, redis.arg(redis.cmd("get"), key)) {
+    error(e) => redis.Got.error(e),
+    ok(v) => match v {
+      text(s) => redis.Got.some(s),
+      null => redis.Got.none,
+      other => {
+        redis.free_value(other);
+        redis.Got.error(redis.wrong_type())
+      },
+    },
+  }
+}
+
+// `ms`: how many milliseconds the key lives, 0 for ever.
+proc redis.set(ref c: redis.Conn, ref key: Str, ref value: Str, ms: i64) -> redis.Done {
+  let q = redis.arg(redis.arg(redis.cmd("set"), key), value);
+  let q = if 0 < ms { redis.num(redis.arg(q, "px"), ms) } else { q };
+  match redis.ask(c, q) {
+    error(e) => redis.Done.error(e),
+    ok(v) => {
+      redis.free_value(v);
+      redis.Done.ok
+    },
+  }
+}
+
+// How many keys there were: 0 or 1.
+proc redis.delete(ref c: redis.Conn, ref key: Str) -> redis.Count {
+  redis.number(redis.ask(c, redis.arg(redis.cmd("del"), key)))
+}
+
+// Adds to a number, which is 0 when it is not there, and gives the new one.
+proc redis.add(ref c: redis.Conn, ref key: Str, n: i64) -> redis.Count {
+  redis.number(redis.ask(c, redis.num(redis.arg(redis.cmd("incrby"), key), n)))
+}
+
+// How many listeners got it.
+proc redis.publish(ref c: redis.Conn, ref channel: Str, ref value: Str) -> redis.Count {
+  redis.number(redis.ask(c, redis.arg(redis.arg(redis.cmd("publish"), channel), value)))
+}
+
+// Runs a Lua program on the server, with keys and arguments.
+proc redis.eval(ref c: redis.Conn, ref program: Str, keys: vec.Vec(Str), args: vec.Vec(Str)) -> redis.Reply {
+  let q = redis.num(redis.arg(redis.cmd("eval"), program), vec.len(keys));
+  redis.ask(c, redis.joined(redis.joined(q, keys, Str.drop), args, Str.drop))
+}
+
+// ----- Channels -----
+
+// From now on `redis.wait` hears what is published there.
+proc redis.subscribe(ref c: redis.Conn, ref channel: Str) -> redis.Done {
+  match redis.ask(c, redis.arg(redis.cmd("subscribe"), channel)) {
+    error(e) => redis.Done.error(e),
+    ok(v) => {
+      redis.free_value(v);
+      redis.Done.ok
+    },
+  }
+}
+
+// The same for all channels whose names fit a pattern such as `news.*`.
+proc redis.subscribe_all(ref c: redis.Conn, ref pattern: Str) -> redis.Done {
+  match redis.ask(c, redis.arg(redis.cmd("psubscribe"), pattern)) {
+    error(e) => redis.Done.error(e),
+    ok(v) => {
+      redis.free_value(v);
+      redis.Done.ok
+    },
+  }
+}
+
+// The next thing that came on a channel, or `none` after `wait` nanoseconds without any.
+proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
+  let until = time.monotonic() + wait;
+  shared.use(c.s, until, proc(s, until) => {
+    loop (s: redis.State = s) -> shared.Did(redis.State, redis.Heard) {
+      let state(w, notes, usual) = s;
+      if 0 < deque.len(notes) {
+        let popped(notes, x) = deque.pop_front(notes);
+        let note(channel, value) = x;
+        break(shared.Did.did(redis.State.state(w, notes, usual), redis.Heard.some(channel, value)))
+      } else if !wire.fine(w) {
+        let e = redis.Error.lost(w.code);
+        break(shared.Did.did(redis.State.state(w, notes, usual), redis.Heard.error(e)))
+      } else if 0 < wire.held(w) {
+        // Its beginning is there, so the rest is on the way.
+        let read(w, v) = redis.read(w, 64);
+        match redis.kept(v) {
+          note(x) => continue(
+            redis.State.state(w, if wire.fine(w) { deque.push_back(notes, x) } else { redis.Note.free(x); notes }, usual)
+          ),
+          other(v) => {
+            redis.free_value(v);
+            continue(redis.State.state(w, notes, usual))
+          },
+        }
+      } else {
+        let left = until - time.monotonic();
+        if left <= 0 {
+          break(shared.Did.did(redis.State.state(w, notes, usual), redis.Heard.none))
+        } else {
+          continue(redis.State.state(wire.more_for(w, left, usual), notes, usual))
+        }
+      }
+    }
+  })
+}
