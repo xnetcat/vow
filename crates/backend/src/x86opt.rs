@@ -3015,7 +3015,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(debug_assertions, all(target_os = "linux", target_arch = "x86_64")))]
     use crate::mir::Edge;
 
     fn bytes(f: impl FnOnce(&mut Asm)) -> Vec<u8> {
@@ -3242,6 +3242,7 @@ mod tests {
         f
     }
 
+    #[cfg(any(debug_assertions, all(target_os = "linux", target_arch = "x86_64")))]
     fn validates(code: &[u8], functions: Vec<vow_validate::Compiled>) -> Result<(), BackendError> {
         told::check(&vow_validate::Image {
             arch: vow_validate::Arch::X86_64,
@@ -3257,6 +3258,7 @@ mod tests {
     }
 
     /// The code of these functions, the first one at the start, and what the validator is told of them.
+    #[cfg(any(debug_assertions, all(target_os = "linux", target_arch = "x86_64")))]
     fn compiled(all: Vec<Fun>) -> (Vec<u8>, Vec<vow_validate::Compiled>) {
         let mut asm = Asm::default();
         let labels: Vec<Label> = all.iter().map(|_| asm.label()).collect();
