@@ -13,7 +13,7 @@ use vow_lsp::{query, server};
 
 use super::Failure;
 use crate::fmt::FormatError;
-use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX};
+use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX, WINDOW_MODULES};
 
 /// `vow lsp`: serves an editor on standard input and output.
 pub fn lsp(argv: &[String]) -> Result<u8, Failure> {
@@ -53,7 +53,7 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     let library = file.strip_prefix(load::LIBRARY).filter(|_| !Path::new(file).exists());
     let module = library.and_then(|name| {
         let all = STD_FILES.iter().map(|(path, text)| (path.strip_prefix("<std>/").unwrap_or(path), *text));
-        all.chain(STD_MODULES.iter().copied()).find(|m| m.0 == name)
+        all.chain(STD_MODULES.iter().chain(WINDOW_MODULES).copied()).find(|m| m.0 == name)
     });
     let text = match module {
         Some((_, text)) => text.to_string(),
@@ -123,6 +123,10 @@ impl Host for Driver {
 
     fn modules(&self) -> &'static [(&'static str, &'static str)] {
         STD_MODULES
+    }
+
+    fn hidden_modules(&self) -> &'static [(&'static str, &'static str)] {
+        WINDOW_MODULES
     }
 
     fn reserved(&self) -> &'static str {

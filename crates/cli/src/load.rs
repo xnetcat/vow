@@ -228,6 +228,7 @@ fn load_all(root: &str, root_text: Option<String>, first_file: u32, open: Open, 
         },
     };
     let canon = vow_lsp::engine::identity(Path::new(root));
+    let package = package_dir(&canon);
     let mut l = Loader {
         loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
         by_canon: HashMap::new(),
@@ -237,8 +238,8 @@ fn load_all(root: &str, root_text: Option<String>, first_file: u32, open: Open, 
         graph: None,
         open,
         window: window.is_some(),
+        window_source: package.is_none() && is_window_source(&canon),
     };
-    let package = package_dir(&canon);
     let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
     l.enter(root.to_string(), text, canon, false, own.clone());
     if let Some(own) = own {
@@ -249,6 +250,11 @@ fn load_all(root: &str, root_text: Option<String>, first_file: u32, open: Open, 
         l.add_window(host, name);
     }
     Ok(l.loaded)
+}
+
+/// Whether `file` is where the library keeps one of [`crate::WINDOW_MODULES`]: somebody reads or edits the library itself.
+fn is_window_source(file: &Path) -> bool {
+    crate::WINDOW_MODULES.iter().any(|(name, _)| file.ends_with(Path::new(LIBRARY).join(name)))
 }
 
 /// Where the text of an imported file comes from.
@@ -316,6 +322,8 @@ struct Loader<'a> {
     open: Open<'a>,
     /// Whether the program is to be a window.
     window: bool,
+    /// Whether the root file is the source of one of [`crate::WINDOW_MODULES`], which imports the others.
+    window_source: bool,
 }
 
 /// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
@@ -428,9 +436,11 @@ impl Loader<'_> {
         let err = |code, msg: String| Diag::new(code, import.span, msg);
         if let Some(name) = import.path.strip_prefix(LIBRARY) {
             let name = if self.window && name == "ui/dom.vow" { "ui/window.vow" } else { name };
-            // What calls the system is only for the file that opens the window.
-            let hidden = if self.window { crate::WINDOW_MODULES } else { &[] };
-            let hidden = hidden.iter().filter(|_| name == "ui/window.vow" || self.loaded.files[self.index(from)].library);
+            // What calls the system is only for the file that opens the window, and for its own source.
+            let library = self.loaded.files[self.index(from)].library;
+            let seen = if self.window_source { library || from == self.loaded.first_file } else { library || name == "ui/window.vow" };
+            let hidden = if self.window || self.window_source { crate::WINDOW_MODULES } else { &[] };
+            let hidden = hidden.iter().filter(|_| seen);
             let Some((name, text)) = crate::STD_MODULES.iter().chain(hidden).find(|(n, _)| *n == name) else {
                 let known: Vec<String> = crate::STD_MODULES.iter().map(|(n, _)| format!("`{LIBRARY}{n}`")).collect();
                 let d = err(codes::E_IMPORT_UNREADABLE, format!("the standard library has no module `{}`", import.path)).note(format!(
@@ -804,6 +814,27 @@ mod tests {
         assert_eq!(library_import(&l.files[1]), "std/option.vow");
         assert!(!l.files[1].text.is_empty() && l.files[2].text.is_empty());
         assert_eq!(l.files[3].imports, [3], "the same module, loaded once");
+    }
+
+    /// Whoever opens the source of a module that shows windows sees no other errors than in the rest of the library.
+    #[test]
+    fn the_source_of_window_modules_finds_the_others() {
+        let d = Dir::new("window_source");
+        for (name, text) in crate::WINDOW_MODULES {
+            d.write(&format!("std/{name}"), text);
+            let root = d.0.join("std").join(name).to_string_lossy().into_owned();
+            assert_eq!(codes(&load(&root, None, 2).expect("loads")), [""; 0], "{name}");
+        }
+        // Not so any other file, one that such a source imports, or one in a package.
+        let import = "import \"std/ui/wire.vow\";\n";
+        let other = d.write("other.vow", import);
+        assert_eq!(codes(&load(&other, None, 2).expect("loads")), ["E4002"]);
+        let source = d.write("std/ui/desk.vow", "import \"../../other.vow\";\n");
+        assert_eq!(codes(&load(&source, None, 2).expect("loads")), ["E4002"]);
+        let source = d.write("std/ui/desk.vow", import);
+        assert_eq!(codes(&load(&source, None, 2).expect("loads")), [""; 0]);
+        d.write("vow.pkg", "package own\nversion 0.1.0\n");
+        assert_eq!(codes(&load(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
     /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never

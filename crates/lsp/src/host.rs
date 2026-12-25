@@ -65,6 +65,8 @@ pub trait Host {
     fn prelude(&self) -> &'static [(&'static str, &'static str)];
     /// The library's modules, as `(NAME.vow, text)`.
     fn modules(&self) -> &'static [(&'static str, &'static str)];
+    /// Those that no program can import, but only the library itself.
+    fn hidden_modules(&self) -> &'static [(&'static str, &'static str)];
     /// The first part of a name that only the library may use.
     fn reserved(&self) -> &'static str;
     /// Loads the program whose root is `root`, with the contents `text`.
