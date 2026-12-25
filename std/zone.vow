@@ -1,0 +1,709 @@
+// Time zones by name: what clocks show in Europe/Berlin at a moment, and which moment a date and a time there are.
+// `import "std/zone.vow";`
+//
+//   match zone.open("Europe/Berlin") {
+//     ok(z) => {
+//       let m = zone.moment(z, seconds, 0);              // a `calendar.Moment` with the offset that holds there
+//       match zone.at(z, calendar.Date.date(2026, 3, 29), 2, 30, 0) {
+//         one(m) => .., twice(first, second) => ..,      // the hour that is repeated in autumn
+//         skipped(before, after) => ..,                  // the hour that is left out in spring
+//       }
+//       zone.free(z);
+//     }
+//     missing => .., broken => ..,
+//   }
+//
+// `zone.open` reads the file of the system, with all changes since clocks were set by a standard (RFC 9636). Where
+// there are no such files, as in a page, it takes the rules of today from `std/zones.vow`, which is in the compiler: these are right from
+// `z.since` on, and before that they are only what would hold if the rules had always been the same.
+//
+// Offsets are in seconds east of UTC here; a `calendar.Moment` has minutes. All offsets in use are whole minutes, but
+// some before 1972 were not: `zone.moment` leaves out their seconds, `zone.kind_at` has them.
+//
+// Tested against `zoneinfo` of Python, for all zones and around all of their changes.
+
+import "std/calendar.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/vec.vow";
+import "std/zones.vow";
+
+// What holds in a zone for some time: the seconds east of UTC, whether it is summer time, and the name of it (`CEST`), which begins in
+// `names` of the zone at `name` and ends before a zero.
+type zone.Kind { kind(offset: i64, summer: Bool, name: i64) } derive (eq, show)
+
+// A day of the year on which clocks change, as POSIX writes it.
+type zone.Day {
+  // `Mm.w.d`: the `week`th `weekday` (0 is Sunday) of a month; the fifth is the last one.
+  week(month: i64, week: i64, weekday: i64),
+  // `Jn`: the `n`th day of the year, without 29 February.
+  julian(n: i64),
+  // `n`: the same with it, and from 0 on.
+  day(n: i64),
+} derive (eq, show)
+
+// The clocks change to summer time on `start` at the second `start_at` of that day, and back on `end`.
+type zone.Rule {
+  always(kind: zone.Kind),
+  changes(
+    standard: zone.Kind, summer: zone.Kind, start: zone.Day, start_at: i64, end: zone.Day,
+    end_at: i64
+  ),
+  // No rule: what held last goes on.
+  none,
+} derive (eq, show)
+
+// `times[i]`: when `kinds[to[i]]` began. `kinds[0]` holds before the first one, and `rule` from the last one on.
+// `since`: from when on this is right, in seconds since 1970.
+type zone.Zone : Own {
+  zone(
+    name: Str, times: vec.Vec(i64), to: vec.Vec(i64), kinds: vec.Vec(zone.Kind), names: Str,
+    rule: zone.Rule, since: i64
+  ),
+} derive (free, clone)
+
+fn zone.free(z: zone.Zone) -> Unit { zone.Zone.free(z) }
+
+fn zone.clone(ref z: zone.Zone) -> zone.Zone { zone.Zone.clone(z) }
+
+type zone.Opened : Own {
+  ok(zone: zone.Zone),
+  // There is no zone with this name.
+  missing,
+  // There is a file, but it is not one of a time zone.
+  broken,
+}
+
+fn zone.no_kind() -> zone.Kind { zone.Kind.kind(0, false, 0) }
+
+fn zone.kind(ref z: zone.Zone, i: i64) -> zone.Kind {
+  if 0 <= i && i < vec.len(z.kinds) { z.kinds[i] } else { zone.no_kind() }
+}
+
+// ----- Rules -----
+
+// The day of the change in a year, counted from 1970.
+fn zone.day_in(d: zone.Day, year: i64) -> i64 {
+  match d {
+    week(month, week, weekday) => {
+      let first = calendar.day(calendar.Date.date(year, month, 1));
+      let ahead = weekday - calendar.weekday(first);
+      let day = (if ahead < 0 { ahead + 7 } else { ahead }) + 7 * (week - 1);
+      first + (if day < calendar.days_in(year, month) { day } else { day - 7 })
+    },
+    julian(n) => calendar.day(calendar.Date.date(year, 1, n))
+      + (if calendar.is_leap(year) && 59 < n { 1 } else { 0 }),
+    day(n) => calendar.day(calendar.Date.date(year, 1, 1)) + n,
+  }
+}
+
+type zone.Change { change(at: i64, kind: zone.Kind) }
+
+// The later one of two changes that is not after `t`. Of two at the same time it is `b`.
+fn zone.later(t: i64, a: zone.Change, b: zone.Change) -> zone.Change {
+  if t < b.at { a } else if t < a.at || a.at <= b.at { b } else { a }
+}
+
+// The earlier one of two changes that is after `t`, or `a`.
+fn zone.sooner(t: i64, a: zone.Change, b: zone.Change) -> zone.Change {
+  if b.at <= t { a } else if a.at <= t || b.at < a.at { b } else { a }
+}
+
+// The last change up to `t`, or, if `next`, the first one after it. A year has two, and its first one can lie in the year before in UTC.
+fn zone.by_rule(rule: zone.Rule, t: i64, next: Bool) -> zone.Change {
+  match rule {
+    always(kind) => zone.Change.change(t, kind),
+    none => zone.Change.change(t, zone.no_kind()),
+    changes(standard, summer, start, start_at, end, end_at) => {
+      let year = calendar.date_of(time.floor_div(t + standard.offset, 86400)).year;
+      let begins = fn(y: i64) => zone.Change.change(
+        zone.day_in(start, y) * 86400 + start_at - standard.offset, summer
+      );
+      let ends = fn(y: i64) => zone.Change.change(
+        zone.day_in(end, y) * 86400 + end_at - summer.offset, standard
+      );
+      if next {
+        let c = zone.sooner(t, ends(year - 1), begins(year - 1));
+        let c = zone.sooner(t, zone.sooner(t, c, ends(year)), begins(year));
+        zone.sooner(t, zone.sooner(t, c, ends(year + 1)), begins(year + 1))
+      } else {
+        let c = zone.later(t, ends(year - 1), begins(year - 1));
+        let c = zone.later(t, zone.later(t, c, ends(year)), begins(year));
+        zone.later(t, zone.later(t, c, ends(year + 1)), begins(year + 1))
+      }
+    },
+  }
+}
+
+// ----- Asking -----
+
+// How many of the times up to `hi` are not after `t`, if the first `lo` are not.
+fn zone.count(ref v: vec.Vec(i64), t: i64, lo: i64, hi: i64) -> i64
+  where 0 <= lo, lo <= hi, hi <= vec.len(v) decreases hi - lo {
+  if lo < hi {
+    let mid = lo + i64.div(hi - lo, 2);
+    if t < v[mid] { zone.count(v, t, lo, mid) } else { zone.count(v, t, mid + 1, hi) }
+  } else {
+    lo
+  }
+}
+
+// What holds at a moment, given in seconds since 1970.
+fn zone.kind_at(ref z: zone.Zone, seconds: i64) -> zone.Kind {
+  let n = vec.len(z.times);
+  let i = zone.count(z.times, seconds, 0, n);
+  let last = if 0 < i && i <= vec.len(z.to) { zone.kind(z, z.to[i - 1]) } else { zone.kind(z, 0) };
+  if i < n {
+    last
+  } else {
+    match z.rule {
+      none => last,
+      _ => zone.by_rule(z.rule, seconds, false).kind,
+    }
+  }
+}
+
+// The name of a kind, such as `CET`; many zones have none but their offset, `+03`.
+fn zone.label(ref z: zone.Zone, k: zone.Kind) -> Str {
+  let end = match text.find_byte(z.names, 0, k.name) {
+    none => Str.len(z.names),
+    some(i) => i,
+  };
+  text.slice(z.names, k.name, end)
+}
+
+fn zone.minutes(offset: i64) -> i64 { i64.div(offset, 60) }
+
+// A moment with the offset that holds in the zone. `seconds` since 1970 and nanoseconds, as in `calendar.Moment`.
+fn zone.moment(ref z: zone.Zone, seconds: i64, nanosecond: i64) -> calendar.Moment {
+  calendar.Moment.moment(seconds, nanosecond, zone.minutes(zone.kind_at(z, seconds).offset))
+}
+
+// The same moment, told in the zone.
+fn zone.told(ref z: zone.Zone, m: calendar.Moment) -> calendar.Moment {
+  zone.moment(z, m.seconds, m.nanosecond)
+}
+
+// The moment, a time of `time.now()`, told in the zone.
+fn zone.of_ns(ref z: zone.Zone, ns: i64) -> calendar.Moment { zone.told(z, calendar.of_ns(ns, 0)) }
+
+// The first moment after `seconds` at which the clocks of the zone change, in seconds since 1970; `none` if they never do again.
+fn zone.next_change(ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
+  let n = vec.len(z.times);
+  let i = zone.count(z.times, seconds, 0, n);
+  if 0 <= i && i < n {
+    option.Option.some(z.times[i])
+  } else {
+    match z.rule {
+      changes(_, _, _, _, _, _) => {
+        let c = zone.by_rule(z.rule, seconds, true);
+        if seconds < c.at { option.Option.some(c.at) } else { option.Option.none() }
+      },
+      _ => option.Option.none(),
+    }
+  }
+}
+
+// ----- From a clock to a moment -----
+
+// Which moments a clock on the wall can mean.
+type zone.Local {
+  one(m: calendar.Moment),
+  // The clocks were set back, and show this for a second time.
+  twice(first: calendar.Moment, second: calendar.Moment),
+  // The clocks were set forward, and never show this. `before`: the moment by the offset before the change, `after`: by the one after it.
+  // With 02:30 in a night that goes from 02:00 to 03:00, `before` is told as 03:30, and `after` as 01:30.
+  skipped(before: calendar.Moment, after: calendar.Moment),
+}
+
+// The moments at which the clocks of the zone show this. An hour, a minute or a second outside of its bounds counts on.
+fn zone.at(ref z: zone.Zone, d: calendar.Date, hour: i64, minute: i64, second: i64) -> zone.Local {
+  let shown = calendar.day(d) * 86400 + hour * 3600 + minute * 60 + second;
+  // No two changes are within less than a day of each other and matter here, so one offset holds before and one after.
+  let x = zone.kind_at(z, shown - 86400).offset;
+  let y = zone.kind_at(z, shown + 86400).offset;
+  let a = zone.kind_at(z, shown - x).offset == x;
+  let b = zone.kind_at(z, shown - y).offset == y;
+  let first = zone.moment(z, shown - x, 0);
+  let second = zone.moment(z, shown - y, 0);
+  if x == y {
+    // A change and the one back can lie within these two days.
+    zone.Local.one(first)
+  } else if a && b {
+    zone.Local.twice(first, second)
+  } else if a {
+    zone.Local.one(first)
+  } else if b {
+    zone.Local.one(second)
+  } else {
+    zone.Local.skipped(first, second)
+  }
+}
+
+// One of them, as calendars do it: the first of two, and a time that is left out counts on by the offset before the change, so that
+// 02:30 is 03:30.
+fn zone.pick(l: zone.Local) -> calendar.Moment {
+  match l {
+    one(m) => m,
+    twice(first, _) => first,
+    skipped(before, _) => before,
+  }
+}
+
+// ----- Reading rules -----
+
+// A number of at most `n` digits at `i`, and where it ends; -1 if there is none.
+type zone.Number { number(value: i64, end: i64) }
+
+fn zone.number(ref s: Str, i: i64, n: i64, x: i64) -> zone.Number decreases n {
+  let b = text.byte_at(s, i);
+  if 0 < n && text.is_digit(b) {
+    zone.number(s, i + 1, n - 1, (if x < 0 { 0 } else { x * 10 }) + b - 48)
+  } else {
+    zone.Number.number(x, i)
+  }
+}
+
+// `[+-]hh[:mm[:ss]]` at `i`, in seconds. The end is -1 if there is none.
+fn zone.clock(ref s: Str, i: i64) -> zone.Number {
+  let sign = text.byte_at(s, i);
+  let number(hours, i) = zone.number(s, if sign == '-' || sign == '+' { i + 1 } else { i }, 3, -1);
+  let number(minutes, i) = if text.byte_at(s, i) == ':' {
+    zone.number(s, i + 1, 2, -1)
+  } else {
+    zone.Number.number(0, i)
+  };
+  let number(seconds, i) = if text.byte_at(s, i) == ':' {
+    zone.number(s, i + 1, 2, -1)
+  } else {
+    zone.Number.number(0, i)
+  };
+  if hours < 0 || 167 < hours || minutes < 0 || 59 < minutes || seconds < 0 || 59 < seconds {
+    zone.Number.number(0, -1)
+  } else {
+    let x = hours * 3600 + minutes * 60 + seconds;
+    zone.Number.number(if sign == '-' { -x } else { x }, i)
+  }
+}
+
+// The end of a name at `i`: at least three letters, or anything in `<` and `>`. -1 if there is none.
+fn zone.letters(ref s: Str, i: i64, quoted: Bool, n: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    let l = text.lower_byte(b);
+    let good = (97 <= l && l < 123) || (quoted && (text.is_digit(b) || b == '+' || b == '-'));
+    if good {
+      zone.letters(s, i + 1, quoted, n + 1)
+    } else if quoted && b != '>' {
+      -1
+    } else {
+      if n < 3 { -1 } else { i }
+    }
+  } else {
+    if quoted || n < 3 { -1 } else { i }
+  }
+}
+
+// `names` with the name at `i` of `s` and a zero behind it. `end` is -1 if there is none.
+type zone.Named : Own { named(names: Str, at: i64, end: i64) }
+
+fn zone.name(ref s: Str, i: i64, names: Str) -> zone.Named {
+  let quoted = text.byte_at(s, i) == '<';
+  let from = if quoted { i + 1 } else { i };
+  let to = if 0 <= from { zone.letters(s, from, quoted, 0) } else { -1 };
+  let at = Str.len(names);
+  if to < 0 {
+    zone.Named.named(names, at, -1)
+  } else {
+    let names = Str.push(text.append_range(names, s, from, to), 0);
+    zone.Named.named(names, at, if quoted { to + 1 } else { to })
+  }
+}
+
+// The day and the time of a change, `,M3.5.0/3`. `end` is -1 if it is none.
+type zone.When { when(day: zone.Day, at: i64, end: i64) }
+
+fn zone.no_day() -> zone.When { zone.When.when(zone.Day.day(0), 0, -1) }
+
+fn zone.day_at(ref s: Str, i: i64) -> zone.When {
+  let b = text.byte_at(s, i);
+  if b == 'M' {
+    let number(month, j) = zone.number(s, i + 1, 2, -1);
+    let number(week, k) = zone.number(s, j + 1, 1, -1);
+    let number(weekday, end) = zone.number(s, k + 1, 1, -1);
+    let good = text.byte_at(s, j) == '.' && text.byte_at(s, k) == '.' && 1 <= month && month <= 12
+      && 1 <= week && week <= 5 && 0 <= weekday && weekday <= 6;
+    if good {
+      zone.When.when(zone.Day.week(month, week, weekday), 7200, end)
+    } else {
+      zone.no_day()
+    }
+  } else {
+    let number(n, end) = zone.number(s, if b == 'J' { i + 1 } else { i }, 3, -1);
+    if b == 'J' && 1 <= n && n <= 365 {
+      zone.When.when(zone.Day.julian(n), 7200, end)
+    } else if b != 'J' && 0 <= n && n <= 365 {
+      zone.When.when(zone.Day.day(n), 7200, end)
+    } else {
+      zone.no_day()
+    }
+  }
+}
+
+fn zone.when(ref s: Str, i: i64) -> zone.When {
+  if text.byte_at(s, i) == ',' {
+    let when(day, at, end) = zone.day_at(s, i + 1);
+    if 0 <= end && text.byte_at(s, end) == '/' {
+      let number(at, end) = zone.clock(s, end + 1);
+      zone.When.when(day, at, end)
+    } else {
+      zone.When.when(day, at, end)
+    }
+  } else {
+    zone.no_day()
+  }
+}
+
+type zone.Ruled : Own { ruled(names: Str, rule: zone.Rule, good: Bool) }
+
+fn zone.unruled(names: Str) -> zone.Ruled { zone.Ruled.ruled(names, zone.Rule.none, false) }
+
+// The rule in the part of `s` from the summer time on, which begins at `i`.
+fn zone.summer(ref s: Str, i: i64, names: Str, standard: zone.Kind) -> zone.Ruled {
+  let named(names, at, i) = zone.name(s, i, names);
+  if i < 0 {
+    zone.unruled(names)
+  } else {
+    let b = text.byte_at(s, i);
+    // Without an offset it is an hour more.
+    let number(west, i) = if b == ',' || b < 0 {
+      zone.Number.number(-standard.offset - 3600, i)
+    } else {
+      zone.clock(s, i)
+    };
+    let kind = zone.Kind.kind(-west, true, at);
+    if i < 0 {
+      zone.unruled(names)
+    } else if i == Str.len(s) {
+      // Without days: those of the United States, as everywhere.
+      zone.Ruled.ruled(
+        names,
+        zone.Rule.changes(
+          standard, kind, zone.Day.week(3, 2, 0), 7200, zone.Day.week(11, 1, 0), 7200
+        ),
+        true
+      )
+    } else {
+      let when(start, start_at, i) = zone.when(s, i);
+      let when(end, end_at, i) = if 0 <= i { zone.when(s, i) } else { zone.no_day() };
+      if i == Str.len(s) {
+        zone.Ruled.ruled(
+          names, zone.Rule.changes(standard, kind, start, start_at, end, end_at), true
+        )
+      } else {
+        zone.unruled(names)
+      }
+    }
+  }
+}
+
+// The rule in all of `s`, `CET-1CEST,M3.5.0,M10.5.0/3`. Its names are put behind `names`.
+fn zone.rule_of(ref s: Str, names: Str) -> zone.Ruled {
+  let named(names, at, i) = zone.name(s, 0, names);
+  let number(west, i) = if 0 <= i { zone.clock(s, i) } else { zone.Number.number(0, -1) };
+  let standard = zone.Kind.kind(-west, false, at);
+  if i < 0 {
+    zone.unruled(names)
+  } else if i == Str.len(s) {
+    zone.Ruled.ruled(names, zone.Rule.always(standard), true)
+  } else {
+    zone.summer(s, i, names, standard)
+  }
+}
+
+// A zone from a rule of POSIX, as the variable `TZ` has it: `CET-1CEST,M3.5.0,M10.5.0/3`, `<+03>-3`. The rule holds at all times.
+fn zone.posix(ref rule: Str) -> zone.Opened {
+  let ruled(names, r, good) = zone.rule_of(rule, "");
+  if good {
+    let kind = match r {
+      always(kind) => kind,
+      changes(standard, _, _, _, _, _) => standard,
+      none => zone.no_kind(),
+    };
+    zone.Opened.ok(
+      zone.Zone.zone(
+        Str.clone(rule), vec.new(), vec.new(), vec.push(vec.new(zone.Kind), kind), names, r,
+        -9223372036854775808
+      ),
+    )
+  } else {
+    let _ = Str.drop(names);
+    zone.Opened.broken
+  }
+}
+
+// ----- Reading files -----
+
+// The number in the `n` bytes of `s` at `i`, the highest first; with a sign if there are eight.
+fn zone.word(ref s: Str, i: i64, n: i64) -> i64 decreases n {
+  if 0 < n {
+    i64.or(i64.shl(zone.word(s, i, n - 1), 8), i64.and(text.byte_at(s, i + n - 1), 255))
+  } else {
+    0
+  }
+}
+
+// The numbers at the head of a part of the file: how many offsets of either kind, leap seconds, changes, kinds and bytes of names
+// it has. `size` is that of a time.
+type zone.Head {
+  head(at: i64, size: i64, marks: i64, leaps: i64, times: i64, kinds: i64, names: i64),
+}
+
+fn zone.head(ref s: Str, i: i64, size: i64) -> zone.Head {
+  let n = fn(k: i64) => zone.word(s, i + 20 + 4 * k, 4);
+  zone.Head.head(i + 44, size, n(0) + n(1), n(2), n(3), n(4), n(5))
+}
+
+// Whether what follows the times is a line of its own: `\n`, the rule, and `\n` as the last byte. A file that was cut off has no such end.
+fn zone.has_foot(ref s: Str, at: i64) -> Bool {
+  let last = Str.len(s) - 1;
+  at < last && text.byte_at(s, at) == '\n' && text.byte_at(s, last) == '\n'
+}
+
+fn zone.is_head(ref s: Str, i: i64) -> Bool {
+  text.matches_at(s, "TZif", i) && i + 44 <= Str.len(s)
+}
+
+// Where the part ends.
+fn zone.end(h: zone.Head) -> i64 {
+  h.at + h.times * (h.size + 1) + h.kinds * 6 + h.names + h.leaps * (h.size + 4) + h.marks
+}
+
+fn zone.read_times(ref s: Str, h: zone.Head, n: i64, v: vec.Vec(i64)) -> vec.Vec(i64) decreases n {
+  if 0 < n {
+    let x = zone.word(s, h.at + (h.times - n) * h.size, h.size);
+    let x = if h.size == 4 && 2147483648 <= x { x - 4294967296 } else { x };
+    zone.read_times(s, h, n - 1, vec.push(v, x))
+  } else {
+    v
+  }
+}
+
+fn zone.read_to(ref s: Str, at: i64, n: i64, v: vec.Vec(i64)) -> vec.Vec(i64) decreases n {
+  if 0 < n { zone.read_to(s, at + 1, n - 1, vec.push(v, text.byte_at(s, at))) } else { v }
+}
+
+fn zone.read_kinds(ref s: Str, at: i64, n: i64, v: vec.Vec(zone.Kind)) -> vec.Vec(zone.Kind)
+  decreases n {
+  if 0 < n {
+    let x = zone.word(s, at, 4);
+    let k = zone.Kind.kind(
+      if 2147483648 <= x { x - 4294967296 } else { x }, text.byte_at(s, at + 4) == 1,
+      text.byte_at(s, at + 5)
+    );
+    zone.read_kinds(s, at + 6, n - 1, vec.push(v, k))
+  } else {
+    v
+  }
+}
+
+fn zone.in_order(ref v: vec.Vec(i64), i: i64) -> Bool where 1 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { v[i - 1] < v[i] && zone.in_order(v, i + 1) } else { true }
+}
+
+fn zone.all_below(ref v: vec.Vec(i64), n: i64, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { v[i] < n && zone.all_below(v, n, i + 1) } else { true }
+}
+
+fn zone.kinds_good(ref v: vec.Vec(zone.Kind), names: i64, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let k = v[i];
+    -93600 < k.offset && k.offset < 93600 && k.name < names && zone.kinds_good(v, names, i + 1)
+  } else {
+    true
+  }
+}
+
+// The zone in the bytes of a file. Files that count leap seconds (`right/`) are refused: `i64` seconds here are those of POSIX.
+fn zone.of_file(ref s: Str, name: Str) -> zone.Opened {
+  let first = zone.head(s, 0, 4);
+  let good = zone.is_head(s, 0);
+  let new = good && 50 <= text.byte_at(s, 4);
+  let second = zone.end(first);
+  let h = if new { zone.head(s, second, 8) } else { first };
+  let end = zone.end(h);
+  if !good || (new && !zone.is_head(s, second)) || Str.len(s) < end || h.leaps != 0 || h.kinds < 1 {
+    let _ = Str.drop(name);
+    zone.Opened.broken
+  } else {
+    let to = h.at + h.times * h.size;
+    let kinds = to + h.times;
+    let names = kinds + h.kinds * 6;
+    let times = zone.read_times(s, h, h.times, vec.new());
+    let to = zone.read_to(s, to, h.times, vec.new());
+    let kinds = zone.read_kinds(s, kinds, h.kinds, vec.new());
+    let foot = text.slice(s, end + 1, Str.len(s) - 1);
+    let names = text.slice(s, names, names + h.names);
+    let good = zone.in_order(times, 1) && zone.all_below(to, h.kinds, 0)
+      && zone.kinds_good(kinds, h.names, 0) && (!new || zone.has_foot(s, end));
+    let ruled(names, rule, ruled) = if new && 0 < Str.len(foot) {
+      zone.rule_of(foot, names)
+    } else {
+      zone.Ruled.ruled(names, zone.Rule.none, true)
+    };
+    let _ = Str.drop(foot);
+    let z = zone.Zone.zone(name, times, to, kinds, names, rule, -9223372036854775808);
+    if good && ruled {
+      zone.Opened.ok(z)
+    } else {
+      let _ = zone.free(z);
+      zone.Opened.broken
+    }
+  }
+}
+
+// ----- Opening -----
+
+// Whether a name can be that of a file below the directory of the zones: letters, digits, `_`, `+` and `-`, with a `/` between
+// parts, none of which begins with something else than a letter.
+fn zone.is_name(ref s: Str, i: i64, begins: Bool) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    let l = text.lower_byte(b);
+    if 97 <= l && l < 123 {
+      zone.is_name(s, i + 1, false)
+    } else if begins {
+      false
+    } else {
+      (b == '/' || b == '_' || b == '+' || b == '-' || text.is_digit(b))
+        && zone.is_name(s, i + 1, b == '/')
+    }
+  } else {
+    !begins
+  }
+}
+
+// The zone by the rules of today that are in the compiler, without looking at a file.
+proc zone.of_today(ref name: Str) -> zone.Opened {
+  match zones.find(name) {
+    none => zone.Opened.missing,
+    some(rule) => {
+      // The days before the space are those from which on the rule is right.
+      let at = option.or(text.find_byte(rule, ' ', 0), 0);
+      let days = text.slice(rule, 0, at);
+      let since = option.or(text.parse_i64(days), 0);
+      let tail = text.slice(rule, at + 1, Str.len(rule));
+      let r = zone.posix(tail);
+      Str.drop(days);
+      Str.drop(tail);
+      Str.drop(rule);
+      match r {
+        ok(z) => {
+          let zone(old, times, to, kinds, names, rule, _) = z;
+          Str.drop(old);
+          zone.Opened.ok(
+            zone.Zone.zone(Str.clone(name), times, to, kinds, names, rule, since * 86400)
+          )
+        },
+        missing => zone.Opened.missing,
+        broken => zone.Opened.broken,
+      }
+    },
+  }
+}
+
+// The zone whose file the system does not have by this name. Not every system has files for old names such as `US/Eastern`; then it is the file of
+// the zone that they stand for.
+proc zone.by_link(ref name: Str) -> zone.Opened {
+  match zones.link(name) {
+    none => zone.of_today(name),
+    some(real) => {
+      let path = $"/usr/share/zoneinfo/{real}";
+      let r = fs.read(path);
+      Str.drop(path);
+      Str.drop(real);
+      match r {
+        ok(s) => {
+          let z = zone.of_file(s, Str.clone(name));
+          Str.drop(s);
+          z
+        },
+        error(_) => zone.of_today(name),
+      }
+    },
+  }
+}
+
+// The zone with a name of the time zone database, such as `Europe/Berlin` or `UTC`.
+proc zone.open(ref name: Str) -> zone.Opened {
+  if zone.is_name(name, 0, true) {
+    let path = $"/usr/share/zoneinfo/{name}";
+    let r = fs.read(path);
+    Str.drop(path);
+    match r {
+      ok(s) => {
+        let z = zone.of_file(s, Str.clone(name));
+        Str.drop(s);
+        z
+      },
+      error(_) => zone.by_link(name),
+    }
+  } else {
+    zone.Opened.missing
+  }
+}
+
+proc zone.of_path(ref path: Str) -> zone.Opened {
+  match fs.read(path) {
+    ok(s) => {
+      let z = zone.of_file(s, "local");
+      Str.drop(s);
+      z
+    },
+    error(_) => zone.Opened.missing,
+  }
+}
+
+// What the variable `TZ` names: a zone, a file or a rule.
+proc zone.named(ref s: Str) -> zone.Opened {
+  let name = text.slice(s, if text.byte_at(s, 0) == ':' { 1 } else { 0 }, Str.len(s));
+  let r = if text.byte_at(name, 0) == '/' {
+    zone.of_path(name)
+  } else {
+    match zone.open(name) {
+      ok(z) => zone.Opened.ok(z),
+      _ => zone.posix(name),
+    }
+  };
+  Str.drop(name);
+  r
+}
+
+fn zone.utc() -> zone.Zone {
+  zone.Zone.zone(
+    "UTC", vec.new(), vec.new(), vec.push(vec.new(zone.Kind), zone.no_kind()), "UTC\0",
+    zone.Rule.none, -9223372036854775808
+  )
+}
+
+// The zone of this machine: that of the variable `TZ`, or of `/etc/localtime`; UTC if neither says one.
+proc zone.local() -> zone.Zone {
+  let r = match env.var("TZ") {
+    value(s) => {
+      let r = if Str.len(s) == 0 { zone.posix("UTC0") } else { zone.named(s) };
+      Str.drop(s);
+      r
+    },
+    _ => zone.of_path("/etc/localtime"),
+  };
+  match r {
+    ok(z) => z,
+    _ => zone.utc(),
+  }
+}

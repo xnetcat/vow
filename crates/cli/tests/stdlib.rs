@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json }
+modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -93,12 +93,38 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode }
 
-/// Every function of these modules that docs/LIBRARY.md names is declared.
+/// Compares `std/NAME.vow` with Python and what it has in its own library: `ci/data_test.py` makes the inputs and knows the answers.
+fn agrees_with_python(name: &str) {
+    let dir = TempDir::new(&format!("python-{name}"));
+    let program = dir.path("peer");
+    let source = root().join(format!("crates/cli/tests/std/peer/{name}.vow"));
+    let built = vow(&["build", s(&source), "--target", native(), "-o", s(&program)]);
+    assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
+    let out = run_cmd(Command::new("python3").arg(root().join("ci/data_test.py")).arg(name).arg(&program), Duration::from_secs(300));
+    assert_eq!(out.status, Some(0), "{name}:\n{}{}", out.stdout, out.stderr);
+    for why in out.stdout.lines().filter_map(|l| l.strip_prefix("left out: ")) {
+        println!("skipped: {why}");
+    }
+}
+
+macro_rules! pythons {
+    ($($test:ident $name:ident)*) => {$(
+        #[test]
+        fn $test() {
+            agrees_with_python(stringify!($name));
+        }
+    )*};
+}
+
+pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy rrule_like_python rrule grammar_like_python grammar jsonrpc_like_python jsonrpc }
+
+/// Every function of these modules that docs/LIBRARY.md and docs/DATA.md name is declared.
 #[test]
 fn the_library_text_names_what_is_there() {
-    let text = std::fs::read_to_string(root().join("docs/LIBRARY.md")).expect("read");
+    let read = |name: &str| std::fs::read_to_string(root().join(name)).expect("read");
+    let text = read("docs/LIBRARY.md") + &read("docs/DATA.md");
     let mut seen = 0;
     for name in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
         let Some((module, item)) = name.trim_end_matches('.').split_once('.') else { continue };
@@ -113,7 +139,7 @@ fn the_library_text_names_what_is_there() {
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
             })
         });
-        assert!(declared, "docs/LIBRARY.md names `{module}.{item}`, which std/{module}.vow does not declare");
+        assert!(declared, "the documents name `{module}.{item}`, which std/{module}.vow does not declare");
         seen += 1;
     }
     assert!(seen > 20, "{seen} names");

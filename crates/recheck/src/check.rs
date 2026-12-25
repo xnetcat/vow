@@ -373,7 +373,7 @@ impl<'g> Checker<'g> {
                 let Some(g) = self.m.g.get(&**name) else {
                     return err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
                 };
-                if let Kind::Proc { arity } = g.kind {
+                if let Kind::Proc { arity, .. } = g.kind {
                     if mode == Mode::Ghost {
                         return err(E_PROC_IN_GHOST, *span, format!("proc `{name}` in ghost code"));
                     }

@@ -136,23 +136,64 @@ proc test.errors() -> Bool {
 
 // `k` bytes of one kind of white space and `n - k` of another one around every token.
 proc spaced(a: i64, b: i64) -> Bool {
-  everywhere(
-    proc(k: i64, n: i64) => {
-      let gap = three(times(10, 1), times(a, k), times(b, n - k));
-      let s = Str.concat("", gap);
-      let s = Str.concat(Str.concat(s, "["), gap);
-      let s = Str.concat(Str.concat(s, "1"), gap);
-      let s = Str.concat(Str.concat(s, ","), gap);
-      let s = Str.concat(Str.concat(s, "{"), gap);
-      let s = Str.concat(Str.concat(s, "\"x\""), gap);
-      let s = Str.concat(Str.concat(s, ":"), gap);
-      let s = Str.concat(Str.concat(s, "null"), gap);
-      let s = Str.concat(Str.concat(s, "}]"), gap);
-      Str.drop(gap);
-      is(again(s), "[1,{\"x\":null}]")
-    },
-  )
+  everywhere(proc(k: i64, n: i64) => {
+    let gap = three(times(10, 1), times(a, k), times(b, n - k));
+    let s = Str.concat("", gap);
+    let s = Str.concat(Str.concat(s, "["), gap);
+    let s = Str.concat(Str.concat(s, "1"), gap);
+    let s = Str.concat(Str.concat(s, ","), gap);
+    let s = Str.concat(Str.concat(s, "{"), gap);
+    let s = Str.concat(Str.concat(s, "\"x\""), gap);
+    let s = Str.concat(Str.concat(s, ":"), gap);
+    let s = Str.concat(Str.concat(s, "null"), gap);
+    let s = Str.concat(Str.concat(s, "}]"), gap);
+    Str.drop(gap);
+    is(again(s), "[1,{\"x\":null}]")
+  })
 }
 proc test.white_space() -> Bool {
   spaced(' ', 9) && spaced(9, 13) && spaced(13, 10) && spaced(10, ' ')
+}
+
+// `s` read and written again, alone and as the last of a list, where the text ends right behind it and where it does not.
+proc number(s: Str, want: Str) -> Bool {
+  let many = is(
+    again(three("[", Str.clone(s), ", 12345678901234567]")),
+    three("[", Str.clone(want), ",12345678901234567]")
+  );
+  is(again(s), want) && many
+}
+
+// Digits are read once, eight at a time after the point, and what is whole and fits stays whole.
+proc test.numbers() -> Bool {
+  number("0", "0") && number("-0", "-0.0") && number("-0.0", "-0.0") && number("7", "7")
+    && number("-120", "-120") && number("999999999999999999", "999999999999999999")
+    && number("9223372036854775807", "9223372036854775807")
+    && number("-9223372036854775808", "-9223372036854775808")
+    && number("9223372036854775808", "9.223372036854776e18")
+    && number("100000000000000000000", "1.0e20") && number("0.12345678", "0.12345678")
+    && number("0.00000000000000012345678901234", "1.2345678901234e-16")
+    && number("1.234567890123456789012345678901", "1.2345678901234567")
+    && number("65.613616999999977", "65.61361699999998") && number("1e5", "100000.0")
+    && number("-1.5E+3", "-1500.0") && number("2.5e-3", "0.0025") && number("0e999999999999", "0.0")
+    && number("1.0000000000000000000000000000000000000001e0", "1.0")
+}
+
+proc right(n: i64) -> Bool { is(std.push_i64("", n), Str.from_i64(n)) }
+
+// Every power of ten, the numbers next to it and their negatives have the text that `Str.from_i64` makes.
+proc test.whole_numbers_are_written_right() -> Bool {
+  right(-9223372036854775808) && right(9223372036854775807) && right(0)
+    && loop (k: i64 = 0, p: i64 = 1) -> Bool {
+      if k < 19 {
+        if right(p - 1) && right(p) && right(p + 1) && right(1 - p) && right(-p)
+          && right(p + i64.div(p, 3)) {
+          continue(k + 1, p * 10)
+        } else {
+          break(false)
+        }
+      } else {
+        break(true)
+      }
+    }
 }

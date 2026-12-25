@@ -1,0 +1,385 @@
+// The tables of `std/unicode.vow`: what Unicode 17.0.0 says of each character.
+// Written by `ci/unicode_tables.py` from `ci/unicode_tables.vow` and the Unicode Character Database; do not change it by hand.
+//
+// The data comes under this licence:
+//
+// UNICODE LICENSE V3
+//
+// COPYRIGHT AND PERMISSION NOTICE
+//
+// Copyright © 1991-2026 Unicode, Inc.
+//
+// NOTICE TO USER: Carefully read the following legal agreement. BY
+// DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+// SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+// TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+// DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of data files and any associated documentation (the "Data Files") or
+// software and any associated documentation (the "Software") to deal in the
+// Data Files or Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, and/or sell
+// copies of the Data Files or Software, and to permit persons to whom the
+// Data Files or Software are furnished to do so, provided that either (a)
+// this copyright and permission notice appear with all copies of the Data
+// Files or Software, or (b) this copyright and permission notice appear in
+// associated Documentation.
+//
+// THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+// KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+// THIRD PARTY RIGHTS.
+//
+// IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+// BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+// OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+// WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+// ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+// FILES OR SOFTWARE.
+//
+// Except as contained in this notice, the name of a copyright holder shall
+// not be used in advertising or otherwise to promote the sale, use or other
+// dealings in these Data Files or Software without prior written
+// authorization of the copyright holder.
+
+import "std/option.vow";
+import "std/text.vow";
+
+// A table is a text of records of the same size, in the order of the characters that they begin with. Numbers are written with 91 digits,
+// the characters from `#` to `~` without the backslash, and keep their order when they are compared as texts.
+
+fn unitables.digit(b: i64) -> i64 { if b < 92 { b - 35 } else { b - 36 } }
+
+// The number in the `n` digits at `i`; those behind the end count as if they were some digit.
+fn unitables.number(ref s: Str, i: i64, n: i64, x: i64) -> i64 decreases n {
+  if 0 < n {
+    unitables.number(s, i + 1, n - 1, x * 91 + unitables.digit(text.byte_at(s, i)))
+  } else {
+    x
+  }
+}
+
+// The characters from 0xe0000 on stand right behind 0x3ffff.
+fn unitables.squeezed(c: i64) -> i64 { if c < 917504 { c } else { c - 655360 } }
+
+fn unitables.letter(d: i64) -> i64 { if d < 57 { d + 35 } else { d + 36 } }
+
+// The three digits of a character as one number, as they are compared.
+fn unitables.key(c: i64) -> i64 {
+  let x = unitables.squeezed(c);
+  let top = i64.div(x, 8281);
+  let rest = x - top * 8281;
+  let mid = i64.div(rest, 91);
+  i64.shl(unitables.letter(top), 16) + i64.shl(unitables.letter(mid), 8)
+    + unitables.letter(rest - mid * 91)
+}
+
+fn unitables.room(n: i64, size: i64) -> 0 <= n * size && n * size <= 1200000
+  where 0 <= n, n <= 100000, 3 <= size, size <= 12 {
+  auto
+}
+
+// The last of the records `lo` up to and without `hi`, each of `size` digits, that begins with a character not above that of
+// `key`; or `lo`.
+fn unitables.last(ref s: Str, size: i64, key: i64, lo: i64, hi: i64) -> i64
+  where 0 <= lo, 0 <= hi, hi <= 100000, 3 <= size, size <= 12,
+    hi * size <= Str.len(s) decreases hi - lo {
+  if 1 < hi - lo {
+    let mid = i64.shr_u(lo + hi, 1);
+    ghost let _ = unitables.room(hi - mid - 1, size);
+    ghost let _ = unitables.room(mid, size);
+    let at = mid * size;
+    let k = i64.shl(s[at], 16) + i64.shl(s[at + 1], 8) + s[at + 2];
+    if key < k {
+      unitables.last(s, size, key, lo, mid)
+    } else {
+      unitables.last(s, size, key, mid, hi)
+    }
+  } else {
+    lo
+  }
+}
+
+// The place of the record for `c`: the last one that begins with a character not above it. The first record begins with 0, or it is not known whether
+// this one begins above.
+fn unitables.record(ref s: Str, size: i64, c: i64) -> i64 {
+  let n = if 0 < size { i64.div(Str.len(s), size) } else { 0 };
+  if n <= 100000 && 3 <= size && size <= 12 {
+    unitables.last(s, size, unitables.key(c), 0, n) * size
+  } else {
+    0
+  }
+}
+
+// ----- Kinds -----
+
+// Where the runs begin that hold the characters from `b << 8` on.
+fn unitables.index(b: i64) -> i64 {
+  unitables.number(
+    "###m$<$S$y%&%F%l&(&D'/'}(v)h*H*s+C+s+v,4,E,F,F,T,|-4-P-t.J.o.v.y/k0T1A1B1[1f1r2d3S3T3v3w4*4A4a5;5>5s6$6668686868686868686868686868686868686868686868686868686:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6:6;6=6=6=6=6D6D6[6{7C7j8@8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8g8g8g8g8g8g8g8g8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8h8i8i8m9'9'939q:U:d:u:};5;@;W;W;d;~<2<S<c<j<{=1=C=d>2>R?>?`?n@/@?@M@vA4ABA^B)B/BHBHBHBHBJBNBOBOBOBOBOBOBOBOBOBOBSBSBSBSBSBYBYBYBYBYBYBYBYBYBYBYBYBYBYBYB[B[B[B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B]B^BcBcBcBcBcBcBdBdBdBtC'C'C0C;CMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCMCOCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCRCYCZCfCgCgCgCgCgCgCgCgCgChCtCtCtCtCtCtCtCtCtCtCtCtCtCtCtCuCyCyD$D*D,D;DCDGDkE1EGE`E`EaEnEnEnEnEoEuF'F0F9F9F>FEFSF]FbFkFkFkFqFvG^G_GnH#H4HBHDHoI%I+I;IAISIYIYIYIYI[",
+    2 * b, 2, 0
+  )
+}
+
+fn unitables.run_from(ref s: Str, c: i64, lo: i64, hi: i64) -> i64 {
+  let n = i64.div(Str.len(s), 4);
+  let lo = if lo < 0 { 0 } else { lo };
+  let hi = if n < hi { n } else if hi < 0 { 0 } else { hi };
+  if n <= 100000 {
+    let at = 4 * unitables.last(s, 4, unitables.key(c), lo, hi);
+    i64.shl(unitables.number(s, at, 3, 0), 7) + unitables.digit(text.byte_at(s, at + 3))
+  } else {
+    0
+  }
+}
+
+// The kind of `c` in the lowest seven bits, and above them the first character of the run of its kind.
+fn unitables.run(c: i64) -> i64 {
+  let b = i64.shr_u(c, 8);
+  let lo = if b < 512 { unitables.index(b) } else { 0 };
+  let hi = if b < 512 { unitables.index(b + 1) + 1 } else { 100000 };
+  unitables.run_from(
+    "###T##-s##.Z##0c##1T##CK##D'##Er##F'##G8##H'##Jm##K,##L-##M'##N1##O@##P<##QP##R'##S/##^F##_@##`1##c'##e+#$#,#$$'#$%-#$&9#$'N#$(9#$)*#$C,#$D1#$E-#$F1#$GT#$MZ#$NT#$i^#$j'#$k8#$o&#$p'#$q9#$r)#$s$#$tA#$u1#$v=#$w)#$x9#$y&#$z1#${0#$}9#$~*#%#'#%$F#%%?#%&0#%'$#%(G#%)0#%,'#%-+#%D1#%E+#%K.#%M*#%e1#%f*#%m.#&J4#&[.#'04#'6*#'74#'9.#'>4#'A+#'B4#'D.#'F+#'H4#'K.#'N+#'O.#'Q*#'R.#'T4#'W.#'_4#'c.#'g4#'j+#'k4#'p.#'r*#'s$#'t.#'v*#'x$#'|+#'}B#'~4#($B#(%.#('B#((4#(9.#(L4#(NB#(O.#(S+#(T.#)5*#):.#)<4#)?.#)A4#)E+#)G.#)Q*#*:$#*<*#*V2#*i?#*m2#*y?#+#9#+)?#++2#+0?#+72#+8?#+92#+:?#+K%#,a.#,e2#,f9#,g.#,i##,k2#,l*#,o@#,p+#,q##,u9#,w+#,xF#,y+#,|##,}+#,~##-#+#-$4#-'+#-7##-8+#-@4#-B*#-d4#-g.#-i+#-j.#-l*#-m.#.**#.-.#.01#.14#.4.#.64#.8+#.j4#.l*#/>.#/b&#/c%#/hQ#/j.#0E4#0S.#1Y##1Z+#2%##2'2#2(U#2+'#2,U#2-F#2.*#2W@#2Xw#2Y##2[&#2^8#2_##2`%#31<#32%#33'#34%#36'#37%#39'#3:%#3;##3CC#3_##3cC#3gU#3hF#3i##3tL#3z1#3}'#4#8#4$@#4&&#4(%#43'#44=#45'#48$#4X2#4Y$#4d%#4y/#5''#5(p#5)@#5*'#5+$#5-%#5.$#66'#67$#68%#6?L#6@&#6A%#6G2#6I%#6K&#6L%#6P$#6R/#6]$#6`&#6b$#6c'#6q##6ry#6s$#6t%#6u$#77%#7R##7T$#8R%#8^$#8_##8m/#8w$#9<%#9E2#9G&#9H'#9I@#9J'#9K2#9L##9N%#9O8#9Q$#9h%#9l2#9m%#9v2#9w%#9z2#9{%#:$##:&'#:5##:6$#:O%#:R##:T'#:U##:V$#:b##:g$#;#9#;$$#;+L#;-##;2%#;;$#;e2#;f%#;~L#<#%#<C(#<D$#<U3#<{%#<|(#<}%#<~$#=#(#=&%#=.(#=2;#=3(#=5$#=6%#==3#=E$#=G%#=I'#=K/#=U'#=V2#=W$#=^3#=f$#=g%#=h(#=j##=k$#=s##=u$#=w##=y$#={3#>3##>43#>;##><3#>=##>@3#>D##>F%#>G$#>H6#>I(#>K%#>O##>Q(#>S##>U(#>W;#>X$#>Y##>b6#>c##>g3#>i##>j3#>k$#>m%#>o##>q/#>{3#>}8#?#0#?)&#?*8#?+$#?,'#?-%#?.##?0%#?2(#?3##?4$#?:##?>$#?@##?B$#?X##?Y$#?a##?b$#?d##?e$#?g##?h$#?j##?l%#?m##?n(#?q%#?s##?w%#?y##?{%#?~##@%%#@&##@-$#@1##@2$#@3##@:/#@D%#@F$#@I%#@J'#@K##@U%#@W(#@X##@Y$#@c##@d$#@g##@h$#@j3#@~##A#3#A*##A+3#A-##A.3#A3##A5%#A6$#A7(#A:%#A?##A@%#AB(#AC##AD(#AF;#AG##AI$#AJ##AY$#A[%#A^##A`/#Aj'#Ak8#Al##As3#At%#Az##A{%#A|(#A~##B#$#B+##B-$#B/##B1$#B33#BG##BH3#BO##BP3#BR##BS3#BX##BZ%#B[$#B]6#B^%#B_(#B`%#Bd##Bf(#Bh##Bj(#Bl;#Bm##Bt%#Bv6#Bw##B{3#B}##B~3#C#$#C%%#C'##C)/#C3&#C43#C50#C;##CE%#CF$#CG##CH$#CN##CQ$#CT##CU$#CY##C]$#C_##C`$#Ca##Cb$#Cd##Cg$#Ci##Cl$#Co##Cr$#C~##D&6#D'(#D(%#D)(#D+##D.(#D1##D2(#D5%#D6##D8$#D9##D?6#D@##DN/#DX0#D[&#Db8#Dc&#Dd##Di%#Dj(#Dm%#Dn$#Dv##Dw$#Dz##D{$#D~3#E6##E73#EG##EI%#EJ$#EK%#EN(#ER##ES%#EV##EW%#EZ;#E[##Ec%#Ee##Ef3#Ei##Ej$#El##En$#Ep%#Er##Et/#E~##F)'#F*0#F1&#F2$#F3%#F4(#F6'#F7$#F?##F@$#FC##FD$#F[##F]$#Fg##Fh$#Fm##Fo%#Fp$#Fq(#Fr%#Fs6#Ft(#Fu6#Fv(#Fx##Fy%#Fz6#F|##F}6#G#%#G%##G,6#G.##G3$#G6##G7$#G9%#G;##G=/#GG##GH$#GJ(#GK##GW%#GY(#G[$#Ge##Gf$#Gi##Gj$#Gm3#H7%#H9$#H:6#H;(#H=%#HA##HB(#HE##HF(#HI;#HJI#HK&#HL##HP$#HS6#HT0#H[$#H_%#Ha##Hc/#Hm0#Hv&#Hw$#H}##H~%#I#(#I%##I&$#I8##I;$#IS##IT$#I^##I_$#I`##Ib$#Ii##Il%#Im##Iq6#Ir(#It%#Iw##Ix%#Iy##Iz(#J%6#J&##J,/#J6##J8(#J:'#J;##JG5#Jx%#Jy5#JzY#J{%#K&##K*8#K+5#K1E#K2%#K:'#K;/#KE'#KG##Km5#Ko##Kp5#Kq##Kr5#Kw##Kx5#L4##L55#L6##L75#LA%#LB5#LCY#LD%#LM5#LN##LP5#LU##LVE#LW##LX%#L`##La/#Lk##Lm5#Lq##M5$#M6&#M9'#MH&#MI'#MJ&#MM%#MO&#MU/#M`0#Mj&#Mk%#Ml&#Mm%#Mn&#Mo%#Mp,#Mq-#Mr,#Ms-#Mt(#Mv$#M~##N#$#NG##NK%#NY(#NZ%#N`'#Na%#Nc$#Nh%#Ns##Nt%#O<##O=&#OE%#OF&#OL##OM&#OO'#OT&#OX'#OZ##P$:#PO>#PQ%#PU(#PV%#P]>#P^;#P_%#P`(#Pb%#Pd:#Pe/#Po'#Pu:#P{(#P}%#Q#:#Q'%#Q*:#Q+>#Q.:#Q0>#Q7:#Q:%#Q>:#QK%#QL>#QM(#QN%#QP>#QV%#QW:#QX>#QY/#Qd>#Qg%#Qh&#Qj+#R4##R5+#R6##R;+#R<##R>*#Rj'#Rk2#Rl*#Ro]#StS#Ta`#U^$#VK##VL$#VP##VR$#VY##VZ$#V[##V]$#Va##Vc$#W0##W1$#W5##W7$#WX##WY$#W^##W`$#Wg##Wh$#Wi##Wj$#Wn##Wp$#X###X$$#X^##X_$#Xc##Xe$#YL##YN%#YQ'#YZ0#Yo##Yr$#Z&&#Z0##Z6+#[1##[3*#[9##[;<#[<$#c+&#c,'#c-$#c>K#c?$#cY,#cZ-#c[##c_$#dN'#dQH#dT$#d]##dd$#dv%#dy6#dz##e'$#e:%#e<6#e='#e?##eH$#eZ%#e]##ei$#ev##ew$#ez##e{%#e}##f-:#fb%#fd(#fe%#fl(#ft%#fu(#fw%#g$;#g%%#g&'#g)E#g*'#g-8#g.5#g/%#g0##g2/#g<##gB0#gL##gR'#gX<#gY'#g^%#ga=#gb%#gc/#gm##gs$#h:2#h;$#hq##hx$#h}%#i#$#iE%#iF$#iG##iL$#j7##jA$#ja##jb%#je(#ji%#jk(#jn##jr(#jt%#ju(#j{%#j~##k&&#k'##k*'#k,/#k65#kT##kV5#k[##kg5#l7##l;5#lU##l[/#lfj#lg##lj&#m0$#mG%#mI(#mK%#mL##mN'#mP:#n*(#n+%#n,(#n-%#n4##n5;#n6>#n7%#n8>#n:%#nB(#nH%#nR##nT%#nU/#n`##nf/#np##nv'#n}E#n~'#o(##o*%#o8Q#o9%#oX##oZ%#og##o{%#p#(#p$$#p*3#p,$#p23#pS%#pT6#pU%#pZ6#p[%#p]6#p^(#pb%#pc6#pd_#pe3#pm##pn'#pp/#pz'#q%&#q/%#q8&#qA'#qD%#qF(#qG3#qf(#qg%#qk(#qm%#qo6#qp;#qq%#qs3#qu/#r#$#r$3#r'$#rO%#rP(#rQ%#rS(#rV%#rW(#rX%#r[6#r^##rf'#rj$#s2(#s:%#sB(#sD%#sF##sI'#sN/#sX##s[$#s_/#si$#t+2#t1'#t3*#t;4#t>##tC+#to##tq+#tt'#t|##u(%#u+'#u,%#u9(#u:%#uA$#uE%#uF$#uL%#uM$#uO(#uP%#uR$#uS##uX*#v)2#vi*#vv2#vw*#w=2#wc%#xG.#z'*#z..#{6*#{=.#{?+#{E4#{G*#{L##{N+#{T##{V*#{^.#{`+#{f4#{h*#{n.#{p+#{v4#{x*#{}##|#+#|)##|+*#|3##|4+#|5##|6+#|7##|8+#|9##|:4#|<*#|B.#|D+#|J4#|L*#|Y##|[*#|dB#|l*#|tB#||*#}(B#}0*#}5##}6*#}7.#}9+#}<B#}=9#}>*#}?9#}B*#}E##}F*#}G.#}I+#}LB#}M9#}P*#}T##}V*#}W.#}Y+#}]##}^9#}a*#}h.#}j+#}n9#}q##}s*#}v##}w*#}x.#}z+#}}B#}~9#~$##~%K#~,^#~-K#~0l#~1i#~2k#~3=#~5<#~;'#~=f#~>g#~?,#~@A#~BG#~C,#~DA#~E'#~IP#~J'#~LF#~Ma#~Ne#~O=#~Tz#~U'#~_A#~`G#~a'#~bX#~c'#~eN#~g'#~jv#~k,#~l-#~m'#~oX#~p'#~x1#~y'#~zN#~{'$#)K$#*=$#/O$#0=$#:0$#;2$#<#$#>0$#D1$#G,$#H-$#I2$#J0$#T1$#W,$#X-$#Y#$#Z2$#h#$#k8$$1#$$?%$$LQ$$P%$$QQ$$T%$$a#$$p&$$r+$$s&$$w+$$x&$$z4$$|+$$}4$%#.$%%+$%&.$%(&$%)+$%*&$%,1$%-+$%2&$%6)$%7&$%8+$%9&$%:+$%;&$%<+$%=&$%>+$%B&$%C.$%E+$%G4$%I$$%Mn$%N&$%P*$%Q.$%S+$%T1$%Y4$%[*$%_&$%`1$%a&$%c*$%d&$%e0$%uH$&<4$&>H$&B0$&C&$&E#$&I1$&MV$&N)$&S1$&U&$&Y1$&Z&$&]1$&^&$&`1$&a&$&c)$&e&$&h1$&i&$',1$'.&$'01$'1&$'21$'3&$'R1$*M&$*U,$*V-$*W,$*X-$*Y&$*h)$*j&$*n1$*p&$*v)$*w,$*x-$*y&$+o1$+p&$,21$,K&$,g)$,h&$,t1$,z&$-%)$-0&$-4)$-7&$-g#$-}&$.,#$.A0$.~&$/<J$/HW$/IJ$/q0$0+&$1{)$1}&$2+)$2,1$2-&$25)$261$27&$2n1$2qV$2u1$2v)$2{&$3()$3)&$3+)$3,&$3.)$30&$32)$33&$37)$38&$3:)$3;&$3<)$3>&$3@)$3A&$3D)$3E&$3H)$3J&$3R)$3U&$3Z)$3[&$3])$3^&$3c)$3o&$3z)$3|&$3~)$4#&$4$)$4&&$4')$4(&$4.1$4/&$4:)$4;&$4=)$4?&$4Q)$4W&$4X)$4Y&$4Z)$4]&$4`)$4b&$4g)$4h&$4j)$4l&$4p)$4r&$4})$5#&$5()$5*&$5,)$5-&$52)$54&$55)$56&$57)$59&$5M)$5O&$5T)$5Z&$5[)$5`&$5b)$5c&$5g)$5h&$5j)$5k&$5m)$5s&$5t)$5u&$5w)$5x&$5y)$5z&$5{)$5|&$6&)$6'&$6*)$6+&$61)$62&$6<)$6>&$6M)$6N&$6P)$6Q&$6U)$6V&$6W)$6X&$6])$6`&$6a)$6b&$6m)$6o&$6r,$6s-$6t,$6u-$6v,$6w-$6x,$6y-$6z,$6{-$6|,$6}-$6~,$7#-$7$0$7B&$7C)$7F&$7O)$7P&$7_)$7`&$7n)$7o1$7t,$7u-$7v1$89,$8:-$8;,$8<-$8=,$8>-$8?,$8@-$8A,$8B-$8C1$8S&$;B1$;wV$;y1$<k,$<l-$<m,$<n-$<o,$<p-$<q,$<r-$<s,$<t-$<u,$<v-$<w,$<x-$<y,$<z-$<{,$<|-$<},$<~-$=#,$=$-$=%1$=e,$=f-$=g,$=h-$=i1$>-,$>.-$>/1$@|&$A%)$A(&$A;)$A=&$AP1$Af&$Ah1$An&$Aq)$Ar&$Av)$Aw&$B9#$B;&$Ck+$D>4$D@*$Do.$Ds+$Dt.$Dv4$D~+$E$.$E(4$E+*$E02$E2+$E4.$F=*$F>&$FD4$FH%$FK.$FM#$FR'$FV0$FW'$FY*$G$#$G%*$G&#$G+*$G,#$G.$$Gg#$Gn2$Go'$Gp#$G~%$H#$$H:#$HC$$HJ#$HK$$HR#$HS$$HZ#$H[$$Hc#$Hd$$Hk#$Hl$$Hs#$Ht$$H{#$H|$$I'#$I(%$IH'$IJA$IKG$ILA$IMG$IN'$IQA$IRG$IS'$ITA$IUG$IV'$I`<$Ia'$Ic<$Id'$IeA$IfG$Ig'$IiA$IjG$Ik,$Il-$Im,$In-$Io,$Ip-$Iq,$Ir-$Is'$Ix2$Iy'$J'<$J)'$J-<$J.'$J/,$J0'$J=&$J?'$JB,$JC-$JD,$JE-$JF,$JG-$JH,$JI-$JJ<$JK#$Jn&$K,#$K-&$L+#$L7&$NW#$Nr&$O&K$O''$O*&$O+2$O,5$O-R$O.,$O/-$O0,$O1-$O2,$O3-$O4,$O5-$O6,$O7-$O8&$O:,$O;-$O<,$O=-$O>,$O?-$O@,$OA-$OB<$OC,$OD-$OF&$OGR$OP%$OT6$OVo$OWM$O]&$O_R$Ob2$Oc$$OdX$Oe&$Og#$Oh5$Pc#$Pe%$Pgt$PiE$Pk5$Plq$PmD$Ql'$QmM$QpD$Qq#$Qv$$RE#$RF$$SI#$SJ&$SL0$SP&$SZ$$S{&$TE#$TN&$TOD$T`&$U##$U$0$U.&$UL0$UT&$UU0$Ue&$V)0$V3&$V@)$VA&$VB)$VC&$VZ0$Vj&$Vz[$WM&$WN[$XK&$Z=5%Gf&%HJ5'z-$'zB2'zC$(*w#(*z&(+U#(+_$(,+2(,1'(,3$(/.2(//'(/2$(/B/(/L$(/N#(/c.(05$(06%(07Q(0:'(0;%(0E'(0F2(0G.(0d2(0f%(0h$(1RH(1]%(1_'(1e#(1m9(1u?(2(2(21?(23.(2A*(2B.(3&2(3'*(3.4(34.(3>2(3??(3A4(3E$(3F.(3J*(3K.(3b+(3e.(3h+(3k.(3|+(3~4(4'.(48#(4L2(4P4(4R$(4S2(4U*(4V$(4^%(4_$(4b%(4c$(4g%(4h$(5#((5%%(5'((5(&(5,%(5-#(500(56&(588(59&(5:#(5@$(5u'(5y#(6%((6'$(6Y((6j%(6l#(6t'(6v/(7$#(7*%(7<$(7B'(7E$(7F'(7G$(7I%(7J/(7T$(7q%(7y'(7{$(86%(8A((8B6(8C#(8N'(8O](8m#(8p%(8s((8t$(8y3(8|$(9#3(9G%(9H((9J%(9N((9P%(9R((9T_(9U'(9c#(9d2(9e/(9o#(9s'(9u:(9z%(9{E(9|:(:)/(:3:(:8#(:9$(:c%(:i((:k%(:m((:o%(:q#(:z$(:}%(:~$(;*%(;+((;,#(;./(;8#(;:'(;>:(;NE(;O:(;R5(;U&(;X:(;Y>(;Z%(;[>(;]:(;_5(<3%(<45(<5%(<85(<:%(<<5(<A%(<C5(<D%(<E5(<F#(<_5(<aE(<b'(<d3(<o((<p%(<r((<t'(<v$(<w2(<y((<z;(<{#(=)$(=/#(=1$(=7#(=9$(=?#(=H$(=O#(=P$(=W#(=X*(>(?(>)2(>-*(>62(>79(>9#(>=*(?23(?M$(?U((?W%(?X((?Z%(?[((?^'(?_((?`%(?a#(?c/(?m#(?s$)`^#)`jS)a%#)a)`)aZ#)a_d)x1h*cO5*gQ#*gS5*hc#*i-**i4#*i@**iE#*iJC*iK%*iLC*iV1*iWC*ie#*ifC*ik#*ilC*im#*inC*ip#*iqC*is#*itC*i~$*k)9*k:&*kJ$*oI-*oJ,*oK&*o[$*p@&*pB$*py&*q%#*qE$*qQ8*qR&*qU%*qf'*qiF*qj'*qm,*qn-*qo'*qp#*qv%*r*'*r+<*r-N*r/,*r0-*r1,*r2-*r3,*r4-*r5,*r6-*r7,*r8-*r9,*r:-*r;,*r<-*r=,*r>-*r?'*rA,*rB-*rC'*rGN*rJ@*rK'*rLP*rM#*rN@*rOF*rP'*rR<*rS,*rT-*rU,*rV-*rW,*rX-*rY'*r]1*r^<*r_1*rb#*rc'*rd8*re'*rg#*rk$*rp#*rq$*tA#*tC=*tD#*tE'*tH8*tI'*tKP*tL,*tM-*tN'*tO1*tP@*tQ<*tRP*tS'*tT/*t_F*t`@*ta1*td'*tf+*u$,*u%'*u&-*u'9*u(N*u)9*u***uD,*uE1*uF-*uG1*uH,*uI-*uJ'*uK,*uL-*uM'*uOD*uYM*uZD*v,x*v.$*vM#*vP$*vV#*vX$*v_#*va$*vg#*vi$*vl#*vo8*vq1*vr9*vs&*vt8*vv#*vw&*vx1*v|&*v~#*w#O*w,=*w/&*w1#*w3$*w?#*w@$*wZ#*w[$*wo#*wp$*wr#*ws$*x&#*x($*x6#*xX$*yy#*y~'*z%#*z)0*zV#*zY&*zcH*{<0*{@&*{Q0*{S&*{V#*{W&*{e#*{h&*{i#*|<&*|j%*|k#*~6$*~S#*~V$+#,#+#;%+#<0+#W#+#[$+#|0+$$#+$-$+$AH+$B$+$JH+$K#+$P$+$w%+$|#+%%$+%C#+%D'+%E$+%j#+%n$+%v'+%wH+%|#+&J++&r4+&t*+'?$+(2#+(4/+(>#+(D++(i#+(m*+)5#+)9$+)b#+)j$+*B#+*M'+*N++*Y#+*Z++*j#+*k++*r#+*s++*u#+*v*++%#++&*++5#++6*++=#++>*++@#++C$++x#+,($+/N#+/W$+/n#+/x$+0$#+0<2+0B#+0C2+0n#+0o2+0x#+1b$+1h#+1j$+1k#+1l$+2<#+2=$+2?#+2B$+2C#+2E$+2]#+2^'+2_0+2g$+2~&+3$0+3+$+3J#+3R0+3[#+40$+4C#+4D$+4F#+4K0+4P$+4g0+4m#+4p'+4q$+5/#+54'+55$+5O#+5v$+6R#+6V0+6X$+6Z0+6k#+6m0+7?3+7@%+7C#+7D%+7F#+7K%+7O3+7S#+7T3+7W#+7X3+7v#+7x%+7{#+8#;+8$0+8-#+84'+8=#+8D$+8b0+8d'+8e$+9&0+9)#+9I$+9Q&+9R$+9o%+9q#+9u0+9z'+:%#+:.$+:e#+:h'+:o$+;)#+;+0+;3$+;F#+;K0+;S$+;f#+;m'+;q#+;}0+<(#+<y$+=g#+>B++>v#+?'*+?Z#+?b0+?h$+@0%+@4#+@</+@F#+@L/+@V$+@Z2+@[$+@]++@s#+@v%+@{<+@|2+@}*+A7#+A?1+AA#+C[0+C{#+C|$+DJ#+DK%+DM<+DN#+DP$+DR#+Dc$+Df2+Dg$+Di#+Dq'+Dr&+Dz#+E?%+EE$+Ec0+Em$+En#+Ev$+F0%+F;0+F?'+FD#+FZ$+Fm%+Fq'+Fu#+G?$+GT0+G[#+Gp$+H+#+H4(+H5%+H6(+H7$+Hm%+H|'+I'#+I+0+I?/+II%+IJ$+IL%+IN$+IO#+IX%+I[(+I]$+J.(+J1%+J5(+J7%+J9'+J;L+J<'+J@%+JA#+JKL+JL#+JN$+Jh#+Jo/+Jy#+K#%+K&3+KJ%+KO(+KP%+KV;+KW%+KX#+KY/+Kd'+Kh3+Ki(+Kk3+Kl#+Kt$+L;%+L<'+L>$+L?#+LH%+LJ(+LK$+L|(+M#%+M,(+M-6+M.$+M/I+M1$+M2'+M6%+M:'+M;(+M<%+M=/+MG$+MH'+MI$+MJ'+MM#+MN0+Mc#+Mn$+N$#+N%$+N>(+NA%+ND(+NF%+NG6+NH%+NJ'+NP%+NQ$+NS%+NT#+O7$+O>#+O?$+O@#+OA$+OE#+OF$+OU#+OV$+Oa'+Ob#+Oh$+P;%+P<(+P?%+PG#+PL/+PV#+P]%+P_(+Pa#+Pb$+Pj#+Pl$+Pn#+Pp$+Q*#+Q+$+Q2#+Q3$+Q5#+Q6$+Q;#+Q<%+Q>$+Q?6+Q@(+QA%+QB(+QF#+QH(+QJ#+QL(+QN6+QO#+QQ$+QR#+QX6+QY#+Q_$+Qd(+Qf#+Qh%+Qo#+Qr%+Qw#+R&3+R0#+R13+R2#+R43+R5#+R63+R]#+R^$+R_6+R`(+Rb%+Rh#+Ri6+Rj#+Rl6+Rm#+Rn6+Rq(+Rr#+Rs(+Ru%+Rv6+Rw;+RxI+Ry%+Rz$+R{'+R}#+R~'+S$#+S,%+S.#+SK$+T%(+T(%+T0(+T2%+T5(+T6%+T7$+T;'+T@/+TJ'+TL#+TM'+TN%+TO$+TR#+Tq$+UE6+UF(+UH%+UN(+UO%+UP(+UR6+US(+UT%+UV(+UW%+UY$+U['+U]$+U^#+Uf/+Up#+W`$+X36+X4(+X6%+X:#+X<(+X@%+XB(+XC%+XE'+X]$+Xa%+Xc#+Y)$+YY(+Y]%+Ye(+Yg%+Yh(+Yi%+Yk'+Yn$+Yo#+Yz/+Z(#+Z.'+Z;#+ZN$+Zz%+Z{(+Z|%+Z}(+[#%+[)6+[*%+[+$+[,'+[-#+[3/+[=#+[C/+[W#+[t5+]3#+]5%+]6(+]7%+]8>+]:%+]>(+]?%+]D#+]H/+]R0+]T'+]W&+]X5+]`#+_c$+`3(+`6%+`?(+`@%+`B'+`C#+aL++al4+an*+b1/+b;0+bD#+bP$+bQ3+bX#+bZ3+b[#+b^3+bf#+bg3+bi#+bj3+c&6+c'(+c,#+c-(+c/#+c1%+c36+c4;+c5I+c6(+c7I+c8(+c9%+c:'+c=#+cF/+cP#+d;$+dC#+dE$+dm(+dp%+dt#+dv%+dx(+d|%+d}$+d~'+e#$+e$(+e%#+e@3+eA%+eK3+et%+ez(+e{$+e|%+f$'+f,;+f-#+f53+f6%+f<(+f>%+fA3+fjI+fp%+f}(+f~%+g#;+g$'+g'$+g('+g-#+g:$+h(#+h/'+h9#+i4%+i5(+i6%+i9(+i:%+i;(+i<#+j9$+jZ'+j[#+jj/+jt#+jz$+k'#+k($+kM(+kN%+kU#+kV%+k](+k^%+k_$+k`'+ke#+ko/+ky0+l0#+l3'+l5$+lS#+lU%+ll#+lm(+ln%+lu(+lv%+lx(+ly%+l{#+mi$+mp#+mq$+ms#+mt$+n>%+nD#+nG%+nH#+nI%+nK#+nL%+nSI+nT%+nU#+n^/+nh#+nn$+nt#+nu$+nw#+nx$+o<(+oA#+oB%+oD#+oE(+oG%+oH(+oI%+oJ$+oK#+oR/+o]#+oc$+p02+p1$+p3#+p7/+pA#+s&$+s9%+s;(+s='+s?#+sF%+sHI+sI(+sJ3+sW#+sX3+s{(+s}%+t&#+t)(+t+%+t,6+t-;+t.'+t;/+tE%+tF#+u@$+uA#+uP0+uf&+un8+ur&+v'#+v4'+v5$,$A#,%LH,&a#,&b',&g#,&r$,)$#,E}$,G'',G)#,G6$,R~=,S2%,S3$,S9%,SH#,SR$-$I#-$N$-*t#-w($-wF%-wR(-wU%-wX/-wc#..h$.5##.5*$.5I#.5J/.5T#.5X'.5Z$.6N#.6O/.6Y#.6`$.6~#.7$%.7)'.7*#.74$.7e%.7l'.7q&.7u2.7y'.7z&.7{#.8)/.83#.840.8;#.8<$.8Q#.8V$.8j#.=R2.=U$.=vS.=w$.=zS.=~2.>$'.>'/.>1#.@A+.@a4.@c*.A&0.A='.AA#.AF+.A`#.Ab*.A{#.BK$.C;#.C?%.C@$.CA(.Cy#.D$%.D(2.D5#.Dv2.Dx'.Dy2.Dz%.D{#.E*6.E,E.E.R.E1#.E:5/;E#/;o5/<3#/=95/>Q#0C.M0C2#0C3M0C:#0C;M0C=#0C>D0C?50FMD0FP#0F`50Fa#0F~50G%#0G'D0G(#0G6D0G:#0GB50Kc#0f($0g8#0g=$0gJ#0gM$0gV#0g^$0gh#0gj&0gk%0gm'0gn=0gr#17)&19d/19n&19q#19t&1>a#1>g&1>~#1?1&1?A11?B#1?Q%1@$#1@&%1@=#1@F&1A`#1B@&1E%#1E/&1EV#1EX&1F961F;%1F>&1FA61FG=1FO%1FW&1FY%1Fa&1G#%1G'&1Ge#1Gz&1Ha%1Hd&1He#1J(01J<#1JH01J]#1Ji&1Ke#1Kn01L+#1MW+1Mq41Ms*1N/.1N1+1NI41NK*1NQ#1NR*1Nd.1Nf+1N~41O$*1O<.1O>#1O?+1OA#1OC+1OD#1OF+1OH#1OJ+1ON#1OO+1OV41OX*1O[#1O]*1O^#1O_*1Of#1Og*1Oq.1Os+1P/41P1*1PI.1PK+1PL#1PM+1PQ#1PS+1P[#1P]+1Pd#1Pe*1P~.1Q$+1Q%#1Q&+1Q*#1Q++1Q0#1Q1+1Q2#1Q5+1Q<#1Q=*1QV.1QX+1Qq41Qs*1R/.1R1+1RI41RK*1Rd.1Rf+1R~41S$*1S<.1S>+1SV41SX*1Sq.1Ss+1T/41T1*1TI.1TK+1Td41Tf*1U%#1U'+1U@11UA*1UZ11U[*1Ua.1Uc+1U{11U|*1V911V:*1V?.1VA+1VY11VZ*1Vt11Vu*1Vz.1V|+1W811W9*1WR11WS*1WX.1WZ+1Ws11Wt*1X111X2*1X7.1X:#1X</1Xo&1_L%1`(&1`,%1`_&1`g%1`h&1`v%1`w&1`y'1`~#1a1%1a6#1a7%1aF#1mR*1m]$1m^*1mr#1mx*1m~#1pA%1pH#1pI%1pZ#1p]%1pd#1pe%1pg#1ph%1pm#1pr21qT#1qv%1qw#1s0$1s^#1sa%1sh21so#1sq/1s{#1t#$1t$&1t%#1wT$1ws%1wt#1x)$1xU%1xY/1xd#1xi81xj#1}s$1~221~3%1~7/1~A#2$b$2%$%2%&$2%'/2%1#2%5'2%6#2'@$2'`#2'a$2'd%2'e$2'g%2'h$2'o%2'q$2'v%2'w#2(#$2($22(%#2*O$2*V#2*W$2*[#2*]$2*_#2*`$2*o#2*p$2-##2-%02-.%2-5#2-_+2.$42.&*2.G%2.N22.O#2.S/2.^#2.b'2.d#27A027}&27~028%828&028*#28w029H&29I029X#2;e$2;i#2;j$2<)#2<*$2<,#2<-$2<.#2<0$2<1#2<2$2<<#2<=$2<A#2<B$2<C#2<D$2<E#2<K$2<L#2<P$2<Q#2<R$2<S#2<T$2<U#2<V$2<Y#2<Z$2<]#2<^$2<_#2<a$2<b#2<c$2<d#2<e$2<f#2<g$2<h#2<i$2<j#2<k$2<m#2<n$2<o#2<q$2<u#2<v$2<}#2<~$2=&#2='$2=+#2=,$2=-#2=.$2=8#2=9$2=J#2=O$2=R#2=S$2=X#2=Y$2=k#2>C12>E#2AB&2AF)2AG&2Ao72As&2B|72C,&2C;72C=&2CL72CM&2C[)2C]72C^&2D'72D102D>&2DbJ2D|&2E&J2E@&2EFW2EHJ2ETW2EVJ2Ea&2Ee)2Ef&2Eh)2Er&2F)72Fbb2F|&2F})2G#72G0&2G:)2G;&2GO)2GP&2GR)2G[&2G]72Ga&2Gj72Gq)2Gs72H%&2H+72Ik)2J1&2J3)2KH&2KJ)2KL&2KM)2KP&2KR)2LJ&2LL)2LO&2LP)2LTu2LY)2OF&2OG)2P+&2P6)2P<&2P=)2PU&2P])2P_&2Pa)2Pi&2Pu)2Pv&2Px)2P|&2P~)2Q#&2Q')2Q)&2Q6)2Q8&2Q:)2Q;&2QC)2QE&2QN)2QO&2QT)2QW&2Qd)2Qg&2Qo)2Qr&2Qt)2Qu&2Qv)2Qw&2Q{)2Q|&2R&)2R'&2R*)2R+&2R1)2S,&2S])2TG&2TL)2TT&2TV)2TZ72T^)2Th&2Tk)2Tl&2Tm)2To72Tr)2Ts&2Tu)2U#72U&&2WJ72WP)2W]72Wa)2Wb72Wq&2W}72X%&2X^72Xf&2Xp72Xv&2YB72YJ&2Yi72Yk&2Yw72Y{&2Y}72Z/12Z872Z`&2Zl)2[?&2[@)2[J&2[K)2^N&2_K72_S&2_b72_d)2_q72_t)2`#72`&)2``72`a)2`b72`f)2`v72`x)2a(72a,)2a672a=&2bv#2bw&2cx/2d&&2d'#2d,72oA#2oC57}m#7~158R?#8RA596k#96m5:-x#:.+5:4x#:P%5:U}#:gS5;Am#;Ar5<D1#B_dOB_e=B_fOB`({Ba-OBbR%Be1OC0e#",
+    c, lo, hi
+  )
+}
+
+// What a kind says: 0 the category, 1 the class of `Grapheme_Cluster_Break`, 2 that of `Word_Break`, 3 that of
+// `Indic_Conjunct_Break`, 4 whether it is a picture, 5 whether it belongs to words though it is no letter, mark or digit by its category.
+fn unitables.category(kind: i64) -> i64 {
+  unitables.number(
+    "@'(84)8$#01A+-5&'B')@67'(/=)742%''&43,'89=&.@4*,'<4584'<8'9)':8<>;23?=-==4$/4/4<775/&=9=",
+    kind, 1, 0
+  )
+}
+
+fn unitables.grapheme(kind: i64) -> i64 {
+  unitables.number(
+    "##'##+#############'####'#&###########*##*##&#'#-&####+&#,#'.&)$#&###'#(&######%#'##'*#'",
+    kind, 1, 0
+  )
+}
+
+fn unitables.word(kind: i64) -> i64 {
+  unitables.number(
+    "#-'##'#--##-3##---#'####'#)'-2#-,+#1#---53+4#0'#-#-#-##&+-#'-&*$#&00#'3(#.-#3+/%+'2-'-4'",
+    kind, 1, 0
+  )
+}
+
+fn unitables.conjunct(kind: i64) -> i64 {
+  unitables.number(
+    "##&#############%##&###%$#####################&############$###########&#########&##&##&",
+    kind, 1, 0
+  )
+}
+
+fn unitables.picture(kind: i64) -> i64 {
+  unitables.number(
+    "######$#############$##############################$$$####################$$############",
+    kind, 1, 0
+  )
+}
+
+fn unitables.lettered(kind: i64) -> i64 {
+  unitables.number(
+    "#######################################$############$################$#$################",
+    kind, 1, 0
+  )
+}
+
+fn unitables.value(ref s: Str, size: i64, c: i64) -> i64 {
+  unitables.number(s, unitables.record(s, size, c) + 3, size - 3, 0)
+}
+
+// The class by which marks at one letter are put in order; 0 for what is no such mark.
+fn unitables.combining(c: i64) -> i64 {
+  unitables.value(
+    "######+K%S#+a%U#+b%I#+f%U#+g%E#+h%I#+m%7#+o%I#+s%7#+u%I#,$#$#,)%I#,-%S#,5%^#,6%S#,7%I#,:%S#,=%I#,?###,@%S#,C%I#,G%S#,H%U#,I%I#,K%S#,L%V#,M%W#,O%V#,P%W#,R%V#,S%S#,a###/c%S#/h###2`%I#2a%S#2e%I#2f%S#2i%K#2j%I#2k%S#2q%I#2w%S#2y%I#2z%S#2|%K#2}%Q#2~%S#3##-#3$#.#3%#/#3&#0#3'#1#3(#2#3)#3#3*#4#3+#5#3,#6#3.#7#3/#8#30#9#31###32#:#33###34#;#35#<#36###37%S#38%I#39###3:#5#3;###4(%S#40#A#41#B#42#C#43###4d#>#4e#?#4f#@#4g#A#4h#B#4i#C#4j#D#4k#E#4l%S#4n%I#4p%S#4u%I#4v%S#4x%I#4y###5-#F#5.###68%S#6?###6A%S#6E%I#6F%S#6G###6I%S#6K###6L%I#6M%S#6O%I#6P###6t#G#6u###77%S#78%I#79%S#7;%I#7<%S#7>%I#7A%S#7B%I#7D%S#7E%I#7F%S#7I%I#7J%S#7K%I#7L%S#7M%I#7N%S#7O%I#7P%S#7R###9<%S#9C%I#9D%S#9E###9N%I#9O###9h%S#9l###9m%S#9v###9w%S#9z###9{%S#:$###:O%I#:R###;2%S#;4%I#;7%S#;;###;f%S#;k%I#;p%S#;~###<#%I#<$%S#<&%I#<'%S#<)%I#<*%S#<-%I#<0#>#<1#?#<2#@#<3%S#<6%I#<7%S#<9%I#<;%S#<@###<}#*#<~###=2#,#=3###=6%S#=7%I#=8%S#=:###>F#*#>G###>W#,#>X###?-%S#?.###?l#*#?m###?}#,#?~###A5#*#A6###AF#,#AG###BZ#*#B[###Bl#,#Bm###D5#,#D6###EI#*#EJ###EZ#,#E[###Ec#x#Ed$##Ee###Fo#*#Fp###G$#,#G%###H7#,#H9###HI#,#HJ###Il#,#Im###K#$/#K%#,#K&###K3$3#K7###LH$>#LJ#,#LK###LX$B#L]###MM%I#MO###Mk%I#Ml###Mm%I#Mn###Mo%E#Mp###NK$I#NL$J#NM###NN$L#NO###NT$J#NX###NZ$J#N[###N]%S#N_#,#N`###Na%S#Nc###OE%I#OF###P[#*#P]###P^#,#P`###QV%I#QW###YN%S#YQ###dx#,#dz###e<#,#e=###g$#,#g%###g/%S#g0###iE%Q#iF###j{%K#j|%S#j}%I#j~###mG%S#mH%I#mI###n5#,#n6###nJ%S#nR###nT%I#nU###o*%S#o/%I#o5%S#o7%I#o8###o9%I#o;%S#o=%I#o?%S#oD%I#oE%S#oW%I#oX###oZ%S#oa%I#ob%S#of%W#og###pS#*#pT###pd#,#pe###q/%S#q0%I#q1%S#q8###qo#,#qq###rO#*#rP###r[#,#r^###sE#*#sF###u(%S#u+###u,#$#u-%I#u2%S#u4%I#u8%S#u9###u:#$#uA###uE%I#uF###uL%S#uM###uP%S#uR###wc%S#we%I#wf%S#wm%I#wn%S#wp%W#wq%C#wr%I#ws%7#wt%S#x=%U#x>%Q#x@%I#xA%G#xB%S#xC%V#xD%I#xE%S#xF%I#xG##$$?%S$$A#$$$C%S$$G#$$$J%S$$L##$$P%S$$Q##$$T#$$$V%S$$W%I$$X%S$$Y#$$$[%I$$`%S$$a##$FH%S$FK##$G~#,$H###$I(%S$IH##$OP%G$OQ%Q$OR%U$OS%K$OT%M$OV##$Pe#+$Pg##(06%S(07##(0;%S(0E##(0f%S(0h##(1]%S(1_##(4b#,(4c##(5,#,(5-##(6j#,(6k##(7*%S(7<##(7v%I(7y##(8B#,(8C##(9G#*(9H##(9T#,(9U##(<3%S(<4##(<5%S(<7%I(<8##(<:%S(<<##(<A%S(<C##(<D%S(<E##(<z#,(<{##(?`#,(?a##*iK#=*iL##*qv%S*q}%I*r(%S*r*##*|j%I*|k##+#;%I+#<##+$w%S+$|##+7L%I+7M##+7N%S+7O##+7x%S+7y#$+7z%I+7{##+8##,+8$##+9o%S+9p%I+9q##+@0%S+@4##+@v%S+@{##+DK%S+DM##+E?%I+EA##+EB%I+EE##+F0%I+F2%S+F5%I+F6%S+F7%I+F;##+Fm%S+Fn%I+Fo%S+Fp%I+Fq##+H{#,+H|##+II#,+IJ##+IX#,+IY##+J7#,+J8#*+J9##+K#%S+K&##+KV#,+KX##+L;#*+L<##+M-#,+M.##+M7#*+M8##+NG#,+NH#*+NI##+PE#*+PF#,+PG##+Q<#*+Q>##+QN#,+QO##+Qh%S+Qo##+Qr%S+Qw##+Ru#,+Rx##+T2#,+T3##+T6#*+T7##+TN%S+TO##+UW#,+UX#*+UY##+XC#,+XD#*+XE##+Yi#,+Yj##+[)#,+[*#*+[+##+]C#,+]D##+`@#,+`A#*+`B##+c3#,+c5##+c9#*+c:##+d|#,+d}##+eu#,+ev##+f,#,+f-##+g##,+g$##+k^#,+k_##+nO#*+nP##+nQ#,+nS##+oI#,+oJ##+t,#,+t.##-wW#,-wX##.7$#$.7)##.7e%S.7l##.E*#).E,##0gl#$0gm##1F9%E1F;#$1F>##1FA%O1FB%E1FG##1FO%I1FW##1FY%S1F_%I1Fa##1G#%S1G'##1Ha%S1Hd##1pA%S1pH##1pI%S1pZ##1p]%S1pd##1pe%S1pg##1ph%S1pm##1qv%S1qw##1sa%S1sh##1ws%S1wt##1xU%S1xY##1~3%U1~5%I1~6%S1~7##2%$%S2%%%I2%&##2'd%S2'e##2'g%S2'h##2'o%S2'q##2'v%S2'w##2-.%I2-5##2.G%S2.M#*2.N##",
+    5, c
+  )
+}
+
+fn unitables.wide(c: i64) -> i64 {
+  unitables.value(
+    "#####Ro$#St#$*h$$*j#$*w$$*y#$-%$$-)#$-,$$--#$-/$$-0#$2s$$2u#$3.$$30#$3J$$3R#$3c$$3o#$4>$$4?#$4I$$4O#$4R$$4S#$4a$$4b#$4j$$4l#$4}$$5##$5($$5*#$52$$53#$58$$59#$5N$$5O#$5V$$5X#$5Y$$5Z#$5_$$5`#$5b$$5c#$5j$$5k#$5o$$5q#$61$$62#$6U$$6V#$6W$$6X#$6]$$6`#$6a$$6b#$7C$$7F#$7_$$7`#$7n$$7o#$A;$$A=#$Aq$$Ar#$Av$$Aw#$Jn$$K,#$K-$$L+#$L7$$NW#$Nr$$Of#$Oh$$Pc#$Pe$$Qq#$Qv$$RE#$RF$$SI#$SJ$$TE#$TN$$U##$U$$$UL#$UT$(*w#(*z$(+U#(8O$(8m#(?s$)`^#*cO$*i-#*qf$*qp#*r*$*rM#*rN$*rb#*rc$*rg#*tE$*uJ#*vo$*vv#.Dv$.D{#.E*$.E1#.E:$/;E#/;o$/<3#/=9$/>Q#0C.$0C2#0C3$0C:#0C;$0C=#0C>$0FP#0F`$0Fa#0F~$0G%#0G'$0G(#0G6$0G:#0GB$0Kc#1Ji$1Ke#1Kn$1L)#2AF$2AG#2C[$2C]#2Ee$2Ef#2Eh$2Er#2F|$2G##2G0$2G]#2Ga$2Gj#2Gq$2Gs#2H%$2H+#2Ik$2J0#2J<$2JE#2JF$2K1#2K2$2KH#2KT$2L$#2L($2L-#2L9$2LJ#2LM$2LN#2LQ$2M=#2M>$2M?#2M@$2OE#2OG$2P+#2P8$2P<#2P=$2PU#2Ph$2Pi#2Q'$2Q)#2Q6$2Q7#2R2$2S,#2S]$2TG#2TM$2TN#2TQ$2TT#2TV$2TZ#2T^$2Tb#2Tm$2To#2Tv$2U##2WP$2W]#2Wa$2Wb#2Zl$2[?#2[@$2[J#2[K$2^N#2_d$2_q#2_t$2`##2`&$2``#2`a$2`b#2`f$2`v#2`x$2a(#2a,$2a6#2oC$:gQ#:gS$B_b#",
+    4, c
+  )
+}
+
+// ----- Case -----
+
+// Runs of characters at a distance of 1 or 2 that go to others as far away as they are. A record: the first one, twice their number after it and whether
+// the distance is 2, and how far, and 100000.
+fn unitables.step(ref s: Str, c: i64) -> i64 {
+  let at = unitables.record(s, 8, c);
+  let far = c - unitables.number(s, at, 3, 0);
+  let x = unitables.number(s, at + 3, 2, 0);
+  let odd = i64.and(x, 1);
+  let good = 0 <= far && i64.and(far, odd) == 0 && i64.shr_u(far, odd) <= i64.shr_u(x, 1);
+  if good { c + unitables.number(s, at + 5, 3, 0) - 100000 } else { c }
+}
+
+fn unitables.upper(c: i64) -> i64 {
+  unitables.step(
+    "#$)#U/)U#$~##/2)#%M#O/)U#%f#//)U#%m##/+8#%o#R/)u#&C##/'C#&E#(/)u#&L#2/)u#&^#P/)u#'1#(/)u#'6##/&Z#'7##/,'#':#&/)u#'?##/)u#'C##/)u#'I##/)u#'L##/*|#'P##/)u#'Q##/+c#'R##46Z#'U##/+A#'X#(/)u#'`##/)u#'e##/)u#'h##/)u#'l#&/)u#'q##/)u#'u##/)u#'w##/*R#'}##/)u#'~##/)t#($##/)u#(%##/)t#('##/)u#((##/)t#(*#2/)u#(9##/)&#(;#4/)u#(N##/)u#(O##/)t#(Q##/)u#(U#J/)u#)$#4/)u#)=##/)u#)@#%0Eh#)C##/)u#)H#,/)u#)Q##0EG#)R##0ED#)S##0EF#)T##/'Y#)U##/'^#)W#%/'_#)Z##/'b#)]##/'a#)^##43z#)b##/'_#)c##43v#)e##/']#)f##446#)g##43R#)h##43o#)j##/'Z#)k##/'X#)l##43o#)m##0D{#)n##43l#)q##/'X#)s##0E%#)t##/'V#)w##/'U#*###0Dk#*&##/'Q#*(##43n#*)##/'Q#*-##43T#*.##/'Q#*/##/)0#*0#%/'R#*2##/).#*8##/'P#*C##43?#*D##43<#,5##/*o#,b#&/)u#,h##/)u#,l#'/+A#-A##/)O#-B#'/)P#-F#C/)U#-W##/)V#-X#3/)U#-b##/)5#-c#%/)6#-f##/)7#-g##/)<#-k##/)F#-l##/)?#-m##/)n#-o#:/)u#.*##/({#.+##/)%#.,##/)}#.-##/(]#./##/(q#.2##/)u#.5##/)u#.k#b/)U#//#A/)%#/@#D/)u#/k#X/)u#0F#0/)u#0S##/)g#0U$'/)u#2/#n/)E#R>#x/J{#Rl#'/J{#[3#-/)n#t3##.@3#t4##.@4#t5##.@=#t6#%.@?#t8##.@>#t9##.@E#t:##.@}#t;##3AK#t=##/)u#vw##3B2#v{##/Sn#w0##3Bg#xH$^/)u#z,##/):#z2$'/)u#{6#1/)~#{F#-/)~#{V#1/)~#{g#1/)~#{w#-/)~#|,#*/)~#|;#1/)~#|K#%/*e#|M#)/*q#|Q#%/+##|S#%/+?#|U#%/+/#|W#%/+=#|[#1/)~#|l#1/)~#||#1/)~#}0#%/)~#}3##/*##}>##.5f#}C##/*##}P#%/)~#}a#%/)~#}f##/)}#}t##/*#$%c##/)Y$&)#A/)f$&=##/)u$/V#U/)[$D?$&/)E$Dq##/)u$Du##-j<$Dv##-j?$Dx#(/)u$E'##/)u$E*##/)u$E5$+/)u$FE#&/)u$FL##/)u$FY#n.5*$G%##.5*$G+##.5*(/d#P/)u(0H#>/)u(24#0/)u(2D#a/)u(30#&/)u(35#,/)u(3B##/)u(3G#&/)u(3J##/*J(3M#6/)u(3l#2/)u(4##&/)u(4(#2/)u(4Q##/)u(=|##.{d(>=$g*Eo*u*#U/)U+&s#r/)M+(m#j/)M+*v#7/)N++&#?/)N++6#//)N++>#%/)N+?'$,/)5+@}#M/)U+am#b/)U.@b#b/)U.Ab#S/)Z2.%#f/)S",
+    c
+  )
+}
+
+fn unitables.lower(c: i64) -> i64 {
+  unitables.step(
+    "##e#U/*:#%-#O/*:#%E#//*:#%n#R/)w#&B##/'e#&D#(/)w#&K#2/)w#&]#P/)w#'/##/(W#'0#(/)w#'8##/,6#'9#&/)w#'=##/,2#'>##/)w#'@#%/,1#'B##/)w#'E##/*j#'F##/,.#'G##/,/#'H##/)w#'J##/,1#'K##/,3#'M##/,7#'N##/,5#'O##/)w#'S##/,7#'T##/,9#'V##/,:#'W#(/)w#'^##/,>#'_##/)w#'a##/,>#'d##/)w#'f##/,>#'g##/)w#'i#%/,=#'k#&/)w#'o##/,?#'p##/)w#'t##/)w#'|##/)x#'}##/)w#(###/)x#($##/)w#(&##/)x#('#4/)w#(:#4/)w#(M##/)x#(N#&/)w#(R##/(p#(S##/)=#(T#J/)w#(}##/(N#)##4/)w#);##0ES#)<##/)w#)>##/(-#)?##0EP#)B##/)w#)D##/'i#)E##/*`#)F##/*b#)G#,/)w#,a#&/)w#,g##/)w#,p##/+3#,w##/*@#,y#'/*?#,}##/*Z#-##%/*Y#-&#C/*:#-8#3/*:#-e##/)~#-n#:/)w#..##/)9#.1##/)w#.3##/)o#.4##/)w#.7#'/(N#.:#A/*k#.J#b/*:#/?#D/)w#/j#X/)w#0D##/*)#0E#0/)w#0T$'/)w#1Z#n/*J#Qj#n/zf#R5##/zf#R;##/zf#Z6$g3i}#[+#-/)~#t<##/)w#tC#x.dq#tq#'.dq#xG$^/)w#z/##.17#z1$'/)w#{>#1/)n#{N#-/)n#{_#1/)n#{o#1/)n#|##-/)n#|4#*/)n#|C#1/)n#|d#1/)n#|t#1/)n#}(#1/)n#}8#%/)n#}:#%/)+#}<##/)m#}H#)/({#}L##/)m#}X#%/)n#}Z#%/(m#}i#%/)n#}k#%/(a#}m##/)o#}y#%/(P#}{#%/(R#}}##/)m$%:##.2>$%>##.(k$%?##.*-$%F##/*6$%u#A/**$&<##/)w$/<#U/*4$Ck$&/*J$Dp##/)w$Dr##-jq$Ds##.Z~$Dt##-k%$Dw#(/)w$D}##-jK$D~##-jk$E###-jH$E$##-jI$E&##/)w$E)##/)w$E2#%-j($E4$+/)w$FD#&/)w$FK##/)w(/c#P/)w(0G#>/)w(23#0/)w(2C#a/)w(3/#&/)w(33##*m^(34#,/)w(3A##/)w(3C##)|=(3F#&/)w(3L#6/)w(3a##){}(3b##){r(3c##){v(3d##)|$(3e##){}(3g##)|S(3h##)|;(3i##)|P(3j##/4,(3k#2/)w(3{##/)E(3|##){~(3}##*m)(3~#&/)w(4&##){Y(4'#2/)w(47##)y5(4P##/)w*tf#U/*:+&J#r/*B+(D#j/*B+*N#7/*A+*Z#?/*A+*k#//*A+*s#%/*A+>B$,/*Z+@]#M/*:+aL#b/*:.@A#b/*:.AF#S/*52-_#f/*<",
+    c
+  )
+}
+
+// The title form of a character whose title form is not its capital form, and -1 for others.
+fn unitables.title(c: i64) -> i64 {
+  let s = "#'|##/)w#'}##/)v#'~##/)u#(###/)w#($##/)v#(%##/)u#(&##/)w#('##/)v#((##/)u#(M##/)w#(N##/)v#(O##/)u#R>#x/)v#Rl#'/)v";
+  let at = unitables.record(s, 8, c);
+  let far = c - unitables.number(s, at, 3, 0);
+  let own = 0 <= far && far <= i64.shr_u(unitables.number(s, at + 3, 2, 0), 1);
+  let r = if own { unitables.step(s, c) } else { -1 };
+  let _ = Str.drop(s);
+  r
+}
+
+// Where the simple folding is not the small letter of the capital one.
+fn unitables.fold(c: i64) -> i64 {
+  let s = "#&B#%/)v#Z6$s/)v#[3#-/)n#}S##.5G#}d##.5W(>=$g*Eo*i2##/)w";
+  let at = unitables.record(s, 8, c);
+  let far = c - unitables.number(s, at, 3, 0);
+  let own = 0 <= far && far <= i64.shr_u(unitables.number(s, at + 3, 2, 0), 1);
+  let r = if own { unitables.step(s, c) } else { -1 };
+  let _ = Str.drop(s);
+  r
+}
+
+// Up to three characters in one number, 21 bits for each; 0 if there is no longer form.
+fn unitables.many(ref s: Str, n: i64, c: i64) -> i64 {
+  let at = unitables.record(s, 3 + 3 * n, c);
+  if unitables.number(s, at, 3, 0) == c {
+    let second = if 1 < n { unitables.number(s, at + 6, 3, 0) } else { 0 };
+    let third = if 2 < n { unitables.number(s, at + 9, 3, 0) } else { 0 };
+    unitables.number(s, at + 3, 3, 0) + i64.shl(second, 21) + i64.shl(third, 42)
+  } else {
+    0
+  }
+}
+
+fn unitables.long_upper(c: i64) -> i64 {
+  unitables.many(
+    "#%L##w##w####&[#*c##r####(L##n#+W####-%#-.#+S#+L#-E#-:#+S#+L#2U#1_#1|####z'##l#+}####z(##x#+S####z)##{#+U####z*##}#+U####z+##e#*e####|+#-:#+_####|-#-:#+_#+K#|/#-:#+_#+L#|1#-:#+_#,2#|[#{>#-.####|]#{?#-.####|^#{@#-.####|_#{A#-.####|`#{B#-.####|a#{C#-.####|b#{D#-.####|c#{E#-.####|d#{>#-.####|e#{?#-.####|f#{@#-.####|g#{A#-.####|h#{B#-.####|i#{C#-.####|j#{D#-.####|k#{E#-.####|l#{_#-.####|m#{`#-.####|n#{a#-.####|o#{b#-.####|p#{c#-.####|q#{d#-.####|r#{e#-.####|s#{f#-.####|t#{_#-.####|u#{`#-.####|v#{a#-.####|w#{b#-.####|x#{c#-.####|y#{d#-.####|z#{e#-.####|{#{f#-.####||#|C#-.####|}#|D#-.####|~#|E#-.####}##|F#-.####}$#|G#-.####}%#|H#-.####}&#|I#-.####}'#|J#-.####}(#|C#-.####})#|D#-.####}*#|E#-.####}+#|F#-.####},#|G#-.####}-#|H#-.####}.#|I#-.####}/#|J#-.####}2#}:#-.####}3#-&#-.####}4#,w#-.####}6#-&#,2####}7#-&#,2#-.#}<#-&#-.####}B#}J#-.####}C#-,#-.####}D#,z#-.####}F#-,#,2####}G#-,#,2#-.#}L#-,#-.####}R#-.#+S#+K#}S#-.#+S#+L#}V#-.#,2####}W#-.#+S#,2#}c#-:#+S#+K#}d#-:#+S#+L#}e#-6#+_####}g#-:#,2####}h#-:#+S#,2#}s#}{#-.####}t#->#-.####}u#-$#-.####}w#->#,2####}x#->#,2#-.#}}#->#-.###*i-##j##j###*i.##j##m###*i/##j##p###*i0##j##j##m*i1##j##j##p*i2##w##x###*i3##w##x###*i@#1n#1p###*iA#1n#1_###*iB#1n#1e###*iC#1x#1p###*iD#1n#1g###",
+    3, c
+  )
+}
+
+fn unitables.long_title(c: i64) -> i64 {
+  unitables.many(
+    "#%L##w#$;####&[#*c##r####(L##n#+W####-%#-.#+S#+L#-E#-:#+S#+L#2U#1_#2P####z'##l#+}####z(##x#+S####z)##{#+U####z*##}#+U####z+##e#*e####|+#-:#+_####|-#-:#+_#+K#|/#-:#+_#+L#|1#-:#+_#,2#}2#}:#,5####}4#,w#,5####}6#-&#,2####}7#-&#,2#,5#}B#}J#,5####}D#,z#,5####}F#-,#,2####}G#-,#,2#,5#}R#-.#+S#+K#}S#-.#+S#+L#}V#-.#,2####}W#-.#+S#,2#}c#-:#+S#+K#}d#-:#+S#+L#}e#-6#+_####}g#-:#,2####}h#-:#+S#,2#}s#}{#,5####}u#-$#,5####}w#->#,2####}x#->#,2#,5*i-##j#$.###*i.##j#$1###*i/##j#$4###*i0##j#$.#$1*i1##j#$.#$4*i2##w#$<###*i3##w#$<###*i@#1n#2D###*iA#1n#23###*iB#1n#29###*iC#1x#2D###*iD#1n#2;###",
+    3, c
+  )
+}
+
+fn unitables.long_lower(c: i64) -> i64 { unitables.many("#&B#$1#+R", 2, c) }
+
+fn unitables.long_fold(c: i64) -> i64 {
+  unitables.many(
+    "#%L#$;#$;####&B#$1#+R####&[#*c#$6####(L#$2#+W####-%#-N#+S#+L#-E#-Z#+S#+L#2U#23#2P####z'#$0#+}####z(#$<#+S####z)#$?#+U####z*#$A#+U####z+#$)#*e####z/#$;#$;####|+#-Z#+_####|-#-Z#+_#+K#|/#-Z#+_#+L#|1#-Z#+_#,2#|[#{6#-N####|]#{7#-N####|^#{8#-N####|_#{9#-N####|`#{:#-N####|a#{;#-N####|b#{<#-N####|c#{=#-N####|d#{6#-N####|e#{7#-N####|f#{8#-N####|g#{9#-N####|h#{:#-N####|i#{;#-N####|j#{<#-N####|k#{=#-N####|l#{V#-N####|m#{W#-N####|n#{X#-N####|o#{Y#-N####|p#{Z#-N####|q#{[#-N####|r#{]#-N####|s#{^#-N####|t#{V#-N####|u#{W#-N####|v#{X#-N####|w#{Y#-N####|x#{Z#-N####|y#{[#-N####|z#{]#-N####|{#{^#-N####||#|;#-N####|}#|<#-N####|~#|=#-N####}##|>#-N####}$#|?#-N####}%#|@#-N####}&#|A#-N####}'#|B#-N####}(#|;#-N####})#|<#-N####}*#|=#-N####}+#|>#-N####},#|?#-N####}-#|@#-N####}.#|A#-N####}/#|B#-N####}2#|K#-N####}3#-F#-N####}4#-A#-N####}6#-F#,2####}7#-F#,2#-N#}<#-F#-N####}B#|O#-N####}C#-L#-N####}D#-C#-N####}F#-L#,2####}G#-L#,2#-N#}L#-L#-N####}R#-N#+S#+K#}S#-N#+S#+L#}V#-N#,2####}W#-N#+S#,2#}c#-Z#+S#+K#}d#-Z#+S#+L#}e#-V#+_####}g#-Z#,2####}h#-Z#+S#,2#}s#|W#-N####}t#-_#-N####}u#-d#-N####}w#-_#,2####}x#-_#,2#-N#}}#-_#-N###*i-#$.#$.###*i.#$.#$1###*i/#$.#$4###*i0#$.#$.#$1*i1#$.#$.#$4*i2#$;#$<###*i3#$;#$<###*i@#2B#2D###*iA#2B#23###*iB#2B#29###*iC#2L#2D###*iD#2B#2;###",
+    3, c
+  )
+}
+
+// The next letter that is the same without regard to case, where that is not only a capital and a small one; else 0.
+fn unitables.circle(c: i64) -> i64 {
+  unitables.many(
+    "#$3$%>#$;#'6#%L#z/#%R$%?#&B#&B#&C#&C#'|#'}#'}#'~#(##($#($#(%#(&#('#('#((#(M#(N#(N#(O#-%#}S#-8#-W#-E#}d#-G#-f#-J#./#-M#-g#-N#}>#-O#.*#-Q#$~#-U#-l#-V#.+#-W#-X#-[#-k#-_$%:#-g#..#..#--#.m#t3#.o#t4#.y#t5#.|#t6#.}#t7#/)#t9#/B#t:#t7#t8#yM#z,#}>#,5#}S#-%#}d#-E$%:#->$%>##o$%?#%2(/n#t;*i2*i3*i3*i2",
+    1, c
+  )
+}
+
+// ----- Normal forms -----
+
+// What a character is made of: `n` parts at `at` of `unitables.part`, each of `size` digits; with size 0 it is the character `at` alone. `n` is 0 if it is made
+// of nothing. `compat`: whether it only looks alike.
+type unitables.Parts { parts(n: i64, at: i64, size: i64, compat: Bool) }
+
+fn unitables.parts_from(ref s: Str, c: i64) -> unitables.Parts {
+  let at = unitables.record(s, 9, c);
+  let far = c - unitables.number(s, at, 3, 0);
+  if 0 <= far && far < unitables.number(s, at + 3, 2, 0) {
+    let what = unitables.digit(text.byte_at(s, at + 5));
+    let to = unitables.number(s, at + 6, 3, 0);
+    let n = i64.shr_u(what, 2);
+    let size = 3 - i64.and(i64.shr_u(what, 1), 1);
+    let compat = i64.and(what, 1) == 1;
+    if n == 0 {
+      unitables.Parts.parts(1, to + far, 0, compat)
+    } else {
+      unitables.Parts.parts(n, to + far * n * size, size, compat)
+    }
+  } else {
+    unitables.Parts.parts(0, 0, 0, false)
+  }
+}
+
+fn unitables.parts(c: i64) -> unitables.Parts {
+  unitables.parts_from(
+    "#$i#$*####$q#$.##%#$s#$*##)#$x#$.##+#${#%*##/#$}#$.##3#$~#$*##7#%%#$.##9#%&#%*##=#%)#&2##A#%-#)-##S#%4#,-##l#%>#)-#$4#%F#(-#$L#%M#)-#$a#%T#,-#$y#%_#)-#%A#%g#(-#%Y#%m#4-#%n#&$#7-#&V#&:#,-#'K#&D#%.#'p#&F#'-#'x#&K#)-#(,#&Q#%.#(D#&U#)-#(L#&[#$.#(e#&_#)-#(i#&g#5-#)%#&{#:-#)n#'6#$*#*o#'W#%-#*q#'g#%-#*y#'|#,.#+%#()#3-#+I#(:#)-#,.#(B#.-#,F#(M#&.#,s#(P#%-#-##(T#G-#-+#({#%-#.a#)'#1-#.i#*V#,*#/E#+##).#/W#++#(*#/p#,0#%)#/z#,3#$)#/~#,4#$-#0$#,e#$)#0(#,k#$.#0*#,o#$)#0.#,u#$.#00#,v#%-#04#,x#$)#0<#,y#&-#0>#,}#$-#0J#-##&-#0N#-?#*-#0Z#-`#(-#0w#-f#&*#1/#-i#%-#15#-k#%*#1=#.*#&*#1A#..#%*#1G#.3#$*#1K#.:#%-#1M#.=#$-#1U#.A#$-#1Y#.F#&-#1^#.S#$-#1j#.t#$-#1n#//#%-#1r#/2#$-#1z#/6#$-#1~#/;#&-#2&#/U#%-#22#0E#%-#2:#0T#'-#2B#0Z#%-#2R#0_#)-#2Z#0g#)-#2s#0o#/-#3/#0}#%-#3`#2U#$.#3h#4:#(-#3l#52#'.#4$#5~#$-#44#6$#$-#48#65#$-#4<#<j#$-#4@#<r#$-#4D#<u#$-#4H#==#+-#4L#>U#%-#4m#>g#%-#4u#>j#$-#4}#?c#$-#5%#?f#$-#5)#@-#&-#5-#@2#$-#59#Bg#$-#5=#Bj#%-#5A#B{#%-#5I#CW#$-#5Q#D2#&-#5U#EU#$-#5b#Fs#$-#5f#Fz#%-#5j#F}#%-#5r#HF#&-#5z#I|#$-#6*#I~#&-#6.#Jz#$.#6:#LC#$.#6>#Lm#%.#6B#MA#$*#6J#My#$-#6L#N'#$-#6P#N,#$-#6T#N1#$-#6X#N6#$-#6]#NC#$-#6a#NM#$-#6e#NO#%-#6i#NQ#$.#6q#NR#$-#6u#NS#$.#6y#N[#$-#6}#Nn#$-#7%#Nx#$-#7)#N}#$-#7-#O&#$-#71#O+#$-#75#O8#$-#79#PJ#$-#7=#Rk#$*#7A#p%#$-#7C#p'#$-#7G#p)#$-#7K#p+#$-#7O#p-#$-#7S#p1#$-#7W#pZ#$-#7[#p]#$-#7`#p`#%-#7d#pc#$-#7l#v)#&*#7p#v-#&*#7v#v0#+$##k#v9#5*#7|#vL#?*#8D#vv#$*#8}#w=#6*#9##wP#'$#)t#wT#1*#9I#xG$c-#9f#z+#$.#@P#z,#$-#@T#z1#~-#@X#{6#9-#DT#{N#)-#EQ#{V#I-#Ej#|##)-#GK#|+#+-#Gd#|4#$-#H(#|6#$-#H,#|8#$-#H0#|:#5-#H4#|L#$)#H}#|M#$-#I##|N#$)#I'#|O#$-#I)#|P#$)#I-#|Q#$-#I/#|R#$)#I3#|S#$-#I5#|T#$)#I9#|U#$-#I;#|V#$)#I?#|W#$-#IA#|X#$)#IE#|[#X-#IG#}6#(-#Kf#};#$)#Kz#}<#$-#K|#}=#$.#L$#}>#$)#L(#}?#%.#L*#}A#'-#L2#}F#&-#LB#}I#$)#LN#}J#$-#LP#}K#$)#LT#}L#*-#LV#}S#$)#Ls#}V#(-#Lu#}[#$)#M-#}^#)-#M/#}d#$)#MG#}e#*-#MI#}l#$)#Mf#}m#%-#Mh#}o#%)#Mp#}s#&-#Mt#}w#&-#N$#}z#$)#N0#}{#$-#N2#}|#$)#N6#}}#$-#N8#}~#$)#N<#~##$.#N>#~%#%)#NB#~'#,*#NF#~6#$*#NX#~<#$.#NZ#~I#$*#N_#~J#$.#Na#~K#$2#Ne#~T#$*#Nk#~X#$.#Nm#~Y#$2#Nq#~[#$.#Nw#~]#$2#N{#~b#$.#O%#~d#$.#O)#~m#&.#O-#~}#$6#O9$#)#$*#OA$#:#%*#OC$#>#)$##W$#D#$*#OG$#E#$(#OI$#F#'*#OL$#J#-$##S$#T#$*#OT$#U#$(#OV$#V#&*#OY$#Z#)*#O`$#a#'$#$3$#e#&*#Ol$#s#$.#Or$$p#%2#Ov$$r#$*#P&$$s#$.#P($$u#%2#P,$$w#$*#P8$$y#$.#P:$$z#-*#P>$%)#$*#PR$%*#$.#PT$%-#(*#PX$%4#$.#Pc$%5#$2#Pg$%6#$.#Pm$%8#$*#Pq$%:#$)#Ps$%<#$*#Pu$%>#%)#Pw$%@#%*#P{$%C#&*#Q#$%G#%*#Q)$%I#'$#3C$%M#$*#Q-$%O#$2#Q/$%P#'*#Q5$%T#$(#Q=$%Y#(*#Q@$%e#%2#QJ$%g#$6#QV$%h#/2#Q_$%t#$.#RK$%u#$*#RO$%v#$.#RQ$%w#$2#RU$%x#$.#R[$%y#$*#R`$%z#$.#Rb$%{#$2#Rf$%|#$6#Rl$%}#$.#Rt$%~#$*#Rx$&##$.#Rz$&$#$2#R~$&%#(*#S($&*#$.#S2$&+#$2#S6$&,#$.#S<$&-#$*#S@$&.#$.#SB$&/#$2#SF$&0#$6#SL$&1#$.#ST$&2#$*#SX$&3#$.#SZ$&4#$2#S_$&5#'*#Se$&B#$2#Sm$&S#%+#Ss$&h#$+#T#$'+#&+#T)$'c#$+#T;$'h#$+#TA$'k#$+#TG$('#$+#TM$()#$+#TS$(/#$,#TY$(0#$0#T`$(2#$,#Ti$(3#$0#To$(D#$+#Tx$(G#$+#T~$(J#$+#U($(L#$+#U.$(d#$-#U4$(f#$+#U8$(q#$+#U>$(r#%-#UD$(t#%+#UL$(x#%+#UX$(|#%+#Ue$)(#%+#Uq$),#%+#U}$)0#%+#V-$)T#'+#V9$*-#'+#VQ$*7#'+#Vj$*w#%'#W&$.A#,$##T$.J#..#W,$.U#,2#WX$._#.6#X3$.j#,.#Y0$.s#H2#YT$/<#=$##e$/V#=$#$)$/q#$*#[}$>=#$4#]#$?J#$2#]/$?K#$.#]5$?L#$2#]9$@W#$+#]?$E0#%*#]E$Gn#$(#]I$K1#$(#]L$L*#$(#]O$L7%C(#]R$O&#$*#dW$O]#$(#dY$O_#&(#d]$Os#$+#df$Ou#$+#dl$Ow#$+#dr$Oy#$+#dx$O{#$+#d~$O}#$+#e($P##$+#e.$P%#$+#e4$P'#$+#e:$P)#$+#e@$P+#$+#eF$P-#$+#eL$P0#$+#eR$P2#$+#eX$P4#$+#e_$P;#%+#ee$P>#%+#eq$PA#%+#e}$PD#%+#f-$PG#%+#f9$P`#$+#fE$Pg#%,#fK$Pj#$+#fW$Pk#$,#f^$Px#$+#fd$Pz#$+#fj$P|#$+#fp$P~#$+#fv$Q$#$+#f|$Q&#$+#g&$Q(#$+#g,$Q*#$+#g2$Q,#$+#g8$Q.#$+#g>$Q0#$+#gD$Q2#$+#gJ$Q5#$+#gP$Q7#$+#gV$Q9#$+#g]$Q@#%+#gc$QC#%+#go$QF#%+#g{$QI#%+#h+$QL#%+#h7$Qe#$+#hC$Qh#'+#hI$Qo#$+#hb$Qp#$,#hh$RF#,*#hn$RO#)$#Ti$RU#(*#i$$RZ#-$#Rx$Re#8$#Su$Rz#7*#i.$S2#($#S>$S7#5*#iV$SL#1(#i{$T`#12#jI$Tn#26#kB$T}#$B#l`$T~#$>#ln$U$#G0#lz$UH#'(#pQ$UT#$2#p^$UU#2.#pd$Ue#,*#qD$Un#($#R}$Us#1.#qV$V%#$:#r3$V&#$6#r=$V'#$.#rE$V)#T(#rI$VZ#2.#t&$Vj#,,#tc$Vs#&0#u=$Vv#$.#uX$Vw#$2#u]$Vx#$.#uc$Vy#$2#ug$Vz#7(#um$W2#)$$Q:$W8#'(#vM$W<#($$QN$WA#%(#vY$WC#)$$QX$WI#'$$Q`$WM#$,#v`$WN#&4#vf$WQ#$0#w.$WR#$4#w7$WS#%0#wC$WU#$8#wU$WV#$4#we$WW#&0#wq$WZ#%4#x0$W]#%0#xH$W_#$,#xZ$W`#$0#xa$Wa#%4#xj$Wc#$,#y&$Wd#$8#y,$We#$<#y;$Wf#$8#yM$Wg#$0#y]$Wh#%8#yf$Wj#$4#z($Wk#&0#z4$Wn#$4#zO$Wo#$8#z[$Wp#$4#zk$Wq#&0#zw$Wt#',#{6$Wx#%0#{N$Wz#$8#{a$W{#$0#{p$W|#$4#{y$W}#$8#|)$W~#$0#|8$X##%,#|A$X%#$8#|M$X&#$4#|]$X'#$8#|i$X(#$0#|x$X)#$8#}%$X*#$,#}4$X+#(0#}:$X0#$4#}h$X1#$0#}t$X2#$,#}}$X3#&0#~'$X6#$4#~B$X7#&0#~N$X:#$8#~j$X;#$4#~y$X<#$,$#)$X=#$8$#/$X>#$,$#>$X?#%4$#D$XA#&0$#]$XD#$4$#x$XE#$,$$($XF#$0$$.$XG#$4$$7$XH#$,$$C$XI#$8$$I$XJ#$0$$X$XK#-,$$b$XU#20$%B$Xe#$2$&o$Xf#%.$&u$Xh#$2$&}$Xi#&.$''$Xl#%2$'3$Xn#$.$'?$Xo#',$'C$Xs#$4$'[$Xt#+.$'h$X|#$2$(,$X}#$6$(2$X~#*.$(:$Y)#'2$(V$Y-#',$(o$Y1#).$)+$Y7#%2$)C$Y9#$.$)O$Y:#&2$)S$Y=#$.$)f$Y>#$2$)j$Y?#$0$)p$Y@#$4$)y$YA#$.$*)$YB#'2$*-$YF#$8$*E$YG#$<$*T$YH#5.$*g$YZ#$6$+S$Y[#&.$+[$Y_#$4$+h$Y`#$2$+t$Ya#-.$+z$Yk#$2$,F$Yl#%.$,L$Yn#%2$,T$Yp#$.$,a$Yq#$6$,e$Yr#$2$,m$Ys#'.$,s$Yw#%0$-'$Yy#,,$-9$Z&#90$-p$Z<#$2$0$(0d#%*$0*(3&#$($0.(4L#'*$01(4S#%*$09(>)#%($0=(>+#$*$0C(>,#$($0E(>6#$*$0H*cO%|'$0J*fN#$'$9A*fP#$'$9D*fS#-'$9G*f_#$'$9f*fa#$'$9i*fd#%'$9l*fi#h'$9r*gS$2'$<,*i-#&.$?Y*i0#%2$?f*i2#%.$?r*i@#(.$?z*iJ#$-$@2*iL#$-$@6*iM#-*$@:*iW#%-$@N*iY#%+$@V*i[#,-$@c*if#(-$A+*il#$-$A?*in#%-$AC*iq#%-$AK*it#,-$AS*i}#$.$Ax*i~$**$A|*kJ#:*$D.*kb#5.$D]*kt#'*$EI*kx$&.$EQ*l{#)2$I^*m%$V.$J&*nX#&2$P<*n[#m.$PN*o[#d2$Sb*pB#Y2$Wv*qE#%2$[M*qG#*6$[Y*qN#$2$]6*qO#$o$]<*qP#$F$]a*qQ#$6$]q*qf#$*$]y*qg#%($]{*qi#'*$^%*qm#%($^-*qo#$*$^3*r*#,*$^5*r3#+($^G*r;#'$$O2*rA#-*$^`*rK#$($^t*rL#$*$^w*rN#,*$^y*rW#%($_/*rY#+*$_5*rc#'*$_E*rk#&.$_M*ro#$.$_Y*rq#-.$_^*r{$=*$`**t9#+.$b_*tE$&$##D*uH#I($c#*uo#)$$Q:*uu#'($d:*uy#($$QN*u~#%($dF*v$#)$$QX*v*#(($dL*v/#A$$RF*vP#)$$Re*vX#)$$Rk*va#)$$Rq*vi#&($d[*vo#)*$de*vu#$($dq*vw#$($dt*vx#'$$&I*v|#%($dw++L#$+$d}++h#$+$e'+0=#(*$e-+0C#$*$e7+0D#$($e9+0E#6*$e<+0X#%($ec+0Z#$*$ei+0[#$($ek+0]#$*$en+0^#$($ep+0_#(*$es+0d#$($e}+0e#(*$f$+0j#$($f.+0k#%*$f1+0m#$($f5+0o#**$f8+0v#%($fF+It#$+$fL+Iv#$+$fR+J)#$+$fX+KQ#%+$f_+QL#%+$fk+R)#$+$fw+R+#$+$f}+R4#$+$g'+R7#$+$g-+Rl#$+$g3+Rn#%+$g9+UP#%+$gE+US#$+$gQ+X>#%+$gW+c.#$+$gd-wI#++$gj.={#&+$h>19I#=$##e19d#-$##S1F2#*+$hP1G4#)+$h{1MW#=$##e1Mr#=$#$)1N0#=$##e1NJ#*$#$)1NR#5$#$11Ne#=$##e1O##=$#$)1O=#$*$iC1O?#%*$iE1OC#$*$iI1OF#%*$iK1OJ#'$##r1OO#+$##w1OW#'$#$)1O]#$*$iO1O_#*$#$01Og#.$#$81Or#=$##e1P0#=$#$)1PJ#%*$iQ1PM#'$##h1PS#+$##n1P]#*$##w1Pe#=$#$)1Q##%*$iU1Q&#'$##h1Q+#($##m1Q1#$*$iY1Q5#*$##w1Q=#=$#$)1QW#=$##e1Qr#=$#$)1R0#=$##e1RJ#=$#$)1Re#=$##e1S##=$#$)1S=#=$##e1SW#=$#$)1Sr#=$##e1T0#=$#$)1TJ#=$##e1Te#=$#$)1U##%*$i[1U'#4$#-&1U8#$*$i`1U9#*$#-81U@#$($ib1UA#<$#-F1UZ#$($ie1U[#)*$ih1Ub#4$#-&1Us#$*$it1Ut#*$#-81U{#$($iv1U|#<$#-F1V9#$($iy1V:#)*$i|1V@#4$#-&1VQ#$*$j,1VR#*$#-81VY#$($j.1VZ#<$#-F1Vt#$($j11Vu#)*$j41V{#4$#-&1W0#$*$j@1W1#*$#-81W8#$($jB1W9#<$#-F1WR#$($jE1WS#)*$jH1WY#4$#-&1Wk#$*$jT1Wl#*$#-81Ws#$($jV1Wt#<$#-F1X1#$($jY1X2#+*$j]1X<#-$##S1XF#-$##S1XP#-$##S1XZ#-$##S1Xe#-$##S1pr#,$#.k1p{#&*$jm1p~#.$#.y1q-#&*$js1q0#$($jy1q1#)*$j|1q7#,$#.k1q@#(*$k,1qE#)$#.~1qK#**$k61qR#$($kD1qS#$*$kG2;e#'*$kI2;j#(*$kQ2;o#'$#4[2;s#5*$k[2<*#%*$l$2<-#$*$l(2<0#$*$l*2<2#$*$l,2<3#'$#4[2<7#(*$l.2<=#'*$l82<B#$*$l@2<D#$*$lB2<K#$*$lD2<P#$*$lF2<R#$*$lH2<T#$*$lJ2<V#&*$lL2<Z#%*$lR2<^#$*$lV2<a#$*$lX2<c#$*$lZ2<e#$*$l]2<g#$*$l_2<i#$*$la2<k#%*$lc2<n#$*$lg2<q#'*$li2<v#**$lq2<~#'*$m#2='#'*$m+2=,#$*$m32=.#-*$m52=9#4*$mI2=O#&*$ml2=S#(*$mr2=Y#4*$m|2D1#..$nB2DA#=2$no2D[#$0$pT2D]#%*$p^2D_#%.$pb2Db#=$##e2D|#'.$pj2E$#$2$pz2E%#$.$q$2E@#&.$q(2Eg#$.$q42F|#%,$q82F~#$($qD2G0#O($qG2Ga#,0$rq2Gq#%($sg2cx#-$##S:P%({'$sm",
+    c
+  )
+}
+
+// Part `i`.
+fn unitables.part(p: unitables.Parts, i: i64) -> i64 {
+  if p.size == 0 {
+    p.at
+  } else {
+    unitables.number(
+      "#C#C+S$)#C+O#U#V#C+L-Q#C+s#T$7#T~j#W#T~j#U#V~j#W#e+K#e+L#e+M#e+N#e+S#e+U#g+s#i+K#i+L#i+M#i+S#m+K#m+L#m+M#m+S#r+N#s+K#s+L#s+M#s+N#s+S#y+K#y+L#y+M#y+S#}+L$)+K$)+L$)+M$)+N$)+S$)+U$++s$-+K$-+L$-+M$-+S$1+K$1+L$1+M$1+S$6+N$7+K$7+L$7+M$7+N$7+S$=+K$=+L$=+M$=+S$A+L$A+S#e+O$)+O#e+Q$)+Q#e+t$)+t#g+L$++L#g+M$++M#g+R$++R#g+W$++W#h+W$,+W#i+O$-+O#i+Q$-+Q#i+R$-+R#i+t$-+t#i+W$-+W#k+M$/+M#k+Q$/+Q#k+R$/+R#k+s$/+s#l+M$0+M#m+N$1+N#m+O$1+O#m+Q$1+Q#m+t$1+t#m+R#m#n$1$2#n+M$2+M#o+s$3+s#p+L$4+L#p+s$4+s#p+W$4+W#p%$$4%$#r+L$6+L#r+s$6+s#r+W$6+W*c$6#s+O$7+O#s+Q$7+Q#s+V$7+V#v+L$:+L#v+s$:+s#v+W$:+W#w+L$;+L#w+M$;+M#w+s$;+s#w+W$;+W#x+s$<+s#x+W$<+W#y+N$=+N#y+O$=+O#y+Q$=+Q#y+U$=+U#y+V$=+V#y+t$=+t#{+M$?+M#}+M$A+M#}+S#~+L$B+L#~+R$B+R#~+W$B+W$;#s+g$7+g#y+g$=+g#h'4#h'5$,'5#p#n#p$2$4$2#r#n#r$2$6$2#e+W$)+W#m+W$1+W#s+W$7+W#y+W$=+W%I+O%j+O%I+L%j+L%I+W%j+W%I+K%j+K%1+O%Q+O)'+O)(+O%3+O%S+O#k+W$/+W#o+W$3+W#s+t$7+t(F+O(G+O'o+W*8+W$2+W#h#~#h$B$,$B#k+L$/+L#r+K$6+K%2+L%R+L%3+L%S+L%E+L%f+L#e+Z$)+Z#e+]$)+]#i+Z$-+Z#i+]$-+]#m+Z$1+Z#m+]$1+]#s+Z$7+Z#s+]$7+]#v+Z$:+Z#v+]$:+]#y+Z$=+Z#y+]$=+]#w+r$;+r#x+r$<+r#l+W$0+W#e+R$)+R#i+s$-+s%C+O%d+O%B+O%c+O#s+R$7+R)/+O)0+O#}+O$A+O$0)h$2$:){)}*'$?$A#C+Q#C+R#C+U#C+t#C+N#C+V)e$4$;$@*;+K+L+_+S+L*`#C,5#_#C+L$q+L-&+L%$-*+L-,+L-.+L-4+L-:+L->+L-`+L-.+S-:+S-F+L-J+L-L+L-N+L-a+L-N+S-Z+S-T+L-Z+L-_+L-G-M-:-h+L-h+S-[-U-O-V-W---J-8.O+K.O+S.M+L.@+S.T+L.R+K.^+Q.R+Q.s+Q.p+K.p+S.n+L/5+S.u+L.s+K.~+Q/S+Z/T+Z.P+Q.q+Q.J+Q.k+Q.J+S.k+S.O+Q.p+Q0]+S0^+S.P+S.q+S.Q+S.r+S.R+O.s+O.R+S.s+S.X+S.y+S0m+S0n+S.h+S/,+S.^+O.~+O.^+S.~+S.^+V.~+V.b+S/&+S.f+S/*+S232P4?4l4?4m4a4m4?4n4c4m4?514a516)514c51674m6#4m644m<i<}<q<}<t<}<U<}<V<}<W<}<]<}<b<}<c<}<l<}<p<}>Q>H>Q>b>+>F>,>F>9>F?b?l?h?l?E?l?F?l?K?l?Z?lBfBuBfB]BfBvB?BZB@BZCUD?D.D&D/D&D.D?ESEdFrG,FyG,FyG-FyFuF}G,HBH:HCH:HBHSI{IlI{IqI~IlI{J%K8JyL^LBL;L)L;L1M@MxO6N&O6N+O6N0O6N5O6MvO4NKNLNKNNO1NZO1N[O2NZO2N[NKNZNmO6NwO6N|O6O%O6O*O6NkO4PIPRRJp$pTp&pTp(pTp*pTp,pTp0pTpYpTp[pTp^pTp_pTpbpT#e%3#f#h#i'E#s)##t#v#x#y#{$))Q)RuZ$*$,$-)Z)])^$/$3$5&^$7)Uuoup$8$<$=uv)q$>u~-G-H-I-[-]$1$:$=$>-G-H-V-[-].x)S$+)V%^)^$.)a)c)g)j)k)lvy*C)ow'*E)s)r)z*(*)'c*/*0uu*1*2$B*6*7*8-M#e+q$)+q#f+R$*+R#f+o$*+o#f+}$*+}%4+L%T+L#h+R$,+R#h+o$,+o#h+}$,+}#h+s$,+s#h+y$,+y&$+K&%+K&$+L&%+L#i+y$-+y#i+|$-+|))+Q)*+Q#j+R$.+R#k+O$/+O#l+R$0+R#l+o$0+o#l+S$0+S#l+s$0+s#l+z$0+z#m+|$1+|%<+L%]+L#o+L$3+L#o+o$3+o#o+}$3+}#p+o$4+ox~+Oy#+O#p+}$4+}#p+y$4+y#q+L$5+L#q+R$5+R#q+o$5+o#r+R$6+R#r+o$6+o#r+}$6+}#r+y$6+y%B+L%c+L%B+S%c+S&_+K&`+K&_+L&`+L#t+L$8+L#t+R$8+R#v+R$:+R#v+o$:+oyF+OyG+O#v+}$:+}#w+R$;+R#w+o$;+o&m+R&n+R&s+R&t+RyN+RyO+R#x+R$<+R#x+o$<+o#x+}$<+}#x+y$<+y#y+p$=+p#y+|$=+|#y+y$=+y&{+L&|+L&}+S&~+S#z+N$>+N#z+o$>+o#{+K$?+K#{+L$?+L#{+S$?+S#{+R$?+R#{+o$?+o#|+R$@+R#|+S$@+S#}+R$A+R#~+M$B+M#~+o$B+o#~+}$B+}$0+}$<+S$?+U$A+U$)*e'6+R#e+o$)+o#e+T$)+T%/+L%O+L%/+K%O+K%/+T%O+T%/+N%O+Nz1+Mz2+M%p+L%q+L%p+K%q+K%p+T%q+T%p+N%q+Nz1+Qz2+Q#i+o$-+o#i+T$-+T#i+N$-+N%7+L%W+L%7+K%W+K%7+T%W+T%7+N%W+NzI+MzJ+M#m+T$1+T#m+o$1+o#s+o$7+o#s+T$7+T%A+L%b+L%A+K%b+K%A+T%b+T%A+N%b+Nz^+Mz_+M'W+L'X+L'W+K'X+K'W+T'X+T'W+N'X+N'W+o'X+o#y+o$=+o#y+T$=+T'g+L'h+L'g+K'h+K'g+T'h+T'g+N'h+N'g+o'h+o#}+K$A+K#}+o$A+o#}+T$A+T#}+N$A+N-F+_-F+`{6+K{7+K{6+L{7+L{6,2{7,2-&+_-&+`{>+K{?+K{>+L{?+L{>,2{?,2-J+_-J+`{F+K{G+K{F+L{G+L-*+_-*+`{N+K{O+K{N+L{O+L-L+_-L+`{V+K{W+K{V+L{W+L{V,2{W,2-,+_-,+`{_+K{`+K{_+L{`+L{_,2{`,2-N+_-N+`{g+K{h+K{g+L{h+L{g,2{h,2-.+_-.+`{o+K{p+K{o+L{p+L{o,2{p,2-T+_-T+`{w+K{x+K{w+L{x+L-4+_-4+`|#+K|$+K|#+L|$+L-Z+_-Z+`|++K|,+K|++L|,+L|+,2|,,2-:+`|4+K|4+L|4,2-_+_-_+`|;+K|<+K|;+L|<+L|;,2|<,2->+_->+`|C+K|D+K|C+L|D+L|C,2|D,2-F+K-A-J+K-B-L+K-C-N+K-D-T+K-b-Z+K-c-_+K-d{6,5{7,5{8,5{9,5{:,5{;,5{<,5{=,5{>,5{?,5{@,5{A,5{B,5{C,5{D,5{E,5{V,5{W,5{X,5{Y,5{Z,5{[,5{],5{^,5{_,5{`,5{a,5{b,5{c,5{d,5{e,5{f,5|;,5|<,5|=,5|>,5|?,5|@,5|A,5|B,5|C,5|D,5|E,5|F,5|G,5|H,5|I,5|J,5-F+Q-F+O|K,5-F,5-A,5-F,2}6,5-&+Q-&+O-&+K,w-&,5#C+_-N#C+_#C,2$q,2|O,5-L,5-C,5-L,2}F,5-*+K,y-,+K,z-,,5}?+K}?+L}?,2-N+Q-N+O-`+K-%-N,2-`,2-.+Q-.+O-.+K,{~#+K~#+L~#,2-Z+Q-Z+O-a+K-E-V+_-V+`-Z,2-a,2-:+Q-:+O-:+K-#-6+`$q+K,v$(|W,5-_,5-d,5-_,2}w,5-4+K,}->+K-$->,5$}#C+`~'~(#C#C#C#C#C#C#C#C#C~5#C,##Q#Q#Q#Q#Q#Q#C~W~W~W~W~W~Z~Z~Z~Z~Z#D#D#C+P#c#c#c#D#D#c~W~W~W~W#C#S$1#N$'q#a#K#L$6#N$'q#a#K#L$)$-$7$@)Z$0$8$;$<#v$;$)#R$+$)#R$;#g$y#g$+#R$7$+#R$='G$y#j$/#l#l#l$0&9#m#m#p$4#r#r$7#t#u#v#v#v#w#q#x#i#p#x#q#~->#~#o%2#f#g$-#i#j#q$7$1#j#e#|-U-H-(-5$'p#h$,$-$1$2#T~j#Z#T~j#]#T~j#T#S#T~j#V#U~j#V#T~j#X#U~j#X#V~j#X#W~j#X#T~j#Y#X~j#Y#T~j#[#V~j#[#X~j#[#Z~j#[#T~j#m#m#m#m#m#m#m#z#z#z#m#z#m#m#z#m#m#m#m#|#|#|#m#|#m#m#p#g#h#q$1$1$1$1$1$1$1$>$>$>$1$>$1$1$>$1$1$1$1$@$@$@$1$@$1$1$4$+$,$5#S~j#V$&I#,($&K#,($&M#,($'.#,($'2#,($'0#,($'b#,($'g#,($'j#,($(&#,($((#,($(.$(.$(.$(.$(.$(1$(1$(1$(1$(1$(?#,($(F#,($(H#,($(K#,(#a,($(e#,($(P#,(#`,(#b,($(h#,($(i#,($(v#,($(w#,($(z#,($({#,($(~#,($)##,($)*#,($)+#,($).#,($)/#,($)J#,($)P#,($)Q#,($)S#,($)$#,($)%#,($)9#,($):#,($)Z#,($)[#,($)]#,($)^#,($O.$O/#T#S#T#T#T#U#T#V#T#W#T#X#T#Y#T#Z#T#[#T#]#U#S#K#T#L#K#U#L#K#V#L#K#W#L#K#X#L#K#Y#L#K#Z#L#K#[#L#K#]#L#K#T#S#L#K#T#T#L#K#T#U#L#K#T#V#L#K#T#W#L#K#T#X#L#K#T#Y#L#K#T#Z#L#K#T#[#L#K#T#]#L#K#U#S#L#T#Q#U#Q#V#Q#W#Q#X#Q#Y#Q#Z#Q#[#Q#]#Q#T#S#Q#T#T#Q#T#U#Q#T#V#Q#T#W#Q#T#X#Q#T#Y#Q#T#Z#Q#T#[#Q#T#]#Q#U#S#Q#K$)#L#K$*#L#K$+#L#K$,#L#K$-#L#K$.#L#K$/#L#K$0#L#K$1#L#K$2#L#K$3#L#K$4#L#K$5#L#K$6#L#K$7#L#K$8#L#K$9#L#K$:#L#K$;#L#K$<#L#K$=#L#K$>#L#K$?#L#K$@#L#K$A#L#K$B#L#S$(.$(.$(.$(.#^#^#a#a#a#a#a#a$@X#,($2#z$G`&A;'y'%HJ%Hs%I%%I.%IH%Iu%I|%J4%JN%QV%Q}%R'%R>%RR%Rh%SA%SV%Sb%UF%VI%Vf%Vk%W-%W6%WQ%W_%Wx%XP%Xc%X~%b>%c+%h0%hG%hO%hZ%hm%i^%nt%oH%pf%p}%q4%qJ%r%%r(%v&%v0%v<%vI%wc%wk%wp%y.%y8%yE%yM%z/%z@%zR%{G&%k&&=&&R&._&.d&/[&/l&/y&02&0Y&0_&3X&3q&45&?D&@+&@B&@}&A9&AB&AI&A~&B'&BG&N:&S2&S>&SC&SG&SO&Sb&Sd&TY&V|&W%&Zh&Zr&[H&[O&[X&[a&]a&]h&`:&`A&`s&a(&aW&d3&d:&dK&h&&iI&iO&kO&lK&lz&q,&rV&xs&y2&yl&zC&{,&{7&{=&{_&|O&|Y'$G'$N'$W'$a'$q'%$'%('%x'%|'&&'0n'10'6>'6J'6b'9l'9y':e';7'AL'A['Ak'B2'BW'Di'Du'E]'HC'Hc'J~'K7'K<'Mc'Oe'Q+'Q1'Q6'[N'[W'^='_}'`$'`S'ab'ao'as'az'c%'cG'cM'c['eL'f$'f('h)'h,'h?'k*'kZ'kb'lL'lV'lY'ld'm&'qE'uj'ut'v>'vT'v]'vg'vk'w7'w;'wL'wQ'w_'wz'x-'x5'xq'y$'y(#C$O8%W6%W9%W:$Or$Pe$Ot$Pe$Ov$Pe$Ox$Pe$Oz$Pe$O|$Pe$O~$Pe$P$$Pe$P&$Pe$P($Pe$P*$Pe$P,$Pe$P/$Pe$P1$Pe$P3$Pe$P:$Pe$P:$Pf$P=$Pe$P=$Pf$P@$Pe$P@$Pf$PC$Pe$PC$Pf$PF$Pe$PF$Pf$Om$Pe##C$Pe##C$Pf$Pi$Pe$PS$PU$Pw$Pe$Py$Pe$P{$Pe$P}$Pe$Q#$Pe$Q%$Pe$Q'$Pe$Q)$Pe$Q+$Pe$Q-$Pe$Q/$Pe$Q1$Pe$Q4$Pe$Q6$Pe$Q8$Pe$Q?$Pe$Q?$Pf$QB$Pe$QB$Pf$QE$Pe$QE$Pf$QH$Pe$QH$Pf$QK$Pe$QK$Pf$Pr$Pe$Q`$Pe$Qa$Pe$Qb$Pe$Qc$Pe$Qn$Pe$Q#$Q8RoRpTcRqTeTfRrRsRtS-RuRvRwS4StS'S(U$U%U)U+U0U4U6S/U:U<S0S1S3S5S6S:S<SESISSSZS`UNUOSkSlSmT<T=T@TITJTLTVTY%HJ%I|%HS%bB%HT%Hx%HU&[c%IH%Hd%HK%ho%c<%JN#KRo#L#KRq#L#KRr#L#KRt#L#KRu#L#KRv#L#KRx#L#KRz#L#KR{#L#KR}#L#KR~#L#KS##L#KS$#L#KS%#L#KRoSu#L#KRqSu#L#KRrSu#L#KRtSu#L#KRuSu#L#KRvSu#L#KRxSu#L#KRzSu#L#KR{Su#L#KR}Su#L#KR~Su#L#KS#Su#L#KS$Su#L#KS%Su#L#KR{T&#L#KRzS}R{SyTd#L#KRzS}S%T&#L##K%HJ##L##K%I|##L##K%HS##L##K%bB##L##K%J(##L##K%R)##L##K%HM##L##K%R'##L##K%IL##L##K%W6##L##K&3q##L##K&N:##L##K&BG##L##K&45##L##K'Q6##L##K%c+##L##K&0_##L##K&7&##L##K&3r##L##K&h*##L##K%YL##L##K&T&##L##K'B[##L##K&hI##L##K%U`##L##K%Jx##L##K%Za##L##K%o.##L##K&aL##L##K%K:##L##K'C&##L##K%WI##L##K&hY##L##K%KJ##L##K'$N##L##K'$W##L%]~%wm&/[&nY#t#x#i#U#T#U#U#U#V#U#W#U#X#U#Y#U#Z#U#[#U#]#V#S#V#T#V#U#V#V#V#W#V#XRoRqRrRtRuRvRxRzR{RoSuRqSuRrSuRtSuRuSuRvSuRxSuRzSuR{SuR}SuR~SuS#SuS$SuS%SuR}SuTpRoS}R{T&RzT,RzT&%HJ%I|%HS%bB%J(%R)%HM%R'%IL%W6&3q&N:&BG&45'Q6%c+&0_&7&&3r&h*%YL&T&'B[&hI%U`&ij&[h%i^'M:%QA%Wf&DE'c`%KJ%RU&@,%HT%Hx%HU%v1%Y2%W0%o`%o.&aL%K:'C&%WI%hb#V#Y#V#Z#V#[#V#]#W#S#W#T#W#U#W#V#W#W#W#X#W#Y#W#Z#W#[#W#]#X#S##T&3q##U&3q##V&3q##W&3q##X&3q##Y&3q##Z&3q##[&3q##]&3q##T##S&3q##T##T&3q##T##U&3q#l$/$-$:$/$-#z#p#x#h$Pn$Pp$Pr$Pt$Pv$Pw$Py$P{$P}$Q#$Q%$Q'$Q)$Q+$Q-$Q/$Q1$Q4$Q6$Q8$QB$QE$QH$QK$QT$QV%Jy%Zq$Pn$QA$Qm$Q8$Pn$Q[$QE$Pm$Pn$Qd$QJ$Pn$Pn$Qm$Q[$Pp$Q;$Qd$P|$Pp$Qd$Q1$Pr$Pu$Qd$Pt$Q)$P{$Qm$Q9$Pt$Qm$Pw$Qm$Pv$Qd$Q)$Pv$Qm$QP$Pw$Pp$QZ$Pw$QY$Q3$Q8$Pw$Q^$QZ$Qm$Px$Q^$Qd$Px$Qd$QN$Pz$Px$Pz$Q;$Qm$Py$QU$QZ$Qm$Pz$Q[$Q0$Qm$Py$Q^$Py$Q^$P|$QY$QP$Py$Q^$QQ$Qm$Q8$Q[$Py$Q^$Q`$Q3$Q8$P|$QY$QP$P|$QY$QP$Q8$Qd$P{$Q[$Q,$Pp$Q^$P{$Q^$Qm$Q=$P}$Qm$Q)$Q#$Q[$Q:$Q#$Qm$QM$Q%$Pp$P{$Q[$Q%$Qd$Q1$Qm$QP$Q'$QZ$Qd$P|$Q+$Qd$Q1$Q+$Qd$Q8$Q0$Qm$Q)$Q7$Q'$Q9$Q[$Q8$Qd$Q:$Q>$Q>$Q3$Q8$Q?$Pp$Q4$QA$Qm$Q+$Qd$Q8$QA$Qm$Q4$Q@$Qm$Q]$Q[$QD$Pn$Q)$Q8$Q[$QD$P{$Q[$QD$Q#$QC$Q[$QE$Pm$QY$Q3$Q9$QE$Po$Qm$Q8$QF$Q3$Q'$Ps$Q[$QE$QY$Qd$QH$P{$Q/$Qm$Q[$QJ$Q-$QJ$Q;$QB$QH$Q[$Q4$QJ$Qd$Q)$QJ$Qm$Q($QI$Qm$Q/$QM$Pp$Qd$Q8$QL$Q[$Q8$QK$Qd$QM$Qd$Q9$QK$Qm$Q[$QK$Qm$Qd$QN$Pp$P{$Q^$QN$Pp$Q[$QN$Q3$Q?$QN$Q[$P{$QN$Qd$Q'$QW$Qd$QO$P{$Q^$Qd$QO$QZ$QO$QZ$Q@$Qm$Q[$QQ$Px$QQ$Px$Q8$Qd$QQ$Qm$Q8$Q[$QT$Qm$Q9$QT$Qm$Q[$QV$Pn$Qd$QZ$Q3$Q8$Q[$QZ$QY$Q[$QD$Qm$Q[$Qm$QF$Q[$Q]$QP$Q]$Qd$Q8$P~$Qd$Q`$Q3$Q8##S&O-##T&O-##U&O-##V&O-##W&O-##X&O-##Y&O-##Z&O-##[&O-##]&O-##T##S&O-##T##T&O-##T##U&O-##T##V&O-##T##W&O-##T##X&O-##T##Y&O-##T##Z&O-##T##[&O-##T##]&O-##U##S&O-##U##T&O-##U##U&O-##U##V&O-##U##W&O-$0#t$)$,$)#e#y$*$)$:$7#z$8$+$,$5$,$5${$,$5$|#m#y%wd&%s&1K%Zq%hm&@,&1,&Ct&7&%yI%KS&h*$8#e$6#e-Q#e$5#e$3#e#o#f#q#f#k#f$+$)$4$3$+$)$4$8#j$6#j-Q#j-Q$/$5$/$3$/#l$B$3#l$B#q#l$B#k#l$B#x#l$B#-Q$%'#$5$%'#$,$%'#$3$%'$.$5$6$5-Q$5$5$5$+$5$3$5$5$5${$+$5${$5${$3$5${$5$5$|$+$5$|$5$|$3$5$|#$5$'t#$;#$5$'t#$;#${#t$)$3#t$)#q#t$)#k#t$)$:$)$,#$:#$)#$,$'t#$;#$:#$)#$,$'t#$;#${$8$;$6$;-Q$;$5$;$8#z$6#z-Q#z$5#z$3#z#q#z$8#{$6#{-Q#{$5#{$3#{#q#{$3->#q->$)#Q$5#Q#f$9$+$+$+$,##g$'t#$3#$/#g$7#Q$,#f#k$A$0$)#l#t$1$6#o#o#o#q$3$<$4$5$4$6$4$7$/$4$@$5$*$5$1$4$5$7$4#t#l$8#Q$5#Q#t#t#q#t#v$;$:#w$>#{$*##z$'t#$5##e$'t#$5##T&0_##U&0_##V&0_##W&0_##X&0_##Y&0_##Z&0_##[&0_##]&0_##T##S&0_##T##T&0_##T##U&0_##T##V&0_##T##W&0_##T##X&0_##T##Y&0_##T##Z&0_##T##[&0_##T##]&0_##U##S&0_##U##T&0_##U##U&0_##U##V&0_##U##W&0_##U##X&0_##U##Y&0_##U##Z&0_##U##[&0_##U##]&0_##V##S&0_##V##T&0_$/$)$4/)/+(3%#w#g#j#u&8&f(28(=`)m(={*3'A^&3]'Hc'C'&Ih%H}%Y$'y$'y$%i;'Q6%^Z%i2&%X&`-&yg'0`'4o'8@'Ma&<7&Dy&OM&W{'+$'P*'i)%Ir%Wk&?(&S#'0M'tn%tQ&Lq'/H'9Q&'v'$<'5y%x`&4$&Em&UN'ND%Le%Rt%V.&-N&>R&Rt&aP&{,'0&'0}'F='aB'm;'tI&f.&hl&tH')g'TX'ut'=W%h$%y>&pu&|N&Sk&fm'B}'`c%gy%qu&<H&G&&JJ&s2&v)'^m%U~&|[%S=%S-&jR&tg'*3'_;'?K&'|&<7'>$%I(%pT%|;&W#&]E%Vh&gB%MB%{-%HW&D)&/L&s%%X^%fY&ak'+0'=+&A('K7&C@&(O''8&*;&]:%JB%R%%S*&7~&rE'%y'=S'Q4%VE%Z&%i^%y&&0>&M(&gr'])'jG'v0'vh%UF&3.&@@'JD%we&$M&%c&-$&J_&Pc&Yp&i[&uA&|?'Id',{'LO'UC%Sy%UN%[F&O<'7f'=+%x_%{z&)r&@x&pR&Vm%Jy%ba%pT%ua%|E&WN&YO&y|&{r'R>'`b'aX'cs%Lj&i?'Pu'`#%~T%Iv%PL%p[%qQ&/n&<7&R1&_b'--'MM'xq&2K'^O%U4&5-&6J&EC&I2&XJ&].&ei&ro'd^%R)&&5'_>%NS%sv&G6'Ih%zk&#]&6o&W#'_L%T/%YN%qx&11&4[&8I&DB&XG&^]&yZ'7s'8)'Q1'`M%W4&IP%Y]&R3&Z#'/v'_j'on'v8&5I&Fs'$L&lK&mE&qK&Tn&Ni'?#%JT'(.%T@%Si%x;&($&r4%oM&D|&2x'Iy'6J'^o'9y%xi%QW%_8%fU&27%S?&U}&a3&h(&hJ&hQ&h|'ag&qx&zC'02'=z'Le'Nt'f8'fE'fr's_'NT'_~%M1%PY%Qe%Uu%V4%WF%^q%`#%a*%f;%gH%qw%r%%}c&$%&$K&%T&/#&0[&2T&8&&Ez&Gg&J^&Q,&S3&Xd&f3&h*&h5&h4&h<&hB&hI&hz&h{&jw&k]&o/&uA&uV&v3&yS&{0'$Q'&''&''+>'8X':('>''>`'C2'Ch'K='Le'`N'cY'd:%}C4u^'$}%Hq%Rr%R$%L_%Q]%R<%Us%VJ%^q%^(%^m%_Z%fU%gS%i.%i>%l;%nK%xh%xo%zH%{1%~K&#g%~|&$K&#y&%T&&;&*`&+]&,7&/*&27&4$&4(&4d&@B&A(&EC&Ir&Ib&J^&MH&Q,&cZ&S=&T]&U}&YW&[6&[l&_<&_>&a3&aD&a^&bX&bN&fo&l1&o/&q4&s_&uA&x{&{0'(J'*1'4-'9.'9t':('=@'=z'=L'>''>$'=o'>`'?U'Ch'Iv'MC'PY'S%'_B'`N'ag'c5'cY'cf'd:'l9'y$4)c4)]4J2$pd$}?$}a5Dp5cL6h/'x&'xr$.$.$.$1$.$4$.$.$1$.$.$4'6$<$;$<2B2D2B232B292L2D2B2;3L3'3f3*3U3C3F3G3N3O3P3[3^#N3]343]35*iw#34*iw#353C3*3C3+3C3/3D3/3E3/3F3/3G3/3H3/3I3/3K3/3L3/3M3/3N3/3O3/3Q3/3S3/3T3/3V3/3W3/3Y3/3Z3/3[3/3]3/3^3/3H3,3D323N323W323C3O5.5.585858585;5;5;5;5=5=5=5=575757575<5<5<5<565656565b5b5b5b5d5d5d5d5A5A5A5A5@5@5@5@5C5C5C5C5D5D5D5D5J5J5I5I5K5K5E5E5U5U5N5N5g5g5g5g5m5m5m5m5q5q5q5q5o5o5o5o5x5x5y5y5y5y5~5~6#6#6#6#5|5|5|5|646465655k5k5k5k6)6)6(6(6*6*546-6-6'6'6+6+626262624b4b4>4?4>4?4>674>674>4a4>4a4>6)4>6)4>6(4>6(4>6*4>6*4>624>624>624>4b4>4b4>4b6.6.6.6.4>4D4>4E4>4^4>4b4>4c4@4D4@4E4@4F4@4^4@4b4@4c4B4D4B4E4B4F4B4^4B4b4B4c4C4D4C4^4C4b4C4c4D4E4D4^4E4D4E4^4F4D4F4E4F4^4K4D4K4E4K4F4K4^4M4E4M4^4N4D4N4E4N4F4N4^4O4E4O4^4P4^4Q4D4Q4^4R4D4R4^4Y4D4Y4E4Y4F4Y4^4Y4b4Y4c4Z4E4Z4^4Z4b4Z4c4[4?4[4D4[4E4[4F4[4]4[4^4[4b4[4c4]4D4]4E4]4F4]4^4]4b4]4c4^4D4^4E4^4F4^4^4^4b4^4c4_4D4_4E4_4F4_4^4_4b4_4c4`4D4`4^4`4b4`4c4c4D4c4E4c4F4c4^4c4b4c4c4H5-4I5-4b5-#C4e4j#C4f4j#C4g4j#C4h4j#C4i4j#C4j5-4>4I4>4J4>4^4>4_4>4b4>4c4@4I4@4J4@4^4@4_4@4b4@4c4B4I4B4J4B4^4B4_4B4b4B4c4C4I4C4J4C4^4C4_4C4b4C4c4Y4b4Y4c4Z4b4Z4c4[4?4[4]4[4^4[4b4[4c4]4^4]4b4]4c4^4?4^4^4_4I4_4J4_4^4_4_4_4b4_4c4b5-4c4I4c4J4c4^4c4_4c4b4c4c4>4D4>4E4>4F4>4^4>4`4@4D4@4E4@4F4@4^4@4`4B4D4B4E4B4F4B4^4B4`4C4^4D4E4D4^4E4D4E4^4F4D4F4^4K4D4K4E4K4F4K4^4M4E4M4F4M4^4N4D4N4E4N4F4N4^4O4E4P4^4Q4D4Q4^4R4D4R4^4Y4D4Y4E4Y4F4Y4^4Z4E4Z4^4[4D4[4E4[4F4[4]4[4^4]4D4]4E4]4F4]4^4]4`4^4D4^4E4^4F4^4^4_4D4_4E4_4F4_4^4_4`4`4D4`4^4`5-4c4D4c4E4c4F4c4^4c4`4>4^4>4`4@4^4@4`4B4^4B4`4C4^4C4`4K4^4K4`4L4^4L4`4[4]4[4^4]4^4_4^4_4`4c4^4c4`4X4g4j4X4h4j4X4i4j4O4b4O4c4Q4b4Q4c4R4b4R4c4K4b4K4c4L4b4L4c4E4b4E4c4D4b4D4c4F4b4F4c4M4b4M4c4N4b4N4c4L4D4L4E4L4F4L4^4L4I4K4I4M4I4N4I4O4b4O4c4Q4b4Q4c4R4b4R4c4K4b4K4c4L4b4L4c4E4b4E4c4D4b4D4c4F4b4F4c4M4b4M4c4N4b4N4c4L4D4L4E4L4F4L4^4L4I4K4I4M4I4N4I4L4D4L4E4L4F4L4^4K4`4L4`4O4^4K4D4K4E4K4F4L4D4L4E4L4F4O4^4P4^4?4d4?4d4B4D4^4B4E4D4B4E4D4B4E4^4B4F4^4B4^4D4B4^4E4B4^4F4D4^4E4D4^4E4E4^4c4E4^4b4K4E4D4K4D4E4K4D4b4K4^4E4K4^4E4K4^4D4K4^4^4K4^4^4M4E4E4M4E4E4M4^4^4L4E4^4L4E4^4L4D4c4L4^4F4L4^4F4L4^4^4L4^4^4N4E4b4N4F4^4N4F4^4O4^4E4O4^4E4O4^4^4O4^4c4Q4D4^4Q4^4^4Q4^4^4Q4^4b4R4^4^4R4^4c4R4^4b4Y4F4^4Y4F4^4Z4^4E4Z4^4^4]4E4^4]4E4c4]4E4b4]4D4D4]4D4D4]4F4^4]4F4^4]4^4E4]4^4E4^4E4D4^4E4^4^4E4c4^4D4E4^4D4^4^4F4D4^4F4^4^4D4F4`4^4D4`4^4^4_4E4^4_4E4b4_4D4^4_4D4^4_4D4b4_4^4c4_4^4b4c4^4^4c4^4^4@4F4c4B4D4c4B4D4b4B4F4c4B4F4b4B4^4c4B4^4b4D4^4c4D4E4b4D4^4b4K4F4b4M4E4c4L4E4c4N4E4c4]4D4c4]4^4c4c4E4c4c4D4c4c4^4c4^4^4c4Z4^4c4_4E4c4Z4^4E4]4E4^4Q4^4c4[4^4c4_4D4E4^4F4c4]4D4^4[4^4^4]4D4^4_4D4E4D4E4c4E4D4c4^4D4c4Y4^4c4@4E4c4[4^4^4Q4D4^4M4^4^4K4F4c4_4D4c4M4]644Z4]644?4]4]4`4?4[4@4I4^4E4^4G4M4]4Q4^4I4K4a4]4Q4]4c4`4a4K4]4^4M4]4b4M4]4b#C4?4]4]4`#C4Q4]4c4`#C4a4K4]4^4D4]#C4D4]4?4]4`4I6.4?4]#O$O'$O(#^#_#D#c$O<$O=~K~J~9~8$'$'#K#L$C$E$O:$O;$O6$O7$O0$O1$O.$O/$#$%~d~d~d~d$'$'$'#O$O'#Q#_#^#c#D~9#K#L$C$E$O:$O;#F#I#M#N#P#`#b#a$$#G#H#d#C4d4X4d#C4e#C4f#C4g4X4g#C4h4X4h#C4i4X4i#C4j4X4j#C4k4X4k494:4:4;4;4<4<4=4=4>4>4>4>4?4?4@4@4@4@4A4A4B4B4B4B4C4C4C4C4D4D4D4D4E4E4E4E4F4F4F4F4G4G4H4H4I4I4J4J4K4K4K4K4L4L4L4L4M4M4M4M4N4N4N4N4O4O4O4O4P4P4P4P4Q4Q4Q4Q4R4R4R4R4Y4Y4Y4Y4Z4Z4Z4Z4[4[4[4[4]4]4]4]4^4^4^4^4_4_4_4_4`4`4`4`4a4a4b4b4c4c4c4c4]4:4]4:4]4;4]4;4]4=4]4=4]4?4]4?$<m$<n$O($O2$O3$O'$Ql$Qc$Pm$Po$Pq$Ps$Pu$QS$QU$QW$Q3$Qm$Pn$Pp$Pr$Pt$Pv$Pw$Py$P{$P}$Q#$Q%$Q'$Q)$Q+$Q-$Q/$Q1$Q4$Q6$Q8$QB$QE$QH$QK$QT$QV$Q`$Qd$Pe$Pf$Rz$Rw$Rx$Ry$k$l$u$x$o$n$#t$0-$1q$2@++U#+R++^#+R*w*x%S*?)T*I(>3*K*J)W)Xw3)Y)`*O)f)d)b*A&9*B)i***P*Q)n1mV(3D)p1mW*41mX%f)x)y$9)|1mZ*#*$*&*N*L(>4*M*.$E%*5*G*H*>'x'y'z1m]1mq+Is+J8+Iu+J8+J#+J8+KT+KJ+KU+KJ+QH+Q?+QH+QX+R(+Rp+R*+Rb+R1+Ri+R6+Rp+Ri+Ri+Ri+R_+Ri+Rp+UN+UO+UN+UE+UN+UR+X<+X3+X=+X3+c++c&-wF-wF-wF-wQ-wF-wG-wQ-wG-wF-wH-wI-wG-wJ-wG-wI-wH.=z.=z.=v.=z.=|.=z1F+1F91F,1F91F31FB1F31FC1F31FD1F31FE1F31FF1G21F91G31F91G41FB1G51FB1G41FC1G51FC#e#g#h#k#n#o$.#e#f#e#f#s&C)8..$'f$'a./-g.*-k.+-l..$'f$'a./-g.*-k.+-l..$'f$'a./-g.*-k.+-l..$'f$'a./-g.*-k.+-l..$'f$'a./-g.*-k.+-l-r-s.u.v.w/*/,/-(0P0^/5/70n030S.u.v.y.z.|/)/*/q/5/4/>0/(/t054?4@4D4G4a4J4E4O4c4K4Q4Y4M4Z4I4L4B4C4F4H4N4P4R5+5x5_5,4@4D4`4E4c4K4Q4Y4M4Z4L4B4C4F4N4R4D4E4c4]4_4K4Q4M4Z4L4F4N4R5x5,4@4D4`4E4O4c4[4^4_4K4Q4Y4M4Z4L4B4C4F4N4P4R5+5_4?4@4D4G4`4a4J4E4O4c4]4^4_4K4Q4Y4M4Z4I4L4B4C4F4H4N4P4R4@4D4G4a4J4E4O4c4]4^4_4K4Q4Y4M4Z4I4L4B4C4F4H4N4P4R#S#Q#S#O#T#O#U#O#V#O#W#O#X#O#Y#O#Z#O#[#O#]#O#K#e#L#K#f#L#K#g#L#K#h#L#K#i#L#K#j#L#K#k#L#K#l#L#K#m#L#K#n#L#K#o#L#K#p#L#K#q#L#K#r#L#K#s#L#K#t#L#K#u#L#K#v#L#K#w#L#K#x#L#K#y#L#K#z#L#K#{#L#K#|#L#K#}#L#K#~#L$O:##w$O;#g#v#g#h#{#~#l#z#q#z#w#h#w#w#t#t#z#{#g#q#g#q#h#q#v#h#n$PF$Or$Q#$Q#$Q%&&R%n{%Xg$Q7%I|%h`':v%ho%J8&1>&P:&/n%TS%zl%RI&0)%T#&sE&[O'Bd%h5%Yy&JO&'A&)K%HJ%HS'Lw%v1%Hx%Y2&(X'Du&&Z&hn&kU%YG&Hr&3r&3q&[d%Ty%_.'Oi$O:&49$O;$O:%HS$O;$O:%I|$O;$O:%oQ$O;$O:&O-$O;$O:&&Z$O;$O:&a@$O;$O:%V-$O;$O:&/+$O;%zw%Y.%I,%I'%I02rT%L>%M1%M>%N*%OG%Og%PY%PA$]%3$s%Qe%Ql%Q|%R32}f$]@%R#%RI2~9%RS%Ra%Ja%Ri%Rr7Ae%SV%Se$]g%TA%TL%Ty%T~$^A%Us%Uu%V4%VJ%VU%VV%Vh%W>%WF%WO%Wi%Ws%Wu%Wu%Wu3/|&N?%Xe%Xz33F%Y*%Y0%YE%['%Yx%Z,%ZL%[+%]$%]>%^&%^6%^W%^W%^m%_#%_+%_:%b~%`#%c#%`o%a6%Si%h3%e$%eJ%ed%d<%f-%f,%gL3N.%h7%h<%hK%h`%hh%iL3S+3Sn%j|%kO%k[%jh%l?$cS$cb%n+%nb%nb3[t%p0%pE%pT%pa3`W%pm%pt%z2%q4$e0%qs%r%%rx%rD3hK%tD3hM%tp%tm%t~%v,%v-$g(%vH%vt%w-%wY$g[3r]$gv%xE%xH%xK%x`7tQ%y83wC3wC'$f%y]%y]$hf4G&5q]%zA%zJ$i&%zz%{Q%{[%{~%}O$i~$i`%}c4%X%~:&#a&#e&#g&#e&$7&$K&$p&$b&$m&%@&%T&%X&%s&%~&&e&'^&(%&)F41L&)3&(M&)_&)z&+$43|&+c&*a&*D$la&,N&,d&-'&,]$mC&/#&/@4?P&0]&3a&1h$o:&2T$o)$na%RN%RQ&3i&2`&|~%+s&4$&4(&4.&4l&4a4I|$ok&6Q&57&7N&8&4Kp&8/&6w&9Z$pd&:-&;3&;{&>'4R(&>Z$r(&?E4Wf&?y$r_&@;&@i&A(&A)4^)3f(4_;&Bb4d6&Cx&D*&B{&Dt&E@&Ez&EC&El&E{&F,4e=&E6&G|&H`$u2&Ib&I^4j)&GE&KN4k[4l0&LK&Md&MH&ME$v:&Mu&NL&NF&N}2}o&P_4t-&QZ4we&S0&S=&SX4~D&T-&TB5%a5(.&Vr&W'$y?&WA$yK$yK&Y-&YB&YW&Yl&ZU$zS&[T53h&[o54i&]E3ry&_/5=D5=[5?1$}#$}/&a^5A*5A)5AP5Ak&b,&b-&b-&bX$}a&c>$}n$~c5I}&eK&f.&fo%#T5Od&hB5P}5QL&h|&i}%$E&jw&k%&k*5Y+5]E5]E&lo%&c5`8&o5&o8%',5bW&r0%(J&rF&rA&r_5k*&sg%)P&tp&uO&v7%*(5rO5ro%*M5tJ&y[5uT&yw&{%&{05z)5zs&|05|A&|@4Hs%+o&}'&}y%,I&~X%m36%z6&,4IK4IT'$f'$i'K%%-N'&?'&9'&K%U_'&`'&b'&l''960%''8''q'([')J''w')Z'*)'+>'(K')h')j')z62j66264R%/X',~'-$'-G6H+'.:6;,%0/%036<V6?g%0='0q'0}'1,'1.'1o'1M'2y'2L'4-'37'3{'4:%1N'5:'5Z%1q'6_'6b6OK'7{'8&%2Q'8B$]B6Uq6Ws%4$%4-'<}'=o'?U'Ak6b&'Bf'B|'C{'D|6i03)v'Eu'Ef'F>3,>'Hm'Iv6{n6|-'Mf'Nh'O,7#^'O6'RB'T+'T,'S+'W<'WX71/'[c%<#']375@%<u'`.%uX'a37@%7BD%>F%>N'c:7Gn%?/7IC'cf'cf'd(7LR'f+%@U'fs'h:'hU'i6%B:7[x'l9'oV'q^%E)%EH'rm7lf%ES7mA7p97qb'vT%FV'w7'w<'wC'wM'wT'wz7{B",
+      p.at + i * p.size, p.size, 0
+    )
+  }
+}
+
+// The characters that are one with some character before them. The syllables of Hangul are among them.
+fn unitables.is_second(c: i64) -> Bool {
+  unitables.value(
+    "#####+K$#+P##+Q$#+X##+Z$#+[##+]$#+^##+_$#+a##+g$#+h##+o$#+u##+y$#+{##+|$#+~##,($#,)##,2$#,3##,5$#,6##4l$#4o##<}$#<~##>H$#>I##>b$#>c##B]$#B^##Bu$#Bw##D&$#D'##D?$#D@##Ed$#Ee##Fu$#Fv##G,$#G.##H:$#H;##HS$#HT##Il$#Im##Iq$#Ir##J%$#J&##PR$#PS##Su$#T.##Ta$#T|##pT$#pU#$Pe$$Pg#+J8$+J9#+KJ$+KK#+Q?$+Q@#+QX$+QY#+R_$+R`#+Rb$+Rc#+Ri$+Rj#+Rp$+Rq#+UE$+UF#+UO$+UP#+UR$+US#+X3$+X4#+c&$+c'#-wF$-wI#-wQ$-wR#.=z$.={#",
+    4, c
+  ) == 1
+}
+
+// Of the records from `lo` up to and without `hi` the one for `a` and `b`, in digits: what they are together, or 0.
+fn unitables.pair_from(ref s: Str, a: i64, b: i64, lo: i64, hi: i64) -> i64
+  where 0 <= lo, hi <= 100000 decreases hi - lo {
+  if lo < hi {
+    let mid = i64.shr_u(lo + hi, 1);
+    let x = unitables.number(s, mid * 9, 3, 0);
+    let y = unitables.number(s, mid * 9 + 3, 3, 0);
+    if a == x && b == y {
+      unitables.number(s, mid * 9 + 6, 3, 0)
+    } else if a < x || (a == x && b < y) {
+      unitables.pair_from(s, a, b, lo, mid)
+    } else {
+      unitables.pair_from(s, a, b, mid + 1, hi)
+    }
+  } else {
+    0
+  }
+}
+
+fn unitables.pairs(ref s: Str, a: i64, b: i64) -> i64 {
+  let n = i64.div(Str.len(s), 9);
+  if n <= 100000 { unitables.pair_from(s, a, b, 0, n) } else { 0 }
+}
+
+// The one character that `a` and `b` after it are, or 0.
+fn unitables.composed(a: i64, b: i64) -> i64 {
+  unitables.pairs(
+    "##`#,($(r##a#,($(d##b#,($(s##e#+K#%-##e#+L#%.##e#+M#%/##e#+N#%0##e#+O#%n##e#+Q#%p##e#+R#)'##e#+S#%1##e#+T#z3##e#+U#%2##e#+W#()##e#+Z#(]##e#+]#(_##e#+o#z1##e#+q#xG##e#+t#%r##f#+R#xI##f#+o#xK##f#+}#xM##g#+L#%t##g#+M#%v##g#+R#%x##g#+W#%z##g#+s#%4##h#+R#xQ##h#+W#%|##h#+o#xS##h#+s#xW##h#+y#xY##h#+}#xU##i#+K#%5##i#+L#%6##i#+M#%7##i#+N#zM##i#+O#&$##i#+Q#&&##i#+R#&(##i#+S#%8##i#+T#zK##i#+W#&,##i#+Z#(a##i#+]#(c##i#+o#zI##i#+s#))##i#+t#&*##i#+y#x`##i#+|#xb##j#+R#xf##k#+L#(P##k#+M#&.##k#+O#xh##k#+Q#&0##k#+R#&2##k#+W#(B##k#+s#&4##l#+M#&6##l#+R#xj##l#+S#xn##l#+W#({##l#+o#xl##l#+s#xp##l#+z#xr##m#+K#%9##m#+L#%:##m#+M#%;##m#+N#&:##m#+O#&<##m#+Q#&>##m#+R#&B##m#+S#%<##m#+T#zY##m#+W#(+##m#+Z#(e##m#+]#(g##m#+o#z[##m#+t#&@##m#+|#xt##n#+M#&F##o#+L#xx##o#+W#(D##o#+o#xz##o#+s#&H##o#+}#x|##p#+L#&K##p#+W#&O##p#+o#x~##p#+s#&M##p#+y#y(##p#+}#y&##q#+L#y*##q#+R#y,##q#+o#y.##r#+K#(T##r#+L#&U##r#+N#%>##r#+R#y0##r#+W#&Y##r#+o#y2##r#+s#&W##r#+y#y6##r#+}#y4##s#+K#%?##s#+L#%@##s#+M#%A##s#+N#%B##s#+O#&_##s#+Q#&a##s#+R#)/##s#+S#%C##s#+T#z`##s#+V#&c##s#+W#(-##s#+Z#(i##s#+]#(k##s#+g#'W##s#+o#z^##s#+t#(F##t#+L#y@##t#+R#yB##v#+L#&g##v#+R#yD##v#+W#&k##v#+Z#(m##v#+]#(o##v#+o#yF##v#+s#&i##v#+}#yJ##w#+L#&m##w#+M#&o##w#+R#yL##w#+W#&s##w#+o#yN##w#+r#(u##w#+s#&q##x#+R#yV##x#+W#&w##x#+o#yX##x#+r#(w##x#+s#&u##x#+y#y]##x#+}#yZ##y#+K#%F##y#+L#%G##y#+M#%H##y#+N#&{##y#+O#&}##y#+Q#'###y#+S#%I##y#+T#zx##y#+U#'%##y#+V#''##y#+W#(/##y#+Z#(q##y#+]#(s##y#+g#'g##y#+o#zv##y#+p#y_##y#+t#')##y#+y#yc##y#+|#ya##z#+N#yi##z#+o#yk##{#+K#ym##{#+L#yo##{#+M#'+##{#+R#ys##{#+S#yq##{#+o#yu##|#+R#yw##|#+S#yy##}#+K#{(##}#+L#%J##}#+M#'-##}#+N#{.##}#+O#)3##}#+R#y{##}#+S#'/##}#+T#{,##}#+o#{*##~#+L#'0##~#+M#y}##~#+R#'2##~#+W#'4##~#+o#z###~#+}#z%#$)#+K#%M#$)#+L#%N#$)#+M#%O#$)#+N#%P#$)#+O#%o#$)#+Q#%q#$)#+R#)(#$)#+S#%Q#$)#+T#z4#$)#+U#%R#$)#+W#(*#$)#+Z#(^#$)#+]#(`#$)#+o#z2#$)#+q#xH#$)#+t#%s#$*#+R#xJ#$*#+o#xL#$*#+}#xN#$+#+L#%u#$+#+M#%w#$+#+R#%y#$+#+W#%{#$+#+s#%T#$,#+R#xR#$,#+W#%}#$,#+o#xT#$,#+s#xX#$,#+y#xZ#$,#+}#xV#$-#+K#%U#$-#+L#%V#$-#+M#%W#$-#+N#zN#$-#+O#&%#$-#+Q#&'#$-#+R#&)#$-#+S#%X#$-#+T#zL#$-#+W#&-#$-#+Z#(b#$-#+]#(d#$-#+o#zJ#$-#+s#)*#$-#+t#&+#$-#+y#xa#$-#+|#xc#$.#+R#xg#$/#+L#(Q#$/#+M#&/#$/#+O#xi#$/#+Q#&1#$/#+R#&3#$/#+W#(C#$/#+s#&5#$0#+M#&7#$0#+R#xk#$0#+S#xo#$0#+W#(|#$0#+o#xm#$0#+s#xq#$0#+z#xs#$0#+}#z'#$1#+K#%Y#$1#+L#%Z#$1#+M#%[#$1#+N#&;#$1#+O#&=#$1#+Q#&?#$1#+S#%]#$1#+T#zZ#$1#+W#(,#$1#+Z#(f#$1#+]#(h#$1#+o#z]#$1#+t#&A#$1#+|#xu#$2#+M#&G#$2#+W#(L#$3#+L#xy#$3#+W#(E#$3#+o#x{#$3#+s#&I#$3#+}#x}#$4#+L#&L#$4#+W#&P#$4#+o#y##$4#+s#&N#$4#+y#y)#$4#+}#y'#$5#+L#y+#$5#+R#y-#$5#+o#y/#$6#+K#(U#$6#+L#&V#$6#+N#%_#$6#+R#y1#$6#+W#&Z#$6#+o#y3#$6#+s#&X#$6#+y#y7#$6#+}#y5#$7#+K#%`#$7#+L#%a#$7#+M#%b#$7#+N#%c#$7#+O#&`#$7#+Q#&b#$7#+R#)0#$7#+S#%d#$7#+T#za#$7#+V#&d#$7#+W#(.#$7#+Z#(j#$7#+]#(l#$7#+g#'X#$7#+o#z_#$7#+t#(G#$8#+L#yA#$8#+R#yC#$:#+L#&h#$:#+R#yE#$:#+W#&l#$:#+Z#(n#$:#+]#(p#$:#+o#yG#$:#+s#&j#$:#+}#yK#$;#+L#&n#$;#+M#&p#$;#+R#yM#$;#+W#&t#$;#+o#yO#$;#+r#(v#$;#+s#&r#$<#+R#yW#$<#+S#z(#$<#+W#&x#$<#+o#yY#$<#+r#(x#$<#+s#&v#$<#+y#y^#$<#+}#y[#$=#+K#%g#$=#+L#%h#$=#+M#%i#$=#+N#&|#$=#+O#&~#$=#+Q#'$#$=#+S#%j#$=#+T#zy#$=#+U#'&#$=#+V#'(#$=#+W#(0#$=#+Z#(r#$=#+]#(t#$=#+g#'h#$=#+o#zw#$=#+p#y`#$=#+t#'*#$=#+y#yd#$=#+|#yb#$>#+N#yj#$>#+o#yl#$?#+K#yn#$?#+L#yp#$?#+M#',#$?#+R#yt#$?#+S#yr#$?#+U#z)#$?#+o#yv#$@#+R#yx#$@#+S#yz#$A#+K#{)#$A#+L#%k#$A#+M#'.#$A#+N#{/#$A#+O#)4#$A#+R#y|#$A#+S#%m#$A#+T#{-#$A#+U#z*#$A#+o#{+#$B#+L#'1#$B#+M#y~#$B#+R#'3#$B#+W#'5#$B#+o#z$#$B#+}#z&#$q#+K#}n#$q#+L#,v#$q#,2#}A#%/#+K#z7#%/#+L#z5#%/#+N#z;#%/#+T#z9#%1#+O#(:#%2#+L#(V#%3#+L#(X#%3#+O#(>#%4#+L#xO#%7#+K#zQ#%7#+L#zO#%7#+N#zU#%7#+T#zS#%<#+L#xv#%A#+K#zd#%A#+L#zb#%A#+N#zh#%A#+T#zf#%B#+L#y8#%B#+O#)-#%B#+S#y:#%C#+O#)+#%E#+L#(Z#%I#+K#(7#%I#+L#(3#%I#+O#(1#%I#+W#(5#%O#+K#z8#%O#+L#z6#%O#+N#z<#%O#+T#z:#%Q#+O#(;#%R#+L#(W#%S#+L#(Y#%S#+O#(?#%T#+L#xP#%W#+K#zR#%W#+L#zP#%W#+N#zV#%W#+T#zT#%]#+L#xw#%b#+K#ze#%b#+L#zc#%b#+N#zi#%b#+T#zg#%c#+L#y9#%c#+O#).#%c#+S#y;#%d#+O#),#%f#+L#([#%j#+K#(8#%j#+L#(4#%j#+O#(2#%j#+W#(6#%p#+K#zA#%p#+L#z?#%p#+N#zE#%p#+T#zC#%q#+K#zB#%q#+L#z@#%q#+N#zF#%q#+T#zD#&$#+K#x[#&$#+L#x^#&%#+K#x]#&%#+L#x_#&_#+K#y<#&_#+L#y>#&`#+K#y=#&`#+L#y?#&m#+R#yP#&n#+R#yQ#&s#+R#yR#&t#+R#yS#&{#+L#ye#&|#+L#yf#&}#+S#yg#&~#+S#yh#'6#+R#z,#'W#+K#zn#'W#+L#zl#'W#+N#zr#'W#+T#zp#'W#+o#zt#'X#+K#zo#'X#+L#zm#'X#+N#zs#'X#+T#zq#'X#+o#zu#'g#+K#z|#'g#+L#zz#'g#+N#{$#'g#+T#z~#'g#+o#{&#'h#+K#z}#'h#+L#z{#'h#+N#{%#'h#+T#{##'h#+o#{'#'o#+W#(J#(F#+O#(H#(G#+O#(I#)'#+O#(<#)(#+O#(=#))#+Q#xd#)*#+Q#xe#)/#+O#)1#)0#+O#)2#*8#+W#(K#-&#+K#}:#-&#+L#,w#-&#+O#}9#-&#+Q#}8#-&#+_#{>#-&#+`#{?#-&#,5#}<#-*#+K#}H#-*#+L#,y#-*#+_#{N#-*#+`#{O#-,#+K#}J#-,#+L#,z#-,#+_#{_#-,#+`#{`#-,#,5#}L#-.#+K#}Z#-.#+L#,{#-.#+O#}Y#-.#+Q#}X#-.#+S#-?#-.#+_#{o#-.#+`#{p#-4#+K#}y#-4#+L#,}#-4#+_#|##-4#+`#|$#-6#+`#}m#-:#+K#}k#-:#+L#-##-:#+O#}j#-:#+Q#}i#-:#+S#-@#-:#+`#|4#->#+K#}{#->#+L#-$#->#+_#|C#->#+`#|D#->#,5#}}#-A#,5#}4#-C#,5#}D#-F#+K#|K#-F#+L#-A#-F#+O#}1#-F#+Q#}0#-F#+_#{6#-F#+`#{7#-F#,2#}6#-F#,5#}3#-J#+K#|M#-J#+L#-B#-J#+_#{F#-J#+`#{G#-L#+K#|O#-L#+L#-C#-L#+_#{V#-L#+`#{W#-L#,2#}F#-L#,5#}C#-N#+K#|Q#-N#+L#-D#-N#+O#}Q#-N#+Q#}P#-N#+S#-`#-N#+_#{g#-N#+`#{h#-N#,2#}V#-T#+K#|S#-T#+L#-b#-T#+_#{w#-T#+`#{x#-V#+_#}e#-V#+`#}f#-Z#+K#|U#-Z#+L#-c#-Z#+O#}b#-Z#+Q#}a#-Z#+S#-a#-Z#+_#|+#-Z#+`#|,#-Z#,2#}g#-_#+K#|W#-_#+L#-d#-_#+_#|;#-_#+`#|<#-_#,2#}w#-_#,5#}t#-`#+K#}R#-`#+L#-%#-`#,2#}W#-a#+K#}c#-a#+L#-E#-a#,2#}h#-d#,5#}u#-h#+L#-i#-h#+S#-j#.@#+S#.A#.J#+Q#0T#.J#+S#0V#.M#+L#.=#.O#+K#.:#.O#+Q#0Z#.O#+S#.;#.P#+Q#0E#.P#+S#0a#.Q#+S#0c#.R#+K#.G#.R#+O#0g#.R#+Q#.S#.R#+S#0i#.T#+L#.F#.X#+S#0k#.^#+O#0s#.^#+Q#.H#.^#+S#0u#.^#+V#0w#.b#+S#0y#.f#+S#0}#.h#+S#0q#.k#+Q#0U#.k#+S#0W#.n#+L#/2#.p#+K#//#.p#+Q#0[#.p#+S#/0#.q#+Q#0F#.q#+S#0b#.r#+S#0d#.s#+K#/<#.s#+O#0h#.s#+Q#.t#.s#+S#0j#.u#+L#/;#.y#+S#0l#.~#+O#0t#.~#+Q#/=#.~#+S#0v#.~#+V#0x#/&#+S#0z#/*#+S#0~#/,#+S#0r#/5#+S#/6#/S#+Z#/U#/T#+Z#/V#0]#+S#0_#0^#+S#0`#0m#+S#0o#0n#+S#0p#4?#4l#4:#4?#4m#4;#4?#4n#4=#4a#4m#4<#4c#4m#4>#6##4m#6$#64#4m#65#67#4m#5~#<i#<}#<j#<q#<}#<r#<t#<}#<u#>Q#>H#>U#>Q#>b#>V#Bf#B]#Bj#Bf#Bu#Bg#Bf#Bv#Bk#CU#D?#CW#D.#D&#D2#D.#D?#D4#D/#D&#D3#ES#Ed#EU#Fr#G,#Fs#Fy#Fu#F}#Fy#G,#Fz#Fy#G-#F{#F}#G,#F~#HB#H:#HF#HB#HS#HH#HC#H:#HG#I{#Il#I|#I{#Iq#I~#I{#J%#J$#I~#Il#J##PI#PR#PJ#p$#pT#p%#p&#pT#p'#p(#pT#p)#p*#pT#p+#p,#pT#p-#p0#pT#p1#pY#pT#pZ#p[#pT#p]#p^#pT#p`#p_#pT#pa#pb#pT#pc#x~#+O#y$#y##+O#y%#yF#+O#yH#yG#+O#yI#yN#+R#yT#yO#+R#yU#z1#+M#z=#z1#+Q#zG#z2#+M#z>#z2#+Q#zH#zI#+M#zW#zJ#+M#zX#z^#+M#zj#z_#+M#zk#{6#+K#{8#{6#+L#{:#{6#,2#{<#{6#,5#|[#{7#+K#{9#{7#+L#{;#{7#,2#{=#{7#,5#|]#{8#,5#|^#{9#,5#|_#{:#,5#|`#{;#,5#|a#{<#,5#|b#{=#,5#|c#{>#+K#{@#{>#+L#{B#{>#,2#{D#{>#,5#|d#{?#+K#{A#{?#+L#{C#{?#,2#{E#{?#,5#|e#{@#,5#|f#{A#,5#|g#{B#,5#|h#{C#,5#|i#{D#,5#|j#{E#,5#|k#{F#+K#{H#{F#+L#{J#{G#+K#{I#{G#+L#{K#{N#+K#{P#{N#+L#{R#{O#+K#{Q#{O#+L#{S#{V#+K#{X#{V#+L#{Z#{V#,2#{]#{V#,5#|l#{W#+K#{Y#{W#+L#{[#{W#,2#{^#{W#,5#|m#{X#,5#|n#{Y#,5#|o#{Z#,5#|p#{[#,5#|q#{]#,5#|r#{^#,5#|s#{_#+K#{a#{_#+L#{c#{_#,2#{e#{_#,5#|t#{`#+K#{b#{`#+L#{d#{`#,2#{f#{`#,5#|u#{a#,5#|v#{b#,5#|w#{c#,5#|x#{d#,5#|y#{e#,5#|z#{f#,5#|{#{g#+K#{i#{g#+L#{k#{g#,2#{m#{h#+K#{j#{h#+L#{l#{h#,2#{n#{o#+K#{q#{o#+L#{s#{o#,2#{u#{p#+K#{r#{p#+L#{t#{p#,2#{v#{w#+K#{y#{w#+L#{{#{x#+K#{z#{x#+L#{|#|##+K#|%#|##+L#|'#|$#+K#|&#|$#+L#|(#|+#+K#|-#|+#+L#|/#|+#,2#|1#|,#+K#|.#|,#+L#|0#|,#,2#|2#|4#+K#|6#|4#+L#|8#|4#,2#|:#|;#+K#|=#|;#+L#|?#|;#,2#|A#|;#,5#||#|<#+K#|>#|<#+L#|@#|<#,2#|B#|<#,5#|}#|=#,5#|~#|>#,5#}##|?#,5#}$#|@#,5#}%#|A#,5#}&#|B#,5#}'#|C#+K#|E#|C#+L#|G#|C#,2#|I#|C#,5#}(#|D#+K#|F#|D#+L#|H#|D#,2#|J#|D#,5#})#|E#,5#}*#|F#,5#}+#|G#,5#},#|H#,5#}-#|I#,5#}.#|J#,5#}/#|K#,5#}2#|O#,5#}B#|W#,5#}s#}6#,5#}7#}?#+K#}M#}?#+L#}N#}?#,2#}O#}F#,5#}G#}w#,5#}x#~##+K#}^#~##+L#}_#~##,2#}`$&I#,($&S$&K#,($&T$&M#,($&h$'.#,($'+$'0#,($'-$'2#,($',$'b#,($'c$'g#,($'h$'j#,($'k$(&#,($('$((#,($()$(?#,($(D$(F#,($(G$(H#,($(J$(K#,($(L$(P#,($(q$(e#,($(f$(h#,($(t$(i#,($(u$(v#,($(x$(w#,($(y$(z#,($(|$({#,($(}$(~#,($)($)##,($))$)$#,($*-$)%#,($*.$)*#,($),$)+#,($)-$).#,($)0$)/#,($)1$)9#,($*/$):#,($*0$)J#,($)T$)P#,($)U$)Q#,($)V$)S#,($)W$)Z#,($*7$)[#,($*8$)]#,($*9$)^#,($*:$Om$Pe$P`$Or$Pe$Os$Ot$Pe$Ou$Ov$Pe$Ow$Ox$Pe$Oy$Oz$Pe$O{$O|$Pe$O}$O~$Pe$P#$P$$Pe$P%$P&$Pe$P'$P($Pe$P)$P*$Pe$P+$P,$Pe$P-$P/$Pe$P0$P1$Pe$P2$P3$Pe$P4$P:$Pe$P;$P:$Pf$P<$P=$Pe$P>$P=$Pf$P?$P@$Pe$PA$P@$Pf$PB$PC$Pe$PD$PC$Pf$PE$PF$Pe$PG$PF$Pf$PH$Pi$Pe$Pj$Pr$Pe$Qe$Pw$Pe$Px$Py$Pe$Pz$P{$Pe$P|$P}$Pe$P~$Q#$Pe$Q$$Q%$Pe$Q&$Q'$Pe$Q($Q)$Pe$Q*$Q+$Pe$Q,$Q-$Pe$Q.$Q/$Pe$Q0$Q1$Pe$Q2$Q4$Pe$Q5$Q6$Pe$Q7$Q8$Pe$Q9$Q?$Pe$Q@$Q?$Pf$QA$QB$Pe$QC$QB$Pf$QD$QE$Pe$QF$QE$Pf$QG$QH$Pe$QI$QH$Pf$QJ$QK$Pe$QL$QK$Pf$QM$Q`$Pe$Qh$Qa$Pe$Qi$Qb$Pe$Qj$Qc$Pe$Qk$Qn$Pe$Qo++U#+R++L++^#+R++h+Is+J8+It+Iu+J8+Iv+J#+J8+J)+KT+KJ+KQ+KU+KJ+KR+QH+Q?+QL+QH+QX+QM+R(+Rp+R)+R*+Rb+R++R1+Ri+R4+R6+Rp+R7+Ri+R_+Rn+Ri+Ri+Rl+Ri+Rp+Ro+UN+UE+UQ+UN+UO+UP+UN+UR+US+X<+X3+X>+X=+X3+X?+c++c&+c.-wF-wF-wI-wF-wG-wK-wF-wH-wM-wF-wQ-wJ-wI-wG-wN-wI-wH-wP-wJ-wG-wO-wQ-wG-wL.=v.=z.=|.=z.=z.={.=|.=z.=}",
+    a, b
+  )
+}

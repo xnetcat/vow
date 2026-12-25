@@ -48,11 +48,14 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
     let loaded = load::load(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE).expect("the text is given");
     assert!(loaded.diags.is_empty(), "{:?}", loaded.diags);
     globals.run_derives_with(Runner::of(&loaded, || None));
+    // A file of the library that is opened by itself is the first one, and `loaded` does not know what it is.
+    let of_library = path.starts_with(repository().join("std"));
     let mut decls = Vec::new();
     for n in &loaded.order {
         let visible = (0..FIRST_USER_FILE).chain(loaded.transitive_imports(*n)).collect();
         let file = loaded.file(*n).expect("a file");
-        decls = parse_file(&mut globals, *n, &file.text, &options(Some(&visible), file.library)).map_err(|e| format!("{e:?}"))?;
+        decls =
+            parse_file(&mut globals, *n, &file.text, &options(Some(&visible), file.library || of_library)).map_err(|e| format!("{e:?}"))?;
     }
     Ok((decls, globals))
 }

@@ -14,6 +14,7 @@
 //! calls too deep for the interpreter, dividing by zero and accessing memory out of
 //! bounds (which the IR contract rules out) are reported as errors.
 
+use crate::heapwatch::{Act, Watch};
 use crate::schedule::{self, Acts, Op, Places, Plan, What};
 use crate::simd::meaning::{self, Half, Num};
 use crate::threads::{Shared, Stop, Threads, Turn};
@@ -130,6 +131,8 @@ pub(crate) struct State<'h> {
     /// Set once the program aborted; it then accepts no more calls.
     aborted: Option<i64>,
     secret: [i64; SECRET_WORDS as usize],
+    /// Set by [`Interpreter::watch_heap`].
+    watch: Option<Box<Watch>>,
 }
 
 /// The secret of an interpreter that was given no other: the first digits of pi.
@@ -185,6 +188,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 world: World::new(),
                 aborted: None,
                 secret: DEFAULT_SECRET,
+                watch: None,
             },
         }
     }
@@ -214,6 +218,17 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// `Abort(134)`). Default [`DEFAULT_MAX_MEMORY`].
     pub fn set_max_memory(&mut self, bytes: i64) {
         self.state.max_memory = bytes;
+    }
+
+    /// Ends a run with an error when the program touches memory that is not allocated or frees what is not (see
+    /// `heapwatch.rs`). A program that starts threads is not watched.
+    pub fn watch_heap(&mut self) {
+        self.state.watch = (!self.spawns).then(Box::default);
+    }
+
+    /// With [`Interpreter::watch_heap`], the number of blocks that are allocated now.
+    pub fn live_blocks(&self) -> Option<usize> {
+        self.state.watch.as_ref().map(|w| w.count())
     }
 
     /// Installs the implementation of the program's host imports.
@@ -358,6 +373,7 @@ fn run_with_threads(
         world: World::new(),
         aborted: None,
         secret: state.secret,
+        watch: None,
     };
     let mutex = Mutex::new(std::mem::replace(state, empty));
     let shared = Shared { state: &mutex };
@@ -630,6 +646,11 @@ where
     }
 
     fn call(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        if self.state.watch.as_ref().is_some_and(|w| !w.inside) {
+            if let Some(act) = Act::of(&self.program.funcs[fid.0 as usize].name) {
+                return self.call_allocator(act, fid, args);
+            }
+        }
         if self.acts.is_none() {
             return self.call_here(fid, args);
         }
@@ -637,6 +658,31 @@ where
         let r = self.call_here(fid, args);
         self.announced.pop();
         r
+    }
+
+    /// A call of a function of the allocator from the rest of the program, with a watch on the heap.
+    fn call_allocator(&mut self, act: Act, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        let block = match args.first() {
+            Some(Value::Int(p)) => *p,
+            _ => 0,
+        };
+        let state = &mut *self.state;
+        let Some(watch) = state.watch.as_mut() else { return self.call_here(fid, args) };
+        if act == Act::Free {
+            watch.free(block)?;
+        }
+        watch.inside = true;
+        let result = self.call_here(fid, args)?;
+        let state = &mut *self.state;
+        if let Some(watch) = state.watch.as_mut() {
+            watch.inside = false;
+            match (act, &result) {
+                (Act::New, Value::Int(p)) => watch.add(&state.memory, *p),
+                (Act::Extend, Value::Bool(true)) => watch.add(&state.memory, block),
+                _ => {}
+            }
+        }
+        Ok(result)
     }
 
     fn call_here(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
@@ -885,6 +931,9 @@ where
 
     /// The memory range `addr..addr + len`, checked against the memory's size.
     fn range(&self, op: PrimOp, addr: i64, len: i64) -> Result<std::ops::Range<usize>, BackendError> {
+        if let Some(watch) = &self.state.watch {
+            watch.touch(addr, len)?;
+        }
         let size = self.state.memory.len();
         match (usize::try_from(addr), usize::try_from(len)) {
             (Ok(start), Ok(len)) if start.checked_add(len).is_some_and(|end| end <= size) => Ok(start..start + len),

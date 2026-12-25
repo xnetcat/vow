@@ -91,7 +91,30 @@ fn a_derive_that_does_something_else_is_refused() {
             &["E1087", "`read-files`", "w.derive -> fs.read"],
         ),
         ("clock", "import \"std/time.vow\";", "proc", "derive.Made.made(\"\", $\"// {time.now()}\")".into(), &["E1087", "`clock`"]),
-        ("chance", "import \"std/random.vow\";", "proc", "random.fill(8); derive.Made.made(\"\", \"\")".into(), &["E108"]),
+        (
+            "chance",
+            "import \"std/random.vow\";",
+            "proc",
+            "match random.seed() { ok(n) => derive.Made.made(\"\", $\"// {n}\"), error(code) => derive.Made.made(\"\", \"\") }".into(),
+            &["E1087", "`random`", "w.derive -> random.seed"],
+        ),
+        (
+            "environment",
+            "import \"std/env.vow\";",
+            "proc",
+            "let n = \"HOME\"; let v = env.var(n); Str.drop(n); \
+             match v { value(s) => derive.Made.made(\"\", s), missing => derive.Made.made(\"\", \"\"), error(code) => derive.Made.made(\"\", \"\") }"
+                .into(),
+            &["E1087", "w.derive -> env.var"],
+        ),
+        (
+            "through a variable",
+            "import \"std/fs.vow\";\nproc w.go(f: proc(ref p: Str) -> io.Text) -> Str { \
+             let p = \"/etc/hostname\"; let r = f(p); Str.drop(p); match r { ok(s) => s, error(code) => \"\" } }",
+            "proc",
+            "derive.Made.made(\"\", w.go(proc(ref p) => fs.read(p)))".into(),
+            &["E1087", "`read-files`", "w.derive -> fs.read"],
+        ),
         ("threads", "proc w.go() {}", "proc", format!("spawn w.go(); {}", made("")), &["E1087", "`threads`"]),
         // What it prints would be mistaken for its answer.
         ("prints", "", "proc", format!("std.print_line(\"+x\"); {}", made("")), &["E1087", "`output`"]),
