@@ -213,10 +213,11 @@ fn another_system_is_refused() {
 fn functions(elf: &[u8]) -> Vec<(String, &[u8])> {
     let word = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().expect("eight bytes"));
     let half = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().expect("four bytes"));
-    let base = word(word(32) as usize + 16);
     let headers = word(40) as usize;
     let section = |n: usize| (half(headers + 64 * n + 4), word(headers + 64 * n + 24) as usize, word(headers + 64 * n + 32) as usize);
     let count = u16::from_le_bytes([elf[60], elf[61]]) as usize;
+    // The first section says where in the file the code is that has an address.
+    let (address, offset) = (word(headers + 64 + 16), word(headers + 64 + 24));
     let (_, table, size) = (0..count).map(section).find(|s| s.0 == 2).expect("a symbol table");
     let (_, names, _) = (0..count).map(section).find(|s| s.0 == 3).expect("names");
     (table + 24..table + size)
@@ -224,7 +225,7 @@ fn functions(elf: &[u8]) -> Vec<(String, &[u8])> {
         .map(|at| {
             let name = &elf[names + half(at) as usize..];
             let name = name.split(|b| *b == 0).next().expect("a name");
-            let start = (word(at + 8) - base) as usize;
+            let start = (word(at + 8) - address + offset) as usize;
             (String::from_utf8_lossy(name).into_owned(), &elf[start..start + word(at + 16) as usize])
         })
         .collect()
@@ -277,4 +278,46 @@ fn symbols_are_added_behind_the_same_program() {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let ran = run_cmd(&mut Command::new(dir.path("b")), Duration::from_secs(60));
     assert_eq!((ran.status, ran.stdout.as_str()), (Some(7), "done\n"));
+}
+
+/// A program that calls C has a loader and its tables in the file, too.
+#[test]
+fn symbols_of_a_program_that_calls_c() {
+    let dir = TempDir::new("symbols-c");
+    write(&dir, "vow.pkg", "package t\nversion 0.1.0\nffi\n");
+    write(
+        &dir,
+        "b.vow",
+        &format!(
+            "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\n{}",
+            busy(ROUNDS).replace("proc main() -> i64 {", "proc main() -> i64 {\n  print(t.abs(-5));")
+        ),
+    );
+    for target in ["linux-x86_64", "linux-arm64"] {
+        for plain in [&[][..], &["--no-opt"]] {
+            let build = |out: &str, more: &[&str]| {
+                let out = vow_in(&dir, &[&["build", "b.vow", "--target", target, "-o", out], plain, more].concat());
+                assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+            };
+            build("without", &[]);
+            build("with", &["--symbols"]);
+            let read = |name: &str| std::fs::read(dir.path(name)).expect("read");
+            let (without, mut with) = (read("without"), read("with"));
+            let all = functions(&with);
+            let main = all.iter().find(|f| f.0 == "main").expect("`main`");
+            match (target, plain) {
+                ("linux-x86_64", [_]) => assert!(main.1.starts_with(&[0x55, 0x48, 0x89, 0xE5]) && main.1.ends_with(&[0xC3])),
+                _ => assert!(main.1.len() > 8),
+            }
+            if vow_cli::Target::host().is_some_and(|h| h.name() == target) {
+                let ran = run_cmd(&mut Command::new(dir.path("with")), Duration::from_secs(60));
+                assert_eq!((ran.status, ran.stdout.as_str()), (Some(7), "5\ndone\n"), "{}", ran.stderr);
+            }
+            with[40..48].copy_from_slice(&without[40..48]);
+            with[60..64].copy_from_slice(&without[60..64]);
+            assert!(with.starts_with(&without), "{target} {plain:?}: the program itself is another one");
+        }
+    }
+    let out = vow_in(&dir, &["build", "b.vow", "--symbols", "--emit", "obj", "--target", "linux-x86_64"]);
+    assert!(out.status == Some(2) && out.stderr.contains("--emit makes a library"), "{}", out.stderr);
 }

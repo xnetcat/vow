@@ -952,6 +952,10 @@ impl Formatter<'_> {
             // `export fn`, `extern proc` and `builtin type` are one start.
             if matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
                 end += 1;
+                // `extern "C" type`
+                if matches!(nodes.get(i + 1).and_then(kind), Some(Tok::Str(_))) {
+                    end += 1;
+                }
             }
             while end < nodes.len() && !starts(&nodes[end..]) {
                 end += 1;

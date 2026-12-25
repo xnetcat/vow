@@ -5,7 +5,8 @@ use super::Failure;
 use crate::say;
 
 const SHELLS: &str = "bash, zsh or fish";
-const TARGETS: &str = "wasm linux-x86_64 linux-arm64 macos-arm64 web";
+const TARGETS: &str = "wasm linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 web";
+const KINDS: &str = "obj lib shared";
 const HELP: &str = "help";
 
 /// `text` as one word of a shell.
@@ -45,6 +46,7 @@ _vow() {{
   done
   case "${{COMP_WORDS[1]}} $prev" in
     *" --target") COMPREPLY=($(compgen -W {targets} -- "$cur")); return ;;
+    *" --emit") COMPREPLY=($(compgen -W {kinds} -- "$cur")); return ;;
     "help "*) COMPREPLY=($(compgen -W {names} -- "$cur")); return ;;
     "completions "*) COMPREPLY=($(compgen -W 'bash zsh fish' -- "$cur")); return ;;
   esac
@@ -64,6 +66,7 @@ complete -o filenames -F _vow vow
 "#,
         names = quoted(&names()),
         targets = quoted(TARGETS),
+        kinds = quoted(KINDS),
     )
 }
 
@@ -89,6 +92,10 @@ _vow() {{
   fi
   if [[ ${{words_[CURRENT-1]}} == --target ]]; then
     compadd {TARGETS}
+    return
+  fi
+  if [[ ${{words_[CURRENT-1]}} == --emit ]]; then
+    compadd {KINDS}
     return
   fi
   case ${{words_[2]}} in
@@ -120,6 +127,7 @@ fn fish() -> String {
             let seen = format!("complete -c vow -n '__fish_seen_subcommand_from {}'", c.name);
             out += &match o.strip_prefix("--") {
                 Some("target") => format!("{seen} -l target -xa '{TARGETS}'\n"),
+                Some("emit") => format!("{seen} -l emit -xa '{KINDS}'\n"),
                 Some(long) => format!("{seen} -l {long}\n"),
                 None => format!("{seen} -s {} -r\n", o.trim_start_matches('-')),
             };

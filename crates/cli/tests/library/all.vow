@@ -1,0 +1,93 @@
+// A library with everything that an `export` can take and give (`library.rs` calls it from C).
+import "std/vec.vow";
+import "std/env.vow";
+import "std/text.vow";
+import "std/io.vow";
+import "std/float.vow";
+
+export fn t.not(b: Bool) -> Bool { if b { false } else { true } }
+
+export fn t.half(x: f64) -> f64 { x /. 2.0 }
+
+// Without a dot in its name: C sees it with the name of the library.
+export proc zeros() -> Str { "a\0b" }
+
+// More arguments than registers.
+export fn t.many(a: i64, b: f64, ref c: Str, d: Bool, e: i64, f: i64, g: i64, h: f64, ref i: Str, j: i64, k: Bool, l: f64) -> Str {
+  $"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l}"
+}
+
+// Words of C.
+export fn t.words(int: i64, class: i64, s: Str, s_size: i64) -> i64 { let n = Str.len(s); Str.drop(s); int + class * 10 + s_size * 100 + n * 1000 }
+
+// ----- Conditions -----
+
+export fn t.div(a: i64, b: i64) -> i64 where b != 0, 0 <= a { i64.div(a, b) }
+
+// What is true for all numbers cannot be tested.
+export fn t.promised(n: i64, ghost p: (i: i64) -> Eq(Bool, i64.lt(i * 0, n), true)) -> i64 { n }
+
+// ----- Values that only Vow looks into -----
+
+type t.Stack : Own { stack(v: vec.Vec(i64)) } derive (free)
+
+export fn t.stack() -> t.Stack { t.Stack.stack(vec.new(i64)) }
+export fn t.push(s: t.Stack, x: i64) -> t.Stack { match s { stack(v) => t.Stack.stack(vec.push(i64, v, x)) } }
+export fn t.top(ref s: t.Stack) -> i64 where 0 < vec.len(i64, s.v) { s.v[vec.len(i64, s.v) - 1] }
+export fn t.depth(ref s: t.Stack) -> i64 { vec.len(i64, s.v) }
+export fn t.done(s: t.Stack) -> Unit { t.Stack.free(s) }
+
+// ----- What a program does besides counting -----
+
+export proc t.say(ref s: Str) -> Unit { print_line(s); }
+
+// The optimiser cannot make a loop of it.
+proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let a = deep(n - 1); if a < n { n - a } else { a - n } } }
+export proc t.deep(n: i64) -> i64 { deep(n) }
+
+// Loops that become vector loops, with constants of 16 and 32 bytes, over more memory than there is at the start.
+export proc t.vectors(n: i64) -> i64 {
+  if 0 <= n {
+    if n <= 100000000 {
+      let a = Array.new(i64, n, 7);
+      let a = loop (i: i64 = 0, a: Array(i64, n) = a) -> Array(i64, n) where 0 <= i {
+        if i < n { continue(i + 1, Array.set(a, i, (i + 1234567) * 3)) } else { break(a) }
+      };
+      let sum = loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+        if i < n { continue(i + 1, s + i64.and(a[i], 65535)) } else { break(s) }
+      };
+      Array.drop(a);
+      sum
+    } else { 0 }
+  } else { 0 }
+}
+
+// Calls that run one after the other in a library.
+proc sum(from: i64, to: i64) -> i64 {
+  if to - from < 1000 { from } else {
+    let middle = from + i64.div(to - from, 2);
+    par let a = sum(from, middle), b = sum(middle, to);
+    a + b
+  }
+}
+export proc t.sum(n: i64) -> i64 { sum(0, n) }
+
+// ----- C between two parts of Vow -----
+
+extern "C" proc t.run_hook(n: c.long) -> c.long = "hook" "run_hook";
+extern "C" proc t.each(n: c.int, step: proc(n: c.int) -> Unit) = "hook" "each";
+
+// C calls what the caller wrote, which calls the library again.
+export proc t.through(n: i64) -> i64 { if 0 <= n { if n < 1000 { t.run_hook(n) + 1 } else { 0 } } else { 0 } }
+
+// What the process has that uses the library.
+export proc t.first_argument() -> Str {
+  match env.args() {
+    ok(all) => match all { nil => "none", cons(first, rest) => { text.drop_list(rest); first } },
+    error(code) => "error",
+  }
+}
+export proc t.variable(ref name: Str) -> Str { match env.var(name) { value(s) => s, missing => "missing", error(code) => "error" } }
+
+proc show(n: i64) -> Unit { print_line($"step {n}"); }
+export proc t.steps(n: i64) -> Unit { if 0 <= n { if n < 100 { t.each(n, show); } else { } } else { } }

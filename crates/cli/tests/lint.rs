@@ -178,6 +178,20 @@ fn short_forms_have_the_same_rules() {
     }
 }
 
+/// A call of C does something, whatever becomes of its result, and what C gives back has names for the reader.
+#[test]
+fn functions_of_c() {
+    let dir = TempDir::new("lint-c");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
+    let text = "extern \"C\" proc t.pid() -> c.int = \"c\" \"getpid\";\n\nextern \"C\" proc t.parts(x: c.double, whole: c.out(c.double), e: c.out(c.int)) -> c.double = \"m\" \"parts\";\n\nextern \"C\" proc t.spare(n: c.int) -> c.int = \"c\" \"abs\";\n\nproc own() -> i64 { t.pid() }\n\nproc main() {\n  t.pid();\n  let p = t.pid();\n  print(own());\n  let r = t.parts(1.5);\n  print(r.whole);\n}\n";
+    std::fs::write(dir.path("a.vow"), text).expect("write");
+    let out = lint(&dir.0, &["a.vow", "--rule", "all", "--fix"]);
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let now = std::fs::read_to_string(dir.path("a.vow")).expect("read");
+    let spare = "extern \"C\" proc t.spare(n: c.int) -> c.int = \"c\" \"abs\";\n\n";
+    assert_eq!(now, text.replace(spare, "").replace("let p =", "let _ ="), "{out:?}");
+}
+
 /// Constants, tables and arguments with a name.
 #[test]
 fn constants_and_named_arguments() {

@@ -11,8 +11,8 @@
 //! A program that drops what it has and does not allocate any more pays nothing for that.
 //!
 //! With threads all of this runs with the lock held. Blocks in quick lists, in the store and those that
-//! threads keep are in use for the heap, so they stay. A program for WebAssembly has none of this: a module cannot
-//! give memory back.
+//! threads keep are in use for the heap, so they stay. A library for C has all of this, and a program for
+//! WebAssembly none: a module cannot give memory back.
 
 use super::*;
 use vow_ir::{SysOp, DISCARD};

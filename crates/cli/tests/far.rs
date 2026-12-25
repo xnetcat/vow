@@ -55,6 +55,7 @@ fn a_program_from_an_address() {
         ("/two.vow".into(), "import \"prog.vow\";\nproc main() -> i64 { 0 }\n".into()),
         ("/bad.vow".into(), "proc main() -> i64 { true }\n".into()),
         ("/bytes.vow".into(), vec![0xFF, 0xFE]),
+        ("/c.vow".into(), "extern \"C\" proc t.pid() -> c.int = \"c\" \"getpid\";\nproc main() { print(t.pid()); }\n".into()),
         ("/to-file".into(), b"file:///etc/hostname".to_vec()),
         ("/to-prog".into(), b"/a/prog.vow".to_vec()),
         ("/to-away".into(), b"http://example.org/x.vow".to_vec()),
@@ -117,6 +118,8 @@ fn a_program_from_an_address() {
         ("/to-itself".into(), 126, "leads on more than 5 times"),
         ("/endless".into(), 126, "more than 16777216 bytes"),
         ("/bad.vow".into(), 125, "E2002"),
+        // Only a package may call C, and this is in none.
+        ("/c.vow".into(), 125, "E4040"),
         ("/bytes.vow".into(), 126, "UTF-8"),
     ] {
         let out = run(&path, &[]);
@@ -449,6 +452,8 @@ fn shells_complete_commands_options_and_files() {
     assert_eq!(offered(&script, &["vow", "test", "--fi"]), ["--filter"]);
     assert_eq!(offered(&script, &["vow", "check", "--ta"]), [""; 0]);
     assert_eq!(offered(&script, &["vow", "build", "--target", "li"]), ["linux-arm64", "linux-x86_64"]);
+    assert_eq!(offered(&script, &["vow", "build", "--target", "mac"]), ["macos-arm64", "macos-x86_64"]);
+    assert_eq!(offered(&script, &["vow", "build", "--emit", ""]), ["lib", "obj", "shared"]);
     assert_eq!(offered(&script, &["vow", "check", "m"]), ["main.vow", "more"]);
     assert_eq!(offered(&script, &["vow", "check", "a"]), ["a b.vow"]);
     assert_eq!(offered(&script, &["vow", "run", "main.vow", "--", "main."]), ["main.txt", "main.vow"]);

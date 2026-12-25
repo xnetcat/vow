@@ -63,24 +63,30 @@
 //! the interface of a Wasm module.
 
 mod a64;
+mod a64c;
 mod a64low;
 mod a64mac;
 mod a64opt;
 mod a64par;
 mod a64rt;
 mod a64twins;
+mod cabi;
 mod check;
 mod elf;
+mod elfdyn;
 mod float;
+mod foreign;
 mod freq;
 mod heapwatch;
 mod interp;
 mod layout;
+mod library;
 mod macho;
 mod middle;
 mod mir;
 mod mopt;
 mod near;
+mod object;
 mod opt;
 mod par;
 mod ra;
@@ -103,6 +109,8 @@ mod wasmpar;
 mod wide;
 mod world;
 mod x86;
+mod x86c;
+mod x86mac;
 mod x86opt;
 mod x86par;
 mod x86rt;
@@ -111,6 +119,7 @@ use std::fmt;
 use vow_ir::Program;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
+pub use library::{Kind, Library};
 pub use world::{Connection, Event, World};
 
 /// Why a program was rejected or could not be run or compiled.
@@ -204,11 +213,12 @@ pub enum Target {
     X86_64Linux,
     Arm64Linux,
     Arm64Macos,
+    X86_64Macos,
 }
 
 impl Target {
     /// Those that are programs for a machine.
-    pub const NATIVE: [Target; 3] = [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos];
+    pub const NATIVE: [Target; 4] = [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos, Target::X86_64Macos];
 
     /// The one whose programs run where this code runs, if there is one.
     pub fn host() -> Option<Target> {
@@ -216,6 +226,7 @@ impl Target {
             ("linux", "x86_64") => Some(Target::X86_64Linux),
             ("linux", "aarch64") => Some(Target::Arm64Linux),
             ("macos", "aarch64") => Some(Target::Arm64Macos),
+            ("macos", "x86_64") => Some(Target::X86_64Macos),
             _ => None,
         }
     }
@@ -232,7 +243,12 @@ impl Target {
             Target::X86_64Linux => "x86-64 Linux",
             Target::Arm64Linux => "ARM64 Linux",
             Target::Arm64Macos => "ARM64 macOS",
+            Target::X86_64Macos => "x86-64 macOS",
         }
+    }
+
+    pub(crate) fn macos(self) -> bool {
+        matches!(self, Target::Arm64Macos | Target::X86_64Macos)
     }
 }
 
@@ -272,6 +288,9 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// The program is a library for C, whose functions are those that its import [`vow_ir::foreign::LIBRARY`] gets, and the
+    /// result is this kind of file. Not for macOS on Intel, whose programs need addresses that a library cannot have.
+    pub library: Option<Library>,
 }
 
 /// Which vector instructions there are.
@@ -294,7 +313,15 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false }
+        Options {
+            optimize: true,
+            bounds_checks: false,
+            vectors: Vectors::Auto,
+            most_memory: None,
+            deletes_itself: false,
+            threads: false,
+            library: None,
+        }
     }
 }
 
@@ -424,6 +451,7 @@ pub fn emit_native(program: &Program, options: &Options, target: Target) -> Resu
         Target::X86_64Linux => emit_elf_x86_64(program, options),
         Target::Arm64Linux => emit_arm64(program, options, a64rt::Os::Linux, a64::Reach::FULL),
         Target::Arm64Macos => emit_arm64(program, options, a64rt::Os::Mac, a64::Reach::FULL),
+        Target::X86_64Macos => emit_x86_64(program, options, target),
     }
 }
 
@@ -433,8 +461,17 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         a64rt::Os::Linux => Target::Arm64Linux,
         a64rt::Os::Mac => Target::Arm64Macos,
     };
-    let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
+    let way = a64opt::Way {
+        os,
+        reach,
+        most_memory: options.most_memory,
+        deletes_itself: options.deletes_itself,
+        library: options.library.is_some(),
+    };
     on_big_stack(|| {
+        // A library has no threads.
+        let in_order = if options.library.is_some() { par::in_order(program) } else { None };
+        let program = in_order.as_ref().unwrap_or(program);
         let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
@@ -446,6 +483,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         if worth_it.is_some() {
             validated = check::validate_for(program, target)?;
         }
+        foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
             let result = match optimized(program, &validated, target)? {
                 Some((optimized, v)) => a64opt::emit(&optimized, &v, options, way),
@@ -457,7 +495,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
                 other => return other,
             }
         }
-        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way))
+        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way, options.library.as_ref()))
     })
 }
 
@@ -473,22 +511,32 @@ pub fn emit_arm64_with_long_branches(program: &Program, options: &Options, targe
 /// A static x86-64 Linux ELF executable whose exit status is `main`'s result (or the
 /// code given to `Abort`). Rejects programs with imports ([`ErrorKind::Unsupported`]).
 pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
+    emit_x86_64(program, options, Target::X86_64Linux)
+}
+
+/// [`emit_native`] for x86-64.
+fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
+    let mac = target.macos().then(|| x86mac::Settings::new(options));
     on_big_stack(|| {
-        let mut validated = check::validate_for(program, Target::X86_64Linux)?;
+        // A library has no threads.
+        let in_order = if options.library.is_some() { par::in_order(program) } else { None };
+        let program = in_order.as_ref().unwrap_or(program);
+        let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
-            validated = check::validate_for(program, Target::X86_64Linux)?;
+            validated = check::validate_for(program, target)?;
         }
         let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
-            validated = check::validate_for(program, Target::X86_64Linux)?;
+            validated = check::validate_for(program, target)?;
         }
+        foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
-            let result = match optimized(program, &validated, Target::X86_64Linux)? {
-                Some((optimized, v)) => x86opt::emit(&optimized, &v, options),
-                None => x86opt::emit(program, &validated, options),
+            let result = match optimized(program, &validated, target)? {
+                Some((optimized, v)) => x86opt::emit(&optimized, &v, options, mac),
+                None => x86opt::emit(program, &validated, options, mac),
             };
             match result {
                 // Over one of the optimising emitter's own limits: the plain emitter's
@@ -497,7 +545,7 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
                 other => return other,
             }
         }
-        without_vectors(program, &validated, Target::X86_64Linux, x86::emit)
+        without_vectors(program, &validated, target, |p, v| x86::emit(p, v, mac, options.library.as_ref()))
     })
 }
 
@@ -533,7 +581,7 @@ fn without_vectors(
 fn optimized(program: &Program, validated: &check::Validated, target: Target) -> Result<Option<(Program, check::Validated)>, BackendError> {
     let small = match target {
         Target::Wasm => opt::INLINE_SMALL_WASM,
-        Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos => opt::INLINE_SMALL,
+        Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos | Target::X86_64Macos => opt::INLINE_SMALL,
     };
     let Some(optimized) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
     match check::validate_for(&optimized, target) {
@@ -571,7 +619,7 @@ mod tests {
         let large = sum(50_000);
         let e = optimized_wasm(&large, false).unwrap_err();
         assert_eq!((e.kind, e.message.contains("function too large")), (ErrorKind::Limit, true), "{}", e.message);
-        let plain = Options { optimize: false, ..options };
+        let plain = Options { optimize: false, ..options.clone() };
         assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());
         assert!(emit_elf_x86_64(&large, &options).unwrap() == emit_elf_x86_64(&large, &plain).unwrap());
     }

@@ -405,7 +405,8 @@ impl Rules<'_> {
                     // A call in another file can name it.
                     self.out.push(Candidate { rule: "unused-variable", at, next: Box::new(next), outward: true });
                 }
-                Role::Field(_) => {}
+                // What C gives back has a name for the reader.
+                Role::Field(_) | Role::Result(_) => {}
             }
         }
     }
