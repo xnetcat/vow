@@ -345,9 +345,6 @@ pub(crate) fn last_output(rt: &Runtime, asm: &mut Asm) {
 /// At the start of the program, after the memory was set up: the block of the first thread.
 pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
     let t = rt.threads();
-    if rt.linux() {
-        single_instructions(rt, asm);
-    }
     asm.mov_imm(1, t.bytes());
     rt.map(asm, 3); // PROT_READ | PROT_WRITE
     asm.jump_if(Cc::Hs, t.no_thread);
@@ -377,8 +374,8 @@ pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
 }
 
 /// Sets [`SINGLE`] from what the kernel put above the stack: the number of the arguments, these, 0, the environment, 0, and then
-/// pairs of a number and a value up to one with the number 0.
-fn single_instructions(rt: &Runtime, asm: &mut Asm) {
+/// pairs of a number and a value up to one with the number 0. `sp` is as it was when the program began.
+pub(crate) fn single_instructions(rt: &Runtime, asm: &mut Asm) {
     const AT_HWCAP: u64 = 16;
     const HWCAP_ATOMICS: u64 = 1 << 8;
     let (environment, pairs, done) = (asm.label(), asm.label(), asm.label());

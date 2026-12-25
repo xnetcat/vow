@@ -291,11 +291,13 @@ pub(crate) fn emit(program: &Program, validated: &Validated, nested: &Nested) ->
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, stack_size) = (asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    emit_main_stack(&mut asm, stack_size);
+    if nested.main > 0 {
+        emit_main_stack(&mut asm, nested.main);
+    }
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
@@ -362,7 +364,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, nested: &Nested) ->
     let segment = x86rt::segment(&uses, uses.secret != 0 || threads.is_some());
     emit_data_bytes(&mut asm, program, &data, code_address(segment.is_some()));
     let need = nested.need(&frames, program.main, stack::ROUTINES_X86);
-    crate::x86opt::emit_stack_sizes(&mut asm, stack_size, &need, threads);
+    crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
     let code = asm.finish()?;
     Ok((elf_with_bss(&code, segment), need))
 }

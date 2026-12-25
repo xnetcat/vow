@@ -455,6 +455,11 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         a64rt::Os::Mac => Target::Arm64Macos,
     };
     let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
+    let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
+        a64rt::Os::Linux => nested(origin, options).emit(emit),
+        // The file says how much `main` needs.
+        a64rt::Os::Mac => emit(&nested(origin, options)),
+    };
     on_big_stack(|| {
         let mut validated = check::validate_for(program, target)?;
         let plain = vectors_go_first(program, &validated, options);
@@ -469,8 +474,8 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         }
         if options.optimize {
             let result = match optimized(program, &validated, target)? {
-                Some((optimized, v, origin)) => a64opt::emit(&optimized, &v, options, way, &Nested { origin, by: &options.nested }),
-                None => a64opt::emit(program, &validated, options, way, &as_given(program, options)),
+                Some((optimized, v, origin)) => arm(origin, &|n| a64opt::emit(&optimized, &v, options, way, n)),
+                None => arm(as_given(program), &|n| a64opt::emit(program, &validated, options, way, n)),
             };
             match result {
                 // Over a limit of the optimising passes. Without them there is none.
@@ -478,7 +483,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
                 other => return other,
             }
         }
-        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way, &as_given(p, options)))
+        without_vectors(program, &validated, target, |p, v| arm(as_given(p), &|n| a64opt::emit_plain(p, v, way, n)))
     })
 }
 
@@ -512,8 +517,8 @@ fn emit_x86_64(program: &Program, options: &Options) -> Result<Native, BackendEr
         }
         if options.optimize {
             let result = match optimized(program, &validated, Target::X86_64Linux)? {
-                Some((optimized, v, origin)) => x86opt::emit(&optimized, &v, options, &Nested { origin, by: &options.nested }),
-                None => x86opt::emit(program, &validated, options, &as_given(program, options)),
+                Some((optimized, v, origin)) => nested(origin, options).emit(|n| x86opt::emit(&optimized, &v, options, n)),
+                None => nested(as_given(program), options).emit(|n| x86opt::emit(program, &validated, options, n)),
             };
             match result {
                 // Over one of the optimising emitter's own limits: the plain emitter's
@@ -522,13 +527,18 @@ fn emit_x86_64(program: &Program, options: &Options) -> Result<Native, BackendEr
                 other => return other,
             }
         }
-        without_vectors(program, &validated, Target::X86_64Linux, |p, v| x86::emit(p, v, &as_given(p, options)))
+        without_vectors(program, &validated, Target::X86_64Linux, |p, v| nested(as_given(p), options).emit(|n| x86::emit(p, v, n)))
     })
 }
 
-/// `options.nested` for a program whose functions are the ones that were given. Those that the backend added behind them have none.
-fn as_given<'o>(program: &Program, options: &'o Options) -> Nested<'o> {
-    Nested { origin: (0..program.funcs.len() as u32).collect(), by: &options.nested }
+/// `options.nested` for a program whose functions had the numbers `origin` when they were given.
+fn nested(origin: Vec<u32>, options: &Options) -> Nested<'_> {
+    Nested { origin, by: &options.nested, main: 0 }
+}
+
+/// For a program whose functions are the ones that were given. Those that the backend added behind them have no number in `Options::nested`.
+fn as_given(program: &Program) -> Vec<u32> {
+    (0..program.funcs.len() as u32).collect()
 }
 
 /// `program` without the operations on vectors that are written in it, where its code must not have any: when it is

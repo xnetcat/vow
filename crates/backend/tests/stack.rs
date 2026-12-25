@@ -121,7 +121,7 @@ fn a_recursion_with_a_bound_has_the_stack_it_needs() {
             assert!(deepest > 16 * DEEP as u64, "{name} {optimize}: {deepest}");
             // On macOS a limit below the usual one does not matter: the file says how much it needs.
             let out = run(&bytes, 1024);
-            let text = String::from_utf8_lossy(&out.stderr);
+            let text = format!("{:?} {need:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
             assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", times * result(DEEP)), "{name} {optimize}: {text}");
             assert_eq!(out.status.code(), Some(0), "{name} {optimize}: {text}");
         }
@@ -137,7 +137,7 @@ fn a_recursion_without_a_bound_or_with_a_wrong_one_ends_with_the_message() {
                 let (bytes, need) = emit(&p, nested(&p, f, bound), optimize, host());
                 assert_eq!(need.main.max(need.threads.flatten()).is_some(), bound > 0 || name == "threads", "{name} {need:?}");
                 let out = run(&bytes, 1024);
-                assert_eq!(String::from_utf8_lossy(&out.stderr), MESSAGE, "{name} {optimize} {bound}");
+                assert_eq!(String::from_utf8_lossy(&out.stderr), MESSAGE, "{name} {optimize} {bound} {:?} {need:?}", out.status);
                 assert_eq!((out.status.signal(), out.stdout.len()), (Some(11), 0), "{name} {optimize} {bound}");
             }
         }
