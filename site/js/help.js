@@ -44,7 +44,7 @@ export function help(editor, ask) {
   }
 
   // ----- How a word can go on -----
-  let offers = [], at = 0, range, asked = 0;
+  let offers = [], at = 0, range, asked = 0; // `range.place`: where the caret was then
   function close() { asked++; list.hidden = true; offers = []; f.removeAttribute("aria-activedescendant"); f.removeAttribute("aria-controls"); }
   const choose = (i) => {
     at = (i + offers.length) % offers.length;
@@ -52,7 +52,14 @@ export function help(editor, ask) {
     list.children[at].scrollIntoView({ block: "nearest" });
     f.setAttribute("aria-activedescendant", `offer-${at}`);
   };
-  const take = () => { const o = offers[at], { from, to } = range; close(); editor.put(o.label, from, to); };
+  /** Writes the chosen name. Letters may have been typed since the list came: they belong to the word, or the name no longer fits. */
+  const take = () => {
+    const { label } = offers[at], { from, to, place } = range, now = f.selectionEnd, word = editor.text.slice(from, now);
+    close();
+    if (now !== place && (now < from || !label.toLowerCase().startsWith(word.toLowerCase()))) return false;
+    editor.put(label, from, to + now - place);
+    return true;
+  };
   async function offer() {
     const mine = ++asked, text = editor.text, place = f.selectionEnd;
     const { vow, files } = await ask();
@@ -62,7 +69,7 @@ export function help(editor, ask) {
     const word = r ? text.slice(r.from, r.to) : "";
     offers = (r?.items ?? []).slice(0, 8);
     if (!offers.length || (offers.length === 1 && offers[0].label === word)) return close();
-    range = r;
+    range = { from: r.from, to: r.to, place };
     list.innerHTML = offers.map((o, i) => `<li role="option" id="offer-${i}"><span>${plain(o.label)}</span><small>${plain(o.detail)}</small></li>`).join("");
     const caret = editor.pre.querySelector(".caret")?.getBoundingClientRect();
     if (!caret) return close();
@@ -84,7 +91,7 @@ export function help(editor, ask) {
     if ((e.ctrlKey || e.metaKey) && e.key === " ") { e.preventDefault(); return void offer(); }
     if (list.hidden) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") choose(at + (e.key === "ArrowDown" ? 1 : -1));
-    else if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.metaKey && !e.shiftKey) take();
+    else if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.metaKey && !e.shiftKey) { if (!take()) return; }
     else if (e.key === "Escape") close();
     else { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) close(); return; }
     e.preventDefault();
