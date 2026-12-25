@@ -93,7 +93,7 @@ fn soa.set_other(
       ghost hi3: j < vec.len(w)
     ) -> Eq(T, vec.at(T, w, j, jlo, hi3), vec.at(T, v, j, jlo, jhi)),
     eq.sym(vec.set_is(T, v, i, x, lo, hi)),
-    fn(ghost hi3) => vec.at_put_other(T, v, i, x, lo, hi, j, jlo, jhi, hi3, auto)
+    fn(ghost hi3) => vec.at_put_other(T, v, i, x, lo, hi, j, jlo, jhi, hi3)
   )(hi2)
 }
 
