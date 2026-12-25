@@ -134,7 +134,7 @@ impl Host for Driver {
     }
 
     fn load(&self, root: &str, text: &str, open: Open) -> Program {
-        let loaded = load::load_open(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
+        let loaded = load::load_to_read(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
             // Unreachable: the root's text is given.
             load::Loaded {
                 first_file: FIRST_USER_FILE,

@@ -90,6 +90,11 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Whether the program was loaded to show itself in a window ([`load_window`]).
+    pub fn is_window(&self) -> bool {
+        self.files.iter().any(|f| f.library && f.path == WINDOW_FILE)
+    }
+
     pub fn file(&self, number: u32) -> Option<&LoadedFile> {
         self.files.get(number.checked_sub(self.first_file)? as usize)
     }
@@ -205,7 +210,7 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
 /// [`load`] for a page that is to be a window: `host` is the module that opens windows on the system, and `name` what the window is called.
 /// The program gets `std/ui/window.vow` for its `import "std/ui/dom.vow";`, and one file more, which begins at [`WINDOW_START`].
 pub fn load_window(root: &str, first_file: u32, host: &str, name: &str) -> Result<Loaded, RootError> {
-    load_all(root, None, first_file, &|_| None, Some((host, name)))
+    load_all(root, None, first_file, &|_| None, Some((host, name)), false)
 }
 
 /// The proc without parameters where a program in a window begins.
@@ -215,10 +220,24 @@ pub const WINDOW_FILE: &str = "<window>";
 
 /// [`load`], with the texts of the files that are `open`.
 pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
-    load_all(root, root_text, first_file, open, None)
+    load_all(root, root_text, first_file, open, None, false)
 }
 
-fn load_all(root: &str, root_text: Option<String>, first_file: u32, open: Open, window: Option<(&str, &str)>) -> Result<Loaded, RootError> {
+/// [`load_open`] for `vow check` and the language server, whose answer nobody runs. The source of a module of
+/// [`crate::WINDOW_MODULES`] finds the others here, which call C without a `vow.pkg` that says so. It is told by its path,
+/// which any file can have: whatever makes code of a program, or runs it, uses the other functions.
+pub fn load_to_read(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
+    load_all(root, root_text, first_file, open, None, true)
+}
+
+fn load_all(
+    root: &str,
+    root_text: Option<String>,
+    first_file: u32,
+    open: Open,
+    window: Option<(&str, &str)>,
+    to_read: bool,
+) -> Result<Loaded, RootError> {
     let text = match root_text {
         Some(t) => t,
         None => match text_of(disk::read_named(root)) {
@@ -238,7 +257,7 @@ fn load_all(root: &str, root_text: Option<String>, first_file: u32, open: Open, 
         graph: None,
         open,
         window: window.is_some(),
-        window_source: package.is_none() && is_window_source(&canon),
+        window_source: to_read && package.is_none() && is_window_source(&canon),
     };
     let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
     l.enter(root.to_string(), text, canon, false, own.clone());
@@ -322,7 +341,7 @@ struct Loader<'a> {
     open: Open<'a>,
     /// Whether the program is to be a window.
     window: bool,
-    /// Whether the root file is the source of one of [`crate::WINDOW_MODULES`], which imports the others.
+    /// Whether the root file is the source of one of [`crate::WINDOW_MODULES`], which imports the others, and is only read.
     window_source: bool,
 }
 
@@ -819,22 +838,26 @@ mod tests {
     /// Whoever opens the source of a module that shows windows sees no other errors than in the rest of the library.
     #[test]
     fn the_source_of_window_modules_finds_the_others() {
+        let read = |root: &str, text, first| load_to_read(root, text, first, &|_| None);
         let d = Dir::new("window_source");
         for (name, text) in crate::WINDOW_MODULES {
             d.write(&format!("std/{name}"), text);
             let root = d.0.join("std").join(name).to_string_lossy().into_owned();
-            assert_eq!(codes(&load(&root, None, 2).expect("loads")), [""; 0], "{name}");
+            assert_eq!(codes(&read(&root, None, 2).expect("loads")), [""; 0], "{name}");
+            // What makes code of a file does not go by its path.
+            let imports = crate::WINDOW_MODULES.iter().filter(|(m, _)| text.contains(&format!("import \"std/{m}\";"))).count();
+            assert_eq!(codes(&load(&root, None, 2).expect("loads")), vec!["E4002"; imports], "{name}");
         }
         // Not so any other file, one that such a source imports, or one in a package.
         let import = "import \"std/ui/wire.vow\";\n";
         let other = d.write("other.vow", import);
-        assert_eq!(codes(&load(&other, None, 2).expect("loads")), ["E4002"]);
+        assert_eq!(codes(&read(&other, None, 2).expect("loads")), ["E4002"]);
         let source = d.write("std/ui/desk.vow", "import \"../../other.vow\";\n");
-        assert_eq!(codes(&load(&source, None, 2).expect("loads")), ["E4002"]);
+        assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
         let source = d.write("std/ui/desk.vow", import);
-        assert_eq!(codes(&load(&source, None, 2).expect("loads")), [""; 0]);
+        assert_eq!(codes(&read(&source, None, 2).expect("loads")), [""; 0]);
         d.write("vow.pkg", "package own\nversion 0.1.0\n");
-        assert_eq!(codes(&load(&source, None, 2).expect("loads")), ["E4002"]);
+        assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
     /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never

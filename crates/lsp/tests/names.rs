@@ -44,7 +44,7 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
             return Ok((decls, globals));
         }
     }
-    let loaded = load::load(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE).expect("the text is given");
+    let loaded = load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given");
     assert!(loaded.diags.is_empty(), "{:?}", loaded.diags);
     let mut decls = Vec::new();
     for n in &loaded.order {

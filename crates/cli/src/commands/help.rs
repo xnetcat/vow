@@ -155,10 +155,10 @@ meaning; `vow expand` shows the way back. Exit status: 0 done, 1 a file cannot b
     },
     Command {
         name: "effects",
-        usage: "  vow effects FILE [--json]",
+        usage: "  vow effects FILE [--window] [--json]",
         about: "Says what a program reaches of the system (files, the network, the clock, threads, ..), with a shortest way to each,
 and what of it each dependency reaches. `allow` in vow.pkg sets limits that `vow check` and `vow build` enforce.",
-        options: &["--json"],
+        options: &["--window", "--json"],
         example: "vow effects prog.vow",
     },
     Command {

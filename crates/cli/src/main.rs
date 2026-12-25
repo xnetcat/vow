@@ -247,7 +247,11 @@ fn run() -> ExitCode {
         let name = Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         load::load_window(&args.file, FIRST_USER_FILE, host, &name)
     } else {
-        load::load(&args.file, None, FIRST_USER_FILE)
+        // Only `check` may read the library's own modules for windows.
+        match args.cmd {
+            Cmd::Check => load::load_to_read(&args.file, None, FIRST_USER_FILE, &|_| None),
+            Cmd::Build | Cmd::Run => load::load(&args.file, None, FIRST_USER_FILE),
+        }
     };
     let loaded = match loaded {
         Ok(l) => l,
