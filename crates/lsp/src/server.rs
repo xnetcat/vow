@@ -988,7 +988,7 @@ fn symbol_kind(s: &Symbol) -> i64 {
         SiteKind::Operation => 6,
         SiteKind::Fn | SiteKind::Proc | SiteKind::Derived { .. } => 12,
         // Constant.
-        SiteKind::Axiom => 14,
+        SiteKind::Axiom | SiteKind::Const => 14,
         SiteKind::Constructor => 22,
     }
 }
@@ -1001,7 +1001,7 @@ fn completion_kind(k: complete::Kind) -> i64 {
         complete::Kind::Site(SiteKind::Type) => 22,
         complete::Kind::Word => 14,
         complete::Kind::Site(SiteKind::Fn | SiteKind::Proc | SiteKind::Derived { .. }) => 3,
-        complete::Kind::Site(SiteKind::Axiom) => 21,
+        complete::Kind::Site(SiteKind::Axiom | SiteKind::Const) => 21,
         complete::Kind::Site(SiteKind::Constructor) => 20,
         complete::Kind::Site(SiteKind::Service) => 8,
         complete::Kind::Site(SiteKind::Operation) => 2,

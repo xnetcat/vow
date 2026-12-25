@@ -2351,7 +2351,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler) = (asm.label(), asm.label());
+    let mut data = Vec::new();
+    let moves = asm.foreign.is_none() && mac.is_none() && !windows;
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
     let origin = if windows {
         x86win::ORIGIN
@@ -2375,7 +2377,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
-        x86::emit_data(&mut asm, program, data, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
+        data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
@@ -2474,7 +2476,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     }
     kernels.emit(&mut asm, origin);
     if uses.foreign {
-        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub);
+        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
     }
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
@@ -2483,7 +2485,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
     }
     // Functions no longer called have no code; nothing refers to them either.
-    x86::emit_data_bytes(&mut asm, program, data);
+    x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
     if windows {
         return x86win::finish(asm);
     }

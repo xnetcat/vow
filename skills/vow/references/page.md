@@ -16,11 +16,7 @@ fn view(ref s: Model) -> html.Node(Msg) {
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(0)) }
 
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
-  let model(count) = s;
-  match m {
-    add(n) => ui.done(Model.model(count + n)),   // `input.text`: what was typed
-    reset => ui.done(Model.model(0)),
-  }
+  ui.done(s with { count = match m { add(n) => s.count + n, reset => 0 } })   // `input.text`: what was typed
 }
 
 proc free(s: Model) { match s { model(count) => Unit.unit } }

@@ -1,0 +1,106 @@
+// Answers for `ci/data_test.py graph`: `a` is the number of nodes and then three numbers for each edge, `b` a node.
+import "cases.vow";
+import "std/graph.vow";
+import "std/text.vow";
+
+proc numbers(s: Str) -> vec.Vec(i64) {
+  let l = text.words(s);
+  Str.drop(s);
+  let v = for i in 0..text.length(l) with v: vec.Vec(i64) = vec.new() {
+    let t = text.nth(l, i, "");
+    let x = option.or(i64, text.parse_i64(t), -1);
+    Str.drop(t);
+    vec.push(v, x)
+  };
+  text.drop_list(l);
+  v
+}
+
+proc edges(n: i64, ref v: vec.Vec(i64)) -> vec.Vec(graph.Edge(n)) {
+  loop (i: i64 = 1, out: vec.Vec(graph.Edge(n)) = vec.new()) -> vec.Vec(graph.Edge(n))
+    where 0 <= i {
+    if i < vec.len(v) - 2 {
+      let from = v[i];
+      let to = v[i + 1];
+      let weight = v[i + 2];
+      if from in 0..n && to in 0..n && 0 <= weight {
+        continue(i + 3, vec.push(out, graph.Edge.edge(from, to, weight)))
+      } else {
+        continue(i + 3, out)
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc joined(out: Str, x: i64) -> Str {
+  let r = $"{out}{x} ";
+  Str.drop(out);
+  r
+}
+
+proc array(n: i64, d: Array(i64, n)) -> Str {
+  let out = for x in d with out: Str = "" { joined(out, x) };
+  Array.drop(d);
+  out
+}
+
+proc list(out: Str, v: vec.Vec(i64)) -> Str {
+  let out = for x in v with out: Str = out { joined(out, x) };
+  vec.drop(v);
+  out
+}
+
+proc asked(ref op: Str, n: i64, e: vec.Vec(graph.Edge(n)), at: i64) -> Str where 0 <= n {
+  if op == "tree" {
+    let t = graph.tree(n, e);
+    let out = for x in t with out: Str = "" { joined(joined(joined(out, x.from), x.to), x.weight) };
+    vec.drop(t);
+    out
+  } else {
+    let g = if op == "both" { graph.both(n, e) } else { graph.of(n, e) };
+    let out = if op == "groups" || op == "both" {
+      let r = graph.groups(g);
+      let groups(d, count) = r;
+      let s = array(n, d);
+      let out = $"{count}: {s}";
+      Str.drop(s);
+      out
+    } else if op == "order" {
+      match graph.order(g) {
+        order(v) => list(Str.clone("order "), v),
+        cycle(v) => list(Str.clone("cycle "), v),
+      }
+    } else if op == "degree" {
+      for i in 0..n with out: Str = "" { joined(out, graph.degree(g, i)) }
+    } else if at in 0..n {
+      if op == "steps" {
+        array(n, graph.steps(g, at))
+      } else {
+        let p = graph.paths(g, at);
+        let out = for i in 0..n with out: Str = "" {
+          list(joined(out, p.distance[i]), graph.path(p, i))
+        };
+        graph.free_paths(p);
+        out
+      }
+    } else {
+      "no such node"
+    };
+    graph.free(g);
+    out
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let v = numbers(a);
+  let at = option.or(i64, text.parse_i64(b), 0);
+  Str.drop(b);
+  let n = if 0 < vec.len(v) { v[0] } else { 0 };
+  let r = if 0 <= n { asked(op, n, edges(n, v), at) } else { "size" };
+  vec.drop(v);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

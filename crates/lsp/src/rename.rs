@@ -24,7 +24,7 @@ use vow_syntax::{Derived, Tok, DERIVE_WORDS, RESULT};
 
 use crate::edits::Edits;
 use crate::engine::{declared, Front, Loaded, Report};
-use crate::names::{derived, Names, Site, SiteKind};
+use crate::names::{derived, Binder, Names, Role, Site, SiteKind};
 use crate::outline;
 use crate::program::{children, Reference, Renaming, Target, View};
 use crate::session::{Candidate, Session, Stop, Stopped};
@@ -348,7 +348,7 @@ impl Session {
         }
         let Some(own) = self.candidate(path) else { return because("the file is not open") };
         match view.binder(target) {
-            Some(b) if !b.role.is_field() => {
+            Some(b) if !b.role.is_field() && !is_named_in_calls(&view, target) => {
                 let root = view.root();
                 let mut edits = Collected::default();
                 edits.add(&root.canon, &root.names, b.at.clone(), new);
@@ -381,6 +381,15 @@ impl Session {
                 }
             }
             (Some(s), _) => changes.push((s.name.clone(), new.to_string())),
+            (None, Some(b)) if b.role == Role::Parameter => {
+                let taken = |s: usize| {
+                    file.names.parameter(s, &old).is_some_and(|p| file.names.binders[p].at == b.at)
+                        && file.names.parameter(s, new).is_some()
+                };
+                if (0..file.names.sites.len()).any(taken) {
+                    return because(format!("there is a parameter `{new}` beside it"));
+                }
+            }
             (None, Some(field)) => {
                 if file.names.binders.iter().any(|b| b.role == field.role && b.name == new) {
                     return because(format!("there is a field `{new}` beside it"));
@@ -630,6 +639,14 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// Whether calls can write the name of `target` before an argument: of a parameter of a declaration.
+fn is_named_in_calls(view: &View, target: Target) -> bool {
+    let Target::Binder(f, b) = target else { return false };
+    let names = &view.files[f].names;
+    let Binder { name, role: Role::Parameter, .. } = &names.binders[b] else { return false };
+    (0..names.sites.len()).any(|s| names.parameter(s, name) == Some(b))
 }
 
 /// Those of `programs` that no other one has as a part. What a declaration means in one of the others it

@@ -17,7 +17,7 @@
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Imports, Piece, Shape, To};
 use crate::check::Uses;
 use crate::elfdyn::{self, Machine, Zeros};
-use crate::foreign::{self, class, message_of, results, OBJC};
+use crate::foreign::{self, class, message_of, results, NO_VALUE, OBJC};
 use crate::library::{self, Code, Data, Kind, Library, Ref, DEPTH, FAST, GS, LOCK, OWNER, STARTED, STEP};
 use crate::ra::{
     on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
@@ -62,6 +62,8 @@ pub(crate) struct Foreign {
     pub(crate) start: Label,
     /// Ends the program on a thread that it did not start.
     stranger: Label,
+    /// Where C gives a null pointer to a value that has to be there.
+    null: Label,
     selectors: Vec<String>,
 }
 
@@ -77,7 +79,17 @@ struct Lib {
 
 impl Foreign {
     pub(crate) fn new(asm: &mut Asm, imports: Imports, plain: bool, macos: bool) -> Foreign {
-        Foreign { imports, plain, macos, library: None, threads: false, start: asm.label(), stranger: asm.label(), selectors: Vec::new() }
+        Foreign {
+            imports,
+            plain,
+            macos,
+            library: None,
+            threads: false,
+            start: asm.label(),
+            stranger: asm.label(),
+            null: asm.label(),
+            selectors: Vec::new(),
+        }
     }
 
     /// The bytes behind the pointers.
@@ -190,6 +202,44 @@ fn store_as(asm: &mut Asm, bytes: u8, r: u8, to: Rm) {
         4 => enc(asm, false, false, &[0x89], r, to),
         _ => mov_rm_r(asm, to, r),
     }
+}
+
+/// How the program computes with floats: what `mxcsr` has at the start of a process. A proof takes `x *. y` for the same
+/// value each time, so no code of the program runs with another direction of rounding, numbers near 0 that count as 0, or
+/// exceptions that end the process. All that belongs to the host, and any function of C may change it.
+const MODE: i32 = 0x1F80;
+/// The bits of `mxcsr` that say so. The others tell what happened.
+const CONTROL: i32 = 0xFFC0;
+
+/// Goes to `usual` if the 4 bytes at `mode` have [`MODE`]. Destroys `r11`.
+fn if_usual(asm: &mut Asm, mode: Rm, usual: Label) {
+    enc(asm, false, false, &[0x8B], R11, mode);
+    alu_imm(asm, 4, Rm::R(R11), CONTROL);
+    alu_imm(asm, 7, Rm::R(R11), MODE);
+    asm.jcc(0x4, usual);
+}
+
+/// `mxcsr` = the 4 bytes at `mode`
+fn set_mode(asm: &mut Asm, mode: Rm) {
+    enc(asm, false, false, &[0x0F, 0xAE], 2, mode); // ldmxcsr
+}
+
+/// Code of the program runs from here on, and code of C did before. What `mxcsr` was is in the 4 bytes at `was` then; the 4
+/// at `room` are destroyed, and `r11`. Writing it takes longer than all else, so that is only done for another mode.
+fn take_mode(asm: &mut Asm, was: Rm, room: Rm) {
+    let usual = asm.label();
+    enc(asm, false, false, &[0x0F, 0xAE], 3, was); // stmxcsr
+    if_usual(asm, was, usual);
+    enc(asm, false, false, &[0xC7], 0, room);
+    asm.bytes(&MODE.to_le_bytes());
+    set_mode(asm, room);
+    asm.bind(usual);
+}
+
+/// The same where nobody needs the old one.
+pub(crate) fn usual_mode(asm: &mut Asm) {
+    // Below the stack pointer, where neither a signal nor the kernel writes.
+    take_mode(asm, based(RSP, -8), based(RSP, -8));
 }
 
 /// `d` = the float `s` with 32 bits, or the other way round.
@@ -324,6 +374,7 @@ impl<'b> Stub<'_, 'b> {
             keep_memory(self.asm);
         }
         call_at(self.asm, at);
+        usual_mode(self.asm);
         if self.plain {
             take_memory(self.asm);
         }
@@ -544,8 +595,9 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     let kinds: Vec<_> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| class(*n))).collect();
     let places = places(plain, kinds);
     let given = on_stack(&places) as u32;
-    // Where `gs` is kept in a library.
+    // Where `gs` is kept in a library, and behind it the mode of C.
     let kept = (8 * (given + 1)).next_multiple_of(16);
+    let mode = kept + 8;
     let mut room = kept + 16;
     let images: Vec<u32> = e
         .args
@@ -575,7 +627,8 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
             store_as(asm, if r >= XMM0 { p.bytes } else { 8 }, r, sp(at + p.at));
         }
     }
-    let stranger = used(asm).stranger;
+    take_mode(asm, sp(mode), sp(mode + 4));
+    let (stranger, null) = (used(asm).stranger, used(asm).null);
     let library = used(asm).library.as_ref().map(|l| (l.enter, l.leave));
     if let Some((enter, _)) = library {
         asm.call(enter);
@@ -594,6 +647,11 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
 
     let mut place = places.iter();
     for (a, at) in e.args.iter().zip(&images) {
+        if let Pass::In(_) = a {
+            mov_r_rm(asm, R11, sp(*at));
+            enc(asm, true, false, &[0x85], R11, Rm::R(R11)); // test
+            asm.jcc(0x4, null);
+        }
         for (offset, n) in a.takes() {
             let to = place.next().expect("a place for each number");
             let r = match to {
@@ -629,6 +687,10 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
         mov_r_rm(asm, RSI, sp(kept));
         asm.call(leave);
     }
+    let usual = asm.label();
+    if_usual(asm, sp(mode), usual);
+    set_mode(asm, sp(mode));
+    asm.bind(usual);
     lea(asm, RSP, based(RBP, -8 * (CALLEE_SAVED.len() as i32 - 1)));
     saved.rev().for_each(|r| x86rt::pop(asm, *r));
     x86rt::pop(asm, RBP);
@@ -734,7 +796,7 @@ pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>, memory: bool) -> Resu
 
 /// The stubs of the imports `called`, whose labels are in `labels` from `first` on, the functions that C calls, and what
 /// both need.
-pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &[Label], first: usize) {
+pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &[Label], first: usize, quit: Label) {
     let plain = used(asm).plain;
     let mut entries = Vec::new();
     for k in called {
@@ -752,6 +814,7 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
     }
     // In a library every thread is welcome.
     let any = !entries.is_empty() && used(asm).library.is_none();
+    let null = entries.iter().any(|(_, e)| e.args.iter().any(|a| matches!(a, Pass::In(_))));
     for (label, e) in entries {
         asm.bind(label);
         entry(asm, e, labels[e.func.0 as usize]);
@@ -759,6 +822,8 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
     // `rsp` is a multiple of 16 where this is called.
     let start = used(asm).start;
     asm.bind(start);
+    // The start of a shared library may have changed it.
+    usual_mode(asm);
     alu_imm(asm, 5, Rm::R(RSP), 8);
     if plain && (used(asm).threads || used(asm).library.is_some()) {
         KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
@@ -798,7 +863,13 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
         asm.bytes(name.as_bytes());
         asm.bytes(&[0]);
     }
-    let stranger = used(asm).stranger;
+    let (stranger, no_value) = (used(asm).stranger, used(asm).null);
+    asm.bind(no_value);
+    if null {
+        emit_complain(asm, NO_VALUE);
+        mov_r_imm(asm, RDI, 133, false);
+        asm.jmp(quit);
+    }
     asm.bind(stranger);
     if any {
         emit_complain(asm, b"C called a proc of the program on a thread that the program did not start\n");

@@ -57,6 +57,8 @@ pub enum CArg {
     In(CType),
     /// A pointer to a place that C fills. No argument, but one of the results.
     Out(CType),
+    /// A pointer that stays with the one who passes it, `ref`: of a type without contents, or a `c.data`.
+    Borrowed(CType),
     /// A pointer to a copy, which C may change and which is one of the results. Of a handle: the
     /// pointer itself, which comes back.
     InOut(CType),
@@ -71,7 +73,7 @@ pub enum CArg {
 /// The parameters and the result of a function that C calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CFunction {
-    /// [`CArg::Value`], [`CArg::Text`] and [`CArg::In`] only.
+    /// [`CArg::Value`], [`CArg::Borrowed`], [`CArg::Text`] and [`CArg::In`] only.
     pub args: Vec<CArg>,
     pub ret: Option<CType>,
 }
@@ -207,18 +209,35 @@ fn pointer(ty: &CType) -> String {
     }
 }
 
+/// What becomes of a pointer that is passed, as a comment for the one who compares the declaration with that in C: `taken` by the
+/// function that is called, `lent` for the time of the call, or `given` to the caller. Nothing for a number or a struct.
+fn said(t: &CType, what: &str) -> String {
+    match t {
+        CType::Handle { maybe: true, .. } => format!(" /* {what}, may be null */"),
+        CType::Handle { .. } | CType::Data => format!(" /* {what} */"),
+        CType::Text { maybe: true } => " /* copied, may be null */".into(),
+        CType::Text { .. } => " /* copied */".into(),
+        CType::Address => " /* untracked */".into(),
+        _ => String::new(),
+    }
+}
+
 impl Display for CArg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CArg::Value(t) => write!(f, "{t}"),
-            CArg::Text => f.write_str("const char *"),
-            CArg::Lent => f.write_str("const void *"),
-            CArg::Buffer => f.write_str("void *"),
-            CArg::In(t) => write!(f, "const {}", pointer(t)),
-            CArg::InOut(t @ (CType::Handle { .. } | CType::Data)) => write!(f, "{t}"),
-            CArg::Out(t) | CArg::InOut(t) => f.write_str(&pointer(t)),
+            CArg::Value(t) => write!(f, "{t}{}", said(t, "taken")),
+            CArg::Borrowed(t) => write!(f, "{t}{}", said(t, "lent")),
+            CArg::Text => f.write_str("const char * /* lent */"),
+            CArg::Lent => f.write_str("const void * /* lent */"),
+            CArg::Buffer => f.write_str("void * /* lent, and changed */"),
+            CArg::In(t) => write!(f, "const {} /* lent */", pointer(t)),
+            CArg::InOut(t @ (CType::Handle { .. } | CType::Data)) => write!(f, "{t} /* lent, and changed */"),
+            CArg::InOut(t) => write!(f, "{} /* lent, and changed */", pointer(t)),
+            CArg::Out(t) => {
+                write!(f, "{}{}", pointer(t), Some(said(t, "given")).filter(|s| !s.is_empty()).unwrap_or(" /* given */".into()))
+            }
             CArg::Is(n) => write!(f, "{n}"),
-            CArg::Function(c) => write!(f, "{} (*)({})", ret(&c.ret), params(&c.args)),
+            CArg::Function(c) => write!(f, "{} (*)({}){}", ret(&c.ret), params(&c.args), gives(&c.ret)),
             CArg::Rest => f.write_str("..."),
         }
     }
@@ -226,6 +245,11 @@ impl Display for CArg {
 
 fn ret(t: &Option<CType>) -> String {
     t.as_ref().map_or_else(|| "void".into(), CType::to_string)
+}
+
+/// The comment about the result of a function.
+fn gives(t: &Option<CType>) -> String {
+    t.as_ref().map_or_else(String::new, |t| said(t, "given"))
 }
 
 fn params(args: &[CArg]) -> String {
@@ -241,7 +265,7 @@ impl Display for Foreign {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ret = ret(&self.ret);
         let space = if ret.ends_with('*') { "" } else { " " };
-        write!(f, "{ret}{space}{}({})", self.symbol, params(&self.args))
+        write!(f, "{ret}{space}{}({}){}", self.symbol, params(&self.args), gives(&self.ret))
     }
 }
 
@@ -298,6 +322,7 @@ impl CArg {
         };
         match self {
             CArg::Value(t) => with('V', t),
+            CArg::Borrowed(t) => with('P', t),
             CArg::In(t) => with('I', t),
             CArg::Out(t) => with('O', t),
             CArg::InOut(t) => with('B', t),
@@ -411,6 +436,7 @@ impl Reader<'_> {
         loop {
             args.push(match self.next()? {
                 'V' => CArg::Value(self.ty(0)?),
+                'P' => CArg::Borrowed(self.ty(0)?),
                 'I' => CArg::In(self.ty(0)?),
                 'O' => CArg::Out(self.ty(0)?),
                 'B' => CArg::InOut(self.ty(0)?),
@@ -458,12 +484,49 @@ mod tests {
         assert_eq!(INT.range(), Some((-2147483648, 2147483647)));
     }
 
+    /// A person compares these with the header of C.
+    #[test]
+    fn a_prototype_says_who_owns_a_pointer() {
+        let handle = |maybe| CType::Handle { name: "p.H".into(), maybe };
+        let shown = |args: Vec<CArg>, ret| Foreign { library: "l".into(), symbol: "f".into(), args, ret }.to_string();
+        let step = CFunction { args: vec![CArg::Borrowed(CType::Data), CArg::Value(CType::Data), CArg::In(INT)], ret: Some(CType::Data) };
+        for (args, ret, says) in [
+            (vec![CArg::Value(handle(false))], None, "void f(struct p_H * /* taken */)"),
+            (vec![CArg::Borrowed(handle(false)), CArg::Value(INT)], Some(INT), "int32_t f(struct p_H * /* lent */, int32_t)"),
+            (
+                vec![CArg::Value(handle(true))],
+                Some(handle(true)),
+                "struct p_H *f(struct p_H * /* taken, may be null */) /* given, may be null */",
+            ),
+            (vec![CArg::Out(handle(true)), CArg::Out(INT)], None, "void f(struct p_H ** /* given, may be null */, int32_t * /* given */)"),
+            (
+                vec![CArg::InOut(handle(false)), CArg::InOut(INT)],
+                None,
+                "void f(struct p_H * /* lent, and changed */, int32_t * /* lent, and changed */)",
+            ),
+            (
+                vec![CArg::Text, CArg::Lent, CArg::Buffer],
+                Some(CType::Text { maybe: true }),
+                "const char *f(const char * /* lent */, const void * /* lent */, void * /* lent, and changed */) /* copied, may be null */",
+            ),
+            (vec![CArg::Borrowed(CType::Data), CArg::Value(CType::Address)], None, "void f(void * /* lent */, void * /* untracked */)"),
+            (
+                vec![CArg::Function(Rc::new(step))],
+                None,
+                "void f(void * (*)(void * /* lent */, void * /* taken */, const int32_t * /* lent */) /* given */)",
+            ),
+        ] {
+            assert_eq!(shown(args, ret), says);
+        }
+    }
+
     #[test]
     fn a_text_is_read_back() {
         let handle = |maybe| CType::Handle { name: "a.Bé:3".into(), maybe };
         let call = CFunction { args: vec![CArg::Value(CType::Data), CArg::Text, CArg::In(INT)], ret: Some(INT) };
         let args = vec![
             CArg::Value(handle(false)),
+            CArg::Borrowed(handle(false)),
             CArg::Text,
             CArg::Lent,
             CArg::Buffer,

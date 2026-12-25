@@ -201,6 +201,7 @@ impl Lowerer<'_> {
             body: value.clone(),
             export: false,
             decreases: None,
+            constant: false,
             span: f.span,
         };
         // Whether it has code is known once it was made.

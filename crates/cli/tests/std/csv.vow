@@ -85,9 +85,10 @@ proc test.columns() -> Bool {
         let name = csv.field(vec.at(csv.Row, rows, 1), i);
         let none = csv.field(vec.at(csv.Row, rows, 1), 3);
         let r = i == 1 && Str.eq(name, "Ann") && Str.len(none) == 0
-          && index(vec.at(csv.Row, rows, 0), "a, b") == 2 && index(vec.at(csv.Row, rows, 0), "nam")
-          == -1 && csv.count(vec.at(csv.Row, rows, 1)) == 3
-          && csv.is(vec.at(csv.Row, rows, 1), 2, "") && !csv.is(vec.at(csv.Row, rows, 1), 3, "");
+          && index(vec.at(csv.Row, rows, 0), "a, b") == 2
+          && index(vec.at(csv.Row, rows, 0), "nam") == -1
+          && csv.count(vec.at(csv.Row, rows, 1)) == 3 && csv.is(vec.at(csv.Row, rows, 1), 2, "")
+          && !csv.is(vec.at(csv.Row, rows, 1), 3, "");
         Str.drop(name);
         Str.drop(none);
         r
@@ -165,4 +166,42 @@ proc test.long_input() -> Bool {
   Str.drop(quotes);
   Str.drop(lines);
   good
+}
+
+// 16 bytes are looked at together: a separator, a quote and the end of a line stand at every place around that, in fields with quotes
+// and without them, and with 0 to 20 bytes behind them.
+proc test.marks_at_every_place() -> Bool {
+  loop (k: i64 = 0) -> Bool {
+    if k < 40 * 21 {
+      let a = repeated("", "a", i64.div(k, 21));
+      let b = repeated("", "b", i64.rem(k, 21));
+      let s = Str.concat(Str.concat(Str.concat(Str.clone(a), ",\""), a), "\"\",\n");
+      let s = Str.concat(Str.concat(Str.concat(s, b), "\"\r\n"), b);
+      let quoted = Str.concat(Str.concat(Str.clone(a), "\",\n"), b);
+      let v = vec.push(vec.push(vec.new(Str), Str.clone(a)), quoted);
+      let same = match csv.parse(s, ',') {
+        bad(_, why) => {
+          Str.drop(why);
+          false
+        },
+        ok(rows) => {
+          let n = vec.len(csv.Row, rows);
+          let ok = 0 < n && n == (if Str.len(b) == 0 { 1 } else { 2 }) && csv.is(rows[0], 0, a)
+            && csv.is(rows[0], 1, v[1]);
+          csv.free_rows(rows);
+          ok
+        },
+      };
+      let out = csv.push("", v, ',');
+      let same = same && text.starts_with(s, out);
+      Str.drop(out);
+      Str.drop(s);
+      Str.drop(a);
+      Str.drop(b);
+      vec.free_all(v, fn(x) => Str.drop(x));
+      if same { continue(k + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
 }

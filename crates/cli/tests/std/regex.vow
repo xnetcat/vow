@@ -17,7 +17,8 @@ fn made(ref p: Str) -> regex.Regex {
       let u = Str.drop(why);
       regex.Regex.regex(
         vec.new(regex.Inst), vec.new(regex.Range), vec.new(regex.Name), 0, false, false,
-        vec.new(i64), vec.new(i64), vec.new(i64), regex.nothing(), vec.new(regex.Words)
+        vec.new(i64), vec.new(i64), vec.new(i64), regex.no_aheads(), regex.nothing(),
+        vec.new(regex.Words)
       )
     },
   }
@@ -124,9 +125,9 @@ proc test.names() -> Bool {
   let s = "on 2026-12-24";
   let g = regex.captures(r, s, 0);
   let good = is(regex.group(s, g, regex.group_number(r, "month")), "12")
-    && is(regex.group(s, g, regex.group_number(r, "year")), "2026") && regex.group_number(r, "day")
-    == -1 && is(regex.group(s, g, 0), "2026-12") && is(regex.group(s, g, 3), "")
-    && is(regex.group(s, g, -1), "");
+    && is(regex.group(s, g, regex.group_number(r, "year")), "2026")
+    && regex.group_number(r, "day") == -1 && is(regex.group(s, g, 0), "2026-12")
+    && is(regex.group(s, g, 3), "") && is(regex.group(s, g, -1), "");
   let u = vec.drop(i64, g);
   let u = Str.drop(s);
   let u = regex.free(r);
@@ -149,14 +150,12 @@ proc test.replacing() -> Bool {
 
 proc test.replacing_by_a_function() -> Bool {
   let r = made("\\d+");
-  let out = regex.replace_by(
-    r, "3 and 14", fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => {
-      let t = regex.group(s, g, 0);
-      let n = option.or(i64, text.parse_i64(t), 0);
-      let u = Str.drop(t);
-      std.push_i64(out, 2 * n)
-    },
-  );
+  let out = regex.replace_by(r, "3 and 14", fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => {
+    let t = regex.group(s, g, 0);
+    let n = option.or(i64, text.parse_i64(t), 0);
+    let u = Str.drop(t);
+    std.push_i64(out, 2 * n)
+  });
   let u = regex.free(r);
   is(out, "6 and 28")
 }
@@ -344,13 +343,100 @@ proc test.a_long_text() -> Bool {
 
 // ----- With the words that every match has, and without them -----
 
-// The same expression, for which the whole text is read.
-fn without_words(r: regex.Regex) -> regex.Regex {
-  let regex(code, ranges, names, groups, empty, looks, first, sources, runs, all, words) = r;
+type Noted : Own { noted(v: vec.Vec(regex.Span), groups: vec.Vec(i64)) }
+
+// The same expression, for which no words are looked for, and if not `tables` without the states that were made in advance.
+fn without_words(r: regex.Regex, tables: Bool) -> regex.Regex {
+  let regex(
+    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
+  ) = r;
   let u = vec.free_all(regex.Words, words, regex.free_words);
-  regex.Regex.regex(
-    code, ranges, names, groups, empty, looks, first, sources, runs, all, vec.new(regex.Words)
-  )
+  if tables {
+    regex.Regex.regex(
+      code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back,
+      vec.new(regex.Words)
+    )
+  } else {
+    let u = regex.free_aheads(ahead);
+    let u = regex.free_states(back);
+    regex.Regex.regex(
+      code, ranges, names, groups, empty, looks, first, sources, runs, regex.no_aheads(),
+      regex.nothing(), vec.new(regex.Words)
+    )
+  }
+}
+
+// In front of an expression this changes nothing but that there is too much for the states to be made in advance.
+fn too_much() -> Str { "(?:[ACEGIKMOQSUWYacegikmoqsuwy02468]{300}){0}" }
+
+// Whether `find`, `find_all` and `is_match` say the same about `s`.
+fn all_say_the_same(ref r: regex.Regex, ref s: Str) -> Bool {
+  let v = regex.find_all(r, s);
+  let some = regex.is_match(r, s);
+  let same = match regex.find(r, s) {
+    none => vec.len(v) == 0 && !some,
+    some(from, to) => some && 0 < vec.len(v) && v[0].from == from && v[0].to == to,
+  };
+  let u = vec.drop(v);
+  same
+}
+
+proc long_one(p: Str, ref s: Str, ref want: Str) -> Bool {
+  let rest = p;
+  let p = Str.concat(too_much(), rest);
+  Str.drop(rest);
+  let r = made(p);
+  let good = 0 < vec.len(r.code) && !r.ahead.full && !r.back.full && all_say_the_same(r, s)
+    && found(p, s, want);
+  regex.free(r);
+  Str.drop(p);
+  good
+}
+// A word that stands there, but is no match, or that is one.
+proc test.words_without_states_made_in_advance() -> Bool {
+  long_one("^a$", "ba", "") && long_one("^a$", "a", "0-1") && long_one("\\bab\\b", "abc ab", "4-6")
+    && long_one("(?m)^ab$", "xab\nab\nabx", "4-6") && long_one("a\\Bb", "ab", "0-2")
+    && long_one("a\\bb", "ab", "") && long_one("ab", "xabab", "1-3 3-5")
+}
+
+// All matches and the groups of the first one from `from` on, when all of the text is read from its end.
+fn noted_from(
+  m: i64, c: i64, ref r: regex.Regex, ref s: Str, q: regex.Finder(m), i: i64, last: i64,
+  caps: Array(i64, c), v: vec.Vec(regex.Span), groups: vec.Vec(i64), left: i64
+) -> Noted
+  where 0 <= m && m <= 100000 decreases left {
+  let next(q, caps, found) = regex.next(r, s, q, i, last, caps, Str.len(s) + 2);
+  match found {
+    some(from, to) => {
+      let groups = if vec.len(v) == 0 { regex.put_all(caps, 0, groups) } else { groups };
+      let v = vec.push(v, regex.Span.span(from, to));
+      if 0 < left {
+        noted_from(r, s, q, to, to, caps, v, groups, left - 1)
+      } else {
+        let u = regex.free_finder(q);
+        let u = Array.drop(caps);
+        Noted.noted(v, groups)
+      }
+    },
+    none => {
+      let u = regex.free_finder(q);
+      let u = Array.drop(caps);
+      Noted.noted(v, groups)
+    },
+  }
+}
+
+fn noted(ref r: regex.Regex, ref s: Str, from: i64) -> Noted {
+  let m = vec.len(r.code);
+  let c = 2 * r.groups;
+  if m <= 100000 && 0 <= c {
+    noted_from(
+      r, s, regex.Finder.all(regex.search_all(m, r, s)), from, -1, Array.new(c, -1), vec.new(),
+      vec.new(), Str.len(s) + 1
+    )
+  } else {
+    Noted.noted(vec.new(), vec.new())
+  }
 }
 
 type Random : Own { random(s: Str, rng: random.Rng) }
@@ -428,11 +514,21 @@ proc expression(s: Str, rng: random.Rng, depth: i64) -> Random {
   }
 }
 
-// `n` parts of words, so that one of them often stands there.
+// `n` parts of words, so that one of them often stands there. One text in four has parts of characters, too, often at the beginning.
 proc random_text(rng: random.Rng, n: i64) -> Random {
-  loop (i: i64 = 0, s: Str = "", rng: random.Rng = rng) -> Random {
+  let mk(broken, rng) = pick(rng, 4);
+  let random(start, rng) = if broken == 0 {
+    one_of("", "\x80 \x80 \xbf \xa9a \x80\x80b \xc3 a", rng)
+  } else {
+    Random.random("", rng)
+  };
+  loop (i: i64 = 0, s: Str = start, rng: random.Rng = rng) -> Random {
     if i < n {
-      let random(s, rng) = one_of(s, "a b A B _ x 1 ab aab x1 bA_ \u{e9} \u{e9}a - - -", rng);
+      let random(s, rng) = if broken == 0 {
+        one_of(s, "a b A _ x 1 ab aab bA_ \u{e9} \x80 \xbf \xc3 \xe2\x82 \xff - -", rng)
+      } else {
+        one_of(s, "a b A B _ x 1 ab aab x1 bA_ \u{e9} \u{e9}a - - -", rng)
+      };
       let mk(k, rng) = pick(rng, 12);
       continue(
         i + 1, if k == 0 { Str.push(s, ' ') } else if k == 1 { Str.push(s, 10) } else { s }, rng
@@ -472,17 +568,25 @@ proc same_numbers(v: vec.Vec(i64), w: vec.Vec(i64)) -> Bool {
   ok
 }
 
-// Whether both find the same matches and groups in `s`: all of them, and the first one from some places on.
+// Whether both find the matches and groups in `s` that are found when all of it is read from its end: all of them, and the first one
+// from some places on.
 proc agree(ref r: regex.Regex, ref plain: regex.Regex, ref s: Str) -> Bool {
-  same_spans(regex.find_all(r, s), regex.find_all(plain, s))
-    && (if regex.is_match(r, s) { 1 } else { 0 }) == (if regex.is_match(plain, s) { 1 } else { 0 })
+  let noted(v, groups) = noted(r, s, 0);
+  let some = 0 < vec.len(v);
+  vec.drop(groups);
+  let w = vec.fold(v, vec.new(regex.Span), fn(w, x) => vec.push(w, x));
+  let one = same_spans(regex.find_all(r, s), v);
+  let two = same_spans(regex.find_all(plain, s), w);
+  one && two && all_say_the_same(r, s) && all_say_the_same(plain, s)
+    && std.eq_bool(regex.is_match(r, s), some) && std.eq_bool(regex.is_match(plain, s), some)
     && loop (i: i64 = 0) -> Bool {
       if i <= Str.len(s) {
-        if same_numbers(regex.captures(r, s, i), regex.captures(plain, s, i)) {
-          continue(i + 1 + i64.shr_u(Str.len(s), 3))
-        } else {
-          break(false)
-        }
+        let noted(v, groups) = noted(r, s, i);
+        vec.drop(v);
+        let same = vec.fold(groups, vec.new(i64), fn(w, x) => vec.push(w, x));
+        let one = same_numbers(regex.captures(r, s, i), groups);
+        let two = same_numbers(regex.captures(plain, s, i), same);
+        if one && two { continue(i + 1 + i64.shr_u(Str.len(s), 3)) } else { break(false) }
       } else {
         break(true)
       }
@@ -493,7 +597,7 @@ proc agree(ref r: regex.Regex, ref plain: regex.Regex, ref s: Str) -> Bool {
 proc with_and_without_words(seed: i64, rounds: i64, size: i64) -> Bool {
   loop (k: i64 = 0, some: i64 = 0, rng: random.Rng = random.from(seed)) -> Bool {
     if k < rounds {
-      let random(p, rng) = expression("", rng, 2);
+      let random(p, rng) = expression(if i64.rem(k, 10) == 3 { too_much() } else { "" }, rng, 2);
       let c = regex.compile(p);
       let d = regex.compile(p);
       match c {
@@ -515,10 +619,10 @@ proc with_and_without_words(seed: i64, rounds: i64, size: i64) -> Bool {
               break(false)
             },
           };
-          let plain = without_words(d);
+          let plain = without_words(d, i64.and(k, 1) == 1);
           let has = 0 < vec.len(regex.Words, r.words);
           let good = loop (t: i64 = 0, rng2: random.Rng = rng) -> Bool {
-            if t < 6 && has {
+            if t < 6 {
               let mk(n, rng2) = pick(rng2, size);
               let random(s, rng2) = random_text(rng2, n);
               let ok = agree(r, plain, s);
@@ -549,11 +653,80 @@ proc with_and_without_words(seed: i64, rounds: i64, size: i64) -> Bool {
 proc test.with_and_without_words() -> Bool { with_and_without_words(1, 1500, 60) }
 proc test.with_and_without_words_in_longer_texts() -> Bool { with_and_without_words(2, 200, 1500) }
 
+proc test.with_and_without_words_in_long_texts() -> Bool { with_and_without_words(3, 40, 20000) }
+
+// The number of matches in `n` times `unit` and then `rest`, or -1 if `find_all` and `fold` do not find the same number.
+proc count(p: Str, ref unit: Str, n: i64, ref rest: Str) -> i64 {
+  let r = made(p);
+  Str.drop(p);
+  let s = Str.concat(times(unit, n), rest);
+  let all = regex.find_all(r, s);
+  let k = vec.len(all);
+  vec.drop(all);
+  let by_each = regex.fold(i64, r, s, 0, fn(k: i64, ref s: Str, ref groups: vec.Vec(i64)) => k + 1);
+  Str.drop(s);
+  regex.free(r);
+  if k == by_each { k } else { -1 }
+}
+
+// The time grows with the length of the text and not with its square: each of these takes some milliseconds, and hours if for
+// every match, or for every byte, the text is read up to its end or back from the next word.
+proc test.time_grows_with_the_text() -> Bool {
+  // Whether a longer match begins is known only at the end of the text.
+  count("a.*z|a", "a", 1000000, "") == 1000000 && count("a.*z|a", "a", 1000000, "z") == 1
+    && count("(a)(.*z)?", "a", 1000000, "") == 1000000
+    && count("a[^b]*b|a", "a-", 500000, "") == 500000
+  // The next word is far away, and a match can begin at every byte in front of it or at none.
+  && count("\"[^\"]*\"", "- ", 500000, "\"-\"") == 1
+    && count("[ab]+_lock", "ab-", 300000, "a_lock") == 1
+    && count("/\\*[^*]*\\*/", "/ ", 500000, "/* */") == 1
+    && count("[a-z]+ [A-Z]", "ab ", 300000, "ab A") == 1
+  // Words that are nearly everywhere, first and last.
+  && count("[^\\s\\S]ab", "ab", 1000, "") == 0
+    && count("[0-9]+ab", "ab", 500000, "1ab") == 1 && count("ab", "ab", 500000, "a") == 500000
+}
+
+// How far is read to know that there is a match, if it is known.
+fn known_at(ref r: regex.Regex, ref s: Str) -> i64 {
+  let m = vec.len(r.code);
+  if m <= 100000 {
+    let ended(a, _, _, _, end, stop) = regex.end_of(
+      m, r, s, regex.ahead_for(m, r), 0, -1, 1000, regex.first_skips(r), 8
+    );
+    let u = regex.free_ahead(a);
+    if 0 <= end { stop } else { -1 }
+  } else {
+    -1
+  }
+}
+proc early(p: Str, ref s: Str) -> Bool {
+  let r = made(p);
+  Str.drop(p);
+  let at = known_at(r, s);
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    if i < 300000 {
+      continue(i + 1, if regex.is_match(r, s) { n + 1 } else { n })
+    } else {
+      break(n)
+    }
+  };
+  regex.free(r);
+  0 <= at && at <= 256 && n == 300000
+}
+// `is_match` stops where it is known that there is a match: this takes hours if it reads on to its end.
+proc test.is_match_stops_early() -> Bool {
+  let s = times("a", 1000000);
+  let good = early("\\w+", s) && early("a.*z|a", s) && early("(a|b)*", s) && early("a[^b]*", s)
+    && early("a{3,}", s) && early("^a+(?i)a", s);
+  Str.drop(s);
+  good
+}
+
 // Where the search gives up looking around a word: 4000 bytes without one that ends every match, windows of 10000 bytes, and
 // matches of more than 2000.
 proc apart(p: Str) -> Bool {
   let r = made(p);
-  let plain = without_words(made(p));
+  let plain = without_words(made(p), true);
   Str.drop(p);
   let has = 0 < vec.len(regex.Words, r.words);
   let ok = has && loop (k: i64 = 0) -> Bool {
@@ -591,10 +764,68 @@ proc apart(p: Str) -> Bool {
 }
 proc test.words_far_apart() -> Bool { apart(".*ab.*") && apart("_-*(ab)") && apart("(-*)ab.*1$") }
 
+// Whether one word is looked for: another one begins with it, and stands nowhere where it does not.
+proc one_word(p: Str, s: Str, ref want: Str) -> Bool {
+  let r = made(p);
+  let one = vec.len(r.words) == 1 && (
+    match r.words[0] {
+      words(x, _, _, _) => (
+        match x {
+          one(_, _, _) => true,
+          many(_, _, _) => false,
+          always => false,
+          never => false,
+        }
+      ),
+    }
+  );
+  regex.free(r);
+  let good = one && found(p, s, want);
+  Str.drop(p);
+  Str.drop(s);
+  good
+}
+proc test.a_word_that_begins_another() -> Bool {
+  let all = one_word("\"[^\"]*\"", "a \"\" \"b\"", "2-4 5-8")
+    && one_word("/\\*[^*]*\\*/", "/**/ /* a */ /*", "0-4 5-12");
+  all && one_word("lock|lock|locked", "unlocked lock", "2-6 9-13")
+}
+
+// Whether nothing is found at 0 and `rest` after it, or if not `first` only `rest`, with states made in advance and without.
+proc at_a_tail(p: Str, ref s: Str, first: Bool, ref rest: Str) -> Bool {
+  let want = Str.concat(if first { "0-0" } else { "" }, rest);
+  let q = Str.concat(too_much(), p);
+  let one = made(p);
+  let two = made(q);
+  let groups = fn(ref r: regex.Regex) => {
+    let v = regex.captures(r, s, 0);
+    let n = vec.len(v);
+    let u = vec.drop(v);
+    n == 2 * r.groups && 0 < n || n == 0
+  };
+  let good = found(p, s, want) && found(q, s, want) && all_say_the_same(one, s)
+    && all_say_the_same(two, s) && groups(one) && groups(two)
+    && std.eq_bool(after(one, s, 0) == 0, first) && std.eq_bool(after(two, s, 0) == 0, first);
+  regex.free(one);
+  regex.free(two);
+  Str.drop(p);
+  Str.drop(q);
+  Str.drop(want);
+  good
+}
+// The first byte continues a character that has no beginning. Before it nothing can be matched, between others not.
+proc test.a_text_that_begins_in_a_character() -> Bool {
+  at_a_tail("", "\x80", true, " 1-1") && at_a_tail("^", "\x80", true, "")
+    && at_a_tail("(?m)^", "\x80\n", true, " 2-2") && at_a_tail("x*", "\x80\xbfx", true, " 2-3")
+    && at_a_tail("(a|\\B)", "\x80a", true, " 1-2") && at_a_tail("(b*)|a", "\x80", true, " 1-1")
+    && at_a_tail("$", "\x80", false, "1-1") && at_a_tail("\\b", "\x80a", false, "1-1 2-2")
+    && at_a_tail("a", "\x80a", false, "1-2") && at_a_tail("^a*$", "\x80", false, "")
+}
+
 // The longest matches that count as such with a bound, and the first ones without.
 proc long(p: Str, n: i64) -> Bool {
   let r = made(p);
-  let plain = without_words(made(p));
+  let plain = without_words(made(p), true);
   Str.drop(p);
   let few = times("-", n - 1);
   let dashes = times("-", n);
@@ -619,19 +850,17 @@ fn lines(ref p: Str, ref s: Str) -> Str {
       r
     },
     ok(r) => {
-      let out = regex.each(
-        Str, r, s, "", fn(out: Str, ref s: Str, from: i64, to: i64) => {
-          let part = text.slice(s, from, to);
-          let out = Str.push(Str.concat(out, part), '|');
-          let u = Str.drop(part);
-          // On to the next line.
-          let next = match text.find_byte(s, 10, to) {
-            some(k) => k + 1,
-            none => -1,
-          };
-          regex.On.on(Str, out, next)
-        },
-      );
+      let out = regex.each(Str, r, s, "", fn(out: Str, ref s: Str, from: i64, to: i64) => {
+        let part = text.slice(s, from, to);
+        let out = Str.push(Str.concat(out, part), '|');
+        let u = Str.drop(part);
+        // On to the next line.
+        let next = match text.find_byte(s, 10, to) {
+          some(k) => k + 1,
+          none => -1,
+        };
+        regex.On.on(Str, out, next)
+      });
       let u = regex.free(r);
       out
     },

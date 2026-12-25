@@ -593,6 +593,12 @@ fn completion() {
     assert_eq!(labels("fn g(n: i64) -> geo.Point { geo.Point.at(n, n) }\nfn f() -> i64 { g(1).|").0, ["x", "y"]);
     // A type with several constructors has no fields.
     assert_eq!(labels("fn f(s: Shape) -> i64 { s.| }").0, Vec::<String>::new());
+    // A constant behind a variable is not reached, one without it is, and a function always.
+    let more = "const p.zoom: i64 = 2;\nfn p.area(n: i64) -> i64 { n }\n";
+    let (l, _) = labels(&format!("{more}fn f(p: geo.Point) -> i64 {{ p.| }}"));
+    assert!(has(&l, &["x", "y", "area"]) && !has(&l, &["zoom"]), "{l:?}");
+    let (l, _) = labels(&format!("{more}fn f() -> i64 {{ p.| }}"));
+    assert!(has(&l, &["area", "zoom"]) && !has(&l, &["x"]), "{l:?}");
     // Members, by their next part only.
     let (l, all) = labels("fn f() -> i64 { geo.| }");
     assert!(has(&l, &["Point", "right"]) && !has(&l, &["geo"]), "{l:?}");
@@ -682,6 +688,9 @@ fn hover_and_signatures() {
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { |p.x }"), "p: geo.Point");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { p.|x }"), "x: i64");
     assert_eq!(hover("fn f(|p: geo.Point) -> i64 { p.x }"), "p: geo.Point");
+    // A constant with the name of the path is hidden by the variable.
+    assert_eq!(hover("const p.x: i64 = 2;\nfn f(p: geo.Point) -> i64 { p.|x }"), "x: i64");
+    assert_eq!(hover("const p.x: i64 = 2;\nfn f(q: geo.Point) -> i64 { p.|x }"), "const p.x: i64");
     assert_eq!(hover("fn f(ref |p: list.List(i64)) -> i64 { 1 }"), "ref p: list.List(i64)");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let |q = p; let q = q.x; q }"), "q: geo.Point");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let q = p; let |q = q.x; q }"), "q: i64");
@@ -981,7 +990,34 @@ fn renaming_refuses_what_would_change_the_meaning() {
     let uri = c.open(&path, "");
     let cases: &[(&str, &str, Result<&str, &str>)] = &[
         ("fn f(|a: i64, b: i64) -> i64 { a + b }", "c", Ok("fn f(c: i64, b: i64) -> i64 { c + b }")),
-        ("fn f(|a: i64, b: i64) -> i64 { a + b }", "b", Err("mix them up")),
+        ("fn f(|a: i64, b: i64) -> i64 { a + b }", "b", Err("beside")),
+        // The name of an argument goes with that of its parameter, from both ends.
+        (
+            "fn f(|a: i64, b: i64) -> i64 { a + b }\nfn g(a: i64) -> i64 { f(a = a, b = f(a = 1, 2)) }",
+            "c",
+            Ok("fn f(c: i64, b: i64) -> i64 { c + b }\nfn g(a: i64) -> i64 { f(c = a, b = f(c = 1, 2)) }"),
+        ),
+        (
+            "fn f(a: i64, ghost ok: 0 <= a) -> i64 { let g = fn(a: i64) => a; g(a) }\nfn g() -> i64 { f(|a = 1) }",
+            "c",
+            Ok("fn f(c: i64, ghost ok: 0 <= c) -> i64 { let g = fn(a: i64) => a; g(c) }\nfn g() -> i64 { f(c = 1) }"),
+        ),
+        (
+            "type T { t(|x: i64, y: i64) }\nfn f(a: T) -> T { T.t(x = a.y, y = a.x) }",
+            "z",
+            Ok("type T { t(z: i64, y: i64) }\nfn f(a: T) -> T { T.t(z = a.y, y = a.z) }"),
+        ),
+        ("fn g(a: i64) -> i64 { g(|c = 1) }", "d", Err("no name")),
+        (
+            "proc f(n: i64) -> i64 { loop (i: i64 = 0, |s: i64 = 0) -> i64 { if i < 3 { continue(i = i + 1, s = 7) } else { break(s) } } }",
+            "t",
+            Ok("proc f(n: i64) -> i64 { loop (i: i64 = 0, t: i64 = 0) -> i64 { if i < 3 { continue(i = i + 1, t = 7) } else { break(t) } } }"),
+        ),
+        (
+            "proc f() -> i64 { for i in 0..3 with s: i64 = 0 { let s = 1; continue(|s = s) } }",
+            "t",
+            Ok("proc f() -> i64 { for i in 0..3 with t: i64 = 0 { let s = 1; continue(t = s) } }"),
+        ),
         ("fn f(a: i64) -> i64 { let b = 1; |a + b }", "b", Err("mix them up")),
         ("fn f(a: i64) -> i64 { let |b = 1; a + b }", "a", Err("mix them up")),
         // Hidden only where nothing is used.

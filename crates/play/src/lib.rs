@@ -234,6 +234,7 @@ impl Play {
             derived: Default::default(),
             foreign: Vec::new(),
             libraries: Default::default(),
+            said: Default::default(),
         }
     }
 

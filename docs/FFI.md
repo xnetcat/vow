@@ -55,8 +55,14 @@ Such a number never becomes the length of a buffer: in `size: c.inout(c.size), b
 $ vow check count.vow
 ok: 161 declarations, 159 reused from cache, 2 re-checked by the second checker; axioms used: none
 assumed of C by package count: 1 function
-  count.crc is "z" uint64_t crc32(uint64_t, const void *, uint32_t)
+  count.crc is "z" uint64_t crc32(uint64_t, const void * /* lent */, uint32_t)
 ```
+
+It is the prototype to compare with the one in the header of C. Behind each pointer is what the declaration says of it:
+
+- `lent`: the caller keeps it, and C must not free it or keep it. `lent, and changed`: C may write there during the call.
+- `taken`: it belongs to the function that is called from then on. `given`: it belongs to the caller. `may be null` can stand after both.
+- `copied`: a text that stays with C, of which the program makes a copy. `untracked`: a `c.address`, for which only the declaration answers.
 
 - Only a file of a package with the line `ffi` in its `vow.pkg` can declare a function (`E4040`). A type for C alone (`extern "C" type`)
   assumes nothing, so it needs no `ffi`.
@@ -109,6 +115,9 @@ extern "C" proc t.divide(a: c.int, b: c.int, q: c.out(c.int), r: c.out(c.int)) w
 let got(q, r) = t.divide(17, 5);
 ```
 
+A type knows the parameters in front of it, and in the result it still means what the caller passed: with `s: c.inout(t.S), b: c.inout(Bytes(s.n))`
+the length of the buffer that comes back is the old `s.n`. A `const` can be a size or stand in a `where`.
+
 ### Buffers and texts
 
 - `ref s: c.string` is a `Str` that C gets as `const char *`. A zero byte in it ends the program with a message, because C would see a shorter text.
@@ -138,7 +147,7 @@ Lifetimes between two handles are not in the types. If a query must be freed bef
 
 ### Constants, and `...`
 
-`p: c.is(5)` always passes 5, and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
+`p: c.is(5)` always passes 5, which has to be a literal, and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
 a variadic function begins, and the parameters behind it are the arguments for this declaration. A function can be declared several times.
 
 ```text
@@ -164,7 +173,9 @@ extern "C" proc t.each(
 - A function pointer without parameters, `void (*)(void)`, is `proc(none: c.int) -> Unit`: the proc gets a number that means nothing.
 - The numbers are not proved to be in range: test them with `if`.
 - C may call it on a thread that the program started, `main` included. On any other thread the program ends with status 133 and a message.
-- An exception of C++ or Objective-C, or a `longjmp`, must not pass through a proc. An exception that gets there ends the program.
+- A null pointer for a `c.in(T)` ends the program with status 133 and a message.
+- An exception of C++ or Objective-C, a `longjmp`, `pthread_exit` or the cancellation of a thread must not pass through a proc. An exception that gets
+  there ends the program.
 
 ## Libraries
 
@@ -211,6 +222,17 @@ method can reach: the view that sent the message, or an associated object (`objc
 
 Only the first thread, the one of `main`, may use AppKit.
 
+## Floating point
+
+A proof takes `x *. y` for one value, each time. So Vow always computes with floats as a process does at its start: rounded to the nearest, with the
+numbers near 0, and without traps. C, or a library that was built with `-ffast-math`, can tell the processor to do it in another way
+(`fesetround`, `feenableexcept`, flush-to-zero).
+
+- That is undone before Vow goes on, in programs and in libraries: at the start, after each call of C, and where C calls a proc or a function of a library. So a
+  mode that C sets does not last: a later call of C does not see it either. Set it and use it in one function of C.
+- C that Vow calls always sees the usual mode, in a library too, whatever the host has.
+- When a proc or a function of a library returns to C, C has the mode again that it had before.
+
 ## Calling Vow from C
 
 `vow build --emit` makes a library of the `export`s of a program, and a header beside it. The program needs no `main`.
@@ -236,6 +258,8 @@ use it.
    ends the process unless 0 < s.count */
 double series_mean(series_Series *s);
 ```
+
+A `const` in the `where` has its value there. The tables and texts of a library are in its file, and each library has its own.
 
 | Vow | C |
 |---|---|
@@ -273,9 +297,13 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - Every thread may call a library, and one at a time runs in it: the others wait. So a function that calls C must not wait for another thread that calls the library.
 - C that a function calls may call the library again.
 - `spawn`, channels and locks are `E3900` in a library. `par let` runs its parts one after the other.
+- A `fork` while another thread is in the library leaves the lock closed in the new process, where a call then waits forever: call `exec` there, or fork before
+  there are threads.
 - The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
 - When memory runs out (status 134), or a condition is false, the whole process ends. So it does when a library that was built with `--cpu avx2` is called on a processor
-  without AVX2 (status 134). An exception or a `longjmp` must not pass through a function of the library, and a signal handler must not call one.
+  without AVX2 (status 134). It ends at once, because other threads may wait for the library: handlers of `atexit` and destructors do not run, and what
+  the host holds back in its `stdio` is lost. What the library printed is written.
+- An exception, a `longjmp`, `pthread_exit` or the cancellation of a thread must not pass through a function of the library, and a signal handler must not call one.
 - What `print` writes is out when the function returns.
 - A library changes no signal handlers. Its memory is one for all threads. A value may be freed on another thread than the one
   that made it, and what large blocks took goes back to the system some time after they are freed. The addresses stay taken until the process ends, also after `dlclose`.
@@ -289,7 +317,8 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 
 The compiler makes a small function, a *stub*, for each declared one that is reached. It moves the arguments from the registers of Vow's
 own convention to those of C (AAPCS64, Apple's variant of it, or System V for x86-64), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
-When all arguments are numbers in registers, a call costs a few moves more than one in C.
+When all arguments are numbers in registers, a call costs a few moves more than one in C, and the look at the register with the mode for floats
+(`mxcsr`, `fpcr`): about half a nanosecond on ARM64, and up to four on x86-64.
 `crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs` and `elfdyn.rs` the tables of the loader.
 `crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.
 

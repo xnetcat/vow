@@ -1,0 +1,101 @@
+// Answers for `ci/data_test.py dates`.
+import "cases.vow";
+import "std/dates.vow";
+
+proc number(ref l: vec.Vec(Str), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(l) { option.or(text.parse_i64(l[i]), 0) } else { 0 }
+}
+
+fn push_moment(out: Str, m: calendar.Moment) -> Str {
+  let out = Str.push(std.push_i64(out, m.seconds), ' ');
+  std.push_i64(Str.push(std.push_i64(out, m.nanosecond), ' '), m.offset)
+}
+
+fn parsed(r: dates.Parsed) -> Str {
+  match r {
+    ok(m) => push_moment("", m),
+    wrong(at) => "wrong",
+  }
+}
+
+proc in_zone(ref n: vec.Vec(Str), ref name: Str) -> Str {
+  match zone.open(name) {
+    ok(z) => {
+      let m = zone.moment(z, number(n, 0), 0);
+      let r = push_moment(
+        "", dates.add_in(z, m, dates.Span.span(number(n, 1), number(n, 2), number(n, 3), 0))
+      );
+      let s = dates.format_in(z, m, " %F %T %z %Z");
+      let r = std.append(r, s);
+      // Read again, the text of a clock is the same moment, but for the hour that comes twice.
+      let clock = dates.format_in(z, m, "%d.%m.%Y %H:%M:%S");
+      let back = dates.parse_in(z, clock, "%d.%m.%Y %H:%M:%S");
+      let there = zone.at(z, calendar.date_of(0), 0, 0, m.seconds + m.offset * 60);
+      let good = match back {
+        ok(b) => match there {
+          twice(first, _) => b.seconds == first.seconds,
+          _ => b.seconds == m.seconds,
+        },
+        wrong(_) => false,
+      };
+      Str.drop(clock);
+      zone.free(z);
+      if good { r } else { Str.concat(r, " not read") }
+    },
+    _ => "no zone",
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = text.to_vec(text.words(a));
+  let d = calendar.Date.date(number(n, 0), number(n, 1), number(n, 2));
+  let r = match op {
+    "format" => dates.format(calendar.Moment.moment(number(n, 0), number(n, 1), number(n, 2)), b),
+    "parse" => parsed(dates.parse(a, b, 0)),
+    "week" => {
+      let w = dates.week(number(n, 0));
+      if dates.day_of_week(w) == number(n, 0) {
+        $"{w.year} {w.week} {w.weekday} {dates.weeks_in(w.year)}"
+      } else {
+        "not back"
+      }
+    },
+    "between" => {
+      let e = calendar.Date.date(number(n, 3), number(n, 4), number(n, 5));
+      let x = dates.between(d, e);
+      let there = dates.add(calendar.at(d, 0, 0, 0, 0), x);
+      if there.seconds == calendar.day(e) * 86400 { $"{x.months} {x.days}" } else { "not there" }
+    },
+    "zone" => in_zone(n, b),
+    "span" => match dates.parse_span(a) {
+      none => "none",
+      some(x) => {
+        let s = dates.span_text(x);
+        let same = match dates.parse_span(s) {
+          none => false,
+          some(y) => dates.Span.eq(x, y),
+        };
+        let r = $"{x.months} {x.days} {x.seconds} {x.nanosecond} {same}";
+        Str.drop(s);
+        r
+      },
+    },
+    "duration" => match dates.parse_duration(a) {
+      none => "none",
+      some(x) => {
+        let s = dates.duration_text(x);
+        let same = option.or(dates.parse_duration(s), 0) == x;
+        let r = $"{x} {s} {same}";
+        Str.drop(s);
+        r
+      },
+    },
+    _ => "what?",
+  };
+  vec.free_all(n, Str.drop);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

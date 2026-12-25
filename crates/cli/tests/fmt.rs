@@ -286,6 +286,11 @@ fn long_lines() {
 fn the_layout_of_short_forms() {
     let conditions = "0 <= argument_number , argument_number < another_argument , 0 <= another_argument";
     for (input, want) in [
+        ("const A:i64=1;const b.C:vec.Table(i64,_)=[ 1,2 , ];", "const A: i64 = 1;\nconst b.C: vec.Table(i64, _) = [1, 2];\n".to_string()),
+        (
+            "const A:vec.Table(i64,_)=[1000000000,1000000000,1000000000,1000000000,1000000000,1000000000,1000000000];",
+            format!("const A: vec.Table(i64, _) = [\n  {}1000000000\n];\n", "1000000000, ".repeat(6)),
+        ),
         ("fn f(n:i64,ghost h:0<=n)->n<9{h}", "fn f(n: i64, ghost h: 0 <= n) -> n < 9 { h }\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n,hi:n<9,{n}", "fn f(n: i64) -> i64 where 0 <= n, hi: n < 9 { n }\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n, // c\n{n}", "fn f(n: i64) -> i64\n  where 0 <= n // c\n{\n  n\n}\n".to_string()),
@@ -449,6 +454,48 @@ fn statements_that_are_blocks() {
         assert_eq!(read(&main), format!("{head}  {to}\n  0\n}}\n"), "{from}");
         assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
     }
+}
+
+/// A block in a header is a value, not the body of the form, also where the form is an arm: `vow fmt` refused the
+/// program and `vow expand` printed nothing for the whole file.
+#[test]
+fn blocks_in_headers() {
+    let dir = TempDir::new("fmt-header");
+    let file = dir.path("p.vow");
+    let head = "type P { p(x: i64, y: i64) }\nproc other(n: i64) { print(n); }\n";
+    let mut wrong = String::new();
+    for form in [
+        "for a in 0..n with s: i64 = { 8 } { s + a }",
+        "for a in 0..{ let k = 8; k } with s: i64 = 0 { s + a }",
+        "for a in { 0 }..=9 with s: i64 = 0 { s + a }",
+        "for a in 0..if n < 9 { 3 } else { 4 } with s: i64 = match n { 0 => 3, _ => 4 } { s + a }",
+        "for a in 0..n + { 1 } with s: i64 = loop (i: i64 = 0) -> i64 { break(3) } { s + a }",
+        "loop (i: i64 = { 3 }) -> i64 { break(i) }",
+        "match { n } { 3 => 1, _ => 2 }",
+        "if { n < 9 } { 1 } else { 2 }",
+        "if !{ n < 1 } && { true } { 1 } else if n in { 0 }..{ 9 } { 3 } else { 2 }",
+        "(p with { x = { 3 } }).x",
+    ] {
+        for body in [
+            form.to_string(),
+            format!("match n {{ 0 => {form}, 1 => {{ {form} }} _ => {form} }}"),
+            format!("let z = {form}; match z {{ 0 => {form}, _ => 1 }}"),
+        ] {
+            let src = format!("{head}proc f(p: P, n: i64) -> i64 {{ {body} }}\n");
+            std::fs::write(&file, &src).expect("write");
+            assert_eq!(vow(&["check", s(&file)]).status, Some(0), "{src}");
+            let expanded = vow(&["expand", s(&file)]);
+            // What stands beside it is always there.
+            let bad =
+                expanded.status != Some(0) || !expanded.stdout.contains("// `other` in full") || expanded.stdout.contains("not laid out");
+            if bad || stable(&body, &src).is_none() {
+                wrong.push_str(&format!("{body}\n{}{}\n", expanded.stdout, expanded.stderr));
+            }
+            assert_eq!(vow(&["fmt", s(&file)]).status, Some(0), "{src}");
+            assert_eq!(vow(&["check", s(&file)]).status, Some(0), "{src}\n{}", read(&file));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 #[test]

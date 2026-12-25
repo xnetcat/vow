@@ -312,6 +312,11 @@ fn assumed(a: &vow_cli::foreign::Assumed) -> Json {
     Json::Obj(fields.map(|(k, v)| (k, text(v))).into())
 }
 
+/// The names, each with something about it that is called `key`.
+fn pairs(list: &[(String, String)], key: &'static str) -> Json {
+    Json::Arr(list.iter().map(|(name, s)| Json::Obj(vec![("name", Json::str(name.clone())), (key, Json::str(s.clone()))])).collect())
+}
+
 /// Prints diagnostics and the summary (text) or the JSON document.
 fn report(args: &Args, c: &Checked, diags: &[Diag]) {
     if args.json {
@@ -322,6 +327,8 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
             ("reused", Json::Num(c.checker.reused() as i64)),
             ("recheck", Json::Bool(c.checker.rechecked().is_some())),
             ("rechecked", Json::Num(c.checker.rechecked().unwrap_or(0) as i64)),
+            ("exports", pairs(&c.said.exports, "says")),
+            ("unread", pairs(&c.said.unread, "why")),
             ("axioms", Json::Arr(c.axioms.iter().map(|a| Json::str(a.clone())).collect())),
             ("laws", Json::Arr(c.laws.iter().map(|a| Json::str(a.clone())).collect())),
             (
@@ -353,6 +360,12 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
         // Beside what the program prints this would be noise, unless something was assumed.
         if args.cmd != Cmd::Run {
             say!("{}", summary(args, c));
+            for (_, says) in &c.said.exports {
+                say!("{says}");
+            }
+            for (name, what) in &c.said.unread {
+                say!("not compared with its file: `{name}` ({what})");
+            }
         } else if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
             let _ = writeln!(err, "{}", summary(args, c));
         }

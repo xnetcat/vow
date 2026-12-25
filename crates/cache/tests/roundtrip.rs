@@ -152,7 +152,17 @@ fn every_decl_and_term_shape_by_hand() {
         param("r", t.clone(), Mult::Ref, 203),
     ];
     let f = |kind, name: &str, export, decreases: Option<TermRef>| {
-        Decl::Fn(FnDecl { kind, name: name.into(), params: ps.clone(), ret: t.clone(), body: t.clone(), export, decreases, span: BASE })
+        Decl::Fn(FnDecl {
+            kind,
+            name: name.into(),
+            params: ps.clone(),
+            ret: t.clone(),
+            body: t.clone(),
+            export,
+            constant: name == "constant",
+            decreases,
+            span: BASE,
+        })
     };
     let ext =
         |kind, name: &str, link| Decl::Extern(ExternDecl { kind, name: name.into(), params: ps.clone(), ret: t.clone(), link, span: BASE });
@@ -173,6 +183,7 @@ fn every_decl_and_term_shape_by_hand() {
         f(FnKind::Total, "f", false, None),
         f(FnKind::Total, "g", true, Some(t.clone())),
         f(FnKind::Total, "h", false, Some(mk(Term::Var { idx: 0, span: sp(400) }))),
+        f(FnKind::Total, "constant", false, None),
         f(FnKind::Proc, "p", true, None),
         Decl::Fn(FnDecl {
             kind: FnKind::Proc,
@@ -181,6 +192,7 @@ fn every_decl_and_term_shape_by_hand() {
             ret: t.clone(),
             body: t.clone(),
             export: false,
+            constant: false,
             decreases: None,
             span: BASE,
         }),
@@ -363,7 +375,8 @@ impl Rng {
         let ret = self.term(4);
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
-        FnDecl { kind, name, params, ret, body: self.term(6), export, decreases, span: BASE }
+        let constant = self.below(2) == 0;
+        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, decreases, span: BASE }
     }
 
     fn decl(&mut self) -> Decl {
@@ -473,6 +486,7 @@ fn deep_fn(n: usize) -> Decl {
         ret: i64t,
         body: deep(n),
         export: false,
+        constant: false,
         decreases: None,
         span: BASE,
     })

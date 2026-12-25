@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use vow_core::rewrite::{apply, Change};
+use vow_core::rewrite::{apply, Change, Found, Piece, Slot};
 use vow_core::{Decl, Diag, Span};
 use vow_kernel::{decl_hash, sha256, Env};
 use vow_syntax::{item_spans, parse_file, parse_file_changing, Globals, ParseOptions, Wanted};
@@ -113,24 +113,7 @@ impl Before {
                 let picked: Vec<&Change> = picked.iter().filter_map(|i| changes.get(*i)).collect();
                 apply(&text, whole(&text, self.file), &picked, &|_, _| None).filter(|new| self.meaning(new).is_ok_and(|m| m == *meaning))
             };
-            let mut made: Vec<usize> = Vec::new();
-            let mut best = None;
-            // All at once, and then the halves of what is not possible at once.
-            let mut open: Vec<Vec<usize>> = vec![(0..changes.len()).collect()];
-            while let Some(mut some) = open.pop() {
-                if some.is_empty() {
-                    continue;
-                }
-                let mut all: Vec<usize> = made.iter().chain(&some).copied().collect();
-                all.sort_unstable();
-                if let Some(new) = with(&all) {
-                    (made, best) = (all, Some(new));
-                } else if some.len() > 1 {
-                    let rest = some.split_off(some.len() / 2);
-                    open.extend([rest, some]);
-                }
-            }
-            if let Some(new) = best {
+            if let Some((_, new)) = most(Vec::new(), (0..changes.len()).collect(), &with) {
                 text = new;
             }
         }
@@ -141,30 +124,80 @@ impl Before {
     /// same: see [`Longer::text`]. `None` when it has no short form.
     fn longer(&self, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
         let text = &without_comments(text);
-        let (decls, changes) = self.changes(text, Wanted::Full)?;
-        if changes.is_empty() {
-            return Ok(None);
-        }
+        let (decls, mut changes) = self.changes(text, Wanted::Full)?;
         let mut env = self.env.clone();
         let mut found = Vec::new();
         for d in &decls {
             found.extend(env.found(d));
             env.check_decl(d)?;
         }
-        let all: Vec<&Change> = changes.iter().collect();
+        into_refinements(&mut changes, &found);
         let known = |at: Span, slot| found.iter().find(|f| f.at == at && f.slot == slot).map(|f| f.text.clone());
-        let long = apply(text, whole(text, self.file), &all, &known).ok_or_else(Vec::new)?;
-        // `a == b` between numbers is what it says.
-        if long == *text {
-            return Ok(None);
-        }
-        let exact = self.meaning(text).is_ok_and(|m| {
+        let with = |picked: &[usize]| {
+            let picked: Vec<&Change> = picked.iter().filter_map(|i| changes.get(*i)).collect();
+            apply(text, whole(text, self.file), &picked, &known)
+        };
+        let means = |long: &str, m: &Meaning| {
             // A refinement also has a function `T.check`, which its type in full does not say.
             let rest = |n: &Meaning| m.iter().filter(|d| !d.0.ends_with(".check") || n.contains(d)).eq(n.iter());
-            self.meaning(&long).is_ok_and(|n| rest(&n))
-        });
-        Ok(Some((long, exact)))
+            self.meaning(long).is_ok_and(|n| rest(&n))
+        };
+        let meaning = self.meaning(text)?;
+        let (may_stay, always): (Vec<usize>, Vec<usize>) = (0..changes.len()).partition(|i| changes[*i].may_stay);
+        let all: Vec<usize> = (0..changes.len()).collect();
+        let (long, exact) = match with(&all).filter(|long| means(long, &meaning)) {
+            Some(long) => (long, true),
+            None => {
+                let base = with(&always).ok_or_else(Vec::new)?;
+                let exact = means(&base, &meaning);
+                // A hidden variable has another name in the text, so that is not the program. What can be added to it is.
+                let meaning = if exact { Ok(meaning) } else { self.meaning(&base) };
+                let more = meaning.ok().and_then(|m| most(always, may_stay, &|picked| with(picked).filter(|long| means(long, &m))));
+                (more.map_or(base, |m| m.1), exact)
+            }
+        };
+        // `a == b` between numbers is what it says.
+        Ok((long != *text).then_some((long, exact)))
     }
+}
+
+/// Adds what makes a value of a refinement type where one of its base type stands (LANGUAGE.md 5.11). The parser does not
+/// know these places. Each belongs around the changes in it and into those around it.
+fn into_refinements(changes: &mut Vec<Change>, found: &[Found]) {
+    let mut seen: Vec<Span> = Vec::new();
+    for f in found.iter().filter(|f| f.slot == Slot::Refines && f.at.start < f.at.end) {
+        if seen.contains(&f.at) {
+            continue;
+        }
+        seen.push(f.at);
+        let mut change = Change { may_stay: true, ..Change::default() };
+        change.before(f.at.start, f.at.file, vec![Piece::Text(f.text.clone())]);
+        change.after_all(f.at, vec![Piece::Found(f.at, Slot::Refined)]);
+        let inside = |c: &Change| c.edits.iter().all(|e| f.at.start <= e.span.start && e.span.end <= f.at.end);
+        let at = changes.iter().rposition(inside).map_or(0, |i| i + 1);
+        changes.insert(at, change);
+    }
+}
+
+/// As many of `more` beside `made` as `with` makes a text of, and that text: all at once, and then the halves of what
+/// is not possible at once.
+fn most(mut made: Vec<usize>, more: Vec<usize>, with: &dyn Fn(&[usize]) -> Option<String>) -> Option<(Vec<usize>, String)> {
+    let mut best = None;
+    let mut open = vec![more];
+    while let Some(mut some) = open.pop() {
+        if some.is_empty() {
+            continue;
+        }
+        let mut all: Vec<usize> = made.iter().chain(&some).copied().collect();
+        all.sort_unstable();
+        if let Some(new) = with(&all) {
+            (made, best) = (all, Some(new));
+        } else if some.len() > 1 {
+            let rest = some.split_off(some.len() / 2);
+            open.extend([rest, some]);
+        }
+    }
+    best.map(|text| (made, text))
 }
 
 /// A declaration without its short forms.

@@ -754,6 +754,7 @@ fn launch(asm: &mut Asm, t: &Threads, x: &Around) {
     let saved = [RBX, RBP, R12, R13, R14, R15];
     saved.iter().for_each(|r| push(asm, *r));
     alu_imm(asm, 5, Rm::R(RSP), 8);
+    x86c::usual_mode(asm);
     store_block(asm, RDI);
     move_to(asm, RBX, RDI);
     x86c::system(asm, "_pthread_self");

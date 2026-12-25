@@ -35,11 +35,11 @@ fn transfer(n: i64, b: Bank(n), from: i64, to: i64, amount: i64) -> Bank(n) {
 }
 
 proc main() -> i64 {
-  let b = Bank.bank(Array.new(Balance, 3, 100), 0);
-  let b = transfer(b, 0, 1, 60);
-  let b = transfer(b, 1, 2, 130);
-  let b = transfer(b, 0, 2, 50);
-  let b = transfer(b, 0, 0, 5);
+  let b = Bank.bank(Array.new(3, 100), 0);
+  let b = transfer(b, from = 0, to = 1, amount = 60);
+  let b = transfer(b, from = 1, to = 2, amount = 130);
+  let b = transfer(b, from = 0, to = 2, amount = 50);
+  let b = transfer(b, from = 0, to = 0, amount = 5);
   let bank(accounts, refused) = b;
   for x in accounts { io.print_i64(x) }
   Array.drop(accounts);

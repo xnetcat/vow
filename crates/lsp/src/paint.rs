@@ -50,6 +50,7 @@ fn of_site(kind: SiteKind) -> Kind {
     match kind {
         SiteKind::Type => Kind::Type,
         SiteKind::Fn | SiteKind::Proc | SiteKind::Axiom | SiteKind::Derived { .. } | SiteKind::Operation => Kind::Function,
+        SiteKind::Const => Kind::Variable,
         // What it is to its operations.
         SiteKind::Service => Kind::Module,
         SiteKind::Constructor => Kind::Constructor,
@@ -76,6 +77,11 @@ pub fn words(view: &View) -> Vec<Word> {
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
             Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => {
+                Kind::Keyword
+            }
+            Tok::Ident(w)
+                if w == "const" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Const && i.span.start == at.start) =>
+            {
                 Kind::Keyword
             }
             Tok::Ident(w)
@@ -115,6 +121,7 @@ pub fn words(view: &View) -> Vec<Word> {
         let last = u.parts.len() - 1;
         let before = |kind: Kind| u.parts[..last].iter().map(move |p| (p.clone(), kind, false));
         match u.kind {
+            UseKind::Argument { .. } => out.push((u.at(), Kind::Parameter, false)),
             UseKind::Field | UseKind::Changed { .. } => out.push((u.at(), Kind::Field, false)),
             UseKind::Operation => out.push((u.at(), Kind::Function, false)),
             UseKind::Constructor => {
@@ -122,7 +129,7 @@ pub fn words(view: &View) -> Vec<Word> {
                 out.push((u.parts[last].clone(), Kind::Constructor, false));
             }
             UseKind::Path { variable } => {
-                let whole = if last > 0 || variable.is_none() { view.global(view.root, &u.path) } else { None };
+                let whole = view.whole(view.root, &u.path, variable.is_some());
                 match (whole.and_then(|t| view.site(t)), variable) {
                     (Some(s), _) => {
                         let owner = if s.kind == SiteKind::Constructor { Kind::Type } else { Kind::Module };
@@ -135,7 +142,11 @@ pub fn words(view: &View) -> Vec<Word> {
                     }
                     // `Eq`, `i64` and such, which nothing declares; or a mistake.
                     (None, None) => {
-                        if view.printing(view.root, &u.path).is_some() {
+                        if let Some((n, _)) = view.constant(view.root, &u.path) {
+                            out.extend((n > 1).then(|| (u.parts[0].start..u.parts[n - 2].end, Kind::Module, false)));
+                            out.push((u.parts[n - 1].clone(), Kind::Variable, false));
+                            out.extend(u.parts[n..].iter().map(|p| (p.clone(), Kind::Field, false)));
+                        } else if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
                         } else if names.c_word(u).is_some() {
                             out.extend(before(Kind::Module));

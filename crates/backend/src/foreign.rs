@@ -19,6 +19,9 @@ use vow_ir::{Import, Program, Ty};
 /// The library of the functions that all code for messages of Objective-C needs.
 pub(crate) const OBJC: &str = "/usr/lib/libobjc.A.dylib";
 
+/// What a program says when C calls it with a null pointer for a `c.in(T)`. `vow-lower` has the same for other values.
+pub(crate) const NO_VALUE: &[u8] = b"C gave a null pointer where the declaration says that there is a value\n";
+
 /// Which function in the graph is the stub of the first import.
 pub(crate) fn first_stub(program: &Program, records: &Records) -> usize {
     program.funcs.len() + usize::from(!records.targets.is_empty())

@@ -62,6 +62,8 @@ pub(crate) enum Kind {
         arity: usize,
         body: Option<TermRef>,
         rec_arg: Option<usize>,
+        /// A `const`: without parameters, and its value belongs to the program (3.7).
+        constant: bool,
     },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
     BuiltinFn {
@@ -70,9 +72,11 @@ pub(crate) enum Kind {
     /// `builtin fn Str.len(ref s: Str) -> i64`: the number of bytes of a string literal, and
     /// stuck on anything else.
     Length,
-    /// A procedure (declared, builtin or extern): never unfolds, runtime only.
+    /// A procedure: never unfolds, runtime only. `body` says whether it is declared with one, and
+    /// not `builtin` or `extern`.
     Proc {
         arity: usize,
+        body: bool,
     },
     Prim(Prim),
     /// A `builtin type` (an opaque type constructor).
