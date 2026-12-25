@@ -11,21 +11,46 @@ proc press.push_page_link(out: Str, ref prefix: Str, ref page: press.Page, curre
   Str.concat(md.push_escaped(out, page.title), "</a>")
 }
 
-// The list of all pages by groups. `prefix` is what leads to them.
+// Whether the group that begins with page `i` has the page `current`. All are open when there is none.
+proc press.has_current(ref pages: vec.Vec(press.Page), i: i64, current: i64) -> Bool where 0 <= i {
+  if current < 0 {
+    true
+  } else {
+    loop (k: i64 = i) -> Bool where 0 <= k {
+      if k < vec.len(pages) && i < vec.len(pages) {
+        if !Str.eq(pages[k].group, pages[i].group) {
+          break(false)
+        } else if k == current {
+          break(true)
+        } else {
+          continue(k + 1)
+        }
+      } else {
+        break(false)
+      }
+    }
+  }
+}
+
+// The list of all pages by groups that fold; the one with the page `current` is open. `prefix` is what leads to them.
 proc press.tree(ref pages: vec.Vec(press.Page), ref prefix: Str, current: i64) -> Str {
   loop (out: Str = "", i: i64 = 0) -> Str where 0 <= i {
     if i < vec.len(pages) {
       let first = if 0 < i { !Str.eq(pages[i - 1].group, pages[i].group) } else { true };
       let out = if first {
-        let out = Str.concat(if 0 < i { Str.concat(out, "</ul>\n") } else { out }, "<h2>");
-        Str.concat(md.push_escaped(out, pages[i].group), "</h2>\n<ul>")
+        let out = if 0 < i { Str.concat(out, "</ul></details>\n") } else { out };
+        let open = press.has_current(pages, i, current);
+        let out = Str.concat(
+          out, if open { "<details open><summary>" } else { "<details><summary>" }
+        );
+        Str.concat(md.push_escaped(out, pages[i].group), "</summary>\n<ul>")
       } else {
         out
       };
       let out = press.push_page_link(Str.concat(out, "<li>"), prefix, pages[i], i == current);
       continue(Str.concat(out, "</li>\n"), i + 1)
     } else {
-      break(Str.concat(out, "</ul>"))
+      break(if 0 < vec.len(pages) { Str.concat(out, "</ul></details>") } else { out })
     }
   }
 }
@@ -36,7 +61,7 @@ proc press.here(ref heads: vec.Vec(md.Heading)) -> Str {
   if n < 2 {
     ""
   } else {
-    loop (out: Str = "<p>On this page</p>\n<ul>", i: i64 = 0, last: i64 = 0) -> Str where 0 <= i {
+    loop (out: Str = "<ul>", i: i64 = 0, last: i64 = 0) -> Str where 0 <= i {
       if i < vec.len(heads) {
         let level = heads[i].level;
         if level == 2 || (level == 3 && 0 < last) {
@@ -134,12 +159,13 @@ proc press.page_html(
   let m = press.put(m, "description", press.escaped(about));
   let m = press.put(m, "markdown", Str.concat(Str.clone(url), ".md"));
   let m = press.put(m, "root", "../");
+  let m = press.put(m, "base", Str.clone(x.base));
   let m = press.put(m, "live", if live { " data-live" } else { "" });
   let m = press.put(m, "tree", press.tree(x.pages, "", page));
   let m = press.put(m, "body", html);
   let m = press.put(m, "here", press.here(heads));
   let m = press.put(
-    m, "previous", if page < 0 { "" } else { press.turn(x.pages, page - 1, "Before") }
+    m, "previous", if page < 0 { "" } else { press.turn(x.pages, page - 1, "Previous") }
   );
   let m = press.put(
     m, "next", press.turn(x.pages, page + 1, if page < 0 { "Begin with" } else { "Next" })

@@ -1,6 +1,6 @@
 # A tour in ten steps
 
-Ten small programs. Each has one idea more than the one before. Change them and look at what the compiler says; nothing can break.
+Ten small programs, each with one new idea. Change them and see what the compiler says.
 
 ## 1. Values
 
@@ -28,13 +28,12 @@ proc main() {
 // prints: large: 13 by 30
 ```
 
-`let` gives a value a name. There is no way to change a value later, such as `width += 1`; you make a new one, which may have the old name.
+`let` names a value. There is no assignment: instead of `width += 1` you make a new value, which may have the old name.
 
-- Whole numbers are of the type `i64`. They have 64 bits, so there is a largest one, about nine quintillion. One more than that is the
-  smallest one: the numbers go round in a circle. Remember this, it comes back in [How to prove things](PROOFS.md).
-- Numbers with a point are of the type `f64` and have operators of their own: `1.5 +. 2.0`, `*.`, `<.`.
-- A text is of the type `Str`. With `$` before it, values can stand in it.
-- `Str.drop(size)` frees the memory of the text. [Who frees the memory](#4-who-frees-the-memory) is about that.
+- Whole numbers are `i64`, with 64 bits. One more than the largest is the smallest: they wrap around. This matters in [How to prove things](PROOFS.md).
+- Numbers with a point are `f64` and have operators of their own: `1.5 +. 2.0`, `*.`, `<.`.
+- Texts are `Str`. With `$` in front, values can stand in them.
+- `Str.drop(size)` frees the text; step 4 is about that.
 
 ## 2. Functions
 
@@ -58,10 +57,9 @@ proc main() {
 // prints: the larger one is 10
 ```
 
-Every parameter has a type, and after `->` stands the type of the result. There is no `return`: the last expression is the result.
+Every parameter has a type, and the type of the result stands after `->`. The last expression is the result; there is no `return`.
 
-There are two kinds of functions. A `fn` only calculates. A `proc` may also do things, and only a `proc` may call another one. So the first word tells
-you whether a call can print, wait, or go on for ever.
+A `fn` only computes. A `proc` may also print, read, wait or go on for ever. A `fn` cannot call a `proc`.
 
 ## 3. Types and match
 
@@ -88,11 +86,10 @@ proc main() {
 // prints: 12
 ```
 
-A `type` lists the forms that a value can have. `match` asks which one it is, and takes its numbers out. It must have an answer for
-each form, so if you add a fourth shape, the compiler shows you every place that does not know it yet.
+A `type` lists the forms a value can have. `match` asks which one it is and takes its numbers out. It needs an arm for each form, so when you add a fourth shape,
+the compiler shows each place that does not handle it.
 
-There is no `null` and no `None` that can turn up anywhere. Where something can be missing, its type has a form for that, and `match` makes
-you deal with it.
+There is no `null`. Where something can be missing, its type has a form for that, such as `none`.
 
 ## 4. Who frees the memory
 
@@ -117,13 +114,12 @@ proc main() {
 // prints: good morning!
 ```
 
-JavaScript and Python look from time to time which values nobody uses any more, and free them. In Vow each text, array, list or file has exactly
-one *owner* at any time: the variable, or the value, that it is in. The owner has to use it up, once: give it to a function, put it into another value, or
-free it with a function such as `Str.drop`. Numbers and small types like `Shape` need none of this and can be used as often as you like.
+A text, array, list or open file has one *owner*: the variable or the value it is in. The owner uses it up once: passes it to a function, puts it into another value,
+or frees it with a function such as `Str.drop`. Numbers and small types like `Shape` can be used as often as you like.
 
-A parameter with `ref` borrows: the function may look at the value, and the caller still owns it afterwards.
+A parameter with `ref` borrows: the function looks at the value, and the caller still owns it afterwards.
 
-Use a value that is gone, or forget one that is still there, and the program is not accepted:
+A program that uses up a value twice, or not at all, is not accepted:
 
 ```vow-error
 // expect: E2502
@@ -134,13 +130,11 @@ proc main() {
 }
 ```
 
-*Consumed* in the message means used up. So memory is always freed, once, at a place that you can see, and nothing has to run beside your program
-to look for it.
+The message says `consumed`, which means used up.
 
 ## 5. A proof that fails
 
-`s[i]` reads one byte of a text. For that there has to be a byte at `i`, and the compiler wants to be sure of it. It looks for a proof
-by itself, and mostly it finds one without a word from you. Here it does not:
+`s[i]` reads one byte of a text, so there has to be a byte at `i`. The compiler looks for a proof by itself. Here there is none:
 
 ```vow-error
 // expect: E2035
@@ -152,10 +146,7 @@ proc main() {
 }
 ```
 
-And it is right. `goal` is what it had to prove, `0 < Str.len(s)`: the text is longer than nothing. Below that it says when this is false: when
-`Str.len(s) = 0`. An empty text has no first byte. Nobody calls `first` with one here, but somebody could.
-
-There are two repairs:
+The message has `goal: 0 < Str.len(s)`, which had to be proved, and says when it is false: when `Str.len(s) = 0`. Two repairs:
 
 ```vow
 // Look first, and say what happens otherwise.
@@ -175,8 +166,8 @@ proc main() {
 // prints: 97
 ```
 
-What stands after `where` has to be true wherever `first` is called. It is not a test when the program runs: the compiler proves it at each call,
-and does not accept a call where it cannot. (97 is the letter `a`. A text is a row of bytes, and `s[i]` is a number.)
+What stands after `where` has to be true wherever `first` is called. The compiler proves it at each call; the finished program does not test it. (97 is the letter `a`:
+`s[i]` is a number.)
 
 ## 6. Loops
 
@@ -200,11 +191,10 @@ proc main() {
 // prints: 3
 ```
 
-Values do not change, so a loop has variables that get new values each time round: `continue(..)` goes round again with these, in the
-order in which they are declared, and `break(..)` ends the loop with a result.
+A loop has variables that get new values in each round: `continue(..)` goes on with these, in the order in which they are declared, and `break(..)` ends the loop with a
+result.
 
-The compiler does not guess what stays true from one round to the next. You say it, after `where`: `i` is never below zero. It checks
-that this is so at the beginning, and that it is still so after each `continue`.
+Of these variables the compiler knows only what stands after `where`. It proves it at the start and at each `continue`.
 
 ## 7. Errors
 
@@ -239,12 +229,9 @@ proc main() {
 // prints: nobody is that old
 ```
 
-There are no exceptions. A function that can fail says so in the type of its result, with `ok` for the good end and a form for each other one. You
-cannot reach the number without saying what happens in the other cases.
+There are no exceptions. The type of the result has `ok` for success and a form for each way to fail, and you reach the number by saying what happens in the others.
 
-Mostly that is: pass the failure on to whoever called. This is what `?` does. In `read_age` it passes on `none`, which is what `text.parse_i64` gives
-when there is no number; in `gap` it passes on `none` or `too_large`. The type of your result needs a form with the same name for each
-failure that can come. If one is missing, the compiler says which.
+`?` passes a failure on to the caller. The type of your result needs a form with the same name; if one is missing, the compiler says which.
 
 ## 8. Files
 
@@ -273,8 +260,8 @@ proc main() -> i64 {
 // prints: bread
 ```
 
-Files work the same way as the ages before: each call gives either what you asked for or an error, here with a number that `io.message` turns into
-words. An open file has one owner, too, so a file that you forget to close is an error of the compiler.
+Each call gives what you asked for or an error, here a number that `io.message` turns into words. An open file has an owner, so forgetting to close it is an error of the
+compiler.
 
 ## 9. Threads
 
@@ -294,8 +281,7 @@ proc main() {
 // prints: 49999995000000
 ```
 
-`par let` runs its calls at the same time, on two processors if there are two. In most languages the danger begins here: two threads change the same thing, and the result
-depends on who was first. In Vow this cannot happen, because a thing that can change has one owner, and two threads would be two.
+`par let` runs its calls at the same time and waits for all. Two threads cannot change the same thing, because it has one owner.
 
 ## 10. A page in the browser
 
@@ -327,20 +313,19 @@ export proc page.step(p: ui.Page(Cups, Msg), event: Str) -> ui.Page(Cups, Msg) {
 export proc page.stop(p: ui.Page(Cups, Msg)) { ui.stop(p, Cups.free) }
 ```
 
-A page has a *state*, here a number of cups. `view` says what the page looks like for a state, and `update` which state comes after a click. If you know
-React or Elm, you know this. The three functions at the end are the same in every page. `: Own` says that a value of this type has one owner, like a text.
+A page has a *state*, here a number of cups. `view` says what the page looks like for a state, and `update` which state comes after a click, as in Elm or a React reducer. The
+three functions at the end are the same in every page. `: Own` says that the type has one owner, like a text; `derive (free)` writes `Cups.free`.
 
-Save it as `cups.vow`, make the files for a web server, and look at `http://localhost:8000`:
+Save it as `cups.vow`, build the files for a web server, and open `http://localhost:8000`:
 
 ```sh
 vow build cups.vow --target web -o cups --title "Cups"
 python3 -m http.server --directory cups
 ```
 
-More about pages is in [A page](WEB.md).
+## Where to go on
 
-## And now
-
-- [How to prove things](PROOFS.md): what to do when the compiler does not believe you.
-- [Tests](TESTING.md): for what you do not prove.
-- [Coming from another language](FROM.md): what you know, and what it is here.
+- [How to prove things](PROOFS.md), for when the compiler does not accept something.
+- [Tests](TESTING.md).
+- [Cookbook](COOKBOOK.md): short programs for common tasks.
+- [Coming from another language](FROM.md).

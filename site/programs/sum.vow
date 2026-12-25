@@ -1,0 +1,11 @@
+proc sum(n: i64, ref a: Array(i64, n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i <= n { continue(i + 1, s + a[i]) } else { break(s) }
+  }
+}
+
+proc main() {
+  let a = Array.new(8, 5);
+  print_line(sum(a));
+  Array.drop(a);
+}

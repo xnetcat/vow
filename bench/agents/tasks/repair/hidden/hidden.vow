@@ -1,0 +1,28 @@
+import "stock.vow";
+
+proc test.hidden_bytes() -> Bool {
+  byte_or("ab", 0) == 'a' && byte_or("ab", 1) == 'b' && byte_or("ab", 2) == -1 && byte_or("", 0) == -1
+    && byte_or("ab", 9223372036854775807) == -1 && byte_or("ab", -1) == -1
+}
+proc test.hidden_sums() -> Bool {
+  let g = read_goods("tea=3,rice=x,salt");
+  let ok = total(g) == 3 && least(g) == 0 && vec.len(g) == 3;
+  free_goods(g);
+  ok
+}
+proc test.hidden_none() -> Bool {
+  let g = vec.new(Good);
+  let ok = total(g) == 0 && least(g) == -1;
+  free_goods(g);
+  ok
+}
+proc test.hidden_names() -> Bool {
+  let g = read_goods("tea=3,rice=7");
+  let a = name_at(g, 1);
+  let b = name_at(g, 2);
+  let ok = Str.eq(a, "rice") && Str.eq(b, "");
+  Str.drop(a);
+  Str.drop(b);
+  free_goods(g);
+  ok
+}

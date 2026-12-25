@@ -147,6 +147,316 @@ fn every_error_that_is_explained_is_shown_and_repaired() {
     }
 }
 
+/// The rows of the tables "Write this, not that" of the guide and the skill: what to write, what not to, and the reason.
+fn instead_rows(text: &str) -> Vec<(String, String)> {
+    let table = text.split("\n| Write | Not | |\n").nth(1).expect("the table");
+    let code = |cell: &str| cell.trim().trim_matches('`').to_string();
+    table
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("| "))
+        .map(|l| {
+            let cells: Vec<&str> = l.trim_matches('|').split(" | ").collect();
+            assert_eq!(cells.len(), 3, "{l}");
+            (code(cells[0]), code(cells[1]))
+        })
+        .collect()
+}
+
+/// What stands on the left checks, and what stands on the right does not, in the same program.
+#[test]
+fn every_row_of_write_this_not_that_is_true() {
+    const COLOUR: &str = "type Colour { red, green }\n";
+    // The beginning of the left side, and a program around it, where `@` is the place of the row.
+    let around: &[(&str, String)] = &[
+        ("proc f(", "@".into()),
+        ("let n = n + 1;", "fn f(n: i64) -> i64 { @ n }".into()),
+        ("loop (i: i64", "proc f(n: i64) -> i64 { @ }".into()),
+        ("if n < 0", "fn f(n: i64) -> i64 { @ }".into()),
+        ("i64.div(", "fn f(n: i64) -> i64 { @ }".into()),
+        ("Str.eq(", "fn f(ref s: Str) -> Bool { @ }".into()),
+        ("if b {", "fn f(b: Bool) -> i64 { @ }".into()),
+        ("x *. 2.0", "fn f(x: f64) -> Bool { @ }".into()),
+        ("Str.len(s)", "fn f(ref s: Str) -> i64 { @ }".into()),
+        ("let t = ", "fn f(n: i64) -> i64 { @ k }".into()),
+        ("$\"{s}", "fn f(ref s: Str, n: i64) -> Str { @ }".into()),
+        ("Colour.red", format!("{COLOUR}fn f() -> Colour {{ @ }}")),
+        ("Colour.green", format!("{COLOUR}fn f() -> Colour {{ @ }}")),
+        ("match c {", format!("{COLOUR}fn f(c: Colour) -> i64 {{ @ }}")),
+        ("option.Option.none()", "import \"std/option.vow\";\nfn f() -> option.Option(i64) { @ }".into()),
+        ("vec.new(i64)", "import \"std/vec.vow\";\nproc f() { let v = @; vec.drop(v) }".into()),
+        ("vec.push(v, 1)", "import \"std/vec.vow\";\nfn f(v: vec.Vec(i64)) -> vec.Vec(i64) { @ }".into()),
+        (
+            "match v[0] {",
+            "import \"std/vec.vow\";\ntype Item : Own { item(name: Str, qty: i64) }\n\
+             fn f(ref v: vec.Vec(Item)) -> i64 where 0 < vec.len(v) { @ }"
+                .into(),
+        ),
+        (
+            "vec.drain(v, close_item)",
+            "import \"std/vec.vow\";\nproc close_item(s: Str) { std.print_line(s) }\nproc f(v: vec.Vec(Str)) { @ }".into(),
+        ),
+        ("fn(x: i64) => x + 1", "fn f() -> i64 { let g = @; g(1) }".into()),
+        (
+            "let j = end_of(s, i);",
+            "proc end_of(ref s: Str, i: i64) -> i64 { Str.len(s) }\nproc length_of(ref s: Str, i: i64) -> i64 { 1 }\n\
+             proc f(ref s: Str) -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { if i < Str.len(s) { @ } else { break(i) } } }"
+                .into(),
+        ),
+        ("i < Str.len(s) - 1", "fn f(ref s: Str, i: i64) -> i64 { if 0 <= i && @ { s[i] } else { 0 } }".into()),
+    ];
+    let dir = TempDir::new("instead");
+    let skill = std::fs::read_to_string(root().join("skills/vow/SKILL.md")).expect("the skill");
+    let guide = instead_rows(&doc("AGENT_GUIDE.md"));
+    let short = instead_rows(&skill);
+    assert!(guide.len() >= 20 && short.len() >= 15, "{} and {} rows", guide.len(), short.len());
+    assert!(short.iter().all(|row| guide.contains(row)), "the skill has a row that the guide has not");
+    for (n, (write, not)) in guide.iter().enumerate() {
+        let (_, program) = around.iter().find(|(start, _)| write.starts_with(start)).unwrap_or_else(|| panic!("no program for `{write}`"));
+        for (code, right) in [(write, true), (not, false)] {
+            let file = dir.path(&format!("row{n}{right}.vow"));
+            std::fs::write(&file, program.replacen('@', code, 1)).expect("write");
+            let out = vow(&["check", s(&file)]);
+            assert_eq!(out.status, Some(i32::from(!right)), "`{code}`: {}", out.stderr);
+        }
+    }
+}
+
+/// The signatures that the guide gives of the library are those of its files.
+#[test]
+fn the_signatures_in_the_guide_are_those_of_the_library() {
+    use vow_cli::commands::library::{of_name, used};
+    let guide = doc("AGENT_GUIDE.md");
+    let part = guide.split("\n## The library\n").nth(1).expect("the part on the library");
+    let (_, list, _) = blocks(part).into_iter().find(|(info, _, _)| info == "text").expect("the list");
+    let mut seen = 0;
+    for line in list.lines().filter(|l| !l.starts_with("//")) {
+        let signature = line.split("  // ").next().unwrap_or(line);
+        let name = signature.split(' ').nth(1).and_then(|r| r.split('(').next()).unwrap_or("");
+        let there = of_name(name).unwrap_or_else(|| panic!("the library has no `{name}`"));
+        assert_eq!(there.lines().last(), Some(signature), "the guide on `{name}`");
+        seen += 1;
+    }
+    assert!(seen >= 70, "{seen} signatures");
+    // What `vow guide MODULE` shows is there, and nothing twice.
+    for (module, names) in used() {
+        let source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).unwrap_or_else(|e| panic!("std/{module}.vow: {e}"));
+        for (i, name) in names.iter().enumerate() {
+            assert!(!names[..i].contains(name), "{module} has {name} twice");
+            let declared = ["fn", "proc", "type", "service"].iter().any(|kind| {
+                [format!("{module}.{name}"), name.to_string()].iter().any(|full| {
+                    source.lines().any(|l| {
+                        let rest = l.trim_start_matches("builtin ").strip_prefix(kind).and_then(|r| r.strip_prefix(' '));
+                        rest.and_then(|r| r.strip_prefix(full.as_str())).is_some_and(|r| r.starts_with(['(', ' ', '\n']) || r.is_empty())
+                    })
+                })
+            });
+            assert!(declared, "library.txt: std/{module}.vow has no `{name}`");
+        }
+    }
+}
+
+/// `vow guide vec` is short enough to read, has no laws, and says how to use what a function gives.
+#[test]
+fn the_guide_lists_the_functions_of_a_module() {
+    let out = |args: &[&str]| {
+        let out = vow(&[&["guide"], args].concat());
+        assert_eq!(out.status, Some(0), "{args:?}: {}", out.stderr);
+        out.stdout
+    };
+    for (module, _) in vow_cli::commands::library::used() {
+        let file = format!("std/{module}.vow");
+        let text = out(&[&file]);
+        assert!(text.starts_with(&format!("import \"{file}\";\n")), "{text}");
+        assert!(text.len() < 8000, "{file}: {} bytes", text.len());
+        assert!(!text.lines().any(|l| l.starts_with("axiom ") || l.starts_with("fn ") && l.contains(") -> Eq(")), "{text}");
+    }
+    let vec = out(&["vec"]);
+    assert_eq!(vec, out(&["std/vec.vow"]));
+    assert!(vec.contains("\nfn vec.push(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T)  // Appends `x`.\n"), "{vec}");
+    let map = out(&["map"]);
+    let insert = map.find("\nfn map.insert(").expect("insert");
+    let next = map[insert + 1..].lines().nth(1).unwrap_or("");
+    assert!(next.starts_with("type table.Inserted(") && next.contains("fresh(") && next.contains("replaced("), "{next}");
+    // One function has its whole comment. A constructor leads to its type.
+    let push = out(&["vec.push"]);
+    assert!(push.starts_with("import \"std/vec.vow\";\n// Appends `x`. The memory"), "{push}");
+    assert!(out(&["io.Text.ok"]).contains("type io.Text : Own { ok(s: Str)"));
+    assert!(out(&["Str.len"]).starts_with("fn Str.len(") || out(&["Str.len"]).contains("\nfn Str.len("));
+    // Numbers and the other types that are always there, whichever file declares their functions.
+    let numbers = out(&["i64"]);
+    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 10, "{numbers}");
+    for l in numbers.lines().filter(|l| l.starts_with("fn ")) {
+        let name = l[3..].split('(').next().unwrap_or("");
+        assert!(
+            vow_core::builtins::BUILTINS.iter().any(|(n, _)| *n == name) || out(&[name]).contains(l.split("  //").next().unwrap_or(l)),
+            "{l}"
+        );
+    }
+    assert!(out(&["i64.div"]).starts_with("fn i64.div(a: i64, b: i64) -> i64 where b != 0  // The quotient, cut toward zero"));
+    for (ty, function) in [("Str", "fn Str.concat("), ("Array", "fn Array.set("), ("f64", "fn f64.sqrt("), ("Bytes", "fn Bytes.to_str(")] {
+        assert!(out(&[ty]).contains(&format!("\n{function}")), "{ty}");
+    }
+    let dir = TempDir::new("numbers");
+    let file = dir.path("numbers.vow");
+    std::fs::write(&file, "proc main() { print_line($\"{i64.div(-19, 5)} {i64.rem(-19, 5)} {i64.div(-19, 10)} {i64.rem(-19, 10)}\"); }\n")
+        .expect("write");
+    assert_eq!(vow(&["run", s(&file)]).stdout, "-3 -4 -1 -9\n");
+    // The name of a part of the guide goes before that of a module.
+    assert!(out(&["http"]).starts_with("## An HTTP server"));
+    let wrong = vow(&["guide", "vec.append"]);
+    assert_eq!(wrong.status, Some(2));
+    assert!(wrong.stderr.contains("the library has no `vec.append`: `vow guide vec`"), "{}", wrong.stderr);
+}
+
+/// agents.txt: the program checks and prints what is shown under the command that runs it.
+#[test]
+fn the_way_from_nothing_to_a_program_is_right() {
+    let text = std::fs::read_to_string(root().join("site/templates/agents.txt")).expect("the template");
+    let all = blocks(&text);
+    let program = &all.iter().find(|(info, _, _)| info == "vow").expect("a program").1;
+    let shown = &all.iter().find(|(info, _, _)| info == "text").expect("its output").1;
+    let dir = TempDir::new("agents-txt");
+    let run = |args: &[&str]| {
+        run_cmd(std::process::Command::new(vow_bin()).args(args).current_dir(dir.path("")), std::time::Duration::from_secs(120))
+    };
+    std::fs::write(dir.path("count.vow"), program).expect("write");
+    let commands: Vec<&str> = all.iter().filter(|(info, _, _)| info == "sh").flat_map(|(_, body, _)| body.lines()).collect();
+    assert!(commands.contains(&"vow run count.vow") && commands.contains(&"vow guide instead library"), "{commands:?}");
+    let out = run(&["run", "count.vow"]);
+    assert_eq!((out.status, &out.stdout), (Some(0), shown), "{}", out.stderr);
+    assert_eq!(run(&["guide", "instead", "library"]).status, Some(0));
+    // It installs with the command of the page about it.
+    assert!(doc("INSTALL.md").contains(commands[0]), "{}", commands[0]);
+}
+
+/// llms.txt is to be read at once: 60 lines with the pages it lists.
+#[test]
+fn the_list_for_agents_is_short() {
+    let template = std::fs::read_to_string(root().join("site/templates/llms.txt")).expect("the template");
+    let pages = std::fs::read_to_string(root().join("site/pages.toml")).expect("the pages");
+    let listed = pages.split("[[page]]\n").skip(1).filter(|p| p.split("\n\n").next().unwrap_or("").contains("\nwhen = \"")).count();
+    assert!((10..=40).contains(&listed), "{listed} pages");
+    assert!(template.lines().count() + listed <= 60, "{} lines and {listed} pages", template.lines().count());
+}
+
+#[test]
+fn every_sample_for_people_from_other_languages_checks() {
+    let (good, bad) = check_samples("from-doc", &doc("FROM.md"));
+    assert!(good >= 1 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+/// A program of docs/COOKBOOK.md: its name, its text, and what to type and what is printed, if it is not run alone.
+struct Recipe {
+    name: String,
+    text: String,
+    typed: Option<String>,
+}
+
+fn recipes() -> Vec<Recipe> {
+    let all = blocks(&doc("COOKBOOK.md"));
+    let programs = all.iter().enumerate().filter(|(_, (info, _, _))| info == "vow");
+    programs
+        .map(|(i, (_, text, line))| {
+            let name = text.lines().next().and_then(|l| l.strip_prefix("// ")).filter(|n| n.ends_with(".vow"));
+            let name = name.unwrap_or_else(|| panic!("the program at line {line} of docs/COOKBOOK.md has no name")).to_string();
+            let typed = all.get(i + 1).filter(|(info, body, _)| info == "text" && body.starts_with("$ ")).map(|(_, body, _)| body.clone());
+            Recipe { name, text: text.clone(), typed }
+        })
+        .collect()
+}
+
+/// Does what stands in the cookbook under a program: each line after `$ ` in a shell, one with ` &` at its end as a server.
+/// Gives what a terminal would show.
+fn type_in(dir: &TempDir, typed: &str, port: &str) -> String {
+    use std::os::unix::process::CommandExt;
+    let path = format!(
+        "{}:{}",
+        std::path::Path::new(vow_bin()).parent().expect("a directory").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let shell = |line: &str| {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", line]).current_dir(dir.path("")).env("PATH", &path).env(vow_cli::CACHE_DIR_VAR, cache_dir());
+        c
+    };
+    let (mut shown, mut servers) = (String::new(), Vec::new());
+    for line in typed.lines().filter(|l| l.starts_with("$ ")) {
+        shown += &format!("{line}\n");
+        let command = line[2..].replace("8080", port);
+        if let Some(server) = command.strip_suffix(" &") {
+            let mut c = shell(&format!("exec {server}"));
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0);
+            servers.push(c.spawn().expect("a server"));
+            let start = std::time::Instant::now();
+            while std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err() {
+                assert!(start.elapsed().as_secs() < 100, "`{server}` does not listen");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        } else {
+            let out = run_cmd(&mut shell(&command), std::time::Duration::from_secs(100));
+            assert!(!out.timed_out, "`{command}` does not end");
+            let printed = (out.stdout + &out.stderr).replace("\r\n", "\n");
+            shown += &printed;
+            if !printed.is_empty() && !printed.ends_with('\n') {
+                shown.push('\n');
+            }
+        }
+    }
+    for mut server in servers {
+        // The `kill` of the shell knows process groups on every system.
+        let _ = std::process::Command::new("sh").args(["-c", &format!("kill -9 -{}", server.id())]).status();
+        let _ = server.wait();
+    }
+    shown
+}
+
+/// Every program of the cookbook does what is said there, and is short.
+#[test]
+fn every_program_of_the_cookbook_runs() {
+    let all = recipes();
+    assert!(all.len() >= 30, "{} programs", all.len());
+    let try_one = |r: &Recipe| {
+        let dir = TempDir::new(&format!("cook-{}", r.name.trim_end_matches(".vow")));
+        let port = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            free.local_addr().expect("its address").port().to_string()
+        };
+        // Some programs talk to another one of the cookbook.
+        for other in &all {
+            std::fs::write(dir.path(&other.name), other.text.replace("8080", &port)).expect("write");
+        }
+        let lines = r.text.lines().skip(1).filter(|l| !l.starts_with("// prints: ")).count();
+        assert!(lines <= 30, "{} has {lines} lines", r.name);
+        let there = |args: &[&str]| {
+            run_cmd(std::process::Command::new(vow_bin()).args(args).current_dir(dir.path("")), std::time::Duration::from_secs(100))
+        };
+        let checked = there(&["check", &r.name]);
+        assert_eq!(checked.status, Some(0), "{}: {}", r.name, checked.stderr);
+        if let Some(typed) = &r.typed {
+            let shown = type_in(&dir, typed, &port);
+            assert_eq!(&shown, typed, "{}", r.name);
+        } else if r.text.contains("proc main()") {
+            let out = there(&["run", &r.name]);
+            let prints: String = r.text.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
+            assert_eq!((out.status, out.stdout), (Some(0), prints), "{}: {}", r.name, out.stderr);
+        } else {
+            let out = there(&["test", &r.name]);
+            assert_eq!(out.status, Some(0), "{}: {}{}", r.name, out.stdout, out.stderr);
+        }
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(r) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    try_one(r);
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn the_program_in_the_skill_checks() {
     let skill = std::fs::read_to_string(root().join("skills/vow/SKILL.md")).expect("the skill");
