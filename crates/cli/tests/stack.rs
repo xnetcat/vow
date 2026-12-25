@@ -72,7 +72,8 @@ proc main() -> i64 { again(3) }
 ",
     );
     assert!(passed.lines().any(|l| l.starts_with("no bound: ") && l.contains("`again")), "{passed}");
-    assert!(out.lines().any(|l| l.starts_with("no bound: ") && l.contains("`even`") && l.contains("`odd`")), "{out}");
+    // The optimiser may put one of the two into the other.
+    assert!(out.lines().any(|l| l.starts_with("no bound: ") && (l.contains("`even`") || l.contains("`odd`"))), "{out}");
 }
 
 #[test]
