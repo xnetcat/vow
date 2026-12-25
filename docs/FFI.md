@@ -259,7 +259,8 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
 - When memory runs out (status 134), or a condition is false, the whole process ends. An exception must not pass through a function of the library.
 - What `print` writes is out when the function returns.
-- A library changes no signal handlers, and its memory stays until the process ends.
+- A library changes no signal handlers. Its memory stays until the process ends, also after `dlclose`.
+- `env.args` and `env.var` give what the process has that uses the library.
 - On Linux the process needs the C library of GNU. On x86-64 a process can have one library made by Vow, because its
   memory has a fixed address (0x18000000 and up); the second one ends the process with a message. On ARM64 there can be any number.
 

@@ -1,5 +1,7 @@
 // A library with everything that an `export` can take and give (`library.rs` calls it from C).
 import "std/vec.vow";
+import "std/env.vow";
+import "std/text.vow";
 import "std/io.vow";
 import "std/float.vow";
 
@@ -60,6 +62,15 @@ extern "C" proc t.each(n: c.int, step: proc(n: c.int) -> Unit) = "hook" "each";
 
 // C calls what the caller wrote, which calls the library again.
 export proc t.through(n: i64) -> i64 { if 0 <= n { if n < 1000 { t.run_hook(n) + 1 } else { 0 } } else { 0 } }
+
+// What the process has that uses the library.
+export proc t.first_argument() -> Str {
+  match env.args() {
+    ok(all) => match all { nil => "none", cons(first, rest) => { text.drop_list(rest); first } },
+    error(code) => "error",
+  }
+}
+export proc t.variable(ref name: Str) -> Str { match env.var(name) { value(s) => s, missing => "missing", error(code) => "error" } }
 
 proc show(n: i64) -> Unit { print_line($"step {n}"); }
 export proc t.steps(n: i64) -> Unit { if 0 <= n { if n < 100 { t.each(n, show); } else { } } else { } }

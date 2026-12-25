@@ -28,6 +28,9 @@ static void values(void) {
     SAME(t_words(1, 2, "abcd", 4, 3) == 4321);
     SAME(t_div(7, 2) == 3 && t_div_unchecked(7, 2) == 3 && t_div(INT64_MAX, -1) == -INT64_MAX);
     SAME(t_promised(1) == 1);
+    text(t_first_argument(&n), n, "one", 3);
+    text(t_variable("LIBRARY", 7, &n), n, "from C", 6);
+    text(t_variable("LIBRARY_", 8, &n), n, "missing", 7);
     // A text of a megabyte, there and back.
     size_t size = 1 << 20;
     char *big = malloc(size + 1);

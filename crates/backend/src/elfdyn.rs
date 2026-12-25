@@ -224,7 +224,8 @@ fn file(code: &[u8], imports: &Imports, place: &Place, offers: Offers) -> Vec<u8
         [9, RELOCATION],
         // Everything is looked up at the start.
         [30, 8],
-        [0x6FFF_FFFB, 1],
+        // A library stays when it is closed: its memory does, too.
+        [0x6FFF_FFFB, if offers.is_some() { 9 } else { 1 }],
         // For debuggers: the loader writes here.
         [21, 0],
         [0, 0],

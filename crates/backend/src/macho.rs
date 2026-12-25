@@ -285,11 +285,13 @@ fn file(code: &[u8], imports: &Imports, plan: &Plan) -> Vec<u8> {
     let mut link = Out::default();
     // Nothing keeps the first addresses free for a library.
     let front = usize::from(plan.offers.is_none());
-    let fixups = chained_fixups(imports, table - base, front as u32 + 1, front as u32 + 3 + plan.zeros.len() as u32);
+    let mut fixups = chained_fixups(imports, table - base, front as u32 + 1, front as u32 + 3 + plan.zeros.len() as u32);
+    // `strip` and `install_name_tool` want one part to begin where the one before ends.
+    fixups.align(8);
     link.0.extend(&fixups.0);
-    link.align(8);
     let offered = plan.offers.as_ref().map_or(&[][..], |(_, s)| s);
-    let found = if offered.is_empty() { Vec::new() } else { exports(offered) };
+    let mut found = if offered.is_empty() { Vec::new() } else { exports(offered) };
+    found.resize(found.len().next_multiple_of(8), 0);
     let found_at = link.len();
     link.0.extend(&found);
     let symbols = link.len();
@@ -400,7 +402,8 @@ fn file(code: &[u8], imports: &Imports, plan: &Plan) -> Vec<u8> {
     }
     command(0x8000_0034, &|c| c.u32s(&[place(0), fixups.len()])); // LC_DYLD_CHAINED_FIXUPS
     command(2, &|c| c.u32s(&[place(symbols), defined + used, place(strings), names.len()])); // LC_SYMTAB
-                                                                                             // LC_DYSYMTAB: no local symbols, those for others, and then those from elsewhere.
+
+    // LC_DYSYMTAB: no local symbols, those for others, and then those from elsewhere.
     command(0xB, &|c| {
         c.u32s(&[0, 0, 0, defined, defined, used]);
         c.u32s(&[0; 6]);

@@ -70,7 +70,9 @@ fn link(dir: &TempDir, main: &Path, library: &Path, exe: &str) -> PathBuf {
     if dir.path("libhook.so").exists() {
         c.arg(dir.path("libhook.so"));
     }
-    done(c.arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
+    let out = done(c.arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
+    // The linker has nothing to say about the file.
+    assert_eq!(out.stderr, "");
     exe
 }
 
@@ -85,7 +87,7 @@ fn c_calls_a_library() {
         for kind in ["obj", "lib", "shared"] {
             let library = emit(&dir, "all.vow", kind, options);
             let exe = link(&dir, &source("main.c"), &library, kind);
-            let out = run_cmd(&mut Command::new(exe), TIME);
+            let out = run_cmd(Command::new(exe).args(["one", "two"]).env("LIBRARY", "from C"), TIME);
             let want = "step 0\nstep 1\nstep 2\ncafé\n\nfine\n";
             assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), want, ""), "{kind} {options:?}");
         }
@@ -143,6 +145,15 @@ fn other_languages_call_the_example() {
     if there("python3") {
         says(Command::new("python3").arg(example("main.py")).arg(&shared));
     }
+    // The tools of the system can change it.
+    if MAC {
+        done(Command::new("install_name_tool").arg("-id").arg(&shared).arg(&shared));
+        done(Command::new("strip").arg("-x").arg(&shared));
+        done(Command::new("codesign").args(["-f", "-s", "-"]).arg(&shared));
+    } else if there("strip") {
+        done(Command::new("strip").arg("--strip-unneeded").arg(&shared));
+    }
+    says(&mut Command::new(link(&dir, &example("main.c"), &shared, "c-stripped")));
     std::fs::remove_file(&shared).expect("remove");
     let archive = emit(&dir, "series.vow", "lib", &[]);
     says(&mut Command::new(link(&dir, &example("main.c"), &archive, "c-static")));

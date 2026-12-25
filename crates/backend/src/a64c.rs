@@ -27,9 +27,7 @@ use vow_ir::{Program, Ty};
 const BASE: u64 = 0;
 const KEY: u64 = 8;
 const LIBRARY: u64 = 16;
-/// Eight bytes that stay 0.
-pub(crate) const NOTHING: u64 = LIBRARY + library::STATE;
-const SELECTORS: u64 = NOTHING + 8;
+const SELECTORS: u64 = LIBRARY + library::STATE;
 
 pub(crate) struct Foreign {
     /// Fills in the state.

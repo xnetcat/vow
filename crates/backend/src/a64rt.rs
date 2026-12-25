@@ -414,10 +414,13 @@ impl Runtime {
         keep(asm, MEMORY, 29, 32);
         asm.put(mov(29, ZR));
         if !self.linux() {
-            // No arguments and no environment: lists that end at once.
-            self.state(asm, 9, ARGUMENTS);
-            self.state(asm, 10, self.foreign_state() + a64c::NOTHING);
-            asm.put(pair(false, 10, 10, 9, 0, Step::None));
+            // Those of the program that uses the library.
+            for (function, strings) in [("_NSGetArgv", ARGUMENTS), ("_NSGetEnviron", ENVIRONMENT)] {
+                self.libc(asm, function);
+                asm.put(load(Mem::X, 10, 0, 0));
+                self.state(asm, 9, strings);
+                asm.put(store(Mem::X, 10, 9, 0));
+            }
         }
         if self.memory() {
             self.reserve(asm, program.initial_memory());
