@@ -358,6 +358,8 @@ fn changed(word: &str, others: &[&str], pick: usize) -> Option<String> {
         "*" => "+",
         "==" => "!=",
         "!=" => "==",
+        ".." => "..=",
+        "..=" => "..",
         "&&" => "||",
         "||" => "&&",
         "true" => "false",
@@ -387,6 +389,8 @@ fn parts(text: &str) -> Vec<(usize, &str)> {
             rest.find('\n').unwrap_or(rest.len())
         } else if c.is_ascii_alphanumeric() || c == '_' {
             long(|c| c.is_ascii_alphanumeric() || c == '_')
+        } else if rest.starts_with("..") {
+            long(|c| c == '.' || c == '=')
         } else if "<>=!&|+-*".contains(c) {
             long(|c| "<>=!&|+-*.".contains(c))
         } else {
@@ -400,11 +404,36 @@ fn parts(text: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// One word of a statement of the library is changed, and what was checked for the true one is compared with it.
+/// Statements with the short forms, which the library does not have.
+const SHORT: &str = r#"
+type Month = i64 where self in 1..=12
+type Below(n: i64, m: i64) = i64 where m <= self && self < n
+type Summer = Month where 6 <= self && self != 9
+type Point { point(x: i64, y: i64) }
+type Line { line(from: Point, to: Point, wide: i64, high: i64) where wide <= high }
+type Kind { word(n: i64), sign(n: i64), end }
+type Far = Point where self.x < self.y || self.x in 5..100
+fn eq_of(a: Kind, b: Kind) -> Bool { true }
+fn Kind.eq(a: Kind, b: Kind) -> Bool { true }
+fn next(m: Month, n: Month) -> Month { m }
+fn mix(p: Point, q: Point, n: i64) -> Point { p }
+fn see(a: Kind, b: Kind) -> i64 { 0 }
+fn a1(m: Month, s: Summer, n: i64) -> i64 where m < s, next(s, m) == n, next(m, m) in s..n + 1 { 1 }
+fn a2(p: Point, l: Line) -> i64 where mix(p with { x = p.y + 1 }, l.to with { y = l.from.x, x = 2 }, 3) == p { 1 }
+fn a3(l: Line, f: Far) -> i64 where (l with { from = f, high = l.wide }).from.x < f.x, 0 < (f with { x = f.x + 1 }).x { 1 }
+fn a4(k: Kind, j: Kind, p: Point) -> i64 where 0 < match k { word(n) => n + p.x, other => see(j, other) }, k == j || p.x in 0..p.y { 1 }
+fn a5(k: Kind, n: i64) -> i64 where n + 1 in "+-", see(k, k) < match mix(Point.point(n, 1), Point.point(2, n), n) with { x = 4 } { point(a, b) => a - b } { 1 }
+fn a6(ref s: Str, m: Month, b: Below(m, 0)) -> i64 where s == "ab", b != m, (s == "c") == true { 1 }
+"#;
+
+/// One word of a statement is changed, and what was checked for the true one is compared with it.
 #[test]
 fn every_changed_word_is_a_difference() {
     vow_kernel::with_big_stack(|| {
-        let c = Checked::library(&["builtins", "std", "eq", "option", "vec", "sort"]);
+        let mut c = Checked::library(&["builtins", "std", "eq", "option", "vec", "sort"]);
+        // Two points are compared by a function that is not `derive`d.
+        c.add(&SHORT.replace("fn eq_of", "fn Point.eq(a: Point, b: Point) -> Bool { true } fn eq_of"), false);
+        assert_eq!(c.against(&c.texts), Vec::<String>::new());
         let mut whole = Statements::default();
         for (file, text) in (0..).zip(&c.texts) {
             whole.read(file, text);
@@ -447,6 +476,11 @@ fn every_changed_word_is_a_difference() {
 #[test]
 fn types_that_are_computed() {
     let op = "fn Op(two: Bool) -> Type { if two { (a: i64, b: i64) -> i64 } else { (a: i64) -> i64 } } ";
+    let short = format!(
+        "{op} type Month = i64 where self in 1..=12 type P {{ p(x: i64, y: i64) }} type Low = P where self.x < 9 \
+         fn P.eq(a: P, b: P) -> Bool {{ a.x == b.x }} fn is(a: i64, b: i64) -> Bool {{ a == b }} "
+    );
+    let short = short.as_str();
     let by = "fn By(ghost n: i64, k: Vek(n)) -> Type { (a: Vek(n)) -> i64 } type Vek(n: i64) { v(x: i64) } ".to_string();
     // A type is declared before it is used.
     let by = by.split_once("type").map(|(f, t)| format!("type{t} {f}")).expect("both");
@@ -506,6 +540,17 @@ fn types_that_are_computed() {
             &["(ghost h: { let T = Op(true); Eq((f: T) -> i64, fn(f: T) => f(1), fn(f: T) => 2) })"],
         ),
         ("", "(f: (fn(T: Type) => (a: T) -> T)(i64))", &["(f: (fn(T: Type) => (a: T) -> T)(Bool))", "(f: (fn(T: Type) => (a: T) -> i64)(Bool))"]),
+        // The short forms in such a type.
+        (short, "(n: i64, f: Op(3 in 1..n))", &["(n: i64, f: Op(3 in 1..n + 1))", "(n: i64, f: Op(3 in 1..=n))"]),
+        (short, "(f: Op(3 in 1..4))", &["(f: Op(3 in 1..3))", "(f: Op(1 in \"ab\"))"]),
+        (short, "(f: Op('b' in \"ab\"))", &["(f: Op('c' in \"ab\"))"]),
+        (short, "(m: Month, f: Op(m == 3))", &["(m: Month, f: Op(m == 4))", "(m: Month, f: Op(m != 3))", "(m: Month, f: Op(m <= 3))"]),
+        (short, "(m: Month, f: Op(is(m, 2)))", &["(m: Month, f: Op(is(m, 3)))", "(m: Month, f: Op(is(2, m)))", "(m: Month, f: Op(m == 2))"]),
+        (short, "(p: P, f: Op((p with { x = 1 }).x == 1))", &["(p: P, f: Op((p with { x = 1 }).x == 2))", "(p: P, f: Op((p with { x = 1 }).y == 1))"]),
+        (short, "(p: P, q: P, f: Op(p with { x = 1 } == q))", &["(p: P, q: P, f: Op(p with { y = 1 } == q))", "(p: P, q: P, f: Op(q with { x = 1 } == q))"]),
+        (short, "(l: Low, f: Op(l.x == 1))", &["(l: Low, f: Op(l.y == 1))"]),
+        (short, "(b: Bool, f: Op(b == true))", &["(b: Bool, f: Op(b == false))", "(b: Bool, f: Op(b != true))"]),
+        (short, "(f: Op(is(P.p(1, 2).y, 2)))", &["(f: Op(is(P.p(1, 2).x, 2)))"]),
         (op, "(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(true)) => 1, fn(x) => 1))", &["(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(false)) => 1, fn(x) => 1))"]),
     ]
     .iter()
@@ -600,7 +645,7 @@ fn proofs_that_were_found_and_types_with_two_names() {
     pairs(&cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
 }
 
-/// The text `before` with `fn use` or whatever stands for `$` in it.
+/// Each text is what stands before it and it, or the first with it in the place of `$`.
 fn with_changes<'a>(cases: &[(&'a str, &'a str, &[&'a str])]) {
     let whole = |before: &str, says: &str| match before.split_once('$') {
         Some((a, b)) => format!("{a}{says}{b}"),
