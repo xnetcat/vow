@@ -79,6 +79,7 @@ mod foreign;
 mod freq;
 mod heapwatch;
 mod interp;
+mod large;
 mod layout;
 mod library;
 mod macho;

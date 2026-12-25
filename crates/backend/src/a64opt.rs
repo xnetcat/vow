@@ -79,6 +79,8 @@ pub(crate) const SIZE: i64 = -16;
 pub(crate) const COMMITTED: i64 = -24;
 pub(crate) const RESERVED: i64 = -32;
 pub(crate) const SECRET: i64 = -32 - 8 * vow_ir::SECRET_WORDS as i64;
+/// Whether the heap still asks for large pages: see `large.rs`.
+pub(crate) const WISH: i64 = SECRET - 8;
 
 /// The most bytes of code without the optimising passes. `validate` keeps programs below
 /// `MAX_PROGRAM_BYTES` by what the plain code for x86-64 takes at most; with four times that, a

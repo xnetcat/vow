@@ -94,7 +94,7 @@ use crate::simd::lanewise::{self, Has};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, slp, split, vector, x86c, x86mac, BackendError, Options, Vectors};
+use crate::{foreign, large, slp, split, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -103,11 +103,11 @@ pub(crate) mod tails;
 mod upper;
 
 const CC_AE: u8 = 0x3;
-const CC_B: u8 = 0x2;
-const CC_E: u8 = 0x4;
-const CC_NE: u8 = 0x5;
+pub(crate) const CC_B: u8 = 0x2;
+pub(crate) const CC_E: u8 = 0x4;
+pub(crate) const CC_NE: u8 = 0x5;
 const CC_BE: u8 = 0x6;
-const CC_A: u8 = 0x7;
+pub(crate) const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
 const CC_O: u8 = 0x0;
 const CC_P: u8 = 0xA;
@@ -117,7 +117,7 @@ const CC_L: u8 = 0xC;
 /// The linear memory's address: above the largest program (`MAX_PROGRAM_BYTES` from
 /// 0x40_0000), low enough for `mopt::disp_ok` displacements to fit in 31 bits with it.
 pub(crate) const HEAP: i32 = 0x2000_0000;
-/// The writable segment, a page below the memory. Its first 32 bytes are here, and
+/// The writable segment, a page below the memory. Its first 40 bytes are here, and
 /// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
 pub(crate) const STATE: i32 = HEAP - 0x1000;
 /// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
@@ -125,6 +125,8 @@ pub(crate) const RESERVED: Rm = Rm::Abs(STATE);
 pub(crate) const COMMITTED: Rm = Rm::Abs(STATE + 8);
 pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
 pub(crate) const SIZE_7: Rm = Rm::Abs(STATE + 24);
+/// Whether the heap still asks for large pages: see `large.rs`.
+const WISH: Rm = Rm::Abs(STATE + 32);
 
 /// The sign bit of a float.
 const SIGN: u64 = 1 << 63;
@@ -408,7 +410,7 @@ pub(crate) fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
 }
 
 const ADD: u8 = 0x03;
-const SUB: u8 = 0x2B;
+pub(crate) const SUB: u8 = 0x2B;
 pub(crate) const CMP: u8 = 0x3B;
 pub(crate) const LEA: u8 = 0x8D;
 
@@ -2842,6 +2844,9 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
     asm.jcc(CC_NE, abort_134);
     mov_rm_r(asm, COMMITTED, R9);
+    if !x86mac::is_mac(asm) {
+        large::look(asm, WISH, RESERVED);
+    }
     asm.bind(set_size);
     mov_r_rm(asm, RAX, SIZE);
     mov_rm_r(asm, SIZE, R8);

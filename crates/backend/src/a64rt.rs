@@ -34,7 +34,7 @@ use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
 use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::x86par::Records;
-use crate::{a64c, a64mac, a64par, elf, foreign, macho, object, BackendError, Target};
+use crate::{a64c, a64mac, a64par, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -802,6 +802,10 @@ impl Runtime {
         asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
         self.sys(asm, MPROTECT);
         asm.jump_not_zero(0, no_memory);
+        if self.linux() {
+            // A call of the system leaves the other registers as they were.
+            large::look_arm(asm);
+        }
         back(asm, 13, LR, 16);
         asm.put(pair(true, 9, 11, SP, 32, Step::After));
         asm.put(store(Mem::X, 13, MEMORY, COMMITTED));
