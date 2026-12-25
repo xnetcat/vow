@@ -61,12 +61,14 @@ pub(crate) fn bind_before(args: &[TermRef], lent: &[Lent], at: Span, rest: &dyn 
 }
 
 impl<'g> Checker<'g> {
-    /// Whether the result of the function `name` is a part of its `ref` arguments, `-> ref T`, and
-    /// if so its number of parameters.
+    /// Whether the result of the function `name` is a part of its `ref` arguments, `-> ref T`, or `name` is a
+    /// constant, whose value is a part of the program, and if so its number of parameters.
     pub(crate) fn projection(&self, name: &str) -> Option<usize> {
         let of = |lends: &Lends, n: usize| lends.as_ref().map(|_| n);
         match self.ev.g.get(name)?.decl.as_deref()? {
             Decl::Extern(e) => of(&e.lends, e.params.len()),
+            // Its value is a part of the program.
+            Decl::Fn(f) if f.constant && *f.name == *name => Some(0),
             Decl::Fn(f) if *f.name == *name => of(&f.lends, f.params.len()),
             _ => None,
         }
@@ -100,7 +102,7 @@ impl<'g> Checker<'g> {
                 };
                 mult == Some(&Mult::Ref)
             }
-            Term::App { .. } => {
+            Term::Global { .. } | Term::App { .. } => {
                 let (head, args) = spine(t);
                 let Term::Global { name, .. } = head else { return false };
                 let Some(g) = self.ev.g.get(name) else { return false };
@@ -139,7 +141,7 @@ impl<'g> Checker<'g> {
     pub(crate) fn borrows(&self, ctx: &Ctx, t: &Term) -> bool {
         match t {
             Term::Var { idx, .. } => ctx.depth().checked_sub(*idx as usize + 1).is_some_and(|l| ctx.mults[l] == Mult::Ref),
-            Term::App { .. } => {
+            Term::Global { .. } | Term::App { .. } => {
                 matches!(spine(t).0, Term::Global { name, .. } if self.projection(name).is_some())
             }
             Term::Match { borrow: true, eq_name: None, arms, .. } => match arms.as_slice() {
@@ -169,9 +171,14 @@ impl<'g> Checker<'g> {
             );
         }
         if !pos.lends() && self.is_linear(ctx, ty) {
-            let d = Diag::new(E_NOT_PLACE, span, format!("the result of `{name}` still belongs to the value it is part of"))
-                .note(format!("its type is linear: {}", self.show(ctx, ty)))
-                .note("hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own it, take it out of the container or clone it");
+            let (whole, hint) = if arity == 0 {
+                let hint = "hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own such a value, make a copy, for example with `Str.clone` or `vec.clone`";
+                (format!("the constant `{name}` belongs to the program: it can only be lent"), hint)
+            } else {
+                let hint = "hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own it, take it out of the container or clone it";
+                (format!("the result of `{name}` still belongs to the value it is part of"), hint)
+            };
+            let d = Diag::new(E_NOT_PLACE, span, whole).note(format!("its type is linear: {}", self.show(ctx, ty))).note(hint);
             self.diags.push(d);
             return Err(());
         }

@@ -21,7 +21,7 @@ use crate::codes::*;
 use crate::computed::*;
 use crate::env::{spine, var};
 use crate::machine::Machine;
-use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement};
+use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
 use crate::FUEL;
 
 pub use crate::read::{words, Unread};
@@ -104,7 +104,7 @@ impl<'s> Statements<'s> {
                 }
                 return;
             };
-            let mut l = Look::new(self, declared);
+            let mut l = Look::new(self, s.span.file, declared);
             if let Err(part) = what(&mut l, s) {
                 let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
                 wrong.push(Diag::new(E_STATEMENT, s.span, msg));
@@ -187,8 +187,30 @@ pub(crate) enum Means<'p, 's> {
     Given(&'p Expr<'s>, usize),
 }
 
+/// What a path means whose first parts are not all of it (3.5).
+#[derive(Clone, Copy)]
+pub(crate) enum Path<'p, 's> {
+    /// The declaration with this name.
+    Global,
+    /// Fields of the variable of this level.
+    Variable(usize),
+    /// Fields of this expression, as in [`Means::Given`].
+    Given(&'p Expr<'s>, usize),
+    /// Fields of the constant whose name is so many parts.
+    Constant(usize),
+}
+
+/// The variable or the constant whose fields are read.
+#[derive(Clone, Copy)]
+enum Base<'b> {
+    Level(usize),
+    Constant(&'b str),
+}
+
 pub(crate) struct Look<'p, 's, 'd> {
     pub(crate) all: &'p Statements<'s>,
+    /// The file of the statement.
+    file: u32,
     pub(crate) declared: Declared<'d>,
     /// The names in scope, the innermost last. `_` is one that nothing finds.
     pub(crate) names: Vec<(&'p str, Means<'p, 's>)>,
@@ -258,9 +280,10 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
-    fn new(all: &'p Statements<'s>, declared: Declared<'d>) -> Self {
+    fn new(all: &'p Statements<'s>, file: u32, declared: Declared<'d>) -> Self {
         Look {
             all,
+            file,
             declared,
             names: Vec::new(),
             depth: 0,
@@ -463,9 +486,10 @@ where
         let w = match &s.says {
             Says::Function(w) => w,
             Says::Service { params, ops } => return self.service(f, params, ops),
+            Says::Constant { ty, value } => return self.constant(f, ty, value),
             _ => return Err("the kind of the declaration".into()),
         };
-        if w.is_proc != (f.kind == FnKind::Proc) || w.export != f.export || w.link != read::Link::Body {
+        if f.constant || w.is_proc != (f.kind == FnKind::Proc) || w.export != f.export || w.link != read::Link::Body {
             return Err("the kind of the declaration".into());
         }
         // `proc main() { .. }` ends with the status 0.
@@ -481,6 +505,56 @@ where
             (None, Some(_)) if !w.is_proc && matches!(*f.ret, Term::Eq { .. }) => Ok(()),
             _ => Err("its measure".into()),
         }
+    }
+
+    /// Its value is compared, too, because proofs know it.
+    fn constant(&mut self, f: &FnDecl, ty: &'p Expr<'s>, value: &'p Value<'s>) -> Said {
+        if !f.constant || f.kind != FnKind::Total || f.export || !f.params.is_empty() {
+            return Err("the kind of the declaration".into());
+        }
+        if !self.same(ty, &f.ret) {
+            return Err("its type".into());
+        }
+        // A table does not unfold by itself (8.1): it has a measure, as a function that calls itself.
+        let (same, unfolds) = match value {
+            Value::One(e) => (self.same(e, &f.body), true),
+            Value::Table(elements) => (self.table(elements, &f.body)?, false),
+        };
+        if !same {
+            return Err("its value".into());
+        }
+        match &f.decreases {
+            None if unfolds => Ok(()),
+            Some(n) if !unfolds && matches!(**n, Term::Int { value: 0, .. }) => Ok(()),
+            _ => Err("whether it unfolds".into()),
+        }
+    }
+
+    /// Whether `t` is the table of `elements`: `vec.table_one(T, x)` for each, put together by `vec.table_join` in their order.
+    fn table(&mut self, elements: &'p [Expr<'s>], t: &TermRef) -> Result<bool, String> {
+        let mut written = elements.iter().enumerate();
+        let mut rest = vec![t.clone()];
+        while let Some(t) = rest.pop() {
+            let (head, args) = spine(&t);
+            let Term::Global { name, .. } = &*head else { return Ok(false) };
+            match (&**name, args.as_slice()) {
+                ("vec.table_none", [_]) => {}
+                ("vec.table_one", [_, x]) => {
+                    let Some((i, e)) = written.next() else { return Err(format!("it has more than {} elements", elements.len())) };
+                    // Each is a statement of its own for what is counted.
+                    self.looked = 0;
+                    if !self.same(e, x) {
+                        return Err(format!("the element {i}"));
+                    }
+                }
+                ("vec.table_join", [_, _, _, v, w, facts @ ..]) if facts.iter().all(|f| self.proved(f)) => {
+                    rest.push(w.clone());
+                    rest.push(v.clone());
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(written.next().is_none())
     }
 
     fn data(&mut self, d: &DataDecl, s: &'p Statement<'s>) -> Said {
@@ -638,6 +712,8 @@ where
             Expr::Auto => self.proved(t),
             Expr::Unit => is_global(t, UNIT_UNIT),
             Expr::Call(..) => self.call(e, t),
+            // Only [`Self::call`] knows what the names are.
+            Expr::Named(..) => false,
             Expr::Field(of, name) => self.field(t, name, |l, s| l.same(of, s)),
             Expr::At(a, i) => self.element(a, i, t),
             Expr::Two(op, a, b) => self.operator(op, a, b, t),
@@ -680,32 +756,83 @@ where
         }
     }
 
+    /// What `path`, which has more than one part, means (3.5): a declaration that is no constant comes first, then a variable, then
+    /// a constant with a part of the name, then one with all of it. Another meaning is there if this depends on what the file
+    /// imports, which is not read here.
+    pub(crate) fn means(&self, path: &[&str]) -> (Path<'p, 's>, Option<Path<'p, 's>>) {
+        let name = path.join(".");
+        let variable = self.variable(path[0]).map(|m| match m {
+            Means::Variable(level) => Path::Variable(level),
+            Means::Given(e, scope) => Path::Given(e, scope),
+        });
+        let part = || (1..path.len()).rev().find(|n| self.is_constant(&path[..*n].join(".")));
+        if self.is_constant(&name) {
+            return match (variable, part()) {
+                (Some(v), _) => (v, None),
+                (None, Some(n)) => (Path::Constant(n), (!self.is_here(&path[..n].join("."))).then_some(Path::Global)),
+                (None, None) => (Path::Global, None),
+            };
+        }
+        let fields = variable.or_else(|| part().map(Path::Constant));
+        let is_builtin = BUILTINS.iter().any(|(b, _)| *b == name);
+        if !is_builtin && (self.declared)(&name).is_none() {
+            return (fields.unwrap_or(Path::Global), None);
+        }
+        // A constant has the field, or nothing has that name.
+        let other = fields.filter(|v| !matches!(v, Path::Variable(level) if !self.has_field(*level, path[1])));
+        (Path::Global, other.filter(|_| !is_builtin && !self.is_here(&name)))
+    }
+
+    /// What the innermost variable with this name is.
+    fn variable(&self, name: &str) -> Option<Means<'p, 's>> {
+        self.names.iter().rev().find(|(n, _)| *n == name && *n != "_").map(|(_, m)| m.clone())
+    }
+
+    fn is_constant(&self, name: &str) -> bool {
+        matches!((self.declared)(name), Some(Decl::Fn(f)) if f.constant && *f.name == *name)
+    }
+
+    /// Whether the declaration `name` is in the file of this statement.
+    fn is_here(&self, name: &str) -> bool {
+        let of = |name: &str| self.all.all.get(name).map(|s| s.span.file == self.file);
+        of(name).or_else(|| of(name.rsplit_once('.')?.0)).unwrap_or(false)
+    }
+
     fn path(&mut self, path: &'p [&'s str], t: &TermRef) -> bool {
-        let found = if path[0] == "_" { None } else { self.names.iter().rposition(|(n, _)| *n == path[0]) };
-        match found.map(|i| self.names[i].1.clone()) {
-            Some(Means::Variable(level)) if path.len() == 1 || self.has_field(level, path[1]) => self.fields(path, level, t),
-            Some(Means::Given(e, scope)) => {
-                let same = self.given(&path[1..], (e, scope), t);
-                if !same && path.len() > 1 && is_global(t, &path.join(".")) {
-                    self.unsure.push(format!("whether `{}` is a field", path.join(".")));
-                    return true;
-                }
-                same
-            }
-            _ => match path {
-                ["true"] => is_global(t, BOOL_TRUE),
-                ["false"] => is_global(t, BOOL_FALSE),
-                _ => is_global(t, &path.join(".")),
-            },
+        if let [name] = path {
+            return match self.variable(name) {
+                Some(Means::Variable(level)) => self.fields(path, Base::Level(level), t),
+                Some(Means::Given(e, scope)) => self.given(&[], (e, scope), t),
+                None => is_global(t, if matches!(*name, "true" | "false") { bool_name(*name == "true") } else { name }),
+            };
+        }
+        let (first, other) = self.means(path);
+        let Some(other) = other else { return self.meant(first, path, t) };
+        let same = self.meant(first, path, t) || self.meant(other, path, t);
+        if same {
+            self.unsure.push(format!("whether `{}` is a field", path.join(".")));
+        }
+        same
+    }
+
+    fn meant(&mut self, what: Path<'p, 's>, path: &'p [&'s str], t: &TermRef) -> bool {
+        match what {
+            Path::Global => is_global(t, &path.join(".")),
+            Path::Variable(level) => self.fields(path, Base::Level(level), t),
+            Path::Given(e, scope) => self.given(&path[1..], (e, scope), t),
+            Path::Constant(n) => self.fields(&path[n - 1..], Base::Constant(&path[..n].join(".")), t),
         }
     }
 
-    /// The fields after the first of `path` of the variable at `level`.
-    fn fields(&mut self, path: &'p [&'s str], level: usize, t: &TermRef) -> bool {
+    /// The fields after the first of `path` of the variable or constant `base`.
+    fn fields(&mut self, path: &'p [&'s str], base: Base, t: &TermRef) -> bool {
         match path {
-            [_] => matches!(&**t, Term::Var { idx, .. } if *idx as usize + level + 1 == self.depth),
+            [_] => match base {
+                Base::Level(level) => matches!(&**t, Term::Var { idx, .. } if *idx as usize + level + 1 == self.depth),
+                Base::Constant(name) => is_global(t, name),
+            },
             [before @ .., last] => {
-                self.field(t, last, |l, s| l.through(s, before.last() == Some(&REFINED_VALUE), &mut |l, s| l.fields(before, level, s)))
+                self.field(t, last, |l, s| l.through(s, before.last() == Some(&REFINED_VALUE), &mut |l, s| l.fields(before, base, s)))
             }
             [] => false,
         }
@@ -729,7 +856,15 @@ where
 
     /// Whether the type of the variable at `level` has a field `name` (3.5), or the type that it refines.
     pub(crate) fn has_field(&self, level: usize, name: &str) -> bool {
-        let mut ty = self.types.get(level).cloned().flatten();
+        self.type_has_field(self.types.get(level).cloned().flatten(), name)
+    }
+
+    /// The same for the constant `of`.
+    pub(crate) fn constant_has_field(&self, of: &str, name: &str) -> bool {
+        matches!((self.declared)(of), Some(Decl::Fn(f)) if self.type_has_field(Some(f.ret.clone()), name))
+    }
+
+    fn type_has_field(&self, mut ty: Option<TermRef>, name: &str) -> bool {
         for _ in 0..MOST_LAYERS {
             let Some(of) = ty.take() else { return false };
             let (head, args) = spine(&of);
@@ -810,19 +945,27 @@ where
             head = f;
         }
         lists.reverse();
-        let given: Vec<&'p Expr<'s>> = lists.iter().flat_map(|l| l.iter()).collect();
+        let (names, given) = arguments(&lists);
         if let Expr::Name(path) = head {
             if let Some(special) = self.special(path, &given, t) {
-                return special;
+                return special && names.is_empty();
             }
         }
         let (core, args) = spine(t);
-        // A local variable, and what has no name, leaves nothing out.
+        // A local variable, and what has no name, leaves nothing out and has no names for its arguments.
         let global = match head {
-            Expr::Name(path) if !self.names.iter().any(|(n, _)| *n == path[0]) || is_global(&core, &path.join(".")) => Some(path.join(".")),
+            Expr::Name(path) if path.len() == 1 => self.variable(path[0]).is_none().then(|| path[0].to_string()),
+            Expr::Name(path) => match self.means(path) {
+                (Path::Global, None) => Some(path.join(".")),
+                (Path::Global, _) if is_global(&core, &path.join(".")) && self.path(path, &core) => Some(path.join(".")),
+                _ => None,
+            },
             _ => None,
         };
         let Some(name) = global else {
+            if !names.is_empty() {
+                return false;
+            }
             let Some(n) = args.len().checked_sub(given.len()) else { return false };
             let mut f = t;
             for _ in 0..given.len() {
@@ -836,14 +979,24 @@ where
         }
         // As it is written, or without what a call may leave out.
         if args.len() == given.len() {
-            return self.all(&given, &args);
+            return self.fit(&names, &name, 0) && self.all(&given, &args);
         }
         let (first, facts) = self.left_out(&name, lists.len(), given.len());
-        if args.len() != first + given.len() + facts {
+        if args.len() != first + given.len() + facts || !self.fit(&names, &name, first) {
             return false;
         }
         let (rest, last) = args[first..].split_at(given.len());
         last.iter().all(|a| self.proved(a)) && self.all(&given, rest)
+    }
+
+    /// Whether `names`, each with its place among the written arguments, are those of the parameters of the declaration `name`
+    /// after its first `first` ones (3.7).
+    pub(crate) fn fit(&self, names: &[(usize, &str)], name: &str, first: usize) -> bool {
+        if names.is_empty() {
+            return true;
+        }
+        let Some((params, ..)) = self.written(name) else { return false };
+        names.iter().all(|(i, n)| *n != "_" && params.get(first + i).is_some_and(|p| p.name == *n))
     }
 
     fn all(&mut self, written: &[&'p Expr<'s>], core: &[TermRef]) -> bool {
@@ -915,28 +1068,7 @@ where
     /// The number of first parameters that follow from the others (3.7), of the `n` of the declaration `name`, the
     /// last `facts` of which are facts. It is read from the text.
     fn follow(&self, name: &str, n: usize, facts: usize) -> usize {
-        let of = |s: &'p Statement<'s>| -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
-            match &s.says {
-                Says::Function(f) => Some((f.params.iter().collect(), 0, f.ret.as_ref())),
-                Says::Axiom(ty) => {
-                    let (mut params, mut ty) = (Vec::new(), ty);
-                    while let Expr::Arrow(more, to) = ty {
-                        params.extend(more);
-                        ty = to;
-                    }
-                    Some((params, 0, Some(ty)))
-                }
-                _ => None,
-            }
-        };
-        let all = self.all;
-        let found = all.all.get(name).and_then(of).or_else(|| {
-            let (data, ctor) = name.rsplit_once('.')?;
-            let Says::Data { params, ctors, .. } = &all.all.get(data)?.says else { return None };
-            let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
-            Some((params.iter().chain(fields).collect(), params.len(), None))
-        });
-        let Some((params, of_data, ret)) = found.filter(|(params, ..)| params.len() == n) else { return 0 };
+        let Some((params, of_data, ret)) = self.written(name).filter(|(params, ..)| params.len() == n) else { return 0 };
         let written = &params[..n - facts];
         let shows = |ty: &Expr, i: usize| self.shows(ty, params[i].name);
         let types = written.iter().rposition(|p| matches!(p.ty, Expr::Type(_) | Expr::Own)).map_or(0, |i| i + 1);
@@ -950,6 +1082,33 @@ where
             })
         };
         (types.max(1)..=written.len()).rev().find(|m| follows(*m)).unwrap_or(0)
+    }
+
+    /// The parameters of the declaration `name` as they are written, how many of the first are those of a data type, and
+    /// the result.
+    fn written(&self, name: &str) -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
+        let of = |s: &'p Statement<'s>| -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
+            match &s.says {
+                Says::Function(f) => Some((f.params.iter().collect(), 0, f.ret.as_ref())),
+                Says::Axiom(ty) => {
+                    let (mut params, mut ty) = (Vec::new(), ty);
+                    while let Expr::Arrow(more, to) = ty {
+                        params.extend(more);
+                        ty = to;
+                    }
+                    Some((params, 0, Some(ty)))
+                }
+                Says::Data { params, .. } | Says::BuiltinType { params, .. } => Some((params.iter().collect(), 0, None)),
+                _ => None,
+            }
+        };
+        let all = self.all;
+        all.all.get(name).and_then(of).or_else(|| {
+            let (data, ctor) = name.rsplit_once('.')?;
+            let Says::Data { params, ctors, .. } = &all.all.get(data)?.says else { return None };
+            let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
+            Some((params.iter().chain(fields).collect(), params.len(), None))
+        })
     }
 
     /// Whether a value of the type `ty` shows the variable `name`.
@@ -967,6 +1126,7 @@ where
         };
         match ty {
             Expr::Name(path) => path.as_slice() == [name],
+            Expr::Named(_, e) => self.shows(e, name),
             Expr::Call(f, args) => {
                 let Expr::Name(path) = &**f else { return false };
                 let head = path.join(".");
@@ -1244,6 +1404,23 @@ pub(crate) fn is_refinement(d: &DataDecl) -> bool {
     let [c] = d.ctors.as_slice() else { return false };
     let [value, cond] = c.fields.as_slice() else { return false };
     *c.name == *REFINED && *value.name == *REFINED_VALUE && value.mult != Mult::Ghost && cond.mult == Mult::Ghost
+}
+
+/// The arguments in `lists`, and the names that those of the first list have, with their places. A name in another list is
+/// none of a parameter.
+pub(crate) fn arguments<'p, 's>(lists: &[&'p [Expr<'s>]]) -> (Vec<(usize, &'s str)>, Vec<&'p Expr<'s>>) {
+    let mut names = Vec::new();
+    let mut given = Vec::new();
+    for (n, e) in lists.iter().enumerate().flat_map(|(n, l)| l.iter().map(move |e| (n, e))) {
+        match e {
+            Expr::Named(name, value) => {
+                names.push((given.len(), if n == 0 { *name } else { "_" }));
+                given.push(&**value);
+            }
+            e => given.push(e),
+        }
+    }
+    (names, given)
 }
 
 /// A parameter as it is written.

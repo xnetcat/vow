@@ -56,6 +56,11 @@ fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `head` is one of the functions that a list `[a, b]` is made of, whose calls nobody has written.
+pub(crate) fn is_of_a_list(head: &Term) -> bool {
+    matches!(head, Term::Global { name, .. } if name.starts_with("vec.table_"))
+}
+
 impl Checker<'_> {
     /// How the function `head` is declared: a function, a constructor or a type. `None` for
     /// what has no declaration with parameters, and for the operators.
@@ -121,6 +126,9 @@ impl Checker<'_> {
     /// `head` the argument number `i` of `n` is for.
     pub(crate) fn note_parameter(&mut self, head: &Term, (i, n): (usize, usize), at: Span) {
         if !self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
+            return;
+        }
+        if is_of_a_list(head) {
             return;
         }
         let note = match self.signature(head) {

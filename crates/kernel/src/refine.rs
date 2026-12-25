@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
+use vow_core::rewrite::Slot;
 use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
@@ -114,6 +115,13 @@ impl Checker<'_> {
         }
         let pairs = (0..from.len()).flat_map(|i| (0..to.len()).map(move |j| (i, j)));
         let (i, j) = pairs.filter(|(i, j)| self.conv(ctx, &from[*i], &to[*j])).min_by_key(|(i, j)| i + j)?;
+        if i == 0 && j > 0 {
+            self.find(t.span(), Slot::Refines, |me| {
+                let types = to[..j].iter().filter_map(|ty| me.data_type(ty));
+                types.map(|(name, _, args)| me.starts(ctx, &format!("{name}.{REFINED}"), args)).collect()
+            });
+            self.find(t.span(), Slot::Refined, |_| ", auto)".repeat(j));
+        }
         Some(self.convert(ctx, t, e, (&from[..=i], &to[..=j]), mode, pos))
     }
 

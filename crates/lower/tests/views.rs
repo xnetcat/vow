@@ -77,6 +77,32 @@ proc main() -> i64 {
     );
 }
 
+/// A constant is a part of the program, and nothing else has to stay for it.
+#[test]
+fn a_constant_is_a_view() {
+    prints(
+        r##"
+const NAMES: vec.Table(Str, _) = ["zero", "one"];
+const NONE: Str = "none";
+const P: Pair = Pair.pair("left", "right");
+fn name(ref other: Str, i: i64) -> ref Str { if 0 <= i && i < vec.len(NAMES) { NAMES[i] } else { if i == 9 { NONE } else { other } } }
+proc main() -> i64 {
+  let s = Str.clone("other");
+  io.print_str(name(s, 1));
+  io.print_str(name(s, 9));
+  let x = name(s, 5);
+  io.print_str(x);
+  Str.drop(s);
+  let p = P;
+  io.print_str(first(p));
+  io.print_str(longer(p.b, NONE));
+  0
+}
+"##,
+        "one none other left right",
+    );
+}
+
 #[test]
 fn a_part_of_a_vector_or_a_text_is_no_copy() {
     prints(

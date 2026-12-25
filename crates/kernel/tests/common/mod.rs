@@ -334,7 +334,18 @@ fn fn_decl(kind: FnKind, name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
     let params = params(&ps, &mut scope);
     let ret = ret.core(&mut scope);
     let body = body.core(&mut scope);
-    Decl::Fn(FnDecl { kind, name: name.into(), params, ret, body, export: false, decreases: None, span: Span::NONE, lends: None })
+    Decl::Fn(FnDecl {
+        kind,
+        name: name.into(),
+        params,
+        ret,
+        body,
+        export: false,
+        constant: false,
+        decreases: None,
+        span: Span::NONE,
+        lends: None,
+    })
 }
 
 /// A `fn` with a `decreases` measure.
@@ -351,6 +362,7 @@ pub fn func_dec(name: &str, ps: Vec<P>, ret: N, measure: N, body: N) -> Decl {
         ret,
         body,
         export: false,
+        constant: false,
         decreases: Some(measure),
         span: Span::NONE,
         lends: None,

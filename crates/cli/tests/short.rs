@@ -537,6 +537,57 @@ fn used_well() {
     }
 }
 
+/// A call that leaves out a type takes a refinement from the type that is expected, also as an argument of a
+/// call that leaves something out itself.
+#[test]
+fn refinements_from_what_is_expected() {
+    let before = r#"import "std/option.vow";
+import "std/vec.vow";
+type Month = i64 where 1 <= self && self <= 12
+type Two(T: Type) { two(a: T, b: T) }
+type Year(n: i64) : Own { year(months: Array(Month, n), at: i64) }
+fn free(ghost n: i64, y: Year(n)) -> Unit { match y { year(a, _) => Array.drop(a) } }
+fn first(ghost n: i64, ref a: Array(Month, n), k: Month) -> i64 { k }
+"#;
+    prints(
+        &format!(
+            "{before}fn whole() -> Year(3) {{ Year.year(Array.new(3, 7), 0) }}
+fn some() -> option.Option(Two(Month)) {{ option.Option.some(Two.two(1, 12)) }}
+fn list() -> vec.Vec(Month) {{ vec.push(vec.push(vec.new(), 1), 2) }}
+proc main() {{
+  let y = Year.year(Array.new(3, 100 - 98), 4);
+  match ref y {{ year(a, at) => print_line(a[2] + at) }}
+  free(y);
+  free(whole());
+  match some() {{ some(two(a, b)) => print_line(a + b), none => {{}} }}
+  let v = list();
+  print_line(v[1] + vec.len(v));
+  vec.drop(v);
+}}
+"
+        ),
+        "6\n13\n4\n",
+    );
+    wrong(
+        before,
+        &[
+            ("fn f() -> Unit { free(Year.year(Array.new(3, 13), 0)) }", "E1104", "13 is no `Month`"),
+            ("fn f(n: i64) -> Unit { free(Year.year(Array.new(3, n), 0)) }", "E1104", "`n` is not known to be a `Month`"),
+            ("fn f() -> option.Option(Two(Month)) { option.Option.some(Two.two(1, 0)) }", "E1104", "0 is no `Month`"),
+            ("fn f() -> Unit { free(Year.year(Array.new(3, \"a\"), 0)) }", "E2002", "expected: Month"),
+            // One that is there keeps its type.
+            ("fn f(a: Array(i64, 3)) -> Unit { free(Year.year(a, 0)) }", "E2002", "expected: Array(Month, 3)"),
+            ("fn f(v: vec.Vec(i64)) -> vec.Vec(Month) { vec.push(v, 1) }", "E2002", "actual: vec.Vec(i64)"),
+            // What the call around it leaves out as well says nothing.
+            (
+                "type W(T: Type) : Own { w(v: vec.Vec(T), x: T) }\nfn f() -> W(i64) { let w = W.w(vec.new(), 3); w }",
+                "E2070",
+                "cannot tell `T`",
+            ),
+        ],
+    );
+}
+
 /// A name that the form binds, or that its body binds, hides nothing that is written outside of the form.
 #[test]
 fn a_form_means_what_it_says() {
@@ -835,6 +886,418 @@ fn quotes_in_a_value() {
 }
 ",
         "a\"\"\"b }\"{ { <3> 34\n",
+    );
+}
+
+/// `f(count = 3)` is `f(3)`: the name is compared with the declaration, and the place decides.
+#[test]
+fn arguments_with_names() {
+    prints(
+        r#"import "std/vec.vow";
+type Point { at(x: i64, y: i64) } derive (show)
+type Pair(A: Type, B: Type) { pair(a: A, b: B) }
+type L : Own { l(items: vec.Vec(i64), n: i64) }
+proc later(ms: i64, by: i64) -> i64 { ms + by }
+service Clock { ahead(ms: i64, by: i64) -> i64 = later }
+axiom same : (n: i64, m: i64) -> Eq(i64, n + m, n + m);
+fn sub(from: i64, take: i64) -> i64 { from - take }
+fn under(x: i64, limit: i64) -> i64 where lo: 0 <= x, hi: x < limit { x }
+fn down(n: i64, acc: i64) -> i64 where 0 <= n decreases n {
+    if n == 0 { acc } else { down(n = n - 1, acc = acc + n) }
+}
+fn known(k: i64) -> i64 where 0 < k { ghost let _ = down.unfold(n = k, acc = 0); k }
+fn first(ref v: vec.Vec(i64), at: i64) -> i64 where at in 0..vec.len(v) { v[at] }
+fn L.free(l: L) -> Unit { match l { l(items, _) => vec.drop(v = items) } }
+rec {
+proc even(n: i64) -> Bool where 0 <= n { if n == 0 { true } else { odd(n = n - 1) } }
+proc odd(n: i64) -> Bool where 0 <= n { if n == 0 { false } else { even(n = n - 1) } }
+}
+proc say(what: Str, n: i64) -> i64 { print_line($"{what} {n}"); Str.drop(what); n }
+proc main() needs Clock {
+    print_line($"{Point.at(x = 3, y = 4)} {Point.at(3, y = 4)}");
+    print_line($"{sub(from = 10, take = 3)} {sub(10, take = 3)} {sub(from = 10, 3)}");
+    print_line($"{under(x = 3, limit = 5)} {under(3, limit = 5, lo = auto, hi = auto)} {under(3, 5, auto, hi = auto)}");
+    print_line($"{down(n = 4, acc = 0)} {i64.div(a = 7, b = 2)} {i64.div(7, 2, nz = auto)} {even(n = 6)}");
+    let p: Pair(A = i64, B = Bool) = Pair.pair(a = 1, b = true);
+    let q = Pair.pair(A = i64, B = Bool, a = 1, b = true);
+    print_line($"{p.a + q.a} {Clock.ahead(ms = 1, by = 2)}");
+    // What is written first is computed first.
+    print_line($"{sub(from = say("a", n = 1), take = say(what = "b", 2))}");
+    let l = L.l(items = vec.push(vec.new(T = i64), 5), n = 2);
+    print_line($"{first(v = l.items, at = 0)} {first(l.items, at = 0)}");
+    L.free(l = l);
+    let s = loop (i: i64 = 0, sum: i64 = 0) -> i64 where i in 0..=5 {
+        if i < 5 { continue(i = i + 1, sum = sum + i) } else { break(sum) }
+    };
+    let t = for k in 0..5 with sum: i64 = 0 { if k == 2 { continue(sum = sum) } else { sum + k } };
+    print_line($"{s} {t}");
+    io.print_i64(x = s);
+}
+"#,
+        "at(3, 4) at(3, 4)\n7 7 7\n3 3 3\n10 3 3 true\n2 3\na 1\nb 2\n-1\n5 5\n10 8\n10\n",
+    );
+}
+
+/// The place decides, so a name that is wrong there is an error, whatever else it is the name of.
+#[test]
+fn wrong_names_of_arguments() {
+    wrong(
+        "type P { p(x: i64, y: i64) }\ntype Q(A: Type) { q(a: A) }\nfn sub(from: i64, take: i64) -> i64 { from - take }\n\
+         fn curry(a: i64) -> (b: i64) -> i64 { fn(b: i64) => a + b }\nfn flag(ok: Bool) -> i64 { if ok { 1 } else { 0 } }\n\
+         fn low(x: i64) -> i64 where 0 <= x { x }\nfn any(_: i64) -> i64 { 1 }\n",
+        &[
+            ("fn f() -> i64 { sub(take = 3, from = 10) }", "E0126", "an argument of `sub`: expected `from` at this place, found `take`\n"),
+            (
+                "fn f() -> i64 { sub(take = 3, 10) }",
+                "E0126",
+                "hint: a name moves no argument: they stand in the order `from, take`, and `from` comes here",
+            ),
+            ("fn f() -> i64 { sub(form = 3, 10) }", "E0126", "hint: write `from = ..`, or only the value"),
+            (
+                "fn f() -> i64 { sub(3, take = 10, take = 3) }",
+                "E0126",
+                "an argument of `sub`: expected only a value, because there is no parameter at this place",
+            ),
+            ("fn f() -> i64 { sub(3, from = 10) }", "E0126", "an argument of `sub`: expected `take` at this place"),
+            ("fn f() -> P { P.p(y = 3, x = 10) }", "E0126", "an argument of `P.p`: expected `x` at this place"),
+            ("fn f() -> Q(i64) { Q.q(A = 3) }", "E0126", "an argument of `Q.q`: expected `a` at this place"),
+            ("fn f() -> Q(B = i64) { Q.q(3) }", "E0126", "an argument of `Q`: expected `A` at this place"),
+            ("fn f() -> i64 { curry(1)(b = 2) }", "E0126", "expected only a value after the first `(..)`, which goes to the result"),
+            (
+                "fn f() -> i64 { curry(a = 1, b = 2) }",
+                "E0126",
+                "an argument of `curry`: expected only a value, because there is no parameter at this place",
+            ),
+            ("fn f(x: i64) -> i64 { flag(x = 3) }", "E0126", "hint: write `ok = ..`; to compare `x` with a value, write `x == ..`"),
+            (
+                "fn f() -> i64 { low(3, _ = auto) }",
+                "E0126",
+                "an argument of `low`: expected only a value, because the parameter at this place has no name, found `_`",
+            ),
+            (
+                "fn f() -> i64 { any(_ = 3) }",
+                "E0126",
+                "an argument of `any`: expected only a value, because the parameter at this place has no name, found `_`",
+            ),
+            ("fn f() -> Eq(a = i64, 1, 1) { refl(i64, 1) }", "E0126", "found one of a value or of a built-in form"),
+            ("fn f() -> Eq(i64, 1, 1) { refl(i64, x = 1) }", "E0126", "found one of a value or of a built-in form"),
+            ("fn f(g: (n: i64) -> i64) -> i64 { g(n = 3) }", "E0126", "found one of a value or of a built-in form"),
+            (
+                "fn f(sub: (from: i64, take: i64) -> i64) -> i64 { sub(from = 3, take = 1) }",
+                "E0126",
+                "found one of a value or of a built-in form",
+            ),
+            ("fn f() -> i64 { (fn(n: i64) => n)(n = 3) }", "E0126", "found one of a value or of a built-in form"),
+            ("proc f() { print(x = 3) }", "E0126", "an argument of `print` with a name: expected only the value, found `x`"),
+            ("fn f() -> i64 { nothing(n = 3) }", "E1001", "unknown name"),
+            ("fn f() -> i64 { sub(from: 3, take: 1) }", "E0100", "hint: an argument with the name of its parameter is `name = value`"),
+            ("fn f() -> i64 { sub(from = , 1) }", "E0100", "expected an expression"),
+            ("fn f() -> i64 { sub(P.x = 1, 1) }", "E0100", "expected `,` or `)`, found `=`"),
+            ("fn f() -> i64 { sub(from = 1) }", "E2002", "type mismatch"),
+            (
+                "proc f() -> i64 { loop (i: i64 = 0, s: i64 = 0) -> i64 { if i < 5 { continue(s = 1, i = 2) } else { break(s) } } }",
+                "E0126",
+                "an argument of `continue`: expected `i` at this place, found `s`",
+            ),
+            (
+                "proc f() -> i64 { for i in 0..3 with s: i64 = 0 { continue(i = 1) } }",
+                "E0126",
+                "an argument of `continue`: expected `s` at this place, found `i`",
+            ),
+            ("proc f() { for i in 0..3 { continue(i = 1) } }", "E0124", "expected no value, found 1"),
+            ("fn f() -> i64 { let sub = 1; sub(from = 3, take = 1) }", "E0126", "found one of a value or of a built-in form"),
+        ],
+    );
+}
+
+/// What the cache knows of a call stays true when the declaration that it calls gets other names.
+#[test]
+fn a_parameter_with_another_name_is_noticed() {
+    let dir = TempDir::new("short");
+    let file = dir.path("p.vow");
+    let cache = dir.path("cache");
+    let check = |parameters: &str| {
+        let text =
+            format!("fn sub({parameters}) -> i64 {{ from - take }}\nproc main() {{ print_line($\"{{sub(from = 3, take = 1)}}\"); }}\n");
+        std::fs::write(&file, text).expect("write");
+        run_cmd(Command::new(vow_bin()).arg("run").arg(&file).env(vow_cli::CACHE_DIR_VAR, &cache), Duration::from_secs(60))
+    };
+    for _ in 0..2 {
+        assert_eq!(check("from: i64, take: i64").stdout, "2\n");
+        let other = check("take: i64, from: i64");
+        assert!(
+            other.stderr.contains("error[E0126]: the name of an argument of `sub`: expected `take` at this place, found `from`"),
+            "{}",
+            other.stderr
+        );
+    }
+}
+
+/// `const`: values that are part of the program. The runner of the module fails when something is
+/// still allocated, so nothing here is made where it is used.
+#[test]
+fn constants() {
+    prints(
+        r#"import "std/vec.vow";
+import "std/float.vow";
+type Planet : Own { planet(name: Str, moons: i64) }
+type Point { point(x: i64, y: i64) }
+type Shape { dot, box(w: f64, h: f64), named(p: Point) }
+type Small = i64 where self < 10
+type L : Own { nil, cons(h: Str, t: L) }
+const LIMIT: i64 = 4 * 1024;
+const MASK: i64 = i64.shl(1, 20) - 1;
+const HALF: f64 = 1.0 /. 2.0;
+const NAME: Str = "vow";
+const HOME: Planet = Planet.planet("Earth", 1);
+const PRIMES: vec.Table(i64, _) = [2, 3, 5, 7, LIMIT];
+const WORDS: vec.Table(Str, 3) = ["a", "", "def"];
+const PLANETS: vec.Table(Planet, _) = [HOME_COPY(), Planet.planet("Mars", 2)];
+const SHAPES: vec.Table(Shape, _) = [Shape.dot, Shape.box(0.5, -1.5 *. 2.0), Shape.named(Point.point(3, -4))];
+const FLAGS: vec.Table(Bool, _) = [true, 2 < 1, !false && true];
+const SMALL: vec.Table(Small, _) = [1, 9];
+const CHAIN: L = L.cons("p", L.cons("qr", L.nil));
+const CHAINS: vec.Table(L, _) = [L.nil, L.cons("xyz", L.nil)];
+const NOTHING: vec.Table(Str, _) = [];
+fn total(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(s, ref x) => s + x) }
+fn size(ref l: L) -> i64 { match l { nil => 0, cons(h, t) => Str.len(h) + 10 * size(t) } }
+fn area(s: Shape) -> f64 { match s { dot => 0.0, box(w, h) => w *. h, named(p) => f64.from_i64(p.x * p.y) } }
+fn low(i: i64) -> i64 where i in 0..LIMIT { i }
+fn nth(i: i64) -> i64 where i in 0..5 { PRIMES[i] }
+proc add(i: i64) -> i64 { PRIMES[0] + i }
+proc main() {
+  par let a = add(1), b = add(2);
+  print_line($"{nth(4)} {total(PRIMES)} {low(4095)} {MASK} {a + b} {HALF} {NAME} {HOME.name}{HOME.moons}");
+  for w in WORDS { print($"[{w}]"); }
+  for p in PLANETS { print($" {p.name}{p.moons}"); }
+  for s in SHAPES { print($" {area(s)}"); }
+  for f in FLAGS { print($" {f}"); }
+  print_line($" {SMALL[1] + 1} {size(CHAIN)} {size(CHAINS[0])} {size(CHAINS[1])} {vec.len(NOTHING)}");
+  match CHAIN { cons(h, t) => print_line(h), nil => {} }
+  let mine = vec.push(vec.clone(PRIMES, fn(ref x) => x), 6);
+  print_line(total(mine) - total(PRIMES));
+  vec.drop(mine);
+}
+"#
+        .replace("HOME_COPY()", "Planet.planet(\"Earth\", 1)")
+        .as_str(),
+        "4096 4113 4095 1048575 7 0.5 vow Earth1\n[a][][def] Earth1 Mars2 0.0 -1.5 -12.0 true false true 10 21 0 3 0\np\n6\n",
+    );
+}
+
+/// The elements of a table are the ones that its functions make, however many they are. Above
+/// 32 KiB its pages are mapped, not copied.
+#[test]
+fn a_table_is_what_its_functions_make() {
+    let list = |n: i64| (0..n).map(|i| (i * 7919 % 100_003 - 50_000).to_string()).collect::<Vec<_>>().join(", ");
+    for n in [1, 2, 7, 5000] {
+        let sum: i64 = (0..n).map(|i| (i + 1) * (i * 7919 % 100_003 - 50_000)).sum();
+        prints(
+            &format!(
+                "import \"std/vec.vow\";\nconst T: vec.Table(i64, _) = [{}];\nconst U: vec.Table(Str, _) = [\"behind\"];\n\
+                 proc main() {{\n  let sum = for i in 0..vec.len(T) with sum: i64 = 0 {{ sum + (i + 1) * T[i] }};\n  \
+                 let own = vec.clone(T, fn(ref x) => x);\n  print_line(sum);\n  print_line(vec.eq(T, own, fn(ref a, ref b) => a == b));\n  \
+                 print_line(U[0]);\n  vec.drop(own);\n}}\n",
+                list(n)
+            ),
+            &format!("{sum}\ntrue\nbehind\n"),
+        );
+    }
+    prints(
+        "import \"std/vec.vow\";\nproc main() {\n  let t = vec.table_join(vec.table_one(4), vec.table_join(vec.table_one(5), vec.table_one(6)));\n  \
+         for x in t { print_line(x); }\n  vec.drop(t);\n  let sized(v) = vec.append(vec.push(vec.new(Str), \"a\"), vec.push(vec.new(Str), \"b\"));\n  \
+         for x in v { print_line(x); }\n  vec.free_all(v, fn(s) => Str.drop(s));\n}\n",
+        "4\n5\n6\na\nb\n",
+    );
+}
+
+#[test]
+fn wrong_constants() {
+    wrong(
+        "import \"std/vec.vow\";\ntype P : Own { p(name: Str, n: i64) }\nconst T: vec.Table(i64, _) = [2, 3];\n\
+         const W: vec.Table(Str, _) = [\"a\"];\nconst S: Str = \"s\";\nconst H: P = P.p(\"h\", 1);\nfn g() -> i64 { 3 }\n",
+        &[
+            ("proc f() { let t = T; vec.drop(t); }", "E2050", "the constant `T` belongs to the program: it can only be lent"),
+            ("proc f() { vec.drop(vec.push(T, 4)); }", "E2050", "to own such a value, make a copy"),
+            ("proc f() { Str.drop(S); }", "E2050", "the constant `S` belongs"),
+            ("fn f() -> Str { S }", "E2050", "the constant `S` belongs"),
+            ("proc f() { Str.drop(H.name); }", "E2050", ""),
+            ("proc f() { let s = W[0]; Str.drop(s); }", "E2050", ""),
+            ("proc f() { match H { p(name, n) => Str.drop(name) } }", "E2505", "borrowed variable `name`"),
+            ("proc f(b: Bool) { let s = if b { S } else { \"\" }; Str.drop(s); }", "E2050", "the constant `S` belongs"),
+            ("fn f() -> P { P.p(S, 1) }", "E2050", "the constant `S` belongs"),
+            ("const U: vec.Table(Str, _) = [S];", "E2050", "the constant `S` belongs"),
+            ("fn f() -> i64 { T[2] }", "E2035", "2 < vec.len(i64, T)"),
+            ("fn f(i: i64) -> i64 where 0 <= i { T[i] }", "E2035", "vec.len(i64, T) == 2"),
+            ("fn f() -> i64 { T() }", "E1007", "`T` is not a function: expected `T`, found `T()`"),
+            ("fn f() -> i64 { H.size }", "E2053", "`P` has no field `size`"),
+            ("fn f() -> i64 { T.len() }", "E1007", "there are no methods"),
+            ("const U: vec.Table(i64, 3) = [1, 2];", "E0127", "expected 3 elements in the list, as its type says, found 2"),
+            ("const U: vec.Vec(i64) = [1, 2];", "E0127", "expected the type `vec.Table(T, 2)` for a list of 2 elements"),
+            ("const U: vec.Table(i64, _) = [1, g()];", "E0127", "found a call of `g`"),
+            ("const U: i64 = if 1 < 2 { 3 } else { 4 };", "E0127", "found a choice"),
+            ("const U: i64 = T[0];", "E0127", "found a part of another value"),
+            ("const U: i64 = U + 1;", "E0127", "found the constant itself"),
+            ("const U: i64 = \"a\";", "E2002", ""),
+            ("const U: vec.Table(i64, _) = [1, \"a\"];", "E2002", "actual: Str"),
+            ("const T: i64 = 3;", "E1003", "`T` which is already declared"),
+            ("const U = 3;", "E0100", "hint: `const LIMIT: i64 = 100;`, with its type"),
+            ("const U: i64 = 3", "E0100", "hint: a `;` ends the value of a constant"),
+            ("proc f() { const x: i64 = 3; print(x); }", "E0100", "a variable never changes"),
+        ],
+    );
+}
+
+/// A constant never changes what a function with a variable of that name means.
+#[test]
+fn a_variable_hides_a_constant() {
+    prints(
+        "type Server { server(host: i64, port: i64) }\nconst server.port: i64 = 8080;\nfn port_of(server: Server) -> i64 { server.port }\n\
+         proc main() { print_line(port_of(Server.server(1, 1234))); }\n",
+        "1234\n",
+    );
+    for name in ["hidden_constants", "hidden_constants_in_procs", "hidden_constants_in_rounds"] {
+        let read = |end: &str| std::fs::read_to_string(root().join(format!("crates/cli/tests/programs/{name}.{end}"))).expect("read");
+        prints(&read("vow"), read("expected").strip_suffix("main: 0\n").expect("the last line"));
+    }
+    // The constant comes from another file, and a new one there changes nothing.
+    let dir = TempDir::new("short");
+    let (config, main) = (dir.path("config.vow"), dir.path("main.vow"));
+    std::fs::write(
+        &main,
+        "import \"config.vow\";\ntype S { s(port: i64) }\nproc main() { let server = S.s(config.first); print_line(server.port); }\n",
+    )
+    .expect("write");
+    for more in ["", "const server.port: i64 = 8080;\n", "const server: i64 = 1;\n"] {
+        std::fs::write(&config, format!("const config.first: i64 = 7;\n{more}")).expect("write");
+        let run = vow(&["run", s(&main), "--no-cache"]);
+        assert_eq!((run.status, &*run.stdout), (Some(0), "7\n"), "{more}{}", run.stderr);
+    }
+    wrong(
+        "type S { s(port: i64) }\nconst server.port: i64 = 8080;\nconst server.name: i64 = 1;\nconst port: S = S.s(1);\n",
+        &[
+            // It is the variable, whatever its type has.
+            ("fn f(server: S) -> i64 { server.name }", "E2053", "`S` has no field `name`"),
+            ("fn f(server: i64) -> i64 { server.port }", "E2052", ""),
+            // Two constants of which one would hide the other.
+            ("const server.port.port: i64 = 2;", "E1003", "`server.port.port`"),
+        ],
+    );
+    // The same with a constant in front.
+    prints(
+        "type S { s(port: i64) }\nconst server: S = S.s(1);\nconst server.port: i64 = 2;\nproc main() { print_line(server.port); }\n",
+        "1\n",
+    );
+    // A call is one of the function.
+    prints(
+        "import \"std/vec.vow\";\nproc main() { let v = vec.push(vec.new(i64), 5); let n = { let vec = 3; vec.len(v) + vec }; vec.drop(v); print_line(n); }\n",
+        "4\n",
+    );
+}
+
+/// The name of a constant in a pattern was a new variable, which matches everything.
+#[test]
+fn a_constant_is_no_pattern() {
+    let before =
+        "const NOT_FOUND: i64 = 404;\nconst red: i64 = 1;\nconst c.LIM: i64 = 3;\nconst WORD: Str = \"w\";\ntype P { p(x: i64, y: i64) }\n\
+                  type C { red, green }\ntype T { a(c: C), b }\n";
+    let text = |name: &str| format!("found the constant `{name}`\n");
+    let (n, r, l, w, later) = (text("NOT_FOUND"), text("red"), text("c.LIM"), text("WORD"), text("LATER"));
+    wrong(
+        before,
+        &[
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, NOT_FOUND => 2 } }", "E0128", &n),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, NOT_FOUND => NOT_FOUND } }", "E0128", &n),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, NOT_FOUND => 2, _ => 3 } }", "E0128", &n),
+            (
+                "fn f(c: i64) -> i64 { match c { NOT_FOUND => 1, _ => 2 } }",
+                "E0128",
+                "hint: write its value in the pattern, or test `x == NOT_FOUND`",
+            ),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, c.LIM => 2, _ => 3 } }", "E0128", &l),
+            ("fn f(s: Str) -> i64 { match ref s { \"a\" => 1, WORD => 2 } }", "E0128", &w),
+            ("fn f(q: P) -> i64 { match q { p(NOT_FOUND, y) => y } }", "E0128", &n),
+            ("fn f(q: P) -> i64 { match q { p(NOT_FOUND, 3) => 1, _ => 2 } }", "E0128", &n),
+            ("fn f(q: P) -> i64 { let p(NOT_FOUND, y) = q; y }", "E0128", &n),
+            ("fn f(q: P) -> i64 { match q { p(0, y) => y, NOT_FOUND => 2 } }", "E0128", &n),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, red => 2 } }", "E0128", &r),
+            ("fn f(c: i64) -> i64 { match c { LATER => 1, _ => 2 } }\nconst LATER: i64 = 3;", "E0128", &later),
+        ],
+    );
+    // A constructor with the name of a constant, and names that say themselves that they are new.
+    let names = "fn f(x: C) -> i64 { match x { red => 1, green => 2 } }\nfn g(t: T) -> i64 { match t { a(red()) => 1, a(green()) => 2, b => 3 } }\n\
+                 fn h(NOT_FOUND: i64) -> i64 { let red = NOT_FOUND + 1; red }\n";
+    assert_eq!(errors(&format!("{before}{names}")), []);
+}
+
+/// A match on a constant knew that only for a variable or a field: the last arm had no value.
+#[test]
+fn a_match_on_a_constant() {
+    prints(
+        r#"type P { p(x: i64, y: i64) }
+type S : Own { s(name: Str, n: i64), none } derive (free, clone)
+type C { red, green, blue }
+const LIM: i64 = 5;
+const NAME: Str = "vow";
+const O: P = P.p(1, 2);
+const W: S = S.s("w", 3);
+const RED: C = C.blue;
+const k.LIM: i64 = 7;
+fn a() -> i64 { match LIM { 0 => 1, n => n + 1 } }
+fn b() -> i64 { match NAME { "a" => 1, s => Str.len(s) } }
+fn c() -> i64 { match O { p(0, y) => y, o => o.x + o.y } }
+fn d() -> i64 { match W { s(t, 0) => 0, w => match w { s(t, n) => Str.len(t) + n, none => 9 } } }
+fn e() -> i64 { match RED { red => 1, other => match other { blue => 7, _ => 8 } } }
+fn f() -> i64 { match k.LIM { 0 => 1, n => n + 1 } }
+fn g() -> i64 { match W { none => 0, w => match w { s(t, n) => Str.len(t) + n, none => 9 } } }
+fn h(LIM: i64) -> i64 { match LIM { 0 => 1, n => n + 1 } }
+proc main() { print_line($"{a()} {b()} {c()} {d()} {e()} {f()} {g()} {h(1)}"); }
+"#,
+        "6 3 3 4 7 8 4 2\n",
+    );
+}
+
+/// What `vow check` accepts as the value of a constant is one that the program file can hold.
+#[test]
+fn what_a_table_can_hold() {
+    prints(
+        r#"import "std/vec.vow";
+import "std/float.vow";
+type C { red, green } derive (eq, show)
+type R { r(ok: Bool, x: f64) }
+const LESS: vec.Table(Bool, _) = [0.1 <. 0.2, 0.2 <=. 0.1, 0.5 ==. 0.5, 1.0 >. 2.0, 1 < 2, 3 in 1..5, 2 == 3, "a" == "a", !(1 < 2)];
+const REAL: vec.Table(f64, _) = [0.5 *. 3.0, 1.0 +. 0.25, 1.0 /. 4.0, 1.0 -. 3.0, -1.5];
+const HALF: f64 = 1.0 /. 2.0;
+const RS: vec.Table(R, _) = [R.r(HALF <. 1.0, HALF *. HALF), R.r(true && "a" == "b", 0.0 -. HALF)];
+const NS: vec.Table(i64, _) = [i64.div(7, 2), 2 * 3 + 1, i64.shl(1, 3)];
+proc main() {
+  for b in LESS { print_line(b); }
+  for x in REAL { print_line(x); }
+  for q in RS { print_line($"{q.ok} {q.x}"); }
+  for n in NS { print_line(n); }
+}
+"#,
+        "true\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\n1.5\n1.25\n0.25\n-2.0\n-1.5\ntrue 0.25\nfalse -0.5\n3\n7\n8\n",
+    );
+    wrong(
+        "import \"std/vec.vow\";\ntype C { red, green } derive (eq)\n",
+        &[("const T: vec.Table(Bool, _) = [C.red == C.green];", "E1105", "`C.eq`"), ("const B: Bool = C.red == C.red;", "E1105", "`C.eq`")],
+    );
+}
+
+/// The advice was the arm that is there.
+#[test]
+fn a_last_arm_beside_a_nested_pattern() {
+    wrong(
+        "type E : Own { a(s: Str), b(n: i64), c(t: Str) } derive (free)\ntype W : Own { w(e: E, n: i64) } derive (free)\n",
+        &[
+            (
+                "fn g(x: W) -> i64 { match x { w(b(n), 0) => n, other => { W.free(other); 2 } } }",
+                "E2081",
+                "write an arm for `a`, `c`; `other => ..` cannot stand for them beside a nested pattern",
+            ),
+            ("fn g(e: E) -> i64 { match e { b(n) => n, _ => 2 } }", "E2081", "or `other => ..`"),
+        ],
     );
 }
 

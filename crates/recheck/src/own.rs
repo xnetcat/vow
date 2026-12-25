@@ -489,6 +489,9 @@ impl<'g, 'a> Owner<'g, 'a> {
                         }
                         _ => return Ok(None),
                     }
+                } else if matches!(g.kind, Kind::Fn { constant: true, .. }) && args.is_empty() {
+                    // A part of the program: nobody owns it, so nothing can consume it.
+                    (Uses::default(), Anchors::new())
                 } else if g.lends.is_some() {
                     let called = self.call(t)?;
                     match called.part {

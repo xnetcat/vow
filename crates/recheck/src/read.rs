@@ -22,6 +22,8 @@ pub(crate) enum Expr<'s> {
     Own,
     Auto,
     Call(Box<Expr<'s>>, Vec<Expr<'s>>),
+    /// `name = value`, an argument of a call (3.7).
+    Named(&'s str, Box<Expr<'s>>),
     /// A field of what is no name.
     Field(Box<Expr<'s>>, &'s str),
     At(Box<Expr<'s>>, Box<Expr<'s>>),
@@ -128,12 +130,21 @@ pub(crate) enum Sort {
     Own,
 }
 
+/// The value of a constant (3.7).
+#[derive(Clone, Debug)]
+pub(crate) enum Value<'s> {
+    One(Expr<'s>),
+    /// `[a, b]`
+    Table(Vec<Expr<'s>>),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Says<'s> {
     Function(Function<'s>),
     Data { params: Vec<Param<'s>>, sort: Sort, ctors: Vec<(&'s str, Vec<Param<'s>>)> },
     BuiltinType { params: Vec<Param<'s>>, sort: Sort },
     Axiom(Expr<'s>),
+    Constant { ty: Expr<'s>, value: Value<'s> },
     Service { params: Vec<Param<'s>>, ops: Vec<Operation<'s>> },
 }
 
@@ -471,7 +482,7 @@ impl<'s> Reader<'s> {
 
     /// After a declaration that starts at `from` and is not understood, to the next that follows an end.
     fn next_declaration(&mut self, from: usize) {
-        const FIRST: [&str; 10] = ["fn", "proc", "type", "axiom", "builtin", "extern", "export", "import", "service", "rec"];
+        const FIRST: [&str; 11] = ["fn", "proc", "type", "const", "axiom", "builtin", "extern", "export", "import", "service", "rec"];
         self.at = from;
         let mut depth = 0i32;
         while *self.peek() != Tok::End {
@@ -528,6 +539,26 @@ impl<'s> Reader<'s> {
                 let params = self.params_if_any()?;
                 self.need("{")?;
                 (name, Says::Service { params, ops: self.list("}", Self::operation)? })
+            }
+            "const" => {
+                let name = self.named()?;
+                self.need(":")?;
+                let mut ty = self.expr()?;
+                self.need("=")?;
+                let value = if self.sign("[") {
+                    // The elements stand beside each other, so each can be as long as a whole statement.
+                    let links = self.links;
+                    let elements = self.list("]", |r| {
+                        r.links = links;
+                        r.expr()
+                    })?;
+                    counted(&mut ty, elements.len());
+                    Value::Table(elements)
+                } else {
+                    Value::One(self.expr()?)
+                };
+                self.need(";")?;
+                (name, Says::Constant { ty, value })
             }
             "axiom" => {
                 let name = self.named()?;
@@ -891,7 +922,7 @@ impl<'s> Reader<'s> {
         loop {
             self.link()?;
             if self.sign("(") {
-                let args = self.list(")", Self::expr)?;
+                let args = self.list(")", Self::argument)?;
                 e = Expr::Call(Box::new(e), args);
             } else if self.sign("[") {
                 let i = self.expr()?;
@@ -913,6 +944,16 @@ impl<'s> Reader<'s> {
                 return Ok(e);
             }
         }
+    }
+
+    /// `value` or `name = value`
+    fn argument(&mut self) -> R<Expr<'s>> {
+        if !matches!(self.peek(), Tok::Word(_)) || !self.sign_after("=") {
+            return self.expr();
+        }
+        let name = self.identifier()?;
+        self.at += 1;
+        Ok(Expr::Named(name, Box::new(self.expr()?)))
     }
 
     fn primary(&mut self) -> R<Expr<'s>> {
@@ -1056,6 +1097,19 @@ impl<'s> Reader<'s> {
     }
 }
 
+/// `n` for the `_` in `vec.Table(T, _)`, the type of a list of `n` elements (3.7).
+fn counted(ty: &mut Expr, n: usize) {
+    let Expr::Call(f, args) = ty else { return };
+    let ([_, count], true) = (args.as_mut_slice(), matches!(&**f, Expr::Name(p) if p.as_slice() == ["vec", "Table"])) else { return };
+    let count = match count {
+        Expr::Named(_, e) => &mut **e,
+        e => e,
+    };
+    if matches!(count, Expr::Name(p) if p.as_slice() == ["_"]) {
+        *count = Expr::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    }
+}
+
 /// Gives `f` each name with its fields that is in `e`.
 pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
     let params = |ps: &[Param], f: &mut dyn FnMut(&[&str])| ps.iter().for_each(|p| names(&p.ty, f));
@@ -1066,7 +1120,7 @@ pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
             names(g, f);
             args.iter().for_each(|a| names(a, f));
         }
-        Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) => names(a, f),
+        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) => names(a, f),
         Expr::At(a, b) | Expr::Two(_, a, b) => {
             names(a, f);
             names(b, f);

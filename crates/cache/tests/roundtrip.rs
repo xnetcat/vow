@@ -145,6 +145,7 @@ fn every_decl_and_term_shape_by_hand() {
             ret: t.clone(),
             body: t.clone(),
             export,
+            constant: name == "constant",
             decreases,
             span: BASE,
             lends: None,
@@ -175,6 +176,7 @@ fn every_decl_and_term_shape_by_hand() {
         lending("l", vec![3]),
         f(FnKind::Total, "g", true, Some(t.clone())),
         f(FnKind::Total, "h", false, Some(mk(Term::Var { idx: 0, span: sp(400) }))),
+        f(FnKind::Total, "constant", false, None),
         f(FnKind::Proc, "p", true, None),
         Decl::Fn(FnDecl {
             kind: FnKind::Proc,
@@ -183,6 +185,7 @@ fn every_decl_and_term_shape_by_hand() {
             ret: t.clone(),
             body: t.clone(),
             export: false,
+            constant: false,
             decreases: None,
             span: BASE,
             lends: None,
@@ -365,7 +368,8 @@ impl Rng {
         let ret = self.term(4);
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
-        FnDecl { kind, name, params, ret, body: self.term(6), export, decreases, span: BASE, lends: None }
+        let constant = self.below(2) == 0;
+        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, decreases, span: BASE, lends: None }
     }
 
     fn decl(&mut self) -> Decl {
@@ -471,6 +475,7 @@ fn deep_fn(n: usize) -> Decl {
         ret: i64t,
         body: deep(n),
         export: false,
+        constant: false,
         decreases: None,
         span: BASE,
         lends: None,

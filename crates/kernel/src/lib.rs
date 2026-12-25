@@ -226,7 +226,13 @@ impl vow_linear::Signatures for Sigs<'_> {
             return self.current.lends.clone();
         }
         match self.env.globals.get(global)?.decl.as_deref()? {
-            Decl::Fn(f) if *f.name == *global => f.lends.clone(),
+            Decl::Fn(f) if *f.name == *global => {
+                if f.constant {
+                    Some(Vec::new())
+                } else {
+                    f.lends.clone()
+                }
+            }
             Decl::Extern(e) => e.lends.clone(),
             _ => None,
         }
@@ -708,6 +714,7 @@ impl Env {
         // What a try says that fails is not kept.
         ck.aside = self.ownership.as_ref().map(|_| Rc::default());
         ck.quiet = how.quiet;
+        ck.in_constant = f.constant;
         ck.again = how.again;
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());

@@ -67,7 +67,8 @@ pub trait Signatures {
         None
     }
 
-    /// For a function `-> ref T`: the positions of the `ref` parameters that its result is a part of.
+    /// For a function `-> ref T`: the positions of the `ref` parameters that its result is a part of. For a constant,
+    /// which is a part of the program: none.
     fn lends(&self, _global: &str) -> Option<Vec<u32>> {
         None
     }
@@ -1049,7 +1050,8 @@ impl<'a> Checker<'a> {
                 }
                 _ => None,
             },
-            Term::App { .. } => {
+            // Without arguments: a constructor without fields, or a constant.
+            Term::Global { .. } | Term::App { .. } => {
                 let (head, args) = spine(t);
                 let Term::Global { name, .. } = head else { return None };
                 let params = self.sigs.params(name).filter(|ps| ps.len() == args.len())?;
@@ -1058,11 +1060,6 @@ impl<'a> Checker<'a> {
                     None => self.sigs.lends(name).map(|_| Step::Call),
                 }
             }
-            // A constructor without fields.
-            Term::Global { name, .. } => match self.sigs.params(name) {
-                Some(params) if params.is_empty() => Some(Step::Ctor(self.sigs.built(name)?, params)),
-                _ => None,
-            },
             _ => None,
         }
     }

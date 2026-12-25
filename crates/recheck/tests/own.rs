@@ -741,3 +741,28 @@ fn a_function_that_borrows_is_not_in_what_a_call_returns() {
     let cases: Vec<(&str, String)> = cases.iter().map(|(c, s)| (*c, format!("{decls} {s}"))).collect();
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }
+
+/// A constant is a place that nobody owns (3.7, 7.3).
+#[test]
+fn constants_are_only_lent() {
+    const HEAD: &str = "type L : Own { l(name: Str, n: i64) }\nconst S: Str = \"s\";\nconst W: L = L.l(\"w\", 3);\nconst N: i64 = 3;\n\
+                        const T: vec.Table(i64, _) = [2, 3];\nconst V: vec.Table(Str, _) = [\"a\", \"b\"];\nfn size(ref s: Str) -> i64 { Str.len(s) }\n";
+    let cases = [
+        ("ok", "fn f() -> i64 { T[1] + vec.len(T) + size(S) + size(W.name) + size(V[1]) + N }"),
+        ("ok", "fn f() -> i64 { match W { l(name, n) => size(name) + n } }"),
+        ("ok", "fn f() -> i64 { size(S) + size(S) }"),
+        ("ok", "proc f() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { if i < 2 { continue(i + size(S) + 1) } else { break(i) } } }"),
+        ("ok", "proc g(ref s: Str) -> i64 { size(s) }\nproc f() -> i64 { par let a = g(S), b = g(S); a + b }"),
+        // With a name, in a view, as the end of one, and as a result.
+        ("ok", "fn f() -> i64 { let x = S; let y = x; let w = W; size(x) + size(y) + size(w.name) }"),
+        ("ok", "fn f(ref l: L, b: Bool) -> ref Str { if b { l.name } else { S } }"),
+        ("ok", "fn f(l: L, b: Bool) -> i64 { let x = if b { W } else { l }; let n = x.n; let l(name, m) = l; Str.drop(name); n }"),
+        ("E4100", "fn f(l: L, b: Bool) -> i64 { let x = if b { W } else { l }; let l(name, m) = l; Str.drop(name); x.n }"),
+        ("E4103", "fn f() -> Str { let x = S; x }"),
+        ("E4103", "fn f() -> i64 { let x = W; match x { l(name, n) => { Str.drop(name); n } } }"),
+        // What is around it keeps its rules.
+        ("E4101", "fn f(s: Str) -> i64 { size(S) + size(s) }"),
+    ];
+    let texts: Vec<(&str, String)> = cases.iter().map(|(code, src)| (*code, format!("{HEAD}{src}"))).collect();
+    all(&texts.iter().map(|(code, src)| (*code, src.as_str())).collect::<Vec<_>>());
+}

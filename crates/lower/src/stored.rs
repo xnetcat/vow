@@ -148,6 +148,7 @@ impl Lowerer<'_> {
             ret: e.ret.clone(),
             body: e.ret.clone(),
             export: false,
+            constant: false,
             decreases: None,
             span: e.span,
             lends: None,

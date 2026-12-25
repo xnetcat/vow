@@ -18,7 +18,7 @@ use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
 use crate::own::type_of;
 use crate::read::{Binder, Expr};
-use crate::statement::{at_variable, found, is_refinement, same_mult, Look, Means, Written, MOST_LAYERS};
+use crate::statement::{arguments, at_variable, found, is_refinement, same_mult, Look, Means, Path, Written, MOST_LAYERS};
 use crate::{decl_terms, Core, FUEL};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,7 +130,10 @@ where
         }
         learn(&mut core, &mut seen, self.declared, t);
         if let Some(e) = e {
-            crate::read::names(e, &mut |path| learn(&mut core, &mut seen, self.declared, &global(&path.join("."))));
+            // A constant can be in front of its fields.
+            let mut each =
+                |path: &[&str]| (1..=path.len()).for_each(|n| learn(&mut core, &mut seen, self.declared, &global(&path[..n].join("."))));
+            crate::read::names(e, &mut each);
         }
         drop(core);
         let core = known.borrow();
@@ -298,7 +301,7 @@ where
                 let of = self.term(m, ctx, of)?;
                 field_term(m, ctx, of, name)
             }
-            Expr::At(..) | Expr::Match { .. } => hole(),
+            Expr::Named(..) | Expr::At(..) | Expr::Match { .. } => hole(),
         })
     }
 
@@ -342,22 +345,38 @@ where
     }
 
     fn name_term(&mut self, m: &Machine, ctx: &mut Ctx, path: &'p [&'s str]) -> Option<TermRef> {
-        let at = if path[0] == "_" { None } else { self.names.iter().rposition(|(n, _)| *n == path[0]) };
-        match at.map(|i| self.names[i].1.clone()) {
-            Some(Means::Variable(level)) if path.len() == 1 || self.has_field(level, path[1]) => {
+        let fields = |of: TermRef, ctx: &mut Ctx, after: usize| path[after..].iter().fold(of, |of, name| field_term(m, ctx, of, name));
+        let what = match path {
+            ["_"] | [SPECIAL_EQ] | [SPECIAL_REFL] | [SPECIAL_EQ, "elim"] => return Some(hole()),
+            [name] => match self.names.iter().rev().find(|(n, _)| n == name) {
+                Some((_, Means::Variable(level))) => Path::Variable(*level),
+                Some((_, Means::Given(e, scope))) => Path::Given(e, *scope),
+                None => Path::Global,
+            },
+            _ => match self.means(path) {
+                (what, None) => what,
+                // It depends on what the file imports.
+                (_, Some(_)) => return Some(hole()),
+            },
+        };
+        match what {
+            // What has no such field was not checked.
+            Path::Variable(level) if path.len() > 1 && !self.has_field(level, path[1]) => None,
+            Path::Constant(n) if !self.constant_has_field(&path[..n].join("."), path[n]) => None,
+            Path::Variable(level) => {
                 let v = u32::try_from(self.depth - 1 - level).map_or_else(|_| hole(), var);
-                Some(path[1..].iter().fold(v, |of, name| field_term(m, ctx, of, name)))
+                Some(fields(v, ctx, 1))
             }
-            Some(Means::Given(e, scope)) => {
+            Path::Given(e, scope) => {
                 let hidden = self.names.split_off(scope);
                 let t = self.term(m, ctx, e);
                 self.names.extend(hidden);
-                Some(path[1..].iter().fold(t?, |of, name| field_term(m, ctx, of, name)))
+                Some(fields(t?, ctx, 1))
             }
-            _ => match path {
+            Path::Constant(n) => Some(fields(global(&path[..n].join(".")), ctx, n)),
+            Path::Global => match path {
                 ["true"] => Some(boolean(true)),
                 ["false"] => Some(boolean(false)),
-                [SPECIAL_EQ] | [SPECIAL_REFL] | [SPECIAL_EQ, "elim"] => Some(hole()),
                 _ => {
                     let name = path.join(".");
                     if m.g.contains_key(name.as_str()) {
@@ -377,7 +396,8 @@ where
             lists.push(args);
             head = f;
         }
-        let given: Vec<&'p Expr<'s>> = lists.iter().rev().flat_map(|l| l.iter()).collect();
+        lists.reverse();
+        let (names, given) = arguments(&lists);
         let is_eq = matches!(head, Expr::Name(p) if p.as_slice() == [SPECIAL_EQ]);
         if let (true, [ty, a, b]) = (is_eq, given.as_slice()) {
             let (ty, lhs, rhs) = (self.term(m, ctx, ty)?, self.term(m, ctx, a)?, self.term(m, ctx, b)?);
@@ -402,6 +422,9 @@ where
         }
         if let Term::Global { name, .. } = &*f {
             let (first, facts) = self.left_out(name, lists.len(), args.len());
+            if !self.fit(&names, name, first) {
+                return None;
+            }
             let mut ty = m.g.get(name).map_or_else(hole, |g| g.ty.clone());
             for i in 0..first + args.len() {
                 let Term::Pi { dom, cod, .. } = &*ty.clone() else { break };

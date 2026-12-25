@@ -150,6 +150,11 @@ pub const FIELD_TWICE: &str = "E0122";
 pub const NO_BOUND: &str = "E0123";
 pub const FOR_CONTINUE: &str = "E0124";
 pub const FOR_OVER: &str = "E0125";
+/// `f(count = 3)` where the parameter at that place has another name, or none.
+pub const ARGUMENT_NAME: &str = "E0126";
+pub const CONST_VALUE: &str = "E0127";
+/// A pattern would give the name of a constant to whatever value is there.
+pub const CONST_PATTERN: &str = "E0128";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -218,4 +223,7 @@ pub const ALL: &[(&str, &str)] = &[
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
     (LENDS, "`-> ref T` on what has no `ref` parameter, on an `export`, an `extern` or an operation of a service, or `ref(a)` with an `a` that is no `ref` parameter"),
+    (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
+    (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
+    (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
 ];

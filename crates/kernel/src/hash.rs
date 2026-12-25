@@ -220,7 +220,7 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
     ser_term(&f.ret, b);
     put_lends(b, &f.lends);
     ser_term(&f.body, b);
-    b.push(u8::from(f.export));
+    b.push(u8::from(f.export) | u8::from(f.constant) << 1);
     put_opt(b, f.decreases.as_deref());
 }
 

@@ -5,7 +5,7 @@
     python3 ci/trusted.py --update   writes the right numbers
 
 Lines are those of Rust without blank lines, comment lines and test modules. Files of the kernel that only search for
-proofs or write messages are counted apart (`SEARCH`).
+proofs or write messages are counted apart (`SEARCH`), and so are those that only write out short forms (`FORMS`).
 """
 import re
 import sys
@@ -21,6 +21,16 @@ SEARCH = {
     "closure.rs": "which terms are equal and why, for `search.rs` alone",
     "build.rs": "puts the terms of proofs together, for `search.rs` and `closure.rs`",
     "suggest.rs": "values and lemmas for the message when a proof fails; what it finds can only end a search sooner",
+}
+
+# Files that write a short form out as the term it stands for, before anything is checked. The kernel then checks that term
+# like a written one, and so does the second checker, so a mistake here lets no false proof through. It can make a program
+# mean something else, such as `x with { .. }` that copies the wrong field of the same type, and neither checker notices.
+# `refine.rs` and `short.rs` do not belong here: they put finished terms together and compare types themselves, and if they
+# leave out such a comparison, only the second checker finds it.
+FORMS = {
+    "rest.rs": "the last arm `other => ..` and `match ref x`, as arms for each constructor",
+    "update.rs": "`x with { f = e }`, as a `match` that builds the value again",
 }
 
 # Files of `crates/recheck/src` that check ownership a second time.
@@ -71,23 +81,24 @@ def main():
     axioms = declared("axiom")
     types = [line for _, line in declared("builtin type")]
     builtins = declared("builtin")
-    apart = {"kernel": SEARCH, "recheck": OWNERSHIP}
+    apart = {"kernel": {**SEARCH, **FORMS}, "recheck": OWNERSHIP}
     for crate, names in apart.items():
         for name in names:
             if not (ROOT / "crates" / crate / "src" / name).is_file():
                 sys.exit(f"there is no crates/{crate}/src/{name}")
     sizes = {crate: f"{lines(crate, without=apart.get(crate, ())):,}" for crate in ("kernel", "recheck", "arith", "linear")}
-    search = f"{lines('kernel', only=SEARCH):,}"
+    search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {ownership} in the second checker for ownership")
+    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
         + [(r"(\| the search for proofs[^|]*\| )[\d,]+( lines)", search)]
+        + [(r"(\| what writes out [^|]*\| )[\d,]+( lines)", forms)]
         + [(r"(\| the second ownership checker[^|]*\| )[\d,]+( lines)", ownership)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
@@ -97,6 +108,7 @@ def main():
             for part, crate in (("The checker", "kernel"), ("The second checker", "recheck"), ("The arithmetic solver", "arith"), ("The ownership checker", "linear"))
         ]
         + [(r"(<tr><th scope=\"row\">The search for proofs</th><td>)[\d,]+( lines)", search)]
+        + [(r"(<tr><th scope=\"row\">Short forms</th><td>)[\d,]+( lines)", forms)]
         + [(r"(<tr><th scope=\"row\">The second ownership checker</th><td>)[\d,]+( lines)", ownership)]
         + [(r"(<tr><th scope=\"row\">Laws of [^<]*</th><td>)\d+( axioms)", str(len(axioms)))],
     }

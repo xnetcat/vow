@@ -270,6 +270,203 @@ fn types_and_services() {
     ]);
 }
 
+/// Proofs know the value of a constant, so it belongs to its statement (3.7).
+#[test]
+fn constants() {
+    pairs(&[
+        (
+            "const LIMIT: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+            &[
+                // Both checkers would prove `i < 4096` from `i < LIMIT`, whatever the file says.
+                "const LIMIT: i64 = 4 * 1025;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: i64 = 4 + 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: Bool = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "fn LIMIT() -> i64 { 4 * 1024 }\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: i64 = [4096];\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "const LIMIT: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..4096 { i }",
+                "const LIMIT: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..=LIMIT { i }",
+                "const LIMITS: i64 = 4 * 1024;\nfn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+                "fn f(i: i64) -> i64 where i in 0..LIMIT { i }",
+            ],
+        ),
+        ("fn limit() -> i64 { 4 }", &["const limit: i64 = 4;"]),
+        (
+            "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+             const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+            &[
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 6;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(5, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.5);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", 3);\nconst S: Str = \"s\";",
+                "type Month = i64 where self in 1..=12\ntype P { p(m: Month, on: Bool, x: f64) }\ntype L : Own { l(name: Str, n: i64) }\n\
+                 const MAY: Month = 5;\nconst A: P = P.p(MAY, 1 < 2 && !false, 0.5 *. 3.0);\nconst B: L = L.l(\"b\", -3);\nconst S: Str = \"t\";",
+            ],
+        ),
+    ]);
+}
+
+/// `_` is the number of elements, and each element is compared.
+#[test]
+fn tables() {
+    pairs(&[
+        (
+            "const T: vec.Table(i64, _) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+            &[
+                // The kernel checked a table of three for `_`.
+                "const T: vec.Table(i64, _) = [2, 3];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [2, 3, 5, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, 4) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, 3) = [2, 3];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(Bool, _) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Vec(i64) = [2, 3, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [3, 2, 5];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: vec.Table(i64, _) = [2, 3, 6];\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+                "const T: i64 = 3;\nfn f(i: i64) -> i64 where i in 0..vec.len(T) { i }",
+            ],
+        ),
+        ("const T: vec.Table(i64, 3) = [2, 3, 5];", &["const T: vec.Table(i64, 3) = [2, 3, 5, 7];", "const T: vec.Table(i64, 2) = [2, 3, 5];"]),
+        ("const T: vec.Table(i64, _) = [];", &["const T: vec.Table(i64, _) = [0];", "const T: vec.Table(i64, 1) = [];"]),
+        (
+            "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 1),];\n\
+             const U: vec.Table(M, _) = [1, 2];",
+            &[
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 2),];\n\
+                 const U: vec.Table(M, _) = [1, 2];",
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"c\", 2 + 1),];\n\
+                 const U: vec.Table(M, _) = [1, 2];",
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 1),];\n\
+                 const U: vec.Table(M, _) = [1, 3];",
+                "type M = i64 where self < 9\ntype L : Own { l(s: Str, m: M) }\nconst T: vec.Table(L, _) = [L.l(\"a\", 1), L.l(\"b\", 2 + 1),];\n\
+                 const U: vec.Table(i64, _) = [1, 2];",
+            ],
+        ),
+    ]);
+}
+
+/// What is long is not unread: the elements stand beside each other.
+#[test]
+fn a_long_table() {
+    let table = |last: &str| format!("const T: vec.Table(i64, _) = [{}{last}];", "1 + 2 * 3, ".repeat(9_999));
+    let (text, other) = (table("4"), table("5"));
+    pairs(&[(&text, &[&other])]);
+}
+
+/// 3.5: a function or a type comes before a variable, and a constant after it.
+#[test]
+fn a_variable_and_a_constant() {
+    const HEAD: &str =
+        "type S { s(port: i64, name: i64) }\nconst server.port: i64 = 80;\nconst K: S = S.s(1, 2);\nconst K2.of: S = S.s(1, 2);\n\
+                        fn q.port(n: i64) -> i64 { n }\n";
+    let of = |s: &str| format!("{HEAD}{s}");
+    let cases = [
+        // The same words with another variable, which decides what they mean.
+        (
+            "axiom a : (server: S) -> server.port < 9;",
+            vec!["axiom a : (other: S) -> server.port < 9;", "axiom a : (server: S) -> server.name < 9;"],
+        ),
+        (
+            "axiom a : (other: S) -> server.port < 9;",
+            vec!["axiom a : (server: S) -> server.port < 9;", "axiom a : (server: i64) -> server.port < 9;"],
+        ),
+        ("axiom a : (K: S) -> K.port < 9;", vec!["axiom a : (k: S) -> K.port < 9;"]),
+        (
+            "axiom a : (k: S) -> K.port < 9;",
+            vec!["axiom a : (K: S) -> K.port < 9;", "axiom a : (k: S) -> K.name < 9;", "axiom a : (k: S) -> k.port < 9;"],
+        ),
+        ("axiom a : (k: S) -> K2.of.port < 9;", vec!["axiom a : (k: S) -> K2.of.name < 9;", "axiom a : (k: S) -> K.port < 9;"]),
+        ("axiom a : (LIM: i64) -> LIM < 9;\nconst LIM: i64 = 3;", vec!["axiom a : (n: i64) -> LIM < 9;\nconst LIM: i64 = 3;"]),
+        ("axiom a : (q: S) -> q.port(1) < 9;", vec!["axiom a : (q: S) -> q.port < 9;"]),
+        // The binder of a function value and the name of a `let` hide a function with one word, too.
+        (
+            "fn len(n: i64) -> i64 { n }\naxiom a : (g: (n: i64) -> i64) -> Eq(i64, { let h = g; len(1) }, 1);",
+            vec!["fn len(n: i64) -> i64 { n }\naxiom a : (g: (n: i64) -> i64) -> Eq(i64, { let len = g; len(1) }, 1);"],
+        ),
+    ];
+    let texts: Vec<(String, Vec<String>)> = cases.iter().map(|(t, o)| (of(t), o.iter().map(|o| of(o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|(_, o)| o.iter().map(String::as_str).collect()).collect();
+    let all: Vec<(&str, &[&str])> = texts.iter().zip(&others).map(|((t, _), o)| (t.as_str(), o.as_slice())).collect();
+    pairs(&all);
+}
+
+/// A function `q.port` of another file is meant only where that file is imported, which is not read here.
+#[test]
+fn a_field_or_a_function_of_another_file() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("type S { s(port: i64) }\nfn q.port(n: i64) -> i64 { n }\nconst u.port: i64 = 3;", false);
+        c.add("fn f(q: S) -> i64 where q.port(1) < 9 { 1 }\nfn g(u: S) -> i64 where u.port < 9 { 1 }\nfn h(r: S) -> i64 where q.port(1) < 9 { 1 }", false);
+        assert_eq!(c.against(&c.texts), ["unread `f`: whether `q.port` is a field"]);
+        // It is none of both.
+        let mut texts = c.texts.clone();
+        *texts.last_mut().expect("one") =
+            texts.last().expect("one").replace("q: S) -> i64 where q.port(1)", "q: S) -> i64 where q.port(2)");
+        assert!(c.against(&texts).iter().any(|d| d.starts_with("E4109") && d.contains("`f`")));
+    });
+}
+
+/// 3.7: a name is that of the parameter at its place, and moves nothing.
+#[test]
+fn names_of_arguments() {
+    pairs(&[
+        (
+            "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(from = n, take = 1) < n;",
+            &[
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(take = n, from = 1) < n;",
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(from = 1, take = n) < n;",
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(n, tale = 1) < n;",
+                "fn sub(from: i64, take: i64) -> i64 { from - take }\naxiom a : (n: i64) -> sub(n, take = 2) < n;",
+            ],
+        ),
+        (
+            "type P { p(x: i64, y: i64) }\nfn low(ghost T: Own, ref v: vec.Vec(T), at: i64) -> i64 where at in 0..vec.len(v) { at }\n\
+             axiom a : (ref v: vec.Vec(i64), ghost h: 3 < vec.len(v)) -> low(v = v, at = 3) < P.p(x = 1, y = 2).x;",
+            &[
+                "type P { p(x: i64, y: i64) }\nfn low(ghost T: Own, ref v: vec.Vec(T), at: i64) -> i64 where at in 0..vec.len(v) { at }\n\
+                 axiom a : (ref v: vec.Vec(i64), ghost h: 3 < vec.len(v)) -> low(T = v, at = 3) < P.p(x = 1, y = 2).x;",
+                "type P { p(x: i64, y: i64) }\nfn low(ghost T: Own, ref v: vec.Vec(T), at: i64) -> i64 where at in 0..vec.len(v) { at }\n\
+                 axiom a : (ref v: vec.Vec(i64), ghost h: 3 < vec.len(v)) -> low(v = v, at = 3) < P.p(y = 1, x = 2).x;",
+            ],
+        ),
+        // Nothing of the value before the `with` is left, so only its type says what it is.
+        (
+            "type P { p(x: i64, y: i64) }\ntype L { l(from: P, n: i64) }\nconst K: L = L.l(P.p(1, 2), 3);\naxiom a : (K.from with { x = 5, y = 6 }).x < 9;",
+            &["type P { p(x: i64, y: i64) }\ntype L { l(from: P, n: i64) }\nconst K: L = L.l(P.p(1, 2), 3);\naxiom a : (K.n with { x = 5, y = 6 }).x < 9;",
+              "type P { p(x: i64, y: i64) }\ntype L { l(from: P, n: i64) }\nconst K: L = L.l(P.p(1, 2), 3);\naxiom a : (K.to with { x = 5, y = 6 }).x < 9;"],
+        ),
+        // Of a type, and in one that is computed.
+        (
+            "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+             fn f(r: Row(n = 3), g: Op(b = true)) -> i64 { g(1) }",
+            &[
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(n = 4), g: Op(b = true)) -> i64 { g(1) }",
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(m = 3), g: Op(b = true)) -> i64 { g(1) }",
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(n = 3), g: Op(c = true)) -> i64 { g(1) }",
+                "type Row(n: i64) { row(ok: Bool) }\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+                 fn f(r: Row(n = 3), g: Op(b = false)) -> i64 { g(1) }",
+            ],
+        ),
+        // A constant decides what a type is.
+        (
+            "const FAST: Bool = 1 < 2;\ntype C { c(on: Bool) }\nconst K: C = C.c(true);\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+             fn f(g: Op(FAST), h: Op(K.on)) -> i64 { g(1) + h(2) }",
+            &["const FAST: Bool = 1 < 2;\ntype C { c(on: Bool) }\nconst K: C = C.c(true);\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+               fn f(g: Op(!FAST), h: Op(K.on)) -> i64 { g(1) + h(2) }",
+              "const FAST: Bool = 1 < 2;\ntype C { c(on: Bool) }\nconst K: C = C.c(true);\nfn Op(b: Bool) -> Type { if b { (x: i64) -> i64 } else { i64 } }\n\
+               fn f(g: Op(FAST), h: Op(!K.on)) -> i64 { g(1) + h(2) }"],
+        ),
+    ]);
+}
+
 #[test]
 fn a_form_that_it_does_not_know_is_reported() {
     let mut s = Statements::default();
@@ -444,6 +641,15 @@ fn a3(l: Line, f: Far) -> i64 where (l with { from = f, high = l.wide }).from.x 
 fn a4(k: Kind, j: Kind, p: Point) -> i64 where 0 < match k { word(n) => n + p.x, other => see(j, other) }, k == j || p.x in 0..p.y { 1 }
 fn a5(k: Kind, n: i64) -> i64 where n + 1 in "+-", see(k, k) < match mix(Point.point(n, 1), Point.point(2, n), n) with { x = 4 } { point(a, b) => a - b } { 1 }
 fn a6(ref s: Str, m: Month, b: Below(m, 0)) -> i64 where s == "ab", b != m, (s == "c") == true { 1 }
+const LOW: Month = 2 + 3;
+const HOME: Point = Point.point(LOW, -7);
+const ROAD: Line = Line.line(from = HOME, to = Point.point(x = 4, y = 5), wide = 6, high = 8);
+const DAYS: vec.Table(i64, _) = [31, 28 + 1, 31 - 1];
+const NAMES: vec.Table(Str, 2) = ["ab", "cd"];
+const ON: vec.Table(Bool, _) = [1 < 2, true && false];
+const p.x: i64 = 9;
+fn a7(p: Point, q: Point) -> i64 where p.x < LOW, HOME.y < q.x, ROAD.to.x < q.y, vec.len(DAYS) < q.x { 1 }
+fn a8(q: Point, m: Month) -> i64 where p.x < q.x, next(m = LOW, n = m) < 9, mix(q, HOME, n = 3) == ROAD.from { 1 }
 "#;
 
 /// One word of a statement is changed, and what was checked for the true one is compared with it.
@@ -470,11 +676,15 @@ fn every_changed_word_is_a_difference() {
                 // The name of a parameter of a function type or of a lambda says nothing.
                 let (before, after) = (&text[..*start], text[start + word.len()..].trim_start());
                 let lambda = before.rfind(['(', ')']).is_some_and(|i| before[i..].starts_with('(') && before[..i].ends_with("fn"));
-                if after.starts_with(':') || lambda {
+                // What `derive` writes is compared as declarations of its own.
+                let derive = before.trim_end_matches(|c| c != '(').trim_end_matches(['(', ' ']).ends_with("derive");
+                if after.starts_with(':') || lambda || derive {
                     continue;
                 }
                 let Some(to) = changed(word, &words, i) else { continue };
-                let other = format!("{}{to}{} {{ }}", &text[..*start], &text[start + word.len()..]);
+                // Only a function has a body, and with one another declaration would be unread.
+                let body = if ["fn", "proc", "export"].contains(&parts[0].1) { " { }" } else { "" };
+                let other = format!("{}{to}{}{body}", &text[..*start], &text[start + word.len()..]);
                 let declared = |n: &str| c.env.decl(n);
                 let mut s = Statements::default();
                 s.read(0, &other);

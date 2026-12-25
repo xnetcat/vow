@@ -41,7 +41,7 @@ pub fn bound(e: &Expr) -> u64 {
         ExprKind::Field { scrut, .. } => bound(scrut).saturating_add(1),
         // Only where it is an error.
         ExprKind::Try { value, .. } => bound(value).saturating_add(1),
-        ExprKind::Continue { args } => args.iter().map(bound).max().unwrap_or(0).saturating_add(1),
+        ExprKind::Continue { args, .. } => args.iter().map(bound).max().unwrap_or(0).saturating_add(1),
         ExprKind::Break { value } => bound(value).saturating_add(1),
         ExprKind::Loop { vars, ret, body } => {
             // The kernel nests the variables like parameters: the i-th type is in scope

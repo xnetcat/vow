@@ -17,11 +17,13 @@ fn err<T>(code: &'static str, span: Span, msg: String) -> R<T> {
 }
 
 impl Checker<'_> {
-    /// The number of parameters of the function at the head `h`, if its result is a part of its arguments, `-> ref T`.
+    /// The number of parameters of the function at the head `h`, if its result is a part of its arguments, `-> ref T`. A constant is one
+    /// without parameters: a part of the program.
     fn projection_arity(&self, h: &Term) -> Option<usize> {
         let Term::Global { name, .. } = h else { return None };
         let g = self.m.g.get(&**name)?;
         match g.kind {
+            Kind::Fn { constant: true, .. } => Some(0),
             Kind::Fn { arity, .. } | Kind::Proc { arity, .. } | Kind::BuiltinFn { arity } if g.lends.is_some() => Some(arity),
             _ => None,
         }
@@ -60,7 +62,7 @@ impl Checker<'_> {
                     }
                     t = inner;
                 }
-                Term::App { .. } => {
+                Term::Global { .. } | Term::App { .. } => {
                     let mut h = t;
                     while let Term::App { fun, .. } = h {
                         h = fun;
@@ -68,7 +70,7 @@ impl Checker<'_> {
                     let new = matches!(h, Term::Global { name, .. } if matches!(self.kind(name), Some(Kind::Ctor { .. })));
                     break (self.projection_arity(h).is_some(), new);
                 }
-                Term::Let { .. } | Term::Match { .. } | Term::Loop { .. } | Term::Global { .. } => break (false, true),
+                Term::Let { .. } | Term::Match { .. } | Term::Loop { .. } => break (false, true),
                 _ => break (false, false),
             }
         };
