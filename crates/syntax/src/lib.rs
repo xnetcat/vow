@@ -73,6 +73,8 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What `const` declares. A use of it looks like one of a variable or of its field.
+    constants: HashSet<String>,
 }
 
 impl Globals {
@@ -102,6 +104,7 @@ impl Globals {
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            constants: HashSet::new(),
         }
     }
 
@@ -164,6 +167,33 @@ impl Globals {
             Lookup::Found(k) => Some(k),
             _ => None,
         }
+    }
+
+    /// Whether `name` is declared with `const` where the file of `vis` sees it.
+    pub(crate) fn is_constant(&self, name: &str, vis: Vis) -> bool {
+        self.constants.contains(name) && self.visible_kind(name, vis).is_some()
+    }
+
+    /// Whether `path` is a constant that the file of `vis` sees, or a part of one.
+    pub(crate) fn is_of_constant(&self, path: &str, vis: Vis) -> bool {
+        self.is_constant(path, vis) || path.match_indices('.').any(|(n, _)| self.is_constant(&path[..n], vis))
+    }
+
+    /// Whether the path `x.f` is this global also where `x` is a variable. A constant is not: `x.f` would look like the
+    /// field of the variable, and a new constant in a package would change what the programs that use it do.
+    pub(crate) fn beats_variable(&self, path: &str, vis: Vis) -> bool {
+        self.visible_kind(path, vis).is_some() && !self.constants.contains(path)
+    }
+
+    pub(crate) fn insert_constant(&mut self, name: String, file: u32) {
+        self.constants.insert(name.clone());
+        self.insert(name, GlobalKind::Const, file);
+    }
+
+    /// The constant whose name goes on where `name` ends, or the other way round. `a.b.c` could be the field `c` of `a.b`.
+    pub(crate) fn overlapping_constant(&self, name: &str) -> Option<&str> {
+        let goes_on = |long: &str, short: &str| short.contains('.') && long.strip_prefix(short).is_some_and(|r| r.starts_with('.'));
+        self.constants.iter().filter(|c| goes_on(c, name) || goes_on(name, c)).map(String::as_str).min()
     }
 
     /// [`Globals::visible_kind`] of a function of the standard library: that of one which a program
@@ -442,14 +472,14 @@ fn parse_file_noted(
     let tokens = lexer::lex(file, src, &mut diags);
     noted.written.extend(final_units(&tokens));
     noted.written.extend(initial_autos(&tokens));
-    let items = parser::parse(&tokens, &mut diags);
+    let (items, names) = parser::parse_noting(&tokens, &mut diags);
     if options.allow_builtin {
         globals.library.insert(file);
     } else {
         globals.library.remove(&file);
     }
     let vis = Vis { file, visible: options.visible };
-    let decls = resolve::resolve_items(
+    let mut decls = resolve::resolve_items(
         globals,
         items,
         resolve::File { src, vis, allow_builtin: options.allow_builtin },
@@ -457,8 +487,31 @@ fn parse_file_noted(
         derived,
         &mut diags,
     );
+    constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
+}
+
+/// Reports each of `names`, those alone in patterns, that is a constant: it would match everything. What else is said about
+/// that match follows from it, and the declaration is not checked further. Those declared below it count, too.
+fn constants_in_patterns(globals: &Globals, vis: Vis, names: &[parser::PatternName], decls: &mut Vec<Decl>, diags: &mut Vec<Diag>) {
+    let inside = |outer: Span, s: Span| outer.start <= s.start && s.end <= outer.end;
+    for n in names {
+        let name = n.name.name.as_str();
+        if !globals.is_constant(name, vis) || (n.constructor && globals.visible_names(vis).any(|g| resolve::is_constructor(g, name))) {
+            continue;
+        }
+        let about = [codes::PATTERN_PATH, codes::PATTERNS_DISAGREE, codes::UNREACHABLE_ARM, codes::NO_DEFAULT];
+        diags.retain(|d| !(about.contains(&d.code) && inside(n.whole, d.span)));
+        decls.retain(|d| !inside(d.span(), n.name.span));
+        let message = format!(
+            "a pattern does not compare with a constant: expected a value, a constructor or a new name, found the constant `{name}`"
+        );
+        diags.push(
+            Diag::new(codes::CONST_PATTERN, n.name.span, message)
+                .note(format!("hint: write its value in the pattern, or test `x == {name}` with an `if`; a variable needs another name")),
+        );
+    }
 }
 
 /// Where a block ends with `Unit.unit`, and where the `else` of an `if` is empty but for

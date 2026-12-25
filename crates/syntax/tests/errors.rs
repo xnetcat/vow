@@ -564,6 +564,7 @@ fn short_form_errors() {
     only("E0127", "const A: i64 = 1 + A;");
     only("E0127", "fn g() -> i64 { 1 } const A: i64 = 1 + g();");
     only("E0127", "const A: i64 = [1, 2];");
+    only("E0128", "const A: i64 = 1; fn f(n: i64) -> i64 { match n { 0 => 1, A => 2 } }");
     only("E0126", "proc t() -> i64 { loop (i: i64 = 0) -> i64 { if i < 3 { continue(j = i) } else { break(i) } } }");
     only("E1005", "proc t() -> i64 { for i in 0..3 with i: i64 = 0 { i } }");
     only("E0100", "proc t() { for i 0..3 {} }");

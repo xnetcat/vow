@@ -92,6 +92,17 @@ pub enum Item {
     Failed(Option<Header>),
 }
 
+/// A name alone in a pattern: a new variable, or as a whole arm a constructor.
+#[derive(Debug)]
+pub struct PatternName {
+    /// The name with the dots that it should not have.
+    pub name: Ident,
+    /// Whether it can be a constructor: it is a whole arm, and no other one is a number or a string.
+    pub constructor: bool,
+    /// The match or `let` that it belongs to.
+    pub whole: Span,
+}
+
 type P<T> = Result<T, ()>;
 
 struct Parser<'a> {
@@ -105,6 +116,8 @@ struct Parser<'a> {
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
+    /// The names alone in the patterns so far.
+    names: Vec<PatternName>,
     /// What the patterns of the declaration being parsed have used up.
     spent: Spent,
     /// Whether the next block is the body of `proc main() { .. }`.
@@ -205,6 +218,11 @@ pub fn imports(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Import>, u32) {
 
 /// Parses a whole file. The imports are checked but not returned; see [`imports`].
 pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
+    parse_noting(toks, diags).0
+}
+
+/// [`parse`], and the names alone in all patterns.
+pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<PatternName>) {
     let mut p = Parser::new(toks, diags);
     p.imports();
     let mut items = Vec::new();
@@ -235,7 +253,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
             p.recover();
         }
     }
-    items
+    (items, p.names)
 }
 
 impl<'a> Parser<'a> {
@@ -249,6 +267,7 @@ impl<'a> Parser<'a> {
             diags,
             nesting: 0,
             header: None,
+            names: Vec::new(),
             spent: Spent::default(),
             exit: false,
         }
@@ -1724,6 +1743,7 @@ impl<'a> Parser<'a> {
     /// `let C(..) = value;` or `let C(..) = value else { .. };`.
     fn let_pattern(&mut self) -> P<LetPattern> {
         let start = self.expect(Tok::Let, "`let`")?;
+        let names = self.names.len();
         // `let none() = ..`: without the parentheses it would name a variable.
         let pattern = match self.cur() {
             Tok::Ident(n) if matches!((self.peek(1), self.peek(2)), (Tok::LParen, Tok::RParen)) => {
@@ -1735,11 +1755,14 @@ impl<'a> Parser<'a> {
             }
             _ => self.pattern(true)?,
         };
+        let names = names..self.names.len();
         self.expect(Tok::Assign, "`=`")?;
         let value = self.expr()?;
-        let others = if self.eat(Tok::Else) { self.arms("`{` after `else`")? } else { Vec::new() };
+        let others = if self.eat(Tok::Else) { self.arms(start, "`{` after `else`")? } else { Vec::new() };
         self.expect(Tok::Semi, if others.is_empty() { "`else` or `;`" } else { "`;`" })?;
-        Ok(LetPattern { pattern, value, others, span: self.since(start) })
+        let span = self.since(start);
+        self.names[names].iter_mut().for_each(|n| n.whole = span);
+        Ok(LetPattern { pattern, value, others, span })
     }
 
     fn let_stmt(&mut self) -> P<Stmt> {
@@ -1794,7 +1817,7 @@ impl<'a> Parser<'a> {
             (_, _, None) => "`returns` or `{`",
             _ => "`{`",
         };
-        let cases = self.arms(expected)?;
+        let cases = self.arms(start, expected)?;
         let span = self.since(start);
         self.match_with(Match { lent, scrut, as_name, with_name, returns, arms: Vec::new() }, cases, span)
     }
@@ -1810,24 +1833,33 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
-    /// `{ pattern => body, .. }`.
-    fn arms(&mut self, expected: &str) -> P<Vec<Case>> {
+    /// `{ pattern => body, .. }`, of what began at `start`.
+    fn arms(&mut self, start: Span, expected: &str) -> P<Vec<Case>> {
         self.expect(Tok::LBrace, expected)?;
         let mut cases = Vec::new();
+        let mut names = Vec::new();
         while !self.at(&Tok::RBrace) {
-            let start = self.span();
+            let arm = self.span();
+            let first = self.names.len();
             let pattern = self.pattern(true)?;
+            names.extend(first..self.names.len());
             let bare = matches!(&pattern, Pattern::Ctor { args, .. } if args.is_empty());
             self.expect(Tok::FatArrow, if bare { "`(` or `=>`" } else { "`=>`" })?;
             let from = self.pos;
             let body = self.expr()?;
-            cases.push(Case { pattern, body, span: self.since(start) });
+            cases.push(Case { pattern, body, span: self.since(arm) });
             // An arm that is an `if`, `match`, `loop` or block needs no `,`.
             if !self.eat(Tok::Comma) && self.closed != (from, self.pos) {
                 break;
             }
         }
         self.expect(Tok::RBrace, "`,` or `}`")?;
+        let values = cases.iter().any(|c: &Case| matches!(c.pattern, Pattern::Int(..) | Pattern::Str(..)));
+        let whole = self.since(start);
+        for i in names {
+            self.names[i].whole = whole;
+            self.names[i].constructor &= !values;
+        }
         Ok(cases)
     }
 
@@ -1854,8 +1886,13 @@ impl<'a> Parser<'a> {
             Tok::Ident(n) => {
                 let mut name = name(n);
                 self.bump();
+                let mut path = name.clone();
                 if self.at(&Tok::Dot) {
-                    name = self.qualified_constructor(name)?;
+                    (name, path) = self.qualified_constructor(name)?;
+                }
+                if !self.at(&Tok::LParen) && name.name != "_" {
+                    let constructor = outer && path.name == name.name;
+                    self.names.push(PatternName { whole: path.span, name: path, constructor });
                 }
                 if self.eat(Tok::LParen) {
                     let mut args = Vec::new();
@@ -1882,8 +1919,8 @@ impl<'a> Parser<'a> {
         Ok(p)
     }
 
-    /// Reports `D.c` in a pattern and reads on as if it were `c`.
-    fn qualified_constructor(&mut self, first: Ident) -> P<Ident> {
+    /// Reports `D.c` in a pattern and reads on as if it were `c`. Returns that and what is written.
+    fn qualified_constructor(&mut self, first: Ident) -> P<(Ident, Ident)> {
         let start = first.span;
         let mut path = first.name;
         let mut last = Ident { name: path.clone(), span: start };
@@ -1897,7 +1934,7 @@ impl<'a> Parser<'a> {
             span,
             format!("a pattern names a constructor without its type: expected `{}`, found `{path}`", last.name),
         ));
-        Ok(last)
+        Ok((last, Ident { name: path, span }))
     }
 
     fn if_expr(&mut self) -> P<Expr> {

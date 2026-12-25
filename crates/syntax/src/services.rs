@@ -191,8 +191,9 @@ impl Pass for Recorder<'_> {
             let dotted = path.contains('.');
             let global = self.globals.visible_kind(path, self.vis).is_some();
             let special = matches!(path.as_str(), SPECIAL_EQ | SPECIAL_REFL | SPECIAL_EQ_ELIM);
-            // As in `Resolver::classify`: a variable hides a global only without a dot.
-            let variable = self.names.iter().rev().find(|(n, _)| n == first).filter(|_| !dotted || !(global || special));
+            // As in `Resolver::classify`: with a dot a variable hides only constants.
+            let wins = special || self.globals.beats_variable(path, self.vis);
+            let variable = self.names.iter().rev().find(|(n, _)| n == first).filter(|_| !dotted || !wins);
             let new = match variable {
                 Some((_, now)) => format!("{now}{}", &path[first.len()..]),
                 None => match self.service.iter().position(|p| p.name.name == *path) {

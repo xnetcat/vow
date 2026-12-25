@@ -80,7 +80,7 @@ proc main() {                               // or `proc main() -> i64`, for anot
 
 More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `q with { y = 5 }`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
 `try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place. There are no default values: `Options.new() with { width = 80 }`.
-`const LIMIT: i64 = 64;` is a constant, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` a table that is lent like any `vec.Vec(i64)`. What is owned in a constant is only lent: `vec.clone` and `Str.clone` copy it. `x as f64` is `f64.from_i64(x)`.
+`const LIMIT: i64 = 64;` is a constant, `const PRIMES: vec.Table(i64, _) = [2, 3, 5];` a table that is lent like any `vec.Vec(i64)`. What is owned in a constant is only lent: `vec.clone` and `Str.clone` copy it. A pattern does not compare with a constant (E0128): write the value. `x as f64` is `f64.from_i64(x)`.
 
 ## What need not be written
 

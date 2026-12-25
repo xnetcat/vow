@@ -377,7 +377,8 @@ impl Session {
                     let data = self.data_at(path, &text, base, Some(part - 1), stop)?;
                     items = data.map(|d| fields(&view, &d)).unwrap_or_default();
                 }
-                items.extend(globals(&prefix));
+                // Behind a variable a constant cannot be reached.
+                items.extend(globals(&prefix).into_iter().filter(|g| variable.is_none() || g.kind != Kind::Site(SiteKind::Const)));
                 items
             }
             UseKind::Path { .. } => {

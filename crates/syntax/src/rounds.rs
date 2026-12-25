@@ -139,7 +139,7 @@ pub fn is_computed(e: &Expr, carried: Option<&LoopVar>, local: &dyn Fn(&str) -> 
     taken || !is_simple(e)
 }
 
-/// The loop that `f` at `span` stands for. `local` and `global` say what a name is around it, and what `f`
+/// The loop that `f` at `span` stands for. `local`, `global` and `constant` say what a name is around it, and what `f`
 /// goes over has no short forms left.
 pub fn written_out(
     f: For,
@@ -147,6 +147,7 @@ pub fn written_out(
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> bool,
     diags: &mut Vec<Diag>,
 ) -> Expr {
     let For { mut var, over, carried, conditions, body } = f;
@@ -156,7 +157,7 @@ pub fn written_out(
     let mut before = Vec::new();
     let mut once = |mut e: Expr, like: &str, spent: &mut Spent| {
         if !is_computed(&e, carried.as_ref(), local, global) {
-            outside(&mut e, &mut names, spent, local, global);
+            outside(&mut e, &mut names, spent, local, global, constant);
             return e;
         }
         let of = e.span;
@@ -189,7 +190,7 @@ pub fn written_out(
             let groups = vec![ArgGroup::new(vec![of.clone()], of.span)];
             let length = expr(ExprKind::Call { callee, groups }, of.span);
             let to = once(length, TO, spent);
-            outside(&mut of, &mut names, spent, local, global);
+            outside(&mut of, &mut names, spent, local, global, constant);
             let index = Box::new(name(&number, of.span));
             let element = expr(ExprKind::At { base: Box::new(of), index }, at);
             (ident(&spent.invented(ROUND), at), expr(ExprKind::Int(0), at), to, false, Some((var, element)))

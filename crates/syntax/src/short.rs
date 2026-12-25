@@ -196,14 +196,21 @@ struct Outside<'a> {
     spent: &'a mut Spent,
     local: &'a dyn Fn(&str) -> bool,
     global: &'a dyn Fn(&str) -> bool,
+    constant: &'a dyn Fn(&str) -> bool,
 }
 
 impl Pass for Outside<'_> {
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Name(path) = &mut e.kind else { return walk::parts(self, e) };
         let first = path.split('.').next().unwrap_or(path).to_string();
-        let own = !first.starts_with('%') && !self.hidden.contains(&first) && (self.local)(&first);
-        if !own || (path.contains('.') && (self.global)(path)) {
+        if first.starts_with('%') || self.hidden.contains(&first) {
+            return;
+        }
+        if !(self.local)(&first) || (path.contains('.') && (self.global)(path)) {
+            // A variable of the form may have the name of a constant, too. Behind `%.` it hides none.
+            if (self.constant)(path) {
+                *path = format!("%.{path}");
+            }
             return;
         }
         let new = match self.names.iter().find(|(_, of)| *of == first) {
@@ -232,15 +239,16 @@ impl Pass for Outside<'_> {
 
 /// `e`, which is written outside of a form and stands in it, where other variables may have its names:
 /// each variable in it gets another name, which `names` lists for an [`ExprKind::Rename`] around the form.
-/// `local` and `global` say what a name is, and there is no [`Short`] in `e`.
+/// `local`, `global` and `constant` say what a name is, and there is no [`Short`] in `e`.
 pub fn outside(
     e: &mut Expr,
     names: &mut Vec<(Ident, String)>,
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> bool,
 ) {
-    Outside { hidden: Vec::new(), names, spent, local, global }.expr(e);
+    Outside { hidden: Vec::new(), names, spent, local, global, constant }.expr(e);
 }
 
 /// `value with { fields }`: a match that takes the value apart and puts it together again. `x.f` in

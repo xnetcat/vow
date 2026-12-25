@@ -150,6 +150,17 @@ impl View {
         })
     }
 
+    /// The global that the whole of `path` in file `from` is. `variable` says whether its first part is one, which hides
+    /// a name without a dot, and a constant: `x.f` is the field then, and so it is behind a shorter constant.
+    pub fn whole(&self, from: usize, path: &str, variable: bool) -> Option<Target> {
+        if variable && !path.contains('.') {
+            return None;
+        }
+        let target = self.global(from, path)?;
+        let constant = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path);
+        (!constant || !(variable || self.constant(from, path).is_some())).then_some(target)
+    }
+
     /// What the use `u` in file `from` refers to, part by part. `types` are those of the
     /// declaration around it, if that checked.
     pub fn refers(&self, from: usize, u: &Use, types: Option<&Types>) -> Vec<Reference> {
@@ -164,7 +175,7 @@ impl View {
         let mut out = Vec::new();
         match &u.kind {
             UseKind::Path { variable } => {
-                let whole = (last > 0 || variable.is_none()).then(|| self.global(from, &u.path)).flatten();
+                let whole = self.whole(from, &u.path, variable.is_some());
                 if let Some(g) = whole {
                     let site = self.site(g);
                     let own = last + 1 - usize::from(site.is_some_and(|s| s.name != u.path));

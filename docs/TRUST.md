@@ -4,9 +4,9 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,246 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 8,259 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,306 lines | miss a proof; the kernel and the second checker check each proof that it finds |
-| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 426 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
+| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 431 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 3,226 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,372 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |

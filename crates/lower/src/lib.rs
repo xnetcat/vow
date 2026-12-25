@@ -115,7 +115,6 @@ pub mod codes {
     pub const E_EXPORT_NAME: &str = "E3057";
     /// Of the ownership rules: only lowering sees every function that is kept.
     pub use vow_linear::codes::E_HOLDER_KEPT;
-    pub const E_CONSTANT: &str = "E1105";
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
 
@@ -144,7 +143,6 @@ pub mod codes {
         (E_EXPORT_OPEN_TYPE, "an `export` function with a linear parameter or result whose type depends on another parameter"),
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
-        (E_CONSTANT, "the value of a `const` that is not known when the program is compiled"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
         (
             E_PAGE_WAITS,

@@ -150,6 +150,8 @@ pub const FOR_OVER: &str = "E0125";
 /// `f(count = 3)` where the parameter at that place has another name, or none.
 pub const ARGUMENT_NAME: &str = "E0126";
 pub const CONST_VALUE: &str = "E0127";
+/// A pattern would give the name of a constant to whatever value is there.
+pub const CONST_PATTERN: &str = "E0128";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -219,4 +221,5 @@ pub const ALL: &[(&str, &str)] = &[
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
     (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
     (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
+    (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
 ];

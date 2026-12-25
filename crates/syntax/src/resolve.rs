@@ -375,7 +375,7 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
         HeaderKind::Axiom => globals.insert(h.name, GlobalKind::Const, file),
         HeaderKind::Const { table } => {
             let unfold = unfold_name(&h.name);
-            globals.insert(h.name, GlobalKind::Const, file);
+            globals.insert_constant(h.name, file);
             if table && !globals.is_taken(&unfold) {
                 globals.insert(unfold, GlobalKind::Fn { params: 0 }, file);
             }
@@ -393,7 +393,7 @@ enum Head {
     Part(usize),
     Underscore,
     Local(u32),
-    /// `x.f..` where `x` is this local variable and no visible global has that name.
+    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name.
     Field(u32),
     Special(&'static str, usize),
     Global(GlobalKind),
@@ -483,6 +483,16 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Reports a constant `a.b.c` beside another one `a.b`, whose field `c` has the same path.
+    fn constant_name_ok(&mut self, id: &ast::Ident) -> bool {
+        let Some(other) = self.globals.overlapping_constant(&id.name).map(str::to_string) else { return true };
+        let (short, long) = if other.len() < id.name.len() { (&other, &id.name) } else { (&id.name, &other) };
+        let message =
+            format!("two meanings of a name: expected a name that is no field of another constant, found `{long}` beside `{short}`");
+        self.error(codes::DUPLICATE_DECL, id.span, message);
+        false
+    }
+
     /// Reports the first expression whose core term would be too deep to build safely.
     /// Each expression comes with the number of binders around it: the kernel nests
     /// parameters and fields into `Pi` chains, so a wide declaration is a deep term.
@@ -508,10 +518,13 @@ impl<'a> Resolver<'a> {
     /// cannot be declared, which is reported.
     fn declare_function(&mut self, d: &ast::Decl) -> bool {
         let ast::Decl::Fn { kind, name, params, constant, .. } = d else { return false };
-        let ok = self.decl_name_ok(name);
+        let ok = self.decl_name_ok(name) && (!constant || self.constant_name_ok(name));
         if ok {
-            let kind = if *constant { GlobalKind::Const } else { fn_kind(*kind, count(params.len())) };
-            self.insert(name.name.clone(), kind);
+            if *constant {
+                self.globals.insert_constant(name.name.clone(), self.vis.file);
+            } else {
+                self.insert(name.name.clone(), fn_kind(*kind, count(params.len())));
+            }
         }
         ok
     }
@@ -755,11 +768,14 @@ impl<'a> Resolver<'a> {
             _ => {}
         }
         let found = self.globals.lookup(path, self.vis);
-        if !matches!(found, Lookup::Found(_)) {
+        // A constant looks like a field, so the variable or the shorter constant in front of it wins. A function does not: it
+        // is called.
+        let constant = self.globals.is_constant(path, self.vis);
+        if constant || !matches!(found, Lookup::Found(_)) {
             if let Some(i) = path.split_once('.').and_then(|(x, _)| self.lookup(x)) {
                 return Head::Field(i);
             }
-            if let Some(n) = self.constant_before(path) {
+            if let Some(n) = self.constant_before(path).filter(|n| !constant || self.globals.is_constant(&path[..*n], self.vis)) {
                 return Head::Part(n);
             }
         }
@@ -1357,7 +1373,7 @@ impl<'a> Resolver<'a> {
 }
 
 /// Whether `name` is the constructor `word` of a type: `Shape.dot` for `dot`. Types begin with a capital letter.
-fn is_constructor(name: &str, word: &str) -> bool {
+pub(crate) fn is_constructor(name: &str, word: &str) -> bool {
     let owner = name.rsplit_once('.').filter(|(_, last)| *last == word).map(|(owner, _)| owner.rsplit('.').next().unwrap_or(owner));
     owner.is_some_and(|o| o.starts_with(|c: char| c.is_ascii_uppercase()))
 }

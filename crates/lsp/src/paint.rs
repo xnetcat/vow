@@ -129,7 +129,7 @@ pub fn words(view: &View) -> Vec<Word> {
                 out.push((u.parts[last].clone(), Kind::Constructor, false));
             }
             UseKind::Path { variable } => {
-                let whole = if last > 0 || variable.is_none() { view.global(view.root, &u.path) } else { None };
+                let whole = view.whole(view.root, &u.path, variable.is_some());
                 match (whole.and_then(|t| view.site(t)), variable) {
                     (Some(s), _) => {
                         let owner = if s.kind == SiteKind::Constructor { Kind::Type } else { Kind::Module };

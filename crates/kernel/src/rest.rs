@@ -261,7 +261,13 @@ impl Checker<'_> {
                 format!("the arm `_` would lose the field `{field}` of `{ctor}`, which must be used exactly once"),
             );
             let names: Vec<String> = lost.iter().map(|(c, _)| format!("`{c}`")).collect();
-            d = d.note(format!("write an arm for {}, or `other => ..`, where `other` is the whole value", names.join(", ")));
+            // The parser takes a match with nested patterns apart. Its `other` is a value further out, which has given its fields away.
+            let or = if &*rest.ctor == REST_IF_ANY {
+                "; `other => ..` cannot stand for them beside a nested pattern"
+            } else {
+                ", or `other => ..`, where `other` is the whole value"
+            };
+            d = d.note(format!("write an arm for {}{or}", names.join(", ")));
             self.diags.push(d);
             return Err(());
         }

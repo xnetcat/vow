@@ -3,12 +3,12 @@
 //! table is a block like that of a `vec.Vec`, a text one like that of a `Str`. Nothing owns them,
 //! and the ownership rules only let them be lent, so nothing writes to them or frees them.
 
-use vow_core::builtins::{STR, VEC};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, STR, STR_EQ, VEC};
 use vow_core::{canonical_f64, Decl, FnDecl, Sort, Span, Term, TermRef};
-use vow_ir::{Expr, PrimOp, Ty, TypeId};
+use vow_ir::{Expr, Ty, TypeId};
+use vow_kernel::codes::E_CONSTANT;
 
-use crate::codes::E_CONSTANT;
-use crate::term::spine;
+use crate::term::{app, map_terms, mk, spine};
 use crate::types::Types;
 use crate::{err, internal, ir, rt, Cx, LResult, Lowerer, Rt};
 
@@ -85,17 +85,26 @@ impl Lowerer<'_> {
 
     /// The value of the closed term `t`, if it can be computed.
     fn known(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, span: Span) -> LResult<Option<Expr>> {
-        let nf = self.normalize_in(&[], t, span)?;
+        let mut t = self.normalize_in(&[], t, span)?.term;
+        loop {
+            // Each time there are fewer operations left.
+            let mut done = false;
+            t = calculated(&t, &mut done);
+            if !done {
+                break;
+            }
+            t = self.normalize_in(&[], &t, span)?.term;
+        }
         let outer = std::mem::replace(&mut self.constant, true);
-        let v = self.lower(cx, &nf.term, want);
+        let v = self.lower(cx, &t, want);
         self.constant = outer;
-        Ok(computed(v?))
+        Ok(Some(v?).filter(is_value))
     }
 
     /// The address of a static block with the value `v` of the type `ty`.
     pub(crate) fn static_box(&mut self, ty: TypeId, v: Expr, span: Span) -> LResult<Expr> {
         let mut bytes = Vec::new();
-        computed(v).and_then(|v| put(&self.types, Ty::Data(ty), &v, &mut bytes)).ok_or_else(|| unknown(span))?;
+        Some(v).filter(is_value).and_then(|v| put(&self.types, Ty::Data(ty), &v, &mut bytes)).ok_or_else(|| unknown(span))?;
         Ok(rt::int(self.fns.static_block(&bytes)))
     }
 }
@@ -105,27 +114,46 @@ fn unknown(at: Span) -> vow_core::Diag {
         .note("hint: write the value itself, or make it with a `fn` where it is used")
 }
 
-/// `v` with its operations on `f64` carried out, if a value remains.
-fn computed(v: Expr) -> Option<Expr> {
-    Some(match v {
-        Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => v,
-        Expr::Ctor { ty, ctor, args } => Expr::Ctor { ty, ctor, args: args.into_iter().map(computed).collect::<Option<_>>()? },
-        Expr::Prim { op, args } => {
-            let args = args.into_iter().map(|a| match computed(a)? {
-                Expr::F64(b) => Some(f64::from_bits(b)),
-                _ => None,
-            });
-            let r = match (op, args.collect::<Option<Vec<f64>>>()?.as_slice()) {
-                (PrimOp::FAdd, [a, b]) => a + b,
-                (PrimOp::FSub, [a, b]) => a - b,
-                (PrimOp::FMul, [a, b]) => a * b,
-                (PrimOp::FDiv, [a, b]) => a / b,
-                (PrimOp::FNeg, [a]) => -a,
-                _ => return None,
-            };
-            Expr::F64(canonical_f64(r.to_bits()))
+/// Whether `v` is made of literals and constructors.
+fn is_value(v: &Expr) -> bool {
+    match v {
+        Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => true,
+        Expr::Ctor { args, .. } => args.iter().all(is_value),
+        _ => false,
+    }
+}
+
+/// `t` with the operations carried out that the kernel leaves as they are, those on `f64` and texts, where their arguments are
+/// literals. `done` says whether there was one.
+fn calculated(t: &TermRef, done: &mut bool) -> TermRef {
+    map_terms(t, 0, &mut |t, _| {
+        let Term::App { span, .. } = &**t else { return None };
+        let (head, args) = spine(t);
+        let (Term::Global { name, .. }, [a, b]) = (&**head, args.as_slice()) else { return None };
+        if ![F64_ADD, F64_SUB, F64_MUL, F64_DIV, F64_EQ, F64_LT, F64_LE, STR_EQ].contains(&&**name) {
+            return None;
         }
-        _ => return None,
+        let (a, b) = (calculated(a, done), calculated(b, done));
+        let truth = |b: bool| Term::Global { name: if b { BOOL_TRUE } else { BOOL_FALSE }.into(), span: *span };
+        let new = match (&*a, &*b) {
+            (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => {
+                let (x, y) = (f64::from_bits(*x), f64::from_bits(*y));
+                let number = |r: f64| Term::Float { bits: canonical_f64(r.to_bits()), span: *span };
+                match &**name {
+                    F64_ADD => number(x + y),
+                    F64_SUB => number(x - y),
+                    F64_MUL => number(x * y),
+                    F64_DIV => number(x / y),
+                    F64_EQ => truth(x == y),
+                    F64_LT => truth(x < y),
+                    _ => truth(x <= y),
+                }
+            }
+            (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => truth(x == y),
+            _ => return Some(app(app((*head).clone(), a), b)),
+        };
+        *done = true;
+        Some(mk(new))
     })
 }
 

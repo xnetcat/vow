@@ -837,9 +837,14 @@ impl Formatter<'_> {
         if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) && !self.is_for(nodes) {
             return None;
         }
-        // The braces after the condition, the value or the type: not those of an operand.
+        // The braces after the condition, the value or the type: not those of an operand, a bound or a first value.
         let mut i = 1;
-        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || matches!(t, Tok::Bang | Tok::With)) {
+        let goes_on = |t: &Tok| {
+            is_operator(t)
+                || matches!(t, Tok::Bang | Tok::With | Tok::Assign | Tok::DotDot | Tok::DotDotEq)
+                || matches!(t, Tok::Ident(w) if w == "in")
+        };
+        while !block(i) || i == 1 || tok(i - 1).is_some_and(goes_on) {
             i += self.closed(nodes.get(i..)?).unwrap_or(1);
             if i >= nodes.len() {
                 return None;

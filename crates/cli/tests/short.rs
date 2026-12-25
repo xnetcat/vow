@@ -1123,6 +1123,159 @@ fn wrong_constants() {
     );
 }
 
+/// A constant never changes what a function with a variable of that name means.
+#[test]
+fn a_variable_hides_a_constant() {
+    prints(
+        "type Server { server(host: i64, port: i64) }\nconst server.port: i64 = 8080;\nfn port_of(server: Server) -> i64 { server.port }\n\
+         proc main() { print_line(port_of(Server.server(1, 1234))); }\n",
+        "1234\n",
+    );
+    for name in ["hidden_constants", "hidden_constants_in_procs", "hidden_constants_in_rounds"] {
+        let read = |end: &str| std::fs::read_to_string(root().join(format!("crates/cli/tests/programs/{name}.{end}"))).expect("read");
+        prints(&read("vow"), read("expected").strip_suffix("main: 0\n").expect("the last line"));
+    }
+    // The constant comes from another file, and a new one there changes nothing.
+    let dir = TempDir::new("short");
+    let (config, main) = (dir.path("config.vow"), dir.path("main.vow"));
+    std::fs::write(
+        &main,
+        "import \"config.vow\";\ntype S { s(port: i64) }\nproc main() { let server = S.s(config.first); print_line(server.port); }\n",
+    )
+    .expect("write");
+    for more in ["", "const server.port: i64 = 8080;\n", "const server: i64 = 1;\n"] {
+        std::fs::write(&config, format!("const config.first: i64 = 7;\n{more}")).expect("write");
+        let run = vow(&["run", s(&main), "--no-cache"]);
+        assert_eq!((run.status, &*run.stdout), (Some(0), "7\n"), "{more}{}", run.stderr);
+    }
+    wrong(
+        "type S { s(port: i64) }\nconst server.port: i64 = 8080;\nconst server.name: i64 = 1;\nconst port: S = S.s(1);\n",
+        &[
+            // It is the variable, whatever its type has.
+            ("fn f(server: S) -> i64 { server.name }", "E2053", "`S` has no field `name`"),
+            ("fn f(server: i64) -> i64 { server.port }", "E2052", ""),
+            // Two constants of which one would hide the other.
+            ("const server.port.port: i64 = 2;", "E1003", "`server.port.port`"),
+        ],
+    );
+    // The same with a constant in front.
+    prints(
+        "type S { s(port: i64) }\nconst server: S = S.s(1);\nconst server.port: i64 = 2;\nproc main() { print_line(server.port); }\n",
+        "1\n",
+    );
+    // A call is one of the function.
+    prints(
+        "import \"std/vec.vow\";\nproc main() { let v = vec.push(vec.new(i64), 5); let n = { let vec = 3; vec.len(v) + vec }; vec.drop(v); print_line(n); }\n",
+        "4\n",
+    );
+}
+
+/// The name of a constant in a pattern was a new variable, which matches everything.
+#[test]
+fn a_constant_is_no_pattern() {
+    let before =
+        "const NOT_FOUND: i64 = 404;\nconst red: i64 = 1;\nconst c.LIM: i64 = 3;\nconst WORD: Str = \"w\";\ntype P { p(x: i64, y: i64) }\n\
+                  type C { red, green }\ntype T { a(c: C), b }\n";
+    let text = |name: &str| format!("found the constant `{name}`\n");
+    let (n, r, l, w, later) = (text("NOT_FOUND"), text("red"), text("c.LIM"), text("WORD"), text("LATER"));
+    wrong(
+        before,
+        &[
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, NOT_FOUND => 2 } }", "E0128", &n),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, NOT_FOUND => NOT_FOUND } }", "E0128", &n),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, NOT_FOUND => 2, _ => 3 } }", "E0128", &n),
+            (
+                "fn f(c: i64) -> i64 { match c { NOT_FOUND => 1, _ => 2 } }",
+                "E0128",
+                "hint: write its value in the pattern, or test `x == NOT_FOUND`",
+            ),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, c.LIM => 2, _ => 3 } }", "E0128", &l),
+            ("fn f(s: Str) -> i64 { match ref s { \"a\" => 1, WORD => 2 } }", "E0128", &w),
+            ("fn f(q: P) -> i64 { match q { p(NOT_FOUND, y) => y } }", "E0128", &n),
+            ("fn f(q: P) -> i64 { match q { p(NOT_FOUND, 3) => 1, _ => 2 } }", "E0128", &n),
+            ("fn f(q: P) -> i64 { let p(NOT_FOUND, y) = q; y }", "E0128", &n),
+            ("fn f(q: P) -> i64 { match q { p(0, y) => y, NOT_FOUND => 2 } }", "E0128", &n),
+            ("fn f(c: i64) -> i64 { match c { 200 => 1, red => 2 } }", "E0128", &r),
+            ("fn f(c: i64) -> i64 { match c { LATER => 1, _ => 2 } }\nconst LATER: i64 = 3;", "E0128", &later),
+        ],
+    );
+    // A constructor with the name of a constant, and names that say themselves that they are new.
+    let names = "fn f(x: C) -> i64 { match x { red => 1, green => 2 } }\nfn g(t: T) -> i64 { match t { a(red()) => 1, a(green()) => 2, b => 3 } }\n\
+                 fn h(NOT_FOUND: i64) -> i64 { let red = NOT_FOUND + 1; red }\n";
+    assert_eq!(errors(&format!("{before}{names}")), []);
+}
+
+/// A match on a constant knew that only for a variable or a field: the last arm had no value.
+#[test]
+fn a_match_on_a_constant() {
+    prints(
+        r#"type P { p(x: i64, y: i64) }
+type S : Own { s(name: Str, n: i64), none } derive (free, clone)
+type C { red, green, blue }
+const LIM: i64 = 5;
+const NAME: Str = "vow";
+const O: P = P.p(1, 2);
+const W: S = S.s("w", 3);
+const RED: C = C.blue;
+const k.LIM: i64 = 7;
+fn a() -> i64 { match LIM { 0 => 1, n => n + 1 } }
+fn b() -> i64 { match NAME { "a" => 1, s => Str.len(s) } }
+fn c() -> i64 { match O { p(0, y) => y, o => o.x + o.y } }
+fn d() -> i64 { match W { s(t, 0) => 0, w => match w { s(t, n) => Str.len(t) + n, none => 9 } } }
+fn e() -> i64 { match RED { red => 1, other => match other { blue => 7, _ => 8 } } }
+fn f() -> i64 { match k.LIM { 0 => 1, n => n + 1 } }
+fn g() -> i64 { match W { none => 0, w => match w { s(t, n) => Str.len(t) + n, none => 9 } } }
+fn h(LIM: i64) -> i64 { match LIM { 0 => 1, n => n + 1 } }
+proc main() { print_line($"{a()} {b()} {c()} {d()} {e()} {f()} {g()} {h(1)}"); }
+"#,
+        "6 3 3 4 7 8 4 2\n",
+    );
+}
+
+/// What `vow check` accepts as the value of a constant is one that the program file can hold.
+#[test]
+fn what_a_table_can_hold() {
+    prints(
+        r#"import "std/vec.vow";
+import "std/float.vow";
+type C { red, green } derive (eq, show)
+type R { r(ok: Bool, x: f64) }
+const LESS: vec.Table(Bool, _) = [0.1 <. 0.2, 0.2 <=. 0.1, 0.5 ==. 0.5, 1.0 >. 2.0, 1 < 2, 3 in 1..5, 2 == 3, "a" == "a", !(1 < 2)];
+const REAL: vec.Table(f64, _) = [0.5 *. 3.0, 1.0 +. 0.25, 1.0 /. 4.0, 1.0 -. 3.0, -1.5];
+const HALF: f64 = 1.0 /. 2.0;
+const RS: vec.Table(R, _) = [R.r(HALF <. 1.0, HALF *. HALF), R.r(true && "a" == "b", 0.0 -. HALF)];
+const NS: vec.Table(i64, _) = [i64.div(7, 2), 2 * 3 + 1, i64.shl(1, 3)];
+proc main() {
+  for b in LESS { print_line(b); }
+  for x in REAL { print_line(x); }
+  for q in RS { print_line($"{q.ok} {q.x}"); }
+  for n in NS { print_line(n); }
+}
+"#,
+        "true\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\n1.5\n1.25\n0.25\n-2.0\n-1.5\ntrue 0.25\nfalse -0.5\n3\n7\n8\n",
+    );
+    wrong(
+        "import \"std/vec.vow\";\ntype C { red, green } derive (eq)\n",
+        &[("const T: vec.Table(Bool, _) = [C.red == C.green];", "E1105", "`C.eq`"), ("const B: Bool = C.red == C.red;", "E1105", "`C.eq`")],
+    );
+}
+
+/// The advice was the arm that is there.
+#[test]
+fn a_last_arm_beside_a_nested_pattern() {
+    wrong(
+        "type E : Own { a(s: Str), b(n: i64), c(t: Str) } derive (free)\ntype W : Own { w(e: E, n: i64) } derive (free)\n",
+        &[
+            (
+                "fn g(x: W) -> i64 { match x { w(b(n), 0) => n, other => { W.free(other); 2 } } }",
+                "E2081",
+                "write an arm for `a`, `c`; `other => ..` cannot stand for them beside a nested pattern",
+            ),
+            ("fn g(e: E) -> i64 { match e { b(n) => n, _ => 2 } }", "E2081", "or `other => ..`"),
+        ],
+    );
+}
+
 /// Two forms with the same text in one statement had one variable, the later one: `2 2` instead of `1 2`.
 #[test]
 fn equal_forms_in_one_statement() {

@@ -325,6 +325,30 @@ fn what_is_found_by_its_name() {
             new: "bar",
             expected: Err("`bar` is declared already"),
         },
+        Case {
+            what: "a field that a constant is called like",
+            files: &[("a.vow", "const server.port: i64 = 80;\n"), ("b.vow", "import \"a.vow\";\ntype S { s(|port: i64) }\nfn f(server: S) -> i64 { server.port }\nfn g() -> i64 { server.port }\n")],
+            new: "door",
+            expected: Ok(&[("s(port", "s(door"), ("S) -> i64 { server.port", "S) -> i64 { server.door")]),
+        },
+        Case {
+            what: "a constant that a field is called like",
+            files: &[("a.vow", "const |server.port: i64 = 80;\n"), ("b.vow", "import \"a.vow\";\ntype S { s(port: i64) }\nfn f(server: S) -> i64 { server.port }\nfn g() -> i64 { server.port }\n")],
+            new: "server.door",
+            expected: Ok(&[("const server.port", "const server.door"), ("g() -> i64 { server.port", "g() -> i64 { server.door")]),
+        },
+        Case {
+            what: "a variable that would hide a constant",
+            files: &[("a.vow", "const server.port: i64 = 80;\nfn f(|x: i64) -> i64 { x + server.port }\n")],
+            new: "server",
+            expected: Err("`server` means something else in `f`"),
+        },
+        Case {
+            what: "a constant that a pattern would name",
+            files: &[("a.vow", "const |LIM: i64 = 80;\ntype P { p(x: i64) }\nfn f(q: P) -> i64 { let p(a) = q; a }\n")],
+            new: "a",
+            expected: Err("a pattern does not compare with a constant"),
+        },
     ];
     at_once(&cases, |i, case| {
         let dir = directory(&format!("found-{i}"));

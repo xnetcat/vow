@@ -587,6 +587,12 @@ fn completion() {
     assert_eq!(labels("fn g(n: i64) -> geo.Point { geo.Point.at(n, n) }\nfn f() -> i64 { g(1).|").0, ["x", "y"]);
     // A type with several constructors has no fields.
     assert_eq!(labels("fn f(s: Shape) -> i64 { s.| }").0, Vec::<String>::new());
+    // A constant behind a variable is not reached, one without it is, and a function always.
+    let more = "const p.zoom: i64 = 2;\nfn p.area(n: i64) -> i64 { n }\n";
+    let (l, _) = labels(&format!("{more}fn f(p: geo.Point) -> i64 {{ p.| }}"));
+    assert!(has(&l, &["x", "y", "area"]) && !has(&l, &["zoom"]), "{l:?}");
+    let (l, _) = labels(&format!("{more}fn f() -> i64 {{ p.| }}"));
+    assert!(has(&l, &["area", "zoom"]) && !has(&l, &["x"]), "{l:?}");
     // Members, by their next part only.
     let (l, all) = labels("fn f() -> i64 { geo.| }");
     assert!(has(&l, &["Point", "right"]) && !has(&l, &["geo"]), "{l:?}");
@@ -676,6 +682,9 @@ fn hover_and_signatures() {
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { |p.x }"), "p: geo.Point");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { p.|x }"), "x: i64");
     assert_eq!(hover("fn f(|p: geo.Point) -> i64 { p.x }"), "p: geo.Point");
+    // A constant with the name of the path is hidden by the variable.
+    assert_eq!(hover("const p.x: i64 = 2;\nfn f(p: geo.Point) -> i64 { p.|x }"), "x: i64");
+    assert_eq!(hover("const p.x: i64 = 2;\nfn f(q: geo.Point) -> i64 { p.|x }"), "const p.x: i64");
     assert_eq!(hover("fn f(ref |p: list.List(i64)) -> i64 { 1 }"), "ref p: list.List(i64)");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let |q = p; let q = q.x; q }"), "q: geo.Point");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let q = p; let |q = q.x; q }"), "q: i64");

@@ -307,7 +307,7 @@ impl<'a> Hoister<'a> {
 
     /// Reports a branch of a `par let` that mentions the result of an earlier one.
     fn par_names(&mut self, branches: &[Branch]) {
-        let global = |path: &str| self.globals.visible_kind(path, self.vis).is_some();
+        let global = |path: &str| self.globals.beats_variable(path, self.vis);
         for (i, b) in branches.iter().enumerate() {
             let earlier: Vec<&str> = branches[..i].iter().map(|b| b.name.name.as_str()).filter(|n| *n != "_").collect();
             if let Some((name, span)) = b.ty.iter().chain([&b.val]).find_map(|e| crate::par::mention(e, &earlier, &global)) {

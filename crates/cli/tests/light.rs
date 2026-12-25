@@ -1204,6 +1204,25 @@ fn rounds_in_full() {
     }
 }
 
+/// A variable that hides a constant gets a number where the text in full needs the constant.
+#[test]
+fn hidden_constants_in_full() {
+    for name in ["hidden_constants", "hidden_constants_in_procs", "hidden_constants_in_rounds"] {
+        let read = |end: &str| std::fs::read_to_string(root().join(format!("crates/cli/tests/programs/{name}.{end}"))).expect("read");
+        let (src, expected) = (read("vow"), read("expected"));
+        let expected = expected.strip_suffix("main: 0\n").expect("the last line");
+        let before = Before::new("p.vow", &src, &|_| None).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        let mut long = src.clone();
+        for l in in_full(before, &src).unwrap_or_else(|d| panic!("{name}: {d:?}")).into_iter().rev() {
+            let (text, _) = l.text.unwrap_or_else(|| panic!("{name}: `{}` has no text in full", l.name));
+            long.replace_range(l.span.start as usize..l.span.end as usize, &text);
+        }
+        assert_ne!(long, src);
+        assert_eq!(prints(&long), expected, "{long}");
+        assert_eq!(prints(&vow_cli::fmt::format_light("p.vow", &src).unwrap_or_else(|_| panic!("{name}"))), expected);
+    }
+}
+
 #[test]
 fn new_fields_in_full() {
     for (short, long) in [

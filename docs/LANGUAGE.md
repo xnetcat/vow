@@ -196,6 +196,8 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   An arm `_` or `other` is checked once for each constructor that it stands for. Matches inside such arms multiply: eight in each
   other, each with three constructors left, are 6,561 copies of the innermost body and too many (`E2082`). A function for the body
   of an arm ends that.
+- A constant is not a pattern: its name there would be a new variable, which every value matches, so it is `E0128`. Write the value, or
+  `if x == NOT_FOUND`. A constructor with the name of a constant can be an arm.
 - A match on numbers or strings ends with `_` (`E0113`). An arm for a number binds nothing, but
   `auto` knows in it that the value is that number, and in the later arms that it is not; for
   strings the test is `Str.eq`. `as`, `with` and `returns` are only for a match without nested
@@ -243,8 +245,10 @@ proc main() {
 ### 3.5 Names
 
 - A single identifier refers to the innermost local binder of that name, otherwise to a global.
-- A dotted path refers to a global, unless its first part is a local whose type has a field of
-  that name (6.4).
+- A dotted path `a.b` can be a global with that name, or the field `b` of `a` (6.4). A function, a type, a constructor or a law with the
+  name `a.b` comes first, so `vec.len(v)` is a call beside a variable `vec`, too. A constant `a.b` comes last: a variable or a
+  constant `a` hides it, and `a.b` is its field. So a new constant never changes what a function that has such a variable means. Two constants `a.b`
+  and `a.b.c` exclude each other (`E1003`).
 - Constructors are referred to as `TypeName.ctor` in expressions and by their bare name in
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
@@ -390,7 +394,7 @@ call with fewer arguments already means that these follow from the others or are
 
 **Constants.** `const LIMIT: i64 = 4 * 1024;` declares a value with a name, which is used without `()`. The value is made of
 literals, operators, the numeric functions of `i64`, constructors and other constants (`E0127`), so it is known when the program is compiled, and `auto`
-knows it, too: `i < LIMIT` is `i < 4096`. A list is the value of a table:
+knows it, too: `i < LIMIT` is `i < 4096`. `==` compares numbers, truth values and texts there, and no other type (`E1105`). A list is the value of a table:
 
 ```vow
 import "std/vec.vow";
@@ -1253,7 +1257,7 @@ this form, which has exactly one arm per constructor, in any order, each binding
 
 `x.f` names the field `f` of `x`. The type of `x` must be a data type with exactly one
 constructor (`E2052`), and `f` one of its fields (`E2053`, which lists the fields). It is written
-like a path; a path that names a global still means the global. The same can follow another field
+like a path; 3.5 says when a path is a field. The same can follow another field
 or a call: `x.f.g`, `vec.at(T, v, i).name`.
 
 ```vow
@@ -2321,6 +2325,7 @@ code is missing here):
 | `E0125` | `for x in v` over a value that nothing owns |
 | `E0126` | An argument with a name that is not that of the parameter at its place |
 | `E0127` | A `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type |
+| `E0128` | The name of a constant in a pattern, which does not compare with it |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |

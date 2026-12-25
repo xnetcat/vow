@@ -583,6 +583,15 @@ impl Checker<'_> {
             Some(I64) => (I64_EQ.to_string(), 0),
             Some(BOOL) => (STD_EQ_BOOL.to_string(), 0),
             Some(STR) => (STR_EQ.to_string(), 0),
+            Some(of) if self.in_constant => {
+                // It may compute anything.
+                let message = "expected a value that is known when the program is compiled, found one that a function computes";
+                self.diags.push(
+                    Diag::new(E_CONSTANT, span, message)
+                        .note(format!("here `==` calls `{of}.eq`; in a `const` it compares numbers, truth values and texts")),
+                );
+                return Err(());
+            }
             Some(of) => match self.function_of(of, "eq", 2, span) {
                 (f, Some(n)) => (f, n - 2),
                 _ => return self.no_equality(ctx, &aty, span),

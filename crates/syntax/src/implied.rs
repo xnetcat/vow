@@ -800,7 +800,7 @@ impl Completer<'_> {
         self.local(name).is_none()
             && !self.own.implied.iter().any(|(n, _)| n == name)
             && self.globals.visible_kind(name, self.vis).is_none()
-            && par::mention(used, &[name], &|path| self.globals.visible_kind(path, self.vis).is_some()).is_some()
+            && par::mention(used, &[name], &|path| self.globals.beats_variable(path, self.vis)).is_some()
     }
 
     /// Makes the last arm `other => ..` of `m` one for the rest, where `other` is the value.
@@ -828,7 +828,7 @@ impl Completer<'_> {
         let ExprKind::Short(s) = std::mem::replace(&mut e.kind, ExprKind::Hole) else { return };
         let full = {
             let local = |n: &str| self.locals.iter().any(|l| l.name == n);
-            let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+            let global = |n: &str| self.globals.beats_variable(n, self.vis);
             self.notes.short_form(&s, span, &local, &global)
         };
         let s = match *s {
@@ -837,7 +837,7 @@ impl Completer<'_> {
                 fields.iter_mut().for_each(|(_, new)| self.expr(new));
                 let mut spent = std::mem::take(&mut self.spent);
                 let local = |n: &str| self.local(n).is_some();
-                let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                let global = |n: &str| self.globals.beats_variable(n, self.vis);
                 *e = short::with(value, fields, span, &mut spent, &local, &global);
                 self.spent = spent;
                 self.notes.written_out(full);
@@ -855,8 +855,9 @@ impl Completer<'_> {
                     self.expr(of);
                 }
                 let local = |n: &str| self.locals.iter().any(|l| l.name == n);
-                let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
-                rounds::written_out(*f, span, &mut self.spent, &local, &global, self.diags)
+                let global = |n: &str| self.globals.beats_variable(n, self.vis);
+                let constant = |n: &str| self.globals.is_of_constant(n, self.vis);
+                rounds::written_out(*f, span, &mut self.spent, &local, &global, &constant, self.diags)
             }
             Short::Rest { m, cases } => {
                 self.levels += patterns::levels(&cases);
@@ -866,7 +867,9 @@ impl Completer<'_> {
                     return;
                 }
                 let is_value = patterns::last_name(&cases).is_some_and(|(name, body)| self.names_rest(&name.name, body));
-                patterns::rest(m, cases, is_value, span, &mut self.spent, self.diags)
+                let lasting =
+                    matches!(&m.scrut.kind, ExprKind::Name(path) if self.globals.is_constant(path, self.vis) && self.local(path).is_none());
+                patterns::rest(m, cases, is_value, lasting, span, &mut self.spent, self.diags)
             }
         };
         self.expr(e);
@@ -1082,7 +1085,7 @@ impl Completer<'_> {
                 self.expr(&mut m.scrut);
                 self.name_rest(m);
                 let before = patterns::looked_at_once(m, &mut self.spent);
-                let globals = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                let globals = |n: &str| self.globals.beats_variable(n, self.vis);
                 let full = self.notes.rest(m, span, &globals);
                 if let Some(r) = &mut m.returns {
                     let mark = self.locals.len();
