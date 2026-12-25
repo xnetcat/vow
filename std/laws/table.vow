@@ -1570,14 +1570,14 @@ fn table.next_grown_at(
   );
   table.Next.next(
     index, table.put(table.grown(index), table.entry(h, n)), n, h, size2, auto, auto, fn(
-      ghost g, ghost i, ghost ilo, ghost ihi, ghost was
+      ghost gn, ghost i, ghost ilo, ghost ihi, ghost was
     ) => {
-      ghost let some = table.entry_some(g, i, ilo);
+      ghost let some = table.entry_some(gn, i, ilo);
       ghost let k1: table.reaches(
-        table.grown(index), table.home(table.entry(g, i), vec.len(table.grown(index))),
-        table.entry(g, i), vec.len(table.grown(index))
+        table.grown(index), table.home(table.entry(gn, i), vec.len(table.grown(index))),
+        table.entry(gn, i), vec.len(table.grown(index))
       ) = match table.is_in(
-        index, table.home(g, vec.len(index)), table.entry(g, i), vec.len(index), was
+        index, table.home(gn, vec.len(index)), table.entry(gn, i), vec.len(index), was
       ) {
         in(q, is) => {
           ghost let t = gthere(q, auto);
@@ -1588,8 +1588,8 @@ fn table.next_grown_at(
               table.at(index, q), vec.len(table.grown(index))
             ),
             table.reaches(
-              table.grown(index), table.home(table.entry(g, i), vec.len(table.grown(index))),
-              table.entry(g, i), vec.len(table.grown(index))
+              table.grown(index), table.home(table.entry(gn, i), vec.len(table.grown(index))),
+              table.entry(gn, i), vec.len(table.grown(index))
             ),
           ) = eq.cong(
             i64, Bool,
@@ -1597,38 +1597,38 @@ fn table.next_grown_at(
               table.grown(index), table.home(e, vec.len(table.grown(index))), e,
               vec.len(table.grown(index))
             ),
-            table.at(index, q), table.entry(g, i), auto
+            table.at(index, q), table.entry(gn, i), auto
           );
           auto
         },
       };
       ghost let k2 = table.reaches_keeps(
         table.grown(index), table.put(table.grown(index), table.entry(h, n)),
-        table.home(table.entry(g, i), vec.len(table.grown(index))), table.entry(g, i),
+        table.home(table.entry(gn, i), vec.len(table.grown(index))), table.entry(gn, i),
         vec.len(table.grown(index)), auto, some, keeps, k1
       );
       ghost let c: Eq(
         Bool,
         table.reaches(
           table.put(table.grown(index), table.entry(h, n)),
-          table.home(table.entry(g, i), vec.len(table.put(table.grown(index), table.entry(h, n)))),
-          table.entry(g, i), vec.len(table.put(table.grown(index), table.entry(h, n)))
+          table.home(table.entry(gn, i), vec.len(table.put(table.grown(index), table.entry(h, n)))),
+          table.entry(gn, i), vec.len(table.put(table.grown(index), table.entry(h, n)))
         ),
         table.reaches(
           table.put(table.grown(index), table.entry(h, n)),
-          table.home(table.entry(g, i), vec.len(table.grown(index))), table.entry(g, i),
+          table.home(table.entry(gn, i), vec.len(table.grown(index))), table.entry(gn, i),
           vec.len(table.grown(index))
         ),
       ) = eq.cong(
         i64, Bool,
         fn(t: i64) => table.reaches(
-          table.put(table.grown(index), table.entry(h, n)), table.home(table.entry(g, i), t),
-          table.entry(g, i), t
+          table.put(table.grown(index), table.entry(h, n)), table.home(table.entry(gn, i), t),
+          table.entry(gn, i), t
         ),
         vec.len(table.put(table.grown(index), table.entry(h, n))), vec.len(table.grown(index)), len
       );
       ghost let k3 = table.home_of(
-        table.put(table.grown(index), table.entry(h, n)), g, i,
+        table.put(table.grown(index), table.entry(h, n)), gn, i,
         vec.len(table.put(table.grown(index), table.entry(h, n))), ilo
       );
       auto

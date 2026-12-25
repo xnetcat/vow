@@ -701,22 +701,19 @@ fn vec.slot_last(
 ) {
   Eq.elim(
     i64, vec.len(u), i,
-    fn(ghost i: i64, ghost _: Eq(i64, vec.len(u), i)) => (ghost lo2: 0 <= i) -> (
-      ghost hi2: i < vec.len(vec.push(u, vec.at(T, w, n, lo, hi)))
-    ) -> (ghost hi3: i < vec.len(w)) -> (ghost same: Eq(i64, n, i))
-      -> Eq(
-        T, vec.at(T, vec.push(u, vec.at(T, w, n, lo, hi)), i, lo2, hi2), vec.at(T, w, i, lo2, hi3)
-      ),
+    fn(ghost k: i64, ghost _: Eq(i64, vec.len(u), k)) => (ghost kl: 0 <= k) -> (
+      ghost kh: k < vec.len(vec.push(u, vec.at(T, w, n, lo, hi)))
+    ) -> (ghost kw: k < vec.len(w)) -> (ghost nk: Eq(i64, n, k))
+      -> Eq(T, vec.at(T, vec.push(u, vec.at(T, w, n, lo, hi)), k, kl, kh), vec.at(T, w, k, kl, kw)),
     end,
-    fn(ghost lo2, ghost hi2, ghost hi3, ghost same) => eq.trans(
-      vec.at_push_last(T, u, vec.at(T, w, n, lo, hi), lo2, hi2),
+    fn(ghost kl, ghost kh, ghost kw, ghost nk) => eq.trans(
+      vec.at_push_last(T, u, vec.at(T, w, n, lo, hi), kl, kh),
       Eq.elim(
         i64, n, vec.len(u),
-        fn(ghost i: i64, ghost _: Eq(i64, n, i)) => (ghost lo2: 0 <= i) -> (
-          ghost hi3: i < vec.len(w)
-        ) -> Eq(T, vec.at(T, w, n, lo, hi), vec.at(T, w, i, lo2, hi3)),
-        same, fn(ghost lo2, ghost hi3) => vec.at_irrel(T, w, n, lo, hi, lo2, hi3)
-      )(lo2, hi3),
+        fn(ghost m: i64, ghost _: Eq(i64, n, m)) => (ghost ml: 0 <= m) -> (ghost mh: m < vec.len(w))
+          -> Eq(T, vec.at(T, w, n, lo, hi), vec.at(T, w, m, ml, mh)),
+        nk, fn(ghost ml, ghost mh) => vec.at_irrel(T, w, n, lo, hi, ml, mh)
+      )(kl, kw),
     ),
   )(lo2, hi2, hi3, same)
 }

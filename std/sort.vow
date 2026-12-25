@@ -1569,9 +1569,9 @@ fn sort.is_refl() -> Eq(Eq(Bool, true, true), p, refl(Bool, true)) where p: true
 fn sort.same_proof(ghost b: Bool) -> Eq(Eq(Bool, b, true), p, q) where p: b, q: b {
   Eq.elim(
     Bool, true, b,
-    fn(y: Bool, e: Eq(Bool, true, y)) => (ghost p: y) -> (ghost q: y)
-      -> Eq(Eq(Bool, y, true), p, q),
-    eq.sym(p), fn(ghost p, ghost q) => eq.trans(sort.is_refl(p), eq.sym(sort.is_refl(q)))
+    fn(y: Bool, e: Eq(Bool, true, y)) => (ghost a: y) -> (ghost c: y)
+      -> Eq(Eq(Bool, y, true), a, c),
+    eq.sym(p), fn(ghost a, ghost c) => eq.trans(sort.is_refl(a), eq.sym(sort.is_refl(c)))
   )(p, q)
 }
 
@@ -1592,12 +1592,13 @@ fn sort.when_case(
   no: (ghost h: Eq(Bool, b, false)) -> P(d(h))
 ) -> P(sort.when(f, d)) {
   (
-    match b as z returns (ghost f: (ghost h: Eq(Bool, z, true)) -> R)
-      -> (ghost d: (ghost h: Eq(Bool, z, false)) -> R) -> ((ghost h: Eq(Bool, z, true)) -> P(f(h)))
-      -> ((ghost h: Eq(Bool, z, false)) -> P(d(h))) -> P(sort.when(f, d)) {
-      true => fn(ghost f, ghost d, yes, no) => yes(refl(Bool, true)),
-      false => fn(ghost f, ghost d, yes, no) => no(refl(Bool, false)),
-    }
+    match b as z returns (ghost ft: (ghost h: Eq(Bool, z, true)) -> R)
+      -> (ghost df: (ghost h: Eq(Bool, z, false)) -> R)
+      -> ((ghost h: Eq(Bool, z, true)) -> P(ft(h))) -> ((ghost h: Eq(Bool, z, false)) -> P(df(h)))
+      -> P(sort.when(ft, df)) {
+        true => fn(ghost ft, ghost df, yes, no) => yes(refl(Bool, true)),
+        false => fn(ghost ft, ghost df, yes, no) => no(refl(Bool, false)),
+      }
   )(f, d, yes, no)
 }
 
@@ -2116,13 +2117,13 @@ fn sort.vec_run(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool) 
   let n = vec.len(v);
   sort.run(
     sort.theory(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
-      fn(ref v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-        vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi)
+      vec.Vec(T), T, fn(w) => vec.len(w), le,
+      fn(w, i, ghost lo, ghost hi) => vec.at(T, w, i, lo, hi),
+      fn(ref w, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        vec.at(T, w, i, ilo, ihi), vec.at(T, w, j, jlo, jhi)
       ),
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      fn(w, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, w, i, j, ilo, ihi, jlo, jhi
       ),
       sort.vec_cells()
     ),
@@ -2140,19 +2141,19 @@ fn sort.sorted_from(
   sort.Sorted.sorted(
     T, le, v, w, sized, swaps, same,
     fn(ghost order, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi, ghost ij) => sort.rel_le(
-      vec.Vec(T), T, fn(v) => vec.len(v), le,
-      fn(v, i, ghost lo, ghost hi) => vec.at(T, v, i, lo, hi),
-      fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-        T, v, i, j, ilo, ihi, jlo, jhi
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      fn(c, in, ghost lo, ghost hi) => vec.at(T, c, in, lo, hi),
+      fn(c, in, jn, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, in, jn, ilo, ihi, jlo, jhi
       ),
       w, i, j, ilo, ihi, jlo, jhi, true,
       ordered(
         sort.laws(
-          fn(v: vec.Vec(T), i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)) => vec.at(
-            T, v, i, lo, hi
+          fn(c: vec.Vec(T), in: i64, ghost lo: 0 <= in, ghost hi: in < vec.len(c)) => vec.at(
+            T, c, in, lo, hi
           ),
-          fn(v, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
-            T, v, i, j, ilo, ihi, jlo, jhi
+          fn(c, in, jn, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+            T, c, in, jn, ilo, ihi, jlo, jhi
           ),
           order
         ),
@@ -2333,20 +2334,20 @@ fn sort.sorted_array(
 ) -> sort.SortedArray(T, n, le, a) {
   let len = Array.len(a);
   let done(w, sized, swaps, same, ordered) = sort.run(
-    Array(T, n), fn(a) => n,
-    fn(ref a, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-      Array.get(T, n, a, i, ilo, ihi), Array.get(T, n, a, j, jlo, jhi)
+    Array(T, n), fn(c) => n,
+    fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+      Array.get(T, n, c, i, ilo, ihi), Array.get(T, n, c, j, jlo, jhi)
     ),
-    fn(a, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
-      T, n, a, i, j, ilo, ihi, jlo, jhi
+    fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
+      T, n, c, i, j, ilo, ihi, jlo, jhi
     ),
     sort.theory(
-      Array(T, n), T, fn(a) => n, le, fn(a, i, ghost lo, ghost hi) => Array.get(T, n, a, i, lo, hi),
-      fn(ref a, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
-        Array.get(T, n, a, i, ilo, ihi), Array.get(T, n, a, j, jlo, jhi)
+      Array(T, n), T, fn(c) => n, le, fn(c, i, ghost lo, ghost hi) => Array.get(T, n, c, i, lo, hi),
+      fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        Array.get(T, n, c, i, ilo, ihi), Array.get(T, n, c, j, jlo, jhi)
       ),
-      fn(a, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
-        T, n, a, i, j, ilo, ihi, jlo, jhi
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
+        T, n, c, i, j, ilo, ihi, jlo, jhi
       ),
       sort.array_cells()
     ),
@@ -2355,18 +2356,19 @@ fn sort.sorted_array(
   sort.SortedArray.sorted(
     T, n, le, a, w, swaps, same,
     fn(ghost order, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi, ghost ij) => sort.rel_le(
-      Array(T, n), T, fn(a) => n, le, fn(a, i, ghost lo, ghost hi) => Array.get(T, n, a, i, lo, hi),
-      fn(a, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
-        T, n, a, i, j, ilo, ihi, jlo, jhi
+      Array(T, n), T, fn(c) => n, le,
+      fn(c, in, ghost lo, ghost hi) => Array.get(T, n, c, in, lo, hi),
+      fn(c, in, jn, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
+        T, n, c, in, jn, ilo, ihi, jlo, jhi
       ),
       w, i, j, ilo, ihi, jlo, jhi, true,
       ordered(
         sort.laws(
-          fn(a: Array(T, n), i: i64, ghost lo: 0 <= i, ghost hi: i < n) => Array.get(
-            T, n, a, i, lo, hi
+          fn(c: Array(T, n), in: i64, ghost lo: 0 <= in, ghost hi: in < n) => Array.get(
+            T, n, c, in, lo, hi
           ),
-          fn(a, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
-            T, n, a, i, j, ilo, ihi, jlo, jhi
+          fn(c, in, jn, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => sort.array_swap(
+            T, n, c, in, jn, ilo, ihi, jlo, jhi
           ),
           order
         ),
