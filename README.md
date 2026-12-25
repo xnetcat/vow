@@ -231,6 +231,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | [`docs/LANGUAGE.md`](docs/LANGUAGE.md) | the reference: syntax, types, ownership, proofs, runtime, targets, diagnostics |
 | [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |
 | [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
+| [`docs/UI.md`](docs/UI.md) | interfaces from controls |
 | [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
 | [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | what is open |

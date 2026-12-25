@@ -467,6 +467,38 @@ fn every_sample_on_the_web_checks() {
     }
 }
 
+/// The samples of docs/UI.md, of which those that are pages are built; and every `kit.name`, `draw.name` and so on that it gives in code
+/// font is declared.
+#[test]
+fn the_text_on_interfaces_checks() {
+    let text = doc("UI.md");
+    let (good, bad) = check_samples("guide-ui", &text);
+    assert!(good >= 3 && bad >= 4, "{good} samples, {bad} failing samples");
+    let dir = TempDir::new("guide-ui-pages");
+    for (n, (_, body, line)) in blocks(&text).into_iter().enumerate().filter(|(_, (_, body, _))| body.contains("page.start")) {
+        let file = dir.path(&format!("page{n}.vow"));
+        std::fs::write(&file, &body).expect("write");
+        let out = vow(&["build", s(&file), "--target", "web", "-o", s(&dir.path(&format!("page{n}")))]);
+        assert_eq!(out.status, Some(0), "sample at line {line} is no page:\n{}", out.stderr);
+    }
+    let mut seen = 0;
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name: String = code.chars().take_while(|c| c.is_ascii_alphanumeric() || "._".contains(*c)).collect();
+        let Some((module, rest)) = name.split_once('.') else { continue };
+        if !["kit", "draw", "look", "motion", "valid", "chart", "stage", "dom"].contains(&module) || rest.is_empty() || rest == "vow" {
+            continue;
+        }
+        // `draw.Role.form` is a constructor of `draw.Role`.
+        let declared = name.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+        let source = std::fs::read_to_string(root().join(format!("std/ui/{module}.vow"))).expect("module");
+        let is = |k: &str| source.lines().any(|l| l.strip_prefix(k).and_then(|l| l.strip_prefix(declared.as_str())).is_some_and(|l| l.starts_with([' ', '('])));
+        assert!(["fn ", "proc ", "type "].into_iter().any(is), "docs/UI.md names `{name}`, which is not declared");
+        seen += 1;
+    }
+    assert!(seen >= 50, "{seen} names");
+}
+
 /// Every `html.name`, `ui.name`, `json.name` and `site.name` that docs/WEB.md gives in code font is declared, and
 /// every effect and every function that makes an element or adds to it is in it.
 #[test]

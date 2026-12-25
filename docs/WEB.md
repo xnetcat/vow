@@ -12,6 +12,8 @@ complete application near the end runs in a real browser in `crates/cli/tests/ui
 | `std/site.vow` | a server's part: the files of a page, and the page itself with the first view in it |
 | `std/work.vow` | work in the background: what threads send comes to the page as messages |
 
+Buttons, fields, dialogs, tables and other controls that are ready are in `std/ui/` ([`UI.md`](UI.md)).
+
 `vow build --target web` writes the directory that a browser needs. `examples/webapp/` is a
 larger application that uses everything below.
 
@@ -973,7 +975,8 @@ app.stop();                             // ends all threads; also when nothing g
 
 - `view` runs from the beginning for every frame in which something changed. For a page with 1,000 rows of a table that
   is about 3 milliseconds, which is more than a hand-written change of one row, and little compared with what
-  the browser needs to draw. `bench/WEB.md` has the measurements against other ways.
+  the browser needs to draw. `bench/WEB.md` has the measurements against other ways. `std/ui/draw.vow` skips parts that did
+  not change ([`UI.md`](UI.md)).
 - A page may have 4 GiB of HTML and 16777215 handlers.
 - An element is kept only among the children of the same parent: one that moves to another parent is made anew.
 - An SVG or MathML element is one inside of `svg` or `math`; `html.el` does it by the place.
