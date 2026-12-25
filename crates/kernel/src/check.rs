@@ -1007,7 +1007,7 @@ impl<'g> Checker<'g> {
                     if am == Mode::Runtime && borrows_around(ctx, &ae) {
                         borrowing.push(arg.span());
                     }
-                    if assembles && *m == Mult::Linear && self.view(ctx, &ae, dom) {
+                    if assembles && *m == Mult::Linear && self.is_linear(ctx, dom) && self.view(ctx, &ae, dom) {
                         view = true;
                     }
                     if apos == Pos::Place && am == Mode::Runtime && !self.may_lend(ctx, &ae) && !self.is_linear(ctx, dom) {
