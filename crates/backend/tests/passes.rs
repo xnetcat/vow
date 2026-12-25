@@ -1,8 +1,9 @@
-//! That the passes for x86-64 whose loss changes no result still run: each has a program here in whose machine code
-//! it shows. (What programs do is compared in every other file.)
+//! That the passes whose loss changes no result still run: each has a program here in whose machine code
+//! it shows. (What programs do is compared in every other file.) First those for x86-64, then those that only ARM64 has;
+//! `recent.rs` has its program in `arm64.rs`.
 
 mod common;
-use common::vectors::native;
+use common::vectors::{native, neon};
 use common::*;
 use vow_backend::Vectors;
 
@@ -17,13 +18,22 @@ fn real(k: i64) -> Expr {
     prim(PrimOp::FLoad, vec![int(WORDS + 8 * k)])
 }
 
-/// The machine code for processors without AVX2 only, or for those with it only.
-fn code(mut pb: ProgramBuilder, vectors: Vectors, body: impl FnOnce(&mut Fb) -> Expr) -> Vec<u8> {
+fn program(mut pb: ProgramBuilder, body: impl FnOnce(&mut Fb) -> Expr) -> Program {
     let main = pb.func("main", &[], Ty::I64, |fb, _| body(fb));
     let mut p = pb.finish(main);
     p.data = vec![(WORDS, (3..19u64).flat_map(u64::to_le_bytes).collect())];
     check("a program that shows a pass", p.clone());
-    native(&p, vectors)
+    p
+}
+
+/// The machine code for processors without AVX2 only, or for those with it only.
+fn code(pb: ProgramBuilder, vectors: Vectors, body: impl FnOnce(&mut Fb) -> Expr) -> Vec<u8> {
+    native(&program(pb, body), vectors)
+}
+
+/// The instructions of the program for ARM64.
+fn arm64(pb: ProgramBuilder, body: impl FnOnce(&mut Fb) -> Expr) -> Vec<u32> {
+    neon(&program(pb, body), Vectors::Auto).as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
 }
 
 /// Where `code` has `bytes`.
@@ -178,4 +188,98 @@ fn arguments_are_copied_without_upper_halves() {
         behind.windows(5).filter(|w| copy(w)).count()
     };
     assert_eq!((copies(0x78) > 0, copies(0x7C)), (true, 0));
+}
+
+/// How many of the instructions are `op` with any registers.
+fn vector_ops(code: &[u32], op: u32) -> usize {
+    code.iter().filter(|w| **w & 0xFFE0_FC00 == op).count()
+}
+
+/// A loop over 100 places for ARM64: `body` gets the number of the place and the sum, and gives the next sum.
+fn places_for_arm64(body: impl FnOnce(&mut Fb, Expr, Expr) -> Expr) -> Vec<u32> {
+    let mut pb = ProgramBuilder::new();
+    let turn = pb.declare("turn", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+    pb.define(turn, |fb, p| {
+        let (i, n, sum) = (p[0].clone(), p[1].clone(), p[2].clone());
+        let next = body(fb, i.clone(), sum.clone());
+        if_(lt(i.clone(), n.clone()), call(turn, vec![add(i, int(1)), n, next]), sum, Ty::I64)
+    });
+    arm64(pb, |_| call(turn, vec![int(0), mul(word(2), int(20)), int(0)]))
+}
+
+fn byte(i: Expr) -> Expr {
+    prim(PrimOp::Load8, vec![add(int(WORDS), i)])
+}
+
+/// `lower::Near`: what is counted collects in lanes of a byte, and goes into wider ones after many rounds.
+#[test]
+fn counts_collect_in_bytes_on_arm64() {
+    let code = places_for_arm64(|_, i, sum| if_(lt(byte(i), int(5)), add(sum.clone(), int(1)), sum, Ty::I64));
+    // `sub v.16b, v.16b, v.16b`, as a lane where the condition holds is -1.
+    assert!(vector_ops(&code, 0x6E20_8400) > 0);
+}
+
+/// `arm::join`: a product and what it is added to are one instruction.
+#[test]
+fn products_are_added_in_one_instruction_on_arm64() {
+    let place = |base: i64, i: Expr| add(int(base), mul(i, int(4)));
+    let code = places_for_arm64(|fb, i, sum| {
+        let old = prim(PrimOp::Load32, vec![place(3 * WORDS, i.clone())]);
+        let product = mul(prim(PrimOp::Load32, vec![place(WORDS, i.clone())]), prim(PrimOp::Load32, vec![place(2 * WORDS, i.clone())]));
+        let new = prim(PrimOp::And, vec![add(old, product), int(0xFFFF_FFFF)]);
+        fb.seq(prim(PrimOp::Store32, vec![place(3 * WORDS, i), new]), sum)
+    });
+    // `mla v.4s, v.4s, v.4s` and `mul v.4s, v.4s, v.4s`.
+    assert_eq!((vector_ops(&code, 0x4EA0_9400) > 0, vector_ops(&code, 0x4EA0_9C00)), (true, 0));
+}
+
+/// `arm::join`: half of 16 is added by the shift itself.
+#[test]
+fn shifts_round_in_one_instruction_on_arm64() {
+    let code = places_for_arm64(|fb, i, sum| {
+        let value = add(add(mul(byte(i.clone()), int(3)), byte(add(i.clone(), int(9)))), int(8));
+        let write = prim(PrimOp::Store8, vec![add(int(3 * WORDS), i), prim(PrimOp::ShrU, vec![value, int(4)])]);
+        fb.seq(write, sum)
+    });
+    // `rshrn v.8b, v.8h, 4` and `shrn v.8b, v.8h, 4`.
+    let count = |op: u32| code.iter().filter(|w| **w & 0xFFFF_FC00 == op).count();
+    assert_eq!((count(0x0F0C_8C00) > 0, count(0x0F0C_8400)), (true, 0));
+}
+
+/// `split::allocate`: there are more numbers than registers, but no loop needs all of them. So what the second loop needs is
+/// on the stack during the first one, and in registers after it.
+#[test]
+fn values_leave_their_registers_between_loops_on_arm64() {
+    const FIRST: usize = 20;
+    const SECOND: usize = 10;
+    let mut pb = ProgramBuilder::new();
+    let two = pb.declare("two", &[Ty::I64; 2 + SECOND], Ty::I64);
+    let one = pb.declare("one", &[Ty::I64; 2 + FIRST + SECOND], Ty::I64);
+    // Uses each number so many times.
+    let mix = |sum: &Expr, numbers: &[Expr], times: usize| {
+        let ops = [PrimOp::Add, PrimOp::Xor, PrimOp::Sub, PrimOp::Xor].into_iter().cycle();
+        let all = numbers.iter().cycle().take(times * numbers.len());
+        all.zip(ops).fold(sum.clone(), |sum, (x, op)| prim(op, vec![sum, x.clone()]))
+    };
+    let turns = |this: FuncId, p: &[Expr], used: usize, times: usize, then: Expr| {
+        let next = [add(p[0].clone(), int(1)), mix(&p[1], &p[2..2 + used], times)].into_iter().chain(p[2..].iter().cloned());
+        if_(lt(p[0].clone(), int(100)), call(this, next.collect()), then, Ty::I64)
+    };
+    pb.define(two, |_, p| turns(two, p, SECOND, 1, p[1].clone()));
+    pb.define(one, |_, p| {
+        let rest = [int(0), p[1].clone()].into_iter().chain(p[2 + FIRST..].iter().cloned());
+        turns(one, p, FIRST, 3, call(two, rest.collect()))
+    });
+    let code = arm64(pb, |_| {
+        let numbers = (0..(FIRST + SECOND) as i64).map(|k| mul(word(k % 16), int(2 * k + 1)));
+        call(one, [int(0), int(1)].into_iter().chain(numbers).collect())
+    });
+    // Conditional branches back, and in what they jump over `ldr` and `ldp` from the stack.
+    let loops = code.iter().enumerate().filter_map(|(at, w)| {
+        let back = (*w as i32) << 8 >> 13;
+        (w & 0xFF00_0010 == 0x5400_0000 && back < 0).then(|| &code[at.checked_add_signed(back as isize).expect("a target")..at])
+    });
+    let mixes: Vec<&[u32]> = loops.filter(|l| l.iter().filter(|w| **w & 0xFFE0_FC00 == 0xCA00_0000).count() >= SECOND / 3).collect();
+    let loads = |l: &&[u32]| l.iter().filter(|w| **w & 0xFFC0_03E0 == 0xF940_03E0 || **w & 0xFFC0_03E0 == 0xA940_03E0).count();
+    assert_eq!(mixes.iter().map(loads).collect::<Vec<_>>(), [0, 0]);
 }
