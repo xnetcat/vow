@@ -1,0 +1,989 @@
+// Text in all languages: what a character is, capital and small letters, normal forms, and where characters and words end as
+// readers see them. `import "std/unicode.vow";`
+//
+//   unicode.upper("straße")                       // STRASSE
+//   unicode.same_ignoring_case("ΣΊΣΥΦΟΣ", "σίσυφος")
+//   unicode.nfc(s)                                // one way to write each text: `e` and an accent are `é`
+//   unicode.count("👩‍👩‍👧 é")                      // 3: what a reader counts, also of several code points
+//   unicode.words("Don't stop, 3.14!")            // Don't, stop, 3.14
+//   unicode.width("日本")                          // 4 columns of a terminal
+//
+// A character is a number here, a code point. A `Str` is UTF-8; bytes that are not are a character of their own that is
+// nothing, -1, and stay as they are when a text is changed. Rules of single languages, such as the Turkish `ı`, are not here.
+//
+// Unicode 17.0.0. Tested on the test files of Unicode, and for every character against Node.
+
+import "std/option.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/unitables.vow";
+import "std/vec.vow";
+
+// ----- Characters in a text -----
+
+// The character at `i` of a text of `n` bytes, or -1 for bytes that are no UTF-8, and where the next one begins.
+type unicode.Char(n: i64, i: i64) { char(c: i64, next: i64) where ok: i < next && next <= n }
+
+fn unicode.tail(ref s: Str, i: i64) -> i64 { i64.and(text.byte_at(s, i), 63) }
+
+fn unicode.at(ref s: Str, i: i64) -> unicode.Char(Str.len(s), i) where 0 <= i, i < Str.len(s) {
+  let a = s[i];
+  if a < 128 {
+    unicode.Char.char(a, i + 1)
+  } else {
+    let n = text.utf8_at(s, i);
+    if n == 2 && i < Str.len(s) - 1 {
+      unicode.Char.char(i64.shl(a - 192, 6) + unicode.tail(s, i + 1), i + 2)
+    } else if n == 3 && i < Str.len(s) - 2 {
+      let c = i64.shl(a - 224, 12) + i64.shl(unicode.tail(s, i + 1), 6) + unicode.tail(s, i + 2);
+      unicode.Char.char(c, i + 3)
+    } else if n == 4 && i < Str.len(s) - 3 {
+      let high = i64.shl(a - 240, 18) + i64.shl(unicode.tail(s, i + 1), 12);
+      let c = high + i64.shl(unicode.tail(s, i + 2), 6) + unicode.tail(s, i + 3);
+      unicode.Char.char(c, i + 4)
+    } else {
+      // As many bytes as a browser replaces by one sign.
+      if n < 0 && -3 <= n && i <= Str.len(s) + n {
+        unicode.Char.char(-1, i - n)
+      } else {
+        unicode.Char.char(-1, i + 1)
+      }
+    }
+  }
+}
+
+// The character `c`, or, if it is none, the bytes of `s` that it was read from.
+fn unicode.put(out: Str, c: i64, ref s: Str, i: i64, next: i64) -> Str {
+  if c < 0 {
+    text.append_range(out, s, i, next)
+  } else if c < 128 {
+    text.push_byte(out, c)
+  } else {
+    text.push_char(out, c)
+  }
+}
+
+// ----- Categories -----
+
+// The kinds of characters of Unicode: letters (`Lu` capital, `Ll` small, `Lt` title, `Lm` modifying, `Lo` other), marks at letters (`Mn`, `Mc`, `Me`), numbers
+// (`Nd` digit, `Nl`, `No`), punctuation, symbols, separators and the rest.
+type unicode.Category {
+  lu,
+  ll,
+  lt,
+  lm,
+  lo,
+  mn,
+  mc,
+  me,
+  nd,
+  nl,
+  no,
+  pc,
+  pd,
+  ps,
+  pe,
+  pi,
+  pf,
+  po,
+  sm,
+  sc,
+  sk,
+  so,
+  zs,
+  zl,
+  zp,
+  cc,
+  cf,
+  cs,
+  co,
+  cn,
+} derive (eq, show)
+
+// The kind in the tables: the highest number is what is not assigned.
+fn unicode.kind(c: i64) -> i64 {
+  if 0 <= c && c < 983040 { i64.and(unitables.run(c), 127) } else { -1 }
+}
+
+// The number of the category, from 0 for `Lu` to 29 for `Cn`, in the order above.
+fn unicode.category_number(c: i64) -> i64 {
+  let k = unicode.kind(c);
+  if k < 0 {
+    // Private ones, but for the last two of each plane.
+    if 983040 <= c && c < 1114112 && i64.and(c, 65535) < 65534 { 28 } else { 29 }
+  } else {
+    let x = unitables.category(k);
+    // Capital and small letters that take turns.
+    if x < 30 { x } else { i64.xor(i64.and(c, 1), x - 30) }
+  }
+}
+
+fn unicode.category(c: i64) -> unicode.Category {
+  match unicode.category_number(c) {
+    0 => unicode.Category.lu,
+    1 => unicode.Category.ll,
+    2 => unicode.Category.lt,
+    3 => unicode.Category.lm,
+    4 => unicode.Category.lo,
+    5 => unicode.Category.mn,
+    6 => unicode.Category.mc,
+    7 => unicode.Category.me,
+    8 => unicode.Category.nd,
+    9 => unicode.Category.nl,
+    10 => unicode.Category.no,
+    11 => unicode.Category.pc,
+    12 => unicode.Category.pd,
+    13 => unicode.Category.ps,
+    14 => unicode.Category.pe,
+    15 => unicode.Category.pi,
+    16 => unicode.Category.pf,
+    17 => unicode.Category.po,
+    18 => unicode.Category.sm,
+    19 => unicode.Category.sc,
+    20 => unicode.Category.sk,
+    21 => unicode.Category.so,
+    22 => unicode.Category.zs,
+    23 => unicode.Category.zl,
+    24 => unicode.Category.zp,
+    25 => unicode.Category.cc,
+    26 => unicode.Category.cf,
+    27 => unicode.Category.cs,
+    28 => unicode.Category.co,
+    _ => unicode.Category.cn,
+  }
+}
+
+fn unicode.is_letter(c: i64) -> Bool {
+  if c < 128 {
+    let l = text.lower_byte(c);
+    97 <= l && l < 123
+  } else {
+    unicode.category_number(c) < 5
+  }
+}
+
+// Capital letters (`Lu`), and small ones (`Ll`).
+fn unicode.is_upper(c: i64) -> Bool {
+  if c < 128 { 65 <= c && c < 91 } else { unicode.category_number(c) == 0 }
+}
+
+fn unicode.is_lower(c: i64) -> Bool {
+  if c < 128 { 97 <= c && c < 123 } else { unicode.category_number(c) == 1 }
+}
+
+// Accents and other marks that stand at the character before them.
+fn unicode.is_mark(c: i64) -> Bool {
+  let x = if c < 128 { 0 } else { unicode.category_number(c) };
+  5 <= x && x < 8
+}
+
+// The value of a decimal digit of any script, 0 to 9, or -1.
+fn unicode.digit(c: i64) -> i64 {
+  if c < 128 {
+    if text.is_digit(c) { c - 48 } else { -1 }
+  } else if c < 983040 {
+    let run = unitables.run(c);
+    if unitables.category(i64.and(run, 127)) == 8 {
+      i64.rem(unitables.squeezed(c) - i64.shr_u(run, 7), 10)
+    } else {
+      -1
+    }
+  } else {
+    -1
+  }
+}
+
+fn unicode.is_digit(c: i64) -> Bool { 0 <= unicode.digit(c) }
+
+// White space.
+fn unicode.is_space(c: i64) -> Bool {
+  if c < 128 {
+    text.is_space(c)
+  } else {
+    c == 133 || c == 160 || c == 5760 || (8192 <= c && c <= 8202) || c == 8232 || c == 8233
+      || c == 8239 || c == 8287 || c == 12288
+  }
+}
+
+fn unicode.is_punctuation(c: i64) -> Bool {
+  let x = unicode.category_number(c);
+  11 <= x && x < 18
+}
+
+fn unicode.is_symbol(c: i64) -> Bool {
+  let x = unicode.category_number(c);
+  18 <= x && x < 22
+}
+
+// What `\w` of a regular expression means beyond ASCII: letters, marks, digits, what joins words such as `_`, and a few more (UTS 18, annex C).
+fn unicode.is_word(c: i64) -> Bool {
+  if c < 128 {
+    let l = text.lower_byte(c);
+    (97 <= l && l < 123) || text.is_digit(c) || c == '_'
+  } else {
+    let k = unicode.kind(c);
+    if k < 0 {
+      false
+    } else {
+      let x = unitables.category(k);
+      x < 10 || x == 11 || 30 <= x || unitables.lettered(k) == 1
+    }
+  }
+}
+
+// ----- Case -----
+
+// The capital, the small and the title form of one character, if it is one character; else itself.
+fn unicode.upper_char(c: i64) -> i64 {
+  if c < 128 { if 97 <= c && c < 123 { c - 32 } else { c } } else { unitables.upper(c) }
+}
+
+fn unicode.lower_char(c: i64) -> i64 {
+  if c < 128 { text.lower_byte(c) } else { unitables.lower(c) }
+}
+
+fn unicode.title_char(c: i64) -> i64 {
+  if c < 128 {
+    unicode.upper_char(c)
+  } else {
+    let x = unitables.title(c);
+    if x < 0 { unitables.upper(c) } else { x }
+  }
+}
+
+// One character for all that are the same without regard to case: mostly the small letter.
+fn unicode.fold_char(c: i64) -> i64 {
+  if c < 128 {
+    text.lower_byte(c)
+  } else {
+    let x = unitables.fold(c);
+    if x < 0 { unitables.lower(unitables.upper(c)) } else { x }
+  }
+}
+
+// The next of the characters that are the same as `c` without regard to case, in a circle: `k` for `K`, the sign for Kelvin for `k`, and
+// `K` for that. One that has no other form is the next one itself. This is `(?i)` of a regular expression.
+fn unicode.next_same(c: i64) -> i64 {
+  let x = if c == 'K' || c == 'k' || c == 'S' || c == 's' || 128 <= c {
+    unitables.circle(c)
+  } else {
+    0
+  };
+  if 0 < x {
+    x
+  } else {
+    let u = unicode.upper_char(c);
+    if u == c { unicode.lower_char(c) } else { u }
+  }
+}
+
+// Appends the up to three characters of a longer form.
+fn unicode.put_many(out: Str, x: i64) -> Str {
+  let out = text.push_char(out, i64.and(x, 2097151));
+  let b = i64.and(i64.shr_u(x, 21), 2097151);
+  let out = if b == 0 { out } else { text.push_char(out, b) };
+  let c = i64.shr_u(x, 42);
+  if c == 0 { out } else { text.push_char(out, c) }
+}
+
+fn unicode.put_upper(out: Str, c: i64) -> Str {
+  let many = unitables.long_upper(c);
+  if many == 0 { text.push_char(out, unitables.upper(c)) } else { unicode.put_many(out, many) }
+}
+
+fn unicode.upper_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let out = if c < 128 {
+      unicode.put(out, unicode.upper_char(c), s, i, next)
+    } else {
+      unicode.put_upper(out, c)
+    };
+    unicode.upper_from(out, s, next)
+  } else {
+    out
+  }
+}
+
+// `STRASSE` for `straße`.
+fn unicode.upper(ref s: Str) -> Str { unicode.upper_from("", s, 0) }
+
+// Whether a character has a case, and whether it does not count where a word ends for the letter `Σ`.
+fn unicode.is_cased(c: i64) -> Bool {
+  if c < 0 {
+    false
+  } else {
+    let x = unicode.category_number(c);
+    x < 3 || unicode.upper_char(c) != c || unicode.lower_char(c) != c || c == 170 || c == 186
+      || (688 <= c && c <= 696) || c == 704 || c == 705 || (736 <= c && c <= 740) || c == 890
+      || c == 4348 || (7468 <= c && c <= 7530) || c == 7544 || (7579 <= c && c <= 7615) || c == 8305
+      || c == 8319 || (8336 <= c && c <= 8348) || c == 11388 || c == 11389 || c == 42652
+      || c == 42653 || c == 42864 || (42994 <= c && c <= 42996) || c == 43000 || c == 43001
+      || (43868 <= c && c <= 43871) || c == 43881 || (67456 <= c && c <= 67514)
+      || (122928 <= c && c <= 122989)
+  }
+}
+
+fn unicode.is_passed(c: i64) -> Bool {
+  if c < 0 {
+    false
+  } else {
+    let k = unicode.kind(c);
+    let x = unicode.category_number(c);
+    let w = if k < 0 { 0 } else { unitables.word(k) };
+    x == 3 || x == 5 || x == 7 || x == 20 || x == 26 || w == 11 || w == 13 || w == 14
+  }
+}
+
+// Whether the next character from `i` on that counts has a case.
+fn unicode.goes_on(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    if unicode.is_passed(c) { unicode.goes_on(s, next) } else { unicode.is_cased(c) }
+  } else {
+    false
+  }
+}
+
+// `inside`: whether the last character that counts has a case.
+fn unicode.lower_from(out: Str, ref s: Str, i: i64, end: i64, inside: Bool) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let char(c, next) = unicode.at(s, i);
+    if c < 128 {
+      let l = text.lower_byte(c);
+      let letter = 97 <= l && l < 123;
+      let passed = c == '\'' || c == '.' || c == ':' || c == '^' || c == '`';
+      let out = unicode.put(out, l, s, i, next);
+      unicode.lower_from(out, s, next, end, letter || (passed && inside))
+    } else {
+      let out = if c == 931 {
+        text.push_char(out, if inside && !unicode.goes_on(s, next) { 962 } else { 963 })
+      } else {
+        let many = unitables.long_lower(c);
+        if many == 0 {
+          text.push_char(out, unitables.lower(c))
+        } else {
+          unicode.put_many(out, many)
+        }
+      };
+      let inside = if unicode.is_passed(c) { inside } else { unicode.is_cased(c) };
+      unicode.lower_from(out, s, next, end, inside)
+    }
+  } else {
+    out
+  }
+}
+
+// In small letters. A `Σ` at the end of a word becomes `ς`.
+fn unicode.lower(ref s: Str) -> Str { unicode.lower_from("", s, 0, Str.len(s), false) }
+
+fn unicode.fold_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let out = if c < 128 {
+      unicode.put(out, text.lower_byte(c), s, i, next)
+    } else {
+      let many = unitables.long_fold(c);
+      if many == 0 {
+        text.push_char(out, unicode.fold_char(c))
+      } else {
+        unicode.put_many(out, many)
+      }
+    };
+    unicode.fold_from(out, s, next)
+  } else {
+    out
+  }
+}
+
+// One text for all that differ only in case: `strasse` for `Straße` and `STRASSE`. For keys and comparing, not for reading.
+fn unicode.fold(ref s: Str) -> Str { unicode.fold_from("", s, 0) }
+
+fn unicode.same_ignoring_case(ref a: Str, ref b: Str) -> Bool {
+  let x = unicode.fold(a);
+  let y = unicode.fold(b);
+  let r = Str.eq(x, y);
+  let _ = Str.drop(x);
+  let _ = Str.drop(y);
+  r
+}
+
+// ----- Normal forms -----
+//
+// A letter and its marks are collected in a vector, then put in order, put together, and written. An element is the character in 21 bits, above it the
+// class of a mark in 8, and above that how many letters came before, so that marks are only put in order at their letter.
+
+fn unicode.add(v: vec.Vec(i64), c: i64) -> vec.Vec(i64) {
+  let n = vec.len(v);
+  let place = if 0 < n { i64.shr_u(v[n - 1], 29) } else { 0 };
+  let class = if c < 768 { 0 } else { unitables.combining(c) };
+  let place = if class == 0 { place + 1 } else { place };
+  vec.push(v, i64.shl(place, 29) + i64.shl(class, 21) + c)
+}
+
+// The syllables of Hangul are 19 times 21 times 28.
+fn unicode.is_syllable(c: i64) -> Bool { 44032 <= c && c < 55204 }
+
+fn unicode.add_syllable(v: vec.Vec(i64), c: i64) -> vec.Vec(i64) {
+  let x = c - 44032;
+  let tail = i64.rem(x, 28);
+  let v = unicode.add(v, 4352 + i64.div(x, 588));
+  let v = unicode.add(v, 4449 + i64.div(i64.rem(x, 588), 28));
+  if tail == 0 { v } else { unicode.add(v, 4519 + tail) }
+}
+
+// Adds the parts `p` from the `i`th on, and what these are made of. `left`: how often parts may have parts; it is less than four times.
+fn unicode.expand(
+  v: vec.Vec(i64), p: unitables.Parts, i: i64, compat: Bool, left: i64
+) -> vec.Vec(i64)
+  where 0 <= i, 0 <= left, left <= 4 decreases 64 * left + 32 - i {
+  if i < p.n && i < 32 {
+    let c = unitables.part(p, i);
+    let q = unitables.parts(c);
+    let v = if q.n == 0 || (q.compat && !compat) || left <= 0 {
+      unicode.add(v, c)
+    } else {
+      unicode.expand(v, q, 0, compat, left - 1)
+    };
+    unicode.expand(v, p, i + 1, compat, left)
+  } else {
+    v
+  }
+}
+
+// The first character of what `c` is made of.
+fn unicode.first_part(c: i64, compat: Bool, left: i64) -> i64 decreases left {
+  let p = unitables.parts(c);
+  if p.n == 0 || (p.compat && !compat) || left <= 0 {
+    c
+  } else {
+    unicode.first_part(unitables.part(p, 0), compat, left - 1)
+  }
+}
+
+// Whether `v` is in order from `i` on.
+fn unicode.in_order(ref v: vec.Vec(i64), i: i64) -> Bool where 1 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    i64.shr_u(v[i - 1], 21) <= i64.shr_u(v[i], 21) && unicode.in_order(v, i + 1)
+  } else {
+    true
+  }
+}
+
+// The one character that two are together, or 0.
+fn unicode.together(a: i64, b: i64) -> i64 {
+  if 4352 <= a && a < 4371 && 4449 <= b && b < 4470 {
+    44032 + ((a - 4352) * 21 + b - 4449) * 28
+  } else if unicode.is_syllable(a) && 4519 < b && b < 4547 && i64.rem(a - 44032, 28) == 0 {
+    a + b - 4519
+  } else {
+    unitables.composed(a, b)
+  }
+}
+
+// Puts together the elements of `v` from `i` on. `r`: what is done; `at`: where its last letter is, or -1; `last`: the class of the
+// mark after it, 0 if there is none.
+fn unicode.compose(ref v: vec.Vec(i64), i: i64, r: vec.Vec(i64), at: i64, last: i64) -> vec.Vec(i64)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let x = v[i];
+    let c = i64.and(x, 2097151);
+    let class = i64.and(i64.shr_u(x, 21), 255);
+    if 0 <= at && at < vec.len(r) {
+      // A mark of the same class, or a letter, stands between.
+      let one = if last == 0 || last < class { unicode.together(r[at], c) } else { 0 };
+      if 0 < one {
+        unicode.compose(v, i + 1, vec.set(r, at, one), at, last)
+      } else {
+        let n = vec.len(r);
+        unicode.compose(v, i + 1, vec.push(r, c), if class == 0 { n } else { at }, class)
+      }
+    } else {
+      let n = vec.len(r);
+      unicode.compose(v, i + 1, vec.push(r, c), if class == 0 { n } else { -1 }, class)
+    }
+  } else {
+    r
+  }
+}
+
+fn unicode.write(out: Str, ref v: vec.Vec(i64), i: i64) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    unicode.write(text.push_char(out, i64.and(v[i], 2097151)), v, i + 1)
+  } else {
+    out
+  }
+}
+
+type unicode.Work : Own { work(out: Str, v: vec.Vec(i64)) }
+
+// Writes what is collected in `v`, and leaves it empty.
+fn unicode.flush(out: Str, v: vec.Vec(i64), compose: Bool) -> unicode.Work {
+  if vec.len(v) < 2 {
+    unicode.Work.work(unicode.write(out, v, 0), vec.truncate(v, 0, fn(x) => Unit.unit))
+  } else {
+    let v = if unicode.in_order(v, 1) {
+      v
+    } else {
+      sort.stable(v, fn(a, b) => i64.shr_u(a, 21) <= i64.shr_u(b, 21))
+    };
+    if compose {
+      let r = unicode.compose(v, 0, vec.new(), -1, 0);
+      let out = unicode.write(out, r, 0);
+      let _ = vec.drop(r);
+      unicode.Work.work(out, vec.truncate(v, 0, fn(x) => Unit.unit))
+    } else {
+      unicode.Work.work(unicode.write(out, v, 0), vec.truncate(v, 0, fn(x) => Unit.unit))
+    }
+  }
+}
+
+// The end of the bytes of ASCII from `i` on.
+fn unicode.ascii_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if s[i] < 128 { unicode.ascii_end(s, i + 1) } else { i } } else { i }
+}
+
+fn unicode.normal_from(
+  out: Str, v: vec.Vec(i64), ref s: Str, i: i64, compat: Bool, compose: Bool
+) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    if c < 0 {
+      let work(out, v) = unicode.flush(out, v, compose);
+      unicode.normal_from(text.append_range(out, s, i, next), v, s, next, compat, compose)
+    } else if c < 128 {
+      // The last one may have marks.
+      let work(out, v) = unicode.flush(out, v, compose);
+      let end = unicode.ascii_end(s, next);
+      if next < end && end <= Str.len(s) {
+        let out = text.append_range(out, s, i, end - 1);
+        unicode.normal_from(out, unicode.add(v, text.byte_at(s, end - 1)), s, end, compat, compose)
+      } else {
+        unicode.normal_from(out, unicode.add(v, c), s, next, compat, compose)
+      }
+    } else {
+      let syllable = unicode.is_syllable(c);
+      let p = if syllable { unitables.Parts.parts(0, 0, 0, false) } else { unitables.parts(c) };
+      let first = if p.n == 0 || (p.compat && !compat) {
+        c
+      } else {
+        unicode.first_part(unitables.part(p, 0), compat, 4)
+      };
+      let begins = first < 768
+        || (unitables.combining(first) == 0 && !(compose && unitables.is_second(first)));
+      let work(out, v) = if begins {
+        unicode.flush(out, v, compose)
+      } else {
+        unicode.Work.work(out, v)
+      };
+      let v = if syllable {
+        unicode.add_syllable(v, c)
+      } else if p.n == 0 || (p.compat && !compat) {
+        unicode.add(v, c)
+      } else {
+        unicode.expand(v, p, 0, compat, 4)
+      };
+      unicode.normal_from(out, v, s, next, compat, compose)
+    }
+  } else {
+    let work(out, v) = unicode.flush(out, v, compose);
+    let _ = vec.drop(v);
+    out
+  }
+}
+
+// The normal forms of Unicode. Two texts that look the same and mean the same have the same one. NFC puts letters and marks together and is the usual one, NFD
+// takes them apart. NFKC and NFKD also replace what only looks different, such as `ﬁ` by `fi` and `²` by `2`: for searching, not for keeping.
+fn unicode.nfc(ref s: Str) -> Str { unicode.normal_from("", vec.new(), s, 0, false, true) }
+
+fn unicode.nfd(ref s: Str) -> Str { unicode.normal_from("", vec.new(), s, 0, false, false) }
+
+fn unicode.nfkc(ref s: Str) -> Str { unicode.normal_from("", vec.new(), s, 0, true, true) }
+
+fn unicode.nfkd(ref s: Str) -> Str { unicode.normal_from("", vec.new(), s, 0, true, false) }
+
+fn unicode.is_nfc(ref s: Str) -> Bool {
+  if unicode.ascii_end(s, 0) == Str.len(s) {
+    true
+  } else {
+    let t = unicode.nfc(s);
+    let r = Str.eq(s, t);
+    let _ = Str.drop(t);
+    r
+  }
+}
+
+fn unicode.unmarked_from(out: Str, ref s: Str, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let out = if unicode.is_mark(c) { out } else { unicode.put(out, c, s, i, next) };
+    unicode.unmarked_from(out, s, next)
+  } else {
+    out
+  }
+}
+
+// Without accents and other marks: `Creme brulee` for `Crème brûlée`. For searching; letters such as `ø` and `ß` have no marks and stay.
+fn unicode.without_marks(ref s: Str) -> Str {
+  let d = unicode.nfd(s);
+  let t = unicode.unmarked_from("", d, 0);
+  let _ = Str.drop(d);
+  let r = unicode.nfc(t);
+  let _ = Str.drop(t);
+  r
+}
+
+// ----- Characters as readers count them -----
+
+// The class of a character in the rules of UAX 29: 0 other, 1 CR, 2 LF, 3 control, 4 extending, 5 ZWJ, 6 regional indicator, 7 before others,
+// 8 after others, 9 L, 10 V, 11 T, 12 LV, 13 LVT; 16 times that of `Indic_Conjunct_Break`: 1 linker, 2 consonant, 3 extending; and 64 for a picture.
+fn unicode.cluster_class(c: i64) -> i64 {
+  if c < 128 {
+    if 32 <= c && c < 127 {
+      0
+    } else {
+      if c == 13 { 1 } else if c == 10 { 2 } else { if c < 0 { 0 } else { 3 } }
+    }
+  } else if unicode.is_syllable(c) {
+    if i64.rem(c - 44032, 28) == 0 { 12 } else { 13 }
+  } else {
+    let k = unicode.kind(c);
+    if k < 0 {
+      0
+    } else {
+      unitables.grapheme(k) + 16 * unitables.conjunct(k) + 64 * unitables.picture(k)
+    }
+  }
+}
+
+// `before`: the class of the character before `i`. `picture`: 1 after a picture and extending characters, 2 after a ZWJ behind that. `flags`: whether the
+// regional indicators before are an odd number. `conjunct`: 1 after a consonant, 2 after a linker behind that.
+fn unicode.cluster_from(
+  ref s: Str, i: i64, before: i64, picture: i64, flags: Bool, conjunct: i64
+) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let x = unicode.cluster_class(c);
+    let a = i64.and(before, 15);
+    let b = i64.and(x, 15);
+    let joined = i64.and(i64.shr_u(x, 4), 3);
+    let is_picture = 64 <= x;
+    let stays = if (1 <= a && a <= 3) || (1 <= b && b <= 3) {
+      a == 1 && b == 2
+    } else {
+      (a == 9 && (b == 9 || b == 10 || b == 12 || b == 13))
+        || ((a == 12 || a == 10) && (b == 10 || b == 11)) || ((a == 13 || a == 11) && b == 11)
+        || b == 4 || b == 5 || b == 8 || a == 7 || (conjunct == 2 && joined == 2)
+        || (picture == 2 && is_picture) || (a == 6 && b == 6 && flags)
+    };
+    if stays {
+      let picture = if is_picture {
+        1
+      } else if picture == 1 && b == 4 {
+        1
+      } else {
+        if picture == 1 && b == 5 { 2 } else { 0 }
+      };
+      let conjunct = if joined == 2 {
+        1
+      } else if joined == 0 {
+        0
+      } else {
+        if joined == 1 && 0 < conjunct { 2 } else { conjunct }
+      };
+      unicode.cluster_from(s, next, x, picture, b == 6 && !flags, conjunct)
+    } else {
+      i
+    }
+  } else {
+    Str.len(s)
+  }
+}
+
+// Where the character ends that begins at `i`, as a reader sees it: a letter with its accents, a flag, a family of pictures (an extended grapheme cluster). `i` has
+// to be the beginning of one. At the end it is the length.
+fn unicode.cluster_end(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let x = unicode.cluster_class(c);
+    let conjunct = if i64.and(i64.shr_u(x, 4), 3) == 2 { 1 } else { 0 };
+    let r = unicode.cluster_from(
+      s, next, x, if 64 <= x { 1 } else { 0 }, i64.and(x, 15) == 6, conjunct
+    );
+    if r < next { next } else if Str.len(s) < r { Str.len(s) } else { r }
+  } else {
+    Str.len(s)
+  }
+}
+
+fn unicode.count_from(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let end = unicode.cluster_end(s, i);
+    if i < end && end <= Str.len(s) { unicode.count_from(s, end, n + 1) } else { n }
+  } else {
+    n
+  }
+}
+
+// How many characters a reader counts.
+fn unicode.count(ref s: Str) -> i64 { unicode.count_from(s, 0, 0) }
+
+fn unicode.clusters_from(ref s: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let end = unicode.cluster_end(s, i);
+    let v = vec.push(v, text.slice(s, i, end));
+    if i < end && end <= Str.len(s) { unicode.clusters_from(s, end, v) } else { v }
+  } else {
+    v
+  }
+}
+
+// These characters, each as a text.
+fn unicode.clusters(ref s: Str) -> vec.Vec(Str) { unicode.clusters_from(s, 0, vec.new()) }
+
+fn unicode.after(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && 0 < n {
+    let end = unicode.cluster_end(s, i);
+    if i < end && end <= Str.len(s) { unicode.after(s, end, n - 1) } else { i }
+  } else {
+    i
+  }
+}
+
+// The first `n` characters of `s`, without cutting one in two.
+fn unicode.start(ref s: Str, n: i64) -> Str { text.slice(s, 0, unicode.after(s, 0, n)) }
+
+// ----- Words -----
+
+// The class of a character in the rules of UAX 29: 0 other, 1 CR, 2 LF, 3 line end, 4 extending, 5 ZWJ, 6 format, 7 regional indicator, 8 Katakana, 9 Hebrew,
+// 10 letter, 11 and 12 the quotes, 13 MidNumLet, 14 MidLetter, 15 MidNum, 16 digit, 17 `_`, 18 space; and 32 for a picture.
+fn unicode.word_class(c: i64) -> i64 {
+  if c < 0 {
+    0
+  } else {
+    let k = unicode.kind(c);
+    if k < 0 { 0 } else { unitables.word(k) + 32 * unitables.picture(k) }
+  }
+}
+
+fn unicode.is_skipped(x: i64) -> Bool { x == 4 || x == 5 || x == 6 }
+
+// The class of the next character from `i` on that is not only an addition to the one before; 0 at the end.
+fn unicode.word_ahead(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let x = i64.and(unicode.word_class(c), 31);
+    if unicode.is_skipped(x) { unicode.word_ahead(s, next) } else { x }
+  } else {
+    0
+  }
+}
+
+fn unicode.is_alpha(x: i64) -> Bool { x == 9 || x == 10 }
+
+// What may stand between two letters, and between two digits.
+fn unicode.in_letters(x: i64) -> Bool { x == 11 || x == 13 || x == 14 }
+
+fn unicode.in_digits(x: i64) -> Bool { x == 11 || x == 13 || x == 15 }
+
+// Whether a word goes on from the class `a` to `b`. `before`: the class before `a`; `ahead`: the one after `b`; `flags`: whether `a` is one of an odd number of
+// regional indicators.
+fn unicode.goes(before: i64, a: i64, b: i64, ahead: i64, flags: Bool) -> Bool {
+  if unicode.is_alpha(b) {
+    unicode.is_alpha(a) || a == 16 || a == 17 || (unicode.is_alpha(before) && unicode.in_letters(a))
+      || (before == 9 && a == 12 && b == 9)
+  } else if b == 16 {
+    a == 16 || a == 17 || unicode.is_alpha(a) || (before == 16 && unicode.in_digits(a))
+  } else if b == 8 {
+    a == 8 || a == 17
+  } else if b == 17 {
+    unicode.is_alpha(a) || a == 16 || a == 8 || a == 17
+  } else if b == 7 {
+    a == 7 && flags
+  } else {
+    (unicode.is_alpha(a) && unicode.in_letters(b) && unicode.is_alpha(ahead)) || (a == 9 && b == 11)
+      || (a == 9 && b == 12 && ahead == 9) || (a == 16 && unicode.in_digits(b) && ahead == 16)
+  }
+}
+
+// `last`: the class of the character before `i`; `a`: that of the last one that is not only an addition, and `before` the one before it, both 0 where there is none.
+fn unicode.word_from(ref s: Str, i: i64, before: i64, a: i64, last: i64, flags: Bool) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let x = unicode.word_class(c);
+    let b = i64.and(x, 31);
+    if (1 <= last && last <= 3) || (1 <= b && b <= 3) {
+      if last == 1 && b == 2 { next } else { i }
+    } else if (last == 5 && 32 <= x) || (last == 18 && b == 18) {
+      unicode.word_from(s, next, a, b, b, false)
+    } else if unicode.is_skipped(b) {
+      unicode.word_from(s, next, before, a, b, flags)
+    } else {
+      let ahead = if 11 <= b && b <= 15 { unicode.word_ahead(s, next) } else { 0 };
+      if unicode.goes(before, a, b, ahead, flags) {
+        unicode.word_from(s, next, a, b, b, b == 7 && !flags)
+      } else {
+        i
+      }
+    }
+  } else {
+    Str.len(s)
+  }
+}
+
+// Where the piece ends that begins at `i`: a word, a number, a row of spaces, or a single sign. `i` has to be the beginning of one.
+fn unicode.word_end(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let x = i64.and(unicode.word_class(c), 31);
+    let r = unicode.word_from(s, next, 0, x, x, x == 7);
+    if r < next { next } else if Str.len(s) < r { Str.len(s) } else { r }
+  } else {
+    Str.len(s)
+  }
+}
+
+// Whether there is a letter or a number in `s` from `i` up to `end`.
+fn unicode.has_word(ref s: Str, i: i64, end: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let char(c, next) = unicode.at(s, i);
+    let x = if c < 0 { 29 } else { unicode.category_number(c) };
+    x < 5 || (8 <= x && x < 11) || unicode.has_word(s, next, end)
+  } else {
+    false
+  }
+}
+
+fn unicode.words_from(ref s: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let end = unicode.word_end(s, i);
+    let v = if unicode.has_word(s, i, end) { vec.push(v, text.slice(s, i, end)) } else { v };
+    if i < end && end <= Str.len(s) { unicode.words_from(s, end, v) } else { v }
+  } else {
+    v
+  }
+}
+
+// The words and numbers, without spaces and signs: `Don't`, `stop`, `3.14`. Languages that write words without a space between them, such as Chinese and Thai, take a
+// dictionary, which is not here: each character of theirs is a word.
+fn unicode.words(ref s: Str) -> vec.Vec(Str) { unicode.words_from(s, 0, vec.new()) }
+
+fn unicode.title_from(out: Str, ref s: Str, i: i64, end: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if i < end {
+      let char(c, next) = unicode.at(s, i);
+      if unicode.is_cased(c) {
+        let many = if c < 128 { 0 } else { unitables.long_title(c) };
+        let out = if many == 0 {
+          text.push_char(out, unicode.title_char(c))
+        } else {
+          unicode.put_many(out, many)
+        };
+        // The rest of the word.
+        let out = unicode.lower_from(out, s, next, end, true);
+        if next <= end && end <= Str.len(s) { unicode.title_from(out, s, end, end) } else { out }
+      } else {
+        unicode.title_from(unicode.put(out, c, s, i, next), s, next, end)
+      }
+    } else {
+      let end = unicode.word_end(s, i);
+      let char(c, next) = unicode.at(s, i);
+      // One step without a word, so that this ends.
+      if unicode.is_cased(c) && next <= end && end <= Str.len(s) {
+        let many = if c < 128 { 0 } else { unitables.long_title(c) };
+        let out = if many == 0 {
+          text.push_char(out, unicode.title_char(c))
+        } else {
+          unicode.put_many(out, many)
+        };
+        unicode.title_from(unicode.lower_from(out, s, next, end, true), s, end, end)
+      } else {
+        unicode.title_from(unicode.put(out, c, s, i, next), s, next, end)
+      }
+    }
+  } else {
+    out
+  }
+}
+
+// The first letter of each word in its title form and the others small: `Hello World`.
+fn unicode.title(ref s: Str) -> Str { unicode.title_from("", s, 0, 0) }
+
+// ----- Columns -----
+
+// How many columns of a terminal a character takes: 2 for those of East Asia and most pictures, 0 for marks and what is not seen.
+fn unicode.columns(c: i64) -> i64 {
+  if c < 127 {
+    if c < 32 { if c < 0 { 1 } else { 0 } } else { 1 }
+  } else if c < 768 {
+    if c < 160 || c == 173 { 0 } else { 1 }
+  } else {
+    let x = unicode.category_number(c);
+    if x == 5 || x == 7 || (23 <= x && x < 28) || (4448 <= c && c < 4608)
+      || (55216 <= c && c < 55296) {
+      0
+    } else {
+      if unitables.wide(c) == 1 { 2 } else { 1 }
+    }
+  }
+}
+
+// The columns of the characters from `i` up to `end`, which are one for the reader: not more than 2.
+fn unicode.cluster_columns(ref s: Str, i: i64, end: i64, n: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let char(c, next) = unicode.at(s, i);
+    // The sign after a character that asks for its coloured picture.
+    let k = if c == 65039 && n == 1 { 1 } else { unicode.columns(c) };
+    unicode.cluster_columns(s, next, end, n + k)
+  } else {
+    if 2 < n { 2 } else { n }
+  }
+}
+
+// The place in `s` up to which it takes no more than `most` columns, from `i` on, and how many these are with the `n` before.
+type unicode.Fits { fits(end: i64, columns: i64) }
+
+fn unicode.fit_from(ref s: Str, i: i64, n: i64, most: i64) -> unicode.Fits
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let end = unicode.cluster_end(s, i);
+    let k = n + unicode.cluster_columns(s, i, end, 0);
+    if most < k {
+      unicode.Fits.fits(i, n)
+    } else if i < end && end <= Str.len(s) {
+      unicode.fit_from(s, end, k, most)
+    } else {
+      unicode.Fits.fits(end, k)
+    }
+  } else {
+    unicode.Fits.fits(i, n)
+  }
+}
+
+// How many columns `s` takes in a terminal. Signs such as a tab count 0.
+fn unicode.width(ref s: Str) -> i64 { unicode.fit_from(s, 0, 0, 9223372036854775807).columns }
+
+// The beginning of `s` that has room in `columns`.
+fn unicode.cut(ref s: Str, columns: i64) -> Str {
+  text.slice(s, 0, unicode.fit_from(s, 0, 0, columns).end)
+}
+
+fn unicode.spaces(out: Str, n: i64) -> Str decreases n {
+  if 0 < n { unicode.spaces(Str.push(out, ' '), n - 1) } else { out }
+}
+
+// `s` cut or filled with spaces to exactly so many columns.
+fn unicode.pad(ref s: Str, columns: i64) -> Str {
+  let fits(end, n) = unicode.fit_from(s, 0, 0, columns);
+  unicode.spaces(text.slice(s, 0, end), columns - n)
+}

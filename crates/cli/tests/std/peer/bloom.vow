@@ -1,0 +1,58 @@
+// Answers for `ci/data_test.py bloom`: `a` is a count and the part that may be wrong, `b` the start of all texts. The answer is how many of the texts
+// that were added are found, how many of 200000 others, and the number of bits.
+import "cases.vow";
+import "std/bloom.vow";
+import "std/float.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+proc found(ref b: bloom.Filter, ref start: Str, from: i64, to: i64) -> i64 {
+  for i in from..to with n: i64 = 0 {
+    let s = $"{start}/{i}";
+    let there = bloom.has(b, s);
+    Str.drop(s);
+    if there { n + 1 } else { n }
+  }
+}
+
+proc counted(a: Str, b: Str) -> Str {
+  let l = text.words(a);
+  Str.drop(a);
+  let x = text.nth(l, 0, "");
+  let y = text.nth(l, 1, "");
+  text.drop_list(l);
+  let count = option.or(i64, text.parse_i64(x), 0);
+  let wrong = option.or(f64, float.parse(y), 0.0);
+  Str.drop(x);
+  Str.drop(y);
+  let f = for i in 0..count with f: bloom.Filter = bloom.new(count, wrong) {
+    let s = $"{b}/{i}";
+    let f = bloom.add(f, s);
+    Str.drop(s);
+    f
+  };
+  let r = $"{found(f, b, 0, count)} {found(f, b, 1000000, 1200000)} {vec.len(f.bits) * 64}";
+  Str.drop(b);
+  bloom.free(f);
+  r
+}
+
+// The bits of a filter of 5 words after one text.
+proc bits(a: Str, b: Str) -> Str {
+  let zeros = for i in 0..5 with v: vec.Vec(i64) = vec.new() { vec.push(v, 0) };
+  let f = bloom.add(bloom.of(zeros, 6, option.or(i64, text.parse_i64(b), 0)), a);
+  let out = for x in f.bits with out: Str = "" {
+    let more = $"{out}{x} ";
+    Str.drop(out);
+    more
+  };
+  bloom.free(f);
+  Str.drop(a);
+  Str.drop(b);
+  out
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  if op == "bits" { bits(a, b) } else { counted(a, b) }
+}
+proc main() -> i64 { cases.run(answer) }
