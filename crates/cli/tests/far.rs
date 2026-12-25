@@ -304,7 +304,9 @@ fn an_update_leaves_things_in_order() {
     std::os::unix::fs::symlink(&cellar, &link).expect("a link");
     let tools = dir.path("tools");
     std::fs::create_dir(&tools).expect("a directory");
-    write_executable(&tools.join("dpkg-query"), format!("#!/bin/sh\n[ \"$1 $2\" = '-S {}' ]\n", exe.display()).as_bytes());
+    // `vow` asks for the file itself. The directory for temporary files may be a link, as on macOS.
+    let real = exe.canonicalize().expect("it is there");
+    write_executable(&tools.join("dpkg-query"), format!("#!/bin/sh\n[ \"$1 $2\" = '-S {}' ]\n", real.display()).as_bytes());
     for (exe, path, says) in
         [(&link, "", "`brew upgrade vow-lang`"), (&exe, tools.to_str().expect("text"), "a package of the system (`dpkg`)")]
     {
@@ -317,6 +319,13 @@ fn an_update_leaves_things_in_order() {
             out.stdout,
             out.stderr
         );
+    }
+    // Without an answer somebody may have the file. After a no it is replaced.
+    for (text, answers) in [("#!/bin/sh\nkill -9 $$\n", false), ("#!/no/such/interpreter\n", false), ("#!/bin/sh\nexit 1\n", true)] {
+        write_executable(&tools.join("dpkg-query"), text.as_bytes());
+        let out = update(&exe, &newer, &[], tools.to_str().expect("text"));
+        let refused = out.status == Some(2) && out.stderr.contains("dpkg-query did not answer (") && own(&exe);
+        assert!(if answers { out.status == Some(0) && !own(&exe) } else { refused }, "{text}: {}{}", out.stdout, out.stderr);
     }
 }
 

@@ -90,7 +90,7 @@ client offers.
 | Hover | type, declaration and comment of a name; for `?` and a failed `auto` the goal and what is in scope |
 | Definition, references | in the program, the workspace, packages and the library, which opens as a copy in `~/.cache/vow/library` |
 | Symbols | of the file and the workspace |
-| Completion | names, members after `std.`, fields after `x.`, the constructors that a `match` lacks, the words of `derive (` |
+| Completion | names, members after `std.`, fields after `x.`, the constructors that a `match` lacks, the words of `derive (`, also those of imported files |
 | Signature help | for functions, constructors and variables that are functions |
 | Rename | in all files; see below |
 | Formatting | as `vow fmt` |

@@ -107,6 +107,20 @@ pub const DERIVE_FUNCTION: &str = "E1041";
 pub const DERIVE_FIELD: &str = "E1042";
 /// A ghost field that `from_json` or a generator cannot fill in.
 pub const DERIVE_PROOF: &str = "E1043";
+/// A word after `derive` names something that is no `fn` or `proc` from `ref derive.Data` to `derive.Made` of another file.
+pub const DERIVE_NOT_ONE: &str = "E1085";
+/// A `derive` of the program that does not end, needs too much memory or stops.
+pub const DERIVE_RUN: &str = "E1086";
+/// A `derive` of the program that reaches the system.
+pub const DERIVE_SYSTEM: &str = "E1087";
+/// A `derive` of the program says that it cannot be used for this type.
+pub const DERIVE_REFUSED: &str = "E1088";
+/// An option `@name` that no word of the `derive` reads, that comes twice, or with a value that it cannot have.
+pub const DERIVE_OPTION: &str = "E1089";
+/// A `derive` of the program made something that it may not declare.
+pub const DERIVE_MADE: &str = "E1090";
+/// In what a `derive` of the program made, a variable hides a name of the program.
+pub const DERIVE_CAPTURE: &str = "E1091";
 /// A group `rec { .. }` that is empty or holds something other than procs.
 pub const GROUP_MEMBER: &str = "E1044";
 /// `derive (gen)` for a type whose values all contain another one.
@@ -207,6 +221,13 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FUNCTION, "a type does not have the function that is needed: for a field, by a `derive` of the type around it; for a parameter of a test, `gen`, from `import \"std/gen.vow\";` or `derive (gen)`"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
+    (DERIVE_NOT_ONE, "a word after `derive` that names something other than a `fn` or `proc` from `ref derive.Data` to `derive.Made` in an imported file"),
+    (DERIVE_RUN, "a `derive` of the program that does not end, needs too much memory or stops"),
+    (DERIVE_SYSTEM, "a `derive` of the program that reaches the system"),
+    (DERIVE_REFUSED, "a `derive` of the program that says it cannot be used for this type"),
+    (DERIVE_OPTION, "an option `@name` that no word of the `derive` reads, that comes twice, or with a value that it cannot have"),
+    (DERIVE_MADE, "a `derive` of the program that made something it may not declare"),
+    (DERIVE_CAPTURE, "a variable in what a `derive` of the program made that hides a name of the program"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
     (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
     (WHERE_CONDITION, "a `where` with something that is not a condition"),

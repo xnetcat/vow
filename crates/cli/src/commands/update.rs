@@ -56,6 +56,12 @@ fn version(text: &str) -> Option<([u64; 3], bool)> {
     parts.next().is_none().then_some((all, release))
 }
 
+/// The program `name` that a shell would start.
+fn in_path(name: &str) -> Option<PathBuf> {
+    let starts = |p: &PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0);
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(starts)
+}
+
 /// Why the executable at `exe` is not one to replace.
 fn not_ours(exe: &Path) -> Option<String> {
     let dir = exe.parent()?;
@@ -76,13 +82,19 @@ fn not_ours(exe: &Path) -> Option<String> {
             return Some(format!("{} was installed by {manager}, which replaces it", exe.display()));
         }
     }
-    // These say with status 0 that a package has the file.
+    // These say with status 0 that a package has the file, and with another one that none has. One that is there and says nothing leaves it open.
     for (ask, args) in [("dpkg-query", &["-S"][..]), ("rpm", &["-qf"]), ("pacman", &["-Qoq"]), ("apk", &["info", "--who-owns"])] {
-        let asked = Command::new(ask).args(args).arg(exe).stdin(Stdio::null()).output();
-        if asked.is_ok_and(|o| o.status.success()) {
-            let manager = ask.trim_end_matches("-query");
-            return Some(format!("{} belongs to a package of the system (`{manager}`), which replaces it", exe.display()));
-        }
+        let Some(asked) = in_path(ask) else { continue };
+        let manager = ask.trim_end_matches("-query");
+        let no_answer = match Command::new(&asked).args(args).arg(exe).stdin(Stdio::null()).output() {
+            Ok(o) if o.status.success() => {
+                return Some(format!("{} belongs to a package of the system (`{manager}`), which replaces it", exe.display()));
+            }
+            Ok(o) if o.status.code().is_some() => continue,
+            Ok(o) => o.status.to_string(),
+            Err(e) => e.to_string(),
+        };
+        return Some(format!("{} may belong to a package of the system: {} did not answer ({no_answer})", exe.display(), asked.display()));
     }
     None
 }

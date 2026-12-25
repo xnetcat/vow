@@ -643,6 +643,7 @@ impl Scan<'_> {
                 Tok::LBrace if constructors => {
                     constructors = false;
                     self.constructors();
+                    self.options();
                     if self.word(0, "derive") && self.ahead(1) == &Tok::LParen {
                         self.derives();
                     }
@@ -689,6 +690,7 @@ impl Scan<'_> {
             }
         }
         self.eat(&Tok::Semi);
+        self.options();
         if self.word(0, "derive") && self.ahead(1) == &Tok::LParen {
             self.derives();
         }
@@ -875,6 +877,7 @@ impl Scan<'_> {
                 }
                 Tok::Eof | Tok::RBrace => return,
                 Tok::Ghost | Tok::Ref | Tok::Comma => self.i += 1,
+                Tok::At => self.options(),
                 Tok::Ident(_) if self.ahead(1) == &Tok::Colon => {
                     let name = self.i;
                     self.i += 2;
@@ -914,6 +917,7 @@ impl Scan<'_> {
                     if self.tok() == &Tok::LParen {
                         self.params(Role::Field(index), false);
                     }
+                    self.options();
                     if self.word(0, WHERE) {
                         self.conditions(Role::Field(index), false, None);
                     }
@@ -921,6 +925,25 @@ impl Scan<'_> {
                     self.out.sites[index].whole.end = self.before();
                 }
                 _ => self.i += 1,
+            }
+        }
+    }
+
+    /// `@name @word.name(e, ..)`, as far as it is there. What is in the brackets can go into what a `derive` makes, so its
+    /// names count.
+    fn options(&mut self) {
+        while self.eat(&Tok::At) {
+            while matches!(self.tok(), Tok::Ident(_) | Tok::Dot) {
+                self.i += 1;
+            }
+            if self.eat(&Tok::LParen) {
+                while !matches!(self.tok(), Tok::RParen | Tok::RBrace | Tok::Eof) {
+                    let start = self.i;
+                    self.expr(false);
+                    self.eat(&Tok::Comma);
+                    self.i += usize::from(self.i == start);
+                }
+                self.eat(&Tok::RParen);
             }
         }
     }
@@ -935,6 +958,14 @@ impl Scan<'_> {
         while let Tok::Ident(_) | Tok::Comma = self.tok() {
             if let Tok::Ident(word) = self.tok().clone() {
                 let at = range(&self.tokens[self.i]);
+                if self.ahead(1) == &Tok::Dot {
+                    // The name of a function, as elsewhere.
+                    let from = self.i;
+                    self.path(UseKind::Path { variable: None });
+                    self.i += usize::from(self.i == from);
+                    words.push((self.out.text[at.start..self.before()].trim_end().to_string(), at.start..self.before()));
+                    continue;
+                }
                 for (function, certain) in derived(&word) {
                     let name = format!("{}.{function}", owner.as_deref().unwrap_or_default());
                     self.out.site(Site {
@@ -964,6 +995,8 @@ impl Scan<'_> {
         while self.depth < MAX_DEPTH {
             match self.tok() {
                 Tok::RParen | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof | Tok::Assign | Tok::FatArrow | Tok::Decreases => break,
+                // Behind the type of a field.
+                Tok::At => break,
                 Tok::RBracket | Tok::TextNext(_) | Tok::TextClose(_) => break,
                 _ if proc_type.is_some() && self.word(0, WHERE) => {
                     self.conditions(Role::Parameter, false, proc_type);

@@ -201,6 +201,17 @@ proc main() -> i64 {
         assert_eq!(seen, "heap,205003,0,true,200003,3,true,true,false,0", "{}", out.stderr);
     }
 
+    /// The log is full again and again, and mostly the thread that notices it is not the first one, which does something else then.
+    #[test]
+    fn any_thread_can_fill_the_log() {
+        let dir = TempDir::new("profile-threads");
+        write(&dir, "t.vow", &HEAP.replace("par.tabulate(5000,", "par.tabulate(400000,").replace("one_by_one(200000)", "one_by_one(3)"));
+        let out = vow_in(&dir, &["profile", "t.vow", "--heap", "--json"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let seen = node_json(&out.stdout, "[j.functions.find(f => f.name === 'word').total, j.status].join()");
+        assert_eq!(seen, "400006,0", "{}", out.stderr);
+    }
+
     #[test]
     fn a_program_that_does_not_end_well_has_a_profile() {
         let dir = TempDir::new("profile-ends");

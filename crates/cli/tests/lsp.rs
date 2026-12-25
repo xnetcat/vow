@@ -572,6 +572,83 @@ fn derived_functions() {
     c.shut_down();
 }
 
+/// The same for a `derive` that the program imports: its word, what it made, and what is wrong with a type that it refuses.
+#[test]
+fn functions_that_a_derive_of_the_program_makes() {
+    let dir = directory("made");
+    let label = "import \"std/derive.vow\";\n\n// Names it.\nproc label.derive(ref d: derive.Data) -> derive.Made {\n  \
+        if 1 < vec.len(d.ctors) { derive.Made.wrong(d.ctors[1].at, \"one is enough\") } else {\n    \
+        derive.Made.made(\"ctor.to(text)\", $\"fn {d.name}.label() -> Str {{ \\\"{d.name}\\\" }}\\n\")\n  }\n}\n";
+    std::fs::write(dir.join("label.vow"), label).expect("a file");
+    let text = "import \"label.vow\";\n\ntype A { a @to(\"b\") } derive (label)\n\nfn f() -> Str { A.label() }\n";
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    assert_eq!(c.diagnostics(&uri), []);
+    let labels = |c: &mut Client, from: &str, to: &str| {
+        // What was made is known once a text was looked at that has it.
+        c.set(&uri, text);
+        c.diagnostics(&uri);
+        let (text, at) = cursor(&text.replacen(from, to, 1));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut c, "(label)", "(l|)"), ["label"]);
+    assert_eq!(labels(&mut c, "A.label()", "A.|"), ["a", "label"]);
+    // Each change of the type runs it again.
+    let said = |c: &mut Client, from: &str, to: &str| -> Vec<String> {
+        c.set(&uri, &text.replacen(from, to, 1));
+        let all = c.diagnostics(&uri);
+        all.iter().map(|d| format!("{} {}", d.get("code").as_str().unwrap_or(""), d.get("message").as_str().unwrap_or(""))).collect()
+    };
+    let refused = said(&mut c, "a @to(\"b\")", "a, b");
+    assert!(refused.iter().any(|m| m.starts_with("E1088 cannot derive `label` for `A`: one is enough")), "{refused:?}");
+    let refused = said(&mut c, "@to", "@is");
+    assert!(refused.iter().any(|m| m.starts_with("E1089 ")), "{refused:?}");
+    assert_eq!(said(&mut c, "A", "A"), Vec::<String>::new());
+    c.shut_down();
+}
+
+/// Types whose `derive` never ends, or ends late, leave the editor usable: an answer comes in seconds, also while they are tried.
+#[test]
+fn derives_that_do_not_end() {
+    let dir = directory("endless");
+    let w = "import \"std/derive.vow\";\nproc w.derive(ref d: derive.Data) -> derive.Made { loop (i: i64 = 0) -> derive.Made { continue(i + 1) } }\n";
+    std::fs::write(dir.join("w.vow"), w).expect("a file");
+    let types: String = (0..40).map(|i| format!("type T{i} {{ a }} derive (w)\n")).collect();
+    let text = format!("import \"w.vow\";\n{types}fn f(number: i64) -> i64 {{ number }}\n");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let start = std::time::Instant::now();
+    let uri = c.open(&dir.join("a.vow"), &text);
+    let all = c.diagnostics(&uri);
+    let first = start.elapsed();
+    let endless = all.iter().filter(|d| d.get("code").as_str() == Some("E1086")).count();
+    assert_eq!(endless, 40, "{all:?}");
+    // A second on a machine that does nothing else.
+    assert!(first < std::time::Duration::from_secs(30), "{first:?}");
+    // The next changes run them no more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        c.set(&uri, &format!("{text}// {i}\n"));
+        assert_eq!(c.diagnostics(&uri).len(), all.len());
+    }
+    assert!(start.elapsed() < first.max(std::time::Duration::from_secs(5)) * 2, "{first:?}, then {:?}", start.elapsed());
+    // While new ones run there are answers, also to a request that is not wanted any more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        let text = text.replace("{ a }", &format!("{{ a{i} }}"));
+        c.set(&uri, &text);
+        let id = c.ask("textDocument/hover", &c.at(&uri, text.rfind("number").expect("a name"), ""));
+        c.notify("$/cancelRequest", &format!(r#"{{"id":{id}}}"#));
+        let _ = c.answer(id);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    let at = text.rfind("number").expect("a name");
+    c.set(&uri, &text);
+    assert!(c.request("textDocument/hover", &c.at(&uri, at, "")).is_ok());
+    c.shut_down();
+}
+
 #[test]
 fn completion() {
     let dir = directory("completion");

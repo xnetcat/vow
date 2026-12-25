@@ -842,9 +842,21 @@ fn orders_json(args: &Args, file: &str, name: &str, r: &orders::Report) -> Json 
     let count = |n: u64| Json::Num(n.min(i64::MAX as u64) as i64);
     let texts = |t: &[String]| Json::Arr(t.iter().map(|s| Json::str(s.clone())).collect());
     let failed = r.failed.as_ref().map_or(Json::Null, |f| {
-        let step = |(n, text): (usize, &str)| Json::Obj(vec![("number", count(n as u64)), ("text", Json::str(text))]);
+        let thread = |t: Option<usize>| t.map_or(Json::Null, |t| count(t as u64));
+        let step = |(n, s): (usize, &orders::Told)| {
+            Json::Obj(vec![
+                ("number", count(n as u64)),
+                ("thread", thread(s.thread)),
+                ("does", Json::str(s.does.clone())),
+                ("waits", Json::Bool(s.waits)),
+                ("starts", thread(s.starts)),
+                ("text", Json::str(s.text.clone())),
+            ])
+        };
         Json::Obj(vec![
             ("names", texts(&f.names)),
+            ("threads", Json::Arr(f.threads.iter().map(|t| count(*t as u64)).collect())),
+            ("drawing", texts(&f.drawing)),
             ("steps", Json::Arr(f.numbered().map(step).collect())),
             ("waiting", texts(&f.waiting)),
             ("changes", count(f.changes.into())),
@@ -940,7 +952,7 @@ fn report(args: &Args, outcomes: &[Outcome], jobs: &[Job], broken: &[(String, Ch
                 }
                 if let Some((r, f)) = o.orders.as_ref().and_then(|r| Some((r, r.failed.as_ref()?))) {
                     for line in f.lines(r.orders, r.elapsed, &again_in_order(args, file(o.file), &o.name, f)) {
-                        let _ = writeln!(out, "  {line}");
+                        let _ = writeln!(out, "{}", format!("  {line}").trim_end());
                     }
                 }
                 for (label, text) in [("stdout", &o.stdout), ("stderr", &o.stderr)] {

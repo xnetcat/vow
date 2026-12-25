@@ -295,8 +295,8 @@ impl Child {
         }
     }
 
-    /// Writes to the memory of the program, also where it could not itself.
-    pub fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+    /// Writes to the memory of the program, also where it could not itself. `tid` is one of its threads that is stopped; the first one need not be.
+    pub fn write(&self, tid: i32, at: u64, bytes: &[u8]) -> std::io::Result<()> {
         for (i, part) in bytes.chunks(8).enumerate() {
             let at = at + 8 * i as u64;
             let mut word = [0; 8];
@@ -304,7 +304,7 @@ impl Child {
                 return Err(std::io::Error::other("the program has no memory where it should"));
             }
             word[..part.len()].copy_from_slice(part);
-            self.ask(POKETEXT, self.pid, at, u64::from_le_bytes(word))?;
+            self.ask(POKETEXT, tid, at, u64::from_le_bytes(word))?;
         }
         Ok(())
     }
@@ -314,7 +314,7 @@ impl Child {
         let before = self.registers(self.pid)?;
         let mut old = [0; 8];
         read(self.pid, before.rip, &mut old);
-        self.write(before.rip, &[0x0F, 0x05, 0xCC])?; // syscall; int3
+        self.write(self.pid, before.rip, &[0x0F, 0x05, 0xCC])?; // syscall; int3
         let [rdi, rsi, rdx, r10, r8, r9] = args;
         let regs = Regs { rax: number, orig_rax: u64::MAX, rdi, rsi, rdx, r10, r8, r9, ..before };
         self.ask(SETREGS, self.pid, 0, &regs as *const Regs as u64)?;
@@ -324,7 +324,7 @@ impl Child {
             return Err(std::io::Error::other("the program did not get as far as its first instruction"));
         }
         let result = self.registers(self.pid)?.rax;
-        self.write(before.rip, &old)?;
+        self.write(self.pid, before.rip, &old)?;
         self.ask(SETREGS, self.pid, 0, &before as *const Regs as u64)?;
         match result as i64 {
             n if (-4095..0).contains(&n) => Err(std::io::Error::from_raw_os_error(-n as i32)),
@@ -446,7 +446,7 @@ fn events(child: &Child, code: &Code, log: &mut Option<Log>, up: &AtomicBool, se
             _ if event != 0 || new => {}
             (Some(log), SIGTRAP) if child.registers(tid).is_ok_and(|r| log.stopped_at(r.rip)) => {
                 log.take(tid, code);
-                log.empty(child)?;
+                log.empty(child, tid)?;
             }
             (None, SIGSTOP) => {
                 if let Ok(regs) = child.registers(tid) {

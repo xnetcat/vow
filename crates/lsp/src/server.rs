@@ -70,6 +70,8 @@ struct Waiting {
     edits: usize,
     /// The requests that the client does not want any more.
     cancelled: HashSet<String>,
+    /// The request that is being answered, and since when.
+    asked: Option<(String, Instant)>,
     ended: bool,
 }
 
@@ -135,6 +137,15 @@ impl Shared {
                 return None;
             }
             waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Whether what is being done should end: nobody wants the answer any more, or without a request, somebody waits.
+    fn wants_something_else(&self) -> bool {
+        let waiting = self.lock();
+        match &waiting.asked {
+            Some((id, start)) => waiting.cancelled.contains(id) || (waiting.edits > 0 && start.elapsed() > PATIENCE),
+            None => !waiting.messages.is_empty(),
         }
     }
 
@@ -248,6 +259,7 @@ pub fn run(host: Box<dyn Host>, input: impl BufRead + Send + 'static, output: im
         panic_on,
     };
     server.session.engine.panic_on = server.panic_on.clone();
+    server.session.engine.give_up_when(std::sync::Arc::new(|| shared.wants_something_else()));
     server.run()
 }
 
@@ -425,12 +437,10 @@ impl<W: Write> Server<'_, W> {
             return Err(Failure(CANCELLED, "cancelled".into()));
         }
         shared.lock().cancelled.insert(CURRENT.into());
-        let start = Instant::now();
+        shared.lock().asked = Some((id.into(), Instant::now()));
+        self.session.engine.take_given_up();
         let cancelled = || shared.lock().cancelled.contains(id);
-        let stop = || {
-            let waiting = shared.lock();
-            waiting.cancelled.contains(id) || (waiting.edits > 0 && start.elapsed() > PATIENCE)
-        };
+        let stop = || shared.wants_something_else();
         let answer = catch_unwind(AssertUnwindSafe(|| {
             if self.panic_on.as_deref() == Some(method) {
                 panic!("asked for by {PANIC_VAR}");
@@ -438,12 +448,17 @@ impl<W: Write> Server<'_, W> {
             self.answer(method, params, &stop)
         }));
         let answer = match answer {
+            Ok(Ok(_)) if self.session.engine.take_given_up() => Ok(Err(Failure(CANCELLED, String::new()))),
+            other => other,
+        };
+        let answer = match answer {
             Ok(Err(Failure(CANCELLED, _))) if cancelled() => Err(Failure(CANCELLED, "cancelled".into())),
             Ok(Err(Failure(CANCELLED, _))) => Err(Failure(MODIFIED, "the text changed".into())),
             Ok(a) => a,
             Err(_) => Err(Failure(INTERNAL, format!("internal error in `{method}`"))),
         };
         let mut waiting = shared.lock();
+        waiting.asked = None;
         waiting.cancelled.remove(CURRENT);
         waiting.cancelled.remove(id);
         // The rest is about requests that wait, or that were answered when it came.

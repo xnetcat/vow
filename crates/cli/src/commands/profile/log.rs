@@ -169,11 +169,11 @@ impl Log {
         if child.call(9, [PLACE, END - PLACE, 3, 0x10_0022, u64::MAX, 0])? != PLACE {
             return Err(std::io::Error::other("there is no room for the log"));
         }
-        child.write(PLACE, &a.0)?;
-        child.write(NEXT, &RECORDS.to_le_bytes())?;
+        child.write(child.pid, PLACE, &a.0)?;
+        child.write(child.pid, NEXT, &RECORDS.to_le_bytes())?;
         child.call(10, [PLACE, CODE, 5, 0, 0, 0])?; // mprotect(.., READ | EXEC)
         for (at, jump) in jumps {
-            child.write(at, &jump)?;
+            child.write(child.pid, at, &jump)?;
         }
         Ok(Log { stacks: Stacks::new(), full, read: RECORDS })
     }
@@ -217,9 +217,9 @@ impl Log {
         }
     }
 
-    /// Makes room again, for a program that stopped because there was none.
-    pub fn empty(&mut self, child: &Child) -> std::io::Result<()> {
+    /// Makes room again, for a program whose thread `tid` stopped because there was none. The others may run: that one has the lock.
+    pub fn empty(&mut self, child: &Child, tid: i32) -> std::io::Result<()> {
         self.read = RECORDS;
-        child.write(NEXT, &RECORDS.to_le_bytes())
+        child.write(tid, NEXT, &RECORDS.to_le_bytes())
     }
 }

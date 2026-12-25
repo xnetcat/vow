@@ -407,6 +407,7 @@ impl Declare<'_> {
             ctors: vec![c],
             derives: Vec::new(),
             refines: false,
+            attrs: Vec::new(),
             span,
         };
         Some((d, s))
@@ -831,7 +832,7 @@ impl Declare<'_> {
             Param { mult: Mult::Many, name, ty: moved(&p.ty, *i), span: p.span }
         };
         let own = of.iter().map(inner).collect();
-        Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), refines: false, span }, ty))
+        Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), refines: false, attrs: Vec::new(), span }, ty))
     }
 }
 

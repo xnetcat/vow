@@ -75,6 +75,8 @@ pub fn words(view: &View) -> Vec<Word> {
         let kind = match &t.tok {
             // Names come below; these are words of the language only at one place.
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
+            // An option.
+            Tok::Ident(_) if i > 0 && names.tokens[i - 1].tok == Tok::At => Kind::Operator,
             Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => {
                 Kind::Keyword
