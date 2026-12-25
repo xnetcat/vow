@@ -3111,7 +3111,7 @@ mod tests {
         );
         f.add_block(Vec::new(), others.clone().map(load).collect(), Term::Jmp(to(3)));
         let inner = others.flat_map(|v| [store(v), store(v)]).collect();
-        f.add_block(Vec::new(), inner, Term::Br { cond: again.clone(), t: to(3), f: to(4) });
+        f.add_block(Vec::new(), inner, Term::Br { cond: again, t: to(3), f: to(4) });
         let mut last: Vec<Inst> = more.clone().map(load).collect();
         last.push(Inst::Call { func: 0, args: ours.map(Op::V).collect(), rets: vec![result] });
         last.extend(more.chain([result]).map(store));

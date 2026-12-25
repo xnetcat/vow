@@ -865,7 +865,7 @@ impl Gen<'_> {
                 let moves: Vec<Move> = args.iter().zip(0..).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
                 let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves);
-                self.tell_call(given, rets, arm::results(args.len(), rets.len()).into_iter().map(Src::R), self.kernels.label(kernel));
+                self.tell_call(given, rets, arm::results(args.len(), rets.len()).map(Src::R), self.kernels.label(kernel));
                 let moves: Vec<Move> = rets
                     .iter()
                     .zip(arm::results(args.len(), rets.len()))

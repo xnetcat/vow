@@ -138,7 +138,8 @@ impl Decoder<'_, '_> {
         if let Some(i) = index_of(self.c.bytes, self.c.at, self.p) {
             self.s.read(i);
             // The scale is in the upper bits of the byte behind this one.
-            self.s.added = Some(i).filter(|_| self.c.bytes[self.c.at + 1] >> 6 == 0 && !self.p.segment);
+            let plain = self.c.bytes[self.c.at + 1] >> 6 == 0 && !self.p.segment;
+            self.s.added = plain.then_some(i);
         }
         let (reg, rm) = modrm(&mut self.c, self.p, after)?;
         if let Rm::M(Address { base: Some(b), .. }) = rm {

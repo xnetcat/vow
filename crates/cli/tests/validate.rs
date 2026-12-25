@@ -80,12 +80,13 @@ const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[test]
 fn it_finds_mistakes_of_the_compiler() {
     let most = std::env::var("VOW_FAULTS").map_or(8, |n| n.parse().expect("a number"));
-    let cases: Vec<(String, vow_ir::Program, (Vec<u8>, i32))> = in_parallel(&examples(), |path| {
+    let cases = in_parallel(&examples(), |path| {
         let text = std::fs::read_to_string(path.with_extension("expected")).expect("read");
         // The last line is the status.
         let (output, status) = text.rsplit_once("main: ").expect("main line");
         let status: i64 = status.trim_end().parse().expect("a number");
-        (path.display().to_string(), lowered(path), (output.into(), (status & 0xff) as i32))
+        let right = (output.into(), (status & 0xff) as i32);
+        vow_backend::faults::Case { name: path.display().to_string(), program: lowered(path), right }
     });
     let dir = TempDir::new("mistakes");
     let files = AtomicUsize::new(0);

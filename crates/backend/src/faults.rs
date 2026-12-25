@@ -172,6 +172,13 @@ pub(crate) fn fewer(fault: Fault, set: Set) -> Set {
 /// What a program printed, and its status. `None`: it was still running after some time.
 pub type Ran = Option<(Vec<u8>, i32)>;
 
+/// A program, and what it prints and its status if nothing is wrong.
+pub struct Case {
+    pub name: String,
+    pub program: Program,
+    pub right: (Vec<u8>, i32),
+}
+
 /// What came of the faults in some programs.
 pub struct Count {
     /// Those with which a program does something else, and how many of them the validator found.
@@ -183,7 +190,7 @@ pub struct Count {
 
 /// Makes faults of each kind at a few places of each program, until `most` of the kind changed what a program does.
 /// `run` starts an executable for `target`, and the programs come with what they do without a fault.
-pub fn count(programs: &[(String, Program, (Vec<u8>, i32))], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
+pub fn count(programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(ALL.len());
     let mut kinds: Vec<(usize, Count)> = std::thread::scope(|scope| {
@@ -208,13 +215,7 @@ pub fn count(programs: &[(String, Program, (Vec<u8>, i32))], target: Target, mos
     })
 }
 
-fn one_kind(
-    fault: Fault,
-    programs: &[(String, Program, (Vec<u8>, i32))],
-    target: Target,
-    most: usize,
-    run: &(dyn Fn(&[u8]) -> Ran + Sync),
-) -> Count {
+fn one_kind(fault: Fault, programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
     /// For each program.
     const PLACES: usize = 4;
     let emit = |p: &Program, validate| {
@@ -223,7 +224,7 @@ fn one_kind(
     };
     let (mut wrong, mut found, mut harmless, mut refused) = (0, 0, 0, 0);
     let mut missed = String::new();
-    for (name, p, right) in programs {
+    for Case { name, program: p, right } in programs {
         let (whole, places) = with(fault, usize::MAX, || emit(p, false).expect("a program without a fault"));
         // The places are taken in another order for each program, evenly spread.
         let step = (places / PLACES).max(1);

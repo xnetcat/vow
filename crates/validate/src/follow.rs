@@ -649,10 +649,7 @@ impl<'a> Follower<'a> {
         self.address = at;
         let mut done = 0;
         for p in std::mem::take(&mut self.points[me]).iter() {
-            let result = self.point(b, p, &mut done, at);
-            if result.is_err() {
-                return result;
-            }
+            self.point(b, p, &mut done, at)?;
             self.points[me].push(p);
             at = p.to;
         }
@@ -968,7 +965,7 @@ impl<'a> Follower<'a> {
         // It has been added once when the jump is reached for the first time.
         let Kind::Const(first) = self.tokens.kind(self.state.reg(reg, 0)) else { return Ok(None) };
         let first = first as i64;
-        if end != from || reg != x || by <= 0 || first > 0 || first < -4096 || first % by != 0 {
+        if end != from || reg != x || by <= 0 || !(-4096..=0).contains(&first) || first % by != 0 {
             return Ok(None);
         }
         for at in code.iter().filter(|at| **at != add) {

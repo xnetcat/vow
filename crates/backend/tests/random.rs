@@ -869,10 +869,10 @@ fn chosen_seeds() {
 #[test]
 fn the_validator_finds_mistakes_of_the_compiler() {
     let most = std::env::var("VOW_FAULTS").map_or(12, |n| n.parse().expect("a number"));
-    let cases: Vec<(String, Program, (Vec<u8>, i32))> = parallel(&(0..400).collect::<Vec<u64>>(), |seed| {
-        let p = print_result(Gen::program(*seed));
-        let run = interp_session(&p, &[("main", vec![])], None).ok()?;
-        Some((format!("seed {seed}"), p, (run.output, run.exits[0].status())))
+    let cases: Vec<vow_backend::faults::Case> = parallel(&(0..400).collect::<Vec<u64>>(), |seed| {
+        let program = print_result(Gen::program(*seed));
+        let run = interp_session(&program, &[("main", vec![])], None).ok()?;
+        Some(vow_backend::faults::Case { name: format!("seed {seed}"), program, right: (run.output, run.exits[0].status()) })
     })
     .into_iter()
     .flatten()
