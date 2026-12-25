@@ -50,6 +50,7 @@ vow-cli:test:tasks	37
 vow-cli:test:http2	37
 vow-cli:test:math	34
 vow-cli:test:http_more	34
+vow-cli:test:stalls	35
 vow-backend:test:wasm_threads	33
 vow-cache:test:equivalence	33
 vow-lower:test:passing	31

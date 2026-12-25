@@ -1,0 +1,78 @@
+// A server for `talk.mjs`: `PORT THREADS WAIT TOTAL [CERT KEY]`, the times in milliseconds. It answers with the method, the target, and the length and a sum of
+// the body, and speaks HTTP/1.1 and HTTP/2, with and without TLS. `/stop` ends it.
+import "std/http.vow";
+import "std/env.vow";
+
+proc sum(ref s: Str) -> i64 {
+  let n = Str.len(s);
+  loop (i: i64 = 0, x: i64 = 0) -> i64 where 0 <= i {
+    if i < n { continue(i + 1, i64.rem(x * 31 + s[i] + 1, 1000000007)) } else { break(x) }
+  }
+}
+
+proc argument(i: i64) -> Str {
+  match env.args() {
+    ok(args) => {
+      let s = text.nth(args, i, "");
+      text.drop_list(args);
+      s
+    },
+    error(code) => "",
+  }
+}
+
+proc number(i: i64, other: i64) -> i64 {
+  let s = argument(i);
+  let n = option.or(text.parse_i64(s), other);
+  Str.drop(s);
+  n
+}
+
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  let n = Str.len(q.body);
+  let x = sum(q.body);
+  let r = http.text(200, $"{q.method} {q.target} {n} {x}\n");
+  let stops = Str.eq(q.target, "/stop");
+  http.drop_request(q);
+  let c = http.respond(w, r);
+  if stops { http.Step.stop(c) } else { http.Step.go(c) }
+}
+
+proc serve(l: net.Listener, limits: http.Limits, ref cert: Str, ref key: Str) -> io.Done {
+  let threads = number(1, 2);
+  let limits = http.with_known_two(limits);
+  if Str.len(cert) == 0 {
+    print_line("ready");
+    http.serve(l, threads, limits, answer)
+  } else {
+    match tls.identity(cert, key) {
+      error(code) => {
+        net.close_listener(l);
+        io.Done.error(code)
+      },
+      ok(id) => {
+        print_line("ready");
+        http.serve_secure(l, http.with_two(id), threads, limits, answer)
+      },
+    }
+  }
+}
+
+proc main() -> i64 {
+  let cert = argument(4);
+  let key = argument(5);
+  let limits = http.with_times(http.limits(), number(2, 1000) * 1000000, number(3, 3000) * 1000000);
+  let r = match net.listen(net.local(number(0, 0))) {
+    error(code) => io.Done.error(code),
+    ok(l) => serve(l, limits, cert, key),
+  };
+  Str.drop(cert);
+  Str.drop(key);
+  match r {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}

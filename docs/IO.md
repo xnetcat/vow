@@ -198,7 +198,7 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Names.** `net.dial(name, port, wait)` connects to the first address that answers. `net.lookup(name, port)` gives all, IPv4 first, from `/etc/hosts` and
   then from the servers in `/etc/resolv.conf`: up to 3, each asked twice, for at most 2 seconds. Search domains and the other options there are not
   used. `io.not_found()` means that there is no such name.
-- **Several threads.** `http.serve` has several and keeps up to 10,000 silent connections open besides. For a server of your own, `net.share_listener`
+- **Several threads.** `http.serve` has several and keeps up to 10,000 connections open besides (see [slow clients](#http)). For a server of your own, `net.share_listener`
   gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
 
 ### Waiting that can be stopped
@@ -243,6 +243,12 @@ proc run(port: i64) -> io.Done {
   `Transfer-Encoding`, a line that ends with LF alone, a space before a colon, a wrong size of a chunk, two `Host` or none.
 - **Limits.** `http.limits()` allows a first line of 8 KiB, 100 fields of together 64 KiB, a body of 1 MiB, 10 seconds without a byte, and 60 seconds for a
   request and for each 64 KiB of the answer. `http.with_body` and `http.with_times` change them.
+- **Slow clients.** With `http.serve` and its relatives a request gets a thread when all of it has come. Before that one more thread keeps the connection, up
+  to 10,000 of them, wherever the client stopped: in the handshake of TLS, in a record, a field, the body, a frame. The limit for a request runs from its
+  first byte, and one more byte does not renew it. Unfinished bodies may have 64 MiB together and one body for each thread; beyond that the
+  largest are closed. A client that does not take its answer does hold a thread, once the answer is longer than what the system keeps for a
+  connection (from about 100 KB on, over a network): for 10 seconds when it takes nothing, and for up to 60 for each 64 KiB. So give a server with long answers more threads, or put a proxy
+  that keeps answers in front of it. Your own loop with `http.next` waits for the slowest client with the thread that calls it.
 - **Answering.** `http.respond` adds `date`, `content-length` and `connection`. A name or value that would break the protocol, such as one with a line end,
   makes it the status 500, so text from outside cannot add a header. `http.start`, `http.send` and `http.finish` send an answer in pieces.
 - **Targets.** `http.path`, `http.query(target, name)`, `http.decoded`. A path is not decoded and still has its `..`: treat both before it is the name of a

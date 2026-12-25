@@ -134,12 +134,15 @@ proc trailing(w: http.Waiting) -> http.Conn {
   http.finish_with(t, http.add(http.Headers.nil, "x-sum", "7"))
 }
 
+// Whether the body is to come with the request.
+proc bodied(ref q: http.Request) -> Bool { !text.starts_with(q.target, "/count") }
+
 proc serve(port: i64) -> io.Done {
   let l = net.listen(net.local(port))?;
   print_line("ready");
   let u = Unit.unit;
   http.serve_open(
-    l, http.Front.plain, 8, http.limits(), u, proc(ref u: Unit) => u, proc(
+    l, http.Front.plain, 8, http.limits(), u, proc(ref u: Unit) => u, bodied, proc(
       e: Unit, u: http.Upload, q: http.Request
     ) => if text.starts_with(q.target, "/count") {
       http.drop_request(q);

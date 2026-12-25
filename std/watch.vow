@@ -242,6 +242,55 @@ proc watch.empty(ghost T: Own, s: watch.Set(T), free: proc(value: T)) -> watch.S
   }
 }
 
+// Closes those that `stays` does not want.
+proc watch.only(
+  ghost T: Own, s: watch.Set(T), stays: proc(ref value: T) -> Bool, free: proc(value: T)
+) -> watch.Set(T) {
+  loop (s: watch.Set(T) = s, i: i64 = 0) -> watch.Set(T) {
+    if 0 <= i && i < vec.len(s.v) {
+      if stays(vec.at(s.v, i).value) {
+        continue(s, i + 1)
+      } else {
+        // The last one comes to this place.
+        match watch.take(s, i) {
+          none(s) => break(s),
+          some(s, h, value) => {
+            io.close(h);
+            free(value);
+            continue(s, i)
+          },
+        }
+      }
+    } else {
+      break(s)
+    }
+  }
+}
+
+// The connection for which `of` gives the most.
+proc watch.largest(ghost T: Own, s: watch.Set(T), of: proc(ref value: T) -> i64) -> watch.Out(T) {
+  let i = loop (i: i64 = 0, best: i64 = -1, most: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(s.v) {
+      let n = of(vec.at(s.v, i).value);
+      if best < 0 || most < n { continue(i + 1, i, n) } else { continue(i + 1, best, most) }
+    } else {
+      break(best)
+    }
+  };
+  if i < 0 { watch.Out.none(s) } else { watch.take(s, i) }
+}
+
+// The sum of `of` over all of them.
+proc watch.sum(ghost T: Own, ref s: watch.Set(T), of: proc(ref value: T) -> i64) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if 0 <= i && i < vec.len(s.v) {
+      continue(i + 1, sum + of(vec.at(s.v, i).value))
+    } else {
+      break(sum)
+    }
+  }
+}
+
 proc watch.drop(ghost T: Own, s: watch.Set(T), free: proc(value: T)) {
   let set(b, v, look) = watch.empty(s, free);
   Bytes.drop(b);

@@ -108,7 +108,8 @@ another one makes the answer a 500 and is never sent. Write other texts with `en
 ## Bodies in pieces
 
 `http.serve_open` calls `answer` when the fields of a request are there. The body comes with `http.read`, piece by piece, and
-`http.whole` reads what is left at once. An answer goes out in pieces with `http.start`, `http.send` and
+`http.whole` reads what is left at once. Meanwhile the client has a thread of the server, however slow it is. For the requests for which the function
+`whole` says `true` the server waits for the body without a thread, and `answer` gives them to `http.on_whole`. An answer goes out in pieces with `http.start`, `http.send` and
 `http.finish`. `http.finish_with(t, trailers)` puts fields behind it.
 
 ```vow
@@ -132,6 +133,7 @@ proc serve(l: net.Listener) -> io.Done {
   let u = Unit.unit;
   http.serve_open(
     l, http.Front.plain, 16, http.with_body(http.limits(), 10000000000), u, proc(ref u: Unit) => u,
+    proc(ref q: http.Request) => false,
     proc(s: Unit, u: http.Upload, q: http.Request) => { http.drop_request(q); count(u) },
     proc(s: Unit) => s
   )
@@ -196,8 +198,8 @@ events. `http.spoken(w)` says which it was, `"h2"` or `"http/1.1"`.
 
 What is different:
 
-- **One connection, one request at a time.** A browser opens up to six connections with HTTP/1.1 and one with HTTP/2. A
-  connection has one thread, so its requests are answered one after the other, those that are complete first. For
+- **One connection, one request at a time.** A browser opens up to six connections with HTTP/1.1 and one with HTTP/2. The
+  requests of a connection are answered one after the other, those that are complete first. For
   files and quick answers HTTP/2 saves handshakes. Where answers wait for a database or another server, HTTP/1.1 is
   faster. The answers go out at the same time: one that the client does not take holds up no other.
 - **Answers that take long.** `http.alone(w)` tells the client to use another connection for its other requests, and

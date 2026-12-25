@@ -424,12 +424,12 @@ proc run(l: net.Listener) -> i64 {
   in `c`; when making one can fail, `S` is an `option.Owned` of it, and `answer` tries again. A cache of its own, which nobody has to wait for. Several of
   these are one data type.
 - **`http.serve`** is the same for a server that keeps nothing. `http.serve_secure` and `http.serve_secure_with` are both with TLS.
-- **A connection on which nothing comes holds no thread.** One more thread accepts connections and waits for all that are silent
-  (`std/watch.vow`), 10,000 at most; beyond that the one goes that has been silent longest. The others take a connection when something has
-  come on it. So `threads` is the number of requests that are answered at once: about two for each processor when `answer` computes,
-  more when it waits for a database or another server.
-- **A client that has begun a request holds a thread** until the request is there, for as long as `limits` lets it, and so does one that
-  takes its answer slowly, a WebSocket and a stream of events. When all threads are busy, requests wait.
+- **A request that has not come holds no thread.** One more thread accepts connections and waits for all that are silent
+  (`std/watch.vow`), between two requests or in the middle of one, 10,000 at most; beyond that the one goes whose time is over first. The
+  others take a connection when something has come on it, and answer when that completes a request. So `threads` is the number of requests that are
+  answered at once: about two for each processor when `answer` computes, more when it waits for a database or another server.
+- **What holds a thread** is `answer`, a client that takes a long answer slowly, a body that is read in pieces, a WebSocket and a stream of events.
+  When all threads are busy, requests wait.
 - **After `stop`** no connection is accepted; those that are open are served until their client is done
   or a limit is reached, and then `http.serve` returns.
 - **To end a server from elsewhere**, such as at Ctrl-C, give it a token: `http.serve_until` (section 7).

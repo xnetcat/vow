@@ -1141,6 +1141,17 @@ proc http2.queued(ref c: http2.State) -> i64 {
   }
 }
 
+// How many bytes of bodies are kept for a connection, of requests and of answers.
+proc http2.held(ref c: http2.State) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(c.v) {
+      continue(i + 1, n + Str.len(vec.at(c.v, i).in.body) + http2.waiting(vec.at(c.v, i).out))
+    } else {
+      break(n)
+    }
+  }
+}
+
 // Whether stream `id` was cut off, or is no more.
 proc http2.is_gone(ref c: http2.State, id: i64) -> Bool {
   let i = http2.place(c.v, id);
