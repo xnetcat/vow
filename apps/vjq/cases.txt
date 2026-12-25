@@ -1,11 +1,15 @@
 # The output is that of jq: see ../cases.py.
 
-like	jq	-M
+like	jq
 errors
 
 file	records.json	[\n {\n  "id": 1,\n  "type": "issue",\n  "who": {\n   "login": "ann",\n   "admin": true\n  },\n  "tags": [\n   "a",\n   "b"\n  ],\n  "score": 2.5\n },\n {\n  "id": 2,\n  "type": "push",\n  "who": {\n   "login": "bo",\n   "admin": false\n  },\n  "tags": [],\n  "score": -1\n },\n {\n  "id": 3,\n  "type": "issue",\n  "who": {\n   "login": "c\xc3\xa9",\n   "admin": false\n  },\n  "tags": [\n   "b"\n  ],\n  "score": null\n },\n {\n  "id": 4,\n  "type": "fork",\n  "who": {\n   "login": "ann",\n   "admin": true\n  },\n  "tags": [\n   "c",\n   "a",\n   "c"\n  ],\n  "score": 1000.0\n }\n]\n
 file	lines.json	{"id": 1, "type": "issue", "who": {"login": "ann", "admin": true}, "tags": ["a", "b"], "score": 2.5}\n{"id": 2, "type": "push", "who": {"login": "bo", "admin": false}, "tags": [], "score": -1}\n{"id": 3, "type": "issue", "who": {"login": "c\\u00e9", "admin": false}, "tags": ["b"], "score": null}\n{"id": 4, "type": "fork", "who": {"login": "ann", "admin": true}, "tags": ["c", "a", "c"], "score": 1000.0}\n
 file	two.json	1 [2]\n{"a":3}
+file	wide.json	{"b":1,"a":{"d":[1,"é😀",null,{}],"c":"x\\ty"}}\n[1,2,[3,{"z":1,"y":2}]]\n"sü"\n
+file	text.txt	one\ntwo \xff "q"\n\nlast
+file	program.jq	# a comment\ndef f: .+1;\n[1,2] | map(f)\n
+file	mark.json	\xef\xbb\xbf[1]\n
 file	empty.json	
 
 # Printing
@@ -2369,3 +2373,2500 @@ err	jq: error (at <stdin>:4): Cannot index object with number
 err	jq: error (at <stdin>:5): Cannot index string with number
 err	jq: error (at <stdin>:6): Cannot index object with number
 status	5
+
+# Programs
+
+run	-c	[.[]?]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	[{"b":[1,2]},"x"]
+out	[]
+status	0
+run	-c	..
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	1
+out	"a"
+out	null
+out	true
+out	{"a":[1,{"b":2.5}]}
+out	[1,{"b":2.5}]
+out	1
+out	{"b":2.5}
+out	2.5
+out	[3,[]]
+out	3
+out	[]
+out	{"a":{"b":[1,2]},"c":"x"}
+out	{"b":[1,2]}
+out	[1,2]
+out	1
+out	2
+out	"x"
+out	"str"
+status	0
+run	-c	[..|numbers]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,1,2.5,3]
+out	[1,2]
+out	[]
+status	0
+run	-c	[.[]|numbers,strings]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a"]
+out	["x"]
+err	jq: error (at <stdin>:3): Cannot iterate over string ("str")
+status	5
+run	-c	[.[]?|booleans,nulls,arrays,objects,iterables,scalars,values]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,1,"a","a",null,null,true,true,true,{"a":[1,{"b":2.5}]},{"a":[1,{"b":2.5}]},{"a":[1,{"b":2.5}]},[3,[]],[3,[]],[3,[]]]
+out	[{"b":[1,2]},{"b":[1,2]},{"b":[1,2]},"x","x"]
+out	[]
+status	0
+run	-c	path(..)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[]
+out	[0]
+out	[1]
+out	[2]
+out	[3]
+out	[4]
+out	[4,"a"]
+out	[4,"a",0]
+out	[4,"a",1]
+out	[4,"a",1,"b"]
+out	[5]
+out	[5,0]
+out	[5,1]
+out	[]
+out	["a"]
+out	["a","b"]
+out	["a","b",0]
+out	["a","b",1]
+out	["c"]
+out	[]
+status	0
+run	-c	[paths]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[[0],[1],[2],[3],[4],[4,"a"],[4,"a",0],[4,"a",1],[4,"a",1,"b"],[5],[5,0],[5,1]]
+out	[["a"],["a","b"],["a","b",0],["a","b",1],["c"]]
+out	[]
+status	0
+run	-c	[paths(type=="number")]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[[0],[4,"a",0],[4,"a",1,"b"],[5,0]]
+out	[["a","b",0],["a","b",1]]
+out	[]
+status	0
+run	-c	to_entries
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[{"key":0,"value":1},{"key":1,"value":"a"},{"key":2,"value":null},{"key":3,"value":true},{"key":4,"value":{"a":[1,{"b":2.5}]}},{"key":5,"value":[3,[]]}]
+out	[{"key":"a","value":{"b":[1,2]}},{"key":"c","value":"x"}]
+err	jq: error (at <stdin>:3): string ("str") has no keys
+status	5
+run	-c	with_entries(.value|=tostring)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"a":"{\\"b\\":[1,2]}","c":"x"}
+err	jq: error (at <stdin>:1): Cannot use number (0) as object key
+err	jq: error (at <stdin>:3): string ("str") has no keys
+status	5
+run	-c	[limit(3;.[]?)]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null]
+out	[{"b":[1,2]},"x"]
+out	[]
+status	0
+run	-c	first(.[]?)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	{"b":[1,2]}
+status	0
+run	-n	-c	[first(range(10)),last(range(5)),nth(3;range(10))]
+out	[0,4,3]
+status	0
+run	-n	-c	nth(-1;1,2)
+err	jq: error (at <unknown>): nth doesn't support negative indices
+status	5
+run	-n	-c	[range(5;0;-2)],[range(0;1;0.3)],[range(3,1)],[range(1;0)],[range(0;10;0)]|length
+out	3
+out	4
+out	4
+out	0
+out	0
+status	0
+run	-n	-c	[range(0,1;3,4)]
+out	[0,1,2,0,1,2,3,1,2,1,2,3]
+status	0
+run	-c	[.[]?|tostring]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	["1","a","null","true","{\\"a\\":[1,{\\"b\\":2.5}]}","[3,[]]"]
+out	["{\\"b\\":[1,2]}","x"]
+out	[]
+status	0
+run	-c	[.[]?|tojson|fromjson]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	[{"b":[1,2]},"x"]
+out	[]
+status	0
+run	-c	until(true;.)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	{"a":{"b":[1,2]},"c":"x"}
+out	"str"
+status	0
+run	-n	-c	[1|while(.<100;.*2)]
+out	[1,2,4,8,16,32,64]
+status	0
+run	-n	-c	[1|until(.>100;.*2)]
+out	[128]
+status	0
+run	-c	[recurse(if type=="array" then .[] else empty end)]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]],1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]],3,[]]
+out	[{"a":{"b":[1,2]},"c":"x"}]
+out	["str"]
+status	0
+run	-n	-c	[2|recurse(.*.;.<100)]
+out	[2,4,16]
+status	0
+run	-c	[recurse(.[]?;true)]|length
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	13
+out	6
+out	1
+status	0
+run	-c	reduce .[]? as $x (0;.+1)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	6
+out	2
+out	0
+status	0
+run	-n	-c	reduce empty as $x (0;.+1)
+out	0
+status	0
+run	-n	-c	reduce (1,2,3) as $x (0;empty)
+out	null
+status	0
+run	-n	-c	reduce (1,2,3) as $x (0;.,10+$x)
+out	13
+status	0
+run	-n	-c	[foreach range(5) as $i (0;.+$i)]
+out	[0,1,3,6,10]
+status	0
+run	-n	-c	[foreach range(5) as $i (0;.+$i;[$i,.])]
+out	[[0,0],[1,1],[2,3],[3,6],[4,10]]
+status	0
+run	-n	-c	[foreach range(3) as $i (0;empty;.)]
+out	[]
+status	0
+run	-n	-c	[foreach range(3) as $i (0;.+$i,.*2;.)]
+out	[0,0,1,0,2,0]
+status	0
+run	-n	-c	[foreach (1,2,3) as $x (0,10;.+$x;.)]
+out	[1,3,6,11,13,16]
+status	0
+run	-n	-c	reduce (1,2) as $x (0,10;.+$x)
+out	3
+out	13
+status	0
+run	-c	. as [$a,{b:$c}] ?// $a|[$a,$c]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]],null]
+out	[{"a":{"b":[1,2]},"c":"x"},null]
+out	["str",null]
+status	0
+run	-n	-c	[[1,2],[3,4]]|.[] as [$a,$b]|{a:$a,b:$b}
+out	{"a":1,"b":2}
+out	{"a":3,"b":4}
+status	0
+run	-n	-c	{"a":1,"b":[2,{"c":3}]} as {a:$x,b:[$y,{c:$z}]}|$x+$y+$z
+out	6
+status	0
+run	-n	-c	{"as":1,"bs":2} as {$as,$bs}|[$as,$bs]
+out	[1,2]
+status	0
+run	-n	-c	{"k":"a","a":5}|. as {k:$k,a:$v}|[$k,$v]
+out	["a",5]
+status	0
+run	-n	-c	"k" as $n|{"k":7}|. as {$n:$v}|$v
+out	null
+status	0
+run	-n	-c	"k" as $n|{"k":7}|. as {("k"):$v}|$v
+out	7
+status	0
+run	-n	-c	[[3]]|.[] as [$a]?//$a|if $a|type=="number" then error("x") else $a end
+out	[3]
+status	0
+run	-n	-c	[[3]]|.[] as [$a]?//$a|$a|if type=="number" then error("x") else . end
+out	[3]
+status	0
+run	-c	[.[]?]|. as [$a]|$a
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	{"b":[1,2]}
+out	null
+status	0
+run	-n	-c	{"a":{"b":1}} as {a:$x,a:{b:$y}}|[$x,$y]
+out	[{"b":1},1]
+status	0
+run	-n	-c	{"a":{"b":1}} as {$a:{b:$y}}|[$a,$y]
+out	[{"b":1},1]
+status	0
+run	-n	-c	def f:def g:3;g;f
+out	3
+status	0
+run	-n	-c	def f(x):x|x;2|f(.*.)
+out	16
+status	0
+run	-n	-c	def fac:if .<2 then 1 else .*(.-1|fac) end;[1,5,10,20|fac]
+out	[1,120,3628800,2432902008176640000]
+status	0
+run	-n	-c	def f($a;$b):$a+$b;f(1,2;10,20)
+out	11
+out	21
+out	12
+out	22
+status	0
+run	-n	-c	def f(a;$b):a+$b+b;f(1;2)
+out	5
+status	0
+run	-n	-c	def f(g):def h:g;[h,h];1|f(.+1)
+out	[2,2]
+status	0
+run	-n	-c	def zip(a;b):[a,b]|transpose;zip([1,2];[3,4])
+out	[[1,3],[2,4]]
+status	0
+run	-n	-c	def f(x):if x>3 then x else f(x+1) end;f(0)
+out	4
+status	0
+run	-n	-c	def r(n):if n>0 then n,r(n-1) else empty end;[r(5)]
+out	[5,4,3,2,1]
+status	0
+run	-n	-c	[1,[2]]|getpath([1,0],[5],[1])
+out	2
+out	null
+out	[2]
+status	0
+run	-n	-c	{"a":1}|getpath(["b","c"])
+out	null
+status	0
+run	-c	try getpath(["a","b"]) catch .
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	"Cannot index array with string \\"a\\""
+out	[1,2]
+out	"Cannot index string with string \\"a\\""
+status	0
+run	-n	-c	{"a":[1,2,3]}|del(.a[0,2])
+out	{"a":[2]}
+status	0
+run	-n	-c	{"a":[1,2,3]}|del(.a[]|select(.>1))
+out	{"a":[1]}
+status	0
+run	-n	-c	[1,2,3,4,5]|del(.[1:3],.[0])
+out	[4,5]
+status	0
+run	-n	-c	{"a":1,"b":2}|del(.a,.b)
+out	{}
+status	0
+run	-n	-c	{"a":1,"b":2}|delpaths([["a"],["c","d"]])
+out	{"b":2}
+status	0
+run	-n	-c	{"a":1}|del(.x.y)
+out	{"a":1}
+status	0
+run	-c	to_entries?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[{"key":0,"value":1},{"key":1,"value":"a"},{"key":2,"value":null},{"key":3,"value":true},{"key":4,"value":{"a":[1,{"b":2.5}]}},{"key":5,"value":[3,[]]}]
+out	[{"key":"a","value":{"b":[1,2]}},{"key":"c","value":"x"}]
+status	0
+run	-n	-c	[1,2,3]|to_entries
+out	[{"key":0,"value":1},{"key":1,"value":2},{"key":2,"value":3}]
+status	0
+run	-n	-c	{"a":1}|has("a","b")
+out	true
+out	false
+status	0
+run	-n	-c	[1,2]|has(0,5)
+out	true
+out	false
+status	0
+run	-n	-c	[1,2,3]|IN(2,3)
+out	false
+status	0
+run	-n	-c	[1,2,3]|.[]|IN(2,3)
+out	false
+out	true
+out	true
+status	0
+run	-n	-c	[1,[1,2]]|.[1]|inside([1,2,3])
+out	true
+status	0
+run	-n	-c	"foo"|in({"foo":1})
+out	true
+status	0
+run	-n	-c	[{"id":1,"v":2},{"id":2,"v":3}]|INDEX(.id)
+out	{"1":{"id":1,"v":2},"2":{"id":2,"v":3}}
+status	0
+run	-n	-c	INDEX({"id":1},{"id":"a"};.id)
+out	{"1":{"id":1},"a":{"id":"a"}}
+status	0
+run	-n	-c	[1,2,3]|any(.>2),all(.>0),any,all
+out	true
+out	true
+out	true
+out	true
+status	0
+run	-n	-c	any(1,error("x");.==1),all(false,error("x");.)
+out	true
+out	false
+status	0
+run	-n	-c	[]|any,all
+out	false
+out	true
+status	0
+run	-n	-c	[[1,2],[3,4]]|flatten,flatten(0),transpose,add
+out	[1,2,3,4]
+out	[[1,2],[3,4]]
+out	[[1,3],[2,4]]
+out	[1,2,3,4]
+status	0
+run	-n	-c	[[1],[2,3]]|transpose
+out	[[1,2],[null,3]]
+status	0
+run	-n	-c	[1,[2,[3,[4]]]]|flatten(1),flatten(2),flatten(3)
+out	[1,2,[3,[4]]]
+out	[1,2,3,[4]]
+out	[1,2,3,4]
+status	0
+run	-n	-c	[1]|flatten(-1)
+err	jq: error (at <unknown>): flatten depth must not be negative
+status	5
+run	-n	-c	[[1,2],[3,4]]|[combinations]
+out	[[1,3],[1,4],[2,3],[2,4]]
+status	0
+run	-n	-c	[0,1]|[combinations(2)]
+out	[[0,0],[0,1],[1,0],[1,1]]
+status	0
+run	-n	-c	[1,[2,3]]|walk(if type=="number" then .+1 else . end)
+out	[2,[3,4]]
+status	0
+run	-n	-c	{"b":1,"a":[3,1]}|walk(if type=="array" then sort else . end)
+out	{"b":1,"a":[1,3]}
+status	0
+run	-n	-c	[1,2]|walk(numbers|=.+1)
+out	[2,3]
+status	0
+run	-n	-c	$__loc__
+out	{"file":"<top-level>","line":1}
+status	0
+run	-n	-c	[1,[2]]|tostream
+out	[[0],1]
+out	[[1,0],2]
+out	[[1,0]]
+out	[[1]]
+status	0
+run	-n	-c	[[1,[2]]|tostream]|fromstream(.[])
+out	[1,[2]]
+status	0
+run	-n	-c	fromstream(1|truncate_stream([[0],1],[[1,0],2],[[1,0]],[[1]]))
+out	[2]
+status	0
+run	-n	-c	{"a":[1,{"b":2}]}|[tostream]
+out	[[["a",0],1],[["a",1,"b"],2],[["a",1,"b"]],[["a",1]],[["a"]]]
+status	0
+run	-n	-c	{"a":[1,{"b":2}]}|fromstream(tostream)
+out	{"a":[1,{"b":2}]}
+status	0
+run	-n	-c	[1|truncate_stream([[0],1],[[1,0],2],[[1,0]],[[1]])]
+out	[[[0],2],[[0]]]
+status	0
+run	-n	-c	{"a":1,"b":{"c":2}}|pick(.b.c)
+out	{"b":{"c":2}}
+status	0
+run	-n	-c	[1,2,3]|pick(.[1])
+out	[null,2]
+status	0
+run	-n	-c	[1,2,3]|pick(first)
+out	[1]
+status	0
+run	-n	-c	{"a":1,"b":null}|map_values(.+1),map_values(empty)
+out	{"a":2,"b":1}
+out	{}
+status	0
+run	-n	-c	[1,2,3]|map_values(select(.>1))
+out	[2,3]
+status	0
+run	-n	-c	[1,2]|debug|length
+out	2
+err	["DEBUG:",[1,2]]
+status	0
+run	-n	-c	[3,1,2]|sort_by(-.),group_by(.%2),min_by(-.),max_by(-.),unique_by(.%2)
+out	[3,2,1]
+out	[[2],[3,1]]
+out	3
+out	1
+out	[2,3]
+status	0
+run	-n	-c	[{"a":1,"b":2},{"a":1,"b":1}]|sort_by(.a,.b),sort_by(.b)
+out	[{"a":1,"b":1},{"a":1,"b":2}]
+out	[{"a":1,"b":1},{"a":1,"b":2}]
+status	0
+run	-n	-c	[1,1,2]|unique,min,max,add,length
+out	[1,2]
+out	1
+out	2
+out	4
+out	3
+status	0
+run	-c	splits("a")
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	"str"
+err	jq: error (at <stdin>:1): array ([1,"a",null...) cannot be matched, as it is not a string
+err	jq: error (at <stdin>:2): object ({"a":{"b":[...) cannot be matched, as it is not a string
+status	0
+run	-n	-c	"a,b, c"|[splits(", *")]
+out	["a","b","c"]
+status	0
+run	-n	-c	"a1b2"|split("[0-9]";null),split("[0-9]";"g")
+out	["a","b",""]
+out	["a","b",""]
+status	0
+run	-n	-c	"abc"|test("B"),test("B";"i"),test(["B","i"]),test("a b c";"x")
+out	false
+out	true
+out	true
+out	true
+status	0
+run	-n	-c	"foo bar foo"|[match("foo";"g")]
+out	[{"offset":0,"length":3,"string":"foo","captures":[]},{"offset":8,"length":3,"string":"foo","captures":[]}]
+status	0
+run	-n	-c	"foo bar"|match("(?<x>o+) (?<y>b)?(z)?")
+out	{"offset":1,"length":4,"string":"oo b","captures":[{"offset":1,"length":2,"string":"oo","name":"x"},{"offset":4,"length":1,"string":"b","name":"y"},{"offset":-1,"string":null,"length":0,"name":null}]}
+status	0
+run	-n	-c	"xyz"|capture("(?<a>x)(?<n>q)?")
+out	{"a":"x","n":null}
+status	0
+run	-n	-c	"abab"|[scan("a")],[scan("(a)(b)")],[scan("A";"i")]
+out	["a","a"]
+out	[["a","b"],["a","b"]]
+out	["a","a"]
+status	0
+run	-n	-c	"aXbxc"|ascii_downcase,ascii_upcase,explode,(explode|implode)
+out	"axbxc"
+out	"AXBXC"
+out	[97,88,98,120,99]
+out	"aXbxc"
+status	0
+run	-n	-c	"aXbxc"|sub("x";"-"),gsub("x";"-"),gsub("x";"-";"i"),gsub("(?<l>[a-z])";"<\\(.l)>")
+out	"aXb-c"
+out	"aXb-c"
+out	"a-b-c"
+out	"<a>X<b><x><c>"
+status	0
+run	-n	-c	"abc"|gsub("";"-"),gsub("^";">"),gsub("$";"<"),gsub("[ac]";"")
+out	"-a-b-c-"
+out	">abc"
+out	"abc<"
+out	"b"
+status	0
+run	-n	-c	"abc"|[gsub("(?<x>[ac])";"1","2")],[sub("(?<x>b)";.x+"1",.x+"2")]
+out	["1b1","2b2"]
+out	["ab1c","ab2c"]
+status	0
+run	-n	-c	"a\xc3\xa9\xf0\x9f\x98\x80b"|gsub("\xc3\xa9";"e"),[match("b").offset],length,utf8bytelength
+out	"ae\xf0\x9f\x98\x80b"
+out	[3]
+out	4
+out	8
+status	0
+run	-n	-c	"x"|test(1)
+err	jq: error (at <unknown>): number not a string or array
+status	5
+run	-n	-c	1|test("a")
+err	jq: error (at <unknown>): number (1) cannot be matched, as it is not a string
+status	5
+run	-n	-c	"test"|ltrimstr("te"),rtrimstr("st"),ltrimstr(1),startswith("te"),endswith("st")
+out	"st"
+out	"te"
+out	"test"
+out	true
+out	true
+status	0
+run	-n	-c	"x"|startswith(1)
+err	jq: error (at <unknown>): startswith() requires string inputs
+status	5
+run	-n	-c	"a,b"|split(","),split(",";null),split("")
+out	["a","b"]
+out	["a","b"]
+out	["a",",","b"]
+status	0
+run	-n	-c	["a","b",1,null,true]|join("-")
+out	"a-b-1--true"
+status	0
+run	-n	-c	["a",{}]|join("-")
+err	jq: error (at <unknown>): string ("a-") and object ({}) cannot be added
+status	5
+run	-n	-c	[]|join("-")
+out	""
+status	0
+run	-n	-c	"abcabc"|index("b"),rindex("b"),indices("bc"),indices("")
+out	1
+out	4
+out	[1,4]
+out	[]
+status	0
+run	-n	-c	[1,2,1,2]|index(1),rindex(1),indices(1),indices([1,2]),indices([])
+out	0
+out	2
+out	[0,2]
+out	[0,2]
+out	[]
+status	0
+run	-n	-c	null|index(1)
+out	null
+status	0
+run	-n	-c	"abc"|.[1:],.[:1],.[-1:],.[1:2],.[5:]
+out	"bc"
+out	"a"
+out	"c"
+out	"b"
+out	""
+status	0
+run	-n	-c	[1,2,3]|.[1:],.[:1],.[-1:],.[1:2],.[1.2:2.5]
+out	[2,3]
+out	[1]
+out	[3]
+out	[2]
+out	[2,3]
+status	0
+run	-n	-c	[1,2,3]|.[1:]=["x"],.[1:]|=map(.*2),.[5:6]=[9]
+out	[1,"x"]
+out	[1,4,6]
+out	[1,2,3,9]
+status	0
+run	-n	-c	[1,2,3]|.[1:]=5
+err	jq: error (at <unknown>): A slice of an array can only be assigned another array
+status	5
+run	-n	-c	{"a":1}|.a+=1,.b+=1,.a-=1,.a*=3,.a/=2,.a%=2,.b//=5,.a//=5
+out	{"a":2}
+out	{"a":1,"b":1}
+out	{"a":0}
+out	{"a":3}
+out	{"a":0.5}
+out	{"a":1}
+out	{"a":1,"b":5}
+out	{"a":1}
+status	0
+run	-n	-c	{"a":[1,2]}|.a[]+=1,.a[1]=9,.a[4]=1,.a[-1]=7
+out	{"a":[2,3]}
+out	{"a":[1,9]}
+out	{"a":[1,2,null,null,1]}
+out	{"a":[1,7]}
+status	0
+run	-n	-c	{"a":[1,2]}|.a[-5]=7
+err	jq: error (at <unknown>): Out of bounds negative array index
+status	5
+run	-n	-c	null|.[2]=1,.a=1,.a.b.c=1,.[1:3]=[1]
+out	[null,null,1]
+out	{"a":1}
+out	{"a":{"b":{"c":1}}}
+out	[1]
+status	0
+run	-n	-c	{"a":1}|.a|=empty
+out	{}
+status	0
+run	-n	-c	[1,2,3,4,5]|.[]|=empty
+out	[]
+status	0
+run	-n	-c	[1,2,3,4,5]|(.[]|select(.>2))|=empty
+out	[1,2]
+status	0
+run	-n	-c	{"a":1}|.a|=(5,6)
+out	{"a":5}
+status	0
+run	-n	-c	{"a":1}|(.a,.b)=(1,2)
+out	{"a":1,"b":1}
+out	{"a":2,"b":2}
+status	0
+run	-n	-c	{"a":1}|(.a,.b)|=(.//0)+1
+out	{"a":2,"b":1}
+status	0
+run	-n	-c	{"a":[{"b":1},{"b":2}]}|.a[].b|=.+1,(.a[]|select(.b==2)).c="x",(..|numbers)|=-.
+out	{"a":[{"b":2},{"b":3}]}
+out	{"a":[{"b":1},{"b":2,"c":"x"}]}
+out	{"a":[{"b":-1},{"b":-2}]}
+status	0
+run	-n	-c	{"a":1}|.["a","b"]=3
+out	{"a":3,"b":3}
+status	0
+run	-n	-c	{"a":1}|paths|=1
+err	jq: error (at <unknown>): Invalid path expression with result ["a"]
+status	5
+run	-n	-c	1|.=2,.|=3,.+=4
+out	2
+out	3
+out	5
+status	0
+run	-c	.a.b|=.
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"a":{"b":[1,2]},"c":"x"}
+err	jq: error (at <stdin>:1): Cannot index array with string "a"
+err	jq: error (at <stdin>:3): Cannot index string with string "a"
+status	5
+run	-n	-c	[[1,2],[3]]|(.[]|first)|=10,(.[0],.[1])|=length,(first,last)|=length
+out	[[10,2],[10]]
+out	[2,1]
+out	[2,1]
+status	0
+run	-n	-c	{"a":[1,2,3]}|.a|=(.[0]=5|.[1]=6),(.a|last)=0,.a[1:]|=map(.+1)
+out	{"a":[5,6,3]}
+out	{"a":[1,2,0]}
+out	{"a":[1,3,4]}
+status	0
+run	-n	-c	[1,null]|.[]//=3,(.[1]//.[0])=9,(.[]//5)
+out	[1,3]
+out	[9,null]
+out	1
+status	0
+run	-c	(if true then .a else .b end)=1
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"a":1,"c":"x"}
+err	jq: error (at <stdin>:1): Cannot index array with string "a"
+err	jq: error (at <stdin>:3): Cannot index string with string "a"
+status	5
+run	-n	-c	{"a":2}|(if .a==2 then .a else .b end)|=5
+out	{"a":5}
+status	0
+run	-n	-c	[1,2]|(reduce range(2) as $i (.;.))
+out	[1,2]
+status	0
+run	-n	-c	{"a":1}|(def f:.a;f)|=9
+out	{"a":9}
+status	0
+run	-n	-c	{"a":{"b":1}}|(.a|(.b))=2,(.a as $x|.a.b)=3
+out	{"a":{"b":2}}
+out	{"a":{"b":3}}
+status	0
+run	-n	-c	[1,2,3]|(limit(2;.[]))=0,(first(.[]))|=9,(getpath([1]))=8
+out	[0,0,3]
+out	[9,2,3]
+out	[1,8,3]
+status	0
+run	-n	-c	{"a":1}|(getpath(["x","y"]))=1
+out	{"a":1,"x":{"y":1}}
+status	0
+run	-n	-c	[5]|try (map(.)|=1) catch .
+out	"Invalid path expression with result [5]"
+status	0
+run	-n	-c	[5]|try ((.[0]+1)=1) catch .
+out	"Invalid path expression with result 6"
+status	0
+run	-c	try error catch .
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	{"a":{"b":[1,2]},"c":"x"}
+out	"str"
+status	0
+run	-n	-c	try error("a") catch .,try error({"a":1}) catch .a
+out	"a"
+out	1
+status	0
+run	-n	-c	try error(null) catch .
+out	null
+status	0
+run	-n	-c	error(null)
+err	jq: error (at <unknown>) (not a string): null
+status	5
+run	-n	-c	error({"a":1})
+err	jq: error (at <unknown>) (not a string): {"a":1}
+status	5
+run	-n	-c	error
+err	jq: error (at <unknown>) (not a string): null
+status	5
+run	-n	-c	try (1,error("x"),3) catch "c"
+out	1
+out	"c"
+status	0
+run	-c	[.[]?|try if .==1 then error("x") else . end catch "z"]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	["z","a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	[{"b":[1,2]},"x"]
+out	[]
+status	0
+run	-n	-c	(try 1 catch 2)|error("later")
+err	jq: error (at <unknown>): later
+status	5
+run	-n	-c	[(1,2)|try (.,error("e")) catch .]
+out	[1,"e",2,"e"]
+status	0
+run	-n	-c	try (try error("a") catch error("b")) catch .
+out	"b"
+status	0
+run	-c	.a?,.[0]?,.["x"]?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	{"b":[1,2]}
+out	null
+status	0
+run	-n	-c	1,error("x")|try . catch "no"
+out	1
+err	jq: error (at <unknown>): x
+status	5
+run	-n	-c	(1,error("x"))//3
+out	1
+err	jq: error (at <unknown>): x
+status	5
+run	-n	-c	(error("x"))//3
+err	jq: error (at <unknown>): x
+status	5
+run	-n	-c	(null,false)//3,(null,2,false,3)//4,(empty//5)
+out	3
+out	2
+out	3
+out	5
+status	0
+run	-n	-c	label $f|1,break $f,2
+out	1
+status	0
+run	-n	-c	[label $f|range(10)|.,(select(.==2)|break $f)]
+out	[0,1,2]
+status	0
+run	-n	-c	label $a|label $b|1,break $a,2
+out	1
+status	0
+run	-n	-c	[range(3)|label $x|(.,break $x,5)]
+out	[0,1,2]
+status	0
+run	-n	-c	def f:label $x|(1,break $x);[f,f]
+out	[1,1]
+status	0
+run	-n	-c	first(range(10;0;-1)),isempty(empty),isempty(1,error("x")),isempty(error("x"))
+out	10
+out	true
+out	false
+err	jq: error (at <unknown>): x
+status	5
+run	-n	-c	[limit(0;1,2)],[limit(-1;1,2)],[limit(1,2;5,6,7)]
+out	[]
+out	[1,2]
+out	[5,5,6]
+status	0
+run	-n	-c	[1,2,3]|first,last,nth(1),first(.[]),last(.[])
+out	1
+out	3
+out	2
+out	1
+out	3
+status	0
+run	-n	-c	[]|first,last,first(.[]),last(.[])
+out	null
+out	null
+out	null
+status	0
+run	-n	-c	1 as $x|2 as $y|[$x,$y,$__loc__.line]
+out	[1,2,1]
+status	0
+run	-n	-c	[1,2]|.[0] as $x|map(.+$x)
+out	[2,3]
+status	0
+run	-n	-c	"a\\("b"+"c")d\\(1,2)e"
+out	"abcd1e"
+out	"abcd2e"
+status	0
+run	-n	-c	@base64 "x\\("hi")y",@json "v\\([1,"a"])",@uri "?q=\\("a b&c")",@html "<\\("<&>'\\"")>",@sh "echo \\("a'b",1)",@text "\\([1])"
+out	"xaGk=y"
+out	"v[1,\\"a\\"]"
+out	"?q=a%20b%26c"
+out	"<&lt;&amp;&gt;&apos;&quot;>"
+out	"echo 'a'\\\\''b'"
+out	"echo 1"
+out	"[1]"
+status	0
+run	-n	-c	[1,"a\\"b",null,true]|@csv,@tsv
+out	"1,\\"a\\"\\"b\\",,true"
+out	"1\\ta\\"b\\t\\ttrue"
+status	0
+run	-n	-c	[1,"a\\tb\\\\c\\nd\\re",null,false]|@tsv
+out	"1\\ta\\\\tb\\\\\\\\c\\\\nd\\\\re\\t\\tfalse"
+status	0
+run	-n	-c	[[1]]|@csv
+err	jq: error (at <unknown>): array ([1]) is not valid in a csv row
+status	5
+run	-n	-c	{}|@csv
+err	jq: error (at <unknown>): object ({}) cannot be csv-formatted, only array
+status	5
+run	-n	-c	[1,"a b'c",null]|@sh
+out	"1 'a b'\\\\''c' null"
+status	0
+run	-n	-c	[[1]]|@sh
+err	jq: error (at <unknown>): array ([1]) can not be escaped for shell
+status	5
+run	-n	-c	"aGk="|@base64d
+out	"hi"
+status	0
+run	-n	-c	"aGk"|@base64d
+out	"hi"
+status	0
+run	-n	-c	"!!"|@base64d
+err	jq: error (at <unknown>): string ("!!") is not valid base64 data
+status	5
+run	-n	-c	"x"|@base64d
+err	jq: error (at <unknown>): string ("x") trailing base64 byte found
+status	5
+run	-n	-c	1|@base64,@uri,@html,@json,@text
+out	"MQ=="
+out	"1"
+out	"1"
+out	"1"
+out	"1"
+status	0
+run	-n	-c	"\xc3\xbc /?"|@uri
+out	"%C3%BC%20%2F%3F"
+status	0
+run	-n	-c	1.5|floor,ceil,round,sqrt,fabs,trunc,-.
+out	1
+out	2
+out	2
+out	1.224744871391589
+out	1.5
+out	1
+out	-1.5
+status	0
+run	-n	-c	[16,-1,0.5]|map(sqrt,exp,log,log2,log10,exp2,exp10)|map(tostring)
+out	["4","8886110.520507872","2.772588722239781","4","1.2041199826559248","65536","1e+16","null","0.36787944117144233","null","null","null","0.5","0.1","0.7071067811865476","1.6487212707001282","-0.6931471805599453","-1","-0.3010299956639812","1.4142135623730951","3.1622776601683795"]
+status	0
+run	-n	-c	[pow(2,3;1,2)],atan2(1;2),fmin(1;2),fmax(1;2)
+out	[2,3,4,9]
+out	0.4636476090008061
+out	1
+out	2
+status	0
+run	-n	-c	[1.5,-1.5,2.5]|map(round,floor,ceil,rint,nearbyint,trunc)
+out	[2,1,2,2,2,1,-2,-2,-1,-2,-2,-1,3,2,3,2,2,2]
+status	0
+run	-n	-c	[0.5]|map(sin,cos,tan,asin,acos,atan,sinh,cosh,tanh,cbrt,significand,logb,frexp,modf)|length
+out	14
+status	0
+run	-n	-c	[infinite,-infinite,nan]|map(isinfinite,isnan,isnormal)
+out	[true,false,false,true,false,false,false,true,false]
+status	0
+run	-n	-c	infinite,-infinite,nan|tostring
+out	"1.7976931348623157e+308"
+out	"-1.7976931348623157e+308"
+out	"null"
+status	0
+run	-n	-c	[nan]|sort,min,max,(.[0]<1),(nan==nan)
+out	[null]
+out	null
+out	null
+out	true
+out	false
+status	0
+run	-n	-c	[nan,1]|sort
+out	[null,1]
+status	0
+run	-n	-c	infinite|floor
+out	1.7976931348623157e+308
+status	0
+run	-n	-c	1e1000,-1e1000
+out	1E+1000
+out	-1.7976931348623157e+308
+status	0
+run	-n	-c	100000000000000000000,1.0,1.10,0.00001,1e-5,1E5
+out	100000000000000000000
+out	1.0
+out	1.10
+out	0.00001
+out	0.00001
+out	1E+5
+status	0
+run	-n	-c	100000000000000000000+0,1.0+0
+out	1e+20
+out	1
+status	0
+run	-n	-c	3.0|tostring,tojson
+out	"3.0"
+out	"3.0"
+status	0
+run	-n	-c	[.1,1.5e3,1e17+0,1e16+0,123456789012345678]
+out	[0.1,1.5E+3,1e+17,1e+16,123456789012345678]
+status	0
+run	-n	-c	5%3,-5%3,5%-3,5.5%2,(1e10%3)
+out	2
+out	-2
+out	2
+out	1
+out	1
+status	0
+run	-n	-c	"abc"*0,"abc"*1,"abc"*2,"abc"*0.5,"abc"*-1
+out	""
+out	"abc"
+out	"abcabc"
+out	""
+out	null
+status	0
+run	-n	-c	"a,b"/",",{"a":{"b":1}}*{"a":{"c":2}},{"a":1}*{"a":{"c":2}}
+out	["a","b"]
+out	{"a":{"b":1,"c":2}}
+out	{"a":{"c":2}}
+status	0
+run	-n	-c	[1,2,1]-[1],{"a":1}+{"b":2}+null,null+1
+out	[2]
+out	{"a":1,"b":2}
+out	1
+status	0
+run	-n	-c	[1]|contains([1]),contains("a")?
+out	true
+status	0
+run	-n	-c	{"a":[1,2,{"b":3}]}|contains({"a":[{"b":3}]}),contains({"a":[5]})
+out	true
+out	false
+status	0
+run	-n	-c	"foobar"|contains("bar"),inside("xfoobarx")
+out	true
+out	true
+status	0
+run	-n	-c	["foobar"]|contains(["bar"])
+out	true
+status	0
+run	-n	-c	1425599621.678|todate,gmtime
+out	"2015-03-05T23:53:41Z"
+out	[2015,2,5,23,53,41.67799997329712,4,63]
+status	0
+run	-n	-c	"10 Mar 2020"|strptime("%d %b %Y")|mktime
+out	1583798400
+status	0
+run	-n	-c	"x"|fromdate
+err	jq: error (at <unknown>): date "x" does not match format "%Y-%m-%dT%H:%M:%SZ"
+status	5
+run	-n	-c	--	-1|todate
+out	"1969-12-31T23:59:59Z"
+status	0
+run	-n	-c	[2024,1,29,0,0,0,0,0]|mktime|todate
+out	"2024-02-29T00:00:00Z"
+status	0
+run	-n	-c	"a"|mktime
+err	jq: error (at <unknown>): mktime requires array inputs
+status	5
+run	-n	-c	" 1"|tonumber
+out	1
+status	0
+run	-n	-c	"1.50"|tonumber
+out	1.50
+status	0
+run	-n	-c	"12"|tonumber,(tonumber+1)
+out	12
+out	13
+status	0
+run	-n	-c	[]|tonumber
+err	jq: error (at <unknown>): array ([]) cannot be parsed as a number
+status	5
+run	-n	-c	"[1,{\\"a\\":2}]"|fromjson
+out	[1,{"a":2}]
+status	0
+run	-n	-c	"nan"|fromjson
+out	null
+status	0
+run	-n	-c	"1 2"|fromjson
+err	jq: error (at <unknown>): Unexpected extra JSON values (while parsing '1 2')
+status	5
+run	-n	-c	{"b":1,"a":2}|keys,keys_unsorted,length,tojson,tostring,add,map_values(1),to_entries,(to_entries|from_entries)
+out	["a","b"]
+out	["b","a"]
+out	2
+out	"{\\"b\\":1,\\"a\\":2}"
+out	"{\\"b\\":1,\\"a\\":2}"
+out	3
+out	{"b":1,"a":1}
+out	[{"key":"b","value":1},{"key":"a","value":2}]
+out	{"b":1,"a":2}
+status	0
+run	-n	-c	[{"name":"a","value":1},{"k":"b","v":2},{"key":null,"value":3},{"key":false},{"key":1}]|from_entries
+err	jq: error (at <unknown>): Cannot use null (null) as object key
+status	5
+run	-n	-c	[{"key":"a"},{"Key":"b","Value":1},{"Name":"c"}]|from_entries
+out	{"a":null,"b":1,"c":null}
+status	0
+run	-n	-c	[3,"a",null,true,false,{"a":1},[1],{"a":0},[0]]|sort
+out	[null,false,true,3,"a",[0],[1],{"a":0},{"a":1}]
+status	0
+run	-n	-c	{"a":1}<{"b":0},[1]<[1,0],"a"<"b","a"<"B","\xc3\xa9"<"z"
+out	true
+out	true
+out	true
+out	false
+out	false
+status	0
+run	-n	-c	{"a":1,"b":2}=={"b":2,"a":1}
+out	true
+status	0
+run	-n	-c	1==1.0,"1"==1
+out	true
+out	false
+status	0
+run	-n	-c	1 as [$a]|$a
+err	jq: error (at <unknown>): Cannot index number with number
+status	5
+run	-n	-c	{} as [$a]|$a
+err	jq: error (at <unknown>): Cannot index object with number
+status	5
+run	-n	-c	[1] as {a:$x}|$x
+err	jq: error (at <unknown>): Cannot index array with string "a"
+status	5
+run	-n	-c	{(1,2|tostring):3}
+out	{"1":3}
+out	{"2":3}
+status	0
+run	-n	-c	{a:1,"b":2,"c\\(1)":3,@base64 "x":4,("d"+"e"):5}
+out	{"a":1,"b":2,"c1":3,"x":4,"de":5}
+status	0
+run	-n	-c	{a:(1,2),b:(3,4)}
+out	{"a":1,"b":3}
+out	{"a":1,"b":4}
+out	{"a":2,"b":3}
+out	{"a":2,"b":4}
+status	0
+run	-n	-c	{"a b":1}|."a b",."a b"?,.["a b"]
+out	1
+out	1
+out	1
+status	0
+run	-n	-c	1 as $x|{$x,y:2,$__loc__}
+out	{"x":1,"y":2,"__loc__":{"file":"<top-level>","line":1}}
+status	0
+run	-n	-c	{if:1,then:2,and:3}|.if,.then,.and
+out	1
+out	2
+out	3
+status	0
+run	-n	-c	{"a":1}|{a,b}
+out	{"a":1,"b":null}
+status	0
+run	-n	-c	{a:1|2}
+out	{"a":2}
+status	0
+run	-n	-c	[1,2,3]|.[1,0]
+out	2
+out	1
+status	0
+run	-n	-c	[1,2,3]|.[null]
+err	jq: error (at <unknown>): Cannot index array with null
+status	5
+run	-n	-c	[1,2,3]|.["a"]
+err	jq: error (at <unknown>): Cannot index array with string "a"
+status	5
+run	-n	-c	{"a":1}|.[0]
+err	jq: error (at <unknown>): Cannot index object with number
+status	5
+run	-n	-c	{"a":1}|.[null]
+err	jq: error (at <unknown>): Cannot index object with null
+status	5
+run	-n	-c	null|.a,.[0],.[1:2],.["x"]
+out	null
+out	null
+out	null
+out	null
+status	0
+run	-n	-c	"abc"|.[0]
+err	jq: error (at <unknown>): Cannot index string with number
+status	5
+run	-n	-c	[1,2,3]|.[1.7],.[-1],.[-5],.[10]
+out	2
+out	3
+out	null
+out	null
+status	0
+run	-n	-c	[1,2,1]|.[[1]]
+out	[0,2]
+status	0
+run	-c	if . then 1 end,if false then 1 elif true then 2 else 3 end,if null then 1 elif false then 2 end
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	2
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	1
+out	2
+out	{"a":{"b":[1,2]},"c":"x"}
+out	1
+out	2
+out	"str"
+status	0
+run	-n	-c	if (true,false) then 1 else 2 end
+out	1
+out	2
+status	0
+run	-n	-c	[(true,false) and (true,false)],[(true,false) or (true,false)]
+out	[true,false,false]
+out	[true,true,false]
+status	0
+run	-n	-c	(true,false)|not
+out	false
+out	true
+status	0
+run	-n	-c	1,2|.+1
+out	2
+out	3
+status	0
+run	-n	-c	1+2*3-4/2%3
+out	5
+status	0
+run	-n	-c	--	-1|abs?
+out	1
+status	0
+run	-n	-c	--	-(1,2)
+out	-1
+out	-2
+status	0
+run	-n	-c	1 - 1,1 -1,1-1
+out	0
+out	0
+out	0
+status	0
+run	-c	[.[]?,1][0]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	{"b":[1,2]}
+out	1
+status	0
+run	-n	-c	"\\u00e9\\ud83d\\ude00\\n\\t\\"\\\\/"
+out	"\xc3\xa9\xf0\x9f\x98\x80\\n\\t\\"\\\\/"
+status	0
+run	-c	ltrimstr("a"),splits("a")?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	{"a":{"b":[1,2]},"c":"x"}
+out	"str"
+out	"str"
+status	0
+run	-c	@text,@json
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	"[1,\\"a\\",null,true,{\\"a\\":[1,{\\"b\\":2.5}]},[3,[]]]"
+out	"[1,\\"a\\",null,true,{\\"a\\":[1,{\\"b\\":2.5}]},[3,[]]]"
+out	"{\\"a\\":{\\"b\\":[1,2]},\\"c\\":\\"x\\"}"
+out	"{\\"a\\":{\\"b\\":[1,2]},\\"c\\":\\"x\\"}"
+out	"str"
+out	"\\"str\\""
+status	0
+run	-n	-c	[65,66]|implode
+out	"AB"
+status	0
+run	-n	-c	[-1]|implode?
+out	"\xef\xbf\xbd"
+status	0
+run	-n	-c	["a"]|implode?
+status	0
+run	-n	-c	{"a":1}|tojson,(tojson|fromjson)
+out	"{\\"a\\":1}"
+out	{"a":1}
+status	0
+run	-c	getpath(["a",0])?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+status	0
+run	-c	input
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"a":{"b":[1,2]},"c":"x"}
+err	jq: error (at <stdin>:3): break
+status	5
+run	-c	[inputs]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[{"a":{"b":[1,2]},"c":"x"},"str"]
+status	0
+run	-c	first(inputs)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"a":{"b":[1,2]},"c":"x"}
+status	0
+run	-c	try input catch .
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"a":{"b":[1,2]},"c":"x"}
+out	"break"
+status	0
+run	-n	-c	halt
+status	0
+run	-n	-c	halt_error
+status	5
+run	-n	-c	"bye\\n"|halt_error
+err	bye
+status	5
+run	-n	-c	"x"|halt_error(1)
+err-	x
+status	1
+run	-c	1,halt,2
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+status	0
+run	-n	-c	[1,2,3]|tojson|test("2")
+out	true
+status	0
+run	-c	. as $dot|[1]|.[0] as $x|$dot|type
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	"array"
+out	"object"
+out	"string"
+status	0
+run	-n	-c	[splits("a";"b")?]
+out	[]
+status	0
+run	-c	ascii_downcase?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	"str"
+status	0
+run	-n	-c	{} | .a.b.c
+out	null
+status	0
+run	-n	-c	{} | .a.b.c = 1 | .a.b.d = 2
+out	{"a":{"b":{"c":1,"d":2}}}
+status	0
+run	-n	-c	{} | .["a"].b |= 5
+out	{"a":{"b":5}}
+status	0
+run	-n	-c	[[1,2],[1]]|unique_by(length),(map(length)|add)
+out	[[1],[1,2]]
+out	3
+status	0
+run	-c	getpath(["a","b"])?|=5
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	{"a":{"b":5},"c":"x"}
+out	"str"
+status	0
+run	-c	to_entries[]?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	{"key":0,"value":1}
+out	{"key":1,"value":"a"}
+out	{"key":2,"value":null}
+out	{"key":3,"value":true}
+out	{"key":4,"value":{"a":[1,{"b":2.5}]}}
+out	{"key":5,"value":[3,[]]}
+out	{"key":"a","value":{"b":[1,2]}}
+out	{"key":"c","value":"x"}
+err	jq: error (at <stdin>:3): string ("str") has no keys
+status	5
+run	-c	limit(3;.[]?)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	"a"
+out	null
+out	{"b":[1,2]}
+out	"x"
+status	0
+run	-c	[.[]?]|(map(type)|unique)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	["array","boolean","null","number","object","string"]
+out	["object","string"]
+out	[]
+status	0
+run	-c	[.[]?]|group_by(type)|map(length)
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,1,1,1,1,1]
+out	[1,1]
+out	[]
+status	0
+run	-n	-c	{} | .a += 1 | .b -= 1
+err	jq: error (at <unknown>): null (null) and number (1) cannot be subtracted
+status	5
+run	-n	-c	{} | .a *= 1
+err	jq: error (at <unknown>): null (null) and number (1) cannot be multiplied
+status	5
+run	-n	-c	{"a":[]}|.a+=["x"]|.a+=["y"]|.a-=["x"]
+out	{"a":["y"]}
+status	0
+run	-n	-c	[range(10)]|.[2:5]|=[],(.[2:4]=["a","b","c"]),del(.[2:5]),.[-2:]
+out	[0,1,5,6,7,8,9]
+out	[0,1,"a","b","c",4,5,6,7,8,9]
+out	[0,1,5,6,7,8,9]
+out	[8,9]
+status	0
+run	-c	ltrimstr("x")|type
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	"array"
+out	"object"
+out	"string"
+status	0
+run	-c	tojson|length
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	44
+out	25
+out	5
+status	0
+run	-c	getpath([])
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]
+out	{"a":{"b":[1,2]},"c":"x"}
+out	"str"
+status	0
+run	-c	setpath([];1),setpath(["a"];1)?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	1
+out	{"a":1,"c":"x"}
+out	1
+status	0
+run	-c	[paths]|length
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	12
+out	5
+out	0
+status	0
+run	-c	input_line_number?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	1
+out	2
+out	3
+status	0
+run	-n	-c	$ARGS
+out	{"positional":[],"named":{}}
+status	0
+run	-n	-c	error("x")?
+status	0
+run	-c	[error("x")?],[(1,2|error)?],[.a.b.c?]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[]
+out	[]
+out	[]
+out	[]
+out	[]
+out	[]
+out	[]
+err	jq: error (at <stdin>:1): Cannot index array with string "a"
+err	jq: error (at <stdin>:3): Cannot index string with string "a"
+status	5
+run	-n	-c	(1,2) as $x|(3,4) as $y|[$x,$y]
+out	[1,3]
+out	[1,4]
+out	[2,3]
+out	[2,4]
+status	0
+run	-n	-c	[1,2,3] as [$a]|$a
+out	1
+status	0
+run	-n	-c	[[1,2],[3,4]]|map(. as [$a,$b]|$a*$b)|add
+out	14
+status	0
+run	-n	-c	[1,2]|combinations
+err	jq: error (at <unknown>): Cannot iterate over number (1)
+status	5
+run	-n	-c	[0.5,3,-7.25,1e-310,0]|map(significand,logb,frexp,modf)
+out	[1,-1,[0.5,0],[0.5,0],1.5,1,[0.75,2],[0,3],-1.8125,2,[-0.90625,3],[-0.25,-7],1.1505236063118787,-1030,[0.5752618031559393,-1029],[1e-310,0],0,-1.7976931348623157e+308,[0,0],[0,0]]
+status	0
+run	-n	-c	[drem(5;3),drem(5.5;2),drem(-7;2),copysign(1;-2),hypot(3;4),fdim(5;3),fdim(3;5),ldexp(1;4),scalbln(3;2)]
+out	[-1,-0.5,1,-1,5,2,0,16,12]
+status	0
+run	-n	-c	.5,1.,.5e1,1.5,0.5
+out	0.5
+out	1
+out	5
+out	1.5
+out	0.5
+status	0
+run	-c	.a.b?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,2]
+err	jq: error (at <stdin>:1): Cannot index array with string "a"
+err	jq: error (at <stdin>:3): Cannot index string with string "a"
+status	5
+run	-c	.[0].a?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+err	jq: error (at <stdin>:2): Cannot index object with number
+err	jq: error (at <stdin>:3): Cannot index string with number
+status	5
+run	-c	[.[0]?]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1]
+out	[]
+out	[]
+status	0
+run	-c	.[1:].a?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+err	jq: error (at <stdin>:2): Cannot index object with object
+status	0
+run	-c	[.[1:]?]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[["a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]]
+out	[]
+out	["tr"]
+status	0
+run	-c	[.a[]?]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[[1,2]]
+err	jq: error (at <stdin>:1): Cannot index array with string "a"
+err	jq: error (at <stdin>:3): Cannot index string with string "a"
+status	5
+run	-c	(.a.b)?
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[1,2]
+status	0
+run	-c	[..?]
+in	[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]]\x0a{"a":{"b":[1,2]},"c":"x"}\x0a"str"\x0a
+out	[[1,"a",null,true,{"a":[1,{"b":2.5}]},[3,[]]],1,"a",null,true,{"a":[1,{"b":2.5}]},[1,{"b":2.5}],1,{"b":2.5},2.5,[3,[]],3,[]]
+out	[{"a":{"b":[1,2]},"c":"x"},{"b":[1,2]},[1,2],1,2,"x"]
+out	["str"]
+status	0
+run	-n	-c	[[1,2,5,9]|bsearch(1,5,3,10,0)]
+out	[0,2,-3,-5,-1]
+status	0
+run	-n	-c	"a b"|test("a\\\\ b";"x"),test("a b";"x"),test("a[ ]b # c";"x")
+out	true
+out	false
+out	true
+status	0
+run	-n	-c	[1,2]|format("csv","json","text")
+out	"1,2"
+out	"[1,2]"
+out	"[1,2]"
+status	0
+run	-n	-c	1|format("x")
+err	jq: error (at <unknown>): x is not a valid format
+status	5
+run	-n	-c	[INDEX({"id":1,"v":2};.id)|JOIN(.;{"r":1};.r|tostring)]
+out	[[{"r":1},{"id":1,"v":2}]]
+status	0
+run	-n	-c	def f:1;def f:2;f
+out	2
+status	0
+run	-n	-c	def f(x):1;def f:2;f(0),f
+out	1
+out	2
+status	0
+run	-n	-c	def f:def f:3;f;f
+out	3
+status	0
+run	-n	-c	[1,[2]]|.[1][0] as $x|$x
+out	2
+status	0
+run	-n	-c	[limit(3;def f:1,f;f)]
+out	[1,1,1]
+status	0
+run	-n	-c	def f:if .==0 then 0 else (.-1|f) end;3000|f
+out	0
+status	0
+run	-n	-c	[range(10)]|map(select(.%2==0)|.*.)|add
+out	120
+status	0
+run	-n	-c	{"a":[{"b":1,"c":[1,2]},{"b":2,"c":[3]}]}|[.a[]|{b,c:.c[]}]
+out	[{"b":1,"c":1},{"b":1,"c":2},{"b":2,"c":3}]
+status	0
+run	-n	-c	{"a":[{"b":1,"c":[1,2]},{"b":2,"c":[3]}]}|.a|=map(select(.b>1))|.a[0].c+=[4]
+out	{"a":[{"b":2,"c":[3,4]}]}
+status	0
+run	-n	-c	{"a":1,"b":2}|with_entries(select(.value>1)|.key|="x"+.)
+out	{"xb":2}
+status	0
+run	-n	-c	[{"t":"a","n":1},{"t":"b","n":2},{"t":"a","n":3}]|group_by(.t)|map({(.[0].t):(map(.n)|add)})|add
+out	{"a":4,"b":2}
+status	0
+run	-n	-c	[{"t":"a","n":1},{"t":"b","n":2},{"t":"a","n":3}]|reduce .[] as $r ({};.[$r.t]+=$r.n)
+out	{"a":4,"b":2}
+status	0
+run	-n	-c	[3,2,1]|sort|reverse|first
+out	3
+status	0
+run	-n	-c	"test"|[match("(?<l>[a-z])(t)?";"g")|.captures|map(.name,.string)]
+out	[["l","t",null,null],["l","e",null,null],["l","s",null,"t"]]
+status	0
+run	-n	-c	[1,2,3]|(.[0],.[2])|=empty
+out	[2]
+status	0
+run	-n	-c	{"a":[1,2]}|to_entries[]|.value[]|.+1
+out	2
+out	3
+status	0
+run	-n	-c	"x: y"|capture("(?<k>\\\\w+): (?<v>\\\\w+)")|.k+.v
+out	"xy"
+status	0
+run	-n	-c	reduce range(5) as $i ({};.[$i|tostring]+=1)
+out	{"0":1,"1":1,"2":1,"3":1,"4":1}
+status	0
+run	-n	-c	reduce range(50) as $i ({};.["k\\($i%7)"]+=$i)
+out	{"k0":196,"k1":154,"k2":161,"k3":168,"k4":175,"k5":182,"k6":189}
+status	0
+run	-n	-c	reduce range(100) as $i ({};.["k\\($i)"]+=$i)|length,add,.k77,(keys|length)
+out	100
+out	4950
+out	77
+out	100
+status	0
+run	-n	-c	reduce range(100) as $i ([];.[$i]=$i)|length,add
+out	100
+out	4950
+status	0
+run	-n	-c	reduce range(100) as $i ([];.+[$i])|length,add
+out	100
+out	4950
+status	0
+run	-n	-c	reduce range(100) as $i ([];.+[$i,{a:$i}])|length,.[151]
+out	200
+out	{"a":75}
+status	0
+run	-n	-c	reduce range(5) as $i ({};.a=.)
+out	{"a":{"a":{"a":{"a":{"a":{}}}}}}
+status	0
+run	-n	-c	reduce range(4) as $i ({a:1};.b=.|.c=.b)
+out	{"a":1,"b":{"a":1,"b":{"a":1,"b":{"a":1,"b":{"a":1},"c":{"a":1}},"c":{"a":1,"b":{"a":1},"c":{"a":1}}},"c":{"a":1,"b":{"a":1,"b":{"a":1},"c":{"a":1}},"c":{"a":1,"b":{"a":1},"c":{"a":1}}}},"c":{"a":1,"b":{"a":1,"b":{"a":1,"b":{"a":1},"c":{"a":1}},"c":{"a":1,"b":{"a":1},"c":{"a":1}}},"c":{"a":1,"b":{"a":1,"b":{"a":1},"c":{"a":1}},"c":{"a":1,"b":{"a":1},"c":{"a":1}}}}}
+status	0
+run	-n	-c	reduce range(4) as $i ([1];.+.)
+out	[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+status	0
+run	-n	-c	reduce range(3) as $i ([1];.+[.])
+out	[1,[1],[1,[1]],[1,[1],[1,[1]]]]
+status	0
+run	-n	-c	reduce range(3) as $i ([1];.[0]=.)
+out	[[[[1]]]]
+status	0
+run	-n	-c	reduce range(3) as $i ({x:1};. as $o|.x=2|.y=$o)
+out	{"x":2,"y":{"x":2,"y":{"x":2,"y":{"x":1}}}}
+status	0
+run	-n	-c	reduce range(3) as $i ({x:0};. as $o|.x+=1|.y=$o.x)
+out	{"x":3,"y":2}
+status	0
+run	-n	-c	reduce range(3) as $i ({x:0};. as $o|.x+=1|.l+=[$o])
+out	{"x":3,"l":[{"x":0},{"x":1,"l":[{"x":0}]},{"x":2,"l":[{"x":0},{"x":1,"l":[{"x":0}]}]}]}
+status	0
+run	-n	-c	reduce range(4) as $i ({x:{y:0}};.x as $o|.x.y+=1|.h+=[$o])
+out	{"x":{"y":4},"h":[{"y":0},{"y":1},{"y":2},{"y":3}]}
+status	0
+run	-n	-c	reduce range(4) as $i ({x:[0]};.x as $o|.x[0]+=1|.h+=[$o])
+out	{"x":[4],"h":[[0],[1],[2],[3]]}
+status	0
+run	-n	-c	reduce range(4) as $i ({x:[0]};.x+=[$i]|.y=.x|.x+=[9])
+out	{"x":[0,0,9,1,9,2,9,3,9],"y":[0,0,9,1,9,2,9,3]}
+status	0
+run	-n	-c	{a:1} as $s|reduce range(3) as $i ($s;.a+=1)|.,$s
+out	{"a":4}
+out	{"a":1}
+status	0
+run	-n	-c	{a:[1]} as $s|reduce range(3) as $i ($s;.a+=[$i])|.,$s
+out	{"a":[1,0,1,2]}
+out	{"a":[1]}
+status	0
+run	-n	-c	[1,2,3] as $s|reduce range(3) as $i ($s;.[$i]*=2)|.,$s
+out	[2,4,6]
+out	[1,2,3]
+status	0
+run	-n	-c	[reduce range(3) as $i ({};.a+=1),reduce range(3) as $i ({};.a+=2)]
+out	[{"a":3},{"a":6}]
+status	0
+run	-n	-c	reduce range(3) as $i ({};.[$i|tostring]=(reduce range(3) as $j (.;.x+=$j)))
+out	{"0":{"x":3},"1":{"0":{"x":3},"x":3},"2":{"0":{"x":3},"1":{"0":{"x":3},"x":3},"x":3}}
+status	0
+run	-n	-c	reduce range(3) as $i ({x:0};. as $o|reduce range(2) as $j (.;.x+=1)|.o=$o.x)
+out	{"x":6,"o":4}
+status	0
+run	-n	-c	reduce range(3) as $i ({x:0};(reduce range(2) as $j (.;.x+=1)) as $n|.y=$n.x)
+out	{"x":0,"y":2}
+status	0
+run	-n	-c	reduce range(6) as $i ({};if $i%2==0 then .even+=[$i] else .odd+=[$i] end)
+out	{"even":[0,2,4],"odd":[1,3,5]}
+status	0
+run	-n	-c	reduce range(6) as $i ({n:0};if .n<3 then .n+=1 else . end)
+out	{"n":3}
+status	0
+run	-n	-c	reduce range(40) as $i ({};.a["x\\($i%3)"].c+=1|.b[$i%4]=$i)
+out	{"a":{"x0":{"c":14},"x1":{"c":13},"x2":{"c":13}},"b":[36,37,38,39]}
+status	0
+run	-n	-c	reduce range(40) as $i ({};.+{"k\\($i)":$i})|length,.k39,.k0
+out	40
+out	39
+out	0
+status	0
+run	-n	-c	reduce range(40) as $i ({};.+{"k\\($i%5)":.})|length
+out	5
+status	0
+run	-n	-c	reduce range(4) as $i ({a:{b:1}};.a|=.+{c:$i}|.d=.a)
+out	{"a":{"b":1,"c":3},"d":{"b":1,"c":3}}
+status	0
+run	-n	-c	reduce range(4) as $i ({a:1};.a|=empty|.b=$i)
+out	{"b":3}
+status	0
+run	-n	-c	reduce range(4) as $i ({a:1};.a|=(.+1,.+2))
+out	{"a":5}
+status	0
+run	-n	-c	reduce range(4) as $i ([5,6];.[-1]+=$i)
+out	[5,12]
+status	0
+run	-n	-c	reduce range(4) as $i ([];.[2]=$i|.[0]+=1)
+out	[4,null,3]
+status	0
+run	-n	-c	reduce range(3) as $i (null;.a.b[$i]=$i)
+out	{"a":{"b":[0,1,2]}}
+status	0
+run	-n	-c	reduce range(3) as $i ("";.+"x\\($i)")
+out	"x0x1x2"
+status	0
+run	-n	-c	reduce range(3) as $i ("a";. as $o|.+"b"|.+$o)
+out	"abababababababa"
+status	0
+run	-n	-c	"ab" as $s|reduce range(3) as $i ($s;.+"c")|.,$s,$s+"d",$s+"e"
+out	"abccc"
+out	"ab"
+out	"abd"
+out	"abe"
+status	0
+run	-n	-c	("a"+"b") as $s|($s+"c"),($s+"d"),$s
+out	"abc"
+out	"abd"
+out	"ab"
+status	0
+run	-n	-c	([1]+[2]) as $s|($s+[3]),($s+[4]),$s
+out	[1,2,3]
+out	[1,2,4]
+out	[1,2]
+status	0
+run	-n	-c	([1,2]+[3]) as $s|[$s+[4],$s+[5]]
+out	[[1,2,3,4],[1,2,3,5]]
+status	0
+run	-n	-c	[[1]+[2],[1]+[2]]|.[0]+.[1]
+out	[1,2,1,2]
+status	0
+run	-n	-c	reduce range(3) as $i ({l:[]};(.l|length) as $n|.l[$n]=$i|.n=$n)
+out	{"l":[0,1,2],"n":2}
+status	0
+run	-n	-c	reduce range(3) as $i ({};.a//=[]|.a+=[$i]|.c=(.a|length))
+out	{"a":[0,1,2],"c":3}
+status	0
+run	-n	-c	reduce range(60) as $i ({};.["k\\($i)"]=$i|.last=.["k\\($i)"])|.last,length
+out	59
+out	61
+status	0
+run	-n	-c	reduce range(60) as $i ({};.["k\\($i)"]=$i|if has("k3") then .c+=1 else . end)|.c,length
+out	57
+out	61
+status	0
+run	-n	-c	reduce range(100) as $i ({};.["k\\($i%50)"]+=1|.t=(.k3//0))|.t,length
+out	2
+out	51
+status	0
+run	-n	-c	reduce range(3) as $i ({a:{}};.a[.a|length|tostring]=.a)
+out	{"a":{"0":{},"1":{"0":{}},"2":{"0":{},"1":{"0":{}}}}}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};to_entries|from_entries|.a+=1)
+out	{"a":4}
+status	0
+run	-n	-c	reduce range(3) as $i ([{}];.[0].a+=1|.+=[.[0]])
+out	[{"a":3},{"a":1},{"a":2},{"a":3}]
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};def f:.a+=1;f|f)
+out	{"a":7}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};[.,.]|.[0].a=5|.[1])
+out	{"a":1}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};{b:.,c:.}|.b.a=7|.c)
+out	{"a":1}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};try (.a+=1|error) catch .)
+out	{"a":4}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};.a+=1|.b=(try error(.) catch .)|.a+=1)
+out	{"a":7,"b":{"a":6,"b":{"a":4,"b":{"a":2}}}}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:1};.a+=1|debug|.a+=1)
+out	{"a":7}
+err	["DEBUG:",{"a":2}]
+err	["DEBUG:",{"a":4}]
+err	["DEBUG:",{"a":6}]
+status	0
+run	-n	-c	[foreach range(3) as $i ({a:1};.a+=1;.)]
+out	[{"a":2},{"a":3},{"a":4}]
+status	0
+run	-n	-c	[foreach range(3) as $i ([];.+[$i];.)]
+out	[[0],[0,1],[0,1,2]]
+status	0
+run	-n	-c	[range(200)|{key:"k\\(.)",value:.}]|from_entries as $d|[range(200)|$d["k\\(.)"]]|add
+out	19900
+status	0
+run	-n	-c	([range(200)|{key:"k\\(.)",value:.}]|from_entries) as $d|([range(200)|{key:"k\\(.)",value:(.*2)}]|from_entries) as $e|[range(200)|$d["k\\(.)"]+$e["k\\(.)"]]|add
+out	59700
+status	0
+run	-n	-c	([range(100)|{key:"k\\(.)",value:.}]|from_entries)|.k5=9|.k5,(.zz=1|.zz,.k99),(del(.k7)|.k7,.k8)
+out	9
+out	1
+out	99
+out	null
+out	8
+status	0
+run	-n	-c	[range(100)|{id:"i\\(.)",v:.}]|INDEX(.id)|.i5,.i99,has("i3","i100")
+out	{"id":"i5","v":5}
+out	{"id":"i99","v":99}
+out	true
+out	false
+status	0
+run	-n	-c	reduce ({a:1},{b:2},{a:3}) as $x ({};.+$x)
+out	{"a":3,"b":2}
+status	0
+run	-n	-c	reduce ({a:{b:1}},{a:{c:2}}) as $x ({};.*$x)
+out	{"a":{"b":1,"c":2}}
+status	0
+run	-n	-c	reduce range(3) as $i ({"a":[1,2,3]};del(.a[0])|.b+=1)
+out	{"a":[],"b":3}
+status	0
+run	-n	-c	reduce range(3) as $i ({a:[{b:1}]};.a[0].b+=1|.a[0] as $x|.a[0].b+=1|.c=$x)
+out	{"a":[{"b":7}],"c":{"b":6}}
+status	0
+run	-n	-c	reduce range(3) as $i ([[0]];.[0]+=[$i]|.[1]=.[0]|.[0][0]=7)
+out	[[7,0,1,2],[7,0,1,2]]
+status	0
+run	-n	-c	reduce range(3) as $i ({};.x=[$i]|.y=.x|.x+=[1]|.x[0]=8)
+out	{"x":[8,1],"y":[2]}
+status	0
+
+# Options
+
+run	-c	.	records.json	two.json
+out	[{"id":1,"type":"issue","who":{"login":"ann","admin":true},"tags":["a","b"],"score":2.5},{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1},{"id":3,"type":"issue","who":{"login":"c\xc3\xa9","admin":false},"tags":["b"],"score":null},{"id":4,"type":"fork","who":{"login":"ann","admin":true},"tags":["c","a","c"],"score":1000.0}]
+out	1
+out	[2]
+out	{"a":3}
+status	0
+run	-j	.	two.json
+out	1[
+out	  2
+out	]{
+out	  "a": 3
+out-	}
+status	0
+run	-a	.	wide.json
+out	{
+out	  "b": 1,
+out	  "a": {
+out	    "d": [
+out	      1,
+out	      "\\u00e9\\ud83d\\ude00",
+out	      null,
+out	      {}
+out	    ],
+out	    "c": "x\\ty"
+out	  }
+out	}
+out	[
+out	  1,
+out	  2,
+out	  [
+out	    3,
+out	    {
+out	      "z": 1,
+out	      "y": 2
+out	    }
+out	  ]
+out	]
+out	"s\\u00fc"
+status	0
+run	-ac	.	wide.json
+out	{"b":1,"a":{"d":[1,"\\u00e9\\ud83d\\ude00",null,{}],"c":"x\\ty"}}
+out	[1,2,[3,{"z":1,"y":2}]]
+out	"s\\u00fc"
+status	0
+run	-ar	.	wide.json
+out	{
+out	  "b": 1,
+out	  "a": {
+out	    "d": [
+out	      1,
+out	      "\\u00e9\\ud83d\\ude00",
+out	      null,
+out	      {}
+out	    ],
+out	    "c": "x\\ty"
+out	  }
+out	}
+out	[
+out	  1,
+out	  2,
+out	  [
+out	    3,
+out	    {
+out	      "z": 1,
+out	      "y": 2
+out	    }
+out	  ]
+out	]
+out	"s\\u00fc"
+status	0
+run	-S	.	wide.json
+out	{
+out	  "a": {
+out	    "c": "x\\ty",
+out	    "d": [
+out	      1,
+out	      "\xc3\xa9\xf0\x9f\x98\x80",
+out	      null,
+out	      {}
+out	    ]
+out	  },
+out	  "b": 1
+out	}
+out	[
+out	  1,
+out	  2,
+out	  [
+out	    3,
+out	    {
+out	      "y": 2,
+out	      "z": 1
+out	    }
+out	  ]
+out	]
+out	"s\xc3\xbc"
+status	0
+run	-Sc	.	wide.json
+out	{"a":{"c":"x\\ty","d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}]},"b":1}
+out	[1,2,[3,{"y":2,"z":1}]]
+out	"s\xc3\xbc"
+status	0
+run	-C	.	wide.json
+out	\x1b[1;39m{
+out	  \x1b[0m\x1b[1;34m"b"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	  \x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m{
+out	    \x1b[0m\x1b[1;34m"d"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m[
+out	      \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	      \x1b[0;32m"\xc3\xa9\xf0\x9f\x98\x80"\x1b[0m\x1b[1;39m,
+out	      \x1b[0;90mnull\x1b[0m\x1b[1;39m,
+out	      \x1b[1;39m{}\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m]\x1b[0m\x1b[1;39m,
+out	    \x1b[0m\x1b[1;34m"c"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;32m"x\\ty"\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	\x1b[1;39m}\x1b[0m
+out	\x1b[1;39m[
+out	  \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	  \x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	  \x1b[1;39m[
+out	    \x1b[0;39m3\x1b[0m\x1b[1;39m,
+out	    \x1b[1;39m{
+out	      \x1b[0m\x1b[1;34m"z"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	      \x1b[0m\x1b[1;34m"y"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m2\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	\x1b[1;39m]\x1b[0m
+out	\x1b[0;32m"s\xc3\xbc"\x1b[0m
+status	0
+run	-Cc	.	wide.json
+out	\x1b[1;39m{\x1b[0m\x1b[1;34m"b"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[1;39m{\x1b[0m\x1b[1;34m"d"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[1;39m[\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0;32m"\xc3\xa9\xf0\x9f\x98\x80"\x1b[0m\x1b[1;39m,\x1b[0;90mnull\x1b[0m\x1b[1;39m,\x1b[1;39m{}\x1b[0m\x1b[1;39m\x1b[1;39m]\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"c"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;32m"x\\ty"\x1b[0m\x1b[1;39m\x1b[1;39m}\x1b[0m\x1b[1;39m\x1b[1;39m}\x1b[0m
+out	\x1b[1;39m[\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0;39m2\x1b[0m\x1b[1;39m,\x1b[1;39m[\x1b[0;39m3\x1b[0m\x1b[1;39m,\x1b[1;39m{\x1b[0m\x1b[1;34m"z"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"y"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m2\x1b[0m\x1b[1;39m\x1b[1;39m}\x1b[0m\x1b[1;39m\x1b[1;39m]\x1b[0m\x1b[1;39m\x1b[1;39m]\x1b[0m
+out	\x1b[0;32m"s\xc3\xbc"\x1b[0m
+status	0
+run	-CS	.	wide.json
+out	\x1b[1;39m{
+out	  \x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m{
+out	    \x1b[0m\x1b[1;34m"c"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;32m"x\\ty"\x1b[0m\x1b[1;39m,
+out	    \x1b[0m\x1b[1;34m"d"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m[
+out	      \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	      \x1b[0;32m"\xc3\xa9\xf0\x9f\x98\x80"\x1b[0m\x1b[1;39m,
+out	      \x1b[0;90mnull\x1b[0m\x1b[1;39m,
+out	      \x1b[1;39m{}\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m}\x1b[0m\x1b[1;39m,
+out	  \x1b[0m\x1b[1;34m"b"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m
+out	\x1b[1;39m}\x1b[0m
+out	\x1b[1;39m[
+out	  \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	  \x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	  \x1b[1;39m[
+out	    \x1b[0;39m3\x1b[0m\x1b[1;39m,
+out	    \x1b[1;39m{
+out	      \x1b[0m\x1b[1;34m"y"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	      \x1b[0m\x1b[1;34m"z"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	\x1b[1;39m]\x1b[0m
+out	\x1b[0;32m"s\xc3\xbc"\x1b[0m
+status	0
+run	-Cr	.	wide.json
+out	\x1b[1;39m{
+out	  \x1b[0m\x1b[1;34m"b"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	  \x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m{
+out	    \x1b[0m\x1b[1;34m"d"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m[
+out	      \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	      \x1b[0;32m"\xc3\xa9\xf0\x9f\x98\x80"\x1b[0m\x1b[1;39m,
+out	      \x1b[0;90mnull\x1b[0m\x1b[1;39m,
+out	      \x1b[1;39m{}\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m]\x1b[0m\x1b[1;39m,
+out	    \x1b[0m\x1b[1;34m"c"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;32m"x\\ty"\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	\x1b[1;39m}\x1b[0m
+out	\x1b[1;39m[
+out	  \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	  \x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	  \x1b[1;39m[
+out	    \x1b[0;39m3\x1b[0m\x1b[1;39m,
+out	    \x1b[1;39m{
+out	      \x1b[0m\x1b[1;34m"z"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	      \x1b[0m\x1b[1;34m"y"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m2\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	\x1b[1;39m]\x1b[0m
+out	s\xc3\xbc
+status	0
+run	-CSa	.	wide.json
+out	\x1b[1;39m{
+out	  \x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m{
+out	    \x1b[0m\x1b[1;34m"c"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;32m"x\\ty"\x1b[0m\x1b[1;39m,
+out	    \x1b[0m\x1b[1;34m"d"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m[
+out	      \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	      \x1b[0;32m"\\u00e9\\ud83d\\ude00"\x1b[0m\x1b[1;39m,
+out	      \x1b[0;90mnull\x1b[0m\x1b[1;39m,
+out	      \x1b[1;39m{}\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m}\x1b[0m\x1b[1;39m,
+out	  \x1b[0m\x1b[1;34m"b"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m
+out	\x1b[1;39m}\x1b[0m
+out	\x1b[1;39m[
+out	  \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	  \x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	  \x1b[1;39m[
+out	    \x1b[0;39m3\x1b[0m\x1b[1;39m,
+out	    \x1b[1;39m{
+out	      \x1b[0m\x1b[1;34m"y"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	      \x1b[0m\x1b[1;34m"z"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m
+out	    \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	  \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	\x1b[1;39m]\x1b[0m
+out	\x1b[0;32m"s\\u00fc"\x1b[0m
+status	0
+run	--tab	.	wide.json
+out	{
+out	\t"b": 1,
+out	\t"a": {
+out	\t\t"d": [
+out	\t\t\t1,
+out	\t\t\t"\xc3\xa9\xf0\x9f\x98\x80",
+out	\t\t\tnull,
+out	\t\t\t{}
+out	\t\t],
+out	\t\t"c": "x\\ty"
+out	\t}
+out	}
+out	[
+out	\t1,
+out	\t2,
+out	\t[
+out	\t\t3,
+out	\t\t{
+out	\t\t\t"z": 1,
+out	\t\t\t"y": 2
+out	\t\t}
+out	\t]
+out	]
+out	"s\xc3\xbc"
+status	0
+run	--indent	0	.	wide.json
+out	{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}}
+out	[1,2,[3,{"z":1,"y":2}]]
+out	"s\xc3\xbc"
+status	0
+run	--indent	1	.	wide.json
+out	{
+out	 "b": 1,
+out	 "a": {
+out	  "d": [
+out	   1,
+out	   "\xc3\xa9\xf0\x9f\x98\x80",
+out	   null,
+out	   {}
+out	  ],
+out	  "c": "x\\ty"
+out	 }
+out	}
+out	[
+out	 1,
+out	 2,
+out	 [
+out	  3,
+out	  {
+out	   "z": 1,
+out	   "y": 2
+out	  }
+out	 ]
+out	]
+out	"s\xc3\xbc"
+status	0
+run	--indent	7	.	wide.json
+out	{
+out	       "b": 1,
+out	       "a": {
+out	              "d": [
+out	                     1,
+out	                     "\xc3\xa9\xf0\x9f\x98\x80",
+out	                     null,
+out	                     {}
+out	              ],
+out	              "c": "x\\ty"
+out	       }
+out	}
+out	[
+out	       1,
+out	       2,
+out	       [
+out	              3,
+out	              {
+out	                     "z": 1,
+out	                     "y": 2
+out	              }
+out	       ]
+out	]
+out	"s\xc3\xbc"
+status	0
+run	--indent	3	-C	.	wide.json
+out	\x1b[1;39m{
+out	   \x1b[0m\x1b[1;34m"b"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	   \x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m{
+out	      \x1b[0m\x1b[1;34m"d"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[1;39m[
+out	         \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	         \x1b[0;32m"\xc3\xa9\xf0\x9f\x98\x80"\x1b[0m\x1b[1;39m,
+out	         \x1b[0;90mnull\x1b[0m\x1b[1;39m,
+out	         \x1b[1;39m{}\x1b[0m\x1b[1;39m
+out	      \x1b[1;39m]\x1b[0m\x1b[1;39m,
+out	      \x1b[0m\x1b[1;34m"c"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;32m"x\\ty"\x1b[0m\x1b[1;39m
+out	   \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	\x1b[1;39m}\x1b[0m
+out	\x1b[1;39m[
+out	   \x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	   \x1b[0;39m2\x1b[0m\x1b[1;39m,
+out	   \x1b[1;39m[
+out	      \x1b[0;39m3\x1b[0m\x1b[1;39m,
+out	      \x1b[1;39m{
+out	         \x1b[0m\x1b[1;34m"z"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,
+out	         \x1b[0m\x1b[1;34m"y"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;39m2\x1b[0m\x1b[1;39m
+out	      \x1b[1;39m}\x1b[0m\x1b[1;39m
+out	   \x1b[1;39m]\x1b[0m\x1b[1;39m
+out	\x1b[1;39m]\x1b[0m
+out	\x1b[0;32m"s\xc3\xbc"\x1b[0m
+status	0
+run	-n	1+1	two.json
+out	2
+status	0
+run	-n	input	two.json
+out	1
+status	0
+run	-nc	[inputs]	two.json	wide.json
+out	[1,[2],{"a":3},{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}},[1,2,[3,{"z":1,"y":2}]],"s\xc3\xbc"]
+status	0
+run	-n	reduce inputs as $x(0;.+1)	two.json	wide.json
+out	6
+status	0
+run	-c	[.,input]	two.json	wide.json
+out	[1,[2]]
+out	[{"a":3},{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}}]
+out	[[1,2,[3,{"z":1,"y":2}]],"s\xc3\xbc"]
+status	0
+run	-c	[.,try input catch "none"]	two.json
+out	[1,[2]]
+out	[{"a":3},"none"]
+status	0
+run	-s	.	two.json
+out	[
+out	  1,
+out	  [
+out	    2
+out	  ],
+out	  {
+out	    "a": 3
+out	  }
+out	]
+status	0
+run	-sc	.	two.json	wide.json
+out	[1,[2],{"a":3},{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}},[1,2,[3,{"z":1,"y":2}]],"s\xc3\xbc"]
+status	0
+run	-sc	.	empty.json
+out	[]
+status	0
+run	-R	.	text.txt
+out	"one"
+out	"two \xef\xbf\xbd \\"q\\""
+out	""
+out	"last"
+status	0
+run	-Rs	.	text.txt
+out	"one\\ntwo \xef\xbf\xbd \\"q\\"\\n\\nlast"
+status	0
+run	-nR	[inputs]	text.txt
+out	[
+out	  "one",
+out	  "two \xef\xbf\xbd \\"q\\"",
+out	  "",
+out	  "last"
+out	]
+status	0
+run	-Rr	.	text.txt
+out	one
+out	two \xef\xbf\xbd "q"
+out	
+out	last
+status	0
+run	-c	.,input_filename	two.json	wide.json
+out	1
+out	"two.json"
+out	[2]
+out	"two.json"
+out	{"a":3}
+out	"two.json"
+out	{"b":1,"a":{"d":[1,"\xc3\xa9\xf0\x9f\x98\x80",null,{}],"c":"x\\ty"}}
+out	"wide.json"
+out	[1,2,[3,{"z":1,"y":2}]]
+out	"wide.json"
+out	"s\xc3\xbc"
+out	"wide.json"
+status	0
+run	-e	.b?	wide.json
+out	1
+status	0
+run	-e	null	two.json
+out	null
+out	null
+out	null
+status	1
+run	-e	empty	two.json
+status	4
+run	-e	false	two.json
+out	false
+out	false
+out	false
+status	1
+run	-e	1	two.json
+out	1
+out	1
+out	1
+status	0
+run	-e	error	two.json
+err	jq: error (at two.json:1) (not a string): 1
+err	jq: error (at two.json:1) (not a string): [2]
+err	jq: error (at two.json:1) (not a string): {"a":3}
+status	5
+run	-f	program.jq	two.json
+out	[
+out	  2,
+out	  3
+out	]
+out	[
+out	  2,
+out	  3
+out	]
+out	[
+out	  2,
+out	  3
+out	]
+status	0
+run	-nf	program.jq
+out	[
+out	  2,
+out	  3
+out	]
+status	0
+run	-c	-f	program.jq	wide.json
+out	[2,3]
+out	[2,3]
+out	[2,3]
+status	0
+run	--arg	x	1	-n	$x
+out	"1"
+status	0
+run	--arg	x	1	-n	[$x,$ARGS]
+out	[
+out	  "1",
+out	  {
+out	    "positional": [],
+out	    "named": {
+out	      "x": "1"
+out	    }
+out	  }
+out	]
+status	0
+run	--argjson	x	{"a":[1]}	-nc	[$x,$ARGS.named]
+out	[{"a":[1]},{"x":{"a":[1]}}]
+status	0
+run	--slurpfile	f	two.json	-nc	$f
+out	[1,[2],{"a":3}]
+status	0
+run	--rawfile	f	text.txt	-n	$f
+out	"one\\ntwo \xef\xbf\xbd \\"q\\"\\n\\nlast"
+status	0
+run	-n	-c	$ARGS	--args	a	b	c
+out	{"positional":["a","b","c"],"named":{}}
+status	0
+run	-n	-c	$ARGS	--jsonargs	1	{"a":2}	null
+out	{"positional":[1,{"a":2},null],"named":{}}
+status	0
+run	-c	$ARGS.positional	--args	x	y
+in	5\n6\n
+out	["x","y"]
+out	["x","y"]
+status	0
+run	-nr	"a\\tb"
+out	a\tb
+status	0
+run	-n	halt
+status	0
+run	-n	"x"|halt_error
+err-	x
+status	5
+run	-n	{"a":1}|halt_error(2)
+err	{"a":1}
+status	2
+run	-n	[error(null)]
+err	jq: error (at <unknown>) (not a string): null
+status	5
+run	-n	1,error({"a":[1]}),2
+out	1
+err	jq: error (at <unknown>) (not a string): {"a":[1]}
+status	5
+run	-c	.	mark.json
+out	[1]
+status	0
+run	-rj	.[]?	wide.json
+out	1{
+out	  "d": [
+out	    1,
+out	    "\xc3\xa9\xf0\x9f\x98\x80",
+out	    null,
+out	    {}
+out	  ],
+out	  "c": "x\\ty"
+out	}12[
+out	  3,
+out	  {
+out	    "z": 1,
+out	    "y": 2
+out	  }
+out-	]
+status	0
+run	-nr	--raw-output0	"a","b"
+out-	a\x00b\x00
+status	0
+run	-n	@json
+out	"null"
+status	0
+run	-nc	[1,2]|@csv,@tsv
+out	"1,2"
+out	"1\\t2"
+status	0
+run	-n	-r	[1,"a"]|@csv
+out	1,"a"
+status	0
+run	--unbuffered	-c	.	two.json
+out	1
+out	[2]
+out	{"a":3}
+status	0
+run	-n	input_filename
+out	null
+status	0
+run	-rn	@text "a\\(1)"
+in	5\n6\n
+out	a1
+status	0
+run	-n	$x	--arg	x	y
+out	"y"
+status	0
+run	-nc	$x+$y	--arg	x	y	--argjson	y	"z"
+out	"yz"
+status	0
+
+# ours: jq 1.7.1 of Ubuntu applies the filter only once
+run	-nc	[limit(5;1|repeat(.*2))]
+out	[1,2,4,8,16]
+# ours: not in this version of jq
+run	-nc	[1,[2]]|[leaf_paths],([paths(scalars)]|length),toarray
+out	[[0],[1,0]]
+out	2
+out	[1,[2]]
+# Updates whose path leads nowhere, and what random programs found
+run	-c	(.a|empty) |= 1
+in	null\x0a
+out	null
+status	0
+run	-c	(.a|empty) += 1
+in	{}\x0a
+out	{}
+status	0
+run	-c	(.a|select(.b)) |= 1
+in	{}\x0a
+out	{}
+status	0
+run	-c	(.a.b.c|select(.)) |= 1
+in	{"a":null}\x0a
+out	{"a":null}
+status	0
+run	-c	(.a[2]|select(.)) |= 1
+in	{"a":[1]}\x0a
+out	{"a":[1]}
+status	0
+run	-c	(.a|select(try ((.x|=1)|false) catch false)) |= 1
+in	{}\x0a
+out	{}
+status	0
+run	-c	((.a,.b)|(.c,.d)|select(.)) |= 1
+in	{"a":{"d":2}}\x0a
+out	{"a":{"d":1}}
+status	0
+run	-c	(.a[]?|select(.)) |= empty
+in	{"a":[1,2,3,null]}\x0a
+out	{"a":[null]}
+status	0
+run	-c	(.a|select(.==null)) |= null
+in	{}\x0a
+out	{"a":null}
+status	0
+run	-c	(.a|select(false)|.b) |= error
+in	{"a":1}\x0a
+out	{"a":1}
+status	0
+run	-c	(.[1:]|empty) *= [1]
+in	null\x0a
+out	null
+status	0
+run	-c	transpose
+in	{"a":[1,2],"b":[3]}\x0a
+out	[[1,3],[2,null]]
+status	0
+run	-c	index("a")
+in	{"a":{"b":1}}\x0a
+err	jq: error (at <stdin>:1): Cannot index object with number
+status	5
+run	-c	rindex("a")
+in	{"a":[1,2]}\x0a
+out	2
+status	0
+run	-c	-1
+in	1\x0a
+out	-1
+status	0
+run	-c	-.
+in	1\x0a
+out	-1
+status	0
+run	-c	-1+3
+in	1\x0a
+out	2
+status	0
+run	-c	del(.[1],.[1])
+in	[0,1,2,3,4,5]\x0a
+out	[0,2,3,4,5]
+status	0
+run	-c	del(.[1],.[-5])
+in	[0,1,2,3,4,5]\x0a
+out	[0,2,3,4,5]
+status	0
+run	-c	del(.[0:2],.[1:3])
+in	[0,1,2,3,4,5]\x0a
+out	[3,4,5]
+status	0
+run	-c	del(.[0],.[0:2])
+in	[0,1,2,3,4,5]\x0a
+out	[2,3,4,5]
+status	0
+run	-c	del(.[1:3],.[2])
+in	[0,1,2,3,4,5]\x0a
+out	[0,3,4,5]
+status	0
+run	-c	del(.[1:3],.[1:3][0])
+in	[0,1,2,3,4,5]\x0a
+out	[0,3,4,5]
+status	0
+run	-c	del(.[4:],.[1:3],.[0])
+in	[0,1,2,3,4,5]\x0a
+out	[3]
+status	0
+run	-c	del(.[-1],.[5],.[0])
+in	[0,1,2,3,4,5]\x0a
+out	[1,2,3,4]
+status	0
+run	-c	del(.[1:3][0],.[1:3][0])
+in	[0,1,2,3,4,5]\x0a
+out	[0,2,3,4,5]
+status	0
+run	-c	del(.[-1],.[-2])
+in	[0,1,2,3,4,5]\x0a
+out	[0,1,2,3]
+status	0
+run	-c	del(.[-1],.[0:2],.[4:6])
+in	[0,1,2,3,4,5]\x0a
+out	[2,3]
+status	0
+run	-c	delpaths([[1],[-1],[5]])
+in	[0,1,2,3,4,5]\x0a
+out	[0,2,3,4]
+status	0
+run	-c	del(.[1:3][0],.[0])
+in	[0,1,2,3,4,5]\x0a
+out	[2,3,4,5]
+status	0
+run	-c	del(.[1.5],.[1])
+in	[0,1,2,3,4,5]\x0a
+out	[0,2,3,4,5]
+status	0
+run	-c	del(.[9],.[-9])
+in	[0,1,2,3,4,5]\x0a
+out	[0,1,2,3,4,5]
+status	0
+run	-c	del(.a,.a.b,.a)
+in	{"a":{"b":1},"c":2}\x0a
+out	{"c":2}
+status	0
+run	-c	del(.a.b,.a.b,.a.c[0],.a.c[0])
+in	{"a":{"b":1,"c":[1,2,3]},"c":2}\x0a
+out	{"a":{"c":[2,3]},"c":2}
+status	0
+run	-c	del(..|select(.==1))
+in	[1,1,[1,2,1],{"a":1}]\x0a
+out	[[2],{}]
+status	0
+run	-c	del(.[]|select(.>1))
+in	{"a":1,"b":2,"c":3,"d":0}\x0a
+out	{"a":1,"d":0}
+status	0
+run	-c	del(.[],.[0],.)
+in	[1,2]\x0a
+out	null
+status	0
+run	-c	delpaths([[0,"a"],[0],[1,"b",2]])
+in	[{"a":1},{"b":[1,2,3]}]\x0a
+out	[{"b":[1,2]}]
+status	0
+run	-c	delpaths([[0],["a"]])
+in	[1,2]\x0a
+err	jq: error (at <stdin>:1): Cannot delete string element of array
+status	5
+run	-c	delpaths([["a"],[0]])
+in	{"a":1}\x0a
+err	jq: error (at <stdin>:1): Cannot delete number field of object
+status	5
+run	-c	delpaths([[]])
+in	[1,2]\x0a
+out	null
+status	0
+run	-c	delpaths([])
+in	[1,2]\x0a
+out	[1,2]
+status	0
+run	-c	del(.a.b.c,.a.x)
+in	{"a":{"x":1}}\x0a
+out	{"a":{}}
+status	0
+run	-c	del(.a,.b)
+in	null\x0a
+out	null
+status	0
+run	-c	del(.a[0].b,.a[1].b)
+in	{"a":[{"b":1,"c":2},{"b":3}]}\x0a
+out	{"a":[{"c":2},{}]}
+status	0
+run	-c	transpose
+in	[null,[1]]\x0a
+out	[[null,1]]
+status	0
+run	-c	transpose
+in	{"a":null}\x0a
+out	[]
+status	0
+run	-c	transpose
+in	[]\x0a
+out	[]
+status	0
+# ours: other words, or the time zone of the machine
+run	-nr	0|strftime("%Z"),(try ("0x1"|tonumber) catch .),(try ("[1"|fromjson) catch .),(try ("x"|test("(")) catch .)
+out	UTC
+out	string ("0x1") cannot be parsed as a number
+out	the text ends in a value (while parsing '[1')
+out	Regex failure: this ( is not closed
+# ours: the last call of a function needs no stack
+run	-n	def f: if . == 0 then "done" else . - 1 | f end; 200000 | f
+out	"done"

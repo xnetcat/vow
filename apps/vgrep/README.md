@@ -38,7 +38,7 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 
 ## Speed
 
-`python3 apps/bench.py vgrep` makes the files and measures: the best time of 5 runs, taken in turns on a machine with 8 processors that was also busy
+`python3 apps/bench.py vgrep` makes the files and measures: the median time of 5 runs, taken in turns on a machine with 8 processors that was also busy
 with other work, and the instructions of the program without those of the kernel. Times here differ by a third from one measurement to the next. ripgrep is 14.1.0; the output of `vgrep` was the same bytes as that of `rg --sort=path` in
 every row.
 

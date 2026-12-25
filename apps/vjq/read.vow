@@ -84,7 +84,7 @@ type vjq.read.Copied : Own { copied(pool: Str, at: i64, wrong: i64) }
 // first byte that has to be looked at.
 proc vjq.read.decode(ref s: Str, m: vjq.value.Memory, from: i64, i: i64) -> vjq.read.Step {
   let start = vjq.value.pool_size(m);
-  let memory(pool, tape, stack, error) = m;
+  let memory(pool, tape, stack, error, run) = m;
   let copied(pool, i, wrong) = loop (
     pool: Str = text.append_range(pool, s, from, i), i: i64 = i
   ) -> vjq.read.Copied {
@@ -137,7 +137,7 @@ proc vjq.read.decode(ref s: Str, m: vjq.value.Memory, from: i64, i: i64) -> vjq.
       continue(text.append_range(pool, s, i, end), end)
     }
   };
-  let m = vjq.value.Memory.memory(pool, tape, stack, error);
+  let m = vjq.value.Memory.memory(pool, tape, stack, error, run);
   if wrong != 0 {
     vjq.read.wrong(s, m, i, wrong)
   } else {
@@ -211,9 +211,9 @@ proc vjq.read.number(ref s: Str, m: vjq.value.Memory, i: i64) -> vjq.read.Step {
         // As it is, unless it has an exponent, or needs one.
         if raised || point && zero && whole + 6 < part {
           let start = vjq.value.pool_size(m);
-          let memory(pool, tape, stack, error) = m;
+          let memory(pool, tape, stack, error, run) = m;
           let m = vjq.value.Memory.memory(
-            vjq.value.push_canonical(pool, s, i, end), tape, stack, error
+            vjq.value.push_canonical(pool, s, i, end), tape, stack, error, run
           );
           let n = vjq.value.pool_size(m) - start;
           vjq.read.Step.step(
@@ -282,13 +282,13 @@ proc vjq.read.member_of(
 }
 
 fn vjq.read.set_stack(m: vjq.value.Memory, i: i64, x: i64) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
-  vjq.value.Memory.memory(pool, tape, vjq.read.put(stack, i, x), error)
+  let memory(pool, tape, stack, error, run) = m;
+  vjq.value.Memory.memory(pool, tape, vjq.read.put(stack, i, x), error, run)
 }
 
 fn vjq.read.cut_stack(m: vjq.value.Memory, n: i64) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
-  vjq.value.Memory.memory(pool, tape, vjq.read.cut(stack, n), error)
+  let memory(pool, tape, stack, error, run) = m;
+  vjq.value.Memory.memory(pool, tape, vjq.read.cut(stack, n), error, run)
 }
 
 // The size of a table for `n` names.
@@ -371,12 +371,18 @@ proc vjq.read.unique(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.
 
 // Takes the values from `base` on from the stack to an array on the tape, or to an object if they are names and values.
 proc vjq.read.pack(m: vjq.value.Memory, base: i64, names: Bool) -> vjq.value.Made {
-  let memory(pool, tape, stack, error) = m;
+  let memory(pool, tape, stack, error, run) = m;
   let at = vec.len(tape);
   let n = vec.len(stack);
   let tape = loop (
     i: i64 = base,
-    tape: vec.Vec(i64) = vec.push(tape, if names { i64.shr_s(n - base, 1) } else { n - base })
+    tape: vec.Vec(i64) = if names {
+      vec.push(tape, i64.shr_s(n - base, 1))
+    } else if n - base < 16777216 {
+      tape
+    } else {
+      vec.push(tape, n - base)
+    },
   ) -> vec.Vec(i64) {
     if 0 <= i && i < vec.len(stack) {
       let x = stack[i];
@@ -386,14 +392,20 @@ proc vjq.read.pack(m: vjq.value.Memory, base: i64, names: Bool) -> vjq.value.Mad
     }
   };
   vjq.value.Made.made(
-    vjq.value.Memory.memory(pool, tape, vjq.read.cut(stack, base), error),
-    vjq.value.of(if names { vjq.value.object() } else { vjq.value.array() }, at)
+    vjq.value.Memory.memory(pool, tape, vjq.read.cut(stack, base), error, run),
+    if names {
+      vjq.value.of(vjq.value.object(), at)
+    } else if n - base < 16777216 {
+      vjq.value.of(vjq.value.array(), i64.or(i64.shl(at, 24), n - base))
+    } else {
+      vjq.value.of(vjq.value.long_array(), at)
+    },
   )
 }
 
 fn vjq.read.push(m: vjq.value.Memory, v: i64) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
-  vjq.value.Memory.memory(pool, tape, vec.push(stack, v), error)
+  let memory(pool, tape, stack, error, run) = m;
+  vjq.value.Memory.memory(pool, tape, vec.push(stack, v), error, run)
 }
 
 // ----- Values -----

@@ -1,0 +1,1855 @@
+// Runs programs. `vjq.eval.one` gives the one result of a filter that always has one. `vjq.eval.stream` gives each result to what waits
+// for it, before the next one is made: so `first(repeat(1))` ends, and a program that prints many values keeps none of them.
+//
+// What waits is a frame on the stack `frames`: ten numbers, of which the first says what is to be done with a result (see
+// `vjq.eval.resume`). The values of names are entries of three numbers on the same stack: the entry above it in the chain of names,
+// the value, and what it is: -2 a variable, -3 a label, -1 a function with its body as the value, else a filter that was given to a
+// function, with the place of its own names. Everything is popped where it was pushed.
+//
+// `q` is the way to a value from where `path(..)` began: 0 if nobody asks, 1 for a value that is not a part of the input, 2 for the input
+// itself, and else an entry on the tape of the way before it and one key.
+import "filter.vow";
+import "more.vow";
+import "own.vow";
+import "print.vow";
+
+// How deep filters can wait for each other: `calls` counts at most 680 bytes of the stack of 8 MB for each step, which was measured. Where
+// it is used up, an error says so.
+fn vjq.eval.deepest() -> i64 { 12000 }
+
+// No `try` catches it: what comes after would be wrong without a word.
+proc vjq.eval.too_deep(m: vjq.value.Memory) -> vjq.value.Memory {
+  let m = vjq.run.fail(m, "too many calls in each other");
+  m with { run = m.run with { past = -1 } }
+}
+
+// A value as far as it fits in 29 bytes.
+proc vjq.eval.shortened(ref src: Str, ref m: vjq.value.Memory, v: i64) -> Str {
+  let s = vjq.value.push("", src, m, v, 0);
+  if Str.len(s) < 30 {
+    s
+  } else {
+    let k = vjq.run.character_start(s, 26);
+    json.push_all(text.truncate(s, k), "...")
+  }
+}
+
+// The entry that is `n` names up.
+proc vjq.eval.up(ref m: vjq.value.Memory, e: i64, n: i64) -> i64 {
+  loop (e: i64 = e, n: i64 = n) -> i64 {
+    if n <= 0 { break(e) } else { continue(vjq.eval.at(m, e), n - 1) }
+  }
+}
+
+fn vjq.eval.with_level(m: vjq.value.Memory, by: i64) -> vjq.value.Memory {
+  m with { run = m.run with { level = m.run.level + by } }
+}
+
+fn vjq.eval.keep(m: vjq.value.Memory, by: i64) -> vjq.value.Memory {
+  m with { run = m.run with { kept = m.run.kept + by } }
+}
+
+fn vjq.eval.with_calls(m: vjq.value.Memory, by: i64) -> vjq.value.Memory {
+  m with { run = m.run with { calls = m.run.calls + by } }
+}
+
+// Forgets an error.
+fn vjq.eval.calm(m: vjq.value.Memory) -> vjq.value.Memory {
+  m with { error = 0, run = m.run with { past = vjq.value.nowhere() } }
+}
+
+fn vjq.eval.leave(m: vjq.value.Memory, label: i64) -> vjq.value.Memory {
+  vjq.run.with_error(m, vjq.value.of(vjq.value.leave(), label))
+}
+
+// Forgets the text and the values that were made since the pool and the tape had these sizes, if nobody keeps them.
+proc vjq.eval.forget(m: vjq.value.Memory, pool: i64, tape: i64) -> vjq.value.Memory {
+  if 0 < m.run.kept || m.error != 0 {
+    m
+  } else {
+    let memory(p, t, stack, error, run) = m;
+    let at = vjq.read.stacked(run.index, 0);
+    let gone = at != 0 && (tape <= at || tape <= -at);
+    let m = vjq.value.Memory.memory(
+      text.truncate(p, pool), vjq.read.cut(t, tape), stack, error, run
+    );
+    if gone { vjq.run.with_index(m, vec.new()) } else { m }
+  }
+}
+
+// ----- Ways -----
+
+// The way of a value that was computed: none, if somebody asks.
+fn vjq.eval.aside(q: i64) -> i64 { if q == 0 { 0 } else { 1 } }
+
+type vjq.eval.Way : Own { way(m: vjq.value.Memory, q: i64) }
+
+// The way to what is under `k`.
+fn vjq.eval.further(m: vjq.value.Memory, q: i64, k: i64) -> vjq.eval.Way {
+  if q < 2 {
+    vjq.eval.Way.way(m, q)
+  } else {
+    let at = vjq.value.tape_size(m);
+    vjq.eval.Way.way(vjq.value.push_tape(vjq.value.push_tape(m, q), k), at + 3)
+  }
+}
+
+// The way as an array.
+proc vjq.eval.way(m: vjq.value.Memory, q: i64) -> vjq.value.Made {
+  let base = vjq.run.height(m);
+  let m = loop (q: i64 = q, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if q < 3 {
+      break(m)
+    } else {
+      let k = vjq.value.on_tape(m, q - 2);
+      let before = vjq.value.on_tape(m, q - 3);
+      continue(before, vjq.read.push(m, k))
+    }
+  };
+  let n = vjq.run.height(m) - base;
+  let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if i < n - 1 - i {
+      let a = vjq.run.get(m, base + i);
+      let b = vjq.run.get(m, base + n - 1 - i);
+      continue(i + 1, vjq.read.set_stack(vjq.read.set_stack(m, base + i, b), base + n - 1 - i, a))
+    } else {
+      break(m)
+    }
+  };
+  vjq.read.pack(m, base, false)
+}
+
+// A step from a value that is not a part of the input.
+proc vjq.eval.lost(ref src: Str, m: vjq.value.Memory, v: i64, k: i64) -> vjq.value.Memory {
+  let key = if k == -1 { "" } else { vjq.eval.shortened(src, m, k) };
+  let s = if k == -1 {
+    Str.drop(key);
+    "Invalid path expression near attempt to iterate through "
+  } else {
+    json.push_all(
+      json.push_all("Invalid path expression near attempt to access element ", key), " of "
+    )
+  };
+  let of = vjq.eval.shortened(src, m, v);
+  vjq.run.fail(m, json.push_all(s, of))
+}
+
+// ----- Values that are put together -----
+
+// A chain of values on the frames `f`, `at(f + 6)`, ..: each has its value in place 7. They are pushed as they are met.
+proc vjq.eval.gathered(m: vjq.value.Memory, f: i64) -> vjq.value.Memory {
+  loop (f: i64 = f, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if f < 0 {
+      break(m)
+    } else {
+      let v = vjq.eval.at(m, f + 7);
+      let next = vjq.eval.at(m, f + 6);
+      continue(next, vjq.read.push(m, v))
+    }
+  }
+}
+
+// Turns the values from `base` on around.
+proc vjq.eval.turned(m: vjq.value.Memory, base: i64) -> vjq.value.Memory {
+  let n = vjq.run.height(m) - base;
+  loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if i < n - 1 - i {
+      let a = vjq.run.get(m, base + i);
+      let b = vjq.run.get(m, base + n - 1 - i);
+      continue(i + 1, vjq.read.set_stack(vjq.read.set_stack(m, base + i, b), base + n - 1 - i, a))
+    } else {
+      break(m)
+    }
+  }
+}
+
+// An object of the names and values from `base` on.
+proc vjq.eval.object(ref src: Str, m: vjq.value.Memory, base: i64) -> vjq.value.Made {
+  let end = vjq.run.height(m);
+  let bad = loop (i: i64 = base) -> i64 {
+    if i < end {
+      if vjq.value.is_string(vjq.run.get(m, i)) { continue(i + 2) } else { break(i) }
+    } else {
+      break(-1)
+    }
+  };
+  if 0 <= bad {
+    let k = vjq.run.get(m, bad);
+    let s = vjq.run.described(src, m, k);
+    let m = vjq.run.fail(
+      m, json.push_all(json.push_all("Object keys must be strings, not ", s), "")
+    );
+    vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+  } else {
+    vjq.read.pack(vjq.read.unique(src, m, base), base, true)
+  }
+}
+
+// A string of the parts from `base` on: every second one is written as `format` says.
+proc vjq.eval.texts(ref src: Str, m: vjq.value.Memory, base: i64, format: i64) -> vjq.value.Made {
+  let end = vjq.run.height(m);
+  let m = if format == 0 {
+    m
+  } else {
+    loop (i: i64 = base + 1, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if end <= i || m.error != 0 {
+        break(m)
+      } else {
+        let x = vjq.run.get(m, i);
+        let made(m, x) = vjq.more.format(src, m, format, x);
+        continue(i + 2, vjq.read.set_stack(m, i, x))
+      }
+    }
+  };
+  if m.error != 0 {
+    vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+  } else {
+    let made(m, r) = vjq.run.text_from(src, m, base, end);
+    vjq.more.ok(vjq.read.cut_stack(m, base), r)
+  }
+}
+
+proc vjq.eval.negated(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  if vjq.value.is_number(v) {
+    let x = f64.neg(vjq.value.number(src, m, v));
+    vjq.value.of_float(m, x)
+  } else {
+    vjq.more.ok(vjq.run.fail_one(src, m, v, " cannot be negated"), 0)
+  }
+}
+
+// ----- Input -----
+
+// The next value of the text, for `input`.
+proc vjq.eval.input(ref src: Str, m: vjq.value.Memory) -> vjq.value.Made {
+  let at = if m.run.raw { m.run.next } else { vjq.read.blank(src, m.run.next) };
+  if Str.len(src) <= at {
+    vjq.more.failed(m, "break")
+  } else {
+    let step(m, v, end, wrong) = vjq.print.next(src, m, at);
+    let m = m with { run = m.run with { next = if wrong == 0 { end } else { Str.len(src) } } };
+    if wrong == 0 {
+      vjq.more.ok(m, v)
+    } else {
+      vjq.more.failed(m, vjq.print.placed(vjq.read.reason(wrong), src, end))
+    }
+  }
+}
+
+// Which operator a changing one has: `+` for `+=`.
+fn vjq.eval.plain(op: i64) -> i64 { i64.shr_s(op, 8) }
+
+// The value that a deleted one leaves.
+fn vjq.eval.gone() -> i64 { -1 }
+
+type vjq.eval.Ahead : Own { ahead(m: vjq.value.Memory, i: i64, e: i64, x: i64) }
+
+rec {
+  // The result of node `i` for `x`; its names are those from the entry `e` on.
+  proc vjq.eval.one(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64
+  ) -> vjq.value.Made {
+    match vjq.filter.node(g.nodes, i) {
+      same => vjq.more.ok(m, x),
+      literal(v) => vjq.more.ok(m, v),
+      at(of, by) => {
+        let made(m, k) = vjq.eval.one(g, src, m, by, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let made(m, v) = vjq.eval.one(g, src, m, of, e, x);
+          if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.eval.index(src, m, v, k) }
+        }
+      },
+      part(of, from, to) => {
+        let made(m, a) = vjq.eval.one(g, src, m, from, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let made(m, b) = vjq.eval.one(g, src, m, to, e, x);
+          if m.error != 0 {
+            vjq.more.ok(m, 0)
+          } else {
+            let made(m, v) = vjq.eval.one(g, src, m, of, e, x);
+            if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.run.slice(src, m, v, a, b) }
+          }
+        }
+      },
+      pipe(a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+        if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.eval.one(g, src, m, b, e, y) }
+      },
+      list(f) => vjq.eval.list(g, src, m, f, e, x),
+      object(first) => {
+        let base = vjq.run.height(m);
+        let m = vjq.eval.push_all(g, src, m, first, e, x);
+        if m.error != 0 {
+          vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+        } else {
+          vjq.eval.object(src, m, base)
+        }
+      },
+      text(first, format) => {
+        let base = vjq.run.height(m);
+        let m = vjq.eval.turned(vjq.eval.push_all(g, src, m, first, e, x), base);
+        if m.error != 0 {
+          vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+        } else {
+          vjq.eval.texts(src, m, base, format)
+        }
+      },
+      minus(f) => {
+        let made(m, y) = vjq.eval.one(g, src, m, f, e, x);
+        if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.eval.negated(src, m, y) }
+      },
+      binary(op, a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, b, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let made(m, z) = vjq.eval.one(g, src, m, a, e, x);
+          if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.run.binary(src, m, op, z, y) }
+        }
+      },
+      and(a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+        if m.error != 0 || !vjq.value.truth(y) {
+          vjq.more.ok(m, vjq.value.no())
+        } else {
+          let made(m, z) = vjq.eval.one(g, src, m, b, e, x);
+          vjq.more.ok(m, vjq.value.bool(vjq.value.truth(z)))
+        }
+      },
+      or(a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+        if m.error != 0 || vjq.value.truth(y) {
+          vjq.more.ok(m, vjq.value.yes())
+        } else {
+          let made(m, z) = vjq.eval.one(g, src, m, b, e, x);
+          vjq.more.ok(m, vjq.value.bool(vjq.value.truth(z)))
+        }
+      },
+      otherwise(a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+        if m.error != 0 || vjq.value.truth(y) {
+          vjq.more.ok(m, y)
+        } else {
+          vjq.eval.one(g, src, m, b, e, x)
+        }
+      },
+      choose(c, a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, c, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          vjq.eval.one(g, src, m, if vjq.value.truth(y) { a } else { b }, e, x)
+        }
+      },
+      bind(f, body) => {
+        let made(m, y) = vjq.eval.one(g, src, m, f, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let n = vjq.eval.top(m);
+          let made(m, r) = vjq.eval.one(g, src, vjq.eval.name(m, e, y, -2), body, n, x);
+          vjq.more.ok(vjq.eval.cut(m, n), r)
+        }
+      },
+      variable(up) => {
+        let v = vjq.eval.at(m, vjq.eval.up(m, e, up) + 1);
+        vjq.more.ok(m, v)
+      },
+      define(body, rest) => {
+        let n = vjq.eval.top(m);
+        let made(m, r) = vjq.eval.one(g, src, vjq.eval.name(m, e, body, -1), rest, n, x);
+        vjq.more.ok(vjq.eval.cut(m, n), r)
+      },
+      known(body, args) => {
+        let n = vjq.eval.top(m);
+        let m = vjq.eval.arguments(g, vjq.eval.name(m, -1, body, -1), args, e, n);
+        let inner = vjq.eval.top(m) - 3;
+        let made(m, r) = vjq.eval.one(g, src, m, body, inner, x);
+        vjq.more.ok(vjq.eval.cut(m, n), r)
+      },
+      leave(up) => {
+        let label = vjq.eval.at(m, vjq.eval.up(m, e, up) + 1);
+        vjq.more.ok(vjq.eval.leave(m, label), 0)
+      },
+      reduce(from, start, step) => {
+        let made(m, y) = vjq.eval.one(g, src, m, start, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let n = vjq.eval.top(m);
+          let m = vjq.eval.frame(vjq.eval.keep(m, 1), 18, 0, step, e, 0, 0, y, 0);
+          let m = vjq.eval.stream(g, src, m, from, e, x, 0, n);
+          let r = vjq.eval.at(m, n + 6);
+          vjq.more.ok(vjq.eval.keep(vjq.eval.cut(m, n), -1), r)
+        }
+      },
+      change(op, path, by) => if op == vjq.filter.two('|', '=') {
+        vjq.eval.changed(g, src, m, op, path, by, e, x, 0)
+      } else {
+        let made(m, y) = vjq.eval.one(g, src, m, by, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          vjq.eval.changed(g, src, m, op, path, by, e, x, y)
+        }
+      },
+      value(op, args) => if args < 0 {
+        vjq.more.apply(src, m, op, x, 0, 0, 0)
+      } else {
+        let base = vjq.run.height(m);
+        let m = vjq.eval.turned(vjq.eval.push_all(g, src, m, args, e, x), base);
+        vjq.eval.applied(src, m, op, x, base)
+      },
+      by(op, f) => vjq.eval.by(g, src, m, op, f, e, x),
+      flow(op, a, b, c) => if op == 2 {
+        vjq.more.ok(vjq.more.raise(m, x), 0)
+      } else if op == 3 {
+        let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+        vjq.more.ok(if m.error != 0 { m } else { vjq.more.raise(m, y) }, 0)
+      } else if op == 20 {
+        vjq.eval.input(src, m)
+      } else {
+        // `isempty`, `any` and `all`: a frame that has the answer, and that ends the rest once it is known.
+        let n = vjq.eval.top(m);
+        let label = m.run.labels + 1;
+        let m = m with { run = m.run with { labels = label } };
+        let start = vjq.value.bool(op != 18);
+        let m = vjq.eval.stream(
+          g, src, vjq.eval.frame(m, op + 20, 0, b, e, label, 0, start, 0), a, e, x, 0, n
+        );
+        let r = vjq.eval.at(m, n + 6);
+        let m = vjq.eval.cut(m, n);
+        vjq.more.ok(
+          if m.error == vjq.value.of(vjq.value.leave(), label) { vjq.eval.calm(m) } else { m }, r
+        )
+      },
+      // These have not always one result, and nobody asks for it.
+      each(_) => vjq.more.ok(m, 0),
+      both(_, _) => vjq.more.ok(m, 0),
+      link(f, _) => vjq.eval.one(g, src, m, f, e, x),
+      attempt(_, _) => vjq.more.ok(m, 0),
+      instead(_, _) => vjq.more.ok(m, 0),
+      foreach(_, _, _, _) => vjq.more.ok(m, 0),
+      call(_, _) => vjq.more.ok(m, 0),
+      label(_) => vjq.more.ok(m, 0),
+    }
+  }
+
+  // The result of node `i` for the state `x` of a `reduce`, which nobody looks at afterwards, so that it can be changed where it stands, if
+  // the frame `f` says that it is its own: see own.vow.
+  proc vjq.eval.grown(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, f: i64
+  ) -> vjq.value.Made {
+    match vjq.filter.node(g.nodes, i) {
+      same => vjq.more.ok(m, x),
+      pipe(a, b) => {
+        let made(m, y) = vjq.eval.grown(g, src, m, a, e, x, f);
+        if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.eval.grown(g, src, m, b, e, y, f) }
+      },
+      choose(c, a, b) => {
+        let made(m, y) = vjq.eval.one(g, src, m, c, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          vjq.eval.grown(g, src, m, if vjq.value.truth(y) { a } else { b }, e, x, f)
+        }
+      },
+      bind(value, body) => {
+        let made(m, y) = vjq.eval.one(g, src, m, value, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          // The name could be for the state itself.
+          let m = if vjq.own.is_apart(g, m, value, f, y) { m } else { vjq.eval.put(m, f + 4, 0) };
+          let n = vjq.eval.top(m);
+          let made(m, r) = vjq.eval.grown(g, src, vjq.eval.name(m, e, y, -2), body, n, x, f);
+          vjq.more.ok(vjq.eval.cut(m, n), r)
+        }
+      },
+      binary(op, a, b) => if op == '+' && vjq.own.is_same(g, a) {
+        let made(m, y) = vjq.eval.one(g, src, m, b, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else if vjq.own.is_apart(g, m, b, f, y) {
+          vjq.own.add(src, m, f, x, y)
+        } else {
+          vjq.run.binary(src, vjq.eval.put(m, f + 4, 0), op, x, y)
+        }
+      } else {
+        vjq.eval.one(g, src, vjq.eval.put(m, f + 4, 0), i, e, x)
+      },
+      change(op, path, by) => if vjq.own.is_path(g, path) {
+        let update = op == vjq.filter.two('|', '=');
+        let made(m, y) = if update { vjq.more.ok(m, 0) } else { vjq.eval.one(g, src, m, by, e, x) };
+        // What the new value is made of must not be the state.
+        let good = update || vjq.own.is_apart(g, m, by, f, y);
+        let m = if good { m } else { vjq.eval.put(m, f + 4, 0) };
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let base = vjq.run.height(m);
+          let m = vjq.eval.keys(g, src, m, path, e, x);
+          let n = vjq.eval.top(m);
+          let m = vjq.eval.frame(m, 41, 0, by, e, 0, 0, y, op);
+          let made(m, r) = if m.error != 0 {
+            vjq.more.ok(m, 0)
+          } else {
+            vjq.eval.placed(g, src, m, x, base, vjq.run.height(m) - 1, f, n)
+          };
+          vjq.more.ok(vjq.read.cut_stack(vjq.eval.cut(m, n), base), r)
+        }
+      } else {
+        vjq.eval.one(g, src, vjq.eval.put(m, f + 4, 0), i, e, x)
+      },
+      _ => vjq.eval.one(g, src, vjq.eval.put(m, f + 4, 0), i, e, x),
+    }
+  }
+
+  // Pushes the keys of `.[a][b]..`, the last one first.
+  proc vjq.eval.keys(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64
+  ) -> vjq.value.Memory {
+    loop (i: i64 = i, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      match vjq.filter.node(g.nodes, i) {
+        at(of, by) => {
+          let made(m, key) = vjq.eval.one(g, src, m, by, e, x);
+          if m.error != 0 { break(m) } else { continue(of, vjq.read.push(m, key)) }
+        },
+        _ => break(m),
+      }
+    }
+  }
+
+  // `x` with what the keys on the stack from `at` down to `base` lead to changed by the frame `n`. `f`: the frame of the state, or -1 for a
+  // value in it, which is copied.
+  proc vjq.eval.placed(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, x: i64, base: i64, at: i64,
+    f: i64, n: i64
+  ) -> vjq.value.Made {
+    if at < base {
+      vjq.eval.updated(g, src, m, n, x)
+    } else {
+      let key = vjq.run.get(m, at);
+      let made(m, old) = vjq.eval.index(src, m, x, key);
+      if m.error != 0 {
+        vjq.more.ok(m, 0)
+      } else {
+        let made(m, y) = vjq.eval.placed(g, src, m, old, base, at - 1, -1, n);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else if y == vjq.eval.gone() {
+          vjq.more.drop(src, m, x, key)
+        } else if f < 0
+          || vjq.eval.at(m, n + 7) == vjq.filter.two('|', '=')
+            && !vjq.own.is_apart(g, m, vjq.eval.at(m, n + 2), f, y) {
+          vjq.more.put(src, m, x, key, y)
+        } else {
+          vjq.own.put(src, m, f, x, key, y)
+        }
+      }
+    }
+  }
+
+  // Pushes the results of a chain of filters that have one each.
+  proc vjq.eval.push_all(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64
+  ) -> vjq.value.Memory {
+    loop (i: i64 = i, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      match vjq.filter.node(g.nodes, i) {
+        link(f, next) => if i < 0 || m.error != 0 {
+          break(m)
+        } else {
+          let made(m, v) = vjq.eval.one(g, src, m, f, e, x);
+          continue(next, vjq.read.push(m, v))
+        },
+        _ => break(m),
+      }
+    }
+  }
+
+  // The function `op` of `x` and the values from `base` on.
+  proc vjq.eval.applied(
+    ref src: Str, m: vjq.value.Memory, op: i64, x: i64, base: i64
+  ) -> vjq.value.Made {
+    let a = vjq.run.get(m, base);
+    let b = vjq.run.get(m, base + 1);
+    let c = vjq.run.get(m, base + 2);
+    let m = vjq.read.cut_stack(m, base);
+    if m.error != 0 { vjq.more.ok(m, 0) } else { vjq.more.apply(src, m, op, x, a, b, c) }
+  }
+
+  proc vjq.eval.list(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, f: i64, e: i64, x: i64
+  ) -> vjq.value.Made {
+    let n = vjq.eval.top(m);
+    let base = vjq.run.height(m);
+    let m = vjq.eval.with_calls(vjq.eval.keep(m, 1), 8);
+    let m = vjq.eval.frame(m, 1, 0, 0, 0, 0, 0, 0, 0);
+    let m = vjq.eval.cut(vjq.eval.stream(g, src, m, f, e, x, 0, n), n);
+    let m = vjq.eval.with_calls(vjq.eval.keep(m, -1), -8);
+    if m.error != 0 {
+      vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+    } else {
+      vjq.read.pack(m, base, false)
+    }
+  }
+
+  // `v[k]`, as a program means it.
+  proc vjq.eval.index(ref src: Str, m: vjq.value.Memory, v: i64, k: i64) -> vjq.value.Made {
+    if vjq.value.kind(k) < 5 {
+      vjq.run.index(src, m, v, k)
+    } else if vjq.value.kind(k) == 5 && vjq.value.kind(v) == 5 {
+      vjq.more.places(src, m, v, k)
+    } else {
+      vjq.more.step(src, m, v, k)
+    }
+  }
+
+  // The filters that are given to a function, each with the names of where it is called.
+  proc vjq.eval.arguments(
+    ref g: vjq.filter.Program, m: vjq.value.Memory, args: i64, e: i64, up: i64
+  ) -> vjq.value.Memory {
+    loop (i: i64 = args, up: i64 = up, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      match vjq.filter.node(g.nodes, i) {
+        link(f, next) => if i < 0 {
+          break(m)
+        } else {
+          let n = vjq.eval.top(m);
+          // A filter that only names another one is that one, so that a function which calls itself does not go through all of them.
+          let m = match vjq.filter.node(g.nodes, f) {
+            call(k, inner) => {
+              let at = vjq.eval.up(m, e, k);
+              let names = vjq.eval.at(m, at + 2);
+              let node = vjq.eval.at(m, at + 1);
+              if inner < 0 && 0 <= names {
+                vjq.eval.name(m, up, node, names)
+              } else {
+                vjq.eval.name(m, up, f, e)
+              }
+            },
+            _ => vjq.eval.name(m, up, f, e),
+          };
+          continue(next, n, m)
+        },
+        _ => break(m),
+      }
+    }
+  }
+
+  // Gives the results of node `i` for `x` to the frame `k`. `q`: the way to `x`.
+  proc vjq.eval.stream(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, q: i64,
+    k: i64
+  ) -> vjq.value.Memory {
+    if vjq.eval.deepest() < m.run.calls {
+      vjq.eval.too_deep(m)
+    } else {
+      let n = vjq.eval.top(m);
+      let ahead(m, i, e, x) = vjq.eval.ahead(g, src, vjq.eval.with_calls(m, 4), i, e, x, q, k);
+      let m = if i < 0 || m.error != 0 { m } else { vjq.eval.branch(g, src, m, i, e, x, q, k) };
+      vjq.eval.cut(vjq.eval.with_calls(m, -4), n)
+    }
+  }
+
+  // Goes on in the filter that gives all further results of node `i`, for as long as there is one, so that a function which calls itself
+  // at its end can do so for ever. The names that it needs stay on the stack. `i` is -1 when all is done.
+  proc vjq.eval.ahead(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, q: i64,
+    k: i64
+  ) -> vjq.eval.Ahead {
+    loop (i: i64 = i, e: i64 = e, x: i64 = x, m: vjq.value.Memory = m) -> vjq.eval.Ahead {
+      if m.error != 0 {
+        break(vjq.eval.Ahead.ahead(m, -1, e, x))
+      } else if q == 0 && vjq.filter.is_single(g.single, i) {
+        let made(m, v) = vjq.eval.one(g, src, m, i, e, x);
+        break(
+          vjq.eval.Ahead.ahead(
+            if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, v, 0) }, -1, e, x
+          )
+        )
+      } else {
+        let n = vjq.eval.top(m);
+        match vjq.filter.node(g.nodes, i) {
+          pipe(a, b) => if q == 0 && vjq.filter.is_single(g.single, a) {
+            let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+            continue(b, e, y, m)
+          } else {
+            break(vjq.eval.Ahead.ahead(m, i, e, x))
+          },
+          both(a, b) => continue(b, e, x, vjq.eval.stream(g, src, m, a, e, x, q, k)),
+          choose(c, a, b) => if vjq.filter.is_single(g.single, c) {
+            let made(m, y) = vjq.eval.one(g, src, m, c, e, x);
+            continue(if vjq.value.truth(y) { a } else { b }, e, x, m)
+          } else {
+            break(vjq.eval.Ahead.ahead(m, i, e, x))
+          },
+          bind(f, body) => if vjq.filter.is_single(g.single, f) {
+            let made(m, y) = vjq.eval.one(g, src, m, f, e, x);
+            continue(body, n, x, vjq.eval.name(m, e, y, -2))
+          } else {
+            break(vjq.eval.Ahead.ahead(m, i, e, x))
+          },
+          define(body, rest) => continue(rest, n, x, vjq.eval.name(m, e, body, -1)),
+          call(up, args) => {
+            let at = vjq.eval.up(m, e, up);
+            let node = vjq.eval.at(m, at + 1);
+            let names = vjq.eval.at(m, at + 2);
+            if 0 <= names {
+              // A filter that was given to a function.
+              continue(node, names, x, m)
+            } else {
+              let m = vjq.eval.arguments(g, m, args, e, at);
+              let inner = if vjq.eval.top(m) == n { at } else { vjq.eval.top(m) - 3 };
+              continue(node, inner, x, m)
+            }
+          },
+          known(body, args) => {
+            let m = vjq.eval.arguments(g, vjq.eval.name(m, -1, body, -1), args, e, n);
+            let inner = vjq.eval.top(m) - 3;
+            continue(body, inner, x, m)
+          },
+          _ => break(vjq.eval.Ahead.ahead(m, i, e, x)),
+        }
+      }
+    }
+  }
+
+  // The filters that are not done with the last one in them.
+  proc vjq.eval.branch(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, q: i64,
+    k: i64
+  ) -> vjq.value.Memory {
+    if q == 0 && vjq.filter.is_single(g.single, i) {
+      m
+    } else {
+      let n = vjq.eval.top(m);
+      match vjq.filter.node(g.nodes, i) {
+        same => vjq.eval.resume(g, src, m, k, x, q),
+        at(of, by) => {
+          let m = vjq.eval.frame(m, 4, k, of, e, x, q, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, by, e, x, 0, n), n)
+        },
+        part(of, from, to) => {
+          let m = vjq.eval.frame(m, 6, k, i, e, x, q, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, from, e, x, 0, n), n)
+        },
+        each(of) => match vjq.filter.node(g.nodes, of) {
+          same => vjq.eval.each(g, src, m, x, q, k, false),
+          _ => {
+            let m = vjq.eval.frame(m, 5, k, 0, 0, 0, 0, 0, 0);
+            vjq.eval.cut(vjq.eval.stream(g, src, m, of, e, x, q, n), n)
+          },
+        },
+        pipe(a, b) => {
+          let m = vjq.eval.frame(m, 2, k, b, e, 0, 0, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, q, n), n)
+        },
+        object(first) => vjq.eval.product(g, src, m, i, first, e, x, q, k, -1),
+        text(first, _) => vjq.eval.product(g, src, m, i, first, e, x, q, k, -1),
+        value(op, args) => if op == 216 && q != 0 {
+          // `getpath` is a way itself.
+          match vjq.filter.node(g.nodes, args) {
+            link(f, _) => {
+              let m = vjq.eval.frame(m, 27, k, 0, 0, x, q, 0, 0);
+              vjq.eval.cut(vjq.eval.stream(g, src, m, f, e, x, 0, n), n)
+            },
+            _ => m,
+          }
+        } else {
+          vjq.eval.product(g, src, m, i, args, e, x, q, k, -1)
+        },
+        minus(f) => {
+          let m = vjq.eval.frame(m, 16, k, 0, 0, 0, vjq.eval.aside(q), 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, f, e, x, 0, n), n)
+        },
+        binary(_, _, b) => {
+          let m = vjq.eval.frame(m, 9, k, i, e, x, vjq.eval.aside(q), 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, b, e, x, 0, n), n)
+        },
+        and(a, b) => {
+          let m = vjq.eval.frame(m, 11, k, b, e, x, vjq.eval.aside(q), vjq.value.no(), 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+        },
+        or(a, b) => {
+          let m = vjq.eval.frame(m, 11, k, b, e, x, vjq.eval.aside(q), vjq.value.yes(), 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+        },
+        otherwise(a, b) => {
+          let m = vjq.eval.frame(m, 13, k, 0, 0, 0, 0, 0, 0);
+          let m = vjq.eval.stream(g, src, m, a, e, x, q, n);
+          let some = vjq.eval.at(m, n + 6);
+          let m = vjq.eval.cut(m, n);
+          if m.error != 0 || some != 0 { m } else { vjq.eval.stream(g, src, m, b, e, x, q, k) }
+        },
+        choose(c, _, _) => {
+          let m = vjq.eval.frame(m, 14, k, i, e, x, q, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, c, e, x, 0, n), n)
+        },
+        attempt(f, handler) => if handler != -2 {
+          vjq.eval.attempt(g, src, m, f, handler, e, x, q, k)
+        } else {
+          // Only the last step is tried: what goes wrong before it is an error.
+          match vjq.filter.node(g.nodes, f) {
+            at(of, by) => {
+              let m = vjq.eval.frame(m, 4, k, of, e, x, q, 0, 1);
+              vjq.eval.cut(vjq.eval.stream(g, src, m, by, e, x, 0, n), n)
+            },
+            part(_, from, _) => {
+              let m = vjq.eval.frame(m, 6, k, f, e, x, q, 0, 1);
+              vjq.eval.cut(vjq.eval.stream(g, src, m, from, e, x, 0, n), n)
+            },
+            each(of) => {
+              let m = vjq.eval.frame(m, 5, k, 0, 0, 0, 0, 0, 1);
+              vjq.eval.cut(vjq.eval.stream(g, src, m, of, e, x, q, n), n)
+            },
+            _ => vjq.eval.attempt(g, src, m, f, -1, e, x, q, k),
+          }
+        },
+        instead(a, b) => {
+          // The next pattern, with the input as it was, when something goes wrong with this one.
+          let level = m.run.level + 1;
+          let m = vjq.eval.frame(vjq.eval.with_level(m, 1), 22, k, 0, 0, 0, 0, level, 0);
+          let m = vjq.eval.stream(g, src, m, a, e, x, q, n);
+          let m = vjq.eval.with_level(vjq.eval.cut(m, n), -1);
+          if m.error == 0 || m.run.past <= level || vjq.value.tag(m.error) == vjq.value.leave() {
+            m
+          } else {
+            vjq.eval.stream(g, src, vjq.eval.calm(m), b, e, x, q, k)
+          }
+        },
+        bind(f, body) => {
+          let m = vjq.eval.frame(m, 15, k, body, e, x, q, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, f, e, x, 0, n), n)
+        },
+        reduce(from, start, step) => {
+          let m = vjq.eval.frame(m, 24, k, i, e, x, vjq.eval.aside(q), 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, start, e, x, 0, n), n)
+        },
+        foreach(from, start, step, last) => {
+          let m = vjq.eval.frame(m, 25, k, i, e, x, vjq.eval.aside(q), 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, start, e, x, 0, n), n)
+        },
+        label(body) => {
+          let label = m.run.labels + 1;
+          let m = m with { run = m.run with { labels = label } };
+          let m = vjq.eval.stream(g, src, vjq.eval.name(m, e, label, -3), body, n, x, q, k);
+          let m = vjq.eval.cut(m, n);
+          if m.error == vjq.value.of(vjq.value.leave(), label) { vjq.eval.calm(m) } else { m }
+        },
+        change(op, _, by) => if op == vjq.filter.two('|', '=') {
+          vjq.eval.computed(g, src, m, i, e, x, q, k)
+        } else {
+          let m = vjq.eval.frame(m, 26, k, i, e, x, vjq.eval.aside(q), 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, by, e, x, 0, n), n)
+        },
+        flow(op, a, b, c) => vjq.eval.flow(g, src, m, i, op, a, b, c, e, x, q, k),
+        // `ahead` has gone through these.
+        both(_, _) => m,
+        define(_, _) => m,
+        call(_, _) => m,
+        known(_, _) => m,
+        // What is left has one result, which is not a part of the input.
+        literal(v) => vjq.eval.resume(g, src, m, k, v, vjq.eval.aside(q)),
+        variable(_) => vjq.eval.computed(g, src, m, i, e, x, q, k),
+        list(_) => vjq.eval.computed(g, src, m, i, e, x, q, k),
+        by(_, _) => vjq.eval.computed(g, src, m, i, e, x, q, k),
+        leave(_) => vjq.eval.computed(g, src, m, i, e, x, q, k),
+        link(_, _) => m,
+      }
+    }
+  }
+
+  proc vjq.eval.computed(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, q: i64,
+    k: i64
+  ) -> vjq.value.Memory {
+    let made(m, v) = vjq.eval.one(g, src, m, i, e, x);
+    if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, v, vjq.eval.aside(q)) }
+  }
+
+  // Gives the elements of `x` or the values of its members to `k`. `calm`: nothing if it has none.
+  proc vjq.eval.each(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, x: i64, q: i64, k: i64, calm: Bool
+  ) -> vjq.value.Memory {
+    let t = vjq.value.kind(x);
+    if calm && t < 5 {
+      m
+    } else if q == 1 {
+      vjq.eval.lost(src, m, x, -1)
+    } else if t < 5 {
+      vjq.run.fail_loop(src, m, x)
+    } else {
+      let n = vjq.run.size(m, x);
+      let at = vjq.value.place(x);
+      let pool = vjq.value.pool_size(m);
+      let tape = vjq.value.tape_size(m);
+      loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if n <= i || m.error != 0 {
+          break(m)
+        } else {
+          let v = vjq.value.on_tape(m, if t == 5 { at + i } else { at + 2 * i + 1 });
+          let key = if t == 5 { vjq.value.of_i64(i) } else { vjq.value.on_tape(m, at + 2 * i) };
+          let way(m, r) = vjq.eval.further(m, q, key);
+          continue(i + 1, vjq.eval.forget(vjq.eval.resume(g, src, m, k, v, r), pool, tape))
+        }
+      }
+    }
+  }
+
+  // For each choice of values of the chain of filters from `link` on, what node `i` makes of them. `before`: the frame of the last one.
+  proc vjq.eval.product(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, link: i64, e: i64, x: i64,
+    q: i64, k: i64, before: i64
+  ) -> vjq.value.Memory {
+    let next = vjq.filter.node(g.nodes, link);
+    let base = vjq.run.height(m);
+    let last = match next {
+      link(_, _) => link < 0,
+      _ => true,
+    };
+    if last {
+      match vjq.filter.node(g.nodes, i) {
+        object(_) => {
+          let m = vjq.eval.turned(vjq.eval.gathered(m, before), base);
+          let made(m, v) = vjq.eval.object(src, m, base);
+          if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, v, vjq.eval.aside(q)) }
+        },
+        text(_, format) => {
+          let made(m, v) = vjq.eval.texts(src, vjq.eval.gathered(m, before), base, format);
+          if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, v, vjq.eval.aside(q)) }
+        },
+        value(op, _) => if 230 <= op && op < 240 {
+          let m = vjq.eval.turned(vjq.eval.gathered(m, before), base);
+          let a = vjq.run.get(m, base);
+          let b = vjq.run.get(m, base + 1);
+          let c = vjq.run.get(m, base + 2);
+          let m = vjq.read.cut_stack(m, base);
+          let one = vjq.value.of_i64(1);
+          if op == 230 {
+            vjq.eval.range(g, src, m, vjq.value.of_i64(0), a, one, vjq.eval.aside(q), k)
+          } else {
+            vjq.eval.range(g, src, m, a, b, if op == 231 { one } else { c }, vjq.eval.aside(q), k)
+          }
+        } else {
+          let made(m, v) = vjq.eval.applied(src, vjq.eval.gathered(m, before), op, x, base);
+          if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, v, vjq.eval.aside(q)) }
+        },
+        _ => m,
+      }
+    } else {
+      match next {
+        link(f, rest) => {
+          let n = vjq.eval.top(m);
+          let m = vjq.eval.frame(m, 17, k, i, e, x, q, before, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, vjq.eval.put(m, n + 8, rest), f, e, x, 0, n), n)
+        },
+        _ => m,
+      }
+    }
+  }
+
+  proc vjq.eval.range(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, a: i64, b: i64, by: i64, q: i64,
+    k: i64
+  ) -> vjq.value.Memory {
+    if !vjq.value.is_number(a) || !vjq.value.is_number(b) || !vjq.value.is_number(by) {
+      vjq.run.fail(m, "Range bounds must be numeric")
+    } else {
+      let end = vjq.value.number(src, m, b);
+      let step = vjq.value.number(src, m, by);
+      let pool = vjq.value.pool_size(m);
+      let tape = vjq.value.tape_size(m);
+      loop (x: f64 = vjq.value.number(src, m, a), m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if m.error != 0 || (if 0.0 <. step { !(x <. end) } else { !(end <. x) || step ==. 0.0 }) {
+          break(m)
+        } else {
+          let made(m, v) = vjq.value.of_float(m, x);
+          continue(x +. step, vjq.eval.forget(vjq.eval.resume(g, src, m, k, v, q), pool, tape))
+        }
+      }
+    }
+  }
+
+  // `f`, and `handler` for an error in it. What goes wrong with its results further on is not caught.
+  proc vjq.eval.attempt(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, f: i64, handler: i64, e: i64,
+    x: i64, q: i64, k: i64
+  ) -> vjq.value.Memory {
+    let n = vjq.eval.top(m);
+    let level = m.run.level + 1;
+    let m = vjq.eval.frame(vjq.eval.with_level(m, 1), 22, k, 0, 0, 0, 0, level, 0);
+    let m = vjq.eval.stream(g, src, m, f, e, x, q, n);
+    let m = vjq.eval.with_level(vjq.eval.cut(m, n), -1);
+    if m.error == 0 || m.run.past <= level || vjq.value.tag(m.error) == vjq.value.leave() {
+      m
+    } else {
+      let v = vjq.more.raised(m.error);
+      let m = vjq.eval.calm(m);
+      if handler < 0 { m } else { vjq.eval.stream(g, src, m, handler, e, v, vjq.eval.aside(q), k) }
+    }
+  }
+
+  proc vjq.eval.flow(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, op: i64, a: i64, b: i64,
+    c: i64, e: i64, x: i64, q: i64, k: i64
+  ) -> vjq.value.Memory {
+    let n = vjq.eval.top(m);
+    match op {
+      1 => m,
+      3 => {
+        let m = vjq.eval.frame(m, 23, k, 0, 0, 0, 0, 0, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+      },
+      // `select`
+      4 => if vjq.filter.is_single(g.single, a) {
+        let made(m, t) = vjq.eval.one(g, src, m, a, e, x);
+        if m.error == 0 && vjq.value.truth(t) { vjq.eval.resume(g, src, m, k, x, q) } else { m }
+      } else {
+        let m = vjq.eval.frame(m, 28, k, 0, 0, x, q, 0, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+      },
+      5 => vjq.eval.recurse(g, src, m, x, q, k),
+      // `recurse(f)` and `repeat(f)`
+      6 => if q == 0 && vjq.filter.is_single(g.single, a) {
+        loop (x: i64 = x, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          let m = vjq.eval.resume(g, src, m, k, x, 0);
+          if m.error != 0 {
+            break(m)
+          } else {
+            let made(m, y) = vjq.eval.one(g, src, m, a, e, x);
+            if m.error != 0 { break(m) } else { continue(y, m) }
+          }
+        }
+      } else {
+        let m = vjq.eval.frame(m, 29, k, a, e, 0, 0, 0, 0);
+        vjq.eval.cut(vjq.eval.resume(g, src, m, n, x, q), n)
+      },
+      7 => {
+        let m = vjq.eval.frame(m, 30, k, 0, 0, 0, vjq.eval.aside(q), 0, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 2, n), n)
+      },
+      8 => {
+        let m = vjq.eval.frame(m, 31, k, b, e, x, q, 0, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+      },
+      9 => vjq.eval.limit(g, src, m, 1, a, e, x, q, k),
+      10 => if q == 0 && vjq.filter.is_single(g.single, a) && vjq.filter.is_single(g.single, b) {
+        // `until`
+        let made(m, r) = loop (x: i64 = x, m: vjq.value.Memory = m) -> vjq.value.Made {
+          let made(m, t) = vjq.eval.one(g, src, m, a, e, x);
+          if m.error != 0 || vjq.value.truth(t) {
+            break(vjq.more.ok(m, x))
+          } else {
+            let made(m, y) = vjq.eval.one(g, src, m, b, e, x);
+            if m.error != 0 { break(vjq.more.ok(m, 0)) } else { continue(y, m) }
+          }
+        };
+        if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, r, 0) }
+      } else {
+        let m = vjq.eval.frame(m, 32, k, i, e, 0, 0, 0, 0);
+        vjq.eval.cut(vjq.eval.resume(g, src, m, n, x, q), n)
+      },
+      11 => if q == 0 && vjq.filter.is_single(g.single, a) && vjq.filter.is_single(g.single, b) {
+        // `while`
+        loop (x: i64 = x, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          let made(m, t) = vjq.eval.one(g, src, m, a, e, x);
+          if m.error != 0 || !vjq.value.truth(t) {
+            break(m)
+          } else {
+            let m = vjq.eval.resume(g, src, m, k, x, 0);
+            if m.error != 0 {
+              break(m)
+            } else {
+              let made(m, y) = vjq.eval.one(g, src, m, b, e, x);
+              if m.error != 0 { break(m) } else { continue(y, m) }
+            }
+          }
+        }
+      } else {
+        let m = vjq.eval.frame(m, 32, k, i, e, 0, 0, 0, 0);
+        vjq.eval.cut(vjq.eval.resume(g, src, m, n, x, q), n)
+      },
+      21 => {
+        let pool = vjq.value.pool_size(m);
+        let tape = vjq.value.tape_size(m);
+        loop (m: vjq.value.Memory = m) -> vjq.value.Memory {
+          let at = if m.run.raw { m.run.next } else { vjq.read.blank(src, m.run.next) };
+          if m.error != 0 || Str.len(src) <= at {
+            break(m)
+          } else {
+            let made(m, v) = vjq.eval.input(src, m);
+            if m.error != 0 {
+              break(m)
+            } else {
+              let m = vjq.eval.resume(g, src, m, k, v, vjq.eval.aside(q));
+              continue(vjq.eval.forget(m, pool, tape))
+            }
+          }
+        }
+      },
+      22 => {
+        // `_sub($re; f; $flags)`: the values first, then what is put in.
+        let m = vjq.eval.frame(m, 33, k, i, e, x, vjq.eval.aside(q), 0, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+      },
+      23 => {
+        let m = vjq.eval.frame(vjq.eval.keep(m, 1), 34, 0, 0, 0, 0, 0, 0, 0);
+        let m = vjq.eval.stream(g, src, m, a, e, x, q, n);
+        // It is null if there is none.
+        let some = vjq.eval.at(m, n + 5);
+        let v = vjq.eval.at(m, n + 6);
+        let r = if some == 0 { vjq.eval.aside(q) } else { vjq.eval.at(m, n + 7) };
+        let m = vjq.eval.keep(vjq.eval.cut(m, n), -1);
+        if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, v, r) }
+      },
+      _ => vjq.eval.computed(g, src, m, i, e, x, q, k),
+    }
+  }
+
+  // `x` and everything in it, each before what is in it.
+  proc vjq.eval.recurse(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, x: i64, q: i64, k: i64
+  ) -> vjq.value.Memory {
+    let m = vjq.eval.resume(g, src, m, k, x, q);
+    let t = vjq.value.kind(x);
+    if t < 5 || m.error != 0 {
+      m
+    } else {
+      let n = vjq.run.size(m, x);
+      let at = vjq.value.place(x);
+      loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if n <= i || m.error != 0 {
+          break(m)
+        } else {
+          let v = vjq.value.on_tape(m, if t == 5 { at + i } else { at + 2 * i + 1 });
+          let key = if t == 5 { vjq.value.of_i64(i) } else { vjq.value.on_tape(m, at + 2 * i) };
+          let way(m, r) = vjq.eval.further(m, q, key);
+          let m = vjq.eval.recurse(g, src, vjq.eval.with_calls(m, 1), v, r, k);
+          continue(i + 1, vjq.eval.with_calls(m, -1))
+        }
+      }
+    }
+  }
+
+  // The first `count` results of node `i`.
+  proc vjq.eval.limit(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, count: i64, i: i64, e: i64,
+    x: i64, q: i64, k: i64
+  ) -> vjq.value.Memory {
+    if count <= 0 {
+      m
+    } else {
+      let n = vjq.eval.top(m);
+      let label = m.run.labels + 1;
+      let m = m with { run = m.run with { labels = label } };
+      let m = vjq.eval.stream(
+        g, src, vjq.eval.frame(m, 35, k, 0, 0, 0, 0, count, label), i, e, x, q, n
+      );
+      let m = vjq.eval.cut(m, n);
+      if m.error == vjq.value.of(vjq.value.leave(), label) { vjq.eval.calm(m) } else { m }
+    }
+  }
+
+  // What the frame `f` does with a result.
+  proc vjq.eval.resume(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, f: i64, v: i64, r: i64
+  ) -> vjq.value.Memory {
+    let k = vjq.eval.at(m, f + 1);
+    let node = vjq.eval.at(m, f + 2);
+    let e = vjq.eval.at(m, f + 3);
+    let x = vjq.eval.at(m, f + 4);
+    let q = vjq.eval.at(m, f + 5);
+    let a = vjq.eval.at(m, f + 6);
+    let b = vjq.eval.at(m, f + 7);
+    let n = vjq.eval.top(m);
+    match vjq.eval.at(m, f) {
+      0 => vjq.eval.put(
+        vjq.print.value(src, m, k, node, e, x, v), f + 8, if vjq.value.truth(v) { 2 } else { 1 }
+      ),
+      1 => vjq.read.push(m, v),
+      2 => vjq.eval.stream(g, src, m, node, e, v, r, k),
+      // `of[by]`: first the key, then each value that it is a key of.
+      4 => match vjq.filter.node(g.nodes, node) {
+        same => vjq.eval.step(g, src, m, x, q, v, k, b == 1),
+        _ => {
+          let m = vjq.eval.frame(m, 3, k, 0, 0, 0, 0, v, b);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, node, e, x, q, n), n)
+        },
+      },
+      3 => vjq.eval.step(g, src, m, v, r, a, k, b == 1),
+      5 => vjq.eval.each(g, src, m, v, r, k, b == 1),
+      // `of[from:to]`: the bounds one after the other, then the values.
+      6 => match vjq.filter.node(g.nodes, node) {
+        part(_, _, to) => {
+          let m = vjq.eval.frame(m, 7, k, node, e, x, q, v, b);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, to, e, x, 0, n), n)
+        },
+        _ => m,
+      },
+      7 => match vjq.filter.node(g.nodes, node) {
+        part(of, _, _) => {
+          let m = vjq.eval.put(vjq.eval.frame(m, 8, k, 0, 0, 0, 0, a, v), n + 8, b);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, of, e, x, q, n), n)
+        },
+        _ => m,
+      },
+      8 => {
+        let made(m, y) = vjq.run.slice(src, m, v, a, b);
+        if m.error != 0 {
+          if vjq.eval.at(m, f + 8) == 1 { vjq.eval.calm(m) } else { m }
+        } else if r == 0 {
+          vjq.eval.resume(g, src, m, k, y, 0)
+        } else {
+          let base = vjq.run.height(m);
+          let m = vjq.more.member(vjq.more.member(m, "start", a), "end", b);
+          let made(m, key) = vjq.read.pack(m, base, true);
+          if r == 1 {
+            vjq.eval.lost(src, m, v, key)
+          } else {
+            let way(m, r) = vjq.eval.further(m, r, key);
+            vjq.eval.resume(g, src, m, k, y, r)
+          }
+        }
+      },
+      9 => match vjq.filter.node(g.nodes, node) {
+        binary(op, a, _) => {
+          let m = vjq.eval.frame(m, 10, k, 0, 0, 0, q, v, op);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+        },
+        _ => m,
+      },
+      10 => {
+        let made(m, y) = vjq.run.binary(src, m, b, v, a);
+        if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, y, q) }
+      },
+      // `and` and `or`: `a` is the value that decides at once.
+      11 => if vjq.value.bool(vjq.value.truth(v)) == a {
+        vjq.eval.resume(g, src, m, k, a, q)
+      } else {
+        let m = vjq.eval.frame(m, 12, k, 0, 0, 0, q, 0, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, node, e, x, 0, n), n)
+      },
+      12 => vjq.eval.resume(g, src, m, k, vjq.value.bool(vjq.value.truth(v)), q),
+      13 => if vjq.value.truth(v) {
+        vjq.eval.resume(g, src, vjq.eval.put(m, f + 6, 1), k, v, r)
+      } else {
+        m
+      },
+      14 => match vjq.filter.node(g.nodes, node) {
+        choose(_, a, b) => vjq.eval.stream(
+          g, src, m, if vjq.value.truth(v) { a } else { b }, e, x, q, k
+        ),
+        _ => m,
+      },
+      15 => vjq.eval.cut(vjq.eval.stream(g, src, vjq.eval.name(m, e, v, -2), node, n, x, q, k), n),
+      16 => {
+        let made(m, y) = vjq.eval.negated(src, m, v);
+        if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, y, q) }
+      },
+      17 => {
+        let rest = vjq.eval.at(m, f + 8);
+        vjq.eval.product(g, src, vjq.eval.put(m, f + 7, v), node, rest, e, x, q, k, f)
+      },
+      // `reduce`: the state is `a`. While a step runs it is null, which is left when the step has no result.
+      18 => {
+        let m = vjq.eval.name(vjq.eval.put(m, f + 6, 0), e, v, -2);
+        let m = if vjq.filter.is_single(g.single, node) {
+          let made(m, y) = vjq.eval.grown(g, src, m, node, n, a, f);
+          vjq.eval.put(m, f + 6, y)
+        } else {
+          let t = vjq.eval.top(m);
+          vjq.eval.stream(g, src, vjq.eval.frame(m, 19, f, 0, 0, 0, 0, 0, 0), node, n, a, 0, t)
+        };
+        vjq.eval.cut(m, n)
+      },
+      19 => vjq.eval.put(m, k + 6, v),
+      // `foreach`: the same, and each state goes on.
+      20 => match vjq.filter.node(g.nodes, node) {
+        foreach(_, _, step, _) => {
+          let m = vjq.eval.name(vjq.eval.put(m, f + 6, 0), e, v, -2);
+          let t = vjq.eval.top(m);
+          let m = vjq.eval.frame(m, 21, f, node, n, 0, 0, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, step, n, a, 0, t), n)
+        },
+        _ => m,
+      },
+      21 => match vjq.filter.node(g.nodes, node) {
+        foreach(_, _, _, last) => {
+          let next = vjq.eval.at(m, k + 1);
+          let way = vjq.eval.at(m, k + 5);
+          let m = vjq.eval.put(m, k + 6, v);
+          if last < 0 {
+            vjq.eval.resume(g, src, m, next, v, way)
+          } else {
+            vjq.eval.stream(g, src, m, last, e, v, way, next)
+          }
+        },
+        _ => m,
+      },
+      // An error from further on goes through this `try`.
+      22 => {
+        let m = vjq.eval.resume(g, src, m, k, v, r);
+        if m.error != 0 && a < m.run.past { m with { run = m.run with { past = a } } } else { m }
+      },
+      23 => vjq.more.raise(m, v),
+      24 => match vjq.filter.node(g.nodes, node) {
+        reduce(from, _, step) => {
+          let m = vjq.eval.frame(vjq.eval.keep(m, 1), 18, 0, step, e, 0, 0, v, 0);
+          let m = vjq.eval.stream(g, src, m, from, e, x, 0, n);
+          let y = vjq.eval.at(m, n + 6);
+          let m = vjq.eval.keep(vjq.eval.cut(m, n), -1);
+          if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, y, q) }
+        },
+        _ => m,
+      },
+      25 => match vjq.filter.node(g.nodes, node) {
+        foreach(from, _, _, _) => {
+          let m = vjq.eval.frame(vjq.eval.keep(m, 1), 20, k, node, e, 0, q, v, 0);
+          vjq.eval.keep(vjq.eval.cut(vjq.eval.stream(g, src, m, from, e, x, 0, n), n), -1)
+        },
+        _ => m,
+      },
+      26 => match vjq.filter.node(g.nodes, node) {
+        change(op, path, by) => {
+          let made(m, y) = vjq.eval.changed(g, src, m, op, path, by, e, x, v);
+          if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, y, q) }
+        },
+        _ => m,
+      },
+      // `getpath` that is a way: its keys one after the other.
+      27 => {
+        let made(m, y) = vjq.more.get(src, m, x, v);
+        if m.error != 0 {
+          m
+        } else if q == 1 {
+          vjq.eval.lost(src, m, x, v)
+        } else {
+          let count = vjq.run.size(m, v);
+          let way(m, r) = loop (
+            i: i64 = 0, w: vjq.eval.Way = vjq.eval.Way.way(m, q)
+          ) -> vjq.eval.Way {
+            if i < count {
+              let way(m, r) = w;
+              let key = vjq.run.element(m, v, i);
+              continue(i + 1, vjq.eval.further(m, r, key))
+            } else {
+              break(w)
+            }
+          };
+          vjq.eval.resume(g, src, m, k, y, r)
+        }
+      },
+      28 => if vjq.value.truth(v) { vjq.eval.resume(g, src, m, k, x, q) } else { m },
+      29 => {
+        let m = vjq.eval.resume(g, src, m, k, v, r);
+        if m.error != 0 { m } else { vjq.eval.stream(g, src, m, node, e, v, r, f) }
+      },
+      30 => if r == 1 {
+        let s = vjq.eval.shortened(src, m, v);
+        vjq.run.fail(m, json.push_all("Invalid path expression with result ", s))
+      } else {
+        let made(m, y) = vjq.eval.way(m, r);
+        vjq.eval.resume(g, src, m, k, y, q)
+      },
+      31 => if !vjq.value.is_number(v) {
+        vjq.run.fail(m, "Invalid arguments to limit")
+      } else {
+        let count = vjq.more.whole_key(src, m, v);
+        if count < 0 {
+          vjq.eval.stream(g, src, m, node, e, x, q, k)
+        } else {
+          vjq.eval.limit(g, src, m, count, node, e, x, q, k)
+        }
+      },
+      // `until` and `while`: for each answer of the condition.
+      32 => match vjq.filter.node(g.nodes, node) {
+        flow(op, a, _, _) => {
+          let m = vjq.eval.frame(m, 36, f, node, e, v, r, 0, 0);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, v, 0, n), n)
+        },
+        _ => m,
+      },
+      36 => match vjq.filter.node(g.nodes, node) {
+        flow(op, _, b, _) => {
+          let next = vjq.eval.at(m, k + 1);
+          if op == 10 && vjq.value.truth(v) {
+            vjq.eval.resume(g, src, m, next, x, q)
+          } else if op == 10 {
+            vjq.eval.stream(g, src, m, b, e, x, q, k)
+          } else if vjq.value.truth(v) {
+            let m = vjq.eval.resume(g, src, m, next, x, q);
+            if m.error != 0 { m } else { vjq.eval.stream(g, src, m, b, e, x, q, k) }
+          } else {
+            m
+          }
+        },
+        _ => m,
+      },
+      // `_sub`: got the expression, then the flags.
+      33 => match vjq.filter.node(g.nodes, node) {
+        flow(_, _, _, c) => if b == 0 {
+          let m = vjq.eval.frame(m, 33, k, node, e, x, q, v, 1);
+          vjq.eval.cut(vjq.eval.stream(g, src, m, c, e, x, 0, n), n)
+        } else {
+          vjq.eval.replace(g, src, m, node, e, x, q, a, v, k)
+        },
+        _ => m,
+      },
+      34 => vjq.eval.put(vjq.eval.put(vjq.eval.put(m, f + 5, 1), f + 6, v), f + 7, r),
+      35 => {
+        let m = vjq.eval.resume(g, src, vjq.eval.put(m, f + 6, a - 1), k, v, r);
+        if m.error == 0 && a <= 1 { vjq.eval.leave(m, b) } else { m }
+      },
+      // `isempty`, `any` and `all`: `x` is the label that ends them.
+      37 => vjq.eval.leave(vjq.eval.put(m, f + 6, vjq.value.no()), x),
+      38 => vjq.eval.asked(g, src, m, f, node, e, v, true),
+      39 => vjq.eval.asked(g, src, m, f, node, e, v, false),
+      40 => if vjq.value.truth(v) == (a == 1) {
+        let label = vjq.eval.at(m, k + 4);
+        vjq.eval.leave(vjq.eval.put(m, k + 6, vjq.value.bool(a == 1)), label)
+      } else {
+        m
+      },
+      // The ways of all results, for a change.
+      46 => if r == 1 {
+        let s = vjq.eval.shortened(src, m, v);
+        vjq.run.fail(m, json.push_all("Invalid path expression with result ", s))
+      } else {
+        vjq.run.push_made(vjq.eval.way(m, r))
+      },
+      // The first result of what makes the new value.
+      47 => vjq.eval.leave(vjq.eval.put(vjq.eval.put(m, f + 6, v), f + 7, 1), x),
+      _ => m,
+    }
+  }
+
+  // Whether one of the results of a condition for `v` decides `any` or `all`, whose frame is `f`.
+  proc vjq.eval.asked(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, f: i64, node: i64, e: i64, v: i64,
+    any: Bool
+  ) -> vjq.value.Memory {
+    let n = vjq.eval.top(m);
+    let m = vjq.eval.frame(m, 40, f, 0, 0, 0, 0, if any { 1 } else { 0 }, 0);
+    vjq.eval.cut(vjq.eval.stream(g, src, m, node, e, v, 0, n), n)
+  }
+
+  // Gives `v[key]` to `k`. `calm`: nothing if there is no such thing.
+  proc vjq.eval.step(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, v: i64, r: i64, key: i64, k: i64,
+    calm: Bool
+  ) -> vjq.value.Memory {
+    if r == 1 {
+      vjq.eval.lost(src, m, v, key)
+    } else {
+      let made(m, y) = vjq.eval.index(src, m, v, key);
+      if m.error != 0 {
+        if calm { vjq.eval.calm(m) } else { m }
+      } else {
+        let way(m, r) = vjq.eval.further(m, r, key);
+        vjq.eval.resume(g, src, m, k, y, r)
+      }
+    }
+  }
+
+  // `sort_by` and its like: the keys are arrays of all results of `f`, or these themselves if there is always one.
+  proc vjq.eval.by(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, op: i64, f: i64, e: i64, x: i64
+  ) -> vjq.value.Made {
+    if vjq.value.kind(x) < 5 {
+      vjq.more.ok(vjq.run.fail_loop(src, m, x), 0)
+    } else if vjq.value.kind(x) == 6 {
+      // The keys are made before anybody looks at what they are for.
+      let n = vjq.run.size(m, x);
+      let base = vjq.run.height(m);
+      let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if n <= i || m.error != 0 {
+          break(m)
+        } else {
+          let y = vjq.run.element(m, x, 2 * i + 1);
+          let made(m, key) = vjq.eval.list(g, src, m, f, e, y);
+          continue(i + 1, vjq.read.push(m, key))
+        }
+      };
+      if m.error != 0 {
+        vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+      } else {
+        let made(m, keys) = vjq.read.pack(m, base, false);
+        let why = if op == 106 || op == 107 {
+          " cannot be iterated over"
+        } else {
+          " cannot be sorted, as they are not both arrays"
+        };
+        vjq.more.ok(vjq.run.fail_two(src, m, x, keys, why), 0)
+      }
+    } else {
+      let n = vjq.run.size(m, x);
+      let base = vjq.run.height(m);
+      let single = vjq.filter.is_single(g.single, f);
+      let m = vjq.more.push_range(m, x, 0, n);
+      let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if n <= i || m.error != 0 {
+          break(m)
+        } else {
+          let y = vjq.run.element(m, x, i);
+          let made(m, key) = if single {
+            vjq.eval.one(g, src, m, f, e, y)
+          } else {
+            vjq.eval.list(g, src, m, f, e, y)
+          };
+          continue(i + 1, vjq.read.push(m, key))
+        }
+      };
+      if m.error != 0 {
+        vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+      } else {
+        vjq.run.arrange(src, m, op, base, base + n)
+      }
+    }
+  }
+
+  // ----- Changes -----
+
+  // `x` with what `path` leads to changed as `op` says; `v`: the value of its right side, except for `|=`.
+  proc vjq.eval.changed(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, op: i64, path: i64, by: i64,
+    e: i64, x: i64, v: i64
+  ) -> vjq.value.Made {
+    let n = vjq.eval.top(m);
+    let hits = m.run.hits;
+    let m = vjq.eval.with_calls(vjq.eval.keep(m, 1), 8);
+    let m = vjq.eval.frame(m, 41, 0, by, e, 0, 0, v, op);
+    let made(m, r) = if vjq.eval.deepest() < m.run.calls {
+      vjq.more.ok(vjq.eval.too_deep(m), 0)
+    } else {
+      vjq.eval.modify(g, src, m, path, e, x, n)
+    };
+    let m = vjq.eval.with_calls(m, -8);
+    let m = m with { run = m.run with { hits = hits } };
+    vjq.more.ok(vjq.eval.keep(vjq.eval.cut(m, n), -1), if r == vjq.eval.gone() { 0 } else { r })
+  }
+
+  // What the frame `f` puts in the place of `v`; `gone` if that is deleted.
+  proc vjq.eval.updated(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, f: i64, v: i64
+  ) -> vjq.value.Made {
+    let k = vjq.eval.at(m, f + 1);
+    let node = vjq.eval.at(m, f + 2);
+    let e = vjq.eval.at(m, f + 3);
+    let a = vjq.eval.at(m, f + 6);
+    let b = vjq.eval.at(m, f + 7);
+    match vjq.eval.at(m, f) {
+      41 => {
+        let made(m, r) = if b == '=' {
+          vjq.more.ok(m, a)
+        } else if b == vjq.filter.two('|', '=') {
+          if vjq.filter.is_single(g.single, node) {
+            vjq.eval.one(g, src, m, node, e, v)
+          } else {
+            let n = vjq.eval.top(m);
+            let label = m.run.labels + 1;
+            let m = m with { run = m.run with { labels = label } };
+            let m = vjq.eval.stream(
+              g, src, vjq.eval.frame(m, 47, 0, 0, 0, label, 0, 0, 0), node, e, v, 0, n
+            );
+            let r = if vjq.eval.at(m, n + 7) == 1 {
+              vjq.eval.at(m, n + 6)
+            } else {
+              vjq.eval.gone()
+            };
+            let m = vjq.eval.cut(m, n);
+            vjq.more.ok(
+              if m.error == vjq.value.of(vjq.value.leave(), label) { vjq.eval.calm(m) } else { m },
+              r
+            )
+          }
+        } else if b == vjq.filter.two('/', '/') * 256 + '=' {
+          vjq.more.ok(m, if vjq.value.truth(v) { v } else { a })
+        } else {
+          vjq.run.binary(src, m, vjq.eval.plain(b), v, a)
+        };
+        vjq.more.ok(m with { run = m.run with { hits = m.run.hits + 1 } }, r)
+      },
+      // What is under the key `a`, or between two bounds.
+      42 => {
+        let made(m, y) = vjq.eval.index(src, m, v, a);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let hits = m.run.hits;
+          let made(m, z) = vjq.eval.updated(g, src, m, k, y);
+          if m.error != 0 {
+            vjq.more.ok(m, 0)
+          } else if m.run.hits == hits {
+            // The rest of the path leads nowhere.
+            vjq.more.ok(m, v)
+          } else if z == vjq.eval.gone() {
+            vjq.more.drop(src, m, v, a)
+          } else {
+            vjq.more.put(src, m, v, a, z)
+          }
+        }
+      },
+      43 => {
+        let t = vjq.value.kind(v);
+        if t < 5 {
+          vjq.more.ok(vjq.run.fail_loop(src, m, v), 0)
+        } else {
+          let base = vjq.run.height(m);
+          let count = vjq.run.size(m, v);
+          let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+            if count <= i || m.error != 0 {
+              break(m)
+            } else {
+              let y = vjq.run.element(m, v, if t == 5 { i } else { 2 * i + 1 });
+              let made(m, z) = vjq.eval.updated(g, src, m, k, y);
+              let key = if t == 5 { 0 } else { vjq.run.element(m, v, 2 * i) };
+              continue(
+                i + 1,
+                if z == vjq.eval.gone() || m.error != 0 {
+                  m
+                } else if t == 5 {
+                  vjq.read.push(m, z)
+                } else {
+                  vjq.read.push(vjq.read.push(m, key), z)
+                },
+              )
+            }
+          };
+          if m.error != 0 {
+            vjq.more.ok(vjq.read.cut_stack(m, base), 0)
+          } else {
+            vjq.read.pack(m, base, t == 6)
+          }
+        }
+      },
+      // `a | b`: what `b` leads to in what `a` leads to.
+      _ => vjq.eval.modify(g, src, m, node, e, v, k),
+    }
+  }
+
+  proc vjq.eval.modify(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, f: i64
+  ) -> vjq.value.Made {
+    let n = vjq.eval.top(m);
+    match vjq.filter.node(g.nodes, i) {
+      same => vjq.eval.updated(g, src, m, f, x),
+      at(of, by) => if vjq.filter.is_single(g.single, by) {
+        let made(m, key) = vjq.eval.one(g, src, m, by, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          let m = vjq.eval.frame(m, 42, f, 0, 0, 0, 0, key, 0);
+          let made(m, r) = vjq.eval.modify(g, src, m, of, e, x, n);
+          vjq.more.ok(vjq.eval.cut(m, n), r)
+        }
+      } else {
+        vjq.eval.by_ways(g, src, m, i, e, x, f)
+      },
+      each(of) => {
+        let m = vjq.eval.frame(m, 43, f, 0, 0, 0, 0, 0, 0);
+        let made(m, r) = vjq.eval.modify(g, src, m, of, e, x, n);
+        vjq.more.ok(vjq.eval.cut(m, n), r)
+      },
+      pipe(a, b) => {
+        let m = vjq.eval.frame(m, 45, f, b, e, 0, 0, 0, 0);
+        let made(m, r) = vjq.eval.modify(g, src, m, a, e, x, n);
+        vjq.more.ok(vjq.eval.cut(m, n), r)
+      },
+      flow(op, a, _, _) => if op == 1 {
+        vjq.more.ok(m, x)
+      } else if op == 4 && vjq.filter.is_single(g.single, a) {
+        let made(m, t) = vjq.eval.one(g, src, m, a, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else if vjq.value.truth(t) {
+          vjq.eval.updated(g, src, m, f, x)
+        } else {
+          vjq.more.ok(m, x)
+        }
+      } else {
+        vjq.eval.by_ways(g, src, m, i, e, x, f)
+      },
+      choose(c, a, b) => if vjq.filter.is_single(g.single, c) {
+        let made(m, t) = vjq.eval.one(g, src, m, c, e, x);
+        if m.error != 0 {
+          vjq.more.ok(m, 0)
+        } else {
+          vjq.eval.modify(g, src, m, if vjq.value.truth(t) { a } else { b }, e, x, f)
+        }
+      } else {
+        vjq.eval.by_ways(g, src, m, i, e, x, f)
+      },
+      call(up, args) => {
+        let at = vjq.eval.up(m, e, up);
+        let node = vjq.eval.at(m, at + 1);
+        let names = vjq.eval.at(m, at + 2);
+        if 0 <= names {
+          vjq.eval.modify(g, src, m, node, names, x, f)
+        } else {
+          vjq.eval.by_ways(g, src, m, i, e, x, f)
+        }
+      },
+      _ => vjq.eval.by_ways(g, src, m, i, e, x, f),
+    }
+  }
+
+  // The same for any filter: first all ways, then each one by itself. What is deleted is deleted at the end.
+  proc vjq.eval.by_ways(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, i: i64, e: i64, x: i64, f: i64
+  ) -> vjq.value.Made {
+    let n = vjq.eval.top(m);
+    let base = vjq.run.height(m);
+    let m = vjq.eval.stream(g, src, vjq.eval.frame(m, 46, 0, 0, 0, 0, 0, 0, 0), i, e, x, 2, n);
+    let m = vjq.eval.cut(m, n);
+    let end = vjq.run.height(m);
+    let made(m, r) = loop (i: i64 = base, y: vjq.value.Made = vjq.more.ok(m, x)) -> vjq.value.Made {
+      let made(m, x) = y;
+      if end <= i || m.error != 0 {
+        break(vjq.more.ok(m, x))
+      } else {
+        let path = vjq.run.get(m, i);
+        let made(m, old) = vjq.more.get(src, m, x, path);
+        if m.error != 0 {
+          break(vjq.more.ok(m, 0))
+        } else {
+          let hits = m.run.hits;
+          let made(m, z) = vjq.eval.updated(g, src, m, f, old);
+          if m.error != 0 {
+            break(vjq.more.ok(m, 0))
+          } else if m.run.hits == hits {
+            continue(i + 1, vjq.more.ok(m, x))
+          } else if z == vjq.eval.gone() {
+            continue(i + 1, vjq.more.ok(vjq.read.push(m, path), x))
+          } else {
+            continue(i + 1, vjq.more.set(src, m, x, path, 0, z))
+          }
+        }
+      }
+    };
+    if m.error != 0 || vjq.run.height(m) == end {
+      vjq.more.ok(vjq.read.cut_stack(m, base), r)
+    } else {
+      let made(m, r) = vjq.more.delete_all(src, m, r, end);
+      vjq.more.ok(vjq.read.cut_stack(m, base), r)
+    }
+  }
+
+  // ----- Replacing -----
+
+  // `sub`: for each match an object of its named groups goes to the filter, whose results are put in its place. With more than one result,
+  // the first ones of all matches make the first text, and so on.
+  proc vjq.eval.replace(
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, node: i64, e: i64, x: i64, q: i64,
+    re: i64, flags: i64, k: i64
+  ) -> vjq.value.Memory {
+    let by = match vjq.filter.node(g.nodes, node) {
+      flow(_, _, by, _) => by,
+      _ => 0,
+    };
+    let made(m, all) = vjq.more.match_all(src, m, x, re, flags, false);
+    if m.error != 0 {
+      m
+    } else {
+      let count = vjq.run.size(m, all);
+      let base = vjq.run.height(m);
+      // For each match an array of what goes in its place.
+      let made(m, name) = vjq.value.of_text(m, "name");
+      let made(m, string) = vjq.value.of_text(m, "string");
+      let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if count <= i || m.error != 0 {
+          break(m)
+        } else {
+          let made(m, groups) = vjq.run.under(src, m, vjq.run.element(m, all, i), "captures");
+          let from = vjq.run.height(m);
+          let l = vjq.run.size(m, groups);
+          let m = loop (j: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+            if l <= j {
+              break(m)
+            } else {
+              let c = vjq.run.element(m, groups, j);
+              let made(m, key) = vjq.run.index(src, m, c, name);
+              let made(m, y) = vjq.run.index(src, m, c, string);
+              continue(
+                j + 1,
+                if key == vjq.value.null() { m } else { vjq.read.push(vjq.read.push(m, key), y) }
+              )
+            }
+          };
+          let made(m, named) = vjq.read.pack(vjq.read.unique(src, m, from), from, true);
+          let made(m, r) = vjq.eval.list(g, src, m, by, e, named);
+          continue(i + 1, vjq.read.push(m, r))
+        }
+      };
+      let most = loop (i: i64 = 0, most: i64 = 0) -> i64 {
+        if count <= i || m.error != 0 {
+          break(most)
+        } else {
+          let l = vjq.run.size(m, vjq.run.get(m, base + i));
+          continue(i + 1, if most < l { l } else { most })
+        }
+      };
+      if m.error != 0 {
+        vjq.read.cut_stack(m, base)
+      } else if most == 0 {
+        vjq.eval.resume(g, src, vjq.read.cut_stack(m, base), k, x, q)
+      } else {
+        let made(m, rows) = vjq.read.pack(m, base, false);
+        let s = vjq.more.text(src, m, x);
+        let m = loop (r: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+          if most <= r || m.error != 0 {
+            break(m)
+          } else {
+            let made(m, t) = vjq.eval.replaced(src, m, s, all, rows, r);
+            continue(r + 1, if m.error != 0 { m } else { vjq.eval.resume(g, src, m, k, t, q) })
+          }
+        };
+        Str.drop(s);
+        m
+      }
+    }
+  }
+
+  // `s` with the result number `r` for each match.
+  proc vjq.eval.replaced(
+    ref src: Str, m: vjq.value.Memory, ref s: Str, all: i64, rows: i64, r: i64
+  ) -> vjq.value.Made {
+    let count = vjq.run.size(m, all);
+    // `at` and `n`: a place in the text and the characters before it.
+    loop (
+      i: i64 = 0, at: i64 = 0, out: Str = "", m: vjq.value.Memory = m, n: i64 = 0
+    ) -> vjq.value.Made {
+      if count <= i {
+        break(vjq.value.of_text(m, text.append_range(out, s, at, Str.len(s))))
+      } else {
+        let row = vjq.run.element(m, rows, i);
+        let match_ = vjq.run.element(m, all, i);
+        // The members of a match stand in the order in which they were made.
+        let offset = vjq.value.rest(vjq.run.element(m, match_, 1));
+        let length = vjq.value.rest(vjq.run.element(m, match_, 3));
+        let from = if 0 <= at {
+          vjq.run.after_characters(s, at, Str.len(s), offset - n)
+        } else {
+          0
+        };
+        let to = if 0 <= from { vjq.run.after_characters(s, from, Str.len(s), length) } else { 0 };
+        if vjq.run.size(m, row) <= r {
+          continue(i + 1, to, out, m, offset + length)
+        } else {
+          let y = vjq.run.element(m, row, r);
+          let out = text.append_range(out, s, at, from);
+          if vjq.value.is_string(y) {
+            let t = vjq.more.text(src, m, y);
+            continue(i + 1, to, json.push_all(out, t), m, offset + length)
+          } else {
+            let made(m, before) = vjq.value.of_text(m, out);
+            break(vjq.more.ok(vjq.run.fail_two(src, m, before, y, " cannot be added"), 0))
+          }
+        }
+      }
+    }
+  }
+}

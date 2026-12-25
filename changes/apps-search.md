@@ -4,6 +4,8 @@
   characters and bytes and prints what GNU `wc` prints. `vgrep` and `vjq` were in `examples/tools`.
 - **`vgrep`** reads `.gitignore`, `.ignore` and `.rgignore` as ripgrep does, and has types and globs, context, colours, `--json`, `-r`, `-o`, `-w`, `-x`,
   `-m`, `--vimgrep`, `--stats` and some 40 options more. A file of 8 MB or more is searched on several processors.
+- **`vjq`** knows the language of jq: `def`, `reduce`, `foreach`, `label`, `try`, `?//`, paths and updates, regular expressions, dates, formats, and
+  the options of jq except `--stream` and `--seq`. On 30 MB of records it takes between 3 and 23 percent of the time of jq 1.7.1.
 - **A release** has an archive with all tools for each system that Vow makes native programs for, and `install.sh --tools` installs them with `vow`.
 
 ### Library

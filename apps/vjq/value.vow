@@ -3,28 +3,127 @@
 // The low four bits of a value say what it is; the rest is where it stands. A string or a number that was read is a place
 // in the text that was read. What was computed stands in a memory that only grows, and is cut off when it is not needed any more.
 import "std/float.vow";
+import "std/io.vow";
 import "std/json.vow";
+import "std/regex.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
+// An expression, with its flags in front.
+type vjq.value.Compiled : Own { compiled(text: Str, r: regex.Regex) }
+
+// Where the results go: they are kept, or written now and then.
+type vjq.value.Sink : Own { keep, write(h: io.Handle) }
+
+// `status`: that of the last value. `feeds`: how many line feeds there are before `counted`. `lost`: why it cannot be written any more, or 0.
+// `halted`: the program is to end now.
+type vjq.value.Out : Own {
+  out(
+    text: Str, errors: Str, sink: vjq.value.Sink, status: i64, feeds: i64, counted: i64, lost: i64,
+    halted: Bool
+  ),
+}
+
+// A file, and the place in the text where it begins.
+type vjq.value.File : Own { file(name: Str, from: i64) }
+
+// `frames`: see eval.vow. `past`: the lowest level of the `try`s that an error did not come from, but went through. `level`: how
+// many `try`s are open. `kept`: how many of those that wait for results keep them, so that no memory can be given back.
+// `index`: see `vjq.run.find`. `files`: the names of what the text is made of. `raw`: its lines are values. `labels`: how many labels there were. `calls`: how many functions are open in each other. `next`: the place in the text behind
+// what was read. `regexes`: the expressions that were compiled.
+type vjq.value.Running : Own {
+  running(
+    frames: vec.Vec(i64), past: i64, level: i64, kept: i64, labels: i64, calls: i64, next: i64,
+    regexes: vec.Vec(vjq.value.Compiled), out: vjq.value.Out, files: vec.Vec(vjq.value.File),
+    raw: Bool, index: vec.Vec(i64),
+    // How often the end of a path was reached by the change that is going on.
+    hits: i64,
+  ),
+}
+
 // `pool`: text that was made. `tape`: arrays as their length and their elements, objects as the number of their members, each a
-// name and a value, and floats as their bits. `stack`: the results of filters that are running. `error`: a string, or 0.
+// name and a value, and floats as their bits. `stack`: values that are being put together. `error`: 0, or what went wrong, a value:
+// see `vjq.value.fault`. `run`: what running filters keep.
 type vjq.value.Memory : Own {
-  memory(pool: Str, tape: vec.Vec(i64), stack: vec.Vec(i64), error: i64),
+  memory(pool: Str, tape: vec.Vec(i64), stack: vec.Vec(i64), error: i64, run: vjq.value.Running),
+}
+
+fn vjq.value.new_out(sink: vjq.value.Sink) -> vjq.value.Out {
+  vjq.value.Out.out("", "", sink, 0, 0, 0, 0, false)
+}
+
+proc vjq.value.free_out(o: vjq.value.Out) {
+  let out(s, errors, sink, _, _, _, _, _) = o;
+  Str.drop(s);
+  Str.drop(errors);
+  match sink {
+    keep => Unit.unit,
+    write(h) => {
+      io.close(h);
+    },
+  }
+}
+
+fn vjq.value.free_compiled(c: vjq.value.Compiled) -> Unit {
+  let compiled(s, r) = c;
+  let _ = Str.drop(s);
+  regex.free(r)
 }
 
 // A memory, and a value in it.
 type vjq.value.Made : Own { made(m: vjq.value.Memory, v: i64) }
 
-fn vjq.value.new(pool: Str) -> vjq.value.Memory {
-  vjq.value.Memory.memory(pool, vec.new(), vec.new(), 0)
+fn vjq.value.free_files(v: vec.Vec(vjq.value.File)) -> Unit {
+  vec.free_all(v, fn(f) => {
+    let file(name, _) = f;
+    Str.drop(name)
+  })
 }
 
-fn vjq.value.free(m: vjq.value.Memory) -> Unit {
-  let memory(pool, tape, stack, _) = m;
+// The number of the file that the byte at `at` is in.
+fn vjq.value.file_at(ref files: vec.Vec(vjq.value.File), at: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(files) - i {
+  if i < vec.len(files) - 1 && files[i + 1].from <= at {
+    vjq.value.file_at(files, at, i + 1)
+  } else {
+    i
+  }
+}
+
+fn vjq.value.file_from(ref files: vec.Vec(vjq.value.File), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(files) { files[i].from } else { 0 }
+}
+
+fn vjq.value.file_name(ref files: vec.Vec(vjq.value.File), i: i64) -> Str {
+  if 0 <= i && i < vec.len(files) { Str.clone(files[i].name) } else { "" }
+}
+
+// A level above all others.
+fn vjq.value.nowhere() -> i64 { 1000000000000 }
+
+fn vjq.value.new(
+  pool: Str, tape: vec.Vec(i64), out: vjq.value.Out, files: vec.Vec(vjq.value.File)
+) -> vjq.value.Memory {
+  vjq.value.Memory.memory(
+    pool, tape, vec.new(), 0,
+    vjq.value.Running.running(
+      vec.new(), vjq.value.nowhere(), 0, 0, 0, 0, 0, vec.new(vjq.value.Compiled), out, files, false,
+      vec.new(i64), 0
+    ),
+  )
+}
+
+fn vjq.value.free(m: vjq.value.Memory) -> vjq.value.Out {
+  let memory(pool, tape, stack, _, run) = m;
   let _ = Str.drop(pool);
   let _ = vec.drop(tape);
-  vec.drop(stack)
+  let _ = vec.drop(stack);
+  let running(frames, _, _, _, _, _, _, regexes, out, files, _, index, _) = run;
+  let _ = vec.drop(index);
+  let _ = vjq.value.free_files(files);
+  let _ = vec.drop(frames);
+  let _ = vec.free_all(regexes, vjq.value.free_compiled);
+  out
 }
 
 // ----- What a value is -----
@@ -59,6 +158,14 @@ fn vjq.value.array() -> i64 { 11 }
 
 fn vjq.value.object() -> i64 { 12 }
 
+// An array with 16777216 elements or more, whose length stands before them on the tape.
+fn vjq.value.long_array() -> i64 { 13 }
+
+// What an error can be besides a value: null, which is 0, and `break` out of a label.
+fn vjq.value.null_error() -> i64 { 14 }
+
+fn vjq.value.leave() -> i64 { 15 }
+
 fn vjq.value.tag(v: i64) -> i64 { i64.and(v, 15) }
 
 fn vjq.value.rest(v: i64) -> i64 { i64.shr_s(v, 4) }
@@ -82,7 +189,7 @@ fn vjq.value.is_string(v: i64) -> Bool {
 // The place in the order of all values: null, false, true, numbers, strings, arrays, objects.
 fn vjq.value.kind(v: i64) -> i64 {
   let t = vjq.value.tag(v);
-  if t < 4 { t } else if t < 7 { 3 } else if t < 11 { 4 } else if t == 11 { 5 } else { 6 }
+  if t < 4 { t } else if t < 7 { 3 } else if t < 11 { 4 } else if t == 12 { 6 } else { 5 }
 }
 
 fn vjq.value.kind_name(v: i64) -> Str {
@@ -122,9 +229,33 @@ fn vjq.value.span(ref m: vjq.value.Memory, v: i64) -> vjq.value.Span {
   }
 }
 
+// How many elements or members an array or an object has.
+fn vjq.value.size(ref m: vjq.value.Memory, v: i64) -> i64 {
+  if vjq.value.tag(v) == vjq.value.array() {
+    i64.and(vjq.value.rest(v), 16777215)
+  } else {
+    vjq.value.on_tape(m, vjq.value.rest(v))
+  }
+}
+
+// Where the first of them stands on the tape.
+fn vjq.value.place(v: i64) -> i64 {
+  if vjq.value.tag(v) == vjq.value.array() {
+    i64.shr_s(vjq.value.rest(v), 24)
+  } else {
+    vjq.value.rest(v) + 1
+  }
+}
+
 fn vjq.value.push_tape(m: vjq.value.Memory, x: i64) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
-  vjq.value.Memory.memory(pool, vec.push(tape, x), stack, error)
+  let memory(pool, tape, stack, error, run) = m;
+  vjq.value.Memory.memory(pool, vec.push(tape, x), stack, error, run)
+}
+
+fn vjq.value.set_tape(m: vjq.value.Memory, i: i64, x: i64) -> vjq.value.Memory {
+  let memory(pool, tape, stack, error, run) = m;
+  let tape = if 0 <= i && i < vec.len(tape) { vec.set(tape, i, x) } else { tape };
+  vjq.value.Memory.memory(pool, tape, stack, error, run)
 }
 
 fn vjq.value.tape_size(ref m: vjq.value.Memory) -> i64 { vec.len(m.tape) }
@@ -152,13 +283,13 @@ fn vjq.value.string_from(m: vjq.value.Memory, from: i64) -> vjq.value.Made {
 fn vjq.value.pool_size(ref m: vjq.value.Memory) -> i64 { Str.len(m.pool) }
 
 fn vjq.value.write(m: vjq.value.Memory, s: Str) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
-  vjq.value.Memory.memory(json.push_all(pool, s), tape, stack, error)
+  let memory(pool, tape, stack, error, run) = m;
+  vjq.value.Memory.memory(json.push_all(pool, s), tape, stack, error, run)
 }
 
 fn vjq.value.write_byte(m: vjq.value.Memory, b: i64) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
-  vjq.value.Memory.memory(text.push_byte(pool, b), tape, stack, error)
+  let memory(pool, tape, stack, error, run) = m;
+  vjq.value.Memory.memory(text.push_byte(pool, b), tape, stack, error, run)
 }
 
 fn vjq.value.of_text(m: vjq.value.Memory, s: Str) -> vjq.value.Made {
@@ -187,13 +318,13 @@ fn vjq.value.again(pool: Str, i: i64, to: i64) -> Str where 0 <= i decreases to 
 
 // Appends the text at `p` to the pool.
 fn vjq.value.write_span(m: vjq.value.Memory, ref src: Str, p: vjq.value.Span) -> vjq.value.Memory {
-  let memory(pool, tape, stack, error) = m;
+  let memory(pool, tape, stack, error, run) = m;
   let pool = if p.pooled {
     if 0 <= p.from { vjq.value.again(pool, p.from, p.to) } else { pool }
   } else {
     text.append_range(pool, src, p.from, p.to)
   };
-  vjq.value.Memory.memory(pool, tape, stack, error)
+  vjq.value.Memory.memory(pool, tape, stack, error, run)
 }
 
 fn vjq.value.compare_ranges(ref a: Str, p: vjq.value.Span, ref b: Str, q: vjq.value.Span) -> i64 {
@@ -583,17 +714,28 @@ fn vjq.value.push_spaces(out: Str, n: i64) -> Str decreases n {
   }
 }
 
-// Begins a line at a depth, or nothing if `lines` is false.
-fn vjq.value.push_line(out: Str, lines: Bool, depth: i64) -> Str {
-  if lines { vjq.value.push_spaces(Str.push(out, 10), 2 * depth) } else { out }
+// Eight spaces for each level mean one tab.
+fn vjq.value.push_tabs(out: Str, n: i64) -> Str decreases n {
+  if 0 < n { vjq.value.push_tabs(Str.push(out, 9), n - 1) } else { out }
+}
+
+// Begins a line at a depth, with `indent` spaces for each level, or nothing if that is 0.
+fn vjq.value.push_line(out: Str, indent: i64, depth: i64) -> Str {
+  if indent == 0 {
+    out
+  } else if indent == 8 {
+    vjq.value.push_tabs(Str.push(out, 10), depth)
+  } else {
+    vjq.value.push_spaces(Str.push(out, 10), indent * depth)
+  }
 }
 
 type vjq.value.Closed : Own {
   closed(out: Str, above: vec.Vec(i64), at: i64, end: i64, names: Bool),
 }
 
-// Appends `v`; with `lines`, every element and member on a line of its own.
-proc vjq.value.push(out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, lines: Bool) -> Str {
+// Appends `v`; if `indent` is not 0, every element and member on a line of its own.
+proc vjq.value.push(out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, indent: i64) -> Str {
   if vjq.value.tag(v) < vjq.value.array() {
     vjq.value.push_scalar(out, src, m, v)
   } else {
@@ -605,15 +747,15 @@ proc vjq.value.push(out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, lin
     ) -> Str {
       // `v` is to print, behind what belongs to the innermost one.
       let t = vjq.value.tag(v);
-      let r = vjq.value.rest(v);
-      let n = if t < vjq.value.array() { 0 } else { vjq.value.on_tape(m, r) };
+      let r = vjq.value.place(v);
+      let n = if t < vjq.value.array() { 0 } else { vjq.value.size(m, v) };
       let open = 0 < n;
       let out = if t < vjq.value.array() {
         vjq.value.push_scalar(out, src, m, v)
       } else if open {
-        Str.push(out, if t == vjq.value.array() { '[' } else { '{' })
+        Str.push(out, if t == vjq.value.object() { '{' } else { '[' })
       } else {
-        json.push_all(out, if t == vjq.value.array() { "[]" } else { "{}" })
+        json.push_all(out, if t == vjq.value.object() { "{}" } else { "[]" })
       };
       let above = if open {
         vec.push(vec.push(above, 2 * at + (if names { 1 } else { 0 })), end)
@@ -621,8 +763,8 @@ proc vjq.value.push(out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, lin
         above
       };
       let names = if open { t == vjq.value.object() } else { names };
-      let at = if open { r + 1 } else { at };
-      let end = if open { r + 1 + (if names { 2 * n } else { n }) } else { end };
+      let at = if open { r } else { at };
+      let end = if open { r + (if names { 2 * n } else { n }) } else { end };
       // Closes all that has nothing more.
       let closed(out, above, at, end, names) = loop (
         out: Str = out, above: vec.Vec(i64) = above, at: i64 = at, end: i64 = end,
@@ -633,12 +775,12 @@ proc vjq.value.push(out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, lin
           let out = if depth == 0 {
             out
           } else {
-            vjq.value.push_line(if first { out } else { Str.push(out, ',') }, lines, depth)
+            vjq.value.push_line(if first { out } else { Str.push(out, ',') }, indent, depth)
           };
           break(vjq.value.Closed.closed(out, above, at, end, names))
         } else {
           let out = Str.push(
-            vjq.value.push_line(out, lines, depth - 1), if names { '}' } else { ']' }
+            vjq.value.push_line(out, indent, depth - 1), if names { '}' } else { ']' }
           );
           if 0 < vec.len(above) {
             let taken(above, end) = vec.pop(above);
@@ -658,7 +800,7 @@ proc vjq.value.push(out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, lin
         break(out)
       } else if names {
         let out = Str.push(vjq.value.push_scalar(out, src, m, vjq.value.on_tape(m, at)), ':');
-        let out = if lines { Str.push(out, ' ') } else { out };
+        let out = if indent != 0 { Str.push(out, ' ') } else { out };
         let next = vjq.value.on_tape(m, at + 1);
         continue(out, above, next, at + 2, end, names)
       } else {

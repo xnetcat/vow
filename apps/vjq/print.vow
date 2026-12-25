@@ -1,0 +1,248 @@
+// Reads the values one after the other, and writes the results in each of the forms that `jq` has for them.
+import "more.vow";
+import "std/search.vow";
+
+// ----- Reading -----
+
+fn vjq.print.column(ref s: Str, at: i64, n: i64) -> i64 decreases at {
+  if 0 < at && at <= Str.len(s) && s[at - 1] != 10 { vjq.print.column(s, at - 1, n + 1) } else { n }
+}
+
+// The place of a byte as people count, behind what is wrong there.
+fn vjq.print.placed(why: Str, ref src: Str, at: i64) -> Str {
+  let line = 1 + search.count(src, 10, 0, at);
+  let column = vjq.print.column(src, at, 1);
+  let s = std.push_i64(json.push_all(json.push_all("this is not JSON: ", why), ", at line "), line);
+  std.push_i64(json.push_all(s, ", column "), column)
+}
+
+// The value that begins at `at`: a line, if the text is not JSON.
+proc vjq.print.next(ref src: Str, m: vjq.value.Memory, at: i64) -> vjq.read.Step {
+  if m.run.raw {
+    let end = match text.find_byte(src, 10, at) {
+      some(k) => k,
+      none => Str.len(src),
+    };
+    let made(m, v) = vjq.value.of_text(m, vjq.more.clean(text.slice(src, at, end)));
+    vjq.read.Step.step(m, v, end + 1, 0)
+  } else {
+    let base = vjq.run.height(m);
+    let step(m, v, end, wrong) = vjq.read.value(src, m, at);
+    vjq.read.Step.step(vjq.read.cut_stack(m, base), v, end, wrong)
+  }
+}
+
+// ----- Output -----
+
+// Writes what is there, if it goes anywhere.
+proc vjq.print.flush(o: vjq.value.Out) -> vjq.value.Out {
+  let out(s, errors, sink, status, feeds, counted, lost, halted) = o;
+  match sink {
+    keep => vjq.value.Out.out(s, errors, vjq.value.Sink.keep, status, feeds, counted, lost, halted),
+    write(h) => {
+      let lost = if lost != 0 || Str.len(s) == 0 {
+        lost
+      } else {
+        match io.write_all(h, s) {
+          ok => 0,
+          error(code) => code,
+        }
+      };
+      if 0 < Str.len(errors) { io.eprint_str(errors) }
+      vjq.value.Out.out(
+        text.clear(s), text.clear(errors), vjq.value.Sink.write(h), status, feeds, counted, lost,
+        halted
+      )
+    },
+  }
+}
+
+// `v` with the members of every object in the order of their names.
+proc vjq.print.sorted(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
+  let t = vjq.value.kind(v);
+  if t < 5 {
+    vjq.value.Made.made(m, v)
+  } else {
+    let n = vjq.run.size(m, v);
+    let base = vjq.run.height(m);
+    let at = vjq.value.place(v);
+    let names = if t == 5 {
+      vec.new(i64)
+    } else {
+      vjq.run.names_of(m, v, at, vec.with_capacity(n), n)
+    };
+    let order = if t == 5 { vec.new(i64) } else { vjq.run.order(src, m, names) };
+    let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+      if n <= i {
+        break(m)
+      } else if t == 5 {
+        let x = vjq.value.on_tape(m, at + i);
+        let made(m, y) = vjq.print.sorted(src, m, x);
+        continue(i + 1, vjq.read.push(m, y))
+      } else {
+        let k = vjq.read.stacked(order, i);
+        let x = vjq.value.on_tape(m, at + 2 * k + 1);
+        let made(m, y) = vjq.print.sorted(src, m, x);
+        continue(i + 1, vjq.read.push(vjq.read.push(m, vjq.read.stacked(names, k)), y))
+      }
+    };
+    vec.drop(names);
+    vec.drop(order);
+    vjq.read.pack(m, base, t == 6)
+  }
+}
+
+fn vjq.print.hex(out: Str, n: i64, left: i64) -> Str decreases left {
+  if 0 < left {
+    let d = i64.and(i64.shr_u(n, 4 * (left - 1)), 15);
+    vjq.print.hex(Str.push(out, if d < 10 { '0' + d } else { 87 + d }), n, left - 1)
+  } else {
+    out
+  }
+}
+
+fn vjq.print.unit(out: Str, n: i64) -> Str { vjq.print.hex(json.push_all(out, "\\u"), n, 4) }
+
+fn vjq.print.tail(ref s: Str, i: i64) -> i64 { i64.and(text.byte_at(s, i), 63) }
+
+// Appends `s` with `\u` and four digits, or twice that, for what is not ASCII.
+proc vjq.print.ascii(out: Str, ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = out) -> Str {
+    let b = text.byte_at(s, i);
+    if i < 0 || Str.len(s) <= i {
+      break(out)
+    } else if b < 128 {
+      continue(i + 1, Str.push(out, b))
+    } else if b < 224 {
+      continue(i + 2, vjq.print.unit(out, 64 * i64.and(b, 31) + vjq.print.tail(s, i + 1)))
+    } else if b < 240 {
+      continue(
+        i + 3,
+        vjq.print.unit(
+          out, 4096 * i64.and(b, 15) + 64 * vjq.print.tail(s, i + 1) + vjq.print.tail(s, i + 2)
+        ),
+      )
+    } else {
+      let c = 262144 * i64.and(b, 7) + 4096 * vjq.print.tail(s, i + 1)
+        + 64 * vjq.print.tail(s, i + 2) + vjq.print.tail(s, i + 3) - 65536;
+      continue(
+        i + 4,
+        vjq.print.unit(vjq.print.unit(out, 55296 + i64.shr_s(c, 10)), 56320 + i64.and(c, 1023))
+      )
+    }
+  }
+}
+
+// Sets the colour of what follows, as SGR has it.
+fn vjq.print.colour(out: Str, code: Str) -> Str {
+  Str.push(json.push_all(json.push_all(out, "\x1b["), code), 'm')
+}
+
+fn vjq.print.plain(out: Str) -> Str { vjq.print.colour(out, "0") }
+
+// Appends `v` in the colours of `jq`.
+proc vjq.print.coloured(
+  out: Str, ref src: Str, ref m: vjq.value.Memory, v: i64, indent: i64, depth: i64
+) -> Str {
+  let t = vjq.value.kind(v);
+  if t < 5 {
+    let out = vjq.print.colour(out, if t == 0 { "0;90" } else if t == 4 { "0;32" } else { "0;39" });
+    vjq.print.plain(vjq.value.push_scalar(out, src, m, v))
+  } else {
+    let n = vjq.run.size(m, v);
+    let at = vjq.value.place(v);
+    let out = Str.push(vjq.print.colour(out, "1;39"), if t == 5 { '[' } else { '{' });
+    let out = if n == 0 {
+      out
+    } else {
+      let out = loop (i: i64 = 0, out: Str = out) -> Str {
+        if n <= i {
+          break(out)
+        } else {
+          let out = if i == 0 { out } else { Str.push(vjq.print.colour(out, "1;39"), ',') };
+          let out = vjq.value.push_line(out, indent, depth + 1);
+          if t == 5 {
+            continue(
+              i + 1,
+              vjq.print.coloured(out, src, m, vjq.value.on_tape(m, at + i), indent, depth + 1)
+            )
+          } else {
+            let out = vjq.print.colour(vjq.print.plain(out), "1;34");
+            let out = vjq.value.push_scalar(out, src, m, vjq.value.on_tape(m, at + 2 * i));
+            let out = Str.push(vjq.print.colour(vjq.print.plain(out), "1;39"), ':');
+            let out = vjq.print.plain(if indent == 0 { out } else { Str.push(out, ' ') });
+            continue(
+              i + 1,
+              vjq.print.coloured(
+                out, src, m, vjq.value.on_tape(m, at + 2 * i + 1), indent, depth + 1
+              ),
+            )
+          }
+        }
+      };
+      vjq.print.colour(vjq.value.push_line(vjq.print.colour(out, "1;39"), indent, depth), "1;39")
+    };
+    vjq.print.plain(Str.push(out, if t == 5 { ']' } else { '}' }))
+  }
+}
+
+// Writes a result. `end`: the byte behind it, or -1. `raw`: a string is written as it is. `style`: 1 for names in their order, 2 for ASCII,
+// 4 for colours, 8 to write at once.
+proc vjq.print.value(
+  ref src: Str, m: vjq.value.Memory, end: i64, raw: i64, indent: i64, style: i64, v: i64
+) -> vjq.value.Memory {
+  let pool = vjq.value.pool_size(m);
+  let made(m, v) = if i64.and(style, 1) == 1 {
+    vjq.print.sorted(src, m, v)
+  } else {
+    vjq.value.Made.made(m, v)
+  };
+  let memory(pool, tape, stack, error, run) = m;
+  let running(
+    frames, past, level, kept, labels, calls, next, regexes, o, files, asis, index, hits
+  ) = run;
+  let out(s, errors, sink, status, feeds, counted, lost, halted) = o;
+  let m = vjq.value.Memory.memory(
+    pool, tape, stack, error,
+    vjq.value.Running.running(
+      frames, past, level, kept, labels, calls, next, regexes,
+      vjq.value.new_out(vjq.value.Sink.keep), files, asis, index, hits
+    ),
+  );
+  let string = raw != 0 && vjq.value.is_string(v);
+  let s = if string && i64.and(style, 2) == 0 {
+    vjq.value.push_span(s, src, m, vjq.value.span(m, v))
+  } else if i64.and(style, 6) == 0 {
+    vjq.value.push(s, src, m, v, indent)
+  } else {
+    let t = if i64.and(style, 4) != 0 && !string {
+      vjq.print.coloured("", src, m, v, indent, 0)
+    } else {
+      vjq.value.push("", src, m, v, indent)
+    };
+    if i64.and(style, 2) != 0 {
+      let s = vjq.print.ascii(s, t);
+      Str.drop(t);
+      s
+    } else {
+      json.push_all(s, t)
+    }
+  };
+  let s = if end < 0 || 255 < end { s } else { Str.push(s, end) };
+  let full = 65536 < Str.len(s) || i64.and(style, 8) != 0;
+  let o = vjq.value.Out.out(s, errors, sink, status, feeds, counted, lost, halted);
+  let o = if full { vjq.print.flush(o) } else { o };
+  // Nobody reads it any more.
+  let lost = o.lost;
+  let memory(pool, tape, stack, error, run) = m;
+  let running(
+    frames, past, level, kept, labels, calls, next, regexes, none, files, asis, index, hits
+  ) = run;
+  vjq.value.free_out(none);
+  vjq.value.Memory.memory(
+    pool, tape, stack, if lost != 0 { vjq.value.of(vjq.value.leave(), 0) } else { error },
+    vjq.value.Running.running(
+      frames, past, level, kept, labels, calls, next, regexes, o, files, asis, index, hits
+    ),
+  )
+}
