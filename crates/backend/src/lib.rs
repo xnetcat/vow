@@ -121,7 +121,7 @@ use vow_ir::Program;
 
 pub use stack::StackUse;
 
-pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
+pub use interp::{interpret, Exit, HostCall, Interpreter, Run, ValidProgram, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
 pub use library::{Kind, Library};
 pub use world::{Connection, Event, World};
 
