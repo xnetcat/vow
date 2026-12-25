@@ -63,6 +63,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `library/` | a library with callers in C, Rust, Python and Swift (`vow build --emit`, [`docs/FFI.md`](../docs/FFI.md#calling-vow-from-c)) |
 | `cocoa/` | a window of macOS with a button that calls a proc, through the messages of Objective-C |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
+| `todo.vow` | a list in a file, with a type as its command line (`std/cli.vow`): commands with options and arguments, choices, a condition, a variable of the environment, help and completions |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
 | `pages.vow` | a small site from Markdown files with `std/md.vow`: links between the files, a table of contents, headings that link to themselves |
 | `toml2json.vow` | a TOML file as JSON with `std/toml.vow` and `std/json.vow`: walking through a tree of values, errors with their place |
@@ -75,7 +76,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
 `net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
-`times.vow`, which `stdlib.rs` runs with arguments, or
+`times.vow` and `todo.vow`, which `stdlib.rs` runs with arguments, or
 `workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 
 ```sh

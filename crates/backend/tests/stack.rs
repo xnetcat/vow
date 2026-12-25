@@ -92,10 +92,15 @@ fn emit(p: &Program, nested: Vec<u64>, optimize: bool, target: Target) -> (Vec<u
 
 /// With a stack of so many KiB as the usual one.
 fn run(bytes: &[u8], stack: u64) -> Output {
+    run_within(bytes, &format!("ulimit -s {stack}"))
+}
+
+/// With these limits of the shell.
+fn run_within(bytes: &[u8], limits: &str) -> Output {
     let path = scratch_path("stack", "elf");
     std::fs::write(&path, bytes).expect("write");
     std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).expect("chmod");
-    let script = format!("ulimit -c 0; ulimit -s {stack} && exec '{}'", path.display());
+    let script = format!("ulimit -c 0; {limits} && exec '{}'", path.display());
     let out = loop {
         let out = Command::new("sh").arg("-c").arg(&script).output().expect("run");
         // Another test's fork may still have the file open for writing.
@@ -128,6 +133,21 @@ fn a_recursion_with_a_bound_has_the_stack_it_needs() {
     }
 }
 
+/// Nobody gets less than what was promised. The stated depth needs far more than the program then uses.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_stack_that_there_is_no_room_for_is_named() {
+    let (p, f) = in_threads(100);
+    let (bytes, need) = emit(&p, nested(&p, f, 50 * DEEP), true, host());
+    let size = need.threads.flatten().expect("a bound").next_multiple_of(16 << 10);
+    assert!(size > 300 << 20, "{size}");
+    let out = run_within(&bytes, "ulimit -s 1024; ulimit -v 200000");
+    let says = format!("cannot start a thread with a stack of {size} bytes\n");
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr)), (Some(134), says.into()));
+    let out = run(&bytes, 1024);
+    assert_eq!((out.status.code(), out.stdout), (Some(0), format!("{}\n", 2 * result(100)).into_bytes()));
+}
+
 #[test]
 fn a_recursion_without_a_bound_or_with_a_wrong_one_ends_with_the_message() {
     for (name, make, _) in PLACES {
@@ -138,7 +158,11 @@ fn a_recursion_without_a_bound_or_with_a_wrong_one_ends_with_the_message() {
                 assert_eq!(need.main.max(need.threads.flatten()).is_some(), bound > 0 || name == "threads", "{name} {need:?}");
                 let out = run(&bytes, 1024);
                 assert_eq!(String::from_utf8_lossy(&out.stderr), MESSAGE, "{name} {optimize} {bound} {:?} {need:?}", out.status);
-                assert_eq!((out.status.signal(), out.stdout.len()), (Some(11), 0), "{name} {optimize} {bound}");
+                // On macOS both threads of a `Par` may overflow at once. The first one takes the handler away before it ends the
+                // program, and at that moment the system has no stack for the signal of the other: then it is SIGILL (4).
+                let two = cfg!(target_os = "macos") && name == "par" && out.status.signal() == Some(4);
+                assert!(two || out.status.signal() == Some(11), "{name} {optimize} {bound} {:?}", out.status);
+                assert_eq!(out.stdout.len(), 0, "{name} {optimize} {bound}");
             }
         }
     }
@@ -174,6 +198,82 @@ fn frames_of_all_sizes_fit() {
             let out = run(&bytes, 256);
             let want = format!("{}\n", 1 + depth * (depth - 1) / 2);
             assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{words} {optimize} {need:?}: {:?}", out.status);
+        }
+    }
+}
+
+/// `deep(n)` of [`deep`] with `print` at its end, called by a function that keeps so many words.
+fn prints_at_the_end(words: i64, thread: bool, n: i64) -> (Program, FuncId) {
+    const DONE: i64 = 65000;
+    let mut b = ProgramBuilder::new();
+    let deep = b.declare("deep", &[Ty::I64], Ty::I64);
+    b.define(deep, |fb, a| {
+        let more = prim(PrimOp::Xor, vec![call(deep, vec![sub(a[0].clone(), int(1))]), a[0].clone()]);
+        let last = fb.seq(print(int(5)), int(0));
+        if_(eq(a[0].clone(), int(0)), last, more, Ty::I64)
+    });
+    let start = b.func("start", &[], Ty::Unit, |fb, _| {
+        let kept: Vec<LocalId> = (0..words).map(|_| fb.fresh(Ty::I64)).collect();
+        let after = fb.let_(Ty::I64, call(deep, vec![int(n)]), |fb, x| {
+            let sum = kept.iter().fold(x, |s, k| add(s, Expr::Local(*k)));
+            let used = prim(PrimOp::StoreWord, vec![int(DONE - 8), sum]);
+            let done = prim(PrimOp::StoreWord, vec![int(DONE), int(1)]);
+            let wake = fb.seq(done, prim(PrimOp::Wake, vec![int(DONE), int(1)]));
+            fb.seq(used, wake)
+        });
+        kept.iter().enumerate().rev().fold(after, |body, (i, k)| Expr::Let {
+            local: *k,
+            val: Box::new(load64(int(8 * i as i64))),
+            body: Box::new(body),
+        })
+    });
+    let wait = b.declare("wait", &[], Ty::Unit);
+    b.define(wait, |fb, _| {
+        let more = fb.seq(prim(PrimOp::Wait, vec![int(DONE), int(0), int(-1)]), call(wait, vec![]));
+        if_(eq(prim(PrimOp::LoadWord, vec![int(DONE)]), int(1)), Expr::Unit, more, Ty::Unit)
+    });
+    let main = b.func("main", &[], Ty::I64, |fb, _| {
+        let first = if thread { Expr::Spawn { func: start, args: vec![] } } else { call(start, vec![]) };
+        let then = fb.seq(call(wait, vec![]), int(0));
+        fb.seq(first, then)
+    });
+    (b.finish(main), deep)
+}
+
+/// A stack is a number of whole pages, so most have room to spare. These needs are the last ones that a size has to hold, with the
+/// deepest that the runtime goes on top: `print` asks for the lock of the output.
+#[test]
+fn a_stack_that_is_just_large_enough() {
+    const PAGE: u64 = 16 << 10;
+    const DEPTH: i64 = 5000;
+    const WORDS: i64 = 40;
+    for thread in [true, false] {
+        for optimize in [true, false] {
+            let made = |words: i64, n: i64| {
+                let (p, f) = prints_at_the_end(words, thread, n);
+                let (bytes, need) = emit(&p, nested(&p, f, n + 1), optimize, host());
+                (bytes, if thread { need.threads.flatten() } else { need.main }.expect("a bound"))
+            };
+            // The depth goes near the end of a page, and the words of the first function the rest of the way.
+            let first = made(WORDS, DEPTH).1;
+            assert!(first > 64 << 10, "{first}");
+            let frame = made(WORDS, DEPTH + 1).1 - first;
+            let left = first.next_multiple_of(PAGE) - first;
+            let n = DEPTH + (left / frame) as i64;
+            let mut least = PAGE;
+            for words in (WORDS..=WORDS + (frame / 8) as i64 + 2).step_by(2) {
+                let (bytes, need) = made(words, n);
+                let spare = need.next_multiple_of(PAGE) - need;
+                least = least.min(spare);
+                let out = run(&bytes, 1024);
+                let text = format!(
+                    "{thread} {optimize} {words}: {need}, {spare} to spare: {:?} {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"5\n"[..]), "{text}");
+            }
+            assert!(least < 16, "{least}");
         }
     }
 }

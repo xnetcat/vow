@@ -1,7 +1,7 @@
 ### Added
 
 - `vow check --stack` says how much stack `main` and the other threads of a program need, with the deepest way there, and names
-  the recursion that has no bound. `--most 64K` makes more than that an error (`E2700`, `E2701`).
+  the recursion that has no bound. `--most 1M` makes more than that an error (`E2700`, `E2701`).
 
 ### Changed
 

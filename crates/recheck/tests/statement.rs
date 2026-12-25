@@ -518,6 +518,40 @@ fn every_form_that_a_statement_can_have() {
     });
 }
 
+/// The options for `derive` say nothing about the type, and hide nothing of it.
+#[test]
+fn options_are_read_past() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("type C { c(a: i64, b: Bool) where 0 < a, d } type S : Own { s(n: i64) }", false);
+        let mut texts = c.texts.clone();
+        let mut against = |text: &str| {
+            *texts.last_mut().expect("one") = text.to_string();
+            c.against(&texts)
+        };
+        let text = "type C { c(a: i64 @x.name(\"a) where\", (1), -2) @short, b: Bool @default(true),) @hidden @get(\"/{a}\", vec.Vec(C)) where 0 < a, d @x() } \
+                    @version(\"1.0\") derive (show) type S : Own { s(n: i64 @ y) } @z";
+        assert_eq!(against(text), Vec::<String>::new());
+        for (from, to) in [
+            ("b: Bool @", "b: i64 @"),
+            ("a: i64 @", "z: i64 @"),
+            ("where 0 < a", "where 1 < a"),
+            (" where 0 < a", ""),
+            (", d @x()", ""),
+            ("@short, b", "@short, more: i64, b"),
+            (": Own {", "{"),
+            ("s(n: i64 @ y)", "s(n: i64 @ y, m: i64)"),
+        ] {
+            assert!(text.contains(from), "{from}");
+            let found = against(&text.replace(from, to));
+            assert!(found.iter().any(|d| d.starts_with("E4109") || d.starts_with("E4110")), "{from} -> {to}: {found:?}");
+        }
+        // One that is not closed is not read, and never equal.
+        let found = against(&text.replace("@z", "@z(\"a\""));
+        assert!(!found.is_empty());
+    });
+}
+
 /// Whatever a file has in it, reading it ends, and nothing is taken for something else.
 #[test]
 fn strange_texts_are_unread_and_do_no_harm() {
