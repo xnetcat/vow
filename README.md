@@ -70,6 +70,7 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads |
+| [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
 | [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux on x86-64 and ARM64, macOS on ARM64, WebAssembly, a browser page; each machine builds for all |
 

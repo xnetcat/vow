@@ -173,7 +173,7 @@ fn find(globals: &Globals, function: &str, word: &Ident, vis: Vis) -> Result<u32
             let d = Diag::new(
                 codes::DERIVE_WORD,
                 word.span,
-                format!("cannot derive `{}`: it is no built-in word, and this file sees no function `{function}`", word.name),
+                format!("cannot derive `{}`: expected a built-in word or a function that this file sees, found no `{function}`", word.name),
             );
             let d = near.first().map_or(d.clone(), |n| d.note(format!("did you mean `{n}`?")));
             return Err(d.note(words_note()));

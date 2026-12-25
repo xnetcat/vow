@@ -1402,7 +1402,9 @@ impl<'g> Checker<'g> {
                 _ => Mult::Many,
             };
             let after = arm.binders.len() - mults.len() - 1 + usize::from(m.eq_name.is_some());
-            if !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX)) && self.looks_like_constructor(x, &fty, arm).is_err() {
+            // `x.id` and `x with { .. }` have an arm with the names of all fields, and a field can be called like a choice.
+            let unused = *x != f.name && !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX));
+            if unused && self.looks_like_constructor(x, &fty, arm).is_err() {
                 ctx.pop(ctx.depth() - base);
                 return Err(());
             }

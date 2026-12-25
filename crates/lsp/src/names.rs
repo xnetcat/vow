@@ -831,6 +831,8 @@ impl Scan<'_> {
         while self.depth < MAX_DEPTH {
             match self.tok() {
                 Tok::RParen | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof | Tok::Assign | Tok::FatArrow | Tok::Decreases => break,
+                // Behind the type of a field.
+                Tok::At => break,
                 Tok::RBracket | Tok::TextNext(_) | Tok::TextClose(_) => break,
                 _ if proc_type.is_some() && self.word(0, WHERE) => {
                     self.conditions(Role::Parameter, false, proc_type);

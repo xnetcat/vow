@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
-use vow_backend::{Exit, Interpreter};
+use vow_backend::{Exit, Interpreter, ValidProgram};
 use vow_cache::{Cache, CachedEnv};
-use vow_core::{Diag, Name};
+use vow_core::{Diag, Name, Span};
 use vow_kernel::sha256;
 use vow_syntax::{
     check_made, codes, not_a_derive, parse_file_expanding, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE,
@@ -34,15 +34,42 @@ pub const MOST_MEMORY: i64 = 64 << 20;
 /// Changes when the same files and the same type may give another answer.
 const VERSION: &str = concat!("derive/1 ", env!("CARGO_PKG_VERSION"));
 
-/// The proc that runs one. Its name belongs to the library, so that no file has it.
+/// The proc that runs one, and the one that gives it the type. Their names belong to the library, so that no file has them.
 const START: &str = "std.derive_main";
+const INPUT: &str = "std.derive_input";
 /// The file number of its text.
 const START_FILE: u32 = u32::MAX - 2;
 
 type Hash = [u8; 32];
 
 /// What is known after a file with a `derive` in it, or why it cannot be used.
-type Ready = Rc<Result<(Globals, CachedEnv), Vec<String>>>;
+type Ready = Rc<Result<Checked, Vec<String>>>;
+
+struct Checked {
+    globals: Globals,
+    checker: CachedEnv,
+    /// The programs that run a function of the file, or why it cannot run.
+    programs: RefCell<HashMap<String, Built>>,
+}
+
+type Built = Rc<Result<ValidProgram, Refusal>>;
+
+#[derive(Clone)]
+struct Refusal {
+    code: &'static str,
+    message: String,
+    notes: Vec<String>,
+}
+
+impl Refusal {
+    fn new(code: &'static str, message: String, notes: Vec<String>) -> Refusal {
+        Refusal { code, message, notes }
+    }
+
+    fn at(self, span: Span) -> Vec<Diag> {
+        vec![self.notes.into_iter().fold(Diag::new(self.code, span, self.message), |d, n| d.note(n))]
+    }
+}
 
 pub struct Runner {
     /// In the order in which they are checked.
@@ -156,7 +183,7 @@ impl Runner {
         ready
     }
 
-    fn checked(&self, file: &DeriveFile) -> Result<(Globals, CachedEnv), Vec<String>> {
+    fn checked(&self, file: &DeriveFile) -> Result<Checked, Vec<String>> {
         let mut globals = Globals::with_builtins();
         globals.run_derives_with(self.me.upgrade().map(|me| me as Rc<dyn Derives>));
         let mut checker = CachedEnv::with_recheck(self.cache.clone());
@@ -176,7 +203,7 @@ impl Runner {
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(f.sees.iter().copied()).collect();
             add(f.number, &f.path, &f.text, &ParseOptions { allow_builtin: f.library, visible: Some(&visible) })?;
         }
-        Ok((globals, checker))
+        Ok(Checked { globals, checker, programs: RefCell::default() })
     }
 
     /// `d` in one line. It is in the text at `path`, which has the number `number`.
@@ -188,52 +215,59 @@ impl Runner {
         format!("{path}:{}:{}: {}: {}", at.line, at.col, d.code, d.message)
     }
 
-    fn answer(&self, call: &DeriveCall, file: &DeriveFile) -> Result<String, Vec<Diag>> {
-        let refuse = |code, message: String, notes: Vec<String>| {
-            Err(vec![notes.into_iter().fold(Diag::new(code, call.span, message), |d, n| d.note(n))])
-        };
-        let function = call.function;
-        let ready = self.prepare(file);
-        let (globals, checker) = match &*ready {
-            Ok(r) => r,
-            Err(notes) => return refuse(codes::DERIVE_RUN, format!("`{function}` cannot run: its file does not check"), notes.clone()),
-        };
-        if let Some((kind, way)) = self.reaches(checker, function) {
+    /// The program that runs `function` for the type that its host gives it.
+    fn program(&self, ready: &Checked, function: &str) -> Built {
+        if let Some(b) = ready.programs.borrow().get(function) {
+            return b.clone();
+        }
+        let built = Rc::new(self.build(ready, function));
+        ready.programs.borrow_mut().insert(function.to_string(), built.clone());
+        built
+    }
+
+    fn build(&self, ready: &Checked, function: &str) -> Result<ValidProgram, Refusal> {
+        let cannot = |notes| Refusal::new(codes::DERIVE_RUN, format!("`{function}` cannot run"), notes);
+        if let Some((kind, way)) = self.reaches(&ready.checker, function) {
             let message = format!("`{function}` reaches the system (`{}`), which a `derive` cannot", kind.word());
-            return refuse(codes::DERIVE_SYSTEM, message, vec![way]);
+            return Err(Refusal::new(codes::DERIVE_SYSTEM, message, vec![way]));
         }
         let text = format!(
-            "proc {START}() -> Bool {{ derive.start(\"{}\", proc(ref d: derive.Data) => {function}(d)); true }}\n",
-            literal(call.given)
+            "extern proc {INPUT}(i: i64) -> i64 = \"derive\" \"input\";\n\
+             proc {START}() -> Bool {{ derive.start(proc(i: i64) => {INPUT}(i), proc(ref d: derive.Data) => {function}(d)); true }}\n"
         );
         // Who calls it with a type that is another one sees that here.
-        let wrong = || refuse(codes::DERIVE_NOT_ONE, not_a_derive(function), Vec::new());
-        let mut globals = globals.clone();
+        let wrong = || Refusal::new(codes::DERIVE_NOT_ONE, not_a_derive(function), Vec::new());
         let options = ParseOptions { allow_builtin: false, visible: None };
-        let Ok((decls, _)) = parse_file_expanding(&mut globals, START_FILE, &text, &options) else {
-            return wrong();
-        };
-        let mut env = checker.env().clone();
+        let (decls, _) = parse_file_expanding(&mut ready.globals.clone(), START_FILE, &text, &options).map_err(|_| wrong())?;
+        let mut env = ready.checker.env().clone();
         for d in &decls {
-            if env.check_decl(d).is_err() {
-                return wrong();
-            }
+            env.check_decl(d).map_err(|_| wrong())?;
         }
-        let program = match vow_lower::lower_test(&env, START, 0, 1) {
-            Ok(p) => p,
-            Err(ds) => {
-                let notes = ds.iter().take(1).map(|d| format!("{}: {}", d.code, d.message)).collect();
-                return refuse(codes::DERIVE_RUN, format!("`{function}` cannot run"), notes);
-            }
+        let program = vow_lower::lower_test(&env, START, 0, 1)
+            .map_err(|ds| cannot(ds.iter().take(1).map(|d| format!("{}: {}", d.code, d.message)).collect()))?;
+        ValidProgram::new(program).map_err(|e| cannot(vec![e.message]))
+    }
+
+    fn answer(&self, call: &DeriveCall, file: &DeriveFile) -> Result<String, Vec<Diag>> {
+        let function = call.function;
+        let ready = self.prepare(file);
+        let refuse = |why: String, notes| Err(Refusal::new(codes::DERIVE_RUN, format!("`{function}` {why}"), notes).at(call.span));
+        let ready = match &*ready {
+            Ok(r) => r,
+            Err(notes) => return refuse("cannot run: its file does not check".into(), notes.clone()),
         };
-        let mut machine = match Interpreter::new(&program) {
-            Ok(m) => m,
-            Err(e) => return refuse(codes::DERIVE_RUN, format!("`{function}` cannot run"), vec![e.message]),
-        };
+        let program = self.program(ready, function);
+        let program = (*program).as_ref().map_err(|r| r.clone().at(call.span))?;
+        let mut machine = Interpreter::of(program);
         machine.set_fuel(MOST_CALLS);
         machine.set_max_memory(MOST_MEMORY);
+        let given: Vec<u8> = call.given.bytes().collect();
+        machine.set_host(move |c| match (c.module, c.name, c.args) {
+            ("derive", "input", [i]) => Ok(usize::try_from(*i).map_or(given.len() as i64, |i| given.get(i).map_or(0, |b| i64::from(*b)))),
+            _ => Err("a `derive` has no host".into()),
+        });
         let end = machine.run_main();
-        let failed = |why: String| refuse(codes::DERIVE_RUN, format!("`{function}` {why}"), Vec::new());
+        let failed = |why: String| refuse(why, Vec::new());
         match end {
             Ok(Exit::Return(0)) => {}
             Ok(Exit::Abort(134)) => return failed(format!("needs more than {} MiB of memory", MOST_MEMORY >> 20)),
@@ -282,7 +316,10 @@ impl Derives for Runner {
         let key = self.key(call, file);
         if let Some(a) = ANSWERS.with_borrow(|a| a.known.get(&key).cloned()) {
             let here = |ds: &Vec<Diag>| ds.iter().map(|d| Diag { span: call.span, ..d.clone() }).collect();
-            return a.as_ref().as_ref().map(String::clone).map_err(here);
+            return match &*a {
+                Ok(text) => Ok(text.clone()),
+                Err(ds) => Err(here(ds)),
+            };
         }
         let kept = self.cache.as_ref().and_then(|c| c.text(&key)).and_then(|t| String::from_utf8(t).ok());
         let answer = match kept {
@@ -306,26 +343,9 @@ fn prelude_hash() -> Hash {
     *HASH.get_or_init(|| sha256(&STD_FILES.iter().flat_map(|(_, text)| sha256(text.as_bytes())).collect::<Vec<u8>>()))
 }
 
-/// `text` as what stands between the quotes of a string literal.
-fn literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 64);
-    for b in text.bytes() {
-        match b {
-            b'"' | b'\\' | 0..=31 | 127.. => out += &format!("\\x{b:02x}"),
-            _ => out.push(char::from(b)),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_literal_stands_for_its_text() {
-        assert_eq!(literal("a\"b\\c\n{é}"), "a\\x22b\\x5cc\\x0a{\\xc3\\xa9}");
-    }
 
     #[test]
     fn answers_have_a_limit() {

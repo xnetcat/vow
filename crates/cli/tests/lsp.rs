@@ -563,6 +563,43 @@ fn derived_functions() {
     c.shut_down();
 }
 
+/// The same for a `derive` that the program imports: its word, what it made, and what is wrong with a type that it refuses.
+#[test]
+fn functions_that_a_derive_of_the_program_makes() {
+    let dir = directory("made");
+    let label = "import \"std/derive.vow\";\n\n// Names it.\nproc label.derive(ref d: derive.Data) -> derive.Made {\n  \
+        if 1 < vec.len(d.ctors) { derive.Made.wrong(d.ctors[1].at, \"one is enough\") } else {\n    \
+        derive.Made.made(\"ctor.to(text)\", $\"fn {d.name}.label() -> Str {{ \\\"{d.name}\\\" }}\\n\")\n  }\n}\n";
+    std::fs::write(dir.join("label.vow"), label).expect("a file");
+    let text = "import \"label.vow\";\n\ntype A { a @to(\"b\") } derive (label)\n\nfn f() -> Str { A.label() }\n";
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    assert_eq!(c.diagnostics(&uri), []);
+    let labels = |c: &mut Client, from: &str, to: &str| {
+        // What was made is known once a text was looked at that has it.
+        c.set(&uri, text);
+        c.diagnostics(&uri);
+        let (text, at) = cursor(&text.replacen(from, to, 1));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut c, "(label)", "(l|)"), ["label"]);
+    assert_eq!(labels(&mut c, "A.label()", "A.|"), ["a", "label"]);
+    // Each change of the type runs it again.
+    let said = |c: &mut Client, from: &str, to: &str| -> Vec<String> {
+        c.set(&uri, &text.replacen(from, to, 1));
+        let all = c.diagnostics(&uri);
+        all.iter().map(|d| format!("{} {}", d.get("code").as_str().unwrap_or(""), d.get("message").as_str().unwrap_or(""))).collect()
+    };
+    let refused = said(&mut c, "a @to(\"b\")", "a, b");
+    assert!(refused.iter().any(|m| m.starts_with("E1088 cannot derive `label` for `A`: one is enough")), "{refused:?}");
+    let refused = said(&mut c, "@to", "@is");
+    assert!(refused.iter().any(|m| m.starts_with("E1089 ")), "{refused:?}");
+    assert_eq!(said(&mut c, "A", "A"), Vec::<String>::new());
+    c.shut_down();
+}
+
 #[test]
 fn completion() {
     let dir = directory("completion");

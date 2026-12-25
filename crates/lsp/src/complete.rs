@@ -314,7 +314,22 @@ impl Session {
                 let functions: Vec<String> = derived(w).iter().filter(|f| f.1).map(|f| format!("{owner}.{}", f.0)).collect();
                 Completion { label: w.to_string(), kind: Kind::Word, detail: functions.join(", "), comment: String::new() }
             });
-            return Ok(Some(Completions { range: start..at, items: items.collect() }));
+            // `cli` for a `cli.derive` of another file.
+            let mut items: Vec<Completion> = items.collect();
+            for f in view.visible(view.root).filter(|f| *f != view.root) {
+                let names = &view.files[f].names;
+                for site in names.sites.iter().filter(|s| matches!(s.kind, SiteKind::Fn | SiteKind::Proc)) {
+                    let Some(word) = site.name.strip_suffix(".derive").filter(|w| !w.contains('.') && w.starts_with(&text[start..at]))
+                    else {
+                        continue;
+                    };
+                    if clause.words.iter().all(|(there, _)| there != word) {
+                        let comment = names.comment_above(names.items[site.item].span.start);
+                        items.push(Completion { label: word.to_string(), kind: Kind::Word, detail: site.name.clone(), comment });
+                    }
+                }
+            }
+            return Ok(Some(Completions { range: start..at, items }));
         }
         let Some((u, part)) = names.use_at(start + 1) else { return Ok(None) };
         if names_parameter(&names, start) {

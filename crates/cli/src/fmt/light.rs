@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use vow_core::rewrite::{apply, Change, Found, Piece, Slot};
 use vow_core::{Decl, Diag, Span};
 use vow_kernel::{decl_hash, sha256, Env};
-use vow_syntax::{item_spans, parse_file, parse_file_changing, Globals, ParseOptions, Wanted};
+use vow_syntax::{item_spans, parse_file, parse_file_changing, parse_file_expanding, Globals, ParseOptions, Wanted};
 
 use super::FormatError;
 use crate::{derives, disk_cache, load, new_checker, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
@@ -121,6 +121,13 @@ impl Before {
         Ok(text)
     }
 
+    /// Whether `text` is a type that a function after its `derive` gets. That may say a part of the text, a condition say,
+    /// which then stays as it is.
+    fn gives_its_text(&self, text: &str) -> bool {
+        parse_file_expanding(&mut self.globals.clone(), self.file, text, &self.options())
+            .is_ok_and(|(_, derived)| derived.iter().any(|d| d.made.is_some()))
+    }
+
     /// `text`, one declaration, without a short form and without comments, and whether it means the
     /// same: see [`Longer::text`]. `None` when it has no short form.
     fn longer(&self, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
@@ -146,7 +153,12 @@ impl Before {
         let meaning = self.meaning(text)?;
         let (may_stay, always): (Vec<usize>, Vec<usize>) = (0..changes.len()).partition(|i| changes[*i].may_stay);
         let all: Vec<usize> = (0..changes.len()).collect();
-        let (long, exact) = match with(&all).filter(|long| means(long, &meaning)) {
+        let same = |long: &String| means(long, &meaning);
+        let mut long = with(&all).filter(same);
+        if long.is_none() && self.gives_its_text(text) {
+            long = Some(most(Vec::new(), all.clone(), &|picked| with(picked).filter(same)).map_or(text.clone(), |m| m.1));
+        }
+        let (long, exact) = match long {
             Some(long) => (long, true),
             None => {
                 let base = with(&always).ok_or_else(Vec::new)?;
@@ -278,8 +290,9 @@ pub fn lighten_from(start: Before, src: &str) -> Result<String, FormatError> {
             let what = ds.first().map(|d| format!(": {}", d.message)).unwrap_or_default();
             FormatError::Unfaithful(format!("with short forms it does not check{what}"))
         })?;
-        let other = wanted.iter().enumerate().find(|(i, m)| made.get(*i) != Some(m));
-        if let Some((_, (name, _))) = other {
+        let other = |wanted: &Meaning| wanted.iter().enumerate().find(|(i, m)| made.get(*i) != Some(m)).map(|(_, (name, _))| name.clone());
+        // A word of `derive` may read the comment above a type, which is not in the text of the declaration alone.
+        if let Some(name) = other(&wanted).and_then(|name| start.meaning(src).map_or(Some(name), |m| other(&m))) {
             return Err(FormatError::Unfaithful(format!("the short forms change `{name}`")));
         }
     }

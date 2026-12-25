@@ -79,10 +79,7 @@ fn term(t: &TermRef, span: Span) -> TermRef {
         Term::Str { bytes, .. } => Term::Str { bytes: bytes.clone(), span },
         Term::Auto { .. } => Term::Auto { span },
         Term::Loop { vars, ret, body, .. } => Term::Loop {
-            vars: vars
-                .iter()
-                .map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span })
-                .collect(),
+            vars: vars.iter().map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span }).collect(),
             ret: on(ret),
             body: on(body),
             span,

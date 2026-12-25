@@ -6,7 +6,8 @@
 //       input: Str,                                            // The picture.
 //       width: i64 @short("w") @value("PIXELS") @default(640), // The new width.
 //       verbose: Bool @short("v"),                             // Says what it does.
-//     ) where 1 <= width && width <= 10000,
+//     )
+//       where 1 <= width && width <= 10000,
 //   } derive (free, cli)
 //
 //   proc main() -> i64 {
@@ -324,14 +325,14 @@ proc cli.help(ref n: cli.Node, ref path: Str) -> Str {
 
 // ----- Completions -----
 
-// `s` for the inside of single quotes of a shell, in one line.
+// `s` for the inside of single quotes of a shell, in one line. A backslash means something there in fish alone: it is left out.
 fn cli.shell_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let c = s[i];
     let out = if c == '\'' {
       Str.concat(out, "'\\''")
     } else {
-      text.push_byte(out, if c < 32 || c == 127 { ' ' } else { c })
+      text.push_byte(out, if c < 32 || c == 127 || c == '\\' { ' ' } else { c })
     };
     cli.shell_from(out, s, i + 1)
   } else {
@@ -359,14 +360,34 @@ proc cli.walk(
   }
 }
 
-// The branches of a `case "$at $word"` that go on to a command: `'git rm'|'git remove') at='git rm';;`.
+// The options of `n` that take the next word as their value, each as `one` writes it, for the command `path`.
+proc cli.taking(ref n: cli.Node, ref path: Str, out: Str, one: proc(names: Str) -> Str) -> Str {
+  for i in n.items with out: Str = out {
+    if i.spec.positional || args.flag_kind(i.spec) {
+      out
+    } else {
+      let names = $"'{path} --{i.spec.name}'";
+      let short = if Str.len(i.spec.short) == 0 { "" } else { $"'{path} -{i.spec.short}'" };
+      std.append(std.append(out, one(names)), if Str.len(short) == 0 { short } else { one(short) })
+    }
+  }
+}
+
+// The branches of a `case "$at $word"` that go on to a command, `'git rm'|'git remove') at='git rm';;`, and those that leave out
+// the value of an option.
 proc cli.steps(ref n: cli.Node) -> Str {
   cli.walk(n, n.name, "", proc(out: Str, ref n: cli.Node, ref path: Str) => {
+    let out = cli.taking(n, path, out, proc(names: Str) => {
+      std.append("      ", std.append(names, ") ((i++));;\n"))
+    });
     for sub in n.subs with out: Str = out {
-      let out = Str.concat(out, "      '");
-      let out = std.append(out, $"{path} {sub.name}'");
-      let out = for a in sub.aliases with out: Str = out { std.append(out, $"|'{path} {a}'") };
-      std.append(out, $") at='{path} {sub.name}';;\n")
+      if sub.hidden {
+        out
+      } else {
+        let out = std.append(out, $"      '{path} {sub.name}'");
+        let out = for a in sub.aliases with out: Str = out { std.append(out, $"|'{path} {a}'") };
+        std.append(out, $") at='{path} {sub.name}';;\n")
+      }
     }
   })
 }
@@ -504,10 +525,17 @@ proc cli.fish_option(ref program: Str, ref f: Str, ref path: Str, ref i: cli.Ite
 
 proc cli.fish(ref n: cli.Node, ref f: Str) -> Str {
   let steps = cli.walk(n, n.name, "", proc(out: Str, ref n: cli.Node, ref path: Str) => {
+    let out = cli.taking(n, path, out, proc(names: Str) => {
+      std.append("      case ", std.append(names, "\n        set skip 1\n"))
+    });
     for sub in n.subs with out: Str = out {
-      let out = std.append(out, $"      case '{path} {sub.name}'");
-      let out = for a in sub.aliases with out: Str = out { std.append(out, $" '{path} {a}'") };
-      std.append(out, $"\n        set at '{path} {sub.name}'\n")
+      if sub.hidden {
+        out
+      } else {
+        let out = std.append(out, $"      case '{path} {sub.name}'");
+        let out = for a in sub.aliases with out: Str = out { std.append(out, $" '{path} {a}'") };
+        std.append(out, $"\n        set at '{path} {sub.name}'\n")
+      }
     }
   });
   let lines = cli.walk(n, n.name, "", proc(out: Str, ref m: cli.Node, ref path: Str) => {
@@ -535,7 +563,12 @@ proc cli.fish(ref n: cli.Node, ref f: Str) -> Str {
   # Completions of {n.name} for fish: {n.name} --completions fish | source
   function {f}_at
     set -l at '{n.name}'
+    set -l skip 0
     for word in (commandline -opc)[2..-1]
+      if test $skip = 1
+        set skip 0
+        continue
+      end
       switch "$at $word"
   {steps}    end
     end
@@ -727,7 +760,7 @@ proc cli.choose(ref n: cli.Node, ref path: Str, l: text.List) -> cli.Parsed(cli.
           cli.Parsed.help(cli.help(n, path))
         } else {
           let near = for sub in n.subs with near: Str = "" {
-            if Str.len(near) == 0 && args.is_near(sub.name, a) {
+            if Str.len(near) == 0 && !sub.hidden && args.is_near(sub.name, a) {
               std.append(near, $", did you mean `{sub.name}`?")
             } else {
               near
@@ -775,10 +808,37 @@ proc cli.first(ref n: cli.Node, l: text.List) -> cli.Parsed(text.List) {
   }
 }
 
-// Reads the arguments of this program with `parse`, and says what has to be said: help on the standard output, and what is
+// How the command that `l` gives to `n` is called, as far as there is one: `git remote rm`.
+proc cli.called(ref n: cli.Node, path: Str, l: text.List) -> Str {
+  let p = cli.program(n.items, path);
+  let parts(own, rest) = cli.split(p.specs, l);
+  args.free(p);
+  text.drop_list(own);
+  let first = text.nth(rest, 0, "");
+  let after = match rest {
+    nil => text.List.nil,
+    cons(a, more) => {
+      Str.drop(a);
+      more
+    },
+  };
+  let i = for i in 0..vec.len(n.subs) with found: i64 = -1 {
+    if cli.is_called(n.subs[i], first) { break(i) } else { found }
+  };
+  Str.drop(first);
+  if i in 0..vec.len(n.subs) {
+    cli.called(n.subs[i], std.append(path, $" {n.subs[i].name}"), after)
+  } else {
+    text.drop_list(after);
+    path
+  }
+}
+
+// Reads the arguments of this program, which `n` describes, with `parse`, and says what has to be said: help on the standard output, and what is
 // wrong on the standard error.
-proc cli.run(ghost T: Own, name: Str, parse: proc(l: text.List) -> cli.Parsed(T)) -> cli.Read(T) {
-  match env.args() {
+proc cli.run(ghost T: Own, n: cli.Node, parse: proc(l: text.List) -> cli.Parsed(T)) -> cli.Read(T) {
+  let name = Str.clone(n.name);
+  let r = match env.args() {
     error(code) => {
       io.eprint_line(std.append(Str.concat(name, ": "), io.message(code)));
       cli.Read.stop(1)
@@ -794,13 +854,19 @@ proc cli.run(ghost T: Own, name: Str, parse: proc(l: text.List) -> cli.Parsed(T)
         cli.Read.stop(0)
       },
       error(why) => {
+        let name = match env.args() {
+          ok(l) => cli.called(n, name, l),
+          error(code) => name,
+        };
         io.eprint_line(std.append($"{name}: ", why));
         io.eprint_line($"`{name} --help` shows how it is used");
         Str.drop(name);
         cli.Read.stop(2)
       },
     },
-  }
+  };
+  cli.free_node(n);
+  r
 }
 
 // ----- The derive -----
@@ -957,7 +1023,8 @@ proc cli.shown_default(ref attrs: vec.Vec(derive.Attr)) -> Str {
   let i = derive.find_from(attrs, "default", 0);
   if i in 0..vec.len(attrs) {
     if 0 < vec.len(attrs[i].args) {
-      if attrs[i].args[0].kind == derive.Kind.other {
+      // A constructor alone is a choice, and is shown as it is given.
+      if attrs[i].args[0].kind == derive.Kind.other || 0 < vec.len(attrs[i].args[0].args) {
         Str.clone(attrs[i].args[0].text)
       } else if attrs[i].args[0].kind == derive.Kind.text {
         derive.quote(attrs[i].args[0].name)
@@ -1144,44 +1211,6 @@ proc cli.field(
   }
 }
 
-// The place of the first `&&` of `s` from byte `i` on that is in no parentheses, -1 if there is none, and -2 if there is a `||`.
-proc cli.next_and(ref s: Str, i: i64) -> i64 {
-  loop (i: i64 = i, depth: i64 = 0) -> i64 {
-    let c = text.byte_at(s, i);
-    if Str.len(s) <= i || i < 0 {
-      break(-1)
-    } else if c == '"' || c == '|' && depth == 0 {
-      break(-2)
-    } else if c == '&' && depth == 0 {
-      break(i)
-    } else {
-      continue(i + 1, if c in "([{" { depth + 1 } else if c in ")]}" { depth - 1 } else { depth })
-    }
-  }
-}
-
-// An expression for what does not hold of the condition `s`: the first of its parts that is false.
-proc cli.broken(ref s: Str) -> Str {
-  loop (from: i64 = 0, out: Str = "") -> Str {
-    let end = cli.next_and(s, from);
-    let part = text.slice(s, from, if end < 0 { Str.len(s) } else { end });
-    let shown = text.trim(part);
-    Str.drop(part);
-    let q = derive.quote(shown);
-    if end < 0 || Str.len(s) <= end {
-      Str.drop(shown);
-      let out = std.append(out, if Str.len(out) == 0 { Str.clone(q) } else { $"{{ {q} }}" });
-      Str.drop(q);
-      break(out)
-    } else {
-      let out = std.append(out, $"if !({shown}) {{ {q} }} else ");
-      Str.drop(q);
-      Str.drop(shown);
-      continue(end + 2, out)
-    }
-  }
-}
-
 // What was made, or what is wrong.
 type cli.Half : Own { half(code: Str), fault(at: i64, why: Str) }
 
@@ -1211,7 +1240,7 @@ proc cli.ctor(
     let end = if Str.len(c.fact) == 0 {
       $"  cli.Parsed.ok({d.name}, {value})\n"
     } else {
-      let why = cli.broken(c.fact);
+      let why = derive.broken(c.fact);
       let r = $"  if {c.fact} {{\n    cli.Parsed.ok({d.name}, {value})\n  }} else {{\n    let {v.list} = {why};\n{drops}    cli.Parsed.error({d.name}, std.append(\"this does not hold: \", {v.list}))\n  }}\n";
       Str.drop(why);
       r
@@ -1242,9 +1271,9 @@ proc cli.ctor(
 
 // The aliases of a constructor, with spaces between them.
 proc cli.aliases(ref attrs: vec.Vec(derive.Attr)) -> Str {
-  let i = derive.find_from(attrs, "alias", 0);
-  if i in 0..vec.len(attrs) {
-    for a in attrs[i].args with out: Str = "" { Str.push(Str.concat(out, a.name), ' ') }
+  let at = derive.find_from(attrs, "alias", 0);
+  if at in 0..vec.len(attrs) {
+    for a in attrs[at].args with out: Str = "" { Str.push(Str.concat(out, a.name), ' ') }
   } else {
     ""
   }
@@ -1256,9 +1285,9 @@ proc cli.choice(ref d: derive.Data) -> Str {
     let name = cli.literal(cli.outer(c.attrs, c.name));
     let out = std.append(out, $"    {name} => cli.As.ok({d.name}, {d.name}.{c.name}),\n");
     Str.drop(name);
-    let i = derive.find_from(c.attrs, "alias", 0);
-    if i in 0..vec.len(c.attrs) {
-      for a in c.attrs[i].args with out: Str = out {
+    let at = derive.find_from(c.attrs, "alias", 0);
+    if at in 0..vec.len(c.attrs) {
+      for a in c.attrs[at].args with out: Str = out {
         let name = derive.quote(a.name);
         let out = std.append(out, $"    {name} => cli.As.ok({d.name}, {d.name}.{c.name}),\n");
         Str.drop(name);
@@ -1422,7 +1451,7 @@ proc cli.entries(ref t: Str, ref name: Str) -> Str { $"""
   }}
 
   // The arguments of this program. When there is no value, everything was said that has to be said.
-  proc {t}.read() -> cli.Read({t}) {{ cli.run({t}, {name}, proc(l: text.List) => {t}.parse(l)) }}
+  proc {t}.read() -> cli.Read({t}) {{ cli.run({t}, {t}.cli_node({name}), proc(l: text.List) => {t}.parse(l)) }}
 
   proc {t}.help() -> Str {{
     let n = {t}.cli_node({name});

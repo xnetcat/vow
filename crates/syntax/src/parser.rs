@@ -69,6 +69,7 @@ const WHERE: &str = "where";
 
 const ONE_CONDITION: &str =
     "hint: a constructor has one condition after `where`; join several with `&&`, or write them as fields `ghost h: c`";
+const OPTIONS_FIRST: &str = "hint: the options of a constructor stand before its `where`: `add(n: i64) @name(\"x\") where 0 < n`";
 /// The same for the operation of a service.
 const ONE_CONDITION_OF_OPERATION: &str =
     "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
@@ -699,8 +700,9 @@ impl<'a> Parser<'a> {
     /// Fails, and says that a constructor has one condition when one of `ctors`, those before the
     /// error, has one.
     fn one_condition<'c, T>(&mut self, mut ctors: impl Iterator<Item = &'c Ctor>) -> P<T> {
+        let option = self.at(&Tok::At);
         if let (Some(d), true) = (self.diags.last_mut(), ctors.any(|c| condition(&c.fields).is_some())) {
-            d.notes.push(ONE_CONDITION.into());
+            d.notes.push(if option { OPTIONS_FIRST } else { ONE_CONDITION }.into());
         }
         Err(())
     }

@@ -271,6 +271,9 @@ fn options_are_read_or_refused() {
         let good = if want.is_empty() { out.starts_with("ok:") } else { out.contains(want) };
         assert!(good, "{option}: no {want:?} in\n{out}");
     }
+    let late = "import \"tell.vow\";\ntype T { t(x: i64) where 0 < x @tag } derive (tell)\n";
+    let out = checked(&dir, &[("tell.vow", TELLS), ("use.vow", late)]).stdout;
+    assert!(out.contains("stand before its `where`"), "{out}");
 }
 
 /// The same answer with the cache, without it and from another directory; it is not made twice, and `vow expand` prints what was
@@ -319,12 +322,39 @@ fn a_derive_can_use_another() {
             "type second.Word { word } derive (first)\n",
             "proc",
             "let w = second.Word.name(); let c = $\"fn {d.name}.made_by() -> Str {{ \\\"{w}\\\" }}\\n\"; Str.drop(w); derive.Made.made(\"\", c)",
-        )
-        .replace("import \"std/derive.vow\";", "import \"std/derive.vow\";");
+        );
     let user = "import \"second.vow\";\ntype T { a } derive (second.derive, first)\nproc main() { std.print_line(T.made_by()); std.print_line(T.name()); }\n";
     let dir = TempDir::new("made-two");
     let out = vow_in(&dir, &[("first.vow", &first), ("second.vow", &second), ("use.vow", user)], &["run", "use.vow"]);
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "second.Word\nT\n"), "{}{}", out.stdout, out.stderr);
+}
+
+/// The files in docs/DERIVE.md, which stand in it with their names, print what is said there, and `vow expand` shows the text there.
+#[test]
+fn the_page_about_derive() {
+    let page = std::fs::read_to_string(root().join("docs/DERIVE.md")).expect("the page");
+    let dir = TempDir::new("made-page");
+    let block = |kind: &str| -> Vec<String> {
+        let start = format!("\n```{kind}\n");
+        page.split(&start).skip(1).map(|b| b.split("```").next().unwrap_or("").to_string()).collect()
+    };
+    let (mut want, mut files) = (String::new(), 0);
+    for text in block("vow") {
+        let name =
+            text.lines().next().and_then(|l| l.strip_prefix("// ")).filter(|n| n.ends_with(".vow")).unwrap_or("alone.vow").to_string();
+        for l in text.lines().filter_map(|l| l.strip_prefix("// prints: ")) {
+            want += &format!("{l}\n");
+        }
+        std::fs::write(dir.path(&name), text).expect("a file");
+        files += 1;
+    }
+    assert_eq!(files, 3);
+    let alone = vow_in(&dir, &[], &["check", "alone.vow"]);
+    assert_eq!(alone.status, Some(0), "{}", alone.stderr);
+    let run = vow_in(&dir, &[], &["run", "main.vow"]);
+    assert_eq!((run.status, run.stdout), (Some(0), want), "{}", run.stderr);
+    let shown = vow_in(&dir, &[], &["expand", "main.vow"]).stdout;
+    assert!(shown.starts_with(&block("text")[0]), "{shown}");
 }
 
 /// `@rename`, `@omit_empty` and `@default` of `json`: what is left out is read back as the same value.

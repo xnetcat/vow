@@ -93,6 +93,19 @@ pub fn interpret(program: &Program, fuel: u64) -> Result<Run, BackendError> {
     Ok(Run { output: interpreter.take_output(), exit })
 }
 
+/// A program that was validated, for more than one [`Interpreter`].
+pub struct ValidProgram {
+    program: Program,
+    spawns: bool,
+}
+
+impl ValidProgram {
+    pub fn new(program: Program) -> Result<ValidProgram, BackendError> {
+        let uses = on_big_stack(|| check::validate(&program).map(|v| v.uses))?;
+        Ok(ValidProgram { program, spawns: uses.spawn })
+    }
+}
+
 /// A program instance for the reference semantics, keeping its memory and output across
 /// calls, as a WebAssembly instance does.
 pub struct Interpreter<'p, 'h> {
@@ -148,6 +161,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     pub fn new(program: &'p Program) -> Result<Self, BackendError> {
         let uses = on_big_stack(|| check::validate(program).map(|v| v.uses))?;
         Ok(Interpreter::valid(program, uses.spawn))
+    }
+
+    /// [`Interpreter::new`] for a program that was validated before.
+    pub fn of(program: &'p ValidProgram) -> Self {
+        Interpreter::valid(&program.program, program.spawns)
     }
 
     /// [`Interpreter::new`] for a program that is known to be valid.
