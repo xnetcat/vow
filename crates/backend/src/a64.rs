@@ -709,11 +709,16 @@ impl Label {
     pub(crate) fn after(self, k: usize) -> Label {
         Label(self.0 + k as u32)
     }
+
+    /// Its number among the labels of an [`Asm`].
+    pub(crate) fn number(self) -> usize {
+        self.0 as usize
+    }
 }
 
 /// Something in the code that depends on where the rest is.
 #[derive(Clone, Copy, Debug)]
-enum Item {
+pub(crate) enum Item {
     Jump(Label),
     Call(Label),
     If(Cc, Label),
@@ -764,6 +769,17 @@ pub(crate) struct Asm {
     pairs: Vec<([u64; 2], Label)>,
     paired: std::collections::BTreeMap<[u64; 2], Label>,
     reach: Reach,
+    /// Which words are no code: the first, and how many.
+    data: Vec<(u32, u32)>,
+}
+
+/// What [`Asm::parts`] gives: a label by its number, an instruction, four bytes that are none, or an item.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Part {
+    Bind(usize),
+    Word(u32),
+    Data(u32),
+    Item(Item),
 }
 
 impl Asm {
@@ -777,6 +793,7 @@ impl Asm {
             pairs: Vec::new(),
             paired: Default::default(),
             reach,
+            data: Vec::new(),
         }
     }
 
@@ -811,6 +828,7 @@ impl Asm {
 
     /// Bytes that are no code, with zeros up to a multiple of four.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        self.data.push((self.words.len() as u32, bytes.len().div_ceil(4) as u32));
         self.puts(bytes.chunks(4).map(|c| {
             let mut word = [0; 4];
             word[..c.len()].copy_from_slice(c);
@@ -918,6 +936,31 @@ impl Asm {
         debug_assert_ne!(n, X16);
         self.mov_imm(X16, k);
         self.put(addsub_sp(false, d, n, X16));
+    }
+
+    /// Everything so far in order, for a translation into other code (`x86mac/arm.rs`).
+    pub(crate) fn parts(&self) -> Vec<Part> {
+        let bound = self.labels.iter().enumerate().filter(|(_, at)| at.0 != UNBOUND);
+        // At one place the labels in front of an item come before it, and those behind it after it.
+        let mut parts: Vec<((u32, u32, u8), Part)> = bound.map(|(l, (w, i))| ((*w, *i, 0), Part::Bind(l))).collect();
+        parts.extend((0..).zip(&self.items).map(|(k, (w, i))| ((*w, k, 1), Part::Item(*i))));
+        let mut items = 0;
+        let mut data = self.data.iter().peekable();
+        for (at, word) in (0..).zip(&self.words) {
+            while self.items.get(items as usize).is_some_and(|i| i.0 <= at) {
+                items += 1;
+            }
+            while data.next_if(|(first, n)| first + n <= at).is_some() {}
+            let raw = data.peek().is_some_and(|(first, _)| *first <= at);
+            parts.push(((at, items, 2), if raw { Part::Data(*word) } else { Part::Word(*word) }));
+        }
+        parts.sort_by_key(|p| p.0);
+        parts.into_iter().map(|p| p.1).collect()
+    }
+
+    /// How many labels there are.
+    pub(crate) fn label_count(&self) -> usize {
+        self.labels.len()
     }
 
     /// Where the constants go, for a distance that is checked.

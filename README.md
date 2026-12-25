@@ -9,7 +9,7 @@ is a ghost argument whose type is a proposition, an invariant is a ghost field o
 a specification is the result type. An arithmetic solver (`auto`) proves most bounds on its own, and
 says what it could not prove, with values that show why. Memory is managed by linear ownership,
 checked at compile time, so there is no garbage collector. Proofs and types are erased, and the compiler
-emits executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and browser
+emits executables for Linux (static) and macOS, each for x86-64 and ARM64, WebAssembly modules and browser
 pages itself, with no external toolchain and no runtime library.
 
 It is for programs that AI agents write and people have to rely on: an agent gets a precise diagnostic to work
@@ -34,9 +34,6 @@ Or build it from source with Rust 1.100; there are no dependencies to download:
 git clone https://github.com/xnetcat/vow && cd vow
 cargo install --path crates/cli
 ```
-
-On a Mac with an Intel processor `vow` checks programs and builds for all targets, but `vow run` and `vow test` do
-not work: there is no native target for it.
 
 ## A first program
 
@@ -144,6 +141,7 @@ Vow, before writing it; `vow guide` prints the same text. `vow new` puts an `AGE
 | `linux-x86_64` | a static executable | yes | yes |
 | `linux-arm64` | a static executable | yes | yes |
 | `macos-arm64` | an executable that uses only `libSystem`, signed ad hoc | yes | yes |
+| `macos-x86_64` | the same for Macs with an Intel processor | yes | yes |
 | `wasm` | a WebAssembly module and nothing else | in workers | yes |
 | `web` | a directory for a web server: the module, its scripts and `index.html` | in workers | yes |
 
@@ -168,7 +166,7 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Pure functions are passed down but not stored or returned (procs can be); there are no traits, `fn`s that call each other (procs can), universe
   polymorphism or integer types besides `i64`.
-- Native code is for x86-64 Linux, ARM64 Linux and ARM64 macOS. WebAssembly has no sockets.
+- Native code is for Linux and macOS, on x86-64 and ARM64. WebAssembly has no sockets.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it
   ([`docs/TLS.md`](docs/TLS.md)).
 

@@ -1,5 +1,5 @@
-//! Executables for macOS on ARM64: Mach-O files as Apple's linker writes them, with the
-//! signature the kernel insists on.
+//! Executables for macOS: Mach-O files as Apple's linker writes them, with the
+//! signature the kernel insists on. For ARM64:
 //!
 //! ```text
 //! __PAGEZERO    nothing may be at the first 4 GiB
@@ -12,6 +12,9 @@
 //!
 //! The code finds everything relative to itself, so the loader may put the file anywhere.
 //!
+//! For x86-64 all addresses are fixed (`x86mac.rs`), and there are two more segments: `__RUNTIME`, zeros too, and
+//! `__MEMORY`, the linear memory, which nobody may touch before the program has asked for it.
+//!
 //! The signature is an *ad hoc* one: it says what each page of the file has to be (its SHA-256), and
 //! not who made it. The kernel compares a page with it when the page is first touched, and
 //! ends the program when they differ: whoever changes the file has to sign it again
@@ -20,6 +23,7 @@
 
 use crate::a64rt::{round_up, POINTERS};
 use crate::cabi::Imports;
+use crate::{x86, x86c, x86mac, x86opt};
 use vow_core::sha256::sha256;
 
 /// Where the file is loaded, before the loader moves it.
@@ -32,7 +36,7 @@ const CODE: u64 = 0x480;
 /// The pages of the signature.
 const SIGNED: usize = 4096;
 
-/// The oldest macOS for ARM64: 11.0.
+/// The oldest macOS for ARM64, and for x86-64 the oldest that a program here was made for: 11.0.
 const OLDEST: u32 = 11 << 16;
 
 /// The bytes of the command that loads this library.
@@ -41,7 +45,7 @@ fn load_size(library: &str) -> u64 {
 }
 
 /// Where the code starts in the file: the commands for further libraries are in front of it, too.
-fn code_start(libraries: &[String]) -> u64 {
+pub(crate) fn code_start(libraries: &[String]) -> u64 {
     CODE + round_up(libraries[1..].iter().map(|l| load_size(l)).sum(), 16)
 }
 
@@ -94,12 +98,12 @@ impl Out {
     }
 }
 
-/// A segment: its name, address, size, place and size in the file, and protection, and its section, if it
-/// has one: name, address, size, place in the file, flags.
+/// A segment: its name, address, size, place and size in the file, the most that its protection may become and
+/// what it is, and its section, if it has one: name, address, size, place in the file, flags.
 struct Segment {
     name: &'static str,
     at: [u64; 4],
-    protection: u32,
+    protection: [u32; 2],
     flags: u32,
     section: Option<(&'static str, [u64; 2], u32, u32)>,
 }
@@ -108,20 +112,82 @@ const READ: u32 = 1;
 const WRITE: u32 = 2;
 const EXECUTE: u32 = 4;
 
+/// What differs between the two processors: a file for ARM64 is found wherever the loader puts it, and its
+/// segments follow each other. One for x86-64 has fixed addresses, those of `x86mac.rs`.
+struct Plan {
+    /// The numbers of the processor and of its kind, and the flags of the file.
+    processor: [u32; 3],
+    /// The address of the file, of the pointers and of `__LINKEDIT`, once the size of the segment of the code is known.
+    base: u64,
+    pointers: fn(u64) -> u64,
+    linked: fn(u64, u64) -> u64,
+    /// The zeros: address (from the end of the pointers for ARM64), size, name, name of the section, and whether they
+    /// can be touched from the start.
+    zeros: Vec<Zeros>,
+}
+
+struct Zeros {
+    name: &'static str,
+    at: u64,
+    size: u64,
+    usable: bool,
+}
+
 /// An executable of this code, which starts at its first byte, with a pointer to each function of
 /// `imports` and `state` bytes of zeros behind them.
 pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> {
+    // As the loader finds it: the sizes are those of the segments in front.
+    let text = data_address(&imports.libraries, code.len() as u64);
+    let state = Zeros { name: "__DATA", at: text + POINTERS, size: round_up(state, PAGE), usable: true };
+    let plan = Plan {
+        // ARM64, all of them. The flags: no undefined symbols, for the dynamic loader, names with their
+        // library, position independent.
+        processor: [0x0100_000C, 0, 0x20_0085],
+        base: BASE,
+        pointers: |end| end,
+        linked: |end, zeros| end + POINTERS + zeros,
+        zeros: vec![state],
+    };
+    file(code, imports, &plan)
+}
+
+/// The same for x86-64, with the zeros where `x86mac.rs` has them. `memory`: also the linear memory.
+pub(crate) fn executable_x86_64(code: &[u8], imports: &Imports, memory: bool) -> Vec<u8> {
+    let first = (x86c::POINTERS + x86c::ROOM) as u64;
+    let state = (x86mac::STATE as u64 + x86mac::STATE_SIZE).next_multiple_of(PAGE);
+    let heap = x86opt::HEAP as u64;
+    let lowest = x86mac::LOWEST as u64;
+    let mut zeros = vec![
+        Zeros { name: "__DATA", at: first, size: state - first, usable: true },
+        Zeros { name: "__RUNTIME", at: lowest, size: heap - lowest, usable: true },
+    ];
+    if memory {
+        zeros.push(Zeros { name: "__MEMORY", at: heap, size: x86mac::SPACE, usable: false });
+    }
+    let plan = Plan {
+        // x86-64, all of them. The flags are the same without "position independent".
+        processor: [0x0100_0007, 3, 0x85],
+        base: x86::BASE,
+        pointers: |_| x86c::POINTERS as u64,
+        linked: |_, _| x86c::POINTERS as u64 + (16 << 20),
+        zeros,
+    };
+    file(code, imports, &plan)
+}
+
+fn file(code: &[u8], imports: &Imports, plan: &Plan) -> Vec<u8> {
     let Imports { libraries, functions } = imports;
+    let base = plan.base;
     let start = code_start(libraries);
     let text = round_up(start + code.len() as u64, PAGE);
     let pointers = 8 * functions.len() as u64;
     assert!((1..=POINTERS / 8).contains(&(functions.len() as u64)));
     let linked = text + POINTERS;
-    let state = round_up(state, PAGE);
+    let table = (plan.pointers)(base + text);
 
     // What the loader and the tools read, by places from the start of `__LINKEDIT`.
     let mut link = Out::default();
-    let fixups = chained_fixups(imports, text);
+    let fixups = chained_fixups(imports, table - base, 4 + plan.zeros.len() as u32);
     link.0.extend(&fixups.0);
     link.align(8);
     let symbols = link.len();
@@ -148,38 +214,39 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> 
     let signature_bytes = signature_size(signed as usize) as u32;
     let last = u64::from(link.len()) + u64::from(signature_bytes);
 
-    let segments = [
-        Segment { name: "__PAGEZERO", at: [0, BASE, 0, 0], protection: 0, flags: 0, section: None },
+    let mut segments = vec![
+        Segment { name: "__PAGEZERO", at: [0, base, 0, 0], protection: [0; 2], flags: 0, section: None },
         Segment {
             name: "__TEXT",
-            at: [BASE, text, 0, text],
-            protection: READ | EXECUTE,
+            at: [base, text, 0, text],
+            protection: [READ | EXECUTE; 2],
             flags: 0,
             // Only instructions, some of them.
-            section: Some(("__text", [BASE + start, code.len() as u64], start as u32, 0x8000_0400)),
+            section: Some(("__text", [base + start, code.len() as u64], start as u32, 0x8000_0400)),
         },
         Segment {
             name: "__DATA_CONST",
-            at: [BASE + text, POINTERS, text, POINTERS],
-            protection: READ | WRITE,
-            flags: 0x10,                                                       // read-only after the loader has done its work
-            section: Some(("__got", [BASE + text, pointers], text as u32, 6)), // pointers to symbols
-        },
-        Segment {
-            name: "__DATA",
-            at: [BASE + linked, state, 0, 0],
-            protection: READ | WRITE,
-            flags: 0,
-            section: Some(("__bss", [BASE + linked, state], 0, 1)), // zeros
-        },
-        Segment {
-            name: "__LINKEDIT",
-            at: [BASE + linked + state, round_up(last, PAGE), linked, last],
-            protection: READ,
-            flags: 0,
-            section: None,
+            at: [table, POINTERS, text, POINTERS],
+            protection: [READ | WRITE; 2],
+            flags: 0x10,                                                 // read-only after the loader has done its work
+            section: Some(("__got", [table, pointers], text as u32, 6)), // pointers to symbols
         },
     ];
+    segments.extend(plan.zeros.iter().map(|z| Segment {
+        name: z.name,
+        at: [z.at, z.size, 0, 0],
+        protection: [READ | WRITE, if z.usable { READ | WRITE } else { 0 }],
+        flags: 0,
+        section: (z.name == "__DATA").then_some(("__bss", [z.at, z.size], 0, 1)), // zeros
+    }));
+    segments.push(Segment {
+        name: "__LINKEDIT",
+        at: [(plan.linked)(base + text, plan.zeros[0].size), round_up(last, PAGE), linked, last],
+        protection: [READ; 2],
+        flags: 0,
+        section: None,
+    });
+    segments.sort_by_key(|s| s.at[0]);
 
     let mut commands = Out::default();
     let mut count = 0;
@@ -197,7 +264,8 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> 
         command(0x19, &|c| {
             c.name(s.name);
             c.u64s(&s.at);
-            c.u32s(&[s.protection, s.protection, u32::from(s.section.is_some()), s.flags]);
+            c.u32s(&s.protection);
+            c.u32s(&[u32::from(s.section.is_some()), s.flags]);
             if let Some((name, range, file, flags)) = &s.section {
                 c.name(name);
                 c.name(s.name);
@@ -239,9 +307,9 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> 
     command(0x1D, &|c| c.u32s(&[signed as u32, signature_bytes])); // LC_CODE_SIGNATURE
 
     let mut out = Out::default();
-    // MH_MAGIC_64, ARM64, all of them, an executable. The flags: no undefined symbols, for the
-    // dynamic loader, names with their library, position independent.
-    out.u32s(&[0xFEED_FACF, 0x0100_000C, 0, 2, count, commands.len(), 0x20_0085, 0]);
+    // MH_MAGIC_64, the processor, an executable, the commands and the flags
+    let [processor, kind, flags] = plan.processor;
+    out.u32s(&[0xFEED_FACF, processor, kind, 2, count, commands.len(), flags, 0]);
     out.0.extend(&commands.0);
     assert!(out.0.len() as u64 + 64 <= start, "the headers have {} bytes", out.0.len());
     out.0.resize(start as usize, 0);
@@ -259,13 +327,12 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> 
 }
 
 /// Which functions the program needs, and where their pointers are (`struct
-/// dyld_chained_fixups_header` and what belongs to it). `text` is the size of the segment before
-/// that with the pointers.
-fn chained_fixups(imports: &Imports, text: u64) -> Out {
+/// dyld_chained_fixups_header` and what belongs to it). `text` is how far behind the start of the file as loaded the
+/// segment with the pointers is, the third of `segments`.
+fn chained_fixups(imports: &Imports, text: u64, segments: u32) -> Out {
     let functions = &imports.functions;
-    const SEGMENTS: u32 = 5;
     let starts = 32;
-    let segment = 32; // from `starts`
+    let segment = (4 + 4 * segments).next_multiple_of(8); // from `starts`
     let listed = starts + segment + 24;
     let names = listed + 4 * functions.len() as u32;
     let mut out = Out::default();
@@ -273,7 +340,8 @@ fn chained_fixups(imports: &Imports, text: u64) -> Out {
     // import, and the names as they are.
     out.u32s(&[0, starts, listed, names, functions.len() as u32, 1, 0, 0]);
     // Only the third segment has any.
-    out.u32s(&[SEGMENTS, 0, 0, segment, 0, 0, 0, 0]);
+    out.u32s(&[segments, 0, 0, segment]);
+    out.0.resize((starts + segment) as usize, 0);
     // Its size, that of a page, DYLD_CHAINED_PTR_64_OFFSET, the segment's place in the file as
     // loaded, no limit for what is no pointer, one page, whose first pointer is at 0.
     out.u32s(&[24]);

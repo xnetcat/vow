@@ -55,7 +55,8 @@ impl Elem {
 /// For x86-64, the native target with vector loops, also on a host that cannot run it: which programs have
 /// such loops can be seen everywhere.
 pub fn native(p: &Program, vectors: Vectors) -> Vec<u8> {
-    vow_backend::emit_elf_x86_64(p, &Options { vectors, ..Options::default() }).expect("emit ELF")
+    let target = if host() == Target::X86_64Macos { host() } else { Target::X86_64Linux };
+    vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, target).expect("emit")
 }
 
 /// The same for ARM64, where all processors have the same vectors.
@@ -63,10 +64,14 @@ pub fn neon(p: &Program, vectors: Vectors) -> Vec<u8> {
     vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, Target::Arm64Linux).expect("emit ELF")
 }
 
-/// The program as it runs on a processor without AVX2. `None` if it does not ask for it.
+/// The program as it runs on a processor without AVX2. `None` if it does not ask for it, and on macOS, where a changed
+/// file does not fit its signature.
 pub fn without_avx2(elf: &[u8]) -> Option<Vec<u8>> {
     // shr ebx, 5 ; and ebx, 1
     let detect = [0xC1, 0xEB, 5, 0x83, 0xE3, 1];
+    if host() == Target::X86_64Macos {
+        return None;
+    }
     let at = elf.windows(6).position(|w| w == detect)?;
     let mut elf = elf.to_vec();
     elf[at + 5] = 0;

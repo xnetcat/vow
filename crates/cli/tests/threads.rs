@@ -238,7 +238,8 @@ fn cells_on_every_native_target() {
         let src = format!("import \"std/shared.vow\"; import \"std/http.vow\"; proc none(n: i64) -> Unit {{ Unit.unit }} {src}");
         let c = vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &src);
         assert!(c.ok(), "{:?}", c.diags);
-        for target in [vow_cli::Target::LinuxX86_64, vow_cli::Target::LinuxArm64, vow_cli::Target::MacosArm64] {
+        for target in [vow_cli::Target::LinuxX86_64, vow_cli::Target::LinuxArm64, vow_cli::Target::MacosArm64, vow_cli::Target::MacosX86_64]
+        {
             let built = vow_cli::build(&c, target, &Default::default());
             assert!(built.is_ok(), "{target:?}: {:?}", built.err());
         }

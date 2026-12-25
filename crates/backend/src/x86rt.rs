@@ -40,6 +40,7 @@ use crate::check::Uses;
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86c;
+use crate::x86mac;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86par::{self, Threads};
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
@@ -81,8 +82,9 @@ pub(crate) fn emit_draw_secret(asm: &mut Asm, uses: &Uses) {
     mov_r_imm(asm, RDI, i64::from(SECRET), false);
     mov_r_imm(asm, RSI, bytes.into(), false);
     mov_r_imm(asm, RDX, 0, false);
-    mov_r_imm(asm, RAX, SysOp::Getrandom.row().number, false);
-    asm.bytes(&SYSCALL);
+    let number = SysOp::Getrandom.row().number;
+    mov_r_imm(asm, RAX, number, false);
+    x86mac::kernel(asm, number);
     alu_imm(asm, 7, Rm::R(RAX), bytes);
     asm.jcc(CC_E, drawn);
     alu_imm(asm, 7, Rm::R(RAX), -EINTR);
@@ -186,13 +188,13 @@ fn test(asm: &mut Asm, r: u8) {
 /// `exit_group(edi)`
 pub(crate) fn emit_exit(asm: &mut Asm) {
     mov_r_imm(asm, RAX, 231, false);
-    asm.bytes(&SYSCALL);
+    x86mac::kernel(asm, 231);
     asm.bytes(&[0x0F, 0x0B]); // ud2
 }
 
 /// Ends the program with the status in `rdi`.
 pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
-    if uses.prints() || uses.foreign {
+    if uses.prints() || uses.foreign || x86mac::is_mac(asm) {
         asm.jmp(rt.quit);
     } else {
         emit_exit(asm);
@@ -212,7 +214,7 @@ pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: 
 /// At the start of a program that can write to a pipe or connection, as every one that
 /// prints: `SIGPIPE` is ignored. Every printing program has this, so it is short.
 pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
-    if !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
+    if x86mac::is_mac(asm) || !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
         return;
     }
     // rt_sigaction(SIGPIPE, &{ SIG_IGN, 0, 0, no signals }, NULL, 8)
@@ -228,7 +230,7 @@ pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
 
 /// The routines the program uses.
 pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: Option<&Threads>) {
-    if uses.prints() || uses.foreign {
+    if uses.prints() || uses.foreign || x86mac::is_mac(asm) {
         asm.bind(rt.quit);
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
         emit_call_flush(asm, uses, rt, threads);
@@ -269,6 +271,10 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
 
     asm.bind(rt.raw_flush);
     let nothing = asm.label();
+    if x86mac::is_mac(asm) {
+        // The function that writes needs some, and what is held back counts as written before it is called.
+        x86mac::probe(asm);
+    }
     mov_r_rm(asm, RDX, HELD);
     mov_r_imm(asm, RSI, i64::from(BYTES), false);
     test(asm, RDX);
@@ -278,8 +284,8 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
 
     asm.bind(write_all);
     mov_r_imm(asm, RDI, 1, false);
-    mov_r_imm(asm, RAX, 1, false); // write
-    asm.bytes(&SYSCALL); // preserves rsi, rdx
+    mov_r_imm(asm, RAX, 1, false);
+    x86mac::kernel(asm, 1); // write, which preserves rsi and rdx
     test(asm, RAX);
     asm.jcc(CC_LE, error); // an error, or no progress
     enc(asm, true, false, &[0x03], RSI, Rm::R(RAX));
@@ -310,7 +316,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     mov_r_imm(asm, RSI, 1, false);
     mov_r_imm(asm, RDX, -1, false);
     mov_r_imm(asm, RAX, 7, false);
-    asm.bytes(&SYSCALL);
+    x86mac::kernel(asm, 7);
     mov_r_rm(asm, RSI, Rm::R(R8));
     mov_r_rm(asm, RDX, Rm::R(R9));
     asm.jmp(write_all);
@@ -376,7 +382,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     mov_r_imm(asm, RSI, 0x5401, false);
     mov_r_imm(asm, RDX, i64::from(TERMINAL), false);
     mov_r_imm(asm, RAX, 16, false);
-    asm.bytes(&SYSCALL);
+    x86mac::kernel(asm, 16);
     asm.bytes(&[0x5A, 0x5E]);
     mov_r_imm(asm, RCX, i64::from(DIRECT), false);
     test(asm, RAX);
@@ -463,6 +469,9 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
         if extent(a).is_some() {
             place.pointer(asm, reg(i));
         }
+    }
+    if x86mac::is_mac(asm) {
+        return x86mac::perform(asm, row, threads);
     }
     mov_r_imm(asm, RAX, row.number, false);
     asm.bytes(&SYSCALL);

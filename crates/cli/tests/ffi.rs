@@ -22,6 +22,10 @@ fn library() -> &'static Path {
         let source = root().join("crates/cli/tests/ffi/lib.c");
         // Without optimisation too much would be on the stack, and with more of it calls could disappear.
         let mut cc = Command::new("cc");
+        if cfg!(target_os = "macos") {
+            // One file for both processors.
+            cc.args(["-arch", "arm64", "-arch", "x86_64"]);
+        }
         cc.args(["-shared", "-fPIC", "-O1", "-pthread", "-o"]).arg(&file).arg(source);
         let out = run_cmd(&mut cc, Duration::from_secs(60));
         assert_eq!(out.status, Some(0), "cc: {}", out.stderr);
@@ -50,11 +54,22 @@ impl Project {
         vow(&[&args[..1], &[s(&file)], &args[1..]].concat())
     }
 
-    /// What the program does, built without and with the optimiser: the same.
+    /// What the program does, built without and with the optimiser: the same. On a Mac with Rosetta also as a program
+    /// for Intel.
     fn run(&self) -> Out {
+        if rosetta() {
+            let (here, there) = (self.run_on(native()), self.run_on("macos-x86_64"));
+            assert_eq!((here.status, &here.stdout), (there.status, &there.stdout), "on Intel: {}", there.stderr);
+            assert_eq!(here.stderr.is_empty(), there.stderr.is_empty(), "on Intel: {}", there.stderr);
+            return here;
+        }
+        self.run_on(native())
+    }
+
+    fn run_on(&self, target: &str) -> Out {
         let run = |options: &[&str]| {
-            let exe = self.0.path(&format!("p{}", options.len()));
-            let out = self.vow(&[&["build", "-o", s(&exe)], options].concat());
+            let exe = self.0.path(&format!("{target}{}", options.len()));
+            let out = self.vow(&[&["build", "--target", target, "-o", s(&exe)], options].concat());
             assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
             run_cmd(&mut Command::new(exe), Duration::from_secs(60))
         };
@@ -353,7 +368,7 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64"] {
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }

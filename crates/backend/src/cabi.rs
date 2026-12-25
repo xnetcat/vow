@@ -287,12 +287,17 @@ pub(crate) struct Imports {
 }
 
 impl Imports {
-    /// The number of the pointer to `name`, which starts with `_` on macOS, in the library `library`.
-    pub(crate) fn pointer(&mut self, library: &str, name: &str) -> usize {
-        let l = self.libraries.iter().position(|l| l == library).unwrap_or_else(|| {
+    /// The number of the library.
+    pub(crate) fn library(&mut self, library: &str) -> usize {
+        self.libraries.iter().position(|l| l == library).unwrap_or_else(|| {
             self.libraries.push(library.into());
             self.libraries.len() - 1
-        });
+        })
+    }
+
+    /// The number of the pointer to `name`, which starts with `_` on macOS, in the library `library`.
+    pub(crate) fn pointer(&mut self, library: &str, name: &str) -> usize {
+        let l = self.library(library);
         self.functions.iter().position(|(k, n)| *k == l && n == name).unwrap_or_else(|| {
             self.functions.push((l, name.into()));
             self.functions.len() - 1

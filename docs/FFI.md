@@ -32,7 +32,7 @@ $ vow run count.vow
 
 `examples/sqlite` uses the SQLite of the system, and `examples/cocoa` opens a window on macOS.
 
-| | macOS on ARM64 | Linux on ARM64 and x86-64 | WebAssembly |
+| | macOS | Linux | WebAssembly |
 |---|---|---|---|
 | Functions of C | yes | with the C library of GNU | `E3900` |
 | Messages of Objective-C | yes | refused | `E3900` |

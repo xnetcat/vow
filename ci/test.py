@@ -87,8 +87,8 @@ def browser():
 
 
 def native():
-    """Whether this system runs the native executables that the tests build: all but Intel Macs."""
-    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"))
+    """Whether this system runs the native executables that the tests build."""
+    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"))
 
 
 def missing_tools():

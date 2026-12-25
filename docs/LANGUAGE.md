@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for x86-64 Linux, ARM64 Linux and ARM64 macOS
+The compiler emits WebAssembly modules and executables for Linux and macOS, on x86-64 and ARM64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -1690,7 +1690,7 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64` | `wasm` in Node | `wasm` in a browser |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `wasm` in Node | `wasm` in a browser |
 |---|---|---|---|---|
 | Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | yes | `io.unsupported()` |
@@ -1707,7 +1707,8 @@ Every target can be built on every machine. Without `--target`, `vow build` make
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
 macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
-[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through.
+[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -1739,7 +1740,7 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--loader] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
@@ -2261,7 +2262,7 @@ code is missing here):
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
+- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

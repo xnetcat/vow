@@ -86,7 +86,7 @@ use crate::resources::Resources;
 use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::{x86c, BackendError};
+use crate::{x86c, x86mac, BackendError};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -113,6 +113,8 @@ pub(crate) struct Asm {
     fixups: Vec<(usize, Label)>,
     /// Only in a program that uses a shared library.
     pub(crate) foreign: Option<x86c::Foreign>,
+    /// Only in a program for macOS.
+    pub(crate) mac: Option<x86mac::Mac>,
 }
 
 const RAX: u8 = 0;
@@ -278,16 +280,25 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
-pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
+/// The executable, for macOS if `mac` says how.
+pub(crate) fn emit(program: &Program, validated: &Validated, mac: Option<x86mac::Settings>) -> Result<Vec<u8>, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     if program.calls_c() {
         func_labels.extend(program.imports.iter().map(|_| asm.label()));
-        x86c::start(&mut asm, true, false);
     }
-    let records = Records::new(program, layout);
+    if program.calls_c() || mac.is_some() {
+        x86c::start(&mut asm, program, true, mac.is_some());
+    }
+    if let Some(settings) = mac {
+        x86mac::start(&mut asm, &uses, settings);
+    }
+    let mut records = Records::new(program, layout);
+    if mac.is_some() {
+        records.handler = crate::a64rt::HANDLER_STACK as i32;
+    }
     let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
     let abort_134 = asm.label();
     let rt = Runtime {
@@ -305,7 +316,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
-        emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        if mac.is_some() {
+            x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
+        } else {
+            emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        }
         // lea rdi, [r15 + at]
         emit_data(&mut asm, program, data, |asm, at| {
             asm.bytes(&[0x49, 0x8D, 0xBF]);
@@ -316,7 +331,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
-    x86c::call_start(&mut asm);
+    if uses.foreign {
+        x86c::call_start(&mut asm, threads.is_some());
+    }
     // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
     // bytes of padding, call main (P = 0, R = 1), and exit with its result.
     asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
@@ -334,8 +351,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
-        asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
-        asm.bytes(&[0x0F, 0x05]); // syscall
+        x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
@@ -367,9 +383,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         let all: Vec<usize> = (0..program.imports.len()).collect();
         x86c::code(&mut asm, program, &all, &func_labels, program.funcs.len());
     }
+    if mac.is_some() {
+        x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
+    }
     emit_data_bytes(&mut asm, program, data);
     if asm.foreign.is_some() {
-        return x86c::finish(asm, x86rt::segment(&uses, uses.secret != 0 || threads.is_some()));
+        return x86c::finish(asm, x86rt::segment(&uses, uses.secret != 0 || threads.is_some()), uses.memory);
     }
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
@@ -571,7 +590,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0x4B, 0x8D, 0x3C, 0x27]); // lea rdi, [r15 + r12]
     asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3 (PROT_READ | PROT_WRITE)
     asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
-    asm.bytes(&[0x0F, 0x05]); // syscall  (preserves r8, r9)
+    x86mac::kernel(asm, 10); // (preserves r8, r9)
     asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
     asm.jcc(CC_NE, abort_134);
     asm.bytes(&[0x4D, 0x89, 0xCC]); // mov r12, r9
@@ -1066,7 +1085,8 @@ impl<'a> FuncGen<'a> {
                 return Ok(());
             }
             PrimOp::Own => {
-                x86par::load_block(self.asm, RAX, x86par::OWN);
+                let mac = x86mac::is_mac(self.asm);
+                x86par::load_block(self.asm, mac, RAX, x86par::OWN);
                 self.asm.store(a, RAX);
                 return Ok(());
             }

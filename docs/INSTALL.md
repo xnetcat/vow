@@ -40,7 +40,7 @@ They have to be there for `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.1.0 sh
 | Linux on x86-64 | `vow-x86_64-unknown-linux-musl.tar.gz` | everything works, on any distribution |
 | Linux on ARM64 | `vow-aarch64-unknown-linux-musl.tar.gz` | everything works |
 | macOS on Apple processors | `vow-aarch64-apple-darwin.tar.gz` | everything works, from macOS 11 |
-| macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | checks programs and builds them for other systems. `vow run` and `vow test` do not work there |
+| macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | everything works, from macOS 11; a program can use 32 GiB of memory at most |
 | Windows | none | Linux programs run in WSL, but nobody has tried it with Vow |
 
 An archive holds `vow` and the licence. Without the script it goes like this:

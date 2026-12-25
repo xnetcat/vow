@@ -14,8 +14,8 @@ use crate::ra::{
     on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
 };
 use crate::x86::{Asm, Label, BASE};
-use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA};
-use crate::{x86rt, BackendError, Target};
+use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
+use crate::{macho, x86mac, x86rt, BackendError, Target};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, Entry, Foreign as Import, Pass};
 use vow_ir::{Program, Ty};
@@ -43,6 +43,8 @@ pub(crate) struct Foreign {
     /// Whether the code is that of `x86.rs`.
     pub(crate) plain: bool,
     pub(crate) macos: bool,
+    /// Whether the program has threads: only on macOS.
+    threads: bool,
     /// Fills in the state.
     pub(crate) start: Label,
     /// Ends the program on a thread that it did not start.
@@ -52,7 +54,7 @@ pub(crate) struct Foreign {
 
 impl Foreign {
     pub(crate) fn new(asm: &mut Asm, imports: Imports, plain: bool, macos: bool) -> Foreign {
-        Foreign { imports, plain, macos, start: asm.label(), stranger: asm.label(), selectors: Vec::new() }
+        Foreign { imports, plain, macos, threads: false, start: asm.label(), stranger: asm.label(), selectors: Vec::new() }
     }
 
     /// The bytes behind the pointers.
@@ -101,6 +103,30 @@ pub(crate) fn libc(asm: &mut Asm, name: &str) {
     let symbol = f.symbol(name);
     let at = f.pointer(None, &symbol);
     call_at(asm, at);
+}
+
+/// The same for one of libSystem, by its name in the file.
+pub(crate) fn system(asm: &mut Asm, symbol: &str) {
+    let at = used(asm).pointer(None, symbol);
+    call_at(asm, at);
+}
+
+/// Before C runs, in code of `x86.rs`: what it knows of the memory, which may grow until C returns, goes to the state.
+/// With threads the state of the runtime always has it, since any of them may make the memory larger.
+fn keep_memory(asm: &mut Asm) {
+    if !used(asm).threads {
+        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
+    }
+}
+
+/// Takes it back.
+fn take_memory(asm: &mut Asm) {
+    KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(asm, *r, Rm::Abs(MEMORY + 8 * k)));
+    if used(asm).threads {
+        mov_r_rm(asm, R12, COMMITTED);
+        mov_r_rm(asm, R14, SIZE);
+        lea(asm, R13, based(R14, -7));
+    }
 }
 
 /// What moves a number between a register and memory: extends an integer to 64 bits, and leaves a float as it is.
@@ -267,12 +293,11 @@ impl<'b> Stub<'_, 'b> {
             f.pointer(Some(&import.module), &symbol)
         };
         if self.plain {
-            // The size of the memory may change while C runs.
-            KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(self.asm, Rm::Abs(MEMORY + 8 * k), *r));
+            keep_memory(self.asm);
         }
         call_at(self.asm, at);
         if self.plain {
-            KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(self.asm, *r, Rm::Abs(MEMORY + 8 * k)));
+            take_memory(self.asm);
         }
     }
 
@@ -308,7 +333,7 @@ impl<'b> Stub<'_, 'b> {
         // rbp has the stack pointer of the program, which need not be a multiple of 16.
         x86rt::push(self.asm, RBP);
         mov_r_rm(self.asm, RBP, Rm::R(RSP));
-        if only_numbers(c) && plan.stack == 0 && on_stack(&from) == 0 {
+        if !self.plain && only_numbers(c) && plan.stack == 0 && on_stack(&from) == 0 {
             alu_imm(self.asm, 4, Rm::R(RSP), -16);
             let given: Vec<To> =
                 plan.given.iter().map(|g| if let Given::Pieces(p) = g { p[0].to } else { unreachable!("a number") }).collect();
@@ -522,13 +547,17 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
             store_as(asm, if r >= XMM0 { p.bytes } else { 8 }, r, sp(at + p.at));
         }
     }
-    mov_r_rm(asm, RDI, KEY);
-    libc(asm, "pthread_getspecific");
-    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
     let stranger = used(asm).stranger;
-    asm.jcc(0x4, stranger);
+    if used(asm).macos {
+        x86mac::if_stranger(asm, stranger);
+    } else {
+        mov_r_rm(asm, RDI, KEY);
+        libc(asm, "pthread_getspecific");
+        enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
+        asm.jcc(0x4, stranger);
+    }
     if plain {
-        KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(asm, *r, Rm::Abs(MEMORY + 8 * k)));
+        take_memory(asm);
     }
 
     let mut place = places.iter().zip(params);
@@ -562,7 +591,7 @@ fn entry(asm: &mut Asm, e: &Entry, params: &[Ty], to: Label) {
         }
     }
     if plain {
-        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
+        keep_memory(asm);
     }
     lea(asm, RSP, based(RBP, -8 * (CALLEE_SAVED.len() as i32 - 1)));
     saved.rev().for_each(|r| x86rt::pop(asm, *r));
@@ -591,9 +620,18 @@ pub(crate) fn enter(asm: &mut Asm) {
     alu_imm(asm, 5, Rm::R(RSP), 8);
 }
 
-/// Before the first instruction of a program that calls C.
-pub(crate) fn start(asm: &mut Asm, plain: bool, macos: bool) {
-    let imports = foreign::imports(if macos { Target::Arm64Macos } else { Target::X86_64Linux });
+/// Before the first instruction of a program that calls C, or of any for macOS.
+pub(crate) fn start(asm: &mut Asm, program: &Program, plain: bool, macos: bool) {
+    let mut imports = foreign::imports(if macos { Target::X86_64Macos } else { Target::X86_64Linux });
+    if macos {
+        // Where the code starts depends on the libraries.
+        for i in program.imports.iter().filter(|i| i.c.is_some()) {
+            imports.library(&i.module);
+            if message_of(i).is_some() {
+                imports.library(OBJC);
+            }
+        }
+    }
     let f = Foreign::new(asm, imports, plain, macos);
     asm.foreign = Some(f);
     if !macos {
@@ -602,31 +640,49 @@ pub(crate) fn start(asm: &mut Asm, plain: bool, macos: bool) {
 }
 
 /// Before the program runs, and after everything else is ready.
-pub(crate) fn call_start(asm: &mut Asm) {
-    if let Some(f) = &asm.foreign {
-        let start = f.start;
-        asm.call(start);
+pub(crate) fn call_start(asm: &mut Asm, threads: bool) {
+    let f = used(asm);
+    f.threads = threads;
+    let start = f.start;
+    asm.call(start);
+}
+
+/// Where the code of a program with a shared library starts. `more`: there is another segment.
+pub(crate) fn code_address(asm: &Asm, more: bool) -> u64 {
+    match &asm.foreign {
+        Some(f) if f.macos => BASE + macho::code_start(&f.imports.libraries),
+        _ => linux_code_address(more),
     }
 }
 
-/// Where the code starts. `more`: there is another segment.
-pub(crate) fn code_address(more: bool) -> u64 {
+fn linux_code_address(more: bool) -> u64 {
     BASE + elfdyn::code_start(1 + usize::from(more))
 }
 
 /// Far above the memory: the system lets the C library take its own memory behind the last segment.
 const BEHIND: Zeros = (3 << 40, 4096);
 
-/// The executable for Linux. `segment` is that of the runtime.
-pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>) -> Result<Vec<u8>, BackendError> {
+/// The executable. `segment` is that of the runtime on Linux; `memory`: the program has the linear memory.
+pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>, memory: bool) -> Result<Vec<u8>, BackendError> {
     let f = asm.foreign.take().expect("a program with a shared library");
     let (imports, state) = (&f.imports, f.state());
+    if f.macos {
+        let start = macho::code_start(&imports.libraries);
+        let code = asm.finish()?;
+        if imports.functions.len() as u64 > ROOM as u64 / 8 || imports.libraries.len() > 200 {
+            return Err(BackendError::limit(format!("the program uses more than {} functions of C", ROOM / 8)));
+        }
+        if BASE + start + code.len() as u64 > POINTERS as u64 || state > 1 << 20 {
+            return Err(BackendError::limit("the program exceeds the code size limit"));
+        }
+        return Ok(macho::executable_x86_64(&code, imports, memory));
+    }
     if 8 * imports.functions.len() as u64 + elfdyn::dynamic_size(imports) > ROOM as u64 || imports.libraries.len() > 200 {
         return Err(BackendError::limit(format!("the program uses more than {} functions of C", ROOM / 8)));
     }
     let code = asm.finish()?;
     let machine = Machine::X86_64;
-    let end = code_address(true) + code.len() as u64 + elfdyn::tables_size(machine, imports) + 4096;
+    let end = linux_code_address(true) + code.len() as u64 + elfdyn::tables_size(machine, imports) + 4096;
     if end > POINTERS as u64 || state > 1 << 20 {
         return Err(BackendError::limit("the program exceeds the code size limit"));
     }
@@ -656,7 +712,15 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
     let start = used(asm).start;
     asm.bind(start);
     alu_imm(asm, 5, Rm::R(RSP), 8);
-    if any {
+    if plain && used(asm).threads {
+        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
+    }
+    if any && used(asm).macos {
+        // With threads each one has its block there.
+        if !used(asm).threads {
+            x86mac::mark_thread(asm);
+        }
+    } else if any {
         mov_r_imm(asm, RDI, STATE.into(), false);
         mov_r_imm(asm, RSI, 0, false);
         libc(asm, "pthread_key_create");

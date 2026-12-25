@@ -79,7 +79,7 @@ fn system(target: Target) -> Option<&'static str> {
     match target {
         Target::Wasm => None,
         Target::LinuxX86_64 | Target::LinuxArm64 => Some("linux"),
-        Target::MacosArm64 => Some("macos"),
+        Target::MacosArm64 | Target::MacosX86_64 => Some("macos"),
     }
 }
 

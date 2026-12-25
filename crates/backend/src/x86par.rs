@@ -93,6 +93,7 @@ use crate::check::Uses;
 use crate::layout::Layout;
 use crate::ra::*;
 use crate::x86::{Asm, Label};
+use crate::x86mac;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE, STATE};
 use crate::x86rt::{self, Labels, Place};
 use vow_ir::{Expr, FuncId, Program};
@@ -151,6 +152,8 @@ pub(crate) struct Records {
     /// For WebAssembly: loads and stores do not reach the records ([`Routine::Get`]), and only
     /// special ones may meet those of another thread ([`Routine::LoadWord`]).
     pub(crate) wasm: bool,
+    /// The bytes in a block for the stack of the handler of `SIGSEGV`.
+    pub(crate) handler: i32,
 }
 
 /// The offsets in a record: which function, how far it is, which thread has it, and then the arguments and
@@ -190,7 +193,7 @@ impl Records {
         let most = targets.iter().map(words).max().unwrap_or(0) as i32;
         // Records of different threads' interest do not share a cache line.
         let size = (VALUES + 8 * most + 63) & -64;
-        Records { targets: targets.into_iter().collect(), size, wasm: false }
+        Records { targets: targets.into_iter().collect(), size, wasm: false, handler: crate::x86opt::HANDLER_STACK }
     }
 
     pub(crate) fn for_wasm(program: &Program, layout: &Layout) -> Records {
@@ -202,14 +205,19 @@ impl Records {
         self.targets.binary_search(&func).expect("a target of the program") as i64
     }
 
+    /// The place of the first record in a block.
+    fn first(&self) -> i32 {
+        HANDLER + self.handler
+    }
+
     /// The bytes of a block.
     fn block(&self) -> i32 {
-        FIRST + (RECORDS + 1) * self.size
+        self.first() + (RECORDS + 1) * self.size
     }
 
     /// The record for the call of a spawned thread, in its own block.
     fn own(&self) -> i32 {
-        FIRST + RECORDS * self.size
+        self.first() + RECORDS * self.size
     }
 }
 
@@ -221,10 +229,8 @@ const NEXT: i32 = 16;
 const BUSY: i32 = 24;
 const TID: i32 = 32;
 const QUEUE: i32 = 128;
-/// The stack for the handler of `SIGSEGV`.
-const HANDLER: i32 = 4096;
-/// The first record.
-const FIRST: i32 = HANDLER + crate::x86opt::HANDLER_STACK;
+/// The stack for the handler of `SIGSEGV`; the records are behind it.
+pub(crate) const HANDLER: i32 = 4096;
 
 /// More than a frame can take: `MAX_FRAME_SLOTS` words.
 const GUARD: i32 = 128 << 10;
@@ -273,8 +279,8 @@ pub(crate) struct Threads {
     first: Label,
     /// `run(rdi = which, rsi = record)`, generated from the program.
     pub(crate) run: Label,
-    lock: Label,
-    unlock: Label,
+    pub(crate) lock: Label,
+    pub(crate) unlock: Label,
     wake: Label,
     take: Label,
     look: Label,
@@ -361,21 +367,40 @@ fn pause(asm: &mut Asm) {
 }
 fn syscall(asm: &mut Asm, number: i64) {
     mov_r_imm(asm, RAX, number, false);
-    asm.bytes(&[0x0F, 0x05]);
+    x86mac::kernel(asm, number);
 }
 fn ret(asm: &mut Asm) {
     asm.bytes(&[0xC3]);
 }
-/// `mov r, fs:[at]`
-pub(crate) fn load_block(asm: &mut impl crate::x86opt::Code, r: u8, at: i32) {
+/// `mov r, fs:[at]`, or on macOS from the block that `gs` leads to.
+pub(crate) fn load_block(asm: &mut impl crate::x86opt::Code, mac: bool, r: u8, at: i32) {
+    if mac {
+        x86mac::load_block(asm, r);
+        return if at != SELF {
+            mov_r_rm(asm, r, based(r, at))
+        };
+    }
     asm.put(&[0x64]);
     enc(asm, true, false, &[0x8B], r, Rm::Abs(at));
+}
+/// `r` = the block of this thread.
+fn this_block(asm: &mut Asm, r: u8) {
+    let mac = x86mac::is_mac(asm);
+    load_block(asm, mac, r, SELF);
 }
 /// `futex(rdi, operation, edx, r10 = no limit)`
 fn futex(asm: &mut Asm, operation: i64) {
     mov_r_imm(asm, RSI, operation, false);
     mov_r_imm(asm, R10, 0, false);
-    syscall(asm, 202);
+    futex_within(asm, operation);
+}
+/// The same with a limit, which `r10` points to, and the operation in `rsi`.
+fn futex_within(asm: &mut Asm, operation: i64) {
+    if x86mac::is_mac(asm) {
+        x86mac::futex(asm, operation == FUTEX_WAIT);
+    } else {
+        syscall(asm, 202);
+    }
 }
 /// From the queue word in `rax`: `ecx` = the records in use, `esi` = those taken.
 fn split(asm: &mut Asm) {
@@ -386,6 +411,9 @@ fn split(asm: &mut Asm) {
 
 /// Fails here, before a lock is taken, if the stack is nearly full.
 fn probe(asm: &mut Asm) {
+    if x86mac::is_mac(asm) {
+        return x86mac::probe(asm);
+    }
     enc(asm, true, false, &[0x83], 1, based(RSP, -2048)); // or qword [rsp - 2048], 0
     asm.bytes(&[0]);
 }
@@ -487,6 +515,9 @@ pub(crate) fn emit_start(asm: &mut Asm, t: &Threads, x: &Around) {
     put(asm, true, based(RAX, BUSY), 1);
     store(asm, BLOCKS, RAX);
     put(asm, true, IDLE, 1); // the first push starts the pool
+    if x86mac::is_mac(asm) {
+        return x86mac::first_block(asm);
+    }
     mov_r_imm(asm, RDI, 0x1002, false); // ARCH_SET_FS
     reg(asm, MOV, RSI, RAX);
     syscall(asm, 158); // arch_prctl
@@ -620,7 +651,7 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         reg(asm, MOV, R10, RSP);
         reg(asm, MOV, RDX, RSI);
         mov_r_imm(asm, RSI, FUTEX_WAIT, false);
-        syscall(asm, 202);
+        futex_within(asm, FUTEX_WAIT);
         x86rt::pop(asm, RAX);
         asm.bind(changed);
         x86rt::pop(asm, RAX);
@@ -643,8 +674,13 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         ret(asm);
     }
     asm.bind(t.label(Routine::SetOwn));
-    asm.bytes(&[0x64]);
-    enc(asm, true, false, &[MOV], RDI, Rm::Abs(OWN));
+    if x86mac::is_mac(asm) {
+        this_block(asm, RAX);
+        store(asm, based(RAX, OWN), RDI);
+    } else {
+        asm.bytes(&[0x64]);
+        enc(asm, true, false, &[MOV], RDI, Rm::Abs(OWN));
+    }
     ret(asm);
 }
 
@@ -663,9 +699,16 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     cmpxchg(asm, true, based(RDX, BUSY), RCX);
     asm.jcc(CC_NE, next);
     // Its last thread may still be on its way out.
-    cmp32(asm, based(RDX, TID), 0);
-    asm.jcc(CC_E, taken);
-    put(asm, true, based(RDX, BUSY), 0);
+    let mac = x86mac::is_mac(asm);
+    if mac {
+        reg(asm, MOV, RDI, RDX);
+        x86mac::join(asm);
+        asm.jmp(taken);
+    } else {
+        cmp32(asm, based(RDX, TID), 0);
+        asm.jcc(CC_E, taken);
+        put(asm, true, based(RDX, BUSY), 0);
+    }
     asm.bind(next);
     load(asm, RDX, based(RDX, NEXT));
     reg(asm, TEST, RDX, RDX);
@@ -702,11 +745,19 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     syscall(asm, 10); // mprotect
     reg(asm, TEST, RAX, RAX);
     asm.jcc(CC_NE, failed);
-    // No huge pages: a thread that needs little must not take 2 MiB. (rdi and rsi are still there.)
-    mov_r_imm(asm, RDX, 15, false); // MADV_NOHUGEPAGE
-    syscall(asm, 28); // madvise
+    if !mac {
+        // No huge pages: a thread that needs little must not take 2 MiB. (rdi and rsi are still there.)
+        mov_r_imm(asm, RDX, 15, false); // MADV_NOHUGEPAGE
+        syscall(asm, 28); // madvise
+    }
     load(asm, RDX, based(RSP, 16));
     enc(asm, true, false, &[0x03], RDX, based(RSP, 8));
+    if mac {
+        reg(asm, MOV, RDI, RDX);
+        load(asm, RAX, based(RSP, 16));
+        load(asm, RCX, based(RSP, 8));
+        x86mac::new_block(asm, RAX, RCX);
+    }
     alu_imm(asm, 0, Rm::R(RSP), 24);
     store(asm, based(RDX, SELF), RDX);
     put(asm, true, based(RDX, BUSY), 1);
@@ -725,6 +776,15 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     // clone(flags, stack, where the kernel writes the thread's number, where it clears it, fs)
     let (child, started) = (asm.label(), asm.label());
     asm.bind(t.launch);
+    if mac {
+        probe(asm);
+        x86mac::launch_thread(asm);
+        reg(asm, TEST, RAX, RAX);
+        asm.jcc(CC_E, started);
+        put(asm, true, based(RDI, BUSY), 0);
+        asm.bind(started);
+        return ret(asm);
+    }
     reg(asm, MOV, R9, RSI);
     reg(asm, MOV, R8, RDI);
     reg(asm, MOV, RSI, RDI);
@@ -753,6 +813,15 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
         syscall(asm, 131);
         alu_imm(asm, 0, Rm::R(RSP), 24);
     }
+    emit_child(asm, t, x, |asm| {
+        // Nothing uses the stack from here on.
+        mov_r_imm(asm, RDI, 0, false);
+        syscall(asm, 60); // exit, of this thread
+    });
+}
+
+/// What a new thread does, with its record in `r9`, or 0 there for one of the pool. `leave` ends it.
+pub(crate) fn emit_child(asm: &mut Asm, t: &Threads, x: &Around, leave: impl FnOnce(&mut Asm)) {
     if x.uses.par {
         reg(asm, TEST, R9, R9);
         asm.jcc(CC_E, t.search);
@@ -762,11 +831,9 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
         load32(asm, RDI, based(R9, CODE));
         enc(asm, true, false, &[LEA], RSI, based(R9, record_offset(x)));
         asm.call(t.run);
-        load_block(asm, RDX, SELF);
+        this_block(asm, RDX);
         put(asm, true, based(RDX, BUSY), 0);
-        // Nothing uses the stack from here on.
-        mov_r_imm(asm, RDI, 0, false);
-        syscall(asm, 60); // exit, of this thread
+        leave(asm);
     }
     asm.bytes(&[0x0F, 0x0B]);
 }
@@ -777,14 +844,14 @@ fn emit_queue(asm: &mut Asm, t: &Threads, x: &Around) {
     let size = x.records.size;
     let full = asm.label();
     asm.bind(t.label(Routine::Open));
-    load_block(asm, RAX, SELF);
+    this_block(asm, RAX);
     enc(asm, false, false, &[0x0F, 0xB7], RCX, based(RAX, QUEUE)); // movzx ecx, word
     reg(asm, ADD, RDI, RCX);
     alu_imm(asm, 7, Rm::R(RDI), RECORDS);
     asm.jcc(CC_A, full);
     enc(asm, true, false, &[0x69], RCX, Rm::R(RCX)); // imul rcx, rcx, size
     asm.bytes(&size.to_le_bytes());
-    enc(asm, true, false, &[LEA], RAX, Rm::M { base: Some(RAX), index: Some((RCX, 0)), disp: FIRST + record_offset(x) });
+    enc(asm, true, false, &[LEA], RAX, Rm::M { base: Some(RAX), index: Some((RCX, 0)), disp: x.records.first() + record_offset(x) });
     ret(asm);
     asm.bind(full);
     mov_r_imm(asm, RAX, 0, false);
@@ -792,7 +859,7 @@ fn emit_queue(asm: &mut Asm, t: &Threads, x: &Around) {
 
     let quiet = asm.label();
     asm.bind(t.label(Routine::Push));
-    load_block(asm, RAX, SELF);
+    this_block(asm, RAX);
     locked_add(asm, true, based(RAX, QUEUE), RDI);
     cmp32(asm, IDLE, 0);
     asm.jcc(CC_E, quiet);
@@ -803,7 +870,7 @@ fn emit_queue(asm: &mut Asm, t: &Threads, x: &Around) {
 
     let (gone, got) = (asm.label(), asm.label());
     asm.bind(t.label(Routine::Pop));
-    load_block(asm, RDX, SELF);
+    this_block(asm, RDX);
     load(asm, RAX, based(RDX, QUEUE));
     split(asm);
     reg(asm, CMP, RSI, RCX);
@@ -825,7 +892,7 @@ fn emit_queue(asm: &mut Asm, t: &Threads, x: &Around) {
     for (label, takes) in [(t.take, true), (t.look, false)] {
         let (next, this, none, found) = (asm.label(), asm.label(), asm.label(), asm.label());
         asm.bind(label);
-        load_block(asm, RDI, SELF);
+        this_block(asm, RDI);
         reg(asm, MOV, RDX, RDI);
         asm.bind(next);
         load(asm, RDX, based(RDX, NEXT));
@@ -859,7 +926,7 @@ fn emit_queue(asm: &mut Asm, t: &Threads, x: &Around) {
 fn emit_taken(asm: &mut Asm, x: &Around, to: u8) {
     enc(asm, true, false, &[0x69], RSI, Rm::R(RSI)); // imul rsi, rsi, size
     asm.bytes(&x.records.size.to_le_bytes());
-    enc(asm, true, false, &[LEA], to, Rm::M { base: Some(RDX), index: Some((RSI, 0)), disp: FIRST });
+    enc(asm, true, false, &[LEA], to, Rm::M { base: Some(RDX), index: Some((RSI, 0)), disp: x.records.first() });
     store(asm, based(to, THIEF), RDI);
 }
 
@@ -873,7 +940,7 @@ fn emit_await(asm: &mut Asm, t: &Threads, x: &Around) {
     load32(asm, RDI, based(RDI, CODE));
     asm.call(t.run);
     x86rt::pop(asm, RDI);
-    load_block(asm, RAX, SELF);
+    this_block(asm, RAX);
     // Before the record is done: see "Waiting" above. No one else changes the word now.
     alu32_add(asm, based(RAX, QUEUE + 4), 1);
     mov_r_imm(asm, RAX, i64::from(DONE), false);
@@ -913,7 +980,7 @@ fn emit_await(asm: &mut Asm, t: &Threads, x: &Around) {
     enc(asm, true, false, &[LEA], RCX, based(RAX, 1 << 16));
     cmpxchg(asm, true, based(RDX, QUEUE), RCX);
     asm.jcc(CC_NE, look);
-    load_block(asm, RDI, SELF);
+    this_block(asm, RDI);
     emit_taken(asm, x, RAX);
     reg(asm, MOV, RDI, RAX);
     asm.call(t.task);
@@ -932,7 +999,7 @@ fn emit_await(asm: &mut Asm, t: &Threads, x: &Around) {
     mov_r_imm(asm, RSI, FUTEX_WAIT, false);
     mov_r_imm(asm, RDX, i64::from(OWNER_SLEEPS), false);
     reg(asm, MOV, R10, RSP);
-    syscall(asm, 202);
+    futex_within(asm, FUTEX_WAIT);
     alu_imm(asm, 7, based(RSP, 8), LONGEST_NAP);
     asm.jcc(CC_AE, long);
     enc(asm, true, false, &[0xD1], 4, based(RSP, 8)); // shl qword [rsp + 8], 1
@@ -941,7 +1008,7 @@ fn emit_await(asm: &mut Asm, t: &Threads, x: &Around) {
     asm.bind(done);
     alu_imm(asm, 0, Rm::R(RSP), 24);
     // One less in use and one less taken; all are taken.
-    load_block(asm, RAX, SELF);
+    this_block(asm, RAX);
     alu32_add(asm, based(RAX, QUEUE), -0x1_0001);
     reload_size(asm, x);
     ret(asm);
@@ -985,10 +1052,16 @@ fn emit_pool(asm: &mut Asm, t: &Threads, _: &Around) {
     asm.bind(start);
     put(asm, false, POOL, 1);
     alu_imm(asm, 5, Rm::R(RSP), MASK + 16);
-    mov_r_imm(asm, RDI, 0, false);
-    mov_r_imm(asm, RSI, i64::from(MASK), false);
-    reg(asm, MOV, RDX, RSP);
-    syscall(asm, 204); // sched_getaffinity: the bytes written
+    if x86mac::is_mac(asm) {
+        x86mac::processors(asm);
+        enc(asm, true, false, &[LEA], RDX, based(RAX, -1));
+        asm.jmp(counted);
+    } else {
+        mov_r_imm(asm, RDI, 0, false);
+        mov_r_imm(asm, RSI, i64::from(MASK), false);
+        reg(asm, MOV, RDX, RSP);
+        syscall(asm, 204); // sched_getaffinity: the bytes written
+    }
     mov_r_imm(asm, RDX, -1, false); // one thread is there
     reg(asm, TEST, RAX, RAX);
     asm.jcc(CC_S, one);

@@ -91,7 +91,7 @@ use crate::simd::lanewise::{self, Has};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, split, vector, x86c, BackendError, Options, Vectors};
+use crate::{foreign, split, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -115,10 +115,10 @@ pub(crate) const HEAP: i32 = 0x2000_0000;
 /// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
 pub(crate) const STATE: i32 = HEAP - 0x1000;
 /// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
-const RESERVED: Rm = Rm::Abs(STATE);
+pub(crate) const RESERVED: Rm = Rm::Abs(STATE);
 pub(crate) const COMMITTED: Rm = Rm::Abs(STATE + 8);
 pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
-const SIZE_7: Rm = Rm::Abs(STATE + 24);
+pub(crate) const SIZE_7: Rm = Rm::Abs(STATE + 24);
 
 /// The sign bit of a float.
 const SIGN: u64 = 1 << 63;
@@ -715,6 +715,8 @@ struct Runtime {
     io: Labels,
     /// Whether output may be held back, or C has something to do at the end: the program ends through `quit`.
     prints: bool,
+    /// Whether the program is for macOS.
+    mac: bool,
     grow: Label,
     fill: Label,
     fault: Label,
@@ -1513,7 +1515,7 @@ impl Gen<'_> {
             Inst::Arm { .. } => unreachable!("only made for ARM64"),
             Inst::Own { dst } => {
                 if let Some(d) = self.dst(*dst) {
-                    x86par::load_block(&mut self.a, d, x86par::OWN);
+                    x86par::load_block(&mut self.a, self.rt.mac, d, x86par::OWN);
                 }
             }
             Inst::Call { func, args, rets } => {
@@ -2022,10 +2024,19 @@ fn exit(a: &mut impl Code) {
 // ---------------------------------------------------------------------------------------
 // Program
 
-pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
+/// The executable, for macOS if `mac` says how.
+pub(crate) fn emit(
+    program: &Program,
+    validated: &Validated,
+    options: &Options,
+    mac: Option<x86mac::Settings>,
+) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let uses = validated.uses;
-    let records = Records::new(program, &validated.layout);
+    let mut records = Records::new(program, &validated.layout);
+    if mac.is_some() {
+        records.handler = crate::a64rt::HANDLER_STACK as i32;
+    }
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
@@ -2034,8 +2045,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let twice = |f: &Fun| vectors == Vectors::Auto && lanewise::any(f);
     let detect = detect || module.funs.iter().flatten().any(twice);
     let mut asm = Asm::default();
-    if program.calls_c() {
-        x86c::start(&mut asm, false, false);
+    if program.calls_c() || mac.is_some() {
+        x86c::start(&mut asm, program, false, mac.is_some());
+    }
+    if let Some(settings) = mac {
+        x86mac::start(&mut asm, &uses, settings);
     }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
@@ -2047,7 +2061,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints() || uses.foreign,
+        prints: uses.prints() || uses.foreign || mac.is_some(),
+        mac: mac.is_some(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
@@ -2058,12 +2073,16 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
-    let origin = if uses.foreign { x86c::code_address(segment.is_some()) } else { x86::code_address(segment.is_some()) };
+    let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
-        emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        if mac.is_some() {
+            x86mac::memory_setup(&mut asm, x86rt::Place::Fixed, abort_134, program.initial_memory());
+        } else {
+            emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        }
         x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
@@ -2073,7 +2092,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
-    x86c::call_start(&mut asm);
+    if uses.foreign {
+        x86c::call_start(&mut asm, threads.is_some());
+    }
     // _start: main's result comes back in rdi, the exit status argument.
     asm.call(func_labels[program.main.0 as usize]);
     x86rt::emit_quit(&mut asm, &uses, &rt.io);
@@ -2088,7 +2109,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
-        exit(&mut asm);
+        x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
@@ -2147,10 +2168,13 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     if uses.foreign {
         x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub);
     }
+    if mac.is_some() {
+        x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
+    }
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, data);
     if asm.foreign.is_some() {
-        return x86c::finish(asm, segment);
+        return x86c::finish(asm, segment, uses.memory);
     }
     let code = asm.finish()?;
     Ok(x86::elf_with_bss(&code, segment))
@@ -2412,6 +2436,9 @@ const NEAR_STACK: i32 = 64 << 10;
 /// With `threads`, `SIGSEGV` stays handled until the handler ends: a second thread may be about to
 /// have the same fault, and must not end the program before the first has said why.
 pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, threads: bool) {
+    if x86mac::is_mac(asm) {
+        return x86mac::handle_faults(asm, handler, threads);
+    }
     alu_imm(asm, 5, Rm::R(RSP), HANDLER_STACK); // sub rsp, HANDLER_STACK
     mov_r_rm(asm, RAX, Rm::R(RSP));
     // sigaltstack(&{ rax, 0, HANDLER_STACK }, NULL)
@@ -2452,6 +2479,9 @@ pub(crate) fn emit_fault_handler(
     io: &Labels,
     threads: Option<&Threads>,
 ) {
+    if x86mac::is_mac(asm) {
+        return x86mac::fault_handler(asm, handler, uses, io, threads);
+    }
     asm.bind(handler);
     // The interrupted registers come back from the ucontext_t, so any may be used here.
     mov_r_rm(asm, RBX, Rm::R(RSI));
@@ -2490,8 +2520,8 @@ pub(crate) fn emit_complain(asm: &mut Asm, message: &[u8]) {
     mov_r_imm(asm, RDI, 2, false);
     asm.address(RSI, text);
     mov_r_imm(asm, RDX, message.len() as i64, false);
-    mov_r_imm(asm, RAX, 1, false); // write
-    asm.bytes(&[0x0F, 0x05]); // syscall
+    mov_r_imm(asm, RAX, 1, false);
+    x86mac::kernel(asm, 1); // write
     asm.jmp(after);
     asm.bind(text);
     asm.bytes(message);
@@ -2580,8 +2610,8 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     enc(asm, true, false, &[SUB], RSI, Rm::R(R10)); // length to commit
     enc(asm, true, false, &[LEA], RDI, based(R10, HEAP));
     mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
-    mov_r_imm(asm, RAX, 10, false); // mprotect
-    asm.bytes(&[0x0F, 0x05]); // syscall (preserves r8, r9)
+    mov_r_imm(asm, RAX, 10, false);
+    x86mac::kernel(asm, 10); // mprotect (preserves r8, r9)
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
     asm.jcc(CC_NE, abort_134);
     mov_rm_r(asm, COMMITTED, R9);
@@ -2808,6 +2838,7 @@ mod tests {
             let rt = Runtime {
                 io: Labels::new(&mut asm, false),
                 prints: false,
+                mac: false,
                 grow: asm.label(),
                 fill: asm.label(),
                 fault: asm.label(),

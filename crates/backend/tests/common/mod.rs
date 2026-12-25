@@ -915,7 +915,7 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
 pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
     let options = Options { optimize: optimize(), bounds_checks: true, most_memory: Some(most as u64), ..Options::default() };
     let executable = vow_backend::emit_native(p, &options, host()).expect("emit");
-    let limit = (!host().arm64() && most < 16 << 30).then_some(4 * most as u64 / 1024);
+    let limit = (host() == Target::X86_64Linux && most < 16 << 30).then_some(4 * most as u64 / 1024);
     run_elf_limited(&executable, limit).unwrap()
 }
 

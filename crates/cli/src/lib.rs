@@ -586,15 +586,17 @@ pub enum Target {
     LinuxX86_64,
     LinuxArm64,
     MacosArm64,
+    MacosX86_64,
 }
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 4] = [
+    pub const ALL: [(&str, Target); 5] = [
         ("wasm", Target::Wasm),
         ("linux-x86_64", Target::LinuxX86_64),
         ("linux-arm64", Target::LinuxArm64),
         ("macos-arm64", Target::MacosArm64),
+        ("macos-x86_64", Target::MacosX86_64),
     ];
 
     pub fn name(self) -> &'static str {
@@ -614,12 +616,14 @@ impl Target {
             Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
             Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
+            Target::MacosX86_64 => vow_backend::Target::X86_64Macos,
         }
     }
 }
 
 /// What `vow run` and `vow test` say where they cannot build a program.
-pub const NO_HOST: &str = "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64 and macos-arm64)";
+pub const NO_HOST: &str =
+    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are
