@@ -58,7 +58,7 @@
     <a class="open" href="play/#x=sum">Open in the playground</a>
   </div>
   <div class="stage full"><canvas aria-hidden="true"></canvas></div>
-  <div class="panel"><div class="editor" data-label="Adds up an array"><pre>{{program sum.vow}}</pre></div><div class="side" role="status"><h3 class="wrong">The index has no proof</h3><p>With <code>n = 8</code> the loop asks for <code>a[8]</code>, and the last one is <code>a[7]</code>.</p></div></div>
+  <div class="panel"><div class="editor" data-label="Adds up an array"><pre>{{program sum.vow}}</pre></div><div class="side" role="status"><h3 class="wrong">The index has no proof</h3><p>With <code>n = 8</code> the loop asks for <code>a[8]</code>, and the last one is <code>a[7]</code>.</p><ul class="known"><li><code>0 &lt;= i</code> is known</li><li><code>i &lt;= n</code> is known</li><li><code>0 &lt;= n</code> is known</li><li class="wrong"><code>i &lt; n</code> does not follow</li></ul></div></div>
 </section>
 
 <section id="errors" class="wide">
@@ -72,7 +72,7 @@
     <button type="button" data-file="shape" data-id="missing_case" aria-pressed="false">Missing case</button>
   </div><button type="button" class="do">Repair it</button><a class="open" href="play/#x=window">Open in the playground</a></div>
   <div class="panel"><div class="editor" data-label="A program with a mistake"><pre>{{program window.vow}}</pre></div>
-  <div class="side"><h3 class="verdict wrong" role="status">Not compiled</h3><p class="same">The same kind of mistake in other languages, as <a href="https://github.com/xnetcat/vow/tree/main/bench/safety">bench/safety</a> saw it:</p><dl class="others"></dl></div></div>
+  <div class="side"><h3 class="verdict wrong" role="status">Not compiled</h3><p class="same">The same kind of mistake in other languages, as <a href="https://github.com/xnetcat/vow/tree/main/bench/safety">bench/safety</a> saw it:</p><dl class="others"><div><dt>C</dt><dd>Runs, and prints 81</dd></div><div><dt>Rust</dt><dd>Stops while it runs</dd></div><div><dt>C#</dt><dd>Stops while it runs</dd></div><div><dt>JavaScript</dt><dd>Runs, and prints undefined</dd></div></dl></div></div>
 </section>
 
 <div class="wide pair">
@@ -104,7 +104,7 @@
   <div class="stage full"><canvas aria-hidden="true"></canvas><ol class="lists"></ol></div>
   <div class="panel"><div class="code"><pre>{{program unique.vow // The numbers}}
 
-{{program unique.vow proc test.}}</pre></div><div class="side" role="status"></div></div>
+{{program unique.vow proc test.}}</pre></div><div class="side" role="status"><h3 class="wrong">test.each_only_once fails</h3><p class="big">[0, 1, 0]</p><p><b>0</b> is there twice, and the program keeps both. It is case 30 of 200 with seed 5, made smaller in 4 steps; 21 lists were tried.</p><p class="small">The search here is a small one <a href="programs/search.vow">written in Vow</a>. <code>vow test</code> knows more ways to make a value smaller.</p></div></div>
 </section>
 
 <section id="model" class="wide">
@@ -117,7 +117,7 @@
   <div class="stage full"><canvas aria-hidden="true"></canvas></div>
   <div class="panel"><div class="code"><pre>{{program ferry.vow // The man crosses}}
 
-{{program ferry.vow // Nobody}}</pre></div><div class="side"><h3 role="status">Reached after 7 steps</h3><ol class="steps"></ol></div></div>
+{{program ferry.vow // Nobody}}</pre></div><div class="side"><h3 role="status">Reached after 7 steps</h3><ol class="steps"><li><button type="button">All on one side</button></li><li><button type="button">The man takes the goat</button></li><li><button type="button">The man crosses alone</button></li><li><button type="button">The man takes the cabbage</button></li><li><button type="button">The man takes the goat</button></li><li><button type="button">The man takes the wolf</button></li><li><button type="button">The man crosses alone</button></li><li aria-current="step"><button type="button">The man takes the goat</button></li></ol></div></div>
 </section>
 
 <div class="wide pair">
@@ -139,7 +139,7 @@
   <div class="title"><h2>Speed</h2><p>Proofs are gone from the finished program, and so are the checks they replace. The ropes are processor cycles; C from <code>clang -O3</code> is 1.</p></div>
   <div class="bar"><div class="tabs" role="group" aria-label="Where it runs"><button type="button" data-on="x86" aria-pressed="true">x86-64</button><button type="button" data-on="arm" aria-pressed="false">ARM64</button><button type="button" data-on="wasm" aria-pressed="false">WebAssembly</button></div>
     <label class="choose">Program <select aria-label="Program"><option>Mean of all 17</option></select></label></div>
-  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption></figcaption></figure>
+  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption>The geometric mean of 17 programs. Shorter is faster. On an AMD EPYC, against clang -O3. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked.</figcaption></figure>
   <details><summary>All programs as a table</summary><div class="scroll"></div></details>
 </section>
 
@@ -152,11 +152,20 @@
 <div class="wide pair">
 <section id="size">
   <h2>WebAssembly size</h2><p>The programs of this page, as your browser has just built them. Without compression, and without anything beside them.</p>
-  <div class="stage"><table><caption class="hide">Size of each program</caption><tbody></tbody></table></div>
+  <div class="stage"><table><caption class="hide">Size of each program</caption><tbody>
+    <tr><th scope="row">Index proofs</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Refinement types</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Tasks that race</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Effects with fakes</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Threads</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Model checking</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Tests that shrink</th><td><span><i></i><b></b></span></td></tr>
+    <tr><th scope="row">Web pages</th><td><span><i></i><b></b></span></td></tr>
+  </tbody></table></div>
 </section>
 <section id="derive">
   <h2>Derived functions</h2><p><code>derive</code> writes them for a type. The compiler checks what it wrote like any other code.</p>
-  <div class="bar"><div class="tabs" role="group" aria-label="What to derive"></div></div>
+  <div class="bar"><div class="tabs" role="group" aria-label="What to derive"><button type="button" class="code-like" aria-pressed="true">show</button><button type="button" class="code-like" aria-pressed="false">eq</button><button type="button" class="code-like" aria-pressed="false">json</button><button type="button" class="code-like" aria-pressed="true">free</button><button type="button" class="code-like" aria-pressed="false">clone</button></div></div>
   <div class="code small"><pre></pre></div>
   <p class="hint" role="status"></p>
 </section>

@@ -7,7 +7,6 @@ const ALL = ["show", "eq", "json", "free", "clone"];
 
 export default async function (root) {
   const tabs = $(".tabs", root), pre = $(".code pre", root), hint = $(".hint", root), on = new Set(["show", "free"]);
-  tabs.innerHTML = ALL.map((n) => `<button type="button" class="code-like" aria-pressed="${on.has(n)}">${n}</button>`).join("");
   const say = (s) => { hint.textContent = s; }, note = await source("note");
   let latest = 0;
   async function look() {

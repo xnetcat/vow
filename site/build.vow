@@ -223,6 +223,13 @@ proc build.start(x: press.Site, ref plan: press.Plan) -> press.Site {
   press.write(x, "index.html", page)
 }
 
+proc build.play(x: press.Site, ref plan: press.Plan) -> press.Site {
+  let got(x, template) = build.read(press.make_dir(x, "play"), "site/play/index.html");
+  let page = press.fill(template, press.put(map.new(Str), "base", Str.clone(plan.base)));
+  Str.drop(template);
+  press.write(x, "play/index.html", page)
+}
+
 // ----- Numbers and files -----
 
 proc build.write_made(x: press.Site, ref name: Str, m: press.Made) -> press.Site {
@@ -241,7 +248,6 @@ proc build.files(x: press.Site) -> press.Site {
   let x = press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts");
   // What the start page shows and runs.
   let x = press.copy_dir(press.copy_dir(x, "demos"), "programs");
-  let x = press.copy(press.make_dir(x, "play"), "play/index.html");
   let x = press.copy(press.copy(press.copy(x, "icon.svg"), "mark.svg"), "card.png");
   press.copy(x, "shared-memory.js")
 }
@@ -273,7 +279,7 @@ proc build.all(x: press.Site) -> press.Site {
   let x = build.around(x, w.plan);
   let x = build.for_agents(x, w.plan, texts);
   vec.free_all(texts, Str.drop);
-  let x = build.start(x, w.plan);
+  let x = build.play(build.start(x, w.plan), w.plan);
   let x = build.data(x);
   press.World.free(w);
   build.files(x)

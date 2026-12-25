@@ -54,7 +54,7 @@
 #index .stage { height: 292px; }
 #index .editor { min-height: 414px; }
 #errors .panel { margin-top: 26px; }
-#errors .editor { min-height: 414px; }
+#errors .editor { min-height: 426px; }
 .panel .editor pre, .panel .editor .ten, .panel .editor textarea { font-size: 15px; }
 .others { margin-top: 14px; }
 .others div { padding: 9px 0 8px; border-top: 1px solid #ffffff30; display: grid; grid-template-columns: 96px minmax(0, 1fr); font-size: 16px; line-height: 1.4; }
@@ -127,9 +127,9 @@
 #size td { width: 100%; padding-right: 0; }
 #size th { white-space: nowrap; }
 #size td span { display: flex; align-items: center; gap: 10px; }
-#size td i { height: 14px; background: var(--ink); border-radius: 0 4px 4px 0; width: calc(var(--part) * (100% - 110px)); min-width: 3px; }
+#size td i { height: 14px; background: var(--ink); border-radius: 0 4px 4px 0; width: calc(var(--part, 0) * (100% - 110px)); min-width: 3px; }
 #derive .code { height: 330px; margin-top: 16px; }
-#derive .hint { margin-top: 10px; }
+#derive .hint { margin-top: 10px; min-height: 1.5em; }
 
 .half { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 32px 72px; margin-top: 26px; }
 .reads h3 { font-size: 24px; margin: 6px 0 10px; }
@@ -154,8 +154,15 @@
   .home main section { margin-top: 76px; }
   .pair h2 + p { min-height: 0; }
   .verdict { margin-top: 14px; min-height: 27px; font-weight: 600; }
-.others { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #index .editor, #errors .editor { min-height: 0; }
+  .others { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* With the note that comes under its line */
+  #index .editor { min-height: 374px; }
+  #page .says { flex: 0 0 100%; min-height: 1.5em; }
+}
+@media (max-width: 480px) {
+  #index .editor { min-height: 408px; }
+  #errors .editor { min-height: 478px; }
+  #page .says { min-height: 3em; }
 }
 @media (max-width: 700px) {
   .cmd { flex-wrap: wrap; justify-content: flex-end; }

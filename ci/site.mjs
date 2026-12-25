@@ -224,10 +224,12 @@ async function start(tab) {
   if ((await taken()) !== was + 1) wrong.add("/: #page does not book a seat");
   await tab.click("#page [data-kind=without]");
   await until("#page compiles without its check", `/^Not compiled/.test(${text("#page .says")})`);
-  await until("#size does not build all programs", `/^(.*? kB){8}$/s.test(${text("#size tbody")})`);
+  await until("#size does not build all programs", `/^(.*? kB){8}\\s*$/s.test(${text("#size tbody")})`);
   await tab.eval("[...document.querySelectorAll('#derive .tabs button')].find((b) => b.textContent === 'json').click()");
   await until("#derive does not write what is asked for", `/to_json/.test(${text("#derive pre")})`);
   const caption = await tab.eval(text("#speed figcaption"));
+  // The page has this text from the start, so that nothing below it moves.
+  if (!(await tab.eval(`fetch(location.pathname).then((r) => r.text()).then((t) => t.includes("<figcaption>" + ${text("#speed figcaption")} + "</figcaption>") && t.includes("<option>" + ${text("#speed option")} + "</option>"))`))) wrong.add(`/: #speed has another text at first than "${caption}"`);
   await tab.click("#speed [data-on=wasm]");
   if ((await tab.eval(text("#speed figcaption"))) === caption) wrong.add("/: #speed shows the same for another machine");
   await set(tab, "#speed select", await tab.eval("document.querySelector('#speed select').options[1].text"));
@@ -367,13 +369,32 @@ async function light(tab) {
     await tab.goto(address + place);
     if ((await tab.eval("document.documentElement.dataset.theme")) !== "dark") wrong.add(`/${place}: does not follow the dark setting`);
     // All that was asked for before the page was there, without the compiler, as it is on the disk.
-    const bytes = await tab.eval("(async () => { await new Promise((r) => setTimeout(r, 50)); const end = performance.getEntriesByType('navigation')[0], all = performance.getEntriesByType('resource').filter((e) => e.startTime < end.loadEventEnd && !/\\/compiler\\//.test(e.name)); return end.decodedBodySize + all.reduce((n, e) => n + e.decodedBodySize, 0); })()");
+    const bytes = await tab.eval("(async () => { await new Promise((r) => setTimeout(r, 1200)); const end = performance.getEntriesByType('navigation')[0], all = performance.getEntriesByType('resource').filter((e) => e.startTime < end.loadEventEnd && !/\\/compiler\\//.test(e.name)); return end.decodedBodySize + all.reduce((n, e) => n + e.decodedBodySize, 0); })()");
     if (bytes > 150e3) wrong.add(`/${place} at ${width}: the first view loads ${bytes} bytes`);
     if (width === 1440) console.log(`/${place}: ${(bytes / 1000).toFixed(0)} kB for the first view`);
     if (!place) await wake(tab);
     await tab.eval("new Promise((r) => setTimeout(r, 1500))");
     const moved = await tab.eval("new Promise((done) => { let all = []; const see = new PerformanceObserver((l) => { all.push(...l.getEntries()); }); see.observe({ type: 'layout-shift', buffered: true }); setTimeout(() => done({ sum: all.reduce((n, e) => n + (e.hadRecentInput ? 0 : e.value), 0), what: all.flatMap((e) => e.sources.map((s) => { const n = s.node; return `${n?.nodeName ?? '?'}.${n?.className ?? ''}#${n?.closest?.('[id]')?.id ?? ''}`; })).slice(0, 5).join(' ') }), 100); })");
     if (moved.sum > 0.02) wrong.add(`/${place} at ${width}: the layout moves by ${moved.sum.toFixed(3)}: ${moved.what}`);
+  }
+}
+
+/** The sections are as high before their demonstrations begin as after, so that nothing moves under the reader. */
+async function heights(tab) {
+  await tab.send("Network.enable");
+  for (const width of [390, 768, 1440]) {
+    const high = () => tab.eval("Object.fromEntries([...document.querySelectorAll('main section')].map((s) => [s.id, Math.round(s.getBoundingClientRect().height)]))");
+    await tab.size(width, 900);
+    await tab.send("Network.setBlockedURLs", { urls: ["*/demos/*", "*/compiler/*"] });
+    await tab.goto(address);
+    await tab.eval("document.fonts.ready.then(() => 0)");
+    const before = await high();
+    await tab.send("Network.setBlockedURLs", { urls: [] });
+    await tab.goto(address);
+    await wake(tab);
+    await tab.until(`/ kB/.test(${text("#page .says")}) && /stands for/.test(${text("#derive .hint")}) && !!document.querySelector("#index .note") && !!document.querySelector("#errors .note")`, WAIT);
+    const after = await high();
+    for (const id in before) if (Math.abs(before[id] - after[id]) > 3) wrong.add(`/ at ${width}: #${id} is ${before[id]} high at first and ${after[id]} later`);
   }
 }
 
@@ -421,7 +442,7 @@ try {
   const alone = async (name, f) => { if (!part || part === name) await f(await browser.page()); };
   const examples = compiler ? await (await fetch(`${address}data/examples.json`)).json() : [];
   const all = examples.length, two = Array.from({ length: 2 }, () => alone("play", async (tab) => { for (let e; (e = examples.shift()); ) await example(tab, e); }));
-  await Promise.all([...tabs, alone("views", search), alone("light", light), ...(compiler ? [alone("start", start), alone("play", play), alone("hostile", hostile), ...two] : [])]);
+  await Promise.all([...tabs, alone("views", search), alone("light", light), ...(compiler ? [alone("light", heights)] : []), ...(compiler ? [alone("start", start), alone("play", play), alone("hostile", hostile), ...two] : [])]);
   if (compiler && (!part || part === "play")) console.log(`${all} examples of the playground`);
 } finally {
   await browser.close();
