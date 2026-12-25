@@ -1,0 +1,108 @@
+// Giving a file a new content so that an interruption at any time loses nothing.
+import "files.vow";
+import "std/fs.vow";
+import "std/random.vow";
+
+// The permissions, the owner and the group of what the path leads to, as the system writes them; "" on an error.
+proc posix.rights(ref path: Str) -> Str {
+  match fs.path(path) {
+    bad => "",
+    ok(p, last, _, _) => {
+      let r = match fs.stat_once(p, fs.stat_buffer(), last) {
+        ok(b) => {
+          let s = for i in 24..36 with s: Str = "" { text.push_byte(s, b[i]) };
+          Bytes.drop(b);
+          s
+        },
+        error(b, _) => {
+          Bytes.drop(b);
+          ""
+        },
+      };
+      Str.drop(p);
+      r
+    },
+  }
+}
+
+type posix.Fresh : Own { ok(h: io.Handle, path: Str), error(code: i64) }
+
+proc posix.any_number() -> i64 {
+  match random.seed() {
+    ok(n) => n,
+    error(_) => 0,
+  }
+}
+
+// A new file beside `path`, with the permissions `mode` as far as the system gives them.
+proc posix.fresh(ref path: Str, ref word: Str, mode: i64) -> posix.Fresh {
+  let slash = loop (i: i64 = Str.len(path) - 1) -> i64 {
+    if i < 0 || text.byte_at(path, i) == '/' { break(i) } else { continue(i - 1) }
+  };
+  let base = Str.concat(text.slice(path, 0, slash + 1), word);
+  let r = loop (left: i64 = 100) -> posix.Fresh {
+    let n = i64.and(posix.any_number(), 281474976710655);
+    let name = loop (k: i64 = 0, n: i64 = n, s: Str = Str.clone(base)) -> Str {
+      if k < 6 {
+        let d = i64.rem(n, 36);
+        continue(
+          k + 1, i64.div(n, 36), text.push_byte(s, if d < 10 { '0' + d } else { 'a' + d - 10 })
+        )
+      } else {
+        break(s)
+      }
+    };
+    // For writing; nothing may be there (`O_WRONLY | O_CREAT | O_EXCL`).
+    match fs.open_with(name, 193, mode) {
+      ok(h) => break(posix.Fresh.ok(h, name)),
+      error(code) => {
+        Str.drop(name);
+        if code == io.exists() && 0 < left {
+          continue(left - 1)
+        } else {
+          break(posix.Fresh.error(code))
+        }
+      },
+    }
+  };
+  Str.drop(base);
+  r
+}
+
+// Puts the content of `temp`, which is complete, at `path`. Usually it gets the name in one step. If it does not have the permissions and the owner
+// that the file has, or `through` a link, the file is written over, and `temp` goes away only when that is done and on the disk. After an
+// error `temp` is still there.
+proc posix.replace(ref temp: Str, ref path: Str, through: Bool) -> io.Done {
+  let old = posix.rights(path);
+  let new = posix.rights(temp);
+  let same = Str.len(old) == 0 || old == new;
+  Str.drop(old);
+  Str.drop(new);
+  if same && !through {
+    fs.rename(temp, path)
+  } else {
+    match fs.open(temp) {
+      error(code) => io.Done.error(code),
+      ok(from) => {
+        let r = match fs.open_with(path, 513, 438) {
+          error(code) => io.Done.error(code),
+          ok(to) => {
+            let r = match fs.copy_all(from, to) {
+              ok(_) => fs.sync(to),
+              error(code) => io.Done.error(code),
+            };
+            match io.close(to) {
+              ok => r,
+              error(code) => io.Done.error(code),
+            }
+          },
+        };
+        io.close(from);
+        match r {
+          ok => fs.remove(temp),
+          error(code) => io.Done.error(code),
+        }
+      },
+    }
+  }
+}

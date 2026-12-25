@@ -1,0 +1,240 @@
+// The stream editor: does what GNU sed does.
+//
+//   vow build apps/vsed/main.vow -o vsed
+//   ./vsed 's/colour/color/g' FILE
+import "machine.vow";
+import "script.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+
+fn vsed.usage() -> Str { """
+  Usage: vsed [OPTION]... {script-only-if-no-other-script} [input-file]...
+
+    -n, --quiet, --silent       does not print the text at the end of the script
+    -e SCRIPT, --expression=SCRIPT
+                                adds commands
+    -f FILE, --file=FILE        adds the commands in a file
+    -E, -r, --regexp-extended   extended regular expressions
+    -i[SUFFIX], --in-place[=SUFFIX]
+                                changes the files, and keeps the old ones with a suffix
+        --follow-symlinks       changes the file that a link leads to
+    -s, --separate              each file on its own instead of one long stream
+    -l N, --line-length=N       where `l` breaks lines
+    -u, --unbuffered            reads no more than it needs and writes at once
+    -z, --null-data             lines end with a zero byte
+        --posix                 without the extensions of GNU
+        --sandbox               refuses the commands r, w and e
+        --help, --version
+
+  If there is no -e and no -f, the first argument is the script. Without a file it reads the standard input.
+  """ }
+
+// The script in pieces: `ends` says for each where it ends in the whole, `names` where it comes from, "" for `-e`.
+type vsed.Script : Own { script(text: Str, ends: vec.Vec(i64), names: vec.Vec(Str)) }
+
+fn vsed.add_script(x: vsed.Script, s: Str, name: Str) -> vsed.Script {
+  let script(all, ends, names) = x;
+  let all = if vec.len(ends) == 0 { all } else { Str.push(all, 10) };
+  let all = std.append(all, s);
+  let n = Str.len(all);
+  vsed.Script.script(all, vec.push(ends, n), vec.push(names, name))
+}
+
+// Where byte `at` is, as sed says it. Below 0 it is the end of the last piece, whose bytes are not counted.
+proc vsed.place(ref x: vsed.Script, at: i64) -> Str {
+  let piece = loop (k: i64 = 0) -> i64 where 0 <= k {
+    if k < vec.len(x.ends) - 1 && (at < 0 || x.ends[k] < at - 1) {
+      continue(k + 1)
+    } else {
+      break(k)
+    }
+  };
+  let from = if piece == 0 { 0 } else { posix.number_at(x.ends, piece - 1, 0) + 1 };
+  if piece in 0..vec.len(x.names) && x.names[piece] != "" {
+    let end = if at < 0 { Str.len(x.text) + 1 } else { std.max(at - 1, from) };
+    let line = 1 + search.count(x.text, 10, from, std.min(end, Str.len(x.text)));
+    $"file {x.names[piece]} line {if at < 0 { line + 1 } else { line }}: "
+  } else {
+    let n = for i in 0..=piece with n: i64 = 0 {
+      if i < vec.len(x.names) && x.names[i] == "" { n + 1 } else { n }
+    };
+    $"-e expression #{std.max(n, 1)}, char {std.max(at - from, 0)}: "
+  }
+}
+
+// What is wrong and where.
+proc vsed.blame(ref x: vsed.Script, at: i64, ref why: Str, nowhere: Bool) {
+  vsed.complain(if nowhere { Str.clone(why) } else { Str.concat(vsed.place(x, at), why) });
+}
+
+type vsed.Opened : Own { opened(outs: vec.Vec(posix.Sink), status: i64) }
+
+proc vsed.start(x: vsed.Script, o: vsed.Options, how: vsed.How, names: vec.Vec(Str)) -> i64 {
+  let quiet = o.quiet || text.byte_at(x.text, 0) == '#' && text.byte_at(x.text, 1) == 'n';
+  let o = o with { quiet = quiet };
+  let step(p, at, why, nowhere) = vsed.parse(x.text, how);
+  let status = if 0 < Str.len(why) {
+    vsed.blame(x, at, why, nowhere);
+    vec.free_all(names, Str.drop);
+    if nowhere { 4 } else { 1 }
+  } else {
+    let r = for i in 0..vec.len(p.files) with r: vsed.Opened = vsed.Opened.opened(vec.new(), 0) {
+      let opened(outs, status) = r;
+      let h = if i == 0 {
+        if o.edit { io.stdout() } else { io.Open.error(0) }
+      } else if i == 1 {
+        if 2 < vec.len(p.files) || o.edit { io.Open.error(0) } else { io.stderr() }
+      } else {
+        fs.create(p.files[i])
+      };
+      match h {
+        ok(h) => vsed.Opened.opened(vec.push(outs, posix.sink(h)), status),
+        error(code) => {
+          if 1 < i {
+            let why = posix.error(code);
+            vsed.complain($"couldn't open file {p.files[i]}: {why}");
+            Str.drop(why);
+          }
+          vsed.Opened.opened(vec.push(outs, vsed.nowhere()), if 1 < i { 4 } else { status })
+        },
+      }
+    };
+    let opened(outs, status) = r;
+    if status != 0 {
+      vec.drain(outs, proc(x) => {
+        posix.close_sink(x);
+      });
+      vec.free_all(names, Str.drop);
+      status
+    } else {
+      let names = if vec.len(names) == 0 { vec.push(names, "-") } else { names };
+      let src = posix.no_source();
+      let src = if o.slow { src with { piece = 1 } } else { src };
+      let files = vsed.Files.files(names, 0, -1, src, "", 0, 0);
+      let states = vsed.states(p);
+      let out = if o.edit { vsed.nowhere() } else { posix.standard() };
+      let m = vsed.Machine.machine(
+        "", true, "", true, "", out, outs, files, 0, vec.new(), vec.new(), false, -1, states,
+        vec.new()
+      );
+      vsed.edit(m, p, o)
+    }
+  };
+  Str.drop(why);
+  vsed.free(p);
+  vsed.free_options(o);
+  let script(all, ends, pieces) = x;
+  Str.drop(all);
+  vec.drop(ends);
+  vec.free_all(pieces, Str.drop);
+  status
+}
+
+type vsed.Reading : Own { reading(script: vsed.Script, status: i64) }
+
+// All but the first.
+proc vsed.behind(v: vec.Vec(Str)) -> vec.Vec(Str) {
+  let r = for i in 1..vec.len(v) with r: vec.Vec(Str) = vec.new() { vec.push(r, Str.clone(v[i])) };
+  vec.free_all(v, Str.drop);
+  r
+}
+
+type vsed.Split : Own { split(script: vsed.Script, rest: vec.Vec(Str)) }
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 4 };
+  let given = posix.options(
+    text.to_vec(list), "ne:f:Eri::sl:uzb",
+    "quiet=n silent=n expression:=e file:=f regexp-extended=E in-place::=i follow-symlinks=F separate=s line-length:=l unbuffered=u null-data=z posix=P sandbox=S help=h version=V binary=b",
+    true
+  );
+  match given {
+    wrong(why) => {
+      vsed.complain(why);
+      let s = vsed.usage();
+      io.eprint_str(s);
+      Str.drop(s);
+      1
+    },
+    ok(options, rest) => {
+      let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+      if has("h") {
+        let s = vsed.usage();
+        io.print_str(s);
+        Str.drop(s);
+        posix.free_given(options, rest);
+        0
+      } else if has("V") {
+        print_line("vsed 0.1.0, after GNU sed 4.9");
+        posix.free_given(options, rest);
+        0
+      } else {
+        let none = vsed.Script.script("", vec.new(), vec.new());
+        let read = for x in options with r: vsed.Reading = vsed.Reading.reading(none, 0) {
+          let reading(script, status) = r;
+          let value = match ref x.value {
+            some(s) => Str.clone(s),
+            none => "",
+          };
+          if status != 0 || x.name != "e" && x.name != "f" {
+            Str.drop(value);
+            vsed.Reading.reading(script, status)
+          } else if x.name == "e" {
+            vsed.Reading.reading(vsed.add_script(script, value, ""), status)
+          } else {
+            match (if value == "-" { io.read_stdin() } else { fs.read(value) }) {
+              error(code) => {
+                let why = posix.error(code);
+                vsed.complain($"couldn't open file {value}: {why}");
+                Str.drop(why);
+                Str.drop(value);
+                vsed.Reading.reading(script, 4)
+              },
+              ok(s) => {
+                let n = Str.len(s);
+                let s = if text.byte_at(s, n - 1) == 10 { text.truncate(s, n - 1) } else { s };
+                vsed.Reading.reading(vsed.add_script(script, s, value), status)
+              },
+            }
+          }
+        };
+        let reading(script, status) = read;
+        let first = vec.len(script.ends) == 0;
+        let width = posix.option(options, "l");
+        let suffix = posix.option(options, "i");
+        let edit = has("i");
+        let o = vsed.Options.options(
+          has("n"), has("s") || edit, edit, suffix, has("F"), if has("z") { 0 } else { 10 },
+          option.or(text.parse_i64(width), 70), has("P"), posix.is_utf8(), has("u"),
+          vsed.place(script, -1)
+        );
+        Str.drop(width);
+        let how = vsed.How.how(has("E") || has("r"), o.posix, has("S"), o.utf8, o.end == 10);
+        if status != 0 || first && vec.len(rest) == 0 {
+          if status == 0 {
+            let s = vsed.usage();
+            io.eprint_str(s);
+            Str.drop(s);
+          }
+          let script(all, ends, names) = script;
+          Str.drop(all);
+          vec.drop(ends);
+          vec.free_all(names, Str.drop);
+          vsed.free_options(o);
+          posix.free_given(options, rest);
+          1
+        } else {
+          vec.free_all(options, posix.Option.free);
+          let split = if first && 0 < vec.len(rest) {
+            let script = vsed.add_script(script, Str.clone(rest[0]), "");
+            vsed.Split.split(script, vsed.behind(rest))
+          } else {
+            vsed.Split.split(script, rest)
+          };
+          let split(script, rest) = split;
+          vsed.start(script, o, how, rest)
+        }
+      }
+    },
+  }
+}

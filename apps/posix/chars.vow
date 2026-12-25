@@ -28,7 +28,12 @@ proc posix.add_table(v: vec.Vec(posix.Range), ref s: Str, turned: Bool) -> vec.V
       let size = posix.number_in(s, gap.next, 0, 8);
       let lo = c + gap.n;
       let hi = lo + size.n;
-      continue(size.next, hi, vec.push(v, if turned { posix.Range.range(c, lo - 1) } else { posix.Range.range(lo, hi - 1) }))
+      continue(
+        size.next, hi,
+        vec.push(
+          v, if turned { posix.Range.range(c, lo - 1) } else { posix.Range.range(lo, hi - 1) }
+        ),
+      )
     } else {
       break(if turned { vec.push(v, posix.Range.range(c, 1114111)) } else { v })
     }
@@ -51,7 +56,9 @@ fn posix.alpha_from(c: i64, i: i64, at: i64, left: i64) -> Bool decreases left {
 
 fn posix.is_alpha(c: i64) -> Bool { posix.alpha_from(c, 0, 128, 2000) }
 
-fn posix.with_range_of(v: vec.Vec(posix.Range), lo: i64, hi: i64) -> vec.Vec(posix.Range) { vec.push(v, posix.Range.range(lo, hi)) }
+fn posix.with_range_of(v: vec.Vec(posix.Range), lo: i64, hi: i64) -> vec.Vec(posix.Range) {
+  vec.push(v, posix.Range.range(lo, hi))
+}
 
 fn posix.add_spaces(v: vec.Vec(posix.Range)) -> vec.Vec(posix.Range) {
   let add = posix.with_range_of;
@@ -61,7 +68,8 @@ fn posix.add_spaces(v: vec.Vec(posix.Range)) -> vec.Vec(posix.Range) {
 // The part of the range without space and control characters.
 proc posix.add_marks(v: vec.Vec(posix.Range), lo: i64, hi: i64) -> vec.Vec(posix.Range) {
   loop (v: vec.Vec(posix.Range) = v, lo: i64 = lo) -> vec.Vec(posix.Range) {
-    let space = fn(c: i64) => c < 160 || c == 5760 || c in 8192..8203 && c != 8199 || c == 8232 || c == 8233 || c == 8287 || c == 12288;
+    let space = fn(c: i64) => c < 160 || c == 5760 || c in 8192..8203 && c != 8199 || c == 8232
+      || c == 8233 || c == 8287 || c == 12288;
     // The next one that is left out.
     let next = if lo <= 5760 {
       5760
@@ -106,7 +114,14 @@ proc posix.add_wide(v: vec.Vec(posix.Range), ref name: Str) -> vec.Vec(posix.Ran
     "s" => posix.add_spaces(add(v, 8232, 8233)),
     "blank" => posix.add_spaces(v),
     "graph" => add(
-      add(add(add(add(add(add(add(v, 160, 5759), 5761, 8191), 8199, 8199), 8203, 8231), 8234, 8286), 8288, 12287), 12289, 1114111), 160, 160
+      add(
+        add(
+          add(add(add(add(add(v, 160, 5759), 5761, 8191), 8199, 8199), 8203, 8231), 8234, 8286),
+          8288, 12287
+        ),
+        12289, 1114111
+      ),
+      160, 160
     ),
     // What is neither a letter nor space nor a control character.
     "punct" => {
@@ -114,7 +129,7 @@ proc posix.add_wide(v: vec.Vec(posix.Range), ref name: Str) -> vec.Vec(posix.Ran
       let v = for x in others with v: vec.Vec(posix.Range) = v { posix.add_marks(v, x.lo, x.hi) };
       vec.drop(others);
       v
-    }
+    },
     _ => v,
   }
 }

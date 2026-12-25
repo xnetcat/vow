@@ -7,6 +7,7 @@ use common::*;
 
 mod vgrep;
 mod vjq;
+mod vsed;
 mod vwc;
 
 use std::io::{Read, Write};

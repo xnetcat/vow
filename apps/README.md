@@ -7,6 +7,7 @@ stands in its README.
 |---|---|---|
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
+| [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
 ```sh
@@ -37,4 +38,5 @@ cargo test -p vow-cli --test apps vgrep            # the tests of one tool
 ci/package_tools.sh x86_64-unknown-linux-musl dist # the archive of a release with all of them
 ```
 
-A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`.
+A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`; `posix` has the regular expressions of
+POSIX with the longest match, options as GNU programs take them, and files that get a new text in one step.

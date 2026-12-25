@@ -1,0 +1,1473 @@
+// The machine: lines in, commands, lines out.
+import "script.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/replace.vow";
+import "std/unicode.vow";
+
+type vsed.Options : Own {
+  options(
+    quiet: Bool, separate: Bool, edit: Bool, suffix: Str, follow: Bool, end: i64, width: i64,
+    posix: Bool, utf8: Bool, slow: Bool, place: Str
+  ),
+}
+
+fn vsed.free_options(o: vsed.Options) -> Unit {
+  match o {
+    options(_, _, _, suffix, _, _, _, _, _, _, place) => {
+      let _ = Str.drop(place);
+      Str.drop(suffix)
+    },
+  }
+}
+
+// What is written when the next line is read: `t` a text, `r` a file, `R` a line of a file, which is in `lines`.
+type vsed.Later { later(op: i64, x: i64) }
+
+// The files, and the one that is read. `left` files were not begun, `name` is the number of the one that is read, or -1. `temp` is the
+// new file that takes its place at the end, or "".
+type vsed.Files : Own {
+  files(
+    names: vec.Vec(Str), next: i64, name: i64, src: posix.Source, temp: Str, mode: i64, status: i64
+  ),
+}
+
+type vsed.Reader : Own { reader(x: i64, src: posix.Source) }
+
+// `text` is the pattern space and `hold` the hold space, each with whether its line had an end. `spare` is the memory for the next text.
+// `states` has two numbers for each range: 0 before it, 1 inside, 2 after it, and where it ends. `readers` are the files of `R`, by the number of their text.
+type vsed.Machine : Own {
+  machine(
+    text: Str, ends: Bool, hold: Str, hold_ends: Bool, spare: Str, out: posix.Sink,
+    outs: vec.Vec(posix.Sink), files: vsed.Files, line: i64, later: vec.Vec(vsed.Later),
+    lines: vec.Vec(Str), changed: Bool, last: i64, states: vec.Vec(i64),
+    readers: vec.Vec(vsed.Reader)
+  ),
+}
+
+proc vsed.complain(s: Str) { io.eprint_line(std.append("vsed: ", s)) }
+
+// ----- Output -----
+
+proc vsed.write(o: posix.Sink, ref s: Str, ends: Bool, end: i64) -> posix.Sink {
+  let sink(h, held, open, code) = o;
+  let held = if open { text.push_byte(held, end) } else { held };
+  let held = Str.concat(held, s);
+  posix.ease(posix.Sink.sink(h, if ends { text.push_byte(held, end) } else { held }, !ends, code))
+}
+
+// Writes `s` as it is.
+proc vsed.write_raw(o: posix.Sink, ref s: Str, end: i64) -> posix.Sink {
+  let sink(h, held, open, code) = o;
+  let held = if open { text.push_byte(held, end) } else { held };
+  posix.ease(posix.Sink.sink(h, Str.concat(held, s), false, code))
+}
+
+// Writes the text of a command, whose last line end is the one of the output.
+proc vsed.write_text(o: posix.Sink, ref s: Str, end: i64) -> posix.Sink {
+  if end == 10 || Str.len(s) == 0 {
+    vsed.write_raw(o, s, end)
+  } else {
+    let cut = text.slice(s, 0, Str.len(s) - 1);
+    let o = vsed.write(o, cut, true, end);
+    Str.drop(cut);
+    o
+  }
+}
+
+proc vsed.flush_all(v: vec.Vec(posix.Sink)) -> vec.Vec(posix.Sink) {
+  loop (v: vec.Vec(posix.Sink) = v, k: i64 = 0) -> vec.Vec(posix.Sink) where 0 <= k {
+    if k < vec.len(v) {
+      let removed(v, x) = vec.remove(v, k);
+      continue(posix.back(v, k, posix.flush(x)), k + 1)
+    } else {
+      break(v)
+    }
+  }
+}
+
+// ----- Files that are edited -----
+
+// The name of the copy of the old file: with a `*` in `suffix` each stands for the name.
+proc vsed.backup(ref path: Str, ref suffix: Str) -> Str {
+  let slash = loop (i: i64 = Str.len(path) - 1) -> i64 {
+    if i < 0 || text.byte_at(path, i) == '/' { break(i) } else { continue(i - 1) }
+  };
+  let base = text.slice(path, slash + 1, Str.len(path));
+  let name = if text.contains(suffix, "*") {
+    loop (i: i64 = 0, r: Str = "") -> Str {
+      let c = text.byte_at(suffix, i);
+      if c < 0 {
+        break(r)
+      } else if c == '*' {
+        continue(i + 1, Str.concat(r, base))
+      } else {
+        continue(i + 1, text.push_byte(r, c))
+      }
+    }
+  } else {
+    Str.concat(Str.clone(base), suffix)
+  };
+  Str.drop(base);
+  let r = if text.contains(name, "/") {
+    Str.clone(name)
+  } else {
+    Str.concat(text.slice(path, 0, slash + 1), name)
+  };
+  Str.drop(name);
+  r
+}
+
+type vsed.Moved : Own { moved(files: vsed.Files, out: posix.Sink) }
+
+fn vsed.nowhere() -> posix.Sink { posix.Sink.sink(option.Owned.none(), "", false, 0) }
+
+// Ends the file that is read: the edited one gets its place.
+proc vsed.close_file(files: vsed.Files, out: posix.Sink, ref o: vsed.Options) -> vsed.Moved {
+  let files(names, next, name, src, temp, mode, status) = files;
+  let code = src.code;
+  let held = posix.close_source(src);
+  Str.drop(held);
+  let status = if name in 0..vec.len(names) && code != 0 {
+    let why = posix.error(code);
+    let shown = if names[name] == "-" { "stdin" } else { Str.clone(names[name]) };
+    vsed.complain($"read error on {shown}: {why}");
+    Str.drop(why);
+    Str.drop(shown);
+    4
+  } else {
+    status
+  };
+  let src = posix.no_source();
+  if Str.len(temp) == 0 {
+    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, temp, mode, status), out)
+  } else {
+    let failed = posix.close_sink(out);
+    let status = if name in 0..vec.len(names) {
+      let done = if failed != 0 {
+        io.Done.error(failed)
+      } else if code != 0 {
+        io.Done.error(code)
+      } else {
+        let kept = if Str.len(o.suffix) == 0 {
+          io.Done.ok
+        } else {
+          let backup = vsed.backup(names[name], o.suffix);
+          let link = match fs.link_metadata(names[name]) {
+            ok(kind, _, _, _) => kind == fs.link(),
+            error(_) => false,
+          };
+          // The file keeps its name until the new one takes it: what is there is copied.
+          let r = if o.follow && link {
+            match fs.copy(names[name], backup) {
+              ok(_) => io.Done.ok,
+              error(code) => io.Done.error(code),
+            }
+          } else {
+            fs.rename(names[name], backup)
+          };
+          Str.drop(backup);
+          r
+        };
+        match kept {
+          error(code) => io.Done.error(code),
+          ok => {
+            let link = match fs.link_metadata(names[name]) {
+              ok(kind, _, _, _) => kind == fs.link(),
+              error(_) => false,
+            };
+            posix.replace(temp, names[name], o.follow && link)
+          },
+        }
+      };
+      match done {
+        ok => status,
+        error(code) => {
+          let why = posix.error(code);
+          vsed.complain($"cannot edit {names[name]}: {why}");
+          Str.drop(why);
+          fs.remove(temp);
+          4
+        },
+      }
+    } else {
+      status
+    };
+    Str.drop(temp);
+    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, "", mode, status), vsed.nowhere())
+  }
+}
+
+// Goes on to the next file that can be read, if there is one.
+proc vsed.next_file(files: vsed.Files, out: posix.Sink, ref o: vsed.Options) -> vsed.Moved {
+  let moved(files, out) = vsed.close_file(files, out, o);
+  let files(names, next, _, src, temp, mode, status) = files;
+  let failed: proc(ref name: Str, code: i64) -> Unit = proc(ref name: Str, code: i64) => {
+    let why = posix.error(code);
+    vsed.complain($"can't read {name}: {why}");
+    Str.drop(why);
+  };
+  if next in 0..vec.len(names) {
+    if names[next] == "-" && !o.edit {
+      let src = posix.reuse(src, io.stdin());
+      vsed.Moved.moved(vsed.Files.files(names, next + 1, next, src, temp, mode, status), out)
+    } else {
+      match fs.metadata(names[next]) {
+        error(code) => {
+          failed(names[next], code);
+          vsed.Moved.moved(
+            vsed.Files.files(names, next + 1, -1, src, temp, mode, std.max(status, 2)), out
+          )
+        },
+        ok(kind, _, mode, _) => if o.edit && kind != fs.file() {
+          vsed.complain($"couldn't edit {names[next]}: not a regular file");
+          vsed.Moved.moved(vsed.Files.files(names, next + 1, -1, src, temp, mode, 4), out)
+        } else {
+          match fs.open(names[next]) {
+            error(code) => {
+              failed(names[next], code);
+              vsed.Moved.moved(
+                vsed.Files.files(names, next + 1, -1, src, temp, mode, std.max(status, 2)), out
+              )
+            },
+            ok(h) => if o.edit {
+              match posix.fresh(names[next], "sed", mode) {
+                error(code) => {
+                  io.close(h);
+                  let why = posix.error(code);
+                  vsed.complain($"couldn't open temporary file beside {names[next]}: {why}");
+                  Str.drop(why);
+                  vsed.Moved.moved(vsed.Files.files(names, next + 1, -1, src, temp, mode, 4), out)
+                },
+                ok(to, path) => {
+                  let src = posix.reuse(src, io.Open.ok(h));
+                  Str.drop(temp);
+                  posix.close_sink(out);
+                  vsed.Moved.moved(
+                    vsed.Files.files(names, next + 1, next, src, path, mode, status), posix.sink(to)
+                  )
+                },
+              }
+            } else {
+              let src = posix.reuse(src, io.Open.ok(h));
+              vsed.Moved.moved(
+                vsed.Files.files(names, next + 1, next, src, temp, mode, status), out
+              )
+            },
+          }
+        },
+      }
+    }
+  } else {
+    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, temp, mode, status), out)
+  }
+}
+
+// ----- Reading lines -----
+
+type vsed.Got : Own { got(m: vsed.Machine, yes: Bool) }
+
+type vsed.Found : Own { found(files: vsed.Files, out: posix.Sink, line: i64, some: Bool) }
+
+// Makes the input ready to give the next line; `false` if there is none, or if it is in another file and files are edited one by one.
+proc vsed.has_next(m: vsed.Machine, ref o: vsed.Options, across: Bool) -> vsed.Got {
+  if m.files.src.at < Str.len(m.files.src.held) {
+    vsed.Got.got(m, true)
+  } else {
+    let machine(
+      s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+      readers
+    ) = m;
+    let found = loop (
+      files: vsed.Files = files, out: posix.Sink = out, line: i64 = line
+    ) -> vsed.Found {
+      let files(names, next, name, src, temp, mode, status) = files;
+      // Who reads what is printed sees it before this waits for more.
+      let out = if src.ended { out } else { posix.flush(out) };
+      let more(src, some) = posix.more(src);
+      let files = vsed.Files.files(names, next, name, src, temp, mode, status);
+      if some {
+        break(vsed.Found.found(files, out, line, true))
+      } else if (0 <= name && o.separate && !across) || vec.len(files.names) <= files.next {
+        break(vsed.Found.found(files, out, line, false))
+      } else {
+        let moved(files, out) = vsed.next_file(files, out, o);
+        continue(files, out, if o.separate { 0 } else { line })
+      }
+    };
+    let found(files, out, line, some) = found;
+    let m = vsed.Machine.machine(
+      s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+      readers
+    );
+    vsed.Got.got(m, some)
+  }
+}
+
+proc vsed.put_later(
+  out: posix.Sink, ref later: vec.Vec(vsed.Later), ref lines: vec.Vec(Str), ref texts: vec.Vec(Str),
+  end: i64
+) -> posix.Sink {
+  for x in later with out: posix.Sink = out {
+    if x.op == 'R' {
+      if x.x in 0..vec.len(lines) { vsed.write_raw(out, lines[x.x], end) } else { out }
+    } else if !(x.x in 0..vec.len(texts)) {
+      out
+    } else if x.op == 'r' {
+      match fs.read(texts[x.x]) {
+        error(_) => out,
+        ok(s) => {
+          let out = if 0 < Str.len(s) { vsed.write_raw(out, s, end) } else { out };
+          Str.drop(s);
+          out
+        },
+      }
+    } else {
+      vsed.write_raw(out, texts[x.x], end)
+    }
+  }
+}
+
+// Writes the texts and files that commands left for the end of the line.
+proc vsed.write_later(m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options) -> vsed.Machine {
+  if vec.len(m.later) == 0 {
+    m
+  } else {
+    let m = m with { outs = vsed.flush_all(m.outs) };
+    let m = if m.out.open { m with { out = vsed.write_raw(m.out, "", o.end) } } else { m };
+    let m = m with { out = vsed.put_later(m.out, m.later, m.lines, p.texts, o.end) };
+    m with {
+      later = vec.truncate(m.later, 0, fn(x) => Unit.unit),
+      lines = vec.truncate(m.lines, 0, Str.drop),
+    }
+  }
+}
+
+// Takes the next line, which `vsed.has_next` made ready. `add`: behind the text and a line end.
+proc vsed.read(
+  m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, add: Bool
+) -> vsed.Machine {
+  let m = vsed.write_later(m, p, o);
+  let machine(
+    s, _, hold, hold_ends, spare, out, outs, files, line, later, lines, _, last, states, readers
+  ) = m;
+  let files(names, next, name, src, temp, mode, status) = files;
+  let s = if add { text.push_byte(s, o.end) } else { text.clear(s) };
+  let line(src, s, _, ends) = posix.line(src, s, o.end);
+  let files = vsed.Files.files(names, next, name, src, temp, mode, status);
+  vsed.Machine.machine(
+    s, ends, hold, hold_ends, spare, out, outs, files, line + 1, later, lines, false, last, states,
+    readers
+  )
+}
+
+// ----- Which lines a command is for -----
+
+proc vsed.is_last(m: vsed.Machine, ref o: vsed.Options) -> vsed.Got {
+  let got(m, some) = vsed.has_next(m, o, false);
+  vsed.Got.got(m, !some)
+}
+
+// Whether the regular expression number `n`, or the last one that was used, matches the text.
+proc vsed.matches(m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, n: i64) -> vsed.Got {
+  let n = if n < 0 { m.last } else { n };
+  let yes = if n in 0..vec.len(p.regs) { posix.matches(p.regs[n], m.text) } else { false };
+  if n < 0 {
+    vsed.complain($"{o.place}no previous regular expression");
+    vsed.Got.got(m with { files = m.files with { status = 1 } }, false)
+  } else {
+    vsed.Got.got(if m.last == n { m } else { m with { last = n } }, yes)
+  }
+}
+
+proc vsed.hits(
+  m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, a: vsed.Addr
+) -> vsed.Got {
+  match a {
+    none => vsed.Got.got(m, true),
+    line(n) => {
+      let yes = m.line == n;
+      vsed.Got.got(m, yes)
+    },
+    step(first, step) => {
+      let yes = 0 < step && first <= m.line && i64.rem(m.line - first, step) == 0;
+      vsed.Got.got(m, yes)
+    },
+    last => vsed.is_last(m, o),
+    regex(n) => vsed.matches(m, p, o, n),
+    _ => vsed.Got.got(m, false),
+  }
+}
+
+fn vsed.state(m: vsed.Machine, pair: i64, open: i64, end: i64) -> vsed.Machine {
+  m with { states = posix.put(posix.put(m.states, 2 * pair, open), 2 * pair + 1, end) }
+}
+
+// Two addresses: the lines from one to the other.
+proc vsed.in_range(
+  m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, x: vsed.Cmd
+) -> vsed.Got {
+  let line = m.line;
+  if posix.number_at(m.states, 2 * x.pair, 0) == 1 {
+    let to: proc(m: vsed.Machine, end: i64, past: Bool) -> vsed.Got = proc(
+      m: vsed.Machine, end: i64, past: Bool
+    ) => {
+      let m = if end <= line { vsed.state(m, x.pair, 2, 0) } else { m };
+      vsed.Got.got(m, line <= end || past)
+    };
+    let end = posix.number_at(m.states, 2 * x.pair + 1, 0);
+    match x.b {
+      line(n) => to(m, n, false),
+      plus(_) => to(m, end, true),
+      multiple(_) => to(m, end, true),
+      _ => {
+        let got(m, closes) = vsed.hits(m, p, o, x.b);
+        vsed.Got.got(if closes { vsed.state(m, x.pair, 2, 0) } else { m }, true)
+      },
+    }
+  } else {
+    let closed = posix.number_at(m.states, 2 * x.pair, 0) == 2;
+    let got(m, opens) = match x.a {
+      // A range from a line on begins there or, if a command read past it, at the next line that is seen; and only once.
+      line(n) => {
+        let late = match x.b {
+          line(end) => n < line && end < line,
+          _ => false,
+        };
+        vsed.Got.got(m, !closed && n <= line && !late)
+      },
+      _ => vsed.hits(m, p, o, x.a),
+    };
+    if opens {
+      let got(m, only) = match x.b {
+        last => vsed.is_last(m, o),
+        _ => vsed.Got.got(m, false),
+      };
+      let end = if only {
+        line
+      } else {
+        match x.b {
+          line(n) => n,
+          plus(n) => line + n,
+          multiple(n) => if n <= 0 { line } else { i64.div(line, n) * n + n },
+          step(first, n) => if n != 0 && first <= line && i64.rem(line - first, n) == 0 {
+            line
+          } else {
+            9223372036854775807
+          },
+          _ => 9223372036854775807,
+        }
+      };
+      vsed.Got.got(vsed.state(m, x.pair, if line < end { 1 } else { 2 }, end), true)
+    } else {
+      vsed.Got.got(m, false)
+    }
+  }
+}
+
+// ----- s -----
+
+// Writes `s[from..to]` with the sizes of letters that are asked for: `now` for all, `next` for the first character, 0 for neither.
+proc vsed.sized(r: Str, ref s: Str, from: i64, to: i64, now: i64, next: i64, utf8: Bool) -> Str {
+  if now == 0 && next == 0 {
+    text.append_range(r, s, from, to)
+  } else {
+    loop (i: i64 = from, r: Str = r, next: i64 = next) -> Str {
+      if to <= i {
+        break(r)
+      } else {
+        let c = posix.char_at(s, i, utf8);
+        let how = if next != 0 { next } else { now };
+        let x = if c.raw {
+          c.c
+        } else if how == 'U' || how == 'u' {
+          unicode.upper_char(c.c)
+        } else if how == 'L' || how == 'l' {
+          unicode.lower_char(c.c)
+        } else {
+          c.c
+        };
+        let r = if x == c.c { text.append_range(r, s, i, c.next) } else { text.push_char(r, x) };
+        continue(std.max(c.next, i + 1), r, 0)
+      }
+    }
+  }
+}
+
+// What replaces the match with the groups `g`.
+proc vsed.put_parts(
+  r: Str, ref p: vsed.Program, x: vsed.Sub, ref s: Str, ref g: vec.Vec(i64), utf8: Bool
+) -> Str {
+  loop (k: i64 = x.first, r: Str = r, now: i64 = 0, next: i64 = 0) -> Str {
+    if k in 0..vec.len(p.parts) && k < x.last {
+      match p.parts[k] {
+        text(n) => if n in 0..vec.len(p.texts) {
+          let size = Str.len(p.texts[n]);
+          continue(
+            k + 1, vsed.sized(r, p.texts[n], 0, size, now, next, utf8), now,
+            if size == 0 { next } else { 0 }
+          )
+        } else {
+          break(r)
+        },
+        group(n) => {
+          let from = posix.number_at(g, 2 * n, -1);
+          let to = posix.number_at(g, 2 * n + 1, -1);
+          if 0 <= from && from < to {
+            continue(k + 1, vsed.sized(r, s, from, to, now, next, utf8), now, 0)
+          } else {
+            continue(k + 1, r, now, next)
+          }
+        },
+        size(how) => if how == 'l' || how == 'u' {
+          continue(k + 1, r, now, how)
+        } else {
+          continue(k + 1, r, if how == 'E' { 0 } else { how }, 0)
+        },
+      }
+    } else {
+      break(r)
+    }
+  }
+}
+
+// Whether what replaces a match needs its groups; else only where it begins and ends.
+fn vsed.needs_groups(ref p: vsed.Program, i: i64, last: i64) -> Bool decreases last - i {
+  if i in 0..vec.len(p.parts) && i < last {
+    match p.parts[i] {
+      group(k) => 0 < k || vsed.needs_groups(p, i + 1, last),
+      _ => vsed.needs_groups(p, i + 1, last),
+    }
+  } else {
+    false
+  }
+}
+
+type vsed.Replaced : Own { replaced(s: Str, spare: Str, some: Bool) }
+
+// Replaces matches in `s`; the new text is made in the memory of `spare`.
+proc vsed.replace(
+  ref p: vsed.Program, x: vsed.Sub, ref r: posix.Regex, s: Str, spare: Str, utf8: Bool
+) -> vsed.Replaced {
+  let groups = vsed.needs_groups(p, x.first, x.last);
+  // `at`: what was copied, `from`: where the next match may begin, `end`: where the last one ended.
+  let done = loop (
+    m: posix.Matches = posix.all_or_first(r, s, x.all || 1 < x.nth), out: Str = spare, at: i64 = 0,
+    from: i64 = 0, end: i64 = -1, count: i64 = 1, some: Bool = false
+  ) -> vsed.Replaced {
+    let next(m, found) = if from <= Str.len(s) {
+      posix.next(r, s, m, from)
+    } else {
+      posix.Next.next(m, posix.Span.none)
+    };
+    match found {
+      none => {
+        posix.free_matches(m);
+        let out = if some { text.append_range(out, s, at, Str.len(s)) } else { out };
+        break(vsed.Replaced.replaced(out, "", some))
+      },
+      span(a, b) => {
+        // Behind an empty match, and behind one that ends where an empty one is, the next character is passed.
+        let after = if a == b { std.max(posix.char_at(s, b, utf8).next, b + 1) } else { b };
+        if a == b && a == end {
+          continue(m, out, at, after, -1, count, some)
+        } else if count < x.nth {
+          continue(m, out, at, after, b, count + 1, some)
+        } else {
+          let out = text.append_range(out, s, at, a);
+          let g = if groups {
+            posix.groups(r, s, a, b)
+          } else {
+            vec.push(vec.push(vec.new(i64), a), b)
+          };
+          let out = vsed.put_parts(out, p, x, s, g, utf8);
+          vec.drop(g);
+          if x.all {
+            continue(m, out, b, after, b, count, true)
+          } else {
+            posix.free_matches(m);
+            break(vsed.Replaced.replaced(text.append_range(out, s, b, Str.len(s)), "", true))
+          }
+        }
+      },
+    }
+  };
+  let replaced(out, unused, some) = done;
+  Str.drop(unused);
+  if some {
+    vsed.Replaced.replaced(out, text.clear(s), true)
+  } else {
+    vsed.Replaced.replaced(s, text.clear(out), false)
+  }
+}
+
+// ----- y and l -----
+
+proc vsed.exchanged(s: Str, ref pairs: Str, utf8: Bool) -> Str {
+  let number = fn(i: i64) => 65536 * text.byte_at(pairs, i) + 256 * text.byte_at(pairs, i + 1)
+    + text.byte_at(pairs, i + 2);
+  // For the bytes up to 127, or without UTF-8 for all, what they become; -1 for themselves.
+  let table = for k in 0..i64.div(Str.len(pairs), 6) with t: vec.Vec(i64) = posix.filled(256, -1) {
+    let a = number(6 * k);
+    if posix.number_at(t, a, 0) == -1 { posix.put(t, a, number(6 * k + 3)) } else { t }
+  };
+  let r = loop (i: i64 = 0, r: Str = "") -> Str {
+    if Str.len(s) <= i {
+      break(r)
+    } else {
+      let c = posix.char_at(s, i, utf8);
+      let to = if c.raw && utf8 {
+        -1
+      } else if c.c < 256 {
+        posix.number_at(table, c.c, -1)
+      } else {
+        for k in 0..i64.div(Str.len(pairs), 6) with to: i64 = -1 {
+          if number(6 * k) == c.c { break(number(6 * k + 3)) } else { to }
+        }
+      };
+      if to < 0 {
+        continue(c.next, text.append_range(r, s, i, c.next))
+      } else {
+        continue(c.next, if utf8 { text.push_char(r, to) } else { text.push_byte(r, to) })
+      }
+    }
+  };
+  vec.drop(table);
+  Str.drop(s);
+  r
+}
+
+// The text as `l` shows it, in lines of at most `width` characters; with 0 in one line.
+proc vsed.shown(ref s: Str, width: i64, end: i64) -> Str {
+  let digit = fn(b: i64, k: i64) => '0' + i64.and(i64.shr_u(b, k), 7);
+  loop (i: i64 = 0, r: Str = "", used: i64 = 0) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(text.push_byte(text.push_byte(r, '$'), end))
+    } else {
+      let letter = match b {
+        7 => 'a',
+        8 => 'b',
+        9 => 't',
+        10 => 'n',
+        11 => 'v',
+        12 => 'f',
+        13 => 'r',
+        92 => 92,
+        _ => -1,
+      };
+      let size = if 0 <= letter { 2 } else if b in 32..127 { 1 } else { 4 };
+      let breaks = 0 < width && width - 1 < used + size;
+      let r = if breaks { text.push_byte(text.push_byte(r, 92), end) } else { r };
+      let r = if size == 2 {
+        text.push_byte(text.push_byte(r, 92), letter)
+      } else if size == 1 {
+        text.push_byte(r, b)
+      } else {
+        text.push_byte(
+          text.push_byte(text.push_byte(text.push_byte(r, 92), digit(b, 6)), digit(b, 3)),
+          digit(b, 0)
+        )
+      };
+      continue(i + 1, r, if breaks { size } else { used + size })
+    }
+  }
+}
+
+// ----- The commands -----
+
+proc vsed.write_to(outs: vec.Vec(posix.Sink), k: i64, ref s: Str, ends: Bool, end: i64) -> vec.Vec(
+  posix.Sink
+) {
+  if k in 0..vec.len(outs) {
+    let removed(outs, x) = vec.remove(outs, k);
+    posix.back(outs, k, vsed.write(x, s, ends, end))
+  } else {
+    outs
+  }
+}
+
+// Writes the text, or only its first line, to file `k`.
+proc vsed.write_file(m: vsed.Machine, ref o: vsed.Options, k: i64, first: Bool) -> vsed.Machine {
+  let cut = if first {
+    option.or(text.find_byte(m.text, o.end, 0), Str.len(m.text))
+  } else {
+    Str.len(m.text)
+  };
+  let m = m with { spare = text.append_range(m.spare, m.text, 0, cut) };
+  let ends = m.ends || first && cut < Str.len(m.text);
+  let m = if k == 0 && !o.edit {
+    m with { out = vsed.write(m.out, m.spare, ends, o.end) }
+  } else {
+    m with { outs = vsed.write_to(m.outs, k, m.spare, ends, o.end) }
+  };
+  m with { spare = text.clear(m.spare) }
+}
+
+type vsed.Read : Own {
+  read(readers: vec.Vec(vsed.Reader), lines: vec.Vec(Str), later: vec.Vec(vsed.Later)),
+}
+
+// What `R` puts out: the next line of the file, with its end.
+proc vsed.next_of(m: vsed.Machine, ref p: vsed.Program, x: i64, end: i64) -> vsed.Machine {
+  let m = m with { outs = vsed.flush_all(m.outs) };
+  let at = for i in 0..vec.len(m.readers) with at: i64 = -1 {
+    if m.readers[i].x == x { break(i) } else { at }
+  };
+  let m = if 0 <= at || !(x in 0..vec.len(p.texts)) {
+    m
+  } else {
+    m with {
+      readers = vec.push(
+        m.readers, vsed.Reader.reader(x, posix.reuse(posix.no_source(), fs.open(p.texts[x])))
+      ),
+    }
+  };
+  let machine(
+    s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+    readers
+  ) = m;
+  let at = if at < 0 { vec.len(readers) - 1 } else { at };
+  let r = if at in 0..vec.len(readers) {
+    let removed(readers, r) = vec.remove(readers, at);
+    let reader(x, src) = r;
+    let line(src, s, some, ends) = posix.line(src, "", end);
+    let n = vec.len(lines);
+    vsed.Read.read(
+      vec.push(readers, vsed.Reader.reader(x, src)),
+      vec.push(lines, if ends { text.push_byte(s, end) } else { s }),
+      if some { vec.push(later, vsed.Later.later('R', n)) } else { later }
+    )
+  } else {
+    vsed.Read.read(readers, lines, later)
+  };
+  let read(readers, lines, later) = r;
+  vsed.Machine.machine(
+    s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+    readers
+  )
+}
+
+proc vsed.print(m: vsed.Machine, ref o: vsed.Options) -> vsed.Machine {
+  m with { out = vsed.write(m.out, m.text, m.ends, o.end) }
+}
+
+// The substitution number `k`, with the regular expression `n`.
+proc vsed.substitute(
+  m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, sub: vsed.Sub, n: i64
+) -> vsed.Machine {
+  if n in 0..vec.len(p.regs) {
+    let machine(
+      s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, _, states,
+      readers
+    ) = m;
+    let replaced(s, spare, some) = vsed.replace(p, sub, p.regs[n], s, spare, o.utf8);
+    let m = vsed.Machine.machine(
+      s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed || some, n,
+      states, readers
+    );
+    let m = if some && 0 < sub.print { vsed.print(m, o) } else { m };
+    if some && 0 <= sub.file { vsed.write_file(m, o, sub.file, false) } else { m }
+  } else {
+    vsed.complain($"{o.place}no previous regular expression");
+    m with { files = m.files with { status = 1 } }
+  }
+}
+
+// How the script ended for a line. `next`: with the next line, after printing the text or not; `again`: with the same text; `quit`: it is all over.
+type vsed.End { next(print: Bool), again, quit(status: i64, print: Bool) }
+
+type vsed.Turn : Own { turn(m: vsed.Machine, end: vsed.End) }
+
+// The text and what is in `spare` change their places, and the old text goes away.
+fn vsed.swap(m: vsed.Machine) -> vsed.Machine {
+  let m = m with { text = m.spare, spare = m.text };
+  m with { spare = text.clear(m.spare) }
+}
+
+proc vsed.run(m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options) -> vsed.Turn {
+  loop (m: vsed.Machine = m, pc: i64 = 0) -> vsed.Turn {
+    if pc in 0..vec.len(p.cmds) {
+      let x = p.cmds[pc];
+      let got(m, yes) = if 0 <= x.pair {
+        vsed.in_range(m, p, o, x)
+      } else {
+        vsed.hits(m, p, o, x.a)
+      };
+      let next = pc + 1;
+      if m.files.status == 1 {
+        break(vsed.Turn.turn(m, vsed.End.quit(1, false)))
+      } else if yes == x.not {
+        continue(m, if x.op == '{' { x.x } else { next })
+      } else {
+        match x.op {
+          's' => if x.x in 0..vec.len(p.subs) {
+            let sub = p.subs[x.x];
+            let n = if sub.re < 0 { m.last } else { sub.re };
+            let m = vsed.substitute(m, p, o, sub, n);
+            if m.files.status == 1 {
+              break(vsed.Turn.turn(m, vsed.End.quit(1, false)))
+            } else {
+              continue(m, next)
+            }
+          } else {
+            continue(m, next)
+          },
+          'p' => continue(vsed.print(m, o), next),
+          'd' => break(vsed.Turn.turn(m, vsed.End.next(false))),
+          '{' => continue(m, next),
+          'n' => {
+            let got(m, more) = vsed.has_next(m, o, false);
+            if more {
+              let m = if o.quiet { m } else { vsed.print(m, o) };
+              continue(vsed.read(m, p, o, false), next)
+            } else {
+              break(vsed.Turn.turn(m, vsed.End.next(true)))
+            }
+          },
+          'N' => {
+            let got(m, more) = vsed.has_next(m, o, false);
+            if more {
+              continue(vsed.read(m, p, o, true), next)
+            } else {
+              break(vsed.Turn.turn(m, vsed.End.next(!o.posix)))
+            }
+          },
+          'D' => {
+            let i = option.or(text.find_byte(m.text, o.end, 0), -1);
+            if i < 0 {
+              break(vsed.Turn.turn(m, vsed.End.next(false)))
+            } else {
+              let m = m with { spare = text.append_range(m.spare, m.text, i + 1, Str.len(m.text)) };
+              break(vsed.Turn.turn(vsed.swap(m), vsed.End.again))
+            }
+          },
+          'P' => {
+            let i = option.or(text.find_byte(m.text, o.end, 0), Str.len(m.text));
+            let m = m with { spare = text.append_range(m.spare, m.text, 0, i) };
+            let ends = m.ends || i < Str.len(m.text);
+            let m = m with { out = vsed.write(m.out, m.spare, ends, o.end) };
+            continue(m with { spare = text.clear(m.spare) }, next)
+          },
+          'g' => continue(
+            m with { text = Str.concat(text.clear(m.text), m.hold), ends = m.hold_ends }, next
+          ),
+          'G' => continue(
+            m with { text = Str.concat(text.push_byte(m.text, o.end), m.hold), ends = m.hold_ends },
+            next
+          ),
+          'h' => continue(
+            m with { hold = Str.concat(text.clear(m.hold), m.text), hold_ends = m.ends }, next
+          ),
+          'H' => continue(
+            m with { hold = Str.concat(text.push_byte(m.hold, o.end), m.text), hold_ends = m.ends },
+            next
+          ),
+          'x' => continue(
+            m with { text = m.hold, hold = m.text, ends = m.hold_ends, hold_ends = m.ends }, next
+          ),
+          'z' => continue(m with { text = text.clear(m.text) }, next),
+          'b' => if x.x < 0 {
+            break(vsed.Turn.turn(m, vsed.End.next(true)))
+          } else {
+            continue(m, x.x)
+          },
+          't' => if !m.changed {
+            continue(m, next)
+          } else if x.x < 0 {
+            break(vsed.Turn.turn(m with { changed = false }, vsed.End.next(true)))
+          } else {
+            continue(m with { changed = false }, x.x)
+          },
+          'T' => if m.changed {
+            continue(m with { changed = false }, next)
+          } else if x.x < 0 {
+            break(vsed.Turn.turn(m, vsed.End.next(true)))
+          } else {
+            continue(m, x.x)
+          },
+          'q' => break(vsed.Turn.turn(m, vsed.End.quit(x.x, true))),
+          'Q' => break(vsed.Turn.turn(m, vsed.End.quit(x.x, false))),
+          'a' => continue(m with { later = vec.push(m.later, vsed.Later.later('t', x.x)) }, next),
+          'r' => continue(m with { later = vec.push(m.later, vsed.Later.later('r', x.x)) }, next),
+          'R' => continue(vsed.next_of(m, p, x.x, o.end), next),
+          'i' => if x.x in 0..vec.len(p.texts) {
+            continue(m with { out = vsed.write_text(m.out, p.texts[x.x], o.end) }, next)
+          } else {
+            continue(m, next)
+          },
+          'c' => {
+            // The text comes once, after the last line of a range.
+            let done = x.pair < 0 || x.not || posix.number_at(m.states, 2 * x.pair, 0) != 1;
+            let m = if done && x.x in 0..vec.len(p.texts) {
+              m with { out = vsed.write_text(m.out, p.texts[x.x], o.end) }
+            } else {
+              m
+            };
+            break(vsed.Turn.turn(m, vsed.End.next(false)))
+          },
+          '=' => {
+            let s = text.push_byte($"{m.line}", o.end);
+            let m = m with { out = vsed.write_raw(m.out, s, o.end) };
+            Str.drop(s);
+            continue(m, next)
+          },
+          'l' => {
+            let s = vsed.shown(m.text, if x.x < 0 { o.width } else { x.x }, o.end);
+            let m = m with { out = vsed.write_raw(m.out, s, o.end) };
+            Str.drop(s);
+            continue(m, next)
+          },
+          'F' => {
+            let n = m.files.name;
+            let s = text.push_byte(
+              if n in 0..vec.len(m.files.names) { Str.clone(m.files.names[n]) } else { "-" }, o.end
+            );
+            let m = m with { out = vsed.write_raw(m.out, s, o.end) };
+            Str.drop(s);
+            continue(m, next)
+          },
+          'w' => continue(vsed.write_file(m, o, x.x, false), next),
+          'W' => continue(vsed.write_file(m, o, x.x, true), next),
+          'y' => if x.x in 0..vec.len(p.texts) {
+            continue(m with { text = vsed.exchanged(m.text, p.texts[x.x], o.utf8) }, next)
+          } else {
+            continue(m, next)
+          },
+          _ => continue(m, next),
+        }
+      }
+    } else {
+      break(vsed.Turn.turn(m, vsed.End.next(true)))
+    }
+  }
+}
+
+// Ends everything: the exit status.
+proc vsed.finish(m: vsed.Machine, ref o: vsed.Options, status: i64) -> i64 {
+  let machine(s, _, hold, _, spare, out, outs, files, _, later, lines, _, _, states, readers) = m;
+  Str.drop(s);
+  Str.drop(hold);
+  Str.drop(spare);
+  let moved(files, out) = vsed.close_file(files, out, o);
+  let files(names, _, _, src, temp, _, failed) = files;
+  vec.free_all(names, Str.drop);
+  Str.drop(posix.close_source(src));
+  Str.drop(temp);
+  vec.drop(later);
+  vec.free_all(lines, Str.drop);
+  vec.drop(states);
+  vec.drain(readers, proc(r) => {
+    let reader(_, src) = r;
+    Str.drop(posix.close_source(src));
+  });
+  let code = posix.close_sink(out);
+  let code = loop (outs: vec.Vec(posix.Sink) = outs, code: i64 = code) -> i64 {
+    if 0 < vec.len(outs) {
+      let taken(outs, x) = vec.pop(outs);
+      let other = posix.close_sink(x);
+      continue(outs, if code == 0 { other } else { code })
+    } else {
+      vec.drain(outs, proc(x) => {
+        posix.close_sink(x);
+      });
+      break(code)
+    }
+  };
+  if code != 0 {
+    if code != io.broken_pipe() {
+      let why = posix.error(code);
+      vsed.complain($"couldn't write: {why}");
+      Str.drop(why);
+    }
+    4
+  } else if failed != 0 {
+    failed
+  } else {
+    status
+  }
+}
+
+// Whether each range is open: `0,/x/` is from the beginning.
+proc vsed.states(ref p: vsed.Program) -> vec.Vec(i64) {
+  for x in p.cmds with v: vec.Vec(i64) = posix.filled(2 * p.pairs, 0) {
+    let zero = match x.a {
+      line(n) => n == 0,
+      _ => false,
+    };
+    if 0 <= x.pair && zero { posix.put(v, 2 * x.pair, 1) } else { v }
+  }
+}
+
+// With `-s` and `-i` a file finds nothing of the one before it: the hold space is empty and the files of `R` begin again.
+proc vsed.anew(m: vsed.Machine, ref p: vsed.Program) -> vsed.Machine {
+  let machine(
+    s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+    readers
+  ) = m;
+  vec.drop(states);
+  vec.drain(readers, proc(r) => {
+    let reader(_, src) = r;
+    Str.drop(posix.close_source(src));
+  });
+  vsed.Machine.machine(
+    s, ends, text.clear(hold), hold_ends, spare, out, outs, files, line, later, lines, changed,
+    last, vsed.states(p), vec.new()
+  )
+}
+
+// ----- The quick way -----
+
+// What a line comes to on the quick way: `pc` is -1 when it is done, and -2 when it needs a command that only `vsed.run` has.
+type vsed.Quick : Own { quick(text: Str, spare: Str, out: Str, pc: i64, last: i64, changed: Bool) }
+
+// Whether the command is for the line: 1 or 0, or -1 if that changes the state of a range or is not known here.
+proc vsed.quick_hit(
+  ref p: vsed.Program, ref states: vec.Vec(i64), x: vsed.Cmd, ref s: Str, line: i64
+) -> i64 {
+  let hit: proc(a: vsed.Addr) -> i64 = proc(a: vsed.Addr) => match a {
+    none => 1,
+    line(n) => if n == line { 1 } else { 0 },
+    step(first, step) => if 0 < step && first <= line && i64.rem(line - first, step) == 0 {
+      1
+    } else {
+      0
+    },
+    // There are more lines in the memory.
+    last => 0,
+    regex(n) => if n in 0..vec.len(p.regs) {
+      if posix.matches(p.regs[n], s) { 1 } else { 0 }
+    } else {
+      -1
+    },
+    _ => -1,
+  };
+  if x.pair < 0 {
+    hit(x.a)
+  } else if posix.number_at(states, 2 * x.pair, 0) == 1 {
+    match x.b {
+      line(n) => if line < n { 1 } else { -1 },
+      plus(_) => if line < posix.number_at(states, 2 * x.pair + 1, 0) { 1 } else { -1 },
+      multiple(_) => if line < posix.number_at(states, 2 * x.pair + 1, 0) { 1 } else { -1 },
+      _ => if hit(x.b) == 0 { 1 } else { -1 },
+    }
+  } else {
+    let opens = match x.a {
+      line(n) => if posix.number_at(states, 2 * x.pair, 0) == 2 || line < n { 0 } else { -1 },
+      _ => hit(x.a),
+    };
+    if opens == 0 { 0 } else { -1 }
+  }
+}
+
+// Runs the script for a line that is not the last one. `last` is the regular expression that was used last.
+proc vsed.quick_line(
+  ref p: vsed.Program, ref o: vsed.Options, ref states: vec.Vec(i64), ref hold: Str, s: Str,
+  spare: Str, out: Str, line: i64, last: i64, changed: Bool
+) -> vsed.Quick {
+  loop (
+    s: Str = s, spare: Str = spare, out: Str = out, pc: i64 = 0, last: i64 = last,
+    changed: Bool = changed
+  ) -> vsed.Quick {
+    if pc in 0..vec.len(p.cmds) {
+      let x = p.cmds[pc];
+      let hit = vsed.quick_hit(p, states, x, s, line);
+      let seen = if 0 <= x.pair && posix.number_at(states, 2 * x.pair, 0) == 1 { x.b } else { x.a };
+      let last = match seen {
+        regex(n) => n,
+        _ => last,
+      };
+      let next = pc + 1;
+      if hit < 0 {
+        break(vsed.Quick.quick(s, spare, out, -2, last, changed))
+      } else if (hit == 1) == x.not {
+        continue(s, spare, out, if x.op == '{' { x.x } else { next }, last, changed)
+      } else {
+        match x.op {
+          's' => {
+            let sub = if x.x in 0..vec.len(p.subs) {
+              p.subs[x.x]
+            } else {
+              vsed.Sub.sub(-1, 0, 0, 0, false, 0, 0)
+            };
+            let n = if sub.re < 0 { last } else { sub.re };
+            if n in 0..vec.len(p.regs) && x.x in 0..vec.len(p.subs) && sub.file < 0 {
+              let replaced(s, spare, some) = vsed.replace(p, sub, p.regs[n], s, spare, o.utf8);
+              let out = if some && 0 < sub.print {
+                text.push_byte(Str.concat(out, s), o.end)
+              } else {
+                out
+              };
+              continue(s, spare, out, next, n, changed || some)
+            } else {
+              break(vsed.Quick.quick(s, spare, out, -2, last, changed))
+            }
+          },
+          'p' => continue(s, spare, text.push_byte(Str.concat(out, s), o.end), next, last, changed),
+          'd' => break(vsed.Quick.quick(s, spare, out, -1, last, changed)),
+          '{' => continue(s, spare, out, next, last, changed),
+          'b' => if x.x < 0 {
+            continue(s, spare, out, vec.len(p.cmds), last, changed)
+          } else {
+            continue(s, spare, out, x.x, last, changed)
+          },
+          't' => continue(
+            s, spare, out, if !changed { next } else if x.x < 0 { vec.len(p.cmds) } else { x.x },
+            last, false
+          ),
+          'T' => continue(
+            s, spare, out, if changed { next } else if x.x < 0 { vec.len(p.cmds) } else { x.x },
+            last, false
+          ),
+          'G' => continue(
+            Str.concat(text.push_byte(s, o.end), hold), spare, out, next, last, changed
+          ),
+          'g' => continue(Str.concat(text.clear(s), hold), spare, out, next, last, changed),
+          'z' => continue(text.clear(s), spare, out, next, last, changed),
+          '=' => {
+            let out = std.push_i64(out, line);
+            continue(s, spare, text.push_byte(out, o.end), next, last, changed)
+          },
+          'y' => if x.x in 0..vec.len(p.texts) {
+            continue(vsed.exchanged(s, p.texts[x.x], o.utf8), spare, out, next, last, changed)
+          } else {
+            break(vsed.Quick.quick(s, spare, out, -2, last, changed))
+          },
+          _ => break(vsed.Quick.quick(s, spare, out, -2, last, changed)),
+        }
+      }
+    } else {
+      let out = if o.quiet { out } else { text.push_byte(Str.concat(out, s), o.end) };
+      break(vsed.Quick.quick(s, spare, out, -1, last, changed))
+    }
+  }
+}
+
+// ----- Many lines at once -----
+
+// Whether no command is for any of the lines after `line` up to `end`, which have more lines behind them.
+proc vsed.untouched(ref p: vsed.Program, ref states: vec.Vec(i64), line: i64, end: i64) -> Bool {
+  for x in p.cmds with r: Bool = true {
+    let state = if x.pair < 0 { 0 } else { posix.number_at(states, 2 * x.pair, 0) };
+    let away = match x.a {
+      last => x.pair < 0,
+      line(n) => state == 2 || state == 0 && (n <= line && x.pair < 0 || end < n),
+      _ => false,
+    };
+    if away && !x.not { r } else { break(false) }
+  }
+}
+
+// How a script with a single command does many lines at once: `r` is its expression, which never goes over the end of a line.
+// `keep`: lines with a match are printed, and else those without one. `change`: it is the substitution.
+type vsed.Bulk : Own {
+  keep(r: posix.Regex, yes: Bool),
+  change(r: posix.Regex, sub: vsed.Sub),
+  none,
+}
+
+fn vsed.free_bulk(b: vsed.Bulk) -> Unit {
+  match b {
+    keep(r, _) => posix.free(r),
+    change(r, _) => posix.free(r),
+    none => Unit.unit,
+  }
+}
+
+proc vsed.bulk(ref p: vsed.Program, ref o: vsed.Options) -> vsed.Bulk {
+  if vec.len(p.cmds) != 1 || o.end != 10 || o.slow {
+    vsed.Bulk.none
+  } else {
+    let x = p.cmds[0];
+    let n = if x.op == 's' && x.x in 0..vec.len(p.subs) {
+      match x.a {
+        none => p.subs[x.x].re,
+        _ => -1,
+      }
+    } else if x.op == 'p' && o.quiet || x.op == 'd' && !o.quiet {
+      match x.a {
+        regex(n) => n,
+        _ => -1,
+      }
+    } else {
+      -1
+    };
+    if n in 0..vec.len(p.sources) && 0 > x.pair && n < vec.len(p.regs) && !p.regs[n].back {
+      let from = p.sources[n];
+      let made = if from.text in 0..vec.len(p.texts) {
+        posix.compile(
+          p.texts[from.text],
+          posix.Options.options(
+            if from.extended { 1 } else { 0 }, from.fold, from.lines, o.utf8, o.posix, true
+          ),
+        )
+      } else {
+        posix.Compiled.error("")
+      };
+      match made {
+        error(why) => {
+          Str.drop(why);
+          vsed.Bulk.none
+        },
+        ok(r) => if x.op != 's' {
+          vsed.Bulk.keep(r, (x.op == 'p') != x.not)
+        } else {
+          let sub = if x.x in 0..vec.len(p.subs) {
+            p.subs[x.x]
+          } else {
+            vsed.Sub.sub(-1, 0, 0, 0, false, 0, 0)
+          };
+          if sub.file < 0 && !x.not && sub.print == (if o.quiet { 1 } else { 0 }) {
+            vsed.Bulk.change(r, sub)
+          } else {
+            posix.free(r);
+            vsed.Bulk.none
+          }
+        },
+      }
+    } else {
+      vsed.Bulk.none
+    }
+  }
+}
+
+fn vsed.line_start(ref s: Str, i: i64) -> i64 where 0 <= i decreases i {
+  if 0 < i && text.byte_at(s, i - 1) != 10 { vsed.line_start(s, i - 1) } else { i }
+}
+
+// The lines from `at` to `end` that have a match, or those that have none.
+proc vsed.keep_lines(
+  ref r: posix.Regex, yes: Bool, ref s: Str, at: i64, end: i64, out: Str
+) -> Str {
+  loop (m: posix.Matches = posix.all(r, s), at: i64 = at, out: Str = out) -> Str {
+    let next(m, found) = if at < end {
+      posix.next(r, s, m, at)
+    } else {
+      posix.Next.next(m, posix.Span.none)
+    };
+    let a = match found {
+      span(a, _) => a,
+      none => end,
+    };
+    if end <= a {
+      posix.free_matches(m);
+      break(if yes || end <= at { out } else { text.append_range(out, s, at, end) })
+    } else {
+      let from = if 0 <= a { vsed.line_start(s, a) } else { 0 };
+      let to = vsed.line_end(s, a) + 1;
+      continue(
+        m, to,
+        if yes { text.append_range(out, s, from, to) } else { text.append_range(out, s, at, from) }
+      )
+    }
+  }
+}
+
+// The substitution in the lines from `at` to `end`. If only changed lines are wanted, the others are left out.
+proc vsed.change_lines(
+  ref p: vsed.Program, x: vsed.Sub, ref r: posix.Regex, ref s: Str, at: i64, end: i64, out: Str,
+  utf8: Bool, only: Bool
+) -> Str {
+  let groups = vsed.needs_groups(p, x.first, x.last);
+  let simple = x.all && x.nth <= 1 && !only;
+  // `at`: what was copied, `from`: where the next match may begin, `behind`: where the last one ended, `line`: the end of the line that
+  // `count` and `some` are about.
+  loop (
+    m: posix.Matches = posix.all(r, s), out: Str = out, at: i64 = at, from: i64 = at,
+    behind: i64 = -1, count: i64 = 1, line: i64 = -1, some: Bool = false
+  ) -> Str {
+    let next(m, found) = if from < end {
+      posix.next(r, s, m, from)
+    } else {
+      posix.Next.next(m, posix.Span.none)
+    };
+    let a = match found {
+      span(a, _) => a,
+      none => end,
+    };
+    let b = match found {
+      span(_, b) => b,
+      none => end,
+    };
+    let other = line < a && !simple;
+    // The line before is over.
+    let out = if other && only && some { text.append_range(out, s, at, line + 1) } else { out };
+    if end <= a {
+      posix.free_matches(m);
+      break(if only { out } else { text.append_range(out, s, at, end) })
+    } else {
+      let at = if other && only && 0 <= a { vsed.line_start(s, a) } else { at };
+      let count = if other { 1 } else { count };
+      let some = some && !other;
+      let line = if other { vsed.line_end(s, a) } else { line };
+      let after = if a == b { std.max(posix.char_at(s, b, utf8).next, b + 1) } else { b };
+      if a == b && a == behind {
+        continue(m, out, at, after, -1, count, line, some)
+      } else if count < x.nth {
+        continue(m, out, at, after, b, count + 1, line, some)
+      } else {
+        let out = text.append_range(out, s, at, a);
+        let g = if groups {
+          posix.groups(r, s, a, b)
+        } else {
+          vec.push(vec.push(vec.new(i64), a), b)
+        };
+        let out = vsed.put_parts(out, p, x, s, g, utf8);
+        vec.drop(g);
+        continue(m, out, b, if x.all { after } else { line + 1 }, b, count, line, true)
+      }
+    }
+  }
+}
+
+type vsed.Done : Own { done(out: Str, at: i64, line: i64) }
+
+// Does what lines of `s` it can from `at` on, but not the last one in the memory.
+proc vsed.at_once(
+  ref p: vsed.Program, ref o: vsed.Options, ref b: vsed.Bulk, ref states: vec.Vec(i64), ref s: Str,
+  at: i64, line: i64, out: Str
+) -> vsed.Done {
+  let end = if 1 < Str.len(s) { vsed.line_start(s, Str.len(s) - 1) } else { 0 };
+  if end - at < 4096 {
+    vsed.Done.done(out, at, line)
+  } else {
+    let count = search.count(s, o.end, at, end);
+    let fits = match ref b {
+      keep(r, _) => r.exact || !posix.is_odd(r, s),
+      change(r, _) => r.exact || !posix.is_odd(r, s),
+      none => false,
+    };
+    if o.end == 10 && vsed.untouched(p, states, line, line + count) {
+      vsed.Done.done(
+        if o.quiet { out } else { text.append_range(out, s, at, end) }, end, line + count
+      )
+    } else if fits {
+      let out = match ref b {
+        keep(r, yes) => vsed.keep_lines(r, yes, s, at, end, out),
+        change(r, sub) => vsed.change_lines(p, sub, r, s, at, end, out, o.utf8, o.quiet),
+        none => out,
+      };
+      vsed.Done.done(out, end, line + count)
+    } else {
+      vsed.Done.done(out, at, line)
+    }
+  }
+}
+
+type vsed.Some : Own {
+  some(s: Str, spare: Str, out: Str, at: i64, line: i64, last: i64, changed: Bool),
+}
+
+type vsed.Went : Own { went(m: vsed.Machine, count: i64) }
+
+// Runs the script for lines that are in the memory already, as long as they need nothing but texts and one output: `count` lines.
+// A line that needs more is left for `vsed.run`, as if it had not been seen.
+proc vsed.quickly(
+  m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, ref b: vsed.Bulk
+) -> vsed.Went {
+  if m.out.open || !m.hold_ends || 0 < vec.len(m.later) || m.out.code != 0 {
+    vsed.Went.went(m, 0)
+  } else {
+    let machine(
+      s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+      readers
+    ) = m;
+    let files(names, next, name, src, temp, mode, status) = files;
+    let source(h, held, at, ended, code, piece) = src;
+    let sink(to, waiting, open, failed) = out;
+    let first = line;
+    let end = o.end;
+    let done(waiting, at, line) = vsed.at_once(p, o, b, states, held, at, line, waiting);
+    let done = loop (
+      s: Str = s, spare: Str = spare, out: Str = waiting, at: i64 = at, line: i64 = line,
+      last: i64 = last, changed: Bool = changed
+    ) -> vsed.Some {
+      let i = option.or(search.byte(held, end, at), -1);
+      if i < 0 || Str.len(held) <= i + 1 || 65536 <= Str.len(out) {
+        break(vsed.Some.some(s, spare, out, at, line, last, changed))
+      } else {
+        let size = Str.len(out);
+        let quick(s, spare, out, pc, now, some) = vsed.quick_line(
+          p, o, states, hold, text.append_range(text.clear(s), held, at, i), spare, out, line + 1,
+          last, false
+        );
+        if pc == -1 {
+          continue(s, spare, out, i + 1, line + 1, now, some)
+        } else {
+          break(vsed.Some.some(s, spare, text.truncate(out, size), at, line, last, changed))
+        }
+      }
+    };
+    let some(s, spare, waiting, at, line, last, changed) = done;
+    let src = posix.Source.source(h, held, at, ended, code, piece);
+    let files = vsed.Files.files(names, next, name, src, temp, mode, status);
+    let out = posix.Sink.sink(to, waiting, open, failed);
+    let m = vsed.Machine.machine(
+      s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
+      readers
+    );
+    vsed.Went.went(m, line - first)
+  }
+}
+
+// Runs the script for all lines of the files.
+proc vsed.edit(m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options) -> i64 {
+  // `tries` goes down when the quick way got nowhere; at 0 the script is not one for it.
+  loop (
+    m: vsed.Machine = m, again: Bool = false, tries: i64 = if o.slow { 0 } else { 16 },
+    bulk: vsed.Bulk = vsed.Bulk.none, asked: Bool = false
+  ) -> i64 {
+    // It pays only for a long input.
+    let ask = !asked && 32768 < Str.len(m.files.src.held);
+    let bulk = if ask {
+      vsed.free_bulk(bulk);
+      vsed.bulk(p, o)
+    } else {
+      bulk
+    };
+    let asked = asked || ask;
+    let went(m, count) = if again || tries <= 0 {
+      vsed.Went.went(m, 0)
+    } else {
+      vsed.quickly(m, p, o, bulk)
+    };
+    let tries = if again || 4 < count { tries } else { tries - 1 };
+    let got(m, some) = if again { vsed.Got.got(m, true) } else { vsed.has_next(m, o, true) };
+    if !some || m.out.code != 0 {
+      vsed.free_bulk(bulk);
+      break(vsed.finish(m, o, 0))
+    } else {
+      let m = if again {
+        m
+      } else {
+        vsed.read(if o.separate && m.line == 0 { vsed.anew(m, p) } else { m }, p, o, false)
+      };
+      let turn(m, end) = vsed.run(m, p, o);
+      let print = match end {
+        next(print) => print,
+        again => false,
+        quit(_, print) => print,
+      };
+      let m = if print && !o.quiet { vsed.print(m, o) } else { m };
+      let m = match end {
+        quit(_, print) => if print {
+          // What `q` prints ends with a line end, even if the file does not.
+          vsed.write_later(
+            m with { out = if m.out.open { vsed.write_raw(m.out, "", o.end) } else { m.out } }, p, o
+          )
+        } else {
+          m
+        },
+        _ => vsed.write_later(m, p, o),
+      };
+      let m = if o.slow { m with { out = posix.flush(m.out) } } else { m };
+      match end {
+        next(_) => continue(m, false, tries, bulk, asked),
+        again => continue(m, true, tries, bulk, asked),
+        quit(status, _) => {
+          vsed.free_bulk(bulk);
+          break(vsed.finish(m, o, status))
+        },
+      }
+    }
+  }
+}

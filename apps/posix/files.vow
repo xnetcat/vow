@@ -1,0 +1,222 @@
+// What tools for lines share: reading lines out of large pieces, gathering what is written, and the messages of the GNU tools.
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/search.vow";
+
+// The texts of errors as the C library of GNU has them.
+fn posix.error(code: i64) -> Str {
+  match code {
+    1 => "Operation not permitted",
+    2 => "No such file or directory",
+    5 => "Input/output error",
+    9 => "Bad file descriptor",
+    12 => "Cannot allocate memory",
+    13 => "Permission denied",
+    16 => "Device or resource busy",
+    17 => "File exists",
+    18 => "Invalid cross-device link",
+    20 => "Not a directory",
+    21 => "Is a directory",
+    22 => "Invalid argument",
+    23 => "Too many open files in system",
+    24 => "Too many open files",
+    26 => "Text file busy",
+    27 => "File too large",
+    28 => "No space left on device",
+    30 => "Read-only file system",
+    32 => "Broken pipe",
+    36 => "File name too long",
+    39 => "Directory not empty",
+    40 => "Too many levels of symbolic links",
+    _ => io.message(code),
+  }
+}
+
+// The value of a variable of the environment, or "".
+proc posix.variable(ref name: Str) -> Str {
+  match env.var(name) {
+    value(s) => s,
+    _ => "",
+  }
+}
+
+// Whether texts are UTF-8 for the user: what `LC_ALL`, or else `LC_CTYPE`, or else `LANG` says.
+proc posix.is_utf8() -> Bool {
+  let s = posix.variable("LC_ALL");
+  let s = if Str.len(s) == 0 { std.append(s, posix.variable("LC_CTYPE")) } else { s };
+  let s = if Str.len(s) == 0 { std.append(s, posix.variable("LANG")) } else { s };
+  let r = text.contains(s, "UTF-8") || text.contains(s, "utf8") || text.contains(s, "UTF8")
+    || text.contains(s, "utf-8");
+  Str.drop(s);
+  r
+}
+
+// ----- Reading -----
+
+// An input: `held[at..]` was read and not taken yet. `code` is the error that ended it, or 0. A closed input has ended.
+// `piece`: how much is read at once.
+type posix.Source : Own {
+  source(h: option.Owned(io.Handle), held: Str, at: i64, ended: Bool, code: i64, piece: i64),
+}
+
+fn posix.no_source() -> posix.Source {
+  posix.Source.source(option.Owned.none(), "", 0, true, 0, 65536)
+}
+
+fn posix.source(h: io.Handle) -> posix.Source {
+  posix.Source.source(option.Owned.some(h), "", 0, false, 0, 65536)
+}
+
+// Ends the input, but keeps the memory of its buffer for the next one.
+proc posix.close_source(x: posix.Source) -> Str {
+  let source(h, held, _, _, _, _) = x;
+  match h {
+    some(h) => {
+      io.close(h);
+    },
+    none => Unit.unit,
+  }
+  text.clear(held)
+}
+
+// Closes the input and begins another one, with the same memory and the same size of pieces.
+proc posix.reuse(x: posix.Source, opened: io.Open) -> posix.Source {
+  let piece = x.piece;
+  let held = posix.close_source(x);
+  match opened {
+    ok(h) => posix.Source.source(option.Owned.some(h), held, 0, false, 0, piece),
+    error(code) => posix.Source.source(option.Owned.none(), held, 0, true, code, piece),
+  }
+}
+
+// Whether there is something to take without reading.
+fn posix.is_ready(ref x: posix.Source) -> Bool { x.at < Str.len(x.held) || x.ended }
+
+// Reads the next piece behind what is held; what was taken goes away. The larger the rest, the larger the piece, so that a line of any
+// length is moved only a few times.
+proc posix.fill(x: posix.Source) -> posix.Source {
+  let source(h, held, at, ended, code, piece) = x;
+  let left = Str.len(held) - at;
+  let held = if at == 0 {
+    held
+  } else if left <= 0 {
+    text.clear(held)
+  } else {
+    let rest = text.slice(held, at, Str.len(held));
+    let held = text.append_range(text.clear(held), rest, 0, left);
+    Str.drop(rest);
+    held
+  };
+  if ended {
+    posix.Source.source(h, held, 0, true, code, piece)
+  } else {
+    match h {
+      none => posix.Source.source(option.Owned.none(), held, 0, true, code, piece),
+      some(h) => {
+        let room = if piece == 1 { 1 } else { std.max(65536, std.min(Str.len(held), 268435456)) };
+        let got = loop (held: Str = held) -> io.Grown {
+          match io.read_text_once(h, held, room) {
+            error(held, code) => if code == io.interrupted() {
+              continue(held)
+            } else {
+              break(io.Grown.error(held, code))
+            },
+            ok(held, n) => break(io.Grown.ok(held, n)),
+          }
+        };
+        match got {
+          ok(held, n) => posix.Source.source(option.Owned.some(h), held, 0, n == 0, code, piece),
+          error(held, code) => posix.Source.source(
+            option.Owned.some(h), held, 0, true, code, piece
+          ),
+        }
+      },
+    }
+  }
+}
+
+type posix.More : Own { more(x: posix.Source, some: Bool) }
+
+// Whether there is something left; it reads if it has to.
+proc posix.more(x: posix.Source) -> posix.More {
+  loop (x: posix.Source = x) -> posix.More {
+    if x.at < Str.len(x.held) {
+      break(posix.More.more(x, true))
+    } else if x.ended {
+      break(posix.More.more(x, false))
+    } else {
+      continue(posix.fill(x))
+    }
+  }
+}
+
+// `some`: there was a line, and it was added to `s`. `ends`: with its line end, which was not added.
+type posix.Line : Own { line(x: posix.Source, s: Str, some: Bool, ends: Bool) }
+
+proc posix.line(x: posix.Source, s: Str, end: i64) -> posix.Line {
+  loop (x: posix.Source = x, from: i64 = 0) -> posix.Line {
+    let i = option.or(search.byte(x.held, end, x.at + from), -1);
+    if 0 <= i {
+      let s = text.append_range(s, x.held, x.at, i);
+      break(posix.Line.line(x with { at = i + 1 }, s, true, true))
+    } else if x.ended {
+      let n = Str.len(x.held);
+      let some = x.at < n;
+      let s = if some { text.append_range(s, x.held, x.at, n) } else { s };
+      break(posix.Line.line(x with { at = n }, s, some, false))
+    } else {
+      let from = std.max(Str.len(x.held) - x.at, 0);
+      continue(posix.fill(x), from)
+    }
+  }
+}
+
+// ----- Writing -----
+
+// An output that gathers what is written. `open`: the last line has no end yet. `code` is the first error, or 0.
+type posix.Sink : Own { sink(h: option.Owned(io.Handle), held: Str, open: Bool, code: i64) }
+
+fn posix.sink(h: io.Handle) -> posix.Sink { posix.Sink.sink(option.Owned.some(h), "", false, 0) }
+
+proc posix.flush(x: posix.Sink) -> posix.Sink {
+  if Str.len(x.held) == 0 {
+    x
+  } else {
+    let done = match x.h {
+      some(h) => if x.code == 0 { io.write_all(h, x.held) } else { io.Done.ok },
+      none => io.Done.ok,
+    };
+    let code = match done {
+      ok => x.code,
+      error(code) => code,
+    };
+    x with { held = text.clear(x.held), code = code }
+  }
+}
+
+// Writes out what is held if it is much.
+proc posix.ease(x: posix.Sink) -> posix.Sink {
+  if Str.len(x.held) < 65536 { x } else { posix.flush(x) }
+}
+
+// Writes what is held and closes the output: the first error, or 0.
+proc posix.close_sink(x: posix.Sink) -> i64 {
+  let sink(h, held, _, code) = posix.flush(x);
+  Str.drop(held);
+  match h {
+    some(h) => match io.close(h) {
+      ok => code,
+      error(other) => if code == 0 { other } else { code },
+    },
+    none => code,
+  }
+}
+
+// The standard output. Closed or not, there is one.
+proc posix.standard() -> posix.Sink {
+  match io.stdout() {
+    ok(h) => posix.sink(h),
+    error(code) => posix.Sink.sink(option.Owned.none(), "", false, code),
+  }
+}

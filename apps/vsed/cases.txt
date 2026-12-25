@@ -1,0 +1,3226 @@
+# The output is that of GNU sed 4.9: see ../cases.py.
+
+like	env	LC_ALL=C.UTF-8	sed
+errors
+file	fa	one two\nthree\n\nfour one\nabcabc
+file	fb	b one\nb two\nthree \xc3\xa9\n
+file	fr	R1\nR2\nR3
+file	fz	a\x00b\x00
+file	s1	p;k\n
+file	s2	p\n\nk\n
+file	s3	#n\np\n
+link	link	fa
+
+run	s/x	fa
+err	sed: -e expression #1, char 3: unterminated `s' command
+status	1
+run	s/x/y	fa
+err	sed: -e expression #1, char 5: unterminated `s' command
+status	1
+run	s/x/y/gg	fa
+err	sed: -e expression #1, char 8: multiple `g' options to `s' command
+status	1
+run	s/x/y/pp	fa
+err	sed: -e expression #1, char 8: multiple `p' options to `s' command
+status	1
+run	s/x/y/0	fa
+err	sed: -e expression #1, char 7: number option to `s' command may not be zero
+status	1
+run	s/x/y/3 4	fa
+err	sed: -e expression #1, char 9: multiple number options to `s' command
+status	1
+run	s/x/y/q	fa
+err	sed: -e expression #1, char 7: unknown option to `s'
+status	1
+run	s/\\(x/y/	fa
+err	sed: -e expression #1, char 8: Unmatched ( or \\(
+status	1
+run	s/x/\\1/	fa
+err	sed: -e expression #1, char 7: invalid reference \\1 on `s' command's RHS
+status	1
+run	-E	s/(x/y/	fa
+err	sed: -e expression #1, char 7: Unmatched ( or \\(
+status	1
+run	-E	s/x)/y/	fa
+err	sed: -e expression #1, char 7: Unmatched ) or \\)
+status	1
+run	y/abc/de/	fa
+err	sed: -e expression #1, char 9: strings for `y' command are different lengths
+status	1
+run	y/abc/d\\n\\\\/	fa
+out	one two
+out	three
+out	
+out	four one
+out	d
+out	\\d
+out-	\\
+status	0
+run	y/a/	fa
+err	sed: -e expression #1, char 4: unterminated `y' command
+status	1
+run	k	fa
+err	sed: -e expression #1, char 1: unknown command: `k'
+status	1
+run	{p	fa
+err	sed: -e expression #1, char 0: unmatched `{'
+status	1
+run	p}	fa
+err	sed: -e expression #1, char 2: unexpected `}'
+status	1
+run	3,p	fa
+err	sed: -e expression #1, char 3: unexpected `,'
+status	1
+run	3,4	fa
+err	sed: -e expression #1, char 3: missing command
+status	1
+run	:	fa
+err	sed: -e expression #1, char 1: ":" lacks a label
+status	1
+run	: a;n;ba	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	b x	fa
+err	sed: can't find label for jump to `x'
+status	4
+run	3!!p	fa
+err	sed: -e expression #1, char 3: multiple `!'s
+status	1
+run	0p	fa
+err	sed: -e expression #1, char 2: invalid usage of line address 0
+status	1
+run	0,3p	fa
+err	sed: -e expression #1, char 4: invalid usage of line address 0
+status	1
+run	1~0p	fa
+out	one two
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	/x	fa
+err	sed: -e expression #1, char 2: unterminated address regex
+status	1
+run	\\,one,p	fa
+out	one two
+out	one two
+out	three
+out	
+out	four one
+out	four one
+out-	abcabc
+status	0
+run	p;p	-n	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	-n	--	p	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-s	-n	$=	fa	fb	fr
+out	5
+out	3
+out	3
+status	0
+run	-n	$=	fa	fb	fr
+out	11
+status	0
+run	-n	$=	nosuch
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	--expression=p	-n	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	--exp	p	-n	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	--qui	p	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-l	x	l	fa
+out	one two$
+out	one two
+out	three$
+out	three
+out	$
+out	
+out	four one$
+out	four one
+out	abcabc$
+out-	abcabc
+status	0
+run	-n	-l	5	l	fa
+out	one \\
+out	two$
+out	thre\\
+out	e$
+out	$
+out	four\\
+out	 one$
+out	abca\\
+out	bc$
+status	0
+run	-nl5	l	fa
+out	one \\
+out	two$
+out	thre\\
+out	e$
+out	$
+out	four\\
+out	 one$
+out	abca\\
+out	bc$
+status	0
+run	--line-length=5	-n	l	fa
+out	one \\
+out	two$
+out	thre\\
+out	e$
+out	$
+out	four\\
+out	 one$
+out	abca\\
+out	bc$
+status	0
+run	#n\np	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	#no\np	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	--sandbox	w x	fa
+err	sed: -e expression #1, char 1: e/r/w commands disabled in sandbox mode
+status	1
+run	--sandbox	r x	fa
+err	sed: -e expression #1, char 1: e/r/w commands disabled in sandbox mode
+status	1
+run	-u	2q	fa
+out	one two
+out	three
+status	0
+run	-n	/one/{=;p}	fa
+out	1
+out	one two
+out	4
+out	four one
+status	0
+run	-n	/one/{=;p;}	fa
+out	1
+out	one two
+out	4
+out	four one
+status	0
+run	/one/{s/one/1/;s/two/2/}	fa
+out	1 2
+out	three
+out	
+out	four 1
+out-	abcabc
+status	0
+run	s/one/a\\\nb/	fa
+out	a
+out	b two
+out	three
+out	
+out	four a
+out	b
+out-	abcabc
+status	0
+run	a\\	fa
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+status	0
+run	a	fa
+err	sed: -e expression #1, char 1: expected \\ after `a', `c' or `i'
+status	1
+run	$!{$!N};P;D	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	a\\  foo	fa
+out	one two
+out	  foo
+out	three
+out	  foo
+out	
+out	  foo
+out	four one
+out	  foo
+out	abcabc
+out	  foo
+status	0
+run	a   foo \\	fa
+out	one two
+out	foo 
+out	three
+out	foo 
+out	
+out	foo 
+out	four one
+out	foo 
+out	abcabc
+out	foo 
+status	0
+run	-e	a\\	-e	foo	fa
+out	one two
+out	foo
+out	three
+out	foo
+out	
+out	foo
+out	four one
+out	foo
+out	abcabc
+out	foo
+status	0
+run	-e	a foo	-e	p	fa
+out	one two
+out	one two
+out	foo
+out	three
+out	three
+out	foo
+out	
+out	
+out	foo
+out	four one
+out	four one
+out	foo
+out	abcabc
+out	abcabc
+out	foo
+status	0
+run	-e	i\\	-e	  foo	fa
+out	  foo
+out	one two
+out	  foo
+out	three
+out	  foo
+out	
+out	  foo
+out	four one
+out	  foo
+out-	abcabc
+status	0
+run	1c\\	fa
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	r	fa
+err	sed: -e expression #1, char 1: missing filename in r/R/w/W commands
+status	1
+run	w	fa
+err	sed: -e expression #1, char 1: missing filename in r/R/w/W commands
+status	1
+run	r fb	fa
+out	one two
+out	b one
+out	b two
+out	three \xc3\xa9
+out	three
+out	b one
+out	b two
+out	three \xc3\xa9
+out	
+out	b one
+out	b two
+out	three \xc3\xa9
+out	four one
+out	b one
+out	b two
+out	three \xc3\xa9
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	1,2R fb	fa
+out	one two
+out	b one
+out	three
+out	b two
+out	
+out	four one
+out-	abcabc
+status	0
+run	q5	fa
+out	one two
+status	5
+run	q 5	fa
+out	one two
+status	5
+run	Q5	fa
+status	5
+run	1,2q	fa
+err	sed: -e expression #1, char 4: command only uses one address
+status	1
+run	s/a/b/w	fa
+err	sed: -e expression #1, char 7: missing filename in r/R/w/W commands
+status	1
+run	s/\\n/x/;N;s/\\n/x/	fa
+out	one twoxthree
+out	xfour one
+out-	abcabc
+status	0
+run	s/[/]/x/;s/a[/b	fa
+err	sed: -e expression #1, char 15: unterminated `s' command
+status	1
+run	s/[[:foo:]]/x/	fa
+err	sed: -e expression #1, char 14: Invalid character class name
+status	1
+run	s/a\\{2/x/	fa
+err	sed: -e expression #1, char 9: Unmatched \\{
+status	1
+run	s/a\\{3,2\\}/x/	fa
+err	sed: -e expression #1, char 13: Invalid content of \\{\\}
+status	1
+run	s/a\\{99999\\}/x/	fa
+err	sed: -e expression #1, char 15: Regular expression too big
+status	1
+run	s|a\\|b|x|g	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	s,a\\,b,x,g	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	s.a\\.b.x.g	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	s&a&[\\&]&g	fa
+out	one two
+out	three
+out	
+out	four one
+out-	[&]bc[&]bc
+status	0
+run	=	fa
+out	1
+out	one two
+out	2
+out	three
+out	3
+out	
+out	4
+out	four one
+out	5
+out-	abcabc
+status	0
+run	v	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	v 9.0	fa
+err	sed: -e expression #1, char 5: expected newer version of sed
+status	1
+run	v 4.2	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-z	s/\\n/,/g	fa
+out-	one two,three,,four one,abcabc
+status	0
+run	-z	s/^t/X/	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	z;s/^$/x/	fa
+out	x
+out	x
+out	x
+out	x
+out-	x
+status	0
+run		fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	s/.*/"&"/;l;d	fz
+out	"a\\000b\\000"$
+status	0
+run	-n	l	fz
+out	a\\000b\\000$
+status	0
+run	/^$/d;s/^/  /	fa
+out	  one two
+out	  three
+out	  four one
+out-	  abcabc
+status	0
+run	s/\\(.\\)\\(.\\)/\\2\\1/2g	fa
+out	on ewto
+out	there
+out	
+out	foruo en
+out-	abaccb
+status	0
+run	s/o/\\x26/;s/n/[\\x5d/	fa
+out	&[]e two
+out	three
+out	
+out	f&ur o[]e
+out-	abcabc
+status	0
+run	s/o/\\o46/;s/n/\\d65/	fa
+out	&Ae two
+out	three
+out	
+out	f&ur oAe
+out-	abcabc
+status	0
+run	s/\\x6f/0/g;s/\\d110/N/;s/\\o145/E/	fa
+out	0NE tw0
+out	thrEe
+out	
+out	f0ur 0NE
+out-	abcabc
+status	0
+run	s/a/\\cA/;l;d	fa
+out	one two$
+out	three$
+out	$
+out	four one$
+out	\\001bcabc$
+status	0
+run	s/e*$/x/	fa
+out	one twox
+out	thrx
+out	x
+out	four onx
+out-	abcabcx
+status	0
+run	y/\\//x/;y,\\,,x,	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	}	fa
+err	sed: -e expression #1, char 1: unexpected `}'
+status	1
+run	1}	fa
+err	sed: -e expression #1, char 2: unexpected `}'
+status	1
+run	1:a	fa
+err	sed: -e expression #1, char 2: : doesn't want any addresses
+status	1
+run	1#a	fa
+err	sed: -e expression #1, char 2: comments don't accept any addresses
+status	1
+run	:a;s/^.\\{1,9\\}$/ &/;ta	fa
+out	   one two
+out	     three
+out	
+out	  four one
+out-	    abcabc
+status	0
+run	-e	:a	-e	$q;N;11,$D;ba	fa
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+status	0
+run	1!G;h;$!d	fa
+out	abcabc
+out	four one
+out	
+out	three
+out	one two
+status	0
+run	-n	1!G;h;$p	fa
+out	abcabc
+out	four one
+out	
+out	three
+out	one two
+status	0
+run	/\\n/!G;s/\\(.\\)\\(.*\\n\\)/&\\2\\1/;//D;s/.//	fa
+out	owt eno
+out	eerht
+out	
+out	eno ruof
+out	cbacba
+status	0
+run	--posix	s/a/b/;p	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	bbcabc
+out-	bbcabc
+status	0
+run	-b	p	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	5p	fa	nosuch	fb
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	-E	s/a{,2}/x/g	fa
+out	xoxnxex xtxwxox
+out	xtxhxrxexex
+out	x
+out	xfxoxuxrx xoxnxex
+out-	xbxcxbxcx
+status	0
+run	s/a/b/I;s/T/x/Ig	fa
+out	one xwo
+out	xhree
+out	
+out	four one
+out-	bbcabc
+status	0
+run	-f	s1	fa
+err	sed: file s1 line 1: unknown command: `k'
+status	1
+run	-f	s2	fa
+err	sed: file s2 line 3: unknown command: `k'
+status	1
+run	-f	s3	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-e	p	-f	s3	fa
+out	one two
+out	one two
+out	one two
+out	three
+out	three
+out	three
+out	
+out	
+out	
+out	four one
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out-	abcabc
+status	0
+run	-e	p	-f	s1	fa
+err	sed: file s1 line 1: unknown command: `k'
+status	1
+run	r fr\nD\n:f\nP\n:e	fa
+out	R1
+out	R2
+out	R3R1
+out	R2
+out	R3R1
+out	R2
+out	R3R1
+out	R2
+out	R3R1
+out	R2
+out-	R3
+status	0
+run	0~2z\n1~1,~0t f\n:f\np\n:e	fr
+out	R1
+out	R1
+out	
+out	
+out	R3
+out-	R3
+status	0
+run	s/one/&&/g\n/b\\+/d\n:f\nP\n:e	fb	nosuch	fa
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	oneone two
+out	oneone two
+out	three
+out	three
+out	
+out	
+out	four oneone
+out	four oneone
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	7,~2!=\n:f\nP\n:e	fr
+out	1
+out	R1
+out	R1
+out	2
+out	R2
+out	R2
+out	3
+out	R3
+out-	R3
+status	0
+run	1,3c x\\ty\nn\n6!g\n:f\n\n:e	fa
+out	x\ty
+out	four one
+out	
+status	0
+run	0,/$/!z\n:f\np\n:e	fa
+out	one two
+out	one two
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+status	0
+run	7,~0b e\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	$!h\n:f\nP\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	6!c text\n/a\\|b/I{g\n}\n/\\w\\+/I,+2N\n:f\n\n:e	fr
+out	text
+out	text
+out	text
+status	0
+run	l 1\n$,0~0c\\\ntwo\\\nlines\nN\n:f\nP\n:e	fb	fa
+out	\\
+out	b\\
+out	 \\
+out	o\\
+out	n\\
+out	e$
+out	b one
+out	b one
+out	b two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e\\
+out	 \\
+out	\\303\\
+out	\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e$
+out	three
+out	three
+out	
+out	\\
+out	f\\
+out	o\\
+out	u\\
+out	r\\
+out	 \\
+out	o\\
+out	n\\
+out	e$
+out	four one
+out	four one
+out-	abcabc
+status	0
+run	3,5l 1\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e\\
+out	 \\
+out	\\303\\
+out	\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	\\
+out	o\\
+out	n\\
+out	e\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	one two
+out	one two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e$
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	p\n:f\nP\n:e	fa	fb
+out	one two
+out	one two
+out	one two
+out	three
+out	three
+out	three
+out	
+out	
+out	
+out	four one
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b one
+out	b two
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	/^t.*e/,2!s/x/[&]/2g\n:f\n\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	n\nF\n:f\np\n:e	fb	nosuch	fa
+out	b one
+out	fb
+out	b two
+out	b two
+out	three \xc3\xa9
+out	fa
+out	one two
+out	one two
+out	three
+out	fa
+out	
+out	
+out	four one
+out	fa
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	0,/one/b e\n$!s/^//M\n:f\n\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	0,/$/F\n1c text\n2~3s/e$/&&/g\n:f\nP\n:e	fb	nosuch	fa
+out	fb
+out	text
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	threee
+out	threee
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	x\n3,~3i text\n4,+1s/.*/-/2g\n:f\nP\n:e	fb	nosuch	fa
+out	
+out	
+out	b one
+out	b one
+out	text
+out	b two
+out	b two
+out	text
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	text
+out	one two
+out	one two
+out	text
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	7q3\n:f\n\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	l5\n:f\np\n:e	fb	nosuch	fa
+out	b on\\
+out	e$
+out	b one
+out	b one
+out	b tw\\
+out	o$
+out	b two
+out	b two
+out	thre\\
+out	e \\
+out	\\303\\
+out	\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one \\
+out	two$
+out	one two
+out	one two
+out	thre\\
+out	e$
+out	three
+out	three
+out	$
+out	
+out	
+out	four\\
+out	 one$
+out	four one
+out	four one
+out	abca\\
+out	bc$
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	g\n:f\n\n:e	fa	fb
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+status	0
+run	h\nc text\n:f\np\n:e	fr
+out	text
+out	text
+out	text
+status	0
+run	/.*/M,/\\n/x\ns/o/\\U&/\n{1~0,4!c\\\ntwo\\\nlines\n0,/^/{/\\b/I,/^$/M!s/^t.*e/\\u&x/p\n3!n\n}\n}\n:f\n\n:e	fa
+out	
+out	three
+out	One two
+out	
+out	two
+out	lines
+status	0
+run	-n	2!i x\\ty\n/one/F\n1~3,~1!s/one/\\u&x/Mg\n:f\np\n:e	fr
+out	x\ty
+out	R1
+out	R2
+out	x\ty
+out-	R3
+status	0
+run	-n	/\\(o\\)\\(n\\)*/M,~0i text\nN\n5a\\\ntwo\\\nlines\n:f\n\n:e	fb	fa
+out	text
+out	text
+status	0
+run	3,2~0b\n/x/I,1~0p\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	y/ont\xc3\xa9/ONTx/\n7,6!i text\n:f\np\n:e	fa	fb
+out	text
+out	ONe TwO
+out	ONe TwO
+out	text
+out	Three
+out	Three
+out	text
+out	
+out	
+out	text
+out	fOur ONe
+out	fOur ONe
+out	text
+out	abcabc
+out	abcabc
+out	text
+out	b ONe
+out	b ONe
+out	b TwO
+out	b TwO
+out	text
+out	Three x
+out	Three x
+status	0
+run	3i x\\ty\nc text\n6G\n:f\n\n:e	fb	fa
+out	text
+out	text
+out	x\ty
+out	text
+out	text
+out	text
+out	text
+out	text
+out	text
+status	0
+run	-n	=\n2,1~1x\n:f\nP\n:e	fa	fb
+out	1
+out	one two
+out	2
+out	
+out	3
+out	
+out	4
+out	four one
+out	5
+out	abcabc
+out	6
+out	b one
+out	7
+out	b two
+out	8
+out	three \xc3\xa9
+status	0
+run	$,/\\w\\+/Il\n$Q\n3~0=\n:f\nP\n:e	fa
+out	one two
+out	one two
+out	three
+out	three
+out	3
+out	
+out	
+out	four one
+out	four one
+out	abcabc$
+status	0
+run	-n	s/$//I\n2!F\n:f\n\n:e	fb	nosuch	fa
+out	fb
+out	fb
+out	fa
+out	fa
+out	fa
+out	fa
+out	fa
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	/one/I!T e\n$s/\\(o\\)\\(n\\)*/<\\2>\\L\\1\\E/Mg\n:f\n\n:e	fb	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	3~0,/$/!R nosuch\nx\n$d\n:f\nP\n:e	fa
+out	
+out	
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+status	0
+run	g\n$,~2!x\n5n\n:f\np\n:e	fb	fa
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+status	0
+run	-n	p\n2~0s/[a-c]*//g\n7,~2z\n:f\np\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	
+out	three \xc3\xa9
+out	
+status	0
+run	-n	0,/x/g\nl 1\n:f\np\n:e	fa
+out	$
+out	
+out	$
+out	
+out	$
+out	
+out	$
+out	
+out	$
+out	
+status	0
+run	h\n:f\n\n:e	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-s	1~1r fr\n:f\n\n:e	fa	fb
+out	one two
+out	R1
+out	R2
+out	R3three
+out	R1
+out	R2
+out	R3
+out	R1
+out	R2
+out	R3four one
+out	R1
+out	R2
+out	R3abcabc
+out	R1
+out	R2
+out	R3b one
+out	R1
+out	R2
+out	R3b two
+out	R1
+out	R2
+out	R3three \xc3\xa9
+out	R1
+out	R2
+out-	R3
+status	0
+run	-n	i\\\ntwo\\\nlines\n1~2g\n:f\np\n:e	fb	fa
+out	two
+out	lines
+out	
+out	two
+out	lines
+out	b two
+out	two
+out	lines
+out	
+out	two
+out	lines
+out	one two
+out	two
+out	lines
+out	
+out	two
+out	lines
+out	
+out	two
+out	lines
+out	
+out	two
+out	lines
+out-	abcabc
+status	0
+run	-n	2{6,/\\w\\+/M!P\n1~1!r nosuch\n}\nP\n:f\np\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	a x\\ty\n7i text\n:f\np\n:e	fa	fb
+out	one two
+out	one two
+out	x\ty
+out	three
+out	three
+out	x\ty
+out	
+out	
+out	x\ty
+out	four one
+out	four one
+out	x\ty
+out	abcabc
+out	abcabc
+out	x\ty
+out	b one
+out	b one
+out	x\ty
+out	text
+out	b two
+out	b two
+out	x\ty
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	x\ty
+status	0
+run	{=\n1y/ont\xc3\xa9/ONTx/\n}\n$,4s/\\(o\\)\\(n\\)*/\\1/I\n/\\b/MT e\n:f\np\n:e	fa
+out	1
+out	ONe TwO
+out	2
+out	three
+out	3
+out	
+out	
+out	4
+out	four one
+out	5
+out-	abcabc
+status	0
+run	x\na\\\ntwo\\\nlines\n:f\nP\n:e	fa
+out	
+out	
+out	two
+out	lines
+out	one two
+out	one two
+out	two
+out	lines
+out	three
+out	three
+out	two
+out	lines
+out	
+out	
+out	two
+out	lines
+out	four one
+out	four one
+out	two
+out	lines
+status	0
+run	-n	n\n4!p\n5x\n:f\np\n:e	fa
+out	three
+out	three
+out	four one
+status	0
+run	-z	2~3z\n3~3i x\\ty\n/a\\|b/I,+2=\n:f\nP\n:e	fb	fa
+out	1\x00b one
+out	b two
+out	three \xc3\xa9
+out	\x00b one
+out	b two
+out	three \xc3\xa9
+out-	\x002\x00\x00
+status	0
+run	/\xc3\xa9/Ml\n/\\w\\+/,~1!g\n:f\np\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \\303\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	7d\n:f\nP\n:e	fr
+out	R1
+out	R1
+out	R2
+out	R2
+out	R3
+out-	R3
+status	0
+run	6g\n:f\n\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	-n	-z	P\n:f\nP\n:e	fb	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	\x00b one
+out	b two
+out	three \xc3\xa9
+out	\x00one two
+out	three
+out	
+out	four one
+out	abcabc\x00one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	/o/,/^t.*e/x\n4H\n:f\n\n:e	fa	fb
+out	
+out	one two
+out	
+out	three
+out	four one
+out	three
+out	abcabc
+out	b one
+out	b two
+status	0
+run	-n	/\\(o\\)\\(n\\)*/!c x\\ty\n:f\np\n:e	fb	fa
+out	b one
+out	b two
+out	x\ty
+out	one two
+out	x\ty
+out	x\ty
+out	four one
+out	x\ty
+status	0
+run	-n	2~2g\n:f\np\n:e	fa
+out	one two
+out	
+out	
+out	
+out-	abcabc
+status	0
+run	2,$x\n:f\nP\n:e	fa	fb
+out	one two
+out	one two
+out	
+out	
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+status	0
+run	-z	s/\\n/\\u&x/2g\n:f\np\n:e	fr
+out	R1
+out	R2
+out	xR3\x00R1
+out	R2
+out-	xR3
+status	0
+run	-n	2b e\n1~2!s/\\(o\\)\\(n\\)*/<\\2>\\L\\1\\E/p\np\n:f\np\n:e	fr
+out	R1
+out	R1
+out	R3
+out-	R3
+status	0
+run	-s	3!i x\\ty\ny/ont\xc3\xa9/ONTx/\n/^/s/three/-/I\n:f\n\n:e	fb	nosuch	fa
+out	x\ty
+out	b ONe
+out	x\ty
+out	b TwO
+out	- x
+out	x\ty
+out	ONe TwO
+out	x\ty
+out	-
+out	
+out	x\ty
+out	fOur ONe
+out	x\ty
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	7!a\\\ntwo\\\nlines\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	two
+out	lines
+out	b two
+out	b two
+out	two
+out	lines
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	two
+out	lines
+out	one two
+out	one two
+out	two
+out	lines
+out	three
+out	three
+out	two
+out	lines
+out	
+out	
+out	two
+out	lines
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	two
+out	lines
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	7=\n2d\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	7
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	-n	$,/e$/a\\\ntwo\\\nlines\n/^$/s/$/\\n/g\n4!F\n:f\n\n:e	fb	nosuch	fa
+out	fb
+out	fb
+out	fa
+out	fa
+out	fa
+out	fa
+out	fa
+out	two
+out	lines
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	/$/MH\nN\n3s/\\(o\\)\\(n\\)*/<\\2>\\L\\1\\E/I\n:f\np\n:e	fa	fb
+out	one two
+out	three
+out	one two
+out	three
+out	
+out	four one
+out	
+out	four one
+out	abcabc
+out	b one
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+out	b two
+out	three \xc3\xa9
+status	0
+run	b\n0,/\xc3\xa9/=\nT f\n:f\nP\n:e	fb	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	g\n:f\nP\n:e	fr
+out	
+out	
+out	
+out	
+out	
+out	
+status	0
+run	l\n:f\nP\n:e	fa	fb
+out	one two$
+out	one two
+out	one two
+out	three$
+out	three
+out	three
+out	$
+out	
+out	
+out	four one$
+out	four one
+out	four one
+out	abcabc$
+out	abcabc
+out	abcabc
+out	b one$
+out	b one
+out	b one
+out	b two$
+out	b two
+out	b two
+out	three \\303\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	/a\\|b/I!D\n:f\n\n:e	fb	fa
+out	b one
+out	b two
+out-	abcabc
+status	0
+run	/a\\|b/!i text\n6!z\n:f\np\n:e	fa	fb
+out	text
+out	
+out	
+out	text
+out	
+out	
+out	text
+out	
+out	
+out	text
+out	
+out	
+out	
+out	
+out	b one
+out	b one
+out	
+out	
+out	text
+out	
+out	
+status	0
+run	s/o/&&/Mg\n:f\np\n:e	fr
+out	R1
+out	R1
+out	R2
+out	R2
+out	R3
+out-	R3
+status	0
+run	P\n0,/$/!t e\nb e\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	a\\\ntwo\\\nlines\ns/\\(o\\)\\(n\\)*/<\\2>\\L\\1\\E/2\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	two
+out	lines
+out	b two
+out	b two
+out	two
+out	lines
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	two
+out	lines
+out	one tw<>o
+out	one tw<>o
+out	two
+out	lines
+out	three
+out	three
+out	two
+out	lines
+out	
+out	
+out	two
+out	lines
+out	four <n>oe
+out	four <n>oe
+out	two
+out	lines
+out	abcabc
+out	abcabc
+out	two
+out	lines
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	-s	g\n0,/\\n/g\nr fr\n:f\nP\n:e	fa
+out	
+out	
+out	R1
+out	R2
+out	R3
+out	
+out	R1
+out	R2
+out	R3
+out	
+out	R1
+out	R2
+out	R3
+out	
+out	R1
+out	R2
+out	R3
+out	
+out	R1
+out	R2
+out-	R3
+status	0
+run	7!i text\n:f\nP\n:e	fb	nosuch	fa
+out	text
+out	b one
+out	b one
+out	text
+out	b two
+out	b two
+out	text
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	text
+out	one two
+out	one two
+out	text
+out	three
+out	three
+out	text
+out	
+out	
+out	four one
+out	four one
+out	text
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	3~0,/^$/Mb\n0,/\\(o\\)\\(n\\)*/n\n:f\n\n:e	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	s/three/-/2g\n{3y/ont\xc3\xa9/ONTx/\n}\n:f\np\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	r fr\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	R1
+out	R2
+out	R3b two
+out	b two
+out	R1
+out	R2
+out	R3three \xc3\xa9
+out	three \xc3\xa9
+out	R1
+out	R2
+out	R3one two
+out	one two
+out	R1
+out	R2
+out	R3three
+out	three
+out	R1
+out	R2
+out	R3
+out	
+out	R1
+out	R2
+out	R3four one
+out	four one
+out	R1
+out	R2
+out	R3abcabc
+out	abcabc
+out	R1
+out	R2
+out-	R3
+status	0
+run	5,+0a text\n/\\n/I,~1b f\n:f\n\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	text
+out	
+out	four one
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	s/.*/X/Mg\n0~3G\n:f\n\n:e	fb	fa
+out	X
+out	X
+out	X
+out	
+out	X
+out	X
+out	X
+out	
+out	X
+out-	X
+status	0
+run	2,+0{3~3!T\ny/ont\xc3\xa9/ONTx/\n}\nt e\n:f\n\n:e	fa	fb
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	3!{/\\(o\\)\\(n\\)*/I,~0x\n/^t.*e/IH\n}\ns/x/-/p\n:f\n\n:e	fa	fb
+out	
+out	three
+out	
+out	one two
+out	three
+out	abcabc
+out	four one
+out	b one
+out	three \xc3\xa9
+status	0
+run	s/b\\+/\\U&/Mg\n3,~2y/ont\xc3\xa9/ONTx/\n1~1!h\n:f\np\n:e	fr
+out	R1
+out	R1
+out	R2
+out	R2
+out	R3
+out-	R3
+status	0
+run	a x\\ty\n:f\np\n:e	fb	fa
+out	b one
+out	b one
+out	x\ty
+out	b two
+out	b two
+out	x\ty
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	x\ty
+out	one two
+out	one two
+out	x\ty
+out	three
+out	three
+out	x\ty
+out	
+out	
+out	x\ty
+out	four one
+out	four one
+out	x\ty
+out	abcabc
+out	abcabc
+out	x\ty
+status	0
+run	--posix	=\np\n:f\n\n:e	fr
+out	1
+out	R1
+out	R1
+out	2
+out	R2
+out	R2
+out	3
+out	R3
+out-	R3
+status	0
+run	$,/[a-c]*/MT f\n6H\n:f\np\n:e	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	r fr\n0~2,0~0!l5\np\n:f\np\n:e	fb	fa
+out	b on\\
+out	e$
+out	b one
+out	b one
+out	b one
+out	R1
+out	R2
+out	R3b two
+out	b two
+out	b two
+out	R1
+out	R2
+out	R3thre\\
+out	e \\
+out	\\303\\
+out	\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	R1
+out	R2
+out	R3one two
+out	one two
+out	one two
+out	R1
+out	R2
+out	R3thre\\
+out	e$
+out	three
+out	three
+out	three
+out	R1
+out	R2
+out	R3
+out	
+out	
+out	R1
+out	R2
+out	R3four\\
+out	 one$
+out	four one
+out	four one
+out	four one
+out	R1
+out	R2
+out	R3abcabc
+out	abcabc
+out	abcabc
+out	R1
+out	R2
+out-	R3
+status	0
+run	/\\(o\\)\\(n\\)*/T e\ns/e$//I\n$R nosuch\n:f\np\n:e	fb	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	thre
+out	thre
+out	
+out	
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	-z	3,+1=\n1~0,~3R fr\n{/.*/,~3n\n/x/h\n/\\n/Q\n}\n:f\n\n:e	fb	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	\x00R1
+out	R2
+out-	R3
+status	0
+run	2,3!h\n:f\n\n:e	fa	fb
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	-z	7,+2!y/ont\xc3\xa9/ONTx/\n0,/\\n/{2~0q3\nx\n}\n2~3,+2F\n:f\n\n:e	fb	nosuch	fa
+out	\x00fa\x00ONe TwO
+out	Three
+out	
+out	fOur ONe
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	0,/b\\+/!a text\n$H\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	text
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	text
+out	one two
+out	one two
+out	text
+out	three
+out	three
+out	text
+out	
+out	
+out	text
+out	four one
+out	four one
+out	text
+out	abcabc
+out	abcabc
+out	text
+status	0
+run	G\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	
+out	b two
+out	b two
+out	
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	
+out	one two
+out	one two
+out	
+out	three
+out	three
+out	
+out	
+out	
+out	
+out	four one
+out	four one
+out	
+out	abcabc
+out	abcabc
+out	
+status	0
+run	-n	-s	5n\nx\nR fr\n:f\np\n:e	fa
+out	
+out	R1
+out	one two
+out	R2
+out	three
+out	R3
+status	0
+run	/e$/Mc text\n$g\n:f\n\n:e	fa	fb
+out	one two
+out	text
+out	
+out	text
+out	abcabc
+out	text
+out	b two
+out	
+status	0
+run	N\n4s/\\(o\\)\\(n\\)*/[&]/I\n/.*/M,+2a x\\ty\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	b two
+out	x\ty
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	[on]e two
+out	x\ty
+out	three
+out	three
+out	
+out	x\ty
+out	four one
+out	four one
+out	abcabc
+out	x\ty
+status	0
+run	-n	-z	1s/e$/[&]/2\n:f\nP\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	3~3{r nosuch\n}\n/^t.*e/s/\\(o\\)\\(n\\)*/<\\2>\\L\\1\\E/Mg\na x\\ty\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	x\ty
+out	b two
+out	b two
+out	x\ty
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	x\ty
+out	one two
+out	one two
+out	x\ty
+out	three
+out	three
+out	x\ty
+out	
+out	
+out	x\ty
+out	four one
+out	four one
+out	x\ty
+out	abcabc
+out	abcabc
+out	x\ty
+status	0
+run	1~1,~0n\n/\xc3\xa9/ID\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	
+out	
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	-n	n\n:f\nP\n:e	fb	fa
+out	b two
+out	one two
+out	
+out-	abcabc
+status	0
+run	$,~0{7h\n}\n$!G\n3F\n:f\n\n:e	fa
+out	one two
+out	
+out	three
+out	
+out	fa
+out	
+out	
+out	four one
+out	
+out-	abcabc
+status	0
+run	/t/!P\n/t/Ia text\n:f\np\n:e	fr
+out	R1
+out	R1
+out	R1
+out	R2
+out	R2
+out	R2
+out	R3
+out	R3
+out-	R3
+status	0
+run	-z	l5\n:f\nP\n:e	fa	fb
+out	one \\\x00two\\\x00\\nth\\\x00ree\\\x00\\n\\n\\\x00four\\\x00 one\\\x00\\nab\\\x00cabc$\x00one two
+out	three
+out	
+out	four one
+out	abcabc\x00one two
+out	three
+out	
+out	four one
+out	abcabc\x00b on\\\x00e\\nb\\\x00 two\\\x00\\nth\\\x00ree \\\x00\\303\\\x00\\251\\\x00\\n$\x00b one
+out	b two
+out	three \xc3\xa9
+out	\x00b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	F\n:f\n\n:e	fa	fb
+out	fa
+out	one two
+out	fa
+out	three
+out	fa
+out	
+out	fa
+out	four one
+out	fa
+out	abcabc
+out	fb
+out	b one
+out	fb
+out	b two
+out	fb
+out	three \xc3\xa9
+status	0
+run	l5\nz\n:f\n\n:e	fr
+out	R1$
+out	
+out	R2$
+out	
+out	R3$
+status	0
+run	/\\n/M,+1{n\n}\n:f\n\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	-n	-s	0,/$/{4q3\n/^/I,4!x\n}\n:f\nP\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	$D\n4,4y/ont\xc3\xa9/ONTx/\n:f\np\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	fOur ONe
+out	fOur ONe
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+status	0
+run	7,/.*/M!T\n:f\n\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	4,/[a-c]*/x\n/t/,/^/=\n:f\np\n:e	fa	fb
+out	1
+out	one two
+out	one two
+out	2
+out	three
+out	three
+out	
+out	
+out	
+out	
+out	four one
+out	four one
+out	b one
+out	b one
+out	7
+out	b two
+out	b two
+out	8
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	r fr\n0~3!{P\nT\n}\ny/ont\xc3\xa9/ONTx/\n:f\n\n:e	fa	fb
+out	one two
+out	one two
+out	R1
+out	R2
+out	R3three
+out	three
+out	R1
+out	R2
+out	R3
+out	R1
+out	R2
+out	R3four one
+out	four one
+out	R1
+out	R2
+out	R3abcabc
+out	abcabc
+out	R1
+out	R2
+out	R3b ONe
+out	R1
+out	R2
+out	R3b two
+out	b two
+out	R1
+out	R2
+out	R3three \xc3\xa9
+out	three \xc3\xa9
+out	R1
+out	R2
+out-	R3
+status	0
+run	F\n0~3,~1r fr\n5h\n:f\np\n:e	fb	fa
+out	fb
+out	b one
+out	b one
+out	fb
+out	b two
+out	b two
+out	fb
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	R1
+out	R2
+out	R3fa
+out	one two
+out	one two
+out	R1
+out	R2
+out	R3fa
+out	three
+out	three
+out	fa
+out	
+out	
+out	R1
+out	R2
+out	R3fa
+out	four one
+out	four one
+out	R1
+out	R2
+out	R3fa
+out	abcabc
+out-	abcabc
+status	0
+run	a x\\ty\n:f\n\n:e	fa	fb
+out	one two
+out	x\ty
+out	three
+out	x\ty
+out	
+out	x\ty
+out	four one
+out	x\ty
+out	abcabc
+out	x\ty
+out	b one
+out	x\ty
+out	b two
+out	x\ty
+out	three \xc3\xa9
+out	x\ty
+status	0
+run	c\\\ntwo\\\nlines\nc x\\ty\n=\n:f\n\n:e	fb	nosuch	fa
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	-n	/\\(o\\)\\(n\\)*/I,7=\n2x\n/^t.*e/{4s//&&/p\nx\n}\n:f\nP\n:e	fb	fa
+out	1
+out	b one
+out	2
+out	
+out	3
+out	b two
+out	4
+out	one two
+out	5
+out	three \xc3\xa9
+out	6
+out	
+out	7
+out	four one
+out-	abcabc
+status	0
+run	-n	3~1,~2s/a\\|b/\\n/2g\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+out	a
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	$!N\ny/ont\xc3\xa9/ONTx/\n2q3\n:f\np\n:e	fr
+out	R1
+out	R2
+status	3
+run	3~1d\n:f\nP\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	b two
+out	b two
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	1~2P\n:f\nP\n:e	fr
+out	R1
+out	R1
+out	R1
+out	R2
+out	R2
+out	R3
+out	R3
+out-	R3
+status	0
+run	2D\n:f\np\n:e	fa	fb
+out	one two
+out	one two
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	b\n:f\np\n:e	fa	fb
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	0,/\xc3\xa9/P\n/x/Mx\n:f\n\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	/t/I!a\\\ntwo\\\nlines\n:f\n\n:e	fb	nosuch	fa
+out	b one
+out	two
+out	lines
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	two
+out	lines
+out	four one
+out	two
+out	lines
+out	abcabc
+out	two
+out	lines
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	/\\n/I!q\n3!q\n:f\n\n:e	fb	nosuch	fa
+out	b one
+status	0
+run	n\n:f\nP\n:e	fa
+out	one two
+out	three
+out	three
+out	
+out	four one
+out	four one
+out-	abcabc
+status	0
+run	s/a\\|b/\\n/2g\n:f\nP\n:e	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	a
+out	a
+out	c
+out	
+out-	c
+status	0
+run	5,/[a-c]*/I!l 1\n4,~0H\n:f\n\n:e	fa	fb
+out	\\
+out	o\\
+out	n\\
+out	e\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	one two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e$
+out	three
+out	$
+out	
+out	\\
+out	f\\
+out	o\\
+out	u\\
+out	r\\
+out	 \\
+out	o\\
+out	n\\
+out	e$
+out	four one
+out	abcabc
+out	b one
+out	\\
+out	b\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	b two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e\\
+out	 \\
+out	\\303\\
+out	\\251$
+out	three \xc3\xa9
+status	0
+run	6!l 1\n:f\np\n:e	fa	fb
+out	\\
+out	o\\
+out	n\\
+out	e\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	one two
+out	one two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e$
+out	three
+out	three
+out	$
+out	
+out	
+out	\\
+out	f\\
+out	o\\
+out	u\\
+out	r\\
+out	 \\
+out	o\\
+out	n\\
+out	e$
+out	four one
+out	four one
+out	\\
+out	a\\
+out	b\\
+out	c\\
+out	a\\
+out	b\\
+out	c$
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	\\
+out	b\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	b two
+out	b two
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e\\
+out	 \\
+out	\\303\\
+out	\\251$
+out	three \xc3\xa9
+out	three \xc3\xa9
+status	0
+run	-s	/\\(o\\)\\(n\\)*/,+2p\n4!q3\n:f\nP\n:e	fa	fb
+out	one two
+out	one two
+status	3
+run	F\n0,/e$/g\n/$/,~1R fr\n:f\np\n:e	fr
+out	fr
+out	
+out	
+out	R1
+out	fr
+out	
+out	
+out	R2
+out	fr
+out	
+out	
+out-	R3
+status	0
+run	--posix	7=\n:f\np\n:e	fb	nosuch	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	7
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	G\n:f\np\n:e	fb	fa
+out	b one
+out	
+out	b one
+out	
+out	b two
+out	
+out	b two
+out	
+out	three \xc3\xa9
+out	
+out	three \xc3\xa9
+out	
+out	one two
+out	
+out	one two
+out	
+out	three
+out	
+out	three
+out	
+out	
+out	
+out	
+out	
+out	four one
+out	
+out	four one
+out	
+out	abcabc
+out	
+out	abcabc
+out	
+status	0
+run	-n	N\n5s/.*/X/g\n:f\nP\n:e	fa
+out	one two
+out	
+status	0
+run	6p\n:f\np\n:e	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	-n	P\n:f\np\n:e	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	-n	/one/T f\n:f\nP\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	b e\n:f\nP\n:e	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-n	/a\\|b/I!q3\ny/ont\xc3\xa9/ONTx/\np\n:f\nP\n:e	fb	nosuch	fa
+out	b ONe
+out	b ONe
+out	b TwO
+out	b TwO
+status	3
+run	1,+2t f\n3~0!s/$/\\n/Mg\n:f\n\n:e	fa	fb
+out	one two
+out	
+out	three
+out	
+out	
+out	four one
+out	
+out	abcabc
+out	
+out	b one
+out	
+out	b two
+out	
+out	three \xc3\xa9
+out	
+status	0
+run	-n	N\n3~1,+0y/ont\xc3\xa9/ONTx/\n:f\nP\n:e	fa	fb
+out	one two
+out	
+out	abcabc
+out	b TwO
+status	0
+run	-n	7,+0!{0,/b\\+/h\n}\nr fr\n:f\nP\n:e	fa	fb
+out	one two
+out	R1
+out	R2
+out	R3three
+out	R1
+out	R2
+out	R3
+out	R1
+out	R2
+out	R3four one
+out	R1
+out	R2
+out	R3abcabc
+out	R1
+out	R2
+out	R3b one
+out	R1
+out	R2
+out	R3b two
+out	R1
+out	R2
+out	R3three \xc3\xa9
+out	R1
+out	R2
+out-	R3
+status	0
+run	$d\n:f\nP\n:e	fa	fb
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out	b one
+out	b one
+out	b two
+out	b two
+status	0
+run	/^/c x\\ty\n:f\nP\n:e	fb	nosuch	fa
+out	x\ty
+out	x\ty
+out	x\ty
+out	x\ty
+out	x\ty
+out	x\ty
+out	x\ty
+out	x\ty
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	-n	--posix	=\n:f\n\n:e	fb	nosuch	fa
+out	1
+out	2
+out	3
+out	4
+out	5
+out	6
+out	7
+out	8
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	y/ont\xc3\xa9/ONTx/\n$s/\\(o\\)\\(n\\)*/\\1/I\n2~0d\n:f\nP\n:e	fr
+out	R1
+out	R1
+out	R3
+out-	R3
+status	0
+run	/\xc3\xa9/,~2!l 1\n:f\np\n:e	fr
+out	\\
+out	R\\
+out	1$
+out	R1
+out	R1
+out	\\
+out	R\\
+out	2$
+out	R2
+out	R2
+out	\\
+out	R\\
+out	3$
+out	R3
+out-	R3
+status	0
+run	1~2G\n:f\n\n:e	fb	fa
+out	b one
+out	
+out	b two
+out	three \xc3\xa9
+out	
+out	one two
+out	three
+out	
+out	
+out	four one
+out	
+out-	abcabc
+status	0
+run	h\nc\\\ntwo\\\nlines\n:f\np\n:e	fa
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+out	two
+out	lines
+status	0
+run	z\n:f\np\n:e	fa	fb
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+status	0
+run	{n\nb\n}\nH\n:f\np\n:e	fr
+out	R1
+out	R2
+out-	R3
+status	0
+run	/\\n/I,0~0R fr\n7,~0p\n:f\np\n:e	fb	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	5,/b\\+/I!s/^/\\U&/2g\n:f\n\n:e	fa
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	5H\nR fr\n:f\n\n:e	fa	fb
+out	one two
+out	R1
+out	three
+out	R2
+out	
+out	R3four one
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	-z	3~1,~2z\n:f\n\n:e	fa	fb
+out	one two
+out	three
+out	
+out	four one
+out	abcabc\x00b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	0~3P\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	p\n:f\np\n:e	fa
+out	one two
+out	one two
+out	one two
+out	three
+out	three
+out	three
+out	
+out	
+out	
+out	four one
+out	four one
+out	four one
+out	abcabc
+out	abcabc
+out-	abcabc
+status	0
+run	G\n=\nt e\n:f\np\n:e	fa
+out	1
+out	one two
+out	
+out	one two
+out	
+out	2
+out	three
+out	
+out	three
+out	
+out	3
+out	
+out	
+out	
+out	
+out	4
+out	four one
+out	
+out	four one
+out	
+out	5
+out	abcabc
+out	
+out	abcabc
+out	
+status	0
+run	6F\n:f\nP\n:e	fa
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	/[a-c]*/M,+1i x\\ty\ns/o/X/g\n4Q\n:f\nP\n:e	fb	fa
+out	x\ty
+out	b Xne
+out	b Xne
+out	x\ty
+out	b twX
+out	b twX
+out	x\ty
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	x\ty
+status	0
+run	/one/,/\\b/x\n4i\\\ntwo\\\nlines\nl5\n:f\n\n:e	fa
+out	$
+out	
+out	one \\
+out	two$
+out	one two
+out	$
+out	
+out	two
+out	lines
+out	thre\\
+out	e$
+out	three
+out	four\\
+out	 one$
+out	four one
+status	0
+run	-n	h\n:f\nP\n:e	fa	fb
+out	one two
+out	three
+out	
+out	four one
+out	abcabc
+out	b one
+out	b two
+out	three \xc3\xa9
+status	0
+run	/.*/Mt\n7,/\xc3\xa9/n\n/\\(o\\)\\(n\\)*/!s/o/\\U&/I\n:f\nP\n:e	fb	fa
+out	b one
+out	b one
+out	b two
+out	b two
+out	three \xc3\xa9
+out	three \xc3\xa9
+out	one two
+out	one two
+out	three
+out	three
+out	
+out	
+out	four one
+out	abcabc
+out-	abcabc
+status	0
+run	-z	--posix	7s/^/&&/p\ns/\\w\\+/\\U&/\n:f\nP\n:e	fb	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	\x00b one
+out	b two
+out	three \xc3\xa9
+out	\x00one two
+out	three
+out	
+out	four one
+out	abcabc\x00one two
+out	three
+out	
+out	four one
+out-	abcabc
+status	0
+run	-n	0,/\\(o\\)\\(n\\)*/!G\n2,+0z\n:f\np\n:e	fb	nosuch	fa
+out	b one
+out	
+out	three \xc3\xa9
+out	
+out	one two
+out	
+out	three
+out	
+out	
+out	
+out	four one
+out	
+out	abcabc
+out	
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	$,~2H\n:f\n\n:e	fb	nosuch	fa
+out	b one
+out	b two
+out	three \xc3\xa9
+out	one two
+out	three
+out	
+out	four one
+out-	abcabc
+err	sed: can't read nosuch: No such file or directory
+status	2
+run	p\nl 1\n$y/ont\xc3\xa9/ONTx/\n:f\nP\n:e	fa	fb
+out	one two
+out	\\
+out	o\\
+out	n\\
+out	e\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	one two
+out	one two
+out	three
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e$
+out	three
+out	three
+out	
+out	$
+out	
+out	
+out	four one
+out	\\
+out	f\\
+out	o\\
+out	u\\
+out	r\\
+out	 \\
+out	o\\
+out	n\\
+out	e$
+out	four one
+out	four one
+out	abcabc
+out	\\
+out	a\\
+out	b\\
+out	c\\
+out	a\\
+out	b\\
+out	c$
+out	abcabc
+out	abcabc
+out	b one
+out	\\
+out	b\\
+out	 \\
+out	o\\
+out	n\\
+out	e$
+out	b one
+out	b one
+out	b two
+out	\\
+out	b\\
+out	 \\
+out	t\\
+out	w\\
+out	o$
+out	b two
+out	b two
+out	three \xc3\xa9
+out	\\
+out	t\\
+out	h\\
+out	r\\
+out	e\\
+out	e\\
+out	 \\
+out	\\303\\
+out	\\251$
+out	Three x
+out	Three x
+status	0
+
