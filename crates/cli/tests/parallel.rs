@@ -1189,9 +1189,26 @@ proc main() -> i64 {
     }
     arrays.extend((0..6).map(|a| format!("  Array.drop(a{a}_5);\n")));
     let main = &SOURCE[SOURCE.find("proc main").expect("the program begins there")..];
-    let source =
-        format!("import \"std/io.vow\";\n\nproc doubled(k: i64) -> i64 {{\n{arrays}  k\n}}\n\n{}", main.replace("round()", "doubled(7)"));
-    programs.push(("back-doubled", source, "7".into()));
+    let grown = |arrays: &str| {
+        format!("import \"std/io.vow\";\n\nproc grown(k: i64) -> i64 {{\n{arrays}  k\n}}\n\n{}", main.replace("round()", "grown(7)"))
+    };
+    programs.push(("back-doubled", grown(&arrays), "7".into()));
+    // Arrays that grow by a quarter each time, up to 96 MiB in all: they take five times that on the way, mostly memory that was free
+    // before. That must not use up what the program may give back when it drops them. The second program makes all copies of one
+    // size before it drops the old ones, so less and less is in use for a while, although it grows.
+    for (name, count) in [("back-quarter", 1), ("back-together", 8)] {
+        let mut sizes = vec![(96 << 17) / count];
+        while sizes[0] > 1 << 17 {
+            sizes.insert(0, sizes[0] / 5 * 4);
+        }
+        let mut arrays = String::new();
+        for (r, size) in sizes.iter().enumerate() {
+            arrays.extend((0..count).map(|a| format!("  let a{a}_{r} = Array.new({size}, k);\n")));
+            arrays.extend((0..count).filter(|_| r > 0).map(|a| format!("  Array.drop(a{a}_{});\n", r - 1)));
+        }
+        arrays.extend((0..count).map(|a| format!("  Array.drop(a{a}_{});\n", sizes.len() - 1)));
+        programs.push((name, grown(&arrays), "7".into()));
+    }
     for (name, source, sum) in programs {
         let built = built(name, &source);
         for mode in MODES {
