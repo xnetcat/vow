@@ -28,10 +28,10 @@ import "std/vec.vow";
 type diff.Edit { edit(at: i64, old: i64, to: i64, new: i64) } derive (eq, show)
 
 // Element `i`, or 0 for a place that is not there.
-fn diff.item(ref v: vec.Vec(i64), i: i64) -> i64 { if 0 <= i && i < vec.len(v) { v[i] } else { 0 } }
+fn diff.item(ref v: vec.Vec(i64), i: i64) -> i64 { if i in 0..vec.len(v) { v[i] } else { 0 } }
 
 fn diff.edit_at(ref v: vec.Vec(diff.Edit), i: i64) -> diff.Edit {
-  if 0 <= i && i < vec.len(v) { v[i] } else { diff.Edit.edit(0, 0, 0, 0) }
+  if i in 0..vec.len(v) { v[i] } else { diff.Edit.edit(0, 0, 0, 0) }
 }
 
 // Appends the elements of `v` from `i` up to and without `end`.
@@ -53,7 +53,7 @@ fn diff.rebuild_from(
   out: vec.Vec(i64), ref a: vec.Vec(i64), ref edits: vec.Vec(diff.Edit), ref added: vec.Vec(i64),
   k: i64, i: i64, j: i64
 ) -> vec.Vec(i64) decreases vec.len(edits) - k {
-  if 0 <= k && k < vec.len(edits) {
+  if k in 0..vec.len(edits) {
     diff.rebuild_from(
       diff.push_range(
         diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
@@ -239,7 +239,7 @@ fn diff.rebuild_end(
   vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
   diff.push_range(out, a, i, vec.len(a))
 )
-  where h: Eq(Bool, 0 <= k && k < vec.len(edits), false) {
+  where h: Eq(Bool, k in 0..vec.len(edits), false) {
   ghost let e = diff.edit_at(edits, k);
   ghost let next = diff.rebuild_from(
     diff.push_range(
@@ -251,10 +251,10 @@ fn diff.rebuild_end(
   );
   eq.trans(
     vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
-    if 0 <= k && k < vec.len(edits) { next } else { diff.push_range(out, a, i, vec.len(a)) },
+    if k in 0..vec.len(edits) { next } else { diff.push_range(out, a, i, vec.len(a)) },
     diff.push_range(out, a, i, vec.len(a)), diff.rebuild_from.unfold(out, a, edits, added, k, i, j),
     diff.otherwise(
-      vec.Vec(i64), 0 <= k && k < vec.len(edits), next, diff.push_range(out, a, i, vec.len(a)), h
+      vec.Vec(i64), k in 0..vec.len(edits), next, diff.push_range(out, a, i, vec.len(a)), h
     ),
   )
 }
@@ -273,7 +273,7 @@ fn diff.rebuild_step(
     j + diff.edit_at(edits, k).new
   ),
 )
-  where h: 0 <= k && k < vec.len(edits) {
+  where h: k in 0..vec.len(edits) {
   ghost let next = diff.rebuild_from(
     diff.push_range(
       diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
@@ -284,11 +284,9 @@ fn diff.rebuild_step(
   );
   eq.trans(
     vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
-    if 0 <= k && k < vec.len(edits) { next } else { diff.push_range(out, a, i, vec.len(a)) }, next,
+    if k in 0..vec.len(edits) { next } else { diff.push_range(out, a, i, vec.len(a)) }, next,
     diff.rebuild_from.unfold(out, a, edits, added, k, i, j),
-    diff.then(
-      vec.Vec(i64), 0 <= k && k < vec.len(edits), next, diff.push_range(out, a, i, vec.len(a)), h
-    ),
+    diff.then(vec.Vec(i64), k in 0..vec.len(edits), next, diff.push_range(out, a, i, vec.len(a)), h)
   )
 }
 
@@ -360,7 +358,7 @@ fn diff.edit_is(
 ) -> Eq(diff.Edit, diff.edit_at(v, i), vec.at(diff.Edit, v, i, lo, hi))
   where lo: 0 <= i, hi: i < vec.len(v) {
   diff.given(
-    fn(ghost h: 0 <= i && i < vec.len(v)) => v[i], diff.Edit.edit(0, 0, 0, 0),
+    fn(ghost h: i in 0..vec.len(v)) => v[i], diff.Edit.edit(0, 0, 0, 0),
     vec.at(diff.Edit, v, i, lo, hi),
     fn(ghost h) => vec.at_irrel(diff.Edit, v, i, auto, auto, lo, hi)
   )
@@ -433,14 +431,7 @@ fn diff.same_from(
 
 // The elements that come, in order.
 proc diff.added(ref b: vec.Vec(i64), ref edits: vec.Vec(diff.Edit)) -> vec.Vec(i64) {
-  loop (k: i64 = 0, out: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
-    if k < vec.len(edits) {
-      let e = diff.edit_at(edits, k);
-      continue(k + 1, diff.push_range(out, b, e.to, e.to + e.new))
-    } else {
-      break(out)
-    }
-  }
+  for e in edits with out: vec.Vec(i64) = vec.new() { diff.push_range(out, b, e.to, e.to + e.new) }
 }
 
 // The script of these edits, when they make `b` of `a`; or else one that does.
@@ -479,20 +470,18 @@ proc diff.proved(
 fn diff.most() -> i64 { 1000 }
 
 fn diff.put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
-  if 0 <= i && i < vec.len(v) { vec.set(v, i, x) } else { v }
+  if i in 0..vec.len(v) { vec.set(v, i, x) } else { v }
 }
 
 proc diff.zeros(n: i64) -> vec.Vec(i64) {
-  loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
-    if i < n { continue(i + 1, vec.push(v, 0)) } else { break(v) }
-  }
+  for i in 0..n with v: vec.Vec(i64) = vec.with_capacity(n) { vec.push(v, 0) }
 }
 
 // The part of `x` from `i` up to `i_end` against that of `y` from `j` up to `j_end`.
 type diff.Box { box(i: i64, i_end: i64, j: i64, j_end: i64) }
 
 fn diff.box_at(ref v: vec.Vec(diff.Box), i: i64) -> diff.Box {
-  if 0 <= i && i < vec.len(v) { v[i] } else { diff.Box.box(0, 0, 0, 0) }
+  if i in 0..vec.len(v) { v[i] } else { diff.Box.box(0, 0, 0, 0) }
 }
 
 // The first place in `x` from `i` on that is not the same as the one in `y` from `j` on.
@@ -743,11 +732,7 @@ proc diff.there(ref v: vec.Vec(i64), n: i64) -> vec.Vec(i64) {
 
 // The end of the elements from `i` on whose mark is `mark`.
 fn diff.run_end(ref v: vec.Vec(i64), mark: i64, i: i64) -> i64 decreases vec.len(v) - i {
-  if 0 <= i && i < vec.len(v) {
-    if v[i] == mark { diff.run_end(v, mark, i + 1) } else { i }
-  } else {
-    i
-  }
+  if i in 0..vec.len(v) { if v[i] == mark { diff.run_end(v, mark, i + 1) } else { i } } else { i }
 }
 
 proc diff.edits(k: diff.Kept) -> vec.Vec(diff.Edit) {
@@ -793,7 +778,7 @@ fn diff.all_below(ref v: vec.Vec(i64), most: i64, i: i64) -> Bool
   where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let x = v[i];
-    if 0 <= x && x <= most { diff.all_below(v, most, i + 1) } else { false }
+    if x in 0..=most { diff.all_below(v, most, i + 1) } else { false }
   } else {
     true
   }
@@ -850,7 +835,7 @@ fn diff.line_end(ref s: Str, i: i64) -> i64 {
 fn diff.kind(b: i64) -> i64 {
   if text.is_digit(b) || b == '_' || 127 < b || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122) {
     1
-  } else if b == ' ' || b == '\t' {
+  } else if b in " \t" {
     2
   } else {
     0
@@ -946,7 +931,7 @@ proc diff.push_name(out: Str, ref name: Str) -> Str {
     let b = text.byte_at(name, i);
     if b < 0 {
       break(true)
-    } else if b < 32 || b == 127 || b == '"' || b == '\\' {
+    } else if b < 32 || b == 127 || b in "\"\\" {
       break(false)
     } else {
       continue(i + 1)
@@ -964,7 +949,7 @@ proc diff.push_name(out: Str, ref name: Str) -> Str {
       let b = text.byte_at(name, i);
       if b < 0 {
         break(Str.push(out, '"'))
-      } else if b == '"' || b == '\\' {
+      } else if b in "\"\\" {
         continue(i + 1, text.push_byte(Str.push(out, '\\'), b))
       } else if b < 32 || b == 127 {
         let out = text.push_byte(Str.push(out, '\\'), '0' + i64.shr_u(b, 6));
@@ -1169,8 +1154,8 @@ proc diff.hunk_lines(
       let stop = if open { end - 1 } else { end };
       let after = if open { diff.line_end(patch, end) } else { end };
       let count = if open { 2 } else { 1 };
-      let takes = mark == ' ' || mark == '-';
-      let gives = mark == ' ' || mark == '+';
+      let takes = mark in " -";
+      let gives = mark in " +";
       if mark < 0 {
         break(diff.fail(out, number, "the patch ends inside of a hunk"))
       } else if text.byte_at(patch, end - 1) != '\n' {

@@ -1369,11 +1369,15 @@ impl<'a> Parser<'a> {
         loop {
             let name = self.ident("the name of a field")?;
             self.expect(Tok::Assign, "`=`")?;
-            if fields.iter().any(|(f, _)| f.name == name.name) {
+            let twice = fields.iter().any(|(f, _)| f.name == name.name);
+            if twice {
                 let message = format!("a field after `with`: expected each at most once, found `{}` twice", name.name);
                 self.diags.push(Diag::new(codes::FIELD_TWICE, name.span, message));
             }
-            fields.push((name, self.expr()?));
+            let new = self.expr()?;
+            if !twice {
+                fields.push((name, new));
+            }
             if !self.eat(Tok::Comma) || self.at(&Tok::RBrace) {
                 break;
             }

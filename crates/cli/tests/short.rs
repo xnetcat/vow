@@ -418,3 +418,109 @@ proc main() {
         "3 3 true false\n<1><4>123\n0;1;2;\n0 1 2 \n9 \n00 10 01 11 00 10 01 11 5565\n",
     );
 }
+
+const MISUSED: &str = r#"import "std/option.vow";
+import "std/vec.vow";
+type Month = i64 where 1 <= self && self <= 12
+type Below(n: i64) = i64 where 0 <= self && self < n
+type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
+type P { p(x: i64, y: i64) }
+type R { r(lo: i64, hi: i64) where lo <= hi }
+type L : Own { l(a: Str, b: Str, n: i64) }
+type T : Own { leaf, node(s: Str), two(a: Str, b: Str) }
+type E { e1, e2 }
+fn two(a: Str, b: Str) -> Unit { Str.drop(a); Str.drop(b) }
+fn use(a: Str, n: i64) -> Unit { Str.drop(a) }
+"#;
+
+/// What each form refuses, and why: a value used twice or never, names that would capture others, facts that are not
+/// known, types that do not fit.
+#[test]
+fn misused() {
+    wrong(
+        MISUSED,
+        &[
+            ("fn f(a: L) -> L { a with { a = \"x\" } }", "E2503", "`a` is never consumed"),
+            ("fn f(a: L) -> L { a with { a = Str.concat(a.a, a.a) } }", "E2507", "`a` is borrowed and consumed in the same call"),
+            ("fn f(a: L) -> L { a with { m = 1 } }", "E2053", "`L` has no field `m`"),
+            ("fn f(a: E) -> E { a with { x = 1 } }", "E1103", "`with` needs a type with one constructor, and `E` has 2"),
+            ("fn f(a: i64) -> i64 { a with { x = 1 } }", "E1103", "`with` changes fields: expected a value of a data type"),
+            ("fn f(a: R) -> R { a with { hi = a.hi - 1 } }", "E2035", "goal: a.lo <= a.hi - 1"),
+            ("fn f(a: R) -> R { a with { lo = 9 } }", "E2035", "goal: 9 <= a.hi"),
+            ("fn f(a: P) -> P { a with { } }", "E0100", "expected the name of a field, found `}`"),
+            ("fn f(a: P) -> P { a with { x = true } }", "E2002", "type mismatch"),
+            ("fn f(a: T) -> i64 { match ref a { leaf => 0, _ => 1 } }", "E2503", "`a` is never consumed"),
+            ("fn f() -> i64 { match ref T.leaf { leaf => 0, _ => 1 } }", "E1101", "`match ref` looks at a value that something else owns: expected a variable or a part of on"),
+            ("fn f(a: T) -> T { match a { leaf => T.leaf, _ => T.leaf } }", "E2081", "the arm `_` would lose the field `s` of `node`, which must be used exactly once"),
+            ("fn f(a: T) -> Unit { match a { leaf => Unit.unit, other => use(other, 1) } }", "E2002", "type mismatch"),
+            ("fn f(a: Str) -> Unit { two(a, a) }", "E2502", "`a` is consumed twice"),
+            ("fn f(a: Str, b: Str, g: (a: Str, b: Str, n: i64, m: i64) -> Unit) -> Unit { g(a, Str.push(b, Str.len(a)), Str.len(b), 1) }", "E2035", "goal: Str.len(a) < 256"),
+            ("fn f(a: Str, b: Str, g: (a: Str, b: Str) -> Unit) -> Unit { g(Str.push(a, Str.len(b)), Str.push(b, Str.len(a))) }", "E2035", "goal: Str.len(b) < 256"),
+            ("fn f(a: Str, ref b: Str, g: (ref a: Str, b: Str) -> Unit) -> Unit { g(a, a) }", "E2507", "`a` is borrowed and consumed in the same call"),
+            ("proc f(a: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { Str.drop(a); continue(i + 1) } else { break(a) } } }", "E2508", "`a` is declared outside the loop and consumed inside it"),
+            ("proc f(a: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { break(\"\") } else { break(a) } } }", "E2503", "`a` is not consumed before `break`"),
+            ("fn f(a: Bool, s: Str) -> Bool { a && { true } }", "E2503", "`s` is never consumed"),
+            ("fn f(v: vec.Vec(i64), i: i64) -> Bool { 0 <= i && i < vec.len(v) && { let x = v[i]; vec.drop(v); x == 1 } }", "E2035", "goal: i < vec.len(i64, v)"),
+            ("proc f(s: Str) { for i in 0..3 { Str.drop(s) } }", "E2508", "`s` is declared outside the loop and consumed inside it"),
+            ("proc f(s: Str) { for i in 0..3 { print(s) } }", "E2503", "`s` is never consumed"),
+            ("proc f(v: vec.Vec(Str)) { for s in v { Str.drop(s) } vec.free_all(v, Str.drop) }", "E2050", "the result of `vec.at` still belongs to the value it is part of"),
+            ("proc f(v: vec.Vec(Str)) { for s in v { print(s) } }", "E2503", "`v` is never consumed"),
+            ("proc f() { for s in vec.push(vec.new(Str), \"a\") { print(s) } }", "E0125", "`for x in v` looks at the elements of `v`: expected a variable or a part of one, found a n"),
+            ("proc f(ref v: vec.Vec(Str)) { let k = for s in v with last: Str = \"\" { s }; Str.drop(k) }", "E2050", "the result of `vec.at` still belongs to the value it is part of"),
+            ("proc f(ref a: vec.Vec(i64)) -> i64 { for i in 0..vec.len(a) with s: i64 = 0 { a[i + 1] } }", "E2035", "goal: i + 1 < vec.len(i64, a)"),
+            ("proc f(ref a: vec.Vec(i64)) -> i64 { for i in 0..=vec.len(a) with s: i64 = 0 { a[i] } }", "E2035", "goal: i < vec.len(i64, a)"),
+            ("proc f() { for i in 0..3 { continue(1) } }", "E0124", "`continue` in a `for` goes on with the next number: expected no value, found 1"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 0 { continue(1, 2) } }", "E0124", "`continue` in a `for` goes on with the next number: expected the next value of the variabl"),
+            ("proc f() -> i64 { for i in 0..3 with i: i64 = 0 { i } }", "E1005", "two variables of one `for`: expected different names, found `i` twice"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 0 { continue() } }", "E2002", "type mismatch"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 0 { true } }", "E2002", "type mismatch"),
+            ("proc f() { for i in 0..3 { let x = continue(); 1 } }", "E2032", "`continue` and `break` may appear only in tail position of a loop body"),
+            ("proc f() -> i64 { for i in 0..3 with s: i64 = 5 where s <= i { s } }", "E2035", "the arithmetic solver could not prove `s <= i`, which has to hold when the loop starts"),
+            ("proc f(n: i64) { for i in 0..3 { if true { break(1) } else { 2 } } }", "E2002", "type mismatch"),
+            ("proc f(n: P) { for i in n { print(1) } }", "E2072", "`for x in a` needs a value that has elements by number"),
+            ("fn f(n: i64) -> Bool { n in 5..5 }", "E0121", "no number is in this range: expected a first number below the last, found `5..5`"),
+            ("fn f(n: i64) -> Bool { n in \"\" }", "E0121", "no byte is in this string: expected at least one, found none"),
+            ("fn f(n: i64) -> Bool { n in \"é\" }", "E0121", "the string after `in` is a set of bytes: expected ASCII characters, found the byte 195"),
+            ("fn f(n: Str) -> Bool { n in 0..3 }", "E2002", "type mismatch"),
+            ("fn f(a: E, b: E) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            ("fn f(a: f64, b: f64) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            ("fn f(a: Str, b: i64) -> Bool { a == b }", "E2002", "type mismatch"),
+            ("type M = i64", "E0123", "a type that is another type with a condition: expected `where` after `type M = ..`, found "),
+            ("type M = i64 where 0 < x", "E1001", "unknown name: expected a local variable or a global declared earlier, found `x`"),
+            ("type M = Str where 0 < Str.len(self)", "E2028", "field `self` has a linear type but `M` is in Type(0); only a data type of sort Own may own"),
+            ("type M(n: i64) = i64 where self < n && 0 <= m", "E1001", "unknown name: expected a local variable or a global declared earlier, found `m`"),
+            ("type M = i64 where self", "E2002", "type mismatch"),
+            ("fn f() -> Month { 13 }", "E1104", "13 is no `Month`"),
+            ("fn f(n: i64) -> Month { n }", "E1104", "goal: 1 <= n && n <= 12"),
+            ("fn f(m: Month) -> Month { m + 1 }", "E1104", "goal: 1 <= m + 1 && m + 1 <= 12"),
+            ("fn f(v: vec.Vec(i64)) -> Full { v }", "E1104", "goal: 0 < vec.len(i64, v)"),
+            ("fn f(v: Full) -> i64 { 1 }", "E2503", "`v` is never consumed"),
+            ("fn f(v: Full) -> vec.Vec(i64) { two(v, v) }", "E2002", "type mismatch"),
+            ("fn f(n: i64, x: Below(n)) -> Below(n - 1) { x }", "E1104", "goal: 0 <= x && x < n - 1"),
+            ("fn f(v: vec.Vec(Month)) -> vec.Vec(i64) { v }", "E2002", "type mismatch"),
+            ("fn f(g: (m: Month) -> i64, n: i64) -> i64 { g(n) }", "E1104", "goal: 1 <= n && n <= 12"),
+            ("fn f(m: Month) -> Eq(Bool, m <= 11, true) { auto }", "E2035", "goal: m <= 11"),
+            ("fn f(ghost h: Month) -> Eq(Bool, 1 < 0, true) { auto }", "E2035", "the arithmetic solver could not prove the goal of `auto`"),
+            ("type No = i64 where 1 < 0 && 0 < self  fn f() -> No { 3 }", "E1104", "3 is no `No`"),
+            // One error, which names nothing that the program does not.
+            ("fn f(a: P) -> P { a with { x = 1, x = 2 } }", "E0122", "found `x` twice"),
+        ],
+    );
+}
+
+/// The nearest programs that are right.
+#[test]
+fn used_well() {
+    for line in [
+        "fn f(a: L) -> L { a with { n = 1 } }",
+        "fn f(a: L) -> L { a with { a = a.b, b = a.a } }",
+        "fn f(a: T) -> T { match a { leaf => T.leaf, nod => nod } }",
+        "fn f(a: Str) -> Unit { use(a, Str.len(a)) }",
+        "proc f(a: Str) -> Str { loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(a) } } }",
+        "fn f(a: Bool, s: Str) -> Bool { a && { Str.drop(s); true } }",
+        "proc f(ref a: vec.Vec(i64)) -> i64 { for i in 0..vec.len(a) with s: i64 = 0 { a[i] } }",
+    ] {
+        let found = errors(&format!("{MISUSED}{line}\n"));
+        assert!(found.is_empty(), "{line}\n{found:?}");
+    }
+}

@@ -2059,7 +2059,8 @@ the result must parse to the same program with the same comments, or nothing is 
 long forms (3.7) stay as they are written.
 
 `--light` also writes a short form wherever the program stays the same: conditions, `where`, `a[i]`,
-arguments that follow, texts with values, `print`, procs without a result. The file has to check. Each
+`a == b`, arguments that follow, texts with values, `print`, procs without a result. It does not turn a
+`loop` into a `for` or a call of a constructor into a `with`. The file has to check. Each
 change is kept only if the core term of its declaration has the same hash as before, so what a program
 means and what is cached of it do not change. A long form with a comment inside stays.
 
@@ -2068,7 +2069,7 @@ means and what is cached of it do not change. A long form with a comment inside 
 Prints what the file does not say itself, in its order. In the layout of `vow fmt`: the declarations that each `derive` stands
 for (5.8), and each declaration that uses short forms (3.7), without its comments and with every argument that the checkers and
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
-declaration says. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+declaration says. A `for`, a `with` and the name of a last arm (`other =>`) stay as they are written. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27

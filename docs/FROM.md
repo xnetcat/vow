@@ -15,7 +15,7 @@ the compiler watching.
 | `count += 1` | `let count = count + 1;`, or a variable of a `loop` |
 | `list` | `vec.Vec(T)`; all elements have the same type |
 | `dict`, `set` | `map.Map(V)` and `set.Set` for text as keys, `std/intmap.vow` and `std/intset.vow` for numbers |
-| `for x in xs` | `vec.each`, `vec.fold`, or a `loop` |
+| `for x in xs`, `for i in range(n)` | `for x in xs { .. }`, `for i in 0..n { .. }`, with a value from round to round: `for x in xs with sum: i64 = 0 { sum + x }` |
 | `xs[10]`, an `IndexError` | not accepted until 10 is known to be in the list. There is no `xs[-1]` |
 | `None` | a type with a form for "nothing", such as `option.Option` |
 | `raise`, `try` | the result says what went wrong; `?` passes it on |
@@ -66,7 +66,10 @@ compiler asks for proofs where Rust tests when the program runs.
 | `&mut T` | the function takes the value and gives it back: `let v = vec.push(v, x);` |
 | `Drop` | you free it yourself, and forgetting it is an error: `Str.drop(s)`, `vec.free_all(..)` |
 | a leak by `mem::forget` or a cycle of `Rc` | possible only with a channel or a stored function that contains itself |
-| `let mut`, `while`, `for` | `loop` with variables that get new values by `continue(..)` |
+| `for x in &v`, `for i in 0..n` | `for x in v { .. }`, `for i in 0..n { .. }`; `auto` knows `0 <= i` and `i < n` in it |
+| `let mut`, `while` | `loop` with variables that get new values by `continue(..)` |
+| `P { x: 1, ..p }` | `p with { x = 1 }` |
+| `struct Month(u8)` with a private field and `new` | `type Month = i64 where 1 <= self && self <= 12` |
 | `Option`, `Result`, `?` | types like these, also of your own, and `?`. It converts nothing: both types name the failure in the same way |
 | `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen` |
 | a closure in a field | `fun.Proc` in `std/fun.vow`. Lambdas can be passed to a function without it |
