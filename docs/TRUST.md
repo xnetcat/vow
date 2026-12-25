@@ -7,10 +7,11 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/kernel`, the type checker | 8,601 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,458 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 431 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 6,245 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 6,663 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,116 lines | nothing alone; both have to accept a program |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,553 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
 
@@ -23,6 +24,10 @@ Also trusted:
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
+- In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. (That the program calls C as the
+  declaration says is compared a second time, too.) A mistake in one of them can read or write
+  anywhere.
+- In a library for C (`vow build --emit`): whoever calls it. A function tests its conditions where a program can test them; the header lists the others.
 - Whoever can write to the directory `.vow-cache`, which says what was checked already. `vow check --no-cache` checks everything again.
 
 `vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses.

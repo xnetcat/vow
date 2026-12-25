@@ -374,6 +374,11 @@ impl Lowerer<'_> {
         Ok((id, template.ret))
     }
 
+    /// What the function `f` is called in messages.
+    pub(crate) fn template_name(&self, f: &FuncVal) -> &str {
+        &self.templates[f.template].name
+    }
+
     /// Whether `t` mentions a function value of a proc type. The kernel allows that only
     /// where it may be called.
     pub(crate) fn mentions_proc_value(&self, cx: &Cx, t: &Term) -> bool {

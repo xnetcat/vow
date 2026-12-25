@@ -1,0 +1,112 @@
+// The SQLite of the system. What the declarations say about C is assumed (docs/FFI.md); the procs below
+// them are what the rest of the program uses, and there every failure of C is a value.
+import "std/option.vow";
+
+// Freed by one proc each, and not used after that: both are linear.
+extern "C"
+type notes.Db;
+extern "C"
+type notes.Query;
+
+extern "C"
+proc notes.c.open(
+  ref path: c.string, db: c.out(option.Owned(notes.Db))
+) -> c.int = "sqlite3" "sqlite3_open";
+// A database with queries that are still there is closed when the last of them is freed.
+extern "C"
+proc notes.c.close(db: notes.Db) -> c.int = "sqlite3" "sqlite3_close_v2";
+extern "C"
+proc notes.c.prepare(
+  ref db: notes.Db, ref sql: c.string, size: c.is(-1), query: c.out(option.Owned(notes.Query)),
+  rest: c.null
+) -> c.int = "sqlite3" "sqlite3_prepare_v2";
+extern "C"
+proc notes.c.finalize(q: notes.Query) -> c.int = "sqlite3" "sqlite3_finalize";
+extern "C"
+proc notes.c.step(ref q: notes.Query) -> c.int = "sqlite3" "sqlite3_step";
+// -1 as the last argument: SQLite copies the text before it returns.
+extern "C"
+proc notes.c.bind_text(
+  ref q: notes.Query, at: c.int, ref text: Str, size: c.int, copy: c.is(-1)
+) -> c.int
+  where size <= Str.len(text) = "sqlite3" "sqlite3_bind_text";
+extern "C"
+proc notes.c.int(ref q: notes.Query, column: c.int) -> i64 = "sqlite3" "sqlite3_column_int64";
+extern "C"
+proc notes.c.text(ref q: notes.Query, column: c.int) -> option.Owned(
+  c.string
+) = "sqlite3" "sqlite3_column_text";
+extern "C"
+proc notes.c.message(ref db: notes.Db) -> c.string = "sqlite3" "sqlite3_errmsg";
+
+proc notes.close(db: notes.Db) {
+  let status = notes.c.close(db);
+}
+
+proc notes.free(q: notes.Query) {
+  let status = notes.c.finalize(q);
+}
+
+/// The database in the file `path`, or in memory for ":memory:".
+proc notes.open(ref path: Str) -> option.Owned(notes.Db) {
+  let got(status, db) = notes.c.open(path);
+  match db {
+    none => option.Owned.none(notes.Db),
+    some(db) => {
+      if status == 0 {
+        option.Owned.some(db)
+      } else {
+        notes.close(db);
+        option.Owned.none(notes.Db)
+      }
+    },
+  }
+}
+
+/// Without one, `notes.why` says what is wrong with `sql`.
+proc notes.query(ref db: notes.Db, ref sql: Str) -> option.Owned(notes.Query) {
+  let got(status, q) = notes.c.prepare(db, sql);
+  q
+}
+
+proc notes.why(ref db: notes.Db) -> Str { notes.c.message(db) }
+
+/// Puts `text` in place of the `?` number `at`, counted from 1.
+proc notes.put(ref q: notes.Query, at: i64, ref text: Str) -> Bool {
+  let size = Str.len(text);
+  if 0 <= at && at < 32768 && size < 1000000000 {
+    notes.c.bind_text(q, at, text, size) == 0
+  } else {
+    false
+  }
+}
+
+/// Whether there is another row.
+proc notes.next(ref q: notes.Query) -> Bool { notes.c.step(q) == 100 }
+
+proc notes.int(ref q: notes.Query, column: i64) -> i64 {
+  if 0 <= column && column < 32768 { notes.c.int(q, column) } else { 0 }
+}
+
+proc notes.text(ref q: notes.Query, column: i64) -> Str {
+  if 0 <= column && column < 32768 {
+    match notes.c.text(q, column) {
+      none => "",
+      some(s) => s,
+    }
+  } else {
+    ""
+  }
+}
+
+/// Runs a statement that gives no rows.
+proc notes.run(ref db: notes.Db, ref sql: Str) -> Bool {
+  match notes.query(db, sql) {
+    none => false,
+    some(q) => {
+      let done = notes.c.step(q) == 101;
+      notes.free(q);
+      done
+    },
+  }
+}

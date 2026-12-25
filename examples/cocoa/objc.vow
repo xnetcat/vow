@@ -1,0 +1,68 @@
+// The runtime of Objective-C, and the classes of AppKit that `main.vow` uses. The rules for objects are in
+// docs/FFI.md, "Objective-C".
+extern "C" type app.Point { point(x: c.double, y: c.double) }
+extern "C" type app.Size { size(width: c.double, height: c.double) }
+extern "C" type app.Rect { rect(origin: app.Point, size: app.Size) }
+
+// An object that the program owns: `app.free` releases it.
+extern "C" type app.Object;
+
+extern "C" proc app.retain(object: c.address) -> app.Object = "objc" "objc_retain";
+extern "C" proc app.free(object: app.Object) = "objc" "objc_release";
+// The address of an object that somebody else keeps, for as long as it is lent.
+extern "C" proc app.address(ref object: app.Object) -> c.address = "objc" "objc_retainAutorelease";
+
+// Objects that nobody owns live until the pool is emptied.
+extern "C" type app.Pool;
+extern "C" proc app.pool() -> app.Pool = "objc" "objc_autoreleasePoolPush";
+extern "C" proc app.Pool.free(pool: app.Pool) = "objc" "objc_autoreleasePoolPop";
+
+// ----- Classes made by the program -----
+
+extern "C" proc app.class(ref name: c.string) -> c.address = "objc" "objc_getClass";
+extern "C" proc app.selector(ref name: c.string) -> c.address = "objc" "sel_registerName";
+extern "C" proc app.new_class(super: c.address, ref name: c.string, extra: c.is(0)) -> c.address = "objc" "objc_allocateClassPair";
+extern "C" proc app.register(class: c.address) = "objc" "objc_registerClassPair";
+// A method that gets one object, such as the action of a button.
+extern "C" proc app.add_action(
+  class: c.address, selector: c.address, action: proc(self: c.address, selector: c.address, sender: c.address) -> Unit, ref types: c.string,
+) -> c.bool = "objc" "class_addMethod";
+// A question to a delegate, which answers yes or no.
+extern "C" proc app.add_question(
+  class: c.address, selector: c.address, answer: proc(self: c.address, selector: c.address, sender: c.address) -> c.bool, ref types: c.string,
+) -> c.bool = "objc" "class_addMethod";
+extern "C" proc app.instance(class: c.address, extra: c.is(0)) -> app.Object = "objc" "class_createInstance";
+
+// ----- Foundation -----
+
+extern "C" proc app.text(ref s: c.string) -> c.address = "Foundation" "+[NSString stringWithUTF8String:]";
+extern "C" proc app.read(text: c.address) -> c.string = "Foundation" "-[NSString UTF8String]";
+
+// ----- AppKit -----
+
+extern "C" proc app.application() -> c.address = "AppKit" "+[NSApplication sharedApplication]";
+extern "C" proc app.policy(application: c.address, policy: c.long) -> c.bool = "AppKit" "-[NSApplication setActivationPolicy:]";
+extern "C" proc app.delegate(application: c.address, ref delegate: app.Object) = "AppKit" "-[NSApplication setDelegate:]";
+extern "C" proc app.front(application: c.address, others: c.bool) = "AppKit" "-[NSApplication activateIgnoringOtherApps:]";
+extern "C" proc app.run(application: c.address) = "AppKit" "-[NSApplication run]";
+
+extern "C" proc app.Window.alloc() -> c.address = "AppKit" "+[NSWindow alloc]";
+extern "C" proc app.Window.init(window: c.address, place: app.Rect, style: c.ulong, backing: c.ulong, later: c.bool) -> app.Object
+  = "AppKit" "-[NSWindow initWithContentRect:styleMask:backing:defer:]";
+extern "C" proc app.Window.keep(ref window: app.Object, released: c.bool) = "AppKit" "-[NSWindow setReleasedWhenClosed:]";
+extern "C" proc app.Window.title(ref window: app.Object, title: c.address) = "AppKit" "-[NSWindow setTitle:]";
+extern "C" proc app.Window.content(ref window: app.Object) -> c.address = "AppKit" "-[NSWindow contentView]";
+extern "C" proc app.Window.center(ref window: app.Object) = "AppKit" "-[NSWindow center]";
+extern "C" proc app.Window.show(ref window: app.Object, sender: c.null) = "AppKit" "-[NSWindow makeKeyAndOrderFront:]";
+
+extern "C" proc app.add(view: c.address, inner: c.address) = "AppKit" "-[NSView addSubview:]";
+extern "C" proc app.place(view: c.address, place: app.Rect) = "AppKit" "-[NSView setFrame:]";
+extern "C" proc app.frame(view: c.address) -> app.Rect = "AppKit" "-[NSView frame]";
+
+extern "C" proc app.Button.new(title: c.address, ref target: app.Object, action: c.address) -> c.address
+  = "AppKit" "+[NSButton buttonWithTitle:target:action:]";
+extern "C" proc app.Button.title(button: c.address) -> c.address = "AppKit" "-[NSButton title]";
+extern "C" proc app.Button.set_title(button: c.address, title: c.address) = "AppKit" "-[NSButton setTitle:]";
+extern "C" proc app.Button.tag(button: c.address) -> c.long = "AppKit" "-[NSControl tag]";
+extern "C" proc app.Button.set_tag(button: c.address, tag: c.long) = "AppKit" "-[NSControl setTag:]";
+extern "C" proc app.Button.click(button: c.address, sender: c.null) = "AppKit" "-[NSControl performClick:]";

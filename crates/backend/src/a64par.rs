@@ -54,18 +54,18 @@ pub(crate) const OWN: i64 = 16;
 const NEXT: i64 = 24;
 const BUSY: i64 = 32;
 /// What says that the thread before is gone; see above.
-const THREAD: i64 = 40;
+pub(crate) const THREAD: i64 = 40;
 /// The record a new thread runs, or 0 for one of the pool, and `x28`.
-const TASK: i64 = 48;
+pub(crate) const TASK: i64 = 48;
 /// The lowest address of the stack, and its size.
-const STACK: i64 = 64;
+pub(crate) const STACK: i64 = 64;
 /// On macOS, while the thread sleeps: the word it sleeps at, or 0 once it was woken, and the next
 /// block in the list.
 const KEY: i64 = 80;
 const LINK: i64 = 88;
 const QUEUE: i64 = 128;
 /// The condition variable, a `pthread_cond_t` of 48 bytes.
-const CONDITION: i64 = 256;
+pub(crate) const CONDITION: i64 = 256;
 /// The stack for the handler of `SIGSEGV`.
 const HANDLER: i64 = 4096;
 /// The first record.
@@ -95,11 +95,11 @@ const GROW_LOCK: u64 = 1536;
 pub(crate) const FILES_LOCK: u64 = 1664;
 /// The lists of threads that sleep: a `pthread_mutex_t` of 64 bytes, the first block, and the
 /// address of the word where the next one goes.
-const BUCKETS: u64 = 2048;
-const BUCKET: i64 = 128;
-const BUCKET_COUNT: i64 = 16;
-const HEAD: i64 = 64;
-const TAIL: i64 = 72;
+pub(crate) const BUCKETS: u64 = 2048;
+pub(crate) const BUCKET: i64 = 128;
+pub(crate) const BUCKET_COUNT: i64 = 16;
+pub(crate) const HEAD: i64 = 64;
+pub(crate) const TAIL: i64 = 72;
 
 /// How often a thread looks for something before it sleeps, some tens of nanoseconds each.
 const SPINS: i64 = 400;
@@ -165,6 +165,11 @@ impl Threads {
             search,
             no_thread,
         }
+    }
+
+    /// `wait` and `wake` ([`parking`]), and `lock` and `unlock`, for `x86mac.rs`.
+    pub(crate) fn sleeping(&self) -> [Label; 4] {
+        [self.wait, self.wake, self.lock, self.unlock]
     }
 
     pub(crate) fn label(&self, r: Routine) -> Label {
@@ -543,7 +548,7 @@ fn futex(rt: &Runtime, asm: &mut Asm) {
 }
 
 /// `wait` and `wake` on macOS; see "Sleeping" above.
-fn parking(rt: &mut Runtime, asm: &mut Asm) {
+pub(crate) fn parking(rt: &mut Runtime, asm: &mut Asm) {
     let t = rt.threads();
     // x19 = the word, x20 = the second operand, x21 = the bucket, with its mutex taken
     let regs = [(19, 20), (21, 22), (LR, ZR)];
@@ -865,6 +870,9 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     }
     asm.add_imm(9, BLOCK, HANDLER);
     rt.signal_stack(asm);
+    if rt.uses.foreign {
+        asm.call(rt.foreign.thread);
+    }
     asm.put(pair(true, 0, MEMORY, BLOCK, TASK, Step::None));
     if rt.uses.par {
         asm.jump_zero(0, t.search);
