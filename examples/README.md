@@ -58,10 +58,13 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `books/` | the books of a shop as an HTTP API: one type makes the router of `server.vow`, the client `client.vow` for a terminal, the requests of `page.vow` in the browser, and the OpenAPI description |
 | `sqlite/` | notes in the SQLite of the system, whose functions of C are called directly ([`docs/FFI.md`](../docs/FFI.md)): databases and queries that are freed once, failures as values |
 | `library/` | a library with callers in C, Rust, Python and Swift (`vow build --emit`, [`docs/FFI.md`](../docs/FFI.md#calling-vow-from-c)) |
 | `cocoa/` | a window of macOS with a button that calls a proc, through the messages of Objective-C |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
+| `todo.vow` | a list in a file, with a type as its command line (`std/cli.vow`): commands with options and arguments, choices, a condition, a variable of the environment, help and completions |
+| `hosts/` | the price of an order as an export that takes and gives JSON, called by a server in Node and by a Cloudflare Worker |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
 | `pages.vow` | a small site from Markdown files with `std/md.vow`: links between the files, a table of contents, headings that link to themselves |
 | `toml2json.vow` | a TOML file as JSON with `std/toml.vow` and `std/json.vow`: walking through a tree of values, errors with their place |
@@ -74,7 +77,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
 `net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
-`times.vow`, which `stdlib.rs` runs with arguments, or
+`times.vow` and `todo.vow`, which `stdlib.rs` runs with arguments, or
 `workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 
 ```sh
@@ -85,10 +88,13 @@ vow run examples/wc.vow -- std/*.vow    # arguments for the program come after `
 vow run examples/http_server.vow -- 8080 # then open http://127.0.0.1:8080/
 vow build examples/webapp/browser.vow --target web -o out/crew --base / --title "Before we launch" --style examples/webapp/style.css
 vow run examples/webapp/main.vow -- out/crew out/jobs.json 8081    # then open http://127.0.0.1:8081/
+vow build examples/books/page.vow --target web -o out/books --base / --title "Books"
+vow run examples/books/server.vow -- --port 8080 --site out/books  # then open http://127.0.0.1:8080/
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-[`tools/`](tools/README.md) has two larger programs that are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`.
+[`tools/`](tools/README.md) has larger programs. Two are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`; `varc` packs and
+unpacks directories as tar and zip files.
 
 [`ui/`](ui/) has interfaces made of the controls in `std/ui/` ([`docs/UI.md`](../docs/UI.md)): `gallery.vow` with all of them, `board.vow` with cards that are dragged or
 moved by keys, `mail.vow` with 100,000 messages, and `settings.vow`, a form that is saved only when it is right. Their tests need no browser:

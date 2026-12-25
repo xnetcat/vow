@@ -527,6 +527,10 @@ fn patterns_that_are_refused() {
     let e = case("fn f(p: Pair) -> i64 { match p { mk(none, _) => 1 } }", "E2083");
     assert!(e.contains("write `none()`"), "{e}");
     accepted(&format!("{TYPES}fn f(p: Pair) -> Opt {{ match p {{ mk(none, _) => none }} }}"));
+    // A field can have the name of a choice of its type, and the others are still reached.
+    let level = "type Level { low, high }\ntype User { user(id: i64, low: Level) }\n";
+    accepted(&format!("{level}fn f(x: User) -> i64 {{ x.id }}"));
+    accepted(&format!("{level}fn f(x: User) -> User {{ x with {{ low = Level.high }} }}"));
 }
 
 /// The arm `_` proves its goal for each constructor it stands for, and the names of an arm

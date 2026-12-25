@@ -1,0 +1,86 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/image.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+proc number(ref l: text.List, i: i64) -> i64 {
+  let s = text.nth(l, i, "0");
+  let n = match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  };
+  let _ = Str.drop(s);
+  n
+}
+
+fn filter(k: i64) -> image.Filter {
+  if k == 0 {
+    image.Filter.box
+  } else if k == 1 {
+    image.Filter.triangle
+  } else {
+    if k == 2 { image.Filter.cubic } else { image.Filter.lanczos }
+  }
+}
+
+fn side(x: i64) -> i64 { image.max(1, image.min(x, 1000)) }
+
+// A picture as `width height` and its bytes.
+proc shown(p: image.Image) -> Str {
+  let b = image.bytes(p);
+  let h = encoding.hex(b);
+  let _ = Str.drop(b);
+  let r = $"{image.width(p)} {image.height(p)} {h}";
+  let _ = Str.drop(h);
+  let _ = image.free(p);
+  r
+}
+
+// `a`: the bytes of a picture. `b`: its width, its height and four more numbers.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let l = text.split(b, " ");
+  Str.drop(b);
+  let w = number(l, 0);
+  let h = number(l, 1);
+  let c = number(l, 2);
+  let d = number(l, 3);
+  let e = number(l, 4);
+  let f = number(l, 5);
+  text.drop_list(l);
+  let some(p) = image.of_bytes(w, h, a) else { none => "no picture" };
+  let how = text.byte_at(op, 0);
+  if how == 'r' {
+    let q = image.resize(p, side(c), side(d), filter(e));
+    image.free(p);
+    shown(q)
+  } else if how == 'l' {
+    let q = image.resize_light(p, side(c), side(d), filter(e));
+    image.free(p);
+    shown(q)
+  } else if how == 'c' {
+    let q = image.crop(p, c, d, side(e), side(f));
+    image.free(p);
+    shown(q)
+  } else if how == 't' {
+    let q = if c == 0 {
+      image.turn_right(p)
+    } else if c == 1 {
+      image.turn_left(p)
+    } else if c == 2 {
+      image.turn_over(p)
+    } else {
+      if c == 3 { image.mirror(p) } else { image.upside_down(p) }
+    };
+    image.free(p);
+    shown(q)
+  } else {
+    // Laid upon the picture where all its pixels are 0x336699 with the alpha `f`.
+    let q = image.new(side(w), side(h), image.rgba(51, 102, 153, f));
+    let q = image.blend(q, p, c, d, e);
+    image.free(p);
+    shown(q)
+  }
+}
+
+proc main() -> i64 { cases.run(answer) }
