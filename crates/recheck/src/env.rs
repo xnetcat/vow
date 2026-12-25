@@ -72,6 +72,9 @@ pub(crate) enum Kind {
     /// `builtin fn Str.len(ref s: Str) -> i64`: the number of bytes of a string literal, and
     /// stuck on anything else.
     Length,
+    /// `builtin fn Str.byte(ref s: Str, i: i64, ghost lo, ghost hi) -> i64`: byte `i` of a string
+    /// literal that has one there, and stuck on anything else.
+    ByteAt,
     /// A procedure: never unfolds, runtime only. `body` says whether it is declared with one, and
     /// not `builtin` or `extern`.
     Proc {
