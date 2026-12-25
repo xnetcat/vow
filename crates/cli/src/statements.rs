@@ -48,6 +48,7 @@ impl<'s> Texts<'s> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn has(&self, file: u32) -> bool {
         self.read.contains(&file)
     }
