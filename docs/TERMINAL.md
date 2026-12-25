@@ -32,7 +32,8 @@ proc main() {
   print_line(end)
 }
 // prints: exited(0): a;b $(id)
-//         exited(3)
+// prints: exited(3)
+// native only
 ```
 
 A `process.Command` is built from the program and its arguments with `process.arg`, `process.dir`, `process.env`, `process.input` and others, and used up by what starts it:
@@ -67,6 +68,7 @@ proc main() {
   };
   if prompt.confirm("Go on?", true) { print_line("On it goes.") }
 }
+// not run
 ```
 
 `prompt.secret` does not show what is typed. `prompt.choose` shows a list in which the arrow keys move, and gives the number of the option or -1.
@@ -109,6 +111,7 @@ proc main() {
     error(code) => print_line("This needs a terminal."),
   }
 }
+// not run
 ```
 
 `tui.run` gives the state back when the program ends, or an error when there is no terminal. `tui.quit(step)` ends it, and so does `Ctrl+c` when nothing takes that key.
@@ -156,6 +159,7 @@ proc main() {
     },
   }
 }
+// not run
 ```
 
 After `term.open` every key arrives at once, and `Ctrl+c` is a key like others. The terminal is what it was before when the program ends, in whatever way: `term.close`, `process.exit`, an
@@ -181,7 +185,8 @@ proc main() {
   }
 }
 // prints: true
-//         exited(0)
+// prints: exited(0)
+// native only
 ```
 
 `vt.feed(vt.new(80, 24), bytes)` is a terminal without a program: `vt.show` and `vt.row` say what is on it, `vt.mode` which modes are on, and `vt.answers` what it says when it is asked. Any bytes may be fed to it.

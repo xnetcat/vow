@@ -16,10 +16,11 @@ import "std/ui/kit.vow";
 type Job : Own { job(id: i64, cpu: i64, memory: i64, user: Str, name: Str) } derive (free)
 
 // `shown`: the places of the programs in `jobs` that the search leaves. `past`: how much of the processors was used, the last number is the newest.
+// `round`: changes with every order of the lines and with every look at the programs, so that the lines are drawn again.
 type Model : Own {
   model(
     jobs: vec.Vec(Job), shown: vec.Vec(i64), sorted: i64, query: Str, chosen: i64, asks: Bool,
-    past: vec.Vec(i64), said: Str
+    past: vec.Vec(i64), said: Str, round: i64
   ),
 }
 
@@ -41,7 +42,7 @@ type Msg {
 
 fn free_model(s: Model) -> Unit {
   match s {
-    model(jobs, shown, sorted, query, chosen, asks, past, said) => {
+    model(jobs, shown, sorted, query, chosen, asks, past, said, round) => {
       vec.free_all(jobs, Job.free);
       vec.drop(shown);
       Str.drop(query);
@@ -151,6 +152,7 @@ proc arranged(s: Model) -> Model {
       vec.drop(s.shown);
       shown
     },
+    round = s.round + 1,
   }
 }
 
@@ -189,7 +191,7 @@ fn says(s: Model, what: Str) -> Model {
   }
 }
 
-fn begins() -> Model { Model.model(vec.new(), vec.new(), -4, "", -1, false, vec.new(), "") }
+fn begins() -> Model { Model.model(vec.new(), vec.new(), -4, "", -1, false, vec.new(), "", 0) }
 
 fn looks(s: Model) -> ui.Step(Model, Msg) {
   ui.custom(ui.done(Model, Msg, s), "look", "jobs", "", Msg.came, Msg.lost)
@@ -300,7 +302,9 @@ fn table(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
     d, "jobs", "Programs", cols, s.sorted, fn(i) => Msg.sort(i), vec.len(s.shown), 36, 0, chosen,
     fn(x) => Msg.choose(x.i),
     fn(d, from, to) => draw.each_in(
-      d, "jobs", s.shown, from, to, fn(ref k) => id_at(s, k), fn(i, ref k) => i,
+      d, "jobs", s.shown, from, to,
+      fn(ref k) => if 0 <= k && k < vec.len(s.jobs) { s.jobs[k].id } else { -1 },
+      fn(i, ref k) => (s.round * 1048576 + i) * 2 + (if i == chosen { 1 } else { 0 }),
       fn(d, i, ref k) => if 0 <= k && k < vec.len(s.jobs) {
         kit.row(
           d, id, cols, i, 36, i == chosen, Msg.choose(i),
@@ -442,6 +446,16 @@ proc test.a_program_is_found_and_stopped() -> Bool {
     ),
   );
   let s = act(s, stage.reads("12.5 %"));
+  // The next look shows new numbers in the same lines.
+  let s = act(s, stage.wait(2000));
+  let s = act(
+    s,
+    stage.answer(
+      "look", true,
+      "  1  0.0  9000 root /sbin/init\n 77 14.0 20480 ada Web Browser\n 80  3.0  100 ada sh\n"
+    ),
+  );
+  let s = act(s, stage.reads("14.0 %"));
   let s = act(s, stage.write("Search", "web"));
   let s = act(s, stage.misses(draw.Role.cell, "init"));
   let s = act(s, stage.focus(draw.Role.table, "Programs"));

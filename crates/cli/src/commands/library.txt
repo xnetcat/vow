@@ -72,7 +72,7 @@ rrule: Next Parsed Rule Unit Walk free free_walk next parse start
 grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_deep read rule show text
 jsonrpc: Answer Frame Reply Response Served answer bad_params call frame free no_method notify read read_all response together unframe
 process: Command Stream Child End Output Asked command shell arg args dir env without_env clear_env input output_to errors_to pipes group session find run output feed pipeline start write close_input wait try_wait wait_until stop signal signal_group send terminate kill interrupt hangup signal_name is_fine id exit
-term: Term Event Mouse Next Opened SCREEN MOUSE CURSOR open close next next_until write is suspend size_of is_terminal shows colours clean styled
+term: Term Event Mouse Next Opened open close next next_until write is suspend size_of is_terminal shows colours clean styled
 prompt: Answer line ask secret confirm choose spinner done failed
 tui: Ended Answer run run_as quit begin event at_time picture free
 pty: Pty Started Pair start write press click paste resize step wait_text settle finish open

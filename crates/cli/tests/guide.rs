@@ -584,14 +584,15 @@ fn the_text_on_terminals_checks_and_names_what_is_there() {
     assert!(good >= 5, "{good} samples");
     let modules = ["process", "prompt", "term", "tui", "pty", "vt", "cells"];
     let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
-    let names: Vec<String> = modules.iter().flat_map(|m| declarations(&source(m))).map(|(name, _)| name).collect();
+    let all: String = modules.iter().map(|m| source(m)).collect();
     let mut seen = 0;
     let prose: String = text.split("```").step_by(2).collect();
     for code in prose.split('`').skip(1).step_by(2) {
         let name = code.split('(').next().unwrap_or(code);
         let Some((module, rest)) = name.split_once('.') else { continue };
         if modules.contains(&module) && !["vow", "rs"].contains(&rest) {
-            assert!(names.iter().any(|n| n == name), "docs/TERMINAL.md names `{name}`, which is not declared");
+            let is = |k: &str| all.match_indices(&format!("\n{k}{name}")).any(|(at, m)| all[at + m.len()..].starts_with(['(', ' ', ':']));
+            assert!(["fn ", "proc ", "type ", "const "].into_iter().any(is), "docs/TERMINAL.md names `{name}`, which is not declared");
             seen += 1;
         }
     }

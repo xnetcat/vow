@@ -150,7 +150,11 @@ fn questions_of_a_script() {
         let ran = run(Command::new(&asks).arg("drive").arg(&asks), b"");
         let text = ran.text();
         assert!(ran.status == Some(0) && text.ends_with("exited(0)\n"), "{text}");
-        assert!(!text.contains("geheim"), "a secret is not shown:\n{text}");
+        // The program says it afterwards; nothing of it was shown while it was typed.
+        assert!(
+            text.contains("Password:\nsaid geheim\n") && text.matches("geheim").count() == text.matches("said geheim").count(),
+            "{text}"
+        );
         for want in ["said Ada", "said Köln", "true", "Built", "Not sent"] {
             assert!(text.contains(want), "{want}:\n{text}");
         }
@@ -186,7 +190,9 @@ fn an_interface_that_is_disturbed() {
 /// `examples/tui/files.vow`: a folder is made and removed, a file gets another name but not one that is taken, and orders for the terminal in a name are shown.
 #[test]
 fn the_example_with_files() {
-    let dir = folder("files");
+    let all = folder("files");
+    let dir = all.join("files");
+    std::fs::create_dir(&dir).expect("directory");
     std::fs::write(dir.join("a.txt"), "first\n\x1b[2Jsecond \x1b]0;title\x07").expect("write");
     std::fs::write(dir.join("b.txt"), "other").expect("write");
     std::fs::write(dir.join("c\x1b[31md"), b"no\0text").expect("write");
@@ -235,14 +241,14 @@ fn the_example_with_files() {
         "show",
         "q",
     ];
-    let shown = driven("80x20", &steps, &files, &[dir.to_str().expect("a path")], &dir);
+    let shown = driven("80x20", &steps, &files, &["files"], &all);
     assert!(shown.ends_with(&format!("{AS_BEFORE}exited(0)\n")) && !shown.contains('\x1b'), "{shown}");
     let mut names: Vec<String> =
         std::fs::read_dir(&dir).expect("read").map(|e| e.expect("entry").file_name().into_string().expect("text")).collect();
     names.sort();
     assert_eq!(names, ["a.txt", "c\x1b[31md", "e.txt"], "{shown}");
     assert_eq!(std::fs::read(dir.join("e.txt")).expect("read"), b"other");
-    std::fs::remove_dir_all(dir).expect("remove");
+    std::fs::remove_dir_all(all).expect("remove");
 }
 
 /// `examples/tui/chat.vow`: two people, and somebody who writes orders for the terminal into the room.
@@ -303,4 +309,14 @@ fn the_example_that_stops_a_program() {
     assert_eq!(shown, format!("{AS_BEFORE}exited(0)\n"));
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&end), Some(15));
     std::fs::remove_dir_all(dir).expect("remove");
+}
+
+/// The tests that the examples of `examples/tui/` have themselves, without a terminal.
+#[test]
+fn the_examples_pass_their_tests() {
+    for name in ["chat", "files", "processes"] {
+        let out =
+            Command::new(env!("CARGO_BIN_EXE_vow")).arg("test").arg(root().join(format!("examples/tui/{name}.vow"))).output().expect("vow");
+        assert!(out.status.success(), "{name}:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
 }

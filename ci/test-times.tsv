@@ -23,6 +23,7 @@ vow-cli:test:light	103
 vow-backend:test:random	102
 vow-lsp:test:engine	100
 vow-cli:test:lsp	96
+vow-cli:test:term	90
 vow-lower:test:chan	90
 vow-lower:test:schedule	88
 vow-backend:test:loops	87
@@ -33,7 +34,6 @@ vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
 vow-cli:test:tools	60
-vow-cli:test:term	60
 vow-cli:test:http	52
 vow-cli:test:remembered	51
 vow-recheck:test:types	51
