@@ -2,7 +2,7 @@
 // `import "std/sql.vow";`
 //
 //   let ok(c) = sqlite.open("shop.db") else { .. };
-//   let who = sql.with(sql.none(), sql.of_int(7));
+//   let who = sql.bind(sql.none(), sql.of_int(7));
 //   let r = sql.first(c, "select id, name from users where id = ?", who, User.columns(), User.of_row, User.free);
 //   sql.close(c);
 //
@@ -59,7 +59,7 @@ fn sql.is_null(ref v: sql.Value) -> Bool {
 fn sql.none() -> vec.Vec(sql.Value) { vec.new() }
 
 // The parameters `args` and one more.
-fn sql.with(args: vec.Vec(sql.Value), v: sql.Value) -> vec.Vec(sql.Value) { vec.push(args, v) }
+fn sql.bind(args: vec.Vec(sql.Value), v: sql.Value) -> vec.Vec(sql.Value) { vec.push(args, v) }
 
 fn sql.free_values(v: vec.Vec(sql.Value)) -> Unit { vec.free_all(v, sql.Value.free) }
 
@@ -121,7 +121,7 @@ fn sql.no_rows(changed: i64, last: i64) -> sql.Rows {
   sql.Rows.rows(vec.new(), vec.new(), vec.new(), 0, changed, last)
 }
 
-fn sql.identity(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) decreases n - i {
+fn sql.identity(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) where 0 <= i decreases n - i {
   if i < n { sql.identity(vec.push(v, i), i + 1, n) } else { v }
 }
 
@@ -260,7 +260,7 @@ proc sql.read_option(
   ghost T: Type, ref v: sql.Value, read: proc(ref v: sql.Value) -> sql.As(T)
 ) -> sql.As(option.Option(T)) {
   if sql.is_null(v) {
-    sql.As.ok(option.Option.none())
+    sql.As.ok(option.Option.none(T))
   } else {
     match read(v) {
       ok(x) => sql.As.ok(option.Option.some(x)),
@@ -273,7 +273,7 @@ proc sql.read_owned(
   ghost T: Own, ref v: sql.Value, read: proc(ref v: sql.Value) -> sql.As(T)
 ) -> sql.As(option.Owned(T)) {
   if sql.is_null(v) {
-    sql.As.ok(option.Owned.none())
+    sql.As.ok(option.Owned.none(T))
   } else {
     match read(v) {
       ok(x) => sql.As.ok(option.Owned.some(x)),
@@ -318,7 +318,7 @@ fn sql.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i
 // The names in the text of `T.columns()`: the first word of each part.
 proc sql.names(ref columns: Str) -> vec.Vec(Str) {
   loop (i: i64 = 0, out: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) where 0 <= i {
-    let from = text.skip(columns, i, true);
+    let from = text.skip(columns, i, false);
     if from in 0..Str.len(columns) {
       let out = vec.push(out, text.slice(columns, from, sql.name_end(columns, from)));
       match text.find_byte(columns, ',', from) {
@@ -359,21 +359,19 @@ proc sql.fit(r: sql.Rows, ref columns: Str) -> sql.Answer {
   };
   let missing = loop (i: i64 = 0) -> Str where 0 <= i {
     if i < vec.len(order) && i < vec.len(want) {
-      if order[i] < 0 { break(Str.clone(want[i])) } else { continue(i + 1) }
+      if order[i] < 0 { break($"the query has no column `{want[i]}`") } else { continue(i + 1) }
     } else {
       break("")
     }
   };
   vec.free_all(want, Str.drop);
   let r = sql.Rows.rows(names, cells, order, count, changed, last);
-  if missing == "" || count == 0 {
+  if missing == "" {
     Str.drop(missing);
     sql.Answer.ok(r)
   } else {
     sql.Rows.free(r);
-    let why = $"the query has no column `{missing}`";
-    Str.drop(missing);
-    sql.wrong(sql.Kind.mismatch, why)
+    sql.wrong(sql.Kind.mismatch, missing)
   }
 }
 
@@ -486,7 +484,7 @@ proc sql.first(
       error(why) => sql.First.error(sql.fault(sql.Kind.mismatch, why)),
     }
   } else {
-    sql.First.ok(option.Owned.none())
+    sql.First.ok(option.Owned.none(T))
   };
   sql.Rows.free(r);
   found
@@ -639,7 +637,7 @@ fn sql.then(v: vec.Vec(sql.Step), name: Str, text: Str) -> vec.Vec(sql.Step) {
 // What is known of step `i`: 0 it was not run, 1 it was, with the same text.
 proc sql.step_state(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
   let r = sql.run(
-    c, "select name, body from vow_migrations where id = ?", sql.with(sql.none(), sql.of_int(i))
+    c, "select name, body from vow_migrations where id = ?", sql.bind(sql.none(), sql.of_int(i))
   )?;
   if r.count == 0 {
     sql.Rows.free(r);
@@ -673,10 +671,14 @@ proc sql.step_state(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
 proc sql.run_step(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
   let done = sql.within(c, proc(ref c: sql.Conn) => {
     // Another process that is at the same step waits here, and then fails, as the row is there.
-    let row = sql.with(sql.with(sql.with(sql.none(), sql.of_int(i)), sql.of_str(s.name)), sql.of_str(s.text));
-    let n = sql.exec(c, "insert into vow_migrations (id, name, body) values (?, ?, ?)", row)?;
-    sql.script(c, s.text)?;
-    sql.Result.ok(n)
+    let row = sql.bind(sql.bind(sql.bind(sql.none(), sql.of_int(i)), sql.of_str(s.name)), sql.of_str(s.text));
+    match sql.exec(c, "insert into vow_migrations (id, name, body) values (?, ?, ?)", row) {
+      error(e) => sql.Result.error(e),
+      ok(n) => match sql.script(c, s.text) {
+        error(e) => sql.Result.error(e),
+        ok => sql.Result.ok(n),
+      },
+    }
   }, proc(n: i64) => Unit.unit);
   match done {
     ok(n) => sql.Count.ok(1),
