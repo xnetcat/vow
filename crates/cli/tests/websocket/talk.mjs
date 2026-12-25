@@ -375,12 +375,12 @@ const chat = async ({ CHAT, SITE }) => {
     for (const page of pages) await page.until(`${note} === "Not connected (1006)."`);
     [p] = await open(Number(new URL(base).port));
     for (const page of pages) await page.until(`${note} === ""`);
-    // What is sent before the connection is made waits: it takes a second on this way.
+    // What is sent before the connection is made waits: it takes four seconds on this way.
     const slow = net.createServer((from) => {
       const to = net.connect(new URL(base).port, "127.0.0.1");
       from.on("error", () => to.destroy()).on("close", () => to.destroy());
       to.on("error", () => from.destroy()).pipe(from);
-      from.once("data", (d) => setTimeout(() => { to.write(d); from.pipe(to); }, d.includes("GET /room") ? 1000 : 0));
+      from.once("data", (d) => setTimeout(() => { to.write(d); from.pipe(to); }, d.includes("GET /room") ? 4000 : 0));
     });
     await new Promise((done) => slow.listen(0, "127.0.0.1", done));
     await pages[1].goto(`http://127.0.0.1:${slow.address().port}/`);

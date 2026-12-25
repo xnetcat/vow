@@ -788,7 +788,7 @@ const waits = async () => {
     c.destroy();
     way.end();
 
-    const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "300", "60000"]);
+    const p = spawn(PEER, ["hurried", ids.p256.chain, ids.p256.key, "3000", "60000"]);
     const port = await new Promise((up) => p.stdout.once("data", (d) => up(Number(d))));
     way = await between(port, "client");
     start = Date.now();

@@ -59,8 +59,8 @@ fn http.with_times(l: http.Limits, wait: i64, total: i64) -> http.Limits {
   http.Limits.mk(line, headers, count, body, wait, total, known)
 }
 
-// For a server without TLS: HTTP/2 as well, with clients that begin with it because they know the server (RFC 9113, 3.3), such as a proxy in front
-// of it. Without this such a client gets the status 505. With TLS, `http.with_two` offers it.
+// For a server without TLS: HTTP/2 too, with clients that begin with it. Such a client knows the server (RFC 9113, 3.3), as a proxy in front of it
+// does, and gets the status 505 without this. With TLS, `http.with_two` offers it.
 fn http.with_known_two(l: http.Limits) -> http.Limits {
   let mk(line, headers, count, body, wait, total, known) = l;
   http.Limits.mk(line, headers, count, body, wait, total, true)
