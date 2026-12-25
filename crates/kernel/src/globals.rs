@@ -131,7 +131,7 @@ impl Before {
         let before = Before { around, ..self.clone() };
         self.busy.borrow_mut().extend(&places);
         let alone = crate::assume::alone(Globals { here: Rc::default(), before: Some(before) }, &decl);
-        self.busy.borrow_mut().retain(|p| !places.contains(p));
+        places.iter().for_each(|p| _ = self.busy.borrow_mut().remove(p));
         let table = alone.map(|g| Rc::unwrap_or_clone(g.here));
         let found: Option<Vec<_>> = table.map(|t| t.into_iter().filter_map(|(n, g)| Some((self.from.place(&n)?, g))).collect());
         if !found.as_ref().is_some_and(|f| f.iter().any(|(p, _)| *p == place)) {
@@ -145,7 +145,8 @@ impl Globals {
     /// Those of `from`, beside those that are here.
     pub fn after(&mut self, from: Rc<dyn Later>) {
         let read = (0..from.places()).map(|_| OnceCell::new()).collect();
-        let around = vec![std::mem::take(&mut self.here)];
+        // They stay here, too: what is asked for most is found at once.
+        let around = vec![self.here.clone()];
         self.before = Some(Before { around, from, read, busy: Rc::default() });
     }
 
@@ -198,7 +199,8 @@ impl Globals {
 
     /// All but those that are read when they are asked for.
     pub fn iter(&self) -> impl Iterator<Item = (&Name, &Global)> {
-        self.here.iter().chain(self.before.iter().flat_map(|b| b.around.iter().flat_map(|t| t.iter())))
+        let around = self.before.iter().flat_map(|b| b.around.iter().flat_map(|t| t.iter()));
+        self.here.iter().chain(around.filter(|(n, _)| !self.here.contains_key(&**n)))
     }
 }
 

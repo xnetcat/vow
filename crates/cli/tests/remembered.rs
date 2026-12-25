@@ -461,7 +461,7 @@ fn several_processes_at_once() {
 #[test]
 fn a_failure_removes_the_entry() {
     let dir = TempDir::new("remembered-store");
-    let store = Store::open(&dir.0).expect("a store");
+    let store = Store::open(&dir.path("cache")).expect("a store");
     let (key, other) = ([1; 32], [2; 32]);
     let passed = Passed { stdout: "a".into(), stderr: String::new(), cases: None };
     store.put(&key, &passed);

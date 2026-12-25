@@ -120,7 +120,8 @@ struct Stored {
 impl Globals {
     pub fn stored(&mut self, later: Rc<dyn Later>) {
         let seen = Rc::new(vec![OnceCell::new(); later.places()]);
-        self.stored = Some(Stored { known: vec![std::mem::take(&mut self.own)], later, seen, taking: Rc::default() });
+        // They stay in `own`, too: what is asked for most is found at once.
+        self.stored = Some(Stored { known: vec![self.own.clone()], later, seen, taking: Rc::default() });
     }
 
     /// The names in `later` of what was believed there without a proof.
@@ -180,7 +181,7 @@ impl Stored {
                 let around = Globals { own: Rc::default(), stored: Some(Stored { known, ..self.clone() }) };
                 self.taking.borrow_mut().extend(&places);
                 let taken = crate::assumed(around, &decl).map(|g| Rc::unwrap_or_clone(g.own));
-                self.taking.borrow_mut().retain(|p| !places.contains(p));
+                places.iter().for_each(|p| _ = self.taking.borrow_mut().remove(p));
                 for (name, g) in taken.unwrap_or_default() {
                     if let Some(cell) = self.later.place(&name).and_then(|p| self.seen.get(p)) {
                         // Never filled already, or with the same.

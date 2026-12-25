@@ -356,6 +356,27 @@ fn a_change_is_checked_and_what_depends_on_it() {
     of("a use", "main.vow", &main.replace("b.say(1)", "b.say(2)"), 1);
 }
 
+/// The last of a long chain of declarations is read with all that it stands on, each once and each while the next one waits.
+#[test]
+fn a_long_chain_is_read_in_less_time_than_it_is_checked() {
+    let dir = TempDir::new("units-chain");
+    let (cache, n) = (dir.path("cache"), 10_000);
+    let links: String = (1..n).map(|i| format!("type c.T{i}(A: Type) {{ mk(x: c.T{}(A)) }}\n", i - 1)).collect();
+    std::fs::write(dir.path("c.vow"), format!("type c.T0(A: Type) {{ mk(x: A) }}\n{links}")).expect("write");
+    let last = format!("c.T{}(i64)", n - 1);
+    let main = |name: &str| format!("import \"c.vow\";\nfn {name}(x: {last}) -> {last} {{ x }}\nproc main() -> i64 {{ 0 }}\n");
+    let run = |name: &str| {
+        std::fs::write(dir.path("main.vow"), main(name)).expect("write");
+        let start = std::time::Instant::now();
+        (counts(&dir.0, &cache).0, start.elapsed())
+    };
+    let (all, first) = run("same");
+    let (few, second) = run("other");
+    assert!(all > n && few < 5, "{all} and then {few}");
+    // It is a fifth of it. When each link looked at all before it, it was ten times as much.
+    assert!(second < 2 * first, "{first:?} to check all and {second:?} after a change");
+}
+
 /// A unit that is intact but for one declaration: what is wrong with it is noticed when it is read, and the run starts anew.
 #[test]
 fn a_declaration_that_is_damaged_is_noticed_when_it_is_read() {
