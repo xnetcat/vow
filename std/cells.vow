@@ -1,0 +1,818 @@
+// A field of character cells, as a terminal shows it: `std/vt.vow` keeps one for what is on the screen, and `std/tui.vow` draws one
+// and sends what is new in it. `import "std/cells.vow";`
+//
+//   let g = cells.put_text(cells.new(20, 3), 2, 1, "héllo 日本", cells.plain());
+//   print_line(cells.row_text(g, 1));              //   héllo 日本
+//
+// A character is what a reader takes for one (`std/unicode.vow`), and takes one cell or two. No cell ever holds a control character or a
+// byte that is no text: `cells.put_text` puts a sign in its place. So what is shown cannot move the cursor, change the title, or
+// answer for the user, wherever the text comes from.
+
+import "std/unicode.vow";
+import "std/vec.vow";
+
+// The largest field there is. A terminal can say that it has 65535 columns and rows.
+const cells.WIDEST: i64 = 2000;
+const cells.TALLEST: i64 = 1000;
+
+// ----- Looks -----
+
+// A colour is 0, that of the terminal; one of its 256 numbers; or red, green and blue. `marks` are added up.
+type cells.Look { look(ink: i64, paper: i64, marks: i64) } derive (eq, show)
+
+fn cells.plain() -> cells.Look { cells.Look.look(0, 0, 0) }
+fn cells.ink(colour: i64) -> cells.Look { cells.Look.look(colour, 0, 0) }
+
+// Colour `n` of the terminal, 0 to 255. The first 8 are black, red, green, yellow, blue, magenta, cyan and white, the next 8 the same bright.
+fn cells.number(n: i64) -> i64 { 16777216 + i64.and(n, 255) }
+fn cells.rgb(red: i64, green: i64, blue: i64) -> i64 {
+  33554432 + i64.shl(i64.and(red, 255), 16) + i64.shl(i64.and(green, 255), 8) + i64.and(blue, 255)
+}
+
+const cells.BOLD: i64 = 1;
+const cells.DIM: i64 = 2;
+const cells.SLANTED: i64 = 4;
+const cells.UNDERLINED: i64 = 8;
+const cells.BLINKING: i64 = 16;
+const cells.REVERSED: i64 = 32;
+const cells.HIDDEN: i64 = 64;
+const cells.STRUCK: i64 = 128;
+
+// ----- The field -----
+
+// For each cell, row by row: the character, the two colours, the marks. A character is its code point, -1 for the second half of the wide one
+// before it, or -2 - k for text `k` of `more`, when it has several code points.
+type cells.Grid : Own {
+  grid(
+    columns: i64, rows: i64, chars: vec.Vec(i64), paints: vec.Vec(i64), marks: vec.Vec(i64),
+    more: vec.Vec(Str)
+  ),
+} derive (free, clone)
+
+fn cells.get(ref v: vec.Vec(i64), i: i64) -> i64 { if 0 <= i && i < vec.len(v) { v[i] } else { 0 } }
+
+fn cells.set(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
+  if 0 <= i && i < vec.len(v) { vec.set(v, i, x) } else { v }
+}
+
+proc cells.filled(n: i64, x: i64) -> vec.Vec(i64) {
+  for i in 0..n with v: vec.Vec(i64) = vec.with_capacity(n) { vec.push(v, x) }
+}
+
+fn cells.between(low: i64, n: i64, high: i64) -> i64 { std.max(low, std.min(n, high)) }
+
+// An empty field. It has at least one cell and at most `WIDEST` by `TALLEST`.
+proc cells.new(columns: i64, rows: i64) -> cells.Grid {
+  let columns = cells.between(1, columns, cells.WIDEST);
+  let rows = cells.between(1, rows, cells.TALLEST);
+  let n = columns * rows;
+  cells.Grid.grid(
+    columns, rows, cells.filled(n, ' '), cells.filled(n, 0), cells.filled(n, 0), vec.new()
+  )
+}
+
+fn cells.inside(ref g: cells.Grid, x: i64, y: i64) -> Bool {
+  0 <= x && x < g.columns && 0 <= y && y < g.rows
+}
+
+// The number of the character in a cell, and of nothing outside of the field. For what it means see `cells.Grid`.
+fn cells.char(ref g: cells.Grid, x: i64, y: i64) -> i64 {
+  if cells.inside(g, x, y) { cells.get(g.chars, y * g.columns + x) } else { ' ' }
+}
+
+fn cells.look(ref g: cells.Grid, x: i64, y: i64) -> cells.Look {
+  if cells.inside(g, x, y) {
+    let i = y * g.columns + x;
+    let p = cells.get(g.paints, i);
+    cells.Look.look(i64.and(p, 4294967295), i64.shr_u(p, 32), cells.get(g.marks, i))
+  } else {
+    cells.plain()
+  }
+}
+
+// Adds the text of a cell to `out`: nothing for the second half of a wide character.
+fn cells.push_char(out: Str, ref g: cells.Grid, c: i64) -> Str {
+  if 0 <= c {
+    if c < 128 { Str.push(out, c) } else { text.push_char(out, c) }
+  } else {
+    let k = -2 - c;
+    if 0 <= k && k < vec.len(g.more) { Str.concat(out, g.more[k]) } else { out }
+  }
+}
+
+// What a reader sees in a cell.
+fn cells.text(ref g: cells.Grid, x: i64, y: i64) -> Str {
+  cells.push_char("", g, cells.char(g, x, y))
+}
+
+// ----- Writing -----
+
+// One cell, as it is.
+fn cells.raw(g: cells.Grid, i: i64, c: i64, paint: i64, marks: i64) -> cells.Grid {
+  g with {
+    chars = cells.set(g.chars, i, c),
+    paints = cells.set(g.paints, i, paint),
+    marks = cells.set(g.marks, i, marks),
+  }
+}
+
+fn cells.paint(l: cells.Look) -> i64 { i64.or(l.ink, i64.shl(l.paper, 32)) }
+
+// Puts the character `c`, which takes `width` cells, at a place inside. Half of a wide character that loses the other one becomes a space.
+fn cells.put(g: cells.Grid, x: i64, y: i64, c: i64, width: i64, l: cells.Look) -> cells.Grid {
+  if cells.inside(g, x, y) {
+    let i = y * g.columns + x;
+    let paint = cells.paint(l);
+    let wide = width == 2 && x + 1 < g.columns;
+    let last = if wide { i + 1 } else { i };
+    let g = if 0 < x && cells.get(g.chars, i) == -1 {
+      g with { chars = cells.set(g.chars, i - 1, ' ') }
+    } else {
+      g
+    };
+    let end = (y + 1) * g.columns;
+    let g = if last + 1 < end && cells.get(g.chars, last + 1) == -1 {
+      g with { chars = cells.set(g.chars, last + 1, ' ') }
+    } else {
+      g
+    };
+    let g = cells.raw(g, i, if width == 2 && !wide { ' ' } else { c }, paint, l.marks);
+    if wide { cells.raw(g, i + 1, -1, paint, l.marks) } else { g }
+  } else {
+    g
+  }
+}
+
+// The number for a character of several code points. The same one as the last before it has the same.
+proc cells.intern(g: cells.Grid, s: Str) -> cells.Grid {
+  let n = vec.len(g.more);
+  if 0 < n && Str.eq(g.more[n - 1], s) {
+    Str.drop(s);
+    g
+  } else {
+    g with { more = vec.push(g.more, s) }
+  }
+}
+
+// What is shown for a character that is none or that would do something: a control character has a picture of its own.
+fn cells.safe(c: i64) -> i64 {
+  if c in 32..127 {
+    c
+  } else if 0 <= c && c < 32 {
+    9216 + c
+  } else if c == 127 {
+    9249
+  } else if c < 160 {
+    65533
+  } else {
+    // Signs that turn the direction of the text around them: what is read would be something else than what is there.
+    if c in 8234..=8238 || c in 8294..=8297 || c == 8232 || c == 8233 { 65533 } else { c }
+  }
+}
+
+fn cells.is_safe(ref s: Str, i: i64, end: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let char(c, next) = unicode.at(s, i);
+    if cells.safe(c) == c { cells.is_safe(s, next, end) } else { false }
+  } else {
+    true
+  }
+}
+
+// The most bytes of one character. A letter can have thousands of accents.
+const cells.LONGEST: i64 = 64;
+
+// The character of `s` from `i` to `end` at `x`, if it lies from column `from` on and before column `to`. Of a wide one that does not, the
+// half that does is a space.
+proc cells.put_char(
+  g: cells.Grid, x: i64, y: i64, ref s: Str, i: i64, end: i64, width: i64, l: cells.Look, from: i64, to: i64
+) -> cells.Grid {
+  if width <= 0 || x + width <= from || to <= x || !(0 <= i && i < Str.len(s)) {
+    g
+  } else if x < from || to < x + width {
+    cells.put(g, if x < from { x + 1 } else { x }, y, ' ', 1, l)
+  } else {
+    let char(c, next) = unicode.at(s, i);
+    if end <= next {
+      cells.put(g, x, y, cells.safe(c), width, l)
+    } else if end - i <= cells.LONGEST && cells.is_safe(s, i, end) {
+      let g = cells.intern(g, text.slice(s, i, end));
+      let k = vec.len(g.more);
+      cells.put(g, x, y, -1 - k, width, l)
+    } else {
+      cells.put(g, x, y, cells.safe(c), width, l)
+    }
+  }
+}
+
+// How many cells the character of `s` from `i` to `end` takes here: those of the text, and one for the sign in place of what is no text.
+fn cells.width(ref s: Str, i: i64, end: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    if cells.safe(c) == c { unicode.cluster_columns(s, i, end, 0) } else { 1 }
+  } else {
+    0
+  }
+}
+
+// Writes `s` from column `x` of row `y` on, as far as it lies from column `from` on and before column `to`.
+proc cells.put_text_in(
+  g: cells.Grid, x: i64, y: i64, ref s: Str, l: cells.Look, from: i64, to: i64
+) -> cells.Grid {
+  if 0 <= y && y < g.rows {
+    let to = std.min(to, g.columns);
+    let from = std.max(from, 0);
+    loop (g: cells.Grid = g, i: i64 = 0, x: i64 = x) -> cells.Grid where 0 <= i {
+      if i < Str.len(s) && x < to {
+        let b = s[i];
+        // Most characters are letters with nothing behind them that belongs to them.
+        if b in 32..127 && (Str.len(s) <= i + 1 || text.byte_at(s, i + 1) < 128) {
+          let g = if from <= x { cells.put(g, x, y, b, 1, l) } else { g };
+          continue(g, i + 1, x + 1)
+        } else {
+          let end = unicode.cluster_end(s, i);
+          if i < end {
+            let width = cells.width(s, i, end);
+            let g = cells.put_char(g, x, y, s, i, end, width, l, from, to);
+            continue(g, end, x + width)
+          } else {
+            break(g)
+          }
+        }
+      } else {
+        break(g)
+      }
+    }
+  } else {
+    g
+  }
+}
+
+proc cells.put_text(g: cells.Grid, x: i64, y: i64, ref s: Str, l: cells.Look) -> cells.Grid {
+  cells.put_text_in(g, x, y, s, l, 0, cells.WIDEST)
+}
+
+// `width` by `height` cells with the character `c` in them, which takes one.
+proc cells.fill(
+  g: cells.Grid, x: i64, y: i64, width: i64, height: i64, c: i64, l: cells.Look
+) -> cells.Grid {
+  let left = std.max(x, 0);
+  let right = std.min(x + width, g.columns);
+  let bottom = std.min(y + height, g.rows);
+  loop (g: cells.Grid = g, x: i64 = left, y: i64 = std.max(y, 0)) -> cells.Grid {
+    if y < bottom && left < right {
+      if x < right {
+        continue(cells.put(g, x, y, c, 1, l), x + 1, y)
+      } else {
+        continue(g, left, y + 1)
+      }
+    } else {
+      break(g)
+    }
+  }
+}
+
+// Changes only the look: a colour that is negative stays, and `marks` are added.
+proc cells.shade(
+  g: cells.Grid, x: i64, y: i64, width: i64, height: i64, ink: i64, paper: i64, marks: i64
+) -> cells.Grid {
+  let left = std.max(x, 0);
+  let right = std.min(x + width, g.columns);
+  let bottom = std.min(y + height, g.rows);
+  loop (g: cells.Grid = g, x: i64 = left, y: i64 = std.max(y, 0)) -> cells.Grid {
+    if y < bottom && left < right {
+      if x < right {
+        let i = y * g.columns + x;
+        let look(ink0, paper0, marks0) = cells.look(g, x, y);
+        let paint = cells.paint(
+          cells.Look.look(
+            if ink < 0 { ink0 } else { ink }, if paper < 0 { paper0 } else { paper }, 0
+          )
+        );
+        let c = cells.get(g.chars, i);
+        continue(cells.raw(g, i, c, paint, i64.or(marks0, marks)), x + 1, y)
+      } else {
+        continue(g, left, y + 1)
+      }
+    } else {
+      break(g)
+    }
+  }
+}
+
+// ----- Moving -----
+
+// Cell `i` becomes what cell `j` is.
+fn cells.copy(g: cells.Grid, i: i64, j: i64) -> cells.Grid {
+  let c = cells.get(g.chars, j);
+  let p = cells.get(g.paints, j);
+  let m = cells.get(g.marks, j);
+  cells.raw(g, i, c, p, m)
+}
+
+// Moves the rows from `top` up to `bottom` up by `n`, or down by `-n`. The rows that come in are empty.
+proc cells.scroll(g: cells.Grid, top: i64, bottom: i64, n: i64, l: cells.Look) -> cells.Grid {
+  let top = std.max(top, 0);
+  let bottom = std.min(bottom, g.rows);
+  let width = g.columns;
+  let rows = bottom - top;
+  if rows <= 0 || n == 0 {
+    g
+  } else if n < rows && 0 - rows < n {
+    let keep = (rows - std.abs(n)) * width;
+    let first = top * width;
+    let g = if 0 < n {
+      for k in 0..keep with g: cells.Grid = g { cells.copy(g, first + k, first + k + n * width) }
+    } else {
+      let end = bottom * width - 1;
+      for k in 0..keep with g: cells.Grid = g { cells.copy(g, end - k, end - k + n * width) }
+    };
+    if 0 < n {
+      cells.fill(g, 0, bottom - n, width, n, ' ', l)
+    } else {
+      cells.fill(g, 0, top, width, 0 - n, ' ', l)
+    }
+  } else {
+    cells.fill(g, 0, top, width, rows, ' ', l)
+  }
+}
+
+// Both halves of a wide character whose second half is at `x` become spaces.
+fn cells.uncut(g: cells.Grid, x: i64, y: i64) -> cells.Grid {
+  if 0 < x && cells.inside(g, x, y) {
+    let i = y * g.columns + x;
+    if cells.get(g.chars, i) == -1 {
+      g with { chars = cells.set(cells.set(g.chars, i, ' '), i - 1, ' ') }
+    } else {
+      g
+    }
+  } else {
+    g
+  }
+}
+
+// Moves what is in row `y` from column `x` on to the right by `n`, or to the left by `-n` over what is there.
+proc cells.shift(g: cells.Grid, x: i64, y: i64, n: i64, l: cells.Look) -> cells.Grid {
+  if !cells.inside(g, x, y) {
+    g
+  } else {
+    let left = g.columns - x;
+    let n = cells.between(0 - left, n, left);
+    let at = y * g.columns + x;
+    let keep = left - std.abs(n);
+    // What is cut in two: the wide character at `x`, and the one at the place where the piece that goes ends.
+    let g = cells.uncut(cells.uncut(g, x, y), if 0 < n { g.columns - n } else { x - n }, y);
+    let g = if 0 < n {
+      let end = at + left - 1;
+      for k in 0..keep with g: cells.Grid = g { cells.copy(g, end - k, end - k - n) }
+    } else {
+      for k in 0..keep with g: cells.Grid = g { cells.copy(g, at + k, at + k - n) }
+    };
+    if 0 < n {
+      cells.fill(g, x, y, n, 1, ' ', l)
+    } else {
+      cells.fill(g, g.columns + n, y, 0 - n, 1, ' ', l)
+    }
+  }
+}
+
+// The same field with another size. The left top corner stays where it is, `up` rows are cut off above.
+proc cells.resized(g: cells.Grid, columns: i64, rows: i64, up: i64, l: cells.Look) -> cells.Grid {
+  let r = cells.new(columns, rows);
+  let columns = r.columns;
+  let rows = r.rows;
+  let paint = cells.paint(l);
+  let r = loop (r: cells.Grid = r, x: i64 = 0, y: i64 = 0) -> cells.Grid {
+    if y < rows {
+      if x < columns {
+        let i = y * columns + x;
+        let j = (y + up) * g.columns + x;
+        let r = if cells.inside(g, x, y + up) {
+          let c = cells.get(g.chars, j);
+          // The first half of a wide character that loses the second one.
+          let whole = x + 1 < columns || !(x + 1 < g.columns && cells.get(g.chars, j + 1) == -1);
+          cells.raw(r, i, if whole { c } else { ' ' }, cells.get(g.paints, j), cells.get(g.marks, j))
+        } else {
+          cells.raw(r, i, ' ', paint, l.marks)
+        };
+        continue(r, x + 1, y)
+      } else {
+        continue(r, 0, y + 1)
+      }
+    } else {
+      break(r)
+    }
+  };
+  let grid(c0, r0, chars, paints, marks, more) = g;
+  vec.drop(chars);
+  vec.drop(paints);
+  vec.drop(marks);
+  r with { more = { vec.free_all(r.more, Str.drop); more } }
+}
+
+// Forgets the texts that no cell has any more.
+proc cells.tidy(g: cells.Grid) -> cells.Grid {
+  let grid(columns, rows, chars, paints, marks, more) = g;
+  let n = vec.len(chars);
+  let g = loop (chars: vec.Vec(i64) = chars, kept: vec.Vec(Str) = vec.new(), i: i64 = 0) -> cells.Grid {
+    if i < n {
+      let k = -2 - cells.get(chars, i);
+      if 0 <= k && k < vec.len(more) {
+        let kept = vec.push(kept, Str.clone(more[k]));
+        let c = -1 - vec.len(kept);
+        continue(cells.set(chars, i, c), kept, i + 1)
+      } else {
+        continue(chars, kept, i + 1)
+      }
+    } else {
+      break(cells.Grid.grid(columns, rows, chars, vec.new(), vec.new(), kept))
+    }
+  };
+  vec.free_all(more, Str.drop);
+  g with { paints = { vec.drop(g.paints); paints }, marks = { vec.drop(g.marks); marks } }
+}
+
+// ----- Orders for a terminal, and its answers -----
+
+// Where the sequence that begins with the escape character at `i` ends. `more`: not here. `broken`: at `end` is something that cannot be in one.
+type cells.Sequence { more, whole(end: i64), broken(end: i64) } derive (eq, show)
+
+fn cells.control_end(ref s: Str, i: i64) -> cells.Sequence where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if b in 32..64 {
+      cells.control_end(s, i + 1)
+    } else if b in 64..127 {
+      cells.Sequence.whole(i + 1)
+    } else {
+      cells.Sequence.broken(i)
+    }
+  } else {
+    cells.Sequence.more
+  }
+}
+
+fn cells.string_end(ref s: Str, i: i64) -> cells.Sequence where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if b == 7 {
+      cells.Sequence.whole(i + 1)
+    } else if b == 24 || b == 26 {
+      cells.Sequence.broken(i + 1)
+    } else if b == 27 {
+      if i + 1 < Str.len(s) {
+        if text.byte_at(s, i + 1) == '\\' { cells.Sequence.whole(i + 2) } else { cells.Sequence.broken(i) }
+      } else {
+        cells.Sequence.more
+      }
+    } else {
+      cells.string_end(s, i + 1)
+    }
+  } else {
+    cells.Sequence.more
+  }
+}
+
+// From `from` on is known to be nothing that ends it: whoever asks again after more has come goes on there.
+fn cells.sequence(ref s: Str, i: i64, from: i64) -> cells.Sequence {
+  if 0 <= i && i < Str.len(s) - 1 {
+    let b = text.byte_at(s, i + 1);
+    let at = std.max(i + 2, from);
+    if b == '[' {
+      cells.control_end(s, i + 2)
+    } else if b == ']' || b == 'P' || b == 'X' || b == '^' || b == '_' {
+      cells.string_end(s, at)
+    } else if b == 'O' || b in 32..48 {
+      if i + 2 < Str.len(s) {
+        let c = text.byte_at(s, i + 2);
+        if c in 32..127 { cells.Sequence.whole(i + 3) } else { cells.Sequence.broken(i + 2) }
+      } else {
+        cells.Sequence.more
+      }
+    } else if b in 48..127 {
+      cells.Sequence.whole(i + 2)
+    } else {
+      cells.Sequence.broken(i + 1)
+    }
+  } else {
+    cells.Sequence.more
+  }
+}
+
+// Whether the bytes from `i` on, at the end of `b`, are the beginning of a character.
+fn cells.is_begun(ref b: Str, i: i64) -> Bool {
+  let n = Str.len(b) - i;
+  let a = text.byte_at(b, i);
+  let tail = fn(k: i64) => n <= k || i64.and(text.byte_at(b, i + k), 192) == 128;
+  n < 4 && ((a in 194..224 && n < 2) || (a in 224..240 && n < 3 && tail(1)) || (a in 240..245 && tail(1) && tail(2)))
+}
+
+// The number at `i`. One that is very large is 99999.
+fn cells.digits(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let b = s[i];
+    if b in '0'..='9' { cells.digits(s, i + 1, end, std.min(99999, n * 10 + b - '0')) } else { n }
+  } else {
+    n
+  }
+}
+
+// Number `k`, from 0 on, of those in `s` from `i` up to `end`, with `;` between them. `other` when it is not there. `part` 1 is what follows
+// after a `:`, as in `5:2`.
+fn cells.param(ref s: Str, i: i64, end: i64, k: i64, part: i64, other: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let b = s[i];
+    if b == ';' {
+      if k <= 0 { other } else { cells.param(s, i + 1, end, k - 1, part, other) }
+    } else if 0 < k {
+      cells.param(s, i + 1, end, k, part, other)
+    } else if b == ':' {
+      if part <= 0 { other } else { cells.param(s, i + 1, end, k, part - 1, other) }
+    } else if 0 < part || !(b in '0'..='9') {
+      cells.param(s, i + 1, end, k, part, other)
+    } else {
+      cells.digits(s, i, end, 0)
+    }
+  } else {
+    other
+  }
+}
+
+// ----- Reading -----
+
+// The text of row `y` from column `from` up to `to`, without the spaces at the end.
+proc cells.piece(ref g: cells.Grid, y: i64, from: i64, to: i64) -> Str {
+  let to = std.min(to, g.columns);
+  loop (x: i64 = std.max(from, 0), s: Str = "", end: i64 = 0) -> Str {
+    if x < to {
+      let c = cells.char(g, x, y);
+      let s = cells.push_char(s, g, c);
+      let end = if c == ' ' { end } else { Str.len(s) };
+      continue(x + 1, s, end)
+    } else {
+      let r = text.slice(s, 0, end);
+      Str.drop(s);
+      break(r)
+    }
+  }
+}
+
+proc cells.row_text(ref g: cells.Grid, y: i64) -> Str { cells.piece(g, y, 0, g.columns) }
+
+// All rows, each with a line end, without the empty ones below the last.
+proc cells.show(ref g: cells.Grid) -> Str {
+  loop (y: i64 = 0, s: Str = "", end: i64 = 0) -> Str {
+    if y < g.rows {
+      let row = cells.row_text(g, y);
+      let empty = Str.len(row) == 0;
+      let s = std.push_newline(std.append(s, row));
+      let end = if empty { end } else { Str.len(s) };
+      continue(y + 1, s, end)
+    } else {
+      let r = text.slice(s, 0, end);
+      Str.drop(s);
+      break(r)
+    }
+  }
+}
+
+type cells.Place { none, at(x: i64, y: i64) } derive (eq, show)
+
+// Where `what` begins, reading row by row. It has to be on one row.
+proc cells.find(ref g: cells.Grid, ref what: Str) -> cells.Place {
+  loop (y: i64 = 0) -> cells.Place {
+    if y < g.rows {
+      let row = cells.row_text(g, y);
+      let at = text.find(row, what, 0);
+      match at {
+        none => { Str.drop(row); continue(y + 1) }
+        some(i) => {
+          let before = text.slice(row, 0, i);
+          Str.drop(row);
+          let x = unicode.width(before);
+          Str.drop(before);
+          break(cells.Place.at(x, y))
+        },
+      }
+    } else {
+      break(cells.Place.none)
+    }
+  }
+}
+
+// ----- What a terminal has to be told -----
+
+// How many colours it has.
+type cells.Colours { none, few, many, all } derive (eq, show)
+
+fn cells.part(colour: i64, at: i64) -> i64 { i64.and(i64.shr_u(colour, at), 255) }
+
+// The square of the distance of two colours, green weighing most.
+fn cells.distance(a: i64, b: i64) -> i64 {
+  let r = cells.part(a, 16) - cells.part(b, 16);
+  let g = cells.part(a, 8) - cells.part(b, 8);
+  let z = cells.part(a, 0) - cells.part(b, 0);
+  3 * r * r + 6 * g * g + z * z
+}
+
+// The first 16 colours, as most terminals have them.
+const cells.SIXTEEN: vec.Table(i64, 16) = [
+  0, 13434880, 52480, 13487360, 238, 13435085, 52685, 15066597, 8355711, 16711680, 65280, 16776960,
+  6052095, 16711935, 65535, 16777215
+];
+
+fn cells.nearest(colour: i64, i: i64, best: i64, least: i64) -> i64 where 0 <= i decreases 16 - i {
+  if i < 16 {
+    let d = cells.distance(colour, cells.SIXTEEN[i]);
+    if d < least { cells.nearest(colour, i + 1, i, d) } else { cells.nearest(colour, i + 1, best, least) }
+  } else {
+    best
+  }
+}
+
+// The step of the cube of 6 by 6 by 6 colours: 0, 95, 135, 175, 215, 255.
+fn cells.step(x: i64) -> i64 { if x < 48 { 0 } else if x < 115 { 1 } else { i64.div(x - 35, 40) } }
+fn cells.level(k: i64) -> i64 { if k == 0 { 0 } else { 55 + 40 * k } }
+
+// The nearest of the colours 16 to 255.
+fn cells.in_cube(colour: i64) -> i64 {
+  let r = cells.step(cells.part(colour, 16));
+  let g = cells.step(cells.part(colour, 8));
+  let b = cells.step(cells.part(colour, 0));
+  let cube = i64.shl(cells.level(r), 16) + i64.shl(cells.level(g), 8) + cells.level(b);
+  let light = i64.div(cells.part(colour, 16) + cells.part(colour, 8) + cells.part(colour, 0), 3);
+  let k = std.max(0, std.min(23, i64.div(light - 3, 10)));
+  let grey = (8 + 10 * k) * 65793;
+  if cells.distance(colour, grey) < cells.distance(colour, cube) {
+    232 + k
+  } else {
+    16 + 36 * r + 6 * g + b
+  }
+}
+
+// The number of a colour of the terminal among its 16 first.
+fn cells.of_many(n: i64) -> i64 {
+  if n < 16 {
+    n
+  } else {
+    let c = if n < 232 {
+      let k = n - 16;
+      i64.shl(cells.level(i64.div(k, 36)), 16)
+        + i64.shl(cells.level(i64.rem(i64.div(k, 6), 6)), 8) + cells.level(i64.rem(k, 6))
+    } else {
+      (8 + 10 * (n - 232)) * 65793
+    };
+    cells.nearest(c, 0, 0, 1000000000)
+  }
+}
+
+// Adds `;` and the numbers for a colour. `base`: 30 for the ink and 40 for the paper.
+fn cells.push_colour(out: Str, colour: i64, base: i64, have: cells.Colours) -> Str {
+  let kind = i64.shr_u(colour, 24);
+  let n = i64.and(colour, 16777215);
+  let few = fn(out: Str, n: i64) => std.push_i64(
+    Str.push(out, ';'), if n < 8 { base + n } else { base + 52 + n }
+  );
+  if colour == 0 {
+    out
+  } else {
+    match have {
+      none => out,
+      few => few(out, if kind == 1 { cells.of_many(n) } else { cells.nearest(n, 0, 0, 1000000000) }),
+      many => if kind == 1 && n < 16 {
+        few(out, n)
+      } else {
+        let out = Str.concat(std.push_i64(Str.push(out, ';'), base + 8), ";5;");
+        std.push_i64(out, if kind == 1 { n } else { cells.in_cube(n) })
+      },
+      all => if kind == 1 && n < 16 {
+        few(out, n)
+      } else if kind == 1 {
+        std.push_i64(Str.concat(std.push_i64(Str.push(out, ';'), base + 8), ";5;"), n)
+      } else {
+        let out = Str.concat(std.push_i64(Str.push(out, ';'), base + 8), ";2;");
+        let out = Str.push(std.push_i64(out, cells.part(n, 16)), ';');
+        let out = Str.push(std.push_i64(out, cells.part(n, 8)), ';');
+        std.push_i64(out, cells.part(n, 0))
+      },
+    }
+  }
+}
+
+// Has what is written from now on look like this, and like nothing before.
+fn cells.push_look(out: Str, l: cells.Look, have: cells.Colours) -> Str {
+  let add = fn(out: Str, mark: i64, ref code: Str) => if i64.and(l.marks, mark) == 0 { out } else {
+    Str.concat(out, code)
+  };
+  let out = Str.concat(out, "\x1b[0");
+  let out = add(add(add(add(out, 1, ";1"), 2, ";2"), 4, ";3"), 8, ";4");
+  let out = add(add(add(add(out, 16, ";5"), 32, ";7"), 64, ";8"), 128, ";9");
+  let out = cells.push_colour(out, l.ink, 30, have);
+  Str.push(cells.push_colour(out, l.paper, 40, have), 'm')
+}
+
+// Moves the cursor. Rows and columns count from 0 here, and from 1 there.
+fn cells.push_move(out: Str, x: i64, y: i64) -> Str {
+  let out = std.push_i64(Str.concat(out, "\x1b["), y + 1);
+  Str.push(std.push_i64(Str.push(out, ';'), x + 1), 'H')
+}
+
+fn cells.same_text(ref a: cells.Grid, c: i64, ref b: cells.Grid, d: i64) -> Bool {
+  if c < -1 && d < -1 {
+    let j = -2 - c;
+    let k = -2 - d;
+    if 0 <= j && j < vec.len(a.more) && 0 <= k && k < vec.len(b.more) {
+      Str.eq(a.more[j], b.more[k])
+    } else {
+      false
+    }
+  } else {
+    c == d
+  }
+}
+
+// Whether cell `i` is the same in two fields of the same size.
+fn cells.same(ref a: cells.Grid, ref b: cells.Grid, i: i64) -> Bool {
+  cells.get(a.paints, i) == cells.get(b.paints, i) && cells.get(a.marks, i) == cells.get(b.marks, i)
+    && cells.same_text(a, cells.get(a.chars, i), b, cells.get(b.chars, i))
+}
+
+// The end of what is not empty in row `y`: behind it are only spaces that look plain.
+proc cells.end_of_row(ref g: cells.Grid, y: i64) -> i64 {
+  let at = y * g.columns;
+  loop (x: i64 = g.columns) -> i64 {
+    if 0 < x {
+      let i = at + x - 1;
+      let blank = cells.get(g.chars, i) == ' ' && cells.get(g.paints, i) == 0
+        && cells.get(g.marks, i) == 0;
+      if blank { continue(x - 1) } else { break(x) }
+    } else {
+      break(0)
+    }
+  }
+}
+
+// What is written so far, where the cursor is then (-1: not known), and how it writes (-1: not known).
+type cells.Pen : Own { pen(out: Str, x: i64, y: i64, paint: i64, marks: i64) }
+
+// What to write to a terminal that shows `old` so that it shows `new`. When the sizes differ, or `whole`, everything is written. The
+// cursor is anywhere afterwards. Lines must not break by themselves (`\x1b[?7l`).
+proc cells.changes(
+  ref old: cells.Grid, ref new: cells.Grid, whole: Bool, have: cells.Colours
+) -> Str {
+  let columns = new.columns;
+  let whole = whole || old.columns != columns || old.rows != new.rows;
+  let start = if whole { Str.clone("\x1b[0m\x1b[2J") } else { "" };
+  let pen = cells.Pen.pen(start, -1, -1, if whole { 0 } else { -1 }, if whole { 0 } else { -1 });
+  let pen = loop (pen: cells.Pen = pen, y: i64 = 0) -> cells.Pen {
+    if y < new.rows {
+      let row = y * columns;
+      let end = cells.end_of_row(new, y);
+      let there = if whole { 0 } else { cells.end_of_row(old, y) };
+      let pen = loop (pen: cells.Pen = pen, x: i64 = 0) -> cells.Pen {
+        if x < end {
+          let i = row + x;
+          let c = cells.get(new.chars, i);
+          let half = x + 1 < columns && cells.get(new.chars, i + 1) == -1;
+          let same = if whole {
+            c == ' ' && cells.get(new.paints, i) == 0 && cells.get(new.marks, i) == 0
+          } else {
+            cells.same(old, new, i) && (!half || cells.same(old, new, i + 1))
+          };
+          if same || c == -1 {
+            continue(pen, x + 1)
+          } else {
+            let pen(out, px, py, paint, marks) = pen;
+            // A few letters that stay are shorter than an order to go past them.
+            let out = if px == x && py == y { out } else { cells.push_move(out, x, y) };
+            let p = cells.get(new.paints, i);
+            let m = cells.get(new.marks, i);
+            let out = if p == paint && m == marks { out } else {
+              cells.push_look(out, cells.look(new, x, y), have)
+            };
+            let out = cells.push_char(out, new, c);
+            // Terminals do not agree about how wide pictures are: the next one says where it is.
+            let known = c in 32..11904 && !half;
+            continue(cells.Pen.pen(out, if known { x + 1 } else { -1 }, y, p, m), x + 1)
+          }
+        } else {
+          break(pen)
+        }
+      };
+      let pen = if end < there {
+        let pen(out, px, py, paint, marks) = pen;
+        let out = if px == end && py == y { out } else { cells.push_move(out, end, y) };
+        let out = if paint == 0 && marks == 0 { out } else { Str.concat(out, "\x1b[0m") };
+        cells.Pen.pen(Str.concat(out, "\x1b[K"), end, y, 0, 0)
+      } else {
+        pen
+      };
+      continue(pen, y + 1)
+    } else {
+      break(pen)
+    }
+  };
+  let pen(out, x, y, paint, marks) = pen;
+  if paint <= 0 && marks <= 0 { out } else { Str.concat(out, "\x1b[0m") }
+}

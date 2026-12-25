@@ -1,0 +1,186 @@
+// Programs behind a terminal of their own: what `ssh`, terminals and recorders do, and tests of programs that draw in one.
+// `import "std/pty.vow";`
+//
+//   match pty.start(process.command("htop"), 80, 24) {
+//     ok(p) => {
+//       let p = pty.wait_text(p, "Tasks", 2000000000);     // until this is to be seen, for two seconds
+//       pty.press(p, "q");
+//       print_line(pty.finish(p, 2000000000))              // exited(0)
+//     }
+//     error(code) => ..
+//   }
+//
+// What the program writes goes into a `vt.Screen`, `p.screen`, which also answers what programs ask a terminal. For the bytes themselves use
+// `pty.open`. Works in native programs on Linux and macOS; elsewhere it is the error `io.unsupported()`.
+
+import "std/process.vow";
+import "std/task.vow";
+import "std/term.vow";
+import "std/time.vow";
+import "std/vt.vow";
+
+// A new terminal: the end that a program behind it gets, and the terminal itself. Safe: it writes the eight bytes of `b`, and both handles are new.
+builtin proc pty.open_once(b: Bytes(8)) -> process.Ends;
+
+// `outside` is where a terminal has its window: what is written there is typed, and what is read is to be shown.
+type pty.Pair : Own { ok(outside: io.Handle, inside: io.Handle), error(code: i64) }
+
+proc pty.open(columns: i64, rows: i64) -> pty.Pair {
+  match pty.open_once(Bytes.new(8, 0)) {
+    error(b, code) => { Bytes.drop(b); pty.Pair.error(code) }
+    ok(b, outside, inside) => {
+      Bytes.drop(b);
+      term.resize(outside, columns, rows);
+      pty.Pair.ok(outside, inside)
+    },
+  }
+}
+
+type pty.Pty : Own {
+  pty(outside: io.Handle, child: process.Child, screen: vt.Screen, over: Bool),
+}
+
+type pty.Started : Own { ok(p: pty.Pty), error(code: i64) }
+
+// Starts the program with a terminal of this size, in a session of its own. Its three streams are that terminal, and `TERM` is `xterm-256color`
+// unless the command says another one after this.
+proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
+  match pty.open(columns, rows) {
+    error(code) => { process.free(c); pty.Started.error(code) }
+    ok(outside, inside) => {
+      let own = !process.is_set(c.settings, 0, "TERM=");
+      let c = if own { process.env(c, "TERM", "xterm-256color") } else { c };
+      match process.share(inside) {
+        error(code) => {
+          io.close(outside);
+          io.close(inside);
+          process.free(c);
+          pty.Started.error(code)
+        },
+        ok(second) => {
+          let c = process.input(c, process.Stream.file(inside));
+          let c = process.output_to(c, process.Stream.file(second));
+          // A session, whose terminal is the input.
+          let c = process.with_how(process.errors_to(c, process.Stream.with_output), 5);
+          match process.start(c) {
+            error(code) => { io.close(outside); pty.Started.error(code) }
+            ok(child) => pty.Started.ok(pty.Pty.pty(outside, child, vt.new(columns, rows), false)),
+          }
+        },
+      }
+    },
+  }
+}
+
+// Types `s`: as if it came from the keyboard.
+proc pty.write(ref p: pty.Pty, ref s: Str) -> io.Done { io.write_all(p.outside, s) }
+
+// Presses a key by its name, such as `a`, `Enter` or `Ctrl+c`.
+proc pty.press(ref p: pty.Pty, ref name: Str) -> io.Done {
+  let s = vt.key(p.screen, name);
+  let r = pty.write(p, s);
+  Str.drop(s);
+  r
+}
+
+// Presses the left button of the mouse over a cell, and lets it go.
+proc pty.click(ref p: pty.Pty, x: i64, y: i64) -> io.Done {
+  let down = vt.mouse(p.screen, 0, true, x, y);
+  let s = std.append(down, vt.mouse(p.screen, 0, false, x, y));
+  let r = pty.write(p, s);
+  Str.drop(s);
+  r
+}
+
+proc pty.paste(ref p: pty.Pty, ref what: Str) -> io.Done {
+  let s = vt.paste(p.screen, what);
+  let r = pty.write(p, s);
+  Str.drop(s);
+  r
+}
+
+// Sends what the screen says about what it was asked.
+proc pty.answer(p: pty.Pty) -> pty.Pty {
+  let pty(outside, child, screen, over) = p;
+  let answers(screen, s) = vt.answers(screen);
+  if Str.len(s) != 0 { io.write_all(outside, s); }
+  Str.drop(s);
+  pty.Pty.pty(outside, child, screen, over)
+}
+
+// Gives the window another size, and tells the program.
+proc pty.resize(p: pty.Pty, columns: i64, rows: i64) -> pty.Pty {
+  term.resize(p.outside, columns, rows);
+  pty.answer(p with { screen = vt.resize(p.screen, columns, rows) })
+}
+
+// Takes what the program has written, and waits for it at most `ns` nanoseconds. `p.over`: it has ended, or closed the terminal.
+proc pty.step(p: pty.Pty, ns: i64) -> pty.Pty {
+  if p.over {
+    p
+  } else {
+    let s = task.new();
+    let ready = task.ready(s, p.outside, false, std.max(1, ns));
+    task.drop(s);
+    match ready {
+      error(code) => if code == io.timed_out() { p } else { p with { over = true } },
+      ok => match io.read_text_once(p.outside, "", 65536) {
+        ok(bytes, count) => {
+          let p = p with { screen = vt.feed(p.screen, bytes), over = count == 0 };
+          Str.drop(bytes);
+          pty.answer(p)
+        },
+        error(bytes, code) => {
+          Str.drop(bytes);
+          // On Linux the end is an error: nobody has the terminal open.
+          if code == io.interrupted() { p } else { p with { over = true } }
+        },
+      },
+    }
+  }
+}
+
+// Takes what comes until `what` is to be seen on one row, or `ns` nanoseconds are over, or the program has ended. `vt.has(p.screen, what)` says whether it is.
+proc pty.wait_text(p: pty.Pty, ref what: Str, ns: i64) -> pty.Pty {
+  let end = task.in_ns(ns);
+  loop (p: pty.Pty = p) -> pty.Pty {
+    let left = end - time.monotonic();
+    if vt.has(p.screen, what) || p.over || left <= 0 { break(p) } else { continue(pty.step(p, left)) }
+  }
+}
+
+// Takes what comes until nothing has come for `quiet` nanoseconds, for at most 100 times that.
+proc pty.settle(p: pty.Pty, quiet: i64) -> pty.Pty {
+  loop (p: pty.Pty = p, n: i64 = 0) -> pty.Pty {
+    let s = task.new();
+    let ready = task.ready(s, p.outside, false, std.max(1, quiet));
+    task.drop(s);
+    match ready {
+      error(code) => break(p),
+      ok => if p.over || 100 <= n { break(p) } else { continue(pty.step(p, quiet), n + 1) },
+    }
+  }
+}
+
+// Waits until the program has ended by itself, and takes what it still writes; ends it after `ns` nanoseconds.
+proc pty.finish(p: pty.Pty, ns: i64) -> process.End {
+  let end = task.in_ns(ns);
+  let p = loop (p: pty.Pty = p) -> pty.Pty {
+    let left = end - time.monotonic();
+    if p.over || left <= 0 { break(p) } else { continue(pty.step(p, left)) }
+  };
+  let pty(outside, child, screen, over) = p;
+  vt.Screen.free(screen);
+  let s = task.new_for(std.max(1, end - time.monotonic()));
+  let r = process.wait_until(child, s);
+  task.drop(s);
+  let r = match r {
+    ended(end) => end,
+    running(child) => {
+      process.signal_group(child, process.kill());
+      process.stop(child, 1)
+    },
+  };
+  io.close(outside);
+  r
+}

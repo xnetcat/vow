@@ -1,0 +1,762 @@
+// A terminal: its size and colours, the keys and the mouse as they are used, and a screen of one's own. `import "std/term.vow";`
+//
+//   match term.open(term.SCREEN + term.MOUSE) {
+//     ok(t) => match term.next(t, -1) { event(t, e) => .., quiet(t) => .., over(t) => .. }
+//     error(code) => ..                                   // `term.not_terminal()`: nobody is there
+//   }
+//
+// While it is open every key comes at once, and none ends the program: `Ctrl+c` is a key like others. `term.close` makes the terminal
+// what it was. So does the end of the program, whatever it is: `process.exit`, an access outside of the memory, a full stack, a signal, and `kill -9`,
+// since a small process of its own waits for it. If the size changes, that is an event, too.
+//
+// Text that comes from elsewhere does not belong on a terminal as it is: what is in it could be orders. `term.clean` makes them signs, and
+// `std/cells.vow` and `std/tui.vow` do that by themselves. Works in native programs; elsewhere opening is an error.
+
+import "std/cells.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/process.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+// ----- Trusted operations -----
+
+// The size of a terminal, a `struct winsize`: read with 0 for `set`, else set. Safe: it reads and writes these eight bytes.
+builtin proc term.screen_once(ref h: io.Handle, b: Bytes(8), set: i64) -> io.Filled(8);
+
+// Changes how the terminal `h` reads until `term.release_once` or the end of the program, and has the first `len` bytes of `undo` written to `to` then:
+// `vow_ir::SysOp::Hold`. Safe: it reads these bytes. `EBUSY` when a terminal is held already.
+builtin proc term.hold_once(
+  ref h: io.Handle, mode: i64, ref undo: Str, len: i64, ref to: io.Handle
+) -> io.Done
+  where 0 <= len, len <= Str.len(undo);
+
+// The end of that. Safe: it touches no memory of the program.
+builtin proc term.release_once() -> io.Done;
+
+// ----- What it is -----
+
+type term.Size { size(columns: i64, rows: i64), unknown } derive (eq, show)
+
+// The size of the terminal behind `h`; `unknown` when there is none, or when it does not know.
+proc term.size_of(ref h: io.Handle) -> term.Size {
+  match term.screen_once(h, Bytes.new(8, 0), 0) {
+    error(b, code) => { Bytes.drop(b); term.Size.unknown }
+    ok(b) => {
+      let rows = b[0] + 256 * b[1];
+      let columns = b[2] + 256 * b[3];
+      Bytes.drop(b);
+      if rows == 0 || columns == 0 { term.Size.unknown } else { term.Size.size(columns, rows) }
+    },
+  }
+}
+
+// Gives the terminal behind `h` another size. The programs in it are told.
+proc term.resize(ref h: io.Handle, columns: i64, rows: i64) -> io.Done {
+  let c = cells.between(0, columns, 65535);
+  let r = cells.between(0, rows, 65535);
+  let b = Bytes.set(Bytes.set(Bytes.new(8, 0), 0, i64.and(r, 255)), 1, i64.shr_u(r, 8));
+  let b = Bytes.set(Bytes.set(b, 2, i64.and(c, 255)), 3, i64.shr_u(c, 8));
+  match term.screen_once(h, b, 1) {
+    ok(b) => { Bytes.drop(b); io.Done.ok }
+    error(b, code) => { Bytes.drop(b); io.Done.error(code) }
+  }
+}
+
+proc term.is_terminal(ref h: io.Handle) -> Bool {
+  match term.screen_once(h, Bytes.new(8, 0), 0) {
+    ok(b) => { Bytes.drop(b); true }
+    error(b, code) => { Bytes.drop(b); false }
+  }
+}
+
+// Whether what this program prints goes to a terminal, and not to a file or another program.
+proc term.shows() -> Bool {
+  match io.stdout() {
+    ok(h) => { let r = term.is_terminal(h); io.close(h); r }
+    error(code) => false,
+  }
+}
+
+// How many colours a terminal has, by the variables `NO_COLOR`, `COLORTERM` and `TERM`.
+fn term.colours_of(ref no_color: Str, ref colorterm: Str, ref name: Str) -> cells.Colours {
+  if Str.len(no_color) != 0 || name == "dumb" {
+    cells.Colours.none
+  } else if colorterm == "truecolor" || colorterm == "24bit" || text.ends_with(name, "-direct") {
+    cells.Colours.all
+  } else if name == "xterm-kitty" || name == "xterm-ghostty" || name == "alacritty" || name == "wezterm"
+    || text.starts_with(name, "foot") {
+    cells.Colours.all
+  } else {
+    if text.contains(name, "256color") { cells.Colours.many } else { cells.Colours.few }
+  }
+}
+
+proc term.var(ref name: Str) -> Str {
+  match env.var(name) { value(s) => s, missing => "", error(code) => "" }
+}
+
+proc term.colours() -> cells.Colours {
+  let no_color = term.var("NO_COLOR");
+  let colorterm = term.var("COLORTERM");
+  let name = term.var("TERM");
+  let r = term.colours_of(no_color, colorterm, name);
+  Str.drop(no_color);
+  Str.drop(colorterm);
+  Str.drop(name);
+  r
+}
+
+fn term.clean_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let char(c, next) = unicode.at(s, i);
+    let out = if c == 10 || c == 9 { Str.push(out, c) } else { text.push_char(out, cells.safe(c)) };
+    term.clean_from(out, s, next)
+  } else {
+    out
+  }
+}
+
+// `s` with signs in place of control characters, bytes that are no text, and what turns the direction of the text. Line ends and tabs stay.
+fn term.clean(ref s: Str) -> Str { term.clean_from("", s, 0) }
+
+// `s` in this look, for `print_str`: `print_str(term.styled("done", cells.ink(cells.number(2)), term.colours()))`. Orders in `s` become signs.
+fn term.styled(ref s: Str, l: cells.Look, have: cells.Colours) -> Str {
+  match have {
+    none => term.clean(s),
+    _ => {
+      let t = term.clean(s);
+      let r = Str.concat(Str.concat(cells.push_look("", l, have), t), "\x1b[0m");
+      Str.drop(t);
+      r
+    },
+  }
+}
+
+// ----- What happens in it -----
+
+type term.Mouse { down, up, moved, wheel } derive (eq, show)
+
+type term.Event : Own {
+  // A key by its name, which is the one that it has in pages (`html.on_key`): `a`, `A`, `?`, `Enter`, `Escape`, `Tab`, `Backspace`, `ArrowUp`, `PageDown`,
+  // `F5`, `Ctrl+c`, `Alt+Shift+x`, `Shift+Tab`. `text` is what it types: nothing for a key such as `F5`.
+  key(name: Str, text: Str),
+  // Text that was pasted, with `\n` between its lines. It may have anything in it.
+  paste(text: Str),
+  // `button`: 0 left, 1 middle, 2 right, 3 none; for the wheel 0 up, 1 down, 2 left, 3 right. `keys`: 1 Shift, 2 Alt, 4 Ctrl.
+  mouse(what: term.Mouse, button: i64, x: i64, y: i64, keys: i64),
+  // The window has the attention of the user now, or not any more.
+  focus(on: Bool),
+  size(columns: i64, rows: i64),
+  // Something else that the terminal sent, such as an answer.
+  other(bytes: Str),
+} derive (free, clone, eq, show)
+
+// Whether it is this key: `term.is(e, "Ctrl+c")`.
+fn term.is(ref e: term.Event, ref key: Str) -> Bool {
+  match e { key(name, text) => name == key, _ => false }
+}
+
+type term.Decoded : Own { more, event(e: term.Event, next: i64), nothing(next: i64) }
+
+fn term.with_keys(bits: i64, ref name: Str) -> Str {
+  let add = fn(s: Str, bit: i64, ref what: Str) => if i64.and(bits, bit) == 0 { s } else { Str.concat(s, what) };
+  let s = add(add(add(add("", 4, "Ctrl+"), 2, "Alt+"), 1, "Shift+"), 40, "Meta+");
+  Str.concat(s, name)
+}
+
+// A key that types nothing.
+fn term.named(bits: i64, name: Str, next: i64) -> term.Decoded {
+  let e = term.Event.key(term.with_keys(bits, name), "");
+  Str.drop(name);
+  term.Decoded.event(e, next)
+}
+
+// The key with the character `c`.
+fn term.typed(bits: i64, c: i64, next: i64) -> term.Decoded {
+  let bits = i64.and(bits, 47);
+  match c {
+    8 => term.named(bits, "Backspace", next),
+    9 => term.named(bits, "Tab", next),
+    13 => term.named(bits, "Enter", next),
+    27 => term.named(bits, "Escape", next),
+    127 => term.named(bits, "Backspace", next),
+    _ => {
+      // Shift alone is in the character.
+      if bits == 0 || bits == 1 {
+        let s = text.push_char("", if bits == 1 { unicode.upper_char(c) } else { c });
+        term.Decoded.event(term.Event.key(Str.clone(s), s), next)
+      } else {
+        let small = unicode.lower_char(c);
+        term.named(if small == c { bits } else { i64.or(bits, 1) }, text.push_char("", small), next)
+      }
+    },
+  }
+}
+
+const term.PAD: vec.Table(Str, 28) = [
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "/", "*", "-", "+", "Enter", "=", ",", "ArrowLeft",
+  "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", "Insert", "Delete"
+];
+
+// A key of the kitty protocol: a character, or one of its own numbers.
+fn term.coded(bits: i64, c: i64, next: i64) -> term.Decoded {
+  if c in 57399..57427 {
+    let name = Str.clone(term.PAD[c - 57399]);
+    if Str.len(name) == 1 {
+      let c = text.byte_at(name, 0);
+      Str.drop(name);
+      term.typed(i64.and(bits, 46), c, next)
+    } else {
+      term.named(bits, name, next)
+    }
+  } else if c in 57376..57399 {
+    term.named(bits, $"F{c - 57363}", next)
+  } else if c in 57344..63744 || c <= 0 || 1114111 < c {
+    // Shift and its like alone, keys for music, and numbers that are no character.
+    term.Decoded.nothing(next)
+  } else {
+    term.typed(bits, c, next)
+  }
+}
+
+// The name for the number before a `~`.
+fn term.numbered(n: i64) -> Str {
+  match n {
+    1 => "Home",
+    2 => "Insert",
+    3 => "Delete",
+    4 => "End",
+    5 => "PageUp",
+    6 => "PageDown",
+    7 => "Home",
+    8 => "End",
+    _ => {
+      let f = if n in 11..16 {
+        n - 10
+      } else if n in 17..22 {
+        n - 11
+      } else if n in 23..27 {
+        n - 12
+      } else {
+        if n in 28..30 { n - 13 } else if n in 31..35 { n - 14 } else { 0 }
+      };
+      if f == 0 { "" } else { $"F{f}" }
+    },
+  }
+}
+
+fn term.lettered(b: i64) -> Str {
+  match b {
+    'A' => "ArrowUp",
+    'B' => "ArrowDown",
+    'C' => "ArrowRight",
+    'D' => "ArrowLeft",
+    'E' => "Clear",
+    'F' => "End",
+    'H' => "Home",
+    'P' => "F1",
+    'Q' => "F2",
+    'R' => "F3",
+    'S' => "F4",
+    'Z' => "Tab",
+    'M' => "Enter",
+    _ => "",
+  }
+}
+
+fn term.unknown(ref s: Str, i: i64, end: i64) -> term.Decoded {
+  term.Decoded.event(term.Event.other(text.slice(s, i, end)), end)
+}
+
+fn term.mouse_event(ref s: Str, i: i64, end: i64) -> term.Decoded
+  where 0 <= i, i < 9223372036854775800 {
+  let b = cells.param(s, i + 3, end, 0, 0, 0);
+  let x = std.max(0, cells.param(s, i + 3, end, 1, 0, 1) - 1);
+  let y = std.max(0, cells.param(s, i + 3, end, 2, 0, 1) - 1);
+  let keys = i64.and(i64.shr_u(b, 2), 7);
+  let button = i64.and(b, 3);
+  let what = if i64.and(b, 64) != 0 {
+    term.Mouse.wheel
+  } else if i64.and(b, 32) != 0 {
+    term.Mouse.moved
+  } else {
+    if text.byte_at(s, end - 1) == 'm' { term.Mouse.up } else { term.Mouse.down }
+  };
+  // The keys at the side of a mouse.
+  if 128 <= b { term.Decoded.nothing(end) } else {
+    term.Decoded.event(term.Event.mouse(what, button, x, y, keys), end)
+  }
+}
+
+// `\x1b[` and what follows it up to `end`.
+fn term.control(ref s: Str, i: i64, end: i64) -> term.Decoded where 0 <= i, i < 9223372036854775800 {
+  let first = text.byte_at(s, i + 2);
+  let last = text.byte_at(s, end - 1);
+  let n = fn(k: i64, part: i64, other: i64) => cells.param(s, i + 2, end - 1, k, part, other);
+  let bits = std.max(0, n(1, 0, 1) - 1);
+  let released = n(1, 1, 1) == 3;
+  if first == '<' {
+    if last == 'M' || last == 'm' { term.mouse_event(s, i, end) } else { term.unknown(s, i, end) }
+  } else if first in 60..64 || text.byte_at(s, end - 2) in 32..48 {
+    term.unknown(s, i, end)
+  } else if released {
+    term.Decoded.nothing(end)
+  } else if last == 'u' {
+    // What is typed with Shift can come along: `97:65`.
+    let c = if i64.and(bits, 47) == 1 { n(0, 1, n(0, 0, 0)) } else { n(0, 0, 0) };
+    term.coded(if c == n(0, 0, 0) { bits } else { 0 }, c, end)
+  } else if last == '~' {
+    if n(0, 0, 0) == 27 {
+      term.typed(bits, n(2, 0, 0), end)
+    } else {
+      let name = term.numbered(n(0, 0, 0));
+      if Str.len(name) == 0 { Str.drop(name); term.unknown(s, i, end) } else {
+        term.named(bits, name, end)
+      }
+    }
+  } else if last == 'I' && end == i + 3 {
+    term.Decoded.event(term.Event.focus(true), end)
+  } else if last == 'O' && end == i + 3 {
+    term.Decoded.event(term.Event.focus(false), end)
+  } else if last == 't' && n(0, 0, 0) == 48 {
+    let rows = n(1, 0, 0);
+    let columns = n(2, 0, 0);
+    if 0 < rows && 0 < columns {
+      term.Decoded.event(term.Event.size(columns, rows), end)
+    } else {
+      term.Decoded.nothing(end)
+    }
+  } else if last == 'R' && end != i + 3 && n(0, 0, 0) != 1 {
+    // Where the cursor is.
+    term.unknown(s, i, end)
+  } else {
+    let name = term.lettered(last);
+    if Str.len(name) == 0 {
+      Str.drop(name);
+      term.unknown(s, i, end)
+    } else {
+      term.named(if last == 'Z' { i64.or(bits, 1) } else { bits }, name, end)
+    }
+  }
+}
+
+fn term.pasted_from(out: Str, ref s: Str, i: i64, end: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && i < end {
+    let b = s[i];
+    if b == 13 {
+      let next = if text.byte_at(s, i + 1) == 10 && i + 1 < end { i + 2 } else { i + 1 };
+      if i < next { term.pasted_from(Str.push(out, 10), s, next, end) } else { out }
+    } else {
+      term.pasted_from(Str.push(out, b), s, i + 1, end)
+    }
+  } else {
+    out
+  }
+}
+
+fn term.is_paste(ref s: Str, i: i64) -> Bool {
+  0 <= i && i <= Str.len(s) - 6 && text.common(s, i, "\x1b[200~", 0, 6) == 6
+}
+
+// A key that begins with an escape character and another byte.
+fn term.decode_key(ref s: Str, i: i64, over: Bool) -> term.Decoded
+  where 0 <= i, i <= 9000000000000000001 {
+  let c = text.byte_at(s, i + 1);
+  let n = Str.len(s);
+  let long = c == '[' || c == 'O' || c == ']' || c == 'P' || c == '_';
+  if !long {
+    // Alt and a character.
+    if i + 1 < n && 0 <= i + 1 {
+      if cells.is_begun(s, i + 1) && !over {
+        term.Decoded.more
+      } else {
+        let char(k, next) = unicode.at(s, i + 1);
+        if k < 0 {
+          term.unknown(s, i, next)
+        } else if k < 32 && k != 9 && k != 13 && k != 8 {
+          term.named(6, text.push_byte("", if k == 0 { 32 } else { k + 96 }), next)
+        } else {
+          term.typed(2, k, next)
+        }
+      }
+    } else {
+      term.Decoded.more
+    }
+  } else {
+    match cells.sequence(s, i, i) {
+      more => if over {
+        // Alt and a bracket, or something that was cut off.
+        if i + 2 == n { term.typed(2, c, n) } else { term.unknown(s, i, n) }
+      } else {
+        term.Decoded.more
+      },
+      broken(end) => if i < end { term.unknown(s, i, end) } else { term.unknown(s, i, i + 1) },
+      whole(end) => if c == '[' {
+        // The mouse as terminals told of it at first: three bytes more.
+        if text.byte_at(s, i + 2) == 'M' && end == i + 3 && i + 6 <= n { term.unknown(s, i, i + 6) } else {
+          term.control(s, i, end)
+        }
+      } else if c == 'O' {
+        let name = term.lettered(text.byte_at(s, i + 2));
+        if Str.len(name) == 0 { Str.drop(name); term.unknown(s, i, end) } else { term.named(0, name, end) }
+      } else {
+        term.unknown(s, i, end)
+      },
+    }
+  }
+}
+
+// What happened first in the bytes of `s` from `i` on. `more`: it has not all come. `over`: nothing will, so what is there is
+// all: an escape character alone is the key. The bytes before `known` were looked at in vain.
+proc term.decode(ref s: Str, i: i64, known: i64, over: Bool) -> term.Decoded
+  where 0 <= i, i <= 9000000000000000000 {
+  let n = Str.len(s);
+  if n <= i || !(i < Str.len(s)) {
+    term.Decoded.more
+  } else {
+    let b = s[i];
+    if b == 27 {
+      if i + 1 == n {
+        if over { term.named(0, "Escape", n) } else { term.Decoded.more }
+      } else if term.is_paste(s, i) {
+        match text.find(s, "\x1b[201~", std.max(i + 6, known - 5)) {
+          some(end) => term.Decoded.event(term.Event.paste(term.pasted_from("", s, i + 6, end)), end + 6),
+          none => if over {
+            term.Decoded.event(term.Event.paste(term.pasted_from("", s, i + 6, n)), n)
+          } else {
+            term.Decoded.more
+          },
+        }
+      } else {
+        let c = text.byte_at(s, i + 1);
+        if c == 27 {
+          // Alt and a key that begins like this itself.
+          if i + 2 == n {
+            if over { term.named(0, "Escape", i + 1) } else { term.Decoded.more }
+          } else {
+            match term.decode_key(s, i + 1, over) {
+              more => term.Decoded.more,
+              nothing(next) => term.Decoded.nothing(next),
+              event(e, next) => match e {
+                key(name, typed) => {
+                  Str.drop(typed);
+                  let r = term.Event.key(Str.concat("Alt+", name), "");
+                  Str.drop(name);
+                  term.Decoded.event(r, next)
+                },
+                rest => term.Decoded.event(rest, next),
+              },
+            }
+          }
+        } else {
+          term.decode_key(s, i, over)
+        }
+      }
+    } else if b < 32 {
+      match b {
+        9 => term.named(0, "Tab", i + 1),
+        13 => term.named(0, "Enter", i + 1),
+        0 => term.named(4, " ", i + 1),
+        _ => term.named(4, text.push_byte("", if b < 27 { b + 96 } else { b + 64 }), i + 1),
+      }
+    } else if b < 128 {
+      term.typed(0, b, i + 1)
+    } else if cells.is_begun(s, i) && !over {
+      term.Decoded.more
+    } else {
+      let char(c, next) = unicode.at(s, i);
+      if c < 0 {
+        // No text: the byte is passed over, and nothing is typed for it.
+        term.unknown(s, i, next)
+      } else {
+        term.typed(0, c, next)
+      }
+    }
+  }
+}
+
+// ----- An open terminal -----
+
+// What to have, added up: a screen of its own, that goes away afterwards; the mouse; and the cursor, which is hidden otherwise.
+const term.SCREEN: i64 = 1;
+const term.MOUSE: i64 = 2;
+const term.CURSOR: i64 = 4;
+
+// `held`: bytes that have come, of which those before `at` were used, and those before `known` are only a beginning. `since`: when the last of them came. `told`: the terminal tells
+// of a new size by itself.
+type term.Term : Own {
+  term(
+    input: io.Handle, output: io.Handle, held: Str, at: i64, known: i64, columns: i64, rows: i64,
+    told: Bool, how: i64, since: i64, stop: task.Stop
+  ),
+}
+
+type term.Opened : Own { ok(t: term.Term), error(code: i64) }
+
+// Neither the input nor the output is a terminal, and the program has none.
+fn term.not_terminal() -> i64 { 25 }
+
+// The first of these that is a terminal: this stream, or the terminal in which the program was started.
+proc term.stream(which: i64) -> io.Open where 0 <= which, which < 3 {
+  let own = match io.standard(which) {
+    ok(h) => if term.is_terminal(h) {
+      io.Open.ok(h)
+    } else {
+      io.close(h);
+      io.Open.error(term.not_terminal())
+    },
+    error(code) => io.Open.error(term.not_terminal()),
+  };
+  match own {
+    ok(h) => io.Open.ok(h),
+    error(code) => {
+      let path = "/dev/tty";
+      let r = fs.open_with(path, 2, 0);
+      Str.drop(path);
+      match r { ok(h) => io.Open.ok(h), error(other) => io.Open.error(code) }
+    },
+  }
+}
+
+fn term.entering(how: i64) -> Str {
+  let has = fn(bit: i64) => i64.and(how, bit) != 0;
+  let s = if has(term.SCREEN) { Str.clone("\x1b[?1049h\x1b[2J\x1b[H\x1b[?7l") } else { "" };
+  let s = if has(term.CURSOR) { s } else { Str.concat(s, "\x1b[?25l") };
+  let s = if has(term.MOUSE) { Str.concat(s, "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h") } else { s };
+  // Pasted text is marked, the focus of the window, keys that differ are told apart, and whether it tells of its size.
+  Str.concat(s, "\x1b[?2004h\x1b[?1004h\x1b[>1u\x1b[?2048$p")
+}
+
+fn term.leaving(how: i64) -> Str {
+  let has = fn(bit: i64) => i64.and(how, bit) != 0;
+  let s = "\x1b[?2026l\x1b[?2048l\x1b[<u\x1b[?1004l\x1b[?2004l";
+  let s = if has(term.MOUSE) { Str.concat(s, "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l") } else { s };
+  let s = Str.concat(s, "\x1b[0m\x1b[?7h\x1b[?25h");
+  if has(term.SCREEN) { Str.concat(s, "\x1b[?1049l") } else { s }
+}
+
+// How a terminal reads while it is held: as before; every key at once; as before, but what is typed is not shown.
+const term.SAME: i64 = 0;
+const term.RAW: i64 = 1;
+const term.SILENT: i64 = 2;
+
+// Holds a terminal: until `term.release` or the end of the program, whatever it is, `h` reads like that, and then `undo`, at most
+// 1024 bytes, is written to `to`. For what `term.open` does not do; only one is held at a time.
+proc term.hold(ref h: io.Handle, mode: i64, ref undo: Str, ref to: io.Handle) -> io.Done {
+  let n = Str.len(undo);
+  term.hold_once(h, mode, undo, n, to)
+}
+
+proc term.release() -> io.Done { term.release_once() }
+
+proc term.open_on(input: io.Handle, output: io.Handle, how: i64) -> term.Opened {
+  let undo = term.leaving(how);
+  let held = term.hold(input, term.RAW, undo, output);
+  Str.drop(undo);
+  match held {
+    error(code) => { io.close(input); io.close(output); term.Opened.error(code) }
+    ok => {
+      let first = term.entering(how);
+      let r = io.write_all(output, first);
+      Str.drop(first);
+      match r {
+        error(code) => {
+          term.release();
+          io.close(input);
+          io.close(output);
+          term.Opened.error(code)
+        },
+        ok => {
+          let size = term.size_of(output);
+          let columns = match size { size(columns, rows) => columns, unknown => 80 };
+          let rows = match size { size(columns, rows) => rows, unknown => 24 };
+          term.Opened.ok(
+            term.Term.term(input, output, "", 0, 0, columns, rows, false, how, 0, task.new())
+          )
+        },
+      }
+    },
+  }
+}
+
+// Opens the terminal of this program: the one behind its input and output or, if they lead elsewhere, the one it was started in.
+proc term.open(how: i64) -> term.Opened {
+  let input = term.stream(0)?;
+  match term.stream(1) {
+    ok(output) => term.open_on(input, output, how),
+    error(code) => { io.close(input); term.Opened.error(code) }
+  }
+}
+
+// Makes the terminal what it was before.
+proc term.close(t: term.Term) {
+  let term(input, output, held, at, known, columns, rows, told, how, since, stop) = t;
+  term.release();
+  io.close(input);
+  io.close(output);
+  Str.drop(held);
+  task.drop(stop)
+}
+
+// Closes the terminal, stops this program as Ctrl+Z does elsewhere, and opens the terminal again when the shell has it go on.
+proc term.suspend(t: term.Term) -> term.Opened {
+  let how = t.how;
+  term.close(t);
+  process.send(process.id(), process.halt());
+  term.open(how)
+}
+
+// Writes to the terminal, as it is.
+proc term.write(ref t: term.Term, ref s: Str) -> io.Done {
+  loop (from: i64 = 0) -> io.Done where 0 <= from, from <= Str.len(s) {
+    if from == Str.len(s) {
+      break(io.Done.ok)
+    } else {
+      match io.write_text_once(t.output, s, from, Str.len(s) - from) {
+        ok(count) => continue(from + count),
+        error(code) => if code == io.interrupted() {
+          continue(from)
+        } else if code == io.timed_out() {
+          // Another program has set the terminal so that nothing waits for it.
+          match task.ready(t.stop, t.output, true, 0) { ok => continue(from), error(code) => break(io.Done.error(code)) }
+        } else {
+          break(io.Done.error(code))
+        },
+      }
+    }
+  }
+}
+
+// `quiet`: nothing happened in that time. `over`: the terminal is gone.
+type term.Next : Own { event(t: term.Term, e: term.Event), quiet(t: term.Term), over(t: term.Term) }
+
+type term.Read : Own { ok(t: term.Term), over(t: term.Term) }
+
+proc term.read(t: term.Term) -> term.Read {
+  let known = Str.len(t.held);
+  // What was used is not kept for ever.
+  let t = if t.at == known {
+    t with { held = { Str.drop(t.held); "" }, at = 0, known = 0 }
+  } else if 65536 < t.at {
+    let rest = text.slice(t.held, t.at, known);
+    t with { known = known - t.at, at = 0, held = { Str.drop(t.held); rest } }
+  } else {
+    t with { known = known }
+  };
+  let term(input, output, held, at, known, columns, rows, told, how, since, stop) = t;
+  let ok(held, count) = io.read_text_once(input, held, 4096) else {
+    error(held, code) => {
+      let t = term.Term.term(input, output, held, at, known, columns, rows, told, how, since, stop);
+      if code == io.interrupted() || code == io.timed_out() { term.Read.ok(t) } else { term.Read.over(t) }
+    },
+  };
+  let t = term.Term.term(input, output, held, at, known, columns, rows, told, how, since, stop);
+  if count == 0 { term.Read.over(t) } else { term.Read.ok(t with { since = time.monotonic() }) }
+}
+
+type term.Taken : Own { event(t: term.Term, e: term.Event), none(t: term.Term) }
+
+// The next thing in what has come. What only this file has to know stays here.
+proc term.take(t: term.Term, over: Bool) -> term.Taken {
+  loop (t: term.Term = t) -> term.Taken {
+    let at = t.at;
+    if !(0 <= at && at <= 9000000000000000000) {
+      break(term.Taken.none(t))
+    } else {
+      match term.decode(t.held, at, t.known, over) {
+        more => break(term.Taken.none(t)),
+        nothing(next) => continue(t with { at = next }),
+        event(e, next) => {
+          let t = t with { at = next };
+          match e {
+            size(columns, rows) => {
+              let same = t.columns == columns && t.rows == rows;
+              let t = t with { told = true, columns = columns, rows = rows };
+              if same { continue(t) } else {
+                break(term.Taken.event(t, term.Event.size(columns, rows)))
+              }
+            },
+            other(s) => if text.starts_with(s, "\x1b[?2048;") {
+              // It tells of its size, once it is asked to.
+              if s == "\x1b[?2048;2$y" { term.write(t, "\x1b[?2048h"); }
+              Str.drop(s);
+              continue(t)
+            } else {
+              break(term.Taken.event(t, term.Event.other(s)))
+            },
+            rest => break(term.Taken.event(t, rest)),
+          }
+        },
+      }
+    }
+  }
+}
+
+// The same, and returns `quiet` when the token is stopped, too.
+proc term.next_until(t: term.Term, ns: i64, ref s: task.Stop) -> term.Next {
+  let end = if ns < 0 { task.never() } else { task.in_ns(ns) };
+  loop (t: term.Term = t) -> term.Next {
+    match term.take(t, false) {
+      event(t, e) => break(term.Next.event(t, e)),
+      none(t) => {
+        let begun = t.at < Str.len(t.held);
+        let now = time.monotonic();
+        let left = if end == task.never() { end } else { std.max(0, end - now) };
+        // How long the rest of something may take to come, and how often to look at the size.
+        let pause = if begun {
+          std.max(1, t.since - now + (if term.is_paste(t.held, t.at) { 1000000000 } else { 25000000 }))
+        } else {
+          if t.told { task.never() } else { 100000000 }
+        };
+        let wait = std.min(pause, std.max(left, 1));
+        match task.ready(s, t.input, false, wait) {
+          ok => match term.read(t) {
+            ok(t) => continue(t),
+            over(t) => match term.take(t, true) {
+              event(t, e) => break(term.Next.event(t, e)),
+              none(t) => break(term.Next.over(t)),
+            },
+          },
+          error(code) => {
+            if code != io.timed_out() {
+              break(if code == io.stopped() { term.Next.quiet(t) } else { term.Next.over(t) })
+            } else if begun && pause <= std.max(left, 1) {
+              match term.take(t, true) {
+                event(t, e) => break(term.Next.event(t, e)),
+                none(t) => continue(t),
+              }
+            } else {
+              let size = if t.told { term.Size.unknown } else { term.size_of(t.output) };
+              let changed = match size {
+                unknown => false,
+                size(columns, rows) => columns != t.columns || rows != t.rows,
+              };
+              match size {
+                size(columns, rows) => if changed {
+                  let t = t with { columns = columns, rows = rows };
+                  break(term.Next.event(t, term.Event.size(columns, rows)))
+                } else if left == 0 {
+                  break(term.Next.quiet(t))
+                } else {
+                  continue(t)
+                },
+                unknown => if left == 0 { break(term.Next.quiet(t)) } else { continue(t) },
+              }
+            }
+          },
+        }
+      },
+    }
+  }
+}
+
+// Waits for the next thing that happens, at most `ns` nanoseconds; without a limit if `ns` is negative.
+proc term.next(t: term.Term, ns: i64) -> term.Next {
+  let s = task.share(t.stop);
+  let r = term.next_until(t, ns, s);
+  task.drop(s);
+  r
+}

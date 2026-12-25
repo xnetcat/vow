@@ -1,0 +1,824 @@
+// Starting other programs, talking to them, signals, and the end of this one. `import "std/process.vow";`
+//
+//   process.run(process.arg(process.command("ls"), "-l"))        // its output goes where this program's goes
+//   match process.output(process.shell("date +%Y")) { ok(end, out, errors) => .., error(code) => .. }
+//   match process.start(process.pipes(process.command("cat"))) { ok(child) => .., error(code) => .. }
+//
+// Nothing is read by a shell unless `process.shell` starts one: an argument arrives as it is, with whatever is in it. A program
+// gets the three standard streams and no other file of this one. That it cannot be started is an error of `process.start`,
+// also when the reason shows late, such as a file that is no program.
+//
+// Every child is waited for exactly once: a `process.Child` is owned. Works in native programs; elsewhere everything here is the
+// error `io.unsupported()`.
+
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/task.vow";
+import "std/time.vow";
+import "std/vec.vow";
+
+// ----- Trusted operations -----
+
+type process.Ends : Own {
+  ok(b: Bytes(8), first: io.Handle, second: io.Handle),
+  error(b: Bytes(8), code: i64),
+}
+
+type process.Status : Own { ok(b: Bytes(4), pid: i64), error(b: Bytes(4), code: i64) }
+
+// `pipe2`: the end to read from and the one to write to. Safe: it writes the eight bytes of `b`, and both handles are new.
+builtin proc process.pipe_once(b: Bytes(8)) -> process.Ends;
+
+// Starts the program that the first `len` bytes of `d` describe, as `vow_ir::SPAWN_WORDS` says. Safe: the implementation checks
+// that the description lies in these bytes and writes nowhere else, and what is in `d` afterwards is not stated.
+builtin proc process.start_once(
+  d: Str, len: i64, ref input: io.Handle, ref output: io.Handle, ref errors: io.Handle, how: i64
+) -> io.Grown
+  where 0 <= len, len <= Str.len(d);
+
+// `wait4(pid, status, options)`. Safe: the status has four bytes.
+builtin proc process.wait_once(pid: i64, b: Bytes(4), options: i64) -> process.Status;
+
+// `kill(pid, signal)`. Safe: it touches no memory.
+builtin proc process.signal_once(pid: i64, signal: i64) -> io.Done;
+
+builtin proc process.id_once() -> io.Value;
+
+// Ends this program with this status, after what was printed is written. Safe: nothing runs afterwards.
+builtin proc process.end(status: i64);
+
+// ----- What to start -----
+
+// Where a standard stream of a program leads: to that of this program, to nothing, to this program through a pipe, to a
+// file, and for the errors to where the output goes.
+type process.Stream : Own { same, nothing, pipe, file(h: io.Handle), with_output } 
+
+type process.Setting : Own { set(name: Str, value: Str), unset(name: Str) } derive (free)
+
+// `dir`: where it starts; empty for the directory of this program. `how`: `vow_ir::spawn`.
+type process.Command : Own {
+  command(
+    program: Str, args: vec.Vec(Str), dir: Str, settings: vec.Vec(process.Setting), clear: Bool,
+    input: process.Stream, output: process.Stream, errors: process.Stream, how: i64
+  ),
+}
+
+// A program by its name, which is looked for in the directories of `PATH`, or by its path if there is a `/` in it.
+proc process.command(program: Str) -> process.Command {
+  process.Command.command(
+    program, vec.new(), "", vec.new(), false, process.Stream.same, process.Stream.same,
+    process.Stream.same, 0
+  )
+}
+
+proc process.arg(c: process.Command, s: Str) -> process.Command {
+  c with { args = vec.push(c.args, s) }
+}
+
+// A line for `/bin/sh`. Text from outside does not belong in there: it could be a command. Give it with `process.arg` after
+// this, and write "$1" where it goes.
+proc process.shell(line: Str) -> process.Command {
+  let c = process.arg(process.arg(process.command("/bin/sh"), "-c"), line);
+  process.arg(c, "sh")
+}
+
+// All of these arguments.
+proc process.args(c: process.Command, ref all: vec.Vec(Str)) -> process.Command {
+  loop (i: i64 = 0, c: process.Command = c) -> process.Command where 0 <= i {
+    if i < vec.len(all) {
+      continue(i + 1, process.arg(c, Str.clone(all[i])))
+    } else {
+      break(c)
+    }
+  }
+}
+
+// The directory in which it starts. A program that is given by a relative path is looked for from there.
+proc process.dir(c: process.Command, path: Str) -> process.Command {
+  c with { dir = { Str.drop(c.dir); path } }
+}
+
+proc process.set(c: process.Command, s: process.Setting) -> process.Command {
+  c with { settings = vec.push(c.settings, s) }
+}
+
+// An environment variable of its own. The others are those of this program.
+proc process.env(c: process.Command, name: Str, value: Str) -> process.Command {
+  process.set(c, process.Setting.set(name, value))
+}
+
+proc process.without_env(c: process.Command, name: Str) -> process.Command {
+  process.set(c, process.Setting.unset(name))
+}
+
+// It gets only the variables of `process.env`.
+proc process.clear_env(c: process.Command) -> process.Command { c with { clear = true } }
+
+// Closes the file that a stream leads to.
+proc process.free_stream(s: process.Stream) {
+  match s {
+    file(h) => { io.close(h); }
+    same => Unit.unit,
+    nothing => Unit.unit,
+    pipe => Unit.unit,
+    with_output => Unit.unit,
+  }
+}
+
+proc process.input(c: process.Command, s: process.Stream) -> process.Command {
+  c with { input = { process.free_stream(c.input); s } }
+}
+
+proc process.output_to(c: process.Command, s: process.Stream) -> process.Command {
+  c with { output = { process.free_stream(c.output); s } }
+}
+
+proc process.errors_to(c: process.Command, s: process.Stream) -> process.Command {
+  c with { errors = { process.free_stream(c.errors); s } }
+}
+
+// A pipe for each of the three streams.
+proc process.pipes(c: process.Command) -> process.Command {
+  let c = process.input(c, process.Stream.pipe);
+  process.errors_to(process.output_to(c, process.Stream.pipe), process.Stream.pipe)
+}
+
+proc process.with_how(c: process.Command, more: i64) -> process.Command {
+  c with { how = i64.or(c.how, more) }
+}
+
+// It begins a group of processes, which `process.signal_group` reaches together, and Ctrl+C in the terminal does not.
+proc process.group(c: process.Command) -> process.Command { process.with_how(c, 2) }
+
+// It begins a session: it has no terminal, and goes on when that of this program closes.
+proc process.session(c: process.Command) -> process.Command { process.with_how(c, 1) }
+
+proc process.free(c: process.Command) {
+  match c {
+    command(program, args, dir, settings, clear, input, output, errors, how) => {
+      Str.drop(program);
+      vec.free_all(args, Str.drop);
+      Str.drop(dir);
+      vec.free_all(settings, process.Setting.free);
+      process.free_stream(input);
+      process.free_stream(output);
+      process.free_stream(errors);
+    },
+  }
+}
+
+// ----- Finding it -----
+
+// Whether there is a file at `path` that somebody may start.
+proc process.is_program(ref path: Str) -> Bool {
+  match fs.metadata(path) {
+    ok(kind, size, mode, modified) => kind == fs.file() && i64.and(mode, 73) != 0,
+    error(code) => false,
+  }
+}
+
+// The path of the program `name`: the first in the directories of `PATH`.
+proc process.find(ref name: Str) -> option.Owned(Str) {
+  if option.is_some(text.find_byte(name, '/', 0)) {
+    option.Owned.some(Str.clone(name))
+  } else {
+    let paths = match env.var("PATH") {
+      value(s) => s,
+      missing => "/usr/local/bin:/usr/bin:/bin",
+      error(code) => "/usr/local/bin:/usr/bin:/bin",
+    };
+    let r = loop (from: i64 = 0) -> option.Owned(Str) {
+      let end = option.or(text.find_byte(paths, ':', from), Str.len(paths));
+      // An empty one is the current directory: whoever wants that writes `./name`.
+      if from < end {
+        let dir = text.slice(paths, from, end);
+        let path = $"{dir}/{name}";
+        Str.drop(dir);
+        if process.is_program(path) {
+          break(option.Owned.some(path))
+        } else {
+          Str.drop(path);
+          if end < Str.len(paths) { continue(end + 1) } else { break(option.Owned.none()) }
+        }
+      } else {
+        if end < Str.len(paths) { continue(end + 1) } else { break(option.Owned.none()) }
+      }
+    };
+    Str.drop(paths);
+    r
+  }
+}
+
+// ----- Its description -----
+
+type process.Words : Own { words(offsets: vec.Vec(i64), texts: Str, bad: Bool) }
+
+// Adds a text, `value` after `name` with a `=` between them if there is a `name`.
+proc process.add(w: process.Words, ref name: Str, ref value: Str) -> process.Words {
+  let words(offsets, texts, bad) = w;
+  let bad = bad || option.is_some(text.find_byte(value, 0, 0));
+  let offsets = vec.push(offsets, Str.len(texts));
+  let texts = if Str.len(name) == 0 { texts } else { Str.push(Str.concat(texts, name), '=') };
+  process.Words.words(offsets, Str.push(Str.concat(texts, value), 0), bad)
+}
+
+proc process.is_name(ref name: Str) -> Bool {
+  Str.len(name) != 0 && !option.is_some(text.find_byte(name, '=', 0))
+    && !option.is_some(text.find_byte(name, 0, 0))
+}
+
+// Whether `entry` is `name`, or `name` and a `=` and more.
+fn process.names(ref entry: Str, ref name: Str) -> Bool {
+  text.starts_with(entry, name)
+    && (Str.len(entry) == Str.len(name) || text.byte_at(entry, Str.len(name)) == '=')
+}
+
+// Whether one of the settings from `from` on is about this variable. `entry` has the name and then a `=`, or is the name.
+proc process.is_set(
+  ref settings: vec.Vec(process.Setting), from: i64, ref entry: Str
+) -> Bool {
+  loop (i: i64 = from) -> Bool {
+    if 0 <= i && i < vec.len(settings) {
+      let same = match settings[i] {
+        set(name, value) => process.names(entry, name),
+        unset(name) => process.names(entry, name),
+      };
+      if same { break(true) } else { continue(i + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+type process.Described : Own { ok(d: Str), error(code: i64) }
+
+proc process.describe(
+  ref path: Str, ref program: Str, ref args: vec.Vec(Str), ref dir: Str,
+  ref settings: vec.Vec(process.Setting), clear: Bool
+) -> process.Described {
+  let w = process.add(process.Words.words(vec.new(), "", false), "", path);
+  let w = if Str.len(dir) == 0 {
+    let words(offsets, texts, bad) = w;
+    process.Words.words(vec.push(offsets, -1), texts, bad)
+  } else {
+    process.add(w, "", dir)
+  };
+  let w = process.add(w, "", program);
+  let w = loop (i: i64 = 0, w: process.Words = w) -> process.Words where 0 <= i {
+    if i < vec.len(args) {
+      continue(i + 1, process.add(w, "", args[i]))
+    } else {
+      break(w)
+    }
+  };
+  let words(offsets, texts, bad) = w;
+  let offsets = vec.push(offsets, -1);
+  let around = 2 + vec.len(offsets);
+  let w = process.Words.words(offsets, texts, bad);
+  let own = if clear {
+    fs.Names.ok(text.List.nil)
+  } else {
+    let environ = "/proc/self/environ";
+    let own = env.strings(environ);
+    Str.drop(environ);
+    own
+  };
+  match own {
+    error(code) => {
+      let words(offsets, texts, bad) = w;
+      vec.drop(offsets);
+      Str.drop(texts);
+      process.Described.error(code)
+    },
+    ok(list) => {
+      let w = loop (list: text.List = list, w: process.Words = w) -> process.Words {
+        match list {
+          nil => break(w),
+          cons(entry, rest) => {
+            let w = if process.is_set(settings, 0, entry) { w } else {
+              process.add(w, "", entry)
+            };
+            Str.drop(entry);
+            continue(rest, w)
+          },
+        }
+      };
+      let w = loop (i: i64 = 0, w: process.Words = w) -> process.Words where 0 <= i {
+        if i < vec.len(settings) {
+          let w = match settings[i] {
+            unset(name) => w,
+            set(name, value) => {
+              // The last one about a name counts.
+              let w = if process.is_set(settings, i + 1, name) { w } else {
+                process.add(w, name, value)
+              };
+              let words(offsets, texts, bad) = w;
+              process.Words.words(offsets, texts, bad || !process.is_name(name))
+            },
+          };
+          continue(i + 1, w)
+        } else {
+          break(w)
+        }
+      };
+      let words(offsets, texts, bad) = w;
+      let offsets = vec.push(offsets, -1);
+      let n = 2 + vec.len(offsets);
+      let d = text.with_capacity(8 * n + Str.len(texts));
+      let d = text.push_word(text.push_word(d, n), around);
+      let d = vec.fold(offsets, d, fn(d, x) => text.push_word(d, if x < 0 { 0 } else { 8 * n + x }));
+      let d = Str.concat(d, texts);
+      vec.drop(offsets);
+      Str.drop(texts);
+      if bad {
+        Str.drop(d);
+        process.Described.error(io.invalid())
+      } else {
+        process.Described.ok(d)
+      }
+    },
+  }
+}
+
+// ----- Children -----
+
+// A program that was started, with this program's ends of its pipes. What is to be read from it and written to it goes through these handles, and
+// `match` takes them out: `let child(pid, input, output, errors) = c;`. `process.Child.child(..)` puts it together again.
+type process.Child : Own {
+  child(
+    pid: i64, input: option.Owned(io.Handle), output: option.Owned(io.Handle),
+    errors: option.Owned(io.Handle)
+  ),
+}
+
+type process.Started : Own { ok(child: process.Child), error(code: i64) }
+
+type process.Side : Own { ok(theirs: io.Handle, ours: option.Owned(io.Handle)), error(code: i64) }
+
+// A second handle for the same file. Safe: it is a new one.
+builtin proc process.share(ref h: io.Handle) -> io.Open;
+
+proc process.nothing() -> process.Side {
+  let path = "/dev/null";
+  let r = fs.open_with(path, 2, 0);
+  Str.drop(path);
+  match r {
+    ok(h) => process.Side.ok(h, option.Owned.none()),
+    error(code) => process.Side.error(code),
+  }
+}
+
+// The two ends of stream `which`, 0 to 2.
+proc process.side(s: process.Stream, which: i64) -> process.Side where 0 <= which, which < 3 {
+  match s {
+    file(h) => process.Side.ok(h, option.Owned.none()),
+    pipe => {
+      match process.pipe_once(Bytes.new(8, 0)) {
+        error(b, code) => { Bytes.drop(b); process.Side.error(code) }
+        ok(b, read, write) => {
+          Bytes.drop(b);
+          if which == 0 {
+            process.Side.ok(read, option.Owned.some(write))
+          } else {
+            process.Side.ok(write, option.Owned.some(read))
+          }
+        },
+      }
+    },
+    nothing => process.nothing(),
+    // `output` is for the errors only, and is looked at before this.
+    with_output => process.nothing(),
+    same => {
+      match io.standard(which) {
+        ok(h) => process.Side.ok(h, option.Owned.none()),
+        // This program was started without the stream.
+        error(code) => process.nothing(),
+      }
+    },
+  }
+}
+
+proc process.close_some(h: option.Owned(io.Handle)) {
+  match h { none => Unit.unit, some(h) => { io.close(h); } }
+}
+
+proc process.start_with(
+  d: Str, input: process.Stream, output: process.Stream, errors: process.Stream, how: i64
+) -> process.Started {
+  match process.side(input, 0) {
+    error(code) => {
+      Str.drop(d);
+      process.free_stream(output);
+      process.free_stream(errors);
+      process.Started.error(code)
+    },
+    ok(input, to) => match process.side(output, 1) {
+      error(code) => {
+        Str.drop(d);
+        process.free_stream(errors);
+        io.close(input);
+        process.close_some(to);
+        process.Started.error(code)
+      },
+      ok(output, from) => {
+        let errors = match errors {
+          with_output => match process.share(output) {
+            ok(h) => process.Side.ok(h, option.Owned.none()),
+            error(code) => process.Side.error(code),
+          },
+          same => process.side(process.Stream.same, 2),
+          nothing => process.side(process.Stream.nothing, 2),
+          pipe => process.side(process.Stream.pipe, 2),
+          file(h) => process.side(process.Stream.file(h), 2),
+        };
+        match errors {
+          error(code) => {
+            Str.drop(d);
+            io.close(input);
+            process.close_some(to);
+            io.close(output);
+            process.close_some(from);
+            process.Started.error(code)
+          },
+          ok(errors, wrong) => {
+            let n = Str.len(d);
+            let r = process.start_once(d, n, input, output, errors, how);
+            io.close(input);
+            io.close(output);
+            io.close(errors);
+            match r {
+              ok(d, pid) => {
+                Str.drop(d);
+                process.Started.ok(process.Child.child(pid, to, from, wrong))
+              },
+              error(d, code) => {
+                Str.drop(d);
+                process.close_some(to);
+                process.close_some(from);
+                process.close_some(wrong);
+                process.Started.error(code)
+              },
+            }
+          },
+        }
+      },
+    },
+  }
+}
+
+// Starts it. The program runs on while this one does something else; `process.wait` waits for its end.
+proc process.start(c: process.Command) -> process.Started {
+  let command(program, args, dir, settings, clear, input, output, errors, how) = c;
+  let found = if Str.len(program) == 0 { option.Owned.none(Str) } else { process.find(program) };
+  let described = match found {
+    none => process.Described.error(io.not_found()),
+    some(path) => {
+      let r = process.describe(path, program, args, dir, settings, clear);
+      Str.drop(path);
+      r
+    },
+  };
+  Str.drop(program);
+  vec.free_all(args, Str.drop);
+  Str.drop(dir);
+  vec.free_all(settings, process.Setting.free);
+  match described {
+    error(code) => {
+      process.free_stream(input);
+      process.free_stream(output);
+      process.free_stream(errors);
+      process.Started.error(code)
+    },
+    ok(d) => process.start_with(d, input, output, errors, how),
+  }
+}
+
+// How a program ended: by itself, with a status that is 0 when all went well; by a signal; or not known.
+type process.End { exited(status: i64), killed(signal: i64), error(code: i64) } derive (eq, show)
+
+// Whether it ended by itself and says that all went well.
+fn process.is_fine(e: process.End) -> Bool { match e { exited(status) => status == 0, _ => false } }
+
+type process.Waited { ended(end: process.End), running }
+
+// `options`: 0 to wait, 1 only to ask.
+proc process.ask(pid: i64, options: i64) -> process.Waited {
+  loop (b: Bytes(4) = Bytes.new(4, 0)) -> process.Waited {
+    match process.wait_once(pid, b, options) {
+      ok(b, who) => {
+        let status = b[0] + 256 * b[1];
+        Bytes.drop(b);
+        break(
+          if who == 0 {
+            process.Waited.running
+          } else if i64.and(status, 127) == 0 {
+            process.Waited.ended(process.End.exited(i64.shr_u(status, 8)))
+          } else {
+            process.Waited.ended(process.End.killed(i64.and(status, 127)))
+          }
+        )
+      },
+      error(b, code) => {
+        if code == io.interrupted() {
+          continue(b)
+        } else {
+          Bytes.drop(b);
+          break(process.Waited.ended(process.End.error(code)))
+        }
+      },
+    }
+  }
+}
+
+proc process.reap(pid: i64) -> process.End {
+  match process.ask(pid, 0) { ended(end) => end, running => process.End.error(io.failed()) }
+}
+
+// Everything that comes from `h`. An error ends it.
+proc process.all_of(h: option.Owned(io.Handle)) -> Str {
+  match h {
+    none => "",
+    some(h) => {
+      let s = match io.read_onto(h, "", 4095) { ok(s, count) => s, error(s, code) => s };
+      io.close(h);
+      s
+    },
+  }
+}
+
+proc process.feed_all(h: option.Owned(io.Handle), s: Str) -> Unit {
+  match h {
+    none => Unit.unit,
+    some(h) => {
+      // A program may end without reading all of it.
+      io.write_all(h, s);
+      io.close(h);
+    },
+  };
+  Str.drop(s)
+}
+
+// Waits for the end of the program. Its input is closed first, and what it still writes into its pipes is read and
+// thrown away: so neither of the two waits for the other for ever.
+proc process.wait(c: process.Child) -> process.End {
+  let child(pid, input, output, errors) = c;
+  process.close_some(input);
+  match output {
+    none => Str.drop(process.all_of(errors)),
+    some(output) => match errors {
+      none => Str.drop(process.all_of(option.Owned.some(output))),
+      some(errors) => {
+        par let a = process.all_of(option.Owned.some(output)),
+          b = process.all_of(option.Owned.some(errors));
+        Str.drop(a);
+        Str.drop(b)
+      },
+    },
+  };
+  process.reap(pid)
+}
+
+type process.Asked : Own { ended(end: process.End), running(child: process.Child) }
+
+proc process.drop_ends(c: process.Child) -> i64 {
+  let child(pid, input, output, errors) = c;
+  process.close_some(input);
+  process.close_some(output);
+  process.close_some(errors);
+  pid
+}
+
+// Whether it has ended, without waiting. The pipes of one that has are closed.
+proc process.try_wait(c: process.Child) -> process.Asked {
+  match process.ask(c.pid, 1) {
+    running => process.Asked.running(c),
+    ended(end) => {
+      process.drop_ends(c);
+      process.Asked.ended(end)
+    },
+  }
+}
+
+// Waits until it has ended, or the token is stopped. Asks again and again, 50 times a second in the end: no system has another
+// way that all of them have.
+proc process.wait_until(c: process.Child, ref s: task.Stop) -> process.Asked {
+  loop (c: process.Child = c, ns: i64 = 200000) -> process.Asked {
+    match process.try_wait(c) {
+      ended(end) => break(process.Asked.ended(end)),
+      running(c) => if task.sleep(s, ns) {
+        continue(c, if ns < 10000000 { 2 * ns } else { 20000000 })
+      } else {
+        break(process.Asked.running(c))
+      },
+    }
+  }
+}
+
+fn process.terminate() -> i64 { 15 }
+
+fn process.kill() -> i64 { 9 }
+
+// Sends a signal to a child. It cannot hit another program: the number stays that of the child until it was waited for.
+proc process.signal(ref c: process.Child, signal: i64) -> io.Done { process.signal_once(c.pid, signal) }
+
+// Asks it to end, and makes it end when it has not after `ns` nanoseconds.
+proc process.stop(c: process.Child, ns: i64) -> process.End {
+  process.signal(c, process.terminate());
+  let s = task.new_for(ns);
+  let r = process.wait_until(c, s);
+  task.drop(s);
+  match r {
+    ended(end) => end,
+    running(c) => {
+      process.signal(c, process.kill());
+      process.reap(process.drop_ends(c))
+    },
+  }
+}
+
+// Writes to the input of the program, which is a pipe. `io.broken_pipe()` when it does not read any more.
+proc process.write(ref c: process.Child, ref s: Str) -> io.Done {
+  match c.input { none => io.Done.error(io.bad_handle()), some(h) => io.write_all(h, s) }
+}
+
+// The program finds the end of its input.
+proc process.close_input(c: process.Child) -> process.Child {
+  let child(pid, input, output, errors) = c;
+  process.close_some(input);
+  process.Child.child(pid, option.Owned.none(), output, errors)
+}
+
+// ----- The whole of it -----
+
+// Starts the program and waits for its end. `exited(127)` and such are answers of a shell: a program that cannot be started is `error(code)` here.
+proc process.run(c: process.Command) -> process.End {
+  match process.start(c) { ok(child) => process.wait(child), error(code) => process.End.error(code) }
+}
+
+// What a program wrote, and how it ended.
+type process.Output : Own { ok(end: process.End, out: Str, errors: Str), error(code: i64) }
+
+// Reads what comes, writes `input` at the same time, and waits for the end.
+proc process.talk(c: process.Child, input: Str) -> process.Output {
+  let child(pid, to, from, wrong) = c;
+  // What needs no other thread gets none.
+  if Str.len(input) == 0 && !option.has(wrong) {
+    process.close_some(to);
+    process.close_some(wrong);
+    Str.drop(input);
+    let out = process.all_of(from);
+    process.Output.ok(process.reap(pid), out, "")
+  } else {
+    par let fed = process.feed_all(to, input), out = process.all_of(from), errors = process.all_of(wrong);
+    process.Output.ok(process.reap(pid), out, errors)
+  }
+}
+
+proc process.or_pipe(s: process.Stream) -> process.Stream {
+  match s {
+    same => process.Stream.pipe,
+    nothing => process.Stream.nothing,
+    pipe => process.Stream.pipe,
+    with_output => process.Stream.with_output,
+    file(h) => process.Stream.file(h),
+  }
+}
+
+proc process.output_of(c: process.Command, input: Str, feeds: Bool) -> process.Output {
+  let c = if feeds { process.input(c, process.Stream.pipe) } else { c };
+  let c = c with { output = process.or_pipe(c.output), errors = process.or_pipe(c.errors) };
+  match process.start(c) {
+    ok(child) => process.talk(child, input),
+    error(code) => { Str.drop(input); process.Output.error(code) }
+  }
+}
+
+// Runs the program and gives what it writes to its output and to its errors. These two are what the command says unless it
+// says nothing: `process.Stream.same` becomes a pipe.
+proc process.output(c: process.Command) -> process.Output { process.output_of(c, "", false) }
+
+// The same, with `input` as its input.
+proc process.feed(c: process.Command, input: Str) -> process.Output { process.output_of(c, input, true) }
+
+proc process.reversed(v: vec.Vec(process.Command)) -> vec.Vec(process.Command) {
+  loop (v: vec.Vec(process.Command) = v, r: vec.Vec(process.Command) = vec.new()) -> vec.Vec(
+    process.Command
+  ) {
+    if 0 < vec.len(v) {
+      let taken(v, c) = vec.pop(v);
+      continue(v, vec.push(r, c))
+    } else {
+      vec.free(v);
+      break(r)
+    }
+  }
+}
+
+// Runs all of them at once, each with the output of the one before as its input, and gives the output of the last: `a | b | c`. The end is that
+// of the first one that did not end well.
+proc process.pipeline(all: vec.Vec(process.Command)) -> process.Output {
+  loop (
+    all: vec.Vec(process.Command) = process.reversed(all), from: option.Owned(io.Handle) = option.Owned.none(),
+    running: vec.Vec(i64) = vec.new()
+  ) -> process.Output {
+    if 0 < vec.len(all) {
+      let taken(all, c) = vec.pop(all);
+      let c = match from { none => c, some(h) => process.input(c, process.Stream.file(h)) };
+      match process.start(process.output_to(c, process.Stream.pipe)) {
+        error(code) => {
+          vec.drain(all, proc(c) => process.free(c));
+          vec.each(running, proc(i, pid) => { process.reap(pid); });
+          vec.drop(running);
+          break(process.Output.error(code))
+        },
+        ok(child) => {
+          let child(pid, input, output, errors) = child;
+          process.close_some(input);
+          process.close_some(errors);
+          continue(all, output, vec.push(running, pid))
+        },
+      }
+    } else {
+      vec.free(all);
+      let out = process.all_of(from);
+      let end = loop (i: i64 = 0, end: process.End = process.End.exited(0)) -> process.End where 0 <= i {
+        if i < vec.len(running) {
+          let one = process.reap(running[i]);
+          continue(i + 1, if process.is_fine(end) { one } else { end })
+        } else {
+          break(end)
+        }
+      };
+      vec.drop(running);
+      break(process.Output.ok(end, out, ""))
+    }
+  }
+}
+
+// ----- Signals and this program -----
+// The numbers are those of Linux on every system. For signals that this program gets see `task.on_signals`.
+
+fn process.hangup() -> i64 { 1 }
+fn process.interrupt() -> i64 { 2 }
+fn process.user1() -> i64 { 10 }
+fn process.user2() -> i64 { 12 }
+fn process.go_on() -> i64 { 18 }
+fn process.halt() -> i64 { 19 }
+
+// The name of a signal, such as `SIGTERM`.
+fn process.signal_name(n: i64) -> Str {
+  match n {
+    1 => "SIGHUP",
+    2 => "SIGINT",
+    3 => "SIGQUIT",
+    4 => "SIGILL",
+    5 => "SIGTRAP",
+    6 => "SIGABRT",
+    7 => "SIGBUS",
+    8 => "SIGFPE",
+    9 => "SIGKILL",
+    10 => "SIGUSR1",
+    11 => "SIGSEGV",
+    12 => "SIGUSR2",
+    13 => "SIGPIPE",
+    14 => "SIGALRM",
+    15 => "SIGTERM",
+    17 => "SIGCHLD",
+    18 => "SIGCONT",
+    19 => "SIGSTOP",
+    20 => "SIGTSTP",
+    21 => "SIGTTIN",
+    22 => "SIGTTOU",
+    23 => "SIGURG",
+    24 => "SIGXCPU",
+    25 => "SIGXFSZ",
+    26 => "SIGVTALRM",
+    27 => "SIGPROF",
+    28 => "SIGWINCH",
+    29 => "SIGIO",
+    31 => "SIGSYS",
+    _ => $"signal {n}",
+  }
+}
+
+// Sends a signal to the group that a child has begun (`process.group`, `process.session`).
+proc process.signal_group(ref c: process.Child, signal: i64) -> io.Done {
+  if 1 < c.pid { process.signal_once(0 - c.pid, signal) } else { io.Done.error(io.invalid()) }
+}
+
+// Sends a signal to any process, by its number, if this program may. With 0 it only asks whether there is one.
+proc process.send(pid: i64, signal: i64) -> io.Done {
+  // The others mean groups, or everybody.
+  if 0 < pid { process.signal_once(pid, signal) } else { io.Done.error(io.invalid()) }
+}
+
+// The number of this process.
+proc process.id() -> i64 { match process.id_once() { ok(n) => n, error(code) => 0 } }
+
+// Ends this program at once with this status, from wherever it is called. What was printed is written, a terminal that is
+// held (`std/term.vow`) is as it was, and nothing else is done: files of a buffered writer that was not finished lack their end.
+proc process.exit(ghost A: Own, status: i64) -> A {
+  process.end(i64.and(status, 255));
+  loop () -> A { continue() }
+}
