@@ -66,7 +66,7 @@ fn an_index_that_moves_on() {
                 let missing = if both { vec![le(c(0), k.clone()), room.clone()] } else { vec![room.clone()] };
                 assert_eq!(of(&hyps, &goal).1, missing, "{goal:?}");
                 let known = [&hyps[..], &[le(c(1), k.clone())]].concat();
-                assert_eq!(of(&known, &goal).1, [room.clone()], "{goal:?}");
+                assert_eq!(of(&known, &goal).1, std::slice::from_ref(&room), "{goal:?}");
             }
         }
     }

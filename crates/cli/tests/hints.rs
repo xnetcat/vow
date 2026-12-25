@@ -84,9 +84,19 @@ fn constructs_of_other_languages() {
         ("import \"std/vec.vow\"; proc f(v: vec.Vec(i64)) { print_line(vec.len(v)) }", "free it with `vec.drop(v)`"),
         ("import \"std/vec.vow\"; proc f(v: vec.Vec(Str)) { print_line(vec.len(v)) }", "free it with `vec.free_all(v, Str.drop)`"),
         ("import \"std/text.vow\"; proc f(l: text.List) { print_line(text.length(l)) }", "free it with `text.drop_list(l)`"),
-        ("import \"std/json.vow\"; proc f(v: json.Value) { print_line(json.as_int(v)) }", "free it with `json.free(v)`"),
+        ("import \"std/json.vow\"; proc f(v: json.Value) { print_line(json.as_int(v, 0)) }", "free it with `json.free(v)`"),
         ("type P : Own { p(s: Str) } derive (free) proc f(q: P) { print_line(1) }", "free it with `P.free(q)`"),
         ("type P : Own { p(s: Str) } proc f(q: P) { print_line(1) }", "take it apart with a `match`"),
+        ("type P : Own { p(s: Str) } proc P.free(q: P) { print_line(1) }", "take it apart with a `match`"),
+        (
+            "import \"std/map.vow\"; proc f() { let m: map.Map(i64) = map.new(); let n = map.set(m, \"a\", 1); print_line(1) }",
+            "free it with `map.free(n, fn(x) => ..)`",
+        ),
+        (
+            "import \"std/map.vow\"; proc f() { let m: map.Map(i64) = map.new(); print_line(1) }",
+            "free it with `map.free(m, fn(x) => Unit.unit)`",
+        ),
+        ("proc f() { let s = Str.clone(\"a\"); print_line(1) }", "free it with `Str.drop`"),
         (
             "import \"std/map.vow\"; proc f(ref m: map.Map(Str)) -> option.Owned(Str) {\
              map.look(m, \"k\", option.Owned.none(Str), fn(ref v) => option.Owned.some(Str.clone(v))) }",
