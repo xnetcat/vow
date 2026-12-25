@@ -131,6 +131,12 @@ fn every_sample_in_the_library_text_checks() {
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
+#[test]
+fn every_sample_in_the_text_about_data_checks() {
+    let (good, bad) = check_samples("data-doc", &doc("DATA.md"));
+    assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
 /// Each of the codes that docs/ERRORS.md treats has programs with exactly this error, and one without it for each.
 #[test]
 fn every_error_that_is_explained_is_shown_and_repaired() {

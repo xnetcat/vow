@@ -43,8 +43,7 @@ links. The order within a part is not a schedule.
 
 ## The library
 
-- **No time zones by name**, no letters beyond ASCII in the classes `\w` and `(?i)` of `regex`, no exponents in the
-  text of `decimal`, no ranges such as `^1.2` in `semver`.
+- **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
 - **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
   goes on from where it stopped, as `csv` does.
 - **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of

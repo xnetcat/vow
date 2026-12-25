@@ -69,10 +69,15 @@ jobs:
       - name: Tools for the tests
         run: |
           command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+          # What the library is compared with. The other platforms leave out what they do not have.
+          python3 ci/data_test.py --peers || {
+            sudo apt-get update
+            sudo apt-get install -y protobuf-compiler python3-cryptography python3-dateutil python3-jwt
+          }
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,browser
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,browser,peers
 
   examples:
     runs-on: ubuntu-24.04
