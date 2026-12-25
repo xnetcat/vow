@@ -317,8 +317,7 @@ fn benchmarks() {
         for opt in MODES {
             let elf = emit_executable_with(&p, opt).unwrap();
             let path = dir.join(format!("vow-{}", opt));
-            std::fs::write(&path, &elf).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            write_executable(&path, &elf);
             times.push(best_of_three(&[path.as_os_str()], &mut want, &format!("{} native optimize {}", name, opt), plain));
         }
         let (runner, spec) = node_job(&emit_wasm_with(&p, true).unwrap());

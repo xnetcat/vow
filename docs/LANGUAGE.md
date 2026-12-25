@@ -84,7 +84,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
@@ -104,6 +104,7 @@ extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STR
               | "extern" "\"C\"" "type" path ("{" ctor "}" | ";")
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
+bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
@@ -113,8 +114,9 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
-with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs` and `bench` are
+words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -547,7 +549,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
 ### 4.3 Packages
@@ -2118,22 +2120,30 @@ write there can make a program "check", and `--no-cache` checks everything from 
 ## 10. Tools
 
 ```sh
-vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
-vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
+vow run FILE|URL [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
+vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
-         [--no-cache] [--no-recheck] [--no-opt]
+         [--watch] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
+vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
+vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
+vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 vow effects FILE [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
-vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow new NAME [--cli | --lib | --server | --page]
+vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow guide [TOPIC... | CODE... | --list]
 vow help [COMMAND] | vow COMMAND --help
+vow completions bash|zsh|fish
+vow update [--check]
 vow --version
 ```
 
@@ -2172,21 +2182,20 @@ more: vow guide E2035 E2503
 
 ### `vow new`
 
-`vow new app` makes the directory `app` with a package: `vow.pkg` and `vow.lock` (4.3), the library `app.vow`, `main.vow`, `tests.vow`,
-and `AGENTS.md`, which tells coding agents the commands, how to work, and ten rules that save the most turns. `CLAUDE.md` holds
-one line that takes in `AGENTS.md`, for Claude Code. Both files are yours to change.
+`vow new app` makes the directory `app` with a package that checks, passes its tests and runs. With `--cli`, `--lib`, `--server` or
+`--page` it is a tool for the command line, a library, a web server or a page. [`TOOLS.md`](TOOLS.md) lists the files.
 
 ### `vow test`
 
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
 packages and hidden directories. The tests of a file are the `proc test.NAME(..) -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
-Each file is checked on its own, each test is its own executable and process (`main` is not part of
+Each file is checked on its own, and each test runs in a process of its own (`main` is not part of
 it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
-"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "property"}], "errors":
+"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "why", "because", "property"}], "errors":
 [{"file", "diagnostics"}]}`. Put tests in files of their own, which import what they test:
 
 ```vow
@@ -2211,6 +2220,9 @@ changes nothing. These tests always run:
   Using the maps and sets, whose results do not depend on it, is fine;
 - one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`;
 - one that runs in many orders of its threads.
+
+The lines before the last say why tests ran again: which declarations changed, that one failed the last time, or what makes it always
+run ([`TOOLS.md`](TOOLS.md)). `vow test --watch` runs again after each change of a file.
 
 Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
 
@@ -2281,6 +2293,37 @@ Below the last line are a drawing with a column for each thread, the steps that 
 fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
 `{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "threads", "drawing", "steps": [{"number", "thread", "does", "waits", "starts", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
+
+### `vow bench`
+
+`bench "name" { .. }` is a declaration that only `vow bench` runs: a proc without a name to call it by. The file has to import
+`std/bench.vow`. The block is one round, whose value is kept so that it is computed. A block that calls `bench.each` or
+`bench.fresh` itself measures what it gives to that call, and what stands around the call is preparation. In a package, only its own files
+have such blocks. [`TOOLS.md`](TOOLS.md) says how it measures and compares, and what `--json` prints.
+
+```vow
+import "std/bench.vow";
+import "std/vec.vow";
+
+proc fill(n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, vec.push(v, i)) } else { break(v) }
+  }
+}
+
+bench "fill 1000" {
+  let v = fill(1000);
+  let n = vec.len(v);
+  vec.drop(v);
+  n
+}
+
+bench "free 1000" {
+  bench.fresh(proc(i) => fill(1000), proc(v) => vec.drop(v));
+}
+
+proc main() {}
+```
 
 ### `vow effects`
 
@@ -2685,6 +2728,9 @@ code is missing here):
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
+| `E5100` | The name of a `bench` block that is empty, too long, or has a control character, a quote, a backslash or a backquote |
+| `E5101` | An example in a comment that does not hold (`vow doc`): it is false, prints something else than the comment says, or does not end well |
+| `E5102` | A program from an address (`vow run URL`) imports something else than the library |
 
 ## 12. What the language does not have
 

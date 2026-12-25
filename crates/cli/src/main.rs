@@ -8,12 +8,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use vow_cli::commands::{guide, help};
+use vow_cli::commands::{guide, help, remote};
+use vow_cli::effects::Effects;
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{
-    build, check_loaded, commands, complain, host, library, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker,
-    Target, FIRST_USER_FILE, NO_HOST,
+    build, build_with_symbols, check_loaded, commands, complain, host, library, load, new_checker, new_checker_with, render, say, web,
+    Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
 };
 use vow_core::Diag;
 
@@ -50,6 +51,8 @@ struct Args {
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
+    /// For Linux: with the functions, for `perf` and `gdb`.
+    symbols: bool,
     /// Not a program, but a library for C.
     emit: Option<library::Kind>,
     target: Option<Target>,
@@ -98,6 +101,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         cpu: None,
         threads: false,
         loader: false,
+        symbols: false,
         emit: None,
         target: None,
         out: None,
@@ -126,6 +130,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             }
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
+            "--symbols" if cmd == Cmd::Build => args.symbols = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -192,6 +197,12 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if args.loader && (web || args.target != Some(Target::Wasm)) {
         return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
     }
+    if args.symbols && !matches!(args.target, Some(Target::LinuxX86_64 | Target::LinuxArm64)) {
+        return Err("--symbols is an option of the targets linux-x86_64 and linux-arm64".into());
+    }
+    if args.symbols && args.emit.is_some() {
+        return Err("--symbols is for a program, and --emit makes a library".into());
+    }
     if web {
         args.site = Some(site);
     } else if let Some(o) = only_web {
@@ -216,7 +227,8 @@ fn run() -> ExitCode {
         say!("vow {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {
+    let text: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if commands::watch::asked(&text) || text.first().is_some_and(|c| commands::NAMES.contains(&c.as_str())) {
         let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {
             complain!("error: an argument is not valid UTF-8");
             return ExitCode::from(2);
@@ -231,7 +243,29 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let loaded = match load::load(&args.file, None, FIRST_USER_FILE) {
+    // From the network, a program is a file only while it is loaded.
+    let far = if remote::is_url(&args.file) {
+        if args.cmd == Cmd::Build {
+            complain!("vow: `vow build` takes a file; `vow run` and `vow check` take an address");
+            return ExitCode::from(2);
+        }
+        match remote::program(&args.file) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                complain!("vow: {e}");
+                return ExitCode::from(if args.cmd == Cmd::Run { RUN_NOT_STARTED } else { 2 });
+            }
+        }
+    } else {
+        None
+    };
+    let loaded = match &far {
+        None => load::load(&args.file, None, FIRST_USER_FILE),
+        Some(p) => String::from_utf8(p.text.clone())
+            .map(|text| load::load_far(&p.address, text, FIRST_USER_FILE))
+            .map_err(|_| load::RootError::NotUtf8),
+    };
+    let loaded = match loaded {
         Ok(l) => l,
         Err(e) => {
             match e {
@@ -255,7 +289,13 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    // Nothing of it stays here, so its proofs are not kept.
+    let args = Args { no_cache: args.no_cache || far.is_some(), ..args };
     let checked = check_loaded(checker(&args), &loaded);
+    if let Some(remote::Program { address, digest, .. }) = far.filter(|_| checked.ok()) {
+        let reached = Effects::new(&checked, &loaded).reach(&["main".into()], &|_, _| false);
+        complain!("vow: {address} (SHA-256 {digest}) reaches: {}", reached.kinds().words());
+    }
     match args.cmd {
         Cmd::Check => {
             report(&args, &checked, &checked.diags);
@@ -447,7 +487,11 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(kind) = args.emit {
         return cmd_build_library(args, c, (target, kind), &out);
     }
-    let bytes = match compile(c, target, &options(args)) {
+    let built = match args.symbols {
+        true => build_with_symbols(c, target, &options(args), false).map(|b| b.file()),
+        false => compile(c, target, &options(args)),
+    };
+    let bytes = match built {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);

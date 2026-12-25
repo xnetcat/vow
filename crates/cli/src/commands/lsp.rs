@@ -89,6 +89,12 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     Ok(0)
 }
 
+/// What each `derive` in `text`, that of `file`, wrote.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn derived_in(file: &str, text: &str) -> Vec<vow_syntax::Derived> {
+    Session::new(Engine::new(Box::new(Driver), None, true)).derived_in(file, text)
+}
+
 /// The driver, as `vow-lsp` uses it.
 pub struct Driver;
 
@@ -175,6 +181,17 @@ impl Host for Driver {
 
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>) {
         render::readable(d, text)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn beside(&self, path: &Path) -> Option<Vec<(PathBuf, String)>> {
+        super::lint::beside(path)
+    }
+
+    /// A page has no files but the open ones.
+    #[cfg(target_arch = "wasm32")]
+    fn beside(&self, _: &Path) -> Option<Vec<(PathBuf, String)>> {
+        Some(Vec::new())
     }
 
     fn library_dir(&self) -> Option<PathBuf> {

@@ -91,6 +91,7 @@ pub fn words(view: &View) -> Vec<Word> {
             {
                 Kind::Keyword
             }
+            Tok::Ident(w) if w == "bench" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Str(_))) => Kind::Keyword,
             Tok::Ident(w) if ["needs", "provide", "for", "in", "self"].contains(&&**w) && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
@@ -106,7 +107,8 @@ pub fn words(view: &View) -> Vec<Word> {
         };
         out.push((at, kind, false));
     }
-    for s in &names.sites {
+    // The name of a measurement is a text.
+    for s in names.sites.iter().filter(|s| !names.text[s.at.clone()].starts_with('"')) {
         let start = names.text[s.at.clone()].rfind('.').map_or(s.at.start, |d| s.at.start + d + 1);
         if start > s.at.start {
             out.push((s.at.start..start - 1, Kind::Module, false));
