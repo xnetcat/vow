@@ -380,6 +380,121 @@ int main(int argc, char **argv) {
     }
 }
 
+/// What was proved of a value is true for the host, too, however that lets the processor compute. It has its own way again afterwards.
+#[test]
+fn the_host_computes_in_its_own_way() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("mode");
+    let src = "type C : Own { c(x: f64, y: f64, a: Array(i64, 4)) where ok: 0 <= f64.to_i64(x *. y) && f64.to_i64(x *. y) < 4 }
+export fn mode.make(x: f64, y: f64) -> C where 0 <= f64.to_i64(x *. y), f64.to_i64(x *. y) < 4 {
+  C.c(x, y, Array.set(Array.new(4, 8), 3, 11))
+}
+export fn mode.look(ref c: C) -> i64 { c.a[f64.to_i64(c.x *. c.y)] }
+export fn mode.drop(c: C) -> Unit { let c(_, _, a) = c; Array.drop(a) }
+export fn mode.times(x: f64, y: f64) -> f64 { x *. y }
+export fn mode.whole(x: f64) -> i64 { f64.to_i64(x) }
+export proc mode.say(x: f64) { print_line(f64.to_i64(x)); }";
+    std::fs::write(dir.path("mode.vow"), src).expect("write");
+    let c = r#"#include "mode.h"
+#include <pthread.h>
+#include <stdio.h>
+#ifdef __x86_64__
+static const uint32_t modes[] = {0x1F80, 0x5F80, 0x9FC0, 0x1F00};
+static uint32_t get(void) { uint32_t v; __asm__ volatile("stmxcsr %0" : "=m"(v)); return v & 0xFFC0; }
+static void set(uint32_t v) { __asm__ volatile("ldmxcsr %0" : : "m"(v)); }
+#else
+static const uint64_t modes[] = {0, 1 << 22, 1 << 24, 1 << 8};
+static uint64_t get(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+static void set(uint64_t v) { __asm__ volatile("msr fpcr, %0" : : "r"(v)); }
+#endif
+static void *all(void *first) {
+    // The first call of the library is with the mode `first`.
+    for (int i = 0; i < 4; i++) {
+        set(modes[((intptr_t)first + i) % 4]);
+        uint64_t was = get();
+        mode_C *c = mode_make(1.0000100000000001, 3.9999600003999953);
+        int64_t look = mode_look(c), whole = mode_whole(1e300);
+        double tiny = mode_times(0x1p-1060, 1);
+        mode_say(3.5);
+        mode_drop(c);
+        uint64_t now = get();
+        set(modes[0]);
+        if (look != 11 || whole != INT64_MAX || tiny != 0x1p-1060 || was != now) return "wrong";
+    }
+    return NULL;
+}
+int main(int argc, char **argv) {
+    (void)argv;
+    pthread_t threads[4];
+    void *wrong = all((void *)(intptr_t)argc), *more;
+    for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, all, (void *)(intptr_t)i);
+    for (int i = 0; i < 4; i++) {
+        pthread_join(threads[i], &more);
+        if (more) wrong = more;
+    }
+    puts(wrong ? "wrong" : "fine");
+}
+"#;
+    let main = dir.path("main.c");
+    std::fs::write(&main, c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit(&dir, "mode.vow", "obj", options);
+        let exe = link(&dir, &main, &library, "main");
+        for arguments in [&[][..], &["a"], &["a", "b"]] {
+            let out = run_cmd(Command::new(&exe).args(arguments), TIME);
+            assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{options:?}");
+            assert_eq!(out.stdout, "3\n".repeat(20) + "fine\n", "{options:?} {arguments:?}");
+        }
+    }
+}
+
+/// A function that ends the process does not wait for other threads, which may wait for the library: what the host does at its
+/// end does not run then.
+#[test]
+fn the_end_waits_for_nobody() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("end");
+    let src = "export fn end.small(n: i64) -> i64 where n < 5 { n }
+export proc end.big(n: i64) where 0 <= n, n < 1152921504606846976 { print_line(\"held\"); Array.drop(Array.new(n, 0)) }";
+    std::fs::write(dir.path("end.vow"), src).expect("write");
+    let c = r#"#include "end.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <unistd.h>
+static atomic_int stop, calls;
+static pthread_t worker;
+static void *work(void *none) { while (!stop) calls += (int)end_small(1); return none; }
+static void at_end(void) { stop = 1; pthread_join(worker, NULL); }
+int main(int argc, char **argv) {
+    (void)argv;
+    atexit(at_end);
+    pthread_create(&worker, NULL, work, NULL);
+    while (calls < 100) usleep(100);
+    if (argc == 1) end_small(7);
+    end_big((int64_t)1 << 50);
+}
+"#;
+    let main = dir.path("main.c");
+    std::fs::write(&main, c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit(&dir, "end.vow", "obj", options);
+        let exe = link(&dir, &main, &library, "main");
+        // About one run in two did not end.
+        for _ in 0..8 {
+            let out = run_cmd(&mut Command::new(&exe), TIME);
+            let says = "end.small: the caller has to make sure of `n < 5`\n";
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", says), "{options:?}");
+            let out = run_cmd(Command::new(&exe).arg("big"), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(134), "held\n", "out of memory\n"), "{options:?}");
+        }
+    }
+}
+
 /// The host may have its own memory anywhere, as a program with a fixed address has its heap in the low part.
 #[cfg(target_os = "linux")]
 #[test]

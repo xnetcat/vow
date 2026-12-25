@@ -261,7 +261,7 @@ impl Lowerer<'_> {
                 let mut out = Vec::new();
                 for a in &f.args {
                     out.push(match a {
-                        CArg::Value(t) => Pass::Value(value(t)),
+                        CArg::Value(t) | CArg::Borrowed(t) => Pass::Value(value(t)),
                         CArg::Text | CArg::Lent | CArg::Buffer => Pass::Address,
                         CArg::In(t) => Pass::In(value(t)),
                         CArg::Out(t) => Pass::Out(value(t)),
@@ -306,16 +306,16 @@ impl Lowerer<'_> {
         let mut kept: Vec<Expr> = Vec::new();
         for a in &f.args {
             match a {
-                CArg::Value(CType::Handle { maybe, .. }) => {
+                CArg::Value(CType::Handle { maybe, .. }) | CArg::Borrowed(CType::Handle { maybe, .. }) => {
                     let (v, ty, _) = next()?;
                     let p = self.pointer(cx, *maybe, ty, v, span)?;
                     given.push(p);
                 }
-                CArg::Value(CType::Data) => {
+                CArg::Value(CType::Data) | CArg::Borrowed(CType::Data) => {
                     let (v, ty, _) = next()?;
                     given.push(self.word(ty, v, span)?);
                 }
-                CArg::Value(t) | CArg::In(t) => {
+                CArg::Value(t) | CArg::Borrowed(t) | CArg::In(t) => {
                     let (v, ty, _) = next()?;
                     self.take_apart(cx, t, ty, v, &mut opened, &mut given, span)?;
                 }
@@ -464,7 +464,9 @@ impl Lowerer<'_> {
         let mut out = Vec::new();
         for a in &f.args {
             match a {
-                CArg::Value(t) | CArg::In(t) | CArg::InOut(t) => out.extend(numbers(t).into_iter().map(|t| t == Ty::Bool)),
+                CArg::Value(t) | CArg::Borrowed(t) | CArg::In(t) | CArg::InOut(t) => {
+                    out.extend(numbers(t).into_iter().map(|t| t == Ty::Bool))
+                }
                 CArg::Text | CArg::Lent | CArg::Buffer => out.push(false),
                 CArg::Out(_) | CArg::Is(_) | CArg::Function(_) | CArg::Rest => {}
             }
@@ -545,7 +547,7 @@ impl Lowerer<'_> {
         let mut takes = Vec::new();
         for a in &c.args {
             match a {
-                CArg::Value(t) | CArg::In(t) => takes.extend(numbers(t)),
+                CArg::Value(t) | CArg::Borrowed(t) | CArg::In(t) => takes.extend(numbers(t)),
                 _ => takes.push(Ty::I64),
             }
         }
@@ -556,11 +558,11 @@ impl Lowerer<'_> {
         for a in &c.args {
             let ty = types.next().ok_or_else(|| internal(span, "a proc for C has fewer parameters"))??;
             args.push(match a {
-                CArg::Value(CType::Data) => {
+                CArg::Value(CType::Data) | CArg::Borrowed(CType::Data) => {
                     let v = given.next().ok_or_else(|| internal(span, "a number of C is missing"))?;
                     self.word(ty, v, span)?
                 }
-                CArg::Value(t) | CArg::In(t) => self.receive(&mut cx, t, Some(ty), &mut given, span)?,
+                CArg::Value(t) | CArg::Borrowed(t) | CArg::In(t) => self.receive(&mut cx, t, Some(ty), &mut given, span)?,
                 // The proc borrows it.
                 _ => {
                     let v = self.receive(&mut cx, &CType::Text { maybe: false }, Some(ty), &mut given, span)?;
@@ -603,7 +605,7 @@ impl Lowerer<'_> {
         let params = u32::try_from(takes.len()).unwrap_or(u32::MAX);
         self.fns.define(id, vow_ir::Func { name, params, locals: cx.locals, ret: ty, body: result });
         let args = c.args.iter().map(|a| match a {
-            CArg::Value(t) => Pass::Value(value(t)),
+            CArg::Value(t) | CArg::Borrowed(t) => Pass::Value(value(t)),
             CArg::In(t) => Pass::In(value(t)),
             _ => Pass::Address,
         });

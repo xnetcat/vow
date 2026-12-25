@@ -191,6 +191,15 @@ struct Got {
     knows: usize,
 }
 
+/// A pointer that C gets, which it takes unless it is `lent`.
+fn passed(t: CType, lent: bool) -> CArg {
+    if lent {
+        CArg::Borrowed(t)
+    } else {
+        CArg::Value(t)
+    }
+}
+
 struct Declare<'a> {
     globals: &'a Globals,
     vis: Vis<'a>,
@@ -430,7 +439,7 @@ impl Declare<'_> {
                 );
             }
             keep(p.ty.clone());
-            return Some(CArg::Value(t));
+            return Some(passed(t, lent));
         }
         if let Some((maybe, ty)) = self.text(&p.ty) {
             if !lent || maybe {
@@ -481,7 +490,7 @@ impl Declare<'_> {
             },
             Some(("c.data", [t])) => {
                 keep(t.clone());
-                Some(CArg::Value(CType::Data))
+                Some(passed(CType::Data, lent))
             }
             Some(("c.in", [t])) => match self.plain(t) {
                 Some((c, ty)) => {
@@ -600,7 +609,7 @@ impl Declare<'_> {
             let (arg, vow) = if let (Some((c, vow)), false) = (self.plain(dom), lent) {
                 (CArg::Value(c), vow)
             } else if let Some(c) = self.handle(dom).filter(|c| !lent || matches!(c, CType::Handle { maybe: false, .. })) {
-                (CArg::Value(c), (**dom).clone())
+                (passed(c, lent), (**dom).clone())
             } else if let (Some((false, vow)), true) = (self.text(dom), lent) {
                 (CArg::Text, vow)
             } else {
@@ -609,7 +618,7 @@ impl Declare<'_> {
                         if !self.given_back(t, lent, within) {
                             return None;
                         }
-                        (CArg::Value(CType::Data), t.clone())
+                        (passed(CType::Data, lent), t.clone())
                     }
                     Some(("c.in", [t])) if !lent => match self.plain(t) {
                         Some((c, vow)) => (CArg::In(c), vow),
@@ -712,7 +721,11 @@ impl Declare<'_> {
         if let Some(m) = m {
             let object = matches!(
                 args.first(),
-                Some(CArg::Value(CType::Handle { maybe: false, .. } | CType::Address) | CArg::InOut(CType::Handle { .. }))
+                Some(
+                    CArg::Value(CType::Handle { maybe: false, .. } | CType::Address)
+                        | CArg::Borrowed(CType::Handle { .. })
+                        | CArg::InOut(CType::Handle { .. })
+                )
             );
             let given = args.len() - usize::from(!m.to_class && object);
             if !m.to_class && !object {

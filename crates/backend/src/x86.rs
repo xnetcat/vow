@@ -405,7 +405,7 @@ pub(crate) fn emit(
 
     if program.calls_c() {
         let all: Vec<usize> = (0..program.imports.len()).collect();
-        x86c::code(&mut asm, program, &all, &func_labels, program.funcs.len());
+        x86c::code(&mut asm, program, &all, &func_labels, program.funcs.len(), rt.io.quit);
     }
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));

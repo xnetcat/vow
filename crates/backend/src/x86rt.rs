@@ -238,8 +238,9 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
         emit_call_flush(asm, uses, rt, threads);
         mov_r_rm(asm, RDI, Rm::R(RBX));
-        if uses.foreign {
-            // C may have output of its own.
+        if uses.foreign && !x86c::is_library(asm) {
+            // C may have output of its own. The host of a library may, too, but what it does at its end can wait for a thread that
+            // waits for this one: that has the lock.
             alu_imm(asm, 4, Rm::R(RSP), -16);
             x86c::libc(asm, "exit");
         }

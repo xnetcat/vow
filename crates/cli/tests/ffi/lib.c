@@ -111,3 +111,28 @@ int32_t aligned_after(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int
     void *here = __builtin_frame_address(0);
     return (int32_t)(a + b + c + d + e + f + g + h + i) * 100 + (uintptr_t)here % 16;
 }
+
+// How the processor computes with floats: as usual, rounded up, numbers near 0 as 0, and with a trap for a wrong operation.
+#ifdef __x86_64__
+static const uint32_t modes[] = {0x1F80, 0x5F80, 0x9FC0, 0x1F00};
+static uint32_t get(void) { uint32_t v; __asm__ volatile("stmxcsr %0" : "=m"(v)); return v & 0xFFC0; }
+static void set(uint32_t v) { __asm__ volatile("ldmxcsr %0" : : "m"(v)); }
+#else
+static const uint64_t modes[] = {0, 1 << 22, 1 << 24, 1 << 8};
+static uint64_t get(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+static void set(uint64_t v) { __asm__ volatile("msr fpcr, %0" : : "r"(v)); }
+#endif
+// As a library does that was built with -ffast-math: before the program starts.
+__attribute__((constructor)) static void fast(void) { set(modes[2]); }
+// The mode in which C is called, and another one that it leaves behind. The result is too small for a normal `float`.
+float leave_mode(int32_t what, int32_t *usual) { *usual = get() == modes[0]; set(modes[what]); return 0x1p-140f; }
+void only_mode(int32_t what) { set(modes[what]); }
+// Whether the mode of C is still there after the program was called from it.
+bool in_mode(int32_t what, double x, double (*f)(double, float)) {
+    set(modes[what]);
+    uint64_t was = get();
+    double y = f(x, 0x1p-140f);
+    return get() == was && *(uint64_t *)&y == 0x40091EB851EB851F;
+}
+struct pair { int32_t a; int64_t b; };
+void no_pair(int32_t none, void (*f)(const struct pair *)) { struct pair p = {1, 2}; f(&p); f(none ? 0 : &p); }

@@ -353,6 +353,59 @@ proc main() {{ let got({names}) = t.f({args}); print_line(b[{at}]); Bytes.drop(b
     }
 }
 
+/// A proof takes `x *. y` for one value. So the program computes in the same way whatever C did to the processor, also before the
+/// program started, and C finds its own way again after a proc that it called.
+#[test]
+fn c_does_not_change_how_the_program_computes() {
+    let src = "extern \"C\" proc t.leave(what: c.int, usual: c.out(c.int)) -> c.float = \"test\" \"leave_mode\";
+extern \"C\" proc t.only(what: c.int) = \"test\" \"only_mode\";
+extern \"C\" proc t.inside(what: c.int, x: c.double, f: proc(x: c.double, y: c.float) -> c.double) -> c.bool = \"test\" \"in_mode\";
+type C : Own { c(x: f64, y: f64, a: Array(i64, 4)) where ok: 0 <= f64.to_i64(x *. y) && f64.to_i64(x *. y) < 4 }
+fn make(x: f64, y: f64) -> C where 0 <= f64.to_i64(x *. y), f64.to_i64(x *. y) < 4 { C.c(x, y, Array.set(Array.new(4, 8), 3, 11)) }
+fn look(ref c: C) -> i64 { c.a[f64.to_i64(c.x *. c.y)] }
+fn tiny(x: f64, y: f64) -> i64 { f64.to_bits(x *. y) }
+proc one(x: f64, y: f64, big: f64, small: f64) {
+  if 0 <= f64.to_i64(x *. y) && f64.to_i64(x *. y) < 4 {
+    let c = make(x, y);
+    print_line(tiny(small, 1.0));
+    for what in 0..4 {
+      let got(r, usual) = t.leave(what);
+      let after = look(c);
+      t.only(what);
+      let again = look(c);
+      let near = tiny(small, 1.0);
+      let whole = f64.to_i64(big);
+      let inside = t.inside(what, 1.0000100000000001, proc(x, y) => {
+        let at = f64.to_i64(x *. 3.9999600003999953);
+        if at == 3 && f64.to_bits(y) == 3976678470968147968 { 3.14 } else { 0.0 }
+      });
+      print_line($\"{usual} {f64.to_bits(r)} {after} {again} {near} {whole} {inside}\");
+    }
+    let c(_, _, a) = c;
+    Array.drop(a);
+  }
+}
+proc main() { one(1.0000100000000001, 3.9999600003999953, f64.from_bits(9094988921128908188), f64.from_bits(16384)) }";
+    let bits = 0x3730_0000_0000_0000_i64;
+    let line = format!("1 {bits} 11 11 16384 {} true\n", i64::MAX);
+    Project::with_library(src).gives(Some(0), &format!("16384\n{}", line.repeat(4)), "");
+}
+
+/// A null pointer in place of a struct that C passes ends the program, which has written before what it held back.
+#[test]
+fn c_gives_a_null_pointer_for_a_struct() {
+    let p = |none: i32| {
+        let src = format!(
+            "extern \"C\" type t.P {{ p(a: c.int, b: c.long) }}
+extern \"C\" proc t.pair(none: c.int, f: proc(p: c.in(t.P)) -> Unit) = \"test\" \"no_pair\";
+proc main() {{ t.pair({none}, proc(p) => print_line(p.a + p.b)) }}"
+        );
+        Project::with_library(&src)
+    };
+    p(0).gives(Some(0), "3\n3\n", "");
+    p(1).gives(Some(133), "3\n", "C gave a null pointer where the declaration says that there is a value\n");
+}
+
 /// Constants where C is declared, and the names of parameters where it is called.
 #[test]
 fn constants_and_names_of_arguments() {

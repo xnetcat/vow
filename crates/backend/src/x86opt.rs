@@ -2364,7 +2364,7 @@ pub(crate) fn emit(
     }
     kernels.emit(&mut asm, origin);
     if uses.foreign {
-        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub);
+        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
     }
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
