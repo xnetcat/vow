@@ -1061,7 +1061,7 @@ for tests, which is given with `provide`:
 |---|---|---|
 | `time.Clock` | `now()`, `monotonic()`, `sleep(ns)` | `fake.clock(c)`, `c` from `fake.clock.new(at)`: stands still but for `sleep` and `fake.clock.move(c, ns)` |
 | `random.Random` | `seed()`, `fill(n, b)` | `fake.random(r)`, `r` from `fake.random.new(seed)`: the same numbers each time |
-| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail |
+| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)`, `sync(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail, and `fake.survives` every operation in turn (below) |
 | `env.Env` | `args()`, `var(name)` | `fake.env(e)`, `e` from `fake.env.new(args)` and `fake.env.set(e, name, value)` |
 | `log.Logger` | `event(level, message)`, `send(e)` | `fake.log(l)`, `l` from `fake.log.new()`: `fake.log.text(l)` has the lines, without the time |
 | `http.Web` | `request(method, url, headers, body, limits)` | `fake_http.web(w)`, `w` from `fake_http.new()`: answers what `fake_http.answer(w, status, body)` and `fake_http.reply(w, r)` were given, in order; `fake_http.asked(w)` has the lines `METHOD URL`, `fake_http.requests(w)` all of it |
@@ -1099,6 +1099,45 @@ proc test.a_full_disk_is_logged() -> Bool {
 // To the standard error, for `log.Logger` is the real one here.
 proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text") { 1 } else { 0 } }
 ```
+
+**Disks that fail.** `fake.survives(start, run, sound)` runs a save with a fault at its first operation, at its second, and so on over all of
+them, each time on new files that `start` has made:
+
+```vow
+import "std/fake.vow";
+
+proc save(ref s: Str) -> io.Done needs fs.Files {
+  fs.Files.write("notes.new", s)?;
+  fs.Files.sync("notes.new")?;
+  fs.Files.rename("notes.new", "notes")?;
+  // The new name is on the disk after this.
+  fs.Files.sync(".")
+}
+
+proc test.a_save_survives() -> Bool {
+  fake.survives(
+    proc(ref f) => { fake.files.write(f, "notes", "old"); Unit.unit },
+    proc(ref f) => provide fs.Files = fake.files(f) {
+      match save("new") { ok => true, error(code) => false }
+    },
+    proc(ref f, saved) => fake.files.has(f, "notes", "new") || !saved && fake.files.has(f, "notes", "old")
+  )
+}
+```
+
+`run` says whether it did what it should, and `sound` whether the files are then as they may be. The faults are an error with nothing done,
+no space left with nothing and with one byte written, and a crash before the operation. After an error the program goes on; its files are looked at then, and
+once more after a crash at the end. A crash leaves what was synced, or the names and half of what was written, or everything. Without the first `sync` above the test
+fails and prints
+
+```text
+fake.survives: the files are wrong after a run without a fault and a crash at the end: only what was synced is left; `run` had said true
+```
+
+After a crash all operations are errors until `run` ends, so a `run` that tries again for ever does not end. Directories themselves are always there, names reach the disk in the
+order of the operations, and reads are never short: `fs.read` gives a whole file or an error. A test sets one fault by itself with
+`fake.files.fault(f, n, fault)` (`fake.Fault.error(code)`, `cut(bytes, code)` or `crash(left)`), and looks with
+`fake.files.hit(f)`, `fake.files.count(f)`, `fake.files.restart(f)`, `fake.files.crash(f, left)`, `fake.files.settle(f)` and `fake.files.has(f, path, s)`.
 
 `log.Logger` writes text to the standard error and leaves out the level `debug`. A `log.Log` with another handle or form is given with
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
