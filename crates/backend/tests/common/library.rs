@@ -14,8 +14,6 @@ use vow_ir::foreign::{CNumber, CValue, Entry, Foreign, Pass, LIBRARY};
 const PATH: &str = "VOW_TEST_LIBRARY";
 /// What the host prints before it calls: the harness of the tests has printed something, too.
 const START: &[u8] = b"\0start\n";
-/// The status of a host that found something in the upper halves of the registers for floats.
-const DIRTY: i32 = 99;
 
 extern "C" {
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
@@ -57,7 +55,6 @@ pub fn run(bytes: &[u8]) -> Result<(Vec<u8>, i32), String> {
     let at = out.windows(START.len()).position(|w| w == START).ok_or("the host did not start")?;
     let out = out[at + START.len()..].to_vec();
     match status.code() {
-        Some(DIRTY) => Err("the upper halves of the registers for floats are not clear".into()),
         Some(code) => Ok((out, code)),
         None => Err(killed(status, &out)),
     }
@@ -132,7 +129,9 @@ unsafe fn call(main: *mut c_void) -> i64 {
         clobber_abi("C"),
     );
     if upper != [0; 16] {
-        std::process::exit(DIRTY);
+        // Each status is one that a program may end with.
+        eprintln!("the upper halves of the registers for floats are not clear");
+        std::process::abort();
     }
     result
 }

@@ -428,6 +428,8 @@ pub(crate) enum Mark {
     Align { end: u32 },
     /// `jmp [index * 8 + table]`, with the table's entries.
     Table { index: u8, table: u32 },
+    /// Where a jump table is, relative to the end of these four bytes: for a library, whose code may be anywhere.
+    TableAt(u32),
     /// Where an entry of the pool is, relative to the end of the instruction, which has so many
     /// bytes more after these four.
     Pool(u32, u8),
@@ -519,7 +521,7 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
     match m {
         Mark::Jump { .. } if !long => 2,
         Mark::Jump { cc: None, .. } | Mark::Call { .. } => 5,
-        Mark::Pool(..) => 4,
+        Mark::Pool(..) | Mark::TableAt(_) => 4,
         Mark::Jump { cc: Some(_), .. } | Mark::Far { .. } => 6,
         Mark::Here(_) => 0,
         Mark::Align { .. } => padding(here, size),
@@ -685,9 +687,11 @@ impl Body {
                 Mark::Far { cc, to } => asm.jcc(cc, to),
                 Mark::Align { .. } => pad(asm, padding(here, sizes[i]) as usize),
                 Mark::Table { index, table } => {
+                    assert!(!self.gs, "the address of a table in a library");
                     let to = table_at[table as usize] as i32;
                     enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, 3)), disp: to });
                 }
+                Mark::TableAt(k) => asm.bytes(&(table_at[k as usize].wrapping_sub(here + 4) as i32).to_le_bytes()),
                 Mark::Pool(k, after) => asm.bytes(&(pool_at[k as usize].wrapping_sub(here + 4 + u64::from(after)) as i32).to_le_bytes()),
             }
         }
@@ -699,8 +703,10 @@ impl Body {
         };
         if !self.tables.is_empty() {
             fill(asm, 8);
-            for t in self.tables.iter().flatten() {
-                asm.bytes(&at[*t as usize].to_le_bytes());
+            for (table, base) in self.tables.iter().zip(&table_at) {
+                // In a library an entry is how far its target is from the table.
+                let base = if self.gs { *base } else { 0 };
+                table.iter().for_each(|t| asm.bytes(&at[*t as usize].wrapping_sub(base).to_le_bytes()));
             }
         }
         for size in [32, 16, 8] {
@@ -1089,6 +1095,26 @@ impl Gen<'_> {
                     pending.retain(|(d, s)| d != s);
                 }
             }
+        }
+    }
+
+    /// The jump to entry `index` of a table in code that may be loaded anywhere. It needs a register for the address.
+    fn jump_anywhere(&mut self, index: u8, table: u32, free: Set) {
+        let free = free & self.scratch & CALLER_SAVED_INT & !(1 << index);
+        let (r, kept) = if free == 0 { (if index == RAX { RCX } else { RAX }, true) } else { (free.trailing_zeros() as u8, false) };
+        if kept {
+            self.a.put(&[0x50 | r]); // push r
+        }
+        self.a.put(&[0x48 | (r >> 3) << 2, LEA, (r & 7) << 3 | 5]); // lea r, [rip + table]
+        self.a.mark(Mark::TableAt(table));
+        // add r, [r + index * 8]: from the code, not from the memory.
+        self.a.put(&[0x48 | (r >> 3) << 2 | (index >> 3) << 1 | r >> 3, 0x03]);
+        modrm(&mut self.a, r, Rm::M { base: Some(r), index: Some((index, 3)), disp: 0 });
+        if kept {
+            self.a.put(&[0x48, 0x87, 0x04 | r << 3, 0x24]); // xchg r, [rsp]
+            self.a.put(&[0xC3]);
+        } else {
+            enc(&mut self.a, false, false, &[0xFF], 4, Rm::R(r));
         }
     }
 
@@ -2088,6 +2114,9 @@ impl Gen<'_> {
                 }
                 let table = self.a.tables.len() as u32;
                 self.a.tables.push(to);
+                if self.a.gs {
+                    return self.jump_anywhere(v, table, self.alloc.free_at(4 * number));
+                }
                 self.a.mark(Mark::Table { index: v, table });
             }
             Term::Ret(vals) => {
@@ -2464,6 +2493,7 @@ fn function(
         match &b.term {
             Term::Ret(vals) => writes |= registers(&op_places(f, vals)),
             Term::Tail { func, args } => writes |= destroys[*func as usize] | registers(&op_places(f, args)),
+            Term::Switch { .. } if rt.library => writes |= CALLER_SAVED_INT,
             _ => {}
         }
     }

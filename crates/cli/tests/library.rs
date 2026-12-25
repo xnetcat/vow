@@ -319,6 +319,43 @@ int main(int argc, char **argv) {
     }
 }
 
+/// A `match` with many arms jumps through a table, and the addresses in it depend on where the library is.
+#[test]
+fn a_match_with_many_arms() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("arms");
+    let src = r#"
+type arms.Op { a, b, c, d, e, f }
+fn op(n: i64) -> arms.Op {
+  if n == 0 { arms.Op.a } else { if n == 1 { arms.Op.b } else { if n == 2 { arms.Op.c } else {
+    if n == 3 { arms.Op.d } else { if n == 4 { arms.Op.e } else { arms.Op.f } }
+  } } }
+}
+export proc arms.run(seed: i64, turns: i64) -> i64 {
+  loop (i: i64 = 0, x: i64 = seed) -> i64 {
+    if i < turns {
+      continue(i + 1, match op(i64.and(x, 7)) { a => x * 3 + 1, b => x + 11, c => i64.xor(x, i), d => x - i * 5, e => x * 5 + 2, f => x * 7 + i })
+    } else { break(x) }
+  }
+}
+"#;
+    std::fs::write(dir.path("arms.vow"), src).expect("write");
+    let c = "#include \"arms.h\"\n#include <stdio.h>\nint main(void) { for (int i = 0; i < 40; i++) printf(\"%lld\\n\", (long long)arms_run(i, 25 * i)); }\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    let runs = [&["--no-opt"][..], &[]].map(|options| {
+        ["obj", "shared"].map(|kind| {
+            let library = emit(&dir, "arms.vow", kind, options);
+            let out = run_cmd(&mut Command::new(link(&dir, &dir.path("main.c"), &library, kind)), TIME);
+            assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{kind} {options:?}");
+            out.stdout
+        })
+    });
+    assert_eq!(runs[0][0].lines().count(), 40);
+    assert!(runs.iter().flatten().all(|out| *out == runs[0][0]), "{runs:?}");
+}
+
 /// Where a process may have little address space, a library takes a part of it, or says that there is not enough.
 #[cfg(target_os = "linux")]
 #[test]
