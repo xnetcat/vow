@@ -29,7 +29,7 @@ use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look, Proofs};
-use vow_syntax::{import_section, parse_file_partly, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
+use vow_syntax::{import_section, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
@@ -112,9 +112,8 @@ impl Loaded {
     }
 
     /// What runs the `derive`s that `file` can use. `None` when it can use none.
-    fn derives(&self, file: &LoadedFile, host: &dyn Host, cache: Option<Cache>) -> Option<Rc<dyn Derives>> {
-        let module = self.files.iter().find(|f| f.library && f.path == DERIVE_MODULE)?;
-        file.visible.contains(&module.file).then(|| {
+    fn derives(&self, file: &LoadedFile, host: &dyn Host, cache: Option<Cache>, budget: &Rc<Budget>) -> Option<Rc<dyn Derives>> {
+        self.can_derive(file).then(|| {
             let of = |f: &LoadedFile| DeriveFile {
                 number: f.file,
                 path: f.path.clone(),
@@ -122,8 +121,14 @@ impl Loaded {
                 library: f.library,
                 sees: f.visible.clone(),
             };
-            host.derives(self.order().map(of).collect(), cache)
+            host.derives(self.order().map(of).collect(), cache, budget.clone())
         })
+    }
+
+    /// Whether `file` can use a `derive` of the program.
+    fn can_derive(&self, file: &LoadedFile) -> bool {
+        let module = self.files.iter().find(|f| f.library && f.path == DERIVE_MODULE);
+        module.is_some_and(|m| file.visible.contains(&m.file))
     }
 
     fn index(&self, number: u32) -> usize {
@@ -307,6 +312,12 @@ pub struct Engine {
     /// The check of a declaration with this name panics, or with `text WORD` the front end at a
     /// file with that word. For tests.
     pub panic_on: Option<String>,
+    /// What the `derive`s of a program may do in one pass or for one answer.
+    budget: Rc<Budget>,
+    /// Asked while one of them runs.
+    give_up_when: Option<vow_syntax::Stop>,
+    /// Whether that ended something since [`Engine::take_given_up`].
+    given_up: bool,
 }
 
 /// The declarations of a text, what was derived in it, and what is wrong.
@@ -428,7 +439,36 @@ impl Engine {
             module_names: Vec::new(),
             library: (Vec::new(), Vec::new()),
             panic_on: None,
+            budget: Budget::in_editor(None),
+            give_up_when: None,
+            given_up: false,
         }
+    }
+
+    /// Asks `stop` every few milliseconds while a `derive` of a program runs. When it says so, a step ends without a result and is
+    /// done again later, and an answer is worth nothing: see [`Engine::take_given_up`].
+    pub fn give_up_when(&mut self, stop: vow_syntax::Stop) {
+        self.give_up_when = Some(stop);
+        self.new_budget();
+    }
+
+    /// Whether something was given up since the last call.
+    pub fn take_given_up(&mut self) -> bool {
+        std::mem::take(&mut self.given_up)
+    }
+
+    fn new_budget(&mut self) {
+        self.budget = Budget::in_editor(self.give_up_when.clone());
+    }
+
+    /// Whether what was just made of a file is worth nothing, because a `derive` in it was stopped.
+    fn gave_up(&mut self) -> bool {
+        let gave_up = self.budget.gave_up();
+        if gave_up {
+            self.given_up = true;
+            self.new_budget();
+        }
+        gave_up
     }
 
     /// Uses the proof cache in `cache` from now on, or none.
@@ -627,6 +667,7 @@ impl Engine {
     /// Starts a pass: loads the program if that is necessary, and finds the stages that are still
     /// good.
     fn begin(&mut self, path: &Path) -> Step {
+        self.new_budget();
         let loaded = self.load(path);
         let pass = self.pass(loaded);
         if let Some(d) = self.open.get_mut(path) {
@@ -663,6 +704,7 @@ impl Engine {
         let order = (0..files.len() as u32).collect();
         let program = Program { first: 0, files: Vec::new(), order, diags: Vec::new(), rules: rules.clone() };
         let mut pass = self.pass(Rc::new(Loaded { program, files }));
+        self.new_budget();
         while !stop() {
             match self.advance(&mut pass) {
                 Ok(true) => return Some(pass.stages),
@@ -805,18 +847,21 @@ impl Engine {
         // A module never imports a file of the program, so the order of the two does not matter.
         let (library, own): (Vec<&LoadedFile>, Vec<&LoadedFile>) = loaded.order().partition(|f| f.library && Some(f.file) != root);
         let mut globals = self.after_modules(&library);
+        self.new_budget();
         let files = own.into_iter().map(|file| {
             if tests {
                 globals.run_tests_of(file.file);
             }
             let visible: HashSet<u32> = file.visible.iter().copied().collect();
             let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
-            globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone()));
+            globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
             let mut derived = Vec::new();
             let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
             Front { file: file.file, decls, derived, diags }
         });
-        files.collect()
+        let files = files.collect();
+        self.gave_up();
+        files
     }
 
     /// The names that are known after the modules `library`.
@@ -915,7 +960,8 @@ impl Engine {
                 None => Some(self.prelude().copy()),
             };
             let (Some(state), Some(file)) = (state, pass.loaded.order().nth(pass.stages.len())) else { return Err(()) };
-            pass.current = Some(self.open_file(state, &pass.loaded, file));
+            let current = self.open_file(state, &pass.loaded, file);
+            pass.current = if self.gave_up() { None } else { Some(current) };
             return Ok(false);
         };
         if let Some(decl) = current.todo.next() {
@@ -933,10 +979,11 @@ impl Engine {
         let key = pass.keys[pass.stages.len()];
         if let Some(next) = next {
             // The next file goes on from here.
-            let kept = starts.then(|| state.copy());
+            // One that was given up starts there, too.
+            let kept = (starts || pass.loaded.can_derive(next)).then(|| state.copy());
             pass.stages.push(self.stage(key, report, kept));
             let next = self.open_file(state, &pass.loaded, next);
-            pass.current = Some(next);
+            pass.current = if self.gave_up() { None } else { Some(next) };
             return Ok(false);
         }
         pass.stages.push(self.stage(key, report, Some(state)));
@@ -953,7 +1000,10 @@ impl Engine {
             return known;
         }
         let stage = Rc::new(Stage { key, report, state: RefCell::new(state) });
-        self.stages.insert(key, Rc::downgrade(&stage));
+        // Another time there may be enough for the `derive`s in it.
+        if !self.budget.is_short() {
+            self.stages.insert(key, Rc::downgrade(&stage));
+        }
         stage
     }
 
@@ -963,7 +1013,7 @@ impl Engine {
         assert!(!asked.is_some_and(|p| file.text.contains(p)), "a test asked for a panic");
         let visible: HashSet<u32> = file.visible.iter().copied().collect();
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
-        state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone()));
+        state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
         let mut derived = Vec::new();
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
@@ -1065,7 +1115,8 @@ impl Engine {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 diags = vow_lower::check_interface(&state);
                 if diags.is_empty() {
-                    diags = program.rules.limits(&state, &|file| loaded.number(file));
+                    let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
+                    diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);
                 }
             }
         }
@@ -1137,10 +1188,14 @@ impl Engine {
             Some(l) => l,
             None => {
                 let state = self.state_after(&loaded, &stages, before)?;
+                self.new_budget();
                 let ((decls, derived, front), mut start) = match known {
                     Some(front) => (front, state.checker),
                     None => self.front_of(state, &loaded, own, text),
                 };
+                if self.gave_up() {
+                    return None;
+                }
                 start.write_results(false);
                 Looked { base, text: text.clone(), used: text.clone(), front, decls, derived, checker: copy(&start), start, done: 0 }
             }
@@ -1155,6 +1210,9 @@ impl Engine {
             let Some(used) = looked.with_holes(span) else { break };
             let state = self.state_after(&loaded, &stages, before)?;
             ((looked.decls, looked.derived, looked.front), _) = self.front_of(state, &loaded, own, &used);
+            if self.gave_up() {
+                return None;
+            }
             (looked.used, looked.checker, looked.done) = (used, copy(&looked.start), 0);
             index = looked.index(span);
         }

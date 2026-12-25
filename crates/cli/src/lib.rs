@@ -320,6 +320,7 @@ pub struct Checked {
     pub packages: Vec<PackageAssumptions>,
     /// What `derive` made in the user's files.
     pub derived: HashSet<vow_core::Name>,
+    pub made_by: effects::MadeBy,
     /// What the user's files say, read a second time. Empty when the second checker is off.
     pub said: statements::Said,
 }
@@ -455,6 +456,7 @@ pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Chec
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let Parsed { sources, mut diags, decls, derived, packages } = parsed;
+    let made_by = effects::made_by(&derived);
     let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
     let mut declarations = 0;
     let mut user_decls = Vec::new();
@@ -492,7 +494,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     // of the parsed declaration.
     let mut said = statements::Said::default();
     if diags.is_empty() && checker.rechecked().is_some() {
-        let mut texts = statements::Texts::new(&sources, derived.values());
+        let mut texts = statements::Texts::new(&sources, derived.values().flat_map(Derived::all));
         let env = checker.env();
         diags.extend(texts.compare(decls.iter().filter_map(|(_, d)| env.decl(d.name())), &|n| env.decl(n)));
         let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
@@ -506,7 +508,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made, said }
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made, made_by, said }
 }
 
 /// `E4027` if `name`, declared at `span` in an imported file of package `p`, is outside the

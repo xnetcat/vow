@@ -6,7 +6,7 @@ use std::rc::Rc;
 use vow_cache::Cache;
 use vow_core::{Decl, Diag};
 use vow_kernel::Env;
-use vow_syntax::{DeriveFile, Derives};
+use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
 /// The texts of the files that an editor has open, by canonical path.
 pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -49,8 +49,8 @@ pub trait Rules {
     /// The diagnostics about names that a declaration of `file` declares outside of its package.
     fn misplaced(&self, file: u32, decl: &Decl) -> Vec<Diag>;
     /// What the checked program `env` reaches of the system although a package does not allow it. `number` gives
-    /// the driver's number of a file in `env`.
-    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>) -> Vec<Diag>;
+    /// the driver's number of a file in `env`, and `derived` is what the `derive`s in it stand for.
+    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>, derived: &[&Derived]) -> Vec<Diag>;
 }
 
 /// Why a text was not formatted.
@@ -71,8 +71,8 @@ pub trait Host {
     fn reserved(&self) -> &'static str;
     /// Loads the program whose root is `root`, with the contents `text`.
     fn load(&self, root: &str, text: &str, open: Open) -> Program;
-    /// What runs the `derive`s in `files`, which are in the order in which they are checked.
-    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>) -> Rc<dyn Derives>;
+    /// What runs the `derive`s in `files`, which are in the order in which they are checked, as far as `budget` goes.
+    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>, budget: Rc<Budget>) -> Rc<dyn Derives>;
     /// The canonical layout of `text`, the contents of `path`.
     fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted>;
     /// The message and the notes of a diagnostic as `vow check` shows them. `text` is that of its
