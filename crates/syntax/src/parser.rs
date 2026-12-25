@@ -55,6 +55,10 @@ pub enum HeaderKind {
         decreases: bool,
     },
     Axiom,
+    /// A `const`; whether it is a table.
+    Const {
+        table: bool,
+    },
     TypeConst {
         params: u32,
     },
@@ -88,6 +92,17 @@ pub enum Item {
     Failed(Option<Header>),
 }
 
+/// A name alone in a pattern: a new variable, or as a whole arm a constructor.
+#[derive(Debug)]
+pub struct PatternName {
+    /// The name with the dots that it should not have.
+    pub name: Ident,
+    /// Whether it can be a constructor: it is a whole arm, and no other one is a number or a string.
+    pub constructor: bool,
+    /// The match or `let` that it belongs to.
+    pub whole: Span,
+}
+
 type P<T> = Result<T, ()>;
 
 struct Parser<'a> {
@@ -101,6 +116,8 @@ struct Parser<'a> {
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
+    /// The names alone in the patterns so far.
+    names: Vec<PatternName>,
     /// What the patterns of the declaration being parsed have used up.
     spent: Spent,
     /// Whether the next block is the body of `proc main() { .. }`.
@@ -144,9 +161,37 @@ fn is_decl_start(t: &Tok) -> bool {
     matches!(t, Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin)
 }
 
+/// The type of a list in a `const`, and the functions of `std/vec.vow` that make a value of it.
+const TABLE: &str = "vec.Table";
+
+/// The table of `elements`, all of the type `ty`: halves put together, so that its term is not deep.
+fn list(ty: &Expr, mut elements: Vec<Expr>, span: Span) -> Expr {
+    let call = |f: &str, args: Vec<Expr>, span: Span| {
+        let callee = Box::new(Expr { kind: ExprKind::Name(format!("vec.table_{f}")), span });
+        Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(args, span)] }, span }
+    };
+    let count = |n: usize| Expr { kind: ExprKind::Int(i64::try_from(n).unwrap_or(i64::MAX)), span };
+    let n = elements.len();
+    match elements.pop() {
+        None => call("none", vec![ty.clone()], span),
+        Some(only) if n == 1 => {
+            let at = only.span;
+            call("one", vec![ty.clone(), only], at)
+        }
+        Some(last) => {
+            elements.push(last);
+            let right = elements.split_off(n / 2);
+            let sizes = [count(n / 2), count(n - n / 2)];
+            let halves = [list(ty, elements, span), list(ty, right, span)];
+            call("join", [ty.clone()].into_iter().chain(sizes).chain(halves).collect(), span)
+        }
+    }
+}
+
 /// What stays known of a declaration that is given up after it was parsed.
 fn header_of(d: &Decl) -> Header {
     let (name, kind) = match d {
+        Decl::Fn { name, constant: true, decreases, .. } => (name, HeaderKind::Const { table: decreases.is_some() }),
         Decl::Fn { name, kind, params, decreases, .. } => {
             (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: decreases.is_some() })
         }
@@ -173,6 +218,11 @@ pub fn imports(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Import>, u32) {
 
 /// Parses a whole file. The imports are checked but not returned; see [`imports`].
 pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
+    parse_noting(toks, diags).0
+}
+
+/// [`parse`], and the names alone in all patterns.
+pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<PatternName>) {
     let mut p = Parser::new(toks, diags);
     p.imports();
     let mut items = Vec::new();
@@ -190,7 +240,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) || p.at_service() {
+        } else if is_decl_start(p.cur()) || p.at_service() || p.at_const() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -198,12 +248,12 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
         } else if p.at_word("rec") {
             p.group(&mut items);
         } else {
-            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `axiom`, `extern`, `export` or `builtin`)");
+            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `const`, `axiom`, `extern`, `export` or `builtin`)");
             p.pos = start + 1;
             p.recover();
         }
     }
-    items
+    (items, p.names)
 }
 
 impl<'a> Parser<'a> {
@@ -217,6 +267,7 @@ impl<'a> Parser<'a> {
             diags,
             nesting: 0,
             header: None,
+            names: Vec::new(),
             spent: Spent::default(),
             exit: false,
         }
@@ -366,9 +417,19 @@ impl<'a> Parser<'a> {
     }
 
     fn recover(&mut self) {
+        // `const x: T` in a body is a mistake there, not the next declaration.
+        let mut open = 0usize;
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() || self.at_service() => return,
+                Tok::Ident(_) if self.at_group() || self.at_service() || (open == 0 && self.at_const()) => return,
+                Tok::LBrace => {
+                    open += 1;
+                    self.pos += 1;
+                }
+                Tok::RBrace => {
+                    open = open.saturating_sub(1);
+                    self.pos += 1;
+                }
                 Tok::Type | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => return,
                 Tok::Fn | Tok::Proc if matches!(self.peek(1), Tok::Ident(_)) => return,
                 Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
@@ -388,6 +449,15 @@ impl<'a> Parser<'a> {
     /// follows.
     fn at_service(&self) -> bool {
         self.at_word("service") && matches!(self.peek(1), Tok::Ident(_))
+    }
+
+    /// Whether `const NAME :` starts here. Elsewhere `const` is a name.
+    fn at_const(&self) -> bool {
+        let mut i = 1;
+        while matches!(self.peek(i), Tok::Ident(_)) && *self.peek(i + 1) == Tok::Dot {
+            i += 2;
+        }
+        self.at_word("const") && matches!(self.peek(i), Tok::Ident(_)) && *self.peek(i + 1) == Tok::Colon
     }
 
     // ---- depth limits ----
@@ -525,6 +595,7 @@ impl<'a> Parser<'a> {
             Tok::Extern => self.extern_decl(),
             Tok::Builtin => self.builtin_decl(),
             _ if self.at_service() => self.service_decl(),
+            _ if self.at_const() => self.const_decl(),
             _ => self.fail("a declaration"),
         }
     }
@@ -926,7 +997,66 @@ impl<'a> Parser<'a> {
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, span: self.since(start) })
+        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, constant: false, span: self.since(start) })
+    }
+
+    /// `"const" path ":" expr "=" (expr | list) ";"`, `list = "[" (expr ",")* "]"`, at `const`.
+    fn const_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("a name for the constant")?;
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Const { table: false } });
+        self.expect(Tok::Colon, "`:` and the type of the constant")?;
+        let mut ret = self.expr()?;
+        self.expect(Tok::Assign, "`=`")?;
+        let (body, decreases) = if self.at(&Tok::LBracket) {
+            self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Const { table: true } });
+            // A table does not unfold: its type says how many elements it has.
+            (self.table(&mut ret)?, Some(Expr { kind: ExprKind::Int(0), span: start }))
+        } else {
+            (self.expr()?, None)
+        };
+        self.expect(Tok::Semi, "`;`")?;
+        let (kind, params, span) = (FnKind::Total, Vec::new(), self.since(start));
+        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export: false, needs: Vec::new(), constant: true, span })
+    }
+
+    /// `[a, b, c]`, the value of a constant of the type `ty`, `vec.Table(T, n)`. An `n` that is `_`
+    /// is replaced by the number of elements.
+    fn table(&mut self, ty: &mut Expr) -> P<Expr> {
+        let start = self.bump();
+        let mut elements = Vec::new();
+        while !self.at(&Tok::RBracket) {
+            elements.push(self.expr()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBracket, "`,` or `]`")?;
+        let (n, at, of) = (elements.len(), self.since(start), ty.span);
+        let counted = |text: String| Diag::new(codes::CONST_VALUE, at, text).note("hint: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`");
+        let args = match &mut ty.kind {
+            ExprKind::Call { callee, groups } if matches!(&callee.kind, ExprKind::Name(n) if n == TABLE) => match groups.as_mut_slice() {
+                [g] if g.args.len() == 2 => Some(&mut g.args),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some([element, count]) = args.map(Vec::as_mut_slice) else {
+            let found = format!("expected the type `{TABLE}(T, {n})` for a list of {n} elements, found another type");
+            self.diags.push(Diag { span: of, ..counted(found) });
+            return Err(());
+        };
+        let size = i64::try_from(n).unwrap_or(i64::MAX);
+        match count.kind {
+            ExprKind::Name(ref w) if w == "_" => count.kind = ExprKind::Int(size),
+            ExprKind::Int(want) if want != size => {
+                let s = if want == 1 { "" } else { "s" };
+                self.diags.push(counted(format!("expected {want} element{s} in the list, as its type says, found {n}")));
+                return Err(());
+            }
+            _ => {}
+        }
+        Ok(list(element, elements, at))
     }
 
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.
@@ -1156,7 +1286,7 @@ impl<'a> Parser<'a> {
         }
         let span = ret.span;
         let callee = Box::new(Expr { kind: ExprKind::Name(PROC.into()), span });
-        let kind = ExprKind::Call { callee, groups: vec![ArgGroup { args: vec![ret], span }] };
+        let kind = ExprKind::Call { callee, groups: vec![ArgGroup::new(vec![ret], span)] };
         Ok(self.function_type(params, Expr { kind, span }, start))
     }
 
@@ -1391,20 +1521,28 @@ impl<'a> Parser<'a> {
         let mut groups = Vec::new();
         while self.at(&Tok::LParen) {
             self.bump();
-            let mut args = Vec::new();
-            loop {
-                if self.at(&Tok::RParen) {
-                    break;
-                }
-                args.push(self.expr()?);
-                if !self.eat(Tok::Comma) {
-                    break;
-                }
-            }
-            self.expect(Tok::RParen, "`,` or `)`")?;
-            groups.push(ArgGroup { args, span: self.since(start) });
+            let (args, names) = self.named_arguments()?;
+            groups.push(ArgGroup { args, names, span: self.since(start) });
         }
         Ok(Expr { kind: ExprKind::Call { callee: Box::new(callee), groups }, span: self.since(start) })
+    }
+
+    /// `(name "=")? expr ("," ..)* ","? ")"`, behind the `(`.
+    fn named_arguments(&mut self) -> P<(Vec<Expr>, Vec<ArgName>)> {
+        let (mut args, mut names) = (Vec::new(), Vec::new());
+        while !self.at(&Tok::RParen) {
+            if matches!(self.cur(), Tok::Ident(_)) && self.peek(1) == &Tok::Assign {
+                let name = self.ident("the name of a parameter")?;
+                self.bump();
+                names.push(ArgName { at: args.len(), name });
+            }
+            args.push(self.expr()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        Ok((args, names))
     }
 
     /// A text with values, at its first part.
@@ -1498,18 +1636,8 @@ impl<'a> Parser<'a> {
             Tok::Continue => {
                 self.bump();
                 self.expect(Tok::LParen, "`(` after `continue`")?;
-                let mut args = Vec::new();
-                loop {
-                    if self.at(&Tok::RParen) {
-                        break;
-                    }
-                    args.push(self.expr()?);
-                    if !self.eat(Tok::Comma) {
-                        break;
-                    }
-                }
-                self.expect(Tok::RParen, "`,` or `)`")?;
-                Ok(Expr { kind: ExprKind::Continue { args }, span: self.since(start) })
+                let (args, names) = self.named_arguments()?;
+                Ok(Expr { kind: ExprKind::Continue { args, names }, span: self.since(start) })
             }
             Tok::Break => {
                 self.bump();
@@ -1615,6 +1743,7 @@ impl<'a> Parser<'a> {
     /// `let C(..) = value;` or `let C(..) = value else { .. };`.
     fn let_pattern(&mut self) -> P<LetPattern> {
         let start = self.expect(Tok::Let, "`let`")?;
+        let names = self.names.len();
         // `let none() = ..`: without the parentheses it would name a variable.
         let pattern = match self.cur() {
             Tok::Ident(n) if matches!((self.peek(1), self.peek(2)), (Tok::LParen, Tok::RParen)) => {
@@ -1626,11 +1755,14 @@ impl<'a> Parser<'a> {
             }
             _ => self.pattern(true)?,
         };
+        let names = names..self.names.len();
         self.expect(Tok::Assign, "`=`")?;
         let value = self.expr()?;
-        let others = if self.eat(Tok::Else) { self.arms("`{` after `else`")? } else { Vec::new() };
+        let others = if self.eat(Tok::Else) { self.arms(start, "`{` after `else`")? } else { Vec::new() };
         self.expect(Tok::Semi, if others.is_empty() { "`else` or `;`" } else { "`;`" })?;
-        Ok(LetPattern { pattern, value, others, span: self.since(start) })
+        let span = self.since(start);
+        self.names[names].iter_mut().for_each(|n| n.whole = span);
+        Ok(LetPattern { pattern, value, others, span })
     }
 
     fn let_stmt(&mut self) -> P<Stmt> {
@@ -1685,7 +1817,7 @@ impl<'a> Parser<'a> {
             (_, _, None) => "`returns` or `{`",
             _ => "`{`",
         };
-        let cases = self.arms(expected)?;
+        let cases = self.arms(start, expected)?;
         let span = self.since(start);
         self.match_with(Match { lent, scrut, as_name, with_name, returns, arms: Vec::new() }, cases, span)
     }
@@ -1701,24 +1833,33 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
-    /// `{ pattern => body, .. }`.
-    fn arms(&mut self, expected: &str) -> P<Vec<Case>> {
+    /// `{ pattern => body, .. }`, of what began at `start`.
+    fn arms(&mut self, start: Span, expected: &str) -> P<Vec<Case>> {
         self.expect(Tok::LBrace, expected)?;
         let mut cases = Vec::new();
+        let mut names = Vec::new();
         while !self.at(&Tok::RBrace) {
-            let start = self.span();
+            let arm = self.span();
+            let first = self.names.len();
             let pattern = self.pattern(true)?;
+            names.extend(first..self.names.len());
             let bare = matches!(&pattern, Pattern::Ctor { args, .. } if args.is_empty());
             self.expect(Tok::FatArrow, if bare { "`(` or `=>`" } else { "`=>`" })?;
             let from = self.pos;
             let body = self.expr()?;
-            cases.push(Case { pattern, body, span: self.since(start) });
+            cases.push(Case { pattern, body, span: self.since(arm) });
             // An arm that is an `if`, `match`, `loop` or block needs no `,`.
             if !self.eat(Tok::Comma) && self.closed != (from, self.pos) {
                 break;
             }
         }
         self.expect(Tok::RBrace, "`,` or `}`")?;
+        let values = cases.iter().any(|c: &Case| matches!(c.pattern, Pattern::Int(..) | Pattern::Str(..)));
+        let whole = self.since(start);
+        for i in names {
+            self.names[i].whole = whole;
+            self.names[i].constructor &= !values;
+        }
         Ok(cases)
     }
 
@@ -1745,8 +1886,13 @@ impl<'a> Parser<'a> {
             Tok::Ident(n) => {
                 let mut name = name(n);
                 self.bump();
+                let mut path = name.clone();
                 if self.at(&Tok::Dot) {
-                    name = self.qualified_constructor(name)?;
+                    (name, path) = self.qualified_constructor(name)?;
+                }
+                if !self.at(&Tok::LParen) && name.name != "_" {
+                    let constructor = outer && path.name == name.name;
+                    self.names.push(PatternName { whole: path.span, name: path, constructor });
                 }
                 if self.eat(Tok::LParen) {
                     let mut args = Vec::new();
@@ -1773,8 +1919,8 @@ impl<'a> Parser<'a> {
         Ok(p)
     }
 
-    /// Reports `D.c` in a pattern and reads on as if it were `c`.
-    fn qualified_constructor(&mut self, first: Ident) -> P<Ident> {
+    /// Reports `D.c` in a pattern and reads on as if it were `c`. Returns that and what is written.
+    fn qualified_constructor(&mut self, first: Ident) -> P<(Ident, Ident)> {
         let start = first.span;
         let mut path = first.name;
         let mut last = Ident { name: path.clone(), span: start };
@@ -1788,7 +1934,7 @@ impl<'a> Parser<'a> {
             span,
             format!("a pattern names a constructor without its type: expected `{}`, found `{path}`", last.name),
         ));
-        Ok(last)
+        Ok((last, Ident { name: path, span }))
     }
 
     fn if_expr(&mut self) -> P<Expr> {

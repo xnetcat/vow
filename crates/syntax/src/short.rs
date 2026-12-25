@@ -14,6 +14,8 @@ use vow_core::{Diag, Span};
 pub const TESTED: &str = "tested";
 /// New values of a `with` that are computed before it, and the value itself.
 const NEW: &str = "new_";
+/// A variable from around a form, where another one in it may have its name.
+const OUTSIDE: &str = "of_";
 
 fn name(n: &str, span: Span) -> Expr {
     Expr { kind: ExprKind::Name(n.to_string()), span }
@@ -175,6 +177,18 @@ impl Pass for Leaves {
     fn leave(&mut self, _: usize) {}
 }
 
+/// Whether [`outside`] made all of these names.
+pub fn are_outside(names: &[(Ident, String)]) -> bool {
+    names.iter().all(|(n, _)| n.name.strip_prefix("%%").is_some_and(|n| n.starts_with(OUTSIDE)))
+}
+
+/// Whether a `?` in `e` leaves the function around it.
+pub fn leaves(e: &Expr) -> bool {
+    let mut leaves = Leaves(false);
+    leaves.expr(&mut e.clone());
+    leaves.0
+}
+
 /// Gives the variables in an expression names that nothing in a program can hide.
 struct Outside<'a> {
     hidden: Vec<String>,
@@ -182,20 +196,27 @@ struct Outside<'a> {
     spent: &'a mut Spent,
     local: &'a dyn Fn(&str) -> bool,
     global: &'a dyn Fn(&str) -> bool,
+    constant: &'a dyn Fn(&str) -> bool,
 }
 
 impl Pass for Outside<'_> {
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Name(path) = &mut e.kind else { return walk::parts(self, e) };
         let first = path.split('.').next().unwrap_or(path).to_string();
-        let own = !first.starts_with('%') && !self.hidden.contains(&first) && (self.local)(&first);
-        if !own || (path.contains('.') && (self.global)(path)) {
+        if first.starts_with('%') || self.hidden.contains(&first) {
+            return;
+        }
+        if !(self.local)(&first) || (path.contains('.') && (self.global)(path)) {
+            // A variable of the form may have the name of a constant, too. Behind `%.` it hides none.
+            if (self.constant)(path) {
+                *path = format!("%.{path}");
+            }
             return;
         }
         let new = match self.names.iter().find(|(_, of)| *of == first) {
             Some((n, _)) => n.name.clone(),
             None => {
-                let name = self.spent.invented(&format!("of_{first}"));
+                let name = self.spent.invented(&format!("{OUTSIDE}{first}"));
                 self.names.push((Ident { name: name.clone(), span: e.span }, first.clone()));
                 name
             }
@@ -218,15 +239,16 @@ impl Pass for Outside<'_> {
 
 /// `e`, which is written outside of a form and stands in it, where other variables may have its names:
 /// each variable in it gets another name, which `names` lists for an [`ExprKind::Rename`] around the form.
-/// `local` and `global` say what a name is, and there is no [`Short`] in `e`.
+/// `local`, `global` and `constant` say what a name is, and there is no [`Short`] in `e`.
 pub fn outside(
     e: &mut Expr,
     names: &mut Vec<(Ident, String)>,
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> bool,
 ) {
-    Outside { hidden: Vec::new(), names, spent, local, global }.expr(e);
+    Outside { hidden: Vec::new(), names, spent, local, global, constant }.expr(e);
 }
 
 /// `value with { fields }`: a match that takes the value apart and puts it together again. `x.f` in
@@ -234,7 +256,7 @@ pub fn outside(
 /// knows the type, writes the arm out.
 pub fn with(
     mut value: Expr,
-    mut fields: Vec<(Ident, Expr)>,
+    fields: Vec<(Ident, Expr)>,
     span: Span,
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
@@ -252,11 +274,7 @@ pub fn with(
     let mut named: Vec<Ident> = Vec::new();
     let mut args = Vec::new();
     // A `?` cannot leave the function out of the match, so all up to the last one comes before it.
-    let last = fields.iter_mut().rposition(|(_, e)| {
-        let mut leaves = Leaves(false);
-        leaves.expr(e);
-        leaves.0
-    });
+    let last = fields.iter().rposition(|(_, e)| leaves(e));
     // Tells the names of the fields from those of a `with` inside of this one. A place in the file would make
     // another declaration of each one that moves.
     let number = spent.number();
@@ -288,7 +306,8 @@ pub fn with(
     }
     let binders = binders.into_iter().map(|b| Ident { name: field_name(&b.name, number), span: b.span }).collect();
     let end = Span::new(span.file, span.end.saturating_sub(1), span.end);
-    let kind = ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Global(WITH), span: end }), groups: vec![ArgGroup { args, span }] };
+    let kind =
+        ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Global(WITH), span: end }), groups: vec![ArgGroup::new(args, span)] };
     let body = Expr { kind, span };
     let arm = Arm { ctor: Ident { name: WITH.into(), span }, binders, body, span };
     let m = Match { lent: false, scrut: value, as_name: None, with_name: None, returns: None, arms: vec![arm] };
