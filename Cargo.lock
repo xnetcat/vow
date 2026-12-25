@@ -12,6 +12,7 @@ version = "0.1.0"
 dependencies = [
  "vow-core",
  "vow-ir",
+ "vow-validate",
 ]
 
 [[package]]
@@ -120,3 +121,7 @@ version = "0.1.0"
 dependencies = [
  "vow-core",
 ]
+
+[[package]]
+name = "vow-validate"
+version = "0.1.0"

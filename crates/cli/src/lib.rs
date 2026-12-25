@@ -743,6 +743,11 @@ fn emit(checked: &Checked, mut program: vow_ir::Program, target: Target, options
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
             }
+            vow_backend::ErrorKind::Miscompiled => {
+                Diag::new(codes::E_MISCOMPILED, Span::NONE, "a mistake of the compiler: the machine code is not that of the program")
+                    .note(e.message)
+                    .note("the program is not at fault, and nothing was written; `--no-opt` compiles it in another way, `--no-validate` without this check")
+            }
             _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
         }]
     })

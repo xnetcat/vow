@@ -13,6 +13,7 @@ vow-cli:test:crypto	136
 vow-lower:test:strangers	127
 vow-cli:test:wasm_threads	125
 vow-cli:test:stdlib	170
+vow-cli:test:validate	150
 vow-lower:test:task	122
 vow-cli:test:ui	119
 vow-backend:test:sys	114

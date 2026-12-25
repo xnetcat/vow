@@ -63,6 +63,7 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, 
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::recent::Recent;
+use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
@@ -132,6 +133,22 @@ struct Gen<'a> {
     flags: Option<(bool, Op, Op)>,
     /// The tables of jumps, which go behind the last block.
     tables: Vec<(Label, Vec<B>)>,
+    /// For the validator, if it is asked.
+    told: Option<Told<Label>>,
+    /// Then also where the register that `Term::Exit` needs is loaded.
+    loaded: Option<Label>,
+}
+
+fn told_place(s: Src) -> vow_validate::Place {
+    use vow_validate::Place;
+    match s {
+        Src::R(r) => Place::Reg(r),
+        Src::M(at) | Src::W(at) => Place::Stack(at),
+        Src::I(k) => Place::Const([k as u64, 0]),
+        Src::F(k) => Place::Const([k, 0]),
+        Src::P(x, y) => Place::Const([x, y]),
+        Src::Secret(k) => Place::Secret(k),
+    }
 }
 
 /// The frame of a function: `sp` is a multiple of 16.
@@ -313,6 +330,8 @@ impl Gen<'_> {
                 Some(word) => self.a.put(word),
                 None => self.a.constants(r, [x, y]),
             },
+            #[cfg(debug_assertions)]
+            Src::M(at) if crate::faults::here(crate::faults::Fault::Load) => self.stack(true, r, at + 8),
             Src::M(at) => self.stack(true, r, at),
             Src::W(at) => self.stack_of(true, Mem::Q, r, at),
             Src::Secret(k) => self.a.put(a64::load(Mem::X, r, MEMORY, SECRET + 8 * i64::from(k))),
@@ -348,6 +367,10 @@ impl Gen<'_> {
     /// Does all of `moves` (destination, source) at once. Destroys only the registers of the emitter.
     fn moves(&mut self, moves: impl IntoIterator<Item = Move>) {
         let mut pending: Vec<Move> = moves.into_iter().filter(|(d, s)| d != s).collect();
+        #[cfg(debug_assertions)]
+        if crate::faults::moves(&mut pending) {
+            return pending.into_iter().for_each(|(d, s)| self.mov(d, s));
+        }
         while !pending.is_empty() {
             let ready = (0..pending.len()).find(|&i| pending.iter().all(|(_, s)| *s != pending[i].0));
             if let Some(i) = ready {
@@ -600,6 +623,90 @@ impl Gen<'_> {
         self.a.put(word);
     }
 
+    /// A label at this place.
+    fn here(&mut self) -> Label {
+        let l = self.a.label();
+        self.a.bind(l);
+        l
+    }
+
+    /// `call`, whose operands and results are at these places. A result that nothing reads has none.
+    fn tell_call(&mut self, args: Vec<Src>, rets: &[V], places: impl Iterator<Item = Src>, to: Label) {
+        if self.told.is_none() {
+            return self.a.call(to);
+        }
+        let from = self.here();
+        self.a.call(to);
+        let to = self.here();
+        let place = |(r, p): (&V, Src)| match self.alloc.loc[*r as usize] {
+            Loc::None => vow_validate::Place::Nowhere,
+            _ => told_place(p),
+        };
+        let results = rets.iter().zip(places).map(place).collect();
+        self.told.as_mut().expect("just looked").code(1, (from, to), args.into_iter().map(told_place).collect(), results);
+    }
+
+    /// Where instruction `i` finds its operands, and where its results go.
+    fn places(&self, i: &Inst) -> (Vec<vow_validate::Place>, Vec<vow_validate::Place>) {
+        let args = told::operands(i, |o| told_place(self.src(o)));
+        let result = |v| self.dst(v).map_or(vow_validate::Place::Nowhere, vow_validate::Place::Reg);
+        (args, i.dst().into_iter().map(result).collect())
+    }
+
+    /// [`Gen::inst`], and what the validator has to know of it.
+    fn told_inst(&mut self, i: &Inst) {
+        if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+            return self.inst(i);
+        }
+        if told::only_moves(i) {
+            self.inst(i);
+            return self.told.as_mut().expect("just looked").moves(i);
+        }
+        let (args, results) = self.places(i);
+        let from = self.here();
+        self.inst(i);
+        let to = self.here();
+        self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
+    /// [`Gen::pair`], and what the validator has to know of it: the two are one step.
+    fn told_pair(&mut self, i: &Inst, j: &Inst, number: u32, recent: impl FnOnce(&Addr) -> bool) -> bool {
+        if self.told.is_none() {
+            return self.pair(i, j, number, recent);
+        }
+        let from = self.here();
+        if !self.pair(i, j, number, recent) {
+            return false;
+        }
+        let to = self.here();
+        // Neither has a spilled operand, so `now` must not be asked.
+        self.now.clear();
+        let ((mut args, mut results), second) = (self.places(i), self.places(j));
+        args.extend(second.0);
+        results.extend(second.1);
+        self.told.as_mut().expect("just looked").code(2, (from, to), args, results);
+        true
+    }
+
+    /// [`Gen::term`], and what the validator has to know of it.
+    fn told_term(&mut self, t: &Term, next: B, bare: bool) {
+        if self.told.is_none() {
+            return self.term(t, next, bare);
+        }
+        let mut args = Vec::new();
+        match t {
+            Term::Br { .. } | Term::Switch { .. } => t.own_ops(|o, _| args.push(told_place(self.src(o)))),
+            Term::Exit(Op::I(134)) if self.rt.ends_134.is_some() => args.push(told_place(Src::I(134))),
+            Term::Exit(_) => args.push(told_place(Src::R(0))),
+            _ => {}
+        }
+        let from = self.here();
+        self.term(t, next, bare);
+        let from = self.loaded.take().unwrap_or(from);
+        let to = self.here();
+        self.told.as_mut().expect("just looked").code(1, (from, to), args, Vec::new());
+    }
+
     fn inst(&mut self, i: &Inst) {
         // Where the result goes; an instruction whose result nothing reads does nothing, except
         // that a division by zero ends the program.
@@ -684,8 +791,10 @@ impl Gen<'_> {
                 let places = ARM64.op_places(self.f, args);
                 let skip = on_stack(&places);
                 let moves: Vec<Move> = args.iter().zip(places).map(|(a, p)| (to(p, 0), self.home(*a))).collect();
+                let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves);
-                self.a.call(self.func_labels[*func as usize]);
+                let results = ARM64.v_places(self.f, rets).into_iter().map(|p| to(p, skip));
+                self.tell_call(given, rets, results, self.func_labels[*func as usize]);
                 let moves: Vec<Move> = rets
                     .iter()
                     .zip(ARM64.v_places(self.f, rets))
@@ -697,8 +806,9 @@ impl Gen<'_> {
             }
             Inst::Rt { f, args, ret } => {
                 let moves: Vec<Move> = args.iter().zip(0..).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves);
-                self.a.call(match f {
+                let to = match f {
                     RtFn::Print => self.rt.print_i64,
                     RtFn::Grow => self.rt.grow,
                     RtFn::PrintBytes => self.rt.print_bytes,
@@ -706,7 +816,8 @@ impl Gen<'_> {
                     RtFn::Sys(op) => self.rt.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("the program has threads").label(*r),
                     RtFn::Host(_) => unreachable!("`validate_for` rejects imports"),
-                });
+                };
+                self.tell_call(given, ret.as_slice(), std::iter::once(Src::R(0)), to);
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(0));
                 }
@@ -754,8 +865,9 @@ impl Gen<'_> {
             Inst::Own { .. } => self.a.put(a64::load(Mem::X, d, a64par::BLOCK, a64par::OWN)),
             Inst::Vector { kernel, args, rets } => {
                 let moves: Vec<Move> = args.iter().zip(0..).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves);
-                self.a.call(self.kernels.label(kernel));
+                self.tell_call(given, rets, arm::results(args.len(), rets.len()).map(Src::R), self.kernels.label(kernel));
                 let moves: Vec<Move> = rets
                     .iter()
                     .zip(arm::results(args.len(), rets.len()))
@@ -895,6 +1007,7 @@ impl Gen<'_> {
                 self.a.align(LOOP_ALIGNMENT);
             }
             self.a.bind(self.to(b));
+            self.told.iter_mut().for_each(|t| t.begin(b));
             self.flags = match cfg.preds[b as usize] {
                 [p] => flags[p as usize],
                 _ => None,
@@ -910,13 +1023,13 @@ impl Gen<'_> {
                 i += 1;
                 let f = self.f;
                 let known = |low: &Addr| recent.as_mut().is_some_and(|r| r.stored(f, cfg, freq, b, i - 1, low));
-                if block.insts.get(i).is_some_and(|next| self.pair(inst, next, number, known)) {
+                if block.insts.get(i).is_some_and(|next| self.told_pair(inst, next, number, known)) {
                     i += 1;
                     continue;
                 }
                 self.begin(number);
                 let saves = self.save_around(number);
-                self.inst(inst);
+                self.told_inst(inst);
                 for s in saves {
                     let Save { reg, kind, at, .. } = self.alloc.saves[s];
                     self.load(reg, self.place(at, kind));
@@ -927,7 +1040,7 @@ impl Gen<'_> {
             self.begin(number);
             // What follows in the code; blocks that only jump on count as their target.
             let next = order[k + 1..].iter().find(|n| self.label[**n as usize] == **n).copied().unwrap_or(NONE);
-            self.term(&block.term, next, self.bare[b as usize]);
+            self.told_term(&block.term, next, self.bare[b as usize]);
             if let Term::Br { .. } = block.term {
                 flags[b as usize] = self.flags;
             }
@@ -1015,6 +1128,7 @@ impl Gen<'_> {
             Term::Exit(Op::I(134)) if self.rt.ends_134.is_some() => self.a.jump(self.rt.ends_134.expect("just looked")),
             Term::Exit(code) => {
                 self.load(0, self.home(*code));
+                self.loaded = self.told.is_some().then(|| self.here());
                 self.a.jump(self.rt.abort);
             }
         }
@@ -1100,25 +1214,36 @@ fn function(
     asm: &mut Asm,
     checks: bool,
     limit: bool,
-) -> Result<(), BackendError> {
+    // Its name, if the validator is to be told of the function.
+    tell: Option<&str>,
+) -> Result<Option<Tale>, BackendError> {
     let cfg = Cfg::new(f);
     let order = layout(f, &cfg);
     let freq = freq::frequencies(f, &cfg, asks);
     asks[index] = freq::of_function(f, &cfg, &freq, asks);
     // `f` is not the function above once values have other names: it knows which of those are floats.
+    #[cfg(debug_assertions)]
+    let unnamed = crate::faults::here(crate::faults::Fault::Names).then_some(f);
+    #[cfg(not(debug_assertions))]
+    let unnamed: Option<&Fun> = None;
     let destroyed = |f: &Fun, i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
+            let f = unnamed.unwrap_or(f);
             destroys[*func as usize] | registers(&ARM64.op_places(f, args)) | registers(&ARM64.v_places(f, rets))
         }
         Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => LOST,
     };
+    let told = tell.map(|name| Told::new(f, &cfg, &ARM64, name.to_owned()));
     // `limit` is off for programs that are not optimised.
-    let (named, alloc) = match limit {
+    #[allow(unused_mut)]
+    let (mut named, mut alloc) = match limit {
         true => crate::split::allocate(f, &cfg, &order, &freq, split, &ARM64, &destroyed),
         false => (None, allocate(f, &cfg, &order, &freq, &ARM64, &destroyed)),
     };
+    #[cfg(debug_assertions)]
+    crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &ARM64);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -1140,6 +1265,8 @@ fn function(
     }
     let called = f.blocks.iter().flat_map(|b| &b.insts).any(calls);
     let mut saved = alloc.used & CALLEE_SAVED;
+    #[cfg(debug_assertions)]
+    (saved = crate::faults::fewer(crate::faults::Fault::Kept, saved));
     if called {
         saved |= 1 << LR;
     }
@@ -1197,6 +1324,8 @@ fn function(
         bare,
         flags: None,
         tables: Vec::new(),
+        told,
+        loaded: None,
     };
     let skipped: Vec<Option<B>> = f
         .blocks
@@ -1238,7 +1367,27 @@ fn function(
     }
     gen.generate(&cfg, &freq, &order, &aligned);
     destroys[index] = writes & LOST;
-    Ok(())
+    #[cfg(debug_assertions)]
+    (destroys[index] = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys[index]));
+    let has_code = told::with_code(&order, &gen.label);
+    Ok(gen.told.map(|told| Tale { told, number: index as u32, start: func_labels[index], blocks, has_code }))
+}
+
+/// What the validator needs of a function whose code is written, but has no address yet.
+struct Tale {
+    told: Told<Label>,
+    number: u32,
+    start: Label,
+    blocks: Label,
+    has_code: Vec<bool>,
+}
+
+impl Tale {
+    fn compiled(self, at: &dyn Fn(Label) -> Option<u64>) -> vow_validate::Compiled {
+        let place = |l| at(l).expect("the label is in the code");
+        let block = |b: B| self.has_code[b as usize].then(|| place(self.blocks.after(b as usize)));
+        self.told.finish(self.number, place(self.start), place, block)
+    }
 }
 
 /// What differs between two ways to make a program.
@@ -1250,6 +1399,8 @@ pub(crate) struct Way {
     pub(crate) most_memory: Option<u64>,
     /// `Options::deletes_itself`.
     pub(crate) deletes_itself: bool,
+    /// `Options::validate`.
+    pub(crate) validate: bool,
     /// The program is a library (`library.rs`).
     pub(crate) library: bool,
 }
@@ -1332,16 +1483,37 @@ fn executable(
     let mut asks = vec![Asks::Never; func_labels.len()];
     // The routines for loops in vector instructions.
     let mut kernels = Kernels::default();
+    let mut tales = Vec::new();
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
         kernels.add(&f, &mut asm);
-        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
+        let name = way.validate.then(|| program.funcs.get(i).map_or("run", |f| &f.name));
+        let tale = function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized, name)
             .map_err(|e| in_func(program, i, e))?;
+        tales.extend(tale);
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }
+    }
+    if way.validate {
+        let leaves = kernels.labels();
+        let stubs = told::stubs(program, &validated.layout, &ARM64, first_stub, &func_labels[first_stub..]);
+        let ends = [Some(labels.fault), Some(labels.no_divisor), Some(labels.abort), labels.ends_134];
+        asm.watch = Some(Box::new(move |at, origin, code| {
+            told::check(&vow_validate::Image {
+                arch: vow_validate::Arch::Arm64,
+                origin,
+                code,
+                functions: tales.into_iter().map(|t| t.compiled(at)).collect(),
+                ends: ends.into_iter().flatten().filter_map(at).collect(),
+                leaves: leaves.into_iter().filter_map(at).collect(),
+                stubs: told::placed(stubs, at),
+                secret: (Some(MEMORY), SECRET),
+                secret_words: vow_ir::SECRET_WORDS,
+            })
+        }));
     }
     kernels.emit(&mut asm);
     if program.calls_c() {

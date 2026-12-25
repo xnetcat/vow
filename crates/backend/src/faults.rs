@@ -1,0 +1,262 @@
+//! Mistakes on purpose, for the tests that count how many of them the validator finds: `tests/random.rs` here, and
+//! `tests/validate.rs` of the `vow` command. The allocator or an emitter does one thing wrong, at one place of a program.
+//! They are in builds with debug assertions only, and there only when a test asks for one.
+
+use crate::mir::{Class, Fun, Inst, Op, V};
+use crate::ra::{Alloc, Loc, Machine, Set};
+use crate::{ErrorKind, Options, Target};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use vow_ir::Program;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A value is in another register than the allocator chose.
+    Register,
+    /// In another word of the stack.
+    Slot,
+    /// It is taken for another constant.
+    Constant,
+    /// A register that a call destroys is not saved around it.
+    Save,
+    /// It is read again from another place.
+    SavePlace,
+    /// A value on the stack is read into another register than the instruction needs.
+    Brief,
+    /// What a call of the function destroys lacks a register.
+    Destroyed,
+    /// It is asked of the function before values got other names. That matters so seldom that a test in `x86opt.rs` has a
+    /// function for it.
+    Names,
+    /// A register of the caller is used and not saved.
+    Kept,
+    /// Of moves at the same time one is missing.
+    Move,
+    /// They are done one after the other.
+    Order,
+    /// Two of the values change places.
+    Edge,
+    /// The copy to the other name of a value is missing.
+    Split,
+    /// A word is read from the place next to it on the stack.
+    Load,
+}
+
+/// Those that are made in programs.
+pub const ALL: [Fault; 13] = [
+    Fault::Register,
+    Fault::Slot,
+    Fault::Constant,
+    Fault::Save,
+    Fault::SavePlace,
+    Fault::Brief,
+    Fault::Destroyed,
+    Fault::Kept,
+    Fault::Move,
+    Fault::Order,
+    Fault::Edge,
+    Fault::Split,
+    Fault::Load,
+];
+
+thread_local! {
+    /// The fault to make and how many places for it come before; how many there were.
+    static PLAN: Cell<(Option<Fault>, usize, usize)> = const { Cell::new((None, 0, 0)) };
+}
+
+/// The place that is all of them.
+pub const EVERYWHERE: usize = usize::MAX - 1;
+
+/// The program that `make` compiles has the fault at place `at`, if it has so many. Gives how many it has.
+pub fn with<R: Send>(fault: Fault, at: usize, make: impl FnOnce() -> R + Send) -> (R, usize) {
+    // The compiler stays on a thread with enough stack, and the plan belongs to that one.
+    vow_core::stack::with_big_stack(|| {
+        PLAN.set((Some(fault), at, 0));
+        let made = make();
+        (made, PLAN.replace((None, 0, 0)).2)
+    })
+}
+
+/// Whether this is the place.
+pub(crate) fn here(fault: Fault) -> bool {
+    let (plan, at, seen) = PLAN.get();
+    if plan != Some(fault) {
+        return false;
+    }
+    PLAN.set((plan, at, seen + 1));
+    at == seen || at == EVERYWHERE
+}
+
+fn next(of: &[u8], r: u8) -> u8 {
+    of.iter().position(|x| *x == r).map_or(r, |k| of[(k + 1) % of.len()])
+}
+
+fn other(m: &Machine, r: u8) -> u8 {
+    if m.ints.contains(&r) {
+        next(m.ints, r)
+    } else {
+        next(m.floats, r)
+    }
+}
+
+/// The faults of an allocation, and of the names that go with it: the first one of those is `names`.
+pub(crate) fn allocation(a: &mut Alloc, named: Option<&mut Fun>, names: V, m: &Machine) {
+    if let Some(f) = named {
+        split(f, names);
+    }
+    for l in &mut a.loc {
+        match l {
+            Loc::R(r) if here(Fault::Register) => *r = other(m, *r),
+            Loc::S(s) if a.slots > 1 && *s < a.pair_slots && here(Fault::Slot) => *s = (*s + 1) % a.pair_slots,
+            Loc::K(k) if here(Fault::Constant) => *k ^= 1,
+            Loc::F(x) if here(Fault::Constant) => *x ^= 1 << 52,
+            _ => {}
+        }
+        // The code that saves the caller's registers knows it: only the place is wrong.
+        if let Loc::R(r) = &*l {
+            a.used |= 1 << *r;
+        }
+    }
+    a.saves.retain(|_| !here(Fault::Save));
+    for s in &mut a.saves {
+        match &mut s.at {
+            Loc::S(k) if a.slots > 1 && *k < a.pair_slots && here(Fault::SavePlace) => *k = (*k + 1) % a.pair_slots,
+            _ => {}
+        }
+    }
+    for b in &mut a.brief {
+        if here(Fault::Brief) {
+            b.reg = other(m, b.reg);
+            a.used |= 1 << b.reg;
+        }
+    }
+}
+
+fn split(f: &mut Fun, names: V) {
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Inst::Copy { dst, src: src @ Op::V(_) } = i {
+            let nothing = match f.classes.get(*dst) {
+                Class::Int => Op::I(0),
+                Class::Float => Op::F(0),
+                Class::Pair | Class::Quad => continue,
+            };
+            if *dst >= names && here(Fault::Split) {
+                *src = nothing;
+            }
+        }
+    }
+}
+
+/// The faults of moves at the same time. `true`: they are to be done as they are here.
+pub(crate) fn moves<T: Copy>(all: &mut Vec<(T, T)>) -> bool {
+    for k in (0..all.len()).rev() {
+        if here(Fault::Move) {
+            all.remove(k);
+        }
+    }
+    for k in 1..all.len() {
+        if here(Fault::Edge) {
+            let from = all[0].1;
+            all[0].1 = all[k].1;
+            all[k].1 = from;
+        }
+    }
+    all.len() > 1 && here(Fault::Order)
+}
+
+/// `set` without one of its registers.
+pub(crate) fn fewer(fault: Fault, set: Set) -> Set {
+    (0..64).filter(|r| set >> r & 1 == 1).fold(0, |m, r| if here(fault) { m } else { m | 1 << r })
+}
+
+/// What a program printed, and its status. `None`: it was still running after some time.
+pub type Ran = Option<(Vec<u8>, i32)>;
+
+/// A program, and what it prints and its status if nothing is wrong.
+pub struct Case {
+    pub name: String,
+    pub program: Program,
+    pub right: (Vec<u8>, i32),
+}
+
+/// What came of the faults in some programs.
+pub struct Count {
+    /// Those with which a program does something else, and how many of them the validator found.
+    pub wrong: usize,
+    pub found: usize,
+    /// One line for each kind, and for each that was not found.
+    pub report: String,
+}
+
+/// Makes faults of each kind at a few places of each program, until `most` of the kind changed what a program does.
+/// `run` starts an executable for `target`, and the programs come with what they do without a fault.
+pub fn count(programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(ALL.len());
+    let mut kinds: Vec<(usize, Count)> = std::thread::scope(|scope| {
+        let work = || {
+            let mut mine = Vec::new();
+            loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                match ALL.get(k) {
+                    Some(fault) => mine.push((k, one_kind(*fault, programs, target, most, run))),
+                    None => return mine,
+                }
+            }
+        };
+        let all: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        all.into_iter().flat_map(|w| w.join().expect("a worker of the count")).collect()
+    });
+    kinds.sort_by_key(|k| k.0);
+    kinds.into_iter().fold(Count { wrong: 0, found: 0, report: String::new() }, |sum, (_, k)| Count {
+        wrong: sum.wrong + k.wrong,
+        found: sum.found + k.found,
+        report: sum.report + &k.report,
+    })
+}
+
+fn one_kind(fault: Fault, programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
+    /// For each program.
+    const PLACES: usize = 4;
+    let emit = |p: &Program, validate| {
+        let options = Options { validate, most_memory: Some(1 << 30), ..Options::default() };
+        crate::emit_native(p, &options, target)
+    };
+    let (mut wrong, mut found, mut harmless, mut refused) = (0, 0, 0, 0);
+    let mut missed = String::new();
+    for Case { name, program: p, right } in programs {
+        let (whole, places) = with(fault, usize::MAX, || emit(p, false).expect("a program without a fault"));
+        // The places are taken in another order for each program, evenly spread.
+        let step = (places / PLACES).max(1);
+        let first = name.bytes().fold(fault as usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % step;
+        for at in (first..places).step_by(step).take(PLACES) {
+            // An emitter may stop at what no allocator does.
+            let Ok(code) = with(fault, at, || emit(p, false)).0 else { continue };
+            if code == whole {
+                continue;
+            }
+            let seen = match with(fault, at, || emit(p, true)).0 {
+                Ok(_) => false,
+                Err(e) => {
+                    assert_eq!(e.kind, ErrorKind::Miscompiled, "{e}");
+                    true
+                }
+            };
+            if run(&code).as_ref() == Some(right) {
+                harmless += 1;
+                refused += usize::from(seen);
+                continue;
+            }
+            wrong += 1;
+            found += usize::from(seen);
+            if !seen {
+                missed += &format!("  not found: {name}, {fault:?} {at} of {places}\n");
+            }
+        }
+        if wrong >= most {
+            break;
+        }
+    }
+    let report = format!("{fault:?}: {found} of {wrong} found; {refused} of {harmless} that change nothing refused\n{missed}");
+    Count { wrong, found, report }
+}

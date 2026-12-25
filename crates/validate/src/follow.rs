@@ -1,0 +1,1355 @@
+//! Follows the code of a function along its graph.
+//!
+//! At the start of each block the validator knows in which registers and words of the stack each value is that is
+//! needed from there on: in those in which it is on every way to the block. It begins with what the first way says and
+//! goes through a block again when another way knows less, until nothing changes. An error on the way is one in the
+//! end, as there is never more to know than the first time.
+
+use crate::machine::{Address, Around, Flags, Flow, Item, Kept, Kind, Slot, SpChange, State, Step, Token, Tokens, Write, LANES, REGS, SP};
+use crate::{arm64, x86, Arch, Arg, Compiled, Does, Edge, End, Fault, Image, Place, Point, Reg, Report, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// A word of a register, from [`FIRST`] on by its number, or of the stack, by its address.
+type Cell = i64;
+const FIRST: Cell = i64::MIN;
+/// Those from here on are on the stack.
+const STACK: Cell = FIRST + (REGS * LANES) as i64;
+
+/// Bytes that a call puts on the stack.
+fn pushed(arch: Arch) -> i64 {
+    if arch == Arch::X86_64 {
+        8
+    } else {
+        0
+    }
+}
+
+/// The bytes above the stack pointer at its start that a function may write: its arguments and results.
+fn own_above(params: &[Place], results: &[Place], arch: Arch) -> (i64, i64) {
+    let end = params.iter().chain(results).map(|p| if let Place::Stack(at) = p { at + 8 } else { 0 }).max();
+    (pushed(arch), end.unwrap_or(0).max(pushed(arch)))
+}
+
+struct Program<'a> {
+    image: &'a Image<'a>,
+    at: HashMap<u64, usize>,
+    /// The last place in the list for each number.
+    last: HashMap<u32, usize>,
+    kept: HashMap<u32, Kept>,
+    /// Where the results of each function are, for a function that ends in tail calls only those of the called one.
+    /// One that is not here never returns.
+    results: HashMap<u32, Vec<Place>>,
+    leaves: HashMap<u64, Kept>,
+    ends: HashSet<u64>,
+    convention: Kept,
+}
+
+pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>) -> Result<Report, Fault> {
+    let mut p = Program {
+        image,
+        at: image.functions.iter().enumerate().map(|(k, f)| (f.start, k)).collect(),
+        last: image.functions.iter().enumerate().map(|(k, f)| (f.number, k)).collect(),
+        kept: HashMap::new(),
+        results: results(image)?,
+        leaves,
+        ends: image.ends.iter().copied().collect(),
+        convention: Kept::convention(image.arch),
+    };
+    let mut report = Report::default();
+    for (k, f) in image.functions.iter().enumerate() {
+        let mut g = Follower::new(&p, k);
+        let kept = g.all().map_err(|message| Fault { function: f.source.name.clone(), at: g.now, address: g.address, message })?;
+        report.functions += 1;
+        report.instructions += f.source.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>();
+        report.steps += g.steps;
+        p.kept.entry(f.number).and_modify(|all| *all = all.and(kept)).or_insert(kept);
+    }
+    Ok(report)
+}
+
+fn results(image: &Image) -> Result<HashMap<u32, Vec<Place>>, Fault> {
+    let mut all: HashMap<u32, Vec<Place>> = image.stubs.iter().map(|s| (s.number, s.results.clone())).collect();
+    let mut open = Vec::new();
+    let wrong = |f: &Compiled| Fault {
+        function: f.source.name.clone(),
+        at: None,
+        address: f.start,
+        message: "its results are in different places on different ways".into(),
+    };
+    for f in &image.functions {
+        match &f.results {
+            Some(r) if all.entry(f.number).or_insert_with(|| r.clone()) != r => return Err(wrong(f)),
+            Some(_) => {}
+            None => open.extend(f.source.blocks.iter().filter_map(|b| if let End::Tail(n, _) = b.end { Some((f, n)) } else { None })),
+        }
+    }
+    // Along chains of tail calls, to their end.
+    loop {
+        let known = all.len();
+        for (f, n) in &open {
+            if let Some(r) = all.get(n).cloned() {
+                if *all.entry(f.number).or_insert_with(|| r.clone()) != r {
+                    return Err(wrong(f));
+                }
+            }
+        }
+        if all.len() == known {
+            return Ok(all);
+        }
+    }
+}
+
+impl Program<'_> {
+    fn results(&self, number: u32) -> &[Place] {
+        self.results.get(&number).map_or(&[], |r| r)
+    }
+
+    /// The name of what begins at `to` and where it finds its arguments, if it is number `n`.
+    fn callee(&self, n: u32, to: u64) -> Option<(&str, &[Place])> {
+        let function = self.at.get(&to).map(|k| &self.image.functions[*k]).filter(|f| f.number == n);
+        let stub = || self.image.stubs.iter().find(|s| (s.number, s.start) == (n, to));
+        function.map(|f| (&f.source.name[..], &f.params[..])).or_else(|| stub().map(|s| (&s.name[..], &s.params[..])))
+    }
+
+    /// The registers that a call of function `number` leaves as they are, asked by the one at place `from`. Before
+    /// all code of it has been followed that is what the convention says, which is checked of every function.
+    fn kept(&self, number: u32, from: usize) -> Kept {
+        match self.last.get(&number) {
+            Some(last) if *last < from => self.kept[&number],
+            _ => self.convention,
+        }
+    }
+}
+
+/// An operand of an instruction, or its upper half.
+struct Held {
+    reg: Reg,
+    lane: u8,
+    token: Token,
+    moved: bool,
+}
+
+/// A register that has at these addresses only values from `first` to `last`.
+struct Counter {
+    reg: Reg,
+    first: i64,
+    last: i64,
+    body: std::ops::Range<u64>,
+}
+
+/// What is known at the start of a block: which words of values, registers and words of the stack hold the same. Those
+/// that do are a class.
+struct Entry {
+    sp: i64,
+    /// The class of each word of the values in [`Follower::live`].
+    words: Vec<u32>,
+    /// The class of what is in a register or on the stack, in order. One that is not here holds something else.
+    cells: Vec<(Cell, u32)>,
+    /// For each class what it holds, if that means the same everywhere.
+    fixed: Vec<Option<Token>>,
+    /// The classes that the flags are about.
+    flags: Vec<u32>,
+}
+
+struct Follower<'a> {
+    p: &'a Program<'a>,
+    /// The place of the function in the list.
+    me: usize,
+    f: &'a Compiled,
+    around: Around<'a>,
+    tokens: Tokens,
+    /// The registers' words that this machine has.
+    cells: Vec<u16>,
+    /// The number of the first word of each value.
+    first: Vec<u32>,
+    /// What the values are that are constants.
+    constant: Vec<Option<[Kind; 2]>>,
+    /// The values that are needed at the start of each block or behind it, its parameters among them.
+    live: Vec<Vec<Value>>,
+    /// What each word of a value is now.
+    env: Vec<Token>,
+    state: State,
+    entries: Vec<Option<Entry>>,
+    /// For each token its class in the entry that is made at the moment, and the number of that entry.
+    classes: Vec<(u32, u32)>,
+    made: u32,
+    work: BTreeSet<u32>,
+    /// The points of each block.
+    points: Vec<Vec<&'a Point>>,
+    /// The addresses at which a block starts, in order.
+    starts: Vec<u64>,
+    kept: Kept,
+    /// The bytes of the stack, from the stack pointer, that hold the operands of the instruction.
+    ranges: Vec<(i64, i64)>,
+    /// Those in registers.
+    operands: Vec<Held>,
+    /// The registers of operands that the instruction has overwritten and may not read again.
+    gone: u64,
+    /// What the instruction compares, as long as it has not done so.
+    compared: Option<[Arg; 2]>,
+    step: Step,
+    steps: usize,
+    /// For the message.
+    now: Option<(u32, u32)>,
+    address: u64,
+}
+
+impl<'a> Follower<'a> {
+    fn new(p: &'a Program<'a>, me: usize) -> Follower<'a> {
+        let (image, f) = (p.image, &p.image.functions[me]);
+        let mut first = Vec::with_capacity(f.source.words.len());
+        let mut n = 0;
+        for w in &f.source.words {
+            first.push(n);
+            n += u32::from(*w);
+        }
+        let mut starts: Vec<u64> = f.blocks.iter().flatten().copied().collect();
+        starts.sort_unstable();
+        let wide = f.source.words.contains(&4);
+        let (ints, floats, lanes) = match image.arch {
+            Arch::X86_64 => (0..16, 16..32, if wide { 4 } else { 2 }),
+            Arch::Arm64 => (0..32, 32..64, 2),
+        };
+        let mut cells: Vec<u16> = ints.map(|r| r * LANES as u16).collect();
+        cells.extend(floats.flat_map(|r: u16| (0..lanes).map(move |lane| r * LANES as u16 + lane)));
+        Follower {
+            p,
+            me,
+            f,
+            around: Around {
+                origin: image.origin,
+                code: image.code,
+                secret: image.secret,
+                secret_words: image.secret_words,
+                red_zone: if image.arch == Arch::X86_64 { 128 } else { 0 },
+                above: own_above(&f.params, p.results(f.number), image.arch),
+            },
+            tokens: Tokens::new(),
+            cells,
+            first,
+            constant: Vec::new(),
+            live: Vec::new(),
+            env: vec![0; n as usize],
+            state: State::new(),
+            entries: f.source.blocks.iter().map(|_| None).collect(),
+            classes: Vec::new(),
+            made: 0,
+            work: BTreeSet::new(),
+            points: vec![Vec::new(); f.source.blocks.len()],
+            starts,
+            kept: Kept::ALL,
+            ranges: Vec::new(),
+            operands: Vec::new(),
+            gone: 0,
+            compared: None,
+            step: Step::default(),
+            steps: 0,
+            now: None,
+            address: f.start,
+        }
+    }
+
+    fn all(&mut self) -> Result<Kept, String> {
+        let f = self.f;
+        let blocks = f.source.blocks.len();
+        if f.blocks.len() != blocks || f.params.len() != f.source.params.len() {
+            return Err("the description of its code does not fit".into());
+        }
+        for p in &f.points {
+            self.points.get_mut(p.block as usize).ok_or("there is no such block")?.push(p);
+        }
+        self.constants();
+        self.liveness();
+        self.start()?;
+        while let Some(b) = self.work.pop_first() {
+            self.block(b)?;
+        }
+        Ok(self.kept)
+    }
+
+    fn constants(&mut self) {
+        let mut copies: HashMap<Value, Value> = HashMap::new();
+        let mut constant = vec![None; self.f.source.words.len()];
+        let one = |k: u64| Some([Kind::Const(k), Kind::Const(0)]);
+        for i in self.f.source.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(v) = i.results.first() else { continue };
+            match (i.does, i.args.first()) {
+                (Does::Const([x, y]), _) => constant[*v as usize] = Some([Kind::Const(x), Kind::Const(y)]),
+                (Does::Secret(k), _) => constant[*v as usize] = Some([Kind::Secret(k), Kind::Const(0)]),
+                (Does::Held(r), _) => constant[*v as usize] = Some([Kind::Entry(u16::from(r) * LANES as u16), Kind::Const(0)]),
+                (Does::Copy, Some(Arg::Const(k))) => constant[*v as usize] = one(*k),
+                (Does::Copy, Some(Arg::Value(from))) => {
+                    copies.insert(*v, *from);
+                }
+                _ => {}
+            }
+        }
+        for v in copies.keys() {
+            let mut from = *v;
+            // Each value has one definition, before which that of the one it copies runs.
+            for _ in 0..copies.len() {
+                match copies.get(&from) {
+                    Some(x) => from = *x,
+                    None => break,
+                }
+            }
+            constant[*v as usize] = constant[from as usize];
+        }
+        self.constant = constant;
+    }
+
+    /// From each use of a value back to its definition.
+    fn liveness(&mut self) {
+        let source = &self.f.source;
+        let n = source.blocks.len();
+        const NONE: u32 = u32::MAX;
+        let mut home = vec![NONE; source.words.len()];
+        let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut uses: Vec<(Value, u32)> = Vec::new();
+        for (b, block) in (0..).zip(&source.blocks) {
+            block.params.iter().chain(block.insts.iter().flat_map(|i| &i.results)).for_each(|v| home[*v as usize] = b);
+            let mut add = |a: &Arg| {
+                if let Arg::Value(v) = a {
+                    uses.push((*v, b));
+                }
+            };
+            block.insts.iter().flat_map(|i| &i.args).for_each(&mut add);
+            block.end.args().iter().for_each(&mut add);
+            for e in block.end.edges() {
+                e.args.iter().for_each(&mut add);
+                preds[e.to as usize].push(b);
+            }
+        }
+        uses.sort_unstable();
+        uses.dedup();
+        let mut live: Vec<Vec<Value>> = vec![Vec::new(); n];
+        let mut seen = vec![NONE; n];
+        for some in uses.chunk_by(|x, y| x.0 == y.0) {
+            let v = some[0].0;
+            if self.constant[v as usize].is_some() {
+                continue;
+            }
+            if let Some(params) = source.blocks.get(home[v as usize] as usize).filter(|b| b.params.contains(&v)).map(|_| &mut live) {
+                params[home[v as usize] as usize].push(v);
+            }
+            let mut work: Vec<u32> = some.iter().map(|u| u.1).collect();
+            while let Some(b) = work.pop() {
+                if b != home[v as usize] && std::mem::replace(&mut seen[b as usize], v) != v {
+                    live[b as usize].push(v);
+                    work.extend(&preds[b as usize]);
+                }
+            }
+        }
+        self.live = live;
+    }
+
+    fn arg(&mut self, a: Arg, lane: u8) -> Token {
+        match a {
+            Arg::Const(k) => self.tokens.of(Kind::Const(if lane == 0 { k } else { 0 })),
+            Arg::Value(v) => match self.constant[v as usize] {
+                Some(k) => self.tokens.of(*k.get(lane as usize).unwrap_or(&Kind::Const(0))),
+                None => self.env[self.first[v as usize] as usize + lane as usize],
+            },
+        }
+    }
+
+    fn words(&self, a: Arg) -> u8 {
+        match a {
+            Arg::Const(_) => 1,
+            Arg::Value(v) => self.f.source.words[v as usize],
+        }
+    }
+
+    /// What is at a place, whose address on the stack is relative to `sp`.
+    fn found(&mut self, p: Place, lane: u8, sp: i64) -> Option<Token> {
+        let kind = match p {
+            Place::Reg(r) => return Some(self.state.reg(r, lane)),
+            Place::Stack(at) => return self.state.stack.get(sp + at + 8 * i64::from(lane)),
+            Place::Const(k) => Kind::Const(*k.get(lane as usize)?),
+            Place::Secret(k) if lane == 0 => Kind::Secret(k),
+            Place::Secret(_) | Place::Nowhere => return None,
+        };
+        Some(self.tokens.of(kind))
+    }
+
+    /// Whether what is at the place is `a`.
+    fn expect(&mut self, a: Arg, p: Place, sp: i64, what: &str) -> Result<(), String> {
+        for lane in 0..self.words(a) {
+            let want = self.arg(a, lane);
+            let have = self.found(p, lane, sp);
+            if have != Some(want) {
+                let part = if lane > 0 { format!("word {lane} of ") } else { String::new() };
+                return Err(format!("{what} is {part}{}, which is not in {} here", name(a), self.place(p)));
+            }
+        }
+        Ok(())
+    }
+
+    fn place(&self, p: Place) -> String {
+        match p {
+            Place::Reg(r) => register(self.p.image.arch, r),
+            Place::Stack(at) => format!("the word {at} bytes above the stack pointer"),
+            Place::Const([x, _]) => format!("the constant {x:#x}"),
+            Place::Secret(k) => format!("word {k} of the secret"),
+            Place::Nowhere => "any place".into(),
+        }
+    }
+
+    /// `v` is from now on what is at the place, which is something new.
+    fn define(&mut self, v: Value, p: Place) -> Result<(), String> {
+        for lane in 0..self.f.source.words[v as usize] {
+            let t = self.tokens.fresh();
+            self.env[self.first[v as usize] as usize + lane as usize] = t;
+            // It is what the code has just computed, which the flags may be about.
+            if self.found(p, lane, self.state.sp).is_some_and(|old| self.state.flags.contains(&old)) {
+                self.state.flags.push(t);
+            }
+            match p {
+                Place::Reg(r) if (r as usize) < REGS => self.state.set(r, lane, t),
+                Place::Stack(at) => {
+                    self.state.stack.insert(self.state.sp + at + 8 * i64::from(lane), t);
+                }
+                Place::Nowhere => {}
+                _ => return Err(format!("the result {} goes to {}", name(Arg::Value(v)), self.place(p))),
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(&mut self, at: u64) -> Result<u64, String> {
+        self.address = at;
+        self.steps += 1;
+        let bytes = self.around.bytes(at);
+        match self.p.image.arch {
+            Arch::X86_64 => x86::decode(bytes, at, &mut self.step)?,
+            Arch::Arm64 => arm64::decode(bytes, at, &mut self.step)?,
+        }
+        Ok(at + self.step.len)
+    }
+
+    /// Does the instruction that was read at `at`.
+    fn run(&mut self, at: u64) -> Result<(), String> {
+        self.state.run(&self.step, &mut self.tokens, &self.around)?;
+        if self.p.image.arch == Arch::X86_64 && x86::clears_upper(self.around.bytes(at)) {
+            let zero = self.tokens.of(Kind::Const(0));
+            (16..32).for_each(|r| (2..4).for_each(|lane| self.state.set(r, lane, zero)));
+        }
+        Ok(())
+    }
+
+    /// Where a jump to an address in a register goes, if that is known.
+    fn known(&self, flow: Flow) -> Flow {
+        let address = |r: Reg| match self.tokens.kind(self.state.reg(r, 0)) {
+            Kind::Const(to) => Some(to),
+            _ => None,
+        };
+        match flow {
+            Flow::JumpTo(r) => address(r).map_or(flow, Flow::Jump),
+            Flow::CallTo(Some(r)) => address(r).map_or(flow, Flow::Call),
+            _ => flow,
+        }
+    }
+
+    /// Moves only, from one address to another.
+    fn moves(&mut self, mut at: u64, to: u64) -> Result<(), String> {
+        while at < to {
+            let next = self.decode(at)?;
+            if self.step.flow != Flow::Next {
+                return Err("there is a jump among moves".into());
+            }
+            self.run(at)?;
+            at = next;
+        }
+        if at != to {
+            return Err("an instruction begins within another one".into());
+        }
+        Ok(())
+    }
+
+    /// The arguments arrive, and the prologue runs.
+    fn start(&mut self) -> Result<(), String> {
+        for r in 0..REGS * LANES {
+            self.state.regs[r] = self.tokens.of(Kind::Entry(r as u16));
+        }
+        if self.p.image.arch == Arch::X86_64 {
+            let back = self.tokens.of(Kind::Return);
+            self.state.stack.insert(0, back);
+        }
+        let f = self.f;
+        for (v, p) in f.source.params.iter().zip(&f.params) {
+            for lane in 0..f.source.words[*v as usize] {
+                let t = match p {
+                    Place::Reg(r) => self.state.reg(*r, lane),
+                    Place::Stack(at) => {
+                        let t = self.tokens.fresh();
+                        self.state.stack.insert(at + 8 * i64::from(lane), t);
+                        t
+                    }
+                    _ => return Err("an argument has no place".into()),
+                };
+                self.env[self.first[*v as usize] as usize + lane as usize] = t;
+            }
+        }
+        let first = f.blocks.first().copied().flatten().ok_or("its first block has no code")?;
+        let mut at = f.start;
+        while at < first {
+            let next = self.decode(at)?;
+            match self.step.flow {
+                Flow::Next => self.run(at)?,
+                // There is code for another processor, too.
+                Flow::Branch(to) => {
+                    let other = self.p.at.get(&to).map(|k| &self.p.image.functions[*k]);
+                    let same = other.is_some_and(|o| o.number == f.number && o.params == f.params);
+                    let untouched = (0..REGS * LANES).all(|r| self.tokens.kind(self.state.regs[r]) == Kind::Entry(r as u16));
+                    if !same || !untouched || self.state.sp != 0 {
+                        return Err("it jumps to something else before it has begun".into());
+                    }
+                }
+                _ => return Err("it ends before it has begun".into()),
+            }
+            at = next;
+        }
+        if at != first {
+            return Err("an instruction begins within another one".into());
+        }
+        self.arrive(0)
+    }
+
+    /// What the words of the values are now that are needed from block `b` on.
+    fn needed(&self, b: u32) -> impl Iterator<Item = Token> + '_ {
+        self.live[b as usize].iter().flat_map(|v| {
+            let first = self.first[*v as usize] as usize;
+            self.env[first..first + self.f.source.words[*v as usize] as usize].iter().copied()
+        })
+    }
+
+    /// Block `b` may begin with what is known now.
+    fn arrive(&mut self, b: u32) -> Result<(), String> {
+        let less = match self.entries[b as usize].take() {
+            None => {
+                self.entries[b as usize] = Some(self.first_way(b));
+                true
+            }
+            Some(e) if e.sp != self.state.sp => {
+                return Err(format!("block {b} begins with the stack pointer at {} or at {}", e.sp, self.state.sp));
+            }
+            Some(mut e) => {
+                let less = self.another_way(b, &mut e);
+                self.entries[b as usize] = Some(e);
+                less
+            }
+        };
+        if less {
+            self.work.insert(b);
+        }
+        Ok(())
+    }
+
+    fn first_way(&mut self, b: u32) -> Entry {
+        self.made += 1;
+        let (made, tokens) = (self.made, &self.tokens);
+        let mut classes = std::mem::take(&mut self.classes);
+        classes.resize(tokens.count(), (0, 0));
+        let mut fixed = Vec::new();
+        // The class of a token, a new one if it has none and `add`.
+        let mut class = |t: Token, add: bool| {
+            let c = &mut classes[t as usize];
+            if c.1 != made {
+                if !add {
+                    return None;
+                }
+                *c = (fixed.len() as u32, made);
+                fixed.push(tokens.stable(t).then_some(t));
+            }
+            Some(c.0)
+        };
+        let words = self.needed(b).filter_map(|t| class(t, true)).collect();
+        // What no value is in and what means nothing elsewhere is left out.
+        let registers = self.cells.iter().map(|c| (FIRST + i64::from(*c), self.state.regs[*c as usize]));
+        let all = registers.chain(self.state.stack.iter().copied());
+        let cells = all.filter_map(|(cell, t)| Some((cell, class(t, tokens.stable(t))?))).collect();
+        let mut flags: Vec<u32> = self.state.flags.iter().filter_map(|t| class(*t, false)).collect();
+        flags.sort_unstable();
+        flags.dedup();
+        self.classes = classes;
+        Entry { sp: self.state.sp, words, cells, fixed, flags }
+    }
+
+    /// Leaves in `e` only what holds on this way, too. Whether that is less than before.
+    fn another_way(&self, b: u32, e: &mut Entry) -> bool {
+        const NONE: Token = Token::MAX;
+        let mut less = false;
+        // What each class holds on this way. Words that were the same and are not any longer make new classes: of the
+        // old one what they hold now, and its number.
+        let mut holds: Vec<Token> = e.fixed.iter().map(|t| t.unwrap_or(NONE)).collect();
+        let mut new: Vec<(u32, Token, u32)> = Vec::new();
+        let other = |new: &[(u32, Token, u32)], c: u32, t: Token| new.iter().find(|n| (n.0, n.1) == (c, t)).map(|n| n.2);
+        for (c, t) in e.words.iter_mut().zip(self.needed(b)) {
+            let held = &mut holds[*c as usize];
+            if *held == NONE {
+                *held = t;
+            } else if *held != t {
+                *c = other(&new, *c, t).unwrap_or_else(|| {
+                    let n = e.fixed.len() as u32;
+                    e.fixed.push(None);
+                    new.push((*c, t, n));
+                    n
+                });
+            }
+        }
+        less |= !new.is_empty();
+        e.cells.retain_mut(|(cell, c)| {
+            let t = match *cell < STACK {
+                true => Some(self.state.regs[(*cell - FIRST) as usize]),
+                false => self.state.stack.get(*cell),
+            };
+            if t == Some(holds[*c as usize]) {
+                return true;
+            }
+            let to = t.and_then(|t| other(&new, *c, t));
+            less |= to.is_none();
+            *c = to.unwrap_or(*c);
+            to.is_some()
+        });
+        let about = |t: Token| self.state.flags.contains(&t);
+        let more: Vec<u32> = new.iter().filter(|n| e.flags.contains(&n.0) && about(n.1)).map(|n| n.2).collect();
+        let n = e.flags.len();
+        e.flags.retain(|c| about(holds[*c as usize]));
+        less |= e.flags.len() != n;
+        e.flags.extend(more);
+        less
+    }
+
+    /// What is known at the start of block `b`, as tokens.
+    fn enter(&mut self, b: u32) {
+        let e = self.entries[b as usize].take().expect("a block that something goes to");
+        let first = self.tokens.some(self.cells.len());
+        for (c, t) in self.cells.iter().zip(first..) {
+            self.state.regs[*c as usize] = t;
+        }
+        let holds: Vec<Token> = e.fixed.iter().map(|t| t.unwrap_or_else(|| self.tokens.fresh())).collect();
+        let of = |c: &u32| holds[*c as usize];
+        let registers = e.cells.partition_point(|(c, _)| *c < STACK);
+        for (cell, c) in &e.cells[..registers] {
+            self.state.regs[(cell - FIRST) as usize] = of(c);
+        }
+        self.state.stack.set(e.cells[registers..].iter().map(|(at, c)| (*at, of(c))));
+        self.state.sp = e.sp;
+        self.state.flags.clear();
+        self.state.flags.extend(e.flags.iter().map(of));
+        let mut words = e.words.iter();
+        for v in &self.live[b as usize] {
+            let first = self.first[*v as usize] as usize;
+            for (to, c) in self.env[first..first + self.f.source.words[*v as usize] as usize].iter_mut().zip(&mut words) {
+                *to = of(c);
+            }
+        }
+        self.entries[b as usize] = Some(e);
+    }
+
+    fn block(&mut self, b: u32) -> Result<(), String> {
+        self.enter(b);
+        let (f, me) = (self.f, b as usize);
+        let block = &f.source.blocks[me];
+        self.now = Some((b, 0));
+        let mut at = f.blocks[me].ok_or("a jump goes to a block without code")?;
+        self.address = at;
+        let mut done = 0;
+        for p in std::mem::take(&mut self.points[me]).iter() {
+            self.point(b, p, &mut done, at)?;
+            self.points[me].push(p);
+            at = p.to;
+        }
+        if done != block.insts.len() + 1 {
+            return Err("the end of the block has no code".into());
+        }
+        Ok(())
+    }
+
+    fn point(&mut self, b: u32, p: &Point, done: &mut usize, at: u64) -> Result<(), String> {
+        let block = &self.f.source.blocks[b as usize];
+        let (first, count) = (p.first as usize, p.count as usize);
+        let end = first == block.insts.len();
+        if first < *done || count == 0 || !end && first + count > block.insts.len() || first > block.insts.len() {
+            return Err("the description of its code is not in order".into());
+        }
+        // Those in between are moves, or constants.
+        for (k, i) in block.insts[*done..first].iter().enumerate() {
+            self.now = Some((b, (*done + k) as u32));
+            match (i.does, &i.results[..], &i.args[..]) {
+                (Does::Const(_) | Does::Secret(_) | Does::Held(_), ..) => {}
+                (Does::Copy, [to], [from]) => {
+                    for lane in 0..self.f.source.words[*to as usize] {
+                        let t = self.arg(*from, lane);
+                        self.env[self.first[*to as usize] as usize + lane as usize] = t;
+                    }
+                }
+                _ => return Err("nothing says where its code is".into()),
+            }
+        }
+        self.now = Some((b, first as u32));
+        *done = first + count;
+        self.moves(at, p.from)?;
+        self.address = p.from;
+        if end {
+            return self.end(&block.end, p);
+        }
+        let insts = &block.insts[first..first + count];
+        let (args, results) = (insts.iter().flat_map(|i| &i.args), insts.iter().flat_map(|i| &i.results));
+        if args.clone().count() != p.args.len() || results.clone().count() != p.results.len() {
+            return Err("the description of its operands does not fit".into());
+        }
+        let needed = insts.iter().any(|i| i.does != Does::Compute) || p.results.iter().any(|r| *r != Place::Nowhere);
+        if needed {
+            for (k, (a, place)) in args.zip(&p.args).enumerate() {
+                self.expect(*a, *place, self.state.sp, &format!("operand {k}"))?;
+            }
+        }
+        // The bytes of the stack that the code may read.
+        self.ranges.clear();
+        for (a, place) in insts.iter().flat_map(|i| &i.args).zip(&p.args) {
+            if let Place::Stack(at) = place {
+                self.ranges.push((*at, at + 8 * i64::from(self.words(*a))));
+            }
+        }
+        let compared = insts.iter().find(|i| i.compares).map(|i| [i.args[0], i.args[1]]);
+        let call = insts.iter().map(|i| i.does).find(|d| matches!(d, Does::Call(_) | Does::Routine));
+        let written = self.region(call, compared, p)?;
+        let there = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
+        for (v, place) in results.zip(&p.results) {
+            if let Place::Reg(r) = place {
+                if (written | there) >> r & 1 == 0 {
+                    return Err(format!("nothing writes the result to {}", self.place(*place)));
+                }
+            }
+            self.define(*v, *place)?;
+        }
+        Ok(())
+    }
+
+    /// The registers that hold the same all the time, and that no value says it is in: the address of the memory and
+    /// what belongs to the thread.
+    fn always(&self) -> u64 {
+        match self.p.image.arch {
+            Arch::X86_64 => 0,
+            Arch::Arm64 => 1 << 28 | 1 << 29,
+        }
+    }
+
+    /// The code of an instruction of the graph. Gives the registers that it writes.
+    fn region(&mut self, call: Option<Does>, compared: Option<[Arg; 2]>, p: &Point) -> Result<u64, String> {
+        let allowed = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
+        let mut written = 0;
+        let mut called = false;
+        let mut at = p.from;
+        self.hold(p);
+        self.gone = 0;
+        self.compared = compared;
+        let mut read = 0;
+        while at < p.to {
+            let next = self.decode(at)?;
+            let flow = self.known(self.step.flow);
+            if let Flow::Branch(_) | Flow::Jump(_) | Flow::Stop = flow {
+                if call.is_some() {
+                    return Err("there is a jump in a call".into());
+                }
+                self.flags()?;
+                return self.ways(at, p, allowed, written);
+            }
+            self.reads(allowed | written)?;
+            self.flags()?;
+            written |= self.written();
+            read |= self.step.reads;
+            self.run(at)?;
+            self.overwritten(read, p);
+            match (flow, call) {
+                (Flow::Next, _) => {}
+                (Flow::Call(to), Some(does)) if !called => {
+                    called = true;
+                    self.call(does, to, p)?;
+                    for o in self.operands.iter().filter(|o| self.state.reg(o.reg, o.lane) != o.token) {
+                        if !p.results.contains(&Place::Reg(o.reg)) {
+                            self.gone |= 1 << o.reg;
+                        }
+                    }
+                    // Whatever the results are in, the call has written it.
+                    written = u64::MAX;
+                }
+                _ => return Err("an instruction goes somewhere else".into()),
+            }
+            at = next;
+        }
+        if at != p.to {
+            return Err("an instruction begins within another one".into());
+        }
+        if call.is_some() && !called {
+            return Err("there is no call".into());
+        }
+        Ok(written)
+    }
+
+    /// Whether the flags are what the last instruction takes them for: those of a comparison in the same code, or of an
+    /// earlier one of the same operands.
+    fn flags(&mut self) -> Result<(), String> {
+        if self.step.tests && self.compared.is_some() {
+            for a in self.compared.into_iter().flatten() {
+                let t = self.arg(a, 0);
+                if !matches!(self.tokens.kind(t), Kind::Const(_)) && !self.state.flags.contains(&t) {
+                    return Err(format!("it goes by a comparison, and the last one was not of {}", name(a)));
+                }
+            }
+        }
+        // What only makes a register 0 compares nothing.
+        if self.step.flags != Flags::Keep && (self.step.reads != 0 || self.step.load.is_some()) {
+            self.compared = None;
+        }
+        Ok(())
+    }
+
+    /// The operands that are in registers, with what is in them.
+    fn hold(&mut self, p: &Point) {
+        self.operands.clear();
+        for a in &p.args {
+            if let Place::Reg(reg) = *a {
+                let lanes = if self.ints().contains(&reg) { 1 } else { 2 };
+                self.operands.extend((0..lanes).map(|lane| Held { reg, lane, token: self.state.reg(reg, lane), moved: false }));
+            }
+        }
+    }
+
+    fn ints(&self) -> std::ops::Range<Reg> {
+        match self.p.image.arch {
+            Arch::X86_64 => 0..16,
+            Arch::Arm64 => 0..32,
+        }
+    }
+
+    /// Code that needs a register for itself may have written over an operand. Then the register is not read again, as
+    /// the code would take something else for the operand. But an instruction may leave in the register what it made of
+    /// the operand, as a division does, and where the result goes to the register of an operand that has been read, it
+    /// may be made there in steps.
+    fn overwritten(&mut self, read: u64, p: &Point) {
+        let written = self.written();
+        for o in &mut self.operands {
+            // It moved to a register, from which the code takes it now.
+            o.moved |= self.step.writes.iter().any(|w| match w.to {
+                Slot::Reg(r, lane) => r != o.reg && self.state.reg(r, lane) == o.token,
+                Slot::At(_) => false,
+            });
+            if written & !self.gone & !self.step.reads & 1 << o.reg == 0 || o.moved || self.state.reg(o.reg, o.lane) == o.token {
+                continue;
+            }
+            // Nothing has read it, and the flags are not about it either: the code does not need it, or it is lost.
+            let unread = read >> o.reg & 1 == 0 && !self.state.flags.contains(&o.token);
+            if unread || !p.results.contains(&Place::Reg(o.reg)) {
+                self.gone |= 1 << o.reg;
+            }
+        }
+    }
+
+    fn written(&self) -> u64 {
+        self.step.writes.iter().fold(0, |m, w| if let Slot::Reg(r, _) = w.to { m | 1 << r } else { m })
+    }
+
+    /// Whether the last instruction reads only what it may: these registers and the words of the stack in `ranges`.
+    fn reads(&self, may: u64) -> Result<(), String> {
+        let other = self.step.reads & !may;
+        if other != 0 {
+            let r = register(self.p.image.arch, other.trailing_zeros() as Reg);
+            return Err(format!("it reads {r}, where no operand is"));
+        }
+        let over = self.step.reads & self.gone;
+        if over != 0 {
+            let r = register(self.p.image.arch, over.trailing_zeros() as Reg);
+            return Err(format!("it reads {r} as an operand, and has written something else there"));
+        }
+        if let Some((a, bytes)) = self.step.load {
+            if let (Some(SP), false) = (a.base, a.index) {
+                let end = a.disp + i64::from(bytes);
+                if a.disp >= 0 && !self.ranges.iter().any(|(from, to)| *from <= a.disp && end <= *to) {
+                    return Err(format!("it reads the stack {} bytes above the stack pointer, where no operand is", a.disp));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for code with jumps, from the first of them on: afterwards nobody knows what is in the registers that
+    /// any of it writes.
+    fn ways(&mut self, from: u64, p: &Point, allowed: u64, written: u64) -> Result<u64, String> {
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        // Each with the last constant that a register got, for jumps that go far on ARM64.
+        let mut work: Vec<(u64, Option<(Reg, u64)>)> = vec![(from, None)];
+        let (mut all, mut reaches) = (written, false);
+        while let Some((at, last)) = work.pop() {
+            if at == p.to {
+                reaches = true;
+                continue;
+            }
+            if self.p.ends.contains(&at) || !seen.insert(at) {
+                continue;
+            }
+            let next = self.decode(at)?;
+            all |= self.written();
+            let now = self.step.constant(last);
+            match self.step.flow {
+                Flow::Next => work.push((next, now)),
+                Flow::Jump(to) => work.push((to, None)),
+                Flow::JumpTo(r) if last.is_some_and(|(x, _)| x == r) => work.extend(last.map(|(_, to)| (to, None))),
+                Flow::Branch(to) => work.extend([(to, None), (next, None)]),
+                Flow::Stop => {}
+                _ => return Err("an instruction goes somewhere else".into()),
+            }
+            if self.starts.binary_search(&at).is_ok() && !(p.from..p.to).contains(&at) {
+                return Err("an instruction goes to another block".into());
+            }
+        }
+        if !reaches {
+            return Err("it never ends".into());
+        }
+        let mut stack = Vec::new();
+        let mut flags = std::mem::take(&mut self.state.flags);
+        let counter = self.counter(from, &seen)?;
+        let lost: Vec<(usize, Token)> =
+            (0..REGS * LANES).filter(|c| all >> (c / LANES) & 1 == 1).map(|c| (c, self.tokens.fresh())).collect();
+        for at in seen {
+            // The instructions run in some other order than here, so what one of them writes to a register is nothing
+            // that the next one may count on.
+            lost.iter().for_each(|(c, t)| self.state.regs[*c] = *t);
+            self.decode(at)?;
+            self.reads(allowed | all)?;
+            if self.step.flags != Flags::Keep {
+                flags.clear();
+            }
+            if self.step.sp != SpChange::Add(0) {
+                return Err("it moves the stack pointer on one way".into());
+            }
+            if let Some(c) = counter.as_ref().filter(|c| self.step.added == Some(c.reg) && c.body.contains(&at)) {
+                for w in &self.step.writes {
+                    if let Slot::At(Address { base: Some(SP), disp, .. }) = w.to {
+                        let (low, high) = (self.state.sp + disp + c.first, self.state.sp + disp + c.last + i64::from(w.bytes));
+                        self.state.may_write(low, high, &self.around)?;
+                        stack.push((low, high));
+                    }
+                }
+                self.step.writes.retain(|w| !matches!(w.to, Slot::At(Address { base: Some(SP), .. })));
+            }
+            self.run(at)?;
+            for w in &self.step.writes {
+                if let Slot::At(a) = w.to {
+                    if let crate::machine::Where::Stack(at) = self.state.locate(a, &self.tokens) {
+                        stack.push((at, at + i64::from(w.bytes)));
+                    }
+                }
+            }
+        }
+        self.state.flags = flags;
+        stack.into_iter().for_each(|(from, to)| self.state.forget(from, to));
+        for r in (0..REGS).filter(|r| all >> r & 1 == 1) {
+            for lane in 0..LANES {
+                let t = self.tokens.fresh();
+                self.state.set(r as Reg, lane as u8, t);
+            }
+        }
+        Ok(all)
+    }
+
+    /// The register that counts the turns of a loop which ends when it is 0, if the code from the first jump at `from`
+    /// on is that: it goes back, nothing else in `code` writes the register but one addition, and that is right in
+    /// front of the jump.
+    fn counter(&mut self, from: u64, code: &BTreeSet<u64>) -> Result<Option<Counter>, String> {
+        self.decode(from)?;
+        let (Flow::Branch(start), true) = (self.step.flow, self.step.not_zero) else { return Ok(None) };
+        let Some(add) = code.range(..from).next_back().copied().filter(|add| start < *add) else { return Ok(None) };
+        let end = self.decode(add)?;
+        let [Write { to: Slot::Reg(reg, 0), from: Item::Sum(x, by), .. }] = self.step.writes[..] else { return Ok(None) };
+        // It has been added once when the jump is reached for the first time.
+        let Kind::Const(first) = self.tokens.kind(self.state.reg(reg, 0)) else { return Ok(None) };
+        let first = first as i64;
+        if end != from || reg != x || by <= 0 || !(-4096..=0).contains(&first) || first % by != 0 {
+            return Ok(None);
+        }
+        for at in code.iter().filter(|at| **at != add) {
+            self.decode(*at)?;
+            if self.written() >> reg & 1 == 1 {
+                return Ok(None);
+            }
+            // Nothing else goes into the loop.
+            if let (Flow::Jump(to) | Flow::Branch(to), true) = (self.step.flow, *at != from) {
+                if (start..=from).contains(&to) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(Counter { reg, first, last: -by, body: start..add }))
+    }
+
+    /// What a call of the address does.
+    fn call(&mut self, does: Does, to: u64, p: &Point) -> Result<(), String> {
+        let (image, more) = (self.p.image, pushed(self.p.image.arch));
+        let mut above = p.args.iter().chain(&p.results).map(|x| if let Place::Stack(at) = x { at + 8 } else { 0 }).max().unwrap_or(0);
+        let kept = match does {
+            Does::Call(n) => {
+                let (name, params) = self.p.callee(n, to).ok_or("it calls something else")?;
+                let there = |mine: &Place, its: &Place| match (mine, its) {
+                    (Place::Stack(x), Place::Stack(y)) => x + more == *y,
+                    _ => mine == its,
+                };
+                if p.args.len() != params.len() || !p.args.iter().zip(params).all(|(x, y)| there(x, y)) {
+                    return Err(format!("`{name}` does not find its arguments where they are"));
+                }
+                let results = self.p.results(n);
+                let fit =
+                    p.results.len() == results.len() && p.results.iter().zip(results).all(|(x, y)| *x == Place::Nowhere || there(x, y));
+                if !fit && self.p.results.contains_key(&n) {
+                    return Err(format!("the results of `{name}` are not where they are read"));
+                }
+                above = above.max(own_above(params, self.p.results(n), image.arch).1 - more);
+                self.p.kept(n, self.me)
+            }
+            Does::Routine if !self.p.at.contains_key(&to) => self.p.leaves.get(&to).copied().unwrap_or(self.p.convention),
+            _ => return Err("it calls something else".into()),
+        };
+        for r in (0..REGS as Reg).filter(|r| self.always() >> r & 1 == 1) {
+            if self.tokens.kind(self.state.reg(r, 0)) != Kind::Entry(u16::from(r) * LANES as u16) {
+                return Err(format!("{} does not hold what it always does", self.place(Place::Reg(r))));
+            }
+        }
+        for c in 0..self.cells.len() {
+            let c = self.cells[c] as usize;
+            // ARM64: the call itself writes the return address.
+            if !kept.has(c) || image.arch == Arch::Arm64 && c == usize::from(arm64::LR) * LANES {
+                self.state.regs[c] = self.tokens.fresh();
+            }
+        }
+        let sp = self.state.sp;
+        self.state.flags.clear();
+        self.state.forget(i64::MIN + 8, sp + above);
+        Ok(())
+    }
+
+    /// The block in which an edge ends, with the values that change on the way: blocks without code only jump on.
+    /// `Follower::env` has the new ones until [`Follower::back`] gets the list.
+    fn along(&mut self, e: &Edge) -> Result<(u32, Vec<(usize, Token)>), String> {
+        let f = self.f;
+        let mut before = Vec::new();
+        let mut e = e;
+        for _ in 0..=f.source.blocks.len() {
+            let to = &f.source.blocks[e.to as usize];
+            if to.params.len() != e.args.len() {
+                return Err("an edge has another number of values than its block".into());
+            }
+            let mut new = Vec::new();
+            for (p, a) in to.params.iter().zip(&e.args) {
+                for lane in 0..f.source.words[*p as usize] {
+                    new.push((self.first[*p as usize] as usize + lane as usize, self.arg(*a, lane)));
+                }
+            }
+            for (w, t) in new {
+                before.push((w, std::mem::replace(&mut self.env[w], t)));
+            }
+            if f.blocks[e.to as usize].is_some() {
+                return Ok((e.to, before));
+            }
+            match &to.end {
+                End::Jump(next) if to.insts.is_empty() => e = next,
+                _ => return Err(format!("block {} has no code", e.to)),
+            }
+        }
+        Err("it jumps for ever, and there is no code".into())
+    }
+
+    fn back(&mut self, before: Vec<(usize, Token)>) {
+        before.into_iter().rev().for_each(|(w, t)| self.env[w] = t);
+    }
+
+    /// The code goes on at `to`, which is right if that is where one of the edges ends. `taken`: those that have
+    /// been.
+    fn goes(&mut self, to: u64, edges: &[&Edge], taken: &mut [bool]) -> Result<(), String> {
+        let mut any = false;
+        for (e, taken) in edges.iter().zip(taken) {
+            let (b, before) = self.along(e)?;
+            if self.f.blocks[b as usize] == Some(to) {
+                (any, *taken) = (true, true);
+                self.arrive(b)?;
+            }
+            self.back(before);
+        }
+        if any {
+            Ok(())
+        } else {
+            Err(format!("it goes to {to:#x}, where no block begins that follows this one"))
+        }
+    }
+
+    fn end(&mut self, end: &End, p: &Point) -> Result<(), String> {
+        let args = end.args();
+        if let End::Branch { .. } | End::Switch { .. } | End::Exit(_) = end {
+            if args.len() != p.args.len() {
+                return Err("the description of its operands does not fit".into());
+            }
+            for (k, (a, place)) in args.iter().zip(&p.args).enumerate() {
+                self.expect(*a, *place, self.state.sp, &format!("operand {k}"))?;
+            }
+        }
+        let edges: Vec<&Edge> = end.edges().collect();
+        let mut taken = vec![false; edges.len()];
+        // The code of the end only goes forward. What has jumped ahead has not seen the instructions in between: this is
+        // what it knew when it jumped.
+        let mut ahead: BTreeMap<u64, State> = BTreeMap::new();
+        let mut table = None;
+        // On x86-64 where such a jump goes, once it is computed.
+        let mut entry = None;
+        let mut at = p.from;
+        let mut falls = true;
+        let mut finished = false;
+        // A comparison reads its operands, and nothing else.
+        let tests = matches!(end, End::Branch { .. } | End::Switch { .. });
+        let mut may = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
+        self.gone = 0;
+        self.compared =
+            if let End::Branch { args, .. } = end { args.first().copied().zip(args.get(1).copied()).map(|(a, b)| [a, b]) } else { None };
+        self.ranges = p.args.iter().filter_map(|a| if let Place::Stack(at) = a { Some((*at, at + 8)) } else { None }).collect();
+        while at < p.to {
+            self.land(ahead.remove(&at), &mut falls)?;
+            let next = self.decode(at)?;
+            // Without a free register for the jump by a table, one is put on the stack and taken back.
+            let own = matches!(end, End::Switch { .. })
+                && (self.step.sp == SpChange::Add(-8) || self.step.load == Some((Address::based(SP, 0), 8)) && entry.is_some());
+            if own {
+                may |= self.step.reads;
+            }
+            if tests && !own {
+                self.reads(may)?;
+                self.flags()?;
+                may |= self.written();
+            }
+            if falls {
+                if let Some((a, _)) = self.step.load.filter(|(a, _)| a.index) {
+                    if let Some(Kind::Const(t)) = a.base.filter(|r| (*r as usize) < REGS).map(|r| self.tokens.kind(self.state.reg(r, 0))) {
+                        table = Some(t);
+                    }
+                }
+                let flow = self.known(self.step.flow);
+                match flow {
+                    Flow::Next => {
+                        self.run(at)?;
+                        if let ([Write { to: Slot::Reg(r, 0), .. }], Some((a, 8))) = (&self.step.writes[..], self.step.load) {
+                            entry = (a.index && table.is_some()).then(|| self.state.reg(*r, 0));
+                        }
+                    }
+                    // Up to the end of the code, behind which there may be something that fills the room in front of a loop.
+                    Flow::Branch(to) if at < to && to <= p.to => match ahead.get_mut(&to) {
+                        Some(other) => {
+                            if !other.meet(&self.state) {
+                                return Err("two ways meet with different stacks".into());
+                            }
+                        }
+                        None => _ = ahead.insert(to, self.state.clone()),
+                    },
+                    Flow::Branch(to) => self.goes(to, &edges, &mut taken)?,
+                    Flow::Jump(to) => {
+                        falls = false;
+                        finished = true;
+                        match end {
+                            End::Tail(n, _) => self.tail(*n, args, to)?,
+                            End::Exit(_) if self.p.ends.contains(&to) => {}
+                            _ => self.goes(to, &edges, &mut taken)?,
+                        }
+                    }
+                    Flow::Table(_, _) | Flow::JumpTo(_) if matches!(end, End::Switch { .. }) => {
+                        if let (Flow::JumpTo(r), Arch::X86_64) = (flow, self.p.image.arch) {
+                            if entry != Some(self.state.reg(r, 0)) {
+                                return Err("it jumps to something else than an entry of a table".into());
+                            }
+                        }
+                        (falls, finished) = (false, true);
+                        self.table(flow, table, &edges, &mut taken)?;
+                    }
+                    // The address is on the stack if no register is free.
+                    Flow::Ret if matches!(end, End::Switch { .. }) => {
+                        let on_top = self.state.stack.get(self.state.sp);
+                        if on_top.is_none() || on_top != entry {
+                            return Err("it returns to something else than an entry of a table".into());
+                        }
+                        self.state.sp += 8;
+                        (falls, finished) = (false, true);
+                        self.table(Flow::JumpTo(0), table, &edges, &mut taken)?;
+                    }
+                    Flow::Ret => {
+                        let End::Ret(args) = end else { return Err("it returns".into()) };
+                        (falls, finished) = (false, true);
+                        self.ret(args)?;
+                    }
+                    Flow::Stop if matches!(end, End::Exit(_)) => (falls, finished) = (false, true),
+                    _ => return Err("it goes somewhere else".into()),
+                }
+            }
+            at = next;
+        }
+        self.land(ahead.remove(&at), &mut falls)?;
+        if at != p.to || !ahead.is_empty() {
+            return Err("an instruction begins within another one".into());
+        }
+        if falls {
+            // What fills the room in front of a loop.
+            let mut next = Vec::with_capacity(edges.len());
+            for e in &edges {
+                let (b, before) = self.along(e)?;
+                self.back(before);
+                next.push(self.f.blocks[b as usize]);
+            }
+            while !next.contains(&Some(at)) {
+                let next = self.decode(at)?;
+                if self.step.flow != Flow::Next || !self.step.writes.is_empty() || self.step.sp != SpChange::Add(0) {
+                    return Err("the code goes on behind the end of the block".into());
+                }
+                at = next;
+            }
+            self.goes(at, &edges, &mut taken)?;
+            finished = true;
+        }
+        let known = match end {
+            End::Branch { known, .. } => *known,
+            End::Switch { .. } => matches!(p.args[..], [Place::Const(_)]),
+            _ => false,
+        };
+        if !finished || !known && taken.contains(&false) {
+            return Err("the code does not go to every block that follows".into());
+        }
+        Ok(())
+    }
+
+    /// At a place in the code of an end to which `ahead` has jumped, if anything has. `falls`: the instruction before it
+    /// goes on here too.
+    fn land(&mut self, ahead: Option<State>, falls: &mut bool) -> Result<(), String> {
+        let Some(ahead) = ahead else { return Ok(()) };
+        if !*falls {
+            self.state = ahead;
+        } else if !self.state.meet(&ahead) {
+            return Err("two ways meet with different stacks".into());
+        }
+        *falls = true;
+        Ok(())
+    }
+
+    /// A jump by a table: `at` is where it is if its entries are distances, as on ARM64 and in libraries.
+    fn table(&mut self, flow: Flow, at: Option<u64>, edges: &[&Edge], taken: &mut [bool]) -> Result<(), String> {
+        for k in 0..edges.len() as u64 {
+            let to = match flow {
+                Flow::Table(at, _) => {
+                    self.around.bytes(at + 8 * k).get(..8).map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes")))
+                }
+                _ if self.p.image.arch == Arch::X86_64 => at.and_then(|at| {
+                    let b = self.around.bytes(at + 8 * k).get(..8)?;
+                    Some(at.wrapping_add(u64::from_le_bytes(b.try_into().expect("eight bytes"))))
+                }),
+                _ => at.and_then(|at| {
+                    let b = self.around.bytes(at + 4 * k).get(..4)?;
+                    Some(at.wrapping_add_signed(i32::from_le_bytes(b.try_into().expect("four bytes")).into()))
+                }),
+            };
+            let to = to.ok_or("there is no table of jumps")?;
+            let k = k as usize;
+            self.goes(to, &edges[k..k + 1], &mut taken[k..k + 1])?;
+        }
+        Ok(())
+    }
+
+    /// The function gives back what belongs to its caller.
+    fn leave(&mut self, also: Kept) -> Result<(), String> {
+        if self.state.sp != 0 {
+            return Err(format!("it returns with the stack pointer moved by {}", self.state.sp));
+        }
+        let back = match self.p.image.arch {
+            Arch::X86_64 => self.state.stack.get(0).is_some_and(|t| self.tokens.kind(t) == Kind::Return),
+            Arch::Arm64 => self.tokens.kind(self.state.reg(arm64::LR, 0)) == Kind::Entry(u16::from(arm64::LR) * LANES as u16),
+        };
+        if !back {
+            return Err("the return address is lost".into());
+        }
+        let mut kept = also;
+        for c in &self.cells {
+            let c = *c as usize;
+            if self.tokens.kind(self.state.regs[c]) != Kind::Entry(c as u16) {
+                if self.p.convention.has(c) {
+                    return Err(format!("{} belongs to the caller and is not given back", register(self.p.image.arch, (c / LANES) as Reg)));
+                }
+                kept.remove(c);
+            }
+        }
+        // Words that nobody follows here.
+        if self.p.image.arch == Arch::X86_64 && !self.f.source.words.contains(&4) {
+            (16..REGS).for_each(|r| (2..LANES).for_each(|lane| kept.remove(r * LANES + lane)));
+        }
+        self.kept = self.kept.and(kept);
+        Ok(())
+    }
+
+    fn ret(&mut self, args: &[Arg]) -> Result<(), String> {
+        self.leave(Kept::ALL)?;
+        let results = self.p.results(self.f.number);
+        if args.len() != results.len() {
+            return Err("it returns another number of values".into());
+        }
+        for (k, (a, p)) in args.iter().zip(results).enumerate() {
+            self.expect(*a, *p, 0, &format!("result {k}"))?;
+        }
+        Ok(())
+    }
+
+    fn tail(&mut self, n: u32, args: &[Arg], to: u64) -> Result<(), String> {
+        let arch = self.p.image.arch;
+        let p = self.p;
+        let (name, params) = p.callee(n, to).ok_or("it goes on in another function")?;
+        self.leave(self.p.kept(n, self.me))?;
+        if self.p.results(n) != self.p.results(self.f.number)
+            || own_above(params, self.p.results(n), arch).1 > self.around.above.1
+            || args.len() != params.len()
+        {
+            return Err(format!("`{name}` returns or takes other values"));
+        }
+        for (k, (a, p)) in args.iter().zip(params).enumerate() {
+            self.expect(*a, *p, 0, &format!("argument {k}"))?;
+        }
+        Ok(())
+    }
+}
+
+impl End {
+    fn args(&self) -> &[Arg] {
+        match self {
+            End::Jump(_) => &[],
+            End::Branch { args, .. } | End::Ret(args) | End::Tail(_, args) => args,
+            End::Switch { arg, .. } | End::Exit(arg) => std::slice::from_ref(arg),
+        }
+    }
+
+    fn edges(&self) -> impl Iterator<Item = &Edge> {
+        match self {
+            End::Jump(e) => std::slice::from_ref(e),
+            End::Branch { edges, .. } => &edges[..],
+            End::Switch { edges, .. } => edges,
+            End::Ret(_) | End::Tail(..) | End::Exit(_) => &[],
+        }
+        .iter()
+    }
+}
+
+fn name(a: Arg) -> String {
+    match a {
+        Arg::Value(v) => format!("v{v}"),
+        Arg::Const(k) => format!("the constant {k:#x}"),
+    }
+}
+
+fn register(arch: Arch, r: Reg) -> String {
+    const INTS: [&str; 8] = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"];
+    match (arch, r) {
+        (Arch::X86_64, 0..=7) => INTS[r as usize].into(),
+        (Arch::X86_64, 8..=15) => format!("r{r}"),
+        (Arch::X86_64, _) => format!("xmm{}", r - 16),
+        (Arch::Arm64, 0..=31) => format!("x{r}"),
+        (Arch::Arm64, _) => format!("v{}", r - 32),
+    }
+}

@@ -95,7 +95,7 @@ def main():
         for name in names:
             if not (ROOT / "crates" / crate / "src" / name).is_file():
                 sys.exit(f"there is no crates/{crate}/src/{name}")
-    sizes = {crate: f"{lines(crate, without=apart.get(crate, ())):,}" for crate in ("kernel", "recheck", "arith", "linear")}
+    sizes = {crate: f"{lines(crate, without=apart.get(crate, ())):,}" for crate in ("kernel", "recheck", "arith", "linear", "validate")}
     search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
     to_c = f"{lines('', only=TO_C):,}"
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"

@@ -17,6 +17,10 @@ debug = "line-tables-only"
 [profile.dev.package.vow-backend]
 opt-level = 3
 
+# It follows the code of every program that a test builds.
+[profile.dev.package.vow-validate]
+opt-level = 3
+
 # The compiler as a module for a page (crates/play): what a visitor downloads. A panic ends the module there,
 # and `site/play` starts another.
 [profile.play]

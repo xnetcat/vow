@@ -74,6 +74,9 @@ mod cabi;
 mod check;
 mod elf;
 mod elfdyn;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod faults;
 mod float;
 mod foreign;
 mod freq;
@@ -100,6 +103,7 @@ mod split;
 mod strength;
 mod thin;
 mod threads;
+mod told;
 mod unroll;
 mod vector;
 mod wasm;
@@ -141,6 +145,9 @@ pub enum ErrorKind {
     /// The interpreter ran out of fuel, nested too deep, accessed memory out of bounds,
     /// or was asked for something the program does not offer.
     Runtime,
+    /// The validator (`vow-validate`) found that the machine code does not do what the program says: a mistake of
+    /// this backend, or of the validator.
+    Miscompiled,
 }
 
 impl BackendError {
@@ -287,6 +294,9 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// Has `vow-validate` compare the finished machine code with the graph of each function, in optimised x86-64 code
+    /// and in all ARM64 code. A difference is an error ([`ErrorKind::Miscompiled`]).
+    pub validate: bool,
     /// The program is a library for C, whose functions are those that its import [`vow_ir::foreign::LIBRARY`] gets, and the
     /// result is this kind of file. Not for macOS on Intel, whose programs need addresses that a library cannot have.
     pub library: Option<Library>,
@@ -319,6 +329,7 @@ impl Default for Options {
             most_memory: None,
             deletes_itself: false,
             threads: false,
+            validate: true,
             library: None,
         }
     }
@@ -466,6 +477,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         most_memory: options.most_memory,
         deletes_itself: options.deletes_itself,
         library: options.library.is_some(),
+        validate: options.validate,
     };
     on_big_stack(|| {
         // A library has no threads.

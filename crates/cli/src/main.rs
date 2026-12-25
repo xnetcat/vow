@@ -46,6 +46,7 @@ struct Args {
     no_recheck: bool,
     no_opt: bool,
     no_simd: bool,
+    no_validate: bool,
     cpu: Option<Cpu>,
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
@@ -95,6 +96,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_recheck: false,
         no_opt: false,
         no_simd: false,
+        no_validate: false,
         cpu: None,
         threads: false,
         loader: false,
@@ -116,6 +118,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
+            "--no-validate" if cmd != Cmd::Check => args.no_validate = true,
             "--cpu" if cmd != Cmd::Check => {
                 args.cpu = Some(match it.next().map(String::as_str) {
                     Some("native") => Cpu::Native,
@@ -428,7 +431,7 @@ fn options(args: &Args) -> vow_backend::Options {
         Some(Cpu::Native) if this_has_avx2() => vow_backend::Vectors::Avx2,
         _ => vow_backend::Vectors::Auto,
     };
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
+    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, validate: !args.no_validate, ..Default::default() }
 }
 
 fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {

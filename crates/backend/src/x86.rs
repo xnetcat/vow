@@ -117,7 +117,12 @@ pub(crate) struct Asm {
     pub(crate) mac: Option<x86mac::Mac>,
     /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
     pub(crate) data_refs: Vec<(usize, u64)>,
+    /// What looks at the code once everything has its address.
+    pub(crate) watch: Option<Watch>,
 }
+
+/// Gets how many bytes are in front of each label that has a place, and the code.
+pub(crate) type Watch = Box<dyn FnOnce(&dyn Fn(Label) -> Option<u64>, &[u8]) -> Result<(), BackendError>>;
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -258,6 +263,9 @@ impl Asm {
             let rel = i32::try_from(target as i64 - (pos as i64 + 4))
                 .map_err(|_| BackendError::new("code too large for 32-bit relative jumps"))?;
             self.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+        }
+        if let Some(watch) = self.watch.take() {
+            watch(&|l| self.place(l), &self.code)?;
         }
         Ok(self.code)
     }

@@ -477,6 +477,10 @@ impl Kernels {
         self.of[k]
     }
 
+    pub(crate) fn labels(&self) -> Vec<Label> {
+        self.all.iter().map(|k| self.of[k]).collect()
+    }
+
     /// Appends the routines.
     pub(crate) fn emit(self, asm: &mut Asm) {
         for k in &self.all {

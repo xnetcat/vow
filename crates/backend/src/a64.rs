@@ -792,6 +792,8 @@ pub(crate) struct Asm {
     pairs: Vec<([u64; 2], Label)>,
     paired: std::collections::BTreeMap<[u64; 2], Label>,
     reach: Reach,
+    /// What looks at the code once everything has its address.
+    pub(crate) watch: Option<Watch>,
     /// Which words are no code: the first, and how many.
     data: Vec<(u32, u32)>,
     /// The code runs on stacks that others made, with a small guard page behind the end.
@@ -816,6 +818,9 @@ pub(crate) struct Finished {
     pub(crate) refs: Vec<(u64, u64)>,
 }
 
+/// Gets the address of each label that has one, that of the code, and the code.
+pub(crate) type Watch = Box<dyn FnOnce(&dyn Fn(Label) -> Option<u64>, u64, &[u8]) -> Result<(), BackendError>>;
+
 impl Asm {
     pub(crate) fn new(reach: Reach) -> Asm {
         Asm {
@@ -827,6 +832,7 @@ impl Asm {
             pairs: Vec::new(),
             paired: Default::default(),
             reach,
+            watch: None,
             on_any_stack: false,
             data: Vec::new(),
         }
@@ -1084,6 +1090,10 @@ impl Asm {
             debug_assert_eq!(out.len() as u64, 4 * (start[k] + u64::from(size[k])));
         }
         out.extend(self.words[from..].iter().flat_map(|w| w.to_le_bytes()));
+        if let Some(watch) = self.watch.take() {
+            let bound = |l: Label| self.labels[l.0 as usize].0 != UNBOUND;
+            watch(&|l| bound(l).then(|| origin + 4 * self.at(l, &start)), origin, &out)?;
+        }
         Ok(Finished { code: out, labels, refs })
     }
 
