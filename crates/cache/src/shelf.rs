@@ -38,6 +38,7 @@ pub fn private(dir: &Path) -> io::Result<()> {
     if let Some(above) = dir.parent() {
         fs::create_dir_all(above)?;
     }
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut make = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);

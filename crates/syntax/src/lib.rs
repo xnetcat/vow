@@ -286,11 +286,7 @@ pub struct Import {
 /// Only diagnostics about the import section are returned: errors in the rest of the file
 /// are left to [`parse_file`].
 pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
-    let mut lex_diags = Vec::new();
-    let tokens = lexer::lex(file, src, &mut lex_diags);
-    let mut diags = Vec::new();
-    let (imports, end) = parser::imports(&tokens, &mut diags);
-    diags.extend(lex_diags.into_iter().filter(|d| d.span.start < end));
+    let (_, imports, _, mut diags) = head(file, src);
     if diags.is_empty() {
         Ok(imports)
     } else {
@@ -302,18 +298,28 @@ pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
 /// The part of `src` that says what [`imports`] returns: the text up to the end of the last import.
 /// Two texts with the same one import the same, unless the last import is unfinished.
 pub fn import_section(src: &str) -> &str {
+    let (tokens, _, end, _) = head(0, src);
+    let last = tokens.iter().take_while(|t| t.span.start < end).last();
+    &src[..last.map_or(0, |t| t.span.end as usize)]
+}
+
+/// The tokens of a beginning of `src` that has all its imports, the imports, where the first token after them starts, and
+/// what is wrong before it.
+///
+/// It is a beginning of whole lines, and all of `src` if anything is wrong. Then no token of the imports is cut: only a
+/// text over several lines goes on in the next line, and one without its end is an error.
+fn head(file: u32, src: &str) -> (Vec<lexer::Token>, Vec<Import>, u32, Vec<Diag>) {
     let mut size = 1 << 10;
     loop {
-        // No token goes on in the next line, so whole lines have the tokens that they have in `src`.
         let cut = src.as_bytes().iter().skip(size).position(|b| *b == b'\n').map_or(src.len(), |n| size + n);
-        let tokens = lexer::lex(0, &src[..cut], &mut Vec::new());
-        let end = parser::imports(&tokens, &mut Vec::new()).1;
-        if cut < src.len() && end as usize == cut {
-            size *= 4;
-            continue;
+        let (mut lexed, mut diags) = (Vec::new(), Vec::new());
+        let tokens = lexer::lex(file, &src[..cut], &mut lexed);
+        let (imports, end) = parser::imports(&tokens, &mut diags);
+        diags.extend(lexed.into_iter().filter(|d| d.span.start < end));
+        if cut == src.len() || (end as usize) < cut && diags.is_empty() {
+            return (tokens, imports, end, diags);
         }
-        let last = tokens.iter().take_while(|t| t.span.start < end).last();
-        return &src[..last.map_or(0, |t| t.span.end as usize)];
+        size *= 4;
     }
 }
 
@@ -605,4 +611,68 @@ pub fn tree_text(src: &str) -> Result<String, Vec<Diag>> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`imports`] reads only the beginning of a long text and says what reading all of it says.
+    #[test]
+    fn the_imports_of_a_beginning_are_those_of_the_whole() {
+        let pieces = [
+            "import \"a.vow\";",
+            "import \"b.vow\"",
+            "import",
+            "\"\"\"",
+            "\"c.vow\"",
+            "\"",
+            ";",
+            "\n",
+            "\n",
+            "\n",
+            " ",
+            "fn f",
+            "service",
+            "rec",
+            "S {",
+            "// import \"d.vow\"; ",
+            "$\"{",
+            "}\"",
+            "r#\"",
+            "\"#",
+            "$",
+            "x",
+        ];
+        let mut at = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            at ^= at << 13;
+            at ^= at >> 7;
+            at ^= at << 17;
+            at as usize % n
+        };
+        let (mut good, mut short) = (0, 0);
+        for round in 0..6_000 {
+            let mut src = String::new();
+            // Something long at a random place moves the cut into any of the pieces.
+            let (count, long) = (1 + below(12), below(12));
+            for k in 0..count {
+                if k == long {
+                    src.push_str(&format!("// {}\n", "x".repeat(900 + below(140))));
+                }
+                src.push_str(pieces[if round % 2 == 0 && k < 4 { 0 } else { below(pieces.len()) }]);
+                src.push_str(["", " ", "\n"][below(3)]);
+            }
+            src.push_str(&"\nfn g() -> i64 { 1 }".repeat(below(80)));
+            let (mut lexed, mut diags) = (Vec::new(), Vec::new());
+            let all = lexer::lex(0, &src, &mut lexed);
+            let (want, end) = parser::imports(&all, &mut diags);
+            diags.extend(lexed.into_iter().filter(|d| d.span.start < end));
+            diags.sort_by_key(|d| (d.span.start, d.span.end));
+            good += usize::from(diags.is_empty());
+            short += usize::from(head(0, &src).0.len() < all.len());
+            assert_eq!(imports(0, &src), if diags.is_empty() { Ok(want) } else { Err(diags) }, "{src}");
+        }
+        assert!(good > 1_500 && short > 300, "{good} {short}");
+    }
 }
