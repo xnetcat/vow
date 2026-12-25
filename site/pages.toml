@@ -335,7 +335,7 @@ from = ["docs/DATA.md#Formats"]
 [[page]]
 group = "Library"
 title = "Fractions, matrices, statistics"
-url = "numbers"
+url = "fractions-and-matrices"
 about = "Exact fractions, matrices with their sizes in their types, statistics and Fourier transforms."
 from = ["docs/DATA.md#Numbers"]
 

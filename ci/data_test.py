@@ -1297,6 +1297,149 @@ def rational(rnd):
         same("text", s, "", want)
 
 
+# ----- std/stats.vow -----
+
+def stats(rnd):
+    import math
+    import statistics as st
+    from decimal import Decimal as D, localcontext
+    from fractions import Fraction as F
+
+    def close(want, bits=3, floor=0.0):
+        """The answer is `want` but for the last `bits` bits; `floor` is an error that the sizes of the data make."""
+        return lambda answer: want is None and answer == "none" or want is not None and answer != "none" and abs(float(answer) - want) <= abs(want) * 2.0 ** (bits - 53) + floor
+
+    def equal(want):
+        return lambda answer: [float(a) for a in answer.split()] == want
+
+    def numbers(n):
+        kind = rnd.random()
+        if kind < .1:
+            return [float(rnd.randrange(3)) for _ in range(n)]
+        if kind < .4:
+            return [rnd.gauss(0, 1) for _ in range(n)]
+        if kind < .6:
+            # Far from 0 and close together, where simple formulas lose everything.
+            at = rnd.choice([1e6, -1e9, 1e12])
+            return [at + rnd.random() for _ in range(n)]
+        if kind < .8:
+            return [rnd.uniform(-1, 1) * 10.0 ** rnd.randrange(-9, 9) for _ in range(n)]
+        return [float(rnd.randrange(-1000, 1000)) for _ in range(n)]
+
+    def text(*series):
+        return " ".join(map(repr, [len(series[0])] + [x for v in series for x in v]))
+    for _ in range(2500):
+        n = rnd.choice([1, 2, 3, 4, 5, rnd.randrange(1, 200)])
+        x, y = numbers(n), numbers(n)
+        if rnd.random() < .3:
+            y = [2 * a - 1 + rnd.random() for a in x]
+        fx, fy = [F(a) for a in x], [F(b) for b in y]
+        mx, my = sum(fx) / n, sum(fy) / n
+        xx, yy, xy = sum((a - mx) ** 2 for a in fx), sum((b - my) ** 2 for b in fy), sum((a - mx) * (b - my) for a, b in zip(fx, fy))
+        # What a sum of products loses is small against the products, not against a sum in which they cancel.
+        size = math.sqrt(xx * yy)
+        # Each x - mean is off by half of its last bit, and so is the mean.
+        lost = 2.0 ** -51
+        same("sum", text(x, y), "", close(float(sum(fx)), 1, float(sum(map(abs, fx))) * n * 2.0 ** -100))
+        same("mean", text(x, y), "", close(float(mx), 2, float(sum(map(abs, fx))) * 2.0 ** -100))
+        same("variance", text(x, y), "", close(float(xx / (n - 1)) if n > 1 else None, 3))
+        same("all", text(x, y), "", close(float(xx / n), 3))
+        same("deviation", text(x, y), "", close(st.stdev(x) if n > 1 else None, 3))
+        same("covariance", text(x, y), "", close(float(xy / (n - 1)) if n > 1 else None, 1, size / max(n - 1, 1) * lost))
+        flat = not xx or not yy
+        same("correlation", text(x, y), "", close(None if flat else float(xy) / size, 1, 2.0 ** -50))
+        same("slope", text(x, y), "", close(float(xy / xx) if xx else None, 3, size / float(xx) * lost * 2 if xx else 0))
+        same("start", text(x, y), "", close(float(my - xy / xx * mx) if xx else None, 3, (abs(float(my)) + size / float(xx) * abs(float(mx))) * lost * 4 if xx else 0))
+        same("median", text(x, y), "", equal([st.median(x)]))
+        if n > 1:
+            parts = rnd.choice([2, 4, 10, 100])
+            for how in ["exclusive", "inclusive"]:
+                same(how, text(x, y), str(parts), equal(st.quantiles(x, n=parts, method=how)))
+        cuts = rnd.randrange(1, 9)
+        want = [0] * cuts
+        whole = [float(rnd.randrange(-3 * cuts, 3 * cuts)) for _ in range(n)]
+        for a in whole:
+            # Bins with whole numbers as borders, where nothing is rounded.
+            if -cuts <= a <= cuts:
+                want[min(int((a + cuts) // 2), cuts - 1)] += 1
+        same("histogram", text(whole, y), str(cuts), "".join(f"{c} " for c in want))
+        same("running", text(x, y), "", lambda answer, x=x, mx=float(mx), v=float(xx / (n - 1)) if n > 1 else None, spread=max(map(abs, x)): (
+            lambda f: f[0] == str(len(x)) and abs(float(f[1]) - mx) <= spread * 1e-14 and close(v, 12, spread ** 2 * 1e-28 * len(x) + spread * 1e-15 * (v or 0) ** .5 * len(x))(f[2]) and [float(f[3]), float(f[4])] == [min(x), max(x)])(answer.split(" ")))
+
+    def erfc(x):
+        """1 - erf(x) to 60 digits, by the series."""
+        with localcontext() as c:
+            c.prec = 60 + int(x * x)
+            x = D(x)
+            term = total = x
+            n = 0
+            while abs(term) > D(10) ** -(c.prec):
+                n += 1
+                term *= -x * x / n
+                total += term / (2 * n + 1)
+            # 2 / sqrt(pi)
+            pi = D("3.14159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706798214808651328230664709384460955058223172535940812848111745028410270193852110555964462294895493038196")
+            if c.prec > 190:
+                return None
+            return 1 - total * 2 / pi.sqrt()
+    for _ in range(1500):
+        x = rnd.choice([rnd.uniform(-6, 6), rnd.uniform(-1.1, 1.1), rnd.uniform(0, 11), rnd.gauss(0, 1) * 1e-5, float(rnd.randrange(-5, 10))])
+        c = erfc(x)
+        if c is not None:
+            same("erfc", repr(x), "", close(float(c), 5 if .5 < x < 1 else 4))
+            same("erf", repr(x), "", close(math.erf(x), 3))
+            same("pdf", repr(x), "", close(st.NormalDist().pdf(x), 6))
+            # x / sqrt(2) is rounded before, and the tail makes more of that the further out it is.
+            same("cdf", repr(-x), "", close(float(erfc(x / math.sqrt(2))) / 2, 5 + max(0, x) / 2))
+        p = rnd.choice([rnd.random(), 10.0 ** -rnd.uniform(0, 300), 1 - 10.0 ** -rnd.uniform(1, 15), .5, .975])
+        if 0 < p < 1:
+            same("inverse", repr(p), "", close(st.NormalDist().inv_cdf(p), 6, 1e-15 if .4 < p < .6 else 0))
+    for p, want in {"0.0": "-inf", "1.0": "inf", "-0.5": "NaN", "1.5": "NaN", "NaN": "NaN"}.items():
+        same("inverse", p, "", lambda answer, want=want: answer.lower() == want.lower())
+    for x, want in {"40.0": "0.0", "-40.0": "2.0", "inf": "0.0", "-inf": "2.0", "NaN": "NaN"}.items():
+        same("erfc", x, "", lambda answer, want=want: answer.lower() == want.lower())
+
+
+# ----- std/fft.vow -----
+
+def fft(rnd):
+    import cmath
+    import math
+
+    def near(want, size):
+        """Every number is right to `size` times 2^-50."""
+        def test(answer):
+            got = [float(x) for x in answer.split()]
+            return len(got) == len(want) and all(abs(g - w) <= size * 2.0 ** -50 for g, w in zip(got, want))
+        return test
+
+    def turns(n):
+        return [cmath.exp(-2j * cmath.pi * k / n) for k in range(n)]
+
+    def flat(v):
+        return [x for c in v for x in (c.real, c.imag)]
+    lengths = list(range(1, 70)) + [81, 97, 100, 125, 127, 128, 129, 210, 243, 255, 256, 257, 360, 500, 512]
+    for n in lengths * 2:
+        w = turns(n)
+        kind = rnd.randrange(3)
+        x = [complex(rnd.gauss(0, 1), rnd.gauss(0, 1)) if kind == 0 else complex(rnd.randrange(-9, 10)) if kind == 1 else complex(i == n // 2, 0) for i in range(n)]
+        size = math.sqrt(sum(abs(c) ** 2 for c in x)) * math.log2(n + 1) * 4
+        text = " ".join(map(repr, flat(x)))
+        same("forward", text, "", near(flat([math.fsum((x[j] * w[j * k % n]).real for j in range(n)) + 1j * math.fsum((x[j] * w[j * k % n]).imag for j in range(n)) for k in range(n)]), size))
+        # And back to where it was.
+        same("back", text, "", near(flat(x), size))
+        same("inverse", text, "", near(flat([sum(x[j] * w[j * k % n].conjugate() for j in range(n)) / n for k in range(n)]), size))
+    for _ in range(1200):
+        a = [float(rnd.randrange(-999, 1000)) for _ in range(rnd.choice([0, 1, 2, 3, 10, rnd.randrange(1, 80)]))]
+        b = [float(rnd.randrange(-999, 1000)) for _ in range(rnd.choice([0, 1, 2, 3, 10, rnd.randrange(1, 80)]))]
+        want = [0.0] * (len(a) + len(b) - 1 if a and b else 0)
+        for i, x in enumerate(a):
+            for j, y in enumerate(b):
+                want[i + j] += x * y
+        # Products of whole numbers come out right when they are rounded.
+        same("convolve", " ".join(map(str, a)), " ".join(map(str, b)), lambda answer, want=want: [round(float(x)) for x in answer.split()] == want)
+
+
 def main():
     rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     globals()[sys.argv[1]](rnd)

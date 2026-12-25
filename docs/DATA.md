@@ -468,3 +468,71 @@ proc main() -> i64 {
   0
 }
 ```
+
+### `std/stats.vow`
+
+Statistics of floats in a `vec.Vec(f64)`. Sums carry what a float misses, so that small numbers beside large ones count, and a variance far from 0 is right.
+
+| Function | What it does |
+|---|---|
+| `stats.sum(v)`, `stats.mean(v)` | `mean` wants `0 < vec.len(v)`, known when the program is checked. |
+| `variance`, `deviation`, `variance_all`, `deviation_all` | For a sample (divided by n - 1, at least two numbers), and for all there is (divided by n). |
+| `stats.sorted(v)`, `stats.sort(v)` | The numbers in order, of a copy or of `v` itself: a `stats.Ordered`, with a proof of the order. |
+| `median(s)`, `least(s)`, `greatest(s)`, `quantile(s, i, n, how)` | Of a `stats.Ordered`. `quantile(s, 95, 100, stats.Method.inclusive)` is the 95th percentile; `exclusive` allows for numbers beyond the sample. |
+| `covariance(x, y)`, `correlation(x, y)`, `line(x, y)` | Of two series of the same length, which is checked with the program. `line` gives slope and start by least squares. `none` where a series is all one number. |
+| `stats.histogram(v, from, to, n)` | How many lie in each of `n` parts of the same width. |
+| `stats.running()`, `add(r, x)`, `join(a, b)`, `running_variance(r)` | Count, mean, variance, least and greatest of a stream that is not kept. |
+| `stats.cdf(x)`, `pdf(x)`, `inverse(p)`, `erf(x)`, `erfc(x)` | The normal distribution with mean 0 and deviation 1, to 13 digits or more. |
+
+There are no tests of hypotheses and no other distributions.
+
+```vow
+import "std/stats.vow";
+
+// Milliseconds of six requests.
+//
+// prints: mean 26.5, median 12.0
+// prints: 9 in 10 are below 57.0
+proc main() {
+  let v = vec.push(vec.push(vec.push(vec.new(f64), 12.0), 100.0), 11.0);
+  let v = vec.push(vec.push(vec.push(v, 14.0), 10.0), 12.0);
+  if 0 < vec.len(v) {
+    let s = stats.sorted(v);
+    print_line($"mean {stats.mean(v)}, median {stats.median(s)}");
+    print_line($"9 in 10 are below {stats.quantile(s, 9, 10, stats.Method.inclusive)}");
+    stats.free(s)
+  }
+  vec.drop(v);
+}
+```
+
+### `std/fft.vow`
+
+The discrete Fourier transform for any length. The count is in the type: `fft.Signal(n)` has `n` complex numbers, in the arrays `re` and `im`.
+
+| Function | What it does |
+|---|---|
+| `fft.real(v)`, `fft.of(n, fn(i) => math.Two.mk(x, y))` | From floats, and from a function that gives both parts of number `i`. |
+| `fft.forward(s)`, `fft.inverse(s)` | Element `k` becomes the sum of all `x[j] e^(-2 pi i j k / n)`; the way back divides by `n`. |
+| `fft.at(s, i)`, `s.re[i]`, `s.im[i]`, `fft.free(s)` | One number. |
+| `fft.convolve(a, b)` | The product of two polynomials with these coefficients, or a signal through a filter. |
+
+2^20 numbers take 49 ms on one core, where FFTW takes 23 ms without a plan made by measuring. A length that is no power of two takes about eight times as long.
+
+```vow
+import "std/fft.vow";
+
+// 11 * 111 by the digits, the lowest first.
+//
+// prints: 1 2 2 1
+proc main() {
+  let a = vec.push(vec.push(vec.new(f64), 1.0), 1.0);
+  let b = vec.push(vec.push(vec.push(vec.new(f64), 1.0), 1.0), 1.0);
+  let p = fft.convolve(a, b);
+  for i in 0..vec.len(p) { print($"{if i == 0 { "" } else { " " }}{f64.to_i64(f64.round(p[i]))}") }
+  print_line("");
+  vec.drop(a);
+  vec.drop(b);
+  vec.drop(p);
+}
+```

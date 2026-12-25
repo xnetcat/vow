@@ -14,3 +14,5 @@
 - `std/bigint.vow` divides long numbers faster: one of two million digits by one of a million in 0.45 s, which took 2.7 s.
 - `std/rational.vow`: fractions that are never rounded, exact values of floats, and the nearest simple fraction.
 - `std/matrix.vow`: matrices whose sizes are checked with the program; products, equations, least squares, eigenvalues of symmetric ones.
+- `std/stats.vow`: mean, variance, median, quantiles, correlation, lines through points, histograms and the normal distribution. A median of numbers that are not in order does not check.
+- `std/fft.vow`: Fourier transforms of any length and convolution; 2^20 numbers in 49 ms.

@@ -99,7 +99,8 @@ proc test.nearest_float() -> Bool {
     && float_of("-1.6874130724106e-306") ==. -1.6874130724106e-306
     && float_of("5e-324") ==. 5.0e-324 && float_of("2e-324") ==. 0.0
     && float_of("1.7976931348623157e308") ==. 1.7976931348623157e308
-    && f64.to_bits(float_of("-1e-400")) == f64.to_bits(f64.neg(0.0)) && float_of("1e400") ==. float.inf()
+    && f64.to_bits(float_of("-1e-400")) == f64.to_bits(f64.neg(0.0))
+    && float_of("1e400") ==. float.inf()
 }
 
 proc test.near_and_simple() -> Bool {

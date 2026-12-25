@@ -1,0 +1,122 @@
+// Answers for `ci/data_test.py stats`: `a` is a count n, n numbers and n more; or one number.
+import "cases.vow";
+import "std/stats.vow";
+
+fn read(ref t: Str) -> f64 { option.or(f64, float.parse(t), 0.0) }
+
+proc series(ref l: text.List, from: i64, to: i64) -> vec.Vec(f64) {
+  for i in from..to with v: vec.Vec(f64) = vec.new() {
+    let t = text.nth(l, i, "");
+    let x = read(t);
+    Str.drop(t);
+    vec.push(v, x)
+  }
+}
+
+proc number(x: f64) -> Str { float.to_str(x) }
+
+proc perhaps(x: option.Option(f64)) -> Str {
+  match x {
+    none => "none",
+    some(x) => float.to_str(x),
+  }
+}
+
+proc about(ref op: Str, ref x: vec.Vec(f64), ref y: vec.Vec(f64), parts: i64) -> Str {
+  let n = vec.len(x);
+  if !(0 < n && n == vec.len(y) && parts in 1..1000) {
+    "counts"
+  } else if op == "sum" {
+    number(stats.sum(x))
+  } else if op == "mean" {
+    number(stats.mean(x))
+  } else if op == "all" {
+    number(stats.variance_all(x))
+  } else if op == "correlation" {
+    perhaps(stats.correlation(x, y))
+  } else if op == "slope" || op == "start" {
+    match stats.line(x, y) {
+      none => "none",
+      some(l) => number(if op == "slope" { l.slope } else { l.start }),
+    }
+  } else if op == "histogram" {
+    let end = f64.from_i64(parts);
+    let counts = stats.histogram(x, f64.neg(end), end, parts);
+    let s = for c in counts with s: Str = "" {
+      let more = $"{s}{c} ";
+      Str.drop(s);
+      more
+    };
+    vec.drop(counts);
+    s
+  } else if op == "running" {
+    // In two halves, joined.
+    let a = for i in 0..i64.div(n, 2) with r: stats.Running = stats.running() {
+      stats.add(r, x[i])
+    };
+    let b = for i in i64.div(n, 2)..n with r: stats.Running = stats.running() {
+      stats.add(r, x[i])
+    };
+    let r = stats.join(a, b);
+    let v = perhaps(stats.running_variance(r));
+    let s = $"{r.n} {r.mean} {v} {r.least} {r.greatest}";
+    Str.drop(v);
+    s
+  } else if op == "median" || op == "exclusive" || op == "inclusive" {
+    let s = stats.sorted(x);
+    let r = if op == "median" {
+      number(stats.median(s))
+    } else {
+      let how = if op == "inclusive" { stats.Method.inclusive } else { stats.Method.exclusive };
+      for i in 1..parts with out: Str = "" {
+        let q = stats.quantile(s, i, parts, how);
+        let more = $"{out}{q} ";
+        Str.drop(out);
+        more
+      }
+    };
+    stats.free(s);
+    r
+  } else if n < 2 {
+    "none"
+  } else if op == "variance" {
+    number(stats.variance(x))
+  } else if op == "deviation" {
+    number(stats.deviation(x))
+  } else if op == "covariance" {
+    number(stats.covariance(x, y))
+  } else {
+    "op"
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let x = read(a);
+  let r = if op == "erf" {
+    number(stats.erf(x))
+  } else if op == "erfc" {
+    number(stats.erfc(x))
+  } else if op == "pdf" {
+    number(stats.pdf(x))
+  } else if op == "cdf" {
+    number(stats.cdf(x))
+  } else if op == "inverse" {
+    number(stats.inverse(x))
+  } else {
+    let l = text.words(a);
+    let n = text.length(l);
+    let half = i64.div(n, 2);
+    let first = series(l, 1, half + 1);
+    let second = series(l, half + 1, n);
+    text.drop_list(l);
+    let s = about(op, first, second, option.or(i64, text.parse_i64(b), 1));
+    vec.drop(first);
+    vec.drop(second);
+    s
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

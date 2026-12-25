@@ -31,9 +31,11 @@ proc test.products_and_sums() -> Bool {
   let p = matrix.mul(a, t);
   let twice = matrix.add(a, a);
   let none_left = matrix.sub(a, a);
-  let good = is(matrix.text(a), "1.0 2.0 3.0\n4.0 5.0 6.0\n") && is(matrix.text(t), "1.0 4.0\n2.0 5.0\n3.0 6.0\n")
-    && is(matrix.text(p), "14.0 32.0\n32.0 77.0\n") && is(matrix.text(twice), "2.0 4.0 6.0\n8.0 10.0 12.0\n")
-    && matrix.norm(none_left) ==. 0.0 && matrix.dot(a, a) ==. 91.0 && matrix.at(a, 1, 2) ==. 6.0;
+  let good = is(matrix.text(a), "1.0 2.0 3.0\n4.0 5.0 6.0\n")
+    && is(matrix.text(t), "1.0 4.0\n2.0 5.0\n3.0 6.0\n")
+    && is(matrix.text(p), "14.0 32.0\n32.0 77.0\n")
+    && is(matrix.text(twice), "2.0 4.0 6.0\n8.0 10.0 12.0\n") && matrix.norm(none_left) ==. 0.0
+    && matrix.dot(a, a) ==. 91.0 && matrix.at(a, 1, 2) ==. 6.0;
   matrix.free(a);
   matrix.free(t);
   matrix.free(p);
