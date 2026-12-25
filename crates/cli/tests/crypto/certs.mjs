@@ -2,7 +2,7 @@
 // for `tool.vow` with the right answers, as `oracle.mjs` does; `openssl verify` must agree about the good ones.
 // `node certs.mjs costly`: certificates that are made to take as much work as can be.
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -425,12 +425,17 @@ const main = () => {
     ossl("ocsp", "-index", "index", "-CA", "ca.pem", "-rsigner", "ca.pem", "-rkey", "ca.key", "-reqin", "req", "-ndays", "2", "-respout", "resp");
     lines.push(`ocsp ${nowish} ${text(file(root))} ${text(file(l, m))} ${readFileSync(join(dir, "resp")).toString("hex")}\t${want}`);
   }
-  // And what OpenSSL says about ours.
-  for (const [status, word] of [["good", "good"], ["revoked", "revoked"]]) {
-    writeFileSync(join(dir, "ours"), said({ status, now: nowish }));
-    const text = ossl("ocsp", "-respin", "ours", "-issuer", "ca.pem", "-cert", "l.pem", "-partial_chain", "-CAfile", "ca.pem", "-no_nonce").toString();
-    if (!text.includes(`l.pem: ${word}`)) throw new Error(`OpenSSL says about ours: ${text}`);
+  // And what OpenSSL says about ours. The certificates are of another time than today, and some versions look at that. A failure may end with status 0.
+  const judged = (o) => {
+    writeFileSync(join(dir, "ours"), said({ now: nowish, ...o }));
+    const r = spawnSync("openssl", ["ocsp", "-respin", "ours", "-issuer", "ca.pem", "-cert", "l.pem", "-verify_other", "ca.pem", "-partial_chain", "-CAfile", "ca.pem", "-attime", String(NOW), "-no_nonce"], { cwd: dir, encoding: "utf8" });
+    return `${r.stdout}${r.stderr}`;
+  };
+  for (const status of ["good", "revoked"]) {
+    const text = judged({ status });
+    if (!text.includes(`l.pem: ${status}`) || !text.includes("Response verify OK")) throw new Error(`OpenSSL says about ours: ${text}`);
   }
+  if (!judged({ by: rk }).includes("Response Verify Failure")) throw new Error("OpenSSL takes an answer that somebody else has signed");
 
   // One bit of the certificate changed, or its end missing: always refused.
   const check = (c, from, step) => {

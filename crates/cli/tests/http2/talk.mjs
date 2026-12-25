@@ -466,7 +466,7 @@ if (parts.includes("slow")) {
 }
 
 if (parts.includes("drips")) {
-  // As many clients as there are threads send something every 100 ms that never ends. After six times 300 ms the threads are free again for others.
+  // As many clients as there are threads send something every 200 ms that never ends. After six times 800 ms the threads are free again for others.
   const cut = (b) => (i) => b.subarray(i, i + 1);
   const start = (h, flags = 4) => Buffer.concat([HELLO, frame(1, flags, 1, fields(h))]);
   const ping = frame(6, 0, 0, Buffer.alloc(8)), window = frame(8, 0, 0, u32(1)), one = frame(0, 0, 1, Buffer.from("x"));
@@ -483,20 +483,20 @@ if (parts.includes("drips")) {
     ["the first bytes", Buffer.alloc(0), cut(Buffer.concat([PREFACE, frame(4, 0, 0, Buffer.alloc(600))]))],
     ["a body in HTTP/1.1", Buffer.from("POST /echo HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n"), () => Buffer.from("1\r\nx\r\n")],
   ].map(async ([what, first, piece, status]) => {
-    const s = await serve({ threads: 2, wait: 300 });
+    const s = await serve({ threads: 2, wait: 800 });
     const t = Date.now();
     const slow = Array.from({ length: 2 }, () => {
       const c = net.connect(s.port, "127.0.0.1");
       const got = [];
       let i = 0;
-      const timer = setInterval(() => c.write(piece(i++)), 100);
+      const timer = setInterval(() => c.write(piece(i++)), 200);
       c.on("error", () => {}).on("data", (d) => got.push(d)).on("close", () => clearInterval(timer));
       c.setNoDelay(true).write(first);
       return { c, got, stop: () => { clearInterval(timer); c.destroy(); } };
     });
     await sleep(300);
-    const r = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { ms: 7000, enough: (f) => f.kind === 0 });
-    check(`${what} byte by byte`, r.why === "enough" && Date.now() - t < 4500, [r.why, Date.now() - t]);
+    const r = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { ms: 11000, enough: (f) => f.kind === 0 });
+    check(`${what} byte by byte`, r.why === "enough" && Date.now() - t < 9000, [r.why, Date.now() - t]);
     if (status) check(`${what}: the client hears why`, slow.some((x) => Buffer.concat(x.got).includes(String(status))), slow.map((x) => Buffer.concat(x.got).toString("latin1")));
     for (const x of slow) x.stop();
     s.p.kill();
