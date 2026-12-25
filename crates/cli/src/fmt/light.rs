@@ -121,17 +121,19 @@ impl Before {
         Ok(text)
     }
 
-    /// Whether `text` is a type that a function after its `derive` gets. That may say a part of the text, a condition say,
-    /// which then stays as it is.
+    /// Whether `text` is a type that a function after its `derive` gets. That may say a part of the text, such as a condition or
+    /// a comment, which then stays as it is.
     fn gives_its_text(&self, text: &str) -> bool {
         parse_file_expanding(&mut self.globals.clone(), self.file, text, &self.options())
             .is_ok_and(|(_, derived)| derived.iter().any(|d| d.made.is_some()))
     }
 
-    /// `text`, one declaration, without a short form and without comments, and whether it means the
+    /// `text`, one declaration, without a short form and without comments (but see [`Before::gives_its_text`]), and whether it means the
     /// same: see [`Longer::text`]. `None` when it has no short form.
     fn longer(&self, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
-        let text = &without_comments(text);
+        // What a comment says can be in what such a `derive` makes.
+        let reads = self.gives_its_text(text);
+        let text = &if reads { text.to_string() } else { without_comments(text) };
         let (decls, mut changes) = self.changes(text, Wanted::Full)?;
         let mut env = self.env.clone();
         let mut found = Vec::new();
@@ -155,7 +157,7 @@ impl Before {
         let all: Vec<usize> = (0..changes.len()).collect();
         let same = |long: &String| means(long, &meaning);
         let mut long = with(&all).filter(same);
-        if long.is_none() && self.gives_its_text(text) {
+        if long.is_none() && reads {
             long = Some(most(Vec::new(), all.clone(), &|picked| with(picked).filter(same)).map_or(text.clone(), |m| m.1));
         }
         let (long, exact) = match long {
@@ -216,7 +218,7 @@ fn most(mut made: Vec<usize>, more: Vec<usize>, with: &dyn Fn(&[usize]) -> Optio
 /// A declaration without its short forms.
 pub struct Longer {
     pub name: String,
-    /// The text without comments, and whether it means the same as the short one. It does not when
+    /// The text without comments, unless a `derive` of the program can say them, and whether it means the same as the short one. It does not when
     /// something it has to name is hidden by another variable of that name: then it has a number
     /// after its name. `None` when the declaration does not check.
     pub text: Option<(String, bool)>,
