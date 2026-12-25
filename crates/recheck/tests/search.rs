@@ -1,0 +1,310 @@
+//! What `auto` finds by unfolding, equations, lemmas, cases and induction (LANGUAGE.md 8.1): the programs of `search.txt`, and
+//! random equations about recursive functions, each compared with its values.
+
+mod common;
+
+use common::std_sources;
+use vow_core::Decl;
+use vow_kernel::Env;
+use vow_recheck::Rechecker;
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+/// The declarations of `src` that the kernel accepts, all of which the second checker has to accept, and the codes for the others.
+fn check(src: &str) -> Vec<(String, Result<(), String>)> {
+    let mut files = std_sources();
+    if let Some(rest) = src.strip_prefix("import \"std/vec.vow\";\n") {
+        files.extend(["std/eq.vow", "std/vec.vow"].map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true)));
+        files.push((rest.to_string(), false));
+    } else {
+        files.push((src.to_string(), false));
+    }
+    let (mut g, mut env, mut rc) = (Globals::with_builtins(), Env::new(), Rechecker::new());
+    let mut out = Vec::new();
+    for (i, (s, builtin)) in files.iter().enumerate() {
+        let opts = ParseOptions { allow_builtin: *builtin, visible: None };
+        out.clear();
+        for d in parse_file(&mut g, i as u32, s, &opts).unwrap_or_else(|e| panic!("{e:?}\n{s}")) {
+            let checked = env.check_decl(&d).map_err(|e| e[0].code.to_string());
+            if let Ok(d) = &checked {
+                rc.add(d).unwrap_or_else(|e| panic!("only the second checker rejects `{}`: {e:?}\n{}", d.name(), text(s, d)));
+            }
+            out.push((d.name().to_string(), checked.map(|_| ())));
+        }
+    }
+    out
+}
+
+fn text<'s>(src: &'s str, d: &Decl) -> &'s str {
+    src.get(d.span().start as usize..d.span().end as usize).unwrap_or("")
+}
+
+/// The programs of `search.txt` whose number is `part` modulo 4.
+fn programs(part: usize) {
+    vow_kernel::with_big_stack(move || {
+        let src = std::fs::read_to_string(common::repo().join("crates/recheck/tests/search.txt")).expect("search.txt");
+        let programs: Vec<&str> = src.split("=== ").filter(|p| !p.is_empty()).collect();
+        assert!(programs.len() > 45);
+        for p in programs.iter().skip(part).step_by(4) {
+            let (head, body) = p.split_once('\n').expect("a name");
+            let results = check(body);
+            let (last, before) = results.split_last().expect("a declaration");
+            assert!(before.iter().all(|r| r.1.is_ok()), "{head}: {results:?}");
+            match (&last.1, head.ends_with(" no")) {
+                (Ok(()), false) => {}
+                (Err(code), true) => assert!(code == "E2034" || code == "E2035", "{head}: {code}"),
+                (Ok(()), true) => panic!("{head} is false and was accepted"),
+                (Err(code), false) => panic!("{head} is not proved: {code}"),
+            }
+        }
+    });
+}
+
+#[test]
+fn programs_1() {
+    programs(0);
+}
+
+#[test]
+fn programs_2() {
+    programs(1);
+}
+
+#[test]
+fn programs_3() {
+    programs(2);
+}
+
+#[test]
+fn programs_4() {
+    programs(3);
+}
+
+// ----- Random equations -----
+
+const FUNCTIONS: &str = "type N { z, s(n: N) }
+type L { nil, cons(h: i64, t: L) }
+fn plus(a: N, b: N) -> N { match a { z => b, s(k) => N.s(plus(k, b)) } }
+fn twice(a: N) -> N { match a { z => N.z, s(k) => N.s(N.s(twice(k))) } }
+fn app(a: L, b: L) -> L { match a { nil => b, cons(h, t) => L.cons(h, app(t, b)) } }
+fn onto(a: L, b: L) -> L { match a { nil => b, cons(h, t) => onto(t, L.cons(h, b)) } }
+fn grow(a: L, by: i64) -> L { match a { nil => L.nil, cons(h, t) => L.cons(h + by, grow(t, by)) } }
+fn len(a: L) -> i64 { match a { nil => 0, cons(h, t) => len(t) + 1 } }
+fn sum(a: L) -> i64 { match a { nil => 0, cons(h, t) => h + sum(t) } }
+fn number(a: N) -> i64 { match a { z => 0, s(k) => number(k) + 1 } }
+fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
+fn to(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { to(n - 1) + n } }
+";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ty {
+    N,
+    L,
+    I,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    N(u32),
+    /// The first element is the last one here.
+    L(Vec<i64>),
+    I(i64),
+}
+
+#[derive(Clone)]
+enum E {
+    Var(usize),
+    Int(i64),
+    Call(&'static str, Vec<E>),
+}
+
+/// The parameters of every goal.
+const PARAMS: [(&str, Ty); 6] = [("a", Ty::N), ("b", Ty::N), ("l", Ty::L), ("m", Ty::L), ("i", Ty::I), ("j", Ty::I)];
+
+const CALLS: &[(&str, &[Ty], Ty)] = &[
+    ("N.z", &[], Ty::N),
+    ("N.s", &[Ty::N], Ty::N),
+    ("plus", &[Ty::N, Ty::N], Ty::N),
+    ("twice", &[Ty::N], Ty::N),
+    ("L.nil", &[], Ty::L),
+    ("L.cons", &[Ty::I, Ty::L], Ty::L),
+    ("app", &[Ty::L, Ty::L], Ty::L),
+    ("onto", &[Ty::L, Ty::L], Ty::L),
+    ("grow", &[Ty::L, Ty::I], Ty::L),
+    ("len", &[Ty::L], Ty::I),
+    ("sum", &[Ty::L], Ty::I),
+    ("number", &[Ty::N], Ty::I),
+    ("half", &[Ty::I], Ty::I),
+    ("to", &[Ty::I], Ty::I),
+    ("+", &[Ty::I, Ty::I], Ty::I),
+    ("*", &[Ty::I, Ty::I], Ty::I),
+];
+
+fn eval(e: &E, env: &[Value]) -> Value {
+    use Value::{I, L, N};
+    let (f, args) = match e {
+        E::Var(i) => return env[*i].clone(),
+        E::Int(n) => return I(*n),
+        E::Call(f, args) => (*f, args.iter().map(|a| eval(a, env)).collect::<Vec<_>>()),
+    };
+    match (f, &args[..]) {
+        ("N.z", []) => N(0),
+        ("N.s", [N(a)]) => N(a + 1),
+        ("plus", [N(a), N(b)]) => N(a + b),
+        ("twice", [N(a)]) => N(2 * a),
+        ("L.nil", []) => L(Vec::new()),
+        ("L.cons", [I(h), L(t)]) => L([&t[..], &[*h]].concat()),
+        ("app", [L(a), L(b)]) => L([&b[..], &a[..]].concat()),
+        ("onto", [L(a), L(b)]) => L(b.iter().chain(a.iter().rev()).copied().collect()),
+        ("grow", [L(a), I(by)]) => L(a.iter().map(|x| x.wrapping_add(*by)).collect()),
+        ("len", [L(a)]) => I(a.len() as i64),
+        ("sum", [L(a)]) => I(a.iter().fold(0, |s, x| s.wrapping_add(*x))),
+        ("number", [N(a)]) => I(i64::from(*a)),
+        ("half", [I(n)]) => I(if *n <= 1 { 0 } else { n / 2 }),
+        ("to", [I(n)]) => I(if *n <= 0 { 0 } else { (i128::from(*n) * (i128::from(*n) + 1) / 2) as i64 }),
+        ("+", [I(a), I(b)]) => I(a.wrapping_add(*b)),
+        ("*", [I(a), I(b)]) => I(a.wrapping_mul(*b)),
+        _ => unreachable!("{f} {args:?}"),
+    }
+}
+
+fn show(e: &E) -> String {
+    match e {
+        E::Var(i) => PARAMS[*i].0.to_string(),
+        E::Int(n) => n.to_string(),
+        E::Call(op @ ("+" | "*"), args) => format!("({} {op} {})", show(&args[0]), show(&args[1])),
+        E::Call(f, args) if args.is_empty() => (*f).to_string(),
+        E::Call(f, args) => format!("{f}({})", args.iter().map(show).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % n as u64) as usize
+    }
+
+    fn term(&mut self, ty: Ty, depth: usize) -> E {
+        if depth == 0 || self.below(5) == 0 {
+            if ty == Ty::I && self.below(3) == 0 {
+                return E::Int(self.below(3) as i64);
+            }
+            // Mostly the first of the two variables, so that the sides have something in common.
+            let first = PARAMS.iter().position(|p| p.1 == ty).expect("a variable");
+            return E::Var(first + usize::from(self.below(3) == 0));
+        }
+        let calls: Vec<_> = CALLS.iter().filter(|c| c.2 == ty).collect();
+        let (f, args, _) = calls[self.below(calls.len())];
+        E::Call(f, args.iter().map(|a| self.term(*a, depth - 1)).collect())
+    }
+
+    /// A term that is equal to `e` for every value: one law of these functions is used somewhere in it.
+    fn rewritten(&mut self, e: &E) -> E {
+        let call = |f, args: &[&E]| E::Call(f, args.iter().map(|a| (*a).clone()).collect());
+        let E::Call(f, args) = e else { return e.clone() };
+        let new = match (*f, &args[..]) {
+            ("plus" | "+" | "*", [a, b]) => Some(call(*f, &[b, a])),
+            ("twice", [a]) => Some(call("plus", &[a, a])),
+            ("app", [E::Call("app", x), c]) => Some(call("app", &[&x[0], &call("app", &[&x[1], c])])),
+            ("len" | "sum", [E::Call("app" | "onto", x)]) => Some(call("+", &[&call(*f, &[&x[0]]), &call(*f, &[&x[1]])])),
+            ("len", [E::Call("grow", x)]) => Some(call("len", &[&x[0]])),
+            ("number", [E::Call("plus", x)]) => Some(call("+", &[&call("number", &[&x[0]]), &call("number", &[&x[1]])])),
+            _ => None,
+        };
+        match new.filter(|_| self.below(4) > 0) {
+            Some(e) => e,
+            None if args.is_empty() => e.clone(),
+            None => {
+                let mut args = args.clone();
+                let k = self.below(args.len());
+                args[k] = self.rewritten(&args[k]);
+                E::Call(f, args)
+            }
+        }
+    }
+}
+
+/// Values for the parameters: every small one, and numbers at the ends.
+fn values() -> Vec<Vec<Value>> {
+    let of = |ty: Ty| match ty {
+        Ty::N => (0..3).map(Value::N).collect::<Vec<_>>(),
+        Ty::L => [vec![], vec![1], vec![2, 1], vec![0, 0, 3]].map(Value::L).to_vec(),
+        Ty::I => [-1, 0, 1, 2, 5, i64::MIN, i64::MAX].map(Value::I).to_vec(),
+    };
+    let mut all = vec![Vec::new()];
+    for (_, ty) in PARAMS {
+        all = all.iter().flat_map(|env| of(ty).into_iter().map(move |v| [&env[..], &[v]].concat())).collect();
+    }
+    all
+}
+
+/// `count` random goals, a third of them with an equation as a fact: none that is false for some values is accepted.
+fn random(seed: u64, count: usize) {
+    vow_kernel::with_big_stack(move || {
+        let (mut r, envs) = (Random(seed), values());
+        let mut src = FUNCTIONS.to_string();
+        let mut truth = Vec::new();
+        for k in 0..count {
+            let ty = [Ty::N, Ty::L, Ty::I, Ty::I][r.below(4)];
+            let left = r.term(ty, 3);
+            // Half of them are true: what is not found of these shows that the test has something to find.
+            let right = if r.below(2) == 0 { r.rewritten(&left) } else { r.term(ty, 2) };
+            let fact = (r.below(3) == 0).then(|| {
+                let ty = [Ty::N, Ty::L, Ty::I][r.below(3)];
+                (ty, r.term(ty, 1), r.term(ty, 2))
+            });
+            let eq = |ty: Ty, a: &E, b: &E| {
+                let ty = match ty {
+                    Ty::N => "N",
+                    Ty::L => "L",
+                    Ty::I => "i64",
+                };
+                format!("Eq({ty}, {}, {})", show(a), show(b))
+            };
+            let given = fact.as_ref().map_or(String::new(), |(ty, a, b)| format!(", ghost h: {}", eq(*ty, a, b)));
+            src += &format!("fn goal{k}(a: N, b: N, l: L, m: L, i: i64, j: i64{given}) -> {} {{ auto }}\n", eq(ty, &left, &right));
+            let holds = |env: &Vec<Value>| fact.as_ref().is_none_or(|(_, a, b)| eval(a, env) == eval(b, env));
+            truth.push(envs.iter().filter(|e| holds(e)).all(|env| eval(&left, env) == eval(&right, env)));
+        }
+        let results = check(&src);
+        let goals = &results[results.len() - count..];
+        let (mut found, mut missed) = (0, 0);
+        for (k, (goal, _)) in goals.iter().zip(&truth).enumerate().filter(|(_, (g, _))| g.1.is_ok()) {
+            assert!(truth[k], "{} is false: {}", goal.0, src.lines().find(|l| l.contains(&format!("fn goal{k}("))).unwrap_or(""));
+            found += 1;
+        }
+        for (goal, _) in goals.iter().zip(&truth).filter(|(g, t)| **t && g.1.is_err()) {
+            missed += 1;
+            if std::env::var_os("SHOW").is_some() {
+                eprintln!("not found: {}", src.lines().find(|l| l.contains(&format!("fn {}(", goal.0))).unwrap_or(""));
+            }
+        }
+        eprintln!("{found} of {} true ones proved, {} false ones refused", found + missed, count - found - missed);
+        assert!(found * 2 > missed && found > count / 8);
+    });
+}
+
+#[test]
+fn random_equations_1() {
+    random(0x5EED_0001, 60);
+}
+
+#[test]
+fn random_equations_2() {
+    random(0x5EED_0002, 60);
+}
+
+/// Many more: `SEED=n cargo test -p vow-recheck --test search -- --ignored --nocapture`, with `SHOW=1` for the true ones that are
+/// not found.
+#[test]
+#[ignore = "takes about a minute"]
+fn random_equations_at_length() {
+    let first: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let run = |k: u64| std::thread::spawn(move || (0..8).for_each(|n| random((first + k * 8 + n).wrapping_mul(0x9E37_79B9_7F4A_7C15), 60)));
+    for t in (0..4).map(run).collect::<Vec<_>>() {
+        t.join().expect("a goal that is false, or one that only one checker accepts");
+    }
+}
