@@ -1,0 +1,918 @@
+// All controls of `std/ui/kit.vow` on one page: the desk of a small harbour, which books a berth for a boat.
+//
+//   vow build examples/ui/gallery.vow --target web -o out/gallery --title "Harbour desk"
+//   vow test examples/ui/gallery.vow
+import "std/sort.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+import "std/ui/chart.vow";
+import "std/ui/stage.vow";
+
+// ----- What there is -----
+
+type Boat : Own { boat(id: i64, name: Str, home: Str, length: i64, berth: i64, owes: i64) }
+
+type Toast : Own { toast(key: i64, mood: kit.Mood, words: Str) }
+
+// What is in the form. `tried`: somebody has tried to send it, so what is wrong is said from now on.
+type Form : Own {
+  form(
+    skipper: Str, mail: Str, remarks: Str, port: Str, kind: i64, stay: i64,
+    length: valid.Within(4, 24), arrival: option.Option(calendar.Date), tried: Bool
+  ),
+}
+
+type Extras { extras(power: Bool, water: Bool, night: Bool) }
+
+type Opened { nothing, search, remove }
+
+// What is shown. `open`: a bit for each line of the tree. `tone`: 0 as the screen is set, 1 day, 2 night.
+type Shown {
+  shown(page: i64, sorted: i64, chosen: i64, open: i64, pier: i64, tone: i64, opened: Opened),
+}
+
+type Model : Own {
+  model(
+    form: Form, extras: Extras, shown: Shown, boats: vec.Vec(Boat), query: Str,
+    toasts: vec.Vec(Toast), next: i64
+  ),
+}
+
+type OnForm {
+  skipper,
+  mail,
+  remarks,
+  port,
+  pick_port(i: i64),
+  kind(i: i64),
+  stay(i: i64),
+  length,
+  arrive(x: calendar.Date),
+}
+
+type OnExtras { power, water, night, all }
+
+type OnShown {
+  page(i: i64),
+  choose(i: i64),
+  pier(i: i64),
+  flip(i: i64),
+  tone(i: i64),
+  search,
+  ask,
+  close,
+}
+
+type Msg {
+  form(m: OnForm),
+  extras(m: OnExtras),
+  shown(m: OnShown),
+  sort(i: i64),
+  query,
+  go(i: i64),
+  remove,
+  book,
+  clear,
+  gone(key: i64),
+}
+
+fn free_boat(b: Boat) -> Unit {
+  match b {
+    boat(id, name, home, length, berth, owes) => {
+      Str.drop(name);
+      Str.drop(home)
+    },
+  }
+}
+fn free_toast(t: Toast) -> Unit { match t { toast(key, mood, words) => Str.drop(words) } }
+fn free_form(f: Form) -> Unit {
+  match f {
+    form(skipper, mail, remarks, port, kind, stay, length, arrival, tried) => {
+      Str.drop(skipper);
+      Str.drop(mail);
+      Str.drop(remarks);
+      Str.drop(port)
+    },
+  }
+}
+fn free_model(s: Model) -> Unit {
+  match s {
+    model(form, extras, shown, boats, query, toasts, next) => {
+      free_form(form);
+      vec.free_all(boats, fn(b) => free_boat(b));
+      Str.drop(query);
+      vec.free_all(toasts, fn(t) => free_toast(t))
+    },
+  }
+}
+
+// The day on which this desk is open.
+fn today() -> calendar.Date { calendar.Date.date(2026, 6, 17) }
+
+fn kind_name(i: i64) -> Str {
+  match i {
+    0 => "Sailing boat",
+    1 => "Motor boat",
+    2 => "Fishing boat",
+    3 => "Rowing boat",
+    _ => "Barge",
+  }
+}
+fn stay_name(i: i64) -> Str {
+  match i {
+    0 => "One night",
+    1 => "Up to a week",
+    _ => "For the season",
+  }
+}
+fn tone_name(i: i64) -> Str {
+  match i {
+    0 => "As set",
+    1 => "Day",
+    _ => "Night",
+  }
+}
+fn page_name(i: i64) -> Str {
+  match i {
+    0 => "Boats",
+    1 => "Visits",
+    _ => "Piers",
+  }
+}
+fn week_day(i: i64) -> Str {
+  match i {
+    0 => "Mon",
+    1 => "Tue",
+    2 => "Wed",
+    3 => "Thu",
+    4 => "Fri",
+    5 => "Sat",
+    _ => "Sun",
+  }
+}
+fn visits(i: i64) -> i64 {
+  match i {
+    0 => 6,
+    1 => 4,
+    2 => 9,
+    3 => 7,
+    4 => 14,
+    5 => 21,
+    _ => 17,
+  }
+}
+fn full(k: i64, i: i64) -> i64 {
+  if k == 0 { 21 + 2 * i - i64.rem(i * i, 7) } else { 17 + i + i64.rem(i * i, 5) }
+}
+fn year_name(k: i64) -> Str { if k == 0 { "This year" } else { "Last year" } }
+
+fn port_name(i: i64) -> Str {
+  match i {
+    0 => "Aabenraa",
+    1 => "Bogense",
+    2 => "Christianshavn",
+    3 => "Dragør",
+    4 => "Ebeltoft",
+    5 => "Faaborg",
+    6 => "Gilleleje",
+    7 => "Helsingør",
+    8 => "Kerteminde",
+    9 => "Marstal",
+    10 => "Svaneke",
+    _ => "Troense",
+  }
+}
+
+// The piers and their berths, as the lines of a tree in which everything is open.
+fn pier_name(i: i64) -> Str {
+  match i {
+    0 => "North pier",
+    1 => "Berths 1 to 12",
+    2 => "Berths 13 to 20",
+    3 => "South pier",
+    4 => "Berths 21 to 30",
+    5 => "Slipway",
+    6 => "Crane, 8 tonnes",
+    7 => "Trailer",
+    _ => "Anchorage",
+  }
+}
+fn pier_node(open: i64, i: i64) -> kit.Node {
+  let depth = match i {
+    0 => 1,
+    3 => 1,
+    8 => 1,
+    6 => 3,
+    7 => 3,
+    _ => 2,
+  };
+  if i == 0 || i == 3 || i == 5 {
+    if i64.and(open, i64.shl(1, i)) != 0 { kit.Node.open(depth) } else { kit.Node.shut(depth) }
+  } else {
+    kit.Node.leaf(depth)
+  }
+}
+
+fn action_name(i: i64) -> Str {
+  match i {
+    0 => "Show the boats",
+    1 => "Show the visits",
+    2 => "Show the piers",
+    3 => "Colours for the day",
+    4 => "Colours for the night",
+    _ => "Empty the form",
+  }
+}
+
+fn boat_name(i: i64) -> Str {
+  let name = match i64.rem(i, 9) {
+    0 => "Aurora",
+    1 => "Bettina",
+    2 => "Cormorant",
+    3 => "Dagny",
+    4 => "Elida",
+    5 => "Frigg",
+    6 => "Gerda",
+    7 => "Havfruen",
+    _ => "Ingeborg",
+  };
+  if i < 9 {
+    name
+  } else {
+    let s = $"{name} {i64.div(i, 9) + 1}";
+    Str.drop(name);
+    s
+  }
+}
+
+fn boats(v: vec.Vec(Boat), i: i64) -> vec.Vec(Boat) decreases 60 - i {
+  if 0 <= i && i < 60 {
+    boats(
+      vec.push(
+        v,
+        Boat.boat(
+          i, boat_name(i), port_name(i64.rem(i * 7, 12)), 5 + i64.rem(i * 31, 17), i + 1,
+          i64.rem(i * 173, 11) * 45
+        ),
+      ),
+      i + 1
+    )
+  } else {
+    v
+  }
+}
+
+// ----- What happens -----
+
+fn empty_form() -> Form {
+  Form.form("", "", "", "", 0, 1, valid.Within.within(9), option.Option.none(), false)
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(
+    Model.model(
+      empty_form(), Extras.extras(true, false, false),
+      Shown.shown(0, 1, -1, 1, 0, 0, Opened.nothing), boats(vec.new(), 0), "", vec.new(), 1
+    ),
+  )
+}
+
+// A berth that can be booked. Only `booking` makes one, and it looks at every field: its type asks for that.
+type Booking : Own {
+  booking(
+    skipper: valid.Text(valid.is_filled), mail: valid.Text(valid.is_mail),
+    length: valid.Within(4, 24), arrival: calendar.Date
+  ),
+}
+
+fn booking(ref f: Form) -> option.Owned(Booking) {
+  match f.arrival {
+    none => option.Owned.none(),
+    some(day) => match valid.check(valid.is_filled, Str.clone(f.skipper)) {
+      bad(t) => {
+        Str.drop(t);
+        option.Owned.none()
+      },
+      good(skipper) => match valid.check(valid.is_mail, Str.clone(f.mail)) {
+        bad(t) => {
+          Str.drop(t);
+          Str.drop(valid.out(skipper));
+          option.Owned.none()
+        },
+        good(mail) => option.Owned.some(Booking.booking(skipper, mail, f.length, day)),
+      },
+    },
+  }
+}
+
+// What the harbour answers.
+fn confirmed(b: Booking) -> Str {
+  match b {
+    booking(skipper, mail, length, arrival) => {
+      let skipper = valid.out(skipper);
+      let mail = valid.out(mail);
+      let day = kit.date_name(arrival);
+      let s = $"{skipper} has a berth of {valid.number(length)} m from {day}. The papers go to {mail}.";
+      Str.drop(skipper);
+      Str.drop(mail);
+      Str.drop(day);
+      s
+    },
+  }
+}
+
+fn on_form(f: Form, m: OnForm, ref input: draw.Input) -> Form {
+  match f {
+    form(skipper, mail, remarks, port, kind, stay, length, arrival, tried) => match m {
+      skipper => {
+        Str.drop(skipper);
+        Form.form(Str.clone(input.text), mail, remarks, port, kind, stay, length, arrival, tried)
+      },
+      mail => {
+        Str.drop(mail);
+        Form.form(skipper, Str.clone(input.text), remarks, port, kind, stay, length, arrival, tried)
+      },
+      remarks => {
+        Str.drop(remarks);
+        Form.form(skipper, mail, Str.clone(input.text), port, kind, stay, length, arrival, tried)
+      },
+      port => {
+        Str.drop(port);
+        Form.form(skipper, mail, remarks, Str.clone(input.text), kind, stay, length, arrival, tried)
+      },
+      pick_port(i) => {
+        Str.drop(port);
+        Form.form(skipper, mail, remarks, port_name(i), kind, stay, length, arrival, tried)
+      },
+      kind(i) => Form.form(skipper, mail, remarks, port, i, stay, length, arrival, tried),
+      stay(i) => Form.form(skipper, mail, remarks, port, kind, i, length, arrival, tried),
+      length => Form.form(
+        skipper, mail, remarks, port, kind, stay, kit.slid(4, 24, input, length, 1), arrival, tried
+      ),
+      arrive(x) => Form.form(
+        skipper, mail, remarks, port, kind, stay, length, option.Option.some(x), tried
+      ),
+    },
+  }
+}
+
+fn on_extras(x: Extras, m: OnExtras) -> Extras {
+  match m {
+    power => Extras.extras(!x.power, x.water, x.night),
+    water => Extras.extras(x.power, !x.water, x.night),
+    night => Extras.extras(x.power, x.water, !x.night),
+    all => {
+      let on = !(x.power && x.water && x.night);
+      Extras.extras(on, on, on)
+    },
+  }
+}
+
+fn on_shown(x: Shown, m: OnShown) -> Shown {
+  match x {
+    shown(page, sorted, chosen, open, pier, tone, opened) => match m {
+      page(i) => Shown.shown(i, sorted, chosen, open, pier, tone, Opened.nothing),
+      choose(i) => Shown.shown(page, sorted, i, open, pier, tone, opened),
+      pier(i) => Shown.shown(page, sorted, chosen, open, i, tone, opened),
+      flip(i) => Shown.shown(
+        page, sorted, chosen, i64.xor(open, i64.shl(1, i)), pier, tone, opened
+      ),
+      tone(i) => Shown.shown(page, sorted, chosen, open, pier, i, Opened.nothing),
+      search => Shown.shown(page, sorted, chosen, open, pier, tone, Opened.search),
+      ask => Shown.shown(page, sorted, chosen, open, pier, tone, Opened.remove),
+      close => Shown.shown(page, sorted, chosen, open, pier, tone, Opened.nothing),
+    },
+  }
+}
+
+fn in_order(by: i64, ref a: Boat, ref b: Boat) -> Bool {
+  let k = if by < 0 { 0 - by } else { by };
+  let x = match k {
+    1 => text.compare(a.name, b.name),
+    2 => text.compare(a.home, b.home),
+    3 => a.length - b.length,
+    4 => a.berth - b.berth,
+    _ => a.owes - b.owes,
+  };
+  if x == 0 { a.id <= b.id } else if by < 0 { 0 < x } else { x < 0 }
+}
+
+// Without the boat in the line `i`.
+fn without(v: vec.Vec(Boat), i: i64) -> vec.Vec(Boat) {
+  if 0 <= i && i < vec.len(v) {
+    match vec.remove(v, i) {
+      removed(rest, b) => {
+        free_boat(b);
+        rest
+      },
+    }
+  } else {
+    v
+  }
+}
+
+proc say(
+  form: Form, extras: Extras, shown: Shown, boats: vec.Vec(Boat), query: Str,
+  toasts: vec.Vec(Toast), next: i64, mood: kit.Mood, words: Str
+) -> ui.Step(Model, Msg) {
+  let toasts = vec.push(toasts, Toast.toast(next, mood, words));
+  ui.after(
+    ui.done(Model, Msg, Model.model(form, extras, shown, boats, query, toasts, next + 1)),
+    $"toast {next}", 6000, Msg.gone(next)
+  )
+}
+
+// Without the message `key`.
+fn still(v: vec.Vec(Toast), key: i64, i: i64) -> vec.Vec(Toast)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].key == key {
+      match vec.remove(v, i) {
+        removed(rest, t) => {
+          free_toast(t);
+          rest
+        },
+      }
+    } else {
+      still(v, key, i + 1)
+    }
+  } else {
+    v
+  }
+}
+
+fn tried(f: Form) -> Form {
+  match f {
+    form(skipper, mail, remarks, port, kind, stay, length, arrival, tried) => Form.form(
+      skipper, mail, remarks, port, kind, stay, length, arrival, true
+    ),
+  }
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match s {
+    model(form, extras, shown, boats, query, toasts, next) => match m {
+      form(m) => ui.done(
+        Model.model(on_form(form, m, input), extras, shown, boats, query, toasts, next)
+      ),
+      extras(m) => ui.done(
+        Model.model(form, on_extras(extras, m), shown, boats, query, toasts, next)
+      ),
+      shown(m) => ui.done(
+        Model.model(form, extras, on_shown(shown, m), boats, query, toasts, next)
+      ),
+      query => {
+        Str.drop(query);
+        ui.done(Model.model(form, extras, shown, boats, Str.clone(input.text), toasts, next))
+      },
+      sort(i) => {
+        let by = if shown.sorted == i + 1 { 0 - (i + 1) } else { i + 1 };
+        let shown = Shown.shown(
+          shown.page, by, -1, shown.open, shown.pier, shown.tone, shown.opened
+        );
+        ui.done(
+          Model.model(
+            form, extras, shown, sort.vec(boats, fn(ref a, ref b) => in_order(by, a, b)), query,
+            toasts, next
+          ),
+        )
+      },
+      go(i) => {
+        Str.drop(query);
+        if i == 5 {
+          free_form(form);
+          ui.done(
+            Model.model(
+              empty_form(), extras, on_shown(shown, OnShown.close), boats, "", toasts, next
+            ),
+          )
+        } else {
+          ui.done(
+            Model.model(
+              form, extras,
+              on_shown(shown, if i < 3 { OnShown.page(i) } else { OnShown.tone(i - 2) }), boats, "",
+              toasts, next
+            ),
+          )
+        }
+      },
+      remove => {
+        let i = shown.chosen;
+        let words = if 0 <= i && i < vec.len(boats) {
+          $"{boats[i].name} has left the harbour."
+        } else {
+          "No boat was chosen."
+        };
+        let shown = Shown.shown(
+          shown.page, shown.sorted, -1, shown.open, shown.pier, shown.tone, Opened.nothing
+        );
+        say(form, extras, shown, without(boats, i), query, toasts, next, kit.Mood.calm, words)
+      },
+      book => match booking(form) {
+        none => {
+          let field = if valid.is_filled(form.skipper) {
+            if valid.is_mail(form.mail) { "arrival" } else { "mail" }
+          } else {
+            "skipper"
+          };
+          ui.focus(
+            ui.done(
+              Model, Msg, Model.model(tried(form), extras, shown, boats, query, toasts, next)
+            ),
+            field
+          )
+        },
+        some(b) => {
+          free_form(form);
+          say(empty_form(), extras, shown, boats, query, toasts, next, kit.Mood.good, confirmed(b))
+        },
+      },
+      clear => {
+        free_form(form);
+        ui.done(Model.model(empty_form(), extras, shown, boats, query, toasts, next))
+      },
+      gone(key) => ui.done(
+        Model.model(form, extras, shown, boats, query, still(toasts, key, 0), next)
+      ),
+    },
+  }
+}
+
+// ----- What it looks like -----
+
+fn heading(d: draw.Draw(Msg), s: Str) -> draw.Draw(Msg) { kit.title(d, 2, s) }
+
+fn bar(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let l = look.edges(
+    look.line_gap(look.wrap(look.apart(look.row(20))), 10), look.accent(), 0, 0, 3, 0
+  );
+  draw.window(
+    d, fn(d, width, height) => draw.within(
+      draw.open(d, draw.Role.header, look.pad_xy(l, if width < 600 { 16 } else { 24 }, 14)), fn(
+        d
+      ) => {
+        let d = draw.box(d, look.col(0), fn(d) => {
+          let d = kit.title(d, 1, "Harbour desk");
+          kit.small(d, "Wednesday, 17 June 2026. 60 berths, high water at 14:20.")
+        });
+        draw.box(d, look.wrap(look.row(16)), fn(d) => {
+          let d = draw.within(
+            draw.on(kit.button_tag(d, kit.Kind.plain), draw.On.press, Msg.shown(OnShown.search)),
+            fn(d) => draw.words(
+              draw.words(kit.icon(d, kit.Icon.search), look.plain(), "Find"),
+              look.colour(look.sized(look.plain(), 1), look.faint()), "Ctrl K"
+            ),
+          );
+          kit.segments(
+            d, kit.unlabelled(kit.asks("tone", "Colours")), 3, fn(i) => tone_name(i), s.shown.tone,
+            fn(x) => Msg.shown(OnShown.tone(x.i))
+          )
+        })
+      },
+    ),
+  )
+}
+
+fn wrong(yes: Bool, s: Str) -> Str {
+  if yes {
+    s
+  } else {
+    Str.drop(s);
+    ""
+  }
+}
+
+fn form(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let send = fn(m: OnForm) => Msg.form(m);
+  draw.within(
+    draw.on(draw.open(d, draw.Role.form, look.col(18)), draw.On.submit, Msg.book), fn(d) => {
+      let d = heading(d, "Book a berth");
+      let f = kit.fills(kit.needed(kit.asks("skipper", "Skipper")), "name");
+      let d = kit.field(
+        d,
+        kit.wrong(f, wrong(s.form.tried && !valid.is_filled(s.form.skipper), "Who is on board?")),
+        s.form.skipper, send(OnForm.skipper)
+      );
+      let f = kit.fills(
+        kit.typed(
+          kit.needed(kit.help(kit.asks("mail", "E-mail"), "The papers go there.")), draw.Typed.mail
+        ),
+        "email"
+      );
+      let d = kit.field(
+        d,
+        kit.wrong(
+          f, wrong(s.form.tried && !valid.is_mail(s.form.mail), "This is no e-mail address yet.")
+        ),
+        s.form.mail, send(OnForm.mail)
+      );
+      let d = draw.box(d, look.tiles(200, 18), fn(d) => {
+        let d = kit.select(
+          d, kit.asks("kind", "Boat"), 5, fn(i) => kind_name(i), s.form.kind,
+          fn(x) => Msg.form(OnForm.kind(x.i))
+        );
+        let f = kit.hint(kit.asks("port", "Home port"), "Type a few letters");
+        let d = kit.combobox(
+          d, f, s.form.port, send(OnForm.port), 12, fn(i) => port_name(i),
+          fn(x) => Msg.form(OnForm.pick_port(x.i))
+        );
+        let missing = s.form.tried && !option.is_some(s.form.arrival);
+        let f = kit.wrong(
+          kit.needed(kit.hint(kit.asks("arrival", "Arrival"), "Choose a day")),
+          wrong(missing, "Which day?")
+        );
+        let d = kit.date(d, f, s.form.arrival, today(), fn(x) => Msg.form(OnForm.arrive(x.date)));
+        kit.slider(
+          d, kit.asks("length", "Length"), 4, 24, s.form.length, $"{valid.number(s.form.length)} m",
+          send(OnForm.length)
+        )
+      });
+      let d = kit.radios(
+        d, kit.asks("stay", "How long"), 3, fn(i) => stay_name(i), s.form.stay,
+        fn(x) => Msg.form(OnForm.stay(x.i))
+      );
+      let d = draw.box(d, look.col(2), fn(d) => {
+        let on = (if s.extras.power { 1 } else { 0 }) + (if s.extras.water { 1 } else { 0 })
+          + (if s.extras.night { 1 } else { 0 });
+        let d = kit.check_all(d, "All extras", on, 3, Msg.extras(OnExtras.all));
+        draw.box(d, look.pad_each(look.col(2), 0, 0, 0, 28), fn(d) => {
+          let d = kit.check(d, "Power on the pier", s.extras.power, Msg.extras(OnExtras.power));
+          kit.check(d, "Fresh water", s.extras.water, Msg.extras(OnExtras.water))
+        })
+      });
+      let d = kit.switch(d, "Arrives at night", s.extras.night, Msg.extras(OnExtras.night));
+      let d = kit.area(d, kit.asks("remarks", "Remarks"), 3, s.form.remarks, send(OnForm.remarks));
+      draw.box(
+        d, look.row(8),
+        fn(d) => kit.button(
+          kit.button(d, kit.Kind.main, "Book the berth", Msg.book), kit.Kind.plain,
+          "Empty the form", Msg.clear
+        ),
+      )
+    },
+  )
+}
+
+fn columns() -> vec.Vec(kit.Column) {
+  let v = vec.push(vec.new(kit.Column), kit.Column.column("Boat", 0, false, true));
+  let v = vec.push(v, kit.Column.column("Home port", 150, false, true));
+  let v = vec.push(v, kit.Column.column("Length", 90, true, true));
+  let v = vec.push(v, kit.Column.column("Berth", 80, true, true));
+  vec.push(v, kit.Column.column("Owes", 100, true, true))
+}
+
+fn boat_cell(d: draw.Draw(Msg), ref b: Boat, column: i64) -> draw.Draw(Msg) {
+  match column {
+    0 => draw.show(d, b.name),
+    1 => draw.show(d, b.home),
+    2 => draw.text(d, $"{b.length} m"),
+    3 => draw.number(d, b.berth),
+    _ => if b.owes == 0 {
+      draw.words(d, look.colour(look.plain(), look.faint()), "paid")
+    } else {
+      draw.text(d, $"{b.owes} kr")
+    },
+  }
+}
+
+fn list(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let x = s.shown;
+  let n = vec.len(s.boats);
+  let id = "boats";
+  let cols = columns();
+  let d = kit.table(
+    d, "boats", "Boats in the harbour", cols, x.sorted, fn(i) => Msg.sort(i), n, 38, look.px(420),
+    x.chosen, fn(x) => Msg.shown(OnShown.choose(x.i)),
+    fn(d, from, to) => draw.each_in(
+      d, "boats", s.boats, from, to, fn(ref b) => b.id,
+      fn(i, ref b) => i * 2 + (if i == x.chosen { 1 } else { 0 }),
+      fn(d, i, ref b) => kit.row(
+        d, id, cols, i, 38, i == x.chosen, Msg.shown(OnShown.choose(i)),
+        fn(d, column) => boat_cell(d, b, column)
+      ),
+    ),
+  );
+  kit.free_columns(cols);
+  Str.drop(id);
+  draw.box(d, look.wrap(look.row(8)), fn(d) => {
+    let d = if 0 <= x.chosen && x.chosen < n {
+      kit.button(d, kit.Kind.plain, "Boat has left", Msg.shown(OnShown.ask))
+    } else {
+      kit.button_off(d, kit.Kind.plain, "Boat has left")
+    };
+    let d = kit.menu(
+      d, "more", fn(d) => kit.button_tag(d, kit.Kind.quiet),
+      fn(d) => kit.icon(draw.text(d, "Sort by"), kit.Icon.down), fn(d, open) => {
+        let d = kit.entry(d, open, "Name", "", Msg.sort(0));
+        let d = kit.entry(d, open, "Berth", "", Msg.sort(3));
+        kit.entry(kit.divider(d), open, "What is owed", "", Msg.sort(4))
+      },
+    );
+    kit.small(
+      d,
+      if 0 <= x.chosen && x.chosen < n {
+        $"{s.boats[x.chosen].name} lies at berth {s.boats[x.chosen].berth}."
+      } else {
+        "Choose a boat to say that it has left."
+      },
+    )
+  })
+}
+
+fn week(d: draw.Draw(Msg)) -> draw.Draw(Msg) {
+  draw.box(d, look.tiles(300, 32), fn(d) => {
+    let d = draw.box(
+      d, look.col(12),
+      fn(d) => chart.bars(
+        kit.title(d, 3, "Boats that came last week"), "Boats that came last week", 7,
+        fn(i) => week_day(i), fn(i) => visits(i)
+      ),
+    );
+    let d = draw.box(
+      d, look.col(12),
+      fn(d) => chart.lines(
+        kit.title(d, 3, "Berths in use in June"), "Berths in use in June", 2, 17,
+        fn(k) => year_name(k), fn(k, i) => full(k, i), fn(i) => $"{i + 1} June"
+      ),
+    );
+    draw.box(d, look.col(16), fn(d) => {
+      let d = kit.title(d, 3, "Work on the piers");
+      let d = kit.progress(d, "New planks on the north pier", 34, 48);
+      let d = kit.progress(d, "Mooring rings", 60, 60);
+      draw.box(
+        d, look.wrap(look.row(6)),
+        fn(d) => kit.badge(
+          kit.badge(
+            kit.badge(
+              kit.badge(kit.badge(d, kit.Mood.calm, "Planned"), kit.Mood.new, "New"), kit.Mood.good,
+              "Done"
+            ),
+            kit.Mood.warn, "Late"
+          ),
+          kit.Mood.bad, "Closed"
+        ),
+      )
+    })
+  })
+}
+
+fn piers(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let x = s.shown;
+  draw.box(
+    d, look.at_least_tall(look.col(0), look.px(300)), fn(d) => kit.split(
+      d, "piers", "Width of the list", 280, 200, 480,
+      fn(d) => draw.box(
+        d, look.pad_each(look.plain(), 0, 12, 12, 0),
+        fn(d) => kit.tree(
+          d, "Piers", 9, fn(i) => pier_node(x.open, i), fn(i) => pier_name(i), x.pier,
+          fn(x) => Msg.shown(OnShown.pier(x.i)), fn(x) => Msg.shown(OnShown.flip(x.i))
+        ),
+      ),
+      fn(d) => draw.box(d, look.pad_xy(look.col(8), 16, 0), fn(d) => {
+        let d = kit.title(d, 3, pier_name(x.pier));
+        let d = kit.prose(
+          d,
+          "The line on the left can be moved, with the pointer or with the arrow keys. What a pier has is in the list.",
+        );
+        kit.link(d, "How deep the water is there", "#depth")
+      }),
+    ),
+  )
+}
+
+fn toasts(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  kit.toasts(
+    d,
+    fn(d) => draw.each(
+      d, "toasts", s.toasts, fn(ref t) => t.key, fn(i, ref t) => 0,
+      fn(d, i, ref t) => kit.toast(d, t.key, t.mood, Str.clone(t.words), Msg.gone(t.key))
+    ),
+  )
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let x = s.shown;
+  let d = draw.tone(
+    d, match x.tone {
+      0 => draw.Tone.as_set,
+      1 => draw.Tone.day,
+      _ => draw.Tone.night,
+    },
+  );
+  let t = draw.on_key(
+    draw.open(d, draw.Role.none, look.col(0)), "Ctrl+k", Msg.shown(OnShown.search)
+  );
+  draw.within(t, fn(d) => {
+    let d = bar(d, s);
+    // The form beside the rest, or above it where there is no room for both.
+    let d = draw.window(d, fn(d, width, height) => {
+      let wide = 1000 <= width;
+      let l = if wide { look.stretched(look.row(48)) } else { look.col(40) };
+      draw.within(
+        draw.open(d, draw.Role.main, look.pad_xy(l, if width < 600 { 16 } else { 24 }, 24)), fn(
+          d
+        ) => {
+          let d = draw.box(
+            d, if wide { look.rigid(look.width(look.plain(), 420)) } else { look.plain() },
+            fn(d) => form(d, s)
+          );
+          draw.box(
+            d, look.grow(look.col(16)), fn(d) => kit.tabs(
+              heading(d, "In the harbour"), "page", "In the harbour", 3, fn(i) => page_name(i),
+              x.page, fn(x) => Msg.shown(OnShown.page(x.i)), fn(d) => match x.page {
+                0 => list(d, s),
+                1 => week(d),
+                _ => piers(d, s),
+              },
+            ),
+          )
+        },
+      )
+    });
+    let d = match x.opened {
+      nothing => d,
+      search => kit.palette(
+        d, "find", "What do you want to do?", s.query, Msg.query, 6, fn(i) => action_name(i),
+        fn(x) => Msg.go(x.i), Msg.shown(OnShown.close)
+      ),
+      remove => kit.confirm(
+        d, "left", "Has the boat left?",
+        "Its berth is free for others at once, and what it owes is sent to the skipper.",
+        Msg.shown(OnShown.close), "It has left", Msg.remove
+      ),
+    };
+    toasts(d, s)
+  })
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
+
+proc main() {}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc begun() -> stage.Stage(Model, Msg) {
+  let none = "";
+  let s = stage.begin(start(none, none), show);
+  Str.drop(none);
+  s
+}
+
+proc test.a_berth_is_booked_when_every_field_is_right() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.button, "Book the berth"));
+  let s = act(s, stage.reads("Who is on board?"));
+  let s = act(s, stage.write("Skipper", "Ane Holm"));
+  let s = act(s, stage.write("E-mail", "ane"));
+  let s = act(s, stage.press(draw.Role.button, "Book the berth"));
+  let s = act(s, stage.reads("This is no e-mail address yet."));
+  let s = act(s, stage.write("E-mail", "ane@havn.dk"));
+  let s = act(s, stage.press(draw.Role.button, "Book the berth"));
+  // The focus is on the day, which is chosen with the keys: today, and two days on.
+  let s = act(s, stage.reads("Which day?"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.key("ArrowRight"));
+  let s = act(s, stage.key("ArrowRight"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.press(draw.Role.button, "Book the berth"));
+  let s = act(
+    s, stage.reads("Ane Holm has a berth of 9 m from 19 June 2026. The papers go to ane@havn.dk.")
+  );
+  // The message goes by itself.
+  let s = act(s, stage.wait(7000));
+  stage.end(act(s, stage.misses(draw.Role.button, "Close")), fn(s) => free_model(s))
+}
+
+proc test.a_boat_leaves_after_a_question() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.button, "Berth"));
+  let s = act(s, stage.focus(draw.Role.table, "Boats in the harbour"));
+  let s = act(s, stage.key("ArrowDown"));
+  let s = act(s, stage.reads("Aurora lies at berth 1."));
+  let s = act(s, stage.press(draw.Role.button, "Boat has left"));
+  // The focus is on the way out.
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.misses(draw.Role.dialog, "Has the boat left?"));
+  let s = act(s, stage.press(draw.Role.button, "Boat has left"));
+  let s = act(s, stage.press(draw.Role.button, "It has left"));
+  let s = act(s, stage.reads("Aurora has left the harbour."));
+  stage.end(
+    act(s, stage.misses(draw.Role.row, "Aurora Aabenraa 5 m 1 paid")), fn(s) => free_model(s)
+  )
+}
+
+proc test.the_palette_does_what_is_chosen() -> Bool {
+  let s = act(begun(), stage.key("Ctrl+k"));
+  let s = act(s, stage.write("What do you want to do?", "piers"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.sees(draw.Role.branch, "North pier"));
+  let s = act(s, stage.focus(draw.Role.branch, "North pier"));
+  let s = act(s, stage.key("ArrowLeft"));
+  stage.end(act(s, stage.misses(draw.Role.branch, "Berths 1 to 12")), fn(s) => free_model(s))
+}

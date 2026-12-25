@@ -903,7 +903,7 @@ app.stop();                             // ends all threads; also when nothing g
 ## What it costs, and limits
 
 - `view` runs from the beginning for every frame in which something changed: about 3 milliseconds for a table of 1,000 rows. `bench/WEB.md` compares it with
-  other ways.
+  other ways. `std/ui/draw.vow` skips parts that did not change ([`UI.md`](UI.md)).
 - An element that moves to another parent is made anew.
 - A page may have 4 GiB of HTML and 16777215 handlers.
 - An SVG or MathML element is one inside of `svg` or `math`.

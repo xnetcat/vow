@@ -1,0 +1,385 @@
+// A list of 100,000 messages next to the one that is open: what a mail program looks like. Only the lines that can be seen are in the page.
+//
+//   vow build examples/ui/mail.vow --target web -o out/mail --title "Harbour mail"
+//   vow test examples/ui/mail.vow
+//
+// The arrow keys go through the list, `e` puts a message away, `u` marks it as not read, and `/` leads to the field that searches in all of them.
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+
+// `found`: the numbers of the messages that are shown, in their order. `read`: a bit for each message. `open`: on a narrow screen the message is shown and not the list.
+type Model : Own {
+  model(
+    found: vec.Vec(i64), read: vec.Vec(i64), gone: vec.Vec(i64), chosen: i64, open: Bool, query: Str
+  ),
+}
+
+type Msg { choose(i: i64), query, away, unread, back, find }
+
+fn all() -> i64 { 100000 }
+
+fn free_model(s: Model) -> Unit {
+  match s {
+    model(found, read, gone, chosen, open, query) => {
+      vec.drop(found);
+      vec.drop(read);
+      vec.drop(gone);
+      Str.drop(query)
+    },
+  }
+}
+
+// ----- The messages -----
+//
+// A message is made from its number, so that the page need not load any.
+
+fn stir(x: i64, by: i64) -> i64 {
+  let x = x * by;
+  i64.xor(x, i64.shr_u(x, 31))
+}
+fn pick(i: i64, by: i64, n: i64) -> i64 {
+  let x = stir(stir(i * 16 + by + 1, 7046029254386353131), 5495348634498362777);
+  i64.rem(i64.shr_u(x, 1), if n < 1 { 1 } else { n })
+}
+
+fn sender(i: i64) -> Str {
+  match pick(i, 1, 12) {
+    0 => "Ane Holm",
+    1 => "Peder Juhl",
+    2 => "Svaneke Harbour",
+    3 => "Ilse Brandt",
+    4 => "Pilot station",
+    5 => "Karen Lund",
+    6 => "Marstal Shipyard",
+    7 => "Weather office",
+    8 => "Tom Birk",
+    9 => "Customs",
+    10 => "Gitte Sand",
+    _ => "Ferry line",
+  }
+}
+
+fn about(i: i64) -> Str {
+  let n = pick(i, 2, 60) + 1;
+  match pick(i, 3, 10) {
+    0 => $"Berth {n} from Friday",
+    1 => $"Bill for berth {n}",
+    2 => "Wind from the west, 14 m/s",
+    3 => $"The crane is free at {8 + i64.rem(n, 9)} o'clock",
+    4 => "Lost: a green dinghy",
+    5 => $"Depth at the south pier: {i64.div(n, 10) + 3} m",
+    6 => "Summer party on the slipway",
+    7 => $"Papers for a boat of {i64.rem(n, 20) + 4} m",
+    8 => "The light at the head of the pier is out",
+    _ => $"Fuel, {n * 10} litres",
+  }
+}
+
+fn text_of(i: i64) -> Str {
+  match pick(i, 4, 4) {
+    0 => "We come in with the evening tide and would like to stay for two nights. Is there power on the pier, and can someone take the lines?",
+    1 => "The numbers from last week are ready. Please look at the one for the slipway, it is higher than in other years.",
+    2 => "Nothing that cannot wait until Monday. If you see the skipper of the blue ketch, tell him that his rope is with us.",
+    _ => "Thank you for the help yesterday. The engine runs again, and we go on to Bogense as soon as the wind turns.",
+  }
+}
+
+fn hour(i: i64) -> Str {
+  let minutes = i64.rem(1439 - i64.rem(i * 7, 1440), 1440);
+  let m = i64.rem(minutes, 60);
+  let zero = if m < 10 { "0" } else { "" };
+  let s = $"{i64.div(minutes, 60)}:{zero}{m}";
+  Str.drop(zero);
+  s
+}
+
+// ----- What happens -----
+
+fn bit(ref v: vec.Vec(i64), i: i64) -> Bool {
+  let k = i64.shr_u(i, 6);
+  0 <= k && k < vec.len(v) && i64.and(i64.shr_u(v[k], i64.and(i, 63)), 1) == 1
+}
+fn set_bit(v: vec.Vec(i64), i: i64, on: Bool) -> vec.Vec(i64) {
+  let k = i64.shr_u(i, 6);
+  let b = i64.shl(1, i64.and(i, 63));
+  let old = draw.num(v, k);
+  draw.set_num(v, k, if on { i64.or(old, b) } else { i64.and(old, i64.xor(b, -1)) })
+}
+
+// The numbers of the messages that have `query` in who sent them or what they are about.
+proc search(ref gone: vec.Vec(i64), ref query: Str) -> vec.Vec(i64) {
+  let every = Str.len(query) == 0;
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(all())) -> vec.Vec(i64) {
+    if i < all() {
+      let yes = !bit(gone, i) && (
+        every || {
+          let who = sender(i);
+          let what = about(i);
+          let yes = kit.stands_in(who, query, 0) || kit.stands_in(what, query, 0);
+          Str.drop(who);
+          Str.drop(what);
+          yes
+        }
+      );
+      continue(i + 1, if yes { vec.push(v, i) } else { v })
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  let words = i64.shr_u(all(), 6) + 1;
+  let gone = draw.blank(vec.with_capacity(words), words, 0);
+  let none = "";
+  let found = search(gone, none);
+  ui.shortcut(
+    ui.done(
+      Model, Msg,
+      Model.model(found, draw.blank(vec.with_capacity(words), words, 0), gone, -1, false, none)
+    ),
+    "find", "/", Msg.find
+  )
+}
+
+// The line `i` without the ones around it.
+proc cut(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) {
+  loop (k: i64 = i, v: vec.Vec(i64) = v) -> vec.Vec(i64) {
+    let n = vec.len(v);
+    if 0 <= k && k < n - 1 {
+      let next = draw.num(v, k + 1);
+      continue(k + 1, draw.set_num(v, k, next))
+    } else if 0 < n with some {
+      match vec.pop(i64, v, some) { taken(rest, x) => break(rest) }
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match s {
+    model(found, read, gone, chosen, open, query) => match m {
+      choose(i) => {
+        let read = set_bit(read, draw.num(found, i), true);
+        ui.done(Model.model(found, read, gone, i, true, query))
+      },
+      query => {
+        vec.drop(found);
+        Str.drop(query);
+        let query = Str.clone(input.text);
+        ui.done(Model.model(search(gone, query), read, gone, -1, false, query))
+      },
+      away => if 0 <= chosen && chosen < vec.len(found) {
+        let gone = set_bit(gone, found[chosen], true);
+        let found = cut(found, chosen);
+        let chosen = if chosen < vec.len(found) { chosen } else { vec.len(found) - 1 };
+        let read = if chosen < 0 { read } else { set_bit(read, draw.num(found, chosen), true) };
+        ui.done(Model.model(found, read, gone, chosen, open, query))
+      } else {
+        ui.done(Model.model(found, read, gone, chosen, open, query))
+      },
+      unread => {
+        let read = if chosen < 0 { read } else { set_bit(read, draw.num(found, chosen), false) };
+        ui.done(Model.model(found, read, gone, chosen, open, query))
+      },
+      back => ui.focus(
+        ui.done(Model, Msg, Model.model(found, read, gone, chosen, false, query)), "mail"
+      ),
+      find => ui.focus(
+        ui.done(Model, Msg, Model.model(found, read, gone, chosen, open, query)), "query"
+      ),
+    },
+  }
+}
+
+// ----- What it looks like -----
+
+fn line(
+  d: draw.Draw(Msg), ref id: Str, i: i64, n: i64, mail: i64, chosen: Bool, read: Bool
+) -> draw.Draw(Msg) {
+  kit.line(d, id, i, n, 62, chosen, Msg.choose(i), fn(d) => {
+    let dot = look.rigid(look.round(look.square(look.plain(), 8), 15));
+    let d = draw.within(
+      draw.open(d, draw.Role.none, if read { dot } else { look.fill(dot, look.accent()) }),
+      fn(d) => d
+    );
+    draw.box(d, look.grow(look.col(0)), fn(d) => {
+      let d = draw.box(d, look.apart(look.row(8)), fn(d) => {
+        let d = draw.words(
+          d, look.weight(look.lines(look.plain(), 1), if read { 400 } else { 640 }), sender(mail)
+        );
+        draw.words(
+          d, look.rigid(look.figures(look.colour(look.sized(look.plain(), 1), look.soft()))),
+          hour(mail)
+        )
+      });
+      draw.words(
+        d,
+        look.lines(
+          look.colour(look.sized(look.plain(), 2), if read { look.soft() } else { look.ink() }), 1
+        ),
+        about(mail)
+      )
+    })
+  })
+}
+
+fn list(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let n = vec.len(s.found);
+  let id = "mail";
+  let d = draw.within(
+    draw.on_key(
+      draw.on_key(
+        draw.open(d, draw.Role.none, look.fill(look.grow(look.col(0)), look.surface())), "e",
+        Msg.away
+      ),
+      "u", Msg.unread
+    ),
+    fn(d) => if n == 0 {
+      draw.box(
+        d, look.pad(look.plain(), 24),
+        fn(d) => kit.prose(d, "No message has this in it. Try fewer letters.")
+      )
+    } else {
+      kit.list(
+        d, "mail", "Messages", n, 62, 0, s.chosen, fn(x) => Msg.choose(x.i),
+        fn(d, from, to) => draw.each_in(
+          d, "messages", s.found, from, to, fn(ref m) => m,
+          fn(i, ref m) => (i64.shl(n, 24) + i) * 4 + (if i == s.chosen { 2 } else { 0 })
+            + (if bit(s.read, m) { 1 } else { 0 }),
+          fn(d, i, ref m) => line(d, id, i, n, m, i == s.chosen, bit(s.read, m))
+        ),
+      )
+    },
+  );
+  Str.drop(id);
+  d
+}
+
+fn message(d: draw.Draw(Msg), ref s: Model, narrow: Bool) -> draw.Draw(Msg) {
+  if s.chosen < 0 || vec.len(s.found) <= s.chosen {
+    draw.box(
+      d, look.pad(look.col(8), 32),
+      fn(d) => kit.prose(
+        d,
+        "Choose a message on the left. The arrow keys go through the list, e puts a message away, and / searches.",
+      ),
+    )
+  } else {
+    let mail = draw.num(s.found, s.chosen);
+    draw.within(
+      draw.open(
+        d, draw.Role.article, look.scroll(look.pad(look.col(16), if narrow { 16 } else { 32 }))
+      ),
+      fn(d) => {
+        let d = draw.box(d, look.wrap(look.row(8)), fn(d) => {
+          let d = if narrow { kit.button(d, kit.Kind.quiet, "All messages", Msg.back) } else { d };
+          kit.button(
+            kit.button(d, kit.Kind.plain, "Put away", Msg.away), kit.Kind.quiet, "Mark as not read",
+            Msg.unread
+          )
+        });
+        let d = kit.title(d, 2, about(mail));
+        let who = sender(mail);
+        let when = hour(mail);
+        let d = kit.small(d, $"{who}, {when}");
+        Str.drop(when);
+        let d = kit.prose(d, text_of(mail));
+        let d = kit.prose(d, who);
+        d
+      },
+    )
+  }
+}
+
+fn shown(ref s: Model) -> Str {
+  let n = vec.len(s.found);
+  if n == all() { "100,000 messages" } else if n == 1 { "1 message" } else { $"{n} messages" }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  draw.window(
+    d, fn(d, width, height) => draw.within(
+      draw.open(d, draw.Role.main, look.tall(look.col(0), look.of_window(100))), fn(d) => {
+        let narrow = width < 720;
+        if narrow && s.open {
+          message(d, s, true)
+        } else {
+          let bar = look.edges(
+            look.pad_xy(look.apart(look.wrap(look.row(16))), 16, 10), look.rule(), 0, 0, 1, 0
+          );
+          let d = draw.box(d, bar, fn(d) => {
+            let d = draw.box(d, look.col(0), fn(d) => {
+              let d = kit.title(d, 3, "Harbour mail");
+              draw.within(
+                draw.open(
+                  d, draw.Role.status, look.colour(look.sized(look.plain(), 1), look.soft())
+                ),
+                fn(d) => draw.text(d, shown(s))
+              )
+            });
+            draw.box(
+              d, look.at_most_wide(look.grow(look.plain()), look.px(420)),
+              fn(d) => kit.field(
+                d,
+                kit.unlabelled(
+                  kit.typed(kit.hint(kit.asks("query", "Search"), "Who or what"), draw.Typed.find)
+                ),
+                s.query, Msg.query
+              ),
+            )
+          });
+          if narrow {
+            list(d, s)
+          } else {
+            kit.split(
+              d, "split", "Width of the list", 380, 260, 640, fn(d) => list(d, s),
+              fn(d) => message(d, s, false)
+            )
+          }
+        }
+      },
+    ),
+  )
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
+
+proc main() {}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc begun() -> stage.Stage(Model, Msg) {
+  let none = "";
+  let s = stage.begin(start(none, none), show);
+  Str.drop(none);
+  s
+}
+
+proc test.the_keys_go_through_the_list() -> Bool {
+  let s = act(begun(), stage.focus(draw.Role.choices, "Messages"));
+  let s = act(act(s, stage.key("ArrowDown")), stage.key("ArrowDown"));
+  let title = about(1);
+  let s = act(s, stage.sees(draw.Role.heading, title));
+  let s = act(s, stage.key("e"));
+  let next = about(2);
+  let s = act(s, stage.sees(draw.Role.heading, next));
+  stage.end(act(s, stage.reads("99999 messages")), fn(s) => free_model(s))
+}
+
+proc test.a_search_that_finds_nothing_says_so() -> Bool {
+  let s = act(begun(), stage.write("Search", "zeppelin"));
+  let s = act(s, stage.reads("No message has this in it."));
+  let s = act(s, stage.write("Search", ""));
+  stage.end(act(s, stage.reads("100,000 messages")), fn(s) => free_model(s))
+}

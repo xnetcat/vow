@@ -106,6 +106,14 @@ from = ["docs/WEB.md"]
 
 [[page]]
 group = "Guide"
+title = "Interfaces from controls"
+url = "ui"
+about = "Buttons, fields, dialogs, tables and other controls, what their types prove, and tests without a browser."
+when = "you want an interface and not to write its HTML and CSS"
+from = ["docs/UI.md"]
+
+[[page]]
+group = "Guide"
 title = "Requests, timers, storage"
 url = "web-effects"
 about = "What a page does besides drawing, and work in the background."

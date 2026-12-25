@@ -67,6 +67,7 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Threads](docs/THREADS.md) | `par let`, tasks, channels and shared values; a data race does not compile |
 | [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an HTTP/1.1 server and client |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
+| [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
@@ -99,8 +100,8 @@ CPU cycles of seventeen programs that print the same bytes in each language, as 
 | x86-64 (AMD EPYC) | 0.67 | 0.96 | 1 | 0.27 | 0.36 | 0.34 |
 | ARM64 (Apple M4) | 0.73 | 1.06 | 1 | 0.41 | 0.44 | 0.42 |
 
-Vow is slower than C where a program is mostly hash maps (1.6 times the cycles), and its web pages take five to ten times as long as hand-written DOM code for a
-small change. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile.
+Vow is slower than C where a program is mostly hash maps (1.6 times the cycles), and a small change of a page made with `std/ui.vow` takes five to ten times
+as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile.
 
 ## Where to read on
 
