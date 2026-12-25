@@ -1,5 +1,5 @@
 {
- "date": "2026-12-25T09:17:40+00:00",
+ "date": "2026-12-25T09:21:07+00:00",
  "what": "cycles and instructions in user mode of interleaved runs, two programs at a time, at a load of 40 to 70 on 12 logical processors",
  "machine": {
   "cpu": "AMD EPYC Processor (with IBPB)",
@@ -7,7 +7,7 @@
  },
  "compilers": {
   "before": "9246b6c8affb29f91eb770de0c15bd54c33512e3542cd20a8c4d0d4443025374",
-  "after": "bf5552b06656d09a2a3818814871403acf082c7f5e6f3d996db9e63b56592029"
+  "after": "1e669e6f552b77406188ec19ded4edb00f73dee119f0bd5b12a0cc1c979bbf3a"
  },
  "results": {
   "blur": {
