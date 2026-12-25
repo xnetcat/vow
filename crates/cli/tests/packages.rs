@@ -132,10 +132,11 @@ fn a_new_package_tells_agents_how_to_work_in_it() {
     assert_eq!(w.read("app/CLAUDE.md"), "@AGENTS.md\n");
     let text = w.read("app/AGENTS.md");
     assert!(text.lines().count() <= 60, "{} lines", text.lines().count());
+    assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
     let commands: Vec<&str> = text.split("```sh\n").nth(1).expect("commands").split("```").next().unwrap().lines().collect();
     assert!(commands.len() >= 6, "{commands:?}");
     for line in commands {
-        let line = line.split(" #").next().unwrap().replace("NAME", "dep").replace("DIR", "../dep").replace("7:3", "4:20");
+        let line = line.split(" #").next().unwrap().replace("OTHER", "dep").replace("DIR", "../dep").replace("7:3", "4:20");
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         w.ok("app", &args);
     }
@@ -145,6 +146,51 @@ fn a_new_package_tells_agents_how_to_work_in_it() {
     }
     // The files are in the layout that they are to be kept in.
     w.ok("app", &["fmt", "--check", "app.vow", "main.vow", "tests.vow"]);
+    // A package without a `main` has no command that runs it.
+    for (kind, runs) in [("--cli", 1), ("--lib", 0), ("--server", 1), ("--page", 1)] {
+        // The library has names like `cli`.
+        let name = format!("p{}", &kind[2..]);
+        w.ok(".", &["new", kind, &name]);
+        let text = w.read(&format!("{name}/AGENTS.md"));
+        assert_eq!(text.lines().filter(|l| l.starts_with("vow ") && l.contains("vow run ")).count(), runs, "{kind}: {text}");
+        assert_eq!(text.contains("vow run serve.vow"), kind == "--page");
+        assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
+    }
+}
+
+/// Every kind of package is in the layout, checks, passes its tests and, where it has a program, builds.
+#[test]
+fn every_kind_of_new_package_works_at_once() {
+    let w = World::new("pkg-kinds");
+    for (kind, tests, builds) in [("", 1, true), ("--cli", 2, true), ("--lib", 2, false), ("--server", 4, true), ("--page", 3, true)] {
+        let name = format!("p{}", kind.trim_start_matches('-'));
+        let args: Vec<&str> = ["new", &name, kind].into_iter().filter(|a| !a.is_empty()).collect();
+        let out = w.ok(".", &args);
+        let files: Vec<String> = vow_files(&w.path(&name)).iter().map(|f| s(f).to_string()).collect();
+        let mut fmt = vec!["fmt", "--check"];
+        fmt.extend(files.iter().map(String::as_str));
+        w.ok(&name, &fmt);
+        for f in &files {
+            w.ok(&name, &["check", f]);
+        }
+        let run = w.ok(&name, &["test"]);
+        assert!(run.stdout.contains(&format!("{tests} passed, 0 failed")), "{kind}: {}", run.stdout);
+        assert_eq!(w.path(&name).join("main.vow").exists(), builds, "{kind}");
+        // The command that the message names is one that works there.
+        assert!(out.stdout.contains(if builds { "vow run" } else { "vow test" }), "{}", out.stdout);
+        let ignored = w.read(&format!("{name}/.gitignore"));
+        assert!(ignored.lines().any(|l| l == ".vow-cache/") && ignored.lines().any(|l| l == format!("/{name}")), "{ignored}");
+    }
+    w.ok("pcli", &["build", "main.vow", "-o", "pcli"]);
+    w.put("pcli/fruit", "an apple\na pear\n");
+    let run = w.ok("pcli", &["run", "main.vow", "--", "pear", "fruit"]);
+    assert_eq!(run.stdout, "1\n");
+    w.ok("ppage", &["build", "main.vow", "--target", "web", "-o", "out"]);
+    w.ok("ppage", &["build", "serve.vow", "-o", "ppage"]);
+    for bad in [&["new", "x", "--cli", "--lib"][..], &["new", "x", "--other"], &["new", "--cli"], &["new", "x", "y"]] {
+        assert_eq!(w.vow_in(".", bad).status, Some(2), "{bad:?}");
+    }
+    assert!(!w.path("x").exists());
 }
 
 #[test]

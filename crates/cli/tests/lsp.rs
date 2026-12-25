@@ -183,6 +183,10 @@ fn every_request_on_every_file() {
                     }
                 }
             }
+            let part = format!(r#","range":{}"#, c.range(&text, &(0..text.len())));
+            for method in ["textDocument/inlayHint", "textDocument/codeLens"] {
+                assert!(c.request(method, &c.about(&uri, &part)).is_ok(), "{method} in {}", path.display());
+            }
             c.close(&uri);
         }
         c.shut_down();
@@ -235,7 +239,8 @@ fn edits_leave_what_vow_check_says() {
             // What a request finds out on its way is told all the same.
             let now = c.texts[&uri].0.clone();
             let at = (0..=r.below(now.len() + 1)).rev().find(|a| now.is_char_boundary(*a)).unwrap_or(0);
-            match r.below(6) {
+            match r.below(7) {
+                6 => c.request("textDocument/inlayHint", &c.about(&uri, &format!(r#","range":{}"#, c.range(&now, &(0..now.len()))))).ok(),
                 0 => c.request("textDocument/hover", &c.at(&uri, at, "")).ok(),
                 1 => c.request("textDocument/completion", &c.at(&uri, at, "")).ok(),
                 2 => c.request("textDocument/references", &c.at(&uri, at, "")).ok(),

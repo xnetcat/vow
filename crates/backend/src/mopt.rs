@@ -3634,6 +3634,8 @@ pub(crate) struct Inliner {
     /// Call sites left in the program.
     pub(crate) calls: Vec<usize>,
     pub(crate) recursive: Vec<bool>,
+    /// Functions that stay as they are (`symbols::apart`).
+    pub(crate) apart: Vec<bool>,
     /// Instructions the program may still grow by: through functions of at most
     /// `INLINE_SMALL`, and through larger ones.
     pub(crate) budget: [usize; 2],
@@ -3661,7 +3663,7 @@ impl Inliner {
                 let limit = if depth > 0 || self.recursive[caller] { self.in_loop } else { INLINE_SMALL };
                 let tier = usize::from(n > INLINE_SMALL);
                 let wanted = (once && n <= INLINE_ONCE) || (n <= limit && n <= left[tier]);
-                if self.recursive[g] || !wanted || size + n > MAX_CALLER {
+                if self.recursive[g] || self.apart[g] || !wanted || size + n > MAX_CALLER {
                     continue;
                 }
                 let Some(callee) = &self.bodies[g] else { continue };

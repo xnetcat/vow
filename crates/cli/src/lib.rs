@@ -13,6 +13,8 @@ pub mod host;
 pub mod library;
 pub use vow_lsp::{disk, json};
 pub mod load;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod measure;
 pub mod pkg;
 pub mod remember;
 pub mod render;
@@ -23,6 +25,7 @@ pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use vow_backend::symbols::{Place, Symbol};
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
 use vow_syntax::{parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
@@ -129,6 +132,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("fake.vow", include_str!("../../../std/fake.vow")),
     ("fake_http.vow", include_str!("../../../std/fake_http.vow")),
     ("gen.vow", include_str!("../../../std/gen.vow")),
+    ("bench.vow", include_str!("../../../std/bench.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
     ("zone.vow", include_str!("../../../std/zone.vow")),
@@ -531,7 +535,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
 /// may also declare `main` and tests.
 fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag> {
     let first = name.split('.').next().unwrap_or(name);
-    if first == p.name || (!p.dependency && (first == "test" || name == "main")) {
+    if first == p.name || (!p.dependency && (first == "test" || name.starts_with(vow_syntax::BENCH) || name == "main")) {
         return None;
     }
     let d = Diag::new(
@@ -539,7 +543,11 @@ fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag
         span,
         format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
     );
-    Some(if p.dependency && first == "test" { d.note("put tests in a file of their own that other packages do not import") } else { d })
+    Some(if p.dependency && (first == "test" || name.starts_with(vow_syntax::BENCH)) {
+        d.note("put tests and measurements in a file of their own that other packages do not import")
+    } else {
+        d
+    })
 }
 
 fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name: &str, decls: &[Decl]) {
@@ -745,28 +753,48 @@ pub fn build_test(
     (pass, fail): (u8, u8),
     options: &vow_backend::Options,
 ) -> Result<Vec<u8>, Vec<Diag>> {
+    build_tests(checked, target, &[name], (pass, fail), options)
+}
+
+/// [`build_test`] for several tests in one executable: a process of it runs the one whose place in `names` is the size
+/// of its file `vow_lower::WHICH`.
+pub fn build_tests(
+    checked: &Checked,
+    target: Target,
+    names: &[&str],
+    (pass, fail): (u8, u8),
+    options: &vow_backend::Options,
+) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    let program = vow_lower::lower_tests(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
     emit(checked, program, target, options)
 }
 
 /// Emits the lowered program of a checked one.
-fn emit(checked: &Checked, mut program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+fn emit(checked: &Checked, program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    emit_by(checked, program, target, options, |program, options| match target {
+        Target::Wasm => vow_backend::emit_wasm(program, options),
+        native => vow_backend::emit_native(program, options, native.backend()),
+    })
+}
+
+fn emit_by(
+    checked: &Checked,
+    mut program: vow_ir::Program,
+    target: Target,
+    options: &vow_backend::Options,
+    emitter: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<Vec<u8>, vow_backend::BackendError>,
+) -> Result<Vec<u8>, Vec<Diag>> {
     let wasm = target == Target::Wasm;
     if let Some(import) = program.imports.iter().find(|i| i.c.is_some() == wasm) {
         let missing = if wasm { foreign::no_c } else { extern_without_host };
         return Err(vec![missing(checked, target, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
-    let program = &program;
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
-    let bytes = match target {
-        Target::Wasm => vow_backend::emit_wasm(program, &options),
-        native => vow_backend::emit_native(program, &options, native.backend()),
-    };
-    bytes.map_err(|e| {
+    emitter(&program, &options).map_err(|e| {
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
@@ -774,6 +802,51 @@ fn emit(checked: &Checked, mut program: vow_ir::Program, target: Target, options
             _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
         }]
     })
+}
+
+/// An executable with its functions, and where each of them is declared, as far as it is a declaration or a part of one.
+pub struct WithSymbols {
+    pub bytes: Vec<u8>,
+    pub symbols: Vec<Symbol>,
+    pub places: Vec<Option<Place>>,
+}
+
+impl WithSymbols {
+    /// The executable with tables that `perf`, `gdb` and others read.
+    pub fn file(&self) -> Vec<u8> {
+        vow_backend::symbols::with_sections(&self.bytes, &self.symbols, &self.places)
+    }
+}
+
+/// [`build`], for Linux, with the functions. With `apart`, optimised code keeps the larger ones that the user wrote apart from their callers
+/// ([`vow_backend::symbols::emit`]); without, it is the same as that of [`build`].
+pub fn build_with_symbols(
+    checked: &Checked,
+    target: Target,
+    options: &vow_backend::Options,
+    apart: bool,
+) -> Result<WithSymbols, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let mut lines: HashMap<&str, Place> = HashMap::new();
+    for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
+        if let Some(source) = checked.sources.get(span.file as usize) {
+            let line = render::position(&source.text, span.start as usize).line as u32;
+            lines.entry(name).or_insert(Place { file: source.path.clone(), line });
+        }
+    }
+    let own = if apart { lines.keys().map(|n| n.to_string()).collect() } else { HashSet::new() };
+    let mut symbols = Vec::new();
+    let bytes = emit_by(checked, program, target, options, |program, options| {
+        let (bytes, all) = vow_backend::symbols::emit(program, options, target.backend(), &own)?;
+        symbols = all;
+        Ok(bytes)
+    })?;
+    let place = |s: &Symbol| vow_backend::symbols::declaration(&s.name, |n| lines.contains_key(n)).map(|n| lines[n].clone());
+    let places = symbols.iter().map(place).collect();
+    Ok(WithSymbols { bytes, symbols, places })
 }
 
 /// `E3900` at the `extern proc` that is linked to `module` `name`.

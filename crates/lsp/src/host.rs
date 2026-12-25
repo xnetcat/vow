@@ -78,6 +78,9 @@ pub trait Host {
     /// The message and the notes of a diagnostic as `vow check` shows them. `text` is that of its
     /// file.
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>);
+    /// The other files that can import the file `path`, by canonical path, with their texts: those of its package, or without one of its
+    /// directory. `None` when they are not known.
+    fn beside(&self, path: &Path) -> Option<Vec<(PathBuf, String)>>;
     /// A directory for copies of the library's files, which editors can open.
     fn library_dir(&self) -> Option<PathBuf>;
     /// Where `vow check` would keep its cache when started in `dir`.

@@ -209,14 +209,24 @@ pub fn lower_library(env: &Env) -> Result<Program, Vec<Diag>> {
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
-    let start = Start::Test(TestEntry { name, pass, fail });
+    lower_tests(env, &[name], pass, fail)
+}
+
+/// The number of the file whose size says which of several tests a process runs ([`lower_tests`]).
+pub const WHICH: i64 = 5;
+
+/// [`lower_test`] for several tests in one program, which is much less work than a program for each: a process of it runs
+/// the one whose place in `names` is the size of its file [`WHICH`], and without such a file it returns 0. It closes that
+/// file first, so the test finds what it finds in a program of its own. With a single name it asks for none.
+pub fn lower_tests(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+    let start = Start::Test(TestEntry { names, pass, fail });
     on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, start))
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
 /// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
 pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
-    let start = Start::Test(TestEntry { name, pass, fail });
+    let start = Start::Test(TestEntry { names: &[name], pass, fail });
     let view = View { exports: false, threads: Threads::Process, holes: true };
     on_big_stack(|| lower_places(env, view, start, Some(library)))
 }
@@ -277,7 +287,7 @@ impl Threads {
 
 #[derive(Clone, Copy)]
 struct TestEntry<'a> {
-    name: &'a str,
+    names: &'a [&'a str],
     pass: i64,
     fail: i64,
 }
@@ -320,9 +330,9 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
         other => other,
     };
     let first = match start {
-        Start::Main => Some("main"),
-        Start::Test(t) => Some(t.name),
-        Start::Page | Start::Exports | Start::Library => None,
+        Start::Main => &["main"][..],
+        Start::Test(t) => t.names,
+        Start::Page | Start::Exports | Start::Library => &[],
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
@@ -962,29 +972,71 @@ impl<'e> Lowerer<'e> {
         )))
     }
 
-    /// The `main` of a test program: `if name() { pass } else { fail }`.
+    /// The `main` of a test program: `if name() { pass } else { fail }`, and with several tests that of the one that
+    /// is asked for.
     fn test_main(&mut self, t: TestEntry) -> LResult<FuncId> {
-        let Some(Decl::Fn(f)) = self.env.decl(t.name) else {
-            return Err(internal(Span::NONE, "a test that is not a declared function"));
-        };
-        self.main_span = f.span;
-        if f.kind != FnKind::Proc || !f.params.is_empty() {
-            return Err(internal(f.span, "a test that is not a proc without parameters"));
+        let mut runs = Vec::new();
+        for name in t.names {
+            let Some(Decl::Fn(f)) = self.env.decl(name) else {
+                return Err(internal(Span::NONE, "a test that is not a declared function"));
+            };
+            self.main_span = f.span;
+            if f.kind != FnKind::Proc || !f.params.is_empty() {
+                return Err(internal(f.span, "a test that is not a proc without parameters"));
+            }
+            let f = f.clone();
+            let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
+            let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
+            runs.push(Expr::If {
+                cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
+                then: Box::new(Expr::Int(t.pass)),
+                els: Box::new(Expr::Int(t.fail)),
+                result: Ty::I64,
+            });
         }
-        let f = f.clone();
-        let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
-        let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
-        Ok(self.define_main(Expr::If {
-            cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
-            then: Box::new(Expr::Int(t.pass)),
-            els: Box::new(Expr::Int(t.fail)),
+        if runs.len() <= 1 {
+            let run = runs.pop().ok_or_else(|| internal(Span::NONE, "a test program without a test"))?;
+            return Ok(self.define_main(run));
+        }
+        /// The one of `runs` whose number, counted from `first`, is `which`: as a tree, since an `If` nests.
+        fn choose(which: LocalId, first: i64, mut runs: Vec<Expr>) -> Expr {
+            if runs.len() == 1 {
+                return runs.remove(0);
+            }
+            let upper = runs.split_off(runs.len() / 2);
+            let middle = first + runs.len() as i64;
+            Expr::If {
+                cond: Box::new(Expr::Prim { op: PrimOp::Lt, args: vec![Expr::Local(which), Expr::Int(middle)] }),
+                then: Box::new(choose(which, first, runs)),
+                els: Box::new(choose(which, middle, upper)),
+                result: Ty::I64,
+            }
+        }
+        let (which, closed) = (LocalId(0), LocalId(1));
+        // Without a number no test may run: it would be the wrong one.
+        let end = runs.len() as i64;
+        let known = |body, op, args: [Expr; 2]| Expr::If {
+            cond: Box::new(Expr::Prim { op, args: args.into() }),
+            then: Box::new(body),
+            els: Box::new(Expr::Int(0)),
             result: Ty::I64,
-        }))
+        };
+        let body = known(choose(which, 0, runs), PrimOp::Lt, [Expr::Local(which), Expr::Int(end)]);
+        let body = known(body, PrimOp::Le, [Expr::Int(0), Expr::Local(which)]);
+        let sys = |op, args: &[i64]| Box::new(Expr::Prim { op: PrimOp::Sys(op), args: args.iter().map(|n| Expr::Int(*n)).collect() });
+        // SEEK_END
+        let body = Expr::Let { local: closed, val: sys(vow_ir::SysOp::Close, &[WHICH]), body: Box::new(body) };
+        let body = Expr::Let { local: which, val: sys(vow_ir::SysOp::Lseek, &[WHICH, 0, 2]), body: Box::new(body) };
+        Ok(self.define_main_with(vec![Ty::I64; 2], body))
     }
 
     fn define_main(&mut self, body: Expr) -> FuncId {
+        self.define_main_with(Vec::new(), body)
+    }
+
+    fn define_main_with(&mut self, locals: Vec<Ty>, body: Expr) -> FuncId {
         let id = self.fns.reserve();
-        self.fns.define(id, Func { name: "main".into(), params: 0, locals: Vec::new(), ret: Ty::I64, body });
+        self.fns.define(id, Func { name: "main".into(), params: 0, locals, ret: Ty::I64, body });
         id
     }
 
