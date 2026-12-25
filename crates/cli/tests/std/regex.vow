@@ -366,6 +366,39 @@ fn without_words(r: regex.Regex, tables: Bool) -> regex.Regex {
   }
 }
 
+// In front of an expression this changes nothing but that there is too much for the states to be made in advance.
+fn too_much() -> Str { "(?:[ACEGIKMOQSUWYacegikmoqsuwy02468]{300}){0}" }
+
+// Whether `find`, `find_all` and `is_match` say the same about `s`.
+fn all_say_the_same(ref r: regex.Regex, ref s: Str) -> Bool {
+  let v = regex.find_all(r, s);
+  let some = regex.is_match(r, s);
+  let same = match regex.find(r, s) {
+    none => vec.len(v) == 0 && !some,
+    some(from, to) => some && 0 < vec.len(v) && v[0].from == from && v[0].to == to,
+  };
+  let u = vec.drop(v);
+  same
+}
+
+proc long_one(p: Str, ref s: Str, ref want: Str) -> Bool {
+  let rest = p;
+  let p = Str.concat(too_much(), rest);
+  Str.drop(rest);
+  let r = made(p);
+  let good = 0 < vec.len(r.code) && !r.ahead.full && !r.back.full && all_say_the_same(r, s)
+    && found(p, s, want);
+  regex.free(r);
+  Str.drop(p);
+  good
+}
+// A word that stands there, but is no match, or that is one.
+proc test.words_without_states_made_in_advance() -> Bool {
+  long_one("^a$", "ba", "") && long_one("^a$", "a", "0-1") && long_one("\\bab\\b", "abc ab", "4-6")
+    && long_one("(?m)^ab$", "xab\nab\nabx", "4-6") && long_one("a\\Bb", "ab", "0-2")
+    && long_one("a\\bb", "ab", "") && long_one("ab", "xabab", "1-3 3-5")
+}
+
 // All matches and the groups of the first one from `from` on, when all of the text is read from its end.
 fn noted_from(
   m: i64, c: i64, ref r: regex.Regex, ref s: Str, q: regex.Finder(m), i: i64, last: i64,
@@ -534,26 +567,27 @@ proc agree(ref r: regex.Regex, ref plain: regex.Regex, ref s: Str) -> Bool {
   let w = vec.fold(v, vec.new(regex.Span), fn(w, x) => vec.push(w, x));
   let one = same_spans(regex.find_all(r, s), v);
   let two = same_spans(regex.find_all(plain, s), w);
-  one && two && std.eq_bool(regex.is_match(r, s), some)
-    && std.eq_bool(regex.is_match(plain, s), some) && loop (i: i64 = 0) -> Bool {
-    if i <= Str.len(s) {
-      let noted(v, groups) = noted(r, s, i);
-      vec.drop(v);
-      let same = vec.fold(groups, vec.new(i64), fn(w, x) => vec.push(w, x));
-      let one = same_numbers(regex.captures(r, s, i), groups);
-      let two = same_numbers(regex.captures(plain, s, i), same);
-      if one && two { continue(i + 1 + i64.shr_u(Str.len(s), 3)) } else { break(false) }
-    } else {
-      break(true)
+  one && two && all_say_the_same(r, s) && all_say_the_same(plain, s)
+    && std.eq_bool(regex.is_match(r, s), some) && std.eq_bool(regex.is_match(plain, s), some)
+    && loop (i: i64 = 0) -> Bool {
+      if i <= Str.len(s) {
+        let noted(v, groups) = noted(r, s, i);
+        vec.drop(v);
+        let same = vec.fold(groups, vec.new(i64), fn(w, x) => vec.push(w, x));
+        let one = same_numbers(regex.captures(r, s, i), groups);
+        let two = same_numbers(regex.captures(plain, s, i), same);
+        if one && two { continue(i + 1 + i64.shr_u(Str.len(s), 3)) } else { break(false) }
+      } else {
+        break(true)
+      }
     }
-  }
 }
 
 // `rounds` expressions, each on some texts of up to `size` parts. Many of them have words.
 proc with_and_without_words(seed: i64, rounds: i64, size: i64) -> Bool {
   loop (k: i64 = 0, some: i64 = 0, rng: random.Rng = random.from(seed)) -> Bool {
     if k < rounds {
-      let random(p, rng) = expression("", rng, 2);
+      let random(p, rng) = expression(if i64.rem(k, 10) == 3 { too_much() } else { "" }, rng, 2);
       let c = regex.compile(p);
       let d = regex.compile(p);
       match c {
@@ -640,6 +674,42 @@ proc test.time_grows_with_the_text() -> Bool {
   // Words that are nearly everywhere, first and last.
   && count("[^\\s\\S]ab", "ab", 1000, "") == 0
     && count("[0-9]+ab", "ab", 500000, "1ab") == 1 && count("ab", "ab", 500000, "a") == 500000
+}
+
+// How far is read to know that there is a match, if it is known.
+fn known_at(ref r: regex.Regex, ref s: Str) -> i64 {
+  let m = vec.len(r.code);
+  if m <= 100000 {
+    let ended(a, _, _, _, end, stop) = regex.end_of(
+      m, r, s, regex.ahead_for(m, r), 0, -1, 1000, regex.first_skips(r), 8
+    );
+    let u = regex.free_ahead(a);
+    if 0 <= end { stop } else { -1 }
+  } else {
+    -1
+  }
+}
+proc early(p: Str, ref s: Str) -> Bool {
+  let r = made(p);
+  Str.drop(p);
+  let at = known_at(r, s);
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    if i < 300000 {
+      continue(i + 1, if regex.is_match(r, s) { n + 1 } else { n })
+    } else {
+      break(n)
+    }
+  };
+  regex.free(r);
+  0 <= at && at <= 256 && n == 300000
+}
+// `is_match` stops where it is known that there is a match: this takes hours if it reads on to its end.
+proc test.is_match_stops_early() -> Bool {
+  let s = times("a", 1000000);
+  let good = early("\\w+", s) && early("a.*z|a", s) && early("(a|b)*", s) && early("a[^b]*", s)
+    && early("a{3,}", s) && early("^a+(?i)a", s);
+  Str.drop(s);
+  good
 }
 
 // Where the search gives up looking around a word: 4000 bytes without one that ends every match, windows of 10000 bytes, and
