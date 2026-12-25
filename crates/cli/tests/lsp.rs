@@ -679,13 +679,13 @@ fn ask_about_what_is_made(
     assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|s| s.contains(&format!("type {data} "))), "{hover:?}");
     // Everything that uses it.
     for (at, uses) in [
-        (place("TYPE.sum(", "sum"), vec![place("TYPE.sum(", "sum")..place("TYPE.sum(", "(")]),
-        (place("p.second", "second"), vec![place("p.second", "second")..place("p.second", "second") + 6]),
-        (place("left = n", "left"), vec![place("left = n", "left")..place("left = n", " =")]),
+        (place("TYPE.sum(", "sum"), place("TYPE.sum(", "sum")..place("TYPE.sum(", "(")),
+        (place("p.second", "second"), place("p.second", "second")..place("p.second", "second") + 6),
+        (place("left = n", "left"), place("left = n", "left")..place("left = n", " =")),
     ] {
         let found = c.request("textDocument/references", &c.at(uri, at, all)).expect("an answer");
         let (here, there): (Vec<_>, Vec<_>) = found.items().iter().partition(|p| p.get("uri").as_str() == Some(uri));
-        assert_eq!(here.iter().map(|p| c.bytes(text, p.get("range"))).collect::<Vec<_>>(), uses, "{}", &text[at..]);
+        assert_eq!(here.iter().map(|p| c.bytes(text, p.get("range"))).collect::<Vec<_>>(), std::slice::from_ref(&uses), "{}", &text[at..]);
         assert_eq!(there.iter().map(|p| c.bytes(declares, p.get("range"))).collect::<Vec<_>>(), std::slice::from_ref(&word));
     }
     // The type: each use of what was made for it is one of it.
@@ -824,7 +824,8 @@ fn the_router_of_an_api() {
     let shown = hover.at(&["contents", "value"]).as_str().unwrap_or_default();
     assert!(shown.contains("proc Shop.route(") && shown.contains("Written by `derive (api)` of `Shop`."), "{shown}");
     let found = c.request("textDocument/definition", &c.at(&uri, at + 6, "")).expect("an answer");
-    assert_eq!(found.items().iter().map(|p| c.bytes(&declares, p.get("range"))).collect::<Vec<_>>(), [word..word + 3]);
+    assert_eq!(found.items().len(), 1, "{found:?}");
+    assert_eq!(c.bytes(&declares, found.items()[0].get("range")), word..word + 3);
     let argument = at + text[at..].find("list = ").expect("an argument");
     let hover = c.request("textDocument/hover", &c.at(&uri, argument, "")).expect("an answer");
     assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|s| s.contains("list: ")), "{hover:?}");
