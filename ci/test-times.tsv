@@ -59,6 +59,7 @@ vow-cli:test:tls	28
 vow-backend:test:states	27
 vow-cli:test:robust	26
 vow-lower:test:derive	25
+vow-cli:test:library	25
 vow-recheck:test:search	25
 vow-arith:test:compare	23
 vow-cli:test:rename	22

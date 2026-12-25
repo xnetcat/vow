@@ -84,7 +84,7 @@ impl Known {
 }
 
 /// Finds out what is given for each function, and writes it there. `roots` are called from outside;
-/// `order` has callees first.
+/// `order` has callees first, and all but the functions of C.
 pub(crate) fn find(funs: &mut [Option<Fun>], roots: &[u32], order: &[usize]) {
     let Some((params, results)) = solve(funs, roots, order) else { return };
     let results = Rc::new(results);
@@ -311,11 +311,15 @@ fn solve(funs: &[Option<Fun>], roots: &[u32], order: &[usize]) -> Option<(Ranges
     let mut params = vec![Known::default(); n];
     let mut changes = vec![0; n];
     let mut again = vec![false; n];
-    // Of a function whose results nobody asks for nothing is known but that it may end.
-    let mut results: Ranges = asked.results.iter().map(|r| if r.is_empty() { Some(Vec::new()) } else { None }).collect();
+    // A function of C is not in `order` and is never walked over. Of its results nothing is known but that it may end, and
+    // the same holds where nobody asks for them.
+    let mut ours = vec![false; n];
+    order.iter().for_each(|i| ours[*i] = true);
+    let mut results: Ranges = vec![Some(Vec::new()); n];
+    order.iter().filter(|i| !asked.results[**i].is_empty()).for_each(|i| results[*i] = None);
     let mut left = 0;
     for (i, f) in funs.iter().enumerate() {
-        let Some(f) = f.as_ref().filter(|_| asked.walked[i]) else { continue };
+        let Some(f) = f.as_ref().filter(|_| asked.walked[i] && ours[i]) else { continue };
         left += MAX_VISITS * f.size();
         // Not all calls of the others are looked at.
         if roots.contains(&(i as u32)) || !asked.params[i].contains(&true) {
@@ -334,7 +338,7 @@ fn solve(funs: &[Option<Fun>], roots: &[u32], order: &[usize]) -> Option<(Ranges
             let given = params[i].ranges.as_deref().expect("a function that is called");
             let found = Walk::with(f, &Cfg::new(f), 0, given, &results, true)?.found?;
             for (g, args) in found.calls {
-                if asked.params[g as usize].contains(&true) {
+                if ours[g as usize] && asked.params[g as usize].contains(&true) {
                     again[g as usize] |= params[g as usize].add(&args, &asked.params[g as usize]);
                 }
             }
@@ -393,6 +397,27 @@ mod tests {
         let left: Vec<Range> = module.funs[..2].iter().flatten().map(|f| f.given.params[1]).collect();
         assert!(!left.is_empty());
         left
+    }
+
+    /// `f(x) = c(x) % 7`, and `c` is a function of C, which is not in the order.
+    #[test]
+    fn what_c_gives_may_be_anything() {
+        let mut f = Fun::default();
+        let [x, y, z] = [(); 3].map(|()| f.fresh());
+        f.params = vec![x];
+        let call = Inst::Call { func: 1, args: vec![Op::V(x)], rets: vec![y] };
+        f.add_block(
+            vec![],
+            vec![call, Inst::Div { rem: true, dst: z, a: Op::V(y), b: Op::I(7) }],
+            Term::Jmp(crate::mir::Edge { to: 0, args: vec![] }),
+        );
+        let mut c = Fun::default();
+        let (p, r) = (c.fresh(), c.fresh());
+        c.params = vec![p];
+        c.add_block(vec![], vec![Inst::Copy { dst: r, src: Op::V(p) }], Term::Ret(vec![Op::V(r)]));
+        let mut funs = [Some(f), Some(c)];
+        find(&mut funs, &[0, 1], &[0]);
+        assert_eq!(funs[0].as_ref().unwrap().given.results[1], Some(vec![]));
     }
 
     #[test]

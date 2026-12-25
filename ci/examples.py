@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks every program under examples/ with the `vow` command, and runs those with an
 expected output: as WebAssembly under Node, and as a native executable where the system
-can run one. The rejected programs must fail with the code they name.
+can run one. A program that calls C is for the systems its package names, and must be refused
+for the others. The rejected programs must fail with the code they name.
 
     cargo build --release -p vow-cli && python3 ci/examples.py
     VOW=/path/to/vow python3 ci/examples.py
@@ -22,7 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
-TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64"}
+TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64",
+           ("Darwin", "x86_64"): "macos-x86_64"}
 NATIVE = TARGETS.get((platform.system(), platform.machine()))
 
 failures = []
@@ -55,6 +57,28 @@ def programs():
     return found
 
 
+def meant_for(path):
+    """The targets of a program. With C libraries (`link NAME macos "FILE" linux "FILE"` in its
+    `vow.pkg`) these are the systems on which it has all of them, and never WebAssembly."""
+    targets = {"wasm", *TARGETS.values()}
+    package = os.path.join(os.path.dirname(path), "vow.pkg")
+    if os.path.isfile(package):
+        with open(package, encoding="utf-8") as f:
+            for line in re.findall(r"^link .*", f.read(), re.M):
+                systems = re.findall(r'(\w+) "', line)
+                targets = {t for t in targets if t.split("-")[0] in systems}
+    return targets
+
+
+def refused(path, target, out, env):
+    """Whether the program does not build for a target it is not meant for, with an error that says so."""
+    done = command([VOW, "build", path, "--target", target, "-o", out, "--json"], env)
+    codes = {d["code"] for d in json.loads(done.stdout)["diagnostics"]} if done.returncode == 1 else set()
+    name = os.path.relpath(path, EXAMPLES)
+    # A call of C in WebAssembly, and a library that the system does not have.
+    expect(codes == {"E3900" if target == "wasm" else "E4046"}, f"{name}: must be refused for {target}, has {codes}", done)
+
+
 def try_program(path, env):
     """Checks, builds and runs one program. Whether it checks and whether it has an expected output."""
     name = os.path.relpath(path, EXAMPLES)
@@ -66,18 +90,24 @@ def try_program(path, env):
     if os.path.exists(expected):
         with open(expected, "rb") as f:
             want = f.read()
+    meant = meant_for(path)
     with tempfile.TemporaryDirectory() as tmp:
         wasm = os.path.join(tmp, "program.wasm")
-        done = command([VOW, "build", path, "--target", "wasm", "-o", wasm], env)
-        if expect(done.returncode == 0, f"{name}: build wasm", done) and want is not None:
+        done = command([VOW, "build", path, "--target", "wasm", "-o", wasm], env) if "wasm" in meant else None
+        if done is None:
+            refused(path, "wasm", wasm, env)
+        elif expect(done.returncode == 0, f"{name}: build wasm", done) and want is not None:
             done = command(["node", RUNNER, wasm], env)
             expect(done.returncode == 0 and done.stdout == want, f"{name}: wasm output", done)
         # The other native targets build here too; the last one is the one that runs here.
         exe = os.path.join(tmp, "program")
         here = NATIVE or "linux-x86_64"
         targets = [t for t in TARGETS.values() if t != here] + [here]
-        built = True
+        built = here in meant
         for target in targets:
+            if target not in meant:
+                refused(path, target, exe, env)
+                continue
             done = command([VOW, "build", path, "--target", target, "-o", exe], env)
             built = expect(done.returncode == 0, f"{name}: build {target}", done) and built
         if built and want is not None and NATIVE:
@@ -101,6 +131,10 @@ def main():
         with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
             tried = list(pool.map(lambda path: try_program(path, env), programs()))
         checked, run = (sum(column) for column in zip(*tried))
+
+        # A library for C has no `main`; `crates/cli/tests/library.rs` builds it and calls it.
+        done = command([VOW, "check", os.path.join(EXAMPLES, "library", "series.vow")], env)
+        expect(done.returncode == 0, "library/series.vow: check", done)
 
         rejected = os.path.join(EXAMPLES, "rejected")
         for entry in sorted(os.listdir(rejected)):

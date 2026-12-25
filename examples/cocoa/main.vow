@@ -1,0 +1,71 @@
+// A window with a button that counts its clicks: `vow run examples/cocoa/main.vow`, on macOS.
+// With the argument `test` no window is shown, and the program clicks the button itself.
+import "objc.vow";
+import "std/env.vow";
+import "std/float.vow";
+import "std/text.vow";
+
+// What the button does. The count is its `tag`.
+proc clicked(self: i64, selector: i64, button: i64) -> Unit {
+  let n = app.Button.tag(button) + 1;
+  app.Button.set_tag(button, n);
+  let title = $"clicked {n} times";
+  app.Button.set_title(button, app.text(title));
+  Str.drop(title);
+}
+
+// The program ends when its window is closed.
+proc last_closed(self: i64, selector: i64, application: i64) -> Bool { true }
+
+// An object of a class made here, which gets the action of the button and the question of the application.
+proc new_delegate() -> app.Object {
+  let class = app.new_class(app.class("NSObject"), "VowDelegate");
+  // The types of a method as Objective-C writes them: the result, the object, the selector, the argument.
+  let a = app.add_action(class, app.selector("clicked:"), clicked, "v@:@");
+  let b = app.add_question(class, app.selector("applicationShouldTerminateAfterLastWindowClosed:"), last_closed, "B@:@");
+  app.register(class);
+  app.instance(class)
+}
+
+proc rect(x: f64, y: f64, width: f64, height: f64) -> app.Rect {
+  app.Rect.rect(app.Point.point(x, y), app.Size.size(width, height))
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => 2 };
+  let test = text.length(args) == 1;
+  text.drop_list(args);
+  let pool = app.pool();
+  let application = app.application();
+  // An ordinary application with an icon in the dock, or one without.
+  let ok = app.policy(application, if test { 2 } else { 0 });
+  let delegate = new_delegate();
+  app.delegate(application, delegate);
+
+  // With a title bar and a button to close it; drawn through a buffer.
+  let window = app.Window.init(app.Window.alloc(), rect(0.0, 0.0, 320.0, 120.0), 3, 2, false);
+  app.Window.keep(window, false);
+  app.Window.title(window, app.text("Vow"));
+  let button = app.Button.new(app.text("click me"), delegate, app.selector("clicked:"));
+  app.Button.set_tag(button, 0);
+  app.place(button, rect(60.0, 40.0, 200.0, 40.0));
+  app.add(app.Window.content(window), button);
+
+  if test {
+    app.Button.click(button);
+    app.Button.click(button);
+    let title = app.read(app.Button.title(button));
+    let rect(origin, size) = app.frame(button);
+    print_line($"{title}, {f64.to_i64(size.width)} wide");
+    Str.drop(title);
+  } else {
+    app.Window.center(window);
+    app.Window.show(window);
+    app.front(application, true);
+    app.run(application);
+  }
+  app.free(window);
+  app.free(delegate);
+  app.Pool.free(pool);
+  0
+}
