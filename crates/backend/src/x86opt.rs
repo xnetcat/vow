@@ -13,7 +13,8 @@
 //! # Block order
 //!
 //! Reverse postorder in which a block that leaves a loop comes after the whole loop, so
-//! that loops are contiguous and (after `mopt::rotate`) end with their only taken branch.
+//! that loops are contiguous and (after `mopt::rotate`) end with their only taken branch, or
+//! begin with their end where most turns stop early ([`place::turn_loops`]).
 //! Of two paths in one loop the likelier one follows ([`unlikely`]). Innermost loops and the
 //! targets of jump tables in loops start at a multiple of 16 bytes,
 //! small loops where they touch few cache lines ([`padding`]). Jumps are two bytes
@@ -79,6 +80,7 @@
 //! `MAX_PROGRAM_BYTES` are reported as `ErrorKind::Limit`, and the caller then falls back
 //! to `x86.rs` on the unoptimised program, which `validate` measured.
 
+use crate::a64twins;
 use crate::check::Validated;
 use crate::freq::{self, Asks};
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
@@ -95,6 +97,7 @@ use crate::{split, vector, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
+mod place;
 
 const CC_AE: u8 = 0x3;
 const CC_B: u8 = 0x2;
@@ -2115,6 +2118,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         let mut destroyed = 0;
         for (label, mut f) in versions {
             let has = if label.is_some() { Has::Avx2 } else { Has::Sse2 };
+            if a64twins::run(&mut f) {
+                mopt::check(&f, "twins");
+            }
             let frame = mopt::finish(&mut f, &module.effects, &Traits { has, ..traits });
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
@@ -2196,6 +2202,10 @@ pub(crate) fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
     order
 }
 
+fn xp(c: char) -> bool {
+    std::env::var("VOW_X").is_ok_and(|v| v.contains(c))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn function(
     mut f: Fun,
@@ -2212,8 +2222,9 @@ fn function(
     origin: u64,
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(&f);
-    let order = layout(&f, &cfg);
+    let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
+    place::turn_loops(&f, &cfg, &freq, &mut order);
     asks[index] = freq::of_function(&f, &cfg, &freq, asks);
     if !bounds_checks {
         near::run(&mut f, &cfg, &freq);
@@ -2365,7 +2376,10 @@ fn function(
     }
     let real = |gen: &Gen, b: B| gen.label[b as usize] == b;
     for (lp, _) in cfg.loops.iter().zip(&innermost).filter(|(lp, inner)| **inner && real(&gen, lp.header)) {
-        aligned[lp.header as usize] = lp.blocks.iter().copied().filter(|b| real(&gen, *b)).max_by_key(|b| place[*b as usize]);
+        let blocks = || lp.blocks.iter().copied().filter(|b| real(&gen, *b));
+        if let Some(first) = blocks().min_by_key(|b| place[*b as usize]) {
+            aligned[first as usize] = blocks().max_by_key(|b| place[*b as usize]);
+        }
     }
     // So are the targets of a jump table in a loop.
     for &b in cfg.rpo.iter().filter(|b| cfg.depth[**b as usize] > 0) {
