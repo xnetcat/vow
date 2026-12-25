@@ -142,7 +142,7 @@ proc t.connect() -> i64 {
   }
 }
 
-// A server that ends with SIGINT and SIGTERM: `/slow` takes half a second or as long as the server lives, `/never` waits for the end of it,
+// A server that ends with SIGINT and SIGTERM: `/slow` takes two and a half seconds or as long as the server lives, `/never` waits for the end of it,
 // `/large` sends 64 MB, `/stop` ends it, and everything else is the number of the request.
 proc t.serve(ref cert: Str, ref key: Str, grace: i64) -> i64 {
   let s = task.new();
@@ -157,7 +157,7 @@ proc t.serve(ref cert: Str, ref key: Str, grace: i64) -> i64 {
     let step = if Str.eq(path, "/stop") { http.Step.stop(http.respond(w, http.text(200, "Good bye.\n"))) } else if Str.eq(path, "/large") {
       http.Step.go(http.respond(w, http.text(200, t.big(64000000))))
     } else {
-      if Str.eq(path, "/slow") { task.sleep(on, 500000000); }
+      if Str.eq(path, "/slow") { task.sleep(on, 2500000000); }
       if Str.eq(path, "/never") { task.wait(on); }
       let n = shared.use(i64, i64, i64, count, 1, proc(c: i64, one: i64) => shared.Did.did(i64, i64, c + one, c + one));
       http.Step.go(http.respond(w, http.text(200, Str.push(Str.from_i64(n), '\n'))))

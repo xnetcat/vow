@@ -1,6 +1,9 @@
 // The programs that a script starts. They end with the script, however it ends, and the script ends after `LIMIT_MS`: a peer that
 // waits for ever would otherwise hold the test. Then, and after an exception, it says what each program had said.
-import { spawn as start } from "node:child_process";
+import { execFileSync, spawn as start } from "node:child_process";
+
+/** The memory that a program has now, in KB. Linux and macOS have the same `ps`; only Linux has `/proc`. */
+export const memory = (p) => Number(execFileSync("ps", ["-o", "rss=", "-p", String(p.pid)], { encoding: "latin1" }));
 
 const LAST = 4000;
 const all = [];

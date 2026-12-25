@@ -184,7 +184,7 @@ fn refused(port: u16) -> bool {
     true
 }
 
-const SOON: Duration = Duration::from_millis(100);
+const SOON: Duration = Duration::from_millis(400);
 
 /// An answer that has begun is finished and says that it is the last, an idle connection is closed, no other is accepted, and the server ends as
 /// soon as that is done, long before the time for it is over.

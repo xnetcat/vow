@@ -7,7 +7,7 @@ import http2 from "node:http2";
 import net from "node:net";
 import readline from "node:readline";
 import { promisify } from "node:util";
-import { spawn } from "../outside/children.mjs";
+import { memory, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "blocks,server,tls,client,wrong,floods,slow,drips").split(",");
@@ -413,8 +413,7 @@ if (parts.includes("wrong")) {
 
 if (parts.includes("floods")) {
   const s = await serve({ threads: 2 });
-  const memory = () => Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${s.p.pid}/status`, "latin1"))[1]);
-  const before = memory();
+  const before = memory(s.p);
   const many = (n, f) => Buffer.concat(Array.from({ length: n }, (_, i) => f(i)));
   const list = [
     ["pings", many(5000, () => frame(6, 0, 0, Buffer.alloc(8)))], ["settings", many(5000, () => frame(4, 0, 0))], ["resets", many(5000, (i) => Buffer.concat([frame(1, 5, 1 + 2 * i, fields(get)), frame(3, 0, 1 + 2 * i, u32(8))]))],
@@ -430,7 +429,8 @@ if (parts.includes("floods")) {
   const bomb = Buffer.concat([Buffer.from([0x40, 1, 0x61, 0x7f, 0xa1, 0x1e]), Buffer.alloc(4000, 0x62), Buffer.alloc(12000, 0xbe)]);
   const r = await hand(s.port, [HELLO, ...Array.from({ length: 20 }, (_, i) => frame(1, 5, 1 + 2 * i, bomb)), frame(1, 5, 101, fields(get))], { enough: (f) => f.id === 101 && f.kind === 0 });
   same("a block that would be 48 MB", [resets(r).length, r.why, Number(statusOf(r.frames.find((f) => f.kind === 1 && f.id === 1)))], [0, "enough", 431]);
-  check("floods: memory", memory() - before < 40000, [before, memory()]);
+  const after = memory(s.p);
+  check("floods: memory", after - before < 40000, [before, after]);
   const still = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { enough: (f) => f.kind === 0 });
   same("after the floods", texts(still, 1), "h2 GET /what a [-] [-] 0");
   s.p.kill();
@@ -439,11 +439,11 @@ if (parts.includes("floods")) {
 if (parts.includes("slow")) {
   // Clients that take nothing, that say nothing, and that only ping hold up nobody.
   const s = await serve({ threads: 2, wait: 700 });
-  const memory = () => Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${s.p.pid}/status`, "latin1"))[1]);
   const big = [HELLO, frame(4, 0, 0, setting(4, 0)), ...Array.from({ length: 100 }, (_, i) => frame(1, 5, 1 + 2 * i, fields({ ...get, ":path": "/bytes?n=400000" })))];
   const none = await hand(s.port, big, { ms: 6000 });
   check("a client that takes nothing", none.why === "end" && none.frames.filter((f) => f.kind === 0).length === 0, [none.why, none.frames.length]);
-  check("and what waits for it is limited", memory() < 60000, memory());
+  const held = memory(s.p);
+  check("and what waits for it is limited", held < 60000, held);
   // One that takes a byte after the other has as much time as over HTTP/1.1: six times 700 ms for each 64 KiB.
   const start = Date.now();
   const sip = (n) => net.connect(s.port, "127.0.0.1").on("error", () => {}).on("connect", function () {
@@ -458,7 +458,9 @@ if (parts.includes("slow")) {
   await sleep(500);
   const t = Date.now();
   const r = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { enough: (f) => f.kind === 0 });
-  check("next to six that only ping", r.why === "enough" && Date.now() - t < 300, [r.why, Date.now() - t]);
+  // They would hold the two threads for four seconds.
+  const ms = Date.now() - t;
+  check("next to six that only ping", r.why === "enough" && ms < 2000, [r.why, ms]);
   for (const { c, t } of pingers) { clearInterval(t); c.destroy(); }
   const quiet = await hand(s.port, [HELLO], { ms: 4000 });
   same("silence ends the connection", quiet.why, "end");

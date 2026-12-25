@@ -37,9 +37,7 @@ fn the_end_of_a_server() {
     talk("end");
 }
 
-/// The memory of the server is read from `/proc`.
 #[test]
-#[cfg(target_os = "linux")]
 fn unfinished_bodies() {
     talk("memory");
 }

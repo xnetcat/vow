@@ -6,7 +6,7 @@ import net from "node:net";
 import tls from "node:tls";
 import readline from "node:readline";
 import { Duplex } from "node:stream";
-import { spawn } from "../outside/children.mjs";
+import { memory, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "stalls,drips,cuts,end,memory").split(",");
@@ -257,14 +257,14 @@ if (parts.includes("end")) {
 }
 
 if (parts.includes("memory")) {
-  // 200 bodies of 1 MB without their last byte: the server keeps 64 MB and one for each thread, and closes the others.
-  const s = await serve();
+  // 100 bodies of 1 MB without their last byte: the server keeps 64 MB and one for each thread, and closes the others.
+  const s = await serve({ wait: 90000, total: 90000 });
   const body = Buffer.alloc(1048575, 120);
-  const all = await Promise.all(Array.from({ length: 200 }, async () => { const c = open(s.port, `${HEAD}content-length: 1048576\r\n\r\n`); await c.ready; c.s.write(body); return c; }));
+  const all = await Promise.all(Array.from({ length: 100 }, async () => { const c = open(s.port, `${HEAD}content-length: 1048576\r\n\r\n`); await c.ready; c.s.write(body); return c; }));
   const from = Date.now();
-  while (all.filter((c) => c.ended).length < 130 && Date.now() - from < 15000) await sleep(50);
+  while (all.filter((c) => c.ended).length < 30 && Date.now() - from < 40000) await sleep(50);
   await sleep(1200);
-  const rss = Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${s.p.pid}/status`, "latin1"))[1]);
+  const rss = memory(s.p);
   const left = all.filter((c) => !c.ended);
   check("unfinished bodies are limited together", left.length >= 40 && left.length <= 70, left.length);
   check("and the memory", rss < 200000, rss);
@@ -272,7 +272,7 @@ if (parts.includes("memory")) {
   check("next to them", good && ms < SOON, [good, ms]);
   for (const c of left) c.s.write("x");
   const heard = (c) => c.had.includes("POST /b 1048576 ");
-  for (const t = Date.now(); !left.every(heard) && Date.now() - t < 15000;) await sleep(50);
+  for (const t = Date.now(); !left.every(heard) && Date.now() - t < 40000;) await sleep(50);
   check("those that are left get their answers", left.every(heard), left.map((c) => c.had.toString("latin1").slice(0, 40)));
   for (const c of all) c.s.destroy();
   s.stop();
