@@ -68,6 +68,13 @@ from = ["docs/TESTING.md"]
 
 [[page]]
 group = "Guide"
+title = "Writing a derive"
+url = "derive"
+about = "A function that writes functions for a type while the program is compiled, and what it cannot do."
+from = ["docs/DERIVE.md"]
+
+[[page]]
+group = "Guide"
 title = "Files and streams"
 url = "files"
 about = "Reading, writing, lines, arguments, directories, and what is held back when printing."

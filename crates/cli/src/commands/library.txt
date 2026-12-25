@@ -4,9 +4,11 @@ args: program flag option number positional positional_number required optional 
 bigint: Int of parse text to_i64 add sub mul div rem pow pow_mod gcd compare eq neg abs sign is_zero clone free
 calendar: Date Moment is_date date_of weekday add_months days ns at of_ns add_seconds compare text parse date_text parse_date http parse_http
 chan: Sender Receiver Ends new clone_sender clone_receiver send put recv close stop drop
+cli: As Parsed Read str int float
 csv: parse next reader close push push_field free_row free_rows count field
 decimal: Dec Rounding of of_int parse text add sub mul div round compare eq neg abs sign is_zero clone free
 deque: Deque new of_vec len push_back push_front pop_front pop_back get swap fold each to_vec free
+derive: Data Ctor Field Term Attr Param Made has value code can quote applied binders fresh mentions
 encoding: hex unhex base64 base64url unbase64 unbase64url percent unpercent form unform is_utf8 chars of_chars count repaired
 env: args var
 fs: read write append_text open create create_new append exists metadata Metadata list create_dir create_dir_all remove remove_dir rename copy_all seek join Files
