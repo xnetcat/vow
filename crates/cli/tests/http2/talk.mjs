@@ -182,7 +182,8 @@ async function asked(port, lines, ca) {
     if (typeof l === "function") { while (out.filter((x) => x !== "another connection").length < lines.filter((x) => typeof x === "string").length - lines.slice(lines.indexOf(l)).filter((x) => typeof x === "string").length) await sleep(5); await l(); } else p.stdin.write(`${l}\n`);
   }
   p.stdin.end();
-  await new Promise((r) => p.on("exit", r));
+  // Not "exit": what it said may still be on its way then.
+  await new Promise((r) => p.on("close", r));
   return out;
 }
 
@@ -467,12 +468,12 @@ if (parts.includes("slow")) {
 }
 
 if (parts.includes("drips")) {
-  // As many clients as there are threads send something every 200 ms that never ends. After six times 800 ms the threads are free again for others.
+  // Three times as many clients as there are threads send something every 200 ms that never ends. That holds up nobody, and after six times 1000 ms they hear why it ends.
   const cut = (b) => (i) => b.subarray(i, i + 1);
   const start = (h, flags = 4) => Buffer.concat([HELLO, frame(1, flags, 1, fields(h))]);
   const ping = frame(6, 0, 0, Buffer.alloc(8)), window = frame(8, 0, 0, u32(1)), one = frame(0, 0, 1, Buffer.from("x"));
   const padded = frame(0, 8, 1, Buffer.concat([Buffer.from([200, 120]), Buffer.alloc(200)])), long = fields({ ...get, "x-long": "y".repeat(4000) });
-  await Promise.all([
+  const list = [
     ["a body", start(post), () => one, 408],
     ["a body with padding", start(post), () => padded, 408],
     ["a body and pings", start(post), (i) => (i % 2 ? one : ping), 408],
@@ -483,21 +484,28 @@ if (parts.includes("drips")) {
     ["a frame in pieces", HELLO, cut(frame(1, 5, 1, long))],
     ["the first bytes", Buffer.alloc(0), cut(Buffer.concat([PREFACE, frame(4, 0, 0, Buffer.alloc(600))]))],
     ["a body in HTTP/1.1", Buffer.from("POST /echo HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n"), () => Buffer.from("1\r\nx\r\n")],
-  ].map(async ([what, first, piece, status]) => {
-    const s = await serve({ threads: 2, wait: 800 });
-    const t = Date.now();
-    const slow = Array.from({ length: 2 }, () => {
+  ];
+  // All servers first: to start one stops this program for so long that a server could find its clients silent.
+  const servers = await Promise.all(list.map(() => serve({ threads: 2, wait: 1000 })));
+  await Promise.all(list.map(async ([what, first, piece, status], i) => {
+    const s = servers[i];
+    const slow = Array.from({ length: 6 }, () => {
       const c = net.connect(s.port, "127.0.0.1");
       const got = [];
       let i = 0;
       const timer = setInterval(() => c.write(piece(i++)), 200);
-      c.on("error", () => {}).on("data", (d) => got.push(d)).on("close", () => clearInterval(timer));
+      const over = new Promise((r) => c.on("error", () => {}).on("data", (d) => got.push(d)).on("close", () => { clearInterval(timer); r(); }));
       c.setNoDelay(true).write(first);
-      return { c, got, stop: () => { clearInterval(timer); c.destroy(); } };
+      return { c, got, over, stop: () => { clearInterval(timer); c.destroy(); } };
     });
-    await sleep(300);
-    const r = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { ms: 11000, enough: (f) => f.kind === 0 });
-    check(`${what} byte by byte`, r.why === "enough" && Date.now() - t < 9000, [r.why, Date.now() - t]);
+    // An answer comes in well under a second; a machine that is busy with other tests gets two.
+    for (const ms of [300, 1200]) {
+      await sleep(ms);
+      const t = Date.now();
+      const r = await hand(s.port, [HELLO, frame(1, 5, 1, fields(get))], { ms: 11000, enough: (f) => f.kind === 0 });
+      check(`${what} byte by byte`, r.why === "enough" && Date.now() - t < 2000, [r.why, Date.now() - t]);
+    }
+    if (status) await Promise.race([Promise.all(slow.map((x) => x.over)), sleep(12000)]);
     if (status) check(`${what}: the client hears why`, slow.some((x) => Buffer.concat(x.got).includes(String(status))), slow.map((x) => Buffer.concat(x.got).toString("latin1")));
     for (const x of slow) x.stop();
     s.p.kill();

@@ -132,7 +132,7 @@ const wrongFrames = async (s) => {
     ...[0, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000, 65535].map((c) => [`goodbye ${c}`, [frame(0x88, goodbye(c))], 1002]),
   ];
   await Promise.all(cases.map(async ([what, frames, want]) => {
-    const r = await raw(s.port, [h, Buffer.concat(frames)]);
+    const r = await raw(s.port, [h, Buffer.concat(frames)], { limit: 25000 });
     same(`${what}: goodbye`, [last(r), r.cut, r.frames.length], [want, "close", 1]);
   }));
   await Promise.all([1000, 1001, 1002, 1003, 1007, 1008, 1011, 1012, 1013, 1014, 3000, 4999].map(async (c) => {
@@ -168,10 +168,10 @@ const rightFrames = async (s) => {
 };
 
 const silence = async () => {
-  const s = await server({ wait: 300, total: 700 });
+  const s = await server({ wait: 1000, total: 2300 });
   const h = hello("/echo", {}, s.port);
   await Promise.all([
-    raw(s.port, [h]).then((r) => { same("a ping, then the end", r.frames.map((f) => f.first), [0x89]); check("in time", 500 < r.ms && r.ms < 2500, r.ms); }),
+    raw(s.port, [h]).then((r) => { same("a ping, then the end", r.frames.map((f) => f.first), [0x89]); check("in time", 1700 < r.ms && r.ms < 6000, r.ms); }),
     // Whoever answers stays.
     new Promise((done) => {
       const c = net.connect(s.port, "127.0.0.1"); let pings = 0, over = false;
@@ -180,9 +180,9 @@ const silence = async () => {
       c.on("error", () => {});
       c.on("close", () => { if (!over) { check("answers to pings", false, pings); done(); } });
     }),
-    raw(s.port, [h, frame(1, "a"), ...Array(40).fill(frame(0, "b"))], { gap: 50 }).then((r) => check("a message that does not end", r.cut !== "time" && r.ms < 2500, r.ms)),
-    raw(s.port, [h, frame(0x81, "abc").subarray(0, 5)]).then((r) => check("half a frame", r.cut !== "time" && r.ms < 2500, r.ms)),
-    raw(s.port, [hello("/leave", {}, s.port)]).then((r) => check("no answer to a goodbye", r.cut !== "time" && r.ms < 2500, r.ms)),
+    raw(s.port, [h, frame(1, "a"), ...Array(60).fill(frame(0, "b"))], { gap: 50 }).then((r) => check("a message that does not end", r.cut !== "time" && r.ms < 7000, r.ms)),
+    raw(s.port, [h, frame(0x81, "abc").subarray(0, 5)]).then((r) => check("half a frame", r.cut !== "time" && r.ms < 7000, r.ms)),
+    raw(s.port, [hello("/leave", {}, s.port)]).then((r) => check("no answer to a goodbye", r.cut !== "time" && r.ms < 7000, r.ms)),
   ]);
   s.kill();
 };
@@ -413,8 +413,11 @@ const tls = [put("chain.pem", pem.cert), put("key.pem", pem.key)], roots = put("
 
 const parts = (process.env.PARTS ?? "plain,tls,noise").split(",");
 if (parts.includes("plain")) {
-  const s = await server();
-  await Promise.all([handshakes(s), wrongFrames(s), silence()]);
+  // A machine that is busy with other tests takes seconds for the four megabytes of "over the limit in pieces".
+  const s = await server({ total: 20000 });
+  // On its own: the megabytes of the others keep this program from answering pings.
+  await silence();
+  await Promise.all([handshakes(s), wrongFrames(s)]);
   await rightFrames(s);
   await withNode(s, "ws");
   await withClient();

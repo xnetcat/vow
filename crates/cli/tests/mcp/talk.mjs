@@ -25,9 +25,9 @@ const serve = async () => {
 };
 const meta = (more = {}) => ({ [P + "protocolVersion"]: NOW, [P + "clientCapabilities"]: {}, ...more });
 
-function post(port, body, headers = {}, method = "POST", path = "/mcp") {
+function post(port, body, headers = {}, method = "POST", path = "/mcp", agent = false) {
   return new Promise((ok, bad) => {
-    const q = http.request({ port, host: "127.0.0.1", method, path, agent: false, headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers } }, (r) => {
+    const q = http.request({ port, host: "127.0.0.1", method, path, agent, headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers } }, (r) => {
       let text = "";
       r.setEncoding("utf8");
       r.on("data", (d) => (text += d));
@@ -43,9 +43,9 @@ function post(port, body, headers = {}, method = "POST", path = "/mcp") {
   });
 }
 // A request of the revision of today, with the headers that it needs.
-const modern = (port, method, params = {}, headers = {}, more = {}) => post(port,
+const modern = (port, method, params = {}, headers = {}, more = {}, agent = false) => post(port,
   { jsonrpc: "2.0", id: 7, method, params: { ...params, _meta: meta(more) } },
-  { "mcp-protocol-version": NOW, "mcp-method": method, ...(params.name ?? params.uri ? { "mcp-name": params.name ?? params.uri } : {}), ...headers });
+  { "mcp-protocol-version": NOW, "mcp-method": method, ...(params.name ?? params.uri ? { "mcp-name": params.name ?? params.uri } : {}), ...headers }, "POST", "/mcp", agent);
 
 if (parts.includes("http")) {
   const { p, port } = await serve();
@@ -395,17 +395,30 @@ if (parts.includes("noise")) {
   };
   const lines = program(peer, ["stdio"]);
   const until = Date.now() + Number(process.env.NOISE_MS ?? 3000);
-  let sent = 0;
-  while (Date.now() < until) {
+  // A connection that was closed keeps its port for half a minute, and macOS has 16,384 of them. So the messages go over twenty connections that stay
+  // open, and at most 2000 go over one of their own.
+  const kept = new http.Agent({ keepAlive: true, maxSockets: 20 });
+  let sent = 0, opened = 0, alone = 0;
+  const connect = kept.createConnection;
+  kept.createConnection = function (...all) { opened++; return connect.apply(this, all); };
+  const agent = () => (alone < 2000 && rnd(10) === 0 ? (alone++, false) : kept);
+  // What a failure says: is it the ports of this machine, or a server that takes no connections?
+  const state_of = async (e) => {
+    await new Promise((r) => setTimeout(r, 1000));
+    const again = await modern(port, "tools/list").then((r) => `answered with ${r.status}`, (e) => `failed: ${e.message}`);
+    return `${e.message} after ${opened + alone} connections (${opened} of them to be kept) and ${sent} messages; the server ${(p.exitCode ?? p.signalCode) === null ? "runs" : `ended with ${p.exitCode ?? p.signalCode}`}, and a new connection a second later ${again}; ${p.err}`;
+  };
+  try { while (Date.now() < until) {
     const batch = Array.from({ length: 20 }, bent);
     sent += 2 * batch.length;
     for (const s of batch) lines.write(s.replaceAll("\n", " ") + "\n");
-    const answers = await Promise.all(batch.map((s) => post(port, s, { "mcp-protocol-version": NOW, "mcp-method": "tools/call", "mcp-name": "add", "mcp-param-first": "1" })));
+    const answers = await Promise.all(batch.map((s) => post(port, s, { "mcp-protocol-version": NOW, "mcp-method": "tools/call", "mcp-name": "add", "mcp-param-first": "1" }, "POST", "/mcp", agent())));
     const odd = answers.find((r) => ![200, 202, 400, 404].includes(r.status));
     if (odd) { check("a status", false, [odd.status, batch]); break; }
-    const [a, b] = await Promise.all([modern(port, "tools/call", { name: "add", arguments: { a: 2, b: 3 } }, { "mcp-param-first": "2" }), lines.call("ping", {})]);
+    const [a, b] = await Promise.all([modern(port, "tools/call", { name: "add", arguments: { a: 2, b: 3 } }, { "mcp-param-first": "2" }, {}, kept), lines.call("ping", {})]);
     if (a.last?.result?.structuredContent?.sum !== 5 || !b.result) { check("the next request", false, [a.text, b, batch]); break; }
-  }
+  } } catch (e) { check("a connection", false, await state_of(e)); }
+  kept.destroy();
   same("after the noise", [p.exitCode, lines.exitCode, p.err, lines.err], [null, null, "", ""]);
   // Streams of events, for the client: whatever comes, it ends with a result or an error.
   const events = `event: message\nid: 1\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { resultType: "complete", supportedVersions: [NOW], capabilities: {} } })}\n\n: x\r\n\r\ndata: {\ndata: }\n\n`;
@@ -420,7 +433,7 @@ if (parts.includes("noise")) {
     for (const r of await Promise.all(Array.from({ length: 8 }, () => ask(["ask", `http://127.0.0.1:${server.address().port}/`], ["tools"])))) if (r.code !== 0 || r.err || !/^(connected|refused|error)/.test(r.out[0])) { odd++; check("a client", false, r); }
   same("clients that heard noise", odd, 0);
   server.close(); server.closeAllConnections(); p.kill(); lines.stdin.end();
-  console.log(`${sent} messages, ${asked} clients`);
+  console.log(`${sent} messages, ${opened + alone} connections, ${asked} clients`);
 }
 
 console.log(`${parts}: ${checks} checks, ${wrong} wrong`);
