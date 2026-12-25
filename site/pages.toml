@@ -298,7 +298,6 @@ group = "Library"
 title = "Databases"
 url = "databases"
 about = "SQLite, PostgreSQL, Redis, a store of keys and values, and queries that are checked when the program is compiled."
-when = "a program keeps data in a file or on a server"
 from = ["docs/DATABASES.md"]
 
 [[page]]
