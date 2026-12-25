@@ -356,8 +356,19 @@ fn every_module_of_the_library_both_ways() {
         both_ways(name, &before, src, &mut here);
         hidden.lock().expect("no panic").extend(here);
     });
-    let hidden = hidden.into_inner().expect("no panic");
-    assert!(hidden.len() < 12, "{hidden:#?}");
+    // What these stand for in full cannot be written with the names that they have: a type in it needs a variable that another one
+    // of that name hides, or a field that another field's type needs. A new declaration does better without.
+    let known = [
+        "crypto/hkdf.vow: hkdf.expand",
+        "regex.vow: regex.go",
+        "sort.vow: sort.same_proof",
+        "sort.vow: sort.sorted_array",
+        "sort.vow: sort.sorted_as",
+        "sort.vow: sort.when_case",
+    ];
+    let mut hidden = hidden.into_inner().expect("no panic");
+    hidden.sort();
+    assert_eq!(hidden, known);
 }
 
 /// Writes the modules of `std/` with short forms, for a time when nobody else changes them:

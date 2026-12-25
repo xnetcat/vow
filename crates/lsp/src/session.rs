@@ -179,13 +179,10 @@ impl Session {
             });
         }
         let mut view = View { files, primitives: self.primitives.clone(), root: all.len() };
-        // A name alone as a last arm is a constructor when another file declares it.
         for f in 0..view.files.len() {
             let names = view.files[f].names.clone();
-            let taken: HashSet<String> = names.wholes.iter().filter(|n| view.global(f, n).is_some()).cloned().collect();
-            if !taken.is_empty() {
-                view.files[f].names = Rc::new(Names::beside(names.text.clone(), &taken));
-            }
+            let elsewhere = |n: &str| matches!(view.whole(f, n, n.contains('.')), Some(Target::Site(g, _)) if g != f);
+            view.files[f].names = names.among(elsewhere);
         }
         view
     }
