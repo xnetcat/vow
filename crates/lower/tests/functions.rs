@@ -342,15 +342,33 @@ fn dup(ghost T: Type, s: Str, f: (s: Str) -> T) -> Two(T) { let r = f(s); Two.mk
 proc use(p: Two((x: i64) -> Unit)) -> i64 { 0 }
 proc main() -> i64 { use(dup((x: i64) -> Unit, "abc", fn(s: Str) => fn(x: i64) => Str.drop(s))) }
 "#;
-    let refused = check_files(&[held]).err().expect("refused");
-    assert!(refused.iter().all(|d| d.code == "E2509"), "{refused:#?}");
-    // A function that only borrows and comes back is seen here.
-    fails(
-        r#"
-fn same(ghost T: Type, x: T) -> T { x }
-fn f(s: Str) -> i64 { let g = same((x: i64) -> i64, fn(x) => x + Str.len(s)); Str.drop(s); g(2) }
-proc main() -> i64 { f("abc") }
-"#,
-        "E3003",
-    );
+    // A function that only borrows and comes back would outlive what it borrows, in whatever it is hidden.
+    let back = |ty: &str, call: &str| {
+        format!(
+            r#"
+type Has(T: Type) {{ no, has(value: T) }}
+type Both {{ both(f: (x: i64) -> i64, n: i64) }}
+fn same(ghost T: Type, x: T) -> T {{ x }}
+fn wrap(ghost T: Type, x: T) -> Has(T) {{ Has.has(x) }}
+fn put(f: (x: i64) -> i64) -> Both {{ Both.both(f, 1) }}
+fn made(ghost T: Type, ghost U: Type, x: T, f: (x: T) -> U) -> U {{ f(x) }}
+fn f(s: Str) -> i64 {{ let g: {ty} = {call}; Str.drop(s); 0 }}
+proc main() -> i64 {{ f("abc") }}
+"#
+        )
+    };
+    let add = "fn(x: i64) => x + Str.len(s)";
+    let programs = [
+        held.to_string(),
+        back("(x: i64) -> i64", &format!("same((x: i64) -> i64, {add})")),
+        back("Has((x: i64) -> i64)", &format!("wrap((x: i64) -> i64, {add})")),
+        back("Both", &format!("put({add})")),
+        back("Both", &format!("made((x: i64) -> i64, Both, {add}, put)")),
+    ];
+    for p in programs {
+        let refused = check_files(&[&p]).err().unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(refused.iter().all(|d| d.code == "E2509"), "{p}{refused:#?}");
+    }
+    // One that borrows nothing may come back.
+    check_files(&[&back("(x: i64) -> i64", "same((x: i64) -> i64, fn(x: i64) => x + 1)")]).expect("accepted");
 }

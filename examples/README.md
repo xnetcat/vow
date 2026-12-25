@@ -13,6 +13,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `div.vow` | checked division: the proof that the divisor is not zero comes from `if b == 0` |
 | `bounded.vow` | a bounded type whose bounds are ghost fields, with proofs that the compiler finds; `std.subst` at run time |
 | `loop.vow` | a tail-recursive loop over 200 million iterations, and Collatz steps |
+| `views.vow` | the longest word of a text, found through views: functions that return a part of what they borrow (`-> ref`), and no copy |
 | `light.vow` | a state machine over an enum, with a proof that three steps return to the start |
 | `nat.vow` | natural numbers with proofs by induction, next to runtime code on i64 |
 | `generic.vow` | polymorphic data and functions instantiated at closed types; `Unit` results |

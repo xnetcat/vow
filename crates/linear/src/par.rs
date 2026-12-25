@@ -12,6 +12,7 @@ use vow_core::{FnKind, Mult, Run, Span, Term};
 
 use crate::codes::*;
 use crate::holds::Held;
+use crate::lend::How;
 use crate::{show, spine, Checker, Origin, Status, Task};
 
 /// A `par let` whose branches are being walked.
@@ -33,7 +34,7 @@ struct Runs {
 
 impl<'a> Checker<'a> {
     /// The tasks for `t`, a `let` marked [`Run::WithNext`]: the whole group and what follows.
-    pub(crate) fn par(&mut self, t: &'a Term, tail: bool) {
+    pub(crate) fn par(&mut self, t: &'a Term, how: How) {
         let mut tasks = vec![Task::ParStart];
         let mut spans = Vec::new();
         let mut cur = t;
@@ -42,7 +43,7 @@ impl<'a> Checker<'a> {
             let Term::Let { mult, name, ty, val, body, span, run } = cur else {
                 return self.internal(cur.span(), "a branch of a `par let` without the one it runs with");
             };
-            if *mult == Mult::Ghost || *run == Run::Spawn {
+            if matches!(mult, Mult::Ghost | Mult::Ref) || *run == Run::Spawn {
                 return self.internal(*span, "a branch of a `par let` that does not run in it");
             }
             last = *run == Run::Here;
@@ -52,7 +53,7 @@ impl<'a> Checker<'a> {
             spans.push(*span);
             cur = body;
         }
-        tasks.push(Task::Eval(cur, tail));
+        tasks.push(how.of(cur));
         tasks.extend(spans.into_iter().rev().map(|span| Task::LetEnd { span }));
         self.tasks.extend(tasks.into_iter().rev());
     }
@@ -71,7 +72,9 @@ impl<'a> Checker<'a> {
     /// After the arguments of the branch `val` were walked.
     pub(crate) fn par_branch(&mut self, val: &'a Term) {
         let refs = match self.runs(val) {
-            Some(r) => self.borrows(val, &r).into_iter().chain(self.held(val).into_iter().flatten()).collect(),
+            // What its function values hold is among it.
+            Some(_) if spine(val).1.is_empty() => Vec::new(),
+            Some(_) => self.borrowed.clone(),
             None => {
                 self.not_a_call(val, "a branch of `par let`", "a `fn` or `proc`");
                 Vec::new()
@@ -176,17 +179,5 @@ impl<'a> Checker<'a> {
             _ => return None,
         };
         (r.params.len() == args.len()).then_some(r)
-    }
-
-    /// The owned variables that the call `val` borrows while it runs.
-    fn borrows(&self, val: &'a Term, r: &Runs) -> Vec<(usize, Span)> {
-        let mut cur = val;
-        let mut args = Vec::new();
-        while let Term::App { fun, arg, .. } = cur {
-            args.push(&**arg);
-            cur = fun;
-        }
-        let refs = args.into_iter().rev().zip(&r.params).filter(|(_, m)| **m == Mult::Ref);
-        refs.filter_map(|(a, _)| self.root(a).and_then(|(l, s)| Some((self.owner(l)?, s)))).collect()
     }
 }

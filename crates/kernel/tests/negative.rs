@@ -398,6 +398,7 @@ fn never_panics_on_garbage() {
             export: false,
             decreases: None,
             span: sp,
+            lends: None,
         });
         assert!(env.check_decl(&d).is_err());
         let _ = env.normalize(&g);

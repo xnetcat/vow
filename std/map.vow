@@ -49,6 +49,14 @@ fn map.get(ghost V: Type, ref m: map.Map(V), ref key: Str, other: V) -> V {
   }
 }
 
+// The value at `key`, where it is.
+fn map.at(ghost V: Own, ref m: map.Map(V), ref key: Str) -> ref(m) option.Owned(V) {
+  match map.find(m, key) {
+    absent => option.Owned.none(),
+    at(i) => option.Owned.some(m.values[i]),
+  }
+}
+
 // What `f` makes of the value at `key`, or `other` when there is none.
 fn map.look(
   ghost V: Own, ghost A: Type, ref m: map.Map(V), ref key: Str, other: A, f: (ref value: V) -> A

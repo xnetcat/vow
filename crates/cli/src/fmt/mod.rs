@@ -335,6 +335,8 @@ impl Formatter<'_> {
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             // `where (a)` and `x in (a)..b` are no calls.
             (Ident(w), LParen) if matches!(w.as_str(), "where" | "in") && a > 0 && ends_operand(self.s.tok(a - 1)) => true,
+            // `-> ref(a, b) T`; `match ref (e) ..` has a space.
+            (Ref, LParen) if a > 0 && *self.s.tok(a - 1) == Arrow => false,
             (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
             _ => true,
         }

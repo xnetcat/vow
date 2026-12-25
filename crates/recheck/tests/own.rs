@@ -111,7 +111,7 @@ fn a_borrowed_variable_is_not_consumed() {
         ("ok", "fn g(ref a: Str, ref b: Str) -> i64 { Str.len(a) } fn f(s: Str) -> i64 { let n = g(s, s); Str.drop(s); n }"),
         ("E4103", "fn f(ref s: Str) -> Str { s }"),
         ("E4103", "fn f(ref s: Str) -> Unit { Str.drop(s) }"),
-        ("E4103", "fn f(ref s: Str) -> i64 { let t = s; 0 }"),
+        ("ok", "fn f(ref s: Str) -> i64 { let t = s; 0 }"),
         ("E4103", "type B : Own { b(s: Str) } fn f(ref s: Str) -> B { B.b(s) }"),
         ("E4103", "fn f(b: Bool, ref s: Str) -> Str { if b { s } else { \"\" } }"),
     ]);
@@ -131,7 +131,7 @@ fn a_call_does_not_consume_what_it_borrows() {
         ("E4105", with("fn f(s: Str) -> i64 { two(s, drop_n(s)) }")),
         ("E4104", with("fn f(s: Str) -> i64 { Str.drop(s); Str.len(Str.from_i64(3)) }")),
         ("ok", with("fn f(b: Bool) -> i64 { Str.len(if b { \"one\" } else { \"three\" }) }")),
-        ("E4104", with("fn f(b: Bool, s: Str) -> i64 { Str.len(if b { Str.drop(s); \"one\" } else { s }) }")),
+        ("E4102", with("fn f(b: Bool, s: Str) -> i64 { Str.len(if b { Str.drop(s); \"one\" } else { s }) }")),
         ("ok", with("fn f(b: Bool, s: Str) -> i64 { Str.len(if b { Str.drop(s); \"one\" } else { Str.drop(s); \"two\" }) }")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
@@ -280,9 +280,8 @@ fn what_a_call_returns_keeps_nothing_and_borrows_nothing() {
         // Evaluated once, when the function is made.
         ("ok", "fn f(s: Str) -> i64 { let g = i64.add({ let n = Str.len(s); Str.drop(s); n }); g(1) + g(2) }".into()),
         ("ok", with("fn f(s: Str) -> i64 { let g = id((x: i64) -> i64, fn(x: i64) => x); Str.drop(s); g(1) }")),
-        // The limit of rules that see one declaration: `idt` gives back what it was given. Such a
-        // program is not built (E3003, `crates/cli/tests/mutants.rs`).
-        ("ok", with("fn f(s: Str) -> i64 { let g = idt((x: i64) -> i64, fn(x: i64) => x + Str.len(s)); Str.drop(s); g(1) }")),
+        // `idt` gives back what it was given: nobody says so, but the type of its result has a function in it.
+        ("E4107", with("fn f(s: Str) -> i64 { let g = idt((x: i64) -> i64, fn(x: i64) => x + Str.len(s)); Str.drop(s); g(1) }")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }
@@ -602,5 +601,143 @@ fn refinements_of_owned_types() {
         ("E4102", "fn f(b: Bool, v: Full) -> i64 { if b { free(v); 1 } else { 0 } }"),
     ];
     let cases = cases.map(|(c, s)| (c, format!("{t}{s}")));
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// What the tests of views use.
+const VIEWS: &str = r#"
+type Pair : Own { pair(a: Str, b: Str) }
+type Holds : Own { holds(x: Str) }
+type Held : Own { held(x: Str, u: Unit) }
+type Maybe(T: Own) : Own { none, some(value: T) }
+type List : Own { nil, cons(head: Str, tail: List) }
+type Part : Own { part(s: Str, from: i64, to: i64) where 0 <= from && from <= to && to <= Str.len(s) }
+fn first(ref p: Pair) -> ref Str { p.a }
+fn longer(ref a: Str, ref b: Str) -> ref Str { if Str.len(a) < Str.len(b) { b } else { a } }
+fn key(ref a: Str, ref by: Str) -> ref(a) Str { a }
+fn slice(ref s: Str, i: i64, j: i64) -> ref Part where 0 <= i, i <= j, j <= Str.len(s) { Part.part(s, i, j) }
+fn both(ref a: Str, ref b: Str) -> ref Pair { Pair.pair(a, b) }
+fn new(n: i64) -> Pair { Pair.pair(Str.from_i64(n), Str.from_i64(n + 1)) }
+fn free(p: Pair) -> Unit { let pair(a, b) = p; Str.drop(a); Str.drop(b) }
+fn length(ref s: Str) -> i64 { Str.len(s) }
+"#;
+
+fn views(cases: &[(&str, &str)]) {
+    let cases: Vec<(&str, String)> = cases.iter().map(|(c, s)| (*c, format!("{VIEWS}{s}"))).collect();
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_function_returns_a_part_of_what_it_borrows() {
+    views(&[
+        ("ok", "fn f(p: Pair) -> i64 { let x = first(p); let n = length(x); free(p); n }"),
+        ("ok", "fn f(p: Pair) -> i64 { let n = length(first(p)) + length(longer(p.a, p.b)); free(p); n }"),
+        ("ok", "fn f(ref p: Pair) -> ref Str { let x = first(p); let y = x; y }"),
+        ("ok", "fn f(ref p: Pair, b: Bool) -> ref Str { match p { pair(a, c) => if b { a } else { c } } }"),
+        ("ok", "fn f(ref m: Maybe(Str)) -> ref Str { match m { none => \"\", some(value) => value } }"),
+        ("ok", "fn f(ref l: List) -> ref Str { match l { nil => \"\", cons(head, tail) => match tail { nil => head, cons(h, t) => f(tail) } } }"),
+        ("ok", "fn f(ref l: List) -> ref Maybe(Str) { match l { nil => Maybe.none(), cons(head, tail) => Maybe.some(head) } }"),
+        ("ok", "fn f(ref l: List) -> ref List { match l { nil => l, cons(head, tail) => tail } }"),
+        ("ok", "fn f(ref v: vec.Vec(Pair), i: i64) -> ref Str where 0 <= i, i < vec.len(v) { v[i].b }"),
+        ("ok", "fn f(s: Str) -> i64 where 3 <= Str.len(s) { let p = slice(s, 1, 3); let n = p.to - p.from + length(p.s); Str.drop(s); n }"),
+        ("ok", "fn f(a: Str, b: Str) -> Str { let x = key(a, b); Str.drop(b); let n = length(x); Str.drop(a); Str.from_i64(n) }"),
+        ("ok", "proc f(ref v: vec.Vec(Str)) -> ref Str { let n = vec.len(v); loop (i: i64 = 0) -> Str where 0 <= i { if i < n { if length(v[i]) == 3 { break(v[i]) } else { continue(i + 1) } } else { break(\"\") } } }"),
+        ("ok", "rec { proc f(ref p: Pair, n: i64) -> ref Str { if n < 1 { p.a } else { g(p, n - 1) } } proc g(ref p: Pair, n: i64) -> ref Str { f(p, n) } }"),
+        // What it says is in the signature, also for the one who knows better.
+        ("E4100", "fn f(a: Str, b: Str) -> i64 { let x = longer(a, b); Str.drop(b); let n = length(x); Str.drop(a); n }"),
+        // A new value, or something that is not named, is none.
+        ("E4104", "fn f(ref p: Pair) -> ref Str { Str.from_i64(1) }"),
+        ("E4104", "fn f(ref p: Pair, b: Bool) -> ref Str { if b { p.a } else { Str.from_i64(1) } }"),
+        ("E4104", "fn f(ref p: Pair) -> ref Pair { new(1) }"),
+        ("E4104", "fn f(ref p: Pair) -> ref Pair { Pair.pair(p.a, Str.from_i64(1)) }"),
+        ("E2560", "fn f(ref a: Str, ref b: Str) -> ref(a) Str { b }"),
+        ("E2560", "fn f(ref a: Str, ref b: Str) -> ref(a) Str { longer(a, b) }"),
+        ("E2560", "fn f(ref a: Str, ref b: Str) -> ref(a) Str { both(a, b).a }"),
+        ("ok", "fn f(ref a: Str, ref b: Str) -> ref(a) Str { key(a, b) }"),
+        ("E2560", "fn f(ref a: Str, ref b: Str, c: Bool) -> ref(a) Str { if c { a } else { b } }"),
+        ("E2560", "proc f(ref a: Str, ref b: Str) -> ref(a) Str { loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(b) } } }"),
+    ]);
+}
+
+#[test]
+fn a_view_does_not_outlive_what_it_is_a_part_of() {
+    views(&[
+        ("E4100", "fn f(p: Pair) -> i64 { let x = first(p); free(p); length(x) }"),
+        ("E4100", "fn f(p: Pair) -> i64 { let x = p.b; free(p); length(x) }"),
+        ("E4100", "fn f(p: Pair) -> i64 { let x = p.b; let pair(a, b) = p; let n = length(x); Str.drop(a); Str.drop(b); n }"),
+        // Through other views.
+        ("E4100", "fn f(p: Pair) -> i64 { let h = Holds.holds(first(p)); let y = h.x; free(p); length(y) }"),
+        ("E4100", "fn f(p: Pair) -> i64 { let x = longer(first(p), \"abc\"); let y = x; free(p); length(y) }"),
+        ("E4100", "fn f(a: Str, b: Str) -> i64 { match both(a, b) { pair(x, y) => { Str.drop(b); let n = length(x); Str.drop(a); n } } }"),
+        ("E4100", "fn f(v: vec.Vec(Str), i: i64) -> vec.Vec(Str) where 0 <= i, i < vec.len(v) { let x = v[i]; let w = vec.push(v, Str.from_i64(1)); let n = length(x); w }"),
+        ("E4100", "fn f(p: Pair, q: Pair, b: Bool) -> i64 { let x = if b { p.a } else { q.a }; free(p); let n = length(x); free(q); n }"),
+        ("E4100", "proc f(p: Pair) -> i64 { let x = loop (i: i64 = 0) -> Str { if i < 3 { continue(i + 1) } else { break(p.a) } }; free(p); length(x) }"),
+        // In a function.
+        ("E4100", "fn f(p: Pair) -> i64 { let x = first(p); let g = fn(n: i64) => length(x) + n; free(p); g(1) }"),
+        ("ok", "fn f(p: Pair) -> i64 { let x = first(p); let g = fn(n: i64) => length(x) + n; let n = g(1); free(p); n }"),
+        // Out of the scope of the owner. When the owner is consumed the view is used too late, and when it is not, it is
+        // left; both checkers see one of the two first.
+        ("E4100", "fn f(ref p: Pair) -> ref Str { let q = new(1); let x = q.a; free(q); x }"),
+        ("E2560", "fn f(ref p: Pair) -> ref Str { let q = new(1); q.a }"),
+        ("E2560", "fn f(ref p: Pair, q: Pair) -> ref Str { q.a }"),
+        ("E4100", "fn f(n: i64) -> i64 { let x = { let p = new(n); let y = first(p); free(p); y }; length(x) }"),
+        ("E2560", "fn f(n: i64) -> i64 { let x = { let p = new(n); first(p) }; length(x) }"),
+        ("E2560", "fn f(n: i64) -> i64 { let x = match new(n) { pair(a, b) => { Str.drop(b); longer(a, a) } }; 0 }"),
+        ("E2560", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { break(p.a) }; length(x) }"),
+        ("E4100", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { let y = p.a; free(p); break(y) }; length(x) }"),
+        ("E4102", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); if i < n { free(p); continue(i + 1) } else { break(p.a) } }; length(x) }"),
+    ]);
+}
+
+#[test]
+fn a_view_does_not_move_or_alias() {
+    views(&[
+        // Given away, stored, sent.
+        ("E4103", "fn f(p: Pair) -> i64 { let x = first(p); Str.drop(x); free(p); 0 }"),
+        ("E4103", "fn f(ref p: Pair) -> Str { let x = first(p); x }"),
+        ("E4103", "fn f(ref p: Pair) -> Str { let h = Holds.holds(p.a); match h { holds(x) => x } }"),
+        ("E4103", "fn f(ref p: Pair) -> Unit { match Holds.holds(p.a) { holds(x) => Str.drop(x) } }"),
+        ("E4103", "proc f(p: Pair) -> i64 { let x = first(p); loop (s: Str = x) -> i64 { Str.drop(s); free(p); break(0) } }"),
+        ("E4103", "fn f(ref p: Pair, v: vec.Vec(Str)) -> vec.Vec(Str) { let x = p.a; vec.push(v, x) }"),
+        ("E4103", "fn f(p: Pair) -> i64 { let x = first(p); let g = fn(n: i64) => { Str.drop(x); n }; free(p); g(1) }"),
+        // Consumed while it is lent, in one call or in one view.
+        ("E4105", "fn two(ref a: Str, n: Unit) -> i64 { Str.len(a) } fn f(p: Pair) -> i64 { two(first(p), free(p)) }"),
+        ("E4105", "fn f(p: Pair) -> i64 { let y = Held.held(first(p), free(p)); 0 }"),
+        ("E4105", "fn f(p: Pair) -> i64 { match Held.held(first(p), free(p)) { held(x, u) => length(x) } }"),
+        ("E4105", "fn f(p: Pair) -> i64 { length(Held.held(first(p), free(p)).x) }"),
+        ("E4100", "fn two(n: Unit, ref a: Str) -> i64 { Str.len(a) } fn f(p: Pair) -> i64 { two(free(p), first(p)) }"),
+        // A new value among parts would be lost.
+        ("E4104", "fn f(p: Pair) -> i64 { let x = Pair.pair(p.a, Str.from_i64(1)); free(p); 0 }"),
+        ("E4104", "fn f(p: Pair, b: Bool) -> i64 { let x = if b { p.a } else { Str.from_i64(1) }; free(p); 0 }"),
+        ("E4104", "proc f(p: Pair) -> i64 { let x = loop (i: i64 = 0) -> Str { if i < 3 { break(p.a) } else { break(Str.from_i64(1)) } }; free(p); 0 }"),
+        // So would the block of a list.
+        ("E2560", "fn f(p: Pair) -> i64 { let x = List.cons(p.a, List.nil); free(p); 0 }"),
+        ("E2560", "fn f(ref p: Pair, ref l: List) -> ref List { List.cons(p.a, l) }"),
+        // For a thread nobody knows how long.
+        ("E2538", "proc g(ref s: Str) -> Unit { let n = Str.len(s); Unit.unit } proc f(p: Pair) -> i64 { let x = first(p); spawn g(x); free(p); 0 }"),
+        ("ok", "proc g(ref s: Str) -> i64 { Str.len(s) } proc f(p: Pair) -> i64 { let x = first(p); par let a = g(x), b = g(x); free(p); a + b }"),
+        ("E4105", "proc g(ref s: Str) -> i64 { Str.len(s) } proc h(p: Pair) -> i64 { free(p); 0 } proc f(p: Pair) -> i64 { let x = first(p); par let a = g(x), b = h(p); a + b }"),
+    ]);
+}
+
+#[test]
+fn a_function_that_borrows_is_not_in_what_a_call_returns() {
+    let decls = "type Op { op(run: (n: i64) -> i64) } type Both(T: Type) { both(a: T, n: i64) }
+        fn same(ghost T: Type, x: T) -> T { x }
+        fn twice(f: (n: i64) -> i64) -> (n: i64) -> i64 { fn(n: i64) => f(f(n)) }
+        fn pack(f: (n: i64) -> i64) -> Op { Op.op(f) }
+        fn pair(ghost T: Type, x: T) -> Both(T) { Both.both(x, 1) }
+        fn call(f: (n: i64) -> i64) -> i64 { f(1) }";
+    let cases = [
+        ("ok", "fn f(ref s: Str) -> i64 { call(fn(n: i64) => n + Str.len(s)) }"),
+        ("ok", "fn f(m: i64) -> i64 { let g = twice(fn(n: i64) => n + m); 0 }"),
+        ("E4107", "fn f(ref s: Str) -> i64 { let g = twice(fn(n: i64) => n + Str.len(s)); 0 }"),
+        ("E4107", "fn f(ref s: Str) -> i64 { let h = fn(n: i64) => n + Str.len(s); let g = twice(h); 0 }"),
+        ("E4107", "fn f(s: Str) -> i64 { let g = same((n: i64) -> i64, fn(n: i64) => n + Str.len(s)); Str.drop(s); g(1) }"),
+        ("E4107", "fn f(ref s: Str) -> i64 { let g = pack(fn(n: i64) => n + Str.len(s)); 0 }"),
+        ("E4107", "fn f(ref s: Str) -> i64 { let g = pair((n: i64) -> i64, fn(n: i64) => n + Str.len(s)); 0 }"),
+        ("ok", "fn f(ref s: Str) -> i64 { let n = Str.len(s); let g = pack(fn(m: i64) => n + m); 0 }"),
+    ];
+    let cases: Vec<(&str, String)> = cases.iter().map(|(c, s)| (*c, format!("{decls} {s}"))).collect();
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }

@@ -17,7 +17,7 @@ linear or not.
 |---|---|
 | `vec.new(T)`, `vec.with_capacity(T, n)` | An empty vector. `new` allocates nothing. |
 | `vec.len(T, v)` | The number of elements. |
-| `vec.at(T, v, i, ..)` | Element `i`, as a place ([`LANGUAGE.md`](LANGUAGE.md) 7.3). |
+| `vec.at(T, v, i, ..)` | Element `i`, where it is: a view, a part of `v` ([`LANGUAGE.md`](LANGUAGE.md) 7.5). |
 | `vec.push(T, v, x)` | Appends. The memory doubles when it is full. |
 | `vec.pop(T, v, some)` | The vector without its last element, and that element. |
 | `vec.swap(T, v, i, x, ..)` | Puts `x` at `i` and gives back what was there. |
@@ -111,6 +111,7 @@ table in `std/table.vow`:
 |---|---|
 | `map.new(V)`, `map.len(V, m)` | An empty map, which has no memory yet; the number of keys. |
 | `map.has(V, m, k)`, `map.get(V, m, k, other)` | Whether `k` is there; its value, for a `V` that may be copied. |
+| `map.at(V, m, k)` | `none`, or `some(value)` with the value where it is: a view, a part of `m` ([`LANGUAGE.md`](LANGUAGE.md) 7.5). |
 | `map.look(V, A, m, k, other, f)` | `f` of the value, which is lent to it, or `other`. |
 | `map.find(V, m, k)` | `absent`, or `at(i, lo, khi, vhi, same)`: the position of the key. `vec.at(V, m.values, i, lo, vhi)` is then the value, as a place ([`LANGUAGE.md`](LANGUAGE.md) 7.3), and `same` proves that key number `i` equals `k`. |
 | `map.set(V, m, k, v)`, `map.update(V, m, k, start, f)` | For a `V` that may be copied: sets the value; replaces it by `f` of it, or by `f(start)`. The key is copied when it is new. |

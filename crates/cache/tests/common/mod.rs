@@ -237,6 +237,7 @@ pub fn probes(env: &Env, names: &[Name]) -> Vec<Decl> {
                 export: false,
                 decreases: None,
                 span: at(0),
+                lends: None,
             }));
         }
     }

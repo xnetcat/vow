@@ -17,9 +17,9 @@ builtin fn vec.with_capacity(ghost T: Own, n: i64) -> vec.Vec(T);
 
 builtin fn vec.len(ghost T: Own, ref v: vec.Vec(T)) -> i64;
 
-// Element `i`, where it is: a place. At run time it can be a `ref` argument or be matched
-// on, and it can be read as a value when a `T` may be copied.
-builtin fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> T where 0 <= i, i < vec.len(v);
+// Element `i`, where it is: a part of `v`. At run time it can be named with `let`, be a `ref`
+// argument or be matched on, and it can be read as a value when a `T` may be copied.
+builtin fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> ref T where 0 <= i, i < vec.len(v);
 
 // Appends `x`. The memory doubles when it is full, so a push takes constant time on average.
 builtin fn vec.push(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T);
@@ -372,6 +372,28 @@ fn vec.fold(
   ghost T: Own, ghost A: Own, ref v: vec.Vec(T), start: A, f: (acc: A, ref x: T) -> A
 ) -> A {
   vec.fold_from(v, 0, start, f)
+}
+
+// ----- Parts -----
+
+// Elements `from` to `to` of `whole`, where they are. A part is a view: it holds the vector and
+// copies nothing.
+type vec.Part(T: Own) : Own {
+  part(whole: vec.Vec(T), from: i64, to: i64) where 0 <= from && from <= to && to <= vec.len(whole),
+}
+
+fn vec.part(ghost T: Own, ref v: vec.Vec(T), from: i64, to: i64) -> ref vec.Part(T)
+  where 0 <= from, from <= to, to <= vec.len(v) {
+  vec.Part.part(v, from, to)
+}
+
+fn vec.whole(ghost T: Own, ref v: vec.Vec(T)) -> ref vec.Part(T) { vec.Part.part(v, 0, vec.len(v)) }
+
+fn vec.part_len(ghost T: Own, ref p: vec.Part(T)) -> i64 { p.to - p.from }
+
+// Element `i` of the part.
+fn vec.part_at(ghost T: Own, ref p: vec.Part(T), i: i64) -> ref T where 0 <= i, i < p.to - p.from {
+  match p { part(v, from, to) => v[from + i] }
 }
 
 // ----- What `derive` calls (LANGUAGE.md 5.8) -----

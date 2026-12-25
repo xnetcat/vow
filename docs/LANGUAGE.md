@@ -90,14 +90,15 @@ type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
 derive       := "derive" "(" IDENT,+ ")"
 ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
-              | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
+fn_decl      := "export"? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
+              | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? block
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
 need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
-builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
+builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" lent? expr)? where? ";"
+lent         := "ref" ("(" IDENT,+ ")")?                 the result is a part of these parameters, 7.5
               | "builtin" "type" path params? ":" sort ";"
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
@@ -1514,8 +1515,8 @@ positions are ignored. Evaluation order is left to right.
 3. After a variable is consumed it may not be used again, neither consumed nor borrowed.
 4. In one call, a variable passed as a `ref` argument may not be consumed anywhere in the other
    arguments of that call.
-5. A borrowed variable can only be borrowed again or matched on. It is never consumed, so it
-   cannot be returned, stored in a constructor or bound by `let`.
+5. A borrowed variable can only be borrowed again, matched on or named by a `let`. It is never
+   consumed, so it cannot be returned or stored, except where a view is wanted (7.5).
 6. Matching on a linear variable consumes it and binds its linear fields as linear binders.
    Matching on a borrowed variable binds its linear fields as borrowed binders.
 7. All arms of a `match` must consume the same set of linear variables from outside the match.
@@ -1538,11 +1539,13 @@ positions are ignored. Evaluation order is left to right.
    As with `ref` arguments, a branch of a `par let` may borrow in this way what no other branch
    consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
 
-   These rules see one declaration. The function that is called might itself keep the one it is
-   given, in a `fun.Proc` or for a thread that it starts, or give it back: `fn same(ghost T: Type, x: T) -> T { x }`
-   with a lambda that borrows. `vow check` accepts such a call. When a program is built or run every
-   function argument is known by its lambda (5.5), and there one that borrows and is kept is
-   `E2521`, and one that is given back is `E3003`. A function cannot be kept in any other way (`E3003`, `E3004`).
+   A call that is given a function that borrows may not give it back. So the type of its result, as it is at this call,
+   may have no function in it that exists at run time, neither as itself, nor in a field, nor in an argument of a type: `same(f)` with
+   `fn same(ghost T: Type, x: T) -> T { x }` and such an `f` is `E2509`.
+
+   The function that is called might still keep the one it is given, in a `fun.Proc` or for a thread that it starts. `vow check`
+   accepts such a call. When a program is built or run every function argument is known by its lambda (5.5), and there one that
+   borrows and is kept is `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
 
    A call whose result is a function takes no linear or borrowed argument either: the result might
    keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
@@ -1600,7 +1603,7 @@ A *place* names a part of a value that something else owns:
 
 ```text
 P ::= x                      a variable
-    | vec.at(T, P, i, lo, hi) a projection
+    | f(.. P ..)             a call of a function that returns a part of an argument (7.5), such as vec.at
     | P.f                    a field (6.4)
 ```
 
@@ -1611,13 +1614,9 @@ P ::= x                      a variable
 - A `match` on a place other than an owned variable borrows it: the arms see the linear fields as
   `ref` variables, and nothing is consumed. A `match` on an owned variable takes it apart.
 - A projection or a field whose type may be copied can be read anywhere, as a value. One of
-  linear type can stand only where a place is asked for (`E2050`): it cannot be bound with `let`,
-  returned, stored in a constructor or passed to a parameter that owns.
+  linear type can stand only where a view is asked for (`E2050`, `E2505`): it cannot be passed to a
+  parameter that owns, or be the result of a function that gives something new.
 - In a type or a proof there are no such limits: there `vec.at` is an ordinary function.
-
-The functions that make places are fixed (`PROJECTIONS` in `crates/core/src/builtins.rs`): builtins
-of the library whose result is stored inside their one `ref` argument. At run time such a function
-is always called with all its arguments (`E2051`).
 
 The **root** of a place is its variable.
 
@@ -1641,8 +1640,7 @@ proc bad(x: P) -> i64 {
 proc main() -> i64 { 0 }
 ```
 
-**Why it is sound.** A reference is never a value of the program: it cannot be stored or returned,
-so it lives as long as the call or the arm it was made for. While a call runs, its root has not
+**Why it is sound.** A reference lives as long as the call or the arm it was made for, or is a view with a name (7.5). While a call runs, its root has not
 been consumed, by rule 1 (consuming is the only way to free or to change a linear value), and the
 callee cannot consume it either. In an arm the parts are used only while their owner is intact, by
 rule 2. The rule is checked for each path on its own, and `crates/linear/tests/random.rs` compares
@@ -1676,6 +1674,64 @@ spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.m
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
 `let` with a mark. The marks mean nothing to reduction or equality; a branch of a `par let` is checked
 without the results of the branches before it.
+
+### 7.5 Views
+
+A function may return a part of what it borrows. The arrow says so, and callers know from it what stays borrowed:
+
+```vow
+import "std/vec.vow";
+type Pair : Own { pair(a: Str, b: Str) }
+
+fn longer(ref p: Pair) -> ref Str { if Str.len(p.a) < Str.len(p.b) { p.b } else { p.a } }
+
+// The result is a part of `names`, not of `other`.
+fn at_or(ref names: vec.Vec(Str), i: i64, ref other: Str) -> ref(names) Str {
+  if 0 <= i && i < vec.len(names) { names[i] } else { "" }
+}
+
+proc main() -> i64 {
+  let p = Pair.pair(Str.clone("one"), Str.clone("three"));
+  let x = longer(p); // `x` names the text in `p`; nothing is copied
+  let n = Str.len(x);
+  let pair(a, b) = p; // `p` is taken apart, so `x` may not be used after this
+  Str.drop(a);
+  Str.drop(b);
+  n
+}
+```
+
+The rule, in full:
+
+1. The result of a function `-> ref(a, b) T` is a *view*: a part of what `a` and `b` borrow. `-> ref T` names all `ref` parameters.
+2. A view is a variable, a field of a view, a call of a function `-> ref T` or a string literal; a constructor, all of whose fields of
+   linear type are views; and a block, an `if`, a `match` or a loop whose ends are all views.
+3. Its *anchors* are the variables that it is a part of: for a variable the variable itself, or its anchors if it is a view with a
+   name; for a call the anchors of the arguments that the arrow names; for the other forms those of all their parts.
+4. `let x = view` gives a view a name. `x` is borrowed, and it may not be used after one of its anchors was consumed (`E2510`).
+5. The body of a function `-> ref(a, b) T` is a view with no other anchors than `a` and `b` (`E2553`). The same holds for every block:
+   no anchor is a variable of the block itself (`E2503`, `E2553`).
+6. A view stands as a `ref` argument, as what a `match` looks at, as the value of a `let`, as a part of another view and as the result
+   of a function `-> ref T`, and nowhere else (`E2505`, `E2050`).
+
+What this leaves out, and why:
+
+- A view is not a new kind of type. A `T` whose values may be copied needs no view, since the function gives the value (`E2551`).
+- `vec.Part(T)` and `text.Part` are views of a run of elements or bytes, made with a constructor (2): a vector and two bounds, proved to be
+  inside of it. A type of your own works the same way, as long as none of its values has a value of the same type inside. Those
+  are blocks on the heap, which nobody would free (`E2552`).
+- A new value inside a view would have no owner: `if b { p.a } else { Str.from_i64(1) }` is `E2506`.
+- A view cannot be changed. To change a part, take it out, change it and put it back (`vec.replace`, `x with { f = e }`).
+- A function `-> ref T` is called by its name and with all its arguments (`E2051`); a function type has no such arrow.
+  A branch of a `par let` borrows views and gives none (`E2050`), and a thread borrows nothing (`E2533`).
+- In types and proofs the arrow means nothing: `longer(p)` is the text.
+
+**Why it is sound.** By induction on the form, what a view shows is stored in its anchors, is static data, or is held in registers that
+show such parts: constructors of types without themselves inside allocate nothing. An anchor that is owned is consumed at
+most once, and no use of the view comes after that (4). An anchor that is a `ref` parameter is owned by a caller, who keeps it
+as long as the call and, by the signature, as long as its result (3). No anchor leaves its scope (5). A view is never
+consumed (6), so nothing is freed twice. `crates/linear/tests/random.rs` compares the checker with a reference that
+enumerates paths, on 60,000 random terms; the second checker has the rule in `crates/recheck/src/own.rs`, as sets of anchors for each variable.
 
 ## 8. Proofs
 
@@ -2425,7 +2481,7 @@ code is missing here):
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
 | `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
-| `E2050` | A part of a value (a projection or a field) of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2050` | A part of a value (a field, or the result of a function `-> ref T`) of linear type where a value of its own is needed (7.5) |
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
@@ -2447,8 +2503,8 @@ code is missing here):
 | `E2502` | A linear variable is consumed a second time |
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
-| `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
+| `E2505` | A borrowed (`ref`) variable or a view is returned, stored or otherwise consumed |
+| `E2506` | What is borrowed, such as a `ref` argument or the result of a function `-> ref T`, is a new value and not a view |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not (7.2, rule 9) |
@@ -2463,6 +2519,11 @@ code is missing here):
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
 | `E2540` | A member of a `rec` group that is not a proc |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
+| `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
+| `E2551` | `-> ref T` where a `T` may be copied |
+| `E2552` | A view put together with a constructor whose values may be in blocks of the heap |
+| `E2553` | A view goes where something that it is a part of is not known or not there any more |
+| `E2560` | The second checker: a view that is `E2552` or `E2553` |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
 | `E2602` | A term whose type is not definitionally equal to the expected type |

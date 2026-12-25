@@ -164,7 +164,9 @@ fn ref_only_on_linear_parameters() {
     ok(&mut env, proc_("pr", vec![rp("s", x("Str"))], x("Unit"), ap(x("io.print_str"), vec![x("s")])));
     rejects(&mut env, func("r1", vec![rp("n", x("i64"))], x("i64"), x("n")), "E2029");
     rejects(&mut env, func("r2", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", ty(0), unit()), unit())), "E2029");
-    rejects(&mut env, func("r3", vec![p("s", x("Str"))], x("Str"), let_m(Mult::Ref, "t", x("s"), x("t"))), "E2029");
+    // On a `let` the mark follows from the value: here the owned `s` moves to `t`.
+    let f = fn_of(ok(&mut env, func("r3", vec![p("s", x("Str"))], x("Str"), let_m(Mult::Ref, "t", x("s"), x("t")))));
+    assert!(matches!(&*f.body, Term::Let { mult: Mult::Linear, .. }));
     rejects(&mut env, func("r4", vec![gp("g", pi_m(Mult::Ref, "s", ty(0), x("i64")))], x("Unit"), unit()), "E2029");
     // A function type and a lambda may have a `ref` parameter of linear type.
     ok(&mut env, func("r2l", vec![], x("Unit"), glet("g", lam_m(Mult::Ref, "s", x("Str"), unit()), unit())));
@@ -781,6 +783,13 @@ fn hash_covers_new_fields() {
     let h1 = decl_hash(&Decl::Fn(e.clone()), &|_| None);
     e.export = true;
     assert_ne!(h1, decl_hash(&Decl::Fn(e), &|_| None));
+    // So is what the result is a part of.
+    let lends = |of: Option<Vec<u32>>| {
+        let f = fn_of(func("s", vec![rp("a", x("Str")), rp("b", x("Str"))], x("Str"), str_("a")));
+        decl_hash(&Decl::Fn(vow_core::FnDecl { lends: of, ..f }), &|_| None)
+    };
+    let all = [lends(None), lends(Some(vec![0])), lends(Some(vec![1])), lends(Some(vec![0, 1]))];
+    assert!((0..4).all(|i| (0..i).all(|j| all[i] != all[j])), "{all:?}");
     assert_ne!(decl_hash(&data_own("D", vec![], vec![]), &|_| None), decl_hash(&data("D", vec![], 0, vec![]), &|_| None));
     // `assume_decl` refuses a match whose arms lack their multiplicities.
     let mut env2 = linear_prelude();

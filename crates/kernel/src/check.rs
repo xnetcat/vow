@@ -19,7 +19,7 @@ use crate::place::{bind_before, bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
 use crate::rest::Named;
-use crate::returned::Given;
+use crate::returned::{borrows_around, Given};
 use crate::search::{Induction, Left};
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
@@ -64,6 +64,29 @@ pub(crate) enum Pos {
     /// place may stand here (docs/LANGUAGE.md 7.3).
     Place,
     Other,
+    /// The value of a `let` outside and in a `Stmt` position. A view may stand here (7.5), and makes the
+    /// variable a borrowed one.
+    Let,
+    LetStmt,
+    /// `Stmt` in the body of a proc with a result `-> ref T`, where a view has to stand.
+    LendStmt,
+}
+
+impl Pos {
+    /// Whether a proc may be called here.
+    pub(crate) fn runs(self) -> bool {
+        matches!(self, Pos::Stmt | Pos::LetStmt | Pos::LendStmt)
+    }
+
+    /// Whether what stands here may belong to something else.
+    pub(crate) fn lends(self) -> bool {
+        matches!(self, Pos::Place | Pos::Let | Pos::LetStmt | Pos::LendStmt)
+    }
+
+    /// Whether it has to.
+    pub(crate) fn wants_place(self) -> bool {
+        matches!(self, Pos::Place | Pos::LendStmt)
+    }
 }
 
 /// The largest universe level (LANGUAGE.md 3.8).
@@ -95,6 +118,8 @@ pub(crate) struct LoopFrame {
     names: Vec<Name>,
     /// The type of the loop.
     pub(crate) ret: V,
+    /// The position of the value of a `break`.
+    ends: Pos,
 }
 
 impl LoopFrame {
@@ -124,6 +149,8 @@ pub(crate) struct Ctx {
     pub lets: Vec<bool>,
     /// The functions among the variables that were read from a field, ascending (returned.rs).
     pub functions: Vec<usize>,
+    /// The functions among the variables of a `let` that borrow what is around them, ascending (returned.rs).
+    pub borrowing: Vec<usize>,
 }
 
 impl Ctx {
@@ -155,6 +182,9 @@ impl Ctx {
         while self.functions.last().is_some_and(|l| *l >= self.depth()) {
             self.functions.pop();
         }
+        while self.borrowing.last().is_some_and(|l| *l >= self.depth()) {
+            self.borrowing.pop();
+        }
     }
 
     /// Takes the innermost `n` variables out.
@@ -167,6 +197,7 @@ impl Ctx {
             mults: self.mults.split_off(at),
             lets: self.lets.split_off(at),
             functions: self.functions.split_off(self.functions.partition_point(|l| *l < at)),
+            borrowing: self.borrowing.split_off(self.borrowing.partition_point(|l| *l < at)),
         }
     }
 
@@ -178,6 +209,7 @@ impl Ctx {
         self.mults.append(&mut other.mults);
         self.lets.append(&mut other.lets);
         self.functions.append(&mut other.functions);
+        self.borrowing.append(&mut other.borrowing);
     }
 }
 
@@ -873,7 +905,7 @@ impl<'g> Checker<'g> {
                     if !self.in_proc {
                         return self.err(E_PROC_IN_FN, *span, format!("proc `{name}` used in the body of a fn"));
                     }
-                    if self.lam_depth > 0 || pos != Pos::Stmt || args.len() != arity {
+                    if self.lam_depth > 0 || !pos.runs() || args.len() != arity {
                         if args.is_empty() && arity > 0 {
                             let message = format!("`{name}` is a proc, and a `fn` is wanted here");
                             let hint = "hint: the library has operations that take a proc, such as `vec.drain` for `vec.free_all`; or declare it as a `fn`";
@@ -893,14 +925,18 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
+        // A constructor of views is one, too: its owned fields are lent.
+        let assembles = mode == Mode::Runtime && pos.lends() && self.constructs(head);
         let ready = if left_out(&args) > 0 || !given.is_empty() {
-            self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?
+            self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, (mode, assembles))?
         } else {
             Vec::new()
         };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
+        let mut view = false;
+        let mut borrowing: Vec<Span> = Vec::new();
         let mut owned: Vec<Given> = Vec::new();
         let whole = fty.clone();
         let mut vals: Vec<(V, Span)> = Vec::new();
@@ -915,7 +951,7 @@ impl<'g> Checker<'g> {
                             Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1, whole: t.span() });
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
-                    let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
+                    let apos = if *m == Mult::Ref || (assembles && *m == Mult::Linear) { Pos::Place } else { Pos::Other };
                     let checked = match ready.get(i) {
                         Some(e) => Ok(e.clone()),
                         None => self.check_arg(ctx, arg, dom, am, apos),
@@ -952,6 +988,12 @@ impl<'g> Checker<'g> {
                     if am == Mode::Runtime && matches!(m, Mult::Linear | Mult::Ref) {
                         owned.push(Given { index: i, mult: *m, ty: dom.clone(), span: arg.span() });
                     }
+                    if am == Mode::Runtime && borrows_around(ctx, &ae) {
+                        borrowing.push(arg.span());
+                    }
+                    if assembles && *m == Mult::Linear && self.view(ctx, &ae, dom) {
+                        view = true;
+                    }
                     if apos == Pos::Place && am == Mode::Runtime && !self.may_lend(ctx, &ae) && !self.is_linear(ctx, dom) {
                         lent.push(Lent { arg: i, name: pname.clone(), ty: self.quote(ctx, dom, arg.span())?, mult: Mult::Many });
                     }
@@ -973,6 +1015,12 @@ impl<'g> Checker<'g> {
                 }
             }
         }
+        if assembles && !view {
+            // An ordinary value, whose fields are not lent.
+            lent.clear();
+        } else if view {
+            passed.iter_mut().filter(|p| p.0 == Mult::Linear).for_each(|p| p.0 = Mult::Ref);
+        }
         let first = self.read_first(ctx, &passed, t.span())?;
         if !first.is_empty() {
             lent = first;
@@ -987,6 +1035,7 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
             self.no_function_keeps(ctx, head, nargs, &owned, &fty);
+            self.no_result_keeps(ctx, &borrowing, &fty);
             self.call_hides(ctx, &whole, &vals, t.span());
         }
         let fty = self.proc_call(ctx, t, head, nargs, fty, (mode, pos))?;
@@ -999,11 +1048,20 @@ impl<'g> Checker<'g> {
 
     /// The type and the value of a `let`, elaborated, the value of the type, and how the
     /// variable is bound.
-    fn let_value(&mut self, ctx: &mut Ctx, parts: (Mult, Option<&TermRef>, &TermRef, Span), mode: Mode, pos: Pos) -> R<Bound> {
+    fn let_value(&mut self, ctx: &mut Ctx, parts: (Mult, Option<&TermRef>, &TermRef, Span), run: Run, mode: Mode, pos: Pos) -> R<Bound> {
         let (mult, ty, val, span) = parts;
+        // The parser writes no `ref` here: it is of a term that was elaborated before.
+        let mult = if mult == Mult::Ref { Mult::Many } else { mult };
         let vmode = if mult == Mult::Ghost { Mode::Ghost } else { mode };
-        let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
-        let vpos = if mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        // What a call that runs beside others gives is a value of its own.
+        let vpos = match (mult != Mult::Ghost && (pos.runs() || pos == Pos::LoopTail), run) {
+            _ if mult == Mult::Ghost => Pos::Other,
+            (true, Run::Here) => Pos::LetStmt,
+            (true, _) => Pos::Stmt,
+            (false, Run::Here) => Pos::Let,
+            (false, _) => Pos::Other,
+        };
+        let lent = |me: &Self, ctx: &Ctx, val: &Term, ty: &V| vmode == Mode::Runtime && vpos.lends() && me.view(ctx, val, ty);
         match ty {
             Some(ty) => {
                 let (te, sort) = self.check_type(ctx, ty)?;
@@ -1015,12 +1073,15 @@ impl<'g> Checker<'g> {
                     self.show_false_fact(ctx, val, &tv, &ctx.env, &te);
                 }
                 self.note_written(ctx, val, &ctx.env, &te);
-                Ok(Bound { ty: te, tyv: tv, val: ve?, mult: m })
+                let ve = ve?;
+                let m = if m == Mult::Linear && lent(self, ctx, &ve, &tv) { Mult::Ref } else { m };
+                Ok(Bound { ty: te, tyv: tv, val: ve, mult: m })
             }
             None => {
                 let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
                 let m = match mult {
                     Mult::Ghost => Mult::Ghost,
+                    _ if self.is_linear(ctx, &tv) && lent(self, ctx, &ve, &tv) => Mult::Ref,
                     _ if self.is_linear(ctx, &tv) => Mult::Linear,
                     _ => Mult::Many,
                 };
@@ -1040,6 +1101,7 @@ impl<'g> Checker<'g> {
         ctx: &mut Ctx,
         beside: u32,
         parts: (Mult, Option<&TermRef>, &TermRef, Span),
+        run: Run,
         mode: Mode,
         pos: Pos,
     ) -> R<Bound> {
@@ -1050,7 +1112,7 @@ impl<'g> Checker<'g> {
         };
         let results = ctx.split_off(beside as usize);
         let before = self.diags.len();
-        let r = self.let_value(ctx, (mult, ty.as_ref(), &val, span), mode, pos);
+        let r = self.let_value(ctx, (mult, ty.as_ref(), &val, span), run, mode, pos);
         ctx.append(results);
         if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == E_AUTO_UNPROVED) {
             // Once, however many statements are around the place.
@@ -1067,14 +1129,11 @@ impl<'g> Checker<'g> {
     /// other `let`).
     fn let_beside(&mut self, ctx: &mut Ctx, t: &Term, beside: u32, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let Term::Let { mult, name, ty, val, body, span, run } = t else { return Err(()) };
-        if *mult == Mult::Ref {
-            return self.err(E_REF, *span, "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration");
-        }
         let proc_uses = self.proc_uses;
         let parts = (*mult, ty.as_ref(), val, *span);
         let bound = match beside {
-            0 => self.let_value(ctx, parts, mode, pos),
-            n => self.branch_value(ctx, n, parts, mode, pos),
+            0 => self.let_value(ctx, parts, *run, mode, pos),
+            n => self.branch_value(ctx, n, parts, Run::WithNext, mode, pos),
         };
         let bound = bound.or_else(|()| {
             let (ty, tyv, m) = self.type_or_hole(ctx, ty.as_ref(), *span)?;
@@ -1086,6 +1145,9 @@ impl<'g> Checker<'g> {
         // unfolds, so two calls are never definitionally equal.
         let opaque = self.mentions_proc(val) || has_loop(val) || self.proc_uses != proc_uses;
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
+        if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, &val) {
+            ctx.borrowing.push(ctx.depth());
+        }
         ctx.push(name.clone(), m, tv, vv, true);
         let r = match (run, goal) {
             (Run::WithNext, _) if matches!(**body, Term::Let { .. }) => self.let_beside(ctx, body, beside + 1, goal, mode, pos),
@@ -1168,7 +1230,7 @@ impl<'g> Checker<'g> {
         let t = &*t;
         let Term::Match { scrut, eq_name, motive, arms, borrow: lent, span, .. } = t else { return Err(()) };
         let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
-        let borrow = self.borrows(ctx, &se) || (*lent && self.lends_whole(ctx, scrut, (&se, &sty), mode)?);
+        let borrow = self.view(ctx, &se, &sty) || (*lent && self.lends_whole(ctx, scrut, (&se, &sty), mode)?);
         let first = match arms.as_slice() {
             [a] if &*a.ctor == WITH => {
                 let of = self.unrefined(&sty);
@@ -1293,7 +1355,7 @@ impl<'g> Checker<'g> {
         }
 
         let info = MatchInfo { data: dname, decl: ddecl, args: dargs, scrut_ty: &sty, scrut: &sv, eq_name, borrowed: borrow };
-        let apos = if matches!(pos, Pos::Stmt | Pos::LoopTail) { pos } else { Pos::Other };
+        let apos = if pos == Pos::LoopTail || pos.runs() || pos.lends() { pos } else { Pos::Other };
         // Arms already checked while finding the motive, by index in `arms`.
         let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
 
@@ -1490,13 +1552,18 @@ impl<'g> Checker<'g> {
     /// `loop (vars) -> R { body }` (section 6.6).
     fn loop_(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let Term::Loop { vars, ret, body, span } = t else { return Err(()) };
-        if !self.in_proc || mode != Mode::Runtime || pos != Pos::Stmt || self.lam_depth > 0 {
+        if !self.in_proc || mode != Mode::Runtime || !pos.runs() || self.lam_depth > 0 {
             return self.err(
                 E_LOOP_PLACEMENT,
                 *span,
                 "a loop may appear only in a proc body, at run time, as the value of a let or the tail of the body",
             );
         }
+        let ends = match pos {
+            Pos::LendStmt => Pos::Place,
+            Pos::LetStmt => Pos::Let,
+            _ => Pos::Other,
+        };
         // `R` is in the scope outside the loop, so it cannot mention the loop variables.
         let (re, _) = self.check_type(ctx, ret)?;
         let rv = self.eval(ctx, &re);
@@ -1532,13 +1599,14 @@ impl<'g> Checker<'g> {
             mults.push(m);
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
-        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone() };
+        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone(), ends };
         self.round_hides(ctx, &frame.outer_env, &frame.tys, &init_env[ctx.depth()..], *span);
         self.loops.push(Rc::new(frame));
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();
         let be = r?;
-        if let Some(t) = self.carrying(ctx, t, &be)? {
+        let lends = ends == Pos::Place || (ends.lends() && self.gives_view(ctx, &be, &rv, vars.len()));
+        if let Some(t) = self.carrying(ctx, t, &be, lends)? {
             return self.loop_(ctx, &t, mode, pos);
         }
         Ok((mk(Term::Loop { vars: out, ret: re, body: be, span: *span }), rv))
@@ -1585,7 +1653,7 @@ impl<'g> Checker<'g> {
                 Ok((bind_before(&out, &first, *span, &|args, _| mk(Term::Continue { args, span: *span })), ty))
             }
             Term::Break { value, span } => {
-                let ve = self.check(ctx, value, &ty, mode, Pos::Other)?;
+                let ve = self.check(ctx, value, &ty, mode, frame.ends)?;
                 Ok((mk(Term::Break { value: ve, span: *span }), ty))
             }
             _ => Err(()),

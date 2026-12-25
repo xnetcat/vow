@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use vow_core::builtins::*;
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, FnDecl, FnKind, Lends, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::computed::*;
@@ -135,7 +135,7 @@ impl<'s> Statements<'s> {
                 if !link || f.is_proc != (e.kind == FnKind::Proc) {
                     return Err("the kind of the declaration".into());
                 }
-                l.signature(f, &e.params, &e.ret, false)
+                l.signature(f, &e.params, (&e.ret, &e.lends), false)
             }),
             Decl::TypeConst(t) => look(&t.name, t.span, &|l, s| match &s.says {
                 Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => l.params(params, &t.params),
@@ -335,11 +335,18 @@ where
 
     /// `first` says that nobody calls the function, so that it gets the real operations of what it needs and has no
     /// parameters for them (5.10).
-    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], ret: &TermRef, first: bool) -> Said {
+    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], (ret, lends): (&TermRef, &Lends), first: bool) -> Said {
         let Some((own, services)) = params.split_at_checked(f.params.len()) else {
             return Err(format!("it has {} parameters and not {}", params.len(), f.params.len()));
         };
         self.params(&f.params, own)?;
+        let written = f.lends.as_ref().map(|names| {
+            let lent = |p: &read::Param| p.mult == Mult::Ref && (names.is_empty() || names.contains(&p.name));
+            (0..).zip(&f.params).filter(|(_, p)| lent(p)).map(|(i, _)| i).collect::<Vec<u32>>()
+        });
+        if written != *lends {
+            return Err("what its result is a part of".into());
+        }
         // The result does not depend on what is needed: it is compared in the scope that it is written in.
         let mut services = services.iter();
         let around = self.names.len();
@@ -466,7 +473,7 @@ where
             return if is_global(&f.ret, I64) && f.params.len() == w.params.len() { Ok(()) } else { Err("its result".into()) };
         }
         let started = w.export || s.name == "main" || (s.name.starts_with("test.") && w.params.is_empty());
-        self.signature(w, &f.params, &f.ret, started && w.is_proc)?;
+        self.signature(w, &f.params, (&f.ret, &f.lends), started && w.is_proc)?;
         match (&w.decreases, &f.decreases) {
             (None, None) => Ok(()),
             (Some(w), Some(c)) if self.same(w, c) => Ok(()),

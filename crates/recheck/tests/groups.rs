@@ -78,7 +78,7 @@ fn app(fun: TermRef, arg: TermRef) -> TermRef {
     Rc::new(Term::App { fun, arg, span: Span::NONE })
 }
 fn proc_of(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> FnDecl {
-    FnDecl { kind: FnKind::Proc, name: name.into(), params, ret, body, export: false, decreases: None, span: Span::NONE }
+    FnDecl { kind: FnKind::Proc, name: name.into(), params, ret, body, export: false, decreases: None, span: Span::NONE, lends: None }
 }
 
 const EVEN_ODD: &str = "rec {

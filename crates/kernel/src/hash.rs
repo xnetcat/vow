@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use vow_core::builtins::FORMS;
-use vow_core::{Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Decl, FnDecl, FnKind, Form, Lends, Link, Mult, Name, Param, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -205,11 +205,20 @@ fn put_params(b: &mut Out, ps: &[Param]) {
     }
 }
 
+fn put_lends(b: &mut Out, lends: &Lends) {
+    b.push(u8::from(lends.is_some()));
+    if let Some(of) = lends {
+        put_len(b, of.len());
+        of.iter().for_each(|i| put_len(b, *i as usize));
+    }
+}
+
 fn ser_fn(f: &FnDecl, b: &mut Out) {
     put_kind(b, f.kind);
     put_str(b, &f.name);
     put_params(b, &f.params);
     ser_term(&f.ret, b);
+    put_lends(b, &f.lends);
     ser_term(&f.body, b);
     b.push(u8::from(f.export));
     put_opt(b, f.decreases.as_deref());
@@ -251,6 +260,7 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
             put_str(b, &e.name);
             put_params(b, &e.params);
             ser_term(&e.ret, b);
+            put_lends(b, &e.lends);
             match &e.link {
                 Link::Builtin => b.push(0),
                 Link::Import { module, name } => {

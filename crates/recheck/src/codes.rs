@@ -53,6 +53,7 @@ pub const E_OWN_SHARED: &str = "E4105";
 pub const E_OWN_LOOP: &str = "E4106";
 pub const E_OWN_FUNCTION: &str = "E4107";
 pub const E_OWN_THREAD: &str = "E4108";
+pub const E_OWN_VIEW: &str = "E2560";
 /// Statements (statement.rs).
 pub const E_STATEMENT: &str = "E4109";
 pub const E_NO_STATEMENT: &str = "E4110";
@@ -110,6 +111,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_OWN_LOOP, "second ownership checker: a loop consumes a variable from outside of it"),
     (E_OWN_FUNCTION, "second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept"),
     (E_OWN_THREAD, "second ownership checker: a thread is given a borrow"),
+    (E_OWN_VIEW, "second ownership checker: a view leaves the scope of what it is a part of, is a part of what `-> ref` does not name, or needs a block of the heap"),
     (E_STATEMENT, "the statement of a declaration that was checked is not the one in the file"),
     (E_NO_STATEMENT, "a declaration that was checked is not in the file, or one in the file was not checked"),
 ];

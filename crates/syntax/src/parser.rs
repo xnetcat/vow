@@ -710,12 +710,57 @@ impl<'a> Parser<'a> {
 
     /// `("->" expr)?` after the parameters of a function. A proc without it gives a `Unit`; the
     /// parser is then at the empty place where the type is.
-    fn result(&mut self, kind: FnKind) -> P<Expr> {
+    fn result(&mut self, kind: FnKind) -> P<(Option<Lends>, Expr)> {
         if kind == FnKind::Proc && !self.at(&Tok::Arrow) {
-            return Ok(self.unit());
+            return Ok((None, self.unit()));
         }
         self.expect(Tok::Arrow, "`->`")?;
-        self.expr()
+        let lends = self.lends()?;
+        Ok((lends, self.expr()?))
+    }
+
+    /// The result of what cannot lend one.
+    fn owned_result(&mut self, kind: FnKind, what: &str) -> P<Expr> {
+        let (lends, ret) = self.result(kind)?;
+        if let Some(l) = lends {
+            let msg = format!("{what} cannot lend its result: expected a type, found keyword `ref`");
+            self.diags.push(
+                Diag::new(codes::LENDS, l.span, msg).note("hint: only a `fn` or a `proc` that Vow programs call has a result `-> ref T`"),
+            );
+        }
+        Ok(ret)
+    }
+
+    /// `("ref" ("(" IDENT ("," IDENT)* ")")?)?` before the type of a result. The parentheses are those of the
+    /// type when nothing follows them.
+    fn lends(&mut self) -> P<Option<Lends>> {
+        if !self.at(&Tok::Ref) {
+            return Ok(None);
+        }
+        let start = self.bump();
+        let mut n = 1;
+        while matches!((self.peek(n), self.peek(n + 1)), (Tok::Ident(_), Tok::Comma)) {
+            n += 2;
+        }
+        let named = self.at(&Tok::LParen)
+            && matches!((self.peek(n), self.peek(n + 1)), (Tok::Ident(_), Tok::RParen))
+            && match self.peek(n + 2) {
+                Tok::Ident(w) => w != WHERE && w != NEEDS,
+                Tok::LParen => true,
+                _ => false,
+            };
+        let mut of = Vec::new();
+        if named {
+            self.bump();
+            loop {
+                of.push(self.ident("a parameter")?);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+        }
+        Ok(Some(Lends { of, span: self.since(start) }))
     }
 
     fn unit(&self) -> Expr {
@@ -761,7 +806,7 @@ impl<'a> Parser<'a> {
     fn operation(&mut self, first: bool) -> P<Op> {
         let name = self.ident(if first { "an operation, such as `now() -> i64`" } else { "an operation or `}`" })?;
         let mut params = self.param_list(true, true, None)?;
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "an operation of a service")?;
         if self.at_word(WHERE) {
             self.bump();
             params.push(self.condition()?);
@@ -886,9 +931,9 @@ impl<'a> Parser<'a> {
         self.header =
             Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
         let main = kind == FnKind::Proc && !self.at(&Tok::Arrow) && name.name == "main";
-        let ret = match self.result(kind)? {
-            Expr { span, .. } if main => Expr { kind: ExprKind::Global(I64), span },
-            ret => ret,
+        let (lends, ret) = match self.result(kind)? {
+            (_, Expr { span, .. }) if main => (None, Expr { kind: ExprKind::Global(I64), span }),
+            result => result,
         };
         params.extend(self.conditions()?);
         if let Some(Header { kind: HeaderKind::Fn { params: n, .. }, .. }) = &mut self.header {
@@ -926,7 +971,7 @@ impl<'a> Parser<'a> {
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, span: self.since(start) })
+        Ok(Decl::Fn { kind, name, params, ret, lends, decreases, body, export, needs, span: self.since(start) })
     }
 
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.
@@ -946,7 +991,7 @@ impl<'a> Parser<'a> {
             name: name.name.clone(),
             kind: HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
         });
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "a function of the host")?;
         self.expect(
             Tok::Assign,
             if ret.span.start == ret.span.end { "`->`, or `=` and the host module and name" } else { "`=` and the host module and name" },
@@ -959,6 +1004,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             ret,
+            lends: None,
             link: Link::Import { module: Rc::from(module), name: Rc::from(item) },
             span: self.since(start),
         })
@@ -988,10 +1034,10 @@ impl<'a> Parser<'a> {
         let mut params = self.param_list(true, true, None)?;
         self.header =
             Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
-        let ret = self.result(kind)?;
+        let (lends, ret) = self.result(kind)?;
         params.extend(self.conditions()?);
         self.expect(Tok::Semi, "`;` (a builtin has no body)")?;
-        Ok(Decl::Extern { kind, name, params, ret, link: Link::Builtin, span: self.since(start) })
+        Ok(Decl::Extern { kind, name, params, ret, lends, link: Link::Builtin, span: self.since(start) })
     }
 
     fn axiom_decl(&mut self) -> P<Decl> {
@@ -1149,7 +1195,7 @@ impl<'a> Parser<'a> {
             // Only a lambda leaves out a type.
             return self.fail("`=>` and a body (in a type each parameter is written `x: T`)");
         }
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "a `proc` type")?;
         if self.at_word(WHERE) {
             self.bump();
             params.push(self.condition()?);

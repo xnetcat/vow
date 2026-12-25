@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vow_core::{DataDecl, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{DataDecl, Lends, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 /// A primitive operation of LANGUAGE.md 5.2, computed on literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +89,8 @@ pub(crate) struct Global {
     /// The closed type of the global.
     pub ty: TermRef,
     pub kind: Kind,
+    /// For a function `-> ref T`: the positions of the parameters that its result is a part of.
+    pub lends: Lends,
 }
 
 pub(crate) type Globals = HashMap<Name, Global, Fast>;

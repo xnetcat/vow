@@ -99,6 +99,9 @@ pub const PROC_WITHOUT_TYPE: &str = "E1016";
 /// In the range of ownership codes: a rule of `par let`, which only the source can show.
 pub const PAR_EARLIER_RESULT: &str = "E2531";
 
+/// In the range of the codes of views: `-> ref T` where nothing can be lent.
+pub const LENDS: &str = "E2550";
+
 /// A word in `derive (..)` that is not one of those of LANGUAGE.md 5.8, or one that comes twice.
 pub const DERIVE_WORD: &str = "E1040";
 /// A derived function needs a function that does not exist or that the file does not see.
@@ -214,4 +217,5 @@ pub const ALL: &[(&str, &str)] = &[
     (NO_BOUND, "`type T = ..` without a `where`"),
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
+    (LENDS, "`-> ref T` on what has no `ref` parameter, on an `export`, an `extern` or an operation of a service, or `ref(a)` with an `a` that is no `ref` parameter"),
 ];

@@ -435,6 +435,7 @@ impl Checker<'_> {
             export: false,
             decreases: None,
             span,
+            lends: None,
         })
     }
 }

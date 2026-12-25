@@ -121,6 +121,7 @@ impl Lowerer<'_> {
             export: false,
             decreases: None,
             span: e.span,
+            lends: None,
         };
         let mut open = Vec::new();
         let params = loop {

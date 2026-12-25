@@ -271,7 +271,7 @@ fn compare(found: &mut Found, path: &str, m: Mutant, env: &Env, second: &Recheck
     }
     *found.codes.entry((a.to_string(), b.to_string())).or_default() += 1;
     // The marks of `par let` and `spawn` are looked at with the types there.
-    let own = b == "ok" || b.starts_with("E41") || b == "E2538";
+    let own = b == "ok" || b.starts_with("E41") || b == "E2538" || b == "E2560";
     let wrong = |what: String| format!("{path}: `{}`, {}: {what}\n{}", m.decl.name(), m.operator, show(&elaborated));
     if (a == "ok") != (b == "ok") || !own {
         let why = |d: Option<&vow_core::Diag>| d.map_or("ok".to_string(), |d| format!("{} {} {}", d.code, d.message, d.notes.join("; ")));
@@ -331,8 +331,7 @@ fn both_checkers_and_the_heap_agree_on_changed_programs() {
     assert!(w.each != 0 || !w.of.is_empty() || sum(1) >= ENOUGH, "too few changes have the right types: {}", sum(1));
 }
 
-/// Rule 9 sees one declaration, so `check` accepts a call that gives back the function it was given, with
-/// what that borrows. No program does it: a call returns no function when it runs.
+/// The call says that its result is a function, and what that borrows is known here only.
 #[test]
 fn a_function_that_borrows_does_not_come_back_from_a_call() {
     let src = "fn idt(ghost T: Type, x: T) -> T { x }\n\
@@ -340,11 +339,8 @@ fn a_function_that_borrows_does_not_come_back_from_a_call() {
                proc main() -> i64 { f(\"text\") }\n";
     let loaded = load("kept.vow", Some(src.into()), FIRST_USER_FILE).expect("loads");
     let mut env = Env::new();
-    for (_, d) in parse_loaded(&loaded).decls {
-        env.check_decl(&d).unwrap_or_else(|e| panic!("{e:?}"));
-    }
-    let e = vow_lower::lower(&env).expect_err("it is not built");
-    assert_eq!(e[0].code, "E3003", "{e:?}");
+    let refused: Vec<_> = parse_loaded(&loaded).decls.iter().filter_map(|(_, d)| env.check_decl(d).err()).collect();
+    assert_eq!(refused[0][0].code, "E2509", "{refused:?}");
 }
 
 /// The comparison above believes the watch on the heap, so it has to see what goes wrong.

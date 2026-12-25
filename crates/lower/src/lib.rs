@@ -485,6 +485,8 @@ fn param_span(f: &FnDecl, p: &vow_core::Param) -> Span {
 /// One instantiated function: its context of parameters and its IR signature.
 struct Sig {
     body: TermRef,
+    /// Whether the result is a part of an argument, `-> ref T`.
+    lends: bool,
     span: Span,
     entries: Vec<Entry>,
     /// The IR type of each parameter of a declared function, `None` when it is erased or a
@@ -515,6 +517,8 @@ struct LoopCx {
     vars: Vec<(bool, Rt)>,
     /// The function's parameters that pass the captured variables along.
     captured: Vec<LocalId>,
+    /// Whether what a `break` gives is a part of something else.
+    lent: bool,
 }
 
 /// What lowering does with the subterm in one argument position. See the rule on effects
@@ -1171,9 +1175,7 @@ impl<'e> Lowerer<'e> {
                     None => self.consumes_linear(cx, head, k) || args.iter().any(|a| self.consumes_linear(cx, a, k)),
                 }
             }
-            Term::Let { mult, val, body, .. } => {
-                (*mult != Mult::Ghost && self.consumes_linear(cx, val, k)) || self.consumes_linear(cx, body, k + 1)
-            }
+            Term::Let { mult, val, body, .. } => self.value_consumes(cx, *mult, val, k) || self.consumes_linear(cx, body, k + 1),
             Term::Match { scrut, eq_name, arms, borrow, .. } => {
                 (if *borrow { self.place_consumes(cx, scrut, k) } else { self.consumes_linear(cx, scrut, k) })
                     || arms.iter().any(|a| {
@@ -1186,19 +1188,44 @@ impl<'e> Lowerer<'e> {
         }
     }
 
+    /// The same for the value of a `let`, a field or an argument with the multiplicity `mult`.
+    fn value_consumes(&self, cx: &Cx, mult: Mult, t: &TermRef, k: u32) -> bool {
+        match mult {
+            Mult::Ghost => false,
+            Mult::Ref => self.place_consumes(cx, t, k),
+            Mult::Many | Mult::Linear => self.consumes_linear(cx, t, k),
+        }
+    }
+
     /// The same for a borrowed term: the place itself is not consumed, but evaluating an
     /// index in it may consume something.
     fn place_consumes(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
         match &**t {
             Term::Var { .. } => false,
-            Term::Match { scrut, borrow: true, .. } => self.place_consumes(cx, scrut, k),
+            Term::Match { scrut, eq_name, arms, borrow, .. } => {
+                self.value_consumes(cx, if *borrow { Mult::Ref } else { Mult::Many }, scrut, k)
+                    || arms.iter().any(|a| self.place_consumes(cx, &a.body, k + a.binders.len() as u32 + u32::from(eq_name.is_some())))
+            }
+            Term::Let { mult, val, body, .. } => self.value_consumes(cx, *mult, val, k) || self.place_consumes(cx, body, k + 1),
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                match &**head {
+                    Term::Global { name, .. } if matches!(self.env.decl(name), Some(Decl::Data(_))) => {
+                        let mults = self.param_mults(name).unwrap_or_default();
+                        let lent = |m: Mult| if m == Mult::Linear { Mult::Ref } else { m };
+                        args.iter().zip(mults).any(|(a, m)| self.value_consumes(cx, lent(m), a, k))
+                    }
+                    _ => self.consumes_linear(cx, t, k),
+                }
+            }
             _ => self.consumes_linear(cx, t, k),
         }
     }
 
     /// Whether `t` must be evaluated even when its value is not needed.
-    fn has_effect(&self, cx: &Cx, t: &TermRef) -> bool {
-        self.mentions_proc(t) || self.mentions_proc_value(cx, t) || self.consumes_linear(cx, t, 0)
+    fn has_effect(&self, cx: &Cx, t: &TermRef, lent: bool) -> bool {
+        let consumes = if lent { Self::place_consumes } else { Self::consumes_linear };
+        self.mentions_proc(t) || self.mentions_proc_value(cx, t) || consumes(self, cx, t, 0)
     }
 
     // ----- Normalisation in a context -----
@@ -1567,7 +1594,8 @@ impl<'e> Lowerer<'e> {
         let name = if shown.is_empty() { f.name.to_string() } else { format!("{}({})", f.name, shown.join(", ")) };
         let id = self.fns.reserve();
         let pos = passed(&params);
-        self.sigs.insert(id, Rc::new(Sig { body: f.body.clone(), span: f.span, entries, params, locals, ret, name }));
+        self.sigs
+            .insert(id, Rc::new(Sig { body: f.body.clone(), lends: f.lends.is_some(), span: f.span, entries, params, locals, ret, name }));
         self.func_by_key.insert(key, id);
         self.queue.push_back(id);
         Ok((id, pos))
@@ -1635,7 +1663,7 @@ impl<'e> Lowerer<'e> {
         let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
         let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.span, sig.name.clone());
         self.lowering = Some(id);
-        let body = self.lower(&mut cx, &sig.body, sig.ret)?;
+        let body = self.lower_as(&mut cx, &sig.body, sig.ret, sig.lends)?;
         let nparams = u32::try_from(sig.locals.len()).unwrap_or(u32::MAX);
         self.fns.define(id, Func { name: sig.name.clone(), params: nparams, locals: cx.locals, ret: ir(sig.ret), body });
         Ok(())
@@ -1650,10 +1678,10 @@ impl<'e> Lowerer<'e> {
         self.lower_as(cx, t, want, false)
     }
 
-    /// `lower`; when the value is only `lent` (it is a `ref` argument), the string literals
-    /// that it may be are static data.
+    /// `lower`; when the value is only `lent` (it is a view, docs/LANGUAGE.md 7.5), the string literals
+    /// that it may be are static data: nobody frees it.
     fn lower_as(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
-        if want.is_none() && !self.has_effect(cx, t) {
+        if want.is_none() && !self.has_effect(cx, t, lent) {
             return Ok(Expr::Unit);
         }
         let span = cx.span_or(t.span());
@@ -1675,8 +1703,8 @@ impl<'e> Lowerer<'e> {
             Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
             Term::Let { .. } => self.lower_let(cx, t, want, lent),
             Term::Match { .. } => self.lower_match(cx, t, want, lent),
-            Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want),
-            Term::Loop { .. } => self.lower_loop(cx, t, want),
+            Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want, lent),
+            Term::Loop { .. } => self.lower_loop(cx, t, want, lent),
             Term::Continue { args, .. } => {
                 let lp = cx.cur_loop.clone().ok_or_else(|| internal(span, "`continue` outside a loop"))?;
                 if args.len() != lp.vars.len() {
@@ -1689,10 +1717,8 @@ impl<'e> Lowerer<'e> {
                 })
             }
             Term::Break { value, .. } => {
-                if cx.cur_loop.is_none() {
-                    return Err(internal(span, "`break` outside a loop"));
-                }
-                self.lower(cx, value, want)
+                let lent = cx.cur_loop.as_ref().ok_or_else(|| internal(span, "`break` outside a loop"))?.lent;
+                self.lower_as(cx, value, want, lent)
             }
             Term::EqElim { ty, lhs, motive, base, .. } => {
                 let refl = mk(Term::Refl { ty: ty.clone(), val: lhs.clone(), span: Span::NONE });
@@ -1783,19 +1809,19 @@ impl<'e> Lowerer<'e> {
             return Ok(None);
         }
         let rt = self.classify(&nf, vspan, &format!("`{name}`"))?;
-        let lin = *mult == Mult::Linear;
-        if rt.is_none() && !self.has_effect(cx, val) {
-            cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, Slot::Erased) });
+        let lent = *mult == Mult::Ref;
+        if rt.is_none() && !self.has_effect(cx, val, lent) {
+            cx.entries.push(Entry::new(name, &ty, def, Slot::Erased).bound(*mult));
             return Ok(None);
         }
-        let v = self.lower(cx, val, rt)?;
+        let v = self.lower_as(cx, val, rt, lent)?;
         let local = cx.fresh(ir(rt));
         let slot = if rt.is_some() { Slot::Local(local) } else { Slot::Erased };
-        cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, slot) });
+        cx.entries.push(Entry::new(name, &ty, def, slot).bound(*mult));
         Ok(Some((local, v)))
     }
 
-    fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+    fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         let span = cx.span_or(t.span());
         let (head, args) = spine(t);
         let name = match &**head {
@@ -1893,9 +1919,12 @@ impl<'e> Lowerer<'e> {
                 let mut fields = Vec::new();
                 for (j, a) in args[np..].iter().enumerate() {
                     let pos = if inst.boxed[ci][j] {
+                        if lent {
+                            return Err(internal(span, format!("a view needs a block for a field of `{name}`")));
+                        }
                         ArgPos::Boxed(self.in_block(cx, &d, (ci, j), &type_args, tid, span)?)
                     } else {
-                        ArgPos::of(mults[j], inst.fields[ci][j])
+                        ArgPos::of(if lent && mults[j] == Mult::Linear { Mult::Ref } else { mults[j] }, inst.fields[ci][j])
                     };
                     fields.push((*a, pos));
                 }
@@ -2108,7 +2137,7 @@ impl<'e> Lowerer<'e> {
     /// A loop becomes a function whose parameters are the runtime loop variables and then
     /// the enclosing runtime variables that its body mentions; `continue` calls it in
     /// tail position and `break` returns.
-    fn lower_loop(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+    fn lower_loop(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         let Term::Loop { vars, ret, body, span } = &**t else { return Err(internal(t.span(), "not a loop")) };
         let span = cx.span_or(*span);
         let ret_rt = self.rt_of(&cx.entries, ret, span, "the result of this loop")?;
@@ -2127,7 +2156,7 @@ impl<'e> Lowerer<'e> {
         }
         // The initial values, in the scope outside the loop, left to right.
         let inits: Vec<(&TermRef, ArgPos)> = vars.iter().zip(&var_info).map(|(v, i)| (&v.init, loop_pos(*i))).collect();
-        self.with_args(cx, &inits, false, |l, cx, inits| l.loop_function(cx, vars, body, var_info, ret_rt, span, inits))
+        self.with_args(cx, &inits, false, |l, cx, inits| l.loop_function(cx, vars, (body, lent), var_info, ret_rt, span, inits))
     }
 
     /// The function of a loop whose variables have the representations `var_info`, and the
@@ -2137,7 +2166,7 @@ impl<'e> Lowerer<'e> {
         &mut self,
         cx: &mut Cx,
         vars: &[vow_core::LoopVar],
-        body: &TermRef,
+        (body, lent): (&TermRef, bool),
         var_info: Vec<(bool, Rt)>,
         ret_rt: Rt,
         span: Span,
@@ -2186,7 +2215,7 @@ impl<'e> Lowerer<'e> {
         }
         let nparams = u32::try_from(locals.len()).unwrap_or(u32::MAX);
         let mut inner = Cx::new(inner_entries, locals, span, name.clone());
-        inner.cur_loop = Some(Rc::new(LoopCx { func: id, vars: var_info, captured: captured_inner }));
+        inner.cur_loop = Some(Rc::new(LoopCx { func: id, vars: var_info, captured: captured_inner, lent }));
         let lowered = self.lower(&mut inner, body, ret_rt)?;
         self.fns.define(id, Func { name, params: nparams, locals: inner.locals, ret: ir(ret_rt), body: lowered });
         inits.extend(captured_outer.into_iter().map(Expr::Local));
@@ -2207,7 +2236,7 @@ impl<'e> Lowerer<'e> {
             _ => return Err(internal(span, "scrutinee type is not a data type")),
         };
         let st_args: Vec<TermRef> = st_args.into_iter().cloned().collect();
-        let s = self.lower(cx, scrut, srt)?;
+        let s = self.lower_as(cx, scrut, srt, *borrow)?;
         let find = |c: &str| arms.iter().find(|a| &*a.ctor == c).ok_or_else(|| internal(span, format!("no arm for `{c}`")));
         match srt {
             Some(Ty::Bool) => {

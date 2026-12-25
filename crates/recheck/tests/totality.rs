@@ -26,7 +26,17 @@ fn timed(rc: &mut Rechecker, d: &Decl, limit: Duration) -> Result<(), Vec<vow_co
 }
 
 fn fn_decl(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
-    Decl::Fn(FnDecl { kind: FnKind::Total, name: name.into(), params, ret, body, export: false, decreases: None, span: Span::NONE })
+    Decl::Fn(FnDecl {
+        kind: FnKind::Total,
+        name: name.into(),
+        params,
+        ret,
+        body,
+        export: false,
+        decreases: None,
+        span: Span::NONE,
+        lends: None,
+    })
 }
 
 fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> Vec<&'static str> {
@@ -291,6 +301,7 @@ fn random_terms_always_answer() {
             export: false,
             decreases: if r.below(5) == 0 { Some(random_term(&mut r, 2)) } else { None },
             span: Span::NONE,
+            lends: None,
         });
         n += 1;
         if timed(&mut rc, &d, Duration::from_secs(10)).is_ok() {

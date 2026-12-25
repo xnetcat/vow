@@ -110,6 +110,26 @@ fn the_library_says_what_was_checked() {
     });
 }
 
+/// Of which parameters the result is a part (LANGUAGE.md 7.5). A caller relies on it.
+#[test]
+fn what_a_result_is_a_part_of() {
+    pairs(&[
+        (
+            "fn f(ref a: Str, ref b: Str) -> ref(a) Str { a }",
+            &[
+                "fn f(ref a: Str, ref b: Str) -> Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(b) Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }",
+                "fn f(ref b: Str, ref a: Str) -> ref(a) Str { a }",
+            ],
+        ),
+        ("fn f(ref a: Str, n: i64, ref b: Str) -> ref(a, b) Str { a }", &["fn f(ref a: Str, n: i64, ref b: Str) -> ref(b) Str { a }"]),
+        ("proc f(ref a: Str, ref b: Str) -> ref Str { b }", &["proc f(ref a: Str, ref b: Str) -> ref(b) Str { b }"]),
+        ("fn f(ref a: Str) -> Str { Str.clone(a) }", &["fn f(ref a: Str) -> ref Str { Str.clone(a) }"]),
+    ]);
+}
+
 #[test]
 fn parameters_conditions_and_results() {
     pairs(&[

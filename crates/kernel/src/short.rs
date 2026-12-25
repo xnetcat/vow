@@ -54,6 +54,8 @@ struct Call<'a> {
     /// The values of the arguments after them, as far as they were checked.
     rest: Vec<V>,
     mode: Mode,
+    /// Whether it is a constructor whose owned fields may be views.
+    assembles: bool,
 }
 
 /// A parameter of a function type.
@@ -153,10 +155,10 @@ impl Checker<'_> {
         args: &[(&TermRef, Span)],
         goal: Option<&V>,
         given: Vec<(TermRef, V)>,
-        mode: Mode,
+        (mode, assembles): (Mode, bool),
     ) -> R<Vec<TermRef>> {
         let m = left_out(args);
-        let mut call = Call { head, ty: ty.clone(), args, found: vec![None; m], rest: Vec::new(), mode };
+        let mut call = Call { head, ty: ty.clone(), args, found: vec![None; m], rest: Vec::new(), mode, assembles };
         // Which are shown by the type of an argument, and what the whole call has as its type.
         let mut shown = vec![false; m];
         let mut t = ty.clone();
@@ -279,7 +281,7 @@ impl Checker<'_> {
             return self.err(E_NOT_FUNCTION, arg.span(), "applying a term that is not a function");
         };
         let am = if dom.mult == Mult::Ghost { Mode::Ghost } else { call.mode };
-        let pos = if dom.mult == Mult::Ref { Pos::Place } else { Pos::Other };
+        let pos = if dom.mult == Mult::Ref || (call.assembles && dom.mult == Mult::Linear) { Pos::Place } else { Pos::Other };
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
             let r = self.check_arg(ctx, arg, &dom.ty, am, pos);
             if r.is_err() {
@@ -290,7 +292,7 @@ impl Checker<'_> {
             let (ae, ty) = match given {
                 Some((ae, ty)) => {
                     // Nothing that a short form calls today takes what it is only lent.
-                    if pos != Pos::Place && am == Mode::Runtime && self.borrows(ctx, &ae) && self.is_linear(ctx, &ty) {
+                    if !pos.lends() && am == Mode::Runtime && self.borrows(ctx, &ae) && self.is_linear(ctx, &ty) {
                         let d = Diag::new(E_NOT_PLACE, arg.span(), "this still belongs to the value it is part of")
                             .note(format!("its type is linear: {}", self.show(ctx, &ty)));
                         self.diags.push(d);

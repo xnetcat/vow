@@ -3,7 +3,7 @@
 //! what has to change.
 
 use vow_core::builtins::UNIT_UNIT;
-use vow_core::{Decl, Diag, Name, Param, Span, Term};
+use vow_core::{Decl, Diag, Mult, Name, Param, Span, Term};
 
 use crate::check::Checker;
 use crate::codes::*;
@@ -77,14 +77,28 @@ impl Checker<'_> {
         if params.is_empty() || operator {
             return None;
         }
-        let mut scope = Vec::new();
+        let lends = match self.ev.g.get(name)?.decl.as_deref()? {
+            Decl::Fn(f) => f.lends.as_ref(),
+            Decl::Extern(e) => e.lends.as_ref(),
+            _ => None,
+        };
+        let refs = params.iter().filter(|p| p.mult == Mult::Ref).count();
+        let mut scope: Vec<String> = Vec::new();
         let params = params.into_iter().map(|p| {
             let text = format!("{}{}: {}", mult_prefix(p.mult), p.name, render_in(&p.ty, &mut scope));
             scope.push(p.name.to_string());
             text
         });
         let params = params.collect();
-        Some(Signature { name: name.to_string(), params, ret: ret.map(|r| render_in(r, &mut scope)) })
+        let lent = match lends {
+            Some(of) if of.len() == refs => "ref ".to_string(),
+            Some(of) => {
+                let names: Vec<&str> = of.iter().filter_map(|i| scope.get(*i as usize)).map(|n| &**n).collect();
+                format!("ref({}) ", names.join(", "))
+            }
+            _ => String::new(),
+        };
+        Some(Signature { name: name.to_string(), params, ret: ret.map(|r| format!("{lent}{}", render_in(r, &mut scope))) })
     }
 
     /// The name of the function `head` and the names of its parameters.

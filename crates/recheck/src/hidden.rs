@@ -148,6 +148,45 @@ fn may_be_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<vow_c
     }
 }
 
+/// Whether a value of the type `t` may have a function in it that is not ghost: `t` is a function type, or an argument
+/// of it or the type of a field has one. `open` are the data types that are looked into.
+fn has_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<vow_core::Name>) -> R<bool> {
+    if may_be_function(m, ctx, t, &mut Vec::new())? {
+        return Ok(true);
+    }
+    let (head, args) = spine(&m.whnf(ctx, t)?);
+    for a in &args {
+        if has_function(m, ctx, a, open)? {
+            return Ok(true);
+        }
+    }
+    let Term::Global { name, .. } = &*head else { return Ok(false) };
+    let Some(Kind::Data { decl, .. }) = m.g.get(&**name).map(|g| &g.kind) else { return Ok(false) };
+    if open.contains(name) {
+        return Ok(false);
+    }
+    open.push(name.clone());
+    for c in &decl.ctors {
+        let around = ctx.len();
+        let mut found = false;
+        for (i, f) in (0..).zip(&c.fields) {
+            let mut vals = Vec::with_capacity(args.len() + c.fields.len());
+            for a in &args {
+                vals.push(m.shift(a, i)?);
+            }
+            vals.extend((0..i).rev().map(var));
+            let ty = m.rebind(&f.ty, &vals, 0)?;
+            found = found || (f.mult != Mult::Ghost && has_function(m, ctx, &ty, open)?);
+            ctx.push(f.name.clone(), ty, f.mult);
+        }
+        ctx.pop(ctx.len() - around);
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `t`, a type that the generic code sees, hides a function in what is given. `held`: `t` is the result of a
 /// function that owns or borrows an argument.
 fn hides(m: &Machine, two: &mut Two, t: &TermRef, held: bool) -> R<bool> {
@@ -225,6 +264,13 @@ fn keeps(m: &Machine, ctx: &mut Ctx, t: &TermRef, held: bool) -> R<bool> {
 }
 
 impl<'a> Owner<'_, 'a> {
+    /// Whether the value of the call `t` may have a function in it.
+    pub(crate) fn result_has_function(&mut self, t: &TermRef) -> R<bool> {
+        let (mut ctx, m) = self.context()?;
+        let ty = type_of(m, &mut ctx, t)?;
+        has_function(m, &mut ctx, &ty, &mut Vec::new())
+    }
+
     /// Whether the type `ty`, in the scope as it is, may be that of a function.
     pub(crate) fn is_function_type(&mut self, ty: &TermRef) -> R<bool> {
         let (mut ctx, m) = self.context()?;

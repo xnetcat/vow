@@ -15,12 +15,10 @@
 //! the outer variables frozen and resumes after the loop from the state after the initial
 //! values. `continue` and `break` end a path.
 //!
-//! A `ref` argument and the scrutinee of a borrowing match are places: a variable, a
-//! projection of a place, or a field of a place (docs/LANGUAGE.md 7.3). A use of a
-//! place is a use of the variable at its root. A `ref` argument may also be a string literal,
-//! or a `match` that ends in literals only: static data, which nobody owns. A binder of a borrowing match that refers to
-//! a part of an owned variable remembers that variable, its owner: once the owner is
-//! consumed on a path, the binder cannot be used on it any more.
+//! A `ref` argument, the scrutinee of a borrowing match, the value of a `let` of a borrowed variable and the
+//! result of a function `-> ref T` are views (`lend.rs`, docs/LANGUAGE.md 7.5): they are parts of variables, their
+//! anchors, and a use of a view is a use of these. A binder that is a view remembers its anchors: once one of them
+//! is consumed on a path, the binder cannot be used on it any more.
 //!
 //! The walk uses an explicit work stack instead of recursion, so a term of any nesting
 //! depth is checked in constant native stack space.
@@ -31,14 +29,25 @@
 
 pub mod codes;
 mod holds;
+mod lend;
 mod par;
 
 use std::collections::HashSet;
 
 use codes::*;
 use holds::{For, Held, Lambda};
+use lend::{At, By, How, Lent};
 use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, F32S, I16S, I32S, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
 use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term, TermRef};
+
+/// What a value of a constructor is at run time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Built {
+    /// Its fields side by side.
+    InPlace,
+    /// It may be in a block of the heap: a value of its type may have another inside.
+    InBlocks,
+}
 
 /// The parameter multiplicities of the globals a declaration calls.
 pub trait Signatures {
@@ -58,10 +67,14 @@ pub trait Signatures {
         None
     }
 
-    /// Whether the result of `global` is a part of its `ref` argument: whether it is one of
-    /// the builtin functions named in `vow_core::builtins::PROJECTIONS`.
-    fn projection(&self, _global: &str) -> bool {
-        false
+    /// For a function `-> ref T`: the positions of the `ref` parameters that its result is a part of.
+    fn lends(&self, _global: &str) -> Option<Vec<u32>> {
+        None
+    }
+
+    /// For a constructor `D.c`: what a value of it is at run time.
+    fn built(&self, _global: &str) -> Option<Built> {
+        None
     }
 
     /// Whether `global` can run on its own (docs/THREADS.md): the kind of a `fn` or
@@ -162,8 +175,9 @@ struct Binder<'a> {
     depth: u32,
     /// Set after its first diagnostic; a quiet binder produces no more.
     quiet: bool,
-    /// For a `ref` binder that is a part of an owned variable: the level of that variable.
-    owner: Option<usize>,
+    /// For a `ref` binder: the levels of its anchors (`lend.rs`), such as the owned variable it is a part of. A
+    /// `ref` parameter is its own.
+    owners: Vec<usize>,
     /// For the name of a function value that borrows: what it borrows.
     held: Held,
 }
@@ -185,16 +199,18 @@ struct LoopCtx {
     /// The state after the initial values, which is also the state after the loop.
     snapshot: Vec<Status>,
     snap_reachable: bool,
+    /// How the value of a `break` is taken.
+    gives: How,
 }
 
 struct MatchRec<'a> {
     arms: &'a [Arm],
     scrut_ty: Option<&'a Term>,
     borrowed: bool,
-    /// The owned variable that a borrowed scrutinee is a part of.
-    owner: Option<usize>,
+    /// The anchors of a borrowed scrutinee.
+    owners: Vec<usize>,
     eq_name: Option<&'a Name>,
-    tail: bool,
+    how: How,
     /// The number of binders in scope outside the match.
     base: usize,
     snapshot: Vec<Status>,
@@ -206,12 +222,14 @@ struct MatchRec<'a> {
     noted: Option<usize>,
 }
 
-/// What a place that is not a variable is a part of.
+/// What a view that is not a variable or a block is made of.
 enum Step<'a> {
     /// A field of this place.
     Field(&'a Term),
-    /// A projection: its arguments, of which the `ref` one is a place.
-    Projection(Vec<(&'a Term, Mult)>),
+    /// The call of a function `-> ref T`, with all its arguments.
+    Call,
+    /// A constructor with all its fields, and how it takes them.
+    Ctor(Built, Vec<Mult>),
 }
 
 enum Task<'a> {
@@ -220,15 +238,13 @@ enum Task<'a> {
     Eval(&'a Term, bool),
     /// Evaluate a function value where it may borrow variables from outside.
     Function(&'a Term, For),
-    /// Evaluate a place that is borrowed: an argument for a `ref` parameter of a call, or
-    /// the scrutinee of a borrowing match, started at `seq`.
-    RefArg(&'a Term, u64),
-    /// Rule 4: the levels at the root of the places borrowed must be unconsumed now, and
-    /// with `functions` those that the function values among the arguments hold.
+    /// Walk a term that is borrowed, for the last of [`Checker::lent`].
+    View(&'a Term, At),
+    /// Rule 4: what the call that ends here borrows must be unconsumed now, and with `functions` what the
+    /// function values among the arguments hold. With `to` the result is a view, which stands there.
     CallEnd {
-        refs: Vec<(usize, Span)>,
-        seq0: u64,
         functions: bool,
+        to: Option<At>,
     },
     LetBind {
         mult: Mult,
@@ -254,8 +270,7 @@ enum Task<'a> {
         scrut_ty: Option<&'a Term>,
         eq_name: Option<&'a Name>,
         borrowed: bool,
-        owner: Option<usize>,
-        tail: bool,
+        how: How,
     },
     NextArm,
     ArmEnd {
@@ -266,6 +281,7 @@ enum Task<'a> {
         vars: &'a [LoopVar],
         body: &'a Term,
         span: Span,
+        gives: How,
     },
     LoopExit {
         n: usize,
@@ -303,6 +319,10 @@ struct Checker<'a> {
     calls: Vec<Held>,
     /// What the function values of the call that ended last hold.
     ended: Held,
+    /// For each call, match, `let` or result around the current term that borrows it: what it borrows so far.
+    lent: Vec<Lent>,
+    /// What the call that ended last borrowed.
+    borrowed: Vec<(usize, Span)>,
     /// What the value of the `let` that is bound next holds.
     named: Held,
     seq: u64,
@@ -390,6 +410,8 @@ impl<'a> Checker<'a> {
             lambdas: Vec::new(),
             calls: Vec::new(),
             ended: None,
+            lent: Vec::new(),
+            borrowed: Vec::new(),
             named: None,
             seq: 0,
             loops: Vec::new(),
@@ -407,8 +429,12 @@ impl<'a> Checker<'a> {
         for p in &f.params {
             self.push_binder(p.mult, p.name.clone(), p.span, Origin::Named(Some(&p.ty)));
         }
-        self.tasks.push(Task::Eval(&f.body, false));
+        let how = if f.lends.is_some() { How::View(self.lend(By::Result)) } else { How::Eval(false) };
+        self.tasks.push(how.of(&f.body));
         self.run();
+        if let Some(of) = &f.lends {
+            self.result_is_part(of);
+        }
         self.close_scope(f.params.len(), f.body.span(), "the body");
     }
 
@@ -427,7 +453,8 @@ impl<'a> Checker<'a> {
 
     fn push_binder(&mut self, mult: Mult, core: Name, span: Span, origin: Origin<'a>) {
         let name = if core.starts_with('%') { vow_core::shown::name(&core).into() } else { core.clone() };
-        self.binders.push(Binder { mult, name, core, span, origin, depth: self.depth, quiet: false, owner: None, held: None });
+        let owners = if mult == Mult::Ref { vec![self.binders.len()] } else { Vec::new() };
+        self.binders.push(Binder { mult, name, core, span, origin, depth: self.depth, quiet: false, owners, held: None });
         self.status.push(Status::Unconsumed);
     }
 
@@ -578,47 +605,30 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.eval(t, false),
             },
-            Task::RefArg(t, seq0) => match (t, self.place_step(t)) {
-                (Term::Var { idx, span }, _) => self.use_var(*idx, *span, Use::Borrow(seq0)),
-                (_, Some(Step::Field(inner))) => self.tasks.push(Task::RefArg(inner, seq0)),
-                (_, Some(Step::Projection(args))) => {
-                    for (a, m) in args.into_iter().rev() {
-                        match m {
-                            Mult::Ghost => {}
-                            Mult::Ref => self.tasks.push(Task::RefArg(a, seq0)),
-                            Mult::Many | Mult::Linear => self.tasks.push(Task::Eval(a, false)),
-                        }
-                    }
-                }
-                (_, None) => {
-                    self.diags.push(
-                        Diag::new(E_REF_NOT_VAR, t.span(), "a `ref` argument must be a variable, a field, an element or a string literal")
-                            .note(
-                                "hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned",
-                            ),
-                    );
-                    self.tasks.push(Task::Eval(t, false));
-                }
-            },
-            Task::CallEnd { mut refs, seq0, functions } => {
+            Task::View(t, at) => self.view(t, at),
+            Task::CallEnd { functions, to } => {
                 if functions {
                     self.ended = self.calls.pop().flatten();
-                    refs.extend(self.ended.iter().flatten());
+                    for (l, span) in self.ended.clone().into_iter().flatten() {
+                        self.anchor([l], At { seq0: 0, span, up: false });
+                    }
                 }
-                self.call_end(&refs, seq0);
+                let anchors = self.lent_end();
+                if let Some(at) = to {
+                    self.anchor(anchors.iter().filter(|(_, _, up)| *up).map(|(l, ..)| *l), at);
+                }
+                self.borrowed = anchors.into_iter().map(|(l, span, _)| (l, span)).collect();
             }
             Task::LetBind { mult, name, span, ty, val } => {
-                let mult = if mult == Mult::Ref {
-                    self.internal(span, format!("`let {name}` has multiplicity `ref`"));
-                    Mult::Ghost
-                } else {
-                    mult
-                };
+                let owners = if mult == Mult::Ref { self.lent_end() } else { Vec::new() };
                 let called = match spine(val).0 {
                     Term::Global { name, .. } => Some(&**name),
                     _ => None,
                 };
                 self.push_binder(mult, name.clone(), span, Origin::Let(ty, val.span(), called));
+                if let (Mult::Ref, Some(b)) = (mult, self.binders.last_mut()) {
+                    b.owners = owners.into_iter().map(|(l, ..)| l).collect();
+                }
                 if let (Some(held), Some(b)) = (self.named.take(), self.binders.last_mut()) {
                     b.held = Some(held);
                 }
@@ -633,15 +643,18 @@ impl<'a> Checker<'a> {
                     self.hold(of, held);
                 }
             }
-            Task::MatchStart { span, arms, scrut_ty, eq_name, borrowed, owner, tail } => {
+            Task::MatchStart { span, arms, scrut_ty, eq_name, borrowed, how } => {
+                // The parts stay in use after the scrutinee was evaluated, so an index of a place in it must not
+                // consume the root.
+                let owners = if borrowed { self.lent_end().into_iter().map(|(l, ..)| l).collect() } else { Vec::new() };
                 let noted = self.note_alive(span);
                 self.matches.push(MatchRec {
                     arms,
                     scrut_ty,
                     borrowed,
-                    owner,
+                    owners,
                     eq_name,
-                    tail,
+                    how,
                     base: self.binders.len(),
                     snapshot: self.status.clone(),
                     snap_reachable: self.reachable,
@@ -667,7 +680,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Task::LoopEnter { vars, body, span } => {
+            Task::LoopEnter { vars, body, span, gives } => {
                 self.depth += 1;
                 self.loops.push(LoopCtx {
                     depth: self.depth,
@@ -676,6 +689,7 @@ impl<'a> Checker<'a> {
                     span,
                     snapshot: self.status.clone(),
                     snap_reachable: self.reachable,
+                    gives,
                 });
                 for v in vars {
                     let mult = if v.mult == Mult::Ref {
@@ -695,6 +709,7 @@ impl<'a> Checker<'a> {
                     self.internal(ctx.span, "a path through the loop body ends without `continue` or `break`");
                 }
                 let keep = self.binders.len() - n;
+                self.anchors_leave(keep);
                 self.binders.truncate(keep);
                 self.depth -= 1;
                 self.status = ctx.snapshot;
@@ -739,63 +754,11 @@ impl<'a> Checker<'a> {
             | Term::Auto { .. }
             | Term::Float { .. } => {}
             Term::Lam { .. } => self.lambda(t, None),
-            Term::App { .. } => self.app(t),
-            Term::Let { run: Run::WithNext, .. } => self.par(t, tail),
-            Term::Let { mult, name, ty, val, body, span, run } => {
-                self.tasks.push(Task::LetEnd { span: *span });
-                self.tasks.push(Task::Eval(body, tail));
-                self.tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val });
-                if *run == Run::Spawn {
-                    if *mult == Mult::Ghost {
-                        self.internal(*span, "`spawn` on a ghost `let`");
-                    }
-                    self.tasks.push(Task::Spawned(val));
-                }
-                match mult {
-                    Mult::Ghost => {}
-                    Mult::Many if *run == Run::Here && self.is_function(val) => self.tasks.push(Task::Function(val, For::Let)),
-                    _ => self.tasks.push(Task::Eval(val, false)),
-                }
-            }
+            Term::App { .. } => self.app(t, None),
+            Term::Let { .. } | Term::Match { .. } | Term::Loop { .. } => self.block(t, How::Eval(tail)),
             Term::EqElim { base, .. } => self.tasks.push(Task::Eval(base, false)),
-            Term::Match { scrut, scrut_ty, eq_name, arms, borrow, span, .. } => {
-                let borrowed_var = match &**scrut {
-                    Term::Var { idx, .. } => self.level(*idx).is_some_and(|l| self.binders[l].mult == Mult::Ref),
-                    _ => false,
-                };
-                if borrowed_var && !*borrow {
-                    self.internal(*span, "a match on a borrowed variable that is not marked as borrowing");
-                }
-                let borrowed = *borrow || borrowed_var;
-                let root = if borrowed { self.root(scrut).and_then(|(l, s)| Some((self.owner(l)?, s))) } else { None };
-                self.tasks.push(Task::MatchStart {
-                    span: *span,
-                    arms,
-                    scrut_ty: scrut_ty.as_deref(),
-                    eq_name: eq_name.as_ref(),
-                    borrowed,
-                    owner: root.map(|(l, _)| l),
-                    tail,
-                });
-                if borrowed {
-                    // The parts stay in use after the scrutinee was evaluated, so an index
-                    // of the place must not consume the root.
-                    self.tasks.push(Task::CallEnd { refs: root.into_iter().collect(), seq0: self.seq, functions: false });
-                    self.tasks.push(Task::RefArg(scrut, self.seq));
-                } else {
-                    self.tasks.push(Task::Eval(scrut, false));
-                }
-            }
             Term::Field { span, .. } => self.internal(*span, "a field access that was not elaborated"),
             Term::LeftOut { span } | Term::ByType { span, .. } => self.internal(*span, "a short form that was not elaborated"),
-            Term::Loop { vars, body, span, .. } => {
-                self.tasks.push(Task::LoopEnter { vars, body, span: *span });
-                for v in vars.iter().rev() {
-                    if v.mult != Mult::Ghost {
-                        self.tasks.push(Task::Eval(&v.init, false));
-                    }
-                }
-            }
             Term::Continue { args, span } => {
                 let ctx = self.loops.last().filter(|l| tail && l.frame == self.frame);
                 let Some(ctx) = ctx else {
@@ -821,13 +784,80 @@ impl<'a> Checker<'a> {
                 }
             }
             Term::Break { value, span } => {
-                if self.loops.last().is_some_and(|l| tail && l.frame == self.frame) {
+                let gives = self.loops.last().filter(|l| tail && l.frame == self.frame).map(|l| l.gives);
+                if gives.is_some() {
                     self.tasks.push(Task::Jump { span: *span, what: "break" });
                 } else {
                     self.internal(*span, "`break` outside the tail position of a loop body");
                 }
-                self.tasks.push(Task::Eval(value, false));
+                self.tasks.push(match gives {
+                    Some(How::View(at)) => How::View(at).of(value),
+                    _ => Task::Eval(value, false),
+                });
             }
+        }
+    }
+
+    /// Walks a `let`, a match or a loop, whose value is that of the terms at its ends.
+    fn block(&mut self, t: &'a Term, how: How) {
+        match t {
+            Term::Let { run: Run::WithNext, .. } => self.par(t, how),
+            Term::Let { mult, name, ty, val, body, span, run } => {
+                self.tasks.push(Task::LetEnd { span: *span });
+                self.tasks.push(how.of(body));
+                self.tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val });
+                if *run == Run::Spawn {
+                    if *mult == Mult::Ghost {
+                        self.internal(*span, "`spawn` on a ghost `let`");
+                    }
+                    self.tasks.push(Task::Spawned(val));
+                }
+                match mult {
+                    Mult::Ghost => {}
+                    Mult::Ref => {
+                        let at = self.lend(By::Let);
+                        if *run == Run::Spawn {
+                            self.internal(*span, "`spawn` of a view");
+                        }
+                        self.tasks.push(Task::View(val, At { span: val.span(), ..at }));
+                    }
+                    Mult::Many if *run == Run::Here && self.is_function(val) => self.tasks.push(Task::Function(val, For::Let)),
+                    _ => self.tasks.push(Task::Eval(val, false)),
+                }
+            }
+            Term::Match { scrut, scrut_ty, eq_name, arms, borrow, span, .. } => {
+                let borrowed_var = match &**scrut {
+                    Term::Var { idx, .. } => self.level(*idx).is_some_and(|l| self.binders[l].mult == Mult::Ref),
+                    _ => false,
+                };
+                if borrowed_var && !*borrow {
+                    self.internal(*span, "a match on a borrowed variable that is not marked as borrowing");
+                }
+                let borrowed = *borrow || borrowed_var;
+                self.tasks.push(Task::MatchStart {
+                    span: *span,
+                    arms,
+                    scrut_ty: scrut_ty.as_deref(),
+                    eq_name: eq_name.as_ref(),
+                    borrowed,
+                    how,
+                });
+                if borrowed {
+                    let at = self.lend(By::Match);
+                    self.tasks.push(Task::View(scrut, At { span: scrut.span(), ..at }));
+                } else {
+                    self.tasks.push(Task::Eval(scrut, false));
+                }
+            }
+            Term::Loop { vars, body, span, .. } => {
+                self.tasks.push(Task::LoopEnter { vars, body, span: *span, gives: how });
+                for v in vars.iter().rev() {
+                    if v.mult != Mult::Ghost {
+                        self.tasks.push(Task::Eval(&v.init, false));
+                    }
+                }
+            }
+            _ => self.tasks.push(how.of(t)),
         }
     }
 
@@ -849,7 +879,8 @@ impl<'a> Checker<'a> {
         self.tasks.push(Task::Eval(body, false));
     }
 
-    fn app(&mut self, t: &'a Term) {
+    /// Walks a call. With `to` its result is a view, which stands there.
+    fn app(&mut self, t: &'a Term, to: Option<At>) {
         let mut args: Vec<&'a Term> = Vec::new();
         let mut head = t;
         while let Term::App { fun, arg, .. } = head {
@@ -857,7 +888,11 @@ impl<'a> Checker<'a> {
             head = fun;
         }
         args.reverse();
-        let seq0 = self.seq;
+        let called = self.lend(By::Call);
+        let lends = match head {
+            Term::Global { name, .. } => self.sigs.lends(name).unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let sig = match head {
             Term::Global { name, .. } => self.sigs.params(name).map(|ps| (name.clone(), ps)),
             Term::Var { idx, span } => self.called(*idx, *span, args.len()),
@@ -867,7 +902,6 @@ impl<'a> Checker<'a> {
             self.applied_lambda(head, args.len());
         }
         let mut plan: Vec<Task<'a>> = Vec::new();
-        let mut refs = Vec::new();
         let mut functions = false;
         match sig {
             Some((name, ps)) => {
@@ -896,11 +930,9 @@ impl<'a> Checker<'a> {
                     match ps.get(i).or(more.get(i - ps.len().min(i))).copied().unwrap_or(Mult::Linear) {
                         Mult::Many if functions && self.is_function(a) => plan.push(Task::Function(a, For::Call)),
                         Mult::Ghost => {}
-                        // Static data: nobody owns it, so there is nothing to consume or keep.
-                        Mult::Ref if a.is_text() => plan.push(Task::Eval(a, false)),
                         Mult::Ref => {
-                            refs.extend(self.root(a).and_then(|(l, s)| Some((self.owner(l)?, s))));
-                            plan.push(Task::RefArg(a, seq0));
+                            let up = lends.iter().any(|l| *l as usize == i);
+                            plan.push(Task::View(a, At { span: a.span(), up, ..called }));
                         }
                         Mult::Many | Mult::Linear => plan.push(Task::Eval(a, false)),
                     }
@@ -918,9 +950,7 @@ impl<'a> Checker<'a> {
         if functions {
             self.calls.push(None);
         }
-        if functions || !refs.is_empty() {
-            self.tasks.push(Task::CallEnd { refs, seq0, functions });
-        }
+        self.tasks.push(Task::CallEnd { functions, to });
         self.tasks.extend(plan.into_iter().rev());
     }
 
@@ -1009,8 +1039,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// One step from a place towards its root; `None` for a variable and for a term that is
-    /// not a place.
+    /// What the view `t` is made of; `None` for a variable, a block and a term that is not a view.
     fn place_step(&self, t: &'a Term) -> Option<Step<'a>> {
         match t {
             Term::Match { scrut, eq_name: None, arms, borrow: true, .. } => match arms.as_slice() {
@@ -1023,34 +1052,18 @@ impl<'a> Checker<'a> {
             Term::App { .. } => {
                 let (head, args) = spine(t);
                 let Term::Global { name, .. } = head else { return None };
-                let ps = self.sigs.params(name).filter(|ps| self.sigs.projection(name) && ps.len() == args.len())?;
-                Some(Step::Projection(args.into_iter().zip(ps).collect()))
+                let params = self.sigs.params(name).filter(|ps| ps.len() == args.len())?;
+                match self.sigs.built(name) {
+                    Some(built) => Some(Step::Ctor(built, params)),
+                    None => self.sigs.lends(name).map(|_| Step::Call),
+                }
             }
+            // A constructor without fields.
+            Term::Global { name, .. } => match self.sigs.params(name) {
+                Some(params) if params.is_empty() => Some(Step::Ctor(self.sigs.built(name)?, params)),
+                _ => None,
+            },
             _ => None,
-        }
-    }
-
-    /// The variable at the root of the place `t` and the span of the place.
-    fn root(&self, t: &'a Term) -> Option<(usize, Span)> {
-        let mut cur = t;
-        loop {
-            cur = match (cur, self.place_step(cur)) {
-                (Term::Var { idx, .. }, _) => return self.level(*idx).map(|l| (l, t.span())),
-                (_, Some(Step::Field(inner))) => inner,
-                (_, Some(Step::Projection(args))) => args.into_iter().find(|(_, m)| *m == Mult::Ref)?.0,
-                (_, None) => return None,
-            };
-        }
-    }
-
-    /// The owned variable that the variable at `level` is, or is a part of; `None` when it is
-    /// borrowed from the caller or may be copied.
-    fn owner(&self, level: usize) -> Option<usize> {
-        let b = &self.binders[level];
-        match b.mult {
-            Mult::Linear => Some(level),
-            Mult::Ref => b.owner,
-            Mult::Ghost | Mult::Many => None,
         }
     }
 
@@ -1131,14 +1144,17 @@ impl<'a> Checker<'a> {
                 let notes = vec![
                     format!("variable: {name}"),
                     format!("borrowed (`ref`) since: {}", show(b.span)),
-                    "hint: a borrowed value can only be passed as a `ref` argument or matched on; it cannot be returned, stored in a constructor or bound by `let`".into(),
+                    "hint: a borrowed value can be named with `let`, passed as a `ref` argument, matched on and be the result of a function `-> ref T`; to give it away or keep it, clone it".into(),
                 ];
                 self.report(level, E_BORROW_CONSUMED, span, msg, notes);
                 return;
             }
             // A part of a variable of this function is gone with it.
-            let Some(owner) = b.owner else { return };
-            if let Status::Consumed { span: first, .. } = self.status[owner] {
+            let gone = b.owners.iter().find_map(|o| match self.status[*o] {
+                Status::Consumed { span, .. } if !self.binders[*o].quiet => Some((*o, span)),
+                _ => None,
+            });
+            if let Some((owner, first)) = gone {
                 let whole = self.binders[owner].name.clone();
                 let msg = format!("`{name}` is used after `{whole}`, which it is a part of, was consumed");
                 let notes = vec![
@@ -1211,6 +1227,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        self.anchors_leave(keep);
         self.binders.truncate(keep);
         self.status.truncate(keep);
     }
@@ -1226,8 +1243,8 @@ impl<'a> Checker<'a> {
         m.next += 1;
         let arm: &'a Arm = &m.arms[i];
         let borrowed = m.borrowed;
-        let owner = m.owner;
-        let tail = m.tail;
+        let owners = m.owners.clone();
+        let how = m.how;
         let eq_name = m.eq_name;
         let scrut_ty = m.scrut_ty;
         self.status.clone_from(&m.snapshot);
@@ -1251,7 +1268,7 @@ impl<'a> Checker<'a> {
         for (k, (name, m)) in arm.binders.iter().zip(mults).enumerate() {
             self.push_binder(m, name.clone(), arm.span, Origin::Field(scrut_ty, &arm.ctor, k));
             if let Some(b) = self.binders.last_mut().filter(|_| m == Mult::Ref) {
-                b.owner = owner;
+                b.owners.clone_from(&owners);
             }
         }
         let mut n = arm.binders.len();
@@ -1261,7 +1278,7 @@ impl<'a> Checker<'a> {
         }
         self.tasks.push(Task::NextArm);
         self.tasks.push(Task::ArmEnd { arm: i, n });
-        self.tasks.push(Task::Eval(&arm.body, tail));
+        self.tasks.push(how.of(&arm.body));
     }
 
     fn join(&mut self, m: MatchRec<'a>) {

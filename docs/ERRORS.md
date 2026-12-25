@@ -268,11 +268,12 @@ type Person : Own { person(name: Str, age: i64) }
 fn name(ref p: Person) -> Str { p.name }
 ```
 
-Lend it, copy it, or take the whole apart:
+Say that the result is a part of `p` (`-> ref`), copy it, or take the whole apart:
 
 ```vow
 type Person : Own { person(name: Str, age: i64) }
 
+fn see_name(ref p: Person) -> ref Str { p.name }
 fn name(ref p: Person) -> Str { Str.clone(p.name) }
 fn into_name(p: Person) -> Str { let person(name, age) = p; name }
 ```
@@ -381,7 +382,8 @@ fn keep(s: Str, long: Bool) -> i64 {
 
 ## E2505: a borrowed value was given away
 
-A `ref` parameter still belongs to the caller. It can be read and lent further, not returned, stored or freed.
+A `ref` parameter still belongs to the caller. It can be read, named and lent further, not stored or freed, and
+returned only by a function `-> ref T`, which says so to its callers.
 
 ```vow-error
 // expect: E2505
@@ -457,4 +459,50 @@ import "std/vec.vow";
 fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
   vec.fold(v, title, fn(text, x) => std.push_i64(text, x))
 }
+```
+
+## E2510: a part used after the whole was used up
+
+`x` names the text inside of `p`. When `p` is taken apart or freed, `x` would show memory that is not there any more. The same holds
+for the result of a function `-> ref T`, which is a part of its arguments.
+
+```vow-error
+// expect: E2510
+type Person : Own { person(name: Str, age: i64) }
+
+fn free(p: Person) -> Unit { let person(name, age) = p; Str.drop(name) }
+fn size(p: Person) -> i64 {
+  let x = p.name;
+  free(p);
+  Str.len(x)
+}
+```
+
+Use it first:
+
+```vow
+type Person : Own { person(name: Str, age: i64) }
+
+fn free(p: Person) -> Unit { let person(name, age) = p; Str.drop(name) }
+fn size(p: Person) -> i64 {
+  let x = p.name;
+  let n = Str.len(x);
+  free(p);
+  n
+}
+```
+
+## E2553: a view of something else
+
+The arrow `-> ref(a) Str` promises that the result is a part of `a`, and callers may free `b` right after the call.
+
+```vow-error
+// expect: E2553
+fn longer(ref a: Str, ref b: Str) -> ref(a) Str { if Str.len(a) < Str.len(b) { b } else { a } }
+```
+
+Name all of which it may be a part. `-> ref Str` means all `ref` parameters:
+
+```vow
+fn longer(ref a: Str, ref b: Str) -> ref Str { if Str.len(a) < Str.len(b) { b } else { a } }
 ```

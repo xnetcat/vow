@@ -483,7 +483,7 @@ fn let_ref() {
         })),
         _ => None,
     });
-    mutant("", tgt, f, "E2625", Kernel::Rejects);
+    mutant("", tgt, f, "E2625", Kernel::Recomputes);
 }
 
 #[test]
@@ -673,6 +673,7 @@ fn extern_fn_rejected() {
         ret: gl("i64"),
         link: Link::Import { module: "m".into(), name: "h".into() },
         span: Span::NONE,
+        lends: None,
     });
     direct("", d, "E2626", Kernel::Rejects);
 }
@@ -682,6 +683,35 @@ fn ref_on_non_linear_parameter() {
     let mut f = fn_decl(&func("f", vec![p("a", x("i64"))], x("i64"), x("a")));
     f.params[0].mult = Mult::Ref;
     direct("", Decl::Fn(f), "E2625", Kernel::Rejects);
+}
+
+/// What a function lends is a claim that callers rely on.
+#[test]
+fn what_a_function_lends() {
+    let lends = |of: Option<Vec<u32>>| {
+        move |d: &Decl| {
+            let mut f = fn_decl(d);
+            f.lends = of.clone();
+            Decl::Fn(f)
+        }
+    };
+    let two = "fn f(ref a: Str, ref b: Str, n: i64) -> ref(b) Str { b }";
+    // It gives a part of `b`, and says that it is one of `a`.
+    mutant("", two, lends(Some(vec![0])), "E2560", Kernel::Rejects);
+    // It says that it is a new value.
+    mutant("", two, lends(None), "E4103", Kernel::Rejects);
+    // Of nothing, of what is copied, of what is not there.
+    for of in [vec![], vec![2], vec![1, 2], vec![3]] {
+        mutant("", two, lends(Some(of)), "E2625", Kernel::Rejects);
+    }
+    // More than it needs is allowed; its callers know less.
+    let mut s = setup("", two);
+    let more = lends(Some(vec![0, 1]))(&s.target[0]);
+    s.rc.add(&more).unwrap_or_else(|e| panic!("{e:?}"));
+    // Nobody frees what is new, and what is copied is no part of anything.
+    mutant("", "fn f(ref a: Str) -> Str { Str.clone(a) }", lends(Some(vec![0])), "E4104", Kernel::Rejects);
+    mutant("", "fn f(ref a: Str) -> i64 { Str.len(a) }", lends(Some(vec![0])), "E2625", Kernel::Rejects);
+    mutant("", "export fn f(ref a: Str) -> i64 { Str.len(a) }", lends(Some(vec![0])), "E2625", Kernel::Rejects);
 }
 
 #[test]

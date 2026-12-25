@@ -357,6 +357,7 @@ impl Lowerer<'_> {
         }
         let id = self.fns.reserve();
         let sig = Sig {
+            lends: false,
             body: template.body.clone(),
             span: template.span,
             entries,

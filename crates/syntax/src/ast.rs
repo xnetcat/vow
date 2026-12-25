@@ -415,6 +415,13 @@ pub struct Param {
     pub span: Span,
 }
 
+/// The `ref` of `-> ref T`, or `ref(a, b)` with the parameters that the result is a part of.
+#[derive(Clone, Debug)]
+pub struct Lends {
+    pub of: Vec<Ident>,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug)]
 pub struct Ctor {
     pub name: Ident,
@@ -446,6 +453,7 @@ pub enum Decl {
         name: Ident,
         params: Vec<Param>,
         ret: Expr,
+        lends: Option<Lends>,
         /// `decreases m`; the parser accepts it only on a `fn`.
         decreases: Option<Expr>,
         body: Expr,
@@ -461,6 +469,7 @@ pub enum Decl {
         name: Ident,
         params: Vec<Param>,
         ret: Expr,
+        lends: Option<Lends>,
         link: Link,
         span: Span,
     },

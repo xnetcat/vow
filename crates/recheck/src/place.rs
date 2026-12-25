@@ -1,11 +1,10 @@
-//! The rules of docs/LANGUAGE.md on places (7.3) and on passing functions (5.5),
+//! The rules of docs/LANGUAGE.md on places (7.3, 7.5) and on passing functions (5.5),
 //! from that text.
 //!
 //! What a borrowed part may be used for is a rule of ownership (own.rs). Here: that no
 //! linear value is produced by a projection outside place position, and that the mark on a
 //! `match` that says whether it borrows agrees with what it looks at.
 
-use vow_core::builtins::PROJECTIONS;
 use vow_core::{Diag, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Mode, Pos};
@@ -18,11 +17,12 @@ fn err<T>(code: &'static str, span: Span, msg: String) -> R<T> {
 }
 
 impl Checker<'_> {
-    /// The number of parameters of the projection at the head `h`, if it is one.
+    /// The number of parameters of the function at the head `h`, if its result is a part of its arguments, `-> ref T`.
     fn projection_arity(&self, h: &Term) -> Option<usize> {
         let Term::Global { name, .. } = h else { return None };
-        match self.m.g.get(&**name)?.kind {
-            Kind::BuiltinFn { arity } if PROJECTIONS.contains(&&**name) => Some(arity),
+        let g = self.m.g.get(&**name)?;
+        match g.kind {
+            Kind::Fn { arity, .. } | Kind::Proc { arity, .. } | Kind::BuiltinFn { arity } if g.lends.is_some() => Some(arity),
             _ => None,
         }
     }
@@ -34,7 +34,7 @@ impl Checker<'_> {
         if nargs != arity {
             return err(E_PROJECTION, span, format!("a projection with {nargs} of its {arity} arguments at run time"));
         }
-        if pos != Pos::Place && !self.copyable(ctx, ty)? {
+        if !pos.lends() && !self.copyable(ctx, ty)? {
             return err(E_PROJECTION, span, "a projection of linear type outside place position".to_string());
         }
         Ok(())
@@ -43,7 +43,7 @@ impl Checker<'_> {
     /// Whether the match on `scrut` with the mark `borrow` borrows exactly when it must: a
     /// borrowed variable, a projection and a field of such a place are not owned, so a match
     /// on them borrows; an owned variable may be matched on either way; anything else is a
-    /// value that the match takes.
+    /// value that the match takes. (Of a block or a new value of a data type only `own.rs` says whether it is a view.)
     pub(crate) fn borrow_mark(&self, ctx: &Ctx, scrut: &Term, borrow: bool, span: Span) -> R<()> {
         let mut t = scrut;
         let (place, owned) = loop {
@@ -54,9 +54,9 @@ impl Checker<'_> {
                     break (m == Some(Mult::Ref) || !std::ptr::eq(t, scrut), m == Some(Mult::Linear));
                 }
                 Term::Match { scrut: inner, eq_name: None, arms, borrow: true, .. } => {
-                    let [a] = arms.as_slice() else { break (false, false) };
+                    let [a] = arms.as_slice() else { break (false, true) };
                     if !matches!(&*a.body, Term::Var { idx, .. } if (*idx as usize) < a.binders.len()) {
-                        break (false, false);
+                        break (false, true);
                     }
                     t = inner;
                 }
@@ -65,8 +65,10 @@ impl Checker<'_> {
                     while let Term::App { fun, .. } = h {
                         h = fun;
                     }
-                    break (self.projection_arity(h).is_some(), false);
+                    let new = matches!(h, Term::Global { name, .. } if matches!(self.kind(name), Some(Kind::Ctor { .. })));
+                    break (self.projection_arity(h).is_some(), new);
                 }
+                Term::Let { .. } | Term::Match { .. } | Term::Loop { .. } | Term::Global { .. } => break (false, true),
                 _ => break (false, false),
             }
         };

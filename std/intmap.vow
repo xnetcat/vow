@@ -55,6 +55,14 @@ fn intmap.get(ghost V: Type, ref m: intmap.Map(V), key: i64, other: V) -> V {
   }
 }
 
+// The value at `key`, where it is.
+fn intmap.at(ghost V: Own, ref m: intmap.Map(V), key: i64) -> ref(m) option.Owned(V) {
+  match intmap.find(m, key) {
+    absent => option.Owned.none(),
+    at(i) => option.Owned.some(m.values[i]),
+  }
+}
+
 // What `f` makes of the value at `key`, or `other` when there is none.
 fn intmap.look(
   ghost V: Own, ghost A: Type, ref m: intmap.Map(V), key: i64, other: A, f: (ref value: V) -> A

@@ -241,6 +241,17 @@ fn ordmap.get(
   }
 }
 
+// The value at `key`, where it is.
+fn ordmap.at(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  ref key: K
+) -> ref(m) option.Owned(V) {
+  match ordmap.find(m, key) {
+    absent => option.Owned.none(),
+    at(j, i) => option.Owned.some(m.nodes[j].values[i]),
+  }
+}
+
 // What `f` makes of the value at `key`, or `other` when there is none.
 fn ordmap.look(
   ghost K: Own, ghost V: Own, ghost A: Type, le: (ref x: K, ref y: K) -> Bool,

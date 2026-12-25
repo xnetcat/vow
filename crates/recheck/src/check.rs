@@ -24,7 +24,20 @@ pub(crate) enum Pos {
     LoopTail,
     /// An argument for a `ref` parameter or a scrutinee: a place may stand here.
     Place,
+    /// Both a statement and a place: the value of a `let` of a borrowed variable, or the body of a proc `-> ref T`.
+    PlaceStmt,
     Other,
+}
+
+impl Pos {
+    pub fn runs(self) -> bool {
+        matches!(self, Pos::Stmt | Pos::PlaceStmt)
+    }
+
+    /// Whether what stands here is only lent, which `own.rs` looks at (`lend` there).
+    pub fn lends(self) -> bool {
+        matches!(self, Pos::Place | Pos::PlaceStmt)
+    }
 }
 
 /// The function being checked when it has a `decreases` measure.
@@ -43,6 +56,8 @@ pub(crate) struct Frame {
     mults: Vec<Mult>,
     /// In scope of the outer context.
     ret: TermRef,
+    /// Where the value of a `break` stands.
+    gives: Pos,
 }
 
 pub(crate) struct Checker<'g> {
@@ -71,7 +86,7 @@ impl<'g> Checker<'g> {
         Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0 }
     }
 
-    fn kind(&self, name: &str) -> Option<&'g Kind> {
+    pub(crate) fn kind(&self, name: &str) -> Option<&'g Kind> {
         self.m.g.get(name).map(|g| &g.kind)
     }
 
@@ -380,7 +395,7 @@ impl<'g> Checker<'g> {
                     if !self.in_proc {
                         return err(E_PROC_IN_FN, *span, format!("proc `{name}` in the body of a fn"));
                     }
-                    if pos != Pos::Stmt || args.len() != arity {
+                    if !pos.runs() || args.len() != arity {
                         return err(
                             E_PROC_PLACEMENT,
                             t.span(),
@@ -400,12 +415,14 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, &head, mode, Pos::Other)?,
         };
+        // The linear fields of a view are views.
+        let lends = pos.lends() && matches!(&*head, Term::Global { name, .. } if matches!(self.kind(name), Some(Kind::Ctor { .. })));
         for a in &args {
             let p = self.m.whnf(ctx, &fty)?;
             let Term::Pi { mult, dom, cod, .. } = &*p else {
                 return err(E_NOT_FUNCTION, a.span(), "applying a term that is not a function");
             };
-            let apos = if *mult == Mult::Ref { Pos::Place } else { Pos::Other };
+            let apos = if *mult == Mult::Ref || (lends && *mult == Mult::Linear) { Pos::Place } else { Pos::Other };
             self.check(ctx, a, dom, ghost_if(*mult, mode), apos)?;
             fty = self.m.subst1(cod, a)?;
         }
@@ -436,8 +453,8 @@ impl<'g> Checker<'g> {
             return err(E_INTERNAL, t.span(), "not a let");
         };
         let Some(ty) = ty else { return err(E_NOT_ELABORATED, *span, "a let without its type") };
-        if *mult == Mult::Ref {
-            return err(E_REF, *span, "`ref` on a let");
+        if *mult == Mult::Ref && (*run != Run::Here || earlier > 0) {
+            return err(E_RUN_MARK, *span, "a borrowed variable for what runs beside the rest");
         }
         if mode == Mode::Runtime {
             self.run_mark(ctx, t)?;
@@ -488,12 +505,16 @@ impl<'g> Checker<'g> {
     /// Checks the type `ty` and the value `val` of a `let`; returns the type to go on with.
     #[allow(clippy::too_many_arguments)]
     fn let_type(&mut self, ctx: &mut Ctx, mult: Mult, ty: &TermRef, val: &TermRef, span: Span, mode: Mode, pos: Pos) -> R<TermRef> {
-        let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
-        let vpos = if mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        let vpos = match (mult, pos.runs() || pos == Pos::LoopTail) {
+            (Mult::Ref, true) => Pos::PlaceStmt,
+            (Mult::Ref, false) => Pos::Place,
+            (Mult::Many | Mult::Linear, true) => Pos::Stmt,
+            _ => Pos::Other,
+        };
         let depth = ctx.len();
         match self.check_type(ctx, ty) {
             Ok(s) => {
-                self.binder_ok(mult, s, false, span)?;
+                self.binder_ok(mult, s, mult == Mult::Ref, span)?;
                 self.check(ctx, val, ty, ghost_if(mult, mode), vpos)?;
                 Ok(ty.clone())
             }
@@ -513,7 +534,7 @@ impl<'g> Checker<'g> {
                     return Err(e);
                 }
                 let s = self.sort_of(ctx, &found)?;
-                self.binder_ok(mult, s, false, span)?;
+                self.binder_ok(mult, s, mult == Mult::Ref, span)?;
                 Ok(found)
             }
         }
@@ -526,7 +547,7 @@ impl<'g> Checker<'g> {
         let (Some(scrut_ty), Some(motive)) = (scrut_ty, motive) else {
             return err(E_NOT_ELABORATED, *span, "a match without its scrutinee type or motive");
         };
-        let sty = self.infer(ctx, scrut, mode, Pos::Place)?;
+        let sty = self.infer(ctx, scrut, mode, if *borrow { Pos::Place } else { Pos::Other })?;
         if mode == Mode::Runtime {
             self.borrow_mark(ctx, scrut, *borrow, *span)?;
         }
@@ -586,7 +607,7 @@ impl<'g> Checker<'g> {
         if seen.iter().any(|s| !s) {
             return err(E_COVERAGE, *span, format!("a match on `{}` missing an arm", decl.name));
         }
-        let apos = if matches!(pos, Pos::Stmt | Pos::LoopTail) { pos } else { Pos::Other };
+        let apos = if pos == Pos::LoopTail || pos.runs() || pos.lends() { pos } else { Pos::Other };
         let cname = |c: &str| -> Name { format!("{}.{}", decl.name, c).into() };
         for (a, &ci) in arms.iter().zip(&which) {
             let c = &decl.ctors[ci];
@@ -654,7 +675,7 @@ impl<'g> Checker<'g> {
 
     fn loop_(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
         let Term::Loop { vars, ret, body, span } = &**t else { return err(E_INTERNAL, t.span(), "not a loop") };
-        if !self.in_proc || mode != Mode::Runtime || pos != Pos::Stmt {
+        if !self.in_proc || mode != Mode::Runtime || !pos.runs() {
             return err(E_LOOP_PLACEMENT, *span, "a loop outside a statement position of a proc body");
         }
         self.check_type(ctx, ret)?;
@@ -688,6 +709,7 @@ impl<'g> Checker<'g> {
                 tys: vars.iter().map(|v| v.ty.clone()).collect(),
                 mults: vars.iter().map(|v| v.mult).collect(),
                 ret: ret.clone(),
+                gives: if pos.lends() { Pos::Place } else { Pos::Other },
             });
             let r = self.check(ctx, body, &rgoal, Mode::Runtime, Pos::LoopTail);
             self.loops.pop();
@@ -703,7 +725,7 @@ impl<'g> Checker<'g> {
         let Some(f) = self.loops.last() else {
             return err(E_LOOP_TAIL, t.span(), "`continue` or `break` outside a loop");
         };
-        let (outer, tys, mults, ret) = (f.outer, f.tys.clone(), f.mults.clone(), f.ret.clone());
+        let (outer, tys, mults, ret, gives) = (f.outer, f.tys.clone(), f.mults.clone(), f.ret.clone(), f.gives);
         let Some(lift) = ctx.len().checked_sub(outer).and_then(|l| u32::try_from(l).ok()) else {
             return err(E_INTERNAL, t.span(), "loop frame deeper than the context");
         };
@@ -720,7 +742,7 @@ impl<'g> Checker<'g> {
             }
             Term::Break { value, .. } => {
                 let goal = self.m.shift(&ret, lift)?;
-                self.check(ctx, value, &goal, mode, Pos::Other)
+                self.check(ctx, value, &goal, mode, gives)
             }
             _ => err(E_INTERNAL, t.span(), "not a jump"),
         }

@@ -612,7 +612,8 @@ fn a_literal_may_be_lent() {
     for (src, code) in [
         ("proc f() -> Unit { io.print_str(Str.clone(\"a\")) }", "E2506"),
         ("proc f(b: Bool) -> Unit { io.print_str(if b { \"a\" } else { Str.clone(\"b\") }) }", "E2506"),
-        ("proc f(b: Bool, s: Str) -> Unit { io.print_str(if b { \"a\" } else { s }) }", "E2506"),
+        // `s` is lent, so it is still there after the call.
+        ("proc f(b: Bool, s: Str) -> Unit { io.print_str(if b { \"a\" } else { s }) }", "E2503"),
         ("fn f(ref s: Str) -> Str { s }\nproc g() -> Str { f(\"a\") }", "E2505"),
         ("fn f(ref s: Str) -> Unit { Str.drop(s) }\nproc g() -> Unit { f(\"a\") }", "E2505"),
         // The branch that uses up `t` lends nothing that lives on, but the other one leaks it.

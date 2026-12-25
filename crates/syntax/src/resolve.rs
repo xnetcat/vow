@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
-    Run, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name, Param,
+    RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -511,9 +511,40 @@ impl<'a> Resolver<'a> {
         ok
     }
 
+    /// The positions of the `ref` parameters that the result of `-> ref T` or `-> ref(a, b) T` is a part of.
+    fn lends(&mut self, lends: Option<&ast::Lends>, params: &[ast::Param], host: Option<&str>) -> Lends {
+        let l = lends?;
+        let at = |i: usize| count(i);
+        let borrowed: Vec<u32> = params.iter().enumerate().filter(|(_, p)| p.mult == Mult::Ref).map(|(i, _)| at(i)).collect();
+        if let Some(what) = host {
+            self.error(codes::LENDS, l.span, format!("{what} cannot lend its result, because its caller is no Vow program"));
+        } else if borrowed.is_empty() {
+            let msg = "a result that is lent needs a `ref` parameter that it is a part of, and this function has none";
+            self.error(codes::LENDS, l.span, msg.to_string());
+        }
+        if l.of.is_empty() {
+            return Some(borrowed);
+        }
+        let mut of = Vec::new();
+        for id in &l.of {
+            let found = params.iter().rposition(|p| p.name.name == id.name).filter(|i| params[*i].mult == Mult::Ref);
+            match found.map(at) {
+                Some(i) if !of.contains(&i) => of.push(i),
+                Some(_) => self.error(codes::LENDS, id.span, format!("`{}` is named twice", id.name)),
+                None => self.error(
+                    codes::LENDS,
+                    id.span,
+                    format!("`{}` is no `ref` parameter of this function, so the result cannot be a part of it", id.name),
+                ),
+            }
+        }
+        of.sort_unstable();
+        Some(of)
+    }
+
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
-        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, span } = d else { return None };
+        let ast::Decl::Fn { kind, name: id, params, ret, lends, decreases, body, export, needs: _, span } = d else { return None };
         let env = hoist::Env { globals: self.globals, vis: self.vis };
         let reported = self.diags.len();
         let mut body = hoist::hoist_fn(env, kind, &params, &ret, decreases.as_ref(), body, self.diags);
@@ -543,7 +574,9 @@ impl<'a> Resolver<'a> {
         if let Some(at) = unfold {
             self.declare_unfold(&id.name, count(n), at);
         }
-        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, span })
+        let host = if export { Some("an `export`") } else { None };
+        let lends = self.lends(lends.as_ref(), &params, host);
+        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, lends, body, export, decreases, span })
     }
 
     /// Resolves one declaration. Returns `None` when it is too deep to resolve; the
@@ -621,7 +654,7 @@ impl<'a> Resolver<'a> {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
             }
-            ast::Decl::Extern { kind, name: id, params, ret, link, span } => {
+            ast::Decl::Extern { kind, name: id, params, ret, lends, link, span } => {
                 let allowed = link != Link::Builtin || self.check_builtin_allowed(span);
                 if self.decl_name_ok(&id) {
                     self.insert(id.name.clone(), fn_kind(kind, count(params.len())));
@@ -635,7 +668,8 @@ impl<'a> Resolver<'a> {
                 let core_params = self.params(&params);
                 let ret = self.expr(&ret);
                 self.locals.clear();
-                Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, link, span }))
+                let lends = self.lends(lends.as_ref(), &params, None);
+                Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, lends, link, span }))
             }
             ast::Decl::TypeConst { name: id, params, sort, span } => {
                 let allowed = self.check_builtin_allowed(span);

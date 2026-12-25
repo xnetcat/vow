@@ -179,6 +179,19 @@ fn is_block(t: &Term) -> bool {
     matches!(t, Term::Let { .. } | Term::Match { .. } | Term::Continue { .. } | Term::Break { .. } | Term::App { .. } | Term::Var { .. })
 }
 
+/// `t`, unless a call in it is of a block. No program that is built has one, and the first checker, which has no types,
+/// refuses some for what their ghost arguments would do.
+fn calls_by_name(t: TermRef) -> Option<TermRef> {
+    let mut fine = true;
+    walk(&t, 0, &mut |t, _| fine &= !matches!(&**t, Term::App { fun, .. } if matches!(&**fun, Term::Let { .. })));
+    fine.then_some(t)
+}
+
+/// A variable, a field or a call: what may be a part of something.
+fn names_a_part(t: &Term) -> bool {
+    matches!(t, Term::Var { .. } | Term::Field { .. } | Term::App { .. })
+}
+
 pub const OPERATORS: &[&str] = &[
     "drop a statement",
     "repeat a statement",
@@ -196,6 +209,9 @@ pub const OPERATORS: &[&str] = &[
     "return a variable",
     "swap two arguments",
     "use a variable once more",
+    "name what is there",
+    "name it earlier",
+    "lend the result",
 ];
 
 /// `f` with the change `op` at a random place, if there is a place for it.
@@ -382,6 +398,29 @@ pub fn mutate(rng: &mut Rng, f: &FnDecl, op: &str) -> Option<FnDecl> {
         "use a variable once more" => at_random(rng, body, params, &is_block, &mut |r, t, d| {
             (d > 0).then(|| statement(var(r.below(d as usize) as u32), shift(t, 1), Run::Here))
         }),
+        // `let x = t; x` for `t`: a view if `t` is one.
+        "name what is there" => at_random(rng, body, params, &names_a_part, &mut |_, t, _| Some(statement(t.clone(), var(0), Run::Here)))
+            .and_then(calls_by_name),
+        // `let x = t; .. x ..` for `.. t ..`, a whole block with `t` in it.
+        "name it earlier" => at_random(rng, body, params, &is_block, &mut |r, t, depth| {
+            let mut found = None;
+            let rest = at_random(r, &shift(t, 1), depth + 1, &names_a_part, &mut |_, x, inner| {
+                found = unshift(x, inner - depth);
+                found.as_ref().map(|_| var(inner - depth - 1))
+            })?;
+            Some(statement(found?, rest, Run::Here))
+        }),
+        "lend the result" => {
+            let refs: Vec<u32> = (0..params).filter(|i| f.params[*i as usize].mult == Mult::Ref).collect();
+            let mut d = f.clone();
+            d.lends = match &d.lends {
+                _ if refs.is_empty() => return None,
+                Some(l) if l.len() > 1 => Some(vec![l[rng.below(l.len())]]),
+                Some(_) => None,
+                None => Some(refs),
+            };
+            return Some(d);
+        }
         _ => None,
     })
 }
