@@ -224,6 +224,28 @@ fn counting_says_what_a_call_leaves_out() {
     assert!(printed.ends_with("(sized@1 b@0)"), "{printed}");
 }
 
+/// A `fn` that gives a type another name shows what that type shows, and one that hides a parameter does not.
+#[test]
+fn another_name_of_a_type_shows_the_same() {
+    const NAMES: &str = "type Two(A: Type, n: i64) { two(a: A) }\nfn Named(A: Type) -> Type { Two(A, 3) }\n\
+        fn Outer(A: Type) -> Type { Named(Named(A)) }\nfn Twice(n: i64) -> Type { Two(i64, 2 * n) }\nfn Lost(A: Type) -> Type { Two(i64, 3) }\n\
+        fn named(ghost A: Type, x: Named(A)) -> i64 { 0 }\nfn outer(ghost A: Type, x: Outer(A)) -> i64 { 0 }\n\
+        fn twice(ghost n: i64, x: Twice(n)) -> i64 { 0 }\nfn lost(ghost A: Type, x: Lost(A)) -> i64 { 0 }\nfn made(ghost A: Type) -> Named(A) { ? }\n";
+    for (call, core) in [
+        ("named(x)", "(named _ x@0)"),
+        ("named(i64, x)", "(named i64 x@0)"),
+        ("named(i64)", "(named i64)"),
+        ("outer(x)", "(outer _ x@0)"),
+        ("twice(x)", "(twice x@0)"),
+        ("lost(x)", "(lost x@0)"),
+        ("made()", "(made _)"),
+    ] {
+        let printed = ok_std(&format!("{NAMES}fn t(x: i64) -> i64 {{ {call} }}"));
+        let line = printed.lines().last().unwrap_or_default().to_string();
+        assert_eq!(&line[line.find(" = ").expect("a body") + 3..], core, "{call}");
+    }
+}
+
 /// A condition shows what the equation that it stands for shows, in a parameter and in the result.
 #[test]
 fn counting_does_not_depend_on_how_a_condition_is_written() {

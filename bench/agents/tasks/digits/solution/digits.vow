@@ -1,0 +1,8 @@
+fn size(n: i64) -> i64 { if n < 0 { 0 - n } else { n } }
+
+// The digit is taken before the sign goes: the smallest number has no positive counterpart.
+proc digit_sum(n: i64) -> i64 {
+  loop (n: i64 = n, sum: i64 = 0) -> i64 {
+    if n == 0 { break(sum) } else { continue(i64.div(n, 10), sum + size(i64.rem(n, 10))) }
+  }
+}

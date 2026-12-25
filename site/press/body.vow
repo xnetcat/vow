@@ -255,15 +255,16 @@ proc press.shown(ref t: Str) -> Str {
   press.trimmed(c)
 }
 
-// Whether a program needs what a page does not have: files, arguments, the network, or threads, which a browser allows only
-// where the server sends two headers.
+// Whether a program needs what a page does not have: files, arguments, a standard input, the network, or threads, which a
+// browser allows only where the server sends two headers.
 fn press.is_native(ref t: Str) -> Bool {
   text.contains(t, "std/fs.vow") || text.contains(t, "std/env.vow")
     || text.contains(t, "std/net.vow") || text.contains(t, "std/http.vow")
     || text.contains(t, "std/tls.vow") || text.contains(t, "std/chan.vow")
     || text.contains(t, "std/par.vow") || text.contains(t, "std/shared.vow")
     || text.contains(t, "std/work.vow") || text.contains(t, "std/task.vow")
-    || text.contains(t, "std/fake") || text.contains(t, "spawn ")
+    || text.contains(t, "std/fake") || text.contains(t, "io.read_stdin")
+    || text.contains(t, "io.stdin") || text.contains(t, "spawn ")
 }
 
 // What a page can do with a program: `page` shows it, `run` runs it, `check` and `native` only check it.

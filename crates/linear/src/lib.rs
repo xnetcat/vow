@@ -53,6 +53,12 @@ pub trait Signatures {
         None
     }
 
+    /// The type of the result of the function `global`, in terms of its parameters. Used only in
+    /// the text of diagnostics.
+    fn result(&self, _global: &str) -> Option<Term> {
+        None
+    }
+
     /// Whether the result of `global` is a part of its `ref` argument: whether it is one of
     /// the builtin functions named in `vow_core::builtins::PROJECTIONS`.
     fn projection(&self, _global: &str) -> bool {
@@ -93,7 +99,7 @@ pub fn moves(f: &FnDecl, sigs: &dyn Signatures) -> Vec<Moved> {
 }
 
 fn walk<'a>(f: &'a FnDecl, sigs: &'a dyn Signatures, moves: Option<Vec<Moved>>) -> Checker<'a> {
-    let mut c = Checker { moves, ..Checker::new(sigs) };
+    let mut c = Checker { moves, ..Checker::new(sigs, &f.name) };
     c.walk(f);
     c
 }
@@ -115,7 +121,7 @@ pub struct Alive {
 /// of the walk: the linear variables of the innermost lambda and loop around it that nothing has
 /// consumed. The kernel asks this to free them where a `?` leaves the function; no rule depends on it.
 pub fn alive_at(f: &FnDecl, sigs: &dyn Signatures, places: &HashSet<Span>) -> Vec<Alive> {
-    let mut c = Checker::new(sigs);
+    let mut c = Checker::new(sigs, &f.name);
     c.places = Some(places);
     c.walk(f);
     c.alive
@@ -138,8 +144,8 @@ enum Status {
 enum Origin<'a> {
     /// A parameter or a loop variable, with its type.
     Named(Option<&'a Term>),
-    /// A `let`, with the type and the span of its value.
-    Let(Option<&'a Term>, Span),
+    /// A `let`, with the type and the span of its value, and the function whose call the value is.
+    Let(Option<&'a Term>, Span, Option<&'a str>),
     /// A field bound by an arm: the type matched on, the constructor and the field's index.
     Field(Option<&'a Term>, &'a str, usize),
 }
@@ -230,7 +236,7 @@ enum Task<'a> {
         name: &'a Name,
         span: Span,
         ty: Option<&'a Term>,
-        val: Span,
+        val: &'a Term,
     },
     LetEnd {
         span: Span,
@@ -280,6 +286,8 @@ enum Task<'a> {
 
 struct Checker<'a> {
     sigs: &'a dyn Signatures,
+    /// The name of the function that is checked, which no hint tells to call.
+    within: &'a str,
     binders: Vec<Binder<'a>>,
     status: Vec<Status>,
     /// False after `continue`, `break` or a match without arms: nothing is checked on a
@@ -359,24 +367,22 @@ fn narrow(ty: &str) -> Option<&'static str> {
     [I32S, I16S, F32S].into_iter().find(|n| ty.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('(')))
 }
 
-/// How to consume an owned value of the type `ty` (as [`Checker::type_name`] prints it).
-fn hint_consume(ty: Option<&str>) -> String {
+/// How to consume an owned value of the type `ty` (as [`Checker::type_name`] prints it), if it is a builtin one.
+fn hint_consume(ty: &str) -> Option<String> {
     match ty {
-        Some(t) if t == STR => format!("free it with `{STR_DROP}`"),
-        Some(t) if t == IO_HANDLE => format!("close it with `{IO_CLOSE}`"),
-        Some(t) if t == ARRAY || t.starts_with("Array(") => hint_drop(t, ARRAY, ARRAY_DROP),
-        Some(t) if t == BYTES || t.starts_with("Bytes(") => hint_drop(t, BYTES, BYTES_DROP),
-        _ => match ty.and_then(|t| Some((t, narrow(t)?))) {
-            Some((t, name)) => hint_drop(t, name, &format!("{name}.drop")),
-            None => "take it apart with a `match` that consumes its linear fields".into(),
-        },
+        STR => Some(format!("free it with `{STR_DROP}`")),
+        IO_HANDLE => Some(format!("close it with `{IO_CLOSE}`")),
+        t if t == ARRAY || t.starts_with("Array(") => Some(hint_drop(t, ARRAY, ARRAY_DROP)),
+        t if t == BYTES || t.starts_with("Bytes(") => Some(hint_drop(t, BYTES, BYTES_DROP)),
+        t => narrow(t).map(|name| hint_drop(t, name, &format!("{name}.drop"))),
     }
 }
 
 impl<'a> Checker<'a> {
-    fn new(sigs: &'a dyn Signatures) -> Self {
+    fn new(sigs: &'a dyn Signatures, within: &'a str) -> Self {
         Checker {
             sigs,
+            within,
             binders: Vec::new(),
             status: Vec::new(),
             reachable: true,
@@ -454,8 +460,13 @@ impl<'a> Checker<'a> {
     fn report_unconsumed(&mut self, level: usize, span: Span, named: String, place: String, jump: Option<&str>) {
         let b = &self.binders[level];
         let ty = match b.origin {
-            Origin::Named(t) | Origin::Let(t, _) => t.and_then(|t| self.type_name(t, level)),
+            Origin::Named(t) | Origin::Let(t, ..) => t.and_then(|t| self.type_name(t, level)),
             Origin::Field(..) => None,
+        };
+        // The type of a `let` without one is written out, `table.Table(Str, i64)`: the function that is called has the name.
+        let result = match b.origin {
+            Origin::Let(_, _, Some(f)) => self.sigs.result(f).and_then(|t| self.type_name(&t, 0)),
+            _ => None,
         };
         let use_hint = |hint: String| match jump {
             Some(j) => format!("hint: pass it to `{j}`, or before that {hint}"),
@@ -471,7 +482,7 @@ impl<'a> Checker<'a> {
                 // The type is written in terms of the declaration's parameters, so only a
                 // name without arguments means the same here.
                 let ty = field.as_ref().and_then(|f| self.type_name(&f.ty, 0));
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(&[ty.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
                 if &*b.name == "_" {
                     let what = field.map_or(format!("field {} of `{ctor}`", index + 1), |f| format!("field `{}`", f.name));
                     let msg = format!("the wildcard discards the linear {what}; bind it and consume it");
@@ -481,22 +492,54 @@ impl<'a> Checker<'a> {
                 }
             }
             _ if &*b.name != "_" => {
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(&[ty.as_deref(), result.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
                 (span, named, vec![format!("variable: {}", b.name), place, use_hint(hint)])
             }
-            Origin::Let(_, val) => {
-                let hint = hint_consume(ty.as_deref());
+            Origin::Let(_, val, _) => {
+                let hint = self.hint_free(&[ty.as_deref(), result.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
                 let msg = format!("this {} value is discarded", of(&ty));
                 let note = "a linear value must be consumed exactly once; a statement `e;` and `let _ = e;` throw it away";
                 (val, msg, vec![note.into(), format!("hint: bind it with `let x = ..;`, then {hint}{ELSEWHERE}")])
             }
             Origin::Named(_) => {
-                let hint = hint_consume(ty.as_deref());
+                let hint = self.hint_free(&[ty.as_deref(), result.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
                 let msg = format!("this {} value is bound to `_`, so it is never consumed", of(&ty));
                 (span, msg, vec![place, format!("hint: give it a name, then {hint}{ELSEWHERE}")])
             }
         };
         self.report(level, E_NOT_CONSUMED, span, msg, notes);
+    }
+
+    /// How to consume `x`, which has the first of `types` that a function is known for.
+    fn hint_free(&self, types: &[Option<&str>], x: &str) -> String {
+        let hint = types.iter().flatten().find_map(|ty| hint_consume(ty).or_else(|| self.freed_by(ty, x)));
+        hint.unwrap_or_else(|| "take it apart with a `match` that consumes its linear fields".into())
+    }
+
+    /// The function of the library or the program that by its name frees `x`, a value of the type `ty`.
+    fn freed_by(&self, ty: &str, x: &str) -> Option<String> {
+        let (head, element) = ty.split_once('(').map_or((ty, ""), |(head, args)| (head, args.trim_end_matches(')')));
+        let (module, own) = head.rsplit_once('.').unwrap_or(("", head));
+        let own = own.to_lowercase();
+        let mut names: Vec<String> = ["free", "drop"].iter().map(|f| format!("{head}.{f}")).collect();
+        names.extend(["free", "drop", "close"].iter().map(|f| format!("{module}.{f}_{own}")));
+        let number = ["i64", "f64", "Bool"].contains(&element);
+        // `map.free` is for a `map.Map`, `ordmap.free` for an `ordmap.Map`.
+        if module.ends_with(&own) || ["json.Value", "html.Node"].contains(&head) {
+            names.extend([if number { "drop" } else { "free_all" }, "free"].iter().map(|f| format!("{module}.{f}")));
+        }
+        let given =
+            |f: &String| self.sigs.params(f).filter(|_| f != self.within).map(|ps| ps.iter().filter(|m| **m != Mult::Ghost).count());
+        let of_element = match element {
+            STR => STR_DROP,
+            _ if number => "fn(x) => Unit.unit",
+            _ => "fn(x) => ..",
+        };
+        match names.iter().find_map(|f| Some((f, given(f)?)))? {
+            (f, 1) => Some(format!("free it with `{f}({x})`")),
+            (f, 2) => Some(format!("free it with `{f}({x}, {of_element})`")),
+            _ => None,
+        }
     }
 
     fn level(&self, idx: u32) -> Option<usize> {
@@ -572,7 +615,11 @@ impl<'a> Checker<'a> {
                 } else {
                     mult
                 };
-                self.push_binder(mult, name.clone(), span, Origin::Let(ty, val));
+                let called = match spine(val).0 {
+                    Term::Global { name, .. } => Some(&**name),
+                    _ => None,
+                };
+                self.push_binder(mult, name.clone(), span, Origin::Let(ty, val.span(), called));
                 if let (Some(held), Some(b)) = (self.named.take(), self.binders.last_mut()) {
                     b.held = Some(held);
                 }
@@ -698,7 +745,7 @@ impl<'a> Checker<'a> {
             Term::Let { mult, name, ty, val, body, span, run } => {
                 self.tasks.push(Task::LetEnd { span: *span });
                 self.tasks.push(Task::Eval(body, tail));
-                self.tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val: val.span() });
+                self.tasks.push(Task::LetBind { mult: *mult, name, span: *span, ty: ty.as_deref(), val });
                 if *run == Run::Spawn {
                     if *mult == Mult::Ghost {
                         self.internal(*span, "`spawn` on a ghost `let`");
@@ -881,7 +928,7 @@ impl<'a> Checker<'a> {
     fn called(&mut self, idx: u32, span: Span, n: usize) -> Option<(Name, Vec<Mult>)> {
         let b = &self.binders[self.level(idx)?];
         let mut t = match b.origin {
-            Origin::Named(t) | Origin::Let(t, _) => t?,
+            Origin::Named(t) | Origin::Let(t, ..) => t?,
             Origin::Field(..) => return None,
         };
         let name = b.name.clone();
@@ -1095,7 +1142,7 @@ impl<'a> Checker<'a> {
                     self.status[level] = Status::Consumed { span, seq: self.seq };
                     self.seq += 1;
                     if let Some(moves) = &mut self.moves {
-                        let value = if let Origin::Let(_, v) = b.origin { Some(v) } else { None };
+                        let value = if let Origin::Let(_, v, _) = b.origin { Some(v) } else { None };
                         moves.push(Moved { name, declared: b.span, value, at: span });
                     }
                 }

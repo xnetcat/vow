@@ -1,0 +1,46 @@
+import "std/env.vow";
+import "std/fs.vow";
+import "std/task.vow";
+import "std/text.vow";
+
+proc add(ref s: Str) -> option.Option(i64) {
+  let lines = text.to_vec(text.lines(s));
+  let r = loop (i: i64 = 0, sum: i64 = 0) -> option.Option(i64) where 0 <= i {
+    if i < vec.len(lines) {
+      let line = text.trim(lines[i]);
+      let n = if Str.len(line) == 0 { option.Option.some(0) } else { text.parse_i64(line) };
+      Str.drop(line);
+      match n { some(n) => continue(i + 1, sum + n), none => break(option.Option.none()) }
+    } else {
+      break(option.Option.some(sum))
+    }
+  };
+  vec.free_all(lines, Str.drop);
+  r
+}
+
+proc sum_of(ref path: Str) -> option.Option(i64) {
+  match fs.read(path) {
+    ok(s) => { let r = add(s); Str.drop(s); r }
+    error(code) => option.Option.none()
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => 1 };
+  let files = text.to_vec(args);
+  let sums = task.all(vec.len(files), 4, proc(i) => if 0 <= i && i < vec.len(files) { sum_of(files[i]) } else { option.Option.none() });
+  let status = loop (i: i64 = 0, status: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(files) && i < vec.len(sums) {
+      match sums[i] {
+        some(n) => { print_line($"{files[i]}: {n}"); continue(i + 1, status) }
+        none => { print_line($"{files[i]}: error"); continue(i + 1, 1) }
+      }
+    } else {
+      break(status)
+    }
+  };
+  vec.drop(sums);
+  vec.free_all(files, Str.drop);
+  status
+}

@@ -1,0 +1,28 @@
+import "std/ui.vow";
+
+type Model : Own { model(count: i64) }
+type Msg { less, more }
+
+fn button(label: Str, m: Msg, off: Bool) -> html.Node(Msg) {
+  html.on(html.flag(Msg, html.label("button", label), "disabled", off), "click", m)
+}
+
+fn view(ref s: Model) -> html.Node(Msg) {
+  let e = html.add(Msg, html.el("main"), button("less", Msg.less, s.count <= 0));
+  let e = html.add(e, html.number(Msg, html.el("output"), s.count));
+  html.add(e, button("more", Msg.more, 10 <= s.count))
+}
+
+proc free_model(m: Model) { match m { model(count) => Unit.unit } }
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(0)) }
+
+proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  let model(n) = s;
+  let n = match m { less => n - 1, more => n + 1 };
+  ui.done(Model.model(if n < 0 { 0 } else if 10 < n { 10 } else { n }))
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
+export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) { ui.step(p, event, update, view) }
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, free_model) }

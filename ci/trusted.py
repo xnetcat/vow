@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The sizes of what is trusted, in README.md and on the start page of the site.
+"""The sizes of what is trusted, in docs/TRUST.md and on the start page of the site.
 
     python3 ci/trusted.py            fails if a number in the two tables is not right
     python3 ci/trusted.py --update   writes the right numbers
@@ -64,7 +64,7 @@ def main():
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
-        "README.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
+        "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],

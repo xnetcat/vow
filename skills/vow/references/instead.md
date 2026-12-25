@@ -1,0 +1,30 @@
+# Write this, not that
+
+| Write | Not | |
+|---|---|---|
+| `proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | `fn f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { break(i + n) } }` | a `fn` has no `loop` and calls no `proc`; whatever does is a `proc`, and so are its callers |
+| `let n = n + 1;` | `n = n + 1;` | no assignment: a new `n` hides the old one |
+| `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | `for` and `while` are loops with their variables |
+| `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
+| `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
+| `Str.eq(s, "a")` | `s == "a"` | `==` is for `i64`; for a type of yours `derive (eq)` and `T.eq(a, b)` |
+| `if b { 1 } else { 0 }` | `if b == true { 1 } else { 0 }` | a truth value is its own test; `!b` is "not" |
+| `x *. 2.0 <. 1.0` | `x * 2.0 < 1.0` | operators on `f64` end with a dot |
+| `Str.len(s)` | `s.len()` | no methods |
+| `Str.len(s)` | `Str.len(ref s)` | only the declaration says `ref` |
+| `let t = $"{n}"; let k = Str.len(t); Str.drop(t);` | `let k = Str.len($"{n}");` | what is lent has a name, and is freed afterwards |
+| `$"{s}: {n}"` | `s + ": " + n` | `print_line(x)` prints any number, text or type with `derive (show)` |
+| `Colour.red` | `red` | in an expression with the type in front, |
+| `match c { red => 1, green => 2 }` | `match c { Colour.red => 1, Colour.green => 2 }` | in a pattern without it |
+| `option.Option.none()` | `option.Option.none` | `()` where the type has parameters, |
+| `Colour.green` | `Colour.green()` | and none where it has not |
+| `vec.new(i64)` | `vec.new()` | a type is written where no argument and no annotation says it |
+| `vec.push(v, 1)` | `vec.push(i64, v)` | leave out all types or none |
+| `match v[0] { item(name, qty) => qty }` | `let first = v[0]; first.qty` | an owned element is looked at in place, or cloned |
+| `vec.drain(v, close_item)` | `vec.free_all(v, close_item)` | `free_all` takes a `fn`, `drain` a `proc` |
+| `fn(x: i64) => x + 1` | `(x: i64) => x + 1` | `proc(x: i64) => e` when `e` has effects |
+| `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
+| `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |
+
+More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `let p(x, y) = q; P.p(x, 5)`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
+`try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. `x as f64` is `f64.from_i64(x)`.

@@ -233,10 +233,13 @@ impl Checker<'_> {
                         d.span = span;
                     }
                     let (name, shown, ty) = (&dom.name, self.show(ctx, &v), self.show(ctx, &dom.ty));
-                    self.note_last(format!(
-                        "this call leaves out `{name}: {ty}`, which follows to be `{shown}`; {}",
+                    let owned = matches!(&*dom.ty, Val::Type(0)) && self.is_linear(ctx, &v);
+                    let repair = if owned {
+                        "hint: this is for values that may be copied, and these have one owner; `vec.free_all` is there for `vec.drop`, and `map.find` for `map.look`".to_string()
+                    } else {
                         self.in_full(head, args.len())
-                    ));
+                    };
+                    self.note_last(format!("this call leaves out `{name}: {ty}`, which follows to be `{shown}`; {repair}"));
                     return Err(());
                 }
             }
