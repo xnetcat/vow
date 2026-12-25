@@ -954,6 +954,94 @@ proc main() {
 }
 ```
 
+### `std/cli.vow`
+
+A type is the command line of a program: `derive (cli)` writes the functions that read it ([how a `derive` works](DERIVE.md)). `std/args.vow` below it is for arguments that are
+only known when the program runs.
+
+```vow
+import "std/cli.vow";
+
+type Format { png, jpeg @alias("jpg"), webp } derive (cli, show)
+
+// Makes pictures smaller.
+type Resize : Own {
+  resize(
+    input: Str, // The picture.
+    width: i64 @short("w") @value("PIXELS") @default(640), // The new width.
+    format: Format @default(Format.png), // What it is written as.
+    title: option.Owned(Str), // A text for it.
+    tags: vec.Vec(Str) @name("tag"), // A word to write into it.
+    verbose: Bool @short("v"), // Says what it does.
+  )
+    where 1 <= width && width <= 10000,
+} @version("1.2") derive (free, show, cli)
+
+// prints: resize("a.png", 80, jpeg, none, ["x", "y"], true)
+// prints: this does not hold: 1 <= width
+// prints: unknown option "--widht", did you mean `--width`?
+// prints: --format: "gif" is none of png, jpeg, webp
+proc told(ref line: Str) {
+  match Resize.parse(text.split(line, " ")) {
+    ok(o) => {
+      print_line(o);
+      Resize.free(o);
+    },
+    help(s) => std.print(s),
+    error(why) => std.print_line(why),
+  }
+}
+
+proc main() {
+  told("a.png -vw 80 --format=jpg --tag x --tag y");
+  told("a.png -w 0");
+  told("a.png --widht 80");
+  told("a.png --format gif");
+}
+```
+
+A program begins with `let ok(o) = Resize.read() else { stop(status) => status };`. `Resize.read()` takes the arguments of the program. When there is no value it has said why: `--help` and `--version` on
+the standard output with the status 0, and what is wrong on the standard error with the status 2.
+
+| Function | What it does |
+|---|---|
+| `T.read()` | Reads the arguments of the program: `ok(value)` or `stop(status)`. |
+| `T.parse(list)` | The same for a list, without printing: `ok(value)`, `help(text)` or `error(why)`. |
+| `T.help()` | The help text. |
+| `T.completions(shell)` | A script for `bash`, `zsh` or `fish`. The program prints it for `--completions bash`, and `eval "$(resize --completions bash)"` turns it on. |
+
+**What a field is.** One that has to be there is an argument in its place. One that may be missing is an option `--name`:
+
+| Type of the field | On the command line |
+|---|---|
+| `Str`, `i64`, `f64`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
+| `Bool` | `--name`; with `@default(true)` it is `--no-name` |
+| `option.Option(T)`, `option.Owned(T)` | `--name VALUE`, `none` when it is missing |
+| `vec.Vec(T)` | `--name VALUE`, as often as one likes |
+| a type with several constructors that have fields | the rest of the line is one of its commands |
+
+A type whose constructors have no fields is one of choices, and a type `T = i64 where ..` is a number that is tested. Both need `derive (cli)`, too. Another type can be a field when it has a function
+`fn T.cli_value(ref s: Str) -> cli.As(T)`, which returns `ok(value)` or `error("is no date")`.
+
+**Commands.** Each constructor of a type with several is a command, and its comment is the help text for it. A last field with such a type makes commands with options before them, and commands can have commands:
+`examples/todo.vow` is a whole program. An error names the command, and `todo add --help` shows what it takes.
+
+**Options** for the `derive`:
+
+| Option | Where | What it does |
+|---|---|---|
+| `@name("x")` | all | another name than that in the program; `dry_run` is `--dry-run` without it |
+| `@version("1.2")` | the type | `--version` |
+| `@short("w")` | a field | `-w`, and makes it an option |
+| `@default(e)` | a field | the value when it is missing, any expression of its type; the help text shows it |
+| `@value("PIXELS")` | a field | what stands for the value in the help text |
+| `@env("PORT")` | a field | takes the variable of the environment when it is missing |
+| `@count` | a field of the type `i64` | how often it is there: `-vvv` is 3 |
+| `@arg`, `@option` | a field | an argument in its place, or an option, whatever its type is |
+| `@command` | a field | its type is one of commands, where that cannot be seen from the type |
+| `@alias("rm", "del")` | a constructor | other names of a command or a choice |
+| `@hidden` | a field, a constructor | is not in the help text and the completions |
+
 ### `std/log.vow`
 
 Events with a level and named values, one line each: `time=… level=info msg="request done" status=200`, or the same as an
@@ -1087,7 +1175,7 @@ for tests, which is given with `provide`:
 |---|---|---|
 | `time.Clock` | `now()`, `monotonic()`, `sleep(ns)` | `fake.clock(c)`, `c` from `fake.clock.new(at)`: stands still but for `sleep` and `fake.clock.move(c, ns)` |
 | `random.Random` | `seed()`, `fill(n, b)` | `fake.random(r)`, `r` from `fake.random.new(seed)`: the same numbers each time |
-| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail |
+| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)`, `sync(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail, and `fake.survives` every operation in turn (below) |
 | `env.Env` | `args()`, `var(name)` | `fake.env(e)`, `e` from `fake.env.new(args)` and `fake.env.set(e, name, value)` |
 | `log.Logger` | `event(level, message)`, `send(e)` | `fake.log(l)`, `l` from `fake.log.new()`: `fake.log.text(l)` has the lines, without the time |
 | `http.Web` | `request(method, url, headers, body, limits)` | `fake_http.web(w)`, `w` from `fake_http.new()`: answers what `fake_http.answer(w, status, body)` and `fake_http.reply(w, r)` were given, in order; `fake_http.asked(w)` has the lines `METHOD URL`, `fake_http.requests(w)` all of it |
@@ -1125,6 +1213,45 @@ proc test.a_full_disk_is_logged() -> Bool {
 // To the standard error, for `log.Logger` is the real one here.
 proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text") { 1 } else { 0 } }
 ```
+
+**Disks that fail.** `fake.survives(start, run, sound)` runs a save with a fault at its first operation, at its second, and so on over all of
+them, each time on new files that `start` has made:
+
+```vow
+import "std/fake.vow";
+
+proc save(ref s: Str) -> io.Done needs fs.Files {
+  fs.Files.write("notes.new", s)?;
+  fs.Files.sync("notes.new")?;
+  fs.Files.rename("notes.new", "notes")?;
+  // The new name is on the disk after this.
+  fs.Files.sync(".")
+}
+
+proc test.a_save_survives() -> Bool {
+  fake.survives(
+    proc(ref f) => { fake.files.write(f, "notes", "old"); Unit.unit },
+    proc(ref f) => provide fs.Files = fake.files(f) {
+      match save("new") { ok => true, error(code) => false }
+    },
+    proc(ref f, saved) => fake.files.has(f, "notes", "new") || !saved && fake.files.has(f, "notes", "old")
+  )
+}
+```
+
+`run` says whether it did what it should, and `sound` whether the files are then as they may be. The faults are an error with nothing done,
+no space left with nothing and with one byte written, and a crash before the operation. After an error the program goes on; its files are looked at then, and
+once more after a crash at the end. A crash leaves what was synced, or the names and half of what was written, or everything. Without the first `sync` above the test
+fails and prints
+
+```text
+fake.survives: the files are wrong after a run without a fault and a crash at the end: only what was synced is left; `run` had said true
+```
+
+After a crash all operations are errors until `run` ends, so a `run` that tries again for ever does not end. Directories themselves are always there, names reach the disk in the
+order of the operations, and reads are never short: `fs.read` gives a whole file or an error. A test sets one fault by itself with
+`fake.files.fault(f, n, fault)` (`fake.Fault.error(code)`, `cut(bytes, code)` or `crash(left)`), and looks with
+`fake.files.hit(f)`, `fake.files.count(f)`, `fake.files.restart(f)`, `fake.files.crash(f, left)`, `fake.files.settle(f)` and `fake.files.has(f, path, s)`.
 
 `log.Logger` writes text to the standard error and leaves out the level `debug`. A `log.Log` with another handle or form is given with
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
@@ -1280,6 +1407,18 @@ as `repaired` in `examples/lock.vow`.
 States may own memory, such as a vector of messages; then `next` borrows the state (`ref s: S`) and builds new ones. Small states are fast: on one core of a busy server about three
 million states of three numbers in a second, and 600,000 of eight fields with seven steps from each. A state takes the words of its fields (LANGUAGE.md 9.3) and 20 to 40 bytes. That the search misses nothing is tested against
 another algorithm on random graphs, but not proved.
+
+### `std/bench.vow`
+
+What `bench "name" { .. }` blocks call ([`TOOLS.md`](TOOLS.md), Measurements). One of these is called once in a block:
+
+| Function | What it does |
+|---|---|
+| `bench.each(T, run)` | Measures `run(i)`, a `proc(i: i64) -> T`, where `i` is the number of the round. |
+| `bench.fresh(A, T, make, run)` | Measures `run(a)` for an `a` of its own, `make(i)`, in each round. The time for `make` does not count. |
+
+`T` is a type that may be copied. The last value is kept, so what it takes to compute it is not left out. What is the same in every round and only computes, such as
+`f(3)` for a small `fn`, may still be done once for all of them: compute with `i`.
 
 ## 8. Limits
 

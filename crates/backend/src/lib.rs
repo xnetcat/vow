@@ -98,6 +98,7 @@ mod simd;
 mod slp;
 mod split;
 mod strength;
+pub mod symbols;
 mod thin;
 mod threads;
 mod unroll;
@@ -117,7 +118,7 @@ mod x86rt;
 use std::fmt;
 use vow_ir::Program;
 
-pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
+pub use interp::{interpret, Exit, HostCall, Interpreter, Run, ValidProgram, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
 pub use library::{Kind, Library};
 pub use world::{Connection, Event, World};
 

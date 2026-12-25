@@ -17,6 +17,7 @@ use std::rc::Rc;
 use vow_core::builtins::IO_PRINT_I64;
 use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, Link, Name, Run, Span, Term};
 use vow_kernel::Env;
+use vow_syntax::Derived;
 
 use crate::pkg::manifest::MANIFEST;
 use crate::{codes, load, Checked, FIRST_USER_FILE};
@@ -82,6 +83,10 @@ impl Kinds {
 
     pub fn with(self, other: Kinds) -> Kinds {
         Kinds(self.0 | other.0)
+    }
+
+    pub fn without(self, other: Kinds) -> Kinds {
+        Kinds(self.0 & !other.0)
     }
 
     pub fn iter(self) -> impl Iterator<Item = Kind> {
@@ -225,6 +230,32 @@ pub struct Step {
     pub name: String,
     /// Where the step before mentions it; of the first one, its declaration.
     pub span: Span,
+    /// The `derive` of a program that made it.
+    pub by: Option<String>,
+}
+
+impl Step {
+    /// `T.show`, or `T.show (made by lib.derive)`.
+    pub fn shown(&self) -> String {
+        match &self.by {
+            Some(by) => format!("{} (made by {by})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// `a -> b -> c`
+pub fn shown(way: &[Step]) -> String {
+    way.iter().map(Step::shown).collect::<Vec<_>>().join(" -> ")
+}
+
+/// What the `derive`s of a program made: the function that made it, and the file that declares this one.
+pub type MadeBy = HashMap<Name, (String, u32)>;
+
+/// [`MadeBy`] for what the front end gives.
+pub fn made_by<'d>(derived: impl IntoIterator<Item = &'d Derived>) -> MadeBy {
+    let of = |d: &'d Derived| d.by.iter().flat_map(|by| d.names().map(|n| (n.clone(), by.clone()))).collect::<Vec<_>>();
+    derived.into_iter().flat_map(of).collect()
 }
 
 /// A shortest way from a proc to the system, for each kind it reaches.
@@ -236,6 +267,7 @@ pub struct Effects<'a> {
     loaded: &'a load::Loaded,
     /// The number in `loaded` of a file as the declarations have it.
     number: &'a dyn Fn(u32) -> Option<u32>,
+    made: &'a MadeBy,
     uses: RefCell<HashMap<Name, Rc<Vec<Use>>>>,
 }
 
@@ -334,6 +366,8 @@ pub struct Reached {
     from: HashMap<Name, (Option<Name>, Span)>,
     /// For each kind the last proc on the way, what it mentions there and where.
     last: BTreeMap<Kind, (Name, Name, Span)>,
+    /// The `derive`s that made some of `procs`.
+    by: HashMap<Name, String>,
 }
 
 impl Reached {
@@ -347,7 +381,7 @@ impl Reached {
         let mut at = Some(name.clone());
         while let Some(n) = at {
             let Some((from, span)) = self.from.get(&n) else { break };
-            steps.push(Step { name: n.to_string(), span: *span });
+            steps.push(Step { name: n.to_string(), span: *span, by: self.by.get(&n).cloned() });
             at = from.clone();
         }
         steps.reverse();
@@ -357,7 +391,7 @@ impl Reached {
     pub fn ways(&self) -> Ways {
         let whole = |(proc, what, span): &(Name, Name, Span)| {
             let mut way = self.way(proc);
-            way.push(Step { name: what.to_string(), span: *span });
+            way.push(Step { name: what.to_string(), span: *span, by: None });
             way
         };
         self.last.iter().map(|(k, last)| (*k, whole(last))).collect()
@@ -366,12 +400,12 @@ impl Reached {
 
 impl<'a> Effects<'a> {
     pub fn new(checked: &'a Checked, loaded: &'a load::Loaded) -> Effects<'a> {
-        Effects::numbered(checked.checker.env(), loaded, &Some)
+        Effects::numbered(checked.checker.env(), loaded, &Some, &checked.made_by)
     }
 
     /// For declarations whose files are not numbered as in `loaded`.
-    pub fn numbered(env: &'a Env, loaded: &'a load::Loaded, number: &'a dyn Fn(u32) -> Option<u32>) -> Effects<'a> {
-        Effects { env, loaded, number, uses: RefCell::default() }
+    pub fn numbered(env: &'a Env, loaded: &'a load::Loaded, number: &'a dyn Fn(u32) -> Option<u32>, made: &'a MadeBy) -> Effects<'a> {
+        Effects { env, loaded, number, made, uses: RefCell::default() }
     }
 
     fn file(&self, file: u32) -> Option<&'a load::LoadedFile> {
@@ -444,7 +478,7 @@ impl<'a> Effects<'a> {
 
     /// What `roots` reach, without what a proc reaches through another one, for which `skip` of the two holds.
     pub fn reach(&self, roots: &[Name], skip: &dyn Fn(&str, &str) -> bool) -> Reached {
-        let mut r = Reached { procs: Vec::new(), from: HashMap::new(), last: BTreeMap::new() };
+        let mut r = Reached { procs: Vec::new(), from: HashMap::new(), last: BTreeMap::new(), by: HashMap::new() };
         let mut todo: VecDeque<Name> = VecDeque::new();
         for n in roots {
             if !r.from.contains_key(n) {
@@ -462,18 +496,25 @@ impl<'a> Effects<'a> {
                     todo.push_back(u.name.clone());
                 }
             }
+            r.by.extend(self.made.get(&at).map(|(by, _)| (at.clone(), by.clone())));
             r.procs.push(at);
         }
         r
     }
 
-    /// What the declarations of each dependency reach that a program reaches, by the name of the package.
+    /// The file that has to answer for `name`: the one that declares it, or the `derive` that made it.
+    fn owner(&self, name: &str) -> Option<u32> {
+        self.made.get(name).map(|(_, file)| *file).or_else(|| Some(self.span_of(name)?.file))
+    }
+
+    /// What the declarations of each dependency reach that a program reaches, by the name of the package. What a `derive` of a
+    /// package made is a declaration of that package.
     /// The ways start where the program does. An `extern proc` is a declaration of its package, whoever calls it.
     /// `skip` is as in `reach`.
     pub fn by_package(&self, program: &Reached, skip: &dyn Fn(&str, &str) -> bool) -> BTreeMap<String, Ways> {
         let mut own: BTreeMap<String, Vec<Name>> = BTreeMap::new();
         for n in &program.procs {
-            if let Some(p) = self.span_of(n).and_then(|s| self.dependency(s.file)) {
+            if let Some(p) = self.owner(n).and_then(|file| self.dependency(file)) {
                 own.entry(p.to_string()).or_default().push(n.clone());
             }
         }
@@ -494,7 +535,7 @@ impl<'a> Effects<'a> {
                 for k in u.kinds.iter() {
                     ways.entry(k).or_insert_with(|| {
                         let mut way = program.way(n);
-                        way.push(Step { name: u.name.to_string(), span: u.span });
+                        way.push(Step { name: u.name.to_string(), span: u.span, by: None });
                         way
                     });
                 }
@@ -549,10 +590,9 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
             let (file, line) = loaded.file(limit.span.file).map_or((MANIFEST, 0), |f| {
                 (f.path.as_str(), f.text.as_bytes().iter().take(limit.span.start as usize).filter(|b| **b == b'\n').count() + 1)
             });
-            let names: Vec<&str> = way.iter().map(|s| s.name.as_str()).collect();
             out.push(
                 Diag::new(codes::E_NOT_ALLOWED, at, format!("package `{}` reaches `{}`, which is not allowed", limit.package, kind.word()))
-                    .note(names.join(" -> "))
+                    .note(shown(way))
                     .note(format!("{file}:{line} says `allow {}`; add `{}` there if it is meant", limit.kinds.words(), kind.word())),
             );
         }

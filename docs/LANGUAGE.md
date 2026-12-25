@@ -73,7 +73,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
   with a meaning only where 3.2 puts them, so are `for` and `in`, `derive` is one only after a type and `where` only after
   what its conditions belong to (3.1).
 - Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
-  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range.
+  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range. `@` starts an option of a type (3.1).
 
 ## 3. Grammar
 
@@ -84,12 +84,13 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
-type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
-              | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
-derive       := "derive" "(" IDENT,+ ")"
-ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
+type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
+              | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
+derive       := "derive" "(" path,+ ")"
+option       := "@" path ("(" expr,* ")")?                    for a word of `derive`, 5.8; also behind the type of a param of a ctor
+ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
@@ -103,6 +104,7 @@ extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STR
               | "extern" "\"C\"" "type" path ("{" ctor "}" | ";")
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
+bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
@@ -112,8 +114,9 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
-with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs` and `bench` are
+words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -546,7 +549,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
 ### 4.3 Packages
@@ -1024,6 +1027,9 @@ proc main() -> i64 {
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
 both checkers like the rest of the program, so nothing about `derive` has to be trusted.
 
+Any other word is a function that the program imports. `derive (cli)` with `import "std/cli.vow";` calls `cli.derive`, and `derive (shop.table)`, with a dot, `shop.table`
+itself. It runs while the file is read, gets the type as data and gives the text of the functions. [`DERIVE.md`](DERIVE.md) says how to write one, and items 9 and 10 below what it may do.
+
 1. **By name.** Nothing is looked up: a field of a type `D` calls `D.eq`, whoever wrote it, and the error `E1041` names the
    field and the function when there is none. For the types of the library it is the function that the module
    has, such as `vec.eq`, `map.clone`, `Str.drop` or `decimal.compare` (by value, so 1.50 is equal to 1.5). A field of a function type cannot be compared, hashed or shown (`E1042`).
@@ -1051,7 +1057,16 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
    an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
-   an error, unless it is an option. The error says where, as in the program above.
+   an error, unless it is an option or has a `@default`. The error says where, as in the program above.
+8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
+   something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
+   when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
+   `json` alone. An option that no word reads there is `E1089`.
+9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, where all of a program have 100 million steps together, with
+   64 MiB (`E1086`), and cannot reach the system (`E1087`). So the answer for a type is always the same. When it refuses a type, that is `E1088` at the part
+   that does not fit.
+10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
+   Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
 ### 5.9 Procs that call each other
 
@@ -2105,22 +2120,30 @@ write there can make a program "check", and `--no-cache` checks everything from 
 ## 10. Tools
 
 ```sh
-vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
-vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
+vow run FILE|URL [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
+vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
-         [--no-cache] [--no-recheck] [--no-opt]
+         [--watch] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
+vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
+vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
+vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 vow effects FILE [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
-vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow new NAME [--cli | --lib | --server | --page]
+vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow guide [TOPIC... | CODE... | --list]
 vow help [COMMAND] | vow COMMAND --help
+vow completions bash|zsh|fish
+vow update [--check]
 vow --version
 ```
 
@@ -2159,21 +2182,20 @@ more: vow guide E2035 E2503
 
 ### `vow new`
 
-`vow new app` makes the directory `app` with a package: `vow.pkg` and `vow.lock` (4.3), the library `app.vow`, `main.vow`, `tests.vow`,
-and `AGENTS.md`, which tells coding agents the commands, how to work, and ten rules that save the most turns. `CLAUDE.md` holds
-one line that takes in `AGENTS.md`, for Claude Code. Both files are yours to change.
+`vow new app` makes the directory `app` with a package that checks, passes its tests and runs. With `--cli`, `--lib`, `--server` or
+`--page` it is a tool for the command line, a library, a web server or a page. [`TOOLS.md`](TOOLS.md) lists the files.
 
 ### `vow test`
 
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
 packages and hidden directories. The tests of a file are the `proc test.NAME(..) -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
-Each file is checked on its own, each test is its own executable and process (`main` is not part of
+Each file is checked on its own, and each test runs in a process of its own (`main` is not part of
 it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
-"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "property"}], "errors":
+"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "why", "because", "property"}], "errors":
 [{"file", "diagnostics"}]}`. Put tests in files of their own, which import what they test:
 
 ```vow
@@ -2198,6 +2220,9 @@ changes nothing. These tests always run:
   Using the maps and sets, whose results do not depend on it, is fine;
 - one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`;
 - one that runs in many orders of its threads.
+
+The lines before the last say why tests ran again: which declarations changed, that one failed the last time, or what makes it always
+run ([`TOOLS.md`](TOOLS.md)). `vow test --watch` runs again after each change of a file.
 
 Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
 
@@ -2263,11 +2288,42 @@ ok   t.vow: test.many (1000 orders, not all)
 FAIL t.vow: test.two_ways: a deadlock: both threads wait for ever
 ```
 
-Below the last line are the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
+Below the last line are a drawing with a column for each thread, the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
 `--order` runs one test in the one order that a failure printed. Tests without threads and channels, and those with parameters, run as always. One with threads that reaches the outside world is `E5070`: give it
 fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
-`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "steps": [{"number", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
+`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "threads", "drawing", "steps": [{"number", "thread", "does", "waits", "starts", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
+
+### `vow bench`
+
+`bench "name" { .. }` is a declaration that only `vow bench` runs: a proc without a name to call it by. The file has to import
+`std/bench.vow`. The block is one round, whose value is kept so that it is computed. A block that calls `bench.each` or
+`bench.fresh` itself measures what it gives to that call, and what stands around the call is preparation. In a package, only its own files
+have such blocks. [`TOOLS.md`](TOOLS.md) says how it measures and compares, and what `--json` prints.
+
+```vow
+import "std/bench.vow";
+import "std/vec.vow";
+
+proc fill(n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, vec.push(v, i)) } else { break(v) }
+  }
+}
+
+bench "fill 1000" {
+  let v = fill(1000);
+  let n = vec.len(v);
+  vec.drop(v);
+  n
+}
+
+bench "free 1000" {
+  bench.fresh(proc(i) => fill(1000), proc(v) => vec.drop(v));
+}
+
+proc main() {}
+```
 
 ### `vow effects`
 
@@ -2451,7 +2507,7 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen` and no function of an imported file, or one that comes twice |
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
@@ -2469,6 +2525,13 @@ code is missing here):
 | `E1070` | A `}` in a text with values `$".."` that ends no value |
 | `E1071` | A `where` with something that is not a condition |
 | `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
+| `E1085` | A word after `derive` whose function has another type than `(ref d: derive.Data) -> derive.Made`, or is declared in the file that uses it |
+| `E1086` | A `derive` that cannot run, does not end, needs too much memory, stops with an error or makes too much text |
+| `E1087` | A `derive` that could reach the system: files, the clock, output, threads; says which way |
+| `E1088` | A type for which a `derive` says that it cannot be used, or an option with other arguments than it wants |
+| `E1089` | An option `@name` that no word of the `derive` reads there, that is there twice, or that does not fit its field |
+| `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
+| `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
 | `E1101` | `match ref` on a new value, which nothing would free |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
@@ -2665,6 +2728,9 @@ code is missing here):
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
+| `E5100` | The name of a `bench` block that is empty, too long, or has a control character, a quote, a backslash or a backquote |
+| `E5101` | An example in a comment that does not hold (`vow doc`): it is false, prints something else than the comment says, or does not end well |
+| `E5102` | A program from an address (`vow run URL`) imports something else than the library |
 
 ## 12. What the language does not have
 

@@ -927,6 +927,18 @@ fn killed(status: std::process::ExitStatus, out: &[u8]) -> String {
     format!("killed by signal {}; printed {:?}", signal.unwrap_or(0), String::from_utf8_lossy(out))
 }
 
+/// Writes an executable that can be started at once. Written by this process, it could not: another thread may start a process while the
+/// file is open for writing, and that child holds it until its own program begins (`ETXTBSY`). `cp` is never forked again.
+pub fn write_executable(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, bytes).expect("write");
+    let _ = std::fs::remove_file(path);
+    assert!(Command::new("cp").arg(&temp).arg(path).status().expect("cp").success());
+    let _ = std::fs::remove_file(&temp);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
 pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
     run_elf_limited(elf, None)
 }
