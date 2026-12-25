@@ -267,7 +267,7 @@ fn hear(text: &str) -> Heard {
         }
         _ => return Heard::Answer(mistake(Some(id), -32601, "There is no such method.", None)),
     };
-    Heard::Answer(answer(id, modern, result, Some(3_600_000).filter(|_| keep)))
+    Heard::Answer(answer(id, modern, result, keep.then_some(3_600_000)))
 }
 
 fn supported() -> Json {

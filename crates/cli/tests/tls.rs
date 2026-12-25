@@ -63,8 +63,23 @@ fn certificates_that_are_wrong() {
 }
 
 #[test]
-fn changed_messages_and_bytes() {
-    talk("memory,attacks", 1, 29, 1);
+fn changed_messages() {
+    talk("memory", 1, 29, 1);
+}
+
+#[test]
+fn changed_bytes() {
+    talk("attacks", 1, 29, 1);
+}
+
+#[test]
+fn sessions_and_key_exchange_with_ml_kem() {
+    talk("sessions,hybrid", 1, 1, 1);
+}
+
+#[test]
+fn certificates_of_clients_and_answers_about_certificates() {
+    talk("clients,answers", 1, 1, 1);
 }
 
 #[test]

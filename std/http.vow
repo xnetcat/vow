@@ -1259,6 +1259,17 @@ proc http.token(ref w: http.Waiting) -> task.Stop {
   }
 }
 
+proc http.wire_peer(ref w: http.Wire) -> Str {
+  match w {
+    plain => "",
+    secure(t) => Str.clone(t.about.peer),
+    until(soft, hard, wait, w) => http.wire_peer(w),
+  }
+}
+
+// The certificate that the client has shown, in DER, or empty: see `tls.ask_clients`. It was checked, and `x509.read` reads it.
+proc http.peer(ref w: http.Waiting) -> Str { http.wire_peer(w.i.w) }
+
 proc http.close(c: http.Conn) {
   let mk(i, l, closes) = c;
   http.close_in(i)

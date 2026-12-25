@@ -93,6 +93,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("crypto/der.vow", include_str!("../../../std/crypto/der.vow")),
     ("crypto/pem.vow", include_str!("../../../std/crypto/pem.vow")),
     ("crypto/x509.vow", include_str!("../../../std/crypto/x509.vow")),
+    ("crypto/ocsp.vow", include_str!("../../../std/crypto/ocsp.vow")),
     ("crypto/aes.vow", include_str!("../../../std/crypto/aes.vow")),
     ("crypto/gcm.vow", include_str!("../../../std/crypto/gcm.vow")),
     ("crypto/aead.vow", include_str!("../../../std/crypto/aead.vow")),

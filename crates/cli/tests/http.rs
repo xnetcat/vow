@@ -1326,7 +1326,7 @@ fn states_under_load() {
 #[test]
 fn silent_clients_hold_no_thread() {
     for target in NATIVE {
-        let mut s = Running::start(program("examples/http_server.vow"), target, &["0", "6"]);
+        let s = Running::start(program("examples/http_server.vow"), target, &["0", "6"]);
         let all: Vec<TcpStream> = (0..300).map(|_| s.connect()).collect();
         for round in 0..3 {
             for (i, c) in all.iter().enumerate().skip(round).step_by(7) {

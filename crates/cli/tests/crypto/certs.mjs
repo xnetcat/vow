@@ -3,7 +3,7 @@
 // `node certs.mjs costly`: certificates that are made to take as much work as can be.
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -38,6 +38,7 @@ const ext = (id, value, critical = false) => seq(oid(id), critical ? tlv(1, [255
 const algorithms = {
   "sha256-rsa": seq(oid("1.2.840.113549.1.1.11"), tlv(5)), "sha384-rsa": seq(oid("1.2.840.113549.1.1.12"), tlv(5)), "sha512-rsa": seq(oid("1.2.840.113549.1.1.13"), tlv(5)),
   "sha1-rsa": seq(oid("1.2.840.113549.1.1.5"), tlv(5)), "sha256-ec": seq(oid("1.2.840.10045.4.3.2")), "sha384-ec": seq(oid("1.2.840.10045.4.3.3")), "sha512-ec": seq(oid("1.2.840.10045.4.3.4")),
+  "ed25519": seq(oid("1.3.101.112")),
 };
 
 // ----- Extensions -----
@@ -50,28 +51,56 @@ const general = (n) => (typeof n === "string" ? (/^[\d.]+$/.test(n) ? tlv(135, n
 export const names = (...list) => ext("2.5.29.17", seq(...list.map(general)));
 const trees = (tag, list) => (list ? tlv(tag, ...list.map((n) => seq(general(n)))) : []);
 export const limits = (permitted, excluded) => ext("2.5.29.30", seq(trees(160, permitted), trees(161, excluded)), true);
-export const SERVER = "1.3.6.1.5.5.7.3.1", CLIENT = "1.3.6.1.5.5.7.3.2", ANY = "2.5.29.37.0";
+export const SERVER = "1.3.6.1.5.5.7.3.1", CLIENT = "1.3.6.1.5.5.7.3.2", ANSWERS = "1.3.6.1.5.5.7.3.9", ANY = "2.5.29.37.0";
+// Whoever has it must show an answer about it.
+export const staple = (...features) => ext("1.3.6.1.5.5.7.1.24", seq(...(features.length ? features : [5]).map(int)));
 
 // ----- Certificates -----
 
 export const keys = {};
-const make = (kind) => (/^\d+$/.test(kind) ? crypto.generateKeyPairSync("rsa", { modulusLength: Number(kind) }) : crypto.generateKeyPairSync("ec", { namedCurve: kind }));
-// The pair number `id` of a kind: "2048", "P-256", "P-384".
+const make = (kind) => (kind === "Ed25519" ? crypto.generateKeyPairSync("ed25519") : /^\d+$/.test(kind) ? crypto.generateKeyPairSync("rsa", { modulusLength: Number(kind) }) : crypto.generateKeyPairSync("ec", { namedCurve: kind }));
+// The pair number `id` of a kind: "2048", "P-256", "P-384", "Ed25519".
 export const pair = (kind, id = 0) => (keys[kind + id] ??= make(kind));
 
 export const NOW = 1_800_000_000;
 let serial = 1;
 
+const algorithm = (by) => {
+  const { asymmetricKeyType: type, asymmetricKeyDetails: details } = by.privateKey;
+  return type === "ed25519" ? "ed25519" : type === "rsa" ? "sha256-rsa" : details.namedCurve === "secp384r1" ? "sha384-ec" : "sha256-ec";
+};
+const sign = (alg, body, by) => crypto.sign(alg === "ed25519" ? null : alg.split("-")[0], body, by.privateKey);
+
 // Signs with the key of `by`; `subject` and `issuer` are common names. `signature`: takes this for one.
 export const certificate = (o) => {
   const by = o.by ?? o.key;
-  const alg = algorithms[o.alg ?? (by.privateKey.asymmetricKeyType === "rsa" ? "sha256-rsa" : by.privateKey.asymmetricKeyDetails.namedCurve === "secp384r1" ? "sha384-ec" : "sha256-ec")];
-  const hash = (o.alg ?? (by.privateKey.asymmetricKeyDetails.namedCurve === "secp384r1" ? "sha384" : "sha256")).split("-")[0];
+  const how = o.alg ?? algorithm(by), alg = algorithms[how];
   const version = o.version ?? 3;
   const body = seq(
     version === 1 ? [] : tlv(160, int(version - 1)), tlv(2, o.serial ?? [1, serial++ & 255, 7]), o.inner ? algorithms[o.inner] : alg, name(o.issuer), seq(time(o.from ?? NOW - 86400), time(o.to ?? NOW + 86400)),
     name(o.subject), o.spki ?? o.key.publicKey.export({ format: "der", type: "spki" }), o.exts ? tlv(163, seq(...o.exts)) : []);
-  return seq(body, alg, tlv(3, [0], o.signature ?? crypto.sign(hash, body, by.privateKey)));
+  return seq(body, alg, tlv(3, [0], o.signature ?? sign(how, body, by)));
+};
+
+// ----- Answers about certificates (OCSP) -----
+
+const point = (key) => { const { publicKey } = key; const der = publicKey.export({ format: "der", type: "spki" }); let at = 2; if (der[1] & 128) at += der[1] & 127; at += 2 + der[at + 1]; return der.subarray(at + 2 + (der[at + 1] & 128 ? der[at + 1] & 127 : 0) + 1); };
+const generalized = (t) => tlv(24, Buffer.from(new Date(t * 1000).toISOString().replace(/[-:T]|\.000/g, "")));
+// What the issuer (`issuer`: its name, `key`: its pair) says about the certificate `cert`. `by`: who signs, `certs`: what is sent along.
+export const ocsp = (cert, issuer, key, o = {}) => {
+  const now = o.now ?? NOW, hash = o.hash ?? "sha1", by = o.by ?? key;
+  const digest = (b) => crypto.createHash(hash).update(b).digest();
+  const id = seq(seq(oid(hash === "sha1" ? "1.3.14.3.2.26" : hash === "sha256" ? "2.16.840.1.101.3.4.2.1" : "2.16.840.1.101.3.4.2.2"), o.bare ? [] : tlv(5)), tlv(4, digest(name(o.named ?? issuer))), tlv(4, digest(point(o.keyed ?? key))), tlv(2, o.serial ?? serialOf(cert)));
+  const status = { good: tlv(128), revoked: tlv(161, generalized(now - 1000)), unknown: tlv(130) }[o.status ?? "good"];
+  const single = (id, status) => seq(id, status, generalized(o.from ?? now - 3600), o.to === null ? [] : tlv(160, generalized(o.to ?? now + 3600)), o.singles ? tlv(161, seq(...o.singles)) : []);
+  const body = seq(o.version ?? [], o.keyId ? tlv(162, tlv(4, crypto.createHash("sha1").update(point(by)).digest())) : tlv(161, name(issuer)), generalized(now), seq(...(o.before ?? []).map((n) => single(seq(seq(oid("1.3.14.3.2.26")), tlv(4, digest("x")), tlv(4, digest("y")), tlv(2, [n])), tlv(161, generalized(now)))), single(id, status)), o.exts ? tlv(161, seq(...o.exts)) : []);
+  const how = o.alg ?? algorithm(by);
+  return seq(tlv(10, [o.result ?? 0]), tlv(160, seq(o.type ?? oid("1.3.6.1.5.5.7.48.1.1"), tlv(4, seq(body, algorithms[how], tlv(3, [0], sign(how, body, by)), o.certs ? tlv(160, seq(...o.certs)) : [])))));
+};
+// The bytes of the serial number.
+const serialOf = (der) => {
+  const hex = new crypto.X509Certificate(der).serialNumber, b = Buffer.from(hex, "hex");
+  return b[0] & 128 ? Buffer.concat([[0], b].map((x) => Buffer.from(x))) : b;
 };
 export const pem = (label, der) => `-----BEGIN ${label}-----\n${der.toString("base64").replace(/.{1,64}/g, "$&\n")}-----END ${label}-----\n`;
 export const file = (...ders) => ders.map((d) => pem("CERTIFICATE", d)).join("");
@@ -147,10 +176,10 @@ const main = () => {
     execFileSync("openssl", ["verify", "-attime", String(NOW), "-purpose", "sslserver", "-partial_chain", "-CAfile", join(dir, "roots"), "-untrusted", join(dir, "rest"), kind, host.replace(/\.$/, ""), join(dir, "leaf")], { stdio: "pipe" });
   };
   const host = "www.example.com";
-  const sign = usage(4), site = [names(host)];
+  const signs = usage(4), site = [names(host)];
   const rk = pair("2048"), mk = pair("P-384"), lk = pair("P-256"), ek = pair("P-256", 1), xk = pair("2048", 1);
-  const root = certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(), sign] });
-  const middle = (o) => certificate({ subject: "middle", issuer: "root", key: mk, by: rk, exts: [ca(), sign], ...o });
+  const root = certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(), signs] });
+  const middle = (o) => certificate({ subject: "middle", issuer: "root", key: mk, by: rk, exts: [ca(), signs], ...o });
   const leaf = (o) => certificate({ subject: "leaf", issuer: "middle", key: lk, by: mk, exts: site, ...o });
   const direct = (o) => leaf({ issuer: "root", by: rk, ...o });
   const m = middle({}), l = leaf({});
@@ -162,20 +191,32 @@ const main = () => {
   ask("fine", host, [m], [l]);
   ask("fine", host, [direct({ subject: "another" }), root], [l, m]);
   ask("fine", host, [l], [l]);
+  const dk = pair("Ed25519"), dk2 = pair("Ed25519", 1);
+  for (const [key, by] of [[dk, rk], [dk, mk], [dk, dk2], [lk, dk2]]) {
+    const top = certificate({ subject: "root", issuer: "root", key: by, exts: [ca(), signs] });
+    ask("fine", host, [top], [direct({ key, by, exts: site })]);
+    if (by !== dk2) continue;
+    const c = direct({ key, by, exts: site });
+    c[c.length - 9] ^= 1;
+    ask(SIGNATURE, host, [top], [c]);
+    // Said to be of the one kind, and made with the other.
+    ask(SIGNATURE, host, [top], [direct({ key, by: lk, alg: "sha256-ec", exts: site })]);
+    ask(SIGNATURE, host, [certificate({ subject: "root", issuer: "root", key: lk, exts: [ca(), signs] })], [direct({ key, by, alg: "ed25519", exts: site })]);
+  }
   for (const key of [rk, mk, lk]) for (const by of [rk, mk, lk]) for (const h of ["sha256", "sha384", "sha512"]) {
     const alg = h + (by.privateKey.asymmetricKeyType === "rsa" ? "-rsa" : "-ec");
-    const top = certificate({ subject: "root", issuer: "root", key: by, exts: [ca(), sign] });
+    const top = certificate({ subject: "root", issuer: "root", key: by, exts: [ca(), signs] });
     ask("fine", host, [top], [direct({ key, by, alg, exts: site })]);
   }
   ask("fine", host, [certificate({ subject: "root", issuer: "root", key: rk, version: 1 })], [l, m]);
   // (`true`: OpenSSL finds no way here. It does not try another one after the first.)
-  // Two certificates have the name of the issuer, and only one the key; and two that sign each other.
+  // Two certificates have the name of the issuer, and only one the key; and two that signs each other.
   const twin = middle({ key: ek });
   ask("fine", host, [root], [l, twin, m], true);
   ask(SIGNATURE, host, [root], [l, twin]);
-  const a = certificate({ subject: "a", issuer: "b", key: ek, by: mk, exts: [ca(), sign] }), b = certificate({ subject: "b", issuer: "a", key: mk, by: ek, exts: [ca(), sign] });
+  const a = certificate({ subject: "a", issuer: "b", key: ek, by: mk, exts: [ca(), signs] }), b = certificate({ subject: "b", issuer: "a", key: mk, by: ek, exts: [ca(), signs] });
   ask(UNKNOWN, host, [root], [leaf({ issuer: "b" }), a, b]);
-  const a2 = certificate({ subject: "a", issuer: "root", key: ek, by: rk, exts: [ca(), sign] });
+  const a2 = certificate({ subject: "a", issuer: "root", key: ek, by: rk, exts: [ca(), signs] });
   ask("fine", host, [root], [leaf({ issuer: "b" }), a, b, a2], true);
 
   // Nobody who is trusted.
@@ -193,7 +234,7 @@ const main = () => {
   ask(SIGNATURE, host, [root], [direct({ alg: "sha1-rsa" })]);
   ask(UNREADABLE, host, [root], [direct({ inner: "sha384-rsa" })]);
   const weak = pair("1024");
-  ask(SIGNATURE, host, [certificate({ subject: "root", issuer: "root", key: weak, exts: [ca(), sign] })], [direct({ by: weak })]);
+  ask(SIGNATURE, host, [certificate({ subject: "root", issuer: "root", key: weak, exts: [ca(), signs] })], [direct({ by: weak })]);
 
   // Times: the first and the last second are inside.
   ask(EXPIRED, host, [root], [leaf({ to: NOW - 1 }), m]);
@@ -206,7 +247,7 @@ const main = () => {
   ask(EXPIRED, host, [root], [l, middle({ to: NOW - 1 })]);
   ask(NOT_YET, host, [root], [l, middle({ from: NOW + 1 })]);
   ask("fine", host, [root], [l, middle({ to: NOW - 1 }), m], true);
-  ask(EXPIRED, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(), sign], to: NOW - 1 })], [l, m]);
+  ask(EXPIRED, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(), signs], to: NOW - 1 })], [l, m]);
 
   // Names.
   const named = (...n) => leaf({ exts: [names(...n)] });
@@ -237,28 +278,28 @@ const main = () => {
   ask(USE, host, [root], [leaf({ exts: [...site, purposes(ANY, CLIENT), usage(4)] }), m]);
   ask(USE, host, [root], [leaf({ exts: [...site, usage(32)] }), m]);
   ask(USE, host, [root], [leaf({ exts: [...site, purposes(CLIENT)] }), m]);
-  ask(USE, host, [root], [l, middle({ exts: [sign] })]);
+  ask(USE, host, [root], [l, middle({ exts: [signs] })]);
   ask(USE, host, [root], [l, middle({ exts: undefined })]);
-  ask(USE, host, [root], [l, middle({ exts: [ca(undefined, false), sign] })]);
+  ask(USE, host, [root], [l, middle({ exts: [ca(undefined, false), signs] })]);
   ask(USE, host, [root], [l, middle({ exts: [ca(), usage(128)] })]);
   ask(USE, host, [root], [l, middle({ exts: [ca(), purposes(CLIENT)] })]);
   ask("fine", host, [root], [l, middle({ exts: [ca(), purposes(SERVER)] })]);
-  ask(USE, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [sign] })], [l, m]);
+  ask(USE, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [signs] })], [l, m]);
   // A server's certificate that signs another.
   ask(USE, host, [root], [certificate({ subject: "leaf", issuer: "shop", key: ek, by: lk, exts: site }), certificate({ subject: "shop", issuer: "root", key: lk, by: rk, exts: [names("shop.org")] })]);
 
   // How long a chain may be.
-  const lower = certificate({ subject: "lower", issuer: "middle", key: ek, by: mk, exts: [ca(), sign] });
+  const lower = certificate({ subject: "lower", issuer: "middle", key: ek, by: mk, exts: [ca(), signs] });
   const low = leaf({ issuer: "lower", by: ek });
   ask("fine", host, [root], [low, lower, m]);
-  ask("fine", host, [root], [l, middle({ exts: [ca(0), sign] })]);
-  ask(USE, host, [root], [low, lower, middle({ exts: [ca(0), sign] })]);
-  ask("fine", host, [root], [low, lower, middle({ exts: [ca(1), sign] })]);
-  ask(USE, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(1), sign] })], [low, lower, m]);
+  ask("fine", host, [root], [l, middle({ exts: [ca(0), signs] })]);
+  ask(USE, host, [root], [low, lower, middle({ exts: [ca(0), signs] })]);
+  ask("fine", host, [root], [low, lower, middle({ exts: [ca(1), signs] })]);
+  ask(USE, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(1), signs] })], [low, lower, m]);
   // One that signs a new key for itself does not count.
-  ask("fine", host, [root], [leaf({ by: ek }), certificate({ subject: "middle", issuer: "middle", key: ek, by: mk, exts: [ca(), sign] }), middle({ exts: [ca(0), sign] })], true);
+  ask("fine", host, [root], [leaf({ by: ek }), certificate({ subject: "middle", issuer: "middle", key: ek, by: mk, exts: [ca(), signs] }), middle({ exts: [ca(0), signs] })], true);
   const long = (n) => {
-    const step = (i) => certificate({ subject: "s" + i, issuer: i ? "s" + (i - 1) : "root", key: ek, by: i ? ek : rk, exts: [ca(), sign] });
+    const step = (i) => certificate({ subject: "s" + i, issuer: i ? "s" + (i - 1) : "root", key: ek, by: i ? ek : rk, exts: [ca(), signs] });
     return [leaf({ issuer: "s" + (n - 1), by: ek }), ...Array.from({ length: n }, (_, i) => step(i))];
   };
   ask("fine", host, [root], long(7));
@@ -266,13 +307,13 @@ const main = () => {
 
   // Critical parts, and parts that are there twice.
   const odd = (critical) => ext("1.2.3.4", seq(), critical);
-  ask("fine", host, [root], [leaf({ exts: [...site, odd(false)] }), middle({ exts: [ca(), sign, odd(false)] })]);
+  ask("fine", host, [root], [leaf({ exts: [...site, odd(false)] }), middle({ exts: [ca(), signs, odd(false)] })]);
   ask(STRANGE, host, [root], [leaf({ exts: [...site, odd(true)] }), m]);
-  ask(STRANGE, host, [root], [l, middle({ exts: [ca(), sign, odd(true)] })]);
+  ask(STRANGE, host, [root], [l, middle({ exts: [ca(), signs, odd(true)] })]);
   ask(STRANGE, host, [root], [leaf({ exts: [...site, ext("2.5.29.36", seq(tlv(128, [0])), true)] }), m]);
   ask("fine", host, [root], [leaf({ exts: [...site, ext("2.5.29.32", seq(seq(oid("1.2.3"))), true)] }), m]);
   ask(UNREADABLE, host, [root], [leaf({ exts: [...site, ...site] }), m]);
-  for (const c of [true, false]) ask(UNREADABLE, host, [root], [leaf({ exts: [...site, odd(false), sign, odd(c)] }), m]);
+  for (const c of [true, false]) ask(UNREADABLE, host, [root], [leaf({ exts: [...site, odd(false), signs, odd(c)] }), m]);
   ask("fine", host, [root], [leaf({ exts: [...site, ...Array.from({ length: 63 }, (_, i) => ext("1.2.3." + i, seq()))] }), m]);
   ask(UNREADABLE, host, [root], [leaf({ exts: [...site, ...Array.from({ length: 64 }, (_, i) => ext("1.2.3." + i, seq()))] }), m]);
   ask(UNREADABLE, host, [root], [leaf({ exts: [...site, seq(tlv(6), tlv(4))] }), m]);
@@ -284,7 +325,7 @@ const main = () => {
   ask(UNREADABLE, host, [root], [leaf({ version: 2 }), m]);
 
   // Limits on names.
-  const within = (permitted, excluded) => middle({ exts: [ca(), sign, limits(permitted, excluded)] });
+  const within = (permitted, excluded) => middle({ exts: [ca(), signs, limits(permitted, excluded)] });
   for (const p of [["example.com"], ["www.example.com"], [".example.com"], ["com"], ["other.org", "EXAMPLE.com"]]) ask("fine", host, [root], [l, within(p)]);
   for (const p of [["other.org"], ["ample.com"], ["a.www.example.com"], [".www.example.com"]]) ask(FORBIDDEN, host, [root], [l, within(p)]);
   for (const p of [["example.com"], ["www.example.com"], [".example.com"], ["com"], ["org", "com"]]) ask(FORBIDDEN, host, [root], [l, within(undefined, p)]);
@@ -306,7 +347,7 @@ const main = () => {
     ask(STRANGE, host, [root], [l, within(undefined, ["org", p])]);
     ask(STRANGE, host, [root], [l, within(["com"], [p])]);
   }
-  const bent = (...parts) => middle({ exts: [ca(), sign, ext("2.5.29.30", seq(...parts), true)] });
+  const bent = (...parts) => middle({ exts: [ca(), signs, ext("2.5.29.30", seq(...parts), true)] });
   const org = seq(general("org")), com = seq(general("com"));
   ask("fine", host, [root], [l, bent(tlv(160, com), tlv(161, org))]);
   for (const part of [[128, [0]], [129, [3]]]) ask(STRANGE, host, [root], [l, bent(tlv(160, com), tlv(161, seq(general("org"), tlv(...part))))]);
@@ -316,7 +357,80 @@ const main = () => {
   ask("fine", host, [root], [l, within([tlv(129, Buffer.from("b.c"))])]);
   // From two above, and from the root.
   ask(FORBIDDEN, host, [root], [low, lower, within(["other.org"])]);
-  ask(FORBIDDEN, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(), sign, limits(["other.org"])] })], [low, lower, m]);
+  ask(FORBIDDEN, host, [certificate({ subject: "root", issuer: "root", key: rk, exts: [ca(), signs, limits(["other.org"])] })], [low, lower, m]);
+
+  // Clients: any name will do, or none, but not every purpose.
+  const mine = (exts, o = {}) => leaf({ exts, ...o });
+  ask("fine", "-", [root], [mine([usage(128), purposes(CLIENT)]), m], true);
+  ask("fine", "-", [root], [mine([purposes(ANY)]), m], true);
+  ask("fine", "-", [root], [mine(undefined), m], true);
+  ask(USE, "-", [root], [mine([usage(128), purposes(SERVER)]), m]);
+  ask(USE, "-", [root], [mine([usage(4), purposes(CLIENT)]), m]);
+  ask(USE, "-", [root], [mine([purposes(CLIENT)]), middle({ exts: [ca(), signs, purposes(SERVER)] })]);
+  ask(EXPIRED, "-", [root], [mine([purposes(CLIENT)], { to: NOW - 1 }), m]);
+  ask(UNKNOWN, "-", [root], [mine([purposes(CLIENT)])]);
+  ask(UNREADABLE, "-", [root], []);
+
+  // Answers about whether a certificate was revoked.
+  const answered = (want, answer, sent = [l, m], roots = [root]) => lines.push(`ocsp ${NOW} ${text(file(...roots))} ${text(file(...sent))} ${answer.length ? Buffer.from(answer).toString("hex") : "-"}\t${want}`);
+  const said = (o) => ocsp(l, "middle", mk, o);
+  for (const o of [{}, { hash: "sha256" }, { bare: true }, { hash: "sha256", bare: true }, { keyId: true }, { before: [1, 2, 3] }, { from: NOW + 299 }, { to: NOW - 299 }, { exts: [ext("1.2.3", seq())] }, { singles: [ext("1.2.3", seq())] }]) {
+    answered("good", said(o));
+    answered("revoked", said({ ...o, status: "revoked" }));
+    answered("useless", said({ ...o, status: "unknown" }));
+  }
+  for (const [what, o] of Object.entries({
+    old: { to: NOW - 301 }, future: { from: NOW + 301 }, endless: { to: null }, "another serial": { serial: [5] }, "another name": { named: "root" }, "another key": { keyed: rk }, "another hash": { hash: "sha384" },
+    "signed by another": { by: ek }, "signed by the certificate itself": { by: lk }, "no answer": { result: 1 }, "another type": { type: oid("1.3.6.1.5.5.7.48.1.2") }, "critical": { exts: [ext("1.2.3", seq(), true)] },
+    "critical for the one": { singles: [ext("1.2.3", seq(), true)] }, "another version": { version: tlv(160, int(1)) }, sha1: { by: rk, alg: "sha1-rsa" }, "too many": { before: Array.from({ length: 64 }, (_, i) => i + 1) },
+  })) for (const status of ["good", "revoked"]) answered("useless", said({ status, ...o }), [l, m]);
+  // Signed by somebody who may: a certificate that the issuer made for this.
+  const deputy = (o) => certificate({ subject: "deputy", issuer: "middle", key: ek, by: mk, exts: [usage(128), purposes(ANSWERS)], ...o });
+  const by = (o, more = {}) => said({ by: more.by ?? ek, certs: [deputy(o)], ...more });
+  answered("good", by({}));
+  answered("revoked", by({}, { status: "revoked" }));
+  answered("good", said({ by: ek, certs: [m, deputy({})] }));
+  answered("good", by({ key: dk }, { by: dk }));
+  answered("useless", said({ by: ek, certs: [m, root, deputy({})] }));
+  answered("useless", said({ by: ek, certs: [] }));
+  for (const o of [{ exts: [usage(128)] }, { exts: [usage(128), purposes(SERVER, ANY)] }, { exts: undefined }, { exts: [usage(4), purposes(ANSWERS)] }, { to: NOW - 1 }, { from: NOW + 1 }, { by: rk, issuer: "root" }, { by: lk }, { issuer: "root" }, { key: lk }, { exts: [purposes(ANSWERS), ext("1.2.3", seq(), true)] }])
+    for (const status of ["good", "revoked"]) answered("useless", by(o, { status }));
+  // The certificate comes straight from one that is trusted, or is that itself.
+  const near = direct({}), self = certificate({ subject: "self", issuer: "self", key: lk, exts: site });
+  answered("good", ocsp(near, "root", rk), [near]);
+  answered("revoked", ocsp(near, "root", rk, { status: "revoked" }), [near, m]);
+  answered("good", ocsp(self, "self", lk), [self], [self]);
+  answered("good", ocsp(l, "middle", mk), [l], [m]);
+  answered("useless", said({}), [near]);
+  answered("useless", said({}), []);
+  answered("useless", said({}), [l]);
+  answered("useless", Buffer.alloc(0));
+  // One bit changed, or its end missing: never of use.
+  const whole = said({});
+  for (let i = 0; i < whole.length; i++) {
+    const bent = Buffer.from(whole);
+    bent[i] ^= 1 << (i % 8);
+    answered("useless", bent);
+    answered("useless", whole.subarray(0, i));
+  }
+  // OpenSSL's answers.
+  const ossl = (...args) => execFileSync("openssl", args, { stdio: "pipe", cwd: dir });
+  writeFileSync(join(dir, "ca.pem"), file(m));
+  writeFileSync(join(dir, "ca.key"), mk.privateKey.export({ format: "pem", type: "pkcs8" }));
+  writeFileSync(join(dir, "l.pem"), file(l));
+  ossl("ocsp", "-issuer", "ca.pem", "-cert", "l.pem", "-no_nonce", "-reqout", "req");
+  const nowish = Math.floor(Date.now() / 1000), number = new crypto.X509Certificate(l).serialNumber;
+  for (const [want, row] of [["good", `V\t400101000000Z\t\t${number}\tunknown\t/CN=leaf`], ["revoked", `R\t400101000000Z\t200101000000Z\t${number}\tunknown\t/CN=leaf`], ["useless", `V\t400101000000Z\t\t0FF0\tunknown\t/CN=other`]]) {
+    writeFileSync(join(dir, "index"), row + "\n");
+    ossl("ocsp", "-index", "index", "-CA", "ca.pem", "-rsigner", "ca.pem", "-rkey", "ca.key", "-reqin", "req", "-ndays", "2", "-respout", "resp");
+    lines.push(`ocsp ${nowish} ${text(file(root))} ${text(file(l, m))} ${readFileSync(join(dir, "resp")).toString("hex")}\t${want}`);
+  }
+  // And what OpenSSL says about ours.
+  for (const [status, word] of [["good", "good"], ["revoked", "revoked"]]) {
+    writeFileSync(join(dir, "ours"), said({ status, now: nowish }));
+    const text = ossl("ocsp", "-respin", "ours", "-issuer", "ca.pem", "-cert", "l.pem", "-partial_chain", "-CAfile", "ca.pem", "-no_nonce").toString();
+    if (!text.includes(`l.pem: ${word}`)) throw new Error(`OpenSSL says about ours: ${text}`);
+  }
 
   // One bit of the certificate changed, or its end missing: always refused.
   const check = (c, from, step) => {

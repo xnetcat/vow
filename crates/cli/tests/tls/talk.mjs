@@ -10,7 +10,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
-import { ca, certificate, file, names, pair, pem, purposes, usage, CLIENT, SERVER } from "../crypto/certs.mjs";
+import { ca, certificate, file, names, ocsp, pair, pem, purposes, staple, usage, CLIENT, SERVER } from "../crypto/certs.mjs";
 
 const [PEER, DIR, SEED = "1", STEP = "17"] = process.argv.slice(2);
 const step = Number(STEP);
@@ -24,7 +24,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // ----- Certificates -----
 
 const now = Math.floor(Date.now() / 1000), day = 86400;
-const times = { from: now - day, to: now + day };
+const times = { from: now - day, to: now + 3 * day };
 const root = pair("P-384", 1), middle = pair("P-256", 2), other = pair("P-256", 4);
 const self = (subject, key) => certificate({ ...times, subject, issuer: subject, key, exts: [ca(), usage(6)] });
 const top = self("Root", root);
@@ -36,8 +36,12 @@ const keep = (name, key, ...chain) => ({
   name, chain: put(`${name}.pem`, file(...chain)), rest: chain.length > 1 ? ["-cert_chain", put(`${name}.rest.pem`, file(...chain.slice(1)))] : [], key: put(`${name}.key`, key.privateKey.export({ format: "pem", type: "pkcs8" })),
 });
 const roots = put("roots.pem", file(self("Another", other), top));
-const kinds = [["p256", "P-256"], ["p384", "P-384"], ["rsa2048", "2048"], ["rsa3072", "3072"], ["rsa4096", "4096"]];
+const kinds = [["p256", "P-256"], ["p384", "P-384"], ["rsa2048", "2048"], ["rsa3072", "3072"], ["rsa4096", "4096"], ["ed25519", "Ed25519"]];
 const ids = Object.fromEntries(kinds.map(([name, kind]) => [name, keep(name, pair(kind, 3), leaf({ key: pair(kind, 3) }), between)]));
+
+// Clients, which have no name that matters.
+const forClients = [usage(128), purposes(CLIENT)];
+const mine = Object.fromEntries(kinds.map(([name, kind]) => [name, keep(`my-${name}`, pair(kind, 7), leaf({ key: pair(kind, 7), exts: forClients }), between)]));
 
 // ----- Programs -----
 
@@ -68,8 +72,8 @@ const run = (command, args, { input = "", limit = 20000, hashed = false, until =
 });
 
 // Starts our server for `count` connections: its port, and what it says at its end.
-const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit = 5000, wait = limit } = {}) => new Promise((done) => {
-  const p = spawn(PEER, ["server", id.chain, id.key, protocol, mode, String(count), data, String(limit), String(wait)]);
+const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit = 5000, wait = limit, asks = "", must = "", status = "" } = {}) => new Promise((done) => {
+  const p = spawn(PEER, ["server", id.chain, id.key, protocol, mode, String(count), data, String(limit), String(wait), asks, must, status]);
   running.add(p);
   let out = "", err = "";
   p.stderr.on("data", (d) => (err += d));
@@ -324,8 +328,145 @@ const big = async () => {
 
 const memory = async () => {
   for (const [id, by, each] of [[ids.p256, "", step], [ids.rsa2048, "http/1.1", 4 * step]]) {
-    const r = await run(PEER, ["memory", id.chain, id.key, roots, "localhost", by, SEED, String(each)], { limit: 600000 });
+    const r = await run(PEER, ["memory", id.chain, id.key, roots, "localhost", by, SEED, String(each), mine.p256.chain, mine.p256.key], { limit: 600000 });
     check(`changed messages, ${id.name}`, clean(r) && r.err === "" && /^\d{3,} handshakes, wrong: 0\n$/.test(r.out.toString()), r.err + r.out);
+  }
+};
+
+// ----- Sessions, certificates of clients, answers about certificates -----
+
+// Our client, which comes back `count` times: what it says about each time.
+const revisit = async (port, { count = 3, protocol = "", strict = "", me = { chain: "", key: "" }, data = request, trust = roots } = {}) => {
+  const r = await run(PEER, ["revisit", String(port), "localhost", trust, protocol, String(count), strict, me.chain, me.key, data]);
+  return { ...r, said: r.out.toString().trim().split("\n").join(", ") + r.err.trim() };
+};
+
+const sessions = async () => {
+  {
+    const r = await run(PEER, ["again", ids.p256.chain, ids.p256.key, roots, mine.p256.chain, mine.p256.key]);
+    const lines = r.out.toString().trim().split("\n"), bad = lines.filter((l) => !l.startsWith("ok "));
+    check("in memory", clean(r) && r.err === "" && lines.length === 132 && bad.length === 0, r.err + bad.join("; ") + lines.length);
+  }
+  // Our client comes back to OpenSSL's server, which has to say that it knows it.
+  for (const suite of suites) for (const args of [[], ["-stateless"], ["-groups", "P-256"], ["-no_ticket"]]) {
+    await openssl(ids.p256, ["-www", "-ciphersuites", suite, ...args], async (port, p, said) => {
+      const r = await revisit(port);
+      check(`sessions, client, ${suite} ${args}`, clean(r) && r.said === "new , resumed , resumed", r.said + said().slice(-200));
+    });
+  }
+  await openssl(ids.p256, ["-www", "-num_tickets", "0"], async (port) => {
+    const r = await revisit(port);
+    check("sessions, client without tickets", r.said === "new , new , new", r.said);
+  });
+  // OpenSSL's client comes back to our server.
+  for (const suite of suites) for (const more of [[], ["-groups", "P-521:P-256"], ["-groups", "X25519"]]) {
+    const s = await serve(ids.p256, { count: 2 });
+    const file = `${DIR}/session`;
+    const go = (...args) => run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots, "-verify_return_error", "-ciphersuites", suite, ...more, ...args], { input: "hello\n", until: "\nhello\n", limit: 8000 });
+    const a = await go("-sess_out", file), b = await go("-sess_in", file), end = await s.end;
+    const [x, y] = [a, b].map((r) => r.out.toString());
+    check(`sessions, server, ${suite} ${more}`, clean(end) && end.err === "" && x.includes("New, TLSv1.3") && y.includes("Reused, TLSv1.3") && y.includes("\nhello\n"), end.err + y.slice(-300) + b.err);
+  }
+  // Node's client, and a session that another server has made.
+  const s = await serve(ids.p256, { count: 3 }), other = await serve(ids.p256, { count: 1 });
+  const visit = (port, session) => new Promise((done) => {
+    let next, reused;
+    const c = tls.connect({ port, host: "127.0.0.1", ca: readFileSync(roots), servername: "localhost", session }, () => { reused = c.isSessionReused(); c.write("hello\n"); });
+    c.on("session", (x) => (next = x)).on("data", () => c.end()).on("error", (e) => done({ error: e.message })).on("close", () => done({ reused, next }));
+  });
+  const one = await visit(s.port), two = await visit(s.port, one.next), three = await visit(s.port, two.next), four = await visit(other.port, two.next);
+  check("sessions, server and Node", one.reused === false && two.reused && three.reused && four.reused === false && !four.error, JSON.stringify([one.error, two, three.error, four.error]));
+  await s.end; await other.end;
+  // Our client and our server.
+  const o = await serve(ids.ed25519, { count: 4, protocol: "h2,http/1.1", data: small, mode: "send" });
+  const r = await revisit(o.port, { count: 4, protocol: "http/1.1,h2" });
+  check("sessions, both ours", clean(r) && r.said === "new h2, resumed h2, resumed h2, resumed h2" && (await o.end).err === "", r.said);
+};
+
+const clients = async () => {
+  // OpenSSL wants our client's certificate, and says who it was.
+  for (const id of Object.values(mine)) await openssl(ids.p256, ["-www", "-Verify", "2", "-verify_return_error", "-CAfile", roots], async (port, p, said) => {
+    const r = await revisit(port, { count: 1, me: id });
+    check(`clients, OpenSSL and ${id.name}`, clean(r) && r.said === "new", r.said + said().slice(-300));
+  });
+  await openssl(ids.p256, ["-www", "-Verify", "2", "-groups", "P-256", "-client_sigalgs", "RSA-PSS+SHA384", "-CAfile", roots], async (port) => {
+    const r = await revisit(port, { count: 1, me: mine.rsa2048 });
+    check("clients, another hello and another hash", clean(r) && r.said === "new", r.said);
+    const none = await revisit(port, { count: 1, me: mine.p256 });
+    check("clients, a key that the server cannot use", none.said.includes("a certificate is required"), none.said);
+  });
+  // Our server wants that of others.
+  const ask = async (id, how, args = id ? ["-cert", id.chain, "-key", id.key, ...id.rest] : []) => {
+    const s = await serve(ids.p256, { asks: roots, ...how });
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots, "-verify_return_error", ...args], { input: "hello\n", until: "\nhello\n", limit: 8000 });
+    return { end: await s.end, out: r.out.toString() + r.err };
+  };
+  for (const id of Object.values(mine)) {
+    const { end, out } = await ask(id, { must: "yes" });
+    const size = new crypto.X509Certificate(readFileSync(id.chain)).raw.length;
+    check(`clients, server and ${id.name}`, clean(end) && end.err === `the client has shown bytes: ${size}\n` && out.includes("\nhello\n"), end.err + out.slice(-300));
+  }
+  const missing = await ask(null, { must: "yes" });
+  check("clients, server refuses who has none", missing.end.err === "handshake: TLS: a certificate is required\n" && missing.out.includes("certificate required"), missing.end.err + missing.out.slice(-200));
+  const free = await ask(null, {});
+  check("clients, server lets in who has none", free.end.err === "" && free.out.includes("\nhello\n"), free.end.err);
+  const wrong = (name, o, ...more) => keep(name, pair("P-256", 7), leaf({ key: pair("P-256", 7), exts: forClients, ...o }), ...more);
+  for (const [what, id, reason] of [
+    ["for servers", ids.p256, "may not be used for this"], ["expired", wrong("my-old", { from: now - 2 * day, to: now - day }, between), "expired"], ["from nobody", wrong("my-own", { subject: "me", issuer: "me", by: pair("P-256", 7) }), "nobody who is trusted"],
+  ]) for (const must of ["", "yes"]) {
+    const { end } = await ask(id, { must });
+    check(`clients, server refuses one ${what}`, clean(end) && end.err.startsWith("handshake: ") && end.err.includes(reason), end.err);
+  }
+};
+
+const answers = async () => {
+  const says = (o) => put("answer", ocsp(leafs, "Middle", middle, { now, ...o }));
+  const leafs = leaf(), forced = leaf({ exts: [...good, staple()] });
+  const id = keep("status", pair("P-256", 3), leafs, between), must = keep("must", pair("P-256", 3), forced, between);
+  const about = (cert, o) => put("answer", ocsp(cert, "Middle", middle, { now, ...o }));
+  const REVOKED = "handshake: the certificate was revoked", NOTHING = "handshake: nothing was said about whether the certificate was revoked";
+  for (const [what, server, file, strict, want] of [
+    ["good", id, () => says({}), "", "new"], ["good, and it has to be", id, () => says({ hash: "sha256" }), "yes", "new"], ["revoked", id, () => says({ status: "revoked" }), "", REVOKED],
+    ["none", id, null, "", "new"], ["none, and there has to be one", id, null, "yes", NOTHING], ["old", id, () => says({ to: now - 1000 }), "", "new"], ["old, and there has to be one", id, () => says({ to: now - 1000 }), "yes", NOTHING],
+    ["the certificate wants one", must, () => about(forced, {}), "", "new"], ["the certificate wants one, and there is none", must, null, "", NOTHING], ["the certificate wants one, and it is of another", must, () => says({}), "", NOTHING],
+  ]) {
+    const args = file ? ["-status_file", file()] : [];
+    await openssl(server, ["-www", ...args], async (port) => {
+      const r = await revisit(port, { count: 1, strict });
+      check(`answers, client: ${what}`, clean(r) && r.said === want, r.said);
+    });
+    if (!file) continue;
+    const s = await serve(server, { status: file() });
+    const r = await revisit(s.port, { count: 1, strict });
+    check(`answers, both ours: ${what}`, clean(r) && r.said === want, r.said + (await s.end).err);
+  }
+  // Nobody is told who has not asked.
+  for (const [args, want] of [[["-status"], "OCSP Response Status: successful"], [[], ""]]) {
+    const s = await serve(id, { status: says({}) });
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, "-CAfile", roots, "-verify_return_error", ...args], { input: "hello\n", until: "\nhello\n", limit: 8000 });
+    const out = r.out.toString(), end = await s.end;
+    check(`answers, server ${args}`, end.err === "" && out.includes("\nhello\n") && (want ? out.includes(want) && out.includes("Cert Status: good") : !out.includes("OCSP")), end.err + out.slice(0, 300));
+  }
+};
+
+// Key exchange with ML-KEM: Node has it from OpenSSL 3.5 on.
+const hybrid = async () => {
+  const groups = "X25519MLKEM768";
+  try { tls.createSecureContext({ ecdhCurve: groups }); } catch { console.log("this Node has no X25519MLKEM768"); return; }
+  for (const curve of [groups, `P-256:${groups}`]) {
+    const server = tls.createServer({ cert: readFileSync(ids.p256.chain), key: readFileSync(ids.p256.key), ecdhCurve: groups }, (c) => { c.on("error", () => {}); c.end(`${JSON.stringify(c.getSharedSigalgs?.() ?? [])}\n`); });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const r = await client(server.address().port, { data: small });
+    check("hybrid, client", clean(r) && r.err === "connected\n", r.err);
+    server.close();
+    const s = await serve(ids.p256);
+    const got = await new Promise((done) => {
+      let text = "";
+      const c = tls.connect({ port: s.port, host: "127.0.0.1", ca: readFileSync(roots), servername: "localhost", ecdhCurve: curve }, () => c.write("hello\n"));
+      c.on("data", (d) => { text += d; c.end(); }).on("error", (e) => done(e.message)).on("close", () => done(text));
+    });
+    const end = await s.end;
+    check(`hybrid, server, ${curve}`, clean(end) && end.err === "" && got === "hello\n", end.err + got);
   }
 };
 
@@ -769,7 +910,7 @@ const web = async () => {
   check("fetch, nobody is there", nobody.code === 1 && nobody.err === "fetching: connection refused\n", nobody.err);
 };
 
-const all = { withServers, refusals, withClients, big, memory, attacks, early, waits, web };
+const all = { withServers, refusals, withClients, big, memory, sessions, clients, answers, hybrid, attacks, early, waits, web };
 for (const part of (process.env.PARTS ?? Object.keys(all).filter((p) => p !== "web" || process.env.SERVER).join(",")).split(",")) await all[part]();
 console.log(`${checks} checks, ${wrong} wrong`);
 process.exit(wrong ? 1 : 0);

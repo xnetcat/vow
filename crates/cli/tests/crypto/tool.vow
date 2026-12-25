@@ -15,6 +15,7 @@ import "std/crypto/mont.vow";
 import "std/crypto/ecdsa.vow";
 import "std/crypto/rsa.vow";
 import "std/crypto/x509.vow";
+import "std/crypto/ocsp.vow";
 import "std/crypto/ecdh.vow";
 import "std/crypto/keys.vow";
 
@@ -117,7 +118,9 @@ proc chacha_open(ref a: text.List) -> Str {
 
 // With 10000 more than the number of `std/crypto/aead.vow`: without the instructions that not every processor has.
 proc key_for(suite: i64, s: Str) -> aead.Key {
-  if suite < 10000 { aead.key(suite, s) } else {
+  if suite < 10000 {
+    aead.key(suite, s)
+  } else {
     let k = gcm.plain_key(aead.size(suite - 10000), s);
     Str.drop(s);
     aead.Key.gcm(k)
@@ -357,8 +360,15 @@ proc ed_sign(ref a: text.List) -> Str {
   let r = match ed25519.public(k) {
     bad_key => "bad key",
     ok(p) => match ed25519.sign(k, s) {
-      bad_key => { Str.drop(p); "bad key" },
-      ok(sig) => { let r = Str.concat(p, sig); Str.drop(sig); hex(r) },
+      bad_key => {
+        Str.drop(p);
+        "bad key"
+      },
+      ok(sig) => {
+        let r = Str.concat(p, sig);
+        Str.drop(sig);
+        hex(r)
+      },
     },
   };
   Str.drop(k);
@@ -387,9 +397,14 @@ proc ed_speed(times: i64, checks: Bool) -> Unit {
         loop (i: i64 = 0) -> Unit {
           if i < times {
             if checks {
-              if !ed25519.verify(p, "message", sig) { print("wrong"); }
+              if !ed25519.verify(p, "message", sig) {
+                print("wrong");
+              }
             } else {
-              match ed25519.sign(k, "message") { ok(s) => Str.drop(s), bad_key => Unit.unit }
+              match ed25519.sign(k, "message") {
+                ok(s) => Str.drop(s),
+                bad_key => Unit.unit,
+              }
             }
             continue(i + 1)
           } else {
@@ -427,14 +442,23 @@ proc mlkem_keys(ref a: text.List, short: Bool) -> Str {
       ok(key, sealed) => {
         let same = match mlkem.open(secret, sealed) {
           refused => false,
-          ok(other) => { let same = Str.eq(other, key); Str.drop(other); same },
+          ok(other) => {
+            let same = Str.eq(other, key);
+            Str.drop(other);
+            same
+          },
         };
         let all = Str.concat(Str.concat(Str.concat(Str.clone(public), secret), sealed), key);
         Str.drop(key);
         Str.drop(sealed);
         let r = sha3.of(256, all);
         Str.drop(all);
-        if same { hex(r) } else { Str.drop(r); "two keys" }
+        if same {
+          hex(r)
+        } else {
+          Str.drop(r);
+          "two keys"
+        }
       },
     };
     Str.drop(m);
@@ -454,7 +478,11 @@ proc mlkem_seal(ref a: text.List) -> Str {
   let m = data(a, 2);
   let r = match mlkem.seal(public, m) {
     refused => "refused",
-    ok(key, sealed) => { let r = Str.concat(key, sealed); Str.drop(sealed); hex(r) },
+    ok(key, sealed) => {
+      let r = Str.concat(key, sealed);
+      Str.drop(sealed);
+      hex(r)
+    },
   };
   Str.drop(public);
   Str.drop(m);
@@ -473,7 +501,10 @@ proc mlkem_open(ref a: text.List, seed: Bool) -> Str {
     Str.clone(first)
   };
   let third = if seed { data(a, 3) } else { Str.clone(second) };
-  let r = match mlkem.open(secret, third) { refused => "refused", ok(key) => hex(key) };
+  let r = match mlkem.open(secret, third) {
+    refused => "refused",
+    ok(key) => hex(key),
+  };
   Str.drop(first);
   Str.drop(second);
   Str.drop(secret);
@@ -494,9 +525,18 @@ proc mlkem_speed(times: i64, what: i64) -> Unit {
             Str.drop(s);
             Str.drop(p);
           } else if what == 1 {
-            match mlkem.seal(public, d) { ok(k, c) => { Str.drop(k); Str.drop(c) }, refused => Unit.unit }
+            match mlkem.seal(public, d) {
+              ok(k, c) => {
+                Str.drop(k);
+                Str.drop(c)
+              },
+              refused => Unit.unit,
+            }
           } else {
-            match mlkem.open(secret, sealed) { ok(k) => Str.drop(k), refused => Unit.unit }
+            match mlkem.open(secret, sealed) {
+              ok(k) => Str.drop(k),
+              refused => Unit.unit,
+            }
           }
           continue(i + 1)
         } else {
@@ -640,6 +680,10 @@ proc public_of(ref k: keys.Key) -> Str {
       ok(s) => hex(s),
       bad_key => "bad key",
     },
+    ed(seed) => match ed25519.public(seed) {
+      ok(s) => hex(s),
+      bad_key => "bad key",
+    },
     rsa(k) => hex(Str.clone(k.n)),
   }
 }
@@ -751,7 +795,27 @@ proc chain(ref file: Str) -> x509.Pool {
   }
 }
 
-// `x509 HOST NOW ROOTS CHAIN`, both as files in PEM.
+// `ocsp NOW ROOTS CHAIN ANSWER`
+proc ocsp_check(ref a: text.List) -> Str {
+  let file = data(a, 2);
+  let roots = x509.roots(file);
+  Str.drop(file);
+  let file = data(a, 3);
+  let sent = chain(file);
+  Str.drop(file);
+  let answer = data(a, 4);
+  let r = match ocsp.check(answer, sent, roots, number(a, 1)) {
+    good => "good",
+    revoked => "revoked",
+    useless => "useless",
+  };
+  Str.drop(answer);
+  x509.drop(sent);
+  x509.drop(roots);
+  r
+}
+
+// `x509 HOST NOW ROOTS CHAIN`, both as files in PEM. The host `-` is for a client.
 proc x509_verify(ref a: text.List) -> Str {
   let host = text.nth(a, 1, "");
   let file = data(a, 3);
@@ -760,7 +824,12 @@ proc x509_verify(ref a: text.List) -> Str {
   let file = data(a, 4);
   let sent = chain(file);
   Str.drop(file);
-  let r = match x509.verify(sent, roots, host, number(a, 2)) {
+  let checked = if text.byte_at(host, 0) == '-' {
+    x509.verify_client(sent, roots, number(a, 2))
+  } else {
+    x509.verify(sent, roots, host, number(a, 2))
+  };
+  let r = match checked {
     fine => "fine",
     wrong(why) => x509.say(why),
   };
@@ -884,6 +953,7 @@ proc answer(ref a: text.List) -> Str {
     "signature" => signature(a),
     "time" => time_of(a),
     "x509" => x509_verify(a),
+    "ocsp" => ocsp_check(a),
     "speed" => speed(a),
     _ => "what?",
   };

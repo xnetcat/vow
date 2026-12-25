@@ -58,9 +58,8 @@ links. The order within a part is not a schedule.
 ## Targets
 
 - **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
-  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
-  of the processor.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
+  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **No sockets in WebAssembly.**
 - **A page that never ends stops its tab.** The playground ends a program with a `main` after ten seconds, but one that draws a
   page runs where the page does.

@@ -317,7 +317,11 @@ const groups = {
       x[below(40)] ^= 1 << below(8);
       ask("!what?", "key", Buffer.from(wrap(label, x)));
     }
-    for (const other of [["ec", { namedCurve: "P-521" }], ["ec", { namedCurve: "secp256k1" }], ["rsa", { modulusLength: 1024 }], ["ed25519", {}], ["x25519", {}]])
+    const ed = crypto.generateKeyPairSync("ed25519"), form = ed.privateKey.export({ format: "der", type: "pkcs8" });
+    ask(Buffer.from(ed.publicKey.export({ format: "jwk" }).x, "base64url"), "key", Buffer.from(wrap("PRIVATE KEY", form)));
+    for (let at = 0; at < form.length; at++) ask("bad", "key", Buffer.from(wrap("PRIVATE KEY", form.subarray(0, at))));
+    for (const label of ["EC PRIVATE KEY", "RSA PRIVATE KEY"]) ask("bad", "key", Buffer.from(wrap(label, form)));
+    for (const other of [["ec", { namedCurve: "P-521" }], ["ec", { namedCurve: "secp256k1" }], ["rsa", { modulusLength: 1024 }], ["x25519", {}], ["ed448", {}]])
       ask("bad", "key", Buffer.from(crypto.generateKeyPairSync(...other).privateKey.export({ format: "pem", type: "pkcs8" })));
   },
 };
