@@ -55,6 +55,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
+| `chat.vow` | a room to talk in, server and page in one file: what one writes goes to all over a WebSocket (`std/websocket.vow`) |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
@@ -68,7 +69,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
-`net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
+`net.rs`, `http.rs`, `tls.rs`, `websocket.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
 `times.vow`, which `stdlib.rs` runs with arguments, or
 `workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 

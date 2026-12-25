@@ -1594,6 +1594,48 @@ proc tls.next_message(
   }
 }
 
+// ----- One connection for two threads -----
+
+// Why the half that reads cannot write: the other one does.
+fn tls.lent() -> i64 { 5003 }
+
+type tls.Halves : Own { halves(in: tls.State, out: tls.State) }
+
+// One state that only reads and one that only writes. When `tls.owes(in)` is true the other side has asked for new keys, and `out`
+// has to take them with `tls.renew`.
+fn tls.halve(t: tls.State) -> tls.Halves {
+  let mk(in, out, from, to, part, owed, done, server, spare) = t;
+  let lent = tls.Keys.over(tls.lent());
+  let not_read = tls.Keys.over(tls.lent());
+  tls.Halves.halves(
+    tls.State.mk(in, lent, from, to, part, "", done, server, spare),
+    tls.State.mk(not_read, out, 0, 0, "", owed, done, server, tls.Spare.mk(0, 0))
+  )
+}
+
+// What the half that reads has in `owed` is not to be sent: it only says that new keys are due.
+fn tls.owes(ref t: tls.State) -> Bool { tls.why_over(t.out) == tls.lent() && 0 < Str.len(t.owed) }
+
+fn tls.owes_nothing(t: tls.State) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server, spare) = t;
+  Str.drop(owed);
+  tls.State.mk(in, out, from, to, part, "", done, server, spare)
+}
+
+// A message that says that our next records have the next key.
+fn tls.update(asks: Bool) -> Str { tls.framed(24, if asks { "\x01" } else { "\x00" }) }
+
+// Takes the next key for what is sent, and says so before anything else is sent.
+proc tls.renew(t: tls.State) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server, spare) = t;
+  let m = tls.update(false);
+  let mk(owed, out) = tls.seal(
+    out, owed, 22, m, 0, if Str.len(m) <= 65536 { Str.len(m) } else { 0 }
+  );
+  Str.drop(m);
+  tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server, spare)
+}
+
 // ----- A connection -----
 
 type tls.Conn : Own { mk(r: io.Reader, t: tls.State) }
@@ -1626,6 +1668,7 @@ proc tls.linger(r: io.Reader) -> io.Done {
 
 // What is still to be sent at the end: with a goodbye, unless an error was sent before.
 proc tls.last_words(t: tls.State) -> Str {
+  let t = if tls.owes(t) { tls.owes_nothing(t) } else { t };
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
   tls.drop_keys(in);
   Str.drop(part);
@@ -1637,6 +1680,7 @@ proc tls.last_words(t: tls.State) -> Str {
 // Tells the other side what is wrong, as far as it may know. Nothing comes or is sent after that, and every
 // further read or write gives the same error.
 proc tls.broken(t: tls.State, code: i64) -> tls.State {
+  let t = if tls.owes(t) { tls.owes_nothing(t) } else { t };
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
   tls.drop_keys(in);
   let alert = tls.alert_of(code);
@@ -1862,9 +1906,6 @@ proc tls.set_timeouts(ref c: tls.Conn, reading: i64, writing: i64) -> io.Done {
 
 type tls.Coded : Own { mk(t: tls.State, s: Str) }
 
-// A message that says that our next records have the next key.
-fn tls.update(asks: Bool) -> Str { tls.framed(24, if asks { "\x01" } else { "\x00" }) }
-
 // After so many records with one key the next is used: AES in this mode must not go on for ever (RFC
 // 8446, 5.5).
 fn tls.many(ref k: tls.Keys) -> Bool {
@@ -1916,7 +1957,9 @@ proc tls.late(t: tls.State) -> tls.Sent {
       } else if kind == 24 && n == 5 && (what == 0 || what == 1) && last {
         let in = tls.next_keys(in);
         // The other side wants a new key of ours, too. One answer is enough for many questions.
-        if what == 1 && Str.len(owed) == 0 {
+        if what == 1 && tls.why_over(out) == tls.lent() {
+          continue(at + n, in, out, text.push_byte(owed, 24))
+        } else if what == 1 && Str.len(owed) == 0 {
           let m = tls.update(false);
           let mk(owed, out) = tls.seal(
             out, owed, 22, m, 0, if Str.len(m) <= 65536 { Str.len(m) } else { 0 }

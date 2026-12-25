@@ -1,0 +1,72 @@
+//! `std/websocket.vow`: right and wrong frames made by hand, talks with Node and Chromium in both directions, plain and over TLS, and a
+//! program that sends on a connection that has said goodbye.
+
+mod outside;
+
+use outside::*;
+use std::path::Path;
+use std::process::Command;
+
+/// Runs parts of `talk.mjs`.
+fn talk(parts: &str, more: &[(&str, &Path)]) {
+    let dir = Dir::new("websocket");
+    let exe = program("crates/cli/tests/websocket/peer.vow").build(Target::Native);
+    let mut cmd = Command::new("node");
+    cmd.arg(root().join("crates/cli/tests/websocket/talk.mjs")).arg(exe).arg(&dir.0).env("PARTS", parts);
+    let ran = cmd.envs(more.iter().copied()).output().expect("node");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
+    eprint!("{}", text(&ran.stdout));
+}
+
+#[test]
+fn right_and_wrong_frames() {
+    talk("plain", &[]);
+}
+
+#[test]
+fn over_tls() {
+    talk("tls", &[]);
+}
+
+#[test]
+fn noise() {
+    talk("noise", &[]);
+}
+
+/// `examples/chat.vow`: a page whose messages go through the WebSocket of the browser.
+#[test]
+fn a_page_that_talks() {
+    let dir = Dir::new("chat");
+    let (site, server) = (dir.0.join("site"), dir.0.join("server"));
+    for args in [&["--target", "web", "--base", "/", "-o"][..], &["-o"]] {
+        let out = if args.len() == 1 { &server } else { &site };
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vow"));
+        let made = cmd.arg("build").arg(root().join("examples/chat.vow")).args(args).arg(out).output().expect("vow");
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    }
+    talk("chat", &[("CHAT", &server), ("SITE", &site)]);
+}
+
+/// After `websocket.finish` the connection has another type, with which nothing can be sent.
+#[test]
+fn nothing_is_sent_after_goodbye() {
+    let dir = Dir::new("goodbye");
+    let file = dir.0.join("late.vow");
+    let check = |sent: &str| {
+        let source = format!(
+            r#"import "std/websocket.vow";
+proc gone(s: websocket.Sent) {{ match s {{ ok(c) => websocket.abandon(c), error(code) => Unit.unit }} }}
+proc leave(c: websocket.Conn(true)) {{
+  match websocket.finish(c, 1000, "") {{ error(code) => Unit.unit, ok(c) => {sent} }}
+}}
+"#
+        );
+        std::fs::write(&file, source).expect("write");
+        let out = Command::new(env!("CARGO_BIN_EXE_vow")).arg("check").arg(&file).output().expect("vow");
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert_eq!(check("websocket.abandon(c)"), (true, String::new()));
+    let (ok, said) = check("gone(websocket.send(c, \"late\"))");
+    assert!(!ok && said.contains("E2002") && said.contains("websocket.Conn(true)") && said.contains("websocket.Conn(false)"), "{said}");
+}

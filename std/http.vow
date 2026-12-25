@@ -399,6 +399,12 @@ proc http.more(i: http.In) -> http.More {
   }
 }
 
+// With another moment at which the message must be complete; 0: it has not begun.
+fn http.with_until(i: http.In, until: i64) -> http.In {
+  let mk(r, was, total, w) = i;
+  http.In.mk(r, until, total, w)
+}
+
 type http.Piece : Own { ok(i: http.In, s: Str), bad(i: http.In, problem: i64) }
 
 // One more than the limit `most`, to see that something is over it. Nothing is over the largest number.
@@ -538,6 +544,19 @@ proc http.lists(ref s: Str, what: Str) -> Bool {
       Str.drop(what);
       break(false)
     }
+  }
+}
+
+// Whether one of the fields `name` is a list with the element `what`.
+proc http.any_lists(ref hs: http.Headers, ref name: Str, ref what: Str) -> Bool {
+  match hs {
+    nil => false,
+    cons(n, value, rest) => if text.same_ignoring_case(n, name)
+      && http.lists(value, Str.clone(what)) {
+      true
+    } else {
+      http.any_lists(rest, name, what)
+    },
   }
 }
 
@@ -1003,6 +1022,108 @@ proc http.write_in(i: http.In, ref s: Str) -> http.Sent {
       error(i, code) => http.Sent.error(http.within(i, soft, hard, wait), code),
     },
   }
+}
+
+// ----- One connection for two threads -----
+
+type http.Wires : Own { wires(a: http.Wire, b: http.Wire) }
+
+// The parts for reading and for writing.
+proc http.halve_wire(w: http.Wire) -> http.Wires {
+  match w {
+    plain => http.Wires.wires(http.Wire.plain, http.Wire.plain),
+    secure(t) => {
+      let halves(in, out) = tls.halve(t);
+      http.Wires.wires(http.Wire.secure(in), http.Wire.secure(out))
+    },
+    until(soft, hard, wait, w) => {
+      let too = task.share(soft);
+      let also = task.share(hard);
+      let wires(a, b) = http.halve_wire(w);
+      http.Wires.wires(http.Wire.until(soft, hard, wait, a), http.Wire.until(too, also, wait, b))
+    },
+  }
+}
+
+type http.Halved : Own { ok(i: http.In, o: http.In), error(i: http.In, code: i64) }
+
+// Makes two of a connection: from now on one only reads and the other only writes, each with a handle of its own. The one that writes ends with
+// `http.end_half` or `http.drop_half`, and the other as ever.
+proc http.halve(i: http.In) -> http.Halved {
+  let mk(r, until, total, w) = i;
+  match net.share_once(r.h) {
+    error(code) => http.Halved.error(http.In.mk(r, until, total, w), code),
+    ok(h) => {
+      let wires(a, b) = http.halve_wire(w);
+      http.Halved.ok(http.In.mk(r, until, total, a), http.In.mk(io.reader(h), 0, total, b))
+    },
+  }
+}
+
+// Whether the half that reads has heard that the one that writes must take new keys.
+fn http.owes(ref w: http.Wire) -> Bool {
+  match w {
+    plain => false,
+    secure(t) => tls.owes(t),
+    until(soft, hard, wait, w) => http.owes(w),
+  }
+}
+
+fn http.owes_nothing(w: http.Wire) -> http.Wire {
+  match w {
+    plain => http.Wire.plain,
+    secure(t) => http.Wire.secure(tls.owes_nothing(t)),
+    until(soft, hard, wait, w) => http.Wire.until(soft, hard, wait, http.owes_nothing(w)),
+  }
+}
+
+// With new keys in the half that writes: the next `http.write_in` says so first.
+proc http.renew(w: http.Wire) -> http.Wire {
+  match w {
+    plain => http.Wire.plain,
+    secure(t) => http.Wire.secure(tls.renew(t)),
+    until(soft, hard, wait, w) => http.Wire.until(soft, hard, wait, http.renew(w)),
+  }
+}
+
+proc http.end_wire(ref r: io.Reader, w: http.Wire) -> http.Wire {
+  match w {
+    plain => http.Wire.plain,
+    secure(t) => {
+      let s = tls.last_words(t);
+      tls.send_to(r, s, tls.limit(0, 1000000000), net.limit);
+      Str.drop(s);
+      http.Wire.plain
+    },
+    until(soft, hard, wait, w) => http.Wire.until(soft, hard, wait, http.end_wire(r, w)),
+  }
+}
+
+// Tells the other side that nothing more comes. Nothing may be written after that.
+proc http.end_half(o: http.In) -> http.In {
+  let mk(r, until, total, w) = o;
+  let w = http.end_wire(r, w);
+  net.finish_writing(r.h);
+  http.In.mk(r, until, total, w)
+}
+
+proc http.drop_wire(w: http.Wire) {
+  match w {
+    plain => Unit.unit,
+    secure(t) => tls.drop_state(t),
+    until(soft, hard, wait, w) => {
+      task.drop(soft);
+      task.drop(hard);
+      http.drop_wire(w)
+    },
+  }
+}
+
+// Frees the half that writes, and says before that nothing more comes.
+proc http.drop_half(o: http.In) {
+  let mk(r, until, total, w) = http.end_half(o);
+  http.drop_wire(w);
+  io.close_reader(r);
 }
 
 // Writes `head`, which it frees, and `body`: in one operation when the body is small.
@@ -1670,6 +1791,23 @@ proc http.finish(t: http.Stream) -> http.Conn {
   }
 }
 
+// Whether the request comes from a page of this server, or from none (a program, an address that was typed): a page of any
+// site can make a browser send a form here, with what the browser keeps for this server. For a request that changes
+// something, this must be true.
+proc http.is_own(ref q: http.Request) -> Bool {
+  let from = http.get(q.headers, "origin", "");
+  let to = http.get(q.headers, "host", "");
+  let given = http.count(q.headers, "origin");
+  let plain = Str.concat("http://", to);
+  let secure = Str.concat("https://", to);
+  let same = Str.eq(from, plain) || Str.eq(from, secure);
+  Str.drop(from);
+  Str.drop(to);
+  Str.drop(plain);
+  Str.drop(secure);
+  given == 0 || (given == 1 && same)
+}
+
 // ----- Targets -----
 
 // The path of a target: up to the `?`, and without the host if there is one. It is not
@@ -1857,45 +1995,65 @@ proc http.status(ref s: Str) -> i64 {
   }
 }
 
-// Reads the answer to a request; `bare`: to `HEAD`. Answers from 100 to 199 say that there is
-// one to come: at most `left` are passed over.
-proc http.read_answer(i: http.In, l: http.Limits, bare: Bool, left: i64) -> http.Answer {
-  let mk(most, headers, count, body, wait, total) = l;
-  let ok(i, s) = http.line(i, most, 431) else { bad(i, problem) => http.Answer.bad(i, problem) };
-  let status = http.status(s);
-  let minor = http.version(s, 0);
-  Str.drop(s);
+type http.Headed : Own {
+  // `hs`: the last field first.
+  ok(i: http.In, status: i64, minor: i64, hs: http.Headers),
+  bad(i: http.In, problem: i64),
+}
+
+// Reads the first line and the fields of an answer. Those with a status from 100 to 199 say that there is one to come: at most
+// 20 are passed over, but not 101, which ends HTTP on this connection.
+proc http.read_head(i: http.In, l: http.Limits) -> http.Headed {
+  loop (i: http.In = i, left: i64 = 20) -> http.Headed {
+    let ok(i, s) = http.line(i, l.line, 431) else {
+      bad(i, problem) => break(http.Headed.bad(i, problem)),
+    };
+    let status = http.status(s);
+    let minor = http.version(s, 0);
+    Str.drop(s);
+    if status < 100 {
+      break(http.Headed.bad(i, 400))
+    } else {
+      let ok(i, hs, room) = http.fields(i, l.headers, l.count) else {
+        bad(i, problem) => break(http.Headed.bad(i, problem)),
+      };
+      if status < 200 && status != 101 {
+        http.drop_headers(hs);
+        if left == 0 { break(http.Headed.bad(i, 400)) } else { continue(i, left - 1) }
+      } else {
+        break(http.Headed.ok(i, status, minor, hs))
+      }
+    }
+  }
+}
+
+// Reads the answer to a request; `bare`: to `HEAD`.
+proc http.read_answer(i: http.In, l: http.Limits, bare: Bool) -> http.Answer {
+  let ok(i, status, minor, hs) = http.read_head(i, l) else {
+    bad(i, problem) => http.Answer.bad(i, problem),
+  };
   // 101 changes the protocol, which nobody asked for.
-  if status < 100 || status == 101 {
+  if status == 101 {
+    http.drop_headers(hs);
     http.Answer.bad(i, 400)
   } else {
-    let ok(i, hs, room) = http.fields(i, headers, count) else {
-      bad(i, problem) => http.Answer.bad(i, problem),
+    let f = http.facts(hs, http.no_facts());
+    let none = bare || status == 204 || status == 304;
+    let frame = if none { http.Frame.length(0) } else { http.frame(f, minor, http.Frame.rest) };
+    let ends = match frame {
+      rest => true,
+      length(n) => false,
+      chunked => false,
+      bad(problem) => true,
     };
-    if status < 200 {
-      http.drop_headers(hs);
-      if left == 0 { http.Answer.bad(i, 400) } else { http.read_answer(i, l, bare, left - 1) }
-    } else {
-      let f = http.facts(hs, http.no_facts());
-      let none = bare || status == 204 || status == 304;
-      let frame = if none { http.Frame.length(0) } else { http.frame(f, minor, http.Frame.rest) };
-      let ends = match frame {
-        rest => true,
-        length(n) => false,
-        chunked => false,
-        bad(problem) => true,
-      };
-      let ok(i, s) = http.body(i, frame, l) else {
-        bad(i, problem) => {
-          http.drop_headers(hs);
-          http.Answer.bad(i, problem)
-        },
-      };
-      let closes = match f {
-        mk(hosts, length, coding, closes, keeps, expects) => closes || minor == 0 && !keeps,
-      };
-      http.Answer.ok(i, http.Response.mk(status, http.reverse_headers(hs), s), ends || closes)
-    }
+    let ok(i, s) = http.body(i, frame, l) else {
+      bad(i, problem) => {
+        http.drop_headers(hs);
+        http.Answer.bad(i, problem)
+      },
+    };
+    let closes = f.closes || minor == 0 && !f.keeps;
+    http.Answer.ok(i, http.Response.mk(status, http.reverse_headers(hs), s), ends || closes)
   }
 }
 
@@ -1941,7 +2099,7 @@ proc http.ask(
       error(i, code) => i,
     };
     let i = match i { mk(r, until, total, w) => http.In.mk(r, 0, total, w) };
-    let ok(i, r, ends) = http.read_answer(i, l, bare, 20) else {
+    let ok(i, r, ends) = http.read_answer(i, l, bare) else {
       bad(i, problem) => {
         http.close_in(i);
         Str.drop(host);
@@ -2102,11 +2260,12 @@ proc http.fetch_until(ref url: Str, l: http.Limits, ref s: task.Stop) -> http.Re
 
 // ----- A server on several threads -----
 
-// What comes after an answer: the next request, or the end of the server.
-type http.Step : Own { go(c: http.Conn), stop(c: http.Conn) }
+// What comes after an answer: the next request, or the end of the server. `left`: the connection has left HTTP and is closed by
+// now, as with `std/websocket.vow`.
+type http.Step : Own { go(c: http.Conn), stop(c: http.Conn), left }
 
 // The same with what the thread keeps from one request to the next.
-type http.Turn(S: Own) : Own { go(s: S, c: http.Conn), stop(s: S, c: http.Conn) }
+type http.Turn(S: Own) : Own { go(s: S, c: http.Conn), stop(s: S, c: http.Conn), left(s: S) }
 
 // `goes`: whether the server goes on.
 type http.Talked(S: Own) : Own { talked(s: S, goes: Bool) }
@@ -2124,6 +2283,7 @@ proc http.converse_on(
           http.close(c);
           break(http.Talked.talked(s, false))
         },
+        left(s) => break(http.Talked.talked(s, true)),
       },
     }
   }
@@ -2134,6 +2294,7 @@ proc http.only(step: http.Step) -> http.Turn(Unit) {
   match step {
     go(c) => http.Turn.go(Unit.unit, c),
     stop(c) => http.Turn.stop(Unit.unit, c),
+    left => http.Turn.left(Unit.unit),
   }
 }
 

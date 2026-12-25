@@ -115,3 +115,4 @@ vow-lower:test:vec	5
 vow-recheck:test:lengths	5
 vow-recheck:test:totality	5
 vow-recheck:test:truth	5
+vow-cli:test:websocket	20

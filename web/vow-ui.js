@@ -575,6 +575,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   const differing = []; // elements that the user changed before the program ran
   const running = new Map(); // effects that may still give a result: how to end each
   const channels = new Map(); // of std/work.vow, by number: the effect that listens to each
+  const sockets = new Map(); // what sends a text over the connection of each effect that is one
   let lastChannel = 0;
   let later = []; // effects that wait for the next frame
   const listening = new Map(); // events listened to: whether their listener may prevent
@@ -930,8 +931,34 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const id = channels.get(channel);
     if (id === undefined) return false;
     if (over) channels.delete(channel);
-    answer(id, !over, 0, text);
+    (over ? once : answer)(id, !over, 0, text);
     return channels.has(channel);
+  }
+
+  /** A connection for messages in both directions. */
+  function socket(id, url) {
+    let ws, waiting = [];
+    const over = (code, why) => { sockets.delete(id); once(id, false, code, why); };
+    running.set(id, () => { sockets.delete(id); ws?.close(); });
+    try {
+      const whole = new URL(url, location.href);
+      whole.protocol = whole.protocol.replace("http", "ws");
+      ws = new WebSocket(whole);
+    } catch (error) { soon(() => over(1006, said(error))); return; }
+    sockets.set(id, (text) => { if (waiting) waiting.push(text); else ws.send(text); });
+    ws.onopen = () => { for (const text of waiting) ws.send(text); waiting = null; };
+    ws.onmessage = (e) => {
+      if (typeof e.data === "string") answer(id, true, 0, e.data);
+      else { ws.close(); over(1003, "a message that is no text"); }
+    };
+    ws.onclose = (e) => over(e.code, e.reason || (e.code === 1006 ? "no connection" : ""));
+  }
+
+  function events(id, url, type) {
+    const from = new EventSource(url);
+    running.set(id, () => from.close());
+    from.addEventListener(type, (e) => { if (e instanceof MessageEvent) answer(id, true, 0, e.data); });
+    from.addEventListener("error", () => { if (from.readyState === EventSource.CLOSED) once(id, false, 0, "no events"); });
   }
 
   /** The element that a fragment of an address names, if any. */
@@ -966,6 +993,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
         once(id, value !== null, 0, value ?? "");
       });
     },
+    8: (id, one, url, type) => { if (one) events(id, url, type); else socket(id, url); },
+    9: (id, _, text) => sockets.get(id)?.(text),
     10: (_, __, key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn(`"${key}" was not stored: ${said(error)}`); } },
     11: (_, __, key) => { try { localStorage.removeItem(key); } catch {} },
     12: (_, __, url) => {

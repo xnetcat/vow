@@ -76,6 +76,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("crypto/word.vow", include_str!("../../../std/crypto/word.vow")),
     ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
     ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
+    ("crypto/sha1.vow", include_str!("../../../std/crypto/sha1.vow")),
     ("crypto/hmac.vow", include_str!("../../../std/crypto/hmac.vow")),
     ("crypto/hkdf.vow", include_str!("../../../std/crypto/hkdf.vow")),
     ("crypto/chacha.vow", include_str!("../../../std/crypto/chacha.vow")),
@@ -125,6 +126,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("gen.vow", include_str!("../../../std/gen.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
+    ("websocket.vow", include_str!("../../../std/websocket.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

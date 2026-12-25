@@ -1,0 +1,228 @@
+// A room to talk in: the server and the page in one file. What one writes goes to all over a WebSocket.
+//   vow build examples/chat.vow --target web -o chat-site --base / --title Chat
+//   vow run examples/chat.vow -- chat-site 8080
+// native only: `main`, for the sockets of the server
+import "std/ui.vow";
+import "std/site.vow";
+import "std/websocket.vow";
+import "std/env.vow";
+import "std/shared.vow";
+
+// ----- The page -----
+
+type Model : Own { model(said: vec.Vec(Str), draft: Str, note: Str) } derive (free)
+
+type Msg { typed, send, heard, lost, again }
+
+fn view(ref s: Model) -> html.Node(Msg) {
+  let field = html.attr(Msg, html.el("input"), "aria-label", "Your message");
+  let field = html.on(html.value(field, Str.clone(s.draft)), "input", Msg.typed);
+  let form = html.add(html.add(Msg, html.el("form"), field), html.label("button", "Send"));
+  let list = html.each(
+    Msg, Str, html.el("ol"), s.said, fn(i, ref line) => html.show(Msg, html.el("li"), line)
+  );
+  let note = html.attr(html.show(Msg, html.el("p"), s.note), "role", "status");
+  let e = html.add(html.add(Msg, html.el("main"), html.label("h1", "Chat")), list);
+  html.add(html.add(e, html.on(form, "submit", Msg.send)), note)
+}
+
+fn join(s: ui.Step(Model, Msg)) -> ui.Step(Model, Msg) {
+  ui.socket(s, "room", "/room", Msg.heard, Msg.lost)
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  join(ui.done(Model.model(vec.new(), "", "")))
+}
+
+proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  let model(said, draft, note) = s;
+  match m {
+    typed => {
+      Str.drop(draft);
+      ui.done(Model.model(said, Str.clone(input.text), note))
+    },
+    send => ui.send(Model, Msg, ui.done(Model.model(said, "", note)), "room", draft),
+    heard => {
+      Str.drop(note);
+      ui.done(Model.model(vec.push(said, Str.clone(input.text)), draft, ""))
+    },
+    // Tries again after two seconds.
+    lost => {
+      Str.drop(note);
+      let s = ui.done(Model, Msg, Model.model(said, draft, $"Not connected ({input.number})."));
+      ui.after(Model, Msg, s, "again", 2000, Msg.again)
+    },
+    again => join(ui.done(Model.model(said, draft, note))),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
+
+export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
+  ui.step(p, event, update, view)
+}
+
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, Model.free) }
+
+// ----- The server -----
+
+// What the threads share: the files of the page, and how to reach those who are in the room.
+type House : Own { house(files: site.Site, guests: vec.Vec(websocket.Sender)) }
+
+fn Room() -> Own { shared.Cell(House) }
+
+proc leave(r: Room()) {
+  shared.drop(r, proc(h) => {
+    let house(files, guests) = h;
+    site.free(files);
+    vec.drain(guests, websocket.drop_sender)
+  })
+}
+
+// Sends `line` to all. Who cannot be reached any more is no longer in the room.
+proc say(ref r: Room(), line: Str) {
+  shared.use(r, line, proc(h, line) => {
+    let house(files, guests) = h;
+    let left = loop (
+      guests: vec.Vec(websocket.Sender) = guests, left: vec.Vec(websocket.Sender) = vec.new()
+    ) -> vec.Vec(websocket.Sender) {
+      if 0 < vec.len(guests) {
+        let taken(guests, one) = vec.pop(guests);
+        match websocket.post_text(one, line) {
+          ok => continue(guests, vec.push(left, one)),
+          error(code) => {
+            websocket.drop_sender(one);
+            continue(guests, left)
+          },
+        }
+      } else {
+        vec.drain(guests, websocket.drop_sender);
+        break(left)
+      }
+    };
+    Str.drop(line);
+    shared.Did.did(House.house(files, left), Unit.unit)
+  })
+}
+
+proc enter(ref r: Room(), one: websocket.Sender) {
+  shared.use(r, one, proc(h, one) => {
+    let house(files, guests) = h;
+    shared.Did.did(House.house(files, vec.push(guests, one)), Unit.unit)
+  });
+  say(r, "Somebody has come in.")
+}
+
+// Says to all what comes over `c`, until its guest leaves.
+proc hear(ref r: Room(), c: websocket.Conn(true)) {
+  loop (c: websocket.Conn(true) = c) -> Unit {
+    match websocket.next(c) {
+      text(c, s) => {
+        say(r, s);
+        continue(c)
+      },
+      binary(c, s) => {
+        Str.drop(s);
+        continue(c)
+      },
+      closed(code, why) => break(Str.drop(why)),
+      error(code) => break(Unit.unit),
+    }
+  }
+}
+
+proc visit(ref r: Room(), c: websocket.Conn(true)) {
+  match websocket.sender(c) {
+    error(code) => Unit.unit,
+    ok(c, one) => {
+      enter(r, one);
+      hear(r, c);
+      say(r, "Somebody has left.")
+    },
+  }
+}
+
+proc file(ref files: site.Site, ref path: Str) -> http.Response {
+  if Str.eq(path, "/") {
+    let empty = Model.model(vec.new(), "", "");
+    let page = site.page(files, "", view(empty), "");
+    Model.free(empty);
+    page
+  } else {
+    match site.file(files, path) {
+      some(file) => file,
+      none => http.text(404, "There is nothing here."),
+    }
+  }
+}
+
+proc answer(r: Room(), w: http.Waiting, q: http.Request) -> http.Turn(Room()) {
+  let path = http.path(q.target);
+  if Str.eq(path, "/room") {
+    Str.drop(path);
+    match websocket.accept(w, q, "") {
+      refused(c) => http.Turn.go(r, c),
+      ok(c) => {
+        visit(r, c);
+        http.Turn.left(r)
+      },
+    }
+  } else {
+    http.drop_request(q);
+    let mk(status, hs, body) = shared.use(r, path, proc(h, path) => {
+      let found = file(h.files, path);
+      Str.drop(path);
+      shared.Did.did(h, found)
+    });
+    // The answer is the last one of its connection, so that no page keeps a thread. Each guest has one.
+    let hs = http.Headers.cons("connection", "close", hs);
+    http.Turn.go(r, http.respond(w, http.Response.mk(status, hs, body)))
+  }
+}
+
+proc run(files: site.Site, l: net.Listener) -> i64 {
+  let r = shared.new(House.house(files, vec.new()));
+  let done = http.serve_with(
+    Room(), Room(), l, 100, http.limits(), r, proc(ref r: Room()) => shared.clone(r), answer, leave
+  );
+  leave(r);
+  match done {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, "chat-site");
+  let port = text.nth(args, 1, "8080");
+  text.drop_list(args);
+  let n = option.or(text.parse_i64(port), -1);
+  Str.drop(port);
+  let opened = site.open(dir);
+  Str.drop(dir);
+  let ok(files) = opened else {
+    failed(why) => {
+      io.eprint_line(why);
+      1
+    },
+  };
+  match net.listen(net.local(n)) {
+    error(code) => {
+      site.free(files);
+      io.eprint_line(io.message(code));
+      1
+    },
+    ok(l) => {
+      match net.listener_address(l) {
+        ok(a) => print_line($"Open http://{net.show(a)}/"),
+        error(code) => Unit.unit,
+      }
+      io.flush();
+      run(files, l)
+    },
+  }
+}
