@@ -64,7 +64,7 @@ fn sums.dot_from(
   }
 }
 
-// The sum of `x[i] *. y[i]` over all `i`.
+// The sum of the products of the elements at the same places.
 fn sums.dot(n: i64, ref x: Array(f64, n), ref y: Array(f64, n)) -> f64 {
   sums.dot_from(x, y, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 }
@@ -118,7 +118,7 @@ fn sums.vec_dot_from(
   }
 }
 
-// The sum of `x[i] *. y[i]` up to the end of the shorter one.
+// The sum of the products of the elements at the same places, up to the end of the shorter one.
 fn sums.vec_dot(ref x: vec.Vec(f64), ref y: vec.Vec(f64)) -> f64 {
   sums.vec_dot_from(x, y, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 }
