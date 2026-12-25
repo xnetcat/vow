@@ -427,7 +427,7 @@ group = "Internals"
 title = "Tools written in Vow"
 url = "tools-in-vow"
 about = "Command line tools of the repository, what they can do, and their speed next to ripgrep, jq and the others."
-from = ["apps/README.md", "apps/vfd/README.md", "apps/vgrep/README.md", "apps/vjq/README.md", "apps/vwc/README.md"]
+from = ["apps/README.md", "apps/vfd/README.md", "apps/vgrep/README.md", "apps/vjq/README.md", "apps/vsort/README.md", "apps/vwc/README.md"]
 
 [[page]]
 group = "Internals"

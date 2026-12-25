@@ -17,6 +17,7 @@ stands in its README.
 | [`vmd`](vmd/README.md) | glow, markdown-it | showing Markdown in a terminal, and as HTML |
 | [`vreplace`](vreplace/README.md) | sd | finding and replacing in files |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
+| [`vsort`](vsort/README.md) | GNU sort | sorting lines, also of files that are larger than the memory |
 | [`vtoml`](vtoml/README.md) | taplo, dasel | reading values of TOML, changing them with remarks and layout kept, and one layout for files |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
@@ -25,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s
 vow build apps/vgrep/main.vow -o vgrep                                                           # one, from this directory
 ```
 
-They are native programs for Linux (x86-64 and ARM64) and macOS (ARM64) without libraries of the system. What a tool can reach is in its `vow.pkg`:
+They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system. What a tool can reach is in its `vow.pkg`:
 `vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
 
 ## The parts of a tool
