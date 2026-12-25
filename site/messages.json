@@ -40,8 +40,8 @@
   "message": "prog.vow:3:38: error[E2002]: type mismatch\n  |\n3 | fn nothing() -> option.Option(i64) { option.Option.none }\n  |                                      ^^^^^^^^^^^^^^^^^^\n  = expected: option.Option(i64)\n  = actual: (ghost T: Type) -> option.Option(T)\n  = hint: write `option.Option.none()`; the type follows from the one that is expected"
  },
  {
-  "program": "type Colour { red, green }\n\nfn is_red(c: Colour) -> Bool { c == Colour.red }",
-  "message": "prog.vow:3:32: error[E2002]: type mismatch\n  |\n3 | fn is_red(c: Colour) -> Bool { c == Colour.red }\n  |                                ^\n  = expected: i64\n  = actual: Colour\n  = hint: `==` is for numbers; `derive (eq)` after a type `T` writes `T.eq(a, b)`, and `match` looks at one value"
+  "program": "fn is_a(ref s: Str) -> Bool { s == 'a' }",
+  "message": "prog.vow:1:31: error[E2002]: type mismatch\n  |\n1 | fn is_a(ref s: Str) -> Bool { s == 'a' }\n  |                               ^\n  = expected: i64\n  = actual: Str\n  = hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `==` compares them, and `std.push_i64(s, n)` appends a number"
  },
  {
   "program": "fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }",

@@ -131,20 +131,18 @@ import "std/option.vow";
 fn nothing() -> option.Option(i64) { option.Option.none() }
 ```
 
-`==` compares numbers. A truth value is its own test, strings have `Str.eq`, and `derive (eq)` writes the comparison of a type:
+`==` compares two values of one type. `'a'` is a number, the byte of the letter, and `"a"` a string:
 
 ```vow-error
 // expect: E2002
-type Colour { red, green }
-
-fn is_red(c: Colour) -> Bool { c == Colour.red }
+fn is_a(ref s: Str) -> Bool { s == 'a' }
 ```
 
 ```vow
-type Colour { red, green } derive (eq)
-
-fn is_red(c: Colour) -> Bool { Colour.eq(c, Colour.red) }
+fn is_a(ref s: Str) -> Bool { s == "a" }
 ```
+
+A type of your own needs `derive (eq)` for it; `E1100` says so.
 
 ## E2011: a recursion that is not seen to end
 

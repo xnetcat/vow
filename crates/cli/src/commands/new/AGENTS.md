@@ -29,7 +29,8 @@ Do not get rid of an error by weakening what is proved: no `axiom`, no test remo
 
 ## Ten rules that save the most turns
 
-1. There is no assignment and no `return`, `while` or `for`. State goes in the variables of a `loop`, which ends by `break`.
+1. There is no assignment and no `return` or `while`. `for i in 0..n { .. }` and `for x in v { .. }` count; other state goes in the variables of a `loop`,
+   which ends by `break`.
 2. Declare before use. An `import` comes first in the file and adds no name in front. In a file that others import every name starts with that of the
    package: `fn NAME.parse(..)`, not `fn parse(..)`.
 3. `fn` is pure and ends; it has no loop and calls no `proc`. Whatever loops, prints or reads is a `proc`.
@@ -37,7 +38,7 @@ Do not get rid of an error by weakening what is proved: no `axiom`, no test remo
 5. A `Str`, a vector and every type `: Own` is used up exactly once on every way through the code. Nothing is freed by itself:
    `Str.drop(s)`, `vec.free_all(v, drop)`.
 6. A `ref` argument is a variable, a field or an element, not a call. Lend first, use up last.
-7. There is no `/` and no `%`: `i64.div(a, b)` and `i64.rem(a, b)`. Strings are compared by `Str.eq(a, b)`, floats by `<.` and `==.`.
+7. There is no `/` and no `%`: `i64.div(a, b)` and `i64.rem(a, b)`. `==` compares numbers, strings and types with `derive (eq)`, floats have `<.` and `==.`.
 8. Do not write proofs of bounds. When `auto` fails, test the condition with an `if`, or demand it from the
    caller: `fn at(..) -> i64 where 0 <= i, i < n { .. }`.
 9. A loop forgets every fact but those after its `where`: `loop (i: i64 = 0) -> R where 0 <= i { .. }` for an index.
