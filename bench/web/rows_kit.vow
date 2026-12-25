@@ -145,7 +145,10 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
 
 fn button(d: draw.Draw(Msg), id: Str, label: Str, m: Msg) -> draw.Draw(Msg) {
   let l = look.border(look.pad_xy(look.row(0), 10, 6), look.line());
-  let d = draw.within(draw.on(draw.id(draw.open(d, draw.Role.button, l), id), draw.On.press, m), fn(d) => draw.show(d, label));
+  let d = draw.within(
+    draw.on(draw.id(draw.open(d, draw.Role.button, l), id), draw.On.press, m),
+    fn(d) => draw.show(d, label)
+  );
   Str.drop(label);
   d
 }
@@ -154,14 +157,38 @@ fn cell(width: i64) -> look.Look { look.rigid(look.width(look.plain(), width)) }
 
 fn show_row(d: draw.Draw(Msg), ref r: Row, chosen: Bool) -> draw.Draw(Msg) {
   let l = look.edges(look.pad_xy(look.row(8), 8, 6), look.line(), 1, 0, 0, 0);
-  draw.within(draw.open(d, draw.Role.row, if chosen { look.fill(l, look.tint()) } else { l }), fn(d) => {
-    let d = draw.within(draw.open(d, draw.Role.cell, cell(80)), fn(d) => draw.number(d, r.id));
-    let d = draw.within(draw.open(d, draw.Role.cell, cell(320)), fn(d) =>
-      draw.within(draw.on(draw.open(d, draw.Role.button, look.pointer(look.colour(look.plain(), look.accent()), 1)), draw.On.press, Msg.select(r.id)), fn(d) => draw.show(d, r.label)));
-    let d = draw.within(draw.open(d, draw.Role.cell, cell(80)), fn(d) =>
-      draw.done(draw.name(draw.on(draw.open(d, draw.Role.button, look.fill(look.square(look.plain(), 12), look.faint())), draw.On.press, Msg.remove(r.id)), "Remove")));
-    draw.done(draw.open(d, draw.Role.cell, look.grow(look.plain())))
-  })
+  draw.within(
+    draw.open(d, draw.Role.row, if chosen { look.fill(l, look.tint()) } else { l }), fn(d) => {
+      let d = draw.within(draw.open(d, draw.Role.cell, cell(80)), fn(d) => draw.number(d, r.id));
+      let d = draw.within(
+        draw.open(d, draw.Role.cell, cell(320)),
+        fn(d) => draw.within(
+          draw.on(
+            draw.open(
+              d, draw.Role.button, look.pointer(look.colour(look.plain(), look.accent()), 1)
+            ),
+            draw.On.press, Msg.select(r.id)
+          ),
+          fn(d) => draw.show(d, r.label)
+        ),
+      );
+      let d = draw.within(
+        draw.open(d, draw.Role.cell, cell(80)),
+        fn(d) => draw.done(
+          draw.name(
+            draw.on(
+              draw.open(
+                d, draw.Role.button, look.fill(look.square(look.plain(), 12), look.faint())
+              ),
+              draw.On.press, Msg.remove(r.id)
+            ),
+            "Remove"
+          ),
+        ),
+      );
+      draw.done(draw.open(d, draw.Role.cell, look.grow(look.plain())))
+    },
+  )
 }
 
 fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
@@ -174,10 +201,15 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
       let d = button(d, "clear", "Clear", Msg.clear);
       button(d, "swaprows", "Swap Rows", Msg.swap)
     });
-    draw.within(draw.open(d, draw.Role.table, look.col(0)), fn(d) => draw.each(
-      d, "rows", s.rows, fn(ref r) => r.id, fn(i, ref r) => table.mix(r.id + Str.len(r.label) * 4294967296) + (if r.id == s.selected { 1 } else { 0 }),
-      fn(d, i, ref r) => show_row(d, r, r.id == s.selected)
-    ))
+    draw.within(
+      draw.open(d, draw.Role.table, look.col(0)),
+      fn(d) => draw.each(
+        d, "rows", s.rows, fn(ref r) => r.id,
+        fn(i, ref r) => table.mix(r.id + Str.len(r.label) * 4294967296)
+          + (if r.id == s.selected { 1 } else { 0 }),
+        fn(d, i, ref r) => show_row(d, r, r.id == s.selected)
+      ),
+    )
   })
 }
 

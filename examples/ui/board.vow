@@ -14,17 +14,51 @@ type Card : Own { card(id: i64, place: i64, boat: Str, job: Str, days: i64) }
 type Held { nothing, card(id: i64, from_x: i64, from_y: i64, x: i64, y: i64, over: i64) }
 
 // The cards of all lists in one row; those of a list are in the order in which they stand here. `said`: what a reader of the screen is told.
-type Model : Own { model(cards: vec.Vec(Card), held: Held, adding: i64, text: Str, said: Str, next: i64) }
+type Model : Own {
+  model(cards: vec.Vec(Card), held: Held, adding: i64, text: Str, said: Str, next: i64),
+}
 
-type Msg { lift(id: i64), drag, drop, left(id: i64), right(id: i64), up(id: i64), down(id: i64), add(place: i64), text, put, close }
+type Msg {
+  lift(id: i64),
+  drag,
+  drop,
+  left(id: i64),
+  right(id: i64),
+  up(id: i64),
+  down(id: i64),
+  add(place: i64),
+  text,
+  put,
+  close,
+}
 
-fn free_card(c: Card) -> Unit { match c { card(id, place, boat, job, days) => { Str.drop(boat); Str.drop(job) } } }
+fn free_card(c: Card) -> Unit {
+  match c {
+    card(id, place, boat, job, days) => {
+      Str.drop(boat);
+      Str.drop(job)
+    },
+  }
+}
 fn free_model(s: Model) -> Unit {
-  match s { model(cards, held, adding, text, said, next) => { vec.free_all(cards, fn(c) => free_card(c)); Str.drop(text); Str.drop(said) } }
+  match s {
+    model(cards, held, adding, text, said, next) => {
+      vec.free_all(cards, fn(c) => free_card(c));
+      Str.drop(text);
+      Str.drop(said)
+    },
+  }
 }
 
 fn places() -> i64 { 4 }
-fn place_name(i: i64) -> Str { match i { 0 => "Out of the water", 1 => "Hull", 2 => "Paint", _ => "Ready to launch" } }
+fn place_name(i: i64) -> Str {
+  match i {
+    0 => "Out of the water",
+    1 => "Hull",
+    2 => "Paint",
+    _ => "Ready to launch",
+  }
+}
 
 // The number of the target at the end of a list. That of a card is its id.
 fn end_of(place: i64) -> i64 { 1000000 + place }
@@ -37,7 +71,11 @@ proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
   let v = vec.push(v, Card.card(4, 1, "Elida", "New planks below the waterline", 12));
   let v = vec.push(v, Card.card(5, 1, "Frigg", "Fill the scratch at the bow", 2));
   let v = vec.push(v, Card.card(6, 2, "Gerda", "Second coat, dark green", 3));
-  ui.done(Model.model(vec.push(v, Card.card(7, 3, "Bettina", "Wait for the crane", 1)), Held.nothing, -1, "", "", 8))
+  ui.done(
+    Model.model(
+      vec.push(v, Card.card(7, 3, "Bettina", "Wait for the crane", 1)), Held.nothing, -1, "", "", 8
+    ),
+  )
 }
 
 // ----- Moving cards -----
@@ -49,7 +87,9 @@ fn find(ref v: vec.Vec(Card), id: i64, i: i64) -> i64 where 0 <= i decreases vec
 // The card at `i` goes to `to`, one step at a time, so that the others keep their order.
 fn shift(v: vec.Vec(Card), i: i64, to: i64, left: i64) -> vec.Vec(Card) decreases left {
   let n = vec.len(v);
-  if left <= 0 || i == to || i < 0 || n <= i || to < 0 || n <= to { v } else {
+  if left <= 0 || i == to || i < 0 || n <= i || to < 0 || n <= to {
+    v
+  } else {
     let next = if i < to { i + 1 } else { i - 1 };
     if 0 <= next && next < n { shift(vec.exchange(v, i, next), next, to, left - 1) } else { v }
   }
@@ -57,29 +97,49 @@ fn shift(v: vec.Vec(Card), i: i64, to: i64, left: i64) -> vec.Vec(Card) decrease
 
 fn placed(v: vec.Vec(Card), i: i64, place: i64) -> vec.Vec(Card) {
   if 0 <= i && i < vec.len(v) {
-    match vec.update(v, i, fn(c) => match c { card(id, old, boat, job, days) => Card.card(id, place, boat, job, days) }) { sized(v, len) => v }
-  } else { v }
+    match vec.update(v, i, fn(c) => match c {
+      card(id, old, boat, job, days) => Card.card(id, place, boat, job, days),
+    }) { sized(v, len) => v }
+  } else {
+    v
+  }
 }
 
 // The card `id` goes before the card `target`, or to the end of a list.
 fn move_to(v: vec.Vec(Card), id: i64, target: i64) -> vec.Vec(Card) {
   let i = find(v, id, 0);
   let n = vec.len(v);
-  if i < 0 || target < 0 || target == id { v }
-  else if 1000000 <= target { shift(placed(v, i, look.within(target - 1000000, 0, places() - 1)), i, n - 1, n) }
-  else {
+  if i < 0 || target < 0 || target == id {
+    v
+  } else if 1000000 <= target {
+    shift(placed(v, i, look.within(target - 1000000, 0, places() - 1)), i, n - 1, n)
+  } else {
     let to = find(v, target, 0);
-    if 0 <= to && to < n { let place = v[to].place; shift(placed(v, i, place), i, if i < to { to - 1 } else { to }, n) } else { v }
+    if 0 <= to && to < n {
+      let place = v[to].place;
+      shift(placed(v, i, place), i, if i < to { to - 1 } else { to }, n)
+    } else {
+      v
+    }
   }
 }
 
 // The nearest card of the same list from `i` on in steps of `by`, or -1.
 fn beside(ref v: vec.Vec(Card), place: i64, i: i64, by: i64, left: i64) -> i64 decreases left {
-  if 0 <= i && i < vec.len(v) && 0 < left { if v[i].place == place { i } else { beside(v, place, i + by, by, left - 1) } } else { -1 }
+  if 0 <= i && i < vec.len(v) && 0 < left {
+    if v[i].place == place { i } else { beside(v, place, i + by, by, left - 1) }
+  } else {
+    -1
+  }
 }
 
-fn count(ref v: vec.Vec(Card), place: i64, i: i64, n: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { count(v, place, i + 1, if v[i].place == place { n + 1 } else { n }) } else { n }
+fn count(ref v: vec.Vec(Card), place: i64, i: i64, n: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    count(v, place, i + 1, if v[i].place == place { n + 1 } else { n })
+  } else {
+    n
+  }
 }
 
 fn where_is(ref v: vec.Vec(Card), id: i64) -> Str {
@@ -89,28 +149,48 @@ fn where_is(ref v: vec.Vec(Card), id: i64) -> Str {
     let s = $"{v[i].boat} is in the list {place}.";
     Str.drop(place);
     s
-  } else { "" }
+  } else {
+    ""
+  }
 }
 
-proc moved(cards: vec.Vec(Card), id: i64, adding: i64, text: Str, said: Str, next: i64) -> ui.Step(Model, Msg) {
+proc moved(cards: vec.Vec(Card), id: i64, adding: i64, text: Str, said: Str, next: i64) -> ui.Step(
+  Model, Msg
+) {
   Str.drop(said);
   let said = where_is(cards, id);
   ui.done(Model.model(cards, Held.nothing, adding, text, said, next))
 }
 
 // By a key: the focus goes with the card.
-proc stepped(cards: vec.Vec(Card), id: i64, target: i64, adding: i64, text: Str, said: Str, next: i64) -> ui.Step(Model, Msg) {
+proc stepped(
+  cards: vec.Vec(Card), id: i64, target: i64, adding: i64, text: Str, said: Str, next: i64
+) -> ui.Step(Model, Msg) {
   ui.focus(moved(move_to(cards, id, target), id, adding, text, said, next), $"card-{id}")
 }
 
 proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
   match s {
     model(cards, held, adding, text, said, next) => match m {
-      lift(id) => ui.done(Model.model(cards, Held.card(id, input.x, input.y, input.x, input.y, -1), adding, text, said, next)),
-      drag => ui.done(Model.model(cards, match held { nothing => held, card(id, a, b, x, y, over) => Held.card(id, a, b, input.x, input.y, input.over) }, adding, text, said, next)),
+      lift(id) => ui.done(
+        Model.model(
+          cards, Held.card(id, input.x, input.y, input.x, input.y, -1), adding, text, said, next
+        ),
+      ),
+      drag => ui.done(
+        Model.model(
+          cards, match held {
+            nothing => held,
+            card(id, a, b, x, y, over) => Held.card(id, a, b, input.x, input.y, input.over),
+          },
+          adding, text, said, next
+        ),
+      ),
       drop => match held {
         nothing => ui.done(Model.model(cards, held, adding, text, said, next)),
-        card(id, a, b, x, y, over) => moved(move_to(cards, id, input.over), id, adding, text, said, next),
+        card(id, a, b, x, y, over) => moved(
+          move_to(cards, id, input.over), id, adding, text, said, next
+        ),
       },
       left(id) => {
         let i = find(cards, id, 0);
@@ -120,7 +200,10 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       right(id) => {
         let i = find(cards, id, 0);
         let place = if 0 <= i && i < vec.len(cards) { cards[i].place } else { 0 };
-        stepped(cards, id, if place < places() - 1 { end_of(place + 1) } else { -1 }, adding, text, said, next)
+        stepped(
+          cards, id, if place < places() - 1 { end_of(place + 1) } else { -1 }, adding, text, said,
+          next
+        )
       },
       up(id) => {
         let i = find(cards, id, 0);
@@ -135,15 +218,30 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
         let to = if 0 <= i && i < n { beside(cards, cards[i].place, i + 1, 1, n) } else { -1 };
         // The next card goes before this one.
         let other = if 0 <= to && to < n { cards[to].id } else { -1 };
-        stepped(if other < 0 { cards } else { move_to(cards, other, id) }, id, -1, adding, text, said, next)
+        stepped(
+          if other < 0 { cards } else { move_to(cards, other, id) }, id, -1, adding, text, said,
+          next
+        )
       },
-      add(place) => ui.focus(ui.done(Model, Msg, Model.model(cards, held, place, text, said, next)), "job"),
-      text => { Str.drop(text); ui.done(Model.model(cards, held, adding, Str.clone(input.text), said, next)) },
+      add(place) => ui.focus(
+        ui.done(Model, Msg, Model.model(cards, held, place, text, said, next)), "job"
+      ),
+      text => {
+        Str.drop(text);
+        ui.done(Model.model(cards, held, adding, Str.clone(input.text), said, next))
+      },
       put => if valid.is_filled(text) {
-        let cards = vec.push(cards, Card.card(next, look.within(adding, 0, places() - 1), "New", text, 1));
+        let cards = vec.push(
+          cards, Card.card(next, look.within(adding, 0, places() - 1), "New", text, 1)
+        );
         ui.focus(moved(cards, next, -1, "", said, next + 1), $"card-{next}")
-      } else { ui.done(Model.model(cards, held, adding, text, said, next)) },
-      close => { Str.drop(text); ui.focus(ui.done(Model, Msg, Model.model(cards, held, -1, "", said, next)), $"add-{adding}") },
+      } else {
+        ui.done(Model.model(cards, held, adding, text, said, next))
+      },
+      close => {
+        Str.drop(text);
+        ui.focus(ui.done(Model, Msg, Model.model(cards, held, -1, "", said, next)), $"add-{adding}")
+      },
     },
   }
 }
@@ -151,88 +249,200 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
 // ----- What it looks like -----
 
 fn gap(d: draw.Draw(Msg), target: i64) -> draw.Draw(Msg) {
-  draw.done(draw.key(draw.target(draw.open(d, draw.Role.none, look.rigid(look.round(look.dashed(look.border(look.height(look.plain(), 66), look.accent())), 2))), target), -1))
+  draw.done(
+    draw.key(
+      draw.target(
+        draw.open(
+          d, draw.Role.none,
+          look.rigid(
+            look.round(look.dashed(look.border(look.height(look.plain(), 66), look.accent())), 2)
+          ),
+        ),
+        target
+      ),
+      -1
+    ),
+  )
 }
 
 fn card(d: draw.Draw(Msg), ref c: Card, held: Held) -> draw.Draw(Msg) {
   let id = c.id;
-  let l = look.fixed(look.pointer(look.round(look.border(look.fill(look.pad_xy(look.col(2), 12, 10), look.surface()), look.line()), 2), 3));
-  let mine = match held { nothing => false, card(x, a, b, px, py, over) => x == id };
-  let l = if mine { look.pointer(look.lifted(look.fill(l, look.raised()), 3), 4) } else { look.edge_when(l, look.rule(), 0) };
-  let t = draw.target(draw.stop(draw.key(draw.id(draw.open(d, draw.Role.item, l), $"card-{id}"), id)), id);
-  let t = draw.on(draw.on(draw.on(t, draw.On.lift, Msg.lift(id)), draw.On.drag, Msg.drag), draw.On.drop, Msg.drop);
-  let t = draw.on_key(draw.on_key(t, "Shift+ArrowLeft", Msg.left(id)), "Shift+ArrowRight", Msg.right(id));
+  let l = look.fixed(
+    look.pointer(
+      look.round(
+        look.border(look.fill(look.pad_xy(look.col(2), 12, 10), look.surface()), look.line()), 2
+      ),
+      3
+    ),
+  );
+  let mine = match held {
+    nothing => false,
+    card(x, a, b, px, py, over) => x == id,
+  };
+  let l = if mine {
+    look.pointer(look.lifted(look.fill(l, look.raised()), 3), 4)
+  } else {
+    look.edge_when(l, look.rule(), 0)
+  };
+  let t = draw.target(
+    draw.stop(draw.key(draw.id(draw.open(d, draw.Role.item, l), $"card-{id}"), id)), id
+  );
+  let t = draw.on(
+    draw.on(draw.on(t, draw.On.lift, Msg.lift(id)), draw.On.drag, Msg.drag), draw.On.drop, Msg.drop
+  );
+  let t = draw.on_key(
+    draw.on_key(t, "Shift+ArrowLeft", Msg.left(id)), "Shift+ArrowRight", Msg.right(id)
+  );
   let t = draw.on_key(draw.on_key(t, "Shift+ArrowUp", Msg.up(id)), "Shift+ArrowDown", Msg.down(id));
   let t = match held {
     nothing => t,
-    card(x, a, b, px, py, over) => if mine { draw.at(draw.at(t, draw.Put.x, f64.from_i64(px - a)), draw.Put.y, f64.from_i64(py - b)) } else { t },
+    card(x, a, b, px, py, over) => if mine {
+      draw.at(draw.at(t, draw.Put.x, f64.from_i64(px - a)), draw.Put.y, f64.from_i64(py - b))
+    } else {
+      t
+    },
   };
   draw.within(t, fn(d) => {
     let d = draw.box(d, look.apart(look.baseline(look.row(8))), fn(d) => {
       let d = draw.box(d, look.strong(look.plain()), fn(d) => draw.show(d, c.boat));
-      draw.words(d, look.figures(look.colour(look.sized(look.plain(), 1), look.soft())), if c.days == 1 { "1 day" } else { $"{c.days} days" })
+      draw.words(
+        d, look.figures(look.colour(look.sized(look.plain(), 1), look.soft())),
+        if c.days == 1 { "1 day" } else { $"{c.days} days" }
+      )
     });
     draw.box(d, look.plain(), fn(d) => draw.show(d, c.job))
   })
 }
 
-fn cards_from(d: draw.Draw(Msg), ref s: Model, place: i64, i: i64) -> draw.Draw(Msg) where 0 <= i decreases vec.len(s.cards) - i {
+fn cards_from(d: draw.Draw(Msg), ref s: Model, place: i64, i: i64) -> draw.Draw(Msg)
+  where 0 <= i decreases vec.len(s.cards) - i {
   if i < vec.len(s.cards) {
     let d = if s.cards[i].place == place {
-      let over = match s.held { nothing => -1, card(id, a, b, x, y, over) => if over == s.cards[i].id && over != id { over } else { -1 } };
+      let over = match s.held {
+        nothing => -1,
+        card(id, a, b, x, y, over) => if over == s.cards[i].id && over != id { over } else { -1 },
+      };
       card(if over < 0 { d } else { gap(d, over) }, s.cards[i], s.held)
-    } else { d };
+    } else {
+      d
+    };
     cards_from(d, s, place, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 fn column(d: draw.Draw(Msg), ref s: Model, place: i64) -> draw.Draw(Msg) {
-  let end = match s.held { nothing => false, card(id, a, b, x, y, over) => over == end_of(place) };
-  draw.within(draw.name(draw.target(draw.open(d, draw.Role.region, look.at_least_tall(look.col(10), look.px(180))), end_of(place)), place_name(place)), fn(d) => {
-    let l = look.edges(look.pad_each(look.apart(look.row(8)), 0, 0, 6, 0), if end { look.accent() } else { look.rule() }, 0, 0, 2, 0);
-    let d = draw.box(d, l, fn(d) => {
-      let d = kit.title(d, 3, place_name(place));
-      draw.words(d, look.figures(look.colour(look.plain(), look.soft())), Str.from_i64(count(s.cards, place, 0, 0)))
-    });
-    let d = draw.within(draw.name(draw.open(d, draw.Role.list, look.col(8)), place_name(place)), fn(d) => {
-      let d = cards_from(d, s, place, 0);
-      if end { gap(d, end_of(place)) } else { d }
-    });
-    if s.adding == place {
-      draw.within(draw.on_key(draw.on(draw.open(d, draw.Role.form, look.col(8)), draw.On.submit, Msg.put), "Escape", Msg.close), fn(d) => {
-        let d = kit.field(d, kit.hint(kit.asks("job", "What has to be done?"), "Oil the rudder"), s.text, Msg.text);
-        draw.box(d, look.row(8), fn(d) => kit.button(kit.button(d, kit.Kind.main, "Add the card", Msg.put), kit.Kind.quiet, "Leave it", Msg.close))
-      })
-    } else {
-      let where_to = place_name(place);
-      let t = draw.id(draw.on(kit.button_tag(d, kit.Kind.quiet), draw.On.press, Msg.add(place)), $"add-{place}");
-      let t = draw.name(t, $"Add a card to {where_to}");
-      Str.drop(where_to);
-      draw.within(t, fn(d) => draw.text(kit.icon(d, kit.Icon.plus), "Add a card"))
-    }
-  })
+  let end = match s.held {
+    nothing => false,
+    card(id, a, b, x, y, over) => over == end_of(place),
+  };
+  draw.within(
+    draw.name(
+      draw.target(
+        draw.open(d, draw.Role.region, look.at_least_tall(look.col(10), look.px(180))),
+        end_of(place)
+      ),
+      place_name(place)
+    ),
+    fn(d) => {
+      let l = look.edges(
+        look.pad_each(look.apart(look.row(8)), 0, 0, 6, 0),
+        if end { look.accent() } else { look.rule() }, 0, 0, 2, 0
+      );
+      let d = draw.box(d, l, fn(d) => {
+        let d = kit.title(d, 3, place_name(place));
+        draw.words(
+          d, look.figures(look.colour(look.plain(), look.soft())),
+          Str.from_i64(count(s.cards, place, 0, 0))
+        )
+      });
+      let d = draw.within(
+        draw.name(draw.open(d, draw.Role.list, look.col(8)), place_name(place)), fn(d) => {
+          let d = cards_from(d, s, place, 0);
+          if end { gap(d, end_of(place)) } else { d }
+        },
+      );
+      if s.adding == place {
+        draw.within(
+          draw.on_key(
+            draw.on(draw.open(d, draw.Role.form, look.col(8)), draw.On.submit, Msg.put), "Escape",
+            Msg.close
+          ),
+          fn(d) => {
+            let d = kit.field(
+              d, kit.hint(kit.asks("job", "What has to be done?"), "Oil the rudder"), s.text,
+              Msg.text
+            );
+            draw.box(
+              d, look.row(8),
+              fn(d) => kit.button(
+                kit.button(d, kit.Kind.main, "Add the card", Msg.put), kit.Kind.quiet, "Leave it",
+                Msg.close
+              ),
+            )
+          },
+        )
+      } else {
+        let where_to = place_name(place);
+        let t = draw.id(
+          draw.on(kit.button_tag(d, kit.Kind.quiet), draw.On.press, Msg.add(place)), $"add-{place}"
+        );
+        let t = draw.name(t, $"Add a card to {where_to}");
+        Str.drop(where_to);
+        draw.within(t, fn(d) => draw.text(kit.icon(d, kit.Icon.plus), "Add a card"))
+      }
+    },
+  )
 }
 
 fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
-  draw.window(d, fn(d, width, height) => draw.within(draw.open(d, draw.Role.main, look.pad_xy(look.col(24), if width < 600 { 16 } else { 28 }, 24)), fn(d) => {
-    let d = draw.box(d, look.col(4), fn(d) =>
-      kit.small(kit.title(d, 1, "Boatyard"), "Drag a card to where the work goes on, or choose it with Tab and move it with Shift and an arrow key."));
-    let d = draw.box(d, look.stretched(look.tiles(250, 24)), fn(d) => column(column(column(column(d, s, 0), s, 1), s, 2), s, 3));
-    draw.within(draw.open(d, draw.Role.status, look.colour(look.sized(look.plain(), 2), look.soft())), fn(d) => draw.show(d, s.said))
-  }))
+  draw.window(
+    d, fn(d, width, height) => draw.within(
+      draw.open(
+        d, draw.Role.main, look.pad_xy(look.col(24), if width < 600 { 16 } else { 28 }, 24)
+      ),
+      fn(d) => {
+        let d = draw.box(
+          d, look.col(4),
+          fn(d) => kit.small(
+            kit.title(d, 1, "Boatyard"),
+            "Drag a card to where the work goes on, or choose it with Tab and move it with Shift and an arrow key.",
+          ),
+        );
+        let d = draw.box(
+          d, look.stretched(look.tiles(250, 24)),
+          fn(d) => column(column(column(column(d, s, 0), s, 1), s, 2), s, 3)
+        );
+        draw.within(
+          draw.open(d, draw.Role.status, look.colour(look.sized(look.plain(), 2), look.soft())),
+          fn(d) => draw.show(d, s.said)
+        )
+      },
+    ),
+  )
 }
 
 export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
-export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) { dom.step(p, event, update, show) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
 export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
 
 proc main() {}
 
 // ----- Tests -----
 
-proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) { stage.act(s, a, update, show) }
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
 
-proc begun() -> stage.Stage(Model, Msg) { let none = ""; let s = stage.begin(start(none, none), show); Str.drop(none); s }
+proc begun() -> stage.Stage(Model, Msg) {
+  let none = "";
+  let s = stage.begin(start(none, none), show);
+  Str.drop(none);
+  s
+}
 
 proc test.a_card_is_dragged_before_another() -> Bool {
   let s = act(begun(), stage.drag(draw.Role.item, "Aurora 1 day Wash off the weed", 6));

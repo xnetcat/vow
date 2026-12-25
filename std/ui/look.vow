@@ -13,8 +13,8 @@ import "std/vec.vow";
 
 type look.Look {
   look(
-    flow: i64, pad: i64, size: i64, wide: i64, tall: i64, paint: i64, edge: i64, shape: i64, words: i64,
-    hover: i64, press: i64, rim: i64, moves: i64, area: i64
+    flow: i64, pad: i64, size: i64, wide: i64, tall: i64, paint: i64, edge: i64, shape: i64,
+    words: i64, hover: i64, press: i64, rim: i64, moves: i64, area: i64
   ),
 }
 
@@ -24,7 +24,9 @@ type look.Look {
 fn look.ones(n: i64) -> i64 { i64.shl(1, n) - 1 }
 
 // `x` brought into `lo..hi`.
-fn look.within(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if hi < x { hi } else { x } }
+fn look.within(x: i64, lo: i64, hi: i64) -> i64 {
+  if x < lo { lo } else if hi < x { hi } else { x }
+}
 
 // `w` with `x` in the `n` bits from `at` on. What does not fit is the largest number that does.
 fn look.put(w: i64, at: i64, n: i64, x: i64) -> i64 {
@@ -56,33 +58,35 @@ fn look.named(n: i64) -> i64 { i64.or(i64.shl(n, 24), i64.shl(100, 16)) }
 // `colour` where only `percent` of it covers what is below.
 fn look.thin(colour: i64, percent: i64) -> i64 {
   let p = look.within(percent, 1, 100);
-  if look.bits(colour, 0, 8) == 0 { look.put(colour, 16, 8, p) } else {
+  if look.bits(colour, 0, 8) == 0 {
+    look.put(colour, 16, 8, p)
+  } else {
     look.put(colour, 0, 8, look.within(i64.div(look.bits(colour, 0, 8) * p, 100), 1, 255))
   }
 }
 
 // The colours of a theme by what they are for.
-fn look.ground() -> i64 { look.named(1) }        // behind everything
-fn look.surface() -> i64 { look.named(2) }       // cards, fields, tables
-fn look.raised() -> i64 { look.named(3) }        // what lies above the page: menus, dialogs
-fn look.sunk() -> i64 { look.named(4) }          // tracks, wells, the row under the pointer
-fn look.ink() -> i64 { look.named(5) }           // text
-fn look.soft() -> i64 { look.named(6) }          // text of second rank
-fn look.faint() -> i64 { look.named(7) }         // marks and text that can be missed
-fn look.line() -> i64 { look.named(8) }          // between things
-fn look.rule() -> i64 { look.named(9) }          // the edge of what can be used: fields, boxes to tick
-fn look.accent() -> i64 { look.named(10) }       // chosen, in use, links
-fn look.on_accent() -> i64 { look.named(11) }    // text on the accent
-fn look.tint() -> i64 { look.named(12) }         // a pale accent behind text
+fn look.ground() -> i64 { look.named(1) } // behind everything
+fn look.surface() -> i64 { look.named(2) } // cards, fields, tables
+fn look.raised() -> i64 { look.named(3) } // what lies above the page: menus, dialogs
+fn look.sunk() -> i64 { look.named(4) } // tracks, wells, the row under the pointer
+fn look.ink() -> i64 { look.named(5) } // text
+fn look.soft() -> i64 { look.named(6) } // text of second rank
+fn look.faint() -> i64 { look.named(7) } // marks and text that can be missed
+fn look.line() -> i64 { look.named(8) } // between things
+fn look.rule() -> i64 { look.named(9) } // the edge of what can be used: fields, boxes to tick
+fn look.accent() -> i64 { look.named(10) } // chosen, in use, links
+fn look.on_accent() -> i64 { look.named(11) } // text on the accent
+fn look.tint() -> i64 { look.named(12) } // a pale accent behind text
 fn look.good() -> i64 { look.named(13) }
 fn look.good_tint() -> i64 { look.named(14) }
 fn look.warn() -> i64 { look.named(15) }
 fn look.warn_tint() -> i64 { look.named(16) }
 fn look.bad() -> i64 { look.named(17) }
 fn look.bad_tint() -> i64 { look.named(18) }
-fn look.on_bad() -> i64 { look.named(19) }       // text on `bad`
-fn look.shade() -> i64 { look.named(20) }        // over the page while a dialog is open
-fn look.on_ink() -> i64 { look.named(21) }       // text on a box filled with `ink`
+fn look.on_bad() -> i64 { look.named(19) } // text on `bad`
+fn look.shade() -> i64 { look.named(20) } // over the page while a dialog is open
+fn look.on_ink() -> i64 { look.named(21) } // text on a box filled with `ink`
 
 // The colour that the text has there, for pictures next to it.
 fn look.as_text() -> i64 { look.named(0) }
@@ -96,74 +100,145 @@ fn look.names() -> i64 { 21 }
 fn look.plain() -> look.Look { look.Look.look(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
 
 fn look.with_flow(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(w, b, c, e, f, g, h, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      w, b, c, e, f, g, h, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_pad(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, w, c, e, f, g, h, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, w, c, e, f, g, h, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_size(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, w, e, f, g, h, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, w, e, f, g, h, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_wide(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, w, f, g, h, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, w, f, g, h, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_tall(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, w, g, h, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, w, g, h, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_paint(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, w, h, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, w, h, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_edge(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, w, i, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, w, i, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_shape(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, w, j, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, w, j, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_words(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, i, w, k, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, i, w, k, m, n, o, p
+    ),
+  }
 }
 fn look.with_hover(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, i, j, w, m, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, i, j, w, m, n, o, p
+    ),
+  }
 }
 fn look.with_press(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, i, j, k, w, n, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, i, j, k, w, n, o, p
+    ),
+  }
 }
 fn look.with_rim(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, i, j, k, m, w, o, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, i, j, k, m, w, o, p
+    ),
+  }
 }
 fn look.with_moves(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, i, j, k, m, n, w, p) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, i, j, k, m, n, w, p
+    ),
+  }
 }
 fn look.with_area(l: look.Look, w: i64) -> look.Look {
-  match l { look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(a, b, c, e, f, g, h, i, j, k, m, n, o, w) }
+  match l {
+    look(a, b, c, e, f, g, h, i, j, k, m, n, o, p) => look.Look.look(
+      a, b, c, e, f, g, h, i, j, k, m, n, o, w
+    ),
+  }
 }
 
-fn look.flow_bits(l: look.Look, at: i64, n: i64, x: i64) -> look.Look { look.with_flow(l, look.put(l.flow, at, n, x)) }
-fn look.words_bits(l: look.Look, at: i64, n: i64, x: i64) -> look.Look { look.with_words(l, look.put(l.words, at, n, x)) }
+fn look.flow_bits(l: look.Look, at: i64, n: i64, x: i64) -> look.Look {
+  look.with_flow(l, look.put(l.flow, at, n, x))
+}
+fn look.words_bits(l: look.Look, at: i64, n: i64, x: i64) -> look.Look {
+  look.with_words(l, look.put(l.words, at, n, x))
+}
 
 // ----- Layout -----
 
 // One below the other, as wide as the box, with `gap` pixels between.
-fn look.col(gap: i64) -> look.Look { look.with_flow(look.plain(), i64.or(1, i64.shl(look.within(gap, 0, 4095), 24))) }
+fn look.col(gap: i64) -> look.Look {
+  look.with_flow(look.plain(), i64.or(1, i64.shl(look.within(gap, 0, 4095), 24)))
+}
 
 // Side by side, in the middle of the height of the highest.
-fn look.row(gap: i64) -> look.Look { look.with_flow(look.plain(), i64.or(18, i64.shl(look.within(gap, 0, 4095), 24))) }
+fn look.row(gap: i64) -> look.Look {
+  look.with_flow(look.plain(), i64.or(18, i64.shl(look.within(gap, 0, 4095), 24)))
+}
 
 // On top of each other, the last one in front. `look.place` says where each stands.
 fn look.stack() -> look.Look { look.with_flow(look.plain(), 3) }
 
 // In `columns` columns of the same width.
 fn look.grid(columns: i64, gap: i64) -> look.Look {
-  look.flow_bits(look.with_flow(look.plain(), i64.or(4, i64.shl(look.within(gap, 0, 4095), 24))), 48, 8, columns)
+  look.flow_bits(
+    look.with_flow(look.plain(), i64.or(4, i64.shl(look.within(gap, 0, 4095), 24))), 48, 8, columns
+  )
 }
 
 // In as many columns of the same width as there is room for, each at least `width` wide.
 fn look.tiles(width: i64, gap: i64) -> look.Look {
-  look.with_area(look.with_flow(look.plain(), i64.or(4, i64.shl(look.within(gap, 0, 4095), 24))), look.within(width, 1, 65535))
+  look.with_area(
+    look.with_flow(look.plain(), i64.or(4, i64.shl(look.within(gap, 0, 4095), 24))),
+    look.within(width, 1, 65535)
+  )
 }
 
 // The same with other gaps between the lines than between the columns.
-fn look.line_gap(l: look.Look, gap: i64) -> look.Look { look.flow_bits(look.flow_bits(l, 36, 12, gap), 22, 1, 1) }
+fn look.line_gap(l: look.Look, gap: i64) -> look.Look {
+  look.flow_bits(look.flow_bits(l, 36, 12, gap), 22, 1, 1)
+}
 
 // Across the direction of the children: at the start, in the middle, at the end, all as large as the box, or with their
 // first lines of text on one line.
@@ -205,12 +280,19 @@ fn look.fixed(l: look.Look) -> look.Look { look.flow_bits(l, 59, 1, 1) }
 
 // Seen only while the pointer is over the parent of the box or the focus is in it. With `slow` the pointer has to rest there
 // for half a second.
-fn look.reveal(l: look.Look, slow: Bool) -> look.Look { look.flow_bits(l, 60, 2, if slow { 3 } else { 1 }) }
+fn look.reveal(l: look.Look, slow: Bool) -> look.Look {
+  look.flow_bits(l, 60, 2, if slow { 3 } else { 1 })
+}
 
 // ----- Room around and sizes -----
 
 fn look.pad_each(l: look.Look, top: i64, right: i64, bottom: i64, left: i64) -> look.Look {
-  look.with_pad(l, look.put(look.put(look.put(look.put(0, 0, 16, top), 16, 16, right), 32, 16, bottom), 48, 16, left))
+  look.with_pad(
+    l,
+    look.put(
+      look.put(look.put(look.put(0, 0, 16, top), 16, 16, right), 32, 16, bottom), 48, 16, left
+    ),
+  )
 }
 fn look.pad(l: look.Look, n: i64) -> look.Look { look.pad_each(l, n, n, n, n) }
 fn look.pad_xy(l: look.Look, x: i64, y: i64) -> look.Look { look.pad_each(l, y, x, y, x) }
@@ -219,17 +301,31 @@ fn look.pad_xy(l: look.Look, x: i64, y: i64) -> look.Look { look.pad_each(l, y, 
 // the same of the window; as large as its content; hundredths of the width of a digit.
 fn look.px(n: i64) -> i64 { i64.or(268435456, look.within(n, 0, 268435455)) }
 fn look.share(percent: i64) -> i64 { i64.or(536870912, look.within(percent * 100, 0, 268435455)) }
-fn look.of_window(percent: i64) -> i64 { i64.or(805306368, look.within(percent * 100, 0, 268435455)) }
+fn look.of_window(percent: i64) -> i64 {
+  i64.or(805306368, look.within(percent * 100, 0, 268435455))
+}
 fn look.content() -> i64 { 1073741824 }
 fn look.digits_wide(n: i64) -> i64 { i64.or(1342177280, look.within(n * 100, 0, 268435455)) }
 
 // Width and height, given as lengths.
-fn look.wide(l: look.Look, length: i64) -> look.Look { look.with_size(l, look.put(l.size, 0, 32, length)) }
-fn look.tall(l: look.Look, length: i64) -> look.Look { look.with_size(l, look.put(l.size, 32, 32, length)) }
-fn look.at_least_wide(l: look.Look, length: i64) -> look.Look { look.with_wide(l, look.put(l.wide, 0, 32, length)) }
-fn look.at_most_wide(l: look.Look, length: i64) -> look.Look { look.with_wide(l, look.put(l.wide, 32, 32, length)) }
-fn look.at_least_tall(l: look.Look, length: i64) -> look.Look { look.with_tall(l, look.put(l.tall, 0, 32, length)) }
-fn look.at_most_tall(l: look.Look, length: i64) -> look.Look { look.with_tall(l, look.put(l.tall, 32, 32, length)) }
+fn look.wide(l: look.Look, length: i64) -> look.Look {
+  look.with_size(l, look.put(l.size, 0, 32, length))
+}
+fn look.tall(l: look.Look, length: i64) -> look.Look {
+  look.with_size(l, look.put(l.size, 32, 32, length))
+}
+fn look.at_least_wide(l: look.Look, length: i64) -> look.Look {
+  look.with_wide(l, look.put(l.wide, 0, 32, length))
+}
+fn look.at_most_wide(l: look.Look, length: i64) -> look.Look {
+  look.with_wide(l, look.put(l.wide, 32, 32, length))
+}
+fn look.at_least_tall(l: look.Look, length: i64) -> look.Look {
+  look.with_tall(l, look.put(l.tall, 0, 32, length))
+}
+fn look.at_most_tall(l: look.Look, length: i64) -> look.Look {
+  look.with_tall(l, look.put(l.tall, 32, 32, length))
+}
 
 // The same in pixels, and as large as the parent.
 fn look.width(l: look.Look, n: i64) -> look.Look { look.wide(l, look.px(n)) }
@@ -245,17 +341,31 @@ fn look.min_width(l: look.Look, n: i64) -> look.Look { look.at_least_wide(l, loo
 // moved by `x` and `y` pixels, which may be negative.
 fn look.place(l: look.Look, across: i64, down: i64, x: i64, y: i64) -> look.Look {
   let w = look.put(look.put(look.put(l.area, 60, 2, across), 62, 2, down), 58, 1, 1);
-  look.with_area(l, look.put(look.put(w, 16, 16, look.within(x, -32767, 32767) + 32768), 32, 16, look.within(y, -32767, 32767) + 32768))
+  look.with_area(
+    l,
+    look.put(
+      look.put(w, 16, 16, look.within(x, -32767, 32767) + 32768), 32, 16,
+      look.within(y, -32767, 32767) + 32768
+    ),
+  )
 }
 
 // ----- Colours, borders and corners -----
 
-fn look.fill(l: look.Look, colour: i64) -> look.Look { look.with_paint(l, look.put(l.paint, 0, 32, colour)) }
-fn look.colour(l: look.Look, colour: i64) -> look.Look { look.with_paint(l, look.put(l.paint, 32, 32, colour)) }
+fn look.fill(l: look.Look, colour: i64) -> look.Look {
+  look.with_paint(l, look.put(l.paint, 0, 32, colour))
+}
+fn look.colour(l: look.Look, colour: i64) -> look.Look {
+  look.with_paint(l, look.put(l.paint, 32, 32, colour))
+}
 
 // A border of so many pixels on each side. It takes room, as padding does.
-fn look.edges(l: look.Look, colour: i64, top: i64, right: i64, bottom: i64, left: i64) -> look.Look {
-  let w = look.put(look.put(look.put(look.put(0, 32, 4, top), 36, 4, right), 40, 4, bottom), 44, 4, left);
+fn look.edges(
+  l: look.Look, colour: i64, top: i64, right: i64, bottom: i64, left: i64
+) -> look.Look {
+  let w = look.put(
+    look.put(look.put(look.put(0, 32, 4, top), 36, 4, right), 40, 4, bottom), 44, 4, left
+  );
   look.with_edge(l, look.put(w, 0, 32, colour))
 }
 fn look.border(l: look.Look, colour: i64) -> look.Look { look.edges(l, colour, 1, 1, 1, 1) }
@@ -263,15 +373,21 @@ fn look.dashed(l: look.Look) -> look.Look { look.with_edge(l, look.put(l.edge, 4
 
 // The corners: steps of the theme from 1 (small) to 4 (large), 15 for a half circle at the ends.
 fn look.corners(l: look.Look, a: i64, b: i64, c: i64, d: i64) -> look.Look {
-  look.with_shape(l, look.put(look.put(look.put(look.put(l.shape, 0, 4, a), 4, 4, b), 8, 4, c), 12, 4, d))
+  look.with_shape(
+    l, look.put(look.put(look.put(look.put(l.shape, 0, 4, a), 4, 4, b), 8, 4, c), 12, 4, d)
+  )
 }
 fn look.round(l: look.Look, step: i64) -> look.Look { look.corners(l, step, step, step, step) }
 
 // How far the box lies above the page, from 1 to 3: the shadow that it throws.
-fn look.lifted(l: look.Look, step: i64) -> look.Look { look.with_shape(l, look.put(l.shape, 16, 4, step)) }
+fn look.lifted(l: look.Look, step: i64) -> look.Look {
+  look.with_shape(l, look.put(l.shape, 16, 4, step))
+}
 
 // The whole box lets what is behind it through; `percent` of it is left.
-fn look.faded(l: look.Look, percent: i64) -> look.Look { look.with_shape(l, look.put(l.shape, 20, 8, look.within(percent, 0, 100) + 1)) }
+fn look.faded(l: look.Look, percent: i64) -> look.Look {
+  look.with_shape(l, look.put(l.shape, 20, 8, look.within(percent, 0, 100) + 1))
+}
 
 // ----- Text -----
 //
@@ -305,7 +421,9 @@ fn look.struck(l: look.Look) -> look.Look { look.words_bits(l, 26, 1, 1) }
 fn look.slanted(l: look.Look) -> look.Look { look.words_bits(l, 27, 1, 1) }
 
 // More room between letters, in thousandths of the size of the type; negative for less.
-fn look.tracked(l: look.Look, n: i64) -> look.Look { look.words_bits(l, 32, 8, look.within(n, -127, 127) + 128) }
+fn look.tracked(l: look.Look, n: i64) -> look.Look {
+  look.words_bits(l, 32, 8, look.within(n, -127, 127) + 128)
+}
 
 // The space between lines in percent of the size, in place of the theme's.
 fn look.leaded(l: look.Look, percent: i64) -> look.Look { look.words_bits(l, 40, 10, percent) }
@@ -314,18 +432,28 @@ fn look.leaded(l: look.Look, percent: i64) -> look.Look { look.words_bits(l, 40,
 
 // Colours of the box and of its text while the pointer is over it, and while it is pressed; 0 leaves one as it is. On a
 // screen without a pointer there is no hovering.
-fn look.hovered(l: look.Look, fill: i64, text: i64) -> look.Look { look.with_hover(l, look.put(look.put(0, 0, 32, fill), 32, 32, text)) }
-fn look.pressed(l: look.Look, fill: i64, text: i64) -> look.Look { look.with_press(l, look.put(look.put(0, 0, 32, fill), 32, 32, text)) }
+fn look.hovered(l: look.Look, fill: i64, text: i64) -> look.Look {
+  look.with_hover(l, look.put(look.put(0, 0, 32, fill), 32, 32, text))
+}
+fn look.pressed(l: look.Look, fill: i64, text: i64) -> look.Look {
+  look.with_press(l, look.put(look.put(0, 0, 32, fill), 32, 32, text))
+}
 
 // The colour of the border while the pointer is over the box, and while the focus is in it.
-fn look.edge_when(l: look.Look, hovered: i64, focused: i64) -> look.Look { look.with_rim(l, look.put(look.put(0, 0, 32, hovered), 32, 32, focused)) }
+fn look.edge_when(l: look.Look, hovered: i64, focused: i64) -> look.Look {
+  look.with_rim(l, look.put(look.put(0, 0, 32, hovered), 32, 32, focused))
+}
 
 // What does not jump to a new value but goes there: 1 colours, 2 opacity, 4 place, size and scale, added up. `how` is a motion of
 // `std/ui/motion.vow` as one number (`motion.packed`).
-fn look.eased(l: look.Look, what: i64, how: i64) -> look.Look { look.with_moves(l, look.put(look.put(l.moves, 0, 34, how), 60, 3, what)) }
+fn look.eased(l: look.Look, what: i64, how: i64) -> look.Look {
+  look.with_moves(l, look.put(look.put(l.moves, 0, 34, how), 60, 3, what))
+}
 
 // How the box appears when it is new: 1 it fades in, 2 it rises, 3 it grows from the side of the box that it is next to, 4 it fades in after half a second.
-fn look.arriving(l: look.Look, kind: i64) -> look.Look { look.with_moves(l, look.put(l.moves, 36, 3, kind)) }
+fn look.arriving(l: look.Look, kind: i64) -> look.Look {
+  look.with_moves(l, look.put(l.moves, 36, 3, kind))
+}
 
 // ----- Themes -----
 
@@ -334,21 +462,28 @@ fn look.arriving(l: look.Look, kind: i64) -> look.Look { look.with_moves(l, look
 // weight, 0 for that of the text around. `corners`: pixels for the steps 1 to 4. `space`: how much of every gap and padding there is, in percent. The typefaces are lists of names, separated by commas, the first one that is there counts.
 type look.Theme : Own {
   theme(
-    colours: vec.Vec(i64), steps: vec.Vec(i64), corners: vec.Vec(i64), space: i64, text: Str, display: Str, code: Str
+    colours: vec.Vec(i64), steps: vec.Vec(i64), corners: vec.Vec(i64), space: i64, text: Str,
+    display: Str, code: Str
   ),
 }
 
-fn look.colour_or(ref v: vec.Vec(i64), i: i64, other: i64) -> i64 { if 0 <= i && i < vec.len(v) { v[i] } else { other } }
+fn look.colour_or(ref v: vec.Vec(i64), i: i64, other: i64) -> i64 {
+  if 0 <= i && i < vec.len(v) { v[i] } else { other }
+}
 
 // The colour `c` of a look as RRGGBBAA in the theme, or 0 for none and for `look.as_text`, which only the screen knows.
 fn look.resolve(ref t: look.Theme, dark: Bool, c: i64) -> i64 {
   if look.bits(c, 0, 8) == 0 {
     let n = look.bits(c, 24, 8);
-    if n == 0 { 0 } else {
+    if n == 0 {
+      0
+    } else {
       let i = if dark { n - 1 + look.names() } else { n - 1 };
       look.thin(look.colour_or(t.colours, i, 255), look.bits(c, 16, 8))
     }
-  } else { c }
+  } else {
+    c
+  }
 }
 
 fn look.free_theme(t: look.Theme) -> Unit {
@@ -360,37 +495,65 @@ fn look.free_theme(t: look.Theme) -> Unit {
       Str.drop(text);
       Str.drop(display);
       Str.drop(code)
-    }
+    },
   }
 }
 
-fn look.list(v: vec.Vec(i64), ref s: Str, i: i64, x: i64) -> vec.Vec(i64) where 0 <= i decreases Str.len(s) - i {
+fn look.list(v: vec.Vec(i64), ref s: Str, i: i64, x: i64) -> vec.Vec(i64)
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let b = Str.byte(s, i);
     let digit = if 48 <= b && b <= 57 { b - 48 } else if 97 <= b && b <= 102 { b - 87 } else { -1 };
-    if digit < 0 { look.list(vec.push(v, x), s, i + 1, 0) } else { look.list(v, s, i + 1, x * 16 + digit) }
-  } else { vec.push(v, x) }
+    if digit < 0 {
+      look.list(vec.push(v, x), s, i + 1, 0)
+    } else {
+      look.list(v, s, i + 1, x * 16 + digit)
+    }
+  } else {
+    vec.push(v, x)
+  }
 }
 
 // Colours written as `rrggbbaa` with one space between.
-fn look.colours(s: Str) -> vec.Vec(i64) { let v = look.list(vec.new(), s, 0, 0); Str.drop(s); v }
+fn look.colours(s: Str) -> vec.Vec(i64) {
+  let v = look.list(vec.new(), s, 0, 0);
+  Str.drop(s);
+  v
+}
 
 // A step of type: size and line height in quarters of a pixel, and the weight.
 fn look.step(size: i64, line: i64, weight: i64) -> i64 { size + 256 * line + 65536 * weight }
 
 // The theme that is there when none is given: cool paper with aubergine ink and a deep teal, and the same in the dark.
 fn look.paper() -> look.Theme {
-  let steps = vec.push(vec.push(vec.push(vec.push(vec.new(i64), look.step(48, 64, 0)), look.step(52, 72, 0)), look.step(60, 88, 0)), look.step(68, 100, 0));
-  let steps = vec.push(vec.push(vec.push(vec.push(steps, look.step(84, 112, 620)), look.step(108, 136, 640)), look.step(140, 168, 660)), look.step(192, 216, 680));
+  let steps = vec.push(
+    vec.push(
+      vec.push(vec.push(vec.new(i64), look.step(48, 64, 0)), look.step(52, 72, 0)),
+      look.step(60, 88, 0)
+    ),
+    look.step(68, 100, 0)
+  );
+  let steps = vec.push(
+    vec.push(
+      vec.push(vec.push(steps, look.step(84, 112, 620)), look.step(108, 136, 640)),
+      look.step(140, 168, 660)
+    ),
+    look.step(192, 216, 680)
+  );
   let corners = vec.push(vec.push(vec.push(vec.push(vec.new(i64), 4), 7), 11), 18);
   look.Theme.theme(
-    look.colours("eaf0eeff f9fbfaff ffffffff dde6e3ff 221338ff 564a68ff 84798fff c8d3d0ff 7b8a89ff 0b6e69ff ffffffff d2e6e2ff 3a6b16ff dfebcfff 855400ff f6e6c2ff b0286eff f7dce9ff ffffffff 2213386e f9fbfaff 150b2bff 1e1338ff 2a1d49ff 0e0620ff ece8f7ff b9afcdff 8d82a5ff 372a5cff 8a7daeff 5fd6c4ff 0c1d2bff 1c3b4dff 9bd47cff 24381fff eebc5fff 41310fff ff90c2ff 4b1b3aff 2a0718ff 06020faa 221338ff"),
-    steps, corners, 100, "system-ui, sans-serif", "system-ui, sans-serif", "ui-monospace, Menlo, Consolas, monospace"
+    look.colours(
+      "eaf0eeff f9fbfaff ffffffff dde6e3ff 221338ff 564a68ff 84798fff c8d3d0ff 7b8a89ff 0b6e69ff ffffffff d2e6e2ff 3a6b16ff dfebcfff 855400ff f6e6c2ff b0286eff f7dce9ff ffffffff 2213386e f9fbfaff 150b2bff 1e1338ff 2a1d49ff 0e0620ff ece8f7ff b9afcdff 8d82a5ff 372a5cff 8a7daeff 5fd6c4ff 0c1d2bff 1c3b4dff 9bd47cff 24381fff eebc5fff 41310fff ff90c2ff 4b1b3aff 2a0718ff 06020faa 221338ff",
+    ),
+    steps, corners, 100, "system-ui, sans-serif", "system-ui, sans-serif",
+    "ui-monospace, Menlo, Consolas, monospace"
   )
 }
 
 // The same theme with other colours for what is chosen and in use: `accent`, the text on it and the pale one behind text, for daylight and then for the dark.
-fn look.accented(t: look.Theme, light: i64, on_light: i64, light_tint: i64, dark: i64, on_dark: i64, dark_tint: i64) -> look.Theme {
+fn look.accented(
+  t: look.Theme, light: i64, on_light: i64, light_tint: i64, dark: i64, on_dark: i64, dark_tint: i64
+) -> look.Theme {
   match t {
     theme(colours, steps, corners, space, text, display, code) => {
       let n = look.names();
@@ -402,12 +565,18 @@ fn look.accented(t: look.Theme, light: i64, on_light: i64, light_tint: i64, dark
         let v = if n + 10 < vec.len(v) { vec.set(v, n + 10, on_dark) } else { v };
         let v = if n + 11 < vec.len(v) { vec.set(v, n + 11, dark_tint) } else { v };
         look.Theme.theme(v, steps, corners, space, text, display, code)
-      } else { look.Theme.theme(colours, steps, corners, space, text, display, code) }
-    }
+      } else {
+        look.Theme.theme(colours, steps, corners, space, text, display, code)
+      }
+    },
   }
 }
 
 // The same theme with `percent` of the room around and between things: less for much data, more for calm.
 fn look.spaced(t: look.Theme, percent: i64) -> look.Theme {
-  match t { theme(colours, steps, corners, space, text, display, code) => look.Theme.theme(colours, steps, corners, look.within(percent, 25, 400), text, display, code) }
+  match t {
+    theme(colours, steps, corners, space, text, display, code) => look.Theme.theme(
+      colours, steps, corners, look.within(percent, 25, 400), text, display, code
+    ),
+  }
 }

@@ -34,43 +34,93 @@ type kit.Day { day(date: calendar.Date, ghost good: calendar.is_date(date)) }
 
 fn kit.title(ghost M: Type, d: draw.Draw(M), level: i64, s: Str) -> draw.Draw(M) {
   let step = if level <= 1 { 7 } else if level == 2 { 5 } else { 4 };
-  let d = draw.within(draw.has(draw.open(d, draw.Role.heading, look.display(look.sized(look.plain(), step))), draw.Has.level, level), fn(d) => draw.show(d, s));
+  let d = draw.within(
+    draw.has(
+      draw.open(d, draw.Role.heading, look.display(look.sized(look.plain(), step))), draw.Has.level,
+      level
+    ),
+    fn(d) => draw.show(d, s)
+  );
   Str.drop(s);
   d
 }
 
 fn kit.prose(ghost M: Type, d: draw.Draw(M), s: Str) -> draw.Draw(M) {
-  let d = draw.says(d, draw.Role.paragraph, look.at_most_wide(look.plain(), look.digits_wide(68)), s);
+  let d = draw.says(
+    d, draw.Role.paragraph, look.at_most_wide(look.plain(), look.digits_wide(68)), s
+  );
   Str.drop(s);
   d
 }
 
 // Text of second rank, a little smaller.
-fn kit.small(ghost M: Type, d: draw.Draw(M), s: Str) -> draw.Draw(M) { draw.words(d, look.colour(look.sized(look.plain(), 2), look.soft()), s) }
+fn kit.small(ghost M: Type, d: draw.Draw(M), s: Str) -> draw.Draw(M) {
+  draw.words(d, look.colour(look.sized(look.plain(), 2), look.soft()), s)
+}
 
 // ----- Pictures of 16 by 16 -----
 
-type kit.Icon { cross, check, dash, down, right, left, up, plus, search, dots, day, moon, bars, calendar, arrow_down, arrow_up }
+type kit.Icon {
+  cross,
+  check,
+  dash,
+  down,
+  right,
+  left,
+  up,
+  plus,
+  search,
+  dots,
+  day,
+  moon,
+  bars,
+  calendar,
+  arrow_down,
+  arrow_up,
+}
 
 fn kit.icon_path(x: kit.Icon) -> Str {
   match x {
-    cross => "M4 4 L12 12 M12 4 L4 12", check => "M3.5 8.5 L6.5 11.5 L12.5 4.5", dash => "M4 8 L12 8",
-    down => "M4 6 L8 10 L12 6", right => "M6 4 L10 8 L6 12", left => "M10 4 L6 8 L10 12", up => "M4 10 L8 6 L12 10",
-    plus => "M8 3.5 L8 12.5 M3.5 8 L12.5 8", search => "M11 7 C11 9.2 9.2 11 7 11 C4.8 11 3 9.2 3 7 C3 4.8 4.8 3 7 3 C9.2 3 11 4.8 11 7 M10 10 L13.5 13.5",
+    cross => "M4 4 L12 12 M12 4 L4 12",
+    check => "M3.5 8.5 L6.5 11.5 L12.5 4.5",
+    dash => "M4 8 L12 8",
+    down => "M4 6 L8 10 L12 6",
+    right => "M6 4 L10 8 L6 12",
+    left => "M10 4 L6 8 L10 12",
+    up => "M4 10 L8 6 L12 10",
+    plus => "M8 3.5 L8 12.5 M3.5 8 L12.5 8",
+    search => "M11 7 C11 9.2 9.2 11 7 11 C4.8 11 3 9.2 3 7 C3 4.8 4.8 3 7 3 C9.2 3 11 4.8 11 7 M10 10 L13.5 13.5",
     dots => "M3.5 8 L3.6 8 M8 8 L8.1 8 M12.5 8 L12.6 8",
     day => "M10.5 8 C10.5 9.4 9.4 10.5 8 10.5 C6.6 10.5 5.5 9.4 5.5 8 C5.5 6.6 6.6 5.5 8 5.5 C9.4 5.5 10.5 6.6 10.5 8 M8 1.5 L8 3 M8 13 L8 14.5 M1.5 8 L3 8 M13 8 L14.5 8 M3.4 3.4 L4.5 4.5 M11.5 11.5 L12.6 12.6 M3.4 12.6 L4.5 11.5 M11.5 4.5 L12.6 3.4",
     moon => "M13 9.5 C12.3 9.8 11.6 10 10.8 10 C8.1 10 6 7.9 6 5.2 C6 4.4 6.2 3.7 6.5 3 C4.5 3.8 3 5.7 3 8 C3 10.8 5.2 13 8 13 C10.3 13 12.2 11.5 13 9.5 Z",
-    bars => "M3 4.5 L13 4.5 M3 8 L13 8 M3 11.5 L13 11.5", calendar => "M3 4 L13 4 L13 13 L3 13 Z M3 7 L13 7 M5.5 2.5 L5.5 4 M10.5 2.5 L10.5 4",
-    arrow_down => "M8 3 L8 13 M4.5 9.5 L8 13 L11.5 9.5", arrow_up => "M8 13 L8 3 M4.5 6.5 L8 3 L11.5 6.5",
+    bars => "M3 4.5 L13 4.5 M3 8 L13 8 M3 11.5 L13 11.5",
+    calendar => "M3 4 L13 4 L13 13 L3 13 Z M3 7 L13 7 M5.5 2.5 L5.5 4 M10.5 2.5 L10.5 4",
+    arrow_down => "M8 3 L8 13 M4.5 9.5 L8 13 L11.5 9.5",
+    arrow_up => "M8 13 L8 3 M4.5 6.5 L8 3 L11.5 6.5",
   }
 }
 
 // In the colour of the text around it. It says nothing to a reader of the screen: what it stands for is said with words next to it or as the name of the button.
 fn kit.icon(ghost M: Type, d: draw.Draw(M), x: kit.Icon) -> draw.Draw(M) {
-  let wide = match x { dots => 2, check => 2, _ => 1 };
-  let t = draw.is(draw.open(d, draw.Role.drawing, look.rigid(look.square(look.plain(), 16))), draw.Is.silent, true);
-  draw.within(draw.has(draw.has(t, draw.Has.columns, 16), draw.Has.rows, 16), fn(d) =>
-    draw.done(draw.along(draw.open(d, draw.Role.path, look.edges(look.plain(), look.as_text(), wide, wide, wide, wide)), kit.icon_path(x))))
+  let wide = match x {
+    dots => 2,
+    check => 2,
+    _ => 1,
+  };
+  let t = draw.is(
+    draw.open(d, draw.Role.drawing, look.rigid(look.square(look.plain(), 16))), draw.Is.silent, true
+  );
+  draw.within(
+    draw.has(draw.has(t, draw.Has.columns, 16), draw.Has.rows, 16),
+    fn(d) => draw.done(
+      draw.along(
+        draw.open(
+          d, draw.Role.path, look.edges(look.plain(), look.as_text(), wide, wide, wide, wide)
+        ),
+        kit.icon_path(x)
+      ),
+    ),
+  )
 }
 
 // ----- Buttons and links -----
@@ -79,29 +129,51 @@ fn kit.icon(ghost M: Type, d: draw.Draw(M), x: kit.Icon) -> draw.Draw(M) {
 type kit.Kind { main, plain, quiet, danger }
 
 fn kit.button_look(kind: kit.Kind, off: Bool) -> look.Look {
-  let l = look.eased(look.fixed(look.weight(look.centred(look.row(8)), 560)), 1, motion.packed(motion.quick()));
-  let l = look.pointer(look.unbroken(look.round(look.pad_xy(l, 14, 7), 2)), if off { 7 } else { 1 });
+  let l = look.eased(
+    look.fixed(look.weight(look.centred(look.row(8)), 560)), 1, motion.packed(motion.quick())
+  );
+  let l = look.pointer(
+    look.unbroken(look.round(look.pad_xy(l, 14, 7), 2)), if off { 7 } else { 1 }
+  );
   let l = match kind {
-    main => look.hovered(look.border(look.colour(look.fill(l, look.accent()), look.on_accent()), look.accent()), look.ink(), look.on_ink()),
-    plain => look.edge_when(look.pressed(look.border(look.fill(l, look.surface()), look.line()), look.sunk(), 0), look.ink(), 0),
-    quiet => look.pressed(look.hovered(look.border(l, look.thin(look.ground(), 0)), look.sunk(), 0), look.line(), 0),
-    danger => look.hovered(look.border(look.colour(look.fill(l, look.bad()), look.on_bad()), look.bad()), look.ink(), look.on_ink()),
+    main => look.hovered(
+      look.border(look.colour(look.fill(l, look.accent()), look.on_accent()), look.accent()),
+      look.ink(), look.on_ink()
+    ),
+    plain => look.edge_when(
+      look.pressed(look.border(look.fill(l, look.surface()), look.line()), look.sunk(), 0),
+      look.ink(), 0
+    ),
+    quiet => look.pressed(
+      look.hovered(look.border(l, look.thin(look.ground(), 0)), look.sunk(), 0), look.line(), 0
+    ),
+    danger => look.hovered(
+      look.border(look.colour(look.fill(l, look.bad()), look.on_bad()), look.bad()), look.ink(),
+      look.on_ink()
+    ),
   };
   if off { look.faded(look.hovered(look.edge_when(l, 0, 0), 0, 0), 45) } else { l }
 }
 
 // A button to which more can be added before `draw.within` draws what is in it.
-fn kit.button_tag(ghost M: Type, d: draw.Draw(M), kind: kit.Kind) -> draw.Tag(M) { draw.open(d, draw.Role.button, kit.button_look(kind, false)) }
+fn kit.button_tag(ghost M: Type, d: draw.Draw(M), kind: kit.Kind) -> draw.Tag(M) {
+  draw.open(d, draw.Role.button, kit.button_look(kind, false))
+}
 
 fn kit.button(ghost M: Type, d: draw.Draw(M), kind: kit.Kind, label: Str, m: M) -> draw.Draw(M) {
-  let d = draw.within(draw.on(kit.button_tag(d, kind), draw.On.press, m), fn(d) => draw.show(d, label));
+  let d = draw.within(
+    draw.on(kit.button_tag(d, kind), draw.On.press, m), fn(d) => draw.show(d, label)
+  );
   Str.drop(label);
   d
 }
 
 // One that cannot be pressed now. What is missing is better said next to it.
 fn kit.button_off(ghost M: Type, d: draw.Draw(M), kind: kit.Kind, label: Str) -> draw.Draw(M) {
-  let d = draw.within(draw.is(draw.open(d, draw.Role.button, kit.button_look(kind, true)), draw.Is.off, true), fn(d) => draw.show(d, label));
+  let d = draw.within(
+    draw.is(draw.open(d, draw.Role.button, kit.button_look(kind, true)), draw.Is.off, true),
+    fn(d) => draw.show(d, label)
+  );
   Str.drop(label);
   d
 }
@@ -109,7 +181,9 @@ fn kit.button_off(ghost M: Type, d: draw.Draw(M), kind: kit.Kind, label: Str) ->
 // A link in a text or by itself. In a page `ui.goes` and `html.is_safe_url` say what an address may be.
 fn kit.link(ghost M: Type, d: draw.Draw(M), label: Str, address: Str) -> draw.Draw(M) {
   let l = look.underlined(look.hovered(look.colour(look.plain(), look.accent()), 0, look.ink()));
-  let d = draw.within(draw.leads(draw.open(d, draw.Role.link, l), address), fn(d) => draw.show(d, label));
+  let d = draw.within(
+    draw.leads(draw.open(d, draw.Role.link, l), address), fn(d) => draw.show(d, label)
+  );
   Str.drop(label);
   d
 }
@@ -117,18 +191,31 @@ fn kit.link(ghost M: Type, d: draw.Draw(M), label: Str, address: Str) -> draw.Dr
 // ----- Words that appear next to something -----
 
 fn kit.tip_layer(ghost M: Type, d: draw.Draw(M), id: Str, s: Str) -> draw.Draw(M) {
-  let l = look.arriving(look.pad_xy(look.round(look.sized(look.colour(look.fill(look.plain(), look.ink()), look.on_ink()), 2), 1), 8, 4), 4);
-  let t = draw.beside(draw.id(draw.open(d, draw.Role.tip, look.max_width(l, 280)), id), draw.Side.above, 1, 6);
+  let l = look.arriving(
+    look.pad_xy(
+      look.round(look.sized(look.colour(look.fill(look.plain(), look.ink()), look.on_ink()), 2), 1),
+      8, 4
+    ),
+    4
+  );
+  let t = draw.beside(
+    draw.id(draw.open(d, draw.Role.tip, look.max_width(l, 280)), id), draw.Side.above, 1, 6
+  );
   let d = draw.within(t, fn(d) => draw.show(d, s));
   Str.drop(s);
   d
 }
 
 // Shows `s` above what `inside` draws while the pointer or the focus is there. What is in it says `draw.about_by(t, id)`, unless `s` is its name.
-fn kit.tipped(ghost M: Type, d: draw.Draw(M), id: Str, s: Str, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn kit.tipped(
+  ghost M: Type, d: draw.Draw(M), id: Str, s: Str, inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let d = draw.local(d, id, 0, fn(d, seen) => {
     let keep = fn(t: draw.Tag(M), e: draw.On, n: i64) => draw.on_do(t, e, draw.Do.keep(seen, n));
-    let t = keep(keep(draw.open(d, draw.Role.none, look.rigid(look.row(0))), draw.On.enter, 1), draw.On.leave, 0);
+    let t = keep(
+      keep(draw.open(d, draw.Role.none, look.rigid(look.row(0))), draw.On.enter, 1), draw.On.leave,
+      0
+    );
     let t = keep(keep(t, draw.On.focus, 1), draw.On.blur, 0);
     let t = if seen.value == 1 { draw.key_do(t, "Escape", draw.Do.keep(seen, 0)) } else { t };
     draw.within(t, fn(d) => {
@@ -142,7 +229,9 @@ fn kit.tipped(ghost M: Type, d: draw.Draw(M), id: Str, s: Str, inside: (d: draw.
 }
 
 // A button that is only a picture. `name` is its name, and appears next to it.
-fn kit.icon_button(ghost M: Type, d: draw.Draw(M), id: Str, x: kit.Icon, name: Str, m: M) -> draw.Draw(M) {
+fn kit.icon_button(
+  ghost M: Type, d: draw.Draw(M), id: Str, x: kit.Icon, name: Str, m: M
+) -> draw.Draw(M) {
   let label = Str.clone(name);
   let d = kit.tipped(d, id, name, fn(d) => {
     let t = draw.open(d, draw.Role.button, look.pad(kit.button_look(kit.Kind.quiet, false), 9));
@@ -155,24 +244,52 @@ fn kit.icon_button(ghost M: Type, d: draw.Draw(M), id: Str, x: kit.Icon, name: S
 // ----- What a field says about itself -----
 
 // `id` names the control on the page, `label` says what it is for. `flags`: 1 wrong, 2 needed, 4 off, 8 the label is only for a reader of the screen.
-type kit.Field : Own { field(id: Str, label: Str, note: Str, hint: Str, fills: Str, flags: i64, typed: draw.Typed) }
+type kit.Field : Own {
+  field(id: Str, label: Str, note: Str, hint: Str, fills: Str, flags: i64, typed: draw.Typed),
+}
 
-fn kit.asks(id: Str, label: Str) -> kit.Field { kit.Field.field(id, label, "", "", "", 0, draw.Typed.line) }
+fn kit.asks(id: Str, label: Str) -> kit.Field {
+  kit.Field.field(id, label, "", "", "", 0, draw.Typed.line)
+}
 
 fn kit.free_field(f: kit.Field) -> Unit {
-  match f { field(id, label, note, hint, fills, flags, typed) => { Str.drop(id); Str.drop(label); Str.drop(note); Str.drop(hint); Str.drop(fills) } }
+  match f {
+    field(id, label, note, hint, fills, flags, typed) => {
+      Str.drop(id);
+      Str.drop(label);
+      Str.drop(note);
+      Str.drop(hint);
+      Str.drop(fills)
+    },
+  }
 }
 
 fn kit.with_note(f: kit.Field, s: Str, flag: i64) -> kit.Field {
-  match f { field(id, label, note, hint, fills, flags, typed) => { Str.drop(note); kit.Field.field(id, label, s, hint, fills, i64.or(flags, flag), typed) } }
+  match f {
+    field(id, label, note, hint, fills, flags, typed) => {
+      Str.drop(note);
+      kit.Field.field(id, label, s, hint, fills, i64.or(flags, flag), typed)
+    },
+  }
 }
 fn kit.with_flag(f: kit.Field, flag: i64) -> kit.Field {
-  match f { field(id, label, note, hint, fills, flags, typed) => kit.Field.field(id, label, note, hint, fills, i64.or(flags, flag), typed) }
+  match f {
+    field(id, label, note, hint, fills, flags, typed) => kit.Field.field(
+      id, label, note, hint, fills, i64.or(flags, flag), typed
+    ),
+  }
 }
 
 // Under the field: what helps to fill it in, or what is wrong with it. "" is nothing, so `kit.wrong(f, "")` leaves the field as it is.
 fn kit.help(f: kit.Field, s: Str) -> kit.Field { kit.with_note(f, s, 0) }
-fn kit.wrong(f: kit.Field, s: Str) -> kit.Field { if Str.len(s) == 0 { Str.drop(s); f } else { kit.with_note(f, s, 1) } }
+fn kit.wrong(f: kit.Field, s: Str) -> kit.Field {
+  if Str.len(s) == 0 {
+    Str.drop(s);
+    f
+  } else {
+    kit.with_note(f, s, 1)
+  }
+}
 
 fn kit.needed(f: kit.Field) -> kit.Field { kit.with_flag(f, 2) }
 fn kit.off(f: kit.Field, yes: Bool) -> kit.Field { if yes { kit.with_flag(f, 4) } else { f } }
@@ -180,33 +297,69 @@ fn kit.unlabelled(f: kit.Field) -> kit.Field { kit.with_flag(f, 8) }
 
 // What is shown while the field is empty; what kind of text it is; and what a browser may fill in.
 fn kit.hint(f: kit.Field, s: Str) -> kit.Field {
-  match f { field(id, label, note, hint, fills, flags, typed) => { Str.drop(hint); kit.Field.field(id, label, note, s, fills, flags, typed) } }
+  match f {
+    field(id, label, note, hint, fills, flags, typed) => {
+      Str.drop(hint);
+      kit.Field.field(id, label, note, s, fills, flags, typed)
+    },
+  }
 }
 fn kit.typed(f: kit.Field, x: draw.Typed) -> kit.Field {
-  match f { field(id, label, note, hint, fills, flags, typed) => kit.Field.field(id, label, note, hint, fills, flags, x) }
+  match f {
+    field(id, label, note, hint, fills, flags, typed) => kit.Field.field(
+      id, label, note, hint, fills, flags, x
+    ),
+  }
 }
 fn kit.fills(f: kit.Field, s: Str) -> kit.Field {
-  match f { field(id, label, note, hint, fills, flags, typed) => { Str.drop(fills); kit.Field.field(id, label, note, hint, s, flags, typed) } }
+  match f {
+    field(id, label, note, hint, fills, flags, typed) => {
+      Str.drop(fills);
+      kit.Field.field(id, label, note, hint, s, flags, typed)
+    },
+  }
 }
 
 fn kit.flag(ref f: kit.Field, n: i64) -> Bool { i64.and(f.flags, n) != 0 }
-fn kit.part_id(ref id: Str, part: Str) -> Str { let s = Str.concat(Str.clone(id), part); Str.drop(part); s }
+fn kit.part_id(ref id: Str, part: Str) -> Str {
+  let s = Str.concat(Str.clone(id), part);
+  Str.drop(part);
+  s
+}
 
 // The name, the control, and the note below it. `end` is shown at the end of the line of the name.
-fn kit.framed(ghost M: Type, d: draw.Draw(M), ref f: kit.Field, end: Str, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn kit.framed(
+  ghost M: Type, d: draw.Draw(M), ref f: kit.Field, end: Str,
+  inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let d = draw.box(d, look.col(4), fn(d) => {
-    let d = if kit.flag(f, 8) { d } else {
+    let d = if kit.flag(f, 8) {
+      d
+    } else {
       draw.box(d, look.apart(look.row(8)), fn(d) => {
         let l = look.weight(look.sized(look.colour(look.plain(), look.soft()), 2), 560);
-        let t = draw.controls(draw.id(draw.open(d, draw.Role.caption, l), kit.part_id(f.id, "-l")), Str.clone(f.id));
+        let t = draw.controls(
+          draw.id(draw.open(d, draw.Role.caption, l), kit.part_id(f.id, "-l")), Str.clone(f.id)
+        );
         let d = draw.within(t, fn(d) => draw.show(d, f.label));
-        if Str.len(end) == 0 { d } else { draw.words(d, look.figures(look.sized(look.plain(), 2)), Str.clone(end)) }
+        if Str.len(end) == 0 {
+          d
+        } else {
+          draw.words(d, look.figures(look.sized(look.plain(), 2)), Str.clone(end))
+        }
       })
     };
     let d = inside(d);
-    if Str.len(f.note) == 0 { d } else {
-      let l = look.colour(look.sized(look.plain(), 2), if kit.flag(f, 1) { look.bad() } else { look.soft() });
-      draw.within(draw.id(draw.open(d, draw.Role.none, l), kit.part_id(f.id, "-n")), fn(d) => draw.show(d, f.note))
+    if Str.len(f.note) == 0 {
+      d
+    } else {
+      let l = look.colour(
+        look.sized(look.plain(), 2), if kit.flag(f, 1) { look.bad() } else { look.soft() }
+      );
+      draw.within(
+        draw.id(draw.open(d, draw.Role.none, l), kit.part_id(f.id, "-n")),
+        fn(d) => draw.show(d, f.note)
+      )
     }
   });
   Str.drop(end);
@@ -216,7 +369,13 @@ fn kit.framed(ghost M: Type, d: draw.Draw(M), ref f: kit.Field, end: Str, inside
 // What a control says of the field that it belongs to. `text`: it is a text field, which a `caption` can name; the others say who names them.
 fn kit.says(ghost M: Type, t: draw.Tag(M), ref f: kit.Field, text: Bool) -> draw.Tag(M) {
   let t = draw.id(t, Str.clone(f.id));
-  let t = if kit.flag(f, 8) { draw.name(t, Str.clone(f.label)) } else if text { t } else { draw.named_by(t, kit.part_id(f.id, "-l")) };
+  let t = if kit.flag(f, 8) {
+    draw.name(t, Str.clone(f.label))
+  } else if text {
+    t
+  } else {
+    draw.named_by(t, kit.part_id(f.id, "-l"))
+  };
   let t = if Str.len(f.note) == 0 { t } else { draw.about_by(t, kit.part_id(f.id, "-n")) };
   let t = if kit.flag(f, 1) { draw.is(t, draw.Is.wrong, true) } else { t };
   let t = if kit.flag(f, 2) { draw.is(t, draw.Is.needed, true) } else { t };
@@ -226,27 +385,44 @@ fn kit.says(ghost M: Type, t: draw.Tag(M), ref f: kit.Field, text: Bool) -> draw
 // The line that a field sits on.
 fn kit.field_look(l: look.Look, ref f: kit.Field) -> look.Look {
   let line = if kit.flag(f, 1) { look.bad() } else { look.rule() };
-  let l = look.edges(look.corners(look.pad_xy(look.fill(l, look.surface()), 10, 8), 2, 2, 0, 0), line, 0, 0, 1, 0);
-  if kit.flag(f, 4) { look.pointer(look.faded(l, 50), 7) } else { look.edge_when(l, if kit.flag(f, 1) { look.bad() } else { look.ink() }, look.accent()) }
+  let l = look.edges(
+    look.corners(look.pad_xy(look.fill(l, look.surface()), 10, 8), 2, 2, 0, 0), line, 0, 0, 1, 0
+  );
+  if kit.flag(f, 4) {
+    look.pointer(look.faded(l, 50), 7)
+  } else {
+    look.edge_when(l, if kit.flag(f, 1) { look.bad() } else { look.ink() }, look.accent())
+  }
 }
 
 // ----- Fields for text -----
 
 fn kit.field_tag(ghost M: Type, d: draw.Draw(M), ref f: kit.Field, ref value: Str) -> draw.Tag(M) {
-  let t = draw.typed(kit.says(draw.open(d, draw.Role.field, kit.field_look(look.full(look.plain()), f)), f, true), f.typed);
+  let t = draw.typed(
+    kit.says(draw.open(d, draw.Role.field, kit.field_look(look.full(look.plain()), f)), f, true),
+    f.typed
+  );
   let t = if Str.len(f.hint) == 0 { t } else { draw.hint(t, Str.clone(f.hint)) };
   draw.value(if Str.len(f.fills) == 0 { t } else { draw.filled(t, Str.clone(f.fills)) }, value)
 }
 
 // A field that shows `value`. `edit` is sent after each change, with all of the text in `input.text`.
-fn kit.field(ghost M: Type, d: draw.Draw(M), f: kit.Field, ref value: Str, edit: M) -> draw.Draw(M) {
-  let d = kit.framed(d, f, "", fn(d) => draw.done(draw.on(kit.field_tag(d, f, value), draw.On.edit, edit)));
+fn kit.field(ghost M: Type, d: draw.Draw(M), f: kit.Field, ref value: Str, edit: M) -> draw.Draw(
+  M
+) {
+  let d = kit.framed(
+    d, f, "", fn(d) => draw.done(draw.on(kit.field_tag(d, f, value), draw.On.edit, edit))
+  );
   kit.free_field(f);
   d
 }
 
 // The same for a text of several lines, `lines` of which are to be seen.
-fn kit.area(ghost M: Type, d: draw.Draw(M), f: kit.Field, lines: i64, ref value: Str, edit: M) -> draw.Draw(M) { kit.field(d, kit.typed(f, draw.Typed.lines(lines)), value, edit) }
+fn kit.area(
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, lines: i64, ref value: Str, edit: M
+) -> draw.Draw(M) {
+  kit.field(d, kit.typed(f, draw.Typed.lines(lines)), value, edit)
+}
 
 // ----- Yes or no -----
 
@@ -258,24 +434,48 @@ fn kit.choice_look(off: Bool) -> look.Look {
 fn kit.mark(ghost M: Type, d: draw.Draw(M), on: Bool, partly: Bool, corner: i64) -> draw.Draw(M) {
   let l = look.rigid(look.centred(look.round(look.square(look.row(0), 18), corner)));
   let l = look.eased(l, 1, motion.packed(motion.quick()));
-  let l = if on || partly { look.border(look.colour(look.fill(l, look.accent()), look.on_accent()), look.accent()) } else { look.border(look.fill(l, look.surface()), look.rule()) };
-  draw.box(d, l, fn(d) => if partly { kit.icon(d, kit.Icon.dash) } else if on { kit.icon(d, kit.Icon.check) } else { d })
+  let l = if on || partly {
+    look.border(look.colour(look.fill(l, look.accent()), look.on_accent()), look.accent())
+  } else {
+    look.border(look.fill(l, look.surface()), look.rule())
+  };
+  draw.box(
+    d, l,
+    fn(d) => if partly {
+      kit.icon(d, kit.Icon.dash)
+    } else if on {
+      kit.icon(d, kit.Icon.check)
+    } else {
+      d
+    },
+  )
 }
 
 // `m` is sent when it is pressed; what it then is, is up to the application.
 fn kit.check(ghost M: Type, d: draw.Draw(M), label: Str, on: Bool, m: M) -> draw.Draw(M) {
-  let t = draw.is(draw.on(draw.open(d, draw.Role.check, kit.choice_look(false)), draw.On.press, m), draw.Is.checked, on);
-  let d = draw.within(t, fn(d) => draw.box(kit.mark(d, on, false, 1), look.plain(), fn(d) => draw.show(d, label)));
+  let t = draw.is(
+    draw.on(draw.open(d, draw.Role.check, kit.choice_look(false)), draw.On.press, m),
+    draw.Is.checked, on
+  );
+  let d = draw.within(
+    t, fn(d) => draw.box(kit.mark(d, on, false, 1), look.plain(), fn(d) => draw.show(d, label))
+  );
   Str.drop(label);
   d
 }
 
 // One that stands for several others, `on` of `n` of which are checked.
-fn kit.check_all(ghost M: Type, d: draw.Draw(M), label: Str, on: i64, n: i64, m: M) -> draw.Draw(M) {
+fn kit.check_all(ghost M: Type, d: draw.Draw(M), label: Str, on: i64, n: i64, m: M) -> draw.Draw(
+  M
+) {
   let some = 0 < on && on < n;
   let t = draw.on(draw.open(d, draw.Role.check, kit.choice_look(false)), draw.On.press, m);
-  let d = draw.within(if some { draw.partly(t) } else { draw.is(t, draw.Is.checked, 0 < n && on == n) }, fn(d) =>
-    draw.box(kit.mark(d, 0 < n && on == n, some, 1), look.plain(), fn(d) => draw.show(d, label)));
+  let d = draw.within(
+    if some { draw.partly(t) } else { draw.is(t, draw.Is.checked, 0 < n && on == n) },
+    fn(d) => draw.box(
+      kit.mark(d, 0 < n && on == n, some, 1), look.plain(), fn(d) => draw.show(d, label)
+    ),
+  );
   Str.drop(label);
   d
 }
@@ -283,13 +483,29 @@ fn kit.check_all(ghost M: Type, d: draw.Draw(M), label: Str, on: i64, n: i64, m:
 // For what takes effect at once.
 fn kit.switch(ghost M: Type, d: draw.Draw(M), label: Str, on: Bool, m: M) -> draw.Draw(M) {
   let move = motion.packed(motion.brisk());
-  let t = draw.is(draw.on(draw.open(d, draw.Role.switch, look.apart(kit.choice_look(false))), draw.On.press, m), draw.Is.checked, on);
+  let t = draw.is(
+    draw.on(draw.open(d, draw.Role.switch, look.apart(kit.choice_look(false))), draw.On.press, m),
+    draw.Is.checked, on
+  );
   let d = draw.within(t, fn(d) => {
     let d = draw.box(d, look.plain(), fn(d) => draw.show(d, label));
-    let l = look.eased(look.rigid(look.round(look.height(look.width(look.pad_xy(look.row(0), 3, 0), 38), 22), 15)), 1, move);
-    let l = if on { look.border(look.fill(l, look.accent()), look.accent()) } else { look.border(look.fill(l, look.surface()), look.rule()) };
+    let l = look.eased(
+      look.rigid(look.round(look.height(look.width(look.pad_xy(look.row(0), 3, 0), 38), 22), 15)),
+      1, move
+    );
+    let l = if on {
+      look.border(look.fill(l, look.accent()), look.accent())
+    } else {
+      look.border(look.fill(l, look.surface()), look.rule())
+    };
     draw.box(d, l, fn(d) => {
-      let l = look.eased(look.fill(look.round(look.square(look.plain(), 14), 15), if on { look.on_accent() } else { look.rule() }), 5, move);
+      let l = look.eased(
+        look.fill(
+          look.round(look.square(look.plain(), 14), 15),
+          if on { look.on_accent() } else { look.rule() }
+        ),
+        5, move
+      );
       draw.done(draw.at(draw.open(d, draw.Role.none, l), draw.Put.x, if on { 16.0 } else { 0.0 }))
     })
   });
@@ -307,47 +523,109 @@ fn kit.radio_from(
     let on = i == chosen;
     let off = kit.flag(f, 4);
     let t = draw.is(draw.open(d, draw.Role.radio, kit.choice_look(off)), draw.Is.checked, on);
-    let t = draw.key(if off { draw.is(t, draw.Is.off, true) } else { draw.on(t, draw.On.press, pick(kit.One.one(i))) }, i);
+    let t = draw.key(
+      if off {
+        draw.is(t, draw.Is.off, true)
+      } else {
+        draw.on(t, draw.On.press, pick(kit.One.one(i)))
+      },
+      i
+    );
     let d = draw.within(t, fn(d) => {
-      let l = look.eased(look.rigid(look.centred(look.round(look.square(look.fill(look.row(0), look.surface()), 18), 15))), 1, motion.packed(motion.quick()));
-      let d = draw.box(d, look.edges(l, if on { look.accent() } else { look.rule() }, if on { 5 } else { 1 }, if on { 5 } else { 1 }, if on { 5 } else { 1 }, if on { 5 } else { 1 }), fn(d) => d);
+      let l = look.eased(
+        look.rigid(
+          look.centred(look.round(look.square(look.fill(look.row(0), look.surface()), 18), 15))
+        ),
+        1, motion.packed(motion.quick())
+      );
+      let d = draw.box(
+        d,
+        look.edges(
+          l, if on { look.accent() } else { look.rule() }, if on { 5 } else { 1 },
+          if on { 5 } else { 1 }, if on { 5 } else { 1 }, if on { 5 } else { 1 }
+        ),
+        fn(d) => d
+      );
       draw.words(d, look.plain(), name(i))
     });
     kit.radio_from(d, f, n, name, chosen, pick, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // All of `n` things at once, for up to about six. `chosen` is the number of one, or -1.
 fn kit.radios(
-  ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M
 ) -> draw.Draw(M) {
-  let d = kit.framed(d, f, "", fn(d) =>
-    draw.within(draw.roam(kit.says(draw.open(d, draw.Role.radios, look.col(2)), f, false), 1), fn(d) => kit.radio_from(d, f, n, name, chosen, pick, 0)));
+  let d = kit.framed(
+    d, f, "",
+    fn(d) => draw.within(
+      draw.roam(kit.says(draw.open(d, draw.Role.radios, look.col(2)), f, false), 1),
+      fn(d) => kit.radio_from(d, f, n, name, chosen, pick, 0)
+    ),
+  );
   kit.free_field(f);
   d
 }
 
 fn kit.segment_from(
-  ghost M: Type, d: draw.Draw(M), n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M, i: i64
+  ghost M: Type, d: draw.Draw(M), n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M, i: i64
 ) -> draw.Draw(M) decreases n - i {
   if 0 <= i && i < n {
     let on = i == chosen;
-    let l = look.pointer(look.fixed(look.unbroken(look.rigid(look.pad_each(look.plain(), 7, 12, if on { 5 } else { 7 }, 12)))), 1);
-    let l = look.eased(look.edges(l, if on { look.accent() } else { look.rule() }, 0, 0, if on { 3 } else { 1 }, 0), 1, motion.packed(motion.quick()));
-    let l = if on { look.weight(l, 560) } else { look.hovered(look.colour(l, look.soft()), look.sunk(), look.ink()) };
-    let t = draw.is(draw.on(draw.key(draw.open(d, draw.Role.radio, l), i), draw.On.press, pick(kit.One.one(i))), draw.Is.checked, on);
+    let l = look.pointer(
+      look.fixed(
+        look.unbroken(look.rigid(look.pad_each(look.plain(), 7, 12, if on { 5 } else { 7 }, 12)))
+      ),
+      1
+    );
+    let l = look.eased(
+      look.edges(l, if on { look.accent() } else { look.rule() }, 0, 0, if on { 3 } else { 1 }, 0),
+      1, motion.packed(motion.quick())
+    );
+    let l = if on {
+      look.weight(l, 560)
+    } else {
+      look.hovered(look.colour(l, look.soft()), look.sunk(), look.ink())
+    };
+    let t = draw.is(
+      draw.on(draw.key(draw.open(d, draw.Role.radio, l), i), draw.On.press, pick(kit.One.one(i))),
+      draw.Is.checked, on
+    );
     kit.segment_from(draw.within(t, fn(d) => draw.text(d, name(i))), n, name, chosen, pick, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // The same side by side, for two to four short names.
 fn kit.segments(
-  ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M
 ) -> draw.Draw(M) {
   // The row around it keeps the segments as wide as their words where a column would stretch them.
-  let d = kit.framed(d, f, "", fn(d) => draw.box(d, look.row(0), fn(d) =>
-    draw.within(draw.roam(kit.says(draw.open(d, draw.Role.radios, look.trailing(look.corners(look.fill(look.row(0), look.surface()), 2, 2, 0, 0))), f, false), 2), fn(d) =>
-      kit.segment_from(d, n, name, chosen, pick, 0))));
+  let d = kit.framed(
+    d, f, "",
+    fn(d) => draw.box(
+      d, look.row(0),
+      fn(d) => draw.within(
+        draw.roam(
+          kit.says(
+            draw.open(
+              d, draw.Role.radios,
+              look.trailing(look.corners(look.fill(look.row(0), look.surface()), 2, 2, 0, 0))
+            ),
+            f, false
+          ),
+          2
+        ),
+        fn(d) => kit.segment_from(d, n, name, chosen, pick, 0)
+      ),
+    ),
+  );
   kit.free_field(f);
   d
 }
@@ -355,7 +633,10 @@ fn kit.segments(
 // ----- Numbers -----
 
 // The number that a slider is at after what happened to it: `update` does this with the message that it sent. It moves in steps of `step` from the least on.
-fn kit.slid(least: i64, most: i64, ref input: draw.Input, now: valid.Within(least, most), step: i64, ghost some: least <= most) -> valid.Within(least, most) {
+fn kit.slid(
+  least: i64, most: i64, ref input: draw.Input, now: valid.Within(least, most), step: i64,
+  ghost some: least <= most
+) -> valid.Within(least, most) {
   let x = valid.number(now);
   let step = if step < 1 { 1 } else { step };
   let to = if Str.len(input.text) == 0 {
@@ -365,43 +646,90 @@ fn kit.slid(least: i64, most: i64, ref input: draw.Input, now: valid.Within(leas
     least + step * f64.to_i64(f64.round(part *. f64.from_i64(most - least) /. f64.from_i64(step)))
   } else {
     match input.text {
-      "ArrowRight" => x + step, "ArrowUp" => x + step, "ArrowLeft" => x - step, "ArrowDown" => x - step,
-      "PageUp" => x + 10 * step, "PageDown" => x - 10 * step, "Home" => least, "End" => most, _ => x,
+      "ArrowRight" => x + step,
+      "ArrowUp" => x + step,
+      "ArrowLeft" => x - step,
+      "ArrowDown" => x - step,
+      "PageUp" => x + 10 * step,
+      "PageDown" => x - 10 * step,
+      "Home" => least,
+      "End" => most,
+      _ => x,
     }
   };
   valid.nearest(least, most, to)
 }
 
-fn kit.on_keys(ghost M: Type, t: draw.Tag(M), ref keys: Str, i: i64, m: M) -> draw.Tag(M) where 0 <= i decreases Str.len(keys) - i {
+fn kit.on_keys(ghost M: Type, t: draw.Tag(M), ref keys: Str, i: i64, m: M) -> draw.Tag(M)
+  where 0 <= i decreases Str.len(keys) - i {
   let n = Str.len(keys);
   if i < n {
     let to = option.or(text.find_byte(keys, ' ', i), n);
     let t = draw.on_key(t, text.slice(keys, i, to), m);
     if i < to && to < n { kit.on_keys(t, keys, to + 1, m) } else { t }
-  } else { t }
+  } else {
+    t
+  }
 }
 
 // Shows `now` on a line from `least` to `most`; `shown` is how it is said, such as "7 pm". `m` is sent while it moves: `kit.slid` says where it is then.
-fn kit.slider(ghost M: Type, d: draw.Draw(M), f: kit.Field, least: i64, most: i64, now: valid.Within(least, most), shown: Str, m: M) -> draw.Draw(M) {
+fn kit.slider(
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, least: i64, most: i64,
+  now: valid.Within(least, most), shown: Str, m: M
+) -> draw.Draw(M) {
   let x = valid.number(now);
-  let part = if least < most { f64.to_i64(f64.round(100.0 *. (f64.from_i64(x) -. f64.from_i64(least)) /. (f64.from_i64(most) -. f64.from_i64(least)))) } else { 0 };
+  let part = if least < most {
+    f64.to_i64(
+      f64.round(
+        100.0 *. (f64.from_i64(x) -. f64.from_i64(least))
+          /. (f64.from_i64(most) -. f64.from_i64(least)),
+      ),
+    )
+  } else {
+    0
+  };
   let off = kit.flag(f, 4);
   let d = kit.framed(d, f, Str.clone(shown), fn(d) => {
     let l = look.pointer(look.height(look.stack(), 24), if off { 7 } else { 1 });
-    let t = kit.says(draw.open(d, draw.Role.slider, if off { look.faded(l, 45) } else { l }), f, false);
-    let t = draw.has(draw.has(draw.has(t, draw.Has.value, x), draw.Has.least, least), draw.Has.most, most);
+    let t = kit.says(
+      draw.open(d, draw.Role.slider, if off { look.faded(l, 45) } else { l }), f, false
+    );
+    let t = draw.has(
+      draw.has(draw.has(t, draw.Has.value, x), draw.Has.least, least), draw.Has.most, most
+    );
     let t = if Str.len(shown) == 0 { t } else { draw.value_text(t, Str.clone(shown)) };
-    let t = if off { t } else {
+    let t = if off {
+      t
+    } else {
       let keys = "ArrowRight ArrowUp ArrowLeft ArrowDown PageUp PageDown Home End";
       let t = kit.on_keys(draw.on(draw.on(t, draw.On.grab, m), draw.On.drag, m), keys, 0, m);
       Str.drop(keys);
       t
     };
     draw.within(t, fn(d) => {
-      let d = draw.box(d, look.fill(look.height(look.place(look.plain(), 0, 2, 0, 0), 1), look.rule()), fn(d) => d);
+      let d = draw.box(
+        d, look.fill(look.height(look.place(look.plain(), 0, 2, 0, 0), 1), look.rule()), fn(d) => d
+      );
       draw.box(d, look.pad_each(look.row(0), 0, 16, 0, 0), fn(d) => {
-        let d = draw.box(d, look.fill(look.rigid(look.height(look.wide(look.plain(), look.share(part)), 3)), look.accent()), fn(d) => d);
-        draw.box(d, look.rigid(look.round(look.square(look.edges(look.fill(look.plain(), look.surface()), look.accent(), 5, 5, 5, 5), 16), 15)), fn(d) => d)
+        let d = draw.box(
+          d,
+          look.fill(
+            look.rigid(look.height(look.wide(look.plain(), look.share(part)), 3)), look.accent()
+          ),
+          fn(d) => d
+        );
+        draw.box(
+          d,
+          look.rigid(
+            look.round(
+              look.square(
+                look.edges(look.fill(look.plain(), look.surface()), look.accent(), 5, 5, 5, 5), 16
+              ),
+              15
+            ),
+          ),
+          fn(d) => d
+        )
       })
     })
   });
@@ -416,13 +744,35 @@ fn kit.progress(ghost M: Type, d: draw.Draw(M), label: Str, done: i64, all: i64)
   let part = if 0 < all { f64.to_i64(100.0 *. f64.from_i64(done) /. f64.from_i64(all)) } else { 0 };
   let d = draw.box(d, look.col(6), fn(d) => {
     let d = draw.box(d, look.apart(look.sized(look.row(8), 2)), fn(d) => {
-      let d = draw.words(d, look.colour(look.weight(look.plain(), 560), look.soft()), Str.clone(label));
+      let d = draw.words(
+        d, look.colour(look.weight(look.plain(), 560), look.soft()), Str.clone(label)
+      );
       draw.words(d, look.figures(look.plain()), $"{part} %")
     });
-    let t = draw.has(draw.has(draw.has(draw.open(d, draw.Role.progress, look.height(look.stack(), 3)), draw.Has.value, part), draw.Has.least, 0), draw.Has.most, 100);
+    let t = draw.has(
+      draw.has(
+        draw.has(
+          draw.open(d, draw.Role.progress, look.height(look.stack(), 3)), draw.Has.value, part
+        ),
+        draw.Has.least, 0
+      ),
+      draw.Has.most, 100
+    );
     draw.within(draw.name(t, Str.clone(label)), fn(d) => {
-      let d = draw.box(d, look.fill(look.height(look.place(look.plain(), 0, 3, 0, 0), 1), look.rule()), fn(d) => d);
-      draw.box(d, look.eased(look.fill(look.height(look.wide(look.place(look.plain(), 1, 3, 0, 0), look.share(part)), 3), look.accent()), 4, motion.packed(motion.brisk())), fn(d) => d)
+      let d = draw.box(
+        d, look.fill(look.height(look.place(look.plain(), 0, 3, 0, 0), 1), look.rule()), fn(d) => d
+      );
+      draw.box(
+        d,
+        look.eased(
+          look.fill(
+            look.height(look.wide(look.place(look.plain(), 1, 3, 0, 0), look.share(part)), 3),
+            look.accent()
+          ),
+          4, motion.packed(motion.brisk())
+        ),
+        fn(d) => d
+      )
     })
   });
   Str.drop(label);
@@ -432,27 +782,46 @@ fn kit.progress(ghost M: Type, d: draw.Draw(M), label: Str, done: i64, all: i64)
 // ----- What opens -----
 
 fn kit.popup_look() -> look.Look {
-  let l = look.border(look.lifted(look.round(look.fill(look.pad(look.col(1), 4), look.raised()), 2), 2), look.line());
+  let l = look.border(
+    look.lifted(look.round(look.fill(look.pad(look.col(1), 4), look.raised()), 2), 2), look.line()
+  );
   look.arriving(look.scroll(look.at_most_tall(look.at_most_wide(l, look.px(360)), look.px(340))), 3)
 }
 
 fn kit.line_look() -> look.Look {
-  look.pointer(look.fixed(look.hovered(look.round(look.pad_xy(look.row(8), 10, 7), 1), look.sunk(), 0)), 1)
+  look.pointer(
+    look.fixed(look.hovered(look.round(look.pad_xy(look.row(8), 10, 7), 1), look.sunk(), 0)), 1
+  )
 }
 
 // One line of a menu. `keys` says which keys do the same, or "".
-fn kit.entry(ghost M: Type, d: draw.Draw(M), open: draw.Slot, label: Str, keys: Str, m: M) -> draw.Draw(M) {
-  let t = draw.on_do(draw.open(d, draw.Role.entry, look.apart(kit.line_look())), draw.On.press, draw.Do.both(m, open, 0));
+fn kit.entry(
+  ghost M: Type, d: draw.Draw(M), open: draw.Slot, label: Str, keys: Str, m: M
+) -> draw.Draw(M) {
+  let t = draw.on_do(
+    draw.open(d, draw.Role.entry, look.apart(kit.line_look())), draw.On.press,
+    draw.Do.both(m, open, 0)
+  );
   let d = draw.within(t, fn(d) => {
     let d = draw.box(d, look.plain(), fn(d) => draw.show(d, label));
-    if Str.len(keys) == 0 { d } else { draw.words(d, look.colour(look.sized(look.plain(), 1), look.faint()), Str.clone(keys)) }
+    if Str.len(keys) == 0 {
+      d
+    } else {
+      draw.words(d, look.colour(look.sized(look.plain(), 1), look.faint()), Str.clone(keys))
+    }
   });
   Str.drop(label);
   Str.drop(keys);
   d
 }
 
-fn kit.divider(ghost M: Type, d: draw.Draw(M)) -> draw.Draw(M) { draw.done(draw.open(d, draw.Role.separator, look.rigid(look.fill(look.height(look.plain(), 1), look.line())))) }
+fn kit.divider(ghost M: Type, d: draw.Draw(M)) -> draw.Draw(M) {
+  draw.done(
+    draw.open(
+      d, draw.Role.separator, look.rigid(look.fill(look.height(look.plain(), 1), look.line()))
+    ),
+  )
+}
 
 // What stays at the button while something is open below it: the way out by Escape, by Tab, and by a press somewhere else.
 fn kit.closes(ghost M: Type, t: draw.Tag(M), open: draw.Slot) -> draw.Tag(M) {
@@ -461,8 +830,8 @@ fn kit.closes(ghost M: Type, t: draw.Tag(M), open: draw.Slot) -> draw.Tag(M) {
 
 // A button that opens a menu. `begin` draws the button, mostly with `kit.button_tag`, `face` what is on it, and `lines` the menu, with `kit.entry`.
 fn kit.menu(
-  ghost M: Type, d: draw.Draw(M), id: Str, begin: (d: draw.Draw(M)) -> draw.Tag(M), face: (d: draw.Draw(M)) -> draw.Draw(M),
-  lines: (d: draw.Draw(M), open: draw.Slot) -> draw.Draw(M)
+  ghost M: Type, d: draw.Draw(M), id: Str, begin: (d: draw.Draw(M)) -> draw.Tag(M),
+  face: (d: draw.Draw(M)) -> draw.Draw(M), lines: (d: draw.Draw(M), open: draw.Slot) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let d = draw.local(d, id, 0, fn(d, open) => {
     draw.box(d, look.rigid(look.row(0)), fn(d) => {
@@ -472,8 +841,13 @@ fn kit.menu(
       let d = draw.within(draw.key_do(t, "ArrowDown", draw.Do.keep(open, 1)), face);
       if is {
         let t = draw.beside(draw.open(d, draw.Role.menu, kit.popup_look()), draw.Side.below, 0, 4);
-        draw.within(draw.focused(draw.roam(draw.named_by(kit.closes(t, open), Str.clone(id)), 1)), fn(d) => lines(d, open))
-      } else { d }
+        draw.within(
+          draw.focused(draw.roam(draw.named_by(kit.closes(t, open), Str.clone(id)), 1)),
+          fn(d) => lines(d, open)
+        )
+      } else {
+        d
+      }
     })
   });
   Str.drop(id);
@@ -481,44 +855,101 @@ fn kit.menu(
 }
 
 fn kit.option_from(
-  ghost M: Type, d: draw.Draw(M), open: draw.Slot, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M, i: i64
+  ghost M: Type, d: draw.Draw(M), open: draw.Slot, n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M, i: i64
 ) -> draw.Draw(M) decreases n - i {
   if 0 <= i && i < n {
     let on = i == chosen;
-    let t = draw.is(draw.key(draw.open(d, draw.Role.choice, look.apart(kit.line_look())), i), draw.Is.chosen, on);
-    let d = draw.within(draw.on_do(t, draw.On.press, draw.Do.both(pick(kit.One.one(i)), open, 0)), fn(d) => {
-      let d = draw.words(d, if on { look.weight(look.plain(), 560) } else { look.plain() }, name(i));
-      if on { draw.box(d, look.rigid(look.colour(look.plain(), look.accent())), fn(d) => kit.icon(d, kit.Icon.check)) } else { d }
-    });
+    let t = draw.is(
+      draw.key(draw.open(d, draw.Role.choice, look.apart(kit.line_look())), i), draw.Is.chosen, on
+    );
+    let d = draw.within(
+      draw.on_do(t, draw.On.press, draw.Do.both(pick(kit.One.one(i)), open, 0)), fn(d) => {
+        let d = draw.words(
+          d, if on { look.weight(look.plain(), 560) } else { look.plain() }, name(i)
+        );
+        if on {
+          draw.box(
+            d, look.rigid(look.colour(look.plain(), look.accent())),
+            fn(d) => kit.icon(d, kit.Icon.check)
+          )
+        } else {
+          d
+        }
+      },
+    );
     kit.option_from(d, open, n, name, chosen, pick, i + 1)
-  } else { d }
+  } else {
+    d
+  }
+}
+
+// What a button that opens a choice is called: its label and what is chosen.
+fn kit.with_value(ref label: Str, ref shown: Str) -> Str {
+  if Str.len(shown) == 0 {
+    Str.clone(label)
+  } else {
+    Str.concat(Str.concat(Str.clone(label), ": "), shown)
+  }
 }
 
 // One of `n` things from a list that opens. `chosen` is the number of one, or -1, for which the hint of the field is shown. For a few things `kit.radios` shows them all.
 fn kit.select(
-  ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M
 ) -> draw.Draw(M) {
-  let d = kit.framed(d, f, "", fn(d) => draw.local(d, f.id, 0, fn(d, open) => draw.box(d, look.col(0), fn(d) => {
-    let is = open.value == 1;
-    let shown = if 0 <= chosen && chosen < n { name(chosen) } else { Str.clone(f.hint) };
-    let t = draw.id(draw.open(d, draw.Role.button, look.pointer(kit.field_look(look.apart(look.row(8)), f), if kit.flag(f, 4) { 7 } else { 1 })), Str.clone(f.id));
-    let t = draw.name(t, Str.concat(Str.concat(Str.clone(f.label), ": "), shown));
-    let t = if Str.len(f.note) == 0 { t } else { draw.about_by(t, kit.part_id(f.id, "-n")) };
-    let t = if kit.flag(f, 4) { draw.is(t, draw.Is.off, true) } else {
-      let t = draw.on_do(draw.is(t, draw.Is.open, is), draw.On.press, draw.Do.keep(open, if is { 0 } else { 1 }));
-      draw.key_do(draw.key_do(t, "ArrowDown", draw.Do.keep(open, 1)), "ArrowUp", draw.Do.keep(open, 1))
-    };
-    let d = draw.within(t, fn(d) => {
-      let l = look.lines(look.plain(), 1);
-      let d = draw.box(d, if 0 <= chosen && chosen < n { l } else { look.colour(l, look.faint()) }, fn(d) => draw.show(d, shown));
-      draw.box(d, look.rigid(look.colour(look.plain(), look.soft())), fn(d) => kit.icon(d, kit.Icon.down))
-    });
-    Str.drop(shown);
-    if is && !kit.flag(f, 4) {
-      let t = draw.beside(draw.open(d, draw.Role.choices, kit.popup_look()), draw.Side.below, 3, 2);
-      draw.within(draw.focused(draw.roam(draw.name(kit.closes(t, open), Str.clone(f.label)), 1)), fn(d) => kit.option_from(d, open, n, name, chosen, pick, 0))
-    } else { d }
-  })));
+  let d = kit.framed(
+    d, f, "", fn(d) => draw.local(
+      d, f.id, 0, fn(d, open) => draw.box(d, look.col(0), fn(d) => {
+        let is = open.value == 1;
+        let shown = if 0 <= chosen && chosen < n { name(chosen) } else { Str.clone(f.hint) };
+        let t = draw.id(
+          draw.open(
+            d, draw.Role.button,
+            look.pointer(
+              kit.field_look(look.apart(look.row(8)), f), if kit.flag(f, 4) { 7 } else { 1 }
+            ),
+          ),
+          Str.clone(f.id)
+        );
+        let t = draw.name(t, kit.with_value(f.label, shown));
+        let t = if Str.len(f.note) == 0 { t } else { draw.about_by(t, kit.part_id(f.id, "-n")) };
+        let t = if kit.flag(f, 4) {
+          draw.is(t, draw.Is.off, true)
+        } else {
+          let t = draw.on_do(
+            draw.is(t, draw.Is.open, is), draw.On.press, draw.Do.keep(open, if is { 0 } else { 1 })
+          );
+          draw.key_do(
+            draw.key_do(t, "ArrowDown", draw.Do.keep(open, 1)), "ArrowUp", draw.Do.keep(open, 1)
+          )
+        };
+        let d = draw.within(t, fn(d) => {
+          let l = look.lines(look.plain(), 1);
+          let d = draw.box(
+            d, if 0 <= chosen && chosen < n { l } else { look.colour(l, look.faint()) },
+            fn(d) => draw.show(d, shown)
+          );
+          draw.box(
+            d, look.rigid(look.colour(look.plain(), look.soft())),
+            fn(d) => kit.icon(d, kit.Icon.down)
+          )
+        });
+        Str.drop(shown);
+        if is && !kit.flag(f, 4) {
+          let t = draw.beside(
+            draw.open(d, draw.Role.choices, kit.popup_look()), draw.Side.below, 3, 2
+          );
+          draw.within(
+            draw.focused(draw.roam(draw.name(kit.closes(t, open), Str.clone(f.label)), 1)),
+            fn(d) => kit.option_from(d, open, n, name, chosen, pick, 0)
+          )
+        } else {
+          d
+        }
+      }),
+    ),
+  );
   kit.free_field(f);
   d
 }
@@ -526,81 +957,151 @@ fn kit.select(
 // ----- Choosing by typing -----
 
 // Whether the letters of `what` stand in `s` from `i` on, small or large.
-fn kit.stands_at(ref s: Str, ref what: Str, i: i64, k: i64) -> Bool where 0 <= k decreases Str.len(what) - k {
-  if k < Str.len(what) { text.lower_byte(text.byte_at(s, i + k)) == text.lower_byte(text.byte_at(what, k)) && kit.stands_at(s, what, i, k + 1) } else { true }
+fn kit.stands_at(ref s: Str, ref what: Str, i: i64, k: i64) -> Bool
+  where 0 <= k decreases Str.len(what) - k {
+  if k < Str.len(what) {
+    text.lower_byte(text.byte_at(s, i + k)) == text.lower_byte(text.byte_at(what, k))
+      && kit.stands_at(s, what, i, k + 1)
+  } else {
+    true
+  }
 }
-fn kit.stands_in(ref s: Str, ref what: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) + 1 - i {
-  if i <= Str.len(s) - Str.len(what) && i < Str.len(s) + 1 { if kit.stands_at(s, what, i, 0) { true } else { kit.stands_in(s, what, i + 1) } } else { false }
+fn kit.stands_in(ref s: Str, ref what: Str, i: i64) -> Bool
+  where 0 <= i decreases Str.len(s) + 1 - i {
+  if i <= Str.len(s) - Str.len(what) && i < Str.len(s) + 1 {
+    if kit.stands_at(s, what, i, 0) { true } else { kit.stands_in(s, what, i + 1) }
+  } else {
+    false
+  }
 }
 
 // The numbers of the first `most` of `n` things whose name has `what` in it, from `i` on.
-fn kit.found(ref what: Str, n: i64, name: (i: i64) -> Str, most: i64, i: i64, v: vec.Vec(i64)) -> vec.Vec(i64) decreases n - i {
+fn kit.found(
+  ref what: Str, n: i64, name: (i: i64) -> Str, most: i64, i: i64, v: vec.Vec(i64)
+) -> vec.Vec(i64) decreases n - i {
   if 0 <= i && i < n && vec.len(v) < most {
     let s = name(i);
     let yes = kit.stands_in(s, what, 0);
     Str.drop(s);
     kit.found(what, n, name, most, i + 1, if yes { vec.push(v, i) } else { v })
-  } else { v }
+  } else {
+    v
+  }
 }
 
 fn kit.match_from(
-  ghost M: Type, d: draw.Draw(M), ref id: Str, open: draw.Slot, at: i64, ref found: vec.Vec(i64), n: i64, name: (i: i64) -> Str,
-  pick: (x: kit.One(n)) -> M, k: i64
-) -> draw.Draw(M) where 0 <= k decreases vec.len(found) - k {
+  ghost M: Type, d: draw.Draw(M), ref id: Str, open: draw.Slot, at: i64, ref found: vec.Vec(i64),
+  n: i64, name: (i: i64) -> Str, pick: (x: kit.One(n)) -> M, k: i64
+) -> draw.Draw(M)
+  where 0 <= k decreases vec.len(found) - k {
   if k < vec.len(found) {
     let i = found[k];
     let d = if 0 <= i && i < n {
       let on = k == at;
       let l = if on { look.fill(kit.line_look(), look.tint()) } else { kit.line_look() };
-      let t = draw.is(draw.id(draw.key(draw.open(d, draw.Role.choice, l), i), kit.part_id(id, $"-{k}")), draw.Is.chosen, on);
-      draw.within(draw.on_do(t, draw.On.press, draw.Do.both(pick(kit.One.one(i)), open, 0)), fn(d) => draw.text(d, name(i)))
-    } else { d };
+      let t = draw.is(
+        draw.id(draw.key(draw.open(d, draw.Role.choice, l), i), kit.part_id(id, $"-{k}")),
+        draw.Is.chosen, on
+      );
+      draw.within(
+        draw.on_do(t, draw.On.press, draw.Do.both(pick(kit.One.one(i)), open, 0)),
+        fn(d) => draw.text(d, name(i))
+      )
+    } else {
+      d
+    };
     kit.match_from(d, id, open, at, found, n, name, pick, k + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // The keys of a field with a list of `count` lines below it, the line `at` of which is marked: up and down mark another one, Enter takes it.
 fn kit.steers(
-  ghost M: Type, t: draw.Tag(M), ref id: Str, open: draw.Slot, mark: draw.Slot, at: i64, ref found: vec.Vec(i64), n: i64,
-  pick: (x: kit.One(n)) -> M
+  ghost M: Type, t: draw.Tag(M), ref id: Str, open: draw.Slot, mark: draw.Slot, at: i64,
+  ref found: vec.Vec(i64), n: i64, pick: (x: kit.One(n)) -> M
 ) -> draw.Tag(M) {
   let count = vec.len(found);
-  if count < 1 { t } else {
-    let t = draw.key_do(t, "ArrowDown", draw.Do.keep(mark, if at + 1 < count { at + 1 } else { 0 }));
+  if count < 1 {
+    t
+  } else {
+    let t = draw.key_do(
+      t, "ArrowDown", draw.Do.keep(mark, if at + 1 < count { at + 1 } else { 0 })
+    );
     let t = draw.key_do(t, "ArrowUp", draw.Do.keep(mark, if 0 < at { at - 1 } else { count - 1 }));
     if 0 <= at && at < count {
       let i = found[at];
       let t = draw.active(draw.controls(t, kit.part_id(id, "-m")), kit.part_id(id, $"-{at}"));
-      if 0 <= i && i < n { draw.key_do(t, "Enter", draw.Do.both(pick(kit.One.one(i)), open, 0)) } else { t }
-    } else { t }
+      if 0 <= i && i < n {
+        draw.key_do(t, "Enter", draw.Do.both(pick(kit.One.one(i)), open, 0))
+      } else {
+        t
+      }
+    } else {
+      t
+    }
   }
 }
 
 // A field with a list of those of `n` things that have what was typed in their name. The text is the application's: it is what was typed (`edit`), and after
 // `pick` it may well be the name of what was picked.
 fn kit.combobox(
-  ghost M: Type, d: draw.Draw(M), f: kit.Field, ref value: Str, edit: M, n: i64, name: (i: i64) -> Str, pick: (x: kit.One(n)) -> M
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, ref value: Str, edit: M, n: i64,
+  name: (i: i64) -> Str, pick: (x: kit.One(n)) -> M
 ) -> draw.Draw(M) {
   let other = kit.part_id(f.id, " mark");
-  let d = kit.framed(d, f, "", fn(d) => draw.local(d, f.id, 0, fn(d, open) => draw.local(d, other, 0, fn(d, mark) => draw.box(d, look.col(0), fn(d) => {
-    let is = open.value == 1 && !kit.flag(f, 4);
-    let found = if is { kit.found(value, n, name, 60, 0, vec.new()) } else { vec.new() };
-    let at = look.within(mark.value, 0, if vec.len(found) == 0 { 0 } else { vec.len(found) - 1 });
-    let t = draw.is(kit.field_tag(d, f, value), draw.Is.open, is && 0 < vec.len(found));
-    let t = draw.on_do(draw.on_do(t, draw.On.edit, draw.Do.both(edit, open, 1)), draw.On.blur, draw.Do.keep(open, 0));
-    let t = if is { draw.key_do(kit.steers(t, f.id, open, mark, at, found, n, pick), "Escape", draw.Do.keep(open, 0)) } else {
-      draw.key_do(draw.on_do(t, draw.On.press, draw.Do.keep(open, 1)), "ArrowDown", draw.Do.keep(open, 1))
-    };
-    let d = draw.done(t);
-    let d = if is && 0 < vec.len(found) {
-      let t = draw.reach(draw.beside(draw.open(d, draw.Role.choices, kit.popup_look()), draw.Side.below, 3, 2), at * 37, at * 37 + 45);
-      let t = draw.name(draw.id(t, kit.part_id(f.id, "-m")), Str.clone(f.label));
-      draw.within(t, fn(d) => kit.match_from(d, f.id, open, at, found, n, name, pick, 0))
-    } else if is { draw.within(draw.beside(draw.open(d, draw.Role.status, look.pad_xy(look.colour(kit.popup_look(), look.soft()), 14, 10)), draw.Side.below, 3, 2), fn(d) => draw.text(d, "Nothing has this in its name.")) }
-    else { d };
-    vec.drop(found);
-    d
-  }))));
+  let d = kit.framed(
+    d, f, "", fn(d) => draw.local(
+      d, f.id, 0, fn(d, open) => draw.local(
+        d, other, 0, fn(d, mark) => draw.box(d, look.col(0), fn(d) => {
+          let is = open.value == 1 && !kit.flag(f, 4);
+          let found = if is { kit.found(value, n, name, 60, 0, vec.new()) } else { vec.new() };
+          let at = look.within(
+            mark.value, 0, if vec.len(found) == 0 { 0 } else { vec.len(found) - 1 }
+          );
+          let t = draw.is(kit.field_tag(d, f, value), draw.Is.open, is && 0 < vec.len(found));
+          let t = draw.on_do(
+            draw.on_do(t, draw.On.edit, draw.Do.both(edit, open, 1)), draw.On.blur,
+            draw.Do.keep(open, 0)
+          );
+          let t = if is {
+            draw.key_do(
+              kit.steers(t, f.id, open, mark, at, found, n, pick), "Escape", draw.Do.keep(open, 0)
+            )
+          } else {
+            draw.key_do(
+              draw.on_do(t, draw.On.press, draw.Do.keep(open, 1)), "ArrowDown",
+              draw.Do.keep(open, 1)
+            )
+          };
+          let d = draw.done(t);
+          let d = if is && 0 < vec.len(found) {
+            let t = draw.reach(
+              draw.beside(draw.open(d, draw.Role.choices, kit.popup_look()), draw.Side.below, 3, 2),
+              at * 37, at * 37 + 45
+            );
+            let t = draw.name(draw.id(t, kit.part_id(f.id, "-m")), Str.clone(f.label));
+            draw.within(t, fn(d) => kit.match_from(d, f.id, open, at, found, n, name, pick, 0))
+          } else if is {
+            draw.within(
+              draw.beside(
+                draw.open(
+                  d, draw.Role.status,
+                  look.pad_xy(look.colour(kit.popup_look(), look.soft()), 14, 10)
+                ),
+                draw.Side.below, 3, 2
+              ),
+              fn(d) => draw.text(d, "Nothing has this in its name.")
+            )
+          } else {
+            d
+          };
+          vec.drop(found);
+          d
+        }),
+      ),
+    ),
+  );
   Str.drop(other);
   kit.free_field(f);
   d
@@ -609,31 +1110,60 @@ fn kit.combobox(
 // ----- Tabs -----
 
 fn kit.tab_from(
-  ghost M: Type, d: draw.Draw(M), ref id: Str, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M, i: i64
+  ghost M: Type, d: draw.Draw(M), ref id: Str, n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M, i: i64
 ) -> draw.Draw(M) decreases n - i {
   if 0 <= i && i < n {
     let on = i == chosen;
-    let l = look.eased(look.pointer(look.fixed(look.unbroken(look.rigid(look.pad_each(look.plain(), 8, 12, if on { 6 } else { 8 }, 12)))), 1), 1, motion.packed(motion.quick()));
-    let l = look.edges(l, if on { look.accent() } else { look.rule() }, 0, 0, if on { 3 } else { 1 }, 0);
-    let l = if on { look.weight(l, 560) } else { look.hovered(look.colour(l, look.soft()), 0, look.ink()) };
+    let l = look.eased(
+      look.pointer(
+        look.fixed(
+          look.unbroken(look.rigid(look.pad_each(look.plain(), 8, 12, if on { 6 } else { 8 }, 12)))
+        ),
+        1
+      ),
+      1, motion.packed(motion.quick())
+    );
+    let l = look.edges(
+      l, if on { look.accent() } else { look.rule() }, 0, 0, if on { 3 } else { 1 }, 0
+    );
+    let l = if on {
+      look.weight(l, 560)
+    } else {
+      look.hovered(look.colour(l, look.soft()), 0, look.ink())
+    };
     let t = draw.id(draw.key(draw.open(d, draw.Role.tab, l), i), kit.part_id(id, $"-{i}"));
     let t = draw.is(draw.on(t, draw.On.press, pick(kit.One.one(i))), draw.Is.chosen, on);
-    kit.tab_from(draw.within(if on { draw.controls(t, kit.part_id(id, "-p")) } else { t }, fn(d) => draw.text(d, name(i))), id, n, name, chosen, pick, i + 1)
-  } else { d }
+    kit.tab_from(
+      draw.within(
+        if on { draw.controls(t, kit.part_id(id, "-p")) } else { t }, fn(d) => draw.text(d, name(i))
+      ),
+      id, n, name, chosen, pick, i + 1
+    )
+  } else {
+    d
+  }
 }
 
 // `n` pages in one place, of which `inside` draws the one that is chosen.
 fn kit.tabs(
-  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, n: i64, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M,
-  inside: (d: draw.Draw(M)) -> draw.Draw(M)
+  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, n: i64, name: (i: i64) -> Str, chosen: i64,
+  pick: (x: kit.One(n)) -> M, inside: (d: draw.Draw(M)) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let d = draw.box(d, look.col(16), fn(d) => {
-    let t = draw.roam(draw.name(draw.open(d, draw.Role.tabs, look.scroll_x(look.trailing(look.row(0)))), Str.clone(label)), 2);
+    let t = draw.roam(
+      draw.name(
+        draw.open(d, draw.Role.tabs, look.scroll_x(look.trailing(look.row(0)))), Str.clone(label)
+      ),
+      2
+    );
     let d = draw.within(t, fn(d) => {
       let d = kit.tab_from(d, id, n, name, chosen, pick, 0);
       draw.box(d, look.grow(look.edges(look.plain(), look.rule(), 0, 0, 1, 0)), fn(d) => d)
     });
-    let t = draw.id(draw.key(draw.open(d, draw.Role.panel, look.col(12)), chosen), kit.part_id(id, "-p"));
+    let t = draw.id(
+      draw.key(draw.open(d, draw.Role.panel, look.col(12)), chosen), kit.part_id(id, "-p")
+    );
     draw.within(draw.named_by(t, kit.part_id(id, $"-{chosen}")), inside)
   });
   Str.drop(id);
@@ -645,15 +1175,37 @@ fn kit.tabs(
 
 // What has to be answered before anything else. `out` is the way out: Escape, the cross and a press beside the window send it, so there always is one. The
 // application draws the dialog as long as it is open.
-fn kit.dialog(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, out: M, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
-  let l = look.scroll(look.at_most_tall(look.at_most_wide(look.wide(look.pad(look.col(16), 20), look.of_window(94)), look.px(480)), look.of_window(92)));
+fn kit.dialog(
+  ghost M: Type, d: draw.Draw(M), id: Str, title: Str, out: M,
+  inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
+  let l = look.scroll(
+    look.at_most_tall(
+      look.at_most_wide(look.wide(look.pad(look.col(16), 20), look.of_window(94)), look.px(480)),
+      look.of_window(92)
+    ),
+  );
   let l = look.arriving(look.lifted(look.round(look.fill(l, look.raised()), 3), 3), 2);
-  let t = draw.named_by(draw.is(draw.id(draw.open(d, draw.Role.dialog, l), Str.clone(id)), draw.Is.modal, true), kit.part_id(id, "-t"));
+  let t = draw.named_by(
+    draw.is(draw.id(draw.open(d, draw.Role.dialog, l), Str.clone(id)), draw.Is.modal, true),
+    kit.part_id(id, "-t")
+  );
   let d = draw.within(draw.on(t, draw.On.dismiss, out), fn(d) => {
     let d = draw.box(d, look.leading(look.apart(look.row(16))), fn(d) => {
-      let t = draw.id(draw.open(d, draw.Role.heading, look.display(look.sized(look.plain(), 5))), kit.part_id(id, "-t"));
+      let t = draw.id(
+        draw.open(d, draw.Role.heading, look.display(look.sized(look.plain(), 5))),
+        kit.part_id(id, "-t")
+      );
       let d = draw.within(draw.has(t, draw.Has.level, 2), fn(d) => draw.show(d, title));
-      let t = draw.name(draw.on(draw.open(d, draw.Role.button, look.rigid(look.pad(kit.button_look(kit.Kind.quiet, false), 5))), draw.On.press, out), "Close");
+      let t = draw.name(
+        draw.on(
+          draw.open(
+            d, draw.Role.button, look.rigid(look.pad(kit.button_look(kit.Kind.quiet, false), 5))
+          ),
+          draw.On.press, out
+        ),
+        "Close"
+      );
       draw.within(t, fn(d) => kit.icon(d, kit.Icon.cross))
     });
     // The focus begins with what the dialog is about, and on the cross only when nothing there takes it.
@@ -665,14 +1217,23 @@ fn kit.dialog(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, out: M, insid
 }
 
 // The buttons at the end of a dialog.
-fn kit.answers(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) { draw.box(d, look.wrap(look.ended(look.row(8))), inside) }
+fn kit.answers(
+  ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
+  draw.box(d, look.wrap(look.ended(look.row(8))), inside)
+}
 
 // Asks before something that cannot be undone. `yes` is sent by the button `label`; the focus is on the other one.
-fn kit.confirm(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, question: Str, out: M, label: Str, yes: M) -> draw.Draw(M) {
+fn kit.confirm(
+  ghost M: Type, d: draw.Draw(M), id: Str, title: Str, question: Str, out: M, label: Str, yes: M
+) -> draw.Draw(M) {
   let d = kit.dialog(d, id, title, out, fn(d) => {
     let d = kit.prose(d, Str.clone(question));
     kit.answers(d, fn(d) => {
-      let d = draw.within(draw.focused(draw.on(kit.button_tag(d, kit.Kind.plain), draw.On.press, out)), fn(d) => draw.text(d, "Keep it"));
+      let d = draw.within(
+        draw.focused(draw.on(kit.button_tag(d, kit.Kind.plain), draw.On.press, out)),
+        fn(d) => draw.text(d, "Keep it")
+      );
       kit.button(d, kit.Kind.danger, Str.clone(label), yes)
     })
   });
@@ -685,60 +1246,124 @@ fn kit.confirm(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, question: St
 type kit.Mood { calm, new, good, warn, bad }
 
 // Messages that appear by themselves, in a corner. This box has to be there all the time, with or without messages in it: only then are new ones read aloud.
-fn kit.toasts(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
-  draw.within(draw.above(draw.open(d, draw.Role.status, look.trailing(look.col(8))), 3, 3, 16), inside)
+fn kit.toasts(
+  ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
+  draw.within(
+    draw.above(draw.open(d, draw.Role.status, look.trailing(look.col(8))), 3, 3, 16), inside
+  )
 }
 
 // One of them. `key` tells it from the others, and `out` takes it away; a timer of the application should do so, too, unless something has to be done about it.
-fn kit.toast(ghost M: Type, d: draw.Draw(M), key: i64, mood: kit.Mood, s: Str, out: M) -> draw.Draw(M) {
-  let line = match mood { calm => look.rule(), new => look.accent(), good => look.good(), warn => look.warn(), bad => look.bad() };
-  let l = look.max_width(look.lifted(look.round(look.fill(look.pad_each(look.row(12), 8, 8, 8, 14), look.raised()), 2), 2), 420);
-  let d = draw.within(draw.key(draw.open(d, draw.Role.none, look.arriving(look.edges(l, line, 0, 0, 3, 0), 2)), key), fn(d) => {
-    let d = draw.box(d, look.grow(look.plain()), fn(d) => draw.show(d, s));
-    let t = draw.name(draw.on(draw.open(d, draw.Role.button, look.rigid(look.pad(kit.button_look(kit.Kind.quiet, false), 5))), draw.On.press, out), "Close the message");
-    draw.within(t, fn(d) => kit.icon(d, kit.Icon.cross))
-  });
+fn kit.toast(ghost M: Type, d: draw.Draw(M), key: i64, mood: kit.Mood, s: Str, out: M) -> draw.Draw(
+  M
+) {
+  let line = match mood {
+    calm => look.rule(),
+    new => look.accent(),
+    good => look.good(),
+    warn => look.warn(),
+    bad => look.bad(),
+  };
+  let l = look.max_width(
+    look.lifted(
+      look.round(look.fill(look.pad_each(look.row(12), 8, 8, 8, 14), look.raised()), 2), 2
+    ),
+    420
+  );
+  let d = draw.within(
+    draw.key(draw.open(d, draw.Role.none, look.arriving(look.edges(l, line, 0, 0, 3, 0), 2)), key),
+    fn(d) => {
+      let d = draw.box(d, look.grow(look.plain()), fn(d) => draw.show(d, s));
+      let t = draw.name(
+        draw.on(
+          draw.open(
+            d, draw.Role.button, look.rigid(look.pad(kit.button_look(kit.Kind.quiet, false), 5))
+          ),
+          draw.On.press, out
+        ),
+        "Close the message"
+      );
+      draw.within(t, fn(d) => kit.icon(d, kit.Icon.cross))
+    },
+  );
   Str.drop(s);
   d
 }
 
 fn kit.badge(ghost M: Type, d: draw.Draw(M), mood: kit.Mood, s: Str) -> draw.Draw(M) {
-  let l = look.rigid(look.unbroken(look.weight(look.sized(look.round(look.pad_xy(look.plain(), 7, 1), 1), 1), 560)));
-  draw.words(d, match mood {
-    calm => look.colour(look.fill(l, look.sunk()), look.soft()), new => look.colour(look.fill(l, look.tint()), look.accent()),
-    good => look.colour(look.fill(l, look.good_tint()), look.good()), warn => look.colour(look.fill(l, look.warn_tint()), look.warn()),
-    bad => look.colour(look.fill(l, look.bad_tint()), look.bad()),
-  }, s)
+  let l = look.rigid(
+    look.unbroken(look.weight(look.sized(look.round(look.pad_xy(look.plain(), 7, 1), 1), 1), 560))
+  );
+  draw.words(
+    d, match mood {
+      calm => look.colour(look.fill(l, look.sunk()), look.soft()),
+      new => look.colour(look.fill(l, look.tint()), look.accent()),
+      good => look.colour(look.fill(l, look.good_tint()), look.good()),
+      warn => look.colour(look.fill(l, look.warn_tint()), look.warn()),
+      bad => look.colour(look.fill(l, look.bad_tint()), look.bad()),
+    },
+    s
+  )
 }
 
-fn kit.card(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn kit.card(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(
+  M
+) {
   draw.box(d, look.round(look.fill(look.pad(look.col(12), 16), look.surface()), 3), inside)
 }
 
 // The way to find everything by its name: a window with a field and the first of `n` things whose name has `query` in it. Mostly opened by Ctrl+K.
 fn kit.palette(
-  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, ref query: Str, edit: M, n: i64, name: (i: i64) -> Str,
-  pick: (x: kit.One(n)) -> M, out: M
+  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, ref query: Str, edit: M, n: i64,
+  name: (i: i64) -> Str, pick: (x: kit.One(n)) -> M, out: M
 ) -> draw.Draw(M) {
   let l = look.at_most_wide(look.wide(look.col(0), look.of_window(94)), look.px(560));
   let l = look.arriving(look.clip(look.lifted(look.round(look.fill(l, look.raised()), 3), 3)), 2);
-  let t = draw.name(draw.is(draw.open(d, draw.Role.dialog, l), draw.Is.modal, true), Str.clone(label));
-  let d = draw.within(draw.on(t, draw.On.dismiss, out), fn(d) => draw.local(d, id, 0, fn(d, mark) => {
-    let found = kit.found(query, n, name, 40, 0, vec.new());
-    let at = look.within(mark.value, 0, if vec.len(found) == 0 { 0 } else { vec.len(found) - 1 });
-    let l = look.edges(look.pad_xy(look.sized(look.full(look.plain()), 4), 16, 14), look.accent(), 0, 0, 2, 0);
-    let l = look.edge_when(l, 0, look.accent());
-    let t = draw.name(draw.typed(draw.id(draw.open(d, draw.Role.field, l), Str.clone(id)), draw.Typed.find), Str.clone(label));
-    let t = draw.on_do(draw.focused(draw.is(draw.hint(draw.value(t, query), Str.clone(label)), draw.Is.open, 0 < vec.len(found))), draw.On.edit, draw.Do.both(edit, mark, 0));
-    let d = draw.done(kit.steers(t, id, mark, mark, at, found, n, pick));
-    let l = look.scroll(look.at_most_tall(look.pad(look.col(1), 6), look.px(320)));
-    let d = if vec.len(found) == 0 { draw.within(draw.open(d, draw.Role.status, look.pad(look.colour(look.plain(), look.soft()), 16)), fn(d) => draw.text(d, "Nothing has this in its name.")) } else {
-      let t = draw.name(draw.id(draw.reach(draw.open(d, draw.Role.choices, l), at * 37, at * 37 + 48), kit.part_id(id, "-m")), Str.clone(label));
-      draw.within(t, fn(d) => kit.match_from(d, id, mark, at, found, n, name, pick, 0))
-    };
-    vec.drop(found);
-    d
-  }));
+  let t = draw.name(
+    draw.is(draw.open(d, draw.Role.dialog, l), draw.Is.modal, true), Str.clone(label)
+  );
+  let d = draw.within(
+    draw.on(t, draw.On.dismiss, out), fn(d) => draw.local(d, id, 0, fn(d, mark) => {
+      let found = kit.found(query, n, name, 40, 0, vec.new());
+      let at = look.within(mark.value, 0, if vec.len(found) == 0 { 0 } else { vec.len(found) - 1 });
+      let l = look.edges(
+        look.pad_xy(look.sized(look.full(look.plain()), 4), 16, 14), look.accent(), 0, 0, 2, 0
+      );
+      let l = look.edge_when(l, 0, look.accent());
+      let t = draw.name(
+        draw.typed(draw.id(draw.open(d, draw.Role.field, l), Str.clone(id)), draw.Typed.find),
+        Str.clone(label)
+      );
+      let t = draw.on_do(
+        draw.focused(
+          draw.is(
+            draw.hint(draw.value(t, query), Str.clone(label)), draw.Is.open, 0 < vec.len(found)
+          ),
+        ),
+        draw.On.edit, draw.Do.both(edit, mark, 0)
+      );
+      let d = draw.done(kit.steers(t, id, mark, mark, at, found, n, pick));
+      let l = look.scroll(look.at_most_tall(look.pad(look.col(1), 6), look.px(320)));
+      let d = if vec.len(found) == 0 {
+        draw.within(
+          draw.open(d, draw.Role.status, look.pad(look.colour(look.plain(), look.soft()), 16)),
+          fn(d) => draw.text(d, "Nothing has this in its name.")
+        )
+      } else {
+        let t = draw.name(
+          draw.id(
+            draw.reach(draw.open(d, draw.Role.choices, l), at * 37, at * 37 + 48),
+            kit.part_id(id, "-m")
+          ),
+          Str.clone(label)
+        );
+        draw.within(t, fn(d) => kit.match_from(d, id, mark, at, found, n, name, pick, 0))
+      };
+      vec.drop(found);
+      d
+    }),
+  );
   Str.drop(id);
   Str.drop(label);
   d
@@ -752,10 +1377,19 @@ fn kit.goes(
 ) -> draw.Tag(M) {
   let to = fn(t: draw.Tag(M), key: Str, i: i64) => {
     let i = look.within(i, 0, n - 1);
-    if 0 <= i && i < n && i != chosen { draw.on_key(t, key, pick(kit.One.one(i))) } else { Str.drop(key); t }
+    if 0 <= i && i < n && i != chosen {
+      draw.on_key(t, key, pick(kit.One.one(i)))
+    } else {
+      Str.drop(key);
+      t
+    }
   };
-  let t = to(to(t, "ArrowDown", chosen + 1), "ArrowUp", if chosen < 0 { n - 1 } else { chosen - 1 });
-  let t = to(to(t, "PageDown", (if chosen < 0 { 0 } else { chosen }) + page), "PageUp", chosen - page);
+  let t = to(
+    to(t, "ArrowDown", chosen + 1), "ArrowUp", if chosen < 0 { n - 1 } else { chosen - 1 }
+  );
+  let t = to(
+    to(t, "PageDown", (if chosen < 0 { 0 } else { chosen }) + page), "PageUp", chosen - page
+  );
   to(to(t, "Home", 0), "End", n - 1)
 }
 
@@ -763,15 +1397,34 @@ fn kit.goes(
 // scrolls to it. `tall` is a length such as `look.px(400)`, or 0 for a list that gets its height from a share of the room. `lines` draws the lines from `from` to `to`
 // with `draw.each_in`, each with `kit.line`.
 fn kit.list(
-  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, n: i64, high: i64, tall: i64, chosen: i64, pick: (x: kit.One(n)) -> M,
-  lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
+  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, n: i64, high: i64, tall: i64, chosen: i64,
+  pick: (x: kit.One(n)) -> M, lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
 ) -> draw.Draw(M) {
-  let d = draw.long(d, id, n, high, fn(d) => {
-    let l = look.scroll(look.col(0));
-    let t = draw.stop(draw.name(draw.id(draw.open(d, draw.Role.choices, if tall == 0 { look.grow(l) } else { look.tall(l, tall) }), Str.clone(id)), Str.clone(label)));
-    let t = kit.goes(t, n, chosen, 8, pick);
-    if 0 <= chosen && chosen < n { draw.reach(draw.active(t, kit.part_id(id, $"-{chosen}")), chosen * high, chosen * high + high) } else { t }
-  }, lines);
+  let d = draw.long(
+    d, id, n, high, fn(d) => {
+      let l = look.scroll(look.col(0));
+      let t = draw.stop(
+        draw.name(
+          draw.id(
+            draw.open(
+              d, draw.Role.choices, if tall == 0 { look.grow(l) } else { look.tall(l, tall) }
+            ),
+            Str.clone(id)
+          ),
+          Str.clone(label)
+        ),
+      );
+      let t = kit.goes(t, n, chosen, 8, pick);
+      if 0 <= chosen && chosen < n {
+        draw.reach(
+          draw.active(t, kit.part_id(id, $"-{chosen}")), chosen * high, chosen * high + high
+        )
+      } else {
+        t
+      }
+    },
+    lines
+  );
   Str.drop(id);
   Str.drop(label);
   d
@@ -779,9 +1432,13 @@ fn kit.list(
 
 // The line `i` of `n` of the list `id`, which `inside` draws side by side. `m` chooses it.
 fn kit.line(
-  ghost M: Type, d: draw.Draw(M), ref id: Str, i: i64, n: i64, high: i64, chosen: Bool, m: M, inside: (d: draw.Draw(M)) -> draw.Draw(M)
+  ghost M: Type, d: draw.Draw(M), ref id: Str, i: i64, n: i64, high: i64, chosen: Bool, m: M,
+  inside: (d: draw.Draw(M)) -> draw.Draw(M)
 ) -> draw.Draw(M) {
-  let l = look.edges(look.pointer(look.rigid(look.height(look.pad_xy(look.row(12), 14, 0), high)), 1), look.line(), 0, 0, 1, 0);
+  let l = look.edges(
+    look.pointer(look.rigid(look.height(look.pad_xy(look.row(12), 14, 0), high)), 1), look.line(),
+    0, 0, 1, 0
+  );
   let l = if chosen { look.fill(l, look.tint()) } else { look.hovered(l, look.sunk(), 0) };
   let t = draw.id(draw.open(d, draw.Role.choice, l), kit.part_id(id, $"-{i}"));
   let t = draw.has(draw.has(t, draw.Has.place, i + 1), draw.Has.of, n);
@@ -791,74 +1448,176 @@ fn kit.line(
 // A column. `wide`: in pixels, or 0 for one that takes the room that is left. `end`: numbers, which stand at the end. `sorts`: a press on its name sorts by it.
 type kit.Column : Own { column(name: Str, wide: i64, end: Bool, sorts: Bool) }
 
-fn kit.free_columns(v: vec.Vec(kit.Column)) -> Unit { vec.free_all(v, fn(c) => match c { column(name, wide, end, sorts) => Str.drop(name) }) }
+fn kit.free_columns(v: vec.Vec(kit.Column)) -> Unit {
+  vec.free_all(v, fn(c) => match c { column(name, wide, end, sorts) => Str.drop(name) })
+}
 
 fn kit.column_look(ref c: kit.Column) -> look.Look {
   let l = look.lines(look.pad_xy(look.plain(), 10, 0), 1);
-  let l = if c.wide <= 0 { look.at_least_wide(look.grow(l), look.px(140)) } else { look.rigid(look.width(l, c.wide)) };
+  let l = if c.wide <= 0 {
+    look.at_least_wide(look.grow(l), look.px(140))
+  } else {
+    look.rigid(look.width(l, c.wide))
+  };
   if c.end { look.figures(look.text_end(l)) } else { l }
 }
 
-fn kit.widths(ref v: vec.Vec(kit.Column), i: i64, x: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { kit.widths(v, i + 1, x + (if v[i].wide <= 0 { 140 } else { v[i].wide })) } else { x }
+fn kit.widths(ref v: vec.Vec(kit.Column), i: i64, x: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    kit.widths(v, i + 1, x + (if v[i].wide <= 0 { 140 } else { v[i].wide }))
+  } else {
+    x
+  }
 }
 
-fn kit.heads(ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(kit.Column), sorted: i64, sort: (i: i64) -> M, i: i64) -> draw.Draw(M) where 0 <= i decreases vec.len(v) - i {
+fn kit.heads(
+  ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(kit.Column), sorted: i64, sort: (i: i64) -> M,
+  i: i64
+) -> draw.Draw(M)
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let up = sorted == i + 1;
     let down = sorted == 0 - (i + 1);
-    let l = look.edges(kit.column_look(v[i]), if up || down { look.accent() } else { look.rule() }, 0, 0, if up || down { 3 } else { 1 }, 0);
-    let t = draw.has(draw.open(d, draw.Role.head, look.centred(look.with_flow(l, i64.or(l.flow, 1)))), draw.Has.column, i + 1);
-    let t = if up { draw.is(t, draw.Is.rising, true) } else if down { draw.is(t, draw.Is.falling, true) } else { t };
-    let l = look.unbroken(look.weight(look.sized(look.colour(look.row(4), if up || down { look.ink() } else { look.soft() }), 2), 560));
+    let l = look.edges(
+      kit.column_look(v[i]), if up || down { look.accent() } else { look.rule() }, 0, 0,
+      if up || down { 3 } else { 1 }, 0
+    );
+    let t = draw.has(
+      draw.open(d, draw.Role.head, look.centred(look.with_flow(l, i64.or(l.flow, 1)))),
+      draw.Has.column, i + 1
+    );
+    let t = if up {
+      draw.is(t, draw.Is.rising, true)
+    } else if down {
+      draw.is(t, draw.Is.falling, true)
+    } else {
+      t
+    };
+    let l = look.unbroken(
+      look.weight(
+        look.sized(look.colour(look.row(4), if up || down { look.ink() } else { look.soft() }), 2),
+        560
+      ),
+    );
     let l = if v[i].end { look.ended(l) } else { l };
-    let d = draw.within(t, fn(d) => if v[i].sorts {
-      let t = draw.on(draw.open(d, draw.Role.button, look.pointer(look.hovered(look.height(l, 36), 0, look.ink()), 1)), draw.On.press, sort(i));
-      draw.within(t, fn(d) => {
-        let d = draw.show(d, v[i].name);
-        if up { kit.icon(d, kit.Icon.arrow_up) } else if down { kit.icon(d, kit.Icon.arrow_down) } else { d }
-      })
-    } else { draw.says(d, draw.Role.none, l, v[i].name) });
+    let d = draw.within(
+      t, fn(d) => if v[i].sorts {
+        let t = draw.on(
+          draw.open(
+            d, draw.Role.button, look.pointer(look.hovered(look.height(l, 36), 0, look.ink()), 1)
+          ),
+          draw.On.press, sort(i)
+        );
+        draw.within(t, fn(d) => {
+          let d = draw.show(d, v[i].name);
+          if up {
+            kit.icon(d, kit.Icon.arrow_up)
+          } else if down {
+            kit.icon(d, kit.Icon.arrow_down)
+          } else {
+            d
+          }
+        })
+      } else {
+        draw.says(d, draw.Role.none, l, v[i].name)
+      },
+    );
     kit.heads(d, v, sorted, sort, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // A table of `n` rows, each `high` pixels high, of which only those that can be seen are drawn. The names of the columns stay at the top. `sorted` is the number of
 // the column + 1 by which the rows are in order, less than 0 when from the largest on, or 0; `sort` is sent with the number of a column. The rest is as for `kit.list`, with
 // `kit.row` for the lines.
 fn kit.table(
-  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, ref columns: vec.Vec(kit.Column), sorted: i64, sort: (i: i64) -> M, n: i64, high: i64, tall: i64, chosen: i64,
+  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, ref columns: vec.Vec(kit.Column),
+  sorted: i64, sort: (i: i64) -> M, n: i64, high: i64, tall: i64, chosen: i64,
   pick: (x: kit.One(n)) -> M, lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let wide = kit.widths(columns, 0, 0);
   let head = fn(d: draw.Draw(M)) => {
-    let l = look.min_width(look.height(look.stretched(look.fill(look.pinned(look.rigid(look.row(0))), look.surface())), 40), wide);
-    draw.within(draw.has(draw.open(d, draw.Role.row, l), draw.Has.row, 1), fn(d) => kit.heads(d, columns, sorted, sort, 0))
+    let l = look.min_width(
+      look.height(
+        look.stretched(look.fill(look.pinned(look.rigid(look.row(0))), look.surface())), 40
+      ),
+      wide
+    );
+    draw.within(
+      draw.has(draw.open(d, draw.Role.row, l), draw.Has.row, 1),
+      fn(d) => kit.heads(d, columns, sorted, sort, 0)
+    )
   };
-  let d = draw.long_below(d, id, n, high, fn(d) => {
-    let l = look.scroll_x(look.scroll(look.fill(look.col(0), look.surface())));
-    let t = draw.stop(draw.name(draw.id(draw.open(d, draw.Role.table, if tall == 0 { look.grow(l) } else { look.tall(l, tall) }), Str.clone(id)), Str.clone(label)));
-    let t = kit.goes(draw.has(draw.has(t, draw.Has.rows, n + 1), draw.Has.columns, vec.len(columns)), n, chosen, 8, pick);
-    // The names of the columns cover the first 40 pixels.
-    if 0 <= chosen && chosen < n { draw.reach(draw.active(t, kit.part_id(id, $"-{chosen}")), chosen * high, chosen * high + high + 40) } else { t }
-  }, head, draw.Role.rows, lines);
+  let d = draw.long_below(
+    d, id, n, high, fn(d) => {
+      let l = look.scroll_x(look.scroll(look.fill(look.col(0), look.surface())));
+      let t = draw.stop(
+        draw.name(
+          draw.id(
+            draw.open(
+              d, draw.Role.table, if tall == 0 { look.grow(l) } else { look.tall(l, tall) }
+            ),
+            Str.clone(id)
+          ),
+          Str.clone(label)
+        ),
+      );
+      let t = kit.goes(
+        draw.has(draw.has(t, draw.Has.rows, n + 1), draw.Has.columns, vec.len(columns)), n, chosen,
+        8, pick
+      );
+      // The names of the columns cover the first 40 pixels.
+      if 0 <= chosen && chosen < n {
+        draw.reach(
+          draw.active(t, kit.part_id(id, $"-{chosen}")), chosen * high, chosen * high + high + 40
+        )
+      } else {
+        t
+      }
+    },
+    head, draw.Role.rows, lines
+  );
   Str.drop(id);
   Str.drop(label);
   d
 }
 
-fn kit.cells(ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(kit.Column), cell: (d: draw.Draw(M), column: i64) -> draw.Draw(M), i: i64) -> draw.Draw(M) where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { kit.cells(draw.within(draw.open(d, draw.Role.cell, kit.column_look(v[i])), fn(d) => cell(d, i)), v, cell, i + 1) } else { d }
+fn kit.cells(
+  ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(kit.Column),
+  cell: (d: draw.Draw(M), column: i64) -> draw.Draw(M), i: i64
+) -> draw.Draw(M)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    kit.cells(
+      draw.within(draw.open(d, draw.Role.cell, kit.column_look(v[i])), fn(d) => cell(d, i)), v,
+      cell, i + 1
+    )
+  } else {
+    d
+  }
 }
 
 // The row `i` of the table `id`. `cell` draws what is in a column. `m` chooses the row.
 fn kit.row(
-  ghost M: Type, d: draw.Draw(M), ref id: Str, ref columns: vec.Vec(kit.Column), i: i64, high: i64, chosen: Bool, m: M, cell: (d: draw.Draw(M), column: i64) -> draw.Draw(M)
+  ghost M: Type, d: draw.Draw(M), ref id: Str, ref columns: vec.Vec(kit.Column), i: i64, high: i64,
+  chosen: Bool, m: M, cell: (d: draw.Draw(M), column: i64) -> draw.Draw(M)
 ) -> draw.Draw(M) {
-  let l = look.edges(look.pointer(look.rigid(look.height(look.row(0), high)), 1), look.line(), 0, 0, 1, 0);
-  let l = look.min_width(if chosen { look.fill(l, look.tint()) } else { look.hovered(l, look.sunk(), 0) }, kit.widths(columns, 0, 0));
-  let t = draw.has(draw.id(draw.open(d, draw.Role.row, l), kit.part_id(id, $"-{i}")), draw.Has.row, i + 2);
-  draw.within(draw.is(draw.on(t, draw.On.press, m), draw.Is.chosen, chosen), fn(d) => kit.cells(d, columns, cell, 0))
+  let l = look.edges(
+    look.pointer(look.rigid(look.height(look.row(0), high)), 1), look.line(), 0, 0, 1, 0
+  );
+  let l = look.min_width(
+    if chosen { look.fill(l, look.tint()) } else { look.hovered(l, look.sunk(), 0) },
+    kit.widths(columns, 0, 0)
+  );
+  let t = draw.has(
+    draw.id(draw.open(d, draw.Role.row, l), kit.part_id(id, $"-{i}")), draw.Has.row, i + 2
+  );
+  draw.within(
+    draw.is(draw.on(t, draw.On.press, m), draw.Is.chosen, chosen),
+    fn(d) => kit.cells(d, columns, cell, 0)
+  )
 }
 
 // ----- Trees -----
@@ -866,42 +1625,80 @@ fn kit.row(
 // A line of a tree: how deep it is, from 1 on, whether anything is in it, and whether that is shown.
 type kit.Node { leaf(depth: i64), shut(depth: i64), open(depth: i64) }
 
-fn kit.depth(x: kit.Node) -> i64 { match x { leaf(n) => n, shut(n) => n, open(n) => n } }
+fn kit.depth(x: kit.Node) -> i64 {
+  match x {
+    leaf(n) => n,
+    shut(n) => n,
+    open(n) => n,
+  }
+}
 
 fn kit.branch_from(
-  ghost M: Type, d: draw.Draw(M), n: i64, node: (i: i64) -> kit.Node, name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M,
-  flip: (x: kit.One(n)) -> M, i: i64, hidden: i64
+  ghost M: Type, d: draw.Draw(M), n: i64, node: (i: i64) -> kit.Node, name: (i: i64) -> Str,
+  chosen: i64, pick: (x: kit.One(n)) -> M, flip: (x: kit.One(n)) -> M, i: i64, hidden: i64
 ) -> draw.Draw(M) decreases n - i {
   if 0 <= i && i < n {
     let x = node(i);
     let depth = kit.depth(x);
-    if hidden < depth { kit.branch_from(d, n, node, name, chosen, pick, flip, i + 1, hidden) } else {
+    if hidden < depth {
+      kit.branch_from(d, n, node, name, chosen, pick, flip, i + 1, hidden)
+    } else {
       let on = i == chosen;
       let l = look.pad_each(kit.line_look(), 5, 10, 5, 6 + 18 * (depth - 1));
       let l = if on { look.weight(look.fill(l, look.tint()), 560) } else { l };
-      let t = draw.is(draw.key(draw.has(draw.open(d, draw.Role.branch, l), draw.Has.level, depth), i), draw.Is.chosen, on);
+      let t = draw.is(
+        draw.key(draw.has(draw.open(d, draw.Role.branch, l), draw.Has.level, depth), i),
+        draw.Is.chosen, on
+      );
       let t = draw.on(t, draw.On.press, pick(kit.One.one(i)));
       let t = match x {
-        leaf(n) => t, shut(depth) => draw.on_key(draw.is(t, draw.Is.open, false), "ArrowRight", flip(kit.One.one(i))),
-        open(depth) => draw.on_key(draw.is(t, draw.Is.open, true), "ArrowLeft", flip(kit.One.one(i))),
+        leaf(n) => t,
+        shut(depth) => draw.on_key(
+          draw.is(t, draw.Is.open, false), "ArrowRight", flip(kit.One.one(i))
+        ),
+        open(depth) => draw.on_key(
+          draw.is(t, draw.Is.open, true), "ArrowLeft", flip(kit.One.one(i))
+        ),
       };
       let d = draw.within(t, fn(d) => {
-        let turn = fn(d: draw.Draw(M), x: kit.Icon) =>
-          draw.within(draw.on(draw.open(d, draw.Role.none, look.colour(look.pad(look.rigid(look.plain()), 2), look.soft())), draw.On.press, flip(kit.One.one(i))), fn(d) => kit.icon(d, x));
-        let d = match x { leaf(n) => draw.box(d, look.rigid(look.width(look.plain(), 20)), fn(d) => d), shut(n) => turn(d, kit.Icon.right), open(n) => turn(d, kit.Icon.down) };
+        let turn = fn(d: draw.Draw(M), x: kit.Icon) => draw.within(
+          draw.on(
+            draw.open(
+              d, draw.Role.none, look.colour(look.pad(look.rigid(look.plain()), 2), look.soft())
+            ),
+            draw.On.press, flip(kit.One.one(i))
+          ),
+          fn(d) => kit.icon(d, x)
+        );
+        let d = match x {
+          leaf(n) => draw.box(d, look.rigid(look.width(look.plain(), 20)), fn(d) => d),
+          shut(n) => turn(d, kit.Icon.right),
+          open(n) => turn(d, kit.Icon.down),
+        };
         draw.words(d, look.lines(look.plain(), 1), name(i))
       });
-      kit.branch_from(d, n, node, name, chosen, pick, flip, i + 1, match x { shut(n) => depth, leaf(n) => 1000000, open(n) => 1000000 })
+      kit.branch_from(
+        d, n, node, name, chosen, pick, flip, i + 1, match x {
+          shut(n) => depth,
+          leaf(n) => 1000000,
+          open(n) => 1000000,
+        },
+      )
     }
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // A tree of `n` lines in the order in which they stand when all are open. What is in a line that is shut is left out. `pick` chooses a line, `flip` opens or shuts it.
 fn kit.tree(
-  ghost M: Type, d: draw.Draw(M), label: Str, n: i64, node: (i: i64) -> kit.Node, name: (i: i64) -> Str, chosen: i64,
-  pick: (x: kit.One(n)) -> M, flip: (x: kit.One(n)) -> M
+  ghost M: Type, d: draw.Draw(M), label: Str, n: i64, node: (i: i64) -> kit.Node,
+  name: (i: i64) -> Str, chosen: i64, pick: (x: kit.One(n)) -> M, flip: (x: kit.One(n)) -> M
 ) -> draw.Draw(M) {
-  draw.within(draw.roam(draw.name(draw.open(d, draw.Role.tree, look.col(1)), label), 1), fn(d) => kit.branch_from(d, n, node, name, chosen, pick, flip, 0, 1000000))
+  draw.within(
+    draw.roam(draw.name(draw.open(d, draw.Role.tree, look.col(1)), label), 1),
+    fn(d) => kit.branch_from(d, n, node, name, chosen, pick, flip, 0, 1000000)
+  )
 }
 
 // ----- Two parts side by side -----
@@ -909,26 +1706,57 @@ fn kit.tree(
 // Two parts with a line between them that can be moved with the pointer and with the arrow keys. `start` is the width of the first one before anybody has moved it, which is
 // never less than `least` nor more than `most`. In a narrow window they are below each other.
 fn kit.split(
-  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, start: i64, least: i64, most: i64, first: (d: draw.Draw(M)) -> draw.Draw(M), second: (d: draw.Draw(M)) -> draw.Draw(M)
+  ghost M: Type, d: draw.Draw(M), id: Str, label: Str, start: i64, least: i64, most: i64,
+  first: (d: draw.Draw(M)) -> draw.Draw(M), second: (d: draw.Draw(M)) -> draw.Draw(M)
 ) -> draw.Draw(M) {
-  let d = draw.window(d, fn(d, width, height) => if width < 720 {
-    draw.box(d, look.grow(look.col(0)), fn(d) => second(draw.box(d, look.edges(look.col(0), look.rule(), 0, 0, 1, 0), first)))
-  } else {
-    draw.local(d, id, start, fn(d, at) => {
-      let wide = look.within(at.value, least, most);
-      draw.box(d, look.grow(look.stretched(look.row(0))), fn(d) => {
-        let d = draw.within(draw.at(draw.open(d, draw.Role.none, look.rigid(look.col(0))), draw.Put.width, f64.from_i64(wide)), first);
-        let l = look.pointer(look.rigid(look.width(look.stretched(look.centred(look.row(0))), 9)), 5);
-        let t = draw.name(draw.stop(draw.open(d, draw.Role.separator, look.edge_when(l, 0, 0))), Str.clone(label));
-        let t = draw.is(draw.has(draw.has(draw.has(t, draw.Has.value, wide), draw.Has.least, least), draw.Has.most, most), draw.Is.upright, true);
-        let t = draw.on_do(draw.on_do(t, draw.On.grab, draw.Do.take(at, 1)), draw.On.drag, draw.Do.take(at, 1));
-        let t = draw.key_do(draw.key_do(t, "ArrowLeft", draw.Do.keep(at, look.within(wide - 16, least, most))), "ArrowRight", draw.Do.keep(at, look.within(wide + 16, least, most)));
-        let t = draw.key_do(draw.key_do(t, "Home", draw.Do.keep(at, least)), "End", draw.Do.keep(at, most));
-        let d = draw.within(t, fn(d) => draw.box(d, look.fill(look.width(look.plain(), 1), look.rule()), fn(d) => d));
-        draw.box(d, look.grow(look.col(0)), second)
+  let d = draw.window(
+    d, fn(d, width, height) => if width < 720 {
+      draw.box(
+        d, look.grow(look.col(0)),
+        fn(d) => second(draw.box(d, look.edges(look.col(0), look.rule(), 0, 0, 1, 0), first))
+      )
+    } else {
+      draw.local(d, id, start, fn(d, at) => {
+        let wide = look.within(at.value, least, most);
+        draw.box(d, look.grow(look.stretched(look.row(0))), fn(d) => {
+          let d = draw.within(
+            draw.at(
+              draw.open(d, draw.Role.none, look.rigid(look.col(0))), draw.Put.width,
+              f64.from_i64(wide)
+            ),
+            first
+          );
+          let l = look.pointer(
+            look.rigid(look.width(look.stretched(look.centred(look.row(0))), 9)), 5
+          );
+          let t = draw.name(
+            draw.stop(draw.open(d, draw.Role.separator, look.edge_when(l, 0, 0))), Str.clone(label)
+          );
+          let t = draw.is(
+            draw.has(
+              draw.has(draw.has(t, draw.Has.value, wide), draw.Has.least, least), draw.Has.most,
+              most
+            ),
+            draw.Is.upright, true
+          );
+          let t = draw.on_do(
+            draw.on_do(t, draw.On.grab, draw.Do.take(at, 1)), draw.On.drag, draw.Do.take(at, 1)
+          );
+          let t = draw.key_do(
+            draw.key_do(t, "ArrowLeft", draw.Do.keep(at, look.within(wide - 16, least, most))),
+            "ArrowRight", draw.Do.keep(at, look.within(wide + 16, least, most))
+          );
+          let t = draw.key_do(
+            draw.key_do(t, "Home", draw.Do.keep(at, least)), "End", draw.Do.keep(at, most)
+          );
+          let d = draw.within(
+            t, fn(d) => draw.box(d, look.fill(look.width(look.plain(), 1), look.rule()), fn(d) => d)
+          );
+          draw.box(d, look.grow(look.col(0)), second)
+        })
       })
-    })
-  });
+    },
+  );
   Str.drop(id);
   Str.drop(label);
   d
@@ -938,108 +1766,250 @@ fn kit.split(
 
 fn kit.month_name(month: i64) -> Str {
   match month {
-    1 => "January", 2 => "February", 3 => "March", 4 => "April", 5 => "May", 6 => "June",
-    7 => "July", 8 => "August", 9 => "September", 10 => "October", 11 => "November", _ => "December",
+    1 => "January",
+    2 => "February",
+    3 => "March",
+    4 => "April",
+    5 => "May",
+    6 => "June",
+    7 => "July",
+    8 => "August",
+    9 => "September",
+    10 => "October",
+    11 => "November",
+    _ => "December",
   }
 }
 fn kit.day_name(day: i64) -> Str {
-  match day { 0 => "Sunday", 1 => "Monday", 2 => "Tuesday", 3 => "Wednesday", 4 => "Thursday", 5 => "Friday", _ => "Saturday" }
+  match day {
+    0 => "Sunday",
+    1 => "Monday",
+    2 => "Tuesday",
+    3 => "Wednesday",
+    4 => "Thursday",
+    5 => "Friday",
+    _ => "Saturday",
+  }
 }
 
 // "24 December 2026".
-fn kit.date_name(x: calendar.Date) -> Str { let m = kit.month_name(x.month); let s = $"{x.day} {m} {x.year}"; Str.drop(m); s }
+fn kit.date_name(x: calendar.Date) -> Str {
+  let m = kit.month_name(x.month);
+  let s = $"{x.day} {m} {x.year}";
+  Str.drop(m);
+  s
+}
+
+// What the slot of `kit.date` keeps while the month of `x` is open. `move`: the focus goes to `x`.
+fn kit.turned(x: calendar.Date, n: i64, move: Bool) -> i64 {
+  2 * (calendar.day(calendar.add_months(x, n)) + 1000000) + (if move { 1 } else { 0 })
+}
 
 fn kit.day_cells(
-  ghost M: Type, d: draw.Draw(M), open: draw.Slot, first: i64, month: i64, chosen: i64, today: i64, pick: (x: kit.Day) -> M, i: i64
+  ghost M: Type, d: draw.Draw(M), open: draw.Slot, first: i64, month: i64, chosen: i64, today: i64,
+  pick: (x: kit.Day) -> M, i: i64
 ) -> draw.Draw(M) decreases 7 - i {
   if 0 <= i && i < 7 {
     let day = first + i;
     let x = calendar.date_of(day);
     let on = day == chosen;
-    let l = look.pointer(look.fixed(look.centred(look.figures(look.round(look.square(look.row(0), 38), 2)))), 1);
-    let l = if on { look.colour(look.fill(l, look.accent()), look.on_accent()) } else if x.month != month { look.hovered(look.colour(l, look.faint()), look.sunk(), 0) }
-      else { look.hovered(l, look.sunk(), 0) };
-    let l = if day == today && !on { look.underlined(look.weight(look.colour(l, look.accent()), 620)) } else { l };
+    let l = look.pointer(
+      look.fixed(look.centred(look.figures(look.round(look.square(look.row(0), 38), 2)))), 1
+    );
+    let l = if on {
+      look.colour(look.fill(l, look.accent()), look.on_accent())
+    } else if x.month != month {
+      look.hovered(look.colour(l, look.faint()), look.sunk(), 0)
+    } else {
+      look.hovered(l, look.sunk(), 0)
+    };
+    let l = if day == today && !on {
+      look.underlined(look.weight(look.colour(l, look.accent()), 620))
+    } else {
+      l
+    };
     let t = draw.is(draw.open(d, draw.Role.cell, l), draw.Is.chosen, on);
     let t = if day == today { draw.is(t, draw.Is.current, true) } else { t };
+    let t = if open.value == kit.turned(x, 0, true) {
+      draw.focused_at(t, x.year * 12 + x.month)
+    } else {
+      t
+    };
+    let t = draw.key_do(
+      draw.key_do(t, "PageUp", draw.Do.keep(open, kit.turned(x, -1, true))), "PageDown",
+      draw.Do.keep(open, kit.turned(x, 1, true))
+    );
     let name = kit.date_name(x);
     let week = kit.day_name(calendar.weekday(day));
     let t = draw.name(t, $"{week}, {name}");
     Str.drop(week);
     Str.drop(name);
-    let t = if calendar.is_date(x) with good { draw.on_do(t, draw.On.press, draw.Do.both(pick(kit.Day.day(x, good)), open, 0)) } else { t };
-    kit.day_cells(draw.within(t, fn(d) => draw.number(d, x.day)), open, first, month, chosen, today, pick, i + 1)
-  } else { d }
+    let t = if calendar.is_date(x) with good {
+      draw.on_do(t, draw.On.press, draw.Do.both(pick(kit.Day.day(x, good)), open, 0))
+    } else {
+      t
+    };
+    kit.day_cells(
+      draw.within(t, fn(d) => draw.number(d, x.day)), open, first, month, chosen, today, pick, i + 1
+    )
+  } else {
+    d
+  }
 }
 
 fn kit.week_rows(
-  ghost M: Type, d: draw.Draw(M), open: draw.Slot, first: i64, month: i64, chosen: i64, today: i64, pick: (x: kit.Day) -> M, i: i64
+  ghost M: Type, d: draw.Draw(M), open: draw.Slot, first: i64, month: i64, chosen: i64, today: i64,
+  pick: (x: kit.Day) -> M, i: i64
 ) -> draw.Draw(M) decreases 6 - i {
   if 0 <= i && i < 6 {
-    let d = draw.within(draw.open(d, draw.Role.row, look.row(0)), fn(d) => kit.day_cells(d, open, first + 7 * i, month, chosen, today, pick, 0));
+    let d = draw.within(
+      draw.open(d, draw.Role.row, look.row(0)),
+      fn(d) => kit.day_cells(d, open, first + 7 * i, month, chosen, today, pick, 0)
+    );
     kit.week_rows(d, open, first, month, chosen, today, pick, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 fn kit.week_heads(ghost M: Type, d: draw.Draw(M), i: i64) -> draw.Draw(M) decreases 7 - i {
   if 0 <= i && i < 7 {
     let name = kit.day_name(if i == 6 { 0 } else { i + 1 });
-    let l = look.text_middle(look.sized(look.colour(look.width(look.plain(), 38), look.faint()), 1));
+    let l = look.text_middle(
+      look.sized(look.colour(look.width(look.plain(), 38), look.faint()), 1)
+    );
     let short = text.slice(name, 0, 2);
-    let d = draw.within(draw.name(draw.open(d, draw.Role.head, l), name), fn(d) => draw.show(d, short));
+    let d = draw.within(
+      draw.name(draw.open(d, draw.Role.head, l), name), fn(d) => draw.show(d, short)
+    );
     Str.drop(short);
     kit.week_heads(d, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // A day, from a month that opens. `today` is marked, and shown when no day is chosen. What `pick` gets is a day of the calendar.
 fn kit.date(
-  ghost M: Type, d: draw.Draw(M), f: kit.Field, chosen: option.Option(calendar.Date), today: calendar.Date, pick: (x: kit.Day) -> M
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, chosen: option.Option(calendar.Date),
+  today: calendar.Date, pick: (x: kit.Day) -> M
 ) -> draw.Draw(M) {
-  // `open` keeps the month that is shown, counted from the year 0, or 0 when nothing is open.
-  let d = kit.framed(d, f, "", fn(d) => draw.local(d, f.id, 0, fn(d, open) => draw.box(d, look.col(0), fn(d) => {
-    let is = open.value != 0 && !kit.flag(f, 4);
-    let base = match chosen { none => today, some(x) => x };
-    let shown = match chosen { none => Str.clone(f.hint), some(x) => kit.date_name(x) };
-    let t = draw.id(draw.open(d, draw.Role.button, look.pointer(kit.field_look(look.apart(look.row(8)), f), if kit.flag(f, 4) { 7 } else { 1 })), Str.clone(f.id));
-    let t = draw.name(t, Str.concat(Str.concat(Str.clone(f.label), ": "), shown));
-    let t = if Str.len(f.note) == 0 { t } else { draw.about_by(t, kit.part_id(f.id, "-n")) };
-    let t = if kit.flag(f, 4) { draw.is(t, draw.Is.off, true) } else { draw.on_do(draw.is(t, draw.Is.open, is), draw.On.press, draw.Do.keep(open, if is { 0 } else { base.year * 12 + base.month - 1 })) };
-    let d = draw.within(t, fn(d) => {
-      let d = draw.box(d, look.figures(match chosen { none => look.colour(look.plain(), look.faint()), some(x) => look.plain() }), fn(d) => draw.show(d, shown));
-      draw.box(d, look.rigid(look.colour(look.plain(), look.soft())), fn(d) => kit.icon(d, kit.Icon.calendar))
-    });
-    Str.drop(shown);
-    if is {
-      let month = calendar.add_months(calendar.Date.date(0, 1, 1), open.value);
-      let first = calendar.day(month);
-      // Weeks begin on Monday.
-      let before = i64.rem(calendar.weekday(first) + 6, 7);
-      let none = 0 - 1000000000;
-      let on = match chosen { none => none, some(x) => calendar.day(x) };
-      let l = look.arriving(look.border(look.lifted(look.round(look.fill(look.pad(look.col(8), 12), look.raised()), 3), 2), look.line()), 3);
-      let t = draw.name(draw.beside(draw.open(d, draw.Role.dialog, l), draw.Side.below, 0, 4), Str.clone(f.label));
-      let t = draw.key_do(draw.key_do(kit.closes(t, open), "PageDown", draw.Do.keep(open, open.value + 1)), "PageUp", draw.Do.keep(open, open.value - 1));
-      draw.within(t, fn(d) => {
-        let d = draw.box(d, look.apart(look.row(4)), fn(d) => {
-          let turn = fn(d: draw.Draw(M), x: kit.Icon, name: Str, n: i64) => {
-            let t = draw.open(d, draw.Role.button, look.pad(kit.button_look(kit.Kind.quiet, false), 7));
-            draw.within(draw.name(draw.on_do(t, draw.On.press, draw.Do.keep(open, open.value + n)), name), fn(d) => kit.icon(d, x))
-          };
-          let d = turn(d, kit.Icon.left, "The month before", -1);
-          let name = kit.month_name(month.month);
-          let d = draw.within(draw.open(d, draw.Role.status, look.weight(look.plain(), 560)), fn(d) => draw.text(d, $"{name} {month.year}"));
-          Str.drop(name);
-          turn(d, kit.Icon.right, "The month after", 1)
+  // `open` keeps a day of the month that is shown, or 0 when nothing is open: see `kit.turned`.
+  let d = kit.framed(
+    d, f, "", fn(d) => draw.local(
+      d, f.id, 0, fn(d, open) => draw.box(d, look.col(0), fn(d) => {
+        let is = open.value != 0 && !kit.flag(f, 4);
+        let base = match chosen {
+          none => today,
+          some(x) => x,
+        };
+        let shown = match chosen {
+          none => Str.clone(f.hint),
+          some(x) => kit.date_name(x),
+        };
+        let t = draw.id(
+          draw.open(
+            d, draw.Role.button,
+            look.pointer(
+              kit.field_look(look.apart(look.row(8)), f), if kit.flag(f, 4) { 7 } else { 1 }
+            ),
+          ),
+          Str.clone(f.id)
+        );
+        let t = draw.name(t, kit.with_value(f.label, shown));
+        let t = if Str.len(f.note) == 0 { t } else { draw.about_by(t, kit.part_id(f.id, "-n")) };
+        let t = if kit.flag(f, 4) {
+          draw.is(t, draw.Is.off, true)
+        } else {
+          draw.on_do(
+            draw.is(t, draw.Is.open, is), draw.On.press,
+            draw.Do.keep(open, if is { 0 } else { kit.turned(base, 0, true) })
+          )
+        };
+        let d = draw.within(t, fn(d) => {
+          let d = draw.box(
+            d, look.figures(
+              match chosen {
+                none => look.colour(look.plain(), look.faint()),
+                some(x) => look.plain(),
+              },
+            ),
+            fn(d) => draw.show(d, shown)
+          );
+          draw.box(
+            d, look.rigid(look.colour(look.plain(), look.soft())),
+            fn(d) => kit.icon(d, kit.Icon.calendar)
+          )
         });
-        let t = draw.focused(draw.roam(draw.name(draw.open(d, draw.Role.table, look.col(0)), Str.clone(f.label)), 3));
-        draw.within(t, fn(d) => {
-          let d = draw.within(draw.open(d, draw.Role.row, look.row(0)), fn(d) => kit.week_heads(d, 0));
-          kit.week_rows(d, open, first - before, month.month, on, calendar.day(today), pick, 0)
-        })
-      })
-    } else { d }
-  })));
+        Str.drop(shown);
+        if is {
+          let month = calendar.date_of(i64.shr_s(open.value, 1) - 1000000);
+          let first = calendar.day(month) - month.day + 1;
+          // Weeks begin on Monday.
+          let before = i64.rem(calendar.weekday(first) + 6, 7);
+          let none = 0 - 1000000000;
+          let on = match chosen {
+            none => none,
+            some(x) => calendar.day(x),
+          };
+          let l = look.arriving(
+            look.border(
+              look.lifted(look.round(look.fill(look.pad(look.col(8), 12), look.raised()), 3), 2),
+              look.line()
+            ),
+            3
+          );
+          let t = draw.name(
+            draw.beside(draw.open(d, draw.Role.dialog, l), draw.Side.below, 0, 4),
+            Str.clone(f.label)
+          );
+          let t = draw.key_do(
+            draw.key_do(
+              kit.closes(t, open), "PageDown", draw.Do.keep(open, kit.turned(month, 1, false))
+            ),
+            "PageUp", draw.Do.keep(open, kit.turned(month, -1, false))
+          );
+          draw.within(t, fn(d) => {
+            let d = draw.box(d, look.apart(look.row(4)), fn(d) => {
+              let turn = fn(d: draw.Draw(M), x: kit.Icon, name: Str, n: i64) => {
+                let t = draw.open(
+                  d, draw.Role.button, look.pad(kit.button_look(kit.Kind.quiet, false), 7)
+                );
+                draw.within(
+                  draw.name(
+                    draw.on_do(t, draw.On.press, draw.Do.keep(open, kit.turned(month, n, false))),
+                    name
+                  ),
+                  fn(d) => kit.icon(d, x)
+                )
+              };
+              let d = turn(d, kit.Icon.left, "The month before", -1);
+              let name = kit.month_name(month.month);
+              let d = draw.within(
+                draw.open(d, draw.Role.status, look.weight(look.plain(), 560)),
+                fn(d) => draw.text(d, $"{name} {month.year}")
+              );
+              Str.drop(name);
+              turn(d, kit.Icon.right, "The month after", 1)
+            });
+            let t = draw.focused(
+              draw.roam(
+                draw.name(draw.open(d, draw.Role.table, look.col(0)), Str.clone(f.label)), 3
+              ),
+            );
+            draw.within(t, fn(d) => {
+              let d = draw.within(
+                draw.open(d, draw.Role.row, look.row(0)), fn(d) => kit.week_heads(d, 0)
+              );
+              kit.week_rows(d, open, first - before, month.month, on, calendar.day(today), pick, 0)
+            })
+          })
+        } else {
+          d
+        }
+      }),
+    ),
+  );
   kit.free_field(f);
   d
 }

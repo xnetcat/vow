@@ -17,13 +17,25 @@ import "std/text.vow";
 // ----- Numbers -----
 
 // A number that is not outside of its limits.
-type valid.Within(least: i64, most: i64) { within(x: i64, ghost lo: least <= x, ghost hi: x <= most) }
+type valid.Within(least: i64, most: i64) {
+  within(x: i64, ghost lo: least <= x, ghost hi: x <= most),
+}
 
-fn valid.number(ghost least: i64, ghost most: i64, w: valid.Within(least, most)) -> i64 { match w { within(x, lo, hi) => x } }
+fn valid.number(ghost least: i64, ghost most: i64, w: valid.Within(least, most)) -> i64 {
+  match w { within(x, lo, hi) => x }
+}
 
 // The number of the limits that is nearest to `x`.
-fn valid.nearest(least: i64, most: i64, x: i64, ghost some: least <= most) -> valid.Within(least, most) {
-  if x < least { valid.Within.within(least) } else if most < x { valid.Within.within(most) } else { valid.Within.within(x) }
+fn valid.nearest(least: i64, most: i64, x: i64, ghost some: least <= most) -> valid.Within(
+  least, most
+) {
+  if x < least {
+    valid.Within.within(least)
+  } else if most < x {
+    valid.Within.within(most)
+  } else {
+    valid.Within.within(x)
+  }
 }
 
 // ----- Texts -----
@@ -34,22 +46,36 @@ type valid.Text(rule: (ref s: Str) -> Bool) : Own { text(s: Str, ghost ok: rule(
 type valid.Checked(rule: (ref s: Str) -> Bool) : Own { good(x: valid.Text(rule)), bad(s: Str) }
 
 fn valid.check(rule: (ref s: Str) -> Bool, s: Str) -> valid.Checked(rule) {
-  if rule(s) with ok { valid.Checked.good(valid.Text.text(rule, s, ok)) } else { valid.Checked.bad(s) }
+  if rule(s) with ok {
+    valid.Checked.good(valid.Text.text(rule, s, ok))
+  } else {
+    valid.Checked.bad(s)
+  }
 }
 
 // The text again, which from now on is any text.
-fn valid.out(ghost rule: (ref s: Str) -> Bool, x: valid.Text(rule)) -> Str { match x { text(s, ok) => s } }
+fn valid.out(ghost rule: (ref s: Str) -> Bool, x: valid.Text(rule)) -> Str {
+  match x { text(s, ok) => s }
+}
 
 // ----- Rules -----
 
 // Whether there is something else than spaces in `s` from `i` on.
 fn valid.any_from(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) { if text.byte_at(s, i) <= 32 { valid.any_from(s, i + 1) } else { true } } else { false }
+  if i < Str.len(s) {
+    if text.byte_at(s, i) <= 32 { valid.any_from(s, i + 1) } else { true }
+  } else {
+    false
+  }
 }
 fn valid.is_filled(ref s: Str) -> Bool { valid.any_from(s, 0) }
 
 fn valid.no_space(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) { if text.byte_at(s, i) <= 32 { false } else { valid.no_space(s, i + 1) } } else { true }
+  if i < Str.len(s) {
+    if text.byte_at(s, i) <= 32 { false } else { valid.no_space(s, i + 1) }
+  } else {
+    true
+  }
 }
 
 // Something, an `@`, and a name with a point in it that does not end in one. Whether anyone reads it only a message to it tells.
@@ -59,13 +85,23 @@ fn valid.is_mail(ref s: Str) -> Bool {
     none => false,
     some(at) => 0 < at && valid.no_space(s, 0) && match text.find_byte(s, '@', at + 1) {
       some(second) => false,
-      none => match text.find_byte(s, '.', at + 2) { none => false, some(point) => point < n - 1 && text.byte_at(s, n - 1) != '.' }
-    }
+      none => match text.find_byte(s, '.', at + 2) {
+        none => false,
+        some(point) => point < n - 1 && text.byte_at(s, n - 1) != '.',
+      },
+    },
   }
 }
 
 fn valid.digits_from(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) { let c = text.byte_at(s, i); '0' <= c && c <= '9' && valid.digits_from(s, i + 1) } else { true }
+  if i < Str.len(s) {
+    let c = text.byte_at(s, i);
+    '0' <= c && c <= '9' && valid.digits_from(s, i + 1)
+  } else {
+    true
+  }
 }
 // A whole number without a sign, of at most 18 digits, which fits into an `i64`.
-fn valid.is_count(ref s: Str) -> Bool { 0 < Str.len(s) && Str.len(s) <= 18 && valid.digits_from(s, 0) }
+fn valid.is_count(ref s: Str) -> Bool {
+  0 < Str.len(s) && Str.len(s) <= 18 && valid.digits_from(s, 0)
+}

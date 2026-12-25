@@ -94,7 +94,7 @@ A fact is a word, `[bytes that follow (32) | small (16) | which (8) | kind (8)]`
 | 17, 18 | `source`, `along` | the address of a picture; a path: `M L C Q Z` with absolute places, which is as large as its `drawing` makes it and drawn as thick as the top border of its look says, in pixels |
 | 19 | `draw.beside` | a layer next to the box around it. `which`: 0-3 side: 0 below, 1 above, 2 right, 3 left; 4-5 along: 0 starts level, 1 middles, 2 ends, 3 at least as wide. `small`: gap. On the other side when there is no room, and always inside of the window |
 | 20 | `draw.roam` | arrow keys move the focus. `which`: 1 up and down, 2 left and right, 3 both |
-| 21 | `draw.focused` | the focus goes there when the box appears, or to where Tab would stop first in it when the box cannot have it |
+| 21 | `draw.focused` | the focus goes there when the box appears, or to where Tab would stop first in it when the box cannot have it. A number above 0 (`draw.focused_at`): also when the number changes |
 | 22 | `draw.target` | the number for `Input.over` |
 | 23 | `draw.reach` | 32 bits each: from and to, the pixels that are to be seen in a box that scrolls |
 | 24 | `draw.key` | a number that tells the box from its siblings |

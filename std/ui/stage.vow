@@ -24,11 +24,17 @@ import "std/ui/motion.vow";
 import "std/ui/draw.vow";
 
 // An effect that was started and has given no result yet. `due`: when a timer ends, or -1 for what `stage.answer` answers.
-type stage.Wait(M: Type) : Own { wait(kind: i64, name: Str, asked: Str, due: i64, every: i64, ok: M, failed: M) }
+type stage.Wait(M: Type) : Own {
+  wait(kind: i64, name: Str, asked: Str, due: i64, every: i64, ok: M, failed: M),
+}
 
-// `focus`: the way to the box that has the focus; without one, the keys go to the first box. `wanted`: the id of the box that gets it next. `trouble`: what went wrong first, or "".
+// `focus`: the way to the box that has the focus; without one, the keys go to the first box. `backs`: where it was before
+// each layer that took it, the last one last. `wanted`: the id of the box that gets it next. `trouble`: what went wrong first, or "".
 type stage.Stage(S: Own, M: Type) : Own {
-  stage(state: S, d: draw.Draw(M), now: i64, waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64), wanted: Str, trouble: Str),
+  stage(
+    state: S, d: draw.Draw(M), now: i64, waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64),
+    backs: vec.Vec(vec.Vec(i64)), wanted: Str, trouble: Str
+  ),
 }
 
 // What a user does, or what a test looks at.
@@ -65,7 +71,9 @@ fn stage.sees(role: draw.Role, name: Str) -> stage.Act { stage.Act.sees(role, na
 fn stage.misses(role: draw.Role, name: Str) -> stage.Act { stage.Act.misses(role, name) }
 fn stage.reads(text: Str) -> stage.Act { stage.Act.reads(text) }
 fn stage.looks(outline: Str) -> stage.Act { stage.Act.looks(outline) }
-fn stage.drag(role: draw.Role, name: Str, target: i64) -> stage.Act { stage.Act.drag(role, name, target) }
+fn stage.drag(role: draw.Role, name: Str, target: i64) -> stage.Act {
+  stage.Act.drag(role, name, target)
+}
 fn stage.answer(name: Str, ok: Bool, text: Str) -> stage.Act { stage.Act.answer(name, ok, text) }
 
 // ----- Names -----
@@ -85,41 +93,74 @@ fn stage.role_name(n: i64) -> Str {
 // The text of a fact of a box.
 fn stage.fact(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64, which: i64) -> Str {
   if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
-    draw.fact_str(d.back.store[n.scope].body, draw.fact_of(d.back.store[n.scope].body, n.at, kind, which))
-  } else { "" }
+    draw.fact_str(
+      d.back.store[n.scope].body, draw.fact_of(d.back.store[n.scope].body, n.at, kind, which)
+    )
+  } else {
+    ""
+  }
 }
 
 // A number that a node says about itself, or `other`; for what is true of it 1 or 0.
-fn stage.number(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, what: draw.Has, other: i64) -> i64 {
+fn stage.number(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, what: draw.Has, other: i64
+) -> i64 {
   if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
     let at = draw.fact_of(d.back.store[n.scope].body, n.at, 9, draw.has_number(what));
     if at < 0 { other } else { draw.fact_number(d.back.store[n.scope].body, at) }
-  } else { other }
+  } else {
+    other
+  }
 }
 fn stage.is(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, what: draw.Is) -> i64 {
   if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
     let at = draw.fact_of(d.back.store[n.scope].body, n.at, 8, draw.is_number(what));
     if at < 0 { -1 } else { draw.fact_small(d.back.store[n.scope].body, at) }
-  } else { -1 }
+  } else {
+    -1
+  }
 }
 
 fn stage.has_fact(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64, which: i64) -> Bool {
-  if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) { 0 <= draw.fact_of(d.back.store[n.scope].body, n.at, kind, which) } else { false }
+  if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+    0 <= draw.fact_of(d.back.store[n.scope].body, n.at, kind, which)
+  } else {
+    false
+  }
 }
 
 // The text in the nodes from `i` to `end`, with a space between two boxes.
-fn stage.words(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, out: Str) -> Str decreases end - i {
+fn stage.words(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, out: Str
+) -> Str decreases end - i {
   if 0 <= i && i < end && i < vec.len(v) {
     let n = v[i];
     let out = if n.kind == 1 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
-      let out = if n.index == 0 && 0 < Str.len(out) { Str.push(out, ' ') } else { out };
-      text.append_range(out, d.back.store[n.scope].body, n.at + 8, n.at + draw.size(draw.word(d.back.store[n.scope].body, n.at)))
-    } else { out };
+      let at = Str.len(out);
+      let out = if 0 < at && text.byte_at(out, at - 1) != ' '
+        && text.byte_at(d.back.store[n.scope].body, n.at + 8) != ' ' {
+        Str.push(out, ' ')
+      } else {
+        out
+      };
+      text.append_range(
+        out, d.back.store[n.scope].body, n.at + 8,
+        n.at + draw.size(draw.word(d.back.store[n.scope].body, n.at))
+      )
+    } else {
+      out
+    };
     stage.words(d, v, i + 1, end, out)
-  } else { out }
+  } else {
+    out
+  }
 }
 
-fn stage.with_fact(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), role: i64, kind: i64, ref value: Str, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+fn stage.with_fact(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), role: i64, kind: i64,
+  ref value: Str, i: i64
+) -> i64
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let n = v[i];
     let hit = if n.kind == 2 && (role < 0 || role == n.role) {
@@ -127,14 +168,19 @@ fn stage.with_fact(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node)
       let same = 0 < Str.len(s) && Str.eq(s, value);
       Str.drop(s);
       same
-    } else { false };
+    } else {
+      false
+    };
     if hit { i } else { stage.with_fact(d, v, role, kind, value, i + 1) }
-  } else { -1 }
+  } else {
+    -1
+  }
 }
 
 // Whether the text in a box with this role is its name.
 fn stage.is_named_by_text(role: i64) -> Bool {
-  (1 <= role && role <= 7) || role == 22 || role == 24 || role == 27 || role == 30 || (32 <= role && role <= 34) || (37 <= role && role <= 39) || role == 41 || role == 47
+  (1 <= role && role <= 7) || role == 22 || role == 24 || role == 27 || role == 30
+    || (32 <= role && role <= 34) || (37 <= role && role <= 39) || role == 41 || role == 47
 }
 
 // What node `i` is called: the name that it has, or that of the box that names it, or the text in it.
@@ -142,25 +188,47 @@ fn stage.name(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: 
   if 0 <= i && i < vec.len(v) {
     let n = v[i];
     let own = stage.fact(d, n, 1, 0);
-    if 0 < Str.len(own) { own } else {
+    if 0 < Str.len(own) {
+      own
+    } else {
       Str.drop(own);
       let by = stage.fact(d, n, 4, 0);
       let id = stage.fact(d, n, 3, 0);
-      let other = if 0 < Str.len(by) { stage.with_fact(d, v, -1, 3, by, 0) } else if 0 < Str.len(id) { stage.with_fact(d, v, 47, 6, id, 0) } else { -1 };
+      let other = if 0 < Str.len(by) {
+        stage.with_fact(d, v, -1, 3, by, 0)
+      } else if 0 < Str.len(id) {
+        stage.with_fact(d, v, 47, 6, id, 0)
+      } else {
+        -1
+      };
       Str.drop(by);
       Str.drop(id);
-      if 0 <= other && other < vec.len(v) { stage.words(d, v, other + 1, v[other].next, "") }
-      else if n.role == 9 { stage.fact(d, n, 15, 0) }
-      else if stage.is_named_by_text(n.role) { stage.words(d, v, i + 1, n.next, "") } else { "" }
+      if 0 <= other && other < vec.len(v) {
+        stage.words(d, v, other + 1, v[other].next, "")
+      } else if n.role == 9 {
+        stage.fact(d, n, 15, 0)
+      } else if stage.is_named_by_text(n.role) {
+        stage.words(d, v, i + 1, n.next, "")
+      } else {
+        ""
+      }
     }
-  } else { "" }
+  } else {
+    ""
+  }
 }
 
 // ----- The picture as a text -----
 
-fn stage.push_is(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, s: Str, what: draw.Is, yes: Str, no: Str) -> Str {
+fn stage.push_is(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, s: Str, what: draw.Is, yes: Str, no: Str
+) -> Str {
   let x = stage.is(d, n, what);
-  let s = if x < 0 { s } else if x == 2 { Str.concat(Str.concat(s, " partly "), yes) } else {
+  let s = if x < 0 {
+    s
+  } else if x == 2 {
+    Str.concat(Str.concat(s, " partly "), yes)
+  } else {
     let word = if x == 1 { Str.clone(yes) } else { Str.clone(no) };
     let s = if 0 < Str.len(word) { Str.concat(Str.push(s, ' '), word) } else { s };
     Str.drop(word);
@@ -171,9 +239,13 @@ fn stage.push_is(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, s: Str, what:
   s
 }
 
-fn stage.push_has(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, s: Str, what: draw.Has, name: Str) -> Str {
+fn stage.push_has(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, s: Str, what: draw.Has, name: Str
+) -> Str {
   let x = stage.number(d, n, what, -9223372036854775807);
-  let s = if x == -9223372036854775807 { s } else {
+  let s = if x == -9223372036854775807 {
+    s
+  } else {
     let s = Str.push(Str.concat(Str.push(s, ' '), name), '=');
     let x = Str.from_i64(x);
     let s = Str.concat(s, x);
@@ -184,23 +256,39 @@ fn stage.push_has(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, s: Str, what
   s
 }
 
-fn stage.indent(s: Str, n: i64) -> Str decreases n { if n <= 0 { s } else { stage.indent(Str.concat(s, "  "), n - 1) } }
+fn stage.indent(s: Str, n: i64) -> Str decreases n {
+  if n <= 0 { s } else { stage.indent(Str.concat(s, "  "), n - 1) }
+}
 
 // One line for node `i`.
-fn stage.line(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, focus: i64, s: Str) -> Str {
+fn stage.line(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, focus: i64, s: Str
+) -> Str {
   if 0 <= i && i < vec.len(v) {
     let n = v[i];
     if n.kind == 1 {
       if 0 <= n.scope && n.scope < vec.len(d.back.store) {
         let s = Str.push(s, '"');
-        Str.push(text.append_range(s, d.back.store[n.scope].body, n.at + 8, n.at + draw.size(draw.word(d.back.store[n.scope].body, n.at))), '"')
-      } else { s }
+        Str.push(
+          text.append_range(
+            s, d.back.store[n.scope].body, n.at + 8,
+            n.at + draw.size(draw.word(d.back.store[n.scope].body, n.at))
+          ),
+          '"'
+        )
+      } else {
+        s
+      }
     } else {
       let role = stage.role_name(n.role);
       let s = Str.concat(s, role);
       Str.drop(role);
       let name = stage.name(d, v, i);
-      let s = if 0 < Str.len(name) { Str.push(Str.concat(Str.concat(s, " \""), name), '"') } else { s };
+      let s = if 0 < Str.len(name) {
+        Str.push(Str.concat(Str.concat(s, " \""), name), '"')
+      } else {
+        s
+      };
       Str.drop(name);
       let s = stage.push_has(d, n, s, draw.Has.level, "level");
       let s = stage.push_has(d, n, s, draw.Has.value, "value");
@@ -214,27 +302,55 @@ fn stage.line(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: 
       let s = stage.push_is(d, n, s, draw.Is.rising, "rising", "");
       let s = stage.push_is(d, n, s, draw.Is.falling, "falling", "");
       let value = stage.fact(d, n, 14, 0);
-      let s = if 0 < Str.len(value) { Str.push(Str.concat(Str.concat(s, " holds \""), value), '"') } else { s };
+      let s = if 0 < Str.len(value) {
+        Str.push(Str.concat(Str.concat(s, " holds \""), value), '"')
+      } else {
+        s
+      };
       Str.drop(value);
       if i == focus { Str.concat(s, " <-") } else { s }
     }
-  } else { s }
+  } else {
+    s
+  }
 }
 
-fn stage.nth_child(ref v: vec.Vec(draw.Node), at: i64, end: i64, k: i64, left: i64) -> i64 decreases left {
-  if left <= 0 || at < 0 || end <= at || vec.len(v) <= at { -1 } else if k <= 0 { at } else { stage.nth_child(v, v[at].next, end, k - 1, left - 1) }
+fn stage.nth_child(ref v: vec.Vec(draw.Node), at: i64, end: i64, k: i64, left: i64) -> i64
+  decreases left {
+  if left <= 0 || at < 0 || end <= at || vec.len(v) <= at {
+    -1
+  } else if k <= 0 {
+    at
+  } else {
+    stage.nth_child(v, v[at].next, end, k - 1, left - 1)
+  }
 }
 
 // The node that `path` leads to from node `i`, or -1.
-fn stage.follow(ref v: vec.Vec(draw.Node), ref path: vec.Vec(i64), level: i64, i: i64) -> i64 where 0 <= level decreases vec.len(path) - level {
+fn stage.follow(ref v: vec.Vec(draw.Node), ref path: vec.Vec(i64), level: i64, i: i64) -> i64
+  where 0 <= level decreases vec.len(path) - level {
   if level < vec.len(path) && 0 <= i && i < vec.len(v) {
-    stage.follow(v, path, level + 1, stage.nth_child(v, i + 1, v[i].next, path[level], vec.len(v) + 1))
-  } else if level < vec.len(path) { -1 } else { i }
+    stage.follow(
+      v, path, level + 1, stage.nth_child(v, i + 1, v[i].next, path[level], vec.len(v) + 1)
+    )
+  } else if level < vec.len(path) {
+    -1
+  } else {
+    i
+  }
 }
 
 // Whether the box `i`, or the next one around it that is more than a box, says its text.
 fn stage.is_said(ref v: vec.Vec(draw.Node), i: i64, left: i64) -> Bool decreases left {
-  if 0 <= i && i < vec.len(v) && 0 < left { if v[i].role == 0 { stage.is_said(v, v[i].parent, left - 1) } else { stage.is_named_by_text(v[i].role) } } else { false }
+  if 0 <= i && i < vec.len(v) && 0 < left {
+    if v[i].role == 0 {
+      stage.is_said(v, v[i].parent, left - 1)
+    } else {
+      stage.is_named_by_text(v[i].role)
+    }
+  } else {
+    false
+  }
 }
 
 // Whether node `i` has a line of its own in the outline: a text in a box that says it already has none, and neither has a plain box.
@@ -242,7 +358,9 @@ fn stage.has_line(ref v: vec.Vec(draw.Node), i: i64, left: i64) -> Bool decrease
   if 0 <= i && i < vec.len(v) && 0 < left {
     let n = v[i];
     if n.kind == 2 { n.role != 0 } else { !stage.is_said(v, n.parent, left - 1) }
-  } else { false }
+  } else {
+    false
+  }
 }
 
 // How many boxes around node `i` have a line.
@@ -251,17 +369,28 @@ fn stage.deep(ref v: vec.Vec(draw.Node), i: i64, left: i64) -> i64 decreases lef
     let p = v[i].parent;
     let up = stage.deep(v, p, left - 1);
     if 0 <= p && p < vec.len(v) { if v[p].role == 0 { up } else { up + 1 } } else { up }
-  } else { 0 }
+  } else {
+    0
+  }
 }
 
-fn stage.outline_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, focus: i64, s: Str) -> Str where 0 <= i decreases vec.len(v) - i {
+fn stage.outline_from(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, focus: i64, s: Str
+) -> Str
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let s = if stage.has_line(v, i, vec.len(v) + 1) {
-      let s = stage.indent(if 0 < Str.len(s) { Str.push(s, '\n') } else { s }, stage.deep(v, i, vec.len(v) + 1));
+      let s = stage.indent(
+        if 0 < Str.len(s) { Str.push(s, '\n') } else { s }, stage.deep(v, i, vec.len(v) + 1)
+      );
       stage.line(d, v, i, focus, s)
-    } else { s };
+    } else {
+      s
+    };
     stage.outline_from(d, v, i + 1, focus, s)
-  } else { s }
+  } else {
+    s
+  }
 }
 
 // What a reader of the screen would find: a line for each box that is more than a box, with its name and its state, and for each text that is not a name.
@@ -275,7 +404,9 @@ fn stage.outline_of(ghost M: Type, ref d: draw.Draw(M)) -> Str {
 // The same with ` <-` behind what has the focus.
 fn stage.outline(ghost S: Own, ghost M: Type, ref s: stage.Stage(S, M)) -> Str {
   let v = draw.flat(s.d);
-  let t = stage.outline_from(s.d, v, 0, if vec.len(s.focus) == 0 { -1 } else { stage.follow(v, s.focus, 0, 0) }, "");
+  let t = stage.outline_from(
+    s.d, v, 0, if vec.len(s.focus) == 0 { -1 } else { stage.follow(v, s.focus, 0, 0) }, ""
+  );
   vec.drop(v);
   t
 }
@@ -283,33 +414,56 @@ fn stage.outline(ghost S: Own, ghost M: Type, ref s: stage.Stage(S, M)) -> Str {
 // ----- Finding -----
 
 // Whether node `i` is inside of node `box`, or is it.
-fn stage.inside(ref v: vec.Vec(draw.Node), box: i64, i: i64) -> Bool { if 0 <= box && box < vec.len(v) { box <= i && i < v[box].next } else { true } }
-
-// The dialog that everything else waits for: the last one that is modal, or -1.
-fn stage.modal(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, best: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { stage.modal(d, v, i + 1, if v[i].role == 31 && stage.is(d, v[i], draw.Is.modal) == 1 { i } else { best }) } else { best }
+fn stage.inside(ref v: vec.Vec(draw.Node), box: i64, i: i64) -> Bool {
+  if 0 <= box && box < vec.len(v) { box <= i && i < v[box].next } else { true }
 }
 
-fn stage.find_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), role: i64, ref name: Str, within: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+// The dialog that everything else waits for: the last one that is modal, or -1.
+fn stage.modal(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, best: i64
+) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    stage.modal(
+      d, v, i + 1, if v[i].role == 31 && stage.is(d, v[i], draw.Is.modal) == 1 { i } else { best }
+    )
+  } else {
+    best
+  }
+}
+
+fn stage.find_from(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), role: i64, ref name: Str,
+  within: i64, i: i64
+) -> i64
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let hit = if v[i].kind == 2 && v[i].role == role && stage.inside(v, within, i) {
       let n = stage.name(d, v, i);
       let same = Str.eq(n, name);
       Str.drop(n);
       same
-    } else { false };
+    } else {
+      false
+    };
     if hit { i } else { stage.find_from(d, v, role, name, within, i + 1) }
-  } else { -1 }
+  } else {
+    -1
+  }
 }
 
 // ----- Doing -----
 
 fn stage.no_path() -> vec.Vec(i64) { vec.new(i64) }
 
-fn stage.trouble(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), what: Str) -> stage.Stage(S, M) {
+fn stage.trouble(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), what: Str) -> stage.Stage(
+  S, M
+) {
   match s {
-    stage(state, d, now, waits, focus, wanted, trouble) => {
-      let trouble = if 0 < Str.len(trouble) { trouble } else {
+    stage(state, d, now, waits, focus, backs, wanted, trouble) => {
+      let trouble = if 0 < Str.len(trouble) {
+        trouble
+      } else {
         let picture = stage.outline_of(d);
         let t = Str.concat(Str.concat(trouble, what), "\nThe picture is:\n");
         let t = Str.concat(t, picture);
@@ -317,48 +471,63 @@ fn stage.trouble(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), what: Str) -
         t
       };
       Str.drop(what);
-      stage.Stage.stage(state, d, now, waits, focus, wanted, trouble)
-    }
+      stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble)
+    },
   }
 }
 
-// Shows the state as it is now.
-proc stage.redraw(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)) -> stage.Stage(S, M) {
-  match s {
-    stage(state, d, now, waits, focus, wanted, trouble) => {
-      let w = draw.get(d, draw.WIDTH());
-      let h = draw.get(d, draw.HEIGHT());
-      let screen = draw.get(d, draw.SCREEN());
-      let d = draw.sweep(draw.frame(draw.ready(d, now, w, h, screen), fn(d) => show(d, state)));
-      stage.Stage.stage(state, d, now, waits, focus, wanted, trouble)
-    }
+fn stage.free_wait(ghost M: Type, w: stage.Wait(M)) -> Unit {
+  match w {
+    wait(kind, name, asked, due, every, ok, failed) => {
+      Str.drop(name);
+      Str.drop(asked)
+    },
   }
 }
 
-fn stage.free_wait(ghost M: Type, w: stage.Wait(M)) -> Unit { match w { wait(kind, name, asked, due, every, ok, failed) => { Str.drop(name); Str.drop(asked) } } }
-
-proc stage.without(ghost M: Type, v: vec.Vec(stage.Wait(M)), ref name: Str) -> vec.Vec(stage.Wait(M)) {
+proc stage.without(ghost M: Type, v: vec.Vec(stage.Wait(M)), ref name: Str) -> vec.Vec(
+  stage.Wait(M)
+) {
   loop (i: i64 = 0, v: vec.Vec(stage.Wait(M)) = v) -> vec.Vec(stage.Wait(M)) where 0 <= i {
     if i < vec.len(v) {
       if 0 < Str.len(name) && Str.eq(v[i].name, name) {
-        match vec.remove(v, i) { removed(v, w) => { stage.free_wait(w); continue(i, v) } }
-      } else { continue(i + 1, v) }
-    } else { break(v) }
+        match vec.remove(v, i) {
+          removed(v, w) => {
+            stage.free_wait(w);
+            continue(i, v)
+          },
+        }
+      } else {
+        continue(i + 1, v)
+      }
+    } else {
+      break(v)
+    }
   }
 }
 
 // Remembers the effects of a step, and which box one of them gives the focus to.
 proc stage.effects(
-  ghost S: Own, ghost M: Type, r: ui.Step(S, M), d: draw.Draw(M), now: i64, waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64), wanted: Str, trouble: Str
+  ghost S: Own, ghost M: Type, r: ui.Step(S, M), d: draw.Draw(M), now: i64,
+  waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64), backs: vec.Vec(vec.Vec(i64)), wanted: Str,
+  trouble: Str
 ) -> stage.Stage(S, M) {
   match r {
     step(state, effects) => {
       let wanted = loop (i: i64 = 0, wanted: Str = wanted) -> Str where 0 <= i {
         if i < vec.len(effects) {
-          if effects[i].kind == 16 { Str.drop(wanted); continue(i + 1, Str.clone(effects[i].a)) } else { continue(i + 1, wanted) }
-        } else { break(wanted) }
+          if effects[i].kind == 16 {
+            Str.drop(wanted);
+            continue(i + 1, Str.clone(effects[i].a))
+          } else {
+            continue(i + 1, wanted)
+          }
+        } else {
+          break(wanted)
+        }
       };
-      let waits = loop (i: i64 = 0, waits: vec.Vec(stage.Wait(M)) = waits) -> vec.Vec(stage.Wait(M)) where 0 <= i {
+      let waits = loop (i: i64 = 0, waits: vec.Vec(stage.Wait(M)) = waits) -> vec.Vec(stage.Wait(M))
+        where 0 <= i {
         if i < vec.len(effects) {
           let waits = stage.without(waits, effects[i].name);
           let kind = effects[i].kind;
@@ -370,15 +539,23 @@ proc stage.effects(
                 let asked = Str.concat(Str.push(Str.clone(effects[i].a), ' '), effects[i].b);
                 let due = if kind == 2 || kind == 3 { now + number } else { -1 };
                 let every = if kind == 3 { if number < 1 { 1 } else { number } } else { 0 };
-                continue(i + 1, vec.push(waits, stage.Wait.wait(kind, Str.clone(effects[i].name), asked, due, every, ok, failed)))
-              }
-            }
+                continue(
+                  i + 1,
+                  vec.push(
+                    waits,
+                    stage.Wait.wait(kind, Str.clone(effects[i].name), asked, due, every, ok, failed)
+                  ),
+                )
+              },
+            },
           }
-        } else { break(waits) }
+        } else {
+          break(waits)
+        }
       };
       vec.free_all(effects, fn(e) => ui.free_effect(e));
-      stage.Stage.stage(state, d, now, waits, focus, wanted, trouble)
-    }
+      stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble)
+    },
   }
 }
 
@@ -386,40 +563,55 @@ fn stage.input(input_text: Str, number: i64, x: i64, y: i64, over: i64, now: i64
   draw.Input.input(input_text, number, x, y, 0, 0, 100, 20, over, now)
 }
 
-fn stage.free_input(x: draw.Input) -> Unit { match x { input(t, number, x, y, left, top, width, height, over, now) => Str.drop(t) } }
+fn stage.free_input(x: draw.Input) -> Unit {
+  match x { input(t, number, x, y, left, top, width, height, over, now) => Str.drop(t) }
+}
 
 // The last node with this fact, or -1.
-fn stage.last_with(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), kind: i64, which: i64, i: i64, best: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { stage.last_with(d, v, kind, which, i + 1, if stage.has_fact(d, v[i], kind, which) { i } else { best }) } else { best }
-}
-
-fn stage.count_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), kind: i64, i: i64, n: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { stage.count_from(d, v, kind, i + 1, if stage.has_fact(d, v[i], kind, 0) { n + 1 } else { n }) } else { n }
-}
-
-// How many boxes of the picture have the fact `kind`.
-fn stage.count(ghost M: Type, ref d: draw.Draw(M), kind: i64) -> i64 {
-  let v = draw.flat(d);
-  let n = stage.count_from(d, v, kind, 0, 0);
-  vec.drop(v);
-  n
+fn stage.last_with(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), kind: i64, which: i64, i: i64,
+  best: i64
+) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    stage.last_with(
+      d, v, kind, which, i + 1, if stage.has_fact(d, v[i], kind, which) { i } else { best }
+    )
+  } else {
+    best
+  }
 }
 
 // ----- The focus -----
 
 // Whether the arrow keys move the focus in a box around node `i`: the number of that box, or -1.
-fn stage.group(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, left: i64) -> i64 decreases left {
+fn stage.group(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, left: i64
+) -> i64 decreases left {
   if 0 <= i && i < vec.len(v) && 0 < left {
     let p = v[i].parent;
     if 0 <= p && p < vec.len(v) {
-      if stage.has_fact(d, v[p], 20, 1) || stage.has_fact(d, v[p], 20, 2) || stage.has_fact(d, v[p], 20, 3) { p } else { stage.group(d, v, p, left - 1) }
-    } else { -1 }
-  } else { -1 }
+      if stage.has_fact(d, v[p], 20, 1) || stage.has_fact(d, v[p], 20, 2)
+        || stage.has_fact(d, v[p], 20, 3) {
+        p
+      } else {
+        stage.group(d, v, p, left - 1)
+      }
+    } else {
+      -1
+    }
+  } else {
+    -1
+  }
 }
 
 // The row that node `i` is in, or -1.
 fn stage.row_of(ref v: vec.Vec(draw.Node), i: i64, left: i64) -> i64 decreases left {
-  if 0 <= i && i < vec.len(v) && 0 < left { if v[i].role == 37 { i } else { stage.row_of(v, v[i].parent, left - 1) } } else { -1 }
+  if 0 <= i && i < vec.len(v) && 0 < left {
+    if v[i].role == 37 { i } else { stage.row_of(v, v[i].parent, left - 1) }
+  } else {
+    -1
+  }
 }
 
 // Whether the focus can be at node `i`: at what can be used, at a box with `draw.stop`, and at the entries of lists in a box with `draw.roam`.
@@ -427,129 +619,591 @@ fn stage.focusable(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node)
   if 0 <= i && i < vec.len(v) {
     let n = v[i];
     let role = n.role;
-    if n.kind != 2 || stage.is(d, n, draw.Is.off) == 1 { false }
-    else if (3 <= role && role <= 9) || role == 27 || role == 30 || stage.has_fact(d, n, 27, 0) { true }
-    else if role == 24 || role == 41 { 0 <= stage.group(d, v, i, vec.len(v)) }
-    // A row of a table is an entry when it says whether it is chosen, and else its cells are.
-    else if role == 37 { 0 <= stage.is(d, n, draw.Is.chosen) && 0 <= stage.group(d, v, i, vec.len(v)) }
-    else if role == 39 {
-      let row = stage.row_of(v, i, vec.len(v));
-      0 <= stage.group(d, v, i, vec.len(v)) && !(0 <= row && row < vec.len(v) && 0 <= stage.is(d, v[row], draw.Is.chosen))
+    if n.kind != 2 || stage.is(d, n, draw.Is.off) == 1 {
+      false
+    } else if (3 <= role && role <= 9) || role == 27 || role == 30 || stage.has_fact(d, n, 27, 0) {
+      true
+    } else if role == 24 || role == 41 {
+      0 <= stage.group(d, v, i, vec.len(v))
     }
-    else { false }
-  } else { false }
+    // A row of a table is an entry when it says whether it is chosen, and else its cells are.
+    else if role == 37 {
+      0 <= stage.is(d, n, draw.Is.chosen) && 0 <= stage.group(d, v, i, vec.len(v))
+    } else if role == 39 {
+      let row = stage.row_of(v, i, vec.len(v));
+      0 <= stage.group(d, v, i, vec.len(v))
+        && !(0 <= row && row < vec.len(v) && 0 <= stage.is(d, v[row], draw.Is.chosen))
+    } else {
+      false
+    }
+  } else {
+    false
+  }
 }
 
 // The one of the group `g` at which Tab stops: the one that is chosen or checked, or else the current one, or else the first. `best`: the current one so far.
-fn stage.stop_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), g: i64, end: i64, i: i64, first: i64, best: i64) -> i64 decreases end - i {
+fn stage.stop_from(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), g: i64, end: i64, i: i64,
+  first: i64, best: i64
+) -> i64 decreases end - i {
   if 0 <= i && i < end && i < vec.len(v) {
     let mine = stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g;
-    if mine && (stage.is(d, v[i], draw.Is.chosen) == 1 || stage.is(d, v[i], draw.Is.checked) == 1) { i } else {
+    if mine && (stage.is(d, v[i], draw.Is.chosen) == 1 || stage.is(d, v[i], draw.Is.checked) == 1) {
+      i
+    } else {
       let current = mine && best < 0 && 0 < stage.is(d, v[i], draw.Is.current);
-      stage.stop_from(d, v, g, end, i + 1, if mine && first < 0 { i } else { first }, if current { i } else { best })
+      stage.stop_from(
+        d, v, g, end, i + 1, if mine && first < 0 { i } else { first },
+        if current { i } else { best }
+      )
     }
-  } else if best < 0 { first } else { best }
+  } else if best < 0 {
+    first
+  } else {
+    best
+  }
 }
 
 fn stage.stops(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64) -> Bool {
   if stage.focusable(d, v, i) {
     let g = stage.group(d, v, i, vec.len(v));
-    if 0 <= g && g < vec.len(v) { stage.stop_from(d, v, g, v[g].next, g, -1, -1) == i } else { true }
-  } else { false }
+    if 0 <= g && g < vec.len(v) {
+      stage.stop_from(d, v, g, v[g].next, g, -1, -1) == i
+    } else {
+      true
+    }
+  } else {
+    false
+  }
 }
 
 // The next node from `i` on in steps of `by` at which Tab stops, inside of node `within`.
-fn stage.next_stop(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, within: i64, same: i64, left: i64) -> i64 decreases left {
-  if left <= 0 { -1 } else {
+fn stage.next_stop(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, within: i64,
+  same: i64, left: i64
+) -> i64 decreases left {
+  if left <= 0 {
+    -1
+  } else {
     let n = vec.len(v);
     let i = if i < 0 { n - 1 } else if n <= i { 0 } else { i };
     let other = same < 0 || stage.group(d, v, i, n) != same;
-    if other && stage.stops(d, v, i) && stage.inside(v, within, i) { i } else { stage.next_stop(d, v, i + by, by, within, same, left - 1) }
+    if other && stage.stops(d, v, i) && stage.inside(v, within, i) {
+      i
+    } else {
+      stage.next_stop(d, v, i + by, by, within, same, left - 1)
+    }
   }
 }
 
 // The next node of the group `g` from `i` on in steps of `by`; past an end it goes on at the other one.
-fn stage.next_in(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64, left: i64) -> i64 decreases left {
-  if left <= 0 || g < 0 || vec.len(v) <= g { -1 } else {
+fn stage.next_in(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64, left: i64
+) -> i64 decreases left {
+  if left <= 0 || g < 0 || vec.len(v) <= g {
+    -1
+  } else {
     let end = v[g].next;
     let i = if i <= g { end - 1 } else if end <= i { g + 1 } else { i };
-    if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g { i } else { stage.next_in(d, v, i + by, by, g, left - 1) }
+    if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g {
+      i
+    } else {
+      stage.next_in(d, v, i + by, by, g, left - 1)
+    }
   }
 }
 
 // How many nodes of the group `g` there are from `i` to `end`; and the one with the number `k` of them, or the last.
-fn stage.members(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, g: i64, n: i64) -> i64 decreases end - i {
-  if 0 <= i && i < end { stage.members(d, v, i + 1, end, g, if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g { n + 1 } else { n }) } else { n }
+fn stage.members(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, g: i64, n: i64
+) -> i64 decreases end - i {
+  if 0 <= i && i < end {
+    stage.members(
+      d, v, i + 1, end, g,
+      if stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g { n + 1 } else { n }
+    )
+  } else {
+    n
+  }
 }
-fn stage.member(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, g: i64, k: i64, best: i64) -> i64 decreases end - i {
+fn stage.member(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, end: i64, g: i64, k: i64,
+  best: i64
+) -> i64 decreases end - i {
   if 0 <= i && i < end && 0 <= k {
     let mine = stage.focusable(d, v, i) && stage.group(d, v, i, vec.len(v)) == g;
     stage.member(d, v, i + 1, end, g, if mine { k - 1 } else { k }, if mine { i } else { best })
-  } else { best }
+  } else {
+    best
+  }
 }
 
 // The node of `g` at the same place as `i` in the next row, in steps of `by` from `at` on, or -1.
-fn stage.other_row(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), at: i64, by: i64, g: i64, k: i64, left: i64) -> i64 decreases left {
-  if left <= 0 || at <= g || vec.len(v) <= at || g < 0 || vec.len(v) <= g { -1 }
-  else if v[g].next <= at { -1 }
-  else {
+fn stage.other_row(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), at: i64, by: i64, g: i64, k: i64,
+  left: i64
+) -> i64 decreases left {
+  if left <= 0 || at <= g || vec.len(v) <= at || g < 0 || vec.len(v) <= g {
+    -1
+  } else if v[g].next <= at {
+    -1
+  } else {
     let there = if v[at].role == 37 { stage.member(d, v, at, v[at].next, g, k, -1) } else { -1 };
     if 0 <= there { there } else { stage.other_row(d, v, at + by, by, g, k, left - 1) }
   }
 }
 
 // Where the arrow up or down leads in a box in which the keys of both directions move the focus.
-fn stage.up_down(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64) -> i64 {
+fn stage.up_down(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, by: i64, g: i64
+) -> i64 {
   let n = vec.len(v);
   let row = stage.row_of(v, i, n);
-  if row < 0 || row <= g || n <= row || row == i { stage.next_in(d, v, i + by, by, g, n) } else {
-    stage.other_row(d, v, if 0 < by { v[row].next } else { row - 1 }, by, g, stage.members(d, v, row, i, g, 0), n)
+  if row < 0 || row <= g || n <= row || row == i {
+    stage.next_in(d, v, i + by, by, g, n)
+  } else {
+    stage.other_row(
+      d, v, if 0 < by { v[row].next } else { row - 1 }, by, g, stage.members(d, v, row, i, g, 0), n
+    )
   }
 }
 
 // The branch that the branch `i` of a tree is in, or -1.
-fn stage.outer(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, g: i64, level: i64) -> i64 decreases i {
+fn stage.outer(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, g: i64, level: i64
+) -> i64 decreases i {
   if g < i && 0 < i && i < vec.len(v) {
-    if v[i].role == 41 && stage.number(d, v[i], draw.Has.level, level) < level { i } else { stage.outer(d, v, i - 1, g, level) }
-  } else { -1 }
+    if v[i].role == 41 && stage.number(d, v[i], draw.Has.level, level) < level {
+      i
+    } else {
+      stage.outer(d, v, i - 1, g, level)
+    }
+  } else {
+    -1
+  }
 }
 
-fn stage.near(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, kind: i64, which: i64, left: i64) -> i64 decreases left {
-  if 0 <= i && i < vec.len(v) && 0 < left { if stage.has_fact(d, v[i], kind, which) { i } else { stage.near(d, v, v[i].parent, kind, which, left - 1) } } else { -1 }
+fn stage.near(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, kind: i64, which: i64,
+  left: i64
+) -> i64 decreases left {
+  if 0 <= i && i < vec.len(v) && 0 < left {
+    if stage.has_fact(d, v[i], kind, which) {
+      i
+    } else {
+      stage.near(d, v, v[i].parent, kind, which, left - 1)
+    }
+  } else {
+    -1
+  }
+}
+
+// ----- What became of a box -----
+
+// Whether the frame at `j` of `b` is the one at `i` of `a`, changed; and whether it is the same to the last byte and keeps nothing of its own: as `dom.alike` and
+// `dom.equal` find it for a page.
+fn stage.alike(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let v = draw.word(a, i);
+  let w = draw.word(b, j);
+  if draw.kind(v) != draw.kind(w) {
+    false
+  } else if draw.kind(w) != 2 {
+    true
+  } else if draw.role(v) != draw.role(w) {
+    false
+  } else {
+    let k = draw.fact_of(a, i, 24, 0);
+    let l = draw.fact_of(b, j, 24, 0);
+    let one = draw.fact_str(a, draw.fact_of(a, i, 3, 0));
+    let other = draw.fact_str(b, draw.fact_of(b, j, 3, 0));
+    let same = Str.eq(one, other)
+      && (
+        if k < 0 || l < 0 {
+          k < 0 && l < 0
+        } else {
+          draw.fact_number(a, k) == draw.fact_number(b, l)
+        }
+      );
+    Str.drop(one);
+    Str.drop(other);
+    same
+  }
+}
+fn stage.equal(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let w = draw.word(b, j);
+  draw.word(a, i) == w && draw.kind(w) != 3 && (draw.kind(w) == 1 || i64.and(draw.flags(w), 2) == 0)
+    && ui.same_bytes(a, i, b, j, draw.size(w))
+}
+
+// The frame that is or begins after the first `n` children, and how many are before it.
+type stage.Frame { frame(at: i64, before: i64) }
+
+fn stage.wide(ref s: Str, at: i64) -> i64 {
+  if draw.kind(draw.word(s, at)) == 3 { i64.shr_u(draw.word(s, at + 8), 32) } else { 1 }
+}
+fn stage.frame_of(ref s: Str, at: i64, end: i64, n: i64, before: i64) -> stage.Frame
+  decreases end - at {
+  if 0 <= at && at < end {
+    let k = draw.size(draw.word(s, at));
+    if n < before + stage.wide(s, at) {
+      stage.Frame.frame(at, before)
+    } else if 0 < k && k < end - at {
+      stage.frame_of(s, at + k, end, n, before + stage.wide(s, at))
+    } else {
+      stage.Frame.frame(-1, before)
+    }
+  } else {
+    stage.Frame.frame(-1, before)
+  }
+}
+
+// The frame with the number `k` from the end, 0 for the last one, or -1; and how many frames there are.
+fn stage.frames(ref s: Str, at: i64, end: i64, n: i64) -> i64 decreases end - at {
+  if 0 <= at && at < end {
+    let k = draw.size(draw.word(s, at));
+    if 0 < k && k < end - at { stage.frames(s, at + k, end, n + 1) } else { n + 1 }
+  } else {
+    n
+  }
+}
+fn stage.nth_frame(ref s: Str, at: i64, end: i64, n: i64, before: i64) -> stage.Frame
+  decreases end - at {
+  if 0 <= at && at < end {
+    let k = draw.size(draw.word(s, at));
+    if n <= 0 {
+      stage.Frame.frame(at, before)
+    } else if 0 < k && k < end - at {
+      stage.nth_frame(s, at + k, end, n - 1, before + stage.wide(s, at))
+    } else {
+      stage.Frame.frame(-1, before)
+    }
+  } else {
+    stage.Frame.frame(-1, before)
+  }
+}
+
+// Whether the last `n` frames of both are alike.
+fn stage.tails(ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, n: i64) -> Bool
+  decreases n {
+  if n <= 0 {
+    true
+  } else {
+    let p = stage.nth_frame(a, i, ie, stage.frames(a, i, ie, 0) - n, 0).at;
+    let q = stage.nth_frame(b, j, je, stage.frames(b, j, je, 0) - n, 0).at;
+    if p < 0 || q < 0 {
+      false
+    } else {
+      stage.alike(a, p, b, q) && stage.tails(a, i, ie, b, j, je, n - 1)
+    }
+  }
+}
+
+// What became of the frame at `f` when the frames of `a` from `i` to `ie` became those of `b` from `j` to `je`.
+fn stage.became(
+  ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, f: i64, before: i64, left: i64
+) -> stage.Frame decreases left {
+  let gone = stage.Frame.frame(-1, 0);
+  if left <= 0 || i < 0 || f < i || ie <= i || j < 0 || je <= j {
+    gone
+  } else {
+    let i2 = i + draw.size(draw.word(a, i));
+    let j2 = j + draw.size(draw.word(b, j));
+    let next = before + stage.wide(b, j);
+    if stage.equal(a, i, b, j) {
+      if i == f {
+        stage.Frame.frame(j, before)
+      } else {
+        stage.became(a, i2, ie, b, j2, je, f, next, left - 1)
+      }
+    } else if i2 < ie && stage.equal(a, i2, b, j) {
+      stage.became(a, i2, ie, b, j, je, f, before, left - 1)
+    } else if j2 < je && stage.equal(a, i, b, j2) {
+      stage.became(a, i, ie, b, j2, je, f, next, left - 1)
+    } else if stage.alike(a, i, b, j) {
+      if i == f {
+        stage.Frame.frame(j, before)
+      } else {
+        stage.became(a, i2, ie, b, j2, je, f, next, left - 1)
+      }
+    } else {
+      let n = stage.frames(a, f, ie, 0);
+      if stage.tails(a, i, ie, b, j, je, n) {
+        stage.nth_frame(b, j, je, stage.frames(b, j, je, 0) - n, before)
+      } else {
+        gone
+      }
+    }
+  }
+}
+
+fn stage.kid_that_was(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), t: i64, first: i64, n: i64, was: i64, i: i64
+) -> i64 decreases n - i {
+  if 0 <= i && i < n {
+    if draw.kid_of(store, t, first + i).was == was {
+      i
+    } else {
+      stage.kid_that_was(store, t, first, n, was, i + 1)
+    }
+  } else {
+    -1
+  }
+}
+
+// The way to a box in the new picture. `all`: it is still there; if not, this is the way to the nearest box around it that is.
+type stage.Way : Own { way(path: vec.Vec(i64), all: Bool) }
+type stage.Left : Own { left(backs: vec.Vec(vec.Vec(i64)), back: stage.Way) }
+
+// Where the box at the end of `path`, which began at the frame `i` of the scope `s`, is after that became the frame `j` of the scope `t`.
+fn stage.after(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, i: i64, t: i64, j: i64,
+  ref path: vec.Vec(i64), level: i64, out: vec.Vec(i64)
+) -> stage.Way
+  where 0 <= level decreases vec.len(path) - level {
+  if vec.len(path) <= level {
+    stage.Way.way(out, true)
+  } else if s < 0 || vec.len(store) <= s || t < 0 || vec.len(store) <= t {
+    stage.Way.way(out, false)
+  } else {
+    let from = draw.children_at(store[s].body, i);
+    let to = draw.children_at(store[t].body, j);
+    let old = stage.frame_of(store[s].body, from, draw.end_of(store[s].body, i), path[level], 0);
+    let new = if old.at < 0 {
+      old
+    } else {
+      stage.became(
+        store[s].body, from, draw.end_of(store[s].body, i), store[t].body, to,
+        draw.end_of(store[t].body, j), old.at, 0, 1000000
+      )
+    };
+    if new.at < 0 {
+      stage.Way.way(out, false)
+    } else if draw.kind(draw.word(store[s].body, old.at)) == 3 {
+      let v = draw.word(store[s].body, old.at + 8);
+      let w = draw.word(store[t].body, new.at + 8);
+      let k = draw.low(v) + path[level] - old.before;
+      let at = stage.kid_that_was(store, t, draw.low(w), i64.shr_u(w, 32), k, 0);
+      if at < 0 {
+        stage.Way.way(out, false)
+      } else {
+        let p = draw.kid_of(store, s, k).scope;
+        let q = draw.kid_of(store, t, draw.low(w) + at).scope;
+        let same = if 0 <= p && p < vec.len(store) && 0 <= q && q < vec.len(store) {
+          stage.alike(store[p].body, 0, store[q].body, 0)
+        } else {
+          false
+        };
+        if same {
+          stage.after(store, p, 0, q, 0, path, level + 1, vec.push(out, new.before + at))
+        } else {
+          stage.Way.way(out, false)
+        }
+      }
+    } else {
+      stage.after(store, s, old.at, t, new.at, path, level + 1, vec.push(out, new.before))
+    }
+  }
+}
+
+fn stage.now_at(ghost M: Type, ref d: draw.Draw(M), ref path: vec.Vec(i64)) -> stage.Way {
+  let was = draw.get(d, draw.WAS());
+  if was < 0 {
+    stage.Way.way(vec.new(), false)
+  } else {
+    stage.after(d.back.store, was, 0, draw.get(d, draw.ROOT()), 0, path, 0, vec.new())
+  }
 }
 
 // ----- What happens -----
 
-// Puts the focus where an effect wanted it, or into the box that takes it when it appears: `had` says how many such boxes there were before.
-proc stage.settle(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), had: i64) -> stage.Stage(S, M) {
-  match s {
-    stage(state, d, now, waits, focus, wanted, trouble) => {
-      let v = draw.flat(d);
-      let i = if 0 < Str.len(wanted) { stage.with_fact(d, v, -1, 3, wanted, 0) } else if stage.count(d, 21) <= had { -1 } else { stage.last_with(d, v, 21, 0, 0, -1) };
-      // In a box that cannot have the focus it goes to where Tab would stop first.
-      let i = if i < 0 || vec.len(v) <= i || stage.focusable(d, v, i) { i } else { let k = stage.next_stop(d, v, i + 1, 1, i, -1, v[i].next - i); if k < 0 { i } else { k } };
-      let focus = if i < 0 { focus } else { vec.drop(focus); draw.path(v, i) };
-      vec.drop(v);
-      Str.drop(wanted);
-      stage.Stage.stage(state, d, now, waits, focus, "", trouble)
+// A box with `draw.focused`, by its way, and the number of `draw.focused_at`.
+type stage.Taker : Own { taker(path: vec.Vec(i64), number: i64) }
+
+fn stage.number_of(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(v) && stage.has_fact(d, v[i], 21, 0) && 0 <= v[i].scope
+    && v[i].scope < vec.len(d.back.store) {
+    let at = draw.fact_of(d.back.store[v[i].scope].body, v[i].at, 21, 0);
+    i64.and(i64.shr_u(draw.word(d.back.store[v[i].scope].body, at), 32), 65535)
+  } else {
+    -1
+  }
+}
+fn stage.takers(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, out: vec.Vec(stage.Taker)
+) -> vec.Vec(stage.Taker)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    stage.takers(
+      d, v, i + 1,
+      if stage.has_fact(d, v[i], 21, 0) {
+        vec.push(out, stage.Taker.taker(draw.path(v, i), stage.number_of(d, v, i)))
+      } else {
+        out
+      },
+    )
+  } else {
+    out
+  }
+}
+fn stage.still(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref all: vec.Vec(stage.Taker),
+  i: i64, n: i64
+) -> i64
+  where 0 <= i decreases vec.len(all) - i {
+  if i < vec.len(all) {
+    match stage.now_at(d, all[i].path) {
+      way(path, there) => {
+        let same = there && stage.number_of(d, v, stage.follow(v, path, 0, 0)) == all[i].number;
+        vec.drop(path);
+        stage.still(d, v, all, i + 1, if same { n + 1 } else { n })
+      },
     }
+  } else {
+    n
+  }
+}
+proc stage.no_takers(all: vec.Vec(stage.Taker)) -> Unit {
+  vec.free_all(all, fn(x) => match x { taker(path, number) => vec.drop(path) })
+}
+
+// The box at the end of `path`, or the first thing in it that can have the focus, or in the nearest box around it that has one.
+fn stage.near_to(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, left: i64
+) -> i64 decreases left {
+  if left <= 0 || i < 0 || vec.len(v) <= i {
+    -1
+  } else if stage.focusable(d, v, i) {
+    i
+  } else {
+    let k = stage.next_stop(d, v, i + 1, 1, i, -1, v[i].next - i);
+    if k < 0 { stage.near_to(d, v, v[i].parent, left - 1) } else { k }
+  }
+}
+
+// Shows the state as it is now. The focus stays with its box, goes back to where it was before a layer that is gone, to a box that takes it when it appears, or to
+// where an effect wants it.
+proc stage.redraw(
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> stage.Stage(S, M) {
+  match s {
+    stage(state, d, now, waits, focus, backs, wanted, trouble) => {
+      let w = draw.get(d, draw.WIDTH());
+      let h = draw.get(d, draw.HEIGHT());
+      let screen = draw.get(d, draw.SCREEN());
+      let v = draw.flat(d);
+      let before = stage.takers(d, v, 0, vec.new());
+      vec.drop(v);
+      let d = draw.frame(draw.ready(d, now, w, h, screen), fn(d) => show(d, state));
+      let v = draw.flat(d);
+      let after = stage.takers(d, v, 0, vec.new());
+      let same = stage.still(d, v, before, 0, 0);
+      let gone = vec.len(before) - same;
+      let new = vec.len(after) - same;
+      stage.no_takers(before);
+      stage.no_takers(after);
+      let none = vec.len(focus) == 0;
+      let at = stage.now_at(d, focus);
+      vec.drop(focus);
+      // Where the focus was before the layers that are there no more.
+      let left = loop (
+        i: i64 = 0, backs: vec.Vec(vec.Vec(i64)) = backs,
+        back: stage.Way = stage.Way.way(vec.new(), false)
+      ) -> stage.Left {
+        if i < gone && 0 < vec.len(backs) {
+          match vec.pop(backs) {
+            taken(backs, b) => {
+              match back { way(p, all) => vec.drop(p) }
+              continue(i + 1, backs, stage.Way.way(b, true))
+            },
+          }
+        } else {
+          break(stage.Left.left(backs, back))
+        }
+      };
+      match left {
+        left(backs, back) => {
+          let backs = loop (
+            i: i64 = 0, old: vec.Vec(vec.Vec(i64)) = backs, out: vec.Vec(vec.Vec(i64)) = vec.new()
+          ) -> vec.Vec(vec.Vec(i64)) where 0 <= i {
+            if i < vec.len(old) {
+              let p = match stage.now_at(d, old[i]) { way(p, all) => p };
+              continue(i + 1, old, vec.push(out, p))
+            } else {
+              vec.free_all(old, fn(b) => vec.drop(b));
+              break(out)
+            }
+          };
+          let kept = match at {
+            way(p, all) => if none || all {
+              p
+            } else {
+              let near = if back.all && 0 < vec.len(back.path) {
+                match stage.now_at(d, back.path) { way(q, all) => q }
+              } else {
+                vec.clone(p, fn(ref x) => x)
+              };
+              vec.drop(p);
+              let i = stage.near_to(d, v, stage.follow(v, near, 0, 0), vec.len(v) + 1);
+              vec.drop(near);
+              if i < 0 { vec.new() } else { draw.path(v, i) }
+            },
+          };
+          match back { way(p, all) => vec.drop(p) }
+          let backs = loop (i: i64 = 0, backs: vec.Vec(vec.Vec(i64)) = backs) -> vec.Vec(
+            vec.Vec(i64)
+          ) {
+            if i < new {
+              continue(i + 1, vec.push(backs, vec.clone(kept, fn(ref x) => x)))
+            } else {
+              break(backs)
+            }
+          };
+          let i = if 0 < Str.len(wanted) {
+            stage.with_fact(d, v, -1, 3, wanted, 0)
+          } else if new <= 0 {
+            -1
+          } else {
+            stage.last_with(d, v, 21, 0, 0, -1)
+          };
+          // In a box that cannot have the focus it goes to where Tab would stop first.
+          let i = if i < 0 || vec.len(v) <= i || stage.focusable(d, v, i) {
+            i
+          } else {
+            let k = stage.next_stop(d, v, i + 1, 1, i, -1, v[i].next - i);
+            if k < 0 { i } else { k }
+          };
+          let focus = if i < 0 {
+            kept
+          } else {
+            vec.drop(kept);
+            draw.path(v, i)
+          };
+          vec.drop(v);
+          Str.drop(wanted);
+          stage.Stage.stage(state, draw.sweep(d), now, waits, focus, backs, "", trouble)
+        },
+      }
+    },
   }
 }
 
 // Sends a message, and shows what became of it.
 proc stage.send(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), m: option.Option(M), input: draw.Input,
-  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  let had = stage.count(s.d, 21);
   let s = match m {
     none => s,
     some(m) => match s {
-      stage(state, d, now, waits, focus, wanted, trouble) => stage.effects(update(state, m, input), d, now, waits, focus, wanted, trouble)
-    }
+      stage(state, d, now, waits, focus, backs, wanted, trouble) => stage.effects(
+        update(state, m, input), d, now, waits, focus, backs, wanted, trouble
+      ),
+    },
   };
   stage.free_input(input);
-  stage.settle(stage.redraw(s, show), had)
+  stage.redraw(s, show)
 }
 
 // What became of an event that was told to the picture: whether anything did something about it.
@@ -557,36 +1211,62 @@ type stage.Told(S: Own, M: Type) : Own { told(s: stage.Stage(S, M), done: Bool) 
 
 // Tells the box at the end of `path` what happened, and shows what became of it.
 proc stage.tell(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref path: vec.Vec(i64), e: draw.On, bubbles: Bool, ref key: Str, number: i64, input_text: Str, over: i64,
-  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref path: vec.Vec(i64), e: draw.On,
+  bubbles: Bool, ref key: Str, number: i64, input_text: Str, over: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Told(S, M) {
   match s {
-    stage(state, d, now, waits, focus, wanted, trouble) => match draw.deliver(d, path, draw.on_number(e), bubbles, key, number) {
+    stage(state, d, now, waits, focus, backs, wanted, trouble) => match draw.deliver(
+      d, path, draw.on_number(e), bubbles, key, number
+    ) {
       did(d, m, how, level) => {
-        let s = stage.Stage.stage(state, d, now, waits, focus, wanted, trouble);
-        stage.Told.told(stage.send(s, m, stage.input(input_text, number, 10, 10, over, now), update, show), i64.and(how, 1) == 1)
-      }
-    }
+        let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble);
+        stage.Told.told(
+          stage.send(s, m, stage.input(input_text, number, 10, 10, over, now), update, show),
+          i64.and(how, 1) == 1
+        )
+      },
+    },
   }
 }
 
-fn stage.told(ghost S: Own, ghost M: Type, t: stage.Told(S, M)) -> stage.Stage(S, M) { match t { told(s, done) => s } }
-
-fn stage.set_focus(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), path: vec.Vec(i64)) -> stage.Stage(S, M) {
-  match s { stage(state, d, now, waits, focus, wanted, trouble) => { vec.drop(focus); stage.Stage.stage(state, d, now, waits, path, wanted, trouble) } }
+fn stage.told(ghost S: Own, ghost M: Type, t: stage.Told(S, M)) -> stage.Stage(S, M) {
+  match t { told(s, done) => s }
 }
 
-fn stage.same_path(ref a: vec.Vec(i64), ref b: vec.Vec(i64)) -> Bool { vec.eq(a, b, fn(ref x, ref y) => x == y) }
+fn stage.set_focus(
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), path: vec.Vec(i64)
+) -> stage.Stage(S, M) {
+  match s {
+    stage(state, d, now, waits, focus, backs, wanted, trouble) => {
+      vec.drop(focus);
+      stage.Stage.stage(state, d, now, waits, path, backs, wanted, trouble)
+    },
+  }
+}
+
+fn stage.same_path(ref a: vec.Vec(i64), ref b: vec.Vec(i64)) -> Bool {
+  vec.eq(a, b, fn(ref x, ref y) => x == y)
+}
 
 // Moves the focus to the end of `path`; the box that had it and the one that gets it are told.
 proc stage.move(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), path: vec.Vec(i64), update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), path: vec.Vec(i64),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  if stage.same_path(s.focus, path) { vec.drop(path); s } else {
+  if stage.same_path(s.focus, path) {
+    vec.drop(path);
+    s
+  } else {
     let none = "";
     let old = vec.clone(s.focus, fn(ref x) => x);
-    let s = if vec.len(old) == 0 { s } else { stage.told(stage.tell(s, old, draw.On.blur, true, none, 0, "", -1, update, show)) };
+    let s = if vec.len(old) == 0 {
+      s
+    } else {
+      stage.told(stage.tell(s, old, draw.On.blur, true, none, 0, "", -1, update, show))
+    };
     vec.drop(old);
     let s = stage.told(stage.tell(s, path, draw.On.focus, true, none, 0, "", -1, update, show));
     Str.drop(none);
@@ -599,31 +1279,72 @@ proc stage.move(
 // What a key does by itself, when the picture did nothing about it: where the focus goes, or what is told to which node.
 type stage.Then { nothing, go(i: i64), tell(i: i64, e: draw.On) }
 
-fn stage.default(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, ref key: Str) -> stage.Then {
+fn stage.default(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, ref key: Str
+) -> stage.Then {
   let n = vec.len(v);
   let role = if 0 <= i && i < n { v[i].role } else { 0 };
   let within = stage.modal(d, v, 0, -1);
   let g = stage.group(d, v, i, n);
-  let axis = if 0 <= g && g < n { if stage.has_fact(d, v[g], 20, 1) { 1 } else if stage.has_fact(d, v[g], 20, 2) { 2 } else { 3 } } else { 0 };
+  let axis = if 0 <= g && g < n {
+    if stage.has_fact(d, v[g], 20, 1) { 1 } else if stage.has_fact(d, v[g], 20, 2) { 2 } else { 3 }
+  } else {
+    0
+  };
   let go = fn(i: i64) => if i < 0 { stage.Then.nothing } else { stage.Then.go(i) };
   match key {
     "Tab" => go(stage.next_stop(d, v, i + 1, 1, within, g, n)),
     "Shift+Tab" => go(stage.next_stop(d, v, i - 1, -1, within, g, n)),
-    "Escape" => { let o = stage.last_with(d, v, 12, 15, 0, -1); if o < 0 { stage.Then.nothing } else { stage.Then.tell(o, draw.On.dismiss) } },
+    "Escape" => {
+      let o = stage.last_with(d, v, 12, 15, 0, -1);
+      if o < 0 { stage.Then.nothing } else { stage.Then.tell(o, draw.On.dismiss) }
+    },
     "Enter" => if role == 9 {
       let f = stage.near(d, v, i, 12, 14, n);
       if f < 0 { stage.Then.tell(i, draw.On.commit) } else { stage.Then.tell(f, draw.On.submit) }
-    } else if stage.focusable(d, v, i) && role != 8 { stage.Then.tell(i, draw.On.press) } else { stage.Then.nothing },
-    " " => if stage.focusable(d, v, i) && role != 4 && role != 8 && role != 9 { stage.Then.tell(i, draw.On.press) } else { stage.Then.nothing },
-    "ArrowDown" => if axis == 3 { go(stage.up_down(d, v, i, 1, g)) } else if axis == 1 { go(stage.next_in(d, v, i + 1, 1, g, n)) } else { stage.Then.nothing },
-    "ArrowUp" => if axis == 3 { go(stage.up_down(d, v, i, -1, g)) } else if axis == 1 { go(stage.next_in(d, v, i - 1, -1, g, n)) } else { stage.Then.nothing },
+    } else if stage.focusable(d, v, i) && role != 8 {
+      stage.Then.tell(i, draw.On.press)
+    } else {
+      stage.Then.nothing
+    },
+    " " => if stage.focusable(d, v, i) && role != 4 && role != 8 && role != 9 {
+      stage.Then.tell(i, draw.On.press)
+    } else {
+      stage.Then.nothing
+    },
+    "ArrowDown" => if axis == 3 {
+      go(stage.up_down(d, v, i, 1, g))
+    } else if axis == 1 {
+      go(stage.next_in(d, v, i + 1, 1, g, n))
+    } else {
+      stage.Then.nothing
+    },
+    "ArrowUp" => if axis == 3 {
+      go(stage.up_down(d, v, i, -1, g))
+    } else if axis == 1 {
+      go(stage.next_in(d, v, i - 1, -1, g, n))
+    } else {
+      stage.Then.nothing
+    },
     // In a tree they lead into an open branch and to the one around it.
-    "ArrowRight" => if 1 < axis { go(stage.next_in(d, v, i + 1, 1, g, n)) }
-      else if role == 41 && 0 <= i && i < n { if stage.is(d, v[i], draw.Is.open) == 1 { go(stage.next_in(d, v, i + 1, 1, g, n)) } else { stage.Then.nothing } }
-      else { stage.Then.nothing },
-    "ArrowLeft" => if 1 < axis { go(stage.next_in(d, v, i - 1, -1, g, n)) }
-      else if role == 41 && 0 <= i && i < n { go(stage.outer(d, v, i, g, stage.number(d, v[i], draw.Has.level, 1))) }
-      else { stage.Then.nothing },
+    "ArrowRight" => if 1 < axis {
+      go(stage.next_in(d, v, i + 1, 1, g, n))
+    } else if role == 41 && 0 <= i && i < n {
+      if stage.is(d, v[i], draw.Is.open) == 1 {
+        go(stage.next_in(d, v, i + 1, 1, g, n))
+      } else {
+        stage.Then.nothing
+      }
+    } else {
+      stage.Then.nothing
+    },
+    "ArrowLeft" => if 1 < axis {
+      go(stage.next_in(d, v, i - 1, -1, g, n))
+    } else if role == 41 && 0 <= i && i < n {
+      go(stage.outer(d, v, i, g, stage.number(d, v[i], draw.Has.level, 1)))
+    } else {
+      stage.Then.nothing
+    },
     "Home" => if 0 < axis { go(stage.next_in(d, v, g + 1, 1, g, n)) } else { stage.Then.nothing },
     "End" => if 0 < axis { go(stage.next_in(d, v, -1, -1, g, n)) } else { stage.Then.nothing },
     _ => stage.Then.nothing,
@@ -631,19 +1352,34 @@ fn stage.default(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), 
 }
 
 // The first box of the picture, which gets the keys as long as nothing has the focus.
-fn stage.first_box(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64) where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { if v[i].kind == 2 { draw.path(v, i) } else { stage.first_box(v, i + 1) } } else { vec.new() }
+fn stage.first_box(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].kind == 2 { draw.path(v, i) } else { stage.first_box(v, i + 1) }
+  } else {
+    vec.new()
+  }
 }
 
 proc stage.press_key(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), key: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), key: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  let at = if vec.len(s.focus) == 0 { let v = draw.flat(s.d); let p = stage.first_box(v, 1); vec.drop(v); p } else { vec.clone(s.focus, fn(ref x) => x) };
+  let at = if vec.len(s.focus) == 0 {
+    let v = draw.flat(s.d);
+    let p = stage.first_box(v, 1);
+    vec.drop(v);
+    p
+  } else {
+    vec.clone(s.focus, fn(ref x) => x)
+  };
   match stage.tell(s, at, draw.On.key, true, key, 0, Str.clone(key), -1, update, show) {
     told(s, done) => {
       vec.drop(at);
-      let s = if done { s } else {
+      let s = if done {
+        s
+      } else {
         let v = draw.flat(s.d);
         let i = if vec.len(s.focus) == 0 { -1 } else { stage.follow(v, s.focus, 0, 0) };
         let then = stage.default(s.d, v, i, key);
@@ -655,10 +1391,15 @@ proc stage.press_key(
             let p = draw.path(v, i);
             // Among radio buttons and tabs the arrow keys choose, too.
             let role = if 0 <= i && i < vec.len(v) { v[i].role } else { 0 };
-            let chooses = (role == 7 || role == 27) && !text.starts_with(key, tab) && !text.starts_with(key, back);
+            let chooses = (role == 7 || role == 27) && !text.starts_with(key, tab)
+              && !text.starts_with(key, back);
             let s = stage.move(s, vec.clone(p, fn(ref x) => x), update, show);
             let none = "";
-            let s = if chooses { stage.told(stage.tell(s, p, draw.On.press, true, none, 0, "", -1, update, show)) } else { s };
+            let s = if chooses {
+              stage.told(stage.tell(s, p, draw.On.press, true, none, 0, "", -1, update, show))
+            } else {
+              s
+            };
             Str.drop(none);
             vec.drop(p);
             s
@@ -670,7 +1411,7 @@ proc stage.press_key(
             Str.drop(none);
             vec.drop(p);
             s
-          }
+          },
         };
         Str.drop(tab);
         Str.drop(back);
@@ -679,23 +1420,33 @@ proc stage.press_key(
       };
       Str.drop(key);
       s
-    }
+    },
   }
 }
 
 type stage.Seen { seen(i: i64, why: i64) }
 
-fn stage.look_for(ghost M: Type, ref d: draw.Draw(M), role: draw.Role, ref name: Str) -> stage.Seen {
+fn stage.look_for(
+  ghost M: Type, ref d: draw.Draw(M), role: draw.Role, ref name: Str
+) -> stage.Seen {
   let v = draw.flat(d);
   let i = stage.find_from(d, v, draw.role_number(role), name, stage.modal(d, v, 0, -1), 0);
-  let why = if i < 0 { if stage.find_from(d, v, draw.role_number(role), name, -1, 0) < 0 { 1 } else { 2 } } else if i < vec.len(v) { if stage.is(d, v[i], draw.Is.off) == 1 { 3 } else { 0 } } else { 1 };
+  let why = if i < 0 {
+    if stage.find_from(d, v, draw.role_number(role), name, -1, 0) < 0 { 1 } else { 2 }
+  } else if i < vec.len(v) {
+    if stage.is(d, v[i], draw.Is.off) == 1 { 3 } else { 0 }
+  } else {
+    1
+  };
   vec.drop(v);
   stage.Seen.seen(i, why)
 }
 
 fn stage.quoted(role: draw.Role, name: Str, before: Str, after: Str) -> Str {
   let r = stage.role_name(draw.role_number(role));
-  let s = Str.concat(Str.concat(Str.concat(Str.concat(Str.concat(before, r), " \""), name), "\""), after);
+  let s = Str.concat(
+    Str.concat(Str.concat(Str.concat(Str.concat(before, r), " \""), name), "\""), after
+  );
   Str.drop(r);
   Str.drop(name);
   Str.drop(after);
@@ -704,8 +1455,10 @@ fn stage.quoted(role: draw.Role, name: Str, before: Str, after: Str) -> Str {
 
 // Does something to the box with this role and name.
 proc stage.use(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), role: draw.Role, name: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
-  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M), what: proc(s: stage.Stage(S, M), ref path: vec.Vec(i64)) -> stage.Stage(S, M)
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), role: draw.Role, name: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M),
+  what: proc(s: stage.Stage(S, M), ref path: vec.Vec(i64)) -> stage.Stage(S, M)
 ) -> stage.Stage(S, M) {
   let x = stage.look_for(s.d, role, name);
   if x.why == 0 {
@@ -717,23 +1470,51 @@ proc stage.use(
     vec.drop(p);
     s
   } else {
-    stage.trouble(s, stage.quoted(role, name, "There is no ", if x.why == 1 { "." } else if x.why == 2 { " that can be used: a dialog is open." } else { " that can be used: it is off." }))
+    stage.trouble(
+      s,
+      stage.quoted(
+        role, name, "There is no ",
+        if x.why == 1 {
+          "."
+        } else if x.why == 2 {
+          " that can be used: a dialog is open."
+        } else {
+          " that can be used: it is off."
+        },
+      ),
+    )
   }
 }
 
 // The timer that ends first, no later than `by`, or -1.
-fn stage.due(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), by: i64, i: i64, best: i64, at: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+fn stage.due(
+  ghost M: Type, ref v: vec.Vec(stage.Wait(M)), by: i64, i: i64, best: i64, at: i64
+) -> i64
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let due = v[i].due;
-    if 0 <= due && due <= by && (best < 0 || due < at) { stage.due(v, by, i + 1, i, due) } else { stage.due(v, by, i + 1, best, at) }
-  } else { best }
+    if 0 <= due && due <= by && (best < 0 || due < at) {
+      stage.due(v, by, i + 1, i, due)
+    } else {
+      stage.due(v, by, i + 1, best, at)
+    }
+  } else {
+    best
+  }
 }
 
-fn stage.named(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), ref name: Str, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { if Str.eq(v[i].name, name) { i } else { stage.named(v, name, i + 1) } } else { -1 }
+fn stage.named(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if Str.eq(v[i].name, name) { i } else { stage.named(v, name, i + 1) }
+  } else {
+    -1
+  }
 }
 
-type stage.Fired(M: Type) : Own { fired(waits: vec.Vec(stage.Wait(M)), m: option.Option(M), at: i64) }
+type stage.Fired(M: Type) : Own {
+  fired(waits: vec.Vec(stage.Wait(M)), m: option.Option(M), at: i64),
+}
 
 // The message of wait `i`, which begins anew when it repeats and is over when it does not.
 fn stage.fire(ghost M: Type, v: vec.Vec(stage.Wait(M)), i: i64, good: Bool) -> stage.Fired(M) {
@@ -742,69 +1523,132 @@ fn stage.fire(ghost M: Type, v: vec.Vec(stage.Wait(M)), i: i64, good: Bool) -> s
       removed(v, w) => match w {
         wait(kind, name, asked, due, every, ok, failed) => {
           let m = option.Option.some(if good { ok } else { failed });
-          if every == 0 && kind != 4 { Str.drop(name); Str.drop(asked); stage.Fired.fired(v, m, due) } else {
-            stage.Fired.fired(vec.push(v, stage.Wait.wait(kind, name, asked, if every == 0 { due } else { due + every }, every, ok, failed)), m, due)
+          if every == 0 && kind != 4 {
+            Str.drop(name);
+            Str.drop(asked);
+            stage.Fired.fired(v, m, due)
+          } else {
+            stage.Fired.fired(
+              vec.push(
+                v,
+                stage.Wait.wait(
+                  kind, name, asked, if every == 0 { due } else { due + every }, every, ok, failed
+                ),
+              ),
+              m, due
+            )
           }
-        }
-      }
+        },
+      },
     }
-  } else { stage.Fired.fired(v, option.Option.none(M), 0) }
+  } else {
+    stage.Fired.fired(v, option.Option.none(M), 0)
+  }
 }
 
 proc stage.finish(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, good: Bool, now: i64, answer: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, good: Bool, now: i64, answer: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
   match s {
-    stage(state, d, was, waits, focus, wanted, trouble) => match stage.fire(waits, i, good) {
-      fired(waits, m, at) => stage.send(stage.Stage.stage(state, d, now, waits, focus, wanted, trouble), m, stage.input(answer, 0, 0, 0, -1, now), update, show)
-    }
+    stage(state, d, was, waits, focus, backs, wanted, trouble) => match stage.fire(waits, i, good) {
+      fired(waits, m, at) => stage.send(
+        stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble), m,
+        stage.input(answer, 0, 0, 0, -1, now), update, show
+      ),
+    },
   }
 }
 
 fn stage.at_time(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), now: i64) -> stage.Stage(S, M) {
-  match s { stage(state, d, was, waits, focus, wanted, trouble) => stage.Stage.stage(state, d, now, waits, focus, wanted, trouble) }
+  match s {
+    stage(state, d, was, waits, focus, backs, wanted, trouble) => stage.Stage.stage(
+      state, d, now, waits, focus, backs, wanted, trouble
+    ),
+  }
 }
 
 // Shows the state that `r` gives for the first time, in a window of 1024 by 768 pixels at the time 1000.
-proc stage.begin(ghost S: Own, ghost M: Type, r: ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)) -> stage.Stage(S, M) {
-  stage.settle(stage.redraw(stage.effects(r, draw.new(M), 1000, vec.new(), vec.new(), "", ""), show), 0)
+proc stage.begin(
+  ghost S: Own, ghost M: Type, r: ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> stage.Stage(S, M) {
+  stage.redraw(stage.effects(r, draw.new(M), 1000, vec.new(), vec.new(), vec.new(), "", ""), show)
 }
 
 fn stage.free_act(a: stage.Act) -> Unit {
   match a {
-    press(role, name) => Str.drop(name), focus(role, name) => Str.drop(name), event(role, name, e, number, given) => { Str.drop(name); Str.drop(given) },
-    write(name, given) => { Str.drop(name); Str.drop(given) }, key(key) => Str.drop(key), drag(role, name, target) => Str.drop(name), wait(ms) => Unit.unit,
-    window(width, height) => Unit.unit, answer(name, ok, given) => { Str.drop(name); Str.drop(given) }, sees(role, name) => Str.drop(name),
-    misses(role, name) => Str.drop(name), reads(what) => Str.drop(what), looks(what) => Str.drop(what),
+    press(role, name) => Str.drop(name),
+    focus(role, name) => Str.drop(name),
+    event(role, name, e, number, given) => {
+      Str.drop(name);
+      Str.drop(given)
+    },
+    write(name, given) => {
+      Str.drop(name);
+      Str.drop(given)
+    },
+    key(key) => Str.drop(key),
+    drag(role, name, target) => Str.drop(name),
+    wait(ms) => Unit.unit,
+    window(width, height) => Unit.unit,
+    answer(name, ok, given) => {
+      Str.drop(name);
+      Str.drop(given)
+    },
+    sees(role, name) => Str.drop(name),
+    misses(role, name) => Str.drop(name),
+    reads(what) => Str.drop(what),
+    looks(what) => Str.drop(what),
   }
 }
 
 // Does one thing.
 proc stage.act(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), a: stage.Act, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), a: stage.Act,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  if 0 < Str.len(s.trouble) { stage.free_act(a); s } else {
+  if 0 < Str.len(s.trouble) {
+    stage.free_act(a);
+    s
+  } else {
     let none = "";
     let s = match a {
       press(role, name) => stage.use(s, role, name, update, show, proc(s, ref p) => {
         let s = stage.move(s, vec.clone(p, fn(ref x) => x), update, show);
         match stage.tell(s, p, draw.On.press, true, none, 0, "", -1, update, show) {
           // Links and fields do something by themselves.
-          told(s, done) => if done || draw.role_number(role) == 4 || draw.role_number(role) == 9 { s } else { stage.trouble(s, "Nothing happened when this was pressed: a box inside of it or around it has the handler.") }
+          told(s, done) => if done || draw.role_number(role) == 4 || draw.role_number(role) == 9 {
+            s
+          } else {
+            stage.trouble(
+              s,
+              "Nothing happened when this was pressed: a box inside of it or around it has the handler.",
+            )
+          },
         }
       }),
-      focus(role, name) => stage.use(s, role, name, update, show, proc(s, ref p) => stage.move(s, vec.clone(p, fn(ref x) => x), update, show)),
+      focus(role, name) => stage.use(
+        s, role, name, update, show,
+        proc(s, ref p) => stage.move(s, vec.clone(p, fn(ref x) => x), update, show)
+      ),
       event(role, name, e, number, given) => {
-        let s = stage.use(s, role, name, update, show, proc(s, ref p) => stage.told(stage.tell(s, p, e, true, none, number, Str.clone(given), -1, update, show)));
+        let s = stage.use(
+          s, role, name, update, show,
+          proc(s, ref p) => stage.told(
+            stage.tell(s, p, e, true, none, number, Str.clone(given), -1, update, show)
+          ),
+        );
         Str.drop(given);
         s
       },
       write(name, given) => {
         let s = stage.use(s, draw.Role.field, name, update, show, proc(s, ref p) => {
           let s = stage.move(s, vec.clone(p, fn(ref x) => x), update, show);
-          stage.told(stage.tell(s, p, draw.On.edit, true, none, 0, Str.clone(given), -1, update, show))
+          stage.told(
+            stage.tell(s, p, draw.On.edit, true, none, 0, Str.clone(given), -1, update, show)
+          )
         });
         Str.drop(given);
         s
@@ -820,36 +1664,66 @@ proc stage.act(
         let to = s.now + (if ms < 0 { 0 } else { ms });
         loop (s: stage.Stage(S, M) = s, left: i64 = 100000) -> stage.Stage(S, M) {
           let i = stage.due(s.waits, to, 0, -1, 0);
-          if i < 0 || left <= 0 { break(stage.redraw(stage.at_time(s, to), show)) } else {
+          if i < 0 || left <= 0 {
+            break(stage.redraw(stage.at_time(s, to), show))
+          } else {
             let now = if i < vec.len(s.waits) { s.waits[i].due } else { to };
             continue(stage.finish(s, i, true, now, "", update, show), left - 1)
           }
         }
       },
       window(width, height) => match s {
-        stage(state, d, now, waits, focus, wanted, trouble) => {
+        stage(state, d, now, waits, focus, backs, wanted, trouble) => {
           let screen = draw.get(d, draw.SCREEN());
-          stage.redraw(stage.Stage.stage(state, draw.ready(d, now, width, height, screen), now, waits, focus, wanted, trouble), show)
-        }
+          stage.redraw(
+            stage.Stage.stage(
+              state, draw.ready(d, now, width, height, screen), now, waits, focus, backs, wanted,
+              trouble
+            ),
+            show
+          )
+        },
       },
       answer(name, ok, given) => {
         let i = stage.named(s.waits, name, 0);
-        if i < 0 { Str.drop(given); let t = Str.concat(Str.concat("Nothing waits for an answer with the name ", name), "."); Str.drop(name); stage.trouble(s, t) } else {
+        if i < 0 {
+          Str.drop(given);
+          let t = Str.concat(Str.concat("Nothing waits for an answer with the name ", name), ".");
+          Str.drop(name);
+          stage.trouble(s, t)
+        } else {
           let now = s.now;
           let s = stage.finish(s, i, ok, now, given, update, show);
           Str.drop(name);
           s
         }
       },
-      sees(role, name) => if stage.look_for(s.d, role, name).i < 0 { stage.trouble(s, stage.quoted(role, name, "There is no ", ".")) } else { Str.drop(name); s },
-      misses(role, name) => if stage.look_for(s.d, role, name).i < 0 { Str.drop(name); s } else { stage.trouble(s, stage.quoted(role, name, "There is a ", ".")) },
+      sees(role, name) => if stage.look_for(s.d, role, name).i < 0 {
+        stage.trouble(s, stage.quoted(role, name, "There is no ", "."))
+      } else {
+        Str.drop(name);
+        s
+      },
+      misses(role, name) => if stage.look_for(s.d, role, name).i < 0 {
+        Str.drop(name);
+        s
+      } else {
+        stage.trouble(s, stage.quoted(role, name, "There is a ", "."))
+      },
       reads(what) => {
         let v = draw.flat(s.d);
         let all = stage.words(s.d, v, 0, vec.len(v), "");
         vec.drop(v);
-        let there = match text.find(all, what, 0) { none => false, some(i) => true };
+        let there = match text.find(all, what, 0) {
+          none => false,
+          some(i) => true,
+        };
         Str.drop(all);
-        let s = if there { s } else { stage.trouble(s, Str.concat(Str.concat("This text is nowhere: ", what), ".")) };
+        let s = if there {
+          s
+        } else {
+          stage.trouble(s, Str.concat(Str.concat("This text is nowhere: ", what), "."))
+        };
         Str.drop(what);
         s
       },
@@ -857,7 +1731,11 @@ proc stage.act(
         let is = stage.outline(s);
         let same = Str.eq(is, what);
         Str.drop(is);
-        let s = if same { s } else { stage.trouble(s, Str.concat("The picture is not this:\n", what)) };
+        let s = if same {
+          s
+        } else {
+          stage.trouble(s, Str.concat("The picture is not this:\n", what))
+        };
         Str.drop(what);
         s
       },
@@ -870,16 +1748,20 @@ proc stage.act(
 // Prints what went wrong, if anything did, frees everything, and says whether all was well: the result of a test.
 proc stage.end(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), free: proc(s: S)) -> Bool {
   match s {
-    stage(state, d, now, waits, focus, wanted, trouble) => {
+    stage(state, d, now, waits, focus, backs, wanted, trouble) => {
       let good = Str.len(trouble) == 0;
-      if !good { io.print_str(trouble); io.print_str("\n") }
+      if !good {
+        io.print_str(trouble);
+        io.print_str("\n")
+      }
       Str.drop(trouble);
       Str.drop(wanted);
       vec.drop(focus);
+      vec.free_all(backs, fn(b) => vec.drop(b));
       vec.free_all(waits, fn(w) => stage.free_wait(w));
       draw.free(d);
       free(state);
       good
-    }
+    },
   }
 }

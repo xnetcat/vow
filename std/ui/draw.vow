@@ -33,40 +33,83 @@ import "std/ui/motion.vow";
 // What a box is to someone who cannot see it, and which keys work on it.
 type draw.Role {
   // Only a box; a paragraph; a heading, whose level is `draw.level`.
-  none, paragraph, heading,
+  none,
+  paragraph,
+  heading,
   // What can be used. A `field` holds text that the user types.
-  button, link, check, switch, radio, slider, field,
+  button,
+  link,
+  check,
+  switch,
+  radio,
+  slider,
+  field,
   // Parts of a page.
-  main, navigation, header, footer, region, article, aside, form, group, toolbar, search,
+  main,
+  navigation,
+  header,
+  footer,
+  region,
+  article,
+  aside,
+  form,
+  group,
+  toolbar,
+  search,
   // Lists: of things to read, of things to choose from, and their entries.
-  list, item, choices, choice, radios, tabs, tab, panel,
+  list,
+  item,
+  choices,
+  choice,
+  radios,
+  tabs,
+  tab,
+  panel,
   // Menus, windows above the page, and what appears by itself.
-  menu, entry, dialog, alert, status, tip,
+  menu,
+  entry,
+  dialog,
+  alert,
+  status,
+  tip,
   // Tables and trees.
-  table, rows, row, head, cell, tree, branch,
+  table,
+  rows,
+  row,
+  head,
+  cell,
+  tree,
+  branch,
   // Pictures: one from an address, a drawing made of paths, one path in it; and how far something is.
-  picture, drawing, path, progress, separator,
+  picture,
+  drawing,
+  path,
+  progress,
+  separator,
   // Text that names a field.
   caption,
 }
 
 // What can happen to a box. The text and the numbers that come with it are in `draw.Input`.
 type draw.On {
-  press,          // a click, a tap, or Enter or the space bar on what can be used
-  key,            // a key, with `draw.on_key`
-  edit,           // the text of a field changed: `text`
-  commit,         // the field was left or Enter was pressed after a change: `text`
-  focus, blur,    // the focus came to it or something inside, or left it
-  enter, leave,   // the pointer
-  grab,           // the pointer was pressed on it; from then on it gets `drag` and `drop`, wherever the pointer is
-  drag, drop,     // `x`, `y` in the window, `over` the number of the `draw.target` below the pointer
-  scroll,         // `number`: how far it is scrolled down
-  size,           // `number`: how high it is now; also once at the beginning
-  submit,         // of a form: Enter in a field, or the button in it that sends
-  dismiss,        // the user wants what is open to go: Escape, or a press outside of it
-  menu,           // the other button of the mouse, or the key for menus
-  twice,          // pressed twice
-  lift,           // the pointer was pressed on it and moved away a little, or a finger rested on it: then come `drag` and `drop`, as after `grab`
+  press, // a click, a tap, or Enter or the space bar on what can be used
+  key, // a key, with `draw.on_key`
+  edit, // the text of a field changed: `text`
+  commit, // the field was left or Enter was pressed after a change: `text`
+  focus,
+  blur, // the focus came to it or something inside, or left it
+  enter,
+  leave, // the pointer
+  grab, // the pointer was pressed on it; from then on it gets `drag` and `drop`, wherever the pointer is
+  drag,
+  drop, // `x`, `y` in the window, `over` the number of the `draw.target` below the pointer
+  scroll, // `number`: how far it is scrolled down
+  size, // `number`: how high it is now; also once at the beginning
+  submit, // of a form: Enter in a field, or the button in it that sends
+  dismiss, // the user wants what is open to go: Escape, or a press outside of it
+  menu, // the other button of the mouse, or the key for menus
+  twice, // pressed twice
+  lift, // the pointer was pressed on it and moved away a little, or a finger rested on it: then come `drag` and `drop`, as after `grab`
 }
 
 // What came with a message. `text`: of a field; for keys the name of the key; for a link its address. `number`: see above.
@@ -74,7 +117,8 @@ type draw.On {
 // `over`: the number of the target below the pointer, or -1. `now`: the time in milliseconds, as for `motion.go`.
 type draw.Input : Own {
   input(
-    text: Str, number: i64, x: i64, y: i64, left: i64, top: i64, width: i64, height: i64, over: i64, now: i64
+    text: Str, number: i64, x: i64, y: i64, left: i64, top: i64, width: i64, height: i64, over: i64,
+    now: i64
   ),
 }
 
@@ -121,8 +165,9 @@ type draw.Scope(M: Type) : Own {
 // `find`: an index of the parts of the scope before by key, made when their order has changed. `nums`: see the names below. `theme`: what the names in the looks stand for.
 type draw.Back(M: Type) : Own {
   back(
-    kids: vec.Vec(draw.Kid), locals: vec.Vec(draw.Local), store: vec.Vec(draw.Scope(M)), spare: vec.Vec(i64),
-    gone: vec.Vec(i64), find: vec.Vec(i64), nums: vec.Vec(i64), theme: look.Theme
+    kids: vec.Vec(draw.Kid), locals: vec.Vec(draw.Local), store: vec.Vec(draw.Scope(M)),
+    spare: vec.Vec(i64), gone: vec.Vec(i64), find: vec.Vec(i64), nums: vec.Vec(i64),
+    theme: look.Theme
   ),
 }
 
@@ -170,9 +215,19 @@ fn draw.blank(v: vec.Vec(i64), n: i64, x: i64) -> vec.Vec(i64) decreases n {
 
 // Nothing is drawn yet.
 fn draw.new(ghost M: Type) -> draw.Draw(M) {
-  let nums = draw.set_num(draw.set_num(draw.blank(vec.with_capacity(21), 21, 0), draw.ROOT(), -1), draw.WAS(), -1);
-  let nums = draw.set_num(draw.set_num(draw.set_num(nums, draw.OLD(), -1), draw.WIDTH(), 1024), draw.HEIGHT(), 768);
-  draw.Draw.draw(M, "", vec.new(), draw.Back.back(vec.new(), vec.new(), vec.new(draw.Scope(M)), vec.new(), vec.new(), vec.new(), nums, look.paper()))
+  let nums = draw.set_num(
+    draw.set_num(draw.blank(vec.with_capacity(21), 21, 0), draw.ROOT(), -1), draw.WAS(), -1
+  );
+  let nums = draw.set_num(
+    draw.set_num(draw.set_num(nums, draw.OLD(), -1), draw.WIDTH(), 1024), draw.HEIGHT(), 768
+  );
+  draw.Draw.draw(
+    M, "", vec.new(),
+    draw.Back.back(
+      vec.new(), vec.new(), vec.new(draw.Scope(M)), vec.new(), vec.new(), vec.new(), nums,
+      look.paper()
+    ),
+  )
 }
 
 fn draw.get(ghost M: Type, ref d: draw.Draw(M), i: i64) -> i64 { draw.num(d.back.nums, i) }
@@ -181,17 +236,23 @@ fn draw.put(ghost M: Type, d: draw.Draw(M), i: i64, x: i64) -> draw.Draw(M) {
   match d {
     draw(body, msgs, back) => match back {
       back(kids, locals, store, spare, gone, find, nums, theme) => draw.Draw.draw(
-        body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, draw.set_num(nums, i, x), theme)
+        body, msgs,
+        draw.Back.back(kids, locals, store, spare, gone, find, draw.set_num(nums, i, x), theme)
       ),
     },
   }
 }
 
-fn draw.word(ref s: Str, i: i64) -> i64 { if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { 0 } }
+fn draw.word(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { 0 }
+}
 fn draw.low(w: i64) -> i64 { i64.and(w, 4294967295) }
 
 // The size of the frame that begins with `w`: at least 8, so that going from one to the next ends.
-fn draw.size(w: i64) -> i64 { let n = draw.low(w); if n < 8 { 8 } else { n } }
+fn draw.size(w: i64) -> i64 {
+  let n = draw.low(w);
+  if n < 8 { 8 } else { n }
+}
 fn draw.kind(w: i64) -> i64 { i64.shr_u(w, 56) }
 fn draw.role(w: i64) -> i64 { i64.and(i64.shr_u(w, 32), 255) }
 fn draw.flags(w: i64) -> i64 { i64.and(i64.shr_u(w, 40), 65535) }
@@ -205,7 +266,9 @@ fn draw.patch(s: Str, at: i64, x: i64) -> Str {
     let b = Bytes.set(b, at + 1, i64.and(i64.shr_u(x, 8), 255));
     let b = Bytes.set(b, at + 2, i64.and(i64.shr_u(x, 16), 255));
     Bytes.to_str(Bytes.set(b, at + 3, i64.and(i64.shr_u(x, 24), 255)))
-  } else { s }
+  } else {
+    s
+  }
 }
 
 // The same for the one byte at `at`, whose bits `x` are added.
@@ -213,7 +276,9 @@ fn draw.mark(s: Str, at: i64, x: i64) -> Str {
   if 0 <= at && at < Str.len(s) {
     let old = Str.byte(s, at);
     Bytes.to_str(Bytes.set(Str.to_bytes(s), at, i64.and(i64.or(old, x), 255)))
-  } else { s }
+  } else {
+    s
+  }
 }
 
 // ----- Text -----
@@ -222,12 +287,18 @@ fn draw.plain_from(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s)
   if i < Str.len(s) {
     if i <= Str.len(s) - 8 {
       let w = text.word(s, i);
-      if i64.and(i64.or(w, w - 72340172838076673), -9187201950435737472) == 0 { draw.plain_from(s, i + 8) } else { false }
+      if i64.and(i64.or(w, w - 72340172838076673), -9187201950435737472) == 0 {
+        draw.plain_from(s, i + 8)
+      } else {
+        false
+      }
     } else {
       let b = Str.byte(s, i);
       if b == 0 { false } else if b < 128 { draw.plain_from(s, i + 1) } else { false }
     }
-  } else { true }
+  } else {
+    true
+  }
 }
 
 fn draw.clean_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
@@ -237,50 +308,123 @@ fn draw.clean_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases S
     let k = if n < 0 { 0 - n } else if n == 0 { 1 } else { n };
     let out = if whole { text.append_range(out, s, i, i + n) } else { Str.concat(out, "\u{fffd}") };
     if 0 < k && k <= Str.len(s) - i { draw.clean_from(out, s, i + k) } else { out }
-  } else { out }
+  } else {
+    out
+  }
 }
 
 // `out` with `s` at its end, in which U+FFFD stands for what is not UTF-8 and for the byte 0.
-fn draw.clean_onto(out: Str, ref s: Str) -> Str { if draw.plain_from(s, 0) { Str.concat(out, s) } else { draw.clean_from(out, s, 0) } }
+fn draw.clean_onto(out: Str, ref s: Str) -> Str {
+  if draw.plain_from(s, 0) { Str.concat(out, s) } else { draw.clean_from(out, s, 0) }
+}
 
 // Adds a text. Two texts one after the other are one, and one without letters is none.
 fn draw.show(ghost M: Type, d: draw.Draw(M), ref s: Str) -> draw.Draw(M) {
-  if Str.len(s) == 0 { d } else {
+  if Str.len(s) == 0 {
+    d
+  } else {
     let last = draw.get(d, draw.TEXT());
     match d {
       draw(body, msgs, back) => {
         let at = Str.len(body);
         let more = 0 <= last && last + draw.size(draw.word(body, last)) == at;
         let from = if more { last } else { at };
-        let body = draw.clean_onto(if more { body } else { text.push_word(body, i64.shl(1, 56)) }, s);
+        let body = draw.clean_onto(
+          if more { body } else { text.push_word(body, i64.shl(1, 56)) }, s
+        );
         let n = Str.len(body) - from;
         draw.put(draw.Draw.draw(draw.patch(body, from, n), msgs, back), draw.TEXT(), from)
-      }
+      },
     }
   }
 }
 
 // The same for a text that is given away.
-fn draw.text(ghost M: Type, d: draw.Draw(M), s: Str) -> draw.Draw(M) { let d = draw.show(d, s); Str.drop(s); d }
+fn draw.text(ghost M: Type, d: draw.Draw(M), s: Str) -> draw.Draw(M) {
+  let d = draw.show(d, s);
+  Str.drop(s);
+  d
+}
 
-fn draw.number(ghost M: Type, d: draw.Draw(M), n: i64) -> draw.Draw(M) { draw.text(d, Str.from_i64(n)) }
+fn draw.number(ghost M: Type, d: draw.Draw(M), n: i64) -> draw.Draw(M) {
+  draw.text(d, Str.from_i64(n))
+}
 
 // ----- Boxes -----
 
 fn draw.role_number(r: draw.Role) -> i64 {
   match r {
-    none => 0, paragraph => 1, heading => 2, button => 3, link => 4, check => 5, switch => 6, radio => 7, slider => 8, field => 9,
-    main => 10, navigation => 11, header => 12, footer => 13, region => 14, article => 15, aside => 16, form => 17, group => 18,
-    toolbar => 19, search => 20, list => 21, item => 22, choices => 23, choice => 24, radios => 25, tabs => 26, tab => 27, panel => 28,
-    menu => 29, entry => 30, dialog => 31, alert => 32, status => 33, tip => 34, table => 35, rows => 36, row => 37, head => 38,
-    cell => 39, tree => 40, branch => 41, picture => 42, drawing => 43, path => 44, progress => 45, separator => 46, caption => 47,
+    none => 0,
+    paragraph => 1,
+    heading => 2,
+    button => 3,
+    link => 4,
+    check => 5,
+    switch => 6,
+    radio => 7,
+    slider => 8,
+    field => 9,
+    main => 10,
+    navigation => 11,
+    header => 12,
+    footer => 13,
+    region => 14,
+    article => 15,
+    aside => 16,
+    form => 17,
+    group => 18,
+    toolbar => 19,
+    search => 20,
+    list => 21,
+    item => 22,
+    choices => 23,
+    choice => 24,
+    radios => 25,
+    tabs => 26,
+    tab => 27,
+    panel => 28,
+    menu => 29,
+    entry => 30,
+    dialog => 31,
+    alert => 32,
+    status => 33,
+    tip => 34,
+    table => 35,
+    rows => 36,
+    row => 37,
+    head => 38,
+    cell => 39,
+    tree => 40,
+    branch => 41,
+    picture => 42,
+    drawing => 43,
+    path => 44,
+    progress => 45,
+    separator => 46,
+    caption => 47,
   }
 }
 
 fn draw.on_number(e: draw.On) -> i64 {
   match e {
-    press => 1, key => 2, edit => 3, commit => 4, focus => 5, blur => 6, enter => 7, leave => 8, grab => 9, drag => 10, drop => 11,
-    scroll => 12, size => 13, submit => 14, dismiss => 15, menu => 16, twice => 17, lift => 18,
+    press => 1,
+    key => 2,
+    edit => 3,
+    commit => 4,
+    focus => 5,
+    blur => 6,
+    enter => 7,
+    leave => 8,
+    grab => 9,
+    drag => 10,
+    drop => 11,
+    scroll => 12,
+    size => 13,
+    submit => 14,
+    dismiss => 15,
+    menu => 16,
+    twice => 17,
+    lift => 18,
   }
 }
 
@@ -289,24 +433,35 @@ fn draw.push_some(s: Str, w: i64) -> Str { if w == 0 { s } else { text.push_word
 
 fn draw.push_look(s: Str, l: look.Look) -> Str {
   match l {
-    look(flow, pad, size, wide, tall, paint, edge, shape, words, hover, press, rim, moves, area) => {
-      let s = draw.push_some(draw.push_some(draw.push_some(draw.push_some(s, flow), pad), size), wide);
-      let s = draw.push_some(draw.push_some(draw.push_some(draw.push_some(s, tall), paint), edge), shape);
-      let s = draw.push_some(draw.push_some(draw.push_some(draw.push_some(s, words), hover), press), rim);
+    look(
+      flow, pad, size, wide, tall, paint, edge, shape, words, hover, press, rim, moves, area
+    ) => {
+      let s = draw.push_some(
+        draw.push_some(draw.push_some(draw.push_some(s, flow), pad), size), wide
+      );
+      let s = draw.push_some(
+        draw.push_some(draw.push_some(draw.push_some(s, tall), paint), edge), shape
+      );
+      let s = draw.push_some(
+        draw.push_some(draw.push_some(draw.push_some(s, words), hover), press), rim
+      );
       draw.push_some(draw.push_some(s, moves), area)
-    }
+    },
   }
 }
 
 // Which numbers of `l` are not 0, the first one in the lowest bit.
 fn draw.look_mask(l: look.Look) -> i64 {
   match l {
-    look(flow, pad, size, wide, tall, paint, edge, shape, words, hover, press, rim, moves, area) => {
+    look(
+      flow, pad, size, wide, tall, paint, edge, shape, words, hover, press, rim, moves, area
+    ) => {
       let a = draw.bit(flow, 1) + draw.bit(pad, 2) + draw.bit(size, 4) + draw.bit(wide, 8);
       let b = draw.bit(tall, 16) + draw.bit(paint, 32) + draw.bit(edge, 64) + draw.bit(shape, 128);
-      let c = draw.bit(words, 256) + draw.bit(hover, 512) + draw.bit(press, 1024) + draw.bit(rim, 2048);
+      let c = draw.bit(words, 256) + draw.bit(hover, 512) + draw.bit(press, 1024)
+        + draw.bit(rim, 2048);
       a + b + c + draw.bit(moves, 4096) + draw.bit(area, 8192)
-    }
+    },
   }
 }
 
@@ -321,11 +476,15 @@ fn draw.open(ghost M: Type, d: draw.Draw(M), role: draw.Role, l: look.Look) -> d
     draw(body, msgs, back) => {
       let at = Str.len(body);
       let r = draw.role_number(role);
-      let first = i64.or(i64.shl(2, 56), i64.or(i64.shl(r, 32), i64.shl(draw.keeps(r, l.flow), 40)));
+      let first = i64.or(
+        i64.shl(2, 56), i64.or(i64.shl(r, 32), i64.shl(draw.keeps(r, l.flow), 40))
+      );
       let body = text.push_word(text.push_word(body, first), i64.shl(draw.look_mask(l), 32));
       let d = draw.put(draw.Draw.draw(draw.push_look(body, l), msgs, back), draw.TEXT(), -1);
-      draw.Tag.tag(if draw.keeps(r, l.flow) == 0 { d } else { draw.put(d, draw.LIVE(), at + 1) }, at)
-    }
+      draw.Tag.tag(
+        if draw.keeps(r, l.flow) == 0 { d } else { draw.put(d, draw.LIVE(), at + 1) }, at
+      )
+    },
   }
 }
 
@@ -336,17 +495,24 @@ fn draw.close(ghost M: Type, d: draw.Draw(M), at: i64) -> draw.Draw(M) {
       let n = Str.len(body) - at;
       let body = draw.patch(body, at, n);
       draw.Draw.draw(if live { draw.mark(body, at + 5, 2) } else { body }, msgs, back)
-    }
+    },
   }
 }
 
 // The box with what `inside` draws in it.
-fn draw.within(ghost M: Type, t: draw.Tag(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.within(
+  ghost M: Type, t: draw.Tag(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   match t {
     tag(d, at) => {
-      let d = match d { draw(body, msgs, back) => { let n = Str.len(body) - at; draw.Draw.draw(draw.patch(body, at + 8, n), msgs, back) } };
+      let d = match d {
+        draw(body, msgs, back) => {
+          let n = Str.len(body) - at;
+          draw.Draw.draw(draw.patch(body, at + 8, n), msgs, back)
+        },
+      };
       draw.close(inside(d), at)
-    }
+    },
   }
 }
 
@@ -354,7 +520,9 @@ fn draw.within(ghost M: Type, t: draw.Tag(M), inside: (d: draw.Draw(M)) -> draw.
 fn draw.done(ghost M: Type, t: draw.Tag(M)) -> draw.Draw(M) { draw.within(t, fn(d) => d) }
 
 // A box that is nothing but a box.
-fn draw.box(ghost M: Type, d: draw.Draw(M), l: look.Look, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.box(
+  ghost M: Type, d: draw.Draw(M), l: look.Look, inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   draw.within(draw.open(d, draw.Role.none, l), inside)
 }
 
@@ -366,7 +534,9 @@ fn draw.words(ghost M: Type, d: draw.Draw(M), l: look.Look, s: Str) -> draw.Draw
 }
 
 // The same with a role of its own, for a text that is only borrowed.
-fn draw.says(ghost M: Type, d: draw.Draw(M), role: draw.Role, l: look.Look, ref s: Str) -> draw.Draw(M) {
+fn draw.says(
+  ghost M: Type, d: draw.Draw(M), role: draw.Role, l: look.Look, ref s: Str
+) -> draw.Draw(M) {
   draw.within(draw.open(d, role, l), fn(d) => draw.show(d, s))
 }
 
@@ -374,63 +544,124 @@ fn draw.says(ghost M: Type, d: draw.Draw(M), role: draw.Role, l: look.Look, ref 
 //
 // The kinds of facts are numbered in this order, from 1 on. Those with a text have it behind the word, those with a number 8 bytes.
 
-fn draw.fact(ghost M: Type, t: draw.Tag(M), kind: i64, which: i64, small: i64, ref s: Str) -> draw.Tag(M) {
+fn draw.fact(
+  ghost M: Type, t: draw.Tag(M), kind: i64, which: i64, small: i64, ref s: Str
+) -> draw.Tag(M) {
   match t {
     tag(d, at) => match d {
       draw(body, msgs, back) => {
         let from = Str.len(body);
-        let w = i64.or(i64.shl(kind, 56), i64.or(i64.shl(i64.and(which, 255), 48), i64.shl(i64.and(small, 65535), 32)));
+        let w = i64.or(
+          i64.shl(kind, 56),
+          i64.or(i64.shl(i64.and(which, 255), 48), i64.shl(i64.and(small, 65535), 32))
+        );
         let body = draw.clean_onto(text.push_word(body, w), s);
         let n = Str.len(body) - from - 8;
         draw.Tag.tag(draw.Draw.draw(draw.patch(body, from, n), msgs, back), at)
-      }
-    }
+      },
+    },
   }
 }
 
-fn draw.fact_text(ghost M: Type, t: draw.Tag(M), kind: i64, which: i64, small: i64, s: Str) -> draw.Tag(M) {
+fn draw.fact_text(
+  ghost M: Type, t: draw.Tag(M), kind: i64, which: i64, small: i64, s: Str
+) -> draw.Tag(M) {
   let t = draw.fact(t, kind, which, small, s);
   Str.drop(s);
   t
 }
 
-fn draw.fact_word(ghost M: Type, t: draw.Tag(M), kind: i64, which: i64, small: i64, x: i64) -> draw.Tag(M) {
+fn draw.fact_word(
+  ghost M: Type, t: draw.Tag(M), kind: i64, which: i64, small: i64, x: i64
+) -> draw.Tag(M) {
   match t {
     tag(d, at) => match d {
       draw(body, msgs, back) => {
-        let w = i64.or(i64.shl(kind, 56), i64.or(i64.shl(i64.and(which, 255), 48), i64.shl(i64.and(small, 65535), 32)));
-        draw.Tag.tag(draw.Draw.draw(text.push_word(text.push_word(body, i64.or(w, 8)), x), msgs, back), at)
-      }
-    }
+        let w = i64.or(
+          i64.shl(kind, 56),
+          i64.or(i64.shl(i64.and(which, 255), 48), i64.shl(i64.and(small, 65535), 32))
+        );
+        draw.Tag.tag(
+          draw.Draw.draw(text.push_word(text.push_word(body, i64.or(w, 8)), x), msgs, back), at
+        )
+      },
+    },
   }
 }
 
 // 1: the name that a reader of the screen says, where the text in the box is not it. 2: what else there is to say.
 fn draw.name(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) { draw.fact_text(t, 1, 0, 0, s) }
-fn draw.about(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) { draw.fact_text(t, 2, 0, 0, s) }
+fn draw.about(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 2, 0, 0, s)
+}
 
 // 3: a name for the box itself, one in the picture: for the focus (`ui.focus`) and for the functions below.
 fn draw.marked(ghost M: Type, t: draw.Tag(M), flag: i64) -> draw.Tag(M) {
-  match t { tag(d, at) => match d { draw(body, msgs, back) => draw.Tag.tag(draw.Draw.draw(draw.mark(body, at + 5, flag), msgs, back), at) } }
+  match t {
+    tag(d, at) => match d {
+      draw(body, msgs, back) => draw.Tag.tag(
+        draw.Draw.draw(draw.mark(body, at + 5, flag), msgs, back), at
+      ),
+    },
+  }
 }
-fn draw.id(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.marked(draw.fact_text(t, 3, 0, 0, id), 1) }
+fn draw.id(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) {
+  draw.marked(draw.fact_text(t, 3, 0, 0, id), 1)
+}
 
 // 4 to 7: the box with this id names this one, says more about it, is opened or changed by it, or is the one in it that
 // the keys are for while the focus stays here.
-fn draw.named_by(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.fact_text(t, 4, 0, 0, id) }
-fn draw.about_by(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.fact_text(t, 5, 0, 0, id) }
-fn draw.controls(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.fact_text(t, 6, 0, 0, id) }
-fn draw.active(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) { draw.fact_text(t, 7, 0, 0, id) }
+fn draw.named_by(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 4, 0, 0, id)
+}
+fn draw.about_by(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 5, 0, 0, id)
+}
+fn draw.controls(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 6, 0, 0, id)
+}
+fn draw.active(ghost M: Type, t: draw.Tag(M), id: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 7, 0, 0, id)
+}
 
 // 8: what is true of it.
 type draw.Is {
-  checked, chosen, open, off, busy, wrong, needed, modal, locked, pressed, current, silent, rising, falling, many, upright,
+  checked,
+  chosen,
+  open,
+  off,
+  busy,
+  wrong,
+  needed,
+  modal,
+  locked,
+  pressed,
+  current,
+  silent,
+  rising,
+  falling,
+  many,
+  upright,
 }
 
 fn draw.is_number(x: draw.Is) -> i64 {
   match x {
-    checked => 1, chosen => 2, open => 3, off => 4, busy => 5, wrong => 6, needed => 7, modal => 8, locked => 9, pressed => 10,
-    current => 11, silent => 12, rising => 13, falling => 14, many => 15, upright => 16,
+    checked => 1,
+    chosen => 2,
+    open => 3,
+    off => 4,
+    busy => 5,
+    wrong => 6,
+    needed => 7,
+    modal => 8,
+    locked => 9,
+    pressed => 10,
+    current => 11,
+    silent => 12,
+    rising => 13,
+    falling => 14,
+    many => 15,
+    upright => 16,
   }
 }
 
@@ -448,66 +679,129 @@ fn draw.partly(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(t,
 type draw.Has { level, place, of, value, least, most, row, column, rows, columns }
 
 fn draw.has_number(x: draw.Has) -> i64 {
-  match x { level => 1, place => 2, of => 3, value => 4, least => 5, most => 6, row => 7, column => 8, rows => 9, columns => 10 }
+  match x {
+    level => 1,
+    place => 2,
+    of => 3,
+    value => 4,
+    least => 5,
+    most => 6,
+    row => 7,
+    column => 8,
+    rows => 9,
+    columns => 10,
+  }
 }
 
-fn draw.has(ghost M: Type, t: draw.Tag(M), what: draw.Has, n: i64) -> draw.Tag(M) { draw.fact_word(t, 9, draw.has_number(what), 0, n) }
+fn draw.has(ghost M: Type, t: draw.Tag(M), what: draw.Has, n: i64) -> draw.Tag(M) {
+  draw.fact_word(t, 9, draw.has_number(what), 0, n)
+}
 
 // 10: its value in words. 11: where a link leads, 1 in a window of its own.
-fn draw.value_text(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) { draw.fact_text(t, 10, 0, 0, s) }
-fn draw.leads(ghost M: Type, t: draw.Tag(M), address: Str) -> draw.Tag(M) { draw.fact_text(t, 11, 0, 0, address) }
-fn draw.leads_out(ghost M: Type, t: draw.Tag(M), address: Str) -> draw.Tag(M) { draw.fact_text(t, 11, 0, 1, address) }
+fn draw.value_text(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 10, 0, 0, s)
+}
+fn draw.leads(ghost M: Type, t: draw.Tag(M), address: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 11, 0, 0, address)
+}
+fn draw.leads_out(ghost M: Type, t: draw.Tag(M), address: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 11, 0, 1, address)
+}
 
 // 13: numbers for the place that may be other ones in each picture: what is said here and not in the look. `Put.x` and `Put.y` move the
 // box from where it would be, in pixels; `scale` and `seen` (how much of it covers what is behind) are parts of 1, `turn` is parts of a full turn.
 type draw.Put { width, height, x, y, scale, seen, turn }
 
 fn draw.at(ghost M: Type, t: draw.Tag(M), what: draw.Put, x: f64) -> draw.Tag(M) {
-  let n = match what { width => 1, height => 2, x => 3, y => 4, scale => 5, seen => 6, turn => 7 };
+  let n = match what {
+    width => 1,
+    height => 2,
+    x => 3,
+    y => 4,
+    scale => 5,
+    seen => 6,
+    turn => 7,
+  };
   draw.fact_word(t, 13, n, 0, f64.to_bits(x))
 }
 
 // 14 to 16: the text of a field, now and after every picture; what is shown while it is empty; what kind of text it is.
-fn draw.value(ghost M: Type, t: draw.Tag(M), ref s: Str) -> draw.Tag(M) { draw.fact(t, 14, 0, 0, s) }
-fn draw.hint(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) { draw.fact_text(t, 15, 0, 0, s) }
+fn draw.value(ghost M: Type, t: draw.Tag(M), ref s: Str) -> draw.Tag(M) {
+  draw.fact(t, 14, 0, 0, s)
+}
+fn draw.hint(ghost M: Type, t: draw.Tag(M), s: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 15, 0, 0, s)
+}
 
 type draw.Typed { line, secret, number, mail, find, address, phone, lines(n: i64) }
 
 fn draw.typed(ghost M: Type, t: draw.Tag(M), kind: draw.Typed) -> draw.Tag(M) {
   match kind {
-    line => draw.fact_text(t, 16, 0, 0, ""), secret => draw.fact_text(t, 16, 1, 0, ""), number => draw.fact_text(t, 16, 2, 0, ""),
-    mail => draw.fact_text(t, 16, 3, 0, ""), find => draw.fact_text(t, 16, 4, 0, ""), address => draw.fact_text(t, 16, 5, 0, ""),
-    phone => draw.fact_text(t, 16, 6, 0, ""), lines(n) => draw.fact_text(t, 16, 7, n, ""),
+    line => draw.fact_text(t, 16, 0, 0, ""),
+    secret => draw.fact_text(t, 16, 1, 0, ""),
+    number => draw.fact_text(t, 16, 2, 0, ""),
+    mail => draw.fact_text(t, 16, 3, 0, ""),
+    find => draw.fact_text(t, 16, 4, 0, ""),
+    address => draw.fact_text(t, 16, 5, 0, ""),
+    phone => draw.fact_text(t, 16, 6, 0, ""),
+    lines(n) => draw.fact_text(t, 16, 7, n, ""),
   }
 }
 
 // 17: where a picture is. 18: a path, in a `path` in a `drawing`: `M x y`, `L x y`, `C x y x y x y`, `Q x y x y` and `Z`, with places from the
 // corner of the drawing, whose own size is said with `Has.columns` and `Has.rows`. A path is filled with the colour `fill` of its look and drawn along its border.
-fn draw.source(ghost M: Type, t: draw.Tag(M), address: Str) -> draw.Tag(M) { draw.fact_text(t, 17, 0, 0, address) }
-fn draw.along(ghost M: Type, t: draw.Tag(M), path: Str) -> draw.Tag(M) { draw.fact_text(t, 18, 0, 0, path) }
+fn draw.source(ghost M: Type, t: draw.Tag(M), address: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 17, 0, 0, address)
+}
+fn draw.along(ghost M: Type, t: draw.Tag(M), path: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 18, 0, 0, path)
+}
 
 // 19: the box lies above the page, next to the box around it, and stays inside of the window: on another side where there is no room.
 type draw.Side { below, above, right, left }
 
 fn draw.live_tag(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) {
-  match t { tag(d, at) => match d { draw(body, msgs, back) => draw.Tag.tag(draw.put(draw.Draw.draw(draw.mark(body, at + 5, 2), msgs, back), draw.LIVE(), at + 1), at) } }
+  match t {
+    tag(d, at) => match d {
+      draw(body, msgs, back) => draw.Tag.tag(
+        draw.put(draw.Draw.draw(draw.mark(body, at + 5, 2), msgs, back), draw.LIVE(), at + 1), at
+      ),
+    },
+  }
 }
 
 // `along`: 0 the starts of both are in one line, 1 the middles, 2 the ends, 3 it is at least as wide as what it is next to.
-fn draw.beside(ghost M: Type, t: draw.Tag(M), side: draw.Side, along: i64, gap: i64) -> draw.Tag(M) {
-  let n = match side { below => 0, above => 1, right => 2, left => 3 };
+fn draw.beside(ghost M: Type, t: draw.Tag(M), side: draw.Side, along: i64, gap: i64) -> draw.Tag(
+  M
+) {
+  let n = match side {
+    below => 0,
+    above => 1,
+    right => 2,
+    left => 3,
+  };
   draw.fact_text(draw.live_tag(t), 19, i64.or(n, i64.shl(i64.and(along, 3), 4)), gap, "")
 }
 
 // 20: the arrow keys move the focus between the things in the box that can be used, of which Tab stops at one: 1 up and down,
 // 2 left and right, 3 both. Home and End lead to the first and the last, a letter to the next one that begins with it.
-fn draw.roam(ghost M: Type, t: draw.Tag(M), axis: i64) -> draw.Tag(M) { draw.fact_text(draw.live_tag(t), 20, axis, 0, "") }
+fn draw.roam(ghost M: Type, t: draw.Tag(M), axis: i64) -> draw.Tag(M) {
+  draw.fact_text(draw.live_tag(t), 20, axis, 0, "")
+}
 
 // 21: the focus goes there when the box appears.
-fn draw.focused(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(draw.live_tag(t), 21, 0, 0, "") }
+fn draw.focused(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) {
+  draw.fact_text(draw.live_tag(t), 21, 0, 0, "")
+}
+// The same, and again each time when `n` is another one than in the picture before: for a place that the focus moves to while its box stays, like a day of a month that was turned.
+fn draw.focused_at(ghost M: Type, t: draw.Tag(M), n: i64) -> draw.Tag(M) {
+  draw.fact_text(draw.live_tag(t), 21, 0, 1 + i64.rem(i64.and(n, 1073741823), 65535), "")
+}
 
 // 22: something that is dragged can be dropped here: `draw.Input.over` is then `n`.
-fn draw.target(ghost M: Type, t: draw.Tag(M), n: i64) -> draw.Tag(M) { draw.fact_word(t, 22, 0, 0, n) }
+fn draw.target(ghost M: Type, t: draw.Tag(M), n: i64) -> draw.Tag(M) {
+  draw.fact_word(t, 22, 0, 0, n)
+}
 
 // 23: in a box that scrolls, the part from `from` pixels to `to` is to be seen. It is scrolled there when these numbers change.
 fn draw.reach(ghost M: Type, t: draw.Tag(M), from: i64, to: i64) -> draw.Tag(M) {
@@ -515,7 +809,9 @@ fn draw.reach(ghost M: Type, t: draw.Tag(M), from: i64, to: i64) -> draw.Tag(M) 
 }
 
 // 24: what tells the box from the others around it when one before it comes or goes.
-fn draw.key(ghost M: Type, t: draw.Tag(M), key: i64) -> draw.Tag(M) { draw.marked(draw.fact_word(t, 24, 0, 0, key), 1) }
+fn draw.key(ghost M: Type, t: draw.Tag(M), key: i64) -> draw.Tag(M) {
+  draw.marked(draw.fact_word(t, 24, 0, 0, key), 1)
+}
 
 // 27: the focus can be given to the box, though it is not something that can be used by itself: a table whose rows the keys choose.
 fn draw.stop(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(t, 27, 0, 0, "") }
@@ -523,26 +819,39 @@ fn draw.stop(ghost M: Type, t: draw.Tag(M)) -> draw.Tag(M) { draw.fact_text(t, 2
 // 26: the box lies above the page at a place of the window: across 1 left, 2 middle, 3 right, 0 from edge to edge, down the same from the top, with so many
 // pixels to the edges. What is behind it can still be used.
 fn draw.above(ghost M: Type, t: draw.Tag(M), across: i64, down: i64, gap: i64) -> draw.Tag(M) {
-  draw.fact_text(draw.live_tag(t), 26, i64.or(i64.and(across, 3), i64.shl(i64.and(down, 3), 2)), gap, "")
+  draw.fact_text(
+    draw.live_tag(t), 26, i64.or(i64.and(across, 3), i64.shl(i64.and(down, 3), 2)), gap, ""
+  )
 }
 
 // 25: what a browser may fill in, in the words of HTML's `autocomplete`; a window may pass over it.
-fn draw.filled(ghost M: Type, t: draw.Tag(M), what: Str) -> draw.Tag(M) { draw.fact_text(t, 25, 0, 0, what) }
+fn draw.filled(ghost M: Type, t: draw.Tag(M), what: Str) -> draw.Tag(M) {
+  draw.fact_text(t, 25, 0, 0, what)
+}
 
 // ----- What a box does -----
 //
 // 12: [bytes, 32 bits | 1 a message, 2 a number for a slot, 4 the number of the event for a slot | event | 12], then the number of the message in the scope,
 // with 1; the slot and the number, or what to divide by, with 2 and 4; and the name of the key.
 
-fn draw.does(ghost M: Type, t: draw.Tag(M), e: draw.On, ref key: Str, what: draw.Do(M)) -> draw.Tag(M) {
+fn draw.does(ghost M: Type, t: draw.Tag(M), e: draw.On, ref key: Str, what: draw.Do(M)) -> draw.Tag(
+  M
+) {
   let first = draw.get(t.d, draw.MSGS());
   let t = if draw.on_number(e) == 13 { draw.live_tag(t) } else { t };
   match t {
     tag(d, at) => match d {
       draw(body, msgs, back) => {
         let from = Str.len(body);
-        let flags = match what { send(m) => 1, keep(s, v) => 2, both(m, s, v) => 3, take(s, by) => 4 };
-        let body = text.push_word(body, i64.or(i64.shl(12, 56), i64.or(i64.shl(draw.on_number(e), 48), i64.shl(flags, 32))));
+        let flags = match what {
+          send(m) => 1,
+          keep(s, v) => 2,
+          both(m, s, v) => 3,
+          take(s, by) => 4,
+        };
+        let body = text.push_word(
+          body, i64.or(i64.shl(12, 56), i64.or(i64.shl(draw.on_number(e), 48), i64.shl(flags, 32)))
+        );
         let n = vec.len(msgs) - first;
         let body = if i64.and(flags, 1) == 1 { text.push_word(body, n) } else { body };
         let body = match what {
@@ -551,12 +860,16 @@ fn draw.does(ghost M: Type, t: draw.Tag(M), e: draw.On, ref key: Str, what: draw
           both(m, s, v) => text.push_word(text.push_word(body, s.id), v),
           take(s, by) => text.push_word(text.push_word(body, s.id), by),
         };
-        let msgs = match what { send(m) => vec.push(msgs, m), both(m, s, v) => vec.push(msgs, m), _ => msgs };
+        let msgs = match what {
+          send(m) => vec.push(msgs, m),
+          both(m, s, v) => vec.push(msgs, m),
+          _ => msgs,
+        };
         let body = Str.concat(body, key);
         let n = Str.len(body) - from - 8;
         draw.Tag.tag(draw.Draw.draw(draw.patch(body, from, n), msgs, back), at)
-      }
-    }
+      },
+    },
   }
 }
 
@@ -568,7 +881,9 @@ fn draw.on_do(ghost M: Type, t: draw.Tag(M), e: draw.On, what: draw.Do(M)) -> dr
   t
 }
 
-fn draw.on(ghost M: Type, t: draw.Tag(M), e: draw.On, m: M) -> draw.Tag(M) { draw.on_do(t, e, draw.Do.send(m)) }
+fn draw.on(ghost M: Type, t: draw.Tag(M), e: draw.On, m: M) -> draw.Tag(M) {
+  draw.on_do(t, e, draw.Do.send(m))
+}
 
 // When `key` is pressed in the box: "Enter", "Escape", "ArrowUp", "a", with what is held down in this order, "Ctrl+Alt+Shift+Meta+k".
 fn draw.key_do(ghost M: Type, t: draw.Tag(M), key: Str, what: draw.Do(M)) -> draw.Tag(M) {
@@ -576,17 +891,30 @@ fn draw.key_do(ghost M: Type, t: draw.Tag(M), key: Str, what: draw.Do(M)) -> dra
   Str.drop(key);
   t
 }
-fn draw.on_key(ghost M: Type, t: draw.Tag(M), key: Str, m: M) -> draw.Tag(M) { draw.key_do(t, key, draw.Do.send(m)) }
+fn draw.on_key(ghost M: Type, t: draw.Tag(M), key: Str, m: M) -> draw.Tag(M) {
+  draw.key_do(t, key, draw.Do.send(m))
+}
 
 // ----- Numbers that the picture keeps -----
 
-fn draw.find_local(ref v: vec.Vec(draw.Local), name: i64, i: i64) -> draw.Local where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { if v[i].name == name { v[i] } else { draw.find_local(v, name, i + 1) } } else { draw.Local.local(name, 0, 0) }
+fn draw.find_local(ref v: vec.Vec(draw.Local), name: i64, i: i64) -> draw.Local
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].name == name { v[i] } else { draw.find_local(v, name, i + 1) }
+  } else {
+    draw.Local.local(name, 0, 0)
+  }
 }
 
 // The local `name` of the scope `s`; its id is 0 when there is none.
-fn draw.local_in(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, name: i64) -> draw.Local {
-  if 0 <= s && s < vec.len(store) { draw.find_local(store[s].locals, name, 0) } else { draw.Local.local(name, 0, 0) }
+fn draw.local_in(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, name: i64
+) -> draw.Local {
+  if 0 <= s && s < vec.len(store) {
+    draw.find_local(store[s].locals, name, 0)
+  } else {
+    draw.Local.local(name, 0, 0)
+  }
 }
 
 fn draw.push_local(ghost M: Type, d: draw.Draw(M), x: draw.Local) -> draw.Draw(M) {
@@ -602,31 +930,48 @@ fn draw.push_local(ghost M: Type, d: draw.Draw(M), x: draw.Local) -> draw.Draw(M
 // A number that this part of the picture keeps from one picture to the next, `start` at first, and that only events change:
 // whether a menu is open, which line is marked, how far something is scrolled. The state of the application need not know it.
 // `name` tells it from the others in the same part. It is gone when the part is.
-fn draw.local(ghost M: Type, d: draw.Draw(M), ref name: Str, start: i64, inside: (d: draw.Draw(M), slot: draw.Slot) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.local(
+  ghost M: Type, d: draw.Draw(M), ref name: Str, start: i64,
+  inside: (d: draw.Draw(M), slot: draw.Slot) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let h = table.hash_str(name);
   let old = draw.local_in(d.back.store, draw.get(d, draw.OLD()), h);
   if old.id == 0 {
     let id = draw.get(d, draw.NEXT()) + 1;
-    inside(draw.push_local(draw.put(d, draw.NEXT(), id), draw.Local.local(h, id, start)), draw.Slot.slot(id, start))
-  } else { inside(draw.push_local(d, old), draw.Slot.slot(old.id, old.value)) }
+    inside(
+      draw.push_local(draw.put(d, draw.NEXT(), id), draw.Local.local(h, id, start)),
+      draw.Slot.slot(id, start)
+    )
+  } else {
+    inside(draw.push_local(d, old), draw.Slot.slot(old.id, old.value))
+  }
 }
 
 // ----- Time and window -----
 
-fn draw.used(ghost M: Type, d: draw.Draw(M), what: i64) -> draw.Draw(M) { let u = draw.get(d, draw.USES()); draw.put(d, draw.USES(), i64.or(u, what)) }
+fn draw.used(ghost M: Type, d: draw.Draw(M), what: i64) -> draw.Draw(M) {
+  let u = draw.get(d, draw.USES());
+  draw.put(d, draw.USES(), i64.or(u, what))
+}
 
 // Draws with where `r` is now. While it moves, there is a new picture for each of the screen; then there is none any more.
 // Where the user wants no motion it is at its goal at once.
-fn draw.moving(ghost M: Type, d: draw.Draw(M), r: motion.Run, inside: (d: draw.Draw(M), x: f64) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.moving(
+  ghost M: Type, d: draw.Draw(M), r: motion.Run, inside: (d: draw.Draw(M), x: f64) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let now = draw.get(d, draw.NOW());
   let calm = i64.and(draw.get(d, draw.SCREEN()), 2) != 0;
-  if calm || motion.ended(r, now) { inside(d, r.to) } else {
+  if calm || motion.ended(r, now) {
+    inside(d, r.to)
+  } else {
     inside(draw.put(draw.used(d, 2), draw.MOVING(), 1), motion.at(r, now))
   }
 }
 
 // Draws with the size of the window. What does so is drawn again when it changes.
-fn draw.window(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M), width: i64, height: i64) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.window(
+  ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M), width: i64, height: i64) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let w = draw.get(d, draw.WIDTH());
   let h = draw.get(d, draw.HEIGHT());
   inside(draw.used(d, 4), w, h)
@@ -637,7 +982,9 @@ fn draw.in_dark(ghost M: Type, ref d: draw.Draw(M)) -> Bool {
   let tone = draw.get(d, draw.TONE());
   if tone == 0 { i64.and(draw.get(d, draw.SCREEN()), 1) == 1 } else { tone == 2 }
 }
-fn draw.dark(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M), dark: Bool) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.dark(
+  ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M), dark: Bool) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let x = draw.in_dark(d);
   inside(draw.used(d, 8), x)
 }
@@ -645,8 +992,14 @@ fn draw.dark(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M), dark: Boo
 // Which colours of the theme are shown: as the user has set the screen, which is so when nothing is said, or always the same.
 type draw.Tone { as_set, day, night }
 fn draw.tone(ghost M: Type, d: draw.Draw(M), t: draw.Tone) -> draw.Draw(M) {
-  let n = match t { as_set => 0, day => 1, night => 2 };
-  if draw.get(d, draw.TONE()) == n { d } else {
+  let n = match t {
+    as_set => 0,
+    day => 1,
+    night => 2,
+  };
+  if draw.get(d, draw.TONE()) == n {
+    d
+  } else {
     let changed = i64.or(draw.get(d, draw.CHANGED()), 8);
     draw.put(draw.put(d, draw.TONE(), n), draw.CHANGED(), changed)
   }
@@ -654,16 +1007,22 @@ fn draw.tone(ghost M: Type, d: draw.Draw(M), t: draw.Tone) -> draw.Draw(M) {
 
 // From now on the picture wears the theme that `make` gives, which is asked for only when `stamp` is another number than the last time. Without
 // this it is `look.paper()`. What is drawn stays as it is: only what the names of colours and steps stand for changes.
-fn draw.theme(ghost M: Type, d: draw.Draw(M), stamp: i64, make: (n: i64) -> look.Theme) -> draw.Draw(M) {
-  if draw.get(d, draw.THEMED()) == stamp { d } else {
+fn draw.theme(
+  ghost M: Type, d: draw.Draw(M), stamp: i64, make: (n: i64) -> look.Theme
+) -> draw.Draw(M) {
+  if draw.get(d, draw.THEMED()) == stamp {
+    d
+  } else {
     let times = draw.get(d, draw.DRESS()) + 1;
     match draw.put(draw.put(d, draw.THEMED(), stamp), draw.DRESS(), times) {
       draw(body, msgs, back) => match back {
         back(kids, locals, store, spare, gone, find, nums, theme) => {
           look.free_theme(theme);
-          draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, make(stamp)))
-        }
-      }
+          draw.Draw.draw(
+            body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, make(stamp))
+          )
+        },
+      },
     }
   }
 }
@@ -672,46 +1031,86 @@ fn draw.theme(ghost M: Type, d: draw.Draw(M), stamp: i64, make: (n: i64) -> look
 
 fn draw.kid_of(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, k: i64) -> draw.Kid {
   if 0 <= s && s < vec.len(store) {
-    if 0 <= k && k < vec.len(store[s].kids) { store[s].kids[k] } else { draw.Kid.kid(0, 0, -1, -1, 0) }
-  } else { draw.Kid.kid(0, 0, -1, -1, 0) }
+    if 0 <= k && k < vec.len(store[s].kids) {
+      store[s].kids[k]
+    } else {
+      draw.Kid.kid(0, 0, -1, -1, 0)
+    }
+  } else {
+    draw.Kid.kid(0, 0, -1, -1, 0)
+  }
 }
 
 fn draw.kids_of(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64) -> i64 {
   if 0 <= s && s < vec.len(store) { vec.len(store[s].kids) } else { 0 }
 }
 
-fn draw.was_of(ref kids: vec.Vec(draw.Kid), i: i64) -> i64 { if 0 <= i && i < vec.len(kids) { kids[i].was } else { -1 } }
+fn draw.was_of(ref kids: vec.Vec(draw.Kid), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(kids) { kids[i].was } else { -1 }
+}
 
 fn draw.set_find(ghost M: Type, b: draw.Back(M), find: vec.Vec(i64)) -> draw.Back(M) {
-  match b { back(kids, locals, store, spare, gone, old, nums, theme) => { vec.drop(old); draw.Back.back(kids, locals, store, spare, gone, find, nums, theme) } }
+  match b {
+    back(kids, locals, store, spare, gone, old, nums, theme) => {
+      vec.drop(old);
+      draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+    },
+  }
 }
 
 // The index: 1 if the part `k` has a place, for each of the `n` parts; then slots with part + 1 or 0, as many as a power of two.
-fn draw.slots(n: i64, size: i64, left: i64) -> i64 decreases left { if left <= 0 || n * 2 <= size { size } else { draw.slots(n, size * 2, left - 1) } }
+fn draw.slots(n: i64, size: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || n * 2 <= size { size } else { draw.slots(n, size * 2, left - 1) }
+}
 
-fn draw.free_slot(ref find: vec.Vec(i64), n: i64, mask: i64, h: i64, left: i64) -> i64 decreases left {
-  if left <= 0 { -1 } else if draw.num(find, n + h) == 0 { n + h } else { draw.free_slot(find, n, mask, i64.and(h + 1, mask), left - 1) }
+fn draw.free_slot(ref find: vec.Vec(i64), n: i64, mask: i64, h: i64, left: i64) -> i64
+  decreases left {
+  if left <= 0 {
+    -1
+  } else if draw.num(find, n + h) == 0 {
+    n + h
+  } else {
+    draw.free_slot(find, n, mask, i64.and(h + 1, mask), left - 1)
+  }
 }
 
 fn draw.home(key: i64, mask: i64) -> i64 { i64.and(i64.shr_u(table.mix(key), 32), mask) }
 
-fn draw.mark_used(find: vec.Vec(i64), ref kids: vec.Vec(draw.Kid), i: i64) -> vec.Vec(i64) decreases vec.len(kids) - i {
-  if 0 <= i && i < vec.len(kids) { draw.mark_used(draw.set_num(find, kids[i].was, 1), kids, i + 1) } else { find }
+fn draw.mark_used(find: vec.Vec(i64), ref kids: vec.Vec(draw.Kid), i: i64) -> vec.Vec(i64)
+  decreases vec.len(kids) - i {
+  if 0 <= i && i < vec.len(kids) {
+    draw.mark_used(draw.set_num(find, kids[i].was, 1), kids, i + 1)
+  } else {
+    find
+  }
 }
 
-fn draw.fill_index(ghost M: Type, find: vec.Vec(i64), ref store: vec.Vec(draw.Scope(M)), s: i64, n: i64, mask: i64, k: i64) -> vec.Vec(i64) decreases k {
-  if k <= 0 { find } else {
-    let h = draw.free_slot(find, n, mask, draw.home(draw.kid_of(store, s, k - 1).key, mask), mask + 1);
+fn draw.fill_index(
+  ghost M: Type, find: vec.Vec(i64), ref store: vec.Vec(draw.Scope(M)), s: i64, n: i64, mask: i64,
+  k: i64
+) -> vec.Vec(i64) decreases k {
+  if k <= 0 {
+    find
+  } else {
+    let h = draw.free_slot(
+      find, n, mask, draw.home(draw.kid_of(store, s, k - 1).key, mask), mask + 1
+    );
     draw.fill_index(draw.set_num(find, h, k), store, s, n, mask, k - 1)
   }
 }
 
 // The first part of the scope before with this key that has no place yet, or -1.
-fn draw.search(ghost M: Type, ref b: draw.Back(M), s: i64, n: i64, mask: i64, key: i64, h: i64, left: i64) -> i64 decreases left {
+fn draw.search(
+  ghost M: Type, ref b: draw.Back(M), s: i64, n: i64, mask: i64, key: i64, h: i64, left: i64
+) -> i64 decreases left {
   let k = draw.num(b.find, n + h) - 1;
-  if left <= 0 || k < 0 { -1 }
-  else if draw.kid_of(b.store, s, k).key == key && draw.num(b.find, k) == 0 { k }
-  else { draw.search(b, s, n, mask, key, i64.and(h + 1, mask), left - 1) }
+  if left <= 0 || k < 0 {
+    -1
+  } else if draw.kid_of(b.store, s, k).key == key && draw.num(b.find, k) == 0 {
+    k
+  } else {
+    draw.search(b, s, n, mask, key, i64.and(h + 1, mask), left - 1)
+  }
 }
 
 type draw.Looked(M: Type) : Own { looked(b: draw.Back(M), k: i64) }
@@ -722,20 +1121,26 @@ fn draw.look_up(ghost M: Type, b: draw.Back(M), key: i64) -> draw.Looked(M) {
   let at = draw.num(b.nums, draw.AT());
   let n = draw.kids_of(b.store, s);
   if vec.len(b.find) == 0 {
-    if n <= at { draw.Looked.looked(b, -1) }
-    else if draw.kid_of(b.store, s, at).key == key { draw.Looked.looked(b, at) }
-    else if draw.kid_of(b.store, s, at + 1).key == key { draw.Looked.looked(b, at + 1) }
-    else {
+    if n <= at {
+      draw.Looked.looked(b, -1)
+    } else if draw.kid_of(b.store, s, at).key == key {
+      draw.Looked.looked(b, at)
+    } else if draw.kid_of(b.store, s, at + 1).key == key {
+      draw.Looked.looked(b, at + 1)
+    } else {
       let size = draw.slots(n, 8, 62);
-      let find = draw.mark_used(draw.blank(vec.with_capacity(n + size), n + size, 0), b.kids, draw.num(b.nums, draw.KIDS()));
+      let find = draw.mark_used(
+        draw.blank(vec.with_capacity(n + size), n + size, 0), b.kids, draw.num(b.nums, draw.KIDS())
+      );
       let find = draw.fill_index(find, b.store, s, n, size - 1, n);
       let k = -1;
       let b = draw.set_find(b, find);
       let k = draw.search(b, s, n, size - 1, key, draw.home(key, size - 1), size);
       draw.Looked.looked(b, k)
     }
-  } else if at < n && draw.num(b.find, at) == 0 && draw.kid_of(b.store, s, at).key == key { draw.Looked.looked(b, at) }
-  else {
+  } else if at < n && draw.num(b.find, at) == 0 && draw.kid_of(b.store, s, at).key == key {
+    draw.Looked.looked(b, at)
+  } else {
     let mask = vec.len(b.find) - n - 1;
     let k = draw.search(b, s, n, mask, key, draw.home(key, mask), mask + 1);
     draw.Looked.looked(b, k)
@@ -749,51 +1154,79 @@ fn draw.push_kid(ghost M: Type, b: draw.Back(M), kid: draw.Kid) -> draw.Back(M) 
       let k = kid.was;
       let uses = i64.or(draw.num(nums, draw.USES()), kid.uses);
       let nums = draw.set_num(nums, draw.USES(), uses);
-      let nums = if k < 0 { nums } else {
+      let nums = if k < 0 {
+        nums
+      } else {
         let kept = draw.num(nums, draw.KEPT()) + 1;
         draw.set_num(draw.set_num(nums, draw.AT(), k + 1), draw.KEPT(), kept)
       };
       let find = if k < 0 || vec.len(find) == 0 { find } else { draw.set_num(find, k, 1) };
       draw.Back.back(vec.push(kids, kid), locals, store, spare, gone, find, nums, theme)
-    }
+    },
   }
 }
 
-fn draw.tail_msgs(ghost M: Type, out: vec.Vec(M), ref v: vec.Vec(M), i: i64) -> vec.Vec(M) decreases vec.len(v) - i {
+fn draw.tail_msgs(ghost M: Type, out: vec.Vec(M), ref v: vec.Vec(M), i: i64) -> vec.Vec(M)
+  decreases vec.len(v) - i {
   if 0 <= i && i < vec.len(v) { draw.tail_msgs(vec.push(out, v[i]), v, i + 1) } else { out }
 }
 
 // The elements from `from` on in a vector of their own, and the vector without them.
 type draw.Cut(T: Type) : Own { cut(rest: vec.Vec(T), tail: vec.Vec(T)) }
 
-fn draw.nothing(ghost T: Type, x: T) -> Unit { Unit.unit }
+fn draw.nothing(ghost T: Type, x: T) -> Unit {}
 
 fn draw.cut(ghost T: Type, v: vec.Vec(T), from: i64) -> draw.Cut(T) {
   let n = vec.len(v) - from;
-  if from <= 0 { draw.Cut.cut(vec.new(T), v) }
-  else if n <= 0 { draw.Cut.cut(v, vec.new(T)) }
-  else {
+  if from <= 0 {
+    draw.Cut.cut(vec.new(T), v)
+  } else if n <= 0 {
+    draw.Cut.cut(v, vec.new(T))
+  } else {
     let tail = draw.tail_msgs(T, vec.with_capacity(n), v, from);
     draw.Cut.cut(vec.truncate(v, from, fn(x) => draw.nothing(x)), tail)
   }
 }
 
-fn draw.empty(ghost M: Type) -> draw.Scope(M) { draw.Scope.scope(M, "", vec.new(), vec.new(), vec.new()) }
+fn draw.empty(ghost M: Type) -> draw.Scope(M) {
+  draw.Scope.scope(M, "", vec.new(), vec.new(), vec.new())
+}
 
 fn draw.free_scope(ghost M: Type, s: draw.Scope(M)) -> Unit {
-  match s { scope(body, msgs, kids, locals) => { Str.drop(body); vec.drop(msgs); vec.drop(kids); vec.drop(locals) } }
+  match s {
+    scope(body, msgs, kids, locals) => {
+      Str.drop(body);
+      vec.drop(msgs);
+      vec.drop(kids);
+      vec.drop(locals)
+    },
+  }
 }
 
 // Tells that the parts of the scope before that have no place in this one are gone with all in them.
-fn draw.leave(ghost M: Type, b: draw.Back(M), s: i64, n: i64, k: i64, next: i64) -> draw.Back(M) decreases n - k {
+fn draw.leave(ghost M: Type, b: draw.Back(M), s: i64, n: i64, k: i64, next: i64) -> draw.Back(M)
+  decreases n - k {
   if 0 <= k && k < n {
-    let used = if vec.len(b.find) == 0 { draw.was_of(b.kids, next) == k } else { draw.num(b.find, k) != 0 };
+    let used = if vec.len(b.find) == 0 {
+      draw.was_of(b.kids, next) == k
+    } else {
+      draw.num(b.find, k) != 0
+    };
     let next = if used || draw.was_of(b.kids, next) < 0 { next + 1 } else { next };
-    if used { draw.leave(b, s, n, k + 1, next) } else {
+    if used {
+      draw.leave(b, s, n, k + 1, next)
+    } else {
       let id = draw.kid_of(b.store, s, k).scope;
-      match b { back(kids, locals, store, spare, gone, find, nums, theme) => draw.leave(draw.Back.back(kids, locals, store, spare, vec.push(gone, 2 * id + 1), find, nums, theme), s, n, k + 1, next) }
+      match b {
+        back(kids, locals, store, spare, gone, find, nums, theme) => draw.leave(
+          draw.Back.back(kids, locals, store, spare, vec.push(gone, 2 * id + 1), find, nums, theme),
+          s, n, k + 1, next
+        ),
+      }
     }
-  } else { b }
+  } else {
+    b
+  }
 }
 
 // The one box that a part has to be: what was drawn from `from` on, in a box when it is something else. The whole picture always gets one: with a dialog
@@ -801,8 +1234,12 @@ fn draw.leave(ghost M: Type, b: draw.Back(M), s: i64, n: i64, k: i64, next: i64)
 fn draw.one_box(ref body: Str, from: i64, whole: Bool) -> Str {
   let w = draw.word(body, from);
   let n = Str.len(body) - from;
-  if !whole && draw.kind(w) == 2 && draw.size(w) == n { text.slice(body, from, Str.len(body)) } else {
-    let s = text.push_word(text.with_capacity(n + 16), i64.or(i64.or(i64.shl(2, 56), i64.shl(2, 40)), n + 16));
+  if !whole && draw.kind(w) == 2 && draw.size(w) == n {
+    text.slice(body, from, Str.len(body))
+  } else {
+    let s = text.push_word(
+      text.with_capacity(n + 16), i64.or(i64.or(i64.shl(2, 56), i64.shl(2, 40)), n + 16)
+    );
     text.append_range(text.push_word(s, 16), body, from, Str.len(body))
   }
 }
@@ -816,7 +1253,11 @@ fn draw.end_scope(ghost M: Type, d: draw.Draw(M), from: i64, whole: Bool) -> dra
       let s = draw.num(back.nums, draw.OLD());
       let n = draw.kids_of(back.store, s);
       let first = draw.num(back.nums, draw.KIDS());
-      let back = if draw.num(back.nums, draw.KEPT()) == n { back } else { draw.leave(back, s, n, 0, first) };
+      let back = if draw.num(back.nums, draw.KEPT()) == n {
+        back
+      } else {
+        draw.leave(back, s, n, 0, first)
+      };
       let one = draw.one_box(body, from, whole);
       let body = text.truncate(body, from);
       match draw.cut(msgs, draw.num(back.nums, draw.MSGS())) {
@@ -832,29 +1273,55 @@ fn draw.end_scope(ghost M: Type, d: draw.Draw(M), from: i64, whole: Bool) -> dra
                       match vec.swap(store, id, new) {
                         taken(store, old) => {
                           draw.free_scope(old);
-                          draw.Ended.ended(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)), id)
-                        }
+                          draw.Ended.ended(
+                            draw.Draw.draw(
+                              body, msgs,
+                              draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+                            ),
+                            id
+                          )
+                        },
                       }
                     } else {
                       let id = vec.len(store);
-                      draw.Ended.ended(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, vec.push(store, new), spare, gone, find, nums, theme)), id)
-                    }
+                      draw.Ended.ended(
+                        draw.Draw.draw(
+                          body, msgs,
+                          draw.Back.back(
+                            kids, locals, vec.push(store, new), spare, gone, find, nums, theme
+                          ),
+                        ),
+                        id
+                      )
+                    },
                   }
                 } else {
                   let id = vec.len(store);
-                  draw.Ended.ended(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, vec.push(store, new), spare, gone, find, nums, theme)), id)
+                  draw.Ended.ended(
+                    draw.Draw.draw(
+                      body, msgs,
+                      draw.Back.back(
+                        kids, locals, vec.push(store, new), spare, gone, find, nums, theme
+                      ),
+                    ),
+                    id
+                  )
                 }
-              }
-            }
-          }
-        }
+              },
+            },
+          },
+        },
       }
-    }
+    },
   }
 }
 
 // What a scope has to put back when one inside of it has ended.
-type draw.Kept : Own { kept(find: vec.Vec(i64), old: i64, at: i64, uses: i64, count: i64, msgs: i64, kids: i64, locals: i64) }
+type draw.Kept : Own {
+  kept(
+    find: vec.Vec(i64), old: i64, at: i64, uses: i64, count: i64, msgs: i64, kids: i64, locals: i64
+  ),
+}
 
 type draw.Begun(M: Type) : Own { begun(d: draw.Draw(M), kept: draw.Kept) }
 
@@ -864,14 +1331,24 @@ fn draw.begin(ghost M: Type, d: draw.Draw(M), old: i64) -> draw.Begun(M) {
     draw(body, msgs, back) => match back {
       back(kids, locals, store, spare, gone, find, nums, theme) => {
         let kept = draw.Kept.kept(
-          find, draw.num(nums, 0), draw.num(nums, 1), draw.num(nums, 2), draw.num(nums, 3), draw.num(nums, 4), draw.num(nums, 5), draw.num(nums, 6)
+          find, draw.num(nums, 0), draw.num(nums, 1), draw.num(nums, 2), draw.num(nums, 3),
+          draw.num(nums, 4), draw.num(nums, 5), draw.num(nums, 6)
         );
-        let nums = draw.set_num(draw.set_num(draw.set_num(draw.set_num(nums, 0, old), 1, 0), 2, 0), 3, 0);
+        let nums = draw.set_num(
+          draw.set_num(draw.set_num(draw.set_num(nums, 0, old), 1, 0), 2, 0), 3, 0
+        );
         let nums = draw.set_num(nums, draw.TEXT(), -1);
-        let nums = draw.set_num(draw.set_num(draw.set_num(nums, 4, vec.len(msgs)), 5, vec.len(kids)), 6, vec.len(locals));
-        draw.Begun.begun(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, vec.new(), nums, theme)), kept)
-      }
-    }
+        let nums = draw.set_num(
+          draw.set_num(draw.set_num(nums, 4, vec.len(msgs)), 5, vec.len(kids)), 6, vec.len(locals)
+        );
+        draw.Begun.begun(
+          draw.Draw.draw(
+            body, msgs, draw.Back.back(kids, locals, store, spare, gone, vec.new(), nums, theme)
+          ),
+          kept
+        )
+      },
+    },
   }
 }
 
@@ -880,27 +1357,35 @@ fn draw.restore(ghost M: Type, d: draw.Draw(M), kept: draw.Kept) -> draw.Draw(M)
     kept(find, old, at, uses, count, first, k, l) => match d {
       draw(body, msgs, back) => match draw.set_find(back, find) {
         back(kids, locals, store, spare, gone, find, nums, theme) => {
-          let nums = draw.set_num(draw.set_num(draw.set_num(draw.set_num(nums, 0, old), 1, at), 2, uses), 3, count);
+          let nums = draw.set_num(
+            draw.set_num(draw.set_num(draw.set_num(nums, 0, old), 1, at), 2, uses), 3, count
+          );
           let nums = draw.set_num(draw.set_num(draw.set_num(nums, 4, first), 5, k), 6, l);
           // A text in the part that ended is not the one before what comes next.
           let nums = draw.set_num(nums, draw.TEXT(), -1);
-          draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme))
-        }
-      }
-    }
+          draw.Draw.draw(
+            body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+          )
+        },
+      },
+    },
   }
 }
 
 fn draw.length(ghost M: Type, ref d: draw.Draw(M)) -> i64 { Str.len(d.body) }
 
 // One part: kept as it was when it was drawn from the same `stamp` and nothing else that it uses has changed.
-fn draw.kid(ghost M: Type, d: draw.Draw(M), key: i64, stamp: i64, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.kid(
+  ghost M: Type, d: draw.Draw(M), key: i64, stamp: i64, inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   match d {
     draw(body, msgs, back) => match draw.look_up(back, key) {
       looked(back, k) => {
         let o = draw.kid_of(back.store, draw.num(back.nums, draw.OLD()), k);
         if 0 <= k && o.stamp == stamp && i64.and(o.uses, draw.num(back.nums, draw.CHANGED())) == 0 {
-          draw.Draw.draw(body, msgs, draw.push_kid(back, draw.Kid.kid(key, stamp, o.scope, k, o.uses)))
+          draw.Draw.draw(
+            body, msgs, draw.push_kid(back, draw.Kid.kid(key, stamp, o.scope, k, o.uses))
+          )
         } else {
           let from = Str.len(body);
           match draw.begin(draw.Draw.draw(body, msgs, back), o.scope) {
@@ -908,14 +1393,16 @@ fn draw.kid(ghost M: Type, d: draw.Draw(M), key: i64, stamp: i64, inside: (d: dr
               ended(d, id) => {
                 let uses = draw.get(d, draw.USES());
                 match draw.restore(d, kept) {
-                  draw(body, msgs, back) => draw.Draw.draw(body, msgs, draw.push_kid(back, draw.Kid.kid(key, stamp, id, k, uses)))
+                  draw(body, msgs, back) => draw.Draw.draw(
+                    body, msgs, draw.push_kid(back, draw.Kid.kid(key, stamp, id, k, uses))
+                  ),
                 }
-              }
-            }
+              },
+            },
           }
         }
-      }
-    }
+      },
+    },
   }
 }
 
@@ -925,16 +1412,20 @@ fn draw.parts_frame(ghost M: Type, d: draw.Draw(M), n: i64) -> draw.Draw(M) {
     draw(body, msgs, back) => {
       let first = vec.len(back.kids) - draw.num(back.nums, draw.KIDS());
       let at = Str.len(body);
-      let body = text.push_word(text.push_word(body, i64.or(i64.shl(3, 56), 16)), i64.or(draw.low(first), i64.shl(n, 32)));
+      let body = text.push_word(
+        text.push_word(body, i64.or(i64.shl(3, 56), 16)), i64.or(draw.low(first), i64.shl(n, 32))
+      );
       draw.put(draw.put(draw.Draw.draw(body, msgs, back), draw.LIVE(), at + 1), draw.TEXT(), -1)
-    }
+    },
   }
 }
 
 // A part of the picture that is drawn anew only when `stamp` is another number than the last time: the hash of all that `inside` looks at
 // (`derive (hash)`). `name` tells it from the other parts and lists in the same part of the picture: with one name for two of them, one could show what
 // the other one drew from an equal stamp. It is one box; what else is drawn is put into one.
-fn draw.part(ghost M: Type, d: draw.Draw(M), name: Str, stamp: i64, inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.part(
+  ghost M: Type, d: draw.Draw(M), name: Str, stamp: i64, inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let live = Str.len(d.body) + 1;
   let key = table.hash_str(name);
   Str.drop(name);
@@ -942,19 +1433,26 @@ fn draw.part(ghost M: Type, d: draw.Draw(M), name: Str, stamp: i64, inside: (d: 
 }
 
 fn draw.each_from(
-  ghost M: Type, ghost T: Own, d: draw.Draw(M), list: i64, ref v: vec.Vec(T), i: i64, to: i64, key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
+  ghost M: Type, ghost T: Own, d: draw.Draw(M), list: i64, ref v: vec.Vec(T), i: i64, to: i64,
+  key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
   inside: (d: draw.Draw(M), i: i64, ref x: T) -> draw.Draw(M)
 ) -> draw.Draw(M) decreases to - i {
   if 0 <= i && i < to && i < vec.len(v) {
-    draw.each_from(draw.kid(d, list + key(v[i]), stamp(i, v[i]), fn(d) => inside(d, i, v[i])), list, v, i + 1, to, key, stamp, inside)
-  } else { d }
+    draw.each_from(
+      draw.kid(d, list + key(v[i]), stamp(i, v[i]), fn(d) => inside(d, i, v[i])), list, v, i + 1,
+      to, key, stamp, inside
+    )
+  } else {
+    d
+  }
 }
 
 // A part for each element of `v` from `from` to `to`, side by side in the box around it. Each keeps its place on the screen, its focus and its
 // locals as long as its `key` stays, wherever it moves in the vector. `stamp` is the hash of all that `inside` looks at, and `name` tells the list from others,
 // as for `draw.part`.
 fn draw.each_in(
-  ghost M: Type, ghost T: Own, d: draw.Draw(M), name: Str, ref v: vec.Vec(T), from: i64, to: i64, key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
+  ghost M: Type, ghost T: Own, d: draw.Draw(M), name: Str, ref v: vec.Vec(T), from: i64, to: i64,
+  key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
   inside: (d: draw.Draw(M), i: i64, ref x: T) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let from = if from < 0 { 0 } else { from };
@@ -963,45 +1461,73 @@ fn draw.each_in(
   Str.drop(name);
   if from < to {
     let live = Str.len(d.body) + 1;
-    draw.put(draw.each_from(draw.parts_frame(d, to - from), list, v, from, to, key, stamp, inside), draw.LIVE(), live)
-  } else { d }
+    draw.put(
+      draw.each_from(draw.parts_frame(d, to - from), list, v, from, to, key, stamp, inside),
+      draw.LIVE(), live
+    )
+  } else {
+    d
+  }
 }
 
 fn draw.each(
-  ghost M: Type, ghost T: Own, d: draw.Draw(M), name: Str, ref v: vec.Vec(T), key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
+  ghost M: Type, ghost T: Own, d: draw.Draw(M), name: Str, ref v: vec.Vec(T),
+  key: (ref x: T) -> i64, stamp: (i: i64, ref x: T) -> i64,
   inside: (d: draw.Draw(M), i: i64, ref x: T) -> draw.Draw(M)
-) -> draw.Draw(M) { draw.each_in(d, name, v, 0, vec.len(v), key, stamp, inside) }
+) -> draw.Draw(M) {
+  draw.each_in(d, name, v, 0, vec.len(v), key, stamp, inside)
+}
 
 // ----- A whole picture -----
 
 // The next picture, which is what `inside` draws. The one before stays until `draw.sweep`, for whoever compares the two.
-fn draw.frame(ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)) -> draw.Draw(M) {
+fn draw.frame(
+  ghost M: Type, d: draw.Draw(M), inside: (d: draw.Draw(M)) -> draw.Draw(M)
+) -> draw.Draw(M) {
   let root = draw.get(d, draw.ROOT());
   let from = Str.len(d.body);
   match draw.begin(draw.put(draw.put(d, draw.MOVING(), 0), draw.LIVE(), 0), root) {
     begun(d, kept) => match draw.end_scope(inside(d), from, true) {
-      ended(d, id) => draw.put(draw.put(draw.put(draw.restore(d, kept), draw.WAS(), root), draw.ROOT(), id), draw.CHANGED(), 1)
-    }
+      ended(d, id) => draw.put(
+        draw.put(draw.put(draw.restore(d, kept), draw.WAS(), root), draw.ROOT(), id),
+        draw.CHANGED(), 1
+      ),
+    },
   }
 }
 
 // Tells what the time is and how the screen is before a picture is drawn. `screen`: 1 dark, 2 no motion, 4 a finger instead of a mouse, added up.
-fn draw.ready(ghost M: Type, d: draw.Draw(M), now: i64, width: i64, height: i64, screen: i64) -> draw.Draw(M) {
-  let size = if draw.get(d, draw.WIDTH()) == width && draw.get(d, draw.HEIGHT()) == height { 0 } else { 4 };
+fn draw.ready(
+  ghost M: Type, d: draw.Draw(M), now: i64, width: i64, height: i64, screen: i64
+) -> draw.Draw(M) {
+  let size = if draw.get(d, draw.WIDTH()) == width && draw.get(d, draw.HEIGHT()) == height {
+    0
+  } else {
+    4
+  };
   let set = if draw.get(d, draw.SCREEN()) == screen { 0 } else { 8 };
   let changed = i64.or(draw.get(d, draw.CHANGED()), 3 + size + set);
-  let d = draw.put(draw.put(draw.put(d, draw.CHANGED(), changed), draw.WIDTH(), width), draw.HEIGHT(), height);
+  let d = draw.put(
+    draw.put(draw.put(d, draw.CHANGED(), changed), draw.WIDTH(), width), draw.HEIGHT(), height
+  );
   draw.put(draw.put(d, draw.SCREEN(), screen), draw.NOW(), now)
 }
 
-fn draw.push_kids(gone: vec.Vec(i64), ref kids: vec.Vec(draw.Kid), i: i64) -> vec.Vec(i64) where 0 <= i decreases vec.len(kids) - i {
-  if i < vec.len(kids) { draw.push_kids(vec.push(gone, 2 * kids[i].scope + 1), kids, i + 1) } else { gone }
+fn draw.push_kids(gone: vec.Vec(i64), ref kids: vec.Vec(draw.Kid), i: i64) -> vec.Vec(i64)
+  where 0 <= i decreases vec.len(kids) - i {
+  if i < vec.len(kids) {
+    draw.push_kids(vec.push(gone, 2 * kids[i].scope + 1), kids, i + 1)
+  } else {
+    gone
+  }
 }
 
 // Frees the parts of the picture before that this one has not.
 proc draw.sweep(ghost M: Type, d: draw.Draw(M)) -> draw.Draw(M) {
   match d {
-    draw(body, msgs, back) => loop (body: Str = body, msgs: vec.Vec(M) = msgs, back: draw.Back(M) = back) -> draw.Draw(M) {
+    draw(body, msgs, back) => loop (
+      body: Str = body, msgs: vec.Vec(M) = msgs, back: draw.Back(M) = back
+    ) -> draw.Draw(M) {
       match back {
         back(kids, locals, store, spare, gone, find, nums, theme) => if 0 < vec.len(gone) {
           match vec.pop(gone) {
@@ -1010,17 +1536,36 @@ proc draw.sweep(ghost M: Type, d: draw.Draw(M)) -> draw.Draw(M) {
               if 0 <= id && id < vec.len(store) {
                 match vec.swap(store, id, draw.empty(M)) {
                   taken(store, old) => {
-                    let gone = if i64.and(code, 1) == 1 { draw.push_kids(gone, old.kids, 0) } else { gone };
+                    let gone = if i64.and(code, 1) == 1 {
+                      draw.push_kids(gone, old.kids, 0)
+                    } else {
+                      gone
+                    };
                     draw.free_scope(old);
-                    continue(body, msgs, draw.Back.back(kids, locals, store, vec.push(spare, id), gone, find, nums, theme))
-                  }
+                    continue(
+                      body, msgs,
+                      draw.Back.back(
+                        kids, locals, store, vec.push(spare, id), gone, find, nums, theme
+                      ),
+                    )
+                  },
                 }
-              } else { continue(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)) }
-            }
+              } else {
+                continue(
+                  body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+                )
+              }
+            },
           }
-        } else { break(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme))) }
+        } else {
+          break(
+            draw.Draw.draw(
+              body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+            )
+          )
+        },
       }
-    }
+    },
   }
 }
 
@@ -1039,17 +1584,21 @@ fn draw.free(ghost M: Type, d: draw.Draw(M)) -> Unit {
         vec.drop(find);
         vec.drop(nums);
         look.free_theme(theme)
-      }
-    }
+      },
+    },
   }
 }
 
 // ----- Finding the way -----
 
-fn draw.ones(m: i64, left: i64) -> i64 decreases left { if left <= 0 || m == 0 { 0 } else { 1 + draw.ones(i64.and(m, m - 1), left - 1) } }
+fn draw.ones(m: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || m == 0 { 0 } else { 1 + draw.ones(i64.and(m, m - 1), left - 1) }
+}
 
 // Where the facts of the box at `at` begin, and where its children do.
-fn draw.facts_at(ref s: Str, at: i64) -> i64 { at + 16 + 8 * draw.ones(i64.shr_u(draw.word(s, at + 8), 32), 16) }
+fn draw.facts_at(ref s: Str, at: i64) -> i64 {
+  at + 16 + 8 * draw.ones(i64.shr_u(draw.word(s, at + 8), 32), 16)
+}
 fn draw.children_at(ref s: Str, at: i64) -> i64 { at + draw.low(draw.word(s, at + 8)) }
 fn draw.end_of(ref s: Str, at: i64) -> i64 { at + draw.size(draw.word(s, at)) }
 
@@ -1057,29 +1606,43 @@ fn draw.end_of(ref s: Str, at: i64) -> i64 { at + draw.size(draw.word(s, at)) }
 fn draw.find_fact(ref s: Str, at: i64, end: i64, kind: i64, which: i64) -> i64 decreases end - at {
   if at < end {
     let w = draw.word(s, at);
-    if draw.kind(w) == kind && i64.and(i64.shr_u(w, 48), 255) == which { at } else {
+    if draw.kind(w) == kind && i64.and(i64.shr_u(w, 48), 255) == which {
+      at
+    } else {
       let n = draw.fact_size(w);
-      if 0 < n && 0 <= at && n < end - at { draw.find_fact(s, at + n, end, kind, which) } else { -1 }
+      if 0 < n && 0 <= at && n < end - at {
+        draw.find_fact(s, at + n, end, kind, which)
+      } else {
+        -1
+      }
     }
-  } else { -1 }
+  } else {
+    -1
+  }
 }
 
 // The first fact of this kind there, or -1.
 fn draw.find_kind(ref s: Str, at: i64, end: i64, kind: i64) -> i64 decreases end - at {
   if at < end {
     let w = draw.word(s, at);
-    if draw.kind(w) == kind { at } else {
+    if draw.kind(w) == kind {
+      at
+    } else {
       let n = draw.fact_size(w);
       if 0 < n && 0 <= at && n < end - at { draw.find_kind(s, at + n, end, kind) } else { -1 }
     }
-  } else { -1 }
+  } else {
+    -1
+  }
 }
 
 // A box: the scope it is in and the byte there. `kid`: which part it is of the scope around it, or -1 when it is in the same one.
 type draw.Spot { spot(scope: i64, at: i64, kid: i64) }
 
 // The child `i` of a box whose children are the frames from `at` to `end` of the scope `s`. A text counts as a child, and every part does.
-fn draw.nth(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64, end: i64, i: i64) -> draw.Spot decreases end - at {
+fn draw.nth(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64, end: i64, i: i64
+) -> draw.Spot decreases end - at {
   if 0 <= s && s < vec.len(store) && at < end && 0 <= i {
     let w = draw.word(store[s].body, at);
     let n = draw.size(w);
@@ -1089,16 +1652,34 @@ fn draw.nth(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64, e
       if i < many {
         let k = draw.low(x) + i;
         draw.Spot.spot(draw.kid_of(store, s, k).scope, 0, k)
-      } else if 0 < n && 0 <= at && n < end - at { draw.nth(store, s, at + n, end, i - many) } else { draw.Spot.spot(-1, -1, -1) }
-    } else if i == 0 { draw.Spot.spot(s, at, -1) }
-    else if 0 < n && 0 <= at && n < end - at { draw.nth(store, s, at + n, end, i - 1) } else { draw.Spot.spot(-1, -1, -1) }
-  } else { draw.Spot.spot(-1, -1, -1) }
+      } else if 0 < n && 0 <= at && n < end - at {
+        draw.nth(store, s, at + n, end, i - many)
+      } else {
+        draw.Spot.spot(-1, -1, -1)
+      }
+    } else if i == 0 {
+      draw.Spot.spot(s, at, -1)
+    } else if 0 < n && 0 <= at && n < end - at {
+      draw.nth(store, s, at + n, end, i - 1)
+    } else {
+      draw.Spot.spot(-1, -1, -1)
+    }
+  } else {
+    draw.Spot.spot(-1, -1, -1)
+  }
 }
 
-fn draw.in_box(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), b: draw.Spot, i: i64) -> draw.Spot {
+fn draw.in_box(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), b: draw.Spot, i: i64
+) -> draw.Spot {
   if 0 <= b.scope && b.scope < vec.len(store) {
-    draw.nth(store, b.scope, draw.children_at(store[b.scope].body, b.at), draw.end_of(store[b.scope].body, b.at), i)
-  } else { draw.Spot.spot(-1, -1, -1) }
+    draw.nth(
+      store, b.scope, draw.children_at(store[b.scope].body, b.at),
+      draw.end_of(store[b.scope].body, b.at), i
+    )
+  } else {
+    draw.Spot.spot(-1, -1, -1)
+  }
 }
 
 // The numbers after the word of a handler, in bytes: before the name of its key.
@@ -1109,26 +1690,39 @@ fn draw.does_size(w: i64) -> i64 {
 
 // What the box with the facts from `at` to `end` does about the event `e`, a key with this name if it is one: the place of the fact, -1 for nothing. -2: it is
 // off, and nothing happens in it.
-fn draw.handler(ref s: Str, at: i64, end: i64, e: i64, ref key: Str, best: i64) -> i64 decreases end - at {
+fn draw.handler(ref s: Str, at: i64, end: i64, e: i64, ref key: Str, best: i64) -> i64
+  decreases end - at {
   if at < end {
     let w = draw.word(s, at);
     let kind = draw.kind(w);
     let which = i64.and(i64.shr_u(w, 48), 255);
     let n = draw.fact_size(w);
-    if kind == 8 && which == 4 && i64.and(i64.shr_u(w, 32), 1) == 1 { -2 } else {
+    if kind == 8 && which == 4 && i64.and(i64.shr_u(w, 32), 1) == 1 {
+      -2
+    } else {
       let mine = if best == -1 && kind == 12 && which == e {
         let skip = draw.does_size(w);
-        n - 8 - skip == Str.len(key) && (Str.len(key) == 0 || text.matches_at(s, key, at + 8 + skip))
-      } else { false };
+        n - 8 - skip == Str.len(key)
+          && (Str.len(key) == 0 || text.matches_at(s, key, at + 8 + skip))
+      } else {
+        false
+      };
       let best = if mine { at } else { best };
-      if 0 < n && 0 <= at && n < end - at { draw.handler(s, at + n, end, e, key, best) } else { best }
+      if 0 < n && 0 <= at && n < end - at {
+        draw.handler(s, at + n, end, e, key, best)
+      } else {
+        best
+      }
     }
-  } else { best }
+  } else {
+    best
+  }
 }
 
 // Follows `path`, the number of the child at each level from the outermost box on, and finds the box nearest to its end that does something about `e`.
 fn draw.follow(
-  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), ref path: vec.Vec(i64), i: i64, here: draw.Spot, e: i64, bubbles: Bool, ref key: Str, best: draw.Spot
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), ref path: vec.Vec(i64), i: i64, here: draw.Spot,
+  e: i64, bubbles: Bool, ref key: Str, best: draw.Spot
 ) -> draw.Spot decreases vec.len(path) - i {
   if 0 <= here.scope && here.scope < vec.len(store) && 0 <= i && i <= vec.len(path) {
     if draw.kind(draw.word(store[here.scope].body, here.at)) == 2 {
@@ -1136,39 +1730,65 @@ fn draw.follow(
       let from = draw.facts_at(store[here.scope].body, here.at);
       let to = draw.children_at(store[here.scope].body, here.at);
       let own = draw.handler(store[here.scope].body, from, to, e, key, -1);
-      if own == -2 { draw.Spot.spot(-1, -1, 0) } else {
-        let best = if 0 <= own && (bubbles || last) { draw.Spot.spot(here.scope, own, i) } else { best };
-        if i < vec.len(path) { draw.follow(store, path, i + 1, draw.in_box(store, here, path[i]), e, bubbles, key, best) } else { best }
+      if own == -2 {
+        draw.Spot.spot(-1, -1, 0)
+      } else {
+        let best = if 0 <= own && (bubbles || last) {
+          draw.Spot.spot(here.scope, own, i)
+        } else {
+          best
+        };
+        if i < vec.len(path) {
+          draw.follow(store, path, i + 1, draw.in_box(store, here, path[i]), e, bubbles, key, best)
+        } else {
+          best
+        }
       }
-    } else { draw.Spot.spot(-1, -1, -2) }
-  } else { draw.Spot.spot(-1, -1, -2) }
+    } else {
+      draw.Spot.spot(-1, -1, -2)
+    }
+  } else {
+    draw.Spot.spot(-1, -1, -2)
+  }
 }
 
-fn draw.has_local(ref v: vec.Vec(draw.Local), id: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+fn draw.has_local(ref v: vec.Vec(draw.Local), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) { if v[i].id == id { i } else { draw.has_local(v, id, i + 1) } } else { -1 }
 }
 
 // Draws the parts on the way to the local `id` again: `ways` gets the scope and the number of the part for each of them, and at the end the scope
 // that has the local and its number there.
 fn draw.way(
-  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), ref path: vec.Vec(i64), i: i64, here: draw.Spot, id: i64, out: vec.Vec(i64)
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), ref path: vec.Vec(i64), i: i64, here: draw.Spot,
+  id: i64, out: vec.Vec(i64)
 ) -> vec.Vec(i64) decreases vec.len(path) - i {
   if 0 <= here.scope && here.scope < vec.len(store) {
     let k = draw.has_local(store[here.scope].locals, id, 0);
-    if 0 <= k { vec.push(vec.push(out, here.scope), k) } else if 0 <= i && i < vec.len(path) {
+    if 0 <= k {
+      vec.push(vec.push(out, here.scope), k)
+    } else if 0 <= i && i < vec.len(path) {
       let next = draw.in_box(store, here, path[i]);
       let out = if 0 <= next.kid { vec.push(vec.push(out, here.scope), next.kid) } else { out };
       draw.way(store, path, i + 1, next, id, out)
-    } else { vec.truncate(out, 0, fn(x) => draw.nothing(x)) }
-  } else { vec.truncate(out, 0, fn(x) => draw.nothing(x)) }
+    } else {
+      vec.truncate(out, 0, fn(x) => draw.nothing(x))
+    }
+  } else {
+    vec.truncate(out, 0, fn(x) => draw.nothing(x))
+  }
 }
 
 fn draw.set_value(ghost M: Type, s: draw.Scope(M), k: i64, value: i64) -> draw.Scope(M) {
   match s {
     scope(body, msgs, kids, locals) => if 0 <= k && k < vec.len(locals) {
       let old = locals[k];
-      draw.Scope.scope(body, msgs, kids, vec.set(locals, k, draw.Local.local(old.name, old.id, value)))
-    } else { draw.Scope.scope(body, msgs, kids, locals) }
+      draw.Scope.scope(
+        body, msgs, kids, vec.set(locals, k, draw.Local.local(old.name, old.id, value))
+      )
+    } else {
+      draw.Scope.scope(body, msgs, kids, locals)
+    },
   }
 }
 
@@ -1177,58 +1797,107 @@ fn draw.set_dirty(ghost M: Type, s: draw.Scope(M), k: i64) -> draw.Scope(M) {
     scope(body, msgs, kids, locals) => if 0 <= k && k < vec.len(kids) {
       let old = kids[k];
       let uses = i64.or(old.uses, 1);
-      draw.Scope.scope(body, msgs, vec.set(kids, k, draw.Kid.kid(old.key, old.stamp, old.scope, old.was, uses)), locals)
-    } else { draw.Scope.scope(body, msgs, kids, locals) }
+      draw.Scope.scope(
+        body, msgs, vec.set(kids, k, draw.Kid.kid(old.key, old.stamp, old.scope, old.was, uses)),
+        locals
+      )
+    } else {
+      draw.Scope.scope(body, msgs, kids, locals)
+    },
   }
 }
 
-fn draw.in_store(ghost M: Type, store: vec.Vec(draw.Scope(M)), s: i64, f: (x: draw.Scope(M)) -> draw.Scope(M)) -> vec.Vec(draw.Scope(M)) {
+fn draw.in_store(
+  ghost M: Type, store: vec.Vec(draw.Scope(M)), s: i64, f: (x: draw.Scope(M)) -> draw.Scope(M)
+) -> vec.Vec(draw.Scope(M)) {
   if 0 <= s && s < vec.len(store) {
     match vec.swap(store, s, draw.empty(M)) {
       taken(store, x) => if s < vec.len(store) {
-        match vec.swap(store, s, f(x)) { taken(store, e) => { draw.free_scope(e); store } }
-      } else { draw.free_scope(x); store }
+        match vec.swap(store, s, f(x)) {
+          taken(store, e) => {
+            draw.free_scope(e);
+            store
+          },
+        }
+      } else {
+        draw.free_scope(x);
+        store
+      },
     }
-  } else { store }
+  } else {
+    store
+  }
 }
 
-fn draw.along_way(ghost M: Type, store: vec.Vec(draw.Scope(M)), ref way: vec.Vec(i64), i: i64, value: i64) -> vec.Vec(draw.Scope(M)) decreases vec.len(way) - i {
+fn draw.along_way(
+  ghost M: Type, store: vec.Vec(draw.Scope(M)), ref way: vec.Vec(i64), i: i64, value: i64
+) -> vec.Vec(draw.Scope(M)) decreases vec.len(way) - i {
   if 0 <= i && i < vec.len(way) - 1 {
     let s = way[i];
     let k = way[i + 1];
     let last = i + 2 == vec.len(way);
-    draw.along_way(draw.in_store(store, s, fn(x) => if last { draw.set_value(x, k, value) } else { draw.set_dirty(x, k) }), way, i + 2, value)
-  } else { store }
+    draw.along_way(
+      draw.in_store(
+        store, s, fn(x) => if last { draw.set_value(x, k, value) } else { draw.set_dirty(x, k) }
+      ),
+      way, i + 2, value
+    )
+  } else {
+    store
+  }
 }
 
 fn draw.value_at(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), ref way: vec.Vec(i64)) -> i64 {
   let n = vec.len(way);
   let s = draw.num(way, n - 2);
   let k = draw.num(way, n - 1);
-  if 0 <= s && s < vec.len(store) && 0 <= k { if k < vec.len(store[s].locals) { store[s].locals[k].value } else { 0 } } else { 0 }
+  if 0 <= s && s < vec.len(store) && 0 <= k {
+    if k < vec.len(store[s].locals) { store[s].locals[k].value } else { 0 }
+  } else {
+    0
+  }
 }
 
 // What became of an event: the message that it sends, if any. `how`: 0 nothing was done, 1 something was, 3 and the picture has to be drawn again; 4 when
 // the picture has no such box. `level`: how far down the path the box is that did it.
 type draw.Did(M: Type) : Own { did(d: draw.Draw(M), m: option.Option(M), how: i64, level: i64) }
 
-fn draw.nothing_did(ghost M: Type, d: draw.Draw(M), how: i64) -> draw.Did(M) { draw.Did.did(d, option.Option.none(), how, 0) }
+fn draw.nothing_did(ghost M: Type, d: draw.Draw(M), how: i64) -> draw.Did(M) {
+  draw.Did.did(d, option.Option.none(), how, 0)
+}
 
 // Gives the event `e` to the box at the end of `path`, which counts from the outermost box on. When that does nothing about it, the box around it gets it if the
 // event `bubbles`, and so on. `key`: the name of the key. `number`: what comes with the event, for `draw.Do.take`.
-fn draw.deliver(ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, bubbles: Bool, ref key: Str, number: i64) -> draw.Did(M) {
+fn draw.deliver(
+  ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, bubbles: Bool, ref key: Str,
+  number: i64
+) -> draw.Did(M) {
   let root = draw.Spot.spot(draw.get(d, draw.ROOT()), 0, -1);
   let f = draw.follow(d.back.store, path, 0, root, e, bubbles, key, draw.Spot.spot(-1, -1, 0));
-  if f.scope < 0 || vec.len(d.back.store) <= f.scope { draw.nothing_did(d, if f.kid == -2 { 4 } else { 0 }) } else {
+  if f.scope < 0 || vec.len(d.back.store) <= f.scope {
+    draw.nothing_did(d, if f.kid == -2 { 4 } else { 0 })
+  } else {
     let w = draw.word(d.back.store[f.scope].body, f.at);
     let flags = i64.and(i64.shr_u(w, 32), 7);
     let sends = i64.and(flags, 1);
     let n = draw.word(d.back.store[f.scope].body, f.at + 8);
-    let m = if sends == 1 && 0 <= n && n < vec.len(d.back.store[f.scope].msgs) { option.Option.some(M, d.back.store[f.scope].msgs[n]) } else { option.Option.none(M) };
-    if i64.and(flags, 6) == 0 { draw.Did.did(d, m, 3, f.kid) } else {
+    let m = if sends == 1 && 0 <= n && n < vec.len(d.back.store[f.scope].msgs) {
+      option.Option.some(M, d.back.store[f.scope].msgs[n])
+    } else {
+      option.Option.none(M)
+    };
+    if i64.and(flags, 6) == 0 {
+      draw.Did.did(d, m, 3, f.kid)
+    } else {
       let id = draw.word(d.back.store[f.scope].body, f.at + 8 + 8 * sends);
       let x = draw.word(d.back.store[f.scope].body, f.at + 16 + 8 * sends);
-      let value = if i64.and(flags, 4) == 0 { x } else if x < 2 { number } else { i64.div(number, x) };
+      let value = if i64.and(flags, 4) == 0 {
+        x
+      } else if x < 2 {
+        number
+      } else {
+        i64.div(number, x)
+      };
       let way = draw.way(d.back.store, path, 0, root, id, vec.new());
       let same = vec.len(way) == 0 || draw.value_at(d.back.store, way) == value;
       if same {
@@ -1240,9 +1909,14 @@ fn draw.deliver(ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, 
             back(kids, locals, store, spare, gone, find, nums, theme) => {
               let store = draw.along_way(store, way, 0, value);
               vec.drop(way);
-              draw.Did.did(draw.Draw.draw(body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)), m, 3, f.kid)
-            }
-          }
+              draw.Did.did(
+                draw.Draw.draw(
+                  body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+                ),
+                m, 3, f.kid
+              )
+            },
+          },
         }
       }
     }
@@ -1253,23 +1927,31 @@ fn draw.deliver(ghost M: Type, d: draw.Draw(M), ref path: vec.Vec(i64), e: i64, 
 
 // `draw.long` with something above the lines that scrolls with them, which `head` draws, such as the names of the columns. `role`: what the box around the lines is.
 fn draw.long_below(
-  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64, begin: (d: draw.Draw(M)) -> draw.Tag(M), head: (d: draw.Draw(M)) -> draw.Draw(M), role: draw.Role,
+  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64,
+  begin: (d: draw.Draw(M)) -> draw.Tag(M), head: (d: draw.Draw(M)) -> draw.Draw(M), role: draw.Role,
   lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
 ) -> draw.Draw(M) {
   let high = if high < 1 { 1 } else { high };
   let other = Str.concat(Str.clone(name), " high");
-  let d = draw.local(d, name, 0, fn(d, top) => draw.local(d, other, 900, fn(d, room) => {
-    let from = look.within((top.value - 1) * 8, 0, n);
-    let to = look.within((top.value + 2) * 8 + i64.div(room.value, high) + 1, from, n);
-    let t = draw.on_do(begin(d), draw.On.scroll, draw.Do.take(top, high * 8));
-    draw.within(draw.on_do(t, draw.On.size, draw.Do.take(room, 1)), fn(d) => {
-      let t = draw.at(draw.open(head(d), draw.Role.none, look.rigid(look.stack())), draw.Put.height, f64.from_i64(n * high));
-      draw.within(t, fn(d) => {
-        let t = draw.open(d, role, look.place(look.col(0), 0, 1, 0, 0));
-        draw.within(draw.at(t, draw.Put.y, f64.from_i64(from * high)), fn(d) => lines(d, from, to))
+  let d = draw.local(
+    d, name, 0, fn(d, top) => draw.local(d, other, 900, fn(d, room) => {
+      let from = look.within((top.value - 1) * 8, 0, n);
+      let to = look.within((top.value + 2) * 8 + i64.div(room.value, high) + 1, from, n);
+      let t = draw.on_do(begin(d), draw.On.scroll, draw.Do.take(top, high * 8));
+      draw.within(draw.on_do(t, draw.On.size, draw.Do.take(room, 1)), fn(d) => {
+        let t = draw.at(
+          draw.open(head(d), draw.Role.none, look.rigid(look.stack())), draw.Put.height,
+          f64.from_i64(n * high)
+        );
+        draw.within(t, fn(d) => {
+          let t = draw.open(d, role, look.place(look.col(0), 0, 1, 0, 0));
+          draw.within(
+            draw.at(t, draw.Put.y, f64.from_i64(from * high)), fn(d) => lines(d, from, to)
+          )
+        })
       })
-    })
-  }));
+    }),
+  );
   Str.drop(other);
   d
 }
@@ -1277,15 +1959,20 @@ fn draw.long_below(
 // A list of `n` lines, each `high` pixels high, of which only those that can be seen are drawn, with some before and after. `begin` begins the box that scrolls;
 // `lines` draws those from `from` to `to`, mostly with `draw.each_in`. `name` tells the list from others in the same part.
 fn draw.long(
-  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64, begin: (d: draw.Draw(M)) -> draw.Tag(M),
+  ghost M: Type, d: draw.Draw(M), ref name: Str, n: i64, high: i64,
+  begin: (d: draw.Draw(M)) -> draw.Tag(M),
   lines: (d: draw.Draw(M), from: i64, to: i64) -> draw.Draw(M)
-) -> draw.Draw(M) { draw.long_below(d, name, n, high, begin, fn(d) => d, draw.Role.none, lines) }
+) -> draw.Draw(M) {
+  draw.long_below(d, name, n, high, begin, fn(d) => d, draw.Role.none, lines)
+}
 
 // ----- Reading a picture -----
 
 // The number that a fact of a box has, or 0; and its text.
 fn draw.fact_number(ref s: Str, at: i64) -> i64 { if at < 0 { 0 } else { draw.word(s, at + 8) } }
-fn draw.fact_small(ref s: Str, at: i64) -> i64 { if at < 0 { 0 } else { i64.and(i64.shr_u(draw.word(s, at), 32), 65535) } }
+fn draw.fact_small(ref s: Str, at: i64) -> i64 {
+  if at < 0 { 0 } else { i64.and(i64.shr_u(draw.word(s, at), 32), 65535) }
+}
 fn draw.fact_str(ref s: Str, at: i64) -> Str {
   if at < 0 { "" } else { text.slice(s, at + 8, at + draw.fact_size(draw.word(s, at))) }
 }
@@ -1297,23 +1984,30 @@ fn draw.fact_of(ref s: Str, at: i64, kind: i64, which: i64) -> i64 {
 
 // A box or a text of a picture. `parent`: the number of the box around it, or -1. `index`: which child of it. `next`: the number of the first one
 // after it that is not inside. `kind`: 1 text, 2 box.
-type draw.Node { node(scope: i64, at: i64, parent: i64, index: i64, depth: i64, next: i64, kind: i64, role: i64) }
+type draw.Node {
+  node(scope: i64, at: i64, parent: i64, index: i64, depth: i64, next: i64, kind: i64, role: i64),
+}
 
 fn draw.set_next(v: vec.Vec(draw.Node), i: i64) -> vec.Vec(draw.Node) {
   if 0 <= i && i < vec.len(v) {
     let n = v[i];
     let next = vec.len(v);
     vec.set(v, i, draw.Node.node(n.scope, n.at, n.parent, n.index, n.depth, next, n.kind, n.role))
-  } else { v }
+  } else {
+    v
+  }
 }
 
 type draw.Counted : Own { counted(nodes: vec.Vec(draw.Node), index: i64) }
 
 // Adds the frames from `at` to `end` of the scope `s`, the first of which is child `index` of `parent`, with all that is in them. `left` bounds the depth.
 fn draw.flat_from(
-  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), v: vec.Vec(draw.Node), s: i64, at: i64, end: i64, parent: i64, index: i64, depth: i64, kid: i64, left: i64
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), v: vec.Vec(draw.Node), s: i64, at: i64,
+  end: i64, parent: i64, index: i64, depth: i64, kid: i64, left: i64
 ) -> draw.Counted decreases left {
-  if left <= 0 || end <= at || s < 0 || vec.len(store) <= s { draw.Counted.counted(v, index) } else {
+  if left <= 0 || end <= at || s < 0 || vec.len(store) <= s {
+    draw.Counted.counted(v, index)
+  } else {
     let w = draw.word(store[s].body, at);
     let kind = draw.kind(w);
     let next = at + draw.size(w);
@@ -1323,15 +2017,28 @@ fn draw.flat_from(
         let id = draw.kid_of(store, s, draw.low(x) + kid).scope;
         let to = if 0 <= id && id < vec.len(store) { Str.len(store[id].body) } else { 0 };
         match draw.flat_from(store, v, id, 0, to, parent, index, depth, 0, left - 1) {
-          counted(v, index) => draw.flat_from(store, v, s, at, end, parent, index, depth, kid + 1, left - 1)
+          counted(v, index) => draw.flat_from(
+            store, v, s, at, end, parent, index, depth, kid + 1, left - 1
+          ),
         }
-      } else { draw.flat_from(store, v, s, next, end, parent, index, depth, 0, left - 1) }
+      } else {
+        draw.flat_from(store, v, s, next, end, parent, index, depth, 0, left - 1)
+      }
     } else {
       let me = vec.len(v);
-      let v = vec.push(v, draw.Node.node(s, at, parent, index, depth, me + 1, kind, if kind == 2 { draw.role(w) } else { 0 }));
+      let v = vec.push(
+        v,
+        draw.Node.node(
+          s, at, parent, index, depth, me + 1, kind, if kind == 2 { draw.role(w) } else { 0 }
+        ),
+      );
       let v = if kind == 2 {
-        match draw.flat_from(store, v, s, draw.children_at(store[s].body, at), next, me, 0, depth + 1, 0, left - 1) { counted(v, n) => draw.set_next(v, me) }
-      } else { v };
+        match draw.flat_from(
+          store, v, s, draw.children_at(store[s].body, at), next, me, 0, depth + 1, 0, left - 1
+        ) { counted(v, n) => draw.set_next(v, me) }
+      } else {
+        v
+      };
       draw.flat_from(store, v, s, next, end, parent, index + 1, depth, 0, left - 1)
     }
   }
@@ -1341,14 +2048,20 @@ fn draw.flat_from(
 fn draw.flat(ghost M: Type, ref d: draw.Draw(M)) -> vec.Vec(draw.Node) {
   let r = draw.get(d, draw.ROOT());
   let to = if 0 <= r && r < vec.len(d.back.store) { Str.len(d.back.store[r].body) } else { 0 };
-  match draw.flat_from(d.back.store, vec.new(), r, 0, to, -1, 0, 0, 0, 4611686018427387904) { counted(v, n) => v }
+  match draw.flat_from(d.back.store, vec.new(), r, 0, to, -1, 0, 0, 0, 4611686018427387904) {
+    counted(v, n) => v,
+  }
 }
 
 // The way to a node from the outermost box, as `draw.deliver` takes it.
 fn draw.path_from(ref v: vec.Vec(draw.Node), i: i64, left: i64) -> vec.Vec(i64) decreases left {
-  if left <= 0 || i < 0 || vec.len(v) <= i { vec.new() } else {
+  if left <= 0 || i < 0 || vec.len(v) <= i {
+    vec.new()
+  } else {
     let n = v[i];
     if n.parent < 0 { vec.new() } else { vec.push(draw.path_from(v, n.parent, left - 1), n.index) }
   }
 }
-fn draw.path(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64) { draw.path_from(v, i, vec.len(v) + 1) }
+fn draw.path(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64) {
+  draw.path_from(v, i, vec.len(v) + 1)
+}

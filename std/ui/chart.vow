@@ -10,111 +10,264 @@ import "std/ui/look.vow";
 import "std/ui/motion.vow";
 import "std/ui/draw.vow";
 
-fn chart.add(s: Str, t: Str) -> Str { let s = Str.concat(s, t); Str.drop(t); s }
+fn chart.add(s: Str, t: Str) -> Str {
+  let s = Str.concat(s, t);
+  Str.drop(t);
+  s
+}
 
 // The colour of the line with this number.
-fn chart.colour(i: i64) -> i64 { match i64.rem(i, 4) { 0 => look.accent(), 1 => look.bad(), 2 => look.warn(), _ => look.good() } }
+fn chart.colour(i: i64) -> i64 {
+  match i64.rem(i, 4) {
+    0 => look.accent(),
+    1 => look.bad(),
+    2 => look.warn(),
+    _ => look.good(),
+  }
+}
 
 fn chart.largest(n: i64, value: (i: i64) -> i64, i: i64, most: i64) -> i64 decreases n - i {
-  if 0 <= i && i < n { let x = value(i); chart.largest(n, value, i + 1, if most < x { x } else { most }) } else { most }
+  if 0 <= i && i < n {
+    let x = value(i);
+    chart.largest(n, value, i + 1, if most < x { x } else { most })
+  } else {
+    most
+  }
 }
 
 // The round number that is at the top of a chart: 1, 2, 5 or 10 times a power of ten, not less than `most`.
 fn chart.top(most: i64, unit: i64, left: i64) -> i64 decreases left {
-  if left <= 0 || most <= unit { unit } else if most <= 2 * unit { 2 * unit } else if most <= 5 * unit { 5 * unit } else { chart.top(most, 10 * unit, left - 1) }
+  if left <= 0 || most <= unit {
+    unit
+  } else if most <= 2 * unit {
+    2 * unit
+  } else if most <= 5 * unit {
+    5 * unit
+  } else {
+    chart.top(most, 10 * unit, left - 1)
+  }
 }
 
-fn chart.bar_from(ghost M: Type, d: draw.Draw(M), n: i64, name: (i: i64) -> Str, value: (i: i64) -> i64, top: i64, most: i64, i: i64) -> draw.Draw(M) decreases n - i {
+fn chart.bar_from(
+  ghost M: Type, d: draw.Draw(M), n: i64, name: (i: i64) -> Str, value: (i: i64) -> i64, top: i64,
+  most: i64, i: i64
+) -> draw.Draw(M) decreases n - i {
   if 0 <= i && i < n {
     let x = value(i);
-    let part = if x <= 0 || top <= 0 { 0 } else { f64.to_i64(f64.round(100.0 *. f64.from_i64(x) /. f64.from_i64(top))) };
-    let d = draw.within(draw.key(draw.open(d, draw.Role.item, look.grow(look.col(4))), i), fn(d) => {
-      let d = draw.box(d, look.height(look.col(3), 150), fn(d) => {
-        let d = draw.box(d, look.grow(look.ended(look.col(0))), fn(d) =>
-          draw.words(d, look.text_middle(look.figures(look.sized(if x == most { look.weight(look.plain(), 600) } else { look.colour(look.plain(), look.soft()) }, 1))), $"{x}"));
-        let l = look.rigid(look.tall(look.corners(look.fill(look.plain(), if x == most { look.accent() } else { look.thin(look.accent(), 45) }), 1, 1, 0, 0), look.share(i64.div(part * 85, 100))));
-        draw.done(draw.is(draw.open(d, draw.Role.none, look.eased(l, 4, motion.packed(motion.brisk()))), draw.Is.silent, true))
-      });
-      draw.words(d, look.edges(look.pad_each(look.text_middle(look.lines(look.sized(look.colour(look.plain(), look.soft()), 1), 1)), 4, 0, 0, 0), look.rule(), 1, 0, 0, 0), name(i))
-    });
+    let part = if x <= 0 || top <= 0 {
+      0
+    } else {
+      f64.to_i64(f64.round(100.0 *. f64.from_i64(x) /. f64.from_i64(top)))
+    };
+    let d = draw.within(
+      draw.key(draw.open(d, draw.Role.item, look.grow(look.col(4))), i), fn(d) => {
+        let d = draw.box(d, look.height(look.col(3), 150), fn(d) => {
+          let d = draw.box(
+            d, look.grow(look.ended(look.col(0))),
+            fn(d) => draw.words(
+              d,
+              look.text_middle(
+                look.figures(
+                  look.sized(
+                    if x == most {
+                      look.weight(look.plain(), 600)
+                    } else {
+                      look.colour(look.plain(), look.soft())
+                    },
+                    1
+                  ),
+                ),
+              ),
+              $"{x}"
+            ),
+          );
+          let l = look.rigid(
+            look.tall(
+              look.corners(
+                look.fill(
+                  look.plain(), if x == most { look.accent() } else { look.thin(look.accent(), 45) }
+                ),
+                1, 1, 0, 0
+              ),
+              look.share(i64.div(part * 85, 100))
+            ),
+          );
+          draw.done(
+            draw.is(
+              draw.open(d, draw.Role.none, look.eased(l, 4, motion.packed(motion.brisk()))),
+              draw.Is.silent, true
+            ),
+          )
+        });
+        draw.words(
+          d,
+          look.edges(
+            look.pad_each(
+              look.text_middle(
+                look.lines(look.sized(look.colour(look.plain(), look.soft()), 1), 1)
+              ),
+              4, 0, 0, 0
+            ),
+            look.rule(), 1, 0, 0, 0
+          ),
+          name(i)
+        )
+      },
+    );
     chart.bar_from(d, n, name, value, top, most, i + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
 // `n` numbers of 0 and more next to each other. The largest one is marked.
-fn chart.bars(ghost M: Type, d: draw.Draw(M), label: Str, n: i64, name: (i: i64) -> Str, value: (i: i64) -> i64) -> draw.Draw(M) {
+fn chart.bars(
+  ghost M: Type, d: draw.Draw(M), label: Str, n: i64, name: (i: i64) -> Str, value: (i: i64) -> i64
+) -> draw.Draw(M) {
   let most = chart.largest(n, value, 0, 0);
-  draw.within(draw.name(draw.open(d, draw.Role.list, look.trailing(look.row(6))), label), fn(d) => chart.bar_from(d, n, name, value, most, most, 0))
+  draw.within(
+    draw.name(draw.open(d, draw.Role.list, look.trailing(look.row(6))), label),
+    fn(d) => chart.bar_from(d, n, name, value, most, most, 0)
+  )
 }
 
-fn chart.path_from(s: Str, k: i64, points: i64, value: (k: i64, i: i64) -> i64, top: i64, i: i64) -> Str decreases points - i {
+fn chart.path_from(
+  s: Str, k: i64, points: i64, value: (k: i64, i: i64) -> i64, top: i64, i: i64
+) -> Str decreases points - i {
   if 0 <= i && i < points && 1 < points && 0 < top {
     let x = i64.div(i * 1000, points - 1);
-    let y = 1000 - look.within(f64.to_i64(1000.0 *. f64.from_i64(value(k, i)) /. f64.from_i64(top)), 0, 1000);
+    let y = 1000
+      - look.within(f64.to_i64(1000.0 *. f64.from_i64(value(k, i)) /. f64.from_i64(top)), 0, 1000);
     let s = chart.add(s, if i == 0 { $"M{x} {y}" } else { $" L{x} {y}" });
     chart.path_from(s, k, points, value, top, i + 1)
-  } else { s }
+  } else {
+    s
+  }
 }
 
-fn chart.told_from(s: Str, k: i64, points: i64, value: (k: i64, i: i64) -> i64, at: (i: i64) -> Str, i: i64) -> Str decreases points - i {
+fn chart.told_from(
+  s: Str, k: i64, points: i64, value: (k: i64, i: i64) -> i64, at: (i: i64) -> Str, i: i64
+) -> Str decreases points - i {
   if 0 <= i && i < points {
     let x = value(k, i);
     let day = at(i);
     let s = chart.add(s, $" {day} {x},");
     Str.drop(day);
     chart.told_from(s, k, points, value, at, i + 1)
-  } else { s }
+  } else {
+    s
+  }
 }
 
-fn chart.told(s: Str, n: i64, points: i64, name: (k: i64) -> Str, value: (k: i64, i: i64) -> i64, at: (i: i64) -> Str, k: i64) -> Str decreases n - k {
+fn chart.told(
+  s: Str, n: i64, points: i64, name: (k: i64) -> Str, value: (k: i64, i: i64) -> i64,
+  at: (i: i64) -> Str, k: i64
+) -> Str decreases n - k {
   if 0 <= k && k < n {
     let line = name(k);
     let s = chart.add(s, $" {line}:");
     Str.drop(line);
     chart.told(chart.told_from(s, k, points, value, at, 0), n, points, name, value, at, k + 1)
-  } else { s }
+  } else {
+    s
+  }
 }
 
-fn chart.line_from(ghost M: Type, d: draw.Draw(M), n: i64, points: i64, value: (k: i64, i: i64) -> i64, top: i64, k: i64) -> draw.Draw(M) decreases n - k {
+fn chart.line_from(
+  ghost M: Type, d: draw.Draw(M), n: i64, points: i64, value: (k: i64, i: i64) -> i64, top: i64,
+  k: i64
+) -> draw.Draw(M) decreases n - k {
   if 0 <= k && k < n {
     let l = look.edges(look.plain(), chart.colour(k), 2, 2, 2, 2);
-    chart.line_from(draw.done(draw.along(draw.open(d, draw.Role.path, l), chart.path_from("", k, points, value, top, 0))), n, points, value, top, k + 1)
-  } else { d }
+    chart.line_from(
+      draw.done(
+        draw.along(draw.open(d, draw.Role.path, l), chart.path_from("", k, points, value, top, 0))
+      ),
+      n, points, value, top, k + 1
+    )
+  } else {
+    d
+  }
 }
 
-fn chart.legend_from(ghost M: Type, d: draw.Draw(M), n: i64, name: (k: i64) -> Str, k: i64) -> draw.Draw(M) decreases n - k {
+fn chart.legend_from(
+  ghost M: Type, d: draw.Draw(M), n: i64, name: (k: i64) -> Str, k: i64
+) -> draw.Draw(M) decreases n - k {
   if 0 <= k && k < n {
     let d = draw.box(d, look.row(6), fn(d) => {
-      let d = draw.box(d, look.fill(look.height(look.width(look.plain(), 14), 3), chart.colour(k)), fn(d) => d);
+      let d = draw.box(
+        d, look.fill(look.height(look.width(look.plain(), 14), 3), chart.colour(k)), fn(d) => d
+      );
       draw.words(d, look.sized(look.plain(), 2), name(k))
     });
     chart.legend_from(d, n, name, k + 1)
-  } else { d }
+  } else {
+    d
+  }
 }
 
-fn chart.most_of(n: i64, points: i64, value: (k: i64, i: i64) -> i64, k: i64, most: i64) -> i64 decreases n - k {
-  if 0 <= k && k < n { chart.most_of(n, points, value, k + 1, chart.largest(points, fn(i) => value(k, i), 0, most)) } else { most }
+fn chart.most_of(n: i64, points: i64, value: (k: i64, i: i64) -> i64, k: i64, most: i64) -> i64
+  decreases n - k {
+  if 0 <= k && k < n {
+    chart.most_of(n, points, value, k + 1, chart.largest(points, fn(i) => value(k, i), 0, most))
+  } else {
+    most
+  }
 }
 
 // `n` lines, up to four, through `points` numbers of 0 and more. `at` names a point: the first and the last one are shown below.
 fn chart.lines(
-  ghost M: Type, d: draw.Draw(M), label: Str, n: i64, points: i64, name: (k: i64) -> Str, value: (k: i64, i: i64) -> i64, at: (i: i64) -> Str
+  ghost M: Type, d: draw.Draw(M), label: Str, n: i64, points: i64, name: (k: i64) -> Str,
+  value: (k: i64, i: i64) -> i64, at: (i: i64) -> Str
 ) -> draw.Draw(M) {
   let top = chart.top(chart.most_of(n, points, value, 0, 1), 1, 18);
   let mark = fn(d: draw.Draw(M), down: i64, x: i64) => {
-    let l = look.pad_each(look.edges(look.place(look.plain(), 0, down, 0, 0), look.line(), if down == 3 { 0 } else { 1 }, 0, if down == 3 { 1 } else { 0 }, 0), 2, 0, 2, 0);
-    draw.box(d, look.figures(look.sized(look.colour(l, look.faint()), 1)), fn(d) => draw.number(d, x))
+    let l = look.pad_each(
+      look.edges(
+        look.place(look.plain(), 0, down, 0, 0), look.line(), if down == 3 { 0 } else { 1 }, 0,
+        if down == 3 { 1 } else { 0 }, 0
+      ),
+      2, 0, 2, 0
+    );
+    draw.box(
+      d, look.figures(look.sized(look.colour(l, look.faint()), 1)), fn(d) => draw.number(d, x)
+    )
   };
   let d = draw.box(d, look.col(8), fn(d) => {
-    let d = if 1 < n { draw.within(draw.is(draw.open(d, draw.Role.none, look.wrap(look.row(16))), draw.Is.silent, true), fn(d) => chart.legend_from(d, n, name, 0)) } else { d };
+    let d = if 1 < n {
+      draw.within(
+        draw.is(draw.open(d, draw.Role.none, look.wrap(look.row(16))), draw.Is.silent, true),
+        fn(d) => chart.legend_from(d, n, name, 0)
+      )
+    } else {
+      d
+    };
     let d = draw.box(d, look.height(look.stack(), 180), fn(d) => {
       let d = mark(mark(d, 1, top), 3, 0);
-      let t = draw.about(draw.name(draw.open(d, draw.Role.drawing, look.tall(look.full(look.plain()), look.share(100))), Str.clone(label)), chart.told("", n, points, name, value, at, 0));
-      draw.within(draw.has(draw.has(t, draw.Has.columns, 1000), draw.Has.rows, 1000), fn(d) => chart.line_from(d, n, points, value, top, 0))
+      let t = draw.about(
+        draw.name(
+          draw.open(d, draw.Role.drawing, look.tall(look.full(look.plain()), look.share(100))),
+          Str.clone(label)
+        ),
+        chart.told("", n, points, name, value, at, 0)
+      );
+      draw.within(
+        draw.has(draw.has(t, draw.Has.columns, 1000), draw.Has.rows, 1000),
+        fn(d) => chart.line_from(d, n, points, value, top, 0)
+      )
     });
-    if points < 1 { d } else {
-      draw.within(draw.is(draw.open(d, draw.Role.none, look.sized(look.colour(look.apart(look.row(8)), look.soft()), 1)), draw.Is.silent, true), fn(d) =>
-        draw.words(draw.words(d, look.plain(), at(0)), look.plain(), at(points - 1)))
+    if points < 1 {
+      d
+    } else {
+      draw.within(
+        draw.is(
+          draw.open(
+            d, draw.Role.none, look.sized(look.colour(look.apart(look.row(8)), look.soft()), 1)
+          ),
+          draw.Is.silent, true
+        ),
+        fn(d) => draw.words(draw.words(d, look.plain(), at(0)), look.plain(), at(points - 1))
+      )
     }
   });
   Str.drop(label);

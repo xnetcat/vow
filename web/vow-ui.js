@@ -86,6 +86,7 @@ const ATTRIBUTES = ("aria-label aria-description id aria-labelledby aria-describ
   "aria-rowcount aria-colcount aria-valuetext href target placeholder type rows src d data-roam data-target autocomplete for alt disabled readonly " +
   "viewBox data-grab inputmode tabindex data-lift").split(" ");
 const DIALOG = 31, TABLE = 35, CELL = 39;
+const KIT = Symbol.for("std/ui/dom");
 // What can have the focus; and of that what the arrow keys lead to.
 const FOCUS = "button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),[tabindex]";
 const ENTRIES = "button,a[href],input,textarea,[role=slider],[role=option],[role=treeitem],[role=row][aria-selected],[role=cell],[role=gridcell]";
@@ -95,6 +96,9 @@ const ENTRIES = "button,a[href],input,textarea,[role=slider],[role=option],[role
  * `host` has what the page itself does: `step`, `attempt`, `schedule`, `redraw`, `keyName`, `encoder`, `touched`, `busy`.
  */
 function kitOf(root, host) {
+  // The looks are classes of the whole document, numbered by the program.
+  if (document[KIT]) throw new Error("vow: one page of std/ui/dom at a time in a document; stop the other one first, or put this one in an iframe");
+  document[KIT] = true;
   const theme = new CSSStyleSheet(), looks = new CSSStyleSheet();
   document.adoptedStyleSheets.push(theme, looks);
   root.classList.add("vow");
@@ -552,6 +556,7 @@ function kitOf(root, host) {
   function stop() {
     over.abort();
     sizes.disconnect();
+    delete document[KIT];
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== theme && s !== looks);
   }
 
