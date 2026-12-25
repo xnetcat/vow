@@ -2,7 +2,7 @@
 
 > Vow is a small programming language in which the compiler proves, before a program runs, that no index is out of bounds, nothing is divided by zero, no memory is used after it was freed, and every value that needs freeing is used up exactly once. One program, `vow`, checks, runs, formats, tests and builds for Linux, macOS, WebAssembly and web pages.
 
-Vow is young. Nobody outside of the project has audited it, and it has no package registry. It looks like Rust and is not Rust: there is no assignment, no `while` or `for`, no `return`, no method, no trait. Do not guess the syntax.
+Vow is young. Nobody outside of the project has audited it, and it has no package registry. It looks like Rust and is not Rust: there is no assignment, no `while`, no `return`, no method, no trait. `for i in 0..n { .. }` and `for x in v { .. }` are there, only in a `proc`; what changes from round to round stands after `with`. Do not guess the syntax.
 
 ## Set up and work
 
@@ -16,16 +16,14 @@ Write one function, run `vow check FILE`, correct the first error. This loop goe
 
 ```vow-error
 proc sum(ref a: Array(i64, 8)) -> i64 {
-  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
-    if i <= 8 { continue(i + 1, s + a[i]) } else { break(s) }
-  }
+  for i in 0..=8 with s: i64 = 0 { s + a[i] }
 }
 ```
 ```
-prog.vow:3:39: error[E2035]: the arithmetic solver could not prove `hi`, argument 6 of `Array.get`
+prog.vow:2:42: error[E2035]: the arithmetic solver could not prove `hi`, argument 6 of `Array.get`
   |
-3 |     if i <= 8 { continue(i + 1, s + a[i]) } else { break(s) }
-  |                                       ^
+2 |   for i in 0..=8 with s: i64 = 0 { s + a[i] }
+  |                                          ^
   = goal: i < 8
   = fact: 0 <= i
   = fact: i <= 8
@@ -33,7 +31,7 @@ prog.vow:3:39: error[E2035]: the arithmetic solver could not prove `hi`, argumen
   = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 6
 ```
 
-With `i < 8` it compiles. `vow guide E2035` explains the code, `vow guide vec` lists the functions of a module, `vow query FILE --at 3:35` gives the type and the known facts at a place, `--json` makes output for programs. Then `vow run FILE`, `vow test`, `vow fmt FILE`.
+With `0..8` it compiles. `vow guide E2035` explains the code, `vow guide vec` lists the functions of a module, `vow query FILE --at 2:42` gives the type and the known facts at a place, `--json` makes output for programs. Then `vow run FILE`, `vow test`, `vow fmt FILE`.
 
 ## When to read what
 

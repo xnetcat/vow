@@ -27,7 +27,17 @@ fn add(a: TermRef, b: TermRef) -> TermRef {
     app(app(g("i64.add"), a), b)
 }
 fn func_raw(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
-    Decl::Fn(FnDecl { kind: FnKind::Total, name: name.into(), params, ret, body, export: false, decreases: None, span: Span::NONE })
+    Decl::Fn(FnDecl {
+        kind: FnKind::Total,
+        name: name.into(),
+        params,
+        ret,
+        body,
+        export: false,
+        constant: false,
+        decreases: None,
+        span: Span::NONE,
+    })
 }
 
 /// `((0 + 1) + 1) + ..`, `n` deep.
