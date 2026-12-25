@@ -5,7 +5,7 @@ import "std/text.vow";
 
 type Point { point(x: i64, y: i64) }
 type Shape { dot, line(a: Point, b: Point), circle(at: Point, r: i64) }
-type Age { ok(years: i64), not_a_number, out_of_range(limit: i64) }   // an error is a constructor
+type Age { ok(years: i64), not_a_number, out_of_range(limit: i64) } derive (show)   // an error is a constructor
 
 fn size(s: Shape) -> i64 {
   match s {
@@ -25,32 +25,37 @@ fn next_year(ref s: Str) -> Age {
   Age.ok(n + 1)
 }
 
-fn show(a: Age) -> Str {
-  match a {
-    ok(n) => $"age {n}",
-    not_a_number => "not a number",          // `not_a_number()` only inside of another pattern
-    out_of_range(m) => $"limit is {m}",
-  }
-}
-
 proc main() {
   print_line(size(Shape.line(Point.point(0, 2), Point.point(1, 0))));
-  print_line(show(next_year("42")));
-  print_line(show(next_year("old")));
+  print_line(next_year("42"));
+  print_line(next_year("old"));
 }
 // prints: 3
-// prints: age 43
-// prints: not a number
+// prints: ok(43)
+// prints: not_a_number
 ```
 
-- Every constructor needs an arm, or a last arm `_`. A name alone in a pattern is a constructor, not a variable. `_` may not stand for a constructor
-  with an owned field (E2081).
-- `x.name` reads a field of a type with one constructor.
+- Every constructor needs an arm, or a last arm `_`, or `other => ..`, which gives the rest a name. A name alone in a pattern is otherwise a constructor,
+  not a variable; inside another pattern it is a variable, and the constructor `not_a_number()`. `_` may not stand for a constructor with an owned field (E2081); `other` may, and is used up like any owned value.
+- `x.name` reads a field of a type with one constructor, and `x with { f = e }` is `x` with another `f`. In `e`, `x.f` is the old value.
 - A type that contains itself is `: Own`: `type Tree : Own { leaf, node(l: Tree, v: i64, r: Tree) }`.
 - A generic type is `type Box(T: Own) : Own { box(x: T) }`, a function on it `fn unbox(ghost T: Own, b: Box(T)) -> T`. `T: Own` stands for any type, `T: Type` for those that
   may be copied.
 - `e?` needs a constructor `ok` or `some` in `e`, and the others in the result type of the function (E2061). It frees what is owned. For what has no `free`, such as an
   open file, write `let .. else` (E2062). In a loop it is a `break`.
+
+```vow
+type Log : Own { log(title: Str, size: i64) } derive (free)
+type Event : Own { note(text: Str), count(n: i64), stop } derive (free)
+
+fn apply(l: Log, e: Event) -> Log {
+  let size = match ref e { note(t) => Str.len(t), _ => 0 };      // `match ref` only looks: `e` stays whole
+  match e {
+    count(n) => l with { size = l.size + n },
+    other => { Event.free(other); l with { size = l.size + size } },   // all the others
+  }
+}
+```
 
 **Do not write `free`, `clone`, `eq`, `show` or JSON by hand.** `derive` after a type writes `T.free`, `T.clone`, `T.eq`, `T.cmp`, `T.hash`, `T.show`, `T.to_json` and `T.from_json`:
 

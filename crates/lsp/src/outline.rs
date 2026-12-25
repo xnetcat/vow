@@ -16,6 +16,7 @@ pub enum Kind {
     Service,
     /// `bench "name" { .. }`, whose name is `bench "name"`, at the text.
     Bench,
+    Const,
 }
 
 impl Kind {
@@ -27,6 +28,7 @@ impl Kind {
             Kind::Axiom => "axiom",
             Kind::Service => "service",
             Kind::Bench => "bench",
+            Kind::Const => "const",
         }
     }
 }
@@ -83,6 +85,11 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         // `service` can be a name elsewhere, but not before another one.
         Tok::Ident(ref w) if w == "service" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => Some((Kind::Service, i)),
         Tok::Ident(ref w) if w == "bench" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_))) => Some((Kind::Bench, i)),
+        // So can `const`.
+        Tok::Ident(ref w) if w == "const" => {
+            let (_, _, next) = path(tokens, i + 1)?;
+            (tokens.get(next).map(|t| &t.tok) == Some(&Tok::Colon)).then_some((Kind::Const, i))
+        }
         Tok::Fn | Tok::Proc if matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => kind(i).map(|k| (k, i)),
         _ => None,
     }
@@ -234,6 +241,18 @@ mod tests {
             (Kind::Proc, "proc a(service: i64) -> i64 needs b.S { service }"),
             (Kind::Service, "service b.S { now() -> i64 = a }"),
             (Kind::Proc, "proc c() -> i64 { 1 } service"),
+        ];
+        assert_eq!(found, want.map(|(k, t)| (k, t.to_string())));
+    }
+
+    #[test]
+    fn a_constant_is_a_declaration_and_its_word_a_name() {
+        let text = "const A: i64 = 1; fn f(const: i64) -> i64 { const } const b.C: vec.Table(i64, _) = [1, 2]; const x = 3";
+        let found: Vec<_> = items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.kind, text[i.span].to_string())).collect();
+        let want = [
+            (Kind::Const, "const A: i64 = 1;"),
+            (Kind::Fn, "fn f(const: i64) -> i64 { const }"),
+            (Kind::Const, "const b.C: vec.Table(i64, _) = [1, 2]; const x = 3"),
         ];
         assert_eq!(found, want.map(|(k, t)| (k, t.to_string())));
     }

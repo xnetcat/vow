@@ -4,13 +4,17 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,591 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,323 lines | miss a proof; the kernel and the second checker check each proof that it finds |
-| `crates/recheck`, the second checker | 3,221 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/kernel`, the type checker | 8,280 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,324 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
+| `crates/recheck`, the second checker | 3,226 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,322 lines | use after free, double free, a leak; there is no second check |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
+
+The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
+a comparison, only the second checker would find it.
 
 Also trusted:
 

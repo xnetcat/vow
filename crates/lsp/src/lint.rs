@@ -12,6 +12,7 @@
 //! declaration, in a copy, and in the end all of them in the text itself.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -155,8 +156,13 @@ impl Running {
     }
 }
 
-/// `text` with the changes, which do not overlap.
+/// `text` with the changes, which do not overlap, but for those inside of a part that another one replaces.
 pub fn apply(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    // What another change removes needs none of its own.
+    let within = |x: &Range<usize>, y: &Range<usize>| {
+        y.start <= x.start && x.end <= y.end && x != y && !(x.is_empty() && (x.start == y.start || x.end == y.end))
+    };
+    let edits: Edits = edits.iter().filter(|(x, _)| !edits.iter().any(|(y, _)| within(x, y))).cloned().collect();
     let mut sorted: Vec<_> = edits.iter().collect();
     sorted.sort_by_key(|(r, _)| (r.start, r.end));
     let (mut out, mut done) = (String::with_capacity(text.len()), 0);
@@ -249,7 +255,9 @@ impl<'s> Trials<'s> {
     fn copy(&self, unit: usize, edits: &Edits, number: usize) -> String {
         let unit = &self.units[unit];
         let within = |r: &std::ops::Range<usize>| r.start - unit.at.start..r.end - unit.at.start;
-        let edits: Edits = edits.iter().map(|(r, new)| (within(r), new.clone())).collect();
+        // What changes with it in other declarations is tried with all of the file.
+        let own = edits.iter().filter(|(r, _)| unit.at.start <= r.start && r.end <= unit.at.end);
+        let edits: Edits = own.map(|(r, new)| (within(r), new.clone())).collect();
         let names = Names::of(apply(&self.text[unit.at.clone()], &edits).into());
         let suffix = format!("{}{number}", self.suffix);
         let mut renamed: Edits = Vec::new();
@@ -624,8 +632,7 @@ impl Trials<'_> {
         let outside: Vec<&rules::File> =
             files.iter().enumerate().filter(|(i, f)| *i != own && f.imports(&files[own])).map(|(_, f)| f).collect();
         let checks = |t: &mut Self, e: &Edits| {
-            let others = before.iter().filter(|f| !inside(f, e)).flat_map(changes);
-            let all: Edits = e.iter().cloned().chain(others).collect();
+            let all: Edits = e.iter().cloned().chain(before.iter().flat_map(changes)).collect();
             Ok::<_, Stopped>(t.check(&all)? && t.others(&all, &outside)?)
         };
         let all: Edits = found.iter().flat_map(changes).collect();

@@ -151,6 +151,17 @@ fn is_law(d: Option<&Decl>, name: &str) -> bool {
     d.and_then(|d| crate::effects::function(d, name)).is_some_and(|f| matches!(&*f.ret, Term::Eq { .. }))
 }
 
+/// The number of elements of the table `name`.
+fn elements(checked: &Checked, name: &str) -> Option<i64> {
+    let f = crate::effects::function(checked.checker.env().decl(name)?, name)?;
+    let Term::App { arg, .. } = &*f.ret else { return None };
+    if let Term::Int { value, .. } = &**arg {
+        Some(*value)
+    } else {
+        None
+    }
+}
+
 /// What the result of the function `name` is about.
 fn subjects(d: &Decl, name: &str) -> Vec<Name> {
     let Some(f) = crate::effects::function(d, name) else { return Vec::new() };
@@ -264,8 +275,21 @@ fn doc(title: String, all: &[Known]) -> Doc {
             let entry = &modules[m].entries[e];
             let item = k.names.items.iter().position(|i| i.name.as_ref().is_some_and(|n| n.0 == entry.name));
             let signature = item.map(|i| {
-                let start = k.names.items[i].span.start;
-                pieces(&k.names, start..start + k.names.signature(i).trim_end().len(), &places, (m, e))
+                let whole = &k.names.items[i].span;
+                let short = whole.start..whole.start + k.names.signature(i).trim_end().len();
+                if entry.kind != Kind::Const {
+                    return pieces(&k.names, short, &places, (m, e));
+                }
+                // A value that fits on the line is the shortest description of a constant.
+                let text = k.names.text[whole.clone()].trim_end().trim_end_matches(';').trim_end();
+                if text.len() <= MAX_CONSTANT && !text.contains('\n') {
+                    return pieces(&k.names, whole.start..whole.start + text.len(), &places, (m, e));
+                }
+                let mut pieces = pieces(&k.names, short, &places, (m, e));
+                if let Some((last, n)) = pieces.last_mut().zip(elements(&k.checked, &entry.name)) {
+                    last.text = last.text.strip_suffix("_)").map_or_else(|| last.text.clone(), |t| format!("{t}{n})"));
+                }
+                pieces
             });
             if entry.law {
                 let decl = k.checked.checker.env().decl(&entry.name);
@@ -401,6 +425,8 @@ pub fn doc_command(argv: &[String]) -> Result<u8, Failure> {
 }
 
 /// What the directory has in it when it is one of ours.
+/// The bytes of a constant whose value is shown.
+const MAX_CONSTANT: usize = 100;
 const MARK: &str = "vow-doc.txt";
 
 /// Writes the pages. What an earlier run wrote is replaced; a directory with something else in it is left alone.

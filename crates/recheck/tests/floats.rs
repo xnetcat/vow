@@ -141,7 +141,17 @@ fn float(bits: u64) -> TermRef {
 fn reflexive(name: &str, a: u64, b: u64) -> Decl {
     let ret = mk(Term::Eq { ty: gl("f64"), lhs: float(a), rhs: float(b), span: Span::NONE });
     let body = mk(Term::Refl { ty: gl("f64"), val: float(a), span: Span::NONE });
-    Decl::Fn(FnDecl { kind: FnKind::Total, name: name.into(), params: vec![], ret, body, export: false, decreases: None, span: Span::NONE })
+    Decl::Fn(FnDecl {
+        kind: FnKind::Total,
+        name: name.into(),
+        params: vec![],
+        ret,
+        body,
+        export: false,
+        constant: false,
+        decreases: None,
+        span: Span::NONE,
+    })
 }
 
 /// Terms the parser does not make: a literal may have any bits. The NaNs are one value,
@@ -181,6 +191,7 @@ fn a_literal_needs_the_builtin_type() {
         ret: gl("f64"),
         body: float(0),
         export: false,
+        constant: false,
         decreases: None,
         span: Span::NONE,
     });

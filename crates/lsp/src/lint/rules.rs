@@ -12,7 +12,7 @@ use vow_syntax::Tok;
 use super::{whole_lines, Candidate, Finding, Fix, Next, Verdict};
 use crate::edits::Edits;
 use crate::engine::Analysis;
-use crate::names::{Names, Role, SiteKind, UseKind};
+use crate::names::{Names, Role, SiteKind, Use, UseKind};
 use crate::outline::{self, range, Kind};
 
 /// A file that is looked at, and what the checkers know of it.
@@ -118,6 +118,12 @@ impl Rules<'_> {
         !self.file.is_program() && self.file.package().is_none_or(|p| of_package(name, &p))
     }
 
+    /// Whether `path` is a constant, or a field of one.
+    fn constant(&self, path: &str) -> bool {
+        let all = || self.file.analysis.stages.iter().flat_map(|s| &s.report.decls).filter_map(|c| c.elab.as_deref()).flat_map(Decl::fns);
+        prefixes(path).any(|p| all().any(|f| f.constant && *f.name == *p))
+    }
+
     fn part(&self, at: &Range<usize>) -> &str {
         self.text.get(at.clone()).unwrap_or_default()
     }
@@ -175,6 +181,12 @@ impl Rules<'_> {
     fn constant_conditions(&mut self) {
         let ghostly = self.proofs();
         for i in &self.names.ifs {
+            // A constant is there to be changed, and says itself what it is.
+            let constant =
+                |u: &Use| u.kind == UseKind::Path { variable: None } && i.condition.contains(&u.at().start) && self.constant(&u.path);
+            if self.names.uses.iter().any(constant) {
+                continue;
+            }
             // In a proof a case can be there for the reader, and nothing of it runs.
             if ghostly.iter().any(|g| g.start <= i.whole.start && i.whole.end <= g.end) {
                 continue;
@@ -201,7 +213,9 @@ impl Rules<'_> {
                 };
                 vec![(i.whole.clone(), if bare { inner.trim().to_string() } else { text.to_string() })]
             };
-            let left = match (&i.other, step) {
+            // `else { }` is as good as none.
+            let empty = |r: &Range<usize>| self.part(r).trim_matches(['{', '}']).trim().is_empty();
+            let left = match (i.other.as_ref().filter(|o| !empty(o)), step) {
                 (Some(o), _) => keep(o),
                 (None, Some(s)) if !s.last => vec![self.gone(&s.whole)],
                 (None, _) => vec![(i.whole.clone(), "{}".into())],
@@ -352,7 +366,12 @@ impl Rules<'_> {
                 }
                 Role::Parameter => {
                     let at = b.at.clone();
-                    let edits: Edits = vec![(at.start..at.start, "_".into())];
+                    // Also where a call names it.
+                    let of = self.names.item_at(at.start).and_then(|i| self.names.items[i].name.as_ref());
+                    let named =
+                        |u: &&Use| u.path == b.name && matches!(&u.kind, UseKind::Argument { of: f } if of.is_some_and(|n| n.0 == *f));
+                    let calls = self.names.uses.iter().filter(named).map(|u| u.at().start);
+                    let edits: Edits = std::iter::once(at.start).chain(calls).map(|at| (at..at, "_".into())).collect();
                     self.add("unused-variable", at, move |_| {
                         let fixes = vec![Fix { title: "Begin its name with `_`".into(), edits: edits.clone() }];
                         Next::Found(Verdict { message: message.clone(), help: None, fixes, certain: false })
@@ -442,12 +461,13 @@ impl Rules<'_> {
             }
             let root = original.split('.').next().unwrap_or_default();
             let meant = |at: usize| self.names.variables_at(at).into_iter().find(|b| b.name == root).map(|b| b.at.start);
-            let Some(first) = meant(l.value.start) else { continue };
+            // Without one it is a constant, or the checkers find that it is no value.
+            let first = meant(l.value.start);
             let frees: Vec<_> = self.frees(binder).into_iter().map(|s| s.whole.clone()).collect();
             let of = UseKind::Path { variable: Some(binder) };
             let uses: Vec<_> = self.names.uses.iter().filter(|u| u.kind == of).map(|u| u.parts[0].clone()).collect();
             let rest: Vec<_> = uses.into_iter().filter(|u| !frees.iter().any(|f| f.contains(&u.start))).collect();
-            if frees.is_empty() || rest.iter().any(|u| meant(u.start) != Some(first)) {
+            if frees.is_empty() || rest.iter().any(|u| meant(u.start) != first) {
                 continue;
             }
             let mut edits: Edits = vec![self.gone(&l.whole)];
@@ -835,7 +855,8 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
         let public = package.as_ref().is_some_and(|p| of_package(name, p));
         let first = names.tokens.get(item.tokens.start).map(|t| &t.tok);
         let starts = name == "main" || name.starts_with("test.") || item.kind == Kind::Bench || first == Some(&Tok::Export);
-        let kept = !matches!(item.kind, Kind::Fn | Kind::Proc | Kind::Type) || item.group.is_some() || first == Some(&Tok::Extern);
+        let kept =
+            !matches!(item.kind, Kind::Fn | Kind::Proc | Kind::Type | Kind::Const) || item.group.is_some() || first == Some(&Tok::Extern);
         if public || starts || kept || name.is_empty() || facts.contains(&item.span.start) || elsewhere.contains(name) {
             todo.push(i);
         }

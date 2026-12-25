@@ -43,7 +43,8 @@ fn cases(all: &[(&str, &str, &[&str], &str)]) {
             s.spawn(move || {
                 for (n, (rule, text, places, fixed)) in all.iter().enumerate().skip(part).step_by(3) {
                     let (found, now) = linted(&format!("lint-{rule}-{n}"), text, rule);
-                    let places: Vec<String> = places.iter().map(|p| format!("{p} {rule}")).collect();
+                    let rules: Vec<&str> = rule.split(',').collect();
+                    let places: Vec<String> = places.iter().enumerate().map(|(i, p)| format!("{p} {}", rules[i % rules.len()])).collect();
                     assert_eq!(found, places, "{rule}, case {n}:\n{text}");
                     assert_eq!(now, *fixed, "{rule}, case {n}");
                 }
@@ -172,6 +173,47 @@ fn short_forms_have_the_same_rules() {
         let (found, now) = linted(&format!("lint-short-{}", text.len()), text, "unused-variable,allocates-in-loop");
         assert!(found.is_empty() && now == *text, "{found:?}\n{now}");
     }
+}
+
+/// Constants, tables and arguments with a name.
+#[test]
+fn constants_and_named_arguments() {
+    let two = "const LIMIT: i64 = 4;\n\nconst app.name: Str = \"vow\";\n\n";
+    cases(&[
+        (
+            "unused-declaration",
+            &format!("import \"std/vec.vow\";\n\n{two}// Nobody.\nconst PRIMES: vec.Table(i64, _) = [2, 3];\n\nproc main() {{ print(LIMIT + Str.len(app.name)); }}\n"),
+            &["8:7"],
+            &format!("import \"std/vec.vow\";\n\n{two}proc main() {{ print(LIMIT + Str.len(app.name)); }}\n"),
+        ),
+        (
+            "needless-copy",
+            &format!("{two}proc main() {{\n  let s = Str.clone(app.name);\n  print(s);\n  Str.drop(s);\n  print(LIMIT);\n}}\n"),
+            &["6:11"],
+            &format!("{two}proc main() {{\n  print(app.name);\n  print(LIMIT);\n}}\n"),
+        ),
+        ("no-effect", &format!("{two}proc main() {{\n  LIMIT;\n  print(app.name);\n}}\n"), &["6:3"], &format!("{two}proc main() {{\n  print(app.name);\n}}\n")),
+        // The name goes with its parameter, also in the function itself, and a named argument uses nothing of that name.
+        (
+            "unused-variable",
+            "fn f(n: i64, by: i64) -> i64 decreases n { if n <= 0 { 0 } else { f(n - 1, by = 2) } }\n\nproc main() {\n  let by = 3;\n  print(f(2, by = 5));\n}\n",
+            &["1:14", "4:7"],
+            "fn f(n: i64, _by: i64) -> i64 decreases n { if n <= 0 { 0 } else { f(n - 1, _by = 2) } }\n\nproc main() {\n  print(f(2, _by = 5));\n}\n",
+        ),
+        // The call is in a declaration that goes.
+        (
+            "unused-variable,unused-declaration",
+            "fn f(n: i64) -> i64 { 1 }\n\nfn old() -> i64 { f(n = 2) }\n\nproc main() { print(f(n = 1)); }\n",
+            &["1:6", "3:4"],
+            "fn f(_n: i64) -> i64 { 1 }\n\nproc main() { print(f(_n = 1)); }\n",
+        ),
+        ("constant-condition", "proc main() {\n  if 2 < 1 { print(5) } else { };\n  print(6);\n}\n", &["2:6"], "proc main() {\n  print(6);\n}\n"),
+    ]);
+    // A setting says itself what it is, and a variable of its name is another matter.
+    let loud = "const LOUD: Bool = false;\n\nproc main() { if LOUD { print(1) } else { print(2) } }\n";
+    assert_eq!(linted("lint-setting", loud, "constant-condition"), (Vec::new(), loud.to_string()));
+    let hidden = "const LOUD: Bool = false;\n\nproc main() {\n  let LOUD = 1 < 2;\n  if LOUD { print(1) } else { print(2) }\n}\n";
+    assert_eq!(linted("lint-hidden", hidden, "constant-condition").0, ["5:6 constant-condition"]);
 }
 
 /// What is found in a declaration goes with it: a fix there would land in the next one.

@@ -75,6 +75,31 @@ fn package(tag: &str) -> TempDir {
     dir
 }
 
+/// Constants have their own line in the table of a page and show their value, or how many elements a long table has.
+#[test]
+fn constants_and_short_forms() {
+    let dir = TempDir::new("doc-forms");
+    let long: String = (0..40).map(|i| format!("{i}, ")).collect();
+    let text = format!(
+        "import \"std/vec.vow\";\n\n// The months.\n//\n// ```vow\n// next(12) == 1 && FIRST[1] in 2..=2\n// ```\ntype Month = i64 where 1 <= self && self <= 12;\n\n\
+         const LAST: Month = 12;\n\nconst FIRST: vec.Table(i64, _) = [1, 2, 3];\n\nconst MANY: vec.Table(i64, _) = [\n  {long}\n];\n\n\
+         fn next(m: Month) -> Month {{ if m == LAST {{ 1 }} else {{ m + 1 }} }}\n"
+    );
+    write(&dir, "a.vow", &text);
+    let out = vow_in(&dir, &["doc", "a.vow"]);
+    assert_eq!((out.status, out.stderr.as_str()), (Some(0), ""), "{}", out.stdout);
+    let page = read(&dir, "doc/a.html");
+    for part in [
+        "<dt>Constants</dt>\n<dd><a href=\"#LAST\">LAST</a> <a href=\"#FIRST\">FIRST</a> <a href=\"#MANY\">MANY</a></dd>",
+        "<code>type Month = i64 where 1 &lt;= self &amp;&amp; self &lt;= 12</code>",
+        "<code>const LAST: <a href=\"a.html#Month\">Month</a> = 12</code>",
+        "<code>const FIRST: vec.Table(i64, _) = [1, 2, 3]</code>",
+        "<code>const MANY: vec.Table(i64, 40)</code>",
+    ] {
+        assert!(page.contains(part), "{part:?} is not in {page}");
+    }
+}
+
 #[test]
 fn a_package_has_pages() {
     let dir = package("doc-pages");

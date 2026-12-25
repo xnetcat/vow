@@ -77,6 +77,13 @@ fn variables_have_the_scopes_of_the_compiler() {
                 }
             }
             for u in &names.uses {
+                if let UseKind::Argument { of } = &u.kind {
+                    let own = names.declared_index(of).and_then(|s| names.parameter(s, &u.path));
+                    if let Some(p) = own.filter(|p| !matches!(names.binders[*p].role, Role::Field(_))) {
+                        edits.push((u.at().start, u.at().end, format!("zz{p}")));
+                    }
+                    continue;
+                }
                 let UseKind::Path { variable: Some(v) } = u.kind else { continue };
                 if u.path.contains('.') && globals.kind(&u.path).is_some() {
                     continue;

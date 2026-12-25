@@ -302,11 +302,11 @@ main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` 
 | Rule | It finds | `--fix` |
 |---|---|---|
 | `unused-import` | an import that nothing in the file needs | removes it |
-| `unused-variable` | a variable or a parameter that nothing uses | removes the `let`, or writes `_`; a parameter gets a `_` in front |
+| `unused-variable` | a variable or a parameter that nothing uses | removes the `let`, or writes `_`; a parameter gets a `_` in front, also where a call names it |
 | `unused-declaration` | a declaration that nothing leads to from `main`, tests, benches, exports and what the package has for others | removes it |
 | `ignored-failure` | `e;` where `e` can be a failure, as `?` knows them | |
 | `no-effect` | `e;` that calls no proc and uses nothing up | removes it |
-| `constant-condition` | the condition of an `if` that is always true, or never | leaves the branch that runs |
+| `constant-condition` | the condition of an `if` that is always true, or never; not one that names a constant | leaves the branch that runs |
 | `unneeded-fact` | a `ghost let` without which everything checks | removes it |
 | `needless-copy` | `let c = T.clone(x)` that is only looked at and freed, while `x` is there | uses `x` |
 | `allocates-in-loop` | a value that each round of a loop makes and frees, always the same | makes it once, before the loop |

@@ -119,6 +119,13 @@
         { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" },
         { "name": "keyword.control.where.vow", "match": "(?<!let\\s)(?<=[\\w)\\]\"]\\s)where(?=\\s)|^\\s*where(?=\\s)" },
         {
+          "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\\s*:)",
+          "captures": {
+            "1": { "name": "storage.type.const.vow" },
+            "2": { "name": "variable.other.constant.vow" }
+          }
+        },
+        {
           "match": "\\b(service)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
           "captures": {
             "1": { "name": "storage.type.service.vow" },

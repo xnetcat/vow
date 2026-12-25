@@ -2,6 +2,8 @@
 //! shorter and `vow expand` in full (docs/LANGUAGE.md 3.7). The parser says where a short form
 //! is or could be, and the kernel what each thing is that it leaves out.
 
+use std::rc::Rc;
+
 use crate::Span;
 
 /// What the kernel finds for a place that leaves something out.
@@ -28,6 +30,18 @@ pub enum Slot {
     Compares(bool),
     /// What stands between the two there: a comma, or for numbers the operator.
     Between(bool),
+    /// The call that counts the elements of the value at the place, up to it.
+    Length,
+    /// Whether the element that a `for x in v` gives the name at the place is copied: `true`, or `false` when the name
+    /// is another one for the place in `v`.
+    Copied,
+    /// What makes a value of a refinement type of the value at the place: up to it. [`Slot::Refined`] is what follows it.
+    Refines,
+    Refined,
+    /// The call that a `with` at the place stands for, as [`Taken`] reads it.
+    With,
+    /// How the last arm of a match, whose name for the value is at the place, gets that name, as [`Taken`] reads it.
+    Rest,
 }
 
 /// `text` is what stands for `slot` at `at`.
@@ -48,6 +62,70 @@ pub enum Piece {
     /// These bytes of the source, with the changes in them.
     Source(Span),
     Found(Span, Slot),
+    /// These pieces, if what the kernel found there starts with this word.
+    When(Span, Slot, &'static str, Vec<Piece>),
+    /// These, if it starts with another one.
+    Unless(Span, Slot, &'static str, Vec<Piece>),
+    New(Rc<New>),
+    /// In a new value of a `with` this field of the old one.
+    Field(Rc<New>, String),
+    Other(Rc<Other>),
+}
+
+/// `value with { .. }` at `at`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct New {
+    pub at: Span,
+    pub value: Span,
+    /// A name for the value, for when it needs one, and whether it does in any case.
+    pub name: String,
+    pub always: bool,
+    /// The new values, as they are written.
+    pub new: Vec<Span>,
+}
+
+/// The arm `name => body` at `at`, which stands for the rest of the constructors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Other {
+    pub at: Span,
+    pub name: String,
+    pub body: Span,
+}
+
+/// How a form takes a value apart that is put together again: what the kernel says for [`Slot::With`] and
+/// [`Slot::Rest`], one thing in each line.
+pub struct Taken<'t> {
+    /// `place`: it does not, because the value may be copied and is a variable; `value`: the same for one that is no variable;
+    /// `parts`: with a match, because the value has an owner.
+    pub how: &'t str,
+    /// Of each constructor its name in a pattern, the start of its call, and its fields. After the name of a field of a
+    /// `with` there is a space and the number of its new value, or `auto` for a proof that has to be found again.
+    pub ctors: Vec<(&'t str, &'t str, Vec<&'t str>)>,
+}
+
+impl Taken<'_> {
+    pub fn read(text: &str) -> Option<Taken<'_>> {
+        let mut lines = text.lines();
+        let how = lines.next()?;
+        let ctors = lines.map(|l| {
+            let mut parts = l.split('\t');
+            Some((parts.next()?, parts.next()?, parts.collect()))
+        });
+        Some(Taken { how, ctors: ctors.collect::<Option<_>>()? })
+    }
+}
+
+/// A name for the field `f` in a pattern around `inside`, places in `src`: `f`, or with a number when that is a variable there.
+fn binder(src: &str, f: &str, inside: &[Span]) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let used = |n: &str| {
+        inside
+            .iter()
+            .filter_map(|s| src.get(s.start as usize..s.end as usize))
+            .any(|t| t.match_indices(n).any(|(at, _)| !t[at + n.len()..].starts_with(word) && !t[..at].ends_with(|c| word(c) || c == '.')))
+    };
+    let numbered = (1..).map(|i| format!("{f}{i}"));
+    std::iter::once(f.to_string()).chain(numbered).find(|n| !used(n)).unwrap_or_default()
 }
 
 impl From<&str> for Piece {
@@ -71,6 +149,8 @@ pub struct Edit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Change {
     pub edits: Vec<Edit>,
+    /// Of a short form that is written in full: whether it may stay when its long form is not the same program there.
+    pub may_stay: bool,
 }
 
 impl Change {
@@ -118,6 +198,99 @@ pub fn apply(src: &str, within: Span, changes: &[&Change], found: &dyn Fn(Span, 
     render(src, within, &edits, found)
 }
 
+/// Writes `pieces` to `out`. `source` gives the text of a part of the source `src` with its changes.
+fn write(
+    out: &mut String,
+    src: &str,
+    pieces: &[Piece],
+    source: &mut dyn FnMut(Span) -> Option<String>,
+    found: &dyn Fn(Span, Slot) -> Option<String>,
+) -> Option<()> {
+    for p in pieces {
+        match p {
+            Piece::Text(t) => out.push_str(t),
+            Piece::Source(s) => out.push_str(&source(*s)?),
+            Piece::Found(at, slot) => out.push_str(&found(*at, *slot)?),
+            Piece::New(new) => new.write(out, src, source, &Taken::read(&found(new.at, Slot::With)?)?)?,
+            Piece::Field(new, field) => {
+                let text = found(new.at, Slot::With)?;
+                match new.old(src, Taken::read(&text)?.how) {
+                    Some(old) => out.push_str(&format!("{old}.{field}")),
+                    None => out.push_str(&binder(src, field, &new.new)),
+                }
+            }
+            Piece::Other(other) => other.write(out, src, source, &Taken::read(&found(other.at, Slot::Rest)?)?)?,
+            Piece::When(at, slot, word, then) | Piece::Unless(at, slot, word, then) => {
+                if (found(*at, *slot)?.lines().next() == Some(word)) == matches!(p, Piece::When(..)) {
+                    write(out, src, then, source, found)?;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+impl New {
+    /// What the old value is called in the call, and `None` where a match gives its fields names.
+    fn old(&self, src: &str, how: &str) -> Option<String> {
+        match how {
+            "parts" => None,
+            "place" if !self.always => src.get(self.value.start as usize..self.value.end as usize).map(String::from),
+            _ => Some(self.name.clone()),
+        }
+    }
+
+    fn write(&self, out: &mut String, src: &str, source: &mut dyn FnMut(Span) -> Option<String>, taken: &Taken) -> Option<()> {
+        let [(ctor, call, fields)] = taken.ctors.as_slice() else { return None };
+        let old = self.old(src, taken.how);
+        let first = self.always || taken.how == "value";
+        if first {
+            out.push_str(&format!("{{ let {} = {}; ", self.name, source(self.value)?));
+        }
+        if old.is_none() {
+            let of = if first { self.name.clone() } else { source(self.value)? };
+            let names: Vec<String> = fields.iter().map(|f| binder(src, f.split(' ').next().unwrap_or(f), &self.new)).collect();
+            out.push_str(&format!("match {of} {{ {ctor}({}) => ", names.join(", ")));
+        }
+        out.push_str(call);
+        for (i, f) in fields.iter().enumerate() {
+            let value = match (f.split_once(' '), &old) {
+                (Some((_, "auto")), _) => "auto".to_string(),
+                (Some((_, new)), _) => source(*self.new.get(new.parse::<usize>().ok()?)?)?,
+                (None, Some(old)) => format!("{old}.{f}"),
+                (None, None) => binder(src, f, &self.new),
+            };
+            out.push_str(&format!("{}{value}", if i == 0 { "" } else { ", " }));
+        }
+        out.push(')');
+        out.push_str(if old.is_none() { " }" } else { "" });
+        out.push_str(if first { " }" } else { "" });
+        Some(())
+    }
+}
+
+impl Other {
+    fn write(&self, out: &mut String, src: &str, source: &mut dyn FnMut(Span) -> Option<String>, taken: &Taken) -> Option<()> {
+        if taken.how != "parts" {
+            out.push_str(&format!("_ => {}", source(self.body)?));
+            return Some(());
+        }
+        for (i, (ctor, call, fields)) in taken.ctors.iter().enumerate() {
+            let names: Vec<String> = fields.iter().map(|f| binder(src, f, &[self.body])).collect();
+            let list = names.join(", ");
+            // A constructor without fields and parameters is no call.
+            let (pattern, value) = match (list.is_empty(), call.strip_suffix('(')) {
+                (true, Some(global)) => (ctor.to_string(), global.to_string()),
+                (true, None) => (ctor.to_string(), format!("{})", call.trim_end_matches(", "))),
+                _ => (format!("{ctor}({list})"), format!("{call}{list})")),
+            };
+            let comma = if i == 0 { "" } else { ", " };
+            out.push_str(&format!("{comma}{pattern} => {{ let {} = {value}; {} }}", self.name, source(self.body)?));
+        }
+        Some(())
+    }
+}
+
 fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut at = within.start;
@@ -142,26 +315,18 @@ fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -
             return None;
         }
         out.push_str(src.get(at as usize..start as usize)?);
-        for p in &e.by {
-            match p {
-                Piece::Text(t) => out.push_str(t),
-                Piece::Source(s) => {
-                    // All of it lies in what this edit takes away or outside of every edit, so
-                    // this ends.
-                    let own: Vec<&Edit> = edits
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, o)| {
-                            *j != i && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from)
-                        })
-                        .map(|(_, o)| *o)
-                        .collect();
-                    out.push_str(&render(src, *s, &own, found)?);
-                    moved = Some(*s);
-                }
-                Piece::Found(at, slot) => out.push_str(&found(*at, *slot)?),
-            }
-        }
+        let mut source = |s: Span| {
+            // All of it lies in what this edit takes away or outside of every edit, so this ends.
+            let own: Vec<&Edit> = edits
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| *j != i && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from))
+                .map(|(_, o)| *o)
+                .collect();
+            moved = Some(s);
+            render(src, s, &own, found)
+        };
+        write(&mut out, src, &e.by, &mut source, found)?;
         at = end;
     }
     out.push_str(src.get(at as usize..within.end as usize)?);
@@ -204,6 +369,25 @@ mod tests {
         let mut around = Change::default();
         around.after(7, 0, vec!["]".into()]).before(0, 0, vec!["[".into()]);
         assert_eq!(run(src, &[&both, &around]).as_deref(), Some("[(a[i][j])]"));
+    }
+
+    #[test]
+    fn a_new_value_is_what_the_kernel_says() {
+        let src = "l with { n = f(items, l.n) }";
+        let (value, new) = (span(src, "l"), span(src, "f(items, l.n)"));
+        let of = Rc::new(New { at: whole(src), value, name: "old".into(), always: false, new: vec![new] });
+        let mut change = Change::default();
+        change.replace(0, src.len() as u32, 0, vec![Piece::New(of.clone())]);
+        change.replace(new.end - 4, new.end - 1, 0, vec![Piece::Field(of.clone(), "n".into())]);
+        let found = |said: &'static str| apply(src, whole(src), &[&change], &|_, _| Some(said.to_string()));
+        // The field `items` of the pattern would hide the variable that the new value uses.
+        let parts = found("parts\nl\tL.l(\titems\tn 0\t_ auto").expect("a text");
+        assert_eq!(parts, "match l { l(items1, n, _) => L.l(items1, f(items, n), auto) }");
+        assert_eq!(found("place\nl\tL.l(\titems\tn 0").as_deref(), Some("L.l(l.items, f(items, l.n))"));
+        assert_eq!(found("value\nl\tL.l(\titems\tn 0").as_deref(), Some("{ let old = l; L.l(old.items, f(items, old.n)) }"));
+        // What it does not say is no text, and neither is a new value that is not there.
+        assert_eq!(found("place"), None);
+        assert_eq!(found("place\nl\tL.l(\tn 7"), None);
     }
 
     #[test]
