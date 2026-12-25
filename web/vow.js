@@ -86,7 +86,7 @@
  * Programs that never end. A module of a page, one with threads and one built with `--stoppable` asks now and then whether
  * to go on, while it computes:
  *   patience: ms          an option: how long one call may compute before the program is ended with an error whose name is "VowPatience".
- *                         For ever when it is not given; `mount` gives 10000. What the program calls of the host counts for at most 10
+ *                         For ever when it is not given; `mount` gives 10000. With another module it is an error to give one. What the program calls of the host counts for at most 10
  *                         milliseconds each time, so that it may wait for the user.
  *                         With threads also: how long `app.main()` and each `app.call()` may compute in their workers without waiting for
  *                         another thread, the clock or the outside world. Threads that the program itself starts have no limit.
@@ -755,7 +755,7 @@ const threads = async () => ({
 });
 
 export async function loadVow(source, options = {}) {
-  const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended, patience } = options;
+  const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended, usually } = options;
   let bytes = await source;
   if (typeof Response !== "undefined" && bytes instanceof Response) {
     if (!bytes.ok) fail(`could not fetch the module: HTTP ${bytes.status}`);
@@ -765,7 +765,7 @@ export async function loadVow(source, options = {}) {
   const [shares] = WebAssembly.Module.customSections(module, "vow.threads");
 
   // Link check: the module's imports and the declared ones must be the same set.
-  const wanted = new Map();
+  const wanted = new Map(), asked = new Set(); // of the program, and of vow
   const secret = [];
   for (const imp of WebAssembly.Module.imports(module)) {
     const key = `${imp.module}.${imp.name}`;
@@ -777,9 +777,15 @@ export async function loadVow(source, options = {}) {
     if (imp.kind !== "function") fail(`import ${key} is a ${imp.kind}, not a function`);
     if (imp.module === "vow") {
       if (!BUILTIN.has(imp.name)) fail(`the module imports vow.${imp.name}, which this loader does not provide`);
+      asked.add(imp.name);
     } else wanted.set(JSON.stringify([imp.module, imp.name]), { module: imp.module, name: imp.name });
   }
   const linked = link(wanted, imports);
+  // `usually` is the limit of `mount` when nobody gave one: a module that cannot be ended runs without it.
+  const stoppable = asked.has("tick"), patience = options.patience ?? (stoppable ? usually : undefined);
+  if (!stoppable && patience !== undefined && patience !== Infinity) {
+    fail("`patience` is a limit that this module cannot keep, because it was built without `--stoppable`: build it with `vow build --stoppable`, or leave `patience` out");
+  }
 
   // What ended the program, if anything did; and with threads, those who run it.
   const state = { over: null, end: (error) => { state.over ??= { error }; return error; }, run: async (name, raw) => {

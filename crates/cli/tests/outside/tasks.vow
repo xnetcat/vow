@@ -54,10 +54,23 @@ fn t.port(a: net.Named) -> i64 {
   }
 }
 
+// A connection to a listener that has room for it. It tries again after an error, but not for ever: then it says so, and what it gives
+// is the standard input, which is no connection.
 proc t.dial(port: i64) -> io.Handle {
-  match net.connect(net.local(port), 0) {
-    ok(h) => h,
-    error(code) => t.dial(port),
+  loop (left: i64 = 100) -> io.Handle {
+    match net.connect(net.local(port), 0) {
+      ok(h) => break(h),
+      error(code) => if 0 < left {
+        time.sleep(10000000);
+        continue(left - 1)
+      } else {
+        io.eprint_line(std.push_i64("t.dial gives up after 100 tries: error ", code));
+        match io.stdin() {
+          ok(h) => break(h),
+          error(code) => continue(1),
+        }
+      },
+    }
   }
 }
 
@@ -254,7 +267,8 @@ proc t.flood() -> i64 {
   let port = t.port(net.listener_address(l));
   loop (k: i64 = 0) -> Unit {
     if k < 2000 {
-      io.close(t.dial(port));
+      // One for which there is no room may be refused before it is open, or afterwards.
+      t.opened(net.connect(net.local(port), 0));
       continue(k + 1)
     } else {
       break(Unit.unit)

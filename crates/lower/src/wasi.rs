@@ -383,22 +383,25 @@ impl Wasi<'_> {
         })
     }
 
-    /// Calls `fd_read` or `fd_write` for one range of bytes, in the function `me` that does it again when it had to wait.
-    fn transfer(&mut self, b: &mut Steps, name: &str, me: FuncId) -> Expr {
+    /// `wasi.fd_read(handle, at, n)` or `wasi.fd_write`: calls that function of the host for one range of bytes, and again for as long as it
+    /// would have to wait. That call has to be the last thing here, so that it is a loop: a host may return from a wait at once, any number of times.
+    fn transfer(&mut self, name: &str) -> FuncId {
         const AGAIN: i64 = 6;
-        let file = self.file(b.p(0));
-        let (range, done) = (self.room.out(0), self.room.out(1));
-        b.run(store32(range.clone(), b.p(1)));
-        b.run(store32(add(range.clone(), int(4)), b.p(2)));
-        let e = self.host(name, vec![file, range, int(1), done.clone()]);
-        let e = b.set(e);
-        let again = b.branch(|b| {
-            let file = self.file(b.p(0));
-            let waited = b.set(call(self.wait(), vec![file, int(if name == "fd_read" { 1 } else { 2 })]));
-            ne0(waited.clone(), waited, call(me, (0..3).map(|i| b.p(i)).collect()), Ty::I64)
-        });
-        let r = self.then(e.clone(), load32(done));
-        word(is(&e, AGAIN), again, r)
+        self.func(&format!("wasi.{name}"), 3, Ty::I64, |w, b, me| {
+            let file = w.file(b.p(0));
+            let (range, done) = (w.room.out(0), w.room.out(1));
+            b.run(store32(range.clone(), b.p(1)));
+            b.run(store32(add(range.clone(), int(4)), b.p(2)));
+            let e = w.host(name, vec![file, range, int(1), done.clone()]);
+            let e = b.set(e);
+            let again = b.branch(|b| {
+                let file = w.file(b.p(0));
+                let waited = b.set(call(w.wait(), vec![file, int(if name == "fd_read" { 1 } else { 2 })]));
+                ne0(waited.clone(), waited, call(me, (0..3).map(|i| b.p(i)).collect()), Ty::I64)
+            });
+            let r = w.then(e.clone(), load32(done));
+            word(is(&e, AGAIN), again, r)
+        })
     }
 
     /// The result `r` of reading or writing. A file that was not opened for that is a bad handle, as on Linux; hosts say that it is not
@@ -409,12 +412,12 @@ impl Wasi<'_> {
     }
 
     fn read(&mut self) -> FuncId {
-        self.func("wasi.read", 3, Ty::I64, |w, b, me| {
+        self.func("wasi.read", 3, Ty::I64, |w, b, _| {
+            let transfer = call(w.transfer("fd_read"), (0..3).map(|i| b.p(i)).collect());
             let h = b.p(0);
             let is_text = both(le(int(BLOCKS), h.clone()), lt(load(add(h.clone(), int(FILE - BLOCKS))), int(0)));
             if !w.opens {
-                let r = w.transfer(b, "fd_read", me);
-                return w.by_mode(b, r);
+                return w.by_mode(b, transfer);
             }
             let from_text = b.branch(|b| {
                 let next = add(h, int(NEXT - BLOCKS));
@@ -427,8 +430,7 @@ impl Wasi<'_> {
                 n
             });
             let from_file = b.branch(|b| {
-                let r = w.transfer(b, "fd_read", me);
-                let r = b.set(r);
+                let r = b.set(transfer);
                 // What a host says of a directory differs: that it is no file, or that it may not be read.
                 let odd = either(is(&r, -BAD_HANDLE), either(is(&r, -DENIED), is(&r, -NOT_ALLOWED)));
                 let file = w.file(b.p(0));
@@ -444,9 +446,9 @@ impl Wasi<'_> {
     }
 
     fn write(&mut self) -> FuncId {
-        self.func("wasi.write", 3, Ty::I64, |w, b, me| {
-            let r = w.transfer(b, "fd_write", me);
-            w.by_mode(b, r)
+        self.func("wasi.write", 3, Ty::I64, |w, b, _| {
+            let transfer = call(w.transfer("fd_write"), (0..3).map(|i| b.p(i)).collect());
+            w.by_mode(b, transfer)
         })
     }
 

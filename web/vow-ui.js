@@ -566,7 +566,7 @@ function kitOf(root, host) {
 
 // ----- A page -----
 
-export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors, patience = 10000 } = {}) {
+export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors, patience } = {}) {
   const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let page = null; // the handle of the program's state
   let applying = false, frame = 0, stopped = false;
@@ -985,6 +985,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   const app = await loadVow(module, {
     processors,
     patience,
+    usually: 10000,
     ended: (error) => attempt(() => { throw error; }), // by one of its threads
     imports: {
       ...imports,

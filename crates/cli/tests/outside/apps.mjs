@@ -25,6 +25,16 @@ async function stopped(from, name, args) {
 }
 
 const cases = {
+  // The same where a connection hears that it is open only after a while. One that was refused by then hears that first.
+  "flood-late"() {
+    const { on } = net.Socket.prototype;
+    net.Socket.prototype.on = function (name, hear) {
+      // Node itself listens with `once`, and begins to read then.
+      if (name !== "connect" || hear.listener) return on.call(this, name, hear);
+      return on.call(this, name, () => setTimeout(() => { if (!this.destroyed) hear(); }, 2));
+    };
+    return cases.flood();
+  },
   // How many files and sockets the process has open at most.
   async flood() {
     let most = 0;

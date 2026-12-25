@@ -757,7 +757,7 @@ fn a_module_comes_with_its_types() {
          export fn unnamed(_: i64, _: i64) -> i64 { 7 }\n\
          export proc nothing() { }\n",
     );
-    let out = vow(&["build", s(&dir.path("kinds.vow")), "--target", "wasm", "--loader"]);
+    let out = vow(&["build", s(&dir.path("kinds.vow")), "--target", "wasm", "--loader", "--stoppable"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let types = std::fs::read_to_string(dir.path("kinds.d.ts")).expect("types");
     let interface = types.split_once("export interface").expect("an interface").1;
@@ -939,6 +939,32 @@ export proc fine(n: i64) -> i64 { nothing(inner(n)) }
 DOUBLING
 proc main() {}
 "#;
+
+/// A limit that a module cannot keep is an error, and not something that does nothing.
+#[test]
+fn a_limit_needs_a_module_that_can_be_ended() {
+    let dir = work_dir("limit");
+    let source = dir.join("limit.vow");
+    std::fs::write(&source, "export fn next(n: i64) -> i64 { n + 1 }\n").unwrap();
+    let build = |name: &str, options: &[&str]| {
+        let out = dir.join(name);
+        let res = vow(&[&["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()], options].concat());
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        out
+    };
+    let (plain, stoppable) = (build("plain.wasm", &[]), build("stoppable.wasm", &["--stoppable"]));
+    node(
+        &dir,
+        "limit",
+        &format!(
+            r#"const [plain, stoppable] = [readFileSync({plain:?}), readFileSync({stoppable:?})];
+            await assert.rejects(loadVow(plain, {{ patience: 200 }}), /built without `--stoppable`.*`vow build --stoppable`/);
+            await assert.rejects(loadVow(await WebAssembly.compile(plain), {{ patience: 0 }}), /--stoppable/);
+            for (const options of [{{}}, {{ patience: undefined }}, {{ patience: Infinity }}, {{ usually: 200 }}]) assert.equal((await loadVow(plain, options)).exports.next(1), 2);
+            assert.equal((await loadVow(stoppable, {{ patience: 200 }})).exports.next(1), 2);"#
+        ),
+    );
+}
 
 #[test]
 fn a_program_that_never_ends_is_stopped() {

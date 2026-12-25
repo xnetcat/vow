@@ -105,6 +105,81 @@ fn a_clock_that_fails() {
     assert_eq!(run(p.command(Target::Wasi).env("WASI_FAKE", "{\"clock\": 28}").current_dir(&dir.0), b"").status, Some(22));
 }
 
+/// Hosts may refuse to wait for a stream, and may return from a wait at once. A program looks again as often as it has to, and its stack does not
+/// grow with that: what is read and written is whole after 50,000 looks, and a pause is as long as it should be.
+#[test]
+fn a_host_that_does_not_wait() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    let copy = "proc main() -> i64 {\n  OPEN\n  match io.read_stdin() {\n    error(code) => code,\n    ok(s) => {\n      io.print_str(s);\n      Str.drop(s);\n      \
+                for i in 0..30000 { io.print_i64(i); }\n      0\n    },\n  }\n}\n";
+    let sleep = "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(100000000); io.print_i64(7); 0 }\n";
+    let long = "late\n".to_string() + &(0..30_000).map(|i| format!("{i}\n")).collect::<String>();
+    // A program that opens files reads in another way.
+    let plain = format!("import \"std/io.vow\";\n{}", copy.replace("OPEN", ""));
+    let opens = format!(
+        "import \"std/fs.vow\";\n{}",
+        copy.replace("OPEN", "match fs.open(\"none\") { ok(h) => io.close(h), error(code) => io.Done.ok };")
+    );
+    let cases = [
+        ("reads", &*plain, true, &*long),
+        ("opens and reads", &*opens, true, &*long),
+        ("writes", &*plain, false, &*long),
+        ("sleeps", sleep, false, "7\n"),
+    ];
+    let dir = Dir::new("hurried");
+    let run_all = |n: usize, options: Options| {
+        for (k, (what, text, input_is_late, want)) in cases.into_iter().enumerate() {
+            let what = format!("{what}, {options:?}");
+            let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
+            let module = dir.path(&format!("{n}-{k}.wasm"));
+            std::fs::write(&module, vow_cli::build(&checked, vow_cli::Target::Wasi, &options).unwrap_or_else(|e| panic!("{e:?}")))
+                .expect("write");
+            let ends = || {
+                let (ours, theirs) = UnixStream::pair().expect("a pair");
+                theirs.set_nonblocking(true).expect("not to block");
+                (ours, Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+            };
+            let ((to, stdin), (mut from, stdout)) = (ends(), ends());
+            // A program that has ended says below why.
+            let give = |mut to: UnixStream| drop(to.write_all(b"late\n"));
+            let to = if input_is_late {
+                Some(to)
+            } else {
+                give(to);
+                None
+            };
+            let mut command = Command::new("node");
+            command.args(["--no-warnings", "--no-turbo-fast-api-calls"]).arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(&module);
+            command.env("WASI_FAKE", "{\"hurried\": true}").current_dir(&dir.0);
+            let mut child = command.stdin(stdin).stdout(stdout).stderr(Stdio::piped()).spawn().expect("start");
+            drop(command); // which has their ends, too
+            let mut errors = BufReader::new(child.stderr.take().expect("stderr"));
+            let mut said = Vec::new();
+            // Nobody gives or takes anything before that.
+            while !said.ends_with(b"50000 pauses\n") && errors.read_until(b'\n', &mut said).expect("read") > 0 {}
+            if let Some(to) = to {
+                give(to);
+            }
+            let mut got = String::new();
+            from.read_to_string(&mut got).expect("read");
+            errors.read_to_end(&mut said).expect("read");
+            let status = child.wait().expect("wait").code();
+            let said = String::from_utf8_lossy(&said);
+            assert_eq!((status, &*said), (Some(0), "50000 pauses\n"), "{what}: {} bytes", got.len());
+            assert!(got == want, "{what}: {} bytes and not {}", got.len(), want.len());
+        }
+    };
+    let options = [Options::default(), Options { optimize: false, ..Default::default() }, Options { small: true, ..Default::default() }];
+    std::thread::scope(|s| {
+        for (n, options) in options.into_iter().enumerate() {
+            let run_all = &run_all;
+            s.spawn(move || run_all(n, options));
+        }
+    });
+}
+
 /// A handle that was opened for the other direction is a bad one, on every target and with every host.
 #[test]
 fn the_wrong_direction() {

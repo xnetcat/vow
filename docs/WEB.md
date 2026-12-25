@@ -1015,6 +1015,8 @@ const app = await loadVow(fetch("prog.wasm"), { patience: 200 });
 app.exports.search("text");       // throws after 200 ms, and then every call does
 ```
 
+`patience` for a module that was built without `--stoppable` is an error when it is loaded. Modules with threads and pages of `--target web` do not need the option.
+
 With threads the limit is also for `app.main()` and each `app.call(..)`: for how long one computes without waiting for another thread, the clock or the
 outside world. The threads that the program starts itself, with `spawn` or `par let`, have none; `app.stop()` ends them.
 

@@ -491,7 +491,9 @@ mod tests {
         let nothing = Interface::default();
         let copies: Vec<(String, String)> = loader(module, "app", &nothing);
         assert!(names(LOADER).contains(&"vow-net.js".into()) && copies.iter().any(|(name, _)| name == "vow-net.js"));
-        let build = include_str!("../../../site/play/build.py");
+        // Read when the test runs: the compiler has nothing of the site in it.
+        let build =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/play/build.py")).expect("build.py");
         let list = build.lines().find_map(|l| l.strip_prefix("WEB = [")).expect("the files of the playground");
         let play: Vec<(String, String)> = list
             .split('"')

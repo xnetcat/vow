@@ -45,7 +45,7 @@ vow-arith:test:equations	40
 vow-backend:test:pressure	39
 vow-cli:test:statements	38
 vow-backend:test:fours	38
-vow-cli:test:tasks	60
+vow-cli:test:tasks	70
 vow-cli:test:math	34
 vow-backend:test:wasm_threads	33
 vow-cache:test:equivalence	33
@@ -104,6 +104,7 @@ vow-recheck:test:groups	7
 vow-arith:test:robust	6
 vow-cli:test:derive	6
 vow-cli:test:web	11
+vow-cli:test:wasi	11
 vow-lower:test:bytes	6
 vow-lower:test:simd	6
 vow-lower:test:stored	6
