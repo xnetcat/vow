@@ -252,12 +252,13 @@ fn digest(asm: &mut Asm) {
     asm.jump_if(Cc::Lo, done);
     asm.put(neon::mov(v(2), FIRST));
     asm.put(neon::mov(v(3), SECOND));
+    // All of the block first: the first round already mixes its four parts.
+    for i in 0..4_u8 {
+        asm.put(load(MESSAGE + i, 1, i.into()));
+        asm.put(turned(false, MESSAGE + i, MESSAGE + i));
+    }
     for i in 0..16_u8 {
         let m = |k: u8| MESSAGE + (i + k) % 4;
-        if i < 4 {
-            asm.put(load(m(0), 1, i.into()));
-            asm.put(turned(false, m(0), m(0)));
-        }
         let k = |j: usize| u64::from(K[4 * usize::from(i) + j]) | u64::from(K[4 * usize::from(i) + j + 1]) << 32;
         asm.constants(MIX, [k(0), k(2)]);
         asm.put(add(MIX, MIX, m(0)));

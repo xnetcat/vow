@@ -16,10 +16,19 @@ fn compare(target: Target, what: &str, asked: &[(String, String)]) {
     let ran = program(TOOL).run::<&str>(target, &[], questions.as_bytes(), Path::new("."));
     assert_eq!(ran.status, Some(0), "{what} on {target:?}: {}", ran.text());
     let answers: Vec<&str> = ran.text().lines().collect();
+    // Which of the algorithms are wrong, how often, and one example of each.
+    let mut wrong: std::collections::BTreeMap<&str, (usize, String)> = Default::default();
     for ((question, want), answer) in asked.iter().zip(&answers) {
-        let right = want.strip_prefix('!').map_or(want == answer, |not| not != *answer);
-        assert!(right, "{what} on {target:?}: {question}\n  gives {answer}\n  not   {want}");
+        if !want.strip_prefix('!').map_or(want == answer, |not| not != *answer) {
+            let of = wrong.entry(question.split(' ').next().unwrap_or("")).or_default();
+            of.0 += 1;
+            if of.0 == 1 {
+                of.1 = format!("{question}\n  gives {answer}\n  not   {want}");
+            }
+        }
     }
+    let wrong: Vec<String> = wrong.iter().map(|(name, (n, example))| format!("{name}: {n} wrong, such as {example}")).collect();
+    assert!(wrong.is_empty(), "{what} on {target:?}:\n{}", wrong.join("\n"));
     assert_eq!(answers.len(), asked.len(), "{what} on {target:?}");
 }
 

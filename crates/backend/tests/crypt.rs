@@ -105,6 +105,35 @@ fn published_examples() {
     assert_eq!(out[13..16], [&[0][..], &words(&hex("f7a3b47b846119fae5b7866cf5e5b77e"))].concat());
 }
 
+/// Fails with all cases whose results differ, so that one run says which of the operations are wrong.
+#[track_caller]
+fn same(what: &str, cases: &[Case], got: &[i64], want: &[i64]) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    let (mut at, mut wrong) = (1, Vec::new());
+    for (i, c) in cases.iter().enumerate() {
+        let n = 1 + (c.shows.1 as usize).div_ceil(8);
+        if got[at..at + n] != want[at..at + n] {
+            wrong.push(format!("case {i}, {:?} {:?}", c.op, c.args));
+        }
+        at += n;
+    }
+    assert!(wrong.is_empty(), "{what}: {} of {} cases are wrong:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+/// What a program for ARM64 Linux prints in `qemu-aarch64`, or `None` where that is not installed.
+fn emulated(elf: &[u8]) -> Option<Vec<u8>> {
+    let path = std::env::temp_dir().join(format!("vow-crypt-{}.elf", std::process::id()));
+    std::fs::write(&path, elf).expect("write");
+    // The emulator refuses a file that is not executable.
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("mode");
+    let ran = ["qemu-aarch64", "qemu-aarch64-static"].iter().find_map(|q| std::process::Command::new(q).arg(&path).output().ok());
+    let _ = std::fs::remove_file(&path);
+    ran.map(|o| {
+        assert!(!o.stdout.is_empty(), "{:?}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        o.stdout
+    })
+}
+
 /// All lengths up to three times what is done at once, all numbers of rounds, counters that begin again, and operands that are refused.
 #[test]
 fn native_code_does_what_the_interpreter_does() {
@@ -146,12 +175,20 @@ fn native_code_does_what_the_interpreter_does() {
             assert!(got.contains(&-38));
             continue;
         }
-        assert_eq!(got.len(), want.len());
-        let mut at = 1;
-        for (i, c) in cases.iter().enumerate() {
-            let n = 1 + (c.shows.1 as usize).div_ceil(8);
-            assert_eq!(got[at..at + n], want[at..at + n], "{mode:?}: case {i}, {:?} {:?}", c.op, c.args);
-            at += n;
+        same(&format!("{mode:?}"), &cases, &got, &want);
+    }
+    // The other processor in an emulator, which has all of the instructions.
+    if !host().arm64() {
+        for optimize in MODES {
+            let options = vow_backend::Options { optimize, ..Default::default() };
+            let elf = vow_backend::emit_native(&p, &options, vow_backend::Target::Arm64Linux).expect("emit");
+            let Some(out) = emulated(&elf) else {
+                eprintln!("skipped: there is no `qemu-aarch64`, so the instructions of ARM64 are only tested on ARM64");
+                break;
+            };
+            let got = lines(&out);
+            assert_eq!(got[0], 3, "the emulator has the instructions");
+            same(&format!("ARM64, optimize: {optimize}"), &cases, &got, &want);
         }
     }
     // In WebAssembly nobody has them, and the module asks nobody.
