@@ -154,6 +154,14 @@ url = "parallel"
 about = "std/par.vow, std/shared.vow and servers with several threads."
 from = ["docs/THREADS.md#The library"]
 
+[[page]]
+group = "Guide"
+title = "C and libraries"
+url = "ffi"
+about = "Libraries of C, frameworks of macOS, and libraries in Vow for C, Rust, Python and Swift."
+when = "C is involved"
+from = ["docs/FFI.md"]
+
 # ---- Reference
 
 [[page]]
@@ -524,6 +532,11 @@ when = "work on several threads"
 name = "tests"
 heading = "Tests and packages"
 when = "you write tests, or a package with dependencies"
+
+[[topic]]
+name = "c"
+heading = "C"
+when = "the program calls C, or is a library for another language"
 
 [[topic]]
 name = "library"

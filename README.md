@@ -16,8 +16,8 @@ Version 0.1.0 is the first release. Expect errors in the compiler; nobody outsid
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
 ```
 
-This puts one program, `vow`, into `~/.local/bin`, for Linux and macOS on x86-64 and ARM64. On a Mac with an Intel processor `vow run` and `vow test` do not
-work. [Install](docs/INSTALL.md) has the other ways, and how to remove it.
+This puts one program, `vow`, into `~/.local/bin`, for Linux and macOS on x86-64 and ARM64. [Install](docs/INSTALL.md) has the other ways, and how to
+remove it.
 
 ## A program with a mistake
 
@@ -68,11 +68,12 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an HTTP/1.1 server and client |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
+| [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip |
 | [Databases](docs/DATABASES.md) | SQLite files, PostgreSQL, Redis, a store of keys and values; a query that does not fit the schema does not compile |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
-| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux on x86-64 and ARM64, macOS on ARM64, WebAssembly, a browser page; each machine builds for all |
+| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
@@ -81,7 +82,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 - Arithmetic on `i64` wraps around. An overflow that only makes a number wrong is accepted, unless you state a bound for it.
 - A loop may run for ever, and threads may wait for each other for ever.
 - There is one integer type, `i64`, and there are no traits, methods or exceptions.
-- Native programs cannot call C libraries. WebAssembly has no sockets. There is no Windows and no package registry.
+- Nothing proves what a C library does. WebAssembly has no sockets. There is no Windows and no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
 [Roadmap](docs/ROADMAP.md) has what is missing.
