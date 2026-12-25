@@ -13,6 +13,7 @@ pub mod codes;
 mod constant;
 mod depth;
 mod derive;
+mod foreign;
 mod habits;
 mod hoist;
 mod implied;
@@ -46,6 +47,7 @@ use vow_core::{Overflow, Span};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
+pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
 pub use lexer::{passes_on, Tok, Token};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
@@ -77,6 +79,8 @@ pub struct Globals {
     library: HashSet<u32>,
     /// What `+`, `-` and `*` do in each file ([`Globals::set_overflow`]).
     overflow: HashMap<u32, Overflow>,
+    /// The types that an `extern "C" type` declared.
+    foreign: HashMap<String, foreign::Known>,
     /// What `const` declares. A use of it looks like one of a variable or of its field.
     constants: HashSet<String>,
 }
@@ -112,6 +116,7 @@ impl Globals {
             tested: None,
             library: HashSet::new(),
             overflow: HashMap::new(),
+            foreign: HashMap::new(),
             constants: HashSet::new(),
         }
     }

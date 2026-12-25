@@ -785,8 +785,8 @@ fn dead(e: &mut Expr, uses: &mut [u32], pure: &[bool], changed: &mut bool) -> bo
 pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, small: usize, budget: &mut usize) -> Vec<bool> {
     let mut root = vec![false; p.funcs.len()];
     root[p.main.0 as usize] = true;
-    for e in &p.exports {
-        root[e.func.0 as usize] = true;
+    for f in p.entries() {
+        root[f.0 as usize] = true;
     }
     // Copies of the functions that may be inlined, as they are before this round.
     let snapshot: Vec<Option<Func>> = p
@@ -921,7 +921,7 @@ pub(crate) fn remove_unreachable(p: &mut Program) -> Option<Vec<bool>> {
     let n = p.funcs.len();
     let mut reached = vec![false; n];
     let mut work: Vec<u32> = vec![p.main.0];
-    work.extend(p.exports.iter().map(|e| e.func.0));
+    work.extend(p.entries().map(|f| f.0));
     while let Some(f) = work.pop() {
         if std::mem::replace(&mut reached[f as usize], true) {
             continue;
@@ -954,6 +954,9 @@ pub(crate) fn remove_unreachable(p: &mut Program) -> Option<Vec<bool>> {
     }
     p.main = FuncId(map[p.main.0 as usize]);
     for e in &mut p.exports {
+        e.func = FuncId(map[e.func.0 as usize]);
+    }
+    for e in p.imports.iter_mut().filter_map(|i| i.c.as_mut()).flat_map(|c| c.entries_mut()) {
         e.func = FuncId(map[e.func.0 as usize]);
     }
     Some(reached)

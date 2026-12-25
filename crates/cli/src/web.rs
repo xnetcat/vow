@@ -140,7 +140,7 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
     if !problems.is_empty() {
         return Err(problems);
     }
-    let mut module = crate::emit(checked, &program, Target::Wasm, options)?;
+    let mut module = crate::emit(checked, program, Target::Wasm, options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
 }

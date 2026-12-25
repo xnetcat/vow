@@ -298,7 +298,7 @@ impl<'a> Contents<'a> {
         for part in [DIR, COMPILER, std::env::consts::OS, std::env::consts::ARCH, conditions, entry] {
             put(&mut b, part.as_bytes());
         }
-        let imported = |d: &&Decl| matches!(d, Decl::Extern(e) if matches!(e.link, Link::Import { .. }));
+        let imported = |d: &&Decl| matches!(d, Decl::Extern(e) if e.link != Link::Builtin);
         let imports: Vec<&Decl> = self.checked.checker.env().decls().into_iter().filter(imported).collect();
         put(&mut b, &(imports.len() as u64).to_le_bytes());
         for d in imports {

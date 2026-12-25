@@ -55,7 +55,8 @@ impl Elem {
 /// For x86-64, the native target with vector loops, also on a host that cannot run it: which programs have
 /// such loops can be seen everywhere.
 pub fn native(p: &Program, vectors: Vectors) -> Vec<u8> {
-    vow_backend::emit_elf_x86_64(p, &Options { vectors, ..Options::default() }).expect("emit ELF")
+    let target = if host() == Target::X86_64Macos { host() } else { Target::X86_64Linux };
+    vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, target).expect("emit")
 }
 
 /// The same for ARM64, where all processors have the same vectors.
@@ -63,10 +64,14 @@ pub fn neon(p: &Program, vectors: Vectors) -> Vec<u8> {
     vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, Target::Arm64Linux).expect("emit ELF")
 }
 
-/// The program as it runs on a processor without AVX2. `None` if it does not ask for it.
+/// The program as it runs on a processor without AVX2. `None` if it does not ask for it, and on macOS, where a changed
+/// file does not fit its signature.
 pub fn without_avx2(elf: &[u8]) -> Option<Vec<u8>> {
     // shr ebx, 5 ; and ebx, 1
     let detect = [0xC1, 0xEB, 5, 0x83, 0xE3, 1];
+    if host() == Target::X86_64Macos {
+        return None;
+    }
     let at = elf.windows(6).position(|w| w == detect)?;
     let mut elf = elf.to_vec();
     elf[at + 5] = 0;
@@ -79,6 +84,11 @@ pub fn has_avx2() -> bool {
     return std::arch::is_x86_feature_detected!("avx2");
     #[cfg(not(target_arch = "x86_64"))]
     false
+}
+
+/// Whether libraries for x86-64 run here.
+fn runs_x86() -> bool {
+    host() == Target::X86_64Linux
 }
 
 /// Runs all programs in all ways. Returns how many have vector loops.
@@ -100,6 +110,25 @@ fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
     });
     let numbered: Vec<usize> = (0..programs.len()).collect();
     let vectors = AtomicU64::new(0);
+    // Each as a library in one of the ways. The code for x86-64 is made everywhere: `segment` in `x86opt.rs` looks at each
+    // access to the memory.
+    parallel(&numbered, |k| {
+        let (name, p) = &programs[*k];
+        let ways = [Vectors::Auto, Vectors::Base, if has_avx2() || !runs_x86() { Vectors::Avx2 } else { Vectors::Auto }];
+        let options = Options { vectors: ways[k % 3], ..Options::default() };
+        let mut library = library::emit(p, options.clone(), Target::X86_64Linux);
+        if !runs_x86() {
+            if host() == Target::X86_64Macos || k % 16 != 7 {
+                return;
+            }
+            library = library::emit(p, options.clone(), host());
+        }
+        let Some(library) = library else { return };
+        let what = format!("{name} (a library, {:?})", options.vectors);
+        let (output, status) = library::run(&library).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(output == wants[*k].output, "{what}: {}", first_difference(&output, &wants[*k].output));
+        assert_eq!(status, wants[*k].exit.status(), "{what}: status");
+    });
     let jobs: Vec<Vec<Job>> = parallel(&numbered, |k| {
         let p = &programs[*k].1;
         let auto = native(p, Vectors::Auto);

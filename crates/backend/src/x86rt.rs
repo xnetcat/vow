@@ -39,7 +39,9 @@
 use crate::check::Uses;
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
+use crate::x86c;
+use crate::x86mac;
+use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86par::{self, Threads};
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
@@ -77,11 +79,12 @@ pub(crate) fn emit_draw_secret(asm: &mut Asm, uses: &Uses) {
     let (again, drawn) = (asm.label(), asm.label());
     // getrandom(SECRET, bytes, 0): all of so few bytes, or an error.
     asm.bind(again);
-    mov_r_imm(asm, RDI, i64::from(SECRET), false);
+    address(asm, RDI, SECRET.into());
     mov_r_imm(asm, RSI, bytes.into(), false);
     mov_r_imm(asm, RDX, 0, false);
-    mov_r_imm(asm, RAX, SysOp::Getrandom.row().number, false);
-    asm.bytes(&SYSCALL);
+    let number = SysOp::Getrandom.row().number;
+    mov_r_imm(asm, RAX, number, false);
+    x86mac::kernel(asm, number);
     alu_imm(asm, 7, Rm::R(RAX), bytes);
     asm.jcc(CC_E, drawn);
     alu_imm(asm, 7, Rm::R(RAX), -EINTR);
@@ -122,7 +125,7 @@ pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
 pub(crate) struct Labels {
     pub(crate) print_i64: Label,
     pub(crate) print_bytes: Label,
-    /// Ends the program with the status in `rdi`; only in a program that prints.
+    /// Ends the program with the status in `rdi`; only in a program that prints or calls C.
     pub(crate) quit: Label,
     pub(crate) flush: Label,
     /// Appends `rdx > 0` bytes at `rsi` to the output.
@@ -166,7 +169,10 @@ impl Place {
     /// Turns the address in `reg` into a pointer.
     pub(crate) fn pointer(self, asm: &mut Asm, reg: u8) {
         match self {
-            Place::Fixed => alu_imm(asm, 0, Rm::R(reg), HEAP),
+            Place::Fixed => {
+                alu_imm(asm, 0, Rm::R(reg), HEAP);
+                x86c::moved(asm, reg);
+            }
             Place::Registers => enc(asm, true, false, &[0x03], reg, Rm::R(R15)),
         }
     }
@@ -185,13 +191,13 @@ fn test(asm: &mut Asm, r: u8) {
 /// `exit_group(edi)`
 pub(crate) fn emit_exit(asm: &mut Asm) {
     mov_r_imm(asm, RAX, 231, false);
-    asm.bytes(&SYSCALL);
+    x86mac::kernel(asm, 231);
     asm.bytes(&[0x0F, 0x0B]); // ud2
 }
 
 /// Ends the program with the status in `rdi`.
 pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
-    if uses.prints() {
+    if uses.prints() || uses.foreign || x86mac::is_mac(asm) {
         asm.jmp(rt.quit);
     } else {
         emit_exit(asm);
@@ -217,8 +223,8 @@ pub(crate) fn emit_overflow(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Plac
     mov_r_rm(asm, RSI, Rm::R(RBX));
     alu_imm(asm, 0, Rm::R(RSI), 16);
     mov_r_imm(asm, RDI, 2, false);
-    mov_r_imm(asm, RAX, 1, false); // write
-    asm.bytes(&SYSCALL);
+    mov_r_imm(asm, RAX, 1, false);
+    x86mac::kernel(asm, 1); // write
     mov_r_imm(asm, RDI, 134, false);
     emit_exit(asm);
 }
@@ -226,7 +232,7 @@ pub(crate) fn emit_overflow(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Plac
 /// At the start of a program that can write to a pipe or connection, as every one that
 /// prints: `SIGPIPE` is ignored. Every printing program has this, so it is short.
 pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
-    if !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
+    if x86mac::is_mac(asm) || !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
         return;
     }
     // rt_sigaction(SIGPIPE, &{ SIG_IGN, 0, 0, no signals }, NULL, 8)
@@ -242,12 +248,20 @@ pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
 
 /// The routines the program uses.
 pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: Option<&Threads>) {
-    if uses.prints() {
+    if uses.prints() || uses.foreign || x86mac::is_mac(asm) {
         asm.bind(rt.quit);
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
         emit_call_flush(asm, uses, rt, threads);
         mov_r_rm(asm, RDI, Rm::R(RBX));
+        if uses.foreign && !x86c::is_library(asm) {
+            // C may have output of its own. The host of a library may, too, but what it does at its end can wait for a thread that
+            // waits for this one: that has the lock.
+            alu_imm(asm, 4, Rm::R(RSP), -16);
+            x86c::libc(asm, "exit");
+        }
         emit_exit(asm);
+    }
+    if uses.prints() {
         if let Some(t) = threads {
             x86par::emit_output(asm, t, rt);
         }
@@ -276,8 +290,12 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
 
     asm.bind(rt.raw_flush);
     let nothing = asm.label();
+    if x86mac::is_mac(asm) {
+        // The function that writes needs some, and what is held back counts as written before it is called.
+        x86mac::probe(asm);
+    }
     mov_r_rm(asm, RDX, HELD);
-    mov_r_imm(asm, RSI, i64::from(BYTES), false);
+    address(asm, RSI, BYTES.into());
     test(asm, RDX);
     asm.jcc(CC_E, nothing);
     enc(asm, true, false, &[0x83], 4, HELD); // and qword [HELD], 0
@@ -285,8 +303,8 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
 
     asm.bind(write_all);
     mov_r_imm(asm, RDI, 1, false);
-    mov_r_imm(asm, RAX, 1, false); // write
-    asm.bytes(&SYSCALL); // preserves rsi, rdx
+    mov_r_imm(asm, RAX, 1, false);
+    x86mac::kernel(asm, 1); // write, which preserves rsi and rdx
     test(asm, RAX);
     asm.jcc(CC_LE, error); // an error, or no progress
     enc(asm, true, false, &[0x03], RSI, Rm::R(RAX));
@@ -313,11 +331,11 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     mov_r_rm(asm, R9, Rm::R(RDX));
     mov_r_imm(asm, RAX, 0x4_0000_0001, false);
     mov_rm_r(asm, Rm::Abs(POLL), RAX);
-    mov_r_imm(asm, RDI, i64::from(POLL), false);
+    address(asm, RDI, POLL.into());
     mov_r_imm(asm, RSI, 1, false);
     mov_r_imm(asm, RDX, -1, false);
     mov_r_imm(asm, RAX, 7, false);
-    asm.bytes(&SYSCALL);
+    x86mac::kernel(asm, 7);
     mov_r_rm(asm, RSI, Rm::R(R8));
     mov_r_rm(asm, RDX, Rm::R(R9));
     asm.jmp(write_all);
@@ -334,6 +352,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     alu_imm(asm, 7, Rm::R(RAX), BUFFER);
     asm.jcc(CC_A, full);
     alu_imm(asm, 0, Rm::R(RDI), BYTES);
+    x86c::moved(asm, RDI);
     // rdi = to, rsi = from, rdx = count, rax = the new number held back. No byte outside the
     // source is read: the end of the memory may be the end of what is mapped.
     alu_imm(asm, 7, Rm::R(RDX), 16);
@@ -381,9 +400,9 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     asm.bytes(&[0x56, 0x52]);
     mov_r_imm(asm, RDI, 1, false);
     mov_r_imm(asm, RSI, 0x5401, false);
-    mov_r_imm(asm, RDX, i64::from(TERMINAL), false);
+    address(asm, RDX, TERMINAL.into());
     mov_r_imm(asm, RAX, 16, false);
-    asm.bytes(&SYSCALL);
+    x86mac::kernel(asm, 16);
     asm.bytes(&[0x5A, 0x5E]);
     mov_r_imm(asm, RCX, i64::from(DIRECT), false);
     test(asm, RAX);
@@ -470,6 +489,9 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
         if extent(a).is_some() {
             place.pointer(asm, reg(i));
         }
+    }
+    if x86mac::is_mac(asm) {
+        return x86mac::perform(asm, row, threads);
     }
     mov_r_imm(asm, RAX, row.number, false);
     asm.bytes(&SYSCALL);
