@@ -181,7 +181,7 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 7,675 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 7,691 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,287 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | `crates/recheck`, the second checker | 3,221 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,363 lines | accept a false fact; both checkers take its word |

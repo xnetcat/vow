@@ -41,7 +41,7 @@ use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
 use crate::suggest::false_when;
 use crate::term_util::{app, global, has_var, map_free, mk, shift, spine, var, walk};
-use crate::value::{vvar, Head, Val, V};
+use crate::value::{vglobal, vvar, Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
 const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
@@ -411,9 +411,6 @@ impl Checker<'_> {
             (self.hypotheses(ctx, &mut atoms), goal, atoms)
         };
         let (facts, goal, atoms) = self.folding(ctx, problem);
-        // Equations in scope that the solver does not read.
-        let unread = |l: &usize| matches!(&*ctx.tys[*l], Val::Eq(..)) && !facts.iter().any(|(_, k)| k == l);
-        let unread: Vec<usize> = (0..ctx.depth()).filter(unread).collect();
         let mut laws = 0;
         for (_, l) in &facts {
             laws += usize::from(is_law(*l));
@@ -461,12 +458,31 @@ impl Checker<'_> {
             Some(open) => open,
             None => (facts, goal, atoms),
         };
+        let read: Vec<usize> = facts.iter().map(|(_, l)| *l).collect();
         let facts: Vec<Fact> = facts.into_iter().map(|(f, _)| f).collect();
         let found = std::panic::catch_unwind(|| explain(&facts, &goal)).unwrap_or_default();
         let own = auto::unknowns(&goal);
         let show = |u: Unknown| atoms.term(u).map(|t| pretty(t, &ctx.names));
         let mut wraps = false;
         if let Some(mut values) = found.counterexample {
+            // Equations that the solver does not read and that do not hold by computing, with these values for the variables.
+            let mut env = ctx.env.clone();
+            for (u, x) in &values {
+                let Some(Term::Var { idx, .. }) = atoms.term(*u).map(|t| &**t) else { continue };
+                let value = match u {
+                    Unknown::Atom(_) => Rc::new(Val::Int(*x)),
+                    Unknown::Flag(_) => vglobal(if *x == 1 { BOOL_TRUE } else { BOOL_FALSE }),
+                };
+                if let Some(v) = ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| env.get_mut(l)) {
+                    *v = value;
+                }
+            }
+            let holds = |ty: &V| match self.ev.quote(ctx.depth(), ty).map(|t| self.ev.eval(&env, &t)).as_deref() {
+                Some(Val::Eq(_, x, y)) => self.ev.conv(ctx.depth(), x, y),
+                _ => false,
+            };
+            let unread: Vec<usize> =
+                (0..ctx.depth()).filter(|l| matches!(&*ctx.tys[*l], Val::Eq(..)) && !read.contains(l) && !holds(&ctx.tys[*l])).collect();
             // Those of the goal, and the others as far as there is room.
             values.sort_by_key(|(u, _)| !own.contains(u));
             let hidden = values.len().saturating_sub(MAX_SHOWN);

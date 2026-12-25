@@ -141,6 +141,7 @@ fn values_agree_with_every_fact() {
         const HEAD: &str = "type O { none, some(v: i64) }
 type R { r(x: i64, ghost lo: Eq(Bool, 5 < x, true)) }
 type Never { }
+axiom any: (n: i64) -> O;
 fn pick(n: i64) -> O { if 1 < n && n < 9 { O.some(n) } else { O.none } }
 fn s(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { i64.xor(s(n - 1), 0) + n } }
 fn has(l: L, x: i64) -> Bool { match l { nil => false, cons(h, t) => h == x || has(t, x) } }
@@ -159,6 +160,12 @@ fn has(l: L, x: i64) -> Bool { match l { nil => false, cons(h, t) => h == x || h
         }
         let unread = said("fn f(n: i64) -> i64 { match pick(n) { none => 0, some(v) => { ghost let _: 0 < s(n) = auto; 0 } } }");
         assert!(unread.contains("it did not look at `Eq(O, pick(n), O.some(v))`"), "{unread}");
+        // The solver reads no equation of an `O`. One that holds, or that computes to one that does for the values, is no reason for doubt.
+        for (fact, holds) in [("Eq(O, O.none, O.none)", true), ("Eq(O, pick(n), O.none)", true), ("Eq(O, any(n), O.none)", false)] {
+            let said = said(&format!("fn f(n: i64, ghost h: {fact}) -> n < 1 where 0 < n, n < 2 {{ auto }}"));
+            let sure = said.contains("the goal is false, and the facts hold, when n = 1");
+            assert!(sure == holds && said.contains("it did not look at") != holds, "{fact}\n{said}");
+        }
         // With the facts that hold there are values, and the numbers next to those in the goal and the facts are among them.
         for (goal, values) in [
             ("fn f(a: L, n: i64) -> len(a) < 1 where has(a, n) { auto }", ", and the facts hold, when a = L.cons(0, L.nil), n = 0"),
