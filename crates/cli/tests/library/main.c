@@ -66,7 +66,7 @@ static void *work(void *arg) {
         SAME(strtoll(r, NULL, 10) == k && n == strlen(r));
         free(r);
     }
-    SAME(t_deep(100) > 0);
+    SAME(t_deep(100) == 50);
     return NULL;
 }
 
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
         stacks();
         threads();
         through();
-        SAME(t_deep(10000) == 39998);
+        SAME(t_deep(10000) == 5000);
         SAME(t_sum(1000000) > 0);
         t_say("caf\xc3\xa9", 5);
         t_say(NULL, 0);

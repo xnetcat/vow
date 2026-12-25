@@ -39,7 +39,8 @@ export fn t.done(s: t.Stack) -> Unit { t.Stack.free(s) }
 
 export proc t.say(ref s: Str) -> Unit { print_line(s); }
 
-proc deep(n: i64) -> i64 { if n == 0 { 0 } else { deep(n - 1) + i64.rem(n, 7) + 1 } }
+// The optimiser cannot make a loop of it.
+proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let a = deep(n - 1); if a < n { n - a } else { a - n } } }
 export proc t.deep(n: i64) -> i64 { deep(n) }
 
 // Calls that run one after the other in a library.

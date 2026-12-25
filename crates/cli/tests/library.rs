@@ -117,7 +117,7 @@ fn wrong_calls_end_the_process() {
         // The guard of the stack of each thread stops a recursion without end, whoever made it.
         for what in ["deep", "deep thread"] {
             let out = run(what);
-            assert!(out.status.is_none_or(|s| s > 128) && out.stdout.is_empty(), "{what}: {:?} {}", out.status, out.stdout);
+            assert!(out.status.is_none() && !out.timed_out && out.stdout.is_empty(), "{what}: {:?} {}", out.status, out.stdout);
         }
     }
 }
