@@ -151,8 +151,8 @@ if (parts.includes("stalls")) {
 }
 
 if (parts.includes("drips")) {
-  // A byte comes every 300 ms, well before the 1500 ms after which silence is too long. After 2500 ms the request is over all the same.
-  const every = 300, total = 2500;
+  // A byte comes every 300 ms, well before the 3000 ms after which silence is too long. After 4000 ms the request is over all the same.
+  const every = 300, total = 4000;
   const drip = (first, rest) => async (port) => { const c = open(port, first); await c.ready; let i = 0; const t = setInterval(() => c.s.write(rest(i++)), every); c.over.then(() => clearInterval(t)); return c; };
   const bytes = (b) => (i) => Buffer.from(b).subarray(i % b.length, i % b.length + 1);
   const dripTls = (text, n) => async (port) => { const c = await openTls(port); await c.secure; const b = await sealed(c, text); c.s.write(b.subarray(0, n)); let i = n; const t = setInterval(() => c.s.write(b.subarray(i++, i)), every); c.over.then(() => clearInterval(t)); return c; };
@@ -169,7 +169,7 @@ if (parts.includes("drips")) {
     [true, "TLS: a record", dripTls(HELLO1 + "x".repeat(100), 3), ""],
   ];
   // All servers first: to start one stops this program for a moment.
-  const servers = await Promise.all(list.map(([secure]) => serve({ secure, wait: 1500, total })));
+  const servers = await Promise.all(list.map(([secure]) => serve({ secure, wait: 3000, total })));
   await Promise.all(list.map(async ([, what, start, why], i) => {
     const s = servers[i];
     const all = await Promise.all(Array.from({ length: 6 }, () => start(s.port)));

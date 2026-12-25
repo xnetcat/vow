@@ -271,6 +271,7 @@ impl Kernels {
         for k in &self.all {
             asm.bind(self.of[k]);
             let mut b = Body::default();
+            b.gs = asm.gs();
             emit(&mut b, k);
             b.put(&[0xC3]); // ret
             b.flush(asm, origin);
@@ -637,7 +638,7 @@ impl Gen<'_> {
     fn mem(&self, m: Mem) -> Rm {
         let ptr = VECTOR_ARGS[1 + m.ptr as usize];
         let index = scale(self.k.ptrs[m.ptr as usize]).map(|s| (RAX, s));
-        Rm::M { base: Some(ptr), index, disp: m.disp + HEAP }
+        Rm::Heap { base: Some(ptr), index, disp: m.disp + HEAP }
     }
 
     // ----- Instructions -----

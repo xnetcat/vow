@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use vow_core::{Diag, Span};
 
-use super::manifest::{self, Limit, Lock, Locked, Manifest, Source, MANIFEST};
+use super::manifest::{self, LibraryFile, Limit, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
 use crate::codes;
 use crate::disk;
@@ -59,6 +59,8 @@ pub struct Graph {
     pub packages: BTreeMap<String, Package>,
     /// Every `allow` of their manifests.
     pub limits: Vec<Limit>,
+    /// The packages that call C, each with its `link` lines.
+    pub ffi: BTreeMap<String, Vec<LibraryFile>>,
 }
 
 impl Graph {
@@ -113,7 +115,7 @@ fn source_note(chain: &[String], source: &Source, version: &str) -> String {
 /// `root_file` in `sources`. `lock` is the current `vow.lock`, when there is a readable
 /// one.
 pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode, sources: &mut Sources) -> Result<Graph, Vec<Diag>> {
-    let mut graph = Graph { root: root.name.clone(), packages: BTreeMap::new(), limits: Vec::new() };
+    let mut graph = Graph { root: root.name.clone(), packages: BTreeMap::new(), limits: Vec::new(), ffi: BTreeMap::new() };
     graph.packages.insert(
         root.name.clone(),
         Package {
@@ -128,12 +130,15 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
         },
     );
     let mut todo: VecDeque<(String, Manifest)> = VecDeque::from([(root.name.clone(), root.clone())]);
+    let mut lines: Vec<(String, manifest::Dep)> = Vec::new();
     while let Some((from, manifest)) = todo.pop_front() {
         let (from_dir, from_source, from_chain) = match graph.packages.get(&from) {
             Some(p) => (p.dir.clone(), p.source.clone(), p.chain.clone()),
             None => continue,
         };
         graph.limits.extend(manifest.limits());
+        graph.ffi.extend(manifest.ffi.clone().map(|links| (from.clone(), links)));
+        lines.extend(manifest.deps.iter().map(|d| (from.clone(), d.clone())));
         let from_git = graph.packages.get(&from).is_some_and(|p| p.files.is_some());
         for dep in &manifest.deps {
             let fail = |code, msg: String| vec![diag(code, dep.span, msg)];
@@ -228,7 +233,37 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
             todo.push_back((dep.name.clone(), found));
         }
     }
-    Ok(graph)
+    let silent = calls_c_silently(&graph, &lines);
+    if silent.is_empty() {
+        Ok(graph)
+    } else {
+        Err(silent)
+    }
+}
+
+/// `E4041` for each `dep` line of a package that calls C, itself or through others, and that does
+/// not say so.
+fn calls_c_silently(graph: &Graph, lines: &[(String, manifest::Dep)]) -> Vec<Diag> {
+    // Each package that reaches C, with the next one on the way there.
+    let mut reach: BTreeMap<&str, Option<&str>> = graph.ffi.keys().map(|n| (n.as_str(), None)).collect();
+    loop {
+        let more = lines.iter().find(|(from, dep)| !reach.contains_key(from.as_str()) && reach.contains_key(dep.name.as_str()));
+        let Some((from, dep)) = more else { break };
+        reach.insert(from, Some(&dep.name));
+    }
+    let silent = lines.iter().filter(|(_, d)| !d.ffi && reach.contains_key(d.name.as_str()));
+    silent
+        .map(|(_, d)| {
+            let mut way = vec![d.name.as_str()];
+            while let Some(Some(next)) = reach.get(way[way.len() - 1]) {
+                way.push(next);
+            }
+            let how = if way.len() == 1 { "calls C".to_string() } else { format!("uses a package that calls C ({})", way.join(" -> ")) };
+            diag(codes::E_FFI_DEPENDENCY, d.span, format!("the package `{}` {how}, and this line does not allow it", d.name))
+                .note("nothing checks what C does with the memory of the program; if you trust the package, write `ffi` after its source")
+                .note(format!("`vow check` lists what is assumed of the functions of C: `dep {} {} ffi`", d.name, d.source.describe()))
+        })
+        .collect()
 }
 
 /// The cache directory and verified contents of a git dependency.

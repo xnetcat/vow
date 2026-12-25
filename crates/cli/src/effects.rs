@@ -415,7 +415,7 @@ impl<'a> Effects<'a> {
                 let known = BUILTIN_PROCS.iter().find(|(n, _)| **n == **name);
                 make(
                     match (&e.link, known) {
-                        (Link::Import { .. }, _) => Kinds::of(&[Kind::Host]),
+                        (Link::Import { .. } | Link::C(_), _) => Kinds::of(&[Kind::Host]),
                         (Link::Builtin, Some((_, kinds))) => Kinds::of(kinds),
                         (Link::Builtin, None) => Kinds::every(),
                     },

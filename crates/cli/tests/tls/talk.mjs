@@ -888,12 +888,42 @@ const web = async () => {
   const noise = (n) => crypto.createHash("shake256", { outputLength: n }).update(`${SEED} ${n}`).digest();
   const million = noise(1 << 20), much = put("much", million);
 
+  // The signatures that curl says it can check: the extension 13 of its first message.
+  const offered = await new Promise((done) => {
+    const s = net.createServer((c) => {
+      let b = Buffer.alloc(0);
+      c.on("error", () => {}).on("data", (d) => {
+        b = Buffer.concat([b, d]);
+        if (b.length < 5 || b.length < 5 + b.readUInt16BE(3)) return;
+        c.destroy();
+        s.close();
+        let at = 5 + 4 + 2 + 32;
+        at += 1 + b[at];
+        at += 2 + b.readUInt16BE(at);
+        at += 1 + b[at] + 2;
+        while (b.readUInt16BE(at) !== 13) at += 4 + b.readUInt16BE(at + 2);
+        done(Array.from({ length: b.readUInt16BE(at + 4) / 2 }, (_, i) => b.readUInt16BE(at + 6 + 2 * i)));
+      });
+    }).listen(0, "127.0.0.1", () => run("curl", ["-sS", `https://localhost:${s.address().port}/`]));
+  });
+  const version = (await run("curl", ["--version"])).out.toString().split("\n")[0];
+  const checksEd25519 = offered.includes(0x0807);
+  // The curl of macOS has LibreSSL, which has no Ed25519 in TLS.
+  check("https: which signatures curl knows", offered.includes(0x0403) && offered.includes(0x0804) && (checksEd25519 || /LibreSSL/.test(version)), `${version}: ${offered.map((n) => n.toString(16))}`);
+
   // Our server; one kind of key after the other.
   for (const id of Object.values(ids)) {
     const end = await site(id, async (port) => {
       const url = `https://localhost:${port}`;
       const curl = (...args) => run("curl", ["-sS", "--cacert", roots, ...args]);
       const hello = await curl("-w", "%{ssl_verify_result} %{http_version} %{num_connects}\n", `${url}/`, `${url}/`);
+      if (id === ids.ed25519 && !checksEd25519) {
+        // The server has no other certificate, so it has to refuse, and the next client gets its answer.
+        check("https, ed25519: a client that does not know it is refused", hello.code === 35 && !hello.out.includes("Hello") && /alert handshake failure/.test(hello.err), `${hello.code} ${hello.out}${hello.err}`);
+        const next = await ask(port, "/", { agent: false });
+        check("https, ed25519: the next client", next.status === 200 && next.body.toString() === "Hello from Vow, over TLS.\n", next.status);
+        return;
+      }
       check(`https, ${id.name}: curl`, clean(hello) && hello.out.toString() === "Hello from Vow, over TLS.\n0 1.1 1\nHello from Vow, over TLS.\n0 1.1 0\n", hello.out + hello.err);
       if (id !== ids.p256) return;
       const echo = await curl("--data-binary", `@${much}`, `${url}/echo`);

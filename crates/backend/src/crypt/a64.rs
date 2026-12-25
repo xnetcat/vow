@@ -59,38 +59,51 @@ fn store(t: u8, n: u8, i: i64) -> u32 {
     neon::access(false, 4, t, n, 16 * i)
 }
 
-/// First of all in the program, while the stack is as the system made it. Every Mac with an ARM64 processor has all of these.
-pub(crate) fn detect(rt: &Runtime, asm: &mut Asm, linux: bool) {
-    if linux {
-        // The number of arguments, these, a zero, the environment, a zero, and then pairs: what it is, and the value. A 0 is the end.
-        let (skip, pairs, found) = (asm.label(), asm.label(), asm.label());
-        asm.put(a64::load(Mem::X, 9, SP, 0));
-        asm.add_imm(10, SP, 16);
-        asm.put(a64::insert_zero(false, 9, 9, 3, 32));
-        asm.put(a64::add(10, 10, 9));
-        asm.bind(skip);
-        asm.put(a64::load(Mem::X, 9, 10, 0));
-        asm.add_imm(10, 10, 8);
-        asm.jump_not_zero(9, skip);
-        asm.bind(pairs);
-        asm.put(a64::pair(true, 9, 11, 10, 0, Step::None));
-        asm.add_imm(10, 10, 16);
-        asm.put(a64::cmp_imm(9, 16)); // AT_HWCAP
-        asm.jump_if(Cc::Eq, found);
-        asm.jump_not_zero(9, pairs);
-        asm.put(a64::mov(11, a64::ZR));
-        asm.bind(found);
+/// First of all in a program, while the stack is as the system made it, and for a library in its `setup`. Every Mac with an ARM64 processor has all of these.
+pub(crate) fn detect(rt: &mut Runtime, asm: &mut Asm) {
+    const AT_HWCAP: u64 = 16;
+    if !rt.linux() {
+        asm.mov_imm(9, AES | SHA256);
+    } else {
+        if rt.way.library {
+            // The stack is that of whoever calls the library.
+            asm.mov_imm(0, AT_HWCAP as i64);
+            rt.libc(asm, "getauxval");
+            asm.put(a64::mov(11, 0));
+        } else {
+            above_the_stack(asm, AT_HWCAP);
+        }
         // AES and PMULL are bits 3 and 4, SHA2 is bit 6.
         asm.put(a64::extract(false, 9, 11, 3, 1));
         asm.put(a64::extract(false, 12, 11, 4, 1));
         asm.put(a64::logic(Logic::And, false, 9, 9, 12, Shift::Lsl, 0));
         asm.put(a64::extract(false, 12, 11, 6, 1));
         asm.put(a64::logic(Logic::Orr, false, 9, 9, 12, Shift::Lsl, 1));
-    } else {
-        asm.mov_imm(9, AES | SHA256);
     }
     rt.state(asm, 10, HAS);
     asm.put(a64::store(Mem::X, 9, 10, 0));
+}
+
+/// `x11` = what the kernel says of `what`, or 0.
+fn above_the_stack(asm: &mut Asm, what: u64) {
+    // The number of arguments, these, a zero, the environment, a zero, and then pairs: what it is, and the value. A 0 is the end.
+    let (skip, pairs, found) = (asm.label(), asm.label(), asm.label());
+    asm.put(a64::load(Mem::X, 9, SP, 0));
+    asm.add_imm(10, SP, 16);
+    asm.put(a64::insert_zero(false, 9, 9, 3, 32));
+    asm.put(a64::add(10, 10, 9));
+    asm.bind(skip);
+    asm.put(a64::load(Mem::X, 9, 10, 0));
+    asm.add_imm(10, 10, 8);
+    asm.jump_not_zero(9, skip);
+    asm.bind(pairs);
+    asm.put(a64::pair(true, 9, 11, 10, 0, Step::None));
+    asm.add_imm(10, 10, 16);
+    asm.put(a64::cmp_imm(9, what));
+    asm.jump_if(Cc::Eq, found);
+    asm.jump_not_zero(9, pairs);
+    asm.put(a64::mov(11, a64::ZR));
+    asm.bind(found);
 }
 
 /// The whole of an operation but its return: result in `x0`.

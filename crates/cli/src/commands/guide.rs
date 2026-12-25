@@ -35,6 +35,7 @@ pub const TOPICS: &[(&str, &str, &str)] = &[
     ("page", "A page in the browser", "the program is a page"),
     ("threads", "Threads", "work on several threads"),
     ("tests", "Tests and packages", "you write tests, or a package with dependencies"),
+    ("c", "C", "the program calls C, or is a library for another language"),
     ("library", "The library", "always: the signatures of strings, vectors, maps, files and JSON, and the list of modules"),
     ("diagnostics", "Diagnostics and what to change", "an error code and the usual repair"),
     ("limits", "What Vow cannot do", "before you promise a feature"),

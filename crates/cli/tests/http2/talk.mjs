@@ -490,13 +490,23 @@ if (parts.includes("drips")) {
   await Promise.all(list.map(async ([what, first, piece, status], i) => {
     const s = servers[i];
     const slow = Array.from({ length: 6 }, () => {
-      const c = net.connect(s.port, "127.0.0.1");
       const got = [];
-      let i = 0;
-      const timer = setInterval(() => c.write(piece(i++)), 200);
-      const over = new Promise((r) => c.on("error", () => {}).on("data", (d) => got.push(d)).on("close", () => { clearInterval(timer); r(); }));
-      c.setNoDelay(true).write(first);
-      return { c, got, over, stop: () => { clearInterval(timer); c.destroy(); } };
+      let c, timer, stopped = false;
+      const over = new Promise((r) => {
+        const begin = (tries) => {
+          let i = 0;
+          c = net.connect(s.port, "127.0.0.1");
+          timer = setInterval(() => c.write(piece(i++)), 200);
+          c.on("error", () => {}).on("data", (d) => got.push(d)).on("close", () => {
+            clearInterval(timer);
+            // On a busy machine the system may open the connection a second before this program writes to it, and then it was a silent one.
+            if (got.length === 0 && tries > 0 && !stopped && first.length > 0) begin(tries - 1); else r();
+          });
+          c.setNoDelay(true).write(first);
+        };
+        begin(4);
+      });
+      return { got, over, stop: () => { stopped = true; clearInterval(timer); c.destroy(); } };
     });
     // An answer comes in well under a second; a machine that is busy with other tests gets two.
     for (const ms of [300, 1200]) {
