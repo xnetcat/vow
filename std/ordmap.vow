@@ -138,8 +138,9 @@ fn ordmap.len(
 
 type ordmap.Index(n: i64) { index(i: i64, ghost lo: 0 <= i, ghost hi: i <= n) }
 
-// The number of keys that are `left` of `key`, which are the first ones: at least `lo` and at most `hi`.
-fn ordmap.cut(
+// The same as `ordmap.cut`, by halves: the answers of `left` choose numbers here and no branch, so that each look at a key waits
+// for the one before.
+fn ordmap.search(
   ghost K: Own, left: (ref x: K, ref key: K) -> Bool, ref keys: vec.Vec(K), ref key: K, lo: i64,
   hi: i64
 ) -> ordmap.Index(vec.len(keys))
@@ -147,12 +148,32 @@ fn ordmap.cut(
   if lo < hi {
     let mid = lo + i64.shr_u(hi - lo, 1);
     if left(keys[mid], key) {
-      ordmap.cut(left, keys, key, mid + 1, hi)
+      ordmap.search(left, keys, key, mid + 1, hi)
     } else {
-      ordmap.cut(left, keys, key, lo, mid)
+      ordmap.search(left, keys, key, lo, mid)
     }
   } else {
     ordmap.Index.index(lo)
+  }
+}
+
+// The number of keys that are `left` of `key`, which are the first ones: at least `lo` and at most `hi`.
+//
+// It goes by eights first. The keys of a node take several lines of the cache, and here the processor guesses the
+// way and reads the next ones already, where halves alone would wait for the memory at every step.
+fn ordmap.cut(
+  ghost K: Own, left: (ref x: K, ref key: K) -> Bool, ref keys: vec.Vec(K), ref key: K, lo: i64,
+  hi: i64
+) -> ordmap.Index(vec.len(keys))
+  where 0 <= lo, lo <= hi, hi <= vec.len(keys) decreases hi - lo {
+  if lo < hi - 7 {
+    if left(keys[lo + 7], key) {
+      ordmap.cut(left, keys, key, lo + 8, hi)
+    } else {
+      ordmap.search(left, keys, key, lo, lo + 7)
+    }
+  } else {
+    ordmap.search(left, keys, key, lo, hi)
   }
 }
 
