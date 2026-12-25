@@ -29,7 +29,7 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 | Linux on x86-64 | `vow-x86_64-unknown-linux-musl.tar.gz` | any distribution |
 | Linux on ARM64 | `vow-aarch64-unknown-linux-musl.tar.gz` | any distribution |
 | macOS on Apple processors | `vow-aarch64-apple-darwin.tar.gz` | from macOS 11 |
-| macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | checks programs and builds them for other systems; `vow run` and `vow test` do not work |
+| macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | from macOS 11; a program can use 32 GiB of memory at most |
 | Windows | none | Linux programs run in WSL; nobody has tried it with Vow |
 
 ## Other ways

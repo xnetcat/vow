@@ -1,0 +1,4 @@
+package vtoml
+version 0.1.0
+allow files random environment arguments input output
+dep posix path "../posix"

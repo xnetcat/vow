@@ -52,14 +52,14 @@
 //! - The marks of `par let` and `spawn` (docs/THREADS.md): complete calls, a spawned proc
 //!   that owns its arguments (`E2538`). A branch is checked in the context without the
 //!   results of the branches before it.
+//! - Ownership (7.2 to 7.4 and docs/THREADS.md 1 and 2; own.rs, `E41xx`): what is linear is
+//!   consumed once on every path, what is borrowed is not consumed, a borrow does not outlive
+//!   what it borrows, and nothing is borrowed and consumed by one call or `par let`.
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!
 //! # What is not re-checked
 //!
-//! - Linear ownership (7.2): consumption, borrowing and the other ownership rules have
-//!   their own reference implementation (`vow-linear`). So is that no branch of a `par let`
-//!   consumes what another one borrows (`E2532`).
 //! - Which file a `builtin` declaration comes from (only the standard library may write
 //!   them), `export` signatures (9.4), and every lowering/runtime rule (E3xxx).
 //! - Anything that runs out of the reduction budget or the nesting limit: that is
@@ -73,13 +73,20 @@
 
 mod check;
 pub mod codes;
+mod computed;
 mod env;
 mod facts;
+mod foreign;
+mod hidden;
 mod machine;
+mod own;
 mod par;
 mod place;
 mod procs;
+mod read;
+pub mod statement;
 mod termination;
+mod text;
 
 use std::rc::Rc;
 
@@ -314,7 +321,7 @@ fn extern_kind(e: &ExternDecl) -> Kind {
     let is = |t: &TermRef, name: &str| matches!(&**t, Term::Global { name: n, .. } if **n == *name);
     let arity = e.params.len();
     match (e.kind, &e.params[..]) {
-        (FnKind::Proc, _) => Kind::Proc { arity },
+        (FnKind::Proc, _) => Kind::Proc { arity, body: false },
         (_, [s]) if &*e.name == STR_LEN && e.link == Link::Builtin && is(&s.ty, STR) && is(&e.ret, I64) => Kind::Length,
         _ => Kind::BuiltinFn { arity },
     }
@@ -364,7 +371,7 @@ impl Core {
             rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op) });
         }
         let print = pi(Mult::Many, i64t(), global(UNIT));
-        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1 } });
+        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1, body: false } });
         rc
     }
 
@@ -412,7 +419,7 @@ impl Core {
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> R<()> {
-        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+        if e.link != Link::Builtin && e.kind != FnKind::Proc {
             return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
         }
         {
@@ -542,7 +549,7 @@ impl Core {
                 self.assumptions.push(a.name.to_string());
             }
             Decl::Extern(e) => {
-                if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+                if e.link != Link::Builtin && e.kind != FnKind::Proc {
                     return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
                 }
                 let kind = extern_kind(e);
@@ -604,7 +611,7 @@ impl Core {
     }
 
     fn declare_proc(&mut self, f: &FnDecl) {
-        let kind = Kind::Proc { arity: f.params.len() };
+        let kind = Kind::Proc { arity: f.params.len(), body: true };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
     }
 
@@ -621,7 +628,10 @@ impl Core {
         }
         r.members().try_for_each(|f| self.check_signature(f))?;
         r.members().for_each(|f| self.declare_proc(f));
-        let bodies = r.members().try_for_each(|f| self.check_fn_body(f, true).map(|_| ()));
+        let bodies = r.members().try_for_each(|f| {
+            self.check_fn_body(f, true)?;
+            own::check(&self.globals, f)
+        });
         if bodies.is_err() {
             r.members().for_each(|f| {
                 self.globals.remove(&f.name);
@@ -646,9 +656,9 @@ impl Core {
         }
         self.check_signature(f)?;
         let arity = f.params.len();
-        let kind = if is_proc { Kind::Proc { arity } } else { Kind::Fn { arity, body: None, rec_arg: None, constant: false } };
+        let kind = if is_proc { Kind::Proc { arity, body: true } } else { Kind::Fn { arity, body: None, rec_arg: None, constant: false } };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
-        let r = self.check_fn_body(f, is_proc);
+        let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f).map(|()| found));
         let (rec_arg, lemma) = match r {
             Ok(x) => x,
             Err(e) => {

@@ -6,7 +6,7 @@ stands in its README.
 | Tool | Like | For |
 |---|---|---|
 | [`vawk`](vawk/README.md) | gawk | working on lines and their fields by a program |
-| [`vbat`](vbat/README.md) | bat, cat | Files with line numbers, colours and marks for what git does not have yet |
+| [`vbat`](vbat/README.md) | bat, cat | showing files with line numbers, colours and marks for what git does not have yet |
 | [`vdiff`](vdiff/README.md) | GNU diff, patch | what two files or directories have different, and applying it |
 | [`vdu`](vdu/README.md) | GNU du | how much room files and directories take |
 | [`vfd`](vfd/README.md) | fd | finding files and directories by their names |
@@ -17,6 +17,7 @@ stands in its README.
 | [`vmd`](vmd/README.md) | glow, markdown-it | showing Markdown in a terminal, and as HTML |
 | [`vreplace`](vreplace/README.md) | sd | finding and replacing in files |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
+| [`vtoml`](vtoml/README.md) | taplo, dasel | reading values of TOML, changing them with remarks and layout kept, and one layout for files |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
 ```sh

@@ -1,0 +1,1465 @@
+# `get` as Python's tomllib reads it, and what vtoml does with changes and layouts.
+
+like	python3	-c	import sys,tomllib,json,datetime\x0adef js(x):\x0a    if isinstance(x,datetime.datetime): return x.isoformat().replace('+00:00','Z')\x0a    return x.isoformat()\x0aa=sys.argv[1:]; j=a[1]=='-j'; a=a[1+j:]\x0ax=tomllib.loads(sys.stdin.read() if a[0]=='-' else open(a[0],newline='').read())\x0afor k in (a[1].split('.') if a[1:] else []): x=x[int(k) if isinstance(x,list) else k.strip('"')]\x0ax=js(x) if isinstance(x,(datetime.date,datetime.time)) else str(x).replace('inf','inf') if isinstance(x,float) and x-x!=0 else x\x0aprint(x if isinstance(x,str) and not j else json.dumps(x,default=js,ensure_ascii=False,separators=(',',':')))
+file	p.toml	# The package.\x0a[package]\x0aname = "tea"   # its name\x0aversion = "1.2.0"\x0aauthors = [\x0a  "ann",   # first\x0a  "bob"\x0a]\x0a\x0a# What it needs.\x0a[dependencies]\x0aserde = { version = "1.0", features = ["derive"] }\x0a"a.b" = "2"\x0arand.version = "0.8"\x0a\x0a[[bin]]\x0aname = "one"\x0a\x0a[[bin]]\x0aname = "two"\x0apath = 'src\\two.rs'\x0a
+file	all.toml	# all sorts\x0aint = -17\x0ahex = 0xff\x0abig = 9223372036854775807\x0af = 1.5\x0ayes = true\x0ano = false\x0as = "a\\tb \\"q\\" \\u00e9 #"\x0alit = 'C:\\x'\x0along = """\x0aone\x0atwo \\\x0a   three"""\x0aday = 1979-05-27\x0aat = 07:32:00\x0awhen = 1979-05-27T07:32:00Z\x0alocal = 1979-05-27T07:32:00\x0aoff = 1979-05-27T07:32:00.123456-07:00\x0aempty = []\x0anone = {}\x0adeep = [[1, 2], [], [{ a = [{ b = 3 }] }]]\x0a[x.y.z]\x0aw = 1\x0a[x]\x0aq."u v".t = 2\x0a
+file	ugly.toml	\x0a\x0a  a=1\x0ab   =  [1,2 , 3,]# tail\x0a"c d"  = {x=1,y.z  = [ ] }\x0a\x0a\x0a# far\x0a\x0a\x0a# above\x0a[ t . "u" ]  # head\x0ak = [\x0a1,\x0a    2 # two\x0a    , 3\x0a\x0a  # own\x0a\x0a]\x0a[[ l ]]\x0a# in l\x0am = """\x0a  as it is   \x0a"""\x0a[[l]]\x0a
+file	crlf.toml	a = 1\x0d\x0a[b]\x0d\x0ac = [\x0d\x0a1,\x0d\x0a]\x0d\x0a
+file	bad.toml	a = 1\x0ab = \x0a
+file	empty.toml	
+file	open.toml	a = 1
+file	bom.toml	\xef\xbb\xbfa = 1\x0a[t]\x0ab = 2\x0a
+file	inline.toml	a = {}\x0ab = { x = 1, y = { z = 2 } }\x0al = [1, 2, 3]\x0am = [\x0a  1,\x0a  2,\x0a]\x0an = []\x0a
+file	latin.toml	a = "\xff"\x0a
+
+run	get	p.toml
+out	{"package":{"name":"tea","version":"1.2.0","authors":["ann","bob"]},"dependencies":{"serde":{"version":"1.0","features":["derive"]},"a.b":"2","rand":{"version":"0.8"}},"bin":[{"name":"one"},{"name":"two","path":"src\\\\two.rs"}]}
+status	0
+run	get	-j	p.toml
+out	{"package":{"name":"tea","version":"1.2.0","authors":["ann","bob"]},"dependencies":{"serde":{"version":"1.0","features":["derive"]},"a.b":"2","rand":{"version":"0.8"}},"bin":[{"name":"one"},{"name":"two","path":"src\\\\two.rs"}]}
+status	0
+run	get	p.toml	package
+out	{"name":"tea","version":"1.2.0","authors":["ann","bob"]}
+status	0
+run	get	-j	p.toml	package
+out	{"name":"tea","version":"1.2.0","authors":["ann","bob"]}
+status	0
+run	get	p.toml	package.name
+out	tea
+status	0
+run	get	-j	p.toml	package.name
+out	"tea"
+status	0
+run	get	p.toml	package.authors
+out	["ann","bob"]
+status	0
+run	get	-j	p.toml	package.authors
+out	["ann","bob"]
+status	0
+run	get	p.toml	package.authors.1
+out	bob
+status	0
+run	get	-j	p.toml	package.authors.1
+out	"bob"
+status	0
+run	get	p.toml	dependencies
+out	{"serde":{"version":"1.0","features":["derive"]},"a.b":"2","rand":{"version":"0.8"}}
+status	0
+run	get	-j	p.toml	dependencies
+out	{"serde":{"version":"1.0","features":["derive"]},"a.b":"2","rand":{"version":"0.8"}}
+status	0
+run	get	p.toml	dependencies.serde.version
+out	1.0
+status	0
+run	get	-j	p.toml	dependencies.serde.version
+out	"1.0"
+status	0
+run	get	p.toml	dependencies.rand
+out	{"version":"0.8"}
+status	0
+run	get	-j	p.toml	dependencies.rand
+out	{"version":"0.8"}
+status	0
+run	get	p.toml	dependencies.serde.features.0
+out	derive
+status	0
+run	get	-j	p.toml	dependencies.serde.features.0
+out	"derive"
+status	0
+run	get	p.toml	bin
+out	[{"name":"one"},{"name":"two","path":"src\\\\two.rs"}]
+status	0
+run	get	-j	p.toml	bin
+out	[{"name":"one"},{"name":"two","path":"src\\\\two.rs"}]
+status	0
+run	get	p.toml	bin.1
+out	{"name":"two","path":"src\\\\two.rs"}
+status	0
+run	get	-j	p.toml	bin.1
+out	{"name":"two","path":"src\\\\two.rs"}
+status	0
+run	get	p.toml	bin.1.path
+out	src\\two.rs
+status	0
+run	get	-j	p.toml	bin.1.path
+out	"src\\\\two.rs"
+status	0
+run	get	p.toml	bin.0.name
+out	one
+status	0
+run	get	-j	p.toml	bin.0.name
+out	"one"
+status	0
+run	get	all.toml
+out	{"int":-17,"hex":255,"big":9223372036854775807,"f":1.5,"yes":true,"no":false,"s":"a\\tb \\"q\\" \xc3\xa9 #","lit":"C:\\\\x","long":"one\\ntwo three","day":"1979-05-27","at":"07:32:00","when":"1979-05-27T07:32:00Z","local":"1979-05-27T07:32:00","off":"1979-05-27T07:32:00.123456-07:00","empty":[],"none":{},"deep":[[1,2],[],[{"a":[{"b":3}]}]],"x":{"y":{"z":{"w":1}},"q":{"u v":{"t":2}}}}
+status	0
+run	get	-j	all.toml
+out	{"int":-17,"hex":255,"big":9223372036854775807,"f":1.5,"yes":true,"no":false,"s":"a\\tb \\"q\\" \xc3\xa9 #","lit":"C:\\\\x","long":"one\\ntwo three","day":"1979-05-27","at":"07:32:00","when":"1979-05-27T07:32:00Z","local":"1979-05-27T07:32:00","off":"1979-05-27T07:32:00.123456-07:00","empty":[],"none":{},"deep":[[1,2],[],[{"a":[{"b":3}]}]],"x":{"y":{"z":{"w":1}},"q":{"u v":{"t":2}}}}
+status	0
+run	get	all.toml	int
+out	-17
+status	0
+run	get	-j	all.toml	int
+out	-17
+status	0
+run	get	all.toml	hex
+out	255
+status	0
+run	get	-j	all.toml	hex
+out	255
+status	0
+run	get	all.toml	big
+out	9223372036854775807
+status	0
+run	get	-j	all.toml	big
+out	9223372036854775807
+status	0
+run	get	all.toml	f
+out	1.5
+status	0
+run	get	-j	all.toml	f
+out	1.5
+status	0
+run	get	all.toml	yes
+out	true
+status	0
+run	get	-j	all.toml	yes
+out	true
+status	0
+run	get	all.toml	s
+out	a\tb "q" \xc3\xa9 #
+status	0
+run	get	-j	all.toml	s
+out	"a\\tb \\"q\\" \xc3\xa9 #"
+status	0
+run	get	all.toml	lit
+out	C:\\x
+status	0
+run	get	-j	all.toml	lit
+out	"C:\\\\x"
+status	0
+run	get	all.toml	long
+out	one
+out	two three
+status	0
+run	get	-j	all.toml	long
+out	"one\\ntwo three"
+status	0
+run	get	all.toml	day
+out	1979-05-27
+status	0
+run	get	-j	all.toml	day
+out	"1979-05-27"
+status	0
+run	get	all.toml	at
+out	07:32:00
+status	0
+run	get	-j	all.toml	at
+out	"07:32:00"
+status	0
+run	get	all.toml	when
+out	1979-05-27T07:32:00Z
+status	0
+run	get	-j	all.toml	when
+out	"1979-05-27T07:32:00Z"
+status	0
+run	get	all.toml	local
+out	1979-05-27T07:32:00
+status	0
+run	get	-j	all.toml	local
+out	"1979-05-27T07:32:00"
+status	0
+run	get	all.toml	off
+out	1979-05-27T07:32:00.123456-07:00
+status	0
+run	get	-j	all.toml	off
+out	"1979-05-27T07:32:00.123456-07:00"
+status	0
+run	get	all.toml	empty
+out	[]
+status	0
+run	get	-j	all.toml	empty
+out	[]
+status	0
+run	get	all.toml	none
+out	{}
+status	0
+run	get	-j	all.toml	none
+out	{}
+status	0
+run	get	all.toml	deep
+out	[[1,2],[],[{"a":[{"b":3}]}]]
+status	0
+run	get	-j	all.toml	deep
+out	[[1,2],[],[{"a":[{"b":3}]}]]
+status	0
+run	get	all.toml	deep.2.0.a.0.b
+out	3
+status	0
+run	get	-j	all.toml	deep.2.0.a.0.b
+out	3
+status	0
+run	get	all.toml	x
+out	{"y":{"z":{"w":1}},"q":{"u v":{"t":2}}}
+status	0
+run	get	-j	all.toml	x
+out	{"y":{"z":{"w":1}},"q":{"u v":{"t":2}}}
+status	0
+run	get	all.toml	x.y.z.w
+out	1
+status	0
+run	get	-j	all.toml	x.y.z.w
+out	1
+status	0
+run	get	all.toml	x.q."u v".t
+out	2
+status	0
+run	get	-j	all.toml	x.q."u v".t
+out	2
+status	0
+run	get	ugly.toml
+out	{"a":1,"b":[1,2,3],"c d":{"x":1,"y":{"z":[]}},"t":{"u":{"k":[1,2,3]}},"l":[{"m":"  as it is   \\n"},{}]}
+status	0
+run	get	-j	ugly.toml
+out	{"a":1,"b":[1,2,3],"c d":{"x":1,"y":{"z":[]}},"t":{"u":{"k":[1,2,3]}},"l":[{"m":"  as it is   \\n"},{}]}
+status	0
+run	get	ugly.toml	"c d".y
+out	{"z":[]}
+status	0
+run	get	-j	ugly.toml	"c d".y
+out	{"z":[]}
+status	0
+run	get	ugly.toml	t.u.k
+out	[1,2,3]
+status	0
+run	get	-j	ugly.toml	t.u.k
+out	[1,2,3]
+status	0
+run	get	ugly.toml	l
+out	[{"m":"  as it is   \\n"},{}]
+status	0
+run	get	-j	ugly.toml	l
+out	[{"m":"  as it is   \\n"},{}]
+status	0
+run	get	ugly.toml	l.0.m
+out	  as it is   
+out	
+status	0
+run	get	-j	ugly.toml	l.0.m
+out	"  as it is   \\n"
+status	0
+run	get	crlf.toml
+out	{"a":1,"b":{"c":[1]}}
+status	0
+run	get	-j	crlf.toml
+out	{"a":1,"b":{"c":[1]}}
+status	0
+run	get	crlf.toml	b.c
+out	[1]
+status	0
+run	get	-j	crlf.toml	b.c
+out	[1]
+status	0
+run	get	empty.toml
+out	{}
+status	0
+run	get	-j	empty.toml
+out	{}
+status	0
+run	get	inline.toml	b.y.z
+out	2
+status	0
+run	get	-j	inline.toml	b.y.z
+out	2
+status	0
+run	get	inline.toml	l.2
+out	3
+status	0
+run	get	-j	inline.toml	l.2
+out	3
+status	0
+run	get	inline.toml	m
+out	[1,2]
+status	0
+run	get	-j	inline.toml	m
+out	[1,2]
+status	0
+run	get	-	a
+in	a = [1, 2.0]\x0a
+out	[1,2.0]
+status	0
+run	get	-
+in	[a]\x0ab.c = "x"\x0a
+out	{"a":{"b":{"c":"x"}}}
+status	0
+# ours
+run	check	p.toml
+status	0
+# ours
+run	check	bad.toml
+status	1
+# ours
+run	check	latin.toml
+status	1
+# ours
+run	check	gone.toml
+status	1
+# ours
+run	get	p.toml	nothing
+status	1
+# ours
+run	get	p.toml	package.authors.2
+status	1
+# ours
+run	get	p.toml	a b
+status	2
+# ours
+run	get	p.toml	
+out	{"package":{"name":"tea","version":"1.2.0","authors":["ann","bob"]},"dependencies":{"serde":{"version":"1.0","features":["derive"]},"a.b":"2","rand":{"version":"0.8"}},"bin":[{"name":"one"},{"name":"two","path":"src\\\\two.rs"}]}
+status	0
+# ours
+run	get	bad.toml
+status	1
+# ours
+run	get
+status	2
+# ours
+run	nothing	x
+status	2
+# ours
+run	set	p.toml	a
+status	2
+# ours
+run	--version
+out	vtoml 0.1.0
+status	0
+# ours
+run	fmt	-c	p.toml	ugly.toml	bad.toml
+out	p.toml
+out	ugly.toml
+status	2
+# ours
+run	fmt	-c	empty.toml	open.toml
+out	open.toml
+status	1
+# ours
+run	set	-p	p.toml	package.version	"1.3.0"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.3.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	package.edition	"2024"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	edition = "2024"
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	dependencies.serde.version	"2"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "2", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	dependencies.serde.default	false
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"], default = false }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	dependencies.rand.features	[]
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	rand.features = []
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	dependencies.log	{ version = "0.4" }
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	log = { version = "0.4" }
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	package.authors.2	"cy"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob",
+out	  "cy"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	package.authors.0	"dee"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "dee",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	bin.1.path	"b.rs"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = "b.rs"
+status	0
+# ours
+run	set	-p	p.toml	bin.0.path	"a.rs"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	path = "a.rs"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	bin.2.name	"three"
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+out	
+out	[[bin]]
+out	name = "three"
+status	0
+# ours
+run	set	-p	p.toml	bin.3.name	"four"
+status	1
+# ours
+run	set	-p	p.toml	profile.release.lto	true
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+out	
+out	[profile.release]
+out	lto = true
+status	0
+# ours
+run	set	-p	p.toml	"new name"."a.b"	1
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+out	
+out	["new name"]
+out	"a.b" = 1
+status	0
+# ours
+run	set	-p	p.toml	top	1
+out	top = 1
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	package	1
+status	1
+# ours
+run	set	-p	p.toml	package.name.x	1
+status	1
+# ours
+run	set	-p	p.toml	dependencies.rand	1
+status	1
+# ours
+run	set	-p	p.toml	bin.2	1
+status	1
+# ours
+run	set	-p	p.toml	package.name	hello
+status	2
+# ours
+run	set	-p	p.toml	package.name	1 # x
+status	2
+# ours
+run	set	-p	p.toml	package.name	1\x0ab = 2
+status	2
+# ours
+run	set	-p	p.toml	-s	package.name	a "b"\x0a
+out	# The package.
+out	[package]
+out	name = "a \\"b\\"\\n"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	p.toml	package.size	-5
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	size = -5
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	set	-p	inline.toml	a.x	1
+out	a = { x = 1 }
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	b.w	2
+out	a = {}
+out	b = { x = 1, y = { z = 2 }, w = 2 }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	b.y.z	3
+out	a = {}
+out	b = { x = 1, y = { z = 3 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	b.y.v.u	3
+out	a = {}
+out	b = { x = 1, y = { z = 2, v.u = 3 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	l.3	4
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3, 4]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	l.4	4
+status	1
+# ours
+run	set	-p	inline.toml	l.0	[0]
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [[0], 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	m.2	3
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	  3,
+out	]
+out	n = []
+status	0
+# ours
+run	set	-p	inline.toml	n.0	1
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = [1]
+status	0
+# ours
+run	set	-p	inline.toml	c	1
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+out	c = 1
+status	0
+# ours
+run	set	-p	crlf.toml	b.d	2
+out	a = 1\x0d
+out	[b]\x0d
+out	c = [\x0d
+out	1,\x0d
+out	]\x0d
+out	d = 2\x0d
+status	0
+# ours
+run	set	-p	crlf.toml	z	2
+out	a = 1\x0d
+out	z = 2\x0d
+out	[b]\x0d
+out	c = [\x0d
+out	1,\x0d
+out	]\x0d
+status	0
+# ours
+run	set	-p	open.toml	b.d	2
+out	a = 1
+out	
+out	[b]
+out	d = 2
+status	0
+# ours
+run	set	-p	open.toml	z	2
+out	a = 1
+out	z = 2
+status	0
+# ours
+run	set	-p	empty.toml	b.d	2
+out	[b]
+out	d = 2
+status	0
+# ours
+run	set	-p	empty.toml	z	2
+out	z = 2
+status	0
+# ours
+run	set	-p	bom.toml	b.d	2
+out	\xef\xbb\xbfa = 1
+out	[t]
+out	b = 2
+out	
+out	[b]
+out	d = 2
+status	0
+# ours
+run	set	-p	bom.toml	z	2
+out	\xef\xbb\xbfa = 1
+out	z = 2
+out	[t]
+out	b = 2
+status	0
+# ours
+run	del	-p	p.toml	package.version
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	package.authors
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	package.authors.0
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	package.authors.1
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	package
+out	# The package.
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	dependencies.serde
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	dependencies.serde.version
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	dependencies.serde.features
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0" }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	dependencies.rand
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	dependencies
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	bin
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+status	0
+# ours
+run	del	-p	p.toml	bin.0
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	bin.1
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+status	0
+# ours
+run	del	-p	p.toml	bin.1.name
+out	# The package.
+out	[package]
+out	name = "tea"   # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann",   # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	del	-p	p.toml	nothing
+status	1
+# ours
+run	del	-p	p.toml	package.name.x
+status	1
+# ours
+run	del	-p	inline.toml	a
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	b.x
+out	a = {}
+out	b = { y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	b.y
+out	a = {}
+out	b = { x = 1 }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	b.y.z
+out	a = {}
+out	b = { x = 1, y = {  } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	l.0
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	l.1
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	l.2
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	m.0
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	m.1
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	]
+out	n = []
+status	0
+# ours
+run	del	-p	inline.toml	n.0
+status	1
+# ours
+run	fmt	-p	p.toml
+out	# The package.
+out	[package]
+out	name = "tea" # its name
+out	version = "1.2.0"
+out	authors = [
+out	  "ann", # first
+out	  "bob"
+out	]
+out	
+out	# What it needs.
+out	[dependencies]
+out	serde = { version = "1.0", features = ["derive"] }
+out	"a.b" = "2"
+out	rand.version = "0.8"
+out	
+out	[[bin]]
+out	name = "one"
+out	
+out	[[bin]]
+out	name = "two"
+out	path = 'src\\two.rs'
+status	0
+# ours
+run	fmt	-p	all.toml
+out	# all sorts
+out	int = -17
+out	hex = 0xff
+out	big = 9223372036854775807
+out	f = 1.5
+out	yes = true
+out	no = false
+out	s = "a\\tb \\"q\\" \\u00e9 #"
+out	lit = 'C:\\x'
+out	long = """
+out	one
+out	two \\
+out	   three"""
+out	day = 1979-05-27
+out	at = 07:32:00
+out	when = 1979-05-27T07:32:00Z
+out	local = 1979-05-27T07:32:00
+out	off = 1979-05-27T07:32:00.123456-07:00
+out	empty = []
+out	none = {}
+out	deep = [[1, 2], [], [{ a = [{ b = 3 }] }]]
+out	
+out	[x.y.z]
+out	w = 1
+out	
+out	[x]
+out	q."u v".t = 2
+status	0
+# ours
+run	fmt	-p	ugly.toml
+out	a = 1
+out	b = [1, 2, 3] # tail
+out	"c d" = { x = 1, y.z = [] }
+out	
+out	# far
+out	
+out	# above
+out	[t.u] # head
+out	k = [
+out	  1,
+out	  2, # two
+out	  3
+out	
+out	  # own
+out	
+out	]
+out	
+out	[[l]]
+out	# in l
+out	m = """
+out	  as it is   
+out	"""
+out	
+out	[[l]]
+status	0
+# ours
+run	fmt	-p	crlf.toml
+out	a = 1\x0d
+out	\x0d
+out	[b]\x0d
+out	c = [\x0d
+out	  1,\x0d
+out	]\x0d
+status	0
+# ours
+run	fmt	-p	bad.toml
+status	2
+# ours
+run	fmt	-p	empty.toml
+status	0
+# ours
+run	fmt	-p	open.toml
+out	a = 1
+status	0
+# ours
+run	fmt	-p	bom.toml
+out	a = 1
+out	
+out	[t]
+out	b = 2
+status	0
+# ours
+run	fmt	-p	inline.toml
+out	a = {}
+out	b = { x = 1, y = { z = 2 } }
+out	l = [1, 2, 3]
+out	m = [
+out	  1,
+out	  2,
+out	]
+out	n = []
+status	0
+# ours
+run	fmt	-p	latin.toml
+status	2
+# ours
+run	fmt	-
+in	a=1
+out	a = 1
+status	0
+# ours
+run	set	-	a	2
+in	a=1 # one\x0a
+out	a=2 # one
+status	0

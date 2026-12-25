@@ -33,7 +33,7 @@ fn vdu_holds_out() {
     assert_eq!(say(&["-lsb", "a", "b"]).0, "312\ta\n300\tb\n");
     // Without rights: said once, and the rest counts. The administrator may read everything.
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(files.join("b"), PermissionsExt::from_mode(0)).expect("no rights");
+    std::fs::set_permissions(files.join("b"), PermissionsExt::from_mode(0o0)).expect("no rights");
     if std::fs::read_dir(files.join("b")).is_err() {
         let expected = "vdu: cannot read directory 'b': Permission denied\n";
         assert_eq!(say(&["-sb", "b", "c"]), ("0\tb\n7\tc\n".into(), expected.into(), Some(1)));

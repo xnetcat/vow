@@ -113,6 +113,18 @@ fn vjq.value.new(
   )
 }
 
+// `m` with room for `n` numbers on the tape if nothing is on it: for a long text this saves copies while it grows.
+fn vjq.value.reserve(m: vjq.value.Memory, n: i64) -> vjq.value.Memory {
+  let memory(pool, tape, stack, error, run) = m;
+  let tape = if vec.len(tape) == 0 {
+    let _ = vec.drop(tape);
+    vec.with_capacity(i64, n)
+  } else {
+    tape
+  };
+  vjq.value.Memory.memory(pool, tape, stack, error, run)
+}
+
 fn vjq.value.free(m: vjq.value.Memory) -> vjq.value.Out {
   let memory(pool, tape, stack, _, run) = m;
   let _ = Str.drop(pool);

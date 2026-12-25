@@ -33,4 +33,21 @@ What is different from `bat`:
 - A file with a zero in its first 1024 bytes is binary; `bat` looks only at the first line. UTF-16 is binary, too.
 - Control characters in a name are shown as `?`.
 - Where several shortest differences exist, a mark can stand at another one of the same lines. Filters and line ends that git converts (`core.autocrlf`) are not known: such a file has marks everywhere.
+- The output counts as a terminal if it is a character device, so `/dev/null` does, too.
 - `--map-syntax`, `--theme`, `--italic-text`, `--ignored-suffix`, configuration files and the cache of syntaxes are missing.
+
+## Speed
+
+`python3 apps/bench.py --runs 2 --size 4 vbat` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
+instructions say more than the times. The colours are other ones than those of bat, which knows far more about each language and takes most of its time for that, without colours, too.
+
+### A C file of 0.8 MB
+
+| | | time | instructions | cycles | kernel | memory | output |
+|---|---|--:|--:|--:|--:|--:|---|
+| colours and decorations | vbat | 101 ms | 440 M | 209 M | 18 M | 2 MB | **not the same** |
+|  | bat | 5,458 ms | 11,170 M | 6,602 M | 314 M | 16 MB | 5,713,750 bytes |
+| only the numbers | vbat | 123 ms | 247 M | 116 M | 14 M | 1 MB | the same |
+|  | bat | 3,745 ms | 10,673 M | 6,218 M | 258 M | 12 MB | 1,029,425 bytes |
+| as it is | vbat | 9 ms | 4 M | 3 M | 9 M | 1 MB | the same |
+|  | bat | 64 ms | 23 M | 25 M | 66 M | 8 MB | 803,736 bytes |

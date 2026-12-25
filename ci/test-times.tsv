@@ -32,16 +32,18 @@ vow-cli:test:guide	71
 vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
-vow-cli:test:apps	60
+vow-cli:test:apps	300
 vow-cli:test:http	52
 vow-cli:test:remembered	51
 vow-recheck:test:types	51
 vow-backend:test:shapes	48
 vow-backend:test:limits	46
 vow-recheck:test:timing	46
+vow-cli:test:mutants	45
 vow-cli:test:kit	43
 vow-arith:test:equations	40
 vow-backend:test:pressure	39
+vow-cli:test:statements	38
 vow-backend:test:fours	38
 vow-cli:test:tasks	37
 vow-cli:test:math	34
@@ -57,6 +59,7 @@ vow-cli:test:tls	28
 vow-backend:test:states	27
 vow-cli:test:robust	26
 vow-lower:test:derive	25
+vow-cli:test:library	25
 vow-recheck:test:search	25
 vow-arith:test:compare	23
 vow-cli:test:rename	22

@@ -88,8 +88,13 @@ def browser():
 
 
 def native():
-    """Whether this system runs the native executables that the tests build: all but Intel Macs."""
-    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"))
+    """Whether this system runs the native executables that the tests build."""
+    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"))
+
+
+def peers():
+    """Whether everything that `ci/data_test.py` compares with works here."""
+    return subprocess.run([sys.executable, os.path.join(ROOT, "ci", "data_test.py"), "--peers"]).returncode == 0
 
 
 def peers():

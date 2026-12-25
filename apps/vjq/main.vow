@@ -290,8 +290,8 @@ proc vjq.text(
 ) -> vjq.value.Memory {
   let n = Str.len(src);
   let first = if text.matches_at(src, "\u{feff}", 0) { 3 } else { 0 };
-  let size = 1048576;
-  let count = 32;
+  let size = 131072;
+  let count = 64;
   let name = vjq.value.file_name(m.run.files, 0);
   let split = 2 * size < n && p.g.uses == 0 && !how.lines && !how.status
     && i64.and(how.style, 8) == 0;
@@ -303,13 +303,17 @@ proc vjq.text(
     let line = if pieces { vjq.line_after(src, at + 1) } else { 0 };
     let probe = if pieces && line < at + size {
       let m = vjq.value.new("", vec.new(), vjq.value.new_out(vjq.value.Sink.keep), vec.new());
-      let step(x, _, end, wrong) = vjq.read.value(src, m, vjq.read.blank(src, at));
+      // Only this line is read here: what begins in it may be the rest of the file.
+      let s = text.slice(src, at, line);
+      let step(x, _, _, wrong) = vjq.read.value(s, m, vjq.read.blank(s, 0));
       vjq.value.free_out(vjq.value.free(x));
-      wrong == 0 && end <= line
+      Str.drop(s);
+      wrong == 0
     } else {
       false
     };
     if !probe {
+      let m = if pieces { vjq.value.reserve(m, i64.div(n, 8)) } else { m };
       let ran(m, _, _) = vjq.run(p, src, m, at, n, false);
       break(m)
     } else {

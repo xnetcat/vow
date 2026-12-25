@@ -232,6 +232,9 @@ impl Play {
             user_decls,
             packages: Vec::new(),
             derived: Default::default(),
+            foreign: Vec::new(),
+            libraries: Default::default(),
+            said: Default::default(),
         }
     }
 

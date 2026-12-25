@@ -23,6 +23,6 @@ def tables(b):
         for shown, color, args in (
             ("colours and decorations", True, ["--decorations=always", "--terminal-width=100"]),
             ("only the numbers", False, ["--decorations=always", "--terminal-width=100", "-n"]),
-            ("as it is", False, []),
+            ("as it is", False, ["--decorations=never"]),
         )
     ]

@@ -15,6 +15,7 @@ mod vloc;
 mod vmd;
 mod vreplace;
 mod vsed;
+mod vtoml;
 mod vwc;
 use common::*;
 

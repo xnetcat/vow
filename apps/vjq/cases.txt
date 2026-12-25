@@ -12,6 +12,23 @@ file	program.jq	# a comment\ndef f: .+1;\n[1,2] | map(f)\n
 file	mark.json	\xef\xbb\xbf[1]\n
 file	empty.json	
 
+# Numbers near a millionth, and with more digits than are read at once; names that begin and end the same, and names twice.
+
+run	-c	.
+in	[0.000001,0.0000010,0.0000001,-0.00000012,0.00000,0.0000000,0.0000005,0.5510472537913857,0.05510472537913857123456789,12345678901234567,1234567890123456.5]
+out	[0.000001,0.0000010,1E-7,-1.2E-7,0.00000,0E-7,5E-7,0.5510472537913857,0.05510472537913857123456789,12345678901234567,1234567890123456.5]
+status	0
+
+run	-c	.
+in	{"id":0,"type":1,"name":2,"nome":3,"login":4,"long":5,"lion":6,"a":7,"b":8,"ab":9,"ba":10,"aa":11,"":12,"name":13,"xxxxxxxxxxxxxxxxxy":14,"xxxxxxxxxxxxxxxxxz":15,"id":16,"":17}
+out	{"id":16,"type":1,"name":13,"nome":3,"login":4,"long":5,"lion":6,"a":7,"b":8,"ab":9,"ba":10,"aa":11,"":17,"xxxxxxxxxxxxxxxxxy":14,"xxxxxxxxxxxxxxxxxz":15}
+status	0
+
+run	-c	.
+in	{"abcdefghijklmnop":1,"abcdefghijklmnop":2,"abcdefghijklmnoq":3}
+out	{"abcdefghijklmnop":2,"abcdefghijklmnoq":3}
+status	0
+
 # Printing
 
 run	.

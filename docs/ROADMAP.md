@@ -5,10 +5,14 @@ links. The order within a part is not a schedule.
 
 ## Trust
 
-- **The second checker does not check ownership.** Memory safety rests on `crates/linear` and on
-  lowering alone, so a mistake there is not caught by a second implementation.
-- **The path from source to core terms is the kernel's alone.** Parsing, desugaring and elaboration are
-  done once, so an error there makes both checkers check something else than what was written.
+- **The path from the body of a function to core terms is the kernel's alone.** Statements are read by a second
+  parser and compared with what was checked (LANGUAGE.md 9.6). The parsing, desugaring and elaboration of bodies happen
+  once: a mistake there can make a program do something else than its text, within what its statements promise. The language
+  server and the playground do not compare statements.
+- **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
+  the types fit it (LANGUAGE.md 9.6).
+- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
+  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
@@ -65,7 +69,11 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
+- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+  translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+  An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
+- **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.
