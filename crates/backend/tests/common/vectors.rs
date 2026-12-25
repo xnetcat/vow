@@ -73,6 +73,14 @@ pub fn without_avx2(elf: &[u8]) -> Option<Vec<u8>> {
     Some(elf)
 }
 
+/// Whether this processor runs programs for AVX2 alone.
+pub fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// Runs all programs in all ways. Returns how many have vector loops.
 pub fn compare(programs: &[(String, Program)]) -> usize {
     compare_in(programs, false)
@@ -115,6 +123,9 @@ fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
             return jobs;
         }
         jobs.push((*k, "SSE2 only", native(p, Vectors::Base)));
+        if has_avx2() {
+            jobs.push((*k, "AVX2 only", native(p, Vectors::Avx2)));
+        }
         jobs.extend(without_avx2(&auto).map(|elf| (*k, "AVX2 absent", elf)));
         jobs.push((*k, "AVX2", auto));
         jobs

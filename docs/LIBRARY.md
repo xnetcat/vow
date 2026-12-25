@@ -486,6 +486,36 @@ proc main() {
 A word of `m` bytes can take `m` steps at each place of a text that is made for it, so for words that come from outside use
 `regex.escape` and a regular expression, whose time is linear for every text.
 
+### `std/sums.vow`
+
+The sum of many floats, and of the products of two rows of them, eight at a time.
+
+| Function | What it does |
+|---|---|
+| `sums.array(a)`, `sums.vec(v)` | The sum of all elements of an `Array(f64, n)` or a `vec.Vec(f64)`. |
+| `sums.dot(a, b)` | The sum of `a[i] *. b[i]` for two arrays of the same length. |
+| `sums.vec_dot(v, w)` | The same for two vectors, up to the end of the shorter one. |
+
+```vow
+import "std/sums.vow";
+
+// prints: 819
+// prints: 409
+proc main() {
+  let a = Array.new(4096, 0.1);
+  let b = Array.new(4096, 2.0);
+  io.print_i64(f64.to_i64(sums.dot(a, b)));
+  io.print_i64(f64.to_i64(sums.array(a)));
+  Array.drop(a);
+  Array.drop(b);
+}
+```
+
+Each addition of floats is rounded, so the order changes the result, and the compiler never changes the order that a program has.
+These functions add element `i` to sum `i mod 8`, then the eight sums together, and then what is left when the length is no
+multiple of 8. That order is part of what they promise: the result is the same on every target, and not that of a loop that adds one
+element after the other. On x86-64 with AVX2 the sum of 4,096 numbers takes 0.13 of the cycles of such a loop.
+
 ### `std/csv.vow`
 
 Comma-separated values by RFC 4180, one record at a time from a file or a pipe, or a whole text at once.
@@ -1073,6 +1103,22 @@ proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text"
 `log.Logger` writes text to the standard error and leaves out the level `debug`. A `log.Log` with another handle or form is given with
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
 because it needs all of HTTP and TLS.
+
+### `std/ui/`
+
+Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all controls, tests and limits. Effects such as requests and timers are those of
+`std/ui.vow` ([`WEB.md`](WEB.md)).
+
+| Import | Main names |
+|---|---|
+| `std/ui/kit.vow` | `kit.button`, `kit.field`, `kit.select`, `kit.dialog`, `kit.table` and some forty others. A choice is a `kit.One(n)`: `0 <= i < n` is proved. |
+| `std/ui/valid.vow` | `valid.Within(least, most)`, a number between two others; `valid.check(rule, s)` gives a `valid.Text(rule)`, which has the proof of `rule(s)`. The rules `valid.is_filled`, `valid.is_mail`, `valid.is_count`; any `fn(ref Str) -> Bool` is one. |
+| `std/ui/chart.vow` | `chart.bars`, `chart.lines`. |
+| `std/ui/look.vow` | `look.row`, `look.col`, `look.pad`, `look.fill` and others make a `look.Look`, a value of 14 numbers; `look.Theme` says what colours and sizes stand for. |
+| `std/ui/motion.vow` | `motion.at(run, now)`: where a spring is at a time. `motion.go` sends it elsewhere with the speed that it has. |
+| `std/ui/draw.vow` | `draw.open`, `draw.within`, `draw.part`, `draw.each`, `draw.local`: the tree of boxes. A box that is not closed does not check: the picture is linear. |
+| `std/ui/dom.vow` | `dom.start`, `dom.step`, `dom.stop`: the tree as a page. |
+| `std/ui/stage.vow` | `stage.begin`, `stage.act`, `stage.end`: the tree in a test. |
 
 ### Threads
 

@@ -103,6 +103,9 @@ programs that have a vector loop. The test of it comes behind the test of the nu
 turns. The AVX2 code uses VEX encodings only and ends with `vzeroupper`, so that no state
 transition is paid. FMA is not used: it rounds once where the program rounds twice.
 
+With `Vectors::Avx2` (`--cpu avx2`) there is only the second body of each function, and scalar floats use the forms with three operands
+in all of them. The start of the program then ends it with a message where the byte says no.
+
 ### ARM64
 
 Every processor has NEON, so there is one version and no test for it. For lanes of 64 bits, where NEON often does not pay, a
@@ -128,6 +131,11 @@ operation on numbers at the edges, and on random programs:
 
 On x86-64 a function with vectors has two bodies, for SSE2 and for AVX2, behind one entry that looks at a byte which the start of the
 program sets. Only the second has registers of 32 bytes; elsewhere a `V256` is two of 16. Registers are assigned as for pairs.
+
+The upper halves of the registers have to be cleared (`vzeroupper`) before code that uses SSE encodings. `x86opt/upper.rs` does that
+where the last value of 32 bytes has ended, not at every call and return, so a function that uses them in one branch pays there only.
+Behind the clearing, and in blocks without such values, registers are copied 16 bytes at a time: a copy of 32 may count as writing the
+upper halves again.
 
 A load gets its proof in the front end and loses it there: the back end sees an address, and knows only that all 16 or 32 bytes may be read.
 
@@ -156,6 +164,11 @@ In a block of more than 150 instructions the order is not only kept but used: th
 square roots and divisions first, at most twelve at a time, with what they need. They take 13
 to 20 cycles each, and a processor that finds them only when it has got there waits for them at
 the end. In `nbody` this is worth 12%.
+
+`slp/four.rs` runs after it on the body for AVX2 and puts pairs together in the same way: two pairs that go the same way become a value
+of 32 bytes (`Class::Quad`). A function gets a second body for this only when all groups together save more than the choice of the body
+and the clearing of upper halves cost, so most programs have none. Four sums over an array of 1024 numbers, written out, took 634
+instead of 890 million cycles.
 
 `unroll.rs` writes out loops with a known number of turns before that. It walks through the
 loop as it will run, with the numbers that are known: if every branch on the way is decided and

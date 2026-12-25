@@ -242,8 +242,8 @@ An index demands `0 <= i` and `i < n`, a divisor `b != 0`. `auto` proves such fa
 - `where` of the function and of the loop, and conditions in the types of values whose fields you read,
 - `let` definitions, the arm of a `match`, and laws like `0 <= Str.len(s)`.
 
-It decides what follows about `+ - *` (modulo 2^64), division by literals and positive numbers, `min`, `max`, masks and shifts. It uses no induction, and knows of
-the result of a `proc` or a loop only its type.
+It decides what follows about `+ - *` (modulo 2^64), division by literals and positive numbers, `min`, `max`, masks and shifts. It also
+proves equations of any type, opens recursive functions, looks at the cases of `if` and `match`, and does induction. Of the result of a `proc` or a loop it knows only its type.
 
 ### When it fails
 
@@ -288,26 +288,26 @@ fn nearest(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 < n { let k = cl
 ### Recursion
 
 A `fn` that calls itself on a part of a data value needs nothing. Otherwise it needs a measure that falls and stays at least 0, `decreases n` (E2011, E2037). A `proc` needs
-none. A lemma is a `fn` whose result is a fact, and a recursive one is an induction. `f.unfold(args)` says that `f(args)` is its body. `auto` uses by itself the lemmas named `f_nonneg`,
-`f_lo`, `f_hi` and `f_is` with the parameters of `f`.
+none.
+
+A lemma is a `fn` whose result is a fact. **Write it with `{ auto }` first**: that opens the function and proves by induction.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
 
-// `0 <= half(n)` alone cannot be shown, since `half(n - 2) + 1` could wrap: state both bounds.
-fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {
-  ghost let _ = half.unfold(n);
-  if n <= 1 { auto } else {
-    ghost let _ = half_lo(n - 2);            // the induction hypothesis
-    auto
-  }
-}
+fn half_lo(n: i64) -> 0 <= half(n) && half(n) <= n where 0 <= n { auto }
 
-fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
+fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 <= x {
   let k = half(x);
   if k < n { a[k] } else { -1 }              // `0 <= k` from `half_lo`
 }
 ```
+
+- `auto` finds a lemma about `f` that is named `f_..` and declared before its use. Any other needs `ghost let _ = lemma(x);`.
+- State both bounds, as here. With `0 <= half(n)` alone the sum `half(n - 2) + 1` could wrap.
+- With an accumulator, state the lemma for every value of it and not for the first one.
+- When it fails, read the end of the message. Values mean that the goal is false. A lemma in it can be pasted as it is.
+- In a proof write `match f(x) { .. }`: each arm knows what `f(x)` is.
 
 Never write an `axiom` to get through: a false one proves everything. The report of `vow check` names those that are used.
 

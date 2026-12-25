@@ -7,7 +7,7 @@ use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
 use crate::simd::lanewise::fuse;
 use crate::x86par::Records;
-use crate::{opt, thin, BackendError};
+use crate::{opt, range, thin, BackendError};
 use vow_ir::{FuncId, Program};
 
 /// The simplified and inlined functions, `None` for those no longer called, and the order
@@ -109,6 +109,7 @@ pub(crate) fn middle(
         }
     }
     thin::thin(&mut funs, &roots, &effects);
+    range::calls::find(&mut funs, &roots, &order);
     Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects })
 }
 

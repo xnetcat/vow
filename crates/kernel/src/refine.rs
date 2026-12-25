@@ -20,7 +20,7 @@ const MAX_LAYERS: usize = 16;
 
 /// Whether `d` is written like a refinement: one constructor `of` with the field `self` and a
 /// condition.
-fn is_refinement(d: &DataDecl) -> bool {
+pub(crate) fn is_refinement(d: &DataDecl) -> bool {
     match d.ctors.as_slice() {
         [c] if &*c.name == REFINED => match c.fields.as_slice() {
             [value, cond] => &*value.name == REFINED_VALUE && value.mult != Mult::Ghost && cond.mult == Mult::Ghost,

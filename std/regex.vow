@@ -395,9 +395,6 @@ fn regex.close_ranges(ranges: vec.Vec(regex.Range), i: i64, end: i64) -> vec.Vec
     let last = if 0 < i { ranges[i - 1].hi } else { -1 };
     let next = if i < vec.len(ranges) - 1 { ranges[i + 1].lo } else { 256 };
     let sure = x.sure || x.to < 0 || (last != x.lo && next != x.hi);
-    ghost let _ = vec.len_set(
-      ranges, i, regex.Range.range(x.lo, x.hi, if x.to < 0 { end } else { x.to }, sure)
-    );
     regex.close_ranges(
       vec.set(ranges, i, regex.Range.range(x.lo, x.hi, if x.to < 0 { end } else { x.to }, sure)),
       i + 1, end
@@ -1156,7 +1153,6 @@ fn regex.sums(v: vec.Vec(i64), i: i64, sum: i64) -> vec.Vec(i64)
   where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) {
     let sum = sum + v[i];
-    ghost let _ = vec.len_set(v, i, sum);
     regex.sums(vec.set(v, i, sum), i + 1, sum)
   } else {
     v

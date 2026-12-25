@@ -509,6 +509,9 @@ fn misused() {
             // Only one side of an `if` runs, so what stands behind the first condition consumes too early.
             ("fn deep(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { deep(n - 1) + 1 } }  fn f(v: Str, n: i64) -> Bool { if n < 1000 { Str.drop(v); deep(n) == 0 } else { false } }", "E2504", "`v`"),
             ("type N { n(x: i64) }  fn N.eq(a: N, b: N) -> i64 { a.x - b.x }  fn f(a: N, b: N) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            // The values that make it false are written as in a program.
+            ("fn next(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }  fn f(m: Month) -> Eq(i64, next(m), m + 1) { auto }", "E2035", "= the goal is false, and the facts hold, when m = 12"),
+            ("fn next(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }  fn f(m: Month) -> Eq(Month, next(next(m)), m) { auto }", "E2034", "= the goal is false when m = 11"),
             // One error, which names nothing that the program does not.
             ("fn f(a: P) -> P { a with { x = 1, x = 2 } }", "E0122", "found `x` twice"),
         ],

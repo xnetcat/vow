@@ -106,6 +106,14 @@ from = ["docs/WEB.md"]
 
 [[page]]
 group = "Guide"
+title = "Interfaces from controls"
+url = "ui"
+about = "Buttons, fields, dialogs, tables and other controls, what their types prove, and tests without a browser."
+when = "you want an interface and not to write its HTML and CSS"
+from = ["docs/UI.md"]
+
+[[page]]
+group = "Guide"
 title = "Requests, timers, storage"
 url = "web-effects"
 about = "What a page does besides drawing, and work in the background."
@@ -298,10 +306,10 @@ from = ["docs/LIBRARY.md#Text"]
 
 [[page]]
 group = "Library"
-title = "Large and decimal numbers"
+title = "Large and decimal numbers, sums"
 url = "numbers"
-about = "std/bigint.vow and std/decimal.vow."
-from = ["docs/LIBRARY.md#Numbers"]
+about = "std/bigint.vow, std/decimal.vow, and std/sums.vow, which adds many floats eight at a time."
+from = ["docs/LIBRARY.md#Numbers", "docs/LIBRARY.md#std/sums.vow"]
 
 [[page]]
 group = "Library"

@@ -1,0 +1,1717 @@
+// An interface of `std/ui/draw.vow` as a page in a browser. `import "std/ui/dom.vow";`
+//
+//   export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, init) }
+//   export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) { dom.step(p, event, update, show) }
+//   export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, proc(s) => free_model(s)) }
+//
+//   proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { .. }
+//   proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) { .. }
+//   fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) { .. }
+//
+// `vow build FILE --target web` makes the page. Effects are those of `std/ui.vow`. What a user can use becomes the element that a browser has for it:
+// a button is a `<button>`, a field an `<input>`, a dialog a `<dialog>`. Each look becomes one class of a style sheet, the first time that it is drawn, and
+// the colours of the theme are variables there. Of a new picture only what is different from the last one is told to the browser.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/table.vow";
+import "std/html.vow";
+import "std/ui.vow";
+import "std/ui/look.vow";
+import "std/ui/motion.vow";
+import "std/ui/draw.vow";
+
+// Changes the page, as `ui.host_apply` does, with the operations below. A page that has this import gets the part of `web/vow-ui.js` for it.
+extern proc dom.host_paint(ref ops: Str, ref texts: Str) = "vow-ui" "paint";
+
+// ----- What to change -----
+//
+// The operations 1 to 17 and 20 of `std/ui.vow`, and these. A word is the operation in the lowest 8 bits, `x` in 24 and `y` in 32.
+//
+//   22 add a rule of y units to the style sheet      26 the style sheet of the theme, y units     30 tell about the event y of `draw.On`
+//   23 the element has the class y, x 1: none        27 attribute number x, a value of y units
+//   24 place: property x becomes y, see `dom.put`    28 no attribute number x
+//   31 text of y units in the child, next
+//   25 begin an element of the kind y, class x       29 something of the kind x is done to it at the end, with the number y
+//
+// The kinds of elements are the numbers of the roles, and after them the other headings and the field of several lines.
+
+// `idle`: unchanged children that the place in the document has still to pass. `heard`: a bit for each event that is told about. `slots`, `at`, `looks`: the looks
+// that have a class: `looks` has them one after the other, `at` where each begins, `slots` their numbers + 1 by hash.
+type dom.Out : Own {
+  out(
+    ops: Str, texts: Str, idle: i64, heard: i64, slots: vec.Vec(i64), at: vec.Vec(i64), looks: Str
+  ),
+}
+
+fn dom.push(ops: Str, idle: i64, op: i64, x: i64, y: i64) -> Str {
+  let ops = if idle == 0 { ops } else { text.push_word(ops, i64.or(1, i64.shl(idle, 32))) };
+  text.push_word(ops, i64.or(op, i64.or(i64.shl(i64.and(x, 16777215), 8), i64.shl(y, 32))))
+}
+
+fn dom.op(o: dom.Out, op: i64, x: i64, y: i64) -> dom.Out {
+  match o {
+    out(ops, texts, idle, heard, slots, at, looks) => dom.Out.out(
+      dom.push(ops, idle, op, x, y), texts, 0, heard, slots, at, looks
+    ),
+  }
+}
+
+// The same with the text of `s` from `from` to `to`, whose length is `y`.
+proc dom.op_text(o: dom.Out, op: i64, x: i64, ref s: Str, from: i64, to: i64) -> dom.Out {
+  let n = ui.units(s, from, to);
+  match o {
+    out(ops, texts, idle, heard, slots, at, looks) => dom.Out.out(
+      dom.push(ops, idle, op, x, n), text.append_range(texts, s, from, to), 0, heard, slots, at,
+      looks
+    ),
+  }
+}
+
+proc dom.op_str(o: dom.Out, op: i64, x: i64, s: Str) -> dom.Out {
+  let o = dom.op_text(o, op, x, s, 0, Str.len(s));
+  Str.drop(s);
+  o
+}
+
+fn dom.pass(o: dom.Out) -> dom.Out {
+  match o {
+    out(ops, texts, idle, heard, slots, at, looks) => dom.Out.out(
+      ops, texts, idle + 1, heard, slots, at, looks
+    ),
+  }
+}
+
+// ----- Looks as rules of a style sheet -----
+
+fn dom.num(s: Str, n: i64) -> Str {
+  let t = Str.from_i64(n);
+  let s = Str.concat(s, t);
+  Str.drop(t);
+  s
+}
+
+// `n` hundredths, with a point.
+fn dom.hundredths(s: Str, n: i64) -> Str {
+  let s = if n < 0 { Str.push(s, '-') } else { s };
+  let n = if n < 0 { 0 - n } else { n };
+  let s = dom.num(s, i64.div(n, 100));
+  let r = i64.rem(n, 100);
+  if r == 0 { s } else { dom.num(Str.concat(s, if r < 10 { ".0" } else { "." }), r) }
+}
+
+fn dom.add(s: Str, t: Str) -> Str {
+  let s = Str.concat(s, t);
+  Str.drop(t);
+  s
+}
+
+// `n` pixels, larger when the user has chosen larger type; `v` "u", or "s" for room around and between things, which the theme scales.
+fn dom.pixels(s: Str, n: i64, space: Bool) -> Str {
+  if n == 0 {
+    Str.push(s, '0')
+  } else {
+    dom.add(dom.num(dom.add(s, "calc("), n), if space { "*var(--s))" } else { "*var(--u))" })
+  }
+}
+
+fn dom.hex2(s: Str, x: i64) -> Str {
+  let digit = fn(d: i64) => if d < 10 { d + 48 } else { d + 87 };
+  Str.push(Str.push(s, digit(i64.and(i64.shr_u(x, 4), 15))), digit(i64.and(x, 15)))
+}
+fn dom.hex_colour(s: Str, c: i64) -> Str {
+  dom.hex2(
+    dom.hex2(
+      dom.hex2(dom.hex2(Str.push(s, '#'), look.bits(c, 24, 8)), look.bits(c, 16, 8)),
+      look.bits(c, 8, 8)
+    ),
+    look.bits(c, 0, 8)
+  )
+}
+
+fn dom.colour(s: Str, c: i64) -> Str {
+  if look.bits(c, 0, 8) == 0 {
+    let percent = look.bits(c, 16, 8);
+    let n = look.bits(c, 24, 8);
+    if 99 < percent {
+      Str.push(dom.num(dom.add(s, "var(--c"), n), ')')
+    } else {
+      dom.add(
+        dom.num(dom.add(dom.num(dom.add(s, "color-mix(in srgb,var(--c"), n), ") "), percent),
+        "%,transparent)"
+      )
+    }
+  } else {
+    dom.hex_colour(s, c)
+  }
+}
+
+fn dom.length(s: Str, l: i64, tall: Bool) -> Str {
+  let unit = i64.shr_u(l, 28);
+  let n = look.bits(l, 0, 28);
+  if unit == 1 {
+    dom.pixels(s, n, false)
+  } else if unit == 2 {
+    Str.push(dom.hundredths(s, n), '%')
+  } else if unit == 3 {
+    dom.add(dom.hundredths(s, n), if tall { "dvh" } else { "vw" })
+  } else if unit == 5 {
+    dom.add(dom.hundredths(s, n), "ch")
+  } else {
+    dom.add(s, "fit-content")
+  }
+}
+
+// One value of a look. `kind` says how a rule writes it: a colour, a size across or up, room, an offset, a corner, an opacity or a number.
+fn dom.value(s: Str, kind: i64, x: i64) -> Str {
+  if kind == 'c' {
+    dom.colour(s, x)
+  } else if kind == 'w' || kind == 'h' {
+    dom.length(s, x, kind == 'h')
+  } else if kind == 'p' {
+    dom.pixels(s, x, true)
+  } else if kind == 'x' {
+    dom.pixels(s, x - 32768, false)
+  } else if kind == 'r' {
+    if x == 15 { dom.add(s, "999px") } else { Str.push(dom.num(dom.add(s, "var(--r"), x), ')') }
+  } else {
+    dom.num(s, if kind == 'o' { x - 1 } else { x })
+  }
+}
+
+// `list` from `at` to `to`, with the value in the place of each `$`.
+fn dom.filled(s: Str, kind: i64, x: i64, ref list: Str, at: i64, to: i64) -> Str
+  where 0 <= at decreases to - at {
+  if at < to && to <= Str.len(list) {
+    let next = option.or(text.find_byte(list, '$', at), to);
+    if next < to && at <= next {
+      dom.filled(
+        dom.value(text.append_range(s, list, at, next), kind, x), kind, x, list, next + 1, to
+      )
+    } else {
+      text.append_range(s, list, at, to)
+    }
+  } else {
+    s
+  }
+}
+
+// The word `n` of the look whose words are in `s` from `from` on. `mask` says which ones are there.
+fn dom.look_word(ref s: Str, from: i64, mask: i64, n: i64) -> i64 {
+  let bit = i64.shl(1, n);
+  if i64.and(mask, bit) == 0 {
+    0
+  } else {
+    draw.word(s, from + 8 * draw.ones(i64.and(mask, bit - 1), 16))
+  }
+}
+
+// Adds the rules of `list` that a look has. An entry is the word of the look (`a` for the first), the place of the bits (two digits), how many
+// (`0` + n), a value or a letter, and the rules, closed by `|`. With a digit the rules hold when the bits are that number, with `!` when there is
+// any, and with a letter of `dom.value` when there is any, which is written for `$`.
+// A list in place of a condition for each keeps programs small: the same in Vow took 24 KB of WebAssembly more.
+fn dom.listed(css: Str, ref s: Str, from: i64, mask: i64, ref list: Str, at: i64) -> Str
+  where 0 <= at decreases Str.len(list) - at {
+  let n = Str.len(list);
+  if n <= at || n - at < 6 {
+    css
+  } else {
+    let d = fn(i: i64) => text.byte_at(list, at + i);
+    let to = option.or(text.find_byte(list, '|', at), n);
+    let x = look.bits(dom.look_word(s, from, mask, d(0) - 'a'), 10 * d(1) + d(2) - 528, d(3) - '0');
+    let kind = d(4);
+    let yes = if '0' <= kind && kind <= '9' {
+      x == kind - '0'
+    } else if kind == 'm' {
+      1 < x
+    } else if kind == 'x' {
+      x != 0 && x != 32768
+    } else {
+      x != 0
+    };
+    let css = if yes { dom.filled(css, kind, x, list, at + 5, to) } else { css };
+    if at < to && to < n { dom.listed(css, s, from, mask, list, to + 1) } else { css }
+  }
+}
+
+fn dom.points(s: Str, how: motion.How, ms: i64, i: i64) -> Str where 0 <= i decreases 25 - i {
+  if i < 25 {
+    let x = motion.after(motion.Run.run(0.0, 1.0, 0.0, 0, how), i64.div(ms * i, 24)).x;
+    let n = if i == 24 { 1000 } else { f64.to_i64(f64.round(x *. 1000.0)) };
+    let s = if i == 0 { s } else { Str.push(s, ',') };
+    let s = if n < 0 { Str.push(s, '-') } else { s };
+    let n = if n < 0 { 0 - n } else { n };
+    let s = Str.push(dom.num(s, i64.div(n, 1000)), '.');
+    let r = i64.rem(n, 1000);
+    let s = if r < 100 { Str.push(s, '0') } else { s };
+    let s = if r < 10 { Str.push(s, '0') } else { s };
+    dom.points(dom.num(s, r), how, ms, i + 1)
+  } else {
+    s
+  }
+}
+
+// How long a motion takes and how it goes, as a style sheet says it: with the same function as `motion.at`, looked at 25 times.
+fn dom.timing(s: Str, how: motion.How) -> Str {
+  let ms = motion.settled(how);
+  Str.push(dom.points(dom.add(dom.num(s, ms), "ms linear("), how, ms, 0), ')')
+}
+
+fn dom.moves(s: Str, w: i64) -> Str {
+  let what = look.bits(w, 60, 3);
+  let packed = look.bits(w, 0, 34);
+  let how = if packed == 0 { motion.brisk() } else { motion.unpacked(packed) };
+  let s = if what == 0 {
+    s
+  } else {
+    let s = dom.add(dom.timing(dom.add(s, "transition:"), how), ";transition-property:");
+    let s = if i64.and(what, 1) == 0 {
+      s
+    } else {
+      dom.add(s, "color,background-color,border-color,box-shadow,fill,stroke,")
+    };
+    let s = if i64.and(what, 2) == 0 { s } else { dom.add(s, "opacity,") };
+    // `r` is no property: it stands where the list would otherwise end in a comma.
+    dom.add(s, if i64.and(what, 4) == 0 { "r;" } else { "translate,scale,rotate,width,height;" })
+  };
+  let kind = look.bits(w, 36, 3);
+  if kind == 0 {
+    s
+  } else {
+    let s = dom.add(
+      s,
+      if kind == 2 {
+        "animation:vow-rise "
+      } else if kind == 3 {
+        "animation:vow-grow "
+      } else {
+        "animation:vow-fade "
+      },
+    );
+    let s = dom.timing(s, if packed == 0 { motion.How.out(180) } else { how });
+    dom.add(s, if kind == 4 { " 500ms backwards;" } else { " backwards;" })
+  }
+}
+
+// `.k5` and what follows it.
+fn dom.selector(before: Str, n: i64, after: Str) -> Str {
+  dom.add(dom.num(dom.add(before, ".k"), n), after)
+}
+
+proc dom.rule(o: dom.Out, s: Str) -> dom.Out { dom.op_str(o, 22, 0, s) }
+
+// The rules for the look whose words are in `s` from `from` on. It gets the class `n`.
+proc dom.rules(o: dom.Out, n: i64, ref s: Str, from: i64, mask: i64) -> dom.Out {
+  let w = fn(n: i64) => dom.look_word(s, from, mask, n);
+  let add = fn(css: Str, list: Str) => {
+    let css = dom.listed(css, s, from, mask, list, 0);
+    Str.drop(list);
+    css
+  };
+  let css = add(
+    dom.selector("", n, "{box-sizing:border-box;"),
+    "a0031display:flex;flex-direction:column;|a0032display:flex;|a0033display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);|a0034display:grid;|a488ngrid-template-columns:repeat($,minmax(0,1fr));|a0331align-items:flex-start;|a0332align-items:center;|a0333align-items:flex-end;|a0334align-items:baseline;|a0631justify-content:center;|a0632justify-content:flex-end;|a0633justify-content:space-between;|a0911flex-wrap:wrap;|a24<pgap:$;|a2211row-gap:0;|a36<prow-gap:$;|a1023overflow:auto;|a1021overflow:auto hidden;|a1022overflow:hidden auto;min-height:0;overscroll-behavior:contain;|a1211overflow:hidden;|a134nflex:$ 1 0%;min-width:0;min-height:0;|a1711flex-shrink:0;|a1831align-self:flex-start;|a1832align-self:center;|a1833align-self:flex-end;|a1835align-self:stretch;|a2111position:sticky;top:0;z-index:1;|a5631cursor:pointer;|a5632cursor:text;|a5633cursor:grab;|a5634cursor:grabbing;|a5635cursor:col-resize;|a5636cursor:row-resize;|a5637cursor:not-allowed;|a5911-webkit-user-select:none;user-select:none;|b00@ppadding-top:$;|b16@ppadding-right:$;|b32@ppadding-bottom:$;|b48@ppadding-left:$;|c00Pwwidth:$;|c32Phheight:$;|d00Pwmin-width:$;|d32Pwmax-width:$;|e00Phmin-height:$;|e32Phmax-height:$;|f00Pcbackground-color:$;fill:$;|f32Pccolor:$;|",
+  );
+  let css = add(
+    css,
+    "g00o!border:0 solid;|g4811border-style:dashed;|g324nborder-top-width:$px;stroke-width:$px;|g364nborder-right-width:$px;|g404nborder-bottom-width:$px;|g444nborder-left-width:$px;|g00Pcborder-color:$;stroke:$;|h004rborder-top-left-radius:$;|h044rborder-top-right-radius:$;|h084rborder-bottom-right-radius:$;|h124rborder-bottom-left-radius:$;|h164nbox-shadow:var(--e$);|h208oopacity:$%;|i005nfont-size:var(--t$);line-height:var(--l$);font-weight:var(--w$);|i05:nfont-weight:$;|i1522font-family:var(--fd);|i1523font-family:var(--fc);|i1722text-align:center;|i1723text-align:end;|i1941white-space:nowrap;overflow:hidden;text-overflow:ellipsis;|i194mdisplay:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:$;|i2311white-space:nowrap;|i2411font-variant-numeric:tabular-nums;|i2511text-decoration:underline;text-underline-offset:.18em;text-decoration-thickness:1px;|i2611text-decoration:line-through;|i2711font-style:italic;|i2811white-space:pre-wrap;|i40:nline-height:$%;|n00@ngrid-template-columns:repeat(auto-fill,minmax(min(100%,calc($*var(--u))),1fr));|n6021justify-self:start;|n6022justify-self:center;|n6023justify-self:end;|n6221align-self:start;|n6222align-self:center;|n6223align-self:end;|n16@xposition:relative;left:$;|n32@xposition:relative;top:$;|",
+  );
+  let track = look.bits(w(8), 32, 8);
+  let css = if track == 0 {
+    css
+  } else {
+    dom.add(dom.hundredths(dom.add(css, "letter-spacing:"), track - 128), "em;")
+  };
+  let o = dom.rule(o, Str.push(dom.moves(css, w(12)), '}'));
+  let flow = w(0);
+  let o = if look.bits(flow, 0, 3) == 3 {
+    dom.rule(o, dom.selector("", n, ">*{grid-area:1/1}"))
+  } else {
+    o
+  };
+  let reveal = look.bits(flow, 60, 2);
+  let o = if reveal == 0 {
+    o
+  } else {
+    let o = dom.rule(o, dom.selector("", n, "{opacity:0;transition:opacity 120ms}"));
+    let css = dom.selector(dom.selector(":hover>", n, ",:focus-within>"), n, "{opacity:1");
+    dom.rule(o, dom.add(css, if reveal == 3 { ";transition-delay:500ms}" } else { "}" }))
+  };
+  let rim = w(11);
+  let o = if w(9) == 0 && look.bits(rim, 0, 32) == 0 {
+    o
+  } else {
+    let css = add(
+      dom.selector("@media(hover:hover){", n, ":hover{"),
+      "j00Pcbackground-color:$;|j32Pccolor:$;|l00Pcborder-color:$;|"
+    );
+    dom.rule(o, dom.add(css, "}}"))
+  };
+  let o = if i64.shr_u(rim, 32) == 0 {
+    o
+  } else {
+    // A border below the box alone grows upwards, one all around inwards.
+    let css = add(
+      dom.selector("", n, ":focus-within{outline:0;"),
+      "l32Pcborder-color:$;box-shadow:inset 0 0 0 1px $;|"
+    );
+    let below = look.bits(w(6), 32, 4) == 0;
+    dom.rule(o, add(css, if below { "l32Pcbox-shadow:inset 0 -1px 0 0 $}|" } else { "l00o!}|" }))
+  };
+  if w(10) == 0 {
+    o
+  } else {
+    dom.rule(
+      o,
+      Str.push(add(dom.selector("", n, ":active{"), "k00Pcbackground-color:$;|k32Pccolor:$;|"), '}')
+    )
+  }
+}
+
+// ----- The class of a look -----
+
+// A hash of the words from `at` to `end`.
+fn dom.hash(ref s: Str, at: i64, end: i64, h: i64) -> i64 decreases end - at {
+  if 0 <= at && at < end && 8 <= end - at {
+    dom.hash(s, at + 8, end, table.mix(i64.xor(h, draw.word(s, at))))
+  } else {
+    h
+  }
+}
+
+fn dom.free_slot(ref slots: vec.Vec(i64), mask: i64, h: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || draw.num(slots, h) == 0 {
+    h
+  } else {
+    dom.free_slot(slots, mask, i64.and(h + 1, mask), left - 1)
+  }
+}
+
+// The class + 1 of the look between `at` and `end` of `s`, or 0.
+proc dom.find_class(
+  ref slots: vec.Vec(i64), ref all: vec.Vec(i64), ref looks: Str, ref s: Str, at: i64, end: i64,
+  h: i64
+) -> i64 {
+  let mask = vec.len(slots) - 1;
+  loop (h: i64 = i64.and(h, mask)) -> i64 {
+    let k = draw.num(slots, h);
+    if k == 0 {
+      break(0)
+    } else {
+      let from = draw.num(all, k - 1);
+      let to = if k < vec.len(all) { draw.num(all, k) } else { Str.len(looks) };
+      if to - from == end - at && ui.same_bytes(looks, from, s, at, end - at) {
+        break(k)
+      } else {
+        continue(i64.and(h + 1, mask))
+      }
+    }
+  }
+}
+
+proc dom.grown(slots: vec.Vec(i64), ref all: vec.Vec(i64), ref looks: Str) -> vec.Vec(i64) {
+  let size = 2 * vec.len(slots);
+  vec.drop(slots);
+  loop (k: i64 = 0, slots: vec.Vec(i64) = draw.blank(vec.with_capacity(size), size, 0)) -> vec.Vec(
+    i64
+  ) {
+    if k < vec.len(all) {
+      let from = draw.num(all, k);
+      let to = if k + 1 < vec.len(all) { draw.num(all, k + 1) } else { Str.len(looks) };
+      let h = dom.free_slot(
+        slots, size - 1,
+        i64.and(
+          i64.shr_u(dom.hash(looks, from + 4, to, i64.and(draw.word(looks, from), 4294967295)), 32),
+          size - 1
+        ),
+        size
+      );
+      continue(k + 1, draw.set_num(slots, h, k + 1))
+    } else {
+      break(slots)
+    }
+  }
+}
+
+type dom.Classed : Own { classed(o: dom.Out, n: i64) }
+
+// The class of the box at `at` of `s`, 0 for one that has no look. A new look gets its rules.
+proc dom.class(o: dom.Out, ref s: Str, at: i64) -> dom.Classed {
+  let from = at + 12;
+  let mask = i64.shr_u(draw.word(s, at + 8), 32);
+  if mask == 0 {
+    dom.Classed.classed(o, 0)
+  } else {
+    let end = draw.facts_at(s, at);
+    let h = i64.shr_u(dom.hash(s, at + 16, end, mask), 32);
+    let known = dom.find_class(o.slots, o.at, o.looks, s, from, end, h);
+    if known != 0 {
+      dom.Classed.classed(o, known)
+    } else {
+      match o {
+        out(ops, texts, idle, heard, slots, all, looks) => {
+          let all = vec.push(all, Str.len(looks));
+          let n = vec.len(all);
+          let looks = text.append_range(looks, s, from, end);
+          let look_mask = mask;
+          let mask = vec.len(slots) - 1;
+          let free = dom.free_slot(slots, mask, i64.and(h, mask), mask + 1);
+          let slots = draw.set_num(slots, free, n);
+          let slots = if vec.len(slots) < 2 * n { dom.grown(slots, all, looks) } else { slots };
+          // The rules come before what the open box needs, but do not move the place in the document.
+          let o = dom.rules(
+            dom.Out.out(ops, texts, 0, heard, slots, all, looks), n, s, at + 16,
+            i64.and(look_mask, 65535)
+          );
+          match o {
+            out(ops, texts, none, heard, slots, all, looks) => dom.Classed.classed(
+              dom.Out.out(ops, texts, idle, heard, slots, all, looks), n
+            ),
+          }
+        },
+      }
+    }
+  }
+}
+
+// ----- Facts as attributes -----
+
+// Events that are told about are told once to the browser.
+fn dom.hear(o: dom.Out, e: i64) -> dom.Out {
+  let bit = i64.shl(1, e);
+  if i64.and(o.heard, bit) == 0 {
+    match o {
+      out(ops, texts, idle, heard, slots, at, looks) => dom.Out.out(
+        text.push_word(ops, i64.or(30, i64.shl(e, 32))), texts, idle, i64.or(heard, bit), slots, at,
+        looks
+      ),
+    }
+  } else {
+    o
+  }
+}
+
+// The attribute that says what is true of a box, by the number of `draw.Is`: see `ATTRIBUTES` in `web/vow-ui.js`.
+fn dom.is_attribute(which: i64, role: i64) -> i64 {
+  if which == 4 {
+    if (3 <= role && role <= 9 && role != 4 && role != 8) || role == 27 || role == 30 {
+      45
+    } else {
+      10
+    }
+  } else if which == 14 {
+    19
+  } else if which == 15 {
+    20
+  } else if which == 16 {
+    21
+  } else if which == 9 && role == 9 {
+    46
+  } else {
+    which + 6
+  }
+}
+
+proc dom.set_is(o: dom.Out, role: i64, which: i64, x: i64) -> dom.Out {
+  let a = dom.is_attribute(which, role);
+  if which == 1 || which == 2 || which == 3 || which == 10 {
+    dom.op_str(o, 27, a, if x == 0 { "false" } else if x == 1 { "true" } else { "mixed" })
+  } else if x == 0 {
+    dom.op(o, 28, a, 0)
+  } else if which == 13 {
+    dom.op_str(o, 27, a, "ascending")
+  } else if which == 14 {
+    dom.op_str(o, 27, a, "descending")
+  } else if which == 16 {
+    dom.op_str(o, 27, a, "vertical")
+  } else if which == 11 {
+    dom.op_str(o, 27, a, if role == 4 { "page" } else { "true" })
+  } else if a == 45 || a == 46 {
+    dom.op(o, 27, a, 0)
+  } else {
+    dom.op_str(o, 27, a, "true")
+  }
+}
+
+// The attribute number for a fact with a text, or -1.
+fn dom.text_attribute(kind: i64, role: i64) -> i64 {
+  if kind == 1 {
+    if role == 42 { 44 } else { 0 }
+  } else if kind == 6 && role == 47 {
+    43
+  } else if kind <= 7 {
+    kind - 1
+  } else if kind == 10 {
+    32
+  } else if kind == 15 {
+    35
+  } else if kind == 18 {
+    39
+  } else if kind == 25 {
+    42
+  } else {
+    -1
+  }
+}
+
+proc dom.address(o: dom.Out, a: i64, ref s: Str, from: i64, to: i64, image: Bool) -> dom.Out {
+  let url = text.slice(s, from, to);
+  let safe = html.is_safe_url(url, image);
+  let o = if safe {
+    dom.op_text(o, 27, a, url, 0, Str.len(url))
+  } else {
+    dom.op_str(o, 27, a, "about:invalid#refused")
+  };
+  Str.drop(url);
+  o
+}
+
+// Whether a fact is the width or height that the paths of a drawing count in. `dom.view_box` tells both together.
+fn dom.is_extent(role: i64, kind: i64, which: i64) -> Bool {
+  role == 43 && kind == 9 && (which == 9 || which == 10)
+}
+
+fn dom.extent(ref s: Str, from: i64, end: i64, which: i64) -> i64 {
+  let at = draw.find_fact(s, from, end, 9, which);
+  if at < 0 { 0 } else { draw.fact_number(s, at) }
+}
+
+// The size of the open drawing, when it is another one than before.
+proc dom.view_box(o: dom.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> dom.Out {
+  let w = dom.extent(b, j, je, 10);
+  let h = dom.extent(b, j, je, 9);
+  if w == dom.extent(a, i, ie, 10) && h == dom.extent(a, i, ie, 9) {
+    o
+  } else if w <= 0 || h <= 0 {
+    dom.op(o, 28, 47, 0)
+  } else {
+    dom.op_str(o, 27, 47, dom.num(Str.push(dom.num("0 0 ", w), ' '), h))
+  }
+}
+
+// Tells the fact at `at` of the open box. `new`: the box is new.
+proc dom.set_fact(o: dom.Out, role: i64, ref s: Str, at: i64, new: Bool) -> dom.Out {
+  let w = draw.word(s, at);
+  let kind = draw.kind(w);
+  let which = i64.and(i64.shr_u(w, 48), 255);
+  let small = i64.and(i64.shr_u(w, 32), 65535);
+  let to = at + draw.fact_size(w);
+  let a = dom.text_attribute(kind, role);
+  if kind == 12 {
+    let o = dom.hear(o, which);
+    if which == 13 {
+      dom.op(o, 29, 5, 0)
+    } else if which == 9 {
+      dom.op(o, 27, 48, 0)
+    } else if which == 18 {
+      dom.op(o, 27, 51, 0)
+    } else {
+      o
+    }
+  } else if 0 <= a {
+    dom.op_text(o, 27, a, s, at + 8, to)
+  } else if kind == 8 {
+    dom.set_is(o, role, which, small)
+  } else if kind == 9 {
+    if dom.is_extent(role, kind, which) || (which == 1 && role == 2) {
+      o
+    } else {
+      dom.op_str(o, 27, which + 21, Str.from_i64(draw.word(s, at + 8)))
+    }
+  } else if kind == 11 {
+    let o = dom.address(o, 33, s, at + 8, to, false);
+    if small == 1 { dom.op_str(o, 27, 34, "_blank") } else { o }
+  } else if kind == 17 {
+    dom.address(o, 38, s, at + 8, to, true)
+  } else if kind == 14 {
+    dom.op_text(o, 20, 0, s, at + 8, to)
+  } else if kind == 16 {
+    if which == 7 {
+      dom.op_str(o, 27, 37, Str.from_i64(small))
+    } else if which == 2 {
+      dom.op_str(o, 27, 49, "decimal")
+    } else if which == 0 {
+      o
+    } else {
+      dom.op_str(
+        o, 27, 36,
+        if which == 1 {
+          "password"
+        } else if which == 3 {
+          "email"
+        } else if which == 4 {
+          "search"
+        } else if which == 5 {
+          "url"
+        } else {
+          "tel"
+        },
+      )
+    }
+  } else if kind == 19 {
+    dom.op(o, 29, 3, i64.or(which, i64.shl(small, 8)))
+  } else if kind == 26 {
+    dom.op(o, 29, 4, i64.or(which, i64.shl(small, 8)))
+  } else if kind == 20 {
+    dom.op(dom.op_str(o, 27, 40, Str.from_i64(which)), 29, 7, 0)
+  } else if kind == 21 {
+    if new || small != 0 { dom.op(o, 29, 1, 0) } else { o }
+  } else if kind == 22 {
+    dom.op_str(o, 27, 41, Str.from_i64(draw.word(s, at + 8)))
+  } else if kind == 23 {
+    let x = draw.word(s, at + 8);
+    dom.op(o, 29, 6 + 256 * look.within(i64.shr_u(x, 32) - draw.low(x), 0, 65535), draw.low(x))
+  } else if kind == 27 {
+    dom.op_str(o, 27, 50, "0")
+  } else {
+    o
+  }
+}
+
+// The open box has the fact at `at` no longer.
+proc dom.clear_fact(o: dom.Out, role: i64, ref s: Str, at: i64) -> dom.Out {
+  let w = draw.word(s, at);
+  let kind = draw.kind(w);
+  let which = i64.and(i64.shr_u(w, 48), 255);
+  let a = dom.text_attribute(kind, role);
+  if 0 <= a {
+    dom.op(o, 28, a, 0)
+  } else if kind == 8 {
+    dom.op(o, 28, dom.is_attribute(which, role), 0)
+  } else if kind == 9 {
+    if dom.is_extent(role, kind, which) || (which == 1 && role == 2) {
+      o
+    } else {
+      dom.op(o, 28, which + 21, 0)
+    }
+  } else if kind == 11 {
+    dom.op(dom.op(o, 28, 33, 0), 28, 34, 0)
+  } else if kind == 14 {
+    dom.op(o, 20, 1, 0)
+  } else if kind == 16 {
+    if which == 7 || which == 0 {
+      o
+    } else if which == 2 {
+      dom.op(o, 28, 49, 0)
+    } else {
+      dom.op_str(o, 27, 36, "text")
+    }
+  } else if kind == 12 {
+    dom.op(o, 28, if which == 9 { 48 } else { 51 }, 0)
+  } else if kind == 17 {
+    dom.op(o, 28, 38, 0)
+  } else if kind == 20 {
+    dom.op(o, 28, 40, 0)
+  } else if kind == 22 {
+    dom.op(o, 28, 41, 0)
+  } else if kind == 27 {
+    dom.op(o, 28, 50, 0)
+  } else {
+    o
+  }
+}
+
+// The number that says a place or a part: see `place` in `web/vow-ui.js`. Hundredths of a pixel, and ten-thousandths of scale, opacity and turns.
+fn dom.fixed(which: i64, x: f64) -> i64 {
+  let y = f64.round(x *. (if which < 5 { 100.0 } else { 10000.0 }));
+  if y <. 2147483000.0 {
+    if -2147483000.0 <. y { f64.to_i64(y) } else { -2147483000 }
+  } else {
+    2147483000
+  }
+}
+
+// Tells where the open box is put. `x` and `y` go together.
+proc dom.put(o: dom.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> dom.Out {
+  loop (o: dom.Out = o, which: i64 = 1) -> dom.Out {
+    if 7 < which {
+      break(o)
+    } else {
+      let old = draw.find_fact(a, i, ie, 13, which);
+      let new = draw.find_fact(b, j, je, 13, which);
+      let was = if old < 0 {
+        -2147483648
+      } else {
+        dom.fixed(which, f64.from_bits(draw.fact_number(a, old)))
+      };
+      let is = if new < 0 {
+        -2147483648
+      } else {
+        dom.fixed(which, f64.from_bits(draw.fact_number(b, new)))
+      };
+      if which == 3 {
+        let old_y = draw.find_fact(a, i, ie, 13, 4);
+        let new_y = draw.find_fact(b, j, je, 13, 4);
+        let was_y = if old_y < 0 {
+          -2147483648
+        } else {
+          dom.fixed(4, f64.from_bits(draw.fact_number(a, old_y)))
+        };
+        let is_y = if new_y < 0 {
+          -2147483648
+        } else {
+          dom.fixed(4, f64.from_bits(draw.fact_number(b, new_y)))
+        };
+        if was == is && was_y == is_y {
+          continue(o, 5)
+        } else if new < 0 && new_y < 0 {
+          continue(dom.op(o, 24, 4, -2147483648), 5)
+        } else {
+          continue(
+            dom.op(
+              dom.op(o, 24, 3, if new < 0 { 0 } else { is }), 24, 4,
+              if new_y < 0 { 0 } else { is_y }
+            ),
+            5
+          )
+        }
+      } else {
+        continue(if was == is { o } else { dom.op(o, 24, which, is) }, which + 1)
+      }
+    }
+  }
+}
+
+// The open box, which has the facts of `a` from `i` to `ie`, gets those of `b` from `j` to `je`.
+proc dom.facts(
+  o: dom.Out, role: i64, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, new: Bool
+) -> dom.Out {
+  if ie - i == je - j && ui.same_bytes(a, i, b, j, ie - i) {
+    o
+  } else {
+    let o = if 0 <= draw.find_kind(a, i, ie, 13) || 0 <= draw.find_kind(b, j, je, 13) {
+      dom.put(o, a, i, ie, b, j, je)
+    } else {
+      o
+    };
+    let o = if role == 43 { dom.view_box(o, a, i, ie, b, j, je) } else { o };
+    let o = loop (o: dom.Out = o, at: i64 = i) -> dom.Out {
+      if at < ie {
+        let w = draw.word(a, at);
+        let next = at + draw.fact_size(w);
+        let kind = draw.kind(w);
+        let which = i64.and(i64.shr_u(w, 48), 255);
+        // Of what is done about events only that a box can be taken says something about the element.
+        let told = kind != 13 && (kind != 12 || which == 9 || which == 18);
+        let gone = told && draw.find_fact(b, j, je, kind, which) < 0;
+        continue(if gone { dom.clear_fact(o, role, a, at) } else { o }, next)
+      } else {
+        break(o)
+      }
+    };
+    // `p`: the fact of the old box in the same place, where mostly the same one is.
+    loop (o: dom.Out = o, at: i64 = j, p: i64 = i) -> dom.Out {
+      if at < je {
+        let w = draw.word(b, at);
+        let v = if p < ie { draw.word(a, p) } else { 0 };
+        let kind = draw.kind(w);
+        let n = draw.fact_size(w);
+        let beside = i64.shr_u(v, 48) == i64.shr_u(w, 48);
+        let old = if beside {
+          p
+        } else {
+          draw.find_fact(a, i, ie, kind, i64.and(i64.shr_u(w, 48), 255))
+        };
+        let same = kind == 13
+          || (
+            0 <= old && (draw.word(a, old) == w && ui.same_bytes(a, old, b, at, n) || kind == 12)
+          );
+        // A link that led to a window of its own does so no more.
+        let o = if kind == 11 && 0 <= old && i64.and(i64.shr_u(draw.word(a, old), 32), 65535) == 1
+          && i64.and(i64.shr_u(w, 32), 65535) != 1 {
+          dom.op(o, 28, 34, 0)
+        } else {
+          o
+        };
+        let o = if same { o } else { dom.set_fact(o, role, b, at, new) };
+        continue(o, at + n, if beside { p + draw.fact_size(v) } else { p })
+      } else {
+        break(o)
+      }
+    }
+  }
+}
+
+// ----- From one picture to the next -----
+
+// The kind of the element for the box at `at`: the number of its role, with one more for each level of a heading and for a field of several lines.
+fn dom.kind(ref s: Str, at: i64) -> i64 {
+  let role = draw.role(draw.word(s, at));
+  if role == 2 {
+    let f = draw.fact_of(s, at, 9, 1);
+    47 + look.within(if f < 0 { 2 } else { draw.fact_number(s, f) }, 1, 6)
+  } else if role == 9 {
+    if draw.fact_of(s, at, 16, 7) < 0 { 9 } else { 54 }
+  } else {
+    role
+  }
+}
+
+fn dom.same_fact(ref a: Str, i: i64, ref b: Str, j: i64, kind: i64) -> Bool {
+  let p = draw.fact_of(a, i, kind, 0);
+  let q = draw.fact_of(b, j, kind, 0);
+  if p < 0 || q < 0 {
+    p < 0 && q < 0
+  } else {
+    draw.word(a, p) == draw.word(b, q) && ui.same_bytes(a, p, b, q, draw.fact_size(draw.word(a, p)))
+  }
+}
+
+// Whether a box lies above the page, which it does from beginning to end or not at all.
+fn dom.layer(ref s: Str, at: i64) -> Bool {
+  if i64.and(draw.flags(draw.word(s, at)), 2) == 0 {
+    false
+  } else {
+    let from = draw.facts_at(s, at);
+    let to = draw.children_at(s, at);
+    0 <= draw.find_kind(s, from, to, 19) || 0 <= draw.find_kind(s, from, to, 26)
+  }
+}
+
+// Whether the frame at `j` of `b` is the one at `i` of `a`, changed.
+fn dom.alike(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let v = draw.word(a, i);
+  let w = draw.word(b, j);
+  let kind = draw.kind(w);
+  if draw.kind(v) != kind {
+    false
+  } else if kind != 2 {
+    true
+  } else if draw.role(v) != draw.role(w) || i64.and(i64.xor(draw.flags(v), draw.flags(w)), 1) != 0 {
+    false
+  } else {
+    let named = i64.and(draw.flags(w), 1) == 0
+      || (dom.same_fact(a, i, b, j, 24) && dom.same_fact(a, i, b, j, 3));
+    let role = draw.role(w);
+    named && ((role != 2 && role != 9) || dom.kind(a, i) == dom.kind(b, j))
+      && std.eq_bool(dom.layer(a, i), dom.layer(b, j))
+  }
+}
+
+// Whether the frame at `j` of `b` is the one at `i` of `a` to the last byte, and keeps nothing that the tree does not say.
+fn dom.equal(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let w = draw.word(b, j);
+  draw.word(a, i) == w && draw.kind(w) != 3 && (draw.kind(w) == 1 || i64.and(draw.flags(w), 2) == 0)
+    && ui.same_bytes(a, i, b, j, draw.size(w))
+}
+
+// How many children of the document the frame with the word `w`, followed by `x`, stands for.
+fn dom.many(w: i64, x: i64) -> i64 { if draw.kind(w) == 3 { i64.shr_u(x, 32) } else { 1 } }
+
+// Where the open box was before it was opened, to take that back when nothing in it is different.
+fn dom.undo(o: dom.Out, mark: i64, idle: i64) -> dom.Out {
+  match o {
+    out(ops, texts, none, heard, slots, at, looks) => dom.Out.out(
+      text.truncate(ops, mark), texts, idle + 1, heard, slots, at, looks
+    ),
+  }
+}
+
+fn dom.shorter(o: dom.Out, mark: i64, w: i64) -> dom.Out {
+  match o {
+    out(ops, texts, idle, heard, slots, at, looks) => dom.Out.out(
+      text.push_word(text.truncate(ops, mark), w), texts, 0, heard, slots, at, looks
+    ),
+  }
+}
+
+// The text frame at `at` of `s`: operation 4 changes the text that is there, 9 makes one.
+proc dom.text(o: dom.Out, op: i64, ref s: Str, at: i64) -> dom.Out {
+  dom.op_text(o, op, 0, s, at + 8, draw.end_of(s, at))
+}
+
+// Gives the open box, which has the look of the box at `i` of `a`, that of the one at `j` of `b`.
+proc dom.wear(o: dom.Out, ref a: Str, i: i64, ref b: Str, j: i64) -> dom.Out {
+  let n = draw.facts_at(a, i) - i;
+  let same = n == draw.facts_at(b, j) - j
+    && i64.shr_u(draw.word(a, i + 8), 32) == i64.shr_u(draw.word(b, j + 8), 32)
+    && ui.same_bytes(a, i + 16, b, j + 16, n - 16);
+  if same {
+    o
+  } else {
+    match dom.class(o, b, j) { classed(o, n) => dom.op(o, 23, if n == 0 { 1 } else { 0 }, n) }
+  }
+}
+
+// Whether copying the element of the box at `i` of `a`, which was made for this picture or is as it says, and changing the copy is a good way to make the one at
+// `j` of `b`: there is more than a little in it, and nothing that a copy would take over from the user.
+fn dom.copyable(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let v = draw.word(a, i);
+  let w = draw.word(b, j);
+  draw.kind(v) == 2 && draw.kind(w) == 2 && draw.role(v) == draw.role(w)
+    && i64.and(i64.or(draw.flags(v), draw.flags(w)), 2) == 0 && 96 < draw.size(v)
+    && 96 < draw.size(w) && dom.kind(a, i) == dom.kind(b, j)
+}
+
+// A place in the store: a scope of it, and the frames from `at` to `end` there.
+type dom.Run { run(s: i64, at: i64, end: i64) }
+
+fn dom.none() -> dom.Run { dom.Run.run(-1, 0, 0) }
+fn dom.good(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64) -> Bool {
+  0 <= s && s < vec.len(store)
+}
+
+fn dom.word(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64) -> i64 {
+  if 0 <= s && s < vec.len(store) { draw.word(store[s].body, at) } else { 0 }
+}
+fn dom.inside(ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64) -> dom.Run {
+  if 0 <= s && s < vec.len(store) {
+    dom.Run.run(s, draw.children_at(store[s].body, at), draw.end_of(store[s].body, at))
+  } else {
+    dom.none()
+  }
+}
+
+// How many children of the document the frames of a run stand for.
+fn dom.count(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64, end: i64, n: i64
+) -> i64 decreases end - at {
+  if 0 <= at && at < end {
+    let w = dom.word(store, s, at);
+    let k = draw.size(w);
+    let n = n + (if draw.kind(w) == 3 { i64.shr_u(dom.word(store, s, at + 8), 32) } else { 1 });
+    if 0 < k && k < end - at { dom.count(store, s, at + k, end, n) } else { n }
+  } else {
+    n
+  }
+}
+
+fn dom.places(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), s: i64, at: i64, end: i64, v: vec.Vec(i64)
+) -> vec.Vec(i64) decreases end - at {
+  if 0 <= at && at < end {
+    let k = draw.size(dom.word(store, s, at));
+    let v = vec.push(v, at);
+    if 0 < k && k < end - at { dom.places(store, s, at + k, end, v) } else { v }
+  } else {
+    v
+  }
+}
+
+fn dom.is_like(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), a: i64, i: i64, b: i64, j: i64
+) -> Bool {
+  if 0 <= a && a < vec.len(store) && 0 <= b && b < vec.len(store) {
+    dom.alike(store[a].body, i, store[b].body, j)
+  } else {
+    false
+  }
+}
+fn dom.is_equal(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), a: i64, i: i64, b: i64, j: i64
+) -> Bool {
+  if 0 <= a && a < vec.len(store) && 0 <= b && b < vec.len(store) {
+    dom.equal(store[a].body, i, store[b].body, j)
+  } else {
+    false
+  }
+}
+
+// How far the two lists of frames are alike from the end on, `n` at most.
+fn dom.tail(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), a: i64, ref v: vec.Vec(i64), b: i64,
+  ref w: vec.Vec(i64), n: i64, k: i64
+) -> i64 decreases n - k {
+  if 0 <= k && k < n {
+    if dom.is_like(store, a, draw.num(v, vec.len(v) - 1 - k), b, draw.num(w, vec.len(w) - 1 - k)) {
+      dom.tail(store, a, v, b, w, n, k + 1)
+    } else {
+      k
+    }
+  } else {
+    k
+  }
+}
+
+// Drops the children that the place has still to pass: what comes next says where it goes.
+fn dom.op_there(o: dom.Out, op: i64, x: i64, y: i64) -> dom.Out {
+  match o {
+    out(ops, texts, idle, heard, slots, at, looks) => dom.Out.out(
+      dom.push(ops, 0, op, x, y), texts, 0, heard, slots, at, looks
+    ),
+  }
+}
+
+type dom.Ends : Own { ends(ends: vec.Vec(i64), before: vec.Vec(i64)) }
+
+// The old part for each new one that is not where it was: -1 make it, 2 * k change the old part `k` where it is, 2 * k + 1 put it here first. The parts that stay
+// are a longest sequence that is in the same order before and after, found with the ends of the best sequences of each length.
+proc dom.order(ref was: vec.Vec(i64)) -> vec.Vec(i64) {
+  let n = vec.len(was);
+  let ends = vec.new(i64);
+  match loop (
+    c: i64 = 0, ends: vec.Vec(i64) = ends, before: vec.Vec(i64) = vec.with_capacity(n)
+  ) -> dom.Ends {
+    if c < n {
+      let k = draw.num(was, c);
+      if k < 0 {
+        continue(c + 1, ends, vec.push(before, -1))
+      } else {
+        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends)) -> i64 {
+          if lo < hi {
+            let mid = i64.shr_u(lo + hi, 1);
+            if draw.num(was, draw.num(ends, mid)) < k {
+              continue(mid + 1, hi)
+            } else {
+              continue(lo, mid)
+            }
+          } else {
+            break(lo)
+          }
+        };
+        let p = if 0 < l { draw.num(ends, l - 1) } else { -1 };
+        continue(
+          c + 1, if l < vec.len(ends) { draw.set_num(ends, l, c) } else { vec.push(ends, c) },
+          vec.push(before, p)
+        )
+      }
+    } else {
+      break(dom.Ends.ends(ends, before))
+    }
+  } {
+    ends(ends, before) => {
+      let steps = loop (c: i64 = 0, steps: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
+        if c < n {
+          let k = draw.num(was, c);
+          continue(c + 1, vec.push(steps, if k < 0 { -1 } else { 2 * k + 1 }))
+        } else {
+          break(steps)
+        }
+      };
+      let steps = loop (
+        c: i64 = draw.num(ends, vec.len(ends) - 1), left: i64 = vec.len(ends),
+        steps: vec.Vec(i64) = steps
+      ) -> vec.Vec(i64) {
+        if 0 < left {
+          let k = draw.num(was, c);
+          continue(draw.num(before, c), left - 1, draw.set_num(steps, c, 2 * k))
+        } else {
+          break(steps)
+        }
+      };
+      vec.drop(ends);
+      vec.drop(before);
+      steps
+    },
+  }
+}
+
+// Whether the parts that were there before are still in the same order, and where each was.
+type dom.Was : Own { was(was: vec.Vec(i64), ordered: Bool) }
+
+proc dom.were(
+  ghost M: Type, ref store: vec.Vec(draw.Scope(M)), b: i64, first: i64, n: i64, old: i64, many: i64
+) -> dom.Was {
+  loop (
+    c: i64 = 0, last: i64 = -1, was: vec.Vec(i64) = vec.with_capacity(n), ordered: Bool = true
+  ) -> dom.Was {
+    if c < n {
+      let k = draw.kid_of(store, b, first + c).was - old;
+      let k = if 0 <= k && k < many { k } else { -1 };
+      continue(
+        c + 1, if k < 0 { last } else { k }, vec.push(was, k), ordered && (k < 0 || last < k)
+      )
+    } else {
+      break(dom.Was.was(was, ordered))
+    }
+  }
+}
+
+rec {
+  // Makes the frame at `j` of the scope `b` before the place in the document. `p`: the frame before it, which is there already, or none.
+  proc dom.make(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), p: dom.Run, b: i64, j: i64,
+    copy: Bool
+  ) -> dom.Out {
+    if 0 <= b && b < vec.len(store) {
+      let w = draw.word(store[b].body, j);
+      if draw.kind(w) == 1 {
+        dom.text(o, 9, store[b].body, j)
+      } else if draw.kind(w) == 3 {
+        let x = draw.word(store[b].body, j + 8);
+        let n = i64.shr_u(x, 32);
+        loop (o: dom.Out = o, c: i64 = 0, p: dom.Run = p) -> dom.Out {
+          if c < n {
+            let k = draw.kid_of(store, b, draw.low(x) + c).scope;
+            continue(dom.make(o, store, p, k, 0, copy), c + 1, dom.Run.run(k, 0, 0))
+          } else {
+            break(o)
+          }
+        }
+      } else {
+        let role = draw.role(w);
+        let from = draw.facts_at(store[b].body, j);
+        let to = draw.children_at(store[b].body, j);
+        let new = dom.Run.run(b, to, draw.end_of(store[b].body, j));
+        if copy && 0 <= p.s && p.s < vec.len(store) {
+          if dom.copyable(store[p.s].body, p.at, store[b].body, j) {
+            let o = dom.wear(dom.op(o, 10, 0, 0), store[p.s].body, p.at, store[b].body, j);
+            let old = dom.inside(store, p.s, p.at);
+            let o = dom.facts(
+              o, role, store[p.s].body, draw.facts_at(store[p.s].body, p.at), old.at, store[b].body,
+              from, to, true
+            );
+            dom.op_there(dom.children(o, store, old, new, copy), 8, 0, 0)
+          } else {
+            dom.anew(o, store, b, j, from, new, copy)
+          }
+        } else {
+          dom.anew(o, store, b, j, from, new, copy)
+        }
+      }
+    } else {
+      o
+    }
+  }
+
+  proc dom.anew(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), b: i64, j: i64, from: i64,
+    new: dom.Run, copy: Bool
+  ) -> dom.Out {
+    if 0 <= b && b < vec.len(store) {
+      match dom.class(o, store[b].body, j) {
+        classed(o, n) => {
+          let o = dom.op(o, 25, n, dom.kind(store[b].body, j));
+          let none = "";
+          let o = dom.facts(
+            o, draw.role(draw.word(store[b].body, j)), none, 0, 0, store[b].body, from, new.at, true
+          );
+          Str.drop(none);
+          dom.op_there(dom.children(o, store, dom.none(), new, copy), 8, 0, 0)
+        },
+      }
+    } else {
+      o
+    }
+  }
+
+  // Makes of the frame at `i` of the scope `a`, which is right after the place in the document, the one at `j` of `b`, and goes behind it.
+  proc dom.same(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), a: i64, i: i64, b: i64, j: i64,
+    copy: Bool
+  ) -> dom.Out {
+    if 0 <= a && a < vec.len(store) && 0 <= b && b < vec.len(store) {
+      let w = draw.word(store[b].body, j);
+      if dom.equal(store[a].body, i, store[b].body, j) {
+        dom.pass(o)
+      } else if draw.kind(w) == 1 {
+        dom.text(o, 4, store[b].body, j)
+      } else if draw.kind(w) == 3 {
+        let v = draw.word(store[a].body, i + 8);
+        let x = draw.word(store[b].body, j + 8);
+        dom.parts(
+          o, store, a, draw.low(v), i64.shr_u(v, 32), b, draw.low(x), i64.shr_u(x, 32), copy
+        )
+      } else {
+        let mark = Str.len(o.ops);
+        let idle = o.idle;
+        let o = dom.op(o, 2, 0, 0);
+        let start = Str.len(o.ops);
+        let o = dom.wear(o, store[a].body, i, store[b].body, j);
+        let old = dom.inside(store, a, i);
+        let new = dom.inside(store, b, j);
+        let o = dom.facts(
+          o, draw.role(w), store[a].body, draw.facts_at(store[a].body, i), old.at, store[b].body,
+          draw.facts_at(store[b].body, j), new.at, false
+        );
+        let o = dom.children(o, store, old, new, copy);
+        let end = Str.len(o.ops);
+        if end == start {
+          dom.undo(o, mark, idle)
+        } else if end == start + 8 && o.idle == 0 && i64.and(draw.word(o.ops, start), 255) == 4 {
+          // Only its text is another one: one operation in place of three.
+          let w = draw.word(o.ops, start);
+          dom.shorter(o, start - 8, i64.or(31, i64.shl(i64.shr_u(w, 32), 32)))
+        } else {
+          dom.op_there(o, 3, 0, 0)
+        }
+      }
+    } else {
+      o
+    }
+  }
+
+  // The children of the open element become those of the frames of `new`.
+  proc dom.children(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), old: dom.Run, new: dom.Run,
+    copy: Bool
+  ) -> dom.Out {
+    loop (o: dom.Out = o, i: i64 = old.at, j: i64 = new.at, p: dom.Run = dom.none()) -> dom.Out {
+      if j < new.end {
+        let w = dom.word(store, new.s, j);
+        let next = j + draw.size(w);
+        let me = if draw.kind(w) == 2 { dom.Run.run(new.s, j, next) } else { dom.none() };
+        if old.end <= i {
+          continue(dom.make(o, store, p, new.s, j, copy), i, next, me)
+        } else {
+          let v = dom.word(store, old.s, i);
+          let i2 = i + draw.size(v);
+          if dom.is_equal(store, old.s, i, new.s, j) {
+            continue(dom.pass(o), i2, next, me)
+          }
+          // The next one is the same: one came or went.
+          else if i2 < old.end && dom.is_equal(store, old.s, i2, new.s, j) {
+            continue(dom.op(o, 11, 0, dom.many(v, dom.word(store, old.s, i + 8))), i2, j, p)
+          } else if next < new.end && dom.is_equal(store, old.s, i, new.s, next) {
+            continue(dom.make(o, store, p, new.s, j, copy), i, next, me)
+          } else if dom.is_like(store, old.s, i, new.s, j) {
+            continue(dom.same(o, store, old.s, i, new.s, j, copy), i2, next, me)
+          } else {
+            break(
+              dom.middle(
+                o, store, dom.Run.run(old.s, i, old.end), dom.Run.run(new.s, j, new.end), p, copy
+              )
+            )
+          }
+        }
+      } else {
+        let rest = dom.count(store, old.s, i, old.end, 0);
+        break(if rest == 0 { o } else { dom.op(o, 11, 0, rest) })
+      }
+    }
+  }
+
+  // The same when the first ones are different: what is alike at the end is changed, and what is between is made.
+  proc dom.middle(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), old: dom.Run, new: dom.Run,
+    p: dom.Run, copy: Bool
+  ) -> dom.Out {
+    let v = dom.places(store, old.s, old.at, old.end, vec.new());
+    let w = dom.places(store, new.s, new.at, new.end, vec.new());
+    let n = if vec.len(v) < vec.len(w) { vec.len(v) } else { vec.len(w) };
+    let t = dom.tail(store, old.s, v, new.s, w, n, 0);
+    let k = vec.len(v) - t;
+    let l = vec.len(w) - t;
+    let o = loop (o: dom.Out = o, c: i64 = 0, p: dom.Run = p) -> dom.Out {
+      if c < l {
+        let j = draw.num(w, c);
+        continue(
+          dom.make(o, store, p, new.s, j, copy), c + 1,
+          if draw.kind(dom.word(store, new.s, j)) == 2 {
+            dom.Run.run(new.s, j, 0)
+          } else {
+            dom.none()
+          },
+        )
+      } else {
+        break(o)
+      }
+    };
+    let gone = dom.count(store, old.s, old.at, if 0 < t { draw.num(v, k) } else { old.end }, 0);
+    let o = if gone == 0 { o } else { dom.op(o, 11, 0, gone) };
+    let o = loop (o: dom.Out = o, c: i64 = 0) -> dom.Out {
+      if c < t {
+        continue(
+          dom.same(o, store, old.s, draw.num(v, k + c), new.s, draw.num(w, l + c), copy), c + 1
+        )
+      } else {
+        break(o)
+      }
+    };
+    vec.drop(v);
+    vec.drop(w);
+    o
+  }
+
+  // The part in the scope `t` is there where the part in the scope `s` was.
+  proc dom.part(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), s: i64, t: i64, copy: Bool
+  ) -> dom.Out {
+    if s == t {
+      dom.pass(o)
+    } else if dom.is_like(store, s, 0, t, 0) {
+      dom.same(o, store, s, 0, t, 0, copy)
+    } else {
+      dom.op(dom.make(o, store, dom.none(), t, 0, copy), 11, 0, 1)
+    }
+  }
+
+  // The `n` parts from `first` on of the scope `b` come where those of the scope `a` are.
+  proc dom.parts(
+    ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), a: i64, old: i64, many: i64,
+    b: i64, first: i64, n: i64, copy: Bool
+  ) -> dom.Out {
+    match dom.were(store, b, first, n, old, many) {
+      was(was, ordered) => {
+        let kept = loop (c: i64 = 0) -> Bool {
+          if n <= c {
+            break(false)
+          } else if 0 <= draw.num(was, c) {
+            break(true)
+          } else {
+            continue(c + 1)
+          }
+        };
+        let o = if !kept {
+          // All of them are other ones.
+          let o = if many == 0 { o } else { dom.op(o, 11, 0, many) };
+          loop (o: dom.Out = o, c: i64 = 0, p: dom.Run = dom.none()) -> dom.Out {
+            if c < n {
+              let t = draw.kid_of(store, b, first + c).scope;
+              continue(dom.make(o, store, p, t, 0, copy), c + 1, dom.Run.run(t, 0, 0))
+            } else {
+              break(o)
+            }
+          }
+        } else if ordered {
+          loop (o: dom.Out = o, c: i64 = 0, at: i64 = 0, p: dom.Run = dom.none()) -> dom.Out {
+            if c < n {
+              let t = draw.kid_of(store, b, first + c).scope;
+              let k = draw.num(was, c);
+              if k < 0 {
+                continue(dom.make(o, store, p, t, 0, copy), c + 1, at, dom.Run.run(t, 0, 0))
+              } else {
+                let o = if at < k { dom.op(o, 11, 0, k - at) } else { o };
+                continue(
+                  dom.part(o, store, draw.kid_of(store, a, old + k).scope, t, copy), c + 1, k + 1,
+                  dom.Run.run(t, 0, 0)
+                )
+              }
+            } else {
+              break(if at < many { dom.op(o, 11, 0, many - at) } else { o })
+            }
+          }
+        } else {
+          let steps = dom.order(was);
+          let used = loop (
+            c: i64 = 0, used: vec.Vec(i64) = draw.blank(vec.with_capacity(many), many, 0)
+          ) -> vec.Vec(i64) {
+            if c < n {
+              continue(c + 1, draw.set_num(used, draw.num(was, c), 1))
+            } else {
+              break(used)
+            }
+          };
+          let o = loop (o: dom.Out = dom.op(o, 13, 0, many), k: i64 = 0) -> dom.Out {
+            if k < many {
+              continue(if draw.num(used, k) == 0 { dom.op(o, 14, 0, k) } else { o }, k + 1)
+            } else {
+              break(o)
+            }
+          };
+          vec.drop(used);
+          let o = loop (
+            o: dom.Out = o, c: i64 = 0, last: i64 = -2, p: dom.Run = dom.none()
+          ) -> dom.Out {
+            if c < n {
+              let t = draw.kid_of(store, b, first + c).scope;
+              let step = draw.num(steps, c);
+              let me = dom.Run.run(t, 0, 0);
+              if step < 0 {
+                continue(dom.make(o, store, p, t, 0, copy), c + 1, -2, me)
+              } else {
+                let k = i64.shr_u(step, 1);
+                let stays = i64.and(step, 1) == 0;
+                let o = if stays {
+                  if k == last + 1 { o } else { dom.op_there(o, 15, 0, k) }
+                } else {
+                  dom.op(o, 16, 0, k)
+                };
+                continue(
+                  dom.part(o, store, draw.kid_of(store, a, old + k).scope, t, copy), c + 1,
+                  if stays { k } else { -2 }, me
+                )
+              }
+            } else {
+              break(o)
+            }
+          };
+          vec.drop(steps);
+          dom.op_there(o, 17, 0, 0)
+        };
+        vec.drop(was);
+        o
+      },
+    }
+  }
+}
+
+// ----- The theme as a style sheet -----
+
+fn dom.name_colours(s: Str, ref t: look.Theme, dark: Bool, n: i64) -> Str
+  decreases look.names() + 1 - n {
+  if 0 < n && n <= look.names() {
+    let c = look.resolve(t, dark, look.named(n));
+    dom.name_colours(
+      Str.push(dom.hex_colour(Str.push(dom.num(dom.add(s, "--c"), n), ':'), c), ';'), t, dark, n + 1
+    )
+  } else {
+    s
+  }
+}
+
+// The colours for daylight or for the dark, and the shadows, which are soft on paper and heavy in the dark.
+fn dom.colours(s: Str, ref t: look.Theme, dark: Bool) -> Str {
+  let s = dom.add(
+    s, if dark { "color-scheme:dark;--h1:#0006;--h2:#0008;" } else { "color-scheme:light;" }
+  );
+  let s = if dark {
+    s
+  } else {
+    let ink = look.resolve(t, false, look.ink());
+    let s = Str.push(dom.hex_colour(dom.add(s, "--h1:"), look.thin(ink, 9)), ';');
+    Str.push(dom.hex_colour(dom.add(s, "--h2:"), look.thin(ink, 16)), ';')
+  };
+  dom.name_colours(s, t, dark, 1)
+}
+
+fn dom.quarters(s: Str, name: Str, n: i64, size: i64) -> Str {
+  dom.add(
+    dom.hundredths(Str.push(dom.num(dom.add(s, name), n), ':'), i64.div(size * 25 + 8, 16)), "rem;"
+  )
+}
+
+fn dom.name_steps(s: Str, ref t: look.Theme, i: i64) -> Str where 0 <= i decreases 8 - i {
+  if i < 8 {
+    let w = look.colour_or(t.steps, i, look.step(60, 88, 0));
+    let s = dom.quarters(
+      dom.quarters(s, "--t", i + 1, look.bits(w, 0, 8)), "--l", i + 1, look.bits(w, 8, 8)
+    );
+    let weight = look.bits(w, 16, 10);
+    let s = if weight == 0 {
+      s
+    } else {
+      Str.push(dom.num(Str.push(dom.num(dom.add(s, "--w"), i + 1), ':'), weight), ';')
+    };
+    dom.name_steps(s, t, i + 1)
+  } else {
+    s
+  }
+}
+
+// Names of typefaces, without what could end the rule.
+fn dom.faces(s: Str, ref names: Str, i: i64) -> Str where 0 <= i decreases Str.len(names) - i {
+  if i < Str.len(names) {
+    let b = Str.byte(names, i);
+    let plain = (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122) || b == 32
+      || b == 44 || b == 45 || b == 39 || b == 34 || 127 < b;
+    dom.faces(if plain { Str.push(s, b) } else { s }, names, i + 1)
+  } else {
+    s
+  }
+}
+
+fn dom.corners_from(s: Str, ref t: look.Theme, i: i64) -> Str where 0 <= i decreases 4 - i {
+  if i < 4 {
+    dom.corners_from(
+      dom.add(
+        dom.num(Str.push(dom.num(dom.add(s, "--r"), i + 1), ':'), look.colour_or(t.corners, i, 4)),
+        "px;"
+      ),
+      t, i + 1
+    )
+  } else {
+    s
+  }
+}
+
+// The style sheet of the theme. `tone`: 0 as the user has set the screen, 1 for daylight, 2 for the dark.
+fn dom.sheet(ref t: look.Theme, tone: i64) -> Str {
+  let s = ":where(.vow-page){margin:0}:where(.vow) p,:where(.vow) h1,:where(.vow) h2,:where(.vow) h3,:where(.vow) h4,:where(.vow) h5,:where(.vow) h6,:where(.vow) ul{margin:0;font:inherit}:where(.vow) ul,:where(.vow) li{padding:0;list-style:none}:where(.vow) a{display:block;color:inherit;text-decoration:none}:where(.vow) img,:where(.vow) label,:where(.vow) progress{display:block}:where(.vow) button,:where(.vow) input,:where(.vow) textarea{display:block;margin:0;padding:0;border:0 solid;border-radius:0;font:inherit;color:inherit;letter-spacing:inherit;text-align:inherit;background:none;appearance:none}:where(.vow) input,:where(.vow) textarea{width:100%}:where(.vow) textarea{resize:vertical}:where(.vow) p>div,:where(.vow) p>a,:where(.vow) p>button,:where(.vow) h1>div,:where(.vow) h2>div,:where(.vow) h3>div,:where(.vow) h4>div,:where(.vow) h5>div,:where(.vow) h6>div{display:inline}:where(.vow) svg{display:block;overflow:visible}:where(.vow) svg,:where(.vow) path{vector-effect:non-scaling-stroke;fill:none;stroke-linecap:round;stroke-linejoin:round;transform-box:fill-box}:where(.vow) dialog{position:fixed;inset:0;margin:auto;padding:0;border:0 solid;width:fit-content;height:fit-content;max-width:100vw;max-height:100dvh;background:none;color:var(--c5)}:where(.vow) [popover]:where(div,ul,dialog){position:fixed;inset:auto;margin:0;padding:0;border:0 solid;width:max-content;height:auto;overflow:visible;background:none;color:var(--c5)}.vow :focus-visible{outline:2px solid var(--c10);outline-offset:2px}.vow :is([role=option],[role=menuitem],[role=treeitem],[role=tab],[role=gridcell],[role=grid],[role=table],[role=listbox]):focus-visible{outline-offset:-2px}.vow :is([role=grid],[role=listbox]):focus-visible [aria-selected=true]{outline:2px solid var(--c10);outline-offset:-2px}.vow input::-webkit-search-cancel-button{display:none}.vow input::placeholder,.vow textarea::placeholder{color:var(--c7);opacity:1}.vow::selection{background:var(--c10);color:var(--c11)}.vow dialog:modal::backdrop{background:var(--c20);animation:vow-fade 160ms}.vow [data-grab]{touch-action:none}.vow [data-lift]{touch-action:manipulation;-webkit-touch-callout:none}@keyframes vow-fade{from{opacity:0}}@keyframes vow-rise{from{opacity:0;translate:0 8px}}@keyframes vow-grow{from{opacity:0;scale:.96}}@media(prefers-reduced-motion:reduce){.vow *,.vow *::backdrop{animation-duration:1ms!important;animation-delay:0s!important;transition-duration:1ms!important}}";
+  let s = dom.add(
+    s,
+    ".vow{display:block;isolation:isolate;min-height:100dvh;background:var(--c1);color:var(--c5);font-size:var(--t3);line-height:var(--l3);overflow-wrap:break-word;-webkit-text-size-adjust:100%;scrollbar-width:thin;scrollbar-color:var(--c9) transparent;--c0:currentColor;--u:calc(1rem/16);--s:",
+  );
+  let s = dom.add(
+    dom.hundredths(s, t.space),
+    "*var(--u);--e1:0 1px 2px var(--h1);--e2:0 1px 2px var(--h1),0 6px 20px var(--h2);--e3:0 2px 4px var(--h1),0 16px 48px var(--h2);font-family:",
+  );
+  let s = dom.add(dom.faces(dom.add(dom.faces(s, t.text, 0), ";--fd:"), t.display, 0), ";--fc:");
+  let s = Str.push(dom.faces(s, t.code, 0), ';');
+  let s = dom.corners_from(dom.name_steps(s, t, 0), t, 0);
+  let s = Str.push(dom.colours(s, t, tone == 2), '}');
+  if tone != 0 {
+    s
+  } else {
+    dom.add(dom.colours(dom.add(s, "@media(prefers-color-scheme:dark){.vow{"), t, true), "}}")
+  }
+}
+
+// ----- The page -----
+
+// `out`: what is kept of the last picture for the next one. `dress`: the theme that is shown, `tone` its colours; -1 when none was.
+type dom.Page(S: Own, M: Type) : Own {
+  page(
+    state: S, d: draw.Draw(M), pending: vec.Vec(ui.Pending(M)), next: i64, out: dom.Out, dress: i64,
+    tone: i64
+  ),
+}
+
+fn dom.no_pending(
+  ghost S: Own, ghost M: Type, p: ui.Page(S, M), d: draw.Draw(M), out: dom.Out, dress: i64,
+  tone: i64
+) -> dom.Page(S, M) {
+  match p {
+    page(state, shown, msgs, pending, next) => {
+      Str.drop(shown);
+      vec.drop(msgs);
+      dom.Page.page(state, d, pending, next, out, dress, tone)
+    },
+  }
+}
+
+// The page before it is shown for the first time, as `ui.start`.
+proc dom.start(
+  ghost S: Own, ghost M: Type, data: Str, url: Str,
+  init: proc(ref data: Str, ref url: Str) -> ui.Step(S, M)
+) -> dom.Page(S, M) {
+  let step = init(data, url);
+  Str.drop(data);
+  Str.drop(url);
+  let out = dom.Out.out("", "", 0, 0, draw.blank(vec.with_capacity(256), 256, 0), vec.new(), "");
+  dom.no_pending(ui.run(step, "", vec.new(), vec.new(), 1), draw.new(M), out, -1, -1)
+}
+
+// Shows the state. `anew`: the page has something else than it was told: the browser is told about every element.
+proc dom.show(
+  ghost S: Own, ghost M: Type, p: dom.Page(S, M), anew: Bool,
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> dom.Page(S, M) {
+  match p {
+    page(state, d, pending, next, out, dress, tone) => {
+      let d = draw.frame(d, fn(d) => show(d, state));
+      let dress2 = draw.get(d, draw.DRESS());
+      let tone2 = draw.get(d, draw.TONE());
+      let out = if dress == dress2 && tone == tone2 {
+        out
+      } else {
+        dom.op_str(out, 26, 0, dom.sheet(d.back.theme, tone2))
+      };
+      let new = draw.get(d, draw.ROOT());
+      let old = if anew { -1 } else { draw.get(d, draw.WAS()) };
+      let out = if dom.good(d.back.store, old) {
+        dom.part(out, d.back.store, old, new, true)
+      } else {
+        dom.make(out, d.back.store, dom.none(), new, 0, !anew)
+      };
+      if draw.get(d, draw.MOVING()) == 1 { ui.host_caught(8) }
+      match out {
+        out(ops, texts, idle, heard, slots, at, looks) => {
+          if 0 < Str.len(ops) { dom.host_paint(ops, texts) }
+          let out = dom.Out.out(
+            text.truncate(ops, 0), text.truncate(texts, 0), 0, heard, slots, at, looks
+          );
+          dom.Page.page(state, draw.sweep(d), pending, next, out, dress2, tone2)
+        },
+      }
+    },
+  }
+}
+
+fn dom.signed(w: i64, at: i64, n: i64) -> i64 { i64.shr_s(i64.shl(w, 64 - at - n), 64 - n) }
+
+// One thing that happened in the browser, from `web/vow-ui.js`:
+//
+//   an event:  [1 | bubbles, 8 bits | length of the path, 32 bits from 32 on] [number] [x, 32 bits | y] [event of `draw.On` | length of the key]
+//              [target below the pointer | 0] [time] the path from the outermost box on, with the number of the child for each level; the place of
+//              each box on it, the outermost first, [left | top | width | height], 16 bits each; the key, the text
+//   a result:  [4 | failed, 8 bits] [number of the effect] [number] [x, 32 bits | y] [time] the text
+//   a frame:   [3 | anew, 8 bits] [time] [width, 32 bits | height] [how the user has set the screen]
+proc dom.step(
+  ghost S: Own, ghost M: Type, p: dom.Page(S, M), event: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> dom.Page(S, M) {
+  let w = draw.word(event, 0);
+  let kind = i64.and(w, 255);
+  let flag = i64.and(i64.shr_u(w, 8), 255) != 0;
+  match p {
+    page(state, d, pending, next, out, dress, tone) => if kind == 3 {
+      let size = draw.word(event, 16);
+      let d = draw.ready(
+        d, draw.word(event, 8), draw.low(size), i64.shr_u(size, 32), draw.word(event, 24)
+      );
+      Str.drop(event);
+      dom.show(dom.Page.page(state, d, pending, next, out, dress, tone), flag, show)
+    } else if kind == 1 {
+      let depth = look.within(i64.shr_u(w, 32), 0, 65535);
+      let e = draw.word(event, 24);
+      let rects = 48 + 8 * depth;
+      let keys = rects + 8 * (depth + 1);
+      let from = keys + i64.shr_u(e, 32);
+      let path = loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(depth)) -> vec.Vec(i64) {
+        if i < depth {
+          continue(i + 1, vec.push(v, draw.word(event, 48 + 8 * i)))
+        } else {
+          break(v)
+        }
+      };
+      let key = text.slice(event, keys, from);
+      match draw.deliver(d, path, draw.low(e), flag, key, draw.word(event, 8)) {
+        did(d, m, how, level) => {
+          Str.drop(key);
+          vec.drop(path);
+          ui.host_caught(if how == 1 { 2 } else { how });
+          match m {
+            none => {
+              Str.drop(event);
+              dom.Page.page(state, d, pending, next, out, dress, tone)
+            },
+            some(m) => {
+              let at = draw.word(event, 16);
+              let r = draw.word(event, rects + 8 * level);
+              let input = draw.Input.input(
+                html.clean(text.slice(event, from, Str.len(event))), draw.word(event, 8),
+                dom.signed(at, 0, 32), dom.signed(at, 32, 32), dom.signed(r, 0, 16),
+                dom.signed(r, 16, 16), look.bits(r, 32, 16), look.bits(r, 48, 16),
+                dom.signed(draw.word(event, 32), 0, 32), draw.word(event, 40)
+              );
+              Str.drop(event);
+              let step = update(state, m, input);
+              match input {
+                input(t, number, x, y, left, top, width, height, over, now) => Str.drop(t),
+              }
+              dom.no_pending(ui.run(step, "", vec.new(), pending, next), d, out, dress, tone)
+            },
+          }
+        },
+      }
+    } else {
+      let none = "";
+      let i = if kind == 4 {
+        ui.find_pending(pending, draw.word(event, 8), none, false)
+      } else {
+        -1
+      };
+      Str.drop(none);
+      if 0 <= i && i < vec.len(pending) {
+        let m = if flag { pending[i].answer.failed } else { pending[i].answer.ok };
+        let pending = if pending[i].repeats { pending } else { ui.remove_pending(pending, i) };
+        ui.host_caught(1);
+        let at = draw.word(event, 24);
+        let now = draw.word(event, 32);
+        let input = draw.Input.input(
+          html.clean(text.slice(event, 40, Str.len(event))), draw.word(event, 16),
+          dom.signed(at, 0, 32), dom.signed(at, 32, 32), 0, 0, 0, 0, -1, now
+        );
+        Str.drop(event);
+        let step = update(state, m, input);
+        match input { input(t, number, x, y, left, top, width, height, over, now) => Str.drop(t) }
+        dom.no_pending(ui.run(step, "", vec.new(), pending, next), d, out, dress, tone)
+      } else {
+        Str.drop(event);
+        dom.Page.page(state, d, pending, next, out, dress, tone)
+      }
+    },
+  }
+}
+
+// Frees a page that is no longer shown. Effects that are still running give no results any more.
+proc dom.stop(ghost S: Own, ghost M: Type, p: dom.Page(S, M), free: proc(s: S)) {
+  match p {
+    page(state, d, pending, next, out, dress, tone) => {
+      draw.free(d);
+      match out {
+        out(ops, texts, idle, heard, slots, at, looks) => {
+          Str.drop(ops);
+          Str.drop(texts);
+          vec.drop(slots);
+          vec.drop(at);
+          Str.drop(looks)
+        },
+      }
+      ui.stop(ui.Page.page(state, "", vec.new(M), pending, next), free)
+    },
+  }
+}

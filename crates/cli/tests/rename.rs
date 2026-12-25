@@ -179,7 +179,17 @@ fn what_is_found_by_its_name() {
             what: "the law alone",
             files: &[("a.vow", LIST), ("b.vow", USES_LAW), ("c.vow", "import \"a.vow\";\nfn c(l: L) -> Eq(Bool, 0 <= total(put(l, 1)), true) { |total_put(l, 1) }\n")],
             new: "total_is_positive",
-            expected: Err("`auto` finds `total_put` as a law of `total` by its name: with the change `use` is wrong"),
+            expected: Err("`auto` finds `total_put` as a law of `total` by its name: with the change `use` does something else"),
+        },
+        Case {
+            what: "the law alone, which is needed",
+            files: &[
+                ("a.vow", "axiom size: (x: i64) -> i64;\naxiom size_is: (x: i64) -> 0 <= size(x);\n"),
+                ("b.vow", "import \"a.vow\";\nfn use(x: i64) -> 0 - 1 < size(x) { auto }\n"),
+                ("c.vow", "import \"a.vow\";\nfn c(x: i64) -> 0 <= size(x) { |size_is(x) }\n"),
+            ],
+            new: "bound",
+            expected: Err("the change would add or take away such a law"),
         },
         Case {
             what: "the law alone, which nobody needs",

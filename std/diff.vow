@@ -75,26 +75,6 @@ fn diff.rebuild(
 }
 
 // ----- The proof -----
-//
-// An `if` whose condition is known is one of its branches.
-
-fn diff.then(ghost A: Own, ghost b: Bool, ghost x: A, ghost y: A) -> Eq(A, if b { x } else { y }, x)
-  where h: b {
-  Eq.elim(
-    Bool, true, b, fn(z: Bool, e: Eq(Bool, true, z)) => Eq(A, if z { x } else { y }, x), eq.sym(h),
-    refl(A, x)
-  )
-}
-
-fn diff.otherwise(
-  ghost A: Own, ghost b: Bool, ghost x: A, ghost y: A
-) -> Eq(A, if b { x } else { y }, y)
-  where h: Eq(Bool, b, false) {
-  Eq.elim(
-    Bool, false, b, fn(z: Bool, e: Eq(Bool, false, z)) => Eq(A, if z { x } else { y }, y),
-    eq.sym(h), refl(A, y)
-  )
-}
 
 // One step of `diff.push_range`, and none.
 
@@ -102,13 +82,7 @@ fn diff.push_none(
   ghost out: vec.Vec(i64), ghost v: vec.Vec(i64), ghost i: i64, ghost end: i64
 ) -> Eq(vec.Vec(i64), diff.push_range(out, v, i, end), out)
   where h: Eq(Bool, 0 <= i && i < end && i < vec.len(v), false) {
-  eq.trans(
-    diff.push_range.unfold(out, v, i, end),
-    diff.otherwise(
-      vec.Vec(i64), 0 <= i && i < end && i < vec.len(v),
-      diff.push_range(vec.push(out, diff.item(v, i)), v, i + 1, end), out, h
-    ),
-  )
+  auto
 }
 
 fn diff.push_one(
@@ -118,13 +92,7 @@ fn diff.push_one(
   diff.push_range(vec.push(out, diff.item(v, i)), v, i + 1, end)
 )
   where h: 0 <= i && i < end && i < vec.len(v) {
-  eq.trans(
-    diff.push_range.unfold(out, v, i, end),
-    diff.then(
-      vec.Vec(i64), 0 <= i && i < end && i < vec.len(v),
-      diff.push_range(vec.push(out, diff.item(v, i)), v, i + 1, end), out, h
-    ),
-  )
+  auto
 }
 
 // The element does not depend on how its place is written.
@@ -132,14 +100,7 @@ fn diff.same_at(
   ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64
 ) -> Eq(T, vec.at(T, v, i, ilo, ihi), vec.at(T, v, j, jlo, jhi))
   where ilo: 0 <= i, ihi: i < vec.len(v), jlo: 0 <= j, jhi: j < vec.len(v), same: Eq(i64, i, j) {
-  let at = Eq.elim(
-    i64, i, j,
-    fn(z: i64, e: Eq(i64, i, z)) => (ghost zlo: 0 <= z, ghost zhi: z < vec.len(v)) -> Eq(
-      T, vec.at(T, v, i, ilo, ihi), vec.at(T, v, z, zlo, zhi)
-    ),
-    same, fn(ghost zlo, ghost zhi) => vec.at_irrel(T, v, i, ilo, ihi, zlo, zhi)
-  );
-  at(jlo, jhi)
+  auto
 }
 
 // `diff.item` inside of the vector.
@@ -147,7 +108,6 @@ fn diff.item_is(
   ghost v: vec.Vec(i64), ghost i: i64
 ) -> Eq(i64, diff.item(v, i), vec.at(i64, v, i, lo, hi))
   where lo: 0 <= i, hi: i < vec.len(v) {
-  ghost let _ = vec.at_irrel(i64, v, i, auto, auto, lo, hi);
   auto
 }
 
@@ -165,7 +125,6 @@ fn diff.prefix_push(
   ghost let q = vec.push(p, x);
   ghost let r = vec.prefix(i64, v, i + 1, lo2, le2);
   ghost let n = vec.len_prefix(i64, v, i, lo, le);
-  ghost let m = vec.len_prefix(i64, v, i + 1, lo2, le2);
   ghost let l = vec.len_push(p, x);
   vec.ext(i64, q, r, auto, fn(ghost k, ghost klo, ghost khi, ghost khi2) => {
     ghost let _ = vec.at_prefix(i64, v, i + 1, lo2, le2, k, klo, auto, khi2);
@@ -177,7 +136,6 @@ fn diff.prefix_push(
       ghost let _ = diff.same_at(i64, q, k, vec.len(p), klo, khi);
       ghost let _ = vec.at_push_last(p, x);
       ghost let _ = diff.same_at(i64, v, k, i, klo, auto, lo, hi);
-      ghost let _ = diff.item_is(v, i, lo, hi);
       auto
     }
   })
@@ -205,7 +163,6 @@ fn diff.push_rest(
       diff.push_one(out, v, i, end), rest
     )
   } else {
-    ghost let n = vec.len_prefix(i64, v, i, lo, le);
     ghost let whole = vec.ext(
       i64, vec.prefix(i64, v, i, lo, le), v, auto,
       fn(ghost k, ghost klo, ghost khi, ghost khi2) => vec.at_prefix(
@@ -224,7 +181,6 @@ fn diff.push_all(
   ref v: vec.Vec(i64), ghost end: i64
 ) -> Eq(vec.Vec(i64), diff.push_range(vec.new(), v, 0, end), v)
   where all: vec.len(v) <= end {
-  ghost let n = vec.len_prefix(v, 0);
   ghost let none = vec.ext(
     i64, vec.new(), vec.prefix(v, 0), auto, fn(ghost k, ghost klo, ghost khi, ghost khi2) => auto
   );
@@ -240,23 +196,7 @@ fn diff.rebuild_end(
   diff.push_range(out, a, i, vec.len(a))
 )
   where h: Eq(Bool, k in 0..vec.len(edits), false) {
-  ghost let e = diff.edit_at(edits, k);
-  ghost let next = diff.rebuild_from(
-    diff.push_range(
-      diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
-      j + diff.edit_at(edits, k).new
-    ),
-    a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
-    j + diff.edit_at(edits, k).new
-  );
-  eq.trans(
-    vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
-    if k in 0..vec.len(edits) { next } else { diff.push_range(out, a, i, vec.len(a)) },
-    diff.push_range(out, a, i, vec.len(a)), diff.rebuild_from.unfold(out, a, edits, added, k, i, j),
-    diff.otherwise(
-      vec.Vec(i64), k in 0..vec.len(edits), next, diff.push_range(out, a, i, vec.len(a)), h
-    ),
-  )
+  auto
 }
 
 fn diff.rebuild_step(
@@ -274,20 +214,7 @@ fn diff.rebuild_step(
   ),
 )
   where h: k in 0..vec.len(edits) {
-  ghost let next = diff.rebuild_from(
-    diff.push_range(
-      diff.push_range(out, a, i, diff.edit_at(edits, k).at), added, j,
-      j + diff.edit_at(edits, k).new
-    ),
-    a, edits, added, k + 1, diff.edit_at(edits, k).at + diff.edit_at(edits, k).old,
-    j + diff.edit_at(edits, k).new
-  );
-  eq.trans(
-    vec.Vec(i64), diff.rebuild_from(out, a, edits, added, k, i, j),
-    if k in 0..vec.len(edits) { next } else { diff.push_range(out, a, i, vec.len(a)) }, next,
-    diff.rebuild_from.unfold(out, a, edits, added, k, i, j),
-    diff.then(vec.Vec(i64), k in 0..vec.len(edits), next, diff.push_range(out, a, i, vec.len(a)), h)
-  )
+  auto
 }
 
 // One edit that takes all of `a` away and puts `b` there gives `b`.
@@ -337,44 +264,11 @@ type diff.Script(a: vec.Vec(i64), b: vec.Vec(i64)) : Own {
   ),
 }
 
-// The same for a branch that uses the proof of the condition.
-fn diff.given(
-  ghost b: Bool, ghost f: (ghost h: b) -> diff.Edit, ghost d: diff.Edit, ghost same: diff.Edit,
-  is: (ghost h: b) -> Eq(diff.Edit, f(h), same)
-) -> Eq(diff.Edit, if b with z { f(z) } else { d }, same)
-  where h: b {
-  Eq.elim(
-    Bool, true, b,
-    fn(y: Bool, e: Eq(Bool, true, y)) => (
-      ghost f: (ghost h: y) -> diff.Edit, is: (ghost h: y) -> Eq(diff.Edit, f(h), same)
-    ) -> Eq(diff.Edit, if y with z { f(z) } else { d }, same),
-    eq.sym(h), fn(ghost f, is) => is(refl(Bool, true))
-  )(f, is)
-}
-
-// `diff.edit_at` inside of the vector.
-fn diff.edit_is(
-  ghost v: vec.Vec(diff.Edit), ghost i: i64
-) -> Eq(diff.Edit, diff.edit_at(v, i), vec.at(diff.Edit, v, i, lo, hi))
-  where lo: 0 <= i, hi: i < vec.len(v) {
-  diff.given(
-    fn(ghost h: i in 0..vec.len(v)) => v[i], diff.Edit.edit(0, 0, 0, 0),
-    vec.at(diff.Edit, v, i, lo, hi),
-    fn(ghost h) => vec.at_irrel(diff.Edit, v, i, auto, auto, lo, hi)
-  )
-}
-
 // The only edit of a script with one, field by field.
 fn diff.only_at(ghost e: diff.Edit) -> Eq(
   diff.Edit, diff.edit_at(vec.push(diff.Edit, vec.new(), e), 0), e
 ) {
-  ghost let v = vec.push(diff.Edit, vec.new(), e);
-  ghost let n = vec.len(diff.Edit, vec.new());
-  ghost let zero = vec.len_new(diff.Edit);
-  ghost let one = vec.len_push(diff.Edit, vec.new(), e);
-  eq.trans(
-    eq.trans(diff.edit_is(v, 0), diff.same_at(v, 0, n)), vec.at_push_last(diff.Edit, vec.new(), e)
-  )
+  auto
 }
 
 // The script that takes all of `a` away and puts `b` there.
@@ -382,14 +276,9 @@ fn diff.whole(ref a: vec.Vec(i64), ref b: vec.Vec(i64)) -> diff.Script(a, b) {
   let e = diff.Edit.edit(0, vec.len(a), 0, vec.len(b));
   let edits = vec.push(diff.Edit, vec.new(), e);
   let added = diff.push_range(vec.new(), b, 0, vec.len(b));
-  ghost let _ = vec.len_push(diff.Edit, vec.new(), e);
   ghost let only = diff.only_at(e);
   ghost let first = diff.edit_at(vec.push(diff.Edit, vec.new(), e), 0);
-  ghost let at = eq.cong(fn(x: diff.Edit) => x.at, first, e, only);
-  ghost let old = eq.cong(fn(x: diff.Edit) => x.old, first, e, only);
-  ghost let new = eq.cong(fn(x: diff.Edit) => x.new, first, e, only);
   ghost let same = diff.push_all(b, vec.len(b));
-  ghost let long = eq.cong(fn(v: vec.Vec(i64)) => vec.len(v), added, b, same);
   ghost let is = diff.whole_is(a, b, edits, added, auto, auto, auto, auto, same);
   diff.Script.script(edits, added, is)
 }
@@ -420,7 +309,6 @@ fn diff.same_from(
   } else {
     diff.Same.yes(
       vec.ext(i64, v, w, len, fn(ghost k, ghost klo, ghost khi, ghost khi2) => {
-        ghost let _ = before(k, klo, auto);
         ghost let _ = diff.item_is(v, k, klo, khi);
         ghost let _ = diff.item_is(w, k, klo, khi2);
         auto

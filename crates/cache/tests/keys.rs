@@ -398,3 +398,31 @@ proc text(a: Angle) -> Str {{ $\"{{a}}\" }}
     // The two functions, and nothing that compares.
     assert_eq!(run(more), 2);
 }
+
+/// What `auto` finds with the `eq` of a type and the proof in a refinement is kept, and is checked again when the `eq` is another one.
+#[test]
+fn lemmas_about_short_forms_are_kept() {
+    let program = |eq: &str| {
+        format!(
+            "type C {{ red, blue(n: i64) }} {eq}
+type Month = i64 where 1 <= self && self <= 12
+fn after(m: Month) -> Month {{ if m == 12 {{ 1 }} else {{ m + 1 }} }}
+fn after_is(m: Month) -> Eq(i64, after(m), m + 1) where m < 12 {{ auto }}
+fn same(a: C, b: C) -> Eq(C, a, b) where a == b {{ auto }}
+"
+        )
+    };
+    let dir = TempDir::new("lemmas");
+    let run = |eq: &str| {
+        let mut env = cached(dir.path());
+        let refused = parse_with_std(&[&program(eq)]).iter().filter(|d| env.check_decl(d).is_err()).count();
+        (env.checked(), refused)
+    };
+    assert_eq!(run("derive (eq)").1, 0);
+    assert_eq!(run("derive (eq)"), (0, 0));
+    let all_equal = "fn C.eq(a: C, b: C) -> Bool { true }";
+    assert_eq!(run(all_equal), (2, 1));
+    // The lemma that says too much is refused each time.
+    assert_eq!(run(all_equal), (1, 1));
+    assert_eq!(run("derive (eq)"), (0, 0));
+}

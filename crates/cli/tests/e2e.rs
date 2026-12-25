@@ -16,7 +16,7 @@ fn fixtures() -> PathBuf {
     root().join("crates/syntax/tests/fixtures")
 }
 
-/// The multi-file examples: `examples/DIR/main.vow` for every directory except `web`
+/// The examples in directories: `examples/DIR/main.vow`, or every file of a directory without one, such as `ui`. Not `web`
 /// (owned by the browser demo), `tools` (whose programs `tools.rs` runs) and `rejected`.
 fn example_projects() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(examples())
@@ -24,12 +24,14 @@ fn example_projects() -> Vec<PathBuf> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|d| d.is_dir() && !d.ends_with("web") && !d.ends_with("tools") && !d.ends_with("rejected"))
         .filter(|d| !d.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
-        .map(|d| d.join("main.vow"))
+        .flat_map(|d| {
+            let main = d.join("main.vow");
+            let programs = if main.exists() { vec![main] } else { vow_files(&d) };
+            assert!(!programs.is_empty(), "{}: a directory under examples/ needs a program", d.display());
+            programs
+        })
         .collect();
     v.sort();
-    for p in &v {
-        assert!(p.exists(), "{}: a directory under examples/ needs a main.vow", p.display());
-    }
     v
 }
 

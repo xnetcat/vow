@@ -18,6 +18,11 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--no-recheck", "--no-recheck  check with the kernel alone, without the second checker"),
     ("--no-opt", "--no-opt      do not optimise the generated code"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
+    (
+        "--cpu",
+        "--cpu C       for x86-64: use the instructions of processor C everywhere, `native` for this machine's or `avx2`.
+              Without it a program runs on every processor and looks when it starts whether there is AVX2",
+    ),
     ("--target", "--target T    what to build for, on any machine; without it, and for `vow run` and `vow test`, this one"),
     ("-o", "-o OUT        the file to write, or the directory for a page; without it, one named after FILE"),
     (
@@ -59,7 +64,7 @@ const OPTIONS: &[(&str, &str)] = &[
 ];
 
 /// Those that the overview explains.
-const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "--no-simd", "--target", "--threads", "web", "--"];
+const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "--no-simd", "--cpu", "--target", "--threads", "web", "--"];
 
 pub const ALL: &[Command] = &[
     Command {
@@ -72,19 +77,19 @@ Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads] [--loader]
+        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
         name: "run",
-        usage: "  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]",
+        usage: "  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [-- ARG...]",
         about: "Checks a program, builds it for this machine and starts it. Exit status: that of the program (main's result, low 8 bits),
 125 if it does not check or build, 126 if FILE cannot be read or the executable cannot be written or started.",
-        options: &["--", "--no-opt", "--no-simd", "--no-cache", "--no-recheck"],
+        options: &["--", "--no-opt", "--no-simd", "--cpu", "--no-cache", "--no-recheck"],
         example: "vow run prog.vow -- input.txt",
     },
     Command {

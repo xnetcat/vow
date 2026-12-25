@@ -756,6 +756,7 @@ export async function loadVow(source, options = {}) {
     instance,
     memory,
     threads: team !== null,
+    uses: (from, name) => wanted.has(JSON.stringify([from, name])),
     exports: now,
     async call(name, ...args) {
       const f = later.get(name);

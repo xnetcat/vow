@@ -583,17 +583,6 @@ fn text.leading(ref s: Str, i: i64) -> i64 {
   i64.xor(bytes, -9223372036854775808)
 }
 
-// The empty vector that has room for `n` keys has none.
-fn text.no_keys(ghost n: i64) -> Eq(i64, vec.len(text.Key, vec.with_capacity(n)), 0) {
-  eq.trans(
-    eq.cong(
-      fn(v: vec.Vec(text.Key)) => vec.len(v), vec.with_capacity(n), vec.new(),
-      vec.with_capacity_new(n)
-    ),
-    vec.len_new(text.Key)
-  )
-}
-
 // Two vectors of `n` keys.
 type text.Keys(n: i64) : Own {
   keys(
@@ -692,8 +681,7 @@ proc text.keys_of(ref v: vec.Vec(Str)) -> text.Keys(vec.len(v)) {
   loop (
     i: i64 = 0, a: vec.Vec(text.Key) = vec.with_capacity(n),
     b: vec.Vec(text.Key) = vec.with_capacity(n), ghost i0: 0 <= i = auto, ghost il: i <= n = auto,
-    ghost la: Eq(i64, vec.len(a), i) = text.no_keys(n),
-    ghost lb: Eq(i64, vec.len(b), i) = text.no_keys(n)
+    ghost la: Eq(i64, vec.len(a), i) = auto, ghost lb: Eq(i64, vec.len(b), i) = auto
   ) -> text.Keys(vec.len(v)) {
     if i < n {
       let x = text.Key.key(text.leading(v[i], 0), i);

@@ -70,30 +70,16 @@ fn sort.other(i: i64, j: i64, k: i64) -> i64 { if k == i { j } else if k == j { 
 
 fn sort.other_first(ghost i: i64, ghost j: i64, ghost k: i64) -> Eq(i64, sort.other(i, j, k), j)
   where k == i {
-  Eq.elim(
-    Bool, true, k == i,
-    fn(y: Bool, e: Eq(Bool, true, y)) => Eq(i64, (if y { j } else if k == j { i } else { k }), j),
-    auto, auto
-  )
+  auto
 }
 
 fn sort.other_second(i: i64, j: i64, k: i64) -> Eq(i64, sort.other(i, j, k), i) where k == j {
-  match k == i as z returns Eq(i64, (if z { j } else if k == j { i } else { k }), i) {
-    true => auto,
-    false => Eq.elim(
-      Bool, true, k == j, fn(y: Bool, e: Eq(Bool, true, y)) => Eq(i64, (if y { i } else { k }), i),
-      auto, auto
-    ),
-  }
+  auto
 }
 
 fn sort.other_none(ghost i: i64, ghost j: i64, ghost k: i64) -> Eq(i64, sort.other(i, j, k), k)
   where Eq(Bool, k == i, false), Eq(Bool, k == j, false) {
-  Eq.elim(
-    Bool, false, k == i,
-    fn(y: Bool, e: Eq(Bool, false, y)) => Eq(i64, (if y { j } else if k == j { i } else { k }), k),
-    auto, auto
-  )
+  auto
 }
 
 // What is known about `test` and `swap`: they are about `rel` and `after`, which are total
@@ -148,14 +134,7 @@ fn sort.refl(
   ghost laws: sort.Laws(C, size, rel), ghost c: C, ghost i: i64
 ) -> Eq(Bool, rel(c, i, i), true)
   where 0 <= i, i < size(c) {
-  sort.by(
-    rel(c, i, i),
-    sort.or_else(
-      fn(ghost no: Eq(Bool, rel(c, i, i), false)) => laws.total(
-        c, i, i, auto, auto, auto, auto, auto
-      ),
-    ),
-  )
+  auto
 }
 
 // `rel` at positions that are equal to those where it is known.
@@ -164,10 +143,7 @@ fn sort.at(
   ghost b1: i64
 ) -> Eq(Bool, rel(c, a, b), true)
   where Eq(i64, a, a1), Eq(i64, b, b1), Eq(Bool, rel(c, a1, b1), true) {
-  Eq.elim(
-    i64, a1, a, fn(y: i64, e: Eq(i64, a1, y)) => Eq(Bool, rel(c, y, b), true), eq.sym(auto),
-    Eq.elim(i64, b1, b, fn(y: i64, e: Eq(i64, b1, y)) => Eq(Bool, rel(c, a1, y), true), auto, auto)
-  )
+  auto
 }
 
 // `rel` after an exchange, from `rel` before it at the positions the elements came from.
@@ -1045,7 +1021,6 @@ fn sort.quick(
   } else if left < count {
     sort.Work.work(s, -1)
   } else {
-    ghost let many: 8 <= hi - lo = auto;
     ghost let some: 0 < i64.div(hi - lo, 8) = sort.eighth(hi - lo);
     let index(p) = sort.pivot(size, test, s.c, lo, hi, lo, i64.div(count, 8));
     // No element from `lo` on has to stand before the one at `lo - 1`. So if the pivot may
@@ -1157,8 +1132,6 @@ fn sort.merge(
     sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
   } else {
     let half = lo + i64.shr_u(hi - lo, 1);
-    ghost let above: lo < lo + i64.shr_u(hi - lo, 1) = auto;
-    ghost let below: lo + i64.shr_u(hi - lo, 1) < hi = auto;
     let start = if m > half {
       sort.border(size, test, c, n, half + m - hi, half, half + m - 1)
     } else {
@@ -1407,36 +1380,6 @@ fn sort.when(
   }
 }
 
-fn sort.when_true(
-  ghost R: Own, ghost b: Bool, ghost f: (ghost h: b) -> R,
-  ghost d: (ghost h: Eq(Bool, b, false)) -> R
-) -> Eq(R, sort.when(f, d), f(h))
-  where h: b {
-  Eq.elim(
-    Bool, true, b,
-    fn(y: Bool, e: Eq(Bool, true, y)) => (ghost f: (ghost h: y) -> R) -> (
-      ghost d: (ghost h: Eq(Bool, y, false)) -> R
-    ) -> (ghost h: y) -> Eq(R, sort.when(f, d), f(h)),
-    eq.sym(h),
-    fn(ghost f, ghost d, ghost h) => eq.cong(
-      fn(p: true) => f(p), refl(Bool, true), h, sort.same_proof(true, refl(Bool, true), h)
-    ),
-  )(f, d, h)
-}
-
-fn sort.when_false(
-  ghost R: Own, ghost b: Bool, ghost f: (ghost h: b) -> R, ghost d: R
-) -> Eq(R, sort.when(f, fn(ghost no) => d), d)
-  where h: Eq(Bool, b, false) {
-  Eq.elim(
-    Bool, false, b,
-    fn(y: Bool, e: Eq(Bool, false, y)) => (ghost f: (ghost h: y) -> R) -> Eq(
-      R, sort.when(f, fn(ghost no) => d), d
-    ),
-    eq.sym(h), fn(ghost f) => refl(R, d)
-  )(f)
-}
-
 // What holds of both holds of `sort.when`.
 fn sort.when_case(
   ghost R: Own, ghost P: R -> Type, b: Bool, ghost f: (ghost h: b) -> R,
@@ -1470,17 +1413,7 @@ fn sort.within_true(
   ghost d: Unit -> R
 ) -> Eq(R, sort.within_do(n, i, f, d), f(lo, hi))
   where lo: 0 <= i, hi: i < n {
-  eq.trans(
-    R, sort.within_do(n, i, f, d),
-    sort.when(fn(ghost hi: i < n) => f(lo, hi), fn(ghost no) => d(Unit.unit)), f(lo, hi),
-    sort.when_true(
-      fn(ghost lo: 0 <= i) => sort.when(
-        fn(ghost hi: i < n) => f(lo, hi), fn(ghost no) => d(Unit.unit)
-      ),
-      fn(ghost no) => d(Unit.unit), lo
-    ),
-    sort.when_true(fn(ghost hi: i < n) => f(lo, hi), fn(ghost no) => d(Unit.unit), hi)
-  )
+  auto
 }
 
 fn sort.within_case(
@@ -1607,24 +1540,7 @@ fn sort.after_is(
   ghost j: i64
 ) -> Eq(C, sort.defs(C, T, size, le, get, swap).after(c, i, j), swap(c, i, j, ilo, ihi, jlo, jhi))
   where ilo: 0 <= i, ihi: i < size(c), jlo: 0 <= j, jhi: j < size(c) {
-  eq.trans(
-    C, sort.defs(C, T, size, le, get, swap).after(c, i, j),
-    sort.within_do(
-      size(c), j, fn(ghost jlo, ghost jhi) => swap(c, i, j, ilo, ihi, jlo, jhi), fn(u) => c
-    ),
-    swap(c, i, j, ilo, ihi, jlo, jhi),
-    sort.within_true(
-      C, size(c), i,
-      fn(ghost ilo, ghost ihi) => sort.within_do(
-        size(c), j, fn(ghost jlo, ghost jhi) => swap(c, i, j, ilo, ihi, jlo, jhi), fn(u) => c
-      ),
-      fn(u) => c, ilo, ihi
-    ),
-    sort.within_true(
-      C, size(c), j, fn(ghost jlo, ghost jhi) => swap(c, i, j, ilo, ihi, jlo, jhi), fn(u) => c, jlo,
-      jhi
-    ),
-  )
+  auto
 }
 
 // What holds of all three positions holds of `sort.other`.
@@ -1848,12 +1764,7 @@ fn sort.vec_at(
   ghost T: Own, ghost v: vec.Vec(T), ghost a: i64, ghost b: i64
 ) -> Eq(T, vec.at(T, v, a, alo, ahi), vec.at(T, v, b, blo, bhi))
   where ab: Eq(i64, a, b), alo: 0 <= a, ahi: a < vec.len(v), blo: 0 <= b, bhi: b < vec.len(v) {
-  Eq.elim(
-    i64, a, b,
-    fn(y: i64, e: Eq(i64, a, y)) => (ghost ylo: 0 <= y) -> (ghost yhi: y < vec.len(v))
-      -> Eq(T, vec.at(T, v, a, alo, ahi), vec.at(T, v, y, ylo, yhi)),
-    ab, fn(ghost ylo, ghost yhi) => vec.at_irrel(T, v, a, alo, ahi, ylo, yhi)
-  )(blo, bhi)
+  auto
 }
 
 fn sort.vec_moved(
@@ -1894,7 +1805,6 @@ fn sort.vec_moved(
     ),
   )(au);
   if a == j with aj {
-    ghost let o: Eq(i64, sort.other(i, j, a), i) = sort.other_second(i, j, a, aj);
     eq.trans(
       T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
       vec.at(T, u, a, alo, au), vec.at(T, v, b, blo, bhi), is,
@@ -1918,7 +1828,6 @@ fn sort.vec_moved(
       vec.at_put_other(T, w, j, x, jlo, jw, a, alo, aw, au)
     );
     if a == i with ai {
-      ghost let o: Eq(i64, sort.other(i, j, a), j) = sort.other_first(i, j, a, ai);
       eq.trans(
         T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
         vec.at(T, w, a, alo, aw), vec.at(T, v, b, blo, bhi), in_w,
@@ -1933,7 +1842,6 @@ fn sort.vec_moved(
         ),
       )
     } else {
-      ghost let o: Eq(i64, sort.other(i, j, a), a) = sort.other_none(i, j, a, ai, aj);
       eq.trans(
         T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
         vec.at(T, w, a, alo, aw), vec.at(T, v, b, blo, bhi), in_w,
@@ -1990,7 +1898,6 @@ type sort.Sorted(T: Own, le: sort.Compare(T), from: vec.Vec(T)) : Own {
 fn sort.sorted_as(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool) -> sort.Sorted(
   T, le, v
 ) {
-  ghost let nn = vec.len_nonneg(v);
   let n = vec.len(v);
   let done(w, sized, swaps, same, ordered) = sort.run(
     sort.theory(
@@ -2084,12 +1991,7 @@ fn sort.array_at(
   ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost j: i64
 ) -> Eq(T, Array.get(T, n, a, i, ilo, ihi), Array.get(T, n, a, j, jlo, jhi))
   where ij: Eq(i64, i, j), ilo: 0 <= i, ihi: i < n, jlo: 0 <= j, jhi: j < n {
-  Eq.elim(
-    i64, i, j,
-    fn(y: i64, e: Eq(i64, i, y)) => (ghost ylo: 0 <= y) -> (ghost yhi: y < n)
-      -> Eq(T, Array.get(T, n, a, i, ilo, ihi), Array.get(T, n, a, y, ylo, yhi)),
-    ij, fn(ghost ylo, ghost yhi) => Array.get_irrel(T, n, a, i, ilo, ihi, ylo, yhi)
-  )(jlo, jhi)
+  auto
 }
 
 fn sort.array_moved(
@@ -2106,7 +2008,6 @@ fn sort.array_moved(
   ghost let w: Array(T, n) = Array.set(T, n, a, i, y, ilo, ihi);
   ghost let u: Array(T, n) = Array.set(T, n, w, j, x, jlo, jhi);
   if k == j with kj {
-    ghost let o: Eq(i64, sort.other(i, j, k), i) = sort.other_second(i, j, k, kj);
     eq.trans(
       sort.array_at(T, n, u, k, j, auto, klo, khi, jlo, jhi),
       eq.trans(
@@ -2120,7 +2021,6 @@ fn sort.array_moved(
       T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, w, k, klo, khi)
     ) = Array.get_set_other(T, n, w, j, x, jlo, jhi, k, klo, khi);
     if k == i with ki {
-      ghost let o: Eq(i64, sort.other(i, j, k), j) = sort.other_first(i, j, k, ki);
       eq.trans(
         in_w,
         eq.trans(
@@ -2133,7 +2033,6 @@ fn sort.array_moved(
         ),
       )
     } else {
-      ghost let o: Eq(i64, sort.other(i, j, k), k) = sort.other_none(i, j, k, ki, kj);
       eq.trans(
         in_w,
         eq.trans(
@@ -2201,8 +2100,6 @@ type sort.SortedArray(T: Type, n: i64, le: sort.Compare(T), from: Array(T, n)) :
 fn sort.sorted_array(
   ghost T: Type, ghost n: i64, a: Array(T, n), le: sort.Compare(T)
 ) -> sort.SortedArray(T, n, le, a) {
-  ghost let nn = Array.len_nonneg(a);
-  ghost let is = Array.len_is(a);
   let len = Array.len(a);
   let done(w, sized, swaps, same, ordered) = sort.run(
     Array(T, n), fn(a) => n,
@@ -2400,59 +2297,7 @@ fn sort.str_end(ghost a: Str, ghost b: Str, ghost i: i64) -> sort.str_from(a, b,
       },
       fn(ghost no) => true
     ),
-    true, sort.str_from.unfold(a, b, i, lo), sort.when_false(
-      fn(ghost ha: i < Str.len(a)) => if i < Str.len(b) with hb {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      } else {
-        false
-      },
-      true, no
-    ),
-  )
-}
-
-fn sort.str_in(ghost a: Str, ghost b: Str, ghost i: i64) -> Eq(
-  Bool, sort.str_from(a, b, i, lo), sort.when(
-    fn(ghost hb: i < Str.len(b)) => {
-      let x = Str.byte(a, i, lo, ha);
-      let y = Str.byte(b, i, lo, hb);
-      if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-    },
-    fn(ghost no) => false
-  ),
-)
-  where lo: 0 <= i, ha: i < Str.len(a) {
-  eq.trans(
-    Bool, sort.str_from(a, b, i, lo), sort.when(
-      fn(ghost ha: i < Str.len(a)) => if i < Str.len(b) with hb {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      } else {
-        false
-      },
-      fn(ghost no) => true
-    ),
-    sort.when(
-      fn(ghost hb: i < Str.len(b)) => {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      },
-      fn(ghost no) => false
-    ),
-    sort.str_from.unfold(a, b, i, lo), sort.when_true(
-      fn(ghost ha: i < Str.len(a)) => if i < Str.len(b) with hb {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      } else {
-        false
-      },
-      fn(ghost no) => true, ha
-    ),
+    true, sort.str_from.unfold(a, b, i, lo), auto
   )
 }
 
@@ -2460,24 +2305,7 @@ fn sort.str_short(
   ghost a: Str, ghost b: Str, ghost i: i64
 ) -> Eq(Bool, sort.str_from(a, b, i, lo), false)
   where lo: 0 <= i, ha: i < Str.len(a), no: Eq(Bool, i < Str.len(b), false) {
-  eq.trans(
-    Bool, sort.str_from(a, b, i, lo), sort.when(
-      fn(ghost hb: i < Str.len(b)) => {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      },
-      fn(ghost no) => false
-    ),
-    false, sort.str_in(a, b, i, lo, ha), sort.when_false(
-      fn(ghost hb: i < Str.len(b)) => {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      },
-      false, no
-    ),
-  )
+  auto
 }
 
 fn sort.str_both(
@@ -2493,31 +2321,7 @@ fn sort.str_both(
   ),
 )
   where lo: 0 <= i, ha: i < Str.len(a), hb: i < Str.len(b) {
-  eq.trans(
-    Bool, sort.str_from(a, b, i, lo), sort.when(
-      fn(ghost hb: i < Str.len(b)) => {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      },
-      fn(ghost no) => false
-    ),
-    (
-      if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
-        sort.str_from(a, b, i + 1)
-      } else {
-        Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb)
-      }
-    ),
-    sort.str_in(a, b, i, lo, ha), sort.when_true(
-      fn(ghost hb: i < Str.len(b)) => {
-        let x = Str.byte(a, i, lo, ha);
-        let y = Str.byte(b, i, lo, hb);
-        if x == y { sort.str_from(a, b, i + 1) } else { x < y }
-      },
-      fn(ghost no) => false, hb
-    ),
-  )
+  auto
 }
 
 fn sort.str_same(

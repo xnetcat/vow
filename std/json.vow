@@ -64,7 +64,6 @@ proc json.free(v: json.Value) {
     },
   };
   loop (rest: vec.Vec(json.Value) = rest) -> Unit {
-    ghost let nonneg = vec.len_nonneg(rest);
     if 0 < vec.len(rest) with some {
       match vec.pop(json.Value, rest, some) {
         taken(rest, x) => {

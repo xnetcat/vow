@@ -801,7 +801,6 @@ fn html.put_down(ghost M: Type, msgs: vec.Vec(M), i: i64, to: i64) -> vec.Vec(M)
   if 0 <= to with zero {
     if to < i with more {
       if i < vec.len(msgs) with hi {
-        ghost let same = vec.len_exchange(M, msgs, i, i - 1, auto, hi);
         html.put_down(vec.exchange(M, msgs, i, i - 1, auto, hi), i - 1, to)
       } else {
         msgs

@@ -39,8 +39,9 @@ use crate::codes::*;
 use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
+use crate::suggest::false_when;
 use crate::term_util::{app, global, has_var, map_free, mk, shift, spine, var, walk};
-use crate::value::{vvar, Head, Val, V};
+use crate::value::{vglobal, vvar, Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
 const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
@@ -76,9 +77,9 @@ fn size(t: &Term, x: u32) -> (usize, usize) {
 #[derive(Clone)]
 pub(crate) struct Law {
     name: Name,
-    proof: TermRef,
+    pub proof: TermRef,
     ty: TermRef,
-    fact: V,
+    pub fact: V,
     /// The same fact about the variable that stands in the goal, for diagnostics.
     shown: V,
 }
@@ -213,7 +214,7 @@ impl Checker<'_> {
     }
 
     /// Whether `law` is declared where a goal at `span` may use it as a law about `about`.
-    fn is_law(&self, law: &str, about: &str, span: Span) -> bool {
+    pub(crate) fn is_law(&self, law: &str, about: &str, span: Span) -> bool {
         let file = |name: &str| self.ev.g.get(name)?.decl.as_ref().map(|d| d.span().file);
         let Some(here) = file(law) else { return false };
         self.ev.g.get(law).is_some_and(|g| g.checked) && (here == span.file || file(about) == Some(here))
@@ -398,8 +399,10 @@ impl Checker<'_> {
     }
 
     /// Reports `d`, which says that `failed` does not follow from the facts in scope, with these
-    /// facts and what would help. It is to be proved for `argument`.
-    pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, argument: &Option<Param>) -> R<T> {
+    /// facts and what would help. It is to be proved for `argument`. `false_for` are values that make it false, if some are known,
+    /// and `left` is what `what_is_left` says.
+    pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, why: Unproved<'_>) -> R<T> {
+        let (argument, false_for, (case, lemma)) = why;
         let names = unique_names(&ctx.names);
         let is_law = |l: usize| self.ev.g.contains_key(&ctx.names[l]);
         let problem = || {
@@ -426,6 +429,18 @@ impl Checker<'_> {
         if laws > LAWS_SHOWN {
             d = d.note(format!("and {} more laws", laws - LAWS_SHOWN));
         }
+        if let Some(values) = false_for {
+            d = d.note(false_when(if facts.is_empty() { "" } else { ", and the facts hold," }, &values));
+            d.values = values;
+            self.diags.push(d);
+            return Err(());
+        }
+        // Then the goal is true, and values that the solver finds for the unknowns in it say nothing.
+        if let Some((lemma, true)) = lemma {
+            d.notes.extend(case);
+            self.diags.push(d.note(lemma));
+            return Err(());
+        }
         let Some(goal) = goal else {
             self.diags.push(d.note("the goal is too large for the solver".to_string()));
             return Err(());
@@ -445,12 +460,31 @@ impl Checker<'_> {
             Some(open) => open,
             None => (facts, goal, atoms),
         };
+        let read: Vec<usize> = facts.iter().map(|(_, l)| *l).collect();
         let facts: Vec<Fact> = facts.into_iter().map(|(f, _)| f).collect();
         let found = std::panic::catch_unwind(|| explain(&facts, &goal)).unwrap_or_default();
         let own = auto::unknowns(&goal);
         let show = |u: Unknown| atoms.term(u).map(|t| pretty(t, &ctx.names));
         let mut wraps = false;
         if let Some(mut values) = found.counterexample {
+            // Equations that the solver does not read and that do not hold by computing, with these values for the variables.
+            let mut env = ctx.env.clone();
+            for (u, x) in &values {
+                let Some(Term::Var { idx, .. }) = atoms.term(*u).map(|t| &**t) else { continue };
+                let value = match u {
+                    Unknown::Atom(_) => Rc::new(Val::Int(*x)),
+                    Unknown::Flag(_) => vglobal(if *x == 1 { BOOL_TRUE } else { BOOL_FALSE }),
+                };
+                if let Some(v) = ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| env.get_mut(l)) {
+                    *v = value;
+                }
+            }
+            let holds = |ty: &V| match self.ev.quote(ctx.depth(), ty).map(|t| self.ev.eval(&env, &t)).as_deref() {
+                Some(Val::Eq(_, x, y)) => self.ev.conv(ctx.depth(), x, y),
+                _ => false,
+            };
+            let unread: Vec<usize> =
+                (0..ctx.depth()).filter(|l| matches!(&*ctx.tys[*l], Val::Eq(..)) && !read.contains(l) && !holds(&ctx.tys[*l])).collect();
             // Those of the goal, and the others as far as there is room.
             values.sort_by_key(|(u, _)| !own.contains(u));
             let hidden = values.len().saturating_sub(MAX_SHOWN);
@@ -469,7 +503,18 @@ impl Checker<'_> {
             if shown.is_empty() {
                 d = d.note(GOAL_FALSE.to_string());
             } else {
-                d = d.note(format!("the goal is false{holding} when {}{more}", shown.join(", ")));
+                let shown = format!("{}{more}", shown.join(", "));
+                let except = unread.first().map(|l| {
+                    let more = if unread.len() > 1 { format!(" and {} more facts", unread.len() - 1) } else { String::new() };
+                    format!("; it did not look at `{}`{more}", self.show_fact(ctx, &ctx.tys[*l]))
+                });
+                if except.is_some() || called(&goal, &atoms).is_some() {
+                    d.values.clear();
+                    let except = except.unwrap_or_default();
+                    d = d.note(format!("the solver cannot exclude {shown}, for which the goal is false{except}"));
+                } else {
+                    d = d.note(format!("the goal is false{holding} when {shown}"));
+                }
                 wraps = found.wraps.is_some();
                 if let Some((t, x)) = found.wraps.and_then(|(e, x)| Some((term(&e, &atoms)?, x))) {
                     d = d.note(format!("`{}` does not fit into an `i64` then: it wraps around to {x}", pretty(&t, &ctx.names)));
@@ -506,7 +551,10 @@ impl Checker<'_> {
                 "`{x}` is the result of a loop or a proc, of which only its type is known: test it with `if`, or let its type have a `ghost` field that says it"
             ));
         }
-        if !d.notes.iter().any(|n| n == GOAL_FALSE) && (result.is_none() || argument.is_some()) {
+        d.notes.extend(case);
+        if let Some((lemma, _)) = lemma {
+            d = d.note(lemma);
+        } else if !d.notes.iter().any(|n| n == GOAL_FALSE) && (result.is_none() || argument.is_some()) {
             let by_hand = match argument {
                 Some(Param { of: Of::Start, .. }) => "; or write a proof after `=`".to_string(),
                 Some(p) => format!("; or write a proof as argument {}", p.position),
@@ -514,8 +562,8 @@ impl Checker<'_> {
             };
             d = d.note(match called(&goal, &atoms) {
                 Some(f) => format!(
-                    "hint: `auto` knows no more about `{f}` than what it computes to; a lemma with its parameters, declared \
-                     before and named `{f}_nonneg`, `{f}_lo`, `{f}_hi` or `{f}_is`, is used by itself{by_hand}"
+                    "hint: `auto` knows no more about `{f}` than what it computes to; a lemma about it, declared \
+                     before and named `{f}_..`, is used by itself{by_hand}"
                 ),
                 None => format!("{HOW_TO_KNOW}{by_hand}"),
             });
@@ -563,6 +611,9 @@ impl Checker<'_> {
         Diag::new(E_AUTO_UNPROVED, span, text).note(format!("goal: {}", self.show_fact(ctx, goal)))
     }
 }
+
+/// The argument that the goal is for, values that make it false, and what `what_is_left` says.
+pub(crate) type Unproved<'a> = (&'a Option<Param>, Option<Vec<(String, String)>>, (Option<String>, Option<(String, bool)>));
 
 /// The number `e` as a term, when it is made of unknowns, literals, sums and products.
 fn term(e: &Expr, atoms: &Atoms) -> Option<TermRef> {

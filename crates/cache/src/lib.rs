@@ -422,11 +422,17 @@ impl CachedEnv {
         Some(on_stack_for(decl, || cache_key(decl, &deps, &self.mode)))
     }
 
-    /// Whether `name`, if it is one that the kernel finds by its name, is found in the file `file`:
-    /// it is declared there or in the file of what it is about.
-    fn is_found_in(&self, name: &str, file: u32) -> bool {
+    /// Where `name` is, as far as that matters for whether the kernel finds it by its name for a goal in the file `file`: whether it
+    /// is declared there, and in the file of each of what it is about. `None` if that is not known.
+    fn place(&self, name: &str, file: u32) -> Option<Vec<u8>> {
         let of = |n: &str| self.env.decl(n).map(|d| d.span().file);
-        of(name).is_some_and(|f| f == file || about(name).any(|about| of(about) == Some(f)))
+        let Some(d) = self.env.decl(name) else { return Some(vec![0]) };
+        let mut place = vec![1 + u8::from(d.span().file == file)];
+        // One in the file itself is found wherever the others are.
+        if d.span().file != file {
+            place.extend(memory::beside(name, d, of)?);
+        }
+        Some(place)
     }
 
     /// The hash of the globals that `elab` names and its source, which names `deps`, does not:
@@ -437,7 +443,7 @@ impl CachedEnv {
             if deps.binary_search_by(|(d, _)| d.cmp(&n)).is_err() {
                 b.extend_from_slice(&(n.len() as u64).to_le_bytes());
                 b.extend_from_slice(n.as_bytes());
-                b.push(u8::from(self.is_found_in(&n, elab.span().file)));
+                b.extend(self.place(&n, elab.span().file)?);
                 b.extend_from_slice(&self.dep_hash(&n)?);
             }
         }
