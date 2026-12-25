@@ -61,6 +61,7 @@ use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
+use crate::recent::Recent;
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
@@ -785,8 +786,8 @@ impl Gen<'_> {
     }
 
     /// Two loads, or two stores, of words next to each other, in one instruction. `false`: they
-    /// are not that.
-    fn pair(&mut self, i: &Inst, j: &Inst, number: u32) -> bool {
+    /// are not that, or `recent` is true for the lower address of two loads.
+    fn pair(&mut self, i: &Inst, j: &Inst, number: u32, recent: impl FnOnce(&Addr) -> bool) -> bool {
         // Neither has an operand that is spilled.
         if self.alloc.brief.get(self.brief).is_some_and(|b| b.number <= number + 1) {
             return false;
@@ -808,6 +809,9 @@ impl Gen<'_> {
         // The zero register goes with integers only.
         let ((low, r), (high, s)) = if x.disp < y.disp { ((x.disp, r), (y.disp, s)) } else { ((y.disp, s), (x.disp, r)) };
         if !near || high - low != 8 || !a64::pair_offset(low) || a64::is_float(r) != a64::is_float(s) {
+            return false;
+        }
+        if load && recent(if x.disp < y.disp { x } else { y }) {
             return false;
         }
         let base = self.reg(x.base);
@@ -865,7 +869,8 @@ impl Gen<'_> {
         }
     }
 
-    fn generate(&mut self, cfg: &Cfg, order: &[B], aligned: &[bool]) {
+    fn generate(&mut self, cfg: &Cfg, freq: &[u64], order: &[B], aligned: &[bool]) {
+        let mut recent = Recent::new(self.f, cfg, freq);
         // What the flags hold at the end of each block.
         let mut flags = vec![None; self.f.blocks.len()];
         if !self.bare[0] {
@@ -901,7 +906,9 @@ impl Gen<'_> {
             while let Some(inst) = block.insts.get(i) {
                 let number = start + 1 + i as u32;
                 i += 1;
-                if block.insts.get(i).is_some_and(|next| self.pair(inst, next, number)) {
+                let f = self.f;
+                let known = |low: &Addr| recent.as_mut().is_some_and(|r| r.stored(f, cfg, freq, b, i - 1, low));
+                if block.insts.get(i).is_some_and(|next| self.pair(inst, next, number, known)) {
                     i += 1;
                     continue;
                 }
@@ -1096,7 +1103,8 @@ fn function(
     let order = layout(f, &cfg);
     let freq = freq::frequencies(f, &cfg, asks);
     asks[index] = freq::of_function(f, &cfg, &freq, asks);
-    let destroyed = |i: &Inst| match i {
+    // `f` is not the function above once values have other names: it knows which of those are floats.
+    let destroyed = |f: &Fun, i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
             destroys[*func as usize] | registers(&ARM64.op_places(f, args)) | registers(&ARM64.v_places(f, rets))
@@ -1104,14 +1112,19 @@ fn function(
         Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => LOST,
     };
-    let alloc = allocate(f, &cfg, &order, &freq, &ARM64, &destroyed);
+    // `limit` is off for programs that are not optimised.
+    let (named, alloc) = match limit {
+        true => crate::split::allocate(f, &cfg, &order, &freq, split, &ARM64, &destroyed),
+        false => (None, allocate(f, &cfg, &order, &freq, &ARM64, &destroyed)),
+    };
+    let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.
     let mut writes = alloc.used;
     let calls = |i: &Inst| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
     for i in f.blocks.iter().flat_map(|b| &b.insts).filter(|i| calls(i)) {
-        writes |= destroyed(i);
+        writes |= destroyed(f, i);
         if let Inst::Call { args, rets, .. } = i {
             out = out.max(on_stack(&ARM64.op_places(f, args)) + on_stack(&ARM64.v_places(f, rets)));
         }
@@ -1221,7 +1234,7 @@ fn function(
     for (lp, _) in cfg.loops.iter().zip(&innermost).filter(|(_, inner)| **inner) {
         aligned[lp.header as usize] = true;
     }
-    gen.generate(&cfg, &order, &aligned);
+    gen.generate(&cfg, &freq, &order, &aligned);
     destroys[index] = writes & LOST;
     Ok(())
 }

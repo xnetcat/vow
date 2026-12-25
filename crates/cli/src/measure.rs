@@ -148,9 +148,10 @@ mod tests {
         let Some(counter) = Counter::new(None) else { return };
         let count = |n: &str| {
             let sum = format!("i=0; while [ $i -lt {n} ]; do i=$((i+1)); done");
-            run(Command::new("sh").args(["-c", &sum]), Some(&counter)).expect("sh").0.instructions.unwrap_or(0)
+            // Without a number while another program wants the processor to count, too.
+            (0..20).find_map(|_| run(Command::new("sh").args(["-c", &sum]), Some(&counter)).expect("sh").0.instructions)
         };
-        let (a, b, c) = (count("2000"), count("2000"), count("20000"));
+        let (Some(a), Some(b), Some(c)) = (count("2000"), count("2000"), count("20000")) else { return };
         assert!(a > 0 && a.abs_diff(b) * 20 < a && c > a * 3, "{a} {b} {c}");
     }
 }

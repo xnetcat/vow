@@ -270,20 +270,17 @@ proc main() -> i64 {
 
 // ----- Memory -----
 
-// Makes and frees long texts, and prints a line now and then, for ever.
-proc clatter(k: i64) -> Unit {
-  loop (i: i64 = 0) -> Unit {
-    let s = loop (j: i64 = 0, s: Str = std.push_i64("0123456789012345678901234567890123456789 ", k)) -> Str {
-      if j < 5 { let t = Str.clone(s); let s = Str.concat(s, t); Str.drop(t); continue(j + 1, s) } else { break(s) }
-    };
-    if i64.and(i, 15) == 0 { io.print_i64(Str.len(s)) } else { Unit.unit }
-    Str.drop(s);
-    continue(i64.and(i + 1, 1023))
+// Takes and gives back `n` blocks of 400 KB, for which a thread has no list of its own: each needs the lock of the memory.
+export proc blocks(n: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    if i < n { vec.free(i64, vec.with_capacity(i64, 50000)); continue(i + 1) } else { break(n) }
   }
 }
 
-export proc clatters(n: i64) -> i64 {
-  loop (k: i64 = 0) -> i64 { if k < n { spawn clatter(k); continue(k + 1) } else { break(n) } }
+proc takes_blocks(k: i64) -> Unit { loop (i: i64 = 0) -> Unit { io.print_i64(blocks(16)); continue(0) } }
+
+export proc take_blocks(n: i64) -> i64 {
+  loop (k: i64 = 0) -> i64 { if k < n { spawn takes_blocks(k); continue(k + 1) } else { break(n) } }
 }
 
 proc text_of(i: i64) -> Str { let s = std.push_i64("value ", i * 7919); if i64.and(i, 1) == 0 { std.push_i64(s, i) } else { s } }

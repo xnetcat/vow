@@ -1,0 +1,53 @@
+// Buffers of 1 to 32 KB, as a server has one for each request: 64 jobs on all processors, each with a
+// table of 64 buffers, 40000 times a new one in the place of one of them.
+
+import "std/par.vow";
+import "std/vec.vow";
+
+fn next(x: i64) -> i64 {
+  let x = i64.xor(x, i64.shl(x, 13));
+  let x = i64.xor(x, i64.shr_u(x, 7));
+  i64.xor(x, i64.shl(x, 17))
+}
+
+// A buffer with room for 128 to 4095 numbers that holds two.
+proc buffer(x: i64) -> vec.Vec(i64) {
+  let room = 128 + i64.rem(i64.shr_u(x, 20), 3968, refl(Bool, false));
+  vec.push(vec.push(vec.with_capacity(i64, room), x), room)
+}
+
+proc sum(ref v: vec.Vec(i64)) -> i64 {
+  if 1 < vec.len(v) with some { vec.at(v, 0) + vec.at(v, 1) } else { 0 }
+}
+
+proc job(k: i64) -> i64 {
+  let table = loop (i: i64 = 0, v: vec.Vec(vec.Vec(i64)) = vec.with_capacity(64)) -> vec.Vec(
+    vec.Vec(i64)
+  ) {
+    if i < 64 { continue(i + 1, vec.push(v, buffer(k + i))) } else { break(v) }
+  };
+  loop (
+    n: i64 = 40000, x: i64 = 88172645463325252 + k, s: i64 = 0, v: vec.Vec(vec.Vec(i64)) = table
+  ) -> i64 {
+    if n == 0 {
+      vec.drain(v, proc(b) => vec.drop(b));
+      break(s)
+    } else {
+      let x = next(x);
+      let i = i64.and(x, 63);
+      if 0 <= i && i < vec.len(v) with some {
+        let taken(v, old) = vec.swap(v, i, buffer(x));
+        let s = s + sum(old);
+        vec.drop(old);
+        continue(n - 1, x, s, v)
+      } else {
+        continue(n - 1, x, s, v)
+      }
+    }
+  }
+}
+
+proc main() {
+  let none = Unit.unit;
+  io.print_i64(par.fold(none, 0, 64, 1, 0, proc(ref none, k) => job(k), fn(a, b) => a + b))
+}

@@ -85,6 +85,8 @@ const ROOM: i64 = 16 << 10;
 // and words that threads change often, each in a cache line of its own.
 const BLOCKS: u64 = 1024;
 const POOL: u64 = 1032;
+/// On Linux, not 0 if the processor has the atomic instructions of ARMv8.1.
+const SINGLE: u64 = 1040;
 const IDLE: u64 = 1152;
 const TOKENS: u64 = 1280;
 const OUT_LOCK: u64 = 1408;
@@ -101,8 +103,12 @@ const TAIL: i64 = 72;
 
 /// How often a thread looks for something before it sleeps, some tens of nanoseconds each.
 const SPINS: i64 = 400;
-/// How often for a lock, and how often `Wait` looks at the word before it sleeps.
-const LOCK_SPINS: i64 = 200;
+/// How many pauses it makes for a lock before it sleeps. It looks at the lock after one pause, then after two more, four
+/// more, and so on up to [`LONGEST_PAUSE`]: whoever has the lock may take it several times before the cache line has to
+/// go to another processor.
+const LOCK_SPINS: i64 = 600;
+const LONGEST_PAUSE: i64 = 64;
+/// How often `Wait` looks at the word before it sleeps.
 const WAIT_SPINS: i64 = 200;
 /// The first and the longest time to sleep while waiting for a record, in nanoseconds.
 const NAP: i64 = 50_000;
@@ -179,33 +185,61 @@ impl Threads {
 // ---------------------------------------------------------------------------------------
 // Atomic instructions
 
-// Each is a loop of a load and a store that fails if another thread wrote the word in between. The single instructions
-// of ARMv8.1 are not on every Linux machine, and on an Apple M4 they are no faster, and slower for a lock that
-// several threads want.
+// ARMv8.1 has instructions for them, and each Mac does. On an Apple M4 a lock that is taken and given back takes 8 cycles with
+// them, and 28 with a loop of a load and a store that fails if another thread wrote the word in between. On Linux
+// [`SINGLE`] says at each of them whether the processor has the instructions; if not, it is the loop.
+
+/// One of the two.
+fn atomic(rt: &Runtime, asm: &mut Asm, single: impl FnOnce(&mut Asm), by_loop: impl FnOnce(&mut Asm)) {
+    if !rt.linux() {
+        return single(asm);
+    }
+    let (old, done) = (asm.label(), asm.label());
+    rt.state(asm, X17, SINGLE);
+    asm.put(load(Mem::X, X17, X17, 0));
+    asm.jump_zero(X17, old);
+    single(asm);
+    asm.jump(done);
+    asm.bind(old);
+    by_loop(asm);
+    asm.bind(done);
+}
 
 /// `old` = the word at `n`, to which `by` is added, or which `by` replaces with `swap`. Destroys `x16` and `x17`.
-fn fetch(asm: &mut Asm, swap: bool, wide: bool, n: u8, by: u8, old: u8, order: Order) {
-    asm.put(a64::load_exclusive(wide, order, old, n));
-    asm.put(if swap { mov(X16, by) } else { a64::add(X16, old, by) });
-    asm.put(a64::store_exclusive(wide, order, X17, X16, n));
-    asm.put(a64::again(X17, 3));
+#[allow(clippy::too_many_arguments)]
+fn fetch(rt: &Runtime, asm: &mut Asm, swap: bool, wide: bool, n: u8, by: u8, old: u8, order: Order) {
+    let single = |asm: &mut Asm| asm.put(a64::fetch(!swap, wide, order, by, old, n));
+    atomic(rt, asm, single, |asm| {
+        asm.put(a64::load_exclusive(wide, order, old, n));
+        asm.put(if swap { mov(X16, by) } else { a64::add(X16, old, by) });
+        asm.put(a64::store_exclusive(wide, order, X17, X16, n));
+        asm.put(a64::again(X17, 3));
+    });
 }
 
 /// `old` = the word at `n`, which becomes `new` if it was `expected`: then the flags say "equal". Destroys `x17`.
-fn exchange(asm: &mut Asm, wide: bool, n: u8, expected: u8, new: u8, old: u8, order: Order) {
-    let other = asm.label();
-    asm.put(a64::load_exclusive(wide, order, old, n));
-    asm.put(a64::cmp(old, expected));
-    asm.jump_if(Cc::Ne, other);
-    asm.put(a64::store_exclusive(wide, order, X17, new, n));
-    asm.put(a64::again(X17, 4));
-    asm.bind(other);
+#[allow(clippy::too_many_arguments)]
+fn exchange(rt: &Runtime, asm: &mut Asm, wide: bool, n: u8, expected: u8, new: u8, old: u8, order: Order) {
+    let single = |asm: &mut Asm| {
+        asm.put(mov(old, expected));
+        asm.put(a64::compare_swap(wide, order, old, new, n));
+        asm.put(a64::cmp(old, expected));
+    };
+    atomic(rt, asm, single, |asm| {
+        let other = asm.label();
+        asm.put(a64::load_exclusive(wide, order, old, n));
+        asm.put(a64::cmp(old, expected));
+        asm.jump_if(Cc::Ne, other);
+        asm.put(a64::store_exclusive(wide, order, X17, new, n));
+        asm.put(a64::again(X17, 4));
+        asm.bind(other);
+    });
 }
 
 /// Adds `k` to the word at `x9`, which is one of all threads: `x10` is what it was. Destroys `x11`.
-fn add_shared(asm: &mut Asm, wide: bool, k: i64, order: Order) {
+fn add_shared(rt: &Runtime, asm: &mut Asm, wide: bool, k: i64, order: Order) {
     asm.mov_imm(11, k);
-    fetch(asm, false, wide, 9, 11, 10, order);
+    fetch(rt, asm, false, wide, 9, 11, 10, order);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -239,11 +273,11 @@ fn split(asm: &mut Asm) {
 
 /// Takes the oldest record of the block `x9`, whose queue word is at `x10` and was `x11` ([`split`]), and goes to
 /// `lost` if the word has changed. `x0` = the record.
-fn take(t: &Threads, asm: &mut Asm, lost: Label) {
+fn take(rt: &Runtime, asm: &mut Asm, lost: Label) {
     asm.add_imm(14, 11, 1 << 16);
-    exchange(asm, true, 10, 11, 14, 15, Order::Acquire);
+    exchange(rt, asm, true, 10, 11, 14, 15, Order::Acquire);
     asm.jump_if(Cc::Ne, lost);
-    asm.mov_imm(14, t.size);
+    asm.mov_imm(14, rt.threads().size);
     asm.put(a64::madd(false, 0, 13, 14, 9));
     asm.add_imm(0, 0, FIRST);
     asm.put(store(Mem::X, BLOCK, 0, i64::from(THIEF)));
@@ -311,6 +345,9 @@ pub(crate) fn last_output(rt: &Runtime, asm: &mut Asm) {
 /// At the start of the program, after the memory was set up: the block of the first thread.
 pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
     let t = rt.threads();
+    if rt.linux() {
+        single_instructions(rt, asm);
+    }
     asm.mov_imm(1, t.bytes());
     rt.map(asm, 3); // PROT_READ | PROT_WRITE
     asm.jump_if(Cc::Hs, t.no_thread);
@@ -337,6 +374,30 @@ pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(store(Mem::X, BLOCK, 10, 0));
     rt.state(asm, 10, IDLE);
     asm.put(store(Mem::X, 9, 10, 0)); // the first push starts the pool
+}
+
+/// Sets [`SINGLE`] from what the kernel put above the stack: the number of the arguments, these, 0, the environment, 0, and then
+/// pairs of a number and a value up to one with the number 0.
+fn single_instructions(rt: &Runtime, asm: &mut Asm) {
+    const AT_HWCAP: u64 = 16;
+    const HWCAP_ATOMICS: u64 = 1 << 8;
+    let (environment, pairs, done) = (asm.label(), asm.label(), asm.label());
+    asm.put(load(Mem::X, 9, SP, 0));
+    asm.add_imm(10, SP, 16);
+    asm.put(a64::addsub(false, false, 9, 10, 9, Shift::Lsl, 3));
+    asm.bind(environment);
+    asm.put(load(Mem::X, 10, 9, 0));
+    asm.add_imm(9, 9, 8);
+    asm.jump_not_zero(10, environment);
+    asm.bind(pairs);
+    asm.put(pair(true, 10, 11, 9, 16, Step::After));
+    asm.jump_zero(10, done);
+    asm.put(a64::cmp_imm(10, AT_HWCAP));
+    asm.jump_if(Cc::Ne, pairs);
+    asm.put(a64::logic_imm(Logic::And, 11, 11, HWCAP_ATOMICS));
+    rt.state(asm, 9, SINGLE);
+    asm.put(store(Mem::X, 11, 9, 0));
+    asm.bind(done);
 }
 
 /// Makes the condition variable of the block `r`.
@@ -405,17 +466,27 @@ pub(crate) fn routines(rt: &mut Runtime, asm: &mut Asm) {
 /// `lock(x0)` and `unlock(x0)`, both of a pointer.
 fn locks(rt: &Runtime, asm: &mut Asm) {
     let t = rt.threads();
-    let (spin, slow, sleep, again, got) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
+    let (spin, slow, pause, sleep) = (asm.label(), asm.label(), asm.label(), asm.label());
+    let (again, got) = (asm.label(), asm.label());
     asm.bind(t.lock);
     asm.mov_imm(9, LOCK_SPINS);
     asm.mov_imm(10, 1);
+    asm.mov_imm(12, 1);
     asm.bind(spin);
-    exchange(asm, false, 0, ZR, 10, 11, Order::Acquire);
+    exchange(rt, asm, false, 0, ZR, 10, 11, Order::Acquire);
     asm.jump_if(Cc::Eq, got);
     asm.bind(slow);
-    asm.add_imm(9, 9, -1);
-    asm.jump_zero(9, sleep);
+    asm.put(mov(13, 12));
+    asm.bind(pause);
     asm.put(a64::PAUSE);
+    asm.add_imm(13, 13, -1);
+    asm.jump_not_zero(13, pause);
+    asm.put(a64::addsub(true, true, 9, 9, 12, Shift::Lsl, 0));
+    asm.jump_if(Cc::Le, sleep);
+    asm.put(a64::add(12, 12, 12));
+    asm.mov_imm(13, LONGEST_PAUSE);
+    asm.put(a64::cmp(12, 13));
+    asm.put(a64::select(Else::Same, 12, 12, 13, Cc::Lt));
     asm.put(load(Mem::W, 11, 0, 0));
     asm.jump_not_zero(11, slow);
     asm.jump(spin);
@@ -425,7 +496,7 @@ fn locks(rt: &Runtime, asm: &mut Asm) {
     asm.put(mov(19, 0));
     asm.bind(again);
     asm.mov_imm(10, 2);
-    fetch(asm, true, false, 19, 10, 11, Order::Acquire);
+    fetch(rt, asm, true, false, 19, 10, 11, Order::Acquire);
     let mine = asm.label();
     asm.jump_zero(11, mine);
     asm.put(mov(0, 19));
@@ -441,7 +512,7 @@ fn locks(rt: &Runtime, asm: &mut Asm) {
     // The word may be gone once it is 0: only its address is used from there on.
     let free = asm.label();
     asm.bind(t.unlock);
-    fetch(asm, true, false, 0, ZR, 11, Order::Release);
+    fetch(rt, asm, true, false, 0, ZR, 11, Order::Release);
     asm.put(a64::cmp_imm(11, 2));
     asm.jump_if(Cc::Ne, free);
     asm.mov_imm(1, 1);
@@ -666,7 +737,7 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.jump_not_zero(9, next);
     asm.add_imm(9, 19, BUSY);
     asm.mov_imm(10, 1);
-    exchange(asm, true, 9, ZR, 10, 11, Order::Acquire);
+    exchange(rt, asm, true, 9, ZR, 10, 11, Order::Acquire);
     asm.jump_if(Cc::Ne, next);
     // Its last thread may still be on its way out.
     if rt.linux() {
@@ -732,7 +803,7 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(load(Mem::X, 10, 9, 0));
     asm.bind(insert);
     asm.put(store(Mem::X, 10, 19, NEXT));
-    exchange(asm, true, 9, 10, 19, 11, Order::Release);
+    exchange(rt, asm, true, 9, 10, 19, 11, Order::Release);
     asm.put(mov(10, 11));
     asm.jump_if(Cc::Ne, insert);
     asm.put(mov(0, 19));
@@ -835,7 +906,7 @@ fn queue(rt: &Runtime, asm: &mut Asm) {
     let quiet = asm.label();
     asm.bind(t.label(Routine::Push));
     asm.add_imm(9, BLOCK, QUEUE);
-    fetch(asm, false, true, 9, 0, 10, Order::Release);
+    fetch(rt, asm, false, true, 9, 0, 10, Order::Release);
     rt.state(asm, 9, IDLE);
     asm.put(load_acquire(true, 10, 9));
     asm.put(a64::extract(false, 11, 10, 0, 32));
@@ -853,7 +924,7 @@ fn queue(rt: &Runtime, asm: &mut Asm) {
     split(asm);
     asm.jump_if(Cc::Hs, gone);
     asm.mov_imm(10, -1);
-    fetch(asm, false, true, 9, 10, 11, Order::None);
+    fetch(rt, asm, false, true, 9, 10, 11, Order::None);
     split(asm);
     asm.put(a64::cset(0, Cc::Lo));
     asm.jump_if(Cc::Lo, gone);
@@ -880,7 +951,7 @@ fn queue(rt: &Runtime, asm: &mut Asm) {
         split(asm);
         asm.jump_if(Cc::Hs, next);
         if takes {
-            take(&t, asm, next);
+            take(rt, asm, next);
         } else {
             asm.put(mov(0, 9));
         }
@@ -903,7 +974,7 @@ fn done(rt: &Runtime, asm: &mut Asm) {
     add_own(asm, 1 << 32);
     asm.add_imm(0, 19, i64::from(STATUS));
     asm.mov_imm(9, i64::from(DONE));
-    fetch(asm, true, false, 0, 9, 10, Order::Release);
+    fetch(rt, asm, true, false, 0, 9, 10, Order::Release);
     asm.put(a64::cmp_imm(10, OWNER_SLEEPS as u64));
     asm.jump_if(Cc::Ne, awake);
     asm.mov_imm(1, 1);
@@ -939,7 +1010,7 @@ fn done(rt: &Runtime, asm: &mut Asm) {
     asm.put(mov(14, 9));
     is_done(asm);
     asm.put(mov(9, 14));
-    take(&t, asm, look);
+    take(rt, asm, look);
     asm.call(t.task);
     asm.jump(nap);
     asm.bind(nothing);
@@ -947,7 +1018,7 @@ fn done(rt: &Runtime, asm: &mut Asm) {
     asm.add_imm(20, 20, -1);
     asm.jump_not_zero(20, look);
     asm.mov_imm(10, i64::from(OWNER_SLEEPS));
-    exchange(asm, false, 22, ZR, 10, 11, Order::Acquire);
+    exchange(rt, asm, false, 22, ZR, 10, 11, Order::Acquire);
     asm.put(a64::cmp_imm(11, DONE as u64));
     asm.jump_if(Cc::Eq, done);
     asm.put(mov(0, 22));
@@ -984,7 +1055,7 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
         }
         asm.mov_imm(12, TO_SEARCH);
         asm.put(a64::add(12, 10, 12));
-        exchange(asm, true, 9, 10, 12, 11, Order::Both);
+        exchange(rt, asm, true, 9, 10, 12, 11, Order::Both);
         asm.put(mov(10, 11));
         asm.jump_if(Cc::Ne, retry);
     };
@@ -995,7 +1066,7 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(load(Mem::X, 10, 9, 0));
     asm.jump_zero(10, start);
     rt.state(asm, 9, TOKENS);
-    add_shared(asm, false, 1, Order::Release);
+    add_shared(rt, asm, false, 1, Order::Release);
     asm.put(mov(0, 9));
     asm.mov_imm(1, 1);
     asm.jump(t.wake);
@@ -1050,11 +1121,11 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
     asm.add_imm(19, 19, -1);
     asm.jump_zero(19, stop);
     rt.state(asm, 9, IDLE);
-    add_shared(asm, true, SEARCH, Order::Both);
+    add_shared(rt, asm, true, SEARCH, Order::Both);
     asm.jump(more);
     asm.bind(one);
     rt.state(asm, 9, IDLE);
-    add_shared(asm, true, -SEARCH, Order::Both);
+    add_shared(rt, asm, true, -SEARCH, Order::Both);
     asm.bind(stop);
     leave(asm, 0, &regs);
 
@@ -1069,7 +1140,7 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
     asm.add_imm(19, 19, -1);
     asm.jump_not_zero(19, scan);
     rt.state(asm, 9, IDLE);
-    add_shared(asm, true, -TO_SEARCH, Order::Both);
+    add_shared(rt, asm, true, -TO_SEARCH, Order::Both);
     asm.call(t.look);
     asm.jump_zero(0, sleep);
     // There is something. Back to searching, unless someone has seen to that already.
@@ -1080,7 +1151,7 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(load(Mem::W, 10, 9, 0));
     asm.jump_zero(10, wait);
     asm.add_imm(12, 10, -1);
-    exchange(asm, false, 9, 10, 12, 11, Order::Acquire);
+    exchange(rt, asm, false, 9, 10, 12, 11, Order::Acquire);
     asm.jump_if(Cc::Ne, sleep);
     asm.jump(t.search);
     asm.bind(wait);
@@ -1093,7 +1164,7 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
     asm.bind(found);
     asm.put(mov(20, 0));
     rt.state(asm, 9, IDLE);
-    add_shared(asm, true, -SEARCH, Order::Both);
+    add_shared(rt, asm, true, -SEARCH, Order::Both);
     asm.put(a64::shift_imm(Shift::Lsr, 10, 10, 32));
     asm.put(a64::cmp_imm(10, 1));
     asm.jump_if(Cc::Ne, last);
@@ -1102,6 +1173,6 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(mov(0, 20));
     asm.call(t.task);
     rt.state(asm, 9, IDLE);
-    add_shared(asm, true, SEARCH, Order::Both);
+    add_shared(rt, asm, true, SEARCH, Order::Both);
     asm.jump(t.search);
 }

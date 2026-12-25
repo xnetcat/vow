@@ -271,6 +271,15 @@ impl<'s, 'h> Turn<'s, 'h> {
         if self.word(addr) != seen as u32 {
             return Ok(());
         }
+        // It only looks, and is not to come after all that others can do.
+        if ns == 0 {
+            if self.threads.plan.is_some() {
+                return Ok(());
+            }
+            let me = self.me();
+            self.threads.ready.push_back(me);
+            return self.switch();
+        }
         self.wait_at(addr, ns)
     }
 
