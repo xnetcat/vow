@@ -177,7 +177,8 @@ fn there_is_no_byte_outside_of_a_literal() {
             rejected(&src, "E2002");
         }
     }
-    let outside = "fn f(ghost lo: 0 <= 3, ghost hi: 3 < Str.len(\"abc\")) -> Eq(i64, Str.byte(\"abc\", 3, lo, hi), Str.byte(\"abc\", 3, lo, hi)) \
+    let outside =
+        "fn f(ghost lo: 0 <= 3, ghost hi: 3 < Str.len(\"abc\")) -> Eq(i64, Str.byte(\"abc\", 3, lo, hi), Str.byte(\"abc\", 3, lo, hi)) \
                    { refl(i64, Str.byte(\"abc\", 3, lo, hi)) }";
     both(outside);
 }
@@ -188,7 +189,8 @@ fn another_reader_of_the_name_does_not_compute() {
     const STR: &str = "builtin type Str : Own; builtin fn Str.len(ref s: Str) -> i64;\n";
     let claim = "fn f(ghost p: Bool, ghost q: Bool) -> Eq(i64, Str.byte(\"abc\", 1, p, q), 98) { refl(i64, 98) }".to_string();
     let files = |byte: &str, last: &str| [(format!("{STR}{byte}"), true), (last.to_string(), false)];
-    let (right, _, rc) = elaborate(&files("builtin fn Str.byte(ref s: Str, i: i64, ghost p: Bool, ghost q: Bool) -> i64;", &claim)).unwrap();
+    let (right, _, rc) =
+        elaborate(&files("builtin fn Str.byte(ref s: Str, i: i64, ghost p: Bool, ghost q: Bool) -> i64;", &claim)).unwrap();
     rc.clone().add(&right[0]).unwrap();
     for byte in [
         "fn Str.byte(ref s: Str, i: i64, ghost p: Bool, ghost q: Bool) -> i64 { 0 }",
@@ -365,9 +367,8 @@ fn a_shared_argument_is_computed_once() {
         let (_, _, mut rc) = with_std("").unwrap();
         let (last, before) = decls.split_last().unwrap();
         before.iter().for_each(|d| rc.add(d).unwrap());
-        let wrong = map_terms(last, &mut |t| {
-            rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == n).then(|| int(n + 1)))
-        });
+        let wrong =
+            map_terms(last, &mut |t| rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == n).then(|| int(n + 1))));
         assert_eq!(rc.add(&wrong).expect_err("a wrong number")[0].code, "E2602", "{e}");
     }
 }

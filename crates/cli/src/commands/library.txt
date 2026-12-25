@@ -71,3 +71,9 @@ fuzzy: Hit Match closest distance find free likeness rank typos
 rrule: Next Parsed Rule Unit Walk free free_walk next parse start
 grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_deep read rule show text
 jsonrpc: Answer Frame Reply Response Served answer bad_params call frame free no_method notify read read_all response together unframe
+sql: Value Kind Error message Done Count Rows none bind free_values As field of_int of_real of_bool of_str of_blob of_option read_int read_real read_bool read_str read_blob read_option quoted Conn close run exec script All all First first One one number insert_text insert Tx Begun Ended begin begin_read commit rollback Result within Step migrate Pool pool_new pool_of pool_share pool_close pool.take pool.give Source
+sqlite: open open_existing memory conn_of
+postgres: Options options Notice Conn Opened open connect sql close share ask simple copy_in Lines copy_out listen unlisten notify Heard wait
+query: Verdict verdict right Kinds Args none int bool real text blob int_or_null real_or_null text_or_null exec run all first
+redis: Options options Conn Opened open connect share close Value free_value Error message Reply Done Count Got cmd arg num ask Many send all together get set delete add publish subscribe wait
+kv: Error message Done Got Pairs Opened open close share get has count from prefix Batch batch set unset write write_later sync put delete write_if compact size check

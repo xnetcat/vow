@@ -283,7 +283,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 41 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 44 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the

@@ -150,6 +150,8 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
 - **Not supported**, each with an error that says so: triggers, window functions, `right join`, tables `without rowid`, virtual tables such as full text search, and
   text in UTF-16.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error.
+  A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
+  `update .. from` match, SQLite does not say which one counts, and it can be another one here.
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
   the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait.
 - **Speed.** Slower than the C library, most of all when writing. Instructions on a table of 200,000 rows, as a multiple of what the shell of SQLite 3.45.1 needs: sorting 0.5,

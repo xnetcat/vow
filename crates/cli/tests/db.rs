@@ -73,8 +73,7 @@ fn scripts_answer_as_sqlite_does() {
         n += 1;
         let (script, want) = (data(&format!("{name}.sql")), data(&format!("{name}.out")));
         // In memory; one in four also on a disk, and built without the optimiser and as WebAssembly.
-        let more: &[(Target, &str)] =
-            if i % 4 == 1 { &[(Target::Native, "a.db"), (Target::Plain, ""), (Target::Wasm, "")] } else { &[] };
+        let more: &[(Target, &str)] = if i % 4 == 1 { &[(Target::Native, "a.db"), (Target::Plain, ""), (Target::Wasm, "")] } else { &[] };
         for (target, file) in [(Target::Native, "")].iter().chain(more) {
             let ran = match target {
                 Target::Wasm => in_node("sh", &[file], &script, &dir),
@@ -145,7 +144,8 @@ fn damaged_files_end_with_an_answer() {
             bytes.truncate(next(whole.len()));
         }
         std::fs::write(dir.path("a.db"), &bytes).expect("write");
-        let text = format!("{READ} insert into t values(999, 'new', 'x'); update t set k = k || 'y'; delete from t; pragma integrity_check;");
+        let text =
+            format!("{READ} insert into t values(999, 'new', 'x'); update t set k = k || 'y'; delete from t; pragma integrity_check;");
         let ran = db("sh").run(Target::Native, &["a.db"], text.as_bytes(), &dir.0);
         assert!(matches!(ran.status, Some(0 | 1)), "damage {i}: {:?} {}", ran.status, String::from_utf8_lossy(&ran.stderr));
         for end in ["-wal", "-journal", "-shm"] {
@@ -159,7 +159,9 @@ fn damaged_files_end_with_an_answer() {
 #[test]
 fn a_crash_after_any_write_loses_nothing() {
     let dir = Dir::new("crash");
-    for (program, kind, seeds, turns) in [("crash", "0", "4", "3"), ("crash", "1", "8", "3"), ("crash_kv", "0", "10", "9"), ("crash_kv", "1", "10", "9")] {
+    for (program, kind, seeds, turns) in
+        [("crash", "0", "4", "3"), ("crash", "1", "8", "3"), ("crash_kv", "0", "10", "9"), ("crash_kv", "1", "10", "9")]
+    {
         let ran = db(program).run(Target::Native, &[kind, seeds, turns], b"", &dir.0);
         assert!(ran.status == Some(0) && ran.text().ends_with("\n0 wrong\n"), "{program} {kind}: {}", ran.text());
     }
@@ -186,7 +188,18 @@ fn several_processes_write_one_file() {
             text
         };
         std::thread::scope(|scope| {
-            let all: Vec<_> = (0..4).map(|who| (who, scope.spawn({ let dir = &dir; let text = one(who); move || sql(Target::Native, dir, "a.db", &text) }))).collect();
+            let all: Vec<_> = (0..4)
+                .map(|who| {
+                    (
+                        who,
+                        scope.spawn({
+                            let dir = &dir;
+                            let text = one(who);
+                            move || sql(Target::Native, dir, "a.db", &text)
+                        }),
+                    )
+                })
+                .collect();
             for (who, t) in all {
                 assert_eq!(t.join().expect("a process"), format!("60000\n{}", "200\n".repeat(25)), "{mode}, {who}");
             }
@@ -219,7 +232,8 @@ fn a_store_keeps_its_keys() {
 #[test]
 fn a_store_has_one_process() {
     let dir = Dir::new("kv-two");
-    let mut first = db("kv").command(Target::Native).arg(dir.path("s")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
+    let mut first =
+        db("kv").command(Target::Native).arg(dir.path("s")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
     first.stdin.take().expect("stdin").write_all(b"s a 1\nh 60000\n").expect("write");
     let mut line = String::new();
     BufReader::new(first.stdout.take().expect("stdout")).read_line(&mut line).expect("read");
@@ -314,7 +328,8 @@ fn scram(c: &mut TcpStream, twist: fn(String) -> String) -> bool {
     let good = proof == base64(&want) && without == format!("c=biws,r={nonce}server");
     let answer = twist(format!("v={}", base64(&hmac(&hmac(&salted, b"Server Key"), text.as_bytes()))));
     if good {
-        c.write_all(&[msg(b'R', &[b"\0\0\0\x0c", answer.as_bytes()].concat()), msg(b'R', b"\0\0\0\0"), READY.to_vec()].concat()).expect("write");
+        c.write_all(&[msg(b'R', &[b"\0\0\0\x0c", answer.as_bytes()].concat()), msg(b'R', b"\0\0\0\0"), READY.to_vec()].concat())
+            .expect("write");
     } else {
         c.write_all(&msg(b'E', b"SFATAL\0C28P01\0Mwrong password\0\0")).expect("write");
     }
@@ -400,7 +415,8 @@ fn a_query_and_its_parameters() {
             }
             c.write_all(answer).expect("write");
         };
-        let column = |name: &str, oid: u32| [name.as_bytes(), b"\0\0\0\0\0\0\0", &oid.to_be_bytes(), b"\0\x08\xff\xff\xff\xff\0\0"].concat();
+        let column =
+            |name: &str, oid: u32| [name.as_bytes(), b"\0\0\0\0\0\0\0", &oid.to_be_bytes(), b"\0\x08\xff\xff\xff\xff\0\0"].concat();
         let row = |cells: &[Option<&[u8]>]| {
             let mut out = (cells.len() as u16).to_be_bytes().to_vec();
             for c in cells {
@@ -495,7 +511,17 @@ fn commands_and_answers_of_redis() {
 /// Answers that are cut off, too long or no answers at all.
 #[test]
 fn a_redis_server_that_lies() {
-    for says in ["", "$5\r\nab", "$99999999999999999999\r\n", "$-2\r\n", "*2147483647\r\n", ":x\r\n", "?\r\n", "$3\r\nabcde\r\n", "HTTP/1.1 400\r\n\r\n"] {
+    for says in [
+        "",
+        "$5\r\nab",
+        "$99999999999999999999\r\n",
+        "$-2\r\n",
+        "*2147483647\r\n",
+        ":x\r\n",
+        "?\r\n",
+        "$3\r\nabcde\r\n",
+        "HTTP/1.1 400\r\n\r\n",
+    ] {
         let says: &'static [&'static str] = Box::leak(Box::new(["+PONG\r\n", says]));
         let (ran, _) = redis(says, "get\tk\nget\tk\n");
         assert!(ran.status == Some(0) && ran.text().lines().all(|l| l.starts_with("error: ")), "{says:?}: {ran:?}");
@@ -596,7 +622,11 @@ fn wrong_queries_do_not_compile() {
     let mut said = vec![String::new(); QUERIES.len()];
     for d in &checked.diags {
         let line = text[..d.span.start as usize].lines().count().max(1) - 1;
-        let goal = d.notes.iter().find_map(|n| n.strip_prefix("expected: Eq(Bool, query.")?.strip_suffix(", true)")).unwrap_or_else(|| panic!("{d:?}"));
+        let goal = d
+            .notes
+            .iter()
+            .find_map(|n| n.strip_prefix("expected: Eq(Bool, query.")?.strip_suffix(", true)"))
+            .unwrap_or_else(|| panic!("{d:?}"));
         said[line - first] = goal.to_string();
     }
     for ((q, kinds, columns, want), said) in QUERIES.iter().zip(&said) {
