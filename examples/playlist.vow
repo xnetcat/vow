@@ -1,0 +1,84 @@
+// A list in two directions: each song knows the one before it and the one after it. The arena owns the songs.
+import "std/arena.vow";
+
+type Song : Own { song(name: Str, before: arena.Id, after: arena.Id) }
+
+type List : Own { list(songs: arena.Arena(Song), first: arena.Id, last: arena.Id) }
+
+fn free_song(s: Song) -> Unit {
+  let song(name, _, _) = s;
+  Str.drop(name)
+}
+
+fn set_before(a: arena.Arena(Song), x: arena.Id, to: arena.Id) -> arena.Arena(Song) {
+  arena.update(a, x, fn(s) => {
+    let song(name, _, after) = s;
+    Song.song(name, to, after)
+  })
+}
+
+fn set_after(a: arena.Arena(Song), x: arena.Id, to: arena.Id) -> arena.Arena(Song) {
+  arena.update(a, x, fn(s) => {
+    let song(name, before, _) = s;
+    Song.song(name, before, to)
+  })
+}
+
+type Added : Own { added(l: List, song: arena.Id) }
+
+fn push(l: List, name: Str) -> Added {
+  let list(songs, first, last) = l;
+  let added(songs, x) = arena.add(songs, Song.song(name, last, arena.NONE));
+  let songs = set_after(songs, last, x);
+  Added.added(List.list(songs, if arena.has(songs, first) { first } else { x }, x), x)
+}
+
+// Takes one song out, wherever it stands, in the same time for every length.
+fn remove(l: List, x: arena.Id) -> List {
+  let list(songs, first, last) = l;
+  let taken(songs, song) = arena.take(songs, x);
+  match song {
+    none => List.list(songs, first, last),
+    some(s) => {
+      let song(name, before, after) = s;
+      Str.drop(name);
+      let songs = set_before(set_after(songs, before, after), after, before);
+      List.list(
+        songs, if x == first { after } else { first }, if x == last { before } else { last }
+      )
+    },
+  }
+}
+
+proc print(ref l: List, back: Bool) {
+  loop (x: arena.Id = if back { l.last } else { l.first }) -> Unit {
+    match arena.at(l.songs, x) {
+      some(s) => {
+        io.print_str(s.name);
+        io.print_str(" ");
+        continue(if back { s.before } else { s.after })
+      },
+      none => break(Unit.unit),
+    }
+  }
+  print_line("");
+}
+
+proc main() {
+  let added(l, a) = push(List.list(arena.new(Song), arena.NONE, arena.NONE), "one");
+  let added(l, b) = push(l, "two");
+  let added(l, c) = push(l, "three");
+  let added(l, d) = push(l, "four");
+  print(l, false);
+  print(l, true);
+  let l = remove(remove(l, b), d);
+  print(l, false);
+  // The name of a song that is gone finds nothing, so this changes nothing.
+  let l = remove(l, b);
+  let added(l, _) = push(l, "five");
+  print(l, true);
+  let l = remove(l, a);
+  print(l, false);
+  let list(songs, _, _) = l;
+  arena.free(songs, free_song);
+}

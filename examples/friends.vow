@@ -1,0 +1,68 @@
+// A graph with cycles: each person knows others, who may know them. The arena owns the people.
+import "std/arena.vow";
+
+type Person : Own { person(name: Str, knows: vec.Vec(arena.Id), seen: Bool) }
+
+fn free_person(p: Person) -> Unit {
+  let person(name, knows, _) = p;
+  let _ = vec.drop(knows);
+  Str.drop(name)
+}
+
+fn meet(a: arena.Arena(Person), x: arena.Id, y: arena.Id) -> arena.Arena(Person) {
+  arena.update(a, x, fn(p) => {
+    let person(name, knows, seen) = p;
+    Person.person(name, vec.push(knows, y), seen)
+  })
+}
+
+fn set_seen(a: arena.Arena(Person), x: arena.Id, to: Bool) -> arena.Arena(Person) {
+  arena.update(a, x, fn(p) => {
+    let person(name, knows, _) = p;
+    Person.person(name, knows, to)
+  })
+}
+
+// Prints whom one can reach from `x`, the nearest first.
+proc reach(a: arena.Arena(Person), x: arena.Id) -> arena.Arena(Person) {
+  let a = loop (
+    a: arena.Arena(Person) = a, line: vec.Vec(arena.Id) = vec.push(vec.new(arena.Id), x), i: i64 = 0
+  ) -> arena.Arena(Person) {
+    if i in 0..vec.len(line) {
+      let x = line[i];
+      let line = match arena.at(a, x) {
+        some(p) => if p.seen {
+          line
+        } else {
+          io.print_str(p.name);
+          io.print_str(" ");
+          for y in p.knows with line: vec.Vec(arena.Id) = line { vec.push(line, y) }
+        },
+        // Somebody who left: the others may still have the name.
+        none => line,
+      };
+      continue(set_seen(a, x, true), line, i + 1)
+    } else {
+      vec.drop(line);
+      break(a)
+    }
+  };
+  print_line("");
+  for i in 0..arena.len(a) with a: arena.Arena(Person) = a { set_seen(a, arena.id_of(a, i), false) }
+}
+
+proc main() {
+  let one = fn(name: Str) => Person.person(name, vec.new(arena.Id), false);
+  let added(a, ann) = arena.add(arena.new(Person), one("Ann"));
+  let added(a, bob) = arena.add(a, one("Bob"));
+  let added(a, cid) = arena.add(a, one("Cid"));
+  let added(a, dora) = arena.add(a, one("Dora"));
+  let a = meet(meet(meet(a, ann, bob), bob, ann), bob, cid);
+  let a = meet(meet(a, cid, dora), dora, ann);
+  let a = reach(a, ann);
+  let a = reach(a, dora);
+  let taken(a, gone) = arena.take(a, bob);
+  option.free(gone, free_person);
+  let a = reach(a, dora);
+  arena.free(a, free_person);
+}

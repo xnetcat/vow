@@ -535,9 +535,13 @@ impl<'a> Resolver<'a> {
         let at = |i: usize| count(i);
         let borrowed: Vec<u32> = params.iter().enumerate().filter(|(_, p)| p.mult == Mult::Ref).map(|(i, _)| at(i)).collect();
         if let Some(what) = host {
-            self.error(codes::LENDS, l.span, format!("{what} cannot lend its result, because its caller is no Vow program"));
+            self.error(
+                codes::LENDS,
+                l.span,
+                format!("expected a result that the caller owns, because {what} has a caller that is no Vow program, found `-> ref`"),
+            );
         } else if borrowed.is_empty() {
-            let msg = "a result that is lent needs a `ref` parameter that it is a part of, and this function has none";
+            let msg = "expected a `ref` parameter that the result `-> ref` is a part of, found none";
             self.error(codes::LENDS, l.span, msg.to_string());
         }
         if l.of.is_empty() {
@@ -548,12 +552,8 @@ impl<'a> Resolver<'a> {
             let found = params.iter().rposition(|p| p.name.name == id.name).filter(|i| params[*i].mult == Mult::Ref);
             match found.map(at) {
                 Some(i) if !of.contains(&i) => of.push(i),
-                Some(_) => self.error(codes::LENDS, id.span, format!("`{}` is named twice", id.name)),
-                None => self.error(
-                    codes::LENDS,
-                    id.span,
-                    format!("`{}` is no `ref` parameter of this function, so the result cannot be a part of it", id.name),
-                ),
+                Some(_) => self.error(codes::LENDS, id.span, format!("expected each parameter once, found `{}` twice", id.name)),
+                None => self.error(codes::LENDS, id.span, format!("expected a `ref` parameter of this function, found `{}`", id.name)),
             }
         }
         of.sort_unstable();

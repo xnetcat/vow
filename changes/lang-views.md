@@ -7,6 +7,15 @@
 - A loop variable may be a view: `loop (ref rest: List = l, n: i64 = 0) -> i64 { .. continue(tail, n + 1) .. }` walks along a list, and with
   `text.part_before` and `text.part_after` through the lines of a text, without a copy. `p[i]` and `for x in p` work for `vec.Part` and `text.Part`.
 - `map.at`, `intmap.at` and `ordmap.at` give the value at a key, or `none`, without a copy and without a function to lend it to.
+- A tail call between procs of a `rec` group is a jump: a state machine can be one proc for each state and run for ever, on every target and
+  also with `--no-opt`. Ten million steps used to overflow the stack.
+
+### The library
+
+- `std/arena.vow` owns values that name each other: lists in two directions, graphs, trees with a way up. The name of a value that was taken out
+  finds nothing, also when another value has its place.
+- `std/semver.vow`, `std/url.vow`, `std/http.vow` and `std/net.vow` look at parts of texts where they made copies. Comparing two versions
+  takes 49 % fewer instructions, reading the fields of a form 32 %, a list in a header 65 %, an IPv4 address 37 %.
 
 ### Repaired
 

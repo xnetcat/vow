@@ -522,6 +522,10 @@ impl<'a> Checker<'a> {
                     let what = field.map_or(format!("field {} of `{ctor}`", index + 1), |f| format!("field `{}`", f.name));
                     let msg = format!("the wildcard discards the linear {what}; bind it and consume it");
                     (span, msg, vec![place, format!("hint: write a name instead of `_`, then {hint}{ELSEWHERE}")])
+                } else if (b.span.end - b.span.start) as usize > b.name.len() {
+                    // Written `e.name`, where `e` is a new value: there is no name to free it by.
+                    let hint = "hint: bind the value before the `.` with `let` first, and free it when the part is not needed any more";
+                    (span, format!("nothing would free the value that `{}` is a field of", b.name), vec![hint.into()])
                 } else {
                     (span, named, vec![format!("variable: {}", b.name), place, use_hint(hint)])
                 }

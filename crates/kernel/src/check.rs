@@ -1157,7 +1157,7 @@ impl<'g> Checker<'g> {
         // unfolds, so two calls are never definitionally equal.
         let opaque = self.mentions_proc(val) || has_loop(val) || self.proc_uses != proc_uses;
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
-        if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, &val) {
+        if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, val) {
             ctx.borrowing.push(ctx.depth());
         }
         ctx.push(name.clone(), m, tv, vv, true);

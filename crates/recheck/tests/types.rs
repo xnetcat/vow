@@ -663,7 +663,7 @@ fn a_part_is_never_a_value_of_its_own() {
         (format!("i64 {{ let g = if true {{ fn(i: i64) => {P0}.age }} else {{ fn(i: i64) => i }}; g(1) }}"), "E2509"),
         // A place needs a variable that lives long enough.
         ("i64 { Str.len(vec.at(Str, vec.new(Str), 0, auto, ?)) }".to_string(), "E2001"),
-        ("i64 { Str.len(Box.box(Str, Str.clone(\"a\")).x) }".to_string(), "E2506"),
+        ("i64 { Str.len(Box.box(Str, Str.clone(\"a\")).x) }".to_string(), "E2503"),
     ] {
         rejects(&format!("{PEOPLE}fn f({LENT}) -> {body}"), code);
     }
@@ -766,8 +766,8 @@ fn the_second_checker_checks_places_itself() {
     };
     // A match on a borrowed variable or a projection that says it takes the value.
     recheck_rejects(&format!("{PEOPLE}fn f(ref x: P) -> i64 {{ match x {{ p(name, age) => age }} }}"), "E2651", flip);
-    recheck_rejects(&format!("{PEOPLE}fn f({LENT}) -> i64 {{ match {P0} {{ p(name, age) => age }} }}"), "E2651", flip);
-    recheck_rejects(&format!("{PEOPLE}fn f({LENT}) -> i64 {{ {P0}.age }}"), "E2651", flip);
+    recheck_rejects(&format!("{PEOPLE}fn f({LENT}) -> i64 {{ match {P0} {{ p(name, age) => age }} }}"), "E2650", flip);
+    recheck_rejects(&format!("{PEOPLE}fn f({LENT}) -> i64 {{ {P0}.age }}"), "E2650", flip);
     // One on a value that says it borrows, so that nobody would free it.
     let on_value = "fn mk() -> P { P.p(\"a\", 1) } fn f() -> i64 { match mk() { p(name, age) => match Str.drop(name) { unit => age } } }";
     recheck_rejects(&format!("{PEOPLE}{on_value}"), "E2651", flip);

@@ -339,7 +339,6 @@ fn version_1_syntax_errors() {
     let m = only("E0105", "type T { mk(ref x: i64) }");
     assert!(m.contains("a constructor field"), "{m}");
     only("E0105", "type T(ref A: Type) { mk }");
-    only("E0105", "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }");
     let m = only("E0106", "proc t(n: i64) -> i64 decreases n { 0 }");
     assert!(m.contains("only a `fn`"), "{m}");
     only("E0107", "import \"a.vow\";");

@@ -55,6 +55,18 @@ fn a_variable_never_consumed_says_where_its_scope_ends_and_how_to_consume_it() {
 }
 
 #[test]
+fn a_field_of_a_new_value_says_to_name_the_value() {
+    let d = diags("type P : Own { p(name: Str) }\nfn new() -> P { P.p(\"a\") }\nfn f() -> i64 { Str.len(new().name) }\n");
+    assert_eq!(
+        d,
+        [
+            "3:25: error[E2503]: nothing would free the value that `name` is a field of",
+            "hint: bind the value before the `.` with `let` first, and free it when the part is not needed any more",
+        ]
+    );
+}
+
+#[test]
 fn a_buffer_never_consumed_says_how_to_free_it() {
     let d = diags("proc f(n: i64, b: Bytes(n)) -> i64 {\n  let s = Str.concat(\"x\", \"y\");\n  let c = Str.to_bytes(s);\n  n\n}\n");
     assert_eq!(

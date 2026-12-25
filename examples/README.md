@@ -35,6 +35,8 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `matrix.vow` | the product of two matrices in flat arrays: `r * w + c < h * w` for every index |
 | `wrap.vow` | wraps text to a width |
 | `queue.vow` | a priority queue as a binary heap in a vector |
+| `playlist.vow` | a list in two directions, whose songs name each other and are owned by an arena (`std/arena.vow`) |
+| `friends.vow` | a graph with cycles: whom one can reach, also after somebody left |
 | `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
 | `gate.vow` | a turnstile with every way to use it (`std/model.vow`): what holds in all states, a shortest way to one where it does not, and what is never reached |
 | `lock.vow` | a lock whose threads sleep, in every order in which three threads can use it: the first version loses a wake-up, the second is repaired |

@@ -787,6 +787,34 @@ proc main() {
 }
 ```
 
+### `std/arena.vow`
+
+Values that name each other: lists in two directions, graphs, trees with a way up. A value holds the names of others, small numbers that may be copied, so there may
+be cycles. The arena owns the values. `examples/playlist.vow` is a list in two directions, `examples/friends.vow` a graph.
+
+| Function | What it does |
+|---|---|
+| `arena.new(T)`, `arena.add(a, value)` | An empty one; `added(a, id)`, where `id` is the name of the value from now on. |
+| `arena.at(a, id)` | The value where it is, `some(value)`, or `none` when it was taken out. |
+| `arena.update(a, id, f)` | Puts `f(value)` in its place. Nothing happens when there is none. |
+| `arena.take(a, id)` | `taken(a, value)` with an `option.Owned(T)`. The name finds nothing from now on, also when another value gets the place. |
+| `arena.has(a, id)`, `arena.len(a)`, `arena.free(a, drop)` | |
+| `arena.id_of(a, i)`, `arena.NONE` | The name of value `i`, for `i in 0..arena.len(a)` in no order that means something; the name of no value. |
+
+A name belongs to the arena that gave it. In another one it finds some value or none.
+
+```vow
+import "std/arena.vow";
+
+// prints: 7
+proc main() {
+  let added(a, x) = arena.add(arena.new(i64), 6);
+  let a = arena.update(a, x, fn(n) => n + 1);
+  match arena.at(a, x) { some(n) => io.print_i64(n), none => print_line("gone") }
+  arena.free(a, fn(_) => Unit.unit);
+}
+```
+
 ### `std/lru.vow`
 
 A map with a limit. When it is full, the entry that was not used for the longest time goes. The keys are texts.

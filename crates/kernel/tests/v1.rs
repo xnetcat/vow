@@ -179,8 +179,9 @@ fn ref_only_on_linear_parameters() {
     rejects(&mut env, data("R6", vec![rp("s", x("Str"))], 0, vec![]), "E2029");
     rejects(&mut env, type_const("R7", vec![rp("s", x("Str"))], Sort::Own), "E2029");
     rejects(&mut env, builtin_fn("R8", vec![rp("n", x("i64"))], x("i64")), "E2029");
+    // A variable of a loop may be a view, which the loop then does not own.
     let lp = loop_(vec![(Mult::Ref, "t".into(), x("Str"), x("s"))], x("Str"), brk(x("t")));
-    rejects(&mut env, proc_("R9", vec![p("s", x("Str"))], x("Str"), lp), "E2029");
+    rejects(&mut env, proc_("R9", vec![p("s", x("Str"))], x("Str"), lp), "E2505");
 }
 
 #[test]
