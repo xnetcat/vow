@@ -17,13 +17,11 @@ type sqlite.Op {
 
 type sqlite.Unary { neg, plus, not, bit_not, is_null, not_null } derive (eq, show)
 
-// `select`s are numbers of a list that belongs to the statement. A `name` becomes a `col` when it is known which table it is
-// of: column `k` of the row `slot`, -1 for the number of the row.
+// `select`s are numbers of a list that belongs to the statement.
 type sqlite.Expr : Own {
   lit(v: sql.Value),
   param(i: i64),
   name(table: Str, column: Str),
-  col(slot: i64, k: i64, affinity: sqlite.Affinity, collation: sqlite.Collation),
   un(op: sqlite.Unary, a: sqlite.Expr),
   bin(op: sqlite.Op, a: sqlite.Expr, b: sqlite.Expr),
   between(a: sqlite.Expr, lo: sqlite.Expr, hi: sqlite.Expr),
@@ -31,8 +29,6 @@ type sqlite.Expr : Own {
   within(a: sqlite.Expr, select: i64),
   case(base: vec.Vec(sqlite.Expr), whens: vec.Vec(sqlite.Expr), other: vec.Vec(sqlite.Expr)),
   call(name: Str, args: vec.Vec(sqlite.Expr), distinct: Bool, star: Bool, only: vec.Vec(sqlite.Expr)),
-  fun(f: i64, args: vec.Vec(sqlite.Expr)),
-  agg(k: i64),
   cast(a: sqlite.Expr, to: sqlite.Affinity),
   collate(a: sqlite.Expr, collation: sqlite.Collation),
   query(select: i64),

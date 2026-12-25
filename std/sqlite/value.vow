@@ -12,7 +12,7 @@ import "std/sqlite/parse.vow";
 
 // The number at the begin of a text: from `from` to `to`, `real` when it has a point or an exponent, `all` when only spaces
 // stand around it. `to` is `from` when there is none.
-type sqlite.Scan { scan(from: i64, to: i64, real: Bool, all: Bool) }
+type sqlite.Digits { digits(from: i64, to: i64, real: Bool, all: Bool) }
 
 fn sqlite.digits_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) && text.is_digit(text.byte_at(s, i)) { sqlite.digits_from(s, i + 1) } else { i }
@@ -20,7 +20,7 @@ fn sqlite.digits_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(
 
 fn sqlite.end_of_digits(ref s: Str, i: i64) -> i64 { if 0 <= i { sqlite.digits_from(s, i) } else { i } }
 
-fn sqlite.scan(ref s: Str) -> sqlite.Scan {
+fn sqlite.scan_number(ref s: Str) -> sqlite.Digits {
   let from = text.skip(s, 0, false);
   let sign = text.byte_at(s, from);
   let a = if sign == '-' || sign == '+' { from + 1 } else { from };
@@ -29,14 +29,14 @@ fn sqlite.scan(ref s: Str) -> sqlite.Scan {
   let c = if dot { sqlite.end_of_digits(s, b + 1) } else { b };
   let digits = if dot { c - a - 1 } else { c - a };
   if digits < 1 {
-    sqlite.Scan.scan(from, from, false, false)
+    sqlite.Digits.digits(from, from, false, false)
   } else {
     let e = text.lower_byte(text.byte_at(s, c)) == 'e';
     let sign = text.byte_at(s, c + 1);
     let d = if sign == '-' || sign == '+' { c + 2 } else { c + 1 };
     let e = e && text.is_digit(text.byte_at(s, d));
     let to = if e { sqlite.end_of_digits(s, d) } else { c };
-    sqlite.Scan.scan(from, to, dot || e, Str.len(s) <= text.skip(s, to, false))
+    sqlite.Digits.digits(from, to, dot || e, Str.len(s) <= text.skip(s, to, false))
   }
 }
 
@@ -57,7 +57,7 @@ fn sqlite.without_zeros(ref s: Str, first: i64) -> option.Option(f64) {
 }
 
 // The real number that `x` is about. It gets the digits that `float.parse` wants to see around the point.
-fn sqlite.scanned_real(ref s: Str, x: sqlite.Scan) -> f64 {
+fn sqlite.scanned_real(ref s: Str, x: sqlite.Digits) -> f64 {
   let negative = text.byte_at(s, x.from) == '-';
   let a = if negative || text.byte_at(s, x.from) == '+' { x.from + 1 } else { x.from };
   let b = sqlite.end_of_digits(s, a);
@@ -85,7 +85,7 @@ fn sqlite.scanned_int(ref s: Str, from: i64, to: i64) -> option.Option(i64) {
   r
 }
 
-fn sqlite.of_scan(ref s: Str, x: sqlite.Scan) -> sql.Value {
+fn sqlite.of_scan(ref s: Str, x: sqlite.Digits) -> sql.Value {
   if x.to <= x.from {
     sql.Value.int(0)
   } else if x.real {
@@ -224,8 +224,8 @@ fn sqlite.number_of(ref v: sql.Value) -> sql.Value {
     null => sql.Value.null,
     int(n) => sql.Value.int(n),
     real(x) => sql.Value.real(x),
-    text(s) => sqlite.of_scan(s, sqlite.scan(s)),
-    blob(s) => sqlite.of_scan(s, sqlite.scan(s)),
+    text(s) => sqlite.of_scan(s, sqlite.scan_number(s)),
+    blob(s) => sqlite.of_scan(s, sqlite.scan_number(s)),
   }
 }
 
@@ -260,14 +260,14 @@ fn sqlite.real_of(ref v: sql.Value) -> f64 {
     null => 0.0,
     int(n) => f64.from_i64(n),
     real(x) => x,
-    text(s) => match sqlite.of_scan(s, sqlite.scan(s)) {
+    text(s) => match sqlite.of_scan(s, sqlite.scan_number(s)) {
       int(n) => f64.from_i64(n),
       real(x) => x,
       null => 0.0,
       text(t) => { let _ = Str.drop(t); 0.0 },
       blob(t) => { let _ = Str.drop(t); 0.0 },
     },
-    blob(s) => match sqlite.of_scan(s, sqlite.scan(s)) {
+    blob(s) => match sqlite.of_scan(s, sqlite.scan_number(s)) {
       int(n) => f64.from_i64(n),
       real(x) => x,
       null => 0.0,
@@ -279,7 +279,7 @@ fn sqlite.real_of(ref v: sql.Value) -> f64 {
 
 // What a text becomes in a column for numbers: a number if it is one from begin to end.
 fn sqlite.as_number(s: Str) -> sql.Value {
-  let x = sqlite.scan(s);
+  let x = sqlite.scan_number(s);
   if x.all && x.from < x.to {
     let v = match sqlite.of_scan(s, x) {
       real(r) => sqlite.whole(r),
@@ -749,7 +749,7 @@ proc sqlite.read_moment(ref s: Str) -> sqlite.When {
       never => sqlite.When.never,
     }
   } else {
-    let x = sqlite.scan(s);
+    let x = sqlite.scan_number(s);
     if x.all && x.from < x.to { sqlite.of_julian(sqlite.scanned_real(s, x)) } else { sqlite.When.never }
   }
 }
@@ -789,7 +789,7 @@ proc sqlite.modified(ms: i64, ref m: Str) -> sqlite.When {
       sqlite.When.never
     }
   } else {
-    let x = sqlite.scan(w);
+    let x = sqlite.scan_number(w);
     if x.to <= x.from {
       sqlite.When.never
     } else {
