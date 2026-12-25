@@ -5,7 +5,11 @@
 //   match rrule.next(w) { at(w, m) => .., end => .. }
 //
 // The times are those that a clock on the wall shows: an event at 9:00 is at 9:00 in summer and in winter. Where the clock leaves out a time,
-// the moment is as much later as the clock jumps; of a time that comes twice it is the first. Rules without an end stop with the year 9999.
+// the moment is as much later as the clock jumps; of a time that comes twice it is the first. The moments always get later: one that is not after the
+// one before it or lies before the start is left out, and COUNT does not count it. An UNTIL with `Z` is a moment, without it a time that clocks show.
+// Rules without an end stop with the year 9999.
+//
+// INTERVAL and COUNT are 1,000,000 at most. A 60 in BYSECOND is read as 59, since there are no leap seconds.
 //
 // What the RFC does not allow is refused, such as BYMONTHDAY for weeks or COUNT together with UNTIL. There are no lists of exceptions (EXDATE, RDATE).
 //
@@ -105,7 +109,8 @@ fn rrule.weekday(ref s: Str, i: i64, end: i64) -> i64 {
 type rrule.List : Own { list(v: vec.Vec(i64), wrong: i64) }
 
 // Which values a list can have: numbers from `low` to `high`, with `back` also the same ones below 0; or weekdays, with `back` also numbered ones.
-type rrule.Of { numbers(low: i64, high: i64, back: Bool), weekdays(back: Bool) }
+// `seconds` are 0 to 60, and 60 is read as 59: the seconds of a leap second, which no moment here has, are those of the one before it.
+type rrule.Of { numbers(low: i64, high: i64, back: Bool), seconds, weekdays(back: Bool) }
 
 fn rrule.is_sign(b: i64) -> Bool { b == '-' || b == '+' }
 
@@ -121,6 +126,11 @@ fn rrule.value(ref s: Str, i: i64, end: i64, of: rrule.Of) -> i64 {
       } else {
         n
       }
+    },
+    seconds => if x.end != end || !(x.value in 0..=60) || rrule.is_sign(sign) {
+      -1000
+    } else {
+      std.min(x.value, 59)
     },
     weekdays(back) => {
       let day = rrule.weekday(s, end - 2, end);
@@ -142,6 +152,11 @@ fn rrule.comma(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i decreases end -
   if i < end && text.byte_at(s, i) != ',' { rrule.comma(s, i + 1, end) } else { i }
 }
 
+fn rrule.has(ref v: vec.Vec(i64), x: i64, i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { v[i] == x || rrule.has(v, x, i + 1) } else { false }
+}
+
+// Adds the values from `i` on. One that is there already is left out.
 fn rrule.list(ref s: Str, i: i64, end: i64, of: rrule.Of, v: vec.Vec(i64)) -> rrule.List
   where 0 <= i decreases end - i {
   let next = rrule.comma(s, i, end);
@@ -149,7 +164,7 @@ fn rrule.list(ref s: Str, i: i64, end: i64, of: rrule.Of, v: vec.Vec(i64)) -> rr
   if x == -1000 {
     rrule.List.list(v, i)
   } else {
-    let v = vec.push(v, x);
+    let v = if rrule.has(v, x, 0) { v } else { vec.push(v, x) };
     if 0 <= end && i <= next && next < end - 1 {
       rrule.list(s, next + 1, end, of, v)
     } else {
@@ -290,8 +305,10 @@ fn rrule.part(ref s: Str, i: i64, is: i64, end: i64, x: rrule.State) -> rrule.St
       rrule.Of.weekdays(true)
     } else if bit == 10 {
       rrule.Of.numbers(0, 23, false)
-    } else {
+    } else if bit == 11 {
       rrule.Of.numbers(0, 59, false)
+    } else {
+      rrule.Of.seconds
     };
     if bit == 0 {
       match rrule.unit_of(s, from, end) {
@@ -372,10 +389,6 @@ fn rrule.parse(ref s: Str) -> rrule.Parsed {
 
 // ----- Which days -----
 
-fn rrule.has(ref v: vec.Vec(i64), x: i64, i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { v[i] == x || rrule.has(v, x, i + 1) } else { false }
-}
-
 // Whether the list allows `x`, or `back`, which is the same counted from the end.
 fn rrule.allows(ref v: vec.Vec(i64), x: i64, back: i64) -> Bool {
   vec.len(v) == 0 || rrule.has(v, x, 0) || rrule.has(v, back, 0)
@@ -417,20 +430,49 @@ fn rrule.is_day(ref r: rrule.Rule, day: i64) -> Bool {
 
 // ----- One after the other -----
 
-// The next times of a rule. `step` counts the years, months, .. from the one of `from`, `ready[i]` is the next time, and `left` how many may come, or
-// -1. Times are seconds since 1970 as clocks show them.
+// The next times of a rule. `step` counts the years, months, .. from the one of `from`, and `left` how many may come, or -1. The times of a step are all
+// of `clock` on each of the `days`: a year has 31 million seconds, and none of them is stored. `places` has those of them that count if the rule has
+// BYSETPOS, and `i` is the next one. `last` is the last moment that was given, `bound` the last time to look at. Times are seconds since 1970 as
+// clocks show them, but `last` is one in UTC.
 type rrule.Walk : Own {
-  walk(rule: rrule.Rule, z: zone.Zone, from: i64, step: i64, ready: vec.Vec(i64), i: i64, left: i64)
+  walk(
+    rule: rrule.Rule, z: zone.Zone, start: i64, from: i64, bound: i64, step: i64,
+    days: vec.Vec(i64), clock: vec.Vec(i64), places: vec.Vec(i64), i: i64, left: i64, last: i64
+  )
     where 0 <= i && 0 <= step,
 }
 
 fn rrule.free(r: rrule.Rule) -> Unit { rrule.Rule.free(r) }
 
 fn rrule.free_walk(w: rrule.Walk) -> Unit {
-  let walk(rule, z, _, _, ready, _, _) = w;
+  let walk(rule, z, _, _, _, _, days, clock, places, _, _, _) = w;
   let _ = rrule.Rule.free(rule);
   let _ = zone.free(z);
-  vec.drop(ready)
+  let _ = vec.drop(days);
+  let _ = vec.drop(clock);
+  vec.drop(places)
+}
+
+// How many times the step has.
+fn rrule.size_of(ref w: rrule.Walk) -> i64 {
+  if vec.len(w.rule.places) == 0 { vec.len(w.days) * vec.len(w.clock) } else { vec.len(w.places) }
+}
+
+// Time number `i` of the step.
+fn rrule.time_at(ref w: rrule.Walk, i: i64) -> i64 {
+  let n = vec.len(w.clock);
+  let k = if i in 0..vec.len(w.places) { w.places[i] } else { i };
+  if 0 < n {
+    let day = i64.div(k, n);
+    let at = i64.rem(k, n);
+    if day in 0..vec.len(w.days) && at in 0..vec.len(w.clock) {
+      w.days[day] * 86400 + w.clock[at]
+    } else {
+      0
+    }
+  } else {
+    0
+  }
 }
 
 // The days and the parts of a day that one step has.
@@ -520,33 +562,31 @@ fn rrule.clock(
   }
 }
 
-// The times of the days from `day` to the end of the period.
-fn rrule.times(ref r: rrule.Rule, p: rrule.Period, day: i64, v: vec.Vec(i64)) -> vec.Vec(i64)
+// The days from `day` to the end of the period that are allowed.
+fn rrule.days_in(ref r: rrule.Rule, p: rrule.Period, day: i64, v: vec.Vec(i64)) -> vec.Vec(i64)
   decreases p.end - day {
   if -1000000000 < day && day < p.end && p.end < 1000000000 {
-    let v = if rrule.is_day(r, day) {
-      if p.hour in 0..24 {
-        rrule.clock(r, p, day * 86400, 0, p.hour, p.hour + 1, v)
-      } else {
-        rrule.clock(r, p, day * 86400, 0, 0, 24, v)
-      }
-    } else {
-      v
-    };
-    rrule.times(r, p, day + 1, v)
+    rrule.days_in(r, p, day + 1, if rrule.is_day(r, day) { vec.push(v, day) } else { v })
   } else {
     v
   }
 }
 
-// Those elements of `v` whose places are allowed, counted from 1 or from the end.
-fn rrule.placed(ref r: rrule.Rule, ref v: vec.Vec(i64), i: i64, out: vec.Vec(i64)) -> vec.Vec(i64)
-  where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) {
-    rrule.placed(
-      r, v, i + 1,
-      if rrule.allows(r.places, i + 1, i - vec.len(v)) { vec.push(out, v[i]) } else { out }
-    )
+// The times of day of the period, in seconds.
+fn rrule.clock_in(ref r: rrule.Rule, p: rrule.Period, v: vec.Vec(i64)) -> vec.Vec(i64) {
+  if p.hour in 0..24 {
+    rrule.clock(r, p, 0, 0, p.hour, p.hour + 1, v)
+  } else {
+    rrule.clock(r, p, 0, 0, 0, 24, v)
+  }
+}
+
+// The places from `i` on among `n` times that BYSETPOS allows, counted from 1 or from the end. No place is more than 366 from one of both ends.
+fn rrule.placed(ref r: rrule.Rule, i: i64, n: i64, out: vec.Vec(i64)) -> vec.Vec(i64)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let out = if rrule.allows(r.places, i + 1, i - n) { vec.push(out, i) } else { out };
+    rrule.placed(r, if i == 366 && 1000 < n { n - 366 } else { i + 1 }, n, out)
   } else {
     out
   }
@@ -591,42 +631,53 @@ proc rrule.next(w: rrule.Walk) -> rrule.Next {
     if w.left == 0 {
       rrule.free_walk(w);
       break(rrule.Next.end)
-    } else if i < vec.len(w.ready) {
-      let t = w.ready[i];
+    } else if i < rrule.size_of(w) {
+      let t = rrule.time_at(w, i);
       let left = w.left;
       if t < w.from {
         continue(w with { i = i + 1 })
-      } else if w.rule.until < t {
+      } else if w.bound < t {
         rrule.free_walk(w);
         break(rrule.Next.end)
       } else {
         let day = time.floor_div(t, 86400);
-        let m = zone.pick(zone.at(w.z, calendar.date_of(day), 0, 0, t - 86400 * day));
-        break(rrule.Next.at(w with { i = i + 1, left = if 0 < left { left - 1 } else { left } }, m))
+        // A time that comes twice is the first one, but the time where the rule begins is that moment.
+        let m = if t == w.from {
+          calendar.Moment.moment(w.start, 0, t - w.start)
+        } else {
+          zone.pick(zone.at(w.z, calendar.date_of(day), 0, 0, t - 86400 * day))
+        };
+        // Where the clock jumps, 2:30 and 3:30 are one moment, and 3:00 comes before 2:30.
+        if m.seconds <= w.last || (w.rule.utc && w.rule.until < m.seconds) {
+          continue(w with { i = i + 1 })
+        } else {
+          let left = if 0 < left { left - 1 } else { left };
+          break(rrule.Next.at(w with { i = i + 1, left = left, last = m.seconds }, m))
+        }
       }
     } else {
       let step = w.step;
       let p = rrule.period(w.rule, w.from, step);
       let next = rrule.after(w.rule, p, w.from, step);
-      if rrule.end_of_days() <= p.day || next <= step || w.rule.until < p.day * 86400 {
+      if rrule.end_of_days() <= p.day || next <= step || w.bound < p.day * 86400 {
         rrule.free_walk(w);
         break(rrule.Next.end)
       } else {
-        let walk(rule, z, from, _, ready, _, left) = w;
-        let all = rrule.times(rule, p, p.day, rrule.instead(ready, vec.new()));
-        let count = vec.len(all);
-        let ready = if vec.len(rule.places) == 0 {
-          all
-        } else {
-          let some = rrule.placed(rule, all, 0, vec.new());
-          vec.drop(all);
-          some
-        };
+        let walk(rule, z, start, from, bound, _, days, clock, places, _, left, last) = w;
+        let days = rrule.days_in(rule, p, p.day, rrule.instead(days, vec.new()));
+        let clock = rrule.instead(clock, vec.new());
+        let clock = if vec.len(days) == 0 { clock } else { rrule.clock_in(rule, p, clock) };
+        let count = vec.len(days) * vec.len(clock);
+        let places = rrule.instead(places, vec.new());
+        let placed = 0 < vec.len(rule.places);
+        let places = if placed { rrule.placed(rule, 0, count, places) } else { places };
         // Every day, hour, minute or second that is allowed has as many times, so if none has one of the places here none ever has.
         let long = rule.unit == rrule.Unit.year || rule.unit == rrule.Unit.month
           || rule.unit == rrule.Unit.week;
-        let left = if 0 < count && vec.len(ready) == 0 && !long { 0 } else { left };
-        continue(rrule.Walk.walk(rule, z, from, next, ready, 0, left))
+        let left = if 0 < count && placed && vec.len(places) == 0 && !long { 0 } else { left };
+        continue(
+          rrule.Walk.walk(rule, z, start, from, bound, next, days, clock, places, 0, left, last)
+        )
       }
     }
   }
@@ -714,7 +765,11 @@ fn rrule.start(ref r: rrule.Rule, ref z: zone.Zone, m: calendar.Moment) -> rrule
   let rule = rrule.filled(
     rrule.Rule.clone(r), calendar.date_of(day), calendar.weekday(day), from - 86400 * day
   );
-  let until = if r.utc { r.until + zone.kind_at(z, r.until).offset } else { r.until };
+  // In UTC the moment is what counts, and the clock is at most a day away from it: then there is no more to look at.
+  let bound = if r.utc { r.until + zone.kind_at(z, r.until).offset + 86400 } else { r.until };
   let count = if rrule.can_be(rule, from) { r.count } else { 0 };
-  rrule.Walk.walk(rule with { until = until }, zone.clone(z), from, 0, vec.new(), 0, count)
+  rrule.Walk.walk(
+    rule, zone.clone(z), m.seconds, from, bound, 0, vec.new(), vec.new(), vec.new(), 0, count,
+    m.seconds - 1
+  )
 }

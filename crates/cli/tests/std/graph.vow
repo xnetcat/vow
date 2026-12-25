@@ -97,3 +97,17 @@ proc test.no_nodes() -> Bool {
   graph.free(g);
   good && o
 }
+
+// Nodes 0, 1, 2 and 3 in a row, and 4 alone. The way to 2 and to 3 is longer than an `i64` can say, and it is one.
+proc test.ways_that_are_too_long() -> Bool {
+  let g = graph.of(5, add(add(add(vec.new(), 0, 1, 9223372036854775807), 1, 2, 1), 2, 3, 5));
+  let p = graph.paths(g, 0);
+  let good = p.distance[1] == 9223372036854775807 && p.distance[2] == 9223372036854775807
+    && p.distance[3] == 9223372036854775807 && p.distance[4] == -1;
+  let way = graph.path(p, 3);
+  let all = vec.len(way) == 4;
+  vec.drop(way);
+  graph.free_paths(p);
+  graph.free(g);
+  good && all
+}

@@ -8,8 +8,9 @@
 //   stats.line(x, y)               // least squares
 //   stats.cdf(x), stats.inverse(p) // the normal distribution
 //
-// Sums carry a second float with what the first one misses, so many small numbers do not lose to a large one. A number that is not finite makes
-// the results `inf` or NaN; so do squares above 1.8e308.
+// Sums carry a second float with what the first one misses, so many small numbers do not lose to a large one. What is too large or too small on the way
+// and not in the result is counted in other units, so [1e308, 1e308] has the mean 1e308 and 1e200 and -1e200 are 1e200 apart from it. A number that is not
+// finite makes the results `inf` or NaN; so does a result above 1.8e308.
 //
 // Proved: that nothing divides by a count of 0, that x and y have the same length, and that what `median` and `quantile` get is in order.
 // Tested: the numbers, against the module `statistics` of Python and against fractions.
@@ -36,16 +37,32 @@ fn stats.total(sum: math.Two) -> f64 {
 
 fn stats.nothing() -> math.Two { math.Two.mk(0.0, 0.0) }
 
-fn stats.sum_from(ref v: vec.Vec(f64), i: i64, sum: math.Two) -> math.Two
+// 2^600 and 2^-600: with one of them as unit no square of a float is too large, or too small.
+fn stats.huge() -> f64 { f64.from_bits(i64.shl(1623, 52)) }
+
+fn stats.tiny() -> f64 { f64.from_bits(i64.shl(423, 52)) }
+
+// The sum of the numbers from `i` on, each times `unit`, and `sum`.
+fn stats.sum_from(ref v: vec.Vec(f64), unit: f64, i: i64, sum: math.Two) -> math.Two
   where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { stats.sum_from(v, i + 1, stats.plus(sum, v[i])) } else { sum }
+  if i < vec.len(v) { stats.sum_from(v, unit, i + 1, stats.plus(sum, v[i] *. unit)) } else { sum }
+}
+
+// The sum over `n`. The parts of a sum can be too large where that is not.
+fn stats.sum_over(ref v: vec.Vec(f64), n: f64) -> f64 {
+  let sum = stats.total(stats.sum_from(v, 1.0, 0, stats.nothing()));
+  if float.is_finite(sum) {
+    sum /. n
+  } else {
+    stats.total(stats.sum_from(v, stats.tiny(), 0, stats.nothing())) /. n *. stats.huge()
+  }
 }
 
 // The sum; 0 for no numbers.
-fn stats.sum(ref v: vec.Vec(f64)) -> f64 { stats.total(stats.sum_from(v, 0, stats.nothing())) }
+fn stats.sum(ref v: vec.Vec(f64)) -> f64 { stats.sum_over(v, 1.0) }
 
 fn stats.mean(ref v: vec.Vec(f64)) -> f64 where 0 < vec.len(v) {
-  stats.sum(v) /. f64.from_i64(vec.len(v))
+  stats.sum_over(v, f64.from_i64(vec.len(v)))
 }
 
 // ----- How far they are apart -----
@@ -53,68 +70,115 @@ fn stats.mean(ref v: vec.Vec(f64)) -> f64 where 0 < vec.len(v) {
 // The sums of (x - a)(y - b), of x - a and of y - b.
 type stats.Products { products(both: math.Two, x: math.Two, y: math.Two) }
 
+// `s` and `t`: the units of `x` and `y`. `a` and `b` are in these units.
 fn stats.products_from(
-  ref x: vec.Vec(f64), ref y: vec.Vec(f64), a: f64, b: f64, i: i64, p: stats.Products
+  ref x: vec.Vec(f64), ref y: vec.Vec(f64), s: f64, t: f64, a: f64, b: f64, i: i64,
+  p: stats.Products
 ) -> stats.Products
   where 0 <= i && vec.len(x) == vec.len(y) decreases vec.len(x) - i {
   if i < vec.len(x) {
-    let c = x[i] -. a;
-    let d = y[i] -. b;
+    let c = x[i] *. s -. a;
+    let d = y[i] *. t -. b;
     let next = stats.Products.products(
       stats.plus(p.both, c *. d), stats.plus(p.x, c), stats.plus(p.y, d)
     );
-    stats.products_from(x, y, a, b, i + 1, next)
+    stats.products_from(x, y, s, t, a, b, i + 1, next)
   } else {
     p
   }
 }
 
-// The sum of (x - mean of x)(y - mean of y). `a` and `b` are the means but for their last bits; what that adds is taken away.
-fn stats.products(ref x: vec.Vec(f64), ref y: vec.Vec(f64), a: f64, b: f64) -> f64
+// The sum of (x - mean of x)(y - mean of y), where `x` is counted in units of 1 / s and `y` of 1 / t. `a` and `b` are the means but for their last bits;
+// what that adds is taken away.
+fn stats.products(ref x: vec.Vec(f64), ref y: vec.Vec(f64), s: f64, t: f64, a: f64, b: f64) -> f64
   where 0 < vec.len(x) && vec.len(x) == vec.len(y) {
   let none_yet = stats.Products.products(stats.nothing(), stats.nothing(), stats.nothing());
-  let p = stats.products_from(x, y, a, b, 0, none_yet);
+  let p = stats.products_from(x, y, s, t, a *. s, b *. t, 0, none_yet);
   stats.total(p.both) -. stats.total(p.x) *. stats.total(p.y) /. f64.from_i64(vec.len(x))
 }
 
-fn stats.squares(ref v: vec.Vec(f64)) -> f64 where 0 < vec.len(v) {
+// The sum of the squares of the distances to the mean, where the numbers were taken times `unit`: 1, 2^600 or 2^-600.
+type stats.Spread { spread(squares: f64, unit: f64, mean: f64) }
+
+fn stats.spread(ref v: vec.Vec(f64)) -> stats.Spread where 0 < vec.len(v) {
   let m = stats.mean(v);
-  stats.products(v, v, m, m)
+  let squares = stats.products(v, v, 1.0, 1.0, m, m);
+  // Squares below 2^-900 have lost digits. That is so only for small numbers, or if all are the same.
+  let unit = if !float.is_finite(squares) {
+    stats.tiny()
+  } else if squares <. stats.tiny() *. f64.sqrt(stats.tiny())
+    && f64.abs(m) <. f64.sqrt(stats.tiny()) {
+    stats.huge()
+  } else {
+    1.0
+  };
+  if unit ==. 1.0 {
+    stats.Spread.spread(squares, unit, m)
+  } else {
+    stats.Spread.spread(stats.products(v, v, unit, unit, m, m), unit, m)
+  }
+}
+
+// `x` in the units of the numbers, if it was in those of `unit`.
+fn stats.undone(x: f64, unit: f64) -> f64 {
+  if unit ==. 1.0 { x } else { x *. (if unit <. 1.0 { stats.huge() } else { stats.tiny() }) }
+}
+
+fn stats.variance_over(ref v: vec.Vec(f64), n: f64) -> f64 where 0 < vec.len(v) {
+  let s = stats.spread(v);
+  stats.undone(stats.undone(s.squares /. n, s.unit), s.unit)
+}
+
+fn stats.deviation_over(ref v: vec.Vec(f64), n: f64) -> f64 where 0 < vec.len(v) {
+  let s = stats.spread(v);
+  stats.undone(f64.sqrt(s.squares /. n), s.unit)
 }
 
 // The variance of all from which `v` is a sample: the sum of the squares of the distances to the mean, over the count less 1.
 fn stats.variance(ref v: vec.Vec(f64)) -> f64 where 1 < vec.len(v) {
-  stats.squares(v) /. f64.from_i64(vec.len(v) - 1)
+  stats.variance_over(v, f64.from_i64(vec.len(v) - 1))
 }
 
 // The variance of `v` itself.
 fn stats.variance_all(ref v: vec.Vec(f64)) -> f64 where 0 < vec.len(v) {
-  stats.squares(v) /. f64.from_i64(vec.len(v))
+  stats.variance_over(v, f64.from_i64(vec.len(v)))
 }
 
-// The square root of the variance.
-fn stats.deviation(ref v: vec.Vec(f64)) -> f64 where 1 < vec.len(v) { f64.sqrt(stats.variance(v)) }
+// The square root of the variance, also where the variance is too large or too small for a float.
+fn stats.deviation(ref v: vec.Vec(f64)) -> f64 where 1 < vec.len(v) {
+  stats.deviation_over(v, f64.from_i64(vec.len(v) - 1))
+}
 
 fn stats.deviation_all(ref v: vec.Vec(f64)) -> f64 where 0 < vec.len(v) {
-  f64.sqrt(stats.variance_all(v))
+  stats.deviation_over(v, f64.from_i64(vec.len(v)))
 }
 
 // ----- Two series -----
 
+// The sum of the products of the distances to the means, in the units of the two spreads.
+fn stats.together(ref x: vec.Vec(f64), ref y: vec.Vec(f64), a: stats.Spread, b: stats.Spread) -> f64
+  where 0 < vec.len(x) && vec.len(x) == vec.len(y) {
+  stats.products(x, y, a.unit, b.unit, a.mean, b.mean)
+}
+
 fn stats.covariance(ref x: vec.Vec(f64), ref y: vec.Vec(f64)) -> f64
   where 1 < vec.len(x) && vec.len(x) == vec.len(y) {
-  stats.products(x, y, stats.mean(x), stats.mean(y)) /. f64.from_i64(vec.len(x) - 1)
+  let a = stats.spread(x);
+  let b = stats.spread(y);
+  let r = stats.together(x, y, a, b) /. f64.from_i64(vec.len(x) - 1);
+  // One large and one small unit undo each other; on the way `r` could be too large.
+  if a.unit *. b.unit ==. 1.0 { r } else { stats.undone(stats.undone(r, a.unit), b.unit) }
 }
 
 // Pearson's coefficient, -1 to 1; `none` if all of `x` or all of `y` are the same number.
 fn stats.correlation(ref x: vec.Vec(f64), ref y: vec.Vec(f64)) -> option.Option(f64)
   where 0 < vec.len(x) && vec.len(x) == vec.len(y) {
-  let a = stats.squares(x);
-  let b = stats.squares(y);
-  if a ==. 0.0 || b ==. 0.0 {
+  let a = stats.spread(x);
+  let b = stats.spread(y);
+  if a.squares ==. 0.0 || b.squares ==. 0.0 {
     option.Option.none()
   } else {
-    let r = stats.products(x, y, stats.mean(x), stats.mean(y)) /. (f64.sqrt(a) *. f64.sqrt(b));
+    let r = stats.together(x, y, a, b) /. (f64.sqrt(a.squares) *. f64.sqrt(b.squares));
     option.Option.some(if r >. 1.0 { 1.0 } else if r <. -1.0 { -1.0 } else { r })
   }
 }
@@ -125,12 +189,14 @@ type stats.Line { line(slope: f64, start: f64) }
 // The line for which the sum of the squares of the distances in y is the least; `none` if all of `x` are the same number.
 fn stats.line(ref x: vec.Vec(f64), ref y: vec.Vec(f64)) -> option.Option(stats.Line)
   where 0 < vec.len(x) && vec.len(x) == vec.len(y) {
-  let a = stats.squares(x);
-  if a ==. 0.0 {
+  let a = stats.spread(x);
+  if a.squares ==. 0.0 {
     option.Option.none()
   } else {
-    let slope = stats.products(x, y, stats.mean(x), stats.mean(y)) /. a;
-    option.Option.some(stats.Line.line(slope, stats.mean(y) -. slope *. stats.mean(x)))
+    let b = stats.spread(y);
+    let r = stats.together(x, y, a, b) /. a.squares;
+    let slope = if a.unit ==. b.unit { r } else { stats.undone(r *. a.unit, b.unit) };
+    option.Option.some(stats.Line.line(slope, b.mean -. slope *. a.mean))
   }
 }
 
@@ -182,26 +248,34 @@ fn stats.least(ref s: stats.Ordered) -> f64 { s.v[0] }
 
 fn stats.greatest(ref s: stats.Ordered) -> f64 { s.v[vec.len(s.v) - 1] }
 
-// The number in the middle, or the mean of the two that are.
-fn stats.median(ref s: stats.Ordered) -> f64 {
-  let n = vec.len(s.v);
-  let half = i64.div(n, 2);
-  if i64.rem(n, 2) == 1 { s.v[half] } else { (s.v[half - 1] +. s.v[half]) /. 2.0 }
-}
-
-// `exclusive` is for a sample: there may be numbers beyond its ends. `inclusive` is for data with the least and the greatest in it.
-type stats.Method { exclusive, inclusive }
-
 // Between element `j` and the next one: `k / n` of the way.
 fn stats.between(ref v: vec.Vec(f64), j: i64, k: i64, n: i64) -> f64
   where 0 <= j && j < vec.len(v) {
   let a = v[j];
   if j + 1 < vec.len(v) {
-    (a *. f64.from_i64(n - k) +. v[j + 1] *. f64.from_i64(k)) /. f64.from_i64(n)
+    let b = v[j + 1];
+    let r = (a *. f64.from_i64(n - k) +. b *. f64.from_i64(k)) /. f64.from_i64(n);
+    if float.is_finite(r) {
+      r
+    } else {
+      // The products were too large.
+      let part = f64.from_i64(k) /. f64.from_i64(n);
+      a *. (1.0 -. part) +. b *. part
+    }
   } else {
     a
   }
 }
+
+// The number in the middle, or the mean of the two that are.
+fn stats.median(ref s: stats.Ordered) -> f64 {
+  let n = vec.len(s.v);
+  let half = i64.div(n, 2);
+  if i64.rem(n, 2) == 1 { s.v[half] } else { stats.between(s.v, half - 1, 1, 2) }
+}
+
+// `exclusive` is for a sample: there may be numbers beyond its ends. `inclusive` is for data with the least and the greatest in it.
+type stats.Method { exclusive, inclusive }
 
 // The number below which `i` of `n` parts of the data are: `quantile(s, 95, 100, how)` is the 95th percentile.
 fn stats.quantile(ref s: stats.Ordered, i: i64, n: i64, how: stats.Method) -> f64
@@ -251,16 +325,18 @@ fn stats.histogram(ref v: vec.Vec(f64), from: f64, to: f64, n: i64) -> vec.Vec(i
 
 // ----- One after the other -----
 
-// The count, the mean, the sum of the squares of the distances to it, the least and the greatest number of a stream, which is not kept.
+// The count, the mean, the sum of the squares of the distances to it, the least and the greatest number of a stream, which is not kept. A NaN in it makes
+// all of them but the count NaN. The squares are `inf` if their sum is above 1.8e308.
 type stats.Running { running(n: i64, mean: f64, squares: f64, least: f64, greatest: f64) }
 
 fn stats.running() -> stats.Running {
   stats.Running.running(0, 0.0, 0.0, float.inf(), f64.neg(float.inf()))
 }
 
-fn stats.smaller(x: f64, y: f64) -> f64 { if y <. x { y } else { x } }
+// NaN if one of them is.
+fn stats.smaller(x: f64, y: f64) -> f64 { if y <. x { y } else if x <=. y { x } else { x +. y } }
 
-fn stats.larger(x: f64, y: f64) -> f64 { if x <. y { y } else { x } }
+fn stats.larger(x: f64, y: f64) -> f64 { if x <. y { y } else if y <=. x { x } else { x +. y } }
 
 // Those of both streams, each of which can come from a task of its own.
 fn stats.join(a: stats.Running, b: stats.Running) -> stats.Running {
@@ -273,7 +349,12 @@ fn stats.join(a: stats.Running, b: stats.Running) -> stats.Running {
     let apart = b.mean -. a.mean;
     let part = f64.from_i64(b.n) /. n;
     stats.Running.running(
-      a.n + b.n, a.mean +. apart *. part,
+      a.n + b.n,
+      if float.is_finite(apart) {
+        a.mean +. apart *. part
+      } else {
+        a.mean *. (1.0 -. part) +. b.mean *. part
+      },
       a.squares +. b.squares +. apart *. apart *. f64.from_i64(a.n) *. part,
       stats.smaller(a.least, b.least), stats.larger(a.greatest, b.greatest)
     )
@@ -381,7 +462,7 @@ fn stats.inverse_low(p: f64) -> f64 {
   stats.closer(first, p, 6)
 }
 
-// The `x` with cdf(x) = p: `inverse(0.975)` is 1.96. -inf and inf for 0 and 1, and NaN for what is no chance.
+// The `x` with cdf(x) = p: `inverse(0.975)` is 1.96. To 13 digits or more, but next to p = 0.5, where `x` is almost 0, to 1e-16. -inf and inf for 0 and 1, and NaN for what is no chance.
 fn stats.inverse(p: f64) -> f64 {
   if 0.0 <. p && p <. 1.0 {
     if p <=. 0.5 { stats.inverse_low(p) } else { f64.neg(stats.inverse_low(1.0 -. p)) }

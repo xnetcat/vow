@@ -107,3 +107,43 @@ proc test.normal() -> Bool {
     && f64.abs(stats.inverse(0.975) -. 1.959963984540054) <. 1.0e-14
     && stats.inverse(0.0) ==. f64.neg(float.inf()) && float.is_nan(stats.inverse(2.0))
 }
+
+fn of(a: f64, b: f64, c: f64) -> vec.Vec(f64) {
+  vec.push(vec.push(vec.push(vec.new(f64), a), b), c)
+}
+
+fn is_near(x: f64, want: f64) -> Bool { f64.abs(x -. want) <=. f64.abs(want) *. 1.0e-15 }
+
+// The sum, the square or the product of two of these is too large or too small, and the result is not.
+proc test.large_and_small() -> Bool {
+  let v = of(1.0e308, 1.5e308, 0.5e308);
+  let w = of(1.0e200, -1.0e200, 0.0);
+  let x = of(1.0e-200, -1.0e-200, 0.0);
+  let y = of(3.0e-200, 1.0e-200, 2.0e-200);
+  let good = if vec.len(v) == 3 && vec.len(w) == 3 && vec.len(x) == 3 && vec.len(y) == 3 {
+    let r = option.or(f64, stats.correlation(x, y), 0.0);
+    let l = option.or(stats.Line, stats.line(y, x), stats.Line.line(0.0, 0.0));
+    let s = stats.sorted(v);
+    let q = stats.quantile(s, 1, 4, stats.Method.inclusive);
+    stats.free(s);
+    is_near(stats.mean(v), 1.0e308) && is_near(stats.deviation(w), 1.0e200)
+      && is_near(stats.deviation(x), 1.0e-200) && is_near(stats.covariance(w, x), 1.0)
+      && is_near(r, 1.0) && is_near(l.slope, 1.0) && is_near(q, 0.75e308)
+  } else {
+    false
+  };
+  vec.drop(v);
+  vec.drop(w);
+  vec.drop(x);
+  vec.drop(y);
+  good
+}
+
+// A NaN in one half is there in both.
+proc test.nan_in_a_stream() -> Bool {
+  let a = stats.add(stats.add(stats.running(), 1.0), 2.0);
+  let b = stats.add(stats.running(), float.nan());
+  let gone = fn(r: stats.Running) => r.least ==. r.least || r.greatest ==. r.greatest
+    || r.mean ==. r.mean;
+  !gone(stats.join(a, b)) && !gone(stats.join(b, a)) && !gone(stats.add(b, 1.0))
+}

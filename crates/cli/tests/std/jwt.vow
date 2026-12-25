@@ -20,7 +20,7 @@ proc first(ref token: Str, now: i64, ref want: Str) -> Bool {
   let file = first_keys();
   let v = jwt.keys(file);
   Str.drop(file);
-  let rules = jwt.Rules.rules(now, 0, "joe", "");
+  let rules = jwt.Rules.rules(now, 0, "joe", "", false);
   let good = says(jwt.verify_any(v, token, rules), want);
   jwt.free_rules(rules);
   jwt.free_keys(v);
@@ -53,7 +53,7 @@ proc judged(now: i64, leeway: i64, audience: Str, ref want: Str) -> Bool {
     },
     ok(k) => {
       let c = Claims.claims("tea", 1000);
-      let rules = jwt.Rules.rules(now, leeway, "", audience);
+      let rules = jwt.Rules.rules(now, leeway, "", audience, false);
       let good = match jwt.write(k, c, Claims.to_json) {
         error(why) => {
           Str.drop(why);
@@ -108,4 +108,88 @@ proc test.keys_that_are_none() -> Bool {
   refused(jwt.secret(jwt.Alg.hs256, "short"), "the secret needs at least 32 bytes")
     && refused(jwt.secret(jwt.Alg.es256, "x"), "this algorithm takes a pair of keys: `jwt.pem`")
     && refused(jwt.pem(jwt.Alg.rs256, "nothing"), "there is no key in this text")
+}
+
+fn secret_of(ref id: Str) -> Str {
+  Str.concat(Str.concat("a secret of 32 bytes or more: ", id), " aaaaaaaa")
+}
+
+// What is said about a token with these claims that the first secret signed, by a set of keys with these secrets.
+proc judged_by(ref claims: Str, ref secrets: Str, endless: Bool, ref want: Str) -> Bool {
+  let token = match jwt.secret(jwt.Alg.hs256, secret_of("a")) {
+    error(why) => why,
+    ok(k) => {
+      let r = match json.parse(claims) {
+        error(_) => "",
+        ok(v) => match jwt.sign(k, v) {
+          ok(s) => s,
+          error(why) => why,
+        },
+      };
+      jwt.free(k);
+      r
+    },
+  };
+  let keys = loop (keys: vec.Vec(jwt.Key) = vec.new(), i: i64 = 0) -> vec.Vec(jwt.Key) {
+    if i < Str.len(secrets) {
+      let id = text.slice(secrets, i, i + 1);
+      let made = jwt.secret(jwt.Alg.hs256, secret_of(id));
+      Str.drop(id);
+      match made {
+        ok(k) => continue(vec.push(keys, k), i + 1),
+        error(why) => {
+          Str.drop(why);
+          break(keys)
+        },
+      }
+    } else {
+      break(keys)
+    }
+  };
+  let rules = jwt.Rules.rules(1000, 0, "", "", endless);
+  let good = says(jwt.verify_any(keys, token, rules), want);
+  jwt.free_rules(rules);
+  jwt.free_keys(keys);
+  Str.drop(token);
+  good
+}
+
+// A token without an end is refused unless the rules allow it, and then `exp` still counts where it is.
+proc test.tokens_without_an_end() -> Bool {
+  judged_by("{\"sub\":\"x\"}", "a", false, "the token does not say when it ends")
+    && judged_by("{\"sub\":\"x\"}", "a", true, "{\"sub\":\"x\"}")
+    && judged_by("{\"exp\":1000}", "a", true, "the token has expired")
+    && judged_by("{\"exp\":null}", "a", true, "the token has expired")
+    && judged_by("{\"exp\":1001}", "a", false, "{\"exp\":1001}")
+}
+
+// The key that signed has the last word, whatever other keys are tried.
+proc test.the_right_key_says_why() -> Bool {
+  judged_by("{\"exp\":1}", "ab", false, "the token has expired")
+    && judged_by("{\"exp\":1}", "ba", false, "the token has expired")
+    && judged_by("{\"exp\":1}", "bc", false, "the signature is wrong")
+}
+
+// The key of A.3 with something added, and what the set then has.
+proc has_keys(ref more: Str, ref crv: Str, n: i64) -> Bool {
+  let s = Str.concat(Str.concat("{\"keys\":[{\"kty\":\"EC\",\"crv\":\"", crv), "\",");
+  let s = Str.concat(
+    Str.concat(s, more),
+    "\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\"y\":\"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}]}",
+  );
+  let v = jwt.keys(s);
+  let good = vec.len(v) == n;
+  Str.drop(s);
+  jwt.free_keys(v);
+  good
+}
+
+// What a key is for, and that its curve is that of the algorithm.
+proc test.keys_for_something_else() -> Bool {
+  has_keys("", "P-256", 1) && has_keys("\"use\":\"sig\",", "P-256", 1)
+    && has_keys("\"use\":\"enc\",", "P-256", 0)
+    && has_keys("\"key_ops\":[\"sign\",\"verify\"],", "P-256", 1)
+    && has_keys("\"key_ops\":[\"sign\"],", "P-256", 0) && has_keys("\"alg\":\"ES256\",", "P-256", 1)
+    && has_keys("\"alg\":\"ES256\",", "secp256k1", 0) && has_keys("\"alg\":\"ES256\",", "P-384", 0)
+    && has_keys("\"alg\":\"ES384\",", "P-256", 0)
 }

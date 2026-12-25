@@ -99,4 +99,11 @@ proc test.spans() -> Bool {
     && is(duration("5"), "none") && is(duration("1m1h"), "none") && is(duration("106752d"), "none")
     && is(duration("-2d"), "-2d")
     && is(dates.duration_text(-9223372036854775808), "-106751d23h47m16.854775808s")
+    && is(duration("-106751d23h47m16.854775808s"), "-106751d23h47m16.854775808s")
+    && is(duration("106751d23h47m16.854775808s"), "none")
+    && is(duration("-9223372036854775808ns"), "-106751d23h47m16.854775808s")
+    && is(duration("-9223372036854775809ns"), "none")
+    && is(duration("9223372036854775807ns"), "106751d23h47m16.854775807s")
+    && is(duration("9223372036854775808ns"), "none")
+    && is(duration("99999999999999999999ns"), "none")
 }

@@ -141,3 +141,103 @@ proc nested(n: i64) -> Bool {
 }
 
 proc test.levels() -> Bool { nested(256) && !nested(257) && !nested(100000) }
+
+// `before`, then `piece` with the numbers from 0 to n - 1 in place of `#`, then `after`.
+proc many(before: Str, ref piece: Str, n: i64, ref after: Str) -> Str {
+  let s = loop (s: Str = before, i: i64 = 0, k: i64 = 0) -> Str {
+    if i < n {
+      if k in 0..Str.len(piece) {
+        if piece[k] == '#' {
+          continue(std.append(s, $"{i}"), i, k + 1)
+        } else {
+          continue(Str.push(s, piece[k]), i, k + 1)
+        }
+      } else {
+        continue(s, i + 1, 0)
+      }
+    } else {
+      break(s)
+    }
+  };
+  Str.concat(s, after)
+}
+
+// How many children the root has and how many attributes, with namespaces; -1 if it is refused.
+proc size(s: Str) -> i64 {
+  let r = match xml.parse(s) {
+    error(_) => -1,
+    ok(x) => match xml.with_namespaces(x) {
+      none => -1,
+      some(x) => {
+        let n = match ref x {
+          element(_, attributes, children) => vec.len(attributes) + vec.len(children),
+          _ => -1,
+        };
+        xml.Node.free(x);
+        n
+      },
+    },
+  };
+  Str.drop(s);
+  r
+}
+
+// Each of these took time by the square of its size: minutes or more. Now they are read in a moment.
+proc test.large_documents_take_time_by_their_size() -> Bool {
+  size(many("<a>", "<!--x-->", 1000000, "</a>")) == 1000000
+    && size(many("<a", " b#=''", 300000, "/>")) == 300000
+    && size(many("<a", " xmlns:b#='u#' b#:c=''", 200000, "/>")) == 200000
+    && size(many(many("<a", " xmlns:b#='u'", 50000, ">"), "<b xmlns:c='u'/>", 200000, "</a>"))
+      == 200000
+}
+
+// More than a few names are found in another way than a few.
+proc test.doubles_among_many_names() -> Bool {
+  size(many("<a", " b#=''", 16, " b0=''/>")) == -1
+    && size(many("<a", " b#=''", 17, " b0=''/>")) == -1
+    && size(many("<a", " b#=''", 40, " b39=''/>")) == -1
+    && size(many("<a xmlns:p='u' xmlns:q='u'", " p:b#=''", 40, " q:b7=''/>")) == -1
+    && size(many("<a xmlns:p='u' xmlns:q='u'", " p:b#=''", 40, " b7=''/>")) == 41
+}
+
+// The name of a namespace is written once and stands in each name.
+proc test.long_names_of_namespaces_have_a_limit() -> Bool {
+  let a = many("<a xmlns='", "uuuuuuuuuu", 10000, "'>");
+  let good = size(many(Str.clone(a), "<b/>", 600, "</a>")) == 600;
+  size(many(a, "<b/>", 700, "</a>")) == -1 && good
+}
+
+proc test.reserved_prefixes() -> Bool {
+  names("<a xmlns:xml='u'/>", "none") && names("<a xmlns:xmlns='u'/>", "none")
+    && names("<a xmlns:p='http://www.w3.org/XML/1998/namespace'/>", "none")
+    && names("<a xmlns='http://www.w3.org/XML/1998/namespace'/>", "none")
+    && names("<a xmlns:p='http://www.w3.org/2000/xmlns/'/>", "none")
+    && names("<a xmlns:='u'/>", "none")
+    && names("<a xmlns:xml='http://www.w3.org/XML/1998/namespace'/>", "<a/>")
+}
+
+// What a scope declares ends with it.
+proc test.inner_declarations_end() -> Bool {
+  names(
+    "<p:a xmlns:p='u'><p:b xmlns:p='v'><p:c xmlns:p='w'/><p:d/></p:b><p:e/></p:a>",
+    "<{u}a><{v}b><{w}c/><{v}d/></{v}b><{u}e/></{u}a>"
+  ) && names("<a><b xmlns:p='u'/><p:c/></a>", "none")
+}
+
+// What is no character of XML is replaced, wherever it stands.
+proc test.what_xml_does_not_have() -> Bool {
+  let bad = "a\x01\xff\u{ffff}\u{fffe}\u{fffd}\xe4b\u{e4}\r\n";
+  let v = vec.push(vec.new(xml.Node), xml.Node.text(Str.clone(bad)));
+  let v = vec.push(vec.push(v, xml.Node.comment(Str.clone(bad))), xml.Node.instruction("i", bad));
+  let a = vec.push(vec.new(xml.Attribute), xml.Attribute.attribute("k", "\xff\u{ffff}\r"));
+  let x = xml.Node.element("a", a, v);
+  let s = xml.to_str(x);
+  xml.Node.free(x);
+  let r = "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}b\u{e4}";
+  let want = $"<a k=\"\u{fffd}\u{fffd}&#13;\">{r}&#13;\n<!--{r}\n--><?i {r}\n?></a>";
+  let good = s == want && size(Str.clone(s)) == 4;
+  Str.drop(r);
+  Str.drop(want);
+  Str.drop(s);
+  good
+}

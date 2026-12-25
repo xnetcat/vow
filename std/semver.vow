@@ -253,6 +253,11 @@ type semver.Part : Own { part(count: i64, major: i64, minor: i64, patch: i64, pr
 
 fn semver.no_part() -> semver.Part { semver.Part.part(0, 0, 0, 0, "", -1) }
 
+fn semver.free_part(p: semver.Part) -> Unit {
+  let part(_, _, _, _, pre, _) = p;
+  Str.drop(pre)
+}
+
 fn semver.is_any(b: i64) -> Bool { b == '*' || b == 'x' || b == 'X' }
 
 fn semver.word_stop(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
@@ -264,15 +269,16 @@ fn semver.word_stop(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s)
   }
 }
 
-// `count`: how many numbers there are so far, and `open`: whether none of them was `x`. `at`: how many places there are.
+// `count`: how many numbers there are before the first `x`. `at`: how many places there are. For npm a number after an `x` means nothing: `1.x.3` is
+// `1.x`. Cargo refuses it.
 fn semver.part(
-  ref s: Str, i: i64, at: i64, count: i64, major: i64, minor: i64, patch: i64
+  ref s: Str, i: i64, npm: Bool, at: i64, count: i64, major: i64, minor: i64, patch: i64
 ) -> semver.Part
   where 0 <= i && 0 <= at decreases 3 - at {
   let any = semver.is_any(text.byte_at(s, i));
   let end = if any { i + 1 } else { semver.digits_end(s, i) };
   let n = if any { 0 } else { semver.number(s, i, end) };
-  if n < 0 || 9007199254740991 < n || end < 0 || (!any && count < at) {
+  if n < 0 || 9007199254740991 < n || end < 0 || (!npm && !any && count < at) {
     semver.no_part()
   } else {
     let count = if !any && count == at { count + 1 } else { count };
@@ -282,7 +288,7 @@ fn semver.part(
     let patch = if at == 2 { n } else { patch };
     let b = text.byte_at(s, end);
     if b == '.' && at < 2 && end < Str.len(s) {
-      semver.part(s, end + 1, at + 1, count, major, minor, patch)
+      semver.part(s, end + 1, npm, at + 1, count, major, minor, patch)
     } else if at == 2 && (b == '-' || b == '+') {
       let mid = if b == '-' && end < Str.len(s) { semver.word_stop(s, end + 1) } else { end };
       let plus = 0 <= mid && mid < Str.len(s) && text.byte_at(s, mid) == '+';
@@ -314,10 +320,41 @@ fn semver.after_spaces(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len
   }
 }
 
-// The same, and after a `v`.
-fn semver.after_v(ref s: Str, i: i64) -> i64 where 0 <= i {
+// The first byte from `i` on that is no `v` and no `=`.
+fn semver.after_marks(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if s[i] == 'v' || s[i] == '=' { semver.after_marks(s, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+// What npm reads a version from: spaces, any number of `v` and `=`, and the version. Before all three numbers there may be more than one `v` only if
+// `loose`, which is after `^` and `~`: `^=1.2.3` and `==1.2` are ranges, `==1.2.3` is none. `spaced`: there may be spaces after a first `=`.
+fn semver.npm_part(ref s: Str, i: i64, loose: Bool, spaced: Bool) -> semver.Part where 0 <= i {
   let at = semver.after_spaces(s, i);
-  if text.byte_at(s, at) == 'v' { at + 1 } else { at }
+  if 0 <= at {
+    let more = if spaced && text.byte_at(s, at) == '=' {
+      semver.after_spaces(s, at + 1)
+    } else {
+      at
+    };
+    let from = if 0 <= more { semver.after_marks(s, more) } else { at };
+    let plain = from == at || (from == at + 1 && text.byte_at(s, at) == 'v');
+    if 0 <= from {
+      let p = semver.part(s, from, true, 0, 0, 0, 0, 0);
+      if plain || loose || p.count < 3 {
+        p
+      } else {
+        let _ = semver.free_part(p);
+        semver.no_part()
+      }
+    } else {
+      semver.no_part()
+    }
+  } else {
+    semver.no_part()
+  }
 }
 
 fn semver.and(
@@ -341,7 +378,7 @@ fn semver.before_next(
   }
 }
 
-type semver.Sign { caret, tilde, more, from, less, up_to, same }
+type semver.Sign { caret, tilde, more, from, less, up_to, same } derive (eq)
 
 // The rules for a sign and what is after it.
 fn semver.rules_of(
@@ -437,26 +474,16 @@ type semver.Two : Own { two(low: semver.Part, high: semver.Part) }
 
 // The two versions of `1.2 - 2.3` from `i` on; if there is no such thing, `high.next` is -1.
 fn semver.two(ref s: Str, i: i64) -> semver.Two where 0 <= i {
-  let start = semver.after_v(s, i);
-  let low = if 0 <= start { semver.part(s, start, 0, 0, 0, 0, 0) } else { semver.no_part() };
+  let low = semver.npm_part(s, i, false, true);
   let next = low.next;
   let mid = if 0 <= next { semver.after_spaces(s, next) } else { -1 };
   let from = mid + 1;
-  if next < mid && text.byte_at(s, mid) == '-' && 0 <= from {
-    let start = semver.after_v(s, from);
-    if from < start && 0 <= start {
-      semver.Two.two(low, semver.part(s, start, 0, 0, 0, 0, 0))
-    } else {
-      semver.Two.two(low, semver.no_part())
-    }
+  let blank = text.byte_at(s, from) == ' ' || text.byte_at(s, from) == 9;
+  if next < mid && text.byte_at(s, mid) == '-' && 0 <= from && blank {
+    semver.Two.two(low, semver.npm_part(s, from, false, true))
   } else {
     semver.Two.two(low, semver.no_part())
   }
-}
-
-fn semver.free_part(p: semver.Part) -> Unit {
-  let part(_, _, _, _, pre, _) = p;
-  Str.drop(pre)
 }
 
 // Reads the rules from `i` on into the last group of `r` and into those that follow. `first`: nothing of the group has been
@@ -485,16 +512,20 @@ fn semver.range_from(
     };
     let both = 0 <= high.next;
     let signed(sign, start) = semver.sign(s, at, npm);
-    let from = if 0 <= start {
-      if npm { semver.after_v(s, start) } else { semver.after_spaces(s, start) }
-    } else {
-      at
-    };
+    let from = if 0 <= start { semver.after_spaces(s, start) } else { at };
     let p = if both {
       high
     } else {
       let _ = semver.free_part(high);
-      if 0 <= from { semver.part(s, from, 0, 0, 0, 0, 0) } else { semver.no_part() }
+      let loose = sign == semver.Sign.caret || sign == semver.Sign.tilde;
+      if npm && 0 <= start {
+        semver.npm_part(
+          s, start, loose,
+          loose && (text.byte_at(s, start - 1) != '>' || text.byte_at(s, start) == '=')
+        )
+      } else {
+        if 0 <= from { semver.part(s, from, npm, 0, 0, 0, 0, 0) } else { semver.no_part() }
+      }
     };
     let next = p.next;
     let rules = if both {

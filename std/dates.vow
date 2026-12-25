@@ -793,11 +793,24 @@ fn dates.unit_at(ref s: Str, i: i64) -> zone.Number {
   }
 }
 
-// The nanoseconds of the parts from `i` on, and `sum`; -1 if they are none or too many. `last`: the unit before, which has to be larger.
-fn dates.durations(ref s: Str, i: i64, last: i64, sum: i64) -> i64
+// The digits from `i` on after the number `x`, which is below 0: only there -9223372036854775808 fits. 1: they are too many.
+fn dates.below(ref s: Str, i: i64, x: i64) -> zone.Number where 0 <= i decreases Str.len(s) - i {
+  let b = text.byte_at(s, i);
+  if i < Str.len(s) && text.is_digit(b) {
+    let d = b - 48;
+    let fits = x <= 0 && (-922337203685477580 < x || (x == -922337203685477580 && d < 9));
+    dates.below(s, i + 1, if fits { x * 10 - d } else { 1 })
+  } else {
+    zone.Number.number(x, i)
+  }
+}
+
+// `sum` less the nanoseconds of the parts from `i` on, not below `low`; 1 if they are none or too many. `last`: the unit before, which has to be
+// larger.
+fn dates.durations(ref s: Str, i: i64, last: i64, sum: i64, low: i64) -> i64
   where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let number(n, end) = zone.number(s, i, 18, -1);
+    let number(n, end) = dates.below(s, i, 0);
     let point = text.byte_at(s, end) == '.' && 0 <= end;
     let fraction(part, stop) = if point {
       calendar.fraction_at(s, if 0 <= end { end + 1 } else { 0 }, 0, 100000000)
@@ -805,9 +818,9 @@ fn dates.durations(ref s: Str, i: i64, last: i64, sum: i64) -> i64
       calendar.Fraction.fraction(0, end)
     };
     let number(unit, next) = dates.unit_at(s, stop);
-    if n < 0 || unit <= 0 || last <= unit || next <= i || Str.len(s) < next
+    if 0 < n || end == i || unit <= 0 || last <= unit || next <= i || Str.len(s) < next
       || (point && stop == end + 1) {
-      -1
+      1
     } else {
       // `part` is in billionths of the unit, of which there are too many for a product with one of a day.
       let more = if unit < 1000000000 {
@@ -815,21 +828,23 @@ fn dates.durations(ref s: Str, i: i64, last: i64, sum: i64) -> i64
       } else {
         part * i64.div(unit, 1000000000)
       };
-      let most = 9223372036854775807;
-      if i64.div(most, unit) < n || most - n * unit < more || most - n * unit - more < sum {
-        -1
+      // What is left, below 0 like all here.
+      let room = low - sum;
+      if n < i64.div(room, unit) || 0 < room - n * unit + more {
+        1
       } else {
-        dates.durations(s, next, unit, sum + n * unit + more)
+        dates.durations(s, next, unit, sum + n * unit - more, low)
       }
     }
   } else {
-    if last == 9223372036854775807 { -1 } else { sum }
+    if last == 9223372036854775807 { 1 } else { sum }
   }
 }
 
 // The nanoseconds in such a text; `none` if it is none or they do not fit. Units go from large to small, and a number always has one.
 fn dates.parse_duration(ref s: Str) -> option.Option(i64) {
   let minus = text.byte_at(s, 0) == '-';
-  let x = dates.durations(s, if minus { 1 } else { 0 }, 9223372036854775807, 0);
-  if x < 0 { option.Option.none() } else { option.Option.some(if minus { -x } else { x }) }
+  let low = if minus { -9223372036854775808 } else { -9223372036854775807 };
+  let x = dates.durations(s, if minus { 1 } else { 0 }, 9223372036854775807, 0, low);
+  if 0 < x { option.Option.none() } else { option.Option.some(if minus { x } else { -x }) }
 }

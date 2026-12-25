@@ -468,6 +468,12 @@ fn zone.head(ref s: Str, i: i64, size: i64) -> zone.Head {
   zone.Head.head(i + 44, size, n(0) + n(1), n(2), n(3), n(4), n(5))
 }
 
+// Whether what follows the times is a line of its own: `\n`, the rule, and `\n` as the last byte. A file that was cut off has no such end.
+fn zone.has_foot(ref s: Str, at: i64) -> Bool {
+  let last = Str.len(s) - 1;
+  at < last && text.byte_at(s, at) == '\n' && text.byte_at(s, last) == '\n'
+}
+
 fn zone.is_head(ref s: Str, i: i64) -> Bool {
   text.matches_at(s, "TZif", i) && i + 44 <= Str.len(s)
 }
@@ -545,7 +551,7 @@ fn zone.of_file(ref s: Str, name: Str) -> zone.Opened {
     let foot = text.slice(s, end + 1, Str.len(s) - 1);
     let names = text.slice(s, names, names + h.names);
     let good = zone.in_order(times, 1) && zone.all_below(to, h.kinds, 0)
-      && zone.kinds_good(kinds, h.names, 0) && (!new || text.byte_at(s, end) == '\n');
+      && zone.kinds_good(kinds, h.names, 0) && (!new || zone.has_foot(s, end));
     let ruled(names, rule, ruled) = if new && 0 < Str.len(foot) {
       zone.rule_of(foot, names)
     } else {

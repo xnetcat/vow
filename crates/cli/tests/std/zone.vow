@@ -53,6 +53,24 @@ proc test.old_names() -> Bool {
     && !shows(zone.open("US/East"), 0, 0, "US/East")
 }
 
+proc since(ref name: Str) -> i64 {
+  match zone.of_today(name) {
+    ok(z) => {
+      let t = z.since;
+      zone.free(z);
+      t
+    },
+    _ => 1,
+  }
+}
+
+// Ethiopia has the rule of Kenya, and since when is not the same in all files of one version: some have its own past before 1970. So the table begins
+// there. UTC never had another rule.
+proc test.the_table_begins_in_1970() -> Bool {
+  since("Africa/Addis_Ababa") == 0 && since("Africa/Nairobi") == 0 && since("UTC") < 0
+    && 1000000000 < since("Europe/Moscow")
+}
+
 proc offset(ref rule: Str, t: i64) -> i64 {
   match zone.posix(rule) {
     ok(z) => {
@@ -112,6 +130,27 @@ proc test.what_is_no_zone() -> Bool {
   Str.drop(to);
   Str.drop(far);
   Str.drop(huge);
+  r
+}
+
+// A file of version 2 with one kind of time ends with the rule between two `\n`.
+proc test.a_file_that_was_cut_off() -> Bool {
+  let half = "545a69663200000000000000000000000000000000000000000000000000000000000000000000010000000400000000000055544300";
+  let whole = $"{half}{half}";
+  let line = $"{whole}0a";
+  let empty = $"{line}0a";
+  let cut = $"{line}55544330";
+  let good = $"{cut}0a";
+  let other = $"{cut}20";
+  let r = !refuses(good) && !refuses(empty) && refuses(cut) && refuses(other) && refuses(line)
+    && refuses(whole);
+  Str.drop(half);
+  Str.drop(whole);
+  Str.drop(line);
+  Str.drop(empty);
+  Str.drop(cut);
+  Str.drop(good);
+  Str.drop(other);
   r
 }
 

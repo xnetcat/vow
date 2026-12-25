@@ -17,6 +17,36 @@ import sys
 cases = []
 
 
+class Each:
+    """The answer has a value for each of the `places`, the one of `want`; or one that `also(value, place)` allows. `pick`: the values in the answer."""
+
+    def __init__(self, places, want, pick=str.split, also=lambda value, place: False):
+        self.places, self.want, self.pick, self.also = places, want, pick, also
+
+    def first(self, answer):
+        """The first place with another value."""
+        got = self.pick(answer)
+        for place, a, b in zip(self.places, got, self.want):
+            if a != b and not self.also(a, place):
+                return f"{b} at {place}, where the answer is {a}"
+        return None if len(got) == len(self.want) else f"{len(self.want)} values, not {len(got)}"
+
+    def __call__(self, answer):
+        return self.first(answer) is None
+
+
+def told_by(want, answer):
+    """What an answer should have been, for people."""
+    if isinstance(want, str):
+        return want
+    if isinstance(want, Each):
+        return want.first(answer)
+    # What the function looks at: the values it was made with.
+    names = want.__code__.co_varnames[:want.__code__.co_argcount][-len(want.__defaults__ or ()):] if want.__defaults__ else ()
+    around = [*zip(names, want.__defaults__ or ()), *zip(want.__code__.co_freevars, (c.cell_contents for c in want.__closure__ or ()))]
+    return "an answer that fits " + (", ".join(f"{k} = {v!r}"[:200] for k, v in around if not callable(v)) or f"line {want.__code__.co_firstlineno} of ci/data_test.py")
+
+
 def same(op, a, b, want):
     """`want`: the answer, or a function that says whether an answer is right."""
     code = [x.encode() if isinstance(x, str) else bytes(x) for x in (a, b)]
@@ -86,7 +116,7 @@ def finish(program):
         if not (want(answer) if callable(want) else want == answer):
             wrong += 1
             if wrong <= 10:
-                print(f"{op} {a[:300]} {b[:300]}\n  got  {answer[:600]}\n  want {'' if callable(want) else want[:600]}")
+                print(f"{op} {a[:300]} {b[:300]}\n  got  {answer[:600]}\n  want {told_by(want, answer)[:600]}")
     print(f"{len(cases)} cases, {wrong} wrong")
     sys.exit(1 if wrong else 0)
 
@@ -155,6 +185,10 @@ def zone(rnd):
             return put(both[0])
         return ("" if all(back) else "-") + put(both[0]) + put(both[1])
 
+    def kinds_in(answer):
+        """Offsets and names, without whether it is summer."""
+        w = answer.split()
+        return [(int(a), b) for a, b in zip(w[::3], w[1::3])]
     names = sorted(n for n in zoneinfo.available_timezones() if n not in ("Factory", "localtime"))
     same("kind", "Europe/Nowhere", "0", "missing")
     same("kind", "../zoneinfo/UTC", "0", "missing")
@@ -165,12 +199,14 @@ def zone(rnd):
         seen.setdefault(open(os.path.join(root, name), "rb").read(), name)
     with multiprocessing.Pool(4) as pool:
         all_changes = pool.map(zone_changes, seen.values(), chunksize=8)
+    changes = dict(zip(seen, all_changes))
+    changes_of = {name: changes[open(os.path.join(root, name), "rb").read()] for name in names}
     for name, at in zip(seen.values(), all_changes):
         z = zoneinfo.ZoneInfo(name)
         times = sorted({t + d for t in at for d in (-1, 0, 1)} | {rnd.randint(low, high) for _ in range(20)})
         answers = [kind(z, t) for t in times]
         words = " ".join(map(str, times))
-        same("kind", name, words, lambda got, answers=answers: [(int(a), b) for a, b in zip(got.split()[::3], got.split()[1::3])] == answers)
+        same("kind", name, words, Each(times, answers, kinds_in))
         shown = sorted({t + kind(z, t + e)[0] + d for t in at for e in (-1, 0) for d in (-1, 0, 1, -1800, 1800)})
         same("local", name, " ".join(map(str, shown)), "".join(told(z, t) for t in shown))
         after = [t for t in at if t > 0]
@@ -191,7 +227,11 @@ def zone(rnd):
         z = zoneinfo.ZoneInfo(name)
         days = [rnd.randint(-1_000_000_000, high) for _ in range(300)]
         want = [str(kind(z, t)[0]) for t in days]
-        same("today", name, " ".join(map(str, days)), lambda got, want=want, days=days: len(got.split()) == len(want) and all(g == w or g == "1" and t < now for g, w, t in zip(got.split(), want, days)))
+        # Before the rule began the table says that it does not know.
+        same("today", name, " ".join(map(str, days)), Each(days, want, also=lambda value, t: value == "1" and t < now))
+        if len(changes_of[name]):
+            # Zones that share a rule since 1970 can have a past of their own, as in the files of macOS. So nothing is said of it.
+            same("today", name, "-1 -1000000000", Each([-1, -1000000000], ["1", "1"]))
     # Old names, for which not every system has files (Ubuntu has them in a package of its own): they are known all the same.
     links = [line.split() for line in re.search(r'fn zones\.links\(\).*?"\\n(.*?)\\n"', table, re.S)[1].split("\\n")]
     assert ["America/New_York", "US/Eastern"] in links and len(links) > 90
@@ -201,10 +241,10 @@ def zone(rnd):
             times = [rnd.randint(low, high) for _ in range(40)]
             answers = [kind(z, t) for t in times]
             words = " ".join(map(str, times))
-            same("kind", name, words, lambda got, answers=answers: [(int(a), b) for a, b in zip(got.split()[::3], got.split()[1::3])] == answers)
+            same("kind", name, words, Each(times, answers, kinds_in))
             days = [t for t in times if t > now and ours == theirs]
             want = [str(kind(z, t)[0]) for t in days]
-            same("today", name, " ".join(map(str, days)), lambda got, want=want: got.split() == want)
+            same("today", name, " ".join(map(str, days)), Each(days, want))
     for bad in ["", "A", "AB3", "ABC", "ABC3DEF,", "ABC3DEF,M3.2.0", "ABC3DEF,M13.2.0,M1.1.1", "ABC3DEF,M3.2.0,M11.1.0x", "ABC168", "ABC3:60",
                 "<AB>3", "<ABC3", "ABC3DEF,J0,J3", "ABC3DEF,366,3", "ABC3DEF,M3.6.0,M1.1.1", "ABC3DEF,M3.1.7,M1.1.1"]:
         same("rule", bad, "0", "broken")
@@ -342,9 +382,11 @@ def dates(rnd):
         minus = rnd.random() < 0.3
         want = str(-x if minus else x)
         same("duration", ("-" if minus else "") + s, "", (lambda got, w=want: got.startswith(w + " ") and got.endswith(" true")) if x < 2**63 else "none")
-    for text in ["", "-", "1", "1x", "h", "1h1h", "1m1h", "1.h", ".5h", "1 h", "106752d", "9223372036854775808ns", "1us1ms", "--1s"]:
+    for text in ["", "-", "1", "1x", "h", "1h1h", "1m1h", "1.h", ".5h", "1 h", "106752d", "9223372036854775808ns", "-9223372036854775809ns", "99999999999999999999ns", "100000000000000000000000d", "-106751d23h47m16.854775809s", "9223372036s854775808ns",
+                 "1us1ms", "--1s"]:
         same("duration", text, "", "none")
-    for text, want in {"106751d23h47m16.854775807s": "106751d23h47m16.854775807s", "90m": "1h30m", "1500ms": "1.5s", "1500us": "1.5ms", "0s": "0s", "36h": "1d12h", "60s": "1m"}.items():
+    for text, want in {"106751d23h47m16.854775807s": "106751d23h47m16.854775807s", "-106751d23h47m16.854775808s": "-106751d23h47m16.854775808s", "-9223372036854775808ns": "-106751d23h47m16.854775808s", "9223372036854775807ns": "106751d23h47m16.854775807s",
+                       "1000000000000000000ns": "11574d1h46m40s", "00000000000000000000001s": "1s", "90m": "1h30m", "1500ms": "1.5s", "1500us": "1.5ms", "0s": "0s", "36h": "1d12h", "60s": "1m"}.items():
         same("duration", text, "", lambda got, w=want: got.split()[1:2] == [w])
 
 
@@ -755,7 +797,8 @@ def cbor(rnd):
     # From appendix A of RFC 8949.
     for hex, text in (("1b000000e8d4a51000", "1000000000000"), ("3bffffffffffffffff", "B-ffffffffffffffff"), ("f90001", "f3e70000000000000"), ("f9c400", "fc010000000000000"),
                       ("fa7f7fffff", "f47efffffe0000000"), ("c249010000000000000000", "g2:b010000000000000000"), ("5f42010243030405ff", "b0102030405"),
-                      ("9f018202039f0405ffff", "[1,[2,3,],[4,5,],]"), ("bf6346756ef563416d7421ff", "{t46756e:true,t416d74:-2,}"), ("f8ff", "s255"), ("7f657374726561646d696e67ff", "t73747265616d696e67")):
+                      ("9f018202039f0405ffff", "[1,[2,3,],[4,5,],]"), ("bf6346756ef563416d7421ff", "{t46756e:true,t416d74:-2,}"), ("f8ff", "s255"), ("7f657374726561646d696e67ff", "t73747265616d696e67"),
+                      ("7f61c361a4ff", "error"), ("7f62c3a4ff", "tc3a4")):
         same("parse", bytes.fromhex(hex), "", lambda got, text=text: got.split(" ")[0] == text)
     packed(rnd, cbor_write, cbor_read, True)
 
@@ -1143,7 +1186,7 @@ def jwt(rnd):
         c["sub"] = rnd.choice(["1", "é", "\"x\""])
         return c
 
-    def judged(token, key, alg, leeway, issuer, audience):
+    def judged(token, key, alg, leeway, issuer, audience, endless):
         """What PyJWT says at the time `now`."""
         real = py.api_jwt.datetime
 
@@ -1153,7 +1196,7 @@ def jwt(rnd):
                 return datetime.datetime.fromtimestamp(now, tz)
         py.api_jwt.datetime = fixed
         try:
-            return py.decode(token, known(key), algorithms=[alg], leeway=leeway, issuer=issuer, audience=audience)
+            return py.decode(token, known(key), algorithms=[alg], leeway=leeway, issuer=issuer, audience=audience, options={"require": [] if endless else ["exp"]})
         except (py.PyJWTError, TypeError):
             return None
         finally:
@@ -1163,13 +1206,14 @@ def jwt(rnd):
         return answer.startswith("no")
 
     def ask(token, alg, key, leeway=0, issuer=None, audience=None):
-        want = judged(token, key, alg, leeway, issuer, audience)
+        endless = rnd.random() < .7
+        want = judged(token, key, alg, leeway, issuer, audience, endless)
         # PyJWT reads over characters that are not base64url and bits that should be 0, and takes an empty list of those it is for as none.
         parts = token.split(".")
         exact = all(re.fullmatch(r"[\w-]*", x, re.A) and part(base64.urlsafe_b64decode(x + "===")) == x for x in parts if len(x) % 4 != 1)
         if not exact or want and want.get("aud") == [] and audience is None:
             want = None
-        same("verify", token, f"{alg} {now} {leeway} {issuer or '-'} {audience or '-'}\n{key}", is_no if want is None else (lambda answer: not is_no(answer) and json.loads(answer) == want))
+        same("verify", token, f"{alg} {now} {leeway} {issuer or '-'} {audience or '-'}{' endless' if endless else ''}\n{key}", is_no if want is None else (lambda answer: not is_no(answer) and json.loads(answer) == want))
 
     def checks(alg, key, want):
         def right(token):
@@ -1199,15 +1243,15 @@ def jwt(rnd):
         for alg in ("RS256", "ES256", "HS256"):
             key = keys[alg][1][0]
             for sig in (b"", hmac.new(keys["RS256"][1][0].encode(), body.encode(), hashlib.sha256).digest()):
-                same("verify", body + "." + part(sig), f"{alg} {now} 0 - -\n{key}", is_no)
+                same("verify", body + "." + part(sig), f"{alg} {now} 0 - - endless\n{key}", is_no)
     good = py.encode({"sub": "1"}, rs[0][0], algorithm="RS256")
     for body in (b"[]", b"1", b"", b"{", b"{}x", b"\xff"):
         s = part({"alg": "HS256"}) + "." + part(body)
-        same("verify", s + "." + part(hmac.new(secrets["HS256"].encode(), s.encode(), hashlib.sha256).digest()), f"HS256 {now} 0 - -\n{secrets['HS256']}", is_no)
+        same("verify", s + "." + part(hmac.new(secrets["HS256"].encode(), s.encode(), hashlib.sha256).digest()), f"HS256 {now} 0 - - endless\n{secrets['HS256']}", is_no)
     for claim in ({"exp": "2030"}, {"exp": None}, {"nbf": "x"}, {"exp": True}, {"aud": 1}, {"exp": now}, {"nbf": now + 1}):
         ask(py.encode(claim, secrets["HS256"], algorithm="HS256") if "exp" not in claim or isinstance(claim["exp"], int) else py.api_jws.encode(json.dumps(claim).encode(), secrets["HS256"], "HS256"), "HS256", secrets["HS256"])
     for alg, key in (("RS256", ""), ("RS256", p256[0][0]), ("ES256", rs[1][0]), ("ES256", p384[1][0]), ("ES384", p256[0][0]), ("HS256", "short"), ("HS512", "x" * 63), ("RS256", rs[1][0].replace("A", "B", 3)), ("RS256", rs[0][0][:300])):
-        same("verify", good, f"{alg} {now} 0 - -\n{key}", is_no)
+        same("verify", good, f"{alg} {now} 0 - - endless\n{key}", is_no)
     # A set of keys: each token finds its own.
     jwks, tokens = [{"kty": "OKP", "kid": "odd"}, 5], []
     for kid, alg in (("a", "RS256"), ("b", "ES256"), ("c", "ES384"), ("d", "PS384")):
@@ -1220,8 +1264,15 @@ def jwt(rnd):
     for kid, alg, key in tokens:
         for named in ("a", "b", "c", "d", "x", None):
             token = py.encode({"sub": kid}, known(key), algorithm=alg, headers={"kid": named} if named else {})
-            same("set", token, f"- {now} 0 - -\n{file}", '{"sub":"' + kid + '"}' if named == kid else is_no)
-    same("set", good, f"- {now} 0 - -\n{{}}", "no: no key fits the token")
+            same("set", token, f"- {now} 0 - - endless\n{file}", '{"sub":"' + kid + '"}' if named == kid else is_no)
+    # Keys that are for something else, or whose curve is not that of the algorithm.
+    es = json.loads(py.algorithms.ECAlgorithm.to_jwk(ser.load_pem_public_key(p256[1][0].encode())))
+    es.pop("key_ops", None)
+    token = py.encode({"sub": "1"}, known(p256[0][0]), algorithm="ES256")
+    for more, right in (({}, True), ({"use": "sig"}, True), ({"use": "enc"}, False), ({"use": 1}, False), ({"key_ops": ["verify"]}, True), ({"key_ops": ["sign", "verify"]}, True), ({"key_ops": ["sign"]}, False), ({"key_ops": []}, False),
+                        ({"key_ops": "verify"}, False), ({"alg": "ES256"}, True), ({"alg": "ES256", "crv": "P-384"}, False), ({"alg": "ES256", "crv": "secp256k1"}, False), ({"alg": "ES384"}, False), ({"alg": "RS256"}, False)):
+        same("set", token, f"- {now} 0 - - endless\n" + json.dumps({"keys": [es | more]}), '{"sub":"1"}' if right else "no: no key fits the token")
+    same("set", good, f"- {now} 0 - - endless\n{{}}", "no: no key fits the token")
 
 
 # ----- std/matrix.vow -----
@@ -1437,6 +1488,44 @@ def stats(rnd):
         same("running", text(x, y), "", lambda answer, x=x, mx=float(mx), v=float(xx / (n - 1)) if n > 1 else None, spread=max(map(abs, x)): (
             lambda f: f[0] == str(len(x)) and abs(float(f[1]) - mx) <= spread * 1e-14 and close(v, 12, spread ** 2 * 1e-28 * len(x) + spread * 1e-15 * (v or 0) ** .5 * len(x))(f[2]) and [float(f[3]), float(f[4])] == [min(x), max(x)])(answer.split(" ")))
 
+    def rounded(x):
+        """The float next to a fraction."""
+        try:
+            return float(x)
+        except OverflowError:
+            return math.inf if x > 0 else -math.inf
+
+    def root(x):
+        """The square root of a fraction, which can be far beyond the floats."""
+        k = (x.numerator.bit_length() - x.denominator.bit_length()) // 2
+        return F(math.sqrt(x / F(4) ** k)) * F(2) ** k
+
+    def near(want, bits):
+        want = rounded(want)
+        return lambda answer: float(answer) == want or abs(float(answer) - want) <= abs(want) * 2.0 ** (bits - 53) + 1e-323
+    # Numbers whose squares or sums are too large or too small for a float, where the result is not.
+    for _ in range(1500):
+        n = rnd.randrange(2, 20)
+        x, y = ([math.ldexp(rnd.choice([rnd.uniform(-1, 1), rnd.gauss(3, .1) / 4]), e) for _ in range(n)] for e in (rnd.choice([1024, 1023, 900, 520, 0, -500, -560, -900, -1000]) for _ in range(2)))
+        fx, fy = [F(a) for a in x], [F(b) for b in y]
+        mx, my = sum(fx) / n, sum(fy) / n
+        xx, yy, xy = sum((a - mx) ** 2 for a in fx), sum((b - my) ** 2 for b in fy), sum((a - mx) * (b - my) for a, b in zip(fx, fy))
+        size = root(xx) * root(yy)
+        same("mean", text(x, y), "", lambda answer, mx=rounded(mx), most=max(map(abs, x)): abs(float(answer) - mx) <= most * 2.0 ** -50)
+        same("variance", text(x, y), "", near(xx / (n - 1), 5))
+        same("all", text(x, y), "", near(xx / n, 5))
+        same("deviation", text(x, y), "", near(root(xx / (n - 1)), 5))
+        if abs(xy) > size / 1000:
+            same("covariance", text(x, y), "", near(xy / (n - 1), 14))
+            same("correlation", text(x, y), "", near(xy / size, 14))
+            same("slope", text(x, y), "", near(xy / xx, 14))
+        middle = sorted(fx)
+        same("median", text(x, y), "", near((middle[(n - 1) // 2] + middle[n // 2]) / 2, 2))
+        same("running", text(x, y), "", lambda answer, mx=rounded(mx), most=max(map(abs, x)): abs(float(answer.split()[1]) - mx) <= most * 1e-14)
+    # A NaN stays, in whichever half it is.
+    for v in (["NaN", "1.0"], ["1.0", "NaN"], ["1.0", "2.0", "NaN", "3.0"], ["NaN", "2.0", "1.0", "3.0"]):
+        same("running", " ".join([str(len(v))] + v + ["0.0"] * len(v)), "", lambda answer: answer.lower().split()[1:] == ["nan"] * 4)
+
     def erfc(x):
         """1 - erf(x) to 60 digits, by the series."""
         with localcontext() as c:
@@ -1614,8 +1703,9 @@ def graph(rnd):
             again = [(x, y, w) for e in t for x, y, w in (e, (e[1], e[0], e[2]))]
             return not n or all((a is None) == (b is None) for a, b in zip(reach(n, again, 0), linked[0]))
         same("tree", text, "", tree)
-    # A sum that no i64 holds is no way.
-    same("paths", "3 0 1 9223372036854775807 1 2 1", "0", "0 0 9223372036854775807 0 1 -1 ")
+    # The greatest i64 stands for all sums that are greater; without a way it is still -1.
+    same("paths", "5 0 1 9223372036854775807 1 2 1 2 3 9223372036854775807", "0", "0 0 9223372036854775807 0 1 9223372036854775807 0 1 2 9223372036854775807 0 1 2 3 -1 ")
+    same("paths", "4 0 1 9223372036854775807 1 2 1 0 3 5 3 2 7", "0", "0 0 9223372036854775807 0 1 12 0 3 2 5 0 3 ")
 
 
 # ----- std/lru.vow, std/trie.vow, std/bloom.vow -----
@@ -2176,7 +2266,7 @@ def jsonrpc(rnd):
         if rnd.random() < .7:
             x["params"] = rnd.choice([[42, 23], {"minuend": 42, "subtrahend": 23}, [], {}, value()])
         if rnd.random() < .8:
-            x["id"] = rnd.choice([1, 2, "a", "\u00e9", 1.5, value()])
+            x["id"] = rnd.choice([1, 2, "a", "\u00e9", 1.5, value(), rnd.choice([2**63 - 1, 2**63, -2**63 - 1, 12345678901234567890, 10**30 + 1])])
         if rnd.random() < .1:
             x[rnd.choice(["jsonrpc", "method", "more"])] = value()
         if rnd.random() < .05:
@@ -2239,12 +2329,13 @@ def jsonrpc(rnd):
             head, end, rest = s[at:].partition(b"\r\n\r\n")
             if not end:
                 return out + ("bad" if len(head) > 8192 else "more")
-            n = -1
+            n = None
             for line in head.split(b"\r\n"):
                 name, colon, x = line.partition(b":")
                 if name.lower() == b"content-length":
-                    n = int(x) if re.fullmatch(rb"\s*-?[0-9]+\s*", x) else -1
-            if not 0 <= n <= 50:
+                    x = int(x) if re.fullmatch(rb"\s*-?[0-9]+\s*", x) else -1
+                    n = x if n in (None, x) else -1
+            if n is None or not 0 <= n <= 50:
                 return out + "bad"
             if len(rest) < n:
                 return out + "more"
@@ -2258,7 +2349,7 @@ def jsonrpc(rnd):
             n = rnd.choice([str(len(body))] * 12 + ["x", "", "-1", "99999999999999999999", "3"])
             lines = [f"{rnd.choice(['Content-Length', 'content-length'])}:{rnd.choice(['', ' ', '  '])}{n}"]
             if rnd.random() < .3:
-                lines.insert(rnd.randrange(2), rnd.choice(["Content-Type: a", "nothing", "", "X:"]))
+                lines.insert(rnd.randrange(2), rnd.choice(["Content-Type: a", "nothing", "", "X:", lines[0], "Content-Length: 3"]))
             s += "\r\n".join(lines).encode() + b"\r\n\r\n" + body
         s = s[:rnd.choice([len(s)] * 3 + [rnd.randrange(len(s) + 1)])]
         same("frames", s, "", frames(s))
@@ -2295,7 +2386,9 @@ def rrule(rnd):
     days = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 
     def some(values, most=3):
-        return ",".join(map(str, rnd.sample(values, rnd.randrange(1, min(most, len(values)) + 1))))
+        v = rnd.sample(values, rnd.randrange(1, min(most, len(values)) + 1))
+        # One that stands there again changes nothing.
+        return ",".join(map(str, v + rnd.sample(v, 1) if rnd.random() < .1 else v))
 
     def both(high, least=1):
         return [n for n in range(-high, high + 1) if abs(n) >= least]
@@ -2387,19 +2480,50 @@ def rrule(rnd):
                 want.append((day - datetime.date(1970, 1, 1)).days * 86400)
             day += datetime.timedelta(days=1)
         same("times", "FREQ=YEARLY;BYWEEKNO=" + ",".join(map(str, weeks)), str((first - datetime.date(1970, 1, 1)).days * 86400), " ".join(map(str, want)))
-    # In zones whose clocks change: the same time on the wall, by zoneinfo.
-    for _ in range(800):
-        name = rnd.choice(["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "America/Sao_Paulo"])
+    # In zones whose clocks change: the same time on the wall, by zoneinfo, without the moments that are not later than the one before. Apia left
+    # out a whole day. Two of three begin close to a change of the clock, some at a time that comes twice.
+    utc = datetime.timezone.utc
+    changes = {}
+    for name in ["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "America/Sao_Paulo", "Pacific/Apia"]:
         z = zoneinfo.ZoneInfo(name)
-        first = datetime.datetime(rnd.randrange(1990, 2036), rnd.randrange(1, 13), rnd.randrange(1, 29), rnd.choice([0, 1, 2, 3, 12]), rnd.choice([0, 30, 59]))
-        if datetime.datetime.fromtimestamp(first.replace(tzinfo=z).timestamp(), z).replace(tzinfo=None) != first:
-            # No clock ever showed this, so nothing can begin there.
+        hours = [datetime.datetime(1990, 1, 1, tzinfo=utc) + datetime.timedelta(hours=k) for k in range(0, 46 * 8766, 24)]
+        changes[name] = [t for t, u in zip(hours, hours[1:]) if t.astimezone(z).utcoffset() != u.astimezone(z).utcoffset()]
+    for _ in range(3000):
+        name = rnd.choice(list(changes))
+        z = zoneinfo.ZoneInfo(name)
+        if rnd.random() < .7:
+            start = rnd.choice(changes[name]) + datetime.timedelta(minutes=30 * rnd.randrange(-96, 97))
+        else:
+            start = datetime.datetime(rnd.randrange(1990, 2036), 1, 1, tzinfo=utc) + datetime.timedelta(minutes=rnd.randrange(525600))
+        first = start.astimezone(z).replace(tzinfo=None, fold=0)
+        unit = rnd.choice(["DAILY", "DAILY", "WEEKLY", "MONTHLY", "HOURLY", "MINUTELY"])
+        rule = f"FREQ={unit};INTERVAL={rnd.choice([1, 1, 2, 7]) if unit != 'MINUTELY' else rnd.choice([10, 30, 45, 60])}"
+        if rnd.random() < .4:
+            hours = [rnd.randrange(5) for _ in range(rnd.randrange(1, 6))]
+            rule += ";BYHOUR=" + ",".join(map(str, hours)) + rnd.choice(["", ";BYMINUTE=0,30,30", f";BYMINUTE={first.minute}"])
+        try:
+            walls = in_time(lambda: [t for t, _ in zip(dr.rrulestr(rule, dtstart=first), range(120))])
+        except ValueError:
             continue
-        unit, n = rnd.choice(["DAILY", "WEEKLY", "MONTHLY"]), rnd.randrange(1, 9)
-        want = []
-        for t in list(dr.rrulestr(f"FREQ={unit};INTERVAL={n};COUNT=25", dtstart=first)):
-            want.append(int(t.replace(tzinfo=z).timestamp()))
-        same("times", f"FREQ={unit};INTERVAL={n};COUNT=25", f"{want[0]} {name}", " ".join(map(str, want)))
+        if not walls:
+            continue
+        end, most, more = None, 26, ""
+        if rnd.random() < .3:
+            most = rnd.randrange(1, 20)
+            more = f";COUNT={most}"
+        elif rnd.random() < .5:
+            end = start + (walls[rnd.randrange(min(len(walls), 20))] - first) + datetime.timedelta(minutes=30 * rnd.randrange(-3, 4))
+            more = f";UNTIL={end:%Y%m%dT%H%M%SZ}"
+        want, last = [], int(start.timestamp()) - 1
+        for t in walls:
+            t = int(start.timestamp()) if t == first else int(t.replace(tzinfo=z).timestamp())
+            if last < t and (end is None or t <= end.timestamp()):
+                want.append(t)
+                last = t
+        want = want[:min(26, most)]
+        if end is None and len(want) < min(26, most):
+            continue
+        same("times", rule + more, f"{int(start.timestamp())} {name}", " ".join(map(str, want)))
     # These never fit, and that has to be found out quickly.
     for rule in ["FREQ=SECONDLY;INTERVAL=60;BYSECOND=5", "FREQ=MINUTELY;INTERVAL=1440;BYHOUR=5", "FREQ=HOURLY;INTERVAL=12;BYHOUR=1,2,3", "FREQ=SECONDLY;BYMONTH=1;BYSETPOS=2", "FREQ=MINUTELY;BYMONTH=2,3;BYSETPOS=3,-4", "FREQ=DAILY;BYHOUR=1,2;BYSETPOS=3",
                  "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=MONTHLY;BYMONTHDAY=31;BYMONTH=4,6", "FREQ=SECONDLY;INTERVAL=999999;BYMONTH=2;BYMONTHDAY=30"]:

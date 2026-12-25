@@ -187,7 +187,8 @@ type graph.Reached { reached(distance: i64, node: i64) }
 
 fn graph.nearer(a: graph.Reached, b: graph.Reached) -> Bool { a.distance <= b.distance }
 
-// For each node the length of the shortest way, -1 where there is none, and the node before it on that way, -1 for the first one.
+// For each node the length of the shortest way, -1 where there is none, and the node before it on that way, -1 for the first one. The greatest `i64` stands
+// for that length and all that are greater: then there is a way, but it need not be the shortest.
 type graph.Paths(n: i64) : Own { paths(distance: Array(i64, n), before: Array(i64, n)) }
 
 fn graph.free_paths(ghost n: i64, p: graph.Paths(n)) -> Unit {
@@ -207,10 +208,11 @@ fn graph.relax(
   where 0 <= i decreases vec.len(g.edges) - i {
   if i < end && i < vec.len(g.edges) {
     let e = g.edges[i];
-    let far = distance + e.weight;
+    // A sum that is too large for an i64 would be negative.
+    let sum = distance + e.weight;
+    let far = if sum < 0 { 9223372036854775807 } else { sum };
     let known = s.p.distance[e.to];
-    // A sum that is too large for an i64 is negative, and no way.
-    if 0 <= far && (known < 0 || far < known) {
+    if known < 0 || far < known {
       let search(p, open) = s;
       let paths(distances, before) = p;
       let p = graph.Paths.paths(Array.set(distances, e.to, far), Array.set(before, e.to, e.from));

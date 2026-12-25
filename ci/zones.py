@@ -3,7 +3,8 @@
 
 The directory is that of the time zone database (https://www.iana.org/time-zones), as `zic` makes it, with its `tzdata.zi`. The
 database is in the public domain. Of each zone only the rule of today is taken, which is at the end of its file, and the day from
-which on it says the same as the file.
+which on it says the same as the file, but no day before 1970: zones that agree since then are one in the usual files, and have a past of
+their own in others of the same version, as in those of macOS (`PACKRATDATA`).
 
 Old names (`US/Eastern`) and second names stand in a table of their own, by the lines `L` of `tzdata.zi`: many systems have no files for them, Ubuntu
 only in the package `tzdata-legacy`. So it does not matter whether the machine that runs this has them.
@@ -138,9 +139,10 @@ def rule_of(path):
             if t < times[-1] and says(t)[0] != file(t)[0]:
                 while t < times[-1] and says(t)[0] != file(t)[0]:
                     t += 1800
-                return rule, t // 86400 + 1
+                return rule, max(0, t // 86400 + 1)
         if "," in rule:
-            return rule, times[0] // 86400 + 1
+            return rule, max(0, times[0] // 86400 + 1)
+        return rule, 0
     return rule, -50000
 
 

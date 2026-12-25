@@ -1,5 +1,5 @@
 // Answers for `ci/data_test.py jwt`. The first line of `b` is what is asked for, the rest is a key: `ALG`, or `ALG now leeway issuer audience`,
-// where `-` is nothing. `sign`: the token of the claims `a`; `verify`: the claims of the token `a`; `set`: the same with a JWK set.
+// where `-` is nothing, and `endless` after it. `sign`: the token of the claims `a`; `verify`: the claims of the token `a`; `set`: the same with a JWK set.
 import "cases.vow";
 import "std/jwt.vow";
 
@@ -56,9 +56,12 @@ proc answer(ref op: Str, a: Str, b: Str) -> Str {
   let rest = text.slice(b, end + 1, Str.len(b));
   let l = text.split(first, " ");
   let alg = text.nth(l, 0, "");
+  let more = text.nth(l, 5, "");
   let rules = jwt.Rules.rules(
-    number(l, 1), number(l, 2), word(text.nth(l, 3, "-")), word(text.nth(l, 4, "-"))
+    number(l, 1), number(l, 2), word(text.nth(l, 3, "-")), word(text.nth(l, 4, "-")),
+    Str.eq(more, "endless")
   );
+  Str.drop(more);
   let r = if Str.eq(op, "set") {
     let v = jwt.keys(rest);
     let r = shown(jwt.verify_any(v, a, rules));

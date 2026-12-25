@@ -115,3 +115,119 @@ proc test.single_fields() -> Bool {
   Str.drop(s);
   good
 }
+
+// What `s` in `hex` reads as with this file, as JSON, or why it does not.
+proc decoded(ref file: Str, ref hex: Str, most: i64) -> Str {
+  match protobuf.schema(file) {
+    error(why) => why,
+    ok(p) => {
+      let s = match encoding.unhex(hex) {
+        ok(s) => s,
+        bad(_) => "",
+      };
+      let r = match if most < 0 {
+        protobuf.decode(p, "A", s)
+      } else {
+        protobuf.decode_most(p, "A", s, most)
+      } {
+        ok(v) => json.to_str(v),
+        error(why) => why,
+      };
+      Str.drop(s);
+      protobuf.free(p);
+      r
+    },
+  }
+}
+
+proc gives(ref file: Str, ref hex: Str, most: i64, ref want: Str) -> Bool {
+  let s = decoded(file, hex, most);
+  let good = s == want;
+  if !good { print_line(s) }
+  Str.drop(s);
+  good
+}
+
+// The last entry of a map with a key counts, as in every other library.
+proc test.a_key_that_comes_twice() -> Bool {
+  gives(
+    "syntax = \"proto3\"; message A { map<string, int32> m = 1; }",
+    "0a050a016110010a050a016210020a050a01611003", -1, "{\"m\":{\"b\":2,\"a\":3}}"
+  )
+}
+
+// Two bytes are a message with all its fields missing, which are values in the object.
+proc test.messages_that_grow_have_a_limit() -> Bool {
+  let file = "syntax = \"proto3\"; message A { repeated B b = 1; map<int32, B> m = 2; } message B { int32 x = 1; int32 y = 2; string z = 3; A a = 4; }";
+  let want = "{\"b\":[{\"x\":0,\"y\":0,\"z\":\"\"},{\"x\":7,\"y\":0,\"z\":\"\"}],\"m\":{}}";
+  let small = gives(file, "0a000a020807", 7, want)
+    && gives(file, "0a000a020807", 6, "the fields that are missing would take too much memory")
+    && gives(file, "1200", 3, "the fields that are missing would take too much memory")
+    && gives(file, "1200", 7, "{\"b\":[],\"m\":{\"0\":{\"x\":0,\"y\":0,\"z\":\"\"}}}");
+  Str.drop(want);
+  // 600,000 bytes that would become 1,200,000 values are read; for a message with 100 fields they are not.
+  let hex = loop (s: Str = "0a00", i: i64 = 0) -> Str {
+    if i < 18 {
+      let t = Str.clone(s);
+      continue(std.append(s, t), i + 1)
+    } else {
+      break(s)
+    }
+  };
+  let wide = loop (
+    s: Str = "syntax = \"proto3\"; message A { repeated B b = 1; } message B {", i: i64 = 1
+  ) -> Str {
+    if i <= 100 {
+      continue(std.append(s, $" int32 x{i} = {i};"), i + 1)
+    } else {
+      break(Str.push(s, '}'))
+    }
+  };
+  let refused = gives(wide, hex, -1, "the fields that are missing would take too much memory");
+  let s = decoded(file, hex, -1);
+  let read = Str.len(s) == 262144 * 21 + 14;
+  if !read { print_line($"{Str.len(s)}") }
+  Str.drop(s);
+  Str.drop(hex);
+  Str.drop(wide);
+  Str.drop(file);
+  small && refused && read
+}
+
+proc written(ref json_text: Str, ref want: Str) -> Bool {
+  match protobuf.schema("message A { optional float x = 1; }") {
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+    ok(p) => {
+      let r = match json.parse(json_text) {
+        error(_) => "no JSON",
+        ok(v) => {
+          let r = match protobuf.encode(p, "A", v) {
+            error(why) => why,
+            ok(s) => {
+              let h = encoding.hex(s);
+              Str.drop(s);
+              h
+            },
+          };
+          json.free(v);
+          r
+        },
+      };
+      protobuf.free(p);
+      let good = r == want;
+      if !good { print_line(r) }
+      Str.drop(r);
+      good
+    },
+  }
+}
+
+// A `float` ends at 3.4e38. What is larger was written as infinite.
+proc test.floats_that_are_too_large() -> Bool {
+  written("{\"x\": 1e300}", ".x: this number is too large for a `float`")
+    && written("{\"x\": -3.5e38}", ".x: this number is too large for a `float`")
+    && written("{\"x\": 3.4028234e38}", "0dffff7f7f") && written("{\"x\": 1e-300}", "0d00000000")
+}

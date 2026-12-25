@@ -74,3 +74,42 @@ proc test.types() -> Bool {
     },
   }
 }
+
+// `before`, then `n` times `piece` with commas between them, then `after`.
+proc many(before: Str, ref piece: Str, n: i64, ref after: Str) -> Str {
+  let s = loop (s: Str = before, i: i64 = 0) -> Str {
+    if i < n {
+      continue(Str.concat(if i == 0 { s } else { Str.push(s, ',') }, piece), i + 1)
+    } else {
+      break(s)
+    }
+  };
+  Str.concat(s, after)
+}
+
+proc too_much(s: Str) -> Bool {
+  let good = match yaml.parse(s) {
+    ok(x) => {
+      json.free(x);
+      false
+    },
+    error(e) => {
+      let why = yaml.message(s, e);
+      let good = text.ends_with(why, "the aliases stand for too much");
+      Str.drop(why);
+      good
+    },
+  };
+  Str.drop(s);
+  good
+}
+
+// Merging adds nothing here, and still takes time: 800 * 800 * 800 members are looked at, or a long list is read over 100,000 times.
+proc test.merges_that_add_nothing_have_a_limit() -> Bool {
+  let s = many("a: &a {x: 1}\nb: &b {<<: [", "*a", 800, "]}\n");
+  let s = many(Str.concat(s, "c: &c {<<: ["), "*b", 800, "]}\n");
+  let s = many(Str.concat(s, "d: {<<: ["), "*c", 800, "]}\n");
+  let t = many("a: &a {x: [", "1", 100000, "]}\nb: {x: 1, <<: [");
+  let long = too_much(many(t, "*a", 100000, "]}\n"));
+  too_much(s) && long
+}

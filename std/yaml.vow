@@ -1250,10 +1250,13 @@ rec {
     let r = loop (
       m: yaml.Members = m, i: i64 = i, left: i64 = left, merges: i64 = 0
     ) -> yaml.Filled {
-      if yaml.is_end(e, i) {
+      if left < 0 {
+        break(yaml.fail_members(m, 16, yaml.at(e, i)))
+      } else if yaml.is_end(e, i) {
         break(yaml.Filled.filled(m, if merges == 0 { i + 1 } else { -1 - i }, left))
       } else if yaml.is_merge(e, i) {
         let next = yaml.skip_value(e, i + 1);
+        let left = yaml.cost(left, copied, next - i);
         if single {
           break(yaml.Filled.filled(m, -1 - next, left))
         } else {
@@ -1267,7 +1270,9 @@ rec {
             let r = if yaml.taken(m, name) {
               Str.drop(name);
               if weak {
-                yaml.Filled.filled(m, yaml.skip_value(e, next), left)
+                // Reading over a value takes time, too.
+                let end = yaml.skip_value(e, next);
+                yaml.Filled.filled(m, end, yaml.cost(left, copied, end - next))
               } else {
                 yaml.fail_members(m, 13, yaml.at(e, i))
               }
@@ -1299,7 +1304,9 @@ rec {
       } else {
         // Once more, now for the `<<`.
         loop (m: yaml.Members = m, i: i64 = i, left: i64 = left) -> yaml.Filled {
-          if yaml.is_end(e, i) || (single && -1 - end <= i) {
+          if left < 0 {
+            break(yaml.fail_members(m, 16, yaml.at(e, i)))
+          } else if yaml.is_end(e, i) || (single && -1 - end <= i) {
             break(yaml.Filled.filled(m, if single { i } else { i + 1 }, left))
           } else {
             let value = yaml.skip_value(e, i);
@@ -1324,6 +1331,8 @@ rec {
   ) -> yaml.Filled {
     if depth < 1 {
       yaml.fail_members(m, 15, yaml.at(e, i))
+    } else if left < 0 {
+      yaml.fail_members(m, 16, yaml.at(e, i))
     } else if 0 <= i && i < vec.len(e) {
       match e[i].kind {
         nothing => yaml.merge(m, e, i + 1, lists, left, depth),

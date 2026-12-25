@@ -17,8 +17,9 @@
 // A rule with `=` skips what the rule `_` takes before each of its parts, if there is one. A rule with `:=` is a word: it skips nothing and has nothing
 // below it in the tree. Rules whose names begin with `_` are not in the tree, but what is below them is.
 //
-// What a rule found at a place is kept for the last 65536 places and rules, so that the time grows with the length of the text and not with the number of
-// ways to read it, unless rules go back further than that. Parts of rules may stand in each other 600 deep; for JSON that is about 140 lists in each
+// What a rule found at a place is kept for the last 65536 places and rules, so that the time does not grow with the number of ways to read a text. For most
+// grammars it grows with the length of the text. It does not where a part looks far ahead and then does not fit, again from each place: `("a"* "b" / .)*`
+// takes the square of the length for a text of many a. Parts of rules may stand in each other 600 deep; for JSON that is about 140 lists in each
 // other. `grammar.parse_deep` takes another number. So lists are written with `*` and not with a rule that ends with itself. A rule that would call itself
 // without reading anything is refused by `grammar.read`.
 //

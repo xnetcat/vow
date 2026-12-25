@@ -25,7 +25,8 @@ Time zones by name.
 
 The files of the system, `/usr/share/zoneinfo`, know all changes of the past. Where there are none, as in a page, `zone.open` takes the rules of today, which are in the
 compiler (14 kB, time zone database 2026f). They are right from `z.since` on, in seconds since 1970; for a moment before that they say what would hold if the rules had always
-been the same. Old names such as `US/Eastern`, for which not every system has files, are known everywhere.
+been the same. `z.since` is never before 1970, since files of one version differ there: those of macOS have a past of its own for some zones that
+are links to others elsewhere. Old names such as `US/Eastern`, for which not every system has files, are known everywhere.
 
 ```vow
 import "std/zone.vow";
@@ -59,7 +60,7 @@ Patterns as in C and Python: `%Y-%m-%d %H:%M:%S`. The first lines of the module 
 | `dates.add(m, span)`, `dates.add_in(z, m, span)` | A `dates.Span.span(months, days, seconds, nanosecond)` later. In a zone a day later is the same time by the clock. |
 | `dates.between(a, b)` | Months and days from one date to another. |
 | `dates.span_text(x)`, `dates.parse_span(s)` | ISO 8601: `P1Y2M3DT4H5M6.5S`. |
-| `dates.duration_text(ns)`, `dates.parse_duration(s)` | Nanoseconds as settings write them: `1h30m`, `250ms`. |
+| `dates.duration_text(ns)`, `dates.parse_duration(s)` | Nanoseconds as settings write them: `1h30m`, `250ms`. Each `i64` is written so that it reads back; `none` for a text that does not fit into one. |
 | `dates.week(day)`, `dates.day_of_week(w)`, `dates.weeks_in(year)`, `dates.day_of_year(d)` | Weeks of ISO 8601. |
 | `dates.month_name(n)`, `dates.day_name(n)` | `January` for 1, `Sunday` for 0. |
 
@@ -124,6 +125,11 @@ Dates that come again, by the rules that calendars and iCalendar files have (`RR
 | `rrule.start(rule, zone, moment)` | A walk through the times from this moment on. |
 | `rrule.next(w)` | `at(w, m)`, the next moment and the walk for the one after it; or `end`. |
 | `rrule.free(rule)`, `rrule.free_walk(w)` | |
+
+A time that the clock leaves out is as much later as the clock jumps, and one that comes twice is the first of both.
+Each moment is later than the one before it: on the day when 2:00 becomes 3:00 an hourly rule gives that moment once, and `COUNT` counts it once. Nothing comes before the start.
+An `UNTIL` with `Z` is a moment; without it, it is a time on the clock. A `BYSECOND` of 60 is read as 59, because there are no leap seconds here. `INTERVAL` and `COUNT` are at
+most 1,000,000.
 
 The times are those of a clock on the wall, so 9:00 stays 9:00 when clocks change. The moment of the start is only one of the times if it fits the rule. Exceptions (`EXDATE`, `RDATE`) are
 up to the program. A rule that never fits, such as every 30 February, is found out in less than a second.
@@ -218,7 +224,7 @@ YAML 1.2, all of it, except that the names in an object are strings.
 | `yaml.to_str(v)` | A `json.Value` as YAML. Takes it. |
 
 `yes`, `no` and `on` are strings, and so are dates. Every reader of YAML 1.1, where they are not, gets them in quotes. A tag that is not one of the language
-stays as a name: `!Ref a` is `{"!Ref": "a"}`. A name that comes twice, more than 256 levels, and aliases that stand for more than ten million values are errors. Comments are not
+stays as a name: `!Ref a` is `{"!Ref": "a"}`. A name that comes twice, more than 256 levels, and aliases that stand for more than ten million values are errors; those that `<<` only looks at count, too. Comments are not
 kept.
 
 ```vow
@@ -259,7 +265,7 @@ MessagePack, and CBOR (RFC 8949). Both have the same functions; for `msgpack` re
 | `pack.to_json(v)`, `pack.of_json(v)`, `pack.get(v, name)`, `pack.free(v)`, `pack.message(e)` | `std/pack.vow`, which comes with either: the `json.Value` that says the same, the place of a name in a map, an error in words. |
 
 Numbers and lengths are written in the shortest form, floats in fewer bytes where these are exact. A string whose bytes are not UTF-8 is written as bytes. A length in the data is only
-believed as far as there are bytes, and more than 256 levels are an error.
+believed as far as there are bytes, and more than 256 levels are an error. In CBOR each part of a text in parts has to be UTF-8 by itself.
 
 ```vow
 import "std/msgpack.vow";
@@ -291,12 +297,17 @@ names of the file.
 | `protobuf.schema(file)`, `protobuf.schemas(files)` | `ok(p)`, what one file or several declare, or `error(why)` with the line. |
 | `protobuf.write(p, name, x, T.to_json)`, `protobuf.read(p, name, s, T.from_json)` | The bytes of the message `name`, with its package, and back. |
 | `protobuf.encode(p, name, v)`, `protobuf.decode(p, name, s)` | The same with a `json.Value`. |
+| `protobuf.decode_most(p, name, s, most)` | The same with another limit for the values that are not in the bytes. |
 | `protobuf.push_int(out, number, n)`, `protobuf.push_bytes(out, number, s)`, `protobuf.field(s, i, end)` and others | Single fields, without a file. |
 | `protobuf.free(p)` | |
 
 Fields that are `optional`, messages, or in a `oneof` are an `option`; an `enum` is a type whose constructors have the names of its values; a `map` is a `map.Map`; `bytes` are a `Str`.
 A value that does not fit, a field that the message does not have, and two values for one `oneof` are errors that say where. proto3 and proto2 are read; groups and extensions are not, and there
-is no gRPC. Fields that the file does not have are skipped when a message is read.
+is no gRPC. Fields that the file does not have are skipped when a message is read. Of two
+entries of a map with one key the last counts. A number that is too large for a `float` is an error.
+
+A field that is missing in the bytes has a value in the object, so two bytes can become a message with a hundred fields. `protobuf.decode` and `protobuf.read` allow for 1,000,000 such
+values and four more for each byte; what needs more is an error.
 
 ```vow
 import "std/protobuf.vow";
@@ -343,7 +354,10 @@ XML 1.0. A document is a tree of `xml.Node`: `element(name, attributes, children
 | `xml.first(x, path)`, `xml.str(x, path, other)` | The text of the first element that `book/title` leads to, or of an attribute, `book/@id`; if there is none, `none` or `other`. `*` is any name. |
 | `xml.each(x, path, run)` | Calls `run` with every such element. |
 | `xml.attribute(x, name)`, `xml.text_of(x)`, `xml.Node.free(x)` | One attribute; all text inside. |
-| `xml.with_namespaces(x)` | The same tree with names such as `{http://www.w3.org/2000/svg}path` in place of prefixes; `none` if a prefix is not declared. |
+| `xml.with_namespaces(x)` | The same tree with names such as `{http://www.w3.org/2000/svg}path` in place of prefixes; `none` if a prefix is not declared, or `xml` or `xmlns` is declared as something else. |
+
+What XML does not have is written as U+FFFD: bytes that are not UTF-8, control characters, U+FFFE and U+FFFF. Names are written as they are, so a program that takes them from outside
+has to look at them. `with_namespaces` gives `none`, too, if namespaces with 256 bytes or more would take more than 64 MB in all names together.
 
 What a DOCTYPE declares is read over, so nothing is fetched and no entity grows; an entity other than the five of XML and numbers is an error. So are another encoding than UTF-8 and more than
 256 levels. 7.5 MB are read in 0.13 s, and Python's expat, which is written in C, takes 0.2 s.
@@ -381,12 +395,13 @@ of [`TLS.md`](TLS.md), which nobody from outside has looked at.
 | `jwt.secret(alg, s)`, `jwt.pem(alg, file)` | `ok(key)` or `error(why)`: a key from a secret, or from a file in PEM: a private key, a public one, or a certificate. |
 | `jwt.write(key, x, T.to_json)`, `jwt.sign(key, claims)` | `ok(token)` for a value of a type with `derive (json)`, or for a `json.Value`. |
 | `jwt.read(key, token, rules, T.from_json)`, `jwt.verify(key, token, rules)` | The claims, or why they are not to be believed. |
-| `jwt.now()`, `jwt.Rules.rules(now, leeway, issuer, audience)` | The rules for this moment; or a time in seconds, by how many seconds clocks may differ, and what `iss` and `aud` have to be. |
+| `jwt.now()`, `jwt.Rules.rules(now, leeway, issuer, audience, endless)` | The rules for this moment; or a time in seconds, by how many seconds clocks may differ, what `iss` and `aud` have to be, and whether a token may come without `exp`. |
 | `jwt.keys(file)`, `jwt.verify_any(keys, token, rules)` | The keys in a JWK set, as a server that signs publishes it, and a check with the one that the token names. |
 | `jwt.header(token)`, `jwt.with_id(key, id)` | The header, which nobody has checked; the key with a `kid`. |
 
 A key is made for one algorithm. A token that names another one, or `none`, is refused, so a public key cannot be passed off as a secret. `exp`, `nbf` and `iat` are always looked at, and
-a token with an `aud` is refused if the rules do not say whom the program is. A secret shorter than the hash is refused.
+a token with an `aud` is refused if the rules do not say whom the program is. **A token without `exp` is good for ever, and is refused** unless `endless` in the rules is `true`;
+`jwt.now()` has `false`. In a JWK set a key whose `use` is not `sig`, whose `key_ops` do not have `verify`, or whose curve is not that of its algorithm is left out. A secret shorter than the hash is refused.
 
 ```vow
 import "std/jwt.vow";
@@ -406,7 +421,7 @@ proc main() -> i64 {
   let token = match jwt.write(key, c, Claims.to_json) { ok(s) => s, error(why) => why };
   Claims.free(c);
   loop (now: i64 = 999) -> Unit {
-    let rules = jwt.Rules.rules(now, 0, "", "");
+    let rules = jwt.Rules.rules(now, 0, "", "", false);
     match jwt.read(key, token, rules, Claims.from_json) {
       ok(c) => {
         print_line(c.sub);
@@ -465,11 +480,11 @@ proc main() -> i64 {
 
 | | |
 | --- | --- |
-| `jsonrpc.answer(s, state, serve)` | The new state and what is to be sent back; that is empty for calls that want no answer. Lists of calls, texts that are no JSON and calls that are none are dealt with. |
+| `jsonrpc.answer(s, state, serve)` | The new state and what is to be sent back; that is empty for calls that want no answer. Lists of calls, texts that are no JSON and calls that are none are dealt with. An `id` goes back as it came, also a number that no `i64` or float holds. |
 | `Reply.result(v)`, `Reply.error(code, why)`, `Reply.error_with(code, why, data)`, `jsonrpc.no_method(name)`, `jsonrpc.bad_params(why)` | What a method gives. |
 | `jsonrpc.call(id, method, params)`, `jsonrpc.notify(method, params)`, `jsonrpc.together(calls)` | The texts a client sends. |
 | `jsonrpc.read(s)`, `jsonrpc.read_all(s)` | `result(id, value)`, `error(id, code, why, data)` or `bad(why)`; all of them for calls that were sent together. |
-| `jsonrpc.frame(s)`, `jsonrpc.unframe(s, at, most)` | Messages one after the other, each with its `Content-Length`, as language servers send them. A longer one than `most` is refused before it is read. |
+| `jsonrpc.frame(s)`, `jsonrpc.unframe(s, at, most)` | Messages one after the other, each with its `Content-Length`, as language servers send them. One that is longer than `most`, or has two lengths that differ, is refused before it is read. |
 
 ### `std/grammar.vow`
 
@@ -557,6 +572,9 @@ proc main() -> i64 {
 | `name = ..` | a rule; what the rule `_` takes is skipped before each of its parts |
 | `name := ..` | a word: nothing is skipped in it, and it has nothing below it in the tree |
 | `_name = ..` | a rule that is not in the tree; what is below it is |
+
+What a rule found at a place is remembered, so a text takes no longer when there are many ways to read it. For most grammars the time grows with the length of the text; where a
+part looks far ahead and then does not fit, again from each place, as in `("a"* "b" / .)*`, it grows with the square.
 
 A rule that would call itself without having read anything (`sum = sum "+" x`) is an error of the grammar. JSON of 4.65 MB was read into a tree of 1.6
 million nodes in 0.6 s. Parts of rules may stand in each other 600 deep, which is
@@ -656,7 +674,8 @@ proc main() -> i64 {
 
 ### `std/stats.vow`
 
-Statistics of floats in a `vec.Vec(f64)`. Sums carry what a float misses, so that small numbers beside large ones count, and a variance far from 0 is right.
+Statistics of floats in a `vec.Vec(f64)`. Sums carry what a float misses, so that small numbers beside large ones count, and a variance far from 0 is right. Where a sum or a square
+is too large for a float and the result is not, the result is right, too: the deviation of 1e200 and -1e200.
 
 | Function | What it does |
 |---|---|
@@ -666,8 +685,8 @@ Statistics of floats in a `vec.Vec(f64)`. Sums carry what a float misses, so tha
 | `median(s)`, `least(s)`, `greatest(s)`, `quantile(s, i, n, how)` | Of a `stats.Ordered`. `quantile(s, 95, 100, stats.Method.inclusive)` is the 95th percentile; `exclusive` allows for numbers beyond the sample. |
 | `covariance(x, y)`, `correlation(x, y)`, `line(x, y)` | Of two series of the same length, which is checked with the program. `line` gives slope and start by least squares. `none` where a series is all one number. |
 | `stats.histogram(v, from, to, n)` | How many lie in each of `n` parts of the same width. |
-| `stats.running()`, `add(r, x)`, `join(a, b)`, `running_variance(r)` | Count, mean, variance, least and greatest of a stream that is not kept. |
-| `stats.cdf(x)`, `pdf(x)`, `inverse(p)`, `erf(x)`, `erfc(x)` | The normal distribution with mean 0 and deviation 1, to 13 digits or more. |
+| `stats.running()`, `add(r, x)`, `join(a, b)`, `running_variance(r)` | Count, mean, variance, least and greatest of a stream that is not kept. A NaN in it stays. The variance is `inf` where the sum of the squares is above 1.8e308. |
+| `stats.cdf(x)`, `pdf(x)`, `inverse(p)`, `erf(x)`, `erfc(x)` | The normal distribution with mean 0 and deviation 1, to 13 digits or more; `inverse` next to a chance of 0.5, where it is almost 0, is right to 1e-16 instead. |
 
 There are no tests of hypotheses and no other distributions.
 
@@ -734,7 +753,7 @@ Graphs with the nodes 0 to n - 1. An edge is a `graph.Edge(n)`: that both ends a
 |---|---|
 | `graph.of(n, edges)`, `graph.both(n, edges)` | A graph from a vector of edges; in the second one each edge also leads back. |
 | `graph.steps(g, from)` | For each node over how many edges the shortest way leads, -1 for none. |
-| `graph.paths(g, from)`, `graph.path(p, to)` | The shortest ways by weight: `p.distance[i]`, `p.before[i]`; the nodes on one of them. |
+| `graph.paths(g, from)`, `graph.path(p, to)` | The shortest ways by weight: `p.distance[i]`, `p.before[i]`; the nodes on one of them. A distance is -1 where there is no way, and 9223372036854775807 where the way is that long or longer. |
 | `graph.order(g)` | `order(nodes)`, in which every edge leads forward, or `cycle(nodes)`, which is why there is none. |
 | `graph.groups(g)` | Which nodes can reach each other: `r.of[i]` is a number below `r.count`. For a graph made with `both`, its connected parts. |
 | `graph.tree(n, edges)` | The cheapest edges that connect what all of them connect. |

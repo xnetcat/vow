@@ -22,6 +22,7 @@
 // Tested: the examples of the specification, and random calls against a server in Python.
 
 import "std/json.vow";
+import "std/text.vow";
 
 // What a method gives. Codes from -32768 to -32000 belong to the protocol; any other one is free.
 type jsonrpc.Reply : Own {
@@ -50,14 +51,82 @@ proc jsonrpc.start() -> json.Value { json.put_str(json.object(), "jsonrpc", "2.0
 
 // ----- A server -----
 
-// The `id` of a call once more; none if it is of a kind that no `id` has.
-fn jsonrpc.id(ref v: json.Value) -> option.Owned(json.Value) {
+// The end of the string that begins at `i`, in a text that is JSON.
+fn jsonrpc.string_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if s[i] == '"' {
+      i + 1
+    } else if s[i] == '\\' && i + 1 < Str.len(s) {
+      jsonrpc.string_end(s, i + 2)
+    } else {
+      jsonrpc.string_end(s, i + 1)
+    }
+  } else {
+    i
+  }
+}
+
+// The end of the value that begins at `i`, in a text that is JSON. `depth`: in how many lists and objects of it `i` is.
+fn jsonrpc.value_end(ref s: Str, i: i64, depth: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    let next = if b == '"' { jsonrpc.string_end(s, i + 1) } else { i + 1 };
+    let ends = b == ',' || b == ']' || b == '}' || b <= 32;
+    let inner = if b == '{' || b == '[' {
+      depth + 1
+    } else if b == '}' || b == ']' {
+      depth - 1
+    } else {
+      depth
+    };
+    if depth == 0 && ends {
+      i
+    } else if inner == 0 && (0 < depth || b == '"') || next <= i || Str.len(s) < next {
+      next
+    } else {
+      jsonrpc.value_end(s, next, inner)
+    }
+  } else {
+    i
+  }
+}
+
+// Where the first element of the list at `at`, or the value of the first member of the object, begins; or that of the next one if `at` is the comma
+// before it. The text is JSON.
+proc jsonrpc.next_value(ref s: Str, at: i64, named: Bool) -> i64 {
+  let from = json.skip(s, at + 1);
+  if named && 0 <= from {
+    json.skip(s, json.skip(s, jsonrpc.value_end(s, from, 0)) + 1)
+  } else {
+    from
+  }
+}
+
+// What stands in the text for the value of member number `k` of the object at `at`.
+proc jsonrpc.raw(ref s: Str, at: i64, k: i64) -> Str {
+  loop (i: i64 = jsonrpc.next_value(s, at, true), k: i64 = k) -> Str {
+    if i < 0 {
+      break("")
+    } else {
+      let end = jsonrpc.value_end(s, i, 0);
+      if 0 < k {
+        continue(jsonrpc.next_value(s, json.skip(s, end), true), k - 1)
+      } else {
+        break(text.slice(s, i, end))
+      }
+    }
+  }
+}
+
+// The `id` of a call as JSON; "" if it is of a kind that no `id` has. It is member number `k` of the object at `at` in `s`. A
+// number that is no `i64` goes back as it stands there: a float would lose digits of it.
+proc jsonrpc.id(ref v: json.Value, ref s: Str, at: i64, k: i64) -> Str {
   match v {
-    null => option.Owned.some(json.Value.null),
-    int(n) => option.Owned.some(json.Value.int(n)),
-    num(x) => option.Owned.some(json.Value.num(x)),
-    text(s) => option.Owned.some(json.Value.text(Str.clone(s))),
-    _ => option.Owned.none(),
+    num(_) => jsonrpc.raw(s, at, k),
+    int(n) => std.push_i64("", n),
+    null => "null",
+    text(_) => json.push("", v),
+    _ => "",
   }
 }
 
@@ -65,7 +134,8 @@ proc jsonrpc.put_error(code: i64, why: Str) -> json.Value {
   json.put_str(json.put_int(json.object(), "code", code), "message", why)
 }
 
-proc jsonrpc.reply(id: json.Value, r: jsonrpc.Reply) -> json.Value {
+// The text of an answer. `id` is JSON.
+proc jsonrpc.reply(id: Str, r: jsonrpc.Reply) -> Str {
   let v = match r {
     result(x) => json.put(jsonrpc.start(), "result", x),
     error(code, why) => json.put(jsonrpc.start(), "error", jsonrpc.put_error(code, why)),
@@ -73,7 +143,10 @@ proc jsonrpc.reply(id: json.Value, r: jsonrpc.Reply) -> json.Value {
       jsonrpc.start(), "error", json.put(jsonrpc.put_error(code, why), "data", data)
     ),
   };
-  json.put(v, "id", id)
+  let s = json.to_str(v);
+  let out = Str.concat(text.append_range("", s, 0, Str.len(s) - 1), ",\"id\":");
+  Str.drop(s);
+  Str.push(std.append(out, id), '}')
 }
 
 fn jsonrpc.is_list(ref v: json.Value) -> Bool {
@@ -98,7 +171,7 @@ fn jsonrpc.is_object(ref v: json.Value) -> Bool {
 }
 
 // What one call gives; `none` if it wants no answer.
-type jsonrpc.One(S: Own) : Own { one(state: S, reply: option.Owned(json.Value)) }
+type jsonrpc.One(S: Own) : Own { one(state: S, reply: option.Owned(Str)) }
 
 proc jsonrpc.free_reply(r: jsonrpc.Reply) -> Unit {
   match r {
@@ -111,12 +184,13 @@ proc jsonrpc.free_reply(r: jsonrpc.Reply) -> Unit {
   }
 }
 
-proc jsonrpc.invalid(id: json.Value) -> json.Value {
+proc jsonrpc.invalid(id: Str) -> Str {
   jsonrpc.reply(id, jsonrpc.Reply.error(-32600, "Invalid Request"))
 }
 
+// Serves the call `v`, which stands at `at` in `s`.
 proc jsonrpc.one(
-  ghost S: Own, ref v: json.Value, state: S,
+  ghost S: Own, ref v: json.Value, ref s: Str, at: i64, state: S,
   serve: proc(state: S, ref method: Str, ref params: json.Value) -> jsonrpc.Served(S)
 ) -> jsonrpc.One(S) {
   let version = json.str(v, "jsonrpc", "");
@@ -127,15 +201,13 @@ proc jsonrpc.one(
       let i = json.find_from(names, "id", vec.len(names));
       let m = json.find_from(names, "method", vec.len(names));
       let p = json.find_from(names, "params", vec.len(names));
-      let id = if i in 0..vec.len(values) {
-        jsonrpc.id(values[i])
+      let id = if i in 0..vec.len(values) { jsonrpc.id(values[i], s, at, i) } else { "null" };
+      let known = 0 < Str.len(id);
+      let id = if known {
+        id
       } else {
-        option.Owned.some(json.Value.null)
-      };
-      let known = option.has(id);
-      let id = match id {
-        none => json.Value.null,
-        some(x) => x,
+        Str.drop(id);
+        "null"
       };
       let fits = if p in 0..vec.len(values) {
         jsonrpc.is_list(values[p]) || jsonrpc.is_object(values[p])
@@ -154,7 +226,7 @@ proc jsonrpc.one(
             json.free(nothing);
             if i < 0 {
               jsonrpc.free_reply(r);
-              json.free(id);
+              Str.drop(id);
               jsonrpc.One.one(state, option.Owned.none())
             } else {
               jsonrpc.One.one(state, option.Owned.some(jsonrpc.reply(id, r)))
@@ -166,11 +238,12 @@ proc jsonrpc.one(
         jsonrpc.One.one(state, option.Owned.some(jsonrpc.invalid(id)))
       }
     },
-    _ => jsonrpc.One.one(state, option.Owned.some(jsonrpc.invalid(json.Value.null))),
+    _ => jsonrpc.One.one(state, option.Owned.some(jsonrpc.invalid("null"))),
   }
 }
 
-type jsonrpc.Many(S: Own) : Own { many(state: S, replies: vec.Vec(json.Value)) }
+// `at`: the bracket or the comma before the next call. `out`: the answers so far.
+type jsonrpc.Many(S: Own) : Own { many(state: S, at: i64, out: Str) }
 
 // The answer to a text with one call or a list of them, which are served in their order. It is empty if nothing is to be sent back.
 proc jsonrpc.answer(
@@ -180,36 +253,35 @@ proc jsonrpc.answer(
   match json.parse(s) {
     error(e) => {
       let r = jsonrpc.Reply.error_with(-32700, "Parse error", json.Value.text(json.message(s, e)));
-      jsonrpc.Answer.answer(state, json.to_str(jsonrpc.reply(json.Value.null, r)))
+      jsonrpc.Answer.answer(state, jsonrpc.reply("null", r))
     },
     ok(v) => {
       let several = 0 < jsonrpc.length(v);
       let r = if several {
-        let many(state, replies) = match ref v {
+        let start = json.skip(s, 0);
+        let many(state, _, out) = match ref v {
           list(items) => for x in items
-            with m: jsonrpc.Many(S) = jsonrpc.Many.many(state, vec.new()) {
-            let many(state, replies) = m;
-            let one(state, r) = jsonrpc.one(x, state, serve);
+            with m: jsonrpc.Many(S) = jsonrpc.Many.many(state, start, "") {
+            let many(state, at, out) = m;
+            let at = jsonrpc.next_value(s, at, false);
+            let one(state, r) = jsonrpc.one(x, s, at, state, serve);
+            let next = json.skip(s, if 0 <= at { jsonrpc.value_end(s, at, 0) } else { 0 });
             match r {
-              none => jsonrpc.Many.many(state, replies),
-              some(r) => jsonrpc.Many.many(state, vec.push(replies, r)),
+              none => jsonrpc.Many.many(state, next, out),
+              some(r) => {
+                let out = Str.push(out, if Str.len(out) == 0 { '[' } else { ',' });
+                jsonrpc.Many.many(state, next, std.append(out, r))
+              },
             }
           },
-          _ => jsonrpc.Many.many(state, vec.new()),
+          _ => jsonrpc.Many.many(state, 0, ""),
         };
-        let none = vec.len(replies) == 0;
-        let out = json.to_str(json.Value.list(replies));
-        if none {
-          Str.drop(out);
-          jsonrpc.Answer.answer(state, "")
-        } else {
-          jsonrpc.Answer.answer(state, out)
-        }
+        jsonrpc.Answer.answer(state, if Str.len(out) == 0 { out } else { Str.push(out, ']') })
       } else {
-        let one(state, r) = jsonrpc.one(v, state, serve);
+        let one(state, r) = jsonrpc.one(v, s, json.skip(s, 0), state, serve);
         match r {
           none => jsonrpc.Answer.answer(state, ""),
-          some(r) => jsonrpc.Answer.answer(state, json.to_str(r)),
+          some(r) => jsonrpc.Answer.answer(state, r),
         }
       };
       json.free(v);
@@ -442,10 +514,10 @@ fn jsonrpc.frame(s: Str) -> Str {
   std.append($"Content-Length: {n}\r\n\r\n", s)
 }
 
-// The next message is the bytes from `from` to `to`; `more` if it has not come as a whole yet; `bad` for one without a length or with more than `most` bytes.
+// The next message is the bytes from `from` to `to`; `more` if it has not come as a whole yet; `bad` for one without a length, with two that differ, or with more than `most` bytes.
 type jsonrpc.Frame { message(from: i64, to: i64), more, bad }
 
-// The `Content-Length` in the lines from `i` to `end`; -1 without one, or with one that is no number.
+// The `Content-Length` in the lines from `i` to `end` after `n`; -1 without one, -2 with one that is no number or with two that differ.
 fn jsonrpc.length_in(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i decreases end - i {
   if i < end {
     let stop = option.or(i64, text.find(s, "\r\n", i), end);
@@ -455,9 +527,9 @@ fn jsonrpc.length_in(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i d
       let value = text.slice(s, colon + 1, stop);
       let digits = text.trim(value);
       let _ = Str.drop(value);
-      let n = option.or(i64, text.parse_i64(digits), -1);
+      let x = option.or(i64, text.parse_i64(digits), -2);
       let _ = Str.drop(digits);
-      n
+      if x < 0 || (n != -1 && n != x) { -2 } else { x }
     } else {
       n
     };

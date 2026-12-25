@@ -29,6 +29,84 @@ for (let i = 0; i < 30_000; i++) {
 }
 // Ranges: what node-semver 7.8.6 (npm) and the crate semver 1.0.28 (cargo) say of a version. A sample of 59,418 cases that were compared with both.
 const said = `
+npm|1.2.3|~1.x.3|in
+npm|1.9.0|~1.x.3|in
+npm|2.0.0|~1.x.3|out
+npm|1.2.3|1.x.3|in
+npm|1.9.0|1.x.3|in
+npm|2.0.0|1.x.3|out
+npm|1.2.3|x.2.3|in
+npm|1.9.0|x.2.3|in
+npm|2.0.0|x.2.3|in
+npm|1.2.3|^=1.2|in
+npm|1.9.0|^=1.2|in
+npm|2.0.0|^=1.2|out
+npm|1.2.3|^=1.2.3|in
+npm|1.9.0|^=1.2.3|in
+npm|2.0.0|^=1.2.3|out
+npm|1.2.3|~=v1.2.3|in
+npm|1.9.0|~=v1.2.3|out
+npm|2.0.0|~=v1.2.3|out
+npm|1.2.3|==1.2|in
+npm|1.9.0|==1.2|out
+npm|2.0.0|==1.2|out
+npm|1.2.3|==1.2.3|none
+npm|1.9.0|==1.2.3|none
+npm|2.0.0|==1.2.3|none
+npm|1.2.3|=v1.2.3|in
+npm|1.9.0|=v1.2.3|out
+npm|2.0.0|=v1.2.3|out
+npm|1.2.3|= v1.2.3|in
+npm|1.9.0|= v1.2.3|out
+npm|2.0.0|= v1.2.3|out
+npm|1.2.3|v=1.2|in
+npm|1.9.0|v=1.2|out
+npm|2.0.0|v=1.2|out
+npm|1.2.3|v=1.2.3|none
+npm|1.9.0|v=1.2.3|none
+npm|2.0.0|v=1.2.3|none
+npm|1.2.3|^ = 1.2|in
+npm|1.9.0|^ = 1.2|in
+npm|2.0.0|^ = 1.2|out
+npm|1.2.3|^= v1.2|in
+npm|1.9.0|^= v1.2|in
+npm|2.0.0|^= v1.2|out
+npm|1.2.3|~>= 1|in
+npm|1.9.0|~>= 1|in
+npm|2.0.0|~>= 1|out
+npm|1.2.3|~> = 1|none
+npm|1.9.0|~> = 1|none
+npm|2.0.0|~> = 1|none
+npm|1.2.3|>==1.2|in
+npm|1.9.0|>==1.2|in
+npm|2.0.0|>==1.2|in
+npm|1.2.3|>==1.2.3|none
+npm|1.9.0|>==1.2.3|none
+npm|2.0.0|>==1.2.3|none
+npm|1.2.3|>= =1.2|in
+npm|1.9.0|>= =1.2|in
+npm|2.0.0|>= =1.2|in
+npm|1.2.3|v 1.2|none
+npm|1.9.0|v 1.2|none
+npm|2.0.0|v 1.2|none
+npm|1.2.3|^vv1.2.3|in
+npm|1.9.0|^vv1.2.3|in
+npm|2.0.0|^vv1.2.3|out
+npm|1.2.3|1.0 - = 2|in
+npm|1.9.0|1.0 - = 2|in
+npm|2.0.0|1.0 - = 2|in
+npm|1.2.3|1.0 - =2|in
+npm|1.9.0|1.0 - =2|in
+npm|2.0.0|1.0 - =2|in
+npm|1.2.3|1.0.0 - =2.0.0|none
+npm|1.9.0|1.0.0 - =2.0.0|none
+npm|2.0.0|1.0.0 - =2.0.0|none
+npm|1.2.3|>1.x.3 <=2.*.1|out
+npm|1.9.0|>1.x.3 <=2.*.1|out
+npm|2.0.0|>1.x.3 <=2.*.1|in
+npm|1.2.3|0.x.x-a|out
+npm|1.9.0|0.x.x-a|out
+npm|2.0.0|0.x.x-a|out
 npm|1.0.0| 2.3.1-a.1 ~ 2.X || <= 1.x.x|in
 npm|10.2.2-a.1|~10.2.2-1|in
 npm|0.0.1|* - 0.0.1|in
@@ -413,6 +491,6 @@ for (const line of said.trim().split("\n")) {
   const parts = line.split("|");
   same(parts[0], parts[1], parts.slice(2, -1).join("|"), parts.at(-1));
 }
-for (const range of ["^", "1.2.3.4", "1.x.3", ">=1.2 <", "1,2", "a", "1 -2", ">1 | <2", "^-1", "1 - 2 - 3"]) same("npm", "1.2.3", range, "none");
+for (const range of ["^", "1.2.3.4", ">=1.2 <", "1,2", "a", "1 -2", ">1 | <2", "^-1", "1 - 2 - 3"]) same("npm", "1.2.3", range, "none");
 for (const range of ["", "^1 ^2", "1.2.3,", ",1", "1 || 2", "v1", "~>1"]) same("cargo", "1.2.3", range, "none");
 finish();

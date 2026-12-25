@@ -15,6 +15,8 @@
 // The language: proto3 and proto2 without groups and extensions; services, options and `reserved` are read over. `protobuf.schemas` takes several files; an `import` only has to name
 // what is among them, and Timestamp, Duration, Empty, Any, FieldMask and the wrappers of Google are there.
 //
+// A message that is read may add 1,000,000 values for missing fields and four for each of its bytes: two bytes can be a message with a hundred fields.
+//
 // Fields that the file does not have are skipped, and so are lost when a message is written again. What is written has its fields in the order of their numbers, as `protoc` does it.
 //
 // The functions `protobuf.push_..` and `protobuf.field` write and read single fields without a file.
@@ -1375,6 +1377,119 @@ fn protobuf.value_of(ref p: protobuf.Schema, entry: i64) -> i64 {
   }
 }
 
+// The object of the entries of a map. Of two with one name the last one counts.
+proc protobuf.last_ones(names: vec.Vec(Str), values: vec.Vec(json.Value)) -> json.Value {
+  if vec.len(names) < 2 {
+    json.Value.object(names, values)
+  } else {
+    // From the end to the front, and so turned around.
+    let object = loop (
+      names: vec.Vec(Str) = names, values: vec.Vec(json.Value) = values,
+      out: vec.Vec(Str) = vec.new(), kept: vec.Vec(json.Value) = vec.new(),
+      seen: map.Map(Unit) = map.new(Unit)
+    ) -> json.Value {
+      if 0 < vec.len(names) && 0 < vec.len(values) {
+        let taken(names, name) = vec.pop(names);
+        let taken(values, value) = vec.pop(values);
+        if map.has(seen, name) {
+          Str.drop(name);
+          json.free(value);
+          continue(names, values, out, kept, seen)
+        } else {
+          let seen = map.set(seen, name, Unit.unit);
+          continue(names, values, vec.push(out, name), vec.push(kept, value), seen)
+        }
+      } else {
+        json.free(json.Value.object(names, values));
+        map.free(seen, fn(n) => Unit.unit);
+        break(json.Value.object(out, kept))
+      }
+    };
+    match object {
+      object(names, values) => loop (
+        names: vec.Vec(Str) = names, values: vec.Vec(json.Value) = values,
+        out: vec.Vec(Str) = vec.new(), kept: vec.Vec(json.Value) = vec.new()
+      ) -> json.Value {
+        if 0 < vec.len(names) && 0 < vec.len(values) {
+          let taken(names, name) = vec.pop(names);
+          let taken(values, value) = vec.pop(values);
+          continue(names, values, vec.push(out, name), vec.push(kept, value))
+        } else {
+          json.free(json.Value.object(names, values));
+          break(json.Value.object(out, kept))
+        }
+      },
+      other => other,
+    }
+  }
+}
+
+// How many members the message `m` has.
+fn protobuf.size_of(ref p: protobuf.Schema, m: i64) -> i64 {
+  if 0 <= m && m < vec.len(p.messages) { vec.len(p.messages[m].members) } else { 0 }
+}
+
+// The size of the largest message, from `i` on.
+fn protobuf.largest(ref p: protobuf.Schema, i: i64, most: i64) -> i64
+  where 0 <= i decreases vec.len(p.messages) - i {
+  if i < vec.len(p.messages) {
+    protobuf.largest(p, i + 1, std.max(most, vec.len(p.messages[i].members)))
+  } else {
+    most
+  }
+}
+
+// Whether there is a field with this number.
+proc protobuf.has_field(ref s: Str, from: i64, to: i64, number: i64) -> Bool {
+  loop (i: i64 = from) -> Bool {
+    if to <= i {
+      break(false)
+    } else {
+      let x = protobuf.field(s, i, to);
+      if x.number == number || x.next <= i { break(x.number == number) } else { continue(x.next) }
+    }
+  }
+}
+
+// `left` less the values that `protobuf.message` would add for fields that are not in the bytes; it stops below 0. Two bytes are enough for a message
+// with all its fields missing.
+proc protobuf.less_missing(
+  ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64, left: i64
+) -> i64 {
+  if depth < 1 || !(m in 0..vec.len(p.messages)) || left < 0 {
+    left
+  } else {
+    loop (i: i64 = from, near: i64 = 0, there: i64 = 0, left: i64 = left) -> i64 {
+      let x = protobuf.field(s, i, to);
+      if to <= i || x.next <= i || left < 0 {
+        break(left - std.max(0, protobuf.size_of(p, m) - there))
+      } else {
+        let k = if m in 0..vec.len(p.messages) {
+          protobuf.member_at(p.messages[m].members, x.number, near)
+        } else {
+          -1
+        };
+        if m in 0..vec.len(p.messages) && k in 0..vec.len(p.messages[m].members) {
+          let target = p.messages[m].members[k].target;
+          let left = if x.wire == 2 && p.messages[m].members[k].kind == 11 {
+            let left = protobuf.less_missing(p, target, s, x.value, x.next, depth - 1, left);
+            if p.messages[m].members[k].map && !protobuf.has_field(s, x.value, x.next, 2) {
+              left - protobuf.size_of(p, protobuf.value_of(p, target))
+            } else {
+              left
+            }
+          } else {
+            left
+          };
+          continue(x.next, k, there + 1, left)
+        } else {
+          continue(x.next, near, there, left)
+        }
+      }
+    }
+  }
+}
+
 rec {
   // The message `m` in the bytes from `from` to `to`.
   proc protobuf.message(
@@ -1526,7 +1641,9 @@ rec {
         let r: json.As(option.Owned(json.Value)) = match x {
           value(v) => json.As.ok(option.Owned.some(v)),
           list(items) => json.As.ok(option.Owned.some(json.Value.list(items))),
-          entries(names, values) => json.As.ok(option.Owned.some(json.Value.object(names, values))),
+          entries(names, values) => json.As.ok(
+            option.Owned.some(protobuf.last_ones(names, values))
+          ),
           range(from, to) => protobuf.some_value(
             protobuf.message(p, m.members[k].target, s, from, to, depth - 1)
           ),
@@ -1565,14 +1682,26 @@ rec {
   }
 }
 
-// The message `name` in the bytes `s`.
-proc protobuf.decode(ref p: protobuf.Schema, ref name: Str, ref s: Str) -> json.As(json.Value) {
+// The message `name` in the bytes `s`, with at most `most` values for fields that are missing.
+proc protobuf.decode_most(ref p: protobuf.Schema, ref name: Str, ref s: Str, most: i64) -> json.As(
+  json.Value
+) {
   let m = protobuf.find(p, name);
+  // No more messages than one for two bytes: mostly nothing has to be counted.
+  let few = protobuf.largest(p, 0, 0) <= i64.div(most, Str.len(s) + 1);
   if m < 0 {
     json.As.error($"no message has the name `{name}`")
+  } else if !few && protobuf.less_missing(p, m, s, 0, Str.len(s), 100, most) < 0 {
+    json.As.error("the fields that are missing would take too much memory")
   } else {
     protobuf.message(p, m, s, 0, Str.len(s), 100)
   }
+}
+
+// The message `name` in the bytes `s`. A field that is missing there has a value in the object, so few bytes can become many values. There may be
+// 1,000,000 of those and four more for each byte; `protobuf.decode_most` takes another limit.
+proc protobuf.decode(ref p: protobuf.Schema, ref name: Str, ref s: Str) -> json.As(json.Value) {
+  protobuf.decode_most(p, name, s, 1000000 + 4 * Str.len(s))
 }
 
 // ----- Writing messages -----
@@ -1613,7 +1742,17 @@ proc protobuf.number_of(
     }
   } else if kind <= 2 {
     match json.maybe_num(v) {
-      some(x) => json.As.ok(if kind == 1 { f64.to_bits(x) } else { pack.single(x) }),
+      some(x) => if kind == 1 {
+        json.As.ok(f64.to_bits(x))
+      } else {
+        let n = pack.single(x);
+        // Only what is infinite may become infinite.
+        if i64.and(n, 2147483647) == 2139095040 && float.is_finite(x) {
+          json.As.error("this number is too large for a `float`")
+        } else {
+          json.As.ok(n)
+        }
+      },
       none => json.expected("a number"),
     }
   } else if kind == 14 {

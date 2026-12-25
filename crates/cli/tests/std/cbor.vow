@@ -51,3 +51,9 @@ proc test.one_form() -> Bool {
     && again("bf6161017f61626163ff9f0203ffff", "a2616101626263820203")
     && again("d9d9f7c11a514b67b0", "d9d9f7c11a514b67b0") && again("c1", "")
 }
+
+// Each part of a text in parts is a text: the two bytes of an "ä" may not be in two of them.
+proc test.texts_in_parts() -> Bool {
+  again("7f62c3a46161ff", "63c3a461") && again("7f61c361a4ff", "") && again("7f61c3ff", "")
+    && again("5f41c341a4ff", "42c3a4")
+}

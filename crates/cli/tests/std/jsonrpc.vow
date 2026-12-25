@@ -145,3 +145,23 @@ proc test.one_after_the_other() -> Bool {
   Str.drop(s);
   good
 }
+
+// A number that is no `i64` goes back as it came, wherever it stands; a float would make 12345678901234567000 of it.
+proc test.large_ids() -> Bool {
+  is(
+    r#" {"id" : 12345678901234567890 , "jsonrpc": "2.0", "method": "update", "params": {"id": [1, "}"]}}"#,
+    1, r#"{"jsonrpc":"2.0","result":null,"id":12345678901234567890}"#
+  )
+    && is(
+      r#"[{"a\"": {"b": "]"}, "id": 1.50, "jsonrpc": "2.0", "method": "update"} , 7,{"jsonrpc":"2.0","method":"update","id":1e3,"id":-99999999999999999999}]"#,
+      2,
+      r#"[{"jsonrpc":"2.0","result":null,"id":1.50},{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null},{"jsonrpc":"2.0","result":null,"id":-99999999999999999999}]"#,
+    )
+}
+
+// Two lengths that differ are two messages for two readers.
+proc test.two_lengths() -> Bool {
+  shows("Content-Length: 1\r\nContent-Length: 2\r\n\r\nab", 0, 100, "bad")
+    && shows("Content-Length: x\r\nContent-Length: 1\r\n\r\nab", 0, 100, "bad")
+    && shows("Content-Length: 1\r\ncontent-length:1\r\n\r\nab", 0, 100, "39 40")
+}

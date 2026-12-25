@@ -1034,6 +1034,7 @@ proc main() -> i64 {
 rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`.
 
 `semver.range(s)` reads a range as npm has it: `^1.2`, `~1.2.3`, `>=1.2 <2`, `1.x`, `1.2 - 2.3`, `*`, and `||` for one or the other.
+Numbers after an `x` mean nothing, and an `=` too many is read over: `~1.x.3` is `~1.x`, `^=1.2` is `^1.2`.
 `semver.cargo_range(s)` reads one as Cargo has it, where `1.2` is `^1.2` and a comma stands between conditions. `semver.within(v, r)`
 says whether a version is in it; `semver.free_range(r)` frees it. A pre-release such as `1.3.0-beta` is only in a range that names a
 pre-release of 1.3.0, for both.
