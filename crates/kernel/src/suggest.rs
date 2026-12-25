@@ -8,6 +8,7 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
+use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
 use crate::globals::{Global, Globals, Kind};
 use crate::pretty::{render, unique_names};
@@ -24,6 +25,8 @@ const MAX_CONDITIONS: usize = 6;
 /// Assignments that are tried on a goal, and values for one variable.
 const MAX_TRIED: usize = 3_000;
 const MAX_VALUES: usize = 12;
+/// Functions that are looked at for those that a goal reaches.
+const MAX_REACHED: usize = 500;
 
 /// A goal on its own: its variables, the facts about them, and what it says.
 struct Statement {
@@ -51,8 +54,9 @@ impl Checker<'_> {
         let s = self.statement(ctx, goal, true)?;
         // The solver finds the values for a goal about numbers alone.
         self.functions_in(&s.goal).first()?;
+        let running = self.that_run(&s);
         self.for_a_note(|budget| {
-            let ck = Checker::with_budget(self.ev.g, false, budget).for_search();
+            let ck = Checker::with_budget(running.as_ref().unwrap_or(self.ev.g), false, budget).for_search();
             let mut tried = 0;
             (1..4).find_map(|depth| {
                 let mut env = Vec::new();
@@ -62,6 +66,34 @@ impl Checker<'_> {
                 })
             })
         })
+    }
+
+    /// The globals in which the functions with `decreases` that `s` reaches compute too, as their `f.unfold` says; `None` when
+    /// there are none. Only for values: a call of an unknown would unfold for ever.
+    fn that_run(&self, s: &Statement) -> Option<Globals> {
+        let mut out: Option<Globals> = None;
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<TermRef> = s.tys.iter().cloned().chain([s.goal.clone()]).collect();
+        while let Some(t) = todo.pop() {
+            walk(&t, 0, &mut |t, _| {
+                let Term::Global { name, .. } = t else { return };
+                if seen.len() >= MAX_REACHED || !seen.insert(name.clone()) {
+                    return;
+                }
+                let Some(g) = self.ev.g.get(name).filter(|g| g.checked) else { return };
+                let (Kind::Fn { arity, .. }, Some(Decl::Fn(f))) = (&g.kind, g.decl.as_deref()) else { return };
+                if f.kind != FnKind::Total {
+                    return;
+                }
+                todo.push(f.body.clone());
+                if f.decreases.is_some() {
+                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None };
+                    let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
+                    out.get_or_insert_with(|| self.ev.g.clone()).insert(name.clone(), runs);
+                }
+            });
+        }
+        out
     }
 
     /// Looks for values of the variables after `env` that make `s` false.
@@ -154,7 +186,9 @@ impl Checker<'_> {
             _ => false,
         };
         let mut open = None;
+        // A case of the same goal says nothing about the values in it.
         let in_case = left.map(|l| (&l.ctx, self.eval(&l.ctx, &l.goal), true));
+        let in_case = in_case.filter(|(at, says, _)| self.show_fact(at, says) != self.show_fact(ctx, goal));
         for (at, says, rest) in std::iter::once((ctx, goal.clone(), false)).chain(in_case) {
             let mut before = None;
             // Without conditions if it is proved like that.
@@ -297,6 +331,9 @@ impl Checker<'_> {
 
 /// The note that the goal is false for `values`; `facts` says that the facts hold then.
 pub(crate) fn false_when(facts: &str, values: &[(String, String)]) -> String {
+    if values.is_empty() {
+        return "the goal is false: its two sides compute to different values".to_string();
+    }
     let values: Vec<String> = values.iter().map(|(x, v)| format!("{x} = {v}")).collect();
     format!("the goal is false{facts} when {}", values.join(", "))
 }
@@ -304,9 +341,14 @@ pub(crate) fn false_when(facts: &str, values: &[(String, String)]) -> String {
 /// The lemma `f` in the syntax of LANGUAGE.md, whose parameters after the first `params` are conditions.
 fn written(f: &FnDecl, params: usize) -> String {
     let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
-    let shown = |p: usize| render(&f.params[p].ty, &names[..p]);
+    // `Eq(Bool, c, false)` is shown as `not c`, which is no text of a program.
+    let says = |t: &Term, names: &[Name]| match t {
+        Term::Eq { lhs, rhs, .. } if is_global(rhs, BOOL_FALSE) => format!("Eq(Bool, !({}), true)", render(lhs, names)),
+        _ => render(t, names),
+    };
+    let shown = |p: usize| says(&f.params[p].ty, &names[..p]);
     let vars: Vec<String> = (0..params).map(|p| format!("ghost {}: {}", names[p], shown(p))).collect();
     let conditions: Vec<String> = (params..names.len()).map(shown).collect();
     let conditions = if conditions.is_empty() { String::new() } else { format!(" where {}", conditions.join(", ")) };
-    format!("`fn {}({}) -> {}{conditions} {{ auto }}`", f.name, vars.join(", "), render(&f.ret, &names))
+    format!("`fn {}({}) -> {}{conditions} {{ auto }}`", f.name, vars.join(", "), says(&f.ret, &names))
 }

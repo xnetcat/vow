@@ -100,6 +100,7 @@ fn the_lemma_of_a_message_can_be_pasted() {
         let need = "fn need(a: L, b: L, ghost h: Eq(i64, len(app(a, b)), len(a) + len(b))) -> i64 { 0 }\n";
         let goals = [
             "fn use(a: L, b: L, n: i64) -> i64 where 0 <= n { need(a, b, auto) }\n",
+            "fn use(a: L, b: L) -> i64 { ghost let _: Eq(Bool, len(app(a, b)) == len(a) + len(b) + 1, false) = auto; 0 }\n",
             "fn use(a: L, b: L, c: L) -> i64 { ghost let _: Eq(L, app(app(a, b), c), app(a, app(b, c))) = auto; 0 }\n",
         ];
         for goal in goals {

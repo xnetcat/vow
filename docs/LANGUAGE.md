@@ -1061,7 +1061,7 @@ this form, which has exactly one arm per constructor, in any order, each binding
 - `s` must have a data type `D(args)` after normalisation.
 - Field binders take the multiplicity of the field. With `with h`, the arm also binds
   `ghost h : Eq(D(args), s, D.c(args, x1, .., xk))` after the fields. A match on a variable binds
-  this equation without a name when the program gives none, for `auto` (8.2); so does one on a call and on a
+  this equation without a name when the program gives none, for `auto` (8.2); so does one on a call, on `v[i]` and on a
   `Bool`. The exception is `match x { c(a, b) => a }`, which is the place `x.a` (7.3).
 - **Result type.** With `returns T`, the motive is `T` with `z` bound to the scrutinee (`as z` is
   optional and only meaningful with `returns`); arm `c` is checked against

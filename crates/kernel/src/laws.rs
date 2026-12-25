@@ -531,8 +531,8 @@ impl Checker<'_> {
             };
             d = d.note(match called(&goal, &atoms) {
                 Some(f) => format!(
-                    "hint: `auto` knows no more about `{f}` than what it computes to; a lemma with its parameters, declared \
-                     before and named `{f}_nonneg`, `{f}_lo`, `{f}_hi` or `{f}_is`, is used by itself{by_hand}"
+                    "hint: `auto` knows no more about `{f}` than what it computes to; a lemma about it, declared \
+                     before and named `{f}_..`, is used by itself{by_hand}"
                 ),
                 None => format!("{HOW_TO_KNOW}{by_hand}"),
             });
