@@ -159,8 +159,9 @@ enum Origin<'a> {
     Named(Option<&'a Term>),
     /// A `let`, with the type and the span of its value, and the function whose call the value is.
     Let(Option<&'a Term>, Span, Option<&'a str>),
-    /// A field bound by an arm: the type matched on, the constructor and the field's index.
-    Field(Option<&'a Term>, &'a str, usize),
+    /// A field bound by an arm: the type matched on, the constructor and the field's index. `short` is for `e.name`, whose
+    /// arm nobody wrote.
+    Field { data: Option<&'a Term>, ctor: &'a str, index: usize, short: bool },
 }
 
 struct Binder<'a> {
@@ -496,7 +497,7 @@ impl<'a> Checker<'a> {
         let b = &self.binders[level];
         let ty = match b.origin {
             Origin::Named(t) | Origin::Let(t, ..) => t.and_then(|t| self.type_name(t, level)),
-            Origin::Field(..) => None,
+            Origin::Field { .. } => None,
         };
         // The type of a `let` without one is written out, `table.Table(Str, i64)`: the function that is called has the name.
         let result = match b.origin {
@@ -509,7 +510,7 @@ impl<'a> Checker<'a> {
         };
         let of = |ty: &Option<String>| ty.as_ref().map_or("linear".to_string(), |t| format!("`{t}`"));
         let (span, msg, notes) = match b.origin {
-            Origin::Field(data, ctor, index) => {
+            Origin::Field { data, ctor, index, short } => {
                 let field = data.and_then(|t| match spine(t).0 {
                     Term::Global { name, .. } => self.sigs.field(&format!("{name}.{ctor}"), index),
                     _ => None,
@@ -522,7 +523,7 @@ impl<'a> Checker<'a> {
                     let what = field.map_or(format!("field {} of `{ctor}`", index + 1), |f| format!("field `{}`", f.name));
                     let msg = format!("the wildcard discards the linear {what}; bind it and consume it");
                     (span, msg, vec![place, format!("hint: write a name instead of `_`, then {hint}{ELSEWHERE}")])
-                } else if (b.span.end - b.span.start) as usize > b.name.len() {
+                } else if short {
                     // Written `e.name`, where `e` is a new value: there is no name to free it by.
                     let hint = "hint: bind the value before the `.` with `let` first, and free it when the part is not needed any more";
                     (span, format!("nothing would free the value that `{}` is a field of", b.name), vec![hint.into()])
@@ -990,7 +991,7 @@ impl<'a> Checker<'a> {
         let b = &self.binders[self.level(idx)?];
         let mut t = match b.origin {
             Origin::Named(t) | Origin::Let(t, ..) => t?,
-            Origin::Field(..) => return None,
+            Origin::Field { .. } => return None,
         };
         let name = b.name.clone();
         let mut mults = Vec::new();
@@ -1290,8 +1291,9 @@ impl<'a> Checker<'a> {
             }
             ms
         };
-        for (k, (name, m)) in arm.binders.iter().zip(mults).enumerate() {
-            self.push_binder(m, name.clone(), arm.span, Origin::Field(scrut_ty, &arm.ctor, k));
+        let short = arm.span == arm.body.span();
+        for (index, (name, m)) in arm.binders.iter().zip(mults).enumerate() {
+            self.push_binder(m, name.clone(), arm.span, Origin::Field { data: scrut_ty, ctor: &arm.ctor, index, short });
             if let Some(b) = self.binders.last_mut().filter(|_| m == Mult::Ref) {
                 b.owners.clone_from(&owners);
             }

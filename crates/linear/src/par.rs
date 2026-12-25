@@ -163,7 +163,7 @@ impl<'a> Checker<'a> {
             Term::Var { idx, .. } => {
                 let mut t = match self.binders[self.level(*idx)?].origin {
                     Origin::Named(t) | Origin::Let(t, ..) => t?,
-                    Origin::Field(..) => return None,
+                    Origin::Field { .. } => return None,
                 };
                 let mut params = Vec::new();
                 while let Term::Pi { mult, cod, .. } = t {
