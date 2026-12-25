@@ -21,9 +21,7 @@ const CLEAR: i64 = 2;
 pub(crate) fn plan(f: &Fun, funcs: usize) -> Option<Plan> {
     let mut pairs =
         f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Wide { .. } | Inst::StoreAs { elem: Elem::Pair, .. }));
-    if pairs.nth(1).is_none() {
-        return None;
-    }
+    pairs.nth(1)?;
     let cfg = Cfg::new(f);
     let mut s = Slp::new(f, &cfg, funcs, false);
     s.four = true;

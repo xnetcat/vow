@@ -13,6 +13,9 @@ const BY: [i64; 14] = [2, 3, 7, 8, 10, 16, 1000, 4096, 714_025, 1 << 40, i64::MA
 /// Numbers around the places where intervals are cut off.
 const ENDS: [i64; 13] = [i64::MIN, i64::MIN + 1, -(1 << 40), -4097, -1, 0, 1, 5, 4096, 714_024, 1 << 31, 1 << 40, i64::MAX];
 
+/// What a function does with the result of a call.
+type Rest = Box<dyn FnOnce(&mut Fb, Expr) -> Expr>;
+
 fn number(rng: &mut Rng) -> i64 {
     match rng.below(4) {
         0 => ENDS[rng.below(ENDS.len())],
@@ -54,7 +57,7 @@ fn functions_that_divide_what_they_get() {
                     let end = [step(rng, &x, &y), x.clone(), int(number(rng))][rng.below(3)].clone();
                     let plan: Vec<(FuncId, u64, bool)> = (0..calls).map(|_| (funs[rng.below(count)], rng.next(), rng.chance(40))).collect();
                     let body = fb.let_(Ty::I64, first, |fb, a| {
-                        let mut then: Box<dyn FnOnce(&mut Fb, Expr) -> Expr> = Box::new(move |_, r| add(rem(r, int(1_000_003)), last));
+                        let mut then: Rest = Box::new(move |_, r| add(rem(r, int(1_000_003)), last));
                         for (g, seed, guarded) in plan {
                             let (a, x, n, y, next) = (a.clone(), x.clone(), n.clone(), y.clone(), then);
                             then = Box::new(move |fb, r| {

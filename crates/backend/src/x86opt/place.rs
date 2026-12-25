@@ -39,7 +39,7 @@ pub(super) fn turn_loops(f: &Fun, cfg: &Cfg, freq: &[u64], order: &mut [B]) {
         }
         let order = &mut order[first..];
         if !end_first(f, cfg, freq, l as u32, order, lp.blocks.len()) {
-            test_last(f, cfg, l as u32, order, lp.blocks.len());
+            test_last(f, cfg, freq, l as u32, order, lp.blocks.len());
         }
     }
 }
@@ -76,8 +76,9 @@ fn end_first(f: &Fun, cfg: &Cfg, freq: &[u64], l: u32, order: &mut [B], n: usize
 }
 
 /// A loop that is left from its middle and otherwise ends in a jump to its start: what stands behind the way out goes in
-/// front. Then the last instruction is the test, and it jumps back.
-fn test_last(f: &Fun, cfg: &Cfg, l: u32, order: &mut [B], n: usize) {
+/// front. Then the last instruction is the test, and it jumps back. The jump at the end is saved for a jump behind the
+/// test, so nearly all turns that pass the test must get to the end: in an interpreter most leave through a `switch` before.
+fn test_last(f: &Fun, cfg: &Cfg, freq: &[u64], l: u32, order: &mut [B], n: usize) {
     if !matches!(f.blocks[order[n - 1] as usize].term, Term::Jmp(_)) {
         return;
     }
@@ -89,7 +90,8 @@ fn test_last(f: &Fun, cfg: &Cfg, l: u32, order: &mut [B], n: usize) {
     };
     // Best the way to what follows the loop, which then takes no jump either.
     let next = order.get(n).copied();
-    let ways = || (1..n).rev().filter(|k| out(*k).is_some());
+    let turns = freq[order[n - 1] as usize];
+    let ways = || (1..n).rev().filter(|k| out(*k).is_some() && turns >= freq[order[*k] as usize] / 4 * 3);
     if let Some(at) = ways().find(|k| out(*k) == next).or_else(|| ways().next()) {
         order[..n].rotate_left(at);
     }
@@ -149,6 +151,15 @@ mod tests {
         assert_eq!(before[..4], [0, 1, 2, 3]);
         let last = if before[4] == 5 { 1 } else { 2 };
         assert_eq!(after[3], last, "{before:?} {after:?}");
+    }
+
+    /// Behind the test most turns go another way than to the jump at the end, so the test stays where it is.
+    #[test]
+    fn a_rare_end_does_not_move_the_test() {
+        let to = |to| Edge { to, args: vec![] };
+        let many = Term::Switch { v: Op::V(0), edges: vec![to(3), to(4), to(4), to(4), to(4)], exact: true };
+        let (before, after) = turned(vec![jump(1), branch(0, 2, 4), many, jump(1), ret()]);
+        assert_eq!(before, after);
     }
 
     /// Where a turn goes on into the end anyway there is nothing to save.
