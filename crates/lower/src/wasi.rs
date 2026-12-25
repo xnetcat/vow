@@ -457,7 +457,7 @@ impl Wasi<'_> {
             // The time of the clock with the number `p(0)` until which to wait. Hosts disagree about such times, so
             // each round waits for what is left, and looks again as some return too early.
             let e = w.host("clock_time_get", vec![b.p(0), int(1), w.room.out(0)]);
-            b.set(e);
+            let now = b.set(e);
             let until = b.set(add(mul(load(b.p(2)), int(NS)), load(add(b.p(2), int(8)))));
             let left = b.set(sub(until, load(w.room.out(0))));
             let wait = b.branch(|b| {
@@ -473,7 +473,7 @@ impl Wasi<'_> {
                 let again = call(me, (0..4).map(|i| b.p(i)).collect());
                 w.then(e, again)
             });
-            word(lt(int(0), left), wait, int(0))
+            w.then(now, word(lt(int(0), left), wait, int(0)))
         })
     }
 
@@ -612,6 +612,11 @@ impl Wasi<'_> {
                 let at = w.fns.static_block(&[path.as_bytes(), b"\0"].concat());
                 r = ne0(call(same, vec![b.p(0), int(at)]), call(text, vec![]), r, Ty::I64);
             }
+            // Links to pipes on Linux, which a host follows as if they were names.
+            for (stream, path) in ["/dev/stdin", "/dev/stdout", "/dev/stderr"].into_iter().enumerate() {
+                let at = w.fns.static_block(&[path.as_bytes(), b"\0"].concat());
+                r = ne0(call(same, vec![b.p(0), int(at)]), int(FIRST_HANDLE + stream as i64), r, Ty::I64);
+            }
             r
         })
     }
@@ -699,6 +704,9 @@ impl Wasi<'_> {
     /// `wasi.fill_stat(e, to) -> 0`, or minus the error if `e` is one: makes the `stat` of Linux from that of WASI. There are no
     /// permissions, so those bits are 0.
     fn fill_stat(&mut self) -> FuncId {
+        // WASI has nanoseconds since 1970 without a sign, up to the year 2554, and hosts give a time before 1970 as minus so many.
+        // No file system of 32 bits goes back further than 2^31 seconds, so what seems to be before that is after the year 2262.
+        let time = self.func("wasi.time", 1, Ty::I64, |_, b, _| word(lt(b.p(0), int(-NS << 31)), int(i64::MAX), b.p(0)));
         self.func("wasi.fill_stat", 2, Ty::I64, |w, b, _| {
             let (e, to) = (b.p(0), b.p(1));
             let fill = b.branch(|b| {
@@ -711,8 +719,9 @@ impl Wasi<'_> {
                 put(24, mul(kind, int(1 << 12)));
                 put(48, from(32)); // size
                 for (i, at) in [72, 88, 104].into_iter().enumerate() {
-                    put(at, div(from(40 + 8 * i as i64), NS));
-                    put(at + 8, rem(from(40 + 8 * i as i64), NS));
+                    let time = call(time, vec![from(40 + 8 * i as i64)]);
+                    b.run(store(add(to.clone(), int(at)), div(time.clone(), NS)));
+                    b.run(store(add(to.clone(), int(at + 8)), rem(time, NS)));
                 }
                 int(0)
             });

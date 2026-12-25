@@ -7,7 +7,6 @@
 //!
 //! - A loop has a variable that says when to count: its own counter if it has one, else a new one. It counts
 //!   once in [`BLOCK`] turns, or in fewer if a turn may cost more, and pays one test of a few bits in each.
-//!   One that is known to end soon pays nothing.
 //! - A loop whose turns may be long, as those with a long loop inside, counts each turn.
 //! - A function counts each call if it is part of a circle of calls, or if a call may cost more
 //!   than [`CALL`] instructions before anything is counted. The second is for the functions of a
@@ -66,7 +65,7 @@ impl Turns {
         Turns { recursive, cost: vec![1; funs.len()], small }
     }
 
-    /// Puts the counting into `f`, which is function `i`. The functions it calls come first.
+    /// Puts the counting into `f`, which is function `i`. The functions it calls come first, or it would take their calls for cheap.
     pub(super) fn count(&mut self, f: &mut Fun, i: usize) {
         let cfg = Cfg::new(f);
         let own: Vec<u64> = f.blocks.iter().map(|b| b.insts.iter().map(|i| self.of(i)).sum::<u64>() + 1).collect();
@@ -90,14 +89,10 @@ impl Turns {
         for (k, l) in cfg.loops.iter().enumerate().rev() {
             let h = l.header;
             let counter = resume::counter(f, &cfg, &sums, h);
-            let known = counter.as_ref().and_then(|c| c.most).map(|n| n.saturating_mul(turn[k]));
             let turns = 1 << (MOST / turn[k].max(1)).clamp(1, BLOCK).ilog2();
-            let all = known.filter(|n| *n <= MOST).unwrap_or(turn[k].saturating_mul(if turns < LEAST { 1 } else { turns }));
+            let all = turn[k].saturating_mul(if turns < LEAST { 1 } else { turns });
             let around = turn.get_mut(l.parent as usize).unwrap_or(&mut rest);
             *around = around.saturating_add(all);
-            if known.is_some_and(|n| n <= MOST) {
-                continue;
-            }
             if turns < LEAST {
                 counts.push((h, Err(turn[k])));
                 continue;

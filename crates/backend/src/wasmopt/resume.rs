@@ -59,7 +59,7 @@
 
 use super::shape::End;
 use super::{Arg, Code, Node, Order, Vt};
-use crate::mir::{BinOp, Cc, Cfg, Fun, Inst, Lists, Map, Op, Term, B, NONE, V};
+use crate::mir::{BinOp, Cfg, Fun, Inst, Lists, Map, Op, B, NONE, V};
 use crate::wasm::{op, uleb, Shared};
 
 /// The turns a loop with a counter makes at once; a loop that makes no more is no point.
@@ -111,7 +111,7 @@ fn choose(f: &Fun, cfg: &Cfg) -> Vec<(B, Option<(V, i64)>)> {
     let mut points = Vec::new();
     for (l, inner) in cfg.loops.iter().zip(leaf) {
         let counter = if inner { counter(f, cfg, &sums, l.header) } else { None };
-        if l.parent == NONE && points.len() < MAX_POINTS && !counter.as_ref().is_some_and(|c| c.most.is_some()) {
+        if l.parent == NONE && points.len() < MAX_POINTS {
             points.push((l.header, counter.map(|c| (c.v, c.mask))));
         }
     }
@@ -139,15 +139,6 @@ pub(super) struct Counter {
     pub(super) v: V,
     /// The bits of it that are all 0 once in [`BLOCK`] turns.
     pub(super) mask: i64,
-    /// The most turns the loop makes, if that is known and below [`BLOCK`].
-    pub(super) most: Option<u64>,
-}
-
-fn constant(o: Op) -> Option<i64> {
-    match o {
-        Op::I(k) => Some(k),
-        Op::V(_) | Op::F(_) => None,
-    }
 }
 
 pub(super) fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Option<Counter> {
@@ -164,17 +155,7 @@ pub(super) fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Opti
         if low >= 40 || steps.any(|s| s != Some(step)) {
             return None;
         }
-        let first = cfg.preds[h as usize].iter().filter(|b| !cfg.dominates(h, **b)).flat_map(|b| args(*b, k));
-        // It goes on only while the next one is less than a constant.
-        let last = back(cfg, h).map(|b| match &f.blocks[b as usize].term {
-            Term::Br { cond, t, f } if !cond.test && by(cond.a).is_some() && f.to != h && t.to == h && cond.cc == Cc::L => constant(cond.b),
-            _ => None,
-        });
-        let first = first.map(constant).collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().min());
-        let last = last.collect::<Option<Vec<i64>>>().and_then(|all| all.into_iter().max());
-        let most = first.zip(last).filter(|_| step > 0).map(|(a, b)| (i128::from(b) - i128::from(a)).max(0) / i128::from(step) + 1);
-        let most = most.filter(|n| *n <= i128::from(BLOCK)).map(|n| n as u64);
-        Some(Counter { v: p, mask: i64::from(BLOCK - 1) << low, most })
+        Some(Counter { v: p, mask: i64::from(BLOCK - 1) << low })
     })
 }
 

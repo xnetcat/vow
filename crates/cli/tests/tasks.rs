@@ -42,19 +42,78 @@ fn the_end_of_listening() {
     }
 }
 
-/// Linux leaves a connection for which a listener has no room without an answer; others refuse it.
+/// Linux leaves a connection for which a listener has no room without an answer; others refuse it. The listener is a native program:
+/// Node takes connections by itself, as many as come.
 #[test]
 #[cfg(target_os = "linux")]
 fn connecting() {
+    let mut full = Running::start(Target::Native, &["full"]);
+    assert_eq!(full.line(), "11");
+    let port = full.line();
     for target in TARGETS {
-        let ran = run(tasks().command(target).arg("connect"), b"");
-        assert_eq!(
-            (ran.text(), ran.status),
-            ("11\nconnect 125 125 125\n", Some(0)),
-            "{target:?}: {}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
+        let ran = run(tasks().command(target).args(["connect", port.trim_start_matches("port ")]), b"");
+        assert_eq!((ran.text(), ran.status), ("connect 125 125 125\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
+}
+
+/// Node takes every connection at once. Those that nobody accepts do not become more and more: beyond 1024 they are reset.
+#[test]
+fn connections_that_nobody_takes() {
+    let ran = run(tasks().command(Target::Loaded).arg("flood"), b"");
+    assert_eq!((ran.text(), ran.status), ("1024\n0\n", Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+/// Datagrams that nobody receives do not become more and more either, also when there is nothing in them.
+#[test]
+fn datagrams_that_nobody_takes() {
+    let ran = run(tasks().command(Target::Loaded).arg("empty"), b"");
+    let n: i64 = ran.text().trim().parse().expect("a number");
+    assert!((1000..=2048).contains(&n) && ran.status == Some(0), "{n}");
+}
+
+/// `apps.mjs` with the program and this case: several programs in one process of Node, and what is left after one has ended.
+fn apps(case: &str) -> Running {
+    let program = tasks().command(Target::Loaded);
+    let mut c = Command::new(program.get_program());
+    let script = root().join("crates/cli/tests/outside/apps.mjs");
+    let args: Vec<_> =
+        program.get_args().map(|a| if a.to_string_lossy().ends_with("program.mjs") { script.as_os_str() } else { a }).collect();
+    Running::of(c.args(args).arg(case))
+}
+
+/// A socket that is being opened when the program ends is closed as soon as it is there: nothing keeps the process or the port.
+#[test]
+fn nothing_is_open_after_the_end() {
+    for case in ["server", "datagrams"] {
+        let mut p = apps(case);
+        assert_eq!(p.line(), "stopped", "{case}");
+        assert_eq!(p.end(), (Some(0), None, "free\n".into()), "{case}");
+    }
+}
+
+/// Every program of a process hears a signal, and when the last one that asked for signals is done with them, the next one ends the process. So does
+/// one that comes after the first and before that.
+#[test]
+fn signals_of_several_programs() {
+    let mut p = apps("signals");
+    assert_eq!((p.line(), p.line()), ("ready".into(), "ready".into()));
+    p.signal("INT");
+    assert_eq!((p.line(), p.line()), ("stopped".into(), "stopped".into()));
+    assert_eq!(p.line(), "no listener");
+    p.signal("INT");
+    assert_eq!(p.end(), (None, Some(2), String::new()));
+    // One program ends without having heard any signal. The other goes on to hear them.
+    let mut p = apps("one-ends");
+    assert_eq!(p.line(), "one is left");
+    p.signal("TERM");
+    assert_eq!((p.line(), p.line()), ("stopped".into(), "no listener".into()));
+    p.signal("TERM");
+    assert_eq!(p.end(), (None, Some(15), String::new()));
+    let mut p = apps("two-at-once");
+    assert_eq!(p.line(), "ready");
+    p.signal("INT");
+    let (status, signal, rest) = p.end();
+    assert_eq!((status, signal), (None, Some(2)), "{rest}");
 }
 
 struct Running {
@@ -229,12 +288,15 @@ fn a_server_ends_after_what_it_has_begun() {
 #[test]
 fn a_server_does_not_wait_longer_than_it_says() {
     for target in TARGETS {
-        let server = Server::start(target, "700", &[]);
+        let mut server = Server::start(target, "700", &[]);
         let mut half = server.connect();
         write!(half, "GET / HTTP/1.1\r\nho").expect("send");
-        let large = server.ask("/large");
+        let mut large = server.ask("/large");
         let never = server.ask("/never");
-        std::thread::sleep(Duration::from_millis(300));
+        // Both are being answered. A thread may take its time to begin, above all as WebAssembly.
+        assert_eq!(server.running.line(), "waiting");
+        large.read_exact(&mut [0]).expect("an answer");
+        std::thread::sleep(Duration::from_millis(100));
         let start = Instant::now();
         server.running.signal("INT");
         assert_eq!(server.running.end(), (Some(0), None, "ended\n1\n".into()), "{target:?}");
@@ -365,7 +427,7 @@ fn the_crawler() {
         assert_eq!((ran.text(), ran.status), ("13 pages, broken links: 0\n", Some(0)), "{target:?}");
         assert_eq!(*seen.lock().unwrap(), (0, 3), "{target:?}: three at a time");
 
-        let (port, _) = site(true);
+        let (port, seen) = site(true);
         let address = format!("http://127.0.0.1:{port}/");
         let start = Instant::now();
         let ran = run(crawl.command(target).args([&address, "13", "2"]), b"");
@@ -377,7 +439,13 @@ fn the_crawler() {
             start.elapsed()
         );
 
+        *seen.lock().unwrap() = (0, 0);
         let mut child = crawl.command(target).args([&address, "13"]).stdout(Stdio::piped()).spawn().expect("start");
+        // A thread may take its time to begin, above all as WebAssembly.
+        let start = Instant::now();
+        while seen.lock().unwrap().1 == 0 && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         std::thread::sleep(Duration::from_secs(1));
         assert!(Command::new("kill").arg("-INT").arg(child.id().to_string()).status().expect("kill").success());
         wait(&mut child, Duration::from_secs(20));

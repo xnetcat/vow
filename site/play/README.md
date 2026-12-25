@@ -25,7 +25,7 @@ A page needs the whole directory, under any URL; `play.js` finds the other files
 | `play.js`, `play.d.ts` | what a page imports, and its types |
 | `play-worker.js`, `vow.wasm` | the worker with the compiler |
 | `proofs/` | what the checkers found out about the library, a file for each of its modules, compressed. A page loads those that a program imports |
-| `play-run.js`, `vow.js`, `vow-threads.js`, `vow-worker.js` | the worker that runs a program, and `web/` |
+| `play-run.js`, `vow.js`, `vow-threads.js`, `vow-worker.js`, `vow-net.js` | the worker that runs a program, and `web/` |
 | `vow-ui.js` | for `runPage` |
 | `test.html` | a page to try it by hand: `python3 -m http.server -d site/play/dist`, then `/test.html` |
 

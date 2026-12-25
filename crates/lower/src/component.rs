@@ -275,15 +275,19 @@ impl Lowerer<'_> {
                 _ => None,
             })
             .collect();
+        // What each name was in the program.
+        let mut functions: HashMap<(String, String), Name> = HashMap::new();
+        let mut modules: HashMap<String, Name> = HashMap::new();
         for e in externs {
             let Some((id, params)) = self.import_by_name.get(&e.name).cloned() else { continue };
+            let Link::Import { module: own_module, name: own_name } = &e.link else { continue };
             let import = &mut self.imports[id.0 as usize];
             let host = |t: Ty| match t {
                 Ty::F64 => Wit::F64,
                 Ty::Bool => Wit::Bool,
                 _ => Wit::S64,
             };
-            let mut f = WitFunc { name: kebab(&import.name), params: Vec::new(), ret: (import.ret != Ty::Unit).then(|| host(import.ret)) };
+            let mut f = WitFunc { name: kebab(own_name), params: Vec::new(), ret: (import.ret != Ty::Unit).then(|| host(import.ret)) };
             for (p, param) in params.iter().zip(&e.params) {
                 match p {
                     HostParam::Scalar(t) => f.params.push((kebab(&param.name), host(*t))),
@@ -295,7 +299,15 @@ impl Lowerer<'_> {
             if f.params.len() > MOST {
                 return Err(format!("`{}` takes more than {MOST} numbers, which a component of Vow cannot", e.name));
             }
-            let module = kebab(&import.module);
+            let module = kebab(own_module);
+            let first = modules.entry(module.clone()).or_insert_with(|| own_module.clone());
+            if first != own_module {
+                return Err(format!("the hosts \"{first}\" and \"{own_module}\" are both `{module}` in a component"));
+            }
+            let first = functions.entry((module.clone(), f.name.clone())).or_insert_with(|| own_name.clone());
+            if first != own_name {
+                return Err(format!("\"{first}\" and \"{own_name}\" of the host \"{own_module}\" are both `{}` in a component", f.name));
+            }
             let kinds: String = f.params.iter().map(|(_, t)| kind(*t)).collect();
             import.name = f.name.clone();
             import.module = canonical(&kinds, f.ret.map_or("", kind), &module);
@@ -304,11 +316,9 @@ impl Lowerer<'_> {
                 world.imports.len() - 1
             });
             let there = &mut world.imports[at].1;
-            // Two externs may stand for one function.
-            match there.iter().find(|g| g.name == f.name) {
-                None => there.push(f),
-                Some(g) if g.ret == f.ret && g.params.iter().map(|p| p.1).eq(f.params.iter().map(|p| p.1)) => {}
-                Some(_) => return Err(format!("two functions of the host are `{}` of `{module}` in a component", f.name)),
+            // Two externs may stand for one function, and then they have the same types.
+            if there.iter().all(|g| g.name != f.name) {
+                there.push(f);
             }
         }
         Ok(())

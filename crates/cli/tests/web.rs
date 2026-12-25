@@ -721,6 +721,16 @@ fn a_module_comes_with_what_loads_it() {
         assert!(std::fs::read(dir.path("vow.js")).expect("read") == mine && !there("lib.wasm"));
     }
 
+    // The types of the exports and those of vow.js would be one file.
+    std::fs::remove_file(dir.path("vow.js")).expect("remove");
+    let before = std::fs::read(dir.path("vow.d.ts")).expect("the types");
+    for name in ["vow.wasm", "VOW.wasm"] {
+        let out = build("lib.vow", &["--loader", "-o", s(&dir.path(name))]);
+        assert!(out.status == Some(2) && out.stderr.contains("choose another name"), "{}", out.stderr);
+        assert!(std::fs::read(dir.path("vow.d.ts")).expect("read") == before && !there("vow.js"));
+    }
+    assert_eq!(build("lib.vow", &["-o", s(&dir.path("vow.wasm"))]).status, Some(0), "without the loader there is no such file");
+
     // An executable begins somewhere, and it has no use for a loader.
     let file = dir.path("lib.vow");
     let out = vow(&["build", s(&file)]);
@@ -743,6 +753,7 @@ fn a_module_comes_with_its_types() {
          export fn tally.end(t: Tally) -> Str { match t { mk(n, name) => name } }\n\
          export fn half(x: f64, this: f64) -> f64 { x *. this }\n\
          export fn even(n: i64) -> Bool { i64.rem(n, 2) == 0 }\n\
+         export fn twice(n: i64, n: i64, n2: i64, n: f64) -> i64 { n2 }\n\
          export proc nothing() { }\n",
     );
     let out = vow(&["build", s(&dir.path("kinds.vow")), "--target", "wasm", "--loader"]);
@@ -754,7 +765,8 @@ fn a_module_comes_with_its_types() {
         " Exports {\n  \"even\"(n: number | bigint): boolean;\n  \"half\"(x: number, this$: number): number;\n  \"nothing\"(): undefined;\n  \
          \"tally.add\"(t: /* used up */ VowHandle<\"Tally\">, n: number | bigint, new$: boolean): VowHandle<\"Tally\">;\n  \
          \"tally.count\"(t: VowHandle<\"Tally\">): number;\n  \"tally.end\"(t: /* used up */ VowHandle<\"Tally\">): string;\n  \
-         \"tally.new\"(name: string | Uint8Array): VowHandle<\"Tally\">;\n}\n"
+         \"tally.new\"(name: string | Uint8Array): VowHandle<\"Tally\">;\n  \
+         \"twice\"(n: number | bigint, n3: number | bigint, n2: number | bigint, n4: number): number;\n}\n"
     );
     let good = "import { loadVow, VowAbort, type VowHandle } from \"./vow.js\";\nimport type { Exports } from \"./kinds.d.ts\";\n\
         import { readFile } from \"node:fs/promises\";\n\
@@ -802,6 +814,20 @@ fn examples_for_hosts() {
     let main = root().join("examples/hosts/main.vow");
     let out = vow(&["build", s(&main), "--target", "wasm", "--loader", "-o", s(&dir.path("shop.wasm"))]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
+    // A program that ends itself when the order is "break", and then answers nothing more.
+    let vow_js = std::fs::read_to_string(dir.path("vow.js")).expect("the loader");
+    assert_eq!(vow_js.matches("export async function loadVow(").count(), 1);
+    let breaks = r#"
+        export async function loadVow(module) {
+          const { exports } = await load(module);
+          let over = false;
+          return { exports: { quote(order) {
+            over ||= new TextDecoder().decode(order) === "break";
+            if (over) throw new Error("the program has ended");
+            return exports.quote(order);
+          } } };
+        }"#;
+    std::fs::write(dir.path("vow.js"), vow_js.replace("export async function loadVow(", "async function load(") + breaks).expect("write");
     let run = |name: &str, script: &str| {
         std::fs::write(dir.path(name), script).expect("write");
         let out = run_cmd(std::process::Command::new("node").arg(name).current_dir(dir.path("")), Duration::from_secs(60));
@@ -823,6 +849,12 @@ fn examples_for_hosts() {
         }
         assert.equal((await ask({})).status, 405);
         assert.equal((await ask({ method: "POST", body: "x".repeat(200_000) })).status, 413);
+        // A body without an end is not waited for.
+        const stop = new AbortController(), zeros = new Uint8Array(10_000);
+        const endless = new ReadableStream({ async pull(c) { await new Promise(setImmediate); c.enqueue(zeros); } });
+        assert.equal((await ask({ method: "POST", body: endless, duplex: "half", signal: stop.signal })).status, 413);
+        stop.abort();
+        assert.equal((await ask({ method: "POST", body: "break" })).status, 500);
         const all = await Promise.all(Array.from({ length: 50 }, (_, i) => ask({ method: "POST", body: order([{ price: i, count: 1 }]) }).then((r) => r.json())));
         assert.deepEqual(all.map((a) => a.pay), all.map((_, i) => i));
         console.log("done");
@@ -836,6 +868,13 @@ fn examples_for_hosts() {
         process.on("exit", () => server.kill());
         const at = String((await server.stdout[Symbol.asyncIterator]().next()).value).trim();
         const ask = (init) => fetch(at, init);
+        const {{ connect }} = await import("node:net");
+        for (const end of ["destroy", "resetAndDestroy"]) {{
+          const c = connect(new URL(at).port, "127.0.0.1");
+          await new Promise((r) => c.write("POST / HTTP/1.1\r\nhost: here\r\ncontent-length: 1000\r\n\r\n{{", r));
+          await new Promise((r) => setTimeout(r, 50));
+          c[end]();
+        }}
         {CHECK}
         process.exit(0);"#
         ),
@@ -859,6 +898,8 @@ fn examples_for_hosts() {
         WebAssembly.Module = new Proxy(WebAssembly.Module, {{ construct: refuse }});
         delete globalThis.process;
         const ask = (init) => worker.fetch(new Request("https://shop.example/", init));
+        const broken = new ReadableStream({{ pull(c) {{ c.error(new Error("gone")); }} }});
+        assert.equal((await ask({{ method: "POST", body: broken, duplex: "half" }})).status, 400);
         {CHECK}"#
         ),
     );
@@ -924,8 +965,8 @@ fn a_program_that_never_ends_is_stopped() {
                 r#"const bytes = readFileSync({out:?});
                 for (const [name, n] of [["turns", 1], ["counted", 0], ["nested", 1], ["calls", 90], ["circle", 1], ["doubling", 1000003]]) {{
                   const app = await loadVow(bytes, {{ patience: 200 }});
+                  const from = performance.now(); // the time of `fine` counts, too
                   assert.equal(app.exports.fine(n), 0);
-                  const from = performance.now();
                   assert.throws(() => app.exports[name](n), {{ name: "VowPatience", message: /did not end within 200 milliseconds/ }}, name);
                   const took = performance.now() - from;
                   assert(took >= 195 && took < 4000, `${{name}} was stopped after ${{took}} ms`);

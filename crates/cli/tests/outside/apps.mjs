@@ -1,0 +1,56 @@
+// `node apps.mjs MODULE CASE`: several programs of `tasks.vow` in one process, and what is left when one has ended. See `tasks.rs`.
+import { readFileSync, writeSync } from "node:fs";
+import net from "node:net";
+import dgram from "node:dgram";
+import { loadVow } from "../../../../web/vow.js";
+
+const [path, what] = process.argv.slice(2);
+const bytes = readFileSync(path);
+const say = (text) => writeSync(1, `${text}\n`);
+const load = (args, stdout = (text) => writeSync(1, text)) => loadVow(bytes, { args, stdout });
+const until = async (f) => { while (!f()) await new Promise((r) => setTimeout(r, 2)); };
+const listeners = () => process.listenerCount("SIGINT") + process.listenerCount("SIGTERM");
+
+/** Runs the program with `args`, and stops it when it has asked `from[name]` for a socket, which does not listen then. */
+async function stopped(from, name, args) {
+  const make = from[name];
+  let closed = false;
+  const app = await load(args, () => {});
+  from[name] = (...of) => { const made = make(...of); made.on("close", () => { closed = true; }); queueMicrotask(() => app.stop()); from[name] = make; return made; };
+  await app.main().then(() => { throw new Error("it has ended"); }, () => {});
+  say("stopped");
+  // The process ends when nothing is open any more, and closing is told.
+  await until(() => closed);
+  say("free");
+}
+
+const cases = {
+  server: () => stopped(net, "createServer", ["serve", "0"]),
+  datagrams: () => stopped(dgram, "createSocket", ["binds"]),
+  async signals() {
+    for (const app of [await load(["signal"]), await load(["signal"])]) app.main();
+    await until(() => listeners() === 4);
+    await until(() => listeners() === 0);
+    say("no listener");
+  },
+  async "one-ends"() {
+    const [a, b] = [await load(["signal"], () => {}), await load(["signal"], (text) => { if (text !== "ready\n") writeSync(1, text); })];
+    a.main().catch(() => {});
+    b.main();
+    await until(() => listeners() === 4);
+    await a.stop();
+    if (listeners() === 2) say("one is left");
+    await until(() => listeners() === 0);
+    say("no listener");
+  },
+  // The second signal comes when the first one was heard, and the program is about to give up listening.
+  async "two-at-once"() {
+    const remove = process.removeListener;
+    process.removeListener = (name, hear) => {
+      if (name === "SIGINT") hear();
+      return remove.call(process, name, hear);
+    };
+    (await load(["signal"])).main();
+  },
+};
+await cases[what]();

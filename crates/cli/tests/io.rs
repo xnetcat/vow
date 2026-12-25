@@ -537,13 +537,26 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
     let own_errors = cfg!(target_os = "macos");
     let compare = |got: &[&str], what: &str, any_error: bool| {
         assert_eq!(got.len(), want.len(), "{what}");
+        let mut wrong = String::new();
         for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             // `c/` where `c` is a file: Rust says that it exists, the library that it is no directory.
             let alike = operations[i].0 == "mkdirs" && [g, &&w[..]].iter().all(|r| ["17", "20"].contains(r));
             let error = |r: &str| r.parse::<u32>().is_ok();
             let alike = alike || any_error && error(g) && error(w);
-            assert!(alike || g == w, "{what}: operation {i}, `{}`: {g} and not {w}", input.lines().nth(i).unwrap_or("?"));
+            // A file that is to be made with a `/` after its name: the system says that this is a directory, and `node:wasi`, which first
+            // looks whether the name is a link, that something is none (`a_host_that_looks_for_links_first`).
+            let (op, a, b) = &operations[i];
+            let made = match *op {
+                "write" | "append" | "new" => a.ends_with(b"/"),
+                "copy" => b.ends_with(b"/"),
+                _ => false,
+            };
+            let alike = alike || made && what == "Wasi" && (*g, &w[..]) == ("20", "21");
+            if !alike && g != w {
+                let _ = writeln!(wrong, "operation {i}, `{}`: {g} and not {w}", input.lines().nth(i).unwrap_or("?"));
+            }
         }
+        assert!(wrong.is_empty(), "{what}:\n{wrong}");
     };
     compare(&world, "interpreter", own_errors);
     for &target in targets {
@@ -558,6 +571,28 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
         }
         compare(&got, &format!("{target:?}"), own_errors);
     }
+}
+
+/// `node:wasi` alone, without a program of Vow: to make the file `f/`, where `f` is a file, is "not a directory" (54 in WASI), and Linux says
+/// "is a directory".
+#[test]
+fn a_host_that_looks_for_links_first() {
+    let dir = Dir::new("links-first");
+    std::fs::write(dir.path("f"), "").expect("write");
+    let script = r#"
+        import { WASI } from "node:wasi";
+        import { openSync } from "node:fs";
+        const wasi = new WASI({ version: "preview1", preopens: { ".": "." } }), memory = new WebAssembly.Memory({ initial: 1 });
+        wasi.start({ exports: { memory, _start() {} } });
+        new Uint8Array(memory.buffer).set([102, 47]);
+        const create = 1, rights = 1n << 6n;
+        let error;
+        try { openSync("f/", "w"); } catch (e) { error = e.code; }
+        console.log(wasi.wasiImport.path_open(3, 1, 0, 2, create, rights, 0n, 0, 8), error);"#;
+    let mut node = std::process::Command::new("node");
+    let ran = run(node.args(["--no-warnings", "--input-type=module", "-e", script]).current_dir(&dir.0), b"");
+    let system = if cfg!(target_os = "linux") { "EISDIR" } else { "ENOTDIR" };
+    assert_eq!(ran.text(), format!("54 {system}\n"), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 // ----- Lines -----

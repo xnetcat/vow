@@ -447,7 +447,15 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    for (name, text) in &beside {
+    for (i, (name, text)) in beside.iter().enumerate() {
+        // Some file systems take `VOW.d.ts` for `vow.d.ts`.
+        if beside[..i].iter().any(|(other, _)| other.eq_ignore_ascii_case(name)) {
+            complain!(
+                "vow: the types of the exports would be in {name}, which has those of vow.js; choose another name than {}",
+                out.display()
+            );
+            return ExitCode::from(2);
+        }
         // A file of this name that is not one of ours is somebody's work.
         let path = out.with_file_name(name);
         if path == out {

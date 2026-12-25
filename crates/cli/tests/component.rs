@@ -209,6 +209,30 @@ say(f.f(20n));"#;
     assert_eq!(in_node("hosted", PROGRAMS[3].1, script), "41\n");
 }
 
+/// Two names in the program for one function of the host are one import.
+#[test]
+fn one_function_with_two_names() {
+    let text = "extern proc a() -> i64 = \"some.host\" \"next_one\";\nextern proc b() -> i64 = \"some.host\" \"next_one\";\nextern proc c() -> i64 = \"some.host\" \"other\";\n\
+                export proc f() -> i64 { a() * 100 + b() * 10 + c() }\n";
+    let script = "let n = 0n;\nconst { f } = await host({ \"some-host\": { \"next-one\": () => ++n, other: () => 7n } });\nsay(f.f());";
+    assert_eq!(in_node("two-names", text, script), "127\n");
+}
+
+/// Every word of WIT can be a name in a program.
+#[test]
+fn words_of_wit() {
+    let Some(tool) = tool() else { return };
+    // `f64` is a function of Vow already.
+    let words =
+        "use func u8 u16 u32 u64 s8 s16 s32 s64 f32 char record resource own borrow flags variant enum bool string option result future \
+                 stream list from static interface tuple world package constructor include async map union error.context";
+    let text: String =
+        words.split_whitespace().map(|w| format!("export fn {w}({}_: i64) -> i64 {{ {0}_ }}\n", w.replace('.', "_"))).collect();
+    let c = made("words", &text);
+    theirs(&tool, &c, &Dir::new("words"));
+    assert!(c.wit.contains("export %error-context: func("), "{}", c.wit);
+}
+
 /// What a component cannot be says so.
 #[test]
 fn refusals() {
@@ -223,8 +247,12 @@ fn refusals() {
         ("export fn f(a_b: i64, aB: i64) -> i64 { a_b }\n".into(), "two parameters of `f` are `a-b`"),
         ("type Tally : Own { mk(n: i64) }\nexport fn tally(n: i64) -> Tally { Tally.mk(n) }\n".into(), "two names of the program are `tally`"),
         (
-            "extern proc a() -> i64 = \"h\" \"x_y\";\nextern proc b() -> f64 = \"h\" \"xY\";\nexport proc f() -> f64 { let n = a(); b() }\n".into(),
-            "two functions of the host are `x-y`",
+            "extern proc a() -> i64 = \"h\" \"x_y\";\nextern proc b() -> i64 = \"h\" \"xY\";\nexport proc f() -> i64 { a() + b() }\n".into(),
+            "\"x_y\" and \"xY\" of the host \"h\" are both `x-y`",
+        ),
+        (
+            "extern proc a() -> i64 = \"some.host\" \"a\";\nextern proc b() -> i64 = \"some_host\" \"b\";\nexport proc f() -> i64 { a() + b() }\n".into(),
+            "the hosts \"some.host\" and \"some_host\" are both `some-host`",
         ),
     ];
     for (text, want) in cases {

@@ -334,6 +334,43 @@ const cases = {
     assert(part < 0.4, `${part} processors are in use after the end`);
   },
 
+  // `patience` is for `main` and the calls, which may wait as long as they like.
+  async patience_in_workers() {
+    const late = { name: "VowPatience", message: /did not end within 200 milliseconds/ };
+    for (const [name, ...args] of [["search", 1], ["nags"], ["fib", 80]]) {
+      const { app, seen } = await load({ patience: 200, processors: 1 });
+      const from = performance.now(), other = app.call("never").catch((e) => e);
+      await assert.rejects(app.call(name, ...args), late, name);
+      assert(performance.now() - from >= 200);
+      assert.equal((await other).name, "VowPatience");
+      await assert.rejects(app.call("plain", 1, 2), /has stopped/);
+      assert.deepEqual(seen.ended, []);
+      await gone();
+    }
+    const { app, seen } = await load({ patience: 200 });
+    // On this thread as before, and what threads of the program do has no limit.
+    app.exports.busy();
+    assert.equal(await app.call("works", 25), 25);
+    assert.equal(await app.call("naps", 400), 2);
+    const waits = app.call("never").catch((e) => e);
+    await sleep(500);
+    assert.equal(await app.call("plain", 1, 2), 3);
+    // A worker that is used again begins anew.
+    for (let i = 0; i < 20; i++) await app.call("works", 1);
+    assert.deepEqual(seen.ended, []);
+    await app.stop();
+    assert.match((await waits).message, /was stopped/);
+    await gone();
+    // Without a limit it goes on.
+    const { app: free } = await load();
+    let ended = false;
+    free.call("search", 1).catch(() => { ended = true; });
+    await sleep(600);
+    assert(!ended);
+    await free.stop();
+    await gone();
+  },
+
   // A thread that is done is used for the next `spawn`, and a worker for the next call.
   async workers_are_used_again() {
     const { app } = await load();

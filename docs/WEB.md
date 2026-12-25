@@ -825,6 +825,7 @@ them as `app.exports.add(2, 3)`.
 
 ```text
 import type { Exports } from "./prog.d.ts";
+import type { VowHandle } from "./vow.js";
 const app = await loadVow<Exports>(readFile("prog.wasm"));
 const t: VowHandle<"Tally"> = app.exports["tally.new"]("tea");
 ```
@@ -840,11 +841,16 @@ vow build prog.vow --target wasi          # prog.wasm
 wasmtime run --dir . prog.wasm a b
 ```
 
-The module imports functions of WASI preview 1 and nothing else, so it needs no `vow.js`: wasmtime, `node:wasi` and Bun run it. `--small` works as above.
+The module imports functions of WASI preview 1, so it needs no `vow.js`: wasmtime, `node:wasi` and Bun run it. An `extern proc` is an import, too, which the
+host has to give it. `--small` works as above.
 
 - The program sees the directories that the host gives it. A path belongs to the longest name that it begins with. An absolute path is looked for only
   under names that begin with `/`: with `--dir .`, `/etc/hosts` is not `./etc/hosts` as it is for programs in C and Rust. Outside of the directories, the
   error is 13, "permission denied".
+- Which of two errors an operation reports is up to the host: to make a file whose name ends in `/`, where there is a file of that name, is 21 on Linux
+  and 20 in `node:wasi`, which looks for links first.
+- `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are the streams of the program, whatever the directories are.
+- WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
 - WASI has no permissions of files: `mode` in `fs.Metadata` is 0, and a file that is created has those that the host chooses.
 - WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
 - wasmtime takes a status from 126 on for an error of its own and ends with another one.
@@ -889,7 +895,7 @@ world tally {
 | `extern proc f(..) = "host" "name"` | an import `name` of the interface `host` |
 
 - Without a linear type among the exports there is no interface, and the world exports the functions: `wasmtime run --invoke 'add(1, 2)' prog.wasm`.
-- WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`.
+- WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`, also those of an `extern proc` and its host.
 - A host that drops a resource without giving it to a function that takes it leaks its memory, as with `loadVow`. Export a function that ends it.
 - A `Str` that is not UTF-8 ends the component when it is a result.
 - The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters
@@ -919,6 +925,8 @@ process.exitCode = await app.main();
 - `main` and `app.call(..)` may use sockets. `app.exports.f(..)` runs on the thread that loaded the program, which must not wait: there they are the error
   `io.unsupported()`, as in a browser.
 - A token that waits for the standard input as well (`task.ready`) is that error, too: Node cannot tell whether something is there without taking it.
+- These engines take every connection at once. Beyond as many as `listen` was told to keep (1024 with `net.listen`), those that nobody has accepted are reset.
+- A signal is for all programs that one process has loaded, and each hears it. It ends the process when none of them listens for it any more.
 - A signal that was ignored when Node started has its usual effect after the program has stopped listening for it.
 - What was sent before the program ends still goes out, for at most two seconds if the other side does not take it.
 
@@ -993,6 +1001,9 @@ vow build prog.vow --target wasm --stoppable --loader
 const app = await loadVow(fetch("prog.wasm"), { patience: 200 });
 app.exports.search("text");       // throws after 200 ms, and then every call does
 ```
+
+With threads the limit is also for `app.main()` and each `app.call(..)`: for how long one computes without waiting for another thread, the clock or the
+outside world. The threads that the program starts itself, with `spawn` or `par let`, have none; `app.stop()` ends them.
 
 ## Threads
 

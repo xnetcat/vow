@@ -85,7 +85,7 @@ pub(crate) fn middle(
         in_loop: traits.inline_in_loop,
         roots: is_root,
     };
-    let order: Vec<usize> = comps.into_iter().flatten().collect();
+    let mut order: Vec<usize> = comps.into_iter().flatten().collect();
     for &i in &order {
         let mut f = funs[i].take().expect("each function is in one component");
         let mut calls = false;
@@ -116,6 +116,12 @@ pub(crate) fn middle(
     if traits.merge {
         same::merge(&mut funs, &roots);
         kept = self::reached(&funs, &roots);
+        // A call may lead to an equal function now that comes later.
+        let mut succ = vec![Vec::new(); n];
+        for (f, succ) in funs.iter().zip(&mut succ) {
+            f.iter().for_each(|f| call_sites(f, |g| succ.push(g)));
+        }
+        order = opt::sccs(&succ).into_iter().flatten().collect();
     }
     range::calls::find(&mut funs, &roots, &order);
     Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects })

@@ -727,7 +727,7 @@ proc main() -> i64 {
     built("cells", src).prints(5, 0, "6000\n3000\n");
 }
 
-/// A server has no sockets in WebAssembly, and says so.
+/// Where a module has no sockets, as in a browser, a server says so and ends. Node has them: `net.rs` and `http.rs`.
 #[test]
 fn a_server_without_sockets() {
     let src = std::fs::read_to_string(root().join("examples/http_server.vow")).expect("the example");
@@ -736,7 +736,19 @@ fn a_server_without_sockets() {
     std::fs::write(&file, src).expect("write");
     let out = vow(&["build", s(&file), "--target", "wasm", "-o", s(&module)]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
-    let out = run_cmd(&mut in_engine("node", &module), LIMIT);
+    let web = dir.path("web");
+    std::fs::create_dir(&web).expect("a directory");
+    for name in ["vow.js", "vow-threads.js", "vow-worker.js"] {
+        let mut text = std::fs::read_to_string(root().join("web").join(name)).expect(name);
+        if name == "vow.js" {
+            let loads = "(typeof process === \"object\" && process.getBuiltinModule ? await import(\"./vow-net.js\") : {})";
+            assert_eq!(text.matches(loads).count(), 1);
+            text = text.replace(loads, "{}");
+        }
+        std::fs::write(web.join(name), text).expect("write");
+    }
+    let out = run_cmd(in_engine("node", &module).env("VOW_WEB", &web), LIMIT);
+    assert!(!out.timed_out);
     assert_eq!((out.status, &*out.stdout, &*out.stderr), (Some(1), "", "listening: not supported here\n"));
 }
 

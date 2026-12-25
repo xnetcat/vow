@@ -29,7 +29,10 @@ pub fn build(checked: &Checked, name: &str, options: &vow_backend::Options) -> R
 // ----- Text -----
 
 /// The words of WIT, which are names only behind a `%`.
-const WORDS: [&str; 41] = [
+const WORDS: [&str; 44] = [
+    "error-context",
+    "map",
+    "union",
     "use",
     "type",
     "func",

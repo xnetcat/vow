@@ -47,7 +47,7 @@ export interface Options {
   processors?: number;
   /** For a program with threads: is told the error that ended it while no call was running. */
   ended?: (error: unknown) => void;
-  /** So many milliseconds a program that can be stopped may compute in one go. */
+  /** So many milliseconds a program that can be stopped may compute in one go, also in `main` and `call` of one with threads. */
   patience?: number;
 }
 

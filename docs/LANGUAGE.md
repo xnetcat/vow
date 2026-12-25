@@ -2604,7 +2604,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program or for WASI, a socket or thread for WASI, the outside world in a component |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, a socket or thread for WASI, the outside world in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |

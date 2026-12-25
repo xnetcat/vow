@@ -87,6 +87,8 @@
  * to go on, while it computes:
  *   patience: ms          an option: how long the program may keep this thread without giving it back, before it is ended
  *                         with an error whose name is "VowPatience". For ever when it is not given; `mount` gives 10000.
+ *                         With threads also: how long `app.main()` and each `app.call()` may compute in their workers without waiting for
+ *                         another thread, the clock or the outside world. Threads that the program itself starts have no limit.
  * `app.stop()` ends all threads of a program within some milliseconds, also those that compute, in every engine.
  *
  * Loading fails with a LinkError-style Error, before the program runs, when: the module imports
@@ -372,6 +374,8 @@ function nativeEnd(error) {
   throw error;
 }
 
+const impatient = (patience) => Object.assign(new Error(`the program did not end within ${patience} milliseconds, and was stopped`), { name: "VowPatience" });
+
 /**
  * The import `vow.tick`, which a module calls every few milliseconds while it computes: throws when this thread has not
  * been back in its event loop for `patience` milliseconds.
@@ -385,7 +389,7 @@ function ticking(patience, state) {
       since = performance.now();
       setTimeout(() => { since = null; });
     } else if (performance.now() - since > patience) {
-      throw Object.assign(new Error(`the program did not end within ${patience} milliseconds, and was stopped`), { name: "VowPatience" });
+      throw impatient(patience);
     }
   };
 }
@@ -768,7 +772,7 @@ export async function loadVow(source, options = {}) {
   if (shares) {
     const { gather, sockets: some } = await threads();
     sockets = some;
-    team = gather({ module, layout: JSON.parse(new TextDecoder().decode(shares)), put, processors, state, ended, VowAbort });
+    team = gather({ module, layout: JSON.parse(new TextDecoder().decode(shares)), put, processors, state, ended, patience, impatient, VowAbort });
   }
   const written = (f) => (team ? team.write(f) : f());
   const secretWords = secret.length > 0 ? secrets(secret) : {};

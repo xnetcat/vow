@@ -59,12 +59,66 @@ fn no_path_leads_out_of_a_directory() {
         .collect();
     let ran = files(".=in", &dir, &input);
     assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(ran.text().lines().count(), input.lines().count());
     for (line, answer) in input.lines().zip(ran.text().lines()) {
         // The link itself is in the directory.
         let own = line.starts_with("remove link") || line.starts_with("rename link");
         assert!(own || answer.parse::<u32>().is_ok(), "{line}: {answer}");
     }
     assert_eq!(std::fs::read(dir.path("secret")).expect("read"), b"secret");
+}
+
+/// WASI has 64 bits without a sign for a time, and hosts give one before 1970 as if there were a sign.
+#[test]
+fn times_that_only_a_host_has() {
+    let dir = Dir::new("ages");
+    std::fs::write(dir.path("f"), "").expect("write");
+    let p = program("crates/cli/tests/outside/files.vow");
+    let most = i64::MAX as u64;
+    let before = |seconds: u64| (seconds * 1_000_000_000).wrapping_neg();
+    for (host, want) in [
+        (0, 0),
+        (most, i64::MAX),
+        (most + 1, i64::MAX),
+        (15_000_000_000_000_000_000, i64::MAX),
+        // The last time of XFS, in 2486, and the first of file systems with 32 bits, in 1901.
+        (16_299_260_424_999_999_999, i64::MAX),
+        (before(1 << 31), -(1i64 << 31) * 1_000_000_000),
+        (before(1), -1_000_000_000),
+        (u64::MAX, -1),
+    ] {
+        let ran =
+            run(p.command(Target::Wasi).env("WASI_FAKE", format!("{{\"modified\": \"{host}\"}}")).current_dir(&dir.0), b"modified f \n");
+        assert_eq!(ran.text(), format!("ok {want}\n"), "{host}");
+    }
+}
+
+/// A clock that fails while the program waits does not look like the end of the wait.
+#[test]
+fn a_clock_that_fails() {
+    let text =
+        "import \"std/time.vow\";\nproc main() -> i64 {\n  match time.sleep_until(time.monotonic()) { ok => 0, error(code) => code }\n}\n";
+    let p = source("clock.vow", text);
+    let dir = Dir::new("clock");
+    assert_eq!(run(p.command(Target::Wasi).current_dir(&dir.0), b"").status, Some(0));
+    // 28 is "invalid argument" in WASI.
+    assert_eq!(run(p.command(Target::Wasi).env("WASI_FAKE", "{\"clock\": 28}").current_dir(&dir.0), b"").status, Some(22));
+}
+
+/// The names of the streams, where a host shows no `/dev` or cannot open them.
+#[test]
+fn streams_by_name() {
+    let p = program("crates/cli/tests/outside/files.vow");
+    let dir = Dir::new("streams");
+    let ran = run(
+        p.command(Target::Wasi).env("WASI_DIRS", ".=.").current_dir(&dir.0),
+        b"write %2fdev%2fstdout there%0a\nread %2fdev%2fnull \nread %2fdev%2fstdin \nlast",
+    );
+    assert!(ran.text().starts_with("there\n") && ran.text().contains("\n13\n"), "{}", ran.text());
+    assert_eq!(ran.status, Some(0));
+    let wc = program("examples/wc.vow");
+    let ran = run(wc.command(Target::Wasi).env("WASI_DIRS", "").arg("/dev/stdin").current_dir(&dir.0), b"a b\n");
+    assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n"), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 /// The host gets the low eight bits of what `main` returns, and nothing is lost of what was printed before.
@@ -229,6 +283,7 @@ fn the_outside_world_in_wasmtime() {
     let lines: Vec<&str> = ran.text().lines().collect();
     let names: std::collections::BTreeSet<&str> = lines[0].trim_start_matches("ok ").split_terminator(',').collect();
     assert_eq!((names.len(), lines[0].matches(',').count()), (3000, 3000));
+    assert_eq!((ran.status, lines.len()), (Some(0), 3), "{:?}", &lines[1..]);
     assert!(lines[1..].iter().all(|l| l.parse::<u32>().is_ok()), "{:?}", &lines[1..]);
 
     let p = program("crates/cli/tests/outside/environment.vow");

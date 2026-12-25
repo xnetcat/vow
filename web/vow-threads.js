@@ -27,7 +27,7 @@
  * and leave the program: `answer`, 32-bit words that only a worker and the keeper use, has at 1 the address in the memory
  * of what it sleeps for there. All else for which it sleeps is in `common`, and the first word of `answer`.
  *
- * Messages to a worker: first `start`, then `{ thread, argument }`, once, or `{ call, args, main }`, any number.
+ * Messages to a worker: first `start`, then `{ thread, argument }`, once, or `{ call, args, main, limit }`, any number.
  * `{ leave }` ends it.
  * From it: `{ output }`, `{ thread, argument }` starts one, `{ ask, args }` calls an import, whose result goes to
  * the memory `answer` of the worker, `{ result }` of a call, and `{ over }` when the program has ended.
@@ -39,7 +39,7 @@
  * SPDX-License-Identifier: 0BSD
  */
 
-export function gather({ module, layout, put, processors, state, ended, VowAbort }) {
+export function gather({ module, layout, put, processors, state, ended, patience: limit, impatient, VowAbort }) {
   const { base, initial, maximum } = layout;
   const [OVER, THREADS, LOCK, HEAD, TAIL, TOLD, CLOSED, LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7], GROW_LOCK = 16, WHY = 64, RING = 1 << 16, FIRST = WHY + (1 << 14);
   const fail = (msg) => { throw new Error(`vow.js: ${msg}`); };
@@ -220,9 +220,10 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
       if (!waits()) return [new Error("vow.js: a thread has ended the program and was ended itself before it could say why")];
     }
     const text = new TextDecoder().decode(new Uint8Array(common.buffer, WHY, common[LENGTH]).slice());
-    const { main, abort, noThread: none, name, message, stack } = JSON.parse(text);
+    const { main, abort, noThread: none, patience: over, name, message, stack } = JSON.parse(text);
     if (main !== undefined) return [new Error("`main` has returned"), BigInt(main)];
     if (abort !== undefined) return [new VowAbort(Number(abort))];
+    if (over !== undefined) return [impatient(over)];
     if (none) return [noThread("there is no room for another thread")];
     const error = new (name === "RuntimeError" ? WebAssembly.RuntimeError : name === "RangeError" ? RangeError : Error)(message);
     if (stack) error.stack = stack;
@@ -234,6 +235,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
   /** Calls an import for a worker that sleeps until it has the result. */
   function answer({ answer: to }, { ask, args }) {
     drain(); // so that what was printed before the call is there
+    if (state.over) return; // `output` has ended it
     const set = (done, value) => {
       if (typeof value === "number") new Float64Array(to.buffer, 8)[0] = value;
       else if (value !== undefined) new BigInt64Array(to.buffer, 8)[0] = value;
@@ -248,7 +250,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     const file = args[0] <= 1n ? given.system.waits(args[1]) : null;
     if (!file) {
       const result = given.system.asked(...args);
-      if (result instanceof Promise) result.then((value) => set(1, value), fault); else set(1, result);
+      if (result instanceof Promise) result.then((value) => set(5, value), fault); else set(1, result);
       return;
     }
     set(file.kind === "stdin" ? 2 : 3, BigInt(file.fd ?? 0));
@@ -327,7 +329,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
       w.hold(true);
       if (main) running = { resolve, reject };
       else { w.call = { resolve, reject }; calls.add(w); }
-      w.send({ call: name, args, main });
+      w.send({ call: name, args, main, limit });
     });
   }
 

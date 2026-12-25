@@ -29,6 +29,16 @@ fn versions() -> &'static [&'static str] {
     }
 }
 
+/// `recv_from`, again when a signal interrupts it, as `accept` and `read_exact` do by themselves.
+fn datagram(u: &UdpSocket, to: &mut [u8]) -> std::io::Result<(usize, std::net::SocketAddr)> {
+    loop {
+        match u.recv_from(to) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            r => return r,
+        }
+    }
+}
+
 #[test]
 fn a_program_talks_to_itself() {
     let dir = Dir::new("talk");
@@ -105,7 +115,7 @@ fn datagrams_with_rust() {
                 let bytes: Vec<u8> = (0..size).map(|i| i as u8).collect();
                 u.send_to(&bytes, to).expect("send");
                 let mut got = vec![0; 70_000];
-                let (n, from) = u.recv_from(&mut got).expect("receive");
+                let (n, from) = datagram(&u, &mut got).expect("receive");
                 assert!(from == to && got[..n] == bytes, "{size} bytes");
             }
             assert_eq!(wait(&mut child, Duration::from_secs(20)), Some(0));
@@ -443,7 +453,7 @@ fn a_real_name_server_that_answers_slowly() {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let mut b = [0; 600];
-                let (n, from) = udp.recv_from(&mut b).expect("question");
+                let (n, from) = datagram(&udp, &mut b).expect("question");
                 pause();
                 udp.send_to(&reply(&b[..n], OK | 0x200, &[]), from).expect("send");
                 // On a busy machine the time may be over before the program comes here.
@@ -486,7 +496,7 @@ fn a_real_name_server() {
             scope.spawn(|| {
                 let mut b = [0; 600];
                 for long in [false, true] {
-                    let (n, from) = udp.recv_from(&mut b).expect("question");
+                    let (n, from) = datagram(&udp, &mut b).expect("question");
                     // The answer to another question first.
                     udp.send_to(b"nonsense", from).expect("send");
                     udp.send_to(&if long { reply(&b[..n], OK | 0x200, &[]) } else { answer(&b[..n]) }, from).expect("send");

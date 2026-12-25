@@ -232,6 +232,21 @@ proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.u
 // A thread that never ends and calls nothing.
 export proc busy() -> Unit { spawn spin(1); Unit.unit }
 
+// The same in the thread of the call, and with calls of the host.
+export proc search(n: i64) -> Unit { spin(n) }
+export proc nags() -> Unit { loop (i: i64 = 0) -> Unit { host.note(i); if i < 0 { break(Unit.unit) } else { continue(i64.and(i + 1, 1023)) } } }
+
+// Computes for a moment and waits for a moment, `n` times.
+export proc works(n: i64) -> i64 {
+  loop (k: i64 = 0) -> i64 {
+    if k < n {
+      let until = time.monotonic() + 20000000;
+      loop () -> Unit { if time.monotonic() < until { continue() } else { break(Unit.unit) } };
+      match time.sleep(1000000) { ok => continue(k + 1), error(code) => break(0 - code) }
+    } else { break(k) }
+  }
+}
+
 proc wait(r: chan.Receiver(i64), s: chan.Sender(i64)) -> Unit {
   match chan.recv(i64, r) { closed => Unit.unit, got(x) => Unit.unit };
   chan.close(i64, s);

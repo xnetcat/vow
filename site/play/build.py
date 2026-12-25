@@ -17,7 +17,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 TARGET = os.path.join(ROOT, "target")
-WEB = ["vow.js", "vow-ui.js", "vow-threads.js", "vow-worker.js"]
+WEB = ["vow.js", "vow-ui.js", "vow-threads.js", "vow-worker.js", "vow-net.js"]
 OWN = ["play.js", "play.d.ts", "play-worker.js", "play-run.js", "test.html"]
 # The stack that the compiler has in the memory of the module. The one of the engine, which nothing here can
 # make larger, has to be the first that is too small, so that the error says what it was.

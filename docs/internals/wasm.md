@@ -85,7 +85,7 @@ an event handler has to say at once whether the browser shall go on with an even
 what it does, and calls the import `vow.tick` now and then, which may throw (`wasmopt/turns.rs`). Every page has this, every module with threads, and
 one built with `--stoppable`.
 
-A loop counts once in up to 1024 turns, by a few bits of its own counter if it has one; a loop that is known to end soon does not count. A function counts its
+A loop counts once in up to 1024 turns, by a few bits of its own counter if it has one. A function counts its
 calls if it can call itself, or if a call takes long. In the 17 programs of `bench/apps` this
 costs 9 % more processor time (Node 22, ARM64): nothing in the ones with numbers, 15 to 30 % in `json`, `sieve`, `trees` and `sorting`, whose loops and recursion
 are short. The modules of 19 programs are 4 % larger after `gzip`. The longest time between two calls of `vow.tick` that the tests found was 25 ms, in three

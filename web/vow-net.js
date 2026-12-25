@@ -14,7 +14,9 @@ const net = process.getBuiltinModule("node:net"), dgram = process.getBuiltinModu
 const IN = 1, OUT = 4, ERROR = 8, HANGUP = 16, INVALID = 32; // what `poll` asks and tells
 const SIGNALS = { 1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 10: "SIGUSR1", 12: "SIGUSR2", 15: "SIGTERM" };
 const PIPE = 1 << 16; // the bytes that a pipe holds, and the most that one operation gives to a connection
+const QUEUE = 4096; // the most connections that wait to be accepted, as in Linux
 const DATAGRAMS = 1 << 20; // the bytes of datagrams that wait to be received; more are lost, as they are in a system
+const cost = (data) => data.length + 512; // an empty one takes room, too
 
 /**
  * The operations by their numbers on Linux, and what `systemCalls` in vow.js does with a file whose kind is `socket` or
@@ -171,13 +173,20 @@ export function sockets({ file, add, at, words, oserr }) {
   function listenAt(f, host, port) {
     f.bound = { host, port };
     f.queue = [];
+    f.room = 0;
     f.done = undefined;
     const server = f.server = net.createServer({ allowHalfOpen: true }, (s) => {
+      // These engines take every connection at once, whatever `listen` says, and before it.
+      if (f.queue.length >= f.room || f.gone) { s.on("error", () => {}); s.resetAndDestroy(); return; }
       f.queue.push(attach(socket(f.family, true), s));
       wake(f);
     });
     server.on("error", (e) => { f.done ??= e.code ?? "EIO"; wake(f); });
-    server.on("listening", () => { f.done = true; wake(f); });
+    server.on("listening", () => {
+      f.done = true;
+      if (f.gone) server.close(); // before that there was nothing to close
+      wake(f);
+    });
     server.listen({ host, port, exclusive: true, ipv6Only: f.only6 ?? false });
     return started(f);
   }
@@ -188,15 +197,16 @@ export function sockets({ file, add, at, words, oserr }) {
     f.done = undefined;
     const u = f.datagrams = dgram.createSocket({ type: f.family === 6 ? "udp6" : "udp4", ipv6Only: f.only6 ?? false, reuseAddr: f.reuse ?? false });
     u.on("message", (data, from) => {
-      if (f.size + data.length > DATAGRAMS) return;
-      f.size += data.length;
+      if (f.size + cost(data) > DATAGRAMS) return;
+      f.size += cost(data);
       f.queue.push({ data, from: { family: from.family, host: from.address, port: from.port } });
       wake(f);
     });
     u.on("error", (e) => { if (f.done === undefined) f.done = e.code ?? "EIO"; else f.error ??= e.code ?? "EIO"; wake(f); });
     u.on("listening", () => {
-      if (f.broadcast) u.setBroadcast(true);
+      if (f.broadcast && !f.gone) u.setBroadcast(true);
       f.done = true;
+      if (f.gone) u.close();
       wake(f);
     });
     u.bind({ address: host, port, exclusive: true });
@@ -318,7 +328,7 @@ export function sockets({ file, add, at, words, oserr }) {
       broken(f);
       const next = f.queue.shift();
       if (!next) return undefined;
-      f.size -= next.data.length;
+      f.size -= cost(next.data);
       const n = Math.min(next.data.length, Number(len));
       at(addr, n).set(next.data.subarray(0, n));
       named(from, size, next.from);
@@ -334,11 +344,13 @@ export function sockets({ file, add, at, words, oserr }) {
   }
   function close(f) {
     all.delete(f);
+    f.gone = true;
     if (f.kind === "pipe") {
       f.pipe[f.end] = false;
       wake(f.other);
     } else if (f.socket) {
-      if (f.resets) f.socket.resetAndDestroy();
+      if (f.connecting) f.socket.destroy();
+      else if (f.resets) f.socket.resetAndDestroy();
       else {
         const s = f.socket;
         leaving.add(s);
@@ -452,6 +464,8 @@ export function sockets({ file, add, at, words, oserr }) {
       } else if (how === 1n && heard.has(n)) {
         process.removeListener(SIGNALS[n], heard.get(n));
         heard.delete(n);
+        // One that came and that nobody took does now what it does without a listener.
+        if (came.delete(n) && process.listenerCount(SIGNALS[n]) === 0) process.kill(process.pid, SIGNALS[n]);
       }
     }
     return 0;
@@ -486,11 +500,12 @@ export function sockets({ file, add, at, words, oserr }) {
       45: receiveFrom,
       48: shutdown,
       49: bind,
-      50: async (h) => {
+      50: async (h, room) => {
         const f = socketOf(h);
         if (!f.stream) throw oserr("EOPNOTSUPP");
         if (f.socket) throw oserr("EINVAL");
         if (!f.server) await listenAt(f, f.family === 6 ? "::" : "0.0.0.0", 0);
+        f.room = Math.min(Math.max(Number(BigInt.asIntN(32, room)), 1), QUEUE);
         f.listens = true;
         return 0;
       },

@@ -801,7 +801,8 @@ fn every_atomic_instruction_is_needed() {
     }
     // The runtime is the same in all programs that use the same of it, and with both emitters, so that one module is
     // enough to show it. The key is the number of the function, from the first of the runtime, or before that in
-    // one of the programs; but the one before it is that which makes the memory larger, if one does.
+    // one of the programs; but the one before it counts turns (`wasmopt/turns.rs`), and the one before that makes the memory
+    // larger, if one does.
     let mut changes: std::collections::BTreeMap<(isize, usize, u8), Vec<(usize, Module)>> = Default::default();
     for (k, (p, _)) in programs.iter().enumerate() {
         let module = module_for_races(p, false);
@@ -812,7 +813,7 @@ fn every_atomic_instruction_is_needed() {
             let mut m = module.clone();
             m.weaken((f, at, op));
             let from_runtime = f as isize - module.runtime() as isize;
-            let key = if from_runtime < if module.refreshes()[0].is_empty() { 0 } else { -1 } {
+            let key = if from_runtime < if module.refreshes()[0].is_empty() { -1 } else { -2 } {
                 from_runtime - 1000 * k as isize
             } else {
                 from_runtime

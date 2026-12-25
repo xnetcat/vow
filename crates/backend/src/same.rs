@@ -5,7 +5,7 @@
 //! It comes after `thin.rs`, which takes the results from calls of functions that never return: so the types of equal ones are the same.
 
 use crate::mir::{Block, Fun, Inst, Term};
-use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -17,22 +17,20 @@ pub(crate) fn merge(funs: &mut [Option<Fun>], roots: &[u32]) {
     let all: Vec<u32> = roots.iter().copied().chain(rest).collect();
     loop {
         // Calls of a function to itself count as equal; circles of several functions are left alone.
-        let mut known: HashMap<u64, u32> = HashMap::new();
+        let mut known: HashMap<u64, Vec<u32>> = HashMap::new();
         let mut found = false;
         for &i in &all {
             let Some(f) = &funs[i as usize] else { continue };
-            match known.entry(hash(f, i)) {
-                Entry::Vacant(e) => {
-                    e.insert(i);
+            let alike = known.entry(hash(f, i)).or_default();
+            let is = |one: &&u32| funs[**one as usize].as_ref().is_some_and(|g| equal(f, i, g, **one));
+            match alike.iter().find(is) {
+                Some(one) if !roots.contains(&i) => {
+                    to[i as usize] = *one;
+                    funs[i as usize] = None;
+                    found = true;
                 }
-                Entry::Occupied(e) => {
-                    let one = *e.get();
-                    if !roots.contains(&i) && funs[one as usize].as_ref().is_some_and(|g| equal(f, i, g, one)) {
-                        funs[i as usize] = None;
-                        to[i as usize] = one;
-                        found = true;
-                    }
-                }
+                Some(_) => {}
+                None => alike.push(i),
             }
         }
         if !found {

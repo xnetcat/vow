@@ -50,6 +50,30 @@ fn callers_that_pass_other_numbers() {
     }
 }
 
+/// Three that differ only in what they return: the first one does not hide that the others are equal.
+#[test]
+fn one_that_is_alike_and_not_equal() {
+    let program = |ends: [i64; 3]| {
+        let mut pb = ProgramBuilder::new();
+        let made = [0, 1, 2].map(|i| {
+            pb.func(["a", "b", "c"][i], &[Ty::I64], Ty::I64, |fb, p| {
+                let e = body(fb, &p[0], 100);
+                fb.seq(e, int(ends[i]))
+            })
+        });
+        let main = pb.func("main", &[], Ty::I64, |_, _| {
+            made.iter().flat_map(|f| [call(*f, vec![int(3)]), call(*f, vec![int(200)])]).reduce(add).unwrap()
+        });
+        pb.finish(main)
+    };
+    let p = program([0, 1, 1]);
+    let want: Vec<i64> = [3, 200, 3, 200, 3, 200].iter().flat_map(|x| printed(*x, 100)).collect();
+    runs(&p, &Outcome::returned(&want, 4));
+    for (same, other) in modules(&p).iter().zip(modules(&program([0, 1, 2]))) {
+        assert!(same.len() + 200 < other.len(), "{} and {} bytes", same.len(), other.len());
+    }
+}
+
 /// None returns, so nothing in them tells that their callers expect different types.
 #[test]
 fn functions_that_do_not_return() {

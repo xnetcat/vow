@@ -11,7 +11,7 @@ vow-backend:test:par	174
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
 vow-lower:test:strangers	127
-vow-cli:test:wasm_threads	125
+vow-cli:test:wasm_threads	145
 vow-cli:test:stdlib	170
 vow-lower:test:task	122
 vow-cli:test:ui	119
@@ -45,7 +45,7 @@ vow-arith:test:equations	40
 vow-backend:test:pressure	39
 vow-cli:test:statements	38
 vow-backend:test:fours	38
-vow-cli:test:tasks	37
+vow-cli:test:tasks	60
 vow-cli:test:math	34
 vow-backend:test:wasm_threads	33
 vow-cache:test:equivalence	33
@@ -79,6 +79,7 @@ vow-arith:test:fuzz	12
 vow-backend:test:halves	12
 vow-lower:test:texts	12
 vow-backend:test:bench	11
+vow-backend:test:ends	11
 vow-cli:test:fmt_comments	11
 vow-cli:test:effects	10
 vow-lower:test:hashes	10

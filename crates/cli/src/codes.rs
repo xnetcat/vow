@@ -77,7 +77,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_IMPORT_ABSOLUTE, "an absolute import path"),
     (E_IMPORT_NOT_UTF8, "an imported file that is not valid UTF-8"),
     (E_TOO_MANY_FILES, "a program of more than 10,000 files"),
-    (E_UNSUPPORTED_ON_TARGET, "something that the target does not have: an `extern proc` in a native program or for WASI, a socket or thread for WASI, the outside world in a component"),
+    (E_UNSUPPORTED_ON_TARGET, "something that the target does not have: an `extern proc` in a native program, a socket or thread for WASI, the outside world in a component"),
     (E_MANIFEST_SYNTAX, "a malformed `vow.pkg`"),
     (E_PACKAGE_NAME, "a name that no package may have"),
     (E_PACKAGE_VERSION, "a package version that is not MAJOR.MINOR.PATCH"),

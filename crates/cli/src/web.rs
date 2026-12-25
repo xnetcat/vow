@@ -109,6 +109,13 @@ fn typescript(interface: &Interface) -> String {
     }
     text.push_str("\nexport interface Exports {\n");
     for e in &interface.exports {
+        // Vow lets a later parameter have the name of an earlier one.
+        let mut names: Vec<String> = Vec::new();
+        for name in e.names.iter().map(|n| parameter(n)) {
+            let again = |k: &usize| if *k == 1 { name.clone() } else { format!("{name}{k}") };
+            let free = (1..).map(|k| again(&k)).find(|n| !names.contains(n) && (*n == name || !e.names.iter().any(|m| **m == **n)));
+            names.extend(free);
+        }
         let params: Vec<String> = e
             .params
             .iter()
@@ -123,7 +130,7 @@ fn typescript(interface: &Interface) -> String {
                     HostType::Handle(n) => handle(n),
                 };
                 let how = if matches!(t, HostType::Handle(_)) && !borrowed { "/* used up */ " } else { "" };
-                format!("{}: {how}{ty}", parameter(&e.names[i]))
+                format!("{}: {how}{ty}", names[i])
             })
             .collect();
         let ret = match &e.ret {
@@ -469,6 +476,48 @@ mod tests {
         assert!(worker(true).contains("function systemCalls(") && !worker(false).contains("function systemCalls("));
         let draws = |js: &str| js.matches("getRandomValues").count();
         assert_eq!(all.map(|js| draws(&js)), [2, 1, 1, 0], "random numbers for the system and for the secret, each when it is used");
+    }
+
+    /// The files that a script names, outside of comments.
+    fn names(js: &str) -> Vec<String> {
+        let code = smaller(js);
+        code.split("\"./").skip(1).filter_map(|rest| rest.split('"').next()).map(String::from).collect()
+    }
+
+    /// Wherever the scripts of `web/` are copied to, each finds the others that it loads.
+    #[test]
+    fn a_script_finds_what_it_loads() {
+        let module = b"\x03vow\x06memory\x03vow\x03sys\x0bvow.threads";
+        let nothing = Interface::default();
+        let copies: Vec<(String, String)> = loader(module, "app", &nothing);
+        assert!(names(LOADER).contains(&"vow-net.js".into()) && copies.iter().any(|(name, _)| name == "vow-net.js"));
+        let build = include_str!("../../../site/play/build.py");
+        let list = build.lines().find_map(|l| l.strip_prefix("WEB = [")).expect("the files of the playground");
+        let play: Vec<(String, String)> = list
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|name| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web").join(name);
+                (name.into(), std::fs::read_to_string(path).expect(name))
+            })
+            .collect();
+        let site = Site {
+            title: "t".into(),
+            lang: "en".into(),
+            base: "/".into(),
+            style: None,
+            script: Some(b"export const imports = {};".to_vec()),
+        };
+        let page: Vec<(String, String)> =
+            files(module.to_vec(), &site).into_iter().map(|(name, bytes)| (name, String::from_utf8_lossy(&bytes).into())).collect();
+        for (what, copied) in [("--loader", copies), ("site/play", play), ("--target web", page)] {
+            for (name, text) in copied.iter().filter(|(name, _)| name.ends_with(".js")) {
+                for other in names(text) {
+                    assert!(copied.iter().any(|(there, _)| *there == other), "{what}: {name} loads {other}, which is not copied");
+                }
+            }
+        }
     }
 
     #[test]
