@@ -106,7 +106,7 @@ pub fn words(view: &View) -> Vec<Word> {
         out.push((start..s.at.end, of_site(s.kind), true));
     }
     let of_binder = |role: Role| match role {
-        Role::Parameter => Kind::Parameter,
+        Role::Parameter | Role::Result(_) => Kind::Parameter,
         Role::Field(_) => Kind::Field,
         Role::Variable | Role::Pattern | Role::Proof => Kind::Variable,
     };

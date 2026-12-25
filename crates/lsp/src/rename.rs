@@ -24,7 +24,7 @@ use vow_syntax::{Derived, Tok, DERIVE_WORDS, RESULT};
 
 use crate::edits::Edits;
 use crate::engine::{declared, Front, Loaded, Report};
-use crate::names::{derived, Names, Role, Site, SiteKind};
+use crate::names::{derived, Names, Site, SiteKind};
 use crate::outline;
 use crate::program::{children, Reference, Renaming, Target, View};
 use crate::session::{Candidate, Session, Stop, Stopped};
@@ -348,7 +348,7 @@ impl Session {
         }
         let Some(own) = self.candidate(path) else { return because("the file is not open") };
         match view.binder(target) {
-            Some(b) if !matches!(b.role, Role::Field(_)) => {
+            Some(b) if !b.role.is_field() => {
                 let root = view.root();
                 let mut edits = Collected::default();
                 edits.add(&root.canon, &root.names, b.at.clone(), new);

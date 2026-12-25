@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFIX};
 use vow_kernel::Look;
-use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS};
+use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS, GOT};
 
 use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
@@ -583,6 +583,16 @@ fn data_site(view: &View, data: &str) -> Option<(usize, usize)> {
 
 /// The constructors of `data`: each name, and the pattern with its fields.
 pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let results = names.results(names.sites[s].item);
+        let fields: Vec<&str> = results.iter().map(|r| r.0).collect();
+        let typed: Vec<String> = results.iter().map(|(name, ty)| format!("{name}: {ty}")).collect();
+        let shown = |fields: String| format!("{GOT}({fields})");
+        let kind = Kind::Site(SiteKind::Constructor);
+        let got = Completion { label: shown(fields.join(", ")), kind, detail: shown(typed.join(", ")), comment: String::new() };
+        return if results.is_empty() { Vec::new() } else { vec![(GOT.to_string(), got)] };
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;
@@ -599,6 +609,16 @@ pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
 
 /// The fields of `data`, if it has one constructor.
 fn fields(view: &View, data: &str) -> Vec<Completion> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let shown = names.results(names.sites[s].item).into_iter().map(|(name, ty)| Completion {
+            label: name.to_string(),
+            kind: Kind::Field,
+            detail: format!("{name}: {ty}"),
+            comment: String::new(),
+        });
+        return shown.collect();
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;

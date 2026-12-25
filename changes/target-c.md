@@ -10,3 +10,4 @@
 - An `export` can have a `where`. The function tests it when the host calls it, also from JavaScript, and ends the program with status 133 if it is false. What no
   program can test is a promise of the caller in the header of a library, and `E4048` in a WebAssembly module.
 - The language server says what words such as `c.int` are in C, completes them, and renames a function of C together with the type of its results.
+  A parameter that comes back is renamed together with its uses as a field.

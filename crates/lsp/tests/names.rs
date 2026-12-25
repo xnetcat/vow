@@ -72,7 +72,7 @@ fn variables_have_the_scopes_of_the_compiler() {
             let names = Names::of(Rc::from(text.as_str()));
             let mut edits: Vec<(usize, usize, String)> = Vec::new();
             for (i, b) in names.binders.iter().enumerate() {
-                if !matches!(b.role, Role::Field(_)) {
+                if !b.role.is_field() {
                     edits.push((b.at.start, b.at.end, format!("zz{i}")));
                 }
             }
@@ -83,7 +83,7 @@ fn variables_have_the_scopes_of_the_compiler() {
                 }
                 let new = match names.binders[v].role {
                     // A field is in scope in the fields after it, and keeps its name here.
-                    Role::Field(_) => continue,
+                    Role::Field(_) | Role::Result(_) => continue,
                     _ => format!("zz{v}"),
                 };
                 edits.push((u.parts[0].start, u.parts[0].end, new));
@@ -111,6 +111,39 @@ fn variables_have_the_scopes_of_the_compiler() {
             }
         }
     });
+}
+
+/// A parameter that comes back from C with something else is also a field of the type of the results. One that comes back
+/// alone is not, nor one of another function.
+#[test]
+fn what_comes_back_from_c() {
+    let text = "extern \"C\" proc c.one(q: c.out(c.int)) = \"c\" \"one\";
+extern \"C\" proc c.none(n: c.int, q: c.out(c.int)) -> Unit = \"c\" \"none\";
+extern \"C\" proc c.two(p: c.out(c.int), q: c.inout(c.int)) where q < 5 = \"c\" \"two\";
+extern \"C\" proc c.read(size: c.inout(c.size), ref a: Str, b: c.inout(Bytes(size)))
+  -> option.Owned(
+  c.string) where 0 < size = \"c\" \"read\";
+extern proc h.f(q: i64) -> i64 = \"env\" \"f\";
+proc f(q: i64) -> i64 { q }
+";
+    let names = Names::of(text.into());
+    let results = |name: &str| {
+        let item = names.sites[names.declared_index(name).expect("it is there")].item;
+        names.results(item).into_iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>()
+    };
+    assert_eq!(results("c.two"), ["p: c.out(c.int)", "q: c.inout(c.int)"]);
+    assert_eq!(results("c.read"), ["result: option.Owned( c.string)", "size: c.inout(c.size)", "b: c.inout(Bytes(size))"]);
+    for other in ["c.one", "c.none", "h.f", "f"] {
+        assert_eq!(results(other), Vec::<String>::new(), "{other}");
+    }
+    // In later types and conditions it is the same variable.
+    let uses: Vec<&str> = names
+        .uses
+        .iter()
+        .filter(|u| matches!(u.kind, UseKind::Path { variable: Some(v) } if matches!(names.binders[v].role, Role::Result(_))))
+        .map(|u| u.path.as_str())
+        .collect();
+    assert_eq!(uses, ["q", "size", "size"]);
 }
 
 /// Whatever the text is, there are names, and all places are in it.

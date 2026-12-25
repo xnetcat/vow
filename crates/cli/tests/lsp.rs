@@ -846,6 +846,73 @@ fn functions_of_c() {
     c.shut_down();
 }
 
+/// The fields of what a function of C gives, which are its parameters and `result`.
+#[test]
+fn results_of_c() {
+    let dir = directory("results");
+    std::fs::write(dir.join("vow.pkg"), "package m\nversion 0.1.0\nffi\nlink m macos \"/usr/lib/libSystem.B.dylib\" linux \"libm.so.6\"\n")
+        .expect("a file");
+    let c_part = "extern \"C\" proc m.split(x: c.double, whole: c.out(c.double)) -> c.double = \"m\" \"modf\";\n";
+    let used = "type Other { of(whole: i64, result: i64) }
+proc f(x: f64) -> f64 { let r = m.split(x); f64.add(r.whole, r.result) }
+proc g(x: f64) -> f64 { m.split(x).whole }
+fn h(o: Other, r: m.split.Result) -> i64 { let s = r with { whole = 1.0 }; o.whole + o.result }
+";
+    let text = format!("{c_part}{used}");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let uri = c.open(&dir.join("a.vow"), &text);
+    assert!(c.diagnostics(&uri).is_empty(), "{:?}", c.diagnostics(&uri));
+    let at = |what: &str| text.find(what).expect("it is there") + what.rfind('.').map_or(0, |i| i + 1);
+    for (what, says) in [
+        ("whole: c", "whole: c.out(c.double)"),
+        ("r.whole", "whole: f64"),
+        ("r.result", "result: f64"),
+        (").whole", "whole: f64"),
+        ("o.whole", "whole: i64"),
+        ("o.result", "result: i64"),
+    ] {
+        let place = if what == "whole: c" { text.find(what).expect("it is there") } else { at(what) };
+        let found = c.request("textDocument/hover", &c.at(&uri, place, "")).expect("an answer");
+        assert_eq!(found.at(&["contents", "value"]).as_str(), Some(says), "{what}");
+    }
+    // The declaration of a field is the parameter, and that of `result` the function.
+    let declared = |c: &mut Client, what: &str| {
+        let place = c.request("textDocument/definition", &c.at(&uri, at(what), "")).expect("an answer");
+        let range = c.bytes(&text, place.items()[0].get("range"));
+        text[range].to_string() + if place.items().len() == 1 { "" } else { " and more" }
+    };
+    assert_eq!(declared(&mut c, "r.whole"), "whole");
+    assert_eq!(declared(&mut c, "r.result"), "m.split");
+    // Every use of the field goes with the parameter, from both ends, and nothing else.
+    let new =
+        text.replace("whole: c", "part: c").replace("r.whole", "r.part").replace(").whole", ").part").replace("{ whole =", "{ part =");
+    for place in [text.find("whole: c").expect("it is there"), at("r.whole"), at(").whole")] {
+        let edit = c.request("textDocument/rename", &c.at(&uri, place, r#","newName":"part""#)).expect("an edit");
+        assert_eq!(c.edited(&edit)[&uri], new);
+        let found =
+            c.request("textDocument/references", &c.at(&uri, place, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        assert_eq!(found.items().len(), 4);
+    }
+    let edit = c.request("textDocument/rename", &c.at(&uri, at("o.whole"), r#","newName":"part""#)).expect("an edit");
+    assert_eq!(c.edited(&edit)[&uri], text.replace("of(whole", "of(part").replace("o.whole", "o.part"));
+    let edit = c.request("textDocument/rename", &c.at(&uri, at("o.result"), r#","newName":"rest""#)).expect("an edit");
+    assert_eq!(c.edited(&edit)[&uri], text.replace(", result: i64", ", rest: i64").replace("o.result", "o.rest"));
+    // `result` is a word of the language, and no two fields have one name.
+    assert!(c.request("textDocument/rename", &c.at(&uri, at("r.result"), r#","newName":"part""#)).is_err());
+    assert!(c.request("textDocument/rename", &c.at(&uri, at("r.whole"), r#","newName":"result""#)).is_err());
+    let mut labels = |more: &str| -> Vec<String> {
+        let (text, at) = cursor(&format!("{c_part}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect()
+    };
+    assert_eq!(labels("proc f(x: f64) -> f64 { let r = m.split(x); r.|"), ["result", "whole"]);
+    assert_eq!(labels("proc f(x: f64) -> f64 { let r = m.split(x); r.wh|"), ["whole"]);
+    assert_eq!(labels("proc f(x: f64) -> f64 { m.split(x).|"), ["result", "whole"]);
+    assert_eq!(labels("proc f(x: f64) -> f64 { let r = m.split(x); match r { |"), ["got(result, whole)"]);
+    c.shut_down();
+}
+
 /// Everything in the examples that can be renamed: afterwards the compiler says the same.
 #[test]
 fn renaming_keeps_the_program() {
@@ -856,6 +923,7 @@ fn renaming_keeps_the_program() {
         "examples/workspace/packages/shapes/shapes.vow",
         "examples/ledger/lib/account.vow",
         "examples/services.vow",
+        "examples/sqlite/sqlite.vow",
     ];
     at_once(&names, |n, name| {
         let path = repository().join(name);
