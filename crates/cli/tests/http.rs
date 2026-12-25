@@ -1353,6 +1353,8 @@ fn a_server_on_several_threads() {
             let a = read_answer(&mut BufReader::new(&c), false).expect("answer");
             assert_eq!(a.status, 200);
         }
+        #[cfg(windows)]
+        let before = outside::usage(&s.child).1;
         // More clients than threads, each with many requests of different lengths.
         std::thread::scope(|scope| {
             for k in 0..16 {
@@ -1369,8 +1371,15 @@ fn a_server_on_several_threads() {
             }
         });
         // Every connection was closed: what is open is as much as at the start, the standard
-        // streams and one listener for each thread.
+        // streams and one listener for each thread. On Windows threads and the system's own libraries have handles, too, so
+        // it is compared with how many there were before, and 48 connections would show.
+        #[cfg(windows)]
+        let (open, most) = (|| outside::usage(&s.child).1, before + 20);
+        #[cfg(unix)]
         let id = s.child.id();
+        #[cfg(unix)]
+        let most = 3 + 6;
+        #[cfg(unix)]
         let open = || match std::fs::read_dir(format!("/proc/{id}/fd")) {
             Ok(files) => files.count(),
             // One line `fN` for each handle N, on macOS.
@@ -1380,7 +1389,7 @@ fn a_server_on_several_threads() {
             }
         };
         let start = Instant::now();
-        while open() > 3 + 6 {
+        while open() > most {
             assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1602,7 +1611,8 @@ fn long_bodies_over_a_real_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("address").port().to_string();
     let dir = Dir::new("long");
-    let body = "0123456789abcdef".repeat(6000);
+    // The body is on the command line, where Windows has room for 32 KiB. That is still several pieces.
+    let body = "0123456789abcdef".repeat(if cfg!(windows) { 1900 } else { 6000 });
     for target in NATIVE {
         std::thread::scope(|scope| {
             scope.spawn(|| {

@@ -293,13 +293,18 @@ mod here {
             r"\\?\GLOBALROOT\a",
             r"\\.\pipe\a",
             "C:a.txt",
-            "c:",
+            r"\\?\C:",
         ];
         for name in odd.map(all) {
             for op in ["read", "write", "new", "mkdir", "remove", "stat"] {
                 input += &format!("{op} {name} x\n");
                 want += "22\n";
             }
+        }
+        // A drive is a directory that is there, and not the one of this drive in which the program is.
+        for name in ["C:", "c:", "C:/", "C:/."].map(all) {
+            input += &format!("mkdir {name} x\nwrite {name} x\nremove {name} x\n");
+            want += "17\n21\n21\n";
         }
         for name in ["com", "com10", "nulls", "auxiliary.txt", ".a", "..a", "conin", "lpt"] {
             let name = all(name);

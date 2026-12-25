@@ -1,10 +1,12 @@
 // web/vow.js with modules that have threads. `node wasm_threads.mjs MODULE CASE..`, also in Bun and Deno: runs the cases
 // with these names, or all, or with `VOW_PART=1/3` a third of them. `VOW_WEB` is a directory with other files instead of those
 // of `web/`.
-const { loadVow, VowAbort } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
+const web = process.env.VOW_WEB;
+const { loadVow, VowAbort } = await import(web ? pathToFileURL(`${web}/vow.js`) : "../../../web/vow.js");
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import workerThreads from "node:worker_threads";
 
 const bytes = readFileSync(process.argv[2]);

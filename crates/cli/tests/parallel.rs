@@ -3,8 +3,6 @@
 //! length, more branches than processors, faults and signals. The rules are in `threads.rs`,
 //! the order in which threads meet is explored in `crates/lower/tests/chan.rs`, and what a host in JavaScript
 //! does with such a module is in `wasm_threads.rs`.
-// Not on Windows: this limits memory and processors with a shell.
-#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -51,12 +49,18 @@ impl Built {
         on_processors(cpus, if mode.ends_with(".wasm") { in_engine("node", &file) } else { Command::new(file) })
     }
 
-    /// The shell command that runs the program on the processors `cpus`, with at most `kib` of memory.
-    fn within(&self, mode: &str, cpus: &str, kib: u64) -> String {
+    /// The command that runs the program on the processors `cpus`, with at most `kib` of memory. It ends with a status as a
+    /// shell gives it.
+    fn within(&self, mode: &str, cpus: &str, kib: u64) -> Command {
         let exe = self.dir.path(mode);
         let limit = limited(&self.dir.path("p.vow"), &exe, mode == MODES[0], kib);
+        if cfg!(windows) {
+            return Command::new(exe);
+        }
         let on = if cpus == "any" { String::new() } else { format!("taskset -c {cpus} ") };
-        format!("{limit}{on}'{}'", exe.display())
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(format!("{limit}{on}'{}'; exit $?", exe.display()));
+        c
     }
 
     /// Runs both modules in Node on one processor and on four, and in the other engines, with at most
@@ -345,14 +349,20 @@ proc main() -> i64 {
 /// saying `message` once.
 fn ends(name: &str, src: &str, status: i32, message: &str) {
     let b = built(name, src);
+    // What Windows gives for a signal: a full stack, and an instruction that there is not.
+    let there = match status {
+        139 if cfg!(windows) => 0xC00000FD_u32 as i32,
+        132 if cfg!(windows) => 0xC000001D_u32 as i32,
+        _ => status,
+    };
     for mode in MODES {
         for cpus in PROCESSORS {
-            let program = b.within(mode, cpus, 2_000_000);
+            let mut program = b.within(mode, cpus, 2_000_000);
             for i in 0..4 {
-                let out = run_cmd(Command::new("sh").arg("-c").arg(format!("{program}; exit $?")), LIMIT);
+                let out = run_cmd(&mut program, LIMIT);
                 let what = format!("{name} ({mode}, processors {cpus}, run {i})");
                 assert!(!out.timed_out, "{what} hangs");
-                assert_eq!((out.status, &*out.stdout), (Some(status), "7\n"), "{what}: {}", out.stderr);
+                assert_eq!((out.status, &*out.stdout), (Some(there), "7\n"), "{what}: {}", out.stderr);
                 assert_eq!(out.stderr.matches(message).count(), 1, "{what}: {}", out.stderr);
             }
         }
@@ -418,6 +428,7 @@ proc main() -> i64 {
 }
 
 /// Threads that wait are stopped, continued and interrupted, and wait on.
+#[cfg(unix)]
 #[test]
 fn signals_do_not_disturb() {
     let src = "
@@ -595,7 +606,7 @@ proc main() -> i64 {
     let b = built("small", src);
     for mode in MODES {
         for cpus in PROCESSORS {
-            let out = run_cmd(Command::new("sh").arg("-c").arg(b.within(mode, cpus, 300_000)), LIMIT);
+            let out = run_cmd(&mut b.within(mode, cpus, 300_000), LIMIT);
             assert_eq!((out.status, &*out.stdout), (Some(0), "450000000\n"), "{mode}, processors {cpus}: {}", out.stderr);
         }
     }
@@ -623,7 +634,7 @@ fn freed_memory_serves_other_sizes() {
     src += &main;
     let b = built("sizes", &src);
     for mode in MODES {
-        let out = run_cmd(Command::new("sh").arg("-c").arg(b.within(mode, PROCESSORS[0], 300_000)), LIMIT);
+        let out = run_cmd(&mut b.within(mode, PROCESSORS[0], 300_000), LIMIT);
         assert_eq!((out.status, &*out.stdout), (Some(0), "3145728\n"), "{mode}: {}", out.stderr);
     }
     b.modules_print(300_000_000 / 65536, 0, "3145728\n");

@@ -10,7 +10,7 @@ use crate::files::write_file;
 use crate::load::{package_dir, relative_path};
 use crate::pkg::graph::{resolve, Graph, Mode, Sources};
 use crate::pkg::manifest::{self, Lock, Manifest, Source, LOCK, MANIFEST};
-use crate::{render, say, Source as Shown};
+use crate::{disk, render, say, Source as Shown};
 
 /// The diagnostics as text, in the files of `sources`.
 fn rejected(diags: Vec<Diag>, sources: &Sources) -> Failure {
@@ -22,9 +22,8 @@ fn rejected(diags: Vec<Diag>, sources: &Sources) -> Failure {
 
 /// The directory of the package the working directory is in.
 pub fn current_package() -> Result<PathBuf, Failure> {
-    let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
-        .map_err(|e| Failure::Io(format!("cannot find the working directory: {e}")))?;
+    let cwd =
+        std::env::current_dir().and_then(disk::canonicalize).map_err(|e| Failure::Io(format!("cannot find the working directory: {e}")))?;
     package_dir(&cwd.join("x"))
         .ok_or_else(|| Failure::Io(format!("no {MANIFEST} here or in a directory above (`vow new NAME` creates a package)")))
 }
@@ -114,7 +113,7 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
     let dir = current_package()?;
     let source = match (path, url, rev) {
         (Some(p), None, None) => {
-            let to = std::fs::canonicalize(&p).map_err(|e| Failure::Io(format!("cannot read {p}: {e}")))?;
+            let to = disk::canonicalize(&p).map_err(|e| Failure::Io(format!("cannot read {p}: {e}")))?;
             let rel = relative_path(&dir, &to);
             if rel.is_empty() {
                 return Err(usage("a package cannot depend on itself"));

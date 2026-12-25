@@ -490,6 +490,7 @@ const BUFFER = 32;
 const AT = 40;
 const END = 48;
 const REST = 56;                  // as `unfinished`
+const STOP = 48;                  // of a listener, the socket that says when to stop, or 0
 
 const FILE = 1;
 const DIRECTORY = 2;
@@ -557,11 +558,14 @@ fn drop(d) {
   let kind = u32[d + KIND];
   let handle = u64[d + HANDLE];
   let buffer = u64[d + BUFFER];
+  let stop = 0;
+  if SOCKETS && kind == SOCKET { stop = u64[d + STOP]; }
   u32[d + COUNT] = count;
   if count == 0 { clear(d, 64); }
   ReleaseSRWLockExclusive(files);
   if count { return 0; }
   if buffer { free(buffer); }
+  if SOCKETS && stop { closesocket(stop); }
   return close_handle(handle, kind);
 }
 
@@ -701,6 +705,7 @@ fn path(text, to, slash) {
   while slash(u16[from]) && slash(u16[from + 2]) && (u16[from] == '/' || u16[from + 2] == '/') { from = from + 2; }
   let e = names(from, slash);
   if e { return e; }
+  if letter(u16[from]) && u16[from + 2] == ':' && u16[from + 4] == 0 { u32[from + 4] = '\'; }
   return full_path(from, to, slash);
 }
 
@@ -744,7 +749,9 @@ fn names(at, slash) {
     }
   }
   if letter(u16[at]) && u16[at + 2] == ':' {
-    if !slash(u16[at + 4]) { return -EINVAL; }
+    // For Windows `C:a` is in the directory that was the last one of this drive. `C:` alone is the drive here: a program that makes
+    // the directories of a path one after the other begins with it.
+    if u16[at + 4] && !slash(u16[at + 4]) || marked && u16[at + 4] == 0 { return -EINVAL; }
     at = at + 4;
   } else if marked && !(capital(u16[at]) == 'U' && capital(u16[at + 2]) == 'N' && capital(u16[at + 4]) == 'C' && slash(u16[at + 6])) {
     return -EINVAL;
@@ -1123,10 +1130,14 @@ fn stat_path(text, to, how) {
   if u64[slash] { how = 0; }
   let handle = CreateFileW(at, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | how, 0);
   if handle == -1 { return path_failure(at); }
-  e = stat_handle(handle, kind_of(handle), to);
+  // The program gets nothing if this fails.
+  let found[144];
+  e = stat_handle(handle, kind_of(handle), found);
   CloseHandle(handle);
-  if e == 0 && u64[slash] && u32[to + 24] & 0xF000 != 0x4000 { return -ENOTDIR; }
-  return e;
+  if e { return e; }
+  if u64[slash] && u32[found + 24] & 0xF000 != 0x4000 { return -ENOTDIR; }
+  copy(to, found, 144);
+  return 0;
 }
 
 fn sys_fstat(number, to) {
@@ -1246,7 +1257,12 @@ fn sys_mkdir(text, mode) {
   let e = path(text, to, slash);
   if e { return e; }
   if last_part(text) { return -EEXIST; }
-  if !CreateDirectoryW(to, 0) { return path_failure(to); }
+  if !CreateDirectoryW(to, 0) {
+    let e = path_failure(to);
+    // What is there may also be a place where the program may not make anything.
+    if e == -EACCES && GetFileAttributesW(to) != NO_FILE { return -EEXIST; }
+    return e;
+  }
   return 0;
 }
 
@@ -1734,6 +1750,11 @@ const STREAM = 1;
 const CONNECTING = 0x40000000;    // in the flags: `connect` was called and is not done
 const WOULD_BLOCK = 10035;
 
+// Windows has no `shutdown` for a listener, and nothing else wakes the threads that wait for a connection there. So each
+// listener has a second socket, at `STOP` in its description. It is connected to itself and gets a byte when the listener is
+// stopped. All that wait for the listener wait for this one, too, and the byte stays there.
+const STOPPED = 0x20000000;       // in the flags
+
 state started[8];
 
 fn start_sockets() {
@@ -1873,7 +1894,7 @@ fn connected(d, again) {
   let limit = -1;
   if u32[d + SEND_LIMIT] { limit = u32[d + SEND_LIMIT]; }
   if u32[d + FLAGS] & NONBLOCK { limit = 0; }
-  let what = wait_for(s, 2, limit);
+  let what = wait_for(s, 2, limit, 0);
   if what == 0 {
     if again && limit == 0 { return -EALREADY; }
     return -EINPROGRESS;
@@ -1890,13 +1911,14 @@ fn connected(d, again) {
 }
 
 // Waits until one can read (0), write (1), or has a connection or an error (2), at most so many milliseconds if that is not
-// negative. The result is 0 after that, and 2 for an error.
-fn wait_for(s, what, limit) {
-  let set[16];
+// negative. The result is 0 after that, and 2 for an error. `stop`: another one that one can read, or 0.
+fn wait_for(s, what, limit, stop) {
+  let set[24];
   let errors[16];
   let time[8];
   u64[set] = 1;
   u64[set + 8] = s;
+  if stop { put(set, stop); }
   u64[errors] = 1;
   u64[errors + 8] = s;
   let t = 0;
@@ -1925,6 +1947,7 @@ fn sys_accept(number, zero, nothing, flags) {
 fn accept_from(d, flags) {
   let s = u64[d + HANDLE];
   while 1 {
+    if u32[d + FLAGS] & STOPPED { return -EINVAL; }
     let new = accept(s, 0, 0);
     if new != -1 {
       never_waits(new);
@@ -1943,7 +1966,7 @@ fn may_wait(d, what, flags) {
   if u32[d + FLAGS] & NONBLOCK || flags & 0x40 { return 0; }
   let limit = u32[d + RECEIVE_LIMIT + 4 * what];
   if limit == 0 { limit = -1; }
-  return wait_for(u64[d + HANDLE], what, limit);
+  return wait_for(u64[d + HANDLE], what, limit, u64[d + STOP]);
 }
 
 fn sys_sendto(number, from, count, flags, address, size) {
@@ -2042,9 +2065,41 @@ fn sys_shutdown(number, how) {
   let d = take_socket(number);
   if d < 0 { return d; }
   let e = 0;
-  if shutdown(u64[d + HANDLE], how) { e = socket_failure(); }
+  if u64[d + STOP] { e = stop(d, how); } else if shutdown(u64[d + HANDLE], how) { e = socket_failure(); }
   drop(d);
   return e;
+}
+
+fn stop(d, how) {
+  if !below(how, 3) { return -EINVAL; }
+  if u32[d + FLAGS] & STOPPED { return -ENOTCONN; }
+  // As on Linux: a listener sends nothing, so that there is nothing to end.
+  if how == 1 { return 0; }
+  mark(d, STOPPED, 1);
+  let one[8];
+  u64[one] = 0;
+  if send(u64[d + STOP], one, 1, 0) != 1 { return socket_failure(); }
+  // Who has a connection that nobody took learns it now.
+  while 1 {
+    let waits = accept(u64[d + HANDLE], 0, 0);
+    if waits == -1 { return 0; }
+    closesocket(waits);
+  }
+}
+
+// A socket that gets what is sent on it, or -1.
+fn connected_to_itself() {
+  let a[16];
+  let size[8];
+  u64[a] = 0x0100007F00000002;
+  u64[a + 8] = 0;
+  u32[size] = 16;
+  let s = new_socket(2, 2, 17);
+  if s == -1 { return s; }
+  never_waits(s);
+  if bind(s, a, 16) == 0 && getsockname(s, a, size) == 0 && connect(s, a, 16) == 0 { return s; }
+  closesocket(s);
+  return -1;
 }
 
 fn sys_bind(number, address, size) {
@@ -2061,10 +2116,29 @@ fn sys_bind(number, address, size) {
 fn sys_listen(number, waiting) {
   let d = take_socket(number);
   if d < 0 { return d; }
-  let e = 0;
-  if listen(u64[d + HANDLE], waiting) { e = socket_failure(); }
+  let e = listen_on(d, waiting);
   drop(d);
   return e;
+}
+
+fn listen_on(d, waiting) {
+  if u64[d + STOP] == 0 {
+    let s = connected_to_itself();
+    if s == -1 { return socket_failure(); }
+    lock_files();
+    let first = u64[d + STOP] == 0;
+    if first { u64[d + STOP] = s; }
+    ReleaseSRWLockExclusive(files);
+    if !first { closesocket(s); }
+  }
+  if listen(u64[d + HANDLE], waiting) { return socket_failure(); }
+  if u32[d + FLAGS] & STOPPED {
+    // It listens again.
+    let one[8];
+    recv(u64[d + STOP], one, 1, 0);
+    mark(d, STOPPED, 0);
+  }
+  return 0;
 }
 
 fn sys_getsockname(number, to, room) { return name_of(number, to, room, 0); }
@@ -2153,6 +2227,7 @@ fn set_option(d, level, name, value, size) {
 // A pipe is a connection of this process with itself, since `select` knows only sockets, and one waits for a pipe
 // together with others.
 fn sys_pipe(to, flags) {
+  if flags & ~(NONBLOCK | 0x80000) { return -EINVAL; }
   let a[16];
   let mine[16];
   let other[16];
@@ -2285,7 +2360,7 @@ fn look_at(d, asked) {
 fn poll_sockets(asked, d, wait) {
   let sockets = 0;
   if SOCKETS {
-    let read[24];
+    let read[40];
     let write[24];
     let errors[24];
     let one[8];
@@ -2299,6 +2374,7 @@ fn poll_sockets(asked, d, wait) {
         let what = u16[asked + 8 * k + 4];
         sockets = 1;
         if what & IN { put(read, u64[x + HANDLE]); }
+        if u32[x + KIND] == SOCKET && u64[x + STOP] { put(read, u64[x + STOP]); }
         if what & OUT { put(write, u64[x + HANDLE]); }
         put(errors, u64[x + HANDLE]);
       }
@@ -2331,6 +2407,7 @@ fn poll_sockets(asked, d, wait) {
             // Data out of band is there, too, which nobody asked for.
             if has(errors, s) && u32[x + FLAGS] & CONNECTING { so = so | ERROR | OVER | u16[asked + 8 * k + 4] & OUT; }
           }
+          if u32[x + FLAGS] & STOPPED { so = u16[asked + 8 * k + 4] & OUT | OVER; }
           u16[asked + 8 * k + 6] = so;
           if so { ready = ready + 1; }
         }

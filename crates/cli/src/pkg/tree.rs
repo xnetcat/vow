@@ -318,6 +318,8 @@ mod tests {
         std::fs::remove_dir_all(base.join("odd")).expect("rm");
         #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/passwd", base.join("link")).expect("link");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(r"C:\Windows\win.ini", base.join("link")).expect("link");
         assert!(Tree::read(&base).expect_err("link").contains("symbolic link"));
         std::fs::remove_file(base.join("link")).expect("rm");
 

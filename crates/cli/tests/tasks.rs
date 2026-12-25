@@ -1,8 +1,8 @@
 //! `std/task.vow` with the outside world, as executables: everything that waits for a socket ends with a token, SIGINT and
 //! SIGTERM stop one, and `http.serve_until` ends in the way it says. The order of threads is explored in
 //! `crates/lower/tests/task.rs`, and with real threads but without sockets in `parallel.rs`.
-// Not on Windows: this sends signals.
-#![cfg(unix)]
+// What sends signals is not there on Windows.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 mod outside;
 
@@ -88,12 +88,15 @@ impl Running {
 
     /// The status, the signal that ended it, and the rest of what it printed.
     fn end(mut self) -> (Option<i32>, Option<i32>, String) {
-        use std::os::unix::process::ExitStatusExt;
         wait(&mut self.child, Duration::from_secs(60));
         let status = self.child.wait().expect("wait");
         let mut rest = String::new();
         self.out.read_to_string(&mut rest).expect("the rest");
-        (status.code(), status.signal(), rest)
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        #[cfg(windows)]
+        let signal = None;
+        (status.code(), signal, rest)
     }
 }
 
@@ -106,6 +109,7 @@ impl Drop for Running {
 }
 
 /// The first signal stops the token, and the second ends the program as if nothing had been asked for.
+#[cfg(unix)]
 #[test]
 fn the_second_signal_ends_the_program() {
     for target in NATIVE {
@@ -123,6 +127,7 @@ fn the_second_signal_ends_the_program() {
 }
 
 /// A shell that starts a program with `&` has it ignore SIGINT. Who asks for signals hears it all the same, and it is ignored again afterwards.
+#[cfg(unix)]
 #[test]
 fn a_signal_that_was_ignored() {
     for target in NATIVE {
@@ -190,6 +195,7 @@ const SOON: Duration = Duration::from_millis(100);
 
 /// An answer that has begun is finished and says that it is the last, an idle connection is closed, no other is accepted, and the server ends as
 /// soon as that is done, long before the time for it is over.
+#[cfg(unix)]
 #[test]
 fn a_server_ends_after_what_it_has_begun() {
     for target in NATIVE {
@@ -227,6 +233,7 @@ fn a_server_ends_after_what_it_has_begun() {
 
 /// When the time is over reading and writing ends, and so does the token of an answer: half a request, one who does not take the
 /// answer, and one that waits for ever.
+#[cfg(unix)]
 #[test]
 fn a_server_does_not_wait_longer_than_it_says() {
     for target in NATIVE {
@@ -263,6 +270,7 @@ fn an_answer_ends_the_server() {
 }
 
 /// The same with TLS, and with somebody who does not finish the handshake.
+#[cfg(unix)]
 #[test]
 fn a_server_with_tls() {
     let dir = Dir::new("identity");
@@ -350,6 +358,7 @@ fn site(never: bool) -> (u16, std::sync::Arc<std::sync::Mutex<(i64, i64)>>) {
 }
 
 /// `examples/crawl.vow`: all pages with no more at a time than it was told, and an end at the deadline and at Ctrl-C although a page never comes.
+#[cfg(unix)]
 #[test]
 fn the_crawler() {
     let crawl = program("examples/crawl.vow");
@@ -387,12 +396,14 @@ fn the_crawler() {
     }
 }
 
-/// What this machine does not run is built at least: ARM64 for both systems, with sockets, signals and groups, and WebAssembly.
+/// What this machine does not run is built at least: ARM64 for both systems and Windows, with sockets, signals and groups, and WebAssembly.
 #[test]
 fn the_other_targets() {
     let dir = Dir::new("task-targets");
     for file in ["crates/cli/tests/outside/tasks.vow", "examples/crawl.vow"] {
-        for (target, magic) in [("linux-arm64", &b"\x7fELF"[..]), ("macos-arm64", b"\xcf\xfa\xed\xfe"), ("wasm", b"\0asm")] {
+        for (target, magic) in
+            [("linux-arm64", &b"\x7fELF"[..]), ("macos-arm64", b"\xcf\xfa\xed\xfe"), ("windows-x86_64", b"MZ"), ("wasm", b"\0asm")]
+        {
             let out = dir.path(target);
             let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
             let built = run(build.arg("build").arg(root().join(file)).args(["--target", target, "-o"]).arg(&out), b"");

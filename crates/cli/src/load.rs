@@ -624,10 +624,13 @@ impl Loader<'_> {
 }
 
 /// The relative path that leads from directory `from` to `to`, both absolute, with `/`
-/// separators.
+/// separators. From one drive of Windows to another there is none: that is `to` itself.
 pub fn relative_path(from: &Path, to: &Path) -> String {
     let a: Vec<Component> = from.components().collect();
     let b: Vec<Component> = to.components().collect();
+    if matches!(b.first(), Some(Component::Prefix(_))) && a.first() != b.first() {
+        return to.to_string_lossy().replace('\\', "/");
+    }
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let mut parts: Vec<String> = Vec::new();
     for _ in common..a.len() {
@@ -693,8 +696,8 @@ mod tests {
         t.sort();
         assert_eq!(t, [3, 4, 5]);
         assert_eq!(l.transitive_imports(l.order[0]), Vec::<u32>::new());
-        assert!(l.file(3).expect("b").path.ends_with("/b.vow"));
-        assert!(l.file(4).expect("d").path.ends_with("/lib/d.vow"), "{}", l.file(4).expect("d").path);
+        assert!(Path::new(&l.file(3).expect("b").path).ends_with("b.vow"));
+        assert!(Path::new(&l.file(4).expect("d").path).ends_with("lib/d.vow"), "{}", l.file(4).expect("d").path);
     }
 
     #[test]
@@ -805,5 +808,10 @@ mod tests {
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/b/c.vow")), "c.vow");
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/x/c.vow")), "../x/c.vow");
         assert_eq!(relative_path(Path::new("/"), Path::new("/c.vow")), "c.vow");
+        #[cfg(windows)]
+        {
+            assert_eq!(relative_path(Path::new(r"C:\a\b"), Path::new(r"C:\a\x\c.vow")), "../x/c.vow");
+            assert_eq!(relative_path(Path::new(r"C:\a\b"), Path::new(r"D:\x\c.vow")), "D:/x/c.vow");
+        }
     }
 }

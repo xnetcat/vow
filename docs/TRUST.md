@@ -24,6 +24,7 @@ Also trusted:
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 2,600 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. (That the program calls C as the
   declaration says is compared a second time, too.) A mistake in one of them can read or write
   anywhere.

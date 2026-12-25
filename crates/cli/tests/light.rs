@@ -256,13 +256,15 @@ proc main() -> i64 {
 #[track_caller]
 fn in_32_mib(src: &str) {
     let dir = TempDir::new("light");
-    let (file, exe) = (dir.path("p.vow"), dir.path("p"));
+    let (file, exe) = (dir.path("p.vow"), dir.path(&format!("p{}", std::env::consts::EXE_SUFFIX)));
     std::fs::write(&file, src).expect("write");
     let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     let limit = limited(&file, &exe, true, 32 << 10);
-    let out =
-        run_cmd(std::process::Command::new("sh").arg("-c").arg(format!("{limit}exec {}", s(&exe))), std::time::Duration::from_secs(60));
+    let out = run_cmd(
+        std::process::Command::new("sh").arg("-c").arg(format!("{limit}exec \"$0\"")).arg(&exe),
+        std::time::Duration::from_secs(60),
+    );
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
 }
 

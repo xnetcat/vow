@@ -225,7 +225,7 @@ fn files_in_the_world_and_on_linux_agree() {
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-            assert_eq!(show(&got.stdout), show(it.output()), "seed {} {:?}", seed, mode);
+            assert_eq!(show(&got.stdout), show(it.output()), "seed {} {:?}: {:?} {}", seed, mode, got.status, show(&got.stderr));
             assert!(got.status.success(), "seed {} {:?}: {:?}", seed, mode, got.status);
             for (path, contents) in &files {
                 match contents {
@@ -556,6 +556,46 @@ fn files_that_are_waited_for() {
         out.read_to_string(&mut text).expect("the rest");
         assert_eq!(text, want(&port(&text), if cfg!(target_os = "macos") { 17 } else { 16 }), "{mode:?}");
         assert_eq!(child.wait().expect("wait").code(), Some(7));
+    }
+}
+
+/// A listener that is stopped gives no connection, and says so to whoever waits for one. Windows has nothing like it, so that the
+/// runtime does it (macOS does it in its own way, and the world without the numbers).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_listener_that_is_stopped() {
+    let mut s = Steps::new();
+    let address = s.bytes(&[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    s.sys(SysOp::Socket, &[2, 1 | 0o2_000_000, 0]);
+    s.sys(SysOp::Shutdown, &[3, 0]); // ENOTCONN
+    s.sys(SysOp::Bind, &[3, address, 16]);
+    s.sys(SysOp::Listen, &[3, 16]);
+    let poll = |s: &mut Steps, what: i64, ms: i64| {
+        s.push(store64(int(BUF), int(3 | what << 32)));
+        s.push(store64(int(BUF + 8), int(0xFFFF_FFFF)));
+        s.sys(SysOp::Poll, &[BUF, 2, ms]);
+        s.push(print(prim(PrimOp::ShrU, vec![load64(int(BUF)), int(48)])));
+    };
+    s.sys(SysOp::Shutdown, &[3, 3]); // EINVAL
+    s.sys(SysOp::Shutdown, &[3, 1]); // there is nothing to end
+    poll(&mut s, 1, 0);
+    for how in [2, 0] {
+        s.sys(SysOp::Shutdown, &[3, how]);
+        poll(&mut s, 1, -1); // POLLHUP, and accept does not wait
+        poll(&mut s, 5, 0);
+        s.sys(SysOp::Accept, &[3, 0, 0, 0o2_000_000]); // EINVAL
+        s.sys(SysOp::Accept, &[3, 0, 0, 0o2_000_000]);
+        s.sys(SysOp::Shutdown, &[3, 2]); // ENOTCONN
+        s.sys(SysOp::Listen, &[3, 16]); // and it listens again
+        poll(&mut s, 1, 0);
+    }
+    s.sys(SysOp::Close, &[3]);
+    let p = s.program(int(7));
+    let stopped = "0\n1\n16\n1\n20\n-22\n-22\n-107\n0\n0\n0\n";
+    let want = format!("3\n-107\n0\n0\n-22\n0\n0\n0\n{stopped}{stopped}0\n");
+    for mode in NATIVE_MODES {
+        let got = output(program(&install(&p, mode).0).stdout(Stdio::piped()));
+        assert_eq!((String::from_utf8(got.stdout).expect("text"), got.status.code()), (want.clone(), Some(7)), "{mode:?}");
     }
 }
 

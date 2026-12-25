@@ -186,7 +186,9 @@ impl Program {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
                 let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("io-programs");
                 std::fs::create_dir_all(&dir).expect("directory");
-                let out = dir.join(format!("{}-{n}", std::process::id()));
+                // Other programs start this one, and on Windows some want the end of the name.
+                let end = if target == Target::Wasm { "" } else { std::env::consts::EXE_SUFFIX };
+                let out = dir.join(format!("{}-{n}{end}", std::process::id()));
                 let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
                 let bytes = match target {
                     Target::Wasm => vow_backend::emit_wasm(&self.ir, &options),
@@ -224,6 +226,50 @@ impl Program {
         }
         ran
     }
+}
+
+/// Runs `exe`, which may use a processor for a second.
+#[cfg(unix)]
+pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
+    run(Command::new("bash").args(["-c", "ulimit -t 1; exec \"$0\""]).arg(exe), stdin)
+}
+
+/// Runs `exe`, which may use a processor for a second. Little goes in and comes out.
+#[cfg(windows)]
+pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
+    let piped = Stdio::piped;
+    let mut child = Command::new(exe).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
+    child.stdin.take().expect("stdin").write_all(stdin).expect("write");
+    while child.try_wait().expect("wait").is_none() {
+        if usage(&child).0 > Duration::from_secs(1) {
+            child.kill().expect("kill");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let used = usage(&child).0;
+    let out = child.wait_with_output().expect("output");
+    assert!(used <= Duration::from_secs(1), "it used a processor for {used:?}");
+    Ran { status: out.status.code(), stdout: out.stdout, stderr: out.stderr }
+}
+
+/// For how long `child` used a processor, and how many handles it has.
+#[cfg(windows)]
+pub fn usage(child: &Child) -> (Duration, u32) {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    extern "system" {
+        fn GetProcessTimes(process: RawHandle, made: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessHandleCount(process: RawHandle, count: *mut u32) -> i32;
+    }
+    let process = child.as_raw_handle();
+    let (mut made, mut ended, mut kernel, mut user, mut handles) = (0, 0, 0, 0, 0);
+    // SAFETY: the handle is open as long as `child` is there, each of the four has room for a `FILETIME`, which is 64 bits in
+    // steps of 100 ns, and `handles` for the count. One that has ended has no handles, which is an error that leaves 0.
+    let ok = unsafe {
+        GetProcessHandleCount(process, &mut handles);
+        GetProcessTimes(process, &mut made, &mut ended, &mut kernel, &mut user)
+    };
+    assert!(ok != 0, "{}", std::io::Error::last_os_error());
+    (Duration::from_nanos((kernel + user) * 100), handles)
 }
 
 /// Writes an executable that no other thread's child process holds open for writing: a

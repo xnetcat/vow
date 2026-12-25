@@ -266,7 +266,7 @@ fn calls_c_silently(graph: &Graph, lines: &[(String, manifest::Dep)]) -> Vec<Dia
 fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode, span: Span) -> Result<(PathBuf, Tree), Vec<Diag>> {
     let fail = |code, msg: String| vec![diag(code, span, msg)];
     let cache = tree::cache_dir().map_err(|e| fail(codes::E_NOT_FETCHED, e))?;
-    let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
+    let cache = disk::canonicalize(&cache).unwrap_or(cache);
     let wanted = Source::Git { url: url.to_string(), rev: rev.to_string() };
     let locked = lock.and_then(|l| l.get(name)).filter(|p| p.source == wanted).and_then(|p| p.sha256.clone());
     if let Some(sha) = &locked {

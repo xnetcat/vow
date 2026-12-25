@@ -1052,11 +1052,16 @@ mod tests {
 
     #[test]
     fn uris_and_paths() {
-        for path in ["/a/b.vow", "/a b/ü%41&#?.vow", "/"] {
+        #[cfg(windows)]
+        let (paths, plus, local) = ([r"C:\a\b.vow", r"C:\a b\ü%41&#.vow", r"C:\"], r"C:\a+b\%zz%4", r"C:\a");
+        #[cfg(not(windows))]
+        let (paths, plus, local) = (["/a/b.vow", "/a b/ü%41&#?.vow", "/"], "/a+b/%zz%4", "/a");
+        let drive = if cfg!(windows) { "/c:" } else { "" };
+        for path in paths {
             assert_eq!(path_of(&uri_of(Path::new(path))).as_deref(), Some(Path::new(path)));
         }
-        assert_eq!(path_of("file:///a%2Bb/%zz%4"), Some("/a+b/%zz%4".into()));
-        assert_eq!(path_of("file://localhost/a"), Some("/a".into()));
+        assert_eq!(path_of(&format!("file://{drive}/a%2Bb/%zz%4")), Some(plus.into()));
+        assert_eq!(path_of(&format!("file://localhost{drive}/a")), Some(local.into()));
         for bad in ["untitled:a", "file://", "/a", "file:///a%00b"] {
             assert_eq!(path_of(bad), None, "{bad}");
         }

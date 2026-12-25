@@ -18,6 +18,8 @@ A program does the same as on the other targets. What of Windows shows through:
 | Links | `fs.lstat` sees them, and removing one leaves what it leads to |
 | The environment | has names in capitals: `PATH`, also where Windows has `Path` |
 | Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
+| `C:` | is `C:\`, and `C:a` gives the error 22: for Windows it is in the directory that a program used last on this disk |
+| `net.stop_listening` | wakes all that wait, as elsewhere. Who connects between that and the end of the listener is not refused at once; the connection ends when the listener is closed. |
 | The console | shows UTF-8 and colours. A line that is typed arrives as UTF-8. The settings of the terminal stay as they are. |
 | Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
 | The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
@@ -40,12 +42,14 @@ first. Nothing is kept below `rsp`.
 
 **What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
 a file that is open cannot be removed, and a name can be a device. All of that is in
-`x86win/system.rt`, 2200 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+`x86win/system.rt`, 2600 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
 translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
 A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
 
 - *Handles* are numbers from 3 on, in a table that counts who uses each.
 - *Waiting* for sockets is `select`. For what is no socket (a pipe, the console) `task.ready` looks every 10 ms.
+- *A listener* has a second socket, which is connected to itself. Windows refuses `shutdown` for a listener, and a thread that waits for a connection
+  would wait for ever. So `shutdown` sends a byte to the second socket, and all that wait in `select` for the listener also wait for that one.
 - *Threads* sleep with `RtlWaitOnAddress`. The address of a thread's block is in a slot of `TlsAlloc`.
 - *A pipe* between threads of a program is a pair of sockets on this machine, because Windows can wait for those with a time limit.
 

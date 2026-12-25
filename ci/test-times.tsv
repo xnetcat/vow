@@ -79,6 +79,7 @@ vow-cli:test:passing	13
 vow-arith:test:fuzz	12
 vow-backend:test:halves	12
 vow-lower:test:texts	12
+vow-cli:test:windows	12
 vow-backend:test:bench	11
 vow-cli:test:fmt_comments	11
 vow-cli:test:effects	10

@@ -14,14 +14,14 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  # Round 3: as the job of ci.yml.
+  # Round 4: as the job of ci.yml.
   platform:
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,4 +33,4 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: python3 ci/test.py --shard ${{ matrix.shard }}/2 --require node,git
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/3 --require node,git

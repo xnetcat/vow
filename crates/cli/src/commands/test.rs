@@ -136,7 +136,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
 /// The `.vow` files of the package at `dir` that declare tests, sorted: not those of
 /// nested packages or hidden directories.
 fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
-    let cwd = std::env::current_dir().and_then(std::fs::canonicalize).ok();
+    let cwd = std::env::current_dir().and_then(crate::disk::canonicalize).ok();
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(at) = todo.pop() {
