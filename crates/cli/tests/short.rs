@@ -443,6 +443,16 @@ fn misused() {
         MISUSED,
         &[
             ("fn f(a: L) -> L { a with { a = \"x\" } }", "E2503", "`a` is never consumed"),
+            // Only where the program itself has a `.` is the value before it what nothing frees.
+            ("fn f() -> Str { L.l(\"x\", \"y\", 1).a }", "E2503", "nothing would free the value that `b` is a field of"),
+            ("fn f(a: L) -> Str { a with { n = 1 }; \"x\" }", "E2503", "this `L` value is discarded"),
+            ("fn f(a: L) -> Str { match a { l(x, y, n) => x } }", "E2503", "`y` is never consumed"),
+            ("fn f(a: L) -> Str { match a { l(x, _, _) => x } }", "E2503", "the wildcard discards the linear field `b`; bind it"),
+            ("fn f(a: L) -> Str { let l(x, y, n) = a; x }", "E2503", "`y` is never consumed"),
+            ("fn f(a: T) -> Str { let node(s) = a else { leaf => \"x\", two(a, b) => a }; s }", "E2503", "`b` is never consumed"),
+            ("fn f(a: T) -> Str { match a { node(s) => s, two(a, b) => a, _ => \"x\" } }", "E2503", "`b` is never consumed"),
+            ("proc f(ref v: vec.Vec(i64)) -> i64 { for x in v with s: Str = \"\" { s }; 0 }", "E2503", "is discarded"),
+            ("fn f(ref v: vec.Vec(i64), s: Str) -> i64 { match vec.len(v) == 0 { true => 0, false => 1 } }", "E2503", "`s` is never consumed"),
             ("fn f(a: L) -> L { a with { a = Str.concat(a.a, a.a) } }", "E2507", "`a` is borrowed and consumed in the same call"),
             ("fn f(a: L) -> L { a with { m = 1 } }", "E2053", "`L` has no field `m`"),
             ("fn f(a: E) -> E { a with { x = 1 } }", "E1103", "`with` needs a type with one constructor, and `E` has 2"),

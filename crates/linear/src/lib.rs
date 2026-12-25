@@ -159,8 +159,7 @@ enum Origin<'a> {
     Named(Option<&'a Term>),
     /// A `let`, with the type and the span of its value, and the function whose call the value is.
     Let(Option<&'a Term>, Span, Option<&'a str>),
-    /// A field bound by an arm: the type matched on, the constructor and the field's index. `short` is for `e.name`, whose
-    /// arm nobody wrote.
+    /// A field bound by an arm: the type matched on, the constructor and the field's index. `short` is for a written `e.name`.
     Field { data: Option<&'a Term>, ctor: &'a str, index: usize, short: bool },
 }
 
@@ -1291,7 +1290,9 @@ impl<'a> Checker<'a> {
             }
             ms
         };
-        let short = arm.span == arm.body.span();
+        // `e.name` is an arm at the place of `e.name` that gives one of its binders. `with` has its arm at one place, too, but builds a value.
+        let gives_field = matches!(&*arm.body, Term::Var { idx, .. } if (*idx as usize) < arm.binders.len());
+        let short = gives_field && arm.span == arm.body.span();
         for (index, (name, m)) in arm.binders.iter().zip(mults).enumerate() {
             self.push_binder(m, name.clone(), arm.span, Origin::Field { data: scrut_ty, ctor: &arm.ctor, index, short });
             if let Some(b) = self.binders.last_mut().filter(|_| m == Mult::Ref) {
