@@ -74,7 +74,7 @@ fn a_program_is_told_what_happens_in_its_terminal() {
 /// Returned, ended, with a full stack, and by a signal, of which the first cannot be noticed by the program.
 #[test]
 fn the_terminal_is_what_it_was_after_every_end() {
-    let want = "close good\nend good\ndeep good\nKILL good\nTERM good\nABRT good\nSEGV good\nHUP good\nover\n\
+    let want = "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\n\
         screen false, mouse false, cursor true, paste false, wraps true, keys 0\nexited(0)\n";
     terminal("ends", want);
 }

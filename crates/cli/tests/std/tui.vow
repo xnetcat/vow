@@ -1,0 +1,319 @@
+// The screen of `std/tui.vow` without a terminal: what is in its cells after these events.
+import "std/tui.vow";
+import "std/ui/kit.vow";
+import "std/vt.vow";
+
+type Msg {
+  more,
+  typed,
+  done,
+  pick(i: i64),
+  flip,
+  open,
+  close,
+  tick,
+  sent,
+  over,
+  out,
+  move,
+  quit,
+  key,
+  low,
+}
+
+// `page` says which picture is shown.
+type Model : Own {
+  model(page: i64, n: i64, name: Str, said: Str, pick: i64, on: Bool, open: Bool),
+}
+
+fn free(s: Model) -> Unit { match s { model(page, n, name, said, pick, on, open) => { Str.drop(name); Str.drop(said) } } }
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  let say = fn(s: Model, w: Str) => s with { said = { Str.drop(s.said); w } };
+  match m {
+    more => ui.done(s with { n = s.n + 1 }),
+    typed => ui.done(s with { name = { Str.drop(s.name); Str.clone(input.text) } }),
+    done => ui.done(say(s, $"done {input.text}")),
+    pick(i) => ui.done(s with { pick = i }),
+    flip => ui.done(s with { on = !s.on }),
+    open => ui.done(s with { open = true }),
+    close => ui.done(s with { open = false }),
+    tick => ui.done(s with { n = s.n + 1 }),
+    sent => ui.done(say(s, "sent")),
+    over => ui.done(say(s, "over")),
+    out => ui.done(say(s, "out")),
+    move => ui.done(say(s, $"{input.number} of {input.width} over {input.over}")),
+    quit => tui.quit(ui.title(ui.done(Model, Msg, s), "bye\x1b]0;x\x07")),
+    key => ui.done(say(s, $"key {input.text}")),
+    low => ui.done(say(s, "low")),
+  }
+}
+
+fn field(d: draw.Draw(Msg), ref s: Model, l: look.Look, kind: draw.Typed) -> draw.Draw(Msg) {
+  let t = draw.typed(draw.hint(draw.value(draw.open(d, draw.Role.field, l), s.name), "a hint"), kind);
+  draw.done(draw.on(draw.on(t, draw.On.edit, Msg.typed), draw.On.commit, Msg.done))
+}
+
+fn lines(d: draw.Draw(Msg), ref s: Model, from: i64, to: i64) -> draw.Draw(Msg) decreases to - from {
+  if 0 <= from && from < to {
+    let id = "l";
+    let d = kit.line(d, id, from, 1000, 40, from == s.pick, Msg.pick(from), fn(d) => {
+      let s = $"line {from}";
+      draw.words(d, look.plain(), s)
+    });
+    Str.drop(id);
+    lines(d, s, from + 1, to)
+  } else {
+    d
+  }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let small = look.width(look.plain(), 90);
+  match s.page {
+    0 => draw.box(d, look.col(0), fn(d) => {
+      let d = kit.button(d, kit.Kind.main, "More", Msg.more);
+      let d = draw.number(d, s.n);
+      let d = field(d, s, small, draw.Typed.line);
+      let d = kit.check(d, "Milk", s.on, Msg.flip);
+      draw.show(d, s.said)
+    }),
+    1 => draw.box(d, look.col(0), fn(d) => {
+      let d = draw.words(d, small, "one two  three four");
+      let d = draw.words(d, look.text_middle(small), "mid");
+      let d = draw.words(d, look.text_end(small), "end");
+      let d = draw.words(d, look.unbroken(small), "one two three four");
+      let d = draw.words(d, look.lines(small, 2), "one two three four five six");
+      draw.words(d, look.as_written(small), "a  b\nc")
+    }),
+    2 => kit.list(d, "l", "Lines", 1000, 40, look.px(180), s.pick, fn(x) => Msg.pick(x.i), fn(d, from, to) => lines(d, s, from, to)),
+    3 => draw.box(d, look.col(0), fn(d) => {
+      let d = kit.button(d, kit.Kind.main, "Open", Msg.open);
+      if s.open {
+        kit.dialog(d, "q", "Sure?", Msg.close, fn(d) => kit.button(d, kit.Kind.main, "Yes", Msg.more))
+      } else {
+        d
+      }
+    }),
+    4 => field(d, s, look.width(look.plain(), 90), draw.Typed.lines(3)),
+    5 => field(d, s, small, draw.Typed.secret),
+    // The pointer: what comes with it, what it is over, a second button, two presses.
+    6 => draw.box(d, look.row(0), fn(d) => {
+      let square = look.height(small, 36);
+      let t = draw.open(d, draw.Role.none, square);
+      let t = draw.on(draw.on(t, draw.On.grab, Msg.move), draw.On.drop, Msg.move);
+      let d = draw.done(t);
+      let t = draw.target(draw.open(d, draw.Role.none, square), 7);
+      let d = draw.done(draw.on(draw.on(t, draw.On.enter, Msg.over), draw.On.leave, Msg.out));
+      let t = draw.open(d, draw.Role.none, square);
+      let d = draw.done(draw.on(draw.on(t, draw.On.menu, Msg.low), draw.On.twice, Msg.sent));
+      draw.show(d, s.said)
+    }),
+    7 => draw.within(draw.on(draw.open(d, draw.Role.form, look.col(0)), draw.On.submit, Msg.sent), fn(d) => {
+      let d = field(d, s, small, draw.Typed.line);
+      draw.show(d, s.said)
+    }),
+    // A paragraph with a link in it, a line, a frame, a bar and a drawing.
+    8 => draw.box(d, look.pad(look.border(look.col(0), look.line()), 9), fn(d) => {
+      let d = draw.within(draw.open(d, draw.Role.paragraph, look.width(look.plain(), 108)), fn(d) => {
+        let d = draw.show(d, "Read ");
+        let d = draw.within(draw.on(draw.open(d, draw.Role.link, look.plain()), draw.On.press, Msg.low), fn(d) => draw.show(d, "the manual"));
+        draw.show(d, " first")
+      });
+      let d = draw.done(draw.open(d, draw.Role.separator, look.plain()));
+      let t = draw.has(draw.has(draw.has(draw.open(d, draw.Role.progress, look.plain()), draw.Has.value, 5), draw.Has.least, 0), draw.Has.most, 16);
+      let d = draw.done(t);
+      let t = draw.has(draw.has(draw.open(d, draw.Role.drawing, look.height(look.plain(), 36)), draw.Has.columns, 10), draw.Has.rows, 10);
+      let d = draw.within(t, fn(d) => draw.done(draw.along(draw.open(d, draw.Role.path, look.border(look.plain(), look.ink())), "M0 0 L10 10")));
+      draw.show(d, s.said)
+    }),
+    // What somebody else has written.
+    9 => draw.box(d, look.col(0), fn(d) => {
+      let d = draw.show(d, s.name);
+      draw.done(draw.hint(draw.value(draw.open(d, draw.Role.field, look.width(look.plain(), 270)), s.name), Str.clone(s.name)))
+    }),
+    _ => draw.box(d, look.col(0), fn(d) => draw.number(d, s.n)),
+  }
+}
+
+fn state(page: i64, name: Str) -> Model { Model.model(page, 0, name, "", 0, false, false) }
+
+fn colours() -> cells.Colours { cells.Colours.all }
+
+proc begun(page: i64, name: Str, columns: i64, rows: i64) -> tui.App(Model, Msg) {
+  tui.begin(ui.done(Model, Msg, state(page, name)), columns, rows, true, colours(), update, show)
+}
+
+proc event(a: tui.App(Model, Msg), e: term.Event) -> tui.App(Model, Msg) {
+  let now = a.s.now + 1;
+  tui.event(a, e, now, update, show)
+}
+
+// Does what `what` says, with spaces between: names of keys; `"a` writes the letters after the mark; `<3,4` is the button going down there, `>3,4` going up,
+// `!3,4` a click, `~3,4` the pointer moving; `^3,4` and `v3,4` the wheel.
+proc does(a: tui.App(Model, Msg), what: Str) -> tui.App(Model, Msg) {
+  let words = text.to_vec(text.split(what, " "));
+  let a = for i in 0..vec.len(words) with a: tui.App(Model, Msg) = a {
+    let w = Str.clone(words[i]);
+    let b = text.byte_at(w, 0);
+    let x = cells.digits(w, 1, 9, 0);
+    let y = match text.find_byte(w, ',', 0) { none => 0, some(i) => cells.digits(w, std.max(0, i + 1), 9, 0) };
+    let a: tui.App(Model, Msg) = if b == '"' {
+      for k in 1..Str.len(w) with a: tui.App(Model, Msg) = a { event(a, term.Event.key(text.slice(w, k, k + 1), text.slice(w, k, k + 1))) }
+    } else if Str.len(w) < 2 || !(b == '<' || b == '>' || b == '!' || b == '~' || b == '^' || (b == 'v' && 0 < y)) {
+      event(a, term.Event.key(Str.clone(w), ""))
+    } else if b == '!' {
+      let a = event(a, term.Event.mouse(term.Mouse.down, 0, x, y, 0));
+      event(a, term.Event.mouse(term.Mouse.up, 0, x, y, 0))
+    } else if b == '~' {
+      let button = if a.drag == 0 { 3 } else { 0 };
+      event(a, term.Event.mouse(term.Mouse.moved, button, x, y, 0))
+    } else {
+      event(a, if b == '<' { term.Event.mouse(term.Mouse.down, 0, x, y, 0) } else if b == '>' { term.Event.mouse(term.Mouse.up, 0, x, y, 0) } else { term.Event.mouse(term.Mouse.wheel, if b == '^' { 0 } else { 1 }, x, y, 0) })
+    };
+    Str.drop(w);
+    a
+  };
+  vec.free_all(words, Str.drop);
+  Str.drop(what);
+  a
+}
+
+proc shows(a: tui.App(Model, Msg), want: Str) -> Bool {
+  let t = tui.picture(a);
+  free(tui.free(a));
+  let r = Str.eq(t, want);
+  if !r { std.print($"wanted\n{want}shown\n{t}"); }
+  Str.drop(t);
+  Str.drop(want);
+  r
+}
+
+proc test.what_is_pressed_and_typed_is_shown() -> Bool {
+  let r = shows(does(begun(0, "é", 20, 6), "Tab Enter Enter Tab \"abc ArrowLeft \"d Backspace Home Delete \"x Tab"), "        More\n2\nxabc\n[ ] Milk\ndone xabc\n");
+  let s = shows(does(begun(0, "", 20, 6), "!3,0 !1,2 \"x !1,3 !8,3 !8,3"), "        More\n1\nx\n[x] Milk\ndone x\n");
+  r && s
+}
+
+proc test.a_text_is_broken_and_placed() -> Bool {
+  shows(begun(1, "", 12, 12), "one two\nthree four\n   mid\n       end\none two t…\none two\nthree fou…\na  b\nc\n")
+}
+
+// Lines that a page would show 40 pixels high take the rows that they need, and only those that can be seen are drawn. The page is scrolled, too:
+// the list is higher than the screen.
+proc test.a_long_list_scrolls_and_follows_the_choice() -> Bool {
+  let a = begun(2, "", 14, 4);
+  let few = vec.len(a.nodes) < 200;
+  let r = shows(a, "  line 0     ┃\n  line 1     │\n  line 2     │\n  line 3     │\n");
+  let s = shows(does(begun(2, "", 14, 4), "v2,2 v2,2"), "  line 6     ┃\n  line 7     │\n  line 8     │\n  line 9     │\n");
+  let a = does(begun(2, "", 14, 4), "v2,2 !2,1");
+  let t = a.s.state.pick == 4;
+  free(tui.free(a));
+  let u = shows(does(begun(2, "", 14, 4), "Tab ArrowDown ArrowDown ArrowDown ArrowDown ArrowDown"), "▏ line 2     │\n▏ line 3     ┃\n▏ line 4     │\n▏ line 5     │\n");
+  let a = does(begun(2, "", 14, 4), "Tab End");
+  let v = a.s.state.pick == 999;
+  let w = shows(a, "▏ line 996   │\n▏ line 997   │\n▏ line 998   │\n▏ line 999   ┃\n");
+  few && r && s && t && u && v && w
+}
+
+proc test.a_dialog_lies_above_and_keeps_the_rest_out() -> Bool {
+  let r = shows(
+    does(begun(3, "", 40, 9), "Tab Enter"),
+    "                  Open\n ╭────────────────────────────────────╮\n │                                    │\n │  Sure?                       ×     │\n │                                    │\n │                Yes                 │\n │                                    │\n ╰────────────────────────────────────╯\n"
+  );
+  // A press outside of it closes it and presses nothing behind.
+  let a = does(begun(3, "", 40, 12), "!3,0 !3,0");
+  let s = !a.s.state.open;
+  free(tui.free(a));
+  let a = does(begun(3, "", 40, 12), "!3,0 Escape");
+  let t = !a.s.state.open;
+  free(tui.free(a));
+  let a = does(begun(3, "", 40, 12), "!3,0 Tab Tab Enter");
+  let u = a.s.state.open && a.s.state.n == 1;
+  free(tui.free(a));
+  // After the last button of the dialog comes its first, and not the page behind.
+  let a = does(begun(3, "", 40, 12), "!3,0 Tab Tab Tab Enter");
+  let v = !a.s.state.open && a.s.state.n == 0;
+  free(tui.free(a));
+  r && s && t && u && v
+}
+
+proc test.lines_are_edited() -> Bool {
+  let r = shows(does(begun(4, "one two three", 10, 3), "Tab Enter \"x ArrowUp Home \"y"), "one two\nythree\nx\n");
+  let s = shows(does(begun(4, "a\nb\nc\nd\ne", 10, 3), "Tab"), "c\nd\ne\n");
+  let t = shows(does(begun(4, "a\nb\nc\nd\ne", 10, 3), "Tab Ctrl+Home Ctrl+k Delete"), "b\nc\nd\n");
+  let u = shows(does(begun(4, "a bc def", 10, 3), "Tab Ctrl+ArrowLeft Alt+Backspace \"x Ctrl+e"), "a xdef\n");
+  r && s && t && u
+}
+
+proc test.a_secret_is_not_shown() -> Bool { shows(does(begun(5, "", 10, 1), "Tab \"geheim"), "••••••\n") }
+
+proc test.the_pointer() -> Bool {
+  let at = "                              ";
+  let r = shows(does(begun(6, "", 60, 2), "<2,1 ~15,1"), $"{at}22 of 90 over -1\n");
+  let s = shows(does(begun(6, "", 60, 2), "<2,1 ~15,1 >15,1"), $"{at}139 of 90 over 7\n");
+  let t = shows(does(begun(6, "", 60, 2), "~15,1"), $"{at}over\n");
+  let u = shows(does(begun(6, "", 60, 2), "~15,1 ~3,1"), $"{at}out\n");
+  let v = shows(does(begun(6, "", 60, 2), "!25,1 !25,1"), $"{at}sent\n");
+  Str.drop(at);
+  r && s && t && u && v
+}
+
+proc test.a_form_is_sent() -> Bool { shows(does(begun(7, "", 20, 3), "Tab \"x Enter"), "x\nsent\n") }
+
+proc test.what_is_drawn() -> Bool {
+  let picture = "┌──────────────┐\n│ Read the     │\n│ manual first │\n│ ──────────── │\n│ ███▊░░░░░░░░ │\n│ ⠉⠒⠢⠤⢄⣀       │\n│       ⠉⠑⠒⠢⠤⣀ │\n";
+  let r = shows(begun(8, "", 16, 9), $"{picture}└──────────────┘\n");
+  // The link goes over the end of a line.
+  let s = shows(does(begun(8, "", 16, 9), "!3,2"), $"{picture}│ low          │\n└──────────────┘\n");
+  let t = shows(does(begun(8, "", 16, 9), "!10,2"), $"{picture}└──────────────┘\n");
+  Str.drop(picture);
+  r && s && t
+}
+
+// Orders for the terminal in a text, bytes that are no text, and letters that go from right to left.
+proc test.a_text_from_elsewhere_gives_no_orders() -> Bool {
+  let bad = "a\x1b[2Jb\x07\xff\xc3c\x9bd\u{202e}e\x7f";
+  let a = begun(9, Str.clone(bad), 30, 3);
+  let blank = cells.new(30, 3);
+  let orders = cells.changes(blank, a.grid, true, cells.Colours.none);
+  // A terminal that gets them shows the same, and is where it was.
+  let screen = vt.feed(vt.new(30, 3), orders);
+  let shown = vt.show(screen);
+  let picture = tui.picture(a);
+  let r = Str.eq(shown, picture) && !option.is_some(text.find(shown, "[2Jb\x07", 0)) && option.is_some(text.find(shown, "␛[2Jb␇", 0));
+  if !r { io.print_str(shown); }
+  Str.drop(shown);
+  Str.drop(picture);
+  Str.drop(orders);
+  Str.drop(bad);
+  cells.Grid.free(blank);
+  vt.Screen.free(screen);
+  free(tui.free(a));
+  // The title of the window, too.
+  let s = begun(9, "", 10, 2);
+  let e = ui.title(ui.done(Model, Msg, state(10, "")), "x\x07\x1b]0;y\nz");
+  let b = tui.begin(e, 10, 2, true, colours(), update, show);
+  let t = Str.eq(b.say, "\x1b]2;x␇␛]0;y z\x07");
+  free(tui.free(b));
+  free(tui.free(s));
+  r && t
+}
+
+// Every picture on every small screen, and while its size changes between a press and its end.
+proc test.any_size_will_do() -> Bool {
+  loop (page: i64 = 0) -> Bool {
+    if 10 < page { break(true) } else {
+      for n in 1..12 with u: Unit = Unit.unit {
+        let a = begun(page, "日本 a long text\nof two lines", n, i64.div(n, 2));
+        let a = does(a, "Tab \"xy Tab Enter ~1,1 <1,1");
+        let a = event(a, term.Event.size(12 - n, 1));
+        let a = does(a, "~900,900 >900,900 v0,0 Enter End PageDown ArrowLeft Backspace");
+        let a = event(a, term.Event.size(-5, 0));
+        let a = does(a, "!0,0 Tab ArrowRight Delete");
+        free(tui.free(a))
+      };
+      continue(page + 1)
+    }
+  }
+}

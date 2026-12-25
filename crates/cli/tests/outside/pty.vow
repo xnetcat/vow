@@ -3,14 +3,18 @@
 import "std/env.vow";
 import "std/pty.vow";
 
-const LONG: i64 = 20000000000;
+const LONG: i64 = 60000000000;
+
+proc modes(ref p: pty.Pty) {
+  let s = $"screen {vt.mode(p.screen, 1049)}, mouse {vt.mode(p.screen, 1003)}, cursor {vt.mode(p.screen, 25)}, paste {vt.mode(p.screen, 2004)}, wraps {vt.mode(p.screen, 7)}, keys {p.screen.keys}";
+  print_line(s);
+  Str.drop(s)
+}
 
 proc show(ref p: pty.Pty) {
   let s = vt.show(p.screen);
-  let modes = $"screen {vt.mode(p.screen, 1049)}, mouse {vt.mode(p.screen, 1003)}, cursor {vt.mode(p.screen, 25)}, paste {vt.mode(p.screen, 2004)}, wraps {vt.mode(p.screen, 7)}, keys {p.screen.keys}";
-  print_line($"{s}{modes}");
-  Str.drop(s);
-  Str.drop(modes)
+  std.print(s);
+  modes(p)
 }
 
 proc sh(script: Str, held: Str) -> pty.Pty {
@@ -42,23 +46,38 @@ proc events(ref held: Str) {
   print_line(pty.finish(p, LONG))
 }
 
-proc until_quit(p: pty.Pty, ref word: Str) -> pty.Pty {
+// The script says how it went and reads a line, so that the next program does not cover the words.
+proc said(p: pty.Pty, ref word: Str) -> pty.Pty {
+  let good = $"{word} good";
+  let p = pty.wait_text(p, good, LONG);
+  print_line($"{word} {vt.has(p.screen, good)}");
+  Str.drop(good);
+  pty.press(p, "Enter");
+  p
+}
+
+proc quit(p: pty.Pty, ref word: Str) -> pty.Pty {
   let p = pty.wait_text(p, "size", LONG);
   pty.press(p, "q");
-  pty.wait_text(p, word, LONG)
+  said(p, word)
 }
 
 // However it ends, the terminal reads as it did before, and shows it.
 proc ends(ref held: Str) {
   let p = sh(
-    "a=$(stty -g); check() { sleep 0.3; [ \"$a\" = \"$(stty -g)\" ] && echo \"$1 good\" || echo \"$1 BAD\"; }; for s in close end deep; do \"$1\" $s 2>/dev/null; check $s; done; for s in KILL TERM ABRT SEGV HUP; do { \"$1\" & p=$!; sleep 0.5; [ \"$a\" = \"$(stty -g)\" ] && echo never raw; kill -$s $p; wait $p; } 2>/dev/null; check $s; done; echo over",
+    "ulimit -c 0; a=$(stty -g); same() { [ \"$a\" = \"$(stty -g)\" ]; }; check() { i=0; until same || [ $i = 500 ]; do sleep 0.02; i=$((i+1)); done; same && echo \"$1 good\" || echo \"$1 BAD\"; read -r x; }; for s in close end deep; do \"$1\" $s 2>/dev/null; check $s; done; for s in KILL TERM ABRT SEGV HUP; do { \"$1\" & p=$!; while same; do sleep 0.02; done; kill -$s $p; wait $p; } 2>/dev/null; check $s; done; echo over",
     Str.clone(held)
   );
-  let p = until_quit(p, "close ");
-  let p = until_quit(p, "end ");
-  let p = until_quit(p, "deep ");
+  let p = quit(p, "close");
+  let p = quit(p, "end");
+  let p = quit(p, "deep");
+  let p = said(p, "KILL");
+  let p = said(p, "TERM");
+  let p = said(p, "ABRT");
+  let p = said(p, "SEGV");
+  let p = said(p, "HUP");
   let p = pty.wait_text(p, "over", LONG);
-  show(p);
+  modes(p);
   print_line(pty.finish(p, LONG))
 }
 

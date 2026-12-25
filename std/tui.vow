@@ -39,7 +39,7 @@ type tui.Field : Own {
   field(id: i64, text: Str, given: Str, at: i64, changed: Bool, off: i64),
 } derive (free)
 
-// The screen. `nodes`, `plan`: the boxes and where they are; `owners`: for each cell the box on top. `over`: the way to the box under the pointer, `held`: to the one on which it
+// The screen. `nodes`, `plan`: the boxes of the picture in `s` and where they are, made anew by `tui.laid` after every change of it; `owners`: for each cell the box on top. `over`: the way to the box under the pointer, `held`: to the one on which it
 // was pressed. `drag`: 0 nothing is pressed, 1 the button is down, 2 and it moved. `x`, `y`: where the pointer was pressed; `last`, when it was released before. `cx`, `cy`: the cursor, or -1.
 // `follow`: the focus is to be seen. `say`: orders for the terminal besides the picture. `asked`: a question of the program about something in `rest`.
 type tui.App(S: Own, M: Type) : Own {
@@ -1008,7 +1008,7 @@ proc tui.laid(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> tui.App(S, M) {
   let canvas(new, on, cx, cy) = tui.painted(s.d, nodes, plan, fields, now);
   cells.Grid.free(grid);
   vec.drop(owners);
-  tui.App.app(s, nodes, plan, new, on, scrolls, fields, over, held, drag, x, y, last, cx, cy, columns, rows, have, false, say, ended)
+  tui.App.app(s, nodes, plan, new, on, scrolls, fields, over, held, drag, x, y, last, cx, cy, columns, rows, have, follow, say, ended)
 }
 
 // ----- Telling the program -----
@@ -1033,10 +1033,8 @@ proc tui.tell(
   // Without a message and without a number that was kept the picture is the same.
   let quiet = !option.is_some(m) && i64.and(how, 2) == 0;
   let s = if quiet { stage.free_input(input); s } else { stage.send(s, m, input, update, show) };
-  tui.Did.did(
-    tui.App.app(s, nodes, plan, grid, owners, scrolls, fields, on, held, drag, px, py, last, cx, cy, columns, rows, have, follow, say, ended),
-    i64.and(how, 1) == 1
-  )
+  let a = tui.App.app(s, nodes, plan, grid, owners, scrolls, fields, on, held, drag, px, py, last, cx, cy, columns, rows, have, follow, say, ended);
+  tui.Did.did(if quiet { a } else { tui.laid(a) }, i64.and(how, 1) == 1)
 }
 
 // The same for an event without a pointer, a key or a text.
@@ -1088,12 +1086,12 @@ proc tui.settled(
 ) -> tui.App(S, M) {
   loop (a: tui.App(S, M) = tui.laid(a), left: i64 = 20) -> tui.App(S, M) {
     let news(i, k, e, number) = tui.untold(a.nodes, a.s.d, a.plan, a.scrolls);
-    if i < 0 || left <= 0 || k < 0 || vec.len(a.scrolls) <= k { break(a) } else {
+    if i < 0 || left <= 0 || k < 0 || vec.len(a.scrolls) <= k { break(a with { follow = false }) } else {
       let x = a.scrolls[k];
       let x = match e { size => x with { tall = number }, _ => x with { told = number } };
       let a = a with { scrolls = vec.set(a.scrolls, k, x) };
       let path = draw.path(a.nodes, i);
-      continue(tui.laid(tui.say_to(a, path, e, false, number, "", update, show)), left - 1)
+      continue(tui.say_to(a, path, e, false, number, "", update, show), left - 1)
     }
   }
 }
@@ -1372,7 +1370,7 @@ proc tui.focus(
 ) -> tui.App(S, M) {
   if stage.same_path(a.s.focus, path) { vec.drop(path); a } else {
     let a = tui.commit(a, update, show);
-    a with { s = stage.move(a.s, path, update, show) }
+    tui.laid(a with { s = stage.move(a.s, path, update, show) })
   }
 }
 
@@ -1406,7 +1404,7 @@ proc tui.shortcuts(
   if i < 0 { tui.Did.did(a, false) } else {
     let now = a.s.now;
     let own = i < vec.len(a.s.waits) && Str.len(a.s.waits[i].b) != 0;
-    let a = a with { s = stage.finish(a.s, i, true, now, Str.clone(key), update, show) };
+    let a = tui.laid(a with { s = stage.finish(a.s, i, true, now, Str.clone(key), update, show) });
     tui.Did.did(a, own)
   }
 }
@@ -1495,18 +1493,18 @@ proc tui.by_itself(
           let j = tui.lettered(a.s.d, a.nodes, i, key);
           if j < 0 { a } else {
             let path = draw.path(a.nodes, j);
-            tui.focus(a, path, update, show) with { follow = true }
+            tui.focus(a, path, update, show)
           }
         } else {
           let j = tui.scrolls_at(a.nodes, a.plan, i, by, true);
-          tui.scrolled(a, j, by)
+          tui.scrolled(a with { follow = false }, j, by)
         }
       },
       go(j) => {
         let a = tui.commit(a, update, show);
-        a with { s = stage.by_itself(a.s, key, update, show), follow = true }
+        tui.laid(a with { s = stage.by_itself(a.s, key, update, show) })
       },
-      tell(j, e) => a with { s = stage.by_itself(a.s, key, update, show), follow = true },
+      tell(j, e) => tui.laid(a with { s = stage.by_itself(a.s, key, update, show) }),
     }
   }
 }
@@ -1517,7 +1515,7 @@ proc tui.key(
 ) -> tui.App(S, M) {
   let did(a, done) = tui.shortcuts(a, key, update, show);
   if done { a } else {
-    let a = if vec.len(a.s.waits) == 0 { a } else { tui.laid(a) };
+    let a = a with { follow = true };
     let at = stage.at_keys(a.s);
     let did(a, done) = tui.tell(a, at, draw.On.key, true, key, 0, Str.clone(key), 0, 0, -1, update, show);
     vec.drop(at);

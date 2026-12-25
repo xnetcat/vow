@@ -1,1 +1,353 @@
-// Questions of scripts.
+// Questions of a script to the person at the terminal, and a sign that something is still going on. `import "std/prompt.vow";`
+//
+//   let name = prompt.ask("Name", "Ada");                         // Name (Ada): _
+//   let word = prompt.secret("Password");                         // what is typed is not shown
+//   if prompt.confirm("Delete it?", false) { .. }                 // Delete it? [y/N] _
+//   let i = prompt.choose("Colour", colours, 0);                  // a list with the arrow keys; -1: none
+//   let s = prompt.spinner("Building"); ..; prompt.done(s, "Built");
+//
+// Questions go to the standard error output, so what the program prints can go to a file. When the input is no terminal, the answers are read from
+// it, a line for each. What is shown may come from anywhere: orders for the terminal in it are shown as signs.
+
+import "std/cells.vow";
+import "std/chan.vow";
+import "std/io.vow";
+import "std/task.vow";
+import "std/term.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+// `nothing`: the input has ended before there was an answer.
+type prompt.Answer : Own { said(text: Str), nothing } derive (free, eq, show)
+
+// ----- Lines -----
+
+// A line of the standard input without its end. It is read byte by byte, so that what follows is there for whoever reads next.
+proc prompt.line() -> prompt.Answer {
+  match io.stdin() {
+    error(code) => prompt.Answer.nothing,
+    ok(h) => {
+      let r = loop (b: Bytes(1) = Bytes.new(1, 0), s: Str = "") -> prompt.Answer {
+        match io.read(h, b, 0, 1) {
+          error(b, code) => if code == io.interrupted() { continue(b, s) } else {
+            Bytes.drop(b);
+            Str.drop(s);
+            break(prompt.Answer.nothing)
+          },
+          ok(b, count) => {
+            let c = Bytes.get(b, 0);
+            if count == 0 || c == '\n' {
+              Bytes.drop(b);
+              let n = Str.len(s);
+              if count == 0 && n == 0 { Str.drop(s); break(prompt.Answer.nothing) } else if text.byte_at(s, n - 1) == '\r' {
+                let line = text.slice(s, 0, n - 1);
+                Str.drop(s);
+                break(prompt.Answer.said(line))
+              } else {
+                break(prompt.Answer.said(s))
+              }
+            } else {
+              continue(b, Str.push(s, c))
+            }
+          },
+        }
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+proc prompt.show(s: Str) { io.eprint_str(s); Str.drop(s) }
+
+fn prompt.flat(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    prompt.flat(Str.push(out, if b == '\n' || b == '\t' { ' ' } else { b }), s, i + 1)
+  } else {
+    let r = term.clean(out);
+    Str.drop(out);
+    r
+  }
+}
+
+// The words of a question, on one line.
+fn prompt.words(ref s: Str) -> Str { prompt.flat("", s, 0) }
+
+// Asks for a text. An empty answer is `other`, which is shown when it is not empty.
+proc prompt.ask(ref question: Str, ref other: Str) -> prompt.Answer {
+  let q = prompt.words(question);
+  if Str.len(other) == 0 { prompt.show($"{q}: ") } else {
+    let o = prompt.words(other);
+    prompt.show($"{q} ({o}): ");
+    Str.drop(o)
+  }
+  Str.drop(q);
+  match prompt.line() {
+    nothing => prompt.Answer.nothing,
+    said(s) => if Str.len(s) == 0 { Str.drop(s); prompt.Answer.said(Str.clone(other)) } else { prompt.Answer.said(s) },
+  }
+}
+
+// Asks for a text that is not shown while it is typed. The terminal shows what is typed again afterwards, however the program ends.
+proc prompt.secret(ref question: Str) -> prompt.Answer {
+  let q = prompt.words(question);
+  prompt.show($"{q}: ");
+  Str.drop(q);
+  match io.stdin() {
+    error(code) => prompt.Answer.nothing,
+    ok(h) => {
+      let none = "";
+      let held = match term.hold(h, term.SILENT, none, h) { ok => true, error(code) => false };
+      Str.drop(none);
+      let r = if !held && term.is_terminal(h) {
+        // A secret is not asked for where it would be seen.
+        prompt.Answer.nothing
+      } else {
+        prompt.line()
+      };
+      if held { term.release(); prompt.show("\n") }
+      io.close(h);
+      r
+    },
+  }
+}
+
+// Asks for yes or no. An empty answer is `other`, and so is the end of the input. Anything else is asked again.
+proc prompt.confirm(ref question: Str, other: Bool) -> Bool {
+  loop (left: i64 = 100) -> Bool {
+    let q = prompt.words(question);
+    prompt.show(if other { $"{q} [Y/n] " } else { $"{q} [y/N] " });
+    Str.drop(q);
+    match prompt.line() {
+      nothing => break(other),
+      said(s) => {
+        let n = Str.len(s);
+        let yes = text.same_ignoring_case(s, "y") || text.same_ignoring_case(s, "yes");
+        let no = text.same_ignoring_case(s, "n") || text.same_ignoring_case(s, "no");
+        Str.drop(s);
+        if n == 0 || left <= 0 { break(other) } else if yes || no { break(yes) } else { continue(left - 1) }
+      },
+    }
+  }
+}
+
+// ----- A list -----
+
+// The beginning of `s` that takes at most `width` columns.
+proc prompt.cut(s: Str, width: i64) -> Str {
+  let end = loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < Str.len(s) {
+      let next = unicode.cluster_end(s, i);
+      let w = cells.width(s, i, next);
+      if next <= i || width < n + w { break(i) } else { continue(next, n + w) }
+    } else {
+      break(i)
+    }
+  };
+  let r = text.slice(s, 0, end);
+  Str.drop(s);
+  r
+}
+
+// The question and the lines of the list from `from` on, as the terminal gets them. The cursor is below afterwards.
+proc prompt.list(ref question: Str, ref options: vec.Vec(Str), at: i64, from: i64, rows: i64, columns: i64, have: cells.Colours) -> Str {
+  let q = prompt.cut(prompt.words(question), columns - 1);
+  let head = $"\r\x1b[2K{q}\r\n";
+  Str.drop(q);
+  loop (i: i64 = from, out: Str = head) -> Str {
+    if 0 <= i && i < from + rows && i < vec.len(options) {
+      let s = prompt.cut(prompt.words(options[i]), columns - 3);
+      let mark = if i == at { "❯ " } else { "  " };
+      let line = Str.concat(mark, s);
+      Str.drop(s);
+      let look = if i == at { cells.Look.look(cells.number(6), 0, cells.BOLD) } else { cells.plain() };
+      let shown = term.styled(line, look, have);
+      Str.drop(line);
+      let out = Str.concat(Str.concat(Str.concat(out, "\x1b[2K"), shown), "\r\n");
+      Str.drop(shown);
+      continue(i + 1, out)
+    } else {
+      break(out)
+    }
+  }
+}
+
+// The next option after `at` that begins with this letter, or `at`.
+proc prompt.next(ref options: vec.Vec(Str), at: i64, letter: i64) -> i64 {
+  let small = fn(b: i64) => if b in 65..91 { b + 32 } else { b };
+  loop (k: i64 = 1) -> i64 {
+    let i = i64.rem(at + k, std.max(1, vec.len(options)));
+    if vec.len(options) <= k { break(at) } else if 0 <= i && i < vec.len(options) {
+      if small(text.byte_at(options[i], 0)) == small(letter) { break(i) } else { continue(k + 1) }
+    } else {
+      break(at)
+    }
+  }
+}
+
+proc prompt.choosing(t: term.Term, ref question: Str, ref options: vec.Vec(Str), at: i64, have: cells.Colours) -> i64 {
+  let n = vec.len(options);
+  loop (t: term.Term = t, at: i64 = at, from: i64 = 0, drawn: i64 = 0) -> i64 {
+    // `drawn` lines are above the cursor. Their number stays the same but for another size of the terminal.
+    let rows = std.max(1, std.min(n, t.rows - 2));
+    let from = cells.between(std.max(0, at - rows + 1), from, at);
+    let shown = prompt.list(question, options, at, from, rows, t.columns, have);
+    let up = if 0 < drawn { $"\x1b[{std.min(drawn, t.rows - 1)}A" } else { "" };
+    let all = $"\x1b[?2026h{up}\r\x1b[J{shown}\x1b[?2026l";
+    Str.drop(up);
+    Str.drop(shown);
+    let gone = match term.write(t, all) { ok => false, error(code) => true };
+    Str.drop(all);
+    let drawn = rows + 1;
+    if gone { term.close(t); break(-1) } else {
+      match term.next(t, -1) {
+        quiet(t) => continue(t, at, from, drawn),
+        over(t) => { term.close(t); break(-1) },
+        event(t, e) => {
+          let done = term.is(e, "Enter");
+          let out = term.is(e, "Escape") || term.is(e, "Ctrl+c") || term.is(e, "Ctrl+d");
+          let to = match e {
+            key(name, typed) => {
+              let to = match name {
+                "ArrowDown" => i64.rem(at + 1, std.max(1, n)),
+                "ArrowUp" => if at == 0 { n - 1 } else { at - 1 },
+                "Ctrl+n" => i64.rem(at + 1, std.max(1, n)),
+                "Ctrl+p" => if at == 0 { n - 1 } else { at - 1 },
+                "PageDown" => std.min(n - 1, at + rows),
+                "PageUp" => std.max(0, at - rows),
+                "Home" => 0,
+                "End" => n - 1,
+                _ => if Str.len(typed) == 1 { prompt.next(options, at, text.byte_at(typed, 0)) } else { at },
+              };
+              Str.drop(name);
+              Str.drop(typed);
+              to
+            },
+            rest => { term.Event.free(rest); at }
+          };
+          if done || out {
+            // The list goes, and what was chosen stays.
+            let q = prompt.words(question);
+            let what = if done && 0 <= at && at < vec.len(options) { prompt.words(options[at]) } else { "" };
+            let line = prompt.cut($"{q}: {what}", t.columns - 1);
+            Str.drop(q);
+            Str.drop(what);
+            let last = $"\x1b[{std.min(drawn, t.rows - 1)}A\r\x1b[J{line}\r\n";
+            Str.drop(line);
+            term.write(t, last);
+            Str.drop(last);
+            term.close(t);
+            break(if done { at } else { -1 })
+          } else {
+            continue(t, to, from, drawn)
+          }
+        },
+      }
+    }
+  }
+}
+
+proc prompt.by_number(ref question: Str, ref options: vec.Vec(Str)) -> i64 {
+  let n = vec.len(options);
+  for i in 0..n with u: Unit = Unit.unit {
+    let s = prompt.words(options[i]);
+    prompt.show($"{i + 1}. {s}\n");
+    Str.drop(s)
+  };
+  let q = prompt.words(question);
+  prompt.show($"{q} [1-{n}]: ");
+  Str.drop(q);
+  match prompt.line() {
+    nothing => -1,
+    said(s) => {
+      let k = cells.digits(s, 0, Str.len(s), 0);
+      let whole = 0 < Str.len(s) && text.byte_at(s, 0) in 48..58;
+      // The words of an option will do as well.
+      let same = loop (i: i64 = 0) -> i64 where 0 <= i {
+        if i < n { if Str.eq(options[i], s) { break(i) } else { continue(i + 1) } } else { break(-1) }
+      };
+      Str.drop(s);
+      if 0 <= same { same } else if whole && 1 <= k && k <= n { k - 1 } else { -1 }
+    },
+  }
+}
+
+// Has the person choose one of `options`, beginning with number `at`: with the arrow keys, Home, End or its first letter, and Enter. It gives the number of the
+// option, or -1 after Escape, `Ctrl+c` or the end of the input. Without a terminal the options are shown with numbers, and one is read.
+proc prompt.choose(ref question: Str, ref options: vec.Vec(Str), at: i64) -> i64 {
+  let n = vec.len(options);
+  if n == 0 { -1 } else {
+    // The answers come from the input: when it is a file, they are read from there, though the program has a terminal.
+    let here = match io.stdin() { ok(h) => { let is = term.is_terminal(h); io.close(h); is } error(code) => false };
+    let opened = if here { term.open(0) } else { term.Opened.error(term.not_terminal()) };
+    match opened {
+      error(code) => prompt.by_number(question, options),
+      ok(t) => {
+        let have = term.colours();
+        let first = cells.between(0, at, n - 1);
+        prompt.choosing(t, question, options, first, have)
+      },
+    }
+  }
+}
+
+// ----- Something is going on -----
+
+// A sign that turns on the last line while the program does something else.
+type prompt.Spinner : Own { spinner(stop: task.Stop, over: chan.Receiver(i64), shown: Bool) }
+
+const prompt.TURNS: vec.Table(Str, 10) = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+proc prompt.turn(stop: task.Stop, over: chan.Sender(i64), words: Str) {
+  loop (k: i64 = 0) -> Unit where 0 <= k {
+    let i = i64.rem(k, 10);
+    if i in 0..10 {
+      let s = Str.clone(prompt.TURNS[i]);
+      let line = $"\r\x1b[2K{s} {words}";
+      io.eprint_str(line);
+      Str.drop(line);
+      Str.drop(s)
+    }
+    if task.sleep(stop, 80000000) { continue(if k < 1000000 { k + 1 } else { 0 }) } else { break(Unit.unit) }
+  };
+  task.drop(stop);
+  Str.drop(words);
+  chan.close(over)
+}
+
+// Shows `words` with a turning sign until `prompt.done` or `prompt.failed`. Meanwhile nothing else should be printed. Without a terminal it is a line.
+proc prompt.spinner(ref words: Str) -> prompt.Spinner {
+  let shown = match io.stderr() { ok(h) => { let is = term.is_terminal(h); io.close(h); is } error(code) => false };
+  let ends(sender, receiver) = chan.new(i64, 1);
+  let stop = task.new();
+  let s = prompt.words(words);
+  if shown {
+    let columns = match io.stderr() { ok(h) => { let z = term.size_of(h); io.close(h); match z { size(columns, rows) => columns, unknown => 80 } } error(code) => 80 };
+    let s = prompt.cut(s, std.max(1, columns - 3));
+    let own = task.share(stop);
+    spawn prompt.turn(own, sender, s);
+  } else {
+    prompt.show($"{s} ..\n");
+    Str.drop(s);
+    chan.close(sender)
+  }
+  prompt.Spinner.spinner(stop, receiver, shown)
+}
+
+proc prompt.ended(s: prompt.Spinner, mark: Str, ref words: Str) {
+  let spinner(stop, over, shown) = s;
+  task.stop(stop);
+  // The thread has written its last line when its end of the channel is gone.
+  match chan.recv(over) { closed => Unit.unit, got(n) => Unit.unit };
+  chan.drop(over);
+  task.drop(stop);
+  let w = prompt.words(words);
+  prompt.show(if shown { $"\r\x1b[2K{mark} {w}\n" } else { $"{mark} {w}\n" });
+  Str.drop(mark);
+  Str.drop(w)
+}
+
+proc prompt.done(s: prompt.Spinner, ref words: Str) { prompt.ended(s, "✓", words) }
+proc prompt.failed(s: prompt.Spinner, ref words: Str) { prompt.ended(s, "✗", words) }
