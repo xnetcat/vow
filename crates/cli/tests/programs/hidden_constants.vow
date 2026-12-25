@@ -1,0 +1,38 @@
+// A variable hides a constant with its name, and one with a dotted name that starts with it.
+type In { in_(port: i64) }
+type Server { server(host: i64, port: i64) }
+type Big : Own { big(server: i64, port: Str, n: i64) } derive (free)
+const server.port: i64 = 8080;
+const server.host: i64 = 1;
+const PORT: i64 = 5;
+const LIM: i64 = 9;
+type Lim { lim(LIM: i64, z: i64) }
+fn a(server: Server) -> i64 { server.port }
+fn b(server: Server) -> i64 { (server with { port = server.port + 1 }).port }
+fn c() -> i64 { server.port + server.host }
+fn d(q: Server) -> Server { q with { host = PORT + q.port } }
+fn e(q: Lim) -> Lim { q with { z = LIM + q.LIM } }
+fn f(q: Big) -> Big { q with { n = server.port + q.server } }
+proc g(server: Server) -> i64 { for i in server.host..server.port with n: i64 = 0 { n + 1 } }
+fn h(q: Server) -> i64 {
+  match q {
+    server(0, port) => port,
+    server => server.port,
+  }
+}
+proc i(server: Server) -> i64 { loop (i: i64 = server.port) -> i64 { break(i + server.port) } }
+fn j(server: Server) -> i64 {
+  let f = fn(x: i64) => x + server.port;
+  f(1)
+}
+fn k(LIM: i64) -> i64 { LIM }
+fn l(x: i64, server: Server) -> i64 where x < server.port { x }
+proc main() {
+  let s = Server.server(1, 4);
+  print_line(
+    $"{a(s)} {b(s)} {c()} {d(s).host} {e(Lim.lim(1, 2)).z} {g(s)} {h(s)} {i(s)} {j(s)} {k(LIM = 1)} {l(3, s)}",
+  );
+  let q = f(Big.big(1, "p", 2));
+  print_line(q.n);
+  Big.free(q);
+}

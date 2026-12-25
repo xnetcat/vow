@@ -211,7 +211,7 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
     put_params(b, &f.params);
     ser_term(&f.ret, b);
     ser_term(&f.body, b);
-    b.push(u8::from(f.export));
+    b.push(u8::from(f.export) | u8::from(f.constant) << 1);
     put_opt(b, f.decreases.as_deref());
 }
 

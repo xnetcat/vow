@@ -1,6 +1,6 @@
 # C
 
-A package with the line `ffi` in its `vow.pkg` calls C, and a dependency that does needs `ffi` at the end of its `dep` line ([Calling C, and being called](https://xnetcat.github.io/vow/docs/ffi.md)):
+A package with the line `ffi` in its `vow.pkg` calls C, and a dependency that does needs `ffi` at the end of its `dep` line ([C and libraries](https://xnetcat.github.io/vow/docs/ffi.md)):
 `extern "C" proc p.abs(n: c.int) -> c.int = "c" "abs";`
 
 - The caller proves that a number fits: `c.int` takes -2147483648 to 2147483647. Nothing proves what C does, so test what it gives with `if`.

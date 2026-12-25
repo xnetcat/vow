@@ -108,6 +108,7 @@ fn arms_of_different_types_point_at_the_second_arm() {
         ret: x("i64").closed(),
         body,
         export: false,
+        constant: false,
         decreases: None,
         span: sp(50),
     });

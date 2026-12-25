@@ -25,6 +25,7 @@
 //! host name a length that is not that of the array.
 
 use super::*;
+use crate::term::map_terms;
 
 /// The exports by which the host makes and frees a string. No program may export a name that
 /// starts with [`RESERVED`].
@@ -157,8 +158,8 @@ impl Lowerer<'_> {
                     return Err(bad(pspan, format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name)));
                 }
                 let tested = self.condition(f, i).is_some();
-                let shown =
-                    pretty(library::truth_of(&p.ty).unwrap_or(&p.ty), &f.params[..i].iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+                let stated = self.with_values(library::truth_of(&p.ty).unwrap_or(&p.ty))?;
+                let shown = pretty(&stated, &f.params[..i].iter().map(|p| p.name.clone()).collect::<Vec<_>>());
                 conditions.push(Condition { text: shown, tested });
                 entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased).bound(p.mult));
                 continue;
@@ -191,6 +192,21 @@ impl Lowerer<'_> {
             self.closed_handle(f, &nf, f.span, "the result")?;
         }
         Ok(ExportSig { name: f.name.to_string(), params, ret, names, conditions })
+    }
+
+    /// `t` with the values of the constants in it instead of their names, which the host does not know.
+    fn with_values(&mut self, t: &TermRef) -> LResult<TermRef> {
+        let mut failed = None;
+        let out = map_terms(t, 0, &mut |t, _| {
+            let Term::Global { name, span } = &**t else { return None };
+            let Some(Decl::Fn(d)) = self.env.decl(name) else { return None };
+            let simple = matches!(&*d.ret, Term::Global { name, .. } if [I64, BOOL, F64, STR].contains(&&**name));
+            if !d.constant || !simple {
+                return None;
+            }
+            self.normalize_in(&[], t, *span).map(|nf| nf.term.clone()).map_err(|e| failed = Some(e)).ok()
+        });
+        failed.map_or(Ok(out), Err)
     }
 
     fn closed_handle(&self, f: &FnDecl, nf: &Nf, span: Span, what: &str) -> LResult<()> {

@@ -156,10 +156,10 @@ from = ["docs/THREADS.md#The library"]
 
 [[page]]
 group = "Guide"
-title = "Calling C, and being called"
+title = "C and libraries"
 url = "ffi"
 about = "Libraries of C, frameworks of macOS, and libraries in Vow for C, Rust, Python and Swift."
-when = "a program calls C, or C calls it"
+when = "C is involved"
 from = ["docs/FFI.md"]
 
 # ---- Reference

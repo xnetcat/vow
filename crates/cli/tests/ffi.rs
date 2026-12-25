@@ -330,6 +330,54 @@ fn c_does_not_say_how_long_a_buffer_is() {
 extern \"C\" proc t.open(n: c.long, b: c.inout(Bytes(result()))) -> c.int = \"test\" \"seven\";
 proc main() { let got(r, b) = t.open(1, Bytes.new(16, 0)); print_line($\"{r} {b[15]}\"); Bytes.drop(b); }";
     Project::with_library(src).gives(Some(0), "7 0\n", "");
+    // Each type means what it does in the declaration, where it knows the parameters in front of it and all constants. The buffer
+    // has four bytes in every one of these.
+    let s = "extern \"C\" type t.S { s(n: c.long) }";
+    for (constants, names, params, args) in [
+        ("", "_, _, b", "s: c.inout(t.S), b: c.inout(Bytes(s.n))", "t.S.s(4), Bytes.new(4, 0)"),
+        ("const s.n: i64 = 4000;", "_, _, b", "s: c.inout(t.S), b: c.inout(Bytes(s.n))", "t.S.s(4), Bytes.new(4, 0)"),
+        ("const n: i64 = 4;", "_, b, _", "b: c.inout(Bytes(n)), n: c.inout(c.size)", "Bytes.new(4, 0), 4000"),
+        ("const p.n: i64 = 4;", "_, b, _", "b: c.inout(Bytes(p.n)), p: c.inout(t.S)", "Bytes.new(4, 0), t.S.s(4000)"),
+        ("const result: i64 = 4;", "_, b, _", "b: c.inout(Bytes(result)), n: c.inout(c.size)", "Bytes.new(4, 0), 4000"),
+        ("const result: t.S = t.S.s(4);", "_, b, _", "b: c.inout(Bytes(result.n)), n: c.inout(c.size)", "Bytes.new(4, 0), 4000"),
+        ("const n: i64 = 4;", "_, b", "b: c.inout(Bytes(n)), n: c.size", "Bytes.new(4, 0), 4000"),
+    ] {
+        let p = |at: i64| {
+            Project::with_library(&format!(
+                "{s}\n{constants}\nextern \"C\" proc t.f({params}) -> c.long = \"c\" \"getpid\";
+proc main() {{ let got({names}) = t.f({args}); print_line(b[{at}]); Bytes.drop(b); }}"
+            ))
+        };
+        p(3).gives(Some(0), "0\n", "");
+        p(4).refused("E2035", "4 < 4");
+    }
+}
+
+/// Constants where C is declared, and the names of parameters where it is called.
+#[test]
+fn constants_and_names_of_arguments() {
+    let abs = "extern \"C\" proc t.abs(n: c.int) -> c.int where n < LIMIT = \"c\" \"abs\";";
+    let set =
+        "extern \"C\" proc t.set(ref from: Bytes(t.SIZE), to: c.inout(Bytes(n)), n: c.size) -> c.long where n <= LIMIT = \"c\" \"getpid\";";
+    let p = |src: &str| Project::with_library(&format!("const LIMIT: i64 = 8;\nconst t.SIZE: i64 = LIMIT - 4;\nconst n: i64 = 4;\n{src}"));
+    p(&format!("{abs}\nproc main() {{ print_line(t.abs(n = -5) + t.abs(LIMIT - 1)); }}")).gives(Some(0), "12\n", "");
+    p(&format!("{abs}\nproc main() {{ print_line(t.abs(LIMIT)); }}")).refused("E2035", "8 < 8");
+    p(&format!("{abs}\nproc main() {{ print_line(t.abs(m = 5)); }}")).refused("E0126", "expected `n`");
+    p("extern \"C\" proc t.abs(n: c.is(LIMIT)) -> c.int = \"c\" \"abs\";\nproc main() { }").refused("E4042", "for a `const`");
+    p("extern \"C\" proc LIMIT(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() { }").refused("E1003", "`LIMIT`");
+    p(&format!(
+        "{set}\nproc main() {{ let a = Bytes.new(t.SIZE, 1); let got(r, b) = t.set(from = a, to = Bytes.new(4, 7), n = 8); print_line(b[3]); Bytes.drop(a); Bytes.drop(b); }}"
+    ))
+    .gives(Some(0), "7\n", "");
+    // The names of the parameters are those of the type of the results, too.
+    let sized = "extern \"C\" proc t.fill(m: c.size, b: c.inout(Bytes(m))) -> c.long = \"c\" \"getpid\";";
+    let size = |of: &str| {
+        p(&format!("{sized}\nproc last(r: t.fill.Result({of})) -> i64 {{ let got(_, b) = r; let x = b[3]; Bytes.drop(b); x }}\nproc main() {{ print_line(last(t.fill(m = 4, b = Bytes.new(4, 7)))); }}"))
+    };
+    size("m = 4").gives(Some(0), "7\n", "");
+    size("k = 4").refused("E0126", "expected `m`");
+    let text = "extern \"C\" proc t.atoi(ref s: c.string) -> c.int = \"c\" \"atoi\";\nconst TWELVE: Str = \"12\";";
+    p(&format!("{text}\nproc main() {{ print_line(t.atoi(TWELVE) + t.atoi(s = TWELVE)); }}")).gives(Some(0), "24\n", "");
 }
 
 /// Every number of a narrow type is the same on both sides, in every place where it can be: also where C leaves something

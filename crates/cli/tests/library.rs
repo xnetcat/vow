@@ -278,6 +278,108 @@ int main(void) {
     }
 }
 
+/// The values of `const` are data of the library: each library has its own, wherever the system loads it, and none is left when
+/// the host lets it go. The big one is one of those that a program on Linux moves to its memory instead of copying it.
+#[test]
+fn constants_and_tables() {
+    let dir = TempDir::new("tables");
+    const N: i64 = 6000;
+    let number = |i: i64, by: i64| (i * by) % 100_003;
+    let source = |by: i64, words: &str| {
+        let big: Vec<String> = (0..N).map(|i| number(i, by).to_string()).collect();
+        format!(
+            "import \"std/vec.vow\";
+const SIZE: i64 = 2 + 2;
+const BIG: vec.Table(i64, _) = [{}];
+const SMALL: vec.Table(i64, SIZE) = [{by}, 20, 30, 40];
+const WORDS: vec.Table(Str, 3) = [{words}];
+const HALF: f64 = 0.5;
+const NAME: Str = \"n{by}\";
+export fn at(i: i64) -> i64 where i in 0..{N} {{ BIG[i] }}
+export fn small(i: i64) -> i64 where i in 0..SIZE {{ SMALL[i] }}
+export fn half(x: f64) -> f64 {{ x *. HALF }}
+export fn word(i: i64) -> Str where i in 0..SIZE - 1 {{ $\"{{NAME}}{{WORDS[i]}}\" }}
+",
+            big.join(", ")
+        )
+    };
+    std::fs::write(dir.path("one.vow"), source(7919, "\"zero\", \"one\", \"two\"")).expect("write");
+    std::fs::write(dir.path("two.vow"), source(31, "\"null\", \"eins\", \"zwei\"")).expect("write");
+    // `mremap` would take the pages from under the library, which the host could then not let go, and macOS has none:
+    // `mov eax, 25; syscall`. A program for Linux uses it.
+    std::fs::write(dir.path("three.vow"), source(7919, "\"\", \"\", \"\"") + "proc main() { print_line(at(1)); }\n").expect("write");
+    let shared = ["--emit", "shared"];
+    for (file, target, how, moves) in [
+        ("one.vow", "linux-x86_64", &shared[..], false),
+        ("one.vow", "linux-arm64", &shared, false),
+        ("one.vow", "macos-arm64", &shared, false),
+        ("three.vow", "linux-x86_64", &[], true),
+        ("three.vow", "macos-x86_64", &[], false),
+    ] {
+        for more in [&[][..], &["--no-opt"]] {
+            let out = dir.path("other");
+            let built = vow(&[&["build", s(&dir.path(file)), "--target", target, "-o", s(&out)], how, more].concat());
+            assert_eq!(built.status, Some(0), "{target}: {}", built.stderr);
+            let bytes = std::fs::read(&out).expect("read");
+            assert_eq!(bytes.windows(7).any(|w| w == [0xB8, 25, 0, 0, 0, 0x0F, 0x05]), moves, "{file} {target} {more:?}");
+        }
+    }
+    if none_here() {
+        return;
+    }
+    let c = r#"#include "one.h"
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int64_t (*at)(int64_t);
+static void *all(void *by) {
+    for (int64_t i = 0; i < 6000; i++) if (at(i) != i * (intptr_t)by % 100003 || one_at(i) != i * 7919 % 100003) return by;
+    return NULL;
+}
+int main(int argc, char **argv) {
+    (void)argc;
+    for (int turn = 0; turn < 20; turn++) {
+        void *two = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+        if (!two) { puts(dlerror()); return 1; }
+        *(void **)&at = dlsym(two, "two_at");
+        char *(*word)(int64_t, size_t *);
+        *(void **)&word = dlsym(two, "two_word");
+        double (*half)(double);
+        *(void **)&half = dlsym(two, "two_half");
+        pthread_t threads[4];
+        for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, all, (void *)(intptr_t)31);
+        for (int i = 0; i < 4; i++) {
+            void *wrong;
+            pthread_join(threads[i], &wrong);
+            if (wrong) return 2;
+        }
+        char *a = word(2, NULL), *b = one_word(2, NULL);
+        if (strcmp(a, "n31zwei") || strcmp(b, "n7919two") || one_small(0) != 7919 || one_small(3) != 40 || half(3) != 1.5) return 3;
+        free(a);
+        free(b);
+        if (dlclose(two)) return 4;
+    }
+    puts("fine");
+}
+"#;
+    let main = dir.path("main.c");
+    std::fs::write(&main, c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let two = emit(&dir, "two.vow", "shared", options);
+        for kind in ["obj", "lib", "shared"] {
+            let one = emit(&dir, "one.vow", kind, options);
+            let header = std::fs::read_to_string(dir.path("one.h")).expect("read");
+            assert!(header.contains("0 <= i && i < 4 */") && header.contains("i < 4 - 1 */") && !header.contains("SIZE"), "{header}");
+            let exe = dir.path("main");
+            done(cc().args([&main, &one]).args(["-lpthread", "-ldl"]).arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
+            let out = run_cmd(Command::new(exe).arg(&two), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{kind} {options:?}");
+        }
+    }
+}
+
 /// The host may have its own memory anywhere, as a program with a fixed address has its heap in the low part.
 #[cfg(target_os = "linux")]
 #[test]

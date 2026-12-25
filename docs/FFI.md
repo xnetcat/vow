@@ -109,6 +109,9 @@ extern "C" proc t.divide(a: c.int, b: c.int, q: c.out(c.int), r: c.out(c.int)) w
 let got(q, r) = t.divide(17, 5);
 ```
 
+A type knows the parameters in front of it, and in the result it still means what the caller passed: with `s: c.inout(t.S), b: c.inout(Bytes(s.n))`
+the length of the buffer that comes back is the old `s.n`. A `const` can be a size or stand in a `where`.
+
 ### Buffers and texts
 
 - `ref s: c.string` is a `Str` that C gets as `const char *`. A zero byte in it ends the program with a message, because C would see a shorter text.
@@ -138,7 +141,7 @@ Lifetimes between two handles are not in the types. If a query must be freed bef
 
 ### Constants, and `...`
 
-`p: c.is(5)` always passes 5, and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
+`p: c.is(5)` always passes 5, which has to be a literal, and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
 a variadic function begins, and the parameters behind it are the arguments for this declaration. A function can be declared several times.
 
 ```text
@@ -236,6 +239,8 @@ use it.
    ends the process unless 0 < s.count */
 double series_mean(series_Series *s);
 ```
+
+A `const` in the `where` has its value there. The tables and texts of a library are in its file, and each library has its own.
 
 | Vow | C |
 |---|---|

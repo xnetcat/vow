@@ -216,6 +216,7 @@ impl Lowerer<'_> {
             body: e.ret.clone(),
             export: false,
             decreases: None,
+            constant: false,
             span: e.span,
         };
         let params = loop {
