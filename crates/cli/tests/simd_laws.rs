@@ -1,6 +1,6 @@
 //! The axioms of `std/laws/simd.vow` say what the vector operations do. Here each of them is taken for every type,
 //! operation and lane, the kernel computes both sides of the equation, and a program compares them on numbers at the
-//! edges and on random ones. (That the operations do the same on every target: `crates/backend/tests/simd.rs`.)
+//! edges and on random ones, natively and as WebAssembly, also with `--no-simd` and with `--no-opt`. (That the operations do the same on every target: `crates/backend/tests/simd.rs`.)
 //!
 //! `simd.ext` and `simd.float_ext` are not equations of numbers. They hold because a lane has all bits of its part of
 //! the vector, but for which NaN a NaN is, and no function of a program can tell two NaNs apart.
@@ -243,9 +243,12 @@ fn drop.{k}(a: {array}) -> Unit {{ {of}.drop({set}{n}, a) }}
     )
 }
 
+/// A target and the options of `vow build`.
+type Mode = (&'static str, &'static [&'static str]);
+
 /// What `table`, as the text of `std/laws/simd.vow`, gets wrong, and the program that found it. `None` for a case that
 /// its `simd.has` rules out.
-fn wrong(table: &str, kinds: &[&str], only: &str) -> (Vec<String>, String) {
+fn wrong(table: &str, kinds: &[&str], only: &str, modes: &[Mode]) -> (Vec<String>, String) {
     let dir = TempDir::new("simd-laws");
     std::fs::write(dir.path("table.vow"), table).expect("write");
     let cases: Vec<Case> = kinds.iter().flat_map(|k| operations(k).into_iter().chain(memory(k))).filter(|c| c.of.contains(only)).collect();
@@ -374,12 +377,26 @@ fn wrong(table: &str, kinds: &[&str], only: &str) -> (Vec<String>, String) {
     if let Some(keep) = std::env::var_os("KEEP_SIMD_LAWS") {
         std::fs::copy(&file, keep).expect("copy");
     }
-    let out = run_cmd(Command::new(vow_bin()).args(["run", "--no-cache", s(&file)]), Duration::from_secs(300));
-    let most: String = out.stderr.chars().take(3000).collect();
-    assert_eq!(out.status, Some(0), "{most}");
-    let mut lines: Vec<&str> = out.stdout.lines().collect();
-    assert_eq!(lines.pop(), Some(&*tried.to_string()), "{}", out.stdout);
-    (lines.iter().map(|l| cases[l.parse::<usize>().expect("a number")].of.clone()).collect(), program)
+    // Each way to build it is another implementation: with and without the instructions, with and without the optimiser.
+    let run = |mode: &Mode| -> Vec<String> {
+        let (target, more) = mode;
+        let exe = dir.path(&format!("program-{target}{}", more.concat()));
+        let built = vow(&[&["build", s(&file), "--target", target, "-o", s(&exe)][..], more].concat());
+        let most: String = built.stderr.chars().take(3000).collect();
+        assert_eq!(built.status, Some(0), "{mode:?}: {most}");
+        let mut command = if *target == "wasm" { in_engine(engines()[0], &exe) } else { Command::new(&exe) };
+        let out = run_cmd(&mut command, Duration::from_secs(300));
+        assert_eq!(out.status, Some(0), "{mode:?}: {}", out.stderr);
+        let mut lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(lines.pop(), Some(&*tried.to_string()), "{mode:?}: {}", out.stdout);
+        lines.iter().map(|l| format!("{}{}", cases[l.parse::<usize>().expect("a number")].of, more.concat())).collect()
+    };
+    let found = std::thread::scope(|scope| {
+        // One thread for each target.
+        let threads: Vec<_> = modes.chunks(3).map(|part| scope.spawn(|| part.iter().flat_map(&run).collect::<Vec<_>>())).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("a mode")).collect()
+    });
+    (found, program)
 }
 
 /// The type under which the function `name` is tried: that of its result, or its own.
@@ -397,7 +414,8 @@ fn result_of(name: &str) -> String {
 
 /// Nothing is wrong for `kinds`, and every function of theirs was run.
 fn holds(kinds: &[&str]) {
-    let (found, program) = wrong(TABLE, kinds, "");
+    let modes: Vec<Mode> = [native(), "wasm"].into_iter().flat_map(|t| [(t, &[][..]), (t, &["--no-simd"]), (t, &["--no-opt"])]).collect();
+    let (found, program) = wrong(TABLE, kinds, "", &modes);
     assert!(found.is_empty(), "{}", found.join("\n"));
     let cases = &program[program.find("proc case.").expect("cases")..];
     let mut functions = 0;
@@ -462,7 +480,7 @@ fn wrong_axioms_are_found() {
         for part in wrongs.chunks(wrongs.len().div_ceil(2)) {
             scope.spawn(move || {
                 for (name, right, bad, kind, only) in part {
-                    let (found, _) = wrong(&with_wrong(name, right, bad), &[kind], only);
+                    let (found, _) = wrong(&with_wrong(name, right, bad), &[kind], only, &[(native(), &[])]);
                     assert!(!found.is_empty(), "`{name}` with `{bad}` was not found");
                 }
             });
