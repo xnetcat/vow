@@ -160,8 +160,8 @@ fn what_is_needed_stays() {
         ("ignored-failure", format!("{reply}proc main() {{\n  let _ = ask(1);\n  match ask(2) {{ ok(n) => print(n), failed(_) => {{}} }};\n}}\n")),
         // Without an end it is no `fn`, and what is given where a proc is asked for stays one.
         ("could-be-fn", "proc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(i) } else { continue(i - 2) } } }\n\nproc main() { print(spin(4)); }\n".into()),
-        // The proof by induction needs its own statement for less.
-        ("unneeded-fact", "fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }\n\nfn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {\n  ghost let _ = half.unfold(n);\n  if n <= 1 {\n    auto\n  } else {\n    ghost let _ = half_lo(n - 2);\n    auto\n  }\n}\n\nproc main() { print(half(3)); }\n".into()),
+        // `auto` does not find the lemma that says more.
+        ("unneeded-fact", "type Steps { done, step(at: i64, rest: Steps) }\n\nfn count(s: Steps) -> i64 {\n  match s {\n    done => 0,\n    step(_, r) => count(r) + 1,\n  }\n}\n\nfn onto(s: Steps, t: Steps) -> Steps {\n  match s {\n    done => t,\n    step(a, r) => onto(r, Steps.step(a, t)),\n  }\n}\n\nfn both(s: Steps, t: Steps) -> Eq(i64, count(onto(s, t)), count(s) + count(t)) { auto }\n\nfn turned(s: Steps) -> Eq(i64, count(onto(s, Steps.done)), count(s)) {\n  ghost let _ = both(s, Steps.done);\n  auto\n}\n\nproc main() {\n  print(count(Steps.step(1, Steps.done)));\n}\n".into()),
         ("unused-variable", "fn f(_a: i64, b: i64) -> i64 { b }\n\nfn at(n: i64, ghost low: 0 <= n) -> i64 { n }\n\nfn apply(g: (x: i64) -> i64) -> i64 { g(1) }\n\nfn one(n: i64) -> i64 { 1 }\n\nproc main() { print(f(1, 2) + at(3, auto) + apply(one) + apply(fn(x) => 2)); }\n".into()),
         ("unused-declaration", "fn a() -> i64 { 1 }\n\nfn b() -> i64 { 2 }\n\nproc test.a() -> Bool { a() == 1 }\n\nexport proc c() -> i64 { b() }\n\nproc main() {}\n".into()),
         // Nothing starts here: all of it is for others.

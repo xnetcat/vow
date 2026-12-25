@@ -548,7 +548,17 @@ fn hashes_do_not_leave_the_library_unseen() {
     // fakes and `md` take an entry by its number, which is the one of its turn. `draw` names its parts and locals by the hash of a
     // text, and `dom` finds the class of a look by one; both only compare them, and who opens one of `HOLDERS` is noticed.
     let ui = ["dom.class", "dom.grown", "draw.each_in", "draw.fill_index", "draw.local", "draw.look_up", "draw.part"];
-    let others = ["fake.crashed", "fake.env.var", "fake.files.read", "fake.files.sync", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
+    let others = [
+        "fake.crashed",
+        "fake.env.var",
+        "fake.files.read",
+        "fake.files.sync",
+        "json.of_map",
+        "md.link_node",
+        "md.size_of",
+        "ui.look_up",
+        "ui.plan",
+    ];
     let seen = [&ui[..], &others[..]].concat();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
 }

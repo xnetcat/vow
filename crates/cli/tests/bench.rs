@@ -126,7 +126,9 @@ fn a_slower_program_is_found() {
     write(&dir, "b.vow", &SUMS.replace("fill(500)", "fill(2000)"));
     let out = run(&["--against", "old", "--json"]);
     assert_eq!((out.status, verdict(&out).as_str()), (Some(1), "slower"), "{}", out.stdout);
-    assert_eq!(node_json(&out.stdout, "j.benches[0].against.ratio > 2 && j.benches[0].against.ratio < 8"), "true", "{}", out.stdout);
+    // Four times the work. What the time says of it depends on what else the machine does.
+    let work = "(b => b.against.ratio > 1.5 && (b.instructions === null || Math.abs(b.instructions / b.against.instructions - 4) < 0.5))(j.benches[0])";
+    assert_eq!(node_json(&out.stdout, work), "true", "{}", out.stdout);
     write(&dir, "b.vow", &SUMS.replace("fill(500)", "fill(100)"));
     let out = run(&["--against", "old"]);
     assert!(out.status == Some(0) && out.stdout.contains("  faster by "), "{}{}", out.stdout, out.stderr);
