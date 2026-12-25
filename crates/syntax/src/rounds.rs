@@ -1,23 +1,30 @@
 //! `for i in lo..hi { .. }` and `for x in v { .. }` (docs/LANGUAGE.md 6.6): a `loop` whose variable
 //! counts, with its bounds as a condition, so that `auto` knows them in the body. Names with `%`
-//! cannot occur in a program, so nothing that the body declares hides what is written here.
+//! cannot occur in a program and [`Spent`] numbers them, so nothing that the body declares hides what is written here.
 
 use crate::ast::*;
 use crate::codes;
+use crate::par;
 use crate::parser::nothing;
+use crate::patterns::Spent;
 use crate::short::{is_simple, outside};
 use vow_core::builtins::{EACH, I64, LENGTH, UNIT};
 use vow_core::{Diag, Span};
 
 /// The number of the round, in the body and what follows it.
-pub const AT: &str = "%at";
+const AT: &str = "at";
 /// The counter of a loop whose numbers have no name.
-const ROUND: &str = "%round";
+const ROUND: &str = "round";
 /// The bounds, where they are computed once before the loop.
-const FROM: &str = "%from";
-const TO: &str = "%to";
+const FROM: &str = "from";
+const TO: &str = "to";
 /// The value of the body, before it is known whether another round follows.
-const NEXT: &str = "%next";
+const NEXT: &str = "next";
+
+/// Whether `n` is a name for the number of the round.
+pub fn is_round(n: &str) -> bool {
+    n.strip_prefix("%%").and_then(|n| n.strip_prefix(AT)).is_some_and(|n| n.starts_with('%'))
+}
 
 fn expr(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
@@ -42,6 +49,9 @@ fn block(stmts: Vec<Stmt>, tail: Expr, span: Span) -> Expr {
 struct Rounds<'d> {
     /// Whether a value goes from one round to the next.
     carries: bool,
+    /// What [`AT`] and [`NEXT`] are called in this one.
+    at: String,
+    next: String,
     /// Whether the last number belongs to the range, and what it is.
     last: Option<Expr>,
     diags: &'d mut Vec<Diag>,
@@ -85,7 +95,7 @@ impl Rounds<'_> {
 
     /// The end of a round whose body gives `value`.
     fn next(&self, value: Expr, span: Span) -> Expr {
-        let next = binary(BinOp::Add, name(AT, span), expr(ExprKind::Int(1), span), span);
+        let next = binary(BinOp::Add, name(&self.at, span), expr(ExprKind::Int(1), span), span);
         let unit = matches!(&value.kind, ExprKind::Name(_)) && value.span.start == value.span.end;
         let mut stmts = Vec::new();
         let mut args = vec![next];
@@ -93,9 +103,9 @@ impl Rounds<'_> {
         match (self.carries, &self.last) {
             (true, None) => args.push(value),
             (true, Some(_)) => {
-                stmts.push(Stmt::Let { ghost: false, name: ident(NEXT, value.span), ty: None, val: value, span });
-                args.push(name(NEXT, span));
-                last = name(NEXT, span);
+                stmts.push(Stmt::Let { ghost: false, name: ident(&self.next, value.span), ty: None, val: value, span });
+                args.push(name(&self.next, span));
+                last = name(&self.next, span);
             }
             (false, _) if unit => {}
             (false, _) => stmts.push(Stmt::Expr { span: value.span, expr: value }),
@@ -104,7 +114,7 @@ impl Rounds<'_> {
         if let Some(to) = &self.last {
             // `i + 1` may not exist after the last number.
             let last = expr(ExprKind::Break { value: Box::new(last) }, span);
-            let cond = Box::new(binary(BinOp::Lt, name(AT, span), to.clone(), span));
+            let cond = Box::new(binary(BinOp::Lt, name(&self.at, span), to.clone(), span));
             end = expr(ExprKind::If { cond, with_name: None, then_: Box::new(end), else_: Box::new(last) }, span);
         }
         if stmts.is_empty() {
@@ -116,29 +126,45 @@ impl Rounds<'_> {
 
 /// The loop that `f` at `span` stands for. `local` and `global` say what a name is around it, and what `f`
 /// goes over has no short forms left.
-pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool, diags: &mut Vec<Diag>) -> Expr {
+pub fn written_out(
+    f: For,
+    span: Span,
+    spent: &mut Spent,
+    local: &dyn Fn(&str) -> bool,
+    global: &dyn Fn(&str) -> bool,
+    diags: &mut Vec<Diag>,
+) -> Expr {
     let For { mut var, over, carried, conditions, body } = f;
     let at = var.span;
     // What is written before the `{` means what it does there, whatever the loop and its body call their variables.
     let mut names = Vec::new();
     let mut before = Vec::new();
-    let mut once = |mut e: Expr, like: &str| {
-        if is_simple(&e) {
-            outside(&mut e, &mut names, local, global);
+    // A part of what the first value of the variable after `with` takes is gone when the loop starts.
+    let taken = |e: &Expr| match (&e.kind, &carried) {
+        (ExprKind::Name(path), Some(c)) => path
+            .split_once('.')
+            .is_some_and(|(x, _)| local(x) && !global(path) && par::mention(&c.init, &[x], global).is_some()),
+        _ => false,
+    };
+    let mut once = |mut e: Expr, like: &str, spent: &mut Spent| {
+        if is_simple(&e) && !taken(&e) {
+            outside(&mut e, &mut names, spent, local, global);
             return e;
         }
         let of = e.span;
         let ty = Some(expr(ExprKind::Global(I64), of));
-        before.push(Stmt::Let { ghost: false, name: ident(like, of), ty, val: e, span: of });
-        name(like, of)
+        let like = spent.invented(like);
+        before.push(Stmt::Let { ghost: false, name: ident(&like, of), ty, val: e, span: of });
+        name(&like, of)
     };
+    let number = spent.invented(AT);
     let (counter, from, to, closed, element) = match over {
         Over::Range { lo, hi, closed } => {
             if var.name == "_" {
-                var.name = ROUND.to_string();
+                var.name = spent.invented(ROUND);
             }
-            let from = once(lo, FROM);
-            (var, from, once(hi, TO), closed, None)
+            let from = once(lo, FROM, spent);
+            (var, from, once(hi, TO, spent), closed, None)
         }
         Over::Each(mut of) => {
             if !matches!(of.kind, ExprKind::Name(_) | ExprKind::At { .. } | ExprKind::Field { .. } | ExprKind::Str(_)) {
@@ -154,11 +180,11 @@ pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dy
             let callee = Box::new(expr(ExprKind::Global(LENGTH), of.span));
             let groups = vec![ArgGroup { args: vec![of.clone()], span: of.span }];
             let length = expr(ExprKind::Call { callee, groups }, of.span);
-            let to = once(length, TO);
-            outside(&mut of, &mut names, local, global);
-            let index = Box::new(name(AT, of.span));
+            let to = once(length, TO, spent);
+            outside(&mut of, &mut names, spent, local, global);
+            let index = Box::new(name(&number, of.span));
             let element = expr(ExprKind::At { base: Box::new(of), index }, at);
-            (ident(ROUND, at), expr(ExprKind::Int(0), at), to, false, Some((var, element)))
+            (ident(&spent.invented(ROUND), at), expr(ExprKind::Int(0), at), to, false, Some((var, element)))
         }
     };
     let mut seen = vec![&counter.name];
@@ -170,7 +196,8 @@ pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dy
         seen.push(&v.name.name);
     }
     let mut body = body;
-    Rounds { carries: carried.is_some(), last: closed.then(|| to.clone()), diags }.ends(&mut body);
+    let carries = carried.is_some();
+    Rounds { carries, at: number.clone(), next: spent.invented(NEXT), last: closed.then(|| to.clone()), diags }.ends(&mut body);
     if let Some((x, element)) = element {
         let of = body.span;
         let arm = Arm { ctor: ident(EACH, x.span), binders: vec![x], body, span: of };
@@ -178,7 +205,7 @@ pub fn written_out(f: For, span: Span, local: &dyn Fn(&str) -> bool, global: &dy
         body = expr(ExprKind::Match(Box::new(m)), of);
     }
     let of = body.span;
-    let number = vec![(ident(AT, at), counter.name.clone())];
+    let number = vec![(ident(&number, at), counter.name.clone())];
     let round = expr(ExprKind::Rename { names: number, body: Box::new(body) }, of);
     let (ret, done) = match &carried {
         Some(c) => (c.ty.clone(), name(&c.name.name, c.name.span)),

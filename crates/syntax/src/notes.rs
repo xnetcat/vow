@@ -830,7 +830,7 @@ impl Notes<'_> {
                         }
                     }
                 } else {
-                    let x = self.unused(short::TESTED.trim_start_matches('%'));
+                    let x = self.unused(short::TESTED);
                     change.before(from, file, vec![format!("{{ let {x} = ").as_str().into()]);
                     match within {
                         Within::Range { lo, hi, closed } => {

@@ -1,17 +1,19 @@
 //! Forms that stand for others (docs/LANGUAGE.md 3.7): what each is in full. The parser keeps them as
 //! [`Short`], and [`crate::implied`], which knows the names in scope, calls this. Names with `%`
-//! cannot occur in a program, so a variable made here is never one of a program.
+//! cannot occur in a program, so a variable made here is never one of a program; [`Spent`] numbers them, so it is
+//! never another one made for the same declaration.
 
 use crate::ast::*;
 use crate::codes;
+use crate::patterns::Spent;
 use crate::walk::{self, Pass};
 use vow_core::builtins::{WITH, WITH_FIELD};
 use vow_core::{Diag, Span};
 
 /// The value before an `in`, when it is not a name or a number.
-pub const TESTED: &str = "%tested";
-/// New values of a `with` that are computed before it.
-const NEW: &str = "%new_";
+pub const TESTED: &str = "tested";
+/// New values of a `with` that are computed before it, and the value itself.
+const NEW: &str = "new_";
 
 fn name(n: &str, span: Span) -> Expr {
     Expr { kind: ExprKind::Name(n.to_string()), span }
@@ -22,14 +24,15 @@ pub fn is_simple(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Name(_) | ExprKind::Int(_))
 }
 
-/// `value` with a name for `rest`, which can mention it more than once.
-fn named(value: Expr, like: &str, span: Span, rest: impl FnOnce(&Expr) -> Expr) -> Expr {
+/// `value` with the name [`TESTED`] for `rest`, which can mention it more than once.
+fn tested(value: Expr, span: Span, spent: &mut Spent, rest: impl FnOnce(&Expr) -> Expr) -> Expr {
     if is_simple(&value) {
         return rest(&value);
     }
     let of = value.span;
-    let tail = Box::new(rest(&name(like, of)));
-    let first = Stmt::Let { ghost: false, name: Ident { name: like.to_string(), span: of }, ty: None, val: value, span: of };
+    let like = spent.invented(TESTED);
+    let tail = Box::new(rest(&name(&like, of)));
+    let first = Stmt::Let { ghost: false, name: Ident { name: like, span: of }, ty: None, val: value, span: of };
     Expr { kind: ExprKind::Block(Block { stmts: vec![first], tail }), span }
 }
 
@@ -47,7 +50,7 @@ fn compare(op: BinOp, at: Span, a: Expr, b: Expr, span: Span) -> Expr {
 }
 
 /// `value in within` at `span`, whose `in` is at `at`: comparisons joined by `&&` or `||`.
-pub fn is_in(value: Expr, at: Span, within: Within, span: Span, diags: &mut Vec<Diag>) -> Expr {
+pub fn is_in(value: Expr, at: Span, within: Within, span: Span, spent: &mut Spent, diags: &mut Vec<Diag>) -> Expr {
     match within {
         Within::Range { lo, hi, closed } => {
             if let (ExprKind::Int(a), ExprKind::Int(b)) = (&lo.kind, &hi.kind) {
@@ -59,7 +62,7 @@ pub fn is_in(value: Expr, at: Span, within: Within, span: Span, diags: &mut Vec<
                 }
             }
             let below = if closed { BinOp::Le } else { BinOp::Lt };
-            named(value, TESTED, span, |x| {
+            tested(value, span, spent, |x| {
                 let operands = vec![compare(BinOp::Le, at, lo, x.clone(), span), compare(below, at, x.clone(), hi, span)];
                 Expr { kind: ExprKind::Logic { and: true, ops: vec![at], operands }, span }
             })
@@ -78,7 +81,7 @@ pub fn is_in(value: Expr, at: Span, within: Within, span: Span, diags: &mut Vec<
                     .note("a character outside ASCII has several bytes, and none of them is the character"),
                 );
             }
-            named(value, TESTED, span, |x| {
+            tested(value, span, spent, |x| {
                 let mut tests: Vec<Expr> = bytes
                     .iter()
                     .map(|b| compare(BinOp::Eq, at, x.clone(), Expr { kind: ExprKind::Int(i64::from(*b)), span: set }, span))
@@ -103,12 +106,12 @@ struct Parts<'a> {
     /// The fields that were found.
     fields: Vec<Ident>,
     /// The number that tells the fields of this `with` from those of one inside of it.
-    number: u32,
+    number: usize,
     global: &'a dyn Fn(&str) -> bool,
 }
 
 /// The variable for the field `f` of the `with` with this number.
-fn field_name(f: &str, number: u32) -> String {
+fn field_name(f: &str, number: usize) -> String {
     format!("{WITH_FIELD}{number}_{f}")
 }
 
@@ -139,10 +142,16 @@ impl Pass for Parts<'_> {
     }
 }
 
+/// Whether the first variable of `b` was invented as `word` or something longer.
+pub fn starts_with(b: &Block, word: &str) -> bool {
+    let first = b.stmts.first().and_then(|s| if let Stmt::Let { name, .. } = s { name.name.strip_prefix("%%") } else { None });
+    first.is_some_and(|n| n.starts_with(word))
+}
+
 /// Whether `b` is a `with` and what is computed before it, which `with` makes: its variables have
 /// names that nothing else has, so they may as well stand before the statement around it.
 pub fn is_before(b: &Block) -> bool {
-    b.stmts.first().is_some_and(|s| matches!(s, Stmt::Let { name, .. } if name.name.starts_with(NEW)))
+    starts_with(b, NEW)
 }
 
 /// Finds a `?` that leaves the function around an expression.
@@ -170,6 +179,7 @@ impl Pass for Leaves {
 struct Outside<'a> {
     hidden: Vec<String>,
     names: &'a mut Vec<(Ident, String)>,
+    spent: &'a mut Spent,
     local: &'a dyn Fn(&str) -> bool,
     global: &'a dyn Fn(&str) -> bool,
 }
@@ -182,11 +192,15 @@ impl Pass for Outside<'_> {
         if !own || (path.contains('.') && (self.global)(path)) {
             return;
         }
-        let new = format!("%of_{first}");
+        let new = match self.names.iter().find(|(_, of)| *of == first) {
+            Some((n, _)) => n.name.clone(),
+            None => {
+                let name = self.spent.invented(&format!("of_{first}"));
+                self.names.push((Ident { name: name.clone(), span: e.span }, first.clone()));
+                name
+            }
+        };
         *path = format!("{new}{}", &path[first.len()..]);
-        if !self.names.iter().any(|(n, _)| n.name == new) {
-            self.names.push((Ident { name: new, span: e.span }, first));
-        }
     }
 
     fn bind(&mut self, id: &mut Ident) {
@@ -205,8 +219,14 @@ impl Pass for Outside<'_> {
 /// `e`, which is written outside of a form and stands in it, where other variables may have its names:
 /// each variable in it gets another name, which `names` lists for an [`ExprKind::Rename`] around the form.
 /// `local` and `global` say what a name is, and there is no [`Short`] in `e`.
-pub fn outside(e: &mut Expr, names: &mut Vec<(Ident, String)>, local: &dyn Fn(&str) -> bool, global: &dyn Fn(&str) -> bool) {
-    Outside { hidden: Vec::new(), names, local, global }.expr(e);
+pub fn outside(
+    e: &mut Expr,
+    names: &mut Vec<(Ident, String)>,
+    spent: &mut Spent,
+    local: &dyn Fn(&str) -> bool,
+    global: &dyn Fn(&str) -> bool,
+) {
+    Outside { hidden: Vec::new(), names, spent, local, global }.expr(e);
 }
 
 /// `value with { fields }`: a match that takes the value apart and puts it together again. `x.f` in
@@ -216,6 +236,7 @@ pub fn with(
     mut value: Expr,
     mut fields: Vec<(Ident, Expr)>,
     span: Span,
+    spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> bool,
 ) -> Expr {
@@ -236,20 +257,20 @@ pub fn with(
         leaves.expr(e);
         leaves.0
     });
-    // Tells the names of this `with` from those of one inside of it, which is shorter. A place in the file would
-    // make another declaration of each one that moves.
-    let number = span.end.saturating_sub(span.start);
+    // Tells the names of the fields from those of a `with` inside of this one. A place in the file would make
+    // another declaration of each one that moves.
+    let number = spent.number();
     // It is written before the fields, so it is computed before them, and once.
     if !is_simple(&value) {
         let at = value.span;
-        let name = Ident { name: format!("{NEW}%{number}"), span: at };
+        let name = Ident { name: spent.invented(NEW), span: at };
         let var = Expr { kind: ExprKind::Name(name.name.clone()), span: at };
         before.push(Stmt::Let { ghost: false, name, ty: None, val: std::mem::replace(&mut value, var), span: at });
     }
     for (i, (field, mut new)) in fields.into_iter().enumerate() {
         if last.is_some_and(|last| i <= last) {
             let at = new.span;
-            let name = Ident { name: format!("{NEW}{}%{number}", field.name), span: at };
+            let name = Ident { name: spent.invented(&format!("{NEW}{}", field.name)), span: at };
             before.push(Stmt::Let { ghost: false, name: name.clone(), ty: None, val: new, span: at });
             new = Expr { kind: ExprKind::Name(name.name), span: at };
         } else {

@@ -191,6 +191,9 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `E1102` there. An arm whose body does not mention the name is one for a constructor, so a misspelled one is found.
 - A nested pattern is translated into matches one inside the other. Text that would be needed
   twice is checked twice, up to a limit (`E0115`, `E2082`). An arm that nothing reaches is `E0112`.
+  An arm `_` or `other` is checked once for each constructor that it stands for. Matches inside such arms multiply: eight in each
+  other, each with three constructors left, are 6,561 copies of the innermost body and too many (`E2082`). A function for the body
+  of an arm ends that.
 - A match on numbers or strings ends with `_` (`E0113`). An arm for a number binds nothing, but
   `auto` knows in it that the value is that number, and in the later arms that it is not; for
   strings the test is `Str.eq`. `as`, `with` and `returns` are only for a match without nested

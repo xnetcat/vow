@@ -485,6 +485,8 @@ fn misused() {
             ("fn f(n: i64) -> Bool { n in \"é\" }", "E0121", "the string after `in` is a set of bytes: expected ASCII characters, found the byte 195"),
             ("fn f(n: Str) -> Bool { n in 0..3 }", "E2002", "type mismatch"),
             ("fn f(a: E, b: E) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
+            ("type C { c(x: i64) }  fn f(a: C, b: C) -> Bool { a == b }", "E1100", "`fn C.eq(a: .., b: ..) -> Bool`"),
+            ("type O: Own { o(x: Str) }  fn f(ref a: O, ref b: O) -> Bool { a == b }", "E1100", "`fn O.eq(ref a: .., ref b: ..) -> Bool`"),
             ("fn f(a: f64, b: f64) -> Bool { a == b }", "E1100", "`==` and `!=` do not compare values of this type"),
             ("fn f(a: Str, b: i64) -> Bool { a == b }", "E2002", "type mismatch"),
             ("type M = i64", "E0123", "a type that is another type with a condition: expected `where` after `type M = ..`, found "),
@@ -808,5 +810,139 @@ fn quotes_in_a_value() {
 }
 ",
         "a\"\"\"b }\"{ { <3> 34\n",
+    );
+}
+
+/// Two forms with the same text in one statement had one variable, the later one: `2 2` instead of `1 2`.
+#[test]
+fn equal_forms_in_one_statement() {
+    prints(
+        r#"type Result: Own { ok(value: i64), error(e: Str) }
+type P { p(x: i64, y: i64) } derive (eq)
+type Two { two(a: i64, b: i64) }
+type Own2: Own { own(s: Str, n: i64) }
+fn mk(n: i64) -> P { P.p(n, n) }
+fn own(n: i64) -> Own2 { Own2.own(Str.clone("s"), n) }
+fn Own2.n(o: Own2) -> i64 { match o { own(s, n) => { Str.drop(s); n } } }
+fn sub(a: P, b: P) -> i64 { a.x * 10 + b.x }
+fn pure(n: i64) -> i64 where n in 0..9 { sub(mk(n) with { y = 5 }, mk(1) with { y = 6 }) }
+proc r(n: i64) -> Result { Result.ok(n) }
+proc fails(p: P) -> Result {
+  Result.ok(sub(p with { x = r(5)? }, p with { x = r(9)? }))
+}
+proc main() {
+  print_line($"{(mk(1) with { y = 5 }).x} {(mk(2) with { y = 6 }).x}");
+  print_line($"{(mk(1) with { y = 5 }) == (mk(2) with { y = 5 })} {(mk(3) with { y = 5 }) == (mk(3) with { y = 5 })}");
+  let t = Two.two((mk(3) with { y = 5 }).x, (mk(4) with { y = 6 }).x);
+  print_line($"{t.a} {t.b} {pure(7)}");
+  print_line($"{Own2.n(own(0) with { n = 1 })} {Own2.n(own(0) with { n = 2 })}");
+  match fails(mk(1)) { ok(n) => print_line($"{n}"), error(e) => { print_line(e); Str.drop(e) } }
+}
+"#,
+        "1 2\nfalse true\n3 4 71\n1 2\n59\n",
+    );
+    // The parameter `x` of the operation and the field `x` of the pattern had one name, too.
+    prints(
+        r#"service Calc { f(a: i64, x: i64) -> i64 }
+type Q { q(l: i64, r: i64) }
+proc use_it() -> i64 needs Calc { Calc.f(100, 200) }
+proc main() {
+  let p = Q.q(7, 0);
+  let r = provide Calc { f(a, x) => match p { q(x, 1) => x, q(_, _) => x } } { use_it() };
+  let s = provide Calc { f(x, a) => { provide Calc { f(x, a) => x + a } { use_it() } + x } } { use_it() };
+  print_line($"{r} {s}");
+}
+"#,
+        "200 400\n",
+    );
+}
+
+/// Every form in every place where a value can stand, several of equal length in one statement. What each is worth is
+/// computed here.
+#[test]
+fn random_equal_forms_in_one_statement() {
+    const FORMS: usize = 9;
+    /// A form of the kind `k` with the digits `a` and `b`, and its value.
+    fn form(k: usize, a: i64, b: i64) -> (String, i64) {
+        match k {
+            0 => (format!("(mk({a}) with {{ y = {b} }}).x"), a),
+            1 => (format!("(mk({a}) with {{ x = {b} }}).y"), a),
+            2 => (format!("(if mk({a}).x in {b}..9 {{ 1 }} else {{ 2 }})"), if (b..9).contains(&a) { 1 } else { 2 }),
+            3 => (format!("(match mk({a}) {{ p(1, y) => y + {b}, q => q.x }})"), if a == 1 { a + b } else { a }),
+            4 => (format!("(for i in 0..mk({a}).x with s: i64 = {b} {{ inc(s) }})"), a + b),
+            5 => (format!("(for i in 1..=mk({a}).x with s: i64 = {b} {{ inc(s) }})"), a + b),
+            6 => (format!("T.n(own({a}) with {{ n = {b} }})"), b),
+            7 => (format!("(mk({a}) with {{ x = (mk({b}) with {{ y = 1 }}).x }}).x"), b),
+            _ => (format!("(mk(tell({a})) with {{ y = tell({b}) }}).y"), b),
+        }
+    }
+    let mut state = 0x5EED_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut body, mut expected) = (String::new(), String::new());
+    for _ in 0..300 {
+        // Mostly the same kind, so that the texts have the same length.
+        let kind = below(FORMS);
+        let n = 2 + below(3);
+        let forms: Vec<(String, i64)> = (0..n)
+            .map(|_| form(if below(4) == 0 { below(FORMS) } else { kind }, below(8) as i64 + 1, below(8) as i64 + 1))
+            .collect();
+        let texts: Vec<&str> = forms.iter().map(|f| f.0.as_str()).collect();
+        let values: Vec<i64> = forms.iter().map(|f| f.1).collect();
+        let all = |by: &str| texts.iter().map(|t| format!("{{{t}}}")).collect::<Vec<_>>().join(by);
+        let (line, value) = match below(5) {
+            0 => (all(" "), values.iter().map(i64::to_string).collect::<Vec<_>>().join(" ")),
+            1 => (format!("{{three({}, {}, 0)}}", texts[0], texts[1]), (values[0] * 100 + values[1] * 10).to_string()),
+            2 => (format!("{{shown(P.p({}, {}))}}", texts[0], texts[1]), (values[0] * 100 + values[1]).to_string()),
+            3 => (format!("{{{} == {}}}", texts[0], texts[1]), (values[0] == values[1]).to_string()),
+            _ => (format!("{{inc({}) + inc({})}}", texts[0], texts[1]), (values[0] + values[1] + 2).to_string()),
+        };
+        body.push_str(&format!("  print_line($\"{line}\");\n"));
+        expected.push_str(&format!("{value}\n"));
+    }
+    let src = format!(
+        r#"type P {{ p(x: i64, y: i64) }}
+type T: Own {{ t(s: Str, n: i64) }}
+fn mk(n: i64) -> P {{ P.p(n, n) }}
+fn own(n: i64) -> T {{ T.t(Str.clone("s"), n) }}
+fn T.n(t: T) -> i64 {{ match t {{ t(s, n) => {{ Str.drop(s); n }} }} }}
+fn inc(n: i64) -> i64 {{ if n in 0..99 {{ n + 1 }} else {{ 99 }} }}
+proc tell(n: i64) -> i64 {{ n }}
+fn digits(a: i64, b: i64, c: i64) -> i64 {{
+  if a in 0..100 && b in 0..100 && c in 0..100 {{ a * 100 + b * 10 + c }} else {{ 0 }}
+}}
+proc three(a: i64, b: i64, c: i64) -> i64 {{ digits(a, b, c) }}
+fn shown(p: P) -> i64 {{ digits(p.x, 0, p.y) }}
+proc main() {{
+{body}}}
+"#
+    );
+    prints(&src, &expected);
+}
+
+/// The names of the kernel's own variables are no constructors, and the ends of a `for` are computed before it starts.
+#[test]
+fn words_of_the_compiler_are_free() {
+    prints(
+        r#"type K { a(n: i64), b(n: i64), rest }
+type M { matched(n: i64), part, tested, new_, value }
+type B: Own { b(s: Str, n: i64) }
+fn see(k: K) -> i64 { match k { a(n) => n, b(n) => n, rest => 99 } }
+fn f(k: K) -> i64 { match k { a(1) => 1, k => see(k) } }
+fn g(m: M) -> i64 { match m { matched(1) => 1, matched(n) => n, part => 3, other => match other { tested => 4, _ => 5 } } }
+proc main() {
+  print_line($"{f(K.a(1))} {f(K.b(2))} {f(K.rest)} {g(M.matched(7))} {g(M.part)} {g(M.tested)} {g(M.value)}");
+  let b = B.b(Str.clone("x"), 3);
+  let c = for i in 0..b.n with b: B = b { b with { n = i } };
+  print_line($"{c.n}");
+  let d = for i in c.n..=4 with c: B = c { c with { n = i } };
+  match d { b(s, n) => { print_line($"{s} {n}"); Str.drop(s) } }
+}
+"#,
+        "1 2 99 7 3 4 5\n2\nx 4\n",
     );
 }

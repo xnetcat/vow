@@ -542,7 +542,7 @@ impl Completer<'_> {
             ExprKind::Binary { ops, .. } => ops.iter().any(|(op, _)| op.level() == Level::Comparison),
             ExprKind::Logic { .. } | ExprKind::Not { .. } | ExprKind::Bool(_) => true,
             // `x in ..` where `x` is not a name.
-            ExprKind::Block(b) if b.stmts.first().is_some_and(|s| matches!(s, Stmt::Let { name, .. } if name.name == short::TESTED)) => {
+            ExprKind::Block(b) if short::starts_with(b, short::TESTED) => {
                 self.is_condition(&b.tail)
             }
             _ => self.gives(e) == Gives::Bool,
@@ -694,9 +694,11 @@ impl Completer<'_> {
             Short::With { mut value, mut fields } => {
                 self.expr(&mut value);
                 fields.iter_mut().for_each(|(_, new)| self.expr(new));
+                let mut spent = std::mem::take(&mut self.spent);
                 let local = |n: &str| self.local(n).is_some();
                 let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
-                *e = short::with(value, fields, span, &local, &global);
+                *e = short::with(value, fields, span, &mut spent, &local, &global);
+                self.spent = spent;
                 return;
             }
             s => Box::new(s),
@@ -704,7 +706,7 @@ impl Completer<'_> {
         let full = self.notes.short_form(&s);
         let levels = self.levels;
         *e = match *s {
-            Short::In { value, at, within } => short::is_in(value, at, within, span, self.diags),
+            Short::In { value, at, within } => short::is_in(value, at, within, span, &mut self.spent, self.diags),
             Short::With { value, .. } => value,
             Short::For(mut f) => {
                 // Only variables in it get other names, and what a short form in it stands for has some, too.
@@ -713,7 +715,7 @@ impl Completer<'_> {
                 }
                 let local = |n: &str| self.locals.iter().any(|l| l.name == n);
                 let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
-                rounds::written_out(*f, span, &local, &global, self.diags)
+                rounds::written_out(*f, span, &mut self.spent, &local, &global, self.diags)
             }
             Short::Rest { m, cases } => {
                 self.levels += patterns::levels(&cases);
