@@ -375,6 +375,22 @@ fn a_variable_and_a_constant() {
     pairs(&all);
 }
 
+/// A function `q.port` of another file is meant only where that file is imported, which is not read here.
+#[test]
+fn a_field_or_a_function_of_another_file() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("type S { s(port: i64) }\nfn q.port(n: i64) -> i64 { n }\nconst u.port: i64 = 3;", false);
+        c.add("fn f(q: S) -> i64 where q.port(1) < 9 { 1 }\nfn g(u: S) -> i64 where u.port < 9 { 1 }\nfn h(r: S) -> i64 where q.port(1) < 9 { 1 }", false);
+        assert_eq!(c.against(&c.texts), ["unread `f`: whether `q.port` is a field"]);
+        // It is none of both.
+        let mut texts = c.texts.clone();
+        *texts.last_mut().expect("one") =
+            texts.last().expect("one").replace("q: S) -> i64 where q.port(1)", "q: S) -> i64 where q.port(2)");
+        assert!(c.against(&texts).iter().any(|d| d.starts_with("E4109") && d.contains("`f`")));
+    });
+}
+
 /// 3.7: a name is that of the parameter at its place, and moves nothing.
 #[test]
 fn names_of_arguments() {
