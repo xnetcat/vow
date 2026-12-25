@@ -9,7 +9,7 @@
 //
 // `init`, `update` and `show` are those of the same program in a page (docs/UI.md). The screen does what a browser does: the focus and the keyboard, the
 // mouse, fields in which one types, scrolling, layers, timers. A column is 9 pixels and a row is 18, so 80 columns are a window 720 pixels wide
-// (`std/tui/layout.vow`). Only cells that changed are written.
+// (`std/tui/placed.vow`). Only cells that changed are written.
 //
 // `Ctrl+c` ends the program when it does nothing else with it, and so does `tui.quit`. What is shown cannot give orders to the terminal, wherever it comes from.
 //
@@ -30,7 +30,7 @@ import "std/ui.vow";
 import "std/ui/draw.vow";
 import "std/ui/look.vow";
 import "std/ui/stage.vow";
-import "std/tui/layout.vow";
+import "std/tui/placed.vow";
 import "std/unicode.vow";
 
 // A field: the text in it, the text that the program gave it last, where the cursor is, whether the text was changed since the focus came, and
@@ -44,8 +44,8 @@ type tui.Field : Own {
 // `follow`: the focus is to be seen. `say`: orders for the terminal besides the picture. `asked`: a question of the program about something in `rest`.
 type tui.App(S: Own, M: Type) : Own {
   app(
-    s: stage.Stage(S, M), nodes: vec.Vec(draw.Node), plan: layout.Plan, grid: cells.Grid,
-    owners: vec.Vec(i64), scrolls: vec.Vec(layout.Scroll), fields: vec.Vec(tui.Field),
+    s: stage.Stage(S, M), nodes: vec.Vec(draw.Node), plan: placed.Plan, grid: cells.Grid,
+    owners: vec.Vec(i64), scrolls: vec.Vec(placed.Scroll), fields: vec.Vec(tui.Field),
     over: vec.Vec(i64), held: vec.Vec(i64), drag: i64, x: i64, y: i64, last: i64, cx: i64, cy: i64,
     columns: i64, rows: i64, have: cells.Colours, follow: Bool, say: Str, ended: Bool
   ),
@@ -65,7 +65,7 @@ type tui.Canvas : Own { canvas(grid: cells.Grid, owners: vec.Vec(i64), cx: i64, 
 
 fn tui.free_ints(v: vec.Vec(i64)) -> Unit { vec.drop(v) }
 
-proc tui.own(c: tui.Canvas, b: layout.Box, i: i64, x: i64, y: i64, w: i64) -> tui.Canvas {
+proc tui.own(c: tui.Canvas, b: placed.Box, i: i64, x: i64, y: i64, w: i64) -> tui.Canvas {
   let from = std.max(x, b.x0);
   let to = std.min(x + w, b.x1);
   if b.y0 <= y && y < b.y1 && from < to {
@@ -84,7 +84,7 @@ fn tui.paper(ref c: tui.Canvas, x: i64, y: i64) -> i64 { cells.look(c.grid, x, y
 
 // Writes a text into row `y` as far as the box may be seen, on the paper that is there.
 proc tui.write(
-  c: tui.Canvas, b: layout.Box, x: i64, y: i64, ref s: Str, ink: i64, marks: i64
+  c: tui.Canvas, b: placed.Box, x: i64, y: i64, ref s: Str, ink: i64, marks: i64
 ) -> tui.Canvas {
   if b.y0 <= y && y < b.y1 {
     let paper = tui.paper(c, std.max(x, b.x0), y);
@@ -98,7 +98,7 @@ proc tui.write(
 
 // The character `s` in every cell of a line, each on its own paper.
 proc tui.line(
-  c: tui.Canvas, b: layout.Box, x: i64, y: i64, n: i64, down: Bool, ref s: Str, ink: i64, marks: i64
+  c: tui.Canvas, b: placed.Box, x: i64, y: i64, n: i64, down: Bool, ref s: Str, ink: i64, marks: i64
 ) -> tui.Canvas {
   let n = std.min(n, 2000);
   loop (c: tui.Canvas = c, k: i64 = 0) -> tui.Canvas {
@@ -119,7 +119,7 @@ proc tui.line(
 
 // The part of a box that can be seen gets another look. Colours below 0 stay.
 proc tui.shade(
-  c: tui.Canvas, b: layout.Box, x: i64, y: i64, w: i64, h: i64, l: cells.Look
+  c: tui.Canvas, b: placed.Box, x: i64, y: i64, w: i64, h: i64, l: cells.Look
 ) -> tui.Canvas {
   let x0 = std.max(x, b.x0);
   let y0 = std.max(y, b.y0);
@@ -132,7 +132,7 @@ proc tui.shade(
   }
 }
 
-proc tui.fill(c: tui.Canvas, b: layout.Box, l: cells.Look) -> tui.Canvas {
+proc tui.fill(c: tui.Canvas, b: placed.Box, l: cells.Look) -> tui.Canvas {
   let x0 = std.max(b.x, b.x0);
   let y0 = std.max(b.y, b.y0);
   let x1 = std.min(b.x + b.w, b.x1);
@@ -144,7 +144,7 @@ proc tui.fill(c: tui.Canvas, b: layout.Box, l: cells.Look) -> tui.Canvas {
   }
 }
 
-proc tui.frame(c: tui.Canvas, b: layout.Box, ink: i64) -> tui.Canvas {
+proc tui.frame(c: tui.Canvas, b: placed.Box, ink: i64) -> tui.Canvas {
   let on = fn(k: i64) => i64.and(b.lines, k) != 0;
   let right = b.x + b.w - 1;
   let low = b.y + b.h - 1;
@@ -173,12 +173,12 @@ fn tui.aligned(words: i64, room: i64, n: i64) -> i64 {
 
 // The lines of the text of box `me` in which the bytes `from` to `to` are, written, or shaded when `s` is a box in the text. `i` gets the cells.
 proc tui.lines(
-  c: tui.Canvas, me: layout.Box, ref s: Str, from: i64, to: i64, ink: i64, marks: i64, paper: i64,
+  c: tui.Canvas, me: placed.Box, ref s: Str, from: i64, to: i64, ink: i64, marks: i64, paper: i64,
   i: i64
 ) -> tui.Canvas {
   let room = me.w - me.left - me.right;
-  let most = layout.most_lines(me.words);
-  let v = layout.broken(s, room, layout.is_one(me.words), layout.is_kept(me.words), most);
+  let most = placed.most_lines(me.words);
+  let v = placed.broken(s, room, placed.is_one(me.words), placed.is_kept(me.words), most);
   let n = i64.div(vec.len(v), 2);
   let c = loop (c: tui.Canvas = c, k: i64 = 0) -> tui.Canvas {
     let y = me.y + me.top + k;
@@ -190,9 +190,9 @@ proc tui.lines(
       if y < me.y0 || z < a || (z == a && from != to) || a < 0 {
         continue(c, k + 1)
       } else {
-        let wide = layout.width(s, std.max(0, start), end);
+        let wide = placed.width(s, std.max(0, start), end);
         let left = me.x + me.left + tui.aligned(me.words, room, wide);
-        let x = left + layout.width(s, std.max(0, start), a);
+        let x = left + placed.width(s, std.max(0, start), a);
         let edge = me.x + me.w - me.right;
         // What does not fit ends with a sign that there is more.
         let cut = room < wide && 1 < room;
@@ -200,7 +200,7 @@ proc tui.lines(
           x1 = std.min(me.x1, if cut { edge - 1 } else { edge }),
           x0 = std.max(me.x0, me.x),
         };
-        let n = layout.width(s, a, z);
+        let n = placed.width(s, a, z);
         let c = if paper < 0 {
           let part = text.slice(s, a, z);
           let c = tui.write(c, seen, x, y, part, ink, marks);
@@ -343,7 +343,7 @@ proc tui.stroke(d: tui.Dots, x0: i64, y0: i64, x1: i64, y1: i64, ink: i64) -> tu
 proc tui.path(d: tui.Dots, ref s: Str, wide: i64, high: i64, ink: i64) -> tui.Dots {
   let wide = std.max(1, wide);
   let high = std.max(1, high);
-  let to_x = fn(n: i64, w: i64) => layout.div(
+  let to_x = fn(n: i64, w: i64) => placed.div(
     cells.between(-1000000000, n, 1000000000) * std.max(0, w - 1) + 500 * wide, 1000 * wide
   );
   loop (
@@ -351,10 +351,10 @@ proc tui.path(d: tui.Dots, ref s: Str, wide: i64, high: i64, ink: i64) -> tui.Do
   ) -> tui.Dots where 0 <= i {
     let w = d.w;
     let h = d.h;
-    let px = fn(n: i64) => layout.div(
+    let px = fn(n: i64) => placed.div(
       cells.between(-1000000000, n, 1000000000) * std.max(0, w - 1) + 500 * wide, 1000 * wide
     );
-    let py = fn(n: i64) => layout.div(
+    let py = fn(n: i64) => placed.div(
       cells.between(-1000000000, n, 1000000000) * std.max(0, h - 1) + 500 * high, 1000 * high
     );
     if i < Str.len(s) {
@@ -417,7 +417,7 @@ proc tui.path(d: tui.Dots, ref s: Str, wide: i64, high: i64, ink: i64) -> tui.Do
 
 proc tui.drawing(
   ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64,
-  b: layout.Box
+  b: placed.Box
 ) -> tui.Canvas {
   if !(0 <= i && i < vec.len(v)) || b.w < 1 || b.h < 1 {
     c
@@ -434,10 +434,10 @@ proc tui.drawing(
         if v[j].role == 44 && v[j].kind == 2 && 0 <= v[j].scope
           && v[j].scope < vec.len(d.back.store) {
           let s = stage.fact(d, v[j], 18, 0);
-          let l = layout.look_at(d.back.store[v[j].scope].body, v[j].at);
-          let ink = layout.colour(d.back.theme, dark, look.bits(l.edge, 0, 32), false, -1);
+          let l = placed.look_at(d.back.store[v[j].scope].body, v[j].at);
+          let ink = placed.colour(d.back.theme, dark, look.bits(l.edge, 0, 32), false, -1);
           let ink = if ink < 0 {
-            layout.colour(d.back.theme, dark, look.bits(l.paint, 0, 32), false, b.ink)
+            placed.colour(d.back.theme, dark, look.bits(l.paint, 0, 32), false, b.ink)
           } else {
             ink
           };
@@ -459,7 +459,7 @@ proc tui.drawing(
         } else {
           let s = text.push_char("", 10240 + bits);
           let c = tui.write(
-            c, b, b.x + i64.rem(k, std.max(1, w)), b.y + layout.div(k, w), s,
+            c, b, b.x + i64.rem(k, std.max(1, w)), b.y + placed.div(k, w), s,
             cells.get(dots.inks, k), 0
           );
           Str.drop(s);
@@ -479,9 +479,9 @@ proc tui.drawing(
 const tui.EIGHTHS: vec.Table(Str, 8) = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
 
 proc tui.bar(
-  c: tui.Canvas, b: layout.Box, value: i64, least: i64, most: i64, known: Bool, ink: i64
+  c: tui.Canvas, b: placed.Box, value: i64, least: i64, most: i64, known: Bool, ink: i64
 ) -> tui.Canvas {
-  let y = b.y + layout.begins(b.h, 1, 2);
+  let y = b.y + placed.begins(b.h, 1, 2);
   let c = tui.line(c, b, b.x, y, b.w, false, "░", ink, cells.DIM);
   if !known || most <= least {
     c
@@ -500,9 +500,9 @@ proc tui.bar(
 }
 
 proc tui.slide(
-  c: tui.Canvas, b: layout.Box, value: i64, least: i64, most: i64, ink: i64
+  c: tui.Canvas, b: placed.Box, value: i64, least: i64, most: i64, ink: i64
 ) -> tui.Canvas {
-  let y = b.y + layout.begins(b.h, 1, 2);
+  let y = b.y + placed.begins(b.h, 1, 2);
   let w = std.min(b.w, 2000);
   let c = tui.line(c, b, b.x, y, w, false, "─", ink, cells.DIM);
   let part = if most <= least {
@@ -517,7 +517,7 @@ proc tui.slide(
 }
 
 // The rows of what scrolls, at its right edge.
-proc tui.scroller(c: tui.Canvas, b: layout.Box, ink: i64) -> tui.Canvas {
+proc tui.scroller(c: tui.Canvas, b: placed.Box, ink: i64) -> tui.Canvas {
   let from = b.y + (if i64.and(b.lines, 1) == 0 { 0 } else { 1 });
   let to = b.y + b.h - (if i64.and(b.lines, 4) == 0 { 0 } else { 1 });
   let n = to - from;
@@ -525,8 +525,8 @@ proc tui.scroller(c: tui.Canvas, b: layout.Box, ink: i64) -> tui.Canvas {
     c
   } else {
     let x = b.x + b.w - 1 - (if i64.and(b.lines, 2) == 0 { 0 } else { 1 });
-    let size = std.max(1, layout.div(n * n, n + b.most));
-    let at = layout.div((n - size) * b.scrolled + i64.div(b.most, 2), b.most);
+    let size = std.max(1, placed.div(n * n, n + b.most));
+    let at = placed.div((n - size) * b.scrolled + i64.div(b.most, 2), b.most);
     let c = tui.line(c, b, x, from, n, true, "│", ink, cells.DIM);
     tui.line(c, b, x, from + at, size, true, "┃", ink, 0)
   }
@@ -570,28 +570,28 @@ proc tui.letters(ref s: Str, at: i64) -> i64 {
 }
 
 // How far the text of a field has to be moved so that its cursor is seen.
-proc tui.offset(ref f: tui.Field, b: layout.Box, lines: Bool, secret: Bool) -> i64 {
+proc tui.offset(ref f: tui.Field, b: placed.Box, lines: Bool, secret: Bool) -> i64 {
   let room = std.max(1, b.w - b.left - b.right);
   if lines {
-    let v = layout.broken(f.text, room - 1, false, true, 0);
+    let v = placed.broken(f.text, room - 1, false, true, 0);
     let k = tui.line_of(v, f.at);
     let high = std.max(1, b.h - b.top - b.bottom);
     let n = i64.div(vec.len(v), 2);
     vec.drop(v);
     cells.between(k - high + 1, cells.between(0, f.off, std.max(0, n - high)), k)
   } else {
-    let x = if secret { tui.letters(f.text, f.at) } else { layout.width(f.text, 0, f.at) };
+    let x = if secret { tui.letters(f.text, f.at) } else { placed.width(f.text, 0, f.at) };
     let all = if secret {
       tui.letters(f.text, Str.len(f.text))
     } else {
-      layout.width(f.text, 0, Str.len(f.text))
+      placed.width(f.text, 0, Str.len(f.text))
     };
     cells.between(x - room + 1, cells.between(0, f.off, std.max(0, all - room + 1)), x)
   }
 }
 
 proc tui.field(
-  ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), n: draw.Node, b: layout.Box, ref f: tui.Field,
+  ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), n: draw.Node, b: placed.Box, ref f: tui.Field,
   focused: Bool
 ) -> tui.Canvas {
   let lines = tui.has_lines(d, n);
@@ -611,7 +611,7 @@ proc tui.field(
     Str.drop(hint);
     c
   } else if lines {
-    let v = layout.broken(f.text, room - 1, false, true, 0);
+    let v = placed.broken(f.text, room - 1, false, true, 0);
     let c = loop (c: tui.Canvas = c, k: i64 = std.max(0, f.off)) -> tui.Canvas {
       let at = y + k - f.off;
       if 2 * k < vec.len(v) && at < inner.y1 {
@@ -635,14 +635,14 @@ proc tui.field(
     c
   } else {
     let place = if lines {
-      let v = layout.broken(f.text, room - 1, false, true, 0);
+      let v = placed.broken(f.text, room - 1, false, true, 0);
       let k = tui.line_of(v, f.at);
       let from = cells.get(v, 2 * k);
       vec.drop(v);
-      cells.Place.at(x + layout.width(f.text, std.max(0, from), f.at), y + k - f.off)
+      cells.Place.at(x + placed.width(f.text, std.max(0, from), f.at), y + k - f.off)
     } else {
       cells.Place.at(
-        x + (if secret { tui.letters(f.text, f.at) } else { layout.width(f.text, 0, f.at) })
+        x + (if secret { tui.letters(f.text, f.at) } else { placed.width(f.text, 0, f.at) })
           - f.off,
         y
       )
@@ -668,16 +668,16 @@ fn tui.state(
 type tui.Now { now(focus: i64, over: i64, dark: Bool, colours: Bool) }
 
 proc tui.box(
-  ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: layout.Plan,
+  ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: placed.Plan,
   ref fields: vec.Vec(tui.Field), i: i64, now: tui.Now
 ) -> tui.Canvas {
   if !(0 <= i && i < vec.len(v)) {
     c
   } else {
-    let b = layout.at(p.boxes, i);
+    let b = placed.at(p.boxes, i);
     let n = v[i];
     let over = i <= now.over && now.over < b.next && n.kind == 2;
-    let colour = fn(x: i64, paper: Bool, other: i64) => layout.colour(
+    let colour = fn(x: i64, paper: Bool, other: i64) => placed.colour(
       d.back.theme, now.dark, x, paper, other
     );
     let paint = if over && look.bits(b.l.hover, 0, 32) != 0 {
@@ -688,13 +688,13 @@ proc tui.box(
     let paper = colour(paint, true, -1);
     let off = stage.is(d, n, draw.Is.off) == 1;
     let clear = 0 <= paper || b.layer != 0;
-    let c = if clear && n.kind == 2 && b.kind != layout.INSIDE && b.kind != layout.BAR
-      && b.kind != layout.DRAWING {
+    let c = if clear && n.kind == 2 && b.kind != placed.INSIDE && b.kind != placed.BAR
+      && b.kind != placed.DRAWING {
       tui.fill(c, b, cells.Look.look(0, std.max(0, paper), 0))
     } else {
       c
     };
-    let c = if n.kind == 2 && b.kind != layout.INSIDE && b.kind != layout.GONE {
+    let c = if n.kind == 2 && b.kind != placed.INSIDE && b.kind != placed.GONE {
       loop (c: tui.Canvas = c, y: i64 = std.max(b.y, b.y0)) -> tui.Canvas {
         if y < b.y + b.h && y < b.y1 {
           continue(tui.own(c, b, i, b.x, y, b.w), y + 1)
@@ -719,13 +719,13 @@ proc tui.box(
       3 => if i < vec.len(p.texts) {
         loop (c: tui.Canvas = c, j: i64 = i + 1) -> tui.Canvas where 0 <= j {
           if j < b.next && j < vec.len(v) {
-            let x = layout.at(p.boxes, j);
+            let x = placed.at(p.boxes, j);
             if v[j].kind == 1 {
               continue(
                 tui.lines(c, b, p.texts[i], x.lo, x.hi, x.ink, x.marks, -1, v[j].parent), j + 1
               )
             } else {
-              let fill = layout.colour(
+              let fill = placed.colour(
                 d.back.theme, now.dark, look.bits(x.l.paint, 0, 32), true, -1
               );
               let focus = if j == now.focus { cells.REVERSED } else { 0 };
@@ -744,7 +744,7 @@ proc tui.box(
         c
       },
       5 => {
-        let q = layout.at(p.boxes, n.parent);
+        let q = placed.at(p.boxes, n.parent);
         let on = tui.state(d, v, n.parent, draw.Is.checked);
         let s = if q.role == 6 {
           if on == 1 { " on" } else { "off" }
@@ -806,13 +806,13 @@ proc tui.box(
 
 // Marks what a box is after all in it is painted: the focus, what is chosen, and buttons on a terminal without colours.
 proc tui.after(
-  ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: layout.Plan,
+  ghost M: Type, c: tui.Canvas, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: placed.Plan,
   i: i64, now: tui.Now
 ) -> tui.Canvas {
   if !(0 <= i && i < vec.len(v)) {
     c
   } else {
-    let b = layout.at(p.boxes, i);
+    let b = placed.at(p.boxes, i);
     let n = v[i];
     if n.kind != 2 {
       c
@@ -830,37 +830,37 @@ proc tui.after(
       } else {
         c
       };
-      let c = if b.kind == layout.FIELD && !now.colours {
+      let c = if b.kind == placed.FIELD && !now.colours {
         tui.shade(c, b, b.x, b.y, b.w, b.h, cells.Look.look(-1, -1, cells.UNDERLINED))
       } else {
         c
       };
-      let c = if layout.scrolls(b.l) || (i == 0 && 0 < b.most) {
+      let c = if placed.scrolls(b.l) || (i == 0 && 0 < b.most) {
         tui.scroller(c, b, b.ink)
       } else {
         c
       };
-      if i != now.focus || b.kind == layout.FIELD {
+      if i != now.focus || b.kind == placed.FIELD {
         c
-      } else if b.kind == layout.INSIDE {
+      } else if b.kind == placed.INSIDE {
         let w = loop (j: i64 = b.parent) -> i64 {
-          let q = layout.at(p.boxes, j);
-          if q.kind == layout.INSIDE && q.parent < j { continue(q.parent) } else { break(j) }
+          let q = placed.at(p.boxes, j);
+          if q.kind == placed.INSIDE && q.parent < j { continue(q.parent) } else { break(j) }
         };
         if 0 <= w && w < vec.len(p.texts) {
-          tui.lines(c, layout.at(p.boxes, w), p.texts[w], b.lo, b.hi, -1, cells.REVERSED, 0, i)
+          tui.lines(c, placed.at(p.boxes, w), p.texts[w], b.lo, b.hi, -1, cells.REVERSED, 0, i)
         } else {
           c
         }
       } else if b.h < 3 || b.role in 3..9 {
         tui.shade(c, b, b.x, b.y, b.w, b.h, cells.Look.look(-1, -1, cells.REVERSED))
       } else if b.lines == 15 {
-        tui.frame(c, b, layout.colour(d.back.theme, now.dark, look.accent(), false, 0))
+        tui.frame(c, b, placed.colour(d.back.theme, now.dark, look.accent(), false, 0))
       } else {
         // A large box that has the focus, such as a list, has a line at its left edge.
         tui.line(
           c, b, b.x, b.y, b.h, true, "▏",
-          layout.colour(d.back.theme, now.dark, look.accent(), false, 0), 0
+          placed.colour(d.back.theme, now.dark, look.accent(), false, 0), 0
         )
       }
     }
@@ -871,7 +871,7 @@ type tui.Later : Own { later(c: tui.Canvas, layers: vec.Vec(i64), pinned: vec.Ve
 
 // Paints the box `from` and what is in it, but for the layers and what stays in its place while the rest scrolls: they come later. `open`: boxes that are not done.
 proc tui.tree(
-  ghost M: Type, x: tui.Later, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: layout.Plan,
+  ghost M: Type, x: tui.Later, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: placed.Plan,
   ref fields: vec.Vec(tui.Field), from: i64, now: tui.Now
 ) -> tui.Later {
   let end = if 0 <= from && from < vec.len(v) { v[from].next } else { 0 };
@@ -881,21 +881,21 @@ proc tui.tree(
     open: vec.Vec(i64) = vec.new(), i: i64 = from
   ) -> tui.Later {
     let top = cells.get(open, vec.len(open) - 1);
-    if 0 < vec.len(open) && layout.at(p.boxes, top).next <= i {
+    if 0 < vec.len(open) && placed.at(p.boxes, top).next <= i {
       let c = tui.after(c, d, v, p, top, now);
       let taken(open, j) = vec.pop(open);
       continue(c, layers, pinned, open, i)
     } else if i < end && 0 <= i && i < vec.len(v) {
-      let b = layout.at(p.boxes, i);
+      let b = placed.at(p.boxes, i);
       let next = std.max(i + 1, b.next);
       let stays = look.bits(b.l.flow, 21, 1) == 1;
       if i != from && b.layer != 0 {
         continue(c, vec.push(layers, i), pinned, open, next)
       } else if i != from && stays {
         continue(c, layers, vec.push(pinned, i), open, next)
-      } else if b.part < 5 || b.kind == layout.GONE {
+      } else if b.part < 5 || b.kind == placed.GONE {
         continue(c, layers, pinned, open, next)
-      } else if b.kind == layout.INSIDE {
+      } else if b.kind == placed.INSIDE {
         // The paragraph around it has painted it.
         continue(c, layers, pinned, vec.push(open, i), i + 1)
       } else if b.y1 <= b.y0 || b.x1 <= b.x0 {
@@ -916,7 +916,7 @@ proc tui.tree(
 }
 
 proc tui.pinned(
-  ghost M: Type, x: tui.Later, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: layout.Plan,
+  ghost M: Type, x: tui.Later, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: placed.Plan,
   ref fields: vec.Vec(tui.Field), now: tui.Now
 ) -> tui.Later {
   loop (x: tui.Later = x) -> tui.Later {
@@ -933,7 +933,7 @@ proc tui.pinned(
 
 // The whole picture.
 proc tui.painted(
-  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: layout.Plan,
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: placed.Plan,
   ref fields: vec.Vec(tui.Field), now: tui.Now
 ) -> tui.Canvas {
   let grid = cells.new(p.columns, p.rows);
@@ -975,15 +975,15 @@ fn tui.free_nodes(v: vec.Vec(draw.Node)) -> Unit { vec.drop(v) }
 // The texts of the fields that are there now. A text that the program gives anew takes the place of what is in the field.
 proc tui.synced(
   ghost M: Type, old: vec.Vec(tui.Field), ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
-  ref p: layout.Plan
+  ref p: placed.Plan
 ) -> vec.Vec(tui.Field) {
   loop (i: i64 = 0, old: vec.Vec(tui.Field) = old, out: vec.Vec(tui.Field) = vec.new()) -> vec.Vec(
     tui.Field
   )
     where 0 <= i {
     if i < vec.len(v) {
-      let b = layout.at(p.boxes, i);
-      if b.kind != layout.FIELD {
+      let b = placed.at(p.boxes, i);
+      if b.kind != placed.FIELD {
         continue(i + 1, old, out)
       } else {
         let given = stage.fact(d, v[i], 14, 0);
@@ -1015,7 +1015,7 @@ proc tui.synced(
   }
 }
 
-fn tui.scroll_of(ref v: vec.Vec(layout.Scroll), id: i64, i: i64) -> i64
+fn tui.scroll_of(ref v: vec.Vec(placed.Scroll), id: i64, i: i64) -> i64
   where 0 <= i decreases vec.len(v) - i {
   if i < vec.len(v) { if v[i].id == id { i } else { tui.scroll_of(v, id, i + 1) } } else { -1 }
 }
@@ -1026,7 +1026,7 @@ fn tui.node_at(ref v: vec.Vec(draw.Node), ref path: vec.Vec(i64)) -> i64 {
 }
 
 // How far box `p` has to be scrolled so that the rows from `top` to `end` can be seen in it.
-fn tui.shown(p: layout.Box, top: i64, end: i64) -> i64 {
+fn tui.shown(p: placed.Box, top: i64, end: i64) -> i64 {
   let from = p.y + p.top;
   let to = p.y + p.h - p.bottom;
   if top < from {
@@ -1039,32 +1039,32 @@ fn tui.shown(p: layout.Box, top: i64, end: i64) -> i64 {
 }
 
 // Where the boxes that scroll have to be so that node `i` is seen, from the inside out, or -1 for one that is right. One is changed at a time.
-type tui.Moved : Own { moved(scrolls: vec.Vec(layout.Scroll), did: Bool) }
+type tui.Moved : Own { moved(scrolls: vec.Vec(placed.Scroll), did: Bool) }
 
-proc tui.set_scroll(v: vec.Vec(layout.Scroll), id: i64, rows: i64) -> vec.Vec(layout.Scroll) {
+proc tui.set_scroll(v: vec.Vec(placed.Scroll), id: i64, rows: i64) -> vec.Vec(placed.Scroll) {
   let k = tui.scroll_of(v, id, 0);
   if 0 <= k && k < vec.len(v) {
     let x = v[k];
     vec.set(v, k, x with { rows = rows })
   } else {
-    vec.push(v, layout.Scroll.scroll(id, rows, 0, -1, -1))
+    vec.push(v, placed.Scroll.scroll(id, rows, 0, -1, -1))
   }
 }
 
-fn tui.can_scroll(b: layout.Box, i: i64) -> Bool {
-  b.kind == layout.BOX && (layout.scrolls(b.l) || i == 0)
+fn tui.can_scroll(b: placed.Box, i: i64) -> Bool {
+  b.kind == placed.BOX && (placed.scrolls(b.l) || i == 0)
 }
 
-proc tui.reveal(scrolls: vec.Vec(layout.Scroll), ref p: layout.Plan, i: i64) -> tui.Moved {
-  let b = layout.at(p.boxes, i);
+proc tui.reveal(scrolls: vec.Vec(placed.Scroll), ref p: placed.Plan, i: i64) -> tui.Moved {
+  let b = placed.at(p.boxes, i);
   loop (
     j: i64 = if b.layer == 0 && 0 <= i { b.parent } else { -1 },
-    scrolls: vec.Vec(layout.Scroll) = scrolls, left: i64 = 10000
+    scrolls: vec.Vec(placed.Scroll) = scrolls, left: i64 = 10000
   ) -> tui.Moved {
     if j < 0 || left <= 0 || vec.len(p.boxes) <= j {
       break(tui.Moved.moved(scrolls, false))
     } else {
-      let q = layout.at(p.boxes, j);
+      let q = placed.at(p.boxes, j);
       let to = if tui.can_scroll(q, j) && 0 < q.most {
         tui.shown(q, b.y, b.y + std.max(1, b.h))
       } else {
@@ -1081,14 +1081,14 @@ proc tui.reveal(scrolls: vec.Vec(layout.Scroll), ref p: layout.Plan, i: i64) -> 
 
 // What the boxes that scroll have to do because of `draw.reach`, when it says something else than before.
 proc tui.reached(
-  ghost M: Type, scrolls: vec.Vec(layout.Scroll), ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
-  ref p: layout.Plan
+  ghost M: Type, scrolls: vec.Vec(placed.Scroll), ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
+  ref p: placed.Plan
 ) -> tui.Moved {
-  loop (i: i64 = 0, scrolls: vec.Vec(layout.Scroll) = scrolls, did: Bool = false) -> tui.Moved
+  loop (i: i64 = 0, scrolls: vec.Vec(placed.Scroll) = scrolls, did: Bool = false) -> tui.Moved
     where 0 <= i {
     if i < vec.len(v) {
-      let b = layout.at(p.boxes, i);
-      let reach = if b.kind == layout.BOX && layout.scrolls(b.l) {
+      let b = placed.at(p.boxes, i);
+      let reach = if b.kind == placed.BOX && placed.scrolls(b.l) {
         stage.number_or(d, v[i], 23, 0, 0)
       } else {
         0
@@ -1102,8 +1102,8 @@ proc tui.reached(
         let per = std.max(1, b.per);
         // It counts from the top of what is in the box.
         let top = b.y + b.top - b.scrolled;
-        let a = top + layout.div(draw.low(reach) * per, unit);
-        let z = top + layout.div(i64.shr_u(reach, 32) * per + unit - 1, unit);
+        let a = top + placed.div(draw.low(reach) * per, unit);
+        let z = top + placed.div(i64.shr_u(reach, 32) * per + unit - 1, unit);
         let to = tui.shown(b, a, z);
         let scrolls = tui.set_scroll(scrolls, b.id, to);
         let k = tui.scroll_of(scrolls, b.id, 0);
@@ -1134,16 +1134,16 @@ proc tui.active(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i
 }
 
 // The places of the boxes that are there and scroll.
-proc tui.kept_scrolls(old: vec.Vec(layout.Scroll), ref p: layout.Plan) -> vec.Vec(layout.Scroll) {
-  let out = loop (i: i64 = 0, out: vec.Vec(layout.Scroll) = vec.new()) -> vec.Vec(layout.Scroll) {
+proc tui.kept_scrolls(old: vec.Vec(placed.Scroll), ref p: placed.Plan) -> vec.Vec(placed.Scroll) {
+  let out = loop (i: i64 = 0, out: vec.Vec(placed.Scroll) = vec.new()) -> vec.Vec(placed.Scroll) {
     if i < vec.len(p.boxes) {
-      let b = layout.at(p.boxes, i);
+      let b = placed.at(p.boxes, i);
       if tui.can_scroll(b, i) {
         let k = tui.scroll_of(old, b.id, 0);
         let x = if 0 <= k && k < vec.len(old) {
           old[k]
         } else {
-          layout.Scroll.scroll(b.id, 0, 0, -1, -1)
+          placed.Scroll.scroll(b.id, 0, 0, -1, -1)
         };
         continue(i + 1, vec.push(out, x with { rows = b.scrolled }))
       } else {
@@ -1159,12 +1159,12 @@ proc tui.kept_scrolls(old: vec.Vec(layout.Scroll), ref p: layout.Plan) -> vec.Ve
 
 proc tui.offsets(
   ghost M: Type, fields: vec.Vec(tui.Field), ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
-  ref p: layout.Plan
+  ref p: placed.Plan
 ) -> vec.Vec(tui.Field) {
   loop (i: i64 = 0, fields: vec.Vec(tui.Field) = fields) -> vec.Vec(tui.Field) where 0 <= i {
     if i < vec.len(v) {
-      let b = layout.at(p.boxes, i);
-      let k = if b.kind == layout.FIELD { tui.field_of(fields, b.id, 0) } else { -1 };
+      let b = placed.at(p.boxes, i);
+      let k = if b.kind == placed.FIELD { tui.field_of(fields, b.id, 0) } else { -1 };
       if 0 <= k && k < vec.len(fields) {
         let off = tui.offset(fields[k], b, tui.has_lines(d, v[i]), tui.is_secret(d, v[i]));
         let removed(rest, f) = vec.remove(fields, k);
@@ -1189,10 +1189,10 @@ proc tui.laid(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> tui.App(S, M) {
     },
   };
   let a = loop (a: tui.App(S, M) = a, left: i64 = 6) -> tui.App(S, M) {
-    let plan = layout.plan(a.s.d, a.nodes, a.scrolls, a.columns, a.rows);
+    let plan = placed.plan(a.s.d, a.nodes, a.scrolls, a.columns, a.rows);
     let a = a with {
       plan = {
-        layout.free(a.plan);
+        placed.free(a.plan);
         plan
       },
     };
@@ -1251,16 +1251,16 @@ proc tui.tell(
     s, nodes, plan, grid, owners, scrolls, fields, on, held, drag, px, py, last, cx, cy, columns,
     rows, have, follow, say, ended
   ) = a;
-  let stage(state, d, now, waits, focus, backs, wanted, rest, trouble) = s;
+  let stage(state, d, now, waits, focus, backs, wanted, trouble, more) = s;
   let did(d, m, how, level) = draw.deliver(d, path, draw.on_number(e), bubbles, key, number);
   let i = loop (i: i64 = tui.node_at(nodes, path), n: i64 = vec.len(path) - level) -> i64 {
     if 0 < n && 0 <= i && i < vec.len(nodes) { continue(nodes[i].parent, n - 1) } else { break(i) }
   };
-  let b = layout.at(plan.boxes, i);
+  let b = placed.at(plan.boxes, i);
   let input = draw.Input.input(
     said, number, x * 9 + 4, y * 18 + 9, b.x * 9, b.y * 18, b.w * 9, b.h * 18, over, now
   );
-  let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble);
+  let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble, more);
   // Without a message and without a number that was kept the picture is the same.
   let quiet = !option.is_some(m) && i64.and(how, 2) == 0;
   let s = if quiet {
@@ -1293,18 +1293,18 @@ proc tui.say_to(
 type tui.News { news(i: i64, k: i64, e: draw.On, number: i64) }
 
 proc tui.untold(
-  ghost M: Type, ref v: vec.Vec(draw.Node), ref d: draw.Draw(M), ref p: layout.Plan,
-  ref scrolls: vec.Vec(layout.Scroll)
+  ghost M: Type, ref v: vec.Vec(draw.Node), ref d: draw.Draw(M), ref p: placed.Plan,
+  ref scrolls: vec.Vec(placed.Scroll)
 ) -> tui.News {
   loop (i: i64 = 0) -> tui.News where 0 <= i {
     if i < vec.len(v) {
-      let b = layout.at(p.boxes, i);
+      let b = placed.at(p.boxes, i);
       let k = if tui.can_scroll(b, i) { tui.scroll_of(scrolls, b.id, 0) } else { -1 };
       if 0 <= k && k < vec.len(scrolls) {
         let unit = if 0 < b.unit { b.unit } else { 18 };
         let per = std.max(1, b.per);
-        let tall = layout.div(b.h * unit, per);
-        let top = layout.div(b.scrolled * unit, per);
+        let tall = placed.div(b.h * unit, per);
+        let top = placed.div(b.scrolled * unit, per);
         if stage.has_fact(d, v[i], 12, 13) && scrolls[k].tall != tall {
           break(tui.News.news(i, k, draw.On.size, tall))
         } else if stage.has_fact(d, v[i], 12, 12) && scrolls[k].told != top
@@ -1357,9 +1357,9 @@ proc tui.sized(
     s, nodes, plan, grid, owners, scrolls, fields, over, held, drag, x, y, last, cx, cy, c, r, have,
     follow, say, ended
   ) = a;
-  let stage(state, d, now, waits, focus, backs, wanted, rest, trouble) = s;
-  let d = draw.ready(d, now, columns * layout.COLUMN, rows * layout.ROW, if dark { 3 } else { 2 });
-  let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble);
+  let stage(state, d, now, waits, focus, backs, wanted, trouble, more) = s;
+  let d = draw.ready(d, now, columns * placed.COLUMN, rows * placed.ROW, if dark { 3 } else { 2 });
+  let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble, more);
   tui.App.app(
     s, nodes, plan, grid, owners, scrolls, fields, over, held, drag, x, y, last, cx, cy, columns,
     rows, have, true, say, ended
@@ -1369,11 +1369,11 @@ proc tui.sized(
 // What the effects that nobody answers do. Others than `ui.title`, `ui.reveal`, `ui.select` and `tui.quit` have no meaning here.
 proc tui.effects(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> tui.App(S, M) {
   loop (a: tui.App(S, M) = a, i: i64 = 0) -> tui.App(S, M) where 0 <= i {
-    if i < vec.len(a.s.rest) {
-      let kind = a.s.rest[i].kind;
+    if i < vec.len(a.s.more.todo) {
+      let kind = a.s.more.todo[i].kind;
       if kind == 18 {
-        let clean = term.clean(a.s.rest[i].a);
-        let title = layout.squeeze("", clean, 0, Str.len(clean));
+        let clean = term.clean(a.s.more.todo[i].a);
+        let title = placed.squeeze("", clean, 0, Str.len(clean));
         Str.drop(clean);
         let order = $"\x1b]2;{title}\x07";
         Str.drop(title);
@@ -1397,8 +1397,10 @@ proc tui.begin(
   have: cells.Colours, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> tui.App(S, M) {
-  let s = stage.effects(r, draw.new(M), 1000, vec.new(), vec.new(), vec.new(), "", vec.new(), "");
-  let plan = layout.Plan.plan(vec.new(), vec.new(), 1, 1);
+  let s = stage.effects(
+    r, draw.new(M), 1000, vec.new(), vec.new(), vec.new(), "", "", stage.no_more(true)
+  );
+  let plan = placed.Plan.plan(vec.new(), vec.new(), 1, 1);
   let a = tui.App.app(
     s, vec.new(), plan, cells.new(1, 1), vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), 0,
     0, 0, -1000, -1, -1, 1, 1, have, true, "", false
@@ -1413,7 +1415,7 @@ proc tui.free(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> S {
     rows, have, follow, say, ended
   ) = a;
   vec.drop(nodes);
-  layout.free(plan);
+  placed.free(plan);
   cells.Grid.free(grid);
   vec.drop(owners);
   vec.drop(scrolls);
@@ -1421,13 +1423,13 @@ proc tui.free(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> S {
   vec.drop(over);
   vec.drop(held);
   Str.drop(say);
-  let stage(state, d, now, waits, focus, backs, wanted, rest, trouble) = s;
+  let stage(state, d, now, waits, focus, backs, wanted, trouble, more) = s;
   Str.drop(trouble);
   Str.drop(wanted);
   vec.drop(focus);
   vec.free_all(backs, fn(b) => vec.drop(b));
   vec.free_all(waits, fn(w) => stage.free_wait(w));
-  vec.free_all(rest, fn(e) => ui.free_effect(e));
+  stage.free_more(more);
   draw.free(d);
   state
 }
@@ -1440,7 +1442,7 @@ proc tui.picture(ghost S: Own, ghost M: Type, ref a: tui.App(S, M)) -> Str { cel
 // The field with the focus: its node, or -1.
 proc tui.focused_field(ghost S: Own, ghost M: Type, ref a: tui.App(S, M)) -> i64 {
   let i = tui.node_at(a.nodes, a.s.focus);
-  if 0 <= i && layout.at(a.plan.boxes, i).kind == layout.FIELD
+  if 0 <= i && placed.at(a.plan.boxes, i).kind == placed.FIELD
     && tui.state(a.s.d, a.nodes, i, draw.Is.off) != 1 {
     i
   } else {
@@ -1530,7 +1532,7 @@ proc tui.edited(
   };
   let line = if 0 < wide { true } else { false };
   let v = if line {
-    layout.broken(s, wide, false, true, 0)
+    placed.broken(s, wide, false, true, 0)
   } else {
     vec.push(vec.push(vec.new(i64), 0), n)
   };
@@ -1541,11 +1543,11 @@ proc tui.edited(
   // The place in another line that is below or above the cursor.
   let to = if key == "ArrowUp" { k - 1 } else { k + 1 };
   let other = if line && 0 <= to && to <= last {
-    let x = layout.width(s, start, at);
+    let x = placed.width(s, start, at);
     let from = std.max(0, cells.get(v, 2 * to));
     let stop = cells.get(v, 2 * to + 1);
     loop (i: i64 = from) -> i64 {
-      if i < stop && layout.width(s, from, i) < x {
+      if i < stop && placed.width(s, from, i) < x {
         continue(std.max(i + 1, tui.after_char(s, i)))
       } else {
         break(std.min(i, stop))
@@ -1609,7 +1611,7 @@ proc tui.put(v: vec.Vec(tui.Field), k: i64, e: tui.Edit, one: Bool) -> vec.Vec(t
         moved(at) => f with { at = at },
         became(from, to, new) => {
           let new = if one {
-            let flat = layout.squeeze("", new, 0, Str.len(new));
+            let flat = placed.squeeze("", new, 0, Str.len(new));
             if Str.eq(new, " ") {
               Str.drop(flat);
               new
@@ -1649,7 +1651,7 @@ proc tui.change(
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> tui.App(S, M) {
-  let id = layout.at(a.plan.boxes, i).id;
+  let id = placed.at(a.plan.boxes, i).id;
   let k = tui.field_of(a.fields, id, 0);
   let wrote = tui.writes(e);
   let one = if 0 <= i && i < vec.len(a.nodes) { !tui.has_lines(a.s.d, a.nodes[i]) } else { true };
@@ -1670,7 +1672,7 @@ proc tui.commit(
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> tui.App(S, M) {
   let i = tui.focused_field(a);
-  let id = layout.at(a.plan.boxes, i).id;
+  let id = placed.at(a.plan.boxes, i).id;
   let k = if i < 0 { -1 } else { tui.field_of(a.fields, id, 0) };
   let changed = if 0 <= k && k < vec.len(a.fields) { a.fields[k].changed } else { false };
   if !changed {
@@ -1710,21 +1712,26 @@ proc tui.focus(
 // ----- Keys -----
 
 // The effect that waits for this event, or -1. One that waits for `key` goes before one that waits for all keys.
-proc tui.listener(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), event: Str, ref key: Str) -> i64 {
+proc tui.listener(
+  ghost M: Type, ref v: vec.Vec(stage.Wait(M)), ref event: Str, ref key: Str
+) -> i64 {
+  let this = $"{event} {key}";
+  let any = $"{event} ";
   let r = loop (i: i64 = 0, best: i64 = -1) -> i64 where 0 <= i {
     if i < vec.len(v) {
-      if v[i].kind != 4 || !Str.eq(v[i].a, event) {
-        continue(i + 1, best)
-      } else if Str.len(v[i].b) != 0 && Str.eq(v[i].b, key) {
+      if v[i].kind == 4 && Str.eq(v[i].asked, this) {
         break(i)
       } else {
-        continue(i + 1, if Str.len(v[i].b) == 0 && best < 0 { i } else { best })
+        continue(
+          i + 1, if best < 0 && v[i].kind == 4 && Str.eq(v[i].asked, any) { i } else { best }
+        )
       }
     } else {
       break(best)
     }
   };
-  Str.drop(event);
+  Str.drop(this);
+  Str.drop(any);
   r
 }
 
@@ -1734,12 +1741,14 @@ proc tui.shortcuts(
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> tui.Did(S, M) {
-  let i = tui.listener(a.s.waits, "keydown", key);
+  let event = "keydown";
+  let i = tui.listener(a.s.waits, event, key);
+  let own = 0 <= i && i < vec.len(a.s.waits) && Str.len(event) + 1 < Str.len(a.s.waits[i].asked);
+  Str.drop(event);
   if i < 0 {
     tui.Did.did(a, false)
   } else {
     let now = a.s.now;
-    let own = i < vec.len(a.s.waits) && Str.len(a.s.waits[i].b) != 0;
     let a = tui.laid(a with { s = stage.finish(a.s, i, true, now, Str.clone(key), update, show) });
     tui.Did.did(a, own)
   }
@@ -1747,13 +1756,13 @@ proc tui.shortcuts(
 
 // The nearest box around node `i` that can be scrolled that way, or the first in the picture. `by` rows.
 proc tui.scrolls_at(
-  ref v: vec.Vec(draw.Node), ref p: layout.Plan, i: i64, by: i64, any: Bool
+  ref v: vec.Vec(draw.Node), ref p: placed.Plan, i: i64, by: i64, any: Bool
 ) -> i64 {
   let j = loop (j: i64 = i, left: i64 = vec.len(v)) -> i64 {
     if j < 0 || left <= 0 {
       break(-1)
     } else {
-      let b = layout.at(p.boxes, j);
+      let b = placed.at(p.boxes, j);
       if tui.can_scroll(b, j) && (if by < 0 { 0 < b.scrolled } else { b.scrolled < b.most }) {
         break(j)
       } else {
@@ -1766,7 +1775,7 @@ proc tui.scrolls_at(
   } else {
     loop (k: i64 = 0) -> i64 {
       if k < vec.len(v) {
-        let b = layout.at(p.boxes, k);
+        let b = placed.at(p.boxes, k);
         if tui.can_scroll(b, k) && (if by < 0 { 0 < b.scrolled } else { b.scrolled < b.most }) {
           break(k)
         } else {
@@ -1783,33 +1792,8 @@ proc tui.scrolled(ghost S: Own, ghost M: Type, a: tui.App(S, M), j: i64, by: i64
   if j < 0 {
     a
   } else {
-    let b = layout.at(a.plan.boxes, j);
+    let b = placed.at(a.plan.boxes, j);
     a with { scrolls = tui.set_scroll(a.scrolls, b.id, cells.between(0, b.scrolled + by, b.most)) }
-  }
-}
-
-// In a box in which the arrow keys move the focus, a letter goes to the next entry that begins with it.
-proc tui.lettered(
-  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, ref key: Str
-) -> i64 {
-  let n = vec.len(v);
-  let g = stage.group(d, v, i, n);
-  let b = text.byte_at(key, 0);
-  if g < 0 || Str.len(key) != 1 || b <= 32 {
-    -1
-  } else {
-    let small = fn(b: i64) => if b in 65..91 { b + 32 } else { b };
-    loop (j: i64 = i, left: i64 = n) -> i64 {
-      let j = stage.next_in(d, v, j + 1, 1, g, n);
-      if left <= 0 || j < 0 || j == i {
-        break(-1)
-      } else {
-        let name = stage.name(d, v, j);
-        let first = text.byte_at(name, 0);
-        Str.drop(name);
-        if small(first) == small(b) { break(j) } else { continue(j, left - 1) }
-      }
-    }
   }
 }
 
@@ -1835,7 +1819,7 @@ proc tui.by_itself(
     let page = {
       let j = tui.scrolls_at(a.nodes, a.plan, i, 1, true);
       let k = if j < 0 { tui.scrolls_at(a.nodes, a.plan, i, -1, true) } else { j };
-      let b = layout.at(a.plan.boxes, std.max(0, k));
+      let b = placed.at(a.plan.boxes, std.max(0, k));
       std.max(1, b.h - b.top - b.bottom - 1)
     };
     match then {
@@ -1851,13 +1835,7 @@ proc tui.by_itself(
           _ => 0,
         };
         if by == 0 {
-          let j = tui.lettered(a.s.d, a.nodes, i, key);
-          if j < 0 {
-            a
-          } else {
-            let path = draw.path(a.nodes, j);
-            tui.focus(a, path, update, show)
-          }
+          a
         } else {
           let j = tui.scrolls_at(a.nodes, a.plan, i, by, true);
           tui.scrolled(a with { follow = false }, j, by)
@@ -1865,9 +1843,9 @@ proc tui.by_itself(
       },
       go(j) => {
         let a = tui.commit(a, update, show);
-        tui.laid(a with { s = stage.by_itself(a.s, key, update, show) })
+        tui.laid(a with { s = stage.after_key(a.s, key, update, show) })
       },
-      tell(j, e) => tui.laid(a with { s = stage.by_itself(a.s, key, update, show) }),
+      tell(j, e) => tui.laid(a with { s = stage.after_key(a.s, key, update, show) }),
     }
   }
 }
@@ -1896,7 +1874,7 @@ proc tui.key(
       let e = if i < 0 || vec.len(a.nodes) <= i {
         tui.Edit.none
       } else {
-        let b = layout.at(a.plan.boxes, i);
+        let b = placed.at(a.plan.boxes, i);
         let k = tui.field_of(a.fields, b.id, 0);
         let wide = if tui.has_lines(a.s.d, a.nodes[i]) {
           std.max(1, b.w - b.left - b.right - 1)
@@ -2015,7 +1993,7 @@ proc tui.taker_left(
     if i < 0 || vec.len(a.nodes) <= i || left <= 0 {
       break(0)
     } else if stage.has_fact(a.s.d, a.nodes[i], 12, draw.on_number(e)) {
-      break(layout.at(a.plan.boxes, a.nodes[i].parent).x)
+      break(placed.at(a.plan.boxes, a.nodes[i].parent).x)
     } else {
       continue(a.nodes[i].parent, left - 1)
     }
@@ -2042,10 +2020,10 @@ proc tui.drag(
 }
 
 // The last layer above the page, or -1.
-proc tui.top_layer(ref p: layout.Plan) -> i64 {
+proc tui.top_layer(ref p: placed.Plan) -> i64 {
   loop (i: i64 = 0, best: i64 = -1) -> i64 {
     if i < vec.len(p.boxes) {
-      continue(i + 1, if layout.at(p.boxes, i).layer != 0 { i } else { best })
+      continue(i + 1, if placed.at(p.boxes, i).layer != 0 { i } else { best })
     } else {
       break(best)
     }
@@ -2054,7 +2032,7 @@ proc tui.top_layer(ref p: layout.Plan) -> i64 {
 
 // Puts the cursor of a field where the pointer is.
 proc tui.put_cursor(
-  ghost S: Own, ghost M: Type, a: tui.App(S, M), b: layout.Box, i: i64, x: i64, y: i64
+  ghost S: Own, ghost M: Type, a: tui.App(S, M), b: placed.Box, i: i64, x: i64, y: i64
 ) -> tui.App(S, M) {
   let k = tui.field_of(a.fields, b.id, 0);
   if !(0 <= k && k < vec.len(a.fields) && 0 <= i && i < vec.len(a.nodes)) {
@@ -2066,7 +2044,7 @@ proc tui.put_cursor(
     let n = Str.len(a.fields[k].text);
     let col = std.max(0, x - b.x - b.left) + (if lines { 0 } else { off });
     let v = if lines {
-      layout.broken(a.fields[k].text, std.max(1, b.w - b.left - b.right - 1), false, true, 0)
+      placed.broken(a.fields[k].text, std.max(1, b.w - b.left - b.right - 1), false, true, 0)
     } else {
       vec.push(vec.push(vec.new(i64), 0), n)
     };
@@ -2081,7 +2059,7 @@ proc tui.put_cursor(
     let at = loop (at: i64 = from, w: i64 = 0) -> i64 {
       if at < end {
         let next = std.max(at + 1, tui.after_char(a.fields[k].text, at));
-        let wide = if secret { 1 } else { layout.width(a.fields[k].text, at, next) };
+        let wide = if secret { 1 } else { placed.width(a.fields[k].text, at, next) };
         if col < w + wide { break(at) } else { continue(next, w + wide) }
       } else {
         break(std.min(at, n))
@@ -2099,7 +2077,7 @@ proc tui.down(
 ) -> tui.App(S, M) {
   let i = tui.box_of(a.nodes, tui.owner(a, x, y));
   let layer = tui.top_layer(a.plan);
-  let around = if 0 <= layer { layout.at(a.plan.boxes, layer) } else { layout.nothing() };
+  let around = if 0 <= layer { placed.at(a.plan.boxes, layer) } else { placed.nothing() };
   let outside = 0 <= layer && !stage.inside(a.nodes, layer, i)
     && !(around.layer == 1 && stage.inside(a.nodes, around.parent, i));
   let a = if outside {
@@ -2137,9 +2115,9 @@ proc tui.down(
         a
       } else {
         let to = draw.path(a.nodes, f);
-        let b = layout.at(a.plan.boxes, f);
+        let b = placed.at(a.plan.boxes, f);
         let a = tui.focus(a, to, update, show);
-        if b.kind == layout.FIELD { tui.put_cursor(a, b, f, x, y) } else { a }
+        if b.kind == placed.FIELD { tui.put_cursor(a, b, f, x, y) } else { a }
       };
       let a = a with {
         held = {
@@ -2373,7 +2351,7 @@ proc tui.event(
     paste(s) => {
       let i = tui.focused_field(a);
       let locked = tui.state(a.s.d, a.nodes, i, draw.Is.locked) == 1;
-      let k = tui.field_of(a.fields, layout.at(a.plan.boxes, i).id, 0);
+      let k = tui.field_of(a.fields, placed.at(a.plan.boxes, i).id, 0);
       if i < 0 || locked || !(0 <= k && k < vec.len(a.fields)) {
         Str.drop(s);
         a
@@ -2492,67 +2470,36 @@ proc tui.file(ref name: Str, ref key: Str) -> Str {
 
 // ----- A terminal -----
 
-// Which effects have to be started: the first with an answer that somebody else gives, or -1.
-fn tui.waiting(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), i: i64) -> i64
-  where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) {
-    let kind = v[i].kind;
-    if v[i].due == -1 && (kind == 1 || kind == 5 || kind == 6) { i } else { tui.waiting(v, i + 1) }
-  } else {
-    -1
-  }
-}
-
 // The effect with this number, or -1 when it was cancelled.
 fn tui.numbered(ghost M: Type, ref v: vec.Vec(stage.Wait(M)), id: i64, i: i64) -> i64
   where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { if v[i].due == 0 - id { i } else { tui.numbered(v, id, i + 1) } } else { -1 }
+  if i < vec.len(v) { if v[i].due == id { i } else { tui.numbered(v, id, i + 1) } } else { -1 }
 }
 
 proc tui.give(ref mail: shared.Cell(tui.Mail), id: i64, answer: tui.Answer) {
   shared.use(mail, tui.Letter.letter(id, answer), tui.deliver)
 }
 
-// Starts what an effect needs: a thread for one of the program, a file for a stored text. `next` is its number from now on, which `due` has below 0.
+// Starts what an effect needs: a thread for one of the program, a file for a stored text.
 proc tui.start(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, ref name: Str,
-  ref mail: shared.Cell(tui.Mail), does: proc(kind: Str, text: Str) -> tui.Answer, next: i64
-) -> stage.Stage(S, M) {
-  if !(0 <= i && i < vec.len(s.waits)) {
-    s
+  ref t: stage.Todo, ref name: Str, ref mail: shared.Cell(tui.Mail),
+  does: proc(kind: Str, text: Str) -> tui.Answer
+) {
+  if t.kind == 6 {
+    let path = tui.file(name, t.a);
+    match fs.read(path) {
+      ok(text) => tui.give(mail, t.id, tui.Answer.ok(text)),
+      error(code) => tui.give(mail, t.id, tui.Answer.failed("")),
+    }
+    Str.drop(path)
   } else {
-    let kind = s.waits[i].kind;
-    if kind == 6 {
-      let path = tui.file(name, s.waits[i].a);
-      match fs.read(path) {
-        ok(text) => tui.give(mail, next, tui.Answer.ok(text)),
-        error(code) => tui.give(mail, next, tui.Answer.failed("")),
-      }
-      Str.drop(path)
-    } else {
-      let what = if kind == 1 { "fetch" } else { Str.clone(s.waits[i].a) };
-      let said = if kind == 1 {
-        $"{s.waits[i].a} {s.waits[i].b}\n{s.waits[i].c}"
-      } else {
-        Str.clone(s.waits[i].b)
-      };
-      let own = shared.clone(mail);
-      spawn tui.work(does, own, next, what, said);
-    }
-    s with {
-      waits = {
-        if 0 <= i && i < vec.len(s.waits) {
-          let removed(rest, w) = vec.remove(s.waits, i);
-          vec.push(rest, w with { due = 0 - next })
-        } else {
-          s.waits
-        }
-      },
-    }
+    let what = if t.kind == 1 { "fetch" } else { Str.clone(t.a) };
+    let said = if t.kind == 1 { $"{t.a} {t.b}\n{t.c}" } else { Str.clone(t.b) };
+    let own = shared.clone(mail);
+    let id = t.id;
+    spawn tui.work(does, own, id, what, said);
   }
 }
-
-type tui.Counted(S: Own, M: Type) : Own { counted(a: tui.App(S, M), next: i64) }
 
 proc tui.last_slash(ref s: Str) -> i64 {
   loop (i: i64 = Str.len(s) - 1) -> i64 {
@@ -2574,10 +2521,10 @@ proc tui.replace(ref path: Str, ref s: Str) {
   Str.drop(new)
 }
 
-proc tui.no_rest(ghost S: Own, ghost M: Type, s: stage.Stage(S, M)) -> stage.Stage(S, M) {
-  s with {
-    rest = {
-      vec.free_all(s.rest, fn(e) => ui.free_effect(e));
+fn tui.nothing_to_do(m: stage.More) -> stage.More {
+  m with {
+    todo = {
+      vec.free_all(m.todo, stage.free_todo);
       vec.new()
     },
   }
@@ -2586,13 +2533,13 @@ proc tui.no_rest(ghost S: Own, ghost M: Type, s: stage.Stage(S, M)) -> stage.Sta
 // Does the effects that the last step has asked for.
 proc tui.outside(
   ghost S: Own, ghost M: Type, a: tui.App(S, M), ref name: Str, ref mail: shared.Cell(tui.Mail),
-  does: proc(kind: Str, text: Str) -> tui.Answer, next: i64
-) -> tui.Counted(S, M) {
+  does: proc(kind: Str, text: Str) -> tui.Answer
+) -> tui.App(S, M) {
   let a = loop (a: tui.App(S, M) = a, i: i64 = 0) -> tui.App(S, M) where 0 <= i {
-    if i < vec.len(a.s.rest) {
-      let kind = a.s.rest[i].kind;
+    if i < vec.len(a.s.more.todo) {
+      let kind = a.s.more.todo[i].kind;
       if kind == 10 || kind == 11 {
-        let path = tui.file(name, a.s.rest[i].a);
+        let path = tui.file(name, a.s.more.todo[i].a);
         if 0 < Str.len(path) {
           if kind == 11 {
             fs.remove(path);
@@ -2600,25 +2547,21 @@ proc tui.outside(
             let dir = text.slice(path, 0, tui.last_slash(path));
             fs.create_dir_all(dir);
             Str.drop(dir);
-            tui.replace(path, a.s.rest[i].b);
+            tui.replace(path, a.s.more.todo[i].b);
           }
         }
         Str.drop(path)
+      } else if (kind == 1 || kind == 5 || kind == 6)
+        && 0 <= tui.numbered(a.s.waits, a.s.more.todo[i].id, 0) {
+        // One that was cancelled in the same step does not wait any more.
+        tui.start(a.s.more.todo[i], name, mail, does)
       }
       continue(a, i + 1)
     } else {
       break(a)
     }
   };
-  let a = a with { s = tui.no_rest(a.s) };
-  loop (a: tui.App(S, M) = a, next: i64 = next) -> tui.Counted(S, M) {
-    let i = tui.waiting(a.s.waits, 0);
-    if i < 0 {
-      break(tui.Counted.counted(a, next))
-    } else {
-      continue(a with { s = tui.start(a.s, i, name, mail, does, next) }, next + 1)
-    }
-  }
+  a with { s = a.s with { more = tui.nothing_to_do(a.s.more) } }
 }
 
 // Sends the messages for the answers that have come.
@@ -2704,9 +2647,9 @@ proc tui.go(
 ) -> tui.Ended(S) {
   loop (
     t: term.Term = t, a: tui.App(S, M) = a, wake: task.Stop = wake,
-    old: cells.Grid = cells.new(1, 1), x: i64 = -1, y: i64 = -1, whole: Bool = true, next: i64 = 2
+    old: cells.Grid = cells.new(1, 1), x: i64 = -1, y: i64 = -1, whole: Bool = true
   ) -> tui.Ended(S) {
-    let counted(a, next) = tui.outside(a, name, mail, does, next);
+    let a = tui.outside(a, name, mail, does);
     let orders = tui.orders(a, old, whole, x, y);
     let gone = if Str.len(orders) == 0 {
       false
@@ -2744,7 +2687,7 @@ proc tui.go(
             match term.suspend(t) {
               ok(t) => {
                 let a = tui.event(a, term.Event.size(t.columns, t.rows), now, update, show);
-                continue(t, a, wake, old, x, y, true, next)
+                continue(t, a, wake, old, x, y, true)
               },
               error(code) => {
                 cells.Grid.free(old);
@@ -2757,7 +2700,7 @@ proc tui.go(
           } else {
             let whole = tui.is_size(e);
             let a = tui.event(a, e, now, update, show);
-            continue(t, a, wake, old, x, y, whole, next)
+            continue(t, a, wake, old, x, y, whole)
           }
         },
         quiet(t) => {
@@ -2767,9 +2710,9 @@ proc tui.go(
             task.drop(wake);
             let fetched(answers, wake) = shared.use(mail, Unit.unit, tui.collect);
             let a = tui.answered(a, answers, now, update, show);
-            continue(t, a, wake, old, x, y, false, next)
+            continue(t, a, wake, old, x, y, false)
           } else {
-            continue(t, a, wake, old, x, y, false, next)
+            continue(t, a, wake, old, x, y, false)
           }
         },
         over(t) => {

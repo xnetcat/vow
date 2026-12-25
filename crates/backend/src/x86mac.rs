@@ -377,7 +377,7 @@ pub(crate) fn fault_handler(asm: &mut Asm, handler: Label, uses: &Uses, io: &Lab
     emit_complain(asm, b"stack overflow: the recursion is too deep\n");
     asm.bind(other);
     imm(asm, RAX, 0); // SIG_DFL
-    // With the flags of `handle_faults`, for another thread at the same place: `a64rt::Runtime::fault_handler`.
+                      // With the flags of `handle_faults`, for another thread at the same place: `a64rt::Runtime::fault_handler`.
     on_signal(asm, SIGSEGV, 0x41);
     // It waits until the handler returns, unless that is one for `SIGBUS`.
     imm(asm, RDI, SIGSEGV);

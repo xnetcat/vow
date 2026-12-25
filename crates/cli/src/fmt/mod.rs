@@ -869,6 +869,10 @@ impl Formatter<'_> {
     /// Whether the `{` at `open` starts the constructor list of a `type` declaration: the
     /// nearest declaration keyword or closing brace before it is `type`.
     fn is_type_body(&self, open: usize) -> bool {
+        // `bench "name" {`.
+        if open > 0 && matches!(self.s.tok(open - 1), Tok::Str(_)) {
+            return false;
+        }
         (0..open).rev().map(|i| self.s.tok(i)).find_map(|t| match t {
             Tok::Type => Some(true),
             Tok::Fn | Tok::Proc | Tok::Axiom | Tok::LBrace | Tok::RBrace => Some(false),
@@ -943,6 +947,7 @@ impl Formatter<'_> {
             Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
             // `service` can be a name elsewhere, but not before another one.
             Some(Tok::Ident(w)) if &**w == "service" => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            Some(Tok::Ident(w)) if &**w == "bench" => matches!(rest.get(1).and_then(kind), Some(Tok::Str(_))),
             Some(Tok::Ident(w)) if &**w == "const" => {
                 let name = rest.iter().skip(1).map(kind).take_while(|t| matches!(t, Some(Tok::Ident(_) | Tok::Dot))).count();
                 name > 0 && rest.get(1 + name).and_then(kind) == Some(&Tok::Colon)

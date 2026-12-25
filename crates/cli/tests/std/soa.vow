@@ -1,0 +1,131 @@
+// `std/soa.vow`: the same as a `vec.Vec` of the records, whatever is done with it, and what the checker knows of it.
+import "std/soa.vow";
+
+type Color { red, green } derive (eq, show)
+
+type Star { star(n: i64, x: f64, seen: Bool, color: Color) } derive (soa, eq)
+
+type One { one(len: i64) } derive (soa, eq)
+
+// Fields with the names that the made functions would like to use.
+type Odd {
+  odd(
+    v: i64, vec: i64, soa: Bool, a: i64, i: i64, x0: i64, b1: f64, get: i64, push: i64, y: i64,
+    h: i64, lo: i64
+  ),
+} derive (soa, eq)
+
+proc same(ref a: Star.Soa, ref b: vec.Vec(Star)) -> Bool {
+  let v = Star.Soa.to_vec(a);
+  let r = vec.eq(v, b, Star.eq) && Star.Soa.len(a) == vec.len(b);
+  vec.drop(v);
+  r
+}
+
+fn made(k: i64) -> Star {
+  Star.star(
+    k, f64.from_i64(k), i64.rem(k, 3) == 0, if i64.rem(k, 2) == 0 { Color.red } else { Color.green }
+  )
+}
+
+type Both : Own { both(a: Star.Soa, b: vec.Vec(Star)) }
+
+proc like_a_vector_of_records(what: vec.Vec(i64)) -> Bool {
+  let start: Star.Soa = Star.Soa.with_capacity(3);
+  let both = for k in what with s: Both = Both.both(start, vec.new(Star)) {
+    let both(a, b) = s;
+    let n = Star.Soa.len(a);
+    let i = i64.and(k, 7);
+    if k < 0 && i < n && i < vec.len(b) {
+      Both.both(Star.Soa.set(a, i, made(k)), vec.set(b, i, made(k)))
+    } else {
+      Both.both(Star.Soa.push(a, made(k)), vec.push(b, made(k)))
+    }
+  };
+  vec.drop(what);
+  let both(a, b) = both;
+  let copy = Star.Soa.clone(a);
+  let back = Star.Soa.of_vec(b);
+  let sum = for n in a.n with s: i64 = 0 { s + n };
+  let want = for x in b with s: i64 = 0 { s + x.n };
+  let r = same(a, b) && same(copy, b) && same(back, b) && sum == want;
+  Star.Soa.free(a);
+  Star.Soa.free(copy);
+  Star.Soa.free(back);
+  vec.drop(b);
+  r
+}
+
+// 200 sequences of up to 40 steps.
+proc test.like_a_vector_of_records() -> Bool {
+  for round in 0..200 with r: Bool = true {
+    let what = for i in 0..i64.rem(round, 41) with out: vec.Vec(i64) = vec.new(i64) {
+      vec.push(out, i64.rem((round * 41 + i) * 7919, 1000) - 300)
+    };
+    like_a_vector_of_records(what) && r
+  }
+}
+
+proc test.names_that_are_in_the_way() -> Bool {
+  let x = Odd.odd(1, 2, true, 3, 4, 5, 0.5, 6, 7, 8, 9, 10);
+  let v = Odd.Soa.push(
+    Odd.Soa.push(Odd.Soa.new(), Odd.odd(0, 0, false, 0, 0, 0, 0.0, 0, 0, 0, 0, 0)), x
+  );
+  let r = if 1 < Odd.Soa.len(v) { Odd.Soa.get(v, 1) == x && v.vec[1] == 2 } else { false };
+  Odd.Soa.free(v);
+  let w = One.Soa.push(One.Soa.new(), One.one(5));
+  let s = One.Soa.len(w) == 1;
+  One.Soa.free(w);
+  r && s
+}
+
+// ----- What is known -----
+
+// Nothing is tested when it runs: that the index is good follows from the laws.
+fn put_and_get(v: Star.Soa, i: i64, x: Star) -> Star where 0 <= i, i < Star.Soa.len(v) {
+  ghost let _ = Star.Soa.len_set(v, i, x);
+  let w = Star.Soa.set(v, i, x);
+  let r = Star.Soa.get(w, i);
+  let _ = Star.Soa.free(w);
+  r
+}
+
+fn put_and_get_is(
+  ref v: Star.Soa, i: i64, x: Star, ghost lo: 0 <= i, ghost hi: i < Star.Soa.len(v),
+  ghost hi2: i < Star.Soa.len(Star.Soa.set(v, i, x, lo, hi))
+) -> Eq(Star, Star.Soa.get(Star.Soa.set(v, i, x, lo, hi), i, lo, hi2), x) {
+  Star.Soa.get_set_same(v, i, x, lo, hi, hi2)
+}
+
+fn others_stay(
+  ref v: Star.Soa, i: i64, x: Star, j: i64, ghost lo: 0 <= i, ghost hi: i < Star.Soa.len(v),
+  ghost jlo: 0 <= j, ghost jhi: j < Star.Soa.len(v), ghost ne: i != j,
+  ghost hi2: j < Star.Soa.len(Star.Soa.set(v, i, x, lo, hi))
+) -> Eq(
+  Star, Star.Soa.get(Star.Soa.set(v, i, x, lo, hi), j, jlo, hi2), Star.Soa.get(v, j, jlo, jhi)
+) {
+  Star.Soa.get_set_other(v, i, x, j, lo, hi, jlo, jhi, ne, hi2)
+}
+
+fn longer(ref v: Star.Soa, x: Star, ghost room: Star.Soa.len(v) < 9223372036854775807) -> Eq(
+  i64, Star.Soa.len(Star.Soa.push(v, x)), Star.Soa.len(v) + 1
+) {
+  Star.Soa.len_push(v, x, room)
+}
+
+fn the_last(
+  ref v: Star.Soa, x: Star, ghost lo: 0 <= Star.Soa.len(v),
+  ghost hi: Star.Soa.len(v) < Star.Soa.len(Star.Soa.push(v, x))
+) -> Eq(Star, Star.Soa.get(Star.Soa.push(v, x), Star.Soa.len(v), lo, hi), x) {
+  Star.Soa.get_push_last(v, x, lo, hi)
+}
+
+proc test.what_is_proved_holds() -> Bool {
+  let v = Star.Soa.push(Star.Soa.new(), made(1));
+  if 0 < Star.Soa.len(v) {
+    put_and_get(v, 0, made(4)) == made(4)
+  } else {
+    Star.Soa.free(v);
+    false
+  }
+}

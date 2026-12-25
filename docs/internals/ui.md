@@ -154,11 +154,37 @@ wants no motion, things are at their goal at once.
 
 `std/tui.vow` is a `stage.Stage`, which has the state, the focus, the keyboard, the layers and the timers, with a layout, a painter and the events of a terminal around it.
 
-- A column is 9 pixels and a row is 18. `std/tui/layout.vow` goes over the boxes four times: widths from the leaves up, widths from the window down, heights up, places down. The edge of a box is a line of its own
+- A column is 9 pixels and a row is 18. `std/tui/placed.vow` goes over the boxes four times: widths from the leaves up, widths from the window down, heights up, places down. The edge of a box is a line of its own
   only when it has one on every side or below, and what a page would show as a shadow or a rounded corner is left out. A row that says that it is 40 pixels high gets the rows that its text needs.
 - The painter fills a `cells.Grid` and writes for each cell which box is on top there; the pointer is looked up in that. `cells.changes` compares the grid with the last one that was written.
 - An effect with an answer runs on its own thread and puts the answer into a `shared.Cell`. A `task.Stop` in the cell wakes the wait for the next event.
 - After a new size the whole grid is written, because terminals move lines around when they get narrower.
+
+## A window that draws its own pixels
+
+`vow run --window` puts these modules in place of `std/ui/dom.vow`. Each knows only those above it, and only the last row knows a system.
+
+| Module | What it does |
+|---|---|
+| `layout.vow` | where each box is, for any screen that says how large a text is. The view calls it with typefaces. The terminal has its own, `std/tui/placed.vow`, in whole cells. |
+| `paint.vow`, `truetype.vow`, `face.vow` | pixels: boxes, shadows, paths, letters |
+| `view.vow` | keeps for each node its place and what was painted, and finds the areas that differ in the next picture |
+| `shell.vow` | the window without a system: events go in (`shell.event`), and out come the pixels, the areas of them that are new (`hurt`), and orders such as "copy this text" |
+| `mac.vow` with `macfonts.vow` and `macread.vow`; `linux.vow` with `x11.vow` and `wayland.vow` | show the pixels and make events of what the system says. `desk.vow` has what X11 and Wayland share: keys, dead keys, double presses. `keymap.vow` reads the keyboard map of Wayland. |
+
+- Lengths are 64ths of a pixel of the layout, so places are the same at every size of the screen.
+- When a box only scrolls, `view.slide` moves what is in it instead of a new layout. Boxes that are pinned, lie above the page or move by themselves
+  inside of it make a whole layout necessary.
+- A record with `with` costs stack slots by the square of its fields (`E3012` says when a function has too many), so what a connection knows is in four records of 10 to 18 fields.
+- The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C. A file at the path `std/ui/NAME` can import them for
+  `vow check` and in an editor (`load_to_read`), so that they can be worked on. No command that makes or runs a program allows that.
+- On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`wire.wait`). A request is sent by a copy of
+  the process, which writes the status, the length and the text into its pipe. An answer that is shorter than its length counts as failed, so a process that is ended gives an answer, too.
+- `x11.request` and `wayland.message` ask for a proof (`where`) that the text fits into the two bytes that a message has for its length. X11 gets longer copied texts in
+  parts of 16,000 bytes (INCR). By Wayland a file belongs to the message whose signature has one, and is taken from the queue before anything looks at the object.
+- `truetype.vow` counts the work for each sign (`WORK`, `STEPS`, `LOOKUPS`), so a broken typeface gives wrong letters in a bounded time.
+
+`crates/cli/tests/view.rs` plays 400 events in a random order on each program of `examples/ui/`, and compares the picture and the layout after each fourth with new ones that have no past.
 
 ## What the tests check
 

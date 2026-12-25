@@ -619,8 +619,8 @@ impl Runtime {
         asm.bind(other);
         if threads || !self.linux() {
             asm.mov_imm(9, 0); // SIG_DFL
-            // macOS reads the function first and then, later, on which stack and with which arguments to call it. If another
-            // thread has just overflowed its stack, too, that has to say what it did: without a stack it is `SIGILL`.
+                               // macOS reads the function first and then, later, on which stack and with which arguments to call it. If another
+                               // thread has just overflowed its stack, too, that has to say what it did: without a stack it is `SIGILL`.
             self.on_signal(asm, SIGSEGV, if self.linux() { 0 } else { 0x41 });
         }
         // It waits until the handler returns. For `SIGBUS` it is the right name, too.

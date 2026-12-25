@@ -25,15 +25,59 @@ import "std/ui/draw.vow";
 
 // An effect that was started and has given no result yet. `due`: when a timer ends, or -1 for what `stage.answer` answers.
 type stage.Wait(M: Type) : Own {
-  wait(kind: i64, name: Str, a: Str, b: Str, c: Str, due: i64, every: i64, ok: M, failed: M),
+  wait(kind: i64, name: Str, asked: Str, due: i64, every: i64, ok: M, failed: M),
+}
+
+// An effect that a window has to do something about. `id`: the `due` of what waits for its result, or 0.
+type stage.Todo : Own { todo(kind: i64, id: i64, number: i64, name: Str, a: Str, b: Str, c: Str) }
+
+// What a screen adds that knows where things are, such as `std/ui/shell.vow`. `real`: it is one, and does the effects in `todo`. `places`: where each node of the picture is, as
+// [left | top | width | height] of 16 bits each; empty as soon as the picture is another one. `x`, `y`: the pointer. `asked`: the last `id`.
+type stage.More : Own {
+  more(real: Bool, places: vec.Vec(i64), x: i64, y: i64, asked: i64, todo: vec.Vec(stage.Todo)),
+}
+fn stage.no_more(real: Bool) -> stage.More {
+  stage.More.more(real, vec.new(i64), 10, 10, -1, vec.new(stage.Todo))
+}
+fn stage.free_todo(t: stage.Todo) -> Unit {
+  match t {
+    todo(kind, id, number, name, a, b, c) => {
+      Str.drop(name);
+      Str.drop(a);
+      Str.drop(b);
+      Str.drop(c)
+    },
+  }
+}
+fn stage.free_more(m: stage.More) -> Unit {
+  match m {
+    more(real, places, x, y, asked, todo) => {
+      vec.drop(places);
+      vec.free_all(todo, stage.free_todo)
+    },
+  }
+}
+// The picture is another one: nobody knows yet where things are.
+fn stage.moved(m: stage.More) -> stage.More {
+  match m {
+    more(real, places, x, y, asked, todo) => stage.More.more(
+      real, if vec.len(places) == 0 {
+        places
+      } else {
+        vec.drop(places);
+        vec.new()
+      },
+      x, y, asked, todo
+    ),
+  }
 }
 
 // `focus`: the way to the box that has the focus; without one, the keys go to the first box. `backs`: where it was before
-// each layer that took it, the last one last. `wanted`: the id of the box that gets it next. `rest`: effects without an answer, for a screen that does them. `trouble`: what went wrong first, or "".
+// each layer that took it, the last one last. `wanted`: the id of the box that gets it next. `trouble`: what went wrong first, or "".
 type stage.Stage(S: Own, M: Type) : Own {
   stage(
     state: S, d: draw.Draw(M), now: i64, waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64),
-    backs: vec.Vec(vec.Vec(i64)), wanted: Str, rest: vec.Vec(ui.Effect(M)), trouble: Str
+    backs: vec.Vec(vec.Vec(i64)), wanted: Str, trouble: Str, more: stage.More
   ),
 }
 
@@ -363,6 +407,18 @@ fn stage.nth_child(ref v: vec.Vec(draw.Node), at: i64, end: i64, k: i64, left: i
 }
 
 // The node that `path` leads to from node `i`, or -1.
+fn stage.follow_to(
+  ref v: vec.Vec(draw.Node), ref path: vec.Vec(i64), level: i64, i: i64, last: i64
+) -> i64
+  where 0 <= level decreases vec.len(path) - level {
+  if level < vec.len(path) && level < last && 0 <= i && i < vec.len(v) {
+    stage.follow_to(
+      v, path, level + 1, stage.nth_child(v, i + 1, v[i].next, path[level], vec.len(v)), last
+    )
+  } else {
+    i
+  }
+}
 fn stage.follow(ref v: vec.Vec(draw.Node), ref path: vec.Vec(i64), level: i64, i: i64) -> i64
   where 0 <= level decreases vec.len(path) - level {
   if level < vec.len(path) && 0 <= i && i < vec.len(v) {
@@ -496,7 +552,7 @@ fn stage.trouble(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), what: Str) -
   S, M
 ) {
   match s {
-    stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => {
+    stage(state, d, now, waits, focus, backs, wanted, trouble, more) => {
       let trouble = if 0 < Str.len(trouble) {
         trouble
       } else {
@@ -507,18 +563,16 @@ fn stage.trouble(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), what: Str) -
         t
       };
       Str.drop(what);
-      stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble)
+      stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble, more)
     },
   }
 }
 
 fn stage.free_wait(ghost M: Type, w: stage.Wait(M)) -> Unit {
   match w {
-    wait(kind, name, a, b, c, due, every, ok, failed) => {
+    wait(kind, name, asked, due, every, ok, failed) => {
       Str.drop(name);
-      Str.drop(a);
-      Str.drop(b);
-      Str.drop(c)
+      Str.drop(asked)
     },
   }
 }
@@ -544,25 +598,34 @@ proc stage.without(ghost M: Type, v: vec.Vec(stage.Wait(M)), ref name: Str) -> v
   }
 }
 
-// Adds the effects that nobody answers to `rest`, and frees the others. `ui.focus` is done here, and `ui.cancel`.
-proc stage.keep_rest(
-  ghost M: Type, rest: vec.Vec(ui.Effect(M)), effects: vec.Vec(ui.Effect(M))
-) -> vec.Vec(ui.Effect(M)) {
-  loop (v: vec.Vec(ui.Effect(M)) = effects, rest: vec.Vec(ui.Effect(M)) = rest) -> vec.Vec(
-    ui.Effect(M)
-  ) {
-    if 0 < vec.len(v) {
-      let removed(v, e) = vec.remove(v, 0);
-      if option.is_some(e.answer) || e.kind == 7 || (e.kind == 16 && e.number == 0) {
-        ui.free_effect(e);
-        continue(v, rest)
-      } else {
-        continue(v, vec.push(rest, e))
-      }
-    } else {
-      vec.free_all(v, fn(e) => ui.free_effect(e));
-      break(rest)
-    }
+// Writes down what a window has to do, and numbers what gives a result: the effect `i` gets `asked - 1 - i`.
+proc stage.to_do(ghost M: Type, m: stage.More, ref effects: vec.Vec(ui.Effect(M))) -> stage.More {
+  match m {
+    more(real, places, x, y, asked, todo) => {
+      let todo = loop (i: i64 = 0, todo: vec.Vec(stage.Todo) = todo) -> vec.Vec(stage.Todo)
+        where 0 <= i {
+        if real && i < vec.len(effects) {
+          let waits = match effects[i].answer {
+            none => false,
+            some(a) => true,
+          };
+          continue(
+            i + 1,
+            vec.push(
+              todo,
+              stage.Todo.todo(
+                effects[i].kind, if waits { asked - 1 - i } else { 0 }, effects[i].number,
+                Str.clone(effects[i].name), Str.clone(effects[i].a), Str.clone(effects[i].b),
+                Str.clone(effects[i].c)
+              ),
+            ),
+          )
+        } else {
+          break(todo)
+        }
+      };
+      stage.More.more(real, places, x, y, asked - vec.len(effects), todo)
+    },
   }
 }
 
@@ -570,7 +633,7 @@ proc stage.keep_rest(
 proc stage.effects(
   ghost S: Own, ghost M: Type, r: ui.Step(S, M), d: draw.Draw(M), now: i64,
   waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64), backs: vec.Vec(vec.Vec(i64)), wanted: Str,
-  rest: vec.Vec(ui.Effect(M)), trouble: Str
+  trouble: Str, more: stage.More
 ) -> stage.Stage(S, M) {
   match r {
     step(state, effects) => {
@@ -586,6 +649,8 @@ proc stage.effects(
           break(wanted)
         }
       };
+      let first = more.asked;
+      let more = stage.to_do(more, effects);
       let waits = loop (i: i64 = 0, waits: vec.Vec(stage.Wait(M)) = waits) -> vec.Vec(stage.Wait(M))
         where 0 <= i {
         if i < vec.len(effects) {
@@ -596,18 +661,14 @@ proc stage.effects(
             none => continue(i + 1, waits),
             some(a) => match a {
               answer(ok, failed) => {
-                let a = Str.clone(effects[i].a);
-                let b = Str.clone(effects[i].b);
-                let c = Str.clone(effects[i].c);
-                let due = if kind == 2 || kind == 3 { now + number } else { -1 };
+                let asked = Str.concat(Str.push(Str.clone(effects[i].a), ' '), effects[i].b);
+                let due = if kind == 2 || kind == 3 { now + number } else { first - 1 - i };
                 let every = if kind == 3 { if number < 1 { 1 } else { number } } else { 0 };
                 continue(
                   i + 1,
                   vec.push(
                     waits,
-                    stage.Wait.wait(
-                      kind, Str.clone(effects[i].name), a, b, c, due, every, ok, failed
-                    ),
+                    stage.Wait.wait(kind, Str.clone(effects[i].name), asked, due, every, ok, failed)
                   ),
                 )
               },
@@ -617,8 +678,8 @@ proc stage.effects(
           break(waits)
         }
       };
-      let rest = stage.keep_rest(rest, effects);
-      stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble)
+      vec.free_all(effects, fn(e) => ui.free_effect(e));
+      stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble, more)
     },
   }
 }
@@ -1151,7 +1212,7 @@ proc stage.redraw(
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
   match s {
-    stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => {
+    stage(state, d, now, waits, focus, backs, wanted, trouble, more) => {
       let w = draw.get(d, draw.WIDTH());
       let h = draw.get(d, draw.HEIGHT());
       let screen = draw.get(d, draw.SCREEN());
@@ -1245,7 +1306,9 @@ proc stage.redraw(
           };
           vec.drop(v);
           Str.drop(wanted);
-          stage.Stage.stage(state, draw.sweep(d), now, waits, focus, backs, "", rest, trouble)
+          stage.Stage.stage(
+            state, draw.sweep(d), now, waits, focus, backs, "", trouble, stage.moved(more)
+          )
         },
       }
     },
@@ -1261,8 +1324,8 @@ proc stage.send(
   let s = match m {
     none => s,
     some(m) => match s {
-      stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => stage.effects(
-        update(state, m, input), d, now, waits, focus, backs, wanted, rest, trouble
+      stage(state, d, now, waits, focus, backs, wanted, trouble, more) => stage.effects(
+        update(state, m, input), d, now, waits, focus, backs, wanted, trouble, more
       ),
     },
   };
@@ -1273,6 +1336,20 @@ proc stage.send(
 // What became of an event that was told to the picture: whether anything did something about it.
 type stage.Told(S: Own, M: Type) : Own { told(s: stage.Stage(S, M), done: Bool) }
 
+// Where the box is that is the first `level` steps of the way down `path`; in a test all are at the same place.
+fn stage.place_of(
+  ghost M: Type, ref d: draw.Draw(M), ref m: stage.More, ref path: vec.Vec(i64), level: i64
+) -> i64 {
+  if vec.len(m.places) == 0 {
+    i64.or(i64.shl(100, 32), i64.shl(20, 48))
+  } else {
+    let v = draw.flat(d);
+    let i = stage.follow_to(v, path, 0, 0, level);
+    vec.drop(v);
+    if 0 <= i && i < vec.len(m.places) { m.places[i] } else { 0 }
+  }
+}
+
 // Tells the box at the end of `path` what happened, and shows what became of it.
 proc stage.tell(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref path: vec.Vec(i64), e: draw.On,
@@ -1281,15 +1358,24 @@ proc stage.tell(
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Told(S, M) {
   match s {
-    stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => match draw.deliver(
+    stage(state, d, now, waits, focus, backs, wanted, trouble, more) => match draw.deliver(
       d, path, draw.on_number(e), bubbles, key, number
     ) {
       did(d, m, how, level) => {
-        let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble);
-        stage.Told.told(
-          stage.send(s, m, stage.input(input_text, number, 10, 10, over, now), update, show),
-          i64.and(how, 1) == 1
-        )
+        let place = stage.place_of(d, more, path, level);
+        let s = stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble, more);
+        let there = fn(at: i64) => i64.shr_s(i64.shl(place, 48 - at), 48);
+        let input = draw.Input.input(
+          input_text, number, s.more.x, s.more.y, there(0), there(16), look.bits(place, 32, 16),
+          look.bits(place, 48, 16), over, now
+        );
+        // Without a message and without another number in the picture nothing is different.
+        if i64.and(how, 2) == 0 {
+          stage.free_input(input);
+          stage.Told.told(s, i64.and(how, 1) == 1)
+        } else {
+          stage.Told.told(stage.send(s, m, input, update, show), i64.and(how, 1) == 1)
+        }
       },
     },
   }
@@ -1303,9 +1389,9 @@ fn stage.set_focus(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), path: vec.Vec(i64)
 ) -> stage.Stage(S, M) {
   match s {
-    stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => {
+    stage(state, d, now, waits, focus, backs, wanted, trouble, more) => {
       vec.drop(focus);
-      stage.Stage.stage(state, d, now, waits, path, backs, wanted, rest, trouble)
+      stage.Stage.stage(state, d, now, waits, path, backs, wanted, trouble, more)
     },
   }
 }
@@ -1339,6 +1425,21 @@ proc stage.move(
 }
 
 // ----- Acts -----
+
+// The next node of the group `g` from `i` on whose text begins with the letter `b`, or -1. `left`: how many there are.
+fn stage.letter(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: i64, g: i64, b: i64, left: i64
+) -> i64 decreases left {
+  let k = stage.next_in(d, v, i, 1, g, vec.len(v));
+  if left <= 0 || k < 0 || vec.len(v) <= k {
+    -1
+  } else {
+    let t = stage.words(d, v, k, v[k].next, "");
+    let same = text.lower_byte(text.byte_at(t, 0)) == b;
+    Str.drop(t);
+    if same { k } else { stage.letter(d, v, k + 1, g, b, left - 1) }
+  }
+}
 
 // What a key does by itself, when the picture did nothing about it: where the focus goes, or what is told to which node.
 type stage.Then { nothing, go(i: i64), tell(i: i64, e: draw.On) }
@@ -1411,7 +1512,13 @@ fn stage.default(
     },
     "Home" => if 0 < axis { go(stage.next_in(d, v, g + 1, 1, g, n)) } else { stage.Then.nothing },
     "End" => if 0 < axis { go(stage.next_in(d, v, -1, -1, g, n)) } else { stage.Then.nothing },
-    _ => stage.Then.nothing,
+    // A letter leads to the next entry whose text begins with it.
+    _ => if 0 < axis && role != 9 && Str.len(key) == 1 {
+      let many = if 0 <= g && g < n { stage.members(d, v, g + 1, v[g].next, g, 0) } else { 0 };
+      go(stage.letter(d, v, i + 1, g, text.lower_byte(text.byte_at(key, 0)), many))
+    } else {
+      stage.Then.nothing
+    },
   }
 }
 
@@ -1425,8 +1532,32 @@ fn stage.first_box(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64)
   }
 }
 
-// Does what the key does by itself.
-proc stage.by_itself(
+// The way to what gets the keys: to the box with the focus, or to the first box while there is none.
+fn stage.at_keys(ghost S: Own, ghost M: Type, ref s: stage.Stage(S, M)) -> vec.Vec(i64) {
+  if vec.len(s.focus) == 0 {
+    let v = draw.flat(s.d);
+    let p = stage.first_box(v, 1);
+    vec.drop(v);
+    p
+  } else {
+    vec.clone(s.focus, fn(ref x) => x)
+  }
+}
+
+// Tells the picture about a key. `again`: 1 when it is held down.
+proc stage.tell_key(
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref key: Str, again: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> stage.Told(S, M) {
+  let at = stage.at_keys(s);
+  let t = stage.tell(s, at, draw.On.key, true, key, again, Str.clone(key), -1, update, show);
+  vec.drop(at);
+  t
+}
+
+// What a key does that the picture did nothing about.
+proc stage.after_key(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref key: Str,
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
@@ -1470,28 +1601,14 @@ proc stage.by_itself(
   s
 }
 
-// The way to what gets the keys: to the box with the focus, or to the first box while there is none.
-fn stage.at_keys(ghost S: Own, ghost M: Type, ref s: stage.Stage(S, M)) -> vec.Vec(i64) {
-  if vec.len(s.focus) == 0 {
-    let v = draw.flat(s.d);
-    let p = stage.first_box(v, 1);
-    vec.drop(v);
-    p
-  } else {
-    vec.clone(s.focus, fn(ref x) => x)
-  }
-}
-
 proc stage.press_key(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), key: Str,
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  let at = stage.at_keys(s);
-  match stage.tell(s, at, draw.On.key, true, key, 0, Str.clone(key), -1, update, show) {
+  match stage.tell_key(s, key, 0, update, show) {
     told(s, done) => {
-      vec.drop(at);
-      let s = if done { s } else { stage.by_itself(s, key, update, show) };
+      let s = if done { s } else { stage.after_key(s, key, update, show) };
       Str.drop(key);
       s
     },
@@ -1595,20 +1712,18 @@ fn stage.fire(ghost M: Type, v: vec.Vec(stage.Wait(M)), i: i64, good: Bool) -> s
   if 0 <= i && i < vec.len(v) {
     match vec.remove(v, i) {
       removed(v, w) => match w {
-        wait(kind, name, a, b, c, due, every, ok, failed) => {
+        wait(kind, name, asked, due, every, ok, failed) => {
           let m = option.Option.some(if good { ok } else { failed });
           if every == 0 && kind != 4 {
             Str.drop(name);
-            Str.drop(a);
-            Str.drop(b);
-            Str.drop(c);
+            Str.drop(asked);
             stage.Fired.fired(v, m, due)
           } else {
             stage.Fired.fired(
               vec.push(
                 v,
                 stage.Wait.wait(
-                  kind, name, a, b, c, if every == 0 { due } else { due + every }, every, ok, failed
+                  kind, name, asked, if every == 0 { due } else { due + every }, every, ok, failed
                 ),
               ),
               m, due
@@ -1622,27 +1737,36 @@ fn stage.fire(ghost M: Type, v: vec.Vec(stage.Wait(M)), i: i64, good: Bool) -> s
   }
 }
 
-proc stage.finish(
+// `number`, `x` and `y` come with the result.
+proc stage.finish_at(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, good: Bool, now: i64, answer: Str,
-  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  number: i64, x: i64, y: i64, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
   match s {
-    stage(state, d, was, waits, focus, backs, wanted, rest, trouble) => match stage.fire(
+    stage(state, d, was, waits, focus, backs, wanted, trouble, more) => match stage.fire(
       waits, i, good
     ) {
       fired(waits, m, at) => stage.send(
-        stage.Stage.stage(state, d, now, waits, focus, backs, wanted, rest, trouble), m,
-        stage.input(answer, 0, 0, 0, -1, now), update, show
+        stage.Stage.stage(state, d, now, waits, focus, backs, wanted, trouble, more), m,
+        stage.input(answer, number, x, y, -1, now), update, show
       ),
     },
   }
 }
 
+proc stage.finish(
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, good: Bool, now: i64, answer: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> stage.Stage(S, M) {
+  stage.finish_at(s, i, good, now, answer, 0, 0, 0, update, show)
+}
+
 fn stage.at_time(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), now: i64) -> stage.Stage(S, M) {
   match s {
-    stage(state, d, was, waits, focus, backs, wanted, rest, trouble) => stage.Stage.stage(
-      state, d, now, waits, focus, backs, wanted, rest, trouble
+    stage(state, d, was, waits, focus, backs, wanted, trouble, more) => stage.Stage.stage(
+      state, d, now, waits, focus, backs, wanted, trouble, more
     ),
   }
 }
@@ -1652,7 +1776,10 @@ proc stage.begin(
   ghost S: Own, ghost M: Type, r: ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
   stage.redraw(
-    stage.effects(r, draw.new(M), 1000, vec.new(), vec.new(), vec.new(), "", vec.new(), ""), show
+    stage.effects(
+      r, draw.new(M), 1000, vec.new(), vec.new(), vec.new(), "", "", stage.no_more(false)
+    ),
+    show
   )
 }
 
@@ -1753,12 +1880,12 @@ proc stage.act(
         }
       },
       window(width, height) => match s {
-        stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => {
+        stage(state, d, now, waits, focus, backs, wanted, trouble, more) => {
           let screen = draw.get(d, draw.SCREEN());
           stage.redraw(
             stage.Stage.stage(
               state, draw.ready(d, now, width, height, screen), now, waits, focus, backs, wanted,
-              rest, trouble
+              trouble, more
             ),
             show
           )
@@ -1828,7 +1955,7 @@ proc stage.act(
 // Prints what went wrong, if anything did, frees everything, and says whether all was well: the result of a test.
 proc stage.end(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), free: proc(s: S)) -> Bool {
   match s {
-    stage(state, d, now, waits, focus, backs, wanted, rest, trouble) => {
+    stage(state, d, now, waits, focus, backs, wanted, trouble, more) => {
       let good = Str.len(trouble) == 0;
       if !good {
         io.print_str(trouble);
@@ -1836,10 +1963,10 @@ proc stage.end(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), free: proc(s: 
       }
       Str.drop(trouble);
       Str.drop(wanted);
+      stage.free_more(more);
       vec.drop(focus);
       vec.free_all(backs, fn(b) => vec.drop(b));
       vec.free_all(waits, fn(w) => stage.free_wait(w));
-      vec.free_all(rest, fn(e) => ui.free_effect(e));
       draw.free(d);
       free(state);
       good

@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc cells vt tui }
+modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
@@ -88,6 +88,7 @@ fn agrees_with_node(name: &str) {
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("node").arg(peer.join(format!("{name}.mjs"))).arg(&program), Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name}:\n{}{}", out.stdout, out.stderr);
+    out.stdout.lines().filter(|l| l.starts_with("skipped")).for_each(|l| println!("{l}"));
 }
 
 macro_rules! peers {
@@ -99,7 +100,23 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif }
+
+/// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
+#[test]
+fn what_the_types_of_the_library_refuse() {
+    let mut n = 0;
+    for file in std::fs::read_dir(root().join("crates/cli/tests/std/rejected")).expect("read") {
+        let file = file.expect("read").path();
+        let text = std::fs::read_to_string(&file).expect("read");
+        let code = text.lines().next().and_then(|l| l.strip_prefix("// expect: ")).expect("an `// expect: CODE` line");
+        let r = vow(&["check", s(&file)]);
+        assert_eq!(r.status, Some(1), "{}", file.display());
+        assert!(r.stderr.contains(&format!("error[{code}]")) && r.stderr.contains("\n1 error(s)"), "{}: {}", file.display(), r.stderr);
+        n += 1;
+    }
+    assert!(n > 2, "{n} files");
+}
 
 /// Compares `std/NAME.vow` with Python and what it has in its own library: `ci/data_test.py` makes the inputs and knows the answers.
 fn agrees_with_python(name: &str) {
@@ -126,7 +143,7 @@ macro_rules! pythons {
 
 pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy rrule_like_python rrule grammar_like_python grammar jsonrpc_like_python jsonrpc }
 
-/// Every function of these modules that docs/LIBRARY.md and docs/DATA.md name is declared.
+/// Every function of these modules that docs/LIBRARY.md and docs/DATA.md name is declared, in the module or among its laws.
 #[test]
 fn the_library_text_names_what_is_there() {
     let read = |name: &str| std::fs::read_to_string(root().join(name)).expect("read");
@@ -137,7 +154,8 @@ fn the_library_text_names_what_is_there() {
         if item == "vow" || !WITH_TESTS.contains(&module) {
             continue;
         }
-        let source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
+        let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
+        source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
         let item = item.split('.').next().unwrap_or(item);
         let declared = ["fn", "proc", "type", "service"].iter().any(|k| {
             source.lines().any(|l| {
@@ -149,6 +167,58 @@ fn the_library_text_names_what_is_there() {
         seen += 1;
     }
     assert!(seen > 20, "{seen} names");
+}
+
+/// The laws of maps prove what is so and nothing else: the same text with one word changed is refused.
+#[test]
+fn the_laws_of_maps_prove_no_more_than_is_so() {
+    let dir = TempDir::new("map_laws");
+    let program = |claim: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/map.vow\";\nimport \"std/laws/map.vow\";\n\
+             fn claim(ghost m: map.Map(i64), ghost a: Str, ghost b: Str, ghost right: map.Right(i64, m)) -> {claim}\n  \
+             where room: map.len(m) < 3221225472, ne: !Str.eq(a, b) {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let same = "map.get_set(right, a, 7, 0)";
+    let other = "map.get_set_other(right, a, 7, b, 0)";
+    assert!(program("map.get(map.set(m, a, 7), a, 0) == 7", same));
+    assert!(!program("map.get(map.set(m, a, 7), a, 0) == 8", same));
+    assert!(!program("map.get(map.set(m, a, 7), b, 0) == 7", same));
+    assert!(program("map.get(map.set(m, a, 7), b, 0) == map.get(m, b, 0)", other));
+    assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", other));
+    assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", "map.get_set_other(right, a, 7, a, 0)"));
+    assert!(!program("map.len(map.set(m, a, 7)) == map.len(m) + 1", "map.len_put(map.set_put(right, a, 7))"));
+}
+
+/// `sort.stable_keeps` is about the stable sort and about elements that may both stand first.
+#[test]
+fn the_laws_of_sorting_prove_no_more_than_is_so() {
+    let dir = TempDir::new("sort_laws");
+    let program = |sort: &str, tie: &str, less: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/sort.vow\";\nimport \"std/laws/sort.vow\";\nimport \"std/vec.vow\";\n\
+             type P : Own {{ p(n: i64, id: i64) }}\nfn le(ref a: P, ref b: P) -> Bool {{ a.n <= b.n }}\n\
+             fn order() -> sort.Preorder(P, le) {{\n  \
+             sort.Preorder.preorder(P, le, fn(x, y, ghost no) => auto, fn(x, y, z, ghost xy, ghost yz) => auto)\n}}\n\
+             fn claim(ref v: vec.Vec(P), i: i64, j: i64) -> sort.place(vec.len(v), {sort}_sorted(v, le).swaps, i)\n  \
+             {less} sort.place(vec.len(v), {sort}_sorted(v, le).swaps, j)\n  \
+             where 0 <= i, i < j, j < vec.len({sort}(v, le)), room: vec.len(v) < 1000,\n    \
+             tie: vec.at({sort}(v, le), i).n {tie} vec.at({sort}(v, le), j).n {{\n  \
+             sort.stable_keeps(P, v, le, order(), i, j)\n}}\nproc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text.replace("sort.vec_sorted", "sort.sorted")).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    assert!(program("sort.stable", "==", "<"));
+    assert!(!program("sort.stable", "<=", "<"), "elements that are not equal may have changed places");
+    assert!(!program("sort.stable", "==", ">"));
+    assert!(!program("sort.vec", "==", "<"), "`sort.vec` is not stable");
 }
 
 /// `examples/times.vow` with arguments, on both targets: what it prints, the help text, and an error.
