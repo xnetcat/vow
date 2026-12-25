@@ -400,7 +400,7 @@ pub(crate) struct Body {
     /// The constants the code reads, of 8, 16 or 32 bytes: the first ones of each.
     pool: Vec<([u64; 4], usize)>,
     /// All instructions on the registers for floats have a VEX prefix, for a processor with AVX2.
-    /// `Some(true)`: some of these registers hold 32 bytes (`x86opt/lanes.rs`).
+    /// `Some(true)`: some of these registers may hold 32 bytes here (`x86opt/lanes.rs`), so copies are of all of them.
     vex: Option<bool>,
 }
 
@@ -1342,7 +1342,14 @@ impl Gen<'_> {
     fn clear_upper(&mut self) {
         if self.upper.used.get(self.at as usize) == Some(&true) {
             self.a.put(VZEROUPPER);
+            self.whole(false);
         }
+    }
+
+    /// Whether registers hold 32 bytes from here on. If not, a copy of 32 bytes would undo the clearing: a processor may
+    /// take the upper half as written although it is zero.
+    fn whole(&mut self, yes: bool) {
+        self.a.vex = self.a.vex.map(|_| yes);
     }
 
     fn inst(&mut self, i: &Inst, number: u32) {
@@ -1885,6 +1892,8 @@ impl Gen<'_> {
             .filter(|(p, _)| self.alloc.loc[**p as usize] != Loc::None)
             .map(|(p, at)| (self.home(Op::V(*p)), self.incoming(at, 0)))
             .collect();
+        // No parameter has 32 bytes.
+        self.whole(false);
         self.moves(moves, self.alloc.free_at(0));
         for (k, &b) in order.iter().enumerate() {
             if let Some(last) = aligned[b as usize] {
@@ -1907,6 +1916,8 @@ impl Gen<'_> {
                 self.flags = None;
             }
             self.at = b;
+            let used = self.upper.used.get(b as usize) == Some(&true);
+            self.whole(used);
             if self.upper.clears.get(b as usize) == Some(&true) {
                 self.a.put(VZEROUPPER);
             }
@@ -1924,6 +1935,7 @@ impl Gen<'_> {
                     self.saves += 1;
                 }
                 self.inst(inst, number);
+                self.whole(used);
                 for s in first..self.saves {
                     let Save { reg, kind, at, .. } = self.alloc.saves[s];
                     self.load(reg, self.place(at, kind), false);
@@ -1964,6 +1976,7 @@ impl Gen<'_> {
                 self.a.bind(ends[b as usize]);
             }
         }
+        self.whole(false);
         self.emit_far();
     }
 
