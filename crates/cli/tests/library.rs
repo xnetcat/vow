@@ -962,6 +962,7 @@ fn who_watches_a_terminal_gives_back_the_memory_of_the_library() {
     let holds = "import \"std/term.vow\";
 import \"std/fs.vow\";
 export proc t.hold(ref path: Str) -> Bool {
+  Bytes.drop(Bytes.new(32000000, 1));
   match fs.open_with(path, 2, 0) {
     ok(h) => { let r = term.hold(h, term.RAW, \"\", h); io.close(h); match r { ok => true, error(code) => false } },
     error(code) => false,
@@ -1005,8 +1006,12 @@ export proc t.hold(ref path: Str) -> Bool {
         files.sort();
         drop(host.stdin.take());
         assert!(host.wait().expect("wait").success());
-        // All of the library's, which is the only one of this size, and nothing else.
-        assert!(matches!(given[..], [(from, to)] if to - from > 1 << 32), "{options:?}: {given:x?} of {all:x?}");
+        // What the library has used of its memory, 32 MB here. All that it may use is the only part of the host's that is so large.
+        let (first, last) = *all.iter().find(|(from, to)| to - from > 1 << 32).expect("the memory of the library");
+        assert!(
+            matches!(given[..], [(from, to)] if to - from >= 32_000_000 && first <= from && to <= last),
+            "{options:?}: {given:x?} of {all:x?}"
+        );
         assert_eq!(more, [], "{options:?}");
         // And the terminal, the pipe and where the last words go are all the files that it keeps.
         assert_eq!(files, ["0", "1", "2"], "{options:?}");

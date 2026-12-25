@@ -1264,8 +1264,8 @@ fn new_fields_in_full() {
             "fn t(v: V, n: i64) -> V { match v { v(p, q, s) => V.v(P.p(n, p.y), q, s) } }",
         ),
         (
-            "fn t(v: V) -> V { v with { q = v.q with { a = v.q.a with { x = v.q.a.y } }, p = v.p with { y = v.q.n } } }",
-            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, q.n), Q.q({ let old1 = q.a; P.p(old1.y, old1.y) }, q.n), s) } }",
+            "fn t(v: V) -> V { v with { q = v.q with { n = 1 }, p = v.p with { y = v.q.n } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, q.n), Q.q(q.a, 1), s) } }",
         ),
     ] {
         in_full_is(short, long);

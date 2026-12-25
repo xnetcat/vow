@@ -203,13 +203,19 @@ fn a_job_of_two_programs_is_stopped() {
         let held = program("crates/cli/tests/outside/held.vow").build(target);
         // What is typed is on the screen, too, but not with these words.
         let job = format!("=yes | {} end", held.to_str().expect("a path"));
+        // Two keys after each start: with the second one, the program has read what the terminal answers to its questions, which
+        // the shell would get otherwise.
         let steps = [
-            "=PS1='ready''> '",
+            "=PS1='ready''>'",
             "Enter",
-            "+ready> ",
+            "+ready>",
             &job,
             "Enter",
             "+size 200x20",
+            "a",
+            "+key(\"a\"",
+            "b",
+            "+key(\"b\"",
             "Ctrl+z",
             "+Stopped",
             "=echo 'the shell 'answers",
@@ -218,8 +224,12 @@ fn a_job_of_two_programs_is_stopped() {
             "=fg",
             "Enter",
             "+back 200x20",
+            "c",
+            "+key(\"c\"",
+            "d",
+            "+key(\"d\"",
             "q",
-            "+ready> fg",
+            "+ready>fg",
             "=echo 'after 'it",
             "Enter",
             "+after it",

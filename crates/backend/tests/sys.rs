@@ -1286,7 +1286,7 @@ fn a_process_has_no_number_beyond_32_bits() {
     let lines =
         |out: Vec<u8>| -> Vec<i64> { String::from_utf8(out).expect("text").lines().map(|l| l.parse().expect("a number")).collect() };
     let there = lines(interp(&p, |_| {}).0);
-    assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-38, -38][..]));
+    assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-3, -10][..]));
     for mode in NATIVE_MODES {
         let here = lines(output(&mut with_own_handles(&install(&p, mode).0)).stdout);
         assert_eq!((&here[..refused], &here[refused..]), (&vec![-22; refused][..], &[-3, -10][..]), "{mode:?}");

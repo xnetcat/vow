@@ -25,9 +25,18 @@ fn with_imports(path: &str, seen: &mut HashSet<String>, all: &mut Vec<(String, b
     all.push((text, true));
 }
 
-/// Another type than `ty` for a parameter: one that has nothing to do with it, and the same with another size.
-fn others(ty: &TermRef) -> Vec<TermRef> {
-    let number = matches!(&**ty, Term::Global { name, .. } if &**name == "i64");
+/// Other types than `ty`: one that has nothing to do with it but is copied or owned like it, and the same with another size.
+fn others(ty: &TermRef, proof: bool) -> Vec<TermRef> {
+    let is = |n: &str| matches!(&**ty, Term::Global { name, .. } if &**name == n);
+    let other = if proof {
+        "i64"
+    } else if is("i64") || is("Unit") {
+        "Bool"
+    } else if is("Str") {
+        "io.Handle"
+    } else {
+        "Str"
+    };
     let mut sized = false;
     let smaller = rewrite(ty, &mut |t| match &**t {
         Term::Int { value, .. } => {
@@ -36,7 +45,7 @@ fn others(ty: &TermRef) -> Vec<TermRef> {
         }
         _ => None,
     });
-    let mut all = vec![gl(if number { "Bool" } else { "i64" })];
+    let mut all = vec![gl(other)];
     // `0 <= len` has numbers, too, and `-1 <= len` says less.
     all.extend(sized.then_some(smaller));
     all
@@ -118,11 +127,11 @@ fn a_wrong_type_is_refused_for_each() {
             let good = env.clone().check_decl(&good).unwrap_or_else(|e| panic!("{}: {e:?}", b.name));
             rc.clone().add(&good).unwrap_or_else(|e| panic!("{}: {e:?}", b.name));
             for (i, p) in b.params.iter().enumerate() {
-                for ty in others(&p.ty) {
+                for ty in others(&p.ty, p.mult == vow_core::Mult::Ghost) {
                     refused(&call(b, &b.ret, Some((i, ty.clone()))), format!("{}, argument {i}: {ty:?}", b.name));
                 }
             }
-            for ty in others(&b.ret) {
+            for ty in others(&b.ret, false) {
                 refused(&call(b, &ty, None), format!("{}, result: {ty:?}", b.name));
             }
         }
