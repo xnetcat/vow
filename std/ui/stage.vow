@@ -26,7 +26,7 @@ import "std/ui/draw.vow";
 // An effect that was started and has given no result yet. `due`: when a timer ends, or -1 for what `stage.answer` answers.
 type stage.Wait(M: Type) : Own { wait(kind: i64, name: Str, asked: Str, due: i64, every: i64, ok: M, failed: M) }
 
-// `focus`: the way to the box that has the focus; without one, the keys go to the outermost box. `wanted`: the id of the box that gets it next. `trouble`: what went wrong first, or "".
+// `focus`: the way to the box that has the focus; without one, the keys go to the first box. `wanted`: the id of the box that gets it next. `trouble`: what went wrong first, or "".
 type stage.Stage(S: Own, M: Type) : Own {
   stage(state: S, d: draw.Draw(M), now: i64, waits: vec.Vec(stage.Wait(M)), focus: vec.Vec(i64), wanted: Str, trouble: Str),
 }
@@ -393,11 +393,16 @@ fn stage.last_with(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node)
   if i < vec.len(v) { stage.last_with(d, v, kind, which, i + 1, if stage.has_fact(d, v[i], kind, which) { i } else { best }) } else { best }
 }
 
-fn stage.has_any(ghost M: Type, ref d: draw.Draw(M), kind: i64, which: i64) -> Bool {
+fn stage.count_from(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), kind: i64, i: i64, n: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { stage.count_from(d, v, kind, i + 1, if stage.has_fact(d, v[i], kind, 0) { n + 1 } else { n }) } else { n }
+}
+
+// How many boxes of the picture have the fact `kind`.
+fn stage.count(ghost M: Type, ref d: draw.Draw(M), kind: i64) -> i64 {
   let v = draw.flat(d);
-  let i = stage.last_with(d, v, kind, which, 0, -1);
+  let n = stage.count_from(d, v, kind, 0, 0);
   vec.drop(v);
-  0 <= i
+  n
 }
 
 // ----- The focus -----
@@ -515,12 +520,12 @@ fn stage.near(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), i: 
 
 // ----- What happens -----
 
-// Puts the focus where an effect wanted it, or into the box that takes it when it appears: `had` says that there was such a box before.
-proc stage.settle(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), had: Bool) -> stage.Stage(S, M) {
+// Puts the focus where an effect wanted it, or into the box that takes it when it appears: `had` says how many such boxes there were before.
+proc stage.settle(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), had: i64) -> stage.Stage(S, M) {
   match s {
     stage(state, d, now, waits, focus, wanted, trouble) => {
       let v = draw.flat(d);
-      let i = if 0 < Str.len(wanted) { stage.with_fact(d, v, -1, 3, wanted, 0) } else if had { -1 } else { stage.last_with(d, v, 21, 0, 0, -1) };
+      let i = if 0 < Str.len(wanted) { stage.with_fact(d, v, -1, 3, wanted, 0) } else if stage.count(d, 21) <= had { -1 } else { stage.last_with(d, v, 21, 0, 0, -1) };
       // In a box that cannot have the focus it goes to where Tab would stop first.
       let i = if i < 0 || vec.len(v) <= i || stage.focusable(d, v, i) { i } else { let k = stage.next_stop(d, v, i + 1, 1, i, -1, v[i].next - i); if k < 0 { i } else { k } };
       let focus = if i < 0 { focus } else { vec.drop(focus); draw.path(v, i) };
@@ -536,7 +541,7 @@ proc stage.send(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), m: option.Option(M), input: draw.Input,
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  let had = stage.has_any(s.d, 21, 0);
+  let had = stage.count(s.d, 21);
   let s = match m {
     none => s,
     some(m) => match s {
@@ -625,11 +630,16 @@ fn stage.default(ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), 
   }
 }
 
+// The first box of the picture, which gets the keys as long as nothing has the focus.
+fn stage.first_box(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64) where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i].kind == 2 { draw.path(v, i) } else { stage.first_box(v, i + 1) } } else { vec.new() }
+}
+
 proc stage.press_key(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), key: Str, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> stage.Stage(S, M) {
-  let at = vec.clone(s.focus, fn(ref x) => x);
+  let at = if vec.len(s.focus) == 0 { let v = draw.flat(s.d); let p = stage.first_box(v, 1); vec.drop(v); p } else { vec.clone(s.focus, fn(ref x) => x) };
   match stage.tell(s, at, draw.On.key, true, key, 0, Str.clone(key), -1, update, show) {
     told(s, done) => {
       vec.drop(at);
@@ -758,7 +768,7 @@ fn stage.at_time(ghost S: Own, ghost M: Type, s: stage.Stage(S, M), now: i64) ->
 
 // Shows the state that `r` gives for the first time, in a window of 1024 by 768 pixels at the time 1000.
 proc stage.begin(ghost S: Own, ghost M: Type, r: ui.Step(S, M), show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)) -> stage.Stage(S, M) {
-  stage.settle(stage.redraw(stage.effects(r, draw.new(M), 1000, vec.new(), vec.new(), "", ""), show), false)
+  stage.settle(stage.redraw(stage.effects(r, draw.new(M), 1000, vec.new(), vec.new(), "", ""), show), 0)
 }
 
 fn stage.free_act(a: stage.Act) -> Unit {
@@ -780,7 +790,10 @@ proc stage.act(
     let s = match a {
       press(role, name) => stage.use(s, role, name, update, show, proc(s, ref p) => {
         let s = stage.move(s, vec.clone(p, fn(ref x) => x), update, show);
-        stage.told(stage.tell(s, p, draw.On.press, true, none, 0, "", -1, update, show))
+        match stage.tell(s, p, draw.On.press, true, none, 0, "", -1, update, show) {
+          // Links and fields do something by themselves.
+          told(s, done) => if done || draw.role_number(role) == 4 || draw.role_number(role) == 9 { s } else { stage.trouble(s, "Nothing happened when this was pressed: a box inside of it or around it has the handler.") }
+        }
       }),
       focus(role, name) => stage.use(s, role, name, update, show, proc(s, ref p) => stage.move(s, vec.clone(p, fn(ref x) => x), update, show)),
       event(role, name, e, number, given) => {

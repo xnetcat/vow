@@ -165,9 +165,7 @@ function kitOf(root, host) {
   // ----- Layers -----
 
   function show(e, layer) {
-    const back = [];
-    for (let n = document.activeElement; n && n !== root && n !== document.body; n = parentOf.call(n)) back.push(n);
-    layers.push({ e, back, ...layer });
+    layers.push({ e, back: around(document.activeElement), ...layer });
     if (layer.dialog) { if (getAttribute.call(e, "aria-modal") === "true") e.showModal(); else e.show(); } else { e.popover = "manual"; e.showPopover(); }
   }
 
@@ -202,8 +200,15 @@ function kitOf(root, host) {
     }
   }
 
-  /** After the page was changed: layers are shown or are gone, boxes are scrolled, and the focus goes where it has to. */
-  function settle() {
+  /** An element and those around it, up to the page. */
+  function around(e) {
+    const all = [];
+    for (let n = e; n && n !== root && n !== document.body; n = parentOf.call(n)) all.push(n);
+    return all;
+  }
+
+  /** After the page was changed: layers are shown or are gone, boxes are scrolled, and the focus goes where it has to. `was`: where it was, from the inside out. */
+  function settle(was) {
     const mine = hooks;
     hooks = [];
     let last = null;
@@ -211,11 +216,11 @@ function kitOf(root, host) {
     layers = layers.filter((l) => isConnected.call(l.e));
     const lost = () => document.activeElement === document.body || !document.activeElement;
     // Back to where the focus was, or near it when that is gone or cannot have it any more.
-    if (last && lost()) for (const n of last.back) {
+    if (last || was.length) for (const n of [...(last?.back ?? []), ...was]) {
+      if (!lost()) break;
       if (!isConnected.call(n)) continue;
       n.focus({ preventScroll: true });
       if (lost()) [...n.querySelectorAll(FOCUS)].find((k) => k.tabIndex >= 0)?.focus({ preventScroll: true });
-      if (!lost()) break;
     }
     for (const [kind, e, y, z] of mine) {
       if (!isConnected.call(e)) continue;
@@ -380,7 +385,8 @@ function kitOf(root, host) {
     if (e.isComposing) return;
     const inside = root.contains(e.target);
     if (!inside && e.target !== document.body) return;
-    const target = inside ? e.target : firstOf.call(root), key = host.keyName(e);
+    // Without a focus the first box of the page gets the keys.
+    const target = inside && e.target !== root ? e.target : (firstOf.call(root)?.firstElementChild ?? firstOf.call(root)), key = host.keyName(e);
     if (!target) return;
     if (held?.moving && key === "Escape") { release(e, -1); e.preventDefault(); return; }
     if (tell(2, target, { key, text: key, number: e.repeat ? 1 : 0 })) { e.preventDefault(); return; }
@@ -495,7 +501,7 @@ function kitOf(root, host) {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== theme && s !== looks);
   }
 
-  return { theme, looks, heard, make, place, also, hook, settle, screen, stop };
+  return { theme, looks, heard, make, place, also, hook, around, settle, screen, stop };
 }
 
 // ----- A page -----
@@ -792,9 +798,10 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const active = document.activeElement;
     const inside = active && active !== document.body && root.contains(active);
     const from = inside ? active.selectionStart : null, to = inside ? active.selectionEnd : null;
+    const near = kit && inside ? kit.around(active) : [];
     applying = true;
     adopting = anew || foreign;
-    try { step(kit ? kit.screen(adopting) : new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); if (kit) kit.settle(); } finally {
+    try { step(kit ? kit.screen(adopting) : new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); if (kit) kit.settle(near); } finally {
       applying = adopting = foreign = false;
       observer.observe(root, { childList: true, characterData: true, subtree: true });
     }

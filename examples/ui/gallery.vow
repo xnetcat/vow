@@ -397,3 +397,56 @@ export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Ms
 export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
 
 proc main() {}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) { stage.act(s, a, update, show) }
+
+proc begun() -> stage.Stage(Model, Msg) { let none = ""; let s = stage.begin(start(none, none), show); Str.drop(none); s }
+
+proc test.a_berth_is_booked_when_every_field_is_right() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.button, "Book the berth"));
+  let s = act(s, stage.reads("Who is on board?"));
+  let s = act(s, stage.write("Skipper", "Ane Holm"));
+  let s = act(s, stage.write("E-mail", "ane"));
+  let s = act(s, stage.press(draw.Role.button, "Book the berth"));
+  let s = act(s, stage.reads("This is no e-mail address yet."));
+  let s = act(s, stage.write("E-mail", "ane@havn.dk"));
+  let s = act(s, stage.press(draw.Role.button, "Book the berth"));
+  // The focus is on the day, which is chosen with the keys: today, and two days on.
+  let s = act(s, stage.reads("Which day?"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.key("ArrowRight"));
+  let s = act(s, stage.key("ArrowRight"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.press(draw.Role.button, "Book the berth"));
+  let s = act(s, stage.reads("Ane Holm has a berth of 9 m from 19 June 2026. The papers go to ane@havn.dk."));
+  // The message goes by itself.
+  let s = act(s, stage.wait(7000));
+  stage.end(act(s, stage.misses(draw.Role.button, "Close")), fn(s) => free_model(s))
+}
+
+proc test.a_boat_leaves_after_a_question() -> Bool {
+  let s = act(begun(), stage.press(draw.Role.button, "Berth"));
+  let s = act(s, stage.focus(draw.Role.table, "Boats in the harbour"));
+  let s = act(s, stage.key("ArrowDown"));
+  let s = act(s, stage.reads("Aurora lies at berth 1."));
+  let s = act(s, stage.press(draw.Role.button, "Boat has left"));
+  // The focus is on the way out.
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.misses(draw.Role.dialog, "Has the boat left?"));
+  let s = act(s, stage.press(draw.Role.button, "Boat has left"));
+  let s = act(s, stage.press(draw.Role.button, "It has left"));
+  let s = act(s, stage.reads("Aurora has left the harbour."));
+  stage.end(act(s, stage.misses(draw.Role.row, "Aurora Aabenraa 5 m 1 paid")), fn(s) => free_model(s))
+}
+
+proc test.the_palette_does_what_is_chosen() -> Bool {
+  let s = act(begun(), stage.key("Ctrl+k"));
+  let s = act(s, stage.write("What do you want to do?", "piers"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.sees(draw.Role.branch, "North pier"));
+  let s = act(s, stage.focus(draw.Role.branch, "North pier"));
+  let s = act(s, stage.key("ArrowLeft"));
+  stage.end(act(s, stage.misses(draw.Role.branch, "Berths 1 to 12")), fn(s) => free_model(s))
+}

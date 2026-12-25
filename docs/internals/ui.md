@@ -29,7 +29,7 @@ The application gets the message with a `draw.Input` and starts effects, which a
 ## The tree in memory
 
 A picture is made of **scopes**: strings of frames, each scope with its messages (`msgs`), its parts (`kids`) and the numbers it keeps (`locals`).
-A scope is what is drawn at once: the whole picture, or one part of `draw.part` or `draw.each`. It has exactly one outermost box, at byte 0. All
+A scope is what is drawn at once: the whole picture, or one part of `draw.part` or `draw.each`. It has exactly one outermost box, at byte 0; that of the whole picture is always a plain one around what the application drew. All
 numbers are little-endian. A frame begins with a word of 8 bytes: its size in bytes with that word (32 bits), 24 bits, and its kind (8 bits).
 
 | Kind | Word | Then |
@@ -107,7 +107,7 @@ the scope's `msgs` (with 1), the id of the slot and a value or divisor (with 2 o
 
 ## Events
 
-`draw.deliver(d, path, e, bubbles, key, number)`: `path` has the number of the child at each level, from the outermost box on. Texts and parts count as children. All events but `enter`, `leave`, `scroll`, `size`, `submit`
+`draw.deliver(d, path, e, bubbles, key, number)`: `path` has the number of the child at each level, from the outermost box on. Texts and parts count as children. While nothing has the focus, keys go to the first box in the outermost one. All events but `enter`, `leave`, `scroll`, `size`, `submit`
 and `dismiss` bubble: they go to the nearest box around the place that does something about them. In a box that is `off` nothing happens.
 
 | Number | Event | When | `number`, `text` |

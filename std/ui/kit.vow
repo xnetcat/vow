@@ -656,7 +656,8 @@ fn kit.dialog(ghost M: Type, d: draw.Draw(M), id: Str, title: Str, out: M, insid
       let t = draw.name(draw.on(draw.open(d, draw.Role.button, look.rigid(look.pad(kit.button_look(kit.Kind.quiet, false), 5))), draw.On.press, out), "Close");
       draw.within(t, fn(d) => kit.icon(d, kit.Icon.cross))
     });
-    inside(d)
+    // The focus begins with what the dialog is about, and on the cross only when nothing there takes it.
+    draw.within(draw.focused(draw.open(d, draw.Role.none, look.col(16))), inside)
   });
   Str.drop(id);
   Str.drop(title);

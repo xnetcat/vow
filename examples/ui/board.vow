@@ -141,9 +141,9 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       text => { Str.drop(text); ui.done(Model.model(cards, held, adding, Str.clone(input.text), said, next)) },
       put => if valid.is_filled(text) {
         let cards = vec.push(cards, Card.card(next, look.within(adding, 0, places() - 1), "New", text, 1));
-        moved(cards, next, -1, "", said, next + 1)
+        ui.focus(moved(cards, next, -1, "", said, next + 1), $"card-{next}")
       } else { ui.done(Model.model(cards, held, adding, text, said, next)) },
-      close => { Str.drop(text); ui.done(Model.model(cards, held, -1, "", said, next)) },
+      close => { Str.drop(text); ui.focus(ui.done(Model, Msg, Model.model(cards, held, -1, "", said, next)), $"add-{adding}") },
     },
   }
 }
@@ -205,7 +205,8 @@ fn column(d: draw.Draw(Msg), ref s: Model, place: i64) -> draw.Draw(Msg) {
       })
     } else {
       let where_to = place_name(place);
-      let t = draw.name(draw.on(kit.button_tag(d, kit.Kind.quiet), draw.On.press, Msg.add(place)), $"Add a card to {where_to}");
+      let t = draw.id(draw.on(kit.button_tag(d, kit.Kind.quiet), draw.On.press, Msg.add(place)), $"add-{place}");
+      let t = draw.name(t, $"Add a card to {where_to}");
       Str.drop(where_to);
       draw.within(t, fn(d) => draw.text(kit.icon(d, kit.Icon.plus), "Add a card"))
     }
@@ -253,5 +254,8 @@ proc test.a_card_is_added() -> Bool {
   let s = act(s, stage.write("What has to be done?", "Oil the rudder"));
   let s = act(s, stage.key("Enter"));
   let s = act(s, stage.sees(draw.Role.item, "New 1 day Oil the rudder"));
-  stage.end(act(s, stage.misses(draw.Role.button, "Add the card")), fn(s) => free_model(s))
+  let s = act(s, stage.misses(draw.Role.button, "Add the card"));
+  // The focus is on the new card.
+  let s = act(s, stage.key("Shift+ArrowRight"));
+  stage.end(act(s, stage.reads("New is in the list Paint.")), fn(s) => free_model(s))
 }
