@@ -164,22 +164,16 @@ type Declared = HashMap<String, Known>;
 /// The declarations of all files of `programs`, but those that `derive` may write or not.
 fn known(programs: &[Candidate]) -> Declared {
     let mut out = Declared::new();
-    let mut done: HashSet<&Path> = HashSet::new();
+    let mut done: HashSet<(&Path, Option<(&str, &str)>)> = HashSet::new();
     let mut results: Vec<(&str, Option<String>)> = Vec::new();
     for p in programs {
-        for f in p.view.files.iter().filter(|f| done.insert(&f.canon)) {
+        for f in p.view.files.iter().filter(|f| done.insert((&f.canon, f.made.as_ref().map(|m| (&*m.data, &*m.word))))) {
             let package = p.loaded.package(f.file);
             for s in f.names.sites.iter().filter(|s| s.kind != SiteKind::Derived { certain: false }) {
                 let exported = is_exported(&f.names, s);
-                let new = || Known {
-                    kind: s.kind,
-                    proves: false,
-                    fixed: false,
-                    library: false,
-                    exported: false,
-                    package: None,
-                    files: Vec::new(),
-                };
+                // Nobody writes there what a `derive` made.
+                let kind = if f.made.is_some() { SiteKind::Derived { certain: true } } else { s.kind };
+                let new = || Known { kind, proves: false, fixed: false, library: false, exported: false, package: None, files: Vec::new() };
                 let k = out.entry(s.name.clone()).or_insert_with(new);
                 k.fixed |= f.fixed;
                 k.library |= f.library;
@@ -309,6 +303,9 @@ impl Session {
         if let Some(s) = found.targets.iter().filter_map(|t| view.site(*t)).find(|s| matches!(s.kind, SiteKind::Derived { .. })) {
             return because(format!("`derive` writes `{}`: its name comes from the type", s.name));
         }
+        if let Some(m) = found.targets.iter().find_map(|t| view.made(*t)) {
+            return because(format!("`derive ({})` of `{}` writes `{name}`: its name comes from there", m.word, m.data));
+        }
         let target = match found.targets.as_slice() {
             [t] => *t,
             [] => return because(format!("it is not known what `{name}` means here")),
@@ -346,7 +343,7 @@ impl Session {
         if file.names.text[place.clone()] == *new {
             return Ok(Vec::new());
         }
-        let Some(own) = self.candidate(path) else { return because("the file is not open") };
+        let Some(own) = self.candidate(path, stop)? else { return because("the file is not open") };
         match view.binder(target) {
             Some(b) if !b.role.is_field() && !is_named_in_calls(&view, target) => {
                 let root = view.root();
@@ -405,7 +402,11 @@ impl Session {
         let mut own = Some(own);
         // What goes along can be declared in a file that other programs have.
         let (programs, compared, known) = loop {
-            let own = match own.take().or_else(|| self.candidate(&own_root)) {
+            let own = match own.take() {
+                Some(own) => Some(own),
+                None => self.candidate(&own_root, stop)?,
+            };
+            let own = match own {
                 Some(own) => own,
                 None => return because("the file is not open"),
             };
@@ -534,7 +535,7 @@ impl Session {
                 let sites = program.files.iter().enumerate().filter_map(|(f, v)| Some(Target::Site(f, v.names.declared_index(old)?)));
                 targets.extend(sites.map(|t| (t, written)));
             }
-            let files = if i == 0 { 0..program.files.len() } else { program.root..program.root + 1 };
+            let files = if i == 0 { program.written() } else { program.root..program.root + 1 };
             for f in files.filter(|f| !program.files[*f].fixed) {
                 let file = &program.files[f];
                 if !done.insert(file.canon.clone()) {
@@ -804,6 +805,15 @@ fn same_file(
     }
     let same = before.decls.len() == after.decls.len() && before.diags.len() == after.diags.len();
     let changed = before.decls.iter().zip(&after.decls).find(|(a, b)| !renaming.same(a, b, derived_by(before, a).is_some()));
+    // Its names can come from those of constructors and fields.
+    let made = changed.and_then(|(a, b)| {
+        let word = derived_by(before, a).filter(|w| w.by.is_some())?;
+        let other = a.names().zip(b.names()).find(|(a, b)| renaming.globals.get(&***a).map_or(&***a, String::as_str) != &***b)?;
+        Some(format!("`derive ({})` of `{}` would write `{}` instead of `{}`", word.word, word.data, other.1, other.0))
+    });
+    if let Some(why) = made {
+        return because(format!("with the name `{new}` {why}"));
+    }
     match changed {
         Some((d, _)) => because(format!("`{new}` means something else in `{}` in `{file}`, and the change would mix them up", d.name())),
         None if !same => because(format!("with the name `{new}` what `{file}` declares would not be the same")),
