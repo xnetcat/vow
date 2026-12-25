@@ -18,6 +18,17 @@ export async function load(say) {
   } finally { clearTimeout(slow); }
 }
 
+let line = Promise.resolve();
+/**
+ * Checks `text` when the checks before it are done: the compiler answers only the newest of several, and the programs of a page share it.
+ * Undefined when `same()` is false by then, because the text is another one.
+ */
+export function inTurn(vow, text, same) {
+  const mine = line.then(async () => (same() ? await vow.check(text, { proved: true }) : undefined));
+  line = mine.catch(() => {});
+  return mine;
+}
+
 const goal = (d) => {
   const [, what, is] = /^Eq\(Bool, (.*), (true|false)\)$/.exec(d.goal) ?? [0, d.goal, "true"];
   return is === "true" ? what : / == /.test(what) && !/&&|\|\|/.test(what) ? what.replace(" == ", " != ") : `!(${what})`;
@@ -100,8 +111,8 @@ export async function shareMemory(again) {
   if (crossOriginIsolated || !navigator.serviceWorker || sessionStorage.shared) return false;
   try {
     const root = new URL("../", import.meta.url), r = await navigator.serviceWorker.register(new URL("shared-memory.js", root), { scope: root });
-    const it = r.installing ?? r.waiting;
-    if (it) await new Promise((done) => { it.onstatechange = () => { if (["activated", "redundant"].includes(it.state)) done(); }; });
+    // Another tab may have it already, or be installing it.
+    if (!r.active) await Promise.race([navigator.serviceWorker.ready, new Promise((_, fail) => setTimeout(() => fail(new Error("the service worker does not start")), 10000))]);
   } catch (e) { console.warn(e); return false; }
   sessionStorage.shared = "yes";
   sessionStorage.again = again;

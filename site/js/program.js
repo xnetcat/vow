@@ -1,5 +1,5 @@
 // A program in the documentation: changed, checked and run where it stands. SPDX-License-Identifier: 0BSD
-import { load, note, paint, tell } from "./checker.js";
+import { inTurn, load, note, paint, tell } from "./checker.js";
 import { Editor, colours } from "./editor.js";
 import { plain } from "./text.js";
 
@@ -39,7 +39,7 @@ export function wake(p) {
   async function check() {
     const mine = ++latest, text = edit().text, vow = await load(say);
     if (!vow || mine !== latest) return;
-    const [r, painted] = await Promise.all([vow.check(text, { proved: true }), paint(vow, text)]);
+    const [r, painted] = await Promise.all([inTurn(vow, text, () => mine === latest), paint(vow, text)]);
     if (mine !== latest || !r) return;
     editor.tokens(text, painted);
     tell(editor, r);

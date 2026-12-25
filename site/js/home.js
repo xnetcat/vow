@@ -111,5 +111,10 @@ const watch = (margin) => {
 // What compiles much waits until it is close, so that the others do not have to wait for it.
 const soon = watch(700), late = watch(150);
 // After the first view is there, so that nothing competes with it.
-const begin = () => { for (const s of document.querySelectorAll("main section")) if (s.id !== "trust") (["page", "size", "derive"].includes(s.id) ? late : soon).observe(s); };
+const begin = () => {
+  // The page may have been loaded again for a demonstration with threads, and not every browser goes back to where it was.
+  const { again } = sessionStorage;
+  if (/^(race|threads)$/.test(again)) $(`#${again}`).scrollIntoView({ block: "center" });
+  for (const s of document.querySelectorAll("main section")) if (s.id !== "trust") (["page", "size", "derive"].includes(s.id) ? late : soon).observe(s);
+};
 if (document.readyState === "complete") begin(); else addEventListener("load", begin);

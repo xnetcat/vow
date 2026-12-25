@@ -67,6 +67,7 @@ article li > pre { margin: 10px 0 12px; }
 .program .editor pre { overflow: visible; }
 .acts { position: absolute; left: 0; right: 0; bottom: 0; height: 52px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 22px; background: var(--code-2); font-size: 16px; }
 .acts p { flex: 1; min-width: 0; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+article .acts p code { background: none; padding: 0; }
 .acts a:not(.at), .acts button { font: 600 15px/1 var(--sans); padding: 9px 12px; border-radius: 6px; color: #fff; text-decoration: none; white-space: nowrap; }
 .acts a:hover, .acts button:hover { background: #ffffff1c; }
 .acts .go { background: var(--yellow); color: #14183d; }

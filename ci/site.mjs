@@ -131,7 +131,7 @@ async function programs(tab, place) {
       // The colour of each letter that is no gap.
       const colours = () => {
         const walk = document.createTreeWalker(p.querySelector("pre"), NodeFilter.SHOW_TEXT), out = [];
-        while (walk.nextNode()) for (const c of walk.currentNode.data) if (c.trim()) out.push([c, /\bt-(.)/.exec(walk.currentNode.parentElement.className)?.[1] ?? ""]);
+        while (walk.nextNode()) if (!walk.currentNode.parentElement.closest(".note")) for (const c of walk.currentNode.data) if (c.trim() && c !== "\u200b") out.push([c, /\bt-(.)/.exec(walk.currentNode.parentElement.className)?.[1] ?? ""]);
         return out;
       };
       const old = colours();
@@ -141,13 +141,14 @@ async function programs(tab, place) {
       while (go.disabled && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
       const now = colours(), other = [];
       now.forEach(([c, kind], k) => { if (kind !== old[k]?.[1]) { if (other.at(-1)?.k === k - 1) { other.at(-1).word += c; other.at(-1).k = k; } else other.push({ k, word: `${old[k]?.[1] || "-"}${kind || "-"} ${c}` }); } });
-      return { letters: now.filter(([, kind]) => kind).length, other: other.map((o) => o.word), use, broken: state === "broken", kept: p.dataset.state === "kept", text, before, after: said(), says: p.querySelector(".acts p").textContent };
+      return { letters: now.filter(([, kind]) => kind).length, other: other.map((o) => o.word), use, broken: state === "broken", kept: p.dataset.state === "kept", text, before, after: said(), notes: [...p.querySelectorAll(".editor .note [data-code]")].map((a) => a.dataset.code), says: p.querySelector(".acts p").textContent };
     }, i);
     const what = `/${place}: the program "${r.text.split("\n").find((l) => l && !/^import/.test(l))?.slice(0, 50)}"`;
     letters.all += r.letters;
     for (const word of r.other) { letters.other += word.length - 3; letters.where.push(`/${place}: ${word}`); }
-    // The page names the file `main.vow`, the message in the text `prog.vow`.
-    if (r.broken) { if (r.kept || r.after.replaceAll("main.vow", "prog.vow") !== r.before) wrong.add(`${what} is told: ${r.after.slice(0, 200)}`); }
+    // The messages that stood below the program now stand at their lines.
+    const codes = [...r.before.matchAll(/^prog\.vow:.*?\b(E\d{4})\]/gm)].map((m) => m[1]).join();
+    if (r.broken) { if (r.kept || !codes || r.notes.join() !== codes) wrong.add(`${what} has the notes ${r.notes.join() || "of no error"}, not ${codes}`); }
     else if (!r.kept) wrong.add(`${what} does not check in the page: ${r.after.slice(0, 200)}`);
     else if (r.use === "run" && r.after !== r.before) wrong.add(`${what} prints ${JSON.stringify(r.after.slice(0, 120))} in the page, not ${JSON.stringify(r.before.slice(0, 120))}; it says: ${r.says}`);
   }
@@ -236,14 +237,15 @@ async function start(tab) {
   const loaded = tab.once("Page.loadEventFired", () => true, WAIT);
   await tab.click("#race .do");
   await loaded;
-  await until("#race does not run after the page was loaded again", `/first|won|has it/i.test(${text("#race .hint")})`);
+  await until("#race does not run after the page was loaded again", `/had it after/.test(${text("#race .hint")})`);
   if (!(await tab.eval("crossOriginIsolated"))) wrong.add("/: the service worker does not add its headers");
   await tab.eval("document.querySelector('#threads').scrollIntoView()");
   await until("#threads does not begin", "!!document.querySelector('#threads .do') && !document.querySelector('#threads .do').disabled");
   await tab.click("#threads .do");
-  await until("#threads does not count to the end", `/283,?146/.test(${text("#threads .hint")})`);
+  await until("#threads does not count to the end", `/148,?933/.test(${text("#threads .hint")})`);
 
   // A program that was changed goes to the playground as it is.
+  await wake(tab);
   await tab.until(`/Month/.test(${text("#types pre")}) && !!document.querySelector("#types textarea")`, WAIT);
   await set(tab, "#types input", 2);
   const there = tab.once("Page.loadEventFired", () => true, WAIT);
@@ -262,13 +264,14 @@ const ended = `/Ran |The page is|is not run|Stopped|nothing to run|It has thread
 async function example(tab, e) {
   const at = `/play/#x=${e.id}`, end = async () => { try { await tab.until(ended, WAIT); } catch { wrong.add(`${at}: does not end: ${await tab.eval(text(STATE))}`); } };
   tab.errors.length = 0;
+  await tab.size(1440, 900);
   await tab.goto("about:blank");
   await tab.goto(`${address}play/#x=${e.id}`);
   await end();
   if (/It has threads/.test(await tab.eval(text(STATE)))) {
     const loaded = tab.once("Page.loadEventFired", () => true, WAIT);
     await tab.click(".threads");
-    await loaded;
+    try { await loaded; } catch { return wrong.add(`${at}: is not loaded again: ${await tab.eval(`${text(STATE)} + " " + JSON.stringify([crossOriginIsolated, sessionStorage])`)}`); }
     await end();
   }
   const r = await tab.eval(`({ state: ${text(STATE)}, wrong: document.querySelector(".state p").classList.contains("wrong"), out: ${text(".printed")}, errors: document.querySelectorAll(".printed .errors").length, page: document.querySelector(".view").hidden ? "" : ${text(".view")}, notes: document.querySelectorAll(".write .note").length, about: ${text(".about")} })`);
@@ -312,9 +315,9 @@ async function play(tab) {
   await tab.key("Ctrl+s");
   await until("Ctrl S does not format", "document.querySelector('.write textarea').value === 'fn third(n: i64) -> i64 { i64.div(n, 3) }\\n'");
 
-  for (const [id, want] of [["long", /auto|long form/], ["wasm", /[\d,]+bytes[\s\S]*Code/], ["proofs", /!= 0|== 0|none/]]) {
+  for (const [id, want] of [["long", /as vow expand prints it|long form already/], ["wasm", /[\d,]+bytes[\s\S]*Code/], ["proofs", /!= 0|== 0|none/]]) {
     await tab.click(`#t-${id}`);
-    await until(`the tab ${id} is empty`, `${want}.test(${text(`#${id}`)})`);
+    await until(`the tab ${id} has ${JSON.stringify((await tab.eval(text(`#${id}`))).slice(0, 80))} at first, and not what it should`, `${want}.test(${text(`#${id}`)})`);
   }
   await tab.click("#t-out");
   await tab.key("ArrowRight");

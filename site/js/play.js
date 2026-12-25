@@ -140,7 +140,7 @@ function changed() {
   clearTimeout(saves);
   saves = setTimeout(save, 500);
 }
-async function save() { const h = await hash(files); if (location.hash !== h) history.replaceState(null, "", h); mark(""); }
+async function save() { clearTimeout(saves); saves = 0; const h = await hash(files); if (location.hash !== h) history.replaceState(null, "", h); mark(""); }
 
 async function check(run = live.checked && allowed) {
   clearTimeout(waits);
@@ -219,7 +219,8 @@ async function start(vow, mine, asked = false) {
   say(`${count(n, "proof")} found. Ran for ${time}${r.code ? ` and ended with status ${plain(r.code)}` : ""}${out.textContent ? "" : ", and printed nothing"}.`);
 }
 async function threads() {
-  await save();
+  // An example that nobody changed stays at its own address.
+  if (!/^#x=/.test(location.hash) || saves) await save();
   if (!(await shareMemory("play"))) say("It has threads, and this browser does not let them share memory here. <code>vow run</code> starts it.", true);
 }
 state.addEventListener("click", (e) => { if (e.target.closest(".threads")) threads(); });

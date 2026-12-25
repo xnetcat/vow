@@ -111,14 +111,14 @@ export class Editor {
     const text = this.text, [from, to] = [this.field.selectionStart, this.field.selectionEnd], here = document.activeElement === this.field;
     const marks = here && to > from ? [...this.marks, { from, to, kind: "sel" }] : this.marks;
     const lines = painted(text, this.known.text === text ? this.known.tokens : guess(text), marks);
-    const bad = new Map(this.notes.map((n) => [this.line(n.at), n])), at = here ? this.line(to) : -1;
+    const bad = this.notes.reduce((m, n) => { const l = this.line(n.at); return m.set(l, [...(m.get(l) ?? []), n]); }, new Map()), at = here ? this.line(to) : -1;
     this.drawn = [from, to, here];
     // A note begins below its mark, or further left where it would have no room.
     const left = parseFloat(getComputedStyle(this.pre).paddingLeft), room = this.host.clientWidth - 2 * left, one = this.ten.offsetWidth / 10;
     const begin = (n) => Math.round(Math.max(0, Math.min(this.column(n.at) * one, room - 470)));
     this.pre.innerHTML = lines.map((l, i) => {
-      const note = bad.get(i);
-      return `<span class="l${note ? " wrong" : ""}">${l || "\u200b"}</span>${note ? `<span class="note" style="margin-left:${begin(note)}px;max-width:${room - begin(note)}px">${note.html}</span>` : ""}`;
+      const notes = bad.get(i) ?? [];
+      return `<span class="l${notes.length ? " wrong" : ""}">${l || "\u200b"}</span>${notes.map((n) => `<span class="note" style="margin-left:${begin(n)}px;max-width:${room - begin(n)}px">${n.html}</span>`).join("")}`;
     }).join("");
     if (at >= 0) this.caret(at, to);
     this.shift();

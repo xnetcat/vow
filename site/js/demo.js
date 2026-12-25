@@ -1,7 +1,7 @@
 // What the demonstrations on the start page share. SPDX-License-Identifier: 0BSD
 import { sheet } from "./rope.js";
 import { Editor, colours } from "./editor.js";
-import { compiler, paint } from "./checker.js";
+import { compiler, inTurn, paint } from "./checker.js";
 
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -47,7 +47,7 @@ export function soon(f, ms = 160) { let t; return (...a) => { clearTimeout(t); t
 
 /** Checks the text of an editor and paints it. Undefined when it was changed in the meantime. */
 export async function check(editor, vow) {
-  const text = editor.text, [r, tokens] = await Promise.all([vow.check(text, { proved: true }), paint(vow, text)]);
+  const text = editor.text, [r, tokens] = await Promise.all([inTurn(vow, text, () => text === editor.text), paint(vow, text)]);
   if (!r || text !== editor.text) return;
   editor.tokens(text, tokens);
   return r;

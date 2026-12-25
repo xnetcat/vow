@@ -304,6 +304,15 @@ def check_files(top):
     for f in links.files:
         if f.startswith("skills/vow/references/") and f"({f[len('skills/vow/'):]})" not in skill:
             fail(f"skills/vow/SKILL.md does not say when to read {f}")
+    # Its program is wrong as it says, and right with the repair that it names.
+    [program], [said] = blocks(texts["llms.txt"], "vow-error"), blocks(texts["llms.txt"], "")
+    if message_of(program) != said.strip():
+        fail(f"llms.txt does not show what `vow check` says:\n{message_of(program)}")
+    with tempfile.TemporaryDirectory(dir=scratch()) as d:
+        with open(os.path.join(d, "prog.vow"), "w", encoding="utf-8") as f:
+            f.write(program.replace("i <= 8", "i < 8"))
+        if subprocess.run([VOW, "check", "prog.vow"], cwd=d, capture_output=True, timeout=120).returncode != 0:
+            fail("llms.txt: the repaired program does not compile")
     if (size := len(texts["llms.txt"].encode())) >= 4096:
         fail(f"llms.txt has {size} bytes; it is meant to be read at once")
     print(f"{len(pages)} pages, {len(texts)} texts, {links.count} links")
