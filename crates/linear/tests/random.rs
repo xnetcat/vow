@@ -1061,8 +1061,17 @@ impl Reference<'_> {
         let mut lams = cx.lams.clone();
         lams.push((self.frames, may));
         let first = self.info.len();
-        let mut inner =
-            Cx { env: cx.env.clone(), depth: cx.depth, frame: self.frames, tail: false, lp: None, of: vec![], gives: false, owned: vec![], lams };
+        let mut inner = Cx {
+            env: cx.env.clone(),
+            depth: cx.depth,
+            frame: self.frames,
+            tail: false,
+            lp: None,
+            of: vec![],
+            gives: false,
+            owned: vec![],
+            lams,
+        };
         // `fn(a, b) => ..` is one function of two parameters.
         let mut ids = Vec::new();
         let mut body = t;
@@ -1660,7 +1669,8 @@ fn checker_agrees_with_path_enumerating_reference() {
         let mut params: Vec<(Mult, Option<Vec<Mult>>)> = (0..n_params).map(|_| (r.pick(&[M, L, L, R, G]), None)).collect();
         let noise = r.pick(&[0, 15, 50, 120]);
         let budget = 6 + r.below(22) as i32;
-        let mut g = Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, lams: vec![], budget, noise, views: 0, rounds: 0, sigs: names };
+        let mut g =
+            Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, lams: vec![], budget, noise, views: 0, rounds: 0, sigs: names };
         for (m, fun) in &mut params {
             *fun = (*m == M && g.r.pct(50)).then(|| g.fun());
             g.push(*m);

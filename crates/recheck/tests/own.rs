@@ -672,8 +672,8 @@ fn a_loop_variable_is_a_part_of_the_same_in_every_round() {
         ("E2560", "proc f(ref a: Str, ref b: Str) -> i64 { loop (ref x: Str = a, ref y: Str = b) -> i64 { if length(x) < 3 { continue(y, x) } else { break(0) } } }"),
         ("E2560", "proc f(ref a: Str, ref b: Str) -> ref(a) Str { loop (ref x: Str = b) -> Str { break(x) } }"),
         // Of a value of the round, or one that goes on.
-        ("E2560", "proc f(p: Pair) -> i64 { loop (ref x: Str = \"\", q: Pair = p) -> i64 { if length(x) < 1 { continue(q.a, q) } else { free(q); break(0) } } }"),
-        ("E4100", "proc f(p: Pair) -> i64 { loop (ref x: Str = \"\", q: Pair = p) -> i64 { let y = q.a; if length(x) < 1 { free(q); continue(y, new(1)) } else { free(q); break(0) } } }"),
+        ("E4105", "proc f(p: Pair) -> i64 { loop (ref x: Str = \"\", q: Pair = p) -> i64 { if length(x) < 1 { continue(q.a, q) } else { free(q); break(0) } } }"),
+        ("E2560", "proc f(p: Pair) -> i64 { loop (ref x: Str = \"\", q: Pair = p) -> i64 { let y = q.a; if length(x) < 1 { free(q); continue(y, new(1)) } else { free(q); break(0) } } }"),
         // Together with its owner.
         ("E4105", "proc f(p: Pair) -> i64 { loop (ref x: Str = p.a, q: Pair = p) -> i64 { free(q); break(0) } }"),
         ("E4100", "proc f(p: Pair) -> i64 { loop (q: Pair = p, ref x: Str = p.a) -> i64 { free(q); break(0) } }"),

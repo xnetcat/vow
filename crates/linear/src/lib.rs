@@ -691,11 +691,8 @@ impl<'a> Checker<'a> {
             }
             Task::LoopEnter { vars, body, span, gives } => {
                 self.depth += 1;
-                let mut of: Vec<Vec<usize>> = vars
-                    .iter()
-                    .filter(|v| v.mult == Mult::Ref)
-                    .map(|_| self.lent_end().into_iter().map(|(l, ..)| l).collect())
-                    .collect();
+                let mut of: Vec<Vec<usize>> =
+                    vars.iter().filter(|v| v.mult == Mult::Ref).map(|_| self.lent_end().into_iter().map(|(l, ..)| l).collect()).collect();
                 of.reverse();
                 self.loops.push(LoopCtx {
                     depth: self.depth,

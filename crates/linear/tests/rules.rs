@@ -467,8 +467,14 @@ fn wrong_argument_counts() {
 }
 
 #[test]
-fn ref_loop_variable_is_rejected() {
-    errs(&[("a", L)], lp(vec![(R, "x", v("a"))], brk(N::Int)), &[(E_INTERNAL, "")]);
+fn ref_loop_variable_borrows() {
+    let twice =
+        |init: N, next: N| lp(vec![(R, "x", init)], mat(N::Int, vec![arm("true", &[], cont(vec![next])), arm("false", &[], brk(N::Int))]));
+    ok(&[("a", R)], twice(v("a"), v("x")));
+    // It takes nothing, and it does not become a part of something else.
+    errs(&[("a", L)], twice(v("a"), v("x")), &[(E_NOT_CONSUMED, "a")]);
+    errs(&[("a", R), ("b", R)], twice(v("a"), v("b")), &[(E_VIEW_LEAVES, "b")]);
+    errs(&[("a", R)], twice(new_arr(), v("x")), &[(E_REF_NOT_VAR, "")]);
 }
 
 /// `peek(ghost T: Own, ref x: T)` called at a type whose values may be copied: any number

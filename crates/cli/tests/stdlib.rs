@@ -70,6 +70,7 @@ modules! { deque heap set intset ordmap encoding url args regex bigint decimal c
 #[test]
 fn vec() {
     passes("vec");
+    passes("parts");
 }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows

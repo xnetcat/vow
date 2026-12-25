@@ -524,11 +524,7 @@ proc http.is(ref s: Str, what: Str) -> Bool {
 proc http.lists(ref s: Str, what: Str) -> Bool {
   loop (at: i64 = 0, what: Str = what) -> Bool {
     let end = option.or(text.find_byte(s, ',', at), Str.len(s));
-    let piece = text.slice(s, at, end);
-    let element = text.trim(piece);
-    Str.drop(piece);
-    let same = text.same_ignoring_case(element, what);
-    Str.drop(element);
+    let same = text.part_same(text.part_trim(text.part(s, at, end)), what);
     if same {
       Str.drop(what);
       break(true)
@@ -541,12 +537,12 @@ proc http.lists(ref s: Str, what: Str) -> Bool {
   }
 }
 
-// The number of 1 to 18 digits in `s`, or -2.
-proc http.digits(ref s: Str) -> i64 {
-  if 18 < Str.len(s) {
+// The number that the 1 to 18 digits of `s` are, or -2.
+proc http.digits(ref s: text.Part) -> i64 {
+  if 18 < text.part_len(s) {
     0 - 2
-  } else if text.is_digit(text.byte_at(s, 0)) {
-    option.or(text.parse_i64(s), 0 - 2)
+  } else if text.is_digit(text.part_byte(s, 0)) {
+    option.or(text.part_i64(s), 0 - 2)
   } else {
     0 - 2
   }
@@ -655,8 +651,8 @@ proc http.fact(ref name: Str, ref value: Str, f: http.Facts) -> http.Facts {
   } else if n == 14 {
     if http.is(name, "content-length") {
       http.Facts.mk(
-        hosts, if length == 0 - 1 { http.digits(value) } else { 0 - 2 }, coding, closes, keeps,
-        expects
+        hosts, if length == 0 - 1 { http.digits(text.whole(value)) } else { 0 - 2 }, coding, closes,
+        keeps, expects
       )
     } else {
       f
@@ -1689,14 +1685,14 @@ type http.Maybe : Own { none, some(s: Str) }
 
 // `s` with each `%xx` replaced by the byte it stands for, and, if `plus`, each `+` by a
 // space, as in a query. `none`: a `%` without two hexadecimal digits.
-proc http.decoded(ref s: Str, plus: Bool) -> http.Maybe {
+proc http.decoded_part(ref s: text.Part, plus: Bool) -> http.Maybe {
   loop (at: i64 = 0, r: Str = "") -> http.Maybe {
-    let b = text.byte_at(s, at);
+    let b = text.part_byte(s, at);
     if b < 0 {
       break(http.Maybe.some(r))
     } else if b == '%' {
-      let high = text.hex_value(text.byte_at(s, at + 1));
-      let low = text.hex_value(text.byte_at(s, at + 2));
+      let high = text.hex_value(text.part_byte(s, at + 1));
+      let low = text.hex_value(text.part_byte(s, at + 2));
       if high < 0 || low < 0 {
         Str.drop(r);
         break(http.Maybe.none)
@@ -1708,6 +1704,8 @@ proc http.decoded(ref s: Str, plus: Bool) -> http.Maybe {
     }
   }
 }
+
+proc http.decoded(ref s: Str, plus: Bool) -> http.Maybe { http.decoded_part(text.whole(s), plus) }
 
 // The decoded value of the first parameter `name` in the query of a target, `?a=1&b=2`.
 // `none`: there is no such parameter, or it is not well-formed.
@@ -1722,9 +1720,7 @@ proc http.query(ref target: Str, ref name: Str) -> http.Maybe {
       let equals = loop (k: i64 = at) -> i64 {
         if k < end && text.byte_at(target, k) != '=' { continue(k + 1) } else { break(k) }
       };
-      let raw = text.slice(target, at, equals);
-      let key = http.decoded(raw, true);
-      Str.drop(raw);
+      let key = http.decoded_part(text.part(target, at, equals), true);
       let same = match key {
         none => false,
         some(k) => {
@@ -1734,10 +1730,7 @@ proc http.query(ref target: Str, ref name: Str) -> http.Maybe {
         },
       };
       if same {
-        let raw = text.slice(target, equals + 1, end);
-        let value = http.decoded(raw, true);
-        Str.drop(raw);
-        break(value)
+        break(http.decoded_part(text.part(target, equals + 1, end), true))
       } else {
         continue(end + 1)
       }
@@ -1840,10 +1833,9 @@ type http.Answer : Own {
 // The status in the first line of a response, or -1. The words after it mean nothing.
 proc http.status(ref s: Str) -> i64 {
   let version = http.version(s, 0);
-  let digits = text.slice(s, 9, 12);
+  let digits = text.part(s, 9, 12);
   let status = http.digits(digits);
-  let full = Str.len(digits) == 3;
-  Str.drop(digits);
+  let full = text.part_len(digits) == 3;
   let after = text.byte_at(s, 12);
   let formed = text.byte_at(s, 8) == ' ' && (after < 0 || after == 32);
   if version < 2 {
@@ -2000,13 +1992,11 @@ proc http.parse_url(ref url: Str) -> http.Url {
     let colon = option.or(
       text.find_byte(whole, ':', if bracket < 0 { 0 } else { bracket }), Str.len(whole)
     );
-    let digits = text.slice(whole, colon + 1, Str.len(whole));
     let port = if colon == Str.len(whole) {
       if scheme == 8 { 443 } else { 80 }
     } else {
-      http.digits(digits)
+      http.digits(text.part(whole, colon + 1, Str.len(whole)))
     };
-    Str.drop(digits);
     let host = if bracket == 0 {
       text.slice(whole, 0, colon)
     } else {

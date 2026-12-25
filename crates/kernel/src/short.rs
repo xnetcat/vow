@@ -15,8 +15,8 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{
-    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT, TEXT_PART, VEC_PART,
-    STR_EQ,
+    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT,
+    STR_EQ, TEXT_PART, VEC_PART,
 };
 use vow_core::rewrite::Slot;
 use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
@@ -532,9 +532,11 @@ impl Checker<'_> {
             return Err(());
         }
         let found = match &*aty {
-            Val::Neu(Head::Global(n), sp) => {
-                table.iter().find(|(t, _)| *t == &**n).filter(|(t, f)| self.is_total(f, [VEC_PART, TEXT_PART].contains(t))).map(|(_, f)| (*f, sp.len()))
-            }
+            Val::Neu(Head::Global(n), sp) => table
+                .iter()
+                .find(|(t, _)| *t == &**n)
+                .filter(|(t, f)| self.is_total(f, [VEC_PART, TEXT_PART].contains(t)))
+                .map(|(_, f)| (*f, sp.len())),
             _ => None,
         };
         let Some((f, of)) = found else {

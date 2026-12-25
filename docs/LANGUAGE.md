@@ -109,7 +109,7 @@ path         := IDENT ("." IDENT)*
 ```
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
-or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
+or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
 `builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
 with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
 
@@ -142,7 +142,7 @@ provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+
 given    := IDENT "(" IDENT,* ")" "=>" expr
 loop     := "loop" "(" loop_var,* ")" "->" expr where? block
 for      := "for" IDENT "in" (sum (".." | "..=") sum | sum) ("with" IDENT ":" expr "=" expr)? where? block    // 6.6
-loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
+loop_var := "ref"? IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
@@ -432,9 +432,9 @@ lent: it is a view (7.5) that is a part of nothing else, and where a value is ne
 gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
-`I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
+`I32s.get`, `I16s.get`, `F32s.get`, `vec.part_at` or `text.part_at`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
 has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). There is no form that
-writes an element, and none for a part of an array.
+writes an element. For a part of a vector or of a text there are `vec.part` and `text.part` (7.5).
 
 **Texts with values.** `$"row {row}: {name}"` is a `Str` that the program owns. The value `{e}` is
 an expression whose type has a text: `Str`, `i64`, `Bool`, `f64` with `import "std/float.vow";`, and
@@ -1328,7 +1328,7 @@ proc main() -> i64 {
   appear. A variable bound by `let` to a loop is opaque.
 - `ei` is checked against `Ai` with the earlier variables replaced by the earlier initial values.
   A `ghost` loop variable and its values are checked in ghost mode; it is how a loop invariant is
-  carried.
+  carried. The values of a `ref` loop variable are views (7.5).
 - `R` may not mention the loop variables. The loop has type `R`.
 - The **tail positions** of `body` are the body itself and, from a tail position, the body of a
   `let` and the arms of a `match`. Every tail position that is not a `let` or a `match` must be
@@ -1353,7 +1353,7 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
 
 - `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
-- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s` or `F32s`. An element that may be copied is, one of a linear type is
+- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`. An element that may be copied is, one of a linear type is
   another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
 - `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
   They stand in tail positions, as in a `loop`.
@@ -1492,7 +1492,7 @@ program, so a value that was freed twice or not at all would be refused. In a pr
 ### 7.1 Linear types
 
 - A non-ghost binder whose type is linear is a **linear binder**: a parameter, a `let`, a
-  constructor field, a `match` arm binder or a loop variable. A parameter marked `ref` must have a
+  constructor field, a `match` arm binder or a loop variable. A parameter or loop variable marked `ref` must have a
   linear type and is a **borrowed binder**.
 - In ghost mode linearity does not exist: a linear or borrowed variable may be mentioned any
   number of times in types, ghost arguments and proofs, where it denotes its value.
@@ -1763,11 +1763,30 @@ The rule, in full:
    linear type are views; and a block, an `if`, a `match` or a loop whose ends are all views.
 3. Its *anchors* are the variables that it is a part of: for a variable the variable itself, or its anchors if it is a view with a
    name; for a call the anchors of the arguments that the arrow names; for the other forms those of all their parts.
-4. `let x = view` gives a view a name. `x` is borrowed, and it may not be used after one of its anchors was consumed (`E2510`).
+4. `let x = view` gives a view a name. `x` is borrowed, and it may not be used after one of its anchors was consumed (`E2510`). So does
+   `ref x: T = view` in a loop; `continue` gives it a view that has no anchor which the first one had not (`E2553`).
 5. The body of a function `-> ref(a, b) T` is a view with no other anchors than `a` and `b` (`E2553`). The same holds for every block:
    no anchor is a variable of the block itself (`E2503`, `E2553`).
-6. A view stands as a `ref` argument, as what a `match` looks at, as the value of a `let`, as a part of another view and as the result
-   of a function `-> ref T`, and nowhere else (`E2505`, `E2050`).
+6. A view stands as a `ref` argument, as what a `match` looks at, as the value of a `let` or of a `ref` loop variable, as a part of
+   another view and as the result of a function `-> ref T`, and nowhere else (`E2505`, `E2050`).
+
+With a loop variable that is a view, a loop walks along what is there:
+
+```vow
+import "std/text.vow";
+
+// How many lines of `s` are longer than `n` bytes. No line is copied.
+proc long_lines(ref s: Str, n: i64) -> i64 {
+  loop (ref rest: text.Part = text.whole(s), found: i64 = 0) -> i64 {
+    if text.part_len(rest) == 0 {
+      break(found)
+    } else {
+      let line = text.part_before(rest, '\n');
+      continue(text.part_after(rest, '\n'), if n < text.part_len(line) { found + 1 } else { found })
+    }
+  }
+}
+```
 
 What this leaves out, and why:
 
@@ -1784,7 +1803,8 @@ What this leaves out, and why:
 **Why it is sound.** By induction on the form, what a view shows is stored in its anchors, is static data, or is held in registers that
 show such parts: constructors of types without themselves inside allocate nothing. An anchor that is owned is consumed at
 most once, and no use of the view comes after that (4). An anchor that is a `ref` parameter is owned by a caller, who keeps it
-as long as the call and, by the signature, as long as its result (3). No anchor leaves its scope (5). A view is never
+as long as the call and, by the signature, as long as its result (3). A loop cannot consume what is outside of it, so the
+anchors of its `ref` variables are there in every round (4). No anchor leaves its scope (5). A view is never
 consumed (6), so nothing is freed twice. `crates/linear/tests/random.rs` compares the checker with a reference that
 enumerates paths, on 60,000 random terms; the second checker has the rule in `crates/recheck/src/own.rs`, as sets of anchors for each variable.
 
