@@ -52,9 +52,7 @@ proc walk(ref t: Tree, s: Str) -> Str {
 }
 
 proc main() {
-  let t = loop (i: i64 = 0, acc: Tree = Tree.leaf) -> Tree {
-    if i < 20 { continue(i + 1, insert(acc, i64.rem(i * 7, 20))) } else { break(acc) }
-  };
+  let t = for i in 0..20 with t: Tree = Tree.leaf { insert(t, i64.rem(i * 7, 20)) };
   let t2 = insert(insert(t, 5), 100);
   std.print_line(walk(t2, ""));
   io.print_i64(size(t2));

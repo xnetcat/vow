@@ -108,7 +108,7 @@ pub const C_WORDS: &[(&str, &str)] = &[
 
 const FORMS: &str = "a parameter is a number (`c.int`, `c.uint`, `c.long`, `c.size`, `c.double`, ..), `ref s: c.string`, a lent buffer such as \
                      `ref b: Bytes(n)`, a type declared with `extern \"C\" type`, `c.in(T)`, `c.out(T)`, `c.inout(T)`, `c.data(T)`, `c.address`, \
-                     `c.null`, `c.is(N)`, `c.rest` or a proc (docs/FFI.md)";
+                     `c.null`, `c.is(N)`, `c.rest` or a proc, and no type with a condition, `type T = .. where ..` (docs/FFI.md)";
 
 fn at(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
@@ -389,7 +389,15 @@ impl Declare<'_> {
             let all = if ops.is_empty() { conditions.remove(0) } else { at(ExprKind::Logic { and: true, ops, operands: conditions }, s) };
             c.fields.push(condition_param(all));
         }
-        let d = Decl::Data { name: id.clone(), params: Vec::new(), sort: Sort::Type(0), ctors: vec![c], derives: Vec::new(), span };
+        let d = Decl::Data {
+            name: id.clone(),
+            params: Vec::new(),
+            sort: Sort::Type(0),
+            ctors: vec![c],
+            derives: Vec::new(),
+            refines: false,
+            span,
+        };
         Some((d, s))
     }
 
@@ -550,7 +558,7 @@ impl Declare<'_> {
             self.diags.push(d.note("let it give a number and test that at run time: after `if 0 <= n {` it is known in the branch"));
             return None;
         }
-        let note = "a result is a number (`c.int`, `c.double`, ..), `c.string`, a type declared with `extern \"C\" type`, one of these two in `option.Owned(..)` when it may be null, `c.data(T)`, `c.address` or nothing";
+        let note = "a result is a number (`c.int`, `c.double`, ..), `c.string`, a type declared with `extern \"C\" type`, one of these two in `option.Owned(..)` when it may be null, `c.data(T)`, `c.address` or nothing. C proves nothing: for a type with a condition, `type T = i64 where ..`, take the number and test it with `T.check(n)`";
         self.refuse(ret.span, "expected a result with a counterpart in C, found another", note)
     }
 
@@ -789,7 +797,7 @@ impl Declare<'_> {
             Param { mult: Mult::Many, name, ty: moved(&p.ty), span: p.span }
         };
         let own = of.iter().map(inner).collect();
-        Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), span }, ty))
+        Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), refines: false, span }, ty))
     }
 }
 

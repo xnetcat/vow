@@ -1659,6 +1659,81 @@ fn semantic_tokens_of_short_forms() {
     );
 }
 
+/// `for`, `in`, `with { .. }`, the name of the last arm and refinement types.
+#[test]
+fn semantic_tokens_of_rounds_and_refinements() {
+    tokens_are(
+        "type M = i64 where 0 < self derive (eq)\ntype P { p(x: i64) }\nproc f(n: i64, q: P, in: P) {\nfor i in 0..n with s: i64 = n where 0 <= s { if i in 1..=2 { s } else { s } };\nlet r = q with { x = q.x };\nmatch r { other => print(other.x) };\nmatch ref in { p(x) => print(x) }\n}\n",
+        "type:keyword M:type! =:operator where:keyword 0:number <:operator self:keyword derive:keyword eq:function! \
+         type:keyword P:type! p:enumMember! x:property! \
+         proc:keyword f:function! n:parameter! q:parameter! P:type in:parameter! P:type \
+         for:keyword i:variable! in:keyword 0:number ..:operator n:parameter with:keyword s:variable! =:operator n:parameter where:keyword 0:number <=:operator s:variable \
+         if:keyword i:variable in:keyword 1:number ..=:operator 2:number s:variable else:keyword s:variable \
+         let:keyword r:variable! =:operator q:parameter with:keyword x:property =:operator q:parameter x:property \
+         match:keyword r:variable other:variable! =>:operator print:function other:variable x:property \
+         match:keyword ref:keyword in:parameter p:enumMember x:variable! =>:operator print:function x:variable",
+    );
+}
+
+/// What the server knows of names in them.
+#[test]
+fn names_in_rounds_and_refinements() {
+    const LIB: &str = "import \"std/vec.vow\";\ntype P { p(x: i64, y: i64) }\ntype M = i64 where 0 < self\n";
+    let dir = directory("rounds");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let uri = c.open(&dir.join("a.vow"), LIB);
+    let mut ask = |method: &str, more: &str| {
+        let (text, at) = cursor(&format!("{LIB}{more}"));
+        c.set(&uri, &text);
+        c.request(method, &c.at(&uri, at, "")).expect("an answer")
+    };
+    let mut hover = |more: &str| ask("textDocument/hover", more).at(&["contents", "value"]).as_str().unwrap_or_default().to_string();
+    assert_eq!(hover("proc f(n: i64) { for i in 0..n { print(|i) } }"), "i: i64");
+    assert_eq!(hover("proc f(n: i64) { for |i in 0..n { print(i) } }"), "i: i64");
+    assert_eq!(hover("proc f(n: i64) { for i in 0..|n { print(i) } }"), "n: i64");
+    assert_eq!(hover("proc f(ref v: vec.Vec(P)) { for q in v { print(|q.x) } }"), "q: P");
+    assert_eq!(hover("proc f(ref v: vec.Vec(P)) { for q in v { print(q.|x) } }"), "x: i64");
+    assert_eq!(hover("fn f(q: P) -> P { q with { |x = 3 } }"), "p(x: i64, y: i64)");
+    assert_eq!(hover("fn f(q: i64) -> i64 { match q { 0 => 1, other => |other } }"), "other: i64");
+    assert!(hover("fn f(q: M) -> |M { q }").contains("type M = i64 where 0 < self"));
+    assert_eq!(hover("type A = P where 0 < self.|x && self.y < 9"), "x: i64");
+    // A last arm that another file declares is that, and no name for the value.
+    assert_eq!(hover("fn f(q: i64) -> i64 { match q { 0 => 1, vec => |vec } }"), "vec: i64");
+    let mut labels = |more: &str| {
+        let found = ask("textDocument/completion", more);
+        let found = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string());
+        found.collect::<Vec<String>>()
+    };
+    assert_eq!(labels("fn f(q: P) -> P { q with { x|"), ["x"]);
+    assert_eq!(labels("fn f(q: P) -> P { q with { x = 1, | } }"), ["y"]);
+    assert_eq!(labels("proc f(alpha: P) { for beta in 0..alp|"), ["alpha"]);
+    assert_eq!(labels("proc f(alpha: P) { for beta in 0..3 { print(bet|"), ["beta"]);
+    let mut rename = |more: &str, new: &str| {
+        let (text, at) = cursor(&format!("{LIB}{more}"));
+        c.set(&uri, &text);
+        let edit = c.request("textDocument/rename", &c.at(&uri, at, &format!(r#","newName":{}"#, string(new)))).expect("an answer");
+        c.edited(&edit)[&uri].clone()
+    };
+    let without = |text: String| text.strip_prefix(LIB).expect("the rest").to_string();
+    assert_eq!(
+        without(rename("proc f(n: i64) { for |i in 0..n with s: i64 = n where i <= n { if i == s { 1 } else { s } }; }", "k")),
+        "proc f(n: i64) { for k in 0..n with s: i64 = n where k <= n { if k == s { 1 } else { s } }; }"
+    );
+    assert_eq!(
+        without(rename("fn f(q: i64) -> i64 { match q { 0 => 1, other => oth|er } }", "rest")),
+        "fn f(q: i64) -> i64 { match q { 0 => 1, rest => rest } }"
+    );
+    assert_eq!(
+        rename("type A = P where 0 < self.|x\nfn f(a: A) -> i64 { a.x }", "left"),
+        format!("{}type A = P where 0 < self.left\nfn f(a: A) -> i64 {{ a.left }}", LIB.replace("p(x:", "p(left:"))
+    );
+    assert_eq!(
+        rename("fn f(q: P) -> P { q with { x = q.|x } }", "left"),
+        format!("{}fn f(q: P) -> P {{ q with {{ left = q.left }} }}", LIB.replace("p(x:", "p(left:"))
+    );
+    c.shut_down();
+}
+
 fn tokens_are(text: &str, expected: &str) {
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = directory(&format!("tokens{}", COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));

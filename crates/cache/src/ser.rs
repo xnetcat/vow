@@ -405,6 +405,7 @@ impl<'b> W<'b> {
                     Form::Take { floats: false } => 24,
                     Form::Show { floats: true } => 25,
                     Form::Take { floats: true } => 26,
+                    Form::Equal => 27,
                 });
                 args.iter().for_each(|a| self.term(a));
                 self.span(*span);
@@ -832,11 +833,12 @@ impl<'a> Reader<'a> {
                 Term::Field { scrut, field, span: self.span()? }
             }
             21 => Term::LeftOut { span: self.span()? },
-            tag @ (22..=26) => {
+            tag @ (22..=27) => {
                 let floats = 25 <= tag;
                 let form = match tag {
                     22 => Form::At,
                     23 | 25 => Form::Show { floats },
+                    27 => Form::Equal,
                     _ => Form::Take { floats },
                 };
                 Term::ByType { form, args: [self.term()?, self.term()?], span: self.span()? }
@@ -930,7 +932,7 @@ fn decl_terms(d: &Decl) -> Vec<&Term> {
 }
 
 /// Global names `d` mentions, sorted and deduplicated, excluding itself (all members of a
-/// group) and (for a data type) its own constructors: exactly `vow_kernel::deps`, computed without recursion and
+/// group), (for a data type) its own constructors and the forms that nothing declares: exactly `vow_kernel::deps`, computed without recursion and
 /// without a kernel thread.
 pub(crate) fn deps(d: &Decl) -> Vec<Name> {
     let mut set = std::collections::BTreeSet::new();
@@ -941,7 +943,7 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
         }
         todo.extend(children(t));
     }
-    for n in d.names() {
+    for n in d.names().map(|n| &**n).chain(vow_core::builtins::FORMS.iter().copied()) {
         set.remove(n);
     }
     if let Decl::Data(dd) = d {

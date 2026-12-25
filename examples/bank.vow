@@ -2,27 +2,27 @@
 // change the sum of two balances.
 import "std/option.vow";
 
-type Account { account(balance: i64) where ok: 0 <= balance && balance <= 1000000000 }
+// A number in this range. What `auto` proves to be in it goes in as it is.
+type Balance = i64 where 0 <= self && self <= 1000000000
 
-type Moved(a: Account, b: Account) {
-  moved(from: Account, to: Account)
-    where same: Eq(i64, from.balance + to.balance, a.balance + b.balance),
+type Moved(a: Balance, b: Balance) {
+  moved(from: Balance, to: Balance) where same: from + to == a + b,
   refused,
 }
 
-fn move(a: Account, b: Account, amount: i64) -> Moved(a, b) {
-  if 0 < amount && amount <= a.balance && b.balance + amount <= 1000000000 {
-    Moved.moved(Account.account(a.balance - amount), Account.account(b.balance + amount))
+fn move(a: Balance, b: Balance, amount: i64) -> Moved(a, b) {
+  if 0 < amount && amount <= a && b + amount <= 1000000000 {
+    Moved.moved(a - amount, b + amount)
   } else {
     Moved.refused()
   }
 }
 
-type Bank(n: i64) : Own { bank(accounts: Array(Account, n), refused: i64) }
+type Bank(n: i64) : Own { bank(accounts: Array(Balance, n), refused: i64) }
 
 fn transfer(n: i64, b: Bank(n), from: i64, to: i64, amount: i64) -> Bank(n) {
   let bank(accounts, refused) = b;
-  if 0 <= from && from < n && 0 <= to && to < n && from != to {
+  if from in 0..n && to in 0..n && from != to {
     let x = accounts[from];
     let y = accounts[to];
     match move(x, y, amount) {
@@ -35,15 +35,13 @@ fn transfer(n: i64, b: Bank(n), from: i64, to: i64, amount: i64) -> Bank(n) {
 }
 
 proc main() -> i64 {
-  let b = Bank.bank(Array.new(3, Account.account(100)), 0);
+  let b = Bank.bank(Array.new(Balance, 3, 100), 0);
   let b = transfer(b, 0, 1, 60);
   let b = transfer(b, 1, 2, 130);
   let b = transfer(b, 0, 2, 50);
   let b = transfer(b, 0, 0, 5);
   let bank(accounts, refused) = b;
-  io.print_i64(accounts[0].balance);
-  io.print_i64(accounts[1].balance);
-  io.print_i64(accounts[2].balance);
+  for x in accounts { io.print_i64(x) }
   Array.drop(accounts);
   refused
 }

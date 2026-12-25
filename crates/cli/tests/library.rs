@@ -378,6 +378,52 @@ fn a_host_with_little_address_space() {
     }
 }
 
+/// A value whose type has a condition is a handle of a type of its own in C, and C gets one only from the function that
+/// tested it. A number with a condition is tested where it comes in.
+#[test]
+fn types_with_a_condition() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("conditions");
+    let src = "import \"std/option.vow\";
+import \"std/vec.vow\";
+type Month = i64 where 1 <= self && self <= 12
+type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
+fn next(m: Month) -> Month { if m < 12 { m + 1 } else { 1 } }
+export fn w.next(n: i64) -> i64 where 1 <= n && n <= 12 { next(n) }
+export fn w.new(n: i64) -> vec.Vec(i64) { let v = vec.new(i64); if n == 0 { v } else { vec.push(vec.push(v, 5), n) } }
+export fn w.full(v: vec.Vec(i64)) -> option.Owned(Full) { Full.check(v) }
+export fn w.sure(o: option.Owned(Full)) -> Full { match o { some(v) => v, none => vec.push(vec.new(i64), 77) } }
+export fn w.first(ref v: Full) -> i64 { v[0] }
+export fn w.last(v: Full) -> i64 { let n = v[vec.len(v) - 1]; vec.drop(v); n }
+";
+    std::fs::write(dir.path("w.vow"), src).expect("write");
+    let c = "#include \"w.h\"
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    for (int n = 0; n < 4; n += 3) {
+        w_Full *v = w_sure(w_full(w_new(n)));
+        long first = (long)w_first(v);
+        printf(\"%ld %ld\\n\", first, (long)w_last(v));
+    }
+    printf(\"%ld\\n\", (long)w_next(12));
+    fflush(stdout);
+    return argc > 1 ? (int)w_next(atoi(argv[1])) : 0;
+}
+";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let w = emit(&dir, "w.vow", "shared", options);
+        let exe = link(&dir, &dir.path("main.c"), &w, "main");
+        for (arg, status) in [("11", 12), ("0", 133), ("13", 133)] {
+            let out = run_cmd(Command::new(&exe).arg(arg), TIME);
+            assert_eq!((out.status, &out.stdout[..]), (Some(status), "77 77\n5 3\n1\n"), "{arg} {options:?}: {}", out.stderr);
+        }
+    }
+}
+
 /// A function of a library takes the place of none in the C library, whatever it is called: the threads of the host still
 /// have their locks. In the header no name is one that C has, in the mode of each compiler.
 #[test]
@@ -467,6 +513,10 @@ fn what_is_no_library() {
     );
     refused("proc f() -> Unit { }\nexport proc g() -> Unit { spawn f(); }", "E3900", "threads");
     refused("export fn f(ghost n: i64) -> i64 { 1 }", "E3015", "ghost");
+    let month = "type Month = i64 where 1 <= self && self <= 12\n";
+    refused(&format!("{month}export fn f(m: Month) -> i64 {{ m }}"), "E3015", "with the condition in a `where`");
+    refused(&format!("{month}export fn f(n: i64) -> Month {{ 3 }}"), "E3015", "`Month`");
+    refused(&format!("{month}export fn f(n: i64) -> i64 {{ let m: Month = n; m }}"), "E1104", "`Month`");
 
     let dir = TempDir::new("refused");
     let file = dir.path("p.vow");

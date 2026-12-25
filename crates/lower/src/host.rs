@@ -137,6 +137,7 @@ impl Lowerer<'_> {
             err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
                 "an export's parameters may be `i64`, `f64`, `Bool`, `Str`, `ref Str` and one value of a linear type (`T` or `ref T`), and its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a value of a linear type (LANGUAGE.md 9.4)",
             )
+            .note("instead of a type with a condition, `type T = i64 where ..`, take the number, with the condition in a `where`, which is tested")
         };
         if &*f.name == "memory" {
             return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));

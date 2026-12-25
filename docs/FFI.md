@@ -45,8 +45,9 @@ $ vow run count.vow
 Nothing checks that a function does what its declaration says. If the declaration is wrong (another number of parameters, a buffer
 that C keeps, a handle that is freed elsewhere), the program can read or write anywhere, like one in C.
 Everything around the calls is checked as usual: a proof never depends on what C gives, because a declaration
-cannot contain a promise by C (`E4043`), and the caller proves what the `where` demands. A number that C gives has only the range of its type. It never
-becomes the length of a buffer: in `size: c.inout(c.size), b: c.inout(Bytes(size))` the buffer that comes back has the size that the caller passed.
+cannot contain a promise by C (`E4043`), and the caller proves what the `where` demands. A number that C gives has only the range of its type.
+A type with a condition, such as `type Month = i64 where 1 <= self && self <= 12`, is refused in a declaration (`E4042`); `Month.check(n)` tests the number.
+Such a number never becomes the length of a buffer: in `size: c.inout(c.size), b: c.inout(Bytes(size))` the buffer that comes back has the size that the caller passed.
 
 `vow check` lists each function that the program or one of its packages declares:
 
@@ -261,6 +262,7 @@ C proves nothing, so the header says what is expected, in one of two forms:
 - `ends the process unless ..`: the function tests the `where` first. If it is false, the process ends with status 133 and a message. The same happens
   for a null pointer in place of a value or of a text that is not empty.
   For each such function there is a second one, `NAME_unchecked`, without the test.
+  A number with a condition in its type (`m: Month`) is refused (`E3015`): take an `i64` with the condition in the `where`.
 - `YOU PROMISE, and nothing can test: ..`: what is said about all numbers, for example, has no test. If it is false, everything that was proved with it is, too.
 
 Nothing can test that a pointer came from the library, that it was not used after a function took it, or that a text has as many bytes as the caller says.

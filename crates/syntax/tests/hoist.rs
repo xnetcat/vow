@@ -289,7 +289,7 @@ fn passing_on() {
         (
             "n: C",
             "match c(1)? { 1 => c(2)?, _ => p(3) }",
-            "(let t0 = (c 1). (match t0@0 with _ | %?(matched) => (match (i64.eq matched@1 1) with _ | true => (let t1 = (c 2). (match t1@0 with _ | %?(t2) => t2@1 | %! => ?)) | false => (p 3)) | %! => ?))",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(%matched) => (match (i64.eq %matched@1 1) with _ | true => (let t1 = (c 2). (match t1@0 with _ | %?(t2) => t2@1 | %! => ?)) | false => (p 3)) | %! => ?))",
         ),
     ] {
         assert_eq!(proc_body(TRY, params, body), want, "{body}");

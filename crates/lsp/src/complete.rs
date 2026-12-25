@@ -69,6 +69,8 @@ enum Open {
     Par,
     If,
     Loop,
+    /// `for x`, with `true` after its `in`.
+    For,
     /// The first branch of an `if`.
     Then,
     Block,
@@ -125,6 +127,16 @@ fn names_parameter(names: &Names, at: usize) -> bool {
     list && matches!(before, Some(Tok::LParen | Tok::Comma | Tok::Ghost | Tok::Ref))
 }
 
+/// Whether a value can end with `t`, so that a `{` after it is a body and not a block that is a value.
+fn ends_value(t: &Tok) -> bool {
+    match t {
+        Tok::Ident(w) => w != "in" && w != "where",
+        Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::TextClose(_) | Tok::True | Tok::False | Tok::Question => true,
+        Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Own | Tok::Universe | Tok::Auto => true,
+        _ => false,
+    }
+}
+
 /// `text` up to `cut`, the end of a value in its last declaration, and then what is missing so that
 /// this declaration parses. What follows is left out: nothing before it depends on it, but for the
 /// other procs of a group, which stay with their signatures. A `match` with a number or a string in a
@@ -169,6 +181,12 @@ pub fn closed(text: &str, cut: usize, others: bool) -> String {
                 }
             }
             Tok::Ident(ref w) if w == "provide" && matches!(tokens[i + 1].tok, Tok::Ident(_)) => open.push((Open::Provide, false)),
+            Tok::Ident(ref w) if w == "for" && tokens[i - 1].tok != Tok::Dot && matches!(tokens[i + 1].tok, Tok::Ident(_)) => {
+                open.push((Open::For, false))
+            }
+            Tok::Ident(ref w) if w == "in" => {
+                top.into_iter().filter(|o| o.0 == Open::For).for_each(|o| o.1 = true);
+            }
             Tok::Assign | Tok::Comma if top.as_ref().is_some_and(|o| o.0 == Open::Provide) => {
                 top.into_iter().for_each(|o| o.1 = t.tok == Tok::Assign);
             }
@@ -187,7 +205,7 @@ pub fn closed(text: &str, cut: usize, others: bool) -> String {
                 body |= outside;
                 match open.last_mut() {
                     Some(o) if o.0 == Open::Match => *o = (Open::Arms(Arms { pattern: true, literal: false }), false),
-                    Some(o) if o.0 == Open::Loop => *o = (Open::Block, false),
+                    Some(o) if o.0 == Open::Loop || (o.0 == Open::For && ends_value(&tokens[i - 1].tok)) => *o = (Open::Block, false),
                     Some(o) if o.0 == Open::If => *o = (Open::Then, false),
                     Some(o) if *o == (Open::Provide, true) => *o = (Open::Block, false),
                     Some(o) if o.0 == Open::Provide => {
@@ -231,6 +249,8 @@ pub fn closed(text: &str, cut: usize, others: bool) -> String {
             (Open::Par, false) => ", other = ?; ?",
             (Open::Par, true) => "; ?",
             (Open::If, _) => " { ? } else { ? }",
+            (Open::For, false) => " in 0..0 { }",
+            (Open::For, true) => " { }",
             (Open::Loop, false) => " -> Unit { ? }",
             (Open::Loop, true) => " { ? }",
             (Open::Then, false) => " } else { ? }",
@@ -334,6 +354,16 @@ impl Session {
                 let end = text[..dot].trim_end().len();
                 let from = text[..end].char_indices().next_back().map_or(0, |c| c.0);
                 self.data_at(path, &text, from..end, None, stop)?.map(|d| fields(&view, &d)).unwrap_or_default()
+            }
+            // The fields that have no new value yet.
+            UseKind::Changed { value, .. } => {
+                let from = text[..*value].char_indices().next_back().map_or(0, |c| c.0);
+                let given = |c: &Completion| {
+                    let same = |k: &UseKind| matches!(k, UseKind::Changed { value: v, .. } if v == value);
+                    names.uses.iter().any(|o| same(&o.kind) && o.at().start != start && o.path == c.label)
+                };
+                let data = self.data_at(path, &text, from..*value, None, stop)?;
+                data.map(|d| fields(&view, &d)).unwrap_or_default().into_iter().filter(|c| !given(c)).collect()
             }
             UseKind::Path { variable } if part > 0 => {
                 let prefix = &names.text[u.parts[0].start..u.parts[part].start];
@@ -599,6 +629,14 @@ mod tests {
             ("fn f(x: P) -> i64 { let a = g(1, x", "); ? }"),
             ("fn f(x: P) -> i64 { let a = 1; x", " }"),
             ("fn f(x: P) -> i64 { match x", " { _ => ? } }"),
+            ("proc f(x: P) { for i", " in 0..0 { } }"),
+            ("proc f(x: P) { for i in x", " { } }"),
+            ("proc f(x: P) { for i in 0..3 with s: i64 = x", " { } }"),
+            ("proc f(x: P) { for i in 0..3 { let y = x", "; ? } }"),
+            ("proc f(x: P) { for i in { x", " } { } }"),
+            ("proc f(x: P) { for i in 0..3 with s: P = { x", " } { } }"),
+            ("fn f(x: P) -> i64 { if x.for in 0..3 { x", " } else { ? } }"),
+            ("fn f(x: P) -> P { x with { a = 1, b = x", " } }"),
             ("fn f(x: P) -> i64 { match x { a(b) => b", " } }"),
             ("fn f(x: P) -> i64 { if x", " { ? } else { ? } }"),
             ("fn f(x: P) -> i64 { if c { let a = x", "; ? } else { ? } }"),

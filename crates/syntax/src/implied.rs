@@ -36,6 +36,11 @@
 use crate::ast::*;
 use crate::codes;
 use crate::notes::Notes;
+use crate::par;
+use crate::parser::{self, MAX_NESTING};
+use crate::patterns;
+use crate::rounds;
+use crate::short;
 use crate::{Globals, Vis};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -305,7 +310,19 @@ pub fn complete(
     notes: Notes,
     diags: &mut Vec<Diag>,
 ) -> Vec<(String, Implied)> {
-    let mut c = Completer { own: Vec::new(), globals, vis, later, locals: Vec::new(), loops: Vec::new(), notes, diags };
+    let mut c = Completer {
+        own: Vec::new(),
+        globals,
+        vis,
+        later,
+        locals: Vec::new(),
+        loops: Vec::new(),
+        written: Vec::new(),
+        spent: patterns::Spent::again(),
+        levels: 0,
+        notes,
+        diags,
+    };
     // No type of theirs mentions one of them, so what may be left out is known before the bodies.
     for d in ds.iter_mut() {
         c.locals.clear();
@@ -381,6 +398,11 @@ struct Completer<'a> {
     locals: Vec<Local>,
     /// What `continue` may leave out in the enclosing loops, innermost last.
     loops: Vec<Implied>,
+    /// Whether each of them is written, and not what a `for` stands for.
+    written: Vec<bool>,
+    /// What patterns have used up, and how deep the tests around this place are nested.
+    spent: patterns::Spent,
+    levels: usize,
     notes: Notes<'a>,
     diags: &'a mut Vec<Diag>,
 }
@@ -391,6 +413,11 @@ impl Completer<'_> {
         self.notes.item = d.span();
         let hidden = |params: &[Param], n: &str| params.iter().any(|p| p.name.name == n);
         match d {
+            Decl::Data { ctors, refines: true, .. } => {
+                if let Some(c) = ctors.first() {
+                    self.notes.refinement(&placed(&c.fields), c.span);
+                }
+            }
             Decl::Data { ctors, .. } => {
                 for c in ctors {
                     let facts = facts_at_end(&listed(&c.fields));
@@ -516,6 +543,8 @@ impl Completer<'_> {
         match &e.kind {
             ExprKind::Binary { ops, .. } => ops.iter().any(|(op, _)| op.level() == Level::Comparison),
             ExprKind::Logic { .. } | ExprKind::Not { .. } | ExprKind::Bool(_) => true,
+            // `x in ..` where `x` is not a name.
+            ExprKind::Block(b) if short::starts_with(b, short::TESTED) => self.is_condition(&b.tail),
             _ => self.gives(e) == Gives::Bool,
         }
     }
@@ -629,6 +658,25 @@ impl Completer<'_> {
         true
     }
 
+    /// Whether `name` is new here and `used` where it is not bound, so that as the last arm of a
+    /// match it gives the value a name. Any other name there is that of a constructor.
+    fn names_rest(&self, name: &str, used: &Expr) -> bool {
+        self.local(name).is_none()
+            && !self.own.iter().any(|(n, _)| n == name)
+            && self.globals.visible_kind(name, self.vis).is_none()
+            && par::mention(used, &[name], &|path| self.globals.visible_kind(path, self.vis).is_some()).is_some()
+    }
+
+    /// Makes the last arm `other => ..` of `m` one for the rest, where `other` is the value.
+    fn name_rest(&self, m: &mut Match) {
+        let Some(last) = m.arms.last_mut() else { return };
+        let special = matches!(last.ctor.name.as_str(), "true" | "false" | patterns::REST | patterns::REST_IF_ANY);
+        if last.binders.is_empty() && !special && self.names_rest(&last.ctor.name, &last.body) {
+            let name = std::mem::replace(&mut last.ctor.name, patterns::REST.into());
+            last.binders.push(Ident { name, span: last.ctor.span });
+        }
+    }
+
     fn scoped<'i>(&mut self, names: impl IntoIterator<Item = &'i Ident>, e: &mut Expr) {
         let mark = self.locals.len();
         for name in names {
@@ -636,6 +684,53 @@ impl Completer<'_> {
         }
         self.expr(e);
         self.locals.truncate(mark);
+    }
+
+    /// Writes what the short form `e` stands for in its place, and completes that.
+    fn short(&mut self, e: &mut Expr) {
+        let span = e.span;
+        let ExprKind::Short(s) = std::mem::replace(&mut e.kind, ExprKind::Hole) else { return };
+        let s = match *s {
+            Short::With { mut value, mut fields } => {
+                self.expr(&mut value);
+                fields.iter_mut().for_each(|(_, new)| self.expr(new));
+                let mut spent = std::mem::take(&mut self.spent);
+                let local = |n: &str| self.local(n).is_some();
+                let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                *e = short::with(value, fields, span, &mut spent, &local, &global);
+                self.spent = spent;
+                return;
+            }
+            s => Box::new(s),
+        };
+        let full = self.notes.short_form(&s);
+        let levels = self.levels;
+        *e = match *s {
+            Short::In { value, at, within } => short::is_in(value, at, within, span, &mut self.spent, self.diags),
+            Short::With { value, .. } => value,
+            Short::For(mut f) => {
+                // Only variables in it get other names, and what a short form in it stands for has some, too.
+                if let Over::Each(of) = &mut f.over {
+                    self.expr(of);
+                }
+                let local = |n: &str| self.locals.iter().any(|l| l.name == n);
+                let global = |n: &str| self.globals.visible_kind(n, self.vis).is_some();
+                rounds::written_out(*f, span, &mut self.spent, &local, &global, self.diags)
+            }
+            Short::Rest { m, cases } => {
+                self.levels += patterns::levels(&cases);
+                if self.levels > 2 * MAX_NESTING as usize {
+                    self.diags.push(parser::too_deep(span));
+                    self.levels = levels;
+                    return;
+                }
+                let is_value = patterns::last_name(&cases).is_some_and(|(name, body)| self.names_rest(&name.name, body));
+                patterns::rest(m, cases, is_value, span, &mut self.spent, self.diags)
+            }
+        };
+        self.expr(e);
+        self.levels = levels;
+        self.notes.written_out(full);
     }
 
     fn expr(&mut self, e: &mut Expr) {
@@ -651,7 +746,7 @@ impl Completer<'_> {
             | ExprKind::LeftOut
             | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
-            ExprKind::Str(_) => self.notes.string(span),
+            ExprKind::Str(bytes) => self.notes.string(span, bytes),
             ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
             ExprKind::Loop { vars, ret, body } => {
                 for v in vars.iter_mut() {
@@ -679,10 +774,15 @@ impl Completer<'_> {
                 };
                 let all: Vec<_> = vars.iter().map(|v| (&v.name, &v.ty, v.span)).collect();
                 let starts = vars.iter().rev().take(facts).take_while(|v| matches!(v.init.kind, ExprKind::Auto)).count();
-                self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
+                let written = self.notes.starts_with(span, "loop");
+                self.written.push(written);
+                if written {
+                    self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
+                }
                 self.loops.push(Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() });
                 self.expr(body);
                 self.loops.pop();
+                self.written.pop();
                 self.locals.truncate(mark);
             }
             ExprKind::Continue { args } => {
@@ -690,8 +790,15 @@ impl Completer<'_> {
                     self.expr(a);
                 }
                 let i = self.loops.last().copied().unwrap_or_default();
-                let word = Span::new(span.file, span.start, span.start + 8);
-                self.fill(args, i, word, span);
+                if self.written.last() == Some(&false) {
+                    // It gives the number and all values: only the proofs are left out.
+                    let (_, last) = i.left_out(args.len(), false);
+                    let at = Span::new(span.file, span.end, span.end);
+                    args.extend((0..last).map(|_| Expr { kind: ExprKind::Auto, span: at }));
+                } else {
+                    let word = Span::new(span.file, span.start, span.start + 8);
+                    self.fill(args, i, word, span);
+                }
             }
             ExprKind::Break { value } => self.expr(value),
             ExprKind::Call { callee, groups } => {
@@ -723,10 +830,17 @@ impl Completer<'_> {
                 }
                 self.notes.call(e, &|n| self.locals.iter().all(|l| l.name != n));
             }
-            ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } => {
-                for o in operands {
+            ExprKind::Binary { ops, operands } => {
+                for o in operands.iter_mut() {
                     self.expr(o);
                 }
+                self.notes.comparison(ops, operands);
+            }
+            ExprKind::Logic { and, operands, .. } => {
+                for o in operands.iter_mut() {
+                    self.expr(o);
+                }
+                self.notes.logic(*and, operands);
             }
             ExprKind::Text(parts) => {
                 for p in parts.iter_mut() {
@@ -734,7 +848,11 @@ impl Completer<'_> {
                 }
                 self.notes.parts(span, parts);
             }
-            ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.expr(operand),
+            ExprKind::Neg { operand, .. } => self.expr(operand),
+            ExprKind::Not { op_span, operand } => {
+                self.expr(operand);
+                self.notes.negated(*op_span, operand);
+            }
             ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => self.expr(e),
             ExprKind::At { base, index } => {
                 self.expr(base);
@@ -800,6 +918,8 @@ impl Completer<'_> {
             }
             ExprKind::Match(m) => {
                 self.expr(&mut m.scrut);
+                self.name_rest(m);
+                let before = patterns::looked_at_once(m, &mut self.spent);
                 if let Some(r) = &mut m.returns {
                     let mark = self.locals.len();
                     if let Some(name) = &m.as_name {
@@ -811,8 +931,13 @@ impl Completer<'_> {
                 for arm in &mut m.arms {
                     self.scoped(arm.binders.iter().chain(&m.with_name), &mut arm.body);
                 }
+                if let Some(first) = before {
+                    let tail = Box::new(std::mem::replace(e, Expr { kind: ExprKind::Hole, span }));
+                    e.kind = ExprKind::Block(Block { stmts: vec![first], tail });
+                }
             }
             ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id), body),
+            ExprKind::Short(_) => self.short(e),
             ExprKind::Provide(p) => {
                 for g in &mut p.given {
                     g.service.args.iter_mut().for_each(|a| self.expr(a));

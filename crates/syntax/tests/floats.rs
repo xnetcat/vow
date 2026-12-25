@@ -86,7 +86,7 @@ fn operators_are_the_named_functions() {
         ("a <. b && b <=. a", "if f64.lt(a, b) { f64.le(b, a) } else { false }"),
     ] {
         // The equation of a negation has no binder, as nothing in its branches can use it.
-        let plain = |e: &str| body("Bool", e).replace(" with _ |", " |");
+        let plain = |e: &str| body("Bool", e).replace(" with _ |", " |").replace(" with %operand |", " |");
         assert_eq!(plain(e), plain(named), "{e}");
     }
 }

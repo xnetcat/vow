@@ -16,8 +16,9 @@
 //!
 //! A service can be used between variables that hide what its types mention. So in the types
 //! that are copied from a service every global is written `%.NAME`
-//! ([`crate::Globals::lookup`]), every variable `%NAME%N` and parameter `i` of the service
-//! `%$i`; no program can write one of these.
+//! ([`crate::Globals::lookup`]), every variable `%NAME%rN` and parameter `i` of the service
+//! `%$i`; no program can write one of these. The parameters of an operation that a `provide`
+//! gives are `%NAME%sN`. The letters keep both apart from the names that patterns make.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -207,7 +208,7 @@ impl Pass for Recorder<'_> {
     }
 
     fn bind(&mut self, id: &mut Ident) {
-        let now = format!("%{}%{}", id.name, self.next);
+        let now = format!("%{}%r{}", id.name, self.next);
         self.next += 1;
         self.names.push((std::mem::replace(&mut id.name, now.clone()), now));
     }
@@ -896,7 +897,7 @@ impl Expander<'_> {
             let mut body = op.body;
             self.expr(&mut body);
             self.leave(mark);
-            bodies[i] = Some(lambda(of, args, &op.params, body, op.span));
+            bodies[i] = Some(lambda(of, args, &op.params, body, op.span, &mut self.next));
         }
         let missing: Vec<&str> = service.ops.iter().zip(&bodies).filter(|(_, b)| b.is_none()).map(|(o, _)| o.name.as_str()).collect();
         if !missing.is_empty() {
@@ -946,7 +947,7 @@ impl Expander<'_> {
                 None => at(ExprKind::Hole, span),
                 Some(instead) => at(ExprKind::Call { callee: Box::new(instead.unwrap_or(named(path, span))), groups: vec![group] }, span),
             };
-            out.push(lambda(op, args, &own, body, span));
+            out.push(lambda(op, args, &own, body, span, &mut self.next));
         }
         out
     }
@@ -992,16 +993,17 @@ impl Pass for Calls<'_, '_> {
     fn leave(&mut self, _: usize) {}
 }
 
-/// `proc(params) => body` with the types of `op`.
-fn lambda(op: &Operation, args: &[Expr], params: &[Ident], body: Expr, span: Span) -> Expr {
+/// `proc(params) => body` with the types of `op`. `number` is the last one that the declaration used.
+fn lambda(op: &Operation, args: &[Expr], params: &[Ident], body: Expr, span: Span, number: &mut usize) -> Expr {
     // What each parameter is called in the types and in the lambda. The program's own name is
     // another one for the same variable, so that it hides nothing in the types.
     let mut copy = Copy { args, names: HashMap::new(), at: Some(span) };
     let mut names = Vec::new();
     let mut out = Vec::new();
-    for (i, (p, own)) in op.params.iter().zip(params).enumerate() {
+    for (p, own) in op.params.iter().zip(params) {
+        *number += 1;
         let ty = copy.of(&p.ty);
-        let now = if own.name.starts_with('%') { own.name.clone() } else { format!("%{}%{i}", own.name) };
+        let now = if own.name.starts_with('%') { own.name.clone() } else { format!("%{}%s{number}", own.name) };
         if own.name != "_" && now != own.name {
             names.push((own.clone(), now.clone()));
         }

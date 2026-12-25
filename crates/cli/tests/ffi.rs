@@ -224,6 +224,31 @@ proc main() { let s = \"a\\0b\"; print_line(\"before\"); print_line(t.strlen(s))
     Project::with_library(zero).gives(Some(133), "before\n", "a text for C has a zero byte inside");
 }
 
+/// Nothing from C counts as a value of a type with a condition before a test.
+#[test]
+fn a_type_with_a_condition_is_tested() {
+    let types = "import \"std/option.vow\";
+type Month = i64 where 1 <= self && self <= 12
+extern \"C\" type t.H;
+type Good : Own = t.H where 0 < 1
+type Pair = t.S where 0 < self.a
+";
+    let types = types.replace("type Pair", "extern \"C\" type t.S { s(a: c.int) }\ntype Pair");
+    let p = |src: &str| Project::with_library(&format!("{types}{src}"));
+    let abs = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\n";
+    let test =
+        "proc main() { for n in 11..14 { match Month.check(t.abs(0 - n)) { some(m) => print_line(m), none => print_line(\"none\") } } }";
+    p(&format!("{abs}{test}")).gives(Some(0), "11\n12\nnone\n", "");
+    p(&format!("{abs}proc main() {{ let m: Month = t.abs(3); print_line(m); }}")).refused("E1104", "`Month`");
+    for result in ["Month", "option.Option(Month)", "Good", "option.Owned(Good)", "Pair"] {
+        p(&format!("extern \"C\" proc t.f(n: c.int) -> {result} = \"c\" \"abs\";\nproc main() {{ }}")).refused("E4042", "`T.check(n)`");
+    }
+    for params in ["m: Month", "o: c.out(Month)", "o: c.inout(Month)", "ref o: c.in(Month)", "g: Good", "f: proc(m: Month) -> Unit"] {
+        p(&format!("extern \"C\" proc t.f({params}) = \"c\" \"abs\";\nproc main() {{ }}")).refused("E4042", "");
+    }
+    p("extern \"C\" type t.Q { q(m: Month) }\nproc main() { }").refused("E4042", "field");
+}
+
 /// The number has to fit in the type of C, and the range in the buffer.
 #[test]
 fn the_caller_proves_what_c_needs() {

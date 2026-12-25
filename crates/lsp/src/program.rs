@@ -197,6 +197,12 @@ impl View {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
                     }
+                } else if last > 0 && self.files[from].names.words.contains(&u.parts[0]) {
+                    // `self.f` in the condition of a refinement, where `self` is a word.
+                    for part in 1..=last {
+                        let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
+                        out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
+                    }
                 } else if let Some(p) = self.printing(from, &u.path) {
                     out.push(one(u.at(), p));
                 }
@@ -204,6 +210,10 @@ impl View {
             UseKind::Field => {
                 let types = types.map(|t| t.of_field_after(&u.at())).unwrap_or_default();
                 out.push(Reference { at: u.at(), targets: self.members(from, &u.path, &types, &u.kind) });
+            }
+            UseKind::Changed { whole, .. } => {
+                let types = types.map(|t| t.of_changed(*whole)).unwrap_or_default();
+                out.push(Reference { at: u.at(), targets: self.members(from, &u.path, &types, &UseKind::Field) });
             }
             UseKind::Operation => out.extend(self.global(from, &u.path).map(|t| one(u.at(), t))),
             UseKind::Constructor => {
@@ -232,6 +242,8 @@ type Arms = Vec<(Name, Span)>;
 pub struct Types {
     /// The place, the type and the arms of each, outer ones first. `x.f` is a match too.
     matches: Vec<(Span, Name, Arms)>,
+    /// The type and the end of each `x with { .. }`, whose span only the constructor in it has.
+    changed: Vec<(usize, Name)>,
 }
 
 fn data_name(mut t: &Term) -> Option<Name> {
@@ -247,7 +259,7 @@ fn data_name(mut t: &Term) -> Option<Name> {
 impl Types {
     /// The types in `decl`, an elaborated declaration.
     pub fn of(decl: &Decl) -> Types {
-        let mut matches = Vec::new();
+        let (mut matches, mut changed) = (Vec::new(), Vec::new());
         let mut open: Vec<TermRef> = roots(decl);
         open.reverse();
         while let Some(t) = open.pop() {
@@ -256,15 +268,31 @@ impl Types {
                     matches.push((*span, data, arms.iter().map(|a| (a.ctor.clone(), a.span)).collect()));
                 }
             }
+            if let Term::App { fun, span, .. } = &*t {
+                let head = std::iter::successors(Some(fun), |f| if let Term::App { fun, .. } = &***f { Some(fun) } else { None }).last();
+                match head.map(|h| &**h) {
+                    Some(Term::Global { name, span: of }) if of == span => {
+                        changed.extend(name.rsplit_once('.').map(|(data, _)| (span.end as usize, Name::from(data))));
+                    }
+                    _ => {}
+                }
+            }
             open.extend(children(&t).into_iter().rev());
         }
-        Types { matches }
+        Types { matches, changed }
     }
 
     /// The type of the value whose field is taken last but `back` in the path at `at`.
     fn of_field(&self, at: &Range<usize>, back: usize) -> Vec<Name> {
         let same = |s: &Span| (s.start as usize..s.end as usize) == *at;
         self.matches.iter().filter(|m| same(&m.0) && m.2.len() == 1).nth(back).map(|m| m.1.clone()).into_iter().collect()
+    }
+
+    /// The type of the `x with { .. }` that ends at `whole`.
+    fn of_changed(&self, whole: usize) -> Vec<Name> {
+        let mut out: Vec<Name> = self.changed.iter().filter(|c| c.0 == whole).map(|c| c.1.clone()).collect();
+        out.dedup();
+        out
     }
 
     /// The type of the value whose field is at `at`.

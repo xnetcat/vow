@@ -145,6 +145,14 @@ pub const SERVICE_IN_FN: &str = "E1055";
 pub const SERVICE_LOST: &str = "E1056";
 /// `e?` where the rest of the function cannot be left out.
 pub const TRY_NO_REST: &str = "E1058";
+/// The lines of a `"""` string that do not stand between its quotes, or that are indented less.
+pub const TEXT_LINES: &str = "E0120";
+/// A range or a string after `in` that says nothing about a number.
+pub const EMPTY_SET: &str = "E0121";
+pub const FIELD_TWICE: &str = "E0122";
+pub const NO_BOUND: &str = "E0123";
+pub const FOR_CONTINUE: &str = "E0124";
+pub const FOR_OVER: &str = "E0125";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -209,4 +217,10 @@ pub const ALL: &[(&str, &str)] = &[
     (FOREIGN_TYPE, "a type in an `extern \"C\"` that C has no counterpart for"),
     (FOREIGN_PROOF, "a proof that an `extern \"C\"` wants from C"),
     (FOREIGN_SYMBOL, "what cannot be the name of a function of C, a message of Objective-C or a library"),
+    (TEXT_LINES, "a `\"\"\"` string whose quotes do not stand on lines of their own, or a line of it that is indented less than its closing quotes"),
+    (EMPTY_SET, "a range or a string after `in` without any number in it, or a string with a character outside ASCII"),
+    (FIELD_TWICE, "a field given twice after `with`"),
+    (NO_BOUND, "`type T = ..` without a `where`"),
+    (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
+    (FOR_OVER, "`for x in v` over a value that nothing owns"),
 ];
