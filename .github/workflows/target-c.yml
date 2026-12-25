@@ -13,12 +13,16 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
+  # A pull request with a conflict gets none of it.
+  all:
+    uses: ./.github/workflows/ci.yml
   here:
     strategy:
       fail-fast: false
       matrix:
         include:
           - {runner: ubuntu-24.04, stress: yes, tests: "-p vow-cli --test library --test ffi", backend: "validate"}
+          - {runner: macos-15-intel, tests: "-p vow-cli --test ffi", backend: ""}
           - {runner: ubuntu-24.04-arm, tests: "-p vow-cli --test library --test ffi", backend: "host"}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 80
