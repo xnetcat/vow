@@ -612,6 +612,28 @@ proc zone.of_today(ref name: Str) -> zone.Opened {
   }
 }
 
+// The zone whose file the system does not have by this name. Not every system has files for old names such as `US/Eastern`; then it is the file of
+// the zone that they stand for.
+proc zone.by_link(ref name: Str) -> zone.Opened {
+  match zones.link(name) {
+    none => zone.of_today(name),
+    some(real) => {
+      let path = $"/usr/share/zoneinfo/{real}";
+      let r = fs.read(path);
+      Str.drop(path);
+      Str.drop(real);
+      match r {
+        ok(s) => {
+          let z = zone.of_file(s, Str.clone(name));
+          Str.drop(s);
+          z
+        },
+        error(_) => zone.of_today(name),
+      }
+    },
+  }
+}
+
 // The zone with a name of the time zone database, such as `Europe/Berlin` or `UTC`.
 proc zone.open(ref name: Str) -> zone.Opened {
   if zone.is_name(name, 0, true) {
@@ -624,7 +646,7 @@ proc zone.open(ref name: Str) -> zone.Opened {
         Str.drop(s);
         z
       },
-      error(_) => zone.of_today(name),
+      error(_) => zone.by_link(name),
     }
   } else {
     zone.Opened.missing

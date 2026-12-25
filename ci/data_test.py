@@ -127,6 +127,20 @@ def zone(rnd):
         days = [rnd.randint(-1_000_000_000, high) for _ in range(300)]
         want = [str(kind(z, t)[0]) for t in days]
         same("today", name, " ".join(map(str, days)), lambda got, want=want, days=days: len(got.split()) == len(want) and all(g == w or g == "1" and t < now for g, w, t in zip(got.split(), want, days)))
+    # Old names, for which not every system has files (Ubuntu has them in a package of its own): they are known all the same.
+    table = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "std", "zones.vow")).read()
+    links = [line.split() for line in re.search(r'fn zones\.links\(\).*?"\\n(.*?)\\n"', table, re.S)[1].split("\\n")]
+    assert ["America/New_York", "US/Eastern"] in links and len(links) > 90
+    for real, *others in links:
+        for name in others:
+            z = zoneinfo.ZoneInfo(name if name in names else real)
+            times = [rnd.randint(low, high) for _ in range(40)]
+            answers = [kind(z, t) for t in times]
+            words = " ".join(map(str, times))
+            same("kind", name, words, lambda got, answers=answers: [(int(a), b) for a, b in zip(got.split()[::3], got.split()[1::3])] == answers)
+            days = [t for t in times if t > now]
+            want = [str(kind(z, t)[0]) for t in days]
+            same("today", name, " ".join(map(str, days)), lambda got, want=want: got.split() == want)
     for bad in ["", "A", "AB3", "ABC", "ABC3DEF,", "ABC3DEF,M3.2.0", "ABC3DEF,M13.2.0,M1.1.1", "ABC3DEF,M3.2.0,M11.1.0x", "ABC168", "ABC3:60",
                 "<AB>3", "<ABC3", "ABC3DEF,J0,J3", "ABC3DEF,366,3", "ABC3DEF,M3.6.0,M1.1.1", "ABC3DEF,M3.1.7,M1.1.1"]:
         same("rule", bad, "0", "broken")

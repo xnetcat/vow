@@ -24,8 +24,8 @@ Time zones by name.
 | `zone.free(z)`, `zone.clone(z)` | |
 
 The files of the system, `/usr/share/zoneinfo`, know all changes of the past. Where there are none, as in a page, `zone.open` takes the rules of today, which are in the
-compiler (13 kB, time zone database 2026f). They are right from `z.since` on, in seconds since 1970; for a moment before that they say what would hold if the rules had always
-been the same.
+compiler (14 kB, time zone database 2026f). They are right from `z.since` on, in seconds since 1970; for a moment before that they say what would hold if the rules had always
+been the same. Old names such as `US/Eastern`, for which not every system has files, are known everywhere.
 
 ```vow
 import "std/zone.vow";

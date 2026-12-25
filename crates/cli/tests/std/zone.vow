@@ -33,6 +33,26 @@ proc test.a_day_with_23_hours() -> Bool {
   }
 }
 
+proc shows(o: zone.Opened, t: i64, offset: i64, ref name: Str) -> Bool {
+  match o {
+    ok(z) => {
+      let good = zone.kind_at(z, t).offset == offset && z.name == name;
+      zone.free(z);
+      good
+    },
+    _ => false,
+  }
+}
+
+// Not every system has files for these, and a page has none at all.
+proc test.old_names() -> Bool {
+  shows(zone.open("US/Eastern"), 1782864000, -14400, "US/Eastern")
+    && shows(zone.open("Asia/Calcutta"), 1782864000, 19800, "Asia/Calcutta")
+    && shows(zone.of_today("US/Eastern"), 1782864000, -14400, "US/Eastern")
+    && shows(zone.of_today("GMT"), 1782864000, 0, "GMT") && !shows(zone.open("US"), 0, 0, "US")
+    && !shows(zone.open("US/East"), 0, 0, "US/East")
+}
+
 proc offset(ref rule: Str, t: i64) -> i64 {
   match zone.posix(rule) {
     ok(z) => {

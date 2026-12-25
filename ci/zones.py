@@ -4,6 +4,9 @@
 The directory is that of the time zone database (https://www.iana.org/time-zones), as `zic` makes it, with its `tzdata.zi`. The
 database is in the public domain. Of each zone only the rule of today is taken, which is at the end of its file, and the day from
 which on it says the same as the file.
+
+Old names (`US/Eastern`) and second names stand in a table of their own, by the lines `L` of `tzdata.zi`: many systems have no files for them, Ubuntu
+only in the package `tzdata-legacy`. So it does not matter whether the machine that runs this has them.
 """
 import bisect
 import collections
@@ -29,8 +32,31 @@ fn zones.all() -> Str {{
   "{table}"
 }}
 
-// For the name of a zone the day, a space and the rule.
-fn zones.find(ref name: Str) -> option.Owned(Str) {{
+// A line for each zone that has other names, too: its name, and behind it the others.
+fn zones.links() -> Str {{
+  "{links}"
+}}
+
+// The zone that `name` is another name of, such as `America/New_York` for `US/Eastern`.
+fn zones.link(ref name: Str) -> option.Owned(Str) {{
+  let all = zones.links();
+  let what = $" {{name}} ";
+  let r = match text.find(all, what, 0) {{
+    none => option.Owned.none(Str),
+    some(at) => if at <= Str.len(all) {{
+      let line = zones.last(all, '\\n', at) + 1;
+      option.Owned.some(Str, text.slice(all, line, option.or(text.find_byte(all, ' ', line), 0)))
+    }} else {{
+      option.Owned.none(Str)
+    }},
+  }};
+  let _ = Str.drop(all);
+  let _ = Str.drop(what);
+  r
+}}
+
+// For the name of a zone that is no link the day, a space and the rule.
+fn zones.rule(ref name: Str) -> option.Owned(Str) {{
   let all = zones.all();
   let what = $" {{name}} ";
   let r = match text.find(all, what, 0) {{
@@ -48,6 +74,18 @@ fn zones.find(ref name: Str) -> option.Owned(Str) {{
   let _ = Str.drop(all);
   let _ = Str.drop(what);
   r
+}}
+
+// The same for any name.
+fn zones.find(ref name: Str) -> option.Owned(Str) {{
+  match zones.link(name) {{
+    none => zones.rule(name),
+    some(real) => {{
+      let r = zones.rule(real);
+      let _ = Str.drop(real);
+      r
+    }},
+  }}
 }}
 '''
 
@@ -108,7 +146,15 @@ def rule_of(path):
 
 def main():
     root = sys.argv[1]
-    version = open(os.path.join(root, "tzdata.zi")).readline().split()[-1]
+    with open(os.path.join(root, "tzdata.zi")) as f:
+        version = f.readline().split()[-1]
+        link = {to: name for kind, name, to in (line.split() for line in f if line.startswith("L "))}
+    others = collections.defaultdict(list)
+    for name in sorted(link):
+        real = link[name]
+        while real in link:
+            real = link[real]
+        others[real].append(name)
     files_of = {}
     rules = collections.defaultdict(lambda: collections.defaultdict(list))
     for directory, _, files in os.walk(root):
@@ -117,7 +163,8 @@ def main():
             name = path[len(root):].strip("/")
             if name.split("/")[0] in ("right", "posix", "posixrules", "localtime", "Factory"):
                 continue
-            files_of[name] = path
+            if name not in link:
+                files_of[name] = path
     # Four at a time: it is half a minute of work.
     with multiprocessing.Pool(4) as pool:
         for name, found in zip(files_of, pool.map(rule_of, files_of.values(), chunksize=8)):
@@ -126,7 +173,11 @@ def main():
     lines = []
     for rule in sorted(rules):
         lines.append(rule + "".join(f"|{d} {' '.join(sorted(n))} " for d, n in sorted(rules[rule].items())))
-    print(HEAD.format(version=version, table="\\n" + "\\n".join(lines) + "\\n"), end="")
+    known = {name for days in rules.values() for names in days.values() for name in names}
+    if not known.issuperset(others):
+        sys.exit(f"no files for {sorted(set(others) - known)}")
+    links = "".join(f"\\n{real} {' '.join(names)} " for real, names in sorted(others.items())) + "\\n"
+    print(HEAD.format(version=version, links=links, table="\\n" + "\\n".join(lines) + "\\n"), end="")
 
 
 main()
