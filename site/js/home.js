@@ -67,7 +67,7 @@ function end(canvas) {
   const draw = () => {
     const { g, w } = sheet(canvas), W = w < 700 ? 15 : 24, n = w < 700 ? 1 : 2, d = W * 1.6;
     const path = [[-W, 34]];
-    for (let i = 0; i < n; i++) { const x = (w * (i + 1)) / (n + 1); path.push([x + d * 1.5, 34, W * 1.2], [x + d * 1.5, 34 + d * 2, W * 1.3], [x - d * 0.6, 34 + d * 2, W * 1.3], [x - d * 0.6, 34, W * 1.3], [x + d * 1.4, 34 - 0.1, 0]); }
+    for (let i = 0; i < n; i++) { const x = (w * (i + 1)) / (n + 1); path.push([x + d * 1.5, 34, d], [x + d * 1.5, 34 + d * 2, d], [x - d * 0.6, 34 + d * 2, d], [x - d * 0.6, 34, d], [x + d * 1.4, 34 - 0.1, 0]); }
     path.push([w + W, 34]);
     rope(g, bend(path), { width: W, ink: colour("blue"), over: 1 });
   };

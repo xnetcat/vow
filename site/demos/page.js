@@ -2,7 +2,7 @@
 import { load, paint, tell } from "../js/checker.js";
 import { $, choice, edit, soon } from "../js/demo.js";
 
-const CHECKED = /if taken < 12 \{ (.*?) \} else \{ .*? \}(?=,\n)/;
+const CHECKED = /if taken < 12 \{ (.*?) \} else \{ .*? \}(?=\)\),\n)/;
 
 export default function (root) {
   const hall = $(".shown", root), says = $(".says", root), tabs = $(".tabs", root), [has, not] = tabs.children;

@@ -6,13 +6,17 @@ type River { river(man: Bool, wolf: Bool, goat: Bool, cabbage: Bool) } derive (e
 
 fn same(a: Bool, b: Bool) -> Bool { if a { b } else { !b } }
 
-// The man crosses alone, or takes one along.
+fn taking(out: model.Steps(River), ref who: Str, here: Bool, r: River) -> model.Steps(River) {
+  if here { model.step(out, who, r) } else { out }
+}
+
+// The man crosses alone, or takes one along that is on his side.
 fn next(r: River, out: model.Steps(River)) -> model.Steps(River) {
   let river(m, w, g, c) = r;
   let out = model.step(out, "alone", River.river(!m, w, g, c));
-  let out = if same(w, m) { model.step(out, "wolf", River.river(!m, !w, g, c)) } else { out };
-  let out = if same(g, m) { model.step(out, "goat", River.river(!m, w, !g, c)) } else { out };
-  if same(c, m) { model.step(out, "cabbage", River.river(!m, w, g, !c)) } else { out }
+  let out = taking(out, "wolf", same(w, m), River.river(!m, !w, g, c));
+  let out = taking(out, "goat", same(g, m), River.river(!m, w, !g, c));
+  taking(out, "cabbage", same(c, m), River.river(!m, w, g, !c))
 }
 
 // Nobody is eaten.

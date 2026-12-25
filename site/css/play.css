@@ -111,7 +111,7 @@
   .desk main { grid-template: "rail" auto "views" auto "state" auto "read" minmax(0, 1fr) / minmax(0, 1fr); }
   .views #t-code { display: block; }
   .write { grid-row: 3 / -1; grid-column: 1; }
-  .desk[data-show="code"] :is(.state, .read), .desk:not([data-show="code"]) .write { display: none; }
+  .desk[data-show="code"] :is(.state, .read), .desk:not([data-show="code"]) .write { display: none !important; }
 }
 @media (max-width: 700px) {
   .desk { --gap: 14px; }

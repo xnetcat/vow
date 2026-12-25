@@ -12,13 +12,13 @@ export default function (root) {
   const redraw = stage($("canvas", root), ({ g, w, h }) => {
     const small = w < 420, W = small ? 13 : 17, left = 20, dx = (w - 2 * left) / 14, x = (i) => left + i * dx, top = 52, base = h - 44, ink = css("--metal"), on = shown > 0.55 && shown < 12.45;
     // The rope is a little longer than the way. Where the ring hangs it is the longest, as on an ellipse.
-    const a = x(1), b = x(12), long = (b - a) * 1.09, half = long / 2, mid = (a + b) / 2, at = Math.max(a + 8, Math.min(b - 8, x(shown)));
-    const deep = Math.sqrt(half * half - (b - a) ** 2 / 4) * Math.sqrt(Math.max(0, 1 - ((at - mid) / half) ** 2));
-    const y = on ? top + deep : top + 24 + (base - top - 50) * fall, ring = small ? 17 : 21;
+    const ring = small ? 17 : 21, a = x(1), b = x(12), low = Math.min((b - a) * 0.217, base - top - ring - 12), half = Math.hypot((b - a) / 2, low), mid = (a + b) / 2, at = Math.max(a + 8, Math.min(b - 8, x(shown)));
+    const deep = low * Math.sqrt(Math.max(0, 1 - ((at - mid) / half) ** 2));
+    const y = on ? top + deep : top + 24 + (base - top - 50) * fall;
     g.fillStyle = ink;
     for (const p of [1, 12]) { g.fillRect(x(p) - 4, top - 8, 8, base - top + 8); }
     g.fillRect(x(0) - 10, base, x(14) - x(0) + 20, 5);
-    const line = on ? [[a, top], [at, top + deep, 34], [b, top]] : [[a, top], [mid, top + Math.sqrt(half * half - (b - a) ** 2 / 4) * 0.8, 400], [b, top]];
+    const line = on ? [[a, top], [at, top + deep, 34], [b, top]] : [[a, top], [mid, top + low * 0.8, 400], [b, top]];
     const hoop = (front) => { g.beginPath(); g.ellipse(x(shown), y + (on ? 7 : 0), ring * 0.62, ring, 0, front ? Math.PI / 2 : -Math.PI / 2, front ? Math.PI * 1.5 : Math.PI / 2); g.lineWidth = small ? 5 : 6; g.strokeStyle = on ? css("--ink") : css("--red"); g.stroke(); };
     hoop(false);
     rope(g, bend(line, 2), { width: W, ink: colour("blue") });

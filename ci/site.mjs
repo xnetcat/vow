@@ -349,6 +349,7 @@ async function play(tab) {
   await tab.goto("about:blank");
   await tab.goto(`${address}play/#x=sum`);
   await tab.until(ended, WAIT);
+  if (await tab.eval("[...document.querySelectorAll('.files button, .views button, .rail button')].some((b) => { const r = b.getBoundingClientRect(), x = r.x + r.width / 2; return x < innerWidth && !b.contains(document.elementFromPoint(x, r.y + r.height / 2)) })")) say("on a phone something lies over the buttons");
   await tab.click(".go");
   await until("Run does not show the output", "document.body.dataset.show === 'out'");
   await tab.until("!document.querySelector('.go').disabled", WAIT);
