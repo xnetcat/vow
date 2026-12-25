@@ -111,7 +111,7 @@ use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
 pub use memory::{about, Memory};
-pub use shelf::{private, tidy, Shelf, MOST};
+pub use shelf::{open, tidy, Shelf, MOST};
 pub use store::Cache;
 pub use unit::{Contents, Damaged, Folder, Is, Unit, Units};
 
@@ -138,6 +138,10 @@ pub trait SecondChecker {
     fn assume_later(&mut self, _later: Rc<dyn Later>) -> bool {
         false
     }
+    /// The declarations that this checker takes without a proof, as `vow_recheck::Rechecker::assumptions` says them.
+    fn assumptions(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A checker that has verified the same declarations. `None` when it cannot be copied:
     /// only [`CachedEnv::copy`] needs that.
     fn copy(&self) -> Option<Box<dyn SecondChecker>> {
@@ -161,6 +165,10 @@ impl SecondChecker for vow_recheck::Rechecker {
     fn assume_later(&mut self, later: Rc<dyn Later>) -> bool {
         vow_recheck::Rechecker::assume_later(self, later);
         true
+    }
+
+    fn assumptions(&self) -> Vec<String> {
+        vow_recheck::Rechecker::assumptions(self)
     }
 
     fn copy(&self) -> Option<Box<dyn SecondChecker>> {
@@ -358,6 +366,11 @@ impl CachedEnv {
     /// Whether a second checker runs.
     pub fn rechecks(&self) -> bool {
         self.second.is_some()
+    }
+
+    /// See [`SecondChecker::assumptions`]. Nothing without a second checker.
+    pub fn assumptions(&self) -> Vec<String> {
+        self.second.as_ref().map(|s| s.assumptions()).unwrap_or_default()
     }
 
     /// Number of declarations the second checker has verified so far (not counting those
@@ -702,6 +715,8 @@ fn disagreement(name: &Name, ds: Vec<Diag>) -> Vec<Diag> {
 #[doc(hidden)]
 pub mod testing {
     use vow_core::{Decl, Span};
+
+    pub use crate::shelf::is_ours;
 
     /// The full serialisation of `d`, spans relative to `d`'s own span.
     pub fn encode_decl(d: &Decl) -> Vec<u8> {

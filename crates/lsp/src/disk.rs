@@ -10,7 +10,7 @@ pub const MAX_SOURCE: usize = 16 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 mod real {
     use std::cell::RefCell;
-    use std::collections::HashSet;
+    use std::collections::HashMap;
     use std::fs::File;
     use std::io::{Error, ErrorKind, Read, Result};
     use std::path::{Path, PathBuf};
@@ -30,8 +30,8 @@ mod real {
         Package(PathBuf, String),
     }
 
-    /// What was asked since [`record`]. `None` in it: something that cannot be asked again.
-    struct Record(Option<Vec<Asked>>, HashSet<(u8, PathBuf)>);
+    /// What was asked since [`record`], and where each question is in it. `None`: something that cannot be asked again.
+    struct Record(Option<Vec<Asked>>, HashMap<(u8, PathBuf), usize>);
 
     thread_local! {
         static RECORD: RefCell<Option<Record>> = const { RefCell::new(None) };
@@ -39,19 +39,21 @@ mod real {
 
     /// From now on keeps what this thread asks.
     pub fn record() {
-        RECORD.with(|r| *r.borrow_mut() = Some(Record(Some(Vec::new()), HashSet::new())));
+        RECORD.with(|r| *r.borrow_mut() = Some(Record(Some(Vec::new()), HashMap::new())));
     }
 
-    /// Ends [`record`]. `None` when something was asked that cannot be asked again, such as what comes out of a pipe.
+    /// Ends [`record`]. `None` when something was asked that cannot be asked again, such as what comes out of a pipe, or got
+    /// two answers: what was loaded then is of no one state of the disk.
     pub fn recorded() -> Option<Vec<Asked>> {
         RECORD.with(|r| r.borrow_mut().take())?.0
     }
 
-    /// Adds a question to the record, if there is one. The first answer counts.
+    /// Adds a question to the record, if there is one.
     pub fn asked(question: impl FnOnce() -> Asked) {
         RECORD.with(|r| {
             let mut r = r.borrow_mut();
-            let Some(Record(Some(all), known)) = r.as_mut() else { return };
+            let Some(Record(kept, known)) = r.as_mut() else { return };
+            let Some(all) = kept else { return };
             let q = question();
             let which = match &q {
                 Asked::Read(p, _) => (0, p.clone()),
@@ -59,8 +61,11 @@ mod real {
                 Asked::IsEntry(p, _) => (2, p.clone()),
                 Asked::Package(p, _) => (3, p.clone()),
             };
-            if known.insert(which) {
-                all.push(q);
+            let at = *known.entry(which).or_insert(all.len());
+            match all.get(at) {
+                None => all.push(q),
+                Some(first) if *first == q => {}
+                Some(_) => *kept = None,
             }
         });
     }
@@ -173,6 +178,23 @@ mod real {
             std::fs::rename(&a, dir.join("b.vow")).expect("mv");
             std::os::unix::fs::symlink("b.vow", &a).expect("link");
             assert!(!same(), "the same text under another name");
+            // Something changes while a program is loaded.
+            let changes: [&dyn Fn(); 3] = [&|| _ = is_entry(&gone), &|| _ = read(&a), &|| _ = canonicalize(&a)];
+            for (i, ask) in changes.iter().enumerate() {
+                record();
+                ask();
+                ask();
+                assert_eq!(recorded().map(|r| r.len()), Some(1), "{i}: asked twice, the same");
+                record();
+                ask();
+                match i {
+                    0 => std::fs::write(&gone, "").expect("write"),
+                    1 => std::fs::write(&a, "three").expect("write"),
+                    _ => std::fs::remove_file(&a).expect("rm"),
+                }
+                ask();
+                assert_eq!(recorded(), None, "{i}: another answer");
+            }
             record();
             assert!(read_named("/dev/null").is_ok());
             assert_eq!(recorded(), None, "a device");

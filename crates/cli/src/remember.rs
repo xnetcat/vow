@@ -19,17 +19,15 @@
 //! tables of the library that changes nothing a program can see, but a test that has such a number in
 //! its hands can end differently, so it always runs ([`hashes`]).
 //!
-//! An entry is a file in the cache directory, written like those of the proof cache
-//! (`crates/cache/src/store.rs`) under a name of its own first, with a checksum: one that is damaged
-//! or half written is none. Like the proof cache, the directory is trusted.
+//! An entry is a file of a [`Shelf`]: one that is damaged or half written is none.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use vow_core::sha256::{hex, sha256};
+use vow_cache::Shelf;
+use vow_core::sha256::sha256;
 use vow_core::{Decl, FnDecl, Link, Name, Term};
 
 use crate::effects::{function, mentions, Effects, Kind, Kinds, Mention};
@@ -41,8 +39,6 @@ pub const COMPILER: &str = env!("VOW_COMPILER_FINGERPRINT");
 /// The directory for the entries in the cache directory. Another format gets another one.
 const DIR: &str = "tests-1";
 const MAGIC: &[u8; 8] = b"VOWTEST1";
-/// Larger files are not read. Of each stream 64 KiB are kept.
-const MAX_FILE: u64 = 1 << 20;
 
 pub type Key = [u8; 32];
 
@@ -70,21 +66,16 @@ pub(crate) fn take<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 impl Passed {
-    fn encode(&self, key: &Key) -> Vec<u8> {
-        let mut payload = key.to_vec();
+    fn encode(&self) -> Vec<u8> {
+        let mut payload = Vec::new();
         put(&mut payload, self.stdout.as_bytes());
         put(&mut payload, self.stderr.as_bytes());
         let cases = self.cases.map_or(Vec::new(), |c| c.map(u64::to_le_bytes).concat());
         put(&mut payload, &cases);
-        [&MAGIC[..], &payload, &sha256(&payload)].concat()
+        payload
     }
 
-    fn decode(file: &[u8], key: &Key) -> Option<Passed> {
-        let (payload, sum) = file.strip_prefix(MAGIC)?.split_last_chunk::<32>()?;
-        if sha256(payload) != *sum {
-            return None;
-        }
-        let mut rest = payload.strip_prefix(key)?;
+    fn decode(mut rest: &[u8]) -> Option<Passed> {
         let mut text = || String::from_utf8(take(&mut rest)?.to_vec()).ok();
         let (stdout, stderr) = (text()?, text()?);
         let cases = match take(&mut rest)? {
@@ -100,43 +91,26 @@ impl Passed {
 }
 
 /// The entries on disk.
-pub struct Store(PathBuf);
-
-static WRITTEN: AtomicU64 = AtomicU64::new(0);
+pub struct Store(Shelf);
 
 impl Store {
     /// `None` when the directory cannot be used: then every test runs.
     pub fn open(cache: &Path) -> Option<Store> {
-        let dir = cache.join(DIR);
-        vow_cache::private(&dir).ok()?;
-        Some(Store(dir))
-    }
-
-    fn path(&self, key: &Key) -> PathBuf {
-        self.0.join(hex(key))
+        crate::usable(Shelf::open(cache, DIR, MAGIC)).map(Store)
     }
 
     pub fn get(&self, key: &Key) -> Option<Passed> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        let file = std::fs::File::open(self.path(key)).ok()?;
-        file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
-        Passed::decode(&bytes, key)
+        Passed::decode(&self.0.get(key)?)
     }
 
     /// A test that cannot be remembered just runs again, so errors do not matter.
     pub fn put(&self, key: &Key, passed: &Passed) {
-        let n = WRITTEN.fetch_add(1, Ordering::Relaxed);
-        let path = self.path(key);
-        let new = path.with_extension(format!("{}-{n}", std::process::id()));
-        if std::fs::write(&new, passed.encode(key)).and_then(|()| std::fs::rename(&new, &path)).is_err() {
-            let _ = std::fs::remove_file(&new);
-        }
+        self.0.put(key, &passed.encode());
     }
 
     /// A test that passed once and now failed is not to be believed.
     pub fn forget(&self, key: &Key) {
-        let _ = std::fs::remove_file(self.path(key));
+        self.0.forget(key);
     }
 }
 
@@ -317,19 +291,14 @@ mod tests {
 
     #[test]
     fn an_entry_that_is_damaged_is_none() {
-        let key = [7; 32];
         for cases in [None, Some([200, 3, u64::MAX])] {
             let p = Passed { stdout: "a\n".into(), stderr: String::new(), cases };
-            let file = p.encode(&key);
-            assert_eq!(Passed::decode(&file, &key), Some(p));
-            assert_eq!(Passed::decode(&file, &[8; 32]), None);
-            for i in 0..file.len() {
-                assert_eq!(Passed::decode(&file[..i], &key), None, "cut at {i}");
-                let mut other = file.clone();
-                other[i] ^= 1;
-                assert_eq!(Passed::decode(&other, &key), None, "changed at {i}");
+            let bytes = p.encode();
+            assert_eq!(Passed::decode(&bytes), Some(p));
+            for i in 0..bytes.len() {
+                assert_eq!(Passed::decode(&bytes[..i]), None, "cut at {i}");
             }
-            assert_eq!(Passed::decode(&[&file[..], b"x"].concat(), &key), None);
+            assert_eq!(Passed::decode(&[&bytes[..], b"x"].concat()), None);
         }
     }
 }

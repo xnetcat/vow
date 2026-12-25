@@ -62,7 +62,12 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
             String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?
         }
     };
-    let engine = Engine::new(Box::new(Driver), Driver.cache_dir(Some(Path::new(""))).as_deref().filter(|_| at.is_some()), true);
+    let mut engine = Engine::new(Box::new(Driver), None, true);
+    if at.is_some() {
+        if let Err(why) = engine.set_cache(Driver.cache_dir(Some(Path::new(""))).as_deref()) {
+            complain!("warning: {why}");
+        }
+    }
     let mut session = Session::new(engine);
     let answer = match at {
         None => Ok(query::symbols(file, &text, &session.derived_in(file, &text))),

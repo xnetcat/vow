@@ -153,7 +153,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let ty = eval_type(env, span, &a.ty)?;
             let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(a.name.clone(), g);
-            env.axioms.push(a.name.clone());
+            env.has_axiom(&a.name);
         }
         Decl::Fn(f) => {
             let arity = f.params.len();

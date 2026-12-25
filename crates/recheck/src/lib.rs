@@ -93,7 +93,7 @@ use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::later::Later;
 use vow_core::{
-    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Param, RecDecl, Sort, Span, Term, TermRef,
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term, TermRef,
     TypeConstDecl,
 };
 
@@ -124,7 +124,8 @@ thread_local! {
 #[derive(Clone)]
 struct Core {
     globals: Globals,
-    assumptions: Vec<String>,
+    /// Each with the number of those that [`Rechecker::assume_later`] had given when it was declared.
+    assumptions: Vec<(usize, Name)>,
 }
 
 impl Default for Rechecker {
@@ -317,9 +318,11 @@ impl Rechecker {
         }
     }
 
-    /// Names of declarations accepted without proof (axioms, builtins, externs).
+    /// Names of declarations accepted without proof (axioms, builtins, externs), in the order of the program. Those that
+    /// [`Rechecker::assume_later`] gave are among them whether they were looked up or not.
     pub fn assumptions(&self) -> Vec<String> {
-        self.core.assumptions.clone()
+        let all = vow_core::later::in_order(&self.core.globals.assumed(), &self.core.assumptions);
+        all.iter().map(|n| n.to_string()).collect()
     }
 }
 
@@ -409,6 +412,10 @@ impl Core {
         }
     }
 
+    fn believes(&mut self, name: &Name) {
+        self.assumptions.push((self.globals.assumed_so_far(), name.clone()));
+    }
+
     fn checker(&self, span: Span, in_proc: bool) -> Checker<'_> {
         Checker::new(Machine::new(&self.globals, FUEL, span), in_proc)
     }
@@ -422,7 +429,7 @@ impl Core {
     fn check_axiom(&mut self, a: &AxiomDecl) -> R<()> {
         self.checker(a.span, false).check_type(&mut Ctx::default(), &a.ty)?;
         self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque });
-        self.assumptions.push(a.name.to_string());
+        self.believes(&a.name);
         Ok(())
     }
 
@@ -431,7 +438,7 @@ impl Core {
         params(&mut self.checker(c.span, false), &mut Ctx::default(), &c.params, false)?;
         let ty = pis(&c.params, false, sort_term(c.sort));
         self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType });
-        self.assumptions.push(c.name.to_string());
+        self.believes(&c.name);
         Ok(())
     }
 
@@ -447,7 +454,7 @@ impl Core {
         }
         let kind = extern_kind(e);
         self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind });
-        self.assumptions.push(e.name.to_string());
+        self.believes(&e.name);
         Ok(())
     }
 
@@ -563,7 +570,7 @@ impl Core {
             }
             Decl::Axiom(a) => {
                 self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque });
-                self.assumptions.push(a.name.to_string());
+                self.believes(&a.name);
             }
             Decl::Extern(e) => {
                 if e.link != Link::Builtin && e.kind != FnKind::Proc {
@@ -571,12 +578,12 @@ impl Core {
                 }
                 let kind = extern_kind(e);
                 self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind });
-                self.assumptions.push(e.name.to_string());
+                self.believes(&e.name);
             }
             Decl::TypeConst(c) => {
                 let ty = pis(&c.params, false, sort_term(c.sort));
                 self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType });
-                self.assumptions.push(c.name.to_string());
+                self.believes(&c.name);
             }
         }
         Ok(())

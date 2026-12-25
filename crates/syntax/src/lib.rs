@@ -70,6 +70,8 @@ pub struct Globals {
     reserved: Vec<String>,
     /// The services. Each is also a proc of the same name ([`services`]).
     services: HashMap<String, Rc<services::Service>>,
+    /// What is known of calls of the operations of each service. A function of another file may have the name of one.
+    operations: HashMap<String, implied::Own>,
     /// The procs that need some.
     needs: HashMap<String, services::Needs>,
     /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
@@ -106,6 +108,7 @@ impl Globals {
             types: HashMap::new(),
             reserved: Vec::new(),
             services: HashMap::new(),
+            operations: HashMap::new(),
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
@@ -221,23 +224,35 @@ impl Globals {
         self.types.entry(name).or_insert(info);
     }
 
-    pub(crate) fn type_info(&self, name: &str) -> Option<&TypeInfo> {
-        self.types.get(name)
+    /// What is known of the type `name`, unless the file of `vis` does not see it.
+    pub(crate) fn type_info(&self, name: &str, vis: Vis) -> Option<&TypeInfo> {
+        self.types.get(name).filter(|_| !matches!(self.lookup(name, vis), Lookup::Hidden))
     }
 
     /// What a call of `name` from the file of `vis` may leave out.
     pub(crate) fn implied(&self, name: &str, vis: Vis) -> Implied {
-        // An operation of a service need not be a declaration.
-        let service = name.rsplit_once('.').filter(|(s, _)| self.services.contains_key(*s));
-        let visible = self.visible_kind(service.map_or(name, |(s, _)| s), vis).is_some();
-        self.implied.get(name).filter(|_| visible).copied().unwrap_or_default()
+        if let Some(own) = self.operation(name, vis) {
+            return own.implied.iter().find(|(n, _)| n == name).map(|(_, i)| *i).unwrap_or_default();
+        }
+        self.visible_kind(name, vis).and_then(|_| self.implied.get(name)).copied().unwrap_or_default()
     }
 
-    /// Records what calls of `name` may leave out, unless something is known already.
     /// The names of the parameters of the global `name`, if it is visible from the file of `vis`.
     pub(crate) fn names(&self, name: &str, vis: Vis) -> Option<Names> {
         self.visible_kind(name, vis)?;
-        self.names.get(name).cloned()
+        match self.operation(name, vis) {
+            Some(own) => own.names.iter().find(|(n, _)| n == name).map(|(_, names)| names.clone()),
+            None => self.names.get(name).cloned(),
+        }
+    }
+
+    /// What is known of the operations of the service that `name` is one of, if the file of `vis` sees it. An operation need
+    /// not be a declaration.
+    fn operation(&self, name: &str, vis: Vis) -> Option<&implied::Own> {
+        let (service, _) = name.rsplit_once('.')?;
+        let own = self.operations.get(service)?;
+        self.visible_kind(service, vis)?;
+        own.names.iter().any(|(n, _)| n == name).then_some(own)
     }
 
     /// Takes in what is known of calls of the declarations of an item.
@@ -250,6 +265,12 @@ impl Globals {
         }
     }
 
+    /// The same for the operations of `service`.
+    pub(crate) fn insert_operations(&mut self, service: String, own: Own) {
+        self.operations.entry(service).or_insert(own);
+    }
+
+    /// Records what calls of `name` may leave out, unless something is known already.
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
         if implied.says_something() {
             self.implied.entry(name).or_insert(implied);

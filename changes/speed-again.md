@@ -6,4 +6,8 @@
 
 ### The compiler and the tools
 
-- `.vow-cache` stays below 512 MiB: what was not used for the longest time is removed. A cache directory that other users can write to is not used.
+- `.vow-cache` stays below 512 MiB: what was not used for the longest time is removed. If other users can write to the cache or to a directory in it, that is not used, and `vow` says so.
+  This can be so for a `.vow-cache` of an earlier version: `chmod go-w .vow-cache .vow-cache/*` once, or delete it.
+- A service in a file that another file does not import has no effect on that file any more. Before, a call of a function named like the service (`Log.twice` beside a
+  `service Log`) could be refused with `E2002`, depending on the order of the imports.
+- `vow build` into a directory that cannot be written is an error also when the file there is already right.

@@ -2100,7 +2100,8 @@ The language server and the playground do not make this comparison.
 Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
 files and whole runs; whoever can write there can make a program "check", and `--no-cache` checks
-everything from scratch. A directory that others can write to is not used. [TRUST.md](TRUST.md) says what
+everything from scratch. If others can write to the cache or to a directory in it, that is not used, and `vow` says so.
+Delete a `.vow-cache` that came with somebody else's files. [TRUST.md](TRUST.md) says what
 is remembered and lists all that is trusted.
 
 ## 10. Tools

@@ -416,9 +416,12 @@ impl Engine {
         }
     }
 
-    /// Uses the proof cache in `cache` from now on, or none.
-    pub fn set_cache(&mut self, cache: Option<&Path>) {
-        self.set_results(cache.and_then(|d| Cache::open(d).ok()));
+    /// Uses the proof cache in `cache` from now on, or none. If that one cannot be used, says why.
+    pub fn set_cache(&mut self, cache: Option<&Path>) -> Result<(), String> {
+        let opened = cache.map(|d| Cache::open(d).map_err(|e| format!("the cache cannot be used: {e}"))).transpose();
+        let (cache, said) = opened.map_or_else(|e| (None, Err(e)), |c| (c, Ok(())));
+        self.set_results(cache);
+        said
     }
 
     /// [`Engine::set_cache`] with a cache that is open.

@@ -34,8 +34,26 @@ pub trait Later {
     /// Those of them that are axioms, in the order of the program.
     fn axioms(&self) -> Vec<&Name>;
 
+    /// Those that say something without a proof: axioms, and what the compiler, the host or C has. In the order of the program.
+    fn assumed(&self) -> Vec<&Name>;
+
     /// Those that the host sees: `extern` and `export`.
     fn linked(&self) -> Vec<&Name>;
+}
+
+/// Names in the order of the program: those of `later`, and among them `own`, each with how many of `later` there were when it was
+/// declared.
+pub fn in_order(later: &[&Name], own: &[(usize, Name)]) -> Vec<Name> {
+    let mut out = Vec::with_capacity(later.len() + own.len());
+    let mut from = 0;
+    for (before, name) in own {
+        let to = (*before).clamp(from, later.len());
+        out.extend(later[from..to].iter().map(|n| (*n).clone()));
+        out.push(name.clone());
+        from = to;
+    }
+    out.extend(later[from..].iter().map(|n| (*n).clone()));
+    out
 }
 
 /// The names that `d` brings, those of its constructors and lemmas included.

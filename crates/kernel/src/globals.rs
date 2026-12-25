@@ -1,7 +1,7 @@
 //! The table of checked globals.
 
-use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::{HANDLES, VEC};
@@ -91,18 +91,18 @@ pub(crate) struct Globals {
 #[derive(Clone)]
 struct Before {
     /// What every environment has from the start and, while a declaration is registered, what was declared here so far: it
-    /// can stand on both.
+    /// can stand on both. Of the declarations that wait for this one it knows nothing: they come after it.
     around: Vec<Rc<HashMap<Name, Global>>>,
     from: Rc<dyn Later>,
     /// By place. `None` in a cell: it cannot be read.
     read: Rc<[OnceCell<Option<Global>>]>,
     /// The places of what is being registered, which is not there yet.
-    without: Rc<[usize]>,
+    busy: Rc<RefCell<HashSet<usize>>>,
 }
 
 impl Before {
     fn place(&self, name: &str) -> Option<usize> {
-        self.from.place(name).filter(|p| !self.without.contains(p))
+        self.from.place(name).filter(|p| !self.busy.borrow().contains(p))
     }
 
     fn around(&self, name: &str) -> Option<&Global> {
@@ -124,10 +124,14 @@ impl Before {
 
     fn register(&self, place: usize, here: &Rc<HashMap<Name, Global>>) -> Option<Vec<(usize, Global)>> {
         let decl = self.from.decl(place)?;
-        let without: Rc<[usize]> = brings(&decl).iter().filter_map(|n| self.from.place(n)).collect();
-        let around = self.around.iter().chain([here]).cloned().collect();
-        let before = Before { without, around, ..self.clone() };
+        let places: Vec<usize> = brings(&decl).iter().filter_map(|n| self.from.place(n)).collect();
+        // A long chain of declarations gets here once for each, one in the other.
+        let first = self.busy.borrow().is_empty();
+        let around = self.around.iter().chain(first.then_some(here)).cloned().collect();
+        let before = Before { around, ..self.clone() };
+        self.busy.borrow_mut().extend(&places);
         let alone = crate::assume::alone(Globals { here: Rc::default(), before: Some(before) }, &decl);
+        self.busy.borrow_mut().retain(|p| !places.contains(p));
         let table = alone.map(|g| Rc::unwrap_or_clone(g.here));
         let found: Option<Vec<_>> = table.map(|t| t.into_iter().filter_map(|(n, g)| Some((self.from.place(&n)?, g))).collect());
         if !found.as_ref().is_some_and(|f| f.iter().any(|(p, _)| *p == place)) {
@@ -142,7 +146,7 @@ impl Globals {
     pub fn after(&mut self, from: Rc<dyn Later>) {
         let read = (0..from.places()).map(|_| OnceCell::new()).collect();
         let around = vec![std::mem::take(&mut self.here)];
-        self.before = Some(Before { around, from, read, without: Rc::new([]) });
+        self.before = Some(Before { around, from, read, busy: Rc::default() });
     }
 
     /// What is read when it is first asked for.

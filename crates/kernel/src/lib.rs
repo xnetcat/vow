@@ -78,7 +78,8 @@ pub use stack::with_big_stack;
 #[derive(Clone)]
 pub struct Env {
     globals: Globals,
-    axioms: Vec<Name>,
+    /// Each with the number of axioms that [`Env::assume_later`] had given when it was declared.
+    axioms: Vec<(usize, Name)>,
     /// Names the kernel declared itself: the `f.unfold` lemma of each `decreases` function.
     derived: HashSet<Name>,
     tainted: bool,
@@ -455,9 +456,11 @@ impl Env {
     /// lemmas are not axioms.
     pub fn axioms(&self) -> Vec<Name> {
         let before = self.globals.before().map(|b| b.axioms()).unwrap_or_default();
-        let mut all: Vec<Name> = before.into_iter().cloned().collect();
-        all.extend(self.axioms.iter().cloned());
-        all
+        vow_core::later::in_order(&before, &self.axioms)
+    }
+
+    fn has_axiom(&mut self, name: &Name) {
+        self.axioms.push((self.globals.before().map_or(0, |b| b.axioms().len()), name.clone()));
     }
 
     /// Whether `name` was declared by the kernel itself rather than by a declaration: the
@@ -623,7 +626,7 @@ impl Env {
         self.within_budget(a.span)?;
         let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(elab.clone())), checked: true };
         self.globals.insert(a.name.clone(), g);
-        self.axioms.push(a.name.clone());
+        self.has_axiom(&a.name);
         Ok(elab)
     }
 

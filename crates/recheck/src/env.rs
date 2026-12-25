@@ -1,7 +1,7 @@
 //! The global environment of the rechecker and the small term constructors it uses.
 
-use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
@@ -108,19 +108,29 @@ pub(crate) struct Globals {
 #[derive(Clone)]
 struct Stored {
     /// Tables that can be looked at beside `later`: that of a new rechecker, and for a declaration that is taken in also
-    /// the one of the rechecker that takes it in.
+    /// the one of the rechecker that takes it in. Not those of declarations that wait for this one: they come after it.
     known: Vec<Rc<Table>>,
     later: Rc<dyn Later>,
     /// By [`Later::place`]. Holds `None` where there is nothing to be had.
     seen: Rc<Vec<OnceCell<Option<Global>>>>,
-    /// The declaration that is being taken in must not find itself.
-    taking: Vec<usize>,
+    /// The declarations that are being taken in must not find themselves.
+    taking: Rc<RefCell<HashSet<usize>>>,
 }
 
 impl Globals {
     pub fn stored(&mut self, later: Rc<dyn Later>) {
         let seen = Rc::new(vec![OnceCell::new(); later.places()]);
-        self.stored = Some(Stored { known: vec![std::mem::take(&mut self.own)], later, seen, taking: Vec::new() });
+        self.stored = Some(Stored { known: vec![std::mem::take(&mut self.own)], later, seen, taking: Rc::default() });
+    }
+
+    /// The names in `later` of what was believed there without a proof.
+    pub fn assumed(&self) -> Vec<&Name> {
+        self.stored.as_ref().map(|s| s.later.assumed()).unwrap_or_default()
+    }
+
+    /// How many there are, or 0 where a declaration of `later` is taken in, which is among them.
+    pub fn assumed_so_far(&self) -> usize {
+        self.stored.as_ref().filter(|s| s.taking.borrow().is_empty()).map_or(0, |s| s.later.assumed().len())
     }
 
     pub fn get(&self, name: &str) -> Option<&Global> {
@@ -150,7 +160,7 @@ impl Globals {
 
 impl Stored {
     fn find(&self, name: &str) -> Option<usize> {
-        self.later.place(name).filter(|p| !self.taking.contains(p))
+        self.later.place(name).filter(|p| !self.taking.borrow().contains(p))
     }
 
     fn known(&self, name: &str) -> Option<&Global> {
@@ -163,10 +173,14 @@ impl Stored {
         let cell = self.seen.get(place)?;
         if cell.get().is_none() {
             if let Some(decl) = self.later.decl(place) {
-                let taking = brings(&decl).iter().filter_map(|n| self.later.place(n)).collect();
-                let known = [&self.known[..], std::slice::from_ref(own)].concat();
-                let around = Globals { own: Rc::default(), stored: Some(Stored { taking, known, ..self.clone() }) };
+                let places: Vec<usize> = brings(&decl).iter().filter_map(|n| self.later.place(n)).collect();
+                // In a long chain of declarations each is taken in while the next one waits.
+                let first = self.taking.borrow().is_empty();
+                let known = self.known.iter().chain(first.then_some(own)).cloned().collect();
+                let around = Globals { own: Rc::default(), stored: Some(Stored { known, ..self.clone() }) };
+                self.taking.borrow_mut().extend(&places);
                 let taken = crate::assumed(around, &decl).map(|g| Rc::unwrap_or_clone(g.own));
+                self.taking.borrow_mut().retain(|p| !places.contains(p));
                 for (name, g) in taken.unwrap_or_default() {
                     if let Some(cell) = self.later.place(&name).and_then(|p| self.seen.get(p)) {
                         // Never filled already, or with the same.

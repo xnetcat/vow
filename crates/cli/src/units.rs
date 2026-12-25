@@ -172,6 +172,14 @@ impl Laws<'_> {
     }
 }
 
+/// Some of the user's declarations, in the order of the program.
+enum Own {
+    /// Checked now.
+    Now(Vec<Decl>),
+    /// Those of a unit, which most commands never look at.
+    Kept(usize),
+}
+
 /// Checks `loaded` with the units in the cache directory `dir`, and keeps new ones there. An error when this cannot say what
 /// there is to say: why. Nothing has been said then.
 pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, String> {
@@ -181,8 +189,8 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     const NO_CACHE: &str = "there is no cache";
     const TWICE: &str = "two files declare one name";
     const NOT_PARSED: &str = "a file does not parse";
-    let cache = Cache::open(dir).map_err(|_| NO_CACHE)?;
-    let folder = Folder::open(dir).map_err(|_| NO_CACHE)?;
+    let cache = crate::usable(Cache::open(dir)).ok_or(NO_CACHE)?;
+    let folder = crate::usable(Folder::open(dir)).ok_or(NO_CACHE)?;
     let mut checker = if recheck { CachedEnv::with_recheck(Some(cache)) } else { CachedEnv::new(Some(cache)) };
     let files = files(loaded);
     let mut names = Names::new(&files);
@@ -224,6 +232,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     let mut taken = vec![None; files.len()];
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     let mut foreign = Vec::new();
+    let mut own: Vec<Own> = Vec::new();
     let mut laws = Laws { files: &files, units: units.clone(), now: HashMap::new() };
     let (mut axioms, mut library_axioms, mut used) = (Vec::new(), Vec::new(), HashSet::new());
     for i in 0..files.len() {
@@ -238,10 +247,11 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
                 its_axioms.extend(unit.those(Is::Axiom).cloned());
                 if !f.library {
                     used.extend(unit.laws().cloned());
-                    let host = unit.those(Is::Extern).chain(unit.those(Is::Linked));
-                    let host: Vec<Decl> = host.filter_map(|n| checker.env().decl(n)).cloned().collect();
-                    foreign.extend(calls_c(loaded, f.number, &host)?);
-                    checking.user_decls.extend(host);
+                    let of_c: Vec<Decl> = unit.those(Is::Builtin).filter_map(|n| checker.env().decl(n)).cloned().collect();
+                    foreign.extend(calls_c(loaded, f.number, &of_c)?);
+                    checking.made.extend(unit.derived().cloned());
+                    own.push(Own::Now(std::mem::take(&mut checking.user_decls)));
+                    own.push(Own::Kept(u));
                 }
                 if let Some(p) = dependency {
                     record_assumptions(&mut packages, &p.name, unit.those(Is::Axiom).map(|n| (true, n)));
@@ -280,7 +290,8 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
             let brought: HashSet<Name> = checked.iter().flat_map(|(_, e, _)| brings(e)).collect();
             let taken = names.globals.declared_in(f.number).filter(|n| !brought.contains(*n)).map(Name::from).collect();
             let constants = names.globals.constants_of(f.number).into_iter().map(Name::from).collect();
-            let contents = Contents { file: f.number, part: names.globals.part(f.number), taken, constants, decls: &checked };
+            let part = names.globals.part(f.number);
+            let contents = Contents { file: f.number, part, taken, constants, derived: &checking.made, decls: &checked };
             if let Some(unit) = checker.unit(&known[i].key, contents, before) {
                 folder.put(&known[i].key, &unit);
                 fresh[i] = Unit::read(unit, &known[i].key, f.number);
@@ -312,6 +323,14 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         folder.forget(&d.unit);
         return Err(format!("what is kept of `{}` is damaged", d.name));
     }
+    own.push(Own::Now(user_decls));
+    let all = move || {
+        let one = |part| match part {
+            Own::Now(decls) => decls,
+            Own::Kept(u) => units.decls_of(u).map(Rc::unwrap_or_clone).collect(),
+        };
+        own.into_iter().flat_map(one).collect()
+    };
     let text = |names: Vec<Name>| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     library_axioms.retain(|a| used.contains(a));
     Ok(Checked {
@@ -321,7 +340,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         declarations,
         axioms: text(axioms),
         laws: text(library_axioms),
-        user_decls,
+        user_decls: crate::UserDecls::new(Box::new(all)),
         packages: packages.into_values().collect(),
         derived: made,
         foreign,

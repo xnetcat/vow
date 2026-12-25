@@ -55,6 +55,9 @@ const EDITS: &[(&str, &str, &str)] = &[
     // Who needs what.
     ("main.vow", "service Out { put(n: i64) -> Unit = num.print }", "service Out { put(n: i64) -> Unit = io.print_i64 }"),
     ("main.vow", "say(count(3));", "provide Out { put(n) => num.print(n + 1) } { say(count(3)) };"),
+    // A service with the name that functions of a file start with which does not import it.
+    ("shapes.vow", "proc at(", "service nat { tell(n: i64) -> Unit = num.print }\n\nproc at("),
+    ("shapes.vow", "proc area(", "service nat { before(ghost T: Type, x: i64) -> i64 }\n\nproc area("),
     // Imports.
     ("shapes.vow", "import \"lib/num.vow\";", ""),
     ("main.vow", "import \"std/vec.vow\";", "import \"std/vec.vow\";\nimport \"std/sort.vow\";"),
@@ -468,6 +471,93 @@ fn a_cache_that_others_can_write_to_is_not_believed() {
     }
     mode(0o700);
     assert_eq!(vow(&dir.0, &cache, check).stdout, again.stdout);
+    // Who can write to the cache itself can exchange its directories, though nobody else can write to those.
+    for m in [0o777, 0o775, 0o1777] {
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(m)).expect("chmod");
+        for args in [check, &["build", "main.vow", "-o", "built"], &["run", "main.vow"]] {
+            let out = vow(&dir.0, &cache, args);
+            assert!(out.stderr.contains("others can write to") && !out.stdout.contains(" 0 re-checked"), "{}{}", out.stdout, out.stderr);
+        }
+        assert_eq!(vow(&dir.0, &cache, check).stdout, first.stdout, "everything is checked again");
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(vow(&dir.0, &cache, check).stdout, again.stdout);
+    // Everything that was made there is for the user alone, and has a name by which old entries are found.
+    for d in std::fs::read_dir(&cache).expect("the cache").flatten().filter(|d| d.path().is_dir()) {
+        assert_eq!(d.metadata().expect("it is there").permissions().mode() & 0o777, 0o700, "{}", d.path().display());
+        assert!(vow_cache::testing::is_ours(&d.file_name().to_string_lossy()), "{}", d.path().display());
+    }
+}
+
+/// If one of the directories cannot be used, each run says so once and does its part again.
+#[cfg(unix)]
+#[test]
+fn a_directory_of_the_cache_that_cannot_be_used_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cache) = start("named");
+    std::fs::write(dir.path("t.vow"), "proc test.one() -> Bool { true }\n").expect("write");
+    let commands: [&[&str]; 3] = [&["check", "main.vow"], &build(), &["test", "t.vow"]];
+    let cold = commands.map(|c| seen(&dir.0, &cache, c));
+    let mut kinds: Vec<PathBuf> =
+        std::fs::read_dir(&cache).expect("the cache").flatten().map(|d| d.path()).filter(|d| d.is_dir()).collect();
+    kinds.sort();
+    assert_eq!(kinds.len(), 6, "{kinds:?}");
+    let away = dir.path("away");
+    for kind in &kinds {
+        let mut named = 0;
+        for linked in [false, true] {
+            if linked {
+                std::fs::set_permissions(kind, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+                std::fs::rename(kind, &away).expect("mv");
+                std::os::unix::fs::symlink(&away, kind).expect("link");
+            } else {
+                std::fs::set_permissions(kind, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+            }
+            for (command, cold) in commands.iter().zip(&cold) {
+                // A run that is there again needs nothing else.
+                files(&cache).iter().filter(|f| f.to_string_lossy().contains("runs-")).for_each(|f| std::fs::remove_file(f).expect("rm"));
+                let out = vow(&dir.0, &cache, command);
+                // The result of a test that is remembered is said in another way.
+                let same = command[0] == "test" || plain(&out.stdout) == cold.1;
+                assert!(out.status == cold.0 && same, "{command:?} without {}\n{}", kind.display(), out.stdout);
+                let said: Vec<&str> = out.stderr.lines().filter(|l| l.contains("the cache")).collect();
+                assert!(said.len() <= 1 && said.iter().all(|l| l.contains(&*kind.to_string_lossy())), "{command:?}: {}", out.stderr);
+                named += said.len();
+            }
+        }
+        // Not every command needs each of them, and `vow test` alone the results of tests.
+        assert!(named >= 2, "nothing is said of {}", kind.display());
+        std::fs::remove_file(kind).expect("rm");
+        std::fs::rename(&away, kind).expect("mv");
+    }
+}
+
+/// `vow build` says that it wrote a file only where it could have.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_written_is_an_error_though_it_is_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cache) = start("closed");
+    let out = dir.path("out");
+    std::fs::create_dir(&out).expect("mkdir");
+    let build: &[&str] = &["build", "main.vow", "-o", "out/built", "--target", native()];
+    let first = vow(&dir.0, &cache, build);
+    assert_eq!(first.status, Some(0), "{}", first.stderr);
+    let bytes = std::fs::read(out.join("built")).expect("built");
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    // For root nothing is closed.
+    let closed = std::fs::File::create(out.join("try")).is_err();
+    let seen = same_without_cache(&dir.0, &cache, build, "in a directory that is closed");
+    assert_eq!(seen.0 == Some(2) && seen.2.contains("cannot write"), closed, "{}", seen.2);
+    assert_eq!(std::fs::read(out.join("built")).expect("it stays"), bytes);
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let again = vow(&dir.0, &cache, build);
+    assert!(again.status == Some(0) && again.stdout.contains("wrote out/built"), "{}", again.stderr);
+    assert_eq!(
+        std::fs::read_dir(&out).expect("there").flatten().filter(|e| e.file_name() != "try").count(),
+        1,
+        "nothing is left beside it"
+    );
 }
 
 #[test]
@@ -536,6 +626,42 @@ fn several_processes_and_a_file_that_changes_meanwhile() {
         assert_eq!(seen(&dir.0, &cache, check), *want);
         assert_eq!(seen(&dir.0, &cache, check), *want);
     }
+}
+
+/// A file means the same whatever there is beside it that it does not import: a service in another file does not change what
+/// calls in it may leave out.
+#[test]
+fn what_a_file_does_not_import_changes_nothing_in_it() {
+    let service = "service Log { put(n: i64) -> Unit = io.print_i64 }\n";
+    let twice = "fn Log.twice(x: i64) -> i64 where 0 <= x { x + x }\n";
+    let six = "import \"a.vow\";\nfn b.six() -> i64 { Log.twice(x = 3) }\n";
+    let main = "proc main() -> i64 { io.print_i64(b.six()); 0 }\n";
+    let good = |files: &[(&str, String)], edits: &[(&str, String)], what: &str| {
+        let dir = TempDir::new("beside");
+        let cache = dir.path("cache");
+        let write = |(name, text): &(&str, String)| std::fs::write(dir.path(name), text).expect("write");
+        files.iter().for_each(write);
+        let check: &[&str] = &["check", "main.vow"];
+        let seen = same_without_cache(&dir.0, &cache, check, what);
+        assert_eq!(seen.0, Some(0), "{what}: {}", seen.2);
+        for (i, e) in edits.iter().enumerate() {
+            write(e);
+            let seen = same_without_cache(&dir.0, &cache, check, &format!("{what}, edit {i}"));
+            assert_eq!(seen.0, Some(0), "{what}, edit {i}: {}", seen.2);
+        }
+    };
+    let others = [("a.vow", twice.to_string()), ("b.vow", six.to_string())];
+    // One with an operation of the same name, whose parameters have other names.
+    for (k, service) in [service, "service Log { twice(ghost T: Type, n: i64) -> i64 }\n"].into_iter().enumerate() {
+        for order in [["log", "b"], ["b", "log"]] {
+            let imports = order.map(|f| format!("import \"{f}.vow\";\n")).concat();
+            let files = [&others[..], &[("log.vow", service.to_string()), ("main.vow", imports.clone() + main)]].concat();
+            good(&files, &[("main.vow", imports + "// More.\n" + main)], &format!("service {k}, {order:?}"));
+        }
+    }
+    let itself = format!("import \"b.vow\";\n{service}{main}");
+    let files = [&others[..], &[("main.vow", itself.clone())]].concat();
+    good(&files, &[("a.vow", twice.replace("x + x }", "x + x + 1 }")), ("main.vow", itself + "// More.\n")], "in the file itself");
 }
 
 #[test]

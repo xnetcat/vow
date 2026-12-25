@@ -85,9 +85,7 @@ impl Cache {
     /// Opens (creating if needed) the cache in `dir`. Entries go in a subdirectory named
     /// after the entry format, so incompatible formats never meet. An error when others can write to it.
     pub fn open(dir: &Path) -> io::Result<Cache> {
-        let root = dir.join(FORMAT_DIR);
-        shelf::private(&root)?;
-        Ok(Cache { root, packs: None })
+        Ok(Cache { root: shelf::open(dir, FORMAT_DIR)?, packs: None })
     }
 
     /// The entries of the directory that are not in `packed` as one text, for [`Cache::add`]. They are in

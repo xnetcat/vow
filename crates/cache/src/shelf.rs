@@ -1,15 +1,16 @@
 //! Directories of a cache, whom they belong to, and how large they may become.
 //!
-//! What is in a cache is believed, so a directory of it counts only when nobody but its user can write to it: it is
-//! made that way ([`private`]), and one that others could have written to is refused. The directory above it does not
-//! matter: whoever can write there can put another directory in the place of ours, but not one that is the user's.
+//! What is in a cache is believed, so nothing of it counts when others can write to it or to one of its directories:
+//! [`open`] makes them for the user alone, and refuses what others could have written to. Between that and the last use of
+//! an entry they are found by their names. So whoever can rename the cache itself has to be trusted: who can write to the
+//! directory it is in, which for most is that of the program, or to one above.
 //!
 //! A [`Shelf`] is such a directory with one file per key: a mark that names the kind of entry, the key, the contents
 //! and the SHA-256 of key and contents. What does not fit together counts as nothing. Files are written under
 //! another name and renamed, so that who reads sees all of one or nothing.
 //!
 //! [`tidy`] keeps the cache below [`MOST`]. Each use of an entry that has not been used for a day renews the time of its
-//! file, and what was not used for longest goes first.
+//! file, and what was not used for longest goes first. A cache can be put anywhere, so files that no cache wrote stay.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -28,26 +29,42 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// After how many bytes written a process looks after the size without being asked.
 const OFTEN: u64 = 32 << 20;
 /// Holds how much the entries take, about.
-const SIZE: &str = "size";
+const SIZE: &str = ".vow-size";
+/// What every entry starts with, of whatever kind and version.
+const ENTRY: &[u8] = b"VOW";
 /// What the names of the directories of a cache start with, now and in other versions. A number follows.
-const KINDS: [&str; 4] = ["v", "tests-", "runs-", "units-"];
+const KINDS: [&str; 6] = ["v", "tests-", "runs-", "units-", "said-", "code-"];
 
-/// Makes the directory `dir`, for its user alone, unless it is there. An error when others can write to it, or it is
-/// another user's.
-pub fn private(dir: &Path) -> io::Result<()> {
-    if let Some(above) = dir.parent() {
-        fs::create_dir_all(above)?;
+/// The directory `name` in the cache `cache`. Both are made for their user alone if they are not there. An error, which says
+/// which directory it is, when others can write to one of them, or when it is another user's or a link.
+pub fn open(cache: &Path, name: &str) -> io::Result<PathBuf> {
+    debug_assert!(is_ours(name), "{name}: nobody would remove old entries");
+    // Without a `/` at the end, which would follow a link.
+    let cache: PathBuf = cache.components().collect();
+    if let Some(above) = cache.parent() {
+        fs::create_dir_all(above).map_err(|e| at(above, &e))?;
     }
+    let dir = cache.join(name);
+    private(&cache)?;
+    private(&dir)?;
+    Ok(dir)
+}
+
+fn at(dir: &Path, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", dir.display()))
+}
+
+fn private(dir: &Path) -> io::Result<()> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut make = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
     match make.create(dir) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(at(dir, &e)),
         _ => {}
     }
     // Not `metadata`: a link of somebody else could lead to a directory of the user's that has other things in it.
-    let found = fs::symlink_metadata(dir)?;
+    let found = fs::symlink_metadata(dir).map_err(|e| at(dir, &e))?;
     if !found.is_dir() {
         return Err(io::Error::other(format!("{} is not a directory", dir.display())));
     }
@@ -58,7 +75,8 @@ pub fn private(dir: &Path) -> io::Result<()> {
             return Err(io::Error::other(format!("{} belongs to another user", dir.display())));
         }
         if found.mode() & 0o022 != 0 {
-            return Err(io::Error::other(format!("others can write to {}", dir.display())));
+            let dir = dir.display();
+            return Err(io::Error::other(format!("others can write to {dir}; `chmod go-w {dir}` keeps them out")));
         }
     }
     Ok(())
@@ -84,9 +102,7 @@ pub struct Shelf {
 impl Shelf {
     /// The directory `name` in the cache `cache`, whose entries start with `mark`.
     pub fn open(cache: &Path, name: &str, mark: &[u8; 8]) -> io::Result<Shelf> {
-        let dir = cache.join(name);
-        private(&dir)?;
-        Ok(Shelf { dir, mark: *mark })
+        Ok(Shelf { dir: open(cache, name)?, mark: *mark })
     }
 
     /// The file for `key`.
@@ -178,27 +194,43 @@ pub fn tidy(cache: &Path, most: u64) {
         return;
     }
     let file = cache.join(SIZE);
+    let there = fs::symlink_metadata(&file).ok();
+    let text = there.as_ref().filter(|m| m.is_file()).and_then(|_| fs::read_to_string(&file).ok());
     // Nothing depends on the number but when it is counted again.
-    let before = fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u64>().ok());
-    let recent = fs::metadata(&file).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < 7 * DAY));
-    let now = before.filter(|_| recent).map(|b| b.saturating_add(written)).filter(|now| *now <= most);
+    let before = text.as_ref().and_then(|t| t.trim().parse::<u64>().ok());
+    let time = there.as_ref().and_then(|m| m.modified().ok()).filter(|t| t.elapsed().is_ok_and(|e| e < 7 * DAY));
+    let now = before.filter(|_| time.is_some()).map(|b| b.saturating_add(written)).filter(|now| *now <= most);
+    let counted = now.is_none();
     let now = now.unwrap_or_else(|| sweep(cache, most));
-    // One that stays is as old as the last count, which was then.
-    if before.is_some() && recent && now <= most {
-        let time = fs::metadata(&file).and_then(|m| m.modified());
-        if fs::write(&file, now.to_string()).is_ok() {
-            if let (Ok(time), Ok(f)) = (time, File::options().write(true).open(&file)) {
-                let _ = f.set_modified(time);
-            }
+    // A file that is something else is not written over.
+    if there.is_some() && before.is_none() && text.is_none_or(|t| !t.is_empty()) {
+        return;
+    }
+    if fs::write(&file, now.to_string()).is_ok() && !counted {
+        // It stays as old as the last count.
+        if let (Some(time), Ok(f)) = (time, File::options().write(true).open(&file)) {
+            let _ = f.set_modified(time);
         }
-    } else {
-        let _ = fs::write(&file, now.to_string());
     }
 }
 
 /// Whether `name` is that of a directory of a cache.
-fn is_ours(name: &str) -> bool {
+pub fn is_ours(name: &str) -> bool {
     KINDS.iter().filter_map(|k| name.strip_prefix(k)).any(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a cache gives such a name to an entry: its key.
+fn is_key(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether a cache writes an entry under such a name first: numbers, in other versions after the key, or the other way round.
+fn is_unfinished(name: &str) -> bool {
+    let numbers = |s: &str| s.split('-').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    match name.strip_prefix(".tmp-") {
+        Some(rest) => numbers(rest.split_once('-').filter(|(key, _)| is_key(key)).map_or(rest, |(_, r)| r)),
+        None => name.split_once('.').is_some_and(|(key, rest)| is_key(key) && numbers(rest)),
+    }
 }
 
 /// Counts what the entries take and removes old ones if that is more than `most`. Returns what is left.
@@ -211,8 +243,10 @@ fn sweep(cache: &Path, most: u64) -> u64 {
             continue;
         }
         for f in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let name = f.file_name();
+            let (entry, unfinished) = name.to_str().map_or((false, false), |n| (is_key(n), is_unfinished(n)));
             let Ok(m) = f.metadata() else { continue };
-            if !m.is_file() {
+            if !m.is_file() || !(entry || unfinished) {
                 continue;
             }
             #[cfg(unix)]
@@ -220,9 +254,10 @@ fn sweep(cache: &Path, most: u64) -> u64 {
             #[cfg(not(unix))]
             let size = m.len();
             // What a process that was stopped did not finish.
-            let stale = f.file_name().to_str().is_some_and(|n| n.starts_with(".tmp-"))
-                && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > DAY));
-            if stale && fs::remove_file(f.path()).is_ok() {
+            if unfinished {
+                if m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > DAY)) {
+                    let _ = fs::remove_file(f.path());
+                }
                 continue;
             }
             total += size;
@@ -232,6 +267,13 @@ fn sweep(cache: &Path, most: u64) -> u64 {
     if total <= most {
         return total;
     }
+    // Now some will go, so the names are not enough.
+    found.retain(|(_, size, path)| {
+        let mut start = [0; ENTRY.len()];
+        let is = File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start == *ENTRY;
+        total -= if is { 0 } else { *size };
+        is
+    });
     found.sort();
     for (_, size, path) in found {
         if total <= most / 2 {
@@ -254,7 +296,7 @@ mod tests {
         fn new(tag: &str) -> Dir {
             let d = std::env::temp_dir().join(format!("vow-shelf-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
-            fs::create_dir_all(&d).expect("mkdir");
+            private(&d).expect("mkdir");
             Dir(d)
         }
     }
@@ -300,8 +342,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = Dir::new("others");
         let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).expect("chmod");
-        // It does not matter who can write above it.
-        mode(&d.0, 0o777);
         let open = || Shelf::open(&d.0, "runs-1", b"VOWTRY01");
         let shelf = open().expect("made");
         assert_eq!(fs::metadata(&shelf.dir).expect("there").permissions().mode() & 0o777, 0o700);
@@ -309,12 +349,93 @@ mod tests {
             mode(&shelf.dir, m);
             assert_eq!(open().is_ok(), good, "{m:o}");
         }
+        // The same for the cache itself, whose directories others could exchange.
+        for (m, good) in [(0o755, true), (0o775, false), (0o757, false), (0o777, false), (0o1777, false), (0o700, true)] {
+            mode(&d.0, m);
+            assert_eq!(open().is_ok(), good, "{m:o} for the cache");
+        }
+        let link = d.0.with_extension("link");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&d.0, &link).expect("link");
+        for path in [link.clone(), link.join("")] {
+            assert!(Shelf::open(&path, "runs-1", b"VOWTRY01").is_err(), "a link to a cache: {}", path.display());
+        }
+        fs::remove_file(&link).expect("rm");
         fs::rename(&shelf.dir, d.0.join("elsewhere")).expect("mv");
         std::os::unix::fs::symlink("elsewhere", &shelf.dir).expect("link");
         assert!(open().is_err(), "a link");
         // `/` is another user's, unless this is root's own test.
         if user() != 0 {
             assert!(private(Path::new("/usr")).is_err());
+        }
+    }
+
+    /// Entries of every kind count, those of other versions too.
+    #[test]
+    fn every_directory_of_a_cache_is_kept_small() {
+        let d = Dir::new("kinds");
+        for (k, kind) in KINDS.iter().enumerate() {
+            let shelf = Shelf::open(&d.0, &format!("{kind}{k}"), b"VOWTRY01").expect("opens");
+            assert!(shelf.put(&[1; 32], &[1; 10_000]));
+        }
+        assert!(sweep(&d.0, 1 << 20) >= 10_000 * KINDS.len() as u64);
+        assert_eq!(sweep(&d.0, 0), 0, "all of it can go");
+    }
+
+    /// A cache may be told to be where other things are, whose names look like its own.
+    #[test]
+    fn files_that_no_cache_wrote_stay() {
+        let d = Dir::new("foreign");
+        let shelf = Shelf::open(&d.0, "units-1", b"VOWTRY01").expect("opens");
+        let v1 = d.0.join("v1");
+        fs::create_dir(&v1).expect("mkdir");
+        let old =
+            |p: &Path| File::options().write(true).open(p).and_then(|f| f.set_modified(SystemTime::now() - 30 * DAY)).expect("its time");
+        let hash = hex(&[9; 32]);
+        let names = ["holiday.mov", "size", ".tmp-draft", ".tmp-", ".tmp-1-x", "a.1-2", &hash, &hash[1..], &format!("{hash}.txt")];
+        let mut foreign: Vec<PathBuf> = names.iter().flat_map(|n| [v1.join(n), shelf.dir.join(n), d.0.join(n)]).collect();
+        // Below them nothing is looked at.
+        fs::create_dir(v1.join("deep")).expect("mkdir");
+        foreign.push(v1.join("deep").join(&hash));
+        for f in &foreign {
+            fs::write(f, vec![1; 100_000]).expect("write");
+            old(f);
+        }
+        let ours = [hash.replace("09", "0a"), ".tmp-12-3".into(), format!(".tmp-{hash}-12-3"), format!("{hash}.12-3")];
+        for f in ours.iter().map(|n| v1.join(n)) {
+            fs::write(&f, [ENTRY, &[1; 10_000]].concat()).expect("write");
+            old(&f);
+        }
+        assert!(shelf.put(&[1; 32], &[1; 10_000]));
+        assert_eq!(sweep(&d.0, 0), 0, "nothing of ours is left");
+        assert!(ours.iter().all(|n| !v1.join(n).exists()) && !shelf.path(&[1; 32]).exists());
+        assert!(foreign.iter().all(|f| fs::read(f).is_ok_and(|b| b == vec![1; 100_000])));
+    }
+
+    /// The only test that counts here what was written: that is one number for the process.
+    #[test]
+    fn what_a_cache_takes_is_noted_in_a_file_of_its_own() {
+        let d = Dir::new("counter");
+        let shelf = Shelf::open(&d.0, "units-1", b"VOWTRY01").expect("opens");
+        let file = d.0.join(SIZE);
+        let count = || {
+            assert!(shelf.put(&[1; 32], &[1; 10_000]));
+            tidy(&d.0, 1 << 30);
+            fs::read_to_string(&file)
+        };
+        let first: u64 = count().expect("made").parse().expect("a number");
+        assert!(first >= 10_000);
+        assert!(count().expect("there").parse::<u64>().expect("a number") > first, "added");
+        fs::write(&file, "").expect("write");
+        assert!(count().expect("there").parse::<u64>().is_ok(), "a process was stopped when it wrote it");
+        fs::write(&file, "my notes").expect("write");
+        assert_eq!(count().expect("there"), "my notes");
+        fs::remove_file(&file).expect("rm");
+        fs::write(d.0.join("elsewhere"), "7").expect("write");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("elsewhere", &file).expect("link");
+            assert_eq!(count().expect("there"), "7", "a link is not followed");
         }
     }
 

@@ -111,8 +111,11 @@ pub enum Is {
     Axiom,
     /// A function of the host.
     Extern,
-    /// An `extern` of the compiler or an `export`.
-    Linked,
+    /// A function of the compiler or of C.
+    Builtin,
+    /// A type of the compiler or of C, of which nothing else is known.
+    Opaque,
+    Export,
     Other,
 }
 
@@ -121,15 +124,20 @@ impl Is {
         match d {
             Decl::Axiom(_) => Is::Axiom,
             Decl::Extern(e) if matches!(e.link, Link::Import { .. }) => Is::Extern,
-            Decl::Extern(_) => Is::Linked,
-            _ if d.fns().any(|f| f.export) => Is::Linked,
+            Decl::Extern(_) => Is::Builtin,
+            Decl::TypeConst(_) => Is::Opaque,
+            _ if d.fns().any(|f| f.export) => Is::Export,
             _ => Is::Other,
         }
     }
+
+    const ALL: [Is; 6] = [Is::Axiom, Is::Extern, Is::Builtin, Is::Opaque, Is::Export, Is::Other];
 }
 
 struct Known {
     is: Is,
+    /// `derive` wrote it.
+    derived: bool,
     /// What it brings ([`brings`]), with the position of the declaration that has the name.
     names: Vec<(Name, Span)>,
     /// How many of `names` are of declarations, not of constructors or lemmas.
@@ -173,6 +181,8 @@ pub struct Contents<'a> {
     pub part: Option<Vec<u8>>,
     pub taken: Vec<Name>,
     pub constants: Vec<Name>,
+    /// The names of what `derive` wrote, here and elsewhere.
+    pub derived: &'a HashSet<Name>,
     /// Each declaration as parsed and as elaborated, with the axioms of the library that it depends on.
     pub decls: &'a [(Decl, Decl, Rc<[Name]>)],
 }
@@ -199,20 +209,15 @@ impl Unit {
         let frees = if r.u8()? == 1 { Some(r.hash()?) } else { None };
         let laws = r.list(Reader::name)?;
         let decls = r.list(|r| {
-            let is = match r.u8()? {
-                0 => Is::Axiom,
-                1 => Is::Extern,
-                2 => Is::Linked,
-                3 => Is::Other,
-                _ => return None,
-            };
+            let is = *Is::ALL.get(usize::from(r.u8()?))?;
+            let derived = r.u8()? == 1;
             let names = r.list(|r| Some((r.name()?, Span { file, start: r.u32()?, end: r.u32()? })))?;
             let named = r.u32()? as usize;
             let span = Span { file, start: r.u32()?, end: r.u32()? };
             let sem = r.hash()?;
             let which = r.list(Reader::u32)?;
             let size = r.u32()? as usize;
-            let known = Known { is, named: named.min(names.len()), names, sem, laws: which, span, at: (at, size), sum: r.hash()? };
+            let known = Known { is, derived, named: named.min(names.len()), names, sem, laws: which, span, at: (at, size), sum: r.hash()? };
             at = at.checked_add(size)?;
             Some(known)
         })?;
@@ -249,6 +254,11 @@ impl Unit {
     /// The names of the declarations that are `is`, in the order of the file.
     pub fn those(&self, is: Is) -> impl Iterator<Item = &Name> {
         self.decls.iter().filter(move |d| d.is == is).flat_map(|d| d.names.first()).map(|(n, _)| n)
+    }
+
+    /// The names of the declarations that `derive` wrote.
+    pub fn derived(&self) -> impl Iterator<Item = &Name> {
+        self.decls.iter().filter(|d| d.derived).flat_map(|d| &d.names[..d.named]).map(|(n, _)| n)
     }
 
     /// The axioms of the library that its declarations depend on.
@@ -317,6 +327,11 @@ impl Units {
     /// The file of the unit that has `name`.
     pub fn file_of(&self, name: &str) -> Option<u32> {
         self.known(name).map(|(unit, _)| unit.file)
+    }
+
+    /// The declarations of the unit `i`, which counts, as they were checked. One that is damaged is missing.
+    pub fn decls_of(&self, i: usize) -> impl Iterator<Item = Rc<Decl>> + '_ {
+        self.units[i].declared().filter_map(|n| self.decl(self.place(n)?))
     }
 
     /// Whether some unit has `name`, counting or not.
@@ -438,8 +453,13 @@ impl Later for Units {
         self.counting().flat_map(|u| u.those(Is::Axiom)).collect()
     }
 
+    fn assumed(&self) -> Vec<&Name> {
+        let assumed = |d: &&Known| matches!(d.is, Is::Axiom | Is::Extern | Is::Builtin | Is::Opaque);
+        self.counting().flat_map(|u| &u.decls).filter(assumed).map(|d| &d.names[0].0).collect()
+    }
+
     fn linked(&self) -> Vec<&Name> {
-        let linked = self.counting().flat_map(|u| &u.decls).filter(|d| matches!(d.is, Is::Extern | Is::Linked));
+        let linked = self.counting().flat_map(|u| &u.decls).filter(|d| matches!(d.is, Is::Extern | Is::Builtin | Is::Export));
         linked.flat_map(|d| &d.names[..d.named]).map(|(n, _)| n).collect()
     }
 }
@@ -534,12 +554,9 @@ impl CachedEnv {
             }
             let anchor = |s: Span| self.anchor(s);
             let body = on_stack_for(elab, || ser::encode_decl(elab, Some(&anchor)));
-            decls.0.push(match Is::of(elab) {
-                Is::Axiom => 0,
-                Is::Extern => 1,
-                Is::Linked => 2,
-                Is::Other => 3,
-            });
+            let is = Is::of(elab);
+            decls.0.push(Is::ALL.iter().position(|k| *k == is)? as u8);
+            decls.0.push(u8::from(c.derived.contains(elab.name())));
             decls.list(&positions(elab), |w, (n, s)| {
                 w.bytes(n.as_bytes());
                 w.span(*s);
@@ -603,9 +620,7 @@ pub struct Folder {
 impl Folder {
     /// An error when there is no directory that only its owner can write to.
     pub fn open(cache: &Path) -> io::Result<Folder> {
-        let dir = cache.join(UNITS);
-        shelf::private(&dir)?;
-        Ok(Folder { dir })
+        Ok(Folder { dir: shelf::open(cache, UNITS)? })
     }
 
     fn path(&self, key: &Hash) -> PathBuf {

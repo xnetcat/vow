@@ -196,7 +196,7 @@ impl Again {
     /// For the runs under the same `conditions`: the command, its options and the file as it was named. `None` when the
     /// cache cannot be used.
     pub fn open(cache: &Path, conditions: &[&[u8]]) -> Option<Again> {
-        let shelf = Shelf::open(cache, DIR, MARK).ok()?;
+        let shelf = crate::usable(Shelf::open(cache, DIR, MARK))?;
         let mut b = Vec::new();
         for part in [DIR, COMPILER] {
             put(&mut b, part.as_bytes());
@@ -245,7 +245,8 @@ impl Again {
 }
 
 impl Built {
-    /// Whether the file `path` has these contents and `mode` already. Its time becomes now, as if it had been written.
+    /// Whether the file `path` has these contents and `mode` already, and could be written. Its time becomes now, as if it had
+    /// been.
     pub fn is_at(&self, path: &Path, mode: u32) -> bool {
         use std::os::unix::fs::PermissionsExt;
         let fits = |m: std::fs::Metadata| m.is_file() && m.len() == self.size as u64 && m.permissions().mode() & 0o7777 == mode;
@@ -253,6 +254,7 @@ impl Built {
         path.symlink_metadata().is_ok_and(fits)
             && std::fs::read(path).is_ok_and(|b| sha256(&b) == self.hash)
             && std::fs::File::open(path).and_then(|f| f.set_modified(std::time::SystemTime::now())).is_ok()
+            && crate::files::can_replace(path)
     }
 }
 

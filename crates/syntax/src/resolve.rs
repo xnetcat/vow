@@ -160,8 +160,8 @@ pub(crate) fn resolve_items(
             }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
-                globals.insert_own(own);
                 let ast::Decl::Service { name, params, ops, span } = *d else { continue };
+                globals.insert_operations(name.name.clone(), own);
                 let before = diags.len();
                 let (service, decls) = services::declare(&name, &params, &ops, span, globals, vis, diags);
                 for d in decls {
@@ -206,7 +206,7 @@ pub(crate) fn resolve_items(
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
                 // Its conditions are known as such now.
-                let read_with = derive::read_with(&d, &|n| globals.type_info(n));
+                let read_with = derive::read_with(&d, &|n| globals.type_info(n, vis));
                 let words = match &*d {
                     ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,

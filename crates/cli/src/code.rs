@@ -55,7 +55,7 @@ pub fn key(program: &Program, target: Target, options: &vow_backend::Options) ->
 impl Code {
     /// What is kept in the cache directory `cache`. `None` when it cannot be used.
     pub fn open(cache: &Path) -> Option<Code> {
-        Some(Code { shelf: Shelf::open(cache, DIR, MARK).ok()? })
+        crate::usable(Shelf::open(cache, DIR, MARK)).map(|shelf| Code { shelf })
     }
 
     /// What was kept for `key`, or else what `make` makes, which is kept.

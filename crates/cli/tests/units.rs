@@ -137,11 +137,12 @@ fn same_environment(lazy: &Checked, eager: &Checked, known: &mut Known, what: &s
     assert_eq!((&lazy.diags, lazy.declarations), (&eager.diags, eager.declarations), "{what}");
     assert_eq!(lazy.said, eager.said, "{what}");
     assert_eq!((&lazy.axioms, &lazy.laws, &lazy.packages), (&eager.axioms, &eager.laws, &eager.packages), "{what}");
-    let sorted = |mut all: Vec<vow_core::Name>| {
-        all.sort();
-        all
-    };
-    assert_eq!(sorted(a.axioms()), sorted(b.axioms()), "{what}");
+    // Before anything else is asked for, and in the same order.
+    assert_eq!(a.axioms(), b.axioms(), "{what}");
+    assert_eq!(lazy.checker.assumptions(), eager.checker.assumptions(), "{what}");
+    assert!(!eager.checker.assumptions().is_empty(), "{what}: the library has some");
+    assert_eq!(written(&lazy.user_decls), written(&eager.user_decls), "{what}");
+    assert_eq!(lazy.derived, eager.derived, "{what}");
     let linked = |e: &vow_kernel::Env| e.linked().into_iter().map(whole).collect::<Vec<_>>();
     assert_eq!(linked(a), linked(b), "{what}");
     // Each pair of declarations is printed once, though it has many names.
@@ -170,6 +171,7 @@ fn same_environment(lazy: &Checked, eager: &Checked, known: &mut Known, what: &s
     let (x, y) = (a.decls(), b.decls());
     assert_eq!(x.len(), y.len(), "{what}");
     x.iter().zip(&y).for_each(|(x, y)| same(Some(x), Some(y), "in the same order"));
+    assert_eq!((a.axioms(), lazy.checker.assumptions()), (b.axioms(), eager.checker.assumptions()), "{what}: when all is there");
     assert!(!a.is_checked("no.such.name") && a.decl("no.such.name").is_none());
 }
 
@@ -180,7 +182,6 @@ fn read_again(k: usize) {
     vow_kernel::with_big_stack(|| {
         let program = loaded(Path::new("all.vow"), Some(library(k, 3, &["crypto/", "tls"])));
         let cache = dir.path("cache");
-        std::fs::create_dir_all(&cache).expect("mkdir");
         let first = units::check(&cache, &program, true).expect("it is checked");
         assert!(first.ok() && first.checker.reused() == 0, "{:?}", first.diags);
         // This one is given every declaration, from what the first run kept of each.
@@ -225,6 +226,82 @@ fn an_environment_that_reads_when_it_is_asked_is_the_same_2() {
 #[test]
 fn an_environment_that_reads_when_it_is_asked_is_the_same_3() {
     read_again(2);
+}
+
+/// What a program assumes, what its files declare and what `derive` made in them is said in full, and in the same order,
+/// whichever of its files are taken from the cache.
+#[test]
+fn what_is_assumed_does_not_depend_on_what_is_kept() {
+    let dir = TempDir::new("units-assumed");
+    let files = [
+        ("a.vow", "axiom a.first: 1 == 1;\ntype a.T { mk(n: i64) } derive (eq)\nextern proc a.host(x: i64) -> i64 = \"env\" \"a_host\";\n"),
+        ("b.vow", "import \"a.vow\";\nfn b.f(x: i64) -> i64 { x }\naxiom b.second: b.f(2) == 2;\n"),
+        ("c.vow", "import \"b.vow\";\ntype c.U { mk(t: a.T) } derive (eq)\naxiom c.third: b.f(3) == 3;\n"),
+        ("main.vow", "import \"c.vow\";\nfn uses() -> b.f(3) == 3 { c.third }\nproc main() -> i64 { 0 }\n"),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.path(name), text).expect("write");
+    }
+    vow_kernel::with_big_stack(|| {
+        let mut known = Known::new();
+        let load_it = || loaded(&dir.path("main.vow"), None);
+        let program = load_it();
+        let eager = check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(None)), &program);
+        assert!(eager.ok(), "{:?}", eager.diags);
+        assert_eq!(eager.axioms, ["a.first", "b.second", "c.third"]);
+        let all = eager.checker.assumptions();
+        let own = |n: &&String| ["a.first", "a.host", "b.second", "c.third"].contains(&&***n);
+        assert_eq!(all.iter().filter(own).collect::<Vec<_>>(), ["a.first", "a.host", "b.second", "c.third"]);
+        assert!(eager.derived.iter().any(|n| n.starts_with("a.T")) && eager.derived.iter().any(|n| n.starts_with("c.U")));
+        let cache = dir.path("cache");
+        let first = units::check(&cache, &program, true).expect("it is checked");
+        assert_eq!(first.checker.reused(), 0);
+        same_environment(&first, &eager, &mut known, "at first");
+        let again = units::check(&cache, &program, true).expect("it is checked");
+        assert_eq!(again.checker.rechecked(), Some(0));
+        same_environment(&again, &eager, &mut known, "all of it kept");
+        // Each file is another one once, so that its neighbours are kept and it is not.
+        for (name, text) in files {
+            std::fs::write(dir.path(name), format!("{text}fn new_in_{}() -> i64 {{ 7 }}\n", &name[..1])).expect("write");
+            let program = load_it();
+            let eager = check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(None)), &program);
+            let lazy = units::check(&cache, &program, true).expect("it is checked");
+            assert!(lazy.checker.reused() > 0 && lazy.checker.rechecked() > Some(0), "{name}");
+            // What is known by its place in memory is of this program only.
+            same_environment(&lazy, &eager, &mut Known::new(), name);
+            std::fs::write(dir.path(name), text).expect("write");
+        }
+    });
+}
+
+/// What was checked without the second checker is no help to a run with it.
+#[test]
+fn what_only_the_first_checker_accepted_is_checked_again() {
+    let dir = TempDir::new("units-second");
+    std::fs::write(dir.path("a.vow"), "fn a.up(x: i64) -> i64 { x + 1 }\nfn a.is(x: i64) -> a.up(x) == x + 1 { auto }\n").expect("write");
+    std::fs::write(dir.path("main.vow"), "import \"a.vow\";\nproc main() -> i64 { a.up(-1) }\n").expect("write");
+    let run = |cache: &str, args: &[&str]| {
+        let mut c = Command::new(vow_bin());
+        c.args(args).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, dir.path(cache));
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        out.stdout
+    };
+    let native = vow_cli::Target::host().expect("a native target").name();
+    let built = ["build", "main.vow", "-o", "built", "--target", native];
+    let without = [&built[..], &["--no-recheck"]].concat();
+    for args in [&["check", "main.vow"][..], &built] {
+        let fresh = run(&format!("fresh-{}", args[0]), args);
+        assert!(fresh.contains(" 0 reused from cache"), "{fresh}");
+        let cache = format!("used-{}", args[0]);
+        for _ in 0..2 {
+            run(&cache, &["check", "main.vow", "--no-recheck"]);
+            run(&cache, &without);
+        }
+        assert!(run(&cache, &["check", "main.vow", "--no-recheck"]).contains("second checker off"));
+        assert_eq!(run(&cache, args), fresh, "as if nobody had checked it");
+        assert!(run(&cache, args).contains(" 0 re-checked"), "and then it is kept");
+    }
 }
 
 /// How many declarations were checked by the second checker, and how many there are.
@@ -357,7 +434,6 @@ fn the_same_is_said_of_the_statements_of_the_examples() {
     let dir = TempDir::new("units-said");
     let programs = examples();
     let cache = dir.path("cache");
-    std::fs::create_dir_all(&cache).expect("mkdir");
     let mut compared = 0;
     vow_kernel::with_big_stack(|| {
         // Those with files of their own, and some of the others.

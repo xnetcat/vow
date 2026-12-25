@@ -248,6 +248,7 @@ impl Globals {
             self.names.remove(&n);
             self.types.remove(&n);
             self.services.remove(&n);
+            self.operations.remove(&n);
             self.needs.remove(&n);
             self.constants.remove(&n);
             self.foreign.remove(&n);

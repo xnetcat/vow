@@ -211,6 +211,11 @@ pub trait DeclChecker {
     fn damaged(&self) -> Option<vow_cache::Damaged> {
         None
     }
+    /// What the second checker takes without a proof, in the order of the program: axioms, and functions and types of the
+    /// compiler, the host and C. Nothing without a second checker.
+    fn assumptions(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl DeclChecker for Env {
@@ -255,6 +260,10 @@ impl DeclChecker for vow_cache::CachedEnv {
     fn damaged(&self) -> Option<vow_cache::Damaged> {
         vow_cache::CachedEnv::damaged(self)
     }
+
+    fn assumptions(&self) -> Vec<String> {
+        vow_cache::CachedEnv::assumptions(self)
+    }
 }
 
 /// The environment variable naming the cache directory.
@@ -287,14 +296,20 @@ pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::Second
     if no_cache {
         return Box::new(vow_cache::CachedEnv::with_second_checker(None, second));
     }
-    let dir = cache_dir();
-    match vow_cache::Cache::open(&dir) {
-        Ok(cache) => Box::new(vow_cache::CachedEnv::with_second_checker(Some(cache), second)),
-        Err(e) => {
-            complain!("warning: cache directory {} is unusable ({e}); checking without a cache", dir.display());
-            Box::new(vow_cache::CachedEnv::with_second_checker(None, second))
-        }
-    }
+    let cache = usable(vow_cache::Cache::open(&cache_dir()));
+    Box::new(vow_cache::CachedEnv::with_second_checker(cache, second))
+}
+
+/// A part of the cache that was opened. If it cannot be used, that is said, once in each run, and everything goes on without it.
+pub fn usable<T>(opened: std::io::Result<T>) -> Option<T> {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    opened
+        .inspect_err(|e| {
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                complain!("warning: the cache, or a part of it, cannot be used: {e}");
+            }
+        })
+        .ok()
 }
 
 /// A source file by id.
@@ -302,6 +317,15 @@ pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::Second
 pub struct Source {
     pub path: String,
     pub text: String,
+}
+
+/// A list that is read from the cache only if somebody looks at it, and then is all there. If something of it is damaged,
+/// [`DeclChecker::damaged`] says so afterwards.
+pub type UserDecls = std::cell::LazyCell<Vec<Decl>, Box<dyn FnOnce() -> Vec<Decl>>>;
+
+/// `all`, which needs no reading.
+pub fn user_decls(all: Vec<Decl>) -> UserDecls {
+    UserDecls::new(Box::new(move || all))
 }
 
 /// The outcome of parsing and checking one program.
@@ -319,7 +343,7 @@ pub struct Checked {
     /// depend on, transitively, in declaration order.
     pub laws: Vec<String>,
     /// The user's declarations as checked (elaborated when they checked), in check order.
-    pub user_decls: Vec<Decl>,
+    pub user_decls: UserDecls,
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
@@ -483,7 +507,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
             checking.check(&mut *checker, *user, decl);
         }
     }
-    let Checking { mut diags, declarations, user_decls, made, from: derived, .. } = checking;
+    let Checking { mut diags, declarations, user_decls: own, made, from: derived, .. } = checking;
     // What was checked is compared with what the files say, also for what the cache knew: its key is
     // of the parsed declaration.
     let mut said = statements::Said::default();
@@ -500,7 +524,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     if diags.is_empty() {
         diags.extend(vow_lower::check_interface(checker.env()));
     }
-    let (axioms, laws) = axioms_used(checker.env(), &user_decls);
+    let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
     Checked {
         checker,
@@ -509,7 +533,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         declarations,
         axioms,
         laws,
-        user_decls,
+        user_decls: user_decls(own),
         packages,
         derived: made,
         foreign,

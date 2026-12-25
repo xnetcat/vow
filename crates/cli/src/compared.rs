@@ -127,7 +127,7 @@ pub fn compare(
     mut derived: HashMap<u32, Vec<Derived>>,
     mut parse: impl FnMut(usize) -> Option<Vec<Derived>>,
 ) -> Option<Said> {
-    let shelf = Shelf::open(dir, DIR, MARK).ok()?;
+    let shelf = crate::usable(Shelf::open(dir, DIR, MARK))?;
     let (mut keys, mut entries, mut made) = (Vec::new(), Vec::new(), Vec::new());
     for (i, f) in files.iter().enumerate() {
         let key = sha256(&[DIR.as_bytes(), COMPILER.as_bytes(), f.unit.key(), f.unit.sum()].concat());

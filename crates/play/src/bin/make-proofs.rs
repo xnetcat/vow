@@ -38,7 +38,7 @@ fn modules() -> Result<Vec<String>, String> {
 
 fn make(out: &Path) -> Result<String, String> {
     let dir = Fresh::beside(out).map_err(|e| format!("cannot make a directory beside {}: {e}", out.display()))?;
-    let cache = Cache::open(&dir.0).map_err(|e| e.to_string())?;
+    let cache = Cache::open(&dir.0.join("cache")).map_err(|e| e.to_string())?;
     let (mut packed, mut hashes, mut checked, mut size) = (BTreeSet::new(), String::new(), 0, 0);
     let programs = std::iter::once((PRELUDE.to_string(), String::new()));
     let programs = programs.chain(modules()?.into_iter().map(|m| (m.clone(), format!("import \"std/{m}.vow\";\n"))));

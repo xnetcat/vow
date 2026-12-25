@@ -229,7 +229,7 @@ impl Play {
             declarations,
             axioms,
             laws,
-            user_decls,
+            user_decls: vow_cli::user_decls(user_decls),
             packages: Vec::new(),
             derived: Default::default(),
             code: None,
