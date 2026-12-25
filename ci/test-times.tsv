@@ -101,7 +101,7 @@ vow-lower:test:stress	7
 vow-recheck:test:groups	7
 vow-arith:test:robust	6
 vow-cli:test:derive	6
-vow-cli:test:web	6
+vow-cli:test:web	11
 vow-lower:test:bytes	6
 vow-lower:test:simd	6
 vow-lower:test:stored	6

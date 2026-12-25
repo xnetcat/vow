@@ -165,7 +165,10 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            // Only a page must not wait: everywhere else the program builds.
+            // Only a page must not wait: everywhere else with threads the program builds.
+            if code == "E3060" && ["wasi", "component"].contains(&target) {
+                continue;
+            }
             let target = if code == "E3060" {
                 let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
@@ -173,6 +176,8 @@ fn every_lowering_code_has_a_rejected_program() {
             } else {
                 target
             };
+            // A component has no `main`: without an export it is refused for that.
+            let code = if target == "component" && c.status == Some(0) && !text.contains("export ") { "E3900" } else { &code };
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
             assert_eq!(b.status, Some(1), "{}: {}", p.display(), b.stdout);
             assert!(!out_file.exists(), "{}: an output was written", p.display());

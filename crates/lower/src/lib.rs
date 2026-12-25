@@ -685,9 +685,9 @@ struct Lowerer<'e> {
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
     stored: stored::Stored,
-    /// For [`lower_schedules`].
     /// The program is for a host of WASI.
     wasi: bool,
+    /// For [`lower_schedules`].
     sites: Option<Sites>,
 }
 
