@@ -5,6 +5,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub fn root() -> PathBuf {
@@ -18,6 +19,16 @@ pub fn vow_bin() -> &'static str {
 /// The name of the target whose programs run here, for `--target`.
 pub fn native() -> &'static str {
     vow_cli::Target::host().expect("the tests need a machine that a native target is for").name()
+}
+
+/// Whether this is an ARM64 Mac that also runs programs for Intel, with Rosetta.
+pub fn rosetta() -> bool {
+    static THERE: OnceLock<bool> = OnceLock::new();
+    *THERE.get_or_init(|| {
+        let mut arch = Command::new("arch");
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && arch.args(["-x86_64", "/usr/bin/true"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    })
 }
 
 /// Whether `ulimit -v` limits the memory of a process. Where it does not, a program with a limit
