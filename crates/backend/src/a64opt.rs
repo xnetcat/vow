@@ -62,6 +62,7 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, 
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::recent::Recent;
+use crate::stack::{self, Frames, Native, Nested};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
@@ -1089,8 +1090,7 @@ fn logic_of(op: BinOp) -> Logic {
 fn function(
     f: &Fun,
     split: Option<B>,
-    asks: &mut [Asks],
-    destroys: &mut [Set],
+    (asks, destroys, frames): (&mut [Asks], &mut [Set], &mut Frames),
     index: usize,
     func_labels: &[Label],
     rt: &Labels,
@@ -1145,6 +1145,7 @@ fn function(
     if limit && frame.slots as u64 > MAX_FRAME {
         return Err(BackendError::limit("stack frame too large for the optimising ARM64 backend"));
     }
+    frames.add(index, frame.size() as u64, f);
 
     // The prologue goes to `split` if nothing before it needs the stack or a register that is saved.
     let mut bare = vec![false; f.blocks.len()];
@@ -1251,7 +1252,13 @@ pub(crate) struct Way {
 }
 
 /// An executable that does what `program` does, optimised.
-pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit(
+    program: &Program,
+    validated: &Validated,
+    options: &Options,
+    way: Way,
+    nested: &Nested,
+) -> Result<Native, BackendError> {
     mopt::start_checks();
     // With bounds checks a loop has more than one exit in each turn, and stays as it is.
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
@@ -1269,11 +1276,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.bounds_checks, true, &records, functions)
+    executable(program, validated, way, options.bounds_checks, true, (&records, nested), functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
-pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, nested: &Nested) -> Result<Native, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
     let layout = &validated.layout;
@@ -1291,7 +1298,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
         mopt::check(&f, "plain");
         Ok((i, f, None))
     });
-    executable(program, validated, way, true, false, &records, functions)
+    executable(program, validated, way, true, false, (&records, nested), functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1302,9 +1309,9 @@ fn executable(
     way: Way,
     checks: bool,
     optimized: bool,
-    records: &Records,
+    (records, nested): (&Records, &Nested),
     functions: impl Iterator<Item = Made>,
-) -> Result<Vec<u8>, BackendError> {
+) -> Result<Native, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     let mut asm = Asm::new(way.reach);
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
@@ -1320,12 +1327,14 @@ fn executable(
     let mut asks = vec![Asks::Never; func_labels.len()];
     // The routines for loops in vector instructions.
     let mut kernels = Kernels::default();
+    let mut frames = Frames::new(program.funcs.len() + 1);
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
         kernels.add(&f, &mut asm);
-        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
+        let made = (&mut asks[..], &mut destroys[..], &mut frames);
+        function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
             .map_err(|e| in_func(program, i, e))?;
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
@@ -1333,7 +1342,10 @@ fn executable(
     }
     kernels.emit(&mut asm);
     // Functions no longer called have no code; nothing refers to them either.
-    runtime.finish(asm, limit)
+    let routines = if way.os == Os::Linux { stack::ROUTINES_ARM64 } else { stack::ROUTINES_MACOS };
+    let need = nested.need(&frames, program.main, routines);
+    let bytes = runtime.finish(asm, limit, &need)?;
+    Ok((bytes, need))
 }
 
 #[cfg(test)]

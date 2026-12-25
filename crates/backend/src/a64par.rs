@@ -761,8 +761,12 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(mov(0, 19));
     asm.jump(out);
 
-    // The stack: as large as that of the first thread may become.
+    // The stack: as large as it has to be, if that is known, else as that of the first thread may become.
     asm.bind(new);
+    let known = asm.label();
+    asm.address(9, rt.thread_stack);
+    asm.put(load(Mem::X, 20, 9, 0));
+    asm.jump_not_zero(20, known);
     asm.mov_imm(0, 3); // RLIMIT_STACK
     asm.add_imm(1, SP, 0);
     if rt.linux() {
@@ -776,6 +780,7 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(a64::select(Else::Same, 20, 20, 9, Cc::Lo));
     asm.add_imm(20, 20, PAGE - 1);
     asm.put(a64::logic_imm(Logic::And, 20, 20, -PAGE as u64));
+    asm.bind(known);
     asm.add_imm(1, 20, GUARD + t.bytes());
     rt.map(asm, 0); // PROT_NONE
     asm.jump_if(Cc::Hs, failed);

@@ -83,7 +83,8 @@ use crate::float;
 use crate::layout::Layout;
 use crate::ra::RSP;
 use crate::resources::Resources;
-use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::stack::{self, Frames, Native, Nested};
+use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, emit_main_stack, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
 use crate::BackendError;
@@ -270,7 +271,7 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
-pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit(program: &Program, validated: &Validated, nested: &Nested) -> Result<Native, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
@@ -288,9 +289,10 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     };
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
-    let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
+    let (on_fault, end_of_handler, data, stack_size) = (asm.label(), asm.label(), asm.label(), asm.label());
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+    emit_main_stack(&mut asm, stack_size);
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
@@ -339,21 +341,27 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         emit_fill(&mut asm, rt.fault, size, base);
     }
 
+    let mut frames = Frames::new(program.funcs.len() + 1);
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
         let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, &records, FuncId(index as u32), func);
-        gen.generate(&validated.resources[index])
+        let frame = gen
+            .generate(&validated.resources[index])
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
+        frames.add_plain(index, frame, program);
     }
 
     if let (Some(t), false) = (threads, records.targets.is_empty()) {
-        emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
+        let frame = emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
+        frames.add_run(frame, &records.targets);
     }
 
     emit_data_bytes(&mut asm, program, data);
+    let need = nested.need(&frames, program.main, stack::ROUTINES_X86);
+    crate::x86opt::emit_stack_sizes(&mut asm, stack_size, &need, threads);
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
-    Ok(elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())))
+    Ok((elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())), need))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -564,7 +572,8 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0xC3]); // ret
 }
 
-/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there.
+/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there. Returns the size of its
+/// largest frame.
 fn emit_run(
     asm: &mut Asm,
     run: Label,
@@ -572,7 +581,8 @@ fn emit_run(
     layout: &Layout,
     records: &Records,
     func_labels: &[Label],
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
+    let mut most = 0;
     asm.bind(run);
     let labels: Vec<Label> = records.targets.iter().map(|_| asm.label()).collect();
     for (i, l) in labels.iter().enumerate() {
@@ -588,6 +598,7 @@ fn emit_run(
         // The record, above the arguments and the results.
         let slots = i64::from(params) + i64::from(results);
         let frame = disp(slots + 1 + (slots & 1), 8)?;
+        most = most.max(frame as u64 + 8);
         asm.bind(l);
         alu_imm(asm, 5, Rm::R(RSP), frame);
         asm.store(Mem::Rsp(disp(slots, 0)?), RSI);
@@ -604,7 +615,7 @@ fn emit_run(
         alu_imm(asm, 0, Rm::R(RSP), frame);
         asm.bytes(&[0xC3]); // ret
     }
-    Ok(())
+    Ok(most)
 }
 
 /// Where an IR local's slots live.
@@ -683,8 +694,9 @@ impl<'a> FuncGen<'a> {
     }
 
     /// The function's code. The frame is sized from `bounds`, which `validate` measured;
-    /// using more than it would be a bug in `resources`, reported as an internal error.
-    fn generate(&mut self, bounds: &Resources) -> Result<(), BackendError> {
+    /// using more than it would be a bug in `resources`, reported as an internal error. Returns its bytes, with the
+    /// return address.
+    fn generate(&mut self, bounds: &Resources) -> Result<u64, BackendError> {
         let start = self.asm.code.len();
         let mut frame = u64::from(self.local_slots) + bounds.temps + bounds.out;
         frame += frame % 2;
@@ -714,7 +726,7 @@ impl<'a> FuncGen<'a> {
                 self.temps_used, bounds.temps, self.out_used, bounds.out, bytes, bounds.x86_bytes
             )));
         }
-        Ok(())
+        Ok(frame_bytes as u64 + 16)
     }
 
     fn param(&self, slot: u32) -> Result<Mem, BackendError> {

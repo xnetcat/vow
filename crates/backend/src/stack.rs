@@ -1,0 +1,298 @@
+//! How much stack a native program needs.
+//!
+//! The emitters write down what each function they made takes ([`Frames`]); [`StackUse`] adds it up along
+//! the calls. A program whose calls go in no circle has an answer by itself. For a recursion somebody has to know how deep it
+//! goes: whoever lowered the program says so in [`Options::nested`](crate::Options::nested), for the
+//! functions of the program that it gives to the backend.
+//!
+//! # Why the sum is an upper bound
+//!
+//! `nested[f]` is how many calls of `f` may be active at the same time on one stack, in the program as it was given. The passes
+//! keep that: inlining `f` into a caller takes activations of `f` away and leaves those of every other
+//! function, and a recursion that becomes a loop has one. None copies a function so that a call of the copy comes on top of
+//! one of the original. So in the finished code a group of functions that call each other takes at most
+//! the sum of `nested[f] * frame(f)` over its members, whatever the order of the calls. Groups do not call back, so a
+//! stack takes at most the largest such sum on a way through them.
+//!
+//! A `Par` may run a call of another thread while it waits. That call is a part of the one it waits
+//! for (`x86par.rs`), so it is no deeper than that one would be here; what comes on top is the routine that runs a
+//! record, which is counted with each function that waits.
+//!
+//! # What it is used for
+//!
+//! If the need of all threads is known, each gets as much, and `main` gets a stack of its own if the
+//! system gives it less. A program with a bound does not overflow its stack then. The guard page is below every stack
+//! in any case: a bound that is wrong ends the program with a message, as a recursion without one does.
+
+use crate::mir::{Fun, Inst, RtFn};
+use crate::opt;
+use crate::x86par::Routine;
+use vow_ir::{Expr, FuncId, Program};
+
+/// What the runtime takes below a function that calls it: on Linux its routines use no more than they touch before they take a lock.
+pub(crate) const ROUTINES_X86: u64 = 4 << 10;
+pub(crate) const ROUTINES_ARM64: u64 = 16 << 10;
+/// On macOS they call functions of the system.
+pub(crate) const ROUTINES_MACOS: u64 = 64 << 10;
+
+/// The most that a stack is made for. A program that may need more gets the usual one.
+pub(crate) const MOST_MAIN: u64 = 64 << 30;
+pub(crate) const MOST_THREAD: u64 = 1 << 30;
+const PAGE: u64 = 16 << 10;
+
+/// An executable, and how much stack it needs.
+pub(crate) type Native = (Vec<u8>, StackUse);
+
+/// [`Options::nested`](crate::Options::nested), for an emitter: `origin` has the number that each of its functions had.
+pub(crate) struct Nested<'a> {
+    pub(crate) origin: Vec<u32>,
+    pub(crate) by: &'a [u64],
+}
+
+impl Nested<'_> {
+    pub(crate) fn need(&self, frames: &Frames, main: FuncId, routines: u64) -> StackUse {
+        StackUse::of(frames, main, &self.origin, self.by, routines)
+    }
+}
+
+/// What an emitter knows about one function when its code is there.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Made {
+    /// The bytes from the stack pointer of the caller to that of this function, with the return address.
+    frame: u64,
+    calls: Vec<u32>,
+    /// It may run the call of another thread while it waits.
+    waits: bool,
+}
+
+/// What an emitter knows about all functions. The one behind those of the program runs the calls of
+/// other threads, if there are any.
+pub(crate) struct Frames {
+    made: Vec<Option<Made>>,
+    /// The bytes that the routines for vector loops take at most.
+    pub(crate) kernels: u64,
+}
+
+impl Frames {
+    pub(crate) fn new(functions: usize) -> Frames {
+        Frames { made: vec![None; functions], kernels: 0 }
+    }
+
+    /// Function `index` has this frame and the calls of `f`. One with two versions is added twice.
+    pub(crate) fn add(&mut self, index: usize, frame: u64, f: &Fun) {
+        let made = self.made[index].get_or_insert_with(Made::default);
+        made.frame = made.frame.max(frame);
+        crate::middle::call_sites(f, |g| made.calls.push(g));
+        let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+        made.waits |= insts().any(|i| matches!(i, Inst::Rt { f: RtFn::Thread(Routine::Await), .. }));
+    }
+
+    /// The same for the emitter that works on the IR.
+    pub(crate) fn add_plain(&mut self, index: usize, frame: u64, program: &Program) {
+        let mut made = Made { frame, ..Made::default() };
+        if let Some(f) = program.funcs.get(index) {
+            calls(&f.body, FuncId(index as u32), &mut |c| match c {
+                Called::Here(g) => made.calls.push(g.0),
+                Called::Beside(g) => {
+                    made.calls.push(g.0);
+                    made.waits = true;
+                }
+                Called::Thread(_) => {}
+            });
+        }
+        self.made[index] = Some(made);
+    }
+
+    /// The function that runs the calls of other threads calls all of these.
+    pub(crate) fn add_run(&mut self, frame: u64, targets: &[FuncId]) {
+        let calls = targets.iter().map(|f| f.0).collect();
+        let last = self.made.len() - 1;
+        self.made[last] = Some(Made { frame, calls, waits: false });
+    }
+}
+
+/// How a function is called by another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Called {
+    /// On top of the caller.
+    Here(FuncId),
+    /// As one of a `Par`: on top of the caller, or by another thread.
+    Beside(FuncId),
+    /// By a thread of its own.
+    Thread(FuncId),
+}
+
+/// Every call in the body `e` of `me`, but those that are loops: of `me` in tail position.
+pub fn calls(e: &Expr, me: FuncId, found: &mut dyn FnMut(Called)) {
+    fn walk(e: &Expr, tail: bool, me: FuncId, found: &mut dyn FnMut(Called)) {
+        // A chain of `Let`s may be long.
+        let mut e = e;
+        while let Expr::Let { val, body, .. } = e {
+            walk(val, false, me, found);
+            e = body;
+        }
+        match e {
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) | Expr::Let { .. } => {}
+            Expr::Call { func, args } => {
+                args.iter().for_each(|a| walk(a, false, me, found));
+                if !tail || *func != me {
+                    found(Called::Here(*func));
+                }
+            }
+            Expr::Spawn { func, args } => {
+                args.iter().for_each(|a| walk(a, false, me, found));
+                found(Called::Thread(*func));
+            }
+            Expr::CallImport { args, .. } | Expr::Prim { args, .. } | Expr::Ctor { args, .. } => {
+                args.iter().for_each(|a| walk(a, false, me, found));
+            }
+            Expr::If { cond, then, els, .. } => {
+                walk(cond, false, me, found);
+                walk(then, tail, me, found);
+                walk(els, tail, me, found);
+            }
+            Expr::Match { scrut, arms, .. } => {
+                walk(scrut, false, me, found);
+                arms.iter().for_each(|a| walk(&a.body, tail, me, found));
+            }
+            Expr::Par { calls, body } => {
+                calls.iter().flat_map(|c| &c.args).for_each(|a| walk(a, false, me, found));
+                calls.iter().for_each(|c| found(Called::Beside(c.func)));
+                walk(body, tail, me, found);
+            }
+        }
+    }
+    walk(e, true, me, found);
+}
+
+/// What one function of the finished program takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// Its number in the program that was given; `None` for the one that runs the calls of other threads.
+    pub func: Option<FuncId>,
+    /// The bytes of one activation, with the return address.
+    pub bytes: u64,
+    /// The bytes from its caller on, for all that it calls; `None`: no bound is known.
+    pub need: Option<u64>,
+    /// Which function that it calls needs the most.
+    pub next: Option<FuncId>,
+    /// The functions that call each other with this one, if they do, by their numbers in the program that was given.
+    pub circle: Vec<FuncId>,
+}
+
+/// How much stack a finished program needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StackUse {
+    /// For `main`; `None`: no bound is known.
+    pub main: Option<u64>,
+    /// For any thread that the program starts, if it starts one.
+    pub threads: Option<Option<u64>>,
+    /// The functions that are left, in no particular order.
+    pub frames: Vec<Frame>,
+}
+
+impl StackUse {
+    /// `origin`: the number that each function had in the program that was given. `routines`: what the runtime takes.
+    pub(crate) fn of(frames: &Frames, main: FuncId, origin: &[u32], nested: &[u64], routines: u64) -> StackUse {
+        let n = frames.made.len();
+        let nobody = Made::default();
+        let made = |i: usize| frames.made[i].as_ref().unwrap_or(&nobody);
+        let succ: Vec<Vec<u32>> = (0..n).map(|i| made(i).calls.clone()).collect();
+        let origins = |i: usize| origin.get(i).map(|f| FuncId(*f));
+        // Whatever is not in the program that was given is in no circle.
+        let nested = |i: usize| origin.get(i).and_then(|f| nested.get(*f as usize)).copied().filter(|n| *n > 0);
+        let runs = made(n - 1).frame;
+        let cost = |i: usize| made(i).frame + if made(i).waits { runs + routines } else { 0 };
+        let mut out: Vec<Option<Frame>> = vec![None; n];
+        // Callees come first.
+        for group in opt::sccs(&succ) {
+            let circle = group.len() > 1 || succ[group[0]].contains(&(group[0] as u32));
+            let own = match circle {
+                false => Some(cost(group[0])),
+                true => group.iter().try_fold(0u64, |sum, &i| sum.checked_add(cost(i).checked_mul(nested(i)?)?)),
+            };
+            let need = |i: usize| out[i].as_ref().map_or(Some(0), |f| f.need);
+            let outside = group.iter().flat_map(|&i| &succ[i]).map(|g| *g as usize).filter(|g| !group.contains(g));
+            // One without a bound counts as the largest.
+            let most = outside.max_by_key(|&g| need(g).map_or((1, 0), |b| (0, b)));
+            let below = most.map_or(Some(0), need);
+            let total = own.and_then(|o| o.checked_add(below?));
+            let numbers: Vec<FuncId> = if circle { group.iter().filter_map(|&i| origins(i)).collect() } else { Vec::new() };
+            for &i in &group {
+                let next = most.and_then(origins);
+                out[i] = Some(Frame { func: origins(i), bytes: made(i).frame, need: total, next, circle: numbers.clone() });
+            }
+        }
+        let with = |i: usize| out[i].as_ref().and_then(|f| f.need).and_then(|b| b.checked_add(routines + frames.kernels));
+        let threads = frames.made[n - 1].is_some().then(|| with(n - 1));
+        let main = with(main.0 as usize);
+        let frames = out.into_iter().enumerate().filter(|(i, _)| frames.made[*i].is_some()).filter_map(|(_, f)| f).collect();
+        StackUse { main, threads, frames }
+    }
+
+    /// The bytes that the stack of `main` has to have, a number of whole pages; 0: as many as there are.
+    pub(crate) fn for_main(&self) -> u64 {
+        self.main.map(whole).filter(|b| *b <= MOST_MAIN).unwrap_or(0)
+    }
+
+    /// The same for the other threads; 0: as many as for the first one.
+    pub(crate) fn for_threads(&self) -> u64 {
+        self.threads.flatten().map(whole).filter(|b| *b <= MOST_THREAD).unwrap_or(0)
+    }
+}
+
+fn whole(bytes: u64) -> u64 {
+    bytes.saturating_add(PAGE - 1) & !(PAGE - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames(of: &[(u64, &[u32])]) -> Frames {
+        let made = |(frame, calls): &(u64, &[u32])| Some(Made { frame: *frame, calls: calls.to_vec(), waits: false });
+        let mut made: Vec<Option<Made>> = of.iter().map(made).collect();
+        // Nothing runs the calls of other threads.
+        made.push(None);
+        Frames { made, kernels: 0 }
+    }
+
+    fn need(of: &[(u64, &[u32])], nested: &[u64]) -> Option<u64> {
+        let origin: Vec<u32> = (0..of.len() as u32).collect();
+        StackUse::of(&frames(of), FuncId(0), &origin, nested, 1000).main
+    }
+
+    #[test]
+    fn the_deepest_way_counts() {
+        assert_eq!(need(&[(16, &[1, 2]), (100, &[3]), (200, &[]), (150, &[])], &[]), Some(1000 + 16 + 100 + 150));
+    }
+
+    #[test]
+    fn a_circle_needs_to_be_told_how_deep_it_goes() {
+        let program: &[(u64, &[u32])] = &[(16, &[1]), (100, &[1, 2]), (50, &[])];
+        assert_eq!(need(program, &[]), None);
+        assert_eq!(need(program, &[1, 0, 1]), None);
+        assert_eq!(need(program, &[1, 11, 1]), Some(1000 + 16 + 1100 + 50));
+        let two: &[(u64, &[u32])] = &[(16, &[1]), (100, &[2]), (50, &[1, 3]), (7, &[])];
+        assert_eq!(need(two, &[1, 5, 0, 1]), None);
+        assert_eq!(need(two, &[1, 5, 6, 1]), Some(1000 + 16 + 500 + 300 + 7));
+        // A number that does not fit is no bound.
+        assert_eq!(need(program, &[1, u64::MAX, 1]), None);
+    }
+
+    #[test]
+    fn a_circle_that_is_not_reached_does_not_count() {
+        assert_eq!(need(&[(16, &[]), (100, &[1])], &[]), Some(1016));
+    }
+
+    #[test]
+    fn functions_keep_the_number_they_were_given() {
+        // Function 1 of the program is gone.
+        let f = frames(&[(16, &[1]), (100, &[1])]);
+        let s = StackUse::of(&f, FuncId(0), &[0, 2], &[1, 0, 3], 0);
+        assert_eq!(s.main, Some(316));
+        assert_eq!(s.frames[1].func, Some(FuncId(2)));
+        assert_eq!(s.frames[1].circle, [FuncId(2)]);
+        assert_eq!((s.for_main(), s.for_threads()), (PAGE, 0));
+    }
+}

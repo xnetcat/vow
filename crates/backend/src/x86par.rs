@@ -227,7 +227,7 @@ const HANDLER: i32 = 4096;
 const FIRST: i32 = HANDLER + crate::x86opt::HANDLER_STACK;
 
 /// More than a frame can take: `MAX_FRAME_SLOTS` words.
-const GUARD: i32 = 128 << 10;
+pub(crate) const GUARD: i32 = 128 << 10;
 /// The largest stack, also when there is no limit for the first thread.
 const MAX_STACK: i32 = 256 << 20;
 
@@ -284,13 +284,16 @@ pub(crate) struct Threads {
     search: Label,
     no_thread: Label,
     grow: Label,
+    /// The bytes that the stack of a thread needs, or 0 (`stack.rs`).
+    pub(crate) stack: Label,
 }
 
 impl Threads {
     pub(crate) fn new(asm: &mut Asm) -> Threads {
         let first = asm.labels(ROUTINES);
-        let [run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow] = std::array::from_fn(|_| asm.label());
-        Threads { first, run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow }
+        let [run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow, stack] =
+            std::array::from_fn(|_| asm.label());
+        Threads { first, run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow, stack }
     }
 
     pub(crate) fn label(&self, r: Routine) -> Label {
@@ -677,9 +680,14 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     reg(asm, MOV, RAX, RDX);
     ret(asm);
 
-    // getrlimit(RLIMIT_STACK)
+    // As much as is needed, if that is known, else getrlimit(RLIMIT_STACK).
+    let known = asm.label();
     asm.bind(new);
     alu_imm(asm, 5, Rm::R(RSP), 24);
+    asm.address(RAX, t.stack);
+    load(asm, RAX, based(RAX, 0));
+    reg(asm, TEST, RAX, RAX);
+    asm.jcc(CC_NE, known);
     mov_r_imm(asm, RDI, 3, false);
     reg(asm, MOV, RSI, RSP);
     syscall(asm, 97);
@@ -689,6 +697,7 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     mov_r_imm(asm, RAX, i64::from(MAX_STACK), false);
     asm.bind(limited);
     alu_imm(asm, 4, Rm::R(RAX), -4096);
+    asm.bind(known);
     store(asm, based(RSP, 8), RAX);
     mov_r_imm(asm, RDI, 0, false);
     enc(asm, true, false, &[LEA], RSI, based(RAX, GUARD + x.records.block()));

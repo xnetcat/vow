@@ -90,6 +90,7 @@ pub mod schedule;
 mod simd;
 mod slp;
 mod split;
+pub mod stack;
 mod strength;
 mod thin;
 mod threads;
@@ -105,8 +106,11 @@ mod x86opt;
 mod x86par;
 mod x86rt;
 
+use stack::{Native, Nested};
 use std::fmt;
 use vow_ir::Program;
+
+pub use stack::StackUse;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
 pub use world::{Connection, Event, World};
@@ -270,6 +274,11 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// How many calls of each function may be active at the same time on one stack, at most, by `FuncId`: as far as
+    /// the producer knows it. 0, or no entry: it does not know. Only functions that call each other in a circle
+    /// need one ([`stack`]). A number that is too small is no danger: the program may end as one does that
+    /// overflows its stack.
+    pub nested: Vec<u64>,
 }
 
 /// Which vector instructions there are.
@@ -292,7 +301,7 @@ pub enum Vectors {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false }
+        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto, most_memory: None, deletes_itself: false, threads: false, nested: Vec::new() }
     }
 }
 
@@ -384,7 +393,7 @@ fn optimizing_wasm(
     options: &Options,
     instead: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
-    let Some((optimized, mut v)) = optimized(program, validated, Target::Wasm)? else {
+    let Some((optimized, mut v, _)) = optimized(program, validated, Target::Wasm)? else {
         return wasmopt::emit(program, validated, options);
     };
     // The module keeps the interface of the program as written: the builtin imports and the
@@ -417,16 +426,21 @@ pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>,
 ///
 /// If `target` is [`Target::Wasm`].
 pub fn emit_native(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
+    emit_native_and_stack(program, options, target).map(|(bytes, _)| bytes)
+}
+
+/// [`emit_native`], and how much stack the program needs.
+pub fn emit_native_and_stack(program: &Program, options: &Options, target: Target) -> Result<(Vec<u8>, StackUse), BackendError> {
     match target {
         Target::Wasm => panic!("a module is no executable"),
-        Target::X86_64Linux => emit_elf_x86_64(program, options),
+        Target::X86_64Linux => emit_x86_64(program, options),
         Target::Arm64Linux => emit_arm64(program, options, a64rt::Os::Linux, a64::Reach::FULL),
         Target::Arm64Macos => emit_arm64(program, options, a64rt::Os::Mac, a64::Reach::FULL),
     }
 }
 
 /// [`emit_native`] for ARM64, with branches and addresses that reach as far as `reach` says.
-fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::Reach) -> Result<Vec<u8>, BackendError> {
+fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::Reach) -> Result<Native, BackendError> {
     let target = match os {
         a64rt::Os::Linux => Target::Arm64Linux,
         a64rt::Os::Mac => Target::Arm64Macos,
@@ -446,8 +460,8 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         }
         if options.optimize {
             let result = match optimized(program, &validated, target)? {
-                Some((optimized, v)) => a64opt::emit(&optimized, &v, options, way),
-                None => a64opt::emit(program, &validated, options, way),
+                Some((optimized, v, origin)) => a64opt::emit(&optimized, &v, options, way, &Nested { origin, by: &options.nested }),
+                None => a64opt::emit(program, &validated, options, way, &as_given(program, options)),
             };
             match result {
                 // Over a limit of the optimising passes. Without them there is none.
@@ -455,7 +469,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
                 other => return other,
             }
         }
-        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way))
+        without_vectors(program, &validated, target, |p, v| a64opt::emit_plain(p, v, way, &as_given(p, options)))
     })
 }
 
@@ -465,12 +479,16 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
 #[doc(hidden)]
 pub fn emit_arm64_with_long_branches(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
     let os = if target == Target::Arm64Macos { a64rt::Os::Mac } else { a64rt::Os::Linux };
-    emit_arm64(program, options, os, a64::Reach::NEAR)
+    emit_arm64(program, options, os, a64::Reach::NEAR).map(|(bytes, _)| bytes)
 }
 
 /// A static x86-64 Linux ELF executable whose exit status is `main`'s result (or the
 /// code given to `Abort`). Rejects programs with imports ([`ErrorKind::Unsupported`]).
 pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
+    emit_x86_64(program, options).map(|(bytes, _)| bytes)
+}
+
+fn emit_x86_64(program: &Program, options: &Options) -> Result<Native, BackendError> {
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::X86_64Linux)?;
         let plain = vectors_go_first(program, &validated, options);
@@ -485,8 +503,8 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
         }
         if options.optimize {
             let result = match optimized(program, &validated, Target::X86_64Linux)? {
-                Some((optimized, v)) => x86opt::emit(&optimized, &v, options),
-                None => x86opt::emit(program, &validated, options),
+                Some((optimized, v, origin)) => x86opt::emit(&optimized, &v, options, &Nested { origin, by: &options.nested }),
+                None => x86opt::emit(program, &validated, options, &as_given(program, options)),
             };
             match result {
                 // Over one of the optimising emitter's own limits: the plain emitter's
@@ -495,8 +513,13 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
                 other => return other,
             }
         }
-        without_vectors(program, &validated, Target::X86_64Linux, x86::emit)
+        without_vectors(program, &validated, Target::X86_64Linux, |p, v| x86::emit(p, v, &as_given(p, options)))
     })
+}
+
+/// `options.nested` for a program whose functions are the ones that were given. Those that the backend added behind them have none.
+fn as_given<'o>(program: &Program, options: &'o Options) -> Nested<'o> {
+    Nested { origin: (0..program.funcs.len() as u32).collect(), by: &options.nested }
 }
 
 /// `program` without the operations on vectors that are written in it, where its code must not have any: when it is
@@ -511,12 +534,12 @@ fn vectors_go_first(program: &Program, validated: &check::Validated, options: &O
 }
 
 /// What `emit`, which knows no vectors, makes of `program`.
-fn without_vectors(
+fn without_vectors<T>(
     program: &Program,
     validated: &check::Validated,
     target: Target,
-    emit: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
-) -> Result<Vec<u8>, BackendError> {
+    emit: impl FnOnce(&Program, &check::Validated) -> Result<T, BackendError>,
+) -> Result<T, BackendError> {
     match if validated.uses.simd { simd::scalar::scalar(program) } else { None } {
         Some(plain) => emit(&plain, &check::validate_for(&plain, target)?),
         None => emit(program, validated),
@@ -528,14 +551,19 @@ fn without_vectors(
 /// code); the caller then uses `program` itself. An invalid result is an optimiser bug and
 /// always an internal error: an optimiser that produced one invalid program cannot be
 /// trusted on the next, so it is never hidden behind the unoptimised path.
-fn optimized(program: &Program, validated: &check::Validated, target: Target) -> Result<Option<(Program, check::Validated)>, BackendError> {
+/// The numbers are those that its functions had in `program`.
+fn optimized(
+    program: &Program,
+    validated: &check::Validated,
+    target: Target,
+) -> Result<Option<(Program, check::Validated, Vec<u32>)>, BackendError> {
     let small = match target {
         Target::Wasm => opt::INLINE_SMALL_WASM,
         Target::X86_64Linux | Target::Arm64Linux | Target::Arm64Macos => opt::INLINE_SMALL,
     };
-    let Some(optimized) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
+    let Some((optimized, origin)) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
     match check::validate_for(&optimized, target) {
-        Ok(v) => Ok(Some((optimized, v))),
+        Ok(v) => Ok(Some((optimized, v, origin))),
         Err(e) if e.kind == ErrorKind::Limit => Ok(None),
         Err(e) => Err(BackendError::new(format!("internal error: the optimiser produced an invalid program: {}", e))),
     }
@@ -569,7 +597,7 @@ mod tests {
         let large = sum(50_000);
         let e = optimized_wasm(&large, false).unwrap_err();
         assert_eq!((e.kind, e.message.contains("function too large")), (ErrorKind::Limit, true), "{}", e.message);
-        let plain = Options { optimize: false, ..options };
+        let plain = Options { optimize: false, ..options.clone() };
         assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());
         assert!(emit_elf_x86_64(&large, &options).unwrap() == emit_elf_x86_64(&large, &plain).unwrap());
     }
