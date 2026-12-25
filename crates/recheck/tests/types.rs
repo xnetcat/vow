@@ -664,6 +664,7 @@ fn a_part_is_never_a_value_of_its_own() {
         // A place needs a variable that lives long enough.
         ("i64 { Str.len(vec.at(Str, vec.new(Str), 0, auto, ?)) }".to_string(), "E2001"),
         ("i64 { Str.len(Box.box(Str, Str.clone(\"a\")).x) }".to_string(), "E2503"),
+        ("i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(), "E2503"),
     ] {
         rejects(&format!("{PEOPLE}fn f({LENT}) -> {body}"), code);
     }
@@ -673,7 +674,6 @@ fn a_part_is_never_a_value_of_its_own() {
         format!("i64 {{ let s = {v0}; Str.len(s) }}"),
         "i64 { Str.len({ let i = 0; vec.at(Str, v, i, auto, h) }) }".to_string(),
         format!("i64 {{ let s = {P0}; s.age }}"),
-        "i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(),
     ] {
         both(&format!("{PEOPLE}fn f({LENT}) -> {body}"));
     }
