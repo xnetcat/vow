@@ -440,7 +440,14 @@ def check_in_browser(top, server, shots):
     pages = ["", "play/"] + ["docs/"] + [f for f in files_of(top) if f.startswith("docs/") and f.endswith(".html") and f != "docs/index.html"]
     address = f"http://127.0.0.1:{server.server_address[1]}/vow/"
     command = ["node", os.path.join(ROOT, "ci", "site.mjs"), address, *(["--shots", shots] if shots else [])]
-    done = subprocess.run(command, input=json.dumps(pages + ["docs/no/such/page.html"]), capture_output=True, text=True, timeout=1200)
+    # Each thing that is wrong is written at once to its standard error, so that there is something to see if it does not end.
+    live = {**os.environ, "SITE_LIVE": "1"}
+    try:
+        done = subprocess.run(command, input=json.dumps(pages + ["docs/no/such/page.html"]), capture_output=True, text=True, timeout=900, env=live)
+    except subprocess.TimeoutExpired as e:
+        sys.stderr.write((e.stderr or b"").decode(errors="replace"))
+        fail("ci/site.mjs did not end")
+        return
     sys.stdout.write(done.stdout)
     if done.returncode not in (0, 1):
         sys.stderr.write(done.stderr)

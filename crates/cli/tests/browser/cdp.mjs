@@ -77,6 +77,7 @@ export class Browser {
       child.on("error", reject);
       child.on("exit", (code) => reject(new Error(`the browser ended with ${code}:\n${log}`)));
     });
+    child.on("exit", (code, signal) => { for (const w of [...b.waiting.values()]) w.reject(new Error(`the browser ended with ${code ?? signal} before it answered ${w.method}`)); });
     b.socket = new WebSocket(address);
     await new Promise((resolve, reject) => { b.socket.onopen = resolve; b.socket.onerror = () => reject(new Error("no connection to the browser")); });
     b.socket.onmessage = (e) => {
@@ -90,10 +91,16 @@ export class Browser {
     return b;
   }
 
-  send(method, params = {}, sessionId) {
+  /** Rejects when no answer comes: a check that waits for ever says nothing about where it stands. */
+  send(method, params = {}, sessionId, ms = 180000) {
     const id = this.next++;
     return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject, method });
+      const timer = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(new Error(`no answer to ${method} within ${ms} ms: ${JSON.stringify(params).slice(0, 300)}`));
+      }, ms);
+      const done = (then) => (value) => { clearTimeout(timer); then(value); };
+      this.waiting.set(id, { resolve: done(resolve), reject: done(reject), method, timer });
       this.socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
@@ -117,6 +124,9 @@ export class Browser {
     const gone = new Promise((resolve) => this.child.on("close", resolve));
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(resolve, 10000); });
+    // What nobody has waited for is not answered any more.
+    for (const w of this.waiting.values()) clearTimeout(w.timer);
+    this.waiting.clear();
     this.kill();
     await Promise.race([gone, late]);
     clearTimeout(timer);
