@@ -1,0 +1,2501 @@
+// The arithmetic of `std/bigint.vow` is right. `import "std/laws/bigint.vow";`
+//
+// A `bigint.Int` is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers (`std/laws/natural.vow`) of which one is 0. The
+// laws for programs are at the end: `bigint.of_above` and `of_below`, `add_right`, `sub_right`, `neg_above` and `neg_below`, and
+// `compare_right`. They ask for `bigint.Within(a, n)`, that `a` was made by the library and has at most `n` digits of 28 bits, which
+// `of_within`, `sum_within` and `neg_within` give, and for fewer than 2^40 digits, as no memory has room for more.
+//
+// Products, division and text are not proved here; the tests compare them with the BigInt of Node.
+
+import "std/bigint.vow";
+import "std/laws/natural.vow";
+
+// ----- Digits -----
+
+// What the digits `f(i) .. f(k - 1)` are worth, the lowest first, in the base 2^28.
+fn digits.value(f: (i: i64) -> i64, i: i64, k: i64) -> natural.N decreases k - i {
+  if 0 <= i && i < k {
+    natural.add(natural.of(f(i)), natural.mul(natural.of(268435456), digits.value(f, i + 1, k)))
+  } else {
+    natural.N.zero
+  }
+}
+
+// `x` moved `k - i` digits up.
+fn digits.far(x: natural.N, i: i64, k: i64) -> natural.N decreases k - i {
+  if 0 <= i && i < k { natural.mul(natural.of(268435456), digits.far(x, i + 1, k)) } else { x }
+}
+
+fn digits.is(x: i64) -> Bool { 0 <= x && x < 268435456 }
+
+// One column of an addition.
+fn digits.column(
+  ghost x: i64, ghost y: i64, ghost c: i64, ghost z: i64, ghost d: i64, ghost xs: digits.is(x),
+  ghost ys: digits.is(y), ghost cs: 0 <= c && c <= 1, ghost zs: digits.is(z),
+  ghost ds: 0 <= d && d <= 1, ghost sum: x + y + c == z + 268435456 * d
+) -> Eq(
+  natural.N, natural.add(natural.add(natural.of(x), natural.of(y)), natural.of(c)),
+  natural.add(natural.of(z), natural.mul(natural.of(268435456), natural.of(d)))
+) {
+  ghost let a = natural.of_add(x, y);
+  ghost let b = natural.of_add(x + y, c);
+  ghost let e = natural.of_add(z, 268435456 * d);
+  ghost let g = natural.of_mul(268435456, d);
+  ghost let same: Eq(i64, x + y + c, z + 268435456 * d) = auto;
+  auto
+}
+
+fn digits.mul_add_two(
+  ghost m: natural.N, ghost a: natural.N, ghost b: natural.N, ghost c: natural.N
+) -> Eq(
+  natural.N, natural.mul(m, natural.add(natural.add(a, b), c)),
+  natural.add(natural.add(natural.mul(m, a), natural.mul(m, b)), natural.mul(m, c))
+) {
+  eq.trans(
+    natural.N, natural.mul(m, natural.add(natural.add(a, b), c)),
+    natural.add(natural.mul(m, natural.add(a, b)), natural.mul(m, c)),
+    natural.add(natural.add(natural.mul(m, a), natural.mul(m, b)), natural.mul(m, c)),
+    natural.mul_add(m, natural.add(a, b), c),
+    eq.cong(
+      natural.N, natural.N, fn(x: natural.N) => natural.add(x, natural.mul(m, c)),
+      natural.mul(m, natural.add(a, b)), natural.add(natural.mul(m, a), natural.mul(m, b)),
+      natural.mul_add(m, a, b)
+    ),
+  )
+}
+
+fn digits.order_1(h: natural.N, p: natural.N, q: natural.N, d: natural.N) -> Eq(
+  natural.N, natural.add(h, natural.add(natural.add(p, q), d)),
+  natural.add(natural.add(h, d), natural.add(p, q))
+) {
+  auto
+}
+
+fn digits.order_2(f: natural.N, g: natural.N, c: natural.N, vf: natural.N, vg: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(natural.add(f, g), c), natural.add(vf, vg)),
+  natural.add(natural.add(natural.add(f, vf), natural.add(g, vg)), c)
+) {
+  auto
+}
+
+fn digits.regroup(
+  ghost m: natural.N, ghost f: natural.N, ghost g: natural.N, ghost c: natural.N,
+  ghost h: natural.N, ghost d: natural.N, ghost vf: natural.N, ghost vg: natural.N,
+  ghost vh: natural.N, ghost e: natural.N,
+  ghost now: Eq(natural.N, natural.add(natural.add(f, g), c), natural.add(h, natural.mul(m, d))),
+  ghost rest: Eq(natural.N, natural.add(vh, e), natural.add(natural.add(vf, vg), d))
+) -> Eq(
+  natural.N, natural.add(natural.add(h, natural.mul(m, vh)), natural.mul(m, e)),
+  natural.add(
+    natural.add(natural.add(f, natural.mul(m, vf)), natural.add(g, natural.mul(m, vg))), c
+  ),
+) {
+  ghost let a: Eq(
+    natural.N, natural.add(natural.add(h, natural.mul(m, vh)), natural.mul(m, e)),
+    natural.add(h, natural.add(natural.mul(m, vh), natural.mul(m, e)))
+  ) = natural.add_group(h, natural.mul(m, vh), natural.mul(m, e));
+  ghost let b: Eq(
+    natural.N, natural.add(natural.mul(m, vh), natural.mul(m, e)),
+    natural.mul(m, natural.add(vh, e))
+  ) = eq.sym(
+    natural.N, natural.mul(m, natural.add(vh, e)),
+    natural.add(natural.mul(m, vh), natural.mul(m, e)), natural.mul_add(m, vh, e)
+  );
+  ghost let d1: Eq(
+    natural.N, natural.mul(m, natural.add(vh, e)),
+    natural.mul(m, natural.add(natural.add(vf, vg), d))
+  ) = eq.cong(
+    natural.N, natural.N, fn(x: natural.N) => natural.mul(m, x), natural.add(vh, e),
+    natural.add(natural.add(vf, vg), d), rest
+  );
+  ghost let d2 = digits.mul_add_two(m, vf, vg, d);
+  ghost let o1 = digits.order_1(h, natural.mul(m, vf), natural.mul(m, vg), natural.mul(m, d));
+  ghost let n1: Eq(
+    natural.N,
+    natural.add(
+      natural.add(h, natural.mul(m, d)), natural.add(natural.mul(m, vf), natural.mul(m, vg))
+    ),
+    natural.add(
+      natural.add(natural.add(f, g), c), natural.add(natural.mul(m, vf), natural.mul(m, vg))
+    ),
+  ) = eq.cong(
+    natural.N, natural.N,
+    fn(x: natural.N) => natural.add(x, natural.add(natural.mul(m, vf), natural.mul(m, vg))),
+    natural.add(h, natural.mul(m, d)), natural.add(natural.add(f, g), c),
+    eq.sym(natural.N, natural.add(natural.add(f, g), c), natural.add(h, natural.mul(m, d)), now)
+  );
+  ghost let o2 = digits.order_2(f, g, c, natural.mul(m, vf), natural.mul(m, vg));
+  auto
+}
+
+// Whether `h` is right in column `j` of the addition of `f` and `g` with the carries `c`.
+fn digits.adds(
+  f: (i: i64) -> i64, g: (i: i64) -> i64, h: (i: i64) -> i64, c: (i: i64) -> i64, j: i64
+) -> Bool {
+  digits.is(f(j)) && digits.is(g(j)) && digits.is(h(j)) && 0 <= c(j) && c(j) <= 1 && 0 <= c(j + 1)
+    && c(j + 1) <= 1 && f(j) + g(j) + c(j) == h(j) + 268435456 * c(j + 1)
+}
+
+fn digits.value_next(
+  ghost f: (i: i64) -> i64, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: i < k
+) -> Eq(
+  natural.N, digits.value(f, i, k),
+  natural.add(natural.of(f(i)), natural.mul(natural.of(268435456), digits.value(f, i + 1, k)))
+) {
+  ghost let _ = digits.value.unfold(f, i, k);
+  auto
+}
+
+fn digits.value_end(
+  ghost f: (i: i64) -> i64, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: k <= i
+) -> Eq(natural.N, digits.value(f, i, k), natural.N.zero) {
+  ghost let _ = digits.value.unfold(f, i, k);
+  auto
+}
+
+fn digits.far_next(
+  ghost x: natural.N, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: i < k
+) -> Eq(
+  natural.N, digits.far(x, i, k), natural.mul(natural.of(268435456), digits.far(x, i + 1, k))
+) {
+  ghost let _ = digits.far.unfold(x, i, k);
+  auto
+}
+
+fn digits.far_end(
+  ghost x: natural.N, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: k <= i
+) -> Eq(natural.N, digits.far(x, i, k), x) {
+  ghost let _ = digits.far.unfold(x, i, k);
+  auto
+}
+
+// If every column is right, the sum is: what is carried out of the last one stands `k - i` digits up.
+fn digits.sum_is(
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64, ghost h: (i: i64) -> i64,
+  ghost c: (i: i64) -> i64, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: i <= k,
+  ghost all: (ghost j: i64) -> (ghost jlo: i <= j) -> (ghost jhi: j < k)
+    -> digits.adds(f, g, h, c, j),
+) -> Eq(
+  natural.N, natural.add(digits.value(h, i, k), digits.far(natural.of(c(k)), i, k)),
+  natural.add(natural.add(digits.value(f, i, k), digits.value(g, i, k)), natural.of(c(i)))
+) decreases k - i {
+  ghost let is: Eq(
+    natural.N, natural.add(digits.value(h, i, k), digits.far(natural.of(c(k)), i, k)),
+    natural.add(natural.add(digits.value(f, i, k), digits.value(g, i, k)), natural.of(c(i)))
+  ) = if i < k with more {
+    ghost let here = all(i, auto, more);
+    ghost let now = digits.column(f(i), g(i), c(i), h(i), c(i + 1));
+    ghost let rest = digits.sum_is(
+      f, g, h, c, i + 1, k, auto, auto, fn(ghost j, ghost jlo, ghost jhi) => all(j, auto, jhi)
+    );
+    ghost let r = digits.regroup(
+      natural.of(268435456), natural.of(f(i)), natural.of(g(i)), natural.of(c(i)), natural.of(h(i)),
+      natural.of(c(i + 1)), digits.value(f, i + 1, k), digits.value(g, i + 1, k),
+      digits.value(h, i + 1, k), digits.far(natural.of(c(k)), i + 1, k), now, rest
+    );
+    ghost let e1 = digits.value_next(f, i, k, lo, more);
+    ghost let e2 = digits.value_next(g, i, k, lo, more);
+    ghost let e3 = digits.value_next(h, i, k, lo, more);
+    ghost let e4 = digits.far_next(natural.of(c(k)), i, k, lo, more);
+    auto
+  } else {
+    ghost let e1 = digits.value_end(f, i, k, lo);
+    ghost let e2 = digits.value_end(g, i, k, lo);
+    ghost let e3 = digits.value_end(h, i, k, lo);
+    ghost let e4 = digits.far_end(natural.of(c(k)), i, k, lo);
+    ghost let same: Eq(i64, i, k) = auto;
+    ghost let same2: Eq(natural.N, natural.of(c(k)), natural.of(c(i))) = eq.cong(
+      i64, natural.N, fn(j: i64) => natural.of(c(j)), k, i, auto
+    );
+    auto
+  };
+  auto
+}
+
+// Digits that are the same have the same value.
+fn digits.value_same(
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64, ghost i: i64, ghost k: i64, ghost lo: 0 <= i,
+  ghost all: (ghost j: i64) -> (ghost jlo: i <= j) -> (ghost jhi: j < k) -> Eq(i64, f(j), g(j))
+) -> Eq(natural.N, digits.value(f, i, k), digits.value(g, i, k)) decreases k - i {
+  ghost let is: Eq(natural.N, digits.value(f, i, k), digits.value(g, i, k)) = if i < k with more {
+    ghost let here = all(i, auto, more);
+    ghost let rest = digits.value_same(
+      f, g, i + 1, k, auto, fn(ghost j, ghost jlo, ghost jhi) => all(j, auto, jhi)
+    );
+    ghost let e1 = digits.value_next(f, i, k, lo, more);
+    ghost let e2 = digits.value_next(g, i, k, lo, more);
+    auto
+  } else {
+    ghost let e1 = digits.value_end(f, i, k, lo);
+    ghost let e2 = digits.value_end(g, i, k, lo);
+    auto
+  };
+  auto
+}
+
+// Zeros after the last digit are worth nothing.
+fn digits.value_zeros(
+  ghost f: (i: i64) -> i64, ghost i: i64, ghost n: i64, ghost k: i64, ghost lo: 0 <= i,
+  ghost nk: n <= k,
+  ghost all: (ghost j: i64) -> (ghost jlo: n <= j) -> (ghost jhi: j < k) -> f(j) == 0
+) -> Eq(natural.N, digits.value(f, i, k), digits.value(f, i, n)) decreases k - i {
+  ghost let is: Eq(natural.N, digits.value(f, i, k), digits.value(f, i, n)) = if i < k with more {
+    ghost let rest = digits.value_zeros(f, i + 1, n, k, auto, nk, all);
+    ghost let e1 = digits.value_next(f, i, k, lo, more);
+    if i < n with inside {
+      ghost let e2 = digits.value_next(f, i, n, lo, inside);
+      auto
+    } else {
+      ghost let e2 = digits.value_end(f, i, n, lo);
+      ghost let e3 = digits.value_end(f, i + 1, n);
+      ghost let z = all(i, auto, more);
+      ghost let e4 = natural.of_zero(f(i));
+      ghost let e5 = natural.mul_zero(natural.of(268435456));
+      auto
+    }
+  } else {
+    ghost let e1 = digits.value_end(f, i, k, lo);
+    ghost let e2 = digits.value_end(f, i, n, lo);
+    auto
+  };
+  auto
+}
+
+// ----- What the loop of `bigint.added` does -----
+
+// What is carried into column `j`, when the columns `x` are added up from 0 on.
+fn digits.carry(x: (i: i64) -> i64, j: i64) -> i64 decreases j {
+  if 0 < j { i64.shr_s(x(j - 1) + digits.carry(x, j - 1), 28) } else { 0 }
+}
+
+fn digits.carry_next(
+  ghost x: (i: i64) -> i64, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < 9223372036854775807
+) -> Eq(i64, digits.carry(x, i + 1), i64.shr_s(x(i) + digits.carry(x, i), 28)) {
+  ghost let _ = digits.carry.unfold(x, i + 1);
+  ghost let same: Eq(
+    i64, i64.shr_s(x(i + 1 - 1) + digits.carry(x, i + 1 - 1), 28),
+    i64.shr_s(x(i) + digits.carry(x, i), 28)
+  ) = eq.cong(i64, i64, fn(j: i64) => i64.shr_s(x(j) + digits.carry(x, j), 28), i + 1 - 1, i, auto);
+  auto
+}
+
+fn bigint.column(
+  ghost n: i64, ref a: I32s(n), al: i64, ghost m: i64, ref b: I32s(m), bl: i64, sign: i64, j: i64
+) -> i64
+  where al <= n, bl <= m {
+  bigint.digit(a, al, j) + sign * bigint.digit(b, bl, j)
+}
+
+// The next turn of the loop, and its end.
+fn bigint.added_go(
+  ghost n: i64, ghost a: I32s(n), ghost al: i64, ghost m: i64, ghost b: I32s(m), ghost bl: i64,
+  ghost sign: i64, ghost k: i64, ghost d: I32s(k), ghost i: i64, ghost c: i64,
+  ghost ok: 0 <= i && al <= n && bl <= m, ghost more: i < k
+) -> Eq(
+  I32s(k), bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok),
+  bigint.added(
+    false, n, a, al, m, b, bl, sign, k,
+    I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+    i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+  ),
+) {
+  eq.trans(
+    I32s(k), bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok),
+    if i < k {
+      bigint.added(
+        false, n, a, al, m, b, bl, sign, k,
+        I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+        i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+      )
+    } else {
+      d
+    },
+    bigint.added(
+      false, n, a, al, m, b, bl, sign, k,
+      I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+      i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+    ),
+    bigint.added.unfold(false, n, a, al, m, b, bl, sign, k, d, i, c, ok),
+    std.mem.then(
+      I32s(k), i < k,
+      bigint.added(
+        false, n, a, al, m, b, bl, sign, k,
+        I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+        i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+      ),
+      d, more
+    ),
+  )
+}
+
+fn bigint.added_end(
+  ghost n: i64, ghost a: I32s(n), ghost al: i64, ghost m: i64, ghost b: I32s(m), ghost bl: i64,
+  ghost sign: i64, ghost k: i64, ghost d: I32s(k), ghost i: i64, ghost c: i64,
+  ghost ok: 0 <= i && al <= n && bl <= m, ghost done: k <= i
+) -> Eq(I32s(k), bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), d) {
+  ghost let _ = bigint.added.unfold(false, n, a, al, m, b, bl, sign, k, d, i, c, ok);
+  auto
+}
+
+// It leaves the digits below `i` alone,
+fn bigint.added_keeps(
+  ghost n: i64, ghost a: I32s(n), ghost al: i64, ghost m: i64, ghost b: I32s(m), ghost bl: i64,
+  ghost sign: i64, ghost k: i64, ghost d: I32s(k), ghost i: i64, ghost c: i64,
+  ghost ok: 0 <= i && al <= n && bl <= m, ghost j: i64, ghost jlo: 0 <= j, ghost jhi: j < i,
+  ghost jk: j < k
+) -> Eq(
+  i64, I32s.get(k, bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), j),
+  I32s.get(k, d, j)
+) decreases k - i {
+  ghost let is: Eq(
+    i64, I32s.get(k, bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), j),
+    I32s.get(k, d, j)
+  ) = if i < k with more {
+    ghost let go = bigint.added_go(n, a, al, m, b, bl, sign, k, d, i, c, ok, more);
+    ghost let rest = bigint.added_keeps(
+      n, a, al, m, b, bl, sign, k,
+      I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+      i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28), auto, j, jlo, auto, jk
+    );
+    ghost let old = I32s.get_set_other(
+      k, d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455), auto, auto, auto,
+      auto, j, jlo, jk
+    );
+    ghost let same: Eq(
+      i64, I32s.get(k, bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), j),
+      I32s.get(
+        k,
+        bigint.added(
+          false, n, a, al, m, b, bl, sign, k,
+          I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+          i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+        ),
+        j
+      ),
+    ) = eq.cong(
+      I32s(k), i64, fn(r: I32s(k)) => I32s.get(k, r, j),
+      bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok),
+      bigint.added(
+        false, n, a, al, m, b, bl, sign, k,
+        I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+        i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+      ),
+      go
+    );
+    auto
+  } else {
+    ghost let go = bigint.added_end(n, a, al, m, b, bl, sign, k, d, i, c, ok);
+    auto
+  };
+  auto
+}
+
+// and gives each other one the low 28 bits of its column with what is carried into it.
+fn bigint.added_at(
+  ghost n: i64, ghost a: I32s(n), ghost al: i64, ghost m: i64, ghost b: I32s(m), ghost bl: i64,
+  ghost sign: i64, ghost k: i64, ghost d: I32s(k), ghost i: i64, ghost c: i64,
+  ghost ok: 0 <= i && al <= n && bl <= m,
+  ghost was: Eq(i64, c, digits.carry(fn(j: i64) => bigint.column(n, a, al, m, b, bl, sign, j), i)),
+  ghost j: i64, ghost jlo: i <= j, ghost jk: j < k
+) -> Eq(
+  i64, I32s.get(k, bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), j),
+  i64.and(
+    bigint.column(n, a, al, m, b, bl, sign, j)
+      + digits.carry(fn(j: i64) => bigint.column(n, a, al, m, b, bl, sign, j), j),
+    268435455
+  ),
+) decreases k - i {
+  ghost let go = bigint.added_go(n, a, al, m, b, bl, sign, k, d, i, c, ok);
+  ghost let same: Eq(
+    i64, I32s.get(k, bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), j),
+    I32s.get(
+      k,
+      bigint.added(
+        false, n, a, al, m, b, bl, sign, k,
+        I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+        i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+      ),
+      j
+    ),
+  ) = eq.cong(
+    I32s(k), i64, fn(r: I32s(k)) => I32s.get(k, r, j),
+    bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok),
+    bigint.added(
+      false, n, a, al, m, b, bl, sign, k,
+      I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+      i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28)
+    ),
+    go
+  );
+  ghost let is: Eq(
+    i64, I32s.get(k, bigint.added(false, n, a, al, m, b, bl, sign, k, d, i, c, ok), j),
+    i64.and(
+      bigint.column(n, a, al, m, b, bl, sign, j)
+        + digits.carry(fn(j: i64) => bigint.column(n, a, al, m, b, bl, sign, j), j),
+      268435455
+    ),
+  ) = if i < j with later {
+    ghost let next = digits.carry_next(fn(j: i64) => bigint.column(n, a, al, m, b, bl, sign, j), i);
+    ghost let was2: Eq(
+      i64, i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28),
+      digits.carry(fn(j: i64) => bigint.column(n, a, al, m, b, bl, sign, j), i + 1)
+    ) = auto;
+    ghost let rest = bigint.added_at(
+      n, a, al, m, b, bl, sign, k,
+      I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+      i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28), auto, was2, j, auto, jk
+    );
+    auto
+  } else {
+    ghost let at: Eq(i64, i, j) = auto;
+    ghost let new = I32s.get_set_same(
+      k, d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)
+    );
+    ghost let rest = bigint.added_keeps(
+      n, a, al, m, b, bl, sign, k,
+      I32s.set(d, i, i64.and(bigint.column(n, a, al, m, b, bl, sign, i) + c, 268435455)), i + 1,
+      i64.shr_s(bigint.column(n, a, al, m, b, bl, sign, i) + c, 28), auto, j, auto, auto, jk
+    );
+    auto
+  };
+  auto
+}
+
+// ----- Numbers without a sign -----
+
+// What a number is worth.
+fn bigint.value(ref a: bigint.Nat) -> natural.N {
+  digits.value(fn(i: i64) => bigint.digit(a.d, a.len, i), 0, a.len)
+}
+
+// All digits are digits. So is every number that the functions here make.
+fn bigint.Proper(ghost a: bigint.Nat) -> Type {
+  (i: i64) -> digits.is(bigint.digit(a.n, a.d, a.len, i))
+}
+
+// What `bigint.top` leaves out are zeros.
+fn bigint.top_zeros(
+  ghost n: i64, ghost d: I32s(n), ghost len: i64, ghost ok: 0 <= len && len <= n, ghost j: i64,
+  ghost jlo: bigint.top(n, d, len, ok).len <= j, ghost jhi: j < len, ghost j0: 0 <= j
+) -> I32s.get(n, d, j) == 0 decreases len {
+  ghost let step = bigint.top.unfold(n, d, len, ok);
+  ghost let is: I32s.get(n, d, j) == 0 = if I32s.get(n, d, len - 1) == 0 with zero {
+    if j == len - 1 {
+      auto
+    } else {
+      ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, bigint.top(n, d, len - 1).len) = auto;
+      ghost let rest = bigint.top_zeros(n, d, len - 1, auto, j, auto, auto, j0);
+      auto
+    }
+  } else {
+    ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, len) = auto;
+    auto
+  };
+  auto
+}
+
+fn bigint.top_small(
+  ghost n: i64, ghost d: I32s(n), ghost len: i64, ghost ok: 0 <= len && len <= n
+) -> bigint.top(n, d, len, ok).len <= len decreases len {
+  ghost let step = bigint.top.unfold(n, d, len, ok);
+  ghost let is: bigint.top(n, d, len, ok).len <= len = if 0 < len {
+    if I32s.get(n, d, len - 1) == 0 {
+      ghost let rest = bigint.top_small(n, d, len - 1);
+      ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, bigint.top(n, d, len - 1).len) = auto;
+      auto
+    } else {
+      ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, len) = auto;
+      auto
+    }
+  } else {
+    ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, 0) = auto;
+    auto
+  };
+  auto
+}
+
+// `bigint.nat` as a constructor.
+fn bigint.nat_is(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776
+) -> Eq(bigint.Nat, bigint.nat(n, d, lo), bigint.Nat.nat(bigint.top(n, d, n).len, n, d)) {
+  eq.trans(
+    bigint.Nat, bigint.nat(n, d, lo), bigint.Nat.nat(bigint.top(n, d, n).len, n, d),
+    bigint.Nat.nat(bigint.top(n, d, n).len, n, d), match bigint.top(n, d, n) as s returns Eq(
+      bigint.Nat, match s {
+        top(len) => if n <= 1099511627776 {
+          bigint.Nat.nat(len, n, d)
+        } else {
+          let _ = I32s.drop(d);
+          bigint.zero()
+        },
+      },
+      bigint.Nat.nat(s.len, n, d)
+    ) { top(len) => auto },
+    auto
+  )
+}
+
+fn bigint.nat_value(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776
+) -> Eq(
+  natural.N, bigint.value(bigint.nat(n, d, lo)),
+  digits.value(fn(i: i64) => bigint.digit(n, d, n, i), 0, n)
+) {
+  ghost let small = bigint.top_small(n, d, n);
+  ghost let a: Eq(
+    natural.N, bigint.value(bigint.nat(n, d, lo)),
+    bigint.value(bigint.Nat.nat(bigint.top(n, d, n).len, n, d))
+  ) = eq.cong(
+    bigint.Nat, natural.N, fn(x: bigint.Nat) => bigint.value(x), bigint.nat(n, d, lo),
+    bigint.Nat.nat(bigint.top(n, d, n).len, n, d), bigint.nat_is(n, d, lo, hi)
+  );
+  ghost let b = digits.value_zeros(
+    fn(i: i64) => bigint.digit(n, d, n, i), 0, bigint.top(n, d, n).len, n, refl(Bool, true), small,
+    fn(ghost j, ghost jlo, ghost jhi) => {
+      ghost let z = bigint.top_zeros(n, d, n, auto, j, jlo, jhi);
+      auto
+    },
+  );
+  ghost let c = digits.value_same(
+    fn(i: i64) => bigint.digit(n, d, bigint.top(n, d, n).len, i),
+    fn(i: i64) => bigint.digit(n, d, n, i), 0, bigint.top(n, d, n).len, refl(Bool, true),
+    fn(ghost j, ghost jlo, ghost jhi) => auto
+  );
+  eq.trans(
+    natural.N, bigint.value(bigint.nat(n, d, lo)),
+    bigint.value(bigint.Nat.nat(bigint.top(n, d, n).len, n, d)),
+    digits.value(fn(i: i64) => bigint.digit(n, d, n, i), 0, n), a,
+    eq.trans(
+      natural.N, bigint.value(bigint.Nat.nat(bigint.top(n, d, n).len, n, d)),
+      digits.value(fn(i: i64) => bigint.digit(n, d, n, i), 0, bigint.top(n, d, n).len),
+      digits.value(fn(i: i64) => bigint.digit(n, d, n, i), 0, n), c,
+      eq.sym(
+        natural.N, digits.value(fn(i: i64) => bigint.digit(n, d, n, i), 0, n),
+        digits.value(fn(i: i64) => bigint.digit(n, d, n, i), 0, bigint.top(n, d, n).len), b
+      ),
+    ),
+  )
+}
+
+// ----- Adding -----
+
+// Columns that are not negative and at most twice a digit carry 0 or 1.
+fn digits.carry_up(
+  ghost x: (i: i64) -> i64, ghost i: i64, ghost lo: 0 <= i,
+  ghost all: (ghost j: i64) -> 0 <= x(j) && x(j) <= 536870910
+) -> 0 <= digits.carry(x, i) && digits.carry(x, i) <= 1 decreases i {
+  ghost let step = digits.carry.unfold(x, i);
+  ghost let is: 0 <= digits.carry(x, i) && digits.carry(x, i) <= 1 = if 0 < i {
+    ghost let was = digits.carry_up(x, i - 1, auto, all);
+    ghost let here = all(i - 1);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn digits.carry_zero(ghost x: (i: i64) -> i64) -> Eq(i64, digits.carry(x, 0), 0) {
+  ghost let _ = digits.carry.unfold(x, 0);
+  auto
+}
+
+fn digits.far_zero(ghost i: i64, ghost k: i64) -> Eq(
+  natural.N, digits.far(natural.N.zero, i, k), natural.N.zero
+) decreases if i < k && 0 <= i { k - i } else { 0 } {
+  ghost let step = digits.far.unfold(natural.N.zero, i, k);
+  ghost let is: Eq(natural.N, digits.far(natural.N.zero, i, k), natural.N.zero) = if 0 <= i
+    && i < k {
+    ghost let rest = digits.far_zero(i + 1, k);
+    ghost let z = natural.mul_zero(natural.of(268435456));
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// The sum of columns without anything carried in or out.
+fn digits.closed(
+  ghost h: natural.N, ghost far: natural.N, ghost f: natural.N, ghost g: natural.N,
+  ghost c: natural.N, ghost f2: natural.N, ghost g2: natural.N,
+  ghost sum: Eq(natural.N, natural.add(h, far), natural.add(natural.add(f, g), c)),
+  ghost out: Eq(natural.N, far, natural.N.zero), ghost none: Eq(natural.N, c, natural.N.zero),
+  ghost fs: Eq(natural.N, f, f2), ghost gs: Eq(natural.N, g, g2)
+) -> Eq(natural.N, h, natural.add(f2, g2)) {
+  ghost let a = natural.add_zero(h);
+  ghost let b = natural.add_zero(natural.add(f, g));
+  auto
+}
+
+// The digits that `bigint.added` makes of `a + b`, in `k` places, which is one more than both have.
+fn bigint.added_value(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost k: i64, ghost d: I32s(k),
+  ghost ok: 0 <= 0 && a.len <= a.n && b.len <= b.n, ghost ka: a.len < k, ghost kb: b.len < k,
+  ghost pa: bigint.Proper(a), ghost pb: bigint.Proper(b)
+) -> Eq(
+  natural.N,
+  digits.value(
+    fn(i: i64) => bigint.digit(
+      k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, d, 0, 0, ok), k, i
+    ),
+    0, k
+  ),
+  natural.add(bigint.value(a), bigint.value(b))
+) {
+  ghost let x: (i: i64)
+    -> i64 = fn(j: i64) => bigint.column(a.n, a.d, a.len, b.n, b.d, b.len, 1, j);
+  ghost let small: (ghost j: i64) -> 0 <= x(j) && x(j) <= 536870910 = fn(ghost j) => {
+    ghost let _ = pa(j);
+    ghost let _ = pb(j);
+    auto
+  };
+  ghost let c0 = digits.carry_zero(x);
+  ghost let sum = digits.sum_is(
+    fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), fn(i: i64) => bigint.digit(b.n, b.d, b.len, i),
+    fn(i: i64) => bigint.digit(
+      k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, d, 0, 0, ok), k, i
+    ),
+    fn(j: i64) => digits.carry(x, j), 0, k, refl(Bool, true), auto, fn(
+      ghost j, ghost jlo, ghost jhi
+    ) => {
+      ghost let at = bigint.added_at(
+        a.n, a.d, a.len, b.n, b.d, b.len, 1, k, d, 0, 0, ok, eq.sym(i64, digits.carry(x, 0), 0, c0),
+        j, jlo, jhi
+      );
+      ghost let _ = pa(j);
+      ghost let _ = pb(j);
+      ghost let c = digits.carry_up(x, j, auto, small);
+      ghost let c2 = digits.carry_up(x, j + 1, auto, small);
+      ghost let next = digits.carry_next(x, j);
+      auto
+    },
+  );
+  ghost let last: Eq(i64, digits.carry(x, k), 0) = {
+    ghost let c = digits.carry_up(x, k - 1, auto, small);
+    ghost let next = digits.carry_next(x, k - 1);
+    ghost let same: Eq(i64, digits.carry(x, k - 1 + 1), digits.carry(x, k)) = eq.cong(
+      i64, i64, fn(j: i64) => digits.carry(x, j), k - 1 + 1, k, auto
+    );
+    ghost let top: x(k - 1) == 0 = auto;
+    auto
+  };
+  digits.closed(
+    digits.value(
+      fn(i: i64) => bigint.digit(
+        k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, d, 0, 0, ok), k, i
+      ),
+      0, k
+    ),
+    digits.far(natural.of(digits.carry(x, k)), 0, k),
+    digits.value(fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), 0, k),
+    digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, k),
+    natural.of(digits.carry(x, 0)), bigint.value(a), bigint.value(b), sum,
+    eq.trans(
+      natural.N, digits.far(natural.of(digits.carry(x, k)), 0, k), digits.far(natural.N.zero, 0, k),
+      natural.N.zero,
+      eq.cong(
+        natural.N, natural.N, fn(y: natural.N) => digits.far(y, 0, k),
+        natural.of(digits.carry(x, k)), natural.N.zero, natural.of_zero(digits.carry(x, k))
+      ),
+      digits.far_zero(0, k)
+    ),
+    natural.of_zero(digits.carry(x, 0)),
+    digits.value_zeros(
+      fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), 0, a.len, k, auto, auto,
+      fn(ghost j, ghost jlo, ghost jhi) => auto
+    ),
+    digits.value_zeros(
+      fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, b.len, k, auto, auto,
+      fn(ghost j, ghost jlo, ghost jhi) => auto
+    ),
+  )
+}
+
+// The digits that `bigint.added` makes are digits.
+fn bigint.added_proper(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost sign: i64, ghost k: i64, ghost d: I32s(k),
+  ghost ok: 0 <= 0 && a.len <= a.n && b.len <= b.n, i: i64
+) -> digits.is(
+  bigint.digit(k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, sign, k, d, 0, 0, ok), k, i)
+) {
+  ghost let is: digits.is(
+    bigint.digit(
+      k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, sign, k, d, 0, 0, ok), k, i
+    ),
+  ) = if 0 <= i && i < k {
+    ghost let at = bigint.added_at(
+      a.n, a.d, a.len, b.n, b.d, b.len, sign, k, d, 0, 0, ok,
+      eq.sym(
+        i64,
+        digits.carry(fn(j: i64) => bigint.column(a.n, a.d, a.len, b.n, b.d, b.len, sign, j), 0), 0,
+        digits.carry_zero(fn(j: i64) => bigint.column(a.n, a.d, a.len, b.n, b.d, b.len, sign, j))
+      ),
+      i
+    );
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// `bigint.nat` keeps digits.
+fn bigint.nat_proper(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776,
+  ghost all: (i: i64) -> digits.is(bigint.digit(n, d, n, i))
+) -> bigint.Proper(bigint.nat(n, d, lo)) {
+  fn(i: i64) => {
+    ghost let small = bigint.top_small(n, d, n);
+    ghost let here = all(i);
+    ghost let there: digits.is(bigint.digit(n, d, bigint.top(n, d, n).len, i)) = auto;
+    ghost let r: Eq(
+      Bool,
+      digits.is(
+        bigint.digit(bigint.nat(n, d, lo).n, bigint.nat(n, d, lo).d, bigint.nat(n, d, lo).len, i)
+      ),
+      true
+    ) = Eq.elim(
+      bigint.Nat, bigint.Nat.nat(bigint.top(n, d, n).len, n, d), bigint.nat(n, d, lo),
+      fn(x: bigint.Nat, _: Eq(bigint.Nat, bigint.Nat.nat(bigint.top(n, d, n).len, n, d), x)) => Eq(
+        Bool, digits.is(bigint.digit(x.n, x.d, x.len, i)), true
+      ),
+      eq.sym(
+        bigint.Nat, bigint.nat(n, d, lo), bigint.Nat.nat(bigint.top(n, d, n).len, n, d),
+        bigint.nat_is(n, d, lo, hi)
+      ),
+      there
+    );
+    auto
+  }
+}
+
+// The digits of a number with more than 2^40 of them would not fit into any memory; `bigint.nat` gives 0 for it.
+fn bigint.Fits(ref a: bigint.Nat) -> Bool { a.len < 1099511627776 }
+
+fn bigint.add_nat_value(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost pa: bigint.Proper(a), ghost pb: bigint.Proper(b),
+  ghost fa: bigint.Fits(a), ghost fb: bigint.Fits(b)
+) -> Eq(
+  natural.N, bigint.value(bigint.add_nat(false, a, b)),
+  natural.add(bigint.value(a), bigint.value(b))
+) {
+  ghost let k: i64 = (if a.len < b.len { b.len } else { a.len }) + 1;
+  eq.trans(
+    natural.N, bigint.value(bigint.add_nat(false, a, b)),
+    digits.value(
+      fn(i: i64) => bigint.digit(
+        k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, I32s.new(k, 0), 0, 0), k, i
+      ),
+      0, k
+    ),
+    natural.add(bigint.value(a), bigint.value(b)),
+    bigint.nat_value(
+      k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, I32s.new(k, 0), 0, 0)
+    ),
+    bigint.added_value(a, b, k, I32s.new(k, 0), auto, auto, auto, pa, pb)
+  )
+}
+
+fn bigint.add_nat_proper(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost fa: bigint.Fits(a), ghost fb: bigint.Fits(b)
+) -> bigint.Proper(bigint.add_nat(false, a, b)) {
+  ghost let k: i64 = (if a.len < b.len { b.len } else { a.len }) + 1;
+  bigint.nat_proper(
+    k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, I32s.new(k, 0), 0, 0), auto,
+    auto, fn(i: i64) => bigint.added_proper(a, b, 1, k, I32s.new(k, 0), auto, i)
+  )
+}
+
+// ----- Subtracting -----
+
+// `k - i` digits are worth less than 1 followed by that many zeros: what is missing are the digits `268435455 - h(j)`, and 1.
+fn digits.value_small(
+  ghost h: (i: i64) -> i64, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: i <= k,
+  ghost all: (ghost j: i64) -> digits.is(h(j))
+) -> Eq(
+  natural.N, digits.far(natural.of(1), i, k),
+  natural.add(
+    natural.add(digits.value(h, i, k), digits.value(fn(j: i64) => 268435455 - h(j), i, k)),
+    natural.of(1)
+  ),
+) {
+  ghost let sum = digits.sum_is(
+    h, fn(j: i64) => 268435455 - h(j), fn(j: i64) => 0, fn(j: i64) => 1, i, k, lo, hi, fn(
+      ghost j, ghost jlo, ghost jhi
+    ) => {
+      ghost let _ = all(j);
+      auto
+    },
+  );
+  ghost let zeros = digits.value_zeros(
+    fn(j: i64) => 0, i, i, k, lo, hi, fn(ghost j, ghost jlo, ghost jhi) => auto
+  );
+  ghost let none = digits.value_end(fn(j: i64) => 0, i, i, lo);
+  auto
+}
+
+fn digits.shuffle(z: natural.N, h: natural.N, w: natural.N) -> Eq(
+  natural.N, natural.add(z, natural.add(natural.add(h, w), natural.N.succ(natural.N.zero))),
+  natural.add(h, natural.N.succ(natural.add(z, w)))
+) {
+  auto
+}
+
+fn digits.no_borrow(
+  ghost z: natural.N, ghost far: natural.N, ghost h: natural.N, ghost w: natural.N,
+  ghost sum: Eq(natural.N, natural.add(z, far), h),
+  ghost small: Eq(natural.N, far, natural.add(natural.add(h, w), natural.N.succ(natural.N.zero)))
+) -> Eq(Bool, true, false) {
+  ghost let s = digits.shuffle(z, h, w);
+  ghost let a: Eq(
+    natural.N, natural.add(z, far),
+    natural.add(z, natural.add(natural.add(h, w), natural.N.succ(natural.N.zero)))
+  ) = eq.cong(
+    natural.N, natural.N, fn(x: natural.N) => natural.add(z, x), far,
+    natural.add(natural.add(h, w), natural.N.succ(natural.N.zero)), small
+  );
+  natural.not_more(h, natural.add(z, w), auto)
+}
+
+// Columns between minus a digit and a digit carry -1 or 0.
+fn digits.carry_down(
+  ghost x: (i: i64) -> i64, ghost i: i64, ghost lo: 0 <= i,
+  ghost all: (ghost j: i64) -> -268435455 <= x(j) && x(j) <= 268435455
+) -> -1 <= digits.carry(x, i) && digits.carry(x, i) <= 0 decreases i {
+  ghost let step = digits.carry.unfold(x, i);
+  ghost let is: -1 <= digits.carry(x, i) && digits.carry(x, i) <= 0 = if 0 < i {
+    ghost let was = digits.carry_down(x, i - 1, auto, all);
+    ghost let here = all(i - 1);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn digits.left_over(
+  ghost g: natural.N, ghost z: natural.N, ghost far: natural.N, ghost h: natural.N,
+  ghost f: natural.N, ghost c: natural.N, ghost g2: natural.N,
+  ghost sum: Eq(natural.N, natural.add(f, far), natural.add(natural.add(h, g), c)),
+  ghost none: Eq(natural.N, c, natural.N.zero), ghost gs: Eq(natural.N, g, g2),
+  ghost is: Eq(natural.N, f, natural.add(g2, z))
+) -> Eq(natural.N, natural.add(z, far), h) {
+  ghost let a = natural.add_group(g2, z, far);
+  ghost let b = natural.add_zero(natural.add(h, g));
+  ghost let s = natural.add_swap(h, g2);
+  ghost let r = natural.add_cancel(g2, natural.add(z, far), h, auto);
+  auto
+}
+
+// The digits that `bigint.added` makes of `a - b` when `a = b + z`.
+fn bigint.subbed_value(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost z: natural.N, ghost d: I32s(a.len),
+  ghost ok: 0 <= 0 && a.len <= a.n && b.len <= b.n, ghost short: b.len <= a.len,
+  ghost pa: bigint.Proper(a), ghost pb: bigint.Proper(b),
+  ghost is: Eq(natural.N, bigint.value(a), natural.add(bigint.value(b), z))
+) -> Eq(
+  natural.N,
+  digits.value(
+    fn(i: i64) => bigint.digit(
+      a.len, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, d, 0, 0, ok), a.len, i
+    ),
+    0, a.len
+  ),
+  z
+) {
+  ghost let x: (i: i64)
+    -> i64 = fn(j: i64) => bigint.column(a.n, a.d, a.len, b.n, b.d, b.len, -1, j);
+  ghost let r: (i: i64)
+    -> i64 = fn(i: i64) => bigint.digit(
+      a.len, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, d, 0, 0, ok), a.len, i
+    );
+  ghost let small: (ghost j: i64) -> -268435455 <= x(j) && x(j) <= 268435455 = fn(ghost j) => {
+    ghost let _ = pa(j);
+    ghost let _ = pb(j);
+    auto
+  };
+  ghost let c0 = digits.carry_zero(x);
+  ghost let sum = digits.sum_is(
+    r, fn(i: i64) => bigint.digit(b.n, b.d, b.len, i),
+    fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), fn(j: i64) => -digits.carry(x, j), 0, a.len,
+    refl(Bool, true), auto, fn(ghost j, ghost jlo, ghost jhi) => {
+      ghost let at = bigint.added_at(
+        a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, d, 0, 0, ok,
+        eq.sym(i64, digits.carry(x, 0), 0, c0), j, jlo, jhi
+      );
+      ghost let _ = pa(j);
+      ghost let _ = pb(j);
+      ghost let c = digits.carry_down(x, j, auto, small);
+      ghost let c2 = digits.carry_down(x, j + 1, auto, small);
+      ghost let next = digits.carry_next(x, j);
+      auto
+    },
+  );
+  ghost let over = digits.left_over(
+    digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, a.len), z,
+    digits.far(natural.of(-digits.carry(x, a.len)), 0, a.len), digits.value(r, 0, a.len),
+    bigint.value(a), natural.of(-digits.carry(x, 0)), bigint.value(b), sum,
+    natural.of_zero(-digits.carry(x, 0)),
+    digits.value_zeros(
+      fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, b.len, a.len, auto, auto,
+      fn(ghost j, ghost jlo, ghost jhi) => auto
+    ),
+    is
+  );
+  ghost let end = digits.carry_down(x, a.len, auto, small);
+  ghost let none: Eq(i64, digits.carry(x, a.len), 0) = if digits.carry(x, a.len) == 0 {
+    auto
+  } else {
+    ghost let one: Eq(i64, -digits.carry(x, a.len), 1) = auto;
+    ghost let far: Eq(
+      natural.N, digits.far(natural.of(-digits.carry(x, a.len)), 0, a.len),
+      digits.far(natural.of(1), 0, a.len)
+    ) = eq.cong(
+      i64, natural.N, fn(y: i64) => digits.far(natural.of(y), 0, a.len), -digits.carry(x, a.len), 1,
+      one
+    );
+    ghost let less = digits.value_small(
+      r, 0, a.len, refl(Bool, true), auto,
+      fn(ghost j) => bigint.added_proper(a, b, -1, a.len, d, ok, j)
+    );
+    ghost let first: Eq(natural.N, natural.of(1), natural.N.succ(natural.N.zero)) = {
+      ghost let _ = natural.of_next(1);
+      ghost let _ = natural.of_zero(0);
+      auto
+    };
+    ghost let wrong = digits.no_borrow(
+      z, digits.far(natural.of(-digits.carry(x, a.len)), 0, a.len), digits.value(r, 0, a.len),
+      digits.value(fn(j: i64) => 268435455 - r(j), 0, a.len), over, auto
+    );
+    auto
+  };
+  ghost let f0: Eq(
+    natural.N, digits.far(natural.of(-digits.carry(x, a.len)), 0, a.len), natural.N.zero
+  ) = eq.trans(
+    natural.N, digits.far(natural.of(-digits.carry(x, a.len)), 0, a.len),
+    digits.far(natural.N.zero, 0, a.len), natural.N.zero,
+    eq.cong(
+      natural.N, natural.N, fn(y: natural.N) => digits.far(y, 0, a.len),
+      natural.of(-digits.carry(x, a.len)), natural.N.zero, natural.of_zero(-digits.carry(x, a.len))
+    ),
+    digits.far_zero(0, a.len)
+  );
+  ghost let z0 = natural.add_zero(z);
+  auto
+}
+
+fn bigint.sub_nat_value(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost z: natural.N, ghost pa: bigint.Proper(a),
+  ghost pb: bigint.Proper(b), ghost short: b.len <= a.len,
+  ghost is: Eq(natural.N, bigint.value(a), natural.add(bigint.value(b), z))
+) -> Eq(natural.N, bigint.value(bigint.sub_nat(a, b)), z) {
+  eq.trans(
+    natural.N, bigint.value(bigint.sub_nat(a, b)),
+    digits.value(
+      fn(i: i64) => bigint.digit(
+        a.len,
+        bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, I32s.new(a.len, 0), 0, 0),
+        a.len, i
+      ),
+      0, a.len
+    ),
+    z,
+    bigint.nat_value(
+      a.len,
+      bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, I32s.new(a.len, 0), 0, 0)
+    ),
+    bigint.subbed_value(a, b, z, I32s.new(a.len, 0), auto, short, pa, pb, is)
+  )
+}
+
+fn bigint.sub_nat_proper(ghost a: bigint.Nat, ghost b: bigint.Nat) -> bigint.Proper(
+  bigint.sub_nat(a, b)
+) {
+  bigint.nat_proper(
+    a.len,
+    bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, I32s.new(a.len, 0), 0, 0),
+    auto, auto, fn(i: i64) => bigint.added_proper(a, b, -1, a.len, I32s.new(a.len, 0), auto, i)
+  )
+}
+
+fn digits.far_add(ghost x: natural.N, ghost y: natural.N, ghost i: i64, ghost k: i64) -> Eq(
+  natural.N, digits.far(natural.add(x, y), i, k),
+  natural.add(digits.far(x, i, k), digits.far(y, i, k))
+) decreases if i < k && 0 <= i { k - i } else { 0 } {
+  ghost let s1 = digits.far.unfold(natural.add(x, y), i, k);
+  ghost let s2 = digits.far.unfold(x, i, k);
+  ghost let s3 = digits.far.unfold(y, i, k);
+  ghost let is: Eq(
+    natural.N, digits.far(natural.add(x, y), i, k),
+    natural.add(digits.far(x, i, k), digits.far(y, i, k))
+  ) = if 0 <= i && i < k {
+    ghost let rest = digits.far_add(x, y, i + 1, k);
+    ghost let m = natural.mul_add(
+      natural.of(268435456), digits.far(x, i + 1, k), digits.far(y, i + 1, k)
+    );
+    ghost let c = eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => natural.mul(natural.of(268435456), t),
+      digits.far(natural.add(x, y), i + 1, k),
+      natural.add(digits.far(x, i + 1, k), digits.far(y, i + 1, k)), rest
+    );
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// The digits up to `k`, and the last one apart.
+fn digits.value_last(
+  ghost f: (i: i64) -> i64, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: i < k
+) -> Eq(
+  natural.N, digits.value(f, i, k),
+  natural.add(digits.value(f, i, k - 1), digits.far(natural.of(f(k - 1)), i, k - 1))
+) decreases k - i {
+  ghost let s1 = digits.value_next(f, i, k, lo, hi);
+  ghost let is: Eq(
+    natural.N, digits.value(f, i, k),
+    natural.add(digits.value(f, i, k - 1), digits.far(natural.of(f(k - 1)), i, k - 1))
+  ) = if i < k - 1 {
+    ghost let rest = digits.value_last(f, i + 1, k);
+    ghost let s2 = digits.value_next(f, i, k - 1, lo);
+    ghost let s3 = digits.far_next(natural.of(f(k - 1)), i, k - 1, lo);
+    ghost let c = eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => natural.mul(natural.of(268435456), t),
+      digits.value(f, i + 1, k),
+      natural.add(digits.value(f, i + 1, k - 1), digits.far(natural.of(f(k - 1)), i + 1, k - 1)),
+      rest
+    );
+    ghost let m = natural.mul_add(
+      natural.of(268435456), digits.value(f, i + 1, k - 1),
+      digits.far(natural.of(f(k - 1)), i + 1, k - 1)
+    );
+    ghost let g = natural.add_group(
+      natural.of(f(i)), natural.mul(natural.of(268435456), digits.value(f, i + 1, k - 1)),
+      natural.mul(natural.of(268435456), digits.far(natural.of(f(k - 1)), i + 1, k - 1))
+    );
+    auto
+  } else {
+    ghost let one: Eq(i64, i, k - 1) = auto;
+    ghost let s2 = digits.value_end(f, i, k - 1, lo);
+    ghost let s3 = digits.far_end(natural.of(f(k - 1)), i, k - 1, lo);
+    ghost let s4 = digits.value_end(f, i + 1, k);
+    ghost let z = natural.mul_zero(natural.of(268435456));
+    ghost let z2 = natural.add_zero(natural.of(f(i)));
+    ghost let same: Eq(natural.N, natural.of(f(i)), natural.of(f(k - 1))) = eq.cong(
+      i64, natural.N, fn(j: i64) => natural.of(f(j)), i, k - 1, one
+    );
+    auto
+  };
+  auto
+}
+
+// The number with the larger last digit is the larger one.
+fn digits.top_sum(vf: natural.N, vg: natural.N, w: natural.N, x: natural.N, u: natural.N) -> Eq(
+  natural.N,
+  natural.add(
+    vg,
+    natural.add(x, natural.add(natural.add(natural.add(vf, w), natural.N.succ(natural.N.zero)), u))
+  ),
+  natural.add(natural.add(vf, x), natural.N.succ(natural.add(vg, natural.add(w, u))))
+) {
+  auto
+}
+
+fn digits.top_less(
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64, ghost k: i64, ghost some: 0 < k,
+  ghost less: f(k - 1) < g(k - 1), ghost fs: (ghost j: i64) -> digits.is(f(j)),
+  ghost gs: (ghost j: i64) -> digits.is(g(j))
+) -> natural.Less(digits.value(f, 0, k), digits.value(g, 0, k)) {
+  ghost let x: i64 = f(k - 1);
+  ghost let y: i64 = g(k - 1);
+  ghost let xs = fs(k - 1);
+  ghost let ys = gs(k - 1);
+  ghost let u: i64 = y - x - 1;
+  ghost let w: natural.N = digits.value(fn(j: i64) => 268435455 - f(j), 0, k - 1);
+  ghost let sf = digits.value_last(f, 0, k, refl(Bool, true), some);
+  ghost let sg = digits.value_last(g, 0, k, refl(Bool, true), some);
+  ghost let one = digits.value_small(f, 0, k - 1, refl(Bool, true), auto, fs);
+  ghost let a1 = natural.of_add(1, u);
+  ghost let a2 = natural.of_add(x, 1 + u);
+  ghost let yis: Eq(
+    natural.N, natural.of(y), natural.add(natural.of(x), natural.add(natural.of(1), natural.of(u)))
+  ) = {
+    ghost let e: Eq(i64, x + (1 + u), y) = auto;
+    ghost let e2: Eq(natural.N, natural.of(x + (1 + u)), natural.of(y)) = eq.cong(
+      i64, natural.N, natural.of, x + (1 + u), y, e
+    );
+    auto
+  };
+  ghost let f1 = digits.far_add(natural.of(x), natural.add(natural.of(1), natural.of(u)), 0, k - 1);
+  ghost let f2 = digits.far_add(natural.of(1), natural.of(u), 0, k - 1);
+  ghost let f0: Eq(
+    natural.N, digits.far(natural.of(y), 0, k - 1),
+    digits.far(natural.add(natural.of(x), natural.add(natural.of(1), natural.of(u))), 0, k - 1)
+  ) = eq.cong(
+    natural.N, natural.N, fn(t: natural.N) => digits.far(t, 0, k - 1), natural.of(y),
+    natural.add(natural.of(x), natural.add(natural.of(1), natural.of(u))), yis
+  );
+  ghost let first: Eq(natural.N, natural.of(1), natural.N.succ(natural.N.zero)) = {
+    ghost let _ = natural.of_next(1);
+    ghost let _ = natural.of_zero(0);
+    auto
+  };
+  ghost let t = digits.top_sum(
+    digits.value(f, 0, k - 1), digits.value(g, 0, k - 1), w, digits.far(natural.of(x), 0, k - 1),
+    digits.far(natural.of(u), 0, k - 1)
+  );
+  natural.Less.less(
+    natural.add(digits.value(g, 0, k - 1), natural.add(w, digits.far(natural.of(u), 0, k - 1))),
+    auto
+  )
+}
+
+// Two numbers with as many digits.
+fn digits.compared(
+  ghost n: i64, ghost a: I32s(n), ghost m: i64, ghost b: I32s(m), len: i64,
+  ghost ok: len <= n && len <= m, ghost lo: 0 <= len, f: (i: i64) -> i64, g: (i: i64) -> i64,
+  ghost fis: (ghost j: i64) -> (ghost jlo: 0 <= j) -> (ghost jhi: j < len)
+    -> Eq(i64, f(j), I32s.get(n, a, j)),
+  ghost gis: (ghost j: i64) -> (ghost jlo: 0 <= j) -> (ghost jhi: j < len)
+    -> Eq(i64, g(j), I32s.get(m, b, j)),
+  ghost fs: (ghost j: i64) -> digits.is(f(j)), ghost gs: (ghost j: i64) -> digits.is(g(j))
+) -> natural.Ordered(
+  digits.value(f, 0, len), digits.value(g, 0, len), bigint.compare_from(n, a, m, b, len, ok)
+) decreases len {
+  ghost let step = bigint.compare_from.unfold(n, a, m, b, len, ok);
+  if 0 < len {
+    ghost let fx = fis(len - 1, auto, auto);
+    ghost let gx = gis(len - 1, auto, auto);
+    if f(len - 1) == g(len - 1) {
+      ghost let x: natural.N = digits.far(natural.of(f(len - 1)), 0, len - 1);
+      ghost let sf = digits.value_last(f, 0, len, refl(Bool, true));
+      ghost let sg = digits.value_last(g, 0, len, refl(Bool, true));
+      ghost let same: Eq(
+        natural.N, digits.far(natural.of(f(len - 1)), 0, len - 1),
+        digits.far(natural.of(g(len - 1)), 0, len - 1)
+      ) = eq.cong(
+        i64, natural.N, fn(t: i64) => digits.far(natural.of(t), 0, len - 1), f(len - 1), g(len - 1),
+        auto
+      );
+      match digits.compared(
+        n, a, m, b, len - 1, auto, auto, f, g,
+        fn(ghost j, ghost jlo, ghost jhi) => fis(j, jlo, auto),
+        fn(ghost j, ghost jlo, ghost jhi) => gis(j, jlo, auto), fs, gs
+      ) {
+        less(is, by) => natural.Ordered.less(
+          auto,
+          natural.less_same(
+            natural.add(digits.value(f, 0, len - 1), x),
+            natural.add(digits.value(g, 0, len - 1), x), digits.value(f, 0, len),
+            digits.value(g, 0, len), auto, auto,
+            natural.less_more(digits.value(f, 0, len - 1), digits.value(g, 0, len - 1), x, by)
+          ),
+        ),
+        same(is, by) => natural.Ordered.same(auto, auto),
+        more(is, by) => natural.Ordered.more(
+          auto,
+          natural.less_same(
+            natural.add(digits.value(g, 0, len - 1), x),
+            natural.add(digits.value(f, 0, len - 1), x), digits.value(g, 0, len),
+            digits.value(f, 0, len), auto, auto,
+            natural.less_more(digits.value(g, 0, len - 1), digits.value(f, 0, len - 1), x, by)
+          ),
+        ),
+      }
+    } else if f(len - 1) < g(len - 1) {
+      natural.Ordered.less(auto, digits.top_less(f, g, len, auto, auto, fs, gs))
+    } else {
+      natural.Ordered.more(auto, digits.top_less(g, f, len, auto, auto, gs, fs))
+    }
+  } else {
+    ghost let e1 = digits.value_end(f, 0, len, refl(Bool, true));
+    ghost let e2 = digits.value_end(g, 0, len, refl(Bool, true));
+    natural.Ordered.same(auto, auto)
+  }
+}
+
+// The last digit is not 0.
+fn bigint.Normal(ref a: bigint.Nat) -> Bool {
+  a.len <= 0 || bigint.digit(a.n, a.d, a.len, a.len - 1) != 0
+}
+
+fn bigint.top_last(
+  ghost n: i64, ghost d: I32s(n), ghost len: i64, ghost ok: 0 <= len && len <= n
+) -> bigint.top(n, d, len, ok).len <= 0
+  || bigint.digit(n, d, n, bigint.top(n, d, len, ok).len - 1) != 0
+  decreases len {
+  ghost let step = bigint.top.unfold(n, d, len, ok);
+  ghost let is: bigint.top(n, d, len, ok).len <= 0 || bigint.digit(
+    n, d, n, bigint.top(n, d, len, ok).len - 1
+  ) != 0 = if 0 < len {
+    if I32s.get(n, d, len - 1) == 0 {
+      ghost let rest = bigint.top_last(n, d, len - 1);
+      ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, bigint.top(n, d, len - 1).len) = auto;
+      ghost let one: Eq(
+        i64, bigint.digit(n, d, n, bigint.top(n, d, len, ok).len - 1),
+        bigint.digit(n, d, n, bigint.top(n, d, len - 1).len - 1)
+      ) = eq.cong(
+        i64, i64, fn(l: i64) => bigint.digit(n, d, n, l - 1), bigint.top(n, d, len, ok).len,
+        bigint.top(n, d, len - 1).len, same
+      );
+      auto
+    } else {
+      ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, len) = auto;
+      ghost let one: Eq(
+        i64, bigint.digit(n, d, n, bigint.top(n, d, len, ok).len - 1),
+        bigint.digit(n, d, n, len - 1)
+      ) = eq.cong(
+        i64, i64, fn(l: i64) => bigint.digit(n, d, n, l - 1), bigint.top(n, d, len, ok).len, len,
+        same
+      );
+      auto
+    }
+  } else {
+    ghost let same: Eq(i64, bigint.top(n, d, len, ok).len, 0) = auto;
+    auto
+  };
+  auto
+}
+
+fn bigint.nat_normal(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776
+) -> bigint.Normal(bigint.nat(n, d, lo)) {
+  ghost let last = bigint.top_last(n, d, n);
+  ghost let small = bigint.top_small(n, d, n);
+  ghost let there: bigint.Normal(bigint.Nat.nat(bigint.top(n, d, n).len, n, d)) = auto;
+  ghost let r: Eq(
+    Bool, bigint.Normal(bigint.nat(n, d, lo)),
+    bigint.Normal(bigint.Nat.nat(bigint.top(n, d, n).len, n, d))
+  ) = eq.cong(
+    bigint.Nat, Bool, fn(x: bigint.Nat) => bigint.Normal(x), bigint.nat(n, d, lo),
+    bigint.Nat.nat(bigint.top(n, d, n).len, n, d), bigint.nat_is(n, d, lo, hi)
+  );
+  auto
+}
+
+// What a number that this library makes is like.
+type bigint.Good(a: bigint.Nat) {
+  good(ghost proper: bigint.Proper(a), ghost normal: bigint.Normal(a)),
+}
+
+fn bigint.longer(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b),
+  ghost less: a.len < b.len
+) -> natural.Less(bigint.value(a), bigint.value(b)) {
+  let good(pa, na) = ga;
+  let good(pb, nb) = gb;
+  ghost let last = pb(b.len - 1);
+  ghost let z = digits.value_zeros(
+    fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), 0, a.len, b.len, refl(Bool, true), auto,
+    fn(ghost j, ghost jlo, ghost jhi) => auto
+  );
+  natural.less_same(
+    digits.value(fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), 0, b.len), bigint.value(b),
+    bigint.value(a), bigint.value(b), z, auto,
+    digits.top_less(
+      fn(i: i64) => bigint.digit(a.n, a.d, a.len, i),
+      fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), b.len, auto, auto, fn(ghost j) => pa(j),
+      fn(ghost j) => pb(j)
+    ),
+  )
+}
+
+fn bigint.compare_nat_is(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b)
+) -> natural.Ordered(bigint.value(a), bigint.value(b), bigint.compare_nat(a, b)) {
+  if a.len < b.len {
+    natural.Ordered.less(auto, bigint.longer(a, b, ga, gb))
+  } else if b.len < a.len {
+    natural.Ordered.more(auto, bigint.longer(b, a, gb, ga))
+  } else {
+    let good(pa, na) = ga;
+    let good(pb, nb) = gb;
+    ghost let same: Eq(i64, a.len, b.len) = auto;
+    ghost let c: Eq(
+      i64, bigint.compare_nat(a, b), bigint.compare_from(a.n, a.d, b.n, b.d, a.len)
+    ) = auto;
+    ghost let v: Eq(
+      natural.N, digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, a.len),
+      bigint.value(b)
+    ) = eq.cong(
+      i64, natural.N,
+      fn(k: i64) => digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, k), a.len,
+      b.len, same
+    );
+    match digits.compared(
+      a.n, a.d, b.n, b.d, a.len, auto, auto, fn(i: i64) => bigint.digit(a.n, a.d, a.len, i),
+      fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), fn(ghost j, ghost jlo, ghost jhi) => auto,
+      fn(ghost j, ghost jlo, ghost jhi) => auto, fn(ghost j) => pa(j), fn(ghost j) => pb(j)
+    ) {
+      less(is, by) => natural.Ordered.less(
+        auto,
+        natural.less_same(
+          bigint.value(a), digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, a.len),
+          bigint.value(a), bigint.value(b), auto, v, by
+        ),
+      ),
+      same(is, by) => natural.Ordered.same(
+        auto,
+        eq.trans(
+          natural.N, bigint.value(a),
+          digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, a.len), bigint.value(b),
+          by, v
+        ),
+      ),
+      more(is, by) => natural.Ordered.more(
+        auto,
+        natural.less_same(
+          digits.value(fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, a.len), bigint.value(a),
+          bigint.value(b), bigint.value(a), v, auto, by
+        ),
+      ),
+    }
+  }
+}
+
+// ----- Numbers with a sign -----
+
+// A number is worth `bigint.above(a)` less `bigint.below(a)`, of which one is 0.
+fn bigint.above(ref a: bigint.Int) -> natural.N {
+  if a.negative { natural.N.zero } else { bigint.value(a.m) }
+}
+
+fn bigint.below(ref a: bigint.Int) -> natural.N {
+  if a.negative { bigint.value(a.m) } else { natural.N.zero }
+}
+
+// What sums and differences of two such numbers are.
+type bigint.Difference(a: bigint.Nat, b: bigint.Nat) {
+  less(
+    ghost w: natural.N, ghost c: bigint.compare_nat(a, b) < 0,
+    ghost is: Eq(natural.N, bigint.value(b), natural.add(bigint.value(a), w)),
+    ghost by: Eq(natural.N, bigint.value(bigint.sub_nat(b, a)), w)
+  ),
+  more(
+    ghost w: natural.N, ghost c: 0 <= bigint.compare_nat(a, b),
+    ghost is: Eq(natural.N, bigint.value(a), natural.add(bigint.value(b), w)),
+    ghost by: Eq(natural.N, bigint.value(bigint.sub_nat(a, b)), w)
+  ),
+}
+
+fn bigint.difference(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b)
+) -> bigint.Difference(a, b) {
+  ghost let pa: bigint.Proper(a) = match ga { good(pa, na) => pa };
+  ghost let pb: bigint.Proper(b) = match gb { good(pb, nb) => pb };
+  match bigint.compare_nat_is(a, b, ga, gb) {
+    less(is, by) => {
+      let less(w, sum) = by;
+      ghost let short: a.len <= b.len = auto;
+      bigint.Difference.less(
+        a, b, natural.N.succ(w), auto, sum,
+        bigint.sub_nat_value(b, a, natural.N.succ(w), pb, pa, short, sum)
+      )
+    },
+    same(is, by) => {
+      ghost let short: b.len <= a.len = auto;
+      ghost let z = natural.add_zero(bigint.value(b));
+      ghost let sum: Eq(
+        natural.N, bigint.value(a), natural.add(bigint.value(b), natural.N.zero)
+      ) = eq.trans(
+        natural.N, bigint.value(a), bigint.value(b), natural.add(bigint.value(b), natural.N.zero),
+        by, eq.sym(natural.N, natural.add(bigint.value(b), natural.N.zero), bigint.value(b), z)
+      );
+      bigint.Difference.more(
+        a, b, natural.N.zero, auto, sum,
+        bigint.sub_nat_value(a, b, natural.N.zero, pa, pb, short, sum)
+      )
+    },
+    more(is, by) => {
+      let less(w, sum) = by;
+      ghost let short: b.len <= a.len = auto;
+      bigint.Difference.more(
+        a, b, natural.N.succ(w), auto, sum,
+        bigint.sub_nat_value(a, b, natural.N.succ(w), pa, pb, short, sum)
+      )
+    },
+  }
+}
+
+fn digits.none_above(
+  c: Bool, ghost x: natural.N,
+  none: (ghost h: Eq(Bool, c, false)) -> Eq(natural.N, x, natural.N.zero)
+) -> Eq(natural.N, if c { natural.N.zero } else { x }, natural.N.zero) {
+  match c as b returns (ghost e: Eq(Bool, c, b)) -> Eq(
+    natural.N, if b { natural.N.zero } else { x }, natural.N.zero
+  ) {
+    true => fn(ghost e) => auto,
+    false => fn(ghost e) => none(e),
+  } (refl(Bool, c))
+}
+
+fn digits.all_below(
+  c: Bool, ghost x: natural.N,
+  none: (ghost h: Eq(Bool, c, false)) -> Eq(natural.N, x, natural.N.zero)
+) -> Eq(natural.N, if c { x } else { natural.N.zero }, x) {
+  match c as b returns (ghost e: Eq(Bool, c, b)) -> Eq(
+    natural.N, if b { x } else { natural.N.zero }, x
+  ) {
+    true => fn(ghost e) => auto,
+    false => fn(ghost e) => eq.sym(natural.N, x, natural.N.zero, none(e)),
+  } (refl(Bool, c))
+}
+
+fn bigint.value_none(ghost m: bigint.Nat, ghost none: m.len <= 0) -> Eq(
+  natural.N, bigint.value(m), natural.N.zero
+) {
+  digits.value_end(fn(i: i64) => bigint.digit(m.n, m.d, m.len, i), 0, m.len, refl(Bool, true), none)
+}
+
+// `bigint.signed` on a number and its value.
+fn bigint.signed_above(ref m: bigint.Nat, s: Bool) -> Eq(
+  natural.N, bigint.above(bigint.Int.int(s && 0 < m.len, m)),
+  if s { natural.N.zero } else { bigint.value(m) }
+) {
+  match s {
+    true => digits.none_above(0 < m.len, bigint.value(m), fn(ghost h) => bigint.value_none(m)),
+    false => auto,
+  }
+}
+
+fn bigint.signed_below(ref m: bigint.Nat, s: Bool) -> Eq(
+  natural.N, bigint.below(bigint.Int.int(s && 0 < m.len, m)),
+  if s { bigint.value(m) } else { natural.N.zero }
+) {
+  match s {
+    true => digits.all_below(0 < m.len, bigint.value(m), fn(ghost h) => bigint.value_none(m)),
+    false => auto,
+  }
+}
+
+// `c` is worth what `a` and `b` are together: `above(c) - below(c) = (above(a) - below(a)) + (above(b) - below(b))`, without the minus signs.
+fn bigint.IsSum(ref a: bigint.Int, ref b: bigint.Int, ref c: bigint.Int) -> Type {
+  Eq(
+    natural.N, natural.add(bigint.above(c), natural.add(bigint.below(a), bigint.below(b))),
+    natural.add(bigint.below(c), natural.add(bigint.above(a), bigint.above(b)))
+  )
+}
+
+fn bigint.sum_if(
+  c: Bool, ghost a: bigint.Int, ghost b: bigint.Int, ghost x: bigint.Int, ghost y: bigint.Int,
+  yes: (ghost h: Eq(Bool, c, true)) -> bigint.IsSum(a, b, x),
+  no: (ghost h: Eq(Bool, c, false)) -> bigint.IsSum(a, b, y)
+) -> bigint.IsSum(a, b, if c { x } else { y }) {
+  match c as d returns (ghost e: Eq(Bool, c, d)) -> bigint.IsSum(a, b, if d { x } else { y }) {
+    true => fn(ghost e) => yes(e),
+    false => fn(ghost e) => no(e),
+  } (refl(Bool, c))
+}
+
+// What cannot be is worth anything.
+fn bigint.sum_never(
+  ghost a: bigint.Int, ghost b: bigint.Int, ghost x: bigint.Int, ghost no: Eq(Bool, true, false)
+) -> bigint.IsSum(a, b, x) {
+  Eq.elim(
+    Bool, true, false,
+    fn(c: Bool, _: Eq(Bool, true, c)) => Eq(
+      natural.N,
+      if c {
+        natural.N.zero
+      } else {
+        natural.add(bigint.above(x), natural.add(bigint.below(a), bigint.below(b)))
+      },
+      if c {
+        natural.N.zero
+      } else {
+        natural.add(bigint.below(x), natural.add(bigint.above(a), bigint.above(b)))
+      },
+    ),
+    no, refl(natural.N, natural.N.zero)
+  )
+}
+
+// The four cases, in numbers.
+fn digits.both_up(
+  ghost p: natural.N, ghost q: natural.N, ghost x: natural.N, ghost y: natural.N,
+  ghost ps: Eq(natural.N, p, natural.add(x, y)), ghost qs: Eq(natural.N, q, natural.N.zero)
+) -> Eq(
+  natural.N, natural.add(p, natural.add(natural.N.zero, natural.N.zero)),
+  natural.add(q, natural.add(x, y))
+) {
+  ghost let z = natural.add_zero(p);
+  auto
+}
+fn digits.both_down(
+  ghost p: natural.N, ghost q: natural.N, ghost x: natural.N, ghost y: natural.N,
+  ghost ps: Eq(natural.N, p, natural.N.zero), ghost qs: Eq(natural.N, q, natural.add(x, y))
+) -> Eq(
+  natural.N, natural.add(p, natural.add(x, y)),
+  natural.add(q, natural.add(natural.N.zero, natural.N.zero))
+) {
+  ghost let z = natural.add_zero(q);
+  auto
+}
+// `y` up and `x` down.
+fn digits.up(
+  ghost p: natural.N, ghost q: natural.N, ghost x: natural.N, ghost y: natural.N,
+  ghost w: natural.N, ghost ps: Eq(natural.N, p, w), ghost qs: Eq(natural.N, q, natural.N.zero),
+  ghost is: Eq(natural.N, y, natural.add(x, w))
+) -> Eq(
+  natural.N, natural.add(p, natural.add(x, natural.N.zero)),
+  natural.add(q, natural.add(natural.N.zero, y))
+) {
+  ghost let z = natural.add_zero(x);
+  ghost let s = natural.add_swap(x, w);
+  auto
+}
+fn digits.down(
+  ghost p: natural.N, ghost q: natural.N, ghost x: natural.N, ghost y: natural.N,
+  ghost w: natural.N, ghost ps: Eq(natural.N, p, natural.N.zero), ghost qs: Eq(natural.N, q, w),
+  ghost is: Eq(natural.N, x, natural.add(y, w))
+) -> Eq(
+  natural.N, natural.add(p, natural.add(x, natural.N.zero)),
+  natural.add(q, natural.add(natural.N.zero, y))
+) {
+  ghost let z = natural.add_zero(x);
+  ghost let s = natural.add_swap(y, w);
+  auto
+}
+fn digits.up2(
+  ghost p: natural.N, ghost q: natural.N, ghost x: natural.N, ghost y: natural.N,
+  ghost w: natural.N, ghost ps: Eq(natural.N, p, w), ghost qs: Eq(natural.N, q, natural.N.zero),
+  ghost is: Eq(natural.N, y, natural.add(x, w))
+) -> Eq(
+  natural.N, natural.add(p, natural.add(natural.N.zero, x)),
+  natural.add(q, natural.add(y, natural.N.zero))
+) {
+  ghost let z = natural.add_zero(y);
+  ghost let s = natural.add_swap(x, w);
+  auto
+}
+fn digits.down2(
+  ghost p: natural.N, ghost q: natural.N, ghost x: natural.N, ghost y: natural.N,
+  ghost w: natural.N, ghost ps: Eq(natural.N, p, natural.N.zero), ghost qs: Eq(natural.N, q, w),
+  ghost is: Eq(natural.N, x, natural.add(y, w))
+) -> Eq(
+  natural.N, natural.add(p, natural.add(natural.N.zero, x)),
+  natural.add(q, natural.add(y, natural.N.zero))
+) {
+  ghost let z = natural.add_zero(y);
+  ghost let s = natural.add_swap(y, w);
+  auto
+}
+
+fn bigint.sum_up_down(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b)
+) -> bigint.IsSum(
+  bigint.Int.int(false, a), bigint.Int.int(true, b),
+  if bigint.compare_nat(a, b) < 0 {
+    bigint.signed(true, bigint.sub_nat(b, a))
+  } else {
+    bigint.signed(false, bigint.sub_nat(a, b))
+  },
+) {
+  match bigint.difference(a, b, ga, gb) {
+    less(w, c, is, by) => bigint.sum_if(
+      bigint.compare_nat(a, b) < 0, bigint.Int.int(false, a), bigint.Int.int(true, b),
+      bigint.signed(true, bigint.sub_nat(b, a)), bigint.signed(false, bigint.sub_nat(a, b)), fn(
+        ghost h
+      ) => {
+        ghost let p = bigint.signed_above(bigint.sub_nat(b, a), true);
+        ghost let q = bigint.signed_below(bigint.sub_nat(b, a), true);
+        digits.down2(
+          bigint.above(bigint.signed(true, bigint.sub_nat(b, a))),
+          bigint.below(bigint.signed(true, bigint.sub_nat(b, a))), bigint.value(b), bigint.value(a),
+          w, p,
+          eq.trans(
+            natural.N, bigint.below(bigint.signed(true, bigint.sub_nat(b, a))),
+            bigint.value(bigint.sub_nat(b, a)), w, q, by
+          ),
+          is
+        )
+      },
+      fn(ghost h) => bigint.sum_never(
+        bigint.Int.int(false, a), bigint.Int.int(true, b),
+        bigint.signed(false, bigint.sub_nat(a, b))
+      ),
+    ),
+    more(w, c, is, by) => bigint.sum_if(
+      bigint.compare_nat(a, b) < 0, bigint.Int.int(false, a), bigint.Int.int(true, b),
+      bigint.signed(true, bigint.sub_nat(b, a)), bigint.signed(false, bigint.sub_nat(a, b)),
+      fn(ghost h) => bigint.sum_never(
+        bigint.Int.int(false, a), bigint.Int.int(true, b), bigint.signed(true, bigint.sub_nat(b, a))
+      ),
+      fn(ghost h) => {
+        ghost let p = bigint.signed_above(bigint.sub_nat(a, b), false);
+        ghost let q = bigint.signed_below(bigint.sub_nat(a, b), false);
+        digits.up2(
+          bigint.above(bigint.signed(false, bigint.sub_nat(a, b))),
+          bigint.below(bigint.signed(false, bigint.sub_nat(a, b))), bigint.value(b),
+          bigint.value(a), w,
+          eq.trans(
+            natural.N, bigint.above(bigint.signed(false, bigint.sub_nat(a, b))),
+            bigint.value(bigint.sub_nat(a, b)), w, p, by
+          ),
+          q, is
+        )
+      },
+    ),
+  }
+}
+
+fn bigint.sum_down_up(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b)
+) -> bigint.IsSum(
+  bigint.Int.int(true, a), bigint.Int.int(false, b),
+  if bigint.compare_nat(a, b) < 0 {
+    bigint.signed(false, bigint.sub_nat(b, a))
+  } else {
+    bigint.signed(true, bigint.sub_nat(a, b))
+  },
+) {
+  match bigint.difference(a, b, ga, gb) {
+    less(w, c, is, by) => bigint.sum_if(
+      bigint.compare_nat(a, b) < 0, bigint.Int.int(true, a), bigint.Int.int(false, b),
+      bigint.signed(false, bigint.sub_nat(b, a)), bigint.signed(true, bigint.sub_nat(a, b)), fn(
+        ghost h
+      ) => {
+        ghost let p = bigint.signed_above(bigint.sub_nat(b, a), false);
+        ghost let q = bigint.signed_below(bigint.sub_nat(b, a), false);
+        digits.up(
+          bigint.above(bigint.signed(false, bigint.sub_nat(b, a))),
+          bigint.below(bigint.signed(false, bigint.sub_nat(b, a))), bigint.value(a),
+          bigint.value(b), w,
+          eq.trans(
+            natural.N, bigint.above(bigint.signed(false, bigint.sub_nat(b, a))),
+            bigint.value(bigint.sub_nat(b, a)), w, p, by
+          ),
+          q, is
+        )
+      },
+      fn(ghost h) => bigint.sum_never(
+        bigint.Int.int(true, a), bigint.Int.int(false, b), bigint.signed(true, bigint.sub_nat(a, b))
+      ),
+    ),
+    more(w, c, is, by) => bigint.sum_if(
+      bigint.compare_nat(a, b) < 0, bigint.Int.int(true, a), bigint.Int.int(false, b),
+      bigint.signed(false, bigint.sub_nat(b, a)), bigint.signed(true, bigint.sub_nat(a, b)),
+      fn(ghost h) => bigint.sum_never(
+        bigint.Int.int(true, a), bigint.Int.int(false, b),
+        bigint.signed(false, bigint.sub_nat(b, a))
+      ),
+      fn(ghost h) => {
+        ghost let p = bigint.signed_above(bigint.sub_nat(a, b), true);
+        ghost let q = bigint.signed_below(bigint.sub_nat(a, b), true);
+        digits.down(
+          bigint.above(bigint.signed(true, bigint.sub_nat(a, b))),
+          bigint.below(bigint.signed(true, bigint.sub_nat(a, b))), bigint.value(a), bigint.value(b),
+          w, p,
+          eq.trans(
+            natural.N, bigint.below(bigint.signed(true, bigint.sub_nat(a, b))),
+            bigint.value(bigint.sub_nat(a, b)), w, q, by
+          ),
+          is
+        )
+      },
+    ),
+  }
+}
+
+// Every number of at most 2^40 - 1 digits.
+type bigint.Whole(a: bigint.Int) {
+  whole(
+    good: bigint.Good(a.m), ghost fits: bigint.Fits(a.m), ghost sign: !a.negative || 0 < a.m.len
+  ),
+}
+
+fn bigint.sum_parts(
+  s: Bool, ref a: bigint.Nat, t: Bool, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b),
+  ghost fa: bigint.Fits(a), ghost fb: bigint.Fits(b)
+) -> bigint.IsSum(
+  bigint.Int.int(s, a), bigint.Int.int(t, b),
+  bigint.sum(bigint.Int.int(s, a), bigint.Int.int(t, b), false)
+) {
+  ghost let pa: bigint.Proper(a) = match ga { good(pa, na) => pa };
+  ghost let pb: bigint.Proper(b) = match gb { good(pb, nb) => pb };
+  ghost let v = bigint.add_nat_value(a, b, pa, pb, fa, fb);
+  match s {
+    true => match t {
+      true => {
+        ghost let p = bigint.signed_above(bigint.add_nat(false, a, b), true);
+        ghost let q = bigint.signed_below(bigint.add_nat(false, a, b), true);
+        digits.both_down(
+          bigint.above(bigint.signed(true, bigint.add_nat(false, a, b))),
+          bigint.below(bigint.signed(true, bigint.add_nat(false, a, b))), bigint.value(a),
+          bigint.value(b), p,
+          eq.trans(
+            natural.N, bigint.below(bigint.signed(true, bigint.add_nat(false, a, b))),
+            bigint.value(bigint.add_nat(false, a, b)),
+            natural.add(bigint.value(a), bigint.value(b)), q, v
+          ),
+        )
+      },
+      false => bigint.sum_down_up(a, b, ga, gb),
+    },
+    false => match t {
+      true => bigint.sum_up_down(a, b, ga, gb),
+      false => {
+        ghost let p = bigint.signed_above(bigint.add_nat(false, a, b), false);
+        ghost let q = bigint.signed_below(bigint.add_nat(false, a, b), false);
+        digits.both_up(
+          bigint.above(bigint.signed(false, bigint.add_nat(false, a, b))),
+          bigint.below(bigint.signed(false, bigint.add_nat(false, a, b))), bigint.value(a),
+          bigint.value(b),
+          eq.trans(
+            natural.N, bigint.above(bigint.signed(false, bigint.add_nat(false, a, b))),
+            bigint.value(bigint.add_nat(false, a, b)),
+            natural.add(bigint.value(a), bigint.value(b)), p, v
+          ),
+          q
+        )
+      },
+    },
+  }
+}
+
+// ----- Laws for programs -----
+
+fn bigint.nat_good(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776,
+  ghost all: (i: i64) -> digits.is(bigint.digit(n, d, n, i))
+) -> bigint.Good(bigint.nat(n, d, lo)) {
+  bigint.Good.good(
+    bigint.nat(n, d, lo), bigint.nat_proper(n, d, lo, hi, all), bigint.nat_normal(n, d, lo, hi)
+  )
+}
+
+// `a + b` is right.
+fn bigint.add_is(
+  ref a: bigint.Int, ref b: bigint.Int, ga: bigint.Good(a.m), gb: bigint.Good(b.m),
+  ghost fa: bigint.Fits(a.m), ghost fb: bigint.Fits(b.m)
+) -> bigint.IsSum(a, b, bigint.add(a, b)) {
+  bigint.sum_parts(a.negative, a.m, b.negative, b.m, ga, gb, fa, fb)
+}
+
+fn digits.turned(
+  s: Bool, ghost x: natural.N, ghost a1: natural.N, ghost a2: natural.N, ghost c1: natural.N,
+  ghost c2: natural.N,
+  ghost is: Eq(
+    natural.N, natural.add(c1, natural.add(a2, if !s { x } else { natural.N.zero })),
+    natural.add(c2, natural.add(a1, if !s { natural.N.zero } else { x }))
+  ),
+) -> Eq(
+  natural.N, natural.add(a1, natural.add(if s { x } else { natural.N.zero }, c2)),
+  natural.add(a2, natural.add(if s { natural.N.zero } else { x }, c1))
+) {
+  ghost let z1 = natural.add_zero(a1);
+  ghost let z2 = natural.add_zero(a2);
+  match s {
+    true => auto,
+    false => auto,
+  }
+}
+
+// `a - b` is right: together with `b` it is `a`.
+fn bigint.sub_is(
+  ref a: bigint.Int, ref b: bigint.Int, ga: bigint.Good(a.m), gb: bigint.Good(b.m),
+  ghost fa: bigint.Fits(a.m), ghost fb: bigint.Fits(b.m)
+) -> bigint.IsSum(b, bigint.sub(a, b), a) {
+  digits.turned(
+    b.negative, bigint.value(b.m), bigint.above(a), bigint.below(a), bigint.above(bigint.sub(a, b)),
+    bigint.below(bigint.sub(a, b)),
+    bigint.sum_parts(a.negative, a.m, !b.negative, b.m, ga, gb, fa, fb)
+  )
+}
+
+fn bigint.add_good(
+  ref a: bigint.Nat, ref b: bigint.Nat, ghost fa: bigint.Fits(a), ghost fb: bigint.Fits(b)
+) -> bigint.Good(bigint.add_nat(false, a, b)) {
+  ghost let k: i64 = (if a.len < b.len { b.len } else { a.len }) + 1;
+  bigint.nat_good(
+    k, bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, 1, k, I32s.new(k, 0), 0, 0), auto,
+    auto, fn(i: i64) => bigint.added_proper(a, b, 1, k, I32s.new(k, 0), auto, i)
+  )
+}
+
+fn bigint.sub_good(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Good(bigint.sub_nat(a, b)) {
+  bigint.nat_good(
+    a.len,
+    bigint.added(false, a.n, a.d, a.len, b.n, b.d, b.len, -1, a.len, I32s.new(a.len, 0), 0, 0),
+    auto, auto, fn(i: i64) => bigint.added_proper(a, b, -1, a.len, I32s.new(a.len, 0), auto, i)
+  )
+}
+
+fn bigint.good_if(
+  c: Bool, ghost s: Bool, ghost x: bigint.Nat, ghost t: Bool, ghost y: bigint.Nat,
+  gx: bigint.Good(x), gy: bigint.Good(y)
+) -> bigint.Good((if c { bigint.signed(s, x) } else { bigint.signed(t, y) }).m) {
+  match c {
+    true => gx,
+    false => gy,
+  }
+}
+
+fn bigint.good_if2(
+  c: Bool, d: Bool, ghost s: Bool, ghost x: bigint.Nat, ghost t: Bool, ghost y: bigint.Nat,
+  ghost u: Bool, ghost z: bigint.Nat, gx: bigint.Good(x), gy: bigint.Good(y), gz: bigint.Good(z)
+) -> bigint.Good(
+  (if c { bigint.signed(s, x) } else if d { bigint.signed(t, y) } else { bigint.signed(u, z) }).m
+) {
+  match c {
+    true => gx,
+    false => bigint.good_if(d, t, y, u, z, gy, gz),
+  }
+}
+
+// Sums and differences are numbers like all others.
+fn bigint.sum_good(
+  ref a: bigint.Int, ref b: bigint.Int, minus: Bool, ghost fa: bigint.Fits(a.m),
+  ghost fb: bigint.Fits(b.m)
+) -> bigint.Good(bigint.sum(a, b, minus).m) {
+  bigint.good_if2(
+    if a.negative {
+      if minus { !b.negative } else { b.negative }
+    } else {
+      !(if minus { !b.negative } else { b.negative })
+    },
+    bigint.compare_nat(a.m, b.m) < 0, a.negative, bigint.add_nat(false, a.m, b.m),
+    if minus { !b.negative } else { b.negative }, bigint.sub_nat(b.m, a.m), a.negative,
+    bigint.sub_nat(a.m, b.m), bigint.add_good(a.m, b.m, fa, fb), bigint.sub_good(b.m, a.m),
+    bigint.sub_good(a.m, b.m)
+  )
+}
+
+// `-a` is right.
+fn bigint.neg_above(ref a: bigint.Int) -> Eq(
+  natural.N, bigint.above(bigint.neg(a)), bigint.below(a)
+) {
+  match a as a returns Eq(natural.N, bigint.above(bigint.neg(a)), bigint.below(a)) {
+    int(negative, m) => {
+      match negative {
+        true => bigint.signed_above(m, false),
+        false => bigint.signed_above(m, true),
+      }
+    },
+  }
+}
+
+fn bigint.neg_below(ref a: bigint.Int) -> Eq(
+  natural.N, bigint.below(bigint.neg(a)), bigint.above(a)
+) {
+  match a as a returns Eq(natural.N, bigint.below(bigint.neg(a)), bigint.above(a)) {
+    int(negative, m) => {
+      match negative {
+        true => bigint.signed_below(m, false),
+        false => bigint.signed_below(m, true),
+      }
+    },
+  }
+}
+
+fn bigint.small_digits(x: i64) -> I32s(3) {
+  I32s.set(
+    I32s.set(
+      I32s.set(I32s.new(3, 0), 0, i64.and(x, 268435455)), 1, i64.and(i64.shr_u(x, 28), 268435455)
+    ),
+    2, i64.shr_u(x, 56)
+  )
+}
+
+fn bigint.small_0(ghost x: i64) -> Eq(
+  i64, bigint.digit(3, bigint.small_digits(x), 3, 0), i64.and(x, 268435455)
+) {
+  auto
+}
+
+fn bigint.small_1(ghost x: i64) -> Eq(
+  i64, bigint.digit(3, bigint.small_digits(x), 3, 1), i64.and(i64.shr_u(x, 28), 268435455)
+) {
+  auto
+}
+
+fn bigint.small_2(ghost x: i64) -> Eq(
+  i64, bigint.digit(3, bigint.small_digits(x), 3, 2), i64.shr_u(x, 56)
+) {
+  auto
+}
+
+// Three digits.
+fn digits.three(ghost f: (i: i64) -> i64) -> Eq(
+  natural.N, digits.value(f, 0, 3),
+  natural.add(
+    natural.of(f(0)),
+    natural.mul(
+      natural.of(268435456),
+      natural.add(natural.of(f(1)), natural.mul(natural.of(268435456), natural.of(f(2))))
+    ),
+  ),
+) {
+  ghost let a = digits.value_next(f, 0, 3, refl(Bool, true), refl(Bool, true));
+  ghost let b = digits.value_next(f, 1, 3, refl(Bool, true), refl(Bool, true));
+  ghost let c = digits.value_next(f, 2, 3, refl(Bool, true), refl(Bool, true));
+  ghost let d = digits.value_end(f, 3, 3, refl(Bool, true), refl(Bool, true));
+  ghost let z = natural.mul_zero(natural.of(268435456));
+  ghost let z2 = natural.add_zero(natural.of(f(2)));
+  auto
+}
+
+fn bigint.small_proper(ghost x: i64, i: i64) -> digits.is(
+  bigint.digit(3, bigint.small_digits(x), 3, i)
+) {
+  ghost let is: digits.is(bigint.digit(3, bigint.small_digits(x), 3, i)) = if i == 0 {
+    ghost let a = bigint.small_0(x);
+    ghost let e: Eq(
+      i64, bigint.digit(3, bigint.small_digits(x), 3, i),
+      bigint.digit(3, bigint.small_digits(x), 3, 0)
+    ) = eq.cong(i64, i64, fn(j: i64) => bigint.digit(3, bigint.small_digits(x), 3, j), i, 0, auto);
+    auto
+  } else if i == 1 {
+    ghost let a = bigint.small_1(x);
+    ghost let e: Eq(
+      i64, bigint.digit(3, bigint.small_digits(x), 3, i),
+      bigint.digit(3, bigint.small_digits(x), 3, 1)
+    ) = eq.cong(i64, i64, fn(j: i64) => bigint.digit(3, bigint.small_digits(x), 3, j), i, 1, auto);
+    auto
+  } else if i == 2 {
+    ghost let a = bigint.small_2(x);
+    ghost let e: Eq(
+      i64, bigint.digit(3, bigint.small_digits(x), 3, i),
+      bigint.digit(3, bigint.small_digits(x), 3, 2)
+    ) = eq.cong(i64, i64, fn(j: i64) => bigint.digit(3, bigint.small_digits(x), 3, j), i, 2, auto);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn bigint.small_good(ghost x: i64) -> bigint.Good(bigint.small(x)) {
+  bigint.nat_good(
+    3, bigint.small_digits(x), refl(Bool, true), refl(Bool, true),
+    fn(i: i64) => bigint.small_proper(x, i)
+  )
+}
+
+fn digits.three_sum(
+  ghost v: natural.N, ghost m: natural.N, ghost a0: natural.N, ghost a1: natural.N,
+  ghost a2: natural.N, ghost d0: natural.N, ghost d1: natural.N, ghost d2: natural.N,
+  ghost p2: natural.N, ghost p1: natural.N, ghost q: natural.N, ghost all: natural.N,
+  ghost vs: Eq(natural.N, v, natural.add(a0, natural.mul(m, natural.add(a1, natural.mul(m, a2))))),
+  ghost e0: Eq(natural.N, a0, d0), ghost e1: Eq(natural.N, a1, d1), ghost e2: Eq(natural.N, a2, d2),
+  ghost m2: Eq(natural.N, p2, natural.mul(m, d2)), ghost s1: Eq(natural.N, q, natural.add(d1, p2)),
+  ghost m1: Eq(natural.N, p1, natural.mul(m, q)), ghost s0: Eq(natural.N, all, natural.add(d0, p1))
+) -> Eq(natural.N, v, all) {
+  ghost let r2: Eq(natural.N, natural.mul(m, a2), p2) = auto;
+  ghost let r1: Eq(natural.N, natural.add(a1, natural.mul(m, a2)), q) = auto;
+  ghost let r0: Eq(natural.N, natural.mul(m, natural.add(a1, natural.mul(m, a2))), p1) = eq.trans(
+    natural.N, natural.mul(m, natural.add(a1, natural.mul(m, a2))), natural.mul(m, q), p1,
+    eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => natural.mul(m, t),
+      natural.add(a1, natural.mul(m, a2)), q, r1
+    ),
+    eq.sym(natural.N, p1, natural.mul(m, q), m1)
+  );
+  auto
+}
+
+// The digits of `x` are worth `x`.
+fn bigint.small_value(ghost x: i64, ghost lo: 0 <= x) -> Eq(
+  natural.N, bigint.value(bigint.small(x)), natural.of(x)
+) {
+  ghost let a = bigint.nat_value(3, bigint.small_digits(x), refl(Bool, true), refl(Bool, true));
+  ghost let b = digits.three(fn(i: i64) => bigint.digit(3, bigint.small_digits(x), 3, i));
+  ghost let d0 = i64.and(x, 268435455);
+  ghost let d1 = i64.and(i64.shr_u(x, 28), 268435455);
+  ghost let d2 = i64.shr_u(x, 56);
+  ghost let e0: Eq(
+    natural.N, natural.of(bigint.digit(3, bigint.small_digits(x), 3, 0)), natural.of(d0)
+  ) = eq.cong(
+    i64, natural.N, natural.of, bigint.digit(3, bigint.small_digits(x), 3, 0), d0, bigint.small_0(x)
+  );
+  ghost let e1: Eq(
+    natural.N, natural.of(bigint.digit(3, bigint.small_digits(x), 3, 1)), natural.of(d1)
+  ) = eq.cong(
+    i64, natural.N, natural.of, bigint.digit(3, bigint.small_digits(x), 3, 1), d1, bigint.small_1(x)
+  );
+  ghost let e2: Eq(
+    natural.N, natural.of(bigint.digit(3, bigint.small_digits(x), 3, 2)), natural.of(d2)
+  ) = eq.cong(
+    i64, natural.N, natural.of, bigint.digit(3, bigint.small_digits(x), 3, 2), d2, bigint.small_2(x)
+  );
+  ghost let top: 0 <= d2 && d2 < 128 = auto;
+  ghost let m2 = natural.of_base(268435456, d2);
+  ghost let s1 = natural.of_add(d1, 268435456 * d2);
+  ghost let m1 = natural.of_base(268435456, d1 + 268435456 * d2);
+  ghost let s0 = natural.of_add(d0, 268435456 * (d1 + 268435456 * d2));
+  ghost let whole: Eq(i64, d0 + 268435456 * (d1 + 268435456 * d2), x) = auto;
+  ghost let w: Eq(
+    natural.N, natural.of(d0 + 268435456 * (d1 + 268435456 * d2)), natural.of(x)
+  ) = eq.cong(i64, natural.N, natural.of, d0 + 268435456 * (d1 + 268435456 * d2), x, whole);
+  ghost let v = eq.trans(
+    natural.N, bigint.value(bigint.small(x)),
+    digits.value(fn(i: i64) => bigint.digit(3, bigint.small_digits(x), 3, i), 0, 3),
+    natural.add(
+      natural.of(bigint.digit(3, bigint.small_digits(x), 3, 0)),
+      natural.mul(
+        natural.of(268435456),
+        natural.add(
+          natural.of(bigint.digit(3, bigint.small_digits(x), 3, 1)),
+          natural.mul(
+            natural.of(268435456), natural.of(bigint.digit(3, bigint.small_digits(x), 3, 2))
+          ),
+        ),
+      ),
+    ),
+    a, b
+  );
+  eq.trans(
+    natural.N, bigint.value(bigint.small(x)), natural.of(d0 + 268435456 * (d1 + 268435456 * d2)),
+    natural.of(x),
+    digits.three_sum(
+      bigint.value(bigint.small(x)), natural.of(268435456),
+      natural.of(bigint.digit(3, bigint.small_digits(x), 3, 0)),
+      natural.of(bigint.digit(3, bigint.small_digits(x), 3, 1)),
+      natural.of(bigint.digit(3, bigint.small_digits(x), 3, 2)), natural.of(d0), natural.of(d1),
+      natural.of(d2), natural.of(268435456 * d2), natural.of(268435456 * (d1 + 268435456 * d2)),
+      natural.of(d1 + 268435456 * d2), natural.of(d0 + 268435456 * (d1 + 268435456 * d2)), v, e0,
+      e1, e2, m2, s1, m1, s0
+    ),
+    w
+  )
+}
+
+// `bigint.of(x)` is worth `x`.
+fn bigint.of_above(ghost x: i64) -> Eq(natural.N, bigint.above(bigint.of(x)), natural.of(x)) {
+  ghost let m: i64 = if x < 0 { -x } else { x };
+  ghost let is: Eq(natural.N, bigint.above(bigint.of(x)), natural.of(x)) = if x < 0 {
+    eq.trans(
+      natural.N, bigint.above(bigint.of(x)),
+      if x < 0 { natural.N.zero } else { bigint.value(bigint.small(m)) }, natural.of(x),
+      bigint.signed_above(bigint.small(m), x < 0),
+      eq.trans(
+        natural.N, if x < 0 { natural.N.zero } else { bigint.value(bigint.small(m)) },
+        natural.N.zero, natural.of(x),
+        natural.on_yes(x < 0, natural.N.zero, bigint.value(bigint.small(m)), auto),
+        eq.sym(natural.N, natural.of(x), natural.N.zero, natural.of_zero(x))
+      ),
+    )
+  } else {
+    eq.trans(
+      natural.N, bigint.above(bigint.of(x)),
+      if x < 0 { natural.N.zero } else { bigint.value(bigint.small(m)) }, natural.of(x),
+      bigint.signed_above(bigint.small(m), x < 0),
+      eq.trans(
+        natural.N, if x < 0 { natural.N.zero } else { bigint.value(bigint.small(m)) },
+        bigint.value(bigint.small(m)), natural.of(x),
+        natural.on_no(x < 0, natural.N.zero, bigint.value(bigint.small(m)), auto),
+        eq.trans(
+          natural.N, bigint.value(bigint.small(m)), natural.of(m), natural.of(x),
+          bigint.small_value(m), eq.cong(i64, natural.N, natural.of, m, x, auto)
+        ),
+      ),
+    )
+  };
+  eq.trans(
+    natural.N, bigint.above(bigint.of(x)), natural.of(x), natural.of(x), is,
+    refl(natural.N, natural.of(x))
+  )
+}
+
+// 2^63 has no `i64`: it is one more than the largest.
+fn bigint.small_least() -> Eq(
+  natural.N, bigint.value(bigint.small(-9223372036854775808)),
+  natural.N.succ(natural.of(9223372036854775807))
+) {
+  ghost let x: i64 = -9223372036854775808;
+  ghost let a = bigint.nat_value(3, bigint.small_digits(x), refl(Bool, true), refl(Bool, true));
+  ghost let b = digits.three(fn(i: i64) => bigint.digit(3, bigint.small_digits(x), 3, i));
+  ghost let e0: Eq(
+    natural.N, natural.of(bigint.digit(3, bigint.small_digits(x), 3, 0)), natural.of(0)
+  ) = eq.cong(
+    i64, natural.N, natural.of, bigint.digit(3, bigint.small_digits(x), 3, 0), 0, bigint.small_0(x)
+  );
+  ghost let e1: Eq(
+    natural.N, natural.of(bigint.digit(3, bigint.small_digits(x), 3, 1)), natural.of(0)
+  ) = eq.cong(
+    i64, natural.N, natural.of, bigint.digit(3, bigint.small_digits(x), 3, 1), 0, bigint.small_1(x)
+  );
+  ghost let e2: Eq(
+    natural.N, natural.of(bigint.digit(3, bigint.small_digits(x), 3, 2)), natural.of(128)
+  ) = eq.cong(
+    i64, natural.N, natural.of, bigint.digit(3, bigint.small_digits(x), 3, 2), 128,
+    bigint.small_2(x)
+  );
+  ghost let z = natural.of_zero(0, refl(Bool, true));
+  ghost let m2 = natural.of_mul(
+    268435456, 128, refl(Bool, true), refl(Bool, true), refl(Bool, true), refl(Bool, true)
+  );
+  ghost let s1 = natural.of_add(
+    0, 34359738368, refl(Bool, true), refl(Bool, true), refl(Bool, true)
+  );
+  ghost let h = natural.of_add(
+    34359738367, 1, refl(Bool, true), refl(Bool, true), refl(Bool, true)
+  );
+  ghost let k1 = natural.of_base(
+    268435456, 34359738367, refl(Bool, true), refl(Bool, true), refl(Bool, true), refl(Bool, true)
+  );
+  ghost let k2 = natural.of_mul(
+    268435456, 1, refl(Bool, true), refl(Bool, true), refl(Bool, true), refl(Bool, true)
+  );
+  ghost let k3 = natural.of_next(268435456, refl(Bool, true));
+  ghost let k4 = natural.of_add(
+    9223372036586340352, 268435455, refl(Bool, true), refl(Bool, true), refl(Bool, true)
+  );
+  ghost let k5 = natural.mul_add(natural.of(268435456), natural.of(34359738367), natural.of(1));
+  ghost let k6 = natural.add_succ(natural.of(9223372036586340352), natural.of(268435455));
+  ghost let inner: Eq(
+    natural.N, natural.mul(natural.of(268435456), natural.of(34359738368)),
+    natural.N.succ(natural.of(9223372036854775807))
+  ) = eq.trans(
+    natural.N, natural.mul(natural.of(268435456), natural.of(34359738368)),
+    natural.mul(natural.of(268435456), natural.add(natural.of(34359738367), natural.of(1))),
+    natural.N.succ(natural.of(9223372036854775807)),
+    eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => natural.mul(natural.of(268435456), t),
+      natural.of(34359738368), natural.add(natural.of(34359738367), natural.of(1)), h
+    ),
+    auto
+  );
+  ghost let v = eq.trans(
+    natural.N, bigint.value(bigint.small(x)),
+    digits.value(fn(i: i64) => bigint.digit(3, bigint.small_digits(x), 3, i), 0, 3),
+    natural.add(
+      natural.of(bigint.digit(3, bigint.small_digits(x), 3, 0)),
+      natural.mul(
+        natural.of(268435456),
+        natural.add(
+          natural.of(bigint.digit(3, bigint.small_digits(x), 3, 1)),
+          natural.mul(
+            natural.of(268435456), natural.of(bigint.digit(3, bigint.small_digits(x), 3, 2))
+          ),
+        ),
+      ),
+    ),
+    a, b
+  );
+  ghost let s0: Eq(
+    natural.N, natural.N.succ(natural.of(9223372036854775807)),
+    natural.add(natural.of(0), natural.N.succ(natural.of(9223372036854775807)))
+  ) = auto;
+  digits.three_sum(
+    bigint.value(bigint.small(x)), natural.of(268435456),
+    natural.of(bigint.digit(3, bigint.small_digits(x), 3, 0)),
+    natural.of(bigint.digit(3, bigint.small_digits(x), 3, 1)),
+    natural.of(bigint.digit(3, bigint.small_digits(x), 3, 2)), natural.of(0), natural.of(0),
+    natural.of(128), natural.of(34359738368), natural.N.succ(natural.of(9223372036854775807)),
+    natural.of(34359738368), natural.N.succ(natural.of(9223372036854775807)), v, e0, e1, e2, m2, s1,
+    eq.sym(
+      natural.N, natural.mul(natural.of(268435456), natural.of(34359738368)),
+      natural.N.succ(natural.of(9223372036854775807)), inner
+    ),
+    s0
+  )
+}
+
+fn bigint.of_below(ghost x: i64, ghost less: x < 0) -> Eq(
+  natural.N, bigint.below(bigint.of(x)), natural.N.succ(natural.of(-(x + 1)))
+) {
+  ghost let m: i64 = if x < 0 { -x } else { x };
+  ghost let worth: Eq(
+    natural.N, bigint.value(bigint.small(m)), natural.N.succ(natural.of(-(x + 1)))
+  ) = if x == -9223372036854775808 {
+    ghost let e1: Eq(i64, m, -9223372036854775808) = auto;
+    ghost let e2: Eq(i64, 9223372036854775807, -(x + 1)) = auto;
+    eq.trans(
+      natural.N, bigint.value(bigint.small(m)), bigint.value(bigint.small(-9223372036854775808)),
+      natural.N.succ(natural.of(-(x + 1))),
+      eq.cong(
+        i64, natural.N, fn(t: i64) => bigint.value(bigint.small(t)), m, -9223372036854775808, e1
+      ),
+      eq.trans(
+        natural.N, bigint.value(bigint.small(-9223372036854775808)),
+        natural.N.succ(natural.of(9223372036854775807)), natural.N.succ(natural.of(-(x + 1))),
+        bigint.small_least(),
+        eq.cong(
+          i64, natural.N, fn(t: i64) => natural.N.succ(natural.of(t)), 9223372036854775807,
+          -(x + 1), e2
+        ),
+      ),
+    )
+  } else {
+    eq.trans(
+      natural.N, bigint.value(bigint.small(m)), natural.of(m), natural.N.succ(natural.of(-(x + 1))),
+      bigint.small_value(m),
+      eq.trans(
+        natural.N, natural.of(m), natural.N.succ(natural.of(m - 1)),
+        natural.N.succ(natural.of(-(x + 1))), natural.of_next(m),
+        eq.cong(i64, natural.N, fn(t: i64) => natural.N.succ(natural.of(t)), m - 1, -(x + 1), auto)
+      ),
+    )
+  };
+  eq.trans(
+    natural.N, bigint.below(bigint.of(x)),
+    if x < 0 { bigint.value(bigint.small(m)) } else { natural.N.zero },
+    natural.N.succ(natural.of(-(x + 1))), bigint.signed_below(bigint.small(m), x < 0),
+    eq.trans(
+      natural.N, if x < 0 { bigint.value(bigint.small(m)) } else { natural.N.zero },
+      bigint.value(bigint.small(m)), natural.N.succ(natural.of(-(x + 1))),
+      natural.on_yes(x < 0, bigint.value(bigint.small(m)), natural.N.zero, auto), worth
+    ),
+  )
+}
+
+fn bigint.of_good(ghost x: i64) -> bigint.Good(bigint.of(x).m) {
+  bigint.small_good(if x < 0 { -x } else { x })
+}
+
+// ----- Comparing numbers with a sign -----
+
+// A number with digits is not 0.
+fn bigint.value_some(ref m: bigint.Nat, gm: bigint.Good(m), ghost some: 0 < m.len) -> natural.Less(
+  natural.N.zero, bigint.value(m)
+) {
+  let good(pm, nm) = gm;
+  ghost let last = pm(m.len - 1);
+  natural.less_same(
+    digits.value(fn(i: i64) => 0, 0, m.len), bigint.value(m), natural.N.zero, bigint.value(m),
+    eq.trans(
+      natural.N, digits.value(fn(i: i64) => 0, 0, m.len), digits.value(fn(i: i64) => 0, 0, 0),
+      natural.N.zero,
+      digits.value_zeros(
+        fn(i: i64) => 0, 0, 0, m.len, refl(Bool, true), auto,
+        fn(ghost j, ghost jlo, ghost jhi) => auto
+      ),
+      digits.value_end(fn(i: i64) => 0, 0, 0, refl(Bool, true), refl(Bool, true))
+    ),
+    auto,
+    digits.top_less(
+      fn(i: i64) => 0, fn(i: i64) => bigint.digit(m.n, m.d, m.len, i), m.len, some, auto,
+      fn(ghost j) => auto, fn(ghost j) => pm(j)
+    ),
+  )
+}
+
+fn digits.less_past(
+  ghost x: natural.N, ghost y: natural.N, by: natural.Less(natural.N.zero, y)
+) -> natural.Less(natural.add(natural.N.zero, natural.N.zero), natural.add(x, y)) {
+  let less(w, is) = by;
+  ghost let s = natural.add_succ(x, w);
+  natural.Less.less(natural.add(x, w), auto)
+}
+
+// `bigint.compare` is right: `a < b` when `above(a) + below(b) < above(b) + below(a)`.
+fn bigint.compare_parts(
+  s: Bool, ref a: bigint.Nat, t: Bool, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b),
+  ghost sa: !s || 0 < a.len, ghost sb: !t || 0 < b.len
+) -> natural.Ordered(
+  natural.add(bigint.above(bigint.Int.int(s, a)), bigint.below(bigint.Int.int(t, b))),
+  natural.add(bigint.above(bigint.Int.int(t, b)), bigint.below(bigint.Int.int(s, a))),
+  bigint.compare(bigint.Int.int(s, a), bigint.Int.int(t, b))
+) {
+  match s {
+    true => match t {
+      true => bigint.compare_nat_is(b, a, gb, ga),
+      false => natural.Ordered.less(
+        refl(i64, -1), digits.less_past(bigint.value(b), bigint.value(a), bigint.value_some(a, ga))
+      ),
+    },
+    false => match t {
+      true => natural.Ordered.more(
+        refl(i64, 1), digits.less_past(bigint.value(a), bigint.value(b), bigint.value_some(b, gb))
+      ),
+      false => natural.ordered_same(
+        bigint.value(a), bigint.value(b), natural.add(bigint.value(a), natural.N.zero),
+        natural.add(bigint.value(b), natural.N.zero), bigint.compare_nat(a, b),
+        eq.sym(
+          natural.N, natural.add(bigint.value(a), natural.N.zero), bigint.value(a),
+          natural.add_zero(bigint.value(a))
+        ),
+        eq.sym(
+          natural.N, natural.add(bigint.value(b), natural.N.zero), bigint.value(b),
+          natural.add_zero(bigint.value(b))
+        ),
+        bigint.compare_nat_is(a, b, ga, gb)
+      ),
+    },
+  }
+}
+
+fn bigint.compare_is(
+  ref a: bigint.Int, ref b: bigint.Int, ga: bigint.Good(a.m), gb: bigint.Good(b.m),
+  ghost sa: !a.negative || 0 < a.m.len, ghost sb: !b.negative || 0 < b.m.len
+) -> natural.Ordered(
+  natural.add(bigint.above(a), bigint.below(b)), natural.add(bigint.above(b), bigint.below(a)),
+  bigint.compare(a, b)
+) {
+  bigint.compare_parts(a.negative, a.m, b.negative, b.m, ga, gb, sa, sb)
+}
+
+// ----- For programs -----
+
+// What every number is like that comes from `bigint.of`, `add`, `sub` and `neg`, and that it has at most `n` digits of 28 bits.
+type bigint.Within(a: bigint.Int, n: i64) {
+  within(good: bigint.Good(a.m), ghost size: a.m.len <= n, ghost sign: !a.negative || 0 < a.m.len),
+}
+
+fn bigint.top_within(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776
+) -> bigint.nat(n, d, lo).len <= n {
+  ghost let small = bigint.top_small(n, d, n);
+  ghost let e: Eq(i64, bigint.nat(n, d, lo).len, bigint.top(n, d, n).len) = eq.cong(
+    bigint.Nat, i64, fn(x: bigint.Nat) => x.len, bigint.nat(n, d, lo),
+    bigint.Nat.nat(bigint.top(n, d, n).len, n, d), bigint.nat_is(n, d, lo, hi)
+  );
+  auto
+}
+
+fn bigint.of_within(ghost x: i64) -> bigint.Within(bigint.of(x), 3) {
+  ghost let size = bigint.top_within(
+    3, bigint.small_digits(if x < 0 { -x } else { x }), refl(Bool, true), refl(Bool, true)
+  );
+  bigint.Within.within(bigint.of(x), 3, bigint.of_good(x), size)
+}
+
+fn bigint.size_if(
+  c: Bool, ghost s: Bool, ghost x: bigint.Nat, ghost t: Bool, ghost y: bigint.Nat, ghost n: i64,
+  lx: x.len <= n, ly: y.len <= n
+) -> (if c { bigint.signed(s, x) } else { bigint.signed(t, y) }).m.len <= n {
+  match c {
+    true => lx,
+    false => ly,
+  }
+}
+fn bigint.sign_if(c: Bool, s: Bool, ghost x: bigint.Nat, t: Bool, ghost y: bigint.Nat) -> !(
+  if c { bigint.signed(s, x) } else { bigint.signed(t, y) }
+).negative || 0 < (if c { bigint.signed(s, x) } else { bigint.signed(t, y) }).m.len {
+  match c {
+    true => auto,
+    false => auto,
+  }
+}
+fn bigint.size_if2(
+  c: Bool, d: Bool, ghost s: Bool, ghost x: bigint.Nat, ghost t: Bool, ghost y: bigint.Nat,
+  ghost u: Bool, ghost z: bigint.Nat, ghost n: i64, lx: x.len <= n, ly: y.len <= n, lz: z.len <= n
+) -> (
+  if c { bigint.signed(s, x) } else if d { bigint.signed(t, y) } else { bigint.signed(u, z) }
+).m.len <= n {
+  match c {
+    true => lx,
+    false => bigint.size_if(d, t, y, u, z, n, ly, lz),
+  }
+}
+fn bigint.sign_if2(
+  c: Bool, d: Bool, s: Bool, ghost x: bigint.Nat, t: Bool, ghost y: bigint.Nat, u: Bool,
+  ghost z: bigint.Nat
+) -> !(
+  if c { bigint.signed(s, x) } else if d { bigint.signed(t, y) } else { bigint.signed(u, z) }
+).negative
+  || 0
+    < (
+      if c { bigint.signed(s, x) } else if d { bigint.signed(t, y) } else { bigint.signed(u, z) }
+    ).m.len {
+  match c {
+    true => auto,
+    false => bigint.sign_if(d, t, y, u, z),
+  }
+}
+
+fn bigint.sum_within(
+  ref a: bigint.Int, ref b: bigint.Int, minus: Bool, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, n), ghost fits: n < 1099511627776
+) -> bigint.Within(bigint.sum(a, b, minus), n + 1) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let k: i64 = (if a.m.len < b.m.len { b.m.len } else { a.m.len }) + 1;
+  ghost let s1: bigint.add_nat(false, a.m, b.m).len <= n + 1 = {
+    ghost let _ = bigint.top_within(
+      k,
+      bigint.added(false, a.m.n, a.m.d, a.m.len, b.m.n, b.m.d, b.m.len, 1, k, I32s.new(k, 0), 0, 0)
+    );
+    auto
+  };
+  ghost let s2: bigint.sub_nat(b.m, a.m).len <= n + 1 = {
+    ghost let _ = bigint.top_within(
+      b.m.len,
+      bigint.added(
+        false, b.m.n, b.m.d, b.m.len, a.m.n, a.m.d, a.m.len, -1, b.m.len, I32s.new(b.m.len, 0), 0, 0
+      ),
+    );
+    auto
+  };
+  ghost let s3: bigint.sub_nat(a.m, b.m).len <= n + 1 = {
+    ghost let _ = bigint.top_within(
+      a.m.len,
+      bigint.added(
+        false, a.m.n, a.m.d, a.m.len, b.m.n, b.m.d, b.m.len, -1, a.m.len, I32s.new(a.m.len, 0), 0, 0
+      ),
+    );
+    auto
+  };
+  bigint.Within.within(
+    bigint.sum(a, b, minus), n + 1, bigint.sum_good(a, b, minus),
+    bigint.size_if2(
+      if a.negative {
+        if minus { !b.negative } else { b.negative }
+      } else {
+        !(if minus { !b.negative } else { b.negative })
+      },
+      bigint.compare_nat(a.m, b.m) < 0, a.negative, bigint.add_nat(false, a.m, b.m),
+      if minus { !b.negative } else { b.negative }, bigint.sub_nat(b.m, a.m), a.negative,
+      bigint.sub_nat(a.m, b.m), n + 1, s1, s2, s3
+    ),
+    bigint.sign_if2(
+      if a.negative {
+        if minus { !b.negative } else { b.negative }
+      } else {
+        !(if minus { !b.negative } else { b.negative })
+      },
+      bigint.compare_nat(a.m, b.m) < 0, a.negative, bigint.add_nat(false, a.m, b.m),
+      if minus { !b.negative } else { b.negative }, bigint.sub_nat(b.m, a.m), a.negative,
+      bigint.sub_nat(a.m, b.m)
+    ),
+  )
+}
+
+fn bigint.neg_within(ref a: bigint.Int, ghost n: i64, wa: bigint.Within(a, n)) -> bigint.Within(
+  bigint.neg(a), n
+) {
+  match a as a returns (wa: bigint.Within(a, n))
+    -> bigint.Within(bigint.neg(a), n) {
+      int(negative, m) => fn(wa: bigint.Within(bigint.Int.int(negative, m), n)) => match wa {
+        within(ga, la, sa) => bigint.Within.within(
+          bigint.neg(bigint.Int.int(negative, m)), n, ga, la
+        ),
+      },
+    } (wa)
+}
+
+// `a + b` is the sum: `above(c) + (below(a) + below(b)) = below(c) + (above(a) + above(b))`.
+fn bigint.add_right(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, n), ghost fits: n < 1099511627776
+) -> bigint.IsSum(a, b, bigint.add(a, b)) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  bigint.add_is(a, b, ga, gb)
+}
+
+// `a` is the sum of `b` and `a - b`.
+fn bigint.sub_right(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, n), ghost fits: n < 1099511627776
+) -> bigint.IsSum(b, bigint.sub(a, b), a) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  bigint.sub_is(a, b, ga, gb)
+}
+
+// `bigint.compare(a, b)` is -1 when `a < b`, 0 when they are the same and 1 when `b < a`.
+fn bigint.compare_right(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, n)
+) -> natural.Ordered(
+  natural.add(bigint.above(a), bigint.below(b)), natural.add(bigint.above(b), bigint.below(a)),
+  bigint.compare(a, b)
+) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  bigint.compare_is(a, b, ga, gb, sa, sb)
+}
