@@ -16,7 +16,7 @@
 //!   bodies, and every `let` bound to a term containing a loop is opaque, so the checker
 //!   never needs their value.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -143,6 +143,8 @@ pub(crate) struct Budget {
     depth: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
+    /// What the searches for proofs may do in the whole declaration (`search.rs`), once there was one.
+    pub searches: OnceCell<Rc<Budget>>,
     /// What `Env::look` and `Env::proofs` take notes of; `None` in every other check.
     pub watch: Option<Rc<Watch>>,
     /// Where `Env::found` notes what is left out; `None` in every other check.
@@ -155,7 +157,8 @@ impl Budget {
     }
 
     pub fn watching(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>) -> Rc<Budget> {
-        Rc::new(Budget { left: Cell::new(limit), depth: Cell::new(0), spent: Cell::new(false), limit, watch, finds })
+        let (left, depth, spent, searches) = (Cell::new(limit), Cell::new(0), Cell::new(false), OnceCell::new());
+        Rc::new(Budget { left, depth, spent, limit, searches, watch, finds })
     }
 
     /// Whether the budget ran out (of steps or of depth).
@@ -197,7 +200,12 @@ impl Budget {
     /// Charges for copying `n` environment entries, one step each; spent for good when
     /// that is more than is left.
     fn copied(&self, n: usize) {
-        match self.left.get().checked_sub(n as u64) {
+        self.charge(n as u64);
+    }
+
+    /// Takes `n` steps; spent for good when that is more than is left.
+    pub fn charge(&self, n: u64) {
+        match self.left.get().checked_sub(n) {
             Some(left) => self.left.set(left),
             None => {
                 self.left.set(0);
@@ -447,6 +455,14 @@ impl<'g> Ev<'g> {
     pub fn quote_max(&self, d: usize, v: &V, limit: usize) -> Option<TermRef> {
         let saved = self.fuel.replace(limit);
         let r = self.q(d, v);
+        self.fuel.set(saved);
+        r
+    }
+
+    /// The stuck match `m` as a `match`, also when it is the value of a call and `quote` writes that during `folding`.
+    pub fn quote_opened(&self, d: usize, m: &Rc<Stuck>, limit: usize) -> Option<TermRef> {
+        let saved = self.fuel.replace(limit);
+        let r = self.quote_head(d, &Head::Match(m.clone()));
         self.fuel.set(saved);
         r
     }

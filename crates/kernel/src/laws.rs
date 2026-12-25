@@ -39,6 +39,7 @@ use crate::codes::*;
 use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
+use crate::suggest::false_when;
 use crate::term_util::{app, global, has_var, map_free, mk, shift, spine, var, walk};
 use crate::value::{vvar, Head, Val, V};
 
@@ -76,9 +77,9 @@ fn size(t: &Term, x: u32) -> (usize, usize) {
 #[derive(Clone)]
 pub(crate) struct Law {
     name: Name,
-    proof: TermRef,
+    pub proof: TermRef,
     ty: TermRef,
-    fact: V,
+    pub fact: V,
     /// The same fact about the variable that stands in the goal, for diagnostics.
     shown: V,
 }
@@ -213,7 +214,7 @@ impl Checker<'_> {
     }
 
     /// Whether `law` is declared where a goal at `span` may use it as a law about `about`.
-    fn is_law(&self, law: &str, about: &str, span: Span) -> bool {
+    pub(crate) fn is_law(&self, law: &str, about: &str, span: Span) -> bool {
         let file = |name: &str| self.ev.g.get(name)?.decl.as_ref().map(|d| d.span().file);
         let Some(here) = file(law) else { return false };
         self.ev.g.get(law).is_some_and(|g| g.checked) && (here == span.file || file(about) == Some(here))
@@ -398,8 +399,10 @@ impl Checker<'_> {
     }
 
     /// Reports `d`, which says that `failed` does not follow from the facts in scope, with these
-    /// facts and what would help. It is to be proved for `argument`.
-    pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, argument: &Option<Param>) -> R<T> {
+    /// facts and what would help. It is to be proved for `argument`. `false_for` are values that make it false, if some are known,
+    /// and `left` is what `what_is_left` says.
+    pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, why: Unproved<'_>) -> R<T> {
+        let (argument, false_for, [case, lemma]) = why;
         let names = unique_names(&ctx.names);
         let is_law = |l: usize| self.ev.g.contains_key(&ctx.names[l]);
         let problem = || {
@@ -423,6 +426,12 @@ impl Checker<'_> {
         }
         if laws > LAWS_SHOWN {
             d = d.note(format!("and {} more laws", laws - LAWS_SHOWN));
+        }
+        if let Some(values) = false_for {
+            d = d.note(false_when(if facts.is_empty() { "" } else { ", and the facts hold," }, &values));
+            d.values = values;
+            self.diags.push(d);
+            return Err(());
         }
         let Some(goal) = goal else {
             self.diags.push(d.note("the goal is too large for the solver".to_string()));
@@ -504,7 +513,10 @@ impl Checker<'_> {
                 "`{x}` is the result of a loop or a proc, of which only its type is known: test it with `if`, or let its type have a `ghost` field that says it"
             ));
         }
-        if !d.notes.iter().any(|n| n == GOAL_FALSE) && (result.is_none() || argument.is_some()) {
+        d.notes.extend(case);
+        if let Some(lemma) = lemma {
+            d = d.note(lemma);
+        } else if !d.notes.iter().any(|n| n == GOAL_FALSE) && (result.is_none() || argument.is_some()) {
             let by_hand = match argument {
                 Some(Param { of: Of::Start, .. }) => "; or write a proof after `=`".to_string(),
                 Some(p) => format!("; or write a proof as argument {}", p.position),
@@ -561,6 +573,9 @@ impl Checker<'_> {
         Diag::new(E_AUTO_UNPROVED, span, text).note(format!("goal: {}", self.show_fact(ctx, goal)))
     }
 }
+
+/// The argument that the goal is for, values that make it false, and the case and the lemma of `what_is_left`.
+pub(crate) type Unproved<'a> = (&'a Option<Param>, Option<Vec<(String, String)>>, [Option<String>; 2]);
 
 /// The number `e` as a term, when it is made of unknowns, literals, sums and products.
 fn term(e: &Expr, atoms: &Atoms) -> Option<TermRef> {
