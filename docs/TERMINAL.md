@@ -1,7 +1,7 @@
 # Programs and terminals
 
 Starting other programs, asking the person at the keyboard, and programs that fill the terminal. All of it works on Linux (x86-64, ARM64) and on macOS
-(ARM64). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and `std/cells.vow`, which need no system.
+(ARM64, Intel). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and `std/cells.vow`, which need no system.
 
 | Import | Has |
 |---|---|
@@ -205,4 +205,8 @@ proc main() {
 - Letters of scripts that are written from right to left stand in the order in which they come.
 - What `std/vt.vow` does not know: lines that break anew when the width changes, and what was scrolled away.
 - One terminal can be open at a time.
+- A program that calls C ([`FFI.md`](FFI.md)) has no threads and locks on Linux. There `process.start`, `process.try_wait`, `term.hold` and
+  `std/prompt.vow` work, and `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.run`, `process.output` and `process.feed` are `E3900`.
+- In a library for C, `process.output` and `process.feed` serve one pipe after the other. A program that writes more to its errors than a pipe holds
+  (64 KiB on Linux), or does so before it has read its input, waits for ever: give its errors a file with `process.errors_to` there.
 - An answer of the terminal that comes after a program has ended at once is typed into the shell. `term.open` asks two questions.

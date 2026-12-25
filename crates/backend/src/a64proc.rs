@@ -112,7 +112,7 @@ fn fork(rt: &mut Runtime, asm: &mut Asm) {
 
 fn end(rt: &mut Runtime, asm: &mut Asm, status: i64) {
     asm.mov_imm(0, status);
-    rt.exit(asm);
+    rt.leave(asm);
 }
 
 /// Waits for the end of the child whose number `from` puts into `x0`.
@@ -511,8 +511,17 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.add_imm(9, 9, 1);
     asm.jump(copy);
     asm.bind(copied);
-    asm.put(load(Mem::X, 1, MEMORY, COMMITTED));
-    asm.put(mov(0, MEMORY));
+    match rt.memory_at() {
+        // All of it: a page that nobody may touch costs nothing.
+        Some((start, size)) => {
+            asm.mov_imm(0, start);
+            asm.mov_imm(1, size);
+        }
+        None => {
+            asm.put(load(Mem::X, 1, MEMORY, COMMITTED));
+            asm.put(mov(0, MEMORY));
+        }
+    }
     call(rt, asm, 215, "_munmap", &[]);
     asm.mov_imm(come, 0);
     asm.bind(wait);

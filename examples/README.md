@@ -5,7 +5,9 @@ output it prints and, last, `main: N` with `main`'s result. The end-to-end tests
 `crates/cli/tests/e2e.rs` compare the WebAssembly output (under Node), the native
 executable (both optimised and with `--no-opt`) and the reference interpreter against
 these files, and fail if a heap block is still allocated when `main` returns. A
-directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
+directory `DIR/` is a multi-file program whose root is `DIR/main.vow`. The programs that
+call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names, and
+`library/` has no `main`: programs in other languages call it.
 
 | File | Shows |
 |---|---|
@@ -59,6 +61,9 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `tui/processes.vow` | in the terminal: the programs that run, sorted and searched, with a chart, and a way to stop one |
 | `tui/files.vow` | in the terminal: a folder and what is in the chosen file, new folders, other names, removing |
 | `tui/chat.vow` | in the terminal: a chat through a file that several people have open |
+| `sqlite/` | notes in the SQLite of the system, whose functions of C are called directly ([`docs/FFI.md`](../docs/FFI.md)): databases and queries that are freed once, failures as values |
+| `library/` | a library with callers in C, Rust, Python and Swift (`vow build --emit`, [`docs/FFI.md`](../docs/FFI.md#calling-vow-from-c)) |
+| `cocoa/` | a window of macOS with a button that calls a proc, through the messages of Objective-C |
 | `times.vow` | arguments declared and read with `std/args.vow`: a flag, options with text and with a number, `--help`, and what is said when they are wrong |
 | `links.vow` | regular expressions with `std/regex.vow`: the links and the headings of a Markdown text, and the text as HTML |
 | `pages.vow` | a small site from Markdown files with `std/md.vow`: links between the files, a table of contents, headings that link to themselves |

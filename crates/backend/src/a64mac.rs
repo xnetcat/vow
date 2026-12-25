@@ -37,7 +37,7 @@ use vow_ir::SysOp;
 
 /// The numbers Linux has for the errors of macOS, by their numbers there. 0 is no error,
 /// and what has no counterpart is `EIO` (5) or the nearest one.
-const ERRORS: [u8; 107] = [
+pub(crate) const ERRORS: [u8; 107] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 35, 12, 13, 14, 15, // EDEADLK
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, //
     32, 33, 34, 11, 115, 114, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, // EAGAIN .. EAFNOSUPPORT

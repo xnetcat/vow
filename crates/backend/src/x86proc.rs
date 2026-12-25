@@ -13,6 +13,7 @@
 
 use crate::ra::*;
 use crate::x86::{Asm, Label};
+use crate::x86c;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
 use crate::x86rt::{pop, push, Place, SYSCALL};
 use vow_ir::{hold, spawn, HOLD_TEXT, SPAWN_WORDS};
@@ -420,7 +421,12 @@ pub(crate) fn emit_hold(asm: &mut Asm, place: Place, release: Label) {
     mov_r_rm(asm, RCX, Rm::R(RBP));
     asm.bytes(&[0xF3, 0xA4]); // rep movsb
     match place {
-        Place::Fixed => call(asm, 11, &[N(HEAP.into()), M(SIZE)]), // munmap
+        Place::Fixed => {
+            mov_r_imm(asm, RDI, HEAP.into(), false);
+            x86c::moved(asm, RDI);
+            mov_r_rm(asm, RSI, SIZE);
+            call(asm, 11, &[]); // munmap
+        }
         Place::Registers => call(asm, 11, &[R(R15), R(R14)]),
     }
     mov_r_imm(asm, R12, 0, false);

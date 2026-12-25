@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use vow_core::Decl;
 use vow_kernel::{Look, Variable};
-use vow_syntax::{Derived, Tok, Token};
+use vow_syntax::{Derived, Tok, Token, RETURNED};
 
 use crate::engine::{Engine, Loaded, Stage};
 use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
@@ -226,7 +226,7 @@ impl Session {
         let Some((u, _)) = root.names.use_at(at) else { return Ok(None) };
         let find = |types: Option<&Types>| view.refers(view.root, u, types).into_iter().rfind(|r| around(&r.at));
         let mut found = find(None);
-        if found.as_ref().is_some_and(|r| r.targets.len() > 1) {
+        if found.as_ref().is_some_and(|r| view.is_open(view.root, r)) {
             if let Some(types) = self.types(path, root, at, stop)? {
                 found = find(Some(&types));
             }
@@ -277,6 +277,24 @@ impl Session {
         Ok(None)
     }
 
+    /// The function of C that gives what is named at byte `at` and no text declares, and the bytes of that name.
+    fn results_of_c(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<(View, Reference)>, Stopped> {
+        let Some(view) = self.view(path) else { return Ok(None) };
+        let names = view.root().names.clone();
+        let Some((u, part)) = names.use_at(at) else { return Ok(None) };
+        let types = self.types(path, view.root(), at, stop)?;
+        let found = types.and_then(|t| view.results_of(view.root, u, part, &t));
+        Ok(found.map(|t| (view, Reference { at: u.parts[part].clone(), targets: vec![t] })))
+    }
+
+    /// The type of the variable or field that is used at byte `at`.
+    fn type_at(&mut self, path: &Path, names: &Names, at: usize, stop: Stop) -> Result<Option<String>, Stopped> {
+        let Some((u, part)) = names.use_at(at).filter(|(u, _)| !matches!(u.kind, UseKind::Changed { .. })) else { return Ok(None) };
+        let look = self.look(path, u.at(), stop)?;
+        let ty = look.and_then(|l| if u.kind == UseKind::Field { l.types.last().cloned() } else { l.types.get(part).cloned() });
+        Ok(ty.map(|t| t.text))
+    }
+
     pub fn hover(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Hover>, Stopped> {
         let Some(names) = self.engine.text(path).cloned().map(|t| self.names(&t)) else { return Ok(None) };
         let hole = names.tokens.iter().position(|t| matches!(t.tok, Tok::Question | Tok::Auto) && range(t).contains(&at));
@@ -295,14 +313,24 @@ impl Session {
         }
         let Some((view, found)) = self.named(path, at, stop)? else {
             let own = names.use_at(at).filter(|(u, _)| matches!(u.kind, UseKind::Path { variable: None }));
+            if let Some((u, meaning)) = own.and_then(|(u, _)| Some((u, names.c_word(u)?))) {
+                return Ok(Some(Hover { range: u.at(), code: u.path.clone(), declaration: false, comment: format!("{meaning}.") }));
+            }
             let typed = own.zip(self.view(path)).and_then(|((u, _), v)| {
                 let primitive = v.primitive(&u.path).map(|t| format!("{}: {t}", u.path));
                 Some((u.at(), primitive.or_else(|| operations(&v, &names, &u.path))?))
             });
             return Ok(typed.map(|(range, code)| Hover { range, code, declaration: false, comment: String::new() }));
         };
+        let undeclared = found.targets.is_empty();
+        let (view, found) = if undeclared { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let Some(target) = found.targets.first().copied() else { return Ok(None) };
         let typed = |code: String| Ok(Some(Hover { range: found.at.clone(), code, declaration: false, comment: String::new() }));
+        if undeclared && names.text[found.at.clone()] == *RETURNED {
+            if let Some(ty) = self.type_at(path, &names, at, stop)? {
+                return typed(format!("{RETURNED}: {ty}"));
+            }
+        }
         if let Some(site) = view.site(target) {
             let file = view.place(target).0;
             if let SiteKind::Derived { .. } = site.kind {
@@ -330,17 +358,17 @@ impl Session {
         let Some(binder) = view.binder(target) else { return Ok(None) };
         let written = &names.text[found.at.clone()];
         // The type at a use can be more special than that of the declaration.
-        if let Some((u, part)) = names.use_at(at).filter(|(u, _)| !matches!(u.kind, UseKind::Changed { .. })) {
-            let step = if u.kind == UseKind::Field { 0 } else { part };
-            let look = self.look(path, u.at(), stop)?;
-            let ty = look.and_then(|l| if u.kind == UseKind::Field { l.types.last().cloned() } else { l.types.get(step).cloned() });
-            if let Some(ty) = ty {
-                return typed(format!("{written}: {}", ty.text));
-            }
+        if let Some(ty) = self.type_at(path, &names, at, stop)? {
+            return typed(format!("{written}: {ty}"));
         }
         if let Role::Field(site) = binder.role {
             let file = view.place(target).0;
             return typed(one_line(&file.names.text[file.names.sites[site].whole.clone()]));
+        }
+        if let Role::Result(item) = binder.role {
+            let file = view.place(target).0;
+            let ty = file.names.results(item).into_iter().find(|r| r.0 == binder.name).map(|r| r.1);
+            return typed(format!("{written}: {}", ty.unwrap_or_default()));
         }
         match self.variable(path, &names, binder, stop)? {
             Some(v) => typed(Variable { name: v.written.clone(), ..v }.to_string()),
@@ -355,6 +383,8 @@ impl Session {
             return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
         }
         let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let (view, found) =
+            if found.targets.is_empty() { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();
         places.dedup_by(|a, b| a.canon == b.canon && a.range == b.range);
         Ok(places)
@@ -423,14 +453,17 @@ impl Session {
             found.retain(|r| r.targets.iter().any(|t| targets.contains(t)));
             found
         };
-        let certain = |r: Reference| (r.at, r.targets.len() == 1);
+        let certain = |r: Reference, typed: bool| {
+            let certain = if typed { r.targets.len() == 1 } else { !view.is_open(file, &r) };
+            (r.at, certain)
+        };
         let (mut out, mut open) = (Vec::new(), Vec::new());
         for u in &names.uses {
             let found = refers(u, None);
-            if found.iter().any(|r| r.targets.len() > 1) {
+            if found.iter().any(|r| view.is_open(file, r)) {
                 open.push(u);
             } else {
-                out.extend(found.into_iter().map(certain));
+                out.extend(found.into_iter().map(|r| certain(r, false)));
             }
         }
         if open.is_empty() {
@@ -452,7 +485,7 @@ impl Session {
                         None => session.types(path, &view.files[file], at, stop)?,
                     });
                 }
-                out.extend(refers(u, types[&item].as_ref()).into_iter().map(certain));
+                out.extend(refers(u, types[&item].as_ref()).into_iter().map(|r| certain(r, types[&item].is_some())));
             }
             Ok(())
         };
@@ -485,7 +518,7 @@ impl Session {
             out.extend(found.targets.iter().map(|t| self.place(&view, *t)));
         }
         let Some(own) = self.candidate(path) else { return Ok((out, uncovered)) };
-        let local = |t: &Target| view.binder(*t).is_some_and(|b| !matches!(b.role, Role::Field(_)));
+        let local = |t: &Target| view.binder(*t).is_some_and(|b| !b.role.is_field());
         let (local, global): (Vec<Target>, Vec<Target>) = found.targets.iter().partition(|t| local(t));
         if !local.is_empty() {
             let uses = self.uses(&own, view.root, &local, stop)?;

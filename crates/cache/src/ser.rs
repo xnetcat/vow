@@ -17,6 +17,7 @@
 
 use std::rc::Rc;
 
+use vow_core::foreign::Foreign;
 use vow_core::{
     Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run,
     Sort, Span, Term, TermRef, TypeConstDecl,
@@ -230,6 +231,10 @@ impl<'b> W<'b> {
                         self.u8(1);
                         self.str(module);
                         self.str(name);
+                    }
+                    Link::C(f) => {
+                        self.u8(2);
+                        self.str(&f.to_text());
                     }
                 }
                 self.span(e.span);
@@ -647,12 +652,15 @@ impl<'a> Reader<'a> {
                 let name = self.name()?;
                 let params = self.params()?;
                 let ret = self.term()?;
-                let link = if self.flag()? {
-                    let module = self.name()?;
-                    let name = self.name()?;
-                    Link::Import { module, name }
-                } else {
-                    Link::Builtin
+                let link = match self.u8()? {
+                    0 => Link::Builtin,
+                    1 => {
+                        let module = self.name()?;
+                        let name = self.name()?;
+                        Link::Import { module, name }
+                    }
+                    2 => Link::C(Rc::new(Foreign::from_text(&self.name()?).ok_or(Bad::Malformed)?)),
+                    _ => return Err(Bad::Malformed),
                 };
                 let span = self.span()?;
                 Decl::Extern(ExternDecl { kind, name, params, ret, link, span })
