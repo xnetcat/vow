@@ -148,6 +148,9 @@ handler that reports the overflow.
 - *The host* is `web/vow-threads.js` and `web/vow-worker.js`. The thread that loaded the program calls its `extern proc`s and writes its output, which
   the others put into a ring in shared memory under a lock that a print takes once. While it waits for a lock of the program it only empties the ring and
   calls nothing of the page's, which could call the program: that has stopped in the middle of the allocator.
+- *Sockets* are the host's, too (`web/vow-net.js`). An operation that has to wait is a promise there, and the thread that asked sleeps until the host writes the
+  result. Only the standard input is read by the worker itself. A program that opens a socket is lowered with the allocator
+  for threads and gets a module with threads: a host cannot wait on its own thread.
 - *The end.* As above, the thread that ends the program takes the lock of the output for ever. Then the host ends the workers. Not every
   engine is able to end one that sleeps: so a thread tells the host where it is about to sleep (`vow.sleeping`), and is woken and leaves.
 

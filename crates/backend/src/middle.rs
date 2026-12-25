@@ -7,7 +7,7 @@ use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
 use crate::simd::lanewise::fuse;
 use crate::x86par::Records;
-use crate::{foreign, opt, range, symbols, thin, BackendError};
+use crate::{foreign, opt, range, same, symbols, thin, BackendError};
 use vow_ir::{FuncId, Program};
 
 /// The simplified and inlined functions, `None` for those no longer called, and the order
@@ -98,10 +98,11 @@ pub(crate) fn middle(
         recursive,
         apart,
         budget: [4 * total + 4_000, total + 4_000],
+        small: traits.inline_small,
         in_loop: traits.inline_in_loop,
         roots: is_root,
     };
-    let order: Vec<usize> = comps.into_iter().flatten().filter(|i| *i < first_stub).collect();
+    let mut order: Vec<usize> = comps.into_iter().flatten().filter(|i| *i < first_stub).collect();
     for &i in &order {
         let mut f = funs[i].take().expect("each function is in one component");
         let mut calls = false;
@@ -119,7 +120,9 @@ pub(crate) fn middle(
     }
     let mut stubs = funs.split_off(first_stub);
     let (mut funs, apart) = (inl.bodies, inl.apart);
-    inline_in_cycles(&mut funs, &apart, &effects, total);
+    if !traits.small {
+        inline_in_cycles(&mut funs, &apart, &effects, total);
+    }
     funs.truncate(first_stub);
     funs.append(&mut stubs);
     let called: Vec<u32> = roots.iter().copied().filter(|f| (*f as usize) < first_stub).collect();
@@ -130,11 +133,22 @@ pub(crate) fn middle(
         }
     }
     thin::thin(&mut funs, &roots, &effects);
+    let mut kept = reached;
+    if traits.merge {
+        same::merge(&mut funs, &roots);
+        kept = self::reached(&funs, &roots);
+        // A call may lead to an equal function now that comes later.
+        let mut succ = vec![Vec::new(); n];
+        for (f, succ) in funs.iter().zip(&mut succ) {
+            f.iter().for_each(|f| call_sites(f, |g| succ.push(g)));
+        }
+        order = opt::sccs(&succ).into_iter().flatten().filter(|i| *i < first_stub).collect();
+    }
     // C calls some of them, and nothing is known about what it gives back.
     range::calls::find(&mut funs, &roots, &order);
     funs[first_stub..].fill(None);
-    let imports = (0..n - first_stub).filter(|k| reached[first_stub + k]).collect();
-    Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects, imports })
+    let imports = (0..n - first_stub).filter(|k| kept[first_stub + k]).collect();
+    Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects, imports })
 }
 
 /// What the roots call, themselves or through others.

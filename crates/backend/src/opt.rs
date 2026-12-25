@@ -55,6 +55,8 @@ pub(crate) const INLINE_SMALL: usize = 40;
 /// The same for Wasm, where the size of the code counts: `mopt.rs` inlines, too, and looks at
 /// what is left of a function once it is optimised, and at where it is called.
 pub(crate) const INLINE_SMALL_WASM: usize = 10;
+/// And for `Options::small`.
+pub(crate) const INLINE_SMALLEST: usize = 3;
 /// A function called from one place is inlined if it has at most this many nodes.
 const INLINE_ONCE: usize = 5_000;
 /// Inlining stops growing a caller past these.

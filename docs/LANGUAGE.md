@@ -2047,12 +2047,19 @@ Lowering (`crates/lower`) does this:
 | Files and directories | yes | yes | yes | `io.unsupported()` |
 | Clocks, random bytes | yes | yes | yes | yes |
 | Waiting | yes | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| Sockets, so `net` and `http` | yes | yes | in workers | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
 | `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
 | `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
 | `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+
+`--target wasi` makes a module for hosts of WASI preview 1, such as wasmtime. It has files, streams, clocks, waiting and random bytes
+as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel is `E3900` there, and a `par let` runs in order
+([`WEB.md`](WEB.md#a-module-for-wasi)).
+
+`--target component` makes a component of the exports, with a `.wit` file beside it. A program whose exports reach the streams, files,
+clocks, `spawn` or a channel is `E3900` there; hash maps are allowed ([`WEB.md`](WEB.md#a-component)).
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
@@ -2065,7 +2072,8 @@ grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
 conversions, bulk memory and, unless built with `--no-simd`, `simd128`. Only a program that reaches a `spawn` or
 a channel, or a `par let` and is built with `--threads`, needs shared memory and atomic instructions, too
-([`THREADS.md`](THREADS.md), section 5).
+([`THREADS.md`](THREADS.md), section 5). `--small` makes a module for size instead of speed, and `--stoppable` one that its host can end
+while it computes; a page and a module with threads always are that ([`WEB.md`](WEB.md)).
 
 `vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
 enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
@@ -2124,9 +2132,9 @@ write there can make a program "check", and `--no-cache` checks everything from 
 
 ```sh
 vow check FILE [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE|URL [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
@@ -2680,7 +2688,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | An `extern proc` in a program built for a native target, or an `extern "C" proc` in one built for WebAssembly |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -2747,7 +2755,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in WebAssembly.
+- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in a browser.
 
 ## Reference: every operator, builtin and form
 

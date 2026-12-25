@@ -1,0 +1,239 @@
+// The six workloads of Blood's size comparison (bench/wasm in its repository), for the size of a module that does
+// all of them: CSV twice, 16 words in a log, records of JSON, BLAKE3 and SHA-256. Each export takes a text and gives
+// a checksum. `node bench/wasm/six.mjs` builds it, tests the answers, and prints the sizes.
+
+import "std/csv.vow";
+import "std/json.vow";
+import "std/search.vow";
+import "std/crypto/sha2.vow";
+
+const PRIME: i64 = 1099511628211;
+
+const FIRST: i64 = -3750763034362895579;
+
+fn mix(h: i64, v: i64) -> i64 { i64.xor(h, v) * PRIME }
+
+proc fold_str(h: i64, ref s: Str) -> i64 { for i in 0..Str.len(s) with h: i64 = h { mix(h, s[i]) } }
+
+// ----- CSV -----
+
+export proc csv_parse(s: Str) -> i64 {
+  let r = csv.parse(s, ',');
+  Str.drop(s);
+  match r {
+    bad(line, why) => {
+      Str.drop(why);
+      -line
+    },
+    ok(rows) => {
+      let h = for row in rows with h: i64 = FIRST {
+        for i in 0..csv.count(row) with h: i64 = h {
+          let f = csv.field(row, i);
+          let h = mix(fold_str(h, f), Str.len(f));
+          Str.drop(f);
+          h
+        }
+      };
+      csv.free_rows(rows);
+      h
+    },
+  }
+}
+
+export proc csv_count(s: Str) -> i64 {
+  let r = csv.parse(s, ',');
+  Str.drop(s);
+  match r {
+    bad(line, why) => {
+      Str.drop(why);
+      -line
+    },
+    ok(rows) => {
+      let fields = for row in rows with n: i64 = 0 { n + csv.count(row) };
+      let h = mix(mix(FIRST, vec.len(rows)), fields);
+      csv.free_rows(rows);
+      h
+    },
+  }
+}
+
+// ----- Words -----
+
+export proc words(s: Str, needles: Str) -> i64 {
+  let v = loop (v: vec.Vec(Str) = vec.new(Str), from: i64 = 0) -> vec.Vec(Str) {
+    match text.find_byte(needles, ',', from) {
+      none => break(vec.push(v, text.slice(needles, from, Str.len(needles)))),
+      some(at) => continue(vec.push(v, text.slice(needles, from, at)), at + 1),
+    }
+  };
+  Str.drop(needles);
+  let x = search.words(v, false);
+  let h = loop (h: i64 = FIRST, from: i64 = 0) -> i64 {
+    match search.find(x, s, from) {
+      none => break(h),
+      some(at) => continue(mix(h, at), at + 1),
+    }
+  };
+  search.free(x);
+  Str.drop(s);
+  h
+}
+
+// ----- JSON -----
+
+type Rec : Own { rec(id: i64, ts: i64, level: Str, msg: Str, lat: i64) } derive (free, json)
+
+export proc records(s: Str) -> i64 {
+  let h = loop (h: i64 = FIRST, from: i64 = 0) -> i64 {
+    match text.find_byte(s, 10, from) {
+      none => break(h),
+      some(end) => {
+        let line = text.slice(s, from, end);
+        let h = match json.read(line, Rec.from_json) {
+          ok(r) => {
+            let h = mix(mix(mix(h, r.id), r.ts), r.lat);
+            let h = fold_str(fold_str(h, r.level), r.msg);
+            Rec.free(r);
+            h
+          },
+          error(why) => {
+            Str.drop(why);
+            mix(h, -1)
+          },
+        };
+        Str.drop(line);
+        continue(h, end + 1)
+      },
+    }
+  };
+  Str.drop(s);
+  h
+}
+
+// ----- SHA-256 -----
+
+export proc sha256(s: Str) -> Str {
+  let h = sha2.of(256, s);
+  Str.drop(s);
+  h
+}
+
+// ----- BLAKE3 -----
+
+const START: vec.Table(i64, _) = [
+  1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225
+];
+
+// Where the words of a message go in the next round.
+const MOVED: vec.Table(i64, _) = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+
+fn low(x: i64) -> i64 { i64.and(x, 4294967295) }
+
+fn turned(x: i64, by: i64) -> i64 { low(i64.or(i64.shr_u(x, by), i64.shl(x, 32 - by))) }
+
+fn quarter(w: Array(i64, 16), a: i64, b: i64, c: i64, d: i64, x: i64, y: i64) -> Array(i64, 16)
+  where 0 <= a && a < 16, 0 <= b && b < 16, 0 <= c && c < 16, 0 <= d && d < 16 {
+  let va = low(w[a] + w[b] + x);
+  let vd = turned(i64.xor(w[d], va), 16);
+  let vc = low(w[c] + vd);
+  let vb = turned(i64.xor(w[b], vc), 12);
+  let va = low(va + vb + y);
+  let vd = turned(i64.xor(vd, va), 8);
+  let vc = low(vc + vd);
+  let vb = turned(i64.xor(vb, vc), 7);
+  Array.set(Array.set(Array.set(Array.set(w, a, va), b, vb), c, vc), d, vd)
+}
+
+fn round(w: Array(i64, 16), ref m: Array(i64, 16)) -> Array(i64, 16) {
+  let w = quarter(w, 0, 4, 8, 12, m[0], m[1]);
+  let w = quarter(w, 1, 5, 9, 13, m[2], m[3]);
+  let w = quarter(w, 2, 6, 10, 14, m[4], m[5]);
+  let w = quarter(w, 3, 7, 11, 15, m[6], m[7]);
+  let w = quarter(w, 0, 5, 10, 15, m[8], m[9]);
+  let w = quarter(w, 1, 6, 11, 12, m[10], m[11]);
+  let w = quarter(w, 2, 7, 8, 13, m[12], m[13]);
+  quarter(w, 3, 4, 9, 14, m[14], m[15])
+}
+
+proc moved(m: Array(i64, 16)) -> Array(i64, 16) {
+  let to = for i in 0..16 with to: Array(i64, 16) = Array.new(16, 0) {
+    let from = i64.and(MOVED[i], 15);
+    Array.set(to, i, m[from])
+  };
+  Array.drop(m);
+  to
+}
+
+// The first 8 words that come of a block `m`, which is used up, and of the 8 words so far; the others are 0.
+proc squeezed(so_far: Array(i64, 16), m: Array(i64, 16), at: i64, size: i64, flags: i64) -> Array(
+  i64, 16
+) {
+  let w = for i in 0..8 with w: Array(i64, 16) = Array.new(16, 0) {
+    Array.set(Array.set(w, i, so_far[i]), i + 8, START[i])
+  };
+  Array.drop(so_far);
+  let w = Array.set(Array.set(w, 12, low(at)), 13, i64.shr_u(at, 32));
+  let w = Array.set(Array.set(w, 14, size), 15, flags);
+  let w = loop (i: i64 = 0, w: Array(i64, 16) = w, m: Array(i64, 16) = m) -> Array(i64, 16) {
+    let w = round(w, m);
+    if i < 6 {
+      continue(i + 1, w, moved(m))
+    } else {
+      Array.drop(m);
+      break(w)
+    }
+  };
+  for i in 0..8 with w: Array(i64, 16) = w { Array.set(w, i, i64.xor(w[i], w[i + 8])) }
+}
+
+proc started() -> Array(i64, 16) {
+  for i in 0..8 with w: Array(i64, 16) = Array.new(16, 0) { Array.set(w, i, START[i]) }
+}
+
+// 64 bytes from `from`, or as many as there are before `end`, as 16 words.
+proc block(ref s: Str, from: i64, end: i64) -> Array(i64, 16) {
+  for i in 0..64 with m: Array(i64, 16) = Array.new(16, 0) {
+    let k = i64.shr_u(i, 2);
+    let b = if from + i < end { text.byte_at(s, from + i) } else { 0 };
+    if k in 0..16 { Array.set(m, k, i64.or(m[k], i64.shl(b, 8 * i64.and(i, 3)))) } else { m }
+  }
+}
+
+// At most 1024 bytes. `last` is 8 for the root of the tree, else 0.
+proc chunk(ref s: Str, from: i64, end: i64, last: i64) -> Array(i64, 16) {
+  loop (at: i64 = from, w: Array(i64, 16) = started()) -> Array(i64, 16) {
+    let size = std.min(end - at, 64);
+    let first = if at == from { 1 } else { 0 };
+    let flags = if end <= at + 64 { first + 2 + last } else { first };
+    let w = squeezed(w, block(s, at, end), i64.shr_u(from, 10), size, flags);
+    if at + 64 < end { continue(at + 64, w) } else { break(w) }
+  }
+}
+
+proc tree(ref s: Str, from: i64, end: i64, last: i64) -> Array(i64, 16) {
+  if end - from <= 1024 {
+    chunk(s, from, end, last)
+  } else {
+    let left = loop (n: i64 = 1024) -> i64 {
+      if n * 2 < end - from { continue(n * 2) } else { break(n) }
+    };
+    let a = tree(s, from, from + left, 0);
+    let b = tree(s, from + left, end, 0);
+    let m = for i in 0..8 with a: Array(i64, 16) = a { Array.set(a, i + 8, b[i]) };
+    Array.drop(b);
+    squeezed(started(), m, 0, 64, 4 + last)
+  }
+}
+
+export proc blake3(s: Str) -> Str {
+  let w = tree(s, 0, Str.len(s), 8);
+  Str.drop(s);
+  let r = for i in 0..32 with r: Str = "" {
+    let k = i64.shr_u(i, 2);
+    if k in 0..16 { Str.push(r, i64.and(i64.shr_u(w[k], 8 * i64.and(i, 3)), 255)) } else { r }
+  };
+  Array.drop(w);
+  r
+}
+
+proc main() {}

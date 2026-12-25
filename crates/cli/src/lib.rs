@@ -3,6 +3,7 @@
 
 pub mod codes;
 pub mod commands;
+pub mod component;
 pub mod derives;
 pub mod effects;
 pub mod files;
@@ -698,6 +699,10 @@ pub fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Wasm,
+    /// WebAssembly for a host of WASI preview 1.
+    Wasi,
+    /// A component of WebAssembly.
+    Component,
     LinuxX86_64,
     LinuxArm64,
     MacosArm64,
@@ -706,8 +711,10 @@ pub enum Target {
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 5] = [
+    pub const ALL: [(&str, Target); 7] = [
         ("wasm", Target::Wasm),
+        ("wasi", Target::Wasi),
+        ("component", Target::Component),
         ("linux-x86_64", Target::LinuxX86_64),
         ("linux-arm64", Target::LinuxArm64),
         ("macos-arm64", Target::MacosArm64),
@@ -725,9 +732,14 @@ impl Target {
         Target::ALL.iter().map(|(_, t)| *t).find(|t| t.backend() == host)
     }
 
+    /// Whether what is built is a WebAssembly module.
+    pub fn is_wasm(self) -> bool {
+        self.backend() == vow_backend::Target::Wasm
+    }
+
     fn backend(self) -> vow_backend::Target {
         match self {
-            Target::Wasm => vow_backend::Target::Wasm,
+            Target::Wasm | Target::Wasi | Target::Component => vow_backend::Target::Wasm,
             Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
             Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
@@ -754,6 +766,13 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     }
     if target == Target::Wasm {
         return build_wasm(checked, options);
+    }
+    if target == Target::Component {
+        return component::build(checked, "program", options).map(|c| c.bytes);
+    }
+    if target == Target::Wasi {
+        let program = vow_lower::lower_wasi(checked.checker.env())?;
+        return emit(checked, program, target, options);
     }
     let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
     emit(checked, program, target, options)
@@ -803,7 +822,7 @@ pub fn build_tests(
 /// Emits the lowered program of a checked one.
 fn emit(checked: &Checked, program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     emit_by(checked, program, target, options, |program, options| match target {
-        Target::Wasm => vow_backend::emit_wasm(program, options),
+        Target::Wasm | Target::Wasi | Target::Component => vow_backend::emit_wasm(program, options),
         native => vow_backend::emit_native(program, options, native.backend()),
     })
 }
@@ -815,7 +834,7 @@ fn emit_by(
     options: &vow_backend::Options,
     emitter: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<Vec<u8>, vow_backend::BackendError>,
 ) -> Result<Vec<u8>, Vec<Diag>> {
-    let wasm = target == Target::Wasm;
+    let wasm = target.is_wasm();
     if let Some(import) = program.imports.iter().find(|i| i.c.is_some() == wasm) {
         let missing = if wasm { foreign::no_c } else { extern_without_host };
         return Err(vec![missing(checked, target, &import.module, &import.name)]);

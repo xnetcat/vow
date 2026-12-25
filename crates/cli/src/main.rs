@@ -18,7 +18,7 @@ use vow_cli::{
 };
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
+const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -49,6 +49,10 @@ struct Args {
     no_simd: bool,
     cpu: Option<Cpu>,
     threads: bool,
+    /// For `--target wasm` and `web`: the smallest module.
+    small: bool,
+    /// For `--target wasm`: the host can end the program while it computes. A page always can.
+    stoppable: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
     /// For Linux: with the functions, for `perf` and `gdb`.
@@ -100,6 +104,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_simd: false,
         cpu: None,
         threads: false,
+        small: false,
+        stoppable: false,
         loader: false,
         symbols: false,
         emit: None,
@@ -131,6 +137,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
             "--symbols" if cmd == Cmd::Build => args.symbols = true,
+            "--small" if cmd == Cmd::Build => args.small = true,
+            "--stoppable" if cmd == Cmd::Build => args.stoppable = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -193,6 +201,15 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
+    }
+    if args.small && !args.target.is_some_and(Target::is_wasm) {
+        return Err("--small is an option of --target wasm, wasi, component and web".into());
+    }
+    if args.small && args.no_opt {
+        return Err("--small asks for a small module, and --no-opt for one that is not optimised".into());
+    }
+    if args.stoppable && (web || args.target != Some(Target::Wasm)) {
+        return Err("--stoppable is an option of --target wasm; a page of --target web can always be stopped".into());
     }
     if args.loader && (web || args.target != Some(Target::Wasm)) {
         return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
@@ -418,7 +435,7 @@ fn default_output(file: &str, target: Target) -> PathBuf {
     let p = Path::new(file);
     let stem = p.file_stem().map(|s| s.to_os_string()).unwrap_or_else(|| "out".into());
     let mut out = p.with_file_name(stem);
-    if target == Target::Wasm {
+    if target.is_wasm() {
         out.set_extension("wasm");
     }
     out
@@ -468,7 +485,8 @@ fn options(args: &Args) -> vow_backend::Options {
         Some(Cpu::Native) if this_has_avx2() => vow_backend::Vectors::Avx2,
         _ => vow_backend::Vectors::Auto,
     };
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
+    let (threads, small, stoppable) = (args.threads, args.small, args.stoppable);
+    vow_backend::Options { optimize: !args.no_opt, vectors, threads, small, stoppable, ..Default::default() }
 }
 
 fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
@@ -487,33 +505,52 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     if let Some(kind) = args.emit {
         return cmd_build_library(args, c, (target, kind), &out);
     }
-    let built = match args.symbols {
-        true => build_with_symbols(c, target, &options(args), false).map(|b| b.file()),
-        false => compile(c, target, &options(args)),
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // The module and the files that belong beside it.
+    let built = if target == Target::Component {
+        vow_cli::component::build(c, &stem, &options(args)).map(|c| (c.bytes, vec![(format!("{stem}.wit"), c.wit)]))
+    } else if args.symbols {
+        build_with_symbols(c, target, &options(args), false).map(|b| (b.file(), Vec::new()))
+    } else {
+        compile(c, target, &options(args)).map(|bytes| {
+            let loader = args.loader.then(|| web::loader(&bytes, &stem, &vow_lower::interface(c.checker.env())));
+            (bytes, loader.unwrap_or_default())
+        })
     };
-    let bytes = match built {
+    let (bytes, beside) = match built {
         Ok(b) => b,
         Err(diags) => {
             report(args, c, &diags);
             return ExitCode::from(1);
         }
     };
-    let loader = if args.loader { web::loader(&bytes) } else { Vec::new() };
-    for (name, text) in &loader {
+    for (i, (name, text)) in beside.iter().enumerate() {
+        // Some file systems take `VOW.d.ts` for `vow.d.ts`.
+        if beside[..i].iter().any(|(other, _)| other.eq_ignore_ascii_case(name)) {
+            complain!(
+                "vow: the types of the exports would be in {name}, which has those of vow.js; choose another name than {}",
+                out.display()
+            );
+            return ExitCode::from(2);
+        }
         // A file of this name that is not one of ours is somebody's work.
         let path = out.with_file_name(name);
+        if path == out {
+            complain!("vow: {} is the name of the file that is written beside it; choose another one", out.display());
+            return ExitCode::from(2);
+        }
         let ours = |old: &[u8]| String::from_utf8_lossy(old).lines().nth(1) == text.lines().nth(1);
         if path.symlink_metadata().is_ok() && !std::fs::read(&path).is_ok_and(|old| ours(&old)) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
             return ExitCode::from(2);
         }
     }
-    let mode = if target == Target::Wasm { 0o644 } else { 0o755 };
+    let mode = if target.is_wasm() { 0o644 } else { 0o755 };
     if let Err(e) = write_file(&out, &bytes, mode) {
         complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);
     }
-    for (name, text) in &loader {
+    for (name, text) in &beside {
         let path = out.with_file_name(name);
         if let Err(e) = write_file(&path, text.as_bytes(), 0o644) {
             complain!("vow: cannot write {}: {e}", path.display());
@@ -522,7 +559,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     }
     report(args, c, &[]);
     if !args.json {
-        let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
+        let beside: String = beside.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), bytes.len());
     }
     ExitCode::from(0)

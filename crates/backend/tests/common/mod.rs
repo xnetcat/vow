@@ -554,6 +554,7 @@ const imports = (stdin, print, bytesAt) => {
       print(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
     },
     abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
+    tick: () => {},
     // The few operations random programs use; `sys.rs` tests the others.
     sys: (n, a, b, c, d, e, f) => {
       [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
