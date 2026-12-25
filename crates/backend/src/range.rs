@@ -551,7 +551,10 @@ impl<'a> Walk<'a> {
         if !self.links.is_empty() {
             block.params.iter().for_each(|p| self.linked(*p));
         }
-        if let [p] = self.cfg.preds[b as usize] {
+        // The only way here from outside: the immediate dominator. What its branch compares is not computed anew by a way back, which
+        // stays below `b`, so at the head of a loop the outcome holds in every round.
+        let mut outside = self.cfg.preds[b as usize].iter().filter(|p| !self.cfg.dominates(b, **p));
+        if let (Some(&p), None) = (outside.next(), outside.next()) {
             if let Term::Br { cond, t, f } = &self.f.blocks[p as usize].term {
                 if t.to != f.to {
                     self.branched(p, *cond, t.to == b);
@@ -726,6 +729,11 @@ mod tests {
     /// `if n <= most { loop (i = from, sum = 0) { if i < n { let part = x & mask; continue(i + step, sum + part) } else { exit(sum) } } }`:
     /// how many of the tests of the two sums are left.
     fn tests_left(most: Option<i64>, from: i64, step: i64, mask: i64) -> usize {
+        tests_left_from(most, from, step, mask, false)
+    }
+
+    /// The same; with `also` the loop starts too when `n > most` and `x` is 7.
+    fn tests_left_from(most: Option<i64>, from: i64, step: i64, mask: i64, also: bool) -> usize {
         let mut f = Fun::default();
         let [n, x, i, sum, part, next, more] = [(); 7].map(|()| f.fresh());
         f.params = vec![n, x];
@@ -748,7 +756,9 @@ mod tests {
         body.extend(tested(next, i, Op::I(step)));
         f.add_block(vec![], body, Term::Jmp(edge(1, vec![Op::V(next), Op::V(more)])));
         f.add_block(vec![], vec![], Term::Exit(Op::V(sum)));
-        f.add_block(vec![], vec![], Term::Exit(Op::I(0)));
+        let other = Term::Br { cond: Cond::cmp(Cc::E, Op::V(x), Op::I(7)), t: edge(1, vec![Op::I(from), Op::I(0)]), f: edge(5, vec![]) };
+        f.add_block(vec![], vec![], if also { other } else { Term::Exit(Op::I(0)) });
+        f.add_block(vec![], vec![], Term::Exit(Op::I(1)));
         drop_checks(&mut f, false);
         f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Fits { .. })).count()
     }
@@ -768,6 +778,8 @@ mod tests {
         assert_eq!(tests_left(None, 0, 1, 255), 1);
         assert_eq!(tests_left(None, 0, 2, 0), 1);
         assert_eq!(tests_left(Some(1 << 40), 0, 1, -1), 1);
+        // A bound that not every way in has is none.
+        assert_eq!(tests_left_from(Some(1 << 40), 0, 1, 255, true), 1);
         // A counter that does not move says nothing about how often the loop runs.
         assert_eq!(tests_left(Some(1 << 40), 0, 0, 255), 1);
         assert_eq!(tests_left(Some(1 << 40), 0, -1, 255), 2);
