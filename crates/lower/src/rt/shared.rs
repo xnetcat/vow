@@ -762,7 +762,10 @@ impl FnTable {
                 });
                 fb.seq(put, counted)
             });
-            let body = if_(lt(size.clone(), int(KEPT_LIMIT)), keep, call(give, vec![p, size]), Ty::Unit);
+            // A thread that has no area makes none for this: that needs memory, and there may be none left.
+            let gives = call(give, vec![p, size.clone()]);
+            let kept = if_(lt(size, int(KEPT_LIMIT)), keep, gives.clone(), Ty::Unit);
+            let body = ne0(own(), kept, gives, Ty::Unit);
             fb.finish("rt.free_large", Ty::Unit, body)
         })
     }

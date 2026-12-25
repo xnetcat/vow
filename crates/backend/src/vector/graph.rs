@@ -597,7 +597,15 @@ impl Reader<'_> {
 
     /// Whether `b` is one of the conditions that make up `a`.
     fn implies(&self, a: N, b: N) -> bool {
-        b == TRUE || a == b || matches!(self.get(a), Node::And(p, q) if self.implies(p, b) || self.implies(q, b))
+        // Conditions have parts in common, so each is looked at once.
+        let (mut found, mut k) = (vec![a], 0);
+        while let Some(&n) = found.get(k).filter(|n| b != TRUE && **n != b) {
+            if let Node::And(p, q) = self.get(n) {
+                [p, q].into_iter().for_each(|n| if !found.contains(&n) { found.push(n) });
+            }
+            k += 1;
+        }
+        k < found.len()
     }
 
     fn select(&mut self, m: N, t: N, f: N, r: Range) -> N {

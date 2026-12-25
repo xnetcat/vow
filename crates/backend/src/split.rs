@@ -327,7 +327,7 @@ pub(crate) fn allocate(
     freq: &[u64],
     frame: Option<B>,
     machine: &'static Machine,
-    calls: &dyn Fn(&Inst) -> Set,
+    calls: &dyn Fn(&Fun, &Inst) -> Set,
 ) -> (Option<Fun>, Alloc) {
     let first = ra::allocate(f, cfg, order, freq, machine, calls);
     if cfg.loops.is_empty() || !first.loc.iter().any(|l| matches!(l, Loc::S(_))) || f.size() > MAX_INSTS {
@@ -365,7 +365,7 @@ pub(crate) fn allocate(
 mod tests {
     use super::*;
     use crate::a64low::ARM64;
-    use crate::mir::{Addr, Cc, Cond, Edge};
+    use crate::mir::{Addr, Cc, Class, Cond, Edge};
     use crate::ra::X86;
 
     fn to(to: B) -> Edge {
@@ -412,7 +412,7 @@ mod tests {
     /// The function with other names if it got some, and its allocations before and after that.
     fn split(f: Fun, freq: &[u64], m: &'static Machine) -> (Fun, Alloc, Alloc) {
         let (cfg, order) = (Cfg::new(&f), (0..freq.len() as B).collect::<Vec<_>>());
-        let none = |_: &Inst| Set::default();
+        let none = |_: &Fun, _: &Inst| Set::default();
         let first = ra::allocate(&f, &cfg, &order, freq, m, &none);
         let (new, second) = allocate(&f, &cfg, &order, freq, None, m, &none);
         let (before, split) = (cost(&f, &first, freq, m), new.is_some());
@@ -459,6 +459,34 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 4, 5].map(|b| copies(&f, b)), [0, 0, 6, 0, 0, 0]);
         f.blocks[4].insts.iter().for_each(|i| i.uses(|v| assert!(v >= 6 + many && matches!(second.loc[v as usize], Loc::S(_)))));
         assert_eq!(on_stack(&second, 0..6), 0);
+    }
+
+    /// What a call destroys depends on the types of what it takes, and names made here are not in the first function.
+    #[test]
+    fn a_call_is_asked_about_with_the_new_names() {
+        for (m, many) in MACHINES {
+            let mut f = around_another(6, many + 4);
+            // Floats all of them, so that the loops cannot compare them.
+            (0..f.nv).for_each(|v| f.set_class(v, Class::Float));
+            for b in &mut f.blocks {
+                if let Term::Br { cond, .. } = &mut b.term {
+                    *cond = Cond::cmp(Cc::L, Op::I(0), Op::I(1));
+                }
+            }
+            let args: Vec<Op> = (0..6).map(Op::V).collect();
+            f.blocks[4].insts.push(Inst::Call { func: 0, args, rets: Vec::new() });
+            let (cfg, order) = (Cfg::new(&f), (0..6).collect::<Vec<B>>());
+            let renamed = std::cell::Cell::new(false);
+            let destroyed = |of: &Fun, i: &Inst| {
+                i.uses(|v| {
+                    renamed.set(renamed.get() || v >= f.nv);
+                    assert!(of.class(v) == Class::Float, "{v}");
+                });
+                Set::default()
+            };
+            allocate(&f, &cfg, &order, &[16, 1024, 1024, 4096, 1024, 16], None, m, &destroyed);
+            assert!(renamed.get());
+        }
     }
 
     #[test]

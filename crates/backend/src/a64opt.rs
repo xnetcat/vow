@@ -1103,7 +1103,8 @@ fn function(
     let order = layout(f, &cfg);
     let freq = freq::frequencies(f, &cfg, asks);
     asks[index] = freq::of_function(f, &cfg, &freq, asks);
-    let destroyed = |i: &Inst| match i {
+    // `f` is not the function above once values have other names: it knows which of those are floats.
+    let destroyed = |f: &Fun, i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
             destroys[*func as usize] | registers(&ARM64.op_places(f, args)) | registers(&ARM64.v_places(f, rets))
@@ -1123,7 +1124,7 @@ fn function(
     let mut writes = alloc.used;
     let calls = |i: &Inst| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
     for i in f.blocks.iter().flat_map(|b| &b.insts).filter(|i| calls(i)) {
-        writes |= destroyed(i);
+        writes |= destroyed(f, i);
         if let Inst::Call { args, rets, .. } = i {
             out = out.max(on_stack(&ARM64.op_places(f, args)) + on_stack(&ARM64.v_places(f, rets)));
         }

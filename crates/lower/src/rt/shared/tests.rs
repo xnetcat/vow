@@ -722,6 +722,25 @@ fn small_blocks_are_cleared_whatever_their_header_says() {
     }
 }
 
+/// A thread without an area frees a large block without making one: that would need memory, and there may be none left.
+#[test]
+fn a_large_block_is_freed_without_an_area() {
+    let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
+    let main = t.reserve();
+    let (alloc, free) = (t.alloc(), t.free());
+    let mut fb = Fb::new(&[]);
+    let body = fb.let_(Ty::I64, call(alloc, vec![int(2 * SMALL_LIMIT)]), |fb, p| {
+        let areas = check(eq(load(int(AREA_COUNT)), int(1)), 1);
+        let steps = vec![areas.clone(), prim(PrimOp::SetOwn, vec![int(0)]), call(free, vec![p]), check(eq(own(), int(0)), 2), areas];
+        fb.seqs(steps, int(0))
+    });
+    t.define(main, fb.finish("main", Ty::I64, body));
+    let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
+    let p = Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: vec![] };
+    vow_backend::validate(&p).expect("a valid program");
+    assert_eq!(Interpreter::new(&p).expect("valid program").run_main().expect("runs"), Exit::Return(0));
+}
+
 /// Every block in a list of kept ones is as large as any request that looks there, and a request is rounded up by
 /// less than an eighth: for all sizes.
 #[test]

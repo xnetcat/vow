@@ -2312,7 +2312,8 @@ fn function(
         near::run(&mut f, &cfg, &freq);
     }
     let f = &f;
-    let destroyed = |i: &Inst| match i {
+    // `f` is not the function above once values have other names: it knows which of those are floats.
+    let destroyed = |f: &Fun, i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
             // The upper halves are cleared before it.
@@ -2332,9 +2333,9 @@ fn function(
         match i {
             Inst::Call { args, rets, .. } => {
                 out = out.max(on_stack(&op_places(f, args)) + on_stack(&v_places(f, rets)));
-                writes |= destroyed(i);
+                writes |= destroyed(f, i);
             }
-            Inst::Vector { .. } => writes |= destroyed(i),
+            Inst::Vector { .. } => writes |= destroyed(f, i),
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
@@ -2386,7 +2387,7 @@ fn function(
             block.insts.iter().for_each(|i| {
                 i.uses(|v| ok &= plain(v));
                 i.defs(|v| ok &= plain(v));
-                ok &= !matches!(i, Inst::Vector { .. }) || saved_mask & destroyed(i) == 0;
+                ok &= !matches!(i, Inst::Vector { .. }) || saved_mask & destroyed(f, i) == 0;
             });
             block.term.uses(|v| ok &= plain(v));
             ok &= !matches!(&block.term, Term::Ret(vals) if on_stack(&op_places(f, vals)) > 0);
