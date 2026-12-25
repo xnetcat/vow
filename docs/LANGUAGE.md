@@ -1600,7 +1600,8 @@ Its limits count steps, not time, so the answer is the same on every machine: 8 
 uses of lemmas and 64 unfolded calls in one case, and the work of all searches in a declaration. A proof that is cut off by one of these
 needs a `ghost let` with a step in between, or a lemma.
 
-A message says which case is left, and a lemma to write, if the goal follows from it:
+A message says small values for which the goal is false, computed also through functions with `decreases`; else which case is left, and
+a lemma to write, if the goal follows from it:
 
 ```text
 error[E2035]: the arithmetic solver could not prove `h`, argument 3 of `need`
