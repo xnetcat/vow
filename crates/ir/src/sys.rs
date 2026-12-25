@@ -69,6 +69,9 @@ pub enum SysOp {
     Sigmask,
     /// `rt_sigtimedwait` without a limit: the number of a signal of the set that has come.
     Sigwait,
+    /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
+    /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
+    Discard,
 }
 
 /// What an operand is.
@@ -141,6 +144,8 @@ pub const POLL_BYTES: i64 = 16;
 pub const NONBLOCK: i64 = 0x5421;
 /// The bytes of a set of signals.
 const SIGNALS: i64 = 8;
+/// `MADV_DONTNEED`.
+pub const DISCARD: i64 = 4;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
@@ -191,6 +196,7 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Nonblock, "ioctl", 16, &[Int, Is(NONBLOCK), Reads(Bytes(4))]),
     quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
+    quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
 ];
 
 impl SysOp {

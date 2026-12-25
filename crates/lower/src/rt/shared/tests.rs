@@ -5,6 +5,7 @@
 #[path = "../../../../backend/tests/common/race.rs"]
 mod race;
 
+use super::back;
 use super::*;
 use race::{End, Host, Machine, Module};
 use std::process::Command;
@@ -62,7 +63,12 @@ fn pick(x: Expr, shift: i64, n: i64) -> Expr {
 /// The program of `main`: starts the threads, waits for them, frees what is left, and gives
 /// all that is cached back to the heap. Its result is 0 when only areas are left.
 fn program(s: &Shape) -> Program {
-    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    program_for(s, 256)
+}
+
+/// The same with pages of so many bytes, which a real system does not have as small as those of `program`.
+fn program_for(s: &Shape, page: i64) -> Program {
+    let mut t = FnTable { threaded: true, gives_back: page, ..FnTable::default() };
     let main = t.reserve();
     let (alloc, free, fill, leave) = (t.alloc(), t.free(), t.fill(), t.leave());
     // Every word of a block is its address, except that the last tells the size, too.
@@ -414,7 +420,7 @@ fn every_shared_word_is_needed() {
 /// `check_heap`: the batch is made of one block.
 fn batches(turns: i64) -> Program {
     const SIZE: i64 = 1008;
-    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
     let (area, large, take, give, empty) = (t.area(), t.large(), t.take_batch(), t.give_batch(), t.empty_store());
     let turn = t.memo("test.turn", |_, me| {
@@ -519,7 +525,7 @@ fn threads_come_and_go() {
 fn neighbours(turns: i64) -> Program {
     const SIZE: i64 = 1008;
     const WRONG_FLAG: i64 = 95;
-    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
     let (area, large, free_large, leave) = (t.area(), t.large(), t.free_large(), t.leave());
     let (new, slice, release, list, uncount) = (t.new_region(), t.slice(), t.release(), t.release_list(), t.uncount_record());
@@ -623,7 +629,7 @@ fn native(s: &Shape, runs: usize) {
     let Some(host) = vow_backend::Target::host() else {
         return println!("skipped: there is no native target for this machine");
     };
-    let p = program(s);
+    let p = program_for(s, back::PAGE);
     for optimize in [true, false] {
         let elf = vow_backend::emit_native(&p, &Options { optimize, bounds_checks: false, ..Options::default() }, host)
             .expect("emit an executable");
@@ -656,6 +662,9 @@ fn native(s: &Shape, runs: usize) {
 #[test]
 fn native_threads() {
     native(&Shape { threads: 4, turns: 1, ops: 20_000, slots: 60, fill: 9, one_way: false, spread: 9000 }, 2);
+    // Blocks whose pages go back to the system.
+    native(&Shape { threads: 4, turns: 1, ops: 20_000, slots: 40, fill: 9, one_way: false, spread: 300_000 }, 4);
+    native(&Shape { threads: 4, turns: 20, ops: 500, slots: 40, fill: 9, one_way: true, spread: 300_000 }, 2);
     for spread in [16, 100, 900, 3000] {
         native(&Shape { threads: 4, turns: 1, ops: 100_000, slots: 300, fill: 9, one_way: false, spread }, 4);
         native(&Shape { threads: 4, turns: 1, ops: 100_000, slots: 100, fill: 0, one_way: true, spread }, 2);
@@ -666,7 +675,7 @@ fn native_threads() {
 /// A large block is written to and freed, and then many small ones for `bytes` bytes lie there at once.
 /// Each must be 0 after what [`FnTable::new_block`] leaves to be cleared was cleared.
 fn after_a_large_one(bytes: i64) -> Program {
-    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
     let (alloc, free, fill) = (t.alloc(), t.free(), t.fill());
     let new = t.memo("test.new", |t, _| {
@@ -716,7 +725,7 @@ fn small_blocks_are_cleared_whatever_their_header_says() {
 /// less than an eighth: for all sizes.
 #[test]
 fn the_classes_of_large_blocks() {
-    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
     let sizes = t.memo("test.sizes", |_, me| {
         let mut fb = Fb::new(&[Ty::I64]);

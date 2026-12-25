@@ -6,6 +6,7 @@
 
 mod common;
 use common::*;
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -1128,4 +1129,65 @@ proc main() -> i64 {
     let names: i64 = (0..10).map(|n| (1i64 << n) * (4 + n)).sum();
     let round = format!("{}\nfive\n4\n1\n{names}\n5\n100\n", 999 * 500 + 10_000);
     built("groups", src).prints(5, 0, &(round.repeat(20) + "1\n"));
+}
+
+/// A program that has freed large blocks gives their pages to the system while it runs on, and can use the addresses again.
+#[test]
+fn memory_goes_back_to_the_system() {
+    const SOURCE: &str = r#"
+import "std/io.vow";
+import "std/vec.vow";
+
+proc numbers(k: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(i64, 1024)) -> vec.Vec(i64) {
+    if i < 2000000 { continue(i + 1, vec.push(v, i + k)) } else { break(v) }
+  }
+}
+
+proc table(k: i64) -> vec.Vec(vec.Vec(i64)) {
+  loop (i: i64 = 0, all: vec.Vec(vec.Vec(i64)) = vec.with_capacity(8)) -> vec.Vec(vec.Vec(i64)) {
+    if i < 8 { continue(i + 1, vec.push(all, numbers(k + i))) } else { break(all) }
+  }
+}
+
+proc sum(ref v: vec.Vec(i64)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) { continue(i + 1, s + v[i]) } else { break(s) }
+  }
+}
+
+proc clear(all: vec.Vec(vec.Vec(i64))) -> i64 {
+  let s = loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(all) { continue(i + 1, s + sum(all[i])) } else { break(s) }
+  };
+  vec.drain(all, proc(v) => vec.drop(v));
+  s
+}
+
+proc round() -> i64 { BOTH; clear(a) + clear(b) }
+
+proc main() -> i64 {
+  io.print_i64(round());
+  match io.read_stdin() { ok(s) => Str.drop(s), error(code) => Unit.unit };
+  io.print_i64(round());
+  0
+}
+"#;
+    // 16 vectors of 16 MiB.
+    let sum = (2 * 8 * (0..2_000_000i64).sum::<i64>() + 2_000_000 * (0..8).map(|i| i + i + 10).sum::<i64>()).to_string();
+    for (name, both) in [("back-one", "let a = table(0); let b = table(10)"), ("back-two", "par let a = table(0), b = table(10)")] {
+        let built = built(name, &SOURCE.replace("BOTH", both));
+        for mode in MODES {
+            let mut child =
+                Command::new(built.dir.path(mode)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
+            let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
+            assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
+            let ps = Command::new("ps").args(["-o", "rss=", "-p", &child.id().to_string()]).output().expect("ps");
+            let kib: u64 = String::from_utf8_lossy(&ps.stdout).trim().parse().expect("a number");
+            drop(child.stdin.take());
+            assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
+            assert!(child.wait().expect("the end").success());
+            assert!((1..64 << 10).contains(&kib), "{name}, {mode}: {kib} KiB are still there");
+        }
+    }
 }

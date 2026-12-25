@@ -90,6 +90,13 @@ for a thread that keeps more than 4 MiB, it gives back all of them before. Large
 each of these requests needed the lock. The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
+**Memory goes back to the system** in programs for Linux and macOS, with threads or without (`crates/lower/src/rt/back.rs`). Each time 16 MiB
+became free, the pages inside of all free blocks from 1 MiB on are given back, with `madvise` (`MADV_DONTNEED`) or, on macOS, with a new mapping in
+their place: `MADV_FREE` leaves them in what the system says the program uses. A program that fills 16 vectors of 32 MB and drops them has
+1 MB afterwards on macOS and 2 MB on Linux, where it kept 490 and 520 MB. Getting pages back costs time: filling and dropping one array of
+96 MB again and again takes four times as long if that happens in every turn. So there is a budget of 4 ns for each byte, which may be overdrawn by four times
+the heap; of 60 turns about five pay. The memory is given back with the lock of the heap held.
+
 **Tokens and groups** (`crates/lower/src/rt/task.rs`, which begins with the details; [`../THREADS.md`](../THREADS.md), section 7). A token is a block with a lock, a word that says whether it was stopped, and
 two lists: its children, and those who wait. They need nothing from the machine that channels do not need. A thread that waits for a channel or a token sleeps at the event of
 the channel, and has put that event into the list of the token first. Who stops the token writes the word, and then makes each event in the list happen. The thread reads the word with

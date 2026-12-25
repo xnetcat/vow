@@ -1519,6 +1519,22 @@ impl<'m> Machine<'m> {
                 self.print(t, args[2], args[3])?;
                 self.threads[t].stack.push(args[3].into());
             }
+            // `clock_gettime`: a clock that stands still.
+            "vow.sys" if args[0] == 228 => {
+                self.threads[t].sees = self.pages;
+                let at = self.range(t, args[2] + self.module.base as u64, 16)?;
+                self.plain(t, at, 16, true)?;
+                self.memory[at..at + 16].fill(0);
+                self.threads[t].stack.push(0);
+            }
+            // `SysOp::Discard`, which only programs for Linux and macOS have: for the others it is a write.
+            "vow.sys" if args[0] == 28 => {
+                self.threads[t].sees = self.pages;
+                let at = self.range(t, args[1] + self.module.base as u64, args[2])?;
+                self.plain(t, at, args[2] as usize, true)?;
+                self.memory[at..at + args[2] as usize].fill(0xDB);
+                self.threads[t].stack.push(0);
+            }
             "wasi.thread-spawn" => {
                 if self.started == self.host.threads {
                     self.threads[t].stack.push(u32::MAX.into());

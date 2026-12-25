@@ -311,6 +311,15 @@ impl Runtime {
         asm.put(addsub_imm(false, true, ZR, 0, 4095)); // cmn x0, #4095
     }
 
+    /// New pages, to read and write, in place of the `x1` bytes at `x0`. `x0` is negative for an error.
+    pub(crate) fn map_again(&mut self, asm: &mut Asm) {
+        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+        asm.mov_imm(3, if self.linux() { 0x4032 } else { 0x1052 });
+        asm.mov_imm(4, -1);
+        asm.mov_imm(5, 0);
+        self.sys(asm, MMAP);
+    }
+
     /// `mprotect`
     pub(crate) fn protect(&mut self, asm: &mut Asm) {
         self.sys(asm, MPROTECT);
@@ -1100,6 +1109,7 @@ impl Runtime {
             SysOp::Nonblock => self.svc(asm, 29),
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
+            SysOp::Discard => self.svc(asm, 233),
         }
     }
 

@@ -81,6 +81,7 @@ links. The order within a part is not a schedule.
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.
 - **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
-- **Memory that a program has freed stays with it** until it ends, and is not given back to the system.
+- **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
+  free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
 - **`view` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs; a way to skip unchanged parts does not exist.

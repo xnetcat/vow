@@ -154,7 +154,7 @@ fn rounded(v: &Version, made: &[Option<usize>], r: Reg, k: u8) -> Option<Reg> {
         let set = v.setup.iter().rfind(|i| i.dst == r && !v.carried.contains(&r));
         set.is_some_and(|i| matches!(i.op, Vop::Const(c) if v.consts[c as usize][..2] == [half; 2]))
     };
-    let other = if is_half(i.b) { i.a } else { Some(i.b).filter(|_| is_half(i.a))? };
+    let other = if is_half(i.b) { i.a } else { is_half(i.a).then_some(i.b)? };
     (!v.carried.contains(&other)).then_some(other)
 }
 
