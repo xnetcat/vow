@@ -279,4 +279,15 @@ fn a_proof_inside_of_a_value_keeps_its_law() {
     both(&format!("{AT}) -> Eq(T, vec.at(v, i), vec.at(v, i)) {{ auto }}"));
     both(&format!("{AT}, ghost le: (ref x: T, ref y: T) -> Bool, ghost h: le(vec.at(v, i), vec.at(v, i + 1))) -> Eq(T, vec.at(v, i), vec.at(v, i)) {{ auto }}"));
     rejected(&format!("{AT}) -> Eq(T, vec.at(v, i), vec.at(v, i + 1)) {{ auto }}"), "E2034");
+    // So does one in the type of a `let` that says none: here `0 <= j` follows from the field `ok`.
+    both(
+        "import \"std/vec.vow\";
+type Top(n: i64) { top(len: i64) where ok: 0 <= len && len <= n }
+fn top(n: i64) -> Top(n) where 0 <= n decreases n { Top.top(0) }
+fn same(ghost v: vec.Vec(i64), ghost j: i64, ghost hi: j < vec.len(v), ghost lo: 0 <= j) -> Eq(i64, vec.at(v, j), vec.at(v, j)) { auto }
+fn use(ghost v: vec.Vec(i64), ghost j: i64, ghost lo: top(vec.len(v)).len <= j, ghost hi: j < vec.len(v)) -> Eq(i64, 0, 0) {
+  ghost let z = same(v, j, hi, auto);
+  auto
+}",
+    );
 }
