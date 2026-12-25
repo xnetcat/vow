@@ -529,7 +529,7 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
               let joined = if track == 0 {
                 truetype.join(f.fonts[k], signs, i)
               } else {
-                truetype.Joined.joined(0, 0)
+                truetype.Joined.joined(0, 0, 0)
               };
               let same = 0 < joined.many && joined.many <= vec.len(signs) - i
                 && face.all_of(fonts, i, joined.many, k);

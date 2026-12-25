@@ -5,6 +5,8 @@
 // Every number that the file says is tested before it is used as a place in it: a broken file gives wrong letters, and nothing else. There are the
 // letters, their widths, kerning (`GPOS` pairs and `kern`) and ligatures (`GSUB` `liga`). Outlines of PostScript (`CFF`, most `.otf` files) are not
 // read, and of a variable typeface only its usual form.
+//
+// So that no file can keep the program busy, there are limits, far above what typefaces need: `truetype.LOOKUPS`, `truetype.STEPS` and `truetype.WORK`.
 
 import "std/text.vow";
 import "std/vec.vow";
@@ -19,6 +21,13 @@ type truetype.Font : Own {
     weight: i64
   ),
 }
+
+// How many lookups of `GPOS` and of `GSUB` count.
+fn truetype.LOOKUPS() -> i64 { 64 }
+// How many tables and ligatures are looked at for one sign.
+fn truetype.STEPS() -> i64 { 4096 }
+// What one sign may cost: each sign that it is made of 256, and each of their points 1.
+fn truetype.WORK() -> i64 { 65536 }
 
 fn truetype.u8(ref s: Str, i: i64) -> i64 { if 0 <= i && i < Str.len(s) { s[i] } else { 0 } }
 fn truetype.u16(ref s: Str, i: i64) -> i64 {
@@ -84,7 +93,7 @@ proc truetype.lookups(ref s: Str, t: i64, want: i64) -> vec.Vec(i64) {
     let lookups = t + truetype.u16(s, t + 8);
     let n = truetype.u16(s, features);
     loop (i: i64 = 0, out: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
-      if n <= i || 64 < vec.len(out) {
+      if n <= i || truetype.LOOKUPS() <= vec.len(out) {
         break(out)
       } else if truetype.u32(s, features + 2 + 6 * i) != want {
         continue(i + 1, out)
@@ -92,7 +101,7 @@ proc truetype.lookups(ref s: Str, t: i64, want: i64) -> vec.Vec(i64) {
         let f = features + truetype.u16(s, features + 2 + 6 * i + 4);
         let many = truetype.u16(s, f + 2);
         let out = loop (k: i64 = 0, out: vec.Vec(i64) = out) -> vec.Vec(i64) {
-          if many <= k {
+          if many <= k || truetype.LOOKUPS() <= vec.len(out) {
             break(out)
           } else {
             let at = lookups + truetype.u16(s, lookups + 2 + 2 * truetype.u16(s, f + 4 + 2 * k));
@@ -276,6 +285,8 @@ fn truetype.bits_in(x: i64) -> i64 {
 }
 
 type truetype.Pair { pair(x: i64, found: Bool) }
+// `left`: how many tables may still be looked at.
+type truetype.Moved { moved(x: i64, left: i64) }
 
 // What one table of pairs says about `a` before `b`.
 proc truetype.pair_in(ref s: Str, at: i64, a: i64, b: i64) -> truetype.Pair {
@@ -343,14 +354,14 @@ proc truetype.kerning(ref t: truetype.Font, a: i64, b: i64) -> i64 {
       }
     }
   } else {
-    loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+    loop (i: i64 = 0, sum: i64 = 0, left: i64 = truetype.STEPS()) -> i64 where 0 <= i {
       if i < vec.len(t.pairs) {
         let l = t.pairs[i];
         let kind = truetype.u16(t.data, l);
         let n = truetype.u16(t.data, l + 4);
-        let x = loop (k: i64 = 0) -> i64 {
-          if n <= k {
-            break(0)
+        let m = loop (k: i64 = 0) -> truetype.Moved {
+          if n <= k || left <= k {
+            break(truetype.Moved.moved(0, left - k))
           } else {
             let at = l + truetype.u16(t.data, l + 6 + 2 * k);
             let far = kind == 9 && truetype.u16(t.data, at + 2) == 2;
@@ -360,10 +371,10 @@ proc truetype.kerning(ref t: truetype.Font, a: i64, b: i64) -> i64 {
             } else {
               truetype.Pair.pair(0, false)
             };
-            if p.found { break(p.x) } else { continue(k + 1) }
+            if p.found { break(truetype.Moved.moved(p.x, left - k)) } else { continue(k + 1) }
           }
         };
-        continue(i + 1, sum + x)
+        continue(i + 1, sum + m.x, m.left)
       } else {
         break(sum)
       }
@@ -371,57 +382,67 @@ proc truetype.kerning(ref t: truetype.Font, a: i64, b: i64) -> i64 {
   }
 }
 
-// A sign that stands for `many` of the signs from `i` on, such as one for `f` and `i`; `many` is 0 when there is none.
-type truetype.Joined { joined(sign: i64, many: i64) }
-proc truetype.join(ref t: truetype.Font, ref v: vec.Vec(i64), i: i64) -> truetype.Joined {
+// A sign that stands for `many` of the signs from `i` on, such as one for `f` and `i`; `many` is 0 when there is none. `left`: how many tables and ligatures may still be looked at.
+type truetype.Joined { joined(sign: i64, many: i64, left: i64) }
+// The ligature among those at `set` that begins with the sign `i`.
+proc truetype.join_in(
+  ref s: Str, set: i64, many: i64, ref v: vec.Vec(i64), i: i64, left: i64
+) -> truetype.Joined {
   let get = fn(k: i64) => if 0 <= k && k < vec.len(v) { v[k] } else { -1 };
-  loop (q: i64 = 0) -> truetype.Joined where 0 <= q {
+  loop (j: i64 = 0) -> truetype.Joined {
+    if many <= j || left <= j {
+      break(truetype.Joined.joined(0, 0, left - j))
+    } else {
+      let a = set + truetype.u16(s, set + 2 + 2 * j);
+      // No sign stands for more than 32 others.
+      let parts = truetype.u16(s, a + 2);
+      let all = loop (c: i64 = 1) -> Bool {
+        if parts <= c {
+          break(true)
+        } else if 32 < parts {
+          break(false)
+        } else if truetype.u16(s, a + 2 + 2 * c) == get(i + c) {
+          continue(c + 1)
+        } else {
+          break(false)
+        }
+      };
+      if all && 1 < parts {
+        break(truetype.Joined.joined(truetype.u16(s, a), parts, left - j))
+      } else {
+        continue(j + 1)
+      }
+    }
+  }
+}
+proc truetype.join(ref t: truetype.Font, ref v: vec.Vec(i64), i: i64) -> truetype.Joined {
+  let first = if 0 <= i && i < vec.len(v) { v[i] } else { -1 };
+  loop (q: i64 = 0, left: i64 = truetype.STEPS()) -> truetype.Joined where 0 <= q {
     if vec.len(t.joins) <= q {
-      break(truetype.Joined.joined(0, 0))
+      break(truetype.Joined.joined(0, 0, left))
     } else {
       let l = t.joins[q];
       let kind = truetype.u16(t.data, l);
       let n = truetype.u16(t.data, l + 4);
-      let r = loop (k: i64 = 0) -> truetype.Joined {
-        if n <= k {
-          break(truetype.Joined.joined(0, 0))
+      let r = loop (k: i64 = 0, left: i64 = left) -> truetype.Joined {
+        if n <= k || left <= 0 {
+          break(truetype.Joined.joined(0, 0, left))
         } else {
           let at = l + truetype.u16(t.data, l + 6 + 2 * k);
           let far = kind == 7 && truetype.u16(t.data, at + 2) == 4;
           let at = if far { at + truetype.u32(t.data, at + 4) } else { at };
           let place = if kind == 4 || far {
-            truetype.covered(t.data, at + truetype.u16(t.data, at + 2), get(i))
+            truetype.covered(t.data, at + truetype.u16(t.data, at + 2), first)
           } else {
             -1
           };
           let set = at + truetype.u16(t.data, at + 6 + 2 * std.max(place, 0));
           let many = if place < 0 { 0 } else { truetype.u16(t.data, set) };
-          let r = loop (j: i64 = 0) -> truetype.Joined {
-            if many <= j {
-              break(truetype.Joined.joined(0, 0))
-            } else {
-              let a = set + truetype.u16(t.data, set + 2 + 2 * j);
-              let parts = truetype.u16(t.data, a + 2);
-              let all = loop (c: i64 = 1) -> Bool {
-                if parts <= c {
-                  break(true)
-                } else if truetype.u16(t.data, a + 2 + 2 * c) == get(i + c) {
-                  continue(c + 1)
-                } else {
-                  break(false)
-                }
-              };
-              if all && 1 < parts {
-                break(truetype.Joined.joined(truetype.u16(t.data, a), parts))
-              } else {
-                continue(j + 1)
-              }
-            }
-          };
-          if 0 < r.many { break(r) } else { continue(k + 1) }
+          let r = truetype.join_in(t.data, set, many, v, i, left - 1);
+          if 0 < r.many { break(r) } else { continue(k + 1, r.left) }
         }
       };
-      if 0 < r.many { break(r) } else { continue(q + 1) }
+      if 0 < r.many { break(r) } else { continue(q + 1, r.left) }
     }
   }
 }
@@ -550,46 +571,53 @@ proc truetype.points(ref s: Str, at: i64, end: i64, n: i64) -> truetype.Read {
   }
 }
 
+// `left`: what the sign may still cost.
+type truetype.Outline : Own { outline(p: paint.Path, left: i64) }
+
 rec {
-  // Adds the outline of sign `g`. `deep`: how many signs may still be made of others.
+  // Adds the outline of sign `g`. `deep`: how often a sign of a sign may still be made of others.
   proc truetype.add_sign(
-    p: paint.Path, ref t: truetype.Font, g: i64, m: paint.Turn, deep: i64
-  ) -> paint.Path {
+    o: truetype.Outline, ref t: truetype.Font, g: i64, m: paint.Turn, deep: i64
+  ) -> truetype.Outline {
     let at = fn(k: i64) => if t.long {
       truetype.u32(t.data, t.loca + 4 * k)
     } else {
       2 * truetype.u16(t.data, t.loca + 2 * k)
     };
-    if g < 0 || t.count <= g || at(g + 1) <= at(g) {
-      p
+    let o = o with { left = o.left - 256 };
+    if g < 0 || t.count <= g || at(g + 1) <= at(g) || o.left < 0 {
+      o
     } else {
       let from = t.glyf + at(g);
       let end = t.glyf + at(g + 1);
       let outlines = truetype.i16(t.data, from);
       if outlines < 0 {
-        if deep <= 0 { p } else { truetype.add_parts(p, t, from + 10, m, deep, 64) }
+        if deep <= 0 { o } else { truetype.add_parts(o, t, from + 10, m, deep) }
       } else {
         let points = truetype.u16(t.data, from + 10 + 2 * (outlines - 1)) + 1;
         let skip = truetype.u16(t.data, from + 10 + 2 * outlines);
-        if outlines == 0 || end - from < i64.div(points, 8) {
-          p
+        let o = o with { left = o.left - points };
+        if outlines == 0 || end - from < i64.div(points, 8) || o.left < 0 {
+          o
         } else {
           match truetype.points(t.data, from + 12 + 2 * outlines + skip, end, points) {
-            read(v, last) => {
-              let p = loop (p: paint.Path = p, i: i64 = 0, begin: i64 = 0) -> paint.Path {
-                if outlines <= i {
-                  break(p)
-                } else {
-                  let to = std.min(truetype.u16(t.data, from + 10 + 2 * i) + 1, vec.len(v));
-                  if to < begin {
+            read(v, last) => match o {
+              outline(p, left) => {
+                let p = loop (p: paint.Path = p, i: i64 = 0, begin: i64 = 0) -> paint.Path {
+                  if outlines <= i {
                     break(p)
                   } else {
-                    continue(truetype.outline(p, v, begin, to, m), i + 1, to)
+                    let to = std.min(truetype.u16(t.data, from + 10 + 2 * i) + 1, vec.len(v));
+                    if to < begin {
+                      break(p)
+                    } else {
+                      continue(truetype.outline(p, v, begin, to, m), i + 1, to)
+                    }
                   }
-                }
-              };
-              vec.drop(v);
-              p
+                };
+                vec.drop(v);
+                truetype.Outline.outline(p, left)
+              },
             },
           }
         }
@@ -599,8 +627,8 @@ rec {
 
   // Adds the signs that a sign is made of.
   proc truetype.add_parts(
-    p: paint.Path, ref t: truetype.Font, at: i64, m: paint.Turn, deep: i64, left: i64
-  ) -> paint.Path {
+    o: truetype.Outline, ref t: truetype.Font, at: i64, m: paint.Turn, deep: i64
+  ) -> truetype.Outline {
     let flags = truetype.u16(t.data, at);
     let g = truetype.u16(t.data, at + 2);
     let words = i64.and(flags, 1) != 0;
@@ -627,12 +655,8 @@ rec {
       m.a *. a +. m.c *. b, m.b *. a +. m.d *. b, m.a *. c +. m.c *. d, m.b *. c +. m.d *. d,
       m.a *. fx +. m.c *. fy +. m.e, m.b *. fx +. m.d *. fy +. m.f
     );
-    let p = truetype.add_sign(p, t, g, n, deep - 1);
-    if i64.and(flags, 32) != 0 && 0 < left {
-      truetype.add_parts(p, t, next, m, deep, left - 1)
-    } else {
-      p
-    }
+    let o = truetype.add_sign(o, t, g, n, deep - 1);
+    if i64.and(flags, 32) != 0 && 0 < o.left { truetype.add_parts(o, t, next, m, deep) } else { o }
   }
 }
 
@@ -642,7 +666,9 @@ proc truetype.draw(
 ) -> paint.Mask {
   let k = size /. f64.from_i64(std.max(t.units, 1));
   let m = paint.Turn.turn(k, 0.0, if slanted { 0.2 *. k } else { 0.0 }, f64.neg(k), dx, 0.0);
-  let p = truetype.add_sign(paint.path(), t, g, m, 6);
+  let p = match truetype.add_sign(
+    truetype.Outline.outline(paint.path(), truetype.WORK()), t, g, m, 6
+  ) { outline(p, left) => p };
   let inside = paint.filled(p);
   let r = if 0.05 <. more { paint.both(inside, paint.stroked(p, more)) } else { inside };
   paint.free_path(p);

@@ -95,3 +95,94 @@ fn the_example_programs_look_as_they_should() {
     assert!(wrong.is_empty(), "these look different:\n{}", wrong.join("\n"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A typeface of TrueType whose letters are all the last sign of `signs`. `table`: `GPOS` or `GSUB` with what is in it.
+fn typeface(signs: &[Vec<u8>], table: Option<(&str, Vec<u8>)>) -> Vec<u8> {
+    let words = |v: &[u16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+    let long = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+    let count = signs.len() as u16;
+    let (mut glyf, mut loca) = (Vec::new(), vec![0]);
+    for s in signs {
+        glyf.extend(s);
+        glyf.resize(glyf.len().next_multiple_of(4), 0);
+        loca.push(glyf.len() as u32);
+    }
+    let last = u32::from(count) - 1;
+    let cmap: Vec<u32> = (32..127).flat_map(|c| [c, c, last]).collect();
+    let map = [words(&[0, 1, 3, 10, 0, 12, 12, 0]), long(&[16 + 4 * cmap.len() as u32, 0, 95]), long(&cmap)].concat();
+    let mut info = vec![0; 27];
+    (info[9], info[25]) = (1000, 1);
+    let mut across = vec![0; 18];
+    (across[2], across[3], across[17]) = (800, 0xFF38, count);
+    let mut tables = vec![
+        ("cmap", map),
+        ("glyf", glyf),
+        ("head", words(&info)),
+        ("hhea", words(&across)),
+        ("hmtx", words(&[600, 0].repeat(signs.len()))),
+        ("loca", long(&loca)),
+        ("maxp", words(&[1, 0, count])),
+    ];
+    tables.extend(table);
+    let mut file = words(&[1, 0, tables.len() as u16, 0, 0, 0]);
+    let mut body = Vec::new();
+    for (name, bytes) in &tables {
+        file.extend(name.as_bytes());
+        file.extend(long(&[0, (12 + 16 * tables.len() + body.len()) as u32, bytes.len() as u32]));
+        body.extend(bytes);
+        body.resize(body.len().next_multiple_of(4), 0);
+    }
+    file.extend(body);
+    file
+}
+
+/// A file that nobody checks may say that a letter is made of itself, or that thousands of tables are to be looked at for each pair of letters:
+/// the letters are wrong then, and the program goes on.
+#[test]
+fn broken_typefaces_keep_nobody_waiting() {
+    let words = |v: &[u16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+    // A square; and a sign made of `n` times the sign `of`.
+    let square = [words(&[1, 50, 0, 500, 700, 3, 0]), vec![1; 4], words(&[50, 450, 0, 0xFE3E, 0, 0, 700, 0])].concat();
+    let made = |of: u16, n: usize| {
+        let part = |i| [words(&[if i + 1 < n { 0x22 } else { 2 }, of]), vec![0, 0]].concat();
+        [words(&[0xFFFF, 0, 0, 600, 700]), (0..n).flat_map(part).collect()].concat()
+    };
+    // One feature with 60000 lookups, whose tables are wherever the numbers lead.
+    let many = |tag: &str| {
+        let lookups: Vec<u16> = (0..60000).collect();
+        [words(&[1, 0, 0, 10, 10, 1]), tag.as_bytes().to_vec(), words(&[8, 0, 60000]), words(&lookups)].concat()
+    };
+    let files = [
+        ("itself", typeface(&[Vec::new(), made(1, 65)], None)),
+        ("steps", typeface(&[Vec::new(), square.clone(), made(1, 65), made(2, 65), made(3, 65), made(4, 65)], None)),
+        ("pairs", typeface(&[Vec::new(), square.clone()], Some(("GPOS", many("kern"))))),
+        ("joined", typeface(&[Vec::new(), square.clone()], Some(("GSUB", many("liga"))))),
+        ("good", typeface(&[Vec::new(), square.clone(), made(1, 3)], None)),
+    ];
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("typefaces-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create work dir");
+    let program = "import \"std/fs.vow\";\nimport \"std/env.vow\";\nimport \"std/text.vow\";\nimport \"std/vec.vow\";\nimport \"std/ui/paint.vow\";\nimport \"std/ui/truetype.vow\";\n\
+        proc main() {\n  let names = match env.args() { ok(l) => text.to_vec(l), error(code) => vec.new(Str) };\n  for i in 0..vec.len(names) {\n    match fs.read(names[i]) {\n      error(code) => print_line(code),\n      ok(s) => match truetype.open(s, 0) {\n\
+        none => print_line(\"no typeface\"),\n        some(t) => {\n          let g = truetype.sign(t, 'a');\n\
+        let v = vec.push(vec.push(vec.new(i64), g), g);\n          let joined = truetype.join(t, v, 0);\n          let near = truetype.kerning(t, g, g);\n\
+        let m = truetype.draw(t, g, 20.0, 0.0, 0.0, false);\n          print_line($\"{g} {joined.many} {near} {m.w} by {m.h}\");\n\
+        paint.free_mask(m);\n          vec.drop(v);\n          truetype.free(t)\n        },\n      },\n    }\n  }\n  vec.free_all(names, fn(s) => Str.drop(s))\n}\n";
+    let file = dir.join("t.vow");
+    std::fs::write(&file, program).expect("write");
+    let exe = dir.join("t");
+    let res = vow(&["build", file.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write");
+        let res = run_cmd(std::process::Command::new(&exe).arg(&path), std::time::Duration::from_secs(20));
+        assert!(!res.timed_out, "{name}: still busy");
+        let want = match name {
+            "itself" => "1 0 0 0 by 0\n",
+            "good" => "2 0 0 10 by 15\n",
+            _ => "",
+        };
+        assert!(res.status == Some(0) && (want.is_empty() || res.stdout == want), "{name}: {}{}", res.stdout, res.stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
