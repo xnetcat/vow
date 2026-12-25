@@ -33,6 +33,7 @@ par: fold fold_vec each map fill tabulate sort
 path: normal join resolve name parent extension stem with_extension relative is_absolute
 random: Rng seed from next below fill Random
 regex: Regex compile compile_with is_match find find_after find_all captures group Span replace replace_by split escape free
+row: derive
 search: find count twice words word free
 semver: parse text compare free
 set: Set new len has add insert remove free fold each to_vec of_vec union intersection difference subset same

@@ -421,3 +421,43 @@ proc main() {
                 this does not hold: 0 <= x\n.s: a string is expected\n.k.W.w\"{x}: a whole number is expected\n";
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), want), "{}", out.stderr);
 }
+
+/// What `derive (WORD)` of `import` says of each type: a part of the message, or nothing when it takes it.
+fn refusals(word: &str, import: &str, before: &str, cases: &[(&str, &str, &str)]) {
+    let mut wrong = String::new();
+    for (i, (body, words, want)) in cases.iter().enumerate() {
+        let dir = TempDir::new(&format!("made-{word}-{i}"));
+        let text = format!("import \"{import}\";\n{before}\ntype A {body} derive ({words})\nproc main() {{}}\n");
+        let out = checked(&dir, &[("use.vow", &text)]);
+        let good = if want.is_empty() {
+            out.status == Some(0)
+        } else {
+            out.status == Some(1) && out.stdout.contains("error[E1088]") && out.stdout.contains(want)
+        };
+        if !good {
+            wrong += &format!("{body}: {:?}, no `{want}` in\n{}\n", out.status, out.stdout);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn what_row_refuses() {
+    let cases = [
+        ("{ a }", "row", ""),
+        ("{ a(x: i64), b }", "row", "a row has the fields of one constructor"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "row", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "row", "it has no `free`"),
+        ("(T: Type) { a(x: T) }", "row", "a type with parameters"),
+        ("{ a(x: i64, b: i64 @rename(\"X\")) }", "row", "another column is called `X`"),
+        ("{ a(order: i64) }", "row", "`order` is a word of SQL"),
+        ("{ a(x: i64 @rename(\"x; drop\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: i64 @rename(\"\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: Shade) }", "row", "a value of `Shade` is no cell of a row"),
+        ("{ a(x: i64 @column(\"a, b\")) }", "row", "cannot have a comma"),
+        ("{ a(x: i64 @column(\"default {1}\")) }", "row", ""),
+        ("{ a(x: option.Option(i64) @default(3)) }", "row", "a `@default` is never used"),
+        ("{ a, b @rename(\"a\") }", "row", "another choice has the same name"),
+    ];
+    refusals("row", "std/row.vow", "type Shade { red }", &cases);
+}

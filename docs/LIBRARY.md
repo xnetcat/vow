@@ -1032,6 +1032,64 @@ A type whose constructors have no fields is one of choices, and a type `T = i64 
 | `@alias("rm", "del")` | a constructor | other names of a command or a choice |
 | `@hidden` | a field, a constructor | is not in the help text and the completions |
 
+### `std/row.vow`
+
+`derive (row)` makes what `std/sql.vow` reads and writes a row of a table with ([how a `derive` works](DERIVE.md)).
+
+```vow
+import "std/row.vow";
+
+type Level { member, admin @rename("ADMIN") } derive (row, show)
+
+type User : Own {
+  user(
+    id: i64 @column("primary key"),
+    name: Str @rename("full_name"),
+    level: Level @default(Level.member),
+    score: option.Option(f64),
+  ) where 0 < Str.len(name),
+} derive (free, row)
+
+proc read(ref names: Str, cells: vec.Vec(sql.Value)) {
+  let rows = sql.rows_of(sql.names(names), cells, 1);
+  match User.of_row(rows, 0) {
+    ok(u) => {
+      std.print_line($"{u.id} {u.name} {u.level}");
+      User.free(u)
+    },
+    error(why) => std.print_line(why),
+  };
+  sql.Rows.free(rows)
+}
+
+// prints: id integer not null primary key, full_name text not null, level text, score real
+// prints: 7 Ann admin
+// prints: this does not hold: 0 < Str.len(name)
+proc main() {
+  let columns = User.columns();
+  std.print_line($"{columns}");
+  let ann = User.user(7, "Ann", Level.admin, option.Option.none());
+  let cells = User.to_row(ann);
+  User.free(ann);
+  read(columns, cells);
+  let nobody = sql.bind(sql.bind(sql.none(), sql.Value.int(8)), sql.Value.text(""));
+  read(columns, sql.bind(sql.bind(nobody, sql.Value.null), sql.Value.null));
+  Str.drop(columns)
+}
+```
+
+| Made for `User` | What it is |
+|---|---|
+| `User.columns()` | the columns with their types, for a `create table` and for `sql.all` |
+| `User.to_row(x)` | the fields as `sql.Value`s, for `sql.insert` |
+| `User.of_row(rows, i)` | row `i`, or why it is no `User`: the column and what was expected |
+
+`i64` and `Bool` are `integer`, `f64` is `real`, `Str` is `text`, `sql.Blob` is `blob`. An `option.Option` or `option.Owned` may be null, and any other column is `not null`. With `@default(e)` it may
+be null, and is then `e`. A type of choices is a text, and a type such as `type Port = i64 where ..` a number that is tested; both have `derive (row)`, too. A type of your own can be a field when it
+has `T.to_value(x)` and `T.of_value(v)`. `@rename("x")` is another name for a column or a choice, and `@column("unique")` stands behind the type of the column.
+
+A name that is a word of SQL, such as `order`, does not compile: `@rename` gives another one. So no name has to be quoted. A condition after `where` is tested when a row is read.
+
 ### `std/log.vow`
 
 Events with a level and named values, one line each: `time=… level=info msg="request done" status=200`, or the same as an
