@@ -135,6 +135,7 @@ int main(int argc, char **argv) {
         through();
         SAME(t_deep(10000) == 5000);
         SAME(t_sum(1000000) > 0);
+        SAME(t_vectors(5) == 168455 && t_vectors(3000001) == 98386670453);
         t_say("caf\xc3\xa9", 5);
         t_say(NULL, 0);
         puts(bad ? "wrong" : "fine");

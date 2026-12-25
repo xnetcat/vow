@@ -9,7 +9,7 @@ is a ghost argument whose type is a proposition, an invariant is a ghost field o
 a specification is the result type. An arithmetic solver (`auto`) proves most bounds on its own, and
 says what it could not prove, with values that show why. Memory is managed by linear ownership,
 checked at compile time, so there is no garbage collector. Proofs and types are erased, and the compiler
-emits executables for Linux (static) and macOS, each for x86-64 and ARM64, WebAssembly modules and browser
+emits executables for Linux (static) and macOS, each for x86-64 and ARM64, libraries for C, WebAssembly modules and browser
 pages itself, with no external toolchain and no runtime library.
 
 It is for programs that AI agents write and people have to rely on: an agent gets a precise diagnostic to work
