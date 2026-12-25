@@ -1,0 +1,116 @@
+//! Programs for Macs with Intel processors on a Mac with an ARM64 one, where Rosetta runs them if it is installed. An Intel
+//! Mac needs no tests of its own: there all others run programs for this target.
+
+mod common;
+use common::*;
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// Whether the tests can run, and says so if they cannot.
+fn can() -> bool {
+    if !rosetta() {
+        println!("skipped: this is no ARM64 Mac with Rosetta");
+    }
+    rosetta()
+}
+
+/// Builds `file` without and with the optimiser, runs both with `args` and tests what each did.
+fn both(dir: &TempDir, file: &Path, args: &[&str], test: impl Fn(Out)) {
+    for options in [&["--no-opt"][..], &[]] {
+        let exe = dir.path(&format!("{}{}", file.file_stem().expect("a name").to_string_lossy(), options.len()));
+        let out = vow(&[&["build", s(file), "--target", "macos-x86_64", "-o", s(&exe)], options].concat());
+        assert_eq!(out.status, Some(0), "{}: {}", file.display(), out.stderr);
+        test(run_cmd(Command::new(&exe).args(args), Duration::from_secs(120)));
+    }
+}
+
+/// The programs with a committed output, among them those with threads and with handlers.
+#[test]
+fn every_example_with_an_output() {
+    if !can() {
+        return;
+    }
+    let mut files: Vec<PathBuf> = vow_files(&root().join("examples"));
+    files.extend(["ledger", "workspace"].map(|d| root().join("examples").join(d).join("main.vow")));
+    files.retain(|p| p.with_extension("expected").exists());
+    assert!(files.len() >= 30, "{files:?}");
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let expected = std::fs::read_to_string(file.with_extension("expected")).expect("read");
+                    let (printed, result) = expected.rsplit_once("main: ").expect("a line with the result of main");
+                    let result: i64 = result.trim().parse().expect("a number");
+                    both(&TempDir::new("intel"), file, &[], |out| {
+                        let want = (Some((result & 0xff) as i32), printed, "");
+                        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), want, "{}", file.display());
+                    });
+                }
+            });
+        }
+    });
+}
+
+/// Files, their attributes and the arguments; what the system refuses has the number that Linux gives it.
+#[test]
+fn files() {
+    if !can() {
+        return;
+    }
+    let dir = TempDir::new("intel");
+    let (from, to) = (dir.path("from"), dir.path("to"));
+    std::fs::write(&from, (0..300_000).map(|n| (n % 251) as u8).collect::<Vec<_>>()).expect("write");
+    let copy = root().join("examples/copy.vow");
+    both(&dir, &copy, &[s(&from), s(&to)], |out| {
+        assert_eq!((out.status, &out.stderr[..]), (Some(0), ""));
+        assert!(std::fs::read(&from).expect("read") == std::fs::read(&to).expect("read"));
+        std::fs::remove_file(&to).expect("remove");
+    });
+    both(&dir, &copy, &[s(&dir.path("none")), s(&to)], |out| {
+        assert_eq!(out.status, Some(1));
+        assert!(out.stderr.contains("no such file"), "{}", out.stderr);
+    });
+}
+
+/// Sockets, with a time limit and without: `outside/net.vow` is a server and its client.
+#[test]
+fn sockets() {
+    if !can() {
+        return;
+    }
+    let file = root().join("crates/cli/tests/outside/net.vow");
+    let versions = if TcpListener::bind("[::1]:0").is_ok() { &["4", "6"][..] } else { &["4"] };
+    for version in versions {
+        both(&TempDir::new("intel"), &file, &["talk", version], |out| {
+            assert_eq!(out.status, Some(0), "{}", out.stderr);
+            assert!(out.stdout.ends_with("server read: hello\nclient read: good bye\nthen the pipe is broken\n"), "{}", out.stdout);
+        });
+    }
+}
+
+/// A stack that is full ends the program with a message, in the first thread and in others.
+#[test]
+fn a_full_stack() {
+    if !can() {
+        return;
+    }
+    // Not a loop in disguise: work is left after each call.
+    let deep = "proc deep(n: i64) -> i64 { let d = deep(n + 1); i64.xor(d + n, 5) }";
+    let dir = TempDir::new("intel");
+    for (name, main) in
+        [("first", "proc main() -> i64 { deep(3) }"), ("second", "proc main() -> i64 { par let a = deep(3), b = deep(5); i64.xor(a, b) }")]
+    {
+        let file = dir.path(&format!("{name}.vow"));
+        std::fs::write(&file, format!("{deep}\n{main}\n")).expect("write");
+        both(&dir, &file, &[], |out| {
+            // No status: a signal ended it.
+            assert_eq!((out.status, &out.stdout[..]), (None, ""), "{name}");
+            assert_eq!(out.stderr, "stack overflow: the recursion is too deep\n", "{name}");
+        });
+    }
+}

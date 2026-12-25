@@ -10,6 +10,7 @@
 use crate::ast::*;
 use crate::codes;
 use crate::derive;
+use crate::foreign::Declared;
 use crate::habits;
 use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
@@ -196,7 +197,7 @@ fn list(ty: &Expr, mut elements: Vec<Expr>, span: Span) -> Expr {
 }
 
 /// What stays known of a declaration that is given up after it was parsed.
-fn header_of(d: &Decl) -> Header {
+pub(crate) fn header_of(d: &Decl) -> Header {
     let (name, kind) = match d {
         Decl::Fn { name, constant: true, decreases, .. } => (name, HeaderKind::Const { table: decreases.is_some() }),
         Decl::Fn { name, kind, params, decreases, .. } => {
@@ -213,8 +214,17 @@ fn header_of(d: &Decl) -> Header {
         Decl::Interface { name, .. } => (name, HeaderKind::Interface),
         // Never in a group, which is the only place that asks.
         Decl::Instance(i) => (&i.of, HeaderKind::Interface),
+        Decl::Foreign { name, what, .. } => (name, foreign_header(what)),
     };
     Header { name: name.name.clone(), kind }
+}
+
+fn foreign_header(d: &Declared) -> HeaderKind {
+    match d {
+        Declared::Opaque => HeaderKind::TypeConst { params: 0 },
+        Declared::Struct(c) => HeaderKind::Data { params: 0, ctors: vec![(c.name.name.clone(), count(c.fields.len()))] },
+        Declared::Proc { params, .. } => HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
+    }
 }
 
 /// Parses the imports at the top of the file and stops at the first other token. Returns
@@ -509,10 +519,14 @@ impl<'a> Parser<'a> {
                 return self.header.take();
             }
             // Step over the declaration's keywords so that recovery does not stop at the `fn`
-            // of the same `export fn NAME`.
-            let prefixed = matches!(self.tok_at(start).tok, Tok::Export | Tok::Extern | Tok::Builtin)
-                && matches!(self.tok_at(start + 1).tok, Tok::Fn | Tok::Proc | Tok::Type);
-            self.pos = start + if prefixed { 2 } else { 1 };
+            // of the same `export fn NAME`, or at the `proc` of `extern "C" proc NAME`.
+            let keyword = match (&self.tok_at(start).tok, &self.tok_at(start + 1).tok) {
+                (Tok::Extern, Tok::Str(_)) => start + 2,
+                (Tok::Export | Tok::Extern | Tok::Builtin, _) => start + 1,
+                _ => start,
+            };
+            let there = keyword > start && matches!(self.tok_at(keyword).tok, Tok::Fn | Tok::Proc | Tok::Type);
+            self.pos = if there { keyword + 1 } else { start + 1 };
             self.recover();
             self.header.take()
         })
@@ -806,7 +820,7 @@ impl<'a> Parser<'a> {
         loop {
             out.push(self.condition()?);
             if !self.eat(Tok::Comma)
-                || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi)
+                || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign)
                 || self.at_word(NEEDS)
                 || self.at_by()
             {
@@ -1199,6 +1213,9 @@ impl<'a> Parser<'a> {
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.
     fn extern_decl(&mut self) -> P<Decl> {
         let start = self.bump();
+        if matches!(self.cur(), Tok::Str(_)) {
+            return self.foreign_decl(start);
+        }
         if !self.at(&Tok::Proc) {
             return self.fail(if self.at(&Tok::Fn) {
                 "`proc` after `extern` (an extern is always a proc)"
@@ -1229,6 +1246,50 @@ impl<'a> Parser<'a> {
             link: Link::Import { module: Rc::from(module), name: Rc::from(item) },
             span: self.since(start),
         })
+    }
+
+    /// After `extern`: `"C"` and then `"type" path ";"`, `"type" path "{" ctor "}"`, or
+    /// `"proc" path params ("->" expr)? where? "=" STRING STRING ";"`.
+    fn foreign_decl(&mut self, start: Span) -> P<Decl> {
+        if !matches!(self.cur(), Tok::Str(s) if s == b"C") {
+            return self.fail("`\"C\"`, `type` or `proc` after `extern`");
+        }
+        self.bump();
+        if self.at(&Tok::Type) {
+            let end = (1..).find(|n| !matches!(self.peek(*n), Tok::Ident(_) | Tok::Dot)).unwrap_or(1);
+            if self.peek(end) == &Tok::Semi {
+                self.bump();
+                let name = self.path("a type name")?;
+                self.bump();
+                return Ok(Decl::Foreign { name, what: Declared::Opaque, span: self.since(start) });
+            }
+            let from = self.span();
+            let Decl::Data { name, params, sort, mut ctors, derives, .. } = self.type_decl()? else { return Err(()) };
+            let span = self.since(start);
+            if ctors.len() != 1 || !params.is_empty() || !derives.is_empty() || sort != Sort::Type(0) {
+                let d = Diag::new(codes::FOREIGN_TYPE, from.to(span), format!("`{}` is no struct of C", name.name));
+                self.diags.push(d.note("a struct is `extern \"C\" type NAME { ctor(field: c.int, ..) }`: one constructor, no parameters, no sort and no `derive`"));
+                return Err(());
+            }
+            return Ok(Decl::Foreign { name, what: Declared::Struct(ctors.remove(0)), span });
+        }
+        if !self.at(&Tok::Proc) {
+            return self.fail("`proc` or `type` after `extern \"C\"`");
+        }
+        self.bump();
+        let name = self.path("a procedure name")?;
+        let mut params = self.param_list(true, true, None)?;
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
+        });
+        let ret = self.result(FnKind::Proc)?;
+        params.extend(self.conditions()?);
+        self.expect(Tok::Assign, "`=`, the library and the name in C (two string literals)")?;
+        let library = self.utf8_string("the library (a string literal)", "the name of a library")?;
+        let symbol = self.utf8_string("the name in C (a string literal)", "a name in C")?;
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(Decl::Foreign { name, what: Declared::Proc { params, ret, library, symbol }, span: self.since(start) })
     }
 
     /// `"builtin" "fn" path params "->" expr where? ";"`, the same with `proc`, or

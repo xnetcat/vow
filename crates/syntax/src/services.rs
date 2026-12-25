@@ -456,7 +456,7 @@ pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(Str
             Vec::new()
         }
         // `declare` takes these, and `resolve_items` replaces the others.
-        Decl::Service { .. } | Decl::Interface { .. } | Decl::Instance(_) => Vec::new(),
+        Decl::Service { .. } | Decl::Interface { .. } | Decl::Instance(_) | Decl::Foreign { .. } => Vec::new(),
     }
 }
 

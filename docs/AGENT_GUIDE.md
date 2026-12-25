@@ -716,6 +716,16 @@ vow effects main.vow               # what it and each package reach: files, netw
 `import "pkg:geom/area.vow";` names a dependency. A line `allow output clock` in `vow.pkg` refuses a program that reaches more. For JavaScript there are `export fn`, and `extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";`
 for a function of the host ([`WEB.md`](WEB.md#a-module-for-javascript)).
 
+## C
+
+A package with the line `ffi` in its `vow.pkg` calls C, and a dependency that does needs `ffi` at the end of its `dep` line ([`FFI.md`](FFI.md)):
+`extern "C" proc p.abs(n: c.int) -> c.int = "c" "abs";`
+
+- The caller proves that a number fits: `c.int` takes -2147483648 to 2147483647. Nothing proves what C does, so test what it gives with `if`.
+- `extern "C" type p.Db;` is a handle of C: it has one owner and is freed once.
+- `vow build FILE --emit obj|lib|shared` makes a library of the `export`s, with a header. The names in C start with that of the source file. The `where` of an `export` is
+  tested when the host calls it.
+
 ## The library
 
 The library is in the compiler; there are no files of it to look for. `vow guide std/vec.vow` prints the functions of a module as here, `vow guide vec.push` one of them. A call leaves out
@@ -846,5 +856,5 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509
 - **Not caught:** a sum that wraps and only makes a number wrong, a loop or `proc` that never ends, recursion that is too deep (the program stops with `stack overflow`), deadlock.
 - **Not there:** assignment, exceptions, `return`, tuples, overloading, methods, two `fn`s that call each other, unsigned numbers.
 - **Strings** are bytes. Keys of hash maps are `Str` or `i64`; `std/ordmap.vow` takes any.
-- **Targets:** Linux (x86-64, ARM64), macOS (ARM64), WebAssembly. Sockets only natively, `extern` only in WebAssembly.
+- **Targets:** Linux and macOS, each on x86-64 and ARM64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.
 - **TLS** is 1.3 only, and nobody outside has audited its cryptography.

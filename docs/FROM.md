@@ -151,7 +151,9 @@ hundred thousand.
 | Bits | `x >> 3`, `x & 7` | `i64.shr_u(x, 3)`, `i64.and(x, 7)` |
 | Build | `make`, `#include` | `vow build main.vow`, `import` |
 
-Missing: calls of C libraries from native code, inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
+A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
+
+Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
 the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
 
 ## Blood

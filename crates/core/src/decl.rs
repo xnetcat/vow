@@ -8,6 +8,7 @@
 //! - Inside a data declaration, the type refers to itself as `Global(name)`.
 
 use crate::diag::Span;
+use crate::foreign::Foreign;
 use crate::term::{Mult, Name, TermRef};
 use std::rc::Rc;
 
@@ -20,7 +21,7 @@ pub enum Decl {
     Axiom(AxiomDecl),
     /// A `builtin fn`, `builtin proc` or `extern proc`: a signature without a body.
     Extern(ExternDecl),
-    /// A `builtin type`.
+    /// A `builtin type`, or an `extern "C" type` without fields.
     TypeConst(TypeConstDecl),
 }
 
@@ -165,6 +166,8 @@ pub enum Link {
     Builtin,
     /// `extern ... = "module" "name"`: implemented by the host.
     Import { module: Rc<str>, name: Rc<str> },
+    /// `extern "C" ... = "library" "symbol"`: a function of C.
+    C(Rc<Foreign>),
 }
 
 /// `builtin fn`, `builtin proc` or `extern proc`: `ret` is in scope of the parameters.

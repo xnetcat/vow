@@ -1,0 +1,4 @@
+package app
+version 0.1.0
+ffi
+link objc macos "/usr/lib/libobjc.A.dylib"

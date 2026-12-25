@@ -10,6 +10,7 @@ use crate::codes;
 use crate::constant;
 use crate::depth::{self, MAX_CORE_DEPTH};
 use crate::derive;
+use crate::foreign::{self, Declared};
 use crate::habits::instead_of_name;
 use crate::hoist;
 use crate::implied;
@@ -184,6 +185,33 @@ pub(crate) fn resolve_items(
                 }
                 let service = service.checked(diags.len() == before);
                 globals.services.entry(name.name).or_insert(Rc::new(service));
+            }
+            Item::Decl(d) if matches!(*d, ast::Decl::Foreign { .. }) => {
+                let header = crate::parser::header_of(&d);
+                let ast::Decl::Foreign { name, what, span } = *d else { continue };
+                let before = diags.len();
+                let (decls, known) = foreign::declare(&name, what, span, globals, vis, diags);
+                if diags.len() > before {
+                    register_header(globals, header, vis.file);
+                }
+                for d in decls {
+                    // The one that uses the other is the later one.
+                    if diags.len() == before {
+                        // An opaque type is written like a builtin one, which only the library may declare.
+                        let file = File { allow_builtin: matches!(d, ast::Decl::TypeConst { .. }), ..file };
+                        out.extend(resolve_items(
+                            globals,
+                            vec![Item::Decl(Box::new(d))],
+                            file,
+                            &mut Noted::default(),
+                            &mut Vec::new(),
+                            diags,
+                        ));
+                    }
+                }
+                if let Some(k) = known.filter(|_| diags.len() == before) {
+                    globals.foreign.insert(name.name, k);
+                }
             }
             Item::Decl(mut d) => {
                 let before = diags.len();
@@ -424,7 +452,9 @@ fn declared(item: &Item) -> Vec<String> {
 fn is_proc(item: &Item) -> bool {
     match item {
         Item::Group(..) => true,
-        Item::Decl(d) => matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. }),
+        Item::Decl(d) => {
+            matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. } | ast::Decl::Foreign { what: Declared::Proc { .. }, .. })
+        }
         Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
     }
 }
@@ -443,6 +473,8 @@ fn declared_by(d: &ast::Decl) -> Vec<String> {
         | ast::Decl::Interface { name, .. } => {
             vec![name.name.clone()]
         }
+        ast::Decl::Foreign { name, what: Declared::Struct(c), .. } => with_ctors(&name.name, vec![&c.name.name]),
+        ast::Decl::Foreign { name, .. } => vec![name.name.clone()],
     }
 }
 
@@ -764,7 +796,7 @@ impl<'a> Resolver<'a> {
                 Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
             }
             // `resolve_items` has replaced it.
-            ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) => None,
+            ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) | ast::Decl::Foreign { .. } => None,
             ast::Decl::Fn { .. } => {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)

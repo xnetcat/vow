@@ -514,6 +514,12 @@ pub enum Decl {
     },
     /// `instance interface(of(params)) where .. { members }`.
     Instance(Box<Instance>),
+    /// `extern "C" ..`, which [`crate::foreign`] turns into ordinary declarations.
+    Foreign {
+        name: Ident,
+        what: crate::foreign::Declared,
+        span: Span,
+    },
 }
 
 /// `fn name(params) -> ret;` or `law name(params) -> ret;` in an interface, or with a body, which
@@ -561,7 +567,8 @@ impl Decl {
             | Decl::TypeConst { span, .. }
             | Decl::Axiom { span, .. }
             | Decl::Interface { span, .. }
-            | Decl::Service { span, .. } => *span,
+            | Decl::Service { span, .. }
+            | Decl::Foreign { span, .. } => *span,
             Decl::Instance(i) => i.span,
         }
     }

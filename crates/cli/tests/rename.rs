@@ -207,6 +207,25 @@ fn what_is_found_by_its_name() {
             expected: Ok(&[("take", "less")]),
         },
         Case {
+            what: "a parameter of C that comes back, before arguments and as a field",
+            files: &[
+                ("vow.pkg", "package m\nversion 0.1.0\nffi\nlink c macos \"/usr/lib/libSystem.B.dylib\" linux \"libc.so.6\"\n"),
+                ("a.vow", "extern \"C\" proc m.abs(|n: c.inout(i64), k: c.int) -> c.int where n < k = \"c\" \"abs\";\nproc f() -> i64 { let r = m.abs(n = 3, k = 4); r.n + r.result }\n"),
+                ("b.vow", "import \"a.vow\";\nproc g(n: i64) -> i64 where n < 9 { m.abs(n = n, k = 9).n }\n"),
+            ],
+            new: "size",
+            expected: Ok(&[("n: c.inout", "size: c.inout"), ("n < k", "size < k"), ("(n = 3", "(size = 3"), ("r.n", "r.size"), ("k = 9).n", "k = 9).size"), ("(n = n", "(size = n")]),
+        },
+        Case {
+            what: "one that does not come back",
+            files: &[
+                ("vow.pkg", "package m\nversion 0.1.0\nffi\nlink c macos \"/usr/lib/libSystem.B.dylib\" linux \"libc.so.6\"\n"),
+                ("a.vow", "extern \"C\" proc m.abs(n: c.inout(i64), |k: c.int) -> c.int where n < k = \"c\" \"abs\";\nproc f() -> i64 { m.abs(n = 3, k = 4).n }\n"),
+            ],
+            new: "size",
+            expected: Ok(&[("k: c.int", "size: c.int"), ("n < k", "n < size"), ("k = 4", "size = 4")]),
+        },
+        Case {
             what: "a constant, also before the names of fields",
             files: &[
                 ("a.vow", "type P : Own { p(name: Str, n: i64) }\nconst |home.EARTH: P = P.p(\"e\", 1);\nconst N: i64 = 2;\n"),

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use vow_core::builtins::{SPECIAL_EQ, UNFOLD_SUFFIX};
 use vow_core::passing::SUCCESSES;
 use vow_core::{Decl, Term, TermRef};
-use vow_syntax::{Derived, Tok, DERIVE_WORDS};
+use vow_syntax::{Derived, Tok, DERIVE_WORDS, RESULT};
 
 use crate::edits::Edits;
 use crate::engine::{declared, Front, Loaded, Report};
@@ -351,7 +351,7 @@ impl Session {
         }
         let Some(own) = self.candidate(path) else { return because("the file is not open") };
         match view.binder(target) {
-            Some(b) if !matches!(b.role, Role::Field(_)) && !is_named_in_calls(&view, target) => {
+            Some(b) if !b.role.is_field() && !is_named_in_calls(&view, target) => {
                 let root = view.root();
                 let mut edits = Collected::default();
                 edits.add(&root.canon, &root.names, b.at.clone(), new);
@@ -455,6 +455,12 @@ impl Session {
                 renaming.globals.entry(name.clone()).or_insert_with(|| format!("{new}{}", &name[old.len()..]));
             }
             renaming.globals.insert(format!("{old}{UNFOLD_SUFFIX}"), format!("{new}{UNFOLD_SUFFIX}"));
+            // The type of what a function of C gives is declared with it, and no text has it.
+            let results = format!("{old}.{RESULT}");
+            let declared = || compared.iter().flat_map(|c| &c.before).flat_map(|f| &f.decls).any(|d| **d.name() == *results);
+            if !known.contains_key(&results) && declared() {
+                renaming.globals.insert(results.clone(), format!("{new}.{RESULT}"));
+            }
         }
         if let Some(taken) = renaming.globals.values().find(|n| known.contains_key(*n) && !renaming.globals.contains_key(*n)) {
             return because(format!("`{taken}` is declared already"));

@@ -76,6 +76,7 @@ pub mod codes;
 mod computed;
 mod env;
 mod facts;
+mod foreign;
 mod hidden;
 mod interfaces;
 mod machine;
@@ -428,7 +429,7 @@ impl Core {
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> R<()> {
-        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+        if e.link != Link::Builtin && e.kind != FnKind::Proc {
             return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
         }
         {
@@ -561,7 +562,7 @@ impl Core {
                 self.assumptions.push(a.name.to_string());
             }
             Decl::Extern(e) => {
-                if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+                if e.link != Link::Builtin && e.kind != FnKind::Proc {
                     return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
                 }
                 let kind = extern_kind(e);
