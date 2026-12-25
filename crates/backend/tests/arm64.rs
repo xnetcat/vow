@@ -228,17 +228,29 @@ fn the_same_program_gives_the_same_file() {
     }
 }
 
-/// Whoever has no threads does not pay for them: no exclusive access is in the file.
+/// Whoever has no threads does not pay for them: no atomic instruction is in the file.
 #[test]
 fn only_programs_with_threads_have_code_for_them() {
-    // `ldxr`, `stxr` and those that acquire or release, of 32 or 64 bits.
-    let exclusive = |file: &[u8], target| {
-        code(file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xBFA0_7C00 == 0x8800_7C00).count()
+    // `ldxr` and `stxr`, `cas`, `swp` and `ldadd`, and those that acquire or release, of 32 or 64 bits.
+    let is = |w: u32| match w & 0xBFA0_7C00 {
+        0x8800_7C00 => 'x',
+        0x88A0_7C00 => 'c',
+        _ if matches!(w & 0xBF20_FC00, 0xB820_0000 | 0xB820_8000) => 'f',
+        _ => ' ',
     };
     for target in ARM64 {
         for optimize in MODES {
-            assert_eq!(exclusive(&emit(&everything(), target, optimize), target), 0, "{target:?}");
-            assert!(exclusive(&emit(&threads(), target, optimize), target) > 20, "{target:?}");
+            let count = |program: &Program, kind| {
+                let file = emit(program, target, optimize);
+                code(&file, target).as_chunks::<4>().0.iter().filter(|w| is(u32::from_le_bytes(**w)) == kind).count()
+            };
+            for kind in ['x', 'c', 'f'] {
+                assert_eq!(count(&everything(), kind), 0, "{target:?}");
+            }
+            // A program for Linux has both, and one for macOS the single instructions only.
+            let threads = threads();
+            assert!(count(&threads, 'c') > 5 && count(&threads, 'f') > 5, "{target:?}");
+            assert_eq!(count(&threads, 'x') > 20, target == Target::Arm64Linux, "{target:?}");
         }
     }
 }
@@ -346,4 +358,84 @@ fn the_memory_has_a_limit() {
     }
     // Not even the memory at the start.
     assert_eq!(run_with_memory(&p, 65535), (vec![], 134));
+}
+
+/// Two words next to each other are loaded with one `ldp`, but not if one of them was stored a moment before: `ldp` waits for
+/// such a word several times as long as `ldr` does.
+#[test]
+fn words_that_were_just_stored_are_loaded_one_by_one() {
+    let at = |a: &Expr, k: i64| add(a.clone(), int(k));
+    let named = |fb: &mut Fb, val: Expr, body: &dyn Fn(&mut Fb, Expr) -> Expr| {
+        let local = fb.fresh(Ty::I64);
+        Expr::Let { local, val: Box::new(val), body: Box::new(body(fb, Expr::Local(local))) }
+    };
+    // `f(v, i)`, 1000 times: `round` gets `v`, `i`, the words at `v` and at `v + 8`, and what comes next, for the next `v`.
+    type Next<'a> = &'a dyn Fn(Expr) -> Expr;
+    type Round<'a> = &'a dyn Fn(&mut Fb, [Expr; 4], Next) -> Expr;
+    let program = |before: &dyn Fn(&Expr) -> Expr, round: Round| {
+        let mut pb = ProgramBuilder::new();
+        let f = pb.declare("f", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(f, |fb, p| {
+            let (v, i) = (p[0].clone(), p[1].clone());
+            let first = named(fb, load64(v.clone()), &|fb, a| {
+                named(fb, load64(at(&v, 8)), &|fb, b| {
+                    round(fb, [v.clone(), i.clone(), a.clone(), b], &|v| call(f, vec![v, add(i.clone(), int(1))]))
+                })
+            });
+            let more = fb.seq(before(&v), first);
+            if_(lt(i.clone(), int(1000)), more, add(load64(v.clone()), load64(int(40000))), Ty::I64)
+        });
+        let main = pb.func("main", &[], Ty::I64, |fb, _| {
+            let steps = [
+                print(mem_grow(int(1 << 17))),
+                store64(int(40000), int(0)),
+                store64(add(load64(int(1032)), int(8)), int(300)),
+                print(call(f, vec![load64(int(1032)), int(0)])),
+            ];
+            steps.into_iter().rev().fold(int(0), |rest, s| fb.seq(s, rest))
+        });
+        // Two addresses that the compiler does not know.
+        let mut p = pb.finish(main);
+        p.data = vec![(1024, [20000i64, 4096].iter().flat_map(|a| a.to_le_bytes()).collect())];
+        p
+    };
+    let nothing_before = |_: &Expr| Expr::Unit;
+    // As `vec.push`: a length and a capacity, and another place when it is full.
+    let push = program(&nothing_before, &|fb, [v, i, len, cap], next| {
+        let q = load64(int(1024));
+        let moved = fb.seq(store64(at(&q, 8), int(5000)), q);
+        named(fb, if_(lt(len.clone(), cap), v, moved, Ty::I64), &|fb, v| {
+            let place = add(at(&v, 16), prim(PrimOp::Mul, vec![len.clone(), int(8)]));
+            let stores = fb.seq(store64(place, i.clone()), store64(v.clone(), add(len.clone(), int(1))));
+            fb.seq(stores, next(v))
+        })
+    });
+    // The second word, and none of the two.
+    let word = |k: i64| {
+        program(&nothing_before, &move |fb, [v, _, a, b], next| fb.seq(store64(add(v.clone(), int(k)), add(add(a, b), int(1))), next(v)))
+    };
+    // A part of the second word, just before in the same block; and the byte behind it.
+    let byte = |k: i64| {
+        program(&move |v| store8(add(v.clone(), int(k)), int(7)), &|fb, [v, i, a, b], next| {
+            fb.seq(store64(int(40000), add(add(a, b), i)), next(v))
+        })
+    };
+    let (second, behind) = (word(8), word(24));
+    let (part, byte_behind) = (byte(9), byte(16));
+    for target in ARM64 {
+        // `ldp` of two registers of 64 bits, but not from the stack.
+        let pairs = |p: &Program| {
+            let file = emit(p, target, true);
+            let words = code(&file, target).as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w));
+            words.filter(|w| w & 0xFFC0_0000 == 0xA940_0000 && w >> 5 & 31 != 31).count()
+        };
+        let runtime = pairs(&main_only(|fb| {
+            let steps = fb.seq(print(mem_grow(int(1 << 17))), print(int(1)));
+            fb.seq(steps, int(0))
+        }));
+        let found = [&push, &second, &behind, &part, &byte_behind].map(|p| pairs(p) - runtime);
+        assert_eq!(found, [0, 0, 1, 0, 1], "{target:?}");
+    }
+    let programs = [("push", push), ("second", second), ("behind", behind), ("part", part), ("byte behind", byte_behind)];
+    check_all(&programs.map(|(name, p)| (name.to_string(), p)));
 }

@@ -32,9 +32,9 @@ export default async function (root) {
     others.innerHTML = LANGUAGES.map((l) => `<div><dt>${l}</dt><dd>${plain(words(all[l]))}</dd></div>`).join("");
   };
   const fixed = () => start.replace(...REPAIR[name]);
-  let begun = false;
+  let begun = false, coming = false;
   const look = soon(async () => {
-    repair.disabled = editor.text === fixed();
+    repair.disabled = coming || editor.text === fixed();
     const vow = await load((s) => { if (begun) say.textContent = s; });
     begun = true;
     const r = vow && (await check(editor, vow));
@@ -47,10 +47,13 @@ export default async function (root) {
   }, 60);
   choice($(".tabs", root), async (b) => {
     name = b.dataset.file;
+    // Until its text is there, a repair would be of the one before, and be written over.
+    coming = repair.disabled = true;
     elsewhere(b.dataset.id);
     const text = (await source(name)).trimEnd();
     if (name !== b.dataset.file) return;
     editor.text = start = text;
+    coming = false;
     look();
   });
   repair.onclick = () => { editor.text = fixed(); look(); };

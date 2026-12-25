@@ -248,9 +248,12 @@ pub fn prove_within(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
 
 fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
     let mut budget = Budget { left: steps };
+    let mut part = budget.part(4);
+    let given = part.left;
+    let in_ring = (2..=64).contains(&bits) && ring::follows(bits, hyps, goal, &mut part).unwrap_or(false);
+    budget.left = budget.left.saturating_sub(given.saturating_sub(part.left));
     let proved = (2..=64).contains(&bits)
-        && (ring::follows(bits, hyps, goal, &mut budget.part(4)).unwrap_or(false)
-            || Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget)).unwrap_or(false));
+        && (in_ring || Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget)).unwrap_or(false));
     (proved, steps.saturating_sub(budget.left))
 }
 

@@ -73,22 +73,134 @@ fn host() {
         assert!(!main.is_null(), "no function");
         std::io::stdout().write_all(START).unwrap();
         std::io::stdout().flush().unwrap();
-        call(main)
+        let mut kept = KEPT;
+        let result = call(main, kept.as_mut_ptr());
+        if kept != KEPT {
+            // Each status is one that a program may end with.
+            eprintln!("registers that belong to the caller have changed: {kept:x?}");
+            std::process::abort();
+        }
+        result
     };
     std::process::exit((result & 0xFF) as i32);
 }
 
+/// What the registers hold during the call that a function has to give back as it got them.
+const KEPT: [u64; 18] = {
+    let mut out = [0; 18];
+    let mut i = 0;
+    while i < 18 {
+        out[i] = 0x7FF1_2345_6789_AB00 + i as u64;
+        i += 1;
+    }
+    out
+};
+
+extern "C" {
+    /// Calls `main` with the registers that belong to the caller as `kept` says, and writes there what they are afterwards.
+    fn vow_test_keeping(main: *mut c_void, kept: *mut u64) -> i64;
+}
+
+// x19 to x28, and the lower halves of v8 to v15.
+#[cfg(target_arch = "aarch64")]
+std::arch::global_asm!(
+    ".globl vow_test_keeping",
+    ".globl _vow_test_keeping",
+    ".p2align 2",
+    "vow_test_keeping:",
+    "_vow_test_keeping:",
+    "stp x29, x30, [sp, #-176]!",
+    "stp x19, x20, [sp, #16]",
+    "stp x21, x22, [sp, #32]",
+    "stp x23, x24, [sp, #48]",
+    "stp x25, x26, [sp, #64]",
+    "stp x27, x28, [sp, #80]",
+    "stp d8, d9, [sp, #96]",
+    "stp d10, d11, [sp, #112]",
+    "stp d12, d13, [sp, #128]",
+    "stp d14, d15, [sp, #144]",
+    "str x1, [sp, #160]",
+    "ldp x19, x20, [x1]",
+    "ldp x21, x22, [x1, #16]",
+    "ldp x23, x24, [x1, #32]",
+    "ldp x25, x26, [x1, #48]",
+    "ldp x27, x28, [x1, #64]",
+    "ldp d8, d9, [x1, #80]",
+    "ldp d10, d11, [x1, #96]",
+    "ldp d12, d13, [x1, #112]",
+    "ldp d14, d15, [x1, #128]",
+    "blr x0",
+    "ldr x1, [sp, #160]",
+    "stp x19, x20, [x1]",
+    "stp x21, x22, [x1, #16]",
+    "stp x23, x24, [x1, #32]",
+    "stp x25, x26, [x1, #48]",
+    "stp x27, x28, [x1, #64]",
+    "stp d8, d9, [x1, #80]",
+    "stp d10, d11, [x1, #96]",
+    "stp d12, d13, [x1, #112]",
+    "stp d14, d15, [x1, #128]",
+    "ldp x19, x20, [sp, #16]",
+    "ldp x21, x22, [sp, #32]",
+    "ldp x23, x24, [sp, #48]",
+    "ldp x25, x26, [sp, #64]",
+    "ldp x27, x28, [sp, #80]",
+    "ldp d8, d9, [sp, #96]",
+    "ldp d10, d11, [sp, #112]",
+    "ldp d12, d13, [sp, #128]",
+    "ldp d14, d15, [sp, #144]",
+    "ldp x29, x30, [sp], #176",
+    "ret",
+);
+
+// rbx, rbp and r12 to r15.
 #[cfg(target_arch = "x86_64")]
-unsafe fn call(main: *mut c_void) -> i64 {
+std::arch::global_asm!(
+    ".globl vow_test_keeping",
+    ".globl _vow_test_keeping",
+    "vow_test_keeping:",
+    "_vow_test_keeping:",
+    "push rbx",
+    "push rbp",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "push rsi",
+    "mov rbx, [rsi]",
+    "mov rbp, [rsi + 8]",
+    "mov r12, [rsi + 16]",
+    "mov r13, [rsi + 24]",
+    "mov r14, [rsi + 32]",
+    "mov r15, [rsi + 40]",
+    "call rdi",
+    "pop rsi",
+    "mov [rsi], rbx",
+    "mov [rsi + 8], rbp",
+    "mov [rsi + 16], r12",
+    "mov [rsi + 24], r13",
+    "mov [rsi + 32], r14",
+    "mov [rsi + 40], r15",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbp",
+    "pop rbx",
+    "ret",
+);
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn call(main: *mut c_void, kept: *mut u64) -> i64 {
     if !std::arch::is_x86_feature_detected!("avx") {
-        return std::mem::transmute::<*mut c_void, extern "C" fn() -> i64>(main)();
+        return vow_test_keeping(main, kept);
     }
     let result: i64;
     let mut upper = [0u8; 16];
     // They are clear before the call, and whatever the function leaves in one of them stays: it would slow down the host.
     std::arch::asm!(
         "vzeroupper",
-        "call {main}",
+        "call {keeping}",
         "vextractf128 xmm0, ymm0, 1",
         "vextractf128 xmm1, ymm1, 1",
         "vorps xmm0, xmm0, xmm1",
@@ -122,14 +234,15 @@ unsafe fn call(main: *mut c_void) -> i64 {
         "vorps xmm0, xmm0, xmm1",
         "vmovups [r12], xmm0",
         "vzeroupper",
-        main = in(reg) main,
+        keeping = sym vow_test_keeping,
+        inout("rdi") main => _,
+        inout("rsi") kept => _,
         // In a register that a function keeps, but for `rbx`, which the compiler does not give.
         in("r12") upper.as_mut_ptr(),
         out("rax") result,
         clobber_abi("C"),
     );
     if upper != [0; 16] {
-        // Each status is one that a program may end with.
         eprintln!("the upper halves of the registers for floats are not clear");
         std::process::abort();
     }
@@ -137,6 +250,6 @@ unsafe fn call(main: *mut c_void) -> i64 {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-unsafe fn call(main: *mut c_void) -> i64 {
-    std::mem::transmute::<*mut c_void, extern "C" fn() -> i64>(main)()
+unsafe fn call(main: *mut c_void, kept: *mut u64) -> i64 {
+    vow_test_keeping(main, kept)
 }

@@ -99,7 +99,7 @@ CPU cycles of seventeen programs that print the same bytes in each language, as 
 | | Vow | Rust | C | Vow, tuned | Rust, tuned | C, tuned |
 |---|---:|---:|---:|---:|---:|---:|
 | x86-64 (AMD EPYC) | 0.67 | 0.96 | 1 | 0.27 | 0.36 | 0.34 |
-| ARM64 (Apple M4) | 0.73 | 1.06 | 1 | 0.41 | 0.44 | 0.42 |
+| ARM64 (Apple M4) | 0.71 | 1.06 | 1 | 0.40 | 0.44 | 0.42 |
 
 Vow is slower than C where a program is mostly hash maps (1.6 times the cycles), and a small change of a page made with `std/ui.vow` takes five to ten times
 as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile.

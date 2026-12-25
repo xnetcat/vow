@@ -319,7 +319,91 @@ int main(int argc, char **argv) {
     }
 }
 
-/// A `match` with many arms jumps through a table, and the addresses in it depend on where the library is.
+/// The memory of a library is one for all threads of its host. What one of them leaves, another gets, and what nobody needs
+/// goes back to the system, whether the thread that allocated it is still there or not.
+#[test]
+fn memory_goes_back_whatever_thread_had_it() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("back");
+    let src = "import \"std/vec.vow\";
+type Big : Own = vec.Vec(i64) where 0 < vec.len(self)
+fn fill(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n { if 0 < n { fill(vec.push(v, n), n - 1) } else { v } }
+export fn big.new(n: i64) -> Big { vec.push(fill(vec.new(i64), n), 7) }
+export fn big.last(ref b: Big) -> i64 { b[vec.len(b) - 1] }
+export fn big.end(b: Big) -> i64 { let n = b[0]; vec.drop(b); n }
+// Allocates, uses and frees within one call.
+export proc big.once(n: i64) -> i64 { let b = big.new(n); let a = big.last(b); a + big.end(b) }
+";
+    std::fs::write(dir.path("big.vow"), src).expect("write");
+    let c = "#include \"big.h\"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+static long mib(void) {
+    task_vm_info_data_t i;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n)) abort();
+    return (long)(i.phys_footprint >> 20);
+}
+#else
+#include <unistd.h>
+static long mib(void) {
+    long all, here;
+    FILE *f = fopen(\"/proc/self/statm\", \"r\");
+    if (!f || fscanf(f, \"%ld %ld\", &all, &here) != 2) abort();
+    fclose(f);
+    return here * sysconf(_SC_PAGESIZE) >> 20;
+}
+#endif
+#define N 6000000 /* 48 MB, and as much again while it grows */
+#define CHECK(c) do { if (!(c)) { printf(\"line %d: %ld MiB\\n\", __LINE__, mib()); exit(1); } } while (0)
+static void *once(void *p) { CHECK(big_once((long)p) == (long)p + 7); return NULL; }
+static void *make(void *p) { return big_new((long)p); }
+static void *with(void *(*f)(void *), void *p) {
+    pthread_t t;
+    void *out;
+    if (pthread_create(&t, NULL, f, p) || pthread_join(t, &out)) abort();
+    return out;
+}
+int main(void) {
+    big_once(1);
+    long start = mib(), most = 0;
+    // The threads of one end after the other.
+    for (int i = 0; i < 40; i++) {
+        with(once, (void *)N);
+        if (mib() > most) most = mib();
+    }
+    CHECK(most < start + 400 && mib() < start + 60);
+    // A value outlives the thread that made it, and is freed on another.
+    big_Big *b[4];
+    for (int i = 0; i < 4; i++) b[i] = with(make, (void *)(long)(N + i));
+    CHECK(mib() > start + 150);
+    for (int i = 0; i < 4; i++) CHECK(big_last(b[i]) == 7 && big_end(b[i]) == N + i);
+    CHECK(mib() < start + 60);
+    // And many small threads, of which none leaves anything.
+    for (int i = 0; i < 3000; i++) with(once, (void *)1000);
+    CHECK(mib() < start + 60);
+    pthread_t t[8];
+    for (int i = 0; i < 8; i++) if (pthread_create(&t[i], NULL, once, (void *)(long)(N / 4 + i))) abort();
+    for (int i = 0; i < 8; i++) pthread_join(t[i], NULL);
+    CHECK(mib() < start + 60);
+    puts(\"fine\");
+}
+";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit(&dir, "big.vow", "shared", options);
+        let exe = link(&dir, &dir.path("main.c"), &library, "main");
+        let out = run_cmd(&mut Command::new(&exe), TIME);
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?}");
+    }
+}
+
+/// A function of a library takes the place of none many arms jumps through a table, and the addresses in it depend on where the library is.
 #[test]
 fn a_match_with_many_arms() {
     if none_here() {

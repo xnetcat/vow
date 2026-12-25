@@ -153,6 +153,59 @@ proc main() {
     Project::with_library(src).gives(Some(0), "129\n1000000\n", "");
 }
 
+/// Threads of the program call C, which calls back on the same thread: the proc allocates large blocks, which a thread may
+/// keep for itself, calls C again, and what the callers had is still there afterwards.
+#[test]
+#[cfg(target_os = "macos")]
+fn threads_call_c_and_are_called_back() {
+    let src = r#"
+import "std/vec.vow";
+import "std/chan.vow";
+import "std/float.vow";
+extern "C" proc t.each(ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int, x: c.float) -> c.int) -> c.long = "test" "each";
+
+proc fill(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { if n <= 0 { v } else { fill(vec.push(v, n), n - 1) } }
+proc small(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 { if 0 < vec.len(data) && 0 <= data[0] && data[0] < 1000 { data[0] } else { 0 } }
+proc grow(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 {
+  let v = fill(vec.new(i64), 60000);
+  let last = if 59999 < vec.len(v) { v[59999] } else { 0 };
+  let inner = t.each(2, v, small) + t.each(2, data, small);
+  vec.drop(v);
+  let sum = inner + last;
+  if 0 <= sum && sum < 100000 { sum } else { 0 - 1 }
+}
+proc work(k: i64, x: f64) -> f64 {
+  let v = vec.push(vec.new(i64), k);
+  let a = t.each(2, v, grow);
+  vec.drop(v);
+  f64.add(f64.mul(x, 2.0), f64.from_i64(a))
+}
+proc many(from: i64, to: i64) -> f64 {
+  if to - from < 2 { work(from, 0.5) } else {
+    let middle = from + i64.div(to - from, 2);
+    par let a = many(from, middle), b = many(middle, to);
+    f64.add(a, b)
+  }
+}
+proc send(c: chan.Sender(f64), k: i64) { chan.put(c, work(k, 0.0)); chan.close(c); }
+proc main() {
+  print_line(many(0, 400));
+  // One thread after the other.
+  let sum = loop (i: i64 = 0, sum: f64 = 0.0) -> f64 {
+    if i < 300 {
+      let ends(s, r) = chan.new(f64, 1);
+      spawn send(s, 7);
+      let x = match chan.recv(r) { got(x) => x, closed => 0.0 };
+      chan.drop(r);
+      continue(i + 1, f64.add(sum, x))
+    } else { break(sum) }
+  };
+  print_line(sum);
+}
+"#;
+    Project::with_library(src).gives(Some(0), "320400.0\n9000.0\n", "");
+}
+
 /// The compiler finds out what a number may be from all calls of the program, and divides one that is not negative with
 /// shorter code. About one that C gives it knows nothing.
 #[test]

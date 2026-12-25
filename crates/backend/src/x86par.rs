@@ -637,6 +637,7 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         asm.jcc(CC_NE, look);
         load(asm, RAX, based(RSP, 0));
         reg(asm, TEST, RAX, RAX);
+        asm.jcc(CC_E, changed);
         asm.jcc(0x9, limited); // not negative
         reg(asm, MOV, RDX, RSI);
         futex(asm, FUTEX_WAIT);

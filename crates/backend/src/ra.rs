@@ -434,7 +434,8 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
 
 /// Assigns locations. `order` is the order of the code, `calls` the registers a call
 /// instruction destroys, `freq` how often each block runs relative to the entry.
-pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'static Machine, calls: &dyn Fn(&Inst) -> Set) -> Alloc {
+pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'static Machine, calls: &dyn Fn(&Fun, &Inst) -> Set) -> Alloc {
+    let calls = &|i: &Inst| calls(f, i);
     let nv = f.nv as usize;
     let mut start = vec![NONE; f.blocks.len()];
     let mut next = 0;
@@ -1183,7 +1184,7 @@ mod tests {
         f.add_block(Vec::new(), vec![div, Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }], Term::Jmp(to(1)));
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
         let cfg = Cfg::new(&f);
-        allocate(&f, &cfg, &[0, 1, 2, 3], &[4096, 32768, often, 4096], m, &|_| m.lost | m.halves)
+        allocate(&f, &cfg, &[0, 1, 2, 3], &[4096, 32768, often, 4096], m, &|_, _| m.lost | m.halves)
     }
 
     #[test]
@@ -1226,7 +1227,7 @@ mod tests {
         f.add_block(Vec::new(), (0..INTS).map(store).collect(), either(5, 6));
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
         let freq = [4096, 4096, 256, often, 256, 1 << 20, 4096];
-        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3, 4, 5, 6], &freq, &X86, &|_| CALLER_SAVED);
+        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3, 4, 5, 6], &freq, &X86, &|_, _| CALLER_SAVED);
         a.saves.len()
     }
 
@@ -1273,7 +1274,7 @@ mod tests {
         f.add_block(Vec::new(), insts, Term::Br { cond: Cond::cmp(Cc::L, Op::I(0), Op::I(1)), t: to(2), f: to(3) });
         f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }], Term::Jmp(to(1)));
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
-        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[4096, 32768, often, 4096], m, &|_| calls);
+        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[4096, 32768, often, 4096], m, &|_, _| calls);
         let loc = [x, y, p].map(|v| a.loc[v as usize]);
         (a, loc)
     }
@@ -1320,7 +1321,7 @@ mod tests {
             Term::Jmp(to(1, vec![Op::V(next)])),
         );
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
-        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[4096, 32768, 512, 4096], &X86, &|_| CALLER_SAVED);
+        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[4096, 32768, 512, 4096], &X86, &|_, _| CALLER_SAVED);
         assert!(matches!(a.loc[p as usize], Loc::R(_)) && a.loc[p as usize] == a.loc[k as usize], "{:?}", a.loc);
         assert!(matches!(a.saves[..], [Save { at: Loc::S(0), .. }]), "{:?}", a.saves);
     }

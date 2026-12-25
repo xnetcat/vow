@@ -337,22 +337,17 @@ fn exit_statuses_and_output_modes() {
     let mode = std::fs::metadata(&exe).expect("meta").permissions().mode() & 0o777;
     assert_eq!(mode, 0o755);
     // `run` forwards output and exit status and leaves no file behind.
-    let tmp_before = count_run_files();
-    let r = vow(&["run", s(&div)]);
+    let tmp = dir.path("tmp");
+    std::fs::create_dir(&tmp).expect("a directory for the program");
+    let run = |file: &Path| run_cmd(Command::new(vow_bin()).args(["run", s(file)]).env("TMPDIR", &tmp), Duration::from_secs(120));
+    let r = run(&div);
     assert_eq!(r.status, Some(42));
     assert_eq!(r.stdout, "3\n0\n-4\n-1\n-9223372036854775808\n20\n");
     assert_eq!(r.stderr, "");
-    assert_eq!(count_run_files(), tmp_before);
-    let r = vow(&["run", s(&examples().join("rejected/hole.vow"))]);
+    let r = run(&examples().join("rejected/hole.vow"));
     assert_eq!(r.status, Some(125));
     assert!(r.stdout.is_empty());
-}
-
-fn count_run_files() -> usize {
-    let me = "vow-run-";
-    std::fs::read_dir(std::env::temp_dir())
-        .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(me)).count())
-        .unwrap_or(0)
+    assert_eq!(std::fs::read_dir(&tmp).expect("the directory").count(), 0);
 }
 
 #[test]

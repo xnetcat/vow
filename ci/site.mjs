@@ -202,7 +202,8 @@ async function start(tab) {
   await tab.click("#index .bar .do");
   await until("#index does not pull the rope", `/^Thread it again/.test(${text("#index .bar .do")})`);
   for (const id of await tab.eval("[...document.querySelectorAll('#errors [data-file]')].map((b) => b.dataset.file)")) {
-    await tab.click(`#errors [data-file="${id}"]`);
+    const early = await tab.eval(`(() => { document.querySelector('#errors [data-file="${id}"]').click(); return !document.querySelector("#errors .do").disabled; })()`);
+    if (early) wrong.add(`/: #errors ${id} can be repaired before its text is there`);
     // The first tab is chosen already, and the text stands there with its note.
     await tab.until("!document.querySelector('#errors .do').disabled", WAIT);
     if (!(await until(`#errors ${id} has no note at its place`, `/./.test(${text("#errors .note")})`))) continue;

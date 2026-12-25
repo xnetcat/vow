@@ -6,6 +6,7 @@
 
 mod common;
 use common::*;
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -1128,4 +1129,125 @@ proc main() -> i64 {
     let names: i64 = (0..10).map(|n| (1i64 << n) * (4 + n)).sum();
     let round = format!("{}\nfive\n4\n1\n{names}\n5\n100\n", 999 * 500 + 10_000);
     built("groups", src).prints(5, 0, &(round.repeat(20) + "1\n"));
+}
+
+/// A program that has freed large blocks gives their pages to the system while it runs on, and can use the addresses again.
+#[test]
+fn memory_goes_back_to_the_system() {
+    const SOURCE: &str = r#"
+import "std/io.vow";
+import "std/vec.vow";
+
+proc numbers(k: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(i64, 1024)) -> vec.Vec(i64) {
+    if i < 2000000 { continue(i + 1, vec.push(v, i + k)) } else { break(v) }
+  }
+}
+
+proc table(k: i64) -> vec.Vec(vec.Vec(i64)) {
+  loop (i: i64 = 0, all: vec.Vec(vec.Vec(i64)) = vec.with_capacity(8)) -> vec.Vec(vec.Vec(i64)) {
+    if i < 8 { continue(i + 1, vec.push(all, numbers(k + i))) } else { break(all) }
+  }
+}
+
+proc sum(ref v: vec.Vec(i64)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) { continue(i + 1, s + v[i]) } else { break(s) }
+  }
+}
+
+proc clear(all: vec.Vec(vec.Vec(i64))) -> i64 {
+  let s = loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(all) { continue(i + 1, s + sum(all[i])) } else { break(s) }
+  };
+  vec.drain(all, proc(v) => vec.drop(v));
+  s
+}
+
+proc round() -> i64 { BOTH; clear(a) + clear(b) }
+
+proc main() -> i64 {
+  io.print_i64(round());
+  match io.read_stdin() { ok(s) => Str.drop(s), error(code) => Unit.unit };
+  io.print_i64(round());
+  0
+}
+"#;
+    // 16 vectors of 16 MiB.
+    let sum = (2 * 8 * (0..2_000_000i64).sum::<i64>() + 2_000_000 * (0..8).map(|i| i + i + 10).sum::<i64>()).to_string();
+    let mut programs: Vec<(&str, String, String)> =
+        [("back-one", "let a = table(0); let b = table(10)"), ("back-two", "par let a = table(0), b = table(10)")]
+            .map(|(name, both)| (name, SOURCE.replace("BOTH", both), sum.clone()))
+            .into();
+    // Six arrays in turn give way to ones twice as large, up to 32 MiB each: they take 1.3 times as much memory from the system as
+    // they have in the end. That is new memory, so it does not use up what the program may give back.
+    let mut arrays: String = (0..6).map(|a| format!("  let a{a}_0 = Array.new(131072, k);\n")).collect();
+    for r in 1..=5 {
+        for a in (0..6).rev() {
+            arrays += &format!("  let a{a}_{r} = Array.new({}, k); Array.drop(a{a}_{});\n", 131072 << r, r - 1);
+        }
+    }
+    arrays.extend((0..6).map(|a| format!("  Array.drop(a{a}_5);\n")));
+    let main = &SOURCE[SOURCE.find("proc main").expect("the program begins there")..];
+    let source =
+        format!("import \"std/io.vow\";\n\nproc doubled(k: i64) -> i64 {{\n{arrays}  k\n}}\n\n{}", main.replace("round()", "doubled(7)"));
+    programs.push(("back-doubled", source, "7".into()));
+    for (name, source, sum) in programs {
+        let built = built(name, &source);
+        for mode in MODES {
+            let mut child =
+                Command::new(built.dir.path(mode)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
+            let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
+            assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
+            let ps = Command::new("ps").args(["-o", "rss=", "-p", &child.id().to_string()]).output().expect("ps");
+            let kib: u64 = String::from_utf8_lossy(&ps.stdout).trim().parse().expect("a number");
+            drop(child.stdin.take());
+            assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
+            assert!(child.wait().expect("the end").success());
+            assert!((1..64 << 10).contains(&kib), "{name}, {mode}: {kib} KiB are still there");
+        }
+    }
+}
+
+/// A loop that takes and drops the same large block gets its pages from the system again only now and then.
+#[test]
+fn a_loop_keeps_its_memory() {
+    const SOURCE: &str = r#"
+import "std/io.vow";
+
+proc main() -> i64 {
+  let s = loop (k: i64 = 1, s: i64 = 0) -> i64 {
+    if k <= 20 { let a = Array.new(8388608, k); let x = Array.get(a, 7); Array.drop(a); continue(k + 1, s + x) } else { break(s) }
+  };
+  io.print_i64(s);
+  match io.read_stdin() { ok(s) => Str.drop(s), error(code) => Unit.unit };
+  0
+}
+"#;
+    const BYTES: u64 = 8 << 23;
+    let built = built("back-loop", SOURCE);
+    let program = built.dir.path("fast");
+    let start = std::time::Instant::now();
+    // How often a page came from the system, and the size of one.
+    let (faults, page) = if cfg!(target_os = "macos") {
+        let o = Command::new("/usr/bin/time").arg("-l").arg(program).stdin(Stdio::null()).output().expect("time");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "210\n");
+        let text = String::from_utf8_lossy(&o.stderr).into_owned();
+        let line = text.lines().find(|l| l.ends_with("page reclaims")).expect("a line for them").trim();
+        (line.split(' ').next().expect("a word").parse::<u64>().expect("a number"), 16384)
+    } else {
+        let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
+        let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
+        assert_eq!(lines.next().expect("a line").expect("text"), "210");
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("its numbers");
+        drop(child.stdin.take());
+        assert!(child.wait().expect("the end").success());
+        // The name, in brackets, is the second of the words, and `minflt` the tenth.
+        let after = stat.rsplit(')').next().expect("the rest");
+        (after.split_whitespace().nth(7).expect("a word").parse().expect("a number"), 4096)
+    };
+    let ms = start.elapsed().as_millis() as u64;
+    // The first time, once more, and then once for each four nanoseconds that a byte costs; it was five times more before.
+    let times = faults * page * 10 / BYTES;
+    assert!(times <= 25 + 10 * ms / 260, "the memory came from the system {}.{} times in {ms} ms", times / 10, times % 10);
 }

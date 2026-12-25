@@ -277,7 +277,8 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - When memory runs out (status 134), or a condition is false, the whole process ends. So it does when a library that was built with `--cpu avx2` is called on a processor
   without AVX2 (status 134). An exception or a `longjmp` must not pass through a function of the library, and a signal handler must not call one.
 - What `print` writes is out when the function returns.
-- A library changes no signal handlers. Its memory stays until the process ends, also after `dlclose`.
+- A library changes no signal handlers. Its memory is one for all threads. A value may be freed on another thread than the one
+  that made it, and what large blocks took goes back to the system some time after they are freed. The addresses stay taken until the process ends, also after `dlclose`.
 - `env.args` and `env.var` give what the process has that uses the library.
 - On Linux the process needs the C library of GNU.
 - A process can have any number of libraries made by Vow, and they can call each other through C. Each has a memory of its own.

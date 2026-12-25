@@ -347,6 +347,17 @@ impl Runtime {
         asm.put(addsub_imm(false, true, ZR, 0, 4095)); // cmn x0, #4095
     }
 
+    /// New pages, to read and write, in place of the `x1` bytes at `x0`, on macOS. `x0` is 0, or negative for an error.
+    pub(crate) fn map_again(&mut self, asm: &mut Asm) {
+        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+        asm.mov_imm(3, 0x1052); // MAP_NORESERVE | MAP_ANON | MAP_FIXED | MAP_PRIVATE
+        asm.mov_imm(4, -1);
+        asm.mov_imm(5, 0);
+        self.sys(asm, MMAP);
+        // The address is positive.
+        asm.put(a64::logic(Logic::And, false, 0, 0, 0, Shift::Asr, 63));
+    }
+
     /// `mprotect`
     pub(crate) fn protect(&mut self, asm: &mut Asm) {
         self.sys(asm, MPROTECT);
@@ -1187,6 +1198,7 @@ impl Runtime {
             SysOp::Nonblock => self.svc(asm, 29),
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
+            SysOp::Discard => self.svc(asm, 233),
         }
     }
 
