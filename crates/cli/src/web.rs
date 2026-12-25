@@ -511,6 +511,17 @@ mod tests {
         };
         let page: Vec<(String, String)> =
             files(module.to_vec(), &site).into_iter().map(|(name, bytes)| (name, String::from_utf8_lossy(&bytes).into())).collect();
+        // The script stops before it builds anything if a file is missing from its list.
+        let list = |change: &str| {
+            let code = format!("import sys; sys.path.insert(0, 'site/play'); import build; {change}; build.scripts()");
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::process::Command::new("python3").args(["-B", "-c", &code]).current_dir(root).output()
+        };
+        if let (Ok(whole), Ok(lacks)) = (list("pass"), list("build.WEB.remove('vow-net.js')")) {
+            assert!(whole.status.success(), "{}", String::from_utf8_lossy(&whole.stderr));
+            let says = String::from_utf8_lossy(&lacks.stderr);
+            assert!(!lacks.status.success() && says.contains("vow.js loads vow-net.js"), "{says}");
+        }
         for (what, copied) in [("--loader", copies), ("site/play", play), ("--target web", page)] {
             for (name, text) in copied.iter().filter(|(name, _)| name.ends_with(".js")) {
                 for other in names(text) {

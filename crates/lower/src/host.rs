@@ -236,7 +236,7 @@ impl Lowerer<'_> {
                         f.span,
                         format!("`export {}`: nothing can test `{}` while the program runs", f.name, c.text),
                     )
-                    .note("JavaScript proves nothing, so a condition of an `export` is tested when it is called")
+                    .note("The host proves nothing, so a condition of an `export` is tested when it is called")
                     .note("only a library for C (`vow build --emit`) may have such an `export`: there it is a promise of the caller"));
                 }
                 let entry = self.export_entry(&f, &sig, true)?;

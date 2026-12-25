@@ -754,6 +754,7 @@ fn a_module_comes_with_its_types() {
          export fn half(x: f64, this: f64) -> f64 { x *. this }\n\
          export fn even(n: i64) -> Bool { i64.rem(n, 2) == 0 }\n\
          export fn twice(n: i64, n: i64, n2: i64, n: f64) -> i64 { n2 }\n\
+         export fn unnamed(_: i64, _: i64) -> i64 { 7 }\n\
          export proc nothing() { }\n",
     );
     let out = vow(&["build", s(&dir.path("kinds.vow")), "--target", "wasm", "--loader"]);
@@ -766,7 +767,7 @@ fn a_module_comes_with_its_types() {
          \"tally.add\"(t: /* used up */ VowHandle<\"Tally\">, n: number | bigint, new$: boolean): VowHandle<\"Tally\">;\n  \
          \"tally.count\"(t: VowHandle<\"Tally\">): number;\n  \"tally.end\"(t: /* used up */ VowHandle<\"Tally\">): string;\n  \
          \"tally.new\"(name: string | Uint8Array): VowHandle<\"Tally\">;\n  \
-         \"twice\"(n: number | bigint, n3: number | bigint, n2: number | bigint, n4: number): number;\n}\n"
+         \"twice\"(n: number | bigint, n3: number | bigint, n2: number | bigint, n4: number): number;\n  \"unnamed\"(_: number | bigint, _2: number | bigint): number;\n}\n"
     );
     let good = "import { loadVow, VowAbort, type VowHandle } from \"./vow.js\";\nimport type { Exports } from \"./kinds.d.ts\";\n\
         import { readFile } from \"node:fs/promises\";\n\

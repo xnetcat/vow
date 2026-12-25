@@ -420,6 +420,7 @@ fn lower_with(
     l.sites = sites;
     l.wasi = view.outside == Outside::Wasi;
     l.fns.threaded = threaded;
+    l.fns.silent = matches!(view.outside, Outside::Component(_));
     // Another program with exports than a library is a WebAssembly module, which has no way to do it.
     l.fns.gives_back = if view.exports && !matches!(start, Start::Library) { 0 } else { rt::back::PAGE };
     l.built = Some(built.clone());

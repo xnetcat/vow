@@ -900,6 +900,7 @@ world tally {
 - WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`, also those of an `extern proc` and its host.
 - A host that drops a resource without giving it to a function that takes it leaks its memory, as with `loadVow`. Export a function that ends it.
 - A `Str` that is not UTF-8 ends the component when it is a result.
+- An export tests its conditions (`where`), which stand above it in the `.wit` file, and traps if one is false. One that cannot be tested is `E4048`.
 - The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters
   (a string counts as two) and an `extern proc` with a string.
 - `main` is not in a component. For a whole program, `--target wasi` makes a module, and `wasm-tools component new prog.wasm --adapt
@@ -931,6 +932,8 @@ process.exitCode = await app.main();
 - A signal is for all programs that one process has loaded, and each hears it. It ends the process when none of them listens for it any more.
 - A signal that was ignored when Node started has its usual effect after the program has stopped listening for it.
 - What was sent before the program ends still goes out, for at most two seconds if the other side does not take it.
+- In Deno 2.9 a connection breaks (error 32) if one side has finished writing without having sent anything and the other sends more than the
+  buffers hold. In Node, in Bun and natively the write waits, and a deadline ends it with error 11.
 
 ## What JavaScript may pass to a program
 

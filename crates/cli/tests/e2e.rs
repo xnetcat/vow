@@ -172,7 +172,7 @@ fn every_lowering_code_has_a_rejected_program() {
             // everywhere else the program builds.
             let only = match code.as_str() {
                 "E3060" => Some("web"),
-                "E4048" => Some("wasm"),
+                "E4048" if !["wasi", "component"].contains(&target) => Some("wasm"),
                 _ => None,
             };
             let target = if let Some(only) = only.filter(|only| *only != target) {

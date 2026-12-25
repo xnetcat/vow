@@ -32,6 +32,8 @@ pub enum Wit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WitFunc {
+    /// What has to be true of the arguments: the component traps if it is not.
+    pub conditions: Vec<String>,
     pub name: String,
     pub params: Vec<(String, Wit)>,
     pub ret: Option<Wit>,
@@ -109,6 +111,7 @@ impl Lowerer<'_> {
         let place = world.path().map_or(String::new(), |p| p + "#");
         for (sig, func) in &made {
             let f = WitFunc {
+                conditions: sig.conditions.iter().map(|c| c.text.clone()).collect(),
                 name: kebab(&sig.name),
                 params: sig.params.iter().zip(&sig.names).map(|((t, borrowed), n)| (kebab(n), wit(t, *borrowed))).collect(),
                 ret: (sig.ret != HostType::Unit).then(|| wit(&sig.ret, false)),
@@ -291,7 +294,12 @@ impl Lowerer<'_> {
                 Ty::Bool => Wit::Bool,
                 _ => Wit::S64,
             };
-            let mut f = WitFunc { name: kebab(own_name), params: Vec::new(), ret: (import.ret != Ty::Unit).then(|| host(import.ret)) };
+            let mut f = WitFunc {
+                conditions: Vec::new(),
+                name: kebab(own_name),
+                params: Vec::new(),
+                ret: (import.ret != Ty::Unit).then(|| host(import.ret)),
+            };
             for (p, param) in params.iter().zip(&e.params) {
                 match p {
                     HostParam::Scalar(t) => f.params.push((kebab(&param.name), host(*t))),

@@ -89,9 +89,15 @@ fn wit(world: &World) -> String {
         Wit::Own(r) => id(&world.resources[r]),
         Wit::Borrow(r) => format!("borrow<{}>", id(&world.resources[r])),
     };
-    let func = |f: &WitFunc| {
+    let func = |before: &str, word: &str, f: &WitFunc| {
+        let conditions: String = f.conditions.iter().map(|c| format!("{before}/// Traps unless `{}`.\n", c.replace('\n', " "))).collect();
         let params: Vec<String> = f.params.iter().map(|(n, t)| format!("{}: {}", id(n), ty(*t))).collect();
-        format!("{}: func({}){};\n", id(&f.name), params.join(", "), f.ret.map_or(String::new(), |t| format!(" -> {}", ty(t))))
+        format!(
+            "{conditions}{before}{word}{}: func({}){};\n",
+            id(&f.name),
+            params.join(", "),
+            f.ret.map_or(String::new(), |t| format!(" -> {}", ty(t)))
+        )
     };
     let mut text = format!(
         "// What a component of Vow has and needs.\n// Written by `vow build --target component`, anew each time.\npackage vow:{};\n\n",
@@ -103,7 +109,7 @@ fn wit(world: &World) -> String {
             text += &format!("  resource {};\n", id(r));
         }
         for f in &world.functions {
-            text += &format!("  {}", func(f));
+            text += &func("  ", "", f);
         }
         text += "}\n\n";
     }
@@ -111,7 +117,7 @@ fn wit(world: &World) -> String {
     for (module, functions) in &world.imports {
         text += &format!("  import {}: interface {{\n", id(module));
         for f in functions {
-            text += &format!("    {}", func(f));
+            text += &func("    ", "", f);
         }
         text += "  }\n";
     }
@@ -122,7 +128,7 @@ fn wit(world: &World) -> String {
         Some(name) => text += &format!("  export {};\n", id(name)),
         None => {
             for f in &world.functions {
-                text += &format!("  export {}", func(f));
+                text += &func("  ", "export ", f);
             }
         }
     }
@@ -348,7 +354,7 @@ fn outside(module: &[u8]) -> (Vec<(String, String)>, bool) {
 fn encode(module: &[u8], world: &World) -> Vec<u8> {
     let mut w = Writer::default();
     // What the component has from outside: an instance for each interface.
-    let random = || WitFunc { name: RANDOM.1.into(), params: vec![], ret: None };
+    let random = || WitFunc { conditions: vec![], name: RANDOM.1.into(), params: vec![], ret: None };
     let mut hosts: Vec<(&str, Vec<WitFunc>)> = world.imports.iter().map(|(m, f)| (&m[..], f.clone())).collect();
     if world.random {
         hosts.push((RANDOM.0, vec![random()]));

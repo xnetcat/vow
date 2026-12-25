@@ -338,3 +338,17 @@ fn components_in_wasmtime() {
     let ran = run(Command::new(&wasmtime).args(["run", "--invoke", "f(1, \"\")", "maps.wasm"]).current_dir(&dir.0), b"");
     assert!(ran.status == Some(0) && ran.text().trim().parse::<i64>().is_ok(), "{}", String::from_utf8_lossy(&ran.stderr));
 }
+
+/// The other side proves nothing, so an export tests its conditions. A component has no standard error to say which was false.
+#[test]
+fn an_export_tests_its_conditions() {
+    let text = "export fn half(n: i64) -> i64 where 2 <= n, n <= 100 { i64.div(n, 2) }\n\
+                export fn first(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] }\n";
+    let c = made("conditions", text);
+    let line = "  /// Traps unless `2 <= n`.\n  /// Traps unless `n <= 100`.\n  export half: func(n: s64) -> s64;\n";
+    assert!(c.wit.contains(line), "{}", c.wit);
+    let script = "const { f } = await host();
+const traps = async (n) => { const { f } = await host(); try { f.half(n); return false; } catch (e) { return e instanceof WebAssembly.RuntimeError; } };
+say(f.half(6n), await traps(1n), await traps(101n));\n";
+    assert_eq!(in_node("conditions", text, script), "3 true true\n");
+}
