@@ -222,6 +222,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     if (abort !== undefined) return [new VowAbort(Number(abort))];
     if (none) return [noThread("there is no room for another thread")];
     const error = new (name === "RuntimeError" ? WebAssembly.RuntimeError : name === "RangeError" ? RangeError : Error)(message);
+    if (name === "InternalError") error.name = name;
     if (stack) error.stack = stack;
     return [named(error)];
   }

@@ -88,7 +88,7 @@
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
  * name is unknown. The program's
  * `abort(code)` throws a VowAbort (an Error with `.code`, a number), and so does running out of memory (134) and a recursion
- * that is too deep for the engine's stack (139, with the engine's error as `.cause`). After an abort or any exception
+ * that is too deep for the engine's stack (139, with the engine's error as `.cause`). What an import throws comes out as it is. After an abort or any exception
  * thrown from inside an import, the instance has stopped midway, with memory in any state: every later call
  * of an export throws, and there is nothing to do but to load the program again.
  *
@@ -118,9 +118,24 @@ export class VowAbort extends Error {
   }
 }
 
-// The engine's own error for a stack that is full, as the program's. V8 and JavaScriptCore say the first, Firefox the second.
-const named = (error) =>
-  !(error instanceof VowAbort) && /call stack|too much recursion/i.test(error?.message) ? new VowAbort(STACK_OVERFLOW, { cause: error }) : error;
+// The engine's own error for a stack that is full: of V8, of JavaScriptCore, and of Firefox, which has a class for it.
+const FULL = new Set(["Maximum call stack size exceeded", "Maximum call stack size exceeded.", "too much recursion"]);
+const isFull = (error) => (error instanceof RangeError || error?.name === "InternalError") && FULL.has(error.message);
+// Those that the functions in `imports` threw, which are theirs.
+const theirs = new WeakSet();
+/** `error`, or, if the recursion of the program was too deep, what a program says then. */
+const named = (error) => (isFull(error) && !theirs.has(error) ? new VowAbort(STACK_OVERFLOW, { cause: error }) : error);
+const depth = (n) => (n === 0 ? 0 : 1 + depth(n - 1));
+/** Calls a function of `imports`. If its stack was full although there is room here, it was too deep itself, and not the program. */
+function host(f, args) {
+  try { return f(...args); } catch (error) {
+    if (isFull(error)) {
+      try { depth(500); } catch { throw error; }
+      theirs.add(error);
+    }
+    throw error;
+  }
+}
 
 // The insides of a handle, for this file only: { address, type, app, borrowed }.
 let inside;
@@ -749,7 +764,7 @@ export async function loadVow(source, options = {}) {
         }
         else args.push(fromWasm[t](raw[i++]));
       }
-      return toWasm[result](sig.fn(...args));
+      return toWasm[result](host(sig.fn, args));
     };
     (env[from] ??= Object.create(null))[name] = f;
     functions.push({ module: from, name, f });

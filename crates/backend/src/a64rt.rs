@@ -329,6 +329,12 @@ impl Runtime {
         asm.bind(after);
     }
 
+    /// Writes the `x2` bytes at `x1` to standard error.
+    pub(crate) fn write_error(&mut self, asm: &mut Asm) {
+        asm.mov_imm(0, 2);
+        self.sys(asm, WRITE);
+    }
+
     /// Writes out what is held back, where the program ends. With threads no other one can add to it or end
     /// the program from here on, the latter `always` or only if there is output.
     pub(crate) fn flush_last(&self, asm: &mut Asm, always: bool) {
@@ -1282,7 +1288,7 @@ impl Runtime {
     pub(crate) fn finish(self, mut asm: Asm, most: u64, library: Option<&Library>, need: &StackUse) -> Result<Vec<u8>, BackendError> {
         if self.has_threads() {
             asm.bind(self.thread_stack);
-            asm.bytes(&need.for_threads().to_le_bytes());
+            asm.bytes(&need.for_the_code());
         }
         let state = self.foreign_state() + self.foreign.state();
         if 8 * self.imports.functions.len() as u64 + elfdyn::dynamic_size(&self.imports) > POINTERS || self.imports.libraries.len() > 200 {

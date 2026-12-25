@@ -2702,7 +2702,7 @@ pub(crate) fn routines(system: bool) -> u64 {
 pub(crate) fn emit_thread_stack(asm: &mut Asm, need: &StackUse, threads: Option<&Threads>) {
     if let Some(t) = threads {
         asm.bind(t.stack);
-        asm.bytes(&need.for_threads().to_le_bytes());
+        asm.bytes(&need.for_the_code());
     }
 }
 

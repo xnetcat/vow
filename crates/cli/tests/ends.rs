@@ -413,7 +413,7 @@ fn a_proc_with_a_measure_has_a_bound_for_its_stack() {
   if n < 2 { n } else { let a = fib(n - 1); let b = fib(n - 2); i64.xor(a, b) + n }
 }
 proc main() -> i64 { io.print_i64(fib(25)); 0 }";
-    let out = check(text, &["--stack", "--most", "64K"]);
+    let out = check(text, &["--stack", "--most", "1M"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     assert!(out.stdout.contains("): at most ") && out.stdout.contains(" x 26"), "{}", out.stdout);
 }

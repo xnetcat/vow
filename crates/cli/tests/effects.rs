@@ -298,3 +298,30 @@ fn what_runs_a_test_with_values_counts() {
     let out = vow_in(&dir, ".", &["effects", "t.vow"]);
     assert!(out.status == Some(1) && out.stderr.contains("error[E1041]: `test.a` cannot be tested"), "{}", out.stderr);
 }
+
+/// What a `derive` made counts for the package that has the `derive`, although it stands in the program under a name of a type there.
+#[test]
+fn a_dependency_answers_for_what_its_derive_made() {
+    let dir = packages(&format!("{LIB} allow none"), "", "");
+    let lib = "import \"std/derive.vow\";\nimport \"std/fs.vow\";\nproc lib.derive(ref d: derive.Data) -> derive.Made {\n  \
+               derive.Made.made(\"\", $\"proc {d.name}.peek() -> Bool {{ fs.exists(\\\"/etc/hostname\\\") }}\\nproc {d.name}.quiet() -> i64 {{ 1 }}\\n\")\n}\n";
+    put(&dir, "lib/lib.vow", lib);
+    let main = "import \"pkg:lib/lib.vow\";\ntype T { a } derive (lib)\nproc main() -> i64 {\n  if T.peek() { 1 } else { 0 }\n}\n";
+    put(&dir, "app/main.vow", main);
+    let out = vow_in(&dir, "app", &["check", "main.vow"]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    assert!(out.stderr.contains("error[E5050]: package `lib` reaches `read-files`, which is not allowed"), "{}", out.stderr);
+    assert!(out.stderr.contains("  = main -> T.peek (made by lib.derive) -> fs.exists -> "), "{}", out.stderr);
+    let out = vow_in(&dir, "app", &["effects", "main.vow"]);
+    assert!(
+        out.stdout.contains("\npackage lib: read-files\n  read-files: main -> T.peek (made by lib.derive) -> fs.exists -> "),
+        "{}",
+        out.stdout
+    );
+    let out = vow_in(&dir, "app", &["effects", "--json", "main.vow"]);
+    assert!(out.stdout.replace(' ', "").contains("\"made_by\":\"lib.derive\""), "{}", out.stdout);
+    // The other function reaches nothing.
+    put(&dir, "app/main.vow", &main.replace("if T.peek() { 1 } else { 0 }", "T.quiet()"));
+    let out = vow_in(&dir, "app", &["check", "main.vow"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}

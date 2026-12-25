@@ -611,7 +611,8 @@ proc main() {{ t.call_text(hear); io.print_i64(down(3)); }}"
     let p = Project::with_library(&format!(
         "extern \"C\" proc t.labs(n: c.long) -> c.long = \"c\" \"labs\";\n{fib}\nproc main() {{ io.print_i64(fib(25)); }}"
     ));
-    let out = p.vow(&["check", "--stack", "--most", "64K"]);
+    // On macOS 64 KB are for the functions of the system alone.
+    let out = p.vow(&["check", "--stack", "--most", "1M"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
