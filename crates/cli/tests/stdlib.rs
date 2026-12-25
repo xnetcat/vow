@@ -77,7 +77,8 @@ fn vec() {
 fn agrees_with_node(name: &str) {
     let peer = root().join("crates/cli/tests/std/peer");
     let dir = TempDir::new(&format!("peer-{name}"));
-    let program = dir.path("peer");
+    // Without the ending Node does not find it on Windows.
+    let program = dir.path(&format!("peer{}", std::env::consts::EXE_SUFFIX));
     let built = vow(&["build", s(&peer.join(format!("{name}.vow"))), "--target", native(), "-o", s(&program)]);
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("node").arg(peer.join(format!("{name}.mjs"))).arg(&program), Duration::from_secs(300));
@@ -157,7 +158,9 @@ fn the_example_that_makes_pages() {
     std::fs::write(&a, "# One & \\<two>\n\n## Next\n\n[to b](b.md#there) [out](https://c.d/e.md) <b>\n").expect("write");
     std::fs::write(&b, "no heading").expect("write");
     let missing = dir.path("c.md");
-    let run = run_cmd(Command::new(&exe).args([&out, &a, &b, &missing]), Duration::from_secs(60));
+    // `std/path.vow` takes names apart at `/`.
+    let args = [&out, &a, &b, &missing].map(|p| s(p).replace(std::path::MAIN_SEPARATOR, "/"));
+    let run = run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
     assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
     assert!(run.stderr.ends_with("c.md: no such file or directory\n"), "{}", run.stderr);
     let page = |name: &str| std::fs::read_to_string(out.join(name)).expect("read");
@@ -198,10 +201,10 @@ fn the_example_that_makes_patches() {
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     std::fs::write(&old, "1\n2\n3\n4\n5\n6\n").expect("write");
     std::fs::write(&new, "1\n2\n3\n4\nx\n6").expect("write");
-    let udiff = |args: &[&std::ffi::OsStr]| run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
-    let run = udiff(&[old.as_os_str(), new.as_os_str()]);
+    let udiff = |args: &[&std::ffi::OsStr]| run_cmd(Command::new(&exe).current_dir(&dir.0).args(args), Duration::from_secs(60));
+    let run = udiff(&["old".as_ref(), "new".as_ref()]);
     let hunk = "@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n-6\n+x\n+6\n\\ No newline at end of file\n";
-    assert_eq!((run.status, run.stdout.as_str()), (Some(1), format!("--- {}\n+++ {}\n{hunk}", old.display(), new.display()).as_str()));
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), format!("--- old\n+++ new\n{hunk}").as_str()));
     std::fs::write(&patch, &run.stdout).expect("write");
     let run = udiff(&["--apply".as_ref(), old.as_os_str(), patch.as_os_str()]);
     assert_eq!((run.status, run.stdout.as_str()), (Some(0), "1\n2\n3\n4\nx\n6"));

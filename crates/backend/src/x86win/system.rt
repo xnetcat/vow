@@ -34,6 +34,7 @@ dll kernel32 {
   u32 GetFullPathNameW(path, room, to, part);
   u32 GetFileAttributesW(path);
   u32 SetFileAttributesW(path, attributes);
+  u32 CompareStringOrdinal(a, count, b, other, capitals);
   u32 GetFileInformationByHandle(handle, to);
   u32 GetFileInformationByHandleEx(handle, class, to, room);
   u32 SetFileInformationByHandle(handle, class, from, count);
@@ -676,9 +677,13 @@ fn sys_nonblock(number, request, on) {
 // Paths
 
 const UNITS = 8192;               // what a path may have in UTF-16, and twice that in bytes
+const NO_FILE = 0xFFFFFFFF;
+const IS_READ_ONLY = 1;
+const IS_DIRECTORY = 0x10;
+const IS_LINK = 0x400;
 
 // The path `text` as Windows wants it, in the 2 * UNITS bytes at `to`: 0, or an error. One that ends with a slash has it
-// no more, and `slash` becomes 1.
+// no more, and `slash` becomes 1, also if the error is that the name before it is too long.
 fn path(text, to, slash) {
   let n = length(text);
   u64[slash] = 0;
@@ -694,8 +699,13 @@ fn path(text, to, slash) {
   // `//a` is `/a`. A machine in the network has backslashes in front.
   let from = units;
   while slash(u16[from]) && slash(u16[from + 2]) && (u16[from] == '/' || u16[from + 2] == '/') { from = from + 2; }
-  let e = names(from);
+  let e = names(from, slash);
   if e { return e; }
+  return full_path(from, to, slash);
+}
+
+// The same for a name that `names` has looked at, in UTF-16.
+fn full_path(from, to, slash) {
   let whole = GetFullPathNameW(from, UNITS - 16, to, 0);
   if whole == 0 { return failure(); }
   if whole >= UNITS - 16 { return -ENAMETOOLONG; }
@@ -719,8 +729,10 @@ fn path(text, to, slash) {
 
 // Whether every part of a path is a name that Windows takes for that file and nothing else: 0, or an error. `a.` and `a ` would be
 // `a`, `a:b` something that is hidden in `a`, and `nul.txt` a device. So a program that looks at the end of a
-// name, or puts one behind a directory, gets what it has looked at.
-fn names(at) {
+// name, or puts one behind a directory, gets what it has looked at. Windows takes `a/..` for nothing, whatever `a` is. Here
+// `a` has to be a directory, as on Linux.
+fn names(at, slash) {
+  let whole = at;
   let marked = 0;
   if u16[at] == '\' && u16[at + 2] == '\' {
     at = at + 4;
@@ -737,21 +749,78 @@ fn names(at) {
   } else if marked && !(capital(u16[at]) == 'U' && capital(u16[at + 2]) == 'N' && capital(u16[at + 4]) == 'C' && slash(u16[at + 6])) {
     return -EINVAL;
   }
+  let named = 0;                  // whether the part before has a name of its own, so that it may be no directory
   while u16[at] {
     let size = 0;
     while u16[at + 2 * size] && !slash(u16[at + 2 * size]) {
       if u16[at + 2 * size] == ':' { return -EINVAL; }
       size = size + 1;
     }
-    if size > 255 { return -ENAMETOOLONG; }
     if size {
       let last = u16[at + 2 * size - 2];
       let up = u16[at] == '.' && (size == 1 || size == 2 && last == '.');
+      if named && (up || size > 255) {
+        let e = is_directory(whole, at);
+        if e { return e; }
+      }
+      if size > 255 {
+        let k = size;
+        while slash(u16[at + 2 * k]) { k = k + 1; }
+        if k > size && u16[at + 2 * k] == 0 { u64[slash] = 1; }
+        return -ENAMETOOLONG;
+      }
       if !up && (last == '.' || last == ' ' || device(at, size)) { return -EINVAL; }
+      named = !up;
     }
     at = at + 2 * size;
     if u16[at] { at = at + 2; }
   }
+  return 0;
+}
+
+// Whether the path from `start` to `end` is a directory: 0, or an error.
+fn is_directory(start, end) {
+  let to[2 * UNITS];
+  let slash[8];
+  let kept = u16[end];
+  u16[end] = 0;
+  let e = full_path(start, to, slash);
+  u16[end] = kept;
+  if e { return e; }
+  let attributes = GetFileAttributesW(to);
+  if attributes == NO_FILE { return path_failure(to); }
+  if attributes & IS_DIRECTORY { return 0; }
+  return -ENOTDIR;
+}
+
+// Whether the directory that `text` is in is there: 0, or an error.
+fn parent(text) {
+  let n = length(text);
+  if n == 0 { return -ENOENT; }
+  if n > 4095 { return -ENAMETOOLONG; }
+  while n && slash(u8[text + n - 1]) { n = n - 1; }
+  while n && !slash(u8[text + n - 1]) { n = n - 1; }
+  if n == 0 { return 0; }
+  let before[4100];
+  copy(before, text, n);
+  u16[before + n] = '.';
+  let to[2 * UNITS];
+  let slash[8];
+  return path(before, to, slash);
+}
+
+const DOT = 1;
+const DOTS = 2;
+const ROOT = 3;
+
+// What the last part of `text` is if it is no name.
+fn last_part(text) {
+  let n = length(text);
+  while n && slash(u8[text + n - 1]) { n = n - 1; }
+  if n == 0 || u8[text + n - 1] == ':' { return ROOT; }
+  if u8[text + n - 1] != '.' { return 0; }
+  if n == 1 || slash(u8[text + n - 2]) { return DOT; }
+  if u8[text + n - 2] == '.' && (n == 2 || slash(u8[text + n - 3])) { return DOTS; }
   return 0;
 }
 
@@ -797,11 +866,6 @@ fn move_up(at, by, count) {
   }
 }
 
-const NO_FILE = 0xFFFFFFFF;
-const IS_READ_ONLY = 1;
-const IS_DIRECTORY = 0x10;
-const IS_LINK = 0x400;
-
 // The error of a function that got the path `to`: Windows does not say whether a part of it is missing or no directory.
 fn path_failure(to) {
   let code = GetLastError();
@@ -840,14 +904,18 @@ fn sys_open(text, flags, mode) {
   let to[2 * UNITS];
   let slash[8];
   let e = path(text, to, slash);
-  if e { return e; }
+  let creates = flags & 0x40;
+  if e {
+    if creates && e == -ENAMETOOLONG && u64[slash] { return -EISDIR; }
+    return e;
+  }
   let writes = flags & 3;
   let access = READ;
   if writes == WRITE_ONLY { access = WRITE; }
   if writes == BOTH { access = READ | WRITE; }
-  let creates = flags & 0x40;
   let disposition = EXISTING;
   if creates {
+    if last_part(text) && flags & 0x80 { return -EEXIST; }
     if u64[slash] { return -EISDIR; }
     disposition = 4;
     if flags & 0x80 { disposition = 1; }
@@ -870,7 +938,7 @@ fn sys_open(text, flags, mode) {
     if attributes & IS_LINK && flags & 0x20000 && is_link(handle) { e = -ELOOP; }
     if attributes & IS_DIRECTORY {
       kind = DIRECTORY;
-      if writes || creates { e = -EISDIR; }
+      if writes || creates || flags & 0x200 { e = -EISDIR; }
     } else if flags & 0x10000 || u64[slash] {
       e = -ENOTDIR;
     } else if flags & 0x200 && writes && e == 0 {
@@ -1177,6 +1245,7 @@ fn sys_mkdir(text, mode) {
   let slash[8];
   let e = path(text, to, slash);
   if e { return e; }
+  if last_part(text) { return -EEXIST; }
   if !CreateDirectoryW(to, 0) { return path_failure(to); }
   return 0;
 }
@@ -1191,6 +1260,13 @@ fn remove(text, directory) {
   let slash[8];
   let e = path(text, to, slash);
   if e { return e; }
+  let last = last_part(text);
+  if last {
+    if !directory { return -EISDIR; }
+    if last == DOT { return -EINVAL; }
+    if last == DOTS { return -ENOTEMPTY; }
+    return -EBUSY;
+  }
   let handle = CreateFileW(to, DELETE | ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
   if handle == -1 { return path_failure(to); }
   let info[56];
@@ -1227,13 +1303,17 @@ fn sys_rename(old, new) {
   let to = info + 20;
   let slash[8];
   let new_slash[8];
-  let e = path(old, from, slash);
+  // In the order in which Linux finds what is wrong.
+  let e = parent(old);
+  if e == 0 { e = parent(new); }
   if e { return e; }
-  e = path(new, to, new_slash);
+  if last_part(old) || last_part(new) { return -EBUSY; }
+  e = path(old, from, slash);
   if e { return e; }
   let handle = CreateFileW(from, DELETE | ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
   if handle == -1 { return path_failure(from); }
-  e = rename_handle(handle, from, info, u64[slash] | u64[new_slash]);
+  e = path(new, to, new_slash);
+  if e == 0 { e = rename_handle(handle, from, info, u64[slash] | u64[new_slash]); }
   CloseHandle(handle);
   return e;
 }
@@ -1245,6 +1325,10 @@ fn rename_handle(handle, from, info, slash) {
   if !GetFileInformationByHandle(handle, mine) { return failure(); }
   let directory = u32[mine] & IS_DIRECTORY && !(u32[mine] & IS_LINK && is_link(handle));
   if slash && !directory { return -ENOTDIR; }
+  // Into itself, or over a directory that it is in?
+  if directory && inside(from, to) { return -EINVAL; }
+  if inside(to, from) { return -ENOTEMPTY; }
+  let removed = 0;
   let there = CreateFileW(to, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
   if there != -1 {
     let known = GetFileInformationByHandle(there, other);
@@ -1256,11 +1340,12 @@ fn rename_handle(handle, from, info, slash) {
       if directory && !target { return -ENOTDIR; }
       if !directory && target { return -EISDIR; }
       // Windows does not replace a directory, not even one without files.
-      if target && !RemoveDirectoryW(to) { return failure(); }
+      if target {
+        if !RemoveDirectoryW(to) { return failure(); }
+        removed = 1;
+      }
     }
   }
-  // Into itself?
-  if directory && inside(from, to) { return -EINVAL; }
   u64[info] = 1 | 2 | 0x40;
   u64[info + 8] = 0;
   let size = 2 * wide_length(to);
@@ -1272,18 +1357,14 @@ fn rename_handle(handle, from, info, slash) {
     if MoveFileExW(from, to, 1) { return 0; }
     code = GetLastError();
   }
+  if removed { CreateDirectoryW(to, 0); }
   return -errno(code);
 }
 
-// Whether the path `b` is in the directory `a`. Windows takes capitals and small letters for the same, but if the names differ
-// in that, it says so itself.
+// Whether the path `b` is in the directory `a`, for which capitals and small letters are the same.
 fn inside(a, b) {
-  let k = 0;
-  while u16[a + 2 * k] {
-    if u16[a + 2 * k] != u16[b + 2 * k] { return 0; }
-    k = k + 1;
-  }
-  return u16[b + 2 * k] == '\';
+  let n = wide_length(a);
+  return wide_length(b) > n && u16[b + 2 * n] == '\' && CompareStringOrdinal(a, n, b, n, 1) == 2;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1497,6 +1578,7 @@ state random[8];
 // `ProcessPrng` is what fills keys on Windows, and never fails. It is looked up, so that a program that wants no random
 // numbers does not load the library.
 fn sys_getrandom(to, count, flags) {
+  if below(7, flags) { return -EINVAL; }
   let f = u64[random];
   if f == 0 {
     f = found(L"bcryptprimitives.dll", "ProcessPrng");
@@ -2206,6 +2288,7 @@ fn poll_sockets(asked, d, wait) {
     let read[24];
     let write[24];
     let errors[24];
+    let one[8];
     u64[read] = 0;
     u64[write] = 0;
     u64[errors] = 0;
@@ -2239,7 +2322,11 @@ fn poll_sockets(asked, d, wait) {
           let s = u64[x + HANDLE];
           if n < 0 { so = ERROR; }
           if n > 0 {
-            if has(read, s) { so = IN; }
+            if has(read, s) {
+              so = IN;
+              // Linux says of a pipe without a writer that it is over. One reads the same from a socket.
+              if u32[x + KIND] == PAIR && recv(s, one, 1, 2) == 0 { so = OVER; }
+            }
             if has(write, s) { so = so | OUT; }
             // Data out of band is there, too, which nobody asked for.
             if has(errors, s) && u32[x + FLAGS] & CONNECTING { so = so | ERROR | OVER | u16[asked + 8 * k + 4] & OUT; }

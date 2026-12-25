@@ -10,6 +10,8 @@ A program does the same as on the other targets. What of Windows shows through:
 |---|---|
 | Names of files | are UTF-8; one that is not gives the error 84. A `/` and a `\` both separate. Capitals do not matter, as the disk has it. |
 | `nul`, `com1.txt`, `a.`, `a `, `a:b` | give the error 22. Windows takes them for devices, for `a`, and for data that is hidden in `a`; a program that puts a name from elsewhere behind a directory would not get the file that it asked for. |
+| `a/..` | gives an error if `a` is no directory, as on Linux. If `a` is a link, it is the directory that the link is in, and on Linux the one above its target. |
+| `std/path.vow` | takes names apart only at `/`. A `\` in an argument is a character like any other for it. |
 | `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
 | `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
 | Permissions | only "read-only" of the owner's write permission |

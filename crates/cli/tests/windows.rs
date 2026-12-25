@@ -360,7 +360,7 @@ mod here {
     /// What ends a program ends it with the number that Windows has for it, and says so.
     #[test]
     fn a_stack_that_is_full() {
-        let p = source("deep.vow", "proc deep(n: i64) -> i64 { let x = deep(n + 1); x + n }\nproc main() -> i64 { deep(0) }\n");
+        let p = source("deep.vow", "proc deep(n: i64) -> i64 { let x = deep(n + 1); i64.xor(x + n, 5) }\nproc main() -> i64 { deep(0) }\n");
         let dir = Dir::new("deep");
         for target in [Target::Native, Target::Plain] {
             let ran = p.run::<&str>(target, &[], b"", &dir.0);

@@ -794,7 +794,8 @@ fn an_output_that_does_not_block_is_waited_for() {
 
 #[test]
 fn output_is_written_in_large_pieces() {
-    if Command::new("strace").arg("-V").output().is_err() {
+    // Git for Windows has a program of this name that does something else.
+    if !cfg!(target_os = "linux") || Command::new("strace").arg("-V").output().is_err() {
         eprintln!("no strace: not counted");
         return;
     }

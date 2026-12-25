@@ -14,53 +14,23 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  programs:
+  # Round 3: as the job of ci.yml.
+  platform:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          cache: windows-try
-      - run: cargo build --release -p vow-cli
-      - name: What Windows says about the file
-        shell: python
-        run: |
-          import os, struct, subprocess
-          subprocess.run(["target/release/vow.exe", "build", "examples/fib.vow", "-o", "fib.exe"], check=True)
-          whole = open("fib.exe", "rb").read()
-          def at(rva):
-              for k in range(4):
-                  size, va, raw, off = struct.unpack_from("<4I", whole, 64 + 24 + 240 + 40 * k + 8)
-                  if va <= rva < va + max(size, raw): return off + rva - va
-          config = at(struct.unpack_from("<I", whole, 64 + 24 + 112 + 80)[0])
-          def variant(name, at, value):
-              out = bytearray(whole)
-              out[at:at + len(value)] = value
-              open(name, "wb").write(out)
-              return name
-          for name in ["fib.exe", variant("nocookie.exe", config + 88, bytes(8)), variant("noconfig.exe", 64 + 24 + 112 + 80, bytes(8)),
-                       variant("noguard.exe", config + 144, bytes(4)), variant("noflags.exe", config + 78, bytes(2)),
-                       variant("old.exe", 64 + 24 + 48, bytes([6, 0, 0, 0]))]:
-              got = subprocess.run([os.path.abspath(name)], capture_output=True)
-              print(name, hex(got.returncode & 0xFFFFFFFF), got.stdout[:60], got.stderr[:200], flush=True)
-          cdb = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
-          print(cdb, os.path.exists(cdb), flush=True)
-          if os.path.exists(cdb):
-              got = subprocess.run([cdb, "-snul", "-c", "g;k;r;q", os.path.abspath("fib.exe")], capture_output=True, text=True, timeout=120)
-              print(got.stdout[-6000:])
-      - run: cargo check --workspace --all-targets
-        if: success() || failure()
-      - run: python ci/examples.py
-        if: success() || failure()
-      - run: cargo test -p vow-cli --no-fail-fast --test windows --test net --test threads --test test_runner --test properties --test stdlib
-        if: success() || failure()
-      - run: cargo test -p vow-backend --no-fail-fast --test sys --test programs --test shapes --test memory --test par --test data
-        if: success() || failure()
-      - run: python ci/try_installer.py
-        if: success() || failure()
-      - run: rustup target add x86_64-pc-windows-msvc && bash ci/package.sh x86_64-pc-windows-msvc dist
-        shell: bash
-        if: success() || failure()
+          cache: windows-x86_64-${{ matrix.shard }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/2 --require node,git

@@ -191,7 +191,7 @@ fn traced(elf: &[u8], inject: Option<&str>) -> (Vec<String>, Vec<u8>, String, Op
 
 #[test]
 fn one_getrandom_before_anything_else_and_none_without_the_secret() {
-    if Command::new("strace").arg("-V").output().is_err() {
+    if !cfg!(target_os = "linux") || Command::new("strace").arg("-V").output().is_err() {
         eprintln!("no strace: not counted");
         return;
     }
@@ -213,7 +213,7 @@ fn one_getrandom_before_anything_else_and_none_without_the_secret() {
 
 #[test]
 fn a_failing_getrandom_ends_the_program_and_an_interrupted_one_is_repeated() {
-    if Command::new("strace").arg("-V").output().is_err() {
+    if !cfg!(target_os = "linux") || Command::new("strace").arg("-V").output().is_err() {
         eprintln!("no strace: not counted");
         return;
     }
