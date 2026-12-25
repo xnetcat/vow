@@ -1,0 +1,24 @@
+import "std/option.vow";
+import "num.vow";
+
+type Box : Own { box(name: Str, size: i64) } derive (free)
+
+type Found : Own { ok(b: Box), none } derive (free)
+
+proc make(name: Str, size: i64) -> Found {
+  if size < num.limit {
+    Found.ok(Box.box(name, size))
+  } else {
+    Str.drop(name);
+    Found.none
+  }
+}
+
+proc both(a: i64, b: i64) -> Found {
+  let x = make("a", a)?;
+  let y = make("b", b)?;
+  let box(n, s) = x;
+  let box(m, t) = y;
+  Str.drop(m);
+  Found.ok(Box.box(n, s + t))
+}

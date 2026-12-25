@@ -9,23 +9,20 @@
 //! the checksum and is a miss.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use vow_kernel::sha256;
 
 use crate::pack::{self, Packs};
+use crate::shelf;
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
-pub(crate) const FORMAT_DIR: &str = "v10";
+pub(crate) const FORMAT_DIR: &str = "v11";
 pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH2";
-/// Larger files are not read (and are a miss).
-const MAX_FILE: u64 = 256 << 20;
-
 const KEY: usize = 32;
 const SUM: usize = 32;
 
@@ -84,14 +81,12 @@ pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<(&'a [u
     payload[KEY..].split_first_chunk()
 }
 
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 impl Cache {
     /// Opens (creating if needed) the cache in `dir`. Entries go in a subdirectory named
-    /// after the entry format, so incompatible formats never meet.
+    /// after the entry format, so incompatible formats never meet. An error when others can write to it.
     pub fn open(dir: &Path) -> io::Result<Cache> {
         let root = dir.join(FORMAT_DIR);
-        fs::create_dir_all(&root)?;
+        shelf::private(&root)?;
         Ok(Cache { root, packs: None })
     }
 
@@ -150,13 +145,7 @@ impl Cache {
 
     /// The raw bytes of the entry file for `key`, if it can be read.
     fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        let f = File::open(self.entry_path(key)).ok()?;
-        let mut bytes = Vec::new();
-        f.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > MAX_FILE {
-            return None;
-        }
-        Some(bytes)
+        shelf::read(&self.entry_path(key))
     }
 
     /// Atomically replaces the entry file for `key` with `bytes`. On error nothing is left
@@ -165,17 +154,6 @@ impl Cache {
         if self.packs.is_some() {
             return Ok(());
         }
-        let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = self.root.join(format!(".tmp-{}-{}-{n}", hex(key), std::process::id()));
-        let r = (|| {
-            let mut f = File::create_new(&tmp)?;
-            f.write_all(bytes)?;
-            drop(f);
-            fs::rename(&tmp, self.entry_path(key))
-        })();
-        if r.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        r
+        shelf::write(&self.root, &self.entry_path(key), bytes)
     }
 }

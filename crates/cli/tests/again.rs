@@ -1,0 +1,519 @@
+//! What `vow` remembers of earlier runs changes how long a run takes and nothing else: the messages, the exit status and
+//! the files that are built are those of `--no-cache`, whatever was edited in between, and whatever happened to the cache.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use common::{native, root, run_cmd, run_fed, vow_bin, Out, TempDir};
+
+/// The files of `tests/again`: laws that `auto` finds by their names, constants, a service, `derive`, `?`, a measure.
+const FILES: [&str; 5] = ["main.vow", "shapes.vow", "lib/num.vow", "lib/box.vow", "lib/nat.vow"];
+
+type Texts = BTreeMap<String, String>;
+
+fn program() -> Texts {
+    let read = |f: &&str| (f.to_string(), std::fs::read_to_string(root().join("crates/cli/tests/again").join(f)).expect("a file"));
+    FILES.iter().map(read).collect()
+}
+
+/// An edit: in every file whose name ends with the first, all of the second becomes the third. The next time it goes the
+/// other way.
+const EDITS: &[(&str, &str, &str)] = &[
+    // Numbers, comments, blank lines.
+    ("num.vow", "= 10;", "= 5;"),
+    ("num.vow", "sum + num.twice(i)", "sum + num.twice(i) + 1"),
+    ("num.vow", "{ x + x }", "{ 2 * x }"),
+    ("main.vow", "num.sum(5)", "num.sum(6)"),
+    ("shapes.vow", "3 * r * r", "4 * r * r"),
+    ("num.vow", "// Numbers.", "// Numbers, and what is known of them.\n// More.\n"),
+    ("shapes.vow", "type Shape {", "// A shape.\n\ntype Shape /* here */ {"),
+    ("nat.vow", "    zero => m,", "\n    // Nothing to add.\n    zero => m,"),
+    // Names: of a variable, of a function everywhere and in one file only.
+    ("num.vow", "(x: i64) -> i64 { if x < 0 { 0 } else { x } }", "(n: i64) -> i64 { if n < 0 { 0 } else { n } }"),
+    (".vow", "num.twice", "num.double"),
+    ("num.vow", "num.sum", "num.total"),
+    ("nat.vow", "plus_zero", "plus_nothing"),
+    ("main.vow", "area(Shape", "aera(Shape"),
+    // Proofs and laws.
+    ("num.vow", "fn num.up_nonneg(x: i64) -> 0 <= num.up(x) { auto }", ""),
+    ("num.vow", "num.up_nonneg", "num.up_never_negative"),
+    ("num.vow", "0 <= num.up(x) { auto }", "0 < num.up(x) { auto }"),
+    ("num.vow", "0 <= num.up(x) { auto }", "0 <= num.up(x) { if x < 0 { auto } else { auto } }"),
+    ("nat.vow", "Nat.zero), n) { auto }", "Nat.zero), n) {\n  match n {\n    zero => auto,\n    succ(k) => {\n      ghost let _ = plus_zero(k);\n      auto\n    },\n  }\n}"),
+    ("main.vow", "{ plus_zero(n) }", "{ auto }"),
+    ("main.vow", "fn proof", "axiom bold: (n: i64) -> n == 0;\n\nfn proof"),
+    ("shapes.vow", "  let n = num.up(i);", "  let n = i;"),
+    // Types and what is written for them.
+    ("shapes.vow", "derive (eq, show)", "derive (show, eq, json)"),
+    ("shapes.vow", "derive (eq, show)", ""),
+    ("shapes.vow", "round(r: i64)", "round(radius: i64)"),
+    ("box.vow", "type Found : Own { ok(b: Box), none } derive (free)", "type Found : Own { ok(b: Box), none }\n\nproc Found.free(f: Found) {\n  match f {\n    ok(b) => Box.free(b),\n    none => {},\n  }\n}"),
+    // Who needs what.
+    ("main.vow", "service Out { put(n: i64) -> Unit = num.print }", "service Out { put(n: i64) -> Unit = io.print_i64 }"),
+    ("main.vow", "say(count(3));", "provide Out { put(n) => num.print(n + 1) } { say(count(3)) };"),
+    // Imports.
+    ("shapes.vow", "import \"lib/num.vow\";", ""),
+    ("main.vow", "import \"std/vec.vow\";", "import \"std/vec.vow\";\nimport \"std/sort.vow\";"),
+    ("main.vow", "import \"shapes.vow\";\nimport \"lib/num.vow\";", "import \"lib/num.vow\";\nimport \"./shapes.vow\";"),
+    ("num.vow", "// Numbers.", "import \"nat.vow\";\n// Numbers."),
+    // The same name twice, a name that hides, a function more, and one that cannot be parsed.
+    ("box.vow", "proc both", "proc area(n: i64) -> i64 { n }\n\nproc both"),
+    ("nat.vow", "fn count", "fn num.up_count(n: i64) -> i64 { n }\n\nfn count"),
+    ("box.vow", "proc both", "export proc four() -> i64 { 4 }\n\nproc both"),
+    ("num.vow", "proc num.print(n: i64) {", "proc num.print(n: i64) {{"),
+    ("main.vow", "proc main() -> i64", "proc main() -> Bool"),
+];
+
+/// Moves `from` to `to` and corrects what names it.
+fn moved(texts: &Texts, from: &str, to: &str, names: &[(&str, &str)]) -> Texts {
+    let mut out = texts.clone();
+    if let Some(mut text) = out.remove(from) {
+        for (a, b) in names {
+            text = text.replace(a, b);
+        }
+        out.insert(to.into(), text);
+    }
+    for text in out.values_mut() {
+        *text = text.replace(&format!("\"{from}\""), &format!("\"{to}\""));
+    }
+    out
+}
+
+fn put(dir: &Path, texts: &Texts) {
+    for entry in ["lib", "deep", "main.vow", "shapes.vow", "forms.vow"] {
+        let p = dir.join(entry);
+        let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+    }
+    for (name, text) in texts {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().expect("a directory")).expect("mkdir");
+        std::fs::write(p, text).expect("write");
+    }
+}
+
+fn vow(dir: &Path, cache: &Path, args: &[&str]) -> Out {
+    run_cmd(Command::new(vow_bin()).args(args).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache), Duration::from_secs(120))
+}
+
+/// `text` without the two numbers that say how much was taken from the cache.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        let counts = |i: usize| words.get(i + 1).is_some_and(|w| *w == "reused" || *w == "re-checked");
+        let shown: Vec<&str> = words.iter().enumerate().map(|(i, w)| if counts(i) { "N" } else { w }).collect();
+        out.push_str(&shown.join(" "));
+        out.push('\n');
+    }
+    for field in ["\"reused\":", "\"rechecked\":"] {
+        if let Some(at) = out.find(field).map(|i| i + field.len()) {
+            let end = out[at..].find([',', '}']).map_or(out.len(), |n| at + n);
+            out.replace_range(at..end, "N");
+        }
+    }
+    out
+}
+
+/// All that a run shows, and what it built.
+type Seen = (Option<i32>, String, String, Option<Vec<u8>>);
+
+fn seen(dir: &Path, cache: &Path, args: &[&str]) -> Seen {
+    let out = vow(dir, cache, args);
+    assert!(!out.timed_out && out.status.is_some(), "{args:?}: {}", out.stderr);
+    (out.status, plain(&out.stdout), plain(&out.stderr), std::fs::read(dir.join("built")).ok())
+}
+
+/// The command as it is and with `--no-cache`, each with no earlier output in the way.
+fn same_without_cache(dir: &Path, cache: &Path, args: &[&str], what: &str) -> Seen {
+    let built = dir.join("built");
+    let warm = seen(dir, cache, args);
+    let _ = std::fs::remove_file(&built);
+    let all = seen(dir, cache, &[args, &["--no-cache"]].concat());
+    assert_eq!(warm.0, all.0, "status of {args:?} {what}\n{}{}\nwithout a cache:\n{}{}", warm.1, warm.2, all.1, all.2);
+    assert_eq!((&warm.1, &warm.2), (&all.1, &all.2), "messages of {args:?} {what}");
+    assert!(warm.3 == all.3 || all.0 != Some(0), "the file that {args:?} built {what}");
+    let _ = std::fs::remove_file(&built);
+    all
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// `VOW_AGAIN_STEPS` makes it longer.
+#[test]
+fn random_edits_give_what_a_run_without_a_cache_gives() {
+    let steps = std::env::var("VOW_AGAIN_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(45);
+    let commands: [&[&str]; 8] = [
+        &["check", "main.vow"],
+        &["check", "main.vow", "--json"],
+        &["check", "main.vow", "--no-recheck"],
+        &["check", "./main.vow"],
+        &["build", "main.vow", "-o", "built", "--target", native()],
+        &["build", "main.vow", "-o", "built", "--target", "wasm"],
+        &["build", "main.vow", "-o", "built", "--no-opt", "--target", native()],
+        &["run", "main.vow"],
+    ];
+    let seeds = [0x9e37_79b9_7f4a_7c15u64, 0x1234_5678_9abc_def1];
+    let good: usize = std::thread::scope(|scope| {
+        let all = seeds.map(|seed| {
+            scope.spawn(move || {
+                let mut rng = Rng(seed);
+                let dir = TempDir::new(&format!("again-{seed:x}"));
+                let cache = dir.path("cache");
+                let mut texts = program();
+                let mut earlier = vec![texts.clone()];
+                let mut story: Vec<String> = Vec::new();
+                let mut good = 0;
+                for step in 0..steps {
+                    match rng.below(12) {
+                        0 => {
+                            texts = earlier[rng.below(earlier.len())].clone();
+                            story.push("back".into());
+                        }
+                        1 => {
+                            texts = program();
+                            story.push("the first".into());
+                        }
+                        2 => {
+                            let there = texts.contains_key("shapes.vow");
+                            texts = if there {
+                                moved(&texts, "shapes.vow", "forms.vow", &[])
+                            } else {
+                                moved(&texts, "forms.vow", "shapes.vow", &[])
+                            };
+                            story.push("shapes moved".into());
+                        }
+                        3 => {
+                            let there = texts.contains_key("lib/nat.vow");
+                            let (up, down) = ("\"num.vow\"", "\"../lib/num.vow\"");
+                            texts = match there {
+                                true => moved(&texts, "lib/nat.vow", "deep/nat.vow", &[(up, down)]),
+                                false => moved(&texts, "deep/nat.vow", "lib/nat.vow", &[(down, up)]),
+                            };
+                            story.push("nat moved".into());
+                        }
+                        4 => story.push("nothing".into()),
+                        _ => {
+                            let (file, a, b) = EDITS[rng.below(EDITS.len())];
+                            for (_, text) in texts.iter_mut().filter(|(name, _)| name.ends_with(file)) {
+                                let forth = text.contains(a) && (b.is_empty() || !text.contains(b) || a.contains(b));
+                                *text = if forth {
+                                    text.replace(a, b)
+                                } else if b.is_empty() {
+                                    text.clone()
+                                } else {
+                                    text.replace(b, a)
+                                };
+                            }
+                            story.push(format!("{file}: {a} <> {b}"));
+                        }
+                    }
+                    earlier.push(texts.clone());
+                    put(dir.0.as_path(), &texts);
+                    let command = commands[rng.below(commands.len())];
+                    let last = story[story.len().saturating_sub(6)..].join("\n  ");
+                    let what = format!("in step {step} of {seed:x}, after\n  {last}");
+                    let all = same_without_cache(&dir.0, &cache, command, &what);
+                    good += usize::from(all.0 == Some(0));
+                    // From time to time the run is repeated, as it is or with an earlier output in the way.
+                    if rng.below(4) == 0 {
+                        same_without_cache(&dir.0, &cache, command, &format!("again {what}"));
+                    }
+                }
+                good
+            })
+        });
+        all.map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).iter().sum()
+    });
+    assert!(good * 4 > steps * seeds.len(), "only {good} runs of programs without a mistake");
+}
+
+/// Every single edit of the program, and back.
+#[test]
+fn each_edit_and_the_way_back() {
+    let parts: Vec<Vec<usize>> = (0..3).map(|k| (0..EDITS.len()).filter(|i| i % 3 == k).collect()).collect();
+    std::thread::scope(|scope| {
+        for part in &parts {
+            scope.spawn(move || {
+                let dir = TempDir::new(&format!("each-{}", part[0]));
+                let cache = dir.path("cache");
+                let first = program();
+                put(&dir.0, &first);
+                let check: &[&str] = &["check", "main.vow"];
+                let good = same_without_cache(&dir.0, &cache, check, "at first");
+                assert_eq!(good.0, Some(0), "{}", good.2);
+                for &i in part {
+                    let (file, a, b) = EDITS[i];
+                    let mut texts = first.clone();
+                    let mut changed = false;
+                    for (_, text) in texts.iter_mut().filter(|(name, _)| name.ends_with(file)) {
+                        changed |= text.contains(a);
+                        *text = text.replace(a, b);
+                    }
+                    assert!(changed, "`{a}` is not in {file}");
+                    put(&dir.0, &texts);
+                    same_without_cache(&dir.0, &cache, check, &format!("after {file}: {a} -> {b}"));
+                    put(&dir.0, &first);
+                    let back = vow(&dir.0, &cache, check);
+                    assert_eq!(plain(&back.stdout), good.1, "after the way back from {a}");
+                }
+            });
+        }
+    });
+}
+
+/// Every file below `dir`.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            out.extend(files(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn start(tag: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(tag);
+    put(&dir.0, &program());
+    let cache = dir.path("cache");
+    (dir, cache)
+}
+
+fn build() -> [&'static str; 6] {
+    ["build", "main.vow", "-o", "built", "--target", native()]
+}
+
+#[test]
+fn what_was_built_is_there_again_whatever_happened_to_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (dir, cache) = start("built");
+    let built = dir.path("built");
+    let first = vow(&dir.0, &cache, &build());
+    assert_eq!(first.status, Some(0), "{}", first.stderr);
+    let bytes = std::fs::read(&built).expect("built");
+    let again = || {
+        let out = vow(&dir.0, &cache, &build());
+        assert_eq!((out.status, plain(&out.stdout)), (Some(0), plain(&first.stdout)));
+        let m = built.symlink_metadata().expect("there");
+        assert!(m.is_file() && m.permissions().mode() & 0o777 == 0o755, "{m:?}");
+        assert!(std::fs::read(&built).expect("read") == bytes, "it is what it was");
+    };
+    // It stays the same file, but is as new as if it had been written. `make` looks at that.
+    let old = SystemTime::now() - Duration::from_secs(5000);
+    std::fs::File::open(&built).and_then(|f| f.set_modified(old)).expect("its time");
+    let inode = built.metadata().expect("there").ino();
+    again();
+    let m = built.metadata().expect("there");
+    assert!(m.modified().expect("a time") > old + Duration::from_secs(4000) && m.ino() == inode);
+    std::fs::write(&built, b"another").expect("write");
+    again();
+    let mut same_size = bytes.clone();
+    same_size[bytes.len() / 2] ^= 1;
+    std::fs::write(&built, same_size).expect("write");
+    again();
+    std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    again();
+    std::fs::rename(&built, dir.path("elsewhere")).expect("mv");
+    std::os::unix::fs::symlink("elsewhere", &built).expect("link");
+    again();
+    std::fs::remove_file(&built).expect("rm");
+    again();
+    // The program itself is never written over.
+    let out = vow(&dir.0, &cache, &["build", "main.vow", "-o", "lib/num.vow", "--target", native()]);
+    assert_eq!(out.status, Some(2), "{}", out.stderr);
+    assert!(out.stderr.contains("is the input file"), "{}", out.stderr);
+}
+
+#[test]
+fn damaged_entries_are_ignored() {
+    let (dir, cache) = start("damaged");
+    let check: &[&str] = &["check", "main.vow"];
+    let want = vow(&dir.0, &cache, check);
+    assert_eq!(want.status, Some(0), "{}", want.stderr);
+    vow(&dir.0, &cache, &build());
+    std::fs::remove_file(dir.path("built")).expect("built");
+    let whole: Vec<(PathBuf, Vec<u8>)> = files(&cache).into_iter().map(|p| (p.clone(), std::fs::read(p).expect("an entry"))).collect();
+    assert!(whole.len() > 100);
+    let restore = || whole.iter().for_each(|(p, b)| std::fs::write(p, b).expect("write"));
+    type Harm = fn(usize, &[(PathBuf, Vec<u8>)]) -> Vec<u8>;
+    let harms: [(&str, Harm); 5] = [
+        ("emptied", |_, _| Vec::new()),
+        ("cut", |i, all| all[i].1[..all[i].1.len() / 2].to_vec()),
+        ("one bit", |i, all| {
+            let mut b = all[i].1.clone();
+            let at = (i * 7919) % b.len();
+            b[at] ^= 1 << (i % 8);
+            b
+        }),
+        ("swapped", |i, all| all[(i + 1) % all.len()].1.clone()),
+        ("longer", |i, all| [&all[i].1[..], b"more"].concat()),
+    ];
+    for (what, harm) in harms {
+        for changed in [false, true] {
+            for (i, (p, _)) in whole.iter().enumerate() {
+                std::fs::write(p, harm(i, &whole)).expect("write");
+            }
+            let mut texts = program();
+            if changed {
+                // Then what is kept of each file is looked at, too, and not only of the whole.
+                let num = texts.get_mut("lib/num.vow").expect("the file");
+                *num = num.replace("{ x + x }", "{ 2 * x }");
+            }
+            put(&dir.0, &texts);
+            same_without_cache(&dir.0, &cache, check, what);
+            same_without_cache(&dir.0, &cache, &build(), what);
+            restore();
+        }
+    }
+    // A mistake is found in a cache that is damaged, too.
+    let mut texts = program();
+    let num = texts.get_mut("lib/num.vow").expect("the file");
+    *num = num.replace("0 <= num.up(x)", "0 < num.up(x)");
+    put(&dir.0, &texts);
+    for (i, (p, _)) in whole.iter().enumerate() {
+        std::fs::write(p, harms[3].1(i, &whole)).expect("write");
+    }
+    assert_eq!(same_without_cache(&dir.0, &cache, check, "with a mistake").0, Some(1));
+}
+
+/// Entries of the same program with one number changed, put in the place of its own, are not believed.
+#[test]
+fn entries_of_another_program_are_not_believed() {
+    let (dir, cache) = start("other");
+    let mut wrong = program();
+    let num = wrong.get_mut("lib/num.vow").expect("the file");
+    *num = num.replace("0 <= num.up(x)", "0 < num.up(x)");
+    let check: &[&str] = &["check", "main.vow"];
+    assert_eq!(vow(&dir.0, &cache, check).status, Some(0));
+    let good: BTreeMap<PathBuf, Vec<u8>> = files(&cache).into_iter().map(|p| (p.clone(), std::fs::read(p).expect("an entry"))).collect();
+    put(&dir.0, &wrong);
+    assert_eq!(vow(&dir.0, &cache, check).status, Some(1));
+    // The run that found the mistake is replaced by that which did not.
+    for (p, b) in &good {
+        std::fs::write(p, b).expect("write");
+    }
+    let out = vow(&dir.0, &cache, check);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+}
+
+#[test]
+fn a_cache_that_others_can_write_to_is_not_believed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cache) = start("others");
+    let check: &[&str] = &["check", "main.vow"];
+    let first = vow(&dir.0, &cache, check);
+    let again = vow(&dir.0, &cache, check);
+    assert!(again.stdout.contains(" 0 re-checked"), "{}", again.stdout);
+    let mode = |m| {
+        for d in std::fs::read_dir(&cache).expect("the cache").flatten().filter(|d| d.path().is_dir()) {
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(m)).expect("chmod");
+        }
+    };
+    for m in [0o777, 0o770, 0o722] {
+        mode(m);
+        let out = vow(&dir.0, &cache, check);
+        assert_eq!(out.stdout, first.stdout, "everything is checked again");
+        assert!(out.stderr.contains("others can write to"), "{}", out.stderr);
+    }
+    mode(0o700);
+    assert_eq!(vow(&dir.0, &cache, check).stdout, again.stdout);
+}
+
+#[test]
+fn a_cache_that_cannot_be_written_costs_only_time() {
+    let (dir, cache) = start("full");
+    let check: &[&str] = &["check", "main.vow"];
+    let want = vow(&dir.0, &cache, &["check", "main.vow", "--no-cache"]);
+    assert_eq!(want.status, Some(0), "{}", want.stderr);
+    // No file may get larger than one block: every write fails in the middle, as on a disk that is full.
+    let line = "trap '' XFSZ; ulimit -f 1; exec \"$0\" check main.vow";
+    for _ in 0..2 {
+        let mut c = Command::new("sh");
+        c.args(["-c", line, vow_bin()]).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, &cache);
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!((out.status, plain(&out.stdout)), (Some(0), plain(&want.stdout)), "{}", out.stderr);
+    }
+    let left: Vec<PathBuf> = files(&cache).into_iter().filter(|p| p.to_string_lossy().contains(".tmp-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    same_without_cache(&dir.0, &cache, check, "after the disk was full");
+    let nowhere = vow(&dir.0, Path::new("/dev/null/none"), check);
+    assert_eq!((nowhere.status, nowhere.stdout), (Some(0), want.stdout));
+}
+
+/// While processes check, a file is replaced again and again by one of two texts. Each answer has to be that for one of
+/// the two, and in the end the last one counts.
+#[test]
+fn several_processes_and_a_file_that_changes_meanwhile() {
+    let (dir, cache) = start("race");
+    let mut wrong = program();
+    let main = wrong.get_mut("main.vow").expect("the file");
+    *main = main.replace("num.sum(5)", "num.sum(true)");
+    let texts = [program(), wrong];
+    let check: &[&str] = &["check", "main.vow"];
+    let answers: Vec<Seen> = texts
+        .iter()
+        .map(|t| {
+            put(&dir.0, t);
+            seen(&dir.0, &cache, &["check", "main.vow", "--no-cache"])
+        })
+        .collect();
+    assert_eq!((answers[0].0, answers[1].0), (Some(0), Some(1)));
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..12 {
+                    let got = seen(&dir.0, &cache, check);
+                    assert!(answers.contains(&got), "{got:?}");
+                }
+                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        scope.spawn(|| {
+            for i in 0.. {
+                if done.load(std::sync::atomic::Ordering::SeqCst) == 3 || i > 20_000 {
+                    break;
+                }
+                std::fs::write(dir.path("new"), &texts[i % 2]["main.vow"]).expect("write");
+                std::fs::rename(dir.path("new"), dir.path("main.vow")).expect("mv");
+                std::thread::sleep(Duration::from_millis(7));
+            }
+        });
+    });
+    for (t, want) in texts.iter().zip(&answers) {
+        put(&dir.0, t);
+        assert_eq!(seen(&dir.0, &cache, check), *want);
+        assert_eq!(seen(&dir.0, &cache, check), *want);
+    }
+}
+
+#[test]
+fn what_comes_out_of_a_pipe_is_checked_each_time() {
+    let (dir, cache) = start("pipe");
+    let run = |feed: fn(std::process::ChildStdin)| {
+        let mut c = Command::new(vow_bin());
+        c.args(["check", "/dev/stdin"]).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, &cache);
+        run_fed(&mut c, Duration::from_secs(60), feed).status
+    };
+    use std::io::Write;
+    for _ in 0..2 {
+        assert_eq!(run(|mut p| p.write_all(b"fn f(x: i64) -> i64 { x }\n").expect("write")), Some(0));
+        assert_eq!(run(|mut p| p.write_all(b"fn f(x: i64) -> Bool { x }\n").expect("write")), Some(1));
+    }
+}

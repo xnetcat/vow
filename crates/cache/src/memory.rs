@@ -295,6 +295,7 @@ impl CachedEnv {
             sem: self.sem.clone(),
             spans: self.spans.clone(),
             reused: self.reused,
+            stored: self.stored,
             checked: self.checked,
             recall: self.recall.clone(),
             write: self.write,

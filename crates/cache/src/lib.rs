@@ -87,6 +87,7 @@
 mod memory;
 mod pack;
 mod ser;
+mod shelf;
 mod stack;
 mod store;
 
@@ -98,10 +99,11 @@ use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
 pub use memory::{about, Memory};
+pub use shelf::{private, tidy, Shelf, MOST};
 pub use store::Cache;
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/11";
+const FORMAT_VERSION: &str = "vow-cache/12";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -242,6 +244,8 @@ pub struct CachedEnv {
     spans: BTreeMap<(u32, u32), (u32, Name)>,
     reused: usize,
     checked: usize,
+    /// How many were written to the cache directory.
+    stored: usize,
     /// The results kept in memory, when there is a [`Memory`].
     recall: Option<memory::Recall>,
     /// Whether results are written to the cache directory.
@@ -281,6 +285,7 @@ impl CachedEnv {
             spans: BTreeMap::new(),
             reused: 0,
             checked: 0,
+            stored: 0,
             recall: None,
             write: true,
             frees: Vec::new(),
@@ -329,6 +334,11 @@ impl CachedEnv {
     /// Number of declarations taken from the cache so far.
     pub fn reused(&self) -> usize {
         self.reused
+    }
+
+    /// Number of declarations that are in the cache directory now.
+    pub fn kept(&self) -> usize {
+        self.reused + self.stored
     }
 
     /// Number of declarations checked by the kernel so far.
@@ -491,7 +501,7 @@ impl CachedEnv {
             let anchor = |s: Span| self.anchor(s);
             let bytes = on_stack_for(&elab, || store::encode_entry(key, added, &ser::encode_decl(&elab, Some(&anchor))));
             // The cache is an optimisation: a failed write only costs a later miss.
-            let _ = cache.write(key, &bytes);
+            self.stored += usize::from(cache.write(key, &bytes).is_ok());
         }
         Ok(elab)
     }

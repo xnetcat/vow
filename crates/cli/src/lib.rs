@@ -1,6 +1,8 @@
 //! The `vow` command-line driver: parse, check, lower and emit, plus diagnostics in text
 //! and JSON. `main.rs` only parses arguments and calls into this library.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod again;
 pub mod codes;
 pub mod commands;
 pub mod effects;
@@ -168,6 +170,10 @@ pub trait DeclChecker {
     /// How many declarations the independent second checker re-verified, or `None` when
     /// it is off.
     fn rechecked(&self) -> Option<usize>;
+    /// How many declarations a run after this one finds in the cache.
+    fn kept(&self) -> usize {
+        0
+    }
 }
 
 impl DeclChecker for Env {
@@ -203,6 +209,10 @@ impl DeclChecker for vow_cache::CachedEnv {
 
     fn rechecked(&self) -> Option<usize> {
         self.rechecks().then(|| vow_cache::CachedEnv::rechecked(self))
+    }
+
+    fn kept(&self) -> usize {
+        vow_cache::CachedEnv::kept(self)
     }
 }
 

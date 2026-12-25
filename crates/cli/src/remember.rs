@@ -108,7 +108,7 @@ impl Store {
     /// `None` when the directory cannot be used: then every test runs.
     pub fn open(cache: &Path) -> Option<Store> {
         let dir = cache.join(DIR);
-        std::fs::create_dir_all(&dir).ok()?;
+        vow_cache::private(&dir).ok()?;
         Some(Store(dir))
     }
 

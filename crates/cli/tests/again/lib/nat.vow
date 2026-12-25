@@ -1,0 +1,14 @@
+import "num.vow";
+
+type Nat { zero, succ(n: Nat) }
+
+fn plus(n: Nat, m: Nat) -> Nat {
+  match n {
+    zero => m,
+    succ(k) => Nat.succ(plus(k, m)),
+  }
+}
+
+fn plus_zero(n: Nat) -> Eq(Nat, plus(n, Nat.zero), n) { auto }
+
+fn count(n: i64) -> i64 decreases num.up(n) { if n <= 0 { 0 } else { 1 + count(n - 1) } }
