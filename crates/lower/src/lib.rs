@@ -180,43 +180,69 @@ pub mod codes {
 
 use codes::*;
 
+/// A program whose declarations are right, for who has more than its environment: whose files it is made of. Without that, a name such as
+/// `order.run` is taken for that of the library.
+#[derive(Clone, Copy)]
+pub struct Given<'a> {
+    pub env: &'a Env,
+    /// The numbers of the user's files. `None`: nobody knows.
+    pub own: Option<&'a HashSet<u32>>,
+}
+
+impl<'a> From<&'a Env> for Given<'a> {
+    fn from(env: &'a Env) -> Given<'a> {
+        Given { env, own: None }
+    }
+}
+
+impl Given<'_> {
+    /// Whether `name` is a declaration in a file that is not the user's.
+    fn of_library(&self, name: &str) -> bool {
+        self.env.decl(name).is_some_and(|d| self.own.is_none_or(|own| !own.contains(&d.span().file)))
+    }
+}
+
 /// Lowers the program rooted at `main` and at every `export` function in `env` (the
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
-pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
+pub fn lower<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     on_big_stack(|| {
-        lower_here(env, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, Start::Main)
+        lower_here(p.env, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own }, Start::Main)
     })
 }
 
 /// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
 /// compare the two.
 #[doc(hidden)]
-pub fn lower_with_recursion(env: &Env) -> Result<Program, Vec<Diag>> {
+pub fn lower_with_recursion<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     on_big_stack(|| {
-        lower_here(env, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None }, Start::Main)
+        lower_here(p.env, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow, own: p.own }, Start::Main)
     })
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
 /// reaches is compiled; an `extern proc` that `main` reaches is still lowered to an import,
 /// which `vow_backend::validate_for` then rejects.
-pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
+pub fn lower_for<'a>(p: impl Into<Given<'a>>, target: Target) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     if target == Target::Wasm {
-        return lower_wasm(env, false);
+        return lower_wasm(p, false);
     }
     on_big_stack(|| {
-        lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, Start::Main)
+        lower_here(p.env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own }, Start::Main)
     })
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
 /// (`vow_backend::Options::threads`), also when nothing else in the program does.
-pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
+pub fn lower_wasm<'a>(p: impl Into<Given<'a>>, parallel: bool) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     on_big_stack(|| {
         lower_here(
-            env,
-            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow, own: None },
+            p.env,
+            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow, own: p.own },
             Start::Main,
         )
     })
@@ -224,9 +250,10 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 
 /// Lowers for a host of WASI preview 1: every operation of the outside world becomes a call of one of its functions
 /// (`wasi.rs`), and a program with a `main` exports `_start`.
-pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi, own: None };
-    let Lowered { program, has, .. } = on_big_stack(|| lower_places(env, view, Start::Main, None, false))?;
+pub fn lower_wasi<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi, own: p.own };
+    let Lowered { program, has, .. } = on_big_stack(|| lower_places(p.env, view, Start::Main, None, false))?;
     match has {
         Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
         Concurrency { socket: true, spawn: false, channel: false, .. } => Err(vec![lacks(wasi::NO_SOCKETS)]),
@@ -235,9 +262,10 @@ pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
 }
 
 /// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs.
-pub fn lower_component(env: &Env, name: &str) -> Result<(Program, World), Vec<Diag>> {
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name), own: None };
-    let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(env, view, Start::Exports, None, false))?;
+pub fn lower_component<'a>(p: impl Into<Given<'a>>, name: &str) -> Result<(Program, World), Vec<Diag>> {
+    let p = p.into();
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name), own: p.own };
+    let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(p.env, view, Start::Exports, None, false))?;
     if has.spawn || has.channel {
         return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
     }
@@ -257,11 +285,12 @@ fn lacks(what: &str) -> Diag {
 /// it, and in a program for both sides it is the server. `parallel` as in [`lower_wasm`]. An
 /// export that may wait for another thread is an error ([`E_PAGE_WAITS`]): the exports of a page
 /// run on the browser's own thread.
-pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
+pub fn lower_page<'a>(p: impl Into<Given<'a>>, parallel: bool) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     on_big_stack(|| {
         lower_here(
-            env,
-            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow, own: None },
+            p.env,
+            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow, own: p.own },
             Start::Page,
         )
     })
@@ -269,23 +298,25 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 
 /// Lowers a library for C: the program's `export`s, in the order of [`library_functions`]. Its own `main`, if it has one, is not part
 /// of it. A `par let` runs its calls one after the other.
-pub fn lower_library(env: &Env) -> Result<Program, Vec<Diag>> {
+pub fn lower_library<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     on_big_stack(|| {
-        lower_here(env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: None }, Start::Library)
+        lower_here(p.env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: p.own }, Start::Library)
     })
 }
 
 /// [`lower_library`], and how deep the calls of the program go.
-pub fn lower_library_counted(env: &Env) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: None };
-    on_big_stack(|| lower_places(env, view, Start::Library, None, true).map(|l| (l.program, l.nesting)))
+pub fn lower_library_counted<'a>(p: impl Into<Given<'a>>) -> Result<(Program, Nesting), Vec<Diag>> {
+    let p = p.into();
+    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: p.own };
+    on_big_stack(|| lower_places(p.env, view, Start::Library, None, true).map(|l| (l.program, l.nesting)))
 }
 
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
-pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
-    lower_tests(env, &[name], pass, fail)
+pub fn lower_test<'a>(p: impl Into<Given<'a>>, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+    lower_tests(p, &[name], pass, fail)
 }
 
 /// The number of the file whose size says which of several tests a process runs ([`lower_tests`]).
@@ -294,66 +325,75 @@ pub const WHICH: i64 = 5;
 /// [`lower_test`] for several tests in one program, which is much less work than a program for each: a process of it runs
 /// the one whose place in `names` is the size of its file [`WHICH`], and without such a file it returns 0. It closes that
 /// file first, so the test finds what it finds in a program of its own. With a single name it asks for none.
-pub fn lower_tests(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+pub fn lower_tests<'a>(p: impl Into<Given<'a>>, names: &[&str], pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+    let p = p.into();
     let start = Start::Test(TestEntry { names, pass, fail });
     on_big_stack(|| {
-        lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, start)
+        lower_here(p.env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own }, start)
     })
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
 /// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
-pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+pub fn lower_schedules<'a>(
+    p: impl Into<Given<'a>>,
+    name: &str,
+    pass: i64,
+    fail: i64,
+    library: &[u32],
+) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+    let p = p.into();
     let start = Start::Test(TestEntry { names: &[name], pass, fail });
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None };
-    on_big_stack(|| lower_places(env, view, start, Some(library), false).map(|l| (l.program, l.places)))
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own };
+    on_big_stack(|| lower_places(p.env, view, start, Some(library), false).map(|l| (l.program, l.places)))
 }
 
 /// [`lower_for`] for a native target, and how deep the calls of the program go.
-pub fn lower_counted(env: &Env) -> Result<(Program, Nesting), Vec<Diag>> {
-    count_native(env, Start::Main)
+pub fn lower_counted<'a>(p: impl Into<Given<'a>>) -> Result<(Program, Nesting), Vec<Diag>> {
+    count_native(p.into(), Start::Main)
 }
 
 /// [`lower_tests`], and how deep the calls of the program go.
-pub fn lower_tests_counted(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<(Program, Nesting), Vec<Diag>> {
-    count_native(env, Start::Test(TestEntry { names, pass, fail }))
+pub fn lower_tests_counted<'a>(p: impl Into<Given<'a>>, names: &[&str], pass: i64, fail: i64) -> Result<(Program, Nesting), Vec<Diag>> {
+    count_native(p.into(), Start::Test(TestEntry { names, pass, fail }))
 }
 
-fn count_native(env: &Env, start: Start) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None };
-    on_big_stack(|| lower_places(env, view, start, None, true).map(|l| (l.program, l.nesting)))
+fn count_native(p: Given, start: Start) -> Result<(Program, Nesting), Vec<Diag>> {
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own };
+    on_big_stack(|| lower_places(p.env, view, start, None, true).map(|l| (l.program, l.nesting)))
 }
 
 /// The rules about a whole program whose declarations are right: [`check_interface`], and those of `std/order.vow` if the program has
 /// it. Whatever checks programs calls this and none of its parts, so that `vow check`, the editor and the compiler in a page say the same.
 ///
-/// `own` says of the number of a file whether it is the user's. The program starts at `main` and at its exports, or at `window` as
+/// The program starts at `main` and at its exports, or at `window` as
 /// [`lower_test`] does, and at the tests and measurements in the user's files. Those with parameters are left out: what makes their
 /// arguments is only there for `vow test`. What else [`lower`] refuses is not found here.
-pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, window: Option<&str>) -> Vec<Diag> {
-    let mut diags = check_interface(env);
-    if !order::used(env, own) {
+pub fn check_whole<'a>(p: impl Into<Given<'a>>, window: Option<&str>) -> Vec<Diag> {
+    let p = p.into();
+    let mut diags = check_interface(p.env);
+    if !order::used(p) {
         return diags;
     }
-    let by_hand = on_big_stack(|| order::by_hand(env));
+    let by_hand = on_big_stack(|| order::by_hand(p.env));
     if !by_hand.is_empty() {
         diags.extend(by_hand);
         return diags;
     }
     // Another error may stand in the way, which is not said here.
     let turns = |exports: bool, start: Start| {
-        let found = on_big_stack(|| lower_here(env, View { exports, own: Some(own), ..UNFILLED }, start));
+        let found = on_big_stack(|| lower_here(p.env, View { exports, own: p.own, ..UNFILLED }, start));
         found.map(|_| ()).map_err(|ds| ds.into_iter().find(|d| [E_TURN_IN_TURN, E_TURN_LEAVES].contains(&d.code)))
     };
-    let tests = order::tests(env, own);
+    let tests = order::tests(p);
     let of_tests = |names: &[&str]| turns(false, Start::Test(TestEntry { names, pass: 0, fail: 1 }));
     // One after the other, so that another error in one of them does not hide what the next one does.
-    let begins = window.is_some() || env.decl("main").is_some();
+    let begins = window.is_some() || p.env.decl("main").is_some();
     let found = begins
         .then(|| turns(false, start_of(&window)).err().flatten())
         .flatten()
         .or_else(|| {
-            let exports = env.linked().iter().flat_map(|d| d.fns()).any(|f| f.export);
+            let exports = p.env.linked().iter().flat_map(|d| d.fns()).any(|f| f.export);
             exports.then(|| turns(true, start_of(&window)).err().flatten()).flatten()
         })
         .or_else(|| match of_tests(&tests) {
@@ -364,12 +404,13 @@ pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, window: Option<&str>) -
     diags
 }
 
-/// The calls of the program that wait for another thread and have no place in the order of `std/order.vow`. `library`: the files that are
-/// not the user's. `test` as in [`check_whole`].
-pub fn waits(env: &Env, test: Option<&str>, library: &[u32]) -> Result<Vec<Wait>, Vec<Diag>> {
+/// The calls of the program that wait for another thread and have no place in the order of `std/order.vow`.
+/// `test` as in [`check_whole`].
+pub fn waits<'a>(p: impl Into<Given<'a>>, test: Option<&str>) -> Result<Vec<Wait>, Vec<Diag>> {
+    let p = p.into();
     on_big_stack(|| {
-        let l = lower_places(env, UNFILLED, start_of(&test), None, true)?;
-        Ok(order::waits(env, &l, library))
+        let l = lower_places(p.env, View { own: p.own, ..UNFILLED }, start_of(&test), None, true)?;
+        Ok(order::waits(p, &l))
     })
 }
 
@@ -405,7 +446,7 @@ struct View<'a> {
     holes: bool,
     outside: Outside<'a>,
     /// Whether a file is the user's, for messages. `None`: it is not known.
-    own: Option<&'a dyn Fn(u32) -> bool>,
+    own: Option<&'a HashSet<u32>>,
 }
 
 /// Who runs the program.
@@ -597,8 +638,9 @@ fn lower_with(
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    let left = order::turn_leaves(env, &program, &l.fns.in_memory, &l.sources, view.own);
-    if let Some(d) = left.or_else(|| order::turn_in_turn(env, &program, &l.sources.made)) {
+    let given = Given { env, own: view.own };
+    let left = order::turn_leaves(given, &program, &l.fns.in_memory, &l.sources);
+    if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources.made)) {
         return Err(vec![d]);
     }
     let mut checked = vow_backend::validate(&program);

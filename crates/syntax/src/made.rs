@@ -341,11 +341,12 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     }
     let options = head.trim_start_matches('+').split_whitespace().map(plain).collect();
     let moved = decls.iter().map(|d| vow_core::place::at(d, word.span)).collect();
-    let exact = |ds: &[Decl]| InPlace(ds.iter().map(|d| vow_core::place::moved(d, &|s| in_made(s, word.span.file))).collect());
-    let made = Some(exact(&decls));
+    let exact = |ds: &[Decl], by| InPlace(ds.iter().map(|d| vow_core::place::in_file(d, MADE_FILE, word.span.file, by)).collect());
+    let made = Some(exact(&decls, MADE_AT));
     for i in &mut inner {
         i.span = word.span;
-        i.made = i.made.take().map(|m| exact(&m.0));
+        // They are that far on already.
+        i.made = i.made.take().map(|m| exact(&m.0, 0));
     }
     let by = Some((function, from));
     let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made, inner, by };
@@ -421,17 +422,7 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
 /// declaration is gets that one, behind the end of any text.
 const MADE_AT: u32 = 1 << 31;
 
-/// `s`, if it is in a made text, as a position in `file`.
-fn in_made(s: Span, file: u32) -> Span {
-    match s.file == MADE_FILE {
-        // One of a text that a `derive` in the text made is moved already.
-        true if s.start >= MADE_AT => Span { file, ..s },
-        true => Span::new(file, s.start + MADE_AT, s.end + MADE_AT),
-        false => s,
-    }
-}
-
-/// The opposite, for a position in `file`.
+/// `s`, if it is such a position in `file`, in the made text.
 fn from_made(s: Span, file: u32) -> Span {
     match s.file == file && s.start >= MADE_AT {
         true => Span::new(MADE_FILE, s.start - MADE_AT, s.end.max(MADE_AT) - MADE_AT),
