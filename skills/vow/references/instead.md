@@ -20,7 +20,7 @@
 | `Colour.green` | `Colour.green()` | and none where it has not |
 | `vec.new(i64)` | `vec.new()` | a type is written where no argument and no annotation says it |
 | `vec.push(v, 1)` | `vec.push(i64, v)` | leave out all types or none |
-| `match v[0] { item(name, qty) => qty }` | `let first = v[0]; first.qty` | an owned element is looked at in place, or cloned |
+| `let first = v[0]; first.qty` | `let item(name, qty) = v[0]; Str.drop(name); qty` | an owned element is looked at in place, or cloned |
 | `vec.drain(v, close_item)` | `vec.free_all(v, close_item)` | `free_all` takes a `fn`, `drain` a `proc` |
 | `fn(x: i64) => x + 1` | `(x: i64) => x + 1` | `proc(x: i64) => e` when `e` has effects |
 | `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |

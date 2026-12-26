@@ -191,7 +191,7 @@ proc main() -> i64 {
 }
 
 /// The call in the last place is a loop, and the other one gets the smaller part. With two instances the call in the last
-/// place is one of the other function.
+/// place is one of the other function, which is a jump.
 #[test]
 fn a_call_in_the_last_place_takes_no_stack() {
     let all = counted(&[r#"
@@ -211,7 +211,71 @@ fn swap(ghost A: Type, ghost B: Type, n: i64, a: A, b: B) -> i64 decreases n {
 }
 proc main() -> i64 { swap(i64, Bool, 500, 1, true) }
 "#]);
-    assert!(all.iter().filter(|(f, ..)| f.starts_with("swap")).all(|(_, n, d)| *n == 0 && *d > 200), "{all:#?}");
+    assert!(all.iter().filter(|(f, ..)| f.starts_with("swap")).all(|(_, n, d)| *n == 1 && *d <= 1), "{all:#?}");
+}
+
+/// Procs that call each other only last are one function that is active once, however long they go on.
+#[test]
+fn jumps_are_no_recursion() {
+    let all = counted(&[r#"
+rec {
+  proc even(n: i64) -> i64 { if n == 0 { 7 } else { odd(n - 1) } }
+  proc odd(n: i64) -> i64 { if n == 0 { 8 } else { third(n - 1, n) } }
+  proc third(n: i64, m: i64) -> i64 {
+    let k = loop (i: i64 = 0) -> i64 { if i < 3 { continue(i + 1) } else { break(i) } };
+    if n == 0 { m + k } else if n < 0 { third(n + 1, k) } else { even(n - 1) }
+  }
+}
+proc main() -> i64 { even(3_000_000) + odd(1) }
+"#]);
+    assert_eq!(of(&all, "even+odd+third"), (1, 1));
+    assert!(all.iter().all(|(_, n, d)| *n == 1 && *d <= 1), "{all:#?}");
+}
+
+/// One call that is not the last makes it a recursion, for ever for all that is known.
+#[test]
+fn a_call_beside_the_jumps_has_no_bound() {
+    let all = counted(&[r#"
+rec {
+  proc even(n: i64) -> i64 { if n == 0 { 7 } else { odd(n - 1) } }
+  proc odd(n: i64) -> i64 { if n == 0 { 8 } else if n < 40 { let r = even(n - 1); r + 1 } else { even(n - 1) } }
+}
+proc main() -> i64 { even(100) }
+"#]);
+    let (n, d) = of(&all, "even+odd");
+    assert!(n == 0 && d > 10, "{all:#?}");
+}
+
+/// `outer` starts `inner` anew by a jump, on top of the calls of `inner` that wait: there are more of these than one `inner` has.
+#[test]
+fn attack_a_jump_starts_an_inner_recursion_again() {
+    let all = counted(&[r#"
+fn inner(n: i64, k: (x: i64) -> i64) -> i64 where n <= 6 decreases n {
+  if n <= 0 { k(0) } else { inner(n - 1, k) + 1 }
+}
+fn outer(n: i64) -> i64 where n <= 4 decreases n {
+  if n <= 0 { 0 } else { inner(6, fn(x: i64) => outer(n - 1)) }
+}
+proc main() -> i64 { outer(4) }
+"#]);
+    let whole = |(f, ..): &&(String, u64, u64)| f.contains('+');
+    let (_, n, d) = all.iter().find(whole).expect("they are one function");
+    assert!(*d > 4 * 6 && n >= d && *n <= 6 * 7 + 1, "{all:#?}");
+    // The same where a jump leaves a loop, which is a function of its own then.
+    let all = counted(&[r#"
+fn inner(n: i64, k: (x: i64) -> i64) -> i64 where n <= 6 decreases n {
+  if n <= 0 { k(0) } else if n == 5 { inner(n - 1, k) } else { inner(n - 1, k) + 1 }
+}
+fn outer(n: i64) -> i64 where n <= 4 decreases n {
+  if n <= 0 { 0 } else { inner(6, fn(x: i64) => if x > 0 { 1 } else { outer(n - 1) }) }
+}
+proc main() -> i64 { outer(4) }
+"#]);
+    // A call that waits is one of the loop: what has the old name runs it first.
+    let (n, d) = of(&all, "inner.rounds");
+    assert!(d > 4 * 5 && n >= d, "{all:#?}");
+    let (_, n, d) = all.iter().find(whole).expect("they are one function");
+    assert!(*d > 1 && n >= d, "{all:#?}");
 }
 
 /// What the library does with sorting has a bound for vectors of any length.

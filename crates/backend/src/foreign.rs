@@ -145,10 +145,18 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
     Ok(())
 }
 
-/// What a target cannot do for a program that calls C.
+/// What a target cannot do for a program.
 pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Result<(), BackendError> {
+    if target == Target::X86_64Windows && crate::x86win::REFUSED.iter().any(|op| uses.has_sys(*op)) {
+        return Err(BackendError::unsupported(
+            "locks of files, which `fs.lock` and `fs.find_lock` take, and with them `std/sqlite.vow` and `std/kv.vow`",
+        ));
+    }
     if !uses.foreign {
         return Ok(());
+    }
+    if target == Target::X86_64Windows {
+        return Err(BackendError::unsupported("on Windows a program cannot call C yet"));
     }
     let macos = target.macos();
     if let (Some(m), false) = (program.imports.iter().find(|i| i.c.is_some() && message_of(i).is_some()), macos) {
@@ -173,6 +181,9 @@ pub(crate) fn library(program: &Program, uses: &Uses, target: Target, options: &
     }
     if target == Target::X86_64Macos {
         return Err(BackendError::unsupported("on macOS a library can only be made for Apple processors"));
+    }
+    if target == Target::X86_64Windows {
+        return Err(BackendError::unsupported("a library cannot be made for Windows yet"));
     }
     if uses.threads() || uses.sync {
         return Err(BackendError::unsupported("a library for C cannot use threads, channels or locks"));

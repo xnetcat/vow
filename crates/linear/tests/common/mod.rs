@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Param, Run, Span, Term, TermRef};
-use vow_linear::Signatures;
+use vow_linear::{Built, Signatures};
 
 pub use Mult::{Ghost as G, Linear as L, Many as M, Ref as R};
 
@@ -18,14 +18,27 @@ impl Signatures for Sigs {
     /// Constructors, builtins and projections cannot run on their own; `sum` and `f3` are
     /// functions without effects.
     fn runs(&self, global: &str) -> Option<FnKind> {
-        if !self.0.contains_key(global) || global.contains('.') || ["at", "add", "lt"].contains(&global) {
+        if !self.0.contains_key(global) || global.contains('.') || ["at", "key", "longer", "add", "lt"].contains(&global) {
             return None;
         }
         Some(if ["sum", "f3"].contains(&global) { FnKind::Total } else { FnKind::Proc })
     }
-    /// `at(ghost, ref whole, index)` is a projection.
-    fn projection(&self, global: &str) -> bool {
-        global == "at"
+    /// `at(ghost, ref whole, index)` is a part of `whole`, `key(ref whole, ref by)` too, and `longer(ref, ref)` of both.
+    fn lends(&self, global: &str) -> Option<Vec<u32>> {
+        match global {
+            "at" => Some(vec![1]),
+            "key" => Some(vec![0]),
+            "longer" => Some(vec![0, 1]),
+            _ => None,
+        }
+    }
+    fn built(&self, global: &str) -> Option<Built> {
+        let (data, _) = global.split_once('.')?;
+        match data {
+            "Pair" | "Box" => Some(Built::InPlace),
+            "List" => Some(Built::InBlocks),
+            _ => None,
+        }
     }
 }
 
@@ -54,6 +67,8 @@ pub fn std_sigs() -> Sigs {
         ("free", &[L]),
         ("hof", &[M, L]),
         ("at", &[G, R, M]),
+        ("key", &[R, R]),
+        ("longer", &[R, R]),
         ("twice", &[M]),
     ];
     Sigs(t.iter().map(|(n, m)| (n.to_string(), m.to_vec())).collect())
@@ -328,6 +343,7 @@ pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
         decreases: None,
         ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 

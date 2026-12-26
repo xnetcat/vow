@@ -1139,6 +1139,19 @@ fn vsort.is_there(ref a: args.Result, key: args.Text) -> Bool {
   r
 }
 
+// Where files for a while go: Windows has a variable for that, and no `/tmp`.
+proc vsort.usual_dir() -> Str {
+  if fs.exists("/tmp") {
+    "/tmp"
+  } else {
+    match env.var("TEMP") {
+      value(s) => s,
+      missing => "/tmp",
+      error(_) => "/tmp",
+    }
+  }
+}
+
 proc main() -> i64 {
   let p = args.program("vsort", "Sorts the lines of files.");
   let added(p, numbers) = args.flag(p, "numeric-sort", "n", "By the number at the beginning.");
@@ -1299,10 +1312,10 @@ proc main() -> i64 {
             s
           } else {
             Str.drop(s);
-            "/tmp"
+            vsort.usual_dir()
           },
-          missing => "/tmp",
-          error(_) => "/tmp",
+          missing => vsort.usual_dir(),
+          error(_) => vsort.usual_dir(),
         }
       };
       let unique = args.has(a, unique);

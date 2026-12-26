@@ -1,0 +1,35 @@
+// `rename OPEN FROM TO..`: opens a file, renames each FROM to the TO after it, and prints the error of each, 0 if there is none.
+
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let path = text.nth(args, 0, "");
+  let opened = fs.open(path);
+  Str.drop(path);
+  let ok(h) = opened else {
+    error(code) => {
+      text.drop_list(args);
+      code
+    },
+  };
+  loop (i: i64 = 1) -> Unit {
+    let from = text.nth(args, i, "");
+    let to = text.nth(args, i + 1, "");
+    let more = to != "";
+    if more {
+      match fs.rename(from, to) {
+        ok => std.print_line("0"),
+        error(code) => std.print_line($"{code}"),
+      }
+    }
+    Str.drop(from);
+    Str.drop(to);
+    if more { continue(i + 2) } else { break({}) }
+  }
+  text.drop_list(args);
+  io.close(h);
+  0
+}

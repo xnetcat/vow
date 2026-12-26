@@ -1,5 +1,7 @@
 //! Programs as libraries for C (docs/FFI.md): `vow build --emit obj|lib|shared`. The callers are compiled and linked by the
 //! tools of the system, which so also read the files.
+// Not on Windows, for which there are no libraries yet.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -813,6 +815,8 @@ fn what_is_no_library() {
         "that this library calls",
     );
     refused("proc f() -> Unit { }\nexport proc g() -> Unit { spawn f(); }", "E3900", "threads");
+    // C would not know how long it may use the result.
+    refused("export fn f(ref s: Str) -> ref Str { s }", "E2550", "no Vow program");
     refused("export fn f(ghost n: i64) -> i64 { 1 }", "E3015", "ghost");
     let month = "type Month = i64 where 1 <= self && self <= 12\n";
     refused(&format!("{month}export fn f(m: Month) -> i64 {{ m }}"), "E3015", "with the condition in a `where`");
@@ -828,7 +832,7 @@ fn what_is_no_library() {
         assert!(out.stderr.contains(says), "{says}: {}", out.stderr);
     };
     usage(&["--emit", "exe"], "unknown kind of library `exe`");
-    for other in ["wasm", "web", "macos-x86_64", "wasi", "component"] {
+    for other in ["wasm", "web", "macos-x86_64", "windows-x86_64", "wasi", "component"] {
         usage(&["--emit", "lib", "--target", other], &format!("not for {other}"));
     }
     // Names that C has already, because of the name of the file.

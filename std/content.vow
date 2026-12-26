@@ -244,8 +244,8 @@ proc content.ranges(ref s: Str, n: i64) -> content.Ranges {
       let dash = option.or(text.find_byte(one, '-', 0), -1);
       let first = text.slice(one, 0, dash);
       let last = text.slice(one, dash + 1, Str.len(one));
-      let a = http.digits(first);
-      let b = http.digits(last);
+      let a = http.digits(text.whole(first));
+      let b = http.digits(text.whole(last));
       let no_first = Str.len(first) == 0;
       let no_last = Str.len(last) == 0;
       // Nothing between two commas counts for nothing.

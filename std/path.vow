@@ -1,7 +1,8 @@
 // Names of files as text: joining, cleaning, taking apart. Nothing here looks at the disk; `std/fs.vow` does.
 // `import "std/path.vow";`
 //
-// A path is a sequence of names with `/` between them, as on Linux and in the Wasm of Vow; `\` is a character like any other.
+// A path is a sequence of names with `/` between them, as on Linux and in the Wasm of Vow; `\` is a character like any other, on
+// Windows, too. Only `is_local` knows that Windows takes it for a `/`.
 // `normal` goes by the text alone: if `a` is a link to elsewhere, `a/..` on the disk is not `.`.
 //
 // Every function takes time linear in the length of its arguments. Proved: that all places are in bounds and that every call
@@ -9,6 +10,8 @@
 
 import "std/text.vow";
 
+// Whether `p` begins with a `/`. On Windows `C:/a`, `C:\a`, `\a` and `\\host\share\a` do not and still lead out of every directory: for a name
+// that comes from elsewhere `is_local` is the check.
 fn path.is_absolute(ref p: Str) -> Bool { text.byte_at(p, 0) == '/' }
 
 // The end of the name that `i` is in: the next `/` or the end of `p`.
@@ -98,25 +101,43 @@ fn path.join(ref dir: Str, ref name: Str) -> Str {
   }
 }
 
-// What `p` means in the directory `dir`: `p` itself if it is absolute, else `join(dir, p)`.
+// What `p` means in the directory `dir`: `p` itself if it is absolute, else `join(dir, p)`. That the result begins with `dir` does not say that it
+// is in there: on Windows `..\a` leads out. For a name that comes from elsewhere `is_local` is the check.
 fn path.resolve(ref dir: Str, ref p: Str) -> Str {
   if path.is_absolute(p) { path.normal(p) } else { path.join(dir, p) }
 }
 
-// Whether `p`, joined to a directory, stays in it: it is not empty, not absolute, has no `..` that leads out of it, and no
-// byte 0. A link on the disk can still lead elsewhere.
+fn path.has(ref p: Str, c: i64) -> Bool {
+  match text.find_byte(p, c, 0) {
+    none => false,
+    some(_) => true,
+  }
+}
+
+// Whether `p` begins with a letter and `:`, as in `C:/a` and `c:a`: Windows reads such a name as one of a disk.
+fn path.has_disk(ref p: Str) -> Bool {
+  let c = text.lower_byte(text.byte_at(p, 0));
+  'a' <= c && c <= 'z' && text.byte_at(p, 1) == ':'
+}
+
+// Whether `p`, joined to a directory, stays in it, on every system: it is not empty, not absolute, has no `..` that leads out of
+// it, no byte 0, no `\` and no letter with a `:` in front.
+//
+// The last two are for Windows, where `..\a` leads out and `C:/a` is absolute. They are refused on Linux, too, where a file may have
+// such a name: the same program means the same everywhere, and an archive that is safe on one system is safe on the others.
+//
+// A link on the disk can still lead elsewhere.
 fn path.is_local(ref p: Str) -> Bool {
-  if Str.len(p) == 0 || path.is_absolute(p) {
+  if Str.len(p) == 0 || path.is_absolute(p) || path.has_disk(p) || path.has(p, 0) || path.has(p, '\\') {
     false
   } else {
     let clean = path.normal(p);
     let out = text.byte_at(clean, 0) == '.' && text.byte_at(clean, 1) == '.'
       && (Str.len(clean) == 2 || text.byte_at(clean, 2) == '/');
+    // `a/../C:/b` is `C:/b`.
+    let disk = path.has_disk(clean);
     let _ = Str.drop(clean);
-    match text.find_byte(p, 0, 0) {
-      none => if out { false } else { true },
-      some(_) => false,
-    }
+    !out && !disk
   }
 }
 

@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use vow_cli::load::load_to_read;
 use vow_cli::{check_loaded, new_checker, FIRST_USER_FILE};
 use vow_core::Span;
+use vow_lsp::engine::identity;
 
-/// The root of the repository.
+/// The root of the repository, as the engine names its files.
 pub fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("the repository")
+    identity(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 /// An empty directory for the test `name`.
@@ -18,7 +19,7 @@ pub fn directory(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lsp-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a directory for the test");
-    dir.canonicalize().expect("the directory")
+    identity(&dir)
 }
 
 /// Runs `f` for each of `items` in a thread of its own.

@@ -506,7 +506,11 @@ proc process.start(c: process.Command) -> process.Started {
     process.find(program, dir)
   };
   let described = match found {
-    none => process.Described.error(io.not_found()),
+    // Where no program can be started at all, that is the reason.
+    none => match process.id_once() {
+      ok(n) => process.Described.error(io.not_found()),
+      error(code) => process.Described.error(code),
+    },
     some(path) => {
       let r = process.describe(path, program, args, dir, settings, clear);
       Str.drop(path);

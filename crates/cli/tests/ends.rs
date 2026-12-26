@@ -43,6 +43,12 @@ proc leftmost(t: Tree) -> i64 ends {
     match t { leaf => break(last), node(l, v, r) => { total(r); continue(l, v) } }
   }
 }
+proc last_of(ref t: Tree) -> ref Tree ends {
+  loop (ref at: Tree = t) -> Tree {
+    match at { leaf => break(at), node(l, v, r) => match r { leaf => break(at), node(a, b, c) => continue(r) } }
+  }
+}
+proc value(ref t: Tree) -> i64 ends { match t { leaf => 0, node(l, v, r) => v } }
 rec {
   proc even(n: i64) -> Bool ends by n { if n <= 0 { true } else { odd(n - 1) } }
   proc odd(n: i64) -> Bool ends by n { if n <= 0 { false } else { even(n - 1) } }
@@ -59,6 +65,9 @@ proc main() -> i64 {
   io.print_i64(fib(10));
   io.print_i64(total(tree()));
   io.print_i64(leftmost(tree()));
+  let t = tree();
+  io.print_i64(value(last_of(t)));
+  io.print_i64(total(t));
   each(2, proc(i) => { io.print_i64(i) });
   if even(10) { serve() } else { 1 }
 }
@@ -73,7 +82,7 @@ fn every_reason_for_an_end() {
         let out = vow(&[&["run", file.to_str().unwrap()], more].concat());
         assert_eq!(out.status, Some(0), "{}", out.stderr);
         let said: Vec<&str> = out.stdout.split_whitespace().collect();
-        assert_eq!(said, ["45", "3", "2", "1", "10", "55", "11", "5", "0", "1", "0", "0", "1", "3"]);
+        assert_eq!(said, ["45", "3", "2", "1", "10", "55", "11", "5", "4", "11", "0", "1", "0", "0", "1", "3"]);
     }
 }
 
@@ -102,6 +111,20 @@ proc main() -> i64 ends {
 
 /// What is tried, the code that it gets, and the program.
 const ATTACKS: &[(&str, &str, &str)] = &[
+    (
+        "the same view in each round",
+        "E2702",
+        r"type L : Own { nil, cons(x: i64, rest: L) }
+proc f(ref l: L) -> i64 ends { loop (ref at: L = l) -> i64 { match at { nil => break(0), cons(x, rest) => continue(at) } } }",
+    ),
+    (
+        "a view of the start again",
+        "E2702",
+        r"type L : Own { nil, cons(x: i64, rest: L) }
+proc f(ref l: L) -> i64 ends {
+  loop (ref at: L = l) -> i64 { match at { nil => break(0), cons(x, rest) => if x == 0 { continue(rest) } else { continue(l) } } }
+}",
+    ),
     (
         "the same number in each round",
         "E2702",

@@ -490,6 +490,11 @@ impl FnTable {
         self.funcs[id.0 as usize] = Some(f);
     }
 
+    /// The functions that [`FnTable::memo`] made.
+    pub(crate) fn runtime(&self) -> HashSet<FuncId> {
+        self.memo.values().copied().collect()
+    }
+
     /// The runtime function named `key`, built by `build` (given its own id, for self
     /// tail calls) the first time it is needed.
     pub(crate) fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {

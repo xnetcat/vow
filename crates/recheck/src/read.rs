@@ -108,6 +108,8 @@ pub(crate) struct Function<'s> {
     /// The conditions of `where` are the last.
     pub params: Vec<Param<'s>>,
     pub ret: Option<Expr<'s>>,
+    /// `-> ref T`, with the names of `-> ref(a, b) T`.
+    pub lends: Option<Vec<&'s str>>,
     pub needs: Vec<(String, Vec<Expr<'s>>)>,
     /// Of a proc the measure after `ends by`.
     pub decreases: Option<Expr<'s>>,
@@ -563,6 +565,7 @@ impl<'s> Reader<'s> {
                     export,
                     params: Vec::new(),
                     ret,
+                    lends: None,
                     needs: Vec::new(),
                     decreases: None,
                     ends: Ends::Unsaid,
@@ -689,10 +692,38 @@ impl<'s> Reader<'s> {
         self.skip()
     }
 
+    /// The `(a, b)` of `-> ref(a, b) T`. In `-> ref (T)` the parentheses belong to the type: it ends there.
+    fn lenders(&mut self) -> R<Vec<&'s str>> {
+        let start = self.at;
+        if self.sign("(") {
+            let mut names = Vec::new();
+            while let Tok::Word(w) = *self.peek() {
+                names.push(w);
+                self.at += 1;
+                if !self.sign(",") {
+                    break;
+                }
+            }
+            let ends = matches!(self.peek(), Tok::Sign(")")) && self.sign(")");
+            let more = match *self.peek() {
+                Tok::Word(w) => !matches!(w, "where" | "needs" | "decreases"),
+                Tok::Sign(s) => s == "(",
+                _ => false,
+            };
+            if ends && more && !names.is_empty() {
+                return Ok(names);
+            }
+            self.at = start;
+        }
+        Ok(Vec::new())
+    }
+
     fn function(&mut self, is_proc: bool, export: bool) -> R<Function<'s>> {
         self.need("(")?;
         let mut params = self.list(")", Self::param)?;
-        let ret = if self.sign("->") { Some(self.expr()?) } else { None };
+        let arrow = self.sign("->");
+        let lends = if arrow && self.word("ref") { Some(self.lenders()?) } else { None };
+        let ret = if arrow { Some(self.expr()?) } else { None };
         self.conditions(&mut params)?;
         let decreases = if self.word("decreases") { Some(self.expr()?) } else { None };
         let mut needs = Vec::new();
@@ -716,7 +747,7 @@ impl<'s> Reader<'s> {
                 decreases = Some(self.expr()?);
             }
         }
-        Ok(Function { is_proc, export, params, ret, needs, decreases, ends, link: Link::Body })
+        Ok(Function { is_proc, export, params, ret, lends, needs, decreases, ends, link: Link::Body })
     }
 
     /// `where lo: a, b`: ghost parameters.

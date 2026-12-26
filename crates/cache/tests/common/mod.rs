@@ -242,6 +242,7 @@ pub fn probes(env: &Env, names: &[Name]) -> Vec<Decl> {
                 decreases: None,
                 ends: vow_core::Ends::Unsaid,
                 span: at(0),
+                lends: None,
             }));
         }
     }

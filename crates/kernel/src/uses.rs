@@ -23,6 +23,8 @@ const MAX_REPEATED: u64 = 200_000;
 struct Uses {
     read: BTreeSet<u32>,
     consumed: BTreeSet<u32>,
+    /// How the loops around take what a `continue` gives them, the innermost last.
+    rounds: Vec<Vec<Mult>>,
 }
 
 /// An argument: how it is passed, the term, its type and what its parameter is called.
@@ -61,11 +63,12 @@ impl Checker<'_> {
                     }
                     _ => None,
                 };
+                let assembles = place && self.constructs(head);
                 self.uses(ctx, head, k, true, out);
                 for (i, (a, _)) in args.iter().enumerate() {
                     match mults.as_ref().and_then(|m| m.get(i)) {
                         Some(Mult::Ghost) => {}
-                        m => self.uses(ctx, a, k, m == Some(&Mult::Ref), out),
+                        m => self.uses(ctx, a, k, m == Some(&Mult::Ref) || (assembles && m == Some(&Mult::Linear)), out),
                     }
                 }
             }
@@ -75,18 +78,25 @@ impl Checker<'_> {
             }
             Term::Let { mult, val, body, .. } => {
                 if *mult != Mult::Ghost {
-                    self.uses(ctx, val, k, false, out);
+                    self.uses(ctx, val, k, *mult == Mult::Ref, out);
                 }
                 self.uses(ctx, body, under(1), place, out);
             }
             Term::Lam { body, .. } => self.uses(ctx, body, under(1), false, out),
             Term::EqElim { base, .. } => self.uses(ctx, base, k, place, out),
             Term::Loop { vars, body, .. } => {
-                vars.iter().filter(|v| v.mult != Mult::Ghost).for_each(|v| self.uses(ctx, &v.init, k, false, out));
-                self.uses(ctx, body, under(vars.len()), false, out);
+                vars.iter().filter(|v| v.mult != Mult::Ghost).for_each(|v| self.uses(ctx, &v.init, k, v.mult == Mult::Ref, out));
+                out.rounds.push(vars.iter().map(|v| v.mult).collect());
+                self.uses(ctx, body, under(vars.len()), place, out);
+                out.rounds.pop();
             }
-            Term::Continue { args, .. } => args.iter().for_each(|a| self.uses(ctx, a, k, false, out)),
-            Term::Break { value, .. } => self.uses(ctx, value, k, false, out),
+            Term::Continue { args, .. } => {
+                let mults = out.rounds.last().cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    self.uses(ctx, a, k, mults.get(i) == Some(&Mult::Ref), out);
+                }
+            }
+            Term::Break { value, .. } => self.uses(ctx, value, k, place, out),
             _ => {}
         }
     }
@@ -127,7 +137,7 @@ impl Checker<'_> {
             (Mult::Ghost, _) | (_, Term::Var { .. } | Term::Int { .. } | Term::Str { .. } | Term::Global { .. }) => false,
             // A lambda reads when it is called, which is after this.
             (_, Term::Lam { .. }) => false,
-            (Mult::Ref, t) => !self.may_lend(ctx, t),
+            (Mult::Ref, t) => !self.may_lend(ctx, t) && !self.view(ctx, t, &args[*i].2),
             _ => true,
         };
         let mut left: Vec<usize> = (0..args.len()).filter(moves).collect();
@@ -144,25 +154,33 @@ impl Checker<'_> {
     }
 
     /// Adds to `ends` what the paths through the loop body `t`, below `k` binders, consume before a
-    /// `break`, and to `goes_on` what they do before a `continue`. `so_far` is what came before `t`.
-    fn paths(&self, ctx: &Ctx, t: &Term, k: u32, mut so_far: Uses, (ends, goes_on): (&mut BTreeSet<u32>, &mut BTreeSet<u32>)) {
+    /// `break`, and to `goes_on` what they do before a `continue`. `so_far` is what came before `t`. With
+    /// `lends` what a `break` gives stays where it is.
+    fn paths(
+        &self,
+        ctx: &Ctx,
+        t: &Term,
+        (k, lends): (u32, bool),
+        mut so_far: Uses,
+        (ends, goes_on): (&mut BTreeSet<u32>, &mut BTreeSet<u32>),
+    ) {
         let under = |n: usize| k.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
         match t {
             Term::Let { mult, val, body, .. } => {
                 if *mult != Mult::Ghost {
-                    self.uses(ctx, val, k, false, &mut so_far);
+                    self.uses(ctx, val, k, *mult == Mult::Ref, &mut so_far);
                 }
-                self.paths(ctx, body, under(1), so_far, (ends, goes_on));
+                self.paths(ctx, body, (under(1), lends), so_far, (ends, goes_on));
             }
             Term::Match { scrut, eq_name, arms, borrow, .. } => {
                 self.uses(ctx, scrut, k, *borrow, &mut so_far);
                 for a in arms {
                     let k = under(a.binders.len() + usize::from(eq_name.is_some()));
-                    self.paths(ctx, &a.body, k, so_far.clone(), (ends, goes_on));
+                    self.paths(ctx, &a.body, (k, lends), so_far.clone(), (ends, goes_on));
                 }
             }
             t => {
-                self.uses(ctx, t, k, false, &mut so_far);
+                self.uses(ctx, t, k, lends, &mut so_far);
                 if let Term::Continue { .. } = t { goes_on } else { ends }.extend(so_far.consumed);
             }
         }
@@ -170,11 +188,12 @@ impl Checker<'_> {
 
     /// The loop `t`, whose body is `body` when it is elaborated, with the owned variables from
     /// outside of it that its `break`s consume as variables of its own. `None` when there are none.
-    pub(crate) fn carrying(&mut self, ctx: &Ctx, t: &Term, body: &Term) -> R<Option<TermRef>> {
+    pub(crate) fn carrying(&mut self, ctx: &Ctx, t: &Term, body: &Term, lends: bool) -> R<Option<TermRef>> {
         let Term::Loop { vars, ret, ends: rounds, body: source, span } = t else { return Ok(None) };
         let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
         let (mut ends, mut goes_on) = (BTreeSet::new(), BTreeSet::new());
-        self.paths(ctx, body, n, Uses::default(), (&mut ends, &mut goes_on));
+        let before = Uses { rounds: vec![vars.iter().map(|v| v.mult).collect()], ..Uses::default() };
+        self.paths(ctx, body, (n, lends), before, (&mut ends, &mut goes_on));
         // What is gone in the next round cannot be carried there: that stays an error.
         // The oldest first: the type of a variable can mention those before it.
         let mut carried: Vec<u32> = ends.iter().rev().filter(|v| !goes_on.contains(v)).copied().collect();

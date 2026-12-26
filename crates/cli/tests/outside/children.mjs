@@ -3,7 +3,12 @@
 import { execFileSync, spawn as start } from "node:child_process";
 
 /** The memory that a program has now, in KB. Linux and macOS have the same `ps`; only Linux has `/proc`. */
-export const memory = (p) => Number(execFileSync("ps", ["-o", "rss=", "-p", String(p.pid)], { encoding: "latin1" }));
+export const memory = (p) => {
+  if (process.platform !== "win32") return Number(execFileSync("ps", ["-o", "rss=", "-p", String(p.pid)], { encoding: "latin1" }));
+  // "peer.exe","4711","Console","1","12,345 K"
+  const line = execFileSync("tasklist", ["/FI", `PID eq ${p.pid}`, "/FO", "CSV", "/NH"], { encoding: "latin1" });
+  return Number(line.trim().split('","')[4].replace(/\D/g, ""));
+};
 
 const LAST = 4000;
 const all = [];

@@ -12,7 +12,7 @@ use vow_cli::again::{Again, Ran};
 use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
 use vow_cli::ends;
-use vow_cli::files::write_file;
+use vow_cli::files::{same_file, write_file};
 use vow_cli::json::Json;
 use vow_cli::order;
 use vow_cli::stack::Report;
@@ -23,7 +23,7 @@ use vow_cli::{
 use vow_core::sha256::sha256;
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
+const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -227,8 +227,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         return Err("--most is an option of --stack".into());
     }
     let target = args.target.or(Target::host());
-    if args.cpu == Some(Cpu::Avx2) && target != Some(Target::LinuxX86_64) {
-        return Err("--cpu avx2 is an option of --target linux-x86_64".into());
+    if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64)) {
+        return Err("--cpu avx2 is an option of --target linux-x86_64 and --target windows-x86_64".into());
     }
     if args.cpu == Some(Cpu::Native) && target != Target::host() {
         return Err("--cpu native is for a program that runs on this machine, and --target names another one".into());
@@ -675,6 +675,9 @@ fn default_output(file: &str, target: Target) -> PathBuf {
     if target.is_wasm() {
         out.set_extension("wasm");
     }
+    if target == Target::WindowsX86_64 {
+        out.set_extension("exe");
+    }
     out
 }
 
@@ -699,15 +702,6 @@ fn library_name(args: &Args) -> String {
 /// What its file will be called, which a shared library says of itself.
 fn library_file(args: &Args, target: Target) -> String {
     output_path(args, target).file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-/// Whether `a` and `b` name the same file, through any path, symlink or hard link.
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
-    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -921,7 +915,7 @@ fn start(args: &Args, ran: &Ran) -> ExitCode {
     let bytes = ran.files.first().map_or(&[][..], |(_, b)| b);
     show(ran);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let exe = std::env::temp_dir().join(format!("vow-run-{}-{nanos}", std::process::id()));
+    let exe = std::env::temp_dir().join(format!("vow-run-{}-{nanos}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
     if let Err(e) = write_file(&exe, bytes, 0o700) {
         complain!("vow: cannot write {}: {e}", exe.display());
         return ExitCode::from(RUN_NOT_STARTED);

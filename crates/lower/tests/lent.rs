@@ -58,12 +58,14 @@ proc main() -> i64 {
   io.print_i64(both(Str, i64, "abc", 0, 7, fn(ref s: Str, n: i64) => Str.len(s) * 10 + n));
   io.print_i64(both(Str, i64, q.s, 1000, q.n + 1, fn(ref s: Str, n: i64) => Str.len(s) * 10 + n));
   let q(s, n) = q;
+  // A literal has no owner and needs none.
+  io.print_i64(of(Q, Q.q("abc", 8), fn(ref q: Q) => q.n + Str.len(q.s)));
   // What the value is made of may be used up.
   io.print_i64(both(i64, i64, eat(s), 1000, n + 1, pair));
   0
 }
 "#,
-        &[5, 17, 3, 4, 1, -1, 156, 11, 8, 11, 3, 37, 1057, 1057],
+        &[5, 17, 3, 4, 1, -1, 156, 11, 8, 11, 3, 37, 1057, 11, 1057],
     );
 }
 
@@ -90,7 +92,7 @@ fn what_must_be_freed_needs_an_owner() {
     for (body, code) in [
         ("of(Str, Str.clone(\"a\"), length)", "E2506"),
         ("Str.len(Str.from_i64(4))", "E2506"),
-        ("of(Q, Q.q(\"a\", 1), fn(ref q: Q) => q.n)", "E2506"),
+        ("of(Q, Q.q(Str.clone(\"a\"), 1), fn(ref q: Q) => q.n)", "E2506"),
         ("{ let s = Str.from_i64(5); both(i64, i64, eat(s), 0, eat(s), pair) }", "E2502"),
         ("{ let s = Str.from_i64(5); both(Str, i64, s, 0, eat(s), fn(ref s: Str, n: i64) => n) }", "E2501"),
         ("{ let s = Str.from_i64(5); of(i64, Str.len(s), id) }", "E2503"),

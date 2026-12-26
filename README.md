@@ -4,7 +4,7 @@
 [![License: Apache-2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
 
 Vow is a programming language whose compiler proves that every array index is in range, that no divisor is zero, and that all memory is freed
-exactly once. It finds most of these proofs itself, and it writes executables for Linux and macOS, WebAssembly and web pages without another compiler or linker.
+exactly once. It finds most of these proofs itself, and it writes executables for Linux, macOS and Windows, WebAssembly and web pages without another compiler or linker.
 
 It is made for code that AI agents write: when something cannot be proved, the message says what, and for which values it is false.
 
@@ -16,7 +16,13 @@ Version 0.1.0 is the first release. Expect errors in the compiler; nobody outsid
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
 ```
 
-This puts one program, `vow`, into `~/.local/bin`, for Linux and macOS on x86-64 and ARM64. [Install](docs/INSTALL.md) has the other ways, and how to
+This puts one program, `vow`, into `~/.local/bin`, for Linux and macOS on x86-64 and ARM64. On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex
+```
+
+[Install](docs/INSTALL.md) has the other ways, and how to
 remove it.
 
 ## A program with a mistake
@@ -75,7 +81,7 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler, a skill and `vow mcp` |
-| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, WebAssembly, a browser page; each machine builds for all |
+| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, Windows on x86-64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
@@ -84,7 +90,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 - Arithmetic on `i64` wraps around. An overflow that only makes a number wrong is accepted, unless you state a bound for it.
 - A loop may run for ever, and threads may wait for each other for ever.
 - There is one integer type, `i64`, and there are no traits, methods or exceptions.
-- Nothing proves what a C library does. WebAssembly in a browser has no sockets. There is no Windows and no package registry.
+- Nothing proves what a C library does. WebAssembly in a browser has no sockets. A program for Windows cannot call C yet and has no windows of its own (`--window`). There is no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
 [Roadmap](docs/ROADMAP.md) has what is missing.

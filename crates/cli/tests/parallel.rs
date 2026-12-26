@@ -4,6 +4,9 @@
 //! the order in which threads meet is explored in `crates/lower/tests/chan.rs`, and what a host in JavaScript
 //! does with such a module is in `wasm_threads.rs`.
 
+// Windows has no signals.
+#![cfg_attr(windows, allow(unused_imports))]
+
 mod common;
 use common::*;
 use std::io::{BufRead, BufReader};
@@ -49,12 +52,18 @@ impl Built {
         on_processors(cpus, if mode.ends_with(".wasm") { in_engine("node", &file) } else { Command::new(file) })
     }
 
-    /// The shell command that runs the program on the processors `cpus`, with at most `kib` of memory.
-    fn within(&self, mode: &str, cpus: &str, kib: u64) -> String {
+    /// The command that runs the program on the processors `cpus`, with at most `kib` of memory. It ends with a status as a
+    /// shell gives it.
+    fn within(&self, mode: &str, cpus: &str, kib: u64) -> Command {
         let exe = self.dir.path(mode);
         let limit = limited(&self.dir.path("p.vow"), &exe, mode == MODES[0], kib);
+        if cfg!(windows) {
+            return Command::new(exe);
+        }
         let on = if cpus == "any" { String::new() } else { format!("taskset -c {cpus} ") };
-        format!("{limit}{on}'{}'", exe.display())
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(format!("{limit}{on}'{}'; exit $?", exe.display()));
+        c
     }
 
     /// Runs both modules in Node on one processor and on four, and in the other engines, with at most
@@ -348,14 +357,20 @@ proc main() -> i64 {
 /// saying `message` once.
 fn ends(name: &str, src: &str, status: i32, message: &str) {
     let b = built(name, src);
+    // What Windows gives for a signal: a full stack, and an instruction that there is not.
+    let there = match status {
+        139 if cfg!(windows) => 0xC00000FD_u32 as i32,
+        132 if cfg!(windows) => 0xC000001D_u32 as i32,
+        _ => status,
+    };
     for mode in MODES {
         for cpus in PROCESSORS {
-            let program = b.within(mode, cpus, 2_000_000);
+            let mut program = b.within(mode, cpus, 2_000_000);
             for i in 0..4 {
-                let out = run_cmd(Command::new("sh").arg("-c").arg(format!("{program}; exit $?")), LIMIT);
+                let out = run_cmd(&mut program, LIMIT);
                 let what = format!("{name} ({mode}, processors {cpus}, run {i})");
                 assert!(!out.timed_out, "{what} hangs");
-                assert_eq!((out.status, &*out.stdout), (Some(status), "7\n"), "{what}: {}", out.stderr);
+                assert_eq!((out.status, &*out.stdout), (Some(there), "7\n"), "{what}: {}", out.stderr);
                 assert_eq!(out.stderr.matches(message).count(), 1, "{what}: {}", out.stderr);
             }
         }
@@ -421,6 +436,7 @@ proc main() -> i64 {
 }
 
 /// Threads that wait are stopped, continued and interrupted, and wait on.
+#[cfg(unix)]
 #[test]
 fn signals_do_not_disturb() {
     let src = "
@@ -598,7 +614,7 @@ proc main() -> i64 {
     let b = built("small", src);
     for mode in MODES {
         for cpus in PROCESSORS {
-            let out = run_cmd(Command::new("sh").arg("-c").arg(b.within(mode, cpus, 300_000)), LIMIT);
+            let out = run_cmd(&mut b.within(mode, cpus, 300_000), LIMIT);
             assert_eq!((out.status, &*out.stdout), (Some(0), "450000000\n"), "{mode}, processors {cpus}: {}", out.stderr);
         }
     }
@@ -626,7 +642,7 @@ fn freed_memory_serves_other_sizes() {
     src += &main;
     let b = built("sizes", &src);
     for mode in MODES {
-        let out = run_cmd(Command::new("sh").arg("-c").arg(b.within(mode, PROCESSORS[0], 300_000)), LIMIT);
+        let out = run_cmd(&mut b.within(mode, PROCESSORS[0], 300_000), LIMIT);
         assert_eq!((out.status, &*out.stdout), (Some(0), "3145728\n"), "{mode}: {}", out.stderr);
     }
     b.modules_print(300_000_000 / 65536, 0, "3145728\n");
@@ -1273,7 +1289,11 @@ proc main() -> i64 {
                 Command::new(built.dir.path(mode)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
             let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
             assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
+            #[cfg(windows)]
+            let kib = pages(&child).1 >> 10;
+            #[cfg(unix)]
             let ps = Command::new("ps").args(["-o", "rss=", "-p", &child.id().to_string()]).output().expect("ps");
+            #[cfg(unix)]
             let kib: u64 = String::from_utf8_lossy(&ps.stdout).trim().parse().expect("a number");
             drop(child.stdin.take());
             assert_eq!(lines.next().expect("a line").expect("text"), sum, "{name}, {mode}");
@@ -1281,6 +1301,31 @@ proc main() -> i64 {
             assert!((1..64 << 10).contains(&kib), "{name}, {mode}: {kib} KiB are still there");
         }
     }
+}
+
+/// How often `child` got a page of memory from the system, and how many bytes it has.
+#[cfg(windows)]
+fn pages(child: &std::process::Child) -> (u64, u64) {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    /// `PROCESS_MEMORY_COUNTERS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        most: usize,
+        now: usize,
+        others: [usize; 6],
+    }
+    extern "system" {
+        fn K32GetProcessMemoryInfo(process: RawHandle, to: *mut Counters, size: u32) -> i32;
+    }
+    let size = std::mem::size_of::<Counters>() as u32;
+    let mut c = Counters { size, ..Default::default() };
+    // SAFETY: the handle is open as long as `child` is there, and `c` has the size that is said.
+    let ok = unsafe { K32GetProcessMemoryInfo(child.as_raw_handle(), &mut c, size) };
+    assert!(ok != 0, "{}", std::io::Error::last_os_error());
+    (c.faults.into(), c.now as u64)
 }
 
 /// A loop that takes and drops the same large block gets its pages from the system again only now and then.
@@ -1313,12 +1358,16 @@ proc main() -> i64 {
         let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
         let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
         assert_eq!(lines.next().expect("a line").expect("text"), "210");
+        #[cfg(windows)]
+        let faults = pages(&child).0;
+        #[cfg(unix)]
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("its numbers");
         drop(child.stdin.take());
         assert!(child.wait().expect("the end").success());
         // The name, in brackets, is the second of the words, and `minflt` the tenth.
-        let after = stat.rsplit(')').next().expect("the rest");
-        (after.split_whitespace().nth(7).expect("a word").parse().expect("a number"), 4096)
+        #[cfg(unix)]
+        let faults = stat.rsplit(')').next().expect("the rest").split_whitespace().nth(7).expect("a word").parse().expect("a number");
+        (faults, 4096)
     };
     let ms = start.elapsed().as_millis() as u64;
     // The first time, once more, and then once for each four nanoseconds that a byte costs. How often that is depends on
