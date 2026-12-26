@@ -178,7 +178,7 @@ fn file_operations(rng: &mut Rng) -> Program {
         // Handles 3 to 6: some open, some not.
         let h = 3 + rng.below(4) as i64;
         let n = rng.below(40) as i64;
-        match rng.below(18) {
+        match rng.below(19) {
             0..=3 => {
                 let flags = [0, 0, 1 | 0o100, 2 | 0o100, 1 | 0o100 | 0o1000, 1 | 0o2000 | 0o100, 2, 1 | 0o100 | 0o200, 0o200_000];
                 s.sys(SysOp::Open, &[name, flags[rng.below(flags.len())] | 0o2_000_000, 0o644]);
@@ -218,6 +218,7 @@ fn file_operations(rng: &mut Rng) -> Program {
                 let mode = prim(PrimOp::And, vec![load64(int(BUF + 64 + 24)), int(if cfg!(windows) { 0o600 } else { 0o7777 })]);
                 s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(mode), Expr::Unit, Ty::Unit));
             }
+            18 => s.sys(SysOp::Truncate, &[h, rng.below(60) as i64 - 10]),
             _ => s.sys(SysOp::Dup, &[h, 1030, 3]),
         }
     }

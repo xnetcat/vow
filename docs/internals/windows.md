@@ -32,6 +32,10 @@ A program does the same as on the other targets. What of Windows shows through:
 ## What is missing
 
 - Calls of C and libraries for C (`E4070`), and windows for `std/ui` (`--window` is refused).
+- Locks of files: a program that reaches `fs.lock` or `fs.find_lock` is refused when it is built (`E3900`), and with them `std/sqlite.vow` and `std/kv.vow`. An error while it
+  runs would come too late for a program that ignores it and writes. `LockFileEx` cannot take their place as it is: it keeps others from reading the bytes, and has no
+  question who has a lock. (`Lock`, `FindLock`)
+- The cache of `vow` itself, `.vow-cache`, without a key in `VOW_CACHE_KEY` ([TRUST.md](../TRUST.md#what-is-remembered)).
 - Other programs: everything in `std/process.vow` that starts one or sends a signal gives `io.unsupported()` (38), as in WebAssembly. `process.id()` is 0. `process.exit`
   works. In the operations of the system these are `Spawn`, `Wait`, `Kill` and `Getpid`.
 - The console as a terminal of `std/term.vow`: `term.open`, `term.hold` and `term.resize` give `io.unsupported()`, `term.is_terminal` is false and `term.size_of` unknown, so

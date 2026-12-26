@@ -23,6 +23,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if os.name == "nt":
+    # On Windows `vow` has a cache only with a key from here (docs/TRUST.md).
+    os.environ.setdefault("VOW_CACHE_KEY", "the key of the tests, which hide nothing")
 TIMES = os.path.join(ROOT, "ci", "test-times.tsv")
 UNKNOWN_SECONDS = 30.0
 

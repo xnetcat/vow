@@ -1201,6 +1201,21 @@ fn sys_fsync(number) {
   return e;
 }
 
+fn sys_truncate(number, size) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let e = -EINVAL;
+  if u32[d + KIND] == FILE && u32[d + FLAGS] & 3 && size >= 0 {
+    // The new end of the file. The position of nobody changes, and what is new is zeros.
+    let end[8];
+    u64[end] = size;
+    e = 0;
+    if !SetFileInformationByHandle(u64[d + HANDLE], 6, end, 8) { e = failure(); }
+  }
+  drop(d);
+  return e;
+}
+
 fn store(d) {
   let kind = u32[d + KIND];
   // Windows writes what it knows about directories by itself.

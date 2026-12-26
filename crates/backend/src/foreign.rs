@@ -145,8 +145,13 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
     Ok(())
 }
 
-/// What a target cannot do for a program that calls C.
+/// What a target cannot do for a program.
 pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Result<(), BackendError> {
+    if target == Target::X86_64Windows && crate::x86win::REFUSED.iter().any(|op| uses.has_sys(*op)) {
+        return Err(BackendError::unsupported(
+            "locks of files, which `fs.lock` and `fs.find_lock` take, and with them `std/sqlite.vow` and `std/kv.vow`",
+        ));
+    }
     if !uses.foreign {
         return Ok(());
     }

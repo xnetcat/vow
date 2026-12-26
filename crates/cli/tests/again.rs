@@ -312,6 +312,7 @@ fn build() -> [&'static str; 6] {
     ["build", "main.vow", "-o", "built", "--target", native()]
 }
 
+#[cfg(unix)]
 #[test]
 fn what_was_built_is_there_again_whatever_happened_to_it() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -460,6 +461,7 @@ fn entries_of_another_program_are_not_believed() {
     assert_eq!(out.status, Some(1), "{}", out.stdout);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_that_others_can_write_to_is_not_believed() {
     use std::os::unix::fs::PermissionsExt;
@@ -571,6 +573,7 @@ fn a_file_that_cannot_be_written_is_an_error_though_it_is_there() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_that_cannot_be_written_costs_only_time() {
     let (dir, cache) = start("full");
@@ -675,6 +678,7 @@ fn what_a_file_does_not_import_changes_nothing_in_it() {
     good(&files, &[("a.vow", twice.replace("x + x }", "x + x + 1 }")), ("main.vow", itself + "// More.\n")], "in the file itself");
 }
 
+#[cfg(unix)]
 #[test]
 fn what_comes_out_of_a_pipe_is_checked_each_time() {
     let (dir, cache) = start("pipe");
@@ -1097,7 +1101,6 @@ fn no_command_gets_the_answer_of_another() {
 /// `vow build --emit` makes two files, and both are there again.
 #[test]
 fn a_library_and_its_header_are_there_again() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("again-library");
     let cache = dir.path("cache");
     let text = std::fs::read_to_string(root().join("examples/library/series.vow")).expect("the example");
@@ -1106,7 +1109,7 @@ fn a_library_and_its_header_are_there_again() {
         let args = ["build", "series.vow", "--emit", kind, "-o", to, "--target", "linux-x86_64"];
         let out = vow(&dir.0, &cache, &[&args, more].concat());
         assert_eq!(out.status, Some(0), "{kind} {to}: {}", out.stderr);
-        let mode = dir.path(to).metadata().expect("built").permissions().mode() & 0o777;
+        let mode = vow_cli::files::mode_of(&dir.path(to)).expect("built");
         let read = |name: &str| std::fs::read(dir.path(name)).expect("a file");
         let files = (mode, read(to), read("series.h"));
         std::fs::remove_file(dir.path(to)).expect("rm");

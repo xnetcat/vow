@@ -432,7 +432,7 @@ fn fs.lock_bytes(kind: fs.Lock, first: i64, count: i64) -> Bytes(32) {
 //
 // The lock belongs to the open file, also between two files that one program has opened, and ends when that is closed. Programs
 // only keep to it when they ask, too. It works with the locks of `fcntl` that other programs take, such as SQLite.
-// `io.unsupported()` in WebAssembly, as Node has no locks.
+// `io.unsupported()` in WebAssembly, as Node has no locks. A program for Windows that reaches this does not build (`E3900`).
 proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done {
   let b = fs.lock_bytes(kind, first, count);
   let r = loop () -> io.Done {

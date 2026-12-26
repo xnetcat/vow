@@ -426,11 +426,12 @@ pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::Second
 }
 
 /// A part of the cache that was opened. If it cannot be used, that is said, once in each run, and everything goes on without it.
+/// Where there is none for anybody (docs/TRUST.md), nobody wants to read that each time.
 pub fn usable<T>(opened: std::io::Result<T>) -> Option<T> {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     opened
         .inspect_err(|e| {
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if vow_cache::possible() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 complain!("warning: the cache, or a part of it, cannot be used: {e}");
             }
         })

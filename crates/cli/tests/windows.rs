@@ -228,6 +228,89 @@ fn a_program_that_calls_c_is_refused() {
     assert!(!dir.path("out").exists());
 }
 
+/// Who does not get a lock must not write, so there is no program that asks for one and only hears of it while it runs.
+#[test]
+fn a_program_that_locks_files_is_refused() {
+    let lock = "import \"std/fs.vow\";\nproc main() -> i64 {\n  let ok(h) = fs.open(\"f\") else { error(code) => code };\n  CALL;\n  io.close(h);\n  0\n}\n";
+    let texts = [
+        lock.replace("CALL", "fs.lock(h, fs.Lock.read, 0, 1)"),
+        lock.replace("CALL", "fs.find_lock(h, fs.Lock.read, 0, 1)"),
+        std::fs::read_to_string(root().join("crates/cli/tests/db/sh.vow")).expect("read"),
+        std::fs::read_to_string(root().join("crates/cli/tests/db/kv.vow")).expect("read"),
+    ];
+    let dir = outside::Dir::new("locks-refused");
+    let main = dir.path("main.vow");
+    let vow = |more: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
+        c.arg("build").arg(&main).args(["--no-cache", "-o"]).arg(dir.path("out")).args(more).output().expect("run")
+    };
+    for text in &texts {
+        std::fs::write(&main, text).expect("write");
+        for more in [&["--target", "windows-x86_64"][..], &["--target", "windows-x86_64", "--no-opt"]] {
+            let out = vow(more);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(1) && !dir.path("out").exists(), "{said}");
+            assert!(said.contains("error[E3900]: not supported on this target: locks of files, which `fs.lock`"), "{said}");
+        }
+    }
+    // A program that has them and does not come there.
+    std::fs::write(&main, texts[0].replace("proc main", "proc other").to_string() + "proc main() -> i64 { 0 }\n").expect("write");
+    assert!(vow(&["--target", "windows-x86_64"]).status.success());
+}
+
+/// `fs.resize` through handles of every kind. The position stays, and what is new is zeros.
+#[test]
+fn the_size_of_an_open_file() {
+    let want = "both: ok 3, at 6\nlonger: ok 100000, at 6\nthen: abc and 99997 zeros\nwrites: ok 2, at 0\nappends: ok 1, at 0\nreads: 22\ndirectory: 22\n\
+                less than nothing: 22\ntoo much: true\nlast: 1\n";
+    let p = program("crates/cli/tests/outside/sizes.vow");
+    for target in [Target::Native, Target::Plain] {
+        let dir = outside::Dir::new("sizes");
+        let ran = p.run(target, &[""; 0], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    let (it, _) = p.interpret(|_| ());
+    assert_eq!(String::from_utf8_lossy(it.output()), want, "the interpreter");
+}
+
+/// On Windows there is a cache only with a key in `VOW_CACHE_KEY`, and nothing is said without one. With one, the second run is from the cache.
+#[test]
+fn a_cache_needs_a_key() {
+    let dir = outside::Dir::new("cached");
+    let (main, cache) = (dir.path("main.vow"), dir.path("cache"));
+    std::fs::write(&main, "fn twice(n: i64) -> i64 { n + n }\nproc main() { print(twice(4)); }\n").expect("write");
+    let vow = |key: Option<&str>, args: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
+        c.args(args).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, &cache).env_remove(vow_cache::KEY_VAR);
+        let out = c.envs(key.map(|k| (vow_cache::KEY_VAR, k))).output().expect("run");
+        let (said, wrong) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(out.status.success() && wrong.is_empty(), "{args:?}: {said}{wrong}");
+        said
+    };
+    if cfg!(windows) {
+        for args in [["check", "main.vow"], ["run", "main.vow"]] {
+            assert_eq!(vow(None, &args), vow(None, &args));
+        }
+        assert!(!cache.exists(), "nothing is written without a key");
+    }
+    let key = Some("a key for this test, of more than 32");
+    let entries = |name: &str| std::fs::read_dir(cache.join(name)).map_or(0, Iterator::count);
+    let first = vow(key, &["check", "main.vow"]);
+    let second = vow(key, &["check", "main.vow"]);
+    assert!(first.contains(" 0 reused") && !second.contains(" 0 reused") && second.contains(" 0 re-checked"), "{first}{second}");
+    assert_eq!([(); 2].map(|_| vow(key, &["run", "main.vow"])), ["8\n"; 2]);
+    assert!(entries("runs-1") > 0 && entries("code-1") > 0);
+    // Another key finds nothing.
+    assert_eq!(vow(Some("another key, also of more than 32"), &["check", "main.vow"]), first);
+    // A program that was built is there again, also when something else is in its place by now.
+    let build = ["build", "main.vow", "-o", "built.exe"];
+    vow(key, &build);
+    let built = std::fs::read(dir.path("built.exe")).expect("built");
+    std::fs::write(dir.path("built.exe"), "another").expect("write");
+    vow(key, &build);
+    assert!(std::fs::read(dir.path("built.exe")).expect("built") == built);
+}
+
 /// What `unsupported.vow` prints where there is no way to other programs: `io.unsupported()`, and never that a file is missing.
 fn unsupported(open: i64, secret: &str) -> String {
     format!("cmd: 38\n/bin/echo: 38\nerror(38)\npty: 38\nsend: 38\nid: 0\nterminal: false, unknown\nopen: {open}\n{secret}\n")

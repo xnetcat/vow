@@ -297,6 +297,10 @@ pub(crate) fn futex(asm: &mut Asm, wait: bool) {
 /// `Screen` and `Hold` are in `system.rt`, which says so of a console and of anything else that it is no terminal.
 const MISSING: [SysOp; 6] = [SysOp::Spawn, SysOp::Wait, SysOp::Kill, SysOp::Getpid, SysOp::Pty, SysOp::Release];
 
+/// What a program for Windows is refused for (`foreign.rs`). An error while it runs would come too late: who asks for a lock writes the same
+/// file as others.
+pub(crate) const REFUSED: [SysOp; 2] = [SysOp::Lock, SysOp::FindLock];
+
 /// The whole of an operation of [`MISSING`].
 pub(crate) fn unsupported(asm: &mut Asm) {
     mov_r_imm(asm, RAX, -38, false);
@@ -305,7 +309,7 @@ pub(crate) fn unsupported(asm: &mut Asm) {
 
 /// One operation of the table, its operands checked, turned into pointers, and in the registers of a system call.
 pub(crate) fn perform(asm: &mut Asm, row: &Row) {
-    if MISSING.contains(&row.op) {
+    if MISSING.contains(&row.op) || REFUSED.contains(&row.op) {
         return unsupported(asm);
     }
     probe(asm);
@@ -560,7 +564,7 @@ mod tests {
         let module = lang::Module::read(text(), true);
         for row in vow_ir::SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor) {
             let there = module.functions.contains_key(&format!("sys_{:?}", row.op).to_lowercase());
-            assert!(there != MISSING.contains(&row.op), "{}", row.name);
+            assert!(there != (MISSING.contains(&row.op) || REFUSED.contains(&row.op)), "{:?}", row.op);
         }
     }
 
