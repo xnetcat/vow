@@ -14,7 +14,6 @@
 import "std/http.vow";
 import "std/env.vow";
 import "std/order.vow";
-import "std/task.vow";
 
 proc server.hello(w: http.Waiting, ref target: Str) -> http.Conn {
   let some(name) = http.query(target, "name") else {
@@ -144,14 +143,9 @@ proc main() -> i64 {
     // A thread of its own counts the requests: its state is their number, and so is its answer.
     let r = order.serve(
       0, proc(n, u: Unit) => order.Answer.answer(n + 1, n + 1), proc(n) => Unit.unit, l,
-      proc(l, ref visits) => {
-        let never = task.new();
-        let r = http.serve_until(
-          l, threads, http.limits(), never, 0, proc(w, q) => server.answer(visits, w, q)
-        );
-        task.drop(never);
-        r
-      }
+      proc(l, ref visits) => http.serve(
+        l, threads, http.limits(), proc(w, q) => server.answer(visits, w, q)
+      ),
     );
     match r {
       ok => 0,

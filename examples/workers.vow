@@ -40,8 +40,8 @@ proc run(ref log: order.Server(Message, i64)) -> i64 {
 
 proc main() -> i64 {
   let sum = order.serve(
-    0, proc(sum, m: Message) => keep(sum, m), proc(sum) => Unit.unit,
-    Unit.unit, proc(u, ref log) => run(log)
+    0, proc(sum, m: Message) => keep(sum, m), proc(sum) => Unit.unit, Unit.unit,
+    proc(u, ref log) => run(log)
   );
   io.print_i64(sum);
   0

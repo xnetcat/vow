@@ -1564,7 +1564,7 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 
 ### Threads
 
-`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/order.vow` (locks that cannot wait for each other in a circle), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
+`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/order.vow` (pools, pipelines, servers, locks and channels whose threads cannot wait for each other in a circle), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
 [`THREADS.md`](THREADS.md). `std/task.vow` has tokens that end waiting, with deadlines, and groups of calls that run at once: `task.all`, `task.all_ok`, `task.first_ok`, `task.race`,
 `task.each`, `task.jobs`, `task.within`, `task.retry` and `task.every` (section 7 there).
 

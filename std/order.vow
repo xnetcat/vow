@@ -850,7 +850,7 @@ type order.ServePart(S: Own, Q: Own, A: Own, X: Own, R: Own) : Own {
 }
 
 // A thread with the state `s`, which answers questions one after the other with `handle`. `clients(x, to)` runs on another thread and may ask
-// it with `order.call(to, q)`, from many threads if it starts some (`order.pool`, `task.start`, `http.serve_until`). When `clients`
+// it with `order.call(to, q)`, from many threads if it starts some (`order.pool`, `task.start`, `http.serve`). When `clients`
 // returns, the server is told to stop, and `free` gets its state.
 proc order.serve(
   ghost S: Own, ghost Q: Own, ghost A: Own, ghost X: Own, ghost R: Own, s: S,

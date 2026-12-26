@@ -2955,9 +2955,9 @@ code is missing here):
 | `E2705` | A loop that says `ends` without a measure |
 | `E2706` | The second checker: a claim that a proc ends without a reason |
 | `E2707` | The second checker: a loop whose rounds do not get smaller as is claimed |
-| `E2708` | An `order.run` that a thread may reach inside of another one |
-| `E2709` | A turn or a lock of `std/order.vow` that a program makes itself |
-| `E2710` | A turn of `order.run` that is given to another thread or kept |
+| `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
+| `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself |
+| `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |

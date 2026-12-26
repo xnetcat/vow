@@ -172,9 +172,9 @@ pub mod codes {
             E_PAGE_WAITS,
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
-        (E_TURN_IN_TURN, "an `order.run` that a thread may reach inside of another one"),
-        (E_ORDER_BY_HAND, "a turn or a lock of `std/order.vow` that a program makes itself"),
-        (E_TURN_LEAVES, "a turn of `std/order.vow` that is given to another thread, or kept in a cell, a list or a stored function"),
+        (E_TURN_IN_TURN, "an `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow`"),
+        (E_ORDER_BY_HAND, "a turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself"),
+        (E_TURN_LEAVES, "a turn of `std/order.vow`, or an end of a channel with one in it, that is given to another thread, or kept in a cell, a list or a stored function"),
         (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
         (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];

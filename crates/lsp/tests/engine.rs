@@ -204,6 +204,15 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
         ("E2703", "proc f(x: i64) -> i64 ends { loop (i: i64 = x) -> i64 ends by x { continue(i - 1) } }".to_string()),
         ("E2704", "fn f() -> i64 ends { 0 }".to_string()),
         ("E2705", "proc f() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }".to_string()),
+        // With what it says of threads that would wait for each other.
+        (
+            "E2035",
+            "import \"std/order.vow\";\nproc work(jobs: order.Receiver(i64, 4, 3, 0), done: order.Sender(i64, 5, 9, 4), turn: order.Turn(6)) -> order.Turn(0) {
+  match order.recv(jobs, turn) { got(x) => Unit.unit, closed => Unit.unit }
+  order.stop(jobs, order.close(done, turn), proc(x) => Unit.unit)
+}"
+            .to_string(),
+        ),
         // A library, a page or a module has no `main`, and one beside it does not hide the export.
         ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\n")),
         ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\nproc main() -> i64 {{ 0 }}\n")),
