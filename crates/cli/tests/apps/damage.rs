@@ -305,13 +305,7 @@ fn killed_at(command: &mut Command, n: usize) -> bool {
     const SYSTEM_CALL: i64 = 24;
     // SAFETY: a system call that only marks the new process, between `fork` and `exec`.
     unsafe {
-        command.pre_exec(|| {
-            if ptrace(TRACE_ME, 0, 0, 0) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
+        command.pre_exec(|| if ptrace(TRACE_ME, 0, 0, 0) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
     }
     // `waitpid` below waits for it: `Child::wait` does not know a process that stopped.
     #[allow(clippy::zombie_processes)]

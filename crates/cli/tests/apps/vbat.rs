@@ -207,7 +207,8 @@ fn vbat_does_not_believe_pwd() {
         std::fs::create_dir_all(&dir).expect("a directory");
         std::fs::write(dir.join("f"), first).expect("a file");
         for args in [&["init", "-q"][..], &["add", "-A"]] {
-            let out = Command::new("git").args(args).current_dir(files.join(repo)).env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", &files).output();
+            let out =
+                Command::new("git").args(args).current_dir(files.join(repo)).env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", &files).output();
             assert!(out.expect("git").status.success(), "{args:?}");
         }
         std::fs::write(dir.join("f"), "a\nb\nc\n").expect("a file");
