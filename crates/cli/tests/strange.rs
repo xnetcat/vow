@@ -1,5 +1,5 @@
 //! A project that somebody else wrote: what the commands that only look at it do not do. `vow check`, `vow lint`, `vow fmt`, `vow doc`,
-//! `vow query` and `vow mcp` show nothing of a file that the project only points to.
+//! `vow query` and `vow mcp` show nothing of a file that the project only points to, and run nothing of it.
 // Not on Windows: this makes symbolic links.
 #![cfg(unix)]
 
@@ -168,4 +168,136 @@ fn links_to_source_files_go_on_working() {
         let o = p.vow(dir, &["check", "a.vow"]);
         assert_eq!(o.status, Some(0), "{dir}: {}", o.stderr);
     }
+}
+
+/// Examples in comments. All of them check; the third to the last one do something outside of their process, or rest on an axiom.
+const EXAMPLES: &str = r#"// Lengths.
+
+// Two times `x`.
+//
+// ```vow
+// geom.twice(4) == 8
+// ```
+//
+// ```vow
+// import "std/io.vow";
+// import "std/time.vow";
+// proc main() needs time.Clock { let t = time.now(); io.print_i64(geom.twice(21)); }
+// ```
+// ```text
+// 42
+// ```
+//
+// ```vow
+// import "std/io.vow";
+// import "std/fs.vow";
+// proc main() needs fs.Files {
+//   let at = "../made";
+//   match fs.create(at) { error(c) => Unit.unit, ok(w) => { let b = io.close(w); } };
+//   Str.drop(at);
+// }
+// ```
+//
+// ```vow
+// import "std/process.vow";
+// proc main() { let r = process.run(process.arg(process.command("touch"), "../started")); }
+// ```
+//
+// ```vow
+// import "std/env.vow";
+// proc main() { let r = env.var("HOME"); match r { value(s) => Str.drop(s), missing => Unit.unit, error(c) => Unit.unit } }
+// ```
+//
+// ```vow
+// let e = geom.trusting(2);
+// geom.twice(4) == 8
+// ```
+fn geom.twice(x: i64) -> i64 { x + x }
+
+axiom geom.lie: (ghost x: i64) -> Eq(i64, x, 0);
+
+fn geom.trusting(ghost x: i64) -> Eq(i64, x, 0) { geom.lie(x) }
+"#;
+
+#[test]
+fn pages_are_made_without_running_what_reaches_the_system() {
+    let p = Project::new("strange-doc");
+    p.put("in/a.vow", EXAMPLES);
+    let there = || [p.path("made"), p.path("started")].map(|f| f.exists());
+    let o = p.vow("in", &["doc", "a.vow", "--check"]);
+    assert_eq!((o.status, there()), (Some(0), [false, false]), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout,
+        "3 declarations in 1 files, 2 of them without a comment; 2 examples were tried; 4 were only checked, because they reach \
+         environment, programs, read-files, the axiom `geom.lie`, write-files: `--run-examples` runs them, too\n"
+    );
+    let o = p.vow("in", &["doc", "a.vow", "--json"]);
+    assert_eq!((o.status, there()), (Some(0), [false, false]), "{}", o.stderr);
+    assert_eq!(
+        node_json(&o.stdout, "j.examples + ' ' + j.examples_not_run.map(n => n.line + ':' + n.reaches.join('+')).join()").trim(),
+        "2 19:write-files,29:read-files+write-files+environment+programs,34:environment,39:the axiom `geom.lie`"
+    );
+    let page = std::fs::read_to_string(p.path("in/doc/index.html")).expect("a page");
+    assert!(
+        page.contains("The 2 examples in the comments were run. 4 examples that do something outside of their process were only checked."),
+        "{page}"
+    );
+    // They have to check all the same.
+    p.put("in/b.vow", &EXAMPLES.replace("env.var(\"HOME\")", "env.var(7)"));
+    let o = p.vow("in", &["doc", "b.vow", "--check"]);
+    assert!(o.status == Some(1) && o.stderr.starts_with("b.vow:35:"), "{}{}", o.stdout, o.stderr);
+    // Whoever knows the project has them run.
+    let o = p.vow("in", &["doc", "a.vow", "--check", "--run-examples"]);
+    assert_eq!((o.status, there()), (Some(0), [true, true]), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.ends_with("; 6 examples were tried\n"), "{}", o.stdout);
+}
+
+/// What `docs/TRUST.md` says: these commands run nothing that a project has in it.
+#[test]
+fn commands_that_look_run_nothing() {
+    let p = Project::new("strange-run");
+    let touch = |n: &str| format!("{{ let r = process.run(process.arg(process.command(\"touch\"), \"{}\")); true }}", p.path(n).display());
+    let text = format!(
+        "import \"std/process.vow\";\nimport \"std/bench.vow\";\n\nproc main() {}\n\nproc test.a() -> Bool {}\n\nbench \"b\" {}\n",
+        touch("by-main").replace("; true }", "; }"),
+        touch("by-test"),
+        touch("by-bench").replace("; true }", "; }")
+    );
+    p.put("in/vow.pkg", PKG);
+    p.put("in/a.vow", &text);
+    p.put("in/b.vow", &EXAMPLES.replace("geom.", "a."));
+    let ran = || ["by-main", "by-test", "by-bench", "made", "started"].into_iter().filter(|f| p.path(f).exists()).collect::<Vec<_>>();
+    for args in [
+        &["check", "a.vow"][..],
+        &["check", "a.vow", "--waits"],
+        &["check", "a.vow", "--ends"],
+        &["check", "a.vow", "--stack"],
+        &["build", "a.vow"],
+        &["lint"],
+        &["fmt", "a.vow", "--check"],
+        &["fmt", "a.vow"],
+        &["expand", "a.vow"],
+        &["effects", "a.vow"],
+        &["query", "a.vow", "--symbols"],
+        &["query", "a.vow", "--at", "4:6"],
+        &["fetch"],
+        &["doc", "b.vow"],
+    ] {
+        let o = p.vow("in", args);
+        // Lint finds that nobody looks at what the programs say, and the file is not in the layout.
+        let status = i32::from(args[0] == "lint" || args.contains(&"--check"));
+        assert_eq!((o.status, ran()), (Some(status), vec![]), "{args:?}: {}{}", o.stdout, o.stderr);
+    }
+    for tool in ["check", "query", "expand"] {
+        p.mcp("in", tool, &["a.vow"]);
+        assert_eq!(ran(), Vec::<&str>::new(), "{tool}");
+    }
+    // The others do.
+    for (args, made) in [(&["run", "a.vow"][..], "by-main"), (&["test"], "by-test"), (&["bench", "--seconds", "1"], "by-bench")] {
+        let o = p.vow("in", args);
+        assert!(p.path(made).exists(), "{args:?}: {}{}", o.stdout, o.stderr);
+        std::fs::remove_file(p.path(made)).expect("rm");
+    }
+    p.mcp("in", "test", &["a.vow"]);
+    assert_eq!(ran(), ["by-test"]);
 }

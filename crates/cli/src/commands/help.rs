@@ -108,6 +108,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("pages", "-o DIR        the directory to write to, not `doc`; one with files that are not from `vow doc` is left alone"),
     ("--markdown", "--markdown    write Markdown and no web pages"),
     ("tries", "--check       write nothing: only check the files and try the examples"),
+    ("--run-examples", "--run-examples   run every example, also one that does something outside of its process: only for a project that you trust"),
     ("symbols", "--symbols     for Linux: with the names of the functions and the lines of their declarations, for perf and gdb"),
     ("--heap", "--heap        count what each function allocates; the program is then built without optimisation"),
     ("profiled", "--seconds S   stop the program after this time, for one that does not end by itself (Ctrl-C does it, too)"),
@@ -212,12 +213,13 @@ file does not check, 2 usage or IO error.",
     },
     Command {
         name: "doc",
-        usage: "  vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]",
+        usage: "  vow doc [FILE...] [-o DIR] [--markdown] [--check] [--run-examples] [--json] [--no-cache]",
         about: "Writes the documentation of the files, without files that of the package here: each declaration with its comment, the laws that
 are proved about it, what it assumes and what it reaches of the system, with links and a search. FILE may be a module of the library,
 such as std/vec.vow, and `std` is all of it. A block ```vow in a comment is an example: it is run, and has to be true.
+One that reaches files, the network, the environment, other programs or C is only checked, unless --run-examples is given.
 Exit status: 0 written, 1 a file does not check or an example does not hold, 2 usage or IO error.",
-        options: &["pages", "--markdown", "tries", "--json", "--no-cache"],
+        options: &["pages", "--markdown", "tries", "--run-examples", "--json", "--no-cache"],
         example: "vow doc -o out/doc",
     },
     Command {
