@@ -1841,9 +1841,113 @@ fn posix.same_fold(ref s: Str, a: i64, b: i64, n: i64) -> Bool decreases n {
   }
 }
 
+// Places that a walk with references to groups came through. `keys`: the slots that count, those of groups with references, and less 1
+// those of rounds. `rows`: for each place its number and what is in these slots; `table`: numbers of rows by their hashes, 0 for none.
+type posix.Memo : Own {
+  memo(keys: vec.Vec(i64), rows: vec.Vec(i64), table: vec.Vec(i64), steps: i64),
+}
+
+fn posix.free_memo(m: posix.Memo) -> Unit {
+  let memo(keys, rows, table, _) = m;
+  let _ = vec.drop(keys);
+  let _ = vec.drop(rows);
+  vec.drop(table)
+}
+
+proc posix.key_slots(ref c: posix.Code) -> vec.Vec(i64) {
+  for x in c.v with v: vec.Vec(i64) = vec.new() {
+    match x {
+      back(k, _) => if (for y in v with r: Bool = false { r || y == 2 * k }) {
+        v
+      } else {
+        vec.push(vec.push(v, 2 * k), 2 * k + 1)
+      },
+      mark(slot, _) => vec.push(v, -1 - slot),
+      _ => v,
+    }
+  }
+}
+
+// What counts of the slot `key` at the place `p`: whether a round began here, since `moved` only asks whether it is still there.
+fn posix.kept(ref slots: vec.Vec(i64), key: i64, p: i64) -> i64 {
+  if 0 <= key {
+    posix.number_at(slots, key, -1)
+  } else if posix.number_at(slots, -1 - key, -1) == p {
+    1
+  } else {
+    0
+  }
+}
+
+// The place in the table for the row that begins at `at`: where it is, or the empty one where it belongs.
+proc posix.row_place(ref table: vec.Vec(i64), ref rows: vec.Vec(i64), at: i64, width: i64) -> i64 {
+  let mask = vec.len(table) - 1;
+  let hash = for j in 0..width with h: i64 = 1469598103 {
+    posix.mixed(h, posix.number_at(rows, at + j, 0))
+  };
+  loop (k: i64 = i64.and(hash, mask)) -> i64 {
+    let row = posix.number_at(table, k, 0);
+    let same = row != 0
+      && (
+        for j in 0..width with r: Bool = true {
+          r && posix.number_at(rows, (row - 1) * width + j, 0) == posix.number_at(rows, at + j, 0)
+        }
+      );
+    if row == 0 || same { break(k) } else { continue(i64.and(k + 1, mask)) }
+  }
+}
+
+type posix.Known : Own { known(m: posix.Memo, yes: Bool) }
+
+// Whether the walk came through the place `bit` before with the same in the slots that count; from now on it did.
+proc posix.known(m: posix.Memo, ref slots: vec.Vec(i64), bit: i64, p: i64) -> posix.Known {
+  let memo(keys, rows, table, steps) = m;
+  let width = vec.len(keys) + 1;
+  let at = vec.len(rows);
+  let rows = vec.push(rows, bit);
+  let rows = for key in keys with rows: vec.Vec(i64) = rows {
+    vec.push(rows, posix.kept(slots, key, p))
+  };
+  let table = if i64.div(at, width) * 2 < vec.len(table) {
+    table
+  } else {
+    let size = std.max(1024, 4 * vec.len(table));
+    vec.drop(table);
+    for row in 0..i64.div(at, width) with t: vec.Vec(i64) = posix.filled(size, 0) {
+      let k = posix.row_place(t, rows, row * width, width);
+      posix.put(t, k, row + 1)
+    }
+  };
+  let k = posix.row_place(table, rows, at, width);
+  if posix.number_at(table, k, 0) != 0 {
+    let rows = for _ in 0..width with rows: vec.Vec(i64) = rows { posix.shorter(rows) };
+    posix.Known.known(posix.Memo.memo(keys, rows, table, steps), true)
+  } else {
+    let table = posix.put(table, k, i64.div(at, width) + 1);
+    posix.Known.known(posix.Memo.memo(keys, rows, table, steps), false)
+  }
+}
+
+// Asks `posix.known` from some thousand steps on, since most walks are short, and as long as the rows have less than 256 MB.
+proc posix.again(
+  m: posix.Memo, ref c: posix.Code, ref slots: vec.Vec(i64), bit: i64, p: i64
+) -> posix.Known {
+  let steps = m.steps + 1;
+  let m = m with { steps = steps };
+  if steps < 4000 || 33554432 < vec.len(m.rows) {
+    posix.Known.known(m, false)
+  } else if vec.len(m.keys) == 0 {
+    let memo(keys, rows, table, steps) = m;
+    vec.drop(keys);
+    posix.known(posix.Memo.memo(posix.key_slots(c), rows, table, steps), slots, bit, p)
+  } else {
+    posix.known(m, slots, bit, p)
+  }
+}
+
 // The way through the instructions from `from` on that comes first of those that end at `goal`, or, if that is -1, of the
-// longest ones. `whole`: a place that was visited with an instruction is not visited again, so the work has a bound; not
-// with references to groups, whose texts differ from way to way. `scan`: if there is no match at `from`, it is looked for at the next
+// longest ones. `whole`: a place that was visited with an instruction is not visited again, so the work has a bound; with
+// references to groups, whose texts differ from way to way, only if it had the same ones, see `posix.Memo`. `scan`: if there is no match at `from`, it is looked for at the next
 // place, and so on. What was visited in vain stays so.
 proc posix.walk(
   ref c: posix.Code, ref s: Str, from: i64, goal: i64, whole: Bool, scan: Bool
@@ -1855,7 +1959,8 @@ proc posix.walk(
   loop (
     start: i64 = from, stack: vec.Vec(i64) = vec.push(vec.push(vec.new(i64), c.start), from),
     seen: vec.Vec(i64) = vec.new(), slots: vec.Vec(i64) = posix.filled(c.slots, -1), best: i64 = -1,
-    found: vec.Vec(i64) = vec.new()
+    found: vec.Vec(i64) = vec.new(),
+    memo: posix.Memo = posix.Memo.memo(vec.new(), vec.new(), vec.new(), 0)
   ) -> posix.Walked {
     let k = vec.len(stack);
     if k < 2 && best < 0 && scan && start < n {
@@ -1864,10 +1969,11 @@ proc posix.walk(
       } else {
         start + 1
       };
-      continue(next, vec.push(vec.push(stack, c.start), next), seen, slots, best, found)
+      continue(next, vec.push(vec.push(stack, c.start), next), seen, slots, best, found, memo)
     } else if k < 2 || 0 <= best && best == far {
       vec.drop(stack);
       vec.drop(seen);
+      posix.free_memo(memo);
       vec.drop(slots);
       break(posix.Walked.walked(start, best, found))
     } else {
@@ -1875,11 +1981,11 @@ proc posix.walk(
       if 0 < vec.len(stack) {
         let taken(stack, i) = vec.pop(stack);
         if i < 0 {
-          continue(start, stack, seen, posix.put(slots, -1 - i, p), best, found)
+          continue(start, stack, seen, posix.put(slots, -1 - i, p), best, found, memo)
         } else {
           let bit = m * (p - from) + i;
           if whole && posix.in_marks(seen, bit) {
-            continue(start, stack, seen, slots, best, found)
+            continue(start, stack, seen, slots, best, found, memo)
           } else {
             let seen = if whole {
               posix.put_mark(posix.grown(seen, posix.words_for(bit)), bit)
@@ -1890,13 +1996,21 @@ proc posix.walk(
             match posix.inst(c, i) {
               bytes(x, to) => if p < far && 0 <= text.byte_at(s, p)
                 && posix.has(x, text.byte_at(s, p)) {
-                continue(start, push(stack, to, p + 1), seen, slots, best, found)
+                continue(start, push(stack, to, p + 1), seen, slots, best, found, memo)
               } else {
-                continue(start, stack, seen, slots, best, found)
+                continue(start, stack, seen, slots, best, found, memo)
               },
-              split(a, b) => continue(
-                start, push(push(stack, b, p), a, p), seen, slots, best, found
-              ),
+              split(a, b) => if whole {
+                continue(start, push(push(stack, b, p), a, p), seen, slots, best, found, memo)
+              } else {
+                // All ways that come together do so at a `split`, or soon come to one.
+                let known(memo, yes) = posix.again(memo, c, slots, bit, p);
+                if yes {
+                  continue(start, stack, seen, slots, best, found, memo)
+                } else {
+                  continue(start, push(push(stack, b, p), a, p), seen, slots, best, found, memo)
+                }
+              },
               look(kind, to) => {
                 let left = if 4 < kind {
                   posix.left_of(s, p)
@@ -1909,29 +2023,29 @@ proc posix.walk(
                   posix.beside(text.byte_at(s, p))
                 };
                 if posix.holds(kind, left, right) {
-                  continue(start, push(stack, to, p), seen, slots, best, found)
+                  continue(start, push(stack, to, p), seen, slots, best, found, memo)
                 } else {
-                  continue(start, stack, seen, slots, best, found)
+                  continue(start, stack, seen, slots, best, found, memo)
                 }
               },
               save(slot, to) => {
                 let had = posix.number_at(slots, slot, -1);
                 continue(
                   start, push(push(stack, -1 - slot, had), to, p), seen, posix.put(slots, slot, p),
-                  best, found
+                  best, found, memo
                 )
               },
               mark(slot, to) => {
                 let had = posix.number_at(slots, slot, -1);
                 continue(
                   start, push(push(stack, -1 - slot, had), to, p), seen, posix.put(slots, slot, p),
-                  best, found
+                  best, found, memo
                 )
               },
               moved(slot, to) => if posix.number_at(slots, slot, -1) == p {
-                continue(start, stack, seen, slots, best, found)
+                continue(start, stack, seen, slots, best, found, memo)
               } else {
-                continue(start, push(stack, to, p), seen, slots, best, found)
+                continue(start, push(stack, to, p), seen, slots, best, found, memo)
               },
               back(k, to) => {
                 let a = posix.number_at(slots, 2 * k, -1);
@@ -1944,23 +2058,23 @@ proc posix.walk(
                       posix.same(s, a, p, b - a)
                     }
                   ) {
-                  continue(start, push(stack, to, p + (b - a)), seen, slots, best, found)
+                  continue(start, push(stack, to, p + (b - a)), seen, slots, best, found, memo)
                 } else {
-                  continue(start, stack, seen, slots, best, found)
+                  continue(start, stack, seen, slots, best, found, memo)
                 }
               },
               done => if best < p && (goal < 0 || p == goal) {
                 vec.drop(found);
                 let found = posix.copy(slots);
-                continue(start, stack, seen, slots, p, found)
+                continue(start, stack, seen, slots, p, found, memo)
               } else {
-                continue(start, stack, seen, slots, best, found)
+                continue(start, stack, seen, slots, best, found, memo)
               },
             }
           }
         }
       } else {
-        continue(start, stack, seen, slots, best, found)
+        continue(start, stack, seen, slots, best, found, memo)
       }
     }
   }

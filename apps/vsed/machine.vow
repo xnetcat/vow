@@ -502,6 +502,17 @@ proc vsed.sized(r: Str, ref s: Str, from: i64, to: i64, now: i64, next: i64, utf
   }
 }
 
+fn vsed.is_size(ref p: vsed.Program, k: i64) -> Bool {
+  if k in 0..vec.len(p.parts) {
+    match p.parts[k] {
+      size(_) => true,
+      _ => false,
+    }
+  } else {
+    false
+  }
+}
+
 // What replaces the match with the groups `g`.
 proc vsed.put_parts(
   r: Str, ref p: vsed.Program, x: vsed.Sub, ref s: Str, ref g: vec.Vec(i64), utf8: Bool
@@ -524,7 +535,8 @@ proc vsed.put_parts(
           if 0 <= from && from < to {
             continue(k + 1, vsed.sized(r, s, from, to, now, next, utf8), now, 0)
           } else {
-            continue(k + 1, r, now, next)
+            // A `\u` waits for what is behind an empty group, but only behind the one that it stands before.
+            continue(k + 1, r, now, if vsed.is_size(p, k - 1) { next } else { 0 })
           }
         },
         size(how) => if how == 'l' || how == 'u' {
@@ -548,6 +560,30 @@ fn vsed.needs_groups(ref p: vsed.Program, i: i64, last: i64) -> Bool decreases l
     }
   } else {
     false
+  }
+}
+
+fn vsed.most_group(ref p: vsed.Program, i: i64, last: i64, most: i64) -> i64 decreases last - i {
+  if i in 0..vec.len(p.parts) && i < last {
+    match p.parts[i] {
+      group(k) => vsed.most_group(p, i + 1, last, std.max(k, most)),
+      _ => vsed.most_group(p, i + 1, last, most),
+    }
+  } else {
+    most
+  }
+}
+
+// The group that the new text of an `s//../` names and that the last expression, number `n`, does not have; or 0. As in GNU sed the
+// group is only empty, and no error, if the expression is one of an `s`.
+proc vsed.lacks(ref p: vsed.Program, x: vsed.Sub, n: i64) -> i64 {
+  let other = for sub in p.subs with r: Bool = false { r || sub.re == n };
+  if 0 <= x.re || other {
+    0
+  } else {
+    let has = if n in 0..vec.len(p.regs) { p.regs[n].groups } else { 9 };
+    let most = vsed.most_group(p, x.first, x.last, 0);
+    if has < most { most } else { 0 }
   }
 }
 
@@ -781,7 +817,11 @@ proc vsed.print(m: vsed.Machine, ref o: vsed.Options) -> vsed.Machine {
 proc vsed.substitute(
   m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options, sub: vsed.Sub, n: i64
 ) -> vsed.Machine {
-  if n in 0..vec.len(p.regs) {
+  let lacks = vsed.lacks(p, sub, n);
+  if 0 < lacks {
+    vsed.complain($"{o.place}invalid reference \\{lacks} on `s' command's RHS");
+    m with { files = m.files with { status = -1 } }
+  } else if n in 0..vec.len(p.regs) {
     let machine(
       s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, _, states,
       readers
@@ -1118,7 +1158,8 @@ proc vsed.quick_line(
               vsed.Sub.sub(-1, 0, 0, 0, false, 0, 0)
             };
             let n = if sub.re < 0 { last } else { sub.re };
-            if n in 0..vec.len(p.regs) && x.x in 0..vec.len(p.subs) && sub.file < 0 {
+            let good = sub.file < 0 && vsed.lacks(p, sub, n) == 0;
+            if n in 0..vec.len(p.regs) && x.x in 0..vec.len(p.subs) && good {
               let replaced(s, spare, some) = vsed.replace(p, sub, p.regs[n], s, spare, o.utf8);
               let out = if some && 0 < sub.print {
                 text.push_byte(Str.concat(out, s), o.end)

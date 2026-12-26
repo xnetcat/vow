@@ -3279,3 +3279,39 @@ run	--zero-terminated	s/a/b/;$!d
 in	a\x00a\x00
 out-	b\x00
 status	0
+run	/one/s//[\\1]/	fa
+err	sed: -e expression #1, char 0: invalid reference \\1 on `s' command's RHS
+status	1
+run	/\\(one\\)/s//[\\1]/	fa
+out	[one] two
+out	three
+out	
+out	four [one]
+out-	abcabc
+status	0
+run	/one/w /dev/null\ns/o\\(n\\)/&/;//s//\\2/	fa
+out	e two
+out	three
+out	
+out	four e
+out-	abcabc
+status	0
+run	s/q*/\\u&&x/;s/$/\\u&y/;s/a*/\\l\\U&\\1X/;s/\\(q*\\)b/\\u\\1b/	fa
+err	sed: -e expression #1, char 37: invalid reference \\1 on `s' command's RHS
+status	1
+run	s/\\(q*\\)b/\\u\\1b/;s/q*/\\l&X/2	fa
+out	oxne two
+out	txhree
+out	
+out	fxour one
+out-	axBcabc
+status	0
+run	-E	s/([^,]**)\\1/<&|\\1>/
+in	abababababababababababababababababababababababababababababababababababababababab,\n
+out	<abababababababababababababababababababababababababababababababababababababababab|abababababababababababababababababababab>,
+status	0
+# ours: GNU sed prints zero bytes from its memory here.
+run	-E	s/([^,]*)*\\1$/<&|\\1>/
+in	abababababababababababababababababababababababababababababababababababababababab\n
+out	<abababababababababababababababababababababababababababababababababababababababab|ab>
+status	0

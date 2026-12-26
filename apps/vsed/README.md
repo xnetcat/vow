@@ -19,12 +19,14 @@ What is different from GNU sed:
 - The command `e` and the flag `e` are refused: a program in Vow cannot start another one. `--debug` is missing.
 - A pattern that can match nothing does not split a character: `echo é | sed 's/x*/-/g'` prints `-é-`, where GNU sed puts a `-` between the two bytes of `é`.
 - `\x5e` is the character `^`; GNU sed makes an anchor of it at the beginning of an expression.
-- After an error in the script no file of `w` has been emptied.
+- After an error in the script no file of `w` has been made or emptied.
 - `-i` goes on with the other files after one that is no regular file. The status is 4 all the same. After an error in the script or of a write, no further file is
   changed.
 - The backup of `-i.old` is a copy with the rights and the owner of the file, and a new time; GNU sed renames the old file. So the file is there under its name all the time.
 - `-i` keeps setuid and setgid when it can keep the owner; GNU sed loses them.
 - When nobody reads the output any more, the status is 4, and nothing is said.
+- A group in a repetition with numbers whose last round matches nothing: `echo aab | sed 's/\(a*\)\{1,2\}/[\1]/'` prints `[aa]b` and vsed `[]b`. With `\{0,3\}`
+  both print `[]b`. In such a repetition GNU sed also finds `\B`, `\<` and `\>` in wrong places.
 - With `-z`, the flag `M` does nothing; in GNU sed `.` no longer matches a line feed then.
 - Bytes that are no UTF-8 next to `\b`, `\<` or `\>` can count differently.
 
