@@ -327,3 +327,96 @@ fn an_index_that_cannot_be_read_can_be_dropped() {
     );
     is_whole(&dir, "a.db", "after the drop");
 }
+
+/// The functions of dates give what they give in the C library, also for a day that the month does not have, for a year before 0 and for
+/// `localtime` and `utc`. They were null, or another time, without an error.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn dates_are_those_of_the_c_library() {
+    let cases = [
+        ("date('2023-02-30')", "2023-03-02"),
+        ("date('2023-02-30', 'subsec')", "2023-02-30"),
+        ("date('2024-04-31', '+1 month')", "2024-05-31"),
+        ("datetime('2023-02-30 24:00')", "2023-03-03 24:00:00"),
+        ("julianday('2023-02-30')", "2460005.5"),
+        ("datetime('2024-02-30', 'weekday 0')", "2024-03-03 00:00:00"),
+        ("date('0000-01-01')", "0000-01-01"),
+        ("date('-4713-11-24')", "NULL"),
+        ("date(0)", "-4713-11-24"),
+        ("date('-4713-11-23')", "NULL"),
+        ("date('9999-12-31', '+1 day')", "NULL"),
+        ("date('-0044-03-15', '+45 years')", "0001-03-15"),
+        ("strftime('%F %Y', '-0044-03-15')", "-044-03-15 -044"),
+        ("datetime('2024-06-01 12:00', 'localtime')", "2024-06-01 14:00:00"),
+        ("datetime('2024-06-01 12:00', 'utc')", "2024-06-01 10:00:00"),
+        ("datetime('2024-06-01 12:00Z', 'utc')", "2024-06-01 12:00:00"),
+        ("datetime('2024-03-31 02:30', 'utc')", "2024-03-31 00:30:00"),
+        ("datetime('2024-10-27 02:30', 'utc')", "2024-10-27 01:30:00"),
+        ("datetime('2024-10-27 00:30', 'localtime')", "2024-10-27 02:30:00"),
+        ("datetime('2024-10-27 01:30', 'localtime')", "2024-10-27 02:30:00"),
+        ("datetime('1900-07-01', 'localtime')", "1900-07-01 02:00:00"),
+        ("datetime('2100-07-01', 'localtime')", "2100-07-01 02:00:00"),
+        ("strftime('%k|%l|%I|%P', '2024-01-01 14:05')", "14| 2|02|pm"),
+        ("strftime('%k|%l|%e', '2024-01-01 02:05')", " 2| 2| 1"),
+        ("strftime('%J', '2023-12-31 23:59:59.999')", "2460310.499999988"),
+        ("strftime('%f|%s', '10:20:59.9999', 'subsec')", "59.999|946722060.000"),
+        ("strftime('%j|%W|%u|%w', '2023-12-31')", "365|52|7|0"),
+        ("strftime('%G', '2023-12-31')", "NULL"),
+        ("datetime('12:30', 'subsec')", "2000-01-01 12:30:00.000"),
+        ("unixepoch('2024-01-01 00:00:00.25', 'subsec')", "1704067200.25"),
+        ("date('2024-01-01', 'unixepoch')", "NULL"),
+        ("date('2024-01-01', 'auto')", "2024-01-01"),
+        ("date('1700000000', 'unixepoch')", "2023-11-14"),
+        ("datetime(1700000000, 'auto')", "2023-11-14 22:13:20"),
+        ("datetime(2460000.5, 'auto')", "2023-02-25 00:00:00"),
+        ("datetime(1700000000.5, 'unixepoch', 'subsec')", "2023-11-14 22:13:20.500"),
+        ("date(2460000.5, 'julianday')", "2023-02-25"),
+        ("date('2024-01-01', '+1 day', 'unixepoch')", "NULL"),
+        ("datetime('2024-01-31', '+0001-01-01 01:30')", "2025-03-04 01:30:00"),
+        ("datetime('2024-01-31', '-0001-01-01')", "2022-12-30 00:00:00"),
+        ("datetime('2024-01-31', '-01:30:15')", "2024-01-30 22:29:45"),
+        ("datetime('2024-01-31', '+1.5 months')", "2024-03-17 00:00:00"),
+        ("datetime('2024-01-31', '-1.5 years')", "2022-08-01 12:00:00"),
+        ("date('2024-01-31', '1 day')", "2024-02-01"),
+        ("date('2024-01-31', '+1day')", "NULL"),
+        ("date('2024-01-31', '+1 fortnight')", "NULL"),
+        ("date('2024-01-31', 'floor')", "NULL"),
+        ("datetime('2024-01-01 10:00 +05:30')", "2024-01-01 04:30:00"),
+        ("datetime('2024-01-01 10:00 +15:00')", "NULL"),
+        ("time('24:00')", "24:00:00"),
+        ("date('2024-01-01', 'weekday 7')", "NULL"),
+        ("date('2024-01-01', null)", "NULL"),
+        ("quote(julianday('10:28'))", "2.45154493611111119e+06"),
+    ];
+    let dir = Dir::new("dates");
+    let ask: String = cases.iter().map(|(call, _)| format!("select {call};\n")).collect();
+    let mut vow = program("crates/cli/tests/db/sh.vow").command(Target::Native);
+    let ran = run(vow.arg("a.db").current_dir(&dir.0).env("TZ", "Europe/Berlin"), ask.as_bytes());
+    let got = ran.lossy();
+    for ((call, want), got) in cases.iter().zip(got.lines()) {
+        assert_eq!(got, *want, "{call}");
+    }
+    assert_eq!(got.lines().count(), cases.len(), "{got}");
+    // One that names no zone: the C library takes UTC then, without a word.
+    let mut vow = program("crates/cli/tests/db/sh.vow").command(Target::Native);
+    let ran = run(vow.arg("a.db").current_dir(&dir.0).env("TZ", "/no/such/zone"), b"select date('2024-01-01', 'utc');");
+    assert_eq!(ran.lossy(), "Error: unsupported: the time zone of this machine cannot be read, which `localtime` and `utc` need\n");
+    // What is another value tomorrow, or on another machine, is not for an index or a check.
+    let table = "create table t(a); insert into t values('2024-01-01');";
+    for (made, on) in [
+        ("create index i on t(date(a, 'localtime'));", "the time zone"),
+        ("create index i on t(date(a, 'UTC'));", "the time zone"),
+        ("create index i on t(a) where date('now') > a;", "the time"),
+        ("create index i on t(a, unixepoch('subsec'));", "the time"),
+        ("create table u(a check (a < datetime(a, 'localtime'))); insert into u values('2024-01-01');", "the time zone"),
+    ] {
+        let dir = Dir::new("pure");
+        let why = format!("Error: wrong: an index or a check of a table cannot depend on {on}\n");
+        assert_eq!(shell(&dir, "a.db", &format!("{table} {made}")), why, "{made}");
+        is_whole(&dir, "a.db", made);
+    }
+    let dir = Dir::new("lasting");
+    let made = "create index i on t(date(a), strftime('%k %l %J', a)); insert into t values('2023-02-30'),('-4713-11-24 12:00'),(0),('x');";
+    assert_eq!(shell(&dir, "a.db", &format!("{table} {made} select count(*) from t where date(a) = '2023-03-02';")), "1\n");
+    is_whole(&dir, "a.db", made);
+}

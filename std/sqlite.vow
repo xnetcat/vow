@@ -41,7 +41,7 @@ type sqlite.Said : Own { said(st: sqlite.State, a: sql.Answer) }
 
 proc sqlite.state_of(p: sqlite.Pager) -> sqlite.State {
   let w = sqlite.Work.work(
-    shared.new(p), shared.new(vec.new(sqlite.Known)), vec.new(), sqlite.Facts.facts(0, 0, 0)
+    shared.new(p), shared.new(sqlite.new_memo()), vec.new(), sqlite.Facts.facts(0, 0, 0)
   );
   sqlite.State.state(w, vec.new(), vec.new(), map.new(), 0, vec.new(), true, false, vec.new())
 }
@@ -50,7 +50,7 @@ proc sqlite.close_state(st: sqlite.State) {
   let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let work(db, known, args, facts) = w;
   shared.drop(db, sqlite.close_pager);
-  shared.drop(known, proc(v) => vec.free_all(v, sqlite.free_known));
+  shared.drop(known, proc(m) => sqlite.free_memo(m));
   sqlite.free_values(args);
   vec.drain(schema, sqlite.Schema.free);
   vec.drain(kept, sqlite.Kept.free);
