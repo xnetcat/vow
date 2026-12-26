@@ -55,6 +55,8 @@ pub(crate) const INLINE_SMALL: usize = 40;
 /// The same for Wasm, where the size of the code counts: `mopt.rs` inlines, too, and looks at
 /// what is left of a function once it is optimised, and at where it is called.
 pub(crate) const INLINE_SMALL_WASM: usize = 10;
+/// And for `Options::small`.
+pub(crate) const INLINE_SMALLEST: usize = 3;
 /// A function called from one place is inlined if it has at most this many nodes.
 const INLINE_ONCE: usize = 5_000;
 /// Inlining stops growing a caller past these.
@@ -217,7 +219,7 @@ fn lets(bindings: Vec<(LocalId, Expr)>, body: Expr) -> Expr {
     bindings.into_iter().rev().fold(body, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
 }
 
-fn callees(e: &Expr, out: &mut Vec<u32>) {
+pub(crate) fn callees(e: &Expr, out: &mut Vec<u32>) {
     match e {
         Expr::Call { func, .. } | Expr::Spawn { func, .. } => out.push(func.0),
         Expr::Par { calls, .. } => out.extend(calls.iter().map(|c| c.func.0)),
@@ -788,13 +790,14 @@ pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, small: usize
     for f in p.entries() {
         root[f.0 as usize] = true;
     }
+    let apart = crate::symbols::apart(p);
     // Copies of the functions that may be inlined, as they are before this round.
     let snapshot: Vec<Option<Func>> = p
         .funcs
         .iter()
         .enumerate()
         .map(|(f, func)| {
-            let candidate = !info.recursive[f] && (info.size[f] <= small || (info.calls[f] == 1 && !root[f]));
+            let candidate = !info.recursive[f] && !apart[f] && (info.size[f] <= small || (info.calls[f] == 1 && !root[f]));
             candidate.then(|| func.clone())
         })
         .collect();

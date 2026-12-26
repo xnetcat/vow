@@ -1,0 +1,882 @@
+// Windows on Linux: `std/ui/wayland.vow` or `std/ui/x11.vow` show what `std/ui/shell.vow` draws and tell it what happens. No program can import this module; `vow run --window` adds it.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/fun.vow";
+import "std/io.vow";
+import "std/fs.vow";
+import "std/env.vow";
+import "std/float.vow";
+import "std/http.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/stage.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/picture.vow";
+import "std/ui/view.vow";
+import "std/ui/shell.vow";
+import "std/ui/window.vow";
+import "std/ui/face.vow";
+import "std/ui/fonts.vow";
+import "std/ui/wire.vow";
+import "std/ui/desk.vow";
+import "std/ui/x11.vow";
+import "std/ui/wayland.vow";
+
+extern "C" proc linux.exec(
+  ref file: c.string, ref name: c.string, ref url: c.string, end: c.null
+) -> c.int = "c" "execlp";
+
+// Opens the address with the program of the user.
+proc linux.browse(ref url: Str) {
+  let before = wire.children();
+  if wire.fork() == 0 {
+    let r = linux.exec("xdg-open", "xdg-open", url);
+    wire.exit(127)
+  }
+}
+
+// A request that has no answer yet: another process sends it through the pipe `from`. `got` is what has come of it.
+type linux.Asked : Own { asked(id: i64, from: i64, got: Str) }
+proc linux.free_asked(a: linux.Asked) {
+  match a {
+    asked(id, from, got) => {
+      let done = wire.close(wire.int(from));
+      Str.drop(got)
+    },
+  }
+}
+
+// What the other process writes: the status, the length of the text, and the text. A process that is ended before has written less.
+fn linux.reply(status: i64, s: Str) -> Str {
+  wire.join(wire.put(wire.put("", status, 8), Str.len(s), 8), s)
+}
+// Sends the request from a process of its own: this one goes on. That is safe although the other one is no fresh program, because it is a copy of this one
+// thread, and there is no other that could hold a lock: a program that calls C cannot start threads (`crates/backend/src/foreign.rs`).
+// `window`: the connection of the window, which would stay open for as long as the request takes.
+proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, window: i64) -> linux.Asked {
+  let before = wire.children();
+  let got(result, p) = wire.pipe();
+  if result == 0 && wire.fork() == 0 {
+    let done = wire.close(wire.int(window));
+    // With this end closed, writing fails once nobody reads any more.
+    let done = wire.close(p.from);
+    let limits = http.Limits.mk(8192, 65536, 100, 16777216, 30000000000, 30000000000);
+    let fields = if Str.len(body) == 0 {
+      http.Headers.nil
+    } else {
+      http.add(http.Headers.nil, "content-type", "application/json")
+    };
+    let s = match http.request(method, url, fields, body, limits) {
+      ok(r) => match r {
+        mk(status, headers, body) => {
+          http.drop_headers(headers);
+          linux.reply(status, body)
+        },
+      },
+      error(code) => linux.reply(0, io.message(code)),
+    };
+    let ok = wire.write_all(p.to, s);
+    Str.drop(s);
+    wire.exit(0);
+    linux.Asked.asked(id, -1, "")
+  } else {
+    Str.drop(method);
+    Str.drop(body);
+    if result == 0 {
+      let done = wire.close(p.to);
+      linux.Asked.asked(id, p.from, "")
+    } else {
+      linux.Asked.asked(id, -1, "")
+    }
+  }
+}
+
+// ----- The connection -----
+
+type linux.Link : Own { x(l: x11.Link), way(l: wayland.Link) }
+// The window in pixels of the screen, and in those of the layout.
+type linux.Size { size(wide: i64, high: i64, width: i64, height: i64, scale: f64) }
+
+fn linux.size(ref l: linux.Link) -> linux.Size {
+  match l {
+    x(l) => {
+      // The last pixel of the layout may lie half outside.
+      let scale = l.d.scale;
+      let px = fn(n: i64) => std.max(f64.to_i64(f64.from_i64(n) /. scale +. 0.999), 1);
+      linux.Size.size(l.d.wide, l.d.high, px(l.d.wide), px(l.d.high), scale)
+    },
+    way(l) => linux.Size.size(l.d.wide, l.d.high, l.n.wide, l.n.high, l.d.scale),
+  }
+}
+proc linux.free(l: linux.Link) {
+  match l {
+    x(l) => x11.free(l),
+    way(l) => wayland.free(l),
+  }
+}
+// A part of the canvas is new; `linux.flush` comes after the last one.
+proc linux.show(l: linux.Link, ref c: paint.Canvas, a: paint.Area) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.show(l, c, a)),
+    way(l) => linux.Link.way(wayland.show(l, c, a)),
+  }
+}
+proc linux.flush(l: linux.Link, ref c: paint.Canvas) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(l),
+    way(l) => linux.Link.way(wayland.present(l, c)),
+  }
+}
+proc linux.poll(l: linux.Link, others: vec.Vec(i64), ms: i64) -> linux.Link {
+  match l {
+    x(l) => {
+      let l = x11.poll(l, others, ms);
+      vec.drop(others);
+      linux.Link.x(l)
+    },
+    way(l) => linux.Link.way(wayland.poll(l, others, ms)),
+  }
+}
+fn linux.window(ref l: linux.Link) -> i64 {
+  match l {
+    x(l) => l.fd,
+    way(l) => l.fd,
+  }
+}
+type linux.Events : Own { events(l: linux.Link, out: vec.Vec(Str)) }
+proc linux.happened(l: linux.Link) -> linux.Events {
+  match l {
+    x(l) => match x11.events(l) { events(l, out) => linux.Events.events(linux.Link.x(l), out) },
+    way(l) => match wayland.events(l) {
+      events(l, out) => linux.Events.events(linux.Link.way(l), out),
+    },
+  }
+}
+proc linux.title(l: linux.Link, ref s: Str) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.title(l, s)),
+    way(l) => linux.Link.way(wayland.title(l, s)),
+  }
+}
+proc linux.cursor(l: linux.Link, kind: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.cursor(l, kind)),
+    way(l) => linux.Link.way(wayland.cursor(l, kind)),
+  }
+}
+proc linux.copy(l: linux.Link, ref s: Str) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.copy(l, s)),
+    way(l) => linux.Link.way(wayland.copy(l, s)),
+  }
+}
+proc linux.paste(l: linux.Link) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.paste(l)),
+    way(l) => linux.Link.way(wayland.paste(l)),
+  }
+}
+proc linux.resize(l: linux.Link, wide: i64, high: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.resize(l, wide, high)),
+    way(l) => linux.Link.way(wayland.resize(l, wide, high)),
+  }
+}
+proc linux.fake(
+  l: linux.Link, kind: i64, detail: i64, x: i64, y: i64, state: i64, time: i64
+) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(x11.fake(l, kind, detail, x, y, state, time)),
+    way(l) => linux.Link.way(wayland.fake(l, kind, detail, x, y, state, time)),
+  }
+}
+proc linux.find_key(ref l: linux.Link, ref name: Str) -> desk.Key {
+  match l {
+    x(l) => desk.find_key(l.d, name),
+    way(l) => desk.find_key(l.d, name),
+  }
+}
+// Where the input method has to show what it proposes, in pixels of the layout; `high` 0: nothing is written.
+proc linux.write_at(l: linux.Link, x: i64, y: i64, high: i64) -> linux.Link {
+  match l {
+    x(l) => linux.Link.x(l),
+    way(l) => linux.Link.way(wayland.write_at(l, x, y, high)),
+  }
+}
+type linux.Shot : Own { shot(l: linux.Link, c: paint.Canvas) }
+proc linux.shot(l: linux.Link) -> linux.Shot {
+  match l {
+    x(l) => match x11.shot(l) { shot(l, c) => linux.Shot.shot(linux.Link.x(l), c) },
+    way(l) => match wayland.shot(l) { shot(l, c) => linux.Shot.shot(linux.Link.way(l), c) },
+  }
+}
+
+// ----- What is kept -----
+
+// `faces`: the names of the typefaces that the letters come from. `cursor`: the pointer that is shown. `last`: when the last picture was drawn. `asks`: the requests that have no answer yet.
+// `wide`, `high`: the size that the program knows, in pixels of the screen. `lines`: the script of a test, `line` the next line of it, which waits until the time `until`.
+type linux.Host(S: Own, M: Type) : Own {
+  host(
+    app: window.Program(S, M), l: linux.Link, p: shell.Shell(S, M), dir: Str, home: Str, faces: Str,
+    cursor: i64, last: i64, asks: vec.Vec(linux.Asked), wide: i64, high: i64, dark: Bool,
+    test: Bool, lines: vec.Vec(Str), line: i64, until: i64, quit: Bool
+  ),
+}
+
+proc linux.step(
+  ghost S: Own, ghost M: Type, ref app: window.Program(S, M), p: shell.Shell(S, M), event: Str
+) -> shell.Shell(S, M) {
+  fun.call(app.step, window.Next.next(p, event))
+}
+proc linux.tell(
+  ghost S: Own, ghost M: Type, h: linux.Host(S, M), kind: i64, a: i64, b: i64, c: i64, d: i64,
+  said: Str
+) -> linux.Host(S, M) {
+  h with { p = linux.step(h.app, h.p, shell.event(kind, wire.now(), a, b, c, d, said)) }
+}
+
+type linux.Named : Own { named(s: Str, state: i64) }
+
+// ----- Pictures -----
+
+proc linux.letters(ref home: Str, ref body: Str, ref code: Str) -> fun.Proc(
+  face.Order, face.Answer
+) {
+  let dirs = text.List.cons(
+    "/usr/share/fonts",
+    text.List.cons(
+      "/usr/local/share/fonts",
+      text.List.cons($"{home}/.local/share/fonts", text.List.cons($"{home}/.fonts", text.List.nil))
+    ),
+  );
+  fonts.system(dirs, Str.clone(body), Str.clone(code))
+}
+
+// Gives the screen what is new on the canvas.
+proc linux.present(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  match h {
+    host(
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
+    ) => match p {
+      shell(s, v, c, at, told, hurt, orders, urls, url) => {
+        let l = loop (l: linux.Link = l, i: i64 = 0) -> linux.Link where 0 <= i {
+          if i < vec.len(hurt) { continue(linux.show(l, c, hurt[i]), i + 1) } else { break(l) }
+        };
+        let l = linux.flush(l, c);
+        vec.drop(hurt);
+        let p = shell.Shell.shell(s, v, c, at, told, vec.new(paint.Area), orders, urls, url);
+        linux.Host.host(
+          app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+          until, quit
+        )
+      },
+    },
+  }
+}
+
+// Tells the input method which field it writes into. Passwords are none of its business.
+proc linux.writing(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  let i = shell.focused(h.p);
+  if !shell.is_field(h.p, i) || 0 <= view.has_fact(h.p.s.d, view.node(h.p.v, i), 16, 1) {
+    h with { l = linux.write_at(h.l, 0, 0, 0) }
+  } else {
+    match h {
+      host(
+        app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+        quit
+      ) => match shell.caret(p, i) {
+        caret(p, at) => {
+          let px = fn(n: i64) => std.max(i64.shr_s(n, 6), 0);
+          let l = linux.write_at(l, px(at.x), px(at.y), std.max(px(at.h), 1));
+          linux.Host.host(
+            app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+            until, quit
+          )
+        },
+      },
+    }
+  }
+}
+
+// Draws what has changed, and gives it to the screen.
+proc linux.picture(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  let h = linux.tell(h, shell.FRAME(), 0, 0, 0, 0, "");
+  // Only now is it known which typefaces the program wants.
+  let faces = $"{h.p.s.d.back.theme.text};{h.p.s.d.back.theme.code}";
+  let built = ".";
+  let same = Str.eq(faces, h.faces) || Str.eq(h.faces, built);
+  Str.drop(built);
+  let h = if same {
+    Str.drop(faces);
+    h
+  } else {
+    let letters = linux.letters(h.home, h.p.s.d.back.theme.text, h.p.s.d.back.theme.code);
+    let h = h with {
+      faces = Str.concat(text.clear(h.faces), faces),
+      p = shell.letters(h.p, letters),
+    };
+    Str.drop(faces);
+    linux.tell(h, shell.FRAME(), 0, 0, 0, 0, "")
+  };
+  linux.writing(linux.present(h with { last = wire.now() }))
+}
+
+// What the server has for the window as a file.
+proc linux.save(ghost S: Own, ghost M: Type, h: linux.Host(S, M), ref path: Str) -> linux.Host(
+  S, M
+) {
+  match h {
+    host(
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
+    ) => {
+      match linux.shot(l) {
+        shot(l, c) => {
+          let png = picture.png(c);
+          paint.drop(c);
+          match fs.write(path, png) {
+            ok => Unit.unit,
+            error(code) => {
+              let why = io.message(code);
+              io.eprint_line($"cannot write {path}: {why}");
+              Str.drop(why)
+            },
+          }
+          Str.drop(png);
+          linux.Host.host(
+            app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+            until, quit
+          )
+        },
+      }
+    },
+  }
+}
+
+// The window has another size.
+proc linux.sized(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  let to = linux.size(h.l);
+  if h.wide == to.wide && h.high == to.high && h.p.at.scale ==. to.scale {
+    h
+  } else {
+    let screen = (if h.dark { 1 } else { 0 }) + (if h.test { 2 } else { 0 });
+    let size = i64.or(to.width, i64.shl(to.height, 32));
+    let scale = f64.to_bits(to.scale);
+    let h = h with { wide = to.wide, high = to.high };
+    linux.picture(linux.tell(h, shell.SIZE(), size, scale, screen, 0, ""))
+  }
+}
+
+// ----- What happens -----
+
+proc linux.event(ghost S: Own, ghost M: Type, h: linux.Host(S, M), event: Str) -> linux.Host(S, M) {
+  let kind = draw.word(event, 0);
+  let a = draw.word(event, 16);
+  let b = draw.word(event, 24);
+  if kind == desk.CLOSE() {
+    Str.drop(event);
+    h with { quit = true }
+  } else if kind == desk.EXPOSED() {
+    Str.drop(event);
+    let low = fn(x: i64) => i64.and(x, 4294967295);
+    let area = paint.Area.area(
+      low(a), i64.shr_u(a, 32), low(a) + low(b), i64.shr_u(a, 32) + i64.shr_u(b, 32)
+    );
+    linux.writing(h with { l = linux.flush(linux.show(h.l, h.p.c, area), h.p.c) })
+  } else if kind == desk.PRESSED() {
+    let name = text.slice(event, 48, 48 + a);
+    let typed = text.slice(event, 48 + a, Str.len(event));
+    Str.drop(event);
+    let h = if Str.len(name) == 0 {
+      Str.drop(name);
+      h
+    } else {
+      linux.tell(h, shell.KEY(), b, 0, 0, 0, name)
+    };
+    if Str.len(typed) == 0 || h.p.at.done {
+      Str.drop(typed);
+      h
+    } else {
+      linux.tell(h, shell.TYPED(), 0, 0, 0, 0, typed)
+    }
+  } else {
+    h with { p = linux.step(h.app, h.p, event) }
+  }
+}
+
+// What the program wants from the system.
+proc linux.order(ghost S: Own, ghost M: Type, h: linux.Host(S, M), t: stage.Todo) -> linux.Host(
+  S, M
+) {
+  match t {
+    todo(kind, id, number, name, a, b, c) => {
+      let answer: proc(h: linux.Host(S, M), ok: Bool, s: Str) -> linux.Host(S, M) = proc(
+        h, ok, s
+      ) => linux.tell(h, shell.ANSWER(), id, if ok { 1 } else { 0 }, 0, 0, s);
+      let h = if kind == 1 {
+        let safe = "https://";
+        let plain = "http://";
+        let web = text.starts_with(b, safe) || text.starts_with(b, plain);
+        Str.drop(safe);
+        Str.drop(plain);
+        if web {
+          let r = linux.fetch(id, Str.clone(a), b, Str.clone(c), linux.window(h.l));
+          if r.from < 0 {
+            linux.free_asked(r);
+            answer(h, false, "cannot start another process")
+          } else {
+            h with { asks = vec.push(h.asks, r) }
+          }
+        } else {
+          answer(
+            h, false, "a window fetches only from addresses that begin with https:// or http://"
+          )
+        }
+      } else if kind == 6 {
+        match window.stored(h.dir, a) {
+          ok(s) => answer(h, true, s),
+          error(code) => answer(h, false, ""),
+        }
+      } else if kind == 10 {
+        match window.store(h.dir, a, b) {
+          ok => h,
+          error(code) => {
+            let why = io.message(code);
+            io.eprint_line($"cannot store in {h.dir}: {why}");
+            Str.drop(why);
+            h
+          },
+        }
+      } else if kind == 11 {
+        window.forget(h.dir, a);
+        h
+      } else if kind == 15 {
+        if window.opens(a) && !h.test { linux.browse(a) }
+        h
+      } else if kind == 18 {
+        h with { l = linux.title(h.l, a) }
+      } else if kind == 30 {
+        h with { l = linux.copy(h.l, a) }
+      } else if kind == 31 {
+        h with { l = linux.paste(h.l) }
+      } else {
+        h
+      };
+      Str.drop(name);
+      Str.drop(a);
+      Str.drop(b);
+      Str.drop(c);
+      h
+    },
+  }
+}
+proc linux.orders(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  loop (h: linux.Host(S, M) = h, rounds: i64 = 0) -> linux.Host(S, M) {
+    if vec.len(h.p.orders) == 0 || 100 <= rounds {
+      break(h)
+    } else {
+      match h {
+        host(
+          app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+          until, quit
+        ) => match p {
+          shell(s, v, c, at, told, hurt, orders, urls, url) => {
+            let p = shell.Shell.shell(s, v, c, at, told, hurt, vec.new(stage.Todo), urls, url);
+            let h = linux.Host.host(
+              app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+              until, quit
+            );
+            let h = loop (
+              h: linux.Host(S, M) = h, v: vec.Vec(stage.Todo) = wire.back_first(orders)
+            ) -> linux.Host(S, M) {
+              if 0 < vec.len(v) {
+                match vec.take_last(v) { removed(v, t) => continue(linux.order(h, t), v) }
+              } else {
+                vec.free_all(v, stage.free_todo);
+                break(h)
+              }
+            };
+            continue(h, rounds + 1)
+          },
+        },
+      }
+    }
+  }
+}
+
+// ----- Scripts -----
+
+// Presses the key with this name, as `draw.on_key` has it.
+proc linux.press(
+  ghost S: Own, ghost M: Type, h: linux.Host(S, M), ref name: Str, time: i64
+) -> linux.Host(S, M) {
+  let marks = text.words("Ctrl+ Alt+ Shift+ Meta+");
+  let bits = fn(i: i64) => if i == 0 { 4 } else if i == 1 { 8 } else if i == 2 { 1 } else { 64 };
+  let got = loop (s: Str = Str.clone(name), i: i64 = 0, state: i64 = 0) -> linux.Named {
+    if 4 <= i {
+      break(linux.Named.named(s, state))
+    } else {
+      let mark = text.nth(marks, i, "");
+      let has = text.starts_with(s, mark);
+      let rest = if has { text.slice(s, Str.len(mark), Str.len(s)) } else { Str.clone(s) };
+      Str.drop(s);
+      Str.drop(mark);
+      continue(rest, i + 1, if has { i64.or(state, bits(i)) } else { state })
+    }
+  };
+  text.drop_list(marks);
+  match got {
+    named(s, state) => match linux.find_key(h.l, s) {
+      key(code, more) => {
+        if code == 0 { io.eprint_line($"no key gives {s}") }
+        Str.drop(s);
+        let held = i64.or(state, more);
+        let h = h with { l = linux.fake(h.l, 2, code, 0, 0, held, time) };
+        h with { l = linux.fake(h.l, 3, code, 0, 0, held, time + 1) }
+      },
+    },
+  }
+}
+
+// Does the next line of the script, as `docs/UI.md` says what they do. What the pointer and the keys do goes by the server.
+proc linux.script(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  let i = h.line;
+  let line = if 0 <= i && i < vec.len(h.lines) { Str.clone(h.lines[i]) } else { "quit" };
+  let there = window.is_there(h.dir, line);
+  let end = option.or(text.find_byte(line, 32, 0), Str.len(line));
+  let what = text.slice(line, 0, end);
+  let rest = text.slice(line, end + 1, Str.len(line));
+  let list = text.words(rest);
+  let nth: proc(i: i64) -> i64 = proc(i) => {
+    let s = text.nth(list, i, "0");
+    let n = option.or(text.parse_i64(s), 0);
+    Str.drop(s);
+    n
+  };
+  let x = nth(0);
+  let y = nth(1);
+  let z = nth(2);
+  text.drop_list(list);
+  // Presses at different places are not one after the other.
+  let time = 1000 * (i + 1);
+  let mouse: proc(h: linux.Host(S, M), kind: i64, button: i64) -> linux.Host(S, M) = proc(
+    h, kind, button
+  ) => h with { l = linux.fake(h.l, kind, button, x, y, if kind == 5 { 256 } else { 0 }, time) };
+  let h = h with { line = if there { i + 1 } else { i } };
+  let h = if !there {
+    h with { until = wire.now() + 10 }
+  } else {
+    match what {
+      "press" => mouse(mouse(mouse(h, 6, 0), 4, 1), 5, 1),
+      "move" => mouse(h, 6, 0),
+      "down" => mouse(h, 4, 1),
+      "up" => mouse(h, 5, 1),
+      "wheel" => linux.tell(h, shell.WHEEL(), x * 64, y * 64, 0, z * 64, ""),
+      "key" => linux.press(h, rest, time),
+      "text" => linux.tell(h, shell.TYPED(), 0, 0, 0, 0, Str.clone(rest)),
+      "work" => linux.tell(h, shell.WORKED(), Str.len(rest), 0, 0, 0, Str.clone(rest)),
+      "size" => h with { l = linux.resize(h.l, x, y) },
+      "wait" => h with { until = wire.now() + x },
+      "stored" => h,
+      "" => h,
+      "built" => h with {
+        faces = std.append(text.clear(h.faces), "."),
+        p = shell.letters(h.p, face.built()),
+      },
+      "picture" => {
+        let h = linux.picture(h);
+        linux.save(h, rest)
+      },
+      "quit" => h with { quit = true },
+      _ => {
+        io.eprint_line($"unknown line in the script: {line}");
+        h
+      },
+    }
+  };
+  Str.drop(what);
+  Str.drop(rest);
+  Str.drop(line);
+  h
+}
+
+// ----- The loop -----
+
+type linux.Next : Own {
+  none(v: vec.Vec(linux.Asked)),
+  some(v: vec.Vec(linux.Asked), a: linux.Asked),
+}
+fn linux.first(v: vec.Vec(linux.Asked)) -> linux.Next {
+  if 0 < vec.len(v) {
+    match vec.remove(v, 0) { removed(rest, a) => linux.Next.some(rest, a) }
+  } else {
+    linux.Next.none(v)
+  }
+}
+// The answer to a request, once the other process has ended.
+proc linux.answer(
+  ghost S: Own, ghost M: Type, h: linux.Host(S, M), id: i64, ref all: Str
+) -> linux.Host(S, M) {
+  if Str.len(all) < 16 || wire.get(all, 8, 8) != Str.len(all) - 16 {
+    let why = "the process that sent the request has ended before it had the answer";
+    linux.tell(h, shell.ANSWER(), id, 0, 0, 0, why)
+  } else {
+    let status = wire.get(all, 0, 8);
+    let ok = 200 <= status && status < 300;
+    let s = text.slice(all, 16, Str.len(all));
+    linux.tell(h, shell.ANSWER(), id, if ok { 1 } else { 0 }, status, 0, s)
+  }
+}
+// Reads what has come for the requests. A process that ends ends its pipe, too, so there is always an answer.
+proc linux.answered(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  match h {
+    host(
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
+    ) => {
+      let h = linux.Host.host(
+        app, l, p, dir, home, faces, cursor, last, vec.new(linux.Asked), wide, high, dark, test,
+        lines, line, until, quit
+      );
+      loop (h: linux.Host(S, M) = h, v: vec.Vec(linux.Asked) = asks) -> linux.Host(S, M) {
+        match linux.first(v) {
+          none(v) => {
+            vec.free(v);
+            break(h)
+          },
+          some(v, a) => match a {
+            asked(id, from, got) => match wire.read_now(from, got) {
+              piped(got, ended) => if ended {
+                let h = linux.answer(h, id, got);
+                linux.free_asked(linux.Asked.asked(id, from, got));
+                continue(h, v)
+              } else {
+                continue(h with { asks = vec.push(h.asks, linux.Asked.asked(id, from, got)) }, v)
+              },
+            },
+          },
+        }
+      }
+    },
+  }
+}
+
+proc linux.events(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  match h {
+    host(
+      app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line, until,
+      quit
+    ) => {
+      match linux.happened(l) {
+        events(l, out) => {
+          let h = linux.Host.host(
+            app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+            until, quit
+          );
+          loop (h: linux.Host(S, M) = h, v: vec.Vec(Str) = wire.back_first(out)) -> linux.Host(
+            S, M
+          ) {
+            if 0 < vec.len(v) {
+              match vec.take_last(v) {
+                removed(v, e) => continue(linux.orders(linux.event(h, e)), v),
+              }
+            } else {
+              vec.free_all(v, fn(s) => Str.drop(s));
+              break(h)
+            }
+          }
+        },
+      }
+    },
+  }
+}
+
+// How long nothing has to be done, in milliseconds, or -1.
+proc linux.rest(ghost S: Own, ghost M: Type, ref h: linux.Host(S, M)) -> i64 {
+  let now = wire.now();
+  let rest = shell.rest(h.p, now);
+  let picture = if rest == 0 { std.max(h.last + 16 - now, 0) } else { rest };
+  if h.test {
+    let s = std.max(h.until - now, 0);
+    if picture < 0 { s } else { std.min(s, picture) }
+  } else {
+    picture
+  }
+}
+
+proc linux.loop_(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host(S, M) {
+  loop (h: linux.Host(S, M) = h) -> linux.Host(S, M) {
+    if h.quit {
+      break(h)
+    } else {
+      let ms = linux.rest(h);
+      let pipes = vec.fold(h.asks, vec.new(i64), fn(v, ref a) => vec.push(v, a.from));
+      let h = linux.sized(linux.events(h with { l = linux.poll(h.l, pipes, ms) }));
+      let h = linux.orders(linux.tell(linux.answered(h), shell.TIME(), 0, 0, 0, 0, ""));
+      let now = wire.now();
+      let h = if shell.rest(h.p, now) == 0 && h.last + 16 <= now {
+        linux.orders(linux.picture(h))
+      } else {
+        h
+      };
+      let kind = shell.pointer(h.p);
+      let h = if kind != h.cursor && h.p.at.inside {
+        h with { cursor = kind, l = linux.cursor(h.l, kind) }
+      } else {
+        h
+      };
+      let h = if h.test && h.until <= now && !h.quit { linux.orders(linux.script(h)) } else { h };
+      continue(h)
+    }
+  }
+}
+
+// Whether the desktop is dark, from the settings that GTK and KDE keep in files.
+proc linux.is_dark(ref home: Str) -> Bool {
+  let has: proc(path: Str, what: Str) -> Bool = proc(path, what) => {
+    let s = match fs.read(path) {
+      ok(s) => s,
+      error(code) => "",
+    };
+    let r = text.contains(s, what);
+    Str.drop(s);
+    Str.drop(path);
+    Str.drop(what);
+    r
+  };
+  let gtk = "gtk-application-prefer-dark-theme=1";
+  let r = has($"{home}/.config/gtk-4.0/settings.ini", Str.clone(gtk))
+    || has($"{home}/.config/gtk-3.0/settings.ini", Str.clone(gtk))
+    || has($"{home}/.config/kdeglobals", "ColorScheme=BreezeDark");
+  Str.drop(gtk);
+  r
+}
+
+proc linux.var(name: Str, other: Str) -> Str {
+  let r = match env.var(name) {
+    value(s) => {
+      Str.drop(other);
+      s
+    },
+    missing => other,
+    error(code) => other,
+  };
+  Str.drop(name);
+  r
+}
+
+type linux.Opened : Own { ok(l: linux.Link), error(why: Str) }
+// By Wayland, and by X11 when that does not go.
+proc linux.open(ref name: Str, wide: i64, high: i64, test: Bool) -> linux.Opened {
+  let display = linux.var("DISPLAY", "");
+  let socket = linux.var("WAYLAND_DISPLAY", "");
+  let alone = Str.len(display) == 0;
+  let first = if Str.len(socket) == 0 {
+    wayland.Opened.error("there is no display: DISPLAY and WAYLAND_DISPLAY are empty")
+  } else if text.byte_at(socket, 0) == 47 {
+    wayland.open(socket, name, wide, high, alone)
+  } else {
+    let dir = linux.var("XDG_RUNTIME_DIR", "/tmp");
+    let path = $"{dir}/{socket}";
+    Str.drop(dir);
+    let r = wayland.open(path, name, wide, high, alone);
+    Str.drop(path);
+    r
+  };
+  Str.drop(socket);
+  let r = match first {
+    ok(l) => linux.Opened.ok(linux.Link.way(l)),
+    error(why) => if alone {
+      linux.Opened.error(why)
+    } else {
+      Str.drop(why);
+      match x11.open(display, name, wide, high, test) {
+        ok(l) => linux.Opened.ok(linux.Link.x(l)),
+        error(why) => linux.Opened.error(why),
+      }
+    },
+  };
+  Str.drop(display);
+  r
+}
+
+proc linux.run(
+  ghost S: Own, ghost M: Type, name: Str, start: proc(data: Str, url: Str) -> dom.Page(S, M),
+  step: proc(p: dom.Page(S, M), event: Str) -> dom.Page(S, M), stop: proc(p: dom.Page(S, M))
+) -> Bool {
+  let script = linux.var("VOW_WINDOW", "");
+  let test = Str.len(script) != 0;
+  let lines = if test {
+    match fs.read(script) {
+      ok(s) => {
+        let l = text.lines(s);
+        Str.drop(s);
+        text.to_vec(l)
+      },
+      error(code) => {
+        let why = io.message(code);
+        io.eprint_line($"cannot read {script}: {why}");
+        Str.drop(why);
+        vec.new(Str)
+      },
+    }
+  } else {
+    vec.new(Str)
+  };
+  Str.drop(script);
+  let home = linux.var("HOME", "/tmp");
+  let dir = if test {
+    let tmp = linux.var("TMPDIR", "/tmp");
+    let d = $"{tmp}/vow-window";
+    Str.drop(tmp);
+    d
+  } else {
+    let data = linux.var("XDG_DATA_HOME", $"{home}/.local/share");
+    let d = $"{data}/{name}";
+    Str.drop(data);
+    d
+  };
+  let dark = !test && linux.is_dark(home);
+  let opened = linux.open(name, 1000, 720, test);
+  match opened {
+    error(why) => {
+      io.eprint_line($"{name}: {why}");
+      Str.drop(why);
+      Str.drop(name);
+      Str.drop(dir);
+      Str.drop(home);
+      vec.free_all(lines, fn(l) => Str.drop(l));
+      false
+    },
+    ok(l) => {
+      Str.drop(name);
+      let app = window.program(start, step, stop);
+      let p = fun.call(app.start, "/");
+      let h = linux.Host.host(
+        app, l, p, dir, home, "", -1, 0, vec.new(linux.Asked), 0, 0, dark, test, lines, 0, 0, false
+      );
+      let h = linux.loop_(linux.orders(linux.sized(h)));
+      match h {
+        host(
+          app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
+          until, quit
+        ) => {
+          linux.free(l);
+          fun.call(app.stop, p);
+          window.free(app);
+          Str.drop(dir);
+          Str.drop(home);
+          Str.drop(faces);
+          vec.free_all(lines, fn(l) => Str.drop(l));
+          // Nobody waits for requests that have no answer yet.
+          vec.drain(asks, linux.free_asked);
+          true
+        },
+      }
+    },
+  }
+}

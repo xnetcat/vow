@@ -11,7 +11,7 @@ use vow_lower::{HostType, Interface};
 use crate::codes;
 use crate::files::write_file;
 use crate::json::Json;
-use crate::{Checked, Target};
+use crate::{load, Checked, Target};
 use vow_core::sha256::{hex, Sha256};
 
 /// The custom section that describes the exports of a module to `web/vow.js`.
@@ -69,17 +69,81 @@ pub fn describe_exports(module: &mut Vec<u8>, interface: &Interface) {
 /// starts them, and the script of their workers.
 const LOADER: &str = include_str!("../../../web/vow.js");
 const RUNTIME: &str = include_str!("../../../web/vow-ui.js");
+const TYPES: &str = include_str!("../../../web/vow.d.ts");
 const TEAM: &str = include_str!("../../../web/vow-threads.js");
 const WORKER: &str = include_str!("../../../web/vow-worker.js");
+const NET: &str = include_str!("../../../web/vow-net.js");
 
-/// The files that load `module` where it is not a page made by `--target web`: `vow.js`, and for a module with threads
-/// what that needs next to it.
-pub fn loader(module: &[u8]) -> Vec<(&'static str, &'static str)> {
-    let mut files = vec![("vow.js", LOADER)];
+/// The files that load `module` where it is not a page made by `--target web`: `vow.js`, for a module with threads
+/// what that needs next to it, and the types of all this for TypeScript. `stem` is the name of the module without `.wasm`.
+pub fn loader(module: &[u8], stem: &str, interface: &Interface) -> Vec<(String, String)> {
+    let mut files = vec![("vow.js", LOADER), ("vow.d.ts", TYPES)];
     if module.windows(THREADED.len()).any(|w| w == THREADED) {
-        files.extend([("vow-threads.js", TEAM), ("vow-worker.js", WORKER)]);
+        files.extend([("vow-threads.js", TEAM), ("vow-worker.js", WORKER), ("vow-net.js", NET)]);
+    }
+    let mut files: Vec<(String, String)> = files.into_iter().map(|(name, text)| (name.into(), text.into())).collect();
+    if !interface.exports.is_empty() {
+        files.push((format!("{stem}.d.ts"), typescript(interface)));
     }
     files
+}
+
+/// The name of a parameter in TypeScript, where some names of Vow are words of the language.
+fn parameter(name: &str) -> String {
+    const WORDS: &str = " arguments await break case catch class const continue debugger default delete do else enum eval export extends false \
+        finally for function if implements import in instanceof interface let new null package private protected public return static super \
+        switch this throw true try typeof var void while with yield ";
+    let more = if WORDS.contains(&format!(" {name} ")) { "$" } else { "" };
+    format!("{name}{more}")
+}
+
+/// The exports of a program as an interface of TypeScript, for `loadVow<Exports>`.
+fn typescript(interface: &Interface) -> String {
+    let handle = |n: &usize| format!("VowHandle<{}>", Json::str(interface.types[*n].clone()).encode());
+    let mut text = String::from(
+        "// What the module exports, for TypeScript: `loadVow<Exports>(..)` of vow.js.\n\
+         // Written by `vow build --target wasm --loader`, anew each time.\n",
+    );
+    if !interface.types.is_empty() {
+        text.push_str("import type { VowHandle } from \"./vow.js\";\n");
+    }
+    text.push_str("\nexport interface Exports {\n");
+    for e in &interface.exports {
+        // Vow lets a later parameter have the name of an earlier one.
+        let mut names: Vec<String> = Vec::new();
+        for name in e.names.iter().map(|n| parameter(n)) {
+            let again = |k: &usize| if *k == 1 { name.clone() } else { format!("{name}{k}") };
+            let free = (1..).map(|k| again(&k)).find(|n| !names.contains(n) && (*n == name || !e.names.iter().any(|m| **m == **n)));
+            names.extend(free);
+        }
+        let params: Vec<String> = e
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (t, borrowed))| {
+                let ty = match t {
+                    HostType::I64 => "number | bigint".into(),
+                    HostType::F64 => "number".into(),
+                    HostType::Bool => "boolean".into(),
+                    HostType::Unit => "undefined".into(),
+                    HostType::Str => "string | Uint8Array".into(),
+                    HostType::Handle(n) => handle(n),
+                };
+                let how = if matches!(t, HostType::Handle(_)) && !borrowed { "/* used up */ " } else { "" };
+                format!("{}: {how}{ty}", names[i])
+            })
+            .collect();
+        let ret = match &e.ret {
+            HostType::I64 | HostType::F64 => "number".into(),
+            HostType::Bool => "boolean".into(),
+            HostType::Unit => "undefined".into(),
+            HostType::Str => "string".into(),
+            HostType::Handle(n) => handle(n),
+        };
+        text.push_str(&format!("  {}({}): {ret};\n", Json::str(e.name.clone()).encode(), params.join(", ")));
+    }
+    text.push_str("}\n");
+    text
 }
 
 /// The name of the custom section that says how the memory of a module is shared.
@@ -126,7 +190,7 @@ pub fn bundle(checked: &Checked, options: &vow_backend::Options, site: &Site) ->
     Ok(files(page(checked, options, site.script.is_some())?, site))
 }
 
-/// The module of a page (std/ui.vow). `script` says whether something gives the program's own `extern proc`s.
+/// The module of a page (std/ui.vow), which its host can always end. `script` says whether something gives the program's own `extern proc`s.
 pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
@@ -140,9 +204,29 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
     if !problems.is_empty() {
         return Err(problems);
     }
-    let mut module = crate::emit(checked, program, Target::Wasm, options)?;
+    let options = vow_backend::Options { stoppable: true, ..options.clone() };
+    let mut module = crate::emit(checked, program, Target::Wasm, &options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
+}
+
+/// Says what a program for a window has to export, where the file that shows it does not fit it.
+pub fn explain_window(checked: &mut Checked, loaded: &load::Loaded) {
+    let own = |d: &Diag| loaded.file(d.span.file).is_some_and(|f| f.path == load::WINDOW_FILE);
+    if !checked.diags.iter().any(own) {
+        return;
+    }
+    checked.diags.retain(|d| !own(d));
+    // Another mistake is reason enough that something is not there.
+    if checked.diags.is_empty() {
+        let d = Diag::new(codes::E_NO_PAGE, Span::NONE, "the program is not a page that a window can show")
+            .note("for a page with the state `S` and the messages `M`, std/ui/dom.vow has the bodies of its three exports:")
+            .note("export proc page.start(data: Str, url: Str) -> dom.Page(S, M) { dom.start(data, url, init) }")
+            .note("export proc page.step(p: dom.Page(S, M), event: Str) -> dom.Page(S, M) { dom.step(p, event, update, show) }")
+            .note("export proc page.stop(p: dom.Page(S, M)) { dom.stop(p, fn(s) => free(s)) }")
+            .note("a page that is written in HTML, with std/ui.vow, needs a browser");
+        checked.diags.push(d);
+    }
 }
 
 /// A page needs its three exports (std/ui.vow), with these parameters and results.
@@ -221,7 +305,7 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     }
     js.push_str(&runtime(uses_system, uses_secret, uses_kit, worker.as_ref().map(|w| &*w.0)));
     // A namespace has the value `undefined` for what the module does not export, which `mount` takes as nothing given.
-    let given = if own.is_some() { ", { imports: own.imports, effects: own.effects }" } else { "" };
+    let given = if own.is_some() { ", { imports: own.imports, effects: own.effects, patience: own.patience }" } else { "" };
     js.push_str(&format!("mount(document.getElementById(\"app\"), fetch(new URL(\"{wasm}\", import.meta.url)){given});\n"));
     let js = (hashed("app", "js", js.as_bytes()), js.into_bytes());
     let css = site.style.as_ref().map(|s| (hashed("app", "css", s), s.clone()));
@@ -416,6 +500,61 @@ mod tests {
         assert!(worker(true).contains("function systemCalls(") && !worker(false).contains("function systemCalls("));
         let draws = |js: &str| js.matches("getRandomValues").count();
         assert_eq!(all.map(|js| draws(&js)), [2, 1, 1, 0], "random numbers for the system and for the secret, each when it is used");
+    }
+
+    /// The files that a script names, outside of comments.
+    fn names(js: &str) -> Vec<String> {
+        let code = smaller(js);
+        code.split("\"./").skip(1).filter_map(|rest| rest.split('"').next()).map(String::from).collect()
+    }
+
+    /// Wherever the scripts of `web/` are copied to, each finds the others that it loads.
+    #[test]
+    fn a_script_finds_what_it_loads() {
+        let module = b"\x03vow\x06memory\x03vow\x03sys\x0bvow.threads";
+        let nothing = Interface::default();
+        let copies: Vec<(String, String)> = loader(module, "app", &nothing);
+        assert!(names(LOADER).contains(&"vow-net.js".into()) && copies.iter().any(|(name, _)| name == "vow-net.js"));
+        // Read when the test runs: the compiler has nothing of the site in it.
+        let build =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/play/build.py")).expect("build.py");
+        let list = build.lines().find_map(|l| l.strip_prefix("WEB = [")).expect("the files of the playground");
+        let play: Vec<(String, String)> = list
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|name| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web").join(name);
+                (name.into(), std::fs::read_to_string(path).expect(name))
+            })
+            .collect();
+        let site = Site {
+            title: "t".into(),
+            lang: "en".into(),
+            base: "/".into(),
+            style: None,
+            script: Some(b"export const imports = {};".to_vec()),
+        };
+        let page: Vec<(String, String)> =
+            files(module.to_vec(), &site).into_iter().map(|(name, bytes)| (name, String::from_utf8_lossy(&bytes).into())).collect();
+        // The script stops before it builds anything if a file is missing from its list.
+        let list = |change: &str| {
+            let code = format!("import sys; sys.path.insert(0, 'site/play'); import build; {change}; build.scripts()");
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::process::Command::new("python3").args(["-B", "-c", &code]).current_dir(root).output()
+        };
+        if let (Ok(whole), Ok(lacks)) = (list("pass"), list("build.WEB.remove('vow-net.js')")) {
+            assert!(whole.status.success(), "{}", String::from_utf8_lossy(&whole.stderr));
+            let says = String::from_utf8_lossy(&lacks.stderr);
+            assert!(!lacks.status.success() && says.contains("vow.js loads vow-net.js"), "{says}");
+        }
+        for (what, copied) in [("--loader", copies), ("site/play", play), ("--target web", page)] {
+            for (name, text) in copied.iter().filter(|(name, _)| name.ends_with(".js")) {
+                for other in names(text) {
+                    assert!(copied.iter().any(|(there, _)| *there == other), "{what}: {name} loads {other}, which is not copied");
+                }
+            }
+        }
     }
 
     #[test]

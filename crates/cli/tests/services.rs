@@ -109,7 +109,7 @@ proc main() -> i64 {needs} {{ work(100, \"abc\") }}
 fn the_example() {
     let example = root().join("examples/services.vow");
     let out = vow(&["test", s(&example)]);
-    assert!(out.status == Some(0) && out.stdout.contains("3 passed, 0 failed"), "{}{}", out.stdout, out.stderr);
+    assert!(out.status == Some(0) && out.stdout.contains("4 passed, 0 failed"), "{}{}", out.stdout, out.stderr);
 
     let dir = TempDir::new("reminders");
     let (program, file) = (dir.path("remind"), dir.path("reminders.txt"));

@@ -46,6 +46,7 @@
 
 mod built;
 mod chan;
+pub mod component;
 mod constant;
 mod foreign;
 mod funcs;
@@ -65,6 +66,7 @@ mod task;
 mod term;
 mod types;
 mod vec;
+mod wasi;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
 pub mod runtime {
@@ -82,9 +84,12 @@ use std::rc::Rc;
 use vow_backend::Target;
 use vow_core::builtins::*;
 use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Run, Sort, Span, Term, TermRef};
-use vow_ir::{CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeDef, TypeId};
+use vow_ir::{
+    CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeDef, TypeId, SECRET_WORDS,
+};
 use vow_kernel::{pretty, Binding, Env};
 
+pub use component::World;
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 pub use library::{library_functions, LibraryFunction};
 pub use schedule::Site;
@@ -121,6 +126,8 @@ pub mod codes {
     pub use vow_linear::codes::E_HOLDER_KEPT;
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
+    /// One of the driver (`vow_cli::codes`), which has it in its list.
+    pub const E_NOT_THERE: &str = "E3900";
     pub const E_FOREIGN_FUNCTION: &str = "E4045";
     pub const E_EXPORT_PROMISE: &str = "E4048";
 
@@ -189,7 +196,7 @@ impl<'a> From<&'a Env> for Input<'a> {
 /// must have no errors.
 pub fn lower<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
     let program = program.into();
-    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Process, holes: true }, Start::Main))
+    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow }, Start::Main))
 }
 
 /// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
@@ -197,7 +204,9 @@ pub fn lower<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
 #[doc(hidden)]
 pub fn lower_with_recursion<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
     let program = program.into();
-    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Process, holes: false }, Start::Main))
+    on_big_stack(|| {
+        lower_here(program, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow }, Start::Main)
+    })
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
@@ -208,14 +217,54 @@ pub fn lower_for<'a>(program: impl Into<Input<'a>>, target: Target) -> Result<Pr
     if target == Target::Wasm {
         return lower_wasm(program, false);
     }
-    on_big_stack(|| lower_here(program, View { exports: false, threads: Threads::Process, holes: true }, Start::Main))
+    on_big_stack(|| {
+        lower_here(program, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow }, Start::Main)
+    })
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
 /// (`vow_backend::Options::threads`), also when nothing else in the program does.
 pub fn lower_wasm<'a>(program: impl Into<Input<'a>>, parallel: bool) -> Result<Program, Vec<Diag>> {
     let program = program.into();
-    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Main))
+    on_big_stack(|| {
+        lower_here(
+            program,
+            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow },
+            Start::Main,
+        )
+    })
+}
+
+/// Lowers for a host of WASI preview 1: every operation of the outside world becomes a call of one of its functions
+/// (`wasi.rs`), and a program with a `main` exports `_start`.
+pub fn lower_wasi<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
+    let program = program.into();
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi };
+    let (program, _, has, _) = on_big_stack(|| lower_all(program, view, Start::Main, None))?;
+    match has {
+        Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
+        Concurrency { socket: true, spawn: false, channel: false, .. } => Err(vec![lacks(wasi::NO_SOCKETS)]),
+        _ => Err(vec![lacks(wasi::NO_THREADS)]),
+    }
+}
+
+/// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs.
+pub fn lower_component<'a>(program: impl Into<Input<'a>>, name: &str) -> Result<(Program, World), Vec<Diag>> {
+    let program = program.into();
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name) };
+    let (program, _, has, world) = on_big_stack(|| lower_all(program, view, Start::Exports, None))?;
+    if has.spawn || has.channel {
+        return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
+    }
+    Ok((program, world.unwrap_or_default()))
+}
+
+/// A module that starts no threads.
+const ALONE: Threads = Threads::Module { parallel: false, sockets: false };
+
+fn lacks(what: &str) -> Diag {
+    Diag::new(E_NOT_THERE, Span::NONE, format!("not supported on this target: {what}"))
+        .note("--target wasm makes a module that Node, Bun and Deno run with all of it (docs/WEB.md)")
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
@@ -225,23 +274,39 @@ pub fn lower_wasm<'a>(program: impl Into<Input<'a>>, parallel: bool) -> Result<P
 /// run on the browser's own thread.
 pub fn lower_page<'a>(program: impl Into<Input<'a>>, parallel: bool) -> Result<Program, Vec<Diag>> {
     let program = program.into();
-    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Page))
+    on_big_stack(|| {
+        lower_here(
+            program,
+            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow },
+            Start::Page,
+        )
+    })
 }
 
 /// Lowers a library for C: the program's `export`s, in the order of [`library_functions`]. Its own `main`, if it has one, is not part
 /// of it. A `par let` runs its calls one after the other.
 pub fn lower_library<'a>(program: impl Into<Input<'a>>) -> Result<Program, Vec<Diag>> {
     let program = program.into();
-    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::None, holes: true }, Start::Library))
+    on_big_stack(|| lower_here(program, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow }, Start::Library))
 }
 
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
 pub fn lower_test<'a>(program: impl Into<Input<'a>>, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+    lower_tests(program, &[name], pass, fail)
+}
+
+/// The number of the file whose size says which of several tests a process runs ([`lower_tests`]).
+pub const WHICH: i64 = 5;
+
+/// [`lower_test`] for several tests in one program, which is much less work than a program for each: a process of it runs
+/// the one whose place in `names` is the size of its file [`WHICH`], and without such a file it returns 0. It closes that
+/// file first, so the test finds what it finds in a program of its own. With a single name it asks for none.
+pub fn lower_tests<'a>(program: impl Into<Input<'a>>, names: &[&str], pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let program = program.into();
-    let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(program, View { exports: false, threads: Threads::Process, holes: true }, start))
+    let start = Start::Test(TestEntry { names, pass, fail });
+    on_big_stack(|| lower_here(program, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow }, start))
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
@@ -254,8 +319,8 @@ pub fn lower_schedules<'a>(
     library: &[u32],
 ) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let program = program.into();
-    let start = Start::Test(TestEntry { name, pass, fail });
-    let view = View { exports: false, threads: Threads::Process, holes: true };
+    let start = Start::Test(TestEntry { names: &[name], pass, fail });
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
     on_big_stack(|| lower_places(program, view, start, Some(library)))
 }
 
@@ -273,12 +338,24 @@ enum Start<'a> {
 
 /// What of a target matters here.
 #[derive(Clone, Copy)]
-struct View {
+struct View<'a> {
     /// `export` functions are compiled.
     exports: bool,
     threads: Threads,
     /// Recursion under a constructor becomes a loop ([`holes`]).
     holes: bool,
+    outside: Outside<'a>,
+}
+
+/// Who runs the program.
+#[derive(Clone, Copy, PartialEq)]
+enum Outside<'a> {
+    /// The system itself, or vow.js.
+    Vow,
+    /// A host of WASI ([`wasi`]).
+    Wasi,
+    /// One of components ([`component`]), with this name for it.
+    Component(&'a str),
 }
 
 /// What makes a program one whose memory threads share, which needs the allocator for that.
@@ -288,8 +365,8 @@ enum Threads {
     /// of the process.
     Process,
     /// In WebAssembly a `spawn`, or a channel: the host may call one export while another waits.
-    /// A `par let` only with `parallel`.
-    Module { parallel: bool },
+    /// A `par let` only with `parallel`. Sockets: hosts have none that wait, so a thread waits for them; a page has none at all.
+    Module { parallel: bool, sockets: bool },
     /// In a library for C, which has no threads. (The backend refuses a `spawn`.)
     None,
 }
@@ -301,13 +378,16 @@ struct Concurrency {
     par: bool,
     spawn: bool,
     channel: bool,
+    socket: bool,
+    /// It opens files.
+    opens: bool,
 }
 
 impl Threads {
     fn needed(self, has: Concurrency) -> bool {
         match self {
             Threads::Process => has.par || has.spawn,
-            Threads::Module { parallel } => has.spawn || has.channel || (parallel && has.par),
+            Threads::Module { parallel, sockets } => has.spawn || has.channel || (parallel && has.par) || (sockets && has.socket),
             Threads::None => has.spawn || has.channel,
         }
     }
@@ -315,7 +395,7 @@ impl Threads {
 
 #[derive(Clone, Copy)]
 struct TestEntry<'a> {
-    name: &'a str,
+    names: &'a [&'a str],
     pass: i64,
     fail: i64,
 }
@@ -342,12 +422,17 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
     })
 }
 
-fn lower_here(program: Input, view: View, start: Start) -> Result<Program, Vec<Diag>> {
+fn lower_here(program: Input, view: View<'_>, start: Start) -> Result<Program, Vec<Diag>> {
     lower_places(program, view, start, None).map(|(program, _)| program)
 }
 
 /// The program, which names the places in the list if `library` is there.
-fn lower_places(input: Input, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+fn lower_places(program: Input, view: View<'_>, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+    lower_all(program, view, start, library).map(|(program, places, ..)| (program, places))
+}
+
+/// [`lower_places`], and what the program has of threads.
+fn lower_all(input: Input, view: View<'_>, start: Start, library: Option<&[u32]>) -> Result<Lowered, Vec<Diag>> {
     let env = input.env;
     let exports: Vec<&str> = match view.exports {
         true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
@@ -359,34 +444,39 @@ fn lower_places(input: Input, view: View, start: Start, library: Option<&[u32]>)
         other => other,
     };
     let first = match start {
-        Start::Main => Some("main"),
-        Start::Test(t) => Some(t.name),
-        Start::Page | Start::Exports | Start::Library => None,
+        Start::Main => &["main"][..],
+        Start::Test(t) => t.names,
+        Start::Page | Start::Exports | Start::Library => &[],
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
-    let (program, places, has) = lower_with(input, view, start, &built, false, sites())?;
-    if view.threads.needed(has) {
+    let lowered = lower_with(input, view, start, &built, false, sites())?;
+    if view.threads.needed(lowered.2) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(input, view, start, &built, true, sites()).map(|(program, places, _)| (program, places));
+        return lower_with(input, view, start, &built, true, sites());
     }
-    Ok((program, places))
+    Ok(lowered)
 }
 
-/// The program, the places it names, and what it has of threads. `threaded`: it allocates as a program must whose
+/// The program, the places it names, what it has of threads, and what it is as a component.
+type Lowered = (Program, Vec<Site>, Concurrency, Option<World>);
+
+/// Lowers it all. `threaded`: it allocates as a program must whose
 /// memory threads share.
 fn lower_with(
     input: Input,
-    view: View,
+    view: View<'_>,
     start: Start,
     built: &Rc<Built>,
     threaded: bool,
     sites: Option<Sites>,
-) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
+) -> Result<Lowered, Vec<Diag>> {
     let mut l = Lowerer::new(input.env);
     l.at = input.at;
     l.sites = sites;
+    l.wasi = view.outside == Outside::Wasi;
     l.fns.threaded = threaded;
+    l.fns.silent = matches!(view.outside, Outside::Component(_));
     // Another program with exports than a library is a WebAssembly module, which has no way to do it.
     l.fns.gives_back = if view.exports && !matches!(start, Start::Library) { 0 } else { rt::back::PAGE };
     l.built = Some(built.clone());
@@ -418,6 +508,15 @@ fn lower_with(
         return Err(l.diags);
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
+    let world = match view.outside {
+        Outside::Vow => None,
+        Outside::Wasi => {
+            let exports = wasi::adapt(&mut l.fns, &mut l.imports, matches!(start, Start::Main).then_some(main), l.concurrency.opens);
+            l.exports.extend(exports);
+            None
+        }
+        Outside::Component(name) => Some(l.component(name).map_err(|what| vec![lacks(&what)])?),
+    };
     let data = l.fns.data();
     let places = l.sites.map_or(Vec::new(), |s| s.list);
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
@@ -439,7 +538,7 @@ fn lower_with(
         }
     }
     match checked {
-        Ok(()) => Ok((program, places, has)),
+        Ok(()) => Ok((program, places, has, world)),
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
             Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])
         }
@@ -665,6 +764,8 @@ struct Lowerer<'e> {
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
     stored: stored::Stored,
+    /// The program is for a host of WASI.
+    wasi: bool,
     /// For [`lower_schedules`].
     sites: Option<Sites>,
     /// Names a place, for the messages of a program that ends itself.
@@ -971,6 +1072,7 @@ impl<'e> Lowerer<'e> {
             main_span: Span::NONE,
             built: None,
             stored: stored::Stored::default(),
+            wasi: false,
             sites: None,
             at: None,
         }
@@ -1009,29 +1111,71 @@ impl<'e> Lowerer<'e> {
         )))
     }
 
-    /// The `main` of a test program: `if name() { pass } else { fail }`.
+    /// The `main` of a test program: `if name() { pass } else { fail }`, and with several tests that of the one that
+    /// is asked for.
     fn test_main(&mut self, t: TestEntry) -> LResult<FuncId> {
-        let Some(Decl::Fn(f)) = self.env.decl(t.name) else {
-            return Err(internal(Span::NONE, "a test that is not a declared function"));
-        };
-        self.main_span = f.span;
-        if f.kind != FnKind::Proc || !f.params.is_empty() {
-            return Err(internal(f.span, "a test that is not a proc without parameters"));
+        let mut runs = Vec::new();
+        for name in t.names {
+            let Some(Decl::Fn(f)) = self.env.decl(name) else {
+                return Err(internal(Span::NONE, "a test that is not a declared function"));
+            };
+            self.main_span = f.span;
+            if f.kind != FnKind::Proc || !f.params.is_empty() {
+                return Err(internal(f.span, "a test that is not a proc without parameters"));
+            }
+            let f = f.clone();
+            let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
+            let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
+            runs.push(Expr::If {
+                cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
+                then: Box::new(Expr::Int(t.pass)),
+                els: Box::new(Expr::Int(t.fail)),
+                result: Ty::I64,
+            });
         }
-        let f = f.clone();
-        let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
-        let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
-        Ok(self.define_main(Expr::If {
-            cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
-            then: Box::new(Expr::Int(t.pass)),
-            els: Box::new(Expr::Int(t.fail)),
+        if runs.len() <= 1 {
+            let run = runs.pop().ok_or_else(|| internal(Span::NONE, "a test program without a test"))?;
+            return Ok(self.define_main(run));
+        }
+        /// The one of `runs` whose number, counted from `first`, is `which`: as a tree, since an `If` nests.
+        fn choose(which: LocalId, first: i64, mut runs: Vec<Expr>) -> Expr {
+            if runs.len() == 1 {
+                return runs.remove(0);
+            }
+            let upper = runs.split_off(runs.len() / 2);
+            let middle = first + runs.len() as i64;
+            Expr::If {
+                cond: Box::new(Expr::Prim { op: PrimOp::Lt, args: vec![Expr::Local(which), Expr::Int(middle)] }),
+                then: Box::new(choose(which, first, runs)),
+                els: Box::new(choose(which, middle, upper)),
+                result: Ty::I64,
+            }
+        }
+        let (which, closed) = (LocalId(0), LocalId(1));
+        // Without a number no test may run: it would be the wrong one.
+        let end = runs.len() as i64;
+        let known = |body, op, args: [Expr; 2]| Expr::If {
+            cond: Box::new(Expr::Prim { op, args: args.into() }),
+            then: Box::new(body),
+            els: Box::new(Expr::Int(0)),
             result: Ty::I64,
-        }))
+        };
+        let body = known(choose(which, 0, runs), PrimOp::Lt, [Expr::Local(which), Expr::Int(end)]);
+        let body = known(body, PrimOp::Le, [Expr::Int(0), Expr::Local(which)]);
+        let sys = |op, args: &[i64]| Box::new(Expr::Prim { op: PrimOp::Sys(op), args: args.iter().map(|n| Expr::Int(*n)).collect() });
+        // SEEK_END
+        let body = Expr::Let { local: closed, val: sys(vow_ir::SysOp::Close, &[WHICH]), body: Box::new(body) };
+        let body = Expr::Let { local: which, val: sys(vow_ir::SysOp::Lseek, &[WHICH, 0, 2]), body: Box::new(body) };
+        Ok(self.define_main_with(vec![Ty::I64; 2], body))
     }
 
     fn define_main(&mut self, body: Expr) -> FuncId {
+        self.define_main_with(Vec::new(), body)
+    }
+
+    fn define_main_with(&mut self, locals: Vec<Ty>, body: Expr) -> FuncId {
         let id = self.fns.reserve();
-        self.fns.define(id, Func { name: "main".into(), params: 0, locals: Vec::new(), ret: Ty::I64, body });
+        self.fns.define(id, Func { name: "main".into(), params: 0, locals, ret: Ty::I64, body });
         id
     }
 
@@ -1148,8 +1292,13 @@ impl<'e> Lowerer<'e> {
                 HostParam::RefStr => tys.extend([Ty::I64, Ty::I64]),
             }
         }
-        let id = ImportId(u32::try_from(self.imports.len()).unwrap_or(u32::MAX));
-        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret, c: None });
+        // Two externs may stand for one function.
+        let import = Import { module: module.to_string(), name: name.to_string(), params: tys, ret, c: None };
+        let at = self.imports.iter().position(|i| *i == import).unwrap_or_else(|| {
+            self.imports.push(import);
+            self.imports.len() - 1
+        });
+        let id = ImportId(u32::try_from(at).unwrap_or(u32::MAX));
         self.import_by_name.insert(e.name.clone(), (id, params.clone()));
         Ok((id, params))
     }

@@ -1,0 +1,526 @@
+// Snappy, which databases and columnar files use inside. `import "std/snappy.vow";`
+//
+// `snappy.pack_block(text)` and `snappy.unpack_block(block, most)` for the bare format, which says how long the text is;
+// `snappy.compress`, `snappy.decompress` and the streams of `std/stream.vow` for the framed one (files that end with `.sz`), which has a
+// CRC-32C for every 64 kB.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against libsnappy.
+
+import "std/io.vow";
+import "std/text.vow";
+import "std/simd.vow";
+import "std/lz.vow";
+import "std/checksum.vow";
+import "std/stream.vow";
+
+fn snappy.reason(why: i64) -> Str {
+  if why == 1 {
+    "the data ends too early"
+  } else if why == 2 {
+    "the length is wrong"
+  } else if why == 3 {
+    "a copy from before the beginning"
+  } else {
+    if why == 5 { "the checksum is wrong" } else { "no such format" }
+  }
+}
+
+// ----- Unpacking a block -----
+
+// `at` bytes are in `b`. `why`: 0, or a reason.
+type snappy.Run(cap: i64) : Own { run(b: Bytes(cap), at: i64, why: i64) }
+
+// The number in the `k` bytes from `i` on, the lowest first; zeros behind the end.
+fn snappy.number(ref s: Str, i: i64, k: i64) -> i64 {
+  if 0 <= i && i <= Str.len(s) - 8 {
+    i64.and(text.word(s, i), i64.shl(1, 8 * k) - 1)
+  } else {
+    text.byte_at(s, i) + (if 1 < k { 256 * text.byte_at(s, i + 1) } else { 0 })
+      + (if 2 < k { 65536 * text.byte_at(s, i + 2) } else { 0 })
+      + (if 3 < k { 16777216 * text.byte_at(s, i + 3) } else { 0 })
+  }
+}
+
+// The rest of a block that is to have `size` bytes: from a tag on, which says what follows, bytes as they are or a copy.
+fn snappy.turn(
+  ref s: Str, end: i64, cap: i64, b: Bytes(cap), size: i64, at: i64, i: i64
+) -> snappy.Run(cap)
+  where 0 <= i, end <= Str.len(s), 0 <= at, 0 <= size, size <= cap - 100,
+    size <= 0x100000000 decreases end - i {
+  if i < end {
+    let tag = s[i];
+    let kind = i64.and(tag, 3);
+    let n = i64.shr_u(tag, 2) + 1;
+    if kind == 0 {
+      if n <= 16 && i <= end - 17 && at <= size - 16 {
+        let b = simd.u8x16.store(b, at, simd.u8x16.load_str(s, i + 1));
+        snappy.turn(s, end, cap, b, size, at + n, i + 1 + n)
+      } else {
+        let k = if n <= 60 { 0 } else { n - 60 };
+        let n = if n <= 60 { n } else { snappy.number(s, i + 1, k) + 1 };
+        let j = i + 1 + k;
+        if end < j || n <= 0 || end - j < n {
+          snappy.Run.run(b, at, 1)
+        } else if size < at || size - at < n {
+          snappy.Run.run(b, at, 2)
+        } else {
+          snappy.turn(s, end, cap, lz.bring(b, s, j, at, n), size, at + n, j + n)
+        }
+      }
+    } else {
+      let k = if kind == 3 { 4 } else { kind };
+      let d = if kind == 1 {
+        256 * i64.shr_u(tag, 5) + text.byte_at(s, i + 1)
+      } else {
+        snappy.number(s, i + 1, k)
+      };
+      let n = if kind == 1 { 4 + i64.and(i64.shr_u(tag, 2), 7) } else { n };
+      if end - i <= k {
+        snappy.Run.run(b, at, 1)
+      } else if d <= 0 || at < d {
+        snappy.Run.run(b, at, 3)
+      } else if size < at || size - at < n {
+        snappy.Run.run(b, at, 2)
+      } else {
+        if 0 < k && 0 < n {
+          snappy.turn(s, end, cap, lz.copy(b, d, at, n), size, at + n, i + 1 + k)
+        } else {
+          snappy.Run.run(b, at, 1)
+        }
+      }
+    }
+  } else {
+    snappy.Run.run(b, at, if at == size { 0 } else { 1 })
+  }
+}
+
+type snappy.Size { size(n: i64, i: i64) }
+
+// The length that a block begins with, seven bits in a byte, the lowest first; -1 if there is none below 2^32.
+fn snappy.size(ref s: Str, i: i64, end: i64, k: i64, n: i64) -> snappy.Size
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end && k < 35 {
+    let x = s[i];
+    let n = n + i64.shl(i64.and(x, 127), k);
+    if x < 128 {
+      snappy.Size.size(if n < 0x100000000 { n } else { -1 }, i + 1)
+    } else {
+      snappy.size(s, i + 1, end, k + 7, n)
+    }
+  } else {
+    snappy.Size.size(-1, i)
+  }
+}
+
+// The block in `s[i .. end]`, if it has at most `most` bytes. `why` 9: it has more.
+type snappy.Block : Own { block(text: Str, why: i64) }
+
+fn snappy.block(ref s: Str, i: i64, end: i64, most: i64) -> snappy.Block {
+  if 0 <= i && end <= Str.len(s) {
+    let size(n, i) = snappy.size(s, i, end, 0, 0);
+    if n < 0 || i < 0 || end - i < 0 {
+      snappy.Block.block("", if end <= i { 1 } else { 4 })
+    } else if most < n {
+      snappy.Block.block("", 9)
+    } else if 64 * (end - i) < n {
+      // Three bytes stand for 64 at most.
+      snappy.Block.block("", 1)
+    } else {
+      if n <= 0x100000000 {
+        let run(b, at, why) = snappy.turn(s, end, n + 100, Bytes.new(n + 100, 0), n, 0, i);
+        snappy.Block.block(text.truncate(Bytes.to_str(b), at), why)
+      } else {
+        snappy.Block.block("", 4)
+      }
+    }
+  } else {
+    snappy.Block.block("", 4)
+  }
+}
+
+fn snappy.unpack_block(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  let block(r, why) = snappy.block(s, 0, Str.len(s), most);
+  if why == 0 && Str.len(r) <= most with fits {
+    stream.Unpacked.ok(r)
+  } else {
+    let _ = Str.drop(r);
+    if why == 0 || why == 9 {
+      stream.Unpacked.too_long()
+    } else {
+      stream.Unpacked.bad(snappy.reason(why))
+    }
+  }
+}
+
+// ----- Packing a block -----
+
+// `at` bytes are in `b`, or -1 if they did not fit.
+type snappy.Put(cap: i64) : Own { put(b: Bytes(cap), at: i64) }
+
+fn snappy.put_plain(
+  cap: i64, b: Bytes(cap), at: i64, ref s: Str, lit: i64, n: i64
+) -> snappy.Put(cap)
+  where 0 <= lit, 0 <= n, n <= Str.len(s) - lit {
+  if n == 0 {
+    snappy.Put.put(b, at)
+  } else if 0 <= at && n <= 65536 && at <= cap - 60 - n {
+    if n <= 60 {
+      let b = Bytes.set(b, at, 4 * (n - 1));
+      snappy.Put.put(lz.bring(b, s, lit, at + 1, n), at + 1 + n)
+    } else {
+      // Two bytes for the length, which is less than 2^16.
+      let b = Bytes.set(b, at, 244);
+      let b = Bytes.set(b, at + 1, i64.and(n - 1, 255));
+      let b = Bytes.set(b, at + 2, i64.and(i64.shr_u(n - 1, 8), 255));
+      snappy.Put.put(lz.bring(b, s, lit, at + 3, n), at + 3 + n)
+    }
+  } else {
+    snappy.Put.put(b, -1)
+  }
+}
+
+// A copy of `n` bytes from `d` before, 64 bytes at a time and at least 4.
+fn snappy.put_copy(cap: i64, b: Bytes(cap), at: i64, d: i64, n: i64) -> snappy.Put(cap)
+  where 4 <= n decreases n {
+  if 0 <= at && at <= cap - 4 {
+    if 68 <= n || (12 <= n && n <= 64) || (n < 12 && 2048 <= d) || (64 < n && n < 68) {
+      let k = if n <= 64 { n } else { if 68 <= n { 64 } else { 60 } };
+      let b = Bytes.set(b, at, i64.and(4 * (k - 1) + 2, 255));
+      let b = Bytes.set(
+        Bytes.set(b, at + 1, i64.and(d, 255)), at + 2, i64.and(i64.shr_u(d, 8), 255)
+      );
+      if 4 <= n - k && 0 < k {
+        snappy.put_copy(cap, b, at + 3, d, n - k)
+      } else {
+        snappy.Put.put(b, at + 3)
+      }
+    } else {
+      let b = Bytes.set(b, at, i64.and(1 + 4 * (n - 4) + 32 * i64.shr_u(d, 8), 255));
+      snappy.Put.put(Bytes.set(b, at + 1, i64.and(d, 255)), at + 2)
+    }
+  } else {
+    snappy.Put.put(b, -1)
+  }
+}
+
+fn snappy.hash(x: i64) -> i64 {
+  i64.and(i64.shr_u(i64.shl(x, 32) *% -7046029254386353131, 51), 8191)
+}
+
+type snappy.Scan(cap: i64) : Own { scan(t: I16s(8192), b: Bytes(cap), at: i64) }
+
+// Packs `s[lit .. end]`; `i`: the next place to look for a match, `from`: how far back a copy may reach. `t` has the last place with
+// each hash of four bytes, modulo 2^16; what it leads to is compared. `miss`: how many places had none.
+fn snappy.scan(
+  ref s: Str, from: i64, end: i64, t: I16s(8192), cap: i64, b: Bytes(cap), at: i64, lit: i64,
+  i: i64, miss: i64
+) -> snappy.Scan(cap)
+  where 0 <= from, from <= lit, lit <= i, lit <= end, 0 <= miss, end <= Str.len(s),
+    end <= 0x1000000000000000 decreases end - i + 0x1000000 {
+  if i <= end - 16 && 0 <= at && miss < 0x10000000 {
+    let x = text.word(s, i);
+    let h = snappy.hash(x);
+    let d = i64.and(i - t[h] - 32768, 65535);
+    let t = I16s.set(t, h, i64.and(i, 65535) - 32768);
+    let y = if 0 < d && d <= i - from { i64.xor(x, text.word(s, i - d)) } else { 1 };
+    if i64.shl(y, 32) == 0 && 0 < d && d <= i - from {
+      let n = if y == 0 { text.common(s, i - d, s, i, end - i) } else { i64.shr_u(i64.ctz(y), 3) };
+      if 4 <= n && n <= end - i {
+        let to = i + n;
+        let put(b, at) = snappy.put_plain(cap, b, at, s, lit, i - lit);
+        let put(b, at) = snappy.put_copy(cap, b, at, d, n);
+        let t = if to <= end - 8 {
+          I16s.set(t, snappy.hash(text.word(s, to - 2)), i64.and(to - 2, 65535) - 32768)
+        } else {
+          t
+        };
+        snappy.scan(s, from, end, t, cap, b, at, to, to, 0)
+      } else {
+        snappy.scan(s, from, end, t, cap, b, at, lit, i + 1, miss + 1)
+      }
+    } else {
+      snappy.scan(
+        s, from, end, t, cap, b, at, lit, i + 1 + i64.and(i64.shr_u(miss, 5), 65535), miss + 1
+      )
+    }
+  } else {
+    let put(b, at) = snappy.put_plain(cap, b, at, s, lit, end - lit);
+    snappy.Scan.scan(t, b, at)
+  }
+}
+
+fn snappy.push_size(out: Str, n: i64) -> Str decreases n {
+  if n < 128 {
+    text.push_byte(out, if n < 0 { 0 } else { n })
+  } else {
+    snappy.push_size(text.push_byte(out, 128 + i64.and(n, 127)), i64.shr_u(n, 7))
+  }
+}
+
+// Appends the pieces of 64 kB of `s` from `from` on. They copy from themselves only, as other programs expect.
+fn snappy.pieces(ref s: Str, from: i64, end: i64, t: I16s(8192), out: Str) -> Str
+  where 0 <= from, end <= Str.len(s), end <= 0x1000000000000000 decreases end - from {
+  if from < end {
+    let to = if from < end - 65536 { from + 65536 } else { end };
+    // Room for the text as it is, and for the longest that a copy of 4 bytes can become.
+    let cap = 80000;
+    let scan(t, b, at) = snappy.scan(s, from, to, t, cap, Bytes.new(cap, 0), 0, from, from, 0);
+    let out = if 0 <= at && at <= cap { text.append_bytes(out, cap, b, 0, at) } else { out };
+    let _ = Bytes.drop(b);
+    snappy.pieces(s, to, end, t, out)
+  } else {
+    let _ = I16s.drop(t);
+    out
+  }
+}
+
+// `s` as a block, which begins with its length. A block has less than 4 GB; of a longer text nothing is packed.
+fn snappy.pack_block(ref s: Str) -> Str {
+  let n = Str.len(s);
+  if n < 0x100000000 {
+    snappy.pieces(s, 0, n, I16s.new(8192, 0), snappy.push_size("", n))
+  } else {
+    ""
+  }
+}
+
+// ----- Frames -----
+//
+// Chunks: a byte that says what it is, three for its length, and for text a CRC-32C and a block or the text as it is, 64 kB at most.
+
+// `any`: whether the chunk was there that a file begins with; `left`: how many bytes of a chunk are to be skipped.
+type snappy.In : Own { in(input: Str, i: i64, ended: Bool, any: Bool, left: i64) }
+
+// `phase`: 0 before the first piece, 1 after it, 2 behind the end.
+type snappy.Out : Own { out(input: Str, i: i64, ended: Bool, phase: i64) }
+
+type snappy.Stream : Own { unpacks(x: snappy.In), packs(x: snappy.Out) }
+
+fn snappy.unpacking() -> snappy.Stream {
+  snappy.Stream.unpacks(snappy.In.in("", 0, false, false, 0))
+}
+
+fn snappy.packing() -> snappy.Stream { snappy.Stream.packs(snappy.Out.out("", 0, false, 0)) }
+
+fn snappy.free(u: snappy.Stream) -> Unit {
+  match u {
+    unpacks(x) => {
+      let in(input, _, _, _, _) = x;
+      Str.drop(input)
+    },
+    packs(x) => {
+      let out(input, _, _, _) = x;
+      Str.drop(input)
+    },
+  }
+}
+
+fn snappy.feed(u: snappy.Stream, s: Str) -> snappy.Stream {
+  match u {
+    unpacks(x) => {
+      let in(input, i, ended, any, left) = x;
+      snappy.Stream.unpacks(snappy.In.in(stream.behind(input, i, s), 0, ended, any, left))
+    },
+    packs(x) => {
+      let out(input, i, ended, phase) = x;
+      snappy.Stream.packs(snappy.Out.out(stream.behind(input, i, s), 0, ended, phase))
+    },
+  }
+}
+
+fn snappy.end(u: snappy.Stream) -> snappy.Stream {
+  match u {
+    unpacks(x) => {
+      let in(input, i, _, any, left) = x;
+      snappy.Stream.unpacks(snappy.In.in(input, i, true, any, left))
+    },
+    packs(x) => {
+      let out(input, i, _, phase) = x;
+      snappy.Stream.packs(snappy.Out.out(input, i, true, phase))
+    },
+  }
+}
+
+fn snappy.wrong(input: Str, why: i64) -> stream.Step(snappy.Stream) {
+  let _ = Str.drop(input);
+  stream.Step.bad(snappy.reason(why))
+}
+
+fn snappy.lacks(input: Str, i: i64, ended: Bool, any: Bool, left: i64) -> stream.Step(
+  snappy.Stream
+) {
+  if ended {
+    snappy.wrong(input, 1)
+  } else {
+    stream.Step.wants(snappy.Stream.unpacks(snappy.In.in(input, i, ended, any, left)))
+  }
+}
+
+// The CRC-32C of a text as a chunk has it: turned, and with a number added, because a CRC of data that has a CRC in it says little.
+fn snappy.sum(ref s: Str, from: i64, to: i64) -> i64 {
+  let c = checksum.crc32c_more(0, s, from, to);
+  i64.and(i64.shr_u(c, 15) + i64.shl(c, 17) + 0xa282ead8, 0xffffffff)
+}
+
+fn snappy.next_in(
+  input: Str, i: i64, ended: Bool, any: Bool, left: i64
+) -> stream.Step(snappy.Stream)
+  where 0 <= i decreases Str.len(input) - i {
+  let have = Str.len(input) - i;
+  let kind = text.byte_at(input, i);
+  let n = snappy.number(input, i + 1, 3);
+  let j = i + 4 + n;
+  if have <= 0 {
+    if ended && any && left == 0 {
+      let _ = Str.drop(input);
+      stream.Step.done()
+    } else {
+      snappy.lacks(input, i, ended, any, left)
+    }
+  } else if 0 < left {
+    let k = if left < have { left } else { have };
+    if 0 < k && k <= Str.len(input) - i {
+      snappy.next_in(input, i + k, ended, any, left - k)
+    } else {
+      snappy.wrong(input, 4)
+    }
+  } else if have < 4 && (any || kind == 255) {
+    snappy.lacks(input, i, ended, any, left)
+  } else if kind == 255 {
+    if n != 6 {
+      snappy.wrong(input, 4)
+    } else if have < 10 {
+      snappy.lacks(input, i, ended, any, left)
+    } else {
+      let name = text.slice(input, i + 4, i + 10);
+      let good = Str.eq(name, "sNaPpY");
+      let _ = Str.drop(name);
+      if good && i + 10 <= Str.len(input) {
+        snappy.next_in(input, i + 10, ended, true, 0)
+      } else {
+        snappy.wrong(input, 4)
+      }
+    }
+  } else if !any || (2 <= kind && kind < 128) {
+    snappy.wrong(input, 4)
+  } else if 128 <= kind {
+    // Nobody has to know what these are.
+    if i + 4 <= Str.len(input) && 0 <= n {
+      snappy.next_in(input, i + 4, ended, any, n)
+    } else {
+      snappy.wrong(input, 4)
+    }
+  } else if n < 4 || (kind == 1 && 65540 < n) {
+    // A packed one may be longer than what comes out, which has a limit of its own.
+    snappy.wrong(input, 2)
+  } else if have < 4 + n {
+    snappy.lacks(input, i, ended, any, left)
+  } else {
+    let want = snappy.number(input, i + 4, 4);
+    let block(piece, why) = if kind == 0 {
+      snappy.block(input, i + 8, j, 65536)
+    } else {
+      snappy.Block.block(text.slice(input, i + 8, j), 0)
+    };
+    let why = if why != 0 {
+      if why == 9 { 2 } else { why }
+    } else {
+      if snappy.sum(piece, 0, Str.len(piece)) == want { 0 } else { 5 }
+    };
+    if why != 0 {
+      let _ = Str.drop(piece);
+      snappy.wrong(input, why)
+    } else if Str.len(piece) == 0 {
+      let _ = Str.drop(piece);
+      if i < j && j <= Str.len(input) {
+        snappy.next_in(input, j, ended, any, 0)
+      } else {
+        snappy.wrong(input, 4)
+      }
+    } else {
+      stream.Step.some(snappy.Stream.unpacks(snappy.In.in(input, j, ended, any, 0)), piece)
+    }
+  }
+}
+
+fn snappy.push_low(out: Str, x: i64, k: i64) -> Str decreases k {
+  if 0 < k { snappy.push_low(text.push_byte(out, x), i64.shr_u(x, 8), k - 1) } else { out }
+}
+
+// The chunks of `s[i .. end]`, 64 kB in each. One that does not get shorter by an eighth stays as it is.
+fn snappy.chunks(ref s: Str, i: i64, end: i64, t: I16s(8192), out: Str) -> Str
+  where 0 <= i, end <= Str.len(s), end <= 0x1000000000000000 decreases end - i {
+  if i < end {
+    let to = if i < end - 65536 { i + 65536 } else { end };
+    let n = to - i;
+    let scan(t, b, at) = snappy.scan(s, i, to, t, 80000, Bytes.new(80000, 0), 0, i, i, 0);
+    let good = 0 <= at && at < n - i64.shr_u(n, 3);
+    let head = snappy.push_size("", n);
+    let k = if good { at + Str.len(head) } else { n };
+    let out = snappy.push_low(out, (if good { 0 } else { 1 }) + 256 * (k + 4), 4);
+    let out = snappy.push_low(out, snappy.sum(s, i, to), 4);
+    let out = if good && at <= 80000 {
+      text.append_bytes(text.append_range(out, head, 0, Str.len(head)), 80000, b, 0, at)
+    } else {
+      text.append_range(out, s, i, to)
+    };
+    let _ = Str.drop(head);
+    let _ = Bytes.drop(b);
+    snappy.chunks(s, to, end, t, out)
+  } else {
+    let _ = I16s.drop(t);
+    out
+  }
+}
+
+// Packs what there is when it is 256 kB, or the last of it.
+fn snappy.next_out(x: snappy.Out) -> stream.Step(snappy.Stream) {
+  let out(input, i, ended, phase) = x;
+  let n = Str.len(input);
+  let end = if ended { n } else { i + i64.and(n - i, -65536) };
+  if phase == 2 {
+    let _ = Str.drop(input);
+    stream.Step.done()
+  } else if 0 <= i && (ended || 262144 <= n - i) && end <= n && end <= 0x1000000000000000 {
+    let head = if phase == 0 { "\xff\x06\x00\x00sNaPpY" } else { "" };
+    let piece = snappy.chunks(input, i, end, I16s.new(8192, 0), head);
+    if Str.len(piece) == 0 {
+      let _ = Str.drop(piece);
+      let _ = Str.drop(input);
+      stream.Step.done()
+    } else {
+      stream.Step.some(
+        snappy.Stream.packs(snappy.Out.out(input, end, ended, if ended { 2 } else { 1 })), piece
+      )
+    }
+  } else {
+    stream.Step.wants(snappy.Stream.packs(snappy.Out.out(input, i, ended, phase)))
+  }
+}
+
+fn snappy.next(u: snappy.Stream) -> stream.Step(snappy.Stream) {
+  match u {
+    unpacks(x) => {
+      let in(input, i, ended, any, left) = x;
+      if 0 <= i { snappy.next_in(input, i, ended, any, left) } else { snappy.wrong(input, 4) }
+    },
+    packs(x) => snappy.next_out(x),
+  }
+}
+
+// `s` in the framed format.
+fn snappy.compress(ref s: Str) -> Str {
+  stream.all(snappy.packing(), s, snappy.feed, snappy.end, snappy.next, snappy.free)
+}
+
+fn snappy.decompress(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  stream.whole(snappy.unpacking(), s, most, snappy.feed, snappy.end, snappy.next, snappy.free)
+}
+
+proc snappy.pack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(snappy.packing(), from, to, snappy.feed, snappy.end, snappy.next, snappy.free)
+}
+
+proc snappy.unpack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(snappy.unpacking(), from, to, snappy.feed, snappy.end, snappy.next, snappy.free)
+}

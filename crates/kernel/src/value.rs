@@ -244,6 +244,21 @@ pub(crate) struct Ev<'g> {
     pub budget: Rc<Budget>,
 }
 
+/// The most `let`s that [`only_auto`] looks behind, more than a proof by the solver has laws. A longer proof is evaluated as it stands.
+const MAX_BEHIND: usize = 64;
+
+/// Whether `t` is `auto` behind ghost `let`s: what the solver proved, with the laws that it used. It has the same value in every
+/// environment, whatever the laws are.
+fn only_auto(mut t: &Term) -> bool {
+    for _ in 0..MAX_BEHIND {
+        match t {
+            Term::Let { mult: Mult::Ghost, body, .. } => t = body,
+            _ => return matches!(t, Term::Auto { .. }),
+        }
+    }
+    false
+}
+
 impl<'g> Ev<'g> {
     /// An evaluator with a budget of its own.
     pub fn new(g: &'g Globals) -> Self {
@@ -288,6 +303,9 @@ impl<'g> Ev<'g> {
                 let a = self.eval(env, arg);
                 self.apply(&f, a)
             }
+            Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
+            // The laws, which may be long proofs themselves, are not evaluated for that.
+            Term::Let { .. } if only_auto(t) => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Let { val, body, .. } => {
                 let v = self.eval(env, val);
                 self.eval(&self.extend(env, [v]), body)
@@ -336,7 +354,6 @@ impl<'g> Ev<'g> {
             Term::Hole { .. } => Rc::new(Val::Neu(Head::Hole, Vec::new())),
             Term::Own { .. } => Rc::new(Val::Own),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
-            Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
             Term::Loop { .. }
             | Term::Continue { .. }
@@ -804,4 +821,40 @@ pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
         Arith::Sub => 1,
         Arith::Mul => 2,
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `body` behind `n` lets of the multiplicity `mult`, each with a value that takes many steps.
+    fn behind(n: usize, mult: Mult, body: Term) -> TermRef {
+        let int = |value| mk(Term::Int { value, span: Span::NONE });
+        let sum = (0..100).fold(int(0), |s, i| app(app(global("i64.add"), s), int(i)));
+        (0..n).fold(mk(body), |body, _| {
+            let (ty, val) = (Some(global(I64)), sum.clone());
+            mk(Term::Let { mult, name: "_".into(), ty, val, body, span: Span::NONE, run: Default::default() })
+        })
+    }
+
+    #[test]
+    fn the_laws_behind_auto_are_not_evaluated() {
+        let auto = || Term::Auto { span: Span::NONE };
+        let globals = crate::Env::new().globals;
+        let steps = |t: &TermRef| {
+            let ev = Ev::new(&globals);
+            let v = ev.eval(&[], t);
+            (ev.budget.used(), matches!(&*v, Val::Neu(Head::Auto, sp) if sp.is_empty()))
+        };
+        assert_eq!(steps(&behind(0, Mult::Ghost, auto())), (1, true));
+        assert_eq!(steps(&behind(32, Mult::Ghost, auto())), (1, true));
+        // The same value where they are evaluated: behind too many, and behind one that the program runs.
+        for t in [behind(MAX_BEHIND + 1, Mult::Ghost, auto()), behind(1, Mult::Many, auto())] {
+            let (n, is_auto) = steps(&t);
+            assert!(n > 100 && is_auto, "{n} steps");
+        }
+        // What is not `auto` has the values of the lets.
+        let last = behind(1, Mult::Ghost, Term::Var { idx: 0, span: Span::NONE });
+        assert!(matches!(&*Ev::new(&globals).eval(&[], &last), Val::Int(4950)));
+    }
 }

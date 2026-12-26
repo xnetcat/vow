@@ -132,6 +132,7 @@
             "2": { "name": "entity.name.type.service.vow" }
           }
         },
+        { "name": "storage.type.bench.vow", "match": "\\bbench(?=\\s+\")" },
         { "name": "keyword.control.service.vow", "match": "\\b(?:needs|provide)(?=\\s+[A-Za-z_])" },
         { "name": "keyword.operator.try.vow", "match": "(?<=[A-Za-z0-9_)\\]}\"'?])\\?" }
       ]

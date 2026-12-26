@@ -1,0 +1,642 @@
+// Checksums and fast hashes of data: CRC-32, CRC-32C, CRC-64, Adler-32, XXH32 and XXH64. `import "std/checksum.vow";`
+//
+//   checksum.crc32(s)                       // of a whole text
+//   checksum.crc32_more(sum, s, from, to)   // goes on with the sum of what came before; the first sum is 0
+//
+// They find data that was damaged by accident. Whoever wants to can make other data with the same sum; `std/blake3.vow` is
+// for that. `std/hash.vow` hashes the keys of a table.
+//
+// How the CRCs are fast without an instruction for them: a CRC is the remainder of a division by a polynomial P. If P divides
+// x^300 + x^155 + x^117 + x^89 + 1, it also divides the 64th power of that, which has the same five terms with 64 times the
+// exponents. So a word of 64 bits can be replaced by the same word added in four places behind it, 145 words away or more,
+// and as nothing nearer changes, four words go at once in a vector. (After K. Russell, "Chorba: A novel CRC32 implementation", 2024.)
+//
+// Proved: that all places are in bounds and that every call ends. Tested: the sums, against known answers and against loops over
+// single bits, for every length around the borders of the parts.
+
+import "std/simd32.vow";
+import "std/text.vow";
+
+// ----- CRC-32 and CRC-32C -----
+
+// The remainders of the 16 values of four bits.
+fn checksum.nibble32(i: i64) -> i64 {
+  text.word(
+    "\x00\x00\x00\x00\x64\x10\xb7\x1d\xc8\x20\x6e\x3b\xac\x30\xd9\x26\x90\x41\xdc\x76\xf4\x51\x6b\x6b\x58\x61\xb2\x4d\x3c\x71\x05\x50\x20\x83\xb8\xed\x44\x93\x0f\xf0\xe8\xa3\xd6\xd6\x8c\xb3\x61\xcb\xb0\xc2\x64\x9b\xd4\xd2\xd3\x86\x78\xe2\x0a\xa0\x1c\xf2\xbd\xbd\x00\x00\x00\x00",
+    4 * i64.and(i, 15)
+  )
+}
+
+fn checksum.nibble32c(i: i64) -> i64 {
+  text.word(
+    "\x00\x00\x00\x00\x6f\xc7\x5e\x10\xde\x8e\xbd\x20\xb1\x49\xe3\x30\xbc\x1d\x7b\x41\xd3\xda\x25\x51\x62\x93\xc6\x61\x0d\x54\x98\x71\x78\x3b\xf6\x82\x17\xfc\xa8\x92\xa6\xb5\x4b\xa2\xc9\x72\x15\xb2\xc4\x26\x8d\xc3\xab\xe1\xd3\xd3\x1a\xa8\x30\xe3\x75\x6f\x6e\xf3\x00\x00\x00\x00",
+    4 * i64.and(i, 15)
+  )
+}
+
+// The remainder after four more bits, which were added to the lowest of `crc`.
+fn checksum.half(crc: i64, castagnoli: Bool) -> i64 {
+  let e = if castagnoli { checksum.nibble32c(crc) } else { checksum.nibble32(crc) };
+  i64.xor(i64.shr_u(crc, 4), i64.and(e, 0xffffffff))
+}
+
+// The remainder after the `n` lowest bytes of `x`.
+fn checksum.crc_word(crc: i64, x: i64, n: i64, castagnoli: Bool) -> i64 decreases n {
+  if 0 < n {
+    let crc = i64.xor(crc, i64.and(x, 255));
+    let crc = checksum.half(checksum.half(crc, castagnoli), castagnoli);
+    checksum.crc_word(crc, i64.shr_u(x, 8), n - 1, castagnoli)
+  } else {
+    crc
+  }
+}
+
+fn checksum.crc_bytes(ref s: Str, i: i64, end: i64, crc: i64, castagnoli: Bool) -> i64
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i < end {
+    checksum.crc_bytes(s, i + 1, end, checksum.crc_word(crc, s[i], 1, castagnoli), castagnoli)
+  } else {
+    crc
+  }
+}
+
+// The remainder of `s[i .. end]` for CRC-32, when `a` to `e` are to be added to its first five words. Bits are replaced by
+// others 145, 183, 211 and 300 places behind them.
+fn checksum.words32(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64
+  where 0 <= i, 40 <= end, i <= end - 40, end <= Str.len(s),
+    end <= 0x1000000000000000 decreases end - i {
+  if i <= end - 72 {
+    let v = i64.xor(text.word(s, i), a);
+    let w = i64.xor(text.word(s, i + 8), b);
+    let v1 = i64.xor(i64.shl(v, 17), i64.shl(v, 55));
+    let v2 = i64.xor(i64.xor(i64.shr_u(v, 47), i64.shr_u(v, 9)), i64.shl(v, 19));
+    let v3 = i64.xor(i64.shr_u(v, 45), i64.shl(v, 44));
+    let v4 = i64.shr_u(v, 20);
+    let w1 = i64.xor(i64.shl(w, 17), i64.shl(w, 55));
+    let w2 = i64.xor(i64.xor(i64.shr_u(w, 47), i64.shr_u(w, 9)), i64.shl(w, 19));
+    let w3 = i64.xor(i64.shr_u(w, 45), i64.shl(w, 44));
+    let w4 = i64.shr_u(w, 20);
+    let x = i64.xor(i64.xor(text.word(s, i + 16), c), v1);
+    let y = i64.xor(i64.xor(text.word(s, i + 24), d), i64.xor(v2, w1));
+    let x1 = i64.xor(i64.shl(x, 17), i64.shl(x, 55));
+    let x2 = i64.xor(i64.xor(i64.shr_u(x, 47), i64.shr_u(x, 9)), i64.shl(x, 19));
+    let x3 = i64.xor(i64.shr_u(x, 45), i64.shl(x, 44));
+    let x4 = i64.shr_u(x, 20);
+    let y1 = i64.xor(i64.shl(y, 17), i64.shl(y, 55));
+    let y2 = i64.xor(i64.xor(i64.shr_u(y, 47), i64.shr_u(y, 9)), i64.shl(y, 19));
+    let y3 = i64.xor(i64.shr_u(y, 45), i64.shl(y, 44));
+    let y4 = i64.shr_u(y, 20);
+    checksum.words32(
+      s, i + 32, end, i64.xor(i64.xor(e, v3), i64.xor(w2, x1)),
+      i64.xor(i64.xor(v4, w3), i64.xor(x2, y1)), i64.xor(i64.xor(w4, x3), y2), i64.xor(x4, y3), y4
+    )
+  } else {
+    let crc = checksum.crc_word(0, i64.xor(text.word(s, i), a), 8, false);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 8), b), 8, false);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 16), c), 8, false);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 24), d), 8, false);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 32), e), 8, false);
+    checksum.crc_bytes(s, i + 40, end, crc, false)
+  }
+}
+
+// The same for CRC-32C, whose polynomial divides x^209 + x^144 + x^54 + x^39 + x^14 + 1: bits go to 65, 155, 170, 195 and 209
+// places behind them.
+fn checksum.words32c(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i64) -> i64
+  where 0 <= i, 32 <= end, i <= end - 32, end <= Str.len(s),
+    end <= 0x1000000000000000 decreases end - i {
+  if i <= end - 40 {
+    let v = i64.xor(text.word(s, i), a);
+    let v1 = i64.shl(v, 1);
+    let v2 = i64.xor(i64.xor(i64.shr_u(v, 63), i64.shl(v, 27)), i64.shl(v, 42));
+    let v3 = i64.xor(
+      i64.xor(i64.shr_u(v, 37), i64.shr_u(v, 22)), i64.xor(i64.shl(v, 3), i64.shl(v, 17))
+    );
+    let v4 = i64.xor(i64.shr_u(v, 61), i64.shr_u(v, 47));
+    checksum.words32c(s, i + 8, end, i64.xor(b, v1), i64.xor(c, v2), i64.xor(d, v3), v4)
+  } else {
+    let crc = checksum.crc_word(0, i64.xor(text.word(s, i), a), 8, true);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 8), b), 8, true);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 16), c), 8, true);
+    let crc = checksum.crc_word(crc, i64.xor(text.word(s, i + 24), d), 8, true);
+    checksum.crc_bytes(s, i + 32, end, crc, true)
+  }
+}
+
+// What stands for the input before `i`: the words of `w` before `at`, as many as the longest distance.
+type checksum.Folded : Own { folded(w: Bytes(10592), i: i64, at: i64) }
+
+fn checksum.to_front(w: Bytes(10592), from: i64, to: i64) -> Bytes(10592)
+  where 0 <= to, to <= from decreases 2432 - to {
+  if to < 2400 && from <= 10592 - 32 {
+    let x = simd32.u8x32.load(w, from);
+    checksum.to_front(simd32.u8x32.store(w, to, x), from + 32, to + 32)
+  } else {
+    w
+  }
+}
+
+fn checksum.fold32(ref s: Str, i: i64, end: i64, w: Bytes(10592), at: i64) -> checksum.Folded
+  where 0 <= i, 2400 <= at, at <= 10592, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i <= end - 2432 {
+    if at <= 10592 - 32 {
+      let x = simd32.u8x32.load_str(s, i);
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1160));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1464));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1688));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 2400));
+      checksum.fold32(s, i + 32, end, simd32.u8x32.store(w, at, x), at + 32)
+    } else {
+      // At `at = 10592` the last 2400 bytes go to the front.
+      let w = checksum.to_front(w, at - 2400, 0);
+      let x = simd32.u8x32.load_str(s, i);
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1160));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1464));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1688));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 0));
+      checksum.fold32(s, i + 32, end, simd32.u8x32.store(w, 2400, x), 2432)
+    }
+  } else {
+    checksum.Folded.folded(w, i, at)
+  }
+}
+
+// The same with the distances of CRC-32C: 65, 155, 170, 195 and 209 words.
+fn checksum.fold32c(ref s: Str, i: i64, end: i64, w: Bytes(10592), at: i64) -> checksum.Folded
+  where 0 <= i, 2400 <= at, at <= 10592, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i <= end - 2432 {
+    if at <= 10592 - 32 {
+      let x = simd32.u8x32.load_str(s, i);
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 520));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1240));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1360));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1560));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, at - 1672));
+      checksum.fold32c(s, i + 32, end, simd32.u8x32.store(w, at, x), at + 32)
+    } else {
+      let w = checksum.to_front(w, at - 2400, 0);
+      let x = simd32.u8x32.load_str(s, i);
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 520));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1240));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1360));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1560));
+      let x = simd32.u8x32.xor(x, simd32.u8x32.load(w, 2400 - 1672));
+      checksum.fold32c(s, i + 32, end, simd32.u8x32.store(w, 2400, x), 2432)
+    }
+  } else {
+    checksum.Folded.folded(w, i, at)
+  }
+}
+
+// What the words before `at` add to the word `j` behind them, from the distance `far` in bytes.
+fn checksum.from_before(ref w: Str, at: i64, j: i64, far: i64) -> i64 {
+  let k = at + j - far;
+  if j < far && 0 <= k && k <= Str.len(w) - 8 { text.word(w, k) } else { 0 }
+}
+
+// The last bytes of the input, from `i + j` on, with what the ones before them add.
+fn checksum.rest(ref s: Str, i: i64, ref w: Str, at: i64, j: i64, castagnoli: Bool, out: Str) -> Str
+  where 0 <= j decreases 2408 - j {
+  let k = i + j;
+  if j < 2400 && 0 <= k && k <= Str.len(s) - 8 {
+    let x = text.word(s, k);
+    let x = if castagnoli {
+      let x = i64.xor(x, checksum.from_before(w, at, j, 520));
+      let x = i64.xor(x, checksum.from_before(w, at, j, 1240));
+      let x = i64.xor(x, checksum.from_before(w, at, j, 1360));
+      let x = i64.xor(x, checksum.from_before(w, at, j, 1560));
+      i64.xor(x, checksum.from_before(w, at, j, 1672))
+    } else {
+      let x = i64.xor(x, checksum.from_before(w, at, j, 1160));
+      let x = i64.xor(x, checksum.from_before(w, at, j, 1464));
+      let x = i64.xor(x, checksum.from_before(w, at, j, 1688));
+      i64.xor(x, checksum.from_before(w, at, j, 2400))
+    };
+    checksum.rest(s, i, w, at, j + 8, castagnoli, text.push_word(out, x))
+  } else {
+    out
+  }
+}
+
+// The remainder after `s[i .. end]`, from the remainder `crc` of what came before.
+fn checksum.crc_from(ref s: Str, i: i64, end: i64, crc: i64, castagnoli: Bool) -> i64
+  where 0 <= i, i <= end, end <= Str.len(s), end <= 0x1000000000000000 decreases end - i {
+  if end - i < 48 {
+    checksum.crc_bytes(s, i, end, crc, castagnoli)
+  } else if end - i < 6000 {
+    if castagnoli {
+      checksum.words32c(s, i, end, crc, 0, 0, 0)
+    } else {
+      checksum.words32(s, i, end, crc, 0, 0, 0, 0)
+    }
+  } else {
+    // The remainder is added to the first four bytes, which have a word of `w` for themselves at the longest distance.
+    let first = if castagnoli { 2400 - 1672 } else { 0 };
+    let w = Bytes.new(10592, 0);
+    let w = Bytes.set(w, first, i64.and(crc, 255));
+    let w = Bytes.set(w, first + 1, i64.and(i64.shr_u(crc, 8), 255));
+    let w = Bytes.set(w, first + 2, i64.and(i64.shr_u(crc, 16), 255));
+    let w = Bytes.set(w, first + 3, i64.and(i64.shr_u(crc, 24), 255));
+    let folded(w, k, at) = if castagnoli {
+      checksum.fold32c(s, i, end, w, 2400)
+    } else {
+      checksum.fold32(s, i, end, w, 2400)
+    };
+    let w = Bytes.to_str(w);
+    let out = checksum.rest(s, k, w, at, 0, castagnoli, text.with_capacity(2440));
+    let _ = Str.drop(w);
+    let out = text.append_range(out, s, k + 2400, end);
+    let n = Str.len(out);
+    let crc = if 48 <= n && n < 6000 {
+      if castagnoli {
+        checksum.words32c(out, 0, n, 0, 0, 0, 0)
+      } else {
+        checksum.words32(out, 0, n, 0, 0, 0, 0, 0)
+      }
+    } else {
+      0
+    };
+    let _ = Str.drop(out);
+    crc
+  }
+}
+
+fn checksum.crc_more(sum: i64, ref s: Str, from: i64, to: i64, castagnoli: Bool) -> i64 {
+  if 0 <= from && from <= to && to <= Str.len(s) && to <= 0x1000000000000000 {
+    let crc = i64.xor(i64.and(sum, 0xffffffff), 0xffffffff);
+    i64.xor(checksum.crc_from(s, from, to, crc, castagnoli), 0xffffffff)
+  } else {
+    sum
+  }
+}
+
+// The CRC-32 of what has the sum `sum` and then `s[from .. to]`. A range that is not in `s` adds nothing.
+fn checksum.crc32_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
+  checksum.crc_more(sum, s, from, to, false)
+}
+
+// The CRC-32 of gzip, zip, PNG and Ethernet, from 0 to 4294967295.
+fn checksum.crc32(ref s: Str) -> i64 { checksum.crc32_more(0, s, 0, Str.len(s)) }
+
+// The same for CRC-32C, the one of Castagnoli.
+fn checksum.crc32c_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
+  checksum.crc_more(sum, s, from, to, true)
+}
+
+// The CRC-32C of iSCSI, ext4 and snappy, from 0 to 4294967295.
+fn checksum.crc32c(ref s: Str) -> i64 { checksum.crc32c_more(0, s, 0, Str.len(s)) }
+
+// ----- CRC-64 -----
+
+// The remainders of the 16 values of four bits.
+fn checksum.nibble64(i: i64) -> i64 {
+  text.word(
+    "\x00\x00\x00\x00\x00\x00\x00\x00\x49\x66\x33\x51\x38\xa1\x9b\x7d\x92\xcc\x66\xa2\x70\x42\x37\xfb\xdb\xaa\x55\xf3\x48\xe3\xac\x86\xa1\x87\xc3\xeb\xca\x2b\xb6\x64\xe8\xe1\xf0\xba\xf2\x8a\x2d\x19\x33\x4b\xa5\x49\xba\x69\x81\x9f\x7a\x2d\x96\x18\x82\xc8\x1a\xe2\x42\x0f\x87\xd7\x95\x57\x6c\xc9\x0b\x69\xb4\x86\xad\xf6\xf7\xb4\xd0\xc3\xe1\x75\xe5\x15\x5b\x32\x99\xa5\xd2\x24\xdd\xb4\xc0\x4f\xe3\x88\x44\x3c\x5f\x7c\xda\xad\xaa\xee\x77\x6d\x67\xdd\x41\xd0\x71\x44\x22\x9e\x2f\x3e\xed\x56\x38\x22\x11\xcf\x17\x9f\x76\x2b",
+    8 * i64.and(i, 15)
+  )
+}
+
+fn checksum.crc64_bytes(ref s: Str, i: i64, end: i64, crc: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end {
+    let crc = i64.xor(crc, s[i]);
+    let crc = i64.xor(i64.shr_u(crc, 4), checksum.nibble64(crc));
+    let crc = i64.xor(i64.shr_u(crc, 4), checksum.nibble64(crc));
+    checksum.crc64_bytes(s, i + 1, end, crc)
+  } else {
+    crc
+  }
+}
+
+// The CRC-64 of xz files (that of ECMA-182, the lowest bit first) of what has the sum `sum` and then `s[from .. to]`; all 64 bits, as
+// an `i64`. A range that is not in `s` adds nothing.
+fn checksum.crc64_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
+  if 0 <= from && to <= Str.len(s) {
+    i64.xor(checksum.crc64_bytes(s, from, to, i64.xor(sum, -1)), -1)
+  } else {
+    sum
+  }
+}
+
+fn checksum.crc64(ref s: Str) -> i64 { checksum.crc64_more(0, s, 0, Str.len(s)) }
+
+// ----- Adler-32 -----
+
+type checksum.Sums { sums(a: i64, b: i64) }
+
+// The four numbers of a vector added up.
+fn checksum.total(v: simd32.i32x8) -> i64 {
+  let v = simd32.i64x4.of_bytes(simd32.i32x8.bytes(v));
+  let v = simd32.i64x4.add(
+    simd32.i64x4.and(v, simd32.i64x4.splat(0xffffffff)), simd32.i64x4.shr_u(v, 32)
+  );
+  let v = simd.i64x2.add(simd32.i64x4.lo(v), simd32.i64x4.hi(v));
+  simd.i64x2.lane(v, 0) + simd.i64x2.lane(v, 1)
+}
+
+// The lanes of 16 bits without a sign, by twos: the lower ones and the upper ones.
+fn checksum.evens(v: simd32.i16x16) -> simd32.i32x8 {
+  simd32.i32x8.and(simd32.i32x8.of_bytes(simd32.i16x16.bytes(v)), simd32.i32x8.splat(0xffff))
+}
+
+fn checksum.odds(v: simd32.i16x16) -> simd32.i32x8 {
+  simd32.i32x8.shr_u(simd32.i32x8.of_bytes(simd32.i16x16.bytes(v)), 16)
+}
+
+// 22 rows of 32 bytes from `i` on, `left` of them still to come. `lo` and `hi` have the sum of each column, `plo` and `phi` the
+// sum of all these sums on the way: at most 22 * 23 / 2 * 255, which 16 bits hold.
+fn checksum.rows(
+  ref s: Str, i: i64, left: i64, lo: simd32.i16x16, hi: simd32.i16x16, plo: simd32.i16x16,
+  phi: simd32.i16x16, a: i64, b: i64
+) -> checksum.Sums
+  where 0 <= i, 0 <= left, left <= 22, i <= Str.len(s) - 32 * left decreases left {
+  if 0 < left {
+    let x = simd32.u8x32.load_str(s, i);
+    let lo = simd32.i16x16.add(lo, simd32.i16x16.widen_lo(x));
+    let hi = simd32.i16x16.add(hi, simd32.i16x16.widen_hi(x));
+    checksum.rows(
+      s, i + 32, left - 1, lo, hi, simd32.i16x16.add(plo, lo), simd32.i16x16.add(phi, hi), a, b
+    )
+  } else {
+    let lo1 = checksum.odds(lo);
+    let hi1 = checksum.odds(hi);
+    let lo2 = simd32.i32x8.add(checksum.evens(lo), lo1);
+    let hi2 = simd32.i32x8.add(checksum.evens(hi), hi1);
+    // Column `k` counts `k` times less than the first one.
+    let lo3 = simd32.i32x8.of_bytes(
+      simd32.u8x32.load_str(
+        "\x00\x00\x00\x00\x02\x00\x00\x00\x04\x00\x00\x00\x06\x00\x00\x00\x10\x00\x00\x00\x12\x00\x00\x00\x14\x00\x00\x00\x16\x00\x00\x00",
+        0
+      ),
+    );
+    let lo4 = simd32.i32x8.add(lo1, simd32.i32x8.mul(lo2, lo3));
+    let hi4 = simd32.i32x8.add(
+      hi1, simd32.i32x8.mul(hi2, simd32.i32x8.add(lo3, simd32.i32x8.splat(8)))
+    );
+    let less = checksum.total(simd32.i32x8.add(lo4, hi4));
+    let p = simd32.i32x8.add(checksum.evens(plo), checksum.odds(plo));
+    let q = simd32.i32x8.add(checksum.evens(phi), checksum.odds(phi));
+    let all = checksum.total(simd32.i32x8.add(p, q));
+    checksum.Sums.sums(
+      a + checksum.total(simd32.i32x8.add(lo2, hi2)), b + 704 * a + 32 * all - less
+    )
+  }
+}
+
+fn checksum.adler_bytes(ref s: Str, i: i64, end: i64, a: i64, b: i64) -> checksum.Sums
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i < end {
+    let a = a + s[i];
+    checksum.adler_bytes(s, i + 1, end, a, b + a)
+  } else {
+    checksum.Sums.sums(a, b)
+  }
+}
+
+fn checksum.adler_from(ref s: Str, i: i64, end: i64, a: i64, b: i64) -> i64
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i < end {
+    if 704 <= end - i {
+      let z = simd32.i16x16.splat(0);
+      let sums(a, b) = checksum.rows(s, i, 22, z, z, z, z, a, b);
+      checksum.adler_from(s, i + 704, end, i64.rem(a, 65521), i64.rem(b, 65521))
+    } else {
+      let sums(a, b) = checksum.adler_bytes(s, i, end, a, b);
+      i64.or(i64.shl(i64.rem(b, 65521), 16), i64.rem(a, 65521))
+    }
+  } else {
+    i64.or(i64.shl(b, 16), a)
+  }
+}
+
+// The Adler-32 of what has the sum `sum` and then `s[from .. to]`. The first sum is 1. A range that is not in `s` adds
+// nothing.
+fn checksum.adler32_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
+  if 0 <= from && from <= to && to <= Str.len(s) {
+    checksum.adler_from(s, from, to, i64.and(sum, 65535), i64.and(i64.shr_u(sum, 16), 65535))
+  } else {
+    sum
+  }
+}
+
+// The Adler-32 of zlib, from 0 to 4294967295.
+fn checksum.adler32(ref s: Str) -> i64 { checksum.adler32_more(1, s, 0, Str.len(s)) }
+
+// ----- xxHash -----
+
+fn checksum.turn64(x: i64, k: i64) -> i64 { i64.or(i64.shl(x, k), i64.shr_u(x, 64 - k)) }
+
+fn checksum.low32(x: i64) -> i64 { i64.and(x, 0xffffffff) }
+
+// The low 32 bits turned left by `k`, but for what is above them.
+fn checksum.turn_loose(x: i64, k: i64) -> i64 {
+  i64.or(i64.shl(x, k), i64.shr_u(checksum.low32(x), 32 - k))
+}
+
+fn checksum.turn32(x: i64, k: i64) -> i64 { checksum.low32(checksum.turn_loose(x, k)) }
+
+// A hash that goes on: four numbers, the bytes that do not fill a stripe yet, the seed, and how many bytes came.
+type checksum.Xx : Own { xx(a: i64, b: i64, c: i64, d: i64, held: Str, seed: i64, count: i64) }
+
+type checksum.Four { four(a: i64, b: i64, c: i64, d: i64) }
+
+fn checksum.p1() -> i64 { -7046029288634856825 }
+fn checksum.p2() -> i64 { -4417276706812531889 }
+fn checksum.p3() -> i64 { 1609587929392839161 }
+fn checksum.p4() -> i64 { -8796714831421723037 }
+fn checksum.p5() -> i64 { 2870177450012600261 }
+
+fn checksum.round64(sum: i64, x: i64) -> i64 {
+  checksum.turn64(sum +% x *% checksum.p2(), 31) *% checksum.p1()
+}
+
+fn checksum.stripes64(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i64) -> checksum.Four
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i <= end - 32 && i < end {
+    checksum.stripes64(
+      s, i + 32, end, checksum.round64(a, text.word(s, i)),
+      checksum.round64(b, text.word(s, i + 8)), checksum.round64(c, text.word(s, i + 16)),
+      checksum.round64(d, text.word(s, i + 24))
+    )
+  } else {
+    checksum.Four.four(a, b, c, d)
+  }
+}
+
+fn checksum.xxh64_start(seed: i64) -> checksum.Xx {
+  checksum.Xx.xx(
+    seed +% checksum.p1() +% checksum.p2(), seed +% checksum.p2(), seed, seed -% checksum.p1(), "",
+    seed, 0
+  )
+}
+
+// Adds `s[from .. to]`; a range that is not in `s` adds nothing.
+fn checksum.xxh64_add(x: checksum.Xx, ref s: Str, from: i64, to: i64) -> checksum.Xx {
+  let xx(a, b, c, d, held, seed, count) = x;
+  if 0 <= from && from <= to && to <= Str.len(s) {
+    let n = Str.len(held);
+    let need = 32 - n;
+    if to - from < need {
+      checksum.Xx.xx(a, b, c, d, text.append_range(held, s, from, to), seed, count + (to - from))
+    } else {
+      let held = if 0 < n { text.append_range(held, s, from, from + need) } else { held };
+      let at = if 0 < n { from + need } else { from };
+      let four(a, b, c, d) = checksum.stripes64(held, 0, Str.len(held), a, b, c, d);
+      let end = at + i64.and(to - at, -32);
+      if 0 <= at && end <= Str.len(s) {
+        let four(a, b, c, d) = checksum.stripes64(s, at, end, a, b, c, d);
+        checksum.Xx.xx(
+          a, b, c, d, text.append_range(text.clear(held), s, end, to), seed, count + (to - from)
+        )
+      } else {
+        checksum.Xx.xx(a, b, c, d, held, seed, count)
+      }
+    }
+  } else {
+    checksum.Xx.xx(a, b, c, d, held, seed, count)
+  }
+}
+
+fn checksum.last64(ref s: Str, i: i64, end: i64, h: i64) -> i64
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i < end {
+    if i <= end - 8 {
+      let k = checksum.round64(0, text.word(s, i));
+      checksum.last64(
+        s, i + 8, end, checksum.turn64(i64.xor(h, k), 27) *% checksum.p1() +% checksum.p4()
+      )
+    } else if i <= end - 4 {
+      let x = s[i] + 256 * s[i + 1] + 65536 * s[i + 2] + 16777216 * s[i + 3];
+      checksum.last64(
+        s, i + 4, end,
+        checksum.turn64(i64.xor(h, x *% checksum.p1()), 23) *% checksum.p2() +% checksum.p3()
+      )
+    } else {
+      checksum.last64(
+        s, i + 1, end, checksum.turn64(i64.xor(h, s[i] *% checksum.p5()), 11) *% checksum.p1()
+      )
+    }
+  } else {
+    h
+  }
+}
+
+fn checksum.merge64(h: i64, x: i64) -> i64 {
+  i64.xor(h, checksum.round64(0, x)) *% checksum.p1() +% checksum.p4()
+}
+
+fn checksum.xxh64_end(x: checksum.Xx) -> i64 {
+  let xx(a, b, c, d, held, seed, count) = x;
+  let h = if count < 32 {
+    seed +% checksum.p5()
+  } else {
+    let h = checksum.turn64(a, 1) +% checksum.turn64(b, 7) +% checksum.turn64(c, 12)
+      +% checksum.turn64(d, 18);
+    checksum.merge64(checksum.merge64(checksum.merge64(checksum.merge64(h, a), b), c), d)
+  };
+  let h = checksum.last64(held, 0, Str.len(held), h +% count);
+  let _ = Str.drop(held);
+  let h = i64.xor(h, i64.shr_u(h, 33)) *% checksum.p2();
+  let h = i64.xor(h, i64.shr_u(h, 29)) *% checksum.p3();
+  i64.xor(h, i64.shr_u(h, 32))
+}
+
+// The XXH64 of `s`, as in zstd.
+fn checksum.xxh64(ref s: Str, seed: i64) -> i64 {
+  checksum.xxh64_end(checksum.xxh64_add(checksum.xxh64_start(seed), s, 0, Str.len(s)))
+}
+
+// Only the low 32 bits of the sums and of `x` count.
+fn checksum.round32(sum: i64, x: i64) -> i64 {
+  checksum.turn_loose(sum +% x *% 2246822519, 13) *% 2654435761
+}
+
+fn checksum.stripes32(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i64) -> checksum.Four
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i <= end - 16 && i < end {
+    let x = text.word(s, i);
+    let y = text.word(s, i + 8);
+    checksum.stripes32(
+      s, i + 16, end, checksum.round32(a, x), checksum.round32(b, i64.shr_u(x, 32)),
+      checksum.round32(c, y), checksum.round32(d, i64.shr_u(y, 32))
+    )
+  } else {
+    checksum.Four.four(a, b, c, d)
+  }
+}
+
+fn checksum.xxh32_start(seed: i64) -> checksum.Xx {
+  checksum.Xx.xx(
+    checksum.low32(seed +% 2654435761 +% 2246822519), checksum.low32(seed +% 2246822519),
+    checksum.low32(seed), checksum.low32(seed -% 2654435761), "", seed, 0
+  )
+}
+
+// Adds `s[from .. to]`; a range that is not in `s` adds nothing.
+fn checksum.xxh32_add(x: checksum.Xx, ref s: Str, from: i64, to: i64) -> checksum.Xx {
+  let xx(a, b, c, d, held, seed, count) = x;
+  if 0 <= from && from <= to && to <= Str.len(s) {
+    let n = Str.len(held);
+    let need = 16 - n;
+    if to - from < need {
+      checksum.Xx.xx(a, b, c, d, text.append_range(held, s, from, to), seed, count + (to - from))
+    } else {
+      let held = if 0 < n { text.append_range(held, s, from, from + need) } else { held };
+      let at = if 0 < n { from + need } else { from };
+      let four(a, b, c, d) = checksum.stripes32(held, 0, Str.len(held), a, b, c, d);
+      let end = at + i64.and(to - at, -16);
+      if 0 <= at && end <= Str.len(s) {
+        let four(a, b, c, d) = checksum.stripes32(s, at, end, a, b, c, d);
+        checksum.Xx.xx(
+          a, b, c, d, text.append_range(text.clear(held), s, end, to), seed, count + (to - from)
+        )
+      } else {
+        checksum.Xx.xx(a, b, c, d, held, seed, count)
+      }
+    }
+  } else {
+    checksum.Xx.xx(a, b, c, d, held, seed, count)
+  }
+}
+
+fn checksum.last32(ref s: Str, i: i64, end: i64, h: i64) -> i64
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i < end {
+    if i <= end - 4 {
+      let x = s[i] + 256 * s[i + 1] + 65536 * s[i + 2] + 16777216 * s[i + 3];
+      checksum.last32(
+        s, i + 4, end, checksum.low32(checksum.turn32(h +% x *% 3266489917, 17) * 668265263)
+      )
+    } else {
+      checksum.last32(
+        s, i + 1, end, checksum.low32(checksum.turn32(h +% s[i] *% 374761393, 11) *% 2654435761)
+      )
+    }
+  } else {
+    h
+  }
+}
+
+fn checksum.xxh32_end(x: checksum.Xx) -> i64 {
+  let xx(a, b, c, d, held, seed, count) = x;
+  let h = if count < 16 {
+    seed +% 374761393
+  } else {
+    checksum.turn32(a, 1) + checksum.turn32(b, 7) + checksum.turn32(c, 12) + checksum.turn32(d, 18)
+  };
+  let h = checksum.last32(held, 0, Str.len(held), checksum.low32(h +% count));
+  let _ = Str.drop(held);
+  let h = checksum.low32(i64.xor(h, i64.shr_u(h, 15)) *% 2246822519);
+  let h = checksum.low32(i64.xor(h, i64.shr_u(h, 13)) *% 3266489917);
+  i64.xor(h, i64.shr_u(h, 16))
+}
+
+// The XXH32 of `s`, as in lz4.
+fn checksum.xxh32(ref s: Str, seed: i64) -> i64 {
+  checksum.xxh32_end(checksum.xxh32_add(checksum.xxh32_start(seed), s, 0, Str.len(s)))
+}
+
+fn checksum.drop(x: checksum.Xx) -> Unit {
+  let xx(a, b, c, d, held, seed, count) = x;
+  Str.drop(held)
+}

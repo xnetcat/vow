@@ -21,6 +21,7 @@ const { instance } = await WebAssembly.instantiate(bytes, {
       writeSync(1, Buffer.concat(out));
       throw new Error(`vow abort ${code}${message ? `: ${message}` : ""}`);
     },
+    tick: () => {},
     sys: systemCalls({
       memory: () => memory.buffer,
       output: (stream, data) => { if (stream === 1) out.push(Buffer.from(data)); else writeSync(2, data); },

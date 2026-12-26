@@ -412,6 +412,8 @@ impl Derived {
 /// What a `derive` of the program gets.
 const DERIVE_TYPE: &str = "derive.Data";
 
+pub use parser::BENCH;
+
 /// The [`Derived::word`] of what runs a test with parameters.
 pub const TEST_WORD: &str = "test";
 
@@ -638,6 +640,12 @@ pub fn declares_tests(src: &str) -> bool {
             && matches!(&w[1].tok, lexer::Tok::Ident(n) if n == "test")
             && w[2].tok == lexer::Tok::Dot
     })
+}
+
+/// Whether `src` has a `bench "name" { .. }`, from its tokens alone: which files `vow bench` has to look at.
+pub fn declares_benches(src: &str) -> bool {
+    let tokens = lexer::lex(0, src, &mut Vec::new());
+    tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok), (lexer::Tok::Ident(n), lexer::Tok::Str(_)) if n == "bench"))
 }
 
 /// The tokens of `src`, the last one `Eof`, for tools that work on the text (`vow fmt`).

@@ -51,8 +51,16 @@ import { aborted, systemCalls } from "./vow.js";
   const OVER_NOW = Symbol("over");
   /** Thrown in a thread that ends the program, with the reason. */
   class End { constructor(why) { this.why = why; } }
-  /** Before this thread sleeps. Whoever ends the program wakes it, and it comes here again. */
+  /** Before this thread sleeps, and now and then while it computes. Whoever ends the program wakes it, and it comes here again. */
   const stay = () => { if (Atomics.load(common, CLOSED) !== 0) throw OVER_NOW; };
+
+  let limit; // how many milliseconds this thread may compute without waiting, if there is a limit
+  let since = null; // since when it does; null after it has waited, until this file is asked for anything again
+  const tick = () => {
+    stay();
+    since ??= performance.now();
+    if (limit !== undefined && performance.now() - since > limit) throw new End({ patience: limit });
+  };
 
   // ----- Output -----
 
@@ -141,17 +149,23 @@ import { aborted, systemCalls } from "./vow.js";
 
   /**
    * Has the thread that loaded the program do something. The first word of `answer` is then 1 with a result that is
-   * an integer, or none, 4 with one that is an `f64`, and 2 or 3 when this thread has to do it itself, with the
+   * an integer, or none, 5 with an integer for which it had to wait, 4 with an `f64`, and 2 or 3 when this thread has to do it itself, with the
    * standard input or with the file whose number is the result.
    */
   function ask(what, args) {
+    const from = performance.now();
+    since ??= from;
     Atomics.store(answer, 0, 0);
     post({ ask: what, args });
     while (Atomics.load(answer, 0) === 0) {
       stay();
       Atomics.wait(answer, 0, 0);
     }
-    return answer[0];
+    // What the other thread does counts for at most 10 ms, as in vow.js. An operation that waits is a new beginning.
+    const done = answer[0];
+    if (done === 2 || done === 3 || done === 5) since = null; else since += Math.max(0, performance.now() - from - 10);
+    tick();
+    return done;
   }
   const word = () => new BigInt64Array(answer.buffer, 8)[0], float = () => new Float64Array(answer.buffer, 8)[0];
 
@@ -160,7 +174,11 @@ import { aborted, systemCalls } from "./vow.js";
     ring = new Uint8Array(common.buffer, FIRST);
     const here = systemCalls({
       memory: buffer, base, origin: m.origin,
-      nap: (ms) => Atomics.wait(common, CLOSED, 0, ms) === "timed-out",
+      nap: (ms) => {
+        const slept = Atomics.wait(common, CLOSED, 0, ms) === "timed-out";
+        since = null;
+        return slept;
+      },
     });
     const HERE = new Set([228n, 230n, 318n]); // clocks, waiting and random bytes need nobody else
     const env = Object.assign(Object.create(null), {
@@ -170,17 +188,17 @@ import { aborted, systemCalls } from "./vow.js";
         cannot: () => { throw new End({ noThread: true }); },
         sleeping: (at) => {
           Atomics.store(answer, 1, at);
+          since = null;
           stay();
         },
         print_i64: (v) => print(1, new TextEncoder().encode(`${v}\n`)),
         print_bytes: (addr, len) => print(1, bytesAt(addr >>> 0, len >>> 0)),
+        tick,
         abort: (given) => { throw new End({ abort: aborted(given, bytesAt) }); },
         sys: (number, ...operands) => {
           const own = HERE.has(number), done = own ? 0 : ask("sys", [number, ...operands]);
-          const result = own ? here(number, ...operands) : done === 1 ? word()
+          return own ? here(number, ...operands) : done === 1 || done === 5 ? word()
             : here.on(done === 2 ? { kind: "stdin" } : { kind: "file", fd: Number(word()) }, number, operands[1], operands[2]);
-          stay(); // it may have been woken
-          return result;
         },
       },
       wasi: {
@@ -205,6 +223,8 @@ import { aborted, systemCalls } from "./vow.js";
       if (m.start) start(m.start);
       else if (m.thread !== undefined) instance.exports.wasi_thread_start(m.thread, m.argument);
       else {
+        limit = m.limit;
+        since = null;
         const result = instance.exports[m.call](...m.args);
         if (m.main) throw new End({ main: String(result) });
         post({ result });

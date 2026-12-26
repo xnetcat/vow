@@ -24,8 +24,8 @@ fn zlib(ref s: Str, ref want: Str) -> Bool { gives(shown(1000, gzip.unzlib(s, 10
 fn member(ref s: Str, ref want: Str) -> Bool { gives(shown(1000, gzip.decompress(s, 1000)), want) }
 
 proc test.checksums() -> Bool {
-  gzip.crc32("123456789") == 3421780262 && gzip.crc32("") == 0 && gzip.adler32("Wikipedia")
-    == 300286872 && gzip.adler32("") == 1
+  gzip.crc32("123456789") == 3421780262 && gzip.crc32("") == 0
+    && gzip.adler32("Wikipedia") == 300286872 && gzip.adler32("") == 1
     && gzip.crc32("The quick brown fox jumps over the lazy dog") == 1095738169
 }
 
@@ -50,9 +50,7 @@ proc test.formats() -> Bool {
 }
 
 // A code may have a single word, and there may be none for distances.
-proc test.small_codes() -> Bool {
-  raw("\x05\xc0\x81\x08\x00\x00\x00\x00\x20\x7f\xeb\x03", "")
-}
+proc test.small_codes() -> Bool { raw("\x05\xc0\x81\x08\x00\x00\x00\x00\x20\x7f\xeb\x03", "") }
 
 // A copy does not reach into the member before, even if the checksum would be right then.
 proc test.members_are_apart() -> Bool {
@@ -93,8 +91,7 @@ fn many(ref piece: Str, n: i64, out: Str) -> Str decreases n {
 }
 
 // Text of numbers that follow each other as if by chance. `bytes`: with all bytes.
-fn noise(n: i64, x: i64, bytes: Bool, out: Str) -> Str
-  decreases n {
+fn noise(n: i64, x: i64, bytes: Bool, out: Str) -> Str decreases n {
   if 0 < n {
     let x = x *% 6364136223846793005 +% 1442695040888963407;
     let y = i64.shr_u(x, 40);
@@ -169,4 +166,96 @@ proc test.many_small_ones() -> Bool {
   Str.drop(blocks);
   Str.drop(want);
   good && zeros && more
+}
+
+// What `gzip.checked` gives has the proof that it unpacks to the text, so the other answers of `decompress` need no test here.
+fn unpacked(ref s: Str, ref packed: Str, ghost back: gzip.gives(packed, s)) -> Bool {
+  gzip.gives(packed, s)
+}
+
+proc test.with_a_proof() -> Bool {
+  let s = noise(3000, 9, false, "");
+  let good = match gzip.checked(s, gzip.Level.usual) {
+    ok(packed) => {
+      let good = unpacked(s, packed);
+      let _ = Str.drop(packed);
+      good
+    },
+    failed => false,
+  };
+  Str.drop(s);
+  good
+}
+
+// What comes out of a stream that gets `size` bytes at a time.
+fn drained(u: gzip.Stream, ref s: Str, at: i64, size: i64, out: Str, turns: i64) -> Str
+  decreases turns {
+  if 0 < turns {
+    match gzip.next(u) {
+      some(u, piece) => {
+        let out = Str.concat(out, piece);
+        let _ = Str.drop(piece);
+        drained(u, s, at, size, out, turns - 1)
+      },
+      wants(u) => if at < Str.len(s) {
+        drained(gzip.feed(u, text.slice(s, at, at + size)), s, at + size, size, out, turns - 1)
+      } else {
+        drained(gzip.end(u), s, at, size, out, turns - 1)
+      },
+      done => out,
+      bad(why) => {
+        let _ = Str.drop(out);
+        why
+      },
+    }
+  } else {
+    let _ = gzip.free(u);
+    out
+  }
+}
+
+proc test.in_pieces() -> Bool {
+  let s = noise(100000, 4, false, "");
+  let packed = drained(gzip.packing(gzip.Format.gzip, gzip.Level.usual), s, 0, 1000, "", 1000000);
+  let good = gzip.gives(packed, s)
+    && gives(drained(gzip.unpacking(gzip.Format.gzip), packed, 0, 999, "", 1000000), s);
+  let cut = text.slice(packed, 0, Str.len(packed) - 1);
+  let short = gives(
+    drained(gzip.unpacking(gzip.Format.gzip), cut, 0, 5000, "", 1000000), "the data ends too early"
+  );
+  // A stream may be given back at any time.
+  gzip.free(gzip.feed(gzip.unpacking(gzip.Format.zlib), cut));
+  gzip.free(gzip.feed(gzip.packing(gzip.Format.raw, gzip.Level.best), s));
+  Str.drop(packed);
+  good && short
+}
+
+// Stored blocks of 65535, 65535 and 3 bytes: a piece has 128 kB at most, wherever the blocks end.
+proc test.no_piece_is_too_long() -> Bool {
+  let s = noise(65535, 256, true, "");
+  let block = Str.concat("\x00\xff\xff\x00\x00", s);
+  let input = Str.concat(Str.concat(Str.clone(block), block), "\x01\x03\x00\xfc\xffabc");
+  Str.drop(s);
+  Str.drop(block);
+  loop (
+    u: gzip.Stream = gzip.end(gzip.feed(gzip.unpacking(gzip.Format.raw), input)), n: i64 = 0,
+    most: i64 = 0
+  ) -> Bool {
+    match gzip.next(u) {
+      some(u, piece) => {
+        let k = Str.len(piece);
+        Str.drop(piece);
+        continue(u, n + k, if most < k { k } else { most })
+      },
+      wants(u) => {
+        gzip.free(u);
+        break(false)
+      },
+      done => break(n == 131073 && most <= 131072),
+      bad(why) => {
+        Str.drop(why);
+        break(false)
+      },
+    }
+  }
 }

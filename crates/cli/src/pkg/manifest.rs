@@ -257,13 +257,17 @@ const RESERVED: &[&str] = &[
     "spawn",
 ];
 
+/// Whether `name` is written like the name of a package.
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 64
+}
+
 /// Why `name` cannot be a package name, or `None` if it can.
 pub fn name_error(name: &str) -> Option<String> {
-    let mut chars = name.chars();
-    if !chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        || name.len() > 64
-    {
+    if !is_name(name) {
         return Some(format!(
             "`{name}` is not a package name: expected a lower-case letter followed by at most 63 lower-case letters, \
              digits and `_`"
@@ -559,11 +563,10 @@ pub fn parse_lock(file: u32, text: &str) -> Result<Lock, Vec<Diag>> {
             }
             _ => None,
         };
+        // The library may have taken a name after the lock was written. The manifests say so; the lock has to be
+        // read all the same, or `vow fetch` could not write it again and keep the other entries.
         let ok = parsed.filter(|(name, _, v, _, deps)| {
-            name_error(name).is_none()
-                && is_version(v)
-                && deps.iter().all(|d| name_error(d).is_none())
-                && packages.last().is_none_or(|p| p.name.as_str() < **name)
+            is_name(name) && is_version(v) && deps.iter().all(|d| is_name(d)) && packages.last().is_none_or(|p| p.name.as_str() < **name)
         });
         match ok {
             Some((name, source, version, sha256, deps)) => packages.push(Locked {

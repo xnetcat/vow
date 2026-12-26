@@ -9,14 +9,13 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::test::{capture, spawn, verdict};
-use crate::host::{self, Watch};
+use crate::host::{self, Program, Watch};
 use crate::shrink::{shrink, Part, Tape};
 
 pub const DEFAULT_CASES: u64 = 200;
@@ -164,10 +163,10 @@ struct Process<'a> {
 }
 
 impl<'a> Process<'a> {
-    fn start(exe: &Path, settings: &Settings, keep_output: bool, watch: &'a Watch) -> std::io::Result<Process<'a>> {
+    fn start(program: &Program, settings: &Settings, keep_output: bool, watch: &'a Watch) -> std::io::Result<Process<'a>> {
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
-        let mut command = Command::new(exe);
+        let mut command = program.command();
         let output = || if keep_output { Stdio::piped() } else { Stdio::null() };
         command.stdin(Stdio::null()).stdout(output()).stderr(output());
         // Its time is measured here, for each case.
@@ -273,7 +272,7 @@ struct Ran {
 
 /// A test, with the process that answers for it, if one runs.
 struct Asking<'a> {
-    exe: &'a Path,
+    program: &'a Program,
     settings: &'a Settings,
     watch: &'a Watch,
     process: Option<Process<'a>>,
@@ -284,7 +283,7 @@ struct Asking<'a> {
 impl<'a> Asking<'a> {
     fn process(&mut self, keep_output: bool) -> Result<&mut Process<'a>, End> {
         if self.process.is_none() {
-            self.process = Process::start(self.exe, self.settings, keep_output, self.watch).ok();
+            self.process = Process::start(self.program, self.settings, keep_output, self.watch).ok();
         }
         self.process.as_mut().ok_or(End::Lost)
     }
@@ -348,9 +347,9 @@ pub struct Outcome {
     pub report: Report,
 }
 
-/// Runs the test whose program is `exe`.
-pub fn run(exe: &Path, settings: &Settings, watch: &Watch) -> Outcome {
-    let mut asking = Asking { exe, settings, watch, process: None, printed: Default::default() };
+/// Runs the test that `program` is.
+pub fn run(program: &Program, settings: &Settings, watch: &Watch) -> Outcome {
+    let mut asking = Asking { program, settings, watch, process: None, printed: Default::default() };
     let mut report = Report::default();
     if let Some(choices) = &settings.replay {
         return replay(&mut asking, choices, report);
@@ -514,8 +513,8 @@ fn replay(asking: &mut Asking, choices: &[u64], mut report: Report) -> Outcome {
     Outcome { failure, stdout, stderr, report }
 }
 
-/// Holds the numbers 3 and 4 in this process, so that no file has them that a child process still needs
-/// when it gets its own ([`host::give`]).
+/// Holds the numbers 3 to 5 in this process, so that no file has them that a child process still needs
+/// when it gets its own ([`host::give`], [`host::Program`]).
 pub struct Numbers(#[allow(dead_code)] Vec<File>);
 
 impl Numbers {
@@ -524,7 +523,7 @@ impl Numbers {
         let mut held = Vec::new();
         loop {
             let f = File::open("/dev/null")?;
-            let last = f.as_raw_fd() >= host::REPLIES;
+            let last = f.as_raw_fd() >= vow_lower::WHICH as i32;
             held.push(f);
             if last {
                 return Ok(Numbers(held));
@@ -536,6 +535,7 @@ impl Numbers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// On a busy machine the end of the process is seen before its last replies are.
     #[test]

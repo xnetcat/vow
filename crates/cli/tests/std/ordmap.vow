@@ -5,7 +5,7 @@ import "std/sort.vow";
 
 fn up(x: i64, y: i64) -> Bool { x <= y }
 
-fn gone(x: i64) -> Unit { Unit.unit }
+fn gone(x: i64) -> Unit {}
 
 // ----- The shape of the tree -----
 
@@ -54,8 +54,7 @@ fn follow(a: Acc, k: i64, v: i64) -> Acc {
 // What `follow` gives for the keys from `lo` to `hi` of the array.
 fn expected(
   n: i64, ref a: Array(i64, n), k: i64, hi: i64, r: Acc, ghost lo: Eq(Bool, 0 <= k, true)
-) -> Acc
-  decreases n - k {
+) -> Acc decreases n - k {
   if k < n && k < hi {
     let v = Array.get(i64, n, a, k);
     expected(n, a, k + 1, hi, if v == 0 { r } else { follow(r, k, v) })
@@ -65,8 +64,7 @@ fn expected(
 }
 
 // The first key with a value at `k`, `k + by` and so on: `k` may lie outside the array.
-fn next_key(n: i64, ref a: Array(i64, n), k: i64, by: i64, left: i64) -> i64
-  decreases left {
+fn next_key(n: i64, ref a: Array(i64, n), k: i64, by: i64, left: i64) -> i64 decreases left {
   if 0 < left {
     if 0 <= k && k < n {
       if Array.get(i64, n, a, k) == 0 { next_key(n, a, k + by, by, left - 1) } else { k }
@@ -92,15 +90,16 @@ proc agrees(ref m: ordmap.Map(i64, i64, up), n: i64, ref a: Array(i64, n), x: i6
   let all = ordmap.fold(i64, i64, Acc, up, m, start, follow);
   let part = ordmap.fold_range(i64, i64, Acc, up, m, x, y, start, follow);
   let from = if x < 0 { 0 } else { x };
-  same(all, expected(n, a, 0, n, start)) && same(part, expected(n, a, from, y, start)) && all.n
-    == ordmap.len(i64, i64, up, m) && key_at(m, ordmap.ceiling(i64, i64, up, m, x))
-    == next_key(n, a, x, 1, n + 3) && key_at(m, ordmap.above(i64, i64, up, m, x))
-    == next_key(n, a, x + 1, 1, n + 3) && key_at(m, ordmap.floor(i64, i64, up, m, x))
-    == next_key(n, a, x, -1, n + 3) && key_at(m, ordmap.below(i64, i64, up, m, x))
-    == next_key(n, a, x - 1, -1, n + 3) && key_at(m, ordmap.first(i64, i64, up, m))
-    == next_key(n, a, 0, 1, n + 3) && key_at(m, ordmap.last(i64, i64, up, m))
-    == next_key(n, a, n - 1, -1, n + 3) && ordmap.get(i64, i64, up, m, x, 0)
-    == (if 0 <= x && x < n { Array.get(i64, n, a, x) } else { 0 })
+  same(all, expected(n, a, 0, n, start)) && same(part, expected(n, a, from, y, start))
+    && all.n == ordmap.len(i64, i64, up, m)
+    && key_at(m, ordmap.ceiling(i64, i64, up, m, x)) == next_key(n, a, x, 1, n + 3)
+    && key_at(m, ordmap.above(i64, i64, up, m, x)) == next_key(n, a, x + 1, 1, n + 3)
+    && key_at(m, ordmap.floor(i64, i64, up, m, x)) == next_key(n, a, x, -1, n + 3)
+    && key_at(m, ordmap.below(i64, i64, up, m, x)) == next_key(n, a, x - 1, -1, n + 3)
+    && key_at(m, ordmap.first(i64, i64, up, m)) == next_key(n, a, 0, 1, n + 3)
+    && key_at(m, ordmap.last(i64, i64, up, m)) == next_key(n, a, n - 1, -1, n + 3)
+    && ordmap.get(i64, i64, up, m, x, 0)
+      == (if 0 <= x && x < n { Array.get(i64, n, a, x) } else { 0 })
 }
 
 type Run(n: i64) : Own { run(m: ordmap.Map(i64, i64, up), a: Array(i64, n), ok: Bool) }
@@ -308,12 +307,10 @@ proc test.each_stops_when_told() -> Bool {
     }
   };
   let from = 123;
-  ordmap.each_from(
-    i64, i64, up, m, from, proc(k: i64, v: i64) => {
-      io.print_i64(k);
-      k < 126
-    },
-  );
+  ordmap.each_from(i64, i64, up, m, from, proc(k: i64, v: i64) => {
+    io.print_i64(k);
+    k < 126
+  });
   ordmap.each(i64, i64, up, m, proc(k: i64, v: i64) => { if v == 2 {} else { io.print_i64(v) } });
   let n = ordmap.len(i64, i64, up, m);
   ordmap.free(i64, i64, up, m, gone, gone);
@@ -321,9 +318,7 @@ proc test.each_stops_when_told() -> Bool {
 }
 
 // An order that is none: keys are lost from sight, but nothing else happens.
-fn odd(x: i64, y: i64) -> Bool {
-  i64.and(x + y, 1) == 1
-}
+fn odd(x: i64, y: i64) -> Bool { i64.and(x + y, 1) == 1 }
 
 proc test.an_order_that_is_none() -> Bool {
   let m = loop (i: i64 = 0, m: ordmap.Map(i64, i64, odd) = ordmap.new(i64, i64, odd)) -> ordmap.Map(
@@ -342,4 +337,54 @@ proc test.an_order_that_is_none() -> Bool {
   };
   ordmap.free(i64, i64, odd, m, gone, gone);
   true
+}
+
+// ----- The laws, in a program -----
+
+fn at_most(x: i64, y: i64) -> Bool { x <= y }
+
+type Near(key: i64) { none, some(k: i64) where k <= key }
+
+// The type says that `ordmap.floor` gives a key that is not after `key`, and `ordmap.find` gives `key` itself.
+fn last_until(ref m: ordmap.Map(i64, i64, at_most), key: i64) -> Near(key) {
+  ghost let is = ordmap.floor_is(i64, i64, at_most, m, key);
+  match ordmap.floor(i64, i64, at_most, m, key) with at {
+    absent => Near.none(),
+    at(j, i) => Near.some(m.nodes[j].keys[i]),
+  }
+}
+
+type Itself(key: i64) { missing, there(k: i64) where k == key }
+
+fn itself(ref m: ordmap.Map(i64, i64, at_most), key: i64) -> Itself(key) {
+  ghost let is = ordmap.find_is(i64, i64, at_most, m, key);
+  match ordmap.find(i64, i64, at_most, m, key) with at {
+    absent => Itself.missing(),
+    at(j, i) => Itself.there(m.nodes[j].keys[i]),
+  }
+}
+
+proc test.what_is_found_is_proved_to_be_the_key() -> Bool {
+  let m = loop (
+    i: i64 = 0, m: ordmap.Map(i64, i64, at_most) = ordmap.new(i64, i64, at_most)
+  ) -> ordmap.Map(i64, i64, at_most) {
+    if i < 500 { continue(i + 1, ordmap.set(i64, i64, at_most, m, 3 * i, i)) } else { break(m) }
+  };
+  let ok = loop (i: i64 = 0, ok: Bool = true) -> Bool {
+    if i < 1500 {
+      let near = match last_until(m, i) {
+        none => false,
+        some(k) => k == i - i64.rem(i, 3),
+      };
+      let same = match itself(m, i) {
+        missing => i64.rem(i, 3) != 0,
+        there(k) => i64.rem(i, 3) == 0,
+      };
+      continue(i + 1, ok && near && same)
+    } else {
+      break(ok)
+    }
+  };
+  ordmap.free(i64, i64, at_most, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
+  ok
 }

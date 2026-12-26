@@ -6,6 +6,7 @@ runs while the program is compiled, gets the type as data, and returns the text 
 code that you wrote.
 
 `cli` in [`std/cli.vow`](../std/cli.vow) is such a function: it makes the command line of a program out of a type ([`LIBRARY.md`](LIBRARY.md#stdclivow)).
+[`std/api.vow`](../std/api.vow) makes an HTTP API, and [`std/soa.vow`](../std/soa.vow) a container with one array for each field.
 
 ## An example
 
@@ -152,7 +153,7 @@ variables need the names of the fields, and `derive.mentions(c.fact, f.name)` sa
 - **The text does not check.** The error is at the word in the clause and shows the line of the text that it is about. `vow expand` prints all of it, also when it does
   not check.
 - **The `derive` does not end.** All `derive`s of a program have 100 million steps together, and each has 64 MiB of memory; what needs more is stopped (`E1086`). A step is a
-  call, a round of a loop or one operation, so copying a long text costs what it takes. `cli` needs up to half a million for a type. All 100 million
+  call, a round of a loop or one operation, so copying a long text costs what it takes. `cli` needs up to half a million for a type, `api` and `soa` 2 to 4 million for a large one. All 100 million
   take about 6 seconds. An editor gives them 15 million after each change, about a second, and what is in the cache costs it nothing.
 - **A sum does not fit.** The setting `overflow` of the package that declares the `derive` holds in its functions, as in a program. One that stops is `E1086` and
   names the place of the sum. In what is made, the setting of the package with the type holds.

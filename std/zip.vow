@@ -1,0 +1,813 @@
+// zip files. `import "std/zip.vow";`
+//
+// Reading begins with the directory at the end of the file, so it needs an open file or the whole text; an entry comes out a piece at a
+// time. Writing needs neither: what `zip.take` gives can go into a pipe. Files and archives may have more than 4 GB (zip64). Entries are
+// stored or packed with deflate; encrypted ones and other methods are refused.
+//
+// Proved: that no name that is written leads out of the directory, that all places are in bounds, and that every `fn` ends.
+
+import "std/io.vow";
+import "std/fs.vow";
+import "std/text.vow";
+import "std/option.vow";
+import "std/vec.vow";
+import "std/path.vow";
+import "std/calendar.vow";
+import "std/checksum.vow";
+import "std/deflate.vow";
+import "std/stream.vow";
+import "std/gzip.vow";
+import "std/archive.vow";
+
+// The number in the `k` bytes from `i` on, the lowest first; zeros for bytes that are not there. One of eight bytes may be negative.
+fn zip.number(ref s: Str, i: i64, k: i64) -> i64 decreases k {
+  if 0 < k {
+    let b = text.byte_at(s, i);
+    (if b < 0 { 0 } else { b }) +% 256 *% zip.number(s, i + 1, k - 1)
+  } else {
+    0
+  }
+}
+
+// ----- Names and times -----
+
+// The letters from 128 on of the first PC, in which names stand that are not marked as UTF-8.
+fn zip.letters() -> Str {
+  "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
+}
+
+// The byte behind the `k` next letters of `s`.
+fn zip.letter(ref s: Str, i: i64, k: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && 0 < k {
+    if text.is_tail(text.byte_at(s, i + 1)) {
+      zip.letter(s, i + 1, k)
+    } else {
+      zip.letter(s, i + 1, k - 1)
+    }
+  } else {
+    i
+  }
+}
+
+fn zip.old_name(ref s: Str, i: i64, end: i64, ref letters: Str, out: Str) -> Str
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end {
+    let b = s[i];
+    let out = if b < 128 {
+      text.push_byte(out, b)
+    } else {
+      let from = zip.letter(letters, 0, b - 128);
+      text.append_range(
+        out, letters, from, if 0 <= from { zip.letter(letters, from, 1) } else { 0 }
+      )
+    };
+    zip.old_name(s, i + 1, end, letters, out)
+  } else {
+    out
+  }
+}
+
+// The name of `n` bytes at `i`. Many programs write UTF-8 without saying so.
+fn zip.name(ref s: Str, i: i64, n: i64, flags: i64) -> Str {
+  let name = text.slice(s, i, i + n);
+  if i64.and(flags, 2048) != 0 || text.utf8_end(name) == Str.len(name) {
+    name
+  } else {
+    let letters = zip.letters();
+    let r = zip.old_name(name, 0, Str.len(name), letters, "");
+    let _ = Str.drop(letters);
+    let _ = Str.drop(name);
+    r
+  }
+}
+
+// The seconds since 1970 of a day and a time of day as DOS had them. They have no zone; here they are taken for UTC.
+fn zip.seconds(day: i64, time: i64) -> i64 {
+  let d = calendar.Date.date(
+    1980 + i64.shr_u(day, 9), i64.and(i64.shr_u(day, 5), 15), i64.and(day, 31)
+  );
+  let days = if calendar.is_date(d) { calendar.day(d) } else { 3652 };
+  86400 * days + 3600 * i64.shr_u(time, 11) + 60 * i64.and(i64.shr_u(time, 5), 63)
+    + 2 * i64.and(time, 31)
+}
+
+// The same back, the time in the lower 16 bits. The years go from 1980 to 2107.
+fn zip.dos(seconds: i64) -> i64 {
+  let s = text.clamp(seconds, 315532800, 4354819199);
+  let days = i64.div(s, 86400);
+  let rest = s - 86400 * days;
+  let date(year, month, day) = calendar.date_of(days);
+  let date = 512 * (year - 1980) + 32 * month + day;
+  65536 * date + 2048 * i64.div(rest, 3600) + 32 * i64.rem(i64.div(rest, 60), 60)
+    + i64.div(i64.rem(rest, 60), 2)
+}
+
+// ----- The directory -----
+
+// `method`: 0 stored, 8 deflate. `packed`: how many bytes it takes; `at`: where it begins in the file.
+type zip.Entry : Own {
+  entry(e: archive.Entry, method: i64, flags: i64, crc: i64, packed: i64, at: i64),
+}
+
+fn zip.free_entry(x: zip.Entry) -> Unit {
+  let entry(e, _, _, _, _, _) = x;
+  archive.free(e)
+}
+
+// Where the directory is: `size` bytes at `at` with `count` entries, and all places in it count from `shift` on. `why`: "" or a reason.
+type zip.Place : Own { place(at: i64, size: i64, count: i64, shift: i64, why: Str) }
+
+fn zip.no_place(why: Str) -> zip.Place { zip.Place.place(0, 0, 0, 0, why) }
+
+// The last record of the file, which a comment of up to 65535 bytes may follow, in its last bytes `s`; -1 if there is none.
+fn zip.last_record(ref s: Str, i: i64) -> i64 where i <= Str.len(s) decreases i {
+  if 0 <= i {
+    if text.byte_at(s, i) == 'P' && zip.number(s, i, 4) == 0x06054b50
+      && zip.number(s, i + 20, 2) == Str.len(s) - i - 22 {
+      i
+    } else {
+      if 0 < i { zip.last_record(s, i - 1) } else { -1 }
+    }
+  } else {
+    -1
+  }
+}
+
+// `s`: the last bytes of the file, which begin at `from`.
+fn zip.place(ref s: Str, from: i64) -> zip.Place {
+  let i = zip.last_record(s, Str.len(s));
+  let disks = zip.number(s, i + 4, 4);
+  let count = zip.number(s, i + 10, 2);
+  let size = zip.number(s, i + 12, 4);
+  let at = zip.number(s, i + 16, 4);
+  // The record for large numbers stands before the one that says where it is.
+  let j = if 20 <= i && zip.number(s, i - 20, 4) == 0x07064b50 { i - 76 } else { -1 };
+  let large = 0 <= j && zip.number(s, j, 4) == 0x06064b50;
+  let count = if large { zip.number(s, j + 32, 8) } else { count };
+  let size = if large { zip.number(s, j + 40, 8) } else { size };
+  let at = if large { zip.number(s, j + 48, 8) } else { at };
+  let end = from + (if large { j } else { i });
+  let shift = end -% size -% at;
+  if i < 0 {
+    zip.no_place("no zip file, or the end of one is missing")
+  } else if disks != 0 && disks != 0xffffffff {
+    zip.no_place("a zip file in several parts")
+  } else if size < 0 || at < 0 || end < size || shift < 0 || count < 0
+    || i64.shr_u(size, 5) < count {
+    zip.no_place("the directory of the zip file is wrong")
+  } else {
+    zip.Place.place(end - size, size, count, shift, "")
+  }
+}
+
+type zip.Extra { extra(size: i64, packed: i64, at: i64, modified: i64) }
+
+// The fields behind the name: 1 has the numbers that are 0xffffffff in the entry, 0x5455 the time.
+fn zip.extra(ref s: Str, i: i64, end: i64, x: zip.Extra) -> zip.Extra
+  where 0 <= i decreases end - i {
+  if end <= 0x1000000000000000 && i + 4 < end && i < end {
+    let id = zip.number(s, i, 2);
+    let n = i64.and(zip.number(s, i + 2, 2), 65535);
+    let j = i + 4;
+    let extra(size, packed, at, modified) = x;
+    let x = if end - j < n {
+      x
+    } else if id == 1 {
+      let k = j;
+      let big = size == 0xffffffff && k <= j + n - 8;
+      let size = if big { zip.number(s, k, 8) } else { size };
+      let k = if big { k + 8 } else { k };
+      let big = packed == 0xffffffff && k <= j + n - 8;
+      let packed = if big { zip.number(s, k, 8) } else { packed };
+      let k = if big { k + 8 } else { k };
+      let big = at == 0xffffffff && k <= j + n - 8;
+      zip.Extra.extra(size, packed, if big { zip.number(s, k, 8) } else { at }, modified)
+    } else {
+      if id == 0x5455 && 5 <= n && i64.and(text.byte_at(s, j), 1) == 1 {
+        let t = zip.number(s, j + 1, 4);
+        zip.Extra.extra(size, packed, at, if t < 0x80000000 { t } else { t - 0x100000000 })
+      } else {
+        x
+      }
+    };
+    if end - j < n { x } else { zip.extra(s, j + n, end, x) }
+  } else {
+    x
+  }
+}
+
+type zip.Entries : Own { entries(v: vec.Vec(zip.Entry), why: Str) }
+
+// The entries in the directory `s` from `i` on. `limit`: where the directory begins in the file, before which all data has to end.
+// `free`: how many bytes there are for the data of the entries that follow; if they need more, some lie on top of each other, which is how
+// small files are made that unpack to very large ones.
+fn zip.entries(
+  ref s: Str, i: i64, count: i64, shift: i64, limit: i64, free: i64, v: vec.Vec(zip.Entry)
+) -> zip.Entries
+  where 0 <= i decreases count {
+  if count <= 0 {
+    zip.Entries.entries(v, "")
+  } else if Str.len(s) - 46 < i || 0x1000000000000000 < i || zip.number(s, i, 4) != 0x02014b50 {
+    zip.Entries.entries(v, "the directory of the zip file is wrong")
+  } else {
+    let flags = zip.number(s, i + 8, 2);
+    let n = i64.and(zip.number(s, i + 28, 2), 65535);
+    let nx = i64.and(zip.number(s, i + 30, 2), 65535);
+    let nc = i64.and(zip.number(s, i + 32, 2), 65535);
+    let extra(size, packed, at, modified) = zip.extra(
+      s, i + 46 + n, i + 46 + n + nx,
+      zip.Extra.extra(
+        zip.number(s, i + 24, 4), zip.number(s, i + 20, 4), zip.number(s, i + 42, 4),
+        zip.seconds(zip.number(s, i + 14, 2), zip.number(s, i + 12, 2))
+      ),
+    );
+    let name = zip.name(s, i + 46, n, flags);
+    // The higher half has what Unix says of a file, if the entry was made there or on a Mac.
+    let system = text.byte_at(s, i + 5);
+    let mode = if system == 3 || system == 19 { zip.number(s, i + 40, 2) } else { 0 };
+    let type_ = i64.shr_u(mode, 12);
+    let slash = text.byte_at(name, Str.len(name) - 1) == '/';
+    let kind = if slash || type_ == 4 {
+      archive.Kind.directory
+    } else if type_ == 10 {
+      archive.Kind.link
+    } else {
+      if type_ == 0 || type_ == 8 { archive.Kind.file } else { archive.Kind.other }
+    };
+    let mode = if i64.and(mode, 4095) == 0 {
+      if slash { 493 } else { 420 }
+    } else {
+      i64.and(mode, 4095)
+    };
+    let place = shift +% at;
+    let need = 30 + n +% packed;
+    let good = 0 <= size && 0 <= packed && 0 <= at && 0 <= place && place <= limit - 30 - n
+      && packed <= limit - 30 - n - place;
+    let v = vec.push(
+      v,
+      zip.Entry.entry(
+        archive.Entry.entry(name, kind, size, mode, modified, ""), zip.number(s, i + 10, 2), flags,
+        zip.number(s, i + 16, 4), packed, place
+      ),
+    );
+    if !good {
+      zip.Entries.entries(v, "the directory of the zip file is wrong")
+    } else if free < need {
+      zip.Entries.entries(v, "entries of the zip file lie on top of each other")
+    } else {
+      zip.entries(s, i + 46 + n + nx + nc, count - 1, shift, limit, free - need, v)
+    }
+  }
+}
+
+// ----- Reading -----
+
+// What an archive is read from.
+type zip.Source : Own { file(h: io.Handle), memory(s: Str) }
+
+proc zip.close_source(x: zip.Source) {
+  match x {
+    file(h) => {
+      let _ = io.close(h);
+    },
+    memory(s) => Str.drop(s),
+  }
+}
+
+// `n` bytes from `at` on, or fewer at the end.
+proc zip.bytes(ref x: zip.Source, at: i64, n: i64) -> io.Text {
+  match x {
+    memory(s) => io.Text.ok(text.slice(s, at, at + n)),
+    file(h) => match fs.seek(h, at) {
+      error(code) => io.Text.error(code),
+      ok(_) => loop (s: Str = "") -> io.Text {
+        let want = n - Str.len(s);
+        if 0 < want {
+          match io.read_text_once(h, s, if want < 1048576 { want } else { 1048576 }) {
+            ok(s, count) => if count == 0 { break(io.Text.ok(s)) } else { continue(s) },
+            error(s, code) => if code == io.interrupted() {
+              continue(s)
+            } else {
+              Str.drop(s);
+              break(io.Text.error(code))
+            },
+          }
+        } else {
+          // A read may bring more than was asked for.
+          break(io.Text.ok(text.truncate(s, n)))
+        }
+      },
+    },
+  }
+}
+
+proc zip.source_size(ref x: zip.Source) -> io.Value {
+  match x {
+    memory(s) => io.Value.ok(Str.len(s)),
+    file(h) => fs.seek_end(h),
+  }
+}
+
+// An open archive: `a.entries` has what is in it. `end`: where the directory begins.
+type zip.Archive : Own { archive(from: zip.Source, entries: vec.Vec(zip.Entry), end: i64) }
+
+type zip.Opened : Own { ok(a: zip.Archive), bad(why: Str), error(code: i64) }
+
+proc zip.close(a: zip.Archive) {
+  let archive(from, entries, _) = a;
+  vec.free_all(entries, zip.free_entry);
+  zip.close_source(from);
+}
+
+proc zip.open_source(x: zip.Source) -> zip.Opened {
+  match zip.source_size(x) {
+    error(code) => {
+      zip.close_source(x);
+      zip.Opened.error(code)
+    },
+    ok(size) => {
+      let from = if size < 65633 { 0 } else { size - 65633 };
+      match zip.bytes(x, from, size - from) {
+        error(code) => {
+          zip.close_source(x);
+          zip.Opened.error(code)
+        },
+        ok(tail) => {
+          let place(at, n, count, shift, why) = zip.place(tail, from);
+          Str.drop(tail);
+          if 0 < Str.len(why) {
+            zip.close_source(x);
+            zip.Opened.bad(why)
+          } else {
+            Str.drop(why);
+            match zip.bytes(x, at, n) {
+              error(code) => {
+                zip.close_source(x);
+                zip.Opened.error(code)
+              },
+              ok(s) => {
+                let entries(v, why) = zip.entries(s, 0, count, shift, at, at, vec.new(zip.Entry));
+                Str.drop(s);
+                if 0 < Str.len(why) {
+                  vec.free_all(v, zip.free_entry);
+                  zip.close_source(x);
+                  zip.Opened.bad(why)
+                } else {
+                  Str.drop(why);
+                  zip.Opened.ok(zip.Archive.archive(x, v, at))
+                }
+              },
+            }
+          }
+        },
+      }
+    },
+  }
+}
+
+// The archive in an open file, which `zip.close` closes.
+proc zip.open(h: io.Handle) -> zip.Opened { zip.open_source(zip.Source.file(h)) }
+
+// The archive in a text.
+proc zip.open_text(s: Str) -> zip.Opened { zip.open_source(zip.Source.memory(s)) }
+
+// The number of the entry with this name. The last one counts, as with other programs.
+fn zip.find_from(ref v: vec.Vec(zip.Entry), ref name: Str, i: i64) -> option.Option(i64)
+  where i <= vec.len(v) decreases i {
+  if 0 < i {
+    if Str.eq(v[i - 1].e.name, name) {
+      option.Option.some(i - 1)
+    } else {
+      zip.find_from(v, name, i - 1)
+    }
+  } else {
+    option.Option.none()
+  }
+}
+
+fn zip.find(ref a: zip.Archive, ref name: Str) -> option.Option(i64) {
+  zip.find_from(a.entries, name, vec.len(a.entries))
+}
+
+// Where the data of an entry begins, or a reason.
+type zip.Data : Own { ok(at: i64), bad(why: Str), error(code: i64) }
+
+proc zip.data_of(ref a: zip.Archive, ref x: zip.Entry) -> zip.Data {
+  let n = Str.len(x.e.name);
+  match zip.bytes(a.from, x.at, 30 + 4 * n) {
+    error(code) => zip.Data.error(code),
+    ok(s) => {
+      let k = zip.number(s, 26, 2);
+      let name = zip.name(s, 30, k, x.flags);
+      let at = x.at + 30 + k + zip.number(s, 28, 2);
+      let same = zip.number(s, 0, 4) == 0x04034b50 && Str.eq(name, x.e.name);
+      Str.drop(name);
+      Str.drop(s);
+      if !same || a.end - at < x.packed {
+        zip.Data.bad("an entry is not what the directory says")
+      } else if i64.and(x.flags, 1) != 0 {
+        zip.Data.bad("it is encrypted")
+      } else if x.method != 0 && x.method != 8 {
+        zip.Data.bad("it is packed with a method that is not known here")
+      } else {
+        zip.Data.ok(at)
+      }
+    },
+  }
+}
+
+// Runs the bytes of entry `i` through `take`, with a state `s` that goes along. More bytes than the directory says never come, and
+// that they were the right ones is known at the end: `bad` then says that they were not.
+proc zip.each(
+  ghost S: Own, ref a: zip.Archive, i: i64, s: S, take: proc(s: S, piece: Str) -> stream.Turn(S)
+) -> stream.Ended(S)
+  where 0 <= i, i < vec.len(a.entries) {
+  match zip.data_of(a, a.entries[i]) {
+    error(code) => stream.Ended.error(s, code),
+    bad(why) => stream.Ended.bad(s, why),
+    ok(at) => {
+      let packed = a.entries[i].packed;
+      let size = a.entries[i].e.size;
+      let sum = a.entries[i].crc;
+      let stored = a.entries[i].method == 0;
+      loop (
+        u: gzip.Stream = gzip.unpacking(gzip.Format.raw), s: S = s, at: i64 = at,
+        left: i64 = packed, crc: i64 = 0, n: i64 = 0, ended: Bool = false
+      ) -> stream.Ended(S) {
+        // Stored bytes go around the stream.
+        let step = if stored {
+          if left == 0 {
+            gzip.free(u);
+            stream.Step.done(gzip.Stream)
+          } else {
+            stream.Step.wants(u)
+          }
+        } else {
+          gzip.next(u)
+        };
+        match step {
+          bad(why) => break(stream.Ended.bad(s, why)),
+          done => if n != size {
+            break(stream.Ended.bad(s, "it has fewer bytes than the directory says"))
+          } else {
+            if crc == sum {
+              break(stream.Ended.ok(s))
+            } else {
+              break(stream.Ended.bad(s, "the checksum is wrong"))
+            }
+          },
+          wants(u) => if ended {
+            gzip.free(u);
+            break(stream.Ended.bad(s, "the data ends too early"))
+          } else if left <= 0 {
+            continue(gzip.end(u), s, at, 0, crc, n, true)
+          } else {
+            match zip.bytes(a.from, at, if left < 131072 { left } else { 131072 }) {
+              error(code) => {
+                gzip.free(u);
+                break(stream.Ended.error(s, code))
+              },
+              ok(more) => {
+                let k = Str.len(more);
+                if k == 0 {
+                  Str.drop(more);
+                  gzip.free(u);
+                  break(stream.Ended.bad(s, "the data ends too early"))
+                } else if stored {
+                  let crc = checksum.crc32_more(crc, more, 0, k);
+                  if size - n < k {
+                    Str.drop(more);
+                    gzip.free(u);
+                    break(stream.Ended.bad(s, "it has more bytes than the directory says"))
+                  } else {
+                    match take(s, more) {
+                      on(s) => continue(u, s, at + k, left - k, crc, n + k, false),
+                      stop(s) => {
+                        gzip.free(u);
+                        break(stream.Ended.stopped(s))
+                      },
+                    }
+                  }
+                } else {
+                  continue(gzip.feed(u, more), s, at + k, left - k, crc, n, false)
+                }
+              },
+            }
+          },
+          some(u, piece) => {
+            let k = Str.len(piece);
+            if size - n < k {
+              Str.drop(piece);
+              gzip.free(u);
+              break(stream.Ended.bad(s, "it has more bytes than the directory says"))
+            } else {
+              let crc = checksum.crc32_more(crc, piece, 0, k);
+              match take(s, piece) {
+                on(s) => continue(u, s, at, left, crc, n + k, ended),
+                stop(s) => {
+                  gzip.free(u);
+                  break(stream.Ended.stopped(s))
+                },
+              }
+            }
+          },
+        }
+      }
+    },
+  }
+}
+
+type zip.Text(most: i64) : Own {
+  ok(s: Str) where fits: Str.len(s) <= most,
+  too_long,
+  bad(why: Str),
+  error(code: i64),
+}
+
+// All bytes of entry `i`, if there are `most` or fewer.
+proc zip.read(ref a: zip.Archive, i: i64, most: i64) -> zip.Text(most)
+  where 0 <= i, i < vec.len(a.entries) {
+  if most < a.entries[i].e.size {
+    zip.Text.too_long()
+  } else {
+    match zip.each(a, i, "", proc(s: Str, piece: Str) => stream.Turn.on(stream.joined(s, piece))) {
+      ok(s) => if Str.len(s) <= most with fits {
+        zip.Text.ok(s)
+      } else {
+        Str.drop(s);
+        zip.Text.too_long()
+      },
+      stopped(s) => {
+        Str.drop(s);
+        zip.Text.too_long()
+      },
+      bad(s, why) => {
+        Str.drop(s);
+        zip.Text.bad(why)
+      },
+      error(s, code) => {
+        Str.drop(s);
+        zip.Text.error(code)
+      },
+    }
+  }
+}
+
+// ----- Writing -----
+
+// An archive in the making. `at`: how many bytes were made before `out`; `central`: its directory so far, with `count` entries.
+type zip.Writer : Own { writer(out: Str, at: i64, central: Str, count: i64) }
+
+fn zip.writer() -> zip.Writer { zip.Writer.writer("", 0, "", 0) }
+
+fn zip.append(out: Str, s: Str) -> Str {
+  let out = text.append_range(out, s, 0, Str.len(s));
+  let _ = Str.drop(s);
+  out
+}
+
+// What an entry says in front of its data and in the directory: from the version that is needed to the length of the extra fields.
+fn zip.push_fields(
+  out: Str, version: i64, flags: i64, method: i64, dos: i64, crc: i64, packed: i64, size: i64,
+  name: i64, extra: i64
+) -> Str {
+  let out = deflate.push_bytes(out, version + 65536 * flags + 0x100000000 * method, 6);
+  let out = deflate.push_bytes(deflate.push_bytes(out, dos, 4), crc, 4);
+  deflate.push_bytes(
+    deflate.push_bytes(out, packed +% 0x100000000 *% i64.and(size, 0xffffffff), 8),
+    name + 65536 * extra, 4
+  )
+}
+
+fn zip.least(n: i64) -> i64 { if n < 0xffffffff { n } else { 0xffffffff } }
+
+// The time as Unix has it, for programs that know this field.
+fn zip.push_time(out: Str, modified: i64) -> Str {
+  if -0x80000000 <= modified && modified < 0x80000000 {
+    deflate.push_bytes(deflate.push_bytes(out, 0x0100055455, 5), modified, 4)
+  } else {
+    out
+  }
+}
+
+fn zip.time_size(modified: i64) -> i64 {
+  if -0x80000000 <= modified && modified < 0x80000000 { 9 } else { 0 }
+}
+
+// The entry in the directory. `mode` has what kind of file it is, too.
+fn zip.push_central(
+  out: Str, ref name: Str, method: i64, flags: i64, crc: i64, packed: i64, size: i64, at: i64,
+  mode: i64, modified: i64
+) -> Str {
+  let large = 0xffffffff <= packed || 0xffffffff <= size || 0xffffffff <= at;
+  let extra = zip.push_time("", modified);
+  let extra = if large {
+    let n = (if 0xffffffff <= size { 8 } else { 0 }) + (if 0xffffffff <= packed { 8 } else { 0 })
+      + (if 0xffffffff <= at { 8 } else { 0 });
+    let x = deflate.push_bytes(extra, 1 + 65536 * n, 4);
+    let x = if 0xffffffff <= size { deflate.push_bytes(x, size, 8) } else { x };
+    let x = if 0xffffffff <= packed { deflate.push_bytes(x, packed, 8) } else { x };
+    if 0xffffffff <= at { deflate.push_bytes(x, at, 8) } else { x }
+  } else {
+    extra
+  };
+  let version = if large { 45 } else { 20 };
+  // 3: made under Unix.
+  let out = deflate.push_bytes(out, 0x02014b50 + 0x100000000 * (version + 768), 6);
+  let out = zip.push_fields(
+    out, version, flags, method, zip.dos(modified), crc, zip.least(packed), zip.least(size),
+    Str.len(name), Str.len(extra)
+  );
+  let directory = i64.shr_u(mode, 12) == 4;
+  let out = deflate.push_bytes(
+    deflate.push_bytes(out, 0, 6), 65536 * mode + (if directory { 16 } else { 0 }), 4
+  );
+  let out = deflate.push_bytes(out, zip.least(at), 4);
+  zip.append(text.append_range(out, name, 0, Str.len(name)), extra)
+}
+
+// Whether the letters of the name are to be marked as UTF-8.
+fn zip.flags(ref name: Str) -> i64 { if text.utf8_end(name) == Str.len(name) { 2048 } else { 0 } }
+
+// An entry whose data `s` is at hand; it is stored if packing does not make it smaller.
+fn zip.put(
+  w: zip.Writer, ref name: Str, ref s: Str, level: gzip.Level, mode: i64, modified: i64
+) -> zip.Writer {
+  let writer(out, at, central, count) = w;
+  let here = at + Str.len(out);
+  let size = Str.len(s);
+  let crc = checksum.crc32(s);
+  let data = if size < 8 { "" } else { gzip.deflate(s, level) };
+  let n = Str.len(data);
+  let smaller = 0 < n && n < size;
+  let method = if smaller { 8 } else { 0 };
+  let packed = if smaller { n } else { size };
+  let flags = zip.flags(name);
+  let large = 0xffffffff <= size;
+  let extra = zip.push_time("", modified);
+  let extra = if large {
+    deflate.push_bytes(
+      deflate.push_bytes(deflate.push_bytes(extra, 0x100001, 4), size, 8), packed, 8
+    )
+  } else {
+    extra
+  };
+  let out = zip.push_fields(
+    deflate.push_bytes(out, 0x04034b50, 4), if large { 45 } else { 20 }, flags, method,
+    zip.dos(modified), crc, if large { 0xffffffff } else { packed }, zip.least(size), Str.len(name),
+    Str.len(extra)
+  );
+  let out = zip.append(text.append_range(out, name, 0, Str.len(name)), extra);
+  let out = if smaller {
+    zip.append(out, data)
+  } else {
+    let _ = Str.drop(data);
+    text.append_range(out, s, 0, size)
+  };
+  let central = zip.push_central(
+    central, name, method, flags, crc, packed, size, here, mode, modified
+  );
+  zip.Writer.writer(out, at, central, count + 1)
+}
+
+// A file with the text `s`. `mode`: its permissions, such as 420 (644 to the base 8); `modified`: seconds since 1970. A zip file has no room for
+// names of more than 65535 bytes.
+fn zip.add(
+  w: zip.Writer, ref name: archive.Name, ref s: Str, level: gzip.Level, mode: i64, modified: i64
+) -> zip.Writer
+  where Str.len(name.s) <= 65535 {
+  zip.put(w, name.s, s, level, 0x8000 + i64.and(mode, 4095), modified)
+}
+
+// A directory. Its name gets a `/`.
+fn zip.directory(w: zip.Writer, ref name: archive.Name, mode: i64, modified: i64) -> zip.Writer
+  where Str.len(name.s) <= 65534 {
+  let s = Str.push(Str.clone(name.s), '/');
+  let w = zip.put(w, s, "", gzip.Level.fast, 0x4000 + i64.and(mode, 4095), modified);
+  let _ = Str.drop(s);
+  w
+}
+
+// A symbolic link to `target`.
+fn zip.link(w: zip.Writer, ref name: archive.Name, ref target: Str, modified: i64) -> zip.Writer
+  where Str.len(name.s) <= 65535 {
+  zip.put(w, name.s, target, gzip.Level.fast, 0xa1ff, modified)
+}
+
+// A file in the making: `zip.end_file` gives the writer back. Its length stands behind it.
+type zip.File : Own {
+  file(
+    w: zip.Writer, name: Str, u: gzip.Stream, here: i64, crc: i64, size: i64, mode: i64,
+    modified: i64
+  ),
+}
+
+// Begins a file whose data comes in pieces.
+fn zip.begin_file(
+  w: zip.Writer, ref name: archive.Name, level: gzip.Level, mode: i64, modified: i64
+) -> zip.File
+  where Str.len(name.s) <= 65535 {
+  let writer(out, at, central, count) = w;
+  let here = at + Str.len(out);
+  let name = Str.clone(name.s);
+  let extra = deflate.push_bytes(
+    deflate.push_bytes(deflate.push_bytes("", 0x100001, 4), 0, 8), 0, 8
+  );
+  let extra = zip.push_time(extra, modified);
+  let out = zip.push_fields(
+    deflate.push_bytes(out, 0x04034b50, 4), 45, zip.flags(name) + 8, 8, zip.dos(modified), 0,
+    0xffffffff, 0xffffffff, Str.len(name), Str.len(extra)
+  );
+  let out = zip.append(text.append_range(out, name, 0, Str.len(name)), extra);
+  zip.File.file(
+    zip.Writer.writer(out, at, central, count), name, gzip.packing(gzip.Format.raw, level), here, 0,
+    0, 0x8000 + i64.and(mode, 4095), modified
+  )
+}
+
+type zip.Moved : Own { moved(u: option.Owned(gzip.Stream), w: zip.Writer) }
+
+// Moves what the stream has to give into the archive. A piece has one byte at least and comes from what was fed, so `turns` does not run
+// out before the stream wants more or is done.
+fn zip.moved(u: gzip.Stream, w: zip.Writer, turns: i64) -> zip.Moved decreases turns {
+  match gzip.next(u) {
+    some(u, piece) => {
+      let writer(out, at, central, count) = w;
+      let w = zip.Writer.writer(stream.joined(out, piece), at, central, count);
+      if 0 < turns { zip.moved(u, w, turns - 1) } else { zip.Moved.moved(option.Owned.some(u), w) }
+    },
+    wants(u) => zip.Moved.moved(option.Owned.some(u), w),
+    done => zip.Moved.moved(option.Owned.none(gzip.Stream), w),
+    bad(why) => {
+      let _ = Str.drop(why);
+      zip.Moved.moved(option.Owned.none(gzip.Stream), w)
+    },
+  }
+}
+
+fn zip.data(f: zip.File, s: Str) -> zip.File {
+  let file(w, name, u, here, crc, size, mode, modified) = f;
+  let n = Str.len(s);
+  let crc = checksum.crc32_more(crc, s, 0, n);
+  let moved(u, w) = zip.moved(gzip.feed(u, s), w, 0x4000000000000000);
+  let u = match u {
+    some(u) => u,
+    none => gzip.packing(gzip.Format.raw, gzip.Level.fast),
+  };
+  zip.File.file(w, name, u, here, crc, size + n, mode, modified)
+}
+
+fn zip.end_file(f: zip.File) -> zip.Writer {
+  let file(w, name, u, here, crc, size, mode, modified) = f;
+  let moved(u, w) = zip.moved(gzip.end(u), w, 0x4000000000000000);
+  let _ = option.free(u, gzip.free);
+  let writer(out, at, central, count) = w;
+  let packed = at + Str.len(out) - here - 30 - Str.len(name) - 20 - zip.time_size(modified);
+  let out = deflate.push_bytes(deflate.push_bytes(out, 0x08074b50, 4), crc, 4);
+  let out = deflate.push_bytes(deflate.push_bytes(out, packed, 8), size, 8);
+  let central = zip.push_central(
+    central, name, 8, zip.flags(name) + 8, crc, packed, size, here, mode, modified
+  );
+  let _ = Str.drop(name);
+  zip.Writer.writer(out, at, central, count + 1)
+}
+
+type zip.Taken : Own { taken(w: zip.Writer, piece: Str) }
+
+// What was made so far, to be written away.
+fn zip.take(w: zip.Writer) -> zip.Taken {
+  let writer(out, at, central, count) = w;
+  let n = Str.len(out);
+  zip.Taken.taken(zip.Writer.writer("", at + n, central, count), out)
+}
+
+type zip.FileTaken : Own { taken(f: zip.File, piece: Str) }
+
+// The same while a file is in the making.
+fn zip.take_file(f: zip.File) -> zip.FileTaken {
+  let file(w, name, u, here, crc, size, mode, modified) = f;
+  let taken(w, piece) = zip.take(w);
+  zip.FileTaken.taken(zip.File.file(w, name, u, here, crc, size, mode, modified), piece)
+}
+
+// The directory, which ends the archive: the last bytes.
+fn zip.finish(w: zip.Writer) -> Str {
+  let writer(out, at, central, count) = w;
+  let here = at + Str.len(out);
+  let size = Str.len(central);
+  let out = zip.append(out, central);
+  let large = 65535 <= count || 0xffffffff <= here || 0xffffffff <= size;
+  let out = if large {
+    let out = deflate.push_bytes(deflate.push_bytes(out, 0x06064b50, 4), 44, 8);
+    let out = deflate.push_bytes(deflate.push_bytes(out, 0x2d032d, 4), 0, 8);
+    let out = deflate.push_bytes(deflate.push_bytes(out, count, 8), count, 8);
+    let out = deflate.push_bytes(deflate.push_bytes(out, size, 8), here, 8);
+    let out = deflate.push_bytes(deflate.push_bytes(out, 0x07064b50, 4), 0, 4);
+    deflate.push_bytes(deflate.push_bytes(out, here + size, 8), 1, 4)
+  } else {
+    out
+  };
+  let n = if count < 65535 { count } else { 65535 };
+  let out = deflate.push_bytes(deflate.push_bytes(out, 0x06054b50, 8), n + 65536 * n, 4);
+  deflate.push_bytes(deflate.push_bytes(out, zip.least(size), 4), zip.least(here), 6)
+}

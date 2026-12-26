@@ -258,7 +258,8 @@ proc main() {
 | `ghost` | only for the compiler; not in the finished program |
 | invariant | a fact that is true in each round of a loop |
 | lemma | a function whose result is a fact, such as `largest_is` |
-| law, axiom | a fact that the library states without a proof, such as that no length is below zero |
+| law | a fact about a function of the library, such as that no length is below zero |
+| axiom | a fact that is stated without a proof, such as what a read after a write gives |
 | linear | with one owner, who has to use it up ([Who frees the memory](TOUR.md#4-who-frees-the-memory)) |
 | consumed | used up: given away or freed |
 
