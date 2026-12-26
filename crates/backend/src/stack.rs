@@ -120,7 +120,7 @@ impl Frames {
     }
 
     /// For a test of one function that calls no other.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn of_one() -> Frames {
         Frames { made: vec![None; 2], kernels: 0, first_stub: 2, unknown: Vec::new() }
     }
