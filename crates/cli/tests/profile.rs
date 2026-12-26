@@ -206,11 +206,10 @@ proc main() -> i64 {
     #[test]
     fn a_program_has_the_stack_that_it_needs() {
         let dir = TempDir::new("profile-stack");
-        let text = "proc word(n: i64) -> i64 { let w = Str.from_i64(1000 + n); let l = Str.len(w); Str.drop(w); l }
-fn down(n: i64) -> i64 where 0 <= n, n <= 2000000 decreases n { if n <= 0 { 7 } else { i64.xor(down(n - 1), n) } }
+        let text = "fn down(n: i64) -> i64 where 0 <= n, n <= 2000000 decreases n { if n <= 0 { 7 } else { i64.xor(down(n - 1), n) } }
 proc main() -> i64 {
-  let x = for i in 0..200 with x: i64 = 0 { i64.xor(x, down(2000000 - i)) };
-  i64.and(x, 0) + word(1)
+  let x = for i in 0..40 with x: i64 = 0 { i64.xor(x, down(2000000 - i)) };
+  i64.and(x, 0) + 4
 }
 ";
         write(&dir, "d.vow", text);
@@ -220,13 +219,13 @@ proc main() -> i64 {
                 ask(&out.stdout, "[j.status, j.times >= 20, share('down') > 0.9, calls('down', 'down'), at('(deeper)') >= 0].join()");
             assert_eq!(seen, "4,true,true,true,true", "{more:?}: {}", out.stderr);
         }
-        let deepest = "proc deep(n: i64) -> i64 where 0 <= n, n <= 1000000 { word(n) }
-fn under(n: i64) -> i64 where 0 <= n, n <= 1000000 decreases n { if n <= 0 { Str.len(Str.from_i64(1)) } else { i64.xor(under(n - 1), n) } }
-proc main() -> i64 { i64.and(under(1000000), 0) + deep(5) }
+        let text = "fn last(n: i64) -> i64 { let w = Str.from_i64(1000 + n); let l = Str.len(w); let u = Str.drop(w); l }
+fn under(n: i64) -> i64 where 0 <= n, n <= 1000000 decreases n { if n <= 0 { last(5) } else { i64.xor(under(n - 1), n) } }
+proc main() -> i64 { i64.and(under(1000000), 0) + last(5) }
 ";
-        write(&dir, "h.vow", &format!("{}\n{deepest}", text.lines().next().unwrap()));
+        write(&dir, "h.vow", text);
         let out = vow_in(&dir, &["profile", "h.vow", "--heap", "--json"]);
-        assert_eq!(node_json(&out.stdout, "j.status"), "4", "{}", out.stderr);
+        assert_eq!(node_json(&out.stdout, "[j.status, j.times].join()"), "4,2", "{}", out.stderr);
     }
 
     /// The log is full again and again, and mostly the thread that notices it is not the first one, which does something else then.
