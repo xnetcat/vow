@@ -115,6 +115,63 @@ fn sqlite.term_column(ref e: sqlite.Expr, ref columns: vec.Vec(sqlite.Info)) -> 
   }
 }
 
+// Whether a function always says the same about the same arguments. Those about the time are asked about it when they are called.
+fn sqlite.is_lasting(f: sqlite.F) -> Bool {
+  match f {
+    random => false,
+    randomblob => false,
+    changes => false,
+    total_changes => false,
+    last_insert_rowid => false,
+    sqlite_version => false,
+    current_time => false,
+    current_date => false,
+    current_timestamp => false,
+    _ => true,
+  }
+}
+
+rec {
+  proc sqlite.lasts(ref c: sqlite.Code) -> Bool {
+    match c {
+      un(op, a) => sqlite.lasts(a),
+      math(op, a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
+      concat(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
+      test(op, by, a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
+      both(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
+      either(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
+      once(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
+      before(op, by, a, b, rest) => if sqlite.lasts(a) && sqlite.lasts(b) {
+        sqlite.lasts(rest)
+      } else {
+        false
+      },
+      fit(a, to) => sqlite.lasts(a),
+      cast(a, to) => sqlite.lasts(a),
+      collate(a, by) => sqlite.lasts(a),
+      list(a, items, by) => if sqlite.lasts(a) { sqlite.last_all(items) } else { false },
+      case(whens, other) => if sqlite.last_all(whens) { sqlite.last_all(other) } else { false },
+      call(f, args) => if sqlite.is_lasting(f) { sqlite.last_all(args) } else { false },
+      param(i) => false,
+      _ => true,
+    }
+  }
+
+  proc sqlite.last_all(ref v: vec.Vec(sqlite.Code)) -> Bool {
+    loop (i: i64 = 0) -> Bool where 0 <= i {
+      if i < vec.len(v) {
+        if sqlite.lasts(v[i]) { continue(i + 1) } else { break(false) }
+      } else {
+        break(true)
+      }
+    }
+  }
+}
+
+fn sqlite.not_lasting() -> Str {
+  "an index cannot have a function in it that says something else each time"
+}
+
 type sqlite.IndexTerms : Own {
   terms(codes: vec.Vec(sqlite.Code), orders: vec.Vec(sqlite.Order), why: Str),
 }
@@ -141,6 +198,11 @@ proc sqlite.index_terms(
         b
       } else {
         sqlite.refuse(b, sql.Kind.wrong, "an index cannot have a query in it")
+      };
+      let b = if sqlite.last_all(codes) {
+        b
+      } else {
+        sqlite.refuse(b, sql.Kind.wrong, sqlite.not_lasting())
       };
       let why = Str.clone(b.why);
       sqlite.free_binder(b);
@@ -444,6 +506,11 @@ proc sqlite.read_index(ref s: sqlite.Schema, ref words: Str) -> sqlite.IndexRead
         let compiled(conds, why2) = sqlite.compiled(
           s, s.rels[k].name, s.rels[k].columns, s.rels[k].alias, where_
         );
+        let why2 = if sqlite.last_all(conds) {
+          why2
+        } else {
+          sqlite.pick_why(why2, sqlite.not_lasting())
+        };
         // One code for each condition that `and` joins, as those of queries.
         let none = vec.new(sqlite.Plan);
         let conds = sqlite.whole_conds(conds, none);
@@ -842,8 +909,10 @@ proc sqlite.column_renamed(
       };
       let base = if named { depth } else { base };
       let behind = behind || index && depth == 0 && sqlite.is_token(s, before, "where");
+      // A name before a bracket is that of a function, and one behind `as` the type of a `cast`.
       let inside = (0 < depth || behind) && !named && !sqlite.is_token(s, before, "constraint")
-        && !sqlite.is_token(s, before, "collate");
+        && !sqlite.is_token(s, before, "collate") && !sqlite.is_token(s, before, "as")
+        && !sqlite.is_token(s, sqlite.token_of(v, i + 1), "(");
       let wanted = inside && (if of == 0 { own } else { of == 1 });
       if wanted && sqlite.is_name_here(s, v[i], old) {
         let q = sql.quoted(new);

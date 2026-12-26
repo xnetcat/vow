@@ -367,10 +367,12 @@ proc disk.close(d: disk.Disk, file: i64) -> disk.Disk {
 // At most `n` bytes from `at` on: fewer only at the end of the file.
 proc disk.read_real(ref h: io.Handle, at: i64, n: i64) -> io.Text {
   fs.seek(h, at)?;
-  loop (s: Str = text.with_capacity(n)) -> io.Text {
-    let left = n - Str.len(s);
-    if 0 < left && left <= 1073741824 {
-      match io.read_text_once(h, s, left) {
+  // One read takes no more than this. The end of the file is where a read finds nothing, and nowhere else.
+  let most = 1073741824;
+  loop (s: Str = text.with_capacity(std.min(n, most))) -> io.Text {
+    let room = std.min(n - Str.len(s), most);
+    if 0 < room {
+      match io.read_text_once(h, s, room) {
         ok(s, count) => if count == 0 { break(io.Text.ok(s)) } else { continue(s) },
         error(s, code) => if code == io.interrupted() {
           continue(s)
@@ -542,15 +544,15 @@ fn disk.last_part(ref path: Str, i: i64) -> i64 where i <= Str.len(path) decreas
   if 0 < i { if path[i - 1] == '/' { i } else { disk.last_part(path, i - 1) } } else { 0 }
 }
 
-// Waits until the files that were made or removed are so for good.
+// Waits until the files that were made or removed are so for good. For that the directory is opened: one that may be written and
+// not read is an error. A file system that has no such operation says so, and that counts as done: nobody can do more there.
 proc disk.sync_names(ref d: disk.Disk) -> io.Done {
   match d.place {
     system => {
       let at = disk.last_part(d.base, Str.len(d.base));
       let dir = if 0 < at { text.slice(d.base, 0, at) } else { "." };
       let r = match fs.open(dir) {
-        // A directory that may be written and not read.
-        error(code) => if code == io.denied() { io.Done.ok } else { io.Done.error(code) },
+        error(code) => io.Done.error(code),
         ok(h) => {
           let r = fs.sync(h);
           io.close(h);

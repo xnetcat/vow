@@ -469,7 +469,11 @@ type sqlite.Result : Own { result(rows: sqlite.Held, changed: i64, last: i64) }
 
 // The number of a row that a value says, or an error.
 proc sqlite.wanted_row(ref w: sqlite.Work, ref v: sql.Value) -> i64 {
-  match sqlite.row_equal(v) {
+  // A text that is a whole number is one here.
+  let x = sqlite.apply(sql.Value.clone(v), sqlite.Affinity.integer);
+  let r = sqlite.row_equal(x);
+  sql.Value.free(x);
+  match r {
     at(n) => n,
     none => {
       sqlite.set_fault(w.db, sql.Kind.mismatch, "the number of a row is a whole number");
@@ -539,7 +543,7 @@ proc sqlite.give_back(
 ) -> sqlite.Done {
   if 0 < vec.len(back) && k in 0..vec.len(s.rels) {
     let cells = sqlite.read_row(w.db, s.rels[k], row);
-    let f = sqlite.row_frame(cells, vec.new());
+    let f = sqlite.row_frame(cells, vec.new(), false);
     let v = sqlite.eval_all(w, plans, f, back);
     sqlite.free_frame(f);
     sqlite.add_back(done, v)
@@ -604,7 +608,7 @@ proc sqlite.insert_row(
           done
         } else {
           let old = sqlite.read_row(w.db, s.rels[k], other);
-          let f = sqlite.row_frame(sqlite.clone_values(old), cells);
+          let f = sqlite.row_frame(sqlite.clone_values(old), cells, false);
           let wanted = sqlite.holds(w, plans, f, ups[u].where_);
           let v = if wanted { sqlite.eval_all(w, plans, f, ups[u].codes) } else { vec.new() };
           sqlite.free_frame(f);

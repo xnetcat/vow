@@ -42,6 +42,8 @@ type sqlite.Expr : Own {
   lit(v: sql.Value),
   param(i: i64),
   name(table: Str, column: Str),
+  // `true` or `false` without quotes, unless a column is called so.
+  word(yes: Bool),
   un(op: sqlite.Unary, a: sqlite.Expr),
   bin(op: sqlite.Op, a: sqlite.Expr, b: sqlite.Expr),
   between(a: sqlite.Expr, lo: sqlite.Expr, hi: sqlite.Expr),
@@ -970,6 +972,22 @@ proc sqlite.alias(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
   }
 }
 
+// A name, perhaps with `main.` before it.
+proc sqlite.table_name(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
+  let named(p, a) = sqlite.name(s, p);
+  if sqlite.at(s, p, ".") {
+    let p = if text.same_ignoring_case(a, "main") {
+      p
+    } else {
+      sqlite.complain(p, "there is one database, `main`")
+    };
+    Str.drop(a);
+    sqlite.name(s, sqlite.skip(p, 1))
+  } else {
+    sqlite.Named.named(p, a)
+  }
+}
+
 rec {
   // An expression whose operators are at least as strong as `level`.
   proc sqlite.expr(ref s: Str, p: sqlite.Parser, level: i64, depth: i64) -> sqlite.Got {
@@ -1156,9 +1174,9 @@ rec {
     } else if sqlite.at(s, p, "null") {
       sqlite.Got.got(sqlite.skip(p, 1), sqlite.null())
     } else if sqlite.at(s, p, "true") && !sqlite.sees(s, p, 1, ".") {
-      sqlite.Got.got(sqlite.skip(p, 1), sqlite.Expr.lit(sql.Value.int(1)))
+      sqlite.Got.got(sqlite.skip(p, 1), sqlite.Expr.word(true))
     } else if sqlite.at(s, p, "false") && !sqlite.sees(s, p, 1, ".") {
-      sqlite.Got.got(sqlite.skip(p, 1), sqlite.Expr.lit(sql.Value.int(0)))
+      sqlite.Got.got(sqlite.skip(p, 1), sqlite.Expr.word(false))
     } else if sqlite.at(s, p, "case") {
       sqlite.case(s, sqlite.skip(p, 1), depth + 1)
     } else if sqlite.at(s, p, "cast") && sqlite.sees(s, p, 1, "(") {
@@ -1529,13 +1547,9 @@ rec {
         sqlite.Sources.sources(p, sqlite.joined_sources(v, inner))
       }
     } else {
-      let named(p, name) = sqlite.name(s, p);
-      let named(p, name) = if sqlite.at(s, p, ".") {
-        Str.drop(name);
-        sqlite.name(s, sqlite.skip(p, 1))
-      } else {
-        sqlite.Named.named(p, name)
-      };
+      // `main.t` is the table, whatever `with` calls so.
+      let far = sqlite.sees(s, p, 1, ".");
+      let named(p, name) = sqlite.table_name(s, p);
       let p = if sqlite.at(s, p, "(") {
         sqlite.complain(p, "functions that give tables are not supported")
       } else {
@@ -1551,7 +1565,7 @@ rec {
       } else {
         p
       };
-      let n = sqlite.with_named(p.withs, name, vec.len(p.withs));
+      let n = if far { -1 } else { sqlite.with_named(p.withs, name, vec.len(p.withs)) };
       sqlite.Sources.sources(
         p,
         vec.push(
@@ -1831,22 +1845,6 @@ proc sqlite.table_body(ref s: Str, p: sqlite.Parser) -> sqlite.Tabled {
 // ----- Statements -----
 
 type sqlite.Parsed : Own { parsed(p: sqlite.Parser, x: sqlite.Statement) }
-
-// A name, perhaps with `main.` before it.
-proc sqlite.table_name(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
-  let named(p, a) = sqlite.name(s, p);
-  if sqlite.at(s, p, ".") {
-    let p = if text.same_ignoring_case(a, "main") {
-      p
-    } else {
-      sqlite.complain(p, "there is one database, `main`")
-    };
-    Str.drop(a);
-    sqlite.name(s, sqlite.skip(p, 1))
-  } else {
-    sqlite.Named.named(p, a)
-  }
-}
 
 type sqlite.Sets : Own { sets(p: sqlite.Parser, v: vec.Vec(sqlite.Set)) }
 

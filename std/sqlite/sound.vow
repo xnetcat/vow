@@ -98,6 +98,14 @@ proc sqlite.audit_tree(
               a
             };
             let a = sqlite.audit_chain(db, a, c, usable);
+            let a = if sqlite.is_well_so_far(a) && (sqlite.is_leaf(kind) || !table) {
+              let s = sqlite.payload(db, page, usable, c);
+              let good = sqlite.is_record(s);
+              Str.drop(s);
+              if good { a } else { sqlite.note(a, $"cell {i} of page {n} is no record") }
+            } else {
+              a
+            };
             // In a table the leaves have the rows, in an index every page has entries.
             let a = if sqlite.is_leaf(kind) || !table { a with { rows = a.rows + 1 } } else { a };
             let a = if table && sqlite.is_leaf(kind) {

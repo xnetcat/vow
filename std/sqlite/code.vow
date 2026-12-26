@@ -31,6 +31,13 @@ type sqlite.Code : Own {
   collate(a: sqlite.Code, by: sqlite.Collation),
   query(plan: i64, affinity: sqlite.Affinity),
   exists(plan: i64),
+  // `a` once, and then `c`, whose tests ask about `held`: `between` and `case a when ..`.
+  once(a: sqlite.Code, c: sqlite.Code),
+  held,
+  // `(a, ..) < (b, ..)`: `rest` counts when `a` and `b` are equal.
+  before(
+    op: sqlite.Op, by: sqlite.Collation, a: sqlite.Code, b: sqlite.Code, rest: sqlite.Code
+  ),
 } derive (free, clone, eq)
 
 fn sqlite.is_plain(ref c: sqlite.Code, slot: i64, k: i64) -> Bool {
@@ -69,24 +76,67 @@ fn sqlite.better(a: sqlite.Wish, b: sqlite.Wish) -> sqlite.Wish {
   if a.level < b.level { b } else { a }
 }
 
-fn sqlite.wish(ref c: sqlite.Code) -> sqlite.Wish {
-  match c {
-    field(slot, k, affinity, collation) => sqlite.Wish.wish(1, collation),
-    outer(k, affinity, collation) => sqlite.Wish.wish(1, collation),
-    bare(k, affinity, collation) => sqlite.Wish.wish(1, collation),
-    collate(a, by) => sqlite.Wish.wish(2, by),
-    cast(a, to) => sqlite.wish(a),
-    fit(a, to) => sqlite.wish(a),
-    un(op, a) => if op == sqlite.Unary.plus {
-      sqlite.wish(a)
+// What `collate` says inside of an expression counts for all of it, what a column says only for the column.
+fn sqlite.only_said(w: sqlite.Wish) -> sqlite.Wish {
+  if w.level == 2 { w } else { sqlite.Wish.wish(0, sqlite.Collation.binary) }
+}
+
+fn sqlite.of_two(a: sqlite.Wish, b: sqlite.Wish) -> sqlite.Wish {
+  sqlite.only_said(sqlite.better(a, b))
+}
+
+rec {
+  proc sqlite.wish(ref c: sqlite.Code) -> sqlite.Wish {
+    match c {
+      field(slot, k, affinity, collation) => sqlite.Wish.wish(if k < 0 { 0 } else { 1 }, collation),
+      outer(k, affinity, collation) => sqlite.Wish.wish(1, collation),
+      bare(k, affinity, collation) => sqlite.Wish.wish(1, collation),
+      collate(a, by) => sqlite.Wish.wish(2, by),
+      cast(a, to) => sqlite.wish(a),
+      fit(a, to) => sqlite.wish(a),
+      un(op, a) => {
+        let w = sqlite.wish(a);
+        if op == sqlite.Unary.plus { w } else { sqlite.only_said(w) }
+      },
+      math(op, a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      concat(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      test(op, by, a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      both(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      either(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      once(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      before(op, by, a, b, rest) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
+      list(a, items, by) => sqlite.wish_in(sqlite.wish(a), items),
+      within(a, plan, to, by) => sqlite.only_said(sqlite.wish(a)),
+      case(whens, other) => {
+        let w = sqlite.wish_in(sqlite.Wish.wish(0, sqlite.Collation.binary), whens);
+        sqlite.wish_in(w, other)
+      },
+      call(f, args) => sqlite.wish_in(sqlite.Wish.wish(0, sqlite.Collation.binary), args),
+      _ => sqlite.Wish.wish(0, sqlite.Collation.binary),
+    }
+  }
+
+  // What `w` or one of `v` says for all of them.
+  proc sqlite.wish_in(w: sqlite.Wish, ref v: vec.Vec(sqlite.Code)) -> sqlite.Wish {
+    loop (i: i64 = 0, w: sqlite.Wish = sqlite.only_said(w)) -> sqlite.Wish where 0 <= i {
+      if i < vec.len(v) {
+        continue(i + 1, sqlite.of_two(w, sqlite.wish(v[i])))
+      } else {
+        break(w)
+      }
+    }
+  }
+}
+
+// How a function of several values compares them: as the first of them wishes that says something.
+proc sqlite.wish_of(ref v: vec.Vec(sqlite.Code)) -> sqlite.Collation {
+  loop (i: i64 = 0) -> sqlite.Collation where 0 <= i {
+    if i < vec.len(v) {
+      let w = sqlite.wish(v[i]);
+      if w.level == 0 { continue(i + 1) } else { break(w.by) }
     } else {
-      sqlite.Wish.wish(0, sqlite.Collation.binary)
-    },
-    concat(a, b) => {
-      let x = sqlite.better(sqlite.wish(a), sqlite.wish(b));
-      if x.level == 2 { x } else { sqlite.Wish.wish(0, sqlite.Collation.binary) }
-    },
-    _ => sqlite.Wish.wish(0, sqlite.Collation.binary),
+      break(sqlite.Collation.binary)
+    }
   }
 }
 
@@ -271,6 +321,11 @@ rec {
       collate(a, by) => sqlite.mask(plans, a),
       query(plan, affinity) => sqlite.mask_plan(plans, plan),
       exists(plan) => sqlite.mask_plan(plans, plan),
+      once(a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
+      held => 0,
+      before(op, by, a, b, rest) => i64.or(
+        sqlite.mask(plans, a), i64.or(sqlite.mask(plans, b), sqlite.mask(plans, rest))
+      ),
     }
   }
 
@@ -322,12 +377,62 @@ rec {
       call(f, args) => sqlite.Code.call(f, sqlite.moved_all(args, to)),
       cast(a, by) => sqlite.Code.cast(sqlite.moved(a, to), by),
       collate(a, by) => sqlite.Code.collate(sqlite.moved(a, to), by),
+      once(a, b) => sqlite.Code.once(sqlite.moved(a, to), sqlite.moved(b, to)),
+      before(op, by, a, b, rest) => sqlite.Code.before(
+        op, by, sqlite.moved(a, to), sqlite.moved(b, to), sqlite.moved(rest, to)
+      ),
       other => other,
     }
   }
 
   proc sqlite.moved_all(v: vec.Vec(sqlite.Code), to: i64) -> vec.Vec(sqlite.Code) {
     sqlite.map_codes(v, proc(c) => sqlite.moved(c, to))
+  }
+}
+
+// Whether an expression is the same each time it is asked about the same rows. `simple`: and no work.
+proc sqlite.is_steady(ref c: sqlite.Code, simple: Bool) -> Bool {
+  match c {
+    lit(v) => true,
+    param(i) => true,
+    field(slot, k, affinity, collation) => true,
+    outer(k, affinity, collation) => true,
+    agg(k) => true,
+    bare(k, affinity, collation) => true,
+    collate(a, by) => sqlite.is_steady(a, simple),
+    un(op, a) => !simple && sqlite.is_steady(a, simple),
+    cast(a, to) => !simple && sqlite.is_steady(a, simple),
+    math(op, a, b) => !simple && sqlite.is_steady(a, simple) && sqlite.is_steady(b, simple),
+    concat(a, b) => !simple && sqlite.is_steady(a, simple) && sqlite.is_steady(b, simple),
+    call(f, args) => !simple && f != sqlite.F.random && f != sqlite.F.randomblob
+      && loop (i: i64 = 0) -> Bool where 0 <= i {
+        if i < vec.len(args) {
+          if sqlite.is_steady(args[i], simple) { continue(i + 1) } else { break(false) }
+        } else {
+          break(true)
+        }
+      },
+    _ => false,
+  }
+}
+
+// `c`, a test about `a`, about what is held instead of `a`.
+proc sqlite.about_held(c: sqlite.Code) -> sqlite.Code {
+  match c {
+    test(op, by, a, b) => {
+      let a = match a {
+        fit(a, to) => {
+          sqlite.Code.free(a);
+          sqlite.Code.fit(sqlite.Code.held, to)
+        },
+        other => {
+          sqlite.Code.free(other);
+          sqlite.Code.held
+        },
+      };
+      sqlite.Code.test(op, by, a, b)
+    },
+    other => other,
   }
 }
 

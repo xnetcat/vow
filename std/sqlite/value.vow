@@ -1542,6 +1542,61 @@ fn sqlite.is_empty_arg(ref args: vec.Vec(sql.Value), i: i64) -> Bool {
   r
 }
 
+// Whether a function about the time has the present one as its argument.
+fn sqlite.is_now(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> Bool {
+  let i = match f {
+    current_time => 0,
+    current_date => 0,
+    current_timestamp => 0,
+    date => 0,
+    time => 0,
+    datetime => 0,
+    julianday => 0,
+    unixepoch => 0,
+    strftime => 1,
+    _ => -1,
+  };
+  if i in 0..vec.len(args) {
+    match args[i] {
+      text(s) => text.same_ignoring_case(s, "now"),
+      _ => false,
+    }
+  } else {
+    0 <= i
+  }
+}
+
+fn sqlite.is_least(ref args: vec.Vec(sql.Value)) -> Bool {
+  if 0 < vec.len(args) {
+    match args[0] {
+      int(n) => n == -9223372036854775808,
+      _ => false,
+    }
+  } else {
+    false
+  }
+}
+
+// Functions of numbers. A text that is a number counts as one; for anything else they are null.
+fn sqlite.is_of_numbers(f: sqlite.F) -> Bool {
+  match f {
+    ceil => true,
+    ceiling => true,
+    floor => true,
+    trunc => true,
+    sqrt => true,
+    exp => true,
+    ln => true,
+    log => true,
+    log10 => true,
+    log2 => true,
+    pow => true,
+    power => true,
+    mod => true,
+    _ => false,
+  }
+}
+
 // The functions of one or more texts and numbers that are null when their first argument is.
 proc sqlite.call_plain(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
   match f {
@@ -1714,6 +1769,19 @@ proc sqlite.call_plain(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
   }
 }
 
+proc sqlite.call_numbers(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
+  let v = vec.clone_with(
+    args, proc(ref x) => match x {
+      blob(s) => sql.Value.null,
+      _ => sqlite.apply(sql.Value.clone(x), sqlite.Affinity.numeric),
+    },
+  );
+  let good = vec.fold(v, true, fn(b, ref x) => b && (sqlite.is_int(x) || sqlite.is_real(x)));
+  let r = if good { sqlite.call_plain(f, v) } else { sql.Value.null };
+  vec.free_all(v, sql.Value.free);
+  r
+}
+
 proc sqlite.trim_call(ref args: vec.Vec(sql.Value), left: Bool, right: Bool) -> sql.Value {
   if sqlite.arg_null(args, 0) || vec.len(args) == 2 && sqlite.arg_null(args, 1) {
     sql.Value.null
@@ -1880,6 +1948,12 @@ proc sqlite.call(
     current_timestamp => sqlite.date_call(f, args),
     // The only one of them that says something about null.
     hex => if sqlite.arg_null(args, 0) { sql.Value.text("") } else { sqlite.call_plain(f, args) },
-    _ => if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.call_plain(f, args) },
+    _ => if sqlite.is_of_numbers(f) {
+      sqlite.call_numbers(f, args)
+    } else if sqlite.arg_null(args, 0) {
+      sql.Value.null
+    } else {
+      sqlite.call_plain(f, args)
+    },
   }
 }

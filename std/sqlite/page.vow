@@ -139,30 +139,49 @@ fn sqlite.value(ref s: Str, t: i64, i: i64) -> sql.Value {
   }
 }
 
-// The kind and the place of each value of the record that is `s` from `from` on, two numbers for each, pushed onto `v`. A head that
-// ends too early or too late ends the list; at most `most` values.
+// The kind and the place of each value of a record, two numbers for each, pushed onto `v`; at most `most` values. When the last kind
+// ends behind the head, one more number: see `sqlite.is_broken`.
 fn sqlite.places(v: vec.Vec(i64), ref s: Str, i: i64, end: i64, at: i64, most: i64) -> vec.Vec(i64)
   decreases most {
   if i < end && 0 < most {
     let var(t, next) = sqlite.var(s, i);
     sqlite.places(vec.push(vec.push(v, t), at), s, next, end, at + sqlite.width(t), most - 1)
-  } else {
+  } else if i <= end {
     v
+  } else {
+    vec.push(v, -1)
   }
 }
 
 fn sqlite.clear(v: vec.Vec(i64)) -> vec.Vec(i64) { vec.truncate(v, 0, fn(x: i64) => Unit.unit) }
 
-// Whether the head of a record of `size` bytes fits what is there, and the values fit, too.
+// Whether a head is that of a record which is not whole, or none at all. It has no values then.
+fn sqlite.is_broken(ref v: vec.Vec(i64)) -> Bool { i64.and(vec.len(v), 1) == 1 }
+
+// Whether the head fits and the values fit, too.
 fn sqlite.sound(ref v: vec.Vec(i64), ref s: Str) -> Bool {
   let n = vec.len(v);
-  if 2 <= n { 0 <= v[n - 2] && v[n - 1] <= Str.len(s) - sqlite.width(v[n - 2]) } else { true }
+  if sqlite.is_broken(v) {
+    false
+  } else if 2 <= n {
+    0 <= v[n - 2] && v[n - 1] <= Str.len(s) - sqlite.width(v[n - 2])
+  } else {
+    true
+  }
 }
 
 fn sqlite.head(v: vec.Vec(i64), ref s: Str) -> vec.Vec(i64) {
   let var(size, next) = sqlite.var(s, 0);
   let v = sqlite.places(sqlite.clear(v), s, next, size, size, 32767);
-  if size <= Str.len(s) && sqlite.sound(v, s) { v } else { sqlite.clear(v) }
+  if 0 < size && size <= Str.len(s) && sqlite.sound(v, s) { v } else { vec.push(sqlite.clear(v), -1) }
+}
+
+// Whether `s` is a whole record.
+fn sqlite.is_record(ref s: Str) -> Bool {
+  let v = sqlite.head(vec.new(), s);
+  let r = !sqlite.is_broken(v);
+  let _ = vec.drop(v);
+  r
 }
 
 fn sqlite.int_kind(n: i64) -> i64 {

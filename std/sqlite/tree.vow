@@ -55,22 +55,55 @@ proc sqlite.usable(ref db: sqlite.Db()) -> i64 {
   shared.read(db, Unit.unit, proc(ref p, u) => p.m.usable)
 }
 
+fn sqlite.bad_record() -> Str { "a row or an entry of an index is not what it should be" }
+
+// `sqlite.head`; the database is damaged when `s` is no record.
+proc sqlite.head_of(ref db: sqlite.Db(), v: vec.Vec(i64), ref s: Str) -> vec.Vec(i64) {
+  let v = sqlite.head(v, s);
+  if sqlite.is_broken(v) { sqlite.set_fault(db, sql.Kind.damaged, sqlite.bad_record()) }
+  v
+}
+
+proc sqlite.values_of(ref db: sqlite.Db(), ref s: Str) -> vec.Vec(sql.Value) {
+  if !sqlite.is_record(s) { sqlite.set_fault(db, sql.Kind.damaged, sqlite.bad_record()) }
+  sqlite.values(s)
+}
+
 // ----- What a cell has -----
 
-// Appends the part of a payload that is in pages of its own, from page `n` on.
+// How many pages the file has.
+proc sqlite.page_count(ref db: sqlite.Db()) -> i64 {
+  shared.read(db, Unit.unit, proc(ref p, u) => p.m.count)
+}
+
+// Appends the part of a payload that is in pages of its own, from page `n` on. In a damaged file the size can be anything, and a
+// page can lead back to an earlier one: `mark` is one of the pages before, the last with a number of steps that is a power of two.
 proc sqlite.read_chain(ref db: sqlite.Db(), s: Str, n: i64, size: i64, usable: i64) -> Str {
-  loop (s: Str = s, n: i64 = n) -> Str {
-    let left = size - Str.len(s);
-    if left <= 0 || n == 0 {
-      if 0 < left { sqlite.damaged(db, n) }
-      break(s)
-    } else {
-      let page = sqlite.page(db, n);
-      let next = sqlite.u32(page, 0);
-      let before = Str.len(s);
-      let s = text.append_range(s, page, 4, 4 + std.min(left, usable - 4));
-      Str.drop(page);
-      if before < Str.len(s) { continue(s, next) } else { break(s) }
+  if (usable - 4) * sqlite.page_count(db) < size - Str.len(s) {
+    sqlite.damaged(db, n);
+    s
+  } else {
+    loop (s: Str = s, n: i64 = n, mark: i64 = 0, steps: i64 = 1, turn: i64 = 1) -> Str {
+      let left = size - Str.len(s);
+      if left <= 0 {
+        break(s)
+      } else if n == 0 || n == mark {
+        sqlite.damaged(db, n);
+        break(s)
+      } else {
+        let page = sqlite.page(db, n);
+        let next = sqlite.u32(page, 0);
+        let before = Str.len(s);
+        let s = text.append_range(s, page, 4, 4 + std.min(left, usable - 4));
+        Str.drop(page);
+        if before == Str.len(s) {
+          break(s)
+        } else if steps == turn {
+          continue(s, next, n, 1, 2 * turn)
+        } else {
+          continue(s, next, mark, steps + 1, turn)
+        }
+      }
     }
   }
 }
@@ -1142,7 +1175,7 @@ proc sqlite.delete_entry(
       let at = sqlite.cell_at(c.pages[end], 0, sqlite.last_at(c));
       let bytes = text.slice(c.pages[end], at, cell.end);
       let record = sqlite.payload(db, c.pages[end], c.usable, cell);
-      let moved = sqlite.values(record);
+      let moved = sqlite.values_of(db, record);
       Str.drop(record);
       let up = sqlite.divider(bytes, 10, below);
       Str.drop(bytes);

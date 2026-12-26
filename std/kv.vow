@@ -110,13 +110,17 @@ fn kv.is_begun(ref s: Str, ref whole: Str, i: i64) -> Bool where 0 <= i decrease
   }
 }
 
+// How many bytes a write with `len` bytes of changes has in all; 0 when there is none of that size within `most` bytes.
+fn kv.whole(len: i64, most: i64) -> i64 {
+  if len in 1..=most { 24 + i64.and(len + 7, -8) } else { 0 }
+}
+
 // How many bytes the write at `i` has in all, 0 when it is none. `s` has the bytes of the file from `base` on.
 fn kv.frame(ref s: Str, i: i64, base: i64) -> i64 {
   let len = kv.word(s, i + 8);
   let safe = kv.word(s, i + 16);
-  let whole = 24 + i64.and(len + 7, -8);
-  if 0 <= i && 0 < len && len <= Str.len(s) && whole <= Str.len(s) - i && 0 <= safe
-    && safe <= base + i {
+  let whole = kv.whole(len, Str.len(s));
+  if 0 <= i && 0 < whole && whole <= Str.len(s) - i && 0 <= safe && safe <= base + i {
     if kv.word(s, i) == gzip.crc_of(s, i + 8, i + whole) { whole } else { 0 }
   } else {
     0
@@ -224,8 +228,13 @@ proc kv.load(ref d: disk.Disk, file: i64) -> kv.Loaded {
           continue(at + whole, keys, live, s, base, 4194304)
         }
       } else if base + Str.len(s) < size {
-        // The next piece, and the rest of the file when that is not enough for one write.
-        let more = if base == at && 0 < Str.len(s) { size - at } else { want };
+        // The next piece; when that is not enough for one write, all of the write, and at last the rest of the file.
+        let more = if base == at && 0 < Str.len(s) {
+          let all = kv.whole(kv.word(s, 8), size - at);
+          if Str.len(s) < all && all <= size - at { all } else { size - at }
+        } else {
+          want
+        };
         Str.drop(s);
         match disk.read(d, file, at, more) {
           ok(s) => if s == "" {
@@ -579,6 +588,23 @@ fn kv.framed(ref changes: Str, safe: i64) -> Str {
 
 type kv.Wrote : Own { wrote(s: kv.State, r: kv.Done) }
 
+// Waits until everything that was written is on the disk.
+proc kv.settle(s: kv.State) -> kv.Wrote {
+  if s.broken {
+    kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(io.failed())))
+  } else if s.safe == s.end {
+    kv.Wrote.wrote(s, kv.Done.ok)
+  } else {
+    match disk.sync(s.d, s.file) {
+      ok => {
+        let end = s.end;
+        kv.Wrote.wrote(s with { safe = end }, kv.Done.ok)
+      },
+      error(code) => kv.Wrote.wrote(s with { broken = true }, kv.Done.error(kv.Error.io(code))),
+    }
+  }
+}
+
 proc kv.append(s: kv.State, b: kv.Batch, now: Bool) -> kv.Wrote {
   let batch(changes) = b;
   if s.broken {
@@ -586,7 +612,8 @@ proc kv.append(s: kv.State, b: kv.Batch, now: Bool) -> kv.Wrote {
     kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(io.failed())))
   } else if changes == "" {
     Str.drop(changes);
-    kv.Wrote.wrote(s, kv.Done.ok)
+    // What `kv.write_later` wrote before is a part of what this promises.
+    if now { kv.settle(s) } else { kv.Wrote.wrote(s, kv.Done.ok) }
   } else {
     let f = kv.framed(changes, s.safe);
     let r = disk.write(s.d, s.file, s.end, f);
@@ -802,19 +829,8 @@ proc kv.write_later(ref db: kv.Db, b: kv.Batch) -> kv.Done {
 // Waits until everything that was written is on the disk.
 proc kv.sync(ref db: kv.Db) -> kv.Done {
   shared.use(db.s, Unit.unit, proc(s, u) => {
-    if s.broken {
-      shared.Did.did(s, kv.Done.error(kv.Error.io(io.failed())))
-    } else if s.safe == s.end {
-      shared.Did.did(s, kv.Done.ok)
-    } else {
-      match disk.sync(s.d, s.file) {
-        ok => {
-          let end = s.end;
-          shared.Did.did(s with { safe = end }, kv.Done.ok)
-        },
-        error(code) => shared.Did.did(s with { broken = true }, kv.Done.error(kv.Error.io(code))),
-      }
-    }
+    let wrote(s, r) = kv.settle(s);
+    shared.Did.did(s, r)
   })
 }
 

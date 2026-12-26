@@ -261,7 +261,7 @@ proc sqlite.fill_index(
       break(sqlite.put_sorted(w, x, v, rel.name, name))
     } else {
       let s = sqlite.record_here(w.db, c, "");
-      let row = sqlite.row_of(rel, s, sqlite.row_here(c));
+      let row = sqlite.row_of(w.db, rel, s, sqlite.row_here(c));
       Str.drop(s);
       let entered(cells, e) = sqlite.entry_of(w, x, row);
       sqlite.free_values(cells);
@@ -530,6 +530,57 @@ proc sqlite.rename_table(ref w: sqlite.Work, ref s: sqlite.Schema, ref old: Str,
   }
 }
 
+proc sqlite.same_codes(ref a: vec.Vec(sqlite.Code), ref b: vec.Vec(sqlite.Code)) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(a) && i < vec.len(b) {
+      if sqlite.Code.eq(a[i], b[i]) { continue(i + 1) } else { break(false) }
+    } else {
+      break(vec.len(a) == vec.len(b))
+    }
+  }
+}
+
+proc sqlite.same_places(
+  ref a: sqlite.Foreign, ref b: sqlite.Foreign, ref x: sqlite.Rel, ref y: sqlite.Rel
+) -> Bool {
+  let v = sqlite.own_columns(x, a);
+  let w = sqlite.own_columns(y, b);
+  let same = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) && i < vec.len(w) {
+      if v[i] == w[i] { continue(i + 1) } else { break(false) }
+    } else {
+      break(vec.len(v) == vec.len(w))
+    }
+  };
+  vec.drop(v);
+  vec.drop(w);
+  same
+}
+
+// Whether the checks, the defaults, the keys and the indexes of two tables are the same, whatever their columns are called.
+proc sqlite.same_rules(ref a: sqlite.Rel, ref b: sqlite.Rel) -> Bool {
+  let indexes = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(a.indexes) && i < vec.len(b.indexes) {
+      if sqlite.same_codes(a.indexes[i].terms, b.indexes[i].terms)
+        && sqlite.same_codes(a.indexes[i].where_, b.indexes[i].where_) {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(vec.len(a.indexes) == vec.len(b.indexes))
+    }
+  };
+  let foreign = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(a.foreign) && i < vec.len(b.foreign) {
+      if sqlite.same_places(a.foreign[i], b.foreign[i], a, b) { continue(i + 1) } else { break(false) }
+    } else {
+      break(vec.len(a.foreign) == vec.len(b.foreign))
+    }
+  };
+  indexes && foreign && sqlite.same_codes(a.checks, b.checks) && sqlite.same_codes(a.others, b.others)
+}
+
 proc sqlite.rename_column_of(
   ref w: sqlite.Work, ref s: sqlite.Schema, ref table: Str, ref old: Str, ref new: Str
 ) {
@@ -583,7 +634,7 @@ proc sqlite.rename_column_of(
             let name = if i == c { Str.clone(new) } else { Str.clone(s.rels[k].columns[i].name) };
             let same = name == now.rels[n].columns[i].name
               && s.rels[k].kinds[i] == now.rels[n].kinds[i]
-              && vec.len(s.rels[k].foreign) == vec.len(now.rels[n].foreign);
+              && sqlite.same_rules(s.rels[k], now.rels[n]);
             Str.drop(name);
             if same { continue(i + 1) } else { break(false) }
           } else {

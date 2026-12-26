@@ -370,6 +370,17 @@ fn sqlite.fitted(a: sqlite.Code, to: sqlite.Affinity) -> sqlite.Code {
   }
 }
 
+proc sqlite.first_of(v: vec.Vec(sqlite.Code)) -> sqlite.Code {
+  if 0 < vec.len(v) {
+    let taken(v, c) = vec.swap(v, 0, sqlite.no_code());
+    vec.drain(v, sqlite.Code.free);
+    c
+  } else {
+    vec.free(v);
+    sqlite.no_code()
+  }
+}
+
 type sqlite.Sides : Own { sides(a: sqlite.Code, b: sqlite.Code) }
 
 // A column of a table without a type has the affinity `blob`, and an expression has none. Between two columns a text is not
@@ -391,12 +402,32 @@ fn sqlite.sides(a: sqlite.Code, b: sqlite.Code) -> sqlite.Sides {
   }
 }
 
-fn sqlite.comparison(op: sqlite.Op, a: sqlite.Code, b: sqlite.Code) -> sqlite.Code {
+proc sqlite.comparison(op: sqlite.Op, a: sqlite.Code, b: sqlite.Code) -> sqlite.Code {
   let x = sqlite.wish(a);
   let y = sqlite.wish(b);
   let by = sqlite.better(x, y).by;
   let sides(a, b) = sqlite.sides(a, b);
   sqlite.Code.test(op, by, a, b)
+}
+
+fn sqlite.is_lit(ref c: sqlite.Code) -> Bool {
+  match c {
+    lit(v) => true,
+    _ => false,
+  }
+}
+
+fn sqlite.is_constant(ref c: sqlite.Code) -> Bool {
+  match c {
+    lit(v) => true,
+    param(i) => true,
+    collate(a, by) => sqlite.is_constant(a),
+    cast(a, to) => sqlite.is_constant(a),
+    un(op, a) => sqlite.is_constant(a),
+    math(op, a, b) => sqlite.is_constant(a) && sqlite.is_constant(b),
+    concat(a, b) => sqlite.is_constant(a) && sqlite.is_constant(b),
+    _ => false,
+  }
 }
 
 fn sqlite.is_order(op: sqlite.Op) -> Bool {
@@ -446,10 +477,14 @@ proc sqlite.compare_rows(
       } else if other {
         continue(a, b, sqlite.Code.either(sqlite.comparison(op, x, y), rest), false)
       } else {
-        let x2 = sqlite.Code.clone(x);
-        let y2 = sqlite.Code.clone(y);
-        let tie = sqlite.Code.both(sqlite.comparison(sqlite.Op.equal, x, y), rest);
-        continue(a, b, sqlite.Code.either(sqlite.comparison(strict, x2, y2), tie), false)
+        let c = match sqlite.comparison(strict, x, y) {
+          test(op, by, x, y) => sqlite.Code.before(op, by, x, y, rest),
+          odd => {
+            sqlite.Code.free(rest);
+            odd
+          },
+        };
+        continue(a, b, c, false)
       }
     } else {
       vec.drain(a, sqlite.Code.free);
@@ -1241,10 +1276,10 @@ proc sqlite.ready(v: vec.Vec(sqlite.Conj), bound: i64) -> sqlite.Ready {
 // ----- Orders that an index has already -----
 
 // Whether the rows come in the order of `order` when they are read by `terms`, whose first `same` ones do not change: 1 as they are,
-// 2 from the end, 0 not.
+// 2 from the end, 0 not. `alone`: no rows of other tables come between them.
 proc sqlite.fits_order(
   ref order: vec.Vec(sqlite.Sort), ref terms: vec.Vec(sqlite.Code),
-  ref orders: vec.Vec(sqlite.Order), same: i64, slot: i64
+  ref orders: vec.Vec(sqlite.Order), same: i64, slot: i64, alone: Bool
 ) -> i64 {
   loop (i: i64 = 0, k: i64 = 0, way: i64 = 0) -> i64 where 0 <= i, 0 <= k {
     if i < vec.len(order) {
@@ -1262,7 +1297,12 @@ proc sqlite.fits_order(
       if order[i].nulls != 0 {
         break(0)
       } else if here && (way == 0 || way == need) {
-        if vec.len(terms) <= k { break(need) } else { continue(i + 1, k + 1, need) }
+        // There is one row with a number: what comes behind it orders only the rows of other tables.
+        if vec.len(terms) <= k {
+          break(if alone || i + 1 == vec.len(order) { need } else { 0 })
+        } else {
+          continue(i + 1, k + 1, need)
+        }
       } else if k < same && k < vec.len(terms) {
         // This one is the same for all rows that are read.
         continue(i, k + 1, way)
@@ -1285,35 +1325,49 @@ fn sqlite.is_same_kind(ref a: sqlite.Access) -> i64 {
   }
 }
 
+fn sqlite.is_all_of(ref order: vec.Vec(sqlite.Sort), slot: i64) -> Bool {
+  vec.fold(
+    order, true, fn(b, ref x) => b
+      && match x.code {
+        field(s, k, affinity, collation) => s == slot,
+        _ => false,
+      },
+  )
+}
+
 type sqlite.Given : Own { given(how: sqlite.Access, way: i64) }
 
 // Whether reading a table by `how` gives `order`; with `free` an index may be taken for it that is not needed otherwise.
 proc sqlite.given(
-  ref x: sqlite.Rel, how: sqlite.Access, ref order: vec.Vec(sqlite.Sort), slot: i64, free: Bool
+  ref x: sqlite.Rel, how: sqlite.Access, ref order: vec.Vec(sqlite.Sort), slot: i64, free: Bool,
+  alone: Bool
 ) -> sqlite.Given {
   let none = vec.new(sqlite.Code);
   let no_orders = vec.new(sqlite.Order);
-  let by_row = sqlite.fits_order(order, none, no_orders, 0, slot);
+  let by_row = sqlite.fits_order(order, none, no_orders, 0, slot, alone);
   vec.free(none);
   vec.free(no_orders);
   match how {
     entry(index, root, orders, same, lo, hi) => {
       let way = if index in 0..vec.len(x.indexes) {
-        sqlite.fits_order(order, x.indexes[index].terms, orders, vec.len(same), slot)
+        sqlite.fits_order(order, x.indexes[index].terms, orders, vec.len(same), slot, alone)
       } else {
         0
       };
       sqlite.Given.given(sqlite.Access.entry(index, root, orders, same, lo, hi), way)
     },
     rows(lo, hi) => sqlite.Given.given(sqlite.Access.rows(lo, hi), by_row),
-    row(at) => sqlite.Given.given(sqlite.Access.row(at), 1),
+    // One row at most is in every order of its own columns.
+    row(at) => sqlite.Given.given(
+      sqlite.Access.row(at), if alone || sqlite.is_all_of(order, slot) { 1 } else { 0 }
+    ),
     all => if by_row != 0 || !free {
       sqlite.Given.given(sqlite.Access.all, by_row)
     } else {
       loop (i: i64 = 0) -> sqlite.Given where 0 <= i {
         if i < vec.len(x.indexes) {
           let way = if vec.len(x.indexes[i].where_) == 0 {
-            sqlite.fits_order(order, x.indexes[i].terms, x.indexes[i].orders, 0, slot)
+            sqlite.fits_order(order, x.indexes[i].terms, x.indexes[i].orders, 0, slot, alone)
           } else {
             0
           };
@@ -1830,7 +1884,7 @@ proc sqlite.with_order(ref s: sqlite.Schema, x: sqlite.Plan) -> sqlite.Plan {
       _ => -1,
     };
     let given(how, way) = if rel in 0..vec.len(s.rels) && vec.len(each) == 0 {
-      sqlite.given(s.rels[rel], how, order, slot, first || 0 < vec.len(limit))
+      sqlite.given(s.rels[rel], how, order, slot, first || 0 < vec.len(limit), vec.len(scans) == 1)
     } else {
       sqlite.Given.given(how, 0)
     };
@@ -1868,7 +1922,8 @@ rec {
       match e {
         lit(v) => sqlite.Coded.coded(b, sqlite.Code.lit(sql.Value.clone(v))),
         param(i) => sqlite.Coded.coded(b, sqlite.Code.param(i)),
-        name(table, column) => sqlite.bind_name(s, q, b, table, column),
+        name(table, column) => sqlite.bind_name(s, q, b, table, column, false),
+        word(yes) => sqlite.bind_name(s, q, b, "", if yes { "true" } else { "false" }, true),
         un(op, a) => {
           let coded(b, c) = sqlite.bind_expr(s, q, b, a);
           if op == sqlite.Unary.neg {
@@ -1889,13 +1944,18 @@ rec {
           let coded(b, a) = sqlite.bind_expr(s, q, b, a);
           let coded(b, lo) = sqlite.bind_expr(s, q, b, lo);
           let coded(b, hi) = sqlite.bind_expr(s, q, b, hi);
-          let again = sqlite.Code.clone(a);
-          sqlite.Coded.coded(
-            b,
-            sqlite.Code.both(
-              sqlite.comparison(sqlite.Op.ge, a, lo), sqlite.comparison(sqlite.Op.le, again, hi)
-            ),
-          )
+          let least = sqlite.comparison(sqlite.Op.ge, sqlite.Code.clone(a), lo);
+          let most = sqlite.comparison(sqlite.Op.le, sqlite.Code.clone(a), hi);
+          // Two tests can use an index.
+          let c = if sqlite.is_steady(a, false) {
+            sqlite.Code.free(a);
+            sqlite.Code.both(least, most)
+          } else {
+            sqlite.Code.once(
+              a, sqlite.Code.both(sqlite.about_held(least), sqlite.about_held(most))
+            )
+          };
+          sqlite.Coded.coded(b, c)
         },
         list(a, items) => sqlite.bind_list(s, q, b, a, items),
         within(a, select) => {
@@ -1983,7 +2043,7 @@ rec {
 
   proc sqlite.bind_name(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref table: Str,
-    ref column: Str
+    ref column: Str, word: Bool
   ) -> sqlite.Coded {
     let top = vec.len(b.scopes) - 1;
     let found(b, c, twice) = sqlite.resolve(b, top, table, column);
@@ -2010,6 +2070,8 @@ rec {
         } else {
           sqlite.Coded.coded(b, sqlite.no_code())
         }
+      } else if word && !twice {
+        sqlite.Coded.coded(b, sqlite.truth_code(column == "true"))
       } else {
         let shown = sqlite.shown_name(table, column);
         let why = if twice {
@@ -2047,12 +2109,21 @@ rec {
         _ => sqlite.Coded.coded(b, sqlite.no_code()),
       }
     } else {
+      let word = match y {
+        word(yes) => op == sqlite.Op.is || op == sqlite.Op.is_not,
+        _ => false,
+      };
       let coded(b, x) = sqlite.bind_expr(s, q, b, x);
       let coded(b, y) = sqlite.bind_expr(s, q, b, y);
+      let truth = word && sqlite.is_lit(y);
       if op == sqlite.Op.and {
         sqlite.Coded.coded(b, sqlite.Code.both(x, y))
       } else if op == sqlite.Op.or {
         sqlite.Coded.coded(b, sqlite.Code.either(x, y))
+      } else if truth {
+        // `x is true` asks whether `x` counts as true, not whether it is 1.
+        let x = sqlite.Code.un(sqlite.Unary.not, sqlite.Code.un(sqlite.Unary.not, x));
+        sqlite.Coded.coded(b, sqlite.Code.test(op, sqlite.Collation.binary, x, y))
       } else if sqlite.is_order(op) {
         sqlite.Coded.coded(b, sqlite.comparison(op, x, y))
       } else if op == sqlite.Op.concat {
@@ -2095,7 +2166,15 @@ rec {
       let coded(b, a) = sqlite.bind_expr(s, q, b, a);
       let codes(b, v) = sqlite.bind_exprs(s, q, b, items);
       let to = sqlite.list_affinity(sqlite.affinity(a));
-      let by = sqlite.wish(a).by;
+      let own = sqlite.wish(a);
+      // A list of one value is a comparison with it.
+      let by = if vec.len(v) == 1 {
+        for i in 0..vec.len(v) with w: sqlite.Wish = own {
+          if sqlite.is_constant(v[i]) { sqlite.better(w, sqlite.wish(v[i])) } else { w }
+        }.by
+      } else {
+        own.by
+      };
       let v = if to == sqlite.Affinity.none || to == sqlite.Affinity.blob {
         v
       } else {
@@ -2110,13 +2189,15 @@ rec {
     ref base: vec.Vec(sqlite.Expr), ref whens: vec.Vec(sqlite.Expr), ref other: vec.Vec(sqlite.Expr)
   ) -> sqlite.Coded {
     let codes(b, base) = sqlite.bind_exprs(s, q, b, base);
+    let hold = if 0 < vec.len(base) { !sqlite.is_steady(base[0], true) } else { false };
     let codes(b, whens) = loop (
       i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()
     ) -> sqlite.Codes where 0 <= i {
       if i < vec.len(whens) {
         let coded(b, c) = sqlite.bind_expr(s, q, b, whens[i]);
         let c = if i64.rem(i, 2) == 0 && 0 < vec.len(base) {
-          sqlite.comparison(sqlite.Op.equal, sqlite.Code.clone(base[0]), c)
+          let c = sqlite.comparison(sqlite.Op.equal, sqlite.Code.clone(base[0]), c);
+          if hold { sqlite.about_held(c) } else { c }
         } else {
           c
         };
@@ -2125,9 +2206,14 @@ rec {
         break(sqlite.Codes.codes(b, out))
       }
     };
-    vec.drain(base, sqlite.Code.free);
     let codes(b, other) = sqlite.bind_exprs(s, q, b, other);
-    sqlite.Coded.coded(b, sqlite.Code.case(whens, other))
+    if hold {
+      let base = sqlite.first_of(base);
+      sqlite.Coded.coded(b, sqlite.Code.once(base, sqlite.Code.case(whens, other)))
+    } else {
+      vec.drain(base, sqlite.Code.free);
+      sqlite.Coded.coded(b, sqlite.Code.case(whens, other))
+    }
   }
 
   proc sqlite.bind_call(
@@ -2140,7 +2226,11 @@ rec {
         let codes(b, args) = sqlite.bind_exprs(s, q, b, args);
         let codes(b, only) = sqlite.bind_exprs(s, q, b, only);
         let b = sqlite.set_after(b, true);
-        let by = if 0 < vec.len(args) { sqlite.wish(args[0]).by } else { sqlite.Collation.binary };
+        let wish(level, by) = if 0 < vec.len(args) {
+          sqlite.wish(args[0])
+        } else {
+          sqlite.Wish.wish(0, sqlite.Collation.binary)
+        };
         let most = if kind == sqlite.Sum.group_concat { 2 } else { 1 };
         let least = if kind == sqlite.Sum.count_all { 0 } else { 1 };
         let n = vec.len(args);
@@ -2150,6 +2240,8 @@ rec {
           args
         };
         let coded(b, c) = sqlite.add_agg(b, sqlite.Agg.agg(kind, args, distinct, only, by));
+        // What `collate` says in the argument counts for the result, too.
+        let c = if level == 2 { sqlite.Code.collate(c, by) } else { c };
         if n in least..=most {
           sqlite.Coded.coded(b, c)
         } else {
