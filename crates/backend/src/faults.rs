@@ -50,10 +50,16 @@ pub enum Fault {
     Pair,
     /// The first two operands of a routine of the runtime change places, and the emitter says that they belong there.
     Args,
+    /// A sum that does not fit goes on.
+    Unstopped,
+    /// It ends the program with another message.
+    Message,
+    /// A function gives back less of the stack than it took.
+    Frame,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 18] = [
+pub const ALL: [Fault; 21] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -72,6 +78,9 @@ pub const ALL: [Fault; 18] = [
     Fault::Immediate,
     Fault::Pair,
     Fault::Args,
+    Fault::Unstopped,
+    Fault::Message,
+    Fault::Frame,
 ];
 
 thread_local! {
@@ -171,7 +180,13 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
         return None;
     }
     let mut i = i.clone();
-    if let Inst::Bin { a: Op::V(a), b, .. } | Inst::Set { cond: Cond { a: Op::V(a), b, .. }, .. } = &mut i {
+    if let Inst::Bin { a: Op::V(a), b, .. }
+    | Inst::Set { cond: Cond { a: Op::V(a), b, .. }, .. }
+    | Inst::Exact { a: Op::V(a), b, .. }
+    | Inst::Fits { a: Op::V(a), b, .. }
+    | Inst::MulHigh { a: Op::V(a), b, .. }
+    | Inst::Div { a: Op::V(a), b, .. } = &mut i
+    {
         match b {
             Op::V(x) if x != a && here(Fault::Operand) => *x = *a,
             Op::I(k) if *k != 0 && here(Fault::Immediate) => *k ^= 1,
@@ -179,6 +194,14 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
         }
     }
     Some(i)
+}
+
+/// The address of the message for a sum that does not fit. `None`: nothing tests whether it does.
+pub(crate) fn message(text: i64) -> Option<i64> {
+    if here(Fault::Unstopped) {
+        return None;
+    }
+    Some(if here(Fault::Message) { text + 1 } else { text })
 }
 
 /// The registers `all` for the operands of a routine, or with the first two exchanged.

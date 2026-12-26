@@ -1,7 +1,7 @@
 # The check of the machine code
 
 `crates/validate` compares the finished machine code of a program with the graph that the register allocator was
-given. It runs in every build for x86-64 and ARM64: programs for Linux and macOS, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
+given. It runs in every build for x86-64 and ARM64: programs for Linux, macOS and Windows, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
 nothing.
 
 It shares no code with `crates/backend`. It has types of its own for the graph, decoders of its own for both
@@ -15,6 +15,9 @@ machines, and works out by itself which registers a call destroys. `crates/backe
 - For each instruction of the graph that is more than a move: which bytes are its code, and the places (registers,
   words of the stack, constants) where the emitter took its operands from and put its results.
 - For each instruction of the graph, which operands the code may leave out, and whether the result is one of them.
+- For a sum that ends the program if its result does not fit, the address of the message.
+- The registers that hold the same all the time (`x28` and `x29` on ARM64, `r15` on Windows), and how many bytes below the stack pointer belong to the program: 128 on
+  x86-64, none on ARM64 and Windows.
 - The routines of the runtime and the loops in vector instructions, numbered: where each starts, and in which registers it takes its operands and gives
   its result.
 
@@ -42,9 +45,13 @@ understood. Then it checks:
   the runtime, it is what the convention says. A call to the runtime goes to the start of the routine that the graph names, with all operands of that routine.
 - **Jumps.** They go to the block that the graph names, also through a table. Where ways meet, a value is only in the places that
   it has on all of them; loops are gone through until nothing changes.
+- **Sums that do not fit.** A `+`, `-` or `*` that ends the program if the result is no `i64` has a jump on the overflow flag, or for a product on ARM64 on a comparison
+  of the upper half with the sign of the lower one. The flags are of all operands, and so is the result. The way of an overflow leads to the routine that ends the program,
+  with the address of the message of this sum, and the other way goes on.
 - **Comparisons.** Code that uses the flags of an earlier comparison finds those of the same operands.
 - **The caller.** At each return the stack pointer, the return address and the registers of the caller are back, and nothing above the function's own
-  part of the stack was written but its results.
+  part of the stack was written but its results. The same holds where the function jumps to another one at its end, and that one finds its arguments.
+- **Registers that never change.** `r15` on Windows and `x28` and `x29` on ARM64 hold at each call and at each return what they held at the start.
 
 Routines for vector loops have no graph. Their code is followed for the registers they destroy and for their use of the stack. They may not store through an address
 of the stack that they did not make for themselves.
@@ -72,19 +79,30 @@ ways all lead to the same block needs no comparison.
 - **Memory.** Loads and stores outside of the stack are not compared with the graph.
 - **The runtime.** That a call goes to the right routine is checked, not what the routine does. The code between a program and C belongs to it. In a library, distances to its
   data are filled in after the check.
+- **What sets the overflow flag.** That it is an instruction with all operands is checked, not that it adds.
 - **WebAssembly**, where the engine allocates registers, and `--no-opt` for x86-64, where values are on the stack only.
+
+## With the cache
+
+`vow build` and `vow run` keep the finished program under a key that has the version of the compiler, the lowered program and all options, `--no-validate` among them. A program is kept only
+if the check has accepted it, so one that comes from the cache was compared when it was made. One that was built with `--no-validate` is another entry, and a build without that option does not take
+it. The same goes for the results that `vow test` remembers. `--counts` makes the program again, as there is nothing to count otherwise. What protects the files of the cache themselves is in
+[TRUST.md](../TRUST.md).
 
 ## How it is tested
 
 `crates/validate/src/tests.rs` has small functions in bytes with one thing wrong. `crates/backend/src/faults.rs` lets the allocator or
 an emitter make one mistake at one place: a value in another register, a register not saved, a move that is missing, moves in the wrong order,
 a register missing from what a call destroys, no code for an instruction, an operand in place of another, a wrong constant, the two registers of a pair exchanged,
-the arguments of a routine exchanged. Two tests make such programs, run them, and count: of those that print something else, 95 in 100 have
+the arguments of a routine exchanged, a sum that goes on if it does not fit or ends with another message, a stack pointer that is not given back. Two tests make such programs, run them, and count: of those that print something else, 95 in 100 have
 to be found. They are `the_validator_finds_mistakes_of_the_compiler` in `crates/backend/tests/random.rs`, on random programs, and
-`crates/cli/tests/validate.rs`, on the examples. `VOW_FAULTS=100` makes more of each kind.
+`crates/cli/tests/validate.rs`, on the examples and some programs with sums that do not fit. `VOW_FAULTS=100` makes more of each kind. A third one makes them in programs for ARM64 and Windows, which it
+does not run: there 95 in 100 of those that change the code have to be found.
 
 One mistake of the past has a test of its own in `x86opt.rs`: the allocator asked which registers a call destroys with a function that did
 not know the values with other names. It changes no byte of any program in `std/`, `bench/` and `examples/`, so tests that only run programs did not see it.
+
+The check has a limit of its own: in `crates/backend/tests/bench.rs` a build of 3,000 functions with it may take 1.75 times the processor time of one without.
 
 `vow build --counts` prints how many instructions were compared, and how many constants were found in the code. The number of constants that were not compared is
 that of the exceptions above.

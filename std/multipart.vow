@@ -1,0 +1,378 @@
+// Forms with files, `multipart/form-data` (RFC 7578): what a browser sends for `<form enctype="multipart/form-data">`.
+// `import "std/multipart.vow";`
+//
+//     match multipart.of(q, 100) {
+//       ok(parts) => ..,                       // each with its name, its file name, its type and its bytes
+//       bad(why) => http.text(400, why),
+//     }
+//
+// A file name comes from the client and may be anything, `../../x` too: do not use it as the name of a file.
+
+import "std/http.vow";
+import "std/encoding.vow";
+import "std/random.vow";
+
+type multipart.Part : Own {
+  part(
+    name: Str,
+    // The name of the file, when it is one.
+    file: option.Owned(Str),
+    // Its media type, or "".
+    kind: Str,
+    body: Str
+  ),
+} derive (free, clone, eq, show)
+
+type multipart.Parts : Own { ok(v: vec.Vec(multipart.Part)), bad(why: Str) }
+
+// ----- Reading -----
+
+type multipart.Taken : Own { taken(value: option.Owned(Str), next: i64) }
+
+// The text from `from` on up to a quote, and the place of the `;` behind it, or the end. A `\` stands for itself: browsers write a quote as `%22`.
+proc multipart.quoted(ref s: Str, from: i64) -> multipart.Taken {
+  loop (i: i64 = from, out: Str = "") -> multipart.Taken {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      Str.drop(out);
+      break(multipart.Taken.taken(option.Owned.none(), i))
+    } else if b == '"' {
+      let next = text.skip(s, i + 1, false);
+      if text.byte_at(s, next) == ';' || Str.len(s) <= next {
+        break(multipart.Taken.taken(option.Owned.some(out), next))
+      } else {
+        Str.drop(out);
+        break(multipart.Taken.taken(option.Owned.none(), i))
+      }
+    } else {
+      continue(i + 1, text.push_byte(out, b))
+    }
+  }
+}
+
+// The parameter `name` of `s`, such as `form-data; name="a b"; x=y`: in quotes or as it is. When it comes twice
+// nobody can know which one counts, so there is none.
+proc multipart.parameter(ref s: Str, ref name: Str) -> option.Owned(Str) {
+  loop (
+    at: i64 = option.or(text.find_byte(s, ';', 0), Str.len(s)),
+    found: option.Owned(Str) = option.Owned.none()
+  ) -> option.Owned(Str) {
+    if Str.len(s) <= at {
+      break(found)
+    } else {
+      let start = text.skip(s, at + 1, false);
+      let equals = option.or(text.find_byte(s, '=', start), Str.len(s));
+      let raw = text.slice(s, start, equals);
+      let key = text.trim(raw);
+      Str.drop(raw);
+      let quoted = text.byte_at(s, equals + 1) == '"';
+      let taken(value, next) = if quoted {
+        multipart.quoted(s, equals + 2)
+      } else {
+        let end = option.or(text.find_byte(s, ';', equals), Str.len(s));
+        let raw = text.slice(s, equals + 1, end);
+        let value = text.trim(raw);
+        Str.drop(raw);
+        multipart.Taken.taken(option.Owned.some(value), end)
+      };
+      let same = text.same_ignoring_case(key, name);
+      Str.drop(key);
+      match value {
+        none => {
+          option.free(found, Str.drop);
+          break(option.Owned.none())
+        },
+        some(v) => if !same {
+          Str.drop(v);
+          continue(next, found)
+        } else {
+          match found {
+            none => continue(next, option.Owned.some(v)),
+            some(old) => {
+              Str.drop(old);
+              Str.drop(v);
+              break(option.Owned.none())
+            },
+          }
+        },
+      }
+    }
+  }
+}
+
+// `s` with what browsers write in names for a quote and the ends of lines: `%22`, `%0D` and `%0A`, and nothing else.
+proc multipart.unescaped(s: Str) -> Str {
+  if !option.is_some(text.find_byte(s, '%', 0)) {
+    s
+  } else {
+    let r = loop (i: i64 = 0, out: Str = "") -> Str {
+      let b = text.byte_at(s, i);
+      if b < 0 {
+        break(out)
+      } else if text.matches_at(s, "%22", i) {
+        continue(i + 3, text.push_byte(out, '"'))
+      } else if text.matches_at(s, "%0D", i) {
+        continue(i + 3, text.push_byte(out, '\r'))
+      } else if text.matches_at(s, "%0A", i) {
+        continue(i + 3, text.push_byte(out, '\n'))
+      } else {
+        continue(i + 1, text.push_byte(out, b))
+      }
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+fn multipart.is_border_byte(b: i64) -> Bool {
+  text.is_digit(b) || 'a' <= text.lower_byte(b) && text.lower_byte(b) <= 'z' || b == '\''
+    || '(' <= b && b <= ')' || '+' <= b && b <= '/' || b == ':' || b == '=' || b == '?' || b == '_'
+    || b == ' '
+}
+
+// What stands between the parts, from the field `content-type`; "" when it is not there or not in its form.
+proc multipart.border(ref kind: Str) -> Str {
+  let end = option.or(text.find_byte(kind, ';', 0), Str.len(kind));
+  let raw = text.slice(kind, 0, end);
+  let first = text.trim(raw);
+  Str.drop(raw);
+  let form = http.is(first, "multipart/form-data");
+  Str.drop(first);
+  if !form {
+    ""
+  } else {
+    match multipart.parameter(kind, "boundary") {
+      none => "",
+      some(b) => {
+        let n = Str.len(b);
+        let good = loop (i: i64 = 0) -> Bool {
+          if i < n {
+            if multipart.is_border_byte(text.byte_at(b, i)) {
+              continue(i + 1)
+            } else {
+              break(false)
+            }
+          } else {
+            break(1 <= n && n <= 70 && text.byte_at(b, n - 1) != ' ')
+          }
+        };
+        if good {
+          b
+        } else {
+          Str.drop(b);
+          ""
+        }
+      },
+    }
+  }
+}
+
+type multipart.Head : Own {
+  // `end`: where the body begins.
+  ok(name: Str, file: option.Owned(Str), kind: Str, end: i64),
+  bad(why: Str),
+}
+
+// The fields of a part, from `at` on.
+proc multipart.head(ref s: Str, at: i64) -> multipart.Head {
+  loop (
+    at: i64 = at, name: option.Owned(Str) = option.Owned.none(),
+    file: option.Owned(Str) = option.Owned.none(), kind: Str = "", left: i64 = 20
+  ) -> multipart.Head {
+    let end = option.or(text.find(s, "\r\n", at), -1);
+    if end == at {
+      match name {
+        some(name) => break(
+          multipart.Head.ok(
+            multipart.unescaped(name), match file {
+              none => option.Owned.none(Str),
+              some(f) => option.Owned.some(multipart.unescaped(f)),
+            },
+            kind, at + 2
+          )
+        ),
+        none => {
+          option.free(file, Str.drop);
+          Str.drop(kind);
+          break(multipart.Head.bad("A part has no name."))
+        },
+      }
+    } else {
+      let colon = option.or(text.find_byte(s, ':', at), -1);
+      // A part has two or three fields, which are not long.
+      let good = at < end && end - at <= 8192 && 0 < left && at < colon && colon < end
+        && http.is_token(s, at, colon) && http.is_value(s, colon + 1, end);
+      if !good {
+        option.free(name, Str.drop);
+        option.free(file, Str.drop);
+        Str.drop(kind);
+        break(multipart.Head.bad("The fields of a part are not in their form."))
+      } else {
+        let field = text.slice(s, at, colon);
+        let raw = text.slice(s, colon + 1, end);
+        let value = text.trim(raw);
+        Str.drop(raw);
+        let next = end + 2;
+        if http.is(field, "content-disposition") {
+          Str.drop(field);
+          option.free(name, Str.drop);
+          option.free(file, Str.drop);
+          let form = text.starts_with(value, "form-data;");
+          let name = if form { multipart.parameter(value, "name") } else { option.Owned.none() };
+          let file = multipart.parameter(value, "filename");
+          Str.drop(value);
+          continue(next, name, file, kind, left - 1)
+        } else if http.is(field, "content-type") {
+          Str.drop(field);
+          Str.drop(kind);
+          continue(next, name, file, value, left - 1)
+        } else {
+          Str.drop(field);
+          Str.drop(value);
+          continue(next, name, file, kind, left - 1)
+        }
+      }
+    }
+  }
+}
+
+// The parts of `body`, at most `most`, for the field `content-type` that came with it.
+proc multipart.read(ref kind: Str, ref body: Str, most: i64) -> multipart.Parts {
+  let border = multipart.border(kind);
+  if Str.len(border) == 0 {
+    Str.drop(border);
+    multipart.Parts.bad("This is no form with parts.")
+  } else {
+    let first = Str.concat("--", border);
+    let line = Str.concat("\r\n--", border);
+    Str.drop(border);
+    // Something may stand before the first part, which means nothing.
+    let start = if text.starts_with(body, first) {
+      Str.len(first)
+    } else {
+      match text.find(body, line, 0) {
+        none => -1,
+        some(i) => i + Str.len(line),
+      }
+    };
+    Str.drop(first);
+    let r = loop (at: i64 = start, v: vec.Vec(multipart.Part) = vec.new()) -> multipart.Parts {
+      let last = text.matches_at(body, "--", at);
+      // Spaces may stand behind the border.
+      let end = option.or(text.find(body, "\r\n", at), -1);
+      let blank = if end < 0 {
+        false
+      } else {
+        let rest = text.slice(body, at, end);
+        let r = Str.len(rest) <= 70 && http.blank_end(rest, 0) == 0;
+        Str.drop(rest);
+        r
+      };
+      if 0 <= at && last {
+        break(multipart.Parts.ok(v))
+      } else if at < 0 || !blank {
+        vec.free_all(v, multipart.Part.free);
+        break(multipart.Parts.bad("The border between two parts is missing."))
+      } else if most <= vec.len(v) {
+        vec.free_all(v, multipart.Part.free);
+        break(multipart.Parts.bad("There are too many parts."))
+      } else {
+        match multipart.head(body, end + 2) {
+          bad(why) => {
+            vec.free_all(v, multipart.Part.free);
+            break(multipart.Parts.bad(why))
+          },
+          ok(name, file, kind, from) => {
+            // The line end before the border is a part of it, and may be the one that ends the fields when nothing is between.
+            let to = option.or(text.find(body, line, from - 2), -1);
+            let s = text.slice(body, from, to);
+            let v = vec.push(v, multipart.Part.part(name, file, kind, s));
+            continue(if to < 0 { -1 } else { to + Str.len(line) }, v)
+          },
+        }
+      }
+    };
+    Str.drop(line);
+    r
+  }
+}
+
+proc multipart.of(ref q: http.Request, most: i64) -> multipart.Parts {
+  let kind = http.get(q.headers, "content-type", "");
+  let r = multipart.read(kind, q.body, most);
+  Str.drop(kind);
+  r
+}
+
+// The first part with this name, or `none`.
+proc multipart.find(ref v: vec.Vec(multipart.Part), ref name: Str) -> option.Option(i64) {
+  loop (i: i64 = 0) -> option.Option(i64) where 0 <= i {
+    if i < vec.len(v) {
+      if Str.eq(v[i].name, name) { break(option.Option.some(i)) } else { continue(i + 1) }
+    } else {
+      break(option.Option.none())
+    }
+  }
+}
+
+// ----- Writing -----
+
+// `kind`: what the field `content-type` has to say.
+type multipart.Form : Own { ok(kind: Str, body: Str), error(code: i64) }
+
+// A name in quotes, as browsers write it.
+proc multipart.put_quoted(out: Str, ref s: Str) -> Str {
+  let out = loop (i: i64 = 0, out: Str = text.push_byte(out, '"')) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(out)
+    } else {
+      continue(
+        i + 1,
+        if b == '"' {
+          http.put(out, "%22")
+        } else if b == '\r' {
+          http.put(out, "%0D")
+        } else if b == '\n' {
+          http.put(out, "%0A")
+        } else {
+          text.push_byte(out, b)
+        },
+      )
+    }
+  };
+  text.push_byte(out, '"')
+}
+
+// The body of a request with these parts. The error is that of the random numbers of the system.
+proc multipart.write(ref v: vec.Vec(multipart.Part)) -> multipart.Form {
+  match random.fill(Bytes.new(18, 0)) {
+    error(b, code) => {
+      Bytes.drop(b);
+      multipart.Form.error(code)
+    },
+    ok(b) => {
+      let raw = Bytes.to_str(b);
+      let border = encoding.hex(raw);
+      Str.drop(raw);
+      let out = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+        if i < vec.len(v) {
+          let out = http.put(out, $"--{border}\r\ncontent-disposition: form-data; name=");
+          let out = multipart.put_quoted(out, v[i].name);
+          let out = match v[i].file {
+            none => out,
+            some(f) => multipart.put_quoted(http.put(out, "; filename="), f),
+          };
+          let good = 0 < Str.len(v[i].kind) && http.is_value(v[i].kind, 0, Str.len(v[i].kind));
+          let out = if good { http.put(out, $"\r\ncontent-type: {v[i].kind}") } else { out };
+          continue(i + 1, http.put(Str.concat(http.put(out, "\r\n\r\n"), v[i].body), "\r\n"))
+        } else {
+          break(http.put(out, $"--{border}--\r\n"))
+        }
+      };
+      let kind = Str.concat("multipart/form-data; boundary=", border);
+      Str.drop(border);
+      multipart.Form.ok(kind, out)
+    },
+  }
+}

@@ -261,15 +261,37 @@ impl View {
         })
     }
 
-    /// The global that the whole of `path` in file `from` is. `variable` says whether its first part is one, which hides
-    /// a name without a dot, and a constant: `x.f` is the field then, and so it is behind a shorter constant.
-    pub fn whole(&self, from: usize, path: &str, variable: bool) -> Option<Target> {
-        if variable && !path.contains('.') {
+    /// The global that the whole of `path` in file `from` is. `variable` is where the path stands if its first part is one, which hides
+    /// a name without a dot, a constant, and what the file has not declared there: `x.f` is the field then, and so it is behind a
+    /// shorter constant.
+    pub fn whole(&self, from: usize, path: &str, variable: Option<usize>) -> Option<Target> {
+        if variable.is_some() && !path.contains('.') {
             return None;
         }
         let target = self.global(from, path)?;
+        if let (Some(at), Target::Site(f, s)) = (variable, target) {
+            if f == from && self.files[f].names.is_later(s, at) {
+                return None;
+            }
+        }
         let constant = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path);
-        (!constant || !(variable || self.constant(from, path).is_some())).then_some(target)
+        (!constant || !(variable.is_some() || self.constant(from, path).is_some())).then_some(target)
+    }
+
+    /// The type, the interface and the member that `path` in file `from` names when it is the function of an instance,
+    /// `Seat.Rank.le`, each with the number of the part after it. No text declares such a name.
+    pub fn of_instance(&self, from: usize, path: &str) -> Option<[(usize, Option<Target>); 3]> {
+        let (whole, _) = path.rsplit_once('.')?;
+        let parts = |end: usize| path[..end].matches('.').count() + 1;
+        whole.match_indices('.').find_map(|(i, _)| {
+            let (of, interface) = (&whole[..i], &whole[i + 1..]);
+            let is = |(i, d): &(String, String)| i == interface && d == of;
+            if !self.visible(from).any(|f| self.files[f].names.instances.iter().any(is)) {
+                return None;
+            }
+            let member = self.global(from, &path[i + 1..]).filter(|t| self.site(*t).is_some_and(|s| s.kind == SiteKind::Operation))?;
+            Some([(parts(i), self.global(from, of)), (parts(whole.len()), self.global(from, interface)), (parts(path.len()), Some(member))])
+        })
     }
 
     /// How many parts the name of the type has that `path` in file `from` starts with, when nothing is known of the rest but that
@@ -313,7 +335,7 @@ impl View {
         let mut out = Vec::new();
         match &u.kind {
             UseKind::Path { variable } => {
-                let whole = self.whole(from, &u.path, variable.is_some());
+                let whole = self.whole(from, &u.path, variable.map(|_| u.at().start));
                 if let Some(g) = whole {
                     let site = self.site(g);
                     let own = site.map_or(last + 1, |s| s.name.split('.').count().min(last + 1));
@@ -347,6 +369,12 @@ impl View {
                     for part in 1..=last {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
+                    }
+                } else if let Some(all) = self.of_instance(from, &u.path) {
+                    let mut start = 0;
+                    for (end, target) in all {
+                        out.extend(target.map(|t| one(u.parts[start].start..u.parts[end - 1].end, t)));
+                        start = end;
                     }
                 } else if let Some(p) = self.printing(from, &u.path) {
                     out.push(one(u.at(), p));
@@ -512,9 +540,9 @@ pub(crate) fn children(t: &Term) -> Vec<TermRef> {
         Term::Match { scrut, motive, arms, .. } => {
             [scrut].into_iter().chain(motive.as_ref().map(|m| &m.body)).chain(arms.iter().map(|a| &a.body)).cloned().collect()
         }
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             let vars = vars.iter().flat_map(|v| [v.ty.clone(), v.init.clone()]);
-            vars.chain([ret.clone(), body.clone()]).collect()
+            vars.chain([ret.clone()]).chain(ends.measure().cloned()).chain([body.clone()]).collect()
         }
         Term::Continue { args, .. } => args.clone(),
         Term::Break { value: x, .. } | Term::Field { scrut: x, .. } => vec![x.clone()],
@@ -555,6 +583,14 @@ impl Renaming {
         if std::mem::discriminant(old) != std::mem::discriminant(new)
             || head(old) != head(new)
             || old.names().zip(new.names()).any(|(a, b)| !self.global(a, b))
+            || old.fns().zip(new.fns()).any(|(a, b)| match (&a.member, &b.member) {
+                (Some(a), Some(b)) => {
+                    a.of.is_some() != b.of.is_some()
+                        || a.of.iter().zip(&b.of).any(|(a, b)| !self.global(a, b))
+                        || !self.global(&a.member, &b.member)
+                }
+                (a, b) => a.is_some() != b.is_some(),
+            })
         {
             return false;
         }
@@ -637,6 +673,8 @@ impl Renaming {
             (Term::Loop { vars: a, .. }, Term::Loop { vars: b, .. }) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.mult == b.mult)
             }
+            // The member of an interface has a dot in its name.
+            (Term::Field { field: a, .. }, Term::Field { field: b, .. }) if a.contains('.') => self.global(a, b),
             (Term::Field { field: a, .. }, Term::Field { field: b, .. }) => renamed(&self.field, a, b),
             (Term::ByType { form: a, .. }, Term::ByType { form: b, .. }) => a == b,
             (Term::App { .. }, Term::App { .. })

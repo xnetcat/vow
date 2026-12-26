@@ -1,0 +1,1733 @@
+// The filters of `jq` and their parser. A program is a table of nodes that name each other by their numbers; names are looked up while
+// it is read, so that a node says how many places up the chain of names a variable or a function is.
+import "read.vow";
+import "std/search.vow";
+
+type vjq.filter.Node {
+  // `.`
+  same,
+  literal(v: i64),
+  // `of[by]`, and `of.name` with a literal; `of[from:to]`; `of[]`
+  at(of: i64, by: i64),
+  part(of: i64, from: i64, to: i64),
+  each(of: i64),
+  // `a | b` and `a, b`
+  pipe(a: i64, b: i64),
+  both(a: i64, b: i64),
+  list(f: i64),
+  // `{..}`: names and values by turns, a chain of `link`s that ends with -1
+  object(first: i64),
+  // `"..\(f).."`: parts by turns, the first one a literal; the filters are written as `format` says
+  text(first: i64, format: i64),
+  link(f: i64, next: i64),
+  minus(f: i64),
+  // `op`: the bytes of the operator
+  binary(op: i64, a: i64, b: i64),
+  and(a: i64, b: i64),
+  or(a: i64, b: i64),
+  // `a // b`
+  otherwise(a: i64, b: i64),
+  // `if c then a else b end`
+  choose(c: i64, a: i64, b: i64),
+  // `try f catch g`; `g` is -1 without `catch`, and then this is `f?`
+  attempt(f: i64, g: i64),
+  // `f` with one name more for `body`
+  bind(f: i64, body: i64),
+  variable(up: i64),
+  // Without `label` and `|`: `a ?// b`
+  instead(a: i64, b: i64),
+  // `from as $x (start; step)`; `last` is -1 without the third filter
+  reduce(from: i64, start: i64, step: i64),
+  foreach(from: i64, start: i64, step: i64, last: i64),
+  // `def ..: body; rest`
+  define(body: i64, rest: i64),
+  // `args`: a chain of `link`s
+  call(up: i64, args: i64),
+  // A function of the prelude, which needs no names from here
+  known(body: i64, args: i64),
+  label(body: i64),
+  leave(up: i64),
+  // `path op by`, where `op` is an operator with `=`
+  change(op: i64, path: i64, by: i64),
+  // Functions by their number in `vjq.filter.table`: of values, with a filter for each element, and with filters.
+  value(op: i64, args: i64),
+  by(op: i64, f: i64),
+  flow(op: i64, a: i64, b: i64, c: i64),
+}
+
+// `single[i]`: node `i` has exactly one result, or fails.
+type vjq.filter.Program : Own {
+  program(nodes: vec.Vec(vjq.filter.Node), single: vec.Vec(Bool), root: i64, uses: i64),
+}
+
+fn vjq.filter.node(ref p: vec.Vec(vjq.filter.Node), i: i64) -> vjq.filter.Node {
+  if 0 <= i && i < vec.len(p) { p[i] } else { vjq.filter.Node.same }
+}
+
+fn vjq.filter.is_single(ref p: vec.Vec(Bool), i: i64) -> Bool {
+  if 0 <= i && i < vec.len(p) { p[i] } else { true }
+}
+
+// ----- Words -----
+
+// `kind`: 0 the end, 1 a name, 2 a number, 3 the quote of a string, 4 a point and a name (from `from` on), 5 an operator, whose bytes
+// are `code`, 6 a name behind `$`, 7 a name behind `@`.
+type vjq.filter.Word { word(kind: i64, code: i64, from: i64, to: i64) }
+
+fn vjq.filter.is_letter(b: i64) -> Bool { b == '_' || 'a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z' }
+
+proc vjq.filter.name_end(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if vjq.filter.is_letter(b) || text.is_digit(b) {
+      continue(i + 1)
+    } else if b == ':' && text.byte_at(s, i + 1) == ':'
+      && vjq.filter.is_letter(text.byte_at(s, i + 2)) {
+      continue(i + 2)
+    } else {
+      break(i)
+    }
+  }
+}
+
+// The end of the character with the byte before `i`.
+fn vjq.filter.char_end(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) && i64.and(s[i], 192) == 128 {
+    vjq.filter.char_end(s, i + 1)
+  } else {
+    i
+  }
+}
+
+// The word at or behind `i`.
+proc vjq.filter.word(ref s: Str, i: i64) -> vjq.filter.Word {
+  let i = loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if b == ' ' || 8 < b && b < 14 {
+      continue(i + 1)
+    } else if b == '#' {
+      continue(
+        match text.find_byte(s, 10, i) {
+          some(k) => k,
+          none => Str.len(s),
+        },
+      )
+    } else {
+      break(i)
+    }
+  };
+  let b = text.byte_at(s, i);
+  let c = text.byte_at(s, i + 1);
+  if b < 0 {
+    vjq.filter.Word.word(0, 0, i, i)
+  } else if vjq.filter.is_letter(b) {
+    vjq.filter.Word.word(1, 0, i, vjq.filter.name_end(s, i))
+  } else if text.is_digit(b) || b == '.' && text.is_digit(c) {
+    vjq.filter.Word.word(2, 0, i, i + 1)
+  } else if b == '"' {
+    vjq.filter.Word.word(3, 0, i, i + 1)
+  } else if b == '.' && vjq.filter.is_letter(c) {
+    vjq.filter.Word.word(4, 0, i + 1, vjq.filter.name_end(s, i + 1))
+  } else if b == '$' && vjq.filter.is_letter(c) {
+    vjq.filter.Word.word(6, 0, i, vjq.filter.name_end(s, i + 1))
+  } else if b == '@' && vjq.filter.is_letter(c) {
+    vjq.filter.Word.word(7, 0, i, vjq.filter.name_end(s, i + 1))
+  } else {
+    let third = text.byte_at(s, i + 2);
+    if b == '/' && c == '/' && third == '=' || b == '?' && c == '/' && third == '/' {
+      vjq.filter.Word.word(5, (b * 256 + c) * 256 + third, i, i + 3)
+    } else if c == '='
+      && (
+        b == '=' || b == '!' || b == '<' || b == '>' || b == '|' || b == '+' || b == '-' || b == '*'
+          || b == '/' || b == '%'
+      ) || b == '/' && c == '/' || b == '.' && c == '.' {
+      vjq.filter.Word.word(5, b * 256 + c, i, i + 2)
+    } else {
+      vjq.filter.Word.word(5, b, i, vjq.filter.char_end(s, i + 1))
+    }
+  }
+}
+
+fn vjq.filter.two(a: i64, b: i64) -> i64 { a * 256 + b }
+
+fn vjq.filter.is_change(c: i64) -> Bool {
+  c == '=' || c == ('/' * 256 + '/') * 256 + '=' || c == vjq.filter.two('|', '=')
+    || c == vjq.filter.two('+', '=') || c == vjq.filter.two('-', '=')
+    || c == vjq.filter.two('*', '=') || c == vjq.filter.two('/', '=')
+    || c == vjq.filter.two('%', '=')
+}
+
+// How tight an operator binds: 0 `|`, 1 `,`, 2 `//`, 3 the ones that change something, 4 `or`, 5 `and`, 6 comparisons, 7 `+` and `-`,
+// 8 `*`, `/` and `%`; -1 for something else.
+fn vjq.filter.strength(ref s: Str, w: vjq.filter.Word) -> i64 {
+  if w.kind == 1 {
+    if w.to - w.from == 2 && text.matches_at(s, "or", w.from) {
+      4
+    } else if w.to - w.from == 3 && text.matches_at(s, "and", w.from) {
+      5
+    } else {
+      -1
+    }
+  } else if w.kind != 5 {
+    -1
+  } else {
+    let c = w.code;
+    if c == '|' {
+      0
+    } else if c == ',' {
+      1
+    } else if c == vjq.filter.two('/', '/') {
+      2
+    } else if vjq.filter.is_change(c) {
+      3
+    } else if c == '<' || c == '>' || c == vjq.filter.two('=', '=') || c == vjq.filter.two('!', '=')
+      || c == vjq.filter.two('<', '=') || c == vjq.filter.two('>', '=') {
+      6
+    } else if c == '+' || c == '-' {
+      7
+    } else if c == '*' || c == '/' || c == '%' {
+      8
+    } else {
+      -1
+    }
+  }
+}
+
+fn vjq.filter.is_word(ref s: Str, w: vjq.filter.Word, name: Str) -> Bool {
+  let r = w.kind == 1 && Str.len(name) == w.to - w.from && text.matches_at(s, name, w.from);
+  let _ = Str.drop(name);
+  r
+}
+
+fn vjq.filter.is_sign(w: vjq.filter.Word, code: i64) -> Bool { w.kind == 5 && w.code == code }
+
+// Words that end a filter, or that begin something which is not a function.
+fn vjq.filter.is_keyword(ref s: Str, w: vjq.filter.Word) -> Bool {
+  let name = Str.push(text.append_range(" ", s, w.from, w.to), ' ');
+  let words = " as if then elif else end def try catch label reduce foreach import include and or __loc__ ";
+  let r = text.contains(words, name);
+  let _ = Str.drop(name);
+  let _ = Str.drop(words);
+  r
+}
+
+fn vjq.filter.unexpected(ref s: Str, w: vjq.filter.Word) -> Str {
+  if w.kind == 0 {
+    "the program ends too early"
+  } else {
+    json.push_all(text.append_range("`", s, w.from, w.to), "` is not expected here")
+  }
+}
+
+// Appends `s` from `i` to `to` with escapes in place of control characters, which a string of a program can have.
+fn vjq.filter.escaped(out: Str, ref s: Str, i: i64, to: i64) -> Str where 0 <= i decreases to - i {
+  if i < to && i < Str.len(s) {
+    let b = s[i];
+    vjq.filter.escaped(
+      if b < 32 { json.push_control(out, b) } else { text.push_byte(out, b) }, s, i + 1, to
+    )
+  } else {
+    out
+  }
+}
+
+// ----- Functions -----
+
+// The functions that are written in Vow: their names, how many arguments they have, their kind (v of values, b with a filter for each
+// element, f with filters) and their number.
+proc vjq.filter.table() -> Str { r"""
+    not/0v2 length/0v3 keys/0v4 keys_unsorted/0v5 type/0v7 add/0v8 min/0v9 max/0v10 sort/0v11
+    reverse/0v13 to_entries/0v16
+   from_entries/0v17 tostring/0v18 tonumber/0v19 tojson/0v20 ascii_downcase/0v21 ascii_upcase/0v22
+   fromjson/0v23 utf8bytelength/0v24
+   flatten/0v25 explode/0v26 implode/0v27 trim/0v28 ltrim/0v29 rtrim/0v30 infinite/0v31 nan/0v32
+   isinfinite/0v33 isnan/0v34
+   isnormal/0v35 now/0v36 mktime/0v37 gmtime/0v38 transpose/0v39 floor/0v40 ceil/0v41 round/0v42
+   trunc/0v43 fabs/0v44 abs/0v45
+   sqrt/0v46 cbrt/0v47 exp/0v48 exp2/0v49 exp10/0v50 log/0v51 log2/0v52 log10/0v53 sin/0v54
+   cos/0v55 tan/0v56 asin/0v57 acos/0v58
+   atan/0v59 sinh/0v60 cosh/0v61 tanh/0v62 rint/0v63 nearbyint/0v63 significand/0v64 logb/0v65
+   pow10/0v50
+   frexp/0v75 modf/0v76 input_line_number/0v77 halt/0v70 input_filename/0v71 debug/0v72 stderr/0v73
+   has/1v200 contains/1v201 startswith/1v202 endswith/1v203 ltrimstr/1v204 rtrimstr/1v205
+   split/1v206 join/1v207 flatten/1v208
+   index/1v209 rindex/1v210 indices/1v211 _indices/1v211 strftime/1v212 strptime/1v213
+   delpaths/1v214 halt_error/1v215
+   getpath/1v216 setpath/2v220 pow/2v221 atan2/2v222 fmin/2v223 fmax/2v224 fmod/2v225 ldexp/2v226
+   scalb/2v226 scalbln/2v226 copysign/2v240 hypot/2v241 fdim/2v242 drem/2v243 remainder/2v243
+   _match/3v227
+   range/1v230 range/2v231 range/3v232
+   sort_by/1b103 group_by/1b104 unique_by/1b105 min_by/1b106 max_by/1b107
+   empty/0f1 error/0f2 error/1f3 select/1f4 recurse/0f5 recurse/1f6 repeat/1f6 path/1f7 limit/2f8
+   first/1f9 until/2f10
+   while/2f11 isempty/1f17 any/2f18 all/2f19 input/0f20 inputs/0f21 _sub/3f22 last/1f23
+  """ }
+
+// The functions that are written in the language of `jq`. Each one is read when a program names it.
+proc vjq.filter.prelude() -> Str { r"""
+  # A function is found by the line feed and `def` in front of it.
+  def map(f): [.[] | f];
+  def map_values(f): .[] |= f;
+  def with_entries(f): to_entries | [.[] | f] | from_entries;
+  def unique: unique_by(.);
+  def values: select(. != null);
+  def nulls: select(. == null);
+  def booleans: select(type == "boolean");
+  def numbers: select(type == "number");
+  def strings: select(type == "string");
+  def arrays: select(type == "array");
+  def objects: select(type == "object");
+  def iterables: select(type == "array" or type == "object");
+  def scalars: select(type != "array" and type != "object");
+  def finites: select(isinfinite or isnan | not);
+  def normals: select(isnormal);
+  def toarray: if type == "array" then . else [.] end;
+  def first: .[0];
+  def last: .[-1];
+  def nth($n): .[$n];
+  def nth($n; f): if $n < 0 then error("nth doesn't support negative indices") else last(limit($n + 1; f)) end;
+  def in(xs): . as $x | xs | has($x);
+  def inside(xs): . as $x | xs | contains($x);
+  def any: any(.[]; .);
+  def all: all(.[]; .);
+  def any(f): any(.[]; f);
+  def all(f): all(.[]; f);
+  def IN(s): any(s == .; .);
+  def IN(src; s): any(src == s; .);
+  def INDEX(s; f): reduce s as $row ({}; .[$row | f | tostring] |= $row);
+  def INDEX(f): INDEX(.[]; f);
+  def recurse(f; c): def r: ., (f | select(c) | r); r;
+  def recurse_down: recurse;
+  def walk(f): def w: if type == "object" then map_values(w) elif type == "array" then map(w) else . end | f; w;
+  def env: $ENV;
+  def del(f): delpaths([path(f)]);
+  def paths: path(..) | select(length > 0);
+  def paths(f): path(.. | select(f)) | select(length > 0);
+  def leaf_paths: paths(scalars);
+  def pick(f): . as $v | reduce path(f) as $p (null; setpath($p; $v | getpath($p)));
+  def add(f): reduce f as $x (null; . + $x);
+  def combinations: if length == 0 then [] else .[0][] as $x | (.[1:] | combinations) as $w
+    | [$x] + $w end;
+  def combinations(n): . as $v | [range(n)] | map($v) | combinations;
+  def tostream: path(def r: (.[]? | r), .; r) as $p | getpath($p) |
+    reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
+  def fromstream(f): {x: null, e: false} as $start | foreach f as $i ($start;
+    if .e then $start else . end
+    | if $i | length == 2 then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
+      else setpath(["e"]; $i[0] | length == 1) end;
+    if .e then .x else empty end);
+  def truncate_stream(s): . as $n | null | s | if (.[0]
+    | length) > $n then setpath([0]; .[0][$n:]) else empty end;
+  def debug(f): (f | debug | empty), .;
+  def halt_error: halt_error(5);
+  def todate: strftime("%Y-%m-%dT%H:%M:%SZ");
+  def fromdate: strptime("%Y-%m-%dT%H:%M:%SZ") | mktime;
+  def date: todate;
+  def todateiso8601: todate;
+  def fromdateiso8601: fromdate;
+  def match(re; flags): _match(re; flags; false)[];
+  def match($v): ($v | type) as $t | if $t == "string" then match($v; null)
+    elif $t == "array" and ($v | length) > 1 then match($v[0]; $v[1])
+    elif $t == "array" and ($v | length) > 0 then match($v[0]; null)
+    else error($t + " not a string or array") end;
+  def test(re; flags): _match(re; flags; true);
+  def test($v): ($v | type) as $t | if $t == "string" then test($v; null)
+    elif $t == "array" and ($v | length) > 1 then test($v[0]; $v[1])
+    elif $t == "array" and ($v | length) > 0 then test($v[0]; null)
+    else error($t + " not a string or array") end;
+  def _named: [.captures[] | select(.name != null) | {key: .name, value: .string}] | from_entries;
+  def capture(re; flags): match(re; flags) | _named;
+  def capture($v): match($v) | _named;
+  def scan($re; $flags): match($re; "g" + $flags) | if (.captures | length) > 0 then [.captures[].string] else .string end;
+  def scan($re): scan($re; null);
+  def split($re; flags): . as $s | [foreach (_match($re; flags + "g"; false)[], null) as $m ({at: 0};
+    if $m == null then .part = $s[.at:] else .part = $s[.at:$m.offset]
+      | .at = $m.offset + $m.length end; .part)];
+  def splits($re): split($re; null)[];
+  def splits($re; flags): split($re; flags)[];
+  def ascii: [.] | implode;
+  def isfinite: isinfinite | not;
+  def format(f): f as $f | if $f == "text" then @text elif $f == "json" then @json elif $f == "csv" then @csv elif $f == "tsv" then @tsv
+    elif $f == "html" then @html elif $f == "uri" then @uri elif $f == "sh" then @sh elif $f == "base64" then @base64
+    elif $f == "base64d" then @base64d else error($f + " is not a valid format") end;
+  def bsearch($x): . as $v | {lo: 0, hi: length, at: null}
+    | until(.lo >= .hi; ((.lo + .hi) / 2 | floor) as $i
+      | if $v[$i] == $x then .at = $i | .lo = .hi elif $v[$i] < $x then .lo = $i + 1
+        else .hi = $i end)
+    | if .at == null then -1 - .lo else .at end;
+  def JOIN($all; f): [.[] | [., $all[f]]];
+  def JOIN($all; s; f): s | [., $all[f]];
+  def JOIN($all; s; f; join): s | [., $all[f]] | join;
+  def sub($re; str; $flags): _sub($re; str; $flags);
+  def sub($re; str): _sub($re; str; "");
+  def gsub($re; str; $flags): _sub($re; str; $flags + "g");
+  def gsub($re; str): _sub($re; str; "g");
+  """ }
+
+// ----- The parser -----
+
+// A name that may be used. `kind`: 0 one that cannot be named, 1 a variable, 2 a function or a filter that was given to one, 3 a label.
+type vjq.filter.Name { name(kind: i64, from: i64, to: i64, arity: i64) }
+
+// A function of the prelude that was read: its place there and the node of its body, or -1 while that is read.
+type vjq.filter.Known { known(from: i64, arity: i64, body: i64) }
+
+// `f`: the last filter that was read; `at`: the place behind it; `wrong`: what is wrong there, if it is not empty. `binds`: the
+// filters whose values get names around the filter that is read. `next`: see `vjq.filter.under`. `uses`: 1 when the program reads or ends for itself.
+type vjq.filter.Parser : Own {
+  parser(
+    m: vjq.value.Memory, nodes: vec.Vec(vjq.filter.Node), single: vec.Vec(Bool),
+    names: vec.Vec(vjq.filter.Name), binds: vec.Vec(i64), knows: vec.Vec(vjq.filter.Known),
+    wrong: Str, at: i64, next: i64, f: i64, uses: i64
+  ),
+}
+
+fn vjq.filter.is_bad(ref p: vjq.filter.Parser) -> Bool { 0 < Str.len(p.wrong) }
+
+// The place of the first digit from `i` on that is not 0.
+fn vjq.filter.no_zeros(ref s: Str, i: i64, to: i64) -> i64 decreases to - i {
+  if 0 <= i && i < to && text.byte_at(s, i) == '0' { vjq.filter.no_zeros(s, i + 1, to) } else { i }
+}
+
+// The place behind the digits from `i` on.
+fn vjq.filter.digits_end(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) && text.is_digit(s[i]) { vjq.filter.digits_end(s, i + 1) } else { i }
+}
+
+// The place behind a number that begins at `i`, with a point and an exponent if it has them.
+fn vjq.filter.number_end(ref s: Str, i: i64) -> i64 {
+  let a = vjq.filter.digits_end(s, i);
+  let b = if text.byte_at(s, a) == '.' { vjq.filter.digits_end(s, a + 1) } else { a };
+  if i64.or(text.byte_at(s, b), 32) == 'e' {
+    let sign = text.byte_at(s, b + 1);
+    let c = if sign == '+' || sign == '-' { b + 2 } else { b + 1 };
+    let d = vjq.filter.digits_end(s, c);
+    if c < d { d } else { b }
+  } else {
+    b
+  }
+}
+
+// The number between two places with digits on both sides of its point and no zeros in front.
+fn vjq.filter.number_text(ref s: Str, i: i64, to: i64) -> Str {
+  let a = vjq.filter.digits_end(s, i);
+  let from = vjq.filter.no_zeros(s, i, a);
+  let out = text.append_range(if from == a { "0" } else { "" }, s, from, a);
+  if text.byte_at(s, a) == '.' && !text.is_digit(text.byte_at(s, a + 1)) {
+    text.append_range(out, s, a + 1, to)
+  } else {
+    text.append_range(out, s, a, to)
+  }
+}
+
+// The first thing that is wrong counts.
+fn vjq.filter.wrong(p: vjq.filter.Parser, at: i64, why: Str) -> vjq.filter.Parser {
+  if 0 < Str.len(p.wrong) {
+    let _ = Str.drop(why);
+    p
+  } else {
+    let parser(m, nodes, single, names, binds, knows, old, _, next, f, uses) = p;
+    let _ = Str.drop(old);
+    vjq.filter.Parser.parser(m, nodes, single, names, binds, knows, why, at, next, f, uses)
+  }
+}
+
+fn vjq.filter.moved(p: vjq.filter.Parser, at: i64) -> vjq.filter.Parser {
+  if 0 < Str.len(p.wrong) { p } else { p with { at = at } }
+}
+
+fn vjq.filter.add(p: vjq.filter.Parser, n: vjq.filter.Node, single: Bool) -> vjq.filter.Parser {
+  let parser(m, nodes, ones, names, binds, knows, wrong, at, next, _, uses) = p;
+  let f = vec.len(nodes);
+  vjq.filter.Parser.parser(
+    m, vec.push(nodes, n), vec.push(ones, single), names, binds, knows, wrong, at, next, f, uses
+  )
+}
+
+fn vjq.filter.one(ref p: vjq.filter.Parser, f: i64) -> Bool { vjq.filter.is_single(p.single, f) }
+
+// Whether filter `f` ends with a step from a value to what is in it.
+fn vjq.filter.is_step(ref p: vjq.filter.Parser, f: i64) -> Bool {
+  match vjq.filter.node(p.nodes, f) {
+    at(_, _) => true,
+    part(_, _, _) => true,
+    each(_) => true,
+    _ => false,
+  }
+}
+
+fn vjq.filter.literal(p: vjq.filter.Parser, v: i64) -> vjq.filter.Parser {
+  vjq.filter.add(p, vjq.filter.Node.literal(v), true)
+}
+
+// A string of the program as a literal.
+fn vjq.filter.quoted(p: vjq.filter.Parser, s: Str) -> vjq.filter.Parser {
+  let parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses) = p;
+  let made(m, v) = vjq.value.of_text(m, s);
+  vjq.filter.literal(
+    vjq.filter.Parser.parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses), v
+  )
+}
+
+// The value of the node `i`, a literal.
+fn vjq.filter.said(ref p: vjq.filter.Parser, i: i64) -> i64 {
+  match vjq.filter.node(p.nodes, i) {
+    literal(v) => v,
+    _ => 0,
+  }
+}
+
+fn vjq.filter.with_name(p: vjq.filter.Parser, n: vjq.filter.Name) -> vjq.filter.Parser {
+  let parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses) = p;
+  vjq.filter.Parser.parser(
+    m, nodes, single, vec.push(names, n), binds, knows, wrong, at, next, f, uses
+  )
+}
+
+fn vjq.filter.names(ref p: vjq.filter.Parser) -> i64 { vec.len(p.names) }
+
+fn vjq.filter.forget(p: vjq.filter.Parser, n: i64) -> vjq.filter.Parser {
+  let parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses) = p;
+  let names = vec.truncate(names, n, fn(x) => Unit.unit);
+  vjq.filter.Parser.parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses)
+}
+
+// How many names up this one is, or -1.
+fn vjq.filter.up(
+  ref names: vec.Vec(vjq.filter.Name), ref s: Str, kind: i64, from: i64, to: i64, arity: i64, i: i64
+) -> i64 decreases i {
+  if 0 < i && i <= vec.len(names) {
+    let n = names[i - 1];
+    if n.kind == kind && n.arity == arity && n.to - n.from == to - from && 0 <= n.from && 0 <= from
+      && from <= to && to <= Str.len(s) && to - from <= Str.len(s) - n.from
+      && text.common(s, n.from, s, from, to - from) == to - from {
+      vec.len(names) - i
+    } else {
+      vjq.filter.up(names, s, kind, from, to, arity, i - 1)
+    }
+  } else {
+    -1
+  }
+}
+
+fn vjq.filter.look(
+  ref p: vjq.filter.Parser, ref s: Str, kind: i64, w: vjq.filter.Word, arity: i64
+) -> i64 {
+  vjq.filter.up(p.names, s, kind, w.from, w.to, arity, vec.len(p.names))
+}
+
+// The node of a function with this kind and number.
+fn vjq.filter.of_table(
+  p: vjq.filter.Parser, kind: i64, op: i64, args: i64, a: i64, b: i64, c: i64
+) -> vjq.filter.Parser {
+  if kind == 'v' {
+    // `range` has many results; those of the others are one for each choice of values.
+    let single = vjq.filter.one(p, args) && (op < 230 || 239 < op);
+    let p = if op == 70 || op == 71 || op == 215 { p with { uses = 1 } } else { p };
+    vjq.filter.add(p, vjq.filter.Node.value(op, args), single)
+  } else if kind == 'b' {
+    vjq.filter.add(p, vjq.filter.Node.by(op, a), true)
+  } else {
+    let p = if op == 20 || op == 21 { p with { uses = 1 } } else { p };
+    let single = op == 2 || op == 17 || op == 18 || op == 19 || op == 20
+      || op == 3 && vjq.filter.one(p, a);
+    vjq.filter.add(p, vjq.filter.Node.flow(op, a, b, c), single)
+  }
+}
+
+// ----- Names -----
+
+fn vjq.filter.name_at(ref p: vjq.filter.Parser, i: i64) -> vjq.filter.Name {
+  if 0 <= i && i < vec.len(p.names) { p.names[i] } else { vjq.filter.Name.name(0, 0, 0, 0) }
+}
+
+fn vjq.filter.with_arity(p: vjq.filter.Parser, i: i64, arity: i64) -> vjq.filter.Parser {
+  let parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses) = p;
+  let names = if 0 <= i && i < vec.len(names) {
+    let n = names[i];
+    vec.set(names, i, n with { arity = arity })
+  } else {
+    names
+  };
+  vjq.filter.Parser.parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses)
+}
+
+// A name for the value of the last filter.
+fn vjq.filter.bound(p: vjq.filter.Parser, n: vjq.filter.Name) -> vjq.filter.Parser {
+  let parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses) = p;
+  vjq.filter.Parser.parser(
+    m, nodes, single, vec.push(names, n), vec.push(binds, f), knows, wrong, at, next, f, uses
+  )
+}
+
+// The last filter with the values of `binds` from number `n` on around it.
+proc vjq.filter.wrapped(p: vjq.filter.Parser, n: i64) -> vjq.filter.Parser {
+  loop (p: vjq.filter.Parser = p) -> vjq.filter.Parser {
+    let k = vec.len(p.binds);
+    if n < k && 0 < k {
+      let from = p.binds[k - 1];
+      let body = p.f;
+      let single = vjq.filter.one(p, from) && vjq.filter.one(p, body);
+      let parser(m, nodes, ones, names, binds, knows, wrong, at, next, f, uses) = p;
+      let binds = vec.truncate(binds, k - 1, fn(x) => Unit.unit);
+      continue(
+        vjq.filter.add(
+          vjq.filter.Parser.parser(m, nodes, ones, names, binds, knows, wrong, at, next, f, uses),
+          vjq.filter.Node.bind(from, body), single
+        ),
+      )
+    } else {
+      break(p)
+    }
+  }
+}
+
+// These filters as a chain, from the first on or from the last on; it is single if all of them are. -1 for none.
+proc vjq.filter.chain(p: vjq.filter.Parser, parts: vec.Vec(i64), first: Bool) -> vjq.filter.Parser {
+  let n = vec.len(parts);
+  let p = loop (i: i64 = n, p: vjq.filter.Parser = p with { f = -1 }) -> vjq.filter.Parser {
+    if i <= 0 {
+      break(p)
+    } else {
+      let next = p.f;
+      let f = vjq.read.stacked(parts, if first { i - 1 } else { n - i });
+      let single = vjq.filter.one(p, next) && vjq.filter.one(p, f);
+      continue(i - 1, vjq.filter.add(p, vjq.filter.Node.link(f, next), single))
+    }
+  };
+  vec.drop(parts);
+  p
+}
+
+type vjq.filter.Given : Own { got(p: vjq.filter.Parser, args: vec.Vec(i64)) }
+
+// `?//`
+fn vjq.filter.other() -> i64 { vjq.filter.two('?', '/') * 256 + '/' }
+
+// The place behind the string whose first quote is before `i`.
+fn vjq.filter.string_end(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) {
+    if s[i] == '"' {
+      i + 1
+    } else if s[i] == '\\' && i + 1 < Str.len(s) {
+      vjq.filter.string_end(s, i + 2)
+    } else {
+      vjq.filter.string_end(s, i + 1)
+    }
+  } else {
+    i
+  }
+}
+
+// `end`: the `|` or `(` behind some patterns; `many`: whether there is a `?//` between them.
+type vjq.filter.Scan { scan(end: i64, many: Bool) }
+
+proc vjq.filter.patterns_end(ref s: Str, i: i64) -> vjq.filter.Scan {
+  loop (i: i64 = i, open: i64 = 0, many: Bool = false) -> vjq.filter.Scan {
+    let w = vjq.filter.word(s, i);
+    let c = w.code;
+    if w.kind == 0 || w.kind == 5 && open == 0 && (c == '|' || c == '(') {
+      break(vjq.filter.Scan.scan(w.from, many))
+    } else if w.kind == 3 {
+      continue(vjq.filter.string_end(s, w.to), open, many)
+    } else if w.kind == 5 && (c == '[' || c == '{' || c == '(') {
+      continue(w.to, open + 1, many)
+    } else if w.kind == 5 && (c == ']' || c == '}' || c == ')') {
+      continue(w.to, open - 1, many)
+    } else {
+      continue(w.to, open, many || w.kind == 5 && c == vjq.filter.other())
+    }
+  }
+}
+
+// Null for all variables in the patterns at `i`.
+proc vjq.filter.nulls(ref s: Str, p: vjq.filter.Parser, i: i64) -> vjq.filter.Parser {
+  let end = vjq.filter.patterns_end(s, i).end;
+  loop (p: vjq.filter.Parser = p, i: i64 = i, open: i64 = 0) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    if end <= w.from {
+      break(p)
+    } else if w.kind == 3 {
+      continue(p, vjq.filter.string_end(s, w.to), open)
+    } else if w.kind == 6 && open == 0 {
+      let p = vjq.filter.literal(p, 0);
+      continue(vjq.filter.bound(p, vjq.filter.Name.name(1, w.from, w.to, 0)), w.to, open)
+    } else {
+      continue(
+        p, w.to,
+        if vjq.filter.is_sign(w, '(') {
+          open + 1
+        } else if vjq.filter.is_sign(w, ')') {
+          open - 1
+        } else {
+          open
+        },
+      )
+    }
+  }
+}
+
+// The function `w` with so many arguments is not there; with `arity` -1 something that is no function.
+proc vjq.filter.absent(ref s: Str, w: vjq.filter.Word, arity: i64) -> Str {
+  let r = text.append_range("`", s, w.from, w.to);
+  let r = if arity < 0 { r } else { std.push_i64(Str.push(r, '/'), arity) };
+  json.push_all(r, "` is not in vjq")
+}
+
+// The number of a format, 0 for none.
+proc vjq.filter.format_of(ref s: Str, w: vjq.filter.Word) -> i64 {
+  let name = Str.push(text.append_range(" ", s, w.from, w.to), ' ');
+  let r = if Str.eq(name, " @text ") {
+    80
+  } else if Str.eq(name, " @json ") {
+    81
+  } else if Str.eq(name, " @csv ") {
+    82
+  } else if Str.eq(name, " @tsv ") {
+    83
+  } else if Str.eq(name, " @html ") {
+    84
+  } else if Str.eq(name, " @uri ") {
+    85
+  } else if Str.eq(name, " @sh ") {
+    86
+  } else if Str.eq(name, " @base64 ") {
+    87
+  } else if Str.eq(name, " @base64d ") {
+    88
+  } else {
+    0
+  };
+  let _ = Str.drop(name);
+  r
+}
+
+// Where the kind of a function stands in the table: behind ` NAME/ARITY`; -1 if it is not there.
+proc vjq.filter.row_of(ref table: Str, ref row: Str) -> i64 {
+  match text.find(table, row, 0) {
+    some(k) => k + Str.len(row),
+    none => -1,
+  }
+}
+
+fn vjq.filter.number(ref s: Str, i: i64, n: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) && text.is_digit(s[i]) {
+    vjq.filter.number(s, i + 1, 10 * n + s[i] - '0')
+  } else {
+    n
+  }
+}
+
+fn vjq.filter.known(ref v: vec.Vec(vjq.filter.Known), from: i64, arity: i64, i: i64) -> i64
+  decreases vec.len(v) - i {
+  if 0 <= i && i < vec.len(v) {
+    if v[i].from == from && v[i].arity == arity {
+      i
+    } else {
+      vjq.filter.known(v, from, arity, i + 1)
+    }
+  } else {
+    -1
+  }
+}
+
+// `NAME(`, how many parameters there are, and where the prelude defines it: behind `def `; -1 if it does not.
+proc vjq.filter.defined(ref prelude: Str, ref name: Str, arity: i64) -> i64 {
+  let what = Str.push(Str.concat("\ndef ", name), if arity == 0 { ':' } else { '(' });
+  let r = loop (i: i64 = 0) -> i64 {
+    match text.find(prelude, what, i) {
+      none => break(-1),
+      some(k) => {
+        // The parameters end with `):`.
+        let end = match text.find_byte(prelude, ':', k + 5) {
+          some(e) => e,
+          none => 0,
+        };
+        let n = if arity == 0 { 0 } else { 1 + search.count(prelude, ';', k + 5, end) };
+        if n == arity { break(k + 5) } else { continue(k + 5) }
+      },
+    }
+  };
+  Str.drop(what);
+  r
+}
+
+rec {
+  // Operators that bind at least as tight as `least`. `depth`: how many filters are open around this one.
+  proc vjq.filter.expression(
+    ref s: Str, p: vjq.filter.Parser, i: i64, least: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    if 256 < depth {
+      vjq.filter.wrong(p, i, "too many filters in each other")
+    } else {
+      loop (p: vjq.filter.Parser = vjq.filter.first(s, p, i, depth)) -> vjq.filter.Parser {
+        let w = vjq.filter.word(s, p.at);
+        let t = vjq.filter.strength(s, w);
+        if vjq.filter.is_bad(p) || t < least {
+          break(p)
+        } else {
+          let a = p.f;
+          // `|` and `//` take all to their right; comparisons and changes do not follow each other.
+          let p = vjq.filter.expression(
+            s, p, w.to, if t == 0 || t == 2 { t } else { t + 1 }, depth + 1
+          );
+          let b = p.f;
+          let both = vjq.filter.one(p, a) && vjq.filter.one(p, b);
+          let p = if vjq.filter.is_bad(p) {
+            p
+          } else {
+            match t {
+              0 => vjq.filter.add(p, vjq.filter.Node.pipe(a, b), both),
+              1 => vjq.filter.add(p, vjq.filter.Node.both(a, b), false),
+              2 => vjq.filter.add(p, vjq.filter.Node.otherwise(a, b), both),
+              3 => vjq.filter.add(
+                p, vjq.filter.Node.change(w.code, a, b),
+                vjq.filter.one(p, b) || w.code == '|' * 256 + '='
+              ),
+              4 => vjq.filter.add(p, vjq.filter.Node.or(a, b), both),
+              5 => vjq.filter.add(p, vjq.filter.Node.and(a, b), both),
+              _ => vjq.filter.add(p, vjq.filter.Node.binary(w.code, a, b), both),
+            }
+          };
+          let w = vjq.filter.word(s, p.at);
+          if (t == 3 || t == 6) && !vjq.filter.is_bad(p) && vjq.filter.strength(s, w) == t {
+            break(vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w)))
+          } else {
+            continue(p)
+          }
+        }
+      }
+    }
+  }
+
+  // What an operator can stand behind, and what takes all to its right.
+  proc vjq.filter.first(ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    if vjq.filter.is_word(s, w, "def") {
+      let old = vjq.filter.names(p);
+      let p = vjq.filter.definition(s, p, w.to, depth);
+      if vjq.filter.is_bad(p) {
+        p
+      } else {
+        let body = p.f;
+        let at = p.at;
+        let p = vjq.filter.expression(s, p, at, 0, depth + 1);
+        let rest = p.f;
+        let single = vjq.filter.one(p, rest);
+        vjq.filter.add(vjq.filter.forget(p, old), vjq.filter.Node.define(body, rest), single)
+      }
+    } else if vjq.filter.is_word(s, w, "label") {
+      let name = vjq.filter.word(s, w.to);
+      let bar = vjq.filter.word(s, name.to);
+      if name.kind != 6 {
+        vjq.filter.wrong(p, name.from, vjq.filter.unexpected(s, name))
+      } else if !vjq.filter.is_sign(bar, '|') {
+        vjq.filter.wrong(p, bar.from, vjq.filter.unexpected(s, bar))
+      } else {
+        let old = vjq.filter.names(p);
+        let p = vjq.filter.with_name(p, vjq.filter.Name.name(3, name.from, name.to, 0));
+        let p = vjq.filter.expression(s, p, bar.to, 0, depth + 1);
+        let body = p.f;
+        vjq.filter.add(vjq.filter.forget(p, old), vjq.filter.Node.label(body), false)
+      }
+    } else {
+      let p = vjq.filter.tight(s, p, i, depth);
+      let w = vjq.filter.word(s, p.at);
+      if vjq.filter.is_bad(p) || !vjq.filter.is_word(s, w, "as") {
+        p
+      } else {
+        let from = p.f;
+        let old = vjq.filter.names(p);
+        let p = vjq.filter.patterns(s, p, w.to, w.to, depth + 1);
+        let body = p.f;
+        let single = vjq.filter.one(p, from) && vjq.filter.one(p, body);
+        vjq.filter.add(vjq.filter.forget(p, old), vjq.filter.Node.bind(from, body), single)
+      }
+    }
+  }
+
+  // The pattern at `i` for a value, which gets the next name, and the filter behind `|`; the same for those behind `?//`. `all`: where the
+  // first pattern is. When there is more than one, the names that a pattern does not have are null.
+  proc vjq.filter.patterns(
+    ref s: Str, p: vjq.filter.Parser, all: i64, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let scan = vjq.filter.patterns_end(s, all);
+    let w = vjq.filter.word(s, scan.end);
+    if !vjq.filter.is_sign(w, '|') {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    } else {
+      let old = vjq.filter.names(p);
+      let p = vjq.filter.under(s, p, all, i, w.to, scan.many, depth);
+      let end = p.at;
+      // Behind this pattern: the next one, or the filter.
+      let next = vjq.filter.word(s, p.next);
+      if !vjq.filter.is_bad(p) && vjq.filter.is_sign(next, vjq.filter.other()) {
+        let a = p.f;
+        let p = vjq.filter.patterns(s, vjq.filter.forget(p, old), all, next.to, depth + 1);
+        let b = p.f;
+        vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.instead(a, b), false), end)
+      } else if !vjq.filter.is_bad(p) && !vjq.filter.is_sign(next, '|') {
+        vjq.filter.wrong(p, next.from, vjq.filter.unexpected(s, next))
+      } else {
+        p
+      }
+    }
+  }
+
+  // The filter at `at` with the names of the pattern at `i`, whose value gets a name first. Where the pattern ends is `next`.
+  proc vjq.filter.under(
+    ref s: Str, p: vjq.filter.Parser, all: i64, i: i64, at: i64, many: Bool, depth: i64
+  ) -> vjq.filter.Parser {
+    let value = vjq.filter.names(p);
+    let binds = vec.len(p.binds);
+    let w = vjq.filter.word(s, i);
+    let p = if w.kind == 6 && !many {
+      vjq.filter.moved(vjq.filter.with_name(p, vjq.filter.Name.name(1, w.from, w.to, 0)), w.to)
+    } else {
+      let p = vjq.filter.with_name(p, vjq.filter.Name.name(0, 0, 0, 0));
+      let p = if many { vjq.filter.nulls(s, p, all) } else { p };
+      vjq.filter.pattern(s, p, i, value, depth)
+    };
+    if vjq.filter.is_bad(p) {
+      p
+    } else {
+      let next = p.at;
+      let p = vjq.filter.expression(s, p, at, 0, depth + 1);
+      vjq.filter.wrapped(p, binds) with { next = next }
+    }
+  }
+
+  // The names that the pattern at `i` gives to parts of the value with the name number `value`.
+  proc vjq.filter.pattern(
+    ref s: Str, p: vjq.filter.Parser, i: i64, value: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    if 256 < depth {
+      vjq.filter.wrong(p, i, "too many filters in each other")
+    } else if w.kind == 6 {
+      let up = vjq.filter.names(p) - 1 - value;
+      let p = vjq.filter.add(p, vjq.filter.Node.variable(up), true);
+      vjq.filter.moved(vjq.filter.bound(p, vjq.filter.Name.name(1, w.from, w.to, 0)), w.to)
+    } else if vjq.filter.is_sign(w, '[') {
+      loop (p: vjq.filter.Parser = vjq.filter.moved(p, w.to), n: i64 = 0) -> vjq.filter.Parser {
+        if vjq.filter.is_bad(p) {
+          break(p)
+        } else {
+          let at = p.at;
+          let p = vjq.filter.literal(p, vjq.value.of_i64(n));
+          let key = p.f;
+          let p = vjq.filter.part_of(s, p, at, value, key, depth);
+          let w = vjq.filter.word(s, p.at);
+          if vjq.filter.is_sign(w, ',') {
+            continue(vjq.filter.moved(p, w.to), n + 1)
+          } else if vjq.filter.is_sign(w, ']') {
+            break(vjq.filter.moved(p, w.to))
+          } else {
+            break(vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w)))
+          }
+        }
+      }
+    } else if vjq.filter.is_sign(w, '{') {
+      loop (p: vjq.filter.Parser = vjq.filter.moved(p, w.to)) -> vjq.filter.Parser {
+        let w = vjq.filter.word(s, p.at);
+        // The name, and with `$` also a variable for the value.
+        let p = if vjq.filter.is_bad(p) {
+          p
+        } else if w.kind == 6 {
+          vjq.filter.moved(vjq.filter.quoted(p, text.slice(s, w.from + 1, w.to)), w.to)
+        } else if w.kind == 1 {
+          vjq.filter.moved(vjq.filter.quoted(p, text.slice(s, w.from, w.to)), w.to)
+        } else if w.kind == 3 {
+          vjq.filter.string(s, p, w.to, 0, depth)
+        } else if vjq.filter.is_sign(w, '(') {
+          vjq.filter.closed(s, p, w.to, ')', depth)
+        } else {
+          vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+        };
+        if vjq.filter.is_bad(p) {
+          break(p)
+        } else {
+          let key = p.f;
+          let c = vjq.filter.word(s, p.at);
+          let more = vjq.filter.is_sign(c, ':');
+          let p = if w.kind == 6 {
+            let end = p.at;
+            let p = vjq.filter.moved(vjq.filter.part_of(s, p, w.from, value, key, depth), end);
+            if more {
+              let top = vjq.filter.names(p) - 1;
+              vjq.filter.pattern(s, p, c.to, top, depth + 1)
+            } else {
+              p
+            }
+          } else if more {
+            vjq.filter.part_of(s, p, c.to, value, key, depth)
+          } else {
+            vjq.filter.wrong(p, c.from, vjq.filter.unexpected(s, c))
+          };
+          let e = vjq.filter.word(s, p.at);
+          if vjq.filter.is_sign(e, ',') {
+            continue(vjq.filter.moved(p, e.to))
+          } else if vjq.filter.is_sign(e, '}') {
+            break(vjq.filter.moved(p, e.to))
+          } else {
+            break(vjq.filter.wrong(p, e.from, vjq.filter.unexpected(s, e)))
+          }
+        }
+      }
+    } else {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    }
+  }
+
+  // The pattern at `i` for what the value has under `key`.
+  proc vjq.filter.part_of(
+    ref s: Str, p: vjq.filter.Parser, i: i64, value: i64, key: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let up = vjq.filter.names(p) - 1 - value;
+    let single = vjq.filter.one(p, key);
+    let p = vjq.filter.add(p, vjq.filter.Node.variable(up), true);
+    let of = p.f;
+    let p = vjq.filter.add(p, vjq.filter.Node.at(of, key), single);
+    let w = vjq.filter.word(s, i);
+    if w.kind == 6 {
+      vjq.filter.moved(vjq.filter.bound(p, vjq.filter.Name.name(1, w.from, w.to, 0)), w.to)
+    } else {
+      let p = vjq.filter.bound(p, vjq.filter.Name.name(0, 0, 0, 0));
+      let top = vjq.filter.names(p) - 1;
+      vjq.filter.pattern(s, p, i, top, depth + 1)
+    }
+  }
+
+  // `NAME: body;` or `NAME(a; $b): body;` behind `def`. Its name stays; `f` is the body.
+  proc vjq.filter.definition(
+    ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    let open = vjq.filter.word(s, w.to);
+    if w.kind != 1 || vjq.filter.is_keyword(s, w) {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    } else {
+      let own = vjq.filter.names(p);
+      let binds = vec.len(p.binds);
+      let p = vjq.filter.with_name(p, vjq.filter.Name.name(2, w.from, w.to, 0));
+      // The parameters are filters; those with `$` are bound to their values, too, when all are known.
+      let p = if !vjq.filter.is_sign(open, '(') {
+        vjq.filter.moved(p, w.to)
+      } else {
+        loop (p: vjq.filter.Parser = p, i: i64 = open.to) -> vjq.filter.Parser {
+          let a = vjq.filter.word(s, i);
+          let e = vjq.filter.word(s, a.to);
+          if a.kind != 1 && a.kind != 6 {
+            break(vjq.filter.wrong(p, a.from, vjq.filter.unexpected(s, a)))
+          } else {
+            let from = if a.kind == 6 { a.from + 1 } else { a.from };
+            let p = vjq.filter.with_name(p, vjq.filter.Name.name(2, from, a.to, 0));
+            if vjq.filter.is_sign(e, ';') {
+              continue(p, e.to)
+            } else if vjq.filter.is_sign(e, ')') {
+              break(vjq.filter.moved(p, e.to))
+            } else {
+              break(vjq.filter.wrong(p, e.from, vjq.filter.unexpected(s, e)))
+            }
+          }
+        }
+      };
+      let n = vjq.filter.names(p) - own - 1;
+      let p = vjq.filter.with_arity(p, own, n);
+      let p = loop (p: vjq.filter.Parser = p, k: i64 = 1) -> vjq.filter.Parser {
+        if n < k || vjq.filter.is_bad(p) {
+          break(p)
+        } else {
+          let x = vjq.filter.name_at(p, own + k);
+          if 0 < x.from && text.byte_at(s, x.from - 1) == '$' {
+            let up = vjq.filter.names(p) - 1 - (own + k);
+            let p = vjq.filter.add(p, vjq.filter.Node.call(up, -1), false);
+            continue(vjq.filter.bound(p, vjq.filter.Name.name(1, x.from - 1, x.to, 0)), k + 1)
+          } else {
+            continue(p, k + 1)
+          }
+        }
+      };
+      let c = vjq.filter.word(s, p.at);
+      if vjq.filter.is_bad(p) {
+        p
+      } else if !vjq.filter.is_sign(c, ':') {
+        vjq.filter.wrong(p, c.from, vjq.filter.unexpected(s, c))
+      } else {
+        let p = vjq.filter.wrapped(vjq.filter.expression(s, p, c.to, 0, depth + 1), binds);
+        let e = vjq.filter.word(s, p.at);
+        if vjq.filter.is_sign(e, ';') {
+          vjq.filter.moved(vjq.filter.forget(p, own + 1), e.to)
+        } else {
+          vjq.filter.wrong(p, e.from, vjq.filter.unexpected(s, e))
+        }
+      }
+    }
+  }
+
+  // A filter up to the byte `close`, and what is behind that.
+  proc vjq.filter.closed(
+    ref s: Str, p: vjq.filter.Parser, i: i64, close: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let p = vjq.filter.expression(s, p, i, 0, depth + 1);
+    let w = vjq.filter.word(s, p.at);
+    if vjq.filter.is_sign(w, close) {
+      vjq.filter.moved(p, w.to)
+    } else {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    }
+  }
+
+  // The same up to a word.
+  proc vjq.filter.until(
+    ref s: Str, p: vjq.filter.Parser, i: i64, ref name: Str, depth: i64
+  ) -> vjq.filter.Parser {
+    let p = vjq.filter.expression(s, p, i, 0, depth + 1);
+    let w = vjq.filter.word(s, p.at);
+    if vjq.filter.is_word(s, w, Str.clone(name)) {
+      vjq.filter.moved(p, w.to)
+    } else {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    }
+  }
+
+  // The string whose first quote is before `i`, with the filters in it, which are written as `format` says.
+  proc vjq.filter.string(
+    ref s: Str, p: vjq.filter.Parser, i: i64, format: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    // `parts`: the nodes by turns.
+    loop (
+      p: vjq.filter.Parser = p, parts: vec.Vec(i64) = vec.new(), from: i64 = i, i: i64 = i
+    ) -> vjq.filter.Parser {
+      let b = text.byte_at(s, i);
+      if b == '\\' && text.byte_at(s, i + 1) != '(' {
+        continue(p, parts, from, i + 2)
+      } else if 0 <= b && b != '"' && b != '\\' {
+        continue(p, parts, from, i + 1)
+      } else {
+        // The text up to here, with its escapes, is read as JSON. Unlike there, it may have line feeds.
+        let piece = Str.push(if 0 <= from { vjq.filter.escaped("", s, from, i) } else { "" }, '"');
+        let step(m, v, at, wrong) = vjq.read.string(
+          piece, vjq.value.new("", vec.new(), vjq.value.new_out(vjq.value.Sink.keep), vec.new()), 0
+        );
+        let whole = at == Str.len(piece);
+        // The text itself is put into the memory of the program.
+        let made = vjq.value.push_span("", piece, m, vjq.value.span(m, v));
+        vjq.value.free_out(vjq.value.free(m));
+        Str.drop(piece);
+        if b < 0 || wrong != 0 || !whole {
+          Str.drop(made);
+          vec.drop(parts);
+          break(
+            if b < 0 {
+              vjq.filter.wrong(p, i, "a string does not end")
+            } else {
+              vjq.filter.wrong(
+                p, from, vjq.read.reason(if wrong == 0 || wrong == 1 { 3 } else { wrong })
+              )
+            }
+          )
+        } else {
+          let p = vjq.filter.quoted(p, made);
+          let f = p.f;
+          if b == '"' && vec.len(parts) == 0 {
+            vec.drop(parts);
+            break(vjq.filter.moved(p, i + 1))
+          } else {
+            let parts = vec.push(parts, f);
+            if b == '"' {
+              let p = vjq.filter.chain(p, parts, false);
+              let first = p.f;
+              let single = vjq.filter.one(p, first);
+              break(
+                vjq.filter.moved(
+                  vjq.filter.add(p, vjq.filter.Node.text(first, format), single), i + 1
+                )
+              )
+            } else {
+              let p = vjq.filter.closed(s, p, i + 2, ')', depth);
+              let f = p.f;
+              let at = p.at;
+              if vjq.filter.is_bad(p) {
+                vec.drop(parts);
+                break(p)
+              } else {
+                continue(p, vec.push(parts, f), at, at)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // `{..}` behind the brace.
+  proc vjq.filter.members(
+    ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    loop (
+      p: vjq.filter.Parser = p, parts: vec.Vec(i64) = vec.new(), i: i64 = i
+    ) -> vjq.filter.Parser {
+      let w = vjq.filter.word(s, i);
+      if vjq.filter.is_bad(p) {
+        vec.drop(parts);
+        break(p)
+      } else if vjq.filter.is_sign(w, '}') {
+        let p = vjq.filter.chain(p, parts, true);
+        let first = p.f;
+        let single = vjq.filter.one(p, first);
+        break(vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.object(first), single), w.to))
+      } else {
+        // A name, a string, a variable, or a filter in parentheses.
+        let p = if w.kind == 1 {
+          vjq.filter.moved(vjq.filter.quoted(p, text.slice(s, w.from, w.to)), w.to)
+        } else if w.kind == 6 {
+          vjq.filter.moved(vjq.filter.quoted(p, text.slice(s, w.from + 1, w.to)), w.to)
+        } else if w.kind == 3 {
+          vjq.filter.string(s, p, w.to, 0, depth)
+        } else if w.kind == 7 {
+          vjq.filter.format(s, p, w, depth)
+        } else if vjq.filter.is_sign(w, '(') {
+          vjq.filter.closed(s, p, w.to, ')', depth)
+        } else {
+          vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+        };
+        let name = p.f;
+        let c = vjq.filter.word(s, p.at);
+        let p = if vjq.filter.is_bad(p) {
+          p
+        } else if vjq.filter.is_sign(c, ':') && w.kind != 6 {
+          vjq.filter.member(s, p, c.to, depth)
+        } else if w.kind == 5 {
+          vjq.filter.wrong(p, c.from, vjq.filter.unexpected(s, c))
+        } else if w.kind == 6 {
+          // `{$a}` is `{a: $a}`.
+          vjq.filter.term(s, p, w.from, depth)
+        } else {
+          // `{a}` is `{a: .a}`.
+          let at = p.at;
+          let single = vjq.filter.one(p, name);
+          let p = vjq.filter.add(p, vjq.filter.Node.same, true);
+          let same = p.f;
+          vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.at(same, name), single), at)
+        };
+        let f = p.f;
+        let parts = vec.push(vec.push(parts, name), f);
+        let e = vjq.filter.word(s, p.at);
+        if vjq.filter.is_sign(e, ',') {
+          continue(p, parts, e.to)
+        } else if vjq.filter.is_sign(e, '}') {
+          continue(p, parts, e.from)
+        } else {
+          continue(vjq.filter.wrong(p, e.from, vjq.filter.unexpected(s, e)), parts, e.from)
+        }
+      }
+    }
+  }
+
+  // The value of a member: terms with `|` between them.
+  proc vjq.filter.member(
+    ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let p = vjq.filter.tight(s, p, i, depth + 1);
+    let a = p.f;
+    let bar = vjq.filter.word(s, p.at);
+    if !vjq.filter.is_bad(p) && vjq.filter.is_sign(bar, '|') {
+      let p = vjq.filter.member(s, p, bar.to, depth + 1);
+      let b = p.f;
+      let single = vjq.filter.one(p, a) && vjq.filter.one(p, b);
+      vjq.filter.add(p, vjq.filter.Node.pipe(a, b), single)
+    } else {
+      p
+    }
+  }
+
+  // What is in brackets behind the last filter: `[]`, `[i]` or `[i:j]`. `i`: behind the bracket.
+  proc vjq.filter.brackets(
+    ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    let of = p.f;
+    if vjq.filter.is_sign(w, ']') {
+      vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.each(of), false), w.to)
+    } else {
+      let open = vjq.filter.is_sign(w, ':');
+      let p = if open {
+        vjq.filter.moved(vjq.filter.literal(p, 0), w.from)
+      } else {
+        vjq.filter.expression(s, p, i, 0, depth + 1)
+      };
+      let from = p.f;
+      let w = vjq.filter.word(s, p.at);
+      if vjq.filter.is_bad(p) {
+        p
+      } else if vjq.filter.is_sign(w, ']') && !open {
+        let single = vjq.filter.one(p, of) && vjq.filter.one(p, from);
+        vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.at(of, from), single), w.to)
+      } else if vjq.filter.is_sign(w, ':') {
+        let e = vjq.filter.word(s, w.to);
+        let p = if !open && vjq.filter.is_sign(e, ']') {
+          vjq.filter.moved(vjq.filter.literal(p, 0), e.to)
+        } else {
+          vjq.filter.closed(s, p, w.to, ']', depth)
+        };
+        let to = p.f;
+        let single = vjq.filter.one(p, of) && vjq.filter.one(p, from) && vjq.filter.one(p, to);
+        vjq.filter.add(p, vjq.filter.Node.part(of, from, to), single)
+      } else {
+        vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+      }
+    }
+  }
+
+  // `if` with the word before `i`.
+  proc vjq.filter.choice(
+    ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let p = vjq.filter.until(s, p, i, "then", depth);
+    let c = p.f;
+    let at = p.at;
+    let p = if vjq.filter.is_bad(p) { p } else { vjq.filter.expression(s, p, at, 0, depth + 1) };
+    let a = p.f;
+    let w = vjq.filter.word(s, p.at);
+    let p = if vjq.filter.is_bad(p) {
+      p
+    } else if vjq.filter.is_word(s, w, "elif") {
+      if 256 < depth {
+        vjq.filter.wrong(p, w.from, "too many filters in each other")
+      } else {
+        vjq.filter.choice(s, p, w.to, depth + 1)
+      }
+    } else if vjq.filter.is_word(s, w, "else") {
+      vjq.filter.until(s, p, w.to, "end", depth)
+    } else if vjq.filter.is_word(s, w, "end") {
+      vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.same, true), w.to)
+    } else {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    };
+    let b = p.f;
+    let single = vjq.filter.one(p, c) && vjq.filter.one(p, a) && vjq.filter.one(p, b);
+    vjq.filter.add(p, vjq.filter.Node.choose(c, a, b), single)
+  }
+
+  // `reduce` and `foreach` behind the word.
+  proc vjq.filter.folded(
+    ref s: Str, p: vjq.filter.Parser, i: i64, each: Bool, depth: i64
+  ) -> vjq.filter.Parser {
+    let p = vjq.filter.term(s, p, i, depth + 1);
+    let from = p.f;
+    let w = vjq.filter.word(s, p.at);
+    if vjq.filter.is_bad(p) {
+      p
+    } else if !vjq.filter.is_word(s, w, "as") {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    } else {
+      let scan = vjq.filter.patterns_end(s, w.to);
+      let open = vjq.filter.word(s, scan.end);
+      if scan.many {
+        vjq.filter.wrong(p, w.to, "`?//` in `reduce` or `foreach` is not in vjq")
+      } else if !vjq.filter.is_sign(open, '(') {
+        vjq.filter.wrong(p, open.from, vjq.filter.unexpected(s, open))
+      } else {
+        let p = vjq.filter.expression(s, p, open.to, 0, depth + 1);
+        let start = p.f;
+        let a = vjq.filter.word(s, p.at);
+        let p = if vjq.filter.is_sign(a, ';') {
+          vjq.filter.step(s, p, w.to, a.to, depth)
+        } else {
+          vjq.filter.wrong(p, a.from, vjq.filter.unexpected(s, a))
+        };
+        let step = p.f;
+        let b = vjq.filter.word(s, p.at);
+        let third = each && vjq.filter.is_sign(b, ';');
+        let p = if third && !vjq.filter.is_bad(p) {
+          vjq.filter.step(s, p, w.to, b.to, depth)
+        } else {
+          p
+        };
+        let last = if third { p.f } else { -1 };
+        let e = vjq.filter.word(s, p.at);
+        let single = vjq.filter.one(p, start);
+        if !vjq.filter.is_sign(e, ')') {
+          vjq.filter.wrong(p, e.from, vjq.filter.unexpected(s, e))
+        } else {
+          vjq.filter.moved(
+            if each {
+              vjq.filter.add(p, vjq.filter.Node.foreach(from, start, step, last), false)
+            } else {
+              vjq.filter.add(p, vjq.filter.Node.reduce(from, start, step), single)
+            },
+            e.to
+          )
+        }
+      }
+    }
+  }
+
+  // The filter at `at` for each value that the pattern at `i` is for.
+  proc vjq.filter.step(
+    ref s: Str, p: vjq.filter.Parser, i: i64, at: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let old = vjq.filter.names(p);
+    let p = vjq.filter.under(s, p, i, i, at, false, depth);
+    let end = vjq.filter.word(s, p.next);
+    let p = if vjq.filter.is_sign(end, '(') {
+      p
+    } else {
+      vjq.filter.wrong(p, end.from, vjq.filter.unexpected(s, end))
+    };
+    vjq.filter.forget(p, old)
+  }
+
+  // `@name`, and `@name ".."`.
+  proc vjq.filter.format(
+    ref s: Str, p: vjq.filter.Parser, w: vjq.filter.Word, depth: i64
+  ) -> vjq.filter.Parser {
+    let op = vjq.filter.format_of(s, w);
+    // One that is not there is an error for the value that comes to it, with its name: see `vjq.more.format`.
+    let p = if op == 0 { vjq.filter.quoted(p, text.slice(s, w.from + 1, w.to)) } else { p };
+    let op = if op == 0 { -vjq.filter.said(p, p.f) } else { op };
+    let q = vjq.filter.word(s, w.to);
+    if q.kind == 3 {
+      vjq.filter.string(s, p, q.to, op, depth)
+    } else {
+      vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.value(op, -1), true), w.to)
+    }
+  }
+
+  // The function `w`, with its arguments if there are some.
+  proc vjq.filter.function(
+    ref s: Str, p: vjq.filter.Parser, w: vjq.filter.Word, depth: i64
+  ) -> vjq.filter.Parser {
+    let open = vjq.filter.word(s, w.to);
+    let got(p, args) = if !vjq.filter.is_sign(open, '(') {
+      vjq.filter.Given.got(vjq.filter.moved(p, w.to), vec.new())
+    } else {
+      loop (
+        p: vjq.filter.Parser = p, args: vec.Vec(i64) = vec.new(), i: i64 = open.to
+      ) -> vjq.filter.Given {
+        let p = vjq.filter.expression(s, p, i, 0, depth + 1);
+        let args = vec.push(args, p.f);
+        let e = vjq.filter.word(s, p.at);
+        if vjq.filter.is_bad(p) {
+          break(vjq.filter.Given.got(p, args))
+        } else if vjq.filter.is_sign(e, ';') {
+          continue(p, args, e.to)
+        } else if vjq.filter.is_sign(e, ')') {
+          break(vjq.filter.Given.got(vjq.filter.moved(p, e.to), args))
+        } else {
+          break(
+            vjq.filter.Given.got(vjq.filter.wrong(p, e.from, vjq.filter.unexpected(s, e)), args)
+          )
+        }
+      }
+    };
+    let n = vec.len(args);
+    let up = vjq.filter.look(p, s, 2, w, n);
+    let end = p.at;
+    if vjq.filter.is_bad(p) {
+      vec.drop(args);
+      p
+    } else if 0 <= up {
+      let p = vjq.filter.chain(p, args, true);
+      let first = p.f;
+      vjq.filter.add(p, vjq.filter.Node.call(up, first), false)
+    } else {
+      let name = text.slice(s, w.from, w.to);
+      let row = std.push_i64(Str.push(Str.concat(" ", name), '/'), n);
+      let table = vjq.filter.table();
+      let found = vjq.filter.row_of(table, row);
+      let r = if 0 <= found {
+        let a = vjq.read.stacked(args, 0);
+        let b = vjq.read.stacked(args, 1);
+        let c = vjq.read.stacked(args, 2);
+        let kind = text.byte_at(table, found);
+        let p = if kind == 'v' {
+          let op = vjq.filter.number(table, found + 1, 0);
+          vjq.filter.chain(p, args, 230 <= op && op < 240)
+        } else {
+          vec.drop(args);
+          p
+        };
+        let first = p.f;
+        vjq.filter.of_table(p, kind, vjq.filter.number(table, found + 1, 0), first, a, b, c)
+      } else {
+        let prelude = vjq.filter.prelude();
+        let from = vjq.filter.defined(prelude, name, n);
+        let r = if from < 0 {
+          vec.drop(args);
+          vjq.filter.wrong(p, w.from, vjq.filter.absent(s, w, n))
+        } else {
+          let p = vjq.filter.chain(p, args, true);
+          let first = p.f;
+          let p = vjq.filter.learned(prelude, p, from, n);
+          let body = p.f;
+          let single = vjq.filter.one(p, body);
+          vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.known(body, first), single), end)
+        };
+        Str.drop(prelude);
+        r
+      };
+      Str.drop(table);
+      Str.drop(row);
+      Str.drop(name);
+      r
+    }
+  }
+
+  // The body of the function of the prelude whose name is at `from`.
+  proc vjq.filter.learned(
+    ref prelude: Str, p: vjq.filter.Parser, from: i64, arity: i64
+  ) -> vjq.filter.Parser {
+    let old = vjq.filter.known(p.knows, from, arity, 0);
+    if 0 <= old && old < vec.len(p.knows) {
+      let body = p.knows[old].body;
+      p with { f = body }
+    } else {
+      // Nothing from the program can be named there.
+      let parser(m, nodes, single, names, binds, knows, wrong, at, next, f, uses) = p;
+      let p = vjq.filter.definition(
+        prelude,
+        vjq.filter.Parser.parser(
+          m, nodes, single, vec.new(), binds, knows, wrong, at, next, f, uses
+        ),
+        from, 0
+      );
+      let parser(m, nodes, single, inner, binds, knows, wrong, _, next, f, uses) = p;
+      vec.drop(inner);
+      vjq.filter.Parser.parser(
+        m, nodes, single, names, binds, vec.push(knows, vjq.filter.Known.known(from, arity, f)),
+        wrong, at, next, f, uses
+      )
+    }
+  }
+
+  // A term, or `-` and what binds tighter than `+`.
+  proc vjq.filter.tight(ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    if vjq.filter.is_sign(w, '-') {
+      // As in `jq`, `-a * b` is `-(a * b)`.
+      let p = vjq.filter.expression(s, p, w.to, 8, depth + 1);
+      let f = p.f;
+      let single = vjq.filter.one(p, f);
+      vjq.filter.add(p, vjq.filter.Node.minus(f), single)
+    } else {
+      vjq.filter.term(s, p, i, depth)
+    }
+  }
+
+  // A term without what stands behind it.
+  proc vjq.filter.plain(ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64) -> vjq.filter.Parser {
+    let w = vjq.filter.word(s, i);
+    if w.kind == 1 {
+      if vjq.filter.is_word(s, w, "null") {
+        vjq.filter.moved(vjq.filter.literal(p, vjq.value.null()), w.to)
+      } else if vjq.filter.is_word(s, w, "true") {
+        vjq.filter.moved(vjq.filter.literal(p, vjq.value.yes()), w.to)
+      } else if vjq.filter.is_word(s, w, "false") {
+        vjq.filter.moved(vjq.filter.literal(p, vjq.value.no()), w.to)
+      } else if vjq.filter.is_word(s, w, "if") {
+        vjq.filter.choice(s, p, w.to, depth + 1)
+      } else if vjq.filter.is_word(s, w, "reduce") {
+        vjq.filter.folded(s, p, w.to, false, depth)
+      } else if vjq.filter.is_word(s, w, "foreach") {
+        vjq.filter.folded(s, p, w.to, true, depth)
+      } else if vjq.filter.is_word(s, w, "try") {
+        let p = vjq.filter.tight(s, p, w.to, depth + 1);
+        let f = p.f;
+        let c = vjq.filter.word(s, p.at);
+        if !vjq.filter.is_bad(p) && vjq.filter.is_word(s, c, "catch") {
+          let p = vjq.filter.tight(s, p, c.to, depth + 1);
+          let g = p.f;
+          vjq.filter.add(p, vjq.filter.Node.attempt(f, g), false)
+        } else {
+          vjq.filter.add(p, vjq.filter.Node.attempt(f, -1), false)
+        }
+      } else if vjq.filter.is_word(s, w, "break") {
+        let name = vjq.filter.word(s, w.to);
+        let up = vjq.filter.look(p, s, 3, name, 0);
+        if name.kind != 6 {
+          vjq.filter.wrong(p, name.from, vjq.filter.unexpected(s, name))
+        } else if up < 0 {
+          vjq.filter.wrong(
+            p, name.from,
+            json.push_all(text.append_range("there is no `label ", s, name.from, name.to), "`")
+          )
+        } else {
+          vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.leave(up), true), name.to)
+        }
+      } else if vjq.filter.is_word(s, w, "import") || vjq.filter.is_word(s, w, "include") {
+        vjq.filter.wrong(p, w.from, vjq.filter.absent(s, w, -1))
+      } else if vjq.filter.is_keyword(s, w) {
+        vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+      } else {
+        vjq.filter.function(s, p, w, depth)
+      }
+    } else if w.kind == 2 {
+      // The text of the program is not kept, so a number goes into the pool, as JSON has it: `.5` is 0.5 and `1.` is 1.
+      let end = vjq.filter.number_end(s, w.from);
+      let t = vjq.filter.number_text(s, w.from, end);
+      let parser(m, nodes, single, names, binds, knows, bad, _, next, f, uses) = p;
+      let step(m, v, at, wrong) = vjq.read.number(t, m, 0);
+      let made = vjq.value.tag(v) == vjq.value.made_number();
+      let start = vjq.value.pool_size(m);
+      let m = if made || wrong != 0 { m } else { vjq.value.write(m, text.slice(t, 0, at)) };
+      let v = if made {
+        v
+      } else {
+        vjq.value.of(vjq.value.made_number(), i64.or(i64.shl(start, 24), at))
+      };
+      Str.drop(t);
+      let p = vjq.filter.Parser.parser(
+        m, nodes, single, names, binds, knows, bad, end, next, f, uses
+      );
+      if wrong != 0 {
+        vjq.filter.wrong(p, w.from, vjq.read.reason(wrong))
+      } else {
+        vjq.filter.literal(p, v)
+      }
+    } else if w.kind == 3 {
+      vjq.filter.string(s, p, w.to, 0, depth)
+    } else if w.kind == 4 {
+      let p = vjq.filter.add(p, vjq.filter.Node.same, true);
+      let of = p.f;
+      let p = vjq.filter.quoted(p, text.slice(s, w.from, w.to));
+      let by = p.f;
+      vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.at(of, by), true), w.to)
+    } else if w.kind == 6 {
+      let up = vjq.filter.look(p, s, 1, w, 0);
+      let special = Str.push(text.append_range(" ", s, w.from, w.to), ' ');
+      let r = if 0 <= up {
+        vjq.filter.add(p, vjq.filter.Node.variable(up), true)
+      } else if Str.eq(special, " $__loc__ ") {
+        let line = 1 + search.count(s, 10, 0, w.from);
+        let p = vjq.filter.quoted(p, "file");
+        let a = p.f;
+        let p = vjq.filter.quoted(p, "<top-level>");
+        let b = p.f;
+        let p = vjq.filter.quoted(p, "line");
+        let c = p.f;
+        let p = vjq.filter.literal(p, vjq.value.of_i64(line));
+        let d = p.f;
+        let p = vjq.filter.chain(
+          p, vec.push(vec.push(vec.push(vec.push(vec.new(i64), a), b), c), d), true
+        );
+        let first = p.f;
+        vjq.filter.add(p, vjq.filter.Node.object(first), true)
+      } else if Str.eq(special, " $ENV ") {
+        vjq.filter.add(p, vjq.filter.Node.value(74, -1), true)
+      } else {
+        vjq.filter.wrong(
+          p, w.from, json.push_all(text.append_range("`", s, w.from, w.to), "` has no value here")
+        )
+      };
+      Str.drop(special);
+      vjq.filter.moved(r, w.to)
+    } else if w.kind == 7 {
+      vjq.filter.format(s, p, w, depth)
+    } else if vjq.filter.is_sign(w, '.') {
+      let p = vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.same, true), w.to);
+      if text.byte_at(s, w.to) == '"' {
+        let of = p.f;
+        vjq.filter.named(s, p, of, w.to + 1, depth)
+      } else {
+        p
+      }
+    } else if vjq.filter.is_sign(w, vjq.filter.two('.', '.')) {
+      vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.flow(5, 0, 0, 0), false), w.to)
+    } else if vjq.filter.is_sign(w, '(') {
+      vjq.filter.closed(s, p, w.to, ')', depth)
+    } else if vjq.filter.is_sign(w, '[') {
+      let e = vjq.filter.word(s, w.to);
+      let p = if vjq.filter.is_sign(e, ']') {
+        vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.flow(1, 0, 0, 0), false), e.to)
+      } else {
+        vjq.filter.closed(s, p, w.to, ']', depth)
+      };
+      let f = p.f;
+      vjq.filter.add(p, vjq.filter.Node.list(f), true)
+    } else if vjq.filter.is_sign(w, '{') {
+      vjq.filter.members(s, p, w.to, depth)
+    } else {
+      vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w))
+    }
+  }
+
+  // `of."name"`, with the quote before `i`.
+  proc vjq.filter.named(
+    ref s: Str, p: vjq.filter.Parser, of: i64, i: i64, depth: i64
+  ) -> vjq.filter.Parser {
+    let p = vjq.filter.string(s, p, i, 0, depth);
+    let by = p.f;
+    let single = vjq.filter.one(p, of) && vjq.filter.one(p, by);
+    vjq.filter.add(p, vjq.filter.Node.at(of, by), single)
+  }
+
+  // A filter without operators around it.
+  proc vjq.filter.term(ref s: Str, p: vjq.filter.Parser, i: i64, depth: i64) -> vjq.filter.Parser {
+    if 256 < depth {
+      vjq.filter.wrong(p, i, "too many filters in each other")
+    } else {
+      // `step`: the last thing that was read is a step from one value to another, and not something in parentheses.
+      let first = vjq.filter.word(s, i);
+      let path = first.kind == 4 || vjq.filter.is_sign(first, '.');
+      loop (
+        p: vjq.filter.Parser = vjq.filter.plain(s, p, i, depth), step: Bool = path
+      ) -> vjq.filter.Parser {
+        let of = p.f;
+        let w = vjq.filter.word(s, p.at);
+        let next = vjq.filter.word(s, w.to);
+        if vjq.filter.is_bad(p) {
+          break(p)
+        } else if w.kind == 4 {
+          let p = vjq.filter.quoted(p, text.slice(s, w.from, w.to));
+          let by = p.f;
+          let single = vjq.filter.one(p, of);
+          continue(
+            vjq.filter.moved(vjq.filter.add(p, vjq.filter.Node.at(of, by), single), w.to), true
+          )
+        } else if vjq.filter.is_sign(w, '.') && text.byte_at(s, w.to) == '"' {
+          continue(vjq.filter.named(s, p, of, w.to + 1, depth), true)
+        } else if vjq.filter.is_sign(w, '[') {
+          continue(vjq.filter.brackets(s, p, w.to, depth), true)
+        } else if vjq.filter.is_sign(w, '.') && vjq.filter.is_sign(next, '[') {
+          continue(vjq.filter.brackets(s, p, next.to, depth), true)
+        } else if vjq.filter.is_sign(w, '?') {
+          continue(
+            vjq.filter.moved(
+              vjq.filter.add(
+                p,
+                vjq.filter.Node.attempt(
+                  of, if step && vjq.filter.is_step(p, of) { -2 } else { -1 }
+                ),
+                false
+              ),
+              w.to
+            ),
+            false
+          )
+        } else {
+          break(p)
+        }
+      }
+    }
+  }
+}
+
+// Reads all of `s` from `start` on. `names`: how many names stand before it, each a variable with `$`, that get their values from the frames.
+proc vjq.filter.parse(
+  ref s: Str, m: vjq.value.Memory, names: vec.Vec(vjq.filter.Name), start: i64
+) -> vjq.filter.Parser {
+  let p = vjq.filter.Parser.parser(
+    m, vec.new(), vec.new(), names, vec.new(), vec.new(), "", start, start, 0, 0
+  );
+  // A program with nothing in it changes nothing, and so does one with functions only.
+  let first = vjq.filter.word(s, start);
+  if first.kind == 0 {
+    vjq.filter.add(p, vjq.filter.Node.same, true)
+  } else {
+    let p = vjq.filter.expression(s, p, start, 0, 0);
+    let w = vjq.filter.word(s, p.at);
+    if w.kind == 0 { p } else { vjq.filter.wrong(p, w.from, vjq.filter.unexpected(s, w)) }
+  }
+}

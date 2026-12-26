@@ -1,0 +1,928 @@
+// The other side for `talk.mjs`.
+// `serve PORT THREADS [CERT KEY]`: a server. Without a certificate it speaks HTTP/2 with whoever begins with that, but not with `OLD=1`.
+// `ask PORT [CA]`: a client with one connection. Each line from outside is a request, `METHOD TARGET BYTES`, and each line it prints the answer. With `+` before the
+// bytes the body goes out in pieces.
+// `blocks LIMIT`: reads blocks of fields, one in each line, in hexadecimal digits, and prints the fields.
+// `noise SEED MS`: gives both sides of a connection frames that are cut, changed and made up, and blocks of fields as well.
+import "std/http.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/random.vow";
+import "std/sse.vow";
+
+proc bytes(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = text.with_capacity(n)) -> Str where 0 <= i {
+    if i < n { continue(i + 1, text.push_byte(s, i64.rem(i * 7, 251))) } else { break(s) }
+  }
+}
+
+// A number that depends on every byte and its place.
+proc sum(ref s: Str, from: i64) -> i64 {
+  loop (i: i64 = 0, x: i64 = from) -> i64 where 0 <= i {
+    if i < Str.len(s) {
+      continue(i + 1, i64.rem(x * 31 + text.byte_at(s, i) + 1, 1000000007))
+    } else {
+      break(x)
+    }
+  }
+}
+
+proc number(ref target: Str, ref name: Str, other: i64) -> i64 {
+  match http.query(target, name) {
+    none => other,
+    some(s) => {
+      let n = option.or(text.parse_i64(s), other);
+      Str.drop(s);
+      n
+    },
+  }
+}
+
+// ----- The server -----
+
+// Reads a body in pieces and says how much there was.
+proc count(u: http.Upload) -> http.Turn(Unit) {
+  loop (u: http.Upload = u, n: i64 = 0, x: i64 = 0) -> http.Turn(Unit) {
+    match http.read(u) {
+      some(u, s) => {
+        let n = n + Str.len(s);
+        let x = sum(s, x);
+        Str.drop(s);
+        continue(u, n, x)
+      },
+      end(w, hs) => {
+        let last = http.get(hs, "x-last", "-");
+        http.drop_headers(hs);
+        let r = http.text(200, $"{n} {x} {last}");
+        Str.drop(last);
+        break(http.Turn.go(Unit.unit, http.respond(w, r)))
+      },
+      closed(why) => break(http.Turn.left(Unit.unit)),
+    }
+  }
+}
+
+proc told(ref q: http.Request, ref w: http.Waiting) -> http.Response {
+  let spoken = http.spoken(w);
+  let host = http.get(q.headers, "host", "-");
+  let cookie = http.get(q.headers, "cookie", "-");
+  let a = http.get(q.headers, "x-a", "-");
+  let n = Str.len(q.body);
+  let r = http.text(200, $"{spoken} {q.method} {q.target} {host} [{cookie}] [{a}] {n}");
+  Str.drop(spoken);
+  Str.drop(host);
+  Str.drop(cookie);
+  Str.drop(a);
+  r
+}
+
+// Sends `n` pieces with a pause before each, while somebody wants them.
+proc drip(w: http.Waiting, n: i64, pause: i64) -> http.Conn {
+  let t = http.start(w, 200, http.add(http.Headers.nil, "Content-Type", "text/plain"));
+  loop (t: http.Stream = t, i: i64 = 0) -> http.Conn {
+    if t.form == 2 {
+      print_line($"gone {i}");
+      break(http.finish(t))
+    } else if i < n {
+      let u = time.sleep(pause);
+      let s = $"piece {i}\n";
+      let t = http.send(t, s);
+      Str.drop(s);
+      continue(t, i + 1)
+    } else {
+      break(http.finish_with(t, http.add(http.Headers.nil, "X-Sum", "7")))
+    }
+  }
+}
+
+proc events(w: http.Waiting, n: i64) -> http.Conn {
+  loop (t: http.Stream = sse.start(w), i: i64 = 0) -> http.Conn {
+    if i < n && sse.alive(t) {
+      let one = $"{i}";
+      let t = sse.send(t, "", "", one);
+      Str.drop(one);
+      let u = time.sleep(100000000);
+      continue(t, i + 1)
+    } else {
+      break(http.finish(t))
+    }
+  }
+}
+
+proc made(w: http.Waiting, ref q: http.Request) -> http.Turn(Unit) {
+  let path = http.path(q.target);
+  let kind = if Str.eq(path, "/bytes") {
+    1
+  } else if Str.eq(path, "/drip") {
+    2
+  } else if Str.eq(path, "/close") {
+    3
+  } else if Str.eq(path, "/stop") {
+    4
+  } else if Str.eq(path, "/echo") {
+    5
+  } else if Str.eq(path, "/status") {
+    6
+  } else if Str.eq(path, "/wrong") {
+    7
+  } else if Str.eq(path, "/slow") {
+    8
+  } else if Str.eq(path, "/events") {
+    9
+  } else if Str.eq(path, "/own") {
+    10
+  } else {
+    0
+  };
+  Str.drop(path);
+  let u = Unit.unit;
+  match kind {
+    1 => http.Turn.go(u, http.respond(w, http.text(200, bytes(number(q.target, "n", 10000))))),
+    2 => http.Turn.go(u, drip(w, number(q.target, "n", 3), number(q.target, "ms", 1) * 1000000)),
+    3 => http.Turn.go(
+      u,
+      http.respond(
+        w, http.Response.mk(200, http.add(http.Headers.nil, "Connection", "close"), "bye")
+      ),
+    ),
+    4 => http.Turn.stop(u, http.respond(w, http.text(200, "stopped"))),
+    5 => http.Turn.go(u, http.respond(w, http.text(200, Str.clone(q.body)))),
+    6 => http.Turn.go(u, http.respond(w, http.text(number(q.target, "n", 200), "content"))),
+    7 => http.Turn.go(
+      u,
+      http.respond(
+        w, http.Response.mk(200, http.add(http.Headers.nil, "x-a", "1\r\nx-b: 2"), "bad")
+      ),
+    ),
+    8 => {
+      time.sleep(number(q.target, "ms", 1) * 1000000);
+      http.Turn.go(u, http.respond(w, http.text(200, "late")))
+    },
+    9 => http.Turn.go(u, events(w, number(q.target, "n", 3))),
+    10 => {
+      let r = http.text(200, if http.is_own(w, q) { "own" } else { "another" });
+      http.Turn.go(u, http.respond(w, r))
+    },
+    _ => {
+      let r = told(q, w);
+      http.Turn.go(u, http.respond(w, r))
+    },
+  }
+}
+
+// Whether the body is to come with the request.
+proc bodied(ref q: http.Request) -> Bool {
+  let all = text.starts_with(q.target, "/count/all");
+  all || !text.starts_with(q.target, "/count") && !text.starts_with(q.target, "/unread")
+}
+
+proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {
+  print_line("ready");
+  let u = Unit.unit;
+  let limits = http.with_times(http.with_body(http.limits(), 20000000), wait, 6 * wait);
+  let limits = match env.var("OLD") {
+    value(s) => {
+      Str.drop(s);
+      limits
+    },
+    missing => http.with_known_two(limits),
+    error(code) => limits,
+  };
+  http.serve_open(
+    l, f, threads, limits, u, proc(ref u: Unit) => u, bodied, proc(
+      e: Unit, u: http.Upload, q: http.Request
+    ) => if text.starts_with(q.target, "/count") {
+      http.drop_request(q);
+      count(u)
+    } else if text.starts_with(q.target, "/unread") {
+      http.drop_request(q);
+      http.Turn.go(e, http.respond(http.unread(u), http.text(403, "no")))
+    } else {
+      http.on_whole(e, u, q, proc(e: Unit, w: http.Waiting, q: http.Request) => {
+        let r = made(w, q);
+        http.drop_request(q);
+        r
+      })
+    },
+    proc(e: Unit) => e
+  )
+}
+
+// ----- The client -----
+
+type Line : Own { line(method: Str, target: Str, n: i64, pieces: Bool) }
+
+proc read(ref s: Str) -> Line {
+  let words = text.words(s);
+  let size = text.nth(words, 2, "0");
+  let pieces = text.byte_at(size, 0) == '+';
+  let digits = text.slice(size, if pieces { 1 } else { 0 }, Str.len(size));
+  let n = option.or(text.parse_i64(digits), 0);
+  Str.drop(digits);
+  Str.drop(size);
+  let l = Line.line(text.nth(words, 0, "GET"), text.nth(words, 1, "/"), n, pieces);
+  text.drop_list(words);
+  l
+}
+
+type Asked : Own { ok(c: http.Client), gone }
+
+proc single(c: http.Client, method: Str, target: Str, n: i64, pieces: Bool) -> Asked {
+  let hs = http.add(http.Headers.nil, "X-A", "from a client");
+  let begun = if pieces {
+    let t = http.begin_sending(c, method, target, hs);
+    http.answered(
+      loop (t: http.Sending = t, i: i64 = 0) -> http.Sending {
+        if i < n {
+          let m = if n - i < 5000 { n - i } else { 5000 };
+          let s = bytes(m);
+          let t = http.give(t, s);
+          Str.drop(s);
+          continue(t, i + m)
+        } else {
+          break(t)
+        }
+      },
+    )
+  } else {
+    http.begin(c, method, target, hs, bytes(n))
+  };
+  match begun {
+    error(code) => {
+      let why = tls.message(code);
+      print_line($"error {why}");
+      Str.drop(why);
+      Asked.gone
+    },
+    ok(d, status, hs) => {
+      let kind = http.get(hs, "content-type", "-");
+      http.drop_headers(hs);
+      loop (d: http.Download = d, n: i64 = 0, x: i64 = 0, kind: Str = kind) -> Asked {
+        match http.pull(d) {
+          some(d, s) => {
+            let n = n + Str.len(s);
+            let x = sum(s, x);
+            Str.drop(s);
+            continue(d, n, x, kind)
+          },
+          end(c, hs) => {
+            let last = http.get(hs, "x-sum", "-");
+            http.drop_headers(hs);
+            print_line($"{status} {n} {x} {last} {kind}");
+            Str.drop(last);
+            Str.drop(kind);
+            break(Asked.ok(c))
+          },
+          error(code) => {
+            Str.drop(kind);
+            let why = tls.message(code);
+            print_line($"error {why} after {status} {n}");
+            Str.drop(why);
+            break(Asked.gone)
+          },
+        }
+      }
+    },
+  }
+}
+
+proc connect(port: i64, ref ca: Str) -> http.Connected {
+  let l = http.with_times(http.with_body(http.limits(), 20000000), 3000000000, 6000000000);
+  if Str.len(ca) == 0 {
+    http.connect_two_plain("127.0.0.1", port, l)
+  } else {
+    match tls.roots(ca) {
+      error(code) => http.Connected.error(code),
+      ok(roots) => {
+        let c = http.connect_two("localhost", port, roots, l);
+        x509.drop(roots);
+        c
+      },
+    }
+  }
+}
+
+// `all TARGET COUNT`: so many requests at once, the odd ones with a body.
+proc all(c: http.Client, ref target: Str, n: i64) -> Asked {
+  let qs = loop (i: i64 = 0, qs: vec.Vec(http.Request) = vec.new()) -> vec.Vec(http.Request) {
+    if i < n {
+      let odd = i64.rem(i, 2) == 1;
+      let q = http.Request.mk(
+        if odd { "POST" } else { "GET" }, $"{target}{i}", 1, http.Headers.nil,
+        if odd { bytes(i * 1000) } else { "" }
+      );
+      continue(i + 1, vec.push(qs, q))
+    } else {
+      break(qs)
+    }
+  };
+  let mk(c, replies) = http.ask_all(c, qs);
+  let out = loop (i: i64 = 0, out: Str = "all") -> Str where 0 <= i {
+    if i < vec.len(replies) {
+      let one = match vec.at(replies, i) {
+        ok(r) => $" {r.status}:{Str.len(r.body)}:{sum(r.body, 0)}",
+        error(code) => $" error{code}",
+      };
+      continue(i + 1, http.put(out, one))
+    } else {
+      break(out)
+    }
+  };
+  print_line(out);
+  Str.drop(out);
+  vec.drain(replies, http.drop_reply);
+  match c {
+    some(c) => Asked.ok(c),
+    none => Asked.gone,
+  }
+}
+
+// `whole TARGET 0`: with `http.ask`, which gives the time of one message for all of the answer.
+proc whole_answer(c: http.Client, target: Str) -> Asked {
+  match http.ask(c, "GET", target, http.Headers.nil, "") {
+    ok(c, r) => {
+      print_line($"{r.status} {Str.len(r.body)}");
+      http.drop_response(r);
+      Asked.ok(c)
+    },
+    error(code) => {
+      print_line($"error {code}");
+      Asked.gone
+    },
+  }
+}
+
+proc one(c: http.Client, ref s: Str) -> Asked {
+  let line(method, target, n, pieces) = read(s);
+  if Str.eq(method, "all") {
+    let r = all(c, target, n);
+    Str.drop(method);
+    Str.drop(target);
+    r
+  } else if Str.eq(method, "whole") {
+    Str.drop(method);
+    whole_answer(c, target)
+  } else {
+    single(c, method, target, n, pieces)
+  }
+}
+
+proc leave(had: option.Owned(http.Client)) {
+  match had {
+    none => Unit.unit,
+    some(c) => http.close_client(c),
+  }
+}
+
+proc ask(port: i64, ref ca: Str) -> io.Done {
+  let h = io.stdin()?;
+  loop (
+    r: io.Reader = io.reader(h), had: option.Owned(http.Client) = option.Owned.none()
+  ) -> io.Done {
+    match io.read_line(r) {
+      line(r, line) => {
+        let c = match had {
+          some(c) => {
+            let c = http.freshen(c);
+            if http.is_stale(c) {
+              http.close_client(c);
+              print_line("another connection");
+              connect(port, ca)
+            } else {
+              http.Connected.ok(c)
+            }
+          },
+          none => connect(port, ca),
+        };
+        match c {
+          error(code) => {
+            let why = tls.message(code);
+            print_line($"error {why}");
+            Str.drop(why);
+            Str.drop(line);
+            continue(r, option.Owned.none())
+          },
+          ok(c) => {
+            let had = match one(c, line) {
+              ok(c) => option.Owned.some(c),
+              gone => option.Owned.none(),
+            };
+            Str.drop(line);
+            continue(r, had)
+          },
+        }
+      },
+      end(r) => {
+        io.close_reader(r);
+        leave(had);
+        break(io.Done.ok)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        leave(had);
+        break(io.Done.error(code))
+      },
+    }
+  }
+}
+
+// ----- Blocks of fields -----
+
+proc unhex(ref s: Str) -> Str {
+  loop (i: i64 = 0, r: Str = "") -> Str {
+    let high = text.hex_value(text.byte_at(s, i));
+    let low = text.hex_value(text.byte_at(s, i + 1));
+    if high < 0 || low < 0 { break(r) } else { continue(i + 2, text.push_byte(r, high * 16 + low)) }
+  }
+}
+
+proc show(fs: hpack.Fields) {
+  loop (fs: hpack.Fields = hpack.reverse(fs), out: Str = "") -> Unit {
+    match fs {
+      nil => {
+        print_line(out);
+        Str.drop(out);
+        break(Unit.unit)
+      },
+      cons(name, value, rest) => {
+        let out = http.put(out, $"{name}={value}|");
+        Str.drop(name);
+        Str.drop(value);
+        continue(rest, out)
+      },
+    }
+  }
+}
+
+proc blocks(limit: i64) -> io.Done {
+  let h = io.stdin()?;
+  loop (r: io.Reader = io.reader(h), t: hpack.Table = hpack.table(limit)) -> io.Done {
+    match io.read_line(r) {
+      line(r, line) => {
+        let s = unhex(line);
+        Str.drop(line);
+        let t = match hpack.read(t, s, 1000, 10, limit) {
+          bad(t) => {
+            print_line("bad");
+            t
+          },
+          ok(t, fs, fits) => {
+            if fits {
+              show(fs)
+            } else {
+              hpack.drop_fields(fs);
+              print_line("too much")
+            }
+            t
+          },
+        };
+        Str.drop(s);
+        continue(r, t)
+      },
+      end(r) => {
+        io.close_reader(r);
+        let n = hpack.count(t);
+        print_line($"{n} in the table, {t.size} bytes");
+        hpack.drop(t);
+        break(io.Done.ok)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        hpack.drop(t);
+        break(io.Done.error(code))
+      },
+    }
+  }
+}
+
+// ----- Noise -----
+
+type Dice(T: Own) : Own { dice(value: T, rng: random.Rng) }
+
+type Roll { roll(x: i64, rng: random.Rng) }
+
+proc roll(n: i64, rng: random.Rng) -> Roll {
+  if 0 < n {
+    let mk(x, rng, lo, hi) = random.below(n, rng);
+    Roll.roll(x, rng)
+  } else {
+    Roll.roll(0, rng)
+  }
+}
+
+proc noise_bytes(n: i64, rng: random.Rng) -> Dice(Str) {
+  loop (i: i64 = 0, s: Str = "", rng: random.Rng = rng) -> Dice(Str) {
+    if i < n {
+      let roll(x, rng) = roll(256, rng);
+      continue(i + 1, text.push_byte(s, x), rng)
+    } else {
+      break(Dice.dice(s, rng))
+    }
+  }
+}
+
+// A frame with a kind, flags and a length that are often right.
+proc made_up(s: Str, rng: random.Rng) -> Dice(Str) {
+  let roll(kind, rng) = roll(11, rng);
+  let roll(flags, rng) = roll(64, rng);
+  let roll(id, rng) = roll(9, rng);
+  let roll(way, rng) = roll(3, rng);
+  let roll(any, rng) = roll(40, rng);
+  let n = if way == 0 {
+    any
+  } else {
+    match kind {
+      2 => 5,
+      3 => 4,
+      4 => 6 * i64.rem(any, 4),
+      6 => 8,
+      7 => 8,
+      8 => 4,
+      _ => any,
+    }
+  };
+  let dice(body, rng) = noise_bytes(n, rng);
+  let id = if way == 2 && (kind == 4 || kind == 6 || kind == 7) { 0 } else { id };
+  let r = http.put(http2.push_frame(s, n, kind, flags, id), body);
+  Dice.dice(r, rng)
+}
+
+// `s` with something done to it. `way` 0: nothing.
+proc spoiled(s: Str, way: i64, rng: random.Rng) -> Dice(Str) {
+  let n = Str.len(s);
+  let roll(a, rng) = roll(n, rng);
+  let roll(m, rng) = roll(40, rng);
+  let b = if a + m < n { a + m } else { n };
+  match way {
+    0 => Dice.dice(s, rng),
+    1 => {
+      let roll(x, rng) = roll(256, rng);
+      let r = text.push_byte(text.slice(s, 0, a), x);
+      let r = text.append_range(r, s, a + 1, n);
+      Str.drop(s);
+      Dice.dice(r, rng)
+    },
+    2 => {
+      let r = text.append_range(text.slice(s, 0, a), s, b, n);
+      Str.drop(s);
+      Dice.dice(r, rng)
+    },
+    3 => {
+      let r = text.append_range(text.slice(s, 0, b), s, a, n);
+      Str.drop(s);
+      Dice.dice(r, rng)
+    },
+    _ => loop (s: Str = s, i: i64 = 0, rng: random.Rng = rng) -> Dice(Str) {
+      if i < 1 + i64.rem(m, 8) {
+        let dice(s, rng) = made_up(s, rng);
+        continue(s, i + 1, rng)
+      } else {
+        break(Dice.dice(s, rng))
+      }
+    },
+  }
+}
+
+// Gives the frames in `s` to one side.
+proc feed(c: http2.State, ref s: Str) -> http2.State {
+  let new = http2.is_new(c);
+  let c = if new { http2.greeted(c, http2.Greeting.settings) } else { c };
+  loop (c: http2.State = c, at: i64 = if new { 24 } else { 0 }) -> http2.State {
+    if Str.len(s) < at + 9 {
+      break(c)
+    } else {
+      let h = text.slice(s, at, at + 9);
+      let head(n, kind, flags, id) = http2.read_head(h);
+      Str.drop(h);
+      let body = text.slice(s, at + 9, at + 9 + n);
+      let c = http2.receive(c, http2.Head.head(n, kind, flags, id), body, 0);
+      Str.drop(body);
+      continue(c, at + 9 + n)
+    }
+  }
+}
+
+// What has to hold whatever comes: nothing grows without a limit.
+proc is_sane(ref c: http2.State) -> Bool {
+  let held = loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(c.v) {
+      let m = Str.len(vec.at(c.v, i).in.body);
+      continue(i + 1, if m <= 65535 { n } else { n + 1 })
+    } else {
+      break(n)
+    }
+  };
+  let good = held == 0 && vec.len(c.v) <= 100 && (Str.len(c.block) <= 2000 || 0 <= c.fault)
+    && c.in.size <= 4096 && c.out.size <= 4096 && 0 <= c.in.size && 0 <= c.out.size
+    && Str.len(c.s) < 300000;
+  if !good {
+    let block = Str.len(c.block);
+    let said = Str.len(c.s);
+    print_line(
+      $"{held} too full of {vec.len(c.v)} streams, block {block}, tables {c.in.size} {c.out.size}, to say {said}, fault {c.fault}",
+    )
+  }
+  good
+}
+
+type Heard : Own { heard(c: http2.State, n: i64, x: i64) }
+
+// Takes what has come on a stream. `n`: 1 when it was there as a whole, and `x` the sum of its body.
+proc hear(c: http2.State, id: i64) -> Heard {
+  match http2.take(c, id) {
+    wait(c) => Heard.heard(c, 0, 0),
+    cut(c, code) => Heard.heard(c, 0, 0),
+    ok(c, fs, fits) => {
+      hpack.drop_fields(fs);
+      loop (c: http2.State = c, x: i64 = 0) -> Heard {
+        match http2.pull(c, id) {
+          some(c, s) => {
+            let x = sum(s, x);
+            Str.drop(s);
+            continue(c, x)
+          },
+          end(c, tail) => {
+            hpack.drop_fields(tail);
+            break(Heard.heard(c, 1, x))
+          },
+          wait(c) => break(Heard.heard(c, 0, x)),
+          cut(c, code) => break(Heard.heard(c, 0, x)),
+        }
+      }
+    },
+  }
+}
+
+proc some_fields(first: Str, value: Str) -> hpack.Fields {
+  let fs = hpack.Fields.cons(
+    "x-long", "a value that is another each time, or not", hpack.Fields.nil
+  );
+  let fs = hpack.Fields.cons("cookie", "a=1", fs);
+  hpack.Fields.cons(first, value, fs)
+}
+
+type Spoken : Own { spoken(c: http2.State, s: Str) }
+
+// Everything that a side has to say, as one text. `most`: so many times 256 KiB.
+proc speak(c: http2.State) -> Spoken {
+  loop (c: http2.State = c, all: Str = "", left: i64 = 8) -> Spoken {
+    let emptied(c, s) = http2.empty(http2.flow(c));
+    if Str.len(s) == 0 || left == 0 {
+      break(Spoken.spoken(c, http.put(all, s)))
+    } else {
+      continue(c, http.put(all, s), left - 1)
+    }
+  }
+}
+
+type Round : Own { round(ok: Bool, rng: random.Rng) }
+
+// Three requests and their answers. Way 0 changes nothing on the way, and then everything has to arrive.
+proc round(way: i64, side: i64, rng: random.Rng) -> Round {
+  let c = http2.new(true, 2000, 20, 0);
+  let roll(n, rng) = roll(9000, rng);
+  let c = loop (c: http2.State = c, i: i64 = 0) -> http2.State {
+    if i < 3 {
+      let c = match http2.ask(c, some_fields(":method", "POST"), false) {
+        ok(c, id) => http2.push_body(c, id, bytes(n + i), true, some_fields("x-last", "1")),
+        over(c) => c,
+        full(c) => c,
+      };
+      continue(c, i + 1)
+    } else {
+      break(c)
+    }
+  };
+  let spoken(c, said) = speak(c);
+  let dice(said, rng) = spoiled(said, if side == 0 { way } else { 0 }, rng);
+  let s = feed(http2.new(false, 2000, 20, 0), said);
+  Str.drop(said);
+  let good = is_sane(s);
+  let heard(s, whole, x) = loop (s: http2.State = s, k: i64 = 0, all: i64 = 0) -> Heard {
+    let id = http2.ready(s, false);
+    if id == 0 {
+      break(Heard.heard(s, k, all))
+    } else {
+      let heard(s, n, x) = hear(http2.turn_to(s, id), id);
+      let s = http2.push_head(s, id, some_fields(":status", "200"), false);
+      let s = http2.push_body(s, id, bytes(n * 5000), true, hpack.Fields.nil);
+      continue(http2.answered(s), k + n, i64.rem(all + x, 1000000007))
+    }
+  };
+  let spoken(s, said) = speak(s);
+  let good = good && is_sane(s);
+  http2.drop(s);
+  let dice(said, rng) = spoiled(said, if side == 1 { way } else { 0 }, rng);
+  let c = feed(c, said);
+  Str.drop(said);
+  let good = good && is_sane(c);
+  let heard(c, back, y) = loop (c: http2.State = c, id: i64 = 1, k: i64 = 0) -> Heard {
+    if id < 7 {
+      let heard(c, n, x) = hear(c, id);
+      continue(http2.leave(c, id), id + 2, k + n)
+    } else {
+      break(Heard.heard(c, k, 0))
+    }
+  };
+  let empty = vec.len(c.v) == 0;
+  let fault = c.fault;
+  http2.drop(c);
+  let want = loop (i: i64 = 0, all: i64 = 0) -> i64 {
+    if i < 3 {
+      let s = bytes(n + i);
+      let x = sum(s, 0);
+      Str.drop(s);
+      continue(i + 1, i64.rem(all + x, 1000000007))
+    } else {
+      break(all)
+    }
+  };
+  let arrived = whole == 3 && back == 3 && x == want && empty && fault < 0;
+  Round.round(good && (way != 0 || arrived), rng)
+}
+
+// Fields through two tables, which have to stay the same, and changed blocks through a third.
+type Tables : Own { tables(a: hpack.Table, b: hpack.Table, c: hpack.Table) }
+
+type Turned : Own { turned(t: Tables, ok: Bool, rng: random.Rng) }
+
+proc some_name(k: i64) -> Str {
+  match k {
+    0 => ":status",
+    1 => ":path",
+    2 => "content-type",
+    3 => "cookie",
+    4 => "x-one",
+    5 => "x-another-name",
+    6 => "set-cookie",
+    7 => ":method",
+    _ => "vary",
+  }
+}
+
+type PackedAs : Own { packed_as(a: hpack.Table, s: Str, fs: hpack.Fields, rng: random.Rng) }
+
+type Same : Own { same(b: hpack.Table, right: Bool) }
+
+proc alike(ref a: hpack.Fields, ref b: hpack.Fields) -> Bool {
+  match a {
+    nil => hpack.is_empty(b),
+    cons(name, value, rest) => match b {
+      nil => false,
+      cons(n, v, r) => if Str.eq(name, n) && Str.eq(value, v) { alike(rest, r) } else { false },
+    },
+  }
+}
+
+proc turn(t: Tables, rng: random.Rng) -> Turned {
+  let tables(a, b, c) = t;
+  let roll(resize, rng) = roll(20, rng);
+  let roll(size, rng) = roll(4097, rng);
+  let roll(small, rng) = roll(200, rng);
+  let a = if resize == 0 {
+    hpack.resize(a, size)
+  } else if resize == 1 {
+    hpack.resize(hpack.resize(a, small), size)
+  } else {
+    a
+  };
+  let packed(a, s) = hpack.begin(a, "");
+  let roll(n, rng) = roll(6, rng);
+  // The fields as they were, the last one first.
+  let packed_as(a, s, fs, rng) = loop (
+    i: i64 = 0, a: hpack.Table = a, s: Str = s, fs: hpack.Fields = hpack.Fields.nil,
+    rng: random.Rng = rng
+  ) -> PackedAs {
+    if i < n {
+      let roll(k, rng) = roll(9, rng);
+      let roll(kind, rng) = roll(4, rng);
+      let roll(m, rng) = roll(if kind == 0 { 1200 } else { 12 }, rng);
+      let name = some_name(k);
+      let dice(value, rng) = if kind == 1 {
+        noise_bytes(m, rng)
+      } else if kind == 2 {
+        Dice.dice(Str.clone("200"), rng)
+      } else {
+        Dice.dice(bytes(m), rng)
+      };
+      let packed(a, s) = hpack.put(a, s, name, value);
+      continue(i + 1, a, s, hpack.Fields.cons(name, value, fs), rng)
+    } else {
+      break(PackedAs.packed_as(a, s, fs, rng))
+    }
+  };
+  let roll(way, rng) = roll(4, rng);
+  let same = match hpack.read(b, s, 100000, 10, 4096) {
+    bad(b) => Same.same(b, false),
+    ok(b, got, fits) => {
+      let r = fits && alike(got, fs);
+      hpack.drop_fields(got);
+      Same.same(b, r)
+    },
+  };
+  let same(b, right) = same;
+  hpack.drop_fields(fs);
+  let dice(s, rng) = spoiled(s, way, rng);
+  let c = match hpack.read(c, s, 3000, 10, 4096) {
+    bad(c) => c,
+    ok(c, got, fits) => {
+      hpack.drop_fields(got);
+      c
+    },
+  };
+  Str.drop(s);
+  let right = right && a.size == b.size && hpack.count(a) == hpack.count(b) && c.size <= 4096
+    && 0 <= c.size && a.size <= a.limit;
+  Turned.turned(Tables.tables(a, b, c), right, rng)
+}
+
+proc noise(seed: i64, ms: i64) -> i64 {
+  let end = time.after(time.monotonic(), ms * 1000000);
+  let first = Tables.tables(hpack.table(4096), hpack.table(4096), hpack.table(4096));
+  loop (rng: random.Rng = random.from(seed), n: i64 = 0, wrong: i64 = 0, t: Tables = first) -> i64 {
+    if end < time.monotonic() || 10 < wrong {
+      let tables(a, b, c) = t;
+      hpack.drop(a);
+      hpack.drop(b);
+      hpack.drop(c);
+      print_line($"{n} rounds, {wrong} wrong");
+      break(if wrong == 0 { 0 } else { 1 })
+    } else {
+      let way = i64.rem(n, 6);
+      let round(ok, rng) = round(way, i64.rem(i64.div(n, 6), 2), rng);
+      if !ok { print_line($"WRONG round {n}, way {way}") }
+      let turned(t, right, rng) = turn(t, rng);
+      if !right { print_line($"WRONG block {n}") }
+      continue(rng, n + 1, if ok && right { wrong } else { wrong + 1 }, t)
+    }
+  }
+}
+
+proc whole(ref args: text.List, i: i64, other: i64) -> i64 {
+  let s = text.nth(args, i, "");
+  let n = option.or(text.parse_i64(s), other);
+  Str.drop(s);
+  n
+}
+
+proc run(ref args: text.List) -> io.Done {
+  let what = text.nth(args, 0, "");
+  let first = whole(args, 1, 0);
+  let second = whole(args, 2, 8);
+  let file = text.nth(args, 2, "");
+  let cert = text.nth(args, 3, "");
+  let key = text.nth(args, 4, "");
+  let r = if Str.eq(what, "serve") {
+    let wait = match env.var("WAIT") {
+      value(s) => {
+        let n = option.or(text.parse_i64(s), 10);
+        Str.drop(s);
+        n
+      },
+      missing => 10000,
+      error(code) => 10000,
+    };
+    let f = if Str.len(cert) == 0 {
+      option.Owned.some(http.Front.plain)
+    } else {
+      match tls.identity(cert, key) {
+        ok(id) => option.Owned.some(http.Front.secure(http.with_two(id))),
+        error(code) => option.Owned.none(),
+      }
+    };
+    match f {
+      none => io.Done.error(io.invalid()),
+      some(f) => match net.listen(net.local(first)) {
+        ok(l) => serve(l, second, f, wait * 1000000),
+        error(code) => {
+          http.drop_front(f);
+          io.Done.error(code)
+        },
+      },
+    }
+  } else if Str.eq(what, "ask") {
+    ask(first, file)
+  } else if Str.eq(what, "blocks") {
+    blocks(first)
+  } else {
+    if noise(first, second) == 0 { io.Done.ok } else { io.Done.error(io.failed()) }
+  };
+  Str.drop(what);
+  Str.drop(file);
+  Str.drop(cert);
+  Str.drop(key);
+  r
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let r = run(args);
+  text.drop_list(args);
+  match r {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}

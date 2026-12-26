@@ -51,8 +51,11 @@ fn no_path_leads_out_of_a_directory() {
     let dir = Dir::new("sandbox");
     std::fs::create_dir(dir.path("in")).expect("directory");
     std::fs::write(dir.path("secret"), "secret").expect("write");
+    #[cfg(unix)]
     std::os::unix::fs::symlink("../secret", dir.path("in/link")).expect("link");
-    let paths = ["../secret", "./../secret", "x/../../secret", "link", "/../secret", "..", "../"];
+    // Without the link its name is one like any other.
+    let link = if cfg!(unix) { "link" } else { ".." };
+    let paths = ["../secret", "./../secret", "x/../../secret", link, "/../secret", "..", "../"];
     let input: String = paths
         .iter()
         .flat_map(|p| [format!("read {p} \n"), format!("write {p} x\n"), format!("remove {p} \n"), format!("rename {p} got\n")])
@@ -107,6 +110,7 @@ fn a_clock_that_fails() {
 
 /// Hosts may refuse to wait for a stream, and may return from a wait at once. A program looks again as often as it has to, and its stack does not
 /// grow with that: what is read and written is whole after 50,000 looks, and a pause is as long as it should be.
+#[cfg(unix)]
 #[test]
 fn a_host_that_does_not_wait() {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -237,10 +241,45 @@ fn status_and_output() {
     assert_eq!(status.code(), Some(1));
 }
 
+/// A sum that does not fit ends the program as elsewhere: what was printed before is there, then the message, and the status is 134.
+/// A module for its exports has no `_start`, and no name of this is seen from outside.
+#[test]
+fn a_sum_that_does_not_fit() {
+    let dir = Dir::new("sums");
+    for (what, sum) in [("sum", "n + 4611686018427387904"), ("difference", "-4611686018427387905 - n"), ("product", "n * 2")] {
+        let text = format!("fn far(n: i64) -> i64 {{ {sum} }}\nproc main() -> i64 {{\n  print_line(\"before\");\n  io.print_i64(far(4611686018427387904));\n  3\n}}\n");
+        let p = source(&format!("far-{what}.vow"), &text);
+        let [there, here] = [Target::Native, Target::Wasi].map(|t| p.run::<&str>(t, &[], b"", &dir.0));
+        let message = String::from_utf8_lossy(&here.stderr);
+        assert_eq!((here.status, here.text()), (Some(134), "before\n"), "{what}: {message}");
+        assert!(message.contains(&format!("the {what} does not fit")), "{what}: {message}");
+        // The native program is lowered without the places here.
+        let place = format!("far-{what}.vow:1:25: ");
+        assert_eq!((there.status, &*message), (Some(134), &*format!("{place}{}", String::from_utf8_lossy(&there.stderr))), "{what}");
+        for options in [Options::default(), Options { optimize: false, ..Options::default() }] {
+            let module = build_with(&text, &options).expect("built");
+            assert_eq!(interface(&module).1, ["main", "_start", "memory"], "{what}");
+            std::fs::write(dir.path("m.wasm"), &module).expect("write");
+            let script = root().join("crates/cli/tests/run_wasi.mjs");
+            let ran = run(Command::new("node").arg("--no-warnings").arg(script).arg("m.wasm").current_dir(&dir.0), b"");
+            assert_eq!(
+                (ran.status, String::from_utf8_lossy(&ran.stderr).into_owned()),
+                (Some(134), message.replace(&format!("far-{what}.vow"), "p.vow"))
+            );
+        }
+    }
+    let (_, exports) = interface(&build("export fn double(n: i64) -> i64 { n * 2 }\n").expect("built"));
+    assert_eq!(exports, ["main", "double", "memory"]);
+}
+
 fn build(text: &str) -> Result<Vec<u8>, String> {
+    build_with(text, &Options::default())
+}
+
+fn build_with(text: &str, options: &Options) -> Result<Vec<u8>, String> {
     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
     assert!(checked.ok(), "{:?}", checked.diags);
-    vow_cli::build(&checked, vow_cli::Target::Wasi, &Options::default())
+    vow_cli::build(&checked, vow_cli::Target::Wasi, options)
         .map_err(|d| d.iter().map(|d| format!("{} {}", d.code, d.message)).collect::<Vec<_>>().join("\n"))
 }
 
@@ -342,6 +381,24 @@ fn wasmtime(p: &outside::Program, options: &[&str]) -> Option<Command> {
     let mut c = Command::new(host);
     c.args(["run", "--dir", "."]).args(options).arg(p.build(Target::Wasi));
     Some(c)
+}
+
+/// Links are read as elsewhere. Where the program runs nobody can say, so that is an error, also with a `PWD`.
+#[cfg(unix)]
+#[test]
+fn links_and_no_directory_to_run_in() {
+    let dir = Dir::new("links");
+    std::fs::create_dir_all(dir.path("a/b")).expect("directories");
+    std::fs::write(dir.path("a/b/f"), "").expect("a file");
+    for (name, to) in [("l", "a/b"), ("a/up", ".."), ("a/b/root", "/l/f")] {
+        std::os::unix::fs::symlink(to, dir.path(name)).expect("a link");
+    }
+    let p = program("crates/cli/tests/outside/paths.vow");
+    let mut c = p.command(Target::Wasi);
+    c.env("WASI_DIRS", "/=.,.=.").env("PWD", "/a").args(["l", "/l", "/l/f", "/a/up", "/a/up/l", "/none", "a"]).current_dir(&dir.0);
+    let ran = run(&mut c, b"");
+    let want = "error 38\nerror 38\na/b\n/a/b\na/b\n/a/b/f\nerror 22\n/\n..\n/a/b\na/b\nerror 2\nerror 2\nerror 38\nerror 22\n";
+    assert_eq!((ran.text(), ran.status), (want, Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 /// The examples print what they print elsewhere, and end with the same status.

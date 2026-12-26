@@ -1,5 +1,6 @@
 //! Ownership diagnostic codes (LANGUAGE.md 7.2). Codes are stable: never renumber, only
-//! append. The range `E2501` to `E2549` belongs to this crate.
+//! append. The range `E2501` to `E2549` belongs to this crate, and `E2552`
+//! and `E2553`.
 
 pub const E_USE_AFTER_CONSUME: &str = "E2501";
 pub const E_CONSUMED_TWICE: &str = "E2502";
@@ -17,6 +18,8 @@ pub const E_SPAWN_BORROWS: &str = "E2533";
 pub const E_HOLDS_CONSUMED: &str = "E2520";
 /// Found by lowering (`vow-lower`), which sees every function that a lambda reaches.
 pub const E_HOLDER_KEPT: &str = "E2521";
+pub const E_VIEW_IN_BLOCKS: &str = "E2552";
+pub const E_VIEW_LEAVES: &str = "E2553";
 pub const E_INTERNAL: &str = "E2549";
 
 /// Every ownership code with a one-line description.
@@ -26,7 +29,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NOT_CONSUMED, "a linear variable is not consumed on some path through its scope"),
     (E_ARMS_DISAGREE, "one arm of a match consumes an outer linear variable and another does not"),
     (E_BORROW_CONSUMED, "a borrowed (`ref`) variable is returned, stored, bound or otherwise consumed"),
-    (E_REF_NOT_VAR, "an argument for a `ref` parameter is not a variable, a field, a projection of one or a string literal"),
+    (E_REF_NOT_VAR, "what is borrowed, such as a `ref` argument or the result of a function `-> ref T`, is a new value and not a view"),
     (E_BORROW_AND_CONSUME, "a variable is passed as a `ref` argument and consumed in the same call"),
     (E_LOOP_OUTER_CONSUMED, "a loop body consumes a linear variable declared outside the loop"),
     (E_CAPTURED, "a function value consumes a linear value from outside, or borrows one where it may not"),
@@ -36,5 +39,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_SPAWN_BORROWS, "a `ref` parameter of what `spawn` starts"),
     (E_HOLDS_CONSUMED, "a function that borrows a variable is used after that variable was consumed"),
     (E_HOLDER_KEPT, "a function that borrows a variable is kept beyond the call that it was given to"),
+    (E_VIEW_IN_BLOCKS, "a view put together with a constructor that has a field of its own type, which is in a block of the heap"),
+    (E_VIEW_LEAVES, "a view goes where something that it is a part of is not known or not there any more"),
     (E_INTERNAL, "malformed input: the declaration was not elaborated by the kernel as expected"),
 ];

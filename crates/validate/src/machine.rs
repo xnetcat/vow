@@ -85,6 +85,13 @@ pub(crate) enum Flow {
     Stop,
 }
 
+/// What a conditional jump asks of the flags, as far as the test of a sum needs it. `false`: whether it is not so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asks {
+    Overflow(bool),
+    Same(bool),
+}
+
 /// What becomes of the flags, by which jumps and choices go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flags {
@@ -125,6 +132,8 @@ pub(crate) struct Step {
     pub(crate) scaled: Option<(Reg, u8)>,
     /// A [`Flow::Branch`] that is taken if what the instruction before computed is not 0.
     pub(crate) not_zero: bool,
+    /// What a [`Flow::Branch`] asks, if it is one of these.
+    pub(crate) asks: Option<Asks>,
     pub(crate) flags: Flags,
     /// It depends on what the flags were before.
     pub(crate) tests: bool,
@@ -145,6 +154,7 @@ impl Default for Step {
             flow: Flow::Next,
             scaled: None,
             not_zero: false,
+            asks: None,
             flags: Flags::Keep,
             tests: false,
             immediate: None,
@@ -262,17 +272,24 @@ pub(crate) const NOTHING: Token = 0;
 pub(crate) struct Tokens {
     kinds: Vec<Kind>,
     known: Table<Kind, Token>,
+    /// The same for [`Kind::Entry`], of which each function has many: by the number of the word, with the round it is from.
+    entry: Vec<(u32, Token)>,
+    /// How often everything was forgotten.
+    round: u32,
+}
+
+impl Default for Tokens {
+    fn default() -> Tokens {
+        Tokens { kinds: vec![Kind::Fresh], known: Table::default(), entry: vec![(0, NOTHING); REGS * LANES], round: 1 }
+    }
 }
 
 impl Tokens {
-    pub(crate) fn new() -> Tokens {
-        Tokens { kinds: vec![Kind::Fresh], known: Table::default() }
-    }
-
     /// Forgets all of them, but for [`NOTHING`].
     pub(crate) fn clear(&mut self) {
         self.kinds.truncate(1);
         self.known.clear();
+        self.round += 1;
     }
 
     pub(crate) fn fresh(&mut self) -> Token {
@@ -293,6 +310,16 @@ impl Tokens {
 
     /// The token that is always the same for `k`.
     pub(crate) fn of(&mut self, k: Kind) -> Token {
+        if let Kind::Entry(c) = k {
+            let (round, t) = self.entry[c as usize];
+            if round == self.round {
+                return t;
+            }
+            self.kinds.push(k);
+            let t = self.kinds.len() as Token - 1;
+            self.entry[c as usize] = (self.round, t);
+            return t;
+        }
         if let Some(t) = self.known.get(&k) {
             return *t;
         }
@@ -381,7 +408,7 @@ impl Stack {
         self.0.drain(gone);
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &(i64, Token)> {
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, (i64, Token)> {
         self.0.iter()
     }
 
@@ -417,9 +444,20 @@ pub(crate) enum Where {
     Other,
 }
 
-impl State {
-    pub(crate) fn new() -> State {
+impl Default for State {
+    fn default() -> State {
         State { regs: vec![NOTHING; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), made: Origins::default() }
+    }
+}
+
+impl State {
+    /// For another function.
+    pub(crate) fn clear(&mut self) {
+        self.regs.fill(NOTHING);
+        self.stack.0.clear();
+        self.sp = 0;
+        self.flags.clear();
+        self.made.clear();
     }
 
     /// Two ways meet here: only what both have is known. False if their stack pointers differ.

@@ -1,0 +1,15 @@
+// expect: E2708
+// A thread has one turn at a time. Inside of another one, a second `order.run` would start again below the levels of the
+// locks that the thread holds.
+import "std/order.vow";
+
+proc take(ref a: order.Lock(i64, 1)) -> i64 {
+  order.run(0, proc(u, turn) => order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x + 1, x, turn)))
+}
+
+proc main() -> i64 {
+  let a: order.Lock(i64, 1) = order.new(5);
+  let r = order.run(0, proc(u, turn) => { let n = take(a); order.Back.back(n, turn) });
+  order.drop(a, proc(n) => Unit.unit);
+  r
+}

@@ -183,7 +183,7 @@ fn lz4.put(
   }
 }
 
-fn lz4.hash(x: i64) -> i64 { i64.and(i64.shr_u(i64.shl(x, 24) * -7046029254386353131, 51), 8191) }
+fn lz4.hash(x: i64) -> i64 { i64.and(i64.shr_u(i64.shl(x, 24) *% -7046029254386353131, 51), 8191) }
 
 // How many bytes before `i` and `j` are the same, down to `lit`.
 fn lz4.back(ref s: Str, i: i64, j: i64, lit: i64) -> i64

@@ -375,6 +375,21 @@ pub fn many_functions(n: usize) -> Program {
 
 /// The processor time this process has used, which other work on the machine does not
 /// change much. In steps of 10 ms.
+#[cfg(windows)]
+fn cpu_time() -> Duration {
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(process: *mut std::ffi::c_void, made: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+    }
+    let (mut made, mut ended, mut kernel, mut user) = (0, 0, 0, 0);
+    // SAFETY: each of the four has room for a `FILETIME`, which is 64 bits, in steps of 100 ns.
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut ended, &mut kernel, &mut user) };
+    assert!(ok != 0, "{}", std::io::Error::last_os_error());
+    Duration::from_nanos((kernel + user) * 100)
+}
+
+/// The same.
+#[cfg(not(windows))]
 fn cpu_time() -> Duration {
     let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
         // macOS: minutes, seconds and hundredths.
@@ -389,28 +404,38 @@ fn cpu_time() -> Duration {
     Duration::from_millis(ticks * 10)
 }
 
+/// The least processor time of three runs of `make`, which other work on the machine makes longer.
+fn least_time(make: impl Fn()) -> Duration {
+    let one = || {
+        let start = cpu_time();
+        make();
+        cpu_time() - start
+    };
+    one().min(one()).min(one())
+}
+
 #[test]
 fn compile_time_of_a_few_thousand_functions() {
     let p = many_functions(3000);
     vow_backend::validate(&p).unwrap();
-    let nodes: usize = p.funcs.len();
+    let native = |optimize, validate| {
+        let options = vow_backend::Options { optimize, bounds_checks: true, validate, ..Default::default() };
+        least_time(|| drop(vow_backend::emit_native(&p, &options, host()).unwrap()))
+    };
     let mut report = Vec::new();
+    let mut within = |what: String, took: Duration, limit: Duration| {
+        report.push(format!("{what}: {took:?}"));
+        assert!(took < limit, "{what} took {took:?}, and the limit is {limit:?}");
+    };
     for opt in MODES {
-        for target in ["wasm", "native"] {
-            let mut best = Duration::MAX;
-            for _ in 0..3 {
-                let start = cpu_time();
-                match target {
-                    "wasm" => emit_wasm_with(&p, opt).map(|_| ()).unwrap(),
-                    _ => emit_executable_with(&p, opt).map(|_| ()).unwrap(),
-                }
-                best = best.min(cpu_time() - start);
-            }
-            report.push(format!("{} optimize {}: {:?}", target, opt, best));
-            assert!(best < Duration::from_secs(2), "{} optimize {} took {:?}", target, opt, best);
-        }
+        let wasm = least_time(|| drop(emit_wasm_with(&p, opt).unwrap()));
+        within(format!("wasm optimize {opt}"), wasm, Duration::from_secs(2));
+        within(format!("native optimize {opt}"), native(opt, false), Duration::from_secs(2));
     }
-    eprintln!("compile time for {} functions: {}", nodes, report.join(", "));
+    // Following the code costs a part of what making it does, on every machine. It is about a third here.
+    let made = native(true, false);
+    within("native with the check".into(), native(true, true), made * 7 / 4);
+    eprintln!("compile time for {} functions: {}", p.funcs.len(), report.join(", "));
 }
 
 /// Writes the benchmark executables to `$VOW_DUMP` for inspection (manual).

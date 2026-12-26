@@ -1,0 +1,143 @@
+// Values that name each other: lists in two directions, graphs, trees with a way up. `import "std/arena.vow";`
+//
+//   let added(a, x) = arena.add(a, value);        // `x` is the name of the value, a small number that may be copied
+//   match arena.at(a, x) {                        // the value where it is, or `none` when it was taken out
+//     some(value) => ..,
+//     none => ..,
+//   }
+//   let a = arena.update(a, x, fn(value) => ..);
+//   let taken(a, value) = arena.take(a, x);       // `value` is an `option.Owned(T)`
+//   arena.free(a, drop)
+//
+// A value holds the names of others where another language has pointers, so there may be cycles, and the arena owns all values. Each function takes the
+// same time however many values there are, except `free`. The name of a value that was taken out finds nothing, also when another
+// value has its place. A name belongs to the arena that gave it; in another one it finds some value or none.
+//
+// Proved: that no place is out of bounds, and that every value is freed once or given back.
+
+import "std/option.vow";
+import "std/vec.vow";
+
+// The name of a value: its place, and how many values were taken out of this place before.
+type arena.Id { id(at: i64, age: i64) } derive (eq, show)
+
+// The name of no value.
+const arena.NONE: arena.Id = arena.Id.id(-1, 0);
+
+// Where the value is among `values`, when there is one with this age.
+type arena.Place { place(age: i64, at: i64) }
+
+// The values stand together, and `of[i]` is the place of `values[i]`. `empty` has the places without a value.
+type arena.Arena(T: Own) : Own {
+  arena(places: vec.Vec(arena.Place), empty: vec.Vec(i64), values: vec.Vec(T), of: vec.Vec(i64)),
+}
+
+type arena.Added(T: Own) : Own { added(a: arena.Arena(T), id: arena.Id) }
+
+type arena.Taken(T: Own) : Own { taken(a: arena.Arena(T), value: option.Owned(T)) }
+
+fn arena.new(ghost T: Own) -> arena.Arena(T) {
+  arena.Arena.arena(vec.new(), vec.new(), vec.new(T), vec.new())
+}
+
+// How many values there are.
+fn arena.len(ghost T: Own, ref a: arena.Arena(T)) -> i64 { vec.len(a.values) }
+
+// Where among `a.values` the value `x` is, or -1.
+fn arena.index(ghost T: Own, ref a: arena.Arena(T), x: arena.Id) -> i64 {
+  if x.at in 0..vec.len(a.places) {
+    let p = a.places[x.at];
+    if p.age == x.age && p.at < vec.len(a.values) { p.at } else { -1 }
+  } else {
+    -1
+  }
+}
+
+fn arena.has(ghost T: Own, ref a: arena.Arena(T), x: arena.Id) -> Bool { 0 <= arena.index(a, x) }
+
+// The value `x`, where it is, or `none`.
+fn arena.at(ghost T: Own, ref a: arena.Arena(T), x: arena.Id) -> ref option.Owned(T) {
+  let i = arena.index(a, x);
+  if i in 0..vec.len(a.values) { option.Owned.some(a.values[i]) } else { option.Owned.none() }
+}
+
+// `v` with `x` at `i`; nothing happens beyond the ends.
+fn arena.put(ghost T: Type, v: vec.Vec(T), i: i64, x: T) -> vec.Vec(T) {
+  if i in 0..vec.len(v) { vec.set(v, i, x) } else { v }
+}
+
+// Puts `value` in and says how it is called.
+fn arena.add(ghost T: Own, a: arena.Arena(T), value: T) -> arena.Added(T) {
+  let arena(places, empty, values, of) = a;
+  let n = vec.len(empty);
+  let i = if 0 < n { empty[n - 1] } else { -1 };
+  let at = vec.len(values);
+  let values = vec.push(values, value);
+  if i in 0..vec.len(places) {
+    let age = places[i].age;
+    let empty = vec.truncate(empty, n - 1, fn(_) => Unit.unit);
+    let a = arena.Arena.arena(
+      vec.set(places, i, arena.Place.place(age, at)), empty, values, vec.push(of, i)
+    );
+    arena.Added.added(a, arena.Id.id(i, age))
+  } else {
+    let i = vec.len(places);
+    let a = arena.Arena.arena(
+      vec.push(places, arena.Place.place(0, at)), empty, values, vec.push(of, i)
+    );
+    arena.Added.added(a, arena.Id.id(i, 0))
+  }
+}
+
+// Makes `f(value)` of the value `x`; nothing happens when there is none.
+fn arena.update(ghost T: Own, a: arena.Arena(T), x: arena.Id, f: (value: T) -> T) -> arena.Arena(
+  T
+) {
+  let i = arena.index(a, x);
+  let arena(places, empty, values, of) = a;
+  if i in 0..vec.len(values) {
+    let sized(values) = vec.update(values, i, f);
+    arena.Arena.arena(places, empty, values, of)
+  } else {
+    arena.Arena.arena(places, empty, values, of)
+  }
+}
+
+// Takes the value `x` out. From now on its name finds nothing.
+fn arena.take(ghost T: Own, a: arena.Arena(T), x: arena.Id) -> arena.Taken(T) {
+  let i = arena.index(a, x);
+  let arena(places, empty, values, of) = a;
+  if i in 0..vec.len(values) {
+    // The last value comes to `i`.
+    let last = vec.len(values) - 1;
+    let moved = if last in 0..vec.len(of) { of[last] } else { -1 };
+    let removed(values, value) = vec.take_last(vec.exchange(values, i, last));
+    let places = if moved in 0..vec.len(places) {
+      let age = places[moved].age;
+      vec.set(places, moved, arena.Place.place(age, i))
+    } else {
+      places
+    };
+    let places = arena.put(places, x.at, arena.Place.place(x.age + 1, -1));
+    let of = vec.truncate(arena.put(of, i, moved), last, fn(_) => Unit.unit);
+    arena.Taken.taken(
+      arena.Arena.arena(places, vec.push(empty, x.at), values, of), option.Owned.some(value)
+    )
+  } else {
+    arena.Taken.taken(arena.Arena.arena(places, empty, values, of), option.Owned.none())
+  }
+}
+
+// The name of `a.values[i]`, or `arena.NONE`. With `arena.len` it goes through all: `for i in 0..arena.len(a) { .. }`.
+fn arena.id_of(ghost T: Own, ref a: arena.Arena(T), i: i64) -> arena.Id {
+  let at = if i in 0..vec.len(a.of) { a.of[i] } else { -1 };
+  if at in 0..vec.len(a.places) { arena.Id.id(at, a.places[at].age) } else { arena.NONE }
+}
+
+fn arena.free(ghost T: Own, a: arena.Arena(T), drop: (value: T) -> Unit) -> Unit {
+  let arena(places, empty, values, of) = a;
+  let _ = vec.drop(places);
+  let _ = vec.drop(empty);
+  let _ = vec.drop(of);
+  vec.free_all(values, drop)
+}

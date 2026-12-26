@@ -2,7 +2,7 @@
   "name": "vow",
   "displayName": "Vow",
   "description": "The Vow programming language: diagnostics, types and goals, completion and renaming with `vow lsp`, and highlighting",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "xnetcat",
   "license": "Apache-2.0 WITH LLVM-exception",
   "repository": { "type": "git", "url": "https://github.com/xnetcat/vow", "directory": "editors/vscode" },

@@ -35,7 +35,7 @@ type Found(n: i64) { at(i: i64) where ok: 0 <= i && i < n, missing }
 proc search(n: i64, ref a: Array(i64, n), key: i64) -> Found(n) where 0 <= n {
   loop (lo: i64 = 0, hi: i64 = n) -> Found(n) where 0 <= lo, lo <= hi, hi <= n {
     if lo < hi {
-      let mid = lo + i64.div(hi - lo, 2);    // not (lo + hi) / 2, which can wrap
+      let mid = lo + i64.div(hi - lo, 2);    // not (lo + hi) / 2: that sum may not fit
       let x = a[mid];
       if x == key { break(Found.at(mid)) }
       else if x < key { continue(mid + 1, hi) }

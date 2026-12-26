@@ -39,6 +39,7 @@
 
 use crate::ast::*;
 use crate::codes;
+use crate::interfaces::{is_given, is_mark, Bounds, Own as Members};
 use crate::notes::{Notes, Wanted};
 use crate::par;
 use crate::parser::{self, MAX_NESTING};
@@ -104,8 +105,9 @@ impl Implied {
 /// A parameter: how it is passed, its name and its type.
 type P<'a> = (Mult, &'a str, &'a Expr);
 
+/// Those that the program writes.
 fn listed(params: &[Param]) -> Vec<P<'_>> {
-    params.iter().map(|p| (p.mult, p.name.name.as_str(), &p.ty)).collect()
+    params.iter().filter(|p| !is_given(&p.name.name)).map(|p| (p.mult, p.name.name.as_str(), &p.ty)).collect()
 }
 
 fn count(n: usize) -> u32 {
@@ -239,7 +241,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
     let is_type = |n: &str| own == Some(n) || is_type_name(n, globals, vis);
     let gives = |params: &[P], ty: &Expr| gives(ty, &|n| params.iter().any(|(_, p, _)| *p == n));
     match d {
-        Decl::Fn { name, params, decreases, ret, body, .. } => {
+        Decl::Fn { kind, name, params, decreases, ret, body, .. } => {
             let params = listed(params);
             let body = match &body.kind {
                 ExprKind::Block(Block { stmts, tail }) if stmts.is_empty() => &**tail,
@@ -248,7 +250,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             let shown = if is_sort(ret) && decreases.is_none() { all_shown(body, &is_type) } else { HashSet::new() };
             let renames = matches!(body.kind, ExprKind::Call { .. }) && params.iter().all(|(_, p, _)| shown.contains(p));
             let i = Implied { renames, ..of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type) };
-            let unfold = decreases.iter().map(|_| {
+            let unfold = decreases.iter().filter(|_| *kind == FnKind::Total).map(|_| {
                 // It has the parameters of the function and gives a proof.
                 (format!("{}{UNFOLD_SUFFIX}", name.name), Implied { first: 0, gives: Gives::Other, ..i })
             });
@@ -276,7 +278,8 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             }
             vec![(name.name.clone(), of_params(&params, gives(&params, ty), &all_shown(ty, &is_type), &is_type))]
         }
-        Decl::TypeConst { .. } | Decl::Foreign { .. } => Vec::new(),
+        // An interface and an instance are replaced by functions before this.
+        Decl::TypeConst { .. } | Decl::Interface { .. } | Decl::Instance(_) | Decl::Foreign { .. } => Vec::new(),
         Decl::Service { name, ops, .. } => ops
             .iter()
             .map(|o| {
@@ -312,7 +315,7 @@ pub type Names = Rc<[String]>;
 
 /// What is known of the declarations of an item: what calls of each may leave out, and the names of
 /// its parameters.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Own {
     pub implied: Vec<(String, Implied)>,
     pub names: Vec<(String, Names)>,
@@ -330,9 +333,13 @@ fn names_of(d: &Decl) -> Vec<(String, Names)> {
     // A type of results marks the names of its parameters (`crate::foreign`).
     let names = |params: &[Param]| -> Names { params.iter().map(|p| p.name.name.trim_start_matches('%').to_string()).collect() };
     match d {
-        Decl::Fn { name, params, decreases, .. } => {
+        Decl::Fn { kind, name, params, decreases, .. } => {
             let own = names(params);
-            let unfold = decreases.iter().map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone())).collect::<Vec<_>>();
+            let unfold = decreases
+                .iter()
+                .filter(|_| *kind == FnKind::Total)
+                .map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone()))
+                .collect::<Vec<_>>();
             [(name.name.clone(), own)].into_iter().chain(unfold).collect()
         }
         Decl::Extern { name, params, .. } | Decl::TypeConst { name, params, .. } => vec![(name.name.clone(), names(params))],
@@ -349,6 +356,7 @@ fn names_of(d: &Decl) -> Vec<(String, Names)> {
             }
             vec![(name.name.clone(), all.into())]
         }
+        Decl::Interface { .. } | Decl::Instance(_) => Vec::new(),
         Decl::Service { name, ops, .. } => ops.iter().map(|o| (format!("{}.{}", name.name, o.name.name), names(&o.params))).collect(),
         // What it stands for is declared by itself.
         Decl::Foreign { .. } => Vec::new(),
@@ -393,13 +401,15 @@ pub fn names_of_continue(names: &[ArgName], carried: &[String], diags: &mut Vec<
 }
 
 /// Fills in what the declarations `ds` leave out: one, or the members of a group. `notes` takes
-/// down what they could leave out and what they do. Returns what is known of their calls.
+/// down what they could leave out and what they do. `members` says what the names of members mean in
+/// an interface or an instance. Returns what is known of their calls.
 pub fn complete(
     ds: &mut [&mut Decl],
     globals: &Globals,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     notes: Notes,
+    members: Option<&Members>,
     diags: &mut Vec<Diag>,
 ) -> Own {
     let mut c = Completer {
@@ -412,6 +422,7 @@ pub fn complete(
         written: Vec::new(),
         spent: patterns::Spent::again(),
         levels: 0,
+        members,
         notes,
         diags,
     };
@@ -438,6 +449,7 @@ pub fn complete(
             }
             Decl::TypeConst { params, .. } => c.params(params),
             Decl::Axiom { ty, .. } => c.ty(ty),
+            Decl::Interface { .. } | Decl::Instance(_) => {}
             // It is not yet an ordinary declaration.
             Decl::Foreign { .. } => {}
             Decl::Service { params, ops, .. } => {
@@ -472,7 +484,7 @@ pub fn complete(
 
 /// `params` with their places.
 fn placed(params: &[Param]) -> Vec<(&Ident, &Expr, Span)> {
-    params.iter().map(|p| (&p.name, &p.ty, p.span)).collect()
+    params.iter().filter(|p| !is_given(&p.name.name)).map(|p| (&p.name, &p.ty, p.span)).collect()
 }
 
 /// A name in scope: how many arguments it takes and what it is with them.
@@ -487,7 +499,7 @@ struct Completer<'a> {
     globals: &'a Globals,
     vis: Vis<'a>,
     /// The names that the file declares after this declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
     locals: Vec<Local>,
     /// What `continue` may leave out in the enclosing loops, innermost last, and their variables.
     loops: Vec<(Implied, Names)>,
@@ -496,6 +508,7 @@ struct Completer<'a> {
     /// What patterns have used up, and how deep the tests around this place are nested.
     spent: patterns::Spent,
     levels: usize,
+    members: Option<&'a Members>,
     notes: Notes<'a>,
     diags: &'a mut Vec<Diag>,
 }
@@ -540,7 +553,7 @@ impl Completer<'_> {
                     self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n)));
                 }
             }
-            Decl::TypeConst { .. } | Decl::Axiom { .. } | Decl::Foreign { .. } => {}
+            Decl::TypeConst { .. } | Decl::Axiom { .. } | Decl::Interface { .. } | Decl::Instance(_) | Decl::Foreign { .. } => {}
         }
     }
 
@@ -593,7 +606,10 @@ impl Completer<'_> {
 
     fn params(&mut self, params: &mut [Param]) {
         for p in params {
-            self.ty(&mut p.ty);
+            // The type of one that stands for a member is complete.
+            if !is_given(&p.name.name) {
+                self.ty(&mut p.ty);
+            }
             self.bind(&p.name, &p.ty);
         }
     }
@@ -609,11 +625,46 @@ impl Completer<'_> {
         }
     }
 
+    /// What a call of `callee` asks of the types in it.
+    fn bounds(&self, callee: &Expr) -> Option<Rc<Bounds>> {
+        let ExprKind::Name(path) = &callee.kind else { return None };
+        if self.local(path).is_some() {
+            return None;
+        }
+        // One that is being declared is not visible yet.
+        let own = self.own.names.iter().any(|(n, _)| n == path).then(|| self.globals.bounds.get(path)).flatten();
+        own.or_else(|| self.globals.bounds(path, self.vis)).cloned()
+    }
+
+    /// Writes the function that the name of a member means in the place of `callee`, and gives it its
+    /// type in `args`.
+    fn member(&mut self, callee: &mut Expr, args: &mut Vec<Expr>) {
+        let ExprKind::Name(name) = &callee.kind else { return };
+        if self.local(name).is_some() {
+            return;
+        }
+        if let Some(d) = self.members.and_then(|m| m.too_early(name, callee.span)) {
+            self.diags.push(d);
+            // Nothing more is said of it.
+            callee.kind = ExprKind::Hole;
+            return;
+        }
+        if let Some((function, of)) = self.members.and_then(|m| m.meaning(name, callee.span)) {
+            *callee = function;
+            args.insert(0, of);
+        }
+    }
+
     /// What `e` is, a name or a call with all arguments, where that is known.
     fn gives(&self, e: &Expr) -> Gives {
         let (callee, args) = match &e.kind {
             ExprKind::Name(_) => (e, 0),
-            ExprKind::Call { callee, groups } => (&**callee, groups.iter().map(|g| g.args.len()).sum()),
+            ExprKind::Call { callee, groups } => {
+                let args: usize = groups.iter().map(|g| g.args.iter().filter(|a| !is_mark(a)).count()).sum();
+                let marked = groups.iter().any(|g| g.args.iter().any(is_mark));
+                let full = if marked { None } else { self.bounds(callee).map(|b| b.len()).filter(|n| *n < args) };
+                (&**callee, args - full.unwrap_or(0))
+            }
             _ => return Gives::Other,
         };
         let ExprKind::Name(path) = &callee.kind else { return Gives::Other };
@@ -729,8 +780,9 @@ impl Completer<'_> {
     }
 
     /// Compares the names in the first argument list of a call of `callee`, whose arguments start
-    /// at the place `first`, with the declaration, and takes them away.
-    fn argument_names(&mut self, callee: &Expr, groups: &mut [ArgGroup], first: usize) {
+    /// at the place `first`, with the declaration, and takes them away. If `given`, the call does not
+    /// write what the function asks for by itself.
+    fn argument_names(&mut self, callee: &Expr, groups: &mut [ArgGroup], first: usize, given: bool) {
         let mut lists = groups.iter_mut().map(|g| std::mem::take(&mut g.names));
         let names = lists.next().unwrap_or_default();
         let none = |n: &ArgName, message: &str| Diag::new(codes::ARGUMENT_NAME, n.name.span, message).note("hint: write only the value");
@@ -750,6 +802,7 @@ impl Completer<'_> {
             None => self.globals.names(p, self.vis),
         });
         if let (Some(path), Some(declared)) = (path, declared) {
+            let declared: Names = if given { declared.iter().filter(|n| !is_given(n)).cloned().collect() } else { declared };
             let known = |n: &str| self.local(n).is_some();
             let whose = format!("`{path}`");
             let wrong = names.iter().find_map(|n| wrong_name(&n.name, first + n.at, &declared, &whose, "parameter", &known));
@@ -892,9 +945,19 @@ impl Completer<'_> {
     fn expr(&mut self, e: &mut Expr) {
         let span = e.span;
         match &mut e.kind {
+            ExprKind::Name(_) => {
+                let mut callee = e.clone();
+                let mut args = Vec::new();
+                self.member(&mut callee, &mut args);
+                if !args.is_empty() {
+                    if let Some(b) = self.bounds(&callee) {
+                        b.mark(&mut args, span);
+                    }
+                    e.kind = ExprKind::Call { callee: Box::new(callee), groups: vec![ArgGroup::new(args, span)] };
+                }
+            }
             ExprKind::Int(_)
             | ExprKind::Bool(_)
-            | ExprKind::Name(_)
             | ExprKind::Type(_)
             | ExprKind::Hole
             | ExprKind::Own
@@ -904,8 +967,8 @@ impl Completer<'_> {
             | ExprKind::Float(_) => {}
             ExprKind::Str(bytes) => self.notes.string(span, bytes),
             ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
-            ExprKind::Loop { vars, ret, body } => {
-                let short = self.notes.counted(vars, ret, body, span);
+            ExprKind::Loop { vars, ret, ends, body } => {
+                let short = self.notes.counted(vars, ret, body, span).filter(|_| matches!(ends, Rounds::Unsaid));
                 for v in vars.iter_mut() {
                     self.expr(&mut v.init);
                 }
@@ -916,8 +979,7 @@ impl Completer<'_> {
                     self.bind(&v.name, &v.ty);
                 }
                 let facts = {
-                    let list: Vec<_> =
-                        vars.iter().map(|v| (if v.ghost { Mult::Ghost } else { Mult::Many }, v.name.name.as_str(), &v.ty)).collect();
+                    let list: Vec<_> = vars.iter().map(|v| (v.mult, v.name.name.as_str(), &v.ty)).collect();
                     let shadowed = |n: &str| self.locals.get(..mark).is_some_and(|l| l.iter().any(|x| x.name == n));
                     let shadowed = [SPECIAL_EQ, BOOL, I64].into_iter().any(shadowed);
                     // What is written as a condition is one whatever those names are.
@@ -937,6 +999,7 @@ impl Completer<'_> {
                     self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
                 }
                 let names = vars.iter().map(|v| v.name.name.clone()).collect();
+                ends.measure_mut().into_iter().for_each(|m| self.expr(m));
                 self.loops.push((Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() }, names));
                 self.expr(body);
                 self.loops.pop();
@@ -966,6 +1029,12 @@ impl Completer<'_> {
             }
             ExprKind::Break { value } => self.expr(value),
             ExprKind::Call { callee, groups } => {
+                if let Some(g) = groups.first_mut() {
+                    let written = g.args.len();
+                    self.member(callee, &mut g.args);
+                    let added = g.args.len() - written;
+                    g.names.iter_mut().for_each(|n| n.at += added);
+                }
                 let print = self.print(callee, groups);
                 self.expr(callee);
                 for a in groups.iter_mut().flat_map(|g| &mut g.args) {
@@ -979,7 +1048,19 @@ impl Completer<'_> {
                     }
                     return;
                 }
-                let i = self.implied(callee);
+                let mut i = self.implied(callee);
+                let mut asks = self.bounds(callee);
+                let mut given = asks.is_some();
+                if let (Some(b), Some(g)) = (&asks, groups.first()) {
+                    // The call gives what the function asks for by itself.
+                    let all = i.params as usize + b.len();
+                    let args = g.args.len();
+                    if g.args.iter().any(is_mark) || args > i.params as usize && args + i.facts as usize >= all && args <= all {
+                        i = Implied { params: count(all), first: 0, ..i };
+                        asks = None;
+                        given = false;
+                    }
+                }
                 let mut first = 0;
                 match groups.as_mut_slice() {
                     // The result of a proc type.
@@ -999,7 +1080,10 @@ impl Completer<'_> {
                     _ => {}
                 }
                 let named = groups.iter().any(|g| !g.names.is_empty());
-                self.argument_names(callee, groups, first);
+                self.argument_names(callee, groups, first, given);
+                if let (Some(b), Some(g)) = (asks, groups.first_mut()) {
+                    b.mark(&mut g.args, callee.span);
+                }
                 if let (ExprKind::Name(path), [g]) = (&callee.kind, groups.as_slice()) {
                     self.copied(path, &g.args, i, span);
                 }

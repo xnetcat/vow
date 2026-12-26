@@ -1,0 +1,4 @@
+package vmd
+version 0.1.0
+allow read-files environment arguments input output
+dep posix path "../posix"

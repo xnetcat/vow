@@ -108,7 +108,10 @@ pub fn proved(proofs: &[Proofs], analysis: &Analysis) -> Json {
             all.push(((f.file, from, to), entry));
         };
         for p in proofs {
-            for fact in p.facts.iter().filter(|p| of(p.span).is_some()) {
+            // That a sum fits is asked by the compiler, not by the program, unless it calls `i64.add_exact` itself.
+            let own = |s: Span| f.text.get(s.start as usize..s.end as usize).is_some_and(|t| t.contains("_exact"));
+            let of_sum = |by: &Option<String>| by.as_deref().is_some_and(|by| by.starts_with("`fits` of `i64.") && by.ends_with("_exact`"));
+            for fact in p.facts.iter().filter(|p| of(p.span).is_some() && (own(p.span) || !of_sum(&p.by))) {
                 add("fact", fact.span, plain(&fact.goal).to_string(), &fact.by);
             }
             for c in &p.consumed {

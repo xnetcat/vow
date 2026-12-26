@@ -9,8 +9,9 @@
 //! depend on those are walked again until nothing changes. What is left out then never happens.
 //! An interval that keeps growing is widened, as in a loop.
 //!
-//! Most functions have nothing to do with the dividend of a division by a constant. Only those
-//! that a dividend comes from or goes through are looked at ([`Asked`]).
+//! Most functions have nothing to do with the dividend of a division by a constant, or with a sum
+//! that is tested for whether it fits. Only those that such a number comes from or goes through are
+//! looked at ([`Asked`]).
 
 use super::{wanted, Range, Walk, ALL};
 use crate::mir::{Block, Cfg, Fun, Inst, Op, Term, B, V};
@@ -174,11 +175,16 @@ impl<'a> Origins<'a> {
     }
 }
 
+/// Whether an interval of an operand can make `i` cheaper, or take it away.
+fn asks(i: &Inst) -> bool {
+    wanted(i) || matches!(i, Inst::Fits { .. })
+}
+
 impl Asked<'_> {
     /// `None` if nothing that passes between functions matters.
     fn new(funs: &[Option<Fun>]) -> Option<Asked<'_>> {
         let n = funs.len();
-        let divides = |f: &Fun| f.blocks.iter().any(|b| b.insts.iter().any(wanted));
+        let divides = |f: &Fun| f.blocks.iter().any(|b| b.insts.iter().any(asks));
         if !funs.iter().flatten().any(divides) {
             return None;
         }
@@ -201,9 +207,11 @@ impl Asked<'_> {
             let cfg = Cfg::new(f);
             let mut from = Origins::new(f);
             let blocks = f.blocks.iter().enumerate().filter(|(b, _)| often[i] || cfg.loop_of[*b] != NONE);
-            for inst in blocks.flat_map(|(_, b)| &b.insts).filter(|i| wanted(i)) {
-                if let Inst::Div { a: dividend, .. } = inst {
-                    a.follow(i as u32, &mut from, *dividend);
+            for inst in blocks.flat_map(|(_, b)| &b.insts) {
+                match inst {
+                    Inst::Div { a: dividend, .. } if wanted(inst) => a.follow(i as u32, &mut from, *dividend),
+                    Inst::Fits { a: x, b: y, .. } => [x, y].into_iter().for_each(|o| a.follow(i as u32, &mut from, *o)),
+                    _ => {}
                 }
             }
         }

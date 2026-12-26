@@ -1,0 +1,1076 @@
+//! Programs for Windows (docs/internals/windows.md). What their files say is looked at on every system; that they run, on
+//! Windows, where also all other tests of programs run them.
+
+mod outside;
+
+use outside::{program, root, run, Target};
+use std::collections::BTreeMap;
+use vow_backend::Options;
+
+/// A PE file, as the loader of Windows reads it.
+struct Image<'a> {
+    file: &'a [u8],
+    /// Name, address, size in memory, offset and size in the file, flags.
+    sections: Vec<(String, [u32; 5])>,
+    directories: Vec<[u32; 2]>,
+}
+
+impl Image<'_> {
+    fn u16(&self, at: usize) -> u16 {
+        u16::from_le_bytes(self.file[at..at + 2].try_into().expect("2 bytes"))
+    }
+
+    fn u32(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.file[at..at + 4].try_into().expect("4 bytes"))
+    }
+
+    fn u64(&self, at: usize) -> u64 {
+        u64::from_le_bytes(self.file[at..at + 8].try_into().expect("8 bytes"))
+    }
+
+    fn header(&self) -> usize {
+        self.u32(0x3C) as usize
+    }
+
+    fn new(file: &[u8]) -> Image<'_> {
+        let mut i = Image { file, sections: Vec::new(), directories: Vec::new() };
+        let h = i.header();
+        assert_eq!((&file[..2], &file[h..h + 4]), (&b"MZ"[..], &b"PE\0\0"[..]));
+        assert_eq!((i.u16(h + 4), i.u16(h + 24)), (0x8664, 0x20B), "x86-64, PE32+");
+        let optional = h + 24;
+        i.directories = (0..i.u32(optional + 108) as usize).map(|d| [0, 4].map(|k| i.u32(optional + 112 + 8 * d + k))).collect();
+        let table = optional + usize::from(i.u16(h + 20));
+        for k in 0..usize::from(i.u16(h + 6)) {
+            let at = table + 40 * k;
+            let name = String::from_utf8_lossy(&file[at..at + 8]).trim_end_matches('\0').to_string();
+            i.sections.push((name, [12, 8, 20, 16, 36].map(|o| i.u32(at + o))));
+        }
+        i
+    }
+
+    /// The place in the file of what is loaded at `rva`.
+    fn at(&self, rva: u32) -> usize {
+        let of = |s: &&(String, [u32; 5])| (s.1[0]..s.1[0] + s.1[3]).contains(&rva);
+        let (_, [address, _, offset, ..]) =
+            self.sections.iter().find(of).unwrap_or_else(|| panic!("nothing in the file is loaded at {rva:#x}"));
+        (rva - address + offset) as usize
+    }
+
+    fn section(&self, name: &str) -> [u32; 5] {
+        self.sections.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("{name}")).1
+    }
+
+    fn text(&self, rva: u32) -> String {
+        let at = self.at(rva);
+        let size = self.file[at..].iter().position(|b| *b == 0).expect("an end");
+        String::from_utf8(self.file[at..at + size].to_vec()).expect("a name")
+    }
+
+    /// The functions that it wants, by library.
+    fn imports(&self) -> BTreeMap<String, Vec<String>> {
+        let mut all = BTreeMap::new();
+        let mut at = self.at(self.directories[1][0]);
+        while self.u32(at + 12) != 0 {
+            let mut names = Vec::new();
+            let (mut wanted, mut place) = (self.at(self.u32(at)), self.at(self.u32(at + 16)));
+            while self.u64(wanted) != 0 {
+                assert_eq!(self.u64(wanted), self.u64(place), "the same twice, until it is loaded");
+                names.push(self.text(self.u64(wanted) as u32 + 2));
+                wanted += 8;
+                place += 8;
+            }
+            assert!(all.insert(self.text(self.u32(at + 12)), names).is_none());
+            at += 20;
+        }
+        all
+    }
+
+    /// The addresses of the words that move with the program.
+    fn moved(&self) -> Vec<u32> {
+        let [start, size] = self.directories[5];
+        let (mut at, mut all) = (self.at(start), Vec::new());
+        let end = at + size as usize;
+        while at < end {
+            let (page, block) = (self.u32(at), self.u32(at + 4) as usize);
+            for k in (at + 8..at + block).step_by(2) {
+                match self.u16(k) >> 12 {
+                    0 => {}
+                    10 => all.push(page + u32::from(self.u16(k) & 0xFFF)),
+                    kind => panic!("a relocation of kind {kind}"),
+                }
+            }
+            at += block;
+        }
+        all
+    }
+}
+
+const PROGRAMS: [&str; 6] = [
+    "examples/fib.vow",
+    "examples/wc.vow",
+    "examples/parallel.vow",
+    "examples/echo_server.vow",
+    "examples/word_index.vow",
+    "examples/floats.vow",
+];
+
+fn built(path: &str, optimize: bool) -> Vec<u8> {
+    let path = outside::root().join(path);
+    let loaded = vow_cli::load::load(path.to_str().expect("path"), None, vow_cli::FIRST_USER_FILE).expect("read");
+    let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+    let options = Options { optimize, ..Default::default() };
+    let build =
+        || vow_cli::build(&checked, vow_cli::Target::WindowsX86_64, &options).unwrap_or_else(|d| panic!("{}: {d:?}", path.display()));
+    let file = build();
+    assert!(file == build(), "{}: the same program gives the same file", path.display());
+    file
+}
+
+#[test]
+fn a_program_says_what_the_system_should_know() {
+    for (path, optimize) in PROGRAMS.iter().flat_map(|p| [(p, true), (p, false)]) {
+        let file = built(path, optimize);
+        let i = Image::new(&file);
+        let what = format!("{path}, optimised: {optimize}");
+        let optional = i.header() + 24;
+
+        // Any address, all 64 bits of it, no code in data, checked calls, and knows about terminal servers.
+        assert_eq!(i.u16(optional + 70), 0x8000 | 0x4000 | 0x100 | 0x40 | 0x20, "{what}");
+        assert_eq!(i.u32(i.header() + 8), 0, "{what}: no time of the build");
+        for (name, [.., flags]) in &i.sections {
+            assert!(flags >> 29 & 1 == 0 || flags >> 31 == 0, "{what}: {name} can be written and run");
+        }
+
+        // Only what every Windows has.
+        let imports = i.imports();
+        let libraries: Vec<&str> = imports.keys().map(|k| &k[..]).collect();
+        let sockets = path.contains("server");
+        let threads = path.contains("parallel");
+        assert!(libraries.iter().all(|l| ["kernel32.dll", "ntdll.dll", "ws2_32.dll"].contains(l)), "{what}: {libraries:?}");
+        assert_eq!(libraries.contains(&"ws2_32.dll"), sockets, "{what}: {libraries:?}");
+        assert_eq!(imports["kernel32.dll"].iter().any(|f| f == "CreateThread"), threads, "{what}");
+
+        // What moves is pointers in the data, and every one of them points into the program.
+        let [text, text_size, ..] = i.section(".text");
+        let base = i.u64(optional + 24);
+        let size = i.u32(optional + 56);
+        for at in i.moved() {
+            assert!(!(text..text + text_size).contains(&at), "{what}: the code moves as it is");
+            let to = i.u64(i.at(at));
+            assert!((base..base + u64::from(size)).contains(&to), "{what}: {to:#x}");
+        }
+
+        // How to unwind: in order, no function twice, and a prologue that is inside of its function.
+        let [start, bytes] = i.directories[3];
+        let mut last = text;
+        assert!(bytes > 12 && bytes % 12 == 0);
+        for k in 0..bytes / 12 {
+            let at = i.at(start + 12 * k);
+            let [from, to, info] = [0, 4, 8].map(|o| i.u32(at + o));
+            assert!(last <= from && from < to && to <= text + text_size, "{what}: {from:#x} to {to:#x} after {last:#x}");
+            last = to;
+            let info = i.at(info);
+            let (version, prologue, codes) = (file[info] & 7, u32::from(file[info + 1]), usize::from(file[info + 2]));
+            assert!((1..=2).contains(&version) && from + prologue <= to, "{what}");
+            let mut before = prologue;
+            let mut k = 0;
+            while k < codes {
+                let code = i.u16(info + 4 + 2 * k);
+                let (offset, op) = (u32::from(code & 0xFF), code >> 8 & 15);
+                assert!(offset <= before, "{what}: the last step comes first");
+                before = offset;
+                k += match (op, code >> 12) {
+                    (0 | 2 | 3, _) => 1,
+                    (1, 0) => 2,
+                    (1, 1) => 3,
+                    other => panic!("{what}: an unwind code {other:?}"),
+                };
+            }
+            assert_eq!(k, codes, "{what}");
+        }
+
+        // The functions that may be called by address: the entry point is one, and they are in order.
+        let config = i.at(i.directories[10][0]);
+        assert_eq!(i.u32(config) as usize, 148, "{what}");
+        assert_eq!(i.u16(config + 78), 0x800, "{what}: libraries come from the directory of the system");
+        // Windows writes a random number there before the start, over the one that it knows. Without that it refuses the file.
+        let cookie = (i.u64(config + 88) - base) as u32;
+        let [data, _, ..] = i.section(".data");
+        assert_eq!((cookie, i.u64(i.at(cookie))), (data, 0x2B99_2DDF_A232), "{what}");
+        assert!(i.moved().contains(&(i.directories[10][0] + 88)), "{what}");
+        let (table, count) = (i.u64(config + 128) - base, i.u64(config + 136) as usize);
+        let table = i.at(table as u32);
+        let targets: Vec<u32> = (0..count).map(|k| i.u32(table + 4 * k)).collect();
+        assert!(
+            targets.is_sorted_by(|a, b| a < b) && targets.iter().all(|t| t % 16 == 0 && (text..text + text_size).contains(t)),
+            "{what}"
+        );
+        assert!(targets.contains(&i.u32(optional + 16)), "{what}");
+    }
+}
+
+#[test]
+fn a_program_that_calls_c_is_refused() {
+    let dir = outside::Dir::new("refused");
+    let main = dir.path("main.vow");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
+    let text = "extern \"C\" proc t.abs(x: c.int) -> c.int = \"msvcrt\" \"abs\";\nproc main() -> i64 { t.abs(7) }\n";
+    std::fs::write(&main, text).expect("write");
+    let vow = |target: &str| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
+        c.arg("build").arg(&main).args(["--target", target, "--no-cache", "-o"]).arg(dir.path("out"));
+        c.output().expect("run")
+    };
+    let out = vow("windows-x86_64");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!((out.status.code(), said.matches("error[").count()), (Some(1), 1), "{said}");
+    assert!(said.contains("error[E4070]: `t.abs` is a function of C, and a program for Windows cannot call C yet"), "{said}");
+    assert!(!dir.path("out").exists());
+}
+
+/// Who does not get a lock must not write, so there is no program that asks for one and only hears of it while it runs.
+#[test]
+fn a_program_that_locks_files_is_refused() {
+    let lock = "import \"std/fs.vow\";\nproc main() -> i64 {\n  let ok(h) = fs.open(\"f\") else { error(code) => code };\n  CALL;\n  io.close(h);\n  0\n}\n";
+    let texts = [
+        lock.replace("CALL", "fs.lock(h, fs.Lock.read, 0, 1)"),
+        lock.replace("CALL", "fs.find_lock(h, fs.Lock.read, 0, 1)"),
+        std::fs::read_to_string(root().join("crates/cli/tests/db/sh.vow")).expect("read"),
+        std::fs::read_to_string(root().join("crates/cli/tests/db/kv.vow")).expect("read"),
+    ];
+    let dir = outside::Dir::new("locks-refused");
+    let main = dir.path("main.vow");
+    let vow = |more: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
+        c.arg("build").arg(&main).args(["--no-cache", "-o"]).arg(dir.path("out")).args(more).output().expect("run")
+    };
+    for text in &texts {
+        std::fs::write(&main, text).expect("write");
+        for more in [&["--target", "windows-x86_64"][..], &["--target", "windows-x86_64", "--no-opt"]] {
+            let out = vow(more);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(1) && !dir.path("out").exists(), "{said}");
+            assert!(said.contains("error[E3900]: not supported on this target: locks of files, which `fs.lock`"), "{said}");
+        }
+    }
+    // A program that has them and does not come there.
+    std::fs::write(&main, texts[0].replace("proc main", "proc other").to_string() + "proc main() -> i64 { 0 }\n").expect("write");
+    assert!(vow(&["--target", "windows-x86_64"]).status.success());
+}
+
+/// `fs.resize` through handles of every kind. The position stays, and what is new is zeros.
+#[test]
+fn the_size_of_an_open_file() {
+    let want = "both: ok 3, at 6\nlonger: ok 100000, at 6\nthen: abc and 99997 zeros\nwrites: ok 2, at 0\nappends: ok 1, at 0\nreads: 22\ndirectory: 22\n\
+                less than nothing: 22\ntoo much: true\nlast: 1\n";
+    let p = program("crates/cli/tests/outside/sizes.vow");
+    for target in [Target::Native, Target::Plain] {
+        let dir = outside::Dir::new("sizes");
+        let ran = p.run(target, &[""; 0], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    let (it, _) = p.interpret(|_| ());
+    assert_eq!(String::from_utf8_lossy(it.output()), want, "the interpreter");
+}
+
+/// Two names of one file stay when one is renamed to the other, and a directory can be renamed to itself while a file in it is open.
+#[test]
+fn a_file_that_is_renamed_to_itself() {
+    let p = program("crates/cli/tests/outside/rename.vow");
+    for target in [Target::Native, Target::Plain] {
+        let dir = outside::Dir::new("rename");
+        std::fs::create_dir(dir.path("d")).expect("mkdir");
+        for name in ["one", "d/open"] {
+            std::fs::write(dir.path(name), name).expect("write");
+        }
+        std::fs::hard_link(dir.path("one"), dir.path("two")).expect("link");
+        std::fs::hard_link(dir.path("one"), dir.path("d/one")).expect("link");
+        let ran = p.run(target, &["d/open", "one", "two", "d/one", "one", "one", "./one", "d", "d", "d", "./d"], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), ("0\n".repeat(5).as_str(), Some(0)), "{target:?}");
+        let names = |at: &str| {
+            let all = std::fs::read_dir(dir.path(at)).expect("read").map(|e| e.expect("read").file_name().into_string().expect("a name"));
+            all.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!((names("."), names("d")), ("d one two".into(), "one open".into()), "{target:?}");
+        // Other capitals are another name, also where they lead to the same file.
+        assert_eq!(p.run(target, &["d/open", "one", "One"], b"", &dir.0).text(), "0\n", "{target:?}");
+        assert_eq!(names("."), "One d two", "{target:?}");
+    }
+}
+
+/// On Windows there is a cache only with a key in `VOW_CACHE_KEY`, and nothing is said without one. With one, the second run is from the cache.
+#[test]
+fn a_cache_needs_a_key() {
+    let dir = outside::Dir::new("cached");
+    let (main, cache) = (dir.path("main.vow"), dir.path("cache"));
+    std::fs::write(&main, "fn twice(n: i64) -> i64 { n + n }\nproc main() { print(twice(4)); }\n").expect("write");
+    let vow = |key: Option<&str>, args: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
+        c.args(args).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, &cache).env_remove(vow_cache::KEY_VAR);
+        let out = c.envs(key.map(|k| (vow_cache::KEY_VAR, k))).output().expect("run");
+        let (said, wrong) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(out.status.success() && wrong.is_empty(), "{args:?}: {said}{wrong}");
+        said
+    };
+    if cfg!(windows) {
+        for args in [["check", "main.vow"], ["run", "main.vow"]] {
+            assert_eq!(vow(None, &args), vow(None, &args));
+        }
+        assert!(!cache.exists(), "nothing is written without a key");
+    }
+    let key = Some("a key for this test, of more than 32");
+    let entries = |name: &str| std::fs::read_dir(cache.join(name)).map_or(0, Iterator::count);
+    let first = vow(key, &["check", "main.vow"]);
+    let second = vow(key, &["check", "main.vow"]);
+    assert!(first.contains(" 0 reused") && !second.contains(" 0 reused") && second.contains(" 0 re-checked"), "{first}{second}");
+    assert_eq!([(); 2].map(|_| vow(key, &["run", "main.vow"])), ["8"; 2]);
+    assert!(entries("runs-1") > 0 && entries("code-1") > 0);
+    // Another key finds nothing.
+    assert_eq!(vow(Some("another key, also of more than 32"), &["check", "main.vow"]), first);
+    // A program that was built is there again, also when something else is in its place by now.
+    let build = ["build", "main.vow", "-o", "built.exe"];
+    vow(key, &build);
+    let built = std::fs::read(dir.path("built.exe")).expect("built");
+    std::fs::write(dir.path("built.exe"), "another").expect("write");
+    vow(key, &build);
+    assert!(std::fs::read(dir.path("built.exe")).expect("built") == built);
+}
+
+/// What `unsupported.vow` prints where there is no way to other programs: `io.unsupported()`, and never that a file is missing.
+fn unsupported(open: i64, secret: &str) -> String {
+    format!("cmd: 38\n/bin/echo: 38\nerror(38)\npty: 38\nsend: 38\nid: 0\nterminal: false, unknown\nopen: {open}\n{secret}\n")
+}
+
+/// WebAssembly gives the errors that Windows gives, and asks for no secret, since nobody knows whether it would be seen.
+#[test]
+fn other_programs_and_terminals_in_a_module() {
+    let module = program("crates/cli/tests/outside/unsupported.vow").build(Target::Wasm);
+    let ran = run(std::process::Command::new("node").arg(root().join("crates/cli/tests/program.mjs")).arg(module), b"s3cret\n");
+    assert_eq!((ran.text(), ran.status), (&unsupported(38, "not asked")[..], Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+#[cfg(windows)]
+mod here {
+    use super::outside::*;
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    fn files(input: &str, dir: &std::path::Path) -> [String; 2] {
+        let p = program("crates/cli/tests/outside/files.vow");
+        [Target::Native, Target::Plain].map(|t| {
+            let ran = p.run::<&str>(t, &[], input.as_bytes(), dir);
+            assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+            ran.text().to_string()
+        })
+    }
+
+    /// Names that Windows would take for something else are files, as on every system, or are refused.
+    #[test]
+    fn names_of_files() {
+        let dir = Dir::new("names");
+        let long = "a".repeat(200);
+        // The operation, its arguments, and what comes of it.
+        let steps = [
+            ("write %c3%bc%f0%9f%98%80 x", "ok"),
+            ("read %c3%bc%f0%9f%98%80", "ok x"),
+            ("write a%2etxt secret", "ok"),
+            ("read a%2etxt", "ok secret"),
+            ("read %2f%2f%2f%3f%2fa%2etxt", "22"),
+            // Not UTF-8.
+            ("write %ff x", "84"),
+            ("mkdirs LONG%2fLONG%2fLONG", "ok"),
+            ("write LONG%2fLONG%2fLONG%2ff deep", "ok"),
+            ("read LONG%2f%2e%2fLONG%2f%2e%2e%2fLONG%2fLONG%2ff", "ok deep"),
+            ("rename LONG%2fLONG%2fLONG%2ff f", "ok"),
+            ("read f", "ok deep"),
+            // The other separator works, too.
+            ("read LONG%5c%2e%2e%5cf", "ok deep"),
+            ("mkdir f", "17"),
+            ("rmdir LONG", "39"),
+            ("remove LONG", "21"),
+            ("rmdir f", "20"),
+        ];
+        let mut input: String = steps.iter().map(|(s, _)| s.replace("LONG", &long) + "\n").collect();
+        let mut want: String = steps.iter().map(|(_, w)| format!("{w}\n")).collect();
+        let all = |name: &str| -> String { name.bytes().map(|b| format!("%{b:02x}")).collect() };
+        // Names that lead somewhere else.
+        let odd = [
+            "a.txt.",
+            "a.txt ",
+            "a.txt::$DATA",
+            "a.txt:b",
+            "...",
+            "x./a.txt",
+            "nul",
+            "NUL",
+            "nul.txt",
+            "x/Con",
+            "aux .c",
+            "com1",
+            "LPT9.x",
+            "com²",
+            "conin$",
+            "conout$",
+            r"\\.\C:\a.txt",
+            r"\\?\GLOBALROOT\a",
+            r"\\.\pipe\a",
+            "C:a.txt",
+            r"\\?\C:",
+        ];
+        for name in odd.map(all) {
+            for op in ["read", "write", "new", "mkdir", "remove", "stat"] {
+                input += &format!("{op} {name} x\n");
+                want += "22\n";
+            }
+        }
+        // A drive is a directory that is there, and not the one of this drive in which the program is.
+        for name in ["C:", "c:", "C:/", "C:/."].map(all) {
+            input += &format!("mkdir {name} x\nwrite {name} x\nremove {name} x\n");
+            want += "17\n21\n21\n";
+        }
+        for name in ["com", "com10", "nulls", "auxiliary.txt", ".a", "..a", "conin", "lpt"] {
+            let name = all(name);
+            input += &format!("write {name} same\nread {name}\n");
+            want += "ok\nok same\n";
+        }
+        for got in files(&input, &dir.0) {
+            assert_eq!(got, want);
+            for e in std::fs::read_dir(&dir.0).expect("list") {
+                // With the marker, or the path would be too long.
+                let path = std::fs::canonicalize(e.expect("entry").path()).expect("the path");
+                if path.is_dir() {
+                    std::fs::remove_dir_all(path).expect("remove");
+                } else {
+                    std::fs::remove_file(path).expect("remove");
+                }
+            }
+        }
+    }
+
+    /// Where a program runs, where links lead, and paths without links are what Rust's library says, with a `/` between the names.
+    #[test]
+    fn paths_without_links() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = Dir::new("paths");
+        let ours = |p: &Path| {
+            let p = p.to_str().expect("a text");
+            let p = p.replace(r"\\?\UNC\", r"\\");
+            let p = p.strip_prefix(r"\\?\").unwrap_or(&p);
+            match p.strip_prefix(r"\\") {
+                Some(rest) => format!(r"\\{}", rest.replace('\\', "/")),
+                None => p.replace('\\', "/"),
+            }
+        };
+        let here = std::fs::canonicalize(&dir.0).expect("a path");
+        let here = std::path::PathBuf::from(ours(&here).replace('/', "\\"));
+        std::fs::create_dir_all(here.join(r"a\b\c")).expect("directories");
+        std::fs::create_dir_all(here.join(r"x\y")).expect("directories");
+        std::fs::write(here.join(r"a\b\f"), "").expect("a file");
+        symlink_dir(r"..\..\x\y", here.join(r"a\b\far")).expect("a link");
+        symlink_dir(r"..\..\a\b\far", here.join(r"x\y\back")).expect("a link");
+        symlink_dir(r"..\a\\b\", here.join(r"x\slash")).expect("a link");
+        symlink_dir(here.join(r"a\b\..\b\c"), here.join(r"x\root")).expect("a link");
+        symlink_dir(r"a\b", here.join("link")).expect("a link");
+        symlink_dir(r"far\..\c", here.join(r"a\b\through")).expect("a link");
+        symlink_file(r"b\f", here.join(r"a\file")).expect("a link");
+        symlink_file("nowhere", here.join(r"x\none")).expect("a link");
+        symlink_dir("round", here.join(r"x\round")).expect("a link");
+        let made = Command::new("cmd").args(["/c", "mklink", "/J", r"x\junction", r"a\b"]).current_dir(&here).output().expect("start");
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let (full, marked) = (here.join(r"link\far"), format!(r"\\?\{}", here.join("link").display()));
+        let names = [
+            ".",
+            "..",
+            "",
+            "/",
+            "\\",
+            "C:",
+            r"C:\",
+            "C:/.",
+            "a/b/f",
+            r"a\b\f",
+            "a/b/f/",
+            "a/b/f/..",
+            r"a\b\far",
+            "a/b/far/..",
+            "a/b/far/back",
+            "link",
+            "link/",
+            "link/..",
+            r"link\c",
+            r"x\slash\c",
+            "x/root",
+            "x/root/..",
+            "x/junction/far",
+            "x/junction",
+            "a/file",
+            "x/none",
+            "x/round",
+            "a/b/through",
+            "missing",
+            "missing/..",
+            r"a\b\c\..\..\..\x",
+            r"..\..\..\..\..\..\..\..\..\..\..\..\..",
+            full.to_str().expect("a text"),
+            &marked,
+            r"\\localhost\C$\Windows",
+        ];
+        let p = program("crates/cli/tests/outside/paths.vow");
+        for run_in in [here.clone(), here.join("x")] {
+            for target in [Target::Native, Target::Plain] {
+                let ran = run(p.command(target).args(names).current_dir(&run_in).env("PWD", "/"), b"");
+                assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+                let got: Vec<&str> = ran.text().lines().collect();
+                assert_eq!((got.len(), got[0]), (1 + 2 * names.len(), &ours(&run_in)[..]), "{target:?}");
+                for (name, got) in names.iter().zip(got[1..].chunks(2)) {
+                    // `C:` alone is the directory that was used last on that disk for Windows, and the disk here.
+                    let full = if *name == "C:" { r"C:\".into() } else { run_in.join(name) };
+                    // Windows takes `f/..` for nothing, whatever `f` is.
+                    let gone = name.is_empty() || name.strip_suffix("/..").is_some_and(|front| !run_in.join(front).is_dir());
+                    let place = format!("{name:?} in {}, {target:?}: {got:?}", run_in.display());
+                    match std::fs::canonicalize(&full) {
+                        Ok(p) if !gone => assert_eq!(got[0], ours(&p), "{place}"),
+                        _ => assert!(got[0].starts_with("error "), "{place}"),
+                    }
+                    match std::fs::read_link(&full) {
+                        Ok(p) if !gone && !name.ends_with('/') => assert_eq!(got[1], ours(&p), "{place}"),
+                        _ => assert!(got[1].starts_with("error "), "{place}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Links to a disk by its number, whose text is no path of a program. Where they lead is known, or it is an error: a link is never a directory of
+    /// the path, or a program that asks whether a place is in a directory gets a wrong answer.
+    #[test]
+    fn links_by_number() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = Dir::new("by-number");
+        let here = std::fs::canonicalize(&dir.0).expect("a path");
+        let here = here.to_str().expect("a text").strip_prefix(r"\\?\").expect("a disk").to_string();
+        let (disk, below) = here.split_at(2);
+        let volume = Command::new("mountvol").args([format!("{disk}\\").as_str(), "/L"]).output().expect("mountvol");
+        let volume = String::from_utf8_lossy(&volume.stdout).trim().trim_end_matches('\\').to_string();
+        assert!(volume.starts_with(r"\\?\Volume{"), "{volume}");
+        let here = std::path::PathBuf::from(&here);
+        for d in [r"root\in", r"out\deep"] {
+            std::fs::create_dir_all(here.join(d)).expect("directories");
+        }
+        std::fs::write(here.join(r"out\s.txt"), "secret").expect("a file");
+        let junction = |name: &str, to: &str| {
+            let made = Command::new("cmd").args(["/c", "mklink", "/J", name, to]).current_dir(here.join("root")).output().expect("start");
+            assert!(made.status.success(), "{name}: {}", String::from_utf8_lossy(&made.stderr));
+        };
+        let out = format!(r"{volume}{below}\out");
+        let global = format!(r"\\?\GLOBALROOT\GLOBAL??\{disk}{below}\out");
+        junction("jv", &out);
+        junction("jd", &format!(r"{volume}\"));
+        junction("ji", &format!(r"{volume}{below}\root\in"));
+        symlink_dir(&out, here.join(r"root\sv")).expect("a link");
+        symlink_dir(&global, here.join(r"root\sg")).expect("a link");
+        symlink_dir("jv", here.join(r"root\twice")).expect("a link");
+        symlink_dir(format!(r"{volume}{below}\gone"), here.join(r"root\none")).expect("a link");
+        symlink_file(format!(r"{out}\s.txt"), here.join(r"root\file")).expect("a link");
+        // A name that programs cannot have, and which is a link itself.
+        let dot = format!(r"\\?\{}\root\dot.", here.display());
+        symlink_dir(here.join("out"), &dot).expect("a link");
+        symlink_dir(&dot, here.join(r"root\todot")).expect("a link");
+
+        let ours = |p: &Path| p.to_str().expect("a text").trim_start_matches(r"\\?\").replace('\\', "/");
+        let names = ["jv", "jv/deep", "jv/s.txt", "jd", "ji", "sv", "sv/deep", "sg", "sg/s.txt", "twice/deep", "file", "in"];
+        let paths = program("crates/cli/tests/outside/paths.vow");
+        for target in [Target::Native, Target::Plain] {
+            let ran = run(paths.command(target).args(names).current_dir(here.join("root")), b"");
+            assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let got: Vec<&str> = ran.text().lines().skip(1).collect();
+            for (name, got) in names.iter().zip(got.chunks(2)) {
+                let full = here.join("root").join(name);
+                let real = ours(&std::fs::canonicalize(&full).expect("a path"));
+                assert_eq!(got[0], real, "{name}, {target:?}");
+                let link = full.symlink_metadata().expect("metadata").is_symlink();
+                assert_eq!(got[1], if link { real.as_str() } else { "error 22" }, "{name}, {target:?}");
+            }
+            let ran = run(paths.command(target).args(["none", "todot", "todot/s.txt"]).current_dir(here.join("root")), b"");
+            let got: Vec<&str> = ran.text().lines().skip(1).collect();
+            assert_eq!([got[0], got[1], got[2], got[4]], ["error 2", "error 2", "error 95", "error 95"], "{target:?}: {got:?}");
+
+            // Asks where it is, and writes there if it is in the directory.
+            let ask = ["in", "ji", "jv", "jv/deep", "jd", "sv", "sg/deep", "twice", "todot", "none"];
+            let guard = program("crates/cli/tests/outside/guard.vow");
+            let ran = run(guard.command(target).arg("root").args(ask).current_dir(&here), b"");
+            assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let got: Vec<&str> = ran.text().lines().collect();
+            let o = "outside";
+            assert_eq!(got, ["wrote", "wrote", o, o, o, o, o, o, "error 95", "error 2"], "{target:?}");
+            assert!(!here.join(r"out\new.txt").exists() && !here.join(r"out\deep\new.txt").exists(), "{target:?}");
+            std::fs::remove_file(here.join(r"root\in\new.txt")).expect("the file inside");
+        }
+        // They are links, and the directories behind them stay.
+        std::fs::remove_dir(&dot).expect("remove");
+        for name in ["jv", "jd", "ji", "sv", "sg", "twice", "none", "todot"] {
+            std::fs::remove_dir(here.join("root").join(name)).expect("remove");
+        }
+        assert!(here.join(r"out\s.txt").exists());
+    }
+
+    /// A file that another program has open, and one that is read-only, can be replaced and removed.
+    #[test]
+    fn files_that_are_in_use() {
+        let dir = Dir::new("in-use");
+        let read_only = |name: &str| {
+            std::fs::write(dir.path(name), "old").expect("write");
+            let mut p = std::fs::metadata(dir.path(name)).expect("metadata").permissions();
+            p.set_readonly(true);
+            std::fs::set_permissions(dir.path(name), p).expect("read-only");
+        };
+        for _ in 0..1 {
+            std::fs::write(dir.path("open"), "old").expect("write");
+            let open = std::fs::File::open(dir.path("open")).expect("open");
+            read_only("fixed");
+            let input = "write new 1\nrename new open\nread open\nwrite fixed x\nwrite new 2\nrename new fixed\nread fixed\nremove open\nremove fixed\nlist %2e\n";
+            let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
+            assert_eq!(ran.text(), "ok\nok\nok 1\n13\nok\nok\nok 2\nok\nok\nok \n");
+            drop(open);
+        }
+    }
+
+    #[test]
+    fn arguments_and_environment() {
+        let dir = Dir::new("arguments");
+        let args = ["", "a b", "\"", "a\"b", "\\", "a\\", "a b\\", "\\\"", "a\\\\\"b c\\\\", "ü😀", "*", "%PATH%", "^&|<>"];
+        for target in [Target::Native, Target::Plain] {
+            let mut c = program("crates/cli/tests/outside/environment.vow").command(target);
+            c.args(args).env("Vow_Test", "dä=x").current_dir(&dir.0);
+            let ran = run(&mut c, b"");
+            let printed = ran.text();
+            let mut lines = printed.lines();
+            for a in args {
+                assert_eq!(lines.next(), Some(a), "{target:?}: {printed}");
+            }
+            assert_eq!(lines.next(), Some("dä=x"), "{target:?}: {printed}");
+        }
+    }
+
+    /// A variable is found by its own name and in capitals. `client.with_env` asks for `http_proxy`, and `HTTP_PROXY`
+    /// is no answer to that: in a CGI program it is a header of the client.
+    #[test]
+    fn the_names_of_variables() {
+        let p = program("crates/cli/tests/outside/variables.vow");
+        let dir = Dir::new("variables");
+        for target in [Target::Native, Target::Plain] {
+            let mut c = p.command(target);
+            c.args(["vow_small", "VOW_SMALL", "Vow_Small", "vow_large", "VOW_LARGE"]);
+            c.env("vow_small", "a").env("VOW_LARGE", "b").current_dir(&dir.0);
+            assert_eq!(run(&mut c, b"").text(), "a\na\nmissing\nmissing\nb\n", "{target:?}");
+        }
+    }
+
+    /// The size of a link is the length of the path in it, as on Linux. `du -b` counts it.
+    #[test]
+    fn the_size_of_a_link() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let p = program("crates/cli/tests/outside/links.vow");
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("sizes");
+            let sub = dir.path("sub");
+            std::fs::create_dir(&sub).expect("directory");
+            symlink_file("a", dir.path("short")).expect("a link");
+            symlink_file("sub\\ü\\gone", dir.path("dead")).expect("a link");
+            symlink_dir(&sub, dir.path("whole")).expect("a link");
+            let junction = dir.path("junction");
+            let made = Command::new("cmd").args(["/c", "mklink", "/J"]).args([&junction, &sub]).output().expect("mklink");
+            assert!(made.status.success(), "{made:?}");
+            let path = sub.to_str().expect("a text").replace('\\', "/");
+            let ran = p.run(target, &["short", "dead", "whole", "junction"], b"", &dir.0);
+            let want: String = ["a", "sub/ü/gone", path.as_str(), path.as_str()].map(|to| format!("{to} {}\n", to.len())).concat();
+            assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+    }
+
+    /// Of the permissions of a file there is the one of its owner to write to it, which is the attribute "read-only". It can be changed through a
+    /// handle that only reads, and the file keeps its times and its other attributes.
+    #[test]
+    fn the_mode_and_the_owner_of_an_open_file() {
+        let p = program("crates/cli/tests/outside/modes.vow");
+        let modes = [0o600, 0o644, 0o7777, 0o200, 0o444, 0o577, 0].map(|m: u32| m.to_string());
+        let want = "ok 420 ok 420\n".repeat(4) + &"ok 292 ok 292\n".repeat(3) + &"22\n".repeat(6) + "1\n";
+        let set = source(
+            "chmod.vow",
+            r#"import "std/fs.vow";
+
+proc c.set(ref h: io.Handle, mode: i64) -> i64 {
+  match fs.set_mode(h, mode) {
+    ok => match fs.metadata_of_handle(h) {
+      ok(_, _, mode, _) => mode,
+      error(code) => 0 - code,
+    },
+    error(code) => 0 - code,
+  }
+}
+
+proc main() -> i64 {
+  let path = "file";
+  let r = fs.open(path);
+  Str.drop(path);
+  match r {
+    ok(h) => {
+      let first = c.set(h, 292);
+      let last = c.set(h, 438);
+      io.close(h);
+      std.print_line($"{first} {last}");
+      0
+    },
+    error(code) => code,
+  }
+}
+"#,
+        );
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("modes");
+            let ran = p.run(target, &modes, b"", &dir.0);
+            assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            for (mode, read_only) in modes.iter().zip([false, false, false, false, true, true, true]) {
+                let found = std::fs::metadata(dir.path(&format!("file{mode}"))).expect("metadata");
+                assert_eq!(found.permissions().readonly(), read_only, "{target:?}: {mode}");
+            }
+            use std::os::windows::fs::MetadataExt;
+            let file = dir.path("file");
+            std::fs::write(&file, "a").expect("write");
+            assert!(Command::new("attrib").arg("+h").arg(&file).status().expect("attrib").success());
+            let before = std::fs::metadata(&file).expect("metadata");
+            let ran = set.run::<&str>(target, &[], b"", &dir.0);
+            assert_eq!((ran.text(), ran.status), ("292 420\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let after = std::fs::metadata(&file).expect("metadata");
+            let kept = |m: &std::fs::Metadata| (m.file_attributes(), m.last_write_time(), m.creation_time());
+            assert_eq!((kept(&after), before.file_attributes() & 2), (kept(&before), 2), "{target:?}");
+        }
+    }
+
+    /// What ends a program ends it with the number that Windows has for it, and says so.
+    #[test]
+    fn a_stack_that_is_full() {
+        let p = source("deep.vow", "proc deep(n: i64) -> i64 { let x = deep(n + 1); i64.xor(x + n, 5) }\nproc main() -> i64 { deep(0) }\n");
+        let dir = Dir::new("deep");
+        for target in [Target::Native, Target::Plain] {
+            let ran = p.run::<&str>(target, &[], b"", &dir.0);
+            assert_eq!(ran.status.map(|s| s as u32), Some(0xC000_00FD), "{target:?}");
+            assert_eq!(String::from_utf8_lossy(&ran.stderr), "stack overflow: the recursion is too deep\n", "{target:?}");
+        }
+    }
+
+    /// `vow run` gives the program its streams, its arguments and its status, and leaves no file behind.
+    #[test]
+    fn vow_run() {
+        let dir = Dir::new("run");
+        let temp = dir.path("temp");
+        std::fs::create_dir(&temp).expect("directory");
+        let wc = root().join("examples/wc.vow");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_vow"))
+            .args(["run", "--no-recheck"])
+            .arg(&wc)
+            .current_dir(&dir.0)
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start");
+        child.stdin.take().expect("stdin").write_all(b"one two\n").expect("write");
+        let out = child.wait_with_output().expect("wait");
+        assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"1 2 8\n"[..]));
+        assert_eq!(std::fs::read_dir(&temp).expect("list").count(), 0);
+    }
+
+    /// A name may have half of a character, which has no UTF-8. Each such name has a text of its own that leads to its file.
+    #[test]
+    fn names_that_are_no_text() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let dir = Dir::new("halves");
+        let half = |u: u16| OsString::from_wide(&[0x61, u, 0x62]);
+        std::fs::write(dir.0.join(half(0xD800)), "one").expect("write");
+        std::fs::write(dir.0.join(half(0xDFFF)), "two").expect("write");
+        let input = "list %2e\nread a%ed%a0%80b\nread a%ed%bf%bfb\nread a%ed%a0%81b\nrename a%ed%a0%80b %ed%b0%80\nlist %2e\n\
+                     write %ed%a0%bd%ed%b8%80 x\nwrite %ed%a0 x\nremove %ed%b0%80\nremove a%ed%bf%bfb\nlist %2e\n";
+        let want = "ok a%ed%a0%80b,a%ed%bf%bfb,\nok one\nok two\n2\nok\nok a%ed%bf%bfb,%ed%b0%80,\n84\n84\nok\nok\nok \n";
+        let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
+        assert_eq!(ran.text(), want);
+        // As an argument it is the same text.
+        let ran =
+            run(program("crates/cli/tests/outside/environment.vow").command(Target::Native).arg(half(0xD800)).current_dir(&dir.0), b"");
+        assert_eq!(ran.stdout.split(|b| *b == b'\n').next(), Some(&b"a\xed\xa0\x80b"[..]));
+    }
+
+    /// A new file is new. A link in its place is an error, and what it leads to is not made.
+    #[test]
+    fn a_new_file_goes_through_no_link() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = Dir::new("planted");
+        symlink_file("target", dir.path("nowhere")).expect("a link");
+        symlink_dir("targets", dir.path("nowhere_too")).expect("a link");
+        let input = "new nowhere x\nnew nowhere%5ftoo x\nmkdir nowhere%5ftoo\nlist %2e\nwrite nowhere y\nread target\n";
+        let want = "17\n17\n17\nok nowhere,nowhere%5ftoo,\nok\nok y\n";
+        let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
+        assert_eq!(ran.text(), want);
+    }
+
+    /// A console, a program in it, and somebody who types.
+    #[allow(non_snake_case)]
+    mod console {
+        use std::ffi::c_void;
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::mem::size_of;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        use std::path::Path;
+        use std::ptr::{null, null_mut};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[repr(C)]
+        struct Startup {
+            cb: u32,
+            names: [*mut u16; 3],
+            numbers: [u32; 7],
+            flags: u32,
+            show: u16,
+            more: u16,
+            reserved: *mut u8,
+            standard: [RawHandle; 3],
+            attributes: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct Started {
+            process: RawHandle,
+            thread: RawHandle,
+            numbers: [u32; 2],
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreatePipe(read: *mut RawHandle, write: *mut RawHandle, security: *const c_void, size: u32) -> i32;
+            fn CreatePseudoConsole(size: u32, input: RawHandle, output: RawHandle, flags: u32, console: *mut RawHandle) -> i32;
+            fn ClosePseudoConsole(console: RawHandle);
+            fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> i32;
+            fn UpdateProcThreadAttribute(
+                list: *mut c_void,
+                flags: u32,
+                attribute: usize,
+                value: *const c_void,
+                size: usize,
+                before: *mut c_void,
+                got: *mut usize,
+            ) -> i32;
+            fn CreateProcessW(
+                program: *const u16,
+                line: *mut u16,
+                process: *const c_void,
+                thread: *const c_void,
+                inherit: i32,
+                flags: u32,
+                environment: *const c_void,
+                directory: *const u16,
+                startup: *const Startup,
+                started: *mut Started,
+            ) -> i32;
+            fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+            fn GetExitCodeProcess(process: RawHandle, status: *mut u32) -> i32;
+            fn TerminateProcess(process: RawHandle, status: u32) -> i32;
+        }
+
+        pub struct Console {
+            console: RawHandle,
+            process: RawHandle,
+            input: File,
+            shown: Arc<Mutex<Vec<u8>>>,
+            _open: [OwnedHandle; 2],
+        }
+
+        fn good(ok: bool) {
+            assert!(ok, "{}", std::io::Error::last_os_error());
+        }
+
+        impl Console {
+            pub fn start(program: &Path, argument: &str) -> Console {
+                // SAFETY: every pointer is to a variable here that lives until the call is over, and has the layout that the function
+                // documents: `CreatePipe` and `CreatePseudoConsole` write handles, the list of attributes has the size that Windows asks for
+                // and stays until the process is there, and the texts end with a 0. Each handle has one owner, which closes it.
+                unsafe {
+                    let (mut theirs, mut input, mut output, mut write) = (null_mut(), null_mut(), null_mut(), null_mut());
+                    good(CreatePipe(&mut theirs, &mut input, null(), 0) != 0);
+                    good(CreatePipe(&mut output, &mut write, null(), 0) != 0);
+                    let _open = [OwnedHandle::from_raw_handle(theirs), OwnedHandle::from_raw_handle(write)];
+                    let (input, mut output) = (File::from_raw_handle(input), File::from_raw_handle(output));
+                    let mut console = null_mut();
+                    // 100 columns and 50 rows.
+                    let made = CreatePseudoConsole(50 << 16 | 100, theirs, write, 0, &mut console);
+                    assert_eq!(made, 0, "{made:x}");
+                    let mut size = 0;
+                    InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                    let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
+                    let attributes = list.as_mut_ptr().cast();
+                    good(InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) != 0);
+                    // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: the value is the handle itself.
+                    let set =
+                        UpdateProcThreadAttribute(attributes, 0, 0x0002_0016, console, size_of::<RawHandle>(), null_mut(), null_mut());
+                    good(set != 0);
+                    // With handles that are none the program does not get those of this test.
+                    let startup = Startup {
+                        cb: size_of::<Startup>() as u32,
+                        names: [null_mut(); 3],
+                        numbers: [0; 7],
+                        flags: 0x100,
+                        show: 0,
+                        more: 0,
+                        reserved: null_mut(),
+                        standard: [usize::MAX as RawHandle; 3],
+                        attributes,
+                    };
+                    let mut started = Started { process: null_mut(), thread: null_mut(), numbers: [0; 2] };
+                    let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+                    let mut line: Vec<u16> = format!("console {argument}\0").encode_utf16().collect();
+                    let (startup, info) = (&startup, &mut started);
+                    let ok = CreateProcessW(
+                        name.as_ptr(),
+                        line.as_mut_ptr(),
+                        null(),
+                        null(),
+                        0,
+                        0x0008_0000, // EXTENDED_STARTUPINFO_PRESENT
+                        null(),
+                        null(),
+                        startup,
+                        info,
+                    );
+                    good(ok != 0);
+                    drop(OwnedHandle::from_raw_handle(started.thread));
+                    let shown = Arc::new(Mutex::new(Vec::new()));
+                    let to = shown.clone();
+                    std::thread::spawn(move || {
+                        let mut piece = [0; 4096];
+                        while let Ok(n @ 1..) = output.read(&mut piece) {
+                            to.lock().expect("no panic").extend(&piece[..n]);
+                        }
+                    });
+                    Console { console, process: started.process, input, shown, _open }
+                }
+            }
+
+            pub fn text(&self) -> String {
+                String::from_utf8_lossy(&self.shown.lock().expect("no panic")).into_owned()
+            }
+
+            pub fn types(&mut self, keys: &str) {
+                self.input.write_all(keys.as_bytes()).expect("the console takes it");
+            }
+
+            pub fn shows(&self, what: &str) {
+                let start = Instant::now();
+                while !self.text().contains(what) {
+                    assert!(start.elapsed() < Duration::from_secs(60), "{what:?} does not come: {:?}", self.text());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            pub fn status(&self) -> u32 {
+                let mut status = 0;
+                // SAFETY: the handle is open until `self` is gone, and `status` has room for the result.
+                unsafe {
+                    assert_eq!(WaitForSingleObject(self.process, 60_000), 0, "it does not end: {:?}", self.text());
+                    good(GetExitCodeProcess(self.process, &mut status) != 0);
+                }
+                status
+            }
+        }
+
+        impl Drop for Console {
+            fn drop(&mut self) {
+                // SAFETY: both are open, and nobody uses them after this.
+                unsafe {
+                    TerminateProcess(self.process, 1);
+                    ClosePseudoConsole(self.console);
+                    drop(OwnedHandle::from_raw_handle(self.process));
+                }
+            }
+        }
+    }
+
+    fn console(argument: &str) -> console::Console {
+        console::Console::start(&program("crates/cli/tests/outside/console.vow").build(Target::Native), argument)
+    }
+
+    /// While a program waits for a line, Ctrl-C ends it, and the input is not complete.
+    #[test]
+    fn ctrl_c_at_a_console() {
+        let mut c = console("lines");
+        c.shows("begins");
+        c.types("łone\r");
+        c.shows("line [łone]");
+        c.types("half\x03");
+        assert_eq!(c.status(), 0xC000_013A, "{:?}", c.text());
+        assert!(!c.text().contains("the end") && !c.text().contains("error"), "{:?}", c.text());
+        // Ctrl-Z is the end.
+        let mut c = console("lines");
+        c.shows("begins");
+        c.types("two\r\x1a\r");
+        c.shows("the end");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
+
+    /// One that listens for Ctrl-C reads on.
+    #[test]
+    fn ctrl_c_for_a_program_that_listens() {
+        let mut c = console("signals");
+        c.shows("listens");
+        c.types("one\r");
+        c.shows("line [one]");
+        c.types("half\x03");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!c.text().contains("the end"), "{:?}", c.text());
+        c.types("two\r");
+        c.shows("line [two]");
+        c.types("\x1a\r");
+        c.shows("a signal came");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
+
+    /// A console can be read when a line is complete, and as long as something of it is left.
+    #[test]
+    fn a_console_that_is_ready() {
+        let mut c = console("ready");
+        c.types("a");
+        c.shows("a letter: error 11");
+        c.types("b\r");
+        c.shows("a line: ready");
+        c.shows("piece of 3");
+        c.shows("nothing: error 11");
+        c.types(&("x".repeat(1500) + "\r"));
+        c.shows("a long line: ready");
+        c.shows("piece of 1000");
+        c.shows("the rest: ready");
+        c.shows("piece of 501");
+        c.shows("nothing more: error 11");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
+
+    /// Other programs and terminals are not there yet. A program is told so, and does not ask for a secret where it would be seen.
+    #[test]
+    fn other_programs_and_terminals() {
+        let p = program("crates/cli/tests/outside/unsupported.vow");
+        for target in [Target::Native, Target::Plain] {
+            let ran = run(&mut p.command(target), b"s3cret\n");
+            let asked = String::from_utf8_lossy(&ran.stderr);
+            assert_eq!((ran.text(), ran.status), (&super::unsupported(25, "[s3cret]")[..], Some(0)), "{target:?}: {asked}");
+            assert!(asked.starts_with("Password: "), "{target:?}: {asked}");
+        }
+        let c = console::Console::start(&p.build(Target::Native), "");
+        c.shows("open: 38");
+        c.shows("not asked");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+        assert!(!c.text().contains("Password"), "{:?}", c.text());
+    }
+}

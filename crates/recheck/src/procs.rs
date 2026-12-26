@@ -68,7 +68,7 @@ impl Checker<'_> {
         }
         self.effects_allowed(mode, t.span())?;
         match result {
-            Some(b) if pos == Pos::Stmt => {
+            Some(b) if pos.runs() => {
                 self.effects += 1;
                 Ok(b)
             }

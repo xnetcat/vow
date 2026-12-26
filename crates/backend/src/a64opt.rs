@@ -63,6 +63,7 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, 
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::recent::Recent;
+use crate::stack::{self, Frames, Native, Nested};
 use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
@@ -72,14 +73,8 @@ use vow_ir::{FuncId, Program};
 
 mod lanes;
 
-/// What is in front of the memory, relative to its address: its size, the size minus 7 (what
-/// the address of a word has to be below), the bytes that can be used, those reserved, and
-/// the words of the secret.
-pub(crate) const SIZE_7: i64 = -8;
-pub(crate) const SIZE: i64 = -16;
-pub(crate) const COMMITTED: i64 = -24;
-pub(crate) const RESERVED: i64 = -32;
-pub(crate) const SECRET: i64 = -32 - 8 * vow_ir::SECRET_WORDS as i64;
+/// What is in front of the memory, relative to its address.
+pub(crate) use crate::state::arm::{COMMITTED, RESERVED, SECRET, SIZE, SIZE_7, WISH};
 
 /// The most bytes of code without the optimising passes. `validate` keeps programs below
 /// `MAX_PROGRAM_BYTES` by what the plain code for x86-64 takes at most; with four times that, a
@@ -137,6 +132,8 @@ struct Gen<'a> {
     told: Option<Told<Label>>,
     /// Then also where the register that `Term::Exit` needs is loaded.
     loaded: Option<Label>,
+    /// Where sums that do not fit go, and their messages.
+    stopping: Vec<(Label, i64)>,
 }
 
 fn told_place(s: Src) -> vow_validate::Place {
@@ -441,11 +438,15 @@ impl Gen<'_> {
 
     fn epilogue(&mut self) {
         let n = self.frame.saved.len();
+        #[cfg(debug_assertions)]
+        let short = if crate::faults::here(crate::faults::Fault::Frame) { 16 } else { 0 };
+        #[cfg(not(debug_assertions))]
+        let short = 0;
         if n == 0 {
-            return self.a.add_imm(SP, SP, self.frame.slots);
+            return self.a.add_imm(SP, SP, self.frame.slots - short);
         }
         let first = if self.frame.at_once() {
-            self.frame.size()
+            self.frame.size() - short
         } else {
             self.a.add_imm(SP, SP, self.frame.slots);
             self.frame.save_area()
@@ -578,6 +579,39 @@ impl Gen<'_> {
         self.a.put(word);
     }
 
+    /// `bin`, or only its test, and the end of the program with the message at `text` if the result is not the exact one.
+    fn exact(&mut self, op: BinOp, d: Option<u8>, a: Src, b: Src, text: i64) {
+        self.flags = None;
+        let unless = if op == BinOp::Mul {
+            let (a, b, low) = (in_reg(a), in_reg(b), d.unwrap_or(X17));
+            self.a.put(a64::smulh(X16, a, b));
+            self.a.put(a64::madd(false, low, a, b, ZR));
+            // The high half is nothing but the sign of the low one.
+            self.a.put(a64::addsub(true, true, ZR, X16, low, Shift::Asr, 63));
+            Flag::Ne
+        } else {
+            let (sub, d) = (op == BinOp::Sub, d.unwrap_or(ZR));
+            let word = match (a, b) {
+                // The number of the zero register is the stack pointer's in the form with a constant.
+                (Src::R(a), Src::I(k)) => a64::addsub_imm(sub != (k < 0), true, d, a, k.unsigned_abs()),
+                (a, Src::I(k)) => {
+                    self.a.mov_imm(X16, k);
+                    a64::addsub(sub, true, d, in_reg(a), X16, Shift::Lsl, 0)
+                }
+                (a, b) => a64::addsub(sub, true, d, in_reg(a), in_reg(b), Shift::Lsl, 0),
+            };
+            self.a.put(word);
+            Flag::Vs
+        };
+        #[cfg(debug_assertions)]
+        let Some(text) = crate::faults::message(text) else {
+            return;
+        };
+        let from = self.a.label();
+        self.stopping.push((from, text));
+        self.a.jump_if(unless, from);
+    }
+
     /// A load or store of `t`. The address is absolute and in a form that `a64low.rs` made.
     fn access(&mut self, load: bool, m: Mem, t: u8, at: &Addr) {
         let base = self.reg(at.base);
@@ -647,7 +681,7 @@ impl Gen<'_> {
     }
 
     /// Where instruction `i` finds its operands, and where its results go.
-    fn places(&self, i: &Inst) -> (Vec<vow_validate::Place>, Vec<vow_validate::Place>) {
+    fn places(&self, i: &Inst) -> (vow_validate::List<vow_validate::Place>, vow_validate::List<vow_validate::Place>) {
         let args = told::operands(i, |o| told_place(self.src(o)));
         let result = |v| self.dst(v).map_or(vow_validate::Place::Nowhere, vow_validate::Place::Reg);
         (args, i.dst().into_iter().map(result).collect())
@@ -689,8 +723,8 @@ impl Gen<'_> {
         // Neither has a spilled operand, so `now` must not be asked.
         self.now.clear();
         let ((mut args, mut results), second) = (self.places(i), self.places(j));
-        args.extend(second.0);
-        results.extend(second.1);
+        second.0.iter().for_each(|p| args.push(*p));
+        second.1.iter().for_each(|p| results.push(*p));
         self.told.as_mut().expect("just looked").code(2, (from, to), args, results);
         true
     }
@@ -700,7 +734,7 @@ impl Gen<'_> {
         if self.told.is_none() {
             return self.term(t, next, bare);
         }
-        let mut args = Vec::new();
+        let mut args = vow_validate::List::default();
         match t {
             Term::Br { .. } | Term::Switch { .. } => t.own_ops(|o, _| args.push(told_place(self.src(o)))),
             Term::Exit(Op::I(134)) if self.rt.ends_134.is_some() => args.push(told_place(Src::I(134))),
@@ -711,17 +745,21 @@ impl Gen<'_> {
         self.term(t, next, bare);
         let from = self.loaded.take().unwrap_or(from);
         let to = self.here();
-        self.told.as_mut().expect("just looked").code(1, (from, to), args, Vec::new());
+        self.told.as_mut().expect("just looked").code(1, (from, to), args, Default::default());
     }
 
     fn inst(&mut self, i: &Inst) {
         // Where the result goes; an instruction whose result nothing reads does nothing, except
-        // that a division by zero ends the program.
+        // that a division by zero ends the program, and a sum that does not fit.
         let d = match i.dst().map(|v| self.dst(v)) {
             Some(None) => {
-                if let (Inst::Div { b, .. }, true) = (i, self.checks) {
-                    let b = self.reg(*b);
-                    self.a.jump_zero(b, self.rt.no_divisor);
+                match i {
+                    Inst::Div { b, .. } if self.checks => {
+                        let b = self.reg(*b);
+                        self.a.jump_zero(b, self.rt.no_divisor);
+                    }
+                    Inst::Exact { op, a, b, text, .. } => self.exact(*op, None, self.src(*a), self.src(*b), *text),
+                    _ => {}
                 }
                 return;
             }
@@ -788,6 +826,8 @@ impl Gen<'_> {
                 self.flags = None;
                 self.a.jump_if(Flag::Hs, self.rt.fault);
             }
+            Inst::Fits { op, a, b, text } => self.exact(*op, None, self.src(*a), self.src(*b), *text),
+            Inst::Exact { op, a, b, text, .. } => self.exact(*op, Some(d), self.src(*a), self.src(*b), *text),
             Inst::MemSize { .. } => self.a.put(a64::load(Mem::X, d, MEMORY, SIZE)),
             Inst::Secret { word, .. } => self.load(d, Src::Secret(*word)),
             Inst::Call { func, args, rets } => {
@@ -1064,6 +1104,11 @@ impl Gen<'_> {
                 self.a.distance(self.to(b), table);
             }
         }
+        for (from, text) in std::mem::take(&mut self.stopping) {
+            self.a.bind(from);
+            self.a.mov_imm(0, text);
+            self.a.jump(self.rt.overflow);
+        }
     }
 
     fn term(&mut self, t: &Term, next: B, bare: bool) {
@@ -1218,8 +1263,7 @@ fn logic_of(op: BinOp) -> Logic {
 fn function(
     f: &Fun,
     split: Option<B>,
-    asks: &mut [Asks],
-    destroys: &mut [Set],
+    (asks, destroys, frames): (&mut [Asks], &mut [Set], &mut Frames),
     index: usize,
     func_labels: &[Label],
     rt: &Labels,
@@ -1287,6 +1331,7 @@ fn function(
     if limit && frame.slots as u64 > MAX_FRAME {
         return Err(BackendError::limit("stack frame too large for the optimising ARM64 backend"));
     }
+    frames.add(index, frame.size() as u64, f);
 
     // The prologue goes to `split` if nothing before it needs the stack or a register that is saved.
     let mut bare = vec![false; f.blocks.len()];
@@ -1339,6 +1384,7 @@ fn function(
         tables: Vec::new(),
         told,
         loaded: None,
+        stopping: Vec::new(),
     };
     let skipped: Vec<Option<B>> = f
         .blocks
@@ -1418,17 +1464,19 @@ pub(crate) struct Way {
     pub(crate) counts: Option<&'static Counts>,
     /// The program is a library (`library.rs`).
     pub(crate) library: bool,
+    /// The linear memory and its size, if it is not where the register `MEMORY` points: in the routines that `x86mac.rs` translates.
+    pub(crate) memory: Option<(i64, i64)>,
 }
 
 /// An executable that does what `program` does, optimised.
-pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way, nested: &Nested) -> Result<Native, BackendError> {
     mopt::start_checks();
     // With bounds checks a loop has more than one exit in each turn, and stays as it is.
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::arm64(options.bounds_checks) };
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
-    vector::run(&mut module, vector::arm64_isas(vectors));
+    vector::run(&mut module, vector::arm64_isas(vectors), vector::MAX_ARGS);
     let effects = std::mem::take(&mut module.effects);
     let order = std::mem::take(&mut module.order);
     let functions = order.into_iter().map(|i| {
@@ -1439,11 +1487,18 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.library.as_ref(), options.bounds_checks, true, &records, &module.imports, functions)
+    let way = (way, options.library.as_ref());
+    executable(program, validated, way, options.bounds_checks, true, (&records, nested), &module.imports, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
-pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit_plain(
+    program: &Program,
+    validated: &Validated,
+    way: Way,
+    library: Option<&Library>,
+    nested: &Nested,
+) -> Result<Native, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
     let layout = &validated.layout;
@@ -1462,7 +1517,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, lib
         Ok((i, f, None))
     });
     let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
-    executable(program, validated, way, library, true, false, &records, &imports, functions)
+    executable(program, validated, (way, library), true, false, (&records, nested), &imports, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1471,15 +1526,14 @@ type Made = Result<(usize, Fun, Option<B>), BackendError>;
 fn executable(
     program: &Program,
     validated: &Validated,
-    way: Way,
-    library: Option<&Library>,
+    (way, library): (Way, Option<&Library>),
     checks: bool,
     optimized: bool,
-    records: &Records,
+    (records, nested): (&Records, &Nested),
     // The functions of C that are called.
     imports: &[usize],
     functions: impl Iterator<Item = Made>,
-) -> Result<Vec<u8>, BackendError> {
+) -> Result<Native, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
@@ -1490,7 +1544,7 @@ fn executable(
     func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
     let first_stub = func_labels.len();
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
-    runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
+    runtime.start(&mut asm, program, func_labels[program.main.0 as usize], nested.main);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
@@ -1500,6 +1554,7 @@ fn executable(
     // The routines for loops in vector instructions.
     let mut kernels = Kernels::default();
     let mut tales = Vec::new();
+    let mut frames = Frames::new(program, first_stub);
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
@@ -1507,7 +1562,8 @@ fn executable(
         let start = asm.len();
         kernels.add(&f, &mut asm);
         let name = way.validate.then(|| program.funcs.get(i).map_or("run", |f| &f.name));
-        let tale = function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized, name)
+        let made = (&mut asks[..], &mut destroys[..], &mut frames);
+        let tale = function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized, name)
             .map_err(|e| in_func(program, i, e))?;
         tales.extend(tale);
         crate::symbols::function(program, i, start as usize, asm.len() as usize, 0);
@@ -1545,6 +1601,9 @@ fn executable(
                     routines: told::placed(routines, at),
                     leaves: leaves.into_iter().filter_map(at).collect(),
                     stubs: told::placed(stubs, at),
+                    overflow: at(labels.overflow).map(|l| (l, 0)),
+                    always: vec![MEMORY, crate::a64par::BLOCK],
+                    below: 0,
                     secret: (Some(MEMORY), SECRET),
                     secret_words: vow_ir::SECRET_WORDS,
                 },
@@ -1559,7 +1618,11 @@ fn executable(
         }
     }
     // Functions no longer called have no code; nothing refers to them either.
-    runtime.finish(asm, limit, library)
+    // The functions of C that the code of a library calls itself need as much as those of macOS.
+    let linux = way.os == Os::Linux && library.is_none();
+    let need = nested.need(&frames, program, if linux { stack::ROUTINES_ARM64 } else { stack::ROUTINES_SYSTEM });
+    let bytes = runtime.finish(asm, limit, library, &need)?;
+    Ok((bytes, need))
 }
 
 #[cfg(test)]

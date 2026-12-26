@@ -1,0 +1,63 @@
+drop table if exists u, cp
+select 1, 2::int8, 1.5::float8, 'x', null, true, 12345678901234567890.123::numeric, now() > '2020-01-01'::timestamptz, '\x00ff'::bytea
+select ?, ?::int, ?::float8, ?::bytea, ?::text	t:a'b;--	i:5	r:1e300	x:00ff27	n:
+select ?2::int - ?1::int, 'is ? ok', "?" , $q$ ? $q$, E'it\'s ?' /* ? /* ? */ */ from (select 1 as "?") t -- ?	i:3	i:10
+select '{"a":1}'::jsonb ?? 'a', ?::jsonb ?? 'b'	t:{"b":2}
+create table u(id bigint generated always as identity primary key, email text not null unique, age int check (age > 0), ok boolean, at date, x double precision, data bytea)
+insert into u(email, age, ok, at, x, data) values (?, ?, ?, ?, ?, ?) returning id	t:a@b.c	i:30	i:1	t:2026-01-31	r:0.1	x:c3a900
+insert into u(email, age) values (?, ?)	t:a@b.c	i:31
+insert into u(email, age) values (?, ?)	t:z@b.c	i:-1
+insert into u(email, age) values (?, ?)	n:	i:1
+insert into u(email, age) values (?, ?)	t:x'); drop table u; --	i:2
+select * from u where email = ?	t:x'); drop table u; --
+select * from u
+select x from u where id = ?	i:1
+alter table u alter x type text
+select x from u where id = ?	i:1
+update u set age = age + 1
+delete from u where age > ?	i:100
+\begin
+\begin
+insert into u(email) values ('in')
+\rollback
+select count(*) from u
+\begin
+insert into u(email) values ('in')
+select boom
+select 1
+\commit
+\begin
+insert into u(email) values ('in')
+\commit
+select count(*) from u
+\commit
+\script	create temp table s(a int); insert into s values (1),(2); update s set a = a + 1
+\script	select 1; select nonsense; 
+select sum(a) from s
+\listen	ch"an
+\notify	ch"an
+\wait	1000
+\wait	50
+select 7
+create table cp(id int, name text, data bytea, x float8)
+\copyin	cp	1000
+\copyin	nothere	3
+select count(*), sum(length(name)), sum(length(data)), sum(x), count(distinct name) from cp
+select * from cp where id = ?	i:1
+\copyout	copy (select * from cp where id < 2 order by id) to stdout
+copy cp from stdin
+select 1
+copy cp to stdout
+select 2
+\script	copy cp from stdin
+select 3
+select ?
+select ?	i:1	i:2
+select repeat('x', 300000) || ?	t:end
+select ?::uuid	t:nouuid
+select 'NaN'::float8, 'Infinity'::float8, '-Infinity'::float8, ?::float8, 1e-7::float8, 5e-324::float8	r:-2.5e-10
+\check
+set statement_timeout = 100
+select pg_sleep(5)
+select pg_terminate_backend(pg_backend_pid())
+select 1

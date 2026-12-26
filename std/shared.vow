@@ -13,7 +13,7 @@
 //
 // Deadlock. While the function runs, the cell is empty: a `shared.use` for the same cell inside
 // of it waits for itself, for ever. So: do not use a cell in the function for that cell, nor put
-// a handle for it into the argument. With several cells, always take them in the same order. What takes long, such
+// a handle for it into the argument. With several cells, always take them in the same order; the types of `std/order.vow` check that. What takes long, such
 // as reading from the network, belongs outside.
 //
 // It works where channels do: natively on x86-64 Linux and in WebAssembly, but not on a page's own thread (E3060).

@@ -1,7 +1,7 @@
 //! What an instruction of ARM64 does, from its word. As in `x86.rs`: moves exactly, of everything else what it reads
 //! and overwrites, and nothing that the compiler never makes.
 
-use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, Write, SP};
+use crate::machine::{Address, Asks, Flags, Flow, Item, Reg, Slot, SpChange, Step, Write, SP};
 
 /// The first register for floats.
 pub(crate) const V: Reg = 32;
@@ -205,7 +205,14 @@ impl Decoder<'_> {
                     Flow::Jump(to)
                 }
             }
-            _ if w & 0xFF00_0010 == 0x5400_0000 => Flow::Branch(self.relative(signed(w, 5, 19))),
+            _ if w & 0xFF00_0010 == 0x5400_0000 => {
+                self.s.asks = match bits(w, 0, 4) {
+                    code @ (0 | 1) => Some(Asks::Same(code == 0)),
+                    code @ (6 | 7) => Some(Asks::Overflow(code == 6)),
+                    _ => None,
+                };
+                Flow::Branch(self.relative(signed(w, 5, 19)))
+            }
             _ if w & 0x7E00_0000 == 0x3400_0000 => {
                 self.read(self.field(0));
                 self.s.zero = true;

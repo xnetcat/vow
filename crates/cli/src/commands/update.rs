@@ -1,7 +1,6 @@
 //! `vow update`: puts the newest release in the place of the `vow` that runs. What `install.sh` does the first time.
 
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +10,8 @@ use vow_kernel::sha256;
 use super::remote::{download, hex};
 use super::test::{scratch, sweep_scratch};
 use super::Failure;
+use crate::files::{mode_of, set_mode, with_mode};
+use crate::host::has_ended;
 use crate::say;
 
 const RELEASE: &str = "https://github.com/xnetcat/vow/releases/latest/download";
@@ -19,6 +20,8 @@ const BASE_VAR: &str = "VOW_BASE_URL";
 const SOURCE: &str = "build from source: https://github.com/xnetcat/vow";
 /// The largest archive.
 const MAX_ARCHIVE: u64 = 256 << 20;
+/// The program in the archive.
+const PROGRAM: &str = if cfg!(windows) { "vow.exe" } else { "vow" };
 /// How long a file may take to come.
 const DOWNLOAD_TIME: Duration = Duration::from_secs(15 * 60);
 /// How long the new `vow` may take to say its version.
@@ -31,6 +34,7 @@ fn triple() -> Option<&'static str> {
         ("linux", "aarch64") => Some("aarch64-unknown-linux-musl"),
         ("macos", "aarch64") => Some("aarch64-apple-darwin"),
         ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
         _ => None,
     }
 }
@@ -57,7 +61,9 @@ fn version(text: &str) -> Option<([u64; 3], bool)> {
 }
 
 /// The program `name` that a shell would start.
+#[cfg(unix)]
 fn in_path(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
     let starts = |p: &PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0);
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(starts)
 }
@@ -82,6 +88,18 @@ fn not_ours(exe: &Path) -> Option<String> {
             return Some(format!("{} was installed by {manager}, which replaces it", exe.display()));
         }
     }
+    owned_by_package(exe)
+}
+
+/// Windows has no packages that own single files.
+#[cfg(windows)]
+fn owned_by_package(_exe: &Path) -> Option<String> {
+    None
+}
+
+/// The package of the system that has `exe`, as the reason not to replace it.
+#[cfg(unix)]
+fn owned_by_package(exe: &Path) -> Option<String> {
     // These say with status 0 that a package has the file, and with another one that none has. One that is there and says nothing leaves it open.
     for (ask, args) in [("dpkg-query", &["-S"][..]), ("rpm", &["-qf"]), ("pacman", &["-Qoq"]), ("apk", &["info", "--who-owns"])] {
         let Some(asked) = in_path(ask) else { continue };
@@ -100,33 +118,37 @@ fn not_ours(exe: &Path) -> Option<String> {
 }
 
 /// Whether what `m` is about belongs to this user.
+#[cfg(unix)]
 pub(super) fn is_own(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
     // Who this is, says a file that it has just made: there is no call for it in the library of Rust.
     static USER: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let user = USER.get_or_init(|| scratch().ok().and_then(|s| s.path().metadata().ok()).map(|m| m.uid()));
     *user == Some(m.uid())
 }
 
-/// Whether there is no process `pid` any more. When that is not known, there may be one.
-pub(super) fn has_ended(pid: u32) -> bool {
-    if Path::new("/proc/self").exists() {
-        return !Path::new("/proc").join(pid.to_string()).exists();
-    }
-    let asked = Command::new("kill").args(["-0", &pid.to_string()]).stdin(Stdio::null()).output();
-    asked.is_ok_and(|o| !o.status.success())
+/// Each user has a directory for temporary files, and the system lets nobody remove what is somebody else's.
+#[cfg(windows)]
+pub(super) fn is_own(_m: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// The name of the new executable until it takes its place.
 fn staged_name(pid: u32) -> String {
-    format!(".vow.{pid}.new")
+    format!(".vow.{pid}.new{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The name that the old executable gets on Windows, which does not remove a program that runs. The next update does.
+fn old_name(pid: u32) -> String {
+    format!(".vow.{pid}.old")
 }
 
 /// Removes what updates left beside `exe` that were killed.
 fn sweep_staged(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix(".vow.")?.strip_suffix(".new")?.parse::<u32>().ok());
-        let gone = pid.is_some_and(|p| name == *staged_name(p) && has_ended(p));
+        let pid = name.to_str().and_then(|n| n.strip_prefix(".vow.")?.split('.').next()?.parse::<u32>().ok());
+        let gone = pid.is_some_and(|p| [staged_name(p), old_name(p)].iter().any(|n| name == **n) && has_ended(p));
         if gone && entry.path().symlink_metadata().is_ok_and(|m| m.is_file() && is_own(&m)) {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -136,10 +158,12 @@ fn sweep_staged(dir: &Path) {
 /// Puts `bytes` as a new executable into `dir`.
 fn stage(dir: &Path, bytes: &[u8], mode: u32) -> std::io::Result<Staged> {
     let path = dir.join(staged_name(std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut file = with_mode(&mut options, mode).open(&path)?;
     let staged = Staged(path);
     file.write_all(bytes)?;
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    set_mode(&staged.0, mode)?;
     file.sync_all()?;
     // Closed here, before anything is started: a file that is open for writing does not run.
     Ok(staged)
@@ -169,6 +193,27 @@ fn version_of(exe: &Path, work: &Path) -> std::io::Result<Option<String>> {
     Ok(status.success().then(|| String::from_utf8_lossy(&text[..text.len().min(200)]).trim().to_string()))
 }
 
+/// Puts `new` in the place of `exe`, which runs.
+#[cfg(unix)]
+fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(old) = exe.metadata() {
+        // Only the system's administrator can give a file to somebody else, and then it stays with who had it.
+        let _ = std::os::unix::fs::chown(new, Some(old.uid()), Some(old.gid()));
+    }
+    std::fs::rename(new, exe)
+}
+
+/// The same where nothing can be put in the place of a program that runs, though it can get another name.
+#[cfg(windows)]
+fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
+    let old = exe.with_file_name(old_name(std::process::id()));
+    std::fs::rename(exe, &old)?;
+    std::fs::rename(new, exe).inspect_err(|_| {
+        let _ = std::fs::rename(&old, exe);
+    })
+}
+
 /// Removes the file unless it was moved to its place.
 struct Staged(PathBuf);
 
@@ -189,7 +234,7 @@ pub fn update(argv: &[String]) -> Result<u8, Failure> {
         [a, ..] if a.starts_with('-') && a != "--check" => return Err(Failure::Usage(format!("unknown option `{a}`"))),
         _ => return Err(Failure::Usage("`vow update` takes only `--check`".into())),
     };
-    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| io(format!("cannot find this executable: {e}")))?;
+    let exe = std::env::current_exe().and_then(crate::disk::canonicalize).map_err(|e| io(format!("cannot find this executable: {e}")))?;
     let managed = not_ours(&exe);
     if let Some(why) = managed.as_ref().filter(|_| !only_check) {
         return Err(io(why));
@@ -212,24 +257,25 @@ pub fn update(argv: &[String]) -> Result<u8, Failure> {
     if digest != wanted {
         return Err(io(format!("the checksum of {archive} is {digest}, not {wanted}; nothing was changed")));
     }
-    let new = work.path().join("vow");
+    let new = work.path().join(PROGRAM);
     std::fs::write(work.path().join(&archive), &bytes).map_err(|e| io(format!("cannot write to {}: {e}", work.path().display())))?;
-    let tar = Command::new("tar").arg("-xzf").arg(work.path().join(&archive)).arg("-C").arg(work.path()).arg("vow").output();
+    // By its name alone: some take what stands before a `:` in a path for another machine.
+    let tar = Command::new("tar").args(["-xzf", &archive, PROGRAM]).current_dir(work.path()).output();
     let tar = tar.map_err(|e| io(format!("cannot start `tar`: {e}")))?;
     if !tar.status.success() || !std::fs::symlink_metadata(&new).is_ok_and(|m| m.is_file()) {
-        return Err(io(format!("{archive} does not hold the file `vow`; nothing was changed")));
+        return Err(io(format!("{archive} does not hold the file `{PROGRAM}`; nothing was changed")));
     }
 
     // Beside the old one, so that putting it in its place is one step, and because programs may not start in the directory for
     // temporary files. Only to look, that is the first choice, for the other may be read-only.
     let bytes = std::fs::read(&new).map_err(|e| io(format!("cannot read what came: {e}")))?;
-    let old = exe.metadata().map_err(|e| io(format!("cannot read {}: {e}", exe.display())))?;
+    let mode = mode_of(&exe).map_err(|e| io(format!("cannot read {}: {e}", exe.display())))?;
     let places: &[&Path] = if only_check { &[work.path(), dir] } else { &[dir] };
     let mut found = None;
     for (i, place) in places.iter().enumerate() {
         let last = i + 1 == places.len();
         // Without the bits that give a program the rights of its owner.
-        let started = stage(place, &bytes, old.mode() & 0o777).and_then(|s| version_of(&s.0, work.path()).map(|v| (s, v)));
+        let started = stage(place, &bytes, mode & 0o777).and_then(|s| version_of(&s.0, work.path()).map(|v| (s, v)));
         match started {
             Ok((staged, version)) => {
                 found = Some((staged, version));
@@ -258,9 +304,7 @@ pub fn update(argv: &[String]) -> Result<u8, Failure> {
             return Ok(1);
         }
         _ => {
-            // Only the system's administrator can give a file to somebody else, and then it stays with who had it.
-            let _ = std::os::unix::fs::chown(&staged.0, Some(old.uid()), Some(old.gid()));
-            std::fs::rename(&staged.0, &exe).map_err(|e| io(format!("cannot replace {}: {e}", exe.display())))?;
+            replace(&staged.0, &exe).map_err(|e| io(format!("cannot replace {}: {e}", exe.display())))?;
             say!("{}: vow {newest} in the place of {own}", exe.display());
         }
     }

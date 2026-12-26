@@ -1,0 +1,415 @@
+// The forms of the output: normal, with context (old and unified), as commands for `ed`, side by side, and with the changed words marked.
+import "pkg:posix/files.vow";
+import "script.vow";
+import "std/diff.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+// A text to compare: the name that stands in messages and the line for the header (name and time).
+type vdiff.File : Own { file(name: Str, title: Str, s: Str, starts: vec.Vec(i64)) } derive (free)
+
+// The place after the character at `i`.
+fn vdiff.next(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i < Str.len(s) { match unicode.at(s, i) { char(_, next) => next } } else { i + 1 }
+}
+
+// How many columns it is from `column` to the next tab stop.
+fn vdiff.to_tab(column: i64, tab: i64) -> i64 {
+  if 0 < tab { tab - i64.rem(column, tab) } else { 1 }
+}
+
+type vdiff.Form { normal, unified, context, ed, side, words } derive (eq)
+
+type vdiff.Style {
+  style(
+    form: vdiff.Form, context: i64, color: Bool, expand: Bool, tab_first: Bool, tab: i64,
+    bare_empty: Bool, functions: Bool, width: i64, left_only: Bool, no_common: Bool
+  ),
+}
+
+fn vdiff.line_count(ref f: vdiff.File) -> i64 { vec.len(f.starts) - 1 }
+
+// `s` in the color `code`; the end of the line stays outside.
+fn vdiff.on(out: Str, color: Bool, code: i64) -> Str {
+  if color { Str.push(std.push_i64(Str.concat(out, "\x1b["), code), 'm') } else { out }
+}
+
+fn vdiff.off(out: Str, color: Bool) -> Str { if color { Str.concat(out, "\x1b[0m") } else { out } }
+
+// Bytes from `from` up to `to`, with spaces for tabs. What follows a carriage return in the line begins with the mark again.
+proc vdiff.expanded(out: Str, ref s: Str, from: i64, to: i64, tab: i64, ref mark: Str) -> Str {
+  loop (i: i64 = from, column: i64 = 0, out: Str = out) -> Str {
+    if to <= i {
+      break(out)
+    } else {
+      let b = text.byte_at(s, i);
+      if b == '\t' {
+        let n = vdiff.to_tab(column, tab);
+        continue(
+          i + 1, column + n,
+          loop (k: i64 = 0, out: Str = out) -> Str {
+            if k < n { continue(k + 1, Str.push(out, ' ')) } else { break(out) }
+          },
+        )
+      } else if b == '\r' {
+        let out = text.push_byte(out, b);
+        continue(i + 1, 0, if i + 1 < to { Str.concat(out, mark) } else { out })
+      } else if b == 8 {
+        continue(i + 1, std.max(column - 1, 0), text.push_byte(out, b))
+      } else {
+        // A whole character has one place, or two.
+        let end = if b < 128 { i + 1 } else { std.min(vdiff.next(s, i), to) };
+        let part = text.slice(s, i, end);
+        let n = if b < 128 { if 31 < b { 1 } else { 0 } } else { unicode.width(part) };
+        let out = Str.concat(out, part);
+        Str.drop(part);
+        continue(end, column + n, out)
+      }
+    }
+  }
+}
+
+// Lines `i` up to `end`, each behind `mark`, which stands for itself and one space or tab where the form has one.
+proc vdiff.push(
+  out: Str, ref f: vdiff.File, i: i64, end: i64, ref mark: Str, wide: Bool, color: Bool, code: i64,
+  style: vdiff.Style
+) -> Str {
+  let again = if wide || style.tab_first {
+    Str.push(Str.clone(mark), if style.tab_first { '\t' } else { ' ' })
+  } else {
+    Str.clone(mark)
+  };
+  let r = loop (i: i64 = i, out: Str = out) -> Str {
+    if end <= i {
+      break(out)
+    } else {
+      let from = diff.item(f.starts, i);
+      let to = diff.item(f.starts, i + 1);
+      let closed = text.byte_at(f.s, to - 1) == '\n';
+      let stop = if closed { to - 1 } else { to };
+      let blank = style.bare_empty && stop == from;
+      let out = vdiff.on(out, color, code);
+      let out = if mark == " " && (blank || style.tab_first) { out } else { Str.concat(out, mark) };
+      let out = if blank || (!wide && !style.tab_first) {
+        out
+      } else {
+        Str.push(out, if style.tab_first { '\t' } else { ' ' })
+      };
+      let out = if style.expand {
+        vdiff.expanded(out, f.s, from, stop, style.tab, again)
+      } else {
+        text.append_range(out, f.s, from, stop)
+      };
+      let out = vdiff.off(out, color);
+      continue(
+        i + 1,
+        if closed {
+          Str.push(out, '\n')
+        } else {
+          Str.concat(out, "\n\\ No newline at end of file\n")
+        },
+      )
+    }
+  };
+  Str.drop(again);
+  r
+}
+
+fn vdiff.red() -> i64 { 31 }
+fn vdiff.green() -> i64 { 32 }
+fn vdiff.cyan() -> i64 { 36 }
+
+// `7,9` for the lines 7, 8 and 9, `7` for one line, and the line before for none.
+fn vdiff.lines_of(out: Str, at: i64, n: i64) -> Str {
+  if n <= 1 {
+    std.push_i64(out, at + n)
+  } else {
+    std.push_i64(Str.push(std.push_i64(out, at + 1), ','), at + n)
+  }
+}
+
+fn vdiff.letter(e: diff.Edit) -> i64 {
+  if e.old == 0 { 'a' } else if e.new == 0 { 'd' } else { 'c' }
+}
+
+proc vdiff.normal(
+  out: Str, ref a: vdiff.File, ref b: vdiff.File, e: diff.Edit, style: vdiff.Style
+) -> Str {
+  let out = vdiff.on(out, style.color, vdiff.cyan());
+  let out = vdiff.lines_of(
+    Str.push(vdiff.lines_of(out, e.at, e.old), vdiff.letter(e)), e.to, e.new
+  );
+  let out = Str.push(vdiff.off(out, style.color), '\n');
+  let out = vdiff.push(out, a, e.at, e.at + e.old, "<", true, style.color, vdiff.red(), style);
+  let out = if e.old != 0 && e.new != 0 { Str.concat(out, "---\n") } else { out };
+  vdiff.push(out, b, e.to, e.to + e.new, ">", true, style.color, vdiff.green(), style)
+}
+
+// A command for `ed`. A line that is a single point would end what is inserted: it goes in as two points, and a command takes one away.
+proc vdiff.ed(out: Str, ref b: vdiff.File, e: diff.Edit) -> Str {
+  let out = Str.push(text.push_byte(vdiff.lines_of(out, e.at, e.old), vdiff.letter(e)), '\n');
+  if e.new == 0 {
+    out
+  } else {
+    loop (i: i64 = e.to, open: Bool = true, out: Str = out) -> Str {
+      if e.to + e.new <= i {
+        break(if open { Str.concat(out, ".\n") } else { out })
+      } else {
+        let from = diff.item(b.starts, i);
+        let to = diff.item(b.starts, i + 1);
+        let out = if open { out } else { Str.concat(out, "a\n") };
+        if to - from <= 2 && text.byte_at(b.s, from) == '.'
+          && (to - from == 1 || text.byte_at(b.s, from + 1) == '\n') {
+          continue(i + 1, false, Str.concat(out, "..\n.\ns/.//\n"))
+        } else {
+          let out = text.append_range(out, b.s, from, to);
+          continue(
+            i + 1, true, if text.byte_at(b.s, to - 1) == '\n' { out } else { Str.push(out, '\n') }
+          )
+        }
+      }
+    }
+  }
+}
+
+// ----- Side by side -----
+
+// Fills with tabs and spaces from one column to another.
+proc vdiff.fill(out: Str, from: i64, to: i64, style: vdiff.Style) -> Str {
+  loop (at: i64 = from, out: Str = out) -> Str {
+    if to <= at {
+      break(out)
+    } else {
+      let next = at + vdiff.to_tab(at, style.tab);
+      if !style.expand && next <= to {
+        continue(next, Str.push(out, '\t'))
+      } else {
+        continue(at + 1, Str.push(out, ' '))
+      }
+    }
+  }
+}
+
+// The end of the characters from `i` on that take one byte and one column.
+fn vdiff.run(ref s: Str, i: i64, end: i64) -> i64 decreases end - i {
+  if 0 <= i && i < end && text.byte_at(s, i) in 32..127 { vdiff.run(s, i + 1, end) } else { i }
+}
+
+type vdiff.Half : Own { half(out: Str, column: i64) }
+
+// As much of line `i` as has room in `room` columns. `indent`: the column where it begins.
+proc vdiff.half(
+  out: Str, ref f: vdiff.File, i: i64, indent: i64, room: i64, style: vdiff.Style
+) -> vdiff.Half {
+  let end = diff.item(f.starts, i + 1);
+  loop (
+    k: i64 = diff.item(f.starts, i), at: i64 = 0, shown: i64 = 0, out: Str = out
+  ) -> vdiff.Half {
+    let c = text.byte_at(f.s, k);
+    if end <= k || c == '\n' {
+      break(vdiff.Half.half(out, shown))
+    } else if c == '\t' {
+      let next = at + vdiff.to_tab(at, style.tab);
+      if at != shown {
+        continue(k + 1, next, shown, out)
+      } else if style.expand {
+        let stop = std.min(next, room);
+        continue(
+          k + 1, next, std.max(stop, shown),
+          loop (n: i64 = shown, out: Str = out) -> Str {
+            if n < stop { continue(n + 1, Str.push(out, ' ')) } else { break(out) }
+          },
+        )
+      } else if next < room {
+        continue(k + 1, next, next, Str.push(out, '\t'))
+      } else {
+        continue(k + 1, next, shown, out)
+      }
+    } else if c == '\r' {
+      continue(k + 1, 0, 0, vdiff.fill(Str.push(out, '\r'), 0, indent, style))
+    } else if c == 8 {
+      if at == 0 {
+        continue(k + 1, at, shown, out)
+      } else if at <= shown {
+        continue(k + 1, at - 1, at - 1, Str.push(out, '\x08'))
+      } else {
+        continue(k + 1, at - 1, shown, out)
+      }
+    } else if c < 32 || c == 127 {
+      continue(k + 1, at, shown, if at <= room { text.push_byte(out, c) } else { out })
+    } else if c < 128 {
+      let stop = vdiff.run(f.s, k, end);
+      let some = std.max(0, std.min(room - at, stop - k));
+      continue(
+        stop, at + stop - k, if 0 < some { at + some } else { shown },
+        text.append_range(out, f.s, k, k + some)
+      )
+    } else {
+      let next = std.min(vdiff.next(f.s, k), end);
+      let part = text.slice(f.s, k, next);
+      let wide = unicode.width(part);
+      Str.drop(part);
+      if at + wide <= room {
+        continue(next, at + wide, at + wide, text.append_range(out, f.s, k, next))
+      } else {
+        continue(next, at + wide, shown, out)
+      }
+    }
+  }
+}
+
+fn vdiff.ends(ref f: vdiff.File, i: i64) -> Bool {
+  text.byte_at(f.s, diff.item(f.starts, i + 1) - 1) == '\n'
+}
+
+// One row: line `i` of `a` and line `j` of `b`, or -1 for none, and the sign between them.
+proc vdiff.row(
+  out: Str, ref a: vdiff.File, i: i64, sign: i64, ref b: vdiff.File, j: i64, style: vdiff.Style
+) -> Str {
+  let t = if style.expand { 1 } else { style.tab };
+  let g = t + 3;
+  let w = style.width;
+  let near = i64.shr_u(w, 1) + i64.shr_u(g, 1) + i64.and(i64.and(w, g), 1);
+  let off = near + vdiff.to_tab(near, t) - t;
+  let room = std.max(0, std.min(off - 3, w - off));
+  let second = if room == 0 { w } else { off };
+  let half(out, at) = if 0 <= i {
+    vdiff.half(out, a, i, 0, room, style)
+  } else {
+    vdiff.Half.half(out, 0)
+  };
+  let closed = 0 <= i && vdiff.ends(a, i);
+  let right = 0 <= j && vdiff.ends(b, j);
+  let half(out, at) = if sign == ' ' {
+    vdiff.Half.half(out, at)
+  } else {
+    let to = i64.shr_u(room + second - 1, 1);
+    let sign = if sign == '|' && closed != right { if closed { '/' } else { '\\' } } else { sign };
+    vdiff.Half.half(text.push_byte(vdiff.fill(out, at, to, style), sign), std.max(at, to) + 1)
+  };
+  let out = if 0 <= j && text.byte_at(b.s, diff.item(b.starts, j)) != '\n' {
+    match vdiff.half(vdiff.fill(out, at, second, style), b, j, second, room, style) {
+      half(out, _) => out,
+    }
+  } else {
+    out
+  };
+  if closed || right { Str.push(out, '\n') } else { out }
+}
+
+// The lines that both have, from `i` and `j` on, up to `i_end` and `j_end`.
+proc vdiff.both(
+  out: posix.Sink, ref a: vdiff.File, i: i64, i_end: i64, ref b: vdiff.File, j: i64, j_end: i64,
+  style: vdiff.Style
+) -> posix.Sink {
+  loop (i: i64 = i, j: i64 = j, out: posix.Sink = out) -> posix.Sink {
+    if style.no_common || (i_end <= i && j_end <= j) {
+      break(out)
+    } else {
+      let left = i < i_end;
+      let right = j < j_end;
+      let sign = if style.left_only {
+        '('
+      } else if !left {
+        ')'
+      } else if !right {
+        '('
+      } else {
+        ' '
+      };
+      continue(
+        i + 1, j + 1,
+        posix.ease(
+          out with {
+            held = vdiff.row(
+              out.held, a, if left { i } else { -1 }, sign, b,
+              if right && !style.left_only { j } else { -1 }, style
+            ),
+          },
+        ),
+      )
+    }
+  }
+}
+
+proc vdiff.side(
+  out: posix.Sink, ref a: vdiff.File, ref b: vdiff.File, ref edits: vec.Vec(diff.Edit),
+  style: vdiff.Style
+) -> posix.Sink {
+  loop (k: i64 = 0, i: i64 = 0, j: i64 = 0, out: posix.Sink = out) -> posix.Sink {
+    if vec.len(edits) <= k {
+      break(vdiff.both(out, a, i, vdiff.line_count(a), b, j, vdiff.line_count(b), style))
+    } else {
+      let edit(at, old, to, new) = diff.edit_at(edits, k);
+      let out = vdiff.both(out, a, i, at, b, j, to, style);
+      let out = loop (r: i64 = 0, out: posix.Sink = out) -> posix.Sink {
+        if std.max(old, new) <= r {
+          break(out)
+        } else {
+          let sign = if r < old && r < new { '|' } else if r < old { '<' } else { '>' };
+          continue(
+            r + 1,
+            posix.ease(
+              out with {
+                held = vdiff.row(
+                  out.held, a, if r < old { at + r } else { -1 }, sign, b,
+                  if r < new { to + r } else { -1 }, style
+                ),
+              },
+            ),
+          )
+        }
+      };
+      continue(k + 1, at + old, to + new, out)
+    }
+  }
+}
+
+// ----- Words -----
+
+// Lines `i` up to `end` of `a` and `j` up to `j_end` of `b` as one text, in which words that went stand as `[-word-]` and those that came as `{+word+}`.
+proc vdiff.word_marks(
+  out: Str, ref a: vdiff.File, i: i64, end: i64, ref b: vdiff.File, j: i64, j_end: i64, color: Bool
+) -> Str {
+  let old = text.slice(a.s, diff.item(a.starts, i), diff.item(a.starts, end));
+  let new = text.slice(b.s, diff.item(b.starts, j), diff.item(b.starts, j_end));
+  let edits = diff.words(old, new);
+  // Marks go around each line of what changed, so that no color reaches over the end of a line.
+  let push: proc(out: Str, ref s: Str, from: i64, n: i64, came: Bool) -> Str = proc(
+    out: Str, ref s: Str, from: i64, n: i64, came: Bool
+  ) => loop (i: i64 = from, out: Str = out) -> Str {
+    let to = from + n;
+    if to <= i {
+      break(out)
+    } else {
+      let next = std.min(diff.line_end(s, i), to);
+      let closed = text.byte_at(s, next - 1) == '\n';
+      let stop = if closed { next - 1 } else { next };
+      let out = if i < stop {
+        let code = if came { vdiff.green() } else { vdiff.red() };
+        let out = vdiff.on(out, color, code);
+        let out = if color { out } else { Str.concat(out, if came { "{+" } else { "[-" }) };
+        let out = text.append_range(out, s, i, stop);
+        vdiff.off(if color { out } else { Str.concat(out, if came { "+}" } else { "-]" }) }, color)
+      } else {
+        out
+      };
+      continue(next, if closed { Str.push(out, '\n') } else { out })
+    }
+  };
+  let out = loop (k: i64 = 0, at: i64 = 0, out: Str = out) -> Str {
+    if vec.len(edits) <= k {
+      break(text.append_range(out, new, at, Str.len(new)))
+    } else {
+      let edit(from, gone, to, came) = diff.edit_at(edits, k);
+      let out = text.append_range(out, new, at, to);
+      continue(k + 1, to + came, push(push(out, old, from, gone, false), new, to, came, true))
+    }
+  };
+  let closed = text.byte_at(out, Str.len(out) - 1) == '\n';
+  Str.drop(old);
+  Str.drop(new);
+  vec.drop(edits);
+  if closed { out } else { Str.push(out, '\n') }
+}

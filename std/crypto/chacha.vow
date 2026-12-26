@@ -21,7 +21,7 @@ type chacha.Nonce { mk(first: i64, rest: i64) }
 fn chacha.fit(x: i64) -> i64 { i64.shr_s(i64.shl(x, 32), 32) }
 
 // The low 32 bits turned left by `k`, but for what is above them.
-fn chacha.turn(x: i64, k: i64) -> i64 { i64.or(i64.shl(x, k), i64.shr_u(word.low32(x), 32 - k)) }
+fn chacha.turn(x: i64, k: i64) -> i64 { i64.or(i64.shl(x, k), i64.shr_u(word.low32(x), 32 -% k)) }
 
 // Whether a row of words starts at `a`.
 fn chacha.row(a: i64) -> Bool { 0 <= a && a <= 480 }
@@ -31,22 +31,22 @@ proc chacha.quarter(x: I32s(512), lanes: i64, a: i64, b: i64, c: i64, d: i64) ->
   where lanes <= 32, chacha.row(a), chacha.row(b), chacha.row(c), chacha.row(d) {
   loop (j: i64 = 0, x: I32s(512) = x) -> I32s(512) where 0 <= j {
     if j < lanes {
-      let xa = x[a + j];
-      let xb = x[b + j];
-      let xc = x[c + j];
-      let xd = x[d + j];
+      let xa = x[a +% j];
+      let xb = x[b +% j];
+      let xc = x[c +% j];
+      let xd = x[d +% j];
       let xa = xa + xb;
       let xd = chacha.turn(i64.xor(xd, xa), 16);
-      let xc = xc + xd;
+      let xc = xc +% xd;
       let xb = chacha.turn(i64.xor(xb, xc), 12);
-      let xa = xa + xb;
+      let xa = xa +% xb;
       let xd = chacha.turn(i64.xor(xd, xa), 8);
-      let xc = xc + xd;
+      let xc = xc +% xd;
       let xb = chacha.turn(i64.xor(xb, xc), 7);
-      let x = I32s.set(x, a + j, chacha.fit(xa));
-      let x = I32s.set(x, b + j, chacha.fit(xb));
-      let x = I32s.set(x, c + j, chacha.fit(xc));
-      continue(j + 1, I32s.set(x, d + j, chacha.fit(xd)))
+      let x = I32s.set(x, a +% j, chacha.fit(xa));
+      let x = I32s.set(x, b +% j, chacha.fit(xb));
+      let x = I32s.set(x, c +% j, chacha.fit(xc));
+      continue(j + 1, I32s.set(x, d +% j, chacha.fit(xd)))
     } else {
       break(x)
     }
@@ -107,7 +107,7 @@ proc chacha.fill(x: I32s(512), ref key: Bytes(32), nonce: chacha.Nonce, count: i
       let step = if w == 12 { 1 } else { 0 };
       let x = loop (j: i64 = 0, x: I32s(512) = x, v: i64 = v) -> I32s(512) where 0 <= j {
         if j < 32 {
-          continue(j + 1, I32s.set(x, 32 * w + j, chacha.fit(v)), v + step)
+          continue(j + 1, I32s.set(x, 32 * w + j, chacha.fit(v)), v +% step)
         } else {
           break(x)
         }
@@ -127,8 +127,8 @@ proc chacha.sum(x: I32s(512), ref key: Bytes(32), nonce: chacha.Nonce, count: i6
       let step = if w == 12 { 1 } else { 0 };
       let x = loop (j: i64 = 0, x: I32s(512) = x, v: i64 = v) -> I32s(512) where 0 <= j {
         if j < 32 {
-          let y = x[32 * w + j] + v;
-          continue(j + 1, I32s.set(x, 32 * w + j, chacha.fit(y)), v + step)
+          let y = x[32 * w + j] +% v;
+          continue(j + 1, I32s.set(x, 32 * w + j, chacha.fit(y)), v +% step)
         } else {
           break(x)
         }
@@ -205,7 +205,7 @@ proc chacha.apply(
     } else if j < 32 {
       let len = if left < 64 { left } else { 64 };
       let b = chacha.mix_block(b, at, len, x, j);
-      continue(b, x, at + len, left - len, j + 1, count + 1)
+      continue(b, x, at + len, left - len, j + 1, count +% 1)
     } else {
       continue(b, chacha.stream(x, key, nonce, count, chacha.lanes(left)), at, left, 0, count)
     }
@@ -238,19 +238,19 @@ fn chacha.high(a: i64, b: i64) -> i64 { i64.mul_high(i64.shl(a, 10), i64.shl(b, 
 fn chacha.absorb(m: chacha.Mac, k: chacha.MacKey, a: i64, b: i64) -> chacha.Mac {
   let mk(r0, r1, r2, t1, t2, s0, s1) = k;
   let m44 = 17592186044415;
-  let h0 = m.h0 + i64.and(a, m44);
-  let h1 = m.h1 + i64.and(i64.or(i64.shr_u(a, 44), i64.shl(b, 20)), m44);
-  let h2 = m.h2 + i64.or(i64.shr_u(b, 24), 1099511627776);
-  let l0 = h0 * r0 + h1 * t2 + h2 * t1;
-  let l1 = h0 * r1 + h1 * r0 + h2 * t2;
-  let l2 = h0 * r2 + h1 * r1 + h2 * r0;
-  let g0 = chacha.high(h0, r0) + chacha.high(h1, t2) + chacha.high(h2, t1);
-  let g1 = chacha.high(h0, r1) + chacha.high(h1, r0) + chacha.high(h2, t2);
-  let g2 = chacha.high(h0, r2) + chacha.high(h1, r1) + chacha.high(h2, r0);
-  let d0 = l0 - i64.shl(g0, 44);
-  let d1 = l1 - i64.shl(g1, 44) + g0 + i64.shr_u(d0, 44);
-  let d2 = l2 - i64.shl(g2, 44) + g1 + i64.shr_u(d1, 44);
-  let e0 = i64.and(d0, m44) + 5 * (i64.shl(g2, 2) + i64.shr_u(d2, 42));
+  let h0 = m.h0 +% i64.and(a, m44);
+  let h1 = m.h1 +% i64.and(i64.or(i64.shr_u(a, 44), i64.shl(b, 20)), m44);
+  let h2 = m.h2 +% i64.or(i64.shr_u(b, 24), 1099511627776);
+  let l0 = h0 *% r0 +% h1 *% t2 +% h2 *% t1;
+  let l1 = h0 *% r1 +% h1 *% r0 +% h2 *% t2;
+  let l2 = h0 *% r2 +% h1 *% r1 +% h2 *% r0;
+  let g0 = chacha.high(h0, r0) +% chacha.high(h1, t2) +% chacha.high(h2, t1);
+  let g1 = chacha.high(h0, r1) +% chacha.high(h1, r0) +% chacha.high(h2, t2);
+  let g2 = chacha.high(h0, r2) +% chacha.high(h1, r1) +% chacha.high(h2, r0);
+  let d0 = l0 -% i64.shl(g0, 44);
+  let d1 = l1 -% i64.shl(g1, 44) +% g0 +% i64.shr_u(d0, 44);
+  let d2 = l2 -% i64.shl(g2, 44) +% g1 +% i64.shr_u(d1, 44);
+  let e0 = i64.and(d0, m44) +% 5 *% (i64.shl(g2, 2) +% i64.shr_u(d2, 42));
   chacha.Mac.mk(i64.and(e0, m44), i64.and(d1, m44) + i64.shr_u(e0, 44), i64.and(d2, 4398046511103))
 }
 
@@ -303,9 +303,9 @@ type chacha.Tag { mk(a: i64, b: i64) }
 fn chacha.tag(m: chacha.Mac, k: chacha.MacKey) -> chacha.Tag {
   let m44 = 17592186044415;
   let m42 = 4398046511103;
-  let h2 = m.h2 + i64.shr_u(m.h1, 44);
+  let h2 = m.h2 +% i64.shr_u(m.h1, 44);
   let h1 = i64.and(m.h1, m44);
-  let h0 = m.h0 + 5 * i64.shr_u(h2, 42);
+  let h0 = m.h0 +% 5 * i64.shr_u(h2, 42);
   let h2 = i64.and(h2, m42);
   let h1 = h1 + i64.shr_u(h0, 44);
   let h0 = i64.and(h0, m44);
@@ -325,10 +325,10 @@ fn chacha.tag(m: chacha.Mac, k: chacha.MacKey) -> chacha.Tag {
   let h2 = ct.pick(keep, h2, g2);
   let a = i64.or(h0, i64.shl(h1, 44));
   let b = i64.or(i64.shr_u(h1, 20), i64.shl(h2, 24));
-  let sum = a + k.s0;
+  let sum = a +% k.s0;
   // The carry out of the sum of two numbers without sign.
   let carry = i64.shr_u(i64.or(i64.and(a, k.s0), i64.and(i64.or(a, k.s0), i64.xor(sum, -1))), 63);
-  chacha.Tag.mk(sum, b + k.s1 + carry)
+  chacha.Tag.mk(sum, b +% k.s1 +% carry)
 }
 
 // The tag of a text with a key of 32 bytes that is used once: Poly1305 alone, for which the last
@@ -349,7 +349,7 @@ proc chacha.poly1305(ref key: Bytes(32), ref s: Str) -> chacha.Tag {
     // `absorb` adds 2^128, which is not wanted here: it is taken from the highest part before.
     let mk(h0, h1, h2) = m;
     let m = chacha.absorb(
-      chacha.Mac.mk(h0, h1, h2 - 1099511627776), k, word.load(last, 0), word.load(last, 8)
+      chacha.Mac.mk(h0, h1, h2 -% 1099511627776), k, word.load(last, 0), word.load(last, 8)
     );
     Bytes.drop(last);
     m

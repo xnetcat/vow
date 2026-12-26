@@ -27,6 +27,10 @@ fn same_as_theirs(tool: &Path, name: &str, c: &Component) {
 
 /// The tool of Rust that makes components of modules, which the toolchain has beside its own linker.
 fn tool() -> Option<PathBuf> {
+    if cfg!(windows) {
+        println!("skipped: the linker that it gets here is a script for a shell");
+        return None;
+    }
     let out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     let mut host = std::fs::read_dir(sysroot.join("lib/rustlib")).ok()?.filter_map(|e| Some(e.ok()?.path().join("bin/wasm-component-ld")));
@@ -39,13 +43,13 @@ fn tool() -> Option<PathBuf> {
 
 /// What that tool makes of the module and the `.wit` file. It checks all it reads and the component that it writes.
 fn theirs(tool: &Path, c: &Component, dir: &Dir) -> Vec<u8> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::write(dir.path("module.wasm"), &c.module).expect("write");
     std::fs::write(dir.path("world.wit"), &c.wit).expect("write");
     // It asks a linker for the module.
     let linker = "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nexec cp module.wasm \"$out\"\n";
     std::fs::write(dir.path("ld"), linker).expect("write");
-    std::fs::set_permissions(dir.path("ld"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    #[cfg(unix)]
+    std::fs::set_permissions(dir.path("ld"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
     let args = [
         "--wasm-ld-path",
         "./ld",
@@ -64,7 +68,7 @@ fn theirs(tool: &Path, c: &Component, dir: &Dir) -> Vec<u8> {
 }
 
 const PROGRAMS: [(&str, &str); 6] = [
-    ("numbers", "export fn add(a: i64, b: i64) -> i64 { a + b }\nexport fn half.of(x: f64, up: Bool) -> f64 { if up { x } else { x *. 0.5 } }\nexport fn is_even(n: i64) -> Bool { i64.rem(n, 2) == 0 }\nexport proc nothing() { }\n"),
+    ("numbers", "export fn add(a: i64, b: i64) -> i64 { a + b }\nexport fn add_around(a: i64, b: i64) -> i64 { a +% b }\nexport fn half.of(x: f64, up: Bool) -> f64 { if up { x } else { x *. 0.5 } }\nexport fn is_even(n: i64) -> Bool { i64.rem(n, 2) == 0 }\nexport proc nothing() { }\n"),
     ("texts", "export fn twice(ref s: Str) -> Str { Str.concat(Str.clone(s), s) }\nexport fn len(s: Str, func: i64) -> i64 { let n = Str.len(s); Str.drop(s); n + func }\n"),
     (
         "tallies",
@@ -145,8 +149,11 @@ fn in_node(name: &str, text: &str, script: &str) -> String {
 #[test]
 fn numbers_and_truth() {
     let script = "const { f } = await host();\n\
-        say(f.add(2n ** 63n - 1n, 1n), f[\"half-of\"](5, 0), f[\"half-of\"](5, 1), f[\"half-of\"](5, 256), f[\"is-even\"](4n), f[\"is-even\"](3n), f.nothing());";
-    assert_eq!(in_node("numbers", PROGRAMS[0].1, script), "-9223372036854775808 2.5 5 5 1 0 \n");
+        say(f.add(2n ** 63n - 1n, 0n), f[\"half-of\"](5, 0), f[\"half-of\"](5, 1), f[\"half-of\"](5, 256), f[\"is-even\"](4n), f[\"is-even\"](3n), f.nothing());\n\
+        say(f[\"add-around\"](2n ** 63n - 1n, 1n));\n\
+        try { say(f.add(2n ** 63n - 1n, 1n)); } catch (e) { say(e.name); }";
+    // A sum that does not fit is a trap: a component has nothing to say why.
+    assert_eq!(in_node("numbers", PROGRAMS[0].1, script), "9223372036854775807 2.5 5 5 1 0 \n-9223372036854775808\nRuntimeError\n");
 }
 
 /// Strings of every small length, and that nothing is left of them.
@@ -324,7 +331,8 @@ fn components_in_wasmtime() {
         }
     }
     for (name, invoke, want) in [
-        ("numbers", "add(9223372036854775807, 1)", "-9223372036854775808"),
+        ("numbers", "add(9223372036854775806, 1)", "9223372036854775807"),
+        ("numbers", "add-around(9223372036854775807, 1)", "-9223372036854775808"),
         ("numbers", "half-of(5, false)", "2.5"),
         ("numbers", "is-even(4)", "true"),
         ("texts", "twice(\"zażółć \")", "\"zażółć zażółć \""),
@@ -334,6 +342,11 @@ fn components_in_wasmtime() {
         let ran = run(Command::new(&wasmtime).args(["run", "--invoke", invoke, &format!("{name}.wasm")]).current_dir(&dir.0), b"");
         assert_eq!((ran.status, ran.text().trim()), (Some(0), want), "{invoke}: {}", String::from_utf8_lossy(&ran.stderr));
     }
+    // A sum that does not fit is a trap.
+    let far = ["run", "--invoke", "add(9223372036854775807, 1)", "numbers.wasm"];
+    let ran = run(Command::new(&wasmtime).args(far).current_dir(&dir.0), b"");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status != Some(0) && ran.text().is_empty() && said.contains("wasm trap"), "{:?} {}{said}", ran.status, ran.text());
     // The secret of a hash map is there.
     let ran = run(Command::new(&wasmtime).args(["run", "--invoke", "f(1, \"\")", "maps.wasm"]).current_dir(&dir.0), b"");
     assert!(ran.status == Some(0) && ran.text().trim().parse::<i64>().is_ok(), "{}", String::from_utf8_lossy(&ran.stderr));

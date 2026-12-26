@@ -93,7 +93,7 @@ fn many(ref piece: Str, n: i64, out: Str) -> Str decreases n {
 // Text of numbers that follow each other as if by chance. `bytes`: with all bytes.
 fn noise(n: i64, x: i64, bytes: Bool, out: Str) -> Str decreases n {
   if 0 < n {
-    let x = x * 6364136223846793005 + 1442695040888963407;
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
     let y = i64.shr_u(x, 40);
     noise(
       n - 1, x, bytes,

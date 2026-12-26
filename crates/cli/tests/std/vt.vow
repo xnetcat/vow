@@ -1,0 +1,219 @@
+// `std/vt.vow`: what is on the screen after these bytes. The cases are those of the manuals for xterm and the VT220.
+import "std/vt.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+proc fed(columns: i64, rows: i64, ref bytes: Str) -> vt.Screen {
+  vt.feed(vt.new(columns, rows), bytes)
+}
+
+proc shows(s: vt.Screen, ref want: Str) -> Bool {
+  let t = vt.show(s);
+  vt.Screen.free(s);
+  let r = Str.eq(t, want);
+  if !r {
+    std.print_line($"wanted\n{want}shown\n{t}");
+  }
+  Str.drop(t);
+  r
+}
+
+proc after(columns: i64, rows: i64, ref bytes: Str, ref want: Str) -> Bool {
+  // All at once, and byte by byte.
+  let whole = shows(fed(columns, rows, bytes), want);
+  let s = for i in 0..Str.len(bytes) with s: vt.Screen = vt.new(columns, rows) {
+    let b = text.slice(bytes, i, i + 1);
+    let s = vt.feed(s, b);
+    Str.drop(b);
+    s
+  };
+  shows(s, want) && whole
+}
+
+proc test.text_and_line_ends() -> Bool {
+  after(10, 3, "ab\r\ncd\nef", "ab\ncd\n  ef\n") && after(10, 3, "one\rtwo", "two\n")
+    && after(10, 2, "ab\x08c", "ac\n") && after(20, 2, "a\tb\tc", "a       b       c\n")
+}
+
+proc test.a_full_line_breaks_before_the_next_character() -> Bool {
+  after(4, 3, "abcd", "abcd\n") && after(4, 3, "abcd\r\nx", "abcd\nx\n")
+    && after(4, 3, "abcde", "abcd\ne\n") && after(4, 3, "\x1b[?7labcdef", "abcf\n")
+    && after(4, 3, "abc日", "abc\n日\n")
+}
+
+proc test.the_last_line_moves_everything_up() -> Bool {
+  after(4, 2, "a\r\nb\r\nc", "b\nc\n")
+    && after(4, 3, "a\r\nb\r\nc\x1b[2;3r\x1b[3;1Hc\r\nd", "a\nc\nd\n")
+    && after(4, 3, "a\r\nb\x1b[H\x1bM", "\na\nb\n")
+}
+
+proc test.the_cursor_goes_where_it_is_told() -> Bool {
+  after(9, 3, "\x1b[2;3Hx\x1b[A\x1b[1Gy\x1b[999;999Hq\x1b[Hz", "z\n  x\n        q\n")
+    && after(9, 3, "ab\x1b[Bc\x1b[2Dd\x1b[2Ae", "abe\n dc\n")
+    && after(9, 2, "\x1b[2dx\x1b[4`y", "\nx  y\n")
+}
+
+proc test.erasing() -> Bool {
+  after(6, 2, "abcdef\x1b[1;3H\x1b[K", "ab\n") && after(6, 2, "abcdef\x1b[1;3H\x1b[1K", "   def\n")
+    && after(6, 2, "abcdef\r\nxy\x1b[1;1H\x1b[J", "")
+    && after(6, 2, "abcdef\x1b[1;2H\x1b[2X", "a  def\n")
+    && after(6, 2, "abcdef\x1b[1;2H\x1b[2P", "adef\n")
+    && after(6, 2, "abcdef\x1b[1;2H\x1b[2@", "a  bcd\n")
+    && after(6, 3, "a\r\nb\r\nc\x1b[1;1H\x1b[L", "\na\nb\n")
+    && after(6, 3, "a\r\nb\r\nc\x1b[1;1H\x1b[2M", "c\n")
+}
+
+proc test.colours_and_marks() -> Bool {
+  let s = fed(
+    20, 1, "a\x1b[1;31mb\x1b[0;38;5;200;48;2;1;2;3mc\x1b[38:2::9:8:7;4md\x1b[me\x1b[97mf\x1b[7;27mg"
+  );
+  let l = fn(x: i64) => cells.look(s.now, x, 0);
+  let r = l(0) == cells.plain() && l(1) == cells.Look.look(cells.number(1), 0, 1)
+    && l(2) == cells.Look.look(cells.number(200), cells.rgb(1, 2, 3), 0)
+    && l(3) == cells.Look.look(cells.rgb(9, 8, 7), cells.rgb(1, 2, 3), 8) && l(4) == cells.plain()
+    && l(5) == cells.ink(cells.number(15)) && l(6) == cells.ink(cells.number(15));
+  vt.Screen.free(s);
+  r
+}
+
+proc test.a_second_screen_leaves_the_first_one_as_it_was() -> Bool {
+  let s = fed(8, 2, "one\x1b[?1049h\x1b[Htwo");
+  let a = is(vt.show(s), "two\n") && vt.mode(s, 1049);
+  shows(vt.feed(s, "\x1b[?1049l!"), "one!\n") && a
+}
+
+proc answer(ref ask: Str, ref want: Str) -> Bool {
+  let answers(s, r) = vt.answers(fed(30, 10, ask));
+  vt.Screen.free(s);
+  is(r, want)
+}
+
+proc test.it_answers_what_programs_ask() -> Bool {
+  answer("\x1b[3;5H\x1b[6n", "\x1b[3;5R") && answer("\x1b[5n", "\x1b[0n")
+    && answer("\x1b[?2026$p", "\x1b[?2026;2$y")
+    && answer("\x1b[?7$p\x1b[?12345$p", "\x1b[?7;1$y\x1b[?12345;0$y")
+    && answer("\x1b[>1u\x1b[?u", "\x1b[?1u")
+}
+
+proc sends(ref s: vt.Screen, ref key: Str, ref want: Str) -> Bool { is(vt.key(s, key), want) }
+
+proc test.keys_are_what_terminals_send() -> Bool {
+  let s = vt.new(5, 5);
+  let a = sends(s, "a", "a") && sends(s, "Enter", "\r") && sends(s, "Ctrl+c", "\x03")
+    && sends(s, "Alt+x", "\x1bx") && sends(s, "Shift+Tab", "\x1b[Z")
+    && sends(s, "Ctrl+ArrowUp", "\x1b[1;5A") && sends(s, "ArrowUp", "\x1b[A")
+    && sends(s, "F5", "\x1b[15~") && sends(s, "Delete", "\x1b[3~") && sends(s, "+", "+")
+    && sends(s, "日", "日");
+  let s = vt.feed(s, "\x1b[?1h\x1b[>1u");
+  let b = sends(s, "ArrowUp", "\x1bOA") && sends(s, "Ctrl+c", "\x1b[99;5u")
+    && sends(s, "Escape", "\x1b[27u") && sends(s, "Ctrl+é", "\x1b[233;5u");
+  vt.Screen.free(s);
+  a && b
+}
+
+proc test.the_mouse_and_pasted_text_come_when_they_are_wanted() -> Bool {
+  let s = vt.new(5, 5);
+  let a = is(vt.mouse(s, 0, true, 1, 2), "") && is(vt.paste(s, "x\ny"), "x\ny");
+  let s = vt.feed(s, "\x1b[?1000h\x1b[?1006h\x1b[?2004h");
+  let b = is(vt.mouse(s, 0, true, 1, 2), "\x1b[<0;2;3M") && is(vt.mouse(s, 35, true, 1, 2), "")
+    && is(vt.paste(s, "x\x1b[201~y"), "\x1b[200~xy\x1b[201~");
+  vt.Screen.free(s);
+  a && b
+}
+
+proc test.titles_and_what_is_not_known_show_nothing() -> Bool {
+  let s = fed(
+    9, 1,
+    "a\x1b]0;a title\x07b\x1b]2;more\x1b\\c\x1bPq###\x1b\\d\x1b[?9999h\x1b[>4;1me\x1b_x\x1b\\f"
+  );
+  let t = Str.eq(s.title, "more");
+  shows(s, "abcdef\n") && t
+}
+
+// Whether it comes at once or in pieces: one that is too long is no title.
+proc test.a_title_has_an_end() -> Bool {
+  let long = for i in 0..5000 with s: Str = "" { Str.push(s, 'x') };
+  let all = $"\x1b]0;first\x07\x1b]0;{long}\x07ok";
+  let s = fed(9, 1, all);
+  let kept = Str.eq(s.title, "first");
+  let at_once = shows(s, "ok\n") && kept;
+  let some = text.slice(all, 0, 3000);
+  let more = text.slice(all, 3000, 4800);
+  let rest = text.slice(all, 4800, Str.len(all));
+  let s = vt.feed(vt.feed(vt.feed(vt.new(9, 1), some), more), rest);
+  let kept = Str.eq(s.title, "first");
+  let pieces = shows(s, "ok\n") && kept;
+  Str.drop(some);
+  Str.drop(more);
+  Str.drop(rest);
+  Str.drop(all);
+  Str.drop(long);
+  at_once && pieces
+}
+
+// A character may come in two pieces, and is as wide as if it had come in one.
+proc test.a_character_in_two_pieces() -> Bool {
+  let heart = after(4, 2, "❤\u{fe0f}xyz", "❤\u{fe0f}xy\nz\n");
+  let two = after(4, 2, "👩\u{200d}👩x", "👩\u{200d}👩x\n");
+  // At the end of a line both go to the next one.
+  let last = after(4, 2, "abc❤\u{fe0f}x", "abc\n❤\u{fe0f}x\n");
+  let inserted = after(6, 1, "abc\r\x1b[4h❤\u{fe0f}", "❤\u{fe0f}abc\n");
+  let others = after(6, 1, "日本é", "日本é\n");
+  heart && two && last && inserted && others
+}
+
+proc test.tabs_are_set_after_all_were_cleared() -> Bool {
+  after(12, 1, "\x1b[3g\x1b[5G\x1bH\r\tX", "    X\n")
+}
+
+proc test.lines_from_the_second_set_of_characters() -> Bool {
+  after(9, 1, "\x1b(0lqk\x1b(Bx", "┌─┐x\n")
+}
+
+proc test.a_new_size_keeps_the_line_of_the_cursor() -> Bool {
+  shows(vt.resize(fed(5, 4, "a\r\nb\r\nc\r\nd"), 5, 2), "c\nd\n")
+    && shows(vt.resize(fed(5, 4, "a\r\nb"), 3, 2), "a\nb\n")
+    && shows(vt.resize(fed(5, 4, "a\r\nb"), 0, 0), "b\n")
+}
+
+// ----- Anything at all -----
+
+const PIECES: vec.Table(Str, 16) = [
+  "\x1b[", "\x1b", ";", "99999999999999999999", "1", "m", "H", "\x1b]0;", "日", "\xff", "\u{301}",
+  "\x1b[?1049h", "\x1b[2;1r", "\x1b[3", "@LMPXSTJKrdGABCDbZIgh", "\r\n\x07\x0e\x0f"
+];
+
+proc test.no_bytes_break_it() -> Bool {
+  loop (seed: i64 = 1, n: i64 = 0) -> Bool {
+    if n < 200 {
+      let columns = 1 + i64.and(n, 7);
+      let rows = 1 + i64.and(i64.shr_u(n, 3), 3);
+      let f = loop (
+        s: vt.Screen = vt.new(columns, rows), seed: i64 = seed, k: i64 = 0
+      ) -> vt.Screen {
+        if k < 40 {
+          let next = i64.and(seed * 1103515245 + 12345, 2147483647);
+          let w = i64.and(i64.shr_u(next, 12), 15);
+          let s = if 0 <= w && w < 16 { vt.feed(s, PIECES[w]) } else { s };
+          let s = if i64.and(i64.shr_u(next, 17), 31) == 0 {
+            vt.resize(s, i64.and(next, 15), i64.and(i64.shr_u(next, 5), 7))
+          } else {
+            s
+          };
+          continue(s, next, k + 1)
+        } else {
+          break(s)
+        }
+      };
+      let inside = 0 <= f.pen.x && f.pen.x < f.now.columns && 0 <= f.pen.y && f.pen.y < f.now.rows;
+      vt.Screen.free(f);
+      if inside { continue(i64.and(seed * 69069 + 5, 2147483647), n + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}

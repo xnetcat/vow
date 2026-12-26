@@ -1,0 +1,93 @@
+// What a console gives a program, for the tests on Windows that type into one. The argument says what to do:
+//
+//   lines    prints each line, and "the end" when there are no more
+//   signals  the same with `task.on_signals`, and then whether a signal came
+//   ready    asks `task.ready` before and after it reads, and prints how much came
+
+import "std/task.vow";
+import "std/env.vow";
+
+proc c.lines(h: io.Handle) {
+  loop (r: io.Reader = io.reader(h)) -> Unit {
+    match io.read_line(r) {
+      line(r, s) => {
+        print_line($"line [{s}]");
+        Str.drop(s);
+        continue(r)
+      },
+      end(r) => {
+        let _ = io.close_reader(r);
+        print_line("the end");
+        break(Unit.unit)
+      },
+      error(r, code) => {
+        let _ = io.close_reader(r);
+        print_line($"error {code}");
+        break(Unit.unit)
+      },
+    }
+  }
+}
+
+proc c.ready(ref h: io.Handle, ref what: Str, ns: i64) {
+  let s = task.new();
+  match task.ready(s, h, false, ns) {
+    ok => print_line($"{what}: ready"),
+    error(code) => print_line($"{what}: error {code}"),
+  }
+  task.drop(s);
+}
+
+proc c.piece(ref h: io.Handle) {
+  match io.read_text_once(h, "", 100000) {
+    ok(s, count) => {
+      print_line($"piece of {count}");
+      Str.drop(s)
+    },
+    error(s, code) => {
+      print_line($"error {code}");
+      Str.drop(s)
+    },
+  }
+}
+
+proc main() -> i64 {
+  let what = match env.args() {
+    error(_) => "",
+    ok(args) => {
+      let what = text.nth(args, 0, "");
+      text.drop_list(args);
+      what
+    },
+  };
+  let ok(h) = io.stdin() else {
+    error(code) => {
+      Str.drop(what);
+      code
+    },
+  };
+  if Str.eq(what, "ready") {
+    c.ready(h, "a letter", 2000000000);
+    c.ready(h, "a line", 60000000000);
+    c.piece(h);
+    c.ready(h, "nothing", 500000000);
+    c.ready(h, "a long line", 60000000000);
+    c.piece(h);
+    c.ready(h, "the rest", 500000000);
+    c.piece(h);
+    c.ready(h, "nothing more", 500000000);
+    let _ = io.close(h);
+  } else if Str.eq(what, "signals") {
+    let s = task.new();
+    let _ = task.on_signals(s);
+    print_line("listens");
+    c.lines(h);
+    print_line(if task.stopped(s) { "a signal came" } else { "no signal" });
+    task.drop(s);
+  } else {
+    print_line("begins");
+    c.lines(h);
+  }
+  Str.drop(what);
+  0
+}

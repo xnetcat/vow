@@ -62,7 +62,7 @@ proc gen.start(now: gen.Now, given: vec.Vec(i64)) -> gen.Tape {
 // The tape for the case `case` of `cases`, all made from the one number `seed`. Later cases are larger; the first
 // is the simplest there is, if no condition refuses it.
 proc gen.tape(seed: i64, case: i64, cases: i64) -> gen.Tape {
-  let first = random.next(random.from(seed + case * 7809847782465536323));
+  let first = random.next(random.from(seed +% case *% 7809847782465536323));
   let size = if case <= 0 {
     0
   } else if cases <= case {
@@ -108,13 +108,13 @@ fn gen.answer(s: gen.State, q: gen.Ask) -> shared.Did(gen.State, i64) {
     if kind < 2 {
       old
     } else if kind == 2 {
-      old + 1
+      old +% 1
     } else if kind == 3 {
-      old - 1
+      old -% 1
     } else if kind == 4 {
-      old + 2
+      old +% 2
     } else if kind == 5 {
-      old - 2
+      old -% 2
     } else {
       wish
     }
@@ -276,11 +276,11 @@ proc gen.such_that(
 
 // 0, 1, -1, 2, -2, .. for 0, 1, 2, 3, 4, .., the least number last.
 fn gen.of_code(c: i64) -> i64 {
-  if i64.and(c, 1) == 1 { i64.shr_u(c, 1) + 1 } else { -(i64.shr_u(c, 1)) }
+  if i64.and(c, 1) == 1 { i64.shr_u(c, 1) +% 1 } else { -(i64.shr_u(c, 1)) }
 }
 
 fn gen.code_of(x: i64) -> i64 {
-  if 0 < x { x * 2 - 1 } else if x == -9223372036854775808 { -1 } else { -(x * 2) }
+  if 0 < x { x *% 2 -% 1 } else if x == -9223372036854775808 { -1 } else { 0 -% x *% 2 }
 }
 
 // One of `0 .. n - 1` for random bits; `n` has no sign, and 0 stands for 2^64.
@@ -328,7 +328,7 @@ fn gen.int_wish(a: i64, b: i64, size: i64) -> i64 {
     if kind < 2 {
       gen.edge(gen.scale(b, 21))
     } else if kind == 2 {
-      sign * (i64.shl(1, i64.and(b, 63)) + gen.scale(i64.shl(b, 8), 3) - 1)
+      sign *% (i64.shl(1, i64.and(b, 63)) +% gen.scale(i64.shl(b, 8), 3) -% 1)
     } else if kind < 5 {
       b
     } else {
@@ -347,15 +347,15 @@ proc gen.int(ref t: gen.Tape) -> i64 {
 // Choice `c` of `lo .. hi`: the nearest to 0 comes first.
 fn gen.place(lo: i64, hi: i64, c: i64) -> i64 {
   if 0 <= lo {
-    lo + c
+    lo +% c
   } else if hi <= 0 {
-    hi - c
+    hi -% c
   } else {
-    let below = -lo;
+    let below = 0 -% lo;
     if gen.less(hi, below) {
-      if gen.less(hi * 2, c) { hi - c } else { gen.of_code(c) }
-    } else if gen.less(below * 2, c) {
-      c - below
+      if gen.less(hi *% 2, c) { hi -% c } else { gen.of_code(c) }
+    } else if gen.less(below *% 2, c) {
+      c -% below
     } else {
       gen.of_code(c)
     }
@@ -367,7 +367,7 @@ proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
   if hi <= lo {
     lo
   } else {
-    let n = hi - lo + 1;
+    let n = hi -% lo +% 1;
     let a = gen.random(t);
     let b = gen.random(t);
     let kind = i64.and(a, 7);
@@ -376,7 +376,7 @@ proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
     }
     // The choices for `lo` and `hi`, whichever comes later in the order last.
     else if kind == 0 {
-      if i64.and(a, 8) == 0 { n - 1 } else { n - 2 }
+      if i64.and(a, 8) == 0 { n -% 1 } else { n -% 2 }
     } else if (0 < n && n <= 256) || kind < 4 {
       gen.scale(b, n)
     } else {
@@ -387,7 +387,7 @@ proc gen.between(ref t: gen.Tape, lo: i64, hi: i64) -> i64 {
 }
 
 // One of `0 .. n - 1`; 0 when `n` is not positive.
-proc gen.below(ref t: gen.Tape, n: i64) -> i64 { gen.between(t, 0, n - 1) }
+proc gen.below(ref t: gen.Tape, n: i64) -> i64 { if n <= 1 { 0 } else { gen.between(t, 0, n - 1) } }
 
 proc gen.bool(ref t: gen.Tape) -> Bool {
   let r = gen.random(t);
@@ -853,9 +853,9 @@ proc gen.numbers(ref s: Str, from: i64) -> vec.Vec(i64) {
   ) -> vec.Vec(i64) {
     let b = text.byte_at(s, i);
     if text.is_digit(b) {
-      continue(i + 1, x * 10 + b - '0', sign, true, out)
+      continue(i + 1, x *% 10 +% (b - '0'), sign, true, out)
     } else {
-      let out = if some { vec.push(out, sign * x) } else { out };
+      let out = if some { vec.push(out, sign *% x) } else { out };
       if b < 0 || Str.len(s) <= i {
         break(out)
       } else {

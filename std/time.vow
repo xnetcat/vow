@@ -51,16 +51,7 @@ proc time.monotonic() -> i64 {
 
 // The time `ns` nanoseconds after `at` (before it, when `ns` is negative), or the last (first) one
 // that there is: a wait of the largest number goes on for ever, instead of being over at once.
-fn time.after(at: i64, ns: i64) -> i64 {
-  let t = at + ns;
-  if 0 < ns {
-    if t < at { 9223372036854775807 } else { t }
-  } else if at < t {
-    -9223372036854775808
-  } else {
-    t
-  }
-}
+fn time.after(at: i64, ns: i64) -> i64 { std.sat_add(at, ns) }
 
 // Stores the eight bytes of `x` from `from` on.
 fn time.put_word(b: Bytes(16), x: i64, from: i64, i: i64) -> Bytes(16)
@@ -81,11 +72,11 @@ proc time.sleep_until(at: i64) -> io.Done {
     let b = Bytes.new(16, 0);
     let b = time.put_word(b, i64.div(at, 1000000000), 0, 0);
     let b = time.put_word(b, i64.rem(at, 1000000000), 8, 0);
-    let r = loop () -> io.Done {
+    let r = loop (tries: i64 = io.tries()) -> io.Done {
       match time.wait_once(b) {
         ok => break(io.Done.ok),
-        error(code) => if code == io.interrupted() {
-          continue()
+        error(code) => if code == io.interrupted() && 0 < tries {
+          continue(tries - 1)
         } else {
           break(io.Done.error(code))
         },
@@ -143,7 +134,7 @@ fn time.civil(ns: i64) -> time.Civil {
   let minute = time.floor_div(rest - hour * 3600, 60);
   let week = time.floor_div(days + 4, 7);
   time.Civil.mk(
-    year, month, day, hour, minute, rest - (hour * 3600 + minute * 60), ns - seconds * 1000000000,
+    year, month, day, hour, minute, rest - (hour * 3600 + minute * 60), ns -% seconds *% 1000000000,
     days + 4 - week * 7
   )
 }

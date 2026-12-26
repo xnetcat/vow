@@ -11,6 +11,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use vow_core::Overflow;
+
 use vow_cli::remember::{Contents, Key, Passed, Store, HASHES};
 use vow_cli::{build_test, check_tests, load, new_checker, Target, CACHE_DIR_VAR, FIRST_USER_FILE};
 
@@ -41,9 +43,16 @@ fn said(out: &Out) -> Vec<String> {
 /// A test, the key of its result and its program.
 type Test = (String, Option<Key>, Vec<u8>);
 
-/// The tests in `text`; `None` if it has errors.
+/// The tests in `text`; `None` if it has errors. Sums wrap around, so that no line of the text is in the program.
 fn keys_and_programs(path: &str, text: &str) -> Option<Vec<Test>> {
-    let loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("a program");
+    under(Overflow::Wrap, path, text)
+}
+
+fn under(overflow: Overflow, path: &str, text: &str) -> Option<Vec<Test>> {
+    let mut loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("a program");
+    for f in loaded.files.iter_mut().filter(|f| !f.library) {
+        f.package = Some(load::FilePackage { name: String::new(), dir: ".".into(), dependency: false, overflow });
+    }
     let checked = check_tests(new_checker(false, false), &loaded);
     if !checked.ok() {
         return None;
@@ -178,6 +187,19 @@ fn equal_keys_mean_equal_programs() {
     assert!(right > 60 && same > 300 && other > 60, "{right} {same} {other}");
 }
 
+/// What a sum does that does not fit is part of the key, for each test that has one it could happen to.
+#[test]
+fn what_a_sum_does_is_part_of_the_key() {
+    std::env::set_var(CACHE_DIR_VAR, cache_dir());
+    let [wraps, stops] = [Overflow::Wrap, Overflow::Trap].map(|o| under(o, "t.vow", RICH).expect("the program is right"));
+    let other: Vec<&str> = wraps.iter().zip(&stops).filter(|(a, b)| a.1 != b.1).map(|(a, _)| &*a.0).collect();
+    for ((name, _, a), (_, _, b)) in wraps.iter().zip(&stops) {
+        assert!(a == b || other.contains(&&**name), "{name} has another program and the same key");
+    }
+    assert!(other.contains(&"test.loops") && other.contains(&"test.shapes"), "{other:?}");
+    assert!(!other.contains(&"test.floats"), "{other:?}");
+}
+
 /// Tests whose result depends on something outside of the program run each time, however deep that is.
 const OUTSIDE: &str = r#"import "std/fs.vow";
 import "std/env.vow";
@@ -239,6 +261,38 @@ fn what_depends_on_the_outside_always_runs() {
     assert_eq!(said(&test_in(&dir, &["t.vow"]))[1], "FAIL t.vow: test.stat: returned false");
 }
 
+/// Some operations have no kind in `vow effects`, because they do nothing to anything: they only ask. What they say can be another thing the next time.
+/// The ciphers of the library ask what the processor can do and give the same either way, so tests with them are remembered.
+#[test]
+fn what_only_asks_the_system_always_runs() {
+    let dir = TempDir::new("remembered-asks");
+    let text = r#"import "std/process.vow";
+import "std/pty.vow";
+import "std/term.vow";
+import "std/crypto/hard.vow";
+import "std/crypto/sha2.vow";
+proc mine() -> i64 { process.id() }
+proc test.number() -> Bool { mine() >= 0 }
+proc test.processor() -> Bool { let has = hard.has(1); has || !has }
+proc test.pair() -> Bool { match pty.open(80, 24) { ok(outside, inside) => { io.close(outside); io.close(inside); true }, error(_) => true } }
+proc test.starts() -> Bool { match process.run(process.command("true")) { exited(n) => n == 0, _ => true } }
+proc test.digest() -> Bool { let s = sha2.of(256, "abc"); let n = Str.len(s); Str.drop(s); n > 0 }
+proc test.plain() -> Bool { 1 + 1 == 2 }
+"#;
+    write(&dir, "t.vow", text);
+    let first = test_in(&dir, &["t.vow"]);
+    assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
+    let mut want = said(&first);
+    for (line, name) in want[4..].iter_mut().zip(["digest", "plain"]) {
+        assert!(line.contains(&format!("test.{name} ")), "{line}");
+        *line = line.replace(" ran", " unchanged");
+    }
+    let second = test_in(&dir, &["t.vow"]);
+    assert_eq!(said(&second), want);
+    let why = "it asks the system or the processor something that can be answered in another way each time";
+    assert!(second.stdout.lines().any(|l| l.starts_with("always runs: ") && l.ends_with(why)), "{}", second.stdout);
+}
+
 /// `std/model.vow` keeps the hashes that it asks for to itself, so what it finds does not depend on them, but
 /// only when values that are equal have equal hashes. `derive` sees to that; whoever writes `eq` or `hash` by hand may not.
 const MODELS: &str = r#"import "std/model.vow";
@@ -289,7 +343,7 @@ import "lib.vow";
 fn below(i: i64, n: i64, ghost h: Eq(Bool, i < n, true)) -> i64 { i }
 proc test.deep() -> Bool { io.print_str("seen\n"); lib.two(3) == 9 }
 proc test.proof() -> Bool { below(3, 7, auto) == 3 }
-proc test.sums(a: i64, b: i64) -> Bool { a + b == b + a }
+proc test.sums(a: i64, b: i64) -> Bool { a +% b == b +% a }
 proc other() -> i64 { 1 }
 "#;
 const LIB: &str = "fn lib.one() -> i64 { 6 }\nfn lib.two(x: i64) -> i64 { x + lib.one() }\n";
@@ -355,8 +409,14 @@ fn only_what_changed_runs() {
     expect("seed", &["--seed", "4", "t.vow"], [same, same, ran]);
     let out = test_in(&dir, &["--cases", "30", "t.vow"]);
     assert_eq!(said(&out)[2], "t.vow: test.sums (30 cases) ran", "{}", out.stdout);
-    // macOS refuses every limit for the data.
-    let limits: &[&str] = if cfg!(target_os = "macos") { &["-s 4096", "-t 100"] } else { &["-s 4096", "-t 100", "-d 4000000"] };
+    // macOS refuses every limit for the data, and Windows has none of these.
+    let limits: &[&str] = if cfg!(windows) {
+        &[]
+    } else if cfg!(target_os = "macos") {
+        &["-s 4096", "-t 100"]
+    } else {
+        &["-s 4096", "-t 100", "-d 4000000"]
+    };
     for limit in limits {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("ulimit {limit}; exec \"$0\" test t.vow"), vow_bin()]);
@@ -461,7 +521,7 @@ fn several_processes_at_once() {
 #[test]
 fn a_failure_removes_the_entry() {
     let dir = TempDir::new("remembered-store");
-    let store = Store::open(&dir.0).expect("a store");
+    let store = Store::open(&dir.path("cache")).expect("a store");
     let (key, other) = ([1; 32], [2; 32]);
     let passed = Passed { stdout: "a".into(), stderr: String::new(), cases: None };
     store.put(&key, &passed);
@@ -496,8 +556,8 @@ fn the_fingerprint_covers_what_is_compiled_in() {
         let text = std::fs::read_to_string(&file).expect("read");
         for (at, _) in text.match_indices("include_str!(\"").chain(text.match_indices("include_bytes!(\"")) {
             let path = text[at..].split('"').nth(1).expect("a path");
-            let full =
-                file.parent().expect("a directory").join(path).canonicalize().unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
+            let full = vow_cli::disk::canonicalize(file.parent().expect("a directory").join(path))
+                .unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
             let rel = full.strip_prefix(root()).expect("in the repository").to_path_buf();
             let first = rel.components().next().expect("a part").as_os_str().to_string_lossy().into_owned();
             assert!(
@@ -565,7 +625,11 @@ fn hashes_do_not_leave_the_library_unseen() {
     // This hash is seen, but it has no secret: it takes the rounds of `table.sip` with the seed of the filter as the key, as a filter can be
     // saved. `test.same_everywhere` in `std/bloom.vow` has the bits of one.
     let bloom = ["bloom.hash"];
-    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..]].concat();
+    // The pages of a database are found by their number. `tree_page` changes the note that a page was looked at. The writers sort the numbers
+    // first (`sqlite.keys`). `make_room` counts pages: the proof that a difference of two numbers of entries fits looks into the table.
+    let sqlite =
+        ["find_row", "make_room", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
+    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..], &sqlite.each_ref().map(String::as_str)[..]].concat();
     seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
 }
@@ -605,7 +669,7 @@ fn the_reason_why_a_test_runs_is_told() {
     write(&dir, "f.vow", "import \"std/fs.vow\";\nproc test.x() -> Bool { fs.exists(\"f.vow\") }\nproc test.y() -> Bool { true }\n");
     test_in(&dir, &["f.vow"]);
     // What is damaged is as good as nothing.
-    for entry in std::fs::read_dir(dir.path("cache").join("runs-1")).expect("entries") {
+    for entry in std::fs::read_dir(dir.path("cache").join("last-1")).expect("entries") {
         let path = entry.expect("entry").path();
         let mut bytes = std::fs::read(&path).expect("read");
         bytes[20] ^= 1;
@@ -639,6 +703,15 @@ proc two() -> i64 { par let a = deepest(3), b = deepest(4); a + b }
 proc test.threads() -> Bool { two() == 7 }
 "#,
     );
+    if cfg!(windows) {
+        // There the number comes in a variable, and nothing shows the files of a process.
+        let count = r#"match fs.list("/dev/fd") { ok(a) => count(a, 0) == 4, error(_) => false }"#;
+        assert!(text.contains(count));
+        text = text.replace(
+            count,
+            r#"match env.var("VOW_TEST_NUMBER") { missing => true, value(s) => { Str.drop(s); false }, error(_) => false }"#,
+        );
+    }
     // As many as one choice after the other would nest too deep for.
     text.extend((0..150).map(|i| format!("proc test.n{i}() -> Bool {{ io.print_i64({i}); {i} >= 0 }}\n")));
     write(&dir, "t.vow", &text);

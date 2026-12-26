@@ -41,7 +41,7 @@ proc ec.constant(w: Array(i64, 1280), k: i64, r: i64, ref s: Str) -> Array(i64, 
           break(x)
         }
       };
-      continue(i + 1, Array.set(w, r + i, x))
+      continue(i + 1, Array.set(w, r +% i, x))
     } else {
       break(w)
     }
@@ -74,7 +74,8 @@ proc ec.space(bits: i64) -> Array(i64, 1280) {
       w, k, 24, "00000000000000ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
     );
     let w = ec.constant(
-      w, k, 24 + k, "0000000000000070fd32416e5265016bdbe6707de7ee31f8e6aa10a85e66d3a9da44d92d330230"
+      w, k, 24 +% k,
+      "0000000000000070fd32416e5265016bdbe6707de7ee31f8e6aa10a85e66d3a9da44d92d330230"
     );
     let w = ec.constant(
       w, k, 48, "0000000000000051ea29688e1669e0d6acf005cc9c542a72f7e5916229c4bddfdc30061de0b74e"
@@ -100,7 +101,7 @@ proc ec.space(bits: i64) -> Array(i64, 1280) {
       "00000000ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
     );
     let w = ec.constant(
-      w, k, 24 + k,
+      w, k, 24 +% k,
       "000000003fb05b7a28266895d40d49174aab1cc5bf030606de609f43be80721782118942bfd3ccc974971bd0d8d34124f50ddb2d",
     );
     let w = ec.constant(
@@ -166,28 +167,28 @@ proc ec.inverse(w: Array(i64, 1280), m: mont.Mod, bits: i64, r: i64, a: i64) -> 
 proc ec.copy(w: Array(i64, 1280), k: i64, r: i64, a: i64) -> Array(i64, 1280)
   where 0 < k && k <= 8, ec.point(r), ec.point(a) {
   let w = mont.copy(w, k, r, a);
-  let w = mont.copy(w, k, r + 8, a + 8);
-  mont.copy(w, k, r + 16, a + 16)
+  let w = mont.copy(w, k, r +% 8, a +% 8);
+  mont.copy(w, k, r +% 16, a +% 16)
 }
 
 // The sum of the points at `a` and `b`, at `r`.
 proc ec.sum(w: Array(i64, 1280), p: mont.Mod, r: i64, a: i64, b: i64) -> Array(i64, 1280)
   where ec.good(p), ec.point(r), ec.point(a), ec.point(b) {
   let w = ec.mul(w, p, 64, a, b);
-  let w = ec.mul(w, p, 72, a + 8, b + 8);
-  let w = ec.mul(w, p, 80, a + 16, b + 16);
-  let w = ec.add(w, p, 88, a, a + 8);
-  let w = ec.add(w, p, 96, b, b + 8);
+  let w = ec.mul(w, p, 72, a +% 8, b +% 8);
+  let w = ec.mul(w, p, 80, a +% 16, b +% 16);
+  let w = ec.add(w, p, 88, a, a +% 8);
+  let w = ec.add(w, p, 96, b, b +% 8);
   let w = ec.mul(w, p, 88, 88, 96);
   let w = ec.add(w, p, 96, 64, 72);
   let w = ec.sub(w, p, 3, 88, 88, 96);
-  let w = ec.add(w, p, 96, a + 8, a + 16);
-  let w = ec.add(w, p, 112, b + 8, b + 16);
+  let w = ec.add(w, p, 96, a +% 8, a +% 16);
+  let w = ec.add(w, p, 112, b +% 8, b +% 16);
   let w = ec.mul(w, p, 96, 96, 112);
   let w = ec.add(w, p, 112, 72, 80);
   let w = ec.sub(w, p, 3, 96, 96, 112);
-  let w = ec.add(w, p, 112, a, a + 16);
-  let w = ec.add(w, p, 120, b, b + 16);
+  let w = ec.add(w, p, 112, a, a +% 16);
+  let w = ec.add(w, p, 120, b, b +% 16);
   let w = ec.mul(w, p, 112, 112, 120);
   let w = ec.add(w, p, 120, 64, 80);
   let w = ec.sub(w, p, 3, 120, 112, 120);
@@ -223,11 +224,11 @@ proc ec.sum(w: Array(i64, 1280), p: mont.Mod, r: i64, a: i64, b: i64) -> Array(i
 proc ec.double(w: Array(i64, 1280), p: mont.Mod, r: i64, a: i64) -> Array(i64, 1280)
   where ec.good(p), ec.point(r), ec.point(a) {
   let w = ec.mul(w, p, 64, a, a);
-  let w = ec.mul(w, p, 72, a + 8, a + 8);
-  let w = ec.mul(w, p, 80, a + 16, a + 16);
-  let w = ec.mul(w, p, 88, a, a + 8);
+  let w = ec.mul(w, p, 72, a +% 8, a +% 8);
+  let w = ec.mul(w, p, 80, a +% 16, a +% 16);
+  let w = ec.mul(w, p, 88, a, a +% 8);
   let w = ec.add(w, p, 88, 88, 88);
-  let w = ec.mul(w, p, 128, a, a + 16);
+  let w = ec.mul(w, p, 128, a, a +% 16);
   let w = ec.add(w, p, 128, 128, 128);
   let w = ec.mul(w, p, 120, 48, 80);
   let w = ec.sub(w, p, 3, 120, 120, 128);
@@ -249,7 +250,7 @@ proc ec.double(w: Array(i64, 1280), p: mont.Mod, r: i64, a: i64) -> Array(i64, 1
   let w = ec.sub(w, p, 3, 64, 64, 80);
   let w = ec.mul(w, p, 64, 64, 128);
   let w = ec.add(w, p, 120, 120, 64);
-  let w = ec.mul(w, p, 64, a + 8, a + 16);
+  let w = ec.mul(w, p, 64, a +% 8, a +% 16);
   let w = ec.add(w, p, 64, 64, 64);
   let w = ec.mul(w, p, 128, 64, 128);
   let w = ec.sub(w, p, 3, 112, 112, 128);
@@ -263,8 +264,8 @@ proc ec.double(w: Array(i64, 1280), p: mont.Mod, r: i64, a: i64) -> Array(i64, 1
 proc ec.infinity(w: Array(i64, 1280), p: mont.Mod, r: i64) -> Array(i64, 1280)
   where ec.good(p), ec.point(r) {
   let w = mont.set(w, p.k, r, 0);
-  let w = mont.enter(mont.set(w, p.k, r + 8, 1), p, r + 8, r + 8);
-  mont.set(w, p.k, r + 16, 0)
+  let w = mont.enter(mont.set(w, p.k, r +% 8, 1), p, r +% 8, r +% 8);
+  mont.set(w, p.k, r +% 16, 0)
 }
 
 // The multiples 0 to 15 of the point at `a`, at `t`.
@@ -272,7 +273,7 @@ proc ec.multiples(w: Array(i64, 1280), p: mont.Mod, t: i64, a: i64) -> Array(i64
   where ec.good(p), ec.table(t), ec.point(a) {
   let w = ec.infinity(w, p, t);
   loop (i: i64 = 1, w: Array(i64, 1280) = w) -> Array(i64, 1280) where 1 <= i {
-    if i < 16 { continue(i + 1, ec.sum(w, p, t + 24 * i, t + 24 * (i - 1), a)) } else { break(w) }
+    if i < 16 { continue(i + 1, ec.sum(w, p, t +% 24 * i, t +% 24 * (i - 1), a)) } else { break(w) }
   }
 }
 
@@ -284,10 +285,10 @@ proc ec.choose(w: Array(i64, 1280), t: i64, j: i64) -> Array(i64, 1280) where ec
   loop (i: i64 = 0, w: Array(i64, 1280) = w) -> Array(i64, 1280) where 0 <= i {
     if i < 16 {
       let mask = ct.same(i, j);
-      let from = t + 24 * i;
+      let from = t +% 24 * i;
       let w = loop (at: i64 = 0, w: Array(i64, 1280) = w) -> Array(i64, 1280) where 0 <= at {
         if at < 24 {
-          let x = i64.or(w[136 + at], i64.and(mask, w[from + at]));
+          let x = i64.or(w[136 + at], i64.and(mask, w[from +% at]));
           continue(at + 1, Array.set(w, 136 + at, x))
         } else {
           break(w)
@@ -303,7 +304,7 @@ proc ec.choose(w: Array(i64, 1280), t: i64, j: i64) -> Array(i64, 1280) where ec
 // The digit of 4 bits number `i`, from the end, of the number at `a` with parts of 52 bits.
 fn ec.digit(ref w: Array(i64, 1280), a: i64, i: i64) -> i64 where ec.number(a), 0 <= i && i < 96 {
   let part = i64.div(i, 13);
-  if 0 <= part && part < 8 { i64.and(i64.shr_u(w[a + part], 4 * (i - 13 * part)), 15) } else { 0 }
+  if 0 <= part && part < 8 { i64.and(i64.shr_u(w[a +% part], 4 * (i - 13 * part)), 15) } else { 0 }
 }
 
 // The number at `s` times the point whose multiples stand at `t`, at `r`.
@@ -357,17 +358,17 @@ fn ec.size(bits: i64) -> i64 { if bits == 256 { 32 } else { 48 } }
 proc ec.affine(w: Array(i64, 1280), c: ec.Curve, r: i64, a: i64) -> Array(i64, 1280)
   where ec.sound(c), ec.point(r), ec.point(a) {
   let p = c.p;
-  let w = ec.inverse(w, p, c.bits, r + 16, a + 16);
-  let w = ec.mul(w, p, r, a, r + 16);
-  let w = ec.mul(w, p, r + 8, a + 8, r + 16);
+  let w = ec.inverse(w, p, c.bits, r +% 16, a +% 16);
+  let w = ec.mul(w, p, r, a, r +% 16);
+  let w = ec.mul(w, p, r +% 8, a +% 8, r +% 16);
   let w = mont.leave(w, p, r, r, 56);
-  mont.leave(w, p, r + 8, r + 8, 56)
+  mont.leave(w, p, r +% 8, r +% 8, 56)
 }
 
 // The byte 4 and the two coordinates of the point at `a`, which are below p already.
 proc ec.write(ref w: Array(i64, 1280), c: ec.Curve, a: i64) -> Str where ec.sound(c), ec.point(a) {
   let x = mont.store(w, c.p.k, a, ec.size(c.bits));
-  let y = mont.store(w, c.p.k, a + 8, ec.size(c.bits));
+  let y = mont.store(w, c.p.k, a +% 8, ec.size(c.bits));
   let r = Str.concat(Str.concat(text.push_byte(text.with_capacity(97), 4), x), y);
   Str.drop(y);
   Str.drop(x);
@@ -386,13 +387,13 @@ proc ec.read(w: Array(i64, 1280), c: ec.Curve, r: i64, ref s: Str) -> ec.Read
   where ec.sound(c), ec.point(r) {
   let size = ec.size(c.bits);
   let p = c.p;
-  if Str.len(s) == 2 * size + 1 && text.byte_at(s, 0) == 4 {
+  if Str.len(s) == 2 *% size + 1 && text.byte_at(s, 0) == 4 {
     let w = mont.load(w, p.k, r, s, 1, size);
-    let w = mont.load(w, p.k, r + 8, s, 1 + size, size);
-    let small = i64.and(mont.below(w, p.k, r, p.at), mont.below(w, p.k, r + 8, p.at));
+    let w = mont.load(w, p.k, r +% 8, s, 1 + size, size);
+    let small = i64.and(mont.below(w, p.k, r, p.at), mont.below(w, p.k, r +% 8, p.at));
     let w = mont.enter(w, p, r, r);
-    let w = mont.enter(w, p, r + 8, r + 8);
-    let w = mont.enter(mont.set(w, p.k, r + 16, 1), p, r + 16, r + 16);
+    let w = mont.enter(w, p, r +% 8, r +% 8);
+    let w = mont.enter(mont.set(w, p.k, r +% 16, 1), p, r +% 16, r +% 16);
     // x^3 - 3 x + b - y^2 at 64.
     let w = ec.mul(w, p, 64, r, r);
     let w = ec.mul(w, p, 64, 64, r);
@@ -400,7 +401,7 @@ proc ec.read(w: Array(i64, 1280), c: ec.Curve, r: i64, ref s: Str) -> ec.Read
     let w = ec.add(w, p, 72, 72, r);
     let w = ec.sub(w, p, 3, 64, 64, 72);
     let w = ec.add(w, p, 64, 64, 48);
-    let w = ec.mul(w, p, 72, r + 8, r + 8);
+    let w = ec.mul(w, p, 72, r +% 8, r +% 8);
     let w = ec.sub(w, p, 1, 64, 64, 72);
     let w = mont.leave(w, p, 64, 64, 56);
     if i64.and(small, mont.is_zero(w, p.k, 64)) == -1 { ec.Read.ok(w) } else { ec.Read.bad(w) }

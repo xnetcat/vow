@@ -1,0 +1,111 @@
+// Views in every form, for the changes at random.
+
+import "std/vec.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+type Pair : Own { pair(a: Str, b: Str) }
+type Held : Own { none, held(it: Pair, n: i64) }
+
+fn first(ref p: Pair) -> ref Str { p.a }
+
+fn longer(ref a: Str, ref b: Str) -> ref Str { if Str.len(a) < Str.len(b) { b } else { a } }
+
+fn key(ref a: Str, ref by: Str) -> ref(a) Str {
+  let n = Str.len(by);
+  if n < 0 { "none" } else { a }
+}
+
+fn swapped(ref p: Pair) -> ref Pair {
+  let x = first(p);
+  let y = p.b;
+  Pair.pair(y, x)
+}
+
+fn held(ref p: Pair, n: i64) -> ref Held {
+  if n < 0 { Held.none } else { Held.held(swapped(p), n) }
+}
+
+fn inside(ref h: Held, ref other: Pair) -> ref Pair {
+  match h {
+    none => other,
+    held(it, n) => {
+      let q = swapped(it);
+      if n == 0 { q } else { it }
+    },
+  }
+}
+
+proc last(ref v: vec.Vec(Str)) -> ref Str {
+  let n = vec.len(v);
+  loop (i: i64 = 0) -> Str {
+    if 0 <= i && i < n {
+      if n == i + 1 { break(v[i]) } else { continue(i + 1) }
+    } else {
+      break("none")
+    }
+  }
+}
+
+fn free(p: Pair) -> Unit {
+  let pair(a, b) = p;
+  Str.drop(a);
+  Str.drop(b)
+}
+
+fn put(old: option.Owned(Str)) -> Str {
+  option.free(old, Str.drop);
+  Str.clone("value")
+}
+
+proc say(ref s: Str) { print_line(s) }
+
+proc parts() {
+  let s = Str.clone("some words");
+  let t = Str.clone("other");
+  let p = text.part(s, 5, 9);
+  let q = text.part_of(p, 1, 3);
+  let c = text.copy(q);
+  let l = longer(c, t);
+  say(l);
+  Str.drop(c);
+  let k = key(s, t);
+  Str.drop(t);
+  say(k);
+  Str.drop(s);
+}
+
+proc lists() {
+  let v = vec.push(vec.push(vec.new(Str), Str.clone("one")), Str.clone("two"));
+  let x = last(v);
+  say(x);
+  let m = map.change(map.new(Str), "k", put);
+  let found = map.at(m, "k");
+  match found {
+    none => say(x),
+    some(value) => say(value),
+  }
+  map.free(m, Str.drop);
+  let n = Str.len(x);
+  vec.free_all(v, Str.drop);
+  print_line(n)
+}
+
+proc main() -> i64 {
+  let p = Pair.pair(Str.clone("abc"), Str.clone("de"));
+  let q = Pair.pair(Str.clone("q1"), Str.clone("q2"));
+  let h = held(p, 0);
+  let i = inside(h, q);
+  let x = i.a;
+  let f = fn(n: i64) => Str.len(x) + n;
+  let a = f(1);
+  say(x);
+  par let u = say(x), w = say(first(p));
+  let b = f(2);
+  free(q);
+  free(p);
+  parts();
+  lists();
+  a + b
+}

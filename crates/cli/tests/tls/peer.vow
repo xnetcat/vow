@@ -146,7 +146,35 @@ proc answer(c: tls.Conn, ref mode: Str, ref what: Str) -> tls.Conn {
   }
 }
 
-// server CERTIFICATES KEY PROTOCOL MODE COUNT FILE LIMIT WAIT: serves COUNT connections at a port that it writes first.
+// With what the arguments 9 to 11 say.
+proc prepared(id: tls.Identity, ref a: text.List) -> tls.Identity {
+  let asks = text.nth(a, 9, "");
+  let must = text.nth(a, 10, "");
+  let status = text.nth(a, 11, "");
+  let id = if Str.len(asks) == 0 {
+    id
+  } else {
+    match tls.roots(asks) {
+      ok(roots) => tls.ask_clients(id, roots, 0 < Str.len(must)),
+      error(code) => {
+        fail("roots", code);
+        id
+      },
+    }
+  };
+  let id = match fs.read(status) {
+    ok(s) => tls.with_status(id, s),
+    error(code) => id,
+  };
+  Str.drop(asks);
+  Str.drop(must);
+  Str.drop(status);
+  id
+}
+
+// server CERTIFICATES KEY PROTOCOL MODE COUNT FILE LIMIT WAIT ASKS MUST STATUS: serves COUNT connections at a port that it
+// writes first. With roots in the file ASKS it wants certificates of clients, with MUST it has to have them, and STATUS is a file
+// with an answer about its own.
 proc server(ref a: text.List) -> Unit {
   let chain = text.nth(a, 1, "");
   let key = text.nth(a, 2, "");
@@ -161,6 +189,7 @@ proc server(ref a: text.List) -> Unit {
   match tls.identity(chain, key) {
     error(code) => fail("identity", code),
     ok(id) => {
+      let id = prepared(id, a);
       match net.listen(net.local(0)) {
         error(code) => fail("listen", code),
         ok(l) => {
@@ -181,9 +210,17 @@ proc server(ref a: text.List) -> Unit {
                 error(code) => fail("accept", code),
                 ok(h) => match tls.accept(h, id, protocol, limit(a, 8), limit(a, 7)) {
                   error(code) => fail("handshake", code),
-                  ok(c) => match tls.close(answer(c, mode, what)) {
-                    ok => Unit.unit,
-                    error(code) => fail("close", code),
+                  ok(c) => {
+                    let peer = tls.peer(c);
+                    if 0 < Str.len(peer) {
+                      let s = std.push_i64("the client has shown bytes: ", Str.len(peer));
+                      io.eprint_line(s)
+                    }
+                    Str.drop(peer);
+                    match tls.close(answer(c, mode, what)) {
+                      ok => Unit.unit,
+                      error(code) => fail("close", code),
+                    }
                   },
                 },
               }
@@ -299,15 +336,48 @@ proc split(s: Str) -> text.List {
   l
 }
 
+// All that both sides know before a handshake, and how the client goes about it: `me`: its certificate, `old`: a
+// session from before, `strict`: whether it has to see that the server's certificate was not revoked. `twice`: its first
+// key is for a group that the server does not know.
+type World : Own {
+  mk(
+    id: tls.Identity, roots: x509.Pool, host: Str, protocol: Str, server: Str,
+    me: option.Owned(tls.Identity), old: option.Owned(tls.Session), strict: Bool, twice: Bool,
+    now: i64
+  ),
+}
+
+proc drop_world(w: World) {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  tls.drop_identity(id);
+  x509.drop(roots);
+  Str.drop(host);
+  Str.drop(protocol);
+  Str.drop(server);
+  tls.free_identity(me);
+  tls.free_session(old)
+}
+
+fn copied(ref s: option.Owned(tls.Session)) -> option.Owned(tls.Session) {
+  match s {
+    none => tls.no_session(),
+    some(s) => option.Owned.some(
+      tls.Session.mk(
+        s.suite, Str.clone(s.key), Str.clone(s.ticket), s.add, s.since, s.until, Str.clone(s.host)
+      ),
+    ),
+  }
+}
+
 // Where one side is.
 type Client : Own {
   waits(c: tls.Client),
-  over(in: tls.Keys, out: tls.Keys),
+  over(in: tls.Keys, out: tls.Keys, about: tls.About),
   failed(code: i64),
 }
 type Server : Own {
   waits(s: tls.Server, out: tls.Keys),
-  over(in: tls.Keys, out: tls.Keys),
+  over(in: tls.Keys, out: tls.Keys, about: tls.About),
   failed(code: i64),
 }
 
@@ -315,12 +385,12 @@ fn failure(ref c: Client, ref s: Server) -> i64 {
   match c {
     waits(c) => match s {
       waits(s, out) => 0,
-      over(in, out) => 0,
+      over(in, out, about) => 0,
       failed(code) => code,
     },
-    over(in, out) => match s {
+    over(in, out, about) => match s {
       waits(s, out) => 0,
-      over(in, out) => 0,
+      over(in, out, about) => 0,
       failed(code) => code,
     },
     failed(code) => code,
@@ -330,11 +400,9 @@ fn failure(ref c: Client, ref s: Server) -> i64 {
 type FedClient : Own { mk(side: Client, reply: text.List) }
 type FedServer : Own { mk(side: Server, reply: text.List) }
 
-proc feed_client(
-  c: Client, m: Str, ref host: Str, ref protocol: Str, ref roots: x509.Pool, now: i64
-) -> FedClient {
+proc feed_client(c: Client, m: Str, ref w: World) -> FedClient {
   let r = match c {
-    waits(c) => match tls.client_step(c, m, host, protocol, roots, now) {
+    waits(c) => match tls.client_step(c, m, w.host, w.protocol, w.roots, w.me, w.strict, w.now) {
       next(c) => FedClient.mk(Client.waits(c), text.List.nil),
       again(c, reply) => FedClient.mk(Client.waits(c), split(reply)),
       keys(c, in, out) => {
@@ -342,12 +410,13 @@ proc feed_client(
         tls.drop_keys(out);
         FedClient.mk(Client.waits(c), text.List.nil)
       },
-      done(reply, in, out) => FedClient.mk(Client.over(in, out), split(reply)),
+      done(reply, in, out, about) => FedClient.mk(Client.over(in, out, about), split(reply)),
       fail(code) => FedClient.mk(Client.failed(code), text.List.nil),
     },
-    over(in, out) => {
+    over(in, out, about) => {
       tls.drop_keys(in);
       tls.drop_keys(out);
+      tls.drop_about(about);
       FedClient.mk(Client.failed(tls.unexpected()), text.List.nil)
     },
     failed(code) => FedClient.mk(Client.failed(code), text.List.nil),
@@ -356,9 +425,10 @@ proc feed_client(
   r
 }
 
-proc feed_server(s: Server, m: Str, ref id: tls.Identity, ref protocol: Str) -> FedServer {
+proc feed_server(s: Server, m: Str, ref w: World) -> FedServer {
   let r = match s {
-    waits(s, out) => match tls.server_step(s, m, id, protocol) {
+    waits(s, out) => match tls.server_step(s, m, w.id, w.server, w.now) {
+      next(s) => FedServer.mk(Server.waits(s, out), text.List.nil),
       again(s, reply, early) => FedServer.mk(Server.waits(s, out), split(reply)),
       flight(s, hello, first, rest, in, next, early) => {
         tls.drop_keys(first);
@@ -366,15 +436,16 @@ proc feed_server(s: Server, m: Str, ref id: tls.Identity, ref protocol: Str) -> 
         tls.drop_keys(out);
         FedServer.mk(Server.waits(s, next), split(tls.joined(hello, rest)))
       },
-      done(in) => FedServer.mk(Server.over(in, out), text.List.nil),
+      done(in, about) => FedServer.mk(Server.over(in, out, about), text.List.nil),
       fail(code) => {
         tls.drop_keys(out);
         FedServer.mk(Server.failed(code), text.List.nil)
       },
     },
-    over(in, out) => {
+    over(in, out, about) => {
       tls.drop_keys(in);
       tls.drop_keys(out);
+      tls.drop_about(about);
       FedServer.mk(Server.failed(tls.unexpected()), text.List.nil)
     },
     failed(code) => FedServer.mk(Server.failed(code), text.List.nil),
@@ -397,24 +468,25 @@ fn same_secret(ref a: tls.Keys, ref b: tls.Keys) -> Bool {
 
 // 0: both are done and have the same keys; 1: one waits for ever; 2: their keys differ; else the error.
 // `size`: how long the message was that was changed, 0 when there were not so many.
-type Outcome {
-  mk(code: i64, size: i64),
-}
+type Outcome { mk(code: i64, size: i64) }
 
 proc outcome(c: Client, s: Server, size: i64) -> Outcome {
   let code = failure(c, s);
   let r = match c {
-    over(a, b) => match s {
-      over(d, e) => {
+    over(a, b, x) => match s {
+      over(d, e, y) => {
         let r = if same_secret(a, e) && same_secret(b, d) { 0 } else { 2 };
         tls.drop_keys(a);
+        tls.drop_about(x);
         tls.drop_keys(b);
         tls.drop_keys(d);
+        tls.drop_about(y);
         tls.drop_keys(e);
         r
       },
       waits(s, k) => {
         tls.drop_keys(a);
+        tls.drop_about(x);
         tls.drop_keys(b);
         tls.drop_server(s);
         tls.drop_keys(k);
@@ -422,6 +494,7 @@ proc outcome(c: Client, s: Server, size: i64) -> Outcome {
       },
       failed(code) => {
         tls.drop_keys(a);
+        tls.drop_about(x);
         tls.drop_keys(b);
         code
       },
@@ -429,8 +502,9 @@ proc outcome(c: Client, s: Server, size: i64) -> Outcome {
     waits(c) => {
       tls.drop_client(c);
       match s {
-        over(d, e) => {
+        over(d, e, y) => {
           tls.drop_keys(d);
+          tls.drop_about(y);
           tls.drop_keys(e);
           1
         },
@@ -443,8 +517,9 @@ proc outcome(c: Client, s: Server, size: i64) -> Outcome {
       }
     },
     failed(code) => match s {
-      over(d, e) => {
+      over(d, e, y) => {
         tls.drop_keys(d);
+        tls.drop_about(y);
         tls.drop_keys(e);
         code
       },
@@ -460,34 +535,46 @@ proc outcome(c: Client, s: Server, size: i64) -> Outcome {
 }
 
 // A client whose first key is for a group that the server does not know, so that it asks for another.
-proc begin_wrong(ref host: Str, ref protocol: Str) -> tls.Begun {
-  let ok(k, public) = tls.new_secret(23) else { error(code) => tls.Begun.error(code) };
+proc begin_wrong(ref host: Str, ref protocol: Str, old: option.Owned(tls.Session)) -> tls.Begun {
+  let ok(k, public) = tls.new_secret(23) else {
+    error(code) => {
+      tls.free_session(old);
+      tls.Begun.error(code)
+    },
+  };
   let random = ecdsa.repeated(32, 5);
   let session = ecdsa.repeated(32, 6);
-  let hello = tls.client_hello(host, protocol, random, session, 24, public, "");
+  let hello = tls.client_hello(host, protocol, random, session, 24, public, "", old, "");
   Str.drop(random);
   Str.drop(public);
   let log = Str.clone(hello);
-  tls.Begun.ok(tls.Client.hello(k, session, log, 0, false), hello)
+  tls.Begun.ok(tls.Client.hello(k, session, log, 0, false, old), hello)
 }
 
+// `n`: how many messages there were.
+type Both : Own { mk(c: Client, s: Server, size: i64, n: i64) }
+
 // One handshake in which `change` happens to the message number `turn`.
-proc trial(
-  ref id: tls.Identity, ref roots: x509.Pool, ref host: Str, ref protocol: Str, now: i64,
-  twice: Bool, turn: i64, change: Change
-) -> Outcome {
-  let begun = if twice { begin_wrong(host, protocol) } else { tls.begin(host, protocol) };
-  let ok(c, hello) = begun else { error(code) => Outcome.mk(code, 0) };
+proc shake(ref w: World, turn: i64, change: Change) -> Both {
+  let old = copied(w.old);
+  let begun = if w.twice {
+    begin_wrong(w.host, w.protocol, old)
+  } else {
+    tls.begin(w.host, w.protocol, old)
+  };
+  let ok(c, hello) = begun else {
+    error(code) => Both.mk(Client.failed(code), Server.failed(code), 0, 0),
+  };
   loop (
     c: Client = Client.waits(c),
     s: Server = Server.waits(tls.Server.hello("", 0, 0), tls.Keys.open),
     to_server: text.List = text.List.cons(hello, text.List.nil),
     to_client: text.List = text.List.nil, n: i64 = 0, size: i64 = 0
-  ) -> Outcome {
+  ) -> Both {
     if failure(c, s) != 0 {
       text.drop_list(to_server);
       text.drop_list(to_client);
-      break(outcome(c, s, size))
+      break(Both.mk(c, s, size, n))
     } else {
       match to_server {
         cons(m, rest) => {
@@ -499,7 +586,7 @@ proc trial(
             match l {
               nil => break(FedServer.mk(s, replies)),
               cons(m, l) => {
-                let mk(s, more) = feed_server(s, m, id, protocol);
+                let mk(s, more) = feed_server(s, m, w);
                 continue(l, s, text.reverse_onto(text.reverse(replies), more))
               },
             }
@@ -507,7 +594,7 @@ proc trial(
           continue(c, s, rest, text.reverse_onto(text.reverse(to_client), replies), n + 1, size)
         },
         nil => match to_client {
-          nil => break(outcome(c, s, size)),
+          nil => break(Both.mk(c, s, size, n)),
           cons(m, rest) => {
             let size = if n == turn { Str.len(m) } else { size };
             let l = if n == turn { changed(m, change) } else { text.List.cons(m, text.List.nil) };
@@ -517,7 +604,7 @@ proc trial(
               match l {
                 nil => break(FedClient.mk(c, replies)),
                 cons(m, l) => {
-                  let mk(c, more) = feed_client(c, m, host, protocol, roots, now);
+                  let mk(c, more) = feed_client(c, m, w);
                   continue(l, c, text.reverse_onto(text.reverse(replies), more))
                 },
               }
@@ -528,6 +615,11 @@ proc trial(
       }
     }
   }
+}
+
+proc trial(ref w: World, turn: i64, change: Change) -> Outcome {
+  let mk(c, s, size, n) = shake(w, turn, change);
+  outcome(c, s, size)
 }
 
 // What the change must lead to, or a line that says what happened.
@@ -549,20 +641,17 @@ type Tried { mk(bad: i64, rng: random.Rng) }
 type Tally { mk(bad: i64, count: i64) }
 
 // Every `step`th byte of every message changed, every length it could be cut to, and every message as
-// another, left out and twice. `twice`: with a second hello.
-proc attack(
-  ref id: tls.Identity, ref roots: x509.Pool, ref host: Str, ref protocol: Str, now: i64,
-  twice: Bool, tally: Tally, rng: random.Rng, step: i64
-) -> Tally {
-  let first = trial(id, roots, host, protocol, now, twice, 0, Change.flip(0, 0));
+// another, left out and twice. `count`: how many messages there are.
+proc attack(ref w: World, count: i64, tally: Tally, rng: random.Rng, step: i64) -> Tally {
+  let first = trial(w, 0, Change.flip(0, 0));
   if first.code != 0 {
     std.print_line(std.push_i64("unchanged gives ", first.code));
     Tally.mk(tally.bad + 1, tally.count + 1)
   } else {
     loop (turn: i64 = 0, tally: Tally = tally, rng: random.Rng = rng) -> Tally {
-      let o = trial(id, roots, host, protocol, now, twice, turn, Change.gone);
+      let o = trial(w, turn, Change.gone);
       if o.size == 0 {
-        if turn == (if twice { 9 } else { 7 }) {
+        if turn == count {
           break(tally)
         } else {
           std.print_line("not all messages were seen");
@@ -570,17 +659,13 @@ proc attack(
         }
       } else {
         let bad = judge(o, turn, "gone", 0, tally.bad);
-        let bad = judge(
-          trial(id, roots, host, protocol, now, twice, turn, Change.twice), turn, "twice", 0, bad
-        );
-        let bad = judge(
-          trial(id, roots, host, protocol, now, twice, turn, Change.longer), turn, "longer", 0, bad
-        );
+        let bad = judge(trial(w, turn, Change.twice), turn, "twice", 0, bad);
+        let bad = judge(trial(w, turn, Change.longer), turn, "longer", 0, bad);
         let bad = loop (k: i64 = 0, bad: i64 = bad) -> i64 {
           if k == 256 {
             break(bad)
           } else {
-            let o = trial(id, roots, host, protocol, now, twice, turn, Change.kind(k));
+            let o = trial(w, turn, Change.kind(k));
             // Its own kind is no change.
             // Not all of those that mean nothing each time.
             continue(
@@ -602,17 +687,11 @@ proc attack(
             break(Tried.mk(bad, rng))
           } else {
             let mk(x, rng, lo, hi) = random.below(255, rng);
-            let bad = judge(
-              trial(id, roots, host, protocol, now, twice, turn, Change.flip(at, x + 1)), turn,
-              "flip", at, bad
-            );
+            let bad = judge(trial(w, turn, Change.flip(at, x + 1)), turn, "flip", at, bad);
             let bad = if at < 4 {
               bad
             } else {
-              judge(
-                trial(id, roots, host, protocol, now, twice, turn, Change.cut(at)), turn, "cut", at,
-                bad
-              )
+              judge(trial(w, turn, Change.cut(at)), turn, "cut", at, bad)
             };
             continue(at + step, bad, rng)
           }
@@ -627,7 +706,112 @@ proc attack(
   }
 }
 
-// memory CERTIFICATES KEY ROOTS HOST PROTOCOL SEED STEP
+// ----- Worlds -----
+
+// The time now, in seconds.
+proc seconds() -> i64 { i64.div(time.now(), 1000000000) }
+
+// Client and server that have never met.
+proc world(ref id: tls.Identity, ref roots: x509.Pool, ref host: Str, ref protocol: Str) -> World {
+  World.mk(
+    tls.clone_identity(id), x509.clone(roots), Str.clone(host), Str.clone(protocol),
+    Str.clone(protocol), tls.nobody(), tls.no_session(), false, false, seconds()
+  )
+}
+
+proc with_twice(w: World) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  World.mk(id, roots, host, protocol, server, me, old, strict, true, now)
+}
+
+proc with_old(w: World, old: option.Owned(tls.Session)) -> World {
+  let mk(id, roots, host, protocol, server, me, before, strict, twice, now) = w;
+  tls.free_session(before);
+  World.mk(id, roots, host, protocol, server, me, old, strict, twice, now)
+}
+
+proc with_me(w: World, ref i: tls.Identity) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  tls.free_identity(me);
+  World.mk(
+    id, roots, host, protocol, server, option.Owned.some(tls.clone_identity(i)), old, strict, twice,
+    now
+  )
+}
+
+proc with_now(w: World, now: i64) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, was) = w;
+  World.mk(id, roots, host, protocol, server, me, old, strict, twice, now)
+}
+
+proc with_strict(w: World) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  World.mk(id, roots, host, protocol, server, me, old, true, twice, now)
+}
+
+proc with_host(w: World, ref name: Str) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  Str.drop(host);
+  World.mk(id, roots, Str.clone(name), protocol, server, me, old, strict, twice, now)
+}
+
+proc with_protocols(w: World, ref client: Str, ref ours: Str) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  Str.drop(protocol);
+  Str.drop(server);
+  World.mk(id, roots, host, Str.clone(client), Str.clone(ours), me, old, strict, twice, now)
+}
+
+// The server asks for certificates that `roots` have signed.
+proc asking(w: World, ref file: x509.Pool, must: Bool) -> World {
+  let mk(id, roots, host, protocol, server, me, old, strict, twice, now) = w;
+  World.mk(
+    tls.ask_clients(id, x509.clone(file), must), roots, host, protocol, server, me, old, strict,
+    twice, now
+  )
+}
+
+fn ticket_of(ref s: Server) -> Str {
+  match s {
+    over(in, out, about) => Str.clone(about.ticket),
+    waits(s, k) => "",
+    failed(code) => "",
+  }
+}
+
+// What a client has after a handshake and a ticket.
+proc session_of(ref w: World) -> option.Owned(tls.Session) {
+  let mk(c, s, size, n) = shake(w, -1, Change.gone);
+  let m = ticket_of(s);
+  let r = match c {
+    over(in, out, about) => {
+      tls.drop_keys(in);
+      tls.drop_keys(out);
+      let about = match tls.keep(m, 4, Str.len(m), about) {
+        ok(a) => a,
+        bad(a) => a,
+      };
+      let mk(protocol, peer, ticket, source, session) = about;
+      Str.drop(protocol);
+      Str.drop(peer);
+      Str.drop(ticket);
+      tls.drop_source(source);
+      session
+    },
+    waits(c) => {
+      tls.drop_client(c);
+      tls.no_session()
+    },
+    failed(code) => tls.no_session(),
+  };
+  Str.drop(m);
+  outcome(Client.failed(0), s, 0);
+  r
+}
+
+// memory CERTIFICATES KEY ROOTS HOST PROTOCOL SEED STEP MINE MYKEY: attacks on all messages of handshakes: a plain one, with a
+// second hello, with a certificate of the client's (the files `MINE` and `MYKEY`), with a session, and with a session
+// and a second hello.
 proc memory(ref a: text.List) -> Unit {
   let chain = text.nth(a, 1, "");
   let key = text.nth(a, 2, "");
@@ -636,22 +820,61 @@ proc memory(ref a: text.List) -> Unit {
   let protocol = text.nth(a, 5, "");
   let seed = text.nth(a, 6, "1");
   let step = text.nth(a, 7, "1");
-  let now = i64.div(time.now(), 1000000000);
+  let mine = text.nth(a, 8, "");
+  let mykey = text.nth(a, 9, "");
   match tls.identity(chain, key) {
     error(code) => fail("identity", code),
     ok(id) => {
-      match tls.roots(file) {
-        error(code) => fail("roots", code),
-        ok(roots) => {
-          let rng = random.from(option.or(i64, text.parse_i64(seed), 1));
-          let step = option.or(i64, text.parse_i64(step), 1);
-          let step = if step < 1 { 1 } else { step };
-          let t = attack(id, roots, host, protocol, now, false, Tally.mk(0, 0), rng, step);
-          let t = attack(id, roots, host, protocol, now, true, t, rng, step);
-          let s = std.push_i64("", t.count);
-          let s = std.push_i64(Str.concat(s, " handshakes, wrong: "), t.bad);
-          std.print_line(s);
-          x509.drop(roots)
+      match tls.identity(mine, mykey) {
+        error(code) => fail("identity", code),
+        ok(me) => {
+          match tls.roots(file) {
+            error(code) => fail("roots", code),
+            ok(roots) => {
+              let rng = random.from(option.or(i64, text.parse_i64(seed), 1));
+              let step = option.or(i64, text.parse_i64(step), 1);
+              let step = if step < 1 { 1 } else { step };
+              let t = loop (kind: i64 = 0, t: Tally = Tally.mk(0, 0)) -> Tally {
+                if kind == 5 {
+                  break(t)
+                } else {
+                  let w = world(id, roots, host, protocol);
+                  let w = if kind == 1 {
+                    with_twice(w)
+                  } else if kind == 2 {
+                    with_me(asking(w, roots, true), me)
+                  } else if kind == 3 {
+                    let old = session_of(w);
+                    with_old(w, old)
+                  } else if kind == 4 {
+                    let old = session_of(w);
+                    with_twice(with_old(w, old))
+                  } else {
+                    w
+                  };
+                  let n = if kind == 0 {
+                    7
+                  } else if kind == 1 {
+                    9
+                  } else if kind == 2 {
+                    10
+                  } else if kind == 3 {
+                    5
+                  } else {
+                    7
+                  };
+                  let t = attack(w, n, t, rng, step);
+                  drop_world(w);
+                  continue(kind + 1, t)
+                }
+              };
+              let s = std.push_i64("", t.count);
+              let s = std.push_i64(Str.concat(s, " handshakes, wrong: "), t.bad);
+              std.print_line(s);
+              x509.drop(roots)
+            },
+          }
+          tls.drop_identity(me)
         },
       }
       tls.drop_identity(id)
@@ -663,7 +886,9 @@ proc memory(ref a: text.List) -> Unit {
   Str.drop(host);
   Str.drop(protocol);
   Str.drop(seed);
-  Str.drop(step)
+  Str.drop(step);
+  Str.drop(mine);
+  Str.drop(mykey)
 }
 
 // ----- The trace of RFC 8448, 3 -----
@@ -741,7 +966,7 @@ proc schedule() -> Unit {
     "the server's public key", tls.public_of(secret),
     "c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f"
   );
-  match tls.common(secret, theirs) {
+  match tls.common(secret, 29, theirs) {
     refused => std.print_line("wrong: refused"),
     ok(common) => {
       must_be(
@@ -757,7 +982,7 @@ proc schedule() -> Unit {
       let log = sha2.add(sha2.add(sha2.new(256), hello), answer);
       Str.drop(hello);
       Str.drop(answer);
-      let m = tls.middle(4865, log, common);
+      let m = tls.middle(4865, log, common, "");
       must_be(
         "the client's secret of the handshake", Str.clone(m.client),
         "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21"
@@ -901,7 +1126,7 @@ proc sent_message(c: tls.Conn, m: Str) -> tls.Conn {
 // A record of a kind that `tls.write` would not make.
 proc sent_record(c: tls.Conn, kind: i64, ref s: Str) -> tls.Conn {
   let mk(r, t) = c;
-  let mk(in, out, from, to, part, owed, done, server, spare) = t;
+  let mk(in, out, from, to, part, owed, done, server, spare, about) = t;
   let b = Bytes.new(1000, 0);
   let n = if Str.len(s) <= 900 { Str.len(s) } else { 0 };
   let mk(b, out) = tls.pack(1000, b, 0, out, kind, s, 0, n);
@@ -909,7 +1134,7 @@ proc sent_record(c: tls.Conn, kind: i64, ref s: Str) -> tls.Conn {
   Bytes.drop(1000, b);
   io.write_back(r, x);
   Str.drop(x);
-  tls.Conn.mk(r, tls.State.mk(in, out, from, to, part, owed, done, server, spare))
+  tls.Conn.mk(r, tls.State.mk(in, out, from, to, part, owed, done, server, spare, about))
 }
 
 proc sent_raw(c: tls.Conn, ref s: Str) -> tls.Conn {
@@ -980,6 +1205,12 @@ proc finds(p: Two, ref what: Str, want: i64) -> Unit {
   io.close_reader(r);
 }
 
+// A message with a ticket of `n` bytes.
+proc ticket(n: i64) -> Str {
+  let s = "\x00\x01\x51\x80\x01\x02\x03\x04\x01\x00";
+  tls.framed(4, tls.push16(tls.put(s, 2, ecdsa.repeated(n, 9)), 0))
+}
+
 proc late_messages(ref l: net.Listener, port: i64) -> Unit {
   // The next key after so many records.
   let mk(c, s) = two(l, port, 8388600);
@@ -1003,11 +1234,11 @@ proc late_messages(ref l: net.Listener, port: i64) -> Unit {
       break(c)
     } else {
       let mk(r, t) = sent_message(c, tls.update(true));
-      let mk(in, out, from, to, part, owed, done, server, spare) = t;
+      let mk(in, out, from, to, part, owed, done, server, spare, about) = t;
       continue(
         i + 1,
         tls.Conn.mk(
-          r, tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server, spare)
+          r, tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server, spare, about)
         ),
       )
     }
@@ -1020,8 +1251,8 @@ proc late_messages(ref l: net.Listener, port: i64) -> Unit {
   let mk(c, code) = read_one(c, "def");
   expect("data after the answer", code, 0);
   expect("the new key is in use", count(c.t.in), 1);
-  // Tickets are for clients, and are passed over.
-  let s = sent_message(s, tls.framed(4, ecdsa.repeated(200, 9)));
+  // Tickets are for clients.
+  let s = sent_message(s, ticket(200));
   let s = sent(s, "ghi");
   let mk(c, code) = read_one(c, "ghi");
   expect("data after a ticket", code, 0);
@@ -1147,8 +1378,10 @@ proc idle(c: tls.Conn, kind: i64, n: i64) -> tls.Conn {
       continue(i + 1, sent_record(c, 23, ""))
     } else if kind == 1 {
       let mk(r, t) = sent_message(c, tls.update(false));
-      let mk(in, out, from, to, part, owed, done, server, spare) = t;
-      let t = tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server, spare);
+      let mk(in, out, from, to, part, owed, done, server, spare, about) = t;
+      let t = tls.State.mk(
+        in, tls.next_keys(out), from, to, part, owed, done, server, spare, about
+      );
       continue(i + 1, tls.Conn.mk(r, t))
     } else if kind == 2 {
       continue(i + 1, sent_record(c, 21, "\x01\x5a"))
@@ -1190,11 +1423,11 @@ proc idle_records(ref l: net.Listener, port: i64) -> Unit {
   // Many small tickets in one record are passed over, and none is copied.
   let mk(c, s) = two(l, port, 0);
   let tickets = loop (i: i64 = 0, all: Str = "") -> Str {
-    if i == 4096 { break(all) } else { continue(i + 1, Str.concat(all, "\x04\x00\x00\x00")) }
+    if i == 900 { break(all) } else { continue(i + 1, tls.joined(all, ticket(1))) }
   };
   let s = sent(sent_message(s, tickets), "abc");
   let mk(c, code) = read_one(c, "abc");
-  expect("4096 tickets in a record", code, 0);
+  expect("900 tickets in a record", code, 0);
   closed(Two.mk(c, s))
 }
 
@@ -1204,7 +1437,7 @@ proc idle_records(ref l: net.Listener, port: i64) -> Unit {
 // hello again, or the error. `group`: whether another key is wished for, too.
 proc cookie(ref content: Str, group: Bool) -> i64 {
   let host = "localhost";
-  let r = match tls.begin(host, "") {
+  let r = match tls.begin(host, "", tls.no_session()) {
     error(code) => code,
     ok(c, hello) => {
       let s = Str.concat(
@@ -1218,7 +1451,8 @@ proc cookie(ref content: Str, group: Bool) -> i64 {
       let m = tls.framed(2, tls.put(s, 2, tls.extension(e, 44, Str.clone(content))));
       Str.drop(hello);
       let roots = x509.empty();
-      let r = match tls.client_step(c, m, host, "", roots, 0) {
+      let me = tls.nobody();
+      let r = match tls.client_step(c, m, host, "", roots, me, false, 0) {
         again(c, reply) => {
           tls.drop_client(c);
           // The cookie comes back as it was.
@@ -1236,7 +1470,8 @@ proc cookie(ref content: Str, group: Bool) -> i64 {
           tls.drop_keys(out);
           2
         },
-        done(reply, in, out) => {
+        done(reply, in, out, about) => {
+          tls.drop_about(about);
           Str.drop(reply);
           tls.drop_keys(in);
           tls.drop_keys(out);
@@ -1246,6 +1481,7 @@ proc cookie(ref content: Str, group: Bool) -> i64 {
       };
       Str.drop(m);
       x509.drop(roots);
+      tls.free_identity(me);
       r
     },
   };
@@ -1266,6 +1502,505 @@ proc cookies() -> Unit {
   let large = tls.joined("\xea\x61", ecdsa.repeated(60001, 1));
   expect("a cookie that our hello has no room for", cookie(large, false), 2050);
   Str.drop(large)
+}
+
+// ----- Sessions, certificates of clients, and protocols -----
+
+// How long the certificate is that each side has seen, the messages there were, and what was agreed.
+type Ends : Own { mk(code: i64, n: i64, client: i64, server: i64, protocol: Str, ticket: Bool) }
+
+type OfClient : Own { mk(peer: i64, protocol: Str) }
+
+fn of_client(ref c: Client) -> OfClient {
+  match c {
+    over(in, out, about) => OfClient.mk(Str.len(about.peer), Str.clone(about.protocol)),
+    waits(c) => OfClient.mk(0, ""),
+    failed(code) => OfClient.mk(0, ""),
+  }
+}
+
+type OfServer { mk(peer: i64, ticket: Bool) }
+
+fn of_server(ref s: Server) -> OfServer {
+  match s {
+    over(in, out, about) => OfServer.mk(Str.len(about.peer), 0 < Str.len(about.ticket)),
+    waits(s, k) => OfServer.mk(0, false),
+    failed(code) => OfServer.mk(0, false),
+  }
+}
+
+proc ends(ref w: World) -> Ends {
+  let mk(c, s, size, n) = shake(w, -1, Change.gone);
+  let mk(client, protocol) = of_client(c);
+  let mk(server, ticket) = of_server(s);
+  let o = outcome(c, s, size);
+  Ends.mk(o.code, n, client, server, protocol, ticket)
+}
+
+// What a handshake in this world must come to: the error, how many messages, whether the client and the server see a
+// certificate of the other side, and the protocol. The world is gone then.
+proc comes_to(
+  w: World, ref what: Str, code: i64, n: i64, client: Bool, server: Bool, ref protocol: Str
+) -> Unit {
+  let mk(got, m, a, b, p, ticket) = ends(w);
+  expect(what, got, code);
+  if code == 0 {
+    expect(what, m, n);
+    expect(what, if 0 < a { 1 } else { 0 }, if client { 1 } else { 0 });
+    expect(what, if 0 < b { 1 } else { 0 }, if server { 1 } else { 0 });
+    expect(what, text.compare(p, protocol), 0)
+  }
+  Str.drop(p);
+  drop_world(w)
+}
+
+type Edit { key, ticket, host, old, suite, add }
+
+// A session that somebody has changed.
+fn edited(s: option.Owned(tls.Session), e: Edit) -> option.Owned(tls.Session) {
+  match s {
+    none => tls.no_session(),
+    some(s) => {
+      let mk(suite, key, ticket, add, since, until, host) = s;
+      let s = match e {
+        key => {
+          Str.drop(key);
+          tls.Session.mk(suite, "0123456789abcdef0123456789abcdef", ticket, add, since, until, host)
+        },
+        ticket => {
+          let n = Str.len(ticket);
+          tls.Session.mk(
+            suite, key, text.push_byte(text.truncate(ticket, n - 1), 7), add, since, until, host
+          )
+        },
+        host => {
+          Str.drop(host);
+          tls.Session.mk(suite, key, ticket, add, since, until, "another.test")
+        },
+        old => tls.Session.mk(suite, key, ticket, add, since, 1000000000, host),
+        suite => tls.Session.mk(4866, key, ticket, add, since, until, host),
+        add => tls.Session.mk(suite, key, ticket, 4294967295, since, until, host),
+      };
+      option.Owned.some(s)
+    },
+  }
+}
+
+proc sessions(ref id: tls.Identity, ref other: tls.Identity, ref roots: x509.Pool) -> Unit {
+  let host = "localhost";
+  let first = world(id, roots, host, "");
+  let old = session_of(first);
+  expect("a ticket", tls.suite_of(old), if hard.has(hard.aes()) { 4865 } else { 4867 });
+  comes_to(first, "the first time", 0, 7, true, false, "");
+  comes_to(
+    with_old(world(id, roots, host, ""), copied(old)), "with a session", 0, 5, false, false, ""
+  );
+  comes_to(
+    with_twice(with_old(world(id, roots, host, ""), copied(old))),
+    "with a session and a second hello", 0, 7, false, false, ""
+  );
+  // The protocol is agreed again each time.
+  comes_to(
+    with_protocols(with_old(world(id, roots, host, ""), copied(old)), "h2,http/1.1", "http/1.1"),
+    "with a session and a protocol", 0, 5, false, false, "http/1.1"
+  );
+  // A session leads to another, which ends when the first does.
+  {
+    let w = with_old(world(id, roots, host, ""), copied(old));
+    let next = session_of(w);
+    expect("the end of the next session", tls.end_of(next) - tls.end_of(old), 0);
+    comes_to(with_old(w, next), "with a session of a session", 0, 5, false, false, "");
+  }
+  // It is of no use to anybody without its key.
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.key)), "without the key", 2051, 0,
+    false, false, ""
+  );
+  // What the server cannot read or does not know leads to a whole handshake.
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.ticket)), "with a changed ticket",
+    0, 7, true, false, ""
+  );
+  comes_to(
+    with_old(world(other, roots, host, ""), copied(old)), "with a server that has another key", 0,
+    7, true, false, ""
+  );
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.host)),
+    "with a session for another name", 0, 7, true, false, ""
+  );
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.old)), "with an old session", 0,
+    7, true, false, ""
+  );
+  comes_to(
+    with_now(with_old(world(id, roots, host, ""), copied(old)), seconds() + tls.ticket_life()),
+    "a day later", 0, 7, true, false, ""
+  );
+  comes_to(
+    with_now(with_old(world(id, roots, host, ""), copied(old)), seconds() - 100),
+    "a ticket of the future", 0, 7, true, false, ""
+  );
+  // The age is only for data that is sent early.
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.add)), "with another age", 0, 5,
+    false, false, ""
+  );
+  // The proof is made with another hash than the server's.
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.suite)), "with another cipher",
+    2051, 0, false, false, ""
+  );
+  // Who has to show a certificate cannot use a session instead.
+  comes_to(
+    asking(with_old(world(id, roots, host, ""), copied(old)), roots, true),
+    "a session in place of a certificate", 2116, 0, false, false, ""
+  );
+  comes_to(
+    asking(with_old(world(id, roots, host, ""), copied(old)), roots, false),
+    "a session where a certificate is wanted", 0, 9, true, false, ""
+  );
+  tls.free_session(old);
+  Str.drop(host)
+}
+
+// `me`: signed by `roots` for clients.
+proc clients(
+  ref id: tls.Identity, ref me: tls.Identity, ref other: tls.Identity, ref roots: x509.Pool
+) -> Unit {
+  let host = "localhost";
+  comes_to(
+    with_me(asking(world(id, roots, host, ""), roots, true), me), "a client's certificate", 0, 10,
+    true, true, ""
+  );
+  comes_to(
+    with_me(world(id, roots, host, ""), me), "a certificate that nobody asks for", 0, 7, true,
+    false, ""
+  );
+  comes_to(
+    asking(world(id, roots, host, ""), roots, true), "a client without a certificate", 2116, 0,
+    false, false, ""
+  );
+  comes_to(
+    asking(world(id, roots, host, ""), roots, false), "a client that need not have one", 0, 9, true,
+    false, ""
+  );
+  // One for servers.
+  comes_to(
+    with_me(asking(world(id, roots, host, ""), roots, false), other), "a server's certificate",
+    4006, 0, false, false, ""
+  );
+  let none = x509.empty();
+  comes_to(
+    with_me(asking(world(id, roots, host, ""), none, false), me), "a certificate from nobody", 4001,
+    0, false, false, ""
+  );
+  x509.drop(none);
+  // Such a server gives no tickets: the certificate has to be seen every time.
+  let w = with_me(asking(world(id, roots, host, ""), roots, true), me);
+  let s = session_of(w);
+  expect("no ticket for a client with a certificate", tls.suite_of(s), 0);
+  tls.free_session(s);
+  drop_world(w);
+  Str.drop(host)
+}
+
+proc protocols(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
+  let host = "localhost";
+  loop (i: i64 = 0) -> Unit {
+    if i == 7 {
+      break(Unit.unit)
+    } else {
+      let theirs = if i == 0 || i == 1 {
+        "h2,http/1.1"
+      } else if i == 2 {
+        "http/1.1,h2"
+      } else if i == 3 {
+        "h2"
+      } else if i == 4 {
+        ""
+      } else if i == 5 {
+        "h2"
+      } else {
+        "h2,http/1"
+      };
+      let ours = if i == 0 || i == 2 {
+        "h2,http/1.1"
+      } else if i == 1 {
+        "http/1.1"
+      } else if i == 3 || i == 6 {
+        "http/1.1"
+      } else if i == 4 {
+        "h2"
+      } else {
+        ""
+      };
+      let want = if i == 0 || i == 2 { "h2" } else if i == 1 { "http/1.1" } else { "" };
+      comes_to(
+        with_protocols(world(id, roots, host, ""), theirs, ours), "protocols",
+        if i == 3 || i == 6 { 2120 } else { 0 }, 7, true, false, want
+      );
+      Str.drop(theirs);
+      Str.drop(ours);
+      Str.drop(want);
+      continue(i + 1)
+    }
+  }
+  Str.drop(host)
+}
+
+// What a client that has offered the session `old`, if any, makes of a server's hello with this extension about sessions.
+proc hello_with(
+  ref old: option.Owned(tls.Session), suite: i64, ref index: Str, again: Bool
+) -> i64 {
+  match tls.begin("localhost", "", copied(old)) {
+    error(code) => code,
+    ok(c, hello) => {
+      let s = if again {
+        "\x03\x03\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c"
+      } else {
+        tls.joined("\x03\x03", ecdsa.repeated(32, 7))
+      };
+      let s = tls.push16(tls.put(s, 1, text.slice(hello, 39, 71)), suite);
+      let e = tls.extension("", 43, "\x03\x04");
+      let e = if again {
+        tls.extension(e, 51, "\x00\x17")
+      } else {
+        // The usual point of X25519, as somebody's key.
+        tls.extension(
+          e, 51,
+          tls.share(
+            29,
+            "\x09\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+          ),
+        )
+      };
+      let e = tls.extension(e, 41, Str.clone(index));
+      let m = tls.framed(2, tls.put(text.push_byte(s, 0), 2, e));
+      Str.drop(hello);
+      let roots = x509.empty();
+      let me = tls.nobody();
+      let r = match tls.client_step(c, m, "localhost", "", roots, me, false, 0) {
+        again(c, reply) => {
+          tls.drop_client(c);
+          Str.drop(reply);
+          1
+        },
+        next(c) => {
+          tls.drop_client(c);
+          2
+        },
+        keys(c, in, out) => {
+          tls.drop_client(c);
+          tls.drop_keys(in);
+          tls.drop_keys(out);
+          0
+        },
+        done(reply, in, out, about) => {
+          tls.drop_about(about);
+          Str.drop(reply);
+          tls.drop_keys(in);
+          tls.drop_keys(out);
+          3
+        },
+        fail(code) => code,
+      };
+      Str.drop(m);
+      x509.drop(roots);
+      tls.free_identity(me);
+      r
+    },
+  }
+}
+
+proc answers(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
+  let none = tls.no_session();
+  let w = world(id, roots, "localhost", "");
+  let old = session_of(w);
+  drop_world(w);
+  expect("the server takes the session", hello_with(old, 4865, "\x00\x00", false), 0);
+  expect("with a cipher of the same hash", hello_with(old, 4867, "\x00\x00", false), 0);
+  expect("a session that was not offered", hello_with(none, 4865, "\x00\x00", false), 2110);
+  expect("the second of one session", hello_with(old, 4865, "\x00\x01", false), 2047);
+  expect("a cipher with another hash", hello_with(old, 4866, "\x00\x00", false), 2047);
+  expect("half a number", hello_with(old, 4865, "\x00", false), 2047);
+  expect("no number", hello_with(old, 4865, "", false), 2047);
+  expect(
+    "a session with the wish for another hello", hello_with(old, 4865, "\x00\x00", true), 2047
+  );
+  tls.free_session(old);
+  tls.free_session(none)
+}
+
+// A ticket in place of others that a client must not keep.
+proc kept(ref m: Str) -> i64 {
+  let a = tls.About.mk(
+    "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000),
+    tls.no_session()
+  );
+  match tls.keep(m, 0, Str.len(m), a) {
+    bad(a) => {
+      tls.drop_about(a);
+      -1
+    },
+    ok(a) => {
+      let r = tls.end_of(a.session);
+      tls.drop_about(a);
+      r
+    },
+  }
+}
+
+proc tickets() -> Unit {
+  let long = kept("\x7f\xff\xff\xff\x01\x02\x03\x04\x01\x00\x00\x01t\x00\x00");
+  expect("a ticket for years", if long <= seconds() + 2147483647 { 0 } else { 1 }, 0);
+  expect(
+    "a ticket for no time", kept("\x00\x00\x00\x00\x01\x02\x03\x04\x01\x00\x00\x01t\x00\x00"), 0
+  );
+  expect("an empty ticket", kept("\x00\x00\x00\x09\x01\x02\x03\x04\x01\x00\x00\x00\x00\x00"), -1);
+  expect("half a ticket", kept("\x00\x00\x00\x09\x01\x02\x03\x04\x01\x00\x00\x02t"), -1);
+  expect("no number", kept("\x00\x00\x00\x09\x01\x02\x03\x04"), -1);
+  expect("more than a ticket", kept("\x00\x00\x00\x09\x01\x02\x03\x04\x00\x00\x01t\x00\x00x"), -1);
+  expect("half an extension", kept("\x00\x00\x00\x09\x01\x02\x03\x04\x00\x00\x01t\x00\x01x"), -1);
+  expect("nothing", kept(""), -1)
+}
+
+// again CERTIFICATES KEY ROOTS MINE MYKEY
+proc again(ref a: text.List) -> Unit {
+  let chain = text.nth(a, 1, "");
+  let key = text.nth(a, 2, "");
+  let file = text.nth(a, 3, "");
+  let mine = text.nth(a, 4, "");
+  let mykey = text.nth(a, 5, "");
+  match tls.roots(file) {
+    error(code) => fail("roots", code),
+    ok(roots) => {
+      match tls.identity(chain, key) {
+        error(code) => fail("identity", code),
+        ok(id) => {
+          match tls.identity(chain, key) {
+            error(code) => fail("identity", code),
+            ok(other) => {
+              match tls.identity(mine, mykey) {
+                error(code) => fail("identity", code),
+                ok(me) => {
+                  sessions(id, other, roots);
+                  clients(id, me, other, roots);
+                  protocols(id, roots);
+                  answers(id, roots);
+                  tickets();
+                  tls.drop_identity(me)
+                },
+              }
+              tls.drop_identity(other)
+            },
+          }
+          tls.drop_identity(id)
+        },
+      }
+      x509.drop(roots)
+    },
+  }
+  Str.drop(chain);
+  Str.drop(key);
+  Str.drop(file);
+  Str.drop(mine);
+  Str.drop(mykey)
+}
+
+// ----- Many connections of one client -----
+
+// revisit PORT HOST ROOTS PROTOCOL COUNT STRICT MINE MYKEY FILE: connects so often, each time with the session from before,
+// sends the file, reads until the end or the first data, and says what it saw: "new" or "resumed", and the protocol.
+proc revisit(ref a: text.List) -> Unit {
+  let port = text.nth(a, 1, "0");
+  let host = text.nth(a, 2, "");
+  let file = text.nth(a, 3, "");
+  let protocol = text.nth(a, 4, "");
+  let count = text.nth(a, 5, "2");
+  let strict = text.nth(a, 6, "");
+  let mine = text.nth(a, 7, "");
+  let mykey = text.nth(a, 8, "");
+  let data = text.nth(a, 9, "");
+  let what = match fs.read(data) {
+    ok(s) => s,
+    error(code) => "",
+  };
+  let me = match tls.identity(mine, mykey) {
+    ok(i) => option.Owned.some(i),
+    error(code) => tls.nobody(),
+  };
+  match tls.roots(file) {
+    error(code) => fail("roots", code),
+    ok(roots) => {
+      let old = loop (
+        left: i64 = option.or(i64, text.parse_i64(count), 2),
+        old: option.Owned(tls.Session) = tls.no_session()
+      ) -> option.Owned(tls.Session) {
+        if left <= 0 {
+          break(old)
+        } else {
+          match net.connect(net.local(option.or(i64, text.parse_i64(port), 0)), 5000000000) {
+            error(code) => {
+              fail("connect", code);
+              break(old)
+            },
+            ok(h) => match tls.connect_by(
+              h, host, protocol, roots, me, old, 0 < Str.len(strict), 5000000000, 20000000000,
+              net.limit
+            ) {
+              error(code) => {
+                fail("handshake", code);
+                break(tls.no_session())
+              },
+              ok(c) => {
+                let peer = tls.peer(c);
+                let spoken = tls.spoken(c);
+                std.print_line(
+                  tls.joined(if Str.len(peer) == 0 { "resumed " } else { "new " }, spoken)
+                );
+                Str.drop(peer);
+                let c = match tls.write(c, what) {
+                  ok(c) => c,
+                  error(c, code) => {
+                    fail("write", code);
+                    c
+                  },
+                };
+                let c = match tls.read(c) {
+                  some(c, s) => {
+                    Str.drop(s);
+                    c
+                  },
+                  end(c) => c,
+                  error(c, code) => {
+                    fail("read", code);
+                    c
+                  },
+                };
+                let mk(c, s) = tls.take_session(c);
+                tls.close(c);
+                continue(left - 1, s)
+              },
+            },
+          }
+        }
+      };
+      tls.free_session(old);
+      x509.drop(roots)
+    },
+  }
+  tls.free_identity(me);
+  Str.drop(port);
+  Str.drop(host);
+  Str.drop(file);
+  Str.drop(protocol);
+  Str.drop(count);
+  Str.drop(strict);
+  Str.drop(mine);
+  Str.drop(mykey);
+  Str.drop(data);
+  Str.drop(what)
 }
 
 proc late() -> Unit {
@@ -1308,7 +2043,7 @@ proc hurried(ref a: text.List) -> Unit {
           ok(x) => std.print_line(Str.from_i64(net.port(x))),
           error(code) => fail("address", code),
         }
-        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, limit(a, 3), limit(a, 4));
+        let l1 = http.Limits.mk(8192, 65536, 100, 1048576, limit(a, 3), limit(a, 4), false);
         http.serve_secure(l, id, 1, l1, hurried_answer);
 
       },
@@ -1325,7 +2060,11 @@ proc main() -> i64 {
   };
   let mode = text.nth(a, 0, "");
   let c = text.byte_at(mode, 0);
-  if c == 's' {
+  if c == 'a' {
+    again(a)
+  } else if c == 'r' {
+    revisit(a)
+  } else if c == 's' {
     server(a)
   } else if c == 'm' {
     memory(a)

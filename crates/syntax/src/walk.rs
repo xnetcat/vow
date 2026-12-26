@@ -38,13 +38,14 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
         // Written in full before any of these passes.
         | ExprKind::Short(_)
         | ExprKind::Float(_) => {}
-        ExprKind::Loop { vars, ret, body } => {
+        ExprKind::Loop { vars, ret, ends, body } => {
             vars.iter_mut().for_each(|v| p.expr(&mut v.init));
             p.expr(ret);
             for v in vars {
                 p.expr(&mut v.ty);
                 p.bind(&mut v.name);
             }
+            ends.measure_mut().into_iter().for_each(|m| p.expr(m));
             p.expr(body);
         }
         ExprKind::Continue { args, .. } => args.iter_mut().for_each(|a| p.expr(a)),

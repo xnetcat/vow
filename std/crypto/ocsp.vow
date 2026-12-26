@@ -1,0 +1,278 @@
+// Whether a certificate was revoked: the answers of an authority (OCSP, RFC 6960), as a server sends them with its
+// certificate. `import "std/crypto/ocsp.vow";`
+//
+//     match ocsp.check(answer, sent, roots, now) { good => .., revoked => .., useless => .. }
+//
+// Nothing is asked over the network here. An answer counts if it is signed by whoever signed the certificate, or by a
+// certificate that this one has made for such answers, and only until the time that it names itself.
+
+import "std/crypto/ct.vow";
+import "std/crypto/der.vow";
+import "std/crypto/sha1.vow";
+import "std/crypto/sha2.vow";
+import "std/crypto/x509.vow";
+
+type ocsp.Said {
+  good,
+  revoked,
+  // It is about another certificate, too old, not signed by who may sign it, or no answer at all.
+  useless,
+}
+
+// How far the clocks may be apart, in seconds.
+fn ocsp.apart() -> i64 { 300 }
+
+// The serial number of a certificate: the content of the number.
+fn ocsp.serial(ref s: Str, c: x509.Cert) -> x509.Range {
+  match der.item(s, c.signed.from, c.signed.to) {
+    bad => x509.nothing(),
+    ok(t, a, b) => {
+      // The version stands before it, unless it is 1.
+      let at = if text.byte_at(s, a) == 160 { a + 5 } else { a };
+      match der.expect(s, 2, at, b) {
+        bad => x509.nothing(),
+        ok(t, from, to) => x509.Range.mk(from, to),
+      }
+    },
+  }
+}
+
+// The hash of a name of a certificate, with its head, which `r` leaves out.
+proc ocsp.name_hash(sha1: Bool, ref s: Str, r: x509.Range) -> Str {
+  let n = r.to - r.from;
+  let head = if n < 128 {
+    text.push_byte("\x30", n)
+  } else if n < 256 {
+    text.push_byte("\x30\x81", n)
+  } else {
+    text.push_byte(text.push_byte("\x30\x82", i64.shr_u(n, 8)), n)
+  };
+  let body = text.slice(s, r.from, r.to);
+  let all = Str.concat(head, body);
+  Str.drop(body);
+  let h = if sha1 { sha1.of(all) } else { sha2.of(256, all) };
+  Str.drop(all);
+  h
+}
+
+proc ocsp.key_hash(sha1: Bool, ref s: Str, r: x509.Range) -> Str {
+  let key = text.slice(s, r.from, r.to);
+  let h = if sha1 { sha1.of(key) } else { sha2.of(256, key) };
+  Str.drop(key);
+  h
+}
+
+// Whether the CertID in `s` from `a` to `b` is that of the certificate `c` in `p`, signed by `by` in `t`.
+//
+// CertID ::= SEQUENCE { hashAlgorithm, issuerNameHash, issuerKeyHash OCTET STRING, serialNumber INTEGER }
+proc ocsp.is_about(
+  ref s: Str, a: i64, b: i64, ref p: Str, c: x509.Cert, ref t: Str, by: x509.Cert
+) -> Bool {
+  let ok(t1, a1, b1) = der.expect(s, 48, a, b) else { bad => false };
+  let ok(t2, a2, b2) = der.expect(s, 4, b1, b) else { bad => false };
+  let ok(t3, a3, b3) = der.expect(s, 4, b2, b) else { bad => false };
+  let ok(t4, a4, b4) = der.only(s, 2, b3, b) else { bad => false };
+  // With or without the parameter that means nothing.
+  let sha1 = der.is(s, a1, b1, "\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00")
+    || der.is(s, a1, b1, "\x06\x05\x2b\x0e\x03\x02\x1a");
+  let sha256 = der.is(s, a1, b1, "\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00")
+    || der.is(s, a1, b1, "\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01");
+  let serial = ocsp.serial(p, c);
+  if (!sha1 && !sha256) || serial.from == serial.to
+    || !der.same(s, a4, b4, p, serial.from, serial.to) {
+    false
+  } else {
+    let name = ocsp.name_hash(sha1, p, c.issuer);
+    let key = ocsp.key_hash(sha1, t, by.key);
+    let ok = der.is(s, a2, b2, name) && der.is(s, a3, b3, key);
+    Str.drop(name);
+    Str.drop(key);
+    ok
+  }
+}
+
+// Whether extensions in a value [1] are there that must be understood, or that cannot be read.
+proc ocsp.is_strange(ref s: Str, at: i64, end: i64) -> Bool {
+  if at == end {
+    false
+  } else {
+    let ok(t, a, b) = der.only(s, 161, at, end) else { bad => true };
+    match x509.read_extensions(s, a, b, x509.no_extensions(3)) {
+      bad => true,
+      ok(e) => e.strange,
+    }
+  }
+}
+
+// What the answer from `a` to `b` says at the time `now`.
+//
+// SingleResponse ::= SEQUENCE { CertID, CertStatus, thisUpdate GeneralizedTime, nextUpdate [0] OPTIONAL,
+//   singleExtensions [1] OPTIONAL }
+proc ocsp.single(
+  ref s: Str, a: i64, b: i64, ref p: Str, c: x509.Cert, ref t: Str, by: x509.Cert, now: i64
+) -> ocsp.Said {
+  let none = ocsp.Said.useless;
+  let ok(t1, a1, b1) = der.expect(s, 48, a, b) else { bad => none };
+  let ok(status, a2, b2) = der.item(s, b1, b) else { bad => none };
+  let ok(t3, a3, b3) = der.expect(s, 24, b2, b) else { bad => none };
+  // Without the time of the next answer one could be shown for ever.
+  let ok(t4, a4, b4) = der.expect(s, 160, b3, b) else { bad => none };
+  let ok(t5, a5, b5) = der.only(s, 24, a4, b4) else { bad => none };
+  let ok(since) = der.time(s, 24, a3, b3) else { bad => none };
+  let ok(until) = der.time(s, 24, a5, b5) else { bad => none };
+  if now + ocsp.apart() < since || until + ocsp.apart() < now || ocsp.is_strange(s, b4, b)
+    || !ocsp.is_about(s, a1, b1, p, c, t, by) {
+    none
+  } else if status == 128 && a2 == b2 {
+    ocsp.Said.good
+  } else if status == 161 {
+    ocsp.Said.revoked
+  } else {
+    none
+  }
+}
+
+// Whether `sig` signs what stands from `a` to `b`, with the key of `by` in `t` or with that of one of the certificates
+// from `at` to `end` that `by` has made for this.
+proc ocsp.is_signed(
+  ref s: Str, a: i64, b: i64, scheme: i64, ref sig: Str, at: i64, end: i64, ref t: Str,
+  by: x509.Cert, now: i64
+) -> Bool {
+  let message = text.slice(s, a, b);
+  let r = if scheme == 0 {
+    false
+  } else if x509.signed_by(scheme, t, by, message, sig) {
+    true
+  } else {
+    // One is usual; what more there is costs signatures.
+    loop (at: i64 = at, left: i64 = 2) -> Bool {
+      if end <= at || left == 0 {
+        break(false)
+      } else {
+        let ok(t1, a1, b1) = der.expect(s, 48, at, end) else { bad => break(false) };
+        match x509.read(s, at, b1) {
+          bad => break(false),
+          ok(c) => {
+            let may = match x509.usable(c, now, 8, 128) {
+              fine => 0 <= c.more.purpose && i64.and(c.more.purpose, 8) != 0,
+              wrong(why) => false,
+            };
+            if may && x509.same_range(s, c.issuer, t, by.subject) && x509.issued(s, c, t, by)
+              && x509.signed_by(scheme, s, c, message, sig) {
+              break(true)
+            } else {
+              continue(b1, left - 1)
+            }
+          },
+        }
+      }
+    }
+  };
+  Str.drop(message);
+  r
+}
+
+// What the answer says about the certificate `c` in `p`, which `by` in `t` has signed.
+//
+// OCSPResponse ::= SEQUENCE { ENUMERATED, [0] SEQUENCE { OBJECT IDENTIFIER, OCTET STRING } OPTIONAL }
+// BasicOCSPResponse ::= SEQUENCE { ResponseData, AlgorithmIdentifier, BIT STRING, [0] SEQUENCE OF Certificate OPTIONAL }
+// ResponseData ::= SEQUENCE { [0] version DEFAULT v1, responderID, producedAt GeneralizedTime,
+//   SEQUENCE OF SingleResponse, [1] extensions OPTIONAL }
+proc ocsp.read(
+  ref s: Str, ref p: Str, c: x509.Cert, ref t: Str, by: x509.Cert, now: i64
+) -> ocsp.Said {
+  let none = ocsp.Said.useless;
+  let n = Str.len(s);
+  let ok(t0, a0, b0) = der.only(s, 48, 0, n) else { bad => none };
+  let ok(t1, a1, b1) = der.expect(s, 10, a0, b0) else { bad => none };
+  let ok(t2, a2, b2) = der.only(s, 160, b1, b0) else { bad => none };
+  let ok(t3, a3, b3) = der.only(s, 48, a2, b2) else { bad => none };
+  let ok(t4, a4, b4) = der.expect(s, 6, a3, b3) else { bad => none };
+  let ok(t5, a5, b5) = der.only(s, 4, b4, b3) else { bad => none };
+  let ok(t6, a6, b6) = der.only(s, 48, a5, b5) else { bad => none };
+  // What is signed, how, and the signature.
+  let ok(t7, a7, b7) = der.expect(s, 48, a6, b6) else { bad => none };
+  let ok(t8, a8, b8) = der.expect(s, 48, b7, b6) else { bad => none };
+  let ok(t9, a9, b9) = der.expect(s, 3, b8, b6) else { bad => none };
+  let bits = x509.bits(s, der.Item.ok(t9, a9, b9));
+  // The certificates that came with it.
+  let more = if b9 == b6 {
+    x509.nothing()
+  } else {
+    match der.only(s, 160, b9, b6) {
+      bad => x509.Range.mk(-1, -1),
+      ok(tag, a, b) => match der.only(s, 48, a, b) {
+        bad => x509.Range.mk(-1, -1),
+        ok(tag, a, b) => x509.Range.mk(a, b),
+      },
+    }
+  };
+  if b1 - a1 != 1 || text.byte_at(s, a1) != 0
+    || !der.is(s, a4, b4, "\x2b\x06\x01\x05\x05\x07\x30\x01\x01") || bits.to == 0 || more.from < 0 {
+    none
+  } else {
+    // Who answers does not matter: the signature says it. A version other than 1 has no form that is known.
+    let ok(t10, a10, b10) = der.item(s, a7, b7) else { bad => none };
+    let ok(t11, a11, b11) = der.expect(s, 24, b10, b7) else { bad => none };
+    let ok(t12, a12, b12) = der.expect(s, 48, b11, b7) else { bad => none };
+    let said = if (t10 != 161 && t10 != 162) || ocsp.is_strange(s, b12, b7) {
+      none
+    } else {
+      loop (at: i64 = a12, left: i64 = 64) -> ocsp.Said {
+        if at == b12 || left == 0 {
+          break(none)
+        } else {
+          let ok(tag, a, b) = der.expect(s, 48, at, b12) else { bad => break(none) };
+          match ocsp.single(s, a, b, p, c, t, by, now) {
+            good => break(ocsp.Said.good),
+            revoked => break(ocsp.Said.revoked),
+            useless => continue(b, left - 1),
+          }
+        }
+      }
+    };
+    match said {
+      useless => none,
+      _ => {
+        let sig = text.slice(s, bits.from, bits.to);
+        let ok = ocsp.is_signed(
+          s, a6, b7, x509.scheme(s, a8, b8), sig, more.from, more.to, t, by, now
+        );
+        Str.drop(sig);
+        if ok { said } else { none }
+      },
+    }
+  }
+}
+
+// The one of `t` that has signed `c` in `p`, or -1.
+proc ocsp.issuer(ref p: x509.Pool, c: x509.Cert, ref t: x509.Pool) -> i64 {
+  loop (i: i64 = 0, left: i64 = 4) -> i64 {
+    let some(by) = x509.cert(t, i) else { none => break(-1) };
+    if left == 0 {
+      break(-1)
+    } else if x509.same_range(p.s, c.issuer, t.s, by.subject) {
+      if x509.issued(p.s, c, t.s, by) { break(i) } else { continue(i + 1, left - 1) }
+    } else {
+      continue(i + 1, left)
+    }
+  }
+}
+
+// What the answer `s`, in DER, says about the first certificate of `sent`, which has been checked with `roots` before.
+proc ocsp.check(ref s: Str, ref sent: x509.Pool, ref roots: x509.Pool, now: i64) -> ocsp.Said {
+  let some(c) = x509.cert(sent, 0) else { none => ocsp.Said.useless };
+  let i = ocsp.issuer(sent, c, roots);
+  let j = if i < 0 { ocsp.issuer(sent, c, sent) } else { -1 };
+  if 0 <= i {
+    match x509.cert(roots, i) {
+      none => ocsp.Said.useless,
+      some(by) => ocsp.read(s, sent.s, c, roots.s, by, now),
+    }
+  } else {
+    match x509.cert(sent, j) {
+      none => ocsp.Said.useless,
+      some(by) => ocsp.read(s, sent.s, c, sent.s, by, now),
+    }
+  }
+}

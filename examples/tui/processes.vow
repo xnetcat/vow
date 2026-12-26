@@ -1,0 +1,485 @@
+// The programs that run on this machine: which one takes the processor and the memory, and a way to stop it.
+//
+//   vow build examples/tui/processes.vow -o out/processes && out/processes
+//   vow test examples/tui/processes.vow
+//
+// `/` goes to the search, a press on the name of a column sorts by it, `Delete` asks and then stops the chosen program, `q` ends.
+// The numbers come from `ps`, which Linux and macOS have.
+import "std/process.vow";
+import "std/sort.vow";
+import "std/tui.vow";
+import "std/ui/stage.vow";
+import "std/ui/chart.vow";
+import "std/ui/kit.vow";
+
+// `cpu`: tenths of a percent of one processor. `memory`: KiB.
+type Job : Own { job(id: i64, cpu: i64, memory: i64, user: Str, name: Str) } derive (free)
+
+// `shown`: the places of the programs in `jobs` that the search leaves. `past`: how much of the processors was used, the last number is the newest.
+// `round`: changes with every order of the lines and with every look at the programs, so that the lines are drawn again.
+type Model : Own {
+  model(
+    jobs: vec.Vec(Job), shown: vec.Vec(i64), sorted: i64, query: Str, chosen: i64, asks: Bool,
+    past: vec.Vec(i64), said: Str, round: i64
+  ),
+}
+
+type Msg {
+  look,
+  came,
+  lost,
+  sort(column: i64),
+  find,
+  query,
+  choose(place: i64),
+  ask,
+  close,
+  stop,
+  stopped,
+  failed,
+  quit,
+}
+
+fn free_model(s: Model) -> Unit {
+  match s {
+    model(jobs, shown, sorted, query, chosen, asks, past, said, round) => {
+      vec.free_all(jobs, Job.free);
+      vec.drop(shown);
+      Str.drop(query);
+      vec.drop(past);
+      Str.drop(said)
+    },
+  }
+}
+
+// ----- What `ps` says -----
+
+// `12.3` as 123.
+fn tenths(ref s: Str) -> i64 {
+  match text.find_byte(s, '.', 0) {
+    none => 10 * option.or(text.parse_i64(s), 0),
+    some(i) => {
+      let whole = text.slice(s, 0, i);
+      let n = option.or(text.parse_i64(whole), 0);
+      Str.drop(whole);
+      10 * n + std.max(0, text.byte_at(s, i + 1) - '0')
+    },
+  }
+}
+
+// What stands behind the last `/`: macOS shows the whole way to a program.
+fn last_part(ref s: Str, i: i64) -> Str decreases i {
+  if i <= 0 {
+    Str.clone(s)
+  } else if text.byte_at(s, i - 1) == '/' {
+    text.slice(s, i, Str.len(s))
+  } else {
+    last_part(s, i - 1)
+  }
+}
+
+proc word(ref words: vec.Vec(Str), i: i64) -> Str {
+  if 0 <= i && i < vec.len(words) { Str.clone(words[i]) } else { "" }
+}
+
+// One line: the number, the processor, the memory, the user, and the name, which may have spaces in it.
+proc job_of(line: Str) -> option.Owned(Job) {
+  let words = text.to_vec(text.words(line));
+  Str.drop(line);
+  let id = word(words, 0);
+  let number = option.or(text.parse_i64(id), -1);
+  let cpu = word(words, 1);
+  let memory = word(words, 2);
+  let name = for i in 4..vec.len(words) with s: Str = "" {
+    let s = if Str.len(s) == 0 { s } else { Str.push(s, ' ') };
+    if 0 <= i && i < vec.len(words) { Str.concat(s, words[i]) } else { s }
+  };
+  let found = if number < 0 || Str.len(name) == 0 {
+    option.Owned.none(Job)
+  } else {
+    let kib = option.or(text.parse_i64(memory), 0);
+    option.Owned.some(
+      Job, Job.job(number, tenths(cpu), kib, word(words, 3), last_part(name, Str.len(name)))
+    )
+  };
+  Str.drop(id);
+  Str.drop(cpu);
+  Str.drop(memory);
+  Str.drop(name);
+  vec.free_all(words, Str.drop);
+  found
+}
+
+proc jobs_of(ref s: Str) -> vec.Vec(Job) {
+  let lines = text.to_vec(text.lines(s));
+  let jobs = for i in 0..vec.len(lines) with v: vec.Vec(Job) = vec.new() {
+    match job_of(Str.clone(lines[i])) {
+      none => v,
+      some(j) => vec.push(v, j),
+    }
+  };
+  vec.free_all(lines, Str.drop);
+  jobs
+}
+
+// ----- The state -----
+
+// Whether `a` comes before `b` when sorted by the column `by - 1`, from the largest on when `by` is below 0.
+fn before(by: i64, ref a: Job, ref b: Job) -> Bool {
+  let order = match if by < 0 { 0 - by } else { by } {
+    1 => a.id - b.id,
+    2 => text.compare(a.name, b.name),
+    3 => text.compare(a.user, b.user),
+    4 => a.cpu - b.cpu,
+    _ => a.memory - b.memory,
+  };
+  // What is alike keeps one order, or lines would change their places with every look.
+  if order == 0 { a.id < b.id } else if by < 0 { 0 < order } else { order < 0 }
+}
+
+proc arranged(s: Model) -> Model {
+  let by = s.sorted;
+  let s = s with { jobs = sort.vec(s.jobs, fn(ref a, ref b) => before(by, a, b)) };
+  let shown = for i in 0..vec.len(s.jobs) with v: vec.Vec(i64) = vec.new() {
+    if kit.stands_in(s.jobs[i].name, s.query, 0) || kit.stands_in(s.jobs[i].user, s.query, 0) {
+      vec.push(v, i)
+    } else {
+      v
+    }
+  };
+  s with {
+    shown = {
+      vec.drop(s.shown);
+      shown
+    },
+    round = s.round + 1,
+  }
+}
+
+fn total(ref v: vec.Vec(Job), i: i64, n: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { total(v, i + 1, n + v[i].cpu) } else { n }
+}
+
+fn id_at(ref s: Model, i: i64) -> i64 {
+  if 0 <= i && i < vec.len(s.shown) {
+    let k = s.shown[i];
+    if 0 <= k && k < vec.len(s.jobs) { s.jobs[k].id } else { -1 }
+  } else {
+    -1
+  }
+}
+
+// The line in which the program with the number `id` is shown, or -1.
+fn line_of(ref s: Model, id: i64, i: i64) -> i64 where 0 <= i decreases vec.len(s.shown) - i {
+  if i < vec.len(s.shown) { if id_at(s, i) == id { i } else { line_of(s, id, i + 1) } } else { -1 }
+}
+
+fn name_of(ref s: Model, id: i64, i: i64) -> Str where 0 <= i decreases vec.len(s.jobs) - i {
+  if i < vec.len(s.jobs) {
+    if s.jobs[i].id == id { Str.clone(s.jobs[i].name) } else { name_of(s, id, i + 1) }
+  } else {
+    ""
+  }
+}
+
+fn says(s: Model, what: Str) -> Model {
+  s with {
+    said = {
+      Str.drop(s.said);
+      what
+    },
+  }
+}
+
+fn begins() -> Model { Model.model(vec.new(), vec.new(), -4, "", -1, false, vec.new(), "", 0) }
+
+fn looks(s: Model) -> ui.Step(Model, Msg) {
+  ui.custom(ui.done(Model, Msg, s), "look", "jobs", "", Msg.came, Msg.lost)
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.focus(ui.every(looks(begins()), "clock", 2000, Msg.look), "jobs")
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match m {
+    look => looks(s),
+    came => {
+      let s = arranged(
+        s with {
+          jobs = {
+            vec.free_all(s.jobs, Job.free);
+            jobs_of(input.text)
+          },
+        },
+      );
+      let n = total(s.jobs, 0, 0);
+      ui.done(
+        s with {
+          past = {
+            let v = vec.push(s.past, i64.div(n, 10));
+            if 60 < vec.len(v) {
+              let removed(rest, x) = vec.remove(v, 0);
+              rest
+            } else {
+              v
+            }
+          },
+        },
+      )
+    },
+    lost => ui.done(says(s, Str.clone(input.text))),
+    sort(i) => ui.done(
+      arranged(s with { sorted = if s.sorted == 0 - (i + 1) { i + 1 } else { 0 - (i + 1) } })
+    ),
+    find => ui.focus(ui.done(Model, Msg, s), "query"),
+    query => ui.done(
+      arranged(
+        s with {
+          query = {
+            Str.drop(s.query);
+            Str.clone(input.text)
+          },
+        },
+      ),
+    ),
+    choose(i) => {
+      let id = id_at(s, i);
+      ui.done(s with { chosen = id })
+    },
+    ask => {
+      let there = 0 <= line_of(s, s.chosen, 0);
+      ui.done(s with { asks = there })
+    },
+    close => ui.done(s with { asks = false }),
+    stop => {
+      let id = Str.from_i64(s.chosen);
+      ui.custom(
+        ui.done(Model, Msg, s with { asks = false }), "stop", "stop", id, Msg.stopped, Msg.failed
+      )
+    },
+    stopped => looks(says(s, Str.clone(input.text))),
+    failed => ui.done(says(s, Str.clone(input.text))),
+    quit => tui.quit(ui.done(Model, Msg, s)),
+  }
+}
+
+// ----- The picture -----
+
+fn columns() -> vec.Vec(kit.Column) {
+  let v = vec.push(vec.new(kit.Column), kit.Column.column("Number", 90, true, true));
+  let v = vec.push(v, kit.Column.column("Program", 0, false, true));
+  let v = vec.push(v, kit.Column.column("User", 120, false, true));
+  let v = vec.push(v, kit.Column.column("CPU", 90, true, true));
+  vec.push(v, kit.Column.column("Memory", 110, true, true))
+}
+
+fn size(kib: i64) -> Str {
+  if kib < 10240 {
+    $"{kib} K"
+  } else if kib < 10485760 {
+    $"{i64.shr_s(kib, 10)} M"
+  } else {
+    $"{i64.shr_s(kib, 20)} G"
+  }
+}
+
+fn cell(d: draw.Draw(Msg), ref j: Job, column: i64) -> draw.Draw(Msg) {
+  match column {
+    0 => draw.number(d, j.id),
+    1 => draw.show(d, j.name),
+    2 => draw.show(d, j.user),
+    3 => draw.text(d, $"{i64.div(j.cpu, 10)}.{i64.rem(j.cpu, 10)} %"),
+    _ => draw.text(d, size(j.memory)),
+  }
+}
+
+fn table(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let id = "jobs";
+  let cols = columns();
+  let chosen = line_of(s, s.chosen, 0);
+  let d = kit.table(
+    d, "jobs", "Programs", cols, s.sorted, fn(i) => Msg.sort(i), vec.len(s.shown), 36, 0, chosen,
+    fn(x) => Msg.choose(x.i),
+    fn(d, from, to) => draw.each_in(
+      d, "jobs", s.shown, from, to,
+      fn(ref k) => if 0 <= k && k < vec.len(s.jobs) { s.jobs[k].id } else { -1 },
+      fn(i, ref k) => (s.round * 1048576 + i) * 2 + (if i == chosen { 1 } else { 0 }),
+      fn(d, i, ref k) => if 0 <= k && k < vec.len(s.jobs) {
+        kit.row(
+          d, id, cols, i, 36, i == chosen, Msg.choose(i),
+          fn(d, column) => cell(d, s.jobs[k], column)
+        )
+      } else {
+        d
+      },
+    ),
+  );
+  Str.drop(id);
+  kit.free_columns(cols);
+  d
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let t = draw.open(
+    d, draw.Role.main, look.pad_xy(look.tall(look.col(0), look.of_window(100)), 9, 0)
+  );
+  let d = draw.within(t, fn(d) => {
+    let d = draw.window(
+      d, fn(d, width, height) => if height < 500 || vec.len(s.past) < 2 {
+        d
+      } else {
+        let n = vec.len(s.past);
+        chart.lines(
+          d, "Processors in use, in percent of one", 1, n, fn(k) => "all",
+          fn(k, i) => if 0 <= i && i < vec.len(s.past) { s.past[i] } else { 0 },
+          fn(i) => if i == 0 { $"{2 * (n - 1)} s ago" } else { "now" }
+        )
+      },
+    );
+    let d = kit.field(
+      d,
+      kit.unlabelled(
+        kit.typed(
+          kit.hint(kit.asks("query", "Search"), "Search a program or a user"), draw.Typed.find
+        ),
+      ),
+      s.query, Msg.query
+    );
+    // Letters are keys here, and text in the field above.
+    let t = draw.open(d, draw.Role.none, look.grow(look.col(0)));
+    let t = draw.on_key(
+      draw.on_key(draw.on_key(t, "q", Msg.quit), "/", Msg.find), "Delete", Msg.ask
+    );
+    let d = draw.within(t, fn(d) => table(d, s));
+    let chosen = 0 <= line_of(s, s.chosen, 0);
+    draw.box(d, look.apart(look.row(18)), fn(d) => {
+      let d = draw.says(d, draw.Role.status, look.colour(look.plain(), look.soft()), s.said);
+      draw.words(
+        d, look.colour(look.plain(), look.faint()),
+        if chosen { "Delete stops it · q ends" } else { $"{vec.len(s.shown)} programs · q ends" }
+      )
+    })
+  });
+  if s.asks {
+    let name = name_of(s, s.chosen, 0);
+    kit.confirm(
+      d, "stop", $"Stop {name}?", {
+        Str.drop(name);
+        "It is asked to end. What it has not saved may be lost."
+      },
+      Msg.close, "Stop it", Msg.stop
+    )
+  } else {
+    d
+  }
+}
+
+// ----- Outside -----
+
+proc list() -> process.Command {
+  let c = process.env(process.command("ps"), "LC_ALL", "C");
+  let c = process.arg(process.arg(c, "-A"), "-o");
+  // macOS takes one column for each `-o` when its name is left out.
+  let c = process.arg(process.arg(c, "pid="), "-o");
+  let c = process.arg(process.arg(c, "pcpu="), "-o");
+  let c = process.arg(process.arg(c, "rss="), "-o");
+  process.arg(process.arg(process.arg(c, "user="), "-o"), "comm=")
+}
+
+proc does(kind: Str, said: Str) -> tui.Answer {
+  let answer = match kind {
+    "jobs" => match process.output(list()) {
+      error(code) => tui.Answer.failed($"ps does not start: error {code}"),
+      ok(end, out, errors) => if process.is_fine(end) {
+        Str.drop(errors);
+        tui.Answer.ok(out)
+      } else {
+        Str.drop(out);
+        tui.Answer.failed(errors)
+      },
+    },
+    _ => match text.parse_i64(said) {
+      // 0 and less would mean whole groups of programs.
+      some(id) => if id < 2 {
+        tui.Answer.failed("This one is not stopped.")
+      } else {
+        match process.send(id, process.terminate()) {
+          ok => tui.Answer.ok($"{id} was asked to end."),
+          error(code) => tui.Answer.failed(
+            if code == 1 { $"{id} belongs to somebody else." } else { $"{id} is gone." }
+          ),
+        }
+      },
+      none => tui.Answer.failed("No program is chosen."),
+    },
+  };
+  Str.drop(kind);
+  Str.drop(said);
+  answer
+}
+
+proc main() -> i64 {
+  match tui.run_as("", does, "", "", init, update, show) {
+    ended(s) => {
+      free_model(s);
+      0
+    },
+    error(code) => {
+      io.eprint_str("processes: this needs a terminal\n");
+      1
+    },
+  }
+}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc test.a_program_is_found_and_stopped() -> Bool {
+  let none = "";
+  let s = stage.begin(init(none, none), show);
+  Str.drop(none);
+  let s = act(
+    s,
+    stage.answer(
+      "look", true,
+      "  1  0.0  9000 root /sbin/init\n 77 12.5 20480 ada Web Browser\nnonsense\n 80  3.0  100 ada sh\n",
+    ),
+  );
+  let s = act(s, stage.reads("12.5 %"));
+  // The next look shows new numbers in the same lines.
+  let s = act(s, stage.wait(2000));
+  let s = act(
+    s,
+    stage.answer(
+      "look", true,
+      "  1  0.0  9000 root /sbin/init\n 77 14.0 20480 ada Web Browser\n 80  3.0  100 ada sh\n"
+    ),
+  );
+  let s = act(s, stage.reads("14.0 %"));
+  // In the field a letter is a letter.
+  let s = act(s, stage.key("/"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.misses(draw.Role.button, "Stop it"));
+  let s = act(s, stage.key("q"));
+  let s = act(s, stage.write("Search", "web"));
+  let s = act(s, stage.misses(draw.Role.cell, "init"));
+  let s = act(s, stage.focus(draw.Role.table, "Programs"));
+  let s = act(s, stage.key("ArrowDown"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.reads("Stop Web Browser?"));
+  let s = act(s, stage.press(draw.Role.button, "Stop it"));
+  let s = act(s, stage.answer("stop", true, "77 was asked to end."));
+  stage.end(act(s, stage.reads("77 was asked to end.")), fn(s) => free_model(s))
+}
+
+proc test.numbers_and_names_of_ps() -> Bool {
+  let v = jobs_of("7 1.5 3 root /usr/bin/a b\n8 100 4 x (sd-pam)\n-1 0.0 1 x y\n");
+  let r = vec.len(v) == 2 && v[0].cpu == 15 && Str.eq(v[0].name, "a b") && v[1].cpu == 1000
+    && Str.eq(v[1].name, "(sd-pam)");
+  vec.free_all(v, Job.free);
+  r
+}

@@ -1,0 +1,5 @@
+package vdu
+version 0.1.0
+allow read-files environment arguments input output
+dep posix path "../posix"
+dep walk path "../walk"

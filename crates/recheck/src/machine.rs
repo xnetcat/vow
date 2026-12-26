@@ -10,15 +10,21 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
-use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::diag::WHEN_IT_IS_TOO_MUCH;
+use vow_core::{Arm, Diag, Motive, Mult, Name, Rounds, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
+use crate::eval::{self, Paid};
+use crate::member::short;
 
 pub(crate) type R<T> = Result<T, Diag>;
 
 /// Recursion depth (in nested calls of this module and the checker) before giving up.
 pub(crate) const MAX_DEPTH: u32 = 200_000;
+
+/// How many arms of a `match` are looked at for one step more.
+const ARMS_PER_STEP: usize = 32;
 
 /// One local variable.
 #[derive(Clone, Debug)]
@@ -70,11 +76,21 @@ impl Drop for Guard {
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
-    depth: Rc<Cell<u32>>,
+    pub depth: Rc<Cell<u32>>,
+    /// The deepest level so far.
+    pub deepest: Cell<u32>,
+    /// How many terms `eval::value` could not compute.
+    pub stuck: Cell<u32>,
     pub span: Cell<Span>,
-    /// `fv(t)`, by node: one more than the largest free index (0 when closed). The term
-    /// is kept alive so that its address is not reused.
-    fv_memo: RefCell<HashMap<*const Term, (TermRef, u32), Fast>>,
+    pub paid: Paid,
+    /// `fv(t)` and `acts(t)`, by node: one more than the largest free index (0 when closed), and
+    /// whether it mentions a proc or a loop. The term is kept alive so that its address is not
+    /// reused.
+    fv_memo: RefCell<HashMap<*const Term, (TermRef, u32, bool), Fast>>,
+    /// The weak-head normal form of a term without free variables, by node. Such a term means the
+    /// same in every context, and a substitution hands it on without a copy. So an argument that
+    /// is used many times is reduced once.
+    closed: RefCell<HashMap<*const Term, (TermRef, TermRef), Fast>>,
     /// Which parameters of a global are proofs: see `equal_but_proofs`.
     proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
 }
@@ -83,34 +99,74 @@ fn hole() -> TermRef {
     mk(Term::Hole { span: Span::NONE })
 }
 
+/// What the name after `with` stands for in the arm that a `match` on `val` takes.
+fn is_itself(ty: Option<TermRef>, val: &TermRef) -> TermRef {
+    mk(Term::Refl { ty: ty.unwrap_or_else(hole), val: val.clone(), span: Span::NONE })
+}
+
 impl<'g> Machine<'g> {
     pub fn new(g: &'g Globals, fuel: u64, span: Span) -> Self {
         Machine {
             g,
             fuel: Cell::new(fuel),
             depth: Rc::new(Cell::new(0)),
+            deepest: Cell::new(0),
+            stuck: Cell::new(0),
             span: Cell::new(span),
+            paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
+            closed: RefCell::default(),
             proofs: RefCell::default(),
         }
     }
 
-    pub fn enter(&self) -> R<Guard> {
-        let d = self.depth.get().saturating_add(1);
+    /// The fuel that is left.
+    pub fn fuel(&self) -> u64 {
+        self.fuel.get()
+    }
+
+    /// Whether one may go `levels` deeper than here.
+    pub fn reach(&self, levels: u32) -> R<()> {
+        let d = self.depth.get().saturating_add(levels);
         if d > MAX_DEPTH {
             return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
         }
-        self.depth.set(d);
+        if d > self.deepest.get() {
+            self.deepest.set(d);
+        }
+        Ok(())
+    }
+
+    pub fn enter(&self) -> R<Guard> {
+        self.reach(1)?;
+        self.depth.set(self.depth.get() + 1);
         Ok(Guard(self.depth.clone()))
+    }
+
+    /// The steps that are left.
+    pub fn left(&self) -> u64 {
+        self.fuel.get()
     }
 
     pub fn tick(&self, n: u64) -> R<()> {
         let f = self.fuel.get();
         if f < n {
-            return Err(Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified"));
+            let diag = Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified");
+            return Err(WHEN_IT_IS_TOO_MUCH.iter().fold(diag, |d, hint| d.note(*hint)));
         }
         self.fuel.set(f - n);
         Ok(())
+    }
+
+    /// The arm for the constructor `name`, which is mostly at the place `at`, that of the constructor in its type. To look through many
+    /// others costs fuel.
+    pub fn arm<'a>(&self, arms: &'a [Arm], at: usize, name: &Name) -> R<Option<&'a Arm>> {
+        if let Some(arm) = arms.get(at).filter(|a| a.ctor == *name) {
+            return Ok(Some(arm));
+        }
+        let found = arms.iter().position(|a| a.ctor == *name);
+        self.tick((found.unwrap_or(arms.len()) / ARMS_PER_STEP) as u64)?;
+        Ok(found.map(|i| &arms[i]))
     }
 
     // ----- substitution -------------------------------------------------------------
@@ -150,28 +206,40 @@ impl<'g> Machine<'g> {
 
     /// One more than the largest free variable index of `t`; 0 when `t` is closed.
     pub fn fv(&self, t: &TermRef) -> R<u32> {
+        Ok(self.seen(t)?.0)
+    }
+
+    /// What [`Machine::opaque_value`] says. It looks once at a part that stands in many places.
+    pub fn acts(&self, t: &TermRef) -> R<bool> {
+        Ok(self.seen(t)?.1)
+    }
+
+    fn seen(&self, t: &TermRef) -> R<(u32, bool)> {
         match &**t {
-            Term::Var { idx, .. } => return Ok(idx.saturating_add(1)),
-            Term::Global { .. }
-            | Term::Type { .. }
+            Term::Var { idx, .. } => return Ok((idx.saturating_add(1), false)),
+            Term::Global { name, .. } => return Ok((0, matches!(self.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. })))),
+            Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }
             | Term::LeftOut { .. }
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
-            | Term::Float { .. } => return Ok(0),
+            | Term::Float { .. } => return Ok((0, false)),
             _ => {}
         }
         let key = Rc::as_ptr(t);
-        if let Some((_, v)) = self.fv_memo.borrow().get(&key) {
-            return Ok(*v);
+        if let Some((_, v, acts)) = self.fv_memo.borrow().get(&key) {
+            return Ok((*v, *acts));
         }
         let _g = self.enter()?;
         self.tick(1)?;
         let mut v = 0u32;
+        let mut acts = matches!(&**t, Term::Loop { .. });
         let mut sub = |x: &TermRef, k: u32| -> R<()> {
-            v = v.max(self.fv(x)?.saturating_sub(k));
+            let (free, act) = self.seen(x)?;
+            v = v.max(free.saturating_sub(k));
+            acts = acts || act;
             Ok(())
         };
         match &**t {
@@ -220,12 +288,15 @@ impl<'g> Machine<'g> {
                     sub(&a.body, arm_binders(a, eq_name.is_some()))?;
                 }
             }
-            Term::Loop { vars, ret, body, .. } => {
+            Term::Loop { vars, ret, ends, body, .. } => {
                 for (i, x) in vars.iter().enumerate() {
                     sub(&x.ty, u32::try_from(i).unwrap_or(u32::MAX))?;
                     sub(&x.init, 0)?;
                 }
                 sub(ret, 0)?;
+                if let Some(m) = ends.measure() {
+                    sub(m, u32::try_from(vars.len()).unwrap_or(u32::MAX))?;
+                }
                 sub(body, u32::try_from(vars.len()).unwrap_or(u32::MAX))?;
             }
             Term::Continue { args, .. } => {
@@ -241,8 +312,8 @@ impl<'g> Machine<'g> {
             }
             _ => {}
         }
-        self.fv_memo.borrow_mut().insert(key, (t.clone(), v));
-        Ok(v)
+        self.fv_memo.borrow_mut().insert(key, (t.clone(), v, acts));
+        Ok((v, acts))
     }
 
     fn rb(&self, t: &TermRef, c: u32, n: u32, vals: &[TermRef], lift: u32) -> R<TermRef> {
@@ -324,14 +395,18 @@ impl<'g> Machine<'g> {
                     span: *span,
                 }
             }
-            Term::Loop { vars, ret, body, span } => {
+            Term::Loop { vars, ret, ends, body, span } => {
                 let mut out = Vec::with_capacity(vars.len());
                 for (i, v) in vars.iter().enumerate() {
                     let i = u32::try_from(i).unwrap_or(u32::MAX);
                     out.push(vow_core::LoopVar { ty: f(&v.ty, i)?, init: f(&v.init, 0)?, ..v.clone() });
                 }
                 let nv = u32::try_from(vars.len()).unwrap_or(u32::MAX);
-                Term::Loop { vars: out, ret: f(ret, 0)?, body: f(body, nv)?, span: *span }
+                let ends = match ends {
+                    Rounds::By(m) => Rounds::By(f(m, nv)?),
+                    Rounds::Unsaid | Rounds::Apart | Rounds::Forever => ends.clone(),
+                };
+                Term::Loop { vars: out, ret: f(ret, 0)?, ends, body: f(body, nv)?, span: *span }
             }
             Term::Continue { args, span } => Term::Continue { args: args.iter().map(|a| f(a, 0)).collect::<R<_>>()?, span: *span },
             Term::Break { value, span } => Term::Break { value: f(value, 0)?, span: *span },
@@ -401,9 +476,15 @@ impl<'g> Machine<'g> {
                 }
                 false
             }
-            Term::Loop { vars, ret, body, .. } => {
+            Term::Loop { vars, ret, ends, body, .. } => {
                 for (i, v) in vars.iter().enumerate() {
                     if f(&v.ty, u32::try_from(i).unwrap_or(u32::MAX))? || f(&v.init, 0)? {
+                        return Ok(true);
+                    }
+                }
+                let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
+                if let Some(m) = ends.measure() {
+                    if f(m, n)? {
                         return Ok(true);
                     }
                 }
@@ -537,7 +618,15 @@ impl<'g> Machine<'g> {
                 }
                 true
             }
-            (Term::Loop { vars: v1, ret: r1, body: b1, .. }, Term::Loop { vars: v2, ret: r2, body: b2, .. }) => {
+            (Term::Loop { vars: v1, ret: r1, ends: n1, body: b1, .. }, Term::Loop { vars: v2, ret: r2, ends: n2, body: b2, .. }) => {
+                let same = match (n1, n2) {
+                    (Rounds::By(x), Rounds::By(y)) => e(x, y)?,
+                    (Rounds::Unsaid, Rounds::Unsaid) | (Rounds::Apart, Rounds::Apart) | (Rounds::Forever, Rounds::Forever) => true,
+                    _ => false,
+                };
+                if !same {
+                    return Ok(false);
+                }
                 if v1.len() != v2.len() || !e(r1, r2)? || !e(b1, b2)? {
                     return Ok(false);
                 }
@@ -570,7 +659,7 @@ impl<'g> Machine<'g> {
     /// Whether the value of a `let` makes it opaque: it calls a proc or runs a loop.
     pub fn opaque_value(&self, val: &Term) -> bool {
         any_node(val, &mut |n| match n {
-            Term::Global { name, .. } => matches!(self.g.get(&**name).map(|g| &g.kind), Some(Kind::Proc { .. })),
+            Term::Global { name, .. } => matches!(self.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. })),
             Term::Loop { .. } => true,
             _ => false,
         })
@@ -580,7 +669,7 @@ impl<'g> Machine<'g> {
     pub fn ctor_app(&self, t: &TermRef) -> Option<(Rc<vow_core::DataDecl>, usize, Vec<TermRef>)> {
         let (h, args) = spine(t);
         let Term::Global { name, .. } = &*h else { return None };
-        match &self.g.get(&**name)?.kind {
+        match &self.g.get(name)?.kind {
             Kind::Ctor { data, index } => {
                 let c = data.ctors.get(*index)?;
                 if args.len() == data.params.len() + c.fields.len() {
@@ -591,6 +680,27 @@ impl<'g> Machine<'g> {
             }
             _ => None,
         }
+    }
+
+    /// `rebind(body, vals, 0)`, but a `match` on one of the values that is written as a constructor becomes its arm, with the
+    /// fields as further values. The other arms are not used, and for a type with many constructors they are most of the work.
+    fn opened(&self, body: &TermRef, mut vals: Vec<TermRef>) -> R<TermRef> {
+        let mut body = body;
+        while let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**body {
+            let Term::Var { idx, .. } = &**scrut else { break };
+            let Some(value) = vals.len().checked_sub(*idx as usize + 1).and_then(|i| vals.get(i)).cloned() else { break };
+            let Some((data, ci, args)) = self.ctor_app(&value) else { break };
+            let Some(c) = data.ctors.get(ci) else { break };
+            let Some(arm) = arms.iter().find(|a| a.ctor == c.name && a.binders.len() == c.fields.len()) else { break };
+            self.tick(1)?;
+            let ty = scrut_ty.as_ref().filter(|_| eq_name.is_some()).map(|t| self.rebind(t, &vals, 0)).transpose()?;
+            vals.extend_from_slice(&args[data.params.len()..]);
+            if eq_name.is_some() {
+                vals.push(is_itself(ty, &value));
+            }
+            body = &arm.body;
+        }
+        self.rebind(body, &vals, 0)
     }
 
     fn int_of(&self, ctx: &Ctx, t: &TermRef) -> R<Option<i64>> {
@@ -613,7 +723,7 @@ impl<'g> Machine<'g> {
                         return Ok(None);
                     }
                 }
-                let b = self.rebind(body, &args[..*arity], 0)?;
+                let b = self.opened(body, args[..*arity].to_vec())?;
                 Ok(Some(apps(b, &args[*arity..])))
             }
             Kind::Length => {
@@ -624,11 +734,24 @@ impl<'g> Machine<'g> {
                 };
                 Ok(n.map(|value| mk(Term::Int { value, span: Span::NONE })))
             }
+            Kind::ByteAt => {
+                // The two proofs are not looked at: whether the byte is there is seen here.
+                let [s, i, _, _] = args else { return Ok(None) };
+                let Some(i) = self.int_of(ctx, i)? else { return Ok(None) };
+                let byte = match &*self.whnf(ctx, s)? {
+                    Term::Str { bytes, .. } if 0 <= i => bytes.get(usize::try_from(i).unwrap_or(usize::MAX)).copied(),
+                    _ => None,
+                };
+                Ok(byte.map(|b| mk(Term::Int { value: i64::from(b), span: Span::NONE })))
+            }
             Kind::Prim(op @ Prim::TrailingZeros) if args.len() >= op.arity() => {
                 let Some(a) = self.int_of(ctx, &args[0])? else { return Ok(None) };
                 // A number without bits has 64 zeros.
                 let zeros = (0..64).find(|k| a >> k & 1 == 1).unwrap_or(64);
                 Ok(Some(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..])))
+            }
+            Kind::Prim(op @ Prim::Same { of, .. }) if args.len() >= op.arity() => {
+                Ok(Some(apps(apps(global(of), &args[..2]), &args[op.arity()..])))
             }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
@@ -653,7 +776,10 @@ impl<'g> Machine<'g> {
                     Prim::Eq => boolean(a == b),
                     Prim::Lt => boolean(a < b),
                     Prim::Le => boolean(a <= b),
-                    Prim::TrailingZeros => None,
+                    Prim::SumFits => boolean(in_range(i128::from(a) + i128::from(b))),
+                    Prim::DifferenceFits => boolean(in_range(i128::from(a) - i128::from(b))),
+                    Prim::ProductFits => boolean(in_range(i128::from(a) * i128::from(b))),
+                    Prim::TrailingZeros | Prim::Same { .. } => None,
                 };
                 Ok(r.map(|r| apps(r, &args[op.arity()..])))
             }
@@ -665,21 +791,20 @@ impl<'g> Machine<'g> {
     /// `refl`. `None` for anything else.
     fn step(&self, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
         Ok(match &**t {
-            Term::Let { val, body, .. } if !self.opaque_value(val) => Some(self.subst1(body, val)?),
+            Term::Let { val, body, .. } if !self.acts(val)? => Some(self.subst1(body, val)?),
             Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
                 let s = self.whnf(ctx, scrut)?;
                 let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(None) };
                 let Some(c) = data.ctors.get(ci) else { return Ok(None) };
-                let Some(arm) = arms.iter().find(|a| a.ctor == c.name) else { return Ok(None) };
+                let Some(arm) = self.arm(arms, ci, &c.name)? else { return Ok(None) };
                 if arm.binders.len() != c.fields.len() {
                     return Ok(None);
                 }
                 let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
                 if eq_name.is_some() {
-                    let ty = scrut_ty.clone().unwrap_or_else(hole);
-                    vals.push(mk(Term::Refl { ty, val: scrut.clone(), span: Span::NONE }));
+                    vals.push(is_itself(scrut_ty.clone(), scrut));
                 }
-                Some(self.rebind(&arm.body, &vals, 0)?)
+                Some(self.opened(&arm.body, vals)?)
             }
             Term::EqElim { proof, base, .. } => matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone()),
             _ => None,
@@ -688,10 +813,30 @@ impl<'g> Machine<'g> {
 
     /// Weak-head normal form.
     pub fn whnf(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        if let Some(v) = eval::value(self, ctx, t)? {
+            return Ok(v);
+        }
+        let mut steps = Vec::new();
+        let r = self.reduce(ctx, t, &mut steps)?;
+        let mut closed = self.closed.borrow_mut();
+        for t in steps {
+            closed.insert(Rc::as_ptr(&t), (t, r.clone()));
+        }
+        Ok(r)
+    }
+
+    /// The same. `steps` gets the terms without free variables that were on the way.
+    fn reduce(&self, ctx: &Ctx, t: &TermRef, steps: &mut Vec<TermRef>) -> R<TermRef> {
         let _g = self.enter()?;
         let mut t = t.clone();
         loop {
             self.tick(1)?;
+            if matches!(&*t, Term::App { .. } | Term::Let { .. } | Term::Match { .. }) && self.fv(&t)? == 0 {
+                if let Some((_, r)) = self.closed.borrow().get(&Rc::as_ptr(&t)) {
+                    return Ok(r.clone());
+                }
+                steps.push(t.clone());
+            }
             let next = match &*t {
                 Term::Var { idx, .. } => match ctx.get(*idx).and_then(|e| e.def.clone()) {
                     Some(d) => self.shift(&d, idx.saturating_add(1))?,
@@ -773,7 +918,7 @@ impl<'g> Machine<'g> {
     fn partial_fn(&self, t: &TermRef) -> bool {
         let (h, args) = spine(t);
         let Term::Global { name, .. } = &*h else { return false };
-        matches!(self.g.get(&**name).map(|g| &g.kind),
+        matches!(self.g.get(name).map(|g| &g.kind),
             Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if args.len() < *arity)
     }
 
@@ -791,6 +936,9 @@ impl<'g> Machine<'g> {
     pub fn conv(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         let _g = self.enter()?;
         if self.syn_eq(a, b)? {
+            return Ok(true);
+        }
+        if self.same_member(ctx, a, b)? {
             return Ok(true);
         }
         let a = self.whnf(ctx, a)?;
@@ -836,7 +984,10 @@ impl<'g> Machine<'g> {
             (Term::Let { val: v1, body: b1, .. }, Term::Let { val: v2, body: b2, .. }) => {
                 self.conv(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv(c, b1, b2))?
             }
-            (Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. }, _) => {
+            (
+                Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. } | Term::Field { .. },
+                _,
+            ) => {
                 let (h1, s1) = spine(&a);
                 let (h2, s2) = spine(&b);
                 if s1.len() != s2.len() || !self.conv_head(ctx, &h1, &h2)? {
@@ -853,11 +1004,55 @@ impl<'g> Machine<'g> {
         })
     }
 
+    /// What `t` calls and with which arguments, also where it is a lambda around the call that gets them.
+    fn called(&self, t: &TermRef) -> R<(TermRef, Vec<TermRef>)> {
+        let (mut head, mut args) = spine(t);
+        while let (Term::Lam { .. }, false) = (&*head, args.is_empty()) {
+            let (mut body, mut n) = (head.clone(), 0);
+            while let (Term::Lam { body: inner, .. }, true) = (&*body.clone(), n < args.len()) {
+                (body, n) = (inner.clone(), n + 1);
+            }
+            let rest = args.split_off(n);
+            (head, args) = spine(&apps(self.rebind(&body, &args, 0)?, &rest));
+        }
+        Ok((head, args))
+    }
+
+    /// Whether `a` and `b` call the same member of an instance with equal arguments. The body of one for a nested type
+    /// has that of the next one in it, so it is only looked at when this is not enough.
+    fn same_member(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        let ((f, x), (g, y)) = (self.called(a)?, self.called(b)?);
+        let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) else { return Ok(false) };
+        let is_member = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. }));
+        if f != g || x.len() != y.len() || !is_member(f) {
+            return Ok(false);
+        }
+        for (x, y) in x.iter().zip(&y) {
+            if !self.conv(ctx, x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Compares two heads of neutral spines (both already in weak-head normal form).
     fn conv_head(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         Ok(match (&**a, &**b) {
             (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
             (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => x == y,
+            // The same law for the same type (member.rs). What it rests on follows from that.
+            (Term::Field { .. }, Term::Field { .. }) => {
+                let (Some(x), Some(y)) = (short(a), short(b)) else { return Ok(false) };
+                if x.name != y.name || x.args.len() != y.args.len() {
+                    return Ok(false);
+                }
+                for (x, y) in x.args.iter().zip(&y.args) {
+                    if !self.conv(ctx, x, y)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
             (
                 Term::EqElim { ty: a1, lhs: b1, rhs: c1, motive: d1, proof: e1, base: f1, .. },
                 Term::EqElim { ty: a2, lhs: b2, rhs: c2, motive: d2, proof: e2, base: f2, .. },
@@ -885,8 +1080,8 @@ impl<'g> Machine<'g> {
                     (None, None) => {}
                     _ => return Ok(false),
                 }
-                for x in a1 {
-                    let Some(y) = a2.iter().find(|y| y.ctor == x.ctor) else { return Ok(false) };
+                for (at, x) in a1.iter().enumerate() {
+                    let Some(y) = self.arm(a2, at, &x.ctor)? else { return Ok(false) };
                     if x.binders.len() != y.binders.len() {
                         return Ok(false);
                     }
@@ -992,4 +1187,109 @@ pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
 /// decide, so `0.0` and `-0.0` differ.
 fn same_float(x: u64, y: u64) -> bool {
     x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
+}
+
+/// Whether the integer `n` is an `i64`.
+pub(crate) fn in_range(n: i128) -> bool {
+    i128::from(i64::MIN) <= n && n <= i128::from(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_core::{LoopVar, Run};
+
+    const S: Span = Span::NONE;
+
+    fn int(value: i64) -> TermRef {
+        mk(Term::Int { value, span: S })
+    }
+    fn var(idx: u32) -> TermRef {
+        mk(Term::Var { idx, span: S })
+    }
+    fn global(name: &str) -> TermRef {
+        mk(Term::Global { name: name.into(), span: S })
+    }
+    fn ap(fun: TermRef, arg: TermRef) -> TermRef {
+        mk(Term::App { fun, arg, span: S })
+    }
+    fn let_(val: TermRef, body: TermRef) -> TermRef {
+        mk(Term::Let { mult: Mult::Many, name: "x".into(), ty: None, val, body, span: S, run: Run::Here })
+    }
+    fn lam(body: TermRef) -> TermRef {
+        mk(Term::Lam { mult: Mult::Many, name: "x".into(), dom: global(I64), body, span: S })
+    }
+
+    /// `ask`, a proc with a body, and `sys`, one without; `pure`, a function that nobody knows.
+    fn globals() -> Globals {
+        let mut g = Globals::default();
+        for (name, kind) in [
+            ("ask", Kind::Proc { arity: 1, body: true, ends: vow_core::Ends::Unsaid }),
+            ("sys", Kind::Proc { arity: 1, body: false, ends: vow_core::Ends::Unsaid }),
+            ("pure", Kind::BuiltinFn { arity: 1 }),
+        ] {
+            g.insert(name.into(), Global { ty: global(I64), kind, lends: None });
+        }
+        g
+    }
+
+    /// A `let` is only replaced by its value when running it does nothing: a proc or a loop in it, however deep, keeps it.
+    #[test]
+    fn a_let_that_acts_is_not_replaced() {
+        let g = globals();
+        let m = Machine::new(&g, 100_000, S);
+        let v = LoopVar { mult: Mult::Many, name: "i".into(), ty: global(I64), init: int(0), span: S };
+        let round = mk(Term::Loop {
+            vars: vec![v],
+            ret: global(I64),
+            ends: vow_core::Rounds::Unsaid,
+            body: mk(Term::Break { value: int(7), span: S }),
+            span: S,
+        });
+        let acts = [
+            ap(global("ask"), int(1)),
+            ap(global("sys"), int(1)),
+            round.clone(),
+            ap(global("pure"), ap(global("ask"), int(1))),
+            ap(global("pure"), round),
+            let_(int(1), ap(global("sys"), var(0))),
+            lam(ap(global("ask"), var(0))),
+            global("ask"),
+        ];
+        for (i, val) in acts.into_iter().enumerate() {
+            let t = let_(val.clone(), int(3));
+            // Twice, as the second answer comes from what was kept.
+            for _ in 0..2 {
+                assert!(matches!(&*m.whnf(&Ctx::default(), &t).unwrap(), Term::Let { .. }), "value {i}");
+            }
+            // One that is shared by a value that acts and one that does not.
+            let both = let_(ap(global("pure"), int(1)), let_(val, int(3)));
+            assert!(matches!(&*m.whnf(&Ctx::default(), &both).unwrap(), Term::Let { .. }), "value {i}");
+        }
+        for val in [int(1), ap(global("pure"), int(1)), lam(var(0)), let_(int(1), var(0))] {
+            assert!(matches!(&*m.whnf(&Ctx::default(), &let_(val, int(3))).unwrap(), Term::Int { value: 3, .. }));
+        }
+    }
+
+    /// Only a term without free variables means the same everywhere: one node with a variable, reduced where the variable is 1 and
+    /// then where it is 2.
+    #[test]
+    fn what_has_a_free_variable_is_not_kept() {
+        let g = globals();
+        let m = Machine::new(&g, 100_000, S);
+        let place = |value: i64| {
+            let mut ctx = Ctx::default();
+            ctx.push("a".into(), global(I64), Mult::Many);
+            ctx.e[0].def = Some(int(value));
+            ctx
+        };
+        let choice = |on: TermRef| ap(lam(var(0)), on);
+        for t in [choice(var(0)), let_(var(0), var(0)), choice(let_(int(5), var(1)))] {
+            for value in [1, 2, 1] {
+                let r = m.whnf(&place(value), &t).unwrap();
+                assert!(matches!(&*r, Term::Int { value: v, .. } if *v == value), "{r:?} where the variable is {value}");
+            }
+            assert!(!matches!(&*m.whnf(&Ctx::default(), &t).unwrap_or(int(0)), Term::Int { value: 1 | 2, .. }));
+        }
+    }
 }

@@ -28,10 +28,20 @@ fn build_wasm(source: &Path, dir: &Path, name: &str) -> PathBuf {
     out
 }
 
+/// `web/vow.js` as a module of Node names it: on Windows a path with a drive is none.
+fn loader() -> String {
+    let path = root().join("web/vow.js").display().to_string();
+    if cfg!(windows) {
+        format!("file:///{}", path.trim_start_matches(r"\\?\").replace('\\', "/"))
+    } else {
+        path
+    }
+}
+
 /// Runs a Node ES module whose body may use `loadVow`, `VowAbort`, `assert` and `readFileSync`;
 /// it must print nothing on success.
 fn node(dir: &Path, name: &str, body: &str) {
-    let loader = root().join("web/vow.js");
+    let loader = loader();
     let script = format!(
         "import {{ loadVow, VowAbort, VowHandle }} from {loader:?};\nimport assert from \"node:assert/strict\";\n\
          import {{ readFileSync }} from \"node:fs\";\n{body}\n"
@@ -191,6 +201,10 @@ assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
 // abort throws VowAbort with the code: a request over the allocator's limit ends with 134.
 assert.equal(app.exports.boom(10), 1);
 assert.throws(() => app.exports.boom(2 ** 40), (e) => e instanceof VowAbort && e instanceof Error && e.code === 134);
+
+// A sum that does not fit stops the program too, and the error says where it is.
+const other = await load();
+assert.throws(() => other.exports.square(2n ** 62n), (e) => e instanceof VowAbort && e.code === 134 && /kinds\.vow:\d+:\d+/.test(e.message) && !/out of memory/.test(e.message));
 "##
         ),
     );
@@ -447,6 +461,87 @@ assert.throws(() => last.exports.size("a"), (e) => /has stopped/.test(e.message)
     );
 }
 
+/// A recursion that is too deep ends an `export` with the words and the number that a native program ends with, also one
+/// with threads, and the program has stopped then.
+#[test]
+fn an_overflow_of_the_stack_has_its_name() {
+    let dir = work_dir("web-deep");
+    let deep = "export fn deep(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { i64.xor(deep(n - 1) * 3, n) + 1 } }\n";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    for (name, src) in [("deep", deep.to_string()), ("deep-threads", format!("import \"std/chan.vow\";\n{deep}{threads}"))] {
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, &src).unwrap();
+        let wasm = build_wasm(&source, &dir, name);
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const app = await loadVow(readFileSync({wasm:?}), {{}});
+assert.equal(app.exports.deep(1), 2);
+const is = (e) => e instanceof VowAbort && e.code === 139 && e.message === "stack overflow: the recursion is too deep" && e.cause instanceof Error;
+assert.throws(() => app.exports.deep(1e9), is);
+assert.throws(() => app.exports.deep(1), (e) => /has stopped/.test(e.message) && is(e.cause));
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
+/// What a function of the host throws is its own error, whatever it says. Only the recursion of the program is the program's.
+#[test]
+fn errors_of_imports_stay_what_they_are() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("imports-throw");
+    let src = "extern proc host(n: i64) -> i64 = \"js\" \"host\";
+export proc once(n: i64) -> i64 { host(n) }
+export proc deep(n: i64) -> i64 { if n <= 0 { 0 } else { let r = deep(n - 1); i64.xor(host(n) + r * 3, n) } }
+export proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let h = host(n); let r = down(n - 1); i64.xor(h + r * 3, n) } }
+";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    for (name, src) in [("throw", src.to_string()), ("throw-threads", format!("import \"std/chan.vow\";\n{src}{threads}"))] {
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, &src).unwrap();
+        let wasm = build_wasm(&source, &dir, name);
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const again = (n) => 1 + again(n + 1);
+const throwing = [
+  () => {{ throw new Error("the call stack of the host"); }},
+  () => {{ throw new TypeError("Maximum call stack size exceeded"); }},
+  () => {{ throw new RangeError("Maximum call stack size exceeded"); }},
+  () => {{ throw new RangeError("Maximum call stack size exceeded by far"); }},
+  () => again(0),
+  () => {{ throw "too much recursion"; }},
+];
+const load = (fn) => loadVow(readFileSync({wasm:?}), {{ imports: {{ "js.host": {{ params: ["i64"], result: "i64", fn }} }}, ended: () => {{}} }});
+for (const f of throwing) for (const way of ["exports", "call"]) {{
+  let thrown;
+  const app = await load((n) => {{ try {{ return f(n); }} catch (error) {{ thrown = error; throw error; }} }});
+  let seen;
+  try {{ if (way === "call") await app.call("once", 1); else app.exports.once(1); }} catch (error) {{ seen = error; }}
+  assert(thrown !== undefined && seen === thrown, `${{way}} ${{f}}: ${{seen}}`);
+}}
+// The program goes too deep, with imports on the way or without.
+const full = (e) => e instanceof VowAbort && e.code === 139 && e.cause instanceof RangeError;
+for (const name of ["deep", "down"]) {{
+  const app = await load((n) => n & 1);
+  assert.throws(() => app.exports[name](1e9), full, name);
+}}
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
 /// Externs whose module and name contain dots, two of which join to the same dotted key,
 /// and names that collide with object prototype properties.
 const DOTTED: &str = r#"
@@ -513,7 +608,7 @@ fn the_loader_implements_the_outside_world() {
         return;
     }
     let dir = work_dir("world");
-    let loader = root().join("web/vow.js");
+    let loader = loader();
     let script = format!(
         r#"
 import {{ systemCalls }} from {loader:?};
@@ -779,7 +874,7 @@ fn a_module_comes_with_its_types() {
     write("good.ts", good);
     let deno = |args: &[&str]| {
         let mut c = std::process::Command::new("deno");
-        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1"), Duration::from_secs(60))
+        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1").env_remove("FORCE_COLOR"), Duration::from_secs(60))
     };
     if std::process::Command::new("deno").arg("--version").output().is_err() {
         println!("skipped: the check of the types, for which there is no Deno");
@@ -908,17 +1003,18 @@ fn examples_for_hosts() {
 
 /// Programs that do not end, each in another way: nothing but the counting stops them.
 const ENDLESS: &str = r#"
-export proc turns(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == n - 1 { break(i) } else { continue(i64.xor(i * 3, 5)) } } }
+// They wrap around: a sum that does not fit would end them.
+export proc turns(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == n - 1 { break(i) } else { continue(i64.xor(i *% 3, 5)) } } }
 
-export proc counted(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i == -1 { break(n) } else { continue(i + 2) } } }
+export proc counted(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i == -1 { break(n) } else { continue(i +% 2) } } }
 
 // Loops of 1000 turns in each other, none of which counts for itself.
-proc inner(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { i64.xor(s * 31, i) } }
+proc inner(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { i64.xor(s *% 31, i) } }
 
-proc middle(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { s + inner(s) } }
+proc middle(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { s +% inner(s) } }
 
 export proc nested(n: i64) -> i64 {
-  for i in 0..1000 with s: i64 = n { for j in 0..1000 with s: i64 = s { s + middle(s) } }
+  for i in 0..1000 with s: i64 = n { for j in 0..1000 with s: i64 = s { s +% middle(s) } }
 }
 
 fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
@@ -926,9 +1022,9 @@ fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2
 export proc calls(n: i64) -> i64 { fib(n) }
 
 rec {
-  proc even(n: i64, left: i64) -> i64 { if left == 0 { n } else { odd(n * 3 + 1, left - 1) + odd(n, left - 1) } }
+  proc even(n: i64, left: i64) -> i64 { if left == 0 { n } else { odd(n *% 3 +% 1, left - 1) +% odd(n, left - 1) } }
 
-  proc odd(n: i64, left: i64) -> i64 { if left == 0 { n } else { even(n * 5, left - 1) + even(n - 7, left - 1) } }
+  proc odd(n: i64, left: i64) -> i64 { if left == 0 { n } else { even(n *% 5, left - 1) +% even(n -% 7, left - 1) } }
 }
 
 export proc circle(n: i64) -> i64 { even(n, 90) }
@@ -970,9 +1066,9 @@ fn a_limit_needs_a_module_that_can_be_ended() {
 fn a_program_that_never_ends_is_stopped() {
     let dir = work_dir("endless");
     // No loop and no recursion, but every function calls the one before it twice.
-    let mut doubling = String::from("proc d0(n: i64) -> i64 { i64.xor(i64.div(n, 3) * 7, i64.rem(n, 11)) }\n");
+    let mut doubling = String::from("proc d0(n: i64) -> i64 { i64.xor(i64.div(n, 3) *% 7, i64.rem(n, 11)) }\n");
     for i in 1..70 {
-        let turns = if i % 9 == 0 { "for i in 0..3 with n: i64 = n { i64.xor(n, i64.div(n, 5 + i64.and(i, 7))) }" } else { "n + 1" };
+        let turns = if i % 9 == 0 { "for i in 0..3 with n: i64 = n { i64.xor(n, i64.div(n, 5 + i64.and(i, 7))) }" } else { "n +% 1" };
         doubling += &format!("proc d{i}(n: i64) -> i64 {{ let a = d{}(n); d{}(i64.xor(a, {turns})) }}\n", i - 1, i - 1);
     }
     doubling += "export proc doubling(n: i64) -> i64 { d69(n) }\n";
@@ -1009,8 +1105,8 @@ fn a_program_that_never_ends_is_stopped() {
             ),
         );
     }
-    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i * 3, 1)) } } }\n\
-                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s * 31, i)) } } }\n\
+    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i *% 3, 1)) } } }\n\
+                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s *% 31, i)) } } }\n\
                  export proc asks(n: i64) -> i64 { loop (k: i64 = 0) -> i64 { if k == n { break(turns(k, 1000000)) } else { let a = ask(k); continue(k + 1) } } }\n\
                  export proc spins() -> i64 { spin(1) }\nexport proc small(n: i64) -> i64 { turns(n, 1000000) }\n";
     let source_of_calls = dir.join("asks.vow");

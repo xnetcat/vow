@@ -2,7 +2,7 @@
 //! gets to know what it reads and what it overwrites. Instructions that the compiler never makes are refused, so that
 //! an error in this table shows.
 
-use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, SP};
+use crate::machine::{Address, Asks, Flags, Flow, Item, Reg, Slot, SpChange, Step, SP};
 
 /// The first register for floats.
 pub(crate) const XMM: Reg = 16;
@@ -254,6 +254,7 @@ impl Decoder<'_, '_> {
             0x70..=0x7F => {
                 let d = self.c.i8()?;
                 self.s.not_zero = op == 0x75;
+                self.s.asks = asks(op);
                 self.s.flow = Flow::Branch(self.c.relative(d));
                 Ok(())
             }
@@ -508,6 +509,7 @@ impl Decoder<'_, '_> {
             0x80..=0x8F => {
                 let d = self.c.i32()?;
                 self.s.not_zero = op == 0x85;
+                self.s.asks = asks(op);
                 self.s.flow = Flow::Branch(self.c.relative(d));
                 Ok(())
             }
@@ -833,6 +835,15 @@ fn flags_of_two(op: u8) -> (Flags, bool) {
         0x2E | 0x2F => (Flags::Compare, false),
         0x05 | 0x38 | 0x3A | 0xA2 | 0xA3 | 0xAF | 0xB0 | 0xB1 | 0xBA..=0xBD | 0xC0 | 0xC1 => (Flags::Lose, false),
         _ => (Flags::Keep, false),
+    }
+}
+
+/// What a conditional jump asks, by the last four bits of its number.
+fn asks(op: u8) -> Option<Asks> {
+    match op & 15 {
+        0 | 1 => Some(Asks::Overflow(op & 1 == 0)),
+        4 | 5 => Some(Asks::Same(op & 1 == 0)),
+        _ => None,
     }
 }
 

@@ -1,0 +1,597 @@
+// vmd: shows Markdown in a terminal, and turns it into HTML.
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "lines.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/html.vow";
+import "std/md.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+fn vmd.usage() -> Str { """
+  Usage: vmd [OPTION].. [FILE]..
+  Shows Markdown, from the input if there is no FILE or it is -.
+
+    -w, --width N      breaks lines after N columns; else COLUMNS says it, or it is 80
+        --color WHEN   auto, always or never
+        --html         prints HTML; what is HTML in the text comes out as text
+        --page         prints a whole page, with the first heading as its title
+        --raw          with these two: HTML and every address stay as they are
+        --commonmark   without what GitHub adds: tables, ~~text~~, tasks, bare addresses
+        --headings     prints only the headings, with their anchors
+
+  The status is 0, or 1 if a file could not be read.
+  """ }
+
+proc vmd.complain(s: Str) { io.eprint_line(std.append("vmd: ", s)) }
+
+// ----- One paragraph -----
+
+rec {
+  // Appends a node of a line with the style `style` of what is around it.
+  proc vmd.push_node(out: Str, ref n: md.Node, style: i64) -> Str {
+    match n {
+      text(s) => vmd.push_text(out, s),
+      soft_break => Str.push(out, ' '),
+      hard_break => Str.push(out, '\n'),
+      code(s) => vmd.push_style(
+        vmd.push_text(vmd.push_style(out, i64.or(style, vmd.CODE)), s), style
+      ),
+      emphasis(inner) => vmd.push_inside(out, inner, style, vmd.ITALIC),
+      strong(inner) => vmd.push_inside(out, inner, style, vmd.BOLD),
+      strike(inner) => vmd.push_inside(out, inner, style, vmd.STRIKE),
+      link(to, _, inner) => {
+        let start = Str.len(out);
+        let out = vmd.push_inside(out, inner, style, vmd.LINK);
+        let shown = text.slice(out, start, Str.len(out));
+        // The address stands behind the text, unless it is the text or a place in this document.
+        let plain = md.line_of(inner);
+        let mail = std.append("mailto:", Str.clone(plain));
+        let known = to == plain || to == mail || text.byte_at(to, 0) == '#' || to == "";
+        Str.drop(mail);
+        Str.drop(plain);
+        Str.drop(shown);
+        if known { out } else { vmd.push_address(out, to, style) }
+      },
+      image(to, _, inner) => {
+        let out = Str.concat(vmd.push_style(out, i64.or(style, vmd.DIM)), "[image");
+        let out = if vec.len(inner) == 0 {
+          out
+        } else {
+          vmd.push_inside(Str.concat(out, ": "), inner, i64.or(style, vmd.DIM), 0)
+        };
+        vmd.push_address(vmd.push_style(Str.push(out, ']'), style), to, style)
+      },
+      html(s) => if vmd.is_break(s) { Str.push(out, '\n') } else { out },
+      paragraph(inner) => vmd.push_inside(out, inner, style, 0),
+      heading(_, _, inner) => vmd.push_inside(out, inner, style, 0),
+      quote(inner) => vmd.push_inside(out, inner, style, 0),
+      list(_, _, _, inner) => vmd.push_inside(out, inner, style, 0),
+      item(_, inner) => vmd.push_inside(out, inner, style, 0),
+      code_block(_, s) => vmd.push_text(out, s),
+      html_block(_) => out,
+      rule => out,
+      table(_, inner) => vmd.push_inside(out, inner, style, 0),
+      row(inner) => vmd.push_inside(out, inner, style, 0),
+      cell(inner) => vmd.push_inside(out, inner, style, 0),
+    }
+  }
+
+  // Appends nodes with `more` added to the style, which holds again behind them.
+  proc vmd.push_inside(out: Str, ref v: vec.Vec(md.Node), style: i64, more: i64) -> Str {
+    let inner = i64.or(style, more);
+    let out = if inner == style { out } else { vmd.push_style(out, inner) };
+    let out = for i in 0..vec.len(v) with out: Str = out { vmd.push_node(out, v[i], inner) };
+    if inner == style { out } else { vmd.push_style(out, style) }
+  }
+
+  proc vmd.push_address(out: Str, ref to: Str, style: i64) -> Str {
+    let out = Str.concat(vmd.push_style(out, i64.or(i64.and(style, vmd.BOLD), vmd.DIM)), " (");
+    vmd.push_style(Str.push(vmd.push_text(out, to), ')'), style)
+  }
+
+  proc vmd.is_break(ref s: Str) -> Bool {
+    s == "<br>" || s == "<br/>" || s == "<br />" || s == "<BR>"
+  }
+}
+
+// ----- Blocks -----
+
+// `rest`: what stands in front of each line, `first`: what stands there in the next one, if it is another one.
+type vmd.Page : Own { page(out: Str, first: option.Owned(Str), rest: Str, width: i64, color: Bool) }
+
+proc vmd.put_front(p: vmd.Page) -> vmd.Page {
+  let page(out, first, rest, width, color) = p;
+  let out = match first {
+    none => Str.concat(out, rest),
+    some(s) => {
+      let out = Str.concat(out, s);
+      Str.drop(s);
+      out
+    },
+  };
+  vmd.Page.page(out, option.Owned.none(), rest, width, color)
+}
+
+proc vmd.put_line(p: vmd.Page, ref s: Str) -> vmd.Page {
+  let p = vmd.put_front(p);
+  p with { out = Str.push(Str.concat(p.out, s), '\n') }
+}
+
+// An empty line, without blanks at its end.
+proc vmd.put_gap(p: vmd.Page) -> vmd.Page {
+  let p = vmd.put_front(p);
+  let end = loop (n: i64 = Str.len(p.out)) -> i64 {
+    if 0 < n && text.byte_at(p.out, n - 1) == ' ' { continue(n - 1) } else { break(n) }
+  };
+  p with { out = Str.push(text.truncate(p.out, end), '\n') }
+}
+
+proc vmd.put_lines(p: vmd.Page, v: vec.Vec(vmd.Line)) -> vmd.Page {
+  let p = for x in v with p: vmd.Page = p { vmd.put_line(p, x.s) };
+  vec.free_all(v, vmd.Line.free);
+  p
+}
+
+// `s` with a style, if there are colours.
+fn vmd.painted(s: Str, style: i64, color: Bool) -> Str {
+  if color {
+    let out = Str.concat(vmd.push_sgr("", style), s);
+    Str.drop(s);
+    Str.concat(out, "\x1b[0m")
+  } else {
+    s
+  }
+}
+
+fn vmd.repeated(out: Str, ref s: Str, n: i64) -> Str decreases n {
+  if 0 < n { vmd.repeated(Str.concat(out, s), s, n - 1) } else { out }
+}
+
+// Goes into something whose lines have `first` in front, and `rest` from the second one on, which take `columns`.
+type vmd.Inside : Own { inside(p: vmd.Page, before: i64) }
+
+proc vmd.go_in(p: vmd.Page, first: Str, rest: Str, columns: i64) -> vmd.Inside {
+  let page(out, old, front, width, color) = p;
+  let before = Str.len(front);
+  let begin = match old {
+    none => Str.concat(Str.clone(front), first),
+    some(s) => Str.concat(s, first),
+  };
+  Str.drop(first);
+  let front = Str.concat(front, rest);
+  Str.drop(rest);
+  vmd.Inside.inside(
+    vmd.Page.page(out, option.Owned.some(begin), front, width - columns, color), before
+  )
+}
+
+proc vmd.go_out(p: vmd.Page, before: i64, columns: i64) -> vmd.Page {
+  // Nothing was written in there: its beginning is still to be seen.
+  let p = if option.has(p.first) { vmd.put_gap(p) } else { p };
+  let page(out, first, front, width, color) = p;
+  vmd.Page.page(out, first, text.truncate(front, before), width + columns, color)
+}
+
+// ----- Tables -----
+
+// The widths of the columns, made smaller until all is `most` wide, the widest first. Each has at least 3.
+proc vmd.fitted(widths: vec.Vec(i64), most: i64) -> vec.Vec(i64) {
+  loop (v: vec.Vec(i64) = widths) -> vec.Vec(i64) {
+    let sum = for x in v with sum: i64 = 0 { sum + x };
+    let widest = for x in v with m: i64 = 0 { std.max(m, x) };
+    if sum <= most || widest <= 3 {
+      break(v)
+    } else {
+      // Down to the next smaller one, or by what is too much, shared by those that are the widest.
+      let many = for x in v with n: i64 = 0 { if x == widest { n + 1 } else { n } };
+      let next = for x in v with m: i64 = 3 { if x < widest { std.max(m, x) } else { m } };
+      let less = if 0 < many { i64.div(sum - most + many - 1, many) } else { 1 };
+      let want = std.max(next, widest - std.max(less, 1));
+      let v = for i in 0..vec.len(v) with v: vec.Vec(i64) = v {
+        if i in 0..vec.len(v) && v[i] == widest {
+          let taken(v, _) = vec.swap(v, i, want);
+          v
+        } else {
+          v
+        }
+      };
+      continue(v)
+    }
+  }
+}
+
+type vmd.Cells : Own { cells(v: vec.Vec(vec.Vec(vmd.Line)), high: i64) }
+
+fn vmd.free_lines(v: vec.Vec(vmd.Line)) -> Unit { vec.free_all(v, vmd.Line.free) }
+
+proc vmd.row(
+  p: vmd.Page, ref cells: vec.Vec(md.Node), ref widths: vec.Vec(i64),
+  ref columns: vec.Vec(md.Align), head: Bool
+) -> vmd.Page {
+  let made = for i in 0..vec.len(cells) with r: vmd.Cells = vmd.Cells.cells(vec.new(), 1) {
+    let start = if head { vmd.push_style("", vmd.BOLD) } else { "" };
+    let s = vmd.push_node(start, cells[i], if head { vmd.BOLD } else { 0 });
+    let lines = vmd.wrap(s, if i in 0..vec.len(widths) { widths[i] } else { 3 }, p.color);
+    Str.drop(s);
+    let cells(v, high) = r;
+    let high = std.max(high, vec.len(lines));
+    vmd.Cells.cells(vec.push(v, lines), high)
+  };
+  let cells(v, high) = made;
+  let p = for k in 0..high with p: vmd.Page = p {
+    let line = for i in 0..vec.len(v) with out: Str = "" {
+      let out = if i == 0 {
+        out
+      } else {
+        let bar = vmd.painted("│", vmd.DIM, p.color);
+        let out = Str.push(Str.concat(Str.push(out, ' '), bar), ' ');
+        Str.drop(bar);
+        out
+      };
+      let width = if i in 0..vec.len(widths) { widths[i] } else { 3 };
+      let used = if k in 0..vec.len(v[i]) { v[i][k].width } else { 0 };
+      let align = if i in 0..vec.len(columns) { columns[i] } else { md.Align.none };
+      let free = std.max(width - used, 0);
+      let left = match align {
+        right => free,
+        center => i64.div(free, 2),
+        left => 0,
+        none => 0,
+      };
+      let out = vmd.repeated(out, " ", left);
+      let out = if k in 0..vec.len(v[i]) { Str.concat(out, v[i][k].s) } else { out };
+      // No blanks at the end of a line.
+      if i + 1 == vec.len(v) { out } else { vmd.repeated(out, " ", free - left) }
+    };
+    let p = vmd.put_line(p, line);
+    Str.drop(line);
+    p
+  };
+  vec.free_all(v, vmd.free_lines);
+  p
+}
+
+proc vmd.table(
+  p: vmd.Page, ref columns: vec.Vec(md.Align), ref rows: vec.Vec(md.Node)
+) -> vmd.Page {
+  let widths = for i in 0..vec.len(rows) with w: vec.Vec(i64) = vec.new() {
+    match ref rows[i] {
+      row(cells) => for k in 0..vec.len(cells) with w: vec.Vec(i64) = w {
+        let s = vmd.push_node("", cells[k], 0);
+        // The longest line of the cell.
+        let width = loop (i: i64 = 0, most: i64 = 1) -> i64 {
+          let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
+          let most = std.max(most, vmd.width_of(s, i, end));
+          if end < Str.len(s) { continue(end + 1, most) } else { break(most) }
+        };
+        Str.drop(s);
+        if k in 0..vec.len(w) {
+          let old = w[k];
+          let taken(w, _) = vec.swap(w, k, std.max(old, width));
+          w
+        } else {
+          vec.push(w, width)
+        }
+      },
+      _ => w,
+    }
+  };
+  let widths = vmd.fitted(widths, p.width - 3 * (vec.len(widths) - 1));
+  let p = for i in 0..vec.len(rows) with p: vmd.Page = p {
+    let p = match ref rows[i] {
+      row(cells) => vmd.row(p, cells, widths, columns, i == 0),
+      _ => p,
+    };
+    if i == 0 {
+      let line = for k in 0..vec.len(widths) with out: Str = "" {
+        vmd.repeated(if k == 0 { out } else { Str.concat(out, "─┼─") }, "─", widths[k])
+      };
+      let line = vmd.painted(line, vmd.DIM, p.color);
+      let p = vmd.put_line(p, line);
+      Str.drop(line);
+      p
+    } else {
+      p
+    }
+  };
+  vec.drop(widths);
+  p
+}
+
+// ----- The document -----
+
+proc vmd.without_tabs(ref s: Str) -> Str {
+  loop (i: i64 = 0, column: i64 = 0, out: Str = "") -> Str {
+    if i < 0 || Str.len(s) <= i {
+      break(out)
+    } else if text.byte_at(s, i) == '\t' {
+      let n = 4 - i64.and(column, 3);
+      continue(i + 1, column + n, vmd.repeated(out, " ", n))
+    } else {
+      let end = std.max(unicode.cluster_end(s, i), i + 1);
+      let piece = text.slice(s, i, end);
+      let width = unicode.width(piece);
+      let out = Str.concat(out, piece);
+      Str.drop(piece);
+      continue(end, column + width, out)
+    }
+  }
+}
+
+// Code and HTML: each line as it is, after `front`.
+proc vmd.as_it_is(p: vmd.Page, ref s: Str, ref front: Str, style: i64) -> vmd.Page {
+  loop (i: i64 = 0, p: vmd.Page = p) -> vmd.Page {
+    if i < 0 || Str.len(s) <= i {
+      break(p)
+    } else {
+      let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
+      let line = text.slice(s, i, end);
+      let tabs = vmd.without_tabs(line);
+      Str.drop(line);
+      let shown = vmd.push_text("", tabs);
+      Str.drop(tabs);
+      let p = if Str.len(shown) == 0 {
+        Str.drop(shown);
+        vmd.put_gap(p)
+      } else {
+        let painted = vmd.painted(shown, style, p.color);
+        let line = Str.concat(Str.clone(front), painted);
+        Str.drop(painted);
+        let p = vmd.put_line(p, line);
+        Str.drop(line);
+        p
+      };
+      continue(end + 1, p)
+    }
+  }
+}
+
+proc vmd.paragraph(p: vmd.Page, ref inner: vec.Vec(md.Node), style: i64) -> vmd.Page {
+  let start = if style == 0 { "" } else { vmd.push_style("", style) };
+  let s = vmd.push_inside(start, inner, style, 0);
+  let lines = vmd.wrap(s, p.width, p.color);
+  Str.drop(s);
+  vmd.put_lines(p, lines)
+}
+
+fn vmd.digits(n: i64) -> i64 decreases n { if 9 < n { 1 + vmd.digits(i64.div(n, 10)) } else { 1 } }
+
+rec {
+  proc vmd.block(p: vmd.Page, ref n: md.Node) -> vmd.Page {
+    match n {
+      paragraph(inner) => vmd.paragraph(p, inner, 0),
+      heading(level, _, inner) => {
+        let p = vmd.paragraph(p, inner, vmd.TITLE);
+        if level < 3 {
+          let plain = md.line_of(inner);
+          let clean = vmd.push_text("", plain);
+          Str.drop(plain);
+          let width = std.max(1, std.min(unicode.width(clean), p.width));
+          Str.drop(clean);
+          let line = vmd.painted(
+            vmd.repeated("", if level == 1 { "━" } else { "─" }, width), vmd.DIM, p.color
+          );
+          let p = vmd.put_line(p, line);
+          Str.drop(line);
+          p
+        } else {
+          p
+        }
+      },
+      quote(inner) => {
+        let bar = Str.push(vmd.painted("│", vmd.DIM, p.color), ' ');
+        let inside(p, before) = vmd.go_in(p, Str.clone(bar), bar, 2);
+        vmd.go_out(vmd.blocks(p, inner, true), before, 2)
+      },
+      list(ordered, start, tight, items) => {
+        // The numbers stand one above the other at their right side.
+        let columns = if ordered { vmd.digits(start + vec.len(items) - 1) + 2 } else { 2 };
+        for i in 0..vec.len(items) with p: vmd.Page = p {
+          let p = if 0 < i && !tight { vmd.put_gap(p) } else { p };
+          let mark = if ordered {
+            let number = std.push_i64("", start + i);
+            let s = Str.concat(vmd.repeated("", " ", columns - 2 - Str.len(number)), number);
+            Str.drop(number);
+            Str.concat(s, ". ")
+          } else {
+            "• "
+          };
+          let inside(p, before) = vmd.go_in(p, mark, vmd.repeated("", " ", columns), columns);
+          let p = match ref items[i] {
+            item(task, inner) => match task {
+              none => vmd.blocks(p, inner, !tight),
+              open => vmd.checked(p, inner, "☐ ", !tight),
+              done => vmd.checked(p, inner, "☑ ", !tight),
+            },
+            _ => p,
+          };
+          vmd.go_out(p, before, columns)
+        }
+      },
+      item(_, inner) => vmd.blocks(p, inner, true),
+      code_block(_, s) => vmd.as_it_is(p, s, "    ", vmd.CODE),
+      html_block(s) => vmd.as_it_is(p, s, "", vmd.DIM),
+      rule => {
+        let line = vmd.painted(vmd.repeated("", "─", std.max(p.width, 3)), vmd.DIM, p.color);
+        let p = vmd.put_line(p, line);
+        Str.drop(line);
+        p
+      },
+      table(columns, rows) => vmd.table(p, columns, rows),
+      _ => {
+        let s = vmd.push_node("", n, 0);
+        let lines = vmd.wrap(s, p.width, p.color);
+        Str.drop(s);
+        vmd.put_lines(p, lines)
+      },
+    }
+  }
+
+  proc vmd.checked(p: vmd.Page, ref inner: vec.Vec(md.Node), box: Str, gaps: Bool) -> vmd.Page {
+    let inside(p, before) = vmd.go_in(p, box, "  ", 2);
+    vmd.go_out(vmd.blocks(p, inner, gaps), before, 2)
+  }
+
+  // Blocks below each other, with empty lines between if `gaps`; without them nothing stands between a text and a list in an item.
+  proc vmd.blocks(p: vmd.Page, ref v: vec.Vec(md.Node), gaps: Bool) -> vmd.Page {
+    for i in 0..vec.len(v) with p: vmd.Page = p {
+      let p = if gaps && 0 < i { vmd.put_gap(p) } else { p };
+      vmd.block(p, v[i])
+    }
+  }
+}
+
+proc vmd.shown(ref d: md.Doc, width: i64, color: Bool) -> Str {
+  let p = vmd.blocks(vmd.Page.page("", option.Owned.none(), "", width, color), d.nodes, true);
+  let page(out, first, rest, _, _) = p;
+  option.free(first, Str.drop);
+  Str.drop(rest);
+  out
+}
+
+// ----- What is given -----
+
+proc vmd.wrong_use(why: Str) -> i64 {
+  vmd.complain(why);
+  io.eprint_line("Try 'vmd --help' for more information.");
+  1
+}
+
+type vmd.How { how(form: i64, raw: Bool, dialect: md.Dialect, width: i64, color: Bool) }
+
+proc vmd.page(ref d: md.Doc, body: Str) -> Str {
+  let all = md.headings(d);
+  let title = if 0 < vec.len(all) { Str.clone(all[0].text) } else { "" };
+  vec.free_all(all, md.Heading.free);
+  let out = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>";
+  let out = md.push_escaped(out, title);
+  Str.drop(title);
+  let out = Str.concat(
+    out,
+    "</title>\n<style>\nbody { max-width: 46em; margin: 2em auto; padding: 0 1em; font: 1em/1.5 system-ui, sans-serif }\npre { overflow: auto; padding: 1em; background: #8882 }\ntable { border-collapse: collapse }\ntd, th { border: 1px solid #8888; padding: 0.3em 0.6em }\nblockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid #8888 }\nimg { max-width: 100% }\n</style>\n</head>\n<body>\n",
+  );
+  let out = Str.concat(out, body);
+  Str.drop(body);
+  Str.concat(out, "</body>\n</html>\n")
+}
+
+proc vmd.made(ref s: Str, how: vmd.How) -> Str {
+  let d = md.parse_as(s, how.dialect);
+  let out = if how.form == 0 {
+    vmd.shown(d, how.width, how.color)
+  } else if how.form == 3 {
+    let all = md.headings(d);
+    let out = for x in all with out: Str = "" {
+      let out = vmd.repeated(out, "  ", x.level - 1);
+      let out = vmd.push_text(out, x.text);
+      Str.push(vmd.push_text(Str.concat(out, "  #"), x.id), '\n')
+    };
+    vec.free_all(all, md.Heading.free);
+    out
+  } else {
+    let body = md.render(
+      d, md.Allow.allow(how.raw, how.raw), proc(out, ref n) => md.Took.usual(out)
+    );
+    if how.form == 2 { vmd.page(d, body) } else { body }
+  };
+  md.free(d);
+  out
+}
+
+type vmd.Done : Own { done(out: posix.Sink, failed: Bool) }
+
+proc vmd.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  let given = posix.option(options, "w");
+  let columns = posix.variable("COLUMNS");
+  let width = if has("w") {
+    option.or(text.parse_i64(given), 0)
+  } else {
+    std.max(option.or(text.parse_i64(columns), 80), 10)
+  };
+  Str.drop(given);
+  Str.drop(columns);
+  let when = posix.option(options, "color");
+  let bad = when != "" && when != "auto" && when != "always" && when != "never";
+  let color = when == "always" || when != "never" && posix.shows_colors();
+  Str.drop(when);
+  let form = if has("headings") {
+    3
+  } else if has("page") {
+    2
+  } else if has("html") {
+    1
+  } else {
+    0
+  };
+  let dialect = if has("commonmark") {
+    if form == 3 { md.plain() with { ids = true } } else { md.plain() }
+  } else {
+    md.github()
+  };
+  let how = vmd.How.how(form, has("raw"), dialect, width, color);
+  vec.free_all(options, posix.Option.free);
+  if width < 1 || bad {
+    vec.free_all(rest, Str.drop);
+    vmd.wrong_use(
+      if bad { "--color is auto, always or never" } else { "--width takes a number of 1 or more" }
+    )
+  } else {
+    let names = if vec.len(rest) == 0 { vec.push(rest, "-") } else { rest };
+    let out = posix.standard();
+    let done = for name in names with r: vmd.Done = vmd.Done.done(out, false) {
+      let done(out, failed) = r;
+      match (if name == "-" { io.read_stdin() } else { fs.read(name) }) {
+        error(code) => {
+          let out = posix.flush(out);
+          let why = posix.error(code);
+          vmd.complain($"{name}: {why}");
+          Str.drop(why);
+          vmd.Done.done(out, true)
+        },
+        ok(s) => {
+          let made = vmd.made(s, how);
+          Str.drop(s);
+          let out = posix.ease(out with { held = Str.concat(out.held, made) });
+          Str.drop(made);
+          vmd.Done.done(out, failed)
+        },
+      }
+    };
+    vec.free_all(names, Str.drop);
+    let done(out, failed) = done;
+    let code = posix.close_sink(out);
+    if code != 0 && code != io.broken_pipe() {
+      let why = posix.error(code);
+      vmd.complain($"standard output: {why}");
+      Str.drop(why);
+    }
+    if failed || code != 0 { 1 } else { 0 }
+  }
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let given = posix.options(
+    text.to_vec(list), "w:",
+    "width:=w color:=color html=html page=page raw=raw commonmark=commonmark headings=headings help=help version=version",
+    true
+  );
+  match given {
+    wrong(why) => vmd.wrong_use(why),
+    ok(options, rest) => if 0 < posix.given(options, "help")
+      || 0 < posix.given(options, "version") {
+      let s = if 0 < posix.given(options, "help") { vmd.usage() } else { "vmd 0.1.0\n" };
+      io.print_str(s);
+      Str.drop(s);
+      posix.free_given(options, rest);
+      0
+    } else {
+      vmd.start(options, rest)
+    },
+  }
+}

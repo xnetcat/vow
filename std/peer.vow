@@ -1,0 +1,261 @@
+// A connection to a server, plain or with TLS, for protocols of messages. `import "std/peer.vow";` std/postgres.vow and
+// std/redis.vow are written on it.
+//
+//   let ok(w) = peer.dial("db.example.com", 5432, 5000000000, 0) else { error(code) => .. };
+//   let w = peer.send(w, question);
+//   let w = peer.need(w, 4);            // waits until 4 bytes are there, or for the end
+//   if peer.fine(w) { .. peer.held(w) .. peer.skip(w, 4) }
+//
+// The first error stays in `w.code`. After it nothing is sent or received any more, so a program may ask for it once, when
+// it has said everything.
+
+import "std/net.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/tls.vow";
+
+type peer.Link : Own { plain(h: io.Handle), secure(c: tls.Conn), off }
+
+// `in`: what was received, and `at`: how much of it was taken. `most`: more than this is never held. `wait`: nanoseconds for
+// each read and write, 0 for any time. `until`: when everything has to be over, on the clock `time.monotonic`; 0: never.
+type peer.Peer : Own {
+  peer(link: peer.Link, in: Str, at: i64, most: i64, code: i64, wait: i64, until: i64),
+}
+
+type peer.Opened : Own { ok(w: peer.Peer), error(code: i64) }
+
+fn peer.of(link: peer.Link, wait: i64, until: i64) -> peer.Peer {
+  peer.Peer.peer(link, "", 0, 1073741824, 0, wait, until)
+}
+
+// How long each read and write may take from now on, in nanoseconds; 0: any time.
+proc peer.set_wait(ref w: peer.Peer, wait: i64) {
+  match w.link {
+    plain(h) => {
+      net.set_timeouts(h, wait, wait);
+    },
+    secure(c) => {
+      tls.set_timeouts(c, wait, wait);
+    },
+    off => Unit.unit,
+  }
+}
+
+// The time that is left until `until`, at least a microsecond, and at most `wait` when that is not 0.
+proc peer.left(wait: i64, until: i64) -> i64 {
+  if until == 0 {
+    wait
+  } else {
+    let left = std.max(1000, until - time.monotonic());
+    if 0 < wait { std.min(wait, left) } else { left }
+  }
+}
+
+// `connect`: nanoseconds for everything until `peer.settled`, and `wait`: for each read and write after it. 0: any time. When
+// the host has several addresses, each of them may take as long as `connect` says.
+proc peer.dial(ref host: Str, port: i64, connect: i64, wait: i64) -> peer.Opened {
+  match net.dial(host, port, if 0 < connect { connect } else { wait }) {
+    error(code) => peer.Opened.error(code),
+    ok(h) => {
+      net.set_no_delay(h);
+      let until = if 0 < connect { time.after(time.monotonic(), connect) } else { 0 };
+      let w = peer.of(peer.Link.plain(h), wait, until);
+      peer.set_wait(w, peer.left(wait, until));
+      peer.Opened.ok(w)
+    },
+  }
+}
+
+// The connection is ready: from now on only `wait` counts.
+proc peer.settled(w: peer.Peer) -> peer.Peer {
+  let peer(link, in, at, most, code, wait, _) = w;
+  let w = peer.Peer.peer(link, in, at, most, code, wait, 0);
+  peer.set_wait(w, wait);
+  w
+}
+
+fn peer.fine(ref w: peer.Peer) -> Bool { w.code == 0 }
+
+fn peer.with_code(w: peer.Peer, code: i64) -> peer.Peer {
+  let peer(link, in, at, most, old, wait, until) = w;
+  peer.Peer.peer(link, in, at, most, if old == 0 { code } else { old }, wait, until)
+}
+
+// How many bytes are there to take.
+fn peer.held(ref w: peer.Peer) -> i64 { Str.len(w.in) - w.at }
+
+// Byte `i` of those, or -1.
+fn peer.byte(ref w: peer.Peer, i: i64) -> i64 {
+  let k = w.at + i;
+  if 0 <= i && 0 <= k && k < Str.len(w.in) { w.in[k] } else { -1 }
+}
+
+fn peer.piece(ref w: peer.Peer, from: i64, to: i64) -> Str {
+  text.slice(w.in, w.at + from, w.at + to)
+}
+
+fn peer.skip(w: peer.Peer, n: i64) -> peer.Peer {
+  let peer(link, in, at, most, code, wait, until) = w;
+  let at = at + std.max(0, std.min(n, Str.len(in) - at));
+  // What was taken is thrown away when it is most of what is held.
+  if at == Str.len(in) {
+    peer.Peer.peer(link, text.clear(in), 0, most, code, wait, until)
+  } else if 65536 < at && Str.len(in) < 2 * at {
+    let rest = text.slice(in, at, Str.len(in));
+    let _ = Str.drop(in);
+    peer.Peer.peer(link, rest, 0, most, code, wait, until)
+  } else {
+    peer.Peer.peer(link, in, at, most, code, wait, until)
+  }
+}
+
+// Receives what is there, by one read that may wait. With TLS nothing may have come after it: a piece of a record. The end of the
+// connection is the error `io.reset()`.
+proc peer.more(w: peer.Peer) -> peer.Peer {
+  let peer(link, in, at, most, code, wait, until) = w;
+  if code != 0 {
+    peer.Peer.peer(link, in, at, most, code, wait, until)
+  } else if until != 0 && until <= time.monotonic() {
+    peer.Peer.peer(link, in, at, most, io.timed_out(), wait, until)
+  } else {
+    if until != 0 {
+      match ref link {
+        plain(h) => {
+          net.set_timeout(h, 20, peer.left(wait, until));
+        },
+        secure(c) => {
+          tls.set_timeouts(c, peer.left(wait, until), peer.left(wait, until));
+        },
+        off => Unit.unit,
+      };
+    }
+    match link {
+      plain(h) => match io.read_text_once(h, in, 65536) {
+        ok(in, count) => peer.Peer.peer(
+          peer.Link.plain(h), in, at, most, if count == 0 { io.reset() } else { 0 }, wait, until
+        ),
+        error(in, code) => peer.Peer.peer(
+          peer.Link.plain(h), in, at, most, if code == io.interrupted() { 0 } else { code }, wait,
+          until
+        ),
+      },
+      secure(c) => {
+        let mk(r, t) = c;
+        match tls.pull(r, t) {
+          some(r, t) => {
+            let mk(r, s) = io.take(r, "", 16384);
+            let link = peer.Link.secure(tls.Conn.mk(r, t));
+            peer.Peer.peer(link, std.append(in, s), at, most, 0, wait, until)
+          },
+          end(r, t) => peer.Peer.peer(
+            peer.Link.secure(tls.Conn.mk(r, t)), in, at, most, io.reset(), wait, until
+          ),
+          error(r, t, code) => peer.Peer.peer(
+            peer.Link.secure(tls.Conn.mk(r, t)), in, at, most,
+            if code == io.interrupted() { 0 } else { code }, wait, until
+          ),
+        }
+      },
+      off => peer.Peer.peer(peer.Link.off, in, at, most, io.bad_handle(), wait, until),
+    }
+  }
+}
+
+// Waits until `n` bytes are there to take. When they are not, there is an error.
+proc peer.need(w: peer.Peer, n: i64) -> peer.Peer {
+  if w.most < n {
+    peer.with_code(w, io.too_long())
+  } else {
+    loop (w: peer.Peer = w) -> peer.Peer {
+      if n <= peer.held(w) || !peer.fine(w) { break(w) } else { continue(peer.more(w)) }
+    }
+  }
+}
+
+proc peer.send(w: peer.Peer, ref s: Str) -> peer.Peer {
+  let peer(link, in, at, most, code, wait, until) = w;
+  if code != 0 {
+    peer.Peer.peer(link, in, at, most, code, wait, until)
+  } else {
+    match link {
+      plain(h) => {
+        let code = match io.write_all(h, s) {
+          ok => 0,
+          error(code) => code,
+        };
+        peer.Peer.peer(peer.Link.plain(h), in, at, most, code, wait, until)
+      },
+      secure(c) => match tls.write(c, s) {
+        ok(c) => peer.Peer.peer(peer.Link.secure(c), in, at, most, 0, wait, until),
+        error(c, code) => peer.Peer.peer(peer.Link.secure(c), in, at, most, code, wait, until),
+      },
+      off => peer.Peer.peer(peer.Link.off, in, at, most, io.bad_handle(), wait, until),
+    }
+  }
+}
+
+// Receives something, for at most `wait` nanoseconds, however small the pieces are in which it comes. When nothing came, that
+// is no error, and `peer.held` is what it was. After it the limit for each read is the usual one again.
+proc peer.more_for(w: peer.Peer, wait: i64) -> peer.Peer {
+  let peer(link, in, at, most, code, usual, until) = w;
+  let near = time.after(time.monotonic(), std.max(1, wait));
+  let had = Str.len(in);
+  let w = loop (w: peer.Peer = peer.Peer.peer(link, in, at, most, code, 0, near)) -> peer.Peer {
+    if peer.fine(w) && Str.len(w.in) == had { continue(peer.more(w)) } else { break(w) }
+  };
+  let peer(link, in, at, most, code, _, _) = w;
+  let code = if code == io.timed_out() { 0 } else { code };
+  let w = peer.Peer.peer(link, in, at, most, code, usual, until);
+  if code == 0 { peer.set_wait(w, usual) }
+  w
+}
+
+// Goes on with TLS. The certificate of the server must be good for `host`. Bytes that came before are an error: somebody
+// between us and the server can have put them there.
+proc peer.secure(w: peer.Peer, ref host: Str, ref roots: x509.Pool) -> peer.Peer {
+  let peer(link, in, at, most, code, wait, until) = w;
+  let limit = peer.left(wait, until);
+  let left = Str.len(in) - at;
+  match link {
+    plain(h) => if code != 0 {
+      peer.Peer.peer(peer.Link.plain(h), in, at, most, code, wait, until)
+    } else if 0 < left {
+      peer.Peer.peer(peer.Link.plain(h), in, at, most, io.malformed(), wait, until)
+    } else {
+      match tls.connect(
+        h, host, "", roots, limit, if until != 0 { limit } else { std.sat_mul(4, limit) }
+      ) {
+        ok(c) => {
+          tls.set_timeouts(c, limit, limit);
+          peer.Peer.peer(peer.Link.secure(c), text.clear(in), 0, most, 0, wait, until)
+        },
+        error(code) => peer.Peer.peer(peer.Link.off, text.clear(in), 0, most, code, wait, until),
+      }
+    },
+    other => peer.Peer.peer(
+      other, in, at, most, if code == 0 { io.invalid() } else { code }, wait, until
+    ),
+  }
+}
+
+fn peer.is_secure(ref w: peer.Peer) -> Bool {
+  match w.link {
+    secure(c) => true,
+    plain(h) => false,
+    off => false,
+  }
+}
+
+proc peer.close(w: peer.Peer) {
+  let peer(link, in, _, _, _, _, _) = w;
+  Str.drop(in);
+  match link {
+    plain(h) => {
+      io.close(h);
+    },
+    secure(c) => {
+      tls.close(c);
+    },
+    off => Unit.unit,
+  }
+}

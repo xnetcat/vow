@@ -39,6 +39,26 @@ fn datagram(u: &UdpSocket, to: &mut [u8]) -> std::io::Result<(usize, std::net::S
     }
 }
 
+/// The address of no machine is this one for whoever connects, on every system.
+#[test]
+fn the_address_without_a_machine() {
+    let dir = Dir::new("nowhere");
+    let v4 = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let port = v4.local_addr().expect("an address").port().to_string();
+    let mut dials = vec![("0.0.0.0", port.clone(), format!("127.0.0.1:{port}\n"))];
+    let v6 = TcpListener::bind("[::1]:0");
+    if let Ok(v6) = &v6 {
+        let port = v6.local_addr().expect("an address").port().to_string();
+        dials.push(("::", port.clone(), format!("[::1]:{port}\n")));
+    }
+    for target in TARGETS {
+        for (name, port, want) in &dials {
+            let ran = net().run(target, &["dial", name, port], b"", &dir.0);
+            assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {name}");
+        }
+    }
+}
+
 #[test]
 fn a_program_talks_to_itself() {
     let dir = Dir::new("talk");

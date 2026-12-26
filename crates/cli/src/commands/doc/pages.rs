@@ -139,9 +139,10 @@ fn entry(doc: &Doc, m: &Module, e: &Entry) -> String {
 
 /// The declarations of a module in the groups of its table: the title, and whether one belongs there.
 type Group = (&'static str, fn(&Entry) -> bool);
-const GROUPS: [Group; 6] = [
+const GROUPS: [Group; 7] = [
     ("Types", |e| e.kind == Kind::Type),
     ("Services", |e| e.kind == Kind::Service),
+    ("Interfaces", |e| e.kind == Kind::Interface),
     ("Constants", |e| !e.law && e.kind == Kind::Const),
     ("Functions", |e| !e.law && matches!(e.kind, Kind::Fn | Kind::Proc)),
     ("Laws", |e| e.law),

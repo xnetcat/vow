@@ -1,0 +1,88 @@
+// The shapes of threads in std/order.vow, small enough for `vow test --schedules`.
+
+import "std/order.vow";
+proc test.pool() -> Bool {
+  let n = order.pool(
+    1, 2, proc(n) => if n <= 2 { order.Made.made(n + 1, n) } else { order.Made.end() },
+    proc(n) => n * n, 0, proc(sum, x) => sum + x
+  );
+  n == 5
+}
+proc test.pipe() -> Bool {
+  let n = order.pipe(
+    1, 1, proc(n) => if n <= 2 { order.Made.made(n + 1, n) } else { order.Made.end() },
+    proc(n) => n + 1, proc(n) => n * 2, 0, proc(all, x) => all * 10 + x
+  );
+  n == 46
+}
+proc test.serve() -> Bool {
+  let n = order.serve(
+    1, proc(s, q: i64) => order.Answer.answer(s + q, s), proc(s) => Unit.unit, 5, proc(
+      x, ref to
+    ) => {
+      let a = order.call(to, x);
+      order.call(to, a)
+    },
+  );
+  n == 6
+}
+proc test.two_ask() -> Bool {
+  let n = order.serve(
+    0, proc(s, q: i64) => order.Answer.answer(s + q, s + q), proc(s) => Unit.unit, 5, proc(
+      x, ref to
+    ) => {
+      par let a = order.call(to, 1), b = order.call(to, 2);
+      if a == 1 && b == 3 || a == 3 && b == 2 { order.call(to, 0) } else { -1 }
+    },
+  );
+  n == 3
+}
+proc main() -> i64 {
+  // The workers borrow the text, and take a lock that has a level of its own.
+  let name = Str.concat("a", "b");
+  let most: order.Lock(i64, 0) = order.new(0);
+  let sum = order.pool(
+    0, 3,
+    proc(n) => if n < 1000 { order.Made.made(n + 1, Str.from_i64(n)) } else { order.Made.end() },
+    proc(s) => {
+      let n = Str.len(s) + Str.len(name);
+      Str.drop(s);
+      order.run(
+        n,
+        proc(n, turn) => order.use(
+          turn, most, n, proc(old, n, turn) => order.Did.did(if old < n { n } else { old }, n, turn)
+        ),
+      )
+    },
+    0, proc(sum, n) => sum + n
+  );
+  io.print_i64(sum);
+  order.drop(most, proc(n) => io.print_i64(n));
+  Str.drop(name);
+  // What comes out of a pipeline is in the order of what goes in.
+  let all = order.pipe(
+    1, 3, proc(n) => if n <= 9 { order.Made.made(n + 1, n) } else { order.Made.end() },
+    proc(n) => Str.from_i64(n * n), proc(s) => std.append(s, ";"), "",
+    proc(all, s) => std.append(all, s)
+  );
+  std.print_line(all);
+  // A server that asks another one, and a pool whose workers ask both.
+  let n = order.serve(
+    0, proc(sum, q: i64) => order.Answer.answer(sum + q, sum + q), proc(sum) => io.print_i64(sum),
+    1, proc(one, ref sums) => order.serve(
+      0, proc(n, q: i64) => order.Answer.answer(n + 1, 0 * order.call(sums, q)),
+      proc(n) => io.print_i64(n), one, proc(one, ref inner) => order.pool(
+        0, 4, proc(n) => if n < 100 { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(
+          n
+        ) => {
+          let zero = order.call(inner, n);
+          let sum = order.call(sums, one);
+          zero * 1000 + (if sum > 0 { 1 } else { 0 })
+        },
+        0, proc(sum, n) => sum + n
+      ),
+    ),
+  );
+  io.print_i64(n);
+  0
+}

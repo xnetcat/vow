@@ -17,7 +17,7 @@ proc rsa.recovered(ref n: Str, ref e: Str, ref sig: Str) -> Str {
   let k = mont.parts(bits);
   let odd = i64.and(i64.and(text.byte_at(n, size - 1), text.byte_at(e, Str.len(e) - 1)), 1) == 1;
   // The exponents that exist are small. 1 would make everything a signature.
-  let fit = 2048 <= bits && bits <= 4096 && 8 * size < bits + 8 && Str.len(sig) == size && odd
+  let fit = 2048 <= bits && bits <= 4096 && 8 *% size < bits + 8 && Str.len(sig) == size && odd
     && Str.len(e) <= 4 && 1 < mont.bits(e);
   if fit && 0 < k && k <= 80 && bits <= 52 * k && size <= 1000 {
     let w = mont.load(Array.new(480, 0), k, 0, n, 0, size);
@@ -55,7 +55,7 @@ fn rsa.prefix(kind: i64) -> Str {
 // 0, 1, bytes 255, 0, the prefix and the hash: `size` bytes.
 proc rsa.padded(kind: i64, ref hash: Str, size: i64) -> Str {
   let prefix = rsa.prefix(kind);
-  let fill = size - 3 - Str.len(prefix) - Str.len(hash);
+  let fill = size -% 3 -% Str.len(prefix) -% Str.len(hash);
   let r = loop (i: i64 = 0, r: Str = "\x00\x01") -> Str {
     if i < fill { continue(i + 1, text.push_byte(r, 255)) } else { break(r) }
   };
@@ -91,8 +91,8 @@ proc rsa.masked(kind: i64, s: Str, from: i64, len: i64, ref seed: Str) -> Str {
       Str.drop(count);
       let some = Str.len(h);
       let b = loop (j: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= j {
-        if j < some && at + j < len {
-          let t = from + at + j;
+        if j < some && at +% j < len {
+          let t = from +% at +% j;
           let b = if 0 <= t && t < n {
             let x = i64.xor(b[t], h[j]);
             Bytes.set(b, t, i64.and(x, 255))
@@ -105,7 +105,7 @@ proc rsa.masked(kind: i64, s: Str, from: i64, len: i64, ref seed: Str) -> Str {
         }
       };
       Str.drop(h);
-      continue(i + 1, at + some, b)
+      continue(i +% 1, at +% some, b)
     } else {
       break(b)
     }
@@ -135,7 +135,7 @@ proc rsa.first(s: Str, mask: i64) -> Str {
 
 // The first byte of a block for PSS may have one bit less than the modulus, so that it is smaller. If the
 // modulus has a bit in a byte of its own, that byte is 0 and not part of the block.
-fn rsa.mask(bits: i64) -> i64 { i64.shr_u(255, i64.and(8 - i64.and(bits - 1, 7), 7)) }
+fn rsa.mask(bits: i64) -> i64 { i64.shr_u(255, i64.and(8 - i64.and(bits -% 1, 7), 7)) }
 
 // Whether `sig` is a PSS signature of `hash`, with a salt as long as the hash.
 proc rsa.verify_pss(kind: i64, ref n: Str, ref e: Str, ref hash: Str, ref sig: Str) -> Bool {
@@ -144,21 +144,21 @@ proc rsa.verify_pss(kind: i64, ref n: Str, ref e: Str, ref hash: Str, ref sig: S
   let bits = mont.bits(n);
   // The block: a masked part of `len` bytes, a hash, and a byte 188.
   let skip = if i64.and(bits, 7) == 1 { 1 } else { 0 };
-  let len = Str.len(all) - skip - size - 1;
+  let len = Str.len(all) - skip -% size -% 1;
   let mask = rsa.mask(bits);
-  let fit = Str.len(hash) == size && 0 < Str.len(all) && size + 2 <= len
+  let fit = Str.len(hash) == size && 0 < Str.len(all) && size +% 2 <= len
     && text.byte_at(all, Str.len(all) - 1) == 188 && (skip == 0 || text.byte_at(all, 0) == 0)
     && i64.and(text.byte_at(all, skip), i64.xor(mask, 255)) == 0;
   if fit {
-    let h = text.slice(all, skip + len, skip + len + size);
-    let db = rsa.first(rsa.masked(kind, text.slice(all, skip, skip + len), 0, len, h), mask);
+    let h = text.slice(all, skip +% len, skip +% len +% size);
+    let db = rsa.first(rsa.masked(kind, text.slice(all, skip, skip +% len), 0, len, h), mask);
     // Zeros, a 1, and the salt.
     let zero = loop (i: i64 = 0, ok: Bool = true) -> Bool {
-      if i < len - size - 1 { continue(i + 1, ok && text.byte_at(db, i) == 0) } else { break(ok) }
+      if i < len -% size -% 1 { continue(i + 1, ok && text.byte_at(db, i) == 0) } else { break(ok) }
     };
-    let salt = text.slice(db, len - size, len);
+    let salt = text.slice(db, len -% size, len);
     let want = rsa.salted(kind, hash, salt);
-    let ok = zero && text.byte_at(db, len - size - 1) == 1 && Str.eq(want, h);
+    let ok = zero && text.byte_at(db, len -% size -% 1) == 1 && Str.eq(want, h);
     Str.drop(want);
     Str.drop(salt);
     Str.drop(db);
@@ -239,7 +239,7 @@ proc rsa.secret(ref key: rsa.Key, ref block: Str) -> rsa.Signed {
     text.byte_at(key.n, size - 1)
   );
   let fit = 2048 <= bits && bits <= 4096 && Str.len(block) == size && i64.and(odd, 1) == 1
-    && 0 < other && other <= half && half + other - 1 <= bits && bits <= half + other;
+    && 0 < other && other <= half && half +% other -% 1 <= bits && bits <= half +% other;
   if fit && 0 < k && k <= 80 && bits <= 52 * k && 0 < l && l <= 40 && half <= 52 * l
     && other <= 52 * l && size <= 1000 && 0 < half && 0 < other {
     let w = Array.new(2640, 0);
@@ -287,12 +287,12 @@ proc rsa.sign_pss(kind: i64, ref key: rsa.Key, ref hash: Str, ref salt: Str) -> 
   let size = Str.len(key.n);
   let bits = mont.bits(key.n);
   let skip = if i64.and(bits, 7) == 1 { 1 } else { 0 };
-  let len = size - skip - sha2.size(kind) - 1;
-  let fill = len - Str.len(salt) - 1;
+  let len = size - skip -% sha2.size(kind) -% 1;
+  let fill = len -% Str.len(salt) -% 1;
   if Str.len(hash) == sha2.size(kind) && Str.len(salt) == Str.len(hash) && 0 < fill {
     let h = rsa.salted(kind, hash, salt);
     let zeros = loop (i: i64 = 0, r: Str = "") -> Str {
-      if i < fill + skip { continue(i + 1, text.push_byte(r, 0)) } else { break(r) }
+      if i < fill +% skip { continue(i + 1, text.push_byte(r, 0)) } else { break(r) }
     };
     let db = Str.concat(text.push_byte(zeros, 1), salt);
     let db = rsa.masked(kind, db, skip, len, h);

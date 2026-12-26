@@ -1,0 +1,82 @@
+// A little shell: `sh FILE` reads statements from standard input and prints what they answer, as `sqlite3 -list -nullvalue NULL` does.
+import "std/sqlite.vow";
+import "std/io.vow";
+import "std/env.vow";
+
+proc hex(ref s: Str) -> Str {
+  let d = "0123456789ABCDEF";
+  let out = for i in 0..Str.len(s) with out: Str = "x'" {
+    let b = text.byte_at(s, i);
+    text.push_byte(
+      text.push_byte(out, text.byte_at(d, i64.shr_u(b, 4))), text.byte_at(d, i64.and(b, 15))
+    )
+  };
+  Str.drop(d);
+  std.append(out, "'")
+}
+
+proc cell_text(ref v: sql.Value) -> Str {
+  match v {
+    null => "NULL",
+    int(n) => $"{n}",
+    real(x) => sqlite.real_text(x),
+    text(s) => Str.clone(s),
+    blob(s) => hex(s),
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let path = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = if path == "" { sql.Opened.ok(sqlite.memory()) } else { sqlite.open(path) };
+  Str.drop(path);
+  match opened {
+    error(e) => {
+      let s = sql.message(e);
+      std.print_line(Str.clone(s));
+      Str.drop(s);
+      1
+    },
+    ok(c) => {
+      let input = match io.read_stdin() {
+        ok(s) => s,
+        error(code) => "",
+      };
+      loop (i: i64 = 0) -> Unit {
+        if i < Str.len(input) {
+          let end = sqlite.statement_end(input, i);
+          let q = text.slice(input, i, end);
+          match sql.run(c, q, sql.none()) {
+            ok(r) => {
+              let w = vec.len(r.names);
+              for row in 0..r.count {
+                let line = for k in 0..w with out: Str = "" {
+                  let v = sql.cell(r, row, k);
+                  let t = cell_text(v);
+                  sql.Value.free(v);
+                  std.append(if k == 0 { out } else { std.append(out, "|") }, t)
+                };
+                std.print_line(Str.clone(line));
+                Str.drop(line)
+              }
+              sql.Rows.free(r)
+            },
+            error(e) => {
+              let s = sql.message(e);
+              std.print_line($"Error: {s}");
+              Str.drop(s)
+            },
+          }
+          Str.drop(q);
+          if end <= i { break(Unit.unit) } else { continue(end) }
+        } else {
+          break(Unit.unit)
+        }
+      }
+      Str.drop(input);
+      sql.close(c);
+      0
+    },
+  }
+}

@@ -1,0 +1,2078 @@
+// Vow for the messages of `.proto` files: a type for each, and procs that write and read it.
+import "std/json.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/protobuf.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// `package`: what stands before the names in the files, and `name`: what takes its place; both end with a point, or are "".
+// `parts`: how many parts a large message has, or 0, and `firsts`: the place of the first of them among all messages.
+// `sizes`: see `vproto.lay`. `needs`: 1 for a message that has to have a field, or has such a message in it that is no list.
+// `at`: the place of a message among those that are written, or -1. `entries`: 1 for the messages of a `map`. `messages`, `enums`: their names in Vow.
+type vproto.Plan : Own {
+  plan(
+    p: protobuf.Schema, package: Str, name: Str, derives: Str, at: vec.Vec(i64),
+    entries: vec.Vec(i64), messages: vec.Vec(Str), enums: vec.Vec(Str), parts: vec.Vec(i64),
+    firsts: vec.Vec(i64), sizes: vec.Vec(i64), needs: vec.Vec(i64)
+  ),
+}
+
+fn vproto.free_plan(x: vproto.Plan) -> Unit {
+  let plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  ) = x;
+  let _ = vec.drop(sizes);
+  let _ = vec.drop(needs);
+  let _ = protobuf.free(p);
+  let _ = Str.drop(package);
+  let _ = Str.drop(name);
+  let _ = Str.drop(derives);
+  let _ = vec.drop(at);
+  let _ = vec.drop(entries);
+  let _ = vec.drop(parts);
+  let _ = vec.drop(firsts);
+  let _ = vec.free_all(messages, Str.drop);
+  vec.free_all(enums, Str.drop)
+}
+
+fn vproto.number(ref v: vec.Vec(i64), i: i64) -> i64 { if i in 0..vec.len(v) { v[i] } else { -1 } }
+
+proc vproto.put_at(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) {
+  if i in 0..vec.len(v) { vec.set(v, i, n) } else { v }
+}
+
+proc vproto.row(n: i64, value: i64) -> vec.Vec(i64) {
+  for i in 0..n with v: vec.Vec(i64) = vec.with_capacity(n) { vec.push(v, value) }
+}
+
+// ----- Names -----
+//
+// A name of a `.proto` file stays as it is, but for two cases, in which it gets a `_` at its end:
+// - Vow or the code below has a meaning for it at its place: `vproto.words`, `library`, `of_message`, `of_enum` and `of_choice`.
+// - It ends with `_` already. So `type` and `type_` do not become the same.
+// So no name ends with a single `_` but those of the first case, and the names that vproto makes up do: `x_`, `a0_`, `Order.part0_`. A file cannot
+// have one that means the same.
+
+// The words of the language, which are no names at any place.
+fn vproto.words() -> Str {
+  " type fn proc axiom ghost let match with as returns if else true false Type Own ref loop continue break auto import extern export builtin decreases "
+}
+
+// What names of Vow begin with in the files that the code imports, and in those that these import. A test holds it against `std/`.
+fn vproto.library() -> Str {
+  " i64 f64 Bool Str Unit Eq refl Array Bytes F32s I16s I32s chan eq float gen hash intmap io json list map option pack protobuf random shared simd sort std table text vec "
+}
+
+// What there is of a message, an enum and a `oneof`: constructors, the functions below, and those of `derive`.
+fn vproto.derived() -> Str { "free clone eq eq_true cmp hash show to_json from_json gen " }
+
+fn vproto.of_message() -> Str { " message empty push write read read_onto " }
+
+fn vproto.of_enum() -> Str { " other of number " }
+
+fn vproto.of_choice() -> Str { " none " }
+
+// Whether `name` is one of the words in `list`, which has a space at both ends.
+fn vproto.is_in(list: Str, ref name: Str) -> Bool {
+  let word = Str.push(Str.concat(Str.push("", ' '), name), ' ');
+  let r = text.contains(list, word);
+  let _ = Str.drop(word);
+  let _ = Str.drop(list);
+  r
+}
+
+// The name in Vow. `taken`: Vow has a meaning for it there, besides the words that have one everywhere.
+fn vproto.word(ref name: Str, taken: Bool) -> Str {
+  let end = text.byte_at(name, Str.len(name) - 1);
+  let r = Str.clone(name);
+  if taken || end == '_' || vproto.is_in(vproto.words(), name) { Str.push(r, '_') } else { r }
+}
+
+// The name of something inside of a message, an enum or a `oneof`; `own`: what is there already.
+fn vproto.inner(ref name: Str, own: Str) -> Str {
+  vproto.word(name, vproto.is_in(std.append(own, vproto.derived()), name))
+}
+
+// `CountsByDayEntry`, as protoc says, for the message of the map `counts_by_day`, which the schema calls `map counts_by_day`.
+proc vproto.entry_name(ref part: Str) -> Str {
+  loop (r: Str = "", i: i64 = 4, up: Bool = true) -> Str where 0 <= i {
+    if Str.len(part) <= i {
+      break(Str.concat(r, "Entry"))
+    } else if part[i] == '_' {
+      continue(r, i + 1, true)
+    } else {
+      let small = 'a' <= part[i] && part[i] <= 'z';
+      continue(text.push_byte(r, if up && small { part[i] - 32 } else { part[i] }), i + 1, false)
+    }
+  }
+}
+
+// `r` and behind it the parts of `full` from `from` on, as they are called in Vow.
+proc vproto.add_parts(ref p: protobuf.Schema, r: Str, ref full: Str, from: i64) -> Str {
+  loop (r: Str = r, i: i64 = from) -> Str {
+    let end = option.or(text.find_byte(full, '.', i), Str.len(full));
+    let part = text.slice(full, i, end);
+    let around = text.slice(full, 0, i - 1);
+    let word = if text.starts_with(part, "map ") {
+      vproto.entry_name(part)
+    } else if Str.len(r) == 0 {
+      vproto.word(part, vproto.is_in(vproto.library(), part))
+    } else if map.has(p.names, around) {
+      vproto.inner(part, vproto.of_message())
+    } else {
+      vproto.word(part, false)
+    };
+    Str.drop(part);
+    Str.drop(around);
+    let r = std.append(r, word);
+    if end < Str.len(full) { continue(Str.push(r, '.'), end + 1) } else { break(r) }
+  }
+}
+
+// What stands before the names, in Vow; `name` ends with a point, or is "".
+proc vproto.front(ref p: protobuf.Schema, name: Str) -> Str {
+  if Str.len(name) == 0 {
+    name
+  } else {
+    let short = text.slice(name, 0, Str.len(name) - 1);
+    Str.drop(name);
+    let r = vproto.add_parts(p, "", short, 0);
+    Str.drop(short);
+    Str.push(r, '.')
+  }
+}
+
+// The name in Vow of a message or enum with this full name. `name`: from `vproto.front`.
+proc vproto.name(ref p: protobuf.Schema, ref package: Str, ref name: Str, ref full: Str) -> Str {
+  let inside = if 0 < Str.len(package) {
+    text.starts_with(full, package)
+  } else {
+    !text.starts_with(full, "google.protobuf.")
+  };
+  if inside {
+    vproto.add_parts(p, Str.clone(name), full, Str.len(package))
+  } else {
+    vproto.add_parts(p, "", full, 0)
+  }
+}
+
+proc vproto.message_name(ref x: vproto.Plan, i: i64) -> Str {
+  if i in 0..vec.len(x.messages) { Str.clone(x.messages[i]) } else { "" }
+}
+
+proc vproto.enum_name(ref x: vproto.Plan, i: i64) -> Str {
+  if i in 0..vec.len(x.enums) { Str.clone(x.enums[i]) } else { "" }
+}
+
+// Whether a type without a point in its name has this name: then `word`, or what is left without its `_`, is one in the files.
+proc vproto.is_type(ref x: vproto.Plan, ref word: Str) -> Bool {
+  if vproto.is_in(" i64 f64 Str Bool ", word) {
+    true
+  } else {
+    let short = text.slice(word, 0, Str.len(word) - 1);
+    let one = vproto.word(word, vproto.is_in(vproto.library(), word));
+    let two = vproto.word(short, vproto.is_in(vproto.library(), short));
+    let r = map.has(x.p.names, word) && one == word || map.has(x.p.names, short) && two == word;
+    Str.drop(short);
+    Str.drop(one);
+    Str.drop(two);
+    r
+  }
+}
+
+// The name of a field. The types of later fields could not name a type that a field has the name of.
+proc vproto.field_word(ref x: vproto.Plan, ref name: Str) -> Str {
+  let r = vproto.word(name, false);
+  if !vproto.is_type(x, r) {
+    r
+  } else {
+    let r = if text.byte_at(r, Str.len(r) - 1) == '_' { r } else { Str.push(r, '_') };
+    if vproto.is_type(x, r) { std.append(r, "field_") } else { r }
+  }
+}
+
+// ----- Members -----
+
+// 0: a number, 1: true or false, 2: with a fraction, 3: a text or bytes, 4: an enum, 5: a message.
+fn vproto.sort(kind: i64) -> i64 {
+  match kind {
+    1 => 2,
+    2 => 2,
+    8 => 1,
+    9 => 3,
+    12 => 3,
+    14 => 4,
+    11 => 5,
+    _ => 0,
+  }
+}
+
+// Whether the message of the member is not declared yet where the type of the field is: then the member has its bytes. The type of a `oneof` stands
+// before that of its message.
+fn vproto.is_later(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Bool {
+  let here = vproto.number(x.at, i);
+  let there = vproto.number(x.at, m.target);
+  m.kind == 11 && (here < there || here == there && 0 <= m.choice)
+}
+
+// The type of one value.
+proc vproto.type_of(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Str {
+  let sort = vproto.sort(m.kind);
+  if sort == 0 {
+    "i64"
+  } else if sort == 1 {
+    "Bool"
+  } else if sort == 2 {
+    "f64"
+  } else if sort == 3 || vproto.is_later(x, i, m) {
+    "Str"
+  } else if sort == 4 {
+    vproto.enum_name(x, m.target)
+  } else {
+    vproto.message_name(x, m.target)
+  }
+}
+
+// Whether the field is an option: it can be told that it is missing.
+fn vproto.is_option(ref m: protobuf.Member) -> Bool {
+  !m.repeated && (m.shown && !m.required || m.kind == 11)
+}
+
+fn vproto.is_owned(kind: i64) -> Bool { vproto.sort(kind) == 3 || kind == 11 }
+
+// The type of the field.
+proc vproto.field_type(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Str {
+  let of = vproto.type_of(x, i, m);
+  let front = if m.repeated {
+    "vec.Vec("
+  } else if !vproto.is_option(m) {
+    ""
+  } else if vproto.is_owned(m.kind) {
+    "option.Owned("
+  } else {
+    "option.Option("
+  };
+  let closed = 0 < Str.len(front);
+  let r = Str.concat(front, of);
+  Str.drop(of);
+  if closed { Str.push(r, ')') } else { r }
+}
+
+// A number as the value of this kind, and back.
+proc vproto.made(ref of: Str, kind: i64, n: Str) -> Str {
+  let sort = vproto.sort(kind);
+  let r = if sort == 1 {
+    $"{n} != 0"
+  } else if sort == 2 {
+    $"f64.from_bits({n})"
+  } else if sort == 4 {
+    $"{of}.of({n})"
+  } else {
+    Str.clone(n)
+  };
+  Str.drop(n);
+  r
+}
+
+proc vproto.raw(ref of: Str, kind: i64, v: Str) -> Str {
+  let sort = vproto.sort(kind);
+  let r = if sort == 1 {
+    $"if {v} {{ 1 }} else {{ 0 }}"
+  } else if sort == 2 {
+    $"f64.to_bits({v})"
+  } else if sort == 4 {
+    $"{of}.number({v})"
+  } else {
+    Str.clone(v)
+  };
+  Str.drop(v);
+  r
+}
+
+// ----- Many cases -----
+//
+// The compiler takes `if .. else if ..` 250 deep, and a function whose size grows with the square of a file only up to a point. So a choice by a
+// number is a tree of comparisons, and a message with many fields is read and written in parts.
+
+// A number, and the code for it.
+type vproto.Case : Own { case(number: i64, code: Str) }
+
+fn vproto.free_case(c: vproto.Case) -> Unit {
+  let case(_, code) = c;
+  Str.drop(code)
+}
+
+// `if number_ == 1 { .. } else if ..`, with `other` at the end; `cases` from `from` to `to` are in the order of their numbers.
+proc vproto.push_tree(
+  out: Str, ref cases: vec.Vec(vproto.Case), from: i64, to: i64, ref other: Str
+) -> Str {
+  let middle = i64.div(from + to, 2);
+  if 4 < to - from && middle in 0..vec.len(cases) {
+    let out = std.append(out, $"if number_ < {cases[middle].number} {{\n");
+    let out = vproto.push_tree(out, cases, from, middle, other);
+    let out = std.append(out, "\n} else {\n");
+    let out = vproto.push_tree(out, cases, middle, to, other);
+    std.append(out, "\n}")
+  } else {
+    let out = for k in from..to with out: Str = out {
+      if k in 0..vec.len(cases) {
+        std.append(out, $"if number_ == {cases[k].number} {{\n{cases[k].code}\n}} else ")
+      } else {
+        out
+      }
+    };
+    if from < to { std.append(out, $"{{\n{other}\n}}") } else { Str.concat(out, other) }
+  }
+}
+
+// The tree of these cases, each with a number of its own.
+proc vproto.tree(cases: vec.Vec(vproto.Case), other: Str) -> Str {
+  let cases = sort.vec(cases, fn(ref a, ref b) => a.number <= b.number);
+  let r = vproto.push_tree("", cases, 0, vec.len(cases), other);
+  Str.drop(other);
+  vec.free_all(cases, vproto.free_case);
+  r
+}
+
+// How many values an enum can have for which Vow derives everything, and how many cases a `oneof` and how many fields a message with `--derive`.
+fn vproto.most_derived() -> i64 { 100 }
+
+// How many fields a message or a `oneof` can have, and how many values an enum.
+fn vproto.most_fields() -> i64 { 1000 }
+
+fn vproto.most_values() -> i64 { 10000 }
+
+// A message with more fields is read and written in parts of `vproto.part`.
+fn vproto.wide() -> i64 { 48 }
+
+fn vproto.part() -> i64 { 24 }
+
+// ----- Enums -----
+
+// What `vproto.push_enum` collects: the first value of each number, and four pieces of the code.
+type vproto.Values : Own {
+  values(
+    taken: map.Map(i64), from: vec.Vec(vproto.Case), list: Str, to: Str, shown: Str, same: Str
+  ),
+}
+
+// What an enum has of the words of `--derive` besides `eq` and `show`: a value owns nothing, so there is nothing to free or to clone.
+proc vproto.enum_derives(ref derives: Str) -> Str {
+  let words = text.to_vec(text.split(derives, ", "));
+  let r = for word in words with r: Str = "" {
+    if vproto.is_in(" cmp hash json gen ", word) { std.append(r, $", {word}") } else { r }
+  };
+  vec.free_all(words, Str.drop);
+  r
+}
+
+proc vproto.push_enum(ref x: vproto.Plan, out: Str, ref name: Str, ref e: protobuf.Enum) -> Str {
+  let count = vec.len(e.names);
+  let empty: vec.Vec(vproto.Case) = vec.new();
+  // The first name of each number, and remarks for the others.
+  let taken: map.Map(i64) = map.new(i64);
+  let list: Str = "";
+  let to: Str = "";
+  let shown: Str = "";
+  let same: Str = "";
+  let parts = for k in 0..count
+    with parts: vproto.Values = vproto.Values.values(taken, empty, list, to, shown, same) {
+    let values(taken, from, list, to, shown, same) = parts;
+    let n = vproto.number(e.numbers, k);
+    let key = std.push_i64("", n);
+    let first = map.get(taken, key, -1);
+    let word = if k in 0..vec.len(e.names) {
+      vproto.inner(e.names[k], vproto.of_enum())
+    } else {
+      ""
+    };
+    let r = if first < 0 {
+      vproto.Values.values(
+        map.set(taken, key, k), vec.push(from, vproto.Case.case(n, $"{name}.{word}")),
+        std.append(list, $"{word}, "), std.append(to, $"    {word} => {n},\n"),
+        std.append(shown, $"    {word} => \"{word}\",\n"), same
+      )
+    } else {
+      let of = if first in 0..vec.len(e.names) {
+        vproto.inner(e.names[first], vproto.of_enum())
+      } else {
+        ""
+      };
+      let same = std.append(same, $"// `{word}` is another name of `{of}`.\n");
+      Str.drop(of);
+      vproto.Values.values(taken, from, list, to, shown, same)
+    };
+    Str.drop(key);
+    Str.drop(word);
+    r
+  };
+  let values(taken, from, list, to, shown, same) = parts;
+  map.free(taken, fn(_) => Unit.unit);
+  let many = vproto.most_derived() < vec.len(from);
+  let more = vproto.enum_derives(x.derives);
+  let derives = if many { "" } else { $" derive (eq, show{more})" };
+  Str.drop(more);
+  let out = std.append(
+    out,
+    $"{same}// `other`: a number that the file has no name for.\ntype {name} {{ {list}other(number: i64) }}{derives}\n\n",
+  );
+  let out = std.append(
+    out,
+    $"fn {name}.number(x_: {name}) -> i64 {{\n  match x_ {{\n{to}    other(n_) => n_,\n  }}\n}}\n\n"
+  );
+  let tree = vproto.tree(from, $"{name}.other(number_)");
+  let out = std.append(out, $"fn {name}.of(number_: i64) -> {name} {{\n{tree}\n}}\n\n");
+  let out = if many {
+    std.append(
+      out,
+      $"fn {name}.is_other_(x_: {name}) -> Bool {{\n  match x_ {{\n    other(_) => true,\n    _ => false,\n  }}\n}}\n\nfn {name}.eq(a_: {name}, b_: {name}) -> Bool {{\n  {name}.number(a_) == {name}.number(b_) && {name}.is_other_(a_) == {name}.is_other_(b_)\n}}\n\nfn {name}.show(x_: {name}) -> Str {{\n  match x_ {{\n{shown}    other(n_) => $\"other({{n_}})\",\n  }}\n}}\n\n",
+    )
+  } else {
+    out
+  };
+  Str.drop(tree);
+  Str.drop(derives);
+  Str.drop(list);
+  Str.drop(to);
+  Str.drop(shown);
+  Str.drop(same);
+  out
+}
+
+// ----- Fields -----
+
+// The members of a message in the order of its fields in Vow: those of a `oneof` count as one, at the place of the first.
+// The place of the first member with the same `oneof`, or `k`.
+fn vproto.leader(ref v: vec.Vec(protobuf.Member), k: i64, i: i64) -> i64
+  where 0 <= i decreases k - i {
+  if i < k && k < vec.len(v) {
+    if v[k].choice < 0 {
+      k
+    } else if v[i].choice == v[k].choice {
+      i
+    } else {
+      vproto.leader(v, k, i + 1)
+    }
+  } else {
+    k
+  }
+}
+
+// How many fields the message has in Vow.
+proc vproto.count_fields(ref v: vec.Vec(protobuf.Member)) -> i64 {
+  for k in 0..vec.len(v) with n: i64 = 0 { if vproto.leader(v, k, 0) == k { n + 1 } else { n } }
+}
+
+proc vproto.choice_name(ref x: vproto.Plan, ref message: Str, number: i64) -> Str {
+  for c in x.p.choices with r: Str = "" {
+    if c.number == number && c.message == message {
+      Str.drop(r);
+      Str.clone(c.name)
+    } else {
+      r
+    }
+  }
+}
+
+// The type of the `oneof` in message `i`.
+proc vproto.choice_type(ref x: vproto.Plan, i: i64, choice: i64) -> Str {
+  if i in 0..vec.len(x.p.messages) {
+    let short = vproto.choice_name(x, x.p.messages[i].name, choice);
+    let word = vproto.inner(short, vproto.of_message());
+    let name = vproto.message_name(x, i);
+    let r = $"{name}.{word}";
+    Str.drop(short);
+    Str.drop(word);
+    Str.drop(name);
+    r
+  } else {
+    ""
+  }
+}
+
+// `message(a0_, a1_, ..)`: the fields as variables.
+proc vproto.pattern(ref v: vec.Vec(protobuf.Member)) -> Str {
+  let all = for k in 0..vec.len(v) with s: Str = "" {
+    if vproto.leader(v, k, 0) == k {
+      let s = if 0 < Str.len(s) { std.append(s, ", ") } else { s };
+      std.append(s, $"a{k}_")
+    } else {
+      s
+    }
+  };
+  let r = if Str.len(all) == 0 { "message" } else { $"message({all})" };
+  Str.drop(all);
+  r
+}
+
+// The value of a field that is missing.
+proc vproto.nothing(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Str {
+  let sort = vproto.sort(m.kind);
+  if m.repeated {
+    "vec.new()"
+  } else if vproto.is_option(m) {
+    if vproto.is_owned(m.kind) { "option.Owned.none()" } else { "option.Option.none()" }
+  } else if sort == 1 {
+    "false"
+  } else if sort == 2 {
+    "0.0"
+  } else if sort == 3 {
+    "\"\""
+  } else if sort == 4 {
+    let of = vproto.type_of(x, i, m);
+    let first = if m.target in 0..vec.len(x.p.enums) {
+      vproto.number(x.p.enums[m.target].numbers, 0)
+    } else {
+      0
+    };
+    let r = $"{of}.of({first})";
+    Str.drop(of);
+    r
+  } else {
+    "0"
+  }
+}
+
+// The type of the field in which the member `m` is.
+proc vproto.place_type(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Str {
+  if 0 <= m.choice { vproto.choice_type(x, i, m.choice) } else { vproto.field_type(x, i, m) }
+}
+
+// The code that appends one value `v`. A message goes through a text of its own.
+proc vproto.put(ref of: Str, ref m: protobuf.Member, later: Bool, v: Str) -> Str {
+  let sort = vproto.sort(m.kind);
+  let r = if sort == 3 || later {
+    $"protobuf.push_bytes(out_, {m.number}, {v})"
+  } else if sort == 5 {
+    $"{{\n      let part_ = {of}.push(\"\", {v});\n      let out_ = protobuf.push_bytes(out_, {m.number}, part_);\n      Str.drop(part_);\n      out_\n    }}"
+  } else {
+    let raw = vproto.raw(of, m.kind, Str.clone(v));
+    let r = $"protobuf.put(out_, {m.number}, {m.kind}, {raw})";
+    Str.drop(raw);
+    r
+  };
+  Str.drop(v);
+  r
+}
+
+// ----- Messages in pieces -----
+//
+// `protoc` puts the pieces of a message together before it asks whether all fields are there that have to be. So a message with such fields is not read
+// where the first piece is: `w0_` (`protobuf.Seen`) remembers it, and at the end of the message around it all pieces are read as one.
+
+fn vproto.is_whole(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Bool {
+  m.kind == 11 && !m.repeated && !vproto.is_later(x, i, m) && vproto.number(x.needs, m.target) == 1
+}
+
+// Whether the `oneof` has such a message.
+proc vproto.has_whole(ref x: vproto.Plan, i: i64, choice: i64) -> Bool {
+  if i in 0..vec.len(x.p.messages) {
+    for m in x.p.messages[i].members with r: Bool = false {
+      r || m.choice == choice && vproto.is_whole(x, i, m)
+    }
+  } else {
+    false
+  }
+}
+
+// Whether the field of the member `m` has a `w0_`.
+proc vproto.has_seen(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> Bool {
+  if 0 <= m.choice { vproto.has_whole(x, i, m.choice) } else { vproto.is_whole(x, i, m) }
+}
+
+// ----- What is in a `oneof` -----
+
+// How many slots a value of the member `m` of message `i` takes.
+proc vproto.value_slots(ref x: vproto.Plan, i: i64, ref m: protobuf.Member) -> i64 {
+  let sort = vproto.sort(m.kind);
+  if sort == 4 {
+    2
+  } else if sort == 5 && vproto.number(x.at, m.target) < vproto.number(x.at, i) {
+    vproto.number(x.sizes, m.target)
+  } else {
+    1
+  }
+}
+
+// How many slots all cases of a `oneof` can take together, with messages in it that are not behind pointers: a proc has room for the values of all.
+fn vproto.most_together() -> i64 { 1000 }
+
+// Whether the messages in the `oneof` are behind pointers.
+proc vproto.has_far(ref x: vproto.Plan, i: i64, choice: i64) -> Bool {
+  let sum = if i in 0..vec.len(x.p.messages) {
+    for m in x.p.messages[i].members with n: i64 = 0 {
+      if m.choice == choice { n + vproto.value_slots(x, i, m) } else { n }
+    }
+  } else {
+    0
+  };
+  vproto.most_together() < sum
+}
+
+// Pieces of the code for a `oneof`, one for each of its functions.
+type vproto.Choice : Own {
+  choice(
+    list: Str, puts: Str, numbers: Str, joins: Str, joined: Str, onto: Str,
+    tests: vec.Vec(vproto.Case), reads: vec.Vec(vproto.Case), wholes: vec.Vec(vproto.Case)
+  ),
+}
+
+fn vproto.is_strict(ref x: vproto.Plan, i: i64) -> Bool {
+  if i in 0..vec.len(x.p.messages) { x.p.messages[i].strict } else { false }
+}
+
+// The type and the functions of the `oneof` that is called `of`.
+proc vproto.push_choice(
+  ref x: vproto.Plan, out: Str, i: i64, ref v: vec.Vec(protobuf.Member), choice: i64, ref of: Str
+) -> Str {
+  let far = vproto.has_far(x, i, choice);
+  let empty: vproto.Choice = vproto.Choice.choice(
+    "", "", "", "", "", "", vec.new(), vec.new(), vec.new()
+  );
+  let parts = for m in v with c: vproto.Choice = empty {
+    if m.choice != choice {
+      c
+    } else {
+      let choice(list, puts, numbers, joins, joined, onto, tests, reads, wholes) = c;
+      let case = vproto.inner(m.name, vproto.of_choice());
+      let value = vproto.type_of(x, i, m);
+      let sort = vproto.sort(m.kind);
+      let later = vproto.is_later(x, i, m);
+      let away = far && sort == 5 && !later;
+      let put = if away {
+        $"protobuf.push_far(out_, {m.number}, v_, {value}.push)"
+      } else {
+        vproto.put(value, m, later, "v_")
+      };
+      let held = if away { $"protobuf.Far({value})" } else { Str.clone(value) };
+      let list = std.append(list, $", {case}(value: {held})");
+      Str.drop(held);
+      let puts = std.append(puts, $"    {case}(v_) => {put},\n");
+      Str.drop(put);
+      let numbers = std.append(numbers, $"    {case}(_) => {m.number},\n");
+      let joins = if sort == 5 {
+        std.append(joins, $"    {case}(_) => {m.number},\n")
+      } else {
+        joins
+      };
+      // The parts of a message whose bytes are kept stand behind each other, which means the same as one message.
+      let joined = if later {
+        std.append(
+          joined,
+          $"    {case}(v_) => protobuf.Got.got({of}.{case}(std.append(v_, text.slice(s_, value_, next_))), protobuf.why(why_, \".{m.name}\", protobuf.no_fields(s_, value_, next_))),\n",
+        )
+      } else if sort == 5 {
+        std.append(
+          joined, $"    {case}(v_) => {of}.read{m.number}_(v_, why_, s_, value_, next_, depth_),\n"
+        )
+      } else {
+        joined
+      };
+      // Reads the bytes into what is there of this message. Each has a proc of its own: one for all has no room for a thousand of them.
+      let onto = if sort == 5 && !later {
+        let whole = if away { $"protobuf.Far({value})" } else { Str.clone(value) };
+        let read = if away {
+          $"protobuf.onto(v_, {value}.read_onto, "
+        } else {
+          $"{value}.read_onto(v_, "
+        };
+        let r = std.append(
+          onto,
+          $"proc {of}.read{m.number}_(\n  v_: {whole}, why_: Str, ref s_: Str, value_: i64, next_: i64, depth_: i64\n) -> protobuf.Got({of}) {{\n  let got(v_, bad_) = {read}s_, value_, next_, depth_ - 1);\n  protobuf.Got.got({of}.{case}(v_), protobuf.why(why_, \".{m.name}\", bad_))\n}}\n\n",
+        );
+        Str.drop(whole);
+        Str.drop(read);
+        r
+      } else {
+        onto
+      };
+      let tests = vec.push(tests, vproto.Case.case(m.number, $"wire_ == {protobuf.wire(m.kind)}"));
+      let read = if away {
+        $"{of}.read{m.number}_(protobuf.fresh(proc(_: Unit) => {value}.empty()), why_, s_, value_, next_, depth_)"
+      } else if sort == 5 && !later {
+        $"{of}.read{m.number}_({value}.empty(), why_, s_, value_, next_, depth_)"
+      } else if m.kind == 9 && vproto.is_strict(x, i) {
+        $"let v_ = text.slice(s_, value_, next_);\nlet bad_ = if protobuf.is_text(v_) {{ \"\" }} else {{ \"this is not UTF-8\" }};\nprotobuf.Got.got({of}.{case}(v_), protobuf.why(why_, \".{m.name}\", bad_))"
+      } else {
+        let made = if sort == 3 || sort == 5 {
+          "text.slice(s_, value_, next_)"
+        } else {
+          vproto.made(value, m.kind, $"protobuf.meaning({m.kind}, value_)")
+        };
+        let why = if sort == 5 {
+          $"protobuf.why(why_, \".{m.name}\", protobuf.no_fields(s_, value_, next_))"
+        } else {
+          "why_"
+        };
+        let r = $"protobuf.Got.got({of}.{case}({made}), {why})";
+        Str.drop(why);
+        Str.drop(made);
+        r
+      };
+      Str.drop(case);
+      Str.drop(value);
+      let wholes = if vproto.is_whole(x, i, m) {
+        vec.push(wholes, vproto.Case.case(m.number, "true"))
+      } else {
+        wholes
+      };
+      vproto.Choice.choice(
+        list, puts, numbers, joins, joined, onto, tests,
+        vec.push(reads, vproto.Case.case(m.number, read)), wholes
+      )
+    }
+  };
+  let choice(list, puts, numbers, joins, joined, onto, tests, reads, wholes) = parts;
+  let tests = vproto.tree(tests, "false");
+  let some = 0 < vec.len(wholes);
+  let wholes = vproto.tree(wholes, "false");
+  let reads = vproto.tree(reads, $"protobuf.Got.got({of}.none, why_)");
+  let out = std.append(out, $"type {of} : Own {{ none{list} }} derive (free{x.derives})\n\n");
+  let out = std.append(
+    out,
+    $"proc {of}.put_(out_: Str, ref x_: {of}) -> Str {{\n  match x_ {{\n    none => out_,\n{puts}  }}\n}}\n\nfn {of}.number_(ref x_: {of}) -> i64 {{\n  match x_ {{\n    none => 0,\n{numbers}  }}\n}}\n\nfn {of}.has_(number_: i64, wire_: i64) -> Bool {{\n{tests}\n}}\n\n",
+  );
+  let arguments = "why_: Str, ref s_: Str, number_: i64, value_: i64, next_: i64, depth_: i64";
+  let out = std.append(
+    out, $"{onto}proc {of}.fresh_(\n  {arguments}\n) -> protobuf.Got({of}) {{\n{reads}\n}}\n\n"
+  );
+  // The parts of the same message come together; everything else takes the place of what was there.
+  let first = if Str.len(joins) == 0 {
+    ""
+  } else {
+    $"  if {of}.joins_(x_) == number_ {{\n    {of}.join_(x_, why_, s_, value_, next_, depth_)\n  }} else "
+  };
+  let out = if Str.len(joins) == 0 {
+    out
+  } else {
+    std.append(
+      out,
+      $"fn {of}.joins_(ref x_: {of}) -> i64 {{\n  match x_ {{\n{joins}    _ => 0,\n  }}\n}}\n\nproc {of}.join_(\n  x_: {of}, why_: Str, ref s_: Str, value_: i64, next_: i64, depth_: i64\n) -> protobuf.Got({of}) {{\n  match x_ {{\n{joined}    rest_ => protobuf.Got.got(rest_, why_),\n  }}\n}}\n\n",
+    )
+  };
+  let out = std.append(
+    out,
+    $"proc {of}.take_(\n  x_: {of}, {arguments}\n) -> protobuf.Got({of}) {{\n{first}{{\n    {of}.free(x_);\n    {of}.fresh_(why_, s_, number_, value_, next_, depth_)\n  }}\n}}\n\n",
+  );
+  // A message that is read at the end takes the place of another field where it stands.
+  let out = if some {
+    std.append(
+      out,
+      $"fn {of}.whole_(number_: i64) -> Bool {{\n{wholes}\n}}\n\nproc {of}.without_(x_: {of}, number_: i64) -> {of} {{\n  if {of}.number_(x_) == number_ {{\n    x_\n  }} else {{\n    {of}.free(x_);\n    {of}.none\n  }}\n}}\n\n",
+    )
+  } else {
+    out
+  };
+  Str.drop(wholes);
+  Str.drop(first);
+  Str.drop(arguments);
+  Str.drop(list);
+  Str.drop(puts);
+  Str.drop(numbers);
+  Str.drop(joins);
+  Str.drop(joined);
+  Str.drop(onto);
+  Str.drop(tests);
+  Str.drop(reads);
+  out
+}
+
+// ----- Writing -----
+
+// Whether the code of message `i` calls itself. Then its parts are a group of procs that call each other.
+proc vproto.has_itself(ref x: vproto.Plan, i: i64, ref v: vec.Vec(protobuf.Member)) -> Bool {
+  for m in v with r: Bool = false {
+    r || m.kind == 11 && m.target == i && !vproto.is_later(x, i, m)
+  }
+}
+
+// A piece of the writer: the members from `from` up to `to` in the order of their numbers, one, or several of the same `oneof`.
+type vproto.Piece { piece(from: i64, to: i64) }
+
+fn vproto.choice_at(ref v: vec.Vec(protobuf.Member), k: i64) -> i64 {
+  if k in 0..vec.len(v) { v[k].choice } else { -1 }
+}
+
+proc vproto.pieces(ref v: vec.Vec(protobuf.Member), ref order: vec.Vec(i64)) -> vec.Vec(
+  vproto.Piece
+) {
+  loop (r: vec.Vec(vproto.Piece) = vec.new(), i: i64 = 0) -> vec.Vec(vproto.Piece) {
+    if vec.len(order) <= i {
+      break(r)
+    } else {
+      let choice = vproto.choice_at(v, vproto.number(order, i));
+      let end = loop (k: i64 = i + 1) -> i64 {
+        if k < vec.len(order) && 0 <= choice
+          && vproto.choice_at(v, vproto.number(order, k)) == choice {
+          continue(k + 1)
+        } else {
+          break(k)
+        }
+      };
+      continue(vec.push(r, vproto.Piece.piece(i, end)), end)
+    }
+  }
+}
+
+fn vproto.number_at(ref v: vec.Vec(protobuf.Member), k: i64) -> i64 {
+  if k in 0..vec.len(v) { v[k].number } else { -1 }
+}
+
+// The code for one piece. `entry`: the message is one of a `map`, whose key and value are always written.
+proc vproto.push_piece(
+  ref x: vproto.Plan, out: Str, i: i64, ref v: vec.Vec(protobuf.Member), ref order: vec.Vec(i64),
+  piece: vproto.Piece, entry: Bool
+) -> Str {
+  let k = vproto.number(order, piece.from);
+  if !(k in 0..vec.len(v)) {
+    out
+  } else if 0 <= v[k].choice {
+    let of = vproto.choice_type(x, i, v[k].choice);
+    let place = vproto.leader(v, k, 0);
+    let put = $"{of}.put_(out_, a{place}_)";
+    // Other fields can stand between those of a `oneof`.
+    let all = for m in v with n: i64 = 0 { if m.choice == v[k].choice { n + 1 } else { n } };
+    let r = if piece.to - piece.from == all {
+      $"  let out_ = {put};\n"
+    } else {
+      let last = vproto.number_at(v, vproto.number(order, piece.to - 1));
+      $"  let n_ = {of}.number_(a{place}_);\n  let out_ = if {v[k].number} <= n_ && n_ <= {last} {{ {put} }} else {{ out_ }};\n"
+    };
+    Str.drop(of);
+    Str.drop(put);
+    std.append(out, r)
+  } else {
+    let of = vproto.type_of(x, i, v[k]);
+    let sort = vproto.sort(v[k].kind);
+    let later = vproto.is_later(x, i, v[k]);
+    let number = v[k].number;
+    let kind = v[k].kind;
+    let r = if v[k].repeated && (sort == 3 || sort == 5) {
+      let put = vproto.put(of, v[k], later, "v_");
+      let r = $"  let out_ = for v_ in a{k}_ with out_: Str = out_ {{\n    {put}\n  }};\n";
+      Str.drop(put);
+      r
+    } else if v[k].repeated {
+      let raw = vproto.raw(of, kind, "v_");
+      let packed = if v[k].packed { "true" } else { "false" };
+      let r = $"  let out_ = protobuf.put_all(out_, {number}, {kind}, {packed}, a{k}_, fn(v_) => {raw});\n";
+      Str.drop(raw);
+      Str.drop(packed);
+      r
+    } else if vproto.is_option(v[k]) {
+      let put = vproto.put(of, v[k], later, "v_");
+      let none = if entry { $"protobuf.push_bytes(out_, {number}, \"\")" } else { "out_" };
+      let r = $"  let out_ = match a{k}_ {{\n    some(v_) => {put},\n    none => {none},\n  }};\n";
+      Str.drop(put);
+      Str.drop(none);
+      r
+    } else {
+      let put = vproto.put(of, v[k], later, $"a{k}_");
+      let r = if v[k].required || entry {
+        $"  let out_ = {put};\n"
+      } else {
+        let raw = if sort == 3 {
+          $"0 < Str.len(a{k}_)"
+        } else if sort == 1 {
+          $"a{k}_"
+        } else {
+          std.append(vproto.raw(of, kind, $"a{k}_"), " != 0")
+        };
+        let r = $"  let out_ = if {raw} {{ {put} }} else {{ out_ }};\n";
+        Str.drop(raw);
+        r
+      };
+      Str.drop(put);
+      r
+    };
+    Str.drop(of);
+    std.append(out, r)
+  }
+}
+
+type vproto.Two : Own { two(a: Str, b: Str) }
+
+// The writer of message `i`: `push`, and before it a proc for each `vproto.part` pieces if there are many.
+proc vproto.push_writer(
+  ref x: vproto.Plan, out: Str, i: i64, ref name: Str, ref v: vec.Vec(protobuf.Member),
+  ref order: vec.Vec(i64), entry: Bool
+) -> Str {
+  let pieces = vproto.pieces(v, order);
+  let count = vec.len(pieces);
+  let wide = vproto.wide() < count;
+  let size = if wide { vproto.part() } else { std.max(count, 1) };
+  let start = vproto.Two.two("", "");
+  let made = for j in 0..i64.div(count + size - 1, size) with r: vproto.Two = start {
+    let two(parts, body) = r;
+    let from = j * size;
+    let to = std.min(from + size, count);
+    let steps = for k in from..to with s: Str = "" {
+      if k in 0..vec.len(pieces) {
+        vproto.push_piece(x, s, i, v, order, pieces[k], entry)
+      } else {
+        s
+      }
+    };
+    let r = if !wide {
+      vproto.Two.two(parts, Str.concat(body, steps))
+    } else {
+      // Each field of the part once.
+      let used: vec.Vec(i64) = for k in from..to with used: vec.Vec(i64) = vec.new() {
+        let place = if k in 0..vec.len(pieces) {
+          vproto.leader(v, vproto.number(order, pieces[k].from), 0)
+        } else {
+          0
+        };
+        let seen = for u in used with r: Bool = false { r || u == place };
+        if seen { used } else { vec.push(used, place) }
+      };
+      let params = for k in used with s: Str = "" {
+        if k in 0..vec.len(v) {
+          let of = vproto.place_type(x, i, v[k]);
+          let owned = v[k].repeated || 0 <= v[k].choice || vproto.is_owned(v[k].kind);
+          let s = std.append(s, if owned { $", ref a{k}_: {of}" } else { $", a{k}_: {of}" });
+          Str.drop(of);
+          s
+        } else {
+          s
+        }
+      };
+      let given = for k in used with s: Str = "" { std.append(s, $", a{k}_") };
+      vec.drop(used);
+      let parts = std.append(
+        parts, $"proc {name}.put{j}_(out_: Str{params}) -> Str {{\n{steps}  out_\n}}\n\n"
+      );
+      let body = std.append(body, $"  let out_ = {name}.put{j}_(out_{given});\n");
+      Str.drop(params);
+      Str.drop(given);
+      vproto.Two.two(parts, body)
+    };
+    Str.drop(steps);
+    r
+  };
+  vec.drop(pieces);
+  let two(parts, body) = made;
+  let group = wide && vproto.has_itself(x, i, v);
+  let out = std.append(if group { Str.concat(out, "rec {\n") } else { out }, parts);
+  let end = if group { "}\n\n" } else { "" };
+  let pattern = vproto.pattern(v);
+  let apart = if count == 0 { "" } else { $"  let {pattern} = x_;\n" };
+  let out = std.append(
+    out,
+    $"// Appends the fields of `x_`.\nproc {name}.push(out_: Str, ref x_: {name}) -> Str {{\n{apart}{body}  out_\n}}\n\n{end}// The bytes of `x_`.\nproc {name}.write(ref x_: {name}) -> Str {{ {name}.push(\"\", x_) }}\n\n",
+  );
+  Str.drop(end);
+  Str.drop(body);
+  Str.drop(apart);
+  Str.drop(pattern);
+  out
+}
+
+// ----- Reading -----
+
+fn vproto.has_mark(ref m: protobuf.Member) -> Bool { m.required && m.kind != 11 }
+
+// The lines of the reader for the member `k`: the variable of its field gets a new value if the field in the bytes has its number.
+proc vproto.push_step(
+  ref x: vproto.Plan, out: Str, i: i64, ref v: vec.Vec(protobuf.Member), k: i64
+) -> Str
+  where 0 <= k, k < vec.len(v) {
+  let of = vproto.type_of(x, i, v[k]);
+  let sort = vproto.sort(v[k].kind);
+  let later = vproto.is_later(x, i, v[k]);
+  let kind = v[k].kind;
+  let number = v[k].number;
+  let wire = protobuf.wire(kind);
+  let row = v[k].repeated && sort != 3 && sort != 5;
+  let test = if row && wire != 2 { $"(wire_ == {wire} || wire_ == 2)" } else { $"wire_ == {wire}" };
+  // How the value `v_` is put into its field.
+  let put = if v[k].repeated {
+    $"vec.push(a{k}_, v_)"
+  } else if !vproto.is_option(v[k]) {
+    "v_"
+  } else if vproto.is_owned(kind) {
+    "option.Owned.some(v_)"
+  } else {
+    "option.Option.some(v_)"
+  };
+  // What the field was before.
+  let old = if v[k].repeated || sort != 3 {
+    ""
+  } else if vproto.is_option(v[k]) {
+    $"        option.free(a{k}_, Str.drop);\n"
+  } else {
+    $"        Str.drop(a{k}_);\n"
+  };
+  let r = if 0 <= v[k].choice {
+    let choice = vproto.choice_type(x, i, v[k].choice);
+    let r = if vproto.has_whole(x, i, v[k].choice) {
+      $"      let w{k}_ = if !{choice}.has_(number_, wire_) {{\n        w{k}_\n      }} else if {choice}.whole_(number_) {{\n        protobuf.see(w{k}_, number_, value_, next_)\n      }} else {{\n        protobuf.unseen()\n      }};\n      let got(a{k}_, why_) = if !{choice}.has_(number_, wire_) {{\n        protobuf.Got.got(a{k}_, why_)\n      }} else if {choice}.whole_(number_) {{\n        protobuf.Got.got({choice}.without_(a{k}_, number_), why_)\n      }} else {{\n        {choice}.take_(a{k}_, why_, s_, number_, value_, next_, depth_)\n      }};\n"
+    } else {
+      $"      let got(a{k}_, why_) = if {choice}.has_(number_, wire_) {{\n        {choice}.take_(a{k}_, why_, s_, number_, value_, next_, depth_)\n      }} else {{\n        protobuf.Got.got(a{k}_, why_)\n      }};\n"
+    };
+    Str.drop(choice);
+    r
+  } else if row {
+    let make = vproto.made(of, kind, "n_");
+    let r = $"      let got(a{k}_, bad_) = if number_ == {number} && {test} {{\n        let f_ = protobuf.Field.field(number_, wire_, value_, next_);\n        protobuf.take_all(a{k}_, s_, f_, {kind}, fn(n_) => {make})\n      }} else {{\n        protobuf.Got.got(a{k}_, \"\")\n      }};\n      let why_ = protobuf.why(why_, \".{v[k].name}\", bad_);\n";
+    Str.drop(make);
+    r
+  } else if vproto.is_whole(x, i, v[k]) {
+    $"      let w{k}_ = if number_ == {number} && {test} {{\n        protobuf.see(w{k}_, number_, value_, next_)\n      }} else {{\n        w{k}_\n      }};\n"
+  } else if sort == 5 && !later {
+    // Parts of the same message come together; a list begins with an empty one.
+    let begin = if v[k].repeated {
+      $"let part_ = {of}.empty();\n"
+    } else {
+      $"let part_ = match a{k}_ {{\n          some(v_) => v_,\n          none => {of}.empty(),\n        }};\n"
+    };
+    let r = $"      let got(a{k}_, bad_) = if number_ == {number} && {test} {{\n        {begin}        let got(v_, bad_) = {of}.read_onto(part_, s_, value_, next_, depth_ - 1);\n        protobuf.Got.got({put}, bad_)\n      }} else {{\n        protobuf.Got.got(a{k}_, \"\")\n      }};\n      let why_ = protobuf.why(why_, \".{v[k].name}\", bad_);\n";
+    Str.drop(begin);
+    r
+  } else if kind == 9 && vproto.is_strict(x, i) {
+    $"      let got(a{k}_, bad_) = if number_ == {number} && {test} {{\n        let v_ = text.slice(s_, value_, next_);\n        let bad_ = if protobuf.is_text(v_) {{ \"\" }} else {{ \"this is not UTF-8\" }};\n{old}        protobuf.Got.got({put}, bad_)\n      }} else {{\n        protobuf.Got.got(a{k}_, \"\")\n      }};\n      let why_ = protobuf.why(why_, \".{v[k].name}\", bad_);\n"
+  } else {
+    let value = if sort == 3 || sort == 5 {
+      "text.slice(s_, value_, next_)"
+    } else {
+      vproto.made(of, kind, $"protobuf.meaning({kind}, value_)")
+    };
+    // The parts of a message whose bytes are kept stand behind each other, which means the same as one message.
+    let join = if sort == 5 && !v[k].repeated {
+      $"        let v_ = match a{k}_ {{\n          some(old_) => std.append(old_, v_),\n          none => v_,\n        }};\n"
+    } else {
+      Str.clone(old)
+    };
+    let r = if sort == 5 {
+      $"      let got(a{k}_, bad_) = if number_ == {number} && {test} {{\n        let v_ = {value};\n{join}        protobuf.Got.got({put}, protobuf.no_fields(s_, value_, next_))\n      }} else {{\n        protobuf.Got.got(a{k}_, \"\")\n      }};\n      let why_ = protobuf.why(why_, \".{v[k].name}\", bad_);\n"
+    } else {
+      $"      let a{k}_ = if number_ == {number} && {test} {{\n        let v_ = {value};\n{join}        {put}\n      }} else {{\n        a{k}_\n      }};\n"
+    };
+    Str.drop(value);
+    Str.drop(join);
+    r
+  };
+  // A member that has to be there and is no option needs a mark that it was.
+  let r = if vproto.has_mark(v[k]) {
+    std.append(r, $"      let has{k}_ = has{k}_ || number_ == {number} && {test};\n")
+  } else {
+    r
+  };
+  Str.drop(test);
+  Str.drop(old);
+  Str.drop(put);
+  Str.drop(of);
+  std.append(out, r)
+}
+
+// The lines that read the message of the member `k` when all of its pieces are known, or "".
+proc vproto.push_end(
+  ref x: vproto.Plan, out: Str, i: i64, ref v: vec.Vec(protobuf.Member), k: i64
+) -> Str
+  where 0 <= k, k < vec.len(v) {
+  if !vproto.has_seen(x, i, v[k]) {
+    out
+  } else if 0 <= v[k].choice {
+    let choice = vproto.choice_type(x, i, v[k].choice);
+    let out = std.append(
+      out,
+      $"      let got(a{k}_, why_) = if w{k}_.number == 0 || 0 < Str.len(why_) {{\n        protobuf.Got.got(a{k}_, why_)\n      }} else if w{k}_.more {{\n        let t_ = protobuf.pieces(s_, w{k}_, to_);\n        let r_ = {choice}.take_(a{k}_, why_, t_, w{k}_.number, 0, Str.len(t_), depth_);\n        Str.drop(t_);\n        r_\n      }} else {{\n        {choice}.take_(a{k}_, why_, s_, w{k}_.number, w{k}_.from, w{k}_.to, depth_)\n      }};\n",
+    );
+    Str.drop(choice);
+    out
+  } else {
+    let of = vproto.type_of(x, i, v[k]);
+    let out = std.append(
+      out,
+      $"      let got(a{k}_, bad_) = if w{k}_.number == 0 || 0 < Str.len(why_) {{\n        protobuf.Got.got(a{k}_, \"\")\n      }} else {{\n        let part_ = match a{k}_ {{\n          some(v_) => v_,\n          none => {of}.empty(),\n        }};\n        let got(v_, bad_) = if w{k}_.more {{\n          let t_ = protobuf.pieces(s_, w{k}_, to_);\n          let r_ = {of}.read_onto(part_, t_, 0, Str.len(t_), depth_ - 1);\n          Str.drop(t_);\n          r_\n        }} else {{\n          {of}.read_onto(part_, s_, w{k}_.from, w{k}_.to, depth_ - 1)\n        }};\n        protobuf.Got.got(option.Owned.some(v_), bad_)\n      }};\n      let why_ = protobuf.why(why_, \".{v[k].name}\", bad_);\n",
+    );
+    Str.drop(of);
+    out
+  }
+}
+
+// The variables of the fields in `list`, each with its mark and its `w0_`, in four forms: `a0_, `, `a0_: T, `, `a0_: T = a0_, ` and `a0_, ` with `false` for a
+// mark.
+proc vproto.fields(
+  ref x: vproto.Plan, i: i64, ref v: vec.Vec(protobuf.Member), ref list: vec.Vec(i64), form: i64
+) -> Str {
+  for k in list with s: Str = "" {
+    if !(k in 0..vec.len(v)) {
+      s
+    } else {
+      let of = if form == 1 || form == 2 { vproto.place_type(x, i, v[k]) } else { "" };
+      let s = std.append(
+        s,
+        if form == 1 {
+          $"a{k}_: {of}, "
+        } else if form == 2 {
+          $"a{k}_: {of} = a{k}_, "
+        } else {
+          $"a{k}_, "
+        },
+      );
+      Str.drop(of);
+      let s = if vproto.has_seen(x, i, v[k]) {
+        std.append(
+          s,
+          if form == 1 {
+            $"w{k}_: protobuf.Seen, "
+          } else if form == 2 {
+            $"w{k}_: protobuf.Seen = protobuf.unseen(), "
+          } else if form == 3 {
+            "protobuf.unseen(), "
+          } else {
+            $"w{k}_, "
+          },
+        )
+      } else {
+        s
+      };
+      if vproto.has_mark(v[k]) {
+        std.append(
+          s,
+          if form == 1 {
+            $"has{k}_: Bool, "
+          } else if form == 2 {
+            $"has{k}_: Bool = false, "
+          } else if form == 3 {
+            "false, "
+          } else {
+            $"has{k}_, "
+          },
+        )
+      } else {
+        s
+      }
+    }
+  }
+}
+
+// `if !has0_ { "..: this field has to be there" } else ` for each field in `list` that has to be there.
+// The value of an entry of a map has to be there if it has such a field.
+proc vproto.missing(
+  ref x: vproto.Plan, i: i64, ref v: vec.Vec(protobuf.Member), ref list: vec.Vec(i64)
+) -> Str {
+  let entry = vproto.number(x.entries, i) == 1;
+  for k in list with s: Str = "" {
+    if k in 0..vec.len(v) {
+      if v[k].required || entry && vproto.is_whole(x, i, v[k]) {
+        let there = if v[k].kind == 11 { $"!option.has(a{k}_)" } else { $"!has{k}_" };
+        let s = std.append(
+          s, $"if {there} {{\n        \".{v[k].name}: this field has to be there\"\n      }} else "
+        );
+        Str.drop(there);
+        s
+      } else {
+        s
+      }
+    } else {
+      s
+    }
+  }
+}
+
+// Without the `, ` at its end.
+fn vproto.shorter(s: Str) -> Str { text.truncate(s, Str.len(s) - 2) }
+
+// A message with many fields: `type M.part0_` with some of them, and `M.take0_`, which puts a field of the bytes into it.
+proc vproto.push_part(
+  ref x: vproto.Plan, r: vproto.Two, i: i64, ref name: Str, ref v: vec.Vec(protobuf.Member), j: i64,
+  ref list: vec.Vec(i64)
+) -> vproto.Two {
+  let two(out, procs) = r;
+  let types = vproto.shorter(vproto.fields(x, i, v, list, 1));
+  let all = vproto.shorter(vproto.fields(x, i, v, list, 0));
+  let steps = for k in list with s: Str = "" {
+    if k in 0..vec.len(v) { vproto.push_step(x, s, i, v, k) } else { s }
+  };
+  let missing = vproto.missing(x, i, v, list);
+  let part = $"{name}.part{j}_";
+  let out = std.append(out, $"type {part} : Own {{ part({types}) }}\n\n");
+  let procs = std.append(
+    procs,
+    $"proc {name}.take{j}_(\n  x_: {part}, why_: Str, ref s_: Str, number_: i64, wire_: i64, value_: i64, next_: i64, depth_: i64\n) -> protobuf.Got({part}) {{\n  let part({all}) = x_;\n{steps}  protobuf.Got.got({part}.part({all}), why_)\n}}\n\n",
+  );
+  let ends = for k in list with s: Str = "" {
+    if k in 0..vec.len(v) { vproto.push_end(x, s, i, v, k) } else { s }
+  };
+  let procs = if Str.len(ends) == 0 {
+    procs
+  } else {
+    std.append(
+      procs,
+      $"proc {name}.end{j}_(\n  x_: {part}, why_: Str, ref s_: Str, to_: i64, depth_: i64\n) -> protobuf.Got({part}) {{\n  let part({all}) = x_;\n{ends}  protobuf.Got.got({part}.part({all}), why_)\n}}\n\n",
+    )
+  };
+  Str.drop(ends);
+  let procs = if Str.len(missing) == 0 {
+    procs
+  } else {
+    std.append(
+      procs,
+      $"proc {name}.missing{j}_(ref x_: {part}) -> Str {{\n  let part({all}) = x_;\n  {missing}{{\n    \"\"\n  }}\n}}\n\n",
+    )
+  };
+  Str.drop(part);
+  Str.drop(types);
+  Str.drop(all);
+  Str.drop(steps);
+  Str.drop(missing);
+  vproto.Two.two(out, procs)
+}
+
+proc vproto.push_read(out: Str, ref name: Str) -> Str {
+  std.append(
+    out,
+    $"// The message that has these bytes, or why they are none.\nproc {name}.read(ref s_: Str) -> json.As({name}) {{\n  let got(x_, why_) = {name}.read_onto({name}.empty(), s_, 0, Str.len(s_), 101);\n  if 0 < Str.len(why_) {{\n    {name}.free(x_);\n    json.As.error(why_)\n  }} else {{\n    Str.drop(why_);\n    json.As.ok(x_)\n  }}\n}}\n\n",
+  )
+}
+
+// Pieces of `read_onto`; `out` has all that stands before it, and `procs` what belongs to the same group: a message that has itself in it is read by
+// procs that call each other.
+type vproto.Reader : Own {
+  reader(out: Str, procs: Str, variables: Str, again: Str, steps: Str, whole: Str, missing: Str),
+}
+
+// A test that is true for all fields in `list` and few others: the lowest and the highest number of their members.
+proc vproto.push_range(
+  ref x: vproto.Plan, i: i64, ref v: vec.Vec(protobuf.Member), ref list: vec.Vec(i64)
+) -> Str {
+  let first = vproto.number(list, 0);
+  let last = vproto.number(list, vec.len(list) - 1);
+  let r = for k in first..vec.len(v) with r: vproto.Piece = vproto.Piece.piece(536870912, 0) {
+    let place = vproto.leader(v, k, 0);
+    if first <= place && place <= last {
+      let n = vproto.number_at(v, k);
+      vproto.Piece.piece(std.min(r.from, n), std.max(r.to, n))
+    } else {
+      r
+    }
+  };
+  $"{r.from} <= number_ && number_ <= {r.to}"
+}
+
+// The fields are variables of a loop, or parts of the message are, if it has many. An error stands in `why_` until the loop comes round.
+proc vproto.push_reader(
+  ref x: vproto.Plan, out: Str, i: i64, ref name: Str, ref v: vec.Vec(protobuf.Member)
+) -> Str {
+  let all: vec.Vec(i64) = for k in 0..vec.len(v) with r: vec.Vec(i64) = vec.new() {
+    if vproto.leader(v, k, 0) == k { vec.push(r, k) } else { r }
+  };
+  let count = vec.len(all);
+  let pattern = vproto.pattern(v);
+  let begin = if count == 0 { $"  {name}.free(x_);\n" } else { $"  let {pattern} = x_;\n" };
+  let wide = vproto.wide() < count;
+  let start: vproto.Reader = vproto.Reader.reader(out, "", "", "", "", "", "");
+  let made = if !wide {
+    let reader(out, procs, variables, again, steps, whole, missing) = start;
+    let steps = for k in all with s: Str = steps {
+      if k in 0..vec.len(v) { vproto.push_step(x, s, i, v, k) } else { s }
+    };
+    let ends = vproto.missing(x, i, v, all);
+    let ends = if 0 < Str.len(ends) {
+      let r = $"      let why_ = if 0 < Str.len(why_) {{\n        why_\n      }} else {{\n        Str.drop(why_);\n        {ends}{{\n          \"\"\n        }}\n      }};\n";
+      Str.drop(ends);
+      r
+    } else {
+      ends
+    };
+    let missing = for k in all with s: Str = missing {
+      if k in 0..vec.len(v) { vproto.push_end(x, s, i, v, k) } else { s }
+    };
+    vproto.Reader.reader(
+      out, procs, std.append(variables, vproto.fields(x, i, v, all, 2)),
+      std.append(again, vproto.fields(x, i, v, all, 0)), steps, whole, std.append(missing, ends)
+    )
+  } else {
+    let size = vproto.part();
+    for j in 0..i64.div(count + size - 1, size) with r: vproto.Reader = start {
+      let reader(out, procs, variables, again, steps, whole, missing) = r;
+      let list: vec.Vec(i64) = for k in j * size..std.min((j + 1) * size, count)
+        with r: vec.Vec(i64) = vec.new() {
+        vec.push(r, vproto.number(all, k))
+      };
+      let two(out, procs) = vproto.push_part(x, vproto.Two.two(out, procs), i, name, v, j, list);
+      let given = vproto.shorter(vproto.fields(x, i, v, list, 3));
+      let taken = vproto.shorter(vproto.fields(x, i, v, list, 0));
+      let ends = vproto.missing(x, i, v, list);
+      let whole_there = for k in list with r: Bool = false {
+        r || k in 0..vec.len(v) && vproto.has_seen(x, i, v[k])
+      };
+      let missing = if whole_there {
+        std.append(
+          missing, $"      let got(p{j}_, why_) = {name}.end{j}_(p{j}_, why_, s_, to_, depth_);\n"
+        )
+      } else {
+        missing
+      };
+      let missing = if Str.len(ends) == 0 {
+        missing
+      } else {
+        std.append(
+          missing,
+          $"      let why_ = if 0 < Str.len(why_) {{\n        why_\n      }} else {{\n        Str.drop(why_);\n        {name}.missing{j}_(p{j}_)\n      }};\n",
+        )
+      };
+      let test = vproto.push_range(x, i, v, list);
+      let r = vproto.Reader.reader(
+        out, procs,
+        std.append(variables, $"p{j}_: {name}.part{j}_ = {name}.part{j}_.part({given}), "),
+        std.append(again, $"p{j}_, "),
+        std.append(
+          steps,
+          $"      let got(p{j}_, why_) = if {test} {{\n        {name}.take{j}_(p{j}_, why_, s_, number_, wire_, value_, next_, depth_)\n      }} else {{\n        protobuf.Got.got(p{j}_, why_)\n      }};\n",
+        ),
+        std.append(whole, $"  let part({taken}) = p{j}_;\n"), missing
+      );
+      Str.drop(test);
+      Str.drop(ends);
+      Str.drop(given);
+      Str.drop(taken);
+      vec.drop(list);
+      r
+    }
+  };
+  vec.drop(all);
+  let reader(out, procs, variables, again, steps, whole, missing) = made;
+  let group = wide && vproto.has_itself(x, i, v);
+  let out = std.append(if group { Str.concat(out, "rec {\n") } else { out }, procs);
+  let end = if group { "}\n\n" } else { "" };
+  // The parts are put together by a proc of their own, which keeps `read_onto` at half the depth.
+  let types = if wide {
+    for j in 0..i64.div(count + vproto.part() - 1, vproto.part()) with s: Str = "" {
+      std.append(s, $"p{j}_: {name}.part{j}_, ")
+    }
+  } else {
+    ""
+  };
+  let given = vproto.shorter(Str.clone(again));
+  let types = vproto.shorter(types);
+  let out = if wide {
+    std.append(out, $"proc {name}.whole_({types}) -> {name} {{\n{whole}  {name}.{pattern}\n}}\n\n")
+  } else {
+    out
+  };
+  let done = if wide { $"{name}.whole_({given})" } else { $"{name}.{pattern}" };
+  Str.drop(types);
+  Str.drop(given);
+  let out = std.append(
+    out,
+    $"// Reads the bytes of `s_` from `from_` to `to_` into `x_`. `depth_`: how many messages can be inside of each other, `x_` counted.\nproc {name}.read_onto(\n  x_: {name}, ref s_: Str, from_: i64, to_: i64, depth_: i64\n) -> protobuf.Got({name}) {{\n{begin}  loop ({variables}why_: Str = \"\", i_: i64 = from_) -> protobuf.Got({name}) {{\n    let field(number_, wire_, value_, next_) = protobuf.field(s_, i_, to_);\n    if 0 < Str.len(why_) || depth_ < 1 || to_ <= i_ || next_ < 0 {{\n      let why_ = if 0 < Str.len(why_) {{\n        why_\n      }} else {{\n        Str.drop(why_);\n        if depth_ < 1 {{\n          \"too many messages are inside of each other\"\n        }} else if i_ < to_ {{\n          \"this is no field\"\n        }} else {{\n          \"\"\n        }}\n      }};\n{missing}      break(protobuf.Got.got({done}, why_))\n    }} else {{\n{steps}      continue({again}why_, next_)\n    }}\n  }}\n}}\n\n{end}",
+  );
+  Str.drop(end);
+  Str.drop(done);
+  Str.drop(begin);
+  Str.drop(pattern);
+  Str.drop(variables);
+  Str.drop(again);
+  Str.drop(steps);
+  Str.drop(whole);
+  Str.drop(missing);
+  vproto.push_read(out, name)
+}
+
+// ----- Messages -----
+
+// What stands before the type of a message, its fields, remarks, and the values of `empty`.
+type vproto.Fields : Own { fields(out: Str, list: Str, notes: Str, nothing: Str) }
+
+proc vproto.push_message(ref x: vproto.Plan, out: Str, i: i64) -> Str
+  where 0 <= i, i < vec.len(x.p.messages) {
+  let name = vproto.message_name(x, i);
+  let entry = vproto.number(x.entries, i) == 1;
+  let parts = for k in 0..vec.len(x.p.messages[i].members)
+    with r: vproto.Fields = vproto.Fields.fields(out, "", "", "") {
+    if !(k in 0..vec.len(x.p.messages[i].members)) {
+      r
+    } else {
+      let fields(out, list, notes, nothing) = r;
+      let notes = if vproto.is_later(x, i, x.p.messages[i].members[k]) {
+        let of = vproto.message_name(x, x.p.messages[i].members[k].target);
+        let s = std.append(
+          notes,
+          $"// `{x.p.messages[i].members[k].name}`: the bytes of a `{of}`, which has this message in it; `{of}.read` reads them.\n",
+        );
+        Str.drop(of);
+        s
+      } else {
+        notes
+      };
+      if vproto.leader(x.p.messages[i].members, k, 0) != k {
+        vproto.Fields.fields(out, list, notes, nothing)
+      } else {
+        let choice = x.p.messages[i].members[k].choice;
+        let of = vproto.place_type(x, i, x.p.messages[i].members[k]);
+        let out = if 0 <= choice {
+          vproto.push_choice(x, out, i, x.p.messages[i].members, choice, of)
+        } else {
+          out
+        };
+        let short = if 0 <= choice {
+          vproto.choice_name(x, x.p.messages[i].name, choice)
+        } else {
+          Str.clone(x.p.messages[i].members[k].name)
+        };
+        let word = vproto.field_word(x, short);
+        let empty = if 0 <= choice {
+          $"{of}.none"
+        } else {
+          vproto.nothing(x, i, x.p.messages[i].members[k])
+        };
+        let nothing = if 0 < Str.len(nothing) { std.append(nothing, ", ") } else { nothing };
+        let r = vproto.Fields.fields(
+          out, std.append(list, $"    {word}: {of},\n"), notes, Str.concat(nothing, empty)
+        );
+        Str.drop(empty);
+        Str.drop(short);
+        Str.drop(word);
+        Str.drop(of);
+        r
+      }
+    }
+  };
+  let fields(out, list, notes, nothing) = parts;
+  let bare = Str.len(list) == 0;
+  let body = if bare { " message " } else { $"\n  message(\n{list}  ),\n" };
+  let call = if bare { "message" } else { $"message({nothing})" };
+  let out = std.append(
+    out,
+    $"{notes}type {name} : Own {{{body}}} derive (free{x.derives})\n\n// Without any field.\nproc {name}.empty() -> {name} {{ {name}.{call} }}\n\n",
+  );
+  Str.drop(body);
+  Str.drop(call);
+  Str.drop(list);
+  Str.drop(notes);
+  Str.drop(nothing);
+  let out = vproto.push_writer(
+    x, out, i, name, x.p.messages[i].members, x.p.messages[i].order, entry
+  );
+  let out = vproto.push_reader(x, out, i, name, x.p.messages[i].members);
+  Str.drop(name);
+  out
+}
+
+// ----- Large messages -----
+//
+// The compiler stores a value whole, in at most 1,000 slots of 8 bytes. So the fields of a message that needs more are in parts, `M.part1_` and so on,
+// each a message of its own with the fields of some numbers, behind a pointer (`protobuf.Far`). The bytes of `M` are those of its parts, one behind the
+// other, and each part reads all bytes and takes its own fields.
+
+// How many slots a message can take, and each of its parts. A proc can have 8,192 in its variables, and the reader needs up to 13 times the message.
+fn vproto.most_slots() -> i64 { 400 }
+
+// How many parts it can have: a few lines for each of them stand one in the other, and 256 deep is the most.
+fn vproto.most_parts() -> i64 { 200 }
+
+// How many slots the field takes whose first member is `k`, with the marks that the reader has for it.
+proc vproto.field_slots(ref x: vproto.Plan, i: i64, k: i64) -> i64 {
+  if !(i in 0..vec.len(x.p.messages)) {
+    0
+  } else if !(k in 0..vec.len(x.p.messages[i].members)) {
+    0
+  } else {
+    let choice = x.p.messages[i].members[k].choice;
+    if 0 <= choice {
+      let most = for m in x.p.messages[i].members with most: i64 = 0 {
+        if m.choice == choice { std.max(most, vproto.value_slots(x, i, m)) } else { most }
+      };
+      let seen = if vproto.has_whole(x, i, choice) { 5 } else { 0 };
+      1 + seen + if vproto.has_far(x, i, choice) { 2 } else { most }
+    } else if x.p.messages[i].members[k].repeated {
+      1
+    } else {
+      let n = vproto.value_slots(x, i, x.p.messages[i].members[k]);
+      let n = if vproto.is_whole(x, i, x.p.messages[i].members[k]) { n + 5 } else { n };
+      if vproto.is_option(x.p.messages[i].members[k])
+        || vproto.has_mark(x.p.messages[i].members[k]) {
+        n + 1
+      } else {
+        n
+      }
+    }
+  }
+}
+
+// `part`: the part of each field at the place of its first member. `last`: the last part, and how many slots it has.
+type vproto.Dealt : Own { dealt(part: vec.Vec(i64), last: i64, slots: i64) }
+
+// The part of each member of message `i`: the fields in the order of their first numbers, as many in one part as fit.
+proc vproto.deal(ref x: vproto.Plan, i: i64) -> vproto.Dealt
+  where 0 <= i, i < vec.len(x.p.messages) {
+  let count = vec.len(x.p.messages[i].members);
+  let leaders: vec.Vec(i64) = for k in 0..count with r: vec.Vec(i64) = vec.new() {
+    vec.push(r, vproto.leader(x.p.messages[i].members, k, 0))
+  };
+  let start = vproto.Dealt.dealt(vproto.row(count, -1), 0, 1);
+  let dealt(part, last, slots) = for k in x.p.messages[i].order with r: vproto.Dealt = start {
+    let place = vproto.number(leaders, k);
+    if 0 <= vproto.number(r.part, place) {
+      r
+    } else {
+      let dealt(part, last, slots) = r;
+      let n = vproto.field_slots(x, i, place);
+      if 1 < slots && vproto.most_slots() < slots + n {
+        vproto.Dealt.dealt(vproto.put_at(part, place, last + 1), last + 1, n + 1)
+      } else {
+        vproto.Dealt.dealt(vproto.put_at(part, place, last), last, slots + n)
+      }
+    }
+  };
+  // The members of a `oneof` go where its first one is.
+  let r: vec.Vec(i64) = for k in 0..count with r: vec.Vec(i64) = vec.with_capacity(count) {
+    vec.push(r, vproto.number(part, vproto.number(leaders, k)))
+  };
+  vec.drop(leaders);
+  vec.drop(part);
+  vproto.Dealt.dealt(r, last, slots)
+}
+
+// Part `j` of a message.
+proc vproto.message_part(
+  ref m: protobuf.Message, ref part: vec.Vec(i64), j: i64, name: Str
+) -> protobuf.Message {
+  let start: vec.Vec(protobuf.Member) = vec.new();
+  let members = for k in 0..vec.len(m.members) with r: vec.Vec(protobuf.Member) = start {
+    if k in 0..vec.len(m.members) && vproto.number(part, k) == j {
+      vec.push(r, protobuf.clone_member(m.members[k]))
+    } else {
+      r
+    }
+  };
+  // How many members of the part stand before each of the message, itself counted.
+  let before: vec.Vec(i64) = for k in 0..vec.len(m.members) with r: vec.Vec(i64) = vec.new() {
+    let n = if 0 < k { vproto.number(r, k - 1) } else { 0 };
+    vec.push(r, if vproto.number(part, k) == j { n + 1 } else { n })
+  };
+  let order: vec.Vec(i64) = for k in m.order with r: vec.Vec(i64) = vec.new() {
+    if vproto.number(part, k) == j { vec.push(r, vproto.number(before, k) - 1) } else { r }
+  };
+  vec.drop(before);
+  protobuf.Message.message(name, members, order, m.strict)
+}
+
+// The plan, the messages in the order in which they are written, the slots of each, and why it cannot be done, or "".
+type vproto.Laid : Own { laid(x: vproto.Plan, order: vec.Vec(i64), why: Str) }
+
+// Puts part `j` of message `i` into the plan, with a `oneof` for each of the message.
+proc vproto.add_part(x: vproto.Plan, i: i64, ref part: vec.Vec(i64), j: i64) -> vproto.Plan {
+  let name = vproto.message_name(x, i);
+  let plan(
+    p, package, front, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  ) = x;
+  let schema(all, lists, names, choices) = p;
+  let schema = if i in 0..vec.len(all) {
+    // The space keeps it from being a name of a file.
+    let full = $"{all[i].name} part{j + 1}";
+    let more: vec.Vec(protobuf.Choice) = for c in choices
+      with r: vec.Vec(protobuf.Choice) = vec.new() {
+      if c.message == all[i].name {
+        vec.push(r, protobuf.Choice.choice(Str.clone(full), Str.clone(c.name), c.number))
+      } else {
+        r
+      }
+    };
+    let choices = for c in more with r: vec.Vec(protobuf.Choice) = choices {
+      vec.push(r, protobuf.Choice.choice(Str.clone(c.message), Str.clone(c.name), c.number))
+    };
+    vec.free_all(more, protobuf.Choice.free);
+    let made = vproto.message_part(all[i], part, j, full);
+    protobuf.Schema.schema(vec.push(all, made), lists, names, choices)
+  } else {
+    protobuf.Schema.schema(all, lists, names, choices)
+  };
+  let own = $"{name}.part{j + 1}_";
+  Str.drop(name);
+  vproto.Plan.plan(
+    schema, package, front, derives, vec.push(at, -1), vec.push(entries, 0),
+    vec.push(messages, own), enums, vec.push(parts, 0), vec.push(firsts, -1), vec.push(sizes, 1),
+    vec.push(needs, 0)
+  )
+}
+
+proc vproto.set_parts(x: vproto.Plan, i: i64, count: i64, first: i64) -> vproto.Plan {
+  let plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  ) = x;
+  let parts = vproto.put_at(parts, i, count);
+  let firsts = vproto.put_at(firsts, i, first);
+  vproto.Plan.plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  )
+}
+
+proc vproto.set_need(x: vproto.Plan, i: i64) -> vproto.Plan {
+  let plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  ) = x;
+  let needs = vproto.put_at(needs, i, 1);
+  vproto.Plan.plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  )
+}
+
+proc vproto.set_size(x: vproto.Plan, i: i64, size: i64) -> vproto.Plan {
+  let plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  ) = x;
+  let sizes = vproto.put_at(sizes, i, size);
+  vproto.Plan.plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  )
+}
+
+// The places of the messages among those that are written.
+proc vproto.set_places(x: vproto.Plan, ref order: vec.Vec(i64)) -> vproto.Plan {
+  let plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  ) = x;
+  let at = for k in 0..vec.len(order) with at: vec.Vec(i64) = at {
+    vproto.put_at(at, vproto.number(order, k), k)
+  };
+  vproto.Plan.plan(
+    p, package, name, derives, at, entries, messages, enums, parts, firsts, sizes, needs
+  )
+}
+
+// Finds out how many slots each message takes (`sizes`), and puts the parts of large ones before them.
+proc vproto.lay(x: vproto.Plan, order: vec.Vec(i64)) -> vproto.Laid {
+  let x = for i in order with x: vproto.Plan = x {
+    let need = if i in 0..vec.len(x.p.messages) {
+      for m in x.p.messages[i].members with need: Bool = false {
+        need || m.required || vproto.is_whole(x, i, m)
+      }
+    } else {
+      false
+    };
+    if need { vproto.set_need(x, i) } else { x }
+  };
+  let start = vproto.Laid.laid(x, vec.new(), "");
+  let r = for i in order with r: vproto.Laid = start {
+    if !(i in 0..vec.len(r.x.p.messages)) || 0 < Str.len(r.why) {
+      r
+    } else {
+      let size = for k in 0..vec.len(r.x.p.messages[i].members) with n: i64 = 1 {
+        if i in 0..vec.len(r.x.p.messages) {
+          if vproto.leader(r.x.p.messages[i].members, k, 0) == k {
+            n + vproto.field_slots(r.x, i, k)
+          } else {
+            n
+          }
+        } else {
+          n
+        }
+      };
+      let derives = 0 < Str.len(r.x.derives);
+      // A `oneof` that `--derive` does not work for: its messages are behind pointers.
+      let far = if derives {
+        for m in r.x.p.messages[i].members with far: i64 = -1 {
+          if far < 0 && 0 <= m.choice && vproto.has_far(r.x, i, m.choice) { m.choice } else { far }
+        }
+      } else {
+        -1
+      };
+      let entry = vproto.number(r.x.entries, i) == 1;
+      if far < 0 && (size <= vproto.most_slots() || entry) {
+        // The two fields of an entry of a map are never much more than one message.
+        let laid(x, order, why) = r;
+        vproto.Laid.laid(vproto.set_size(x, i, size), vec.push(order, i), why)
+      } else if 0 <= far {
+        let laid(x, order, why) = r;
+        Str.drop(why);
+        let name = vproto.choice_type(x, i, far);
+        let why = $"the fields of {name} take more than {vproto.most_together()} slots of 8 bytes together, which are the most with --derive";
+        Str.drop(name);
+        vproto.Laid.laid(x, order, why)
+      } else if derives {
+        let laid(x, order, why) = r;
+        Str.drop(why);
+        let name = vproto.message_name(x, i);
+        let why = $"{name} takes {size} slots of 8 bytes, with the messages in it, and {vproto.most_slots()} are the most with --derive";
+        Str.drop(name);
+        vproto.Laid.laid(x, order, why)
+      } else {
+        let dealt(part, last, _) = vproto.deal(r.x, i);
+        let laid(x, order, why) = r;
+        let why = if last < vproto.most_parts() {
+          why
+        } else {
+          Str.drop(why);
+          let name = vproto.message_name(x, i);
+          let why = $"{name} needs {last + 1} parts of {vproto.most_slots()} slots for its fields, and {vproto.most_parts()} are the most";
+          Str.drop(name);
+          why
+        };
+        let first = vec.len(x.p.messages);
+        let x = vproto.set_parts(x, i, last + 1, first);
+        let x = vproto.set_size(x, i, 2 * last + 3);
+        let start = vproto.Laid.laid(x, order, why);
+        let r = for j in 0..last + 1 with r: vproto.Laid = start {
+          let laid(x, order, why) = r;
+          let x = vproto.add_part(x, i, part, j);
+          vproto.Laid.laid(x, vec.push(order, first + j), why)
+        };
+        vec.drop(part);
+        let laid(x, order, why) = r;
+        vproto.Laid.laid(x, vec.push(order, i), why)
+      }
+    }
+  };
+  vec.drop(order);
+  let laid(x, order, why) = r;
+  let x = vproto.set_places(x, order);
+  vproto.Laid.laid(x, order, why)
+}
+
+// Pieces of the code for a message in parts, one for each place in which the parts stand.
+type vproto.Whole : Own {
+  whole(fields: Str, empty: Str, puts: Str, all: Str, reads: Str, notes: Str, writers: Str),
+}
+
+// The lowest number in message `i`.
+proc vproto.first_number(ref x: vproto.Plan, i: i64) -> i64 {
+  if i in 0..vec.len(x.p.messages) {
+    vproto.number_at(x.p.messages[i].members, vproto.number(x.p.messages[i].order, 0))
+  } else {
+    0
+  }
+}
+
+// A message whose fields are in parts: their types and procs are there already.
+proc vproto.push_whole(ref x: vproto.Plan, out: Str, i: i64) -> Str {
+  let name = vproto.message_name(x, i);
+  let count = vproto.number(x.parts, i);
+  let start: vproto.Whole = vproto.Whole.whole("", "", "", "", "", "", "");
+  let parts = for j in 1..count + 1 with r: vproto.Whole = start {
+    let whole(fields, empty, puts, all, reads, notes, writers) = r;
+    let of = $"{name}.part{j}_";
+    let comma = if j < count { ", " } else { "" };
+    let from = vproto.first_number(x, vproto.number(x.firsts, i) + j - 1);
+    let r = vproto.Whole.whole(
+      std.append(fields, $"part{j}: protobuf.Far({of}){comma}"),
+      std.append(empty, $"protobuf.fresh(proc(_: Unit) => {of}.empty()){comma}"),
+      std.append(puts, $"  let out_ = {name}.put{j}_(out_, x_);\n"),
+      std.append(all, $"a{j}_{comma}"),
+      std.append(
+        reads,
+        $"  let got(a{j}_, why_) = if 0 < Str.len(why_) {{\n    protobuf.Got.got(a{j}_, why_)\n  }} else {{\n    Str.drop(why_);\n    protobuf.onto(a{j}_, {of}.read_onto, s_, from_, to_, depth_)\n  }};\n",
+      ),
+      std.append(notes, $"// `part{j}.at.it`: the fields from number {from} on.\n"),
+      std.append(
+        writers,
+        $"proc {name}.put{j}_(out_: Str, ref x_: {name}) -> Str {{ {of}.push(out_, x_.part{j}.at.it) }}\n\n",
+      ),
+    );
+    Str.drop(of);
+    Str.drop(comma);
+    r
+  };
+  let whole(fields, empty, puts, all, reads, notes, writers) = parts;
+  let out = std.append(
+    out,
+    $"{notes}type {name} : Own {{ message({fields}) }} derive (free)\n\n// Without any field.\nproc {name}.empty() -> {name} {{ {name}.message({empty}) }}\n\n{writers}// Appends the fields of `x_`.\nproc {name}.push(out_: Str, ref x_: {name}) -> Str {{\n{puts}  out_\n}}\n\n// The bytes of `x_`.\nproc {name}.write(ref x_: {name}) -> Str {{ {name}.push(\"\", x_) }}\n\n// Reads the bytes of `s_` from `from_` to `to_` into `x_`. `depth_`: how many messages can be inside of each other, `x_` counted.\nproc {name}.read_onto(\n  x_: {name}, ref s_: Str, from_: i64, to_: i64, depth_: i64\n) -> protobuf.Got({name}) {{\n  let message({all}) = x_;\n  let why_: Str = \"\";\n{reads}  protobuf.Got.got({name}.message({all}), why_)\n}}\n\n",
+  );
+  Str.drop(fields);
+  Str.drop(empty);
+  Str.drop(puts);
+  Str.drop(all);
+  Str.drop(reads);
+  Str.drop(writers);
+  Str.drop(notes);
+  let out = vproto.push_read(out, name);
+  Str.drop(name);
+  out
+}
+
+// ----- The order -----
+
+// `deep`: a message was left out, because too many messages have each other in them.
+type vproto.Sorted : Own {
+  sorted(order: vec.Vec(i64), at: vec.Vec(i64), open: vec.Vec(i64), deep: Bool),
+}
+
+// How many messages can have each other in them, one in the next.
+fn vproto.most_deep() -> i64 { 1000 }
+
+// Puts message `i` behind those that it has in it. `open`: 1 for one that is being looked at, so that a circle ends. `depth`: how many more can follow.
+proc vproto.visit(ref p: protobuf.Schema, x: vproto.Sorted, i: i64, depth: i64) -> vproto.Sorted {
+  if vproto.number(x.open, i) != 0 || !(i in 0..vec.len(p.messages)) {
+    x
+  } else if depth < 1 {
+    x with { deep = true }
+  } else {
+    let sorted(order, at, open, deep) = x;
+    let x = vproto.Sorted.sorted(order, at, vproto.put_at(open, i, 1), deep);
+    let x = for m in p.messages[i].members with x: vproto.Sorted = x {
+      if m.kind == 11 { vproto.visit(p, x, m.target, depth - 1) } else { x }
+    };
+    let sorted(order, at, open, deep) = x;
+    let place = vec.len(order);
+    vproto.Sorted.sorted(vec.push(order, i), vproto.put_at(at, i, place), open, deep)
+  }
+}
+
+// Puts the full name of an enum at its place; `n`: see `protobuf.Schema`.
+fn vproto.keep_name(v: vec.Vec(Str), ref full: Str, n: i64) -> vec.Vec(Str) {
+  let i = i64.shr_u(n, 1);
+  if i64.and(n, 1) == 1 && i in 0..vec.len(v) {
+    let taken(v, old) = vec.swap(v, i, Str.clone(full));
+    let _ = Str.drop(old);
+    v
+  } else {
+    v
+  }
+}
+
+// ----- Names that are there twice -----
+
+type vproto.Names : Own { names(all: map.Map(i64), why: Str) }
+
+proc vproto.add_name(x: vproto.Names, name: Str) -> vproto.Names {
+  let names(all, why) = x;
+  let r = if 0 < Str.len(why) {
+    vproto.Names.names(all, why)
+  } else if map.has(all, name) {
+    Str.drop(why);
+    vproto.Names.names(all, $"the name {name} would be there twice in Vow")
+  } else {
+    vproto.Names.names(map.set(all, name, 1), why)
+  };
+  Str.drop(name);
+  r
+}
+
+// The names `of.word` for the words in `list`.
+proc vproto.add_all(x: vproto.Names, ref of: Str, list: Str) -> vproto.Names {
+  let words = text.to_vec(text.split(list, " "));
+  let r = for word in words with r: vproto.Names = x {
+    if 0 < Str.len(word) { vproto.add_name(r, $"{of}.{word}") } else { r }
+  };
+  vec.free_all(words, Str.drop);
+  Str.drop(list);
+  r
+}
+
+// Why the names of the files cannot all be there in Vow, or "": `--name` can make two the same, and so can a file that `protoc` refuses.
+proc vproto.clash(ref x: vproto.Plan) -> Str {
+  let start: vproto.Names = vproto.Names.names(map.new(i64), "");
+  let r = for i in 0..vec.len(x.enums) with r: vproto.Names = start {
+    let name = vproto.enum_name(x, i);
+    let own = std.append(vproto.of_enum(), vproto.derived());
+    let r = vproto.add_all(vproto.add_name(r, Str.clone(name)), name, own);
+    let r = if i in 0..vec.len(x.p.enums) {
+      for value in x.p.enums[i].names with r: vproto.Names = r {
+        let word = vproto.inner(value, vproto.of_enum());
+        let r = vproto.add_name(r, $"{name}.{word}");
+        Str.drop(word);
+        r
+      }
+    } else {
+      r
+    };
+    Str.drop(name);
+    r
+  };
+  let r = for i in 0..vec.len(x.p.messages) with r: vproto.Names = r {
+    if vproto.number(x.at, i) < 0 || !(i in 0..vec.len(x.p.messages)) {
+      r
+    } else {
+      let name = vproto.message_name(x, i);
+      let own = std.append(vproto.of_message(), vproto.derived());
+      let r = vproto.add_all(vproto.add_name(r, Str.clone(name)), name, own);
+      let r = for k in 0..vec.len(x.p.messages[i].members) with r: vproto.Names = r {
+        if !(k in 0..vec.len(x.p.messages[i].members))
+          || vproto.leader(x.p.messages[i].members, k, 0) != k {
+          r
+        } else {
+          let choice = x.p.messages[i].members[k].choice;
+          let short = if 0 <= choice {
+            vproto.choice_name(x, x.p.messages[i].name, choice)
+          } else {
+            Str.clone(x.p.messages[i].members[k].name)
+          };
+          let word = vproto.field_word(x, short);
+          Str.drop(short);
+          // A space in it: a field, and no name of its own.
+          let r = vproto.add_name(r, $"{name} {word}");
+          Str.drop(word);
+          if 0 <= choice { vproto.add_name(r, vproto.choice_type(x, i, choice)) } else { r }
+        }
+      };
+      Str.drop(name);
+      r
+    }
+  };
+  let names(all, why) = r;
+  map.free(all, fn(_) => Unit.unit);
+  why
+}
+
+fn vproto.limit(ref name: Str, count: i64, what: Str, most: i64, derive: Bool) -> Str {
+  let more = if derive { " with this --derive" } else { "" };
+  let r = $"{name} has {count} {what}, and {most} are the most{more}";
+  let _ = Str.drop(what);
+  let _ = Str.drop(more);
+  r
+}
+
+// Whether a message that is written has a field of the enum `i`.
+proc vproto.is_reached(ref x: vproto.Plan, i: i64) -> Bool {
+  for k in 0..vec.len(x.p.messages) with r: Bool = false {
+    if r || vproto.number(x.at, k) < 0 || !(k in 0..vec.len(x.p.messages)) {
+      r
+    } else {
+      for m in x.p.messages[k].members with r: Bool = false { r || m.kind == 14 && m.target == i }
+    }
+  }
+}
+
+// Whether enum `i` is written: those of Google are if a message has one in it.
+proc vproto.is_wanted(ref x: vproto.Plan, i: i64) -> Bool {
+  let name = vproto.enum_name(x, i);
+  let r = !text.starts_with(name, "google.protobuf.") || vproto.is_reached(x, i);
+  Str.drop(name);
+  r
+}
+
+// Why Vow would not take the code for this much, or "".
+proc vproto.too_large(ref x: vproto.Plan) -> Str {
+  let more = 0 < Str.len(x.derives);
+  let some = vproto.enum_derives(x.derives);
+  let values = if 0 < Str.len(some) { vproto.most_derived() } else { vproto.most_values() };
+  Str.drop(some);
+  let r = for i in 0..vec.len(x.p.enums) with r: Str = "" {
+    let count = if i in 0..vec.len(x.p.enums) { vec.len(x.p.enums[i].names) } else { 0 };
+    if 0 < Str.len(r) || count <= values || !vproto.is_wanted(x, i) {
+      r
+    } else {
+      Str.drop(r);
+      let name = vproto.enum_name(x, i);
+      let r = vproto.limit(name, count, "values", values, values < vproto.most_values());
+      Str.drop(name);
+      r
+    }
+  };
+  for i in 0..vec.len(x.p.messages) with r: Str = r {
+    if 0 < Str.len(r) || vproto.number(x.at, i) < 0 || !(i in 0..vec.len(x.p.messages)) {
+      r
+    } else {
+      Str.drop(r);
+      let name = vproto.message_name(x, i);
+      let count = vproto.count_fields(x.p.messages[i].members);
+      let fields = if more { vproto.most_derived() } else { vproto.most_fields() };
+      let r = if count <= fields {
+        for k in 0..vec.len(x.p.messages[i].members) with r: Str = "" {
+          let choice = vproto.choice_at(x.p.messages[i].members, k);
+          if choice < 0 || 0 < Str.len(r) || vproto.leader(x.p.messages[i].members, k, 0) != k {
+            r
+          } else {
+            let count = for m in x.p.messages[i].members with n: i64 = 0 {
+              if m.choice == choice { n + 1 } else { n }
+            };
+            if count <= fields {
+              r
+            } else {
+              Str.drop(r);
+              let of = vproto.choice_type(x, i, choice);
+              let r = vproto.limit(of, count, "fields", fields, more);
+              Str.drop(of);
+              r
+            }
+          }
+        }
+      } else {
+        vproto.limit(name, count, "fields", fields, more)
+      };
+      Str.drop(name);
+      r
+    }
+  }
+}
+
+// All that the files declare, as one file of Vow. `from`: their names, for the first line. The messages of Google are there if something has them in it.
+// `package`, `name`: see `vproto.Plan`. `derives`: more words for `derive`, each with a comma before it.
+proc vproto.generate(
+  p: protobuf.Schema, ref from: Str, package: Str, name: Str, derives: Str
+) -> json.As(Str) {
+  let count = vec.len(p.messages);
+  let start = vproto.Sorted.sorted(vec.new(), vproto.row(count, -1), vproto.row(count, 0), false);
+  let sorted(order, at, open, deep) = for i in 0..count with x: vproto.Sorted = start {
+    let wanted = i in 0..vec.len(p.messages)
+      && !text.starts_with(p.messages[i].name, "google.protobuf.");
+    if wanted { vproto.visit(p, x, i, vproto.most_deep()) } else { x }
+  };
+  vec.drop(open);
+  let entries = for m in p.messages with v: vec.Vec(i64) = vproto.row(count, 0) {
+    for f in m.members with v: vec.Vec(i64) = v {
+      if f.map { vproto.put_at(v, f.target, 1) } else { v }
+    }
+  };
+  let name = vproto.front(p, name);
+  let messages: vec.Vec(Str) = for m in p.messages with v: vec.Vec(Str) = vec.new() {
+    vec.push(v, vproto.name(p, package, name, m.name))
+  };
+  // The full names of the enums by their places; the schema has them only in its map.
+  let full = for i in 0..vec.len(p.enums) with v: vec.Vec(Str) = vec.new() { vec.push(v, "") };
+  let full = map.fold(p.names, full, fn(v, ref full, ref n) => vproto.keep_name(v, full, n));
+  let enums: vec.Vec(Str) = for s in full with v: vec.Vec(Str) = vec.new() {
+    vec.push(v, vproto.name(p, package, name, s))
+  };
+  vec.free_all(full, Str.drop);
+  let x = vproto.Plan.plan(
+    p, package, name, derives, at, entries, messages, enums, vproto.row(count, 0),
+    vproto.row(count, -1), vproto.row(count, 1), vproto.row(count, 0)
+  );
+  let why = if deep {
+    $"more than {vproto.most_deep()} messages have each other in them, one in the next"
+  } else {
+    vproto.clash(x)
+  };
+  let why = if Str.len(why) == 0 {
+    Str.drop(why);
+    vproto.too_large(x)
+  } else {
+    why
+  };
+  let laid(x, order, why) = if Str.len(why) == 0 {
+    Str.drop(why);
+    vproto.lay(x, order)
+  } else {
+    vproto.Laid.laid(x, order, why)
+  };
+  let r = if 0 < Str.len(why) {
+    json.As.error(Str, why)
+  } else {
+    Str.drop(why);
+    let hash = if text.contains(x.derives, ", hash") { "import \"std/hash.vow\";\n" } else { "" };
+    let gen = if text.contains(x.derives, ", gen") { "import \"std/gen.vow\";\n" } else { "" };
+    let out = $"// Written by vproto from {from}. Do not edit.\n{gen}{hash}import \"std/json.vow\";\nimport \"std/option.vow\";\nimport \"std/protobuf.vow\";\nimport \"std/text.vow\";\nimport \"std/vec.vow\";\n\n";
+    Str.drop(hash);
+    Str.drop(gen);
+    let out = for i in 0..vec.len(x.p.enums) with out: Str = out {
+      if i in 0..vec.len(x.p.enums) && vproto.is_wanted(x, i) {
+        let name = vproto.enum_name(x, i);
+        let out = vproto.push_enum(x, out, name, x.p.enums[i]);
+        Str.drop(name);
+        out
+      } else {
+        out
+      }
+    };
+    json.As.ok(
+      for i in order with out: Str = out {
+        if 0 < vproto.number(x.parts, i) {
+          vproto.push_whole(x, out, i)
+        } else if i in 0..vec.len(x.p.messages) {
+          vproto.push_message(x, out, i)
+        } else {
+          out
+        }
+      },
+    )
+  };
+  vec.drop(order);
+  vproto.free_plan(x);
+  r
+}

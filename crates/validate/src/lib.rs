@@ -15,6 +15,7 @@
 //! - each result is written on every way through the code of its instruction, and made of all operands (`origin.rs`);
 //!   the same holds for what a store and a branch look at, and constants have to be in the code. An operand that
 //!   may be missing is in [`Inst::loose`];
+//! - a sum that ends the program if its result does not fit does so, with its message ([`Inst::stops`]);
 //! - each jump goes to a block that follows in the graph, and each entry of a jump table to the right one;
 //! - a call passes its arguments and takes its results where the called function has them, and that is the function
 //!   of the graph, or the routine that has the number;
@@ -34,6 +35,7 @@
 
 mod arm64;
 mod follow;
+mod list;
 mod machine;
 mod origin;
 mod routine;
@@ -41,6 +43,7 @@ mod routine;
 mod tests;
 mod x86;
 
+pub use list::List;
 pub use machine::Reg;
 use std::collections::HashMap;
 
@@ -77,11 +80,17 @@ pub enum Arg {
     Const(u64),
 }
 
+impl Default for Arg {
+    fn default() -> Arg {
+        Arg::Const(0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inst {
     pub does: Does,
-    pub args: Vec<Arg>,
-    pub results: Vec<Value>,
+    pub args: List<Arg>,
+    pub results: List<Value>,
     /// The first two operands are compared, and the outcome decides something: the code may use a comparison of them
     /// that was there before.
     pub compares: bool,
@@ -95,6 +104,18 @@ pub struct Inst {
     /// For several instructions with one code, which read or write words next to each other: where the word of this one
     /// is, in bytes from something that is the same for all of them.
     pub beside: i64,
+    /// The program ends here if the result of the sum is not an integer of 64 bits.
+    pub stops: Option<Stop>,
+}
+
+/// How the program ends if a sum does not fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stop {
+    /// The address of the message in the memory of the program.
+    pub text: u64,
+    /// The code finds it out by a comparison of two words, which are different then, and not by the flag for an overflow:
+    /// a product on ARM64.
+    pub differs: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +167,7 @@ pub enum End {
 }
 
 /// Where the code has a value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Place {
     Reg(Reg),
     /// On the stack, so many bytes above the stack pointer.
@@ -155,6 +176,7 @@ pub enum Place {
     Const([u64; 2]),
     Secret(u8),
     /// It has none, as nothing needs it.
+    #[default]
     Nowhere,
 }
 
@@ -171,8 +193,8 @@ pub struct Point {
     pub to: u64,
     /// The places of the operands at the first address, and of the results at the last one, of all instructions
     /// one after the other. For a `Ret` and a `Tail` there are none: their places are those of the function.
-    pub args: Vec<Place>,
-    pub results: Vec<Place>,
+    pub args: List<Place>,
+    pub results: List<Place>,
 }
 
 /// A function and its code. A function that has code for several kinds of processors is there once for each.
@@ -224,6 +246,13 @@ pub struct Image<'a> {
     pub leaves: Vec<u64>,
     /// The code between the program and C. It is of the runtime, and is not followed.
     pub stubs: Vec<Stub>,
+    /// The routine that ends the program because a sum does not fit, with the register in which it finds the message.
+    pub overflow: Option<(u64, Reg)>,
+    /// The registers that hold the same all the time, and that no value says it is in: the address of the memory and what
+    /// belongs to the thread.
+    pub always: Vec<Reg>,
+    /// How many bytes below the stack pointer nobody but the program writes.
+    pub below: i64,
     /// Where the words of the secret are: relative to a register, or absolute.
     pub secret: (Option<Reg>, i64),
     pub secret_words: u8,

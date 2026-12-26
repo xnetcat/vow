@@ -1,0 +1,59 @@
+// What the processor has for cryptography: AES, multiplying without carries, SHA-256. `import "std/crypto/hard.vow";`
+//
+// `std/crypto/gcm.vow` and `std/crypto/sha2.vow` ask `hard.has` and use these where they are there. The instructions take the same time for all keys and
+// data. In WebAssembly and in the interpreter there are none.
+
+import "std/io.vow";
+import "std/crypto/word.vow";
+
+// ----- Trusted operations -----
+
+// Which there are: 1 for AES together with multiplying without carries, 2 for SHA-256, or their sum.
+builtin proc hard.processor_once() -> io.Value;
+
+// Adds the key stream of AES in counter mode to the whole blocks of 16 bytes among the `len` bytes of `b` from `at` on. `keys`: one of 16 bytes for each
+// round, and one more. The last four bytes of `counter`, the highest first, are the number of the first block. An error when `rounds` is not from 1 to
+// 14, or the processor cannot do it: then nothing has changed. Safe: 14 rounds need 240 bytes, and the proofs put what is changed inside `b`.
+builtin proc hard.cipher_once(
+  ghost n: i64, ref keys: Bytes(240), rounds: i64, ref counter: Bytes(16), b: Bytes(n), at: i64,
+  len: i64
+) -> io.Filled(n)
+  where 0 <= at, 0 <= len, len <= n - at;
+
+// Goes on with GHASH over the whole blocks among the `len` bytes of `b` from `at` on. The numbers are as POLYVAL has them, the lowest byte first.
+// `powers`: the first eight powers of the key. Safe: the proofs put what is read inside `b`.
+builtin proc hard.multiply_once(
+  ghost n: i64, sum: Bytes(16), ref powers: Bytes(128), ref b: Bytes(n), at: i64, len: i64
+) -> io.Filled(16)
+  where 0 <= at, 0 <= len, len <= n - at;
+
+// Goes on with SHA-256 over the whole blocks of 64 bytes among the `len` bytes from `at` on. `state`: its eight words of 32 bits, the lowest byte first.
+// Safe: the proofs put what is read inside.
+builtin proc hard.digest_once(
+  ghost n: i64, state: Bytes(32), ref b: Bytes(n), at: i64, len: i64
+) -> io.Filled(32)
+  where 0 <= at, 0 <= len, len <= n - at;
+
+builtin proc hard.digest_text_once(state: Bytes(32), ref s: Str, at: i64, len: i64) -> io.Filled(32)
+  where 0 <= at, 0 <= len, len <= Str.len(s) - at;
+
+// ----- For the ciphers -----
+
+fn hard.aes() -> i64 { 1 }
+fn hard.sha256() -> i64 { 2 }
+
+// Whether the processor has `what`, one of the two above.
+proc hard.has(what: i64) -> Bool {
+  match hard.processor_once() {
+    ok(all) => i64.and(all, what) != 0,
+    error(code) => false,
+  }
+}
+
+// `Filled` where nothing can go wrong: the processor was asked before.
+fn hard.done(ghost n: i64, r: io.Filled(n)) -> Bytes(n) {
+  match r {
+    ok(b) => b,
+    error(b, code) => b,
+  }
+}

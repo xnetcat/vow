@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Overflow, Span};
 
 use super::manifest::{self, LibraryFile, Limit, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
 use crate::codes;
 use crate::disk;
-use crate::load::relative_path;
+use crate::load::{refused, relative_path};
 
 /// The manifests and lock read, so that diagnostics can point into them. They get the
 /// file numbers from `first`.
@@ -40,6 +40,8 @@ pub struct Package {
     pub version: String,
     /// The canonical directory; of a git package, its entry in the cache.
     pub dir: PathBuf,
+    /// What its manifest says about sums that may not fit.
+    pub overflow: Overflow,
     /// The direct dependencies, sorted.
     pub deps: Vec<String>,
     /// The verified contents of a git package: what is compiled is what was hashed.
@@ -122,6 +124,7 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
             name: root.name.clone(),
             version: root.version.clone(),
             dir: root_dir.to_path_buf(),
+            overflow: root.overflow,
             deps: root.deps.iter().map(|d| d.name.clone()).collect(),
             files: None,
             source: Source::Path(root_dir.display().to_string()),
@@ -152,6 +155,10 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
                             codes::E_GIT_PATH_DEPENDENCY,
                             format!("`{from}` is a git package, so its dependencies must be git packages, but `{}` is a path", dep.name),
                         ));
+                    }
+                    if let Some(why) = refused(&from_dir.join(rel)) {
+                        let msg = format!("cannot read dependency `{}` at `{rel}`: {why}", dep.name);
+                        return Err(fail(codes::E_DEPENDENCY_UNREADABLE, msg));
                     }
                     let dir = disk::canonicalize(from_dir.join(rel)).map_err(|e| {
                         fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read dependency `{}` at `{rel}`: {e}", dep.name))
@@ -219,6 +226,7 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
                     name: dep.name.clone(),
                     version: found.version.clone(),
                     dir,
+                    overflow: found.overflow,
                     deps: found.deps.iter().map(|d| d.name.clone()).collect(),
                     files,
                     source,
@@ -266,15 +274,20 @@ fn calls_c_silently(graph: &Graph, lines: &[(String, manifest::Dep)]) -> Vec<Dia
 fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode, span: Span) -> Result<(PathBuf, Tree), Vec<Diag>> {
     let fail = |code, msg: String| vec![diag(code, span, msg)];
     let cache = tree::cache_dir().map_err(|e| fail(codes::E_NOT_FETCHED, e))?;
-    let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
+    let cache = disk::canonicalize(&cache).unwrap_or(cache);
     let wanted = Source::Git { url: url.to_string(), rev: rev.to_string() };
     let locked = lock.and_then(|l| l.get(name)).filter(|p| p.source == wanted).and_then(|p| p.sha256.clone());
     if let Some(sha) = &locked {
         let dir = cache.join(sha);
         if dir.is_dir() {
             match Tree::read(&dir) {
-                Ok(t) if t.hash() == *sha => return Ok((dir, t)),
+                Ok(t) if t.hash() == *sha => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    disk::asked(|| disk::Asked::Package(dir.clone(), sha.clone()));
+                    return Ok((dir, t));
+                }
                 found if mode == Mode::Offline => {
+                    disk::not_again();
                     let (what, files) = match found {
                         Ok(t) => (format!("their SHA-256 is {}", t.hash()), t.describe()),
                         Err(e) => (e, Vec::new()),
@@ -292,6 +305,8 @@ fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode
         }
     }
     if mode == Mode::Offline {
+        // Whether it was fetched since is no question that is recorded.
+        disk::not_again();
         return Err(match locked {
             Some(_) => {
                 fail(codes::E_NOT_FETCHED, format!("`{name}` has not been fetched: run `vow fetch` (a build never uses the network)"))

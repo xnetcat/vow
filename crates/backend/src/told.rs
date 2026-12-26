@@ -13,7 +13,7 @@ use crate::vector::Kernel;
 use crate::x86par::Routine;
 use crate::{BackendError, Counts, ErrorKind};
 use vow_ir::{Program, Ty, SYS_TABLE};
-use vow_validate::{Arg, Block, Compiled, Does, Edge, End, Function, Place, Point, Stub, Value};
+use vow_validate::{Arg, Block, Compiled, Does, Edge, End, Function, List, Place, Point, Stop, Stub, Value};
 
 /// The bytes at the start of a function's own part of the stack that a call puts there.
 const PUSHED_X86: i64 = 8;
@@ -104,8 +104,8 @@ pub(crate) fn loops<L>(all: impl IntoIterator<Item = (L, Vec<u8>, Vec<u8>)>) -> 
 }
 
 /// What `one` makes of the operands of `i`, in the order in which their places are told.
-pub(crate) fn operands<T>(i: &Inst, mut one: impl FnMut(Op) -> T) -> Vec<T> {
-    let mut all = Vec::with_capacity(3);
+pub(crate) fn operands<T: Copy + Default>(i: &Inst, mut one: impl FnMut(Op) -> T) -> List<T> {
+    let mut all = List::default();
     if !only_moves(i) || matches!(i, Inst::Copy { .. }) {
         i.operands(|o, _, _| all.push(one(o)));
     }
@@ -183,6 +183,16 @@ fn count(i: &Inst) -> Option<u64> {
     }
 }
 
+/// How the program ends if the result of `i` does not fit, if it does.
+fn stops(i: &Inst, arm64: bool) -> Option<Stop> {
+    let (op, text) = match i {
+        Inst::Fits { op, text, .. } | Inst::Exact { op, text, .. } => (op, *text),
+        Inst::BinMem { op, text, .. } | Inst::Update { op, text, .. } => (op, (*text)?),
+        _ => return None,
+    };
+    Some(Stop { text: text as u64, differs: arm64 && *op == BinOp::Mul })
+}
+
 /// The graph of `f`. Blocks that nothing reaches are there without what is in them.
 fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kernel) -> u32) -> Function {
     let words = |v: V| match f.class(v) {
@@ -196,7 +206,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
     for &b in &cfg.rpo {
         let from = &f.blocks[b as usize];
         let insts = from.insts.iter().map(|i| {
-            let mut results: Vec<Value> = Vec::new();
+            let mut results: List<Value> = List::default();
             i.defs(|v| results.push(v));
             let compares = matches!(i, Inst::Set { .. } | Inst::Select { .. } | Inst::Arm { op: ArmOp::Choose { .. }, .. });
             let beside = i.access().map_or(0, |(addr, _)| addr.disp);
@@ -209,6 +219,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
                 count: count(i),
                 same: same(i, known),
                 beside,
+                stops: stops(i, m.arm64),
             }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };
@@ -222,8 +233,8 @@ struct Part<L> {
     count: u32,
     from: L,
     to: L,
-    args: Vec<Place>,
-    results: Vec<Place>,
+    args: List<Place>,
+    results: List<Place>,
 }
 
 /// What is known of a function while its code is written.
@@ -249,7 +260,8 @@ impl<L: Copy> Told<L> {
         });
         Told {
             source: function(f, cfg, m, name, loops),
-            parts: Vec::new(),
+            // At most one for each instruction and for each end of a block.
+            parts: Vec::with_capacity(cfg.rpo.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum()),
             names: f.nv,
             block: 0,
             next: 0,
@@ -271,7 +283,7 @@ impl<L: Copy> Told<L> {
     }
 
     /// The next `count` instructions, or the end of the block, are between the labels.
-    pub(crate) fn code(&mut self, count: u32, (from, to): (L, L), args: Vec<Place>, results: Vec<Place>) {
+    pub(crate) fn code(&mut self, count: u32, (from, to): (L, L), args: List<Place>, results: List<Place>) {
         self.parts.push(Part { block: self.block, first: self.next, count, from, to, args, results });
         self.next += count;
     }

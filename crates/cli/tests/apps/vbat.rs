@@ -1,0 +1,233 @@
+use super::*;
+
+#[test]
+fn vbat_prints_what_bat_prints() {
+    let (top, files) = place("vbat");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    compare("vbat", &files, false, 1, || Command::new(&exe));
+    let module = top.path("vbat.wasm");
+    build("vbat", &module, &["--target", "wasm"]);
+    compare("vbat", &files, false, 6, || in_engine("node", &module));
+}
+
+#[cfg(unix)]
+/// The marks that vbat puts before the lines of a file, a character for each line.
+fn marks(exe: &Path, dir: &Path, name: &str) -> String {
+    marks_of(&mut Command::new(exe), dir, name)
+}
+
+#[cfg(unix)]
+fn marks_of(command: &mut Command, dir: &Path, name: &str) -> String {
+    let args = ["--color=never", "--decorations=always", "--style=changes", "--wrap=never", name];
+    let (out, err, status) = say(command, &args, b"", dir);
+    assert_eq!((err.as_str(), status), ("", Some(0)), "{name}");
+    out.lines().map(|l| l.chars().next().unwrap_or('?')).collect()
+}
+
+#[test]
+#[cfg(unix)]
+fn vbat_marks_what_git_has_not() {
+    let (top, files) = place("vbat_git");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a", "-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", dir)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let repo = files.join("repo");
+    std::fs::create_dir_all(repo.join("a/b")).expect("a directory");
+    git(&repo, &["init", "-q"]);
+    let lines = |from: usize, to: usize| (from..to).map(|i| format!("line {i} of some text\n")).collect::<String>();
+    let write = |name: &str, s: &str| std::fs::write(repo.join(name), s).expect("a file");
+    // Versions that differ little, so that a pack has them as changes of each other.
+    for k in 0..6 {
+        write("a/b/c d", &format!("{}{}", lines(0, 400), lines(900, 900 + k)));
+        write("a/x", &lines(k, 9));
+        write("zero", "");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "x"]);
+    }
+    let long = format!("{}new\n{}{}", lines(0, 3).replace("line 1 ", "other "), lines(3, 397), lines(400, 400));
+    let check = |dir: &Path, what: &str| {
+        std::fs::write(dir.join("a/b/c d"), &long).expect("a file");
+        std::fs::write(dir.join("a/x"), lines(6, 9)).expect("a file");
+        std::fs::write(dir.join("zero"), "a\nb\n").expect("a file");
+        std::fs::write(dir.join("other"), "a\n").expect("a file");
+        let expected = format!(" ~ +{}_", " ".repeat(393));
+        assert_eq!(marks(&exe, dir, "a/b/c d"), expected, "{what}");
+        assert_eq!(marks(&exe, &dir.join("a/b"), "../x"), "\u{203e}  ", "{what}");
+        assert_eq!((marks(&exe, dir, "zero"), marks(&exe, dir, "other")), ("++".into(), " ".into()), "{what}");
+    };
+    check(&repo, "objects by themselves");
+    git(&repo, &["update-index", "--index-version", "4"]);
+    check(&repo, "index of version 4");
+    git(&repo, &["gc", "-q", "--aggressive", "--prune=now"]);
+    check(&repo, "a pack");
+    let tree = files.join("tree");
+    git(&repo, &["worktree", "add", "-q", tree.to_str().expect("a path")]);
+    check(&tree, "a second worktree");
+    git(&files, &["clone", "-q", "--shared", "repo", "shared"]);
+    check(&files.join("shared"), "a clone without objects of its own");
+    // Only the lines that have changed, and those around them.
+    let args = [
+        "--color=never",
+        "--decorations=always",
+        "--style=numbers,snip",
+        "--terminal-width=60",
+        "--diff-context=0",
+        "-d",
+        "a/b/c d",
+        "other",
+    ];
+    let (out, _, _) = say(&mut Command::new(&exe), &args, b"", &repo);
+    assert_eq!(out.lines().map(|l| l[..4].trim()).collect::<Vec<_>>(), ["2", "...", "4", "...", "398"]);
+    // Damage: no marks, and no more than that.
+    let git_dir = repo.join(".git");
+    let packs = std::fs::read_dir(git_dir.join("objects/pack")).expect("packs").map(|e| e.expect("an entry").path());
+    let index = std::fs::read(git_dir.join("index")).expect("the index");
+    for path in packs.filter(|p| p.extension().is_some_and(|e| e == "idx" || e == "pack")).chain([git_dir.join("index")]) {
+        let good = std::fs::read(&path).expect("a file");
+        std::fs::remove_file(&path).expect("a file");
+        for at in [0, 5, 9, 60, 200, 1030, 1100, good.len() / 2, good.len() - 30] {
+            let mut bad = good.clone();
+            for b in bad.iter_mut().skip(at).take(9) {
+                *b ^= 0xff;
+            }
+            for s in [&bad[..], &good[..at.min(good.len())]] {
+                std::fs::write(&path, s).expect("a file");
+                assert_eq!(marks(&exe, &repo, "a/b/c d").chars().count(), 398);
+            }
+        }
+        std::fs::write(&path, &good).expect("a file");
+    }
+    assert_eq!(std::fs::read(git_dir.join("index")).expect("the index"), index);
+    check(&repo, "whole again");
+    // An object that is a change of itself, by its name or by its place: 4000 times 4 MB if each step kept what it unpacks.
+    let circle = files.join("circle");
+    std::fs::create_dir_all(&circle).expect("a directory");
+    git(&circle, &["init", "-q"]);
+    std::fs::write(circle.join("f"), "a\n").expect("a file");
+    git(&circle, &["add", "f"]);
+    // The name of a file with `a` in it.
+    let id = "78981922613b2afb6025042ff6bd878ac1994e85";
+    let id: Vec<u8> = (0..20).map(|i| u8::from_str_radix(&id[2 * i..2 * i + 2], 16).expect("a byte")).collect();
+    let objects = circle.join(".git/objects");
+    std::fs::remove_dir_all(objects.join("78")).expect("the object");
+    const SIZE: usize = 64 * 65535;
+    let mut deflated = vec![0x78, 0x01];
+    for block in 0..64 {
+        deflated.extend([u8::from(block == 63), 0xff, 0xff, 0, 0]);
+        deflated.resize(deflated.len() + 65535, 0);
+    }
+    for (kind, base) in [(7, &id[..]), (6, &[0][..])] {
+        let mut object = vec![0x80 | (kind << 4) | (SIZE & 15) as u8];
+        let mut rest = SIZE >> 4;
+        while rest != 0 {
+            object.push((rest & 127) as u8 | if rest < 128 { 0 } else { 128 });
+            rest >>= 7;
+        }
+        let pack = [b"PACK\0\0\0\x02\0\0\0\x01", &object[..], base, &deflated, &[0; 24]].concat();
+        let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+        index.extend((0..=255u8).flat_map(|b| [0, 0, 0, u8::from(id[0] <= b)]));
+        index.extend([&id[..], &[0; 4], &[0, 0, 0, 12], &[0; 40]].concat());
+        std::fs::write(objects.join("pack/pack-1.pack"), pack).expect("a pack");
+        std::fs::write(objects.join("pack/pack-1.idx"), index).expect("an index");
+        let mut capped = Command::new("sh");
+        capped.args(["-c", "ulimit -v 2000000 2>/dev/null; exec \"$0\" --decorations=always --color=never --style=changes f"]).arg(&exe);
+        assert_eq!(say(&mut capped, &[], b"", &circle), ("  a\n".into(), String::new(), Some(0)));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn vbat_holds_out() {
+    use std::io::Read;
+    let (top, files) = place("vbat_hard");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    let say = |args: &[&str], input: &[u8]| say(&mut Command::new(&exe), args, input, &files);
+    let all = ["--color=always", "--decorations=always", "--terminal-width=80"];
+    // One line of 3 MB, broken into rows; many comments in each other; every byte.
+    let (out, _, status) =
+        say(&["--decorations=always", "--color=never", "--style=numbers", "--terminal-width=85"], "a".repeat(3_200_000).as_bytes());
+    assert_eq!((out.lines().count(), status), (40_000, Some(0)));
+    let deep = format!("{}{}\nx\n", "/*".repeat(300_000), "*/".repeat(300_000));
+    assert_eq!(say(&[&all[..], &["-l", "rust", "--wrap=never"]].concat(), deep.as_bytes()).2, Some(0));
+    let bytes = (1..=255).cycle().take(100_000).collect::<Vec<u8>>();
+    for l in ["c", "python", "json", "markdown", "html", "diff", "vow", "sh", "sql"] {
+        assert_eq!(say(&[&all[..], &["-l", l]].concat(), &bytes).2, Some(0), "{l}");
+        // Without colours and decorations each byte is as it was.
+        let (out, _, _) = say(&["--color=always", "-p", "-l", l], b"a \"b\" 'c' # /* d */ -- 1.5 f(x) <b>\n`q`\n");
+        let mut plain = String::new();
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find('\x1b') {
+            plain.push_str(&rest[..i]);
+            rest = &rest[i + rest[i..].find('m').expect("an end") + 1..];
+        }
+        assert_eq!(plain + rest, "a \"b\" 'c' # /* d */ -- 1.5 f(x) <b>\n`q`\n", "{l}");
+    }
+    // Into a pipe every file is as it is, zeros and all.
+    std::fs::write(files.join("n\nl"), b"a\0\xff\r\n\nb").expect("a file");
+    let out = Command::new(&exe).args(["n\nl", "n\nl"]).current_dir(&files).output().expect("start");
+    assert_eq!(out.stdout, b"a\0\xff\r\n\nba\0\xff\r\n\nb");
+    // A name cannot begin a line of its own.
+    let (out, _, _) = say(&["--decorations=always", "--color=never", "--style=header", "n\nl"], b"");
+    assert_eq!(out, "File: n?l   <BINARY>\n");
+    // Whoever reads goes away: no message.
+    let mut child = Command::new(&exe).args(["/dev/zero"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    child.stdout.take().expect("a pipe").read_exact(&mut [0; 10]).expect("some bytes");
+    let out = child.wait_with_output().expect("an end");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    if cfg!(target_os = "linux") {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
+        let out = Command::new(&exe).arg("n\nl").current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "vbat: standard output: No space left on device\n");
+        assert_eq!(out.status.code(), Some(1));
+    }
+}
+
+/// The marks are those of the repository in which the file is. `PWD` can lead to another one, or be missing.
+#[test]
+#[cfg(unix)]
+fn vbat_does_not_believe_pwd() {
+    let (top, files) = place("vbat_pwd");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    // In each repository another line of the same file is new.
+    for (repo, first) in [("one", "a\nc\n"), ("two", "b\nc\n")] {
+        let dir = files.join(repo).join("sub");
+        std::fs::create_dir_all(&dir).expect("a directory");
+        std::fs::write(dir.join("f"), first).expect("a file");
+        for args in [&["init", "-q"][..], &["add", "-A"]] {
+            let out =
+                Command::new("git").args(args).current_dir(files.join(repo)).env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", &files).output();
+            assert!(out.expect("git").status.success(), "{args:?}");
+        }
+        std::fs::write(dir.join("f"), "a\nb\nc\n").expect("a file");
+    }
+    let (one, two) = (files.join("one/sub"), files.join("two/sub"));
+    std::os::unix::fs::symlink(&one, files.join("link")).expect("a link");
+    // As in bat, a link to a file has the marks of that file.
+    std::os::unix::fs::symlink(two.join("f"), one.join("far")).expect("a link");
+    for dir in [&one, &files.join("link")] {
+        for pwd in [Some(two.as_path()), Some(Path::new("/")), Some(Path::new("")), Some(dir), None] {
+            let marked = |name: &str| {
+                let mut command = Command::new(&exe);
+                match pwd {
+                    Some(pwd) => command.env("PWD", pwd),
+                    None => command.env_remove("PWD"),
+                };
+                marks_of(&mut command, dir, name)
+            };
+            assert_eq!([marked("f"), marked("./f"), marked("../sub/f"), marked("far")], [" + ", " + ", " + ", "+  "], "{pwd:?}");
+        }
+    }
+}

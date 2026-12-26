@@ -143,7 +143,7 @@ impl Shapes {
             (Rel::Lt, true) => (add(l, c(1)), r),
             (Rel::Le, false) => (add(r, c(1)), l),
             (Rel::Lt, false) => (r, l),
-            (Rel::Eq, false) => return None,
+            (Rel::Eq, false) | (Rel::Fits(_), _) => return None,
         })
     }
 
