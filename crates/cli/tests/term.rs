@@ -6,6 +6,7 @@ mod outside;
 use outside::*;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
 
@@ -221,9 +222,11 @@ fn driven(size: &str, steps: &[&str], program: &Path, args: &[&str], dir: &Path)
 
 const AS_BEFORE: &str = "screen false, mouse false, cursor true, wraps true\n";
 
-/// A directory of its own for the files of a test.
+/// A directory of its own for the files of a test, also if another test, which runs at the same time, gives the same name.
 fn folder(name: &str) -> std::path::PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("term-{}-{name}", std::process::id()));
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("term-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("directory");
     dir
