@@ -4884,6 +4884,11 @@ out	UTC
 out	string ("0x1") cannot be parsed as a number
 out	the text ends in a value (while parsing '[1')
 out	Regex failure: this ( is not closed
+# ours: jq keeps the parts of a time in 32 bits
+run	-nc	[[1e18,0,1],[-1e18,0,1],[2000,1e400,1],[2000,0,1e18]]|map(.+[0,0,0,0,0]|mktime)
+out	[3155695137832781000,-3155695262167219000,262974600946598400,8640000946598400]
+run	-nr	[1e18,1e18,1e18,1e18,1e18,1e18,0,0]|strftime("%Y")
+out	108618725281
 # ours: the last call of a function needs no stack
 run	-n	def f: if . == 0 then "done" else . - 1 | f end; 200000 | f
 out	"done"

@@ -575,7 +575,7 @@ fn lower_with(
     match checked {
         Ok(()) => {
             let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
-            let nesting = if count { Lowerer::nesting(env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
+            let nesting = if count { Lowerer::nesting(input.env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
             Ok(Lowered { program, places, has, nesting, world })
         }
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
