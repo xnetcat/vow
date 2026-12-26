@@ -54,9 +54,14 @@ fn vps.usage() -> Str { """
 
 // Names, the title, the width, `L` or `R` for its side, and what is in it: below 50 the number at this place of `stat`, else one of the kinds below.
 fn vps.table() -> Str { r"""
-  pid,tgid,lwp,spid,tid|PID|7|R|50
+  pid|PID|7|R|50
+  tgid|TGID|7|R|50
+  lwp|LWP|7|R|50
+  spid|SPID|7|R|50
+  tid|TID|7|R|50
   ppid|PPID|7|R|0
-  pgid,pgrp|PGID|7|R|1
+  pgid|PGID|7|R|1
+  pgrp|PGRP|7|R|1
   sid|SID|7|R|2
   sess,session|SESS|7|R|2
   tpgid|TPGID|7|R|4
@@ -112,7 +117,8 @@ fn vps.table() -> Str { r"""
   stat|STAT|4|L|75
   f,flag,flags|F|1|L|76
   wchan,wname|WCHAN|6|L|77
-  addr|ADDR|1|L|78
+  addr|ADDR|4|R|78
+  addr_1|ADDR|1|L|78
   cls|CLS|3|R|79
   class|CLS|3|L|79
   policy|POL|3|L|79
@@ -211,11 +217,12 @@ fn vps.by_terminal() -> i64 { 9 }
 
 type vps.Order { order(kind: i64, down: Bool) }
 
+// `plain`: there was an `o` or `O` without a `-`.
 type vps.Ask : Own {
   ask(
     all: Bool, first_too: Bool, on_terminals: Bool, others: Bool, lonely: Bool, own: Bool,
     bsd: Bool, running: Bool, except: Bool, picks: vec.Vec(vps.Pick), full: Bool, extra: Bool,
-    long: Bool, jobs: Bool, memory: Bool, form: i64, short: Bool, names: vec.Vec(Str),
+    long: Bool, jobs: Bool, memory: Bool, plain: Bool, form: i64, short: Bool, names: vec.Vec(Str),
     between: vec.Vec(Str), order: vec.Vec(vps.Order), tree: i64, titles: Bool, wide: i64,
     width: i64, why: Str
   ),
@@ -224,13 +231,13 @@ type vps.Ask : Own {
 fn vps.nothing() -> vps.Ask {
   vps.Ask.ask(
     false, false, false, false, false, false, false, false, false, vec.new(), false, false, false,
-    false, false, 0, false, vec.new(), vec.new(), vec.new(), 0, true, 0, 0, ""
+    false, false, false, 0, false, vec.new(), vec.new(), vec.new(), 0, true, 0, 0, ""
   )
 }
 
 proc vps.free_ask(a: vps.Ask) {
   let ask(
-    _, _, _, _, _, _, _, _, _, picks, _, _, _, _, _, _, _, names, between, order, _, _, _, _, why
+    _, _, _, _, _, _, _, _, _, picks, _, _, _, _, _, _, _, _, names, between, order, _, _, _, _, why
   ) = a;
   vec.free_all(picks, vps.Pick.free);
   vec.free_all(names, Str.drop);
@@ -245,16 +252,34 @@ proc vps.wrong(a: vps.Ask, why: Str) -> vps.Ask {
   a
 }
 
-// The parts of a list, which has blanks or commas between them.
+// The parts of a list, which has one blank or one comma between two of them. Two are an empty part.
 proc vps.parts(ref s: Str) -> vec.Vec(Str) {
   loop (i: i64 = 0, from: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
     let b = text.byte_at(s, i);
     if b == ',' || text.is_space(b) || b < 0 {
-      let v = if from < i { vec.push(v, text.slice(s, from, i)) } else { v };
+      let v = vec.push(v, text.slice(s, from, i));
       if b < 0 { break(v) } else { continue(i + 1, i + 1, v) }
     } else {
       continue(i + 1, from, v)
     }
+  }
+}
+
+fn vps.has_empty(ref v: vec.Vec(Str), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { Str.len(v[i]) == 0 || vps.has_empty(v, i + 1) } else { false }
+}
+
+// The same for names of columns, behind which a comma can stand.
+proc vps.names_in(ref s: Str) -> vec.Vec(Str) {
+  let v = vps.parts(s);
+  let n = vec.len(v);
+  let last = if n - 1 in 0..vec.len(v) { Str.len(v[n - 1]) } else { 1 };
+  if 1 < n && last == 0 {
+    let taken(v, empty) = vec.pop(v);
+    Str.drop(empty);
+    v
+  } else {
+    v
   }
 }
 
@@ -299,7 +324,7 @@ proc vps.named(ref m: vps.Machine, what: i64, ref s: Str) -> vps.Named {
 
 proc vps.pick(ref m: vps.Machine, a: vps.Ask, what: i64, ref list: Str) -> vps.Ask {
   let parts = vps.parts(list);
-  let a = if vec.len(parts) == 0 { vps.wrong(a, "a list is empty") } else { a };
+  let a = if vps.has_empty(parts, 0) { vps.wrong(a, "something in a list is empty") } else { a };
   let a = for s in parts with a: vps.Ask = a {
     match vps.named(m, what, s) {
       ok(p) => a with { picks = vec.push(a.picks, p) },
@@ -310,15 +335,13 @@ proc vps.pick(ref m: vps.Machine, a: vps.Ask, what: i64, ref list: Str) -> vps.A
   a
 }
 
-// `NAME`, `NAME:WIDTH`, and `NAME=TITLE`, whose title goes on up to the end if nothing but it is in the list.
+// `NAME`, `NAME:WIDTH`, and `NAME=TITLE`, whose title goes on up to the end if nothing but it is in the list. An empty name stays, and is no column.
 proc vps.add_names(v: vec.Vec(Str), ref list: Str) -> vec.Vec(Str) {
-  let parts = vps.parts(list);
   let titled = option.or(text.find_byte(list, '=', 0), -1);
-  let one = 0 <= titled && option.or(text.find_byte(list, ',', 0), -1) < 0;
-  if one {
-    vec.free_all(parts, Str.drop);
+  if 0 <= titled && option.or(text.find_byte(list, ',', 0), -1) < 0 {
     vec.push(v, Str.clone(list))
   } else {
+    let parts = vps.names_in(list);
     let v = for s in parts with v: vec.Vec(Str) = v { vec.push(v, Str.clone(s)) };
     vec.free_all(parts, Str.drop);
     v
@@ -326,7 +349,8 @@ proc vps.add_names(v: vec.Vec(Str), ref list: Str) -> vec.Vec(Str) {
 }
 
 proc vps.add_order(a: vps.Ask, ref list: Str, digits: i64) -> vps.Ask {
-  let parts = vps.parts(list);
+  let a = if 0 < vec.len(a.order) { vps.wrong(a, "only one order is possible") } else { a };
+  let parts = vps.names_in(list);
   let a = for s in parts with a: vps.Ask = a {
     let b = text.byte_at(s, 0);
     let name = text.slice(s, if b == '-' || b == '+' { 1 } else { 0 }, Str.len(s));
@@ -362,9 +386,11 @@ proc vps.count(a: vps.Ask, ref s: Str) -> vps.Ask {
 proc vps.option(ref m: vps.Machine, a: vps.Ask, bsd: Bool, c: i64, ref value: Str) -> vps.Ask {
   let a = a with { bsd = a.bsd || bsd };
   if c == 'o' {
-    a with { names = vps.add_names(a.names, value) }
+    a with { names = vps.add_names(a.names, value), plain = a.plain || bsd }
   } else if c == 'O' {
-    a with { between = vps.add_names(a.between, value), short = a.short || bsd }
+    let late = 0 < vec.len(a.names) || 0 < vec.len(a.between);
+    let a = if late { vps.wrong(a, "O can only stand once, and before o") } else { a };
+    a with { between = vps.add_names(a.between, value), plain = a.plain || bsd }
   } else if c == 'p' {
     vps.pick(m, a, vps.by_pid(), value)
   } else if c == 't' {
@@ -538,7 +564,10 @@ proc vps.read_words(ref m: vps.Machine, ref words: vec.Vec(Str)) -> vps.Ask {
       let end = option.or(text.find_byte(words[i], '=', 0), n);
       let name = text.slice(words[i], 2, end);
       let c = vps.long(name);
-      let r = if name == "forest" {
+      let bare = name == "forest" || name == "no-headers" || name == "no-heading";
+      let r = if bare && end < n {
+        vps.Read.read(vps.wrong(a, $"'--{name}' takes no value"), i)
+      } else if name == "forest" {
         vps.Read.read(a with { tree = 2 }, i)
       } else if name == "no-headers" || name == "no-heading" {
         vps.Read.read(a with { titles = false }, i)
@@ -566,12 +595,25 @@ proc vps.read_words(ref m: vps.Machine, ref words: vec.Vec(Str)) -> vps.Ask {
       let dash = text.byte_at(words[i], 0) == '-';
       let first = if dash { 1 } else { 0 };
       if text.is_digit(text.byte_at(words[i], first)) {
-        let list = text.slice(words[i], first, Str.len(words[i]));
-        let a = vps.pick(m, a with { bsd = true }, vps.by_pid(), list);
-        Str.drop(list);
-        continue(i + 1, a)
-      } else if dash && Str.len(words[i]) == 1 {
-        continue(i + 1, vps.wrong(a, "a letter has to follow '-'"))
+        // Numbers of processes stand at the end, one in each word.
+        let a = for k in i..vec.len(words) with a: vps.Ask = a with { bsd = true } {
+          let skip = if text.byte_at(words[k], 0) == '-' { 1 } else { 0 };
+          let one = text.slice(words[k], skip, Str.len(words[k]));
+          let good = for b in one with r: Bool = 0 < Str.len(one) { r && text.is_digit(b) };
+          let a = if good {
+            vps.pick(m, a, vps.by_pid(), one)
+          } else {
+            vps.wrong(a, $"'{words[k]}' is not a number of a process")
+          };
+          Str.drop(one);
+          a
+        };
+        break(a)
+      } else if Str.len(words[i]) == first {
+        continue(
+          i + 1,
+          vps.wrong(a, if dash { "a letter has to follow '-'" } else { "an argument is empty" })
+        )
       } else {
         // `-aux` is written by many for `aux`.
         let habit = text.starts_with(words[i], "-aux") && vps.id_of(m.users, "x") < 0;
@@ -624,6 +666,8 @@ proc vps.is_asked(ref m: vps.Machine, ref a: vps.Ask, ref p: vps.Process) -> Boo
       || a.on_terminals && !a.first_too && tty != 0 && !vps.is_first(p)
       || (a.others || a.lonely || a.own) && (a.others || mine) && (a.lonely || tty != 0)
       || (for x in a.picks with r: Bool = false { r || vps.is_picked(m, p, x) })
+  } else if a.bsd {
+    mine && tty != 0
   } else {
     mine && tty == m.tty
   };
@@ -739,15 +783,16 @@ fn vps.key(ref m: vps.Machine, ref p: vps.Process, kind: i64) -> i64 {
 
 fn vps.is_text(kind: i64) -> Bool { 61 <= kind && kind <= 72 || 74 <= kind && kind <= 79 }
 
-// Adds `s` as a terminal can show it: a `?` for each sign that is none, or where the user has no UTF-8 a `.`, and a blank for a zero byte or a line end.
-proc vps.push_shown(out: Str, ref s: Str, utf8: Bool) -> Str {
+// Adds `s` as a terminal can show it: a `?` for each sign that is none, or where the user has no UTF-8 a `.`, and in arguments a blank
+// for a zero byte or a line end.
+proc vps.push_shown(out: Str, ref s: Str, utf8: Bool, args: Bool) -> Str {
   loop (i: i64 = 0, out: Str = out) -> Str {
     if Str.len(s) <= i {
       break(out)
     } else {
       let b = text.byte_at(s, i);
       let n = text.utf8_at(s, i);
-      if b == 0 || b == '\n' {
+      if args && (b == 0 || b == '\n') {
         continue(i + 1, Str.push(out, ' '))
       } else if !utf8 && (b < 32 || 126 < b) {
         continue(i + 1, Str.push(out, if b < 128 { '.' } else { '?' }))
@@ -818,33 +863,33 @@ proc vps.push_value(ref m: vps.Machine, ref p: vps.Process, kind: i64, s: Str) -
       Str.push(s, '-')
     } else if kind < 65 {
       if k in 0..vec.len(m.users.names) {
-        vps.push_shown(s, m.users.names[k], m.utf8)
+        vps.push_shown(s, m.users.names[k], m.utf8, false)
       } else {
         std.push_i64(s, id)
       }
     } else if k in 0..vec.len(m.groups.names) {
-      vps.push_shown(s, m.groups.names[k], m.utf8)
+      vps.push_shown(s, m.groups.names[k], m.utf8, false)
     } else {
       std.push_i64(s, id)
     }
   } else if kind == 70 {
-    vps.push_shown(s, p.comm, m.utf8)
+    vps.push_shown(s, p.comm, m.utf8, false)
   } else if kind == 71 {
     let end = loop (i: i64 = Str.len(p.args)) -> i64 {
       if text.byte_at(p.args, i - 1) == 0 { continue(i - 1) } else { break(i) }
     };
     if end <= 0 {
-      let s = Str.push(vps.push_shown(Str.push(s, '['), p.comm, m.utf8), ']');
+      let s = Str.push(vps.push_shown(Str.push(s, '['), p.comm, m.utf8, false), ']');
       if zombie { std.append(s, " <defunct>") } else { s }
     } else {
       let args = text.slice(p.args, 0, end);
-      let s = vps.push_shown(s, args, m.utf8);
+      let s = vps.push_shown(s, args, m.utf8, true);
       Str.drop(args);
       s
     }
   } else if kind == 72 {
     let name = text.slice(p.comm, 0, 8);
-    let s = vps.push_shown(s, name, m.utf8);
+    let s = vps.push_shown(s, name, m.utf8, false);
     Str.drop(name);
     s
   } else if kind == 73 {
@@ -865,7 +910,7 @@ proc vps.push_value(ref m: vps.Machine, ref p: vps.Process, kind: i64, s: Str) -
     if Str.len(p.wchan) == 0 || text.byte_at(p.wchan, 0) == '0' {
       Str.push(s, '-')
     } else {
-      vps.push_shown(s, p.wchan, m.utf8)
+      vps.push_shown(s, p.wchan, m.utf8, false)
     }
   } else if kind == 78 {
     Str.push(s, '-')
@@ -926,7 +971,9 @@ proc vps.by(
       let rank = if vps.is_text(o.kind) {
         vps.Rank.rank(i, 0, vps.push_value(m, all[i], o.kind, ""))
       } else {
-        vps.Rank.rank(i, vps.key(m, all[i], o.kind), "")
+        // Every column of a priority counts by the number of the kernel, also one that shows it turned around.
+        let kind = if 80 <= o.kind && o.kind <= 85 { vps.priority() } else { o.kind };
+        vps.Rank.rank(i, vps.key(m, all[i], kind), "")
       };
       vec.push(r, rank)
     } else {
@@ -1077,7 +1124,7 @@ proc vps.places(
       Str.drop(own);
       s
     };
-    // ps begins with the last of those whose parent is not there, unless an order was asked for.
+    // Those whose parent is not there: without an order the last one comes first, as in ps. With an order they have it here; ps turns them around then, too.
     let count = vec.len(order);
     let t = for k in 0..count with t: vps.Tree = vps.Tree.tree(v, map.new(i64)) {
       let i = order[if turned { count - 1 - k } else { k }];
@@ -1173,7 +1220,7 @@ proc vps.line(
     let named = 61 <= kind && kind < 69;
     let s = if kind == 70 || kind == 71 { Str.clone(front) } else { "" };
     let s = vps.push_value(m, p, kind, s);
-    let long = 70 <= kind && kind <= 77 || named;
+    let long = 70 <= kind && kind <= 77 && kind != 75 || named;
     let from = std.max(x.is + 1, x.meant);
     let most = if !long {
       -1
@@ -1196,11 +1243,20 @@ proc vps.line(
 // The names of the columns of the forms with letters.
 proc vps.usual(ref a: vps.Ask) -> Str {
   if a.form == 'u' {
-    "user pid pcpu pmem vsz rss tname stat start_time bsdtime args"
+    let jobs = if a.jobs { "pgid sid " } else { "" };
+    let r = $"user pid {jobs}pcpu pmem vsz rss tname stat start_time bsdtime args";
+    Str.drop(jobs);
+    r
   } else if a.form == 'l' {
-    "f uid pid ppid priority ni vsz rss wchan stat tname bsdtime args"
+    let jobs = if a.jobs { "pgid sid " } else { "" };
+    let r = $"f uid pid ppid {jobs}priority ni vsz rss wchan stat tname bsdtime args";
+    Str.drop(jobs);
+    r
   } else if a.form == 'j' {
-    "ppid pid pgid sid tname tpgid stat uid bsdtime args"
+    let jobs = if a.jobs { "pgid sid " } else { "" };
+    let r = $"ppid {jobs}pid pgid sid tname tpgid stat uid bsdtime args";
+    Str.drop(jobs);
+    r
   } else if a.full || a.long || a.jobs {
     let add: proc(s: Str, yes: Bool, ref what: Str) -> Str = proc(
       s: Str, yes: Bool, ref what: Str
@@ -1213,12 +1269,15 @@ proc vps.usual(ref a: vps.Ask) -> Str {
     let s = add(s, a.jobs, "pgid sid ");
     let s = add(s, a.full || a.long, "c ");
     let s = add(s, a.long, "opri ni ");
-    let s = add(s, a.long, if a.memory { "rss " } else { "addr " });
+    let s = add(s, a.long, if a.memory { "rss " } else { "addr_1 " });
     let s = add(s, a.long, "sz wchan ");
     let s = add(s, a.extra && !a.long, "sz ");
     let s = add(s, a.extra, "rss psr ");
     let s = add(s, a.full, "stime ");
-    std.append(s, if a.full { "tname time cmd" } else { "tname time ucmd" })
+    let s = std.append(s, "tname ");
+    let s = add(s, a.bsd && !a.long, "stat ");
+    let s = std.append(s, if a.bsd { "bsdtime " } else { "time " });
+    std.append(s, if a.full || a.bsd && a.long { "cmd" } else if a.bsd { "args" } else { "ucmd" })
   } else if a.bsd {
     "pid tname stat bsdtime args"
   } else {
@@ -1333,6 +1392,11 @@ proc vps.show(ref m: vps.Machine, ref a: vps.Ask, ref v: vec.Vec(vps.Column), wi
 proc vps.run(ref words: vec.Vec(Str), dir: Str) -> i64 {
   let m = vps.machine(dir);
   let a = vps.read_words(m, words);
+  let a = if a.full && (0 < vec.len(a.names) || 0 < vec.len(a.between)) {
+    a with { bsd = true }
+  } else {
+    a
+  };
   let list = vps.usual(a);
   let usual = vps.parts(list);
   Str.drop(list);
@@ -1340,16 +1404,28 @@ proc vps.run(ref words: vec.Vec(Str), dir: Str) -> i64 {
     let v = vec.push(vec.new(Str), "pid");
     let v = for s in a.between with v: vec.Vec(Str) = v { vec.push(v, Str.clone(s)) };
     let v = vec.push(vec.push(vec.push(v, "s"), "tname"), "time");
-    vec.push(v, "command")
+    vec.push(v, if a.plain || a.full { "comm" } else { "command" })
   } else {
     vec.new()
   };
-  let forms = (if a.form != 0 { 1 } else { 0 }) + (if a.full || a.long || a.jobs { 1 } else { 0 })
-    + (if 0 < vec.len(between) { 1 } else { 0 });
-  let made(v, why) = if 0 < vec.len(a.names) {
-    vps.make(a.names, m.digits, a.short)
-  } else if 0 < vec.len(between) {
-    vps.make(between, m.digits, a.short)
+  // What cannot stand beside each other. `-f` does nothing beside `-o` and `-O`, but not beside `o` and `O`.
+  let own = 0 < vec.len(a.names) || 0 < vec.len(between);
+  let letters = a.full && (a.extra || a.plain || !own) || a.long;
+  let clash = if own && (a.jobs || a.memory) {
+    "-j and -y do not go with columns of your own"
+  } else if own && (letters || a.form != 0) || letters && a.form != 0 {
+    "the options ask for two forms at once"
+  } else if a.memory && !a.long && a.form == 0 {
+    "-y goes only with -l"
+  } else {
+    ""
+  };
+  let made(v, why) = if own {
+    let all = for s in between with v: vec.Vec(Str) = vec.new() { vec.push(v, Str.clone(s)) };
+    let all = for s in a.names with v: vec.Vec(Str) = all { vec.push(v, Str.clone(s)) };
+    let r = vps.make(all, m.digits, a.short);
+    vec.free_all(all, Str.drop);
+    r
   } else {
     vps.make(usual, m.digits, a.short)
   };
@@ -1370,15 +1446,16 @@ proc vps.run(ref words: vec.Vec(Str), dir: Str) -> i64 {
     vps.complain(Str.clone(a.why))
   } else if 0 < Str.len(why) {
     vps.complain(Str.clone(why))
-  } else if 1 < forms {
-    vps.complain("the options ask for two forms at once")
+  } else if 0 < Str.len(clash) {
+    vps.complain(Str.clone(clash))
   } else {
     vps.show(m, a, v, width)
   };
-  if 0 < Str.len(a.why) || 0 < Str.len(why) || 1 < forms {
+  if 0 < Str.len(a.why) || 0 < Str.len(why) || 0 < Str.len(clash) {
     io.eprint_line("Try 'vps --help' for more information.");
   }
   Str.drop(why);
+  Str.drop(clash);
   vec.free_all(v, vps.Column.free);
   vps.free_ask(a);
   vps.free_machine(m);

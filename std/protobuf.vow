@@ -200,6 +200,13 @@ fn protobuf.free_member(m: protobuf.Member) -> Unit {
   Str.drop(other)
 }
 
+fn protobuf.clone_member(ref m: protobuf.Member) -> protobuf.Member {
+  protobuf.Member.member(
+    Str.clone(m.name), m.number, m.kind, Str.clone(m.of), m.target, m.repeated, m.packed, m.shown,
+    m.required, m.map, m.choice, Str.clone(m.other)
+  )
+}
+
 fn protobuf.free_message(m: protobuf.Message) -> Unit {
   let message(name, members, order, _) = m;
   Str.drop(name);
@@ -252,7 +259,22 @@ fn protobuf.is_letter(b: i64) -> Bool {
   ('a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z') || b == '_' || ('0' <= b && b <= '9') || b == '.'
 }
 
+// Whether `t` is a name, with points in it only if `points`.
+proc protobuf.is_name(ref s: Str, t: protobuf.Token, points: Bool) -> Bool {
+  if t.kind != 1 {
+    false
+  } else {
+    for i in t.from..t.to with r: Bool = text.byte_at(s, t.to - 1) != '.' {
+      let after = i == t.from || text.byte_at(s, i - 1) == '.';
+      let b = text.byte_at(s, i);
+      r && (points || b != '.') && !(after && (b == '.' || text.is_digit(b)))
+    }
+  }
+}
+
 proc protobuf.next(ref s: Str, i: i64) -> protobuf.Token {
+  // A byte order mark is no part of the text.
+  let i = if i == 0 && text.starts_with(s, "\u{feff}") { 3 } else { i };
   loop (i: i64 = i) -> protobuf.Token {
     let i = text.skip(s, i, false);
     let b = text.byte_at(s, i);
@@ -535,7 +557,7 @@ proc protobuf.read_member(
         || std.not(protobuf.is_sign(s, comma, ',') && protobuf.is_sign(s, close, '>'))
     ) {
     protobuf.fail_members(p, members, 14, kind.from)
-  } else if name.kind != 1 {
+  } else if !protobuf.is_name(s, name, false) {
     protobuf.fail_members(p, members, 1, name.from)
   } else if std.not(protobuf.is_sign(s, equal, '=')) {
     protobuf.fail_members(p, members, 6, equal.from)
@@ -659,7 +681,8 @@ proc protobuf.read_enum(p: protobuf.Schema, ref s: Str, i: i64, name: Str) -> pr
           word.to
         )
       )
-    } else if protobuf.is_sign(s, equal, '=') && word.kind == 1 && number.kind == 2 {
+    } else if protobuf.is_sign(s, equal, '=') && protobuf.is_name(s, word, false)
+      && number.kind == 2 {
       let n = protobuf.number(s, number, 0);
       let end = protobuf.skip(s, number.to);
       if end < 0 {
@@ -703,7 +726,7 @@ rec {
   ) -> protobuf.Step {
     let name = protobuf.next(s, i);
     let open = protobuf.next(s, name.to);
-    if name.kind != 1 {
+    if !protobuf.is_name(s, name, false) {
       protobuf.Step.failed(p, 1, name.from)
     } else if std.not(protobuf.is_sign(s, open, '{')) || depth < 1 {
       protobuf.Step.failed(p, 3, open.from)
@@ -751,7 +774,7 @@ rec {
           failed(p, what, at) => break(protobuf.fail_members(p, members, what, at)),
           step(p, i) => continue(p, members, i, choice),
         }
-      } else if declares && protobuf.is_word(s, t, "oneof") {
+      } else if declares && protobuf.is_word(s, t, "oneof") && protobuf.is_name(s, second, false) {
         let schema(messages, enums, names, choices) = p;
         let word = text.slice(s, second.from, second.to);
         let choices = vec.push(choices, protobuf.Choice.choice(Str.clone(name), word, -1 - choice));
@@ -820,7 +843,7 @@ proc protobuf.read_file(p: protobuf.Schema, ref s: Str) -> protobuf.Step {
         Str.drop(scope);
         break(protobuf.Step.failed(p, if good { 5 } else { 13 }, third.from))
       }
-    } else if protobuf.is_word(s, t, "package") && second.kind == 1 {
+    } else if protobuf.is_word(s, t, "package") && protobuf.is_name(s, second, true) {
       Str.drop(scope);
       continue(p, second.to, text.slice(s, second.from, second.to), proto3)
     } else if protobuf.is_word(s, t, "message") || protobuf.is_word(s, t, "enum") {
@@ -2109,6 +2132,46 @@ proc protobuf.read(
 
 // A message that was read, and why it could not be read to its end, or "".
 type protobuf.Got(T: Own) : Own { got(x: T, why: Str) }
+
+// A value behind a pointer, `x.at.it`: a large message has its parts there. A type that is among its own parameters is stored that way.
+type protobuf.There(T: Own, In: Own) : Own { there(it: T) } derive (free)
+
+type protobuf.Far(T: Own) : Own { far(at: protobuf.There(T, protobuf.Far(T))) } derive (free)
+
+fn protobuf.away(ghost T: Own, x: T) -> protobuf.Far(T) {
+  protobuf.Far.far(protobuf.There.there(T, protobuf.Far(T), x))
+}
+
+proc protobuf.fresh(ghost T: Own, empty: proc(u: Unit) -> T) -> protobuf.Far(T) {
+  protobuf.away(empty(Unit.unit))
+}
+
+fn protobuf.back(ghost T: Own, x: protobuf.Far(T)) -> T {
+  let far(at) = x;
+  let there(it) = at;
+  it
+}
+
+// Reads the bytes of `s` from `from` to `to` into the message `x`. It stands in a proc of its own so that the caller does not have the whole message among
+// its variables.
+proc protobuf.onto(
+  ghost T: Own, x: protobuf.Far(T),
+  read: proc(x: T, ref s: Str, from: i64, to: i64, depth: i64) -> protobuf.Got(T), ref s: Str,
+  from: i64, to: i64, depth: i64
+) -> protobuf.Got(protobuf.Far(T)) {
+  let got(x, why) = read(protobuf.back(x), s, from, to, depth);
+  protobuf.Got.got(protobuf.away(x), why)
+}
+
+// Appends the message `x` as the field `number`.
+proc protobuf.push_far(
+  ghost T: Own, out: Str, number: i64, ref x: protobuf.Far(T), push: proc(out: Str, ref x: T) -> Str
+) -> Str {
+  let part = push("", x.at.it);
+  let out = protobuf.push_bytes(out, number, part);
+  Str.drop(part);
+  out
+}
 
 // What the number of a field of this kind means: its sign, and whether it has 32 bits. A `float` has the bits of the `f64`.
 fn protobuf.meaning(kind: i64, n: i64) -> i64 {

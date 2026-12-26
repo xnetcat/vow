@@ -17,20 +17,25 @@ $ vps aux --sort=-rss | head      # what has the most memory
 
 - It takes options of all three kinds: `-ef`, `aux` and `--sort`, and in any order.
 - Which processes: `-e -A -a -d -N a x g r T`, and lists for `-p --ppid -C -u -U -g -G -s -t`. A number alone is a process.
-- What about them: `-f -F -l -j -y`, `u l j`, `-o` and `-O` with 86 columns (`vps L`), titles and widths, `-H`, `f`, `--sort`, `k`, `c`, `h`, `w`, `--cols`.
+- What about them: `-f -F -l -j -y`, `u l j`, `-o` and `-O` with 92 columns (`vps L`), titles and widths, `-H`, `f`, `--sort`, `k`, `c`, `h`, `w`, `--cols`.
 - `--proc DIR` reads another directory in place of `/proc`: that of a container, or one that was copied.
 
 The names, arguments and users of processes are not trusted: a control character is shown as `?`, so that no process can write orders to the terminal of whoever
-looks.
+looks. A line feed in the arguments is a blank, as in `ps`. In a directory of `--proc` only plain files are read, and at most 4 MB of each.
 
 What is different from `ps`:
 
-- There are no threads (`-L`, `-T`, `-m`, `H`), no signals (`s`, `X`), no `v`, `n`, `e`, `S`, `-c`, `-M`, `Z`, and no columns about signals, namespaces, containers and `cgroup`.
+- There are no threads (`-L`, `-T`, `-m`, `H`), no signals (`s`, `X`), no `v`, `n`, `e`, `S`, `-c`, `-M`, `Z`, `q`, `-q`, `--quick-pid` and `--headers`, and no columns about
+  signals, namespaces, containers and `cgroup`.
 - Users and groups have the names of `/etc/passwd` and `/etc/group`. A user that comes from a server is a number.
 - Without `COLUMNS`, `--cols` or `w`, lines are as long as they are, on a terminal, too: the library cannot ask a terminal for its width.
 - `-o 'user=A long title'` takes the title up to the end, as POSIX says. `ps` refuses it.
-- A tree with `--sort` has all processes. `ps` 4.0.4 leaves some out: of nine children of three shells it prints four with `f --sort -pid`.
-- Errors have words of their own. The status is the same.
+- A tree with `--sort` has all processes, and those at the top are in the order that was asked for. `ps` 4.0.4 leaves some out (of nine children of three shells it prints four
+  with `f --sort -pid`) and turns those at the top around.
+- `--sort stat` goes by the letters, and `--sort vsize` by the size. `ps` has other orders for both.
+- On a narrow line (`--cols 40 -o pid,args,user`) a name of a user that has no room is cut in other places.
+- A width behind `:` is 65535 at most, and `+5` is no number of a process.
+- Errors have words of their own. The status is the same for 406 of the 409 combinations of options that were compared; the other three are named above.
 - It reads `/proc`, which only Linux has. On macOS it works with `--proc` alone.
 
 ## Speed

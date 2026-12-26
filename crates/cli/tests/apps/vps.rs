@@ -97,3 +97,77 @@ fn vps_holds_out() {
     let out = Command::new(&exe).arg("-e").stdout(full).stderr(Stdio::piped()).output().expect("start");
     assert_eq!(String::from_utf8_lossy(&out.stderr), "vps: standard output: No space left on device\n");
 }
+
+/// The status is that of `ps` 4.0.4 for the same options: 1 for a list with something empty in it, and for forms that exclude each other.
+#[test]
+fn vps_ends_as_ps_does() {
+    let (top, files) = place("vps_status");
+    let exe = top.path("vps");
+    build("vps", &exe, &[]);
+    let dir = files.join("p/1");
+    std::fs::create_dir_all(&dir).expect("a directory");
+    std::fs::write(dir.join("stat"), "1 (a\nb) S 0 1 1 0 -1").expect("a file");
+    let good = "-o pid,|-o pid -f|-f -o pid|-f -O pid|-O pid -f|-o pid -o comm|-O pid -o ppid|O pid o ppid|--sort pid,|k pid,|-ly|-y -l|u -y|-F -l|-j u|l -j|-H --forest|-o addr_1,addr|-w -w";
+    let bad = "-o|-o ,|-o ,pid|-o pid,,comm|-o pid:0|--sort pid --sort comm|k pid k comm|--sort=|--sort ,pid|--sort pid,,comm|-y|-y -f|-F -y|--forest=1|--no-headers=1|\
+        -o pid O pid|-o pid -O pid|-O pid -O pid|-O pid -y|-O pid -j|-O pid u|-F -O pid|-f o pid|O pid -f|-o pid -l|-o pid -F|-o pid -j|-o pid -y|-o pid u|u -f|u l|-p 1,|-p ,1|-p 1,,1|\
+        -p 1 -u root,|-";
+    for (list, status) in [(good, 0), (bad, 1)] {
+        for options in list.split('|') {
+            let args: Vec<&str> = ["--proc", "p", "-p", "1"].into_iter().chain(options.split(' ')).collect();
+            let (out, err, got) = say(&mut Command::new(&exe), &args, b"", &files);
+            assert_eq!((got, out.is_empty(), err.is_empty()), (Some(status), status == 1, status == 0), "{options}\n{out}{err}");
+        }
+    }
+    let empty = [
+        vec!["-o", ""],
+        vec!["--sort", ""],
+        vec!["-p", ""],
+        vec![""],
+        vec!["-p", "1 "],
+        vec!["-p", " 1"],
+        vec!["-o", "pid  comm"],
+        vec!["1", "-f"],
+        vec!["1,1"],
+    ];
+    for args in empty {
+        let (out, _, got) = say(&mut Command::new(&exe), &[&["--proc", "p"], args.as_slice()].concat(), b"", &files);
+        assert_eq!((out.as_str(), got), ("", Some(1)), "{args:?}");
+    }
+    // Without a terminal, an option without a `-` asks for the processes of nobody.
+    for args in [&["u"][..], &["r"], &["k", "pid"], &["f", "--forest"], &["-f", "-o", "pid"]] {
+        let (out, _, got) = say(&mut Command::new(&exe), &[&["--proc", "p"], args].concat(), b"", &files);
+        assert_eq!((out.lines().count(), got), (1, Some(1)), "{args:?}\n{out}");
+    }
+    // The titles, and a line feed: `?` in the name, a blank in the arguments.
+    let (out, _, _) = say(&mut Command::new(&exe), &["--proc", "p", "-p", "1", "-o", "lwp,tid,spid,tgid,pgrp,stat:1,comm"], b"", &files);
+    assert_eq!(out, "  LWP   TID  SPID  TGID  PGRP STAT COMMAND\n    1     1     1     1     1 Ss a?b\n");
+}
+
+/// A directory that is no `/proc`: names that are the same number, files that never end or never begin, and large ones.
+#[test]
+#[cfg(target_os = "linux")]
+fn vps_reads_a_hostile_directory() {
+    let (top, files) = place("vps_hostile");
+    let exe = top.path("vps");
+    build("vps", &exe, &[]);
+    for pid in ["5", "05", "+5", "7", "8", "9"] {
+        let dir = files.join("p").join(pid);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        std::fs::write(dir.join("stat"), format!("{pid} (x) S 1 5 5 0 -1")).expect("a file");
+    }
+    let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, files.join("p").join(name)).expect("a link");
+    link("/dev/zero", "5/cmdline");
+    link("/dev/zero", "7/status");
+    link("/dev/zero", "uptime");
+    let made = Command::new("mkfifo").arg(files.join("p/8/cmdline")).arg(files.join("p/meminfo")).status().expect("mkfifo");
+    assert!(made.success());
+    std::fs::write(files.join("p/9/cmdline"), "a".repeat(20 << 20)).expect("a file");
+    for more in [&["-H"][..], &["f"], &["--sort", "pid"]] {
+        let args = [&["10", exe.to_str().expect("a path"), "--proc", "p", "-e", "-o", "pid,user,args"], more].concat();
+        let (out, err, status) = say(&mut Command::new("timeout"), &args, b"", &files);
+        let mut pids: Vec<&str> = out.lines().skip(1).filter_map(|l| l.split_whitespace().next()).collect();
+        pids.sort_unstable();
+        assert_eq!((pids, err.as_str(), status), (vec!["5", "7", "8", "9"], "", Some(0)), "{more:?}");
+        assert!(out.len() < 5 << 20, "{}", out.len());
+    }
+}

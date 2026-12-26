@@ -277,6 +277,28 @@ proc vproto.save(ref to: Str, ref s: Str) -> i64 {
   }
 }
 
+proc vproto.has_word(ref list: Str, ref word: Str) -> Bool {
+  let words = text.to_vec(text.split(list, ", "));
+  let r = for x in words with r: Bool = false { r || x == word };
+  vec.free_all(words, Str.drop);
+  r
+}
+
+// A name of a file for a remark: what could end the line, or is no UTF-8, is written as `\x0a`.
+proc vproto.on_one_line(ref s: Str) -> Str {
+  let good = text.utf8_end(s) == Str.len(s);
+  for b in s with r: Str = "" {
+    if b < 32 || b == 127 || 127 < b && !good {
+      let digit: (n: i64) -> i64 = fn(n) => if n < 10 { '0' + n } else { 'a' + n - 10 };
+      text.push_byte(
+        text.push_byte(Str.concat(r, "\\x"), digit(i64.shr_u(b, 4))), digit(i64.and(b, 15))
+      )
+    } else {
+      text.push_byte(r, b)
+    }
+  }
+}
+
 // `, eq, show` for `eq,show`, or what is wrong with it.
 proc vproto.derives(ref list: Str) -> json.As(Str) {
   let words = text.to_vec(text.split(list, ","));
@@ -288,10 +310,12 @@ proc vproto.derives(ref list: Str) -> json.As(Str) {
         let good = for b in one with good: Bool = 0 < Str.len(one) {
           good && (protobuf.is_letter(b) || b == '.')
         };
-        let r = if !good {
+        let r = if !good || !vproto.is_in(" free clone eq cmp hash show json gen ", one) {
           Str.drop(s);
-          json.As.error(Str, $"--derive: '{word}' is no name")
-        } else if one == "free" {
+          json.As.error(
+            Str, $"--derive: '{word}' is none of free, clone, eq, cmp, hash, show, json and gen"
+          )
+        } else if one == "free" || vproto.has_word(s, one) {
           json.As.ok(s)
         } else {
           json.As.ok(std.append(s, $", {one}"))
@@ -336,9 +360,9 @@ proc vproto.run(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
   let from = for x in rest with s: Str = "" {
     let s = if 0 < Str.len(s) { Str.push(s, ' ') } else { s };
     let name = path.name(x);
-    let s = Str.concat(s, name);
+    let line = vproto.on_one_line(name);
     Str.drop(name);
-    s
+    std.append(s, line)
   };
   let stop: proc(why: Str) -> i64 = proc(why: Str) => {
     vproto.complain(why);

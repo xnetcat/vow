@@ -141,4 +141,576 @@ fn vproto_says_what_is_wrong() {
         assert_eq!(say(&["a.proto", "-I", "in", "--derive", &format!("eq,{wrong}/")]).2, Some(1), "{wrong}");
     }
     assert_eq!(say(&[]).2, Some(2));
+    // Names with a point, which only a package and the name of a type have.
+    for wrong in [
+        "message A.B {}",
+        "message A { int32 a.b = 1; }",
+        "enum E { a.b = 0; }",
+        "message A { oneof a.b { int32 c = 1; } }",
+        "package a..b;",
+        "package a.1b;",
+    ] {
+        write("bad.proto", &format!("syntax = \"proto3\"; {wrong}"));
+        assert_eq!(say(&["bad.proto"]).2, Some(1), "{wrong}");
+    }
+    // A byte order mark is no part of the file.
+    write("mark.proto", "\u{feff}syntax = \"proto3\"; package shop; message B { int32 n = 1; }\n");
+    assert!(say(&["mark.proto"]).0.contains("type shop.B : Own"));
+    // Too much of something.
+    let chain: String = (0..200_000).map(|n| format!("message M{n} {{ M{} a = 1; }}\n", n + 1)).collect();
+    write("deep.proto", &format!("syntax = \"proto3\"; {chain} message M200000 {{}}"));
+    fails(&["deep.proto"], "more than 1000 messages have each other in them, one in the next");
+    let list = |n: i32, of: &str| (0..n).map(|i| format!("{of}{i} = {i}; ").replace("= 0;", "= 9999;")).collect::<String>();
+    write("wide.proto", &format!("syntax = \"proto3\"; message M {{ {} }}", list(1001, "int32 f")));
+    fails(&["wide.proto"], "M has 1001 fields, and 1000 are the most");
+    write("wide.proto", &format!("syntax = \"proto3\"; message M {{ oneof k {{ {} }} }}", list(101, "int32 f")));
+    fails(&["wide.proto", "--derive", "eq"], "M.k has 101 fields, and 100 are the most with this --derive");
+    write("wide.proto", &format!("syntax = \"proto3\"; package a; enum E {{ Z = 0; {} }}", list(101, "V")));
+    assert_eq!(say(&["wide.proto", "--derive", "eq,show"]).2, Some(0));
+    fails(&["wide.proto", "--derive", "cmp"], "a.E has 102 values, and 100 are the most with this --derive");
+    fails(&["mark.proto", "--derive", "sho"], "--derive: 'sho' is none of free, clone, eq, cmp, hash, show, json and gen");
+}
+
+/// The name of a file stands in the first line of the code: a line feed in it does not begin a line there, and no byte is one that is not UTF-8.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_name_of_a_file_stays_in_its_line() {
+    use std::os::unix::ffi::OsStrExt;
+    let (top, files) = place("vproto_line");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    let name = std::ffi::OsStr::from_bytes(b"a\nfn evil() -> i64 { 1 }\r\xff\\.proto");
+    std::fs::write(files.join(name), "syntax = \"proto3\"; message B { int32 n = 1; }\n").expect("a file");
+    let out = Command::new(&exe).arg(name).current_dir(&files).output().expect("start");
+    let text = String::from_utf8(out.stdout).expect("UTF-8");
+    assert_eq!(text.lines().next(), Some("// Written by vproto from a\\x0afn evil() -> i64 { 1 }\\x0d\\xff\\.proto. Do not edit."));
+    let source = files.join("made.vow");
+    std::fs::write(&source, &text).expect("a file");
+    let checked = run_cmd(Command::new(vow_bin()).args(["check", s(&source)]), Duration::from_secs(300));
+    assert_eq!(checked.status, Some(0), "{}", checked.stderr);
+}
+
+// ----- Whatever vproto accepts gives Vow that checks -----
+
+/// The files of the library that the code of `vproto` can import, with those that they import.
+fn library() -> Vec<String> {
+    let mut left: Vec<PathBuf> = ["std", "builtins", "json", "option", "protobuf", "text", "vec", "gen", "hash"]
+        .map(|m| root().join(format!("std/{m}.vow")))
+        .to_vec();
+    let mut seen = std::collections::BTreeMap::new();
+    while let Some(file) = left.pop() {
+        if seen.contains_key(&file) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("a file of the library");
+        for line in text.lines().filter_map(|l| l.strip_prefix("import \"")) {
+            let name = &line[..line.find('"').expect("a quote")];
+            let base = if name.starts_with("std/") { root() } else { file.parent().expect("a directory").to_path_buf() };
+            left.push(base.join(name));
+        }
+        seen.insert(file, text);
+    }
+    seen.into_values().collect()
+}
+
+/// What the names of the library begin with, and the names that Vow has without a file.
+fn first_parts() -> Vec<String> {
+    let mut names: std::collections::BTreeSet<String> = ["Bool", "Unit", "Eq", "refl"].map(String::from).into();
+    for text in library() {
+        for line in text.lines() {
+            let mut words = line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty());
+            let declares = |w: &&str| ["type", "fn", "proc", "axiom", "const", "service", "law"].contains(w);
+            let before = |w: &&str| ["builtin", "export", "extern", "opaque", "rec"].contains(w);
+            let at_start = !line.starts_with("    ") && !line.trim_start().starts_with("//");
+            let mut word = words.next();
+            while word.as_ref().is_some_and(before) {
+                word = words.next();
+            }
+            if at_start && word.as_ref().is_some_and(declares) {
+                names.extend(words.next().map(String::from));
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// Names that mean something in Vow or in the code of `vproto`, now or once.
+fn hostile_names() -> Vec<String> {
+    let words = "type fn proc axiom ghost let match with as returns if else true false Type Own ref loop continue break auto import extern export \
+        builtin decreases in for where rec derive service const needs bench test opaque law self print print_line \
+        s x n v f i o t to from out depth why value next number wire part got bad old other a0 a1 has0 p0 k kind _ __ a_ s_ type_ x_ a0_ Order Order_ \
+        message none some ok error empty push write read read_onto free clone eq eq_true cmp hash show to_json from_json gen of values \
+        part0 part0_ take take_ take0 put put0_ whole_ join has fresh is_other has_ google option vec std json key Key message_ none_ free_ \
+        optional repeated required syntax package oneof enum map extend rpc stream double string bool bytes int32";
+    let mut all: Vec<String> = words.split_whitespace().map(String::from).collect();
+    all.extend(first_parts());
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// A program that reads each message of the code from no bytes, puts it into a vector, writes it and frees it.
+fn use_all(made: &str) -> String {
+    let names = made.lines().filter_map(|line| line.strip_prefix("proc ")?.split_once(".read_onto(").map(|x| x.0));
+    let (mut procs, mut calls) = (String::new(), String::new());
+    for (n, name) in names.enumerate() {
+        procs += &format!(
+            "proc use{n}_() -> Unit {{
+  match {name}.read(\"\") {{
+    ok(x_) => {{
+      let v_ = vec.push(vec.new({name}), x_);
+      for y_ in v_ {{ let s_ = {name}.write(y_); Str.drop(s_) }};
+      vec.drain(v_, {name}.free)
+    }},
+    error(why_) => Str.drop(why_),
+  }}
+}}\n"
+        );
+        calls += &format!("  use{n}_();\n");
+    }
+    format!("import \"made.vow\";\nimport \"std/vec.vow\";\n{procs}proc main() -> i64 {{\n{calls}  0\n}}\n")
+}
+
+/// `vproto` and then `vow check` for each of the jobs, four at a time: the files of a job stand in a directory of its own. What does not check, or is
+/// refused although `may_fail` is not set.
+fn check_all(exe: &Path, files: &Path, jobs: &[(Vec<(String, String)>, Vec<String>)], may_fail: bool) -> usize {
+    let next = AtomicUsize::new(0);
+    let refused = AtomicUsize::new(0);
+    let work = || loop {
+        let at = next.fetch_add(1, Ordering::Relaxed);
+        let Some((texts, options)) = jobs.get(at) else { return };
+        let dir = files.join(format!("job{at}"));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        for (name, text) in texts {
+            std::fs::write(dir.join(name), text).expect("a file");
+        }
+        let args: Vec<&str> = [texts[0].0.as_str(), "-o", "made.vow"].into_iter().chain(options.iter().map(String::as_str)).collect();
+        let (out, err, status) = say(&mut Command::new(exe), &args, b"", &dir);
+        assert_eq!(out, "", "{dir:?}");
+        if status == Some(0) {
+            let made = dir.join("made.vow");
+            let checked = run_cmd(Command::new(vow_bin()).args(["check", s(&made)]), Duration::from_secs(300));
+            let first: String = checked.stderr.lines().take(12).collect::<Vec<_>>().join("\n");
+            assert_eq!(checked.status, Some(0), "{dir:?} {options:?}\n{first}\n{}", &texts[0].1[..texts[0].1.len().min(2000)]);
+            // The compiler refuses some programs that check, because a value or a proc is too large. So a program with all of it is built, too.
+            std::fs::write(dir.join("use.vow"), use_all(&std::fs::read_to_string(&made).expect("the code"))).expect("a file");
+            let program = dir.join("use");
+            let built =
+                run_cmd(Command::new(vow_bin()).args(["build", s(&dir.join("use.vow")), "-o", s(&program)]), Duration::from_secs(300));
+            let last = built.stderr.lines().rev().take(3).collect::<Vec<_>>().join("\n");
+            assert_eq!(built.status, Some(0), "{dir:?} {options:?}\n{last}\n{}", &texts[0].1[..texts[0].1.len().min(2000)]);
+            let ran = run_cmd(&mut Command::new(&program), Duration::from_secs(60));
+            assert_eq!((ran.status, ran.stderr.as_str()), (Some(0), ""), "{dir:?} {options:?}");
+        } else {
+            refused.fetch_add(1, Ordering::Relaxed);
+            assert!(!dir.join("made.vow").exists(), "{dir:?}");
+            let good = status == Some(1) && err.starts_with("vproto: ") && err.lines().count() == 1;
+            assert!(good && may_fail, "{dir:?} {options:?} {status:?} {err}\n{}", &texts[0].1[..texts[0].1.len().min(2000)]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(work);
+        }
+    });
+    refused.into_inner()
+}
+
+/// Each hostile name at each place where a `.proto` file can have one.
+#[test]
+fn vproto_takes_every_name() {
+    let (top, files) = place("vproto_names");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    let names = hostile_names();
+    assert!(names.len() > 150 && names.iter().any(|n| n == "intmap"), "{names:?}");
+    let list = |make: &dyn Fn(usize, &str) -> String| names.iter().enumerate().map(|(i, n)| make(i, n)).collect::<Vec<_>>().join("\n");
+    let head = "syntax = \"proto3\";\n";
+    // A message or an enum without a package.
+    let types = list(&|i, n| match i % 3 {
+        0 => format!("enum {n} {{ {n}_0 = 0; }}"),
+        1 => format!(
+            "message {n} {{ string aa = 1; .{n} bb = 2; repeated .{n} cc = 3; int32 {n} = 4; oneof dd {{ .{n} ee = 5; bool ff = 6; }} }}"
+        ),
+        _ => format!("message {n} {{ map<string, .{n}> aa = 1; double bb = 2; message {n} {{ .{n} cc = 1; }} }}"),
+    });
+    let used = list(&|i, n| format!("  .{n} {n} = {};", i + 1));
+    let all = format!("message All {{\n{used}\n}}");
+    // The same names as fields, as cases, as values, and inside of a message.
+    let fields = |of: &dyn Fn(usize) -> &'static str| list(&|i, n| format!("  {} {n} = {};", of(i), i + 1));
+    let kinds =
+        ["string", "int32", "E", "bytes", "repeated double", "optional E", "map<int32, In>", "In", "optional bool", "repeated string"];
+    let places = [
+        ("fields", format!("enum E {{ Z = 0; }} message In {{ E e = 1; }} message M {{\n{}\n}}", fields(&|i| kinds[i % kinds.len()]))),
+        (
+            "cases",
+            format!(
+                "enum E {{ Z = 0; }} message In {{}} message M {{ oneof k {{\n{}\n}} }}",
+                fields(&|i| ["string", "E", "In", "M", "float"][i % 5])
+            ),
+        ),
+        ("values", format!("enum E {{\n{}\n}} message M {{ E e = 1; }}", list(&|i, n| format!("  {n} = {i};")))),
+        (
+            "inside",
+            format!(
+                "message M {{\n{}\n}}",
+                list(&|i, n| match i % 2 {
+                    0 => format!("  message {n} {{ bool {n} = 1; }} M.{n} ff{i} = {};", i + 1),
+                    _ => format!("  enum {n} {{ Z{i} = 0; }} M.{n} ff{i} = {};", i + 1),
+                })
+            ),
+        ),
+        (
+            "choices",
+            format!(
+                "message M {{\n{}\n}}",
+                list(&|i, n| format!("  oneof {n} {{ string f{i} = {}; M g{i} = {}; }}", 2 * i + 1, 2 * i + 2))
+            ),
+        ),
+    ];
+    let mut jobs = vec![(vec![("types.proto".to_string(), format!("{head}{types}\n{all}\n"))], Vec::new())];
+    for (place, text) in places {
+        for package in ["", "package s.type.read;\n", "package In;\n"] {
+            jobs.push((vec![(format!("{place}.proto"), format!("{head}{package}{text}\n"))], Vec::new()));
+        }
+    }
+    // A package with each name; the fields have the names of the packages.
+    let good: Vec<&String> = names.iter().filter(|n| *n != "google").collect();
+    let import: String = (0..good.len()).map(|i| format!("import \"p{i}.proto\";\n")).collect();
+    let used: String = good.iter().enumerate().map(|(i, n)| format!("  .{n}.{n}.T {n} = {};\n", i + 1)).collect();
+    let mut texts = vec![("main.proto".to_string(), format!("{head}package shop;\n{import}message All {{\n{used}}}\n"))];
+    texts.extend(
+        good.iter().enumerate().map(|(i, n)| (format!("p{i}.proto"), format!("{head}package {n}.{n};\nmessage T {{ string {n} = 1; }}\n"))),
+    );
+    jobs.push((texts, Vec::new()));
+    // `derive` has names of its own; it takes 100 fields.
+    let short = |words: &[String], of: &dyn Fn(usize, &str) -> String| words.iter().enumerate().map(|(i, n)| of(i, n)).collect::<String>();
+    for words in names.chunks(90) {
+        let kind = |i: usize| kinds[i % kinds.len()];
+        let text = format!(
+            "{head}package shop;\nenum E {{ {} }}\nmessage In {{ E e = 1; }}\nmessage M {{ {} }}\nmessage C {{ oneof show {{ {} }} }}\n",
+            short(words, &|i, n| format!("{n} = {i}; ")),
+            short(words, &|i, n| format!("{} {n} = {}; ", kind(i), i + 1)),
+            short(words, &|i, n| format!("{} {n} = {}; ", ["string", "E", "In", "C", "float"][i % 5], i + 1)),
+        );
+        jobs.push((vec![("derive.proto".into(), text)], vec!["--derive".into(), "clone,eq,cmp,hash,show,json,gen".into()]));
+    }
+    assert_eq!(check_all(&exe, &files, &jobs, false), 0);
+}
+
+/// Numbers that look random, and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 >> 11).expect("64 bits") % n
+    }
+
+    fn of<'a>(&mut self, words: &[&'a str]) -> &'a str {
+        words[self.below(words.len())]
+    }
+}
+
+/// A `.proto` file with messages in each other, each with fields of all kinds. `large`: one of them has several hundred fields or values.
+fn random_file(dice: &mut Dice, names: &[String], large: bool) -> String {
+    let two = dice.below(3) == 0;
+    let mut out = format!("syntax = \"proto{}\";\n", if two { 2 } else { 3 });
+    let count = 1 + dice.below(6);
+    let mut types: Vec<String> = Vec::new();
+    while types.len() < count + 2 {
+        let name = if dice.below(3) == 0 { names[dice.below(names.len())].clone() } else { format!("T{}", types.len()) };
+        if !types.contains(&name) && name != "google" {
+            types.push(name);
+        }
+    }
+    let package = dice.of(&["", "shop", "a.b.c", "T0", "vec", "s.x"]);
+    if !package.is_empty() {
+        out += &format!("package {package};\n");
+    }
+    let dot = if package.is_empty() { String::new() } else { format!("{package}.") };
+    let enums = 1 + dice.below(2);
+    let wide = dice.below(types.len());
+    for (t, name) in types.iter().enumerate() {
+        let size = if large && t == wide { 200 + dice.below(500) } else { dice.below(12) };
+        if t < enums {
+            // Numbers with gaps, some below zero, some twice.
+            out += &format!("enum {name} {{ option allow_alias = true; {name}_z = 0;\n");
+            for i in 0..size {
+                let n = i64::try_from(i).expect("small") * 3 - 17;
+                out += &format!("  V{i} = {};\n", if dice.below(9) == 0 { 0 } else { n });
+            }
+            out += "}\n";
+            continue;
+        }
+        out += &format!("message {name} {{\n");
+        let mut open = 0;
+        for i in 0..size {
+            // The fields are not in the order of their numbers.
+            let number = 1 + ((i * 7) % size.max(1)) * 7 + i % 7 + if i % 31 == 5 { 100_000 } else { 0 };
+            let scalar = dice.of(&["string", "bytes", "int32", "sint64", "fixed32", "double", "float", "bool", "uint64"]).to_string();
+            let other = format!(".{dot}{}", types[dice.below(types.len())]);
+            let kind = if dice.below(2) == 0 { scalar } else { other };
+            let field = if dice.below(4) == 0 { format!("{}{i}", names[dice.below(names.len())]) } else { format!("f{i}") };
+            if open > 0 {
+                out += &format!("    {kind} {field} = {number};\n");
+                open -= 1;
+                if open == 0 {
+                    out += "  }\n";
+                }
+            } else {
+                match dice.below(8) {
+                    0 | 1 => {
+                        open = if large && t == wide { 150 } else { 4 };
+                        out += &format!("  oneof c{i} {{\n    {kind} {field} = {number};\n");
+                    }
+                    2 | 3 => out += &format!("  repeated {kind} {field} = {number};\n"),
+                    4 => out += &format!("  map<{}, {kind}> {field} = {number};\n", dice.of(&["string", "int32", "bool"])),
+                    5 if two => out += &format!("  required {kind} {field} = {number};\n"),
+                    _ => out += &format!("  optional {kind} {field} = {number};\n"),
+                }
+            }
+        }
+        out += if open > 0 { "  }\n}\n" } else { "}\n" };
+    }
+    out
+}
+
+/// How often the two tests below roll their dice; more with `VOW_SEEDS`.
+fn seeds(usual: usize) -> usize {
+    std::env::var("VOW_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+
+/// The largest that is accepted of everything, and what grows with the messages inside of others: the compiler has its limits for one value and one proc.
+#[test]
+fn what_vproto_writes_for_large_files_builds() {
+    let (top, files) = place("vproto_largest");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    let list = |of: &str, from: usize, count: usize| (from..from + count).map(|n| format!("{of} f{n} = {n}; ")).collect::<String>();
+    let values: String = (0..10_000).map(|n| format!("V{n} = {n}; ")).collect();
+    let big = format!("message Big {{ {} }}", list("optional string", 1, 199));
+    // A message for each request, as services have them.
+    let kinds: String = (0..60).map(|n| format!("message A{n} {{ {} }} ", list("optional string", 1, 25))).collect();
+    let requests: String = (0..60).map(|n| format!("A{n} a{n} = {}; ", n + 1)).collect();
+    let nested: String = (0..5).map(|n| format!("message L{n} {{ {} }} ", list(&format!("optional L{}", n + 1), 1, 10))).collect();
+    let words = "clone,eq,cmp,hash,show,json,gen";
+    let jobs: Vec<_> = [
+        (
+            format!(
+                "enum E {{ {values} }} message M {{ {} repeated E all = 2000; oneof k {{ E one = 2001; }} }}",
+                list("optional E", 1, 998)
+            ),
+            "",
+        ),
+        (format!("enum E {{ {values} }} message M {{ {} }}", list("required E", 1, 1000)), ""),
+        (format!("message M {{ {} }}", list("required double", 1, 1000)), ""),
+        (
+            format!(
+                "message M {{ {} optional M m = 2000; repeated M n = 2001; oneof k {{ M o = 2002; }} }}",
+                list("optional bytes", 1, 997)
+            ),
+            "",
+        ),
+        (format!("message Z {{}} message M {{ {} }}", list("optional Z", 1, 1000)), ""),
+        (format!("message Z {{}} message M {{ oneof k {{ {} }} }}", list("Z", 1, 1000)), ""),
+        (format!("{big} message M {{ {} }}", list("optional Big", 1, 200)), ""),
+        (format!("{big} message M {{ oneof k {{ {} M m = 300; }} map<string, Big> n = 400; }}", list("Big", 1, 20)), ""),
+        (format!("{kinds} message M {{ oneof k {{ {requests} }} }} message N {{ required M m = 1; }}"), ""),
+        (format!("{nested} message L5 {{ {} }}", list("optional int32", 1, 10)), ""),
+        (format!("message M {{ {} }}", list("optional string", 1, 100)), words),
+        (format!("enum E {{ {} }}  message M {{ {} }}", &values[..values.find("V100 ").expect("it")], list("required E", 1, 100)), words),
+    ]
+    .into_iter()
+    .map(|(text, words)| {
+        let options = if words.is_empty() { Vec::new() } else { vec!["--derive".to_string(), words.to_string()] };
+        (vec![("large.proto".to_string(), format!("syntax = \"proto2\"; {text}"))], options)
+    })
+    .collect();
+    assert_eq!(check_all(&exe, &files, &jobs, false), 0);
+}
+
+#[test]
+fn what_vproto_writes_for_random_files_checks() {
+    let (top, files) = place("vproto_random");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    let names = hostile_names();
+    let words = ["clone", "eq", "cmp", "hash", "show", "json", "gen"];
+    let job = |seed: usize| {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15 ^ (seed as u64 + 1).wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let large = seed % 4 == 0;
+        let mut options = Vec::new();
+        if dice.below(4) == 0 {
+            options.extend(["--name".to_string(), dice.of(&["a", "x", "vec", "type", "a_", "shop.read"]).to_string()]);
+        }
+        if !large && dice.below(2) == 0 {
+            let some: Vec<&str> = words.iter().copied().filter(|_| dice.below(2) == 0).collect();
+            options.extend(["--derive".to_string(), format!("free,{}", if some.is_empty() { "show".into() } else { some.join(",") })]);
+        }
+        (vec![("random.proto".to_string(), random_file(&mut dice, &names, large))], options)
+    };
+    let jobs: Vec<_> = (0..seeds(40)).map(job).collect();
+    assert_eq!(check_all(&exe, &files, &jobs, false), 0);
+}
+
+/// Files with a word less, a word more, or another one: refused in one line, or the code for them checks.
+#[test]
+fn what_vproto_writes_for_damaged_files_checks() {
+    let (top, files) = place("vproto_damaged");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    let names = hostile_names();
+    let signs = [
+        "{",
+        "}",
+        ";",
+        "=",
+        "0",
+        "1",
+        "-1",
+        "99999999999999999999",
+        "536870912",
+        "2147483648",
+        "0x10",
+        "1e5",
+        ".",
+        "a.b",
+        ".a",
+        "a.",
+        "message",
+        "enum",
+        "oneof",
+        "repeated",
+        "required",
+        "map",
+        "<",
+        ">",
+        ",",
+        "[",
+        "]",
+        "\"",
+        "//",
+        "/*",
+        "é",
+        "\u{feff}",
+        "\0",
+        "string",
+        "T0",
+        "T1",
+        "{}",
+        "option",
+        "reserved",
+        "import",
+    ];
+    let job = |seed: usize| {
+        let mut dice = Dice(0xd1b5_4a32_d192_ed03 ^ (seed as u64 + 1).wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let text = random_file(&mut dice, &names, false);
+        let mut words: Vec<&str> = text.split(' ').collect();
+        for _ in 0..1 + dice.below(2) {
+            let (at, to) = (dice.below(words.len()), dice.below(words.len()));
+            match dice.below(5) {
+                0 => drop(words.remove(at)),
+                1 => words.insert(at, words[to]),
+                2 => words.swap(at, to),
+                _ => words[at] = dice.of(&signs),
+            }
+        }
+        (vec![("damaged.proto".to_string(), words.join(" "))], Vec::new())
+    };
+    let jobs: Vec<_> = (0..seeds(120)).map(job).collect();
+    let refused = check_all(&exe, &files, &jobs, true);
+    assert!(refused > jobs.len() / 4 && refused < jobs.len(), "{refused}");
+}
+
+/// Messages with many fields, a `oneof` and an enum with many cases: the code runs, and writes what it has read.
+#[test]
+fn vproto_reads_and_writes_large_messages() {
+    let (top, files) = place("vproto_large");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    let fields: String = (1..=1000)
+        .map(|n| match n % 5 {
+            0 => format!("optional string f{n} = {n}; "),
+            1 => format!("required int32 f{n} = {n}; "),
+            2 => format!("optional Wide f{n} = {n}; "),
+            3 => format!("repeated string f{n} = {n}; "),
+            _ => format!("optional Many f{n} = {n}; "),
+        })
+        .collect();
+    let cases: String = (1..=1000).map(|n| format!("{} c{n} = {n}; ", ["string", "Small", "int32"][n % 3])).collect();
+    let values: String = (0..5000).map(|n| format!("V{n} = {}; ", n * 3)).collect();
+    // The cases of `between` and the other fields take turns.
+    let mixed: String = (1..=150).map(|n| format!("optional int32 g{n} = {}; ", 2 * n)).collect();
+    let between: String = (1..=150).map(|n| format!("string h{n} = {}; ", 2 * n + 1)).collect();
+    let text = format!(
+        "syntax = \"proto2\"; enum Many {{ {values} }} message Small {{ repeated int32 a = 1 [packed = true]; optional Expr e = 2; }}
+         message Wide {{ {fields} }} message Choice {{ oneof k {{ {cases} }} }} message Mixed {{ {mixed} oneof k {{ {between} }} }}
+         message Expr {{ oneof kind {{ int64 lit = 1; Expr neg = 2; }} }}
+         message All {{ repeated Wide w = 1; repeated Choice c = 2; repeated Mixed m = 3; repeated Expr e = 4; }}"
+    );
+    std::fs::write(files.join("all.proto"), text).expect("a file");
+    let (_, err, status) = say(&mut Command::new(&exe), &["all.proto", "-o", "all.vow"], b"", &files);
+    assert_eq!((err.as_str(), status), ("", Some(0)));
+    std::fs::write(files.join("copy.vow"), COPY.replace("shop.type_.Item", "All")).expect("a program");
+    let copy = top.path("copy");
+    compile(&files.join("copy.vow"), &copy, &[]);
+
+    fn varint(mut n: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while n > 127 {
+            out.push((n & 127) as u8 | 128);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    }
+    let number = |field: u64, n: u64| [varint(field << 3), varint(n)].concat();
+    let bytes = |field: u64, s: &[u8]| [varint(field << 3 | 2), varint(s.len() as u64), s.to_vec()].concat();
+    let wide = |inner: Option<&[u8]>, skip: u64| -> Vec<u8> {
+        let field = |n: u64| match n % 5 {
+            _ if n == skip => Vec::new(),
+            0 => bytes(n, b"text"),
+            1 => number(n, n),
+            2 => inner.map_or(Vec::new(), |s| bytes(n, s)),
+            3 => [bytes(n, b"a"), bytes(n, b"")].concat(),
+            _ => number(n, n * 3),
+        };
+        (1..=1000).flat_map(field).collect()
+    };
+    let small = |n: u64| bytes(1, &varint(n));
+    let choice = |n: u64| match n % 3 {
+        0 => bytes(n, b"text"),
+        1 => bytes(n, &small(n)),
+        _ => number(n, n),
+    };
+    let copied = |input: &[u8]| {
+        let ran = run(&mut Command::new(&copy), &[], input, &files);
+        (ran.out, String::from_utf8_lossy(&ran.err).into_owned(), ran.status)
+    };
+    let flat = wide(None, 0);
+    let mut input = bytes(1, &wide(Some(&flat), 0));
+    for n in [1, 2, 3, 4, 49, 50, 500, 998, 999, 1000] {
+        input.extend(bytes(2, &choice(n)));
+    }
+    let evens = |from: u64, to: u64| (from..=to).flat_map(|n| number(2 * n, n)).collect::<Vec<u8>>();
+    for n in [1, 100, 150] {
+        input.extend(bytes(3, &[evens(1, n), bytes(2 * n + 1, b"x"), evens(n + 1, 150)].concat()));
+    }
+    input.extend(bytes(4, &bytes(2, &bytes(2, &number(1, 7)))));
+    let same = copied(&input);
+    assert!(same.0 == input && same.1.is_empty() && same.2 == Some(0), "{} {}", same.1, same.0.len());
+    // Two parts of the same message in a `oneof` come together; another case takes the place of the first.
+    let parts = bytes(2, &[choice(4), bytes(3, b"gone"), choice(1000), bytes(1000, &small(5))].concat());
+    let joined = bytes(2, &bytes(1000, &bytes(1, &[varint(1000), varint(5)].concat())));
+    assert_eq!(copied(&parts), (joined, String::new(), Some(0)));
+    for (input, why) in [
+        (bytes(1, &wide(None, 996)), ".w.f996: this field has to be there\n"),
+        (bytes(2, &bytes(1000, b"\x0a\x01\xff")), ".c.c1000.a: the numbers in a row are cut off\n"),
+    ] {
+        assert_eq!(copied(&input), (Vec::new(), why.to_string(), Some(1)));
+    }
 }

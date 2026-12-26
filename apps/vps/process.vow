@@ -99,22 +99,51 @@ proc vps.numbers(ref s: Str, i: i64, most: i64) -> vec.Vec(i64) {
   }
 }
 
-// Reads a small file of /proc, or "" if that is not possible.
+// Whether `dir` is `/proc/` or `/proc/123/`, whose files come from the kernel: they are plain files that end.
+proc vps.is_kernel(ref dir: Str) -> Bool {
+  let n = Str.len(dir);
+  text.starts_with(dir, "/proc/")
+    && (for i in 6..n - 1 with r: Bool = true { r && text.is_digit(text.byte_at(dir, i)) })
+}
+
+// The most that is read of a file: 4 MB.
+fn vps.most() -> i64 { 4194304 }
+
+// Reads a small file of /proc, or "" if that is not possible. In another directory it can be anything: only a plain file is read, since a pipe
+// would wait and a device might not end, and no more than `vps.most` of it.
 proc vps.read(ref dir: Str, ref name: Str) -> Str {
   let path = Str.concat(Str.clone(dir), name);
-  let r = match fs.open(path) {
-    error(_) => "",
-    ok(h) => {
-      let s = match io.read_onto(h, "", 1023) {
-        ok(s, _) => s,
-        error(s, _) => {
-          Str.drop(s);
-          ""
-        },
-      };
-      io.close(h);
-      s
-    },
+  let plain = vps.is_kernel(dir) || (
+    match fs.metadata(path) {
+      ok(kind, _, _, _) => kind == fs.file(),
+      error(_) => false,
+    }
+  );
+  let r = if !plain {
+    ""
+  } else {
+    match fs.open(path) {
+      error(_) => "",
+      ok(h) => {
+        let s = loop (s: Str = "") -> Str {
+          match io.read_text_once(h, s, 4096) {
+            ok(s, count) => if count == 0 || vps.most() <= Str.len(s) {
+              break(s)
+            } else {
+              continue(s)
+            },
+            error(s, code) => if code == io.interrupted() {
+              continue(s)
+            } else {
+              Str.drop(s);
+              break("")
+            },
+          }
+        };
+        io.close(h);
+        s
+      },
+    }
   };
   Str.drop(path);
   r
@@ -303,13 +332,15 @@ proc vps.all(ref dir: Str, status: Bool, args: Bool, wchan: Bool) -> vps.All {
     ok(list) => {
       let names = text.to_vec(list);
       let ids = for x in names with v: vec.Vec(i64) = vec.new() {
-        if text.is_digit(text.byte_at(x, 0)) {
-          match text.parse_i64(x) {
-            some(n) => vec.push(v, n),
-            none => v,
-          }
-        } else {
-          v
+        // `05` is not the directory of a process: `5` can be there, too.
+        match text.parse_i64(x) {
+          some(n) => {
+            let same = std.push_i64("", n);
+            let good = 0 < n && same == x;
+            Str.drop(same);
+            if good { vec.push(v, n) } else { v }
+          },
+          none => v,
         }
       };
       vec.free_all(names, Str.drop);

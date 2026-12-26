@@ -510,7 +510,7 @@ out	   20 ?        00:00:00 sshd
 out	   30 pts/0    00:00:00 bash
 status	0
 # ours
-run	1	31	--proc	p
+run	--proc	p	1	31
 env	TZ	UTC0
 out	  PID TTY      STAT   TIME COMMAND
 out	    1 ?        Ss    85:23 /sbin/init --all
@@ -523,7 +523,7 @@ out	  PID TTY      STAT   TIME COMMAND
 out	    1 ?        Ss    85:23 /sbin/init --all
 status	0
 # ours
-run	-1	--proc	p
+run	--proc	p	-1
 env	TZ	UTC0
 out	  PID TTY      STAT   TIME COMMAND
 out	    1 ?        Ss    85:23 /sbin/init --all
@@ -829,9 +829,14 @@ out	    4343 77777     1  0 05:46 tty1     00:00:00 late
 status	0
 # ours
 run	L
-out	pid,tgid,lwp,spid,tid   PID
+out	pid                     PID
+out	tgid                    TGID
+out	lwp                     LWP
+out	spid                    SPID
+out	tid                     TID
 out	ppid                    PPID
-out	pgid,pgrp               PGID
+out	pgid                    PGID
+out	pgrp                    PGRP
 out	sid                     SID
 out	sess,session            SESS
 out	tpgid                   TPGID
@@ -888,6 +893,7 @@ out	stat                    STAT
 out	f,flag,flags            F
 out	wchan,wname             WCHAN
 out	addr                    ADDR
+out	addr_1                  ADDR
 out	cls                     CLS
 out	class                   CLS
 out	policy                  POL

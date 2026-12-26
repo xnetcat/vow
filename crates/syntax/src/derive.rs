@@ -23,7 +23,7 @@ use vow_core::{Diag, Mult, Sort, Span};
 use crate::ast::{self, Attr, Expr, ExprKind, Param, Place};
 use crate::codes;
 use crate::lexer::{self, Tok};
-use crate::{Globals, Vis};
+use crate::{Globals, Lookup, Vis};
 
 mod given;
 mod making;
@@ -360,6 +360,32 @@ fn mentions(text: &str, name: &str) -> bool {
     lexer::lex(0, text, &mut Vec::new()).iter().any(is_name)
 }
 
+/// The places in `tokens` where a name begins, that is, not behind a dot.
+fn names_in(tokens: &[lexer::Token]) -> Vec<usize> {
+    let begins = |k: usize| matches!(tokens[k].tok, Tok::Ident(_)) && (k == 0 || tokens[k - 1].tok != Tok::Dot);
+    (0..tokens.len()).filter(|&k| begins(k)).collect()
+}
+
+/// The name in front of `tokens` with all its parts, `shop.Order`.
+fn path_at(tokens: &[lexer::Token]) -> String {
+    let mut path = String::new();
+    for pair in tokens.chunks(2) {
+        let Tok::Ident(n) = &pair[0].tok else { break };
+        path += n;
+        if pair.get(1).is_none_or(|t| t.tok != Tok::Dot) {
+            break;
+        }
+        path.push('.');
+    }
+    path
+}
+
+/// Whether the type `name` occurs in the type `text`: `shop.Order` does not in `shop.Order.Line`.
+fn has_type(text: &str, name: &str) -> bool {
+    let tokens = lexer::lex(0, text, &mut Vec::new());
+    names_in(&tokens).into_iter().any(|k| path_at(&tokens[k..]) == name)
+}
+
 /// The names that stand for the fields of a value.
 type Names = HashMap<String, String>;
 
@@ -607,7 +633,8 @@ impl<'a> Gen<'a> {
         let mut out = String::new();
         let mut at = 0;
         let mut after_dot = false;
-        for t in lexer::lex(0, text, &mut Vec::new()) {
+        let tokens = lexer::lex(0, text, &mut Vec::new());
+        for (k, t) in tokens.iter().enumerate() {
             if t.tok == Tok::Eof {
                 break;
             }
@@ -617,13 +644,25 @@ impl<'a> Gen<'a> {
                 out.push(' ');
             }
             match &t.tok {
-                Tok::Ident(n) if !after_dot && names.contains_key(n) => out += &names[n],
+                Tok::Ident(n) if !after_dot && names.contains_key(n) && !self.is_global_path(&tokens[k..]) => out += &names[n],
                 _ => out += &text[start..end],
             }
             after_dot = t.tok == Tok::Dot;
             at = end;
         }
         out
+    }
+
+    /// Whether the name in front of `tokens` is the first part of a global such as `shop.Order`: then it does not mean the field `shop`.
+    fn is_global_path(&self, tokens: &[lexer::Token]) -> bool {
+        let path = path_at(tokens);
+        path.contains('.') && !self.globals.is_constant(&path, self.vis) && matches!(self.globals.lookup(&path, self.vis), Lookup::Found(_))
+    }
+
+    /// Whether the type `text` depends on the field `name`.
+    fn depends(&self, text: &str, name: &str) -> bool {
+        let tokens = lexer::lex(0, text, &mut Vec::new());
+        names_in(&tokens).into_iter().any(|k| matches!(&tokens[k].tok, Tok::Ident(n) if n == name) && !self.is_global_path(&tokens[k..]))
     }
 
     /// The type itself, applied to its parameters.
@@ -1416,7 +1455,7 @@ impl<'a> Gen<'a> {
                 for (i, f) in c.fields.iter().enumerate().rev() {
                     let names: Names = Names::new();
                     let ty = self.ty(f.ty, &names);
-                    if f.ghost || is_proof(f.ty) || c.fields[..i].iter().any(|g| mentions(&ty, g.name)) {
+                    if f.ghost || is_proof(f.ty) || c.fields[..i].iter().any(|g| self.depends(&ty, g.name)) {
                         return None;
                     }
                     let (l, r) = (&left[i], &right[i]);
