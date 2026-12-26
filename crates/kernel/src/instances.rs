@@ -79,7 +79,7 @@ pub(crate) fn is_of_values(member: &str) -> bool {
 /// The member `member` of the instance for the type `of`: its name in the program.
 pub(crate) fn instance(g: &Globals, of: &str, member: &str) -> Option<Name> {
     let name = format!("{of}.{member}");
-    let decl = g.get(&*name)?.decl.as_deref()?;
+    let decl = g.get(&name)?.decl.as_deref()?;
     let f = decl.fns().find(|f| *f.name == *name)?;
     f.member.as_ref().is_some_and(|m| m.of.as_deref() == Some(of) && *m.member == *member).then(|| f.name.clone())
 }

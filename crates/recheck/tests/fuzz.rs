@@ -440,8 +440,24 @@ fn converted(t: &TermRef) -> Option<&TermRef> {
     }
 }
 
+/// The function of a law in short and the parameters of its type, without the names of members behind them.
+fn without_members(mut t: &TermRef) -> Option<&TermRef> {
+    while let Term::App { fun, arg, .. } = &**t {
+        t = fun;
+        if matches!(**arg, Term::LeftOut { .. }) {
+            return Some(t);
+        }
+    }
+    None
+}
+
 fn same_shape(a: &TermRef, b: &TermRef) -> bool {
     match (&**a, &**b) {
+        // The kernel writes the members that a law rests on itself.
+        (Term::Field { scrut: x, field: f, .. }, Term::Field { scrut: y, field: g, .. }) if f == g && f.contains('.') => {
+            let (x, y) = (without_members(x), without_members(y));
+            x.is_some() == y.is_some() && x.zip(y).is_none_or(|(x, y)| same_term(x, y))
+        }
         (Term::Auto { .. }, Term::Refl { .. }) => true,
         (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same_term(a, body),
         (

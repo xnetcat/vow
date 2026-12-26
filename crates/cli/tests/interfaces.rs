@@ -140,7 +140,7 @@ fn an_instance_costs_nothing() {
         format!("proc main() -> i64 {{ loop (i: i64 = 0, m: i64 = 9) -> i64 {{ if i < 1000 {{ continue(i + 1, {least}) }} else {{ break(m) }} }} }}\n")
     };
     let with = format!("{RANK}instance rank.Rank(i64) {{ fn le(a, b) {{ a <= b }} }}\n{}", loop_("rank.least(m, i * 7)"));
-    let plain = loop_("if m <= i * 7 { m } else { i * 7 }");
+    let plain = loop_("{ let n = i * 7; if m <= n { m } else { n } }");
     write(&dir, &[("with.vow", &with), ("plain.vow", &plain)]);
     let size = |name: &str| {
         let wasm = dir.path(&format!("{name}.wasm"));
