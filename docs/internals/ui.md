@@ -176,6 +176,8 @@ wants no motion, things are at their goal at once.
 - When a box only scrolls, `view.slide` moves what is in it instead of a new layout. Boxes that are pinned, lie above the page or move by themselves
   inside of it make a whole layout necessary.
 - A record with `with` costs stack slots by the square of its fields (`E3012` says when a function has too many), so what a connection knows is in four records of 10 to 18 fields.
+- `window.vow` keeps the state of the program in a block of the heap (`window.Kept`), so the functions of a window have the same frames for every program:
+  7,425 slots of the 8,192 that are allowed in `linux.loop_`, and 4,720 on macOS in `shell.move`. A field more in `linux.Host` costs about 26 in `linux.loop_`.
 - The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C. A file at the path `std/ui/NAME` can import them for
   `vow check` and in an editor (`load_to_read`), so that they can be worked on. No command that makes or runs a program allows that.
 - On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`socket.wait`). A request is sent by a copy of

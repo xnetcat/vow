@@ -30,8 +30,9 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 - Not there: `-P`, `-U`, `-z`, `-E`, `--pre`, `--type-add`, `--colors`, `--hyperlink-format`, `-j`, and a configuration file. `taskset` keeps it to fewer processors.
 - An option with a value can only come once, and of options that contradict each other the order does not count: `-N` wins over `-n`, `-s` over `-i`,
   `-x` over `-w`.
-- Many words, as `-F -f words` has them, are one expression, which ends with "the expression is too large" from about 1,000 words on and gets slow
-  before that. ripgrep takes any number of them.
+- More than 20 words, as `-F -f words` has them, are looked for by a method of their own, for any number of words. With an empty line among them they are
+  one expression, which ends with "the expression is too large" from about 1,000 words on. Without `-F` they are words if none has a character that
+  means something in an expression.
 - With `-w` and `-x` and with several `-e` each expression has to be complete by itself: `a)|(b` is refused.
 - An expression can have `(?i)`, `(?m)`, `(?s)`, but not `(?x)`, `(?U)` or `\pL`; these are refused with an error.
 - Files in UTF-16 are taken for binary files. In a directory a file with a zero byte in its first 4 MB is left out;
@@ -83,3 +84,14 @@ One file of 28 MB:
 | `[A-Z][a-z]+ [A-Z][a-z]+ <` | 82 ms<br>46 M | 62 ms<br>35 M |
 
 ripgrep is faster here in 7 of 9 rows, with fewer instructions in 8. It maps the file and needs 33 MB of memory, `vgrep` reads it in parts and needs 4 to 12 MB.
+
+The same file, and `-c -F -f words`. One in 50 is a word of the file, the others are such words backwards. Here the cycles of the program stand below the time:
+
+| | vgrep | rg | grep |
+|---|--:|--:|--:|
+| 100 words | 73 ms<br>637 M | 116 ms<br>377 M | 449 ms<br>1,630 M |
+| 1,000 words | 96 ms<br>852 M | 123 ms<br>393 M | 515 ms<br>1,901 M |
+| 10,000 words | 209 ms<br>1,788 M | 446 ms<br>1,579 M | 575 ms<br>2,053 M |
+
+`vgrep` is faster because it uses all processors for one large file; its cycles are 1.1 to 2.2 times those of `rg`. A text that is made against this method is slow: 5 MB of the letter `a`
+and 31 words of 1,000 letters `a` and another end took 11 s, and `rg` 0.04 s.
