@@ -458,6 +458,12 @@ proc go(",
 #[test]
 fn a_window_is_looked_at_too() {
     let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/window.vow")).unwrap();
+    // There are no windows of `std/ui` on Windows yet.
+    if cfg!(windows) {
+        let out = on(&page, &["check", "--window", "--waits"]);
+        assert!(out.status == Some(2) && out.stdout.is_empty() && out.stderr.contains("--window is for macOS and Linux"), "{}", out.stderr);
+        return;
+    }
     let ask = "ask => ui.done(Model, Msg, s with { asks = true }),";
     assert_eq!(page.matches(ask).count(), 1);
     // `more` has the proc that the page calls when it is asked.
