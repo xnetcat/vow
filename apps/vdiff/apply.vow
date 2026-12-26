@@ -3,6 +3,7 @@
 import "compare.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "script.vow";
 import "std/diff.vow";
 import "std/fs.vow";
@@ -689,7 +690,9 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
         } else {
           Str.drop(why);
           print_line(
-            vdiff.push_quoted(if how.check { "checking file " } else { "patching file " }, path)
+            posix.for_screen(
+              vdiff.push_quoted(if how.check { "checking file " } else { "patching file " }, path)
+            ),
           );
           match vdiff.load(w, path) {
             error(w, why) => {

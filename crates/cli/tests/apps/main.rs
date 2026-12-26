@@ -10,6 +10,9 @@ use common::*;
 mod damage;
 #[cfg(unix)]
 mod install;
+#[cfg(unix)]
+mod like;
+mod names;
 mod rights;
 #[cfg(unix)]
 mod vawk;

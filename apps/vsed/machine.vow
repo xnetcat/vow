@@ -2,6 +2,7 @@
 import "script.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "std/unicode.vow";
 
 type vsed.Options : Own {
@@ -46,7 +47,7 @@ type vsed.Machine : Own {
   ),
 }
 
-proc vsed.complain(s: Str) { io.eprint_line(std.append("vsed: ", s)) }
+proc vsed.complain(s: Str) { posix.complain("vsed", s) }
 
 // ----- Output -----
 

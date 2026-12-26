@@ -3,6 +3,7 @@ import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
 import "pkg:posix/posix.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "pkg:vdiff/compare.vow";
 import "pkg:walk/walk.vow";
 import "std/diff.vow";
@@ -41,7 +42,7 @@ fn vreplace.usage() -> Str { """
   The status is 0, or 1 after an error.
   """ }
 
-proc vreplace.complain(s: Str) { io.eprint_line(std.append("vreplace: ", s)) }
+proc vreplace.complain(s: Str) { posix.complain("vreplace", s) }
 
 // ----- Replacing in a text -----
 
@@ -173,7 +174,7 @@ proc vreplace.fresh(ref _c: vreplace.Job) -> vreplace.Found { vreplace.Found.fou
 
 proc vreplace.failed(r: vreplace.Found, ref path: Str, code: i64) -> vreplace.Found {
   let why = if code == walk.in_circles() { "a link in a circle" } else { posix.error(code) };
-  let line = $"vreplace: {path}: {why}\n";
+  let line = posix.message("vreplace", $"{path}: {why}");
   Str.drop(why);
   let r = r with { errors = Str.concat(r.errors, line) };
   Str.drop(line);
@@ -458,7 +459,8 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
         Str.drop(to);
         let out = if show.count || show.names {
           let line = text.push_byte(
-            Str.clone(path), if show.zero { 0 } else if show.count { ':' } else { '\n' }
+            if show.zero { Str.clone(path) } else { posix.for_screen(Str.clone(path)) },
+            if show.zero { 0 } else if show.count { ':' } else { '\n' }
           );
           let line = if show.count { Str.push(std.push_i64(line, count), '\n') } else { line };
           let out = posix.ease(out with { held = Str.concat(out.held, line) });
@@ -471,7 +473,7 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
           let a = vreplace.file(vreplace.title("a/", path), old);
           let b = vreplace.file(vreplace.title("b/", path), new);
           let told(out, _, _, _) = vdiff.files(
-            vdiff.Told.told(out, false, false, false), a, b, how
+            vdiff.Told.told(out, false, false, false), a, b, false, how
           );
           out
         } else {

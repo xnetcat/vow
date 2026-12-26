@@ -617,6 +617,71 @@ proc vawk.with_case(ref s: Str, upper: Bool, utf8: Bool) -> Str {
   }
 }
 
+// The whole part of a number from 0 on as the 64 bits of a number without a sign. What does not fit in them has none.
+fn vawk.bits_of(x: f64) -> i64 {
+  if x <. 9223372036854775808.0 {
+    f64.to_i64(x)
+  } else if x <. 18446744073709551616.0 {
+    i64.xor(f64.to_i64(x -. 9223372036854775808.0), -9223372036854775808)
+  } else {
+    0
+  }
+}
+
+// The number for 64 bits without a sign. As in gawk, of those that a number cannot hold together with the last one that is set, the
+// first ones are lost.
+fn vawk.of_bits(n: i64) -> f64 {
+  let n = if n == 0 { 0 } else { i64.and(n, i64.shl(9007199254740991, i64.ctz(n))) };
+  if n < 0 { f64.from_i64(i64.shr_u(n, 1)) *. 2.0 } else { f64.from_i64(n) }
+}
+
+// The base of the digits of a text for `strtonum`: 16 behind `0x`, 8 behind a `0`, else 10, also for `017.5`, `017e2` and `019`.
+fn vawk.base_from(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  let c = text.byte_at(s, i);
+  if c == '.' || i64.or(c, 32) == 'e' || c == '8' || c == '9' {
+    10
+  } else if 0 <= i && i < Str.len(s) && text.is_digit(c) {
+    vawk.base_from(s, i + 1)
+  } else {
+    8
+  }
+}
+
+// `strtonum` of the value in cell `i`: a number, or a text that may have digits of base 16 or 8.
+proc vawk.any_base(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -> f64 {
+  match vawk.side(cells, line, i) {
+    number(x) => x,
+    nothing => 0.0,
+    words => {
+      let s = vawk.push_at("", cells, line, i, 8);
+      let next = text.byte_at(s, 1);
+      let base = if text.byte_at(s, 0) != '0' {
+        10
+      } else if i64.or(next, 32) == 'x' {
+        16
+      } else if text.is_digit(next) {
+        vawk.base_from(s, 1)
+      } else {
+        10
+      };
+      let x = if base == 10 {
+        vawk.number(s, 0, Str.len(s)).x
+      } else {
+        loop (i: i64 = if base == 16 { 2 } else { 1 }, x: f64 = 0.0) -> f64 {
+          let d = text.hex_value(text.byte_at(s, i));
+          if d < 0 || base <= d {
+            break(x)
+          } else {
+            continue(i + 1, x *. f64.from_i64(base) +. f64.from_i64(d))
+          }
+        }
+      };
+      Str.drop(s);
+      x
+    },
+  }
+}
+
 // The functions that only make a value of others: those are in the cells from `at` on.
 proc vawk.pure(
   own: i64, ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, at: i64, count: i64, utf8: Bool

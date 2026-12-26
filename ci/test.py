@@ -41,9 +41,11 @@ TOOLS = {
     "Xvfb": "the tests that open windows skip",
     "weston": "windows by Wayland are tried only with the compositor of the tests",
     "browser": "the parts of the web tests that need a browser are skipped",
+    "jq": "`vjq` is not compared with it on random work",
+    "gawk": "`vawk` is not compared with it on random work",
     "peers": "the modules of the library that `python3 ci/data_test.py --peers` names are not compared with another program",
 }
-LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb", "weston")
+LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb", "weston", "jq", "gawk")
 
 
 def targets():

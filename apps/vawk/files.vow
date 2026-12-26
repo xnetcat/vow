@@ -8,6 +8,7 @@ import "std/io.vow";
 import "std/random.vow";
 import "pkg:posix/posix.vow";
 import "pkg:posix/files.vow";
+import "pkg:posix/shown.vow";
 import "format.vow";
 import "code.vow";
 import "line.vow";
@@ -51,7 +52,7 @@ fn vawk.cold(vars: map.Map(i64), utf8: Bool) -> vawk.Cold {
   )
 }
 
-proc vawk.complain(s: Str) { io.eprint_line(std.append("vawk: ", s)) }
+proc vawk.complain(s: Str) { posix.complain("vawk", s) }
 
 fn vawk.failed(x: vawk.Cold, why: Str) -> vawk.Cold {
   if 0 < Str.len(x.why) {

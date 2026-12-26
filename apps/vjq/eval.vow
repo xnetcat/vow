@@ -1050,7 +1050,11 @@ rec {
         let m = vjq.eval.frame(m, 31, k, b, e, x, q, 0, 0);
         vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
       },
-      9 => vjq.eval.limit(g, src, m, 1, a, e, x, q, k),
+      24 => {
+        let m = vjq.eval.frame(m, 31, k, b, e, x, q, 1, 0);
+        vjq.eval.cut(vjq.eval.stream(g, src, m, a, e, x, 0, n), n)
+      },
+      9 => vjq.eval.limit(g, src, m, 1, false, a, e, x, q, k),
       10 => if q == 0 && vjq.filter.is_single(g.single, a) && vjq.filter.is_single(g.single, b) {
         // `until`
         let made(m, r) = loop (x: i64 = x, m: vjq.value.Memory = m) -> vjq.value.Made {
@@ -1148,10 +1152,10 @@ rec {
     }
   }
 
-  // The first `count` results of node `i`.
+  // The first `count` results of node `i`, or, with `one`, only the last of these, and nothing if there are fewer.
   proc vjq.eval.limit(
-    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, count: i64, i: i64, e: i64,
-    x: i64, q: i64, k: i64
+    ref g: vjq.filter.Program, ref src: Str, m: vjq.value.Memory, count: i64, one: Bool, i: i64,
+    e: i64, x: i64, q: i64, k: i64
   ) -> vjq.value.Memory {
     if count <= 0 {
       m
@@ -1160,7 +1164,8 @@ rec {
       let label = m.run.labels + 1;
       let m = m with { run = m.run with { labels = label } };
       let m = vjq.eval.stream(
-        g, src, vjq.eval.frame(m, 35, k, 0, 0, 0, 0, count, label), i, e, x, q, n
+        g, src, vjq.eval.frame(m, 35, k, if one { 1 } else { 0 }, 0, 0, 0, count, label), i, e, x,
+        q, n
       );
       let m = vjq.eval.cut(m, n);
       if m.error == vjq.value.of(vjq.value.leave(), label) { vjq.eval.calm(m) } else { m }
@@ -1368,14 +1373,19 @@ rec {
         let made(m, y) = vjq.eval.way(m, r);
         vjq.eval.resume(g, src, m, k, y, q)
       },
-      31 => if !vjq.value.is_number(v) {
+      // How many results is asked before each one, so a part of one counts as one. As in `jq`, `null` is no bound.
+      31 => if v == vjq.value.null() {
+        vjq.eval.stream(g, src, m, node, e, x, q, k)
+      } else if !vjq.value.is_number(v) {
         vjq.run.fail(m, "Invalid arguments to limit")
       } else {
         let count = vjq.more.whole_key(src, m, v);
         if count < 0 {
           vjq.eval.stream(g, src, m, node, e, x, q, k)
         } else {
-          vjq.eval.limit(g, src, m, count, node, e, x, q, k)
+          let part = f64.from_i64(count) <. vjq.value.number(src, m, v);
+          let count = if part { count + 1 } else { count };
+          vjq.eval.limit(g, src, m, count, a == 1, node, e, x, q, k)
         }
       },
       // `until` and `while`: for each answer of the condition.
@@ -1414,7 +1424,8 @@ rec {
       },
       34 => vjq.eval.put(vjq.eval.put(vjq.eval.put(m, f + 5, 1), f + 6, v), f + 7, r),
       35 => {
-        let m = vjq.eval.resume(g, src, vjq.eval.put(m, f + 6, a - 1), k, v, r);
+        let m = vjq.eval.put(m, f + 6, a - 1);
+        let m = if node == 1 && 1 < a { m } else { vjq.eval.resume(g, src, m, k, v, r) };
         if m.error == 0 && a <= 1 { vjq.eval.leave(m, b) } else { m }
       },
       // `isempty`, `any` and `all`: `x` is the label that ends them.

@@ -38,6 +38,12 @@ On Windows texts are UTF-8 for `vawk` and `vsed`, unless `LC_ALL`, `LC_CTYPE` or
 read-only if it was. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
 set there by themselves.
 
+## Names on a terminal
+
+A name of a file, or a line of a patch, can hold what a terminal obeys: it can set its title, move the cursor or hide text. In messages, and in the names that a tool prints on a terminal,
+each control character stands as `?`, also those from U+0080 to U+009F and bytes that are no UTF-8. In a pipe or a file a name that belongs to the output is what it is. The lines
+that a tool prints from a file are not changed.
+
 ## Files that a tool writes again
 
 `vsed -i`, `vreplace`, `vtoml`, `vdiff --apply` and `vproto -o` make a new file beside the old one, and give it the name of the old one when it is complete. Who may do what with the
@@ -72,4 +78,6 @@ ci/package_tools.sh x86_64-unknown-linux-musl dist # the archive of a release wi
 ```
 
 A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`; `posix` has the regular expressions of
-POSIX with the longest match, options as GNU programs take them, and files that get a new text in one step.
+POSIX with the longest match, options as GNU programs take them, files that get a new text in one step, and what a tool says on a terminal (`shown.vow`).
+
+`python3 ci/apps_test.py TOOL PROGRAM` compares `vjq`, `vawk`, `vsed` and `vdiff` with the programs that they are like on random work; the tests run it where these are there.

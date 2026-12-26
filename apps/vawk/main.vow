@@ -47,12 +47,14 @@ proc vawk.blame(ref source: Str, at: i64, ref why: Str) {
   };
   let to = option.or(text.find_byte(source, 10, at), Str.len(source));
   let line = 1 + search.count(source, 10, 0, from);
-  let shown = text.slice(source, from, to);
-  let gap = for i in from..at with s: Str = "" {
-    Str.push(s, if text.byte_at(source, i) == 9 { 9 } else { ' ' })
+  // A tab is one space, so that the mark stands below the place.
+  let shown = for i in from..to with s: Str = "" {
+    let b = text.byte_at(source, i);
+    text.push_byte(s, if b == 9 { ' ' } else { b })
   };
+  let gap = for i in from..at with s: Str = "" { Str.push(s, ' ') };
   vawk.complain($"line {line}: {why}");
-  io.eprint_line($"  {shown}");
+  io.eprint_line(posix.push_shown("  ", shown));
   io.eprint_line($"  {gap}^");
   Str.drop(shown);
   Str.drop(gap);

@@ -1,6 +1,7 @@
 // vmd: shows Markdown in a terminal, and turns it into HTML.
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
+import "pkg:posix/shown.vow";
 import "lines.vow";
 import "std/env.vow";
 import "std/fs.vow";
@@ -26,7 +27,7 @@ fn vmd.usage() -> Str { """
   The status is 0, or 1 if a file could not be read.
   """ }
 
-proc vmd.complain(s: Str) { io.eprint_line(std.append("vmd: ", s)) }
+proc vmd.complain(s: Str) { posix.complain("vmd", s) }
 
 // ----- One paragraph -----
 

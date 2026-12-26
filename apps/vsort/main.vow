@@ -6,6 +6,7 @@
 // The text is cut into pieces, whose lines are put in order on all processors and then merged. What does not fit into the memory is sorted in parts,
 // which wait in files without a name.
 import "order.vow";
+import "pkg:posix/shown.vow";
 import "std/args.vow";
 import "std/env.vow";
 import "std/fs.vow";
@@ -930,7 +931,7 @@ proc vsort.finish(j: vsort.Job, s: Str, ref output: Str) -> vsort.Job {
 }
 
 proc vsort.complain(s: Str) -> i64 {
-  io.eprint_line(json.push_all("vsort: ", s));
+  posix.complain("vsort", s);
   2
 }
 
@@ -964,10 +965,8 @@ proc vsort.check(ref o: vsort.Order, ref path: Str, loud: Bool) -> i64 {
         let bad = 0 < n && 0 <= l.end && code == 0 && (0 < r || r == 0 && o.unique);
         if bad || l.end < 0 || code != 0 || vec.len(sources) == 0 {
           if bad && loud && 0 < vec.len(sources) {
-            let line = text.slice(sources[0].s, l.at, l.end + 1);
-            let place = $"vsort: {path}:{n + 1}: disorder: {line}";
-            io.eprint_str(place);
-            Str.drop(place);
+            let line = text.slice(sources[0].s, l.at, l.end);
+            posix.complain("vsort", $"{path}:{n + 1}: disorder: {line}");
             Str.drop(line);
           }
           Str.drop(last);

@@ -1,8 +1,8 @@
 # vawk
 
 `vawk [OPTION]... 'PROGRAM' [FILE | NAME=VALUE]...` runs programs in the language of POSIX awk and prints what gawk 5.2 prints: patterns and ranges,
-fields and records with their variables, arrays, functions of your own, `printf`, `getline`, files by name, and of gawk `nextfile`, `gensub`, `systime`,
-`length(array)`, `**` and regular expressions as `RS`. The options are `-F -v -f -b`.
+fields and records with their variables, arrays, functions of your own, `printf`, `getline`, files by name, and of gawk `nextfile`, `gensub`, `systime`, `strtonum`,
+`and`, `or`, `xor`, `lshift`, `rshift`, `compl`, `length(array)`, `**` and regular expressions as `RS`. The options are `-F -v -f -b`.
 
 ```sh
 vawk '{ n[$1] += $2 } END { for (k in n) print k, n[k] }' sales
