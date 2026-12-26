@@ -312,6 +312,7 @@ fn build() -> [&'static str; 6] {
     ["build", "main.vow", "-o", "built", "--target", native()]
 }
 
+#[cfg(unix)]
 #[test]
 fn what_was_built_is_there_again_whatever_happened_to_it() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -460,6 +461,7 @@ fn entries_of_another_program_are_not_believed() {
     assert_eq!(out.status, Some(1), "{}", out.stdout);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_that_others_can_write_to_is_not_believed() {
     use std::os::unix::fs::PermissionsExt;
@@ -501,6 +503,7 @@ fn a_cache_that_others_can_write_to_is_not_believed() {
 }
 
 /// Vow 0.1.0 made the cache with the rights of all new directories, on many systems the group's too.
+#[cfg(unix)]
 #[test]
 fn a_cache_of_an_earlier_version_is_closed_to_others_and_used() {
     use std::os::unix::fs::PermissionsExt;
@@ -592,6 +595,7 @@ fn a_file_that_cannot_be_written_is_an_error_though_it_is_there() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_that_cannot_be_written_costs_only_time() {
     let (dir, cache) = start("full");
@@ -696,6 +700,7 @@ fn what_a_file_does_not_import_changes_nothing_in_it() {
     good(&files, &[("a.vow", twice.replace("x + x }", "x + x + 1 }")), ("main.vow", itself + "// More.\n")], "in the file itself");
 }
 
+#[cfg(unix)]
 #[test]
 fn what_comes_out_of_a_pipe_is_checked_each_time() {
     let (dir, cache) = start("pipe");
@@ -714,6 +719,7 @@ fn what_comes_out_of_a_pipe_is_checked_each_time() {
 /// What a program says of C is in several files: the types in one, the functions in another, and in the manifest who may call C and where the
 /// libraries are. A change to each of them counts.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows cannot call C yet")]
 fn a_program_that_calls_c() {
     let dir = TempDir::new("again-c");
     let cache = dir.path("cache");
@@ -765,6 +771,7 @@ fn a_program_that_calls_c() {
 
 /// What the library assumes of C for a window is listed after a change, too, when its files are not read again.
 #[test]
+#[cfg_attr(windows, ignore = "there are no windows of std/ui on Windows")]
 fn what_a_window_assumes_of_c_is_listed_each_time() {
     let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/odd.vow")).expect("the page");
     let dir = TempDir::new("again-window-c");
@@ -849,7 +856,7 @@ fn what_a_function_of_the_program_derives_is_up_to_date() {
     step_by_step("again-derive", &files, &steps, &[&["check", "main.vow", "--json"], &["run", "main.vow"]]);
 }
 
-/// The same for the ones of the library: `cli`, `soa` and `api` read the types of other files.
+/// The same for the ones of the library: `cli`, `soa`, `row` and `api` read the types of other files.
 #[test]
 fn what_the_library_derives_is_up_to_date() {
     let files = [
@@ -874,6 +881,22 @@ fn what_the_library_derives_is_up_to_date() {
     ];
     let steps = [("point.vow", "x: i64, y: i64", "y: i64, x: i64", true), ("point.vow", "y: i64, x: i64", "y: Bool, x: i64", false)];
     step_by_step("again-soa", &files, &steps, &[&["run", "main.vow"]]);
+    // The type of a column comes from the functions that the type of the field has.
+    let mark = "import \"std/sql.vow\";\n\ntype Mark { mark(n: i64) }\n\nfn Mark.column_integer() -> Str { \"\" }\n\n\
+                fn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\n\n\
+                proc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }\n";
+    let files = [
+        ("mark.vow", mark),
+        ("user.vow", "import \"std/row.vow\";\nimport \"mark.vow\";\n\ntype User { user(id: i64, mark: Mark) } derive (row)\n"),
+        ("main.vow", "import \"user.vow\";\n\nproc main() { std.print_line(User.columns()) }\n"),
+    ];
+    let steps = [
+        ("mark.vow", "Mark.column_integer", "Mark.column_text", true),
+        ("mark.vow", "Mark.column_text", "Mark.column_real", true),
+        ("user.vow", "mark: Mark", "mark: Mark @rename(\"points\")", true),
+        ("mark.vow", "Mark.column_real", "Mark.other", false),
+    ];
+    step_by_step("again-row", &files, &steps, &[&["run", "main.vow"]]);
     let files = [
         ("book.vow", "import \"std/json.vow\";\n\ntype Book : Own { book(id: i64, title: Str) } derive (json, free)\n"),
         (
@@ -926,6 +949,41 @@ fn the_depth_of_a_recursion_is_up_to_date() {
         let all = same_without_cache(&dir.0, &cache, commands[2], bound);
         assert_eq!(all.0, Some(status), "{bound}: {}{}", all.1, all.2);
     }
+}
+
+/// A call lends what the arrow of the function says, also when the function comes from an earlier run: another arrow is noticed in the files that did
+/// not change, and another body of a `proc` behind the same arrow changes nothing for them.
+#[test]
+fn what_a_call_lends_is_up_to_date() {
+    let part = "type Two : Own { two(x: Str, y: Str) }\n\n\
+                fn pick(ref a: Str, ref b: Str) -> ref(a) Str { a }\n\n\
+                proc hold(ref c: Str, ref d: Str) -> ref(c) Str { c }\n\n\
+                fn both(ref e: Str, ref g: Str) -> ref Two { Two.two(e, g) }\n";
+    let uses = "import \"part.vow\";\n\n\
+                fn by_pick(p: Str, q: Str) -> i64 {\n  let x = pick(p, q);\n  Str.drop(q);\n  let n = Str.len(x);\n  Str.drop(p);\n  n\n}\n\n\
+                proc by_hold(p: Str, q: Str) -> i64 {\n  let x = hold(p, q);\n  Str.drop(q);\n  let n = Str.len(x);\n  Str.drop(p);\n  n\n}\n\n\
+                fn of_both(ref p: Str) -> ref Str { let t = both(p, \"none\"); t.x }\n";
+    let main = "import \"uses.vow\";\n\nproc main() {\n  let s = Str.clone(\"twelve\");\n  print_line(Str.len(of_both(s)));\n  \
+                print_line(by_pick(s, Str.clone(\"b\")) + by_hold(Str.clone(\"six\"), Str.clone(\"c\")));\n}\n";
+    let steps = [
+        // Another body, and more comes back than before.
+        ("part.vow", "ref(c) Str { c }", "ref(c) Str { if Str.len(d) < 1 { c } else { \"longer\" } }", true),
+        ("part.vow", "ref(a) Str { a }", "ref Str { a }", false),
+        ("part.vow", "ref Str { a }", "ref(a) Str { a }", true),
+        ("part.vow", "ref(a) Str { a }", "ref(b) Str { b }", false),
+        ("part.vow", "ref(b) Str { b }", "ref(a) Str { \"a\" }", true),
+        ("part.vow", "ref(c) Str", "ref(c, d) Str", false),
+        ("part.vow", "ref(c, d) Str", "ref(c) Str", true),
+        // A new value in the place of a view: nobody frees it.
+        ("part.vow", "ref(a) Str { \"a\" }", "Str { Str.clone(a) }", false),
+        ("part.vow", "Str { Str.clone(a) }", "ref(a) Str { a }", true),
+        ("part.vow", "two(x: Str, y: Str)", "two(y: Str, x: Str)", true),
+        ("part.vow", "ref Two { Two.two(e, g) }", "ref(e) Two { Two.two(e, e) }", true),
+        // A part of `"none"` now, which belongs to the program.
+        ("uses.vow", "both(p, \"none\")", "both(\"none\", p)", true),
+    ];
+    let files = [("part.vow", part), ("uses.vow", uses), ("main.vow", main)];
+    step_by_step("again-lends", &files, &steps, &[&["check", "main.vow", "--json"], &["run", "main.vow"]]);
 }
 
 /// Whether a proc ends is found in its body, which those that call it do not depend on otherwise. `main.vow` never changes, or not for the
@@ -1001,6 +1059,123 @@ proc main() -> i64 { a(1) + first(4) }
     assert!(out.status == Some(1) && out.stderr.contains("main.vow:3:27: error[E2702]"), "{}", out.stderr);
 }
 
+/// The rules of `std/order.vow` are about the whole program, so no file has their answer alone: the error is found when all files but one,
+/// or all of them, come from the cache. And `--waits` says the same then.
+#[test]
+fn where_a_turn_goes_is_up_to_date() {
+    let locks = "import \"std/order.vow\";
+import \"std/chan.vow\";
+
+proc add(ref a: order.Lock(i64, 1), n: i64) -> i64 {
+  order.run(0, proc(u, turn) => order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x + n, x, turn)))
+}
+
+proc more(n: i64) -> i64 { n + 1 }
+";
+    let main = "import \"locks.vow\";
+
+proc main() -> i64 {
+  let a: order.Lock(i64, 1) = order.new(5);
+  let b: order.Lock(i64, 1) = order.new(5);
+  let r = order.run(0, proc(u, turn) => { let n = more(1); order.Back.back(n, turn) });
+  let n = add(a, r);
+  order.drop(a, proc(n) => Unit.unit);
+  order.drop(b, proc(n) => Unit.unit);
+  n
+}
+";
+    let files = [("locks.vow", locks), ("main.vow", main)];
+    let commands: [&[&str]; 5] = [
+        &["check", "main.vow"],
+        &["check", "main.vow", "--waits"],
+        &["check", "main.vow"],
+        &["check", "main.vow", "--waits", "--json"],
+        &["build", "main.vow", "-o", "built", "--target", "linux-x86_64"],
+    ];
+    let second = "{ order.run(0, proc(u, turn) => order.Back.back(n + 1, turn)) }";
+    // Only the list of `--waits` changes with it.
+    let wait = "{ let ends(s, r) = chan.new(i64, 1); chan.close(s); let u = chan.recv(r); chan.drop(r); \
+                match u { got(m) => m, closed => n + 3 } }";
+    let steps = [
+        ("locks.vow", "{ n + 1 }", wait, true),
+        ("locks.vow", wait, "{ n + 1 }", true),
+        // `more` is called where the thread has a turn.
+        ("locks.vow", "{ n + 1 }", second, false),
+        ("locks.vow", second, "{ n + 2 }", true),
+        ("main.vow", "more(1)", "add(b, 1)", false),
+        ("main.vow", "add(b, 1)", "more(1)", true),
+        // By hand, in a proc that `main` does not call.
+        ("locks.vow", "proc more", "proc mine() -> order.Turn(0) { order.Turn.turn(0) }\n\nproc more", false),
+        ("locks.vow", "proc mine() -> order.Turn(0) { order.Turn.turn(0) }\n\n", "", true),
+    ];
+    step_by_step("again-turns", &files, &steps, &commands);
+    // What an error is and where, with the files from the cache and in every run.
+    let dir = TempDir::new("again-turns-said");
+    let cache = dir.path("cache");
+    let write = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    write("main.vow", main);
+    for (text, status, code) in [(locks.to_string(), 0, ""), (locks.replace("{ n + 1 }", second), 1, "error[E2708]")] {
+        write("locks.vow", &text);
+        for args in [&["check", "main.vow"][..], &["check", "main.vow", "--waits"], &["check", "main.vow", "--no-recheck"]] {
+            for _ in 0..2 {
+                let out = vow(&dir.0, &cache, args);
+                assert!(out.status == Some(status) && out.stderr.contains(code), "{args:?}: {}{}", out.stdout, out.stderr);
+                assert_eq!(out.stdout.contains("in a circle"), status == 0 && args.contains(&"--waits"), "{args:?}: {}", out.stdout);
+            }
+        }
+    }
+}
+
+/// Declarations that a `derive` of the program makes: each command says the same of them without a cache, in the first run, and when
+/// another command has checked them before, as another one did for each but the first.
+#[test]
+fn what_a_derive_made_is_where_its_word_is() {
+    let word = "import \"std/derive.vow\";\nimport \"std/order.vow\";\nimport \"std/chan.vow\";\nimport \"std/fs.vow\";\n\n\
+                proc all.derive(ref d: derive.Data) -> derive.Made {\n  derive.Made.made(\"\", $\"\
+                proc {d.name}.wait(r: chan.Receiver(i64)) -> i64 {{ let n = match chan.recv(r) {{ got(n) => n, closed => 0 }}; chan.drop(r); n }}\\n\
+                proc {d.name}.sum(n: i64) -> i64 where 0 <= n ends by n {{ if n <= 0 {{ 0 }} else {{ 1 + {d.name}.sum(n - 1) }} }}\\n\
+                proc {d.name}.spin(n: i64) -> i64 {{ loop (i: i64 = n) -> i64 {{ if i == 7 {{ break(i) }} else {{ continue(i * 3) }} }} }}\\n\
+                proc {d.name}.there() -> Bool {{ fs.exists(\\\"x\\\") }}\\n\
+                proc {d.name}.turn() -> i64 {{ order.run(0, proc(u, turn) => order.Back.back(1, turn)) }}\\n\")\n}\n";
+    let main = "import \"word.vow\";\nimport \"std/chan.vow\";\nimport \"std/order.vow\";\n\ntype P { p(n: i64) } derive (all)\n\n\
+                proc main() -> i64 {\n  let ends(s, r) = chan.new(i64, 1);\n  chan.put(s, 5);\n  chan.close(s);\n  \
+                let n = P.turn();\n  let _ = P.there();\n  P.wait(r) + P.sum(100) + P.spin(7) + n\n}\n";
+    let commands: [&[&str]; 7] = [
+        &["check", "main.vow"],
+        &["check", "main.vow", "--json"],
+        &["check", "main.vow", "--waits"],
+        &["check", "main.vow", "--ends"],
+        &["check", "main.vow", "--stack"],
+        &["check", "main.vow", "--ends", "--waits", "--stack", "--json"],
+        &["build", "main.vow", "-o", "built", "--target", "linux-x86_64"],
+    ];
+    let inside = "order.run(0, proc(u, turn) => { let m = P.turn(); order.Back.back(m, turn) })";
+    let forged = "proc {d.name}.forge() -> order.Turn(0) {{ order.Turn.turn(0) }}\\nproc {d.name}.wait";
+    let steps = [
+        ("main.vow", "P.turn()", inside, false),
+        ("main.vow", inside, "P.turn()", true),
+        ("word.vow", "proc {d.name}.wait", forged, false),
+        ("word.vow", forged, "proc {d.name}.wait", true),
+    ];
+    step_by_step("again-made", &[("word.vow", word), ("main.vow", main)], &steps, &commands);
+    // Where that is, for a person.
+    let dir = TempDir::new("again-made-said");
+    let cache = dir.path("cache");
+    std::fs::write(dir.path("word.vow"), word).expect("write");
+    std::fs::write(dir.path("main.vow"), main).expect("write");
+    for more in [&["--no-cache"][..], &[], &["--json"], &[]] {
+        let args = [&["check", "main.vow", "--waits", "--ends"], more].concat();
+        let out = vow(&dir.0, &cache, &args);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        if !more.contains(&"--json") {
+            for part in ["`P.wait` (main.vow:5:30): chan.recv", "`P.spin` (main.vow:5:30): it has a loop without a measure (main.vow:5:30)"]
+            {
+                assert!(out.stdout.contains(part), "{args:?}: no {part} in {}", out.stdout);
+            }
+        }
+    }
+}
+
 /// What a program reaches is the same whether its files were checked now or in an earlier run, also for the operations that have no kind.
 #[test]
 fn the_effects_of_what_is_remembered_are_the_same() {
@@ -1038,7 +1213,8 @@ fn what_may_be_imported_is_asked_again() {
     let cache = dir.path("cache");
     let inside = dir.path("inside");
     std::fs::create_dir(&inside).expect("mkdir");
-    let inside = inside.canonicalize().expect("a path");
+    // As `vow mcp` writes it.
+    let inside = vow_cli::disk::canonicalize(&inside).expect("a path");
     std::fs::write(dir.path("lib.vow"), "fn one() -> i64 { 1 }\n").expect("write");
     std::fs::write(inside.join("main.vow"), "import \"../lib.vow\";\n\nproc main() { print(one()); }\n").expect("write");
     for args in [&["check", "main.vow"][..], &["build", "main.vow", "-o", "built"], &["check", "main.vow", "--json"]] {
@@ -1111,6 +1287,10 @@ fn no_command_gets_the_answer_of_another() {
         vec!["check", "p.vow", "--ends"],
         vec!["check", "p.vow", "--ends", "--json"],
         vec!["check", "p.vow", "--ends", "--stack"],
+        vec!["check", "p.vow", "--waits"],
+        vec!["check", "p.vow", "--waits", "--json"],
+        vec!["check", "p.vow", "--waits", "--stack"],
+        vec!["check", "p.vow", "--waits", "--ends"],
         vec!["check", "p.vow", "--stack"],
         vec!["check", "p.vow", "--stack", "--json"],
         vec!["check", "p.vow", "--stack", "--most", "1"],
@@ -1194,7 +1374,6 @@ fn no_command_gets_the_answer_of_another() {
 /// `vow build --emit` makes two files, and both are there again.
 #[test]
 fn a_library_and_its_header_are_there_again() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("again-library");
     let cache = dir.path("cache");
     let text = std::fs::read_to_string(root().join("examples/library/series.vow")).expect("the example");
@@ -1203,7 +1382,7 @@ fn a_library_and_its_header_are_there_again() {
         let args = ["build", "series.vow", "--emit", kind, "-o", to, "--target", "linux-x86_64"];
         let out = vow(&dir.0, &cache, &[&args, more].concat());
         assert_eq!(out.status, Some(0), "{kind} {to}: {}", out.stderr);
-        let mode = dir.path(to).metadata().expect("built").permissions().mode() & 0o777;
+        let mode = vow_cli::files::mode_of(&dir.path(to)).expect("built");
         let read = |name: &str| std::fs::read(dir.path(name)).expect("a file");
         let files = (mode, read(to), read("series.h"));
         std::fs::remove_file(dir.path(to)).expect("rm");

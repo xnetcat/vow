@@ -19,8 +19,8 @@ use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
-    Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name, Param,
+    RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -175,11 +175,20 @@ impl<'b> W<'b> {
         }
     }
 
+    fn lends(&mut self, lends: &Lends) {
+        self.u8(u8::from(lends.is_some()));
+        if let Some(of) = lends {
+            self.len(of.len());
+            of.iter().for_each(|i| self.u32(*i));
+        }
+    }
+
     fn function(&mut self, f: &FnDecl) {
         self.kind(f.kind);
         self.str(&f.name);
         self.params(&f.params);
         self.term(&f.ret);
+        self.lends(&f.lends);
         self.opt_term(&f.decreases);
         self.u8(match f.ends {
             Ends::Unsaid => 0,
@@ -230,6 +239,7 @@ impl<'b> W<'b> {
                 self.str(&e.name);
                 self.params(&e.params);
                 self.term(&e.ret);
+                self.lends(&e.lends);
                 match &e.link {
                     Link::Builtin => self.u8(0),
                     Link::Import { module, name } => {
@@ -622,11 +632,28 @@ impl<'a> Reader<'a> {
         Ok(d)
     }
 
+    fn lends(&mut self, params: usize) -> R<Lends> {
+        if !self.flag()? {
+            return Ok(None);
+        }
+        let n = self.count()?;
+        let mut of = Vec::new();
+        for _ in 0..n {
+            let i = self.u32()?;
+            if i as usize >= params || of.last().is_some_and(|l| *l >= i) {
+                return Err(Bad::Malformed);
+            }
+            of.push(i);
+        }
+        Ok(Some(of))
+    }
+
     fn function(&mut self) -> R<FnDecl> {
         let kind = self.kind()?;
         let name = self.name()?;
         let params = self.params()?;
         let ret = self.term()?;
+        let lends = self.lends(params.len())?;
         let decreases = self.opt_term()?;
         let ends = match self.u8()? {
             0 => Ends::Unsaid,
@@ -638,7 +665,7 @@ impl<'a> Reader<'a> {
         let export = self.flag()?;
         let constant = self.flag()?;
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, body, export, constant, decreases, ends, span })
+        Ok(FnDecl { kind, name, params, ret, lends, body, export, constant, decreases, ends, span })
     }
 
     fn decl(&mut self) -> R<Decl> {
@@ -670,6 +697,7 @@ impl<'a> Reader<'a> {
                 let name = self.name()?;
                 let params = self.params()?;
                 let ret = self.term()?;
+                let lends = self.lends(params.len())?;
                 let link = match self.u8()? {
                     0 => Link::Builtin,
                     1 => {
@@ -681,7 +709,7 @@ impl<'a> Reader<'a> {
                     _ => return Err(Bad::Malformed),
                 };
                 let span = self.span()?;
-                Decl::Extern(ExternDecl { kind, name, params, ret, link, span })
+                Decl::Extern(ExternDecl { kind, name, params, ret, lends, link, span })
             }
             4 => {
                 let name = self.name()?;

@@ -34,11 +34,13 @@ md: parse to_html to_text headings Heading Dialect github plain Allow safe free
 multipart: Part Parts of read find Form write
 net: local any get Listener listen accept close_listener dial dial_until set_timeouts lookup udp send_to receive_from finish_writing share_listener
 option: Option Owned or is_some has free
+order: Turn Lock Row Did Back Two run new clone drop use row clone_row drop_row use_at both
 ordmap: Map new len has find get set update insert remove first last floor below above fold fold_range each free
 par: fold fold_vec each map fill tabulate sort
 path: normal join resolve name parent extension stem with_extension relative is_absolute
 random: Rng seed from next below fill Random
 regex: Regex compile compile_with is_match find find_after find_all captures group Span replace replace_by split escape free
+row: derive
 search: find count twice words word free
 semver: parse text compare free
 set: Set new len has add insert remove free fold each to_vec of_vec union intersection difference subset same

@@ -1,0 +1,14 @@
+// expect: E2710
+// A turn for another thread: it could take locks while a second turn of that thread does, too.
+import "std/order.vow";
+
+proc other(turn: order.Turn(0)) { match turn { turn => Unit.unit } }
+
+proc main() -> i64 {
+  order.run(
+    0, proc(u, turn) => {
+      spawn other(turn);
+      loop () -> order.Back(i64, 0) { continue() }
+    },
+  )
+}

@@ -112,7 +112,7 @@ use vow_core::later::Later;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
-pub use key::KEY_VAR;
+pub use key::{possible, KEY_VAR};
 pub use memory::{about, Memory};
 pub use shelf::{tidy, Shelf, MOST, USUAL};
 pub use store::Cache;
@@ -353,6 +353,11 @@ impl CachedEnv {
         result
     }
 
+    /// See [`Env::place`].
+    pub fn place(&mut self, checked: &Decl, at: Span) {
+        self.env.place(checked, at);
+    }
+
     /// What the outcome of checking `decl` depends on beside the globals it names: what its literals
     /// are, and what a `?` in it can find.
     fn unnamed_deps(&self, decl: &Decl) -> Vec<Name> {
@@ -492,7 +497,7 @@ impl CachedEnv {
 
     /// Where `name` is, as far as that matters for whether the kernel finds it by its name for a goal in the file `file`: whether it
     /// is declared there, and in the file of each of what it is about. `None` if that is not known.
-    fn place(&self, name: &str, file: u32) -> Option<Vec<u8>> {
+    fn law_place(&self, name: &str, file: u32) -> Option<Vec<u8>> {
         let Some(at) = self.span_of(name) else { return Some(vec![0]) };
         let mut place = vec![1 + u8::from(at.file == file)];
         // One in the file itself is found wherever the others are.
@@ -515,7 +520,7 @@ impl CachedEnv {
             if deps.binary_search_by(|(d, _)| d.cmp(&n)).is_err() {
                 b.extend_from_slice(&(n.len() as u64).to_le_bytes());
                 b.extend_from_slice(n.as_bytes());
-                b.extend(self.place(&n, elab.span().file)?);
+                b.extend(self.law_place(&n, elab.span().file)?);
                 b.extend_from_slice(&self.dep_hash(&n)?);
             }
         }

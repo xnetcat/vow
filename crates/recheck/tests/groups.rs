@@ -89,6 +89,7 @@ fn proc_of(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> FnDec
         decreases: None,
         ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     }
 }
 

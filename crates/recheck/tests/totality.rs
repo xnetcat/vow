@@ -37,6 +37,7 @@ fn fn_decl(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl 
         decreases: None,
         ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 
@@ -333,6 +334,7 @@ fn random_terms_always_answer() {
             decreases: if r.below(5) == 0 { Some(random_term(&mut r, 2)) } else { None },
             ends: [vow_core::Ends::Unsaid, vow_core::Ends::Always, vow_core::Ends::Forever][r.below(3) as usize],
             span: Span::NONE,
+            lends: None,
         });
         n += 1;
         if timed(&mut rc, &d, Duration::from_secs(10)).is_ok() {

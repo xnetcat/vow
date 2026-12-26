@@ -37,6 +37,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--no-recheck", "--no-recheck  check with the kernel alone, without the second checker"),
     ("--ends", "--ends        say which `proc`s end, and what is in the way in the others"),
     ("--stack", "--stack       say how much stack each thread needs, and which recursion has no bound"),
+    ("--waits", "--waits       say where threads wait for each other without an order, so that they could do it in a circle"),
     ("--most", "--most BYTES  with --stack: more than that, as in 65536 or 64K, is an error"),
     ("--no-opt", "--no-opt      do not optimise the generated code"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
@@ -124,15 +125,15 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--window] [--ends] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--window", "--ends", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
+        options: &["--window", "--ends", "--waits", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
+        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
   vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.

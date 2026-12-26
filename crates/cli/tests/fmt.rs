@@ -328,6 +328,8 @@ fn the_layout_of_short_forms() {
         ("type T{a(n:i64)where 0<=n,b where ok:1<2,c}", "type T { a(n: i64) where 0 <= n, b where ok: 1 < 2, c }\n".to_string()),
         ("proc p(f:proc(i:i64)where 0<=i){f(1,auto)}", "proc p(f: proc(i: i64) where 0 <= i) { f(1, auto) }\n".to_string()),
         ("proc main(){}", "proc main() {}\n".to_string()),
+        ("fn f(ref a:Str,ref b:Str)->ref(a,b)Str{a}", "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }\n".to_string()),
+        ("fn f(ref a:Str)->ref Str where 0<1{match ref(a){b=>b}}", "fn f(ref a: Str) -> ref Str where 0 < 1 { match ref (a) { b => b } }\n".to_string()),
         // `for`, `in`, `with { .. }` and refinements.
         ("proc f(){for i in 0 .. n{print(i)}for x in v{g(x)}print(1)}", "proc f() {\n  for i in 0..n { print(i) }\n  for x in v { g(x) }\n  print(1)\n}\n".to_string()),
         ("proc f()->i64{for i in a+1..=b with s:i64=0 where 0<=s,s<9{s}}", "proc f() -> i64 { for i in a + 1..=b with s: i64 = 0 where 0 <= s, s < 9 { s } }\n".to_string()),

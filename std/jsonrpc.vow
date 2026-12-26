@@ -522,18 +522,12 @@ fn jsonrpc.length_in(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i d
   if i < end {
     let stop = option.or(i64, text.find(s, "\r\n", i), end);
     let colon = option.or(i64, text.find_byte(s, ':', i), stop);
-    let name = text.slice(s, i, colon);
-    let n = if text.same_ignoring_case(name, "Content-Length") {
-      let value = text.slice(s, colon + 1, stop);
-      let digits = text.trim(value);
-      let _ = Str.drop(value);
-      let x = option.or(i64, text.parse_i64(digits), -2);
-      let _ = Str.drop(digits);
+    let n = if text.part_same(text.part(s, i, colon), "Content-Length") {
+      let x = option.or(i64, text.part_i64(text.part_trim(text.part(s, colon + 1, stop))), -2);
       if x < 0 || (n != -1 && n != x) { -2 } else { x }
     } else {
       n
     };
-    let _ = Str.drop(name);
     let next = stop + 2;
     if i < next && next < end { jsonrpc.length_in(s, next, end, n) } else { n }
   } else {

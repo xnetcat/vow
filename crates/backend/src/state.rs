@@ -79,6 +79,8 @@ pub(crate) mod x86 {
         /// The terminal that is held (`x86proc.rs`): the process that waits for the end, and the end of its pipe plus one.
         WAITER = PAGE + 1152, 8;
         PIPE = PAGE + 1160, 8;
+        /// On Windows, how far from `gs` a thread finds its block (`x86win.rs`; `SLOT` of `system.rt` is the same place).
+        SLOT = PAGE + 3072, 8;
     }
 }
 

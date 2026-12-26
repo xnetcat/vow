@@ -715,7 +715,11 @@ fn what_has_no_window() {
     let said = format!("{}{}", res.stdout, res.stderr);
     assert!(said.contains("page.start") && said.contains("page.stop"), "{said}");
     let page = root().join(PROGRAM);
-    let res = vow(&["build", "--window", page.to_str().unwrap(), "--target", "wasm", "-o", work.0.join("x").to_str().unwrap()]);
-    assert_ne!(res.status, Some(0));
-    assert!(format!("{}{}", res.stdout, res.stderr).contains("--window"), "{}{}", res.stdout, res.stderr);
+    let exe = work.0.join("x");
+    for target in ["wasm", "windows-x86_64"] {
+        let res = vow(&["build", "--window", page.to_str().unwrap(), "--target", target, "-o", exe.to_str().unwrap()]);
+        assert!(res.status != Some(0) && !exe.exists(), "{target}");
+        let said = format!("--window is for macOS and Linux, not for {target}");
+        assert!(res.stderr.contains(&said), "{}{}", res.stdout, res.stderr);
+    }
 }

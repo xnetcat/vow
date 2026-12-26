@@ -23,6 +23,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if os.name == "nt":
+    # On Windows `vow` has a cache only with a key from here (docs/TRUST.md).
+    os.environ.setdefault("VOW_CACHE_KEY", "the key of the tests, which hide nothing")
 TIMES = os.path.join(ROOT, "ci", "test-times.tsv")
 UNKNOWN_SECONDS = 30.0
 
@@ -91,7 +94,8 @@ def browser():
 
 def native():
     """Whether this system runs the native executables that the tests build."""
-    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"))
+    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"),
+                                                          ("Windows", "AMD64"))
 
 
 def peers():
@@ -121,7 +125,7 @@ def run(target):
     print(f"::group::{target}" if "GITHUB_ACTIONS" in os.environ else f"==== {target}", flush=True)
     start = time.monotonic()
     process = subprocess.Popen(cargo_command(target), cwd=ROOT, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace")
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     record = {"target": target, "passed": 0, "failed": 0, "ignored": 0, "messages": []}
     test = None
     for line in process.stdout:
@@ -138,6 +142,8 @@ def run(target):
                 record[key] += int(value)
     record["status"] = process.wait()
     record["seconds"] = time.monotonic() - start
+    if platform.system() == "Windows" and not record["passed"] + record["failed"] + record["ignored"] and ":doc:" not in target:
+        record["messages"].append("skipped: the whole file, whose first lines say why it needs Unix")
     if "GITHUB_ACTIONS" in os.environ:
         print("::endgroup::", flush=True)
     return record
@@ -167,6 +173,8 @@ def main():
     parser.add_argument("--require", default="", help=f"comma separated, of: {', '.join(TOOLS)}")
     parser.add_argument("--only", help="run only the targets whose name contains this")
     args = parser.parse_args()
+    # Elsewhere it is, and what Windows takes instead has not all letters.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     seconds = {k: float(v) for k, v in read_table(TIMES).items()}
     names = targets()
@@ -178,7 +186,7 @@ def main():
         return 0
 
     if not native():
-        sys.exit("the tests need x86-64 or ARM64 Linux, or a Mac with an Apple processor")
+        sys.exit("the tests need Linux or macOS on x86-64 or ARM64, or Windows on x86-64")
     required = [t for t in args.require.split(",") if t]
     unknown = [t for t in required if t not in TOOLS]
     if unknown:

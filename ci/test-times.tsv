@@ -4,10 +4,8 @@
 vow-backend:test:memory	367
 vow-cli:test:e2e	334
 vow-syntax:test:robust	291
-vow-recheck:test:agreement	240
 vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
-vow-recheck:test:fuzz	196
 vow-backend:test:par	174
 vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
@@ -39,6 +37,8 @@ vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
 vow-cli:test:apps	400
+vow-recheck:test:agreement	33
+vow-recheck:test:fuzz	15
 vow-cli:test:tools	10
 vow-cli:test:http	52
 vow-cli:test:remembered	51
@@ -46,7 +46,7 @@ vow-recheck:test:types	51
 vow-backend:test:shapes	48
 vow-backend:test:limits	46
 vow-recheck:test:timing	46
-vow-cli:test:mutants	45
+vow-cli:test:mutants	75
 vow-cli:test:kit	43
 vow-arith:test:equations	40
 vow-backend:test:stack	40
@@ -63,6 +63,7 @@ vow-cache:test:equivalence	33
 vow-lower:test:passing	31
 vow-lower:test:sorting	31
 vow-backend:test:turns	31
+vow-cli:test:order	36
 vow-cli:test:websocket	31
 vow-cli:test:v1	30
 vow-cli:test:window	55
@@ -96,6 +97,7 @@ vow-cli:test:passing	13
 vow-arith:test:fuzz	12
 vow-backend:test:halves	12
 vow-lower:test:texts	12
+vow-cli:test:windows	12
 vow-backend:test:bench	11
 vow-backend:test:ends	11
 vow-cli:test:fmt_comments	11
@@ -115,6 +117,7 @@ vow-recheck:test:rejection	8
 vow-cli:test:lsp_hints	8
 vow-backend:lib:vow_backend	7
 vow-backend:test:floats	7
+vow-cli:test:archives	5
 vow-cli:test:net	7
 vow-lower:test:borrowing	7
 vow-lower:test:linear	7

@@ -89,7 +89,7 @@ use crate::x86opt::{
 };
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::{x86c, x86mac, BackendError, Library};
+use crate::{x86c, x86mac, x86win, BackendError, Library};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -118,6 +118,8 @@ pub(crate) struct Asm {
     pub(crate) foreign: Option<x86c::Foreign>,
     /// Only in a program for macOS.
     pub(crate) mac: Option<x86mac::Mac>,
+    /// Only in a program for Windows.
+    pub(crate) windows: Option<x86win::Windows>,
     /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
     pub(crate) data_refs: Vec<(usize, u64)>,
 }
@@ -152,12 +154,18 @@ enum Mem {
 
 impl Asm {
     pub(crate) fn bytes(&mut self, b: &[u8]) {
+        // Windows would take the numbers of Linux for calls of its own, which are others in every version.
+        assert!(self.windows.is_none() || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
         self.code.extend_from_slice(b);
     }
 
     pub(crate) fn label(&mut self) -> Label {
         self.labels.push(None);
         Label(self.labels.len() - 1)
+    }
+
+    pub(crate) fn label_count(&self) -> usize {
+        self.labels.len()
     }
 
     /// `n > 0` labels; the first is returned.
@@ -290,18 +298,40 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
-/// The executable, for macOS if `mac` says how, or the library.
+/// The system that a program is for, and how it is made if that is not Linux.
+#[derive(Clone, Copy)]
+pub(crate) enum System {
+    Linux,
+    Mac(x86mac::Settings),
+    Windows(x86win::Settings),
+}
+
+impl System {
+    pub(crate) fn mac(self) -> Option<x86mac::Settings> {
+        if let System::Mac(s) = self {
+            Some(s)
+        } else {
+            None
+        }
+    }
+}
+
+/// The executable, or the library.
 pub(crate) fn emit(
     program: &Program,
     validated: &Validated,
-    mac: Option<x86mac::Settings>,
+    system: System,
     library: Option<&Library>,
     nested: &Nested,
 ) -> Result<Native, BackendError> {
     crate::symbols::restart();
+    let mac = system.mac();
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
+    if let System::Windows(settings) = system {
+        x86win::start(&mut asm, &uses, settings, program.initial_memory());
+    }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     if program.calls_c() {
         func_labels.extend(program.imports.iter().map(|_| asm.label()));
@@ -330,7 +360,7 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none();
+    let moves = asm.foreign.is_none() && mac.is_none() && asm.windows.is_none();
 
     if library.is_some() {
         x86c::setup(&mut asm, &uses, &rt.io, None);
@@ -344,6 +374,8 @@ pub(crate) fn emit(
     if uses.memory {
         if mac.is_some() {
             x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
+        } else if asm.windows.is_some() {
+            x86win::memory_setup(&mut asm, Place::Registers, program.initial_memory());
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
@@ -427,10 +459,16 @@ pub(crate) fn emit(
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
     }
+    if asm.windows.is_some() {
+        x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
+    }
     let segment = x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some());
     emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
-    let need = nested.need(&frames, program, crate::x86opt::routines(mac.is_some() || library.is_some()));
+    let need = nested.need(&frames, program, crate::x86opt::routines(&asm, library.is_some()));
     crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
+    if asm.windows.is_some() {
+        return Ok((x86win::finish(asm, &need)?, need));
+    }
     if let Some(library) = library {
         return Ok((x86c::finish_library(asm, library)?, need));
     }
@@ -525,7 +563,7 @@ fn pages(at: i64, len: usize) -> Option<(usize, usize)> {
 /// `rdi`, `r8`, `r10` and `r11`.
 ///
 /// Only if `moves`: what else is in the file has to be there for the program alone. A library would have a hole then, where the
-/// host can get other memory, and `dlclose` would take that away. macOS has no such call.
+/// host can get other memory, and `dlclose` would take that away. macOS and Windows have no such call.
 pub(crate) fn emit_data(asm: &mut Asm, program: &Program, moves: bool, to: impl Fn(&mut Asm, i64)) -> Vec<Label> {
     let copy = |asm: &mut Asm, bytes: usize| {
         asm.bytes(&[0xB9]); // mov ecx, length
@@ -869,6 +907,7 @@ impl<'a> FuncGen<'a> {
         self.asm.bytes(&[0x48, 0x89, 0xEC]); // mov rsp, rbp
         self.asm.bytes(&[0x5D]); // pop rbp
         self.asm.bytes(&[0xC3]); // ret
+        x86win::framed(self.asm, start);
 
         let bytes = (self.asm.code.len() - start) as u64;
         if u64::from(self.temps_used) > bounds.temps || u64::from(self.out_used) > bounds.out || bytes > bounds.x86_bytes {

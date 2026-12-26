@@ -84,14 +84,25 @@ mod real {
     pub fn same_answers(asked: &[Asked], package: impl Fn(&Path) -> Option<String>) -> bool {
         asked.iter().all(|q| match q {
             Asked::Read(p, then) => read_here(p).map(|b| sha256(&b)).map_err(|e| e.to_string()) == *then,
-            Asked::Canonical(p, then) => std::fs::canonicalize(p).map_err(|e| e.to_string()) == *then,
+            Asked::Canonical(p, then) => canonical(p).map_err(|e| e.to_string()) == *then,
             Asked::IsEntry(p, then) => is_entry_here(p) == *then,
             Asked::Package(p, then) => package(p).as_ref() == Some(then),
         })
     }
 
+    #[cfg(not(windows))]
+    use std::fs::canonicalize as canonical;
+
+    /// The canonical path, `C:\a` and not `\\?\C:\a` where both mean the same: people read it, and editors send the first.
+    #[cfg(windows)]
+    fn canonical(path: impl AsRef<Path>) -> Result<PathBuf> {
+        let canon = std::fs::canonicalize(path)?;
+        let plain = canon.to_str().and_then(super::without_marker).map(Into::into);
+        Ok(plain.unwrap_or(canon))
+    }
+
     pub fn canonicalize(path: impl AsRef<Path>) -> Result<PathBuf> {
-        let found = std::fs::canonicalize(&path);
+        let found = canonical(&path);
         asked(|| Asked::Canonical(path.as_ref().into(), found.as_ref().map_err(|e| e.to_string()).cloned()));
         found
     }
@@ -176,7 +187,10 @@ mod real {
             assert!(!same(), "a file that was not there");
             std::fs::remove_file(&gone).expect("rm");
             std::fs::rename(&a, dir.join("b.vow")).expect("mv");
+            #[cfg(unix)]
             std::os::unix::fs::symlink("b.vow", &a).expect("link");
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file("b.vow", &a).expect("link");
             assert!(!same(), "the same text under another name");
             // Something changes while a program is loaded.
             let changes: [&dyn Fn(); 3] = [&|| _ = is_entry(&gone), &|| _ = read(&a), &|| _ = canonicalize(&a)];
@@ -196,8 +210,9 @@ mod real {
                 assert_eq!(recorded(), None, "{i}: another answer");
             }
             record();
-            assert!(read_named("/dev/null").is_ok());
-            assert_eq!(recorded(), None, "a device");
+            #[cfg(unix)]
+            assert!(read_named("/dev/null").is_ok() && recorded().is_none(), "a device");
+            let _ = recorded();
             assert_eq!(recorded(), None, "nothing was recorded");
             std::fs::remove_dir_all(&dir).expect("rm");
         }
@@ -268,6 +283,25 @@ mod given {
 #[cfg(target_arch = "wasm32")]
 pub fn not_again() {}
 
+/// The path without the `\\?\` of Windows, if it means the same: a disk, short enough, and no name that would be a device or
+/// would be written another way.
+#[cfg(any(windows, test))]
+fn without_marker(path: &str) -> Option<&str> {
+    let plain = path.strip_prefix(r"\\?\")?;
+    let [disk, b':', b'\\', ..] = plain.as_bytes() else { return None };
+    let same = |name: &str| {
+        let stem = name.split('.').next().unwrap_or(name).trim_end();
+        let device = |d: &str| stem.eq_ignore_ascii_case(d);
+        let numbered =
+            stem.chars().count() == 4 && stem.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("com") || s.eq_ignore_ascii_case("lpt"));
+        !numbered
+            && !["con", "prn", "aux", "nul", "conin$", "conout$"].into_iter().any(device)
+            && !name.ends_with(['.', ' '])
+            && !name.contains('/')
+    };
+    (disk.is_ascii_alphabetic() && plain.encode_utf16().count() < 248 && plain[3..].split('\\').all(same)).then_some(plain)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use given::{canonicalize, is_entry, put, read, read_named, read_to_string};
 #[cfg(not(target_arch = "wasm32"))]
@@ -275,6 +309,17 @@ pub use real::{asked, canonicalize, is_entry, not_again, read, read_named, read_
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_path_loses_its_marker_only_if_it_stays_the_same() {
+        use super::without_marker;
+        assert_eq!(without_marker(r"\\?\C:\a b\c.vow"), Some(r"C:\a b\c.vow"));
+        assert_eq!(without_marker(r"\\?\C:\"), Some(r"C:\"));
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        for kept in [r"\\?\UNC\server\a", r"\\?\C:\nul.vow", r"\\?\C:\COM1\a", r"\\?\C:\a.\b", r"\\?\C:\a ", r"C:\a", &long] {
+            assert_eq!(without_marker(kept), None, "{kept}");
+        }
+    }
+
     use super::given::*;
     use std::path::{Path, PathBuf};
 

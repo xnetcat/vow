@@ -5,15 +5,14 @@
 //! a linear value may be reached through a projection or a field only in place position,
 //! that is as a `ref` argument or as what is matched on or projected from.
 
-use vow_core::builtins::PROJECTIONS;
-use vow_core::{Arm, DataDecl, Decl, Diag, FnKind, Link, Motive, Mult, Name, Run, Span, Term, TermRef};
+use vow_core::{Arm, DataDecl, Decl, Diag, Lends, Motive, Mult, Name, Param, Run, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::{data_decl, Kind};
 use crate::pretty::FIELD_MOTIVE;
 use crate::term_util::{has_var, made_binders, map_free, map_vars, mk, shift, spine, var};
-use crate::value::{is_hole, Head, Val, V};
+use crate::value::{is_hole, vvar, Head, Val, V};
 
 /// The largest type, in term nodes, the kernel writes for a field access. The type of a
 /// field may mention earlier fields, whose types mention earlier ones in turn.
@@ -62,15 +61,94 @@ pub(crate) fn bind_before(args: &[TermRef], lent: &[Lent], at: Span, rest: &dyn 
 }
 
 impl<'g> Checker<'g> {
-    /// Whether `name` is a builtin function whose result is part of its `ref` argument, or a
-    /// constant, whose value is part of the program, and if so its number of parameters. The name
-    /// alone does not say so: a program that does not import the module may declare the name itself.
+    /// Whether the result of the function `name` is a part of its `ref` arguments, `-> ref T`, or `name` is a
+    /// constant, whose value is a part of the program, and if so its number of parameters.
     pub(crate) fn projection(&self, name: &str) -> Option<usize> {
+        let of = |lends: &Lends, n: usize| lends.as_ref().map(|_| n);
         match self.ev.g.get(name)?.decl.as_deref()? {
+            Decl::Extern(e) => of(&e.lends, e.params.len()),
+            // Its value is a part of the program.
             Decl::Fn(f) if f.constant && *f.name == *name => Some(0),
-            Decl::Extern(e) if PROJECTIONS.contains(&name) && e.link == Link::Builtin && e.kind == FnKind::Total => Some(e.params.len()),
+            Decl::Fn(f) if *f.name == *name => of(&f.lends, f.params.len()),
             _ => None,
         }
+    }
+
+    /// Whether `head` is a constructor.
+    pub(crate) fn constructs(&self, head: &Term) -> bool {
+        matches!(head, Term::Global { name, .. } if self.ev.g.get(name).is_some_and(|g| matches!(g.kind, Kind::Ctor { .. })))
+    }
+
+    /// Whether the elaborated term `t` of the type `ty` is a view (7.5): a place other than an owned variable,
+    /// or, for a linear type, something that is put together from one.
+    pub(crate) fn view(&self, ctx: &Ctx, t: &Term, ty: &V) -> bool {
+        self.borrows(ctx, t) || (self.assembled(ctx, t, &mut Vec::new()) && self.is_linear(ctx, ty))
+    }
+
+    /// The same for what the loop body `t` gives, in scope of its `n` variables.
+    pub(crate) fn gives_view(&self, ctx: &Ctx, t: &Term, ty: &V, n: usize) -> bool {
+        self.assembled(ctx, t, &mut vec![Mult::Ghost; n]) && self.is_linear(ctx, ty)
+    }
+
+    /// Whether a value that `t` may give is a view. `inner` has the variables that are bound in `t` around it.
+    /// That all of them are is for the ownership checker to say.
+    fn assembled(&self, ctx: &Ctx, t: &Term, inner: &mut Vec<Mult>) -> bool {
+        let depth = inner.len();
+        let found = match t {
+            Term::Var { idx, .. } => {
+                let mult = match depth.checked_sub(*idx as usize + 1) {
+                    Some(l) => inner.get(l),
+                    None => (ctx.depth() + depth).checked_sub(*idx as usize + 1).and_then(|l| ctx.mults.get(l)),
+                };
+                mult == Some(&Mult::Ref)
+            }
+            Term::Global { .. } | Term::App { .. } => {
+                let (head, args) = spine(t);
+                let Term::Global { name, .. } = head else { return false };
+                let Some(g) = self.ev.g.get(name) else { return false };
+                match (&g.kind, g.decl.as_deref()) {
+                    (Kind::Ctor { bare, params, .. }, Some(Decl::Data(d))) => {
+                        let fields = d.ctors.iter().find(|c| c.name == *bare).map_or(&[][..], |c| &c.fields);
+                        let given = args.iter().skip(*params).zip(fields).enumerate();
+                        // What is copied into the value is no part of anything: `N` in `Owned.some(N)`, where the `T` of the
+                        // field `value: T` is `i64`.
+                        given.into_iter().any(|(i, ((a, _), f))| {
+                            f.mult == Mult::Linear
+                                && self.assembled(ctx, a, inner)
+                                && self.owned_field(ctx, inner.len(), &args[..params + i], &f.ty)
+                        })
+                    }
+                    _ => self.projection(name).is_some(),
+                }
+            }
+            Term::Let { mult, body, .. } => {
+                inner.push(*mult);
+                self.assembled(ctx, body, inner)
+            }
+            Term::Match { arms, eq_name, .. } => arms.iter().any(|a| {
+                inner.extend(a.mults.iter().copied().chain(eq_name.iter().map(|_| Mult::Ghost)));
+                let found = self.assembled(ctx, &a.body, inner);
+                inner.truncate(depth);
+                found
+            }),
+            Term::Loop { vars, body, .. } => {
+                inner.extend(vars.iter().map(|v| v.mult));
+                self.assembled(ctx, body, inner)
+            }
+            Term::Break { value, .. } => self.assembled(ctx, value, inner),
+            _ => false,
+        };
+        inner.truncate(depth);
+        found
+    }
+
+    /// Whether the values of a field have an owner whose type is `ty` behind `before`, the arguments of the constructor before it.
+    /// These have `inner` more variables than `ctx`.
+    fn owned_field(&self, ctx: &Ctx, inner: usize, before: &[(&TermRef, Span)], ty: &TermRef) -> bool {
+        let mut env = ctx.env.clone();
+        env.extend((0..inner).map(|i| vvar(ctx.depth() + i)));
+        let before: Vec<V> = before.iter().map(|(a, _)| self.ev.eval(&env, a)).collect();
+        self.is_linear(ctx, &self.ev.eval(&before, ty))
     }
 
     /// Whether the elaborated term `t` is a place other than an owned variable, so that a
@@ -107,17 +185,46 @@ impl<'g> Checker<'g> {
                 format!("`{name}` refers to a part of its argument, so at run time it must be a call with all {arity} arguments"),
             );
         }
-        if pos != Pos::Place && self.is_linear(ctx, ty) {
+        if !pos.lends() && self.is_linear(ctx, ty) {
             let (whole, hint) = if arity == 0 {
-                let hint = "hint: pass it as a `ref` argument or `match` on it; to own such a value, make a copy, for example with `Str.clone` or `vec.clone`";
+                let hint = "hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own such a value, make a copy, for example with `Str.clone` or `vec.clone`";
                 (format!("the constant `{name}` belongs to the program: it can only be lent"), hint)
             } else {
-                let hint = "hint: pass it as a `ref` argument or `match` on it; to own it, take it out of the container";
+                let hint = "hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own it, take it out of the container or clone it";
                 (format!("the result of `{name}` still belongs to the value it is part of"), hint)
             };
             let d = Diag::new(E_NOT_PLACE, span, whole).note(format!("its type is linear: {}", self.show(ctx, ty))).note(hint);
             self.diags.push(d);
             return Err(());
+        }
+        Ok(())
+    }
+
+    /// `-> ref T` for a function with the parameters `params` and the result type `ret`, in scope of them: only
+    /// what has an owner can be lent. `host`: the other side is no Vow program, which would neither know how long it may
+    /// use a view nor keep to it: the function is an `export`, or one of the host or of C.
+    pub(crate) fn lent_result(
+        &self,
+        ctx: &Ctx,
+        (lends, params, host): (&Lends, &[Param], bool),
+        ret: &V,
+        span: Span,
+    ) -> Result<(), Vec<Diag>> {
+        let Some(of) = lends else { return Ok(()) };
+        let error = |code, msg: String| Diag::new(code, span, msg);
+        // The parser refuses it (`E2550`), so this is a mistake of who made the declaration.
+        if host {
+            return Err(vec![error(E_INTERNAL, "a view as the result of a function between Vow and its host or C".into())]);
+        }
+        if !self.is_linear(ctx, ret) {
+            let d = error(E_LENDS_COPY, "`-> ref T` needs a type whose values have an owner".into());
+            return Err(vec![d
+                .note(format!("actual: {}, whose values are copied", self.show(ctx, ret)))
+                .note("hint: leave out `ref`: the result is a copy")]);
+        }
+        // A parameter of the type `T` stays `ref` for every `T: Own`, so this is a mistake of who made the declaration.
+        if of.is_empty() || of.iter().any(|i| params.get(*i as usize).is_none_or(|p| p.mult != Mult::Ref)) {
+            return Err(vec![error(E_INTERNAL, "a result that is a part of what is no `ref` parameter".into())]);
         }
         Ok(())
     }
@@ -206,7 +313,7 @@ impl<'g> Checker<'g> {
         }
         let owned = matches!(&*se, Term::Var { idx, .. }
             if ctx.depth().checked_sub(*idx as usize + 1).is_some_and(|l| ctx.mults[l] == Mult::Linear));
-        let borrow = owned || self.borrows(ctx, &se);
+        let borrow = owned || self.view(ctx, &se, &sty);
         let sterm = self.quote(ctx, &sty, span)?;
         let args: Vec<TermRef> = spine(&sterm).1.into_iter().map(|(a, _)| a.clone()).collect();
         let mut b = Builder { ctor_name: ctor.name.clone(), decl, args, types: Vec::new(), size: 0, span };
@@ -216,10 +323,15 @@ impl<'g> Checker<'g> {
         let arm = b.arm(i);
         let motive = Motive { name: FIELD_MOTIVE.into(), body: ty };
         let (e, rty) = self.match_on(ctx, (scrut, se, sty), &None, &Some(motive), &[arm], borrow, span, None, mode, Pos::Other, false)?;
-        if mode == Mode::Runtime && pos != Pos::Place && borrow && self.is_linear(ctx, &rty) {
-            let d = Diag::new(E_NOT_PLACE, span, format!("field `{field}` still belongs to the value it is part of"))
+        if mode == Mode::Runtime && !pos.lends() && borrow && self.is_linear(ctx, &rty) {
+            // The value in a refinement (5.11) is a field that nobody wrote.
+            let whole = match &**field == vow_core::builtins::REFINED_VALUE {
+                true => "this is only borrowed here and still belongs to its owner".to_string(),
+                false => format!("field `{field}` still belongs to the value it is part of"),
+            };
+            let d = Diag::new(E_NOT_PLACE, span, whole)
                 .note(format!("its type is linear: {}", self.show(ctx, &rty)))
-                .note("hint: pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`");
+                .note("hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`");
             self.diags.push(d);
             return Err(());
         }

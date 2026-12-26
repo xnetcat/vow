@@ -2,6 +2,8 @@
 //! `E4xxx` errors, visibility, the standard library's `builtin` declarations, the
 //! version 1 fixtures with and without a warm cache, `--no-opt`, exit statuses, and the
 //! documentation of every diagnostic code.
+// Not on Windows: this looks at signals.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -581,6 +583,16 @@ fn running_out_of_stack_or_memory_says_so() {
     let cases = [
         // Not a loop in disguise: work is left after each call.
         ("deep", "proc f(n: i64) -> i64 { let d = f(n + 1); i64.xor(d + n, 5) }", "f(3)", "-s 512", STACK, Some(11), None),
+        // Two procs that call each other.
+        (
+            "deep-group",
+            "rec { proc f(n: i64) -> i64 { let d = g(n + 1); i64.xor(d + n, 5) } proc g(n: i64) -> i64 { if n < 0 { f(n) } else { let d = f(n + 1); d + 1 } } }",
+            "f(3)",
+            "-s 512",
+            STACK,
+            Some(11),
+            None,
+        ),
         // The same with memory in use, and with much of it on the stack in each call.
         (
             "deep-alloc",
@@ -622,25 +634,27 @@ proc f(n: i64) -> i64 {
     for (name, decls, call, limit, stderr, signal, code) in cases {
         let p = dir.path(&format!("{name}.vow"));
         std::fs::write(&p, format!("{decls}\nproc main() -> i64 {{ io.print_i64(1); {call} }}\n")).expect("write");
-        let exe = p.with_extension("exe");
-        let b = vow(&["build", s(&p), "--target", native(), "-o", s(&exe)]);
-        assert_eq!(b.status, Some(0), "{name}: {}{}", b.stdout, b.stderr);
-        let limit = match limit.strip_prefix("-v ").and_then(|k| k.parse().ok()) {
-            Some(kib) => limited(&p, &exe, true, kib),
-            None => format!("ulimit {limit}; "),
-        };
-        let script = format!("ulimit -c 0; {limit}exec '{}'", exe.display());
-        let out = std::process::Command::new("sh").args(["-c", &script]).output().expect("run");
-        assert_eq!(
-            (
-                String::from_utf8_lossy(&out.stdout).as_ref(),
-                String::from_utf8_lossy(&out.stderr).as_ref(),
-                out.status.signal(),
-                out.status.code()
-            ),
-            ("1\n", stderr, signal, code),
-            "{name}"
-        );
+        for (optimize, options) in [(true, &[][..]), (false, &["--no-opt"])] {
+            let exe = p.with_extension("exe");
+            let b = vow(&[&["build", s(&p), "--target", native(), "-o", s(&exe)], options].concat());
+            assert_eq!(b.status, Some(0), "{name} {options:?}: {}{}", b.stdout, b.stderr);
+            let limit = match limit.strip_prefix("-v ").and_then(|k| k.parse().ok()) {
+                Some(kib) => limited(&p, &exe, optimize, kib),
+                None => format!("ulimit {limit}; "),
+            };
+            let script = format!("ulimit -c 0; {limit}exec '{}'", exe.display());
+            let out = std::process::Command::new("sh").args(["-c", &script]).output().expect("run");
+            assert_eq!(
+                (
+                    String::from_utf8_lossy(&out.stdout).as_ref(),
+                    String::from_utf8_lossy(&out.stderr).as_ref(),
+                    out.status.signal(),
+                    out.status.code()
+                ),
+                ("1\n", stderr, signal, code),
+                "{name} {options:?}"
+            );
+        }
     }
 }
 

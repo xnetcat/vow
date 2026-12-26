@@ -19,6 +19,7 @@ use vow_core::builtins::{BOOL, BOOL_TRUE, I64_LE, I64_LT, I64_SUB};
 use vow_core::{Decl, FnDecl, Mult, Span, Term};
 
 use crate::check::{Checker, Ctx};
+use crate::globals::Kind;
 use crate::term_util::walk;
 use crate::value::{vglobal, Budget, Head, Val, STEP_LIMIT, V};
 use crate::{check_params, stack, Attempt, Env};
@@ -111,13 +112,23 @@ fn args(t: &Term) -> usize {
 }
 
 impl Env {
-    /// How deep the recursion of `name` goes, a function that checked. Without a `decreases` measure nothing says so.
+    /// How deep the recursion of `name` goes, a function that checked. Without a measure nothing says so, and nothing does for a proc that
+    /// is called again through others of its group ([`Env::is_called_through_others`]).
     pub fn depth(&self, name: &str) -> Depth {
         let deep = match self.decl(name) {
-            Some(Decl::Fn(f)) if f.decreases.is_some() => stack::on_big_stack(|| self.deep(f)),
+            Some(Decl::Fn(f)) if f.decreases.is_some() && !self.is_called_through_others(name) => stack::on_big_stack(|| self.deep(f)),
             _ => None,
         };
         deep.unwrap_or(Depth { all: None, inner: None })
+    }
+
+    /// Whether the proc `name` is on a circle of calls with other members of its group. Its own calls of itself say little about how often
+    /// it is active then.
+    pub fn is_called_through_others(&self, name: &str) -> bool {
+        match self.globals.get(name).map(|g| &g.kind) {
+            Some(Kind::Proc { group: Some(group), .. }) => group.circle(name).iter().any(|n| ***n != *name),
+            _ => false,
+        }
     }
 
     fn deep(&self, f: &FnDecl) -> Option<Depth> {

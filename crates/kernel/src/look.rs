@@ -101,7 +101,7 @@ pub(crate) struct Watch {
 /// The notes that are only taken if someone asked for them.
 pub(crate) enum Notes {
     /// The place looked at and what was seen there so far.
-    Place { at: Span, seen: RefCell<Option<Seen>> },
+    Place { at: Span, seen: Box<RefCell<Option<Seen>>> },
     /// What was proved so far (`proofs.rs`).
     Proofs(RefCell<Vec<Proof>>),
 }
@@ -344,7 +344,7 @@ impl Env {
     /// declaration is accepted is not told.
     pub fn look(&self, decl: &Decl, at: Span) -> Option<Look> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch::new(Notes::Place { at, seen: RefCell::new(None) }));
+            let watch = Rc::new(Watch::new(Notes::Place { at, seen: Box::default() }));
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);
@@ -367,7 +367,7 @@ impl Env {
     /// order in which they are checked. As with [`Env::look`], whether it is accepted is not told.
     pub fn passed(&self, decl: &Decl) -> Vec<Passed> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch::new(Notes::Place { at: Span::NONE, seen: RefCell::new(None) }));
+            let watch = Rc::new(Watch::new(Notes::Place { at: Span::NONE, seen: Box::default() }));
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);

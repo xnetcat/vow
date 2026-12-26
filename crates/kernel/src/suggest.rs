@@ -437,6 +437,7 @@ impl Checker<'_> {
             decreases: None,
             ends: Ends::Unsaid,
             span,
+            lends: None,
         })
     }
 }

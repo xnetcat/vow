@@ -331,7 +331,7 @@ fn a_program_for_avx2_alone_says_so_elsewhere() {
     let p = random_program(3);
     let alone = native(&p, Vectors::Avx2);
     assert!(alone != native(&p, Vectors::Auto));
-    if host() != Target::X86_64Linux {
+    if !matches!(host(), Target::X86_64Linux | Target::X86_64Windows) {
         return;
     }
     let exe = without_avx2(&alone).expect("it asks for the processor");

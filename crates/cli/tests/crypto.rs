@@ -123,9 +123,7 @@ fn certificates_that_take_much_work() {
     assert!(asked.len() >= 12);
     for (question, answer) in asked {
         let (answer, what) = answer.split_once('\t').unwrap();
-        let mut cmd = Command::new("bash");
-        cmd.args(["-c", "ulimit -t 1; exec \"$0\""]).arg(&exe);
-        let ran = run(&mut cmd, format!("{question}\n").as_bytes());
+        let ran = run_for_a_second(&exe, format!("{question}\n").as_bytes());
         assert_eq!((ran.status, ran.text()), (Some(0), &*format!("{answer}\n")), "{what}");
     }
 }

@@ -20,8 +20,11 @@ fn passes(name: &str) {
         .collect();
     assert_eq!(tests.len(), text.matches("proc test.").count(), "{name}: a test that this function does not see");
     let native = run_cmd(Command::new(vow_bin()).args(["test", s(&file), "--timeout", "100"]), Duration::from_secs(300));
-    assert_eq!(native.status, Some(0), "{name}:\n{}{}", native.stdout, native.stderr);
-    assert!(native.stdout.contains(&format!("{} passed, 0 failed", tests.len())), "{name}:\n{}", native.stdout);
+    // Two tests of `row` open a database of SQLite, and programs for Windows have no locks of files yet.
+    let refused = if cfg!(windows) && name == "row" { 2 } else { 0 };
+    let said = native.stderr.matches("not supported on this target: locks of files").count();
+    assert_eq!((native.status, said), (Some(i32::from(refused > 0)), refused), "{name}:\n{}{}", native.stdout, native.stderr);
+    assert!(native.stdout.contains(&format!("{} passed, 0 failed", tests.len() - refused)), "{name}:\n{}", native.stdout);
 
     let dir = TempDir::new(name);
     let calls: String =
@@ -64,12 +67,13 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args cli regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui }
+modules! { deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
 fn vec() {
     passes("vec");
+    passes("parts");
 }
 
 /// The keys and the colours of a terminal. The rest of `std/term.vow` needs one: `tests/term.rs`.
@@ -83,7 +87,8 @@ fn term() {
 fn agrees_with_node(name: &str) {
     let peer = root().join("crates/cli/tests/std/peer");
     let dir = TempDir::new(&format!("peer-{name}"));
-    let program = dir.path("peer");
+    // Without the ending Node does not find it on Windows.
+    let program = dir.path(&format!("peer{}", std::env::consts::EXE_SUFFIX));
     let built = vow(&["build", s(&peer.join(format!("{name}.vow"))), "--target", native(), "-o", s(&program)]);
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("node").arg(peer.join(format!("{name}.mjs"))).arg(&program), Duration::from_secs(300));
@@ -157,7 +162,7 @@ fn the_library_text_names_what_is_there() {
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type", "service"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service", "const"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}"))
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
@@ -280,7 +285,11 @@ fn the_example_with_commands() {
     assert_eq!(run(&["--file", s(&dir.path("no")), "list"]), said(0, "", ""));
     assert_eq!(run(&["--version"]), said(0, "todo 1.0\n", ""));
     assert_eq!(std::fs::read_to_string(&list).expect("the list"), "x water the plants (high)\nsleep (normal)\n");
-    // What bash offers for the last word.
+    // What bash offers for the last word. The `bash` that Windows finds first is the one of its Linux, which may not be there.
+    if cfg!(windows) {
+        println!("skipped: completions in bash");
+        return;
+    }
     let ask = r#"eval "$("$TODO" --completions bash)"
 c() { COMP_WORDS=("$@"); COMP_CWORD=$(($#-1)); COMPREPLY=(); _todo; echo "${COMPREPLY[*]}"; }
 c todo ""; c todo a; c todo -f add ""; c todo add x --p; c todo add x -p ""; c todo list -"#;
@@ -304,7 +313,9 @@ fn the_example_that_makes_pages() {
     std::fs::write(&a, "# One & \\<two>\n\n## Next\n\n[to b](b.md#there) [out](https://c.d/e.md) <b>\n").expect("write");
     std::fs::write(&b, "no heading").expect("write");
     let missing = dir.path("c.md");
-    let run = run_cmd(Command::new(&exe).args([&out, &a, &b, &missing]), Duration::from_secs(60));
+    // `std/path.vow` takes names apart at `/`.
+    let args = [&out, &a, &b, &missing].map(|p| s(p).replace(std::path::MAIN_SEPARATOR, "/"));
+    let run = run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
     assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
     assert!(run.stderr.ends_with("c.md: no such file or directory\n"), "{}", run.stderr);
     let page = |name: &str| std::fs::read_to_string(out.join(name)).expect("read");
@@ -345,10 +356,10 @@ fn the_example_that_makes_patches() {
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     std::fs::write(&old, "1\n2\n3\n4\n5\n6\n").expect("write");
     std::fs::write(&new, "1\n2\n3\n4\nx\n6").expect("write");
-    let udiff = |args: &[&std::ffi::OsStr]| run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
-    let run = udiff(&[old.as_os_str(), new.as_os_str()]);
+    let udiff = |args: &[&std::ffi::OsStr]| run_cmd(Command::new(&exe).current_dir(&dir.0).args(args), Duration::from_secs(60));
+    let run = udiff(&["old".as_ref(), "new".as_ref()]);
     let hunk = "@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n-6\n+x\n+6\n\\ No newline at end of file\n";
-    assert_eq!((run.status, run.stdout.as_str()), (Some(1), format!("--- {}\n+++ {}\n{hunk}", old.display(), new.display()).as_str()));
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), format!("--- old\n+++ new\n{hunk}").as_str()));
     std::fs::write(&patch, &run.stdout).expect("write");
     let run = udiff(&["--apply".as_ref(), old.as_os_str(), patch.as_os_str()]);
     assert_eq!((run.status, run.stdout.as_str()), (Some(0), "1\n2\n3\n4\nx\n6"));

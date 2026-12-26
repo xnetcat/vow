@@ -331,6 +331,7 @@ pub(crate) fn declare(
             name,
             params,
             ret,
+            lends: None,
             decreases: None,
             ends: Ends::Unsaid,
             body,

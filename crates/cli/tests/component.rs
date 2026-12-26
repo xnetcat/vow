@@ -27,6 +27,10 @@ fn same_as_theirs(tool: &Path, name: &str, c: &Component) {
 
 /// The tool of Rust that makes components of modules, which the toolchain has beside its own linker.
 fn tool() -> Option<PathBuf> {
+    if cfg!(windows) {
+        println!("skipped: the linker that it gets here is a script for a shell");
+        return None;
+    }
     let out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     let mut host = std::fs::read_dir(sysroot.join("lib/rustlib")).ok()?.filter_map(|e| Some(e.ok()?.path().join("bin/wasm-component-ld")));
@@ -39,13 +43,13 @@ fn tool() -> Option<PathBuf> {
 
 /// What that tool makes of the module and the `.wit` file. It checks all it reads and the component that it writes.
 fn theirs(tool: &Path, c: &Component, dir: &Dir) -> Vec<u8> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::write(dir.path("module.wasm"), &c.module).expect("write");
     std::fs::write(dir.path("world.wit"), &c.wit).expect("write");
     // It asks a linker for the module.
     let linker = "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nexec cp module.wasm \"$out\"\n";
     std::fs::write(dir.path("ld"), linker).expect("write");
-    std::fs::set_permissions(dir.path("ld"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    #[cfg(unix)]
+    std::fs::set_permissions(dir.path("ld"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
     let args = [
         "--wasm-ld-path",
         "./ld",

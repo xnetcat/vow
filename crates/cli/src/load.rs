@@ -200,9 +200,21 @@ fn identity(path: &Path) -> std::io::Result<PathBuf> {
 /// checked against `vow.lock`; everything else has to be in here.
 pub const ONLY_IN_VAR: &str = "VOW_ONLY_IN";
 
+/// Whether `path` names a disk or a machine that `only` is not on. Asking Windows for `\\host\share\a` tells that host who asks, so
+/// this comes before any question to the disk.
+pub fn on_another_disk(path: &Path, only: &Path) -> bool {
+    let first = path.components().next();
+    matches!(first, Some(Component::Prefix(_))) && first != only.components().next()
+}
+
 /// Why the file or directory `path` may not be looked at, when it may not. It is asked before the disk says whether the file is there.
 pub fn refused(path: &Path) -> Option<String> {
     let only = PathBuf::from(std::env::var_os(ONLY_IN_VAR).filter(|v| !v.is_empty())?);
+    let says =
+        || format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display());
+    if on_another_disk(path, &only) {
+        return Some(says());
+    }
     let mut plain = PathBuf::new();
     for c in std::env::current_dir().unwrap_or_default().join(path).components() {
         match c {
@@ -213,8 +225,7 @@ pub fn refused(path: &Path) -> Option<String> {
     }
     // Links are followed when there is something to follow.
     let inside = identity(path).unwrap_or(plain).starts_with(&only);
-    (!inside)
-        .then(|| format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display()))
+    (!inside).then(says)
 }
 
 /// Where the text of a file comes from before the disk is asked: what an editor has open, by
@@ -516,8 +527,8 @@ impl Loader<'_> {
                 self.loaded.diags.push(d);
                 return None;
             };
-            let canon = Path::new(LIBRARY_DIR).join(name);
-            return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+            let canon = PathBuf::from(format!("{LIBRARY_DIR}/{name}"));
+            return self.target(import, format!("{LIBRARY_DIR}/{name}"), canon, From::Library(text));
         }
         if self.far {
             let msg = format!("a program from an address imports only the library (`{LIBRARY}..`), not `{}`", import.path);
@@ -752,10 +763,13 @@ impl Loader<'_> {
 }
 
 /// The relative path that leads from directory `from` to `to`, both absolute, with `/`
-/// separators.
+/// separators. From one drive of Windows to another there is none: that is `to` itself.
 pub fn relative_path(from: &Path, to: &Path) -> String {
     let a: Vec<Component> = from.components().collect();
     let b: Vec<Component> = to.components().collect();
+    if matches!(b.first(), Some(Component::Prefix(_))) && a.first() != b.first() {
+        return to.to_string_lossy().replace('\\', "/");
+    }
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let mut parts: Vec<String> = Vec::new();
     for _ in common..a.len() {
@@ -821,8 +835,8 @@ mod tests {
         t.sort();
         assert_eq!(t, [3, 4, 5]);
         assert_eq!(l.transitive_imports(l.order[0]), Vec::<u32>::new());
-        assert!(l.file(3).expect("b").path.ends_with("/b.vow"));
-        assert!(l.file(4).expect("d").path.ends_with("/lib/d.vow"), "{}", l.file(4).expect("d").path);
+        assert!(Path::new(&l.file(3).expect("b").path).ends_with("b.vow"));
+        assert!(Path::new(&l.file(4).expect("d").path).ends_with("lib/d.vow"), "{}", l.file(4).expect("d").path);
     }
 
     #[test]
@@ -1023,5 +1037,10 @@ mod tests {
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/b/c.vow")), "c.vow");
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/x/c.vow")), "../x/c.vow");
         assert_eq!(relative_path(Path::new("/"), Path::new("/c.vow")), "c.vow");
+        #[cfg(windows)]
+        {
+            assert_eq!(relative_path(Path::new(r"C:\a\b"), Path::new(r"C:\a\x\c.vow")), "../x/c.vow");
+            assert_eq!(relative_path(Path::new(r"C:\a\b"), Path::new(r"D:\x\c.vow")), "D:/x/c.vow");
+        }
     }
 }
