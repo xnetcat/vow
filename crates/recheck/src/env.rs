@@ -1,11 +1,13 @@
 //! The global environment of the rechecker and the small term constructors it uses.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
 use vow_core::{DataDecl, Ends, Lends, Mult, Name, Param, Sort, Span, Term, TermRef};
+
+use crate::eval::Constant;
 
 /// A primitive operation of LANGUAGE.md 5.2, computed on literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,13 +30,22 @@ pub(crate) enum Prim {
     Le,
     /// The number of zeros below the lowest bit that is set.
     TrailingZeros,
+    /// Whether the result over the integers is between the smallest and the largest `i64`.
+    SumFits,
+    DifferenceFits,
+    ProductFits,
+    /// Another name for the operation `of`, with a proof as a third argument or without one.
+    Same {
+        of: &'static str,
+        proof: bool,
+    },
 }
 
 impl Prim {
     /// Number of arguments, including the ghost proof of `div` and `rem`.
     pub(crate) fn arity(self) -> usize {
         match self {
-            Prim::Div | Prim::Rem => 3,
+            Prim::Div | Prim::Rem | Prim::Same { proof: true, .. } => 3,
             Prim::TrailingZeros => 1,
             _ => 2,
         }
@@ -104,12 +115,42 @@ pub(crate) struct Global {
 
 type Table = HashMap<Name, Global, Fast>;
 
+/// Values that are known of functions without parameters, for the next declaration that asks for them. What such a declaration pays is
+/// written down with the value (`eval::Constant`), so only the time tells whether it is here. In a clone of the globals a name can stand
+/// for something else, so nothing is taken along.
+#[derive(Default)]
+pub(crate) struct Constants {
+    known: RefCell<HashMap<Name, Constant, Fast>>,
+    parts: Cell<u32>,
+}
+
+impl Constants {
+    pub fn get(&self, name: &Name) -> Option<Constant> {
+        self.known.borrow().get(name).cloned()
+    }
+
+    /// Keeps `c`, unless the kept values would have more than `most` parts together.
+    pub fn keep(&self, name: &Name, c: &Constant, most: u32) {
+        let parts = self.parts.get() + c.parts;
+        if parts <= most && self.known.borrow_mut().insert(name.clone(), c.clone()).is_none() {
+            self.parts.set(parts);
+        }
+    }
+}
+
+impl Clone for Constants {
+    fn clone(&self) -> Self {
+        Constants::default()
+    }
+}
+
 /// What is declared: `own` by this rechecker, beside what it had when [`Globals::stored`] was called and the
 /// declarations of `later`, each of which gets into `seen` when somebody asks for one of its names.
 #[derive(Clone, Default)]
 pub(crate) struct Globals {
     own: Rc<Table>,
     stored: Option<Stored>,
+    pub constants: Constants,
 }
 
 #[derive(Clone)]
@@ -154,10 +195,14 @@ impl Globals {
     }
 
     pub fn insert(&mut self, name: Name, g: Global) {
+        if self.own.contains_key(&name) {
+            self.constants = Constants::default();
+        }
         Rc::make_mut(&mut self.own).insert(name, g);
     }
 
     pub fn remove(&mut self, name: &str) {
+        self.constants = Constants::default();
         Rc::make_mut(&mut self.own).remove(name);
     }
 
@@ -185,7 +230,7 @@ impl Stored {
                 // In a long chain of declarations each is taken in while the next one waits.
                 let first = self.taking.borrow().is_empty();
                 let known = self.known.iter().chain(first.then_some(own)).cloned().collect();
-                let around = Globals { own: Rc::default(), stored: Some(Stored { known, ..self.clone() }) };
+                let around = Globals { stored: Some(Stored { known, ..self.clone() }), ..Globals::default() };
                 self.taking.borrow_mut().extend(&places);
                 let taken = crate::assumed(around, &decl).map(|g| Rc::unwrap_or_clone(g.own));
                 places.iter().for_each(|p| _ = self.taking.borrow_mut().remove(p));
@@ -318,7 +363,7 @@ pub(crate) fn for_children<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term)) {
 }
 
 /// The direct subterms of `t`, each with the number of variables that `t` binds in it.
-pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term, usize)) {
+pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a TermRef, usize)) {
     match t {
         Term::Var { .. }
         | Term::Global { .. }
@@ -399,7 +444,7 @@ pub(crate) fn var_occurs(t: &Term, idx: usize) -> bool {
         if matches!(t, Term::Var { idx: i, .. } if usize::try_from(*i).ok() == Some(idx)) {
             return true;
         }
-        for_children_under(t, &mut |c, bound| stack.push((c, idx + bound)));
+        for_children_under(t, &mut |c, bound| stack.push((&**c, idx + bound)));
     }
     false
 }

@@ -1,0 +1,94 @@
+// Calls that are refused, each with its message in `calls.out`.
+import "std/query.vow";
+
+const TABLES: Str = """
+create table users(
+  id integer primary key,
+  email text not null,
+  age integer
+);
+""";
+
+const LONG: Str = """
+select id,
+       emial
+from users
+""";
+
+fn shop() -> query.Schema { query.sqlite(TABLES) }
+
+fn there() -> query.Schema { query.postgres(TABLES) }
+
+fn broken() -> query.Schema { query.sqlite("create table t(a integer); alter table t add b") }
+
+type User : Own { user(id: i64, age: i64) } derive (free)
+
+fn User.columns() -> Str { "id integer not null, age integer not null" }
+
+proc User.of_row(ref r: sql.Rows, row: i64) -> sql.As(User) {
+  let id = sql.field(r, row, 0, sql.read_int)?;
+  let age = sql.field(r, row, 1, sql.read_int)?;
+  sql.As.ok(User.user(id, age))
+}
+
+proc a_column(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), "select nam from users", query.none())
+}
+
+proc behind_an_escape(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), "select 'a\tb', \"é\", nam from users", query.none())
+}
+
+proc in_a_let(ref c: sql.Conn) -> sql.Answer {
+  let q = "select id from user";
+  query.run(c, shop(), q, query.none())
+}
+
+proc in_a_constant(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), LONG, query.none()) }
+
+proc of_two_parts(ref c: sql.Conn, by_age: Bool) -> sql.Answer {
+  query.run(
+    c, shop(), if by_age { "select id from users order by age" } else { "select id from users" },
+    query.none()
+  )
+}
+
+proc too_few(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), "select id from users where age = ? and id = ?", query.int(query.none(), 1))
+}
+
+proc too_many(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), "select id from users", query.int(query.none(), 1))
+}
+
+proc of_another_type(ref c: sql.Conn) -> sql.Count {
+  query.exec(c, shop(), "update users set age = ? where id = 1", query.text(query.none(), "old"))
+}
+
+proc null_where_none_can_be(ref c: sql.Conn) -> sql.Count {
+  query.exec(c, shop(), "insert into users(id, age) values (1, 2)", query.none())
+}
+
+proc row_type(ref c: sql.Conn) -> sql.All(User) {
+  query.all(
+    c, shop(), "select id, age from users", query.none(), User.columns(), User.of_row, User.free
+  )
+}
+
+proc of_the_other_dialect(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, there(), "select ifnull(age, 0) from users", query.none())
+}
+
+proc no_schema(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, broken(), "select a from t", query.none())
+}
+
+proc not_known(ref c: sql.Conn, ref q: Str) -> sql.Answer { query.run(c, shop(), q, query.none()) }
+
+proc not_known_schema(ref c: sql.Conn, schema: query.Schema) -> sql.Answer {
+  query.run(c, schema, "select id from users", query.none())
+}
+
+proc right(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), "select id from users where age = ?", query.int(query.none(), 7))
+}

@@ -697,7 +697,7 @@ proc vbat.copy(out: posix.Sink, h: io.Handle) -> vbat.Copied {
 type vbat.Ranged { range(r: vbat.Range), wrong }
 
 proc vbat.range(ref s: Str) -> vbat.Ranged {
-  let far = 4611686018427387904;
+  let far = 2305843009213693952;
   let number: proc(from: i64, to: i64, none: i64) -> i64 = proc(from: i64, to: i64, none: i64) => {
     let part = text.slice(s, from, to);
     let r = if part == "" {

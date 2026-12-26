@@ -100,6 +100,16 @@ fn at<'s, 't>(scope: &'s Scope<'t>, idx: u32) -> Option<&'s Bound<'t>> {
     Some(&link.bound)
 }
 
+/// A sum with a proof that it fits is the same as one that is tested: a change can only let the checker find the proof, or lose it.
+fn tested(name: &Name) -> Name {
+    match &**name {
+        "i64.add_exact" => "i64.add_or_stop".into(),
+        "i64.sub_exact" => "i64.sub_or_stop".into(),
+        "i64.mul_exact" => "i64.mul_or_stop".into(),
+        _ => name.clone(),
+    }
+}
+
 /// A call as its function and all its arguments.
 fn spine(mut t: &Term) -> (&Term, Vec<&Term>) {
     let mut args = Vec::new();
@@ -545,7 +555,7 @@ impl One<'_, '_> {
         let var = |calls: bool| Bound::Var { level, calls, copies: false };
         let node = match t {
             Term::Var { idx, .. } => return at(scope, *idx).map_or_else(|| all.unknown(), |b| self.bound(b, level)),
-            Term::Global { name, .. } => Node::Global(all.original(name)),
+            Term::Global { name, .. } => Node::Global(tested(&all.original(name))),
             Term::Type { .. } | Term::Own { .. } => Node::Universe,
             Term::Int { value, .. } => Node::Int(*value),
             Term::Float { bits, .. } => Node::Float(*bits),

@@ -441,7 +441,7 @@ proc test.broken_typefaces_do_no_harm() -> Bool {
     if 2 * n <= i {
       break(true)
     } else {
-      let seed = seed * 6364136223846793005 + 1442695040888963407;
+      let seed = seed *% 6364136223846793005 +% 1442695040888963407;
       let s = if i < n {
         text.slice(whole, 0, i)
       } else {
@@ -679,7 +679,7 @@ proc test.painting_what_changed_gives_the_whole_picture() -> Bool {
         paint.drop(c);
         break(ok)
       } else {
-        let seed = seed * 6364136223846793005 + 1442695040888963407;
+        let seed = seed *% 6364136223846793005 +% 1442695040888963407;
         // Often one thing changes, sometimes many.
         let bits = i64.shr_u(seed, 40);
         let n = if i64.and(bits, 7) == 0 {

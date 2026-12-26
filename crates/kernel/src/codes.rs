@@ -54,6 +54,7 @@ pub const E_REST_IS_CTOR: &str = "E1102";
 pub const E_WITH_CTORS: &str = "E1103";
 pub const E_NOT_REFINED: &str = "E1104";
 pub const E_CONSTANT: &str = "E1105";
+pub const E_OVERFLOW: &str = "E1150";
 pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
@@ -128,6 +129,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_TRY_RESULT_UNKNOWN, "`?` where the result type of the function is not known"),
     (E_REST_USELESS, "an arm `_` although every constructor has an arm"),
     (E_LENDS_NOTHING, "`match ref` on a new value, which nothing owns"),
+    (E_OVERFLOW, "a sum, difference or product that is not shown to fit into an `i64`, in a package with `overflow prove`"),
     (E_NOT_REFINED, "a value whose refinement type has a condition that `auto` does not prove of it"),
     (E_CONSTANT, "the value of a `const` that is not known when the program is compiled"),
     (E_WITH_CTORS, "`x with { .. }` for a value whose type does not have one constructor"),

@@ -24,7 +24,7 @@ fn word.turn32(x: i64, k: i64) -> i64 {
 }
 
 // `x` with its bits turned right by `k`, for `0 < k < 64`.
-fn word.turn(x: i64, k: i64) -> i64 { i64.or(i64.shr_u(x, k), i64.shl(x, 64 - k)) }
+fn word.turn(x: i64, k: i64) -> i64 { i64.or(i64.shr_u(x, k), i64.shl(x, 64 -% k)) }
 
 // The number whose bytes are those of `x` in the opposite order.
 fn word.swap(x: i64) -> i64 {

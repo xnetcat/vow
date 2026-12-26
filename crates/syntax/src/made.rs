@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vow_core::builtins::GlobalKind;
-use vow_core::{Decl, Diag, Span};
+use vow_core::{Decl, Diag, Overflow, Span};
 
 use crate::ast::{self, Ident, Place};
 use crate::derive::{given, place, plain as as_given, WORDS};
@@ -113,6 +113,8 @@ pub struct DeriveFile {
     pub path: String,
     pub text: Rc<str>,
     pub library: bool,
+    /// What `+`, `-` and `*` do in it when a result does not fit.
+    pub overflow: Overflow,
     /// The files that it sees, besides those that every program has.
     pub sees: Vec<u32>,
 }
@@ -422,6 +424,7 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
     let line = text.as_bytes()[..start].iter().filter(|b| **b == b'\n').count();
     let shown = text.lines().nth(line).unwrap_or("").trim();
     d.span = at;
+    d.inside = None;
     d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line + 1, cut(&plain(shown), 160)));
     d.notes.push("`vow expand` prints all of it".into());
     d

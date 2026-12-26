@@ -15,10 +15,10 @@ proc main() {
   };
   let s = loop (i: i64 = 0, x: i64 = 1, s: i64 = 0) -> i64 {
     if i < 100000000 {
-      let x = x * 6364136223846793005 + 1442695040888963407;
+      let x = x *% 6364136223846793005 +% 1442695040888963407;
       let j = i64.shr_u(x, 61);
       if 0 <= j && j < vec.len(t) {
-        continue(i + 1, x, s + fun.call(t[j], i64.xor(s, i)))
+        continue(i + 1, x, s +% fun.call(t[j], i64.xor(s, i)))
       } else {
         break(-1)
       }

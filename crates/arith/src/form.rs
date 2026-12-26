@@ -82,6 +82,7 @@ impl Builder {
                 Rel::Eq => a == b,
                 Rel::Lt => a < b,
                 Rel::Le => a <= b,
+                Rel::Fits(op) => op.fits(a, b, self.bits),
             };
             return Some(if is == holds { TRUE } else { FALSE });
         }

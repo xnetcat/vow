@@ -431,6 +431,16 @@ pub(crate) fn legalize(f: &mut Fun) {
                         BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl | BinOp::Rotl32 => {}
                     }
                 }
+                Inst::Fits { op, a, b, .. } | Inst::Exact { op, a, b, .. } => {
+                    if op.commutes() && matches!(a, Op::I(_)) {
+                        std::mem::swap(a, b);
+                    }
+                    x.register(a);
+                    match op {
+                        BinOp::Mul => x.register(b),
+                        _ => x.unless(b, sum_holds),
+                    }
+                }
                 Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
                     x.register(a);
                     x.register(b);

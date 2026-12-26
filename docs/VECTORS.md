@@ -222,7 +222,7 @@ import "std/simd.vow";
 // How many bits of `x` are 1.
 proc ones(x: i64) -> i64 {
   loop (x: i64 = x, k: i64 = 0) -> i64 {
-    if x == 0 { break(k) } else { continue(i64.and(x, x - 1), k + 1) }
+    if x == 0 { break(k) } else { continue(i64.and(x, x -% 1), k + 1) }
   }
 }
 

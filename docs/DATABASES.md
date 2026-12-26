@@ -3,6 +3,7 @@
 | Import | Has |
 |---|---|
 | `std/sql.vow` | one interface for all SQL databases: queries, rows as types, transactions, migrations, pools |
+| `std/query.vow` | queries that are checked against a schema while the program is compiled |
 | `std/sqlite.vow` | databases in files of SQLite 3, and in memory |
 | `std/postgres.vow` | PostgreSQL over the network |
 | `std/redis.vow` | Redis |
@@ -107,6 +108,134 @@ call it at the same time: each step is run by one of them, and the others wait.
 
 A pool (`sql.pool_new`) opens connections when they are needed. A function that says `needs sql.Source` takes its connections from the pool that the program gives it
 with `provide`. A test gives it `sql.pool_of(sqlite.memory())`.
+
+## Queries that are checked
+
+`std/query.vow` compares a query with a schema while the program is compiled. The schema is the text of the `create table` statements. A name that is not there, a value of
+another type, `null` where none can be, and a wrong number of parameters do not compile:
+
+```vow-error
+// expect: E2035
+import "std/query.vow";
+
+const SHOP: Str = """
+create table users(id integer primary key, email text not null, name text);
+""";
+
+fn shop() -> query.Schema { query.sqlite(SHOP) }
+
+proc rename(ref c: sql.Conn, id: i64, name: Str) -> sql.Count {
+  query.exec(c, shop(), "update users set nme = ? where id = ?", query.int(query.text(query.none(), name), id))
+}
+```
+
+```text
+shop.vow:11:43: error[E2035]: `nme`: the table has no such column; it has id, email, name
+   |
+11 |   query.exec(c, shop(), "update users set nme = ? where id = ?", query.int(query.text(query.none(), name), id))
+   |                                           ^^^
+```
+
+With `name` it compiles. `query.all` and `query.first` also compare the columns of the result with the row type:
+
+```vow
+import "std/query.vow";
+import "std/row.vow";
+import "std/sqlite.vow";
+
+const SHOP: Str = """
+create table users(id integer primary key, email text not null, name text);
+""";
+
+fn shop() -> query.Schema { query.sqlite(SHOP) }
+
+type User : Own { user(id: i64, email: Str) } derive (free, row)
+
+proc work(ref c: sql.Conn) -> sql.Done {
+  sql.script(c, SHOP)?;
+  query.exec(c, shop(), "insert into users(email) values (?)", query.text(query.none(), "ada@example.com"))?;
+  let after = query.int(query.none(), 0);
+  let all = query.all(c, shop(), "select id, email from users where id > ?", after, User.columns(), User.of_row, User.free)?;
+  for i in 0..vec.len(all) { print_line($"{all[i].id}: {all[i].email}") };
+  vec.free_all(all, User.free);
+  sql.Done.ok
+}
+
+// prints: 1: ada@example.com
+proc main() -> i64 {
+  let c = sqlite.memory();
+  let r = work(c);
+  sql.close(c);
+  match r {
+    ok => 0,
+    error(e) => {
+      sql.Error.free(e);
+      1
+    },
+  }
+}
+```
+
+Parameters are given with their types: `query.int`, `query.real`, `query.text`, `query.bool`, `query.blob`. `query.text_or_null` and its like take an option, and what they give does not go into
+a column that is `not null`. The schema, the query and the row type have to be known to the compiler: a literal, a `const`, or a function without parameters. Write the schema as
+such a function, as `shop` above: it is computed once for all queries of the file.
+
+A type written by hand works as one with `derive (row)`. In `T.columns()` only `integer`, `real`, `text` and `blob` are types, with `not null` directly behind them. A column without a
+type, which is a field of type `sql.Value`, takes every value and null. What stands behind the type, such as `primary key` or `check (..)`, does not count. For PostgreSQL a row's
+`integer` takes `smallint`, `integer`, `bigint` and `boolean` of the table, `real` takes these numbers, `real` and `double precision`, `blob` takes `bytea`, and `text` takes
+`numeric`, dates, times, `uuid` and `json` too.
+
+`query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
+`unsupported` on a connection to the other, and is not sent.
+
+In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts
+need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compared, sorted or grouped in a checked query; `cast(data as text)` is.
+
+The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
+
+A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. For PostgreSQL
+it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
+
+**It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.
+
+| Refused | In its place |
+|---|---|
+| `union`, `with`, window functions | two queries, or a select in brackets |
+| `id = any (..)` | `id in (..)` |
+| `join .. using (id)` | `join .. on a.id = b.id` |
+| in PostgreSQL `group by lower(name)` | `group by 1`, the number of the column of the result |
+| `having` without `group by` | `select x.n from (select count(*) as n from t) as x where x.n > 5` |
+| `distinct on (..)` | `min` or `max` with `group by` |
+| `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
+| a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
+| for SQLite `->` and `->>` | `std/sqlite.vow` does not have them; `std/json.vow` on the text |
+| in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
+| in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
+| in PostgreSQL `cast('1' as integer)` | `1` |
+| a text and a number in one `case`, `coalesce` or comparison | `cast(.. as text)` |
+| in a schema `alter table`, two tables of one name, two columns of one name | the table as it is in the end |
+| in a schema for SQLite computed columns, `on conflict` at a column, `without rowid` | `std/sqlite.vow` does not have them |
+
+**It does not see**
+
+- whether the database has these tables. Make them from the same text, with `sql.script` or a step of `sql.migrate`;
+- whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text is a date or a uuid in PostgreSQL. These stay errors when the program runs;
+- what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
+
+**Compile time.** `vow check` without a cache, with both checkers, on one core of a busy x86-64 machine. A table has 7 columns and 250 bytes of text. A program that only
+imports `std/sql.vow` takes 0.7 s.
+
+| Schema | Queries | Time | Memory |
+|---|---|---|---|
+| 3 tables | 1 of 200 bytes | 1.2 s | 49 MB |
+| 3 tables | 21 of 200 bytes | 1.4 s | 48 MB |
+| 100 tables | 1 of 200 bytes | 1.7 s | 65 MB |
+| 100 tables | 20 of 2,000 bytes | 3.4 s | 66 MB |
+| 400 tables | 1 of 200 bytes | 3.5 s | 124 MB |
+
+What a declaration may take is limited (`LANGUAGE.md` 3.8), and each one with a query pays for the schema. The limit is at 420 such tables, 107,000 bytes of text. A query over it is `E2038`. Give a large database one
+schema for each group of tables that queries join, and put many queries into functions of their own.
 
 ## SQLite
 

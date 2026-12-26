@@ -74,7 +74,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
   with a meaning only where 3.2 puts them, so are `for` and `in`, `derive` is one only after a type and `where` only after
   what its conditions belong to (3.1).
-- Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
+- Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * +% -% *% ! && || ? ` and the float operators
   `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range. `@` starts an option of a type (3.1).
 
 ## 3. Grammar
@@ -169,17 +169,17 @@ From the loosest to the tightest:
 | `a \|\| b` | `match a { true => true, false => b }`: `b` runs only when `a` is false |
 | `a && b` | `match a { true => b, false => false }`: `b` runs only when `a` is true |
 | `==` `!=` `<` `<=` `>` `>=`, and `==.` `!=.` `<.` `<=.` `>.` `>=.` for `f64`; `in` | one comparison between two sums, or a sum in a range or a string (3.7) |
-| `+` `-`, `+.` `-.` | |
-| `*`, `*.` `/.` | |
+| `+` `-`, `+%` `-%`, `+.` `-.` | |
+| `*`, `*%`, `*.` `/.` | |
 | `!a`, `-a` | |
 
 - Each arm of `&&` and `||` binds the equation of its match, so `auto` in `b` knows that `a` is
   true, or false. `a && b && c` groups to the right, sums and products to the left. `!a` is a
   match with the constants `false` and `true`.
 - Comparisons do not chain or mix: `a < b < c` is `E0102` and `a == b < c` is `E0101`.
-- The `i64` operators are the builtins: `a + b` is `i64.add(a, b)`, `a - b` is `i64.sub`,
-  `a * b` is `i64.mul`, `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
-  `a >= b` is `i64.le(b, a)`, `-a` is `i64.sub(0, a)` or a negative literal. `a != b` is
+- The `i64` operators are the builtins: `a +% b` is `i64.add(a, b)`, `a -% b` is `i64.sub`,
+  `a *% b` is `i64.mul`, and `a + b`, `a - b`, `a * b` are the same functions with a proof or a test that the result fits (5.13). `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
+  `a >= b` is `i64.le(b, a)`, `-a` is `0 - a` or a negative literal. `a != b` is
   `!(a == b)`. For values of other types `==` is their function for it (3.7). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
 - The `f64` operators are `f64.add` and so on ([`FLOATS.md`](FLOATS.md)). Mixing operators
   of `i64` and `f64` is a type error. `E0101` is also what two operators without
@@ -527,7 +527,11 @@ deep; beyond that is error `E0103`. What follows a `?` in its block is nested in
 has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
-`E2038`, never accepted.
+`E2038`, never accepted. A `fn` without parameters is computed once in each declaration that uses it, however often it is used there. Each of these declarations
+pays all the steps and levels that computing the value takes, also when the checker still has it from an earlier one, so the order of the
+declarations does not decide what is accepted. Large values, such as a schema of `std/query.vow`, belong into such a `fn`. This
+holds for values of constructors, numbers and strings, up to 400,000 parts for all of them in a declaration; others are computed
+at each use.
 
 ## 4. Modules and packages
 
@@ -555,11 +559,11 @@ one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
-`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
+`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `query`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
 ([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
 
 ### 4.3 Packages
@@ -573,13 +577,15 @@ comments. In this order, with the `dep` lines sorted by name:
 package NAME
 version MAJOR.MINOR.PATCH
 allow KIND..
+overflow prove|trap|wrap
 ffi
 link NAME macos "FILE" linux "FILE"
 dep NAME path "RELATIVE/DIRECTORY"
 dep NAME git "URL" rev COMMIT allow KIND.. ffi
 ```
 
-The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). `ffi` allows the package, or a dependency, to call
+The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). So may `overflow`, which says what
+`+`, `-` and `*` do in the files of this package (5.13). `ffi` allows the package, or a dependency, to call
 C, and a `link` line says which file a library is on a system ([`FFI.md`](FFI.md)); both may be missing.
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
@@ -677,6 +683,9 @@ counts as level 0: a function type whose domain or codomain is linear lives in `
 | `Bool` | `Type`, with constructors `true` and `false` |
 | `Unit` | `Type`, with constructor `unit` |
 | `i64.add`, `i64.sub`, `i64.mul` | `(a: i64) -> (b: i64) -> i64`, wrapping |
+| `i64.add_fits`, `i64.sub_fits`, `i64.mul_fits` | `(a: i64) -> (b: i64) -> Bool`: whether the exact result is an `i64` |
+| `i64.add_exact`, `i64.sub_exact`, `i64.mul_exact` | `(a, b, ghost fits: Eq(Bool, i64.add_fits(a, b), true)) -> i64`: equal to `i64.add(a, b)`, and exact |
+| `i64.add_or_stop`, `i64.sub_or_stop`, `i64.mul_or_stop` | `(a: i64) -> (b: i64) -> i64`: equal to `i64.add(a, b)`; a program ends that computes one which is not exact |
 | `i64.and`, `i64.or`, `i64.xor` | on each of the 64 bits |
 | `i64.shl`, `i64.shr_u`, `i64.shr_s` | `a` shifted by `b` bits |
 | `i64.eq`, `i64.lt`, `i64.le` | `-> Bool`, signed |
@@ -695,7 +704,7 @@ a power of two rounding down. Every shift is defined for every count: the count 
 arguments give equal results. Nor does `auto` know more about `i64.ctz`, but three laws say what it is:
 `i64.ctz_range`, `i64.ctz_bit` and `i64.ctz_is`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
 `Str.len("é")` is 2. And `Str.byte` of a literal at a position in it: a function that goes through a text by
-structural recursion (6.5) computes on a literal, so `refl` proves what it finds there.
+structural recursion (6.5) computes on a literal, so `refl` proves what it finds there. `std/query.vow` checks the text of a query like this.
 
 ### 5.3 Data types
 
@@ -1365,6 +1374,61 @@ outside of itself comes before it, and each member's claim is shown for its own 
 other. A proc that is passed has a type made of smaller ones, so passing them around makes no circle. A store can make one, and rule 1 is about that. A
 proc in a field of a data value is not looked at, since no program that has such a value is built (`E3003`).
 
+### 5.13 Sums that do not fit
+
+An `i64` has 64 bits, so not every sum of two is one. What `a + b`, `a - b`, `a * b` and `-a` do then is said once for a package, by the
+line `overflow` in its `vow.pkg`:
+
+| | A result that `auto` proves to fit | Any other |
+|---|---|---|
+| `overflow trap` | computed | computed and tested. If it does not fit, the program ends with status 134 and says where: ``main.vow:3:11: the sum does not fit into an `i64` `` |
+| `overflow prove` | computed | `E1150`: the program is not accepted |
+| `overflow wrap` | computed | computed modulo 2^64 |
+
+Without the line, and for a file in no package, it is `trap`. A line holds for the files of its own package; a dependency has its own. A result that never fits,
+as in `9223372036854775807 + 1`, is `E1150` under `trap`, too.
+
+```vow
+import "std/option.vow";
+
+fn middle(lo: i64, hi: i64) -> i64 where 0 <= lo, lo <= hi { lo + i64.div(hi - lo, 2) }
+fn mixed(h: i64, x: i64) -> i64 { (h +% x) *% 6364136223846793005 }
+
+// prints: 7
+// prints: 1936993793492482197
+// prints: too large
+// prints: 9223372036854775807
+proc main() {
+  print_line(middle(5, 9));
+  print_line(mixed(1, 8));
+  match option.try_add(9223372036854775807, 1) {
+    some(x) => print_line(x),
+    none => print_line("too large"),
+  }
+  print_line(std.sat_add(9223372036854775807, 1));
+}
+```
+
+- `middle` is proved from its conditions, so it has no test under any of the three.
+- `a +% b`, `a -% b` and `a *% b` wrap around everywhere. They are for hashes, checksums, ciphers and random numbers.
+- `option.try_add(a, b)`, `option.try_sub` and `option.try_mul` of `std/option.vow` give an `option.Option(i64)`, `none` if the result does not fit.
+  `std.sat_add`, `std.sat_sub` and `std.sat_mul` give the nearest number that does. `i64.add_fits(a, b)` and so on tell whether it does, and
+  `auto` knows what they mean: behind `if i64.add_fits(a, b)` the sum is proved.
+- For a proof all of these are the same number. `a + b == a +% b` holds by definition, and a test is no fact for what comes after it.
+- In a type, a condition, a `ghost` argument and a function that returns an `Eq`, nothing is computed when the program runs, and `+`, `-`, `*` wrap
+  around. So `where i + 1 < n` says something about the sum that wraps; `where i < n - 1`, with a bound for `n`, may be what is meant.
+- A condition means the same where a program tests it: `T.check`, `from_json`, `gen`, a test with parameters and a `derive` of your own compute it with
+  `+%`, `-%` and `*%`. So no value from outside ends the program there, and what they accept is what a proof accepts. That can be more than was meant.
+  `type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }` has the value `stay(9223372036854775807, 1)`: its sum wraps and is
+  negative. Bound each number first: `where start in 0..366 && nights in 1..366 && start + nights <= 365`. A function that a condition calls is one like all others,
+  and a sum in it that does not fit ends the program.
+- `vow lint` looks for sums in conditions that wrap (`condition-may-wrap`), and with `--rule may-wrap` for those in a program that have a test.
+- A program ends in the same way on every target, WASI included. In a page the error has the text (`VowAbort`). A component (`--target component`) stops
+  with a trap and gives no reason.
+- Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
+- Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
+  recursive call under a constructor comes before that call (9.1).
+
 ## 6. Terms and typing
 
 ### 6.1 Core terms
@@ -2000,6 +2064,25 @@ What the solver does not prove, laws (8.2) and then a search (8.3) may. A goal t
 `E2035` when it is a fact, which lists the goal, the facts and, when it finds one, a counterexample,
 and `E2034` when it is an equation of another type, or something else.
 
+A condition may have its own message. Beside `f` stands a function `f.says` with the same parameters, whose value is a `said.Text` (`std/said.vow`). When a call of `f` is the
+goal, is not proved, and `f.says` can be computed for its arguments, that text is the message of `E2035`:
+
+```vow-error
+// expect: E2035
+import "std/said.vow";
+
+fn even(n: i64) -> Bool decreases n { if 1 < n { even(n - 2) } else { n == 0 } }
+
+fn even.says(n: i64) -> said.Text { said.Text.number(n, said.Text.text(" is odd", said.Text.end)) }
+
+fn half(n: i64) -> i64 where even(n) { i64.div(n, 2) }
+
+fn three() -> i64 { half(7) }              // 7 is odd
+```
+
+`said.Text.quote` puts a part of a `Str` argument into the text, and `said.Text.at` points at that part in the literal of the program. The message is never part of a proof: a wrong `f.says`
+makes a wrong message and proves nothing.
+
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of
 5.2. The solver is sound and incomplete. It is first given the hypotheses nearest the goal, then
@@ -2011,6 +2094,7 @@ names it; `auto` uses it anyway).
 |---|---|
 | Sums and products | every rearrangement, modulo 2^64: `g * (a + b) == g * a + g * b`; and what is a sum of multiples of the equations in scope |
 | Bounds of a product | from proved bounds of its factors. It never assumes that a product does not wrap |
+| `i64.add_fits` and so on | whether the exact sum, difference or product of two such terms is an `i64`: as a goal, and as a fact in a branch |
 | `i64.div`, `i64.rem` | by a literal, and by a divisor that is shown to be positive. For `q`, `r` of `a` by `d`: `a == d * q + r`, `\|r\| < \|d\|`, the sign of `r` that of `a` |
 | `if` between numbers | `min`, `max`, `abs`, saturation, tables of values: the cases that matter, also of several `if`s at once |
 | `and`, `or`, `xor` | masks, bounds, and `or` of numbers without common bits as a sum |
@@ -2159,7 +2243,7 @@ Three kinds of recursive calls are guaranteed not to grow the stack, so they may
    - The value has to be of the type that `f` returns. If several fields have such a call, `node(f(l), x, f(r))`, the last one is a
      loop, and the others are calls like any other: a tree takes stack for its depth to the left.
    - What stands after the call in the constructor would run after it. The call is a loop when that is only variables, numbers, constructors and
-     arithmetic of these (a division only by a number); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
+     arithmetic of these (a division only by a number; a sum that is tested, 5.13, is tested before the call); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
      If `f` is a proc, its call comes before every other field, so this holds for those in front of it, too: `cons(g(x), f(rest))` is
      a loop when `f` is a `fn`.
    - `let r = f(rest); cons(x, r)` is the same, if what stands between the two is of this kind, and so is `if c { r } else { cons(x, r) }` after it.
@@ -2543,7 +2627,7 @@ fn double(x: i64) -> i64 { x + x }
 
 proc test.double_of_two() -> Bool { double(2) == 4 }
 
-proc test.double_wraps() -> Bool { double(9223372036854775807) == -2 }
+proc test.double_of_less() -> Bool { double(-3) == -6 }
 
 proc main() {}
 ```
@@ -2880,6 +2964,7 @@ code is missing here):
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E1105` | A `const` with a value that is not known when the program is compiled |
+| `E1150` | A sum, difference or product that does not fit into an `i64`, or with `overflow prove` one that may not (5.13) |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -3011,9 +3096,9 @@ code is missing here):
 | `E2705` | A loop that says `ends` without a measure |
 | `E2706` | The second checker: a claim that a proc ends without a reason |
 | `E2707` | The second checker: a loop whose rounds do not get smaller as is claimed |
-| `E2708` | An `order.run` that a thread may reach inside of another one |
-| `E2709` | A turn or a lock of `std/order.vow` that a program makes itself |
-| `E2710` | A turn of `order.run` that is given to another thread or kept |
+| `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
+| `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself, or another part of that file that THREADS.md 4 does not name |
+| `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |
@@ -3098,8 +3183,8 @@ code is missing here):
   together (5.3 shows what to write instead).
 - Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
-- Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
-  numbers of any size), no characters (a byte is an `i64`), no Unicode type.
+- Integer types other than `i64` that are built in: `u8` to `i32` are refinements of it in the library, `u64` and `i128` data types
+  ([`LIBRARY.md`](LIBRARY.md)), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock and against endless loops in a `proc`. Of the stack, only a program whose recursion has a bound is safe (9.1).
@@ -3117,9 +3202,18 @@ The operators are in 3.3; the forms of declarations and expressions in 3.1 and 3
 `Unit.unit`; `Type`, `Type(n)`; `Own`, the sort of linear types.
 
 ```text
-fn i64.add(a: i64, b: i64) -> i64  // `a + b`, wrapping
-fn i64.sub(a: i64, b: i64) -> i64  // `a - b`, wrapping
-fn i64.mul(a: i64, b: i64) -> i64  // `a * b`, wrapping
+fn i64.add(a: i64, b: i64) -> i64  // `a +% b`, wrapping
+fn i64.sub(a: i64, b: i64) -> i64  // `a -% b`, wrapping
+fn i64.mul(a: i64, b: i64) -> i64  // `a *% b`, wrapping
+fn i64.add_fits(a: i64, b: i64) -> Bool  // whether the exact sum is an `i64`
+fn i64.sub_fits(a: i64, b: i64) -> Bool  // whether the exact difference is an `i64`
+fn i64.mul_fits(a: i64, b: i64) -> Bool  // whether the exact product is an `i64`
+fn i64.add_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.add_fits(a, b), true)) -> i64  // `i64.add(a, b)`, proved to be the exact sum
+fn i64.sub_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.sub_fits(a, b), true)) -> i64  // `i64.sub(a, b)`, proved to be the exact difference
+fn i64.mul_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.mul_fits(a, b), true)) -> i64  // `i64.mul(a, b)`, proved to be the exact product
+fn i64.add_or_stop(a: i64, b: i64) -> i64  // `i64.add(a, b)`, or the end of the program with status 134 if that is not the exact sum
+fn i64.sub_or_stop(a: i64, b: i64) -> i64  // `i64.sub(a, b)`, or the end of the program with status 134 if that is not the exact difference
+fn i64.mul_or_stop(a: i64, b: i64) -> i64  // `i64.mul(a, b)`, or the end of the program with status 134 if that is not the exact product
 fn i64.and(a: i64, b: i64) -> i64  // bitwise and
 fn i64.or(a: i64, b: i64) -> i64  // bitwise or
 fn i64.xor(a: i64, b: i64) -> i64  // bitwise exclusive or
@@ -3266,6 +3360,9 @@ fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> E
 fn std.min(a: i64, b: i64) -> i64  // the smaller
 fn std.max(a: i64, b: i64) -> i64  // the larger
 fn std.abs(a: i64) -> i64  // the magnitude (`MIN` for `MIN`)
+fn std.sat_add(a: i64, b: i64) -> i64  // `a + b`, or the nearest number that is an `i64`
+fn std.sat_sub(a: i64, b: i64) -> i64  // the same for `a - b`
+fn std.sat_mul(a: i64, b: i64) -> i64  // and for `a * b`
 fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true)  // `min(a, b) <= a`
 fn std.min_le_right(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= b, true)  // `min(a, b) <= b`
 fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)) -> Eq(Bool, c <= std.min(a, b), true)  // below both, so below `min(a, b)`

@@ -10,10 +10,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
+use vow_core::diag::WHEN_IT_IS_TOO_MUCH;
 use vow_core::{Arm, Diag, Motive, Mult, Name, Rounds, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
+use crate::eval::{self, Paid};
 
 pub(crate) type R<T> = Result<T, Diag>;
 
@@ -70,8 +72,13 @@ impl Drop for Guard {
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
-    depth: Rc<Cell<u32>>,
+    pub depth: Rc<Cell<u32>>,
+    /// The deepest level so far.
+    pub deepest: Cell<u32>,
+    /// How many terms `eval::value` could not compute.
+    pub stuck: Cell<u32>,
     pub span: Cell<Span>,
+    pub paid: Paid,
     /// `fv(t)` and `acts(t)`, by node: one more than the largest free index (0 when closed), and
     /// whether it mentions a proc or a loop. The term is kept alive so that its address is not
     /// reused.
@@ -94,26 +101,44 @@ impl<'g> Machine<'g> {
             g,
             fuel: Cell::new(fuel),
             depth: Rc::new(Cell::new(0)),
+            deepest: Cell::new(0),
+            stuck: Cell::new(0),
             span: Cell::new(span),
+            paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
             proofs: RefCell::default(),
         }
     }
 
-    pub fn enter(&self) -> R<Guard> {
-        let d = self.depth.get().saturating_add(1);
+    /// The fuel that is left.
+    pub fn fuel(&self) -> u64 {
+        self.fuel.get()
+    }
+
+    /// Whether one may go `levels` deeper than here.
+    pub fn reach(&self, levels: u32) -> R<()> {
+        let d = self.depth.get().saturating_add(levels);
         if d > MAX_DEPTH {
             return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
         }
-        self.depth.set(d);
+        if d > self.deepest.get() {
+            self.deepest.set(d);
+        }
+        Ok(())
+    }
+
+    pub fn enter(&self) -> R<Guard> {
+        self.reach(1)?;
+        self.depth.set(self.depth.get() + 1);
         Ok(Guard(self.depth.clone()))
     }
 
     pub fn tick(&self, n: u64) -> R<()> {
         let f = self.fuel.get();
         if f < n {
-            return Err(Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified"));
+            let diag = Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified");
+            return Err(WHEN_IT_IS_TOO_MUCH.iter().fold(diag, |d, hint| d.note(*hint)));
         }
         self.fuel.set(f - n);
         Ok(())
@@ -160,7 +185,7 @@ impl<'g> Machine<'g> {
     }
 
     /// What [`Machine::opaque_value`] says. It looks once at a part that stands in many places.
-    fn acts(&self, t: &TermRef) -> R<bool> {
+    pub fn acts(&self, t: &TermRef) -> R<bool> {
         Ok(self.seen(t)?.1)
     }
 
@@ -679,6 +704,9 @@ impl<'g> Machine<'g> {
                 let zeros = (0..64).find(|k| a >> k & 1 == 1).unwrap_or(64);
                 Ok(Some(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..])))
             }
+            Kind::Prim(op @ Prim::Same { of, .. }) if args.len() >= op.arity() => {
+                Ok(Some(apps(apps(global(of), &args[..2]), &args[op.arity()..])))
+            }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
                     return Ok(None);
@@ -702,7 +730,10 @@ impl<'g> Machine<'g> {
                     Prim::Eq => boolean(a == b),
                     Prim::Lt => boolean(a < b),
                     Prim::Le => boolean(a <= b),
-                    Prim::TrailingZeros => None,
+                    Prim::SumFits => boolean(in_range(i128::from(a) + i128::from(b))),
+                    Prim::DifferenceFits => boolean(in_range(i128::from(a) - i128::from(b))),
+                    Prim::ProductFits => boolean(in_range(i128::from(a) * i128::from(b))),
+                    Prim::TrailingZeros | Prim::Same { .. } => None,
                 };
                 Ok(r.map(|r| apps(r, &args[op.arity()..])))
             }
@@ -737,6 +768,9 @@ impl<'g> Machine<'g> {
 
     /// Weak-head normal form.
     pub fn whnf(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        if let Some(v) = eval::value(self, ctx, t)? {
+            return Ok(v);
+        }
         let mut steps = Vec::new();
         let r = self.reduce(ctx, t, &mut steps)?;
         let mut closed = self.closed.borrow_mut();
@@ -1058,6 +1092,11 @@ pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
 /// decide, so `0.0` and `-0.0` differ.
 fn same_float(x: u64, y: u64) -> bool {
     x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
+}
+
+/// Whether the integer `n` is an `i64`.
+pub(crate) fn in_range(n: i128) -> bool {
+    i128::from(i64::MIN) <= n && n <= i128::from(i64::MAX)
 }
 
 #[cfg(test)]

@@ -19,6 +19,9 @@ fn write_fact(f: &Fact, o: &mut String) {
         Rel::Eq => "eq",
         Rel::Lt => "lt",
         Rel::Le => "le",
+        Rel::Fits(Exact::Add) => "add_fits",
+        Rel::Fits(Exact::Sub) => "sub_fits",
+        Rel::Fits(Exact::Mul) => "mul_fits",
     };
     *o += &format!("({}{rel} ", if f.holds { "" } else { "!" });
     write_expr(&f.lhs, o);
@@ -100,6 +103,9 @@ impl Reader<'_> {
             "eq" => Rel::Eq,
             "lt" => Rel::Lt,
             "le" => Rel::Le,
+            "add_fits" => Rel::Fits(Exact::Add),
+            "sub_fits" => Rel::Fits(Exact::Sub),
+            "mul_fits" => Rel::Fits(Exact::Mul),
             w => panic!("not a relation: {w}"),
         };
         let (lhs, rhs) = (self.expr(), self.expr());

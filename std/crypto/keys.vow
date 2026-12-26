@@ -41,7 +41,7 @@ type keys.Read : Own {
 // The bytes of `s` from `from` up to and without `to`, in memory of exactly that size, so that wiping
 // it wipes all there was.
 proc keys.part(ref s: Str, from: i64, to: i64) -> Str {
-  let n = to - from;
+  let n = to -% from;
   if 0 <= from && from <= to && to <= Str.len(s) && 0 <= n {
     Bytes.to_str(word.put_text(Bytes.new(n, 0), 0, s, from, n))
   } else {
@@ -65,7 +65,7 @@ proc keys.read_ec(ref s: Str, from: i64, to: i64, bits: i64) -> keys.Read {
     },
   };
   let bits = if bits == 0 { named } else if named == 0 || named == bits { bits } else { -1 };
-  if (bits == 256 || bits == 384) && b2 - a2 == ec.size(bits) && der.is(s, a1, b1, "\x01") {
+  if (bits == 256 || bits == 384) && b2 -% a2 == ec.size(bits) && der.is(s, a1, b1, "\x01") {
     keys.Read.ok(keys.Key.ec(bits, keys.part(s, a2, b2)))
   } else {
     keys.Read.bad
@@ -79,7 +79,7 @@ proc keys.next(ref s: Str, at: i64, end: i64) -> keys.Next {
   match der.expect(s, 2, at, end) {
     bad => keys.Next.bad,
     ok(t, a, b) => {
-      let from = if text.byte_at(s, a) == 0 && a + 1 < b { a + 1 } else { a };
+      let from = if text.byte_at(s, a) == 0 && a +% 1 < b { a +% 1 } else { a };
       if a < b && text.byte_at(s, a) < 128 {
         keys.Next.ok(keys.part(s, from, b), b)
       } else {
@@ -154,7 +154,7 @@ proc keys.read_rsa(ref s: Str, from: i64, to: i64) -> keys.Read {
 // CurvePrivateKey ::= OCTET STRING (RFC 8410)
 proc keys.read_ed(ref s: Str, from: i64, to: i64) -> keys.Read {
   let ok(t, a, b) = der.only(s, 4, from, to) else { bad => keys.Read.bad };
-  if b - a == 32 { keys.Read.ok(keys.Key.ed(keys.part(s, a, b))) } else { keys.Read.bad }
+  if b -% a == 32 { keys.Read.ok(keys.Key.ed(keys.part(s, a, b))) } else { keys.Read.bad }
 }
 
 // PrivateKeyInfo ::= SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING, [0] attributes OPTIONAL }

@@ -1,0 +1,482 @@
+select * from items
+    good big text int real? exact? text? time? time bool uuid? json? blob?
+select * from items where ok = 1
+    `ok = 1`: a boolean and a whole number do not fit together
+select * from items where ok = ?
+    good big text int real? exact? text? time? time bool uuid? json? blob?
+select * from items where ok = ?
+    `ok = ?`: a boolean and a whole number do not fit together
+select * from items where ok
+    good big text int real? exact? text? time? time bool uuid? json? blob?
+select * from items where ok = true
+    good big text int real? exact? text? time? time bool uuid? json? blob?
+select * from items where qty
+    `where qty`: a whole number and a boolean do not fit together
+select sum(ok) from items
+    `sum(ok)`: a boolean does not fit here
+select sum(qty), sum(id), sum(price), sum(cost), avg(qty), avg(price) from items
+    good big? exact? real? exact? exact? real?
+select round(price), round(cost), round(cost, 1) from items
+    good real? exact? exact?
+select round(price, 1) from items
+    `round(price, 1)`: a whole number and a real number do not fit together
+select id == 1 from items
+    `==` cannot stand here
+select items.id from items join lines
+    the query ends too early
+select items.id from items join lines on true
+    good big
+select items.id from items join lines on 1
+    `on 1`: a whole number and a boolean do not fit together
+select items.id from items cross join lines
+    good big
+select ifnull(note, 'x') from items
+    `ifnull`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select coalesce(note, 'x') from items
+    good text
+select coalesce(note, ?) from items
+    good text
+select coalesce(?, ?)
+    good text
+select datetime('now')
+    `datetime`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select strftime('%Y', 'now')
+    `strftime`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select printf('%d', 1)
+    `printf`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select now(), current_timestamp, current_date
+    good time time time
+insert into items(name, qty) values ('z', 2) on conflict do nothing
+    good
+insert into items(name, qty) values ('z', 2) on conflict do update set name = 'q'
+    `update`: this check does not know this here; `sql.run` and its like take a query unchecked
+insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name
+    good
+insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name where items.qty > excluded.qty
+    good
+insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = name || 'x'
+    `name`: more than one table has such a column; write the name of the table before it
+insert into items(id, name, qty) select id, name, qty from items on conflict(id) do nothing
+    good
+insert into items(name, qty) values (?, ?) returning id, at
+    good big time
+insert into items(name, qty, day, tag, data) values ('a', 1, '2020-01-01', ?, ?)
+    good
+insert into items(name, qty, ok) values ('a', 1, 1)
+    `1`: a whole number and a boolean do not fit together
+insert into items(name, qty, ok) values ('a', 1, 'true')
+    `'true'`: a text and a boolean do not fit together
+insert into items(name, qty, ok) values ('a', 1, ?)
+    good
+insert into items(name, qty, price) values ('a', 1, 1.5)
+    good
+insert into items(name, qty, price) values ('a', 1.5, 1.5)
+    `1.5`: a `numeric` and a whole number do not fit together
+insert into items(name, qty, price) values ('a', '1', 1.5)
+    `'1'`: a text and a whole number do not fit together
+insert into keyed(v) values (1)
+    a new row needs a value for the column `id`, which is `not null` and has no default
+insert into twokeys(b, c) values (1, 'a')
+    a new row needs a value for the column `a`, which is `not null` and has no default
+insert into twokeys values (1, 2, 'a') on conflict(b, a) do nothing
+    good
+insert into twokeys values (1, 2, 'a') on conflict(a) do nothing
+    `(a)`: no key of the table has these columns
+insert into twokeys values (1, 2)
+    the number of values is 2, and what is wanted is 3
+update items set qty = 1.5
+    `qty = 1.5`: a `numeric` and a whole number do not fit together
+update items set qty = ?
+    `qty = ?`: a real number and a whole number do not fit together
+update items set qty = price
+    `qty = price`: a real number and a whole number do not fit together
+update items set qty = id
+    good
+update items set qty = qty + ? where id = ?
+    good
+update items set qty = 1, qty = 2
+    `qty` stands here for the second time
+update items set items.qty = 1
+    `.` cannot stand here
+update items set qty = null
+    `qty = null` may be null, and the column `qty` is `not null`
+update items set cost = 1.5, price = cost where day = '2020-01-01' returning cost
+    good exact?
+select name || qty from items
+    good text
+select name || 'x' from items
+    good text
+select name + 1 from items
+    `name + 1`: a text and a whole number do not fit together
+select qty + '1' from items
+    `qty + '1'`: a whole number and a text do not fit together
+select qty + ? from items
+    good int
+select ? from items
+    `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select ? + ?
+    `? + ?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select ? || 'x'
+    good text
+select cast(? as integer)
+    good int
+select 'a'
+    good text
+select name from items where note = ?1 or name = ?1
+    `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
+select name from items where note = ?2 or name = ?1
+    `?2`: for PostgreSQL each parameter stands once and in its order; write `?`
+select name from items where note = ?1 or name = ?2
+    good text
+select name from items where ? is null
+    `? is null`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select day from items where day = '2020-01-01'
+    good time?
+select day from items where day = ?
+    good time?
+select day from items where day > 1
+    `day > 1`: a date or a time and a whole number do not fit together
+select tag from items where tag = ?
+    good uuid?
+select data from items where data = ?
+    `data = ?`: json and a text do not fit together
+select id from items where data = data
+    `data = data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select id from items order by data
+    `data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select data from items group by data
+    `data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select distinct data from items
+    `data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select id from items where cast(data as text) = ? order by cast(data as text)
+    good big
+select raw from items where raw = ?
+    good blob?
+select a, count(*) from empty
+    `a` stands beside a function over many rows, and `group by` does not name it
+select max(b), count(*) from empty
+    good text? big
+select a, count(*) from empty group by a
+    good int big
+select a, b, count(*) from empty group by a
+    `b` stands beside a function over many rows, and `group by` does not name it
+select id, name, count(*) from items group by id
+    good big text big
+select i.id, i.name, count(l.id) from items i left join lines l on l.item = i.id group by i.id
+    good big text big
+select name n, count(*) from items group by n
+    `n`: for PostgreSQL write `as` before the name of a column
+select name, count(*) from items group by 1
+    good text big
+select name, count(*) from items group by 2
+    `2` is a function over many rows and cannot be used here
+select qty + 1, count(*) from items group by qty
+    good int big
+select qty + 1, count(*) from items group by qty + 1
+    `qty +`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select qty, count(*) c from items group by qty having c > 0
+    `c`: for PostgreSQL write `as` before the name of a column
+select qty, count(*) c from items group by qty having count(*) > 0 order by c desc nulls last
+    `c`: for PostgreSQL write `as` before the name of a column
+select distinct name from items order by qty
+    `qty`: this check does not know this here; `sql.run` and its like take a query unchecked
+select distinct name from items order by name
+    good text
+select id from items order by 'a'
+    `'a'` cannot stand here
+select id from items order by ?
+    `?` cannot stand here
+select id from items order by 2
+    `2`: the number of columns of the result is 1
+select id from items limit ? offset ?
+    good big
+select id from items offset ?
+    good big
+select id from items limit 1.5
+    `1.5` cannot stand here
+select id from items limit 'a'
+    `'a'` cannot stand here
+select name ilike 'a%', name like ?, name not like 'b' from items
+    good bool bool bool
+select qty like 'a' from items
+    `qty like 'a'`: a whole number and a text do not fit together
+select day like '2020%' from items
+    `day like '2020%'`: a date or a time and a text do not fit together
+select [name] from items
+    `[` cannot stand here
+select `name` from items
+    ``` cannot stand here
+select "name" from "items"
+    good text
+select "NAME" from items
+    `"NAME"`: the table `items` has no such column; it has id, name, qty, price, cost, note, day, at, ok, tag, data, raw
+select NAME from ITEMS
+    good text
+select user from items
+    `user`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select id user from items
+    `user`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select id as user from items
+    `user`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select id "user" from items
+    good big
+select name from items where qty in (1, 2, ?)
+    good text
+select name from items where qty in (select n from lines where item = items.id)
+    good text
+select name from items where qty in ('a')
+    `qty in ('a'`: a whole number and a text do not fit together
+select qty in (select note from items) from items
+    `qty in (select note from items)`: a whole number and a text do not fit together
+select lower(name), length(note), substr(name, 1, 2), replace(name, 'a', 'b'), trim(name), abs(qty), abs(cost), sqrt(price), floor(cost), nullif(qty, 0) from items
+    good text int? text text text int exact? real? exact? int?
+select hex(name) from items
+    `hex`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select unicode(name) from items
+    `unicode`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select max(ok) from items
+    `max(ok)`: a boolean does not fit here
+select max(tag) from items
+    `max(tag)`: a uuid does not fit here
+select max(at), min(day) from items
+    good time? time?
+select random()
+    good real
+select x'ab'
+    `x` cannot stand here
+select e'a\n'
+    `e` cannot stand here
+select $1
+    `$` cannot stand here
+select 1.5, 1e3, 2147483648, 2147483647
+    good exact exact big int
+select 9223372036854775808
+    good exact
+select qty / 2, qty % 2, cost / 2, price / 2, id * 2, -qty, qty / 2.5 from items
+    good int int exact? real? big int exact
+select price % 2 from items
+    `price % 2`: a real number and a whole number do not fit together
+select qty from items where qty = 1.5
+    good int
+select case when qty then 1 end from items
+    `when qty`: a whole number and a boolean do not fit together
+select case when ok then 1 end from items
+    good int?
+select case when ok then 1 else 'a' end from items
+    `else 'a'`: a text and a whole number do not fit together
+select case when ok then 'b' else note end from items
+    good text?
+select case when ok then at else '2020-01-01' end from items
+    good time
+select cast(price as integer), cast(name as integer), cast(qty as text), cast(ok as integer), cast(day as text), cast(name as uuid) from items
+    good int? int text int text? uuid
+select cast(price as boolean) from items
+    `cast(price as boolean)`: a real number and a boolean do not fit together
+select cast('a' as date)
+    good time
+select i.id from items i, lines l where l.item = i.id
+    good big
+select items.id from items i
+    `items`: the query has no such table; it has i
+select i.id from items i where exists (select 1 from lines where item = i.id and n > ?)
+    good big
+select (select max(n) from lines where item = i.id) from items i
+    good int?
+select (select id, n from lines) from items i
+    the number of values is 2, and what is wanted is 1
+select ok and qty > 1 or not ok from items
+    good bool
+select not qty from items
+    `not qty`: a whole number and a boolean do not fit together
+select count(distinct name), count(note) from items
+    good big big
+select name collate nocase from items
+    `collate` cannot stand here: it is a word of SQL, and a name only in quotes
+delete from items where id = ? returning *
+    good big text int real? exact? text? time? time bool uuid? json? blob?
+delete from items i where i.id = 1
+    good
+select max(count(*)) from items group by qty
+    `count` is a function over many rows and cannot be used here
+select * from items where note is null and data is not null
+    good big text int real? exact? text? time? time bool uuid? json? blob?
+select 1 = 1 = true
+    `=` cannot stand here
+select -9223372036854775808
+    good exact
+select rowid from items
+    `rowid`: the table `items` has no such column; it has id, name, qty, price, cost, note, day, at, ok, tag, data, raw
+select length('a'), lower(?), trim('a', ?), substr(name, ?, ?) from items
+    good int text text text
+select max(b) from empty where a = 1
+    good text?
+select max(b) from empty where a = 1 order by a
+    `a` stands beside a function over many rows, and `group by` does not name it
+select max(b) from empty where a = 1 having max(b) > 'a'
+    `having` cannot stand here: it is a word of SQL, and a name only in quotes
+select a, b, c, d from t => a integer not null, b boolean not null, c text, d real
+    the row type gives `b boolean` none of the types integer, real, text and blob
+select b from t => b integer not null
+    good bool
+select a from t => a boolean not null
+    the row type gives `a boolean` none of the types integer, real, text and blob
+select d from t => d real not null
+    the row type reads `d real not null`, and the column of the query may be null
+select * from kinds
+    good int? int? int? int? int? big? big? int big real? real? real? real? text? text? text? text? text? exact? exact? exact? bool? bool? blob? time? time? time? time? uuid? json? json? other? other? other? other? other? other? other? span? other?
+create table t(a integer, a text)
+    schema: 26 2
+select a from t
+    the schema has two tables of one name, or a table two columns, at `a`, byte 26
+create table t(a integer); create table t(b integer)
+    schema: 40 2
+select a from t
+    the schema has two tables of one name, or a table two columns, at `t`, byte 40
+create table t()
+    schema: 15 0
+select a from t
+    the schema is not understood at byte 15
+create table t(a integer
+    schema: 24 0
+select a from t
+    the schema is not understood at byte 24
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    good int?
+create table select(a integer)
+    schema: 13 0
+select a from t
+    the schema is not understood at `select`, byte 13
+create table t(a integer); drop table t
+    schema: 27 1
+select a from t
+    the schema changes a table that it made before, at `drop`, byte 27
+create table t(a integer); alter table t add b text
+    schema: 27 1
+select a from t
+    the schema changes a table that it made before, at `alter`, byte 27
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `a`: the table `t` has no such column; it has none
+select a from t
+    good int?
+select a from t
+    good int?
+select a from t
+    good int?
+create table t(a integer default)
+    schema: 33 0
+select a from t
+    the schema is not understood at byte 33
+create table t(a integer check (a > 0)
+    schema: 38 0
+select a from t
+    the schema is not understood at byte 38
+create table t(a text default 'x)
+    schema: 30 0
+select a from t
+    the schema is not understood at byte 30
+select a from t
+    good int
+create table t as select 1
+    schema: 15 0
+select a from t
+    the schema is not understood at `as`, byte 15
+select a from t
+    `t`: the schema has no such table; it has none
+create temp table t(a integer)
+    schema: 7 0
+select a from t
+    the schema is not understood at `temp`, byte 7
+select a from t
+    good int?
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    good int?
+create table s.t(a integer)
+    schema: 14 0
+select a from t
+    the schema is not understood at byte 14
+select a from t
+    good int?
+select a from t
+    good int
+select id, name from items => "id" integer not null primary key, "name" text not null
+    good big text
+select id, name from items =>  "NAME" text,id integer 
+    good big text
+select id as "userId", name as "a""b" from items => "userId" integer not null, "a""b" text
+    good big text
+select id as "userId" from items => "userid" integer not null
+    good big
+select id as "userId" from items => userID integer not null
+    good big
+select id as x, name as "X" from items => "x" integer
+    good big text
+select name as "X", id as x from items => "x" integer
+    the row type reads `"x" integer`, and the column of the query is a text
+select id as "nameWithMoreThanEightLetters" from items => "NAMEWITHMORETHANEIGHTLETTERS" integer
+    good big
+select id as "select" from items => "select" integer
+    good big
+select id as "Ä" from items => "Ä" integer
+    good big
+select id as "Ä" from items => "ä" integer
+    the row type reads `"ä"`, and the query has no such column
+select id, note from items => "id", "note"
+    good big text?
+select id, note from items => "note" primary key, "id" default 'a b'
+    good big text?
+select id, note from items => "note" not null, "id" check (id <> '{')
+    good big text?
+select id from items => "id" intger not null
+    the row type gives `"id" intger` none of the types integer, real, text and blob
+select id from items => "id" any
+    the row type gives `"id" any` none of the types integer, real, text and blob
+select id from items => "id" "integer"
+    the row type gives `"id" "integer"` none of the types integer, real, text and blob
+select note from items => "note" text not null
+    the row type reads `"note" text not null`, and the column of the query may be null
+select note from items => "note" text check (note is not null)
+    good text?
+select note from items => "note" text default 'not null' not null
+    good text?
+select id, note from items => "id" integer not null check (id & 1 <> '{'), "note" text collate nocase
+    good big text?
+select id, note from items => "id" integer not null check (id & 1 <> '{'), "note" real collate nocase
+    the row type reads `"note" real`, and the column of the query is a text
+select id, note from items => "id" integer not null references keep(id), "nope" text unique
+    the row type reads `"nope"`, and the query has no such column
+select id from items => "id"
+    good big
+select id from items => "id
+    the row type reads `"`, and the query has no such column
+select id from items => [id] integer
+    the row type reads `[id]`, and the query has no such column
+select id from items => "" integer
+    the row type reads `"`, and the query has no such column
+select id from items => id integer,
+    good big
+select id from items => , id integer
+    the row type reads `,`, and the query has no such column
+select id from items => 'id' integer
+    the row type reads `'id'`, and the query has no such column
+select a, b from t cross join u
+    good text int?
+select a, b, c from t
+    `c`: the table `t` has no such column; it has a, b
+create table t(a text check (a ~-- )
+    schema: 36 0
+create table t(a text default 'a' ~ 'b')
+    schema: 34 0
+select a from t
+    the schema is not understood at byte 34

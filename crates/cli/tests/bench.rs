@@ -39,7 +39,7 @@ bench "each: with a vector" {
   let v = fill(500);
   bench.each(
     proc(i) => loop (j: i64 = 0, s: i64 = i) -> i64 where 0 <= j {
-      if j < vec.len(v) { continue(j + 1, i64.xor(s * 3, v[j])) } else { break(s) }
+      if j < vec.len(v) { continue(j + 1, i64.xor(s *% 3, v[j])) } else { break(s) }
     },
   );
   vec.drop(v);
@@ -93,14 +93,17 @@ bench "twice" { bench.each(proc(i) => i * i); bench.each(proc(i) => i); }
 bench "inside" { helper() }
 bench "overflows" { deep(0) }
 bench "constant" { 5 }
+bench "too large" { bench.each(proc(i) => (9223372036854775807 - i) + 2 * i); }
 "#,
     );
     let out = bench(&dir, &["b.vow", "--seconds", "0.05", "--json"]);
     assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
-    let got = node_json(&out.stdout, "j.benches.map(b => b.name + '=' + (b.reason ?? b.notes.join()).split(':')[0]).join('\\n')");
-    let want =
-        "never=it measures nothing\ntwice=it measures two things\ninside=it measures two things\noverflows=stack overflow (SIGSEGV)\n\
-                constant=this costs no more than the loop around it";
+    let got = node_json(
+        &out.stdout,
+        "j.benches.map(b => b.name + '=' + (b.reason ?? b.notes.join()).replace(/^b\\.vow:\\d+:\\d+: /, '').split(':')[0]).join('\\n')",
+    );
+    let want = "never=it measures nothing\ntwice=it measures two things\ninside=it measures two things\noverflows=stack overflow\n\
+                constant=this costs no more than the loop around it\ntoo large=the sum does not fit into an `i64` (status 134)";
     assert_eq!(got, want);
     // An error is one of the file, as in `vow check`.
     write(&dir, "bad.vow", "bench \"x\" { 1 }\nbench \"\" { 2 }\n");

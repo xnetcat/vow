@@ -21,7 +21,7 @@ type look.Look {
 // ----- Numbers inside of numbers -----
 
 // The `n` lowest bits set.
-fn look.ones(n: i64) -> i64 { i64.shl(1, n) - 1 }
+fn look.ones(n: i64) -> i64 { i64.shl(1, n) -% 1 }
 
 // `x` brought into `lo..hi`.
 fn look.within(x: i64, lo: i64, hi: i64) -> i64 {

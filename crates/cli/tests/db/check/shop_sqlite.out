@@ -1,0 +1,728 @@
+select id, email, name from users where id = ?
+    good int text text?
+select * from users where email = ? limit 1
+    good int text text? text int text text?
+select count(*) from users
+    good int
+select u.id, u.email, o.total_cents from users u join orders o on o.user_id = u.id where u.id = ? order by o.placed_at desc
+    good int text int
+select u.id, count(o.id) as n from users u left join orders o on o.user_id = u.id group by u.id having count(o.id) > 3 order by n desc
+    good int int
+select u.id, count(o.id) as n from users as u left outer join orders as o on o.user_id = u.id group by u.id having n > 3
+    good int int
+select p.title, sum(oi.qty * oi.unit_cents) as revenue from order_items oi inner join products p on p.id = oi.product_id group by p.id, p.title order by revenue desc limit 10
+    good text int
+select id, title from products where active = 1 order by id limit ? offset ?
+    good int text
+select id, title from products where title like '%' || ? || '%'
+    good int text
+select id from products where lower(title) like lower(?) escape '\' or sku = ?
+    good int
+select id from products where category_id in (select id from categories where slug in ('a', 'b', 'c'))
+    good int
+select id from products p where exists (select 1 from order_items oi where oi.product_id = p.id and oi.qty > ?)
+    good int
+select id from products p where not exists (select 1 from reviews r where r.product_id = p.id)
+    good int
+select id, case when stock = 0 then 'out' when stock < 5 then 'low' else 'ok' end as state from products
+    good int text
+select id, case status when 'new' then 1 when 'paid' then 2 else 0 end from orders
+    good int int
+select id, coalesce(name, email) as shown from users
+    good int text
+select coalesce(sum(total_cents), 0) from orders where status <> 'cancelled'
+    good int
+select strftime('%Y-%m', placed_at) as month, sum(total_cents) from orders group by month order by month
+    good text? int
+select date(placed_at) d, count(*) from orders where placed_at >= date('now', '-30 days') group by d
+    good text? int
+select avg(stars), min(stars), max(stars) from reviews where product_id = 1
+    good real? int? int?
+select product_id, round(avg(stars), 1) as a, count(*) from reviews group by product_id having avg(stars) >= 4
+    good int real int
+insert into users (email, password_hash) values (?, ?)
+    good
+insert into users (email, password_hash) values (?, ?) returning id, created_at
+    good int text
+insert into product_tags (product_id, tag_id) values (?, ?) on conflict do nothing
+    good
+insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value
+    good
+insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where settings.value is not excluded.value
+    good
+insert or replace into settings (key, value) values (?, ?)
+    good
+insert or ignore into tags (name) values (?)
+    good
+insert into tags (name) values ('a'), ('b'), ('c')
+    good
+insert into product_tags (product_id, tag_id) select p.id, t.id from products p cross join tags t where t.name = 'new'
+    good
+update orders set status = ? where id = ?
+    good
+update products set stock = stock - 1 where id = ? and stock > 0
+    good
+update orders set status = 'shipped', shipped_at = datetime('now') where id = ? and shipped_at is null returning id
+    good int
+update orders set total_cents = (select sum(qty * unit_cents) from order_items where order_id = orders.id) where id = ?
+    `total_cents = (select sum(qty * unit_cents) from order_items where order_id = orders.id)` may be null, and the column `total_cents` is `not null`
+update orders set total_cents = (select coalesce(sum(qty * unit_cents), 0) from order_items where order_id = orders.id) where id = ?
+    good
+delete from sessions where expires_at < ?
+    good
+delete from sessions where user_id = ? returning token
+    good text?
+delete from sessions
+    good
+select distinct city from addresses order by city collate nocase
+    good text
+select a.city, u.name from addresses a, users u where a.user_id = u.id
+    good text text?
+select c.title, p.title as parent from categories c left join categories p on p.id = c.parent_id
+    good text text?
+select max(price_cents) from products where category_id = 3
+    good int?
+select title, price_cents / 100.0 as price from products
+    good text real?
+select "group", "when", [weird name], `tick` from "order log"
+    good text text? text? int?
+select id /* the key */, email -- its mail
+    `id`: there is no table here that could have such a column
+ from users
+    `from`: this check does not know this here; `sql.run` and its like take a query unchecked
+select u.*, a.city from users u join addresses a on a.user_id = u.id
+    good int text text? text int text text? text
+select o.id, (select count(*) from order_items i where i.order_id = o.id) as lines from orders o
+    good int int
+select id from orders where placed_at between '2024-01-01' and '2024-12-31'
+    good int
+select id from users where name is not null and trim(name) <> ''
+    good int
+select group_concat(name, ', ') from tags
+    `group_concat`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select t.name, count(*) from tags t join product_tags pt on pt.tag_id = t.id group by t.name order by 2 desc, 1
+    good text int
+select id from products order by random() limit 5
+    good int
+select cast(price_cents as real) / 100 from products
+    good real?
+select u.id from users u join orders o using (user_id)
+    `using`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select oi.qty from orders o join order_items oi on oi.order_id = o.id join products p on oi.product_id = p.id left join categories c on c.id = p.category_id where c.slug = 'books'
+    good int
+select id from products where weight > 1.5 and stock >= 10 or not active
+    good int
+select last_insert_rowid()
+    good int
+select changes()
+    good int
+select exists(select 1 from users where is_admin = 1)
+    good int
+select id, title from products where (category_id, stock) = (1, 2)
+    `,` cannot stand here
+select json_extract(data, '$.x') from products
+    `json_extract`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select count(distinct user_id) from orders
+    good int
+select count(*) filter (where status = 'paid') from orders
+    good int
+select sum(case when status = 'paid' then total_cents else 0 end) as paid from orders
+    good int?
+select substr(email, instr(email, '@') + 1) as domain, count(*) c from users group by domain order by c desc
+    good text int
+select id from orders where user_id = ? order by placed_at desc, id desc limit 20
+    good int
+select id from orders where user_id = ?1 or id = ?1
+    the number of parameters of the query is 1, and the number of values is 0
+select id from orders where user_id = ?1 or id = ?1
+    good int
+select rowid, email from users
+    `rowid`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, created_at, updated_at
+select p.id, ifnull(r.a, 0) from products p left join (select product_id, avg(stars) as a from reviews group by product_id) r on r.product_id = p.id
+    good int real
+with recent as (select id from orders) select count(*) from recent
+    `with`: this check does not know this here; `sql.run` and its like take a query unchecked
+select 1 union select 2
+    `union`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select id, row_number() over (order by id) from users
+    `row_number`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select julianday('now') - julianday(placed_at) from orders
+    `julianday`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select replace(title, 'a', 'b'), length(title), upper(title), abs(stock) from products
+    good text int text int
+select unixepoch()
+    good int
+select total(total_cents) from orders
+    `total`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select id from users where email glob '*@x.com'
+    good int
+select hex(data), typeof(data) from products
+    `typeof`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select id from users order by name nulls last
+    good int
+select max(stock, 5), min(1, 2) from products
+    the number of values is 2, and what is wanted is 1
+insert into addresses (user_id, street, city) values (1, 'a', 'b'), (2, 'c', 'd')
+    good
+insert into users default values
+    `default` cannot stand here: it is a word of SQL, and a name only in quotes
+insert into order_items values (1, 2, 3, 400)
+    good
+update users set name = null, updated_at = current_timestamp where id = 1
+    good
+update products set price_cents = round(price_cents * 1.1) where id = 1
+    `price_cents = round(price_cents * 1.1)`: a real number and a whole number do not fit together
+update products set price_cents = cast(round(price_cents * 1.1) as integer) where id = 1
+    good
+update products set active = not active where id = 1
+    good
+update products set active = false
+    good
+update order_items set qty = qty + 1 from products where products.id = order_items.product_id and products.active
+    good
+replace into settings(key, value) values ('a', 'b')
+    good
+update orders set total_cents = coalesce((select sum(qty * unit_cents) from order_items where order_id = orders.id), 0) where id = ?
+    good
+insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where value is not null
+    good
+insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where excluded.value is not null
+    good
+select 1 from (select 1 as x)
+    a select in place of a table needs a name behind it: `(select ..) as x`
+select count(*) as total from orders
+    good int
+select id from users where id = -1
+    good int
+select 'a' || 1
+    good text
+insert into tags(name) select 'x' where not exists (select 1 from tags where name = 'x')
+    good
+select id, emial from users where id = ?
+    `emial`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, created_at, updated_at
+select id from user where id = ?
+    `user`: the schema has no such table; it has users, addresses, categories, products, orders, order_items, reviews, tags, product_tags, sessions, order log, settings
+select id from users where id = ?
+    `id = ?`: a whole number and a text do not fit together
+select id from users where id = ?
+    the number of parameters of the query is 1, and the number of values is 0
+select id from users where id = ?
+    the number of parameters of the query is 1, and the number of values is 2
+select u.id from users u join orders o on o.usr_id = u.id where u.id = ?
+    `usr_id`: the table `o` has no such column; it has id, user_id, status, total_cents, note, placed_at, shipped_at
+select id from users u join orders o on o.user_id = u.id
+    `id`: more than one table has such a column; write the name of the table before it
+select o.id from orders o where o.user_id in (select id, email from users)
+    the number of values is 2, and what is wanted is 1
+insert into users (email) values ('a')
+    a new row needs a value for the column `password_hash`, which is `not null` and has no default
+insert into users (email, password_hash) values ('a')
+    the number of values is 1, and what is wanted is 2
+insert into users (email, password_hash) values ('a', null)
+    `null` may be null, and the column `password_hash` is `not null`
+insert into users (email, password_hash) values ('a', ?)
+    `?` may be null, and the column `password_hash` is `not null`
+update users set email = null
+    `email = null` may be null, and the column `email` is `not null`
+update users set is_admin = 'yes'
+    `is_admin = 'yes'`: a text and a whole number do not fit together
+update products set stock = 1.5
+    `stock = 1.5`: a real number and a whole number do not fit together
+select lowr(email) from users
+    `lowr`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select substr(email) from users
+    the number of values is 1, and what is wanted is 2
+select id from users where name = 5
+    `name = 5`: a text and a whole number do not fit together
+select id from users where name = null
+    good int
+select id from users group by
+    the query ends too early
+select id from users order by nme
+    `nme`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, created_at, updated_at
+select id frm users
+    `id`: there is no table here that could have such a column
+select x.id from users u
+    `x`: the query has no such table; it has u
+insert into settings(key) values ('a') on conflict (value) do nothing
+    `(value)`: no key of the table has these columns
+update settings set ky = 'a'
+    `ky`: the table has no such column; it has key, value
+delete from setings
+    `setings`: the schema has no such table; it has users, addresses, categories, products, orders, order_items, reviews, tags, product_tags, sessions, order log, settings
+select sum(email) from users
+    `sum(email)`: a text does not fit here
+select id from users limit 'a'
+    `'a'` cannot stand here
+select id from products where weight like 5
+    `weight like 5`: a real number and a whole number do not fit together
+select id from users where count(*) > 1
+    `count` is a function over many rows and cannot be used here
+insert into tags values (1)
+    the number of values is 1, and what is wanted is 2
+insert into tags (id, name) values (1, 'a', 'b')
+    the number of values is 3, and what is wanted is 2
+update orders set total_cents = (select sum(qty) from order_items)
+    `total_cents = (select sum(qty) from order_items)` may be null, and the column `total_cents` is `not null`
+select id from orders where note
+    `where note`: a text and a whole number do not fit together
+select id, email from users where id in ('a')
+    `id in ('a'`: a whole number and a text do not fit together
+insert into sessions(user_id, expires_at) values (1, 2)
+    good
+insert into order_items(order_id, product_id, unit_cents) values (1, 2, null)
+    `null` may be null, and the column `unit_cents` is `not null`
+select id from users where email = 'a
+    `'` cannot stand here
+select id from users; delete from users
+    `delete` cannot stand here: it is a word of SQL, and a name only in quotes
+select name + 1 from users
+    `name + 1`: a text and a whole number do not fit together
+insert into reviews(product_id, user_id, stars, created_at) select id, title, 5, 'x' from products
+    `select id, title, 5, 'x' from products`: a text and a whole number do not fit together
+select count(id, email) from users
+    the number of values is 2, and what is wanted is 1
+select max(count(*)) from users
+    `count` is a function over many rows and cannot be used here
+select * from users group by id having emial = 1
+    `emial`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, created_at, updated_at
+select ? + 1
+    good int
+select ?
+    good int
+select coalesce(?, name) from users
+    good text
+select coalesce(?, name) from users
+    `coalesce(?, name)`: a text and a whole number do not fit together
+select id from users where ? = ?1
+    good int
+select id from users where id = ? or name = ?1
+    `name = ?1`: a text and a whole number do not fit together
+select distinct city from addresses order by length(zip)
+    good text
+select distinct name from users order by id
+    good text?
+select upper(email) as e from users where e = 'A'
+    good text
+select upper(email) as e from users group by e having e = 'A'
+    good text
+select id as name, name from users order by name
+    good int text?
+select count(*), id from users
+    good int int?
+select sum(qty) + qty from order_items
+    good int?
+select u.id from users u, orders o where id = 1
+    `id`: more than one table has such a column; write the name of the table before it
+select 1 from users where 'a'
+    `where 'a'`: a text and a whole number do not fit together
+select id from users where name like null
+    good int
+select id from users where 1
+    good int
+select id from users where id between 1 and 'b'
+    `id between 1 and 'b'`: a whole number and a text do not fit together
+select id from users where id in (1, 'b')
+    `id in (1, 'b'`: a whole number and a text do not fit together
+select id from users where id in (1, name)
+    `id in (1, name`: a whole number and a text do not fit together
+select id from users where (select id from orders) = 1
+    good int
+select id from users where id = (select id, user_id from orders)
+    the number of values is 2, and what is wanted is 1
+select max(1, 2)
+    the number of values is 2, and what is wanted is 1
+select sum(distinct title) from products
+    `sum(distinct title)`: a text does not fit here
+select abs(title) from products
+    `abs(title)`: a text does not fit here
+select -(-title) from products
+    `-title`: a text and a real number do not fit together
+select id % 2.5 from users
+    good real?
+select weight % 2 from products
+    good real?
+select price_cents % 2 from products
+    good int?
+select stars / 0.5 from reviews
+    good real?
+select id from users limit 1.5
+    `1.5` cannot stand here
+select id from users limit id
+    `id`: this check does not know this here; `sql.run` and its like take a query unchecked
+insert into tags (id) values (1)
+    a new row needs a value for the column `name`, which is `not null` and has no default
+insert into tags (id, name) values (default, 'a'), (2)
+    `default` cannot stand here: it is a word of SQL, and a name only in quotes
+insert into tags (name) select id from tags
+    `select id from tags`: a whole number and a text do not fit together
+insert into tags (name) select name, id from tags
+    the number of values is 2, and what is wanted is 1
+insert into tags (name) values ('a') returning nme
+    `nme`: the table `tags` has no such column; it has id, name
+insert into tags (name) values ((select id from users limit 1))
+    `(select id from users limit 1)`: a whole number and a text do not fit together
+insert into order_items values (1, 2)
+    the number of values is 2, and what is wanted is 4
+insert into settings values ('k')
+    the number of values is 1, and what is wanted is 2
+insert into reviews (product_id, user_id, stars) values (1, 2, 5) on conflict (product_id) do nothing
+    a new row needs a value for the column `created_at`, which is `not null` and has no default
+insert into reviews (product_id, user_id, stars) values (1, 2, 5) on conflict (user_id, product_id) do nothing
+    a new row needs a value for the column `created_at`, which is `not null` and has no default
+insert into orders (user_id) values (1) on conflict (user_id) do nothing
+    a new row needs a value for the column `placed_at`, which is `not null` and has no default
+insert into settings (key, value) values ('a', 'b') on conflict (key) do update set value = value
+    good
+insert into settings (key, value) values ('a', 'b') on conflict (key) do update set key = excluded.kay
+    `kay`: the table `excluded` has no such column; it has key, value
+update settings set value = 'a', value = 'b'
+    `value` stands here for the second time
+update settings set settings.value = 'a'
+    `.` cannot stand here
+update settings s set value = 'a' where settings.key = 'x'
+    `s`: this check does not know this here; `sql.run` and its like take a query unchecked
+update tags set id = null
+    `id = null` may be null, and the column `id` is `not null`
+delete from settings s where settings.key = 'a'
+    `s`: this check does not know this here; `sql.run` and its like take a query unchecked
+delete from settings returning 1, nope
+    `nope`: the table `settings` has no such column; it has key, value
+select settings.* from settings s
+    `settings`: the query has no such table; it has s
+select u.* from users
+    `u`: the query has no such table; it has users
+select * from users u join users u on true
+    `u` stands here for the second time
+select * from users, users
+    `users` stands here for the second time
+select id from users join orders on users.id = orders.user_id
+    `id`: more than one table has such a column; write the name of the table before it
+select case when 1 then 2 end
+    good int?
+select case id when 'a' then 2 end from users
+    `when 'a'`: a text and a whole number do not fit together
+select cast(is_admin as integer) from users
+    good int
+select cast(is_admin as bigint) from users
+    good int
+select cast(created_at as integer) from users
+    good int
+select cast('a' as nosuch)
+    `nosuch`: this check does not know this here; `sql.run` and its like take a query unchecked
+select cast(weight as boolean) from products
+    `boolean`: this check does not know this here; `sql.run` and its like take a query unchecked
+select created_at + 1 from users
+    `created_at + 1`: a text and a whole number do not fit together
+select created_at - created_at from users
+    `created_at - created_at`: a text and a text do not fit together
+select created_at || 'a' from users
+    good text
+select id || name from users
+    good text?
+select id || id from users
+    good text
+select is_admin > 1 from users
+    good int
+select is_admin + 1 from users
+    good int
+select is_admin = 'maybe' from users
+    `is_admin = 'maybe'`: a whole number and a text do not fit together
+select not name from users
+    `not name`: a text and a whole number do not fit together
+select name is true from users
+    `name is true`: a text and a whole number do not fit together
+select name and true from users
+    `name and true`: a text and a whole number do not fit together
+select substr(title, 'a') from products
+    `substr(title, 'a')`: a text and a text do not fit together
+select substr(title, 1, 2, 3) from products
+    the number of values is 4, and what is wanted is 3
+select replace(title, 1, 2) from products
+    `replace(title, 1,`: a whole number and a text do not fit together
+select round(price_cents, 1), round(price_cents, weight) from products
+    `round(price_cents, weight)`: a real number and a whole number do not fit together
+select round('a')
+    `round('a')`: a text does not fit here
+select avg(created_at) from users
+    `avg(created_at)`: a text does not fit here
+select sum(1), avg('a')
+    `avg('a')`: a text does not fit here
+select nullif(id, 'a') from users
+    `nullif(id, 'a')`: a text and a whole number do not fit together
+select nullif(id, name) from users
+    `nullif(id, name)`: a text and a whole number do not fit together
+select "ID" from users
+    good int
+select 'it''s', "email" from USERS
+    good text text
+select U.ID from users u
+    good int
+select now(1)
+    `now`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select lower(1)
+    `lower(1)`: a whole number does not fit here
+select lower(null), length(null), abs(null)
+    good text? int? null?
+select null = 1, null + 1, null || 'a'
+    good int? int? text?
+select coalesce(null, null)
+    good null?
+select case when true then null else null end
+    good null?
+select id from users group by id, name order by email
+    good int
+select name from users group by id
+    good text?
+select name from users group by email
+    good text?
+select key, value from settings group by key
+    good text text?
+select user_id, product_id, body from reviews group by user_id, product_id
+    good int int text?
+select o.note, u.name from orders o join users u on u.id = o.user_id group by o.id
+    good text? text?
+select 1 from orders group by 2
+    `2`: the number of columns of the result is 1
+select id from users order by 2
+    `2`: the number of columns of the result is 1
+select id from users order by 'a'
+    good int
+select id from users group by 'a'
+    good int
+select id, id from users order by id
+    good int int
+select id as a, name as a from users order by a
+    good int text?
+select id from users where id = 99999999999999999999
+    good int
+select 9999999999999999999 + id from users
+    good real
+select 5 from users where stock = 1
+    `stock`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, created_at, updated_at
+select exists(select nope from users)
+    `nope`: no table of the query has such a column
+select 1 where exists (select 1 from users where nope = 1)
+    `nope`: no table of the query has such a column
+select 1 = 1 = 1
+    `=` cannot stand here
+select 1 < 2 < 3
+    `<` cannot stand here
+select a.b.c from users a
+    `b`: the table `a` has no such column; it has id, email, name, password_hash, is_admin, created_at, updated_at
+select id from users where id is null = true
+    `=` cannot stand here
+select id from users where not id = 1 is null
+    `is` cannot stand here: it is a word of SQL, and a name only in quotes
+select x.id from (select id from users) as x
+    good int
+select x.id, x.n from (select id, name as n from users) x
+    good int text?
+select id from (select id, name from users) as x where name is null
+    good int
+select x.email from (select id from users) as x
+    `email`: the table `x` has no such column; it has id
+select * from (select id, name from users) as x join orders o on o.user_id = x.id
+    good int text? int int text int text? any any?
+select x.n from (select count(*) as n from users) as x
+    good int
+select x.n from (select count(*) from users) as x
+    `n`: the table `x` has no such column; it has none
+select x.id from (select id, id from users) as x
+    `x`: two columns of this select have the name `id`; give one of them another name with `as`
+select x.a from (select id as a, name as a from users) as x
+    `x`: two columns of this select have the name `a`; give one of them another name with `as`
+select u.id from users u join (select user_id, sum(total_cents) as t from orders group by user_id) as o on o.user_id = u.id
+    good int
+select u.id from users u join (select user_id from orders where user_id = u.id) as o on o.user_id = u.id
+    `u`: the query has no such table; it has orders
+select u.id from users u left join (select user_id, 1 as one from orders) as o on o.user_id = u.id where o.one is null
+    good int
+select o.one from users u left join (select user_id, 1 as one from orders) as o on o.user_id = u.id
+    good int?
+select x.id from (select id from users order by id limit 5) as x order by x.id
+    good int
+select x.id from (select id from users;) as x
+    `;` cannot stand here
+select x.id from (update users set name = 'a') as x
+    `update` cannot stand here: it is a word of SQL, and a name only in quotes
+select x.id from (select id from users) as users
+    `x`: the query has no such table; it has users
+select users.id from (select id from users) as x
+    `users`: the query has no such table; it has x
+select x.id from (select y.id from (select id from users) as y) as x
+    good int
+select x.id from (select y.id from (select id from users) as y where y.name = 'a') as x
+    `name`: the table `y` has no such column; it has id
+select id from users where exists (select 1 from (select user_id from orders where user_id = users.id) as o)
+    good int
+select count(*) filter (where total_cents > 5) from orders
+    good int
+select sum(total_cents) filter (where total_cents > 5) as s from orders
+    good int?
+select count(*) filter (total_cents > 5) from orders
+    `(` cannot stand here
+select lower(name) filter (where id = 1) from users
+    `(` cannot stand here
+select count(*) filter (where count(*) > 1) from orders
+    `count` is a function over many rows and cannot be used here
+select count(*) filter (where 'a') from orders
+    `where 'a'`: a text and a whole number do not fit together
+select user_id, count(*) filter (where status = 'x') as n from orders group by user_id having count(*) filter (where status = 'y') > 1
+    good int int
+select user_id from orders where count(*) filter (where status = 'x') > 1
+    `count` is a function over many rows and cannot be used here
+select id from users where name is distinct from 'a'
+    good int
+select id from users where name is not distinct from null
+    good int
+select id from users where name is distinct from 5
+    `name is distinct from 5`: a text and a whole number do not fit together
+select id from users where name is distinct 'a'
+    `distinct` cannot stand here: it is a word of SQL, and a name only in quotes
+select id is distinct from 1 from users
+    good int
+select id is not 1 from users
+    good int
+select id is 1 and 1 from users
+    good int
+select name is name from users
+    good int
+select name is null is null from users
+    `is` cannot stand here: it is a word of SQL, and a name only in quotes
+select id = 1 is null from users
+    `is` cannot stand here: it is a word of SQL, and a name only in quotes
+select id is 1 = 1 from users
+    `=` cannot stand here
+insert or ignore into tags (name) values ('a')
+    good
+insert or replace into tags (name) values ('a')
+    good
+insert or replace into tags (id, name) values (1, 'a')
+    good
+insert or update into tags (name) values ('a')
+    `update` cannot stand here: it is a word of SQL, and a name only in quotes
+insert or abort into tags (name) values ('a')
+    `abort`: this check does not know this here; `sql.run` and its like take a query unchecked
+replace into tags (name) values ('a')
+    good
+insert or replace into tags (name) values ('a') on conflict do nothing
+    good
+insert or ignore into tags (name) values ('a') returning id
+    good int
+insert or ignore into tags (nam) values ('a')
+    `nam`: the table has no such column; it has id, name
+insert or ignore into settings (key) values ('a')
+    good
+insert or ignore into settings (key, value) values ('a', null)
+    good
+select id from users where name = 'a' collate nocase
+    good int
+select id from users order by name collate nocase
+    good int
+select id from users order by name collate nocase desc
+    good int
+select id from users order by email collate nosuch
+    `nosuch`: this check does not know this here; `sql.run` and its like take a query unchecked
+select id from users where id collate nocase = 1
+    `id collate nocase`: a whole number and a text do not fit together
+select id from users where name like 'a!%' escape '!'
+    good int
+select id from users where name like 'a!%' escape '!!'
+    `'!!'` cannot stand here
+select id from users where name like 'a!%' escape ''
+    `''` cannot stand here
+select id from users where name like 'a!%' escape name
+    `name` cannot stand here
+select id from users where name like 'a!%' escape 'é'
+    `'é'` cannot stand here
+select id from users where name not like 'a!%' escape '!' and id = 1
+    good int
+select id from users where name = 'a' escape '!'
+    `escape` cannot stand here: it is a word of SQL, and a name only in quotes
+select id from users where name glob 'a*'
+    good int
+select id from users where name not glob 'a*'
+    good int
+select id from users where id glob 'a*'
+    `id glob 'a*'`: a whole number and a text do not fit together
+select id from users where name glob 'a*' escape '!'
+    `escape` cannot stand here: it is a word of SQL, and a name only in quotes
+update orders set status = u.name from users u where u.id = orders.user_id
+    `status = u.name` may be null, and the column `status` is `not null`
+update orders set status = u.email from users u where u.id = orders.user_id
+    good
+update orders set status = u.email from users u where u.id = orders.user_id returning id
+    good int
+update orders set status = u.email from users u where u.id = orders.user_id returning u.id
+    `u`: the query has no such table; it has orders
+update orders set status = u.email from users as u join tags t on t.id = u.id where u.id = orders.user_id
+    good
+update orders set status = 'x' from users where id = 1
+    `id`: more than one table has such a column; write the name of the table before it
+update orders set status = 'x' from orders where id = 1
+    `orders` stands here for the second time
+update orders set status = 'x' from orders o where o.id = orders.id
+    good
+update orders set status = 'x' from (select id as uid from users) as u where u.uid = orders.user_id
+    good
+update orders as o set status = 'x' where o.id = 1
+    good
+update orders as o set status = 'x' where orders.id = 1
+    `orders`: the query has no such table; it has o
+update orders as o set o.status = 'x' where o.id = 1
+    `.` cannot stand here
+update orders as o set status = 'x' where id = 1 returning id
+    good int
+update orders o set status = 'x' where o.id = 1
+    `o`: this check does not know this here; `sql.run` and its like take a query unchecked
+delete from orders as o where o.id = 1
+    good
+delete from orders o where o.id = 1
+    `o`: this check does not know this here; `sql.run` and its like take a query unchecked
+delete from orders using users where users.id = orders.user_id
+    `using`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select id::text from users
+    `id`: there is no table here that could have such a column
+select id from users for update
+    `update` cannot stand here: it is a word of SQL, and a name only in quotes
+select id is true from users
+    good int
+select id is not false from users
+    good int
+select interval '1 day'
+    `interval`: there is no table here that could have such a column
+select data->>'a' from products
+    `->>`: this check does not know this here; `sql.run` and its like take a query unchecked
+select data->'a' from products
+    `->`: this check does not know this here; `sql.run` and its like take a query unchecked
+select date '2020-01-01'
+    `date`: there is no table here that could have such a column
+select id from users where id = any(select user_id from orders)
+    `any`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select coalesce((select count(*) from orders), 0)
+    good int
+select (select count(*) from orders where user_id = users.id) from users
+    good int
+select (select count(*) from orders group by user_id) from users
+    good int?
+select (select count(*) from orders having count(*) > 5) from users
+    `having` cannot stand here: it is a word of SQL, and a name only in quotes
+select (select count(*) from orders limit 0) from users
+    good int?
+select (select 1 limit 0)
+    good int?
+select (select 1 where 0)
+    good int?
+update orders set total_cents = (select count(*) from order_items where order_id = orders.id)
+    good
+update orders set total_cents = (select count(*) from order_items limit 1)
+    `total_cents = (select count(*) from order_items limit 1)` may be null, and the column `total_cents` is `not null`
+update orders set total_cents = (select count(*) from order_items limit 0)
+    `total_cents = (select count(*) from order_items limit 0)` may be null, and the column `total_cents` is `not null`
+update orders set total_cents = (select count(*) from order_items having 1 = 2)
+    `having` cannot stand here: it is a word of SQL, and a name only in quotes
+update orders set total_cents = (select 1)
+    good
+update orders set total_cents = (select 1 where 1 = 2)
+    `total_cents = (select 1 where 1 = 2)` may be null, and the column `total_cents` is `not null`

@@ -1,0 +1,20 @@
+// The whole numbers of 16 bits with a sign, from -32768 to 32767, as a type that refines `i64`. `import "std/i16.vow";`
+//
+// It is an `i64` for which the compiler knows the bounds. An `i64` goes in where they are proved, and `i16` goes in wherever an `i64` is
+// expected. The other ways in have names: `i16.check(x)` tests and gives an `option.Option(i16)`, `i16.wrap(x)` keeps the lowest
+// bits, and `i16.sat(x)` takes the nearest number there is. The result of `a + b` is an `i64`.
+//
+// It takes 64 bits, like any number. `Bytes`, `I16s` and `I32s` hold many small ones in less.
+
+import "std/option.vow";
+
+type i16 = i64 where self in -32768..=32767
+
+// The number that the lowest 16 bits of `x` are, the highest of them for the sign: `i16.wrap(32768)` is -32768.
+fn i16.wrap(x: i64) -> i16 {
+  let low = i64.and(x, 65535);
+  if low < 32768 { low } else { low - 65536 }
+}
+
+// The number of the type that is nearest to `x`.
+fn i16.sat(x: i64) -> i16 { if x < -32768 { -32768 } else if 32767 < x { 32767 } else { x } }

@@ -299,12 +299,12 @@ type inflate.Copied(cap: i64) : Own {
 // The length that `bits` begin with, the entry for which is `e`.
 fn inflate.length(bits: i64, e: i64) -> i64 {
   let symbol = i64.shr_u(e, 24);
-  let more = i64.shr_u(i64.and(bits, i64.shl(1, e) - 1), e - inflate.more_of(symbol));
+  let more = i64.shr_u(i64.and(bits, i64.shl(1, e) -% 1), e - inflate.more_of(symbol));
   3 + inflate.least_of(symbol) + i64.and(more, 31)
 }
 
 fn inflate.distance(bits: i64, d: i64) -> i64 {
-  let more = i64.shr_u(i64.and(bits, i64.shl(1, d) - 1), i64.shr_u(d, 8));
+  let more = i64.shr_u(i64.and(bits, i64.shl(1, d) -% 1), i64.shr_u(d, 8));
   1 + i64.shr_u(d, 16) + i64.and(more, 8191)
 }
 

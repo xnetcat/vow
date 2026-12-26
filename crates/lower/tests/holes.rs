@@ -101,6 +101,24 @@ proc main() -> i64 {{
     }
 }
 
+/// A sum in front of the recursion, or beside it, that stops the program if it does not fit. It may
+/// stop one round earlier than with the recursion, so it does not keep a loop from being one.
+#[test]
+fn sums_that_may_stop() {
+    let env = check(&format!(
+        r#"{LIST}
+proc add(l: L, k: i64) -> L {{ match l {{ nil => L.nil, cons(x, r) => L.cons(i64.add_or_stop(x, k), add(r, k)) }} }}
+proc after(l: L, k: i64) -> L {{ match l {{ nil => L.nil, cons(x, r) => {{ let r = after(r, k); L.cons(i64.mul_or_stop(x, k), r) }} }} }}
+proc main() -> i64 {{ io.print_i64(sum(after(add(upto(0, 1000000), 7), 3), 0)); 0 }}"#
+    ));
+    let here = vow_lower::lower_for(&env, host()).unwrap();
+    assert_eq!(filled(&here).len(), 3, "{:?}", filled(&here));
+    let expected = (0..1_000_000i64).fold(0i64, |a, x| a.wrapping_mul(31).wrapping_add((x + 7) * 3));
+    for o in [native(&here), native_with(&here, &Options::default()), wasm(&vow_lower::lower_for(&env, Target::Wasm).unwrap())] {
+        assert_eq!(lines(&o), [expected]);
+    }
+}
+
 /// The hole is where the value ends up: in the middle, in the last of two places, in a block that
 /// holds a pair, under fields of every kind.
 #[test]

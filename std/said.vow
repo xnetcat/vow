@@ -1,0 +1,24 @@
+// What a condition says when it does not hold. `import "std/said.vow";`
+//
+//   fn even(n: i64) -> Bool decreases n { .. }
+//
+//   fn even.says(n: i64) -> said.Text { said.Text.number(n, said.Text.text(" is odd", said.Text.end)) }
+//
+// When the compiler cannot prove a condition that comes to `even(7)`, it computes `even.says(7)`, and the message is `7 is odd`. The function
+// has the parameters of the one it speaks of, and is used for nothing else: it cannot make a condition true.
+
+import "std/text.vow";
+
+// A list of pieces. `which` is a parameter of the function, counted from 1, that is a `Str`; `from` and `to` are the first byte in
+// it and the one after the last; blanks at the end are left out.
+type said.Text : Own {
+  end,
+  text(s: Str, rest: said.Text),
+  number(n: i64, rest: said.Text),
+  // Up to eight letters as one number, the last one in the lowest eight bits.
+  letters(n: i64, rest: said.Text),
+  // This part of the parameter.
+  quote(which: i64, from: i64, to: i64, rest: said.Text),
+  // The fault is there: the message points into the literal that the program gave.
+  at(which: i64, from: i64, to: i64, rest: said.Text),
+}

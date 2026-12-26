@@ -1,0 +1,122 @@
+// Channels with levels, all procs that std/order.vow has for them: three workers with three ends each, and a thread that answers
+// questions. The levels (value, room): log 0, 6; done 1, 0; jobs 6, 3.
+
+import "std/order.vow";
+
+proc keep(
+  r: order.Answerer(i64, i64, 0, 6, 0), u: Unit, turn: order.Turn(order.above(0, 6))
+) -> order.Turn(0) {
+  let r = loop (r: order.Answerer(i64, i64, 0, 6, 0) = r, sum: i64 = 0) -> order.Answerer(
+    i64, i64, 0, 6, 0
+  ) {
+    match order.next(r, turn) {
+      closed(r) => break(r),
+      got(n, debt) => continue(order.reply(debt, sum + n), sum + n),
+    }
+  };
+  order.stop_answerer(r, turn, proc(q) => Unit.unit)
+}
+
+proc work(
+  jobs: order.Receiver(i64, 6, 3, 0), log: order.Asker(i64, i64, 0, 6, 4),
+  done: order.Sender(i64, 1, 0, 5), extra: i64, turn: order.Turn(6)
+) -> order.Turn(0) {
+  loop () -> Unit {
+    match order.recv(jobs, turn) {
+      closed => break(Unit.unit),
+      got(n) => {
+        match order.ask(log, turn, n + extra) {
+          answer(sum) => Unit.unit,
+          refused(n) => io.print_i64(-1),
+          lost => io.print_i64(-2),
+        }
+        continue()
+      },
+    }
+  }
+  let turn = order.close(done, turn);
+  let turn = order.close_asker(log, turn);
+  order.stop(jobs, turn, proc(n) => Unit.unit)
+}
+
+proc main() -> i64 {
+  order.run(0, proc(u, turn) => {
+    let opened(log, r, turn) = order.open_requests(
+      order.requests(i64, i64, value = 0, room = 6), turn, 4
+    );
+    let turn = order.start(r, turn, Unit.unit, keep);
+    let opened(done, all, turn) = order.open(order.channel(i64, value = 1, room = 0), turn, 1);
+    let swapped(all, done, turn) = order.swap(done, all, turn);
+    let opened(jobs, take, turn) = order.open(order.channel(i64, value = 6, room = 3), turn, 2);
+    let more(t, turn) = order.more_receivers(take, turn);
+    let more(l, turn) = order.more_askers(log, turn);
+    let more(d, turn) = order.more_senders(done, turn);
+    let turn = order.start3(t, l, d, turn, 0, work);
+    let more(t, turn) = order.more_receivers(take, turn);
+    let more(l, turn) = order.more_askers(log, turn);
+    let more(d, turn) = order.more_senders(done, turn);
+    let turn = order.start3(t, l, d, turn, 0, work);
+    let turn = order.stop(take, turn, proc(n) => Unit.unit);
+    let swapped(jobs, done, turn) = order.swap(done, jobs, turn);
+    let turn = order.close(done, turn);
+    for i in 0..1000 {
+      match order.send(jobs, turn, i) {
+        sent => Unit.unit,
+        refused(n) => io.print_i64(-3),
+      }
+    }
+    let turn = order.close(jobs, turn);
+    // Nobody sends anything: it is closed when the last worker is gone.
+    match order.recv(all, turn) {
+      closed => Unit.unit,
+      got(n) => io.print_i64(n),
+    }
+    let turn = order.stop(all, turn, proc(n) => Unit.unit);
+    io.print_i64(
+      match order.ask(log, turn, 0) {
+        answer(sum) => sum,
+        refused(n) => -1,
+        lost => -2,
+      },
+    );
+    let turn = order.close_asker(log, turn);
+    // A thread may have both ends of a channel. What it does then without a limit of time is refused.
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 0, room = 0), turn, 1);
+    let first = match order.put(s, 1) {
+      sent => 0,
+      refused(n) => 1,
+      stopped(n) => n,
+    };
+    let second = match order.put(s, 2) {
+      sent => 0,
+      refused(n) => 1,
+      stopped(n) => n,
+    };
+    let third = match order.send_for(s, 1000, 3) {
+      sent => 0,
+      refused(n) => 1,
+      stopped(n) => n,
+    };
+    let one = match order.recv_for(r, -5) {
+      got(n) => n,
+      closed => 10,
+      stopped => 20,
+    };
+    let none = match order.recv_for(r, 1000) {
+      got(n) => n,
+      closed => 10,
+      stopped => 20,
+    };
+    io.print_i64(first * 10000 + second * 1000 + third * 100 + one * 10 + none);
+    let turn = order.start2(s, r, turn, 7, proc(s, r, n, turn) => {
+      match order.put(s, n) {
+        sent => Unit.unit,
+        refused(n) => Unit.unit,
+        stopped(n) => Unit.unit,
+      }
+      let turn = order.stop(r, turn, proc(n) => Unit.unit);
+      order.close(s, turn)
+    });
+    order.Back.back(0, turn)
+  })
+}

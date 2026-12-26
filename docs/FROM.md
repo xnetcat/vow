@@ -61,7 +61,7 @@ proc main() {
 | Commands | `cargo test`, `cargo fmt`, `cargo add` | `vow test`, `vow fmt`, `vow add` |
 
 Missing: assignment and `let mut`, traits, methods, iterators, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
-dependency is a directory or a git commit). Overflow wraps around in every build. Memory leaks only through a channel or a stored function that contains itself.
+dependency is a directory or a git commit). A sum that does not fit ends the program in every build, unless `vow.pkg` says `overflow prove` or `overflow wrap`. Memory leaks only through a channel or a stored function that contains itself.
 
 ## Python
 
@@ -144,7 +144,7 @@ hundred thousand.
 | `NULL` | `if (!p)` | a form of the type |
 | Text | `char *` that ends with 0 | `Str`, which knows its length and may hold any byte |
 | Narrow arrays | `uint8_t b[n]`, `int32_t w[n]` | `Bytes(n)`, `I32s(n)` |
-| Overflow | undefined when signed | wraps around |
+| Overflow | undefined when signed | ends the program; `+%`, `-%`, `*%` wrap around |
 | Errors | `errno`, `strerror` | the result has the code, `io.message(code)` the words |
 | Threads | `pthread_create` | `par let`, `spawn`; a data race does not compile |
 | Vectors | `_mm256_add_epi32` | `std/simd.vow`, `std/simd32.vow`; the same on each processor |
@@ -168,7 +168,7 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Free | by itself; `linear` types by hand | by hand; the compiler finds what you forget |
 | Variable | `n = n + 1` | `let n = n + 1;` |
 | Loop | `loop (i: u64 = 0) { if i > n { break i } continue(i + 1) }` | `loop (i: i64 = 0) -> i64 { if i > n { break(i) } else { continue(i + 1) } }` |
-| Overflow | traps, unless `@overflow(wrap)` | wraps around |
+| Overflow | traps, unless `@overflow(wrap)` | ends the program, unless proved to fit; `+%`, `-%`, `*%` wrap around |
 | Refined type | `type Percent = u64 where self <= 100`, which traps | `type Percent { percent(n: i64) where 0 <= n && n <= 100 }`, which is proved |
 | Errors | `fails { E }`, `fail`, `catch`, `??` | forms of the result type, `?`, `option.or(x, other)` |
 | Services | `needs { std.sys.Clock }`, `provide { std.sys.Clock.Fixed }` | `needs time.Clock`, `provide time.Clock = fake.clock(c) { .. }` |

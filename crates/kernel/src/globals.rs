@@ -1,12 +1,12 @@
 //! The table of checked globals.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::{HANDLES, VEC};
 use vow_core::later::{brings, Later};
-use vow_core::{DataDecl, Decl, Name, TermRef};
+use vow_core::{Arith, DataDecl, Decl, Name, TermRef};
 
 use crate::ends::Group;
 use crate::structural::Former;
@@ -30,12 +30,17 @@ pub(crate) enum Op {
     Lt,
     Le,
     Ctz,
+    /// Whether the exact result fits.
+    Fits(Arith),
+    /// The operation with a proof that it does, or that stops the program when it does not.
+    Exact(Arith),
+    OrStop(Arith),
 }
 
 impl Op {
     pub fn arity(self) -> usize {
         match self {
-            Op::Div | Op::Rem => 3,
+            Op::Div | Op::Rem | Op::Exact(_) => 3,
             Op::Ctz => 1,
             _ => 2,
         }
@@ -91,12 +96,67 @@ pub(crate) struct Global {
     pub checked: bool,
 }
 
+pub(crate) type Table = HashMap<Name, Global, Fast>;
+
+/// Hashing for the names of the globals, which every step of an evaluation looks up: eight letters at a time, and the same in every run.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Fast;
+
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+impl std::hash::BuildHasher for Fast {
+    type Hasher = FastHasher;
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher::default()
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        // The table goes by the low bits, and the high ones are mixed best.
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, last) = bytes.as_chunks();
+        let mut take = |n: u64| self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+        chunks.iter().for_each(|c| take(u64::from_le_bytes(*c)));
+        take(last.iter().fold(1, |n, b| n << 8 | u64::from(*b)));
+    }
+}
+
+/// The value of a function without parameters, and what it takes to compute it where nothing is known yet: how many steps, and how many
+/// levels.
+#[derive(Clone)]
+pub(crate) struct Constant {
+    pub value: V,
+    pub steps: u64,
+    pub depth: u32,
+    pub parts: u32,
+}
+
+/// Values of functions without parameters, so that the next declaration need not compute them. It pays the same steps and levels as one
+/// that computes them (`Ev::constant`): whether a value is here changes nothing but the time. They are of the globals where they were
+/// computed, so a clone, in which a function can be another one, starts without them.
+#[derive(Default)]
+struct Constants {
+    known: RefCell<HashMap<Name, Constant, Fast>>,
+    parts: Cell<u32>,
+}
+
+impl Clone for Constants {
+    fn clone(&self) -> Self {
+        Constants::default()
+    }
+}
+
 /// The globals by name: those that were declared here, and those that are read from elsewhere when they are first asked
 /// for ([`Later`]). A clone shares the table until one of the two declares something.
 #[derive(Clone, Default)]
 pub(crate) struct Globals {
-    here: Rc<HashMap<Name, Global>>,
+    here: Rc<Table>,
     before: Option<Before>,
+    constants: Constants,
 }
 
 /// See [`Globals`].
@@ -104,7 +164,7 @@ pub(crate) struct Globals {
 struct Before {
     /// What every environment has from the start and, while a declaration is registered, what was declared here so far: it
     /// can stand on both. Of the declarations that wait for this one it knows nothing: they come after it.
-    around: Vec<Rc<HashMap<Name, Global>>>,
+    around: Vec<Rc<Table>>,
     from: Rc<dyn Later>,
     /// By place. `None` in a cell: it cannot be read.
     read: Rc<[OnceCell<Option<Global>>]>,
@@ -123,7 +183,7 @@ impl Before {
 
     /// The global at `place`. The first time its declaration is read and registered as [`crate::Env::assume_decl`]
     /// does it, in an environment that has all but this declaration.
-    fn get(&self, place: usize, here: &Rc<HashMap<Name, Global>>) -> Option<&Global> {
+    fn get(&self, place: usize, here: &Rc<Table>) -> Option<&Global> {
         let cell = self.read.get(place)?;
         if cell.get().is_none() {
             for (p, g) in self.register(place, here).unwrap_or_default() {
@@ -134,7 +194,7 @@ impl Before {
         cell.get_or_init(|| None).as_ref()
     }
 
-    fn register(&self, place: usize, here: &Rc<HashMap<Name, Global>>) -> Option<Vec<(usize, Global)>> {
+    fn register(&self, place: usize, here: &Rc<Table>) -> Option<Vec<(usize, Global)>> {
         let decl = self.from.decl(place)?;
         let places: Vec<usize> = brings(&decl).iter().filter_map(|n| self.from.place(n)).collect();
         // A long chain of declarations gets here once for each, one in the other.
@@ -142,7 +202,7 @@ impl Before {
         let around = self.around.iter().chain(first.then_some(here)).cloned().collect();
         let before = Before { around, ..self.clone() };
         self.busy.borrow_mut().extend(&places);
-        let alone = crate::assume::alone(Globals { here: Rc::default(), before: Some(before) }, &decl);
+        let alone = crate::assume::alone(Globals { before: Some(before), ..Globals::default() }, &decl);
         places.iter().for_each(|p| _ = self.busy.borrow_mut().remove(p));
         let table = alone.map(|g| Rc::unwrap_or_clone(g.here));
         let found: Option<Vec<_>> = table.map(|t| t.into_iter().filter_map(|(n, g)| Some((self.from.place(&n)?, g))).collect());
@@ -190,16 +250,33 @@ impl Globals {
         }
     }
 
+    /// The value of the function `name` without parameters, if it is known.
+    pub fn constant(&self, name: &str) -> Option<Constant> {
+        self.constants.known.borrow().get(name).cloned()
+    }
+
+    /// Keeps the value of `name`, if all that are kept have at most `most` parts then.
+    pub fn keep(&self, name: &Name, c: &Constant, most: u32) {
+        let parts = self.constants.parts.get() + c.parts;
+        if parts <= most && self.constants.known.borrow_mut().insert(name.clone(), c.clone()).is_none() {
+            self.constants.parts.set(parts);
+        }
+    }
+
     pub fn insert(&mut self, name: Name, g: Global) {
+        if self.here.contains_key(&name) {
+            self.constants = Constants::default();
+        }
         Rc::make_mut(&mut self.here).insert(name, g);
     }
 
     /// Takes back what was declared here.
     pub fn remove(&mut self, name: &str) {
+        self.constants = Constants::default();
         Rc::make_mut(&mut self.here).remove(name);
     }
 
-    /// One that was declared here.
+    /// One that was declared here, to say what was left open. What has a value already is not made another one.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Global> {
         Rc::make_mut(&mut self.here).get_mut(name)
     }

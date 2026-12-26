@@ -313,7 +313,7 @@ fn tar.kind(t: i64, ref name: Str) -> archive.Kind {
   }
 }
 
-fn tar.up(n: i64) -> i64 { i64.and(0 - n, 511) }
+fn tar.up(n: i64) -> i64 { i64.and(0 -% n, 511) }
 
 // How long a header about the next entry may be.
 fn tar.most() -> i64 { 1048576 }

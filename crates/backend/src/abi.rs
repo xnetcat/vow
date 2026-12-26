@@ -6,7 +6,7 @@
 //! program says them in the names ([`canonical`]).
 
 use crate::wasm::{op, uleb, Types};
-use vow_ir::{Import, Program, Ty};
+use vow_ir::{FuncId, Import, Program, Ty};
 
 /// The module that a host of WASI preview 1 provides.
 pub const MODULE: &str = "wasi_snapshot_preview1";
@@ -144,6 +144,15 @@ pub(crate) fn import_adapter(import: &Import, target: u32) -> Option<Vec<u8>> {
 /// The type and the code of the function that a host calls for the export `name` of the function `target`.
 pub(crate) fn export_adapter(name: &str, target: u32, types: &mut Types) -> Option<(u32, Vec<u8>)> {
     signature(name).map(|s| (type_index(&s, types), call(&s, target, &[op::I64_EXTEND_I32_U], op::I32_WRAP_I64)))
+}
+
+/// The name of the export that is none: the function that ends the program, given what `Abort` gets. A program for a host of WASI
+/// has it, because such a host shows no message for a sum that does not fit (`134 + 256 * text`).
+pub const STOP: &str = "vow:stop";
+
+/// The function [`STOP`], which `Abort` then calls.
+pub(crate) fn stop(program: &Program) -> Option<FuncId> {
+    program.exports.iter().find(|e| e.name == STOP).map(|e| e.func)
 }
 
 /// The import that ends the program, which `Abort` then calls instead of the runtime's own.

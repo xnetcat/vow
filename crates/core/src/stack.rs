@@ -10,12 +10,14 @@
 //! call and all later ones, until it ends itself: starting one for each call took a millisecond,
 //! and far more on a loaded machine. This module is the one implementation every crate shares,
 //! so that a marked thread is recognised by all of them: a driver wraps its whole run in
-//! [`with_big_stack`] once and no crate starts another.
+//! [`run_program`] once and no crate starts another.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Mutex, PoisonError};
+use std::thread::Builder;
 
 /// The stack of a big-stack thread. Only the pages actually touched are committed.
 pub const STACK_SIZE: usize = 1 << 30;
@@ -128,9 +130,53 @@ fn spawn_big<R>(f: impl FnOnce() -> R) -> R {
     }
 }
 
-/// Starts a marked thread with a `STACK_SIZE` stack, or the largest there is room for, that does
-/// the jobs it is sent. `None` when not even the least can be had.
+/// Starts a marked thread that does the jobs it is sent. `None` when not even the least stack can be had.
 fn start_worker() -> Option<Sender<Job>> {
+    with_room(|thread| {
+        let (jobs, work) = channel::<Job>();
+        thread.spawn(move || {
+            ON_BIG_STACK.with(|b| b.set(true));
+            while let Ok(job) = work.recv() {
+                job();
+            }
+        })?;
+        Ok(jobs)
+    })
+}
+
+/// Runs a whole program, for `main`: `f` on a thread with a large stack, which has ended when this returns. A panic in `f`
+/// propagates to the caller.
+///
+/// The thread of [`with_big_stack`] is still there then, about to wait for more work. Windows ends a process by killing its other
+/// threads and dropping the thread-local values of the last one after that. When it killed that thread in the lock of its
+/// channel, dropping [`WORKER`] waited for the lock for ever, and the program never ended.
+pub fn run_program<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    if cfg!(target_arch = "wasm32") || is_big_stack() {
+        return f();
+    }
+    // A thread that could not be started must not take `f` with it.
+    let program = Mutex::new(Some(f));
+    let run = || {
+        let f = program.lock().unwrap_or_else(PoisonError::into_inner).take();
+        f.expect("only one thread runs the program")()
+    };
+    std::thread::scope(|scope| {
+        let started = with_room(|thread| {
+            thread.spawn_scoped(scope, || {
+                ON_BIG_STACK.with(|b| b.set(true));
+                run()
+            })
+        });
+        match started {
+            Some(thread) => thread.join().unwrap_or_else(|payload| resume_unwind(payload)),
+            None => run(),
+        }
+    })
+}
+
+/// Has `start` start a thread with a `STACK_SIZE` stack, or the largest there is room for. `None` when not even the least can be
+/// had.
+fn with_room<T>(start: impl Fn(Builder) -> std::io::Result<T>) -> Option<T> {
     let sizes = std::iter::successors(Some(STACK_SIZE), |n| Some(n / 2)).take_while(|n| *n >= LEAST_STACK_SIZE);
     for size in sizes {
         // Reserved and never touched, to see that the stack leaves as much again. Not on Windows, which has no limit for
@@ -140,16 +186,10 @@ fn start_worker() -> Option<Sender<Job>> {
             continue;
         }
         std::hint::black_box(&rest); // or the optimiser takes it out
-        let (jobs, work) = channel::<Job>();
-        let started = std::thread::Builder::new().stack_size(size).spawn(move || {
-            ON_BIG_STACK.with(|b| b.set(true));
-            while let Ok(job) = work.recv() {
-                job();
-            }
-        });
+        let started = start(Builder::new().stack_size(size));
         drop(rest);
-        if started.is_ok() {
-            return Some(jobs);
+        if let Ok(started) = started {
+            return Some(started);
         }
     }
     None
@@ -158,6 +198,7 @@ fn start_worker() -> Option<Sender<Job>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn nested_calls_stay_on_the_first_big_thread() {
@@ -180,6 +221,30 @@ mod tests {
         assert_eq!(r.expect_err("a panic").downcast_ref::<&str>(), Some(&"boom"));
         // And the thread goes on working.
         assert_eq!(with_big_stack(|| 7), 7);
+    }
+
+    /// Also its thread-local values are gone, so nothing of it is left that the end of the process could cut off.
+    #[test]
+    fn the_thread_of_a_program_has_ended_when_the_program_has() {
+        static ENDED: AtomicBool = AtomicBool::new(false);
+        struct Slow;
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                ENDED.store(true, Ordering::SeqCst);
+            }
+        }
+        thread_local!(static VALUE: Slow = const { Slow });
+        let here = std::thread::current().id();
+        let (there, nested) = run_program(|| {
+            VALUE.with(|_| ());
+            (std::thread::current().id(), with_big_stack(|| std::thread::current().id()))
+        });
+        assert!(ENDED.load(Ordering::SeqCst), "it still runs");
+        assert_ne!(there, here);
+        assert_eq!(there, nested, "no second thread is started inside");
+        let r = std::panic::catch_unwind(|| run_program(|| panic!("boom")));
+        assert_eq!(r.expect_err("a panic").downcast_ref::<&str>(), Some(&"boom"));
     }
 
     #[test]

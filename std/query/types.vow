@@ -1,0 +1,291 @@
+// The types of values in a query, for std/query.vow: `import "std/query/types.vow";`
+//
+// A kind is one of the types below, and 16 more when the value may be null. For PostgreSQL, 32 more for a value without a type of its own:
+// the server gives a text in quotes or a parameter the type of what it stands beside. 64 more: it is a parameter.
+
+import "std/query/words.vow";
+
+// Not known: in SQLite a column can hold everything.
+const query.ANY: i64 = 0;
+
+const query.INT: i64 = 1;
+
+// A number, whole or not.
+const query.REAL: i64 = 2;
+
+const query.TEXT: i64 = 3;
+
+const query.BLOB: i64 = 4;
+
+// `null` itself.
+const query.NULL: i64 = 5;
+
+// The rest is for PostgreSQL alone; a truth value of SQLite is a whole number.
+const query.BOOL: i64 = 6;
+
+// `numeric`, which comes as a text.
+const query.EXACT: i64 = 7;
+
+// A whole number of 64 bits. A sum of these is `numeric`.
+const query.BIG: i64 = 8;
+
+const query.TIME: i64 = 9;
+
+const query.UUID: i64 = 10;
+
+const query.JSON: i64 = 11;
+
+// A type that is not known here. It comes as a text.
+const query.OTHER: i64 = 12;
+
+// `interval`, how long something takes.
+const query.SPAN: i64 = 13;
+
+const query.NULLS: i64 = 16;
+
+const query.LOOSE: i64 = 32;
+
+const query.GIVEN: i64 = 64;
+
+fn query.base(k: i64) -> i64 { i64.and(k, 15) }
+
+fn query.may_null(k: i64) -> Bool { i64.and(k, 16) != 0 }
+
+fn query.nullable(k: i64) -> i64 { i64.or(k, 16) }
+
+fn query.if_null(k: i64, null: Bool) -> i64 { if null { i64.or(k, 16) } else { k } }
+
+fn query.is_loose(k: i64) -> Bool { i64.and(k, 32) != 0 }
+
+// 16 if one of the two may be null, otherwise 0.
+fn query.nulls(a: i64, b: i64) -> i64 { i64.and(i64.or(a, b), 16) }
+
+fn query.is_whole(b: i64) -> Bool { b == 1 || b == 8 }
+
+fn query.is_number(b: i64) -> Bool { b == 1 || b == 2 || b == 7 || b == 8 }
+
+// Whether a value of the type `a` can go into a column of the type `b`. A real number does not go into a column of whole ones: SQLite keeps
+// the fraction and PostgreSQL rounds it.
+fn query.goes(a: i64, b: i64) -> Bool {
+  let x = query.base(a);
+  let y = query.base(b);
+  if y == 0 || x == 5 {
+    true
+  } else if x == y {
+    x != 12 || query.is_loose(a)
+  } else if x == 1 || x == 8 {
+    y == 1 || y == 8 || y == 2 || y == 7
+  } else if x == 2 || x == 7 {
+    y == 2 || y == 7
+  } else if x == 3 && query.is_loose(a) {
+    9 <= y
+  } else {
+    false
+  }
+}
+
+// Whether the two can be compared. Two parameters cannot: PostgreSQL would take both as texts.
+fn query.compares(a: i64, b: i64) -> Bool {
+  let x = query.base(a);
+  let y = query.base(b);
+  if x == 5 || y == 5 {
+    x != 11 && y != 11 && (x == 5 && i64.and(b, 64) == 0 || y == 5 && i64.and(a, 64) == 0)
+  } else if query.is_loose(a) && query.is_loose(b) {
+    x == 3 && y == 3
+  } else if query.is_loose(a) {
+    y < 11 && query.goes(a, b)
+  } else if query.is_loose(b) {
+    x < 11 && query.goes(b, a)
+  } else if x == 0 || y == 0 {
+    true
+  } else if query.is_number(x) {
+    query.is_number(y)
+  } else {
+    x == y && x < 11
+  }
+}
+
+// The type of a value that is one or the other, as after `case` or in `coalesce`; -1 when there is none.
+fn query.either(a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  let null = query.nulls(a, b);
+  if x == 5 {
+    i64.or(b, null)
+  } else if y == 5 {
+    i64.or(a, null)
+  } else if query.is_loose(a) && !query.is_loose(b) {
+    if y < 11 && query.goes(a, b) { i64.or(y, null) } else { -1 }
+  } else if query.is_loose(b) && !query.is_loose(a) {
+    if x < 11 && query.goes(b, a) { i64.or(x, null) } else { -1 }
+  } else if query.is_loose(a) && x != 3 {
+    -1
+  } else if x == y {
+    if x < 11 { i64.or(a, null) } else { -1 }
+  } else if x == 0 || y == 0 {
+    null
+  } else if query.is_number(x) && query.is_number(y) {
+    if x == 2 || y == 2 { 2 + null } else if x == 7 || y == 7 { 7 + null } else { 8 + null }
+  } else {
+    -1
+  }
+}
+
+// The type of `a + b` and its like, or -1.
+fn query.sum_of(a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  if x == 0 || y == 0 {
+    // In SQLite: a number.
+    if (x == 0 || x == 5 || query.is_number(x)) && (y == 0 || y == 5 || query.is_number(y)) {
+      2 + query.nulls(a, b)
+    } else {
+      -1
+    }
+  } else if (query.is_number(x) || x == 5) && (query.is_number(y) || y == 5) {
+    query.either(a, b)
+  } else {
+    -1
+  }
+}
+
+// The type of `a * b` where one of them is an interval and the other a number; -1 for others.
+fn query.stretched(a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  if x == 13 && query.is_number(y) || query.is_number(x) && y == 13 {
+    13 + query.nulls(a, b)
+  } else {
+    -1
+  }
+}
+
+// The type of `a + b`, or of `a - b` when `less`, where one of them is a date or an interval; -1 for others.
+fn query.moved(less: Bool, a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  let null = query.nulls(a, b);
+  if query.is_loose(a) || query.is_loose(b) {
+    -1
+  } else if y == 13 && (x == 9 || x == 13) {
+    x + null
+  } else if x == 13 && y == 9 && !less {
+    9 + null
+  } else {
+    -1
+  }
+}
+
+// The type of a value on its own, as in a result: a text in quotes is one, and a parameter of another type has none in PostgreSQL.
+fn query.alone(k: i64) -> i64 {
+  if query.is_loose(k) { if query.base(k) == 3 { i64.and(k, 31) } else { -1 } } else { k }
+}
+
+// The type of `case` or `coalesce` when all its values were read: in PostgreSQL texts in quotes and nulls alone make a text, which is no date
+// any more. -1 for a parameter that would become one.
+fn query.settled(post: Bool, k: i64) -> i64 {
+  if !post { k } else if query.base(k) == 5 { 19 } else { query.alone(k) }
+}
+
+// ----- The names of types -----
+
+// What stands in the name of a type for SQLite: 1 `int`, 2 `char`, `clob` or `text`, 4 `blob`, 8 `real`, `floa` or `doub`, 16 `bool`.
+type query.Letters { letters(last: i64, i: i64, bits: i64) }
+
+fn query.letters_step(ref s: Str, st: query.Letters) -> query.Letters {
+  let last = i64.and(st.last *% 256 +% query.lower(query.at(s, st.i)), 4294967295);
+  let bit = if i64.and(last, 16777215) == 6909556 {
+    1
+  } else if last == 1667785074 || last == 1668050786 || last == 1952807028 {
+    2
+  } else if last == 1651273570 {
+    4
+  } else if last == 1919246700 || last == 1718382433 || last == 1685026146 {
+    8
+  } else if last == 1651470188 {
+    16
+  } else {
+    0
+  };
+  query.Letters.letters(last, st.i +% 1, i64.or(st.bits, bit))
+}
+
+fn query.letters_steps(ref s: Str, to: i64, t: query.Tree, st: query.Letters) -> query.Letters {
+  match t {
+    leaf => if st.i < to { query.letters_step(s, st) } else { st },
+    two(a, b) => {
+      let st = query.letters_steps(s, to, a, st);
+      if st.i < to { query.letters_steps(s, to, b, st) } else { st }
+    },
+  }
+}
+
+// The same by the code of a word that is known, or -1.
+fn query.known_bits(code: i64) -> i64 {
+  if 79 < code && code < 84 {
+    1
+  } else if code == 84 || code == 85 {
+    8
+  } else if code == 86 || code == 87 {
+    2
+  } else {
+    -1
+  }
+}
+
+fn query.type_bits(ref s: Str, t: query.Tok) -> i64 {
+  let known = query.known_bits(t.code);
+  if known < 0 {
+    query.letters_steps(s, t.to, query.rounds(), query.Letters.letters(0, t.from, 0)).bits
+  } else {
+    known
+  }
+}
+
+fn query.has_bit(bits: i64, b: i64) -> Bool { i64.and(bits, b) != 0 }
+
+// The type of a column in SQLite. Dates, `numeric` and the like turn a text of digits into a number: they can hold everything.
+fn query.lite_type(bits: i64) -> i64 {
+  if query.has_bit(bits, 1) {
+    1
+  } else if query.has_bit(bits, 2) {
+    3
+  } else if query.has_bit(bits, 4) {
+    4
+  } else if query.has_bit(bits, 8) {
+    2
+  } else if query.has_bit(bits, 16) {
+    1
+  } else {
+    0
+  }
+}
+
+// The type that a word means in PostgreSQL.
+fn query.post_type(code: i64) -> i64 {
+  if code == 80 || code == 81 || code == 83 || code == 97 {
+    1
+  } else if code == 82 || code == 98 {
+    8
+  } else if code == 84 || code == 85 {
+    2
+  } else if code == 86 || code == 87 {
+    3
+  } else if code == 90 {
+    7
+  } else if code == 91 {
+    6
+  } else if code == 92 {
+    4
+  } else if code == 93 || code == 94 {
+    9
+  } else if code == 95 {
+    10
+  } else if code == 96 {
+    11
+  } else if code == query.INTERVAL {
+    13
+  } else {
+    12
+  }
+}

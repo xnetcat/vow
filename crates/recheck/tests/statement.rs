@@ -268,6 +268,18 @@ fn operators_bind_as_the_reference_says() {
                 "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c > c && a < b || b == c, true);",
             ],
         ),
+        // The signs that wrap around bind as those without `%`.
+        (
+            "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c - a -% 1, a - b);",
+            &[
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, (a +% b) *% c - a -% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a -% b *% c - a -% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c + a -% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c - (a -% 1), a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c - a +% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b +% c - a -% 1, a - b);",
+            ],
+        ),
         (
             "axiom test.c : (a: i64, p: Bool) -> Eq(Bool, !p && -a != 1, a == -9223372036854775808);",
             &[

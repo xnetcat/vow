@@ -159,6 +159,8 @@ fn every_request_on_every_file() {
                         // The results of a function of C are declared with it.
                         let part =
                             part || (written == vow_syntax::GOT && names.sites.iter().any(|s| s.name == *found && names.is_c(s.item)));
+                        // `self` in the condition of a type is a value of the type.
+                        let part = part || names.itself(at).is_some_and(|(_, t)| t.name == *found);
                         // What a `derive` of the program made is at the word that made it.
                         let word = c.bytes(&there, place.get("range"));
                         let part = part || Names::of(there.as_str().into()).clauses.iter().any(|c| c.words.iter().any(|w| w.1 == word));
@@ -464,6 +466,31 @@ proc test.keep() -> Bool {
   n + provide Clock { now() => 1, sleep(ns) => { ns; io.Done.ok } } { pause(1) } == 0
 }
 ";
+
+/// `self` in the condition of a type: its type, what it stands for, and where that is declared. Elsewhere it is a name like others.
+#[test]
+fn the_value_of_a_condition() {
+    let text = "type Small = i64 where 0 <= self && self < 10;\n\ntype Name(n: i64) : Own = Str where Str.len(self) <= n\n\n\
+                type app.Pair { of(self: i64, b: i64) where self < b }\n\nproc main() {}\n";
+    let dir = directory("itself");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    assert_eq!(c.diagnostics(&uri), []);
+    for (word, ty, of) in [("self && self", "self: i64", "Small"), ("self < 10", "self: i64", "Small"), ("self) <=", "self: Str", "Name")] {
+        let at = text.find(word).expect("the word");
+        for at in [at, at + 2, at + 4] {
+            let hover = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+            let hover = hover.at(&["contents", "value"]).as_str().unwrap_or_default().to_string();
+            assert!(hover.contains(ty) && hover.contains(&format!("the condition of `{of}`")), "{word}: {hover}");
+            let place = c.request("textDocument/definition", &c.at(&uri, at, "")).expect("an answer");
+            let places: Vec<&str> = place.items().iter().map(|p| &text[c.bytes(text, p.get("range"))]).collect();
+            assert_eq!(places, [of], "{word}");
+        }
+    }
+    let field = c.request("textDocument/hover", &c.at(&uri, text.find("self < b").expect("the word"), "")).expect("an answer");
+    let field = field.at(&["contents", "value"]).as_str().unwrap_or_default().to_string();
+    assert!(field.contains("self: i64") && !field.contains("condition"), "{field}");
+}
 
 /// A service is a declaration, and its operations are members of it, wherever they are named.
 #[test]
@@ -1600,6 +1627,27 @@ fn places_in_other_files() {
         !symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))),
         "{symbols:?}"
     );
+    c.shut_down();
+}
+
+/// A message about a query points into the text of the query as that of `vow check` does (`wrong_calls_say_where` in sql_check.rs), also
+/// after an edit that moves it.
+#[test]
+fn a_wrong_query_is_shown_in_its_text() {
+    let path = repository().join("crates/cli/tests/db/check/places.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    let mut c = Client::start(&repository(), "{}", &[]);
+    let uri = c.open(&path, &text);
+    for text in [text.clone(), format!("// é𝕏\n\n{}", text.replace("select nme", "select   nme"))] {
+        c.set(&uri, &text);
+        let ours = c.diagnostics(&uri);
+        let ours = said(&c, &path, &text, &ours);
+        let theirs = shown(&text, &path, fresh(&path, &path.to_string_lossy(), &HashMap::from([(path.clone(), text.clone())]), false));
+        let places = |all: &[Said]| all.iter().map(|d| (d.code.clone(), d.range)).collect::<Vec<_>>();
+        assert_eq!(places(&ours), places(&theirs));
+        let wrong = ours.iter().filter(|d| text[d.range.0 as usize..d.range.1 as usize] == *"nme").count();
+        assert_eq!((ours.len(), wrong), (15, 4), "{ours:#?}");
+    }
     c.shut_down();
 }
 

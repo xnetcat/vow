@@ -24,6 +24,7 @@ use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
+use crate::laws::{Of, Param};
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -284,6 +285,18 @@ impl Checker<'_> {
         found
     }
 
+    /// The parameter `name` of the proof that is argument `i` of `call`.
+    fn proof_for(&self, call: &Call, i: usize, name: Name) -> Param {
+        let whole = call.args.last().map_or(Span::NONE, |a| a.1);
+        Param {
+            of: Of::Call(Rc::new(call.head.clone())),
+            name,
+            position: i + 1,
+            whole,
+            before: call.before(i).into_iter().zip(call.args.iter().map(|(a, _)| a.span())).collect(),
+        }
+    }
+
     /// Checks argument `i` of `call` and reads what its type shows.
     fn argument_of(&mut self, ctx: &mut Ctx, call: &mut Call, i: usize, given: Option<(TermRef, V)>) -> R<(TermRef, V)> {
         let arg = call.args[i].0;
@@ -294,6 +307,9 @@ impl Checker<'_> {
         let am = if dom.mult == Mult::Ghost { Mode::Ghost } else { call.mode };
         let pos = if dom.mult == Mult::Ref || (call.assembles && dom.mult == Mult::Linear) { Pos::Place } else { Pos::Other };
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
+            if let Term::Auto { .. } = &**arg {
+                self.argument = Some(self.proof_for(call, i, dom.name.clone()));
+            }
             let r = self.check_arg(ctx, arg, &dom.ty, am, pos);
             if r.is_err() {
                 self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
@@ -502,6 +518,8 @@ impl Checker<'_> {
             Form::Show { floats } => self.shown_value(ctx, args, (false, floats), span, mode, pos),
             Form::Take { floats } => self.shown_value(ctx, args, (true, floats), span, mode, pos),
             Form::Equal => self.equal(ctx, args, span, mode, pos),
+            // Not through here: `infer_term` goes to it by itself, with less on the stack.
+            Form::Arith { op, prove } => self.arithmetic(ctx, (op, prove), args, span, mode, pos),
         }
     }
 

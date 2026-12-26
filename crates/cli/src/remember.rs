@@ -11,8 +11,9 @@
 //!   and ghost code, too, and the declarations of the library;
 //! - every `extern proc`, because two that do not fit together are an error in any program.
 //!
-//! Nothing else goes into the program of a test, so two tests with the same key have the same
-//! program. `crates/cli/tests/remembered.rs` changes programs in many places and compares the keys with
+//! Nothing else goes into the program of a test but the lines in what it says when a sum does not fit, and a test
+//! that says so did not pass. So two tests with the same key have the same program, except for these lines.
+//! `crates/cli/tests/remembered.rs` changes programs in many places and compares the keys with
 //! the executables.
 //!
 //! A hash of `std/hash.vow` depends on a secret that is another one in each process. In the

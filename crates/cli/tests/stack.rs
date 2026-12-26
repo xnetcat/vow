@@ -81,8 +81,8 @@ proc main() -> i64 { again(3) }
 #[test]
 fn a_jump_takes_the_frame_of_the_largest() {
     let names = |f: &dyn Fn(usize) -> String, by: &str| (0..40).map(f).collect::<Vec<_>>().join(by);
-    let lets = names(&|i| format!("let a{i} = i64.xor(n * {}, m);", 2 * i + 3), " ");
-    let sum = names(&|i| format!("a{i} * r"), " + ");
+    let lets = names(&|i| format!("let a{i} = i64.xor(n *% {}, m);", 2 * i + 3), " ");
+    let sum = names(&|i| format!("a{i} *% r"), " +% ");
     let machine = format!(
         "{FIB}rec {{
 proc small(n: i64, m: i64) -> i64 {{ if n <= 0 {{ m }} else {{ large(n - 1, m) }} }}

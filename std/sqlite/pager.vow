@@ -975,7 +975,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
       ok(x) => i64.and(x, 4294967295),
       error(code) => i64.and(l.salt2 + 1, 4294967295),
     };
-    let salt = if l.salt == 0 { i64.shr_u(salt2 * 2654435761, 32) } else { l.salt + 1 };
+    let salt = if l.salt == 0 { i64.shr_u(salt2 *% 2654435761, 32) } else { l.salt + 1 };
     let salt = i64.and(salt, 4294967295);
     let round = i64.and(l.round + 1, 4294967295);
     let s = sqlite.push_u32(sqlite.push_u32(sqlite.push_u32("", 931071618), 3007000), size);
@@ -1275,7 +1275,11 @@ proc sqlite.begin(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
   if p.m.file < 0 {
     sqlite.set_tx(p, write)
   } else {
-    let until = if 0 < p.m.wait { time.monotonic() + p.m.wait * 1000000 } else { 0 };
+    let until = if 0 < p.m.wait {
+      time.after(time.monotonic(), std.sat_mul(p.m.wait, 1000000))
+    } else {
+      0
+    };
     let p = loop (p: sqlite.Pager = p, pause: i64 = 500000) -> sqlite.Pager {
       let p = sqlite.look(p, write);
       if sqlite.ok(p) {
@@ -1434,7 +1438,7 @@ proc sqlite.failed(p: sqlite.Pager) -> sqlite.Pager {
 }
 
 proc sqlite.wait_exclusive(p: sqlite.Pager) -> sqlite.Pager {
-  let until = time.monotonic() + p.m.wait * 1000000;
+  let until = time.after(time.monotonic(), std.sat_mul(p.m.wait, 1000000));
   loop (p: sqlite.Pager = p, pause: i64 = 100000) -> sqlite.Pager {
     let p = sqlite.exclusive(p);
     if sqlite.is_busy(p) && 0 < p.m.wait && time.monotonic() < until {

@@ -11,13 +11,13 @@ import "std/sort.vow";
 
 // Whether `lo..hi`, where `hi - lo` does not wrap, is one piece.
 fn par.whole(lo: i64, hi: i64, grain: i64) -> Bool {
-  let n = hi - lo;
+  let n = hi -% lo;
   if n <= grain { true } else { n < 2 }
 }
 
 // The index in the middle of `lo..hi`, where `lo < hi`. As a number without a sign the difference is
 // right for every such range, and half of it always fits.
-fn par.middle(lo: i64, hi: i64) -> i64 { lo + i64.shr_u(hi - lo, 1) }
+fn par.middle(lo: i64, hi: i64) -> i64 { lo +% i64.shr_u(hi -% lo, 1) }
 
 // ----- Ranges -----
 
@@ -48,7 +48,7 @@ proc par.blocks(
 ) -> T {
   if lo < hi {
     // A range that begins before 0 can have more indexes than the largest number.
-    if hi - lo < 0 {
+    if hi -% lo < 0 {
       let mid = par.middle(lo, hi);
       par let a = par.blocks(c, lo, mid, grain, run, join),
         b = par.blocks(c, mid, hi, grain, run, join);

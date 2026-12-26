@@ -6,7 +6,7 @@
 //! when a file calls C and may not, and when a package has limits, for which all effects of the program are needed.
 //!
 //! The key of a unit ([`Known::key`]) covers all that parsing a file depends on: the text, the compiler, whether the file is
-//! the library's or a package's, and what the files it imports add to the names (`vow_syntax::Globals::part`), directly or
+//! the library's or a package's, what its `vow.pkg` says about sums that do not fit, and what the files it imports add to the names (`vow_syntax::Globals::part`), directly or
 //! by what they import. Names of other files do not count: they are not visible, and could only change what an error says.
 //!
 //! What a `derive` of the program makes depends on all of the file with its function and on what that imports. So a file with
@@ -21,7 +21,7 @@ use std::rc::Rc;
 use vow_cache::{Cache, CachedEnv, Contents, Folder, Is, Unit, Units};
 use vow_core::later::brings;
 use vow_core::sha256::sha256;
-use vow_core::{Decl, Name};
+use vow_core::{Decl, Name, Overflow};
 use vow_syntax::{derives_by_function, parse_file_expanding, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
 use crate::derives::Runner;
@@ -31,7 +31,8 @@ use crate::load::Loaded;
 use crate::remember::COMPILER;
 use crate::statements::Said;
 use crate::{
-    assumption, compared, outside_package, record_assumptions, Checked, Checking, PackageAssumptions, Source, STD_FILES, STD_PREFIX,
+    assumption, compared, library_overflow, outside_package, point_inside, record_assumptions, Checked, Checking, PackageAssumptions,
+    Source, STD_FILES, STD_PREFIX,
 };
 
 type Hash = [u8; 32];
@@ -43,6 +44,8 @@ struct File<'a> {
     /// It may have `builtin` declarations, and nobody but the compiler can change it.
     library: bool,
     package: Option<&'a crate::load::FilePackage>,
+    /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
+    overflow: Overflow,
     /// Which of the files before it imports, by index. All see the first two.
     imports: Vec<usize>,
     root: bool,
@@ -95,6 +98,7 @@ fn files(loaded: &Loaded) -> Vec<File<'_>> {
             text,
             library: true,
             package: None,
+            overflow: library_overflow(path),
             imports,
             root: false,
             text_hash,
@@ -117,7 +121,18 @@ fn files(loaded: &Loaded) -> Vec<File<'_>> {
         let derives = sees_derive && derives_by_function(&f.text);
         let root = *number == loaded.first_file;
         let (library, package) = (f.library, f.package.as_ref());
-        out.push(File { number: *number, text: &f.text, library, package, imports, root, text_hash, sees_derive, derives });
+        out.push(File {
+            number: *number,
+            text: &f.text,
+            library,
+            package,
+            overflow: f.overflow(),
+            imports,
+            root,
+            text_hash,
+            sees_derive,
+            derives,
+        });
     }
     out
 }
@@ -126,6 +141,9 @@ impl<'a> Names<'a> {
     fn new(files: &'a [File<'a>], runner: &Option<Rc<dyn Derives>>) -> Names<'a> {
         let mut globals = Globals::with_builtins();
         globals.run_derives_with(runner.clone());
+        for f in files {
+            globals.set_overflow(f.number, f.overflow);
+        }
         Names { files, globals, there: vec![false; files.len()] }
     }
 
@@ -248,7 +266,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     for (i, f) in files.iter().enumerate() {
         let before: Vec<u8> = f.imports.iter().flat_map(|j| known[*j].names).collect();
         let package = f.package.map_or(String::new(), |p| format!("{} {}", p.dependency, p.name));
-        let kind = [u8::from(f.library), u8::from(f.root), u8::from(f.package.is_some())];
+        let kind = [u8::from(f.library), u8::from(f.root), u8::from(f.package.is_some()), f.overflow as u8];
         let mut parsed = None;
         let mut text = f.text_hash;
         if f.derives {
@@ -376,6 +394,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         let derived = compared::made(derived.values());
         said = compared::compare(dir, &sources, &all, &units, checker.env(), derived, parse).ok_or(NOT_COMPARED)?;
     }
+    point_inside(&mut diags, &sources);
     let own_files: HashSet<u32> = files.iter().filter(|f| !f.library).map(|f| f.number).collect();
     if diags.is_empty() {
         diags.extend(crate::check_whole(checker.env(), &own_files, loaded.is_window()));

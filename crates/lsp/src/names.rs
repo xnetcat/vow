@@ -413,6 +413,19 @@ impl Names {
         out
     }
 
+    /// The word `self` at `at` in the condition of a type, and the type.
+    pub fn itself(&self, at: usize) -> Option<(Range<usize>, &Site)> {
+        let word = self.words.iter().find(|w| w.start <= at && at <= w.end && self.text[(*w).clone()] == *"self")?;
+        let around = |s: &&Site| s.kind == SiteKind::Type && self.items[s.item].span.contains(&word.start);
+        Some((word.clone(), self.sites.iter().find(around)?))
+    }
+
+    /// `T` of the declaration `type NAME = T where ..`, by its index in [`Names::items`].
+    pub(crate) fn refined(&self, item: usize) -> Option<String> {
+        let own = &self.tokens[self.items[item].tokens.clone()];
+        own.iter().find(|t| t.tok == Tok::Assign).map(|t| self.typed(range(t).end))
+    }
+
     /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
     pub(crate) fn typed(&self, at: usize) -> String {
         let first = self.tokens.partition_point(|t| range(t).start < at);

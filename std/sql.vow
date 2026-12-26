@@ -412,15 +412,19 @@ type sql.Ask : Own {
   check,
 }
 
+// The kind of SQL that a database speaks. std/query.vow asks no other than the one that a query was checked for.
+type sql.Dialect { sqlite, postgres, other } derive (eq, show)
+
 // A connection to a database. Several threads may use one: they take turns. It is closed once, by `sql.close`.
-type sql.Conn : Own { conn(ask: fun.Proc(sql.Ask, sql.Answer)) }
+type sql.Conn : Own { conn(dialect: sql.Dialect, ask: fun.Proc(sql.Ask, sql.Answer)) }
 
 // A connection over a driver with the state `S`.
 proc sql.conn(
-  ghost S: Own, state: S, answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer),
-  free: proc(s: S)
+  ghost S: Own, dialect: sql.Dialect, state: S,
+  answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer), free: proc(s: S)
 ) -> sql.Conn {
   sql.Conn.conn(
+    dialect,
     fun.new(
       shared.new(state), proc(ref c: shared.Cell(S), a: sql.Ask) => shared.use(c, a, answer),
       proc(c: shared.Cell(S)) => shared.drop(c, free)
@@ -430,7 +434,7 @@ proc sql.conn(
 
 // Ends the connection, and with it a transaction that was not ended by a commit.
 proc sql.close(c: sql.Conn) {
-  let conn(ask) = c;
+  let conn(dialect, ask) = c;
   fun.drop(ask)
 }
 

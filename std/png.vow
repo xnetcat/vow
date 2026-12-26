@@ -639,7 +639,7 @@ fn png.read(ref s: Str, most: i64) -> png.Read(most) {
 // place that follows from a colour or one behind it has 1 more than its number. `count` is 257 when there are more.
 type png.Colours : Own { colours(list: Array(i64, 256), places: I16s(1024), count: i64) }
 
-fn png.place(c: i64) -> i64 { i64.shr_u(i64.and(c * 2654435769, 4294967295), 22) }
+fn png.place(c: i64) -> i64 { i64.shr_u(i64.and(c *% 2654435769, 4294967295), 22) }
 
 // The number of the colour `c`, or minus one and the free place for it.
 fn png.find(ref list: Array(i64, 256), ref places: I16s(1024), c: i64, at: i64, turns: i64) -> i64
