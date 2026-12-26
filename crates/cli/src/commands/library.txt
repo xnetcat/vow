@@ -52,7 +52,7 @@ sse: start alive event send Source Heard listen hear stop
 sums: array dot vec vec_dot
 table: Inserted Removed Place
 task: Stop new new_for child share drop stop stopped left sleep recv send all all_ok first_ok race each jobs add retry every on_signals
-text: List split lines words nth length reverse join to_vec of_vec sort drop_list slice truncate clear trim find find_byte find_byte_in contains starts_with ends_with byte_at compare is_space is_digit lower_byte same_ignoring_case skip parse_i64 parse_hex push_byte push_char append append_range utf8_at
+text: List split lines words nth length reverse join to_vec of_vec sort drop_list slice truncate clear trim find find_byte find_byte_until contains starts_with ends_with byte_at compare is_space is_digit lower_byte same_ignoring_case skip parse_i64 parse_hex push_byte push_char append append_range utf8_at
 time: now monotonic sleep after civil Civil rfc3339 http_date Clock
 tls: connect connect_until accept accept_until read write close identity message roots system_roots
 toml: Value parse read member as_int as_str as_items int num bool str items table put put_int put_str to_str message free

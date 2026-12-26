@@ -3639,7 +3639,7 @@ proc http.query(ref target: Str, ref name: Str) -> http.Maybe {
       break(http.Maybe.none)
     } else {
       let end = option.or(text.find_byte(target, '&', at), Str.len(target));
-      let equals = option.or(text.find_byte_in(target, '=', at, end), end);
+      let equals = option.or(text.find_byte_until(target, '=', at, end), end);
       let key = http.decoded_part(text.part(target, at, equals), true);
       let same = match key {
         none => false,
