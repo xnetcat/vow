@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use vow_cli::again::{Again, Ran};
 use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
+use vow_cli::ends;
 use vow_cli::files::{same_file, write_file};
 use vow_cli::json::Json;
 use vow_cli::stack::Report;
@@ -55,6 +56,8 @@ struct Args {
     /// `vow check`: say how much stack the program needs, and how much it may.
     stack: bool,
     most: Option<u64>,
+    /// `vow check`: say which procs end.
+    ends: bool,
     /// For `--target wasm` and `web`: the smallest module.
     small: bool,
     /// For `--target wasm`: the host can end the program while it computes. A page always can.
@@ -114,6 +117,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         threads: false,
         stack: false,
         most: None,
+        ends: false,
         small: false,
         stoppable: false,
         loader: false,
@@ -136,6 +140,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-cache" => args.no_cache = true,
             "--no-recheck" => args.no_recheck = true,
             "--stack" if cmd == Cmd::Check => args.stack = true,
+            "--ends" if cmd == Cmd::Check => args.ends = true,
             "--most" if cmd == Cmd::Check => {
                 let most = it.next().ok_or("--most needs a value: a number of bytes, as in 65536 or 64K")?;
                 args.most = Some(bytes(most).ok_or_else(|| format!("`{most}` is no number of bytes, as in 65536, 64K or 8M"))?);
@@ -431,7 +436,8 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
         Cmd::Run => "run",
     };
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
-    let more = format!("{} {} {} {} {:?} {:?}", args.window, args.symbols, args.loader, args.stack, args.most, Target::host());
+    let checks = (args.stack, args.most, args.ends);
+    let more = format!("{} {} {} {checks:?} {:?}", args.window, args.symbols, args.loader, Target::host());
     let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes(), more.into_bytes()];
     if let Some(target) = target.filter(|t| args.loader || *t == Target::Component) {
         conditions.push(output_stem(args, target).into_bytes());
@@ -597,6 +603,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, stack: Optio
             ),
             ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
         ];
+        if args.ends && c.ok() {
+            doc.push(("ends", ends::Report::of(c).json(c)));
+        }
         doc.extend(stack.map(|s| ("stack", s.json(c))));
         return (Json::Obj(doc).encode(), String::new());
     }
@@ -613,6 +622,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, stack: Optio
             }
             for (name, what) in &c.said.unread {
                 out.push_str(&format!("\nnot compared with its file: `{name}` ({what})"));
+            }
+            if args.ends {
+                out.push_str(&format!("\n{}", ends::Report::of(c).text(c).trim_end()));
             }
             if let Some(s) = stack {
                 out.push_str(&format!("\n{}", s.text(c).trim_end()));

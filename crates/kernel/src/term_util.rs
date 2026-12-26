@@ -69,12 +69,13 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => {}
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             for (i, v) in vars.iter().enumerate() {
                 walk(&v.ty, bump(k, i), f);
                 walk(&v.init, k, f);
             }
             walk(ret, k, f);
+            ends.measure().into_iter().for_each(|m| walk(m, bump(k, vars.len()), f));
             walk(body, bump(k, vars.len()), f);
         }
         Term::Continue { args, .. } => {
@@ -142,12 +143,13 @@ pub(crate) fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => {}
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             for v in vars {
                 f(&v.ty);
                 f(&v.init);
             }
             f(ret);
+            ends.measure().into_iter().for_each(|m| f(m));
             f(body);
         }
         Term::Continue { args, .. } => args.iter().for_each(|a| f(a)),
@@ -267,9 +269,10 @@ pub(crate) fn map_terms(t: &TermRef, k: u32, f: &dyn Fn(&TermRef, u32) -> Option
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => t.clone(),
-        Term::Loop { vars, ret, body, span } => mk(Term::Loop {
+        Term::Loop { vars, ret, ends, body, span } => mk(Term::Loop {
             vars: vars.iter().enumerate().map(|(i, v)| LoopVar { ty: under(&v.ty, i), init: go(&v.init), ..v.clone() }).collect(),
             ret: go(ret),
+            ends: ends.map(|m| under(m, vars.len())),
             body: under(body, vars.len()),
             span: *span,
         }),

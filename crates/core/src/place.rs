@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::decl::{AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, Param, RecDecl, TypeConstDecl};
 use crate::diag::Span;
-use crate::term::{Arm, LoopVar, Motive, Term, TermRef};
+use crate::term::{Arm, LoopVar, Motive, Rounds, Term, TermRef};
 
 /// `d` with `span` in the place of every position in it.
 pub fn at(d: &Decl, span: Span) -> Decl {
@@ -78,9 +78,13 @@ fn term(t: &TermRef, span: Span) -> TermRef {
         Term::Own { .. } => Term::Own { span },
         Term::Str { bytes, .. } => Term::Str { bytes: bytes.clone(), span },
         Term::Auto { .. } => Term::Auto { span },
-        Term::Loop { vars, ret, body, .. } => Term::Loop {
+        Term::Loop { vars, ret, ends, body, .. } => Term::Loop {
             vars: vars.iter().map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span }).collect(),
             ret: on(ret),
+            ends: match ends {
+                Rounds::By(m) => Rounds::By(on(m)),
+                Rounds::Unsaid | Rounds::Apart | Rounds::Forever => ends.clone(),
+            },
             body: on(body),
             span,
         },

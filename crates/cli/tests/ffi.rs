@@ -582,6 +582,27 @@ proc main() { t.call_text(again); }";
     assert!(out.stderr.contains("stack overflow"), "{}", out.stderr);
 }
 
+/// C keeps a proc and calls it from a function that does not mention it: `again` calls itself, and nothing in it says so.
+#[test]
+fn attack_a_circle_through_c_does_not_end() {
+    let program = |word: &str| {
+        format!(
+            "extern \"C\" proc t.keep(f: proc(n: c.long) -> Unit) = \"test\" \"keep\";
+extern \"C\" proc t.fire(n: c.long) = \"test\" \"fire\";
+proc again(n: i64) -> Unit {word} {{ if n < 0 {{ print_line(\"never\") }} else {{ t.fire(n) }} }}
+proc main() {{ t.keep(again); again(1); }}"
+        )
+    };
+    for word in ["ends", "ends by n", "forever"] {
+        Project::with_library(&program(word)).refused("E2702", "a function of C, which may call back");
+    }
+    let p = Project::with_library(&program(""));
+    let out = p.vow(&["check", "--ends"]);
+    assert!(out.stdout.contains("0 of 2 procs end") && out.stdout.contains("a function of C"), "{}{}", out.stdout, out.stderr);
+    let out = p.run();
+    assert!(out.status != Some(0) && out.stderr.contains("stack overflow"), "{}", out.stderr);
+}
+
 /// `fib` alone has a bound. Nobody knows what C takes, so nothing that reaches a call of C has one: not a recursion with a measure,
 /// not what C calls back, and not `main`, whose stack stays the usual one.
 #[test]

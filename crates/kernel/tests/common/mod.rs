@@ -272,7 +272,7 @@ impl N {
                 scope.extend(inner);
                 let body = body.core(scope);
                 scope.truncate(n);
-                Term::Loop { vars: out, ret, body, span: sp }
+                Term::Loop { vars: out, ret, ends: vow_core::Rounds::Unsaid, body, span: sp }
             }
             N::Continue(args) => Term::Continue { args: args.iter().map(|a| a.core(scope)).collect(), span: sp },
             N::Break(v) => Term::Break { value: v.core(scope), span: sp },
@@ -334,7 +334,18 @@ fn fn_decl(kind: FnKind, name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
     let params = params(&ps, &mut scope);
     let ret = ret.core(&mut scope);
     let body = body.core(&mut scope);
-    Decl::Fn(FnDecl { kind, name: name.into(), params, ret, body, export: false, constant: false, decreases: None, span: Span::NONE })
+    Decl::Fn(FnDecl {
+        kind,
+        name: name.into(),
+        params,
+        ret,
+        body,
+        export: false,
+        constant: false,
+        decreases: None,
+        ends: vow_core::Ends::Unsaid,
+        span: Span::NONE,
+    })
 }
 
 /// A `fn` with a `decreases` measure.
@@ -353,6 +364,7 @@ pub fn func_dec(name: &str, ps: Vec<P>, ret: N, measure: N, body: N) -> Decl {
         export: false,
         constant: false,
         decreases: Some(measure),
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
     })
 }

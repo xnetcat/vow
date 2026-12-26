@@ -597,7 +597,7 @@ impl Gen {
         self.ctx.truncate(self.ctx.len() - nv);
         self.depth -= 1;
         self.lp = saved_lp;
-        rc(Term::Loop { vars, ret: hole(), body, span: sp() })
+        rc(Term::Loop { vars, ret: hole(), ends: vow_core::Rounds::Unsaid, body, span: sp() })
     }
 
     /// A lambda with these parameters. One that is copied may be a function itself.

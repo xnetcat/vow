@@ -367,6 +367,24 @@ fn a_derive_can_use_another() {
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "second.Word\nT\n"), "{}{}", out.stdout, out.stderr);
 }
 
+/// What is made can say that it ends. The kernel checks that as in a program, and a wrong measure is an error at the word.
+#[test]
+fn a_derive_can_make_a_proc_that_ends() {
+    let half = |name: &str, next: &str| {
+        let made = format!(
+            "proc {{d.name}}.half(n: i64) -> i64 where 0 <= n ends {{{{ loop (lo: i64 = 0, hi: i64 = n) -> i64 where 0 <= lo, lo <= hi ends by hi - lo \
+             {{{{ if lo < hi - 1 {{{{ continue({next}) }}}} else {{{{ break(lo) }}}} }}}} }}}}\\n"
+        );
+        let text = a_derive("w", "", "proc", &format!("derive.Made.made(\"\", $\"{made}\")"));
+        let user = "import \"w.vow\";\ntype T { a } derive (w)\nproc main() -> i64 ends { T.half(9) }\n";
+        checked(&TempDir::new(name), &[("w.vow", &text), ("use.vow", user)])
+    };
+    let out = half("made-ends", "lo + 1, hi - 1");
+    assert_eq!(out.status, Some(0), "{}", out.stdout);
+    let out = half("made-ends-not", "lo, hi");
+    assert!(out.status == Some(1) && out.stdout.contains("use.vow:2:22: error[E2703]"), "{}", out.stdout);
+}
+
 /// The files in docs/DERIVE.md, which stand in it with their names, print what is said there, and `vow expand` shows the text there.
 #[test]
 fn the_page_about_derive() {

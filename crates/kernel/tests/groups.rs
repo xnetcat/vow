@@ -63,12 +63,23 @@ fn only_procs_are_members() {
     let g = rec_(vec![func("one", vec![], x("i64"), int(1)), step("p1", "p1")]);
     rejects(&mut env, g.clone(), "E2540");
     nothing_left(&env, &g);
-    // And no measure.
+}
+
+#[test]
+fn a_measure_of_one_member_says_nothing_about_the_others() {
+    let mut env = prelude();
     let mut g = even_odd();
     if let Decl::Rec(r) = &mut g {
         r.rest[0].decreases = Some(int(0).closed());
     }
-    rejects(&mut env, g.clone(), "E2036");
+    let checked = ok(&mut env, g.clone());
+    assert!(checked.fns().all(|f| f.ends == vow_core::Ends::Unsaid), "{checked:?}");
+    // With one in both the calls are looked at.
+    let mut env = prelude();
+    if let Decl::Rec(r) = &mut g {
+        r.first.decreases = Some(int(0).closed());
+    }
+    rejects(&mut env, g.clone(), "E2037");
     nothing_left(&env, &g);
 }
 
@@ -275,4 +286,29 @@ fn the_hash_covers_every_member() {
     let of: Vec<String> = deps(&even_odd()).iter().map(|n| n.to_string()).collect();
     assert!(!of.iter().any(|n| n == "even" || n == "odd"), "{of:?}");
     assert!(of.iter().any(|n| n == "i64.sub"), "{of:?}");
+}
+
+/// The measures of a group bound the calls in it, and not the loops of a member: `b` goes round for ever, and says nothing about it.
+#[test]
+fn a_member_with_a_measure_has_to_say_that_it_ends() {
+    use vow_core::Ends;
+    let group = |a: Ends, b: Ends| {
+        let mut g = rec_(vec![
+            proc_("a", vec![], x("i64"), ap(x("b"), vec![])),
+            proc_("b", vec![], x("i64"), loop_(vec![], x("i64"), cont(vec![]))),
+        ]);
+        if let Decl::Rec(r) = &mut g {
+            (r.first.ends, r.first.decreases) = (a, Some(int(1).closed()));
+            (r.rest[0].ends, r.rest[0].decreases) = (b, Some(int(0).closed()));
+        }
+        g
+    };
+    rejects(&mut prelude(), group(Ends::Always, Ends::Unsaid), "E2702");
+    rejects(&mut prelude(), group(Ends::Forever, Ends::Unsaid), "E2702");
+    rejects(&mut prelude(), group(Ends::Always, Ends::Always), "E2702");
+    let mut env = prelude();
+    let checked = ok(&mut env, group(Ends::Unsaid, Ends::Unsaid));
+    assert!(checked.fns().all(|f| f.ends == Ends::Unsaid), "{checked:?}");
+    // The reason is known later, too, when each member is a proc of its own.
+    assert!(env.endless("a").iter().any(|e| e.what.contains("calls `b`")), "{:?}", env.endless("a"));
 }

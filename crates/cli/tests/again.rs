@@ -913,6 +913,79 @@ fn the_depth_of_a_recursion_is_up_to_date() {
     }
 }
 
+/// Whether a proc ends is found in its body, which those that call it do not depend on otherwise. `main.vow` never changes, or not for the
+/// reason that is looked at, and what is said of it is up to date.
+#[test]
+fn what_ends_is_up_to_date() {
+    let steps_file = "import \"std/io.vow\";
+
+proc wait(n: i64) -> i64 { io.print_i64(n); n + 1 }
+
+rec {
+  proc even(n: i64) -> i64 ends by n { if n <= 0 { 1 } else { odd(n - 1) } }
+  proc odd(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { even(n - 1) } }
+  proc top(n: i64) -> i64 { wait(even(n)) }
+}
+
+rec {
+  proc a(n: i64) -> i64 { b(n) }
+  proc b(n: i64) -> i64 { if n == 7 { 7 } else { c(n) } }
+  proc c(n: i64) -> i64 { a(n + 1) }
+}
+";
+    let main = "import \"steps.vow\";
+
+proc once() -> i64 ends { wait(1) }
+
+rec {
+  proc first(n: i64) -> i64 ends by n { if n <= 0 { top(3) } else { second(n - 1) } }
+  proc second(n: i64) -> i64 ends by n { if n <= 0 { once() } else { first(n - 1) } }
+}
+
+proc main() -> i64 { a(1) + first(4) }
+";
+    let files = [("steps.vow", steps_file), ("main.vow", main)];
+    let commands: [&[&str]; 4] =
+        [&["check", "main.vow"], &["check", "main.vow", "--ends"], &["check", "main.vow"], &["check", "main.vow", "--ends", "--json"]];
+    // A proc of the other file, alone and through a member of a group there, ends no more, and does again.
+    let endless = "io.print_i64(n); loop () -> i64 forever { continue() }";
+    let steps = [
+        ("steps.vow", "io.print_i64(n); n + 1", endless, false),
+        ("steps.vow", endless, "io.print_i64(n); n + 1", true),
+        ("steps.vow", "n + 1 }", "loop () -> i64 { continue() } }", false),
+        ("steps.vow", "loop () -> i64 { continue() } }", "n + 2 }", true),
+        ("steps.vow", "{ wait(even(n)) }", "{ top(n) }", false),
+        ("steps.vow", "{ top(n) }", "{ wait(odd(n)) }", true),
+        // Only the reason is another one: the circle has two members, then three again.
+        ("steps.vow", "{ c(n) }", "{ a(n) }", true),
+        ("steps.vow", "else { a(n) }", "else { c(n) }", true),
+        // `main` ends once `a` does.
+        ("steps.vow", "{ b(n) }", "{ n }", true),
+        ("steps.vow", "proc a(n: i64) -> i64 { n }", "proc a(n: i64) -> i64 { b(n) }", true),
+    ];
+    step_by_step("again-ends", &files, &steps, &commands);
+    // Each command says its own.
+    let dir = TempDir::new("again-ends-said");
+    let cache = dir.path("cache");
+    for (name, text) in &files {
+        std::fs::write(dir.path(name), text).expect("write");
+    }
+    let said = |args: &[&str]| {
+        let out = vow(&dir.0, &cache, args);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        out.stdout
+    };
+    let (plain, list) = (&["check", "main.vow"][..], &["check", "main.vow", "--ends"][..]);
+    for _ in 0..2 {
+        assert!(!said(plain).contains("procs end"));
+        assert!(said(list).contains("it calls `b`, which calls `c`, which calls it again"), "{}", said(list));
+    }
+    // The error is in the file that did not change, and it is found although that comes from the cache.
+    std::fs::write(dir.path("steps.vow"), steps_file.replace("io.print_i64(n); n + 1", endless)).expect("write");
+    let out = vow(&dir.0, &cache, plain);
+    assert!(out.status == Some(1) && out.stderr.contains("main.vow:3:27: error[E2702]"), "{}", out.stderr);
+}
+
 /// What a program reaches is the same whether its files were checked now or in an earlier run, also for the operations that have no kind.
 #[test]
 fn the_effects_of_what_is_remembered_are_the_same() {
@@ -1021,6 +1094,9 @@ fn no_command_gets_the_answer_of_another() {
     let mut commands: Vec<Vec<&str>> = vec![
         vec!["check", "p.vow"],
         vec!["check", "p.vow", "--json"],
+        vec!["check", "p.vow", "--ends"],
+        vec!["check", "p.vow", "--ends", "--json"],
+        vec!["check", "p.vow", "--ends", "--stack"],
         vec!["check", "p.vow", "--stack"],
         vec!["check", "p.vow", "--stack", "--json"],
         vec!["check", "p.vow", "--stack", "--most", "1"],

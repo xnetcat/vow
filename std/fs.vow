@@ -127,10 +127,14 @@ builtin proc fs.read_link_once(
 // closed when the program runs another one (`O_CLOEXEC`, 524288).
 proc fs.open_with(ref path: Str, flags: i64, mode: i64) -> io.Open {
   let ok(p, last, lo, hi) = fs.path(path) else { bad => io.Open.error(io.invalid()) };
-  let r = loop () -> io.Open {
+  let r = loop (tries: i64 = io.tries()) -> io.Open {
     match fs.open_once(p, i64.or(flags, 524288), mode, last, lo, hi) {
       ok(h) => break(io.Open.ok(h)),
-      error(code) => if code == io.interrupted() { continue() } else { break(io.Open.error(code)) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Open.error(code))
+      },
     }
   };
   Str.drop(p);
@@ -375,10 +379,14 @@ proc fs.seek_end(ref h: io.Handle) -> io.Value { fs.seek_once(h, 0, 2) }
 
 // Waits until what was written to the file is on the disk.
 proc fs.sync(ref h: io.Handle) -> io.Done {
-  loop () -> io.Done {
+  loop (tries: i64 = io.tries()) -> io.Done {
     match fs.sync_once(h) {
       ok => break(io.Done.ok),
-      error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Done.error(code))
+      },
     }
   }
 }
