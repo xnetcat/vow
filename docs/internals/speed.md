@@ -175,8 +175,9 @@ where steps that grow fourfold per doubling show work that grows with the square
 
 The server reads a message within `http.limits()`: a first line of 8 KiB, fields of 64 KiB together and at most
 100 of them, a body of 1 MiB, 10 seconds without a byte and 60 for a message. A connection takes one thread of
-`http.serve` while it lasts, so as many clients as there are threads that each send a byte every 9 seconds keep
-the server busy for a minute per message; nothing here stops that. Put a proxy in front that buffers requests.
+`http.serve` from the first byte of a request to the end of its answer; one on which nothing comes takes none. So as many
+clients as there are threads that each send a byte every 9 seconds keep the server busy for a minute per message;
+nothing here stops that. Put a proxy in front that buffers requests.
 
 ## 4. Text: `std/text.vow`
 
@@ -383,6 +384,9 @@ The optimiser and the allocator:
 - Keeping the length of a string in a register while a loop appends bytes: the loop would be 1.3 times as fast. It needs
   loads to move across the branch that makes room. The capacity would still be read each time: the byte that is
   written at an unknown index may be part of it, for all that the optimiser knows.
+- Asking for huge pages only from 32 MB of heap on, or never: up to 26% and 37% slower than asking always where the system has some (`sieve`, sorting 50 MB). Where it
+  has none, asking always takes four times as long as never, and from 32 MB on three times. So `crates/backend/src/large.rs` looks at the first 2 MB that the heap grows by and stops asking
+  if they came as small pages.
 - Asking for memory in pieces of 2 MB: no difference. (The heap asks for huge pages already, so what `maps` waits for
   is memory that is in no cache, twice for each lookup, and not the translation of addresses.)
 - Straight-line code four numbers at a time in the tuned `nbody`: its operands lie so far apart that putting them together

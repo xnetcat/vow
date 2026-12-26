@@ -44,7 +44,7 @@
 //! `brk` has nothing else there. A library is in a process that uses such addresses itself: there everything is as
 //! far from its place here as the base of the segment register `gs` says, see `x86c.rs`.) Its size and the reserved and committed byte counts live
 //! in a small writable segment just below. The range asks for huge pages, which the
-//! kernel uses once the heap has grown past 2 MiB.
+//! kernel uses once the heap has grown past 2 MiB, until `large.rs` sees that there are none.
 //!
 //! With `Options::bounds_checks` each access first compares its address with the size in
 //! that segment, unless the address is a constant in the initial memory or an equal check
@@ -92,10 +92,11 @@ use crate::near;
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
 use crate::stack::{self, Frames, Native, Nested, StackUse};
+use crate::state::x86 as state;
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
+use crate::{foreign, large, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -104,11 +105,11 @@ pub(crate) mod tails;
 mod upper;
 
 const CC_AE: u8 = 0x3;
-const CC_B: u8 = 0x2;
-const CC_E: u8 = 0x4;
-const CC_NE: u8 = 0x5;
+pub(crate) const CC_B: u8 = 0x2;
+pub(crate) const CC_E: u8 = 0x4;
+pub(crate) const CC_NE: u8 = 0x5;
 const CC_BE: u8 = 0x6;
-const CC_A: u8 = 0x7;
+pub(crate) const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
 const CC_O: u8 = 0x0;
 const CC_P: u8 = 0xA;
@@ -118,14 +119,14 @@ const CC_L: u8 = 0xC;
 /// The linear memory's address: above the largest program (`MAX_PROGRAM_BYTES` from
 /// 0x40_0000), low enough for `mopt::disp_ok` displacements to fit in 31 bits with it.
 pub(crate) const HEAP: i32 = 0x2000_0000;
-/// The writable segment, a page below the memory. Its first 32 bytes are here, and
-/// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
-pub(crate) const STATE: i32 = HEAP - 0x1000;
-/// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
-pub(crate) const RESERVED: Rm = Rm::Abs(STATE);
-pub(crate) const COMMITTED: Rm = Rm::Abs(STATE + 8);
-pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
-pub(crate) const SIZE_7: Rm = Rm::Abs(STATE + 24);
+/// Bytes of address space reserved, bytes committed, the size, and the size minus 7. These and all other words in the writable page
+/// below the memory are in the table of `state.rs`; `x86rt.rs` keeps the output buffer in front of that page.
+pub(crate) const RESERVED: Rm = Rm::Abs(state::RESERVED);
+pub(crate) const COMMITTED: Rm = Rm::Abs(state::COMMITTED);
+pub(crate) const SIZE: Rm = Rm::Abs(state::SIZE);
+pub(crate) const SIZE_7: Rm = Rm::Abs(state::SIZE_7);
+/// Whether the heap still asks for large pages: see `large.rs`.
+const WISH: Rm = Rm::Abs(state::WISH);
 
 /// The sign bit of a float.
 const SIGN: u64 = 1 << 63;
@@ -409,7 +410,7 @@ pub(crate) fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
 }
 
 const ADD: u8 = 0x03;
-const SUB: u8 = 0x2B;
+pub(crate) const SUB: u8 = 0x2B;
 pub(crate) const CMP: u8 = 0x3B;
 pub(crate) const LEA: u8 = 0x8D;
 
@@ -2240,7 +2241,7 @@ pub(crate) fn emit(
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints() || uses.foreign || mac.is_some(),
+        prints: uses.prints() || uses.holds() || uses.foreign || mac.is_some(),
         mac: mac.is_some(),
         library: library.is_some(),
         grow: asm.label(),
@@ -2254,7 +2255,7 @@ pub(crate) fn emit(
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
     let moves = asm.foreign.is_none() && mac.is_none();
-    let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
+    let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
     if library.is_some() {
@@ -2275,6 +2276,9 @@ pub(crate) fn emit(
         data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if detect {
         vector::x86::emit_detect(&mut asm);
     }
@@ -2747,8 +2751,8 @@ pub(crate) fn emit_main_stack(asm: &mut Asm, size: u64) {
 }
 
 /// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
-/// back, and says so if the stack is full. Either way the access is then tried again, and the signal, no longer handled, ends
-/// the program as it would have at first.
+/// back, and says so if the stack is full. Either way the signal then comes once more, no longer handled, and ends the program as it
+/// would have at first. (The access alone, which is tried again, would not do: a signal that somebody sent has none.)
 pub(crate) fn emit_fault_handler(
     asm: &mut Asm,
     handler: Label,
@@ -2766,17 +2770,20 @@ pub(crate) fn emit_fault_handler(
     mov_r_rm(asm, RBP, Rm::R(RDX));
     match threads {
         // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => x86par::emit_last_output(asm, t),
+        Some(t) if !uses.prints() => {
+            x86par::emit_last_output(asm, t);
+            x86rt::emit_call_flush(asm, uses, io, threads);
+        }
         _ => x86rt::emit_call_flush(asm, uses, io, threads),
     }
     mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
     enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
     alu_imm(asm, 7, Rm::R(RAX), 2 * NEAR_STACK);
-    asm.jcc(CC_A, end);
+    let other = asm.label();
+    asm.jcc(CC_A, other);
     emit_complain(asm, b"stack overflow: the recursion is too deep\n");
-    asm.bytes(&[0xC3]); // ret, to `end`
-    asm.bind(end);
+    asm.bind(other);
     if threads.is_some() {
         // rt_sigaction(SIGSEGV, &{ SIG_DFL, 0, 0, no signals }, NULL, 8)
         asm.bytes(&[0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00]); // push 0, four times
@@ -2788,6 +2795,15 @@ pub(crate) fn emit_fault_handler(
         asm.bytes(&[0x0F, 0x05]); // syscall
         alu_imm(asm, 0, Rm::R(RSP), 32);
     }
+    // kill(getpid(), SIGSEGV), which waits until the handler has returned
+    mov_r_imm(asm, RAX, 39, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    mov_r_rm(asm, RDI, Rm::R(RAX));
+    mov_r_imm(asm, RSI, 11, false);
+    mov_r_imm(asm, RAX, 62, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    asm.bytes(&[0xC3]); // ret, to `end`
+    asm.bind(end);
     mov_r_imm(asm, RAX, 15, false); // rt_sigreturn
     asm.bytes(&[0x0F, 0x05]); // syscall
 }
@@ -2908,6 +2924,9 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
     asm.jcc(CC_NE, abort_134);
     mov_rm_r(asm, COMMITTED, R9);
+    if !x86mac::is_mac(asm) {
+        large::look(asm, WISH, RESERVED);
+    }
     asm.bind(set_size);
     mov_r_rm(asm, RAX, SIZE);
     mov_rm_r(asm, SIZE, R8);
@@ -2942,13 +2961,9 @@ mod tests {
         let cases: [(&Make, &[u8], &[u8]); 5] = [
             (&|b| mov_r_rm(b, RAX, HERE), &[], &[0x49, 0x8B, 0x41, 0x10]),
             (&|b| mov_r_rm(b, XMM0, HERE), &[0xF2], &[0x41, 0x0F, 0x10, 0x41, 0x10]),
-            (&|b| mov_r_rm(b, RAX, Rm::Abs(STATE)), &[], &[0x48, 0x8B, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
+            (&|b| mov_r_rm(b, RAX, RESERVED), &[], &[0x48, 0x8B, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
             (&|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, HERE), &[], &[0xC4, 0xC1, 0x7C, 0x28, 0x41, 0x10]),
-            (
-                &|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, Rm::Abs(STATE)),
-                &[],
-                &[0xC5, 0xFC, 0x28, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F],
-            ),
+            (&|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, RESERVED), &[], &[0xC5, 0xFC, 0x28, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
         ];
         for (f, first, rest) in cases {
             assert_eq!(here(false, f), [first, rest].concat());

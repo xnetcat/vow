@@ -17,13 +17,18 @@ fn emit(p: &Program, target: Target, optimize: bool) -> Vec<u8> {
 /// A program that uses every part of the runtime: memory, both ways to print, growth, `fill`, the
 /// secret, data and every operation.
 fn everything() -> Program {
+    with(|_| true)
+}
+
+/// The same with these operations of the system.
+fn with(has: impl Fn(SysOp) -> bool) -> Program {
     let mut p = main_only(|fb| {
         let mut steps = vec![print(mem_grow(int(65536))), fill64(int(0), int(8), int(7)), print_bytes(int(64), int(4))];
         steps.push(print(prim(PrimOp::Secret(0), vec![])));
-        for row in SYS_TABLE {
+        for row in SYS_TABLE.iter().filter(|row| has(row.op)) {
             // Handles that are not open and addresses inside the memory.
             let args = row.args.iter().map(|a| match a {
-                SysArg::Int => int(99),
+                SysArg::Int | SysArg::Short => int(99),
                 SysArg::Is(k) => int(*k),
                 _ => int(1024),
             });
@@ -228,7 +233,8 @@ fn the_same_program_gives_the_same_file() {
     }
 }
 
-/// Whoever has no threads does not pay for them: no atomic instruction is in the file.
+/// Whoever has no threads does not pay for them: no atomic instruction is in the file. What holds a terminal has to be right
+/// with threads, too, and its code is the same without: one exchange in `Hold`, and one in what lets go.
 #[test]
 fn only_programs_with_threads_have_code_for_them() {
     // `ldxr` and `stxr`, `cas`, `swp` and `ldadd`, and those that acquire or release, of 32 or 64 bits.
@@ -244,8 +250,14 @@ fn only_programs_with_threads_have_code_for_them() {
                 let file = emit(program, target, optimize);
                 code(&file, target).as_chunks::<4>().0.iter().filter(|w| is(u32::from_le_bytes(**w)) == kind).count()
             };
-            for kind in ['x', 'c', 'f'] {
-                assert_eq!(count(&everything(), kind), 0, "{target:?}");
+            // An exchange is a load and a store. What lets go is there once, however many call it.
+            let holds = |op| matches!(op, SysOp::Hold | SysOp::Release);
+            for (program, exclusives) in
+                [(with(|op| !holds(op)), 0), (with(|op| op == SysOp::Release), 2), (with(|op| op == SysOp::Hold), 4), (everything(), 4)]
+            {
+                for (kind, n) in [('x', exclusives), ('c', 0), ('f', 0)] {
+                    assert_eq!(count(&program, kind), n, "{target:?} {optimize} {kind}");
+                }
             }
             // A program for Linux has both, and one for macOS the single instructions only.
             let threads = threads();

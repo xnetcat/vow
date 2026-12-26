@@ -99,11 +99,6 @@ def peers():
     return subprocess.run([sys.executable, os.path.join(ROOT, "ci", "data_test.py"), "--peers"]).returncode == 0
 
 
-def peers():
-    """Whether everything that `ci/data_test.py` compares with works here."""
-    return subprocess.run([sys.executable, os.path.join(ROOT, "ci", "data_test.py"), "--peers"]).returncode == 0
-
-
 def missing_tools():
     linux = platform.system() == "Linux"
     missing = []

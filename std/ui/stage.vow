@@ -165,6 +165,42 @@ fn stage.is(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, what: draw.Is) -> 
   }
 }
 
+// The number of a fact of this kind, or `other`.
+fn stage.number_or(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64, which: i64, other: i64
+) -> i64 {
+  if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+    let at = draw.fact_of(d.back.store[n.scope].body, n.at, kind, which);
+    if at < 0 { other } else { draw.fact_number(d.back.store[n.scope].body, at) }
+  } else {
+    other
+  }
+}
+
+// The `which` of the first fact of this kind, with its small number from bit 8 on, or -1.
+fn stage.which_of(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64) -> i64 {
+  if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+    let at = draw.find_kind(
+      d.back.store[n.scope].body, draw.facts_at(d.back.store[n.scope].body, n.at),
+      draw.children_at(d.back.store[n.scope].body, n.at), kind
+    );
+    if at < 0 {
+      -1
+    } else {
+      let w = draw.word(d.back.store[n.scope].body, at);
+      i64.or(i64.and(i64.shr_u(w, 48), 255), i64.shl(i64.and(i64.shr_u(w, 32), 65535), 8))
+    }
+  } else {
+    -1
+  }
+}
+
+// How many lines of a field are to be seen.
+fn stage.field_lines(ghost M: Type, ref d: draw.Draw(M), n: draw.Node) -> i64 {
+  let w = stage.which_of(d, n, 16);
+  if 0 <= w && i64.and(w, 255) == 7 { i64.shr_u(w, 8) } else { 1 }
+}
+
 fn stage.has_fact(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, kind: i64, which: i64) -> Bool {
   if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
     0 <= draw.fact_of(d.back.store[n.scope].body, n.at, kind, which)
@@ -1496,20 +1532,25 @@ fn stage.first_box(ref v: vec.Vec(draw.Node), i: i64) -> vec.Vec(i64)
   }
 }
 
-// Tells the picture about a key. `again`: 1 when it is held down.
-proc stage.tell_key(
-  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref key: Str, again: i64,
-  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
-  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
-) -> stage.Told(S, M) {
-  let at = if vec.len(s.focus) == 0 {
+// The way to what gets the keys: to the box with the focus, or to the first box while there is none.
+fn stage.at_keys(ghost S: Own, ghost M: Type, ref s: stage.Stage(S, M)) -> vec.Vec(i64) {
+  if vec.len(s.focus) == 0 {
     let v = draw.flat(s.d);
     let p = stage.first_box(v, 1);
     vec.drop(v);
     p
   } else {
     vec.clone(s.focus, fn(ref x) => x)
-  };
+  }
+}
+
+// Tells the picture about a key. `again`: 1 when it is held down.
+proc stage.tell_key(
+  ghost S: Own, ghost M: Type, s: stage.Stage(S, M), ref key: Str, again: i64,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> stage.Told(S, M) {
+  let at = stage.at_keys(s);
   let t = stage.tell(s, at, draw.On.key, true, key, again, Str.clone(key), -1, update, show);
   vec.drop(at);
   t

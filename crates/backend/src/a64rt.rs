@@ -34,8 +34,9 @@ use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
 use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::stack::StackUse;
+use crate::state::arm::FRONT;
 use crate::x86par::Records;
-use crate::{a64c, a64mac, a64par, elf, foreign, macho, object, BackendError, Target};
+use crate::{a64c, a64mac, a64par, a64proc, crypt, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +45,6 @@ pub(crate) enum Os {
     Mac,
 }
 
-/// How much is reserved in front of the memory for [`SIZE`] and its neighbours: a page of the
-/// largest size there is.
-const FRONT: i64 = 1 << 16;
 /// The memory grows by multiples of this, which is a multiple of the size of a page.
 const CHUNK: i64 = 1 << 16;
 /// The most bytes reserved for it.
@@ -128,6 +126,8 @@ pub(crate) struct Labels {
     pub(crate) threads: Option<a64par::Threads>,
     /// On macOS: minus the number that Linux has for the error the last function reported.
     pub(crate) error: Label,
+    /// Lets go of the terminal, in a program that may hold it.
+    pub(crate) release: Label,
     /// The first of the operations, one label per row of the table.
     sys: Label,
 }
@@ -170,7 +170,7 @@ pub(crate) fn back(asm: &mut Asm, r: u8, s: u8, at: i64) {
 
 impl Runtime {
     pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool, records: &Records) -> Runtime {
-        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] =
+        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error, release] =
             std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let ends_134 = uses.memory.then_some(no_memory);
@@ -193,6 +193,7 @@ impl Runtime {
             raw_grow,
             threads,
             error,
+            release,
             sys,
         };
         let imports = foreign::imports(if way.os == Os::Mac { Target::Arm64Macos } else { Target::Arm64Linux });
@@ -272,6 +273,16 @@ impl Runtime {
         self.or_error(asm);
     }
 
+    /// Whether the program is a library, whose signals are those of its host.
+    pub(crate) fn is_library(&self) -> bool {
+        self.way.library
+    }
+
+    /// `Way::memory`
+    pub(crate) fn memory_at(&self) -> Option<(i64, i64)> {
+        self.way.memory
+    }
+
     /// Turns -1 in `x0` into minus the number of the error.
     pub(crate) fn or_error(&mut self, asm: &mut Asm) {
         let fine = asm.label();
@@ -307,13 +318,24 @@ impl Runtime {
 
     /// Ends the program with the status in `x0`.
     pub(crate) fn exit(&mut self, asm: &mut Asm) {
-        match EXIT {
+        if self.uses.foreign && !self.way.library {
             // What a host does at its end can wait for a thread that waits for the lock, which this one has.
-            _ if self.uses.foreign && !self.way.library => self.libc(asm, EXIT_OF_C),
-            Call::Both(number, _) if self.linux() => self.svc(asm, number),
-            Call::Both(_, name) => self.function(asm, name),
+            self.libc(asm, EXIT_OF_C);
+        } else {
+            self.leave(asm);
         }
         asm.put(a64::UDF);
+    }
+
+    /// Ends this process with the status in `x0`, and does nothing else: what C has to do at its end is for the
+    /// process that this one was made from.
+    pub(crate) fn leave(&mut self, asm: &mut Asm) {
+        let Call::Both(number, name) = EXIT;
+        if self.linux() {
+            self.svc(asm, number);
+        } else {
+            self.function(asm, name);
+        }
     }
 
     /// Writes the message to standard error.
@@ -335,7 +357,7 @@ impl Runtime {
         self.sys(asm, WRITE);
     }
 
-    /// Writes out what is held back, where the program ends. With threads no other one can add to it or end
+    /// Writes out what is held back and lets go of the terminal, where the program ends. With threads no other one can add to it or end
     /// the program from here on, the latter `always` or only if there is output.
     pub(crate) fn flush_last(&self, asm: &mut Asm, always: bool) {
         if self.has_threads() && (always || self.uses.prints()) {
@@ -343,6 +365,9 @@ impl Runtime {
         }
         if self.uses.prints() {
             asm.call(self.labels.raw_flush);
+        }
+        if self.uses.holds() {
+            asm.call(self.labels.release);
         }
     }
 
@@ -385,6 +410,9 @@ impl Runtime {
             self.start_library(asm, program, data);
             return self.routines(asm, program, handler, data);
         }
+        if self.uses.crypt() && self.linux() {
+            crypt::a64::detect(self, asm);
+        }
         if self.linux() && self.uses.foreign {
             a64c::enter(self, asm);
         }
@@ -395,6 +423,9 @@ impl Runtime {
             if self.way.deletes_itself {
                 a64mac::delete_itself(self, asm);
             }
+        }
+        if self.uses.crypt() && !self.linux() {
+            crypt::a64::detect(self, asm);
         }
         asm.put(mov(29, ZR));
         self.handle_faults(asm, handler);
@@ -461,6 +492,9 @@ impl Runtime {
         if self.uses.secret != 0 {
             self.draw_secret(asm);
         }
+        if self.uses.crypt() {
+            crypt::a64::detect(self, asm);
+        }
         asm.call(self.foreign.start);
         back(asm, 20, 21, 16);
         back(asm, MEMORY, 29, 32);
@@ -487,6 +521,10 @@ impl Runtime {
         for row in SYS_TABLE.iter().filter(|r| uses.has_sys(r.op)) {
             asm.bind(self.labels.sys(row.op));
             self.operation(asm, row);
+        }
+        if uses.holds() {
+            asm.bind(self.labels.release);
+            a64proc::emit_release(self, asm);
         }
         if self.has_threads() {
             a64par::routines(self, asm);
@@ -603,15 +641,13 @@ impl Runtime {
     }
 
     /// `handler(x0 = signal, x1 = siginfo_t *, x2 = ucontext_t *)`: writes out what is held
-    /// back, and says so if the stack is full. Then the access is tried again, and the signal, no
-    /// longer handled, ends the program as it would have at first: on both systems it is `SIGSEGV`.
+    /// back, and says so if the stack is full. Then the signal comes once more, no longer handled, and ends the program as it would
+    /// have at first: on both systems it is `SIGSEGV`. (The access alone would not do: one that somebody sent has none.)
     fn fault_handler(&mut self, asm: &mut Asm, handler: Label) {
         let threads = self.has_threads();
         asm.bind(handler);
-        asm.put(pair(false, 19, LR, SP, -48, Step::Before));
+        asm.put(pair(false, 19, LR, SP, -32, Step::Before));
         keep(asm, MEMORY, 29, 16);
-        asm.put(store(Mem::X, 20, SP, 32));
-        asm.put(mov(20, 0));
         if self.linux() {
             asm.put(load(Mem::X, 9, 1, 16)); // si_addr
             asm.put(load(Mem::X, 10, 2, 432)); // uc_mcontext.sp
@@ -636,20 +672,21 @@ impl Runtime {
         asm.bind(other);
         if threads || !self.linux() {
             asm.mov_imm(9, 0); // SIG_DFL
-            self.on_signal(asm, SIGSEGV, 0);
+                               // macOS reads the function first and then, later, on which stack and with which arguments to call it. If another
+                               // thread has just overflowed its stack, too, that has to say what it did: without a stack it is `SIGILL`.
+            self.on_signal(asm, SIGSEGV, if self.linux() { 0 } else { 0x41 });
         }
-        if !self.linux() {
-            // SIGBUS would end the program under another name.
-            let same = asm.label();
-            asm.put(a64::cmp_imm(20, SIGSEGV as u64));
-            asm.jump_if(Cc::Eq, same);
+        // It waits until the handler returns. For `SIGBUS` it is the right name, too.
+        if self.linux() {
+            self.svc(asm, 172); // getpid
+            asm.mov_imm(1, SIGSEGV);
+            self.svc(asm, 129); // kill
+        } else {
             asm.mov_imm(0, SIGSEGV);
             self.function(asm, "_raise");
-            asm.bind(same);
         }
-        asm.put(load(Mem::X, 20, SP, 32));
         back(asm, MEMORY, 29, 16);
-        asm.put(pair(true, 19, LR, SP, 48, Step::After));
+        asm.put(pair(true, 19, LR, SP, 32, Step::After));
         asm.put(a64::RET);
     }
 
@@ -785,7 +822,7 @@ impl Runtime {
 
     fn end(&mut self, asm: &mut Asm) {
         asm.bind(self.labels.abort);
-        if self.uses.prints() {
+        if self.uses.prints() || self.uses.holds() {
             asm.put(mov(19, 0)); // nothing runs after this
             self.flush_last(asm, false);
             asm.put(mov(0, 19));
@@ -848,6 +885,10 @@ impl Runtime {
         asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
         self.sys(asm, MPROTECT);
         asm.jump_not_zero(0, no_memory);
+        if self.linux() {
+            // A call of the system leaves the other registers as they were.
+            large::look_arm(asm);
+        }
         back(asm, 13, LR, 16);
         asm.put(pair(true, 9, 11, SP, 32, Step::After));
         asm.put(store(Mem::X, 13, MEMORY, COMMITTED));
@@ -965,6 +1006,9 @@ impl Runtime {
         }
         self.complain(asm, b"cannot write to standard output\n");
         asm.bind(gone);
+        if self.uses.holds() {
+            asm.call(self.labels.release);
+        }
         asm.mov_imm(0, 1);
         self.exit(asm);
 
@@ -1132,7 +1176,7 @@ impl Runtime {
             // At least the first byte. The zero byte at the end is the caller's promise; the
             // system stops at the end of what is there, and only reads.
             SysArg::Text => Some(Extent::Bytes(1)),
-            SysArg::Int | SysArg::Is(_) => None,
+            SysArg::Int | SysArg::Short | SysArg::Is(_) => None,
         };
         // A count that lies in memory is read once its own four bytes are known to be there.
         for in_memory in [false, true] {
@@ -1149,10 +1193,25 @@ impl Runtime {
         for (i, _) in row.args.iter().enumerate().filter(|(_, a)| extent(a).is_some()) {
             asm.put(a64::add(i as u8, i as u8, MEMORY));
         }
-        if self.linux() {
+        let (long, done) = (asm.label(), asm.label());
+        let short = || row.args.iter().enumerate().filter(|(_, a)| **a == SysArg::Short);
+        for (i, _) in short() {
+            asm.put(a64::extract(true, 9, i as u8, 0, 32)); // sxtw
+            asm.put(a64::cmp(9, i as u8));
+            asm.jump_if(Cc::Ne, long);
+        }
+        if crypt::is(row.op) {
+            crypt::a64::operation(self, asm, row.op);
+        } else if self.linux() {
             self.linux_operation(asm, row.op);
         } else {
             a64mac::operation(self, asm, row.op);
+        }
+        if short().count() > 0 {
+            asm.jump(done);
+            asm.bind(long);
+            asm.mov_imm(0, -22); // EINVAL
+            asm.bind(done);
         }
         asm.put(pair(true, LR, ZR, SP, 16, Step::After));
         asm.put(a64::RET);
@@ -1247,12 +1306,34 @@ impl Runtime {
             SysOp::Nonblock => self.svc(asm, 29),
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
+            SysOp::Watch => {
+                // The size of the entries becomes their number.
+                asm.put(a64::extract(false, 1, 1, 3, 61));
+                self.svc(asm, 73);
+            }
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Discard => self.svc(asm, 233),
+            SysOp::Wait => self.svc(asm, 260),
+            SysOp::Kill => self.svc(asm, 129),
+            SysOp::Getpid => self.svc(asm, 172),
+            SysOp::Spawn | SysOp::Screen | SysOp::Pty | SysOp::Hold | SysOp::Release => self.several(asm, op),
             SysOp::Getcwd => self.svc(asm, 17),
             SysOp::Readlink => {
                 at_current(asm, 3);
                 self.svc(asm, 78); // readlinkat
             }
+        }
+    }
+
+    /// The operations that are more than one call of the system (`a64proc.rs`).
+    pub(crate) fn several(&mut self, asm: &mut Asm, op: SysOp) {
+        let release = self.labels.release;
+        match op {
+            SysOp::Spawn => a64proc::emit_spawn(self, asm),
+            SysOp::Screen => a64proc::emit_screen(self, asm),
+            SysOp::Pty => a64proc::emit_pty(self, asm),
+            SysOp::Hold => a64proc::emit_hold(self, asm, release),
+            _ => asm.call(release),
         }
     }
 
