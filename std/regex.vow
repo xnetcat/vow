@@ -5526,25 +5526,34 @@ fn regex.find(ref r: regex.Regex, ref s: Str) -> regex.Found(Str.len(s)) {
 
 // Reads from byte `i` up to `stop`, until a match ends or there can be none, for which the table has less than 512.
 fn regex.run_first(
-  ghost n: i64, ref t: I32s(n), size: i64, ref s: Str, i: i64, stop: i64, row: i64
+  ghost n: i64, ref t: I32s(n), mask: i64, ref s: Str, i: i64, stop: i64, row: i64
 ) -> regex.Halt
-  where size <= n, 0 <= i, stop <= Str.len(s) decreases stop - i {
+  where 0 <= mask, mask <= n - 256, 0 <= i, stop <= Str.len(s) decreases stop - i {
   if i < stop {
-    let at = row + s[i];
-    if 0 <= at && at < size {
-      let x = t[at];
-      if i64.and(x, 3) != 0 {
-        regex.Halt.halt(i, row, i, x)
-      } else if x < 512 {
-        regex.Halt.halt(i, row, -1, x)
-      } else {
-        regex.run_first(t, size, s, i + 1, stop, i64.and(x, -256))
-      }
+    let x = t[i64.and(row, mask) + s[i]];
+    // 1 to 3: a match ends here. 16: the next state may be 1. 32: there is no entry.
+    if i64.and(x, 51) == 0 {
+      regex.run_first(t, mask, s, i + 1, stop, x)
+    } else if i64.and(x, 3) != 0 {
+      regex.Halt.halt(i, i64.and(row, mask), i, x)
+    } else if x < 512 {
+      regex.Halt.halt(i, i64.and(row, mask), -1, x)
     } else {
-      regex.Halt.halt(i, row, -1, 0)
+      regex.run_first(t, mask, s, i + 1, stop, x)
     }
   } else {
-    regex.Halt.halt(i, row, -1, -1)
+    regex.Halt.halt(i, i64.and(row, mask), -1, -1)
+  }
+}
+
+// The first place at which a match with the word at `word` can start, or 0 if there is no bound.
+fn regex.before_word(ref r: regex.Regex, word: i64) -> i64 {
+  if 0 < vec.len(r.words) {
+    match r.words[0] {
+      words(_, before, _, _) => if 0 <= before && before < word { word - before } else { 0 },
+    }
+  } else {
+    0
   }
 }
 
@@ -5552,34 +5561,41 @@ fn regex.run_first(
 fn regex.is_match(ref r: regex.Regex, ref s: Str) -> Bool {
   let m = vec.len(r.code);
   let skips = regex.first_skips(r);
-  if r.ahead.full && r.ahead.last && r.back.full {
+  if r.ahead.full && r.ahead.last && r.back.full && 64 < Str.len(s) {
     0 <= regex.quick(r, s, 0, -1, 1000, 0, 0).end
   } else if r.ahead.full {
-    // Most texts are short, or have a match near the beginning.
-    let short = std.min(64, Str.len(s));
-    let halt(i, row, end, x) = if vec.len(r.words) == 0 && regex.is_place(r, s, 0) {
-      regex.run_first(r.ahead.table, r.ahead.n, s, 0, short, regex.waiting_at(r, s, 0))
+    // A word that every match has in it is looked for first, if the text is not so short that reading it is done sooner.
+    let word = if Str.len(s) < 32 || vec.len(r.words) == 0 {
+      Str.len(s)
     } else {
-      regex.Halt.halt(0, 0, -1, -1)
+      match r.words[0] { words(x, _, _, _) => search.place(x, s, 0) }
     };
-    if 0 <= end {
-      true
-    } else if 0 <= x {
+    // Most texts are short, or have a match near the beginning.
+    if word < 0 {
       false
-    } else if row == 0 {
-      0 <= regex.quick(r, s, 0, -1, 1000, skips, 8).end
-    } else if Str.len(s) <= i {
-      regex.number_at(r.ahead.ends, i64.shr_u(row, 8), 0) != 0
-    } else {
-      let p = if 0 <= i {
-        regex.read_on(
-          r.ahead.n, r.ahead.table, r, s, i, row, -1, -1, -1, -1, 1000, skips, 64,
-          2 * Str.len(s) + 4
+    } else if word <= 64 || Str.len(s) == word {
+      let from = if word < Str.len(s) { regex.before_word(r, word) } else { 0 };
+      let halt(i, row, end, x) = if 0 <= from && 256 <= r.ahead.n && regex.is_place(r, s, 0) {
+        regex.run_first(
+          r.ahead.table, r.ahead.n - 256, s, from, std.min(from + 64, Str.len(s)),
+          regex.waiting_at(r, s, from)
         )
       } else {
-        regex.begin_at(r, s, 0, -1, 1000, skips)
+        regex.Halt.halt(0, 0, -1, -1)
       };
-      0 <= p.end || p.x < 0 && regex.number_at(r.ahead.ends, i64.shr_u(p.row, 8), 0) != 0
+      if 0 <= end {
+        true
+      } else if 0 <= x {
+        false
+      } else if Str.len(s) <= i && row != 0 {
+        regex.number_at(r.ahead.ends, i64.shr_u(row, 8), 0) != 0
+      } else if 0 < i {
+        0 <= regex.quick_on(r, s, i, row, -1, -1, -1, word, 1000, skips, 64).end
+      } else {
+        0 <= regex.quick(r, s, 0, -1, 1000, skips, 8).end
+      }
+    } else {
+      0 <= regex.quick(r, s, regex.before_word(r, word), word, 1000, skips, 8).end
     }
   } else if m <= 100000 {
     let ended(a, h) = regex.end_of(m, r, s, regex.ahead_for(m, r), 0, -1, 1000, skips, 8);
