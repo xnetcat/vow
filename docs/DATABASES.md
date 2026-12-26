@@ -251,15 +251,14 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   text in UTF-16.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
-  A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
-  `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+  When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
   no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2 (1 in
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
   or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
   does not have, such as `degrees`.
 - **Errors of SQLite 3.45.1 that are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
-  complain about a `not null` column with a default that `alter table` added. `insert or replace` into a table that refers to itself does not accept a row whose partner is missing, and a statement
+  complain about a `not null` column with a default that `alter table` added. `insert or replace` and `update or replace` in a table that refers to itself do not accept a row whose partner is missing, and a statement
   that failed because of two foreign keys, one of them deferred, does not make a later `commit` fail.
 - **Deferred foreign keys** (`deferrable initially deferred`) are checked when the transaction commits. While a row still misses its partner, `create`, `drop` and `alter table` are refused.
 - **A table that this module cannot read, or cannot change** because it has a trigger or an index with an unknown function: a row that such a table refers to cannot be deleted, nor get another

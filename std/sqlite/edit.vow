@@ -6,7 +6,9 @@ import "std/sqlite/change.vow";
 
 // `plan`: the query whose rows are inserted, or the one that finds the rows to change. Its first column is the number of the row
 // for `update` and `delete`. `from[k]`: the column of that query for column `k` of the table, or -1; `row`: the one for the number
-// of the row. `back`: what `returning` wants, about the row in slot 0. `once`: a row may be found several times.
+// of the row. `back`: what `returning` wants, about the row in slot 0. `values`: the new values of an update about the row in slot 0,
+// as it is when its turn comes: an earlier step can have changed it. With `from` a row may be found several times, `once` is true, and
+// the values are those of the query, as in SQLite.
 type sqlite.Change : Own {
   rows(plan: i64),
   insert(
@@ -14,8 +16,8 @@ type sqlite.Change : Own {
     back: vec.Vec(sqlite.Code)
   ),
   update(
-    rel: i64, plan: i64, columns: vec.Vec(i64), clash: sqlite.Clash, once: Bool,
-    back: vec.Vec(sqlite.Code)
+    rel: i64, plan: i64, columns: vec.Vec(i64), values: vec.Vec(sqlite.Code), clash: sqlite.Clash,
+    once: Bool, back: vec.Vec(sqlite.Code)
   ),
   delete(rel: i64, plan: i64, all: Bool, back: vec.Vec(sqlite.Code)),
   other(x: sqlite.Statement),
@@ -85,16 +87,19 @@ proc sqlite.end_scope(b: sqlite.Binder) -> sqlite.Binder {
   if sums { sqlite.refuse(b, sql.Kind.wrong, "there is a sum where one row is meant") } else { b }
 }
 
+// Begins a scope that is about one row of `x`, in slot 0.
+proc sqlite.enter_row(b: sqlite.Binder, ref x: sqlite.Rel, ref alias: Str) -> sqlite.Binder {
+  let called = if Str.len(alias) == 0 { Str.clone(x.name) } else { Str.clone(alias) };
+  let b = sqlite.push_scope(b, -1, false, true);
+  sqlite.set_tables(b, vec.push(vec.new(sqlite.Shown), sqlite.shown_rel(x, called, 0, vec.new())))
+}
+
 // What `returning` wants of a row of `x`.
 proc sqlite.bind_back(
   ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref x: sqlite.Rel,
   ref alias: Str, ref v: vec.Vec(sqlite.Item)
 ) -> sqlite.Items2 {
-  let called = if Str.len(alias) == 0 { Str.clone(x.name) } else { Str.clone(alias) };
-  let b = sqlite.push_scope(b, -1, false, true);
-  let b = sqlite.set_tables(
-    b, vec.push(vec.new(sqlite.Shown), sqlite.shown_rel(x, called, 0, vec.new()))
-  );
+  let b = sqlite.enter_row(b, x, alias);
   let items(b, codes, names) = sqlite.bind_items(s, q, b, v);
   sqlite.Items2.items(sqlite.end_scope(b), codes, names)
 }
@@ -349,6 +354,13 @@ proc sqlite.set_items(v: vec.Vec(sqlite.Item), sets: vec.Vec(sqlite.Set)) -> vec
   }
 }
 
+type sqlite.Updating : Own {
+  updating(
+    b: sqlite.Binder, columns: vec.Vec(i64), codes: vec.Vec(sqlite.Code),
+    items: vec.Vec(sqlite.Item)
+  ),
+}
+
 // Statement `x` with the names it uses looked up in `s`.
 proc sqlite.prepare(
   ref s: sqlite.Schema, p: sqlite.Parser, x: sqlite.Statement
@@ -388,10 +400,18 @@ proc sqlite.prepare(
         let k = sqlite.rel_named(s, table);
         let once = 0 < vec.len(from);
         let r = if k in 0..vec.len(s.rels) && sqlite.is_well(b) {
-          let wanted(columns, why) = sqlite.set_columns(s.rels[k], sets);
-          let b = sqlite.refuse_if(b, why);
           let items = vec.push(vec.new(sqlite.Item), sqlite.row_item(table, alias));
-          let items = sqlite.set_items(items, sets);
+          let updating(b, columns, codes, items) = if once {
+            let wanted(columns, why) = sqlite.set_columns(s.rels[k], sets);
+            sqlite.Updating.updating(
+              sqlite.refuse_if(b, why), columns, vec.new(), sqlite.set_items(items, sets)
+            )
+          } else {
+            let b = sqlite.enter_row(b, s.rels[k], alias);
+            let bound_sets(b, columns, codes) = sqlite.bind_sets(s, p.selects, b, s.rels[k], sets);
+            vec.drain(sets, sqlite.Set.free);
+            sqlite.Updating.updating(sqlite.end_scope(b), columns, codes, items)
+          };
           let find = sqlite.finder(items, sqlite.finder_from(table, alias, from), where_);
           let chosen(p, n) = sqlite.add_select(p, find);
           let planned(b, n) = sqlite.bind_query(s, p.selects, b, n);
@@ -400,7 +420,9 @@ proc sqlite.prepare(
           );
           let infos = sqlite.columns_of(back, names);
           sqlite.free_parser(p);
-          sqlite.Changing.changing(b, sqlite.Change.update(k, n, columns, clash, once, back), infos)
+          sqlite.Changing.changing(
+            b, sqlite.Change.update(k, n, columns, codes, clash, once, back), infos
+          )
         } else {
           sqlite.free_parser(p);
           vec.drain(sets, sqlite.Set.free);
@@ -694,8 +716,8 @@ type sqlite.Seeing : Own { seeing(done: sqlite.Done, seen: intmap.Map(i64)) }
 
 proc sqlite.run_update(
   ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64, plan: i64,
-  ref columns: vec.Vec(i64), clash: sqlite.Clash, once: Bool, ref back: vec.Vec(sqlite.Code),
-  done: sqlite.Done
+  ref columns: vec.Vec(i64), ref values: vec.Vec(sqlite.Code), clash: sqlite.Clash, once: Bool,
+  ref back: vec.Vec(sqlite.Code), done: sqlite.Done
 ) -> sqlite.Done {
   if k in 0..vec.len(s.rels) {
     let rows = sqlite.run_plan(w, plans, plan, vec.new());
@@ -714,13 +736,15 @@ proc sqlite.run_update(
             vec.free(old);
             continue(i + 1, done, seen)
           } else {
-            let v = loop (j: i64 = 0, v: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value)
-              where 0 <= j {
-              if j < vec.len(columns) {
-                continue(j + 1, vec.push(v, sqlite.held_at(rows, i, j + 1)))
-              } else {
-                break(v)
-              }
+            let both(v, old) = if once {
+              let v = for j in 0..vec.len(columns) with v: vec.Vec(sql.Value) = vec.new() {
+                vec.push(v, sqlite.held_at(rows, i, j + 1))
+              };
+              sqlite.Both.both(v, old)
+            } else {
+              let f = sqlite.row_frame(old, vec.new(), false);
+              let v = sqlite.eval_all(w, plans, f, values);
+              sqlite.Both.both(v, sqlite.cells_back(f))
             };
             let new = sqlite.changed_row(w, s.rels[k], sqlite.clone_values(old), columns, v);
             let row = sqlite.row_number(new);
@@ -833,8 +857,9 @@ proc sqlite.run_change(
     insert(rel, plan, from, row, clash, ups, back) => sqlite.finished(
       w, s, sqlite.run_insert(w, s, x.plans, rel, plan, from, row, clash, ups, back, done), wait
     ),
-    update(rel, plan, columns, clash, once, back) => sqlite.finished(
-      w, s, sqlite.run_update(w, s, x.plans, rel, plan, columns, clash, once, back, done), wait
+    update(rel, plan, columns, values, clash, once, back) => sqlite.finished(
+      w, s, sqlite.run_update(w, s, x.plans, rel, plan, columns, values, clash, once, back, done),
+      wait
     ),
     delete(rel, plan, all, back) => sqlite.finished(
       w, s, sqlite.run_delete(w, s, x.plans, rel, plan, all, back, done), wait
