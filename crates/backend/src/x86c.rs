@@ -22,6 +22,7 @@ use crate::library::{self, Code, Data, Kind, Library, Ref, DEPTH, FAST, GS, LOCK
 use crate::ra::{
     on_stack, Place, ARG_REGS, CALLEE_SAVED, FTEMP, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X86, XMM0,
 };
+use crate::state::c as state;
 use crate::x86::{self, Asm, Label, BASE};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::Labels;
@@ -36,12 +37,12 @@ pub(crate) const POINTERS: i32 = 0x1800_0000;
 pub(crate) const ROOM: i32 = 1 << 14;
 /// The state: the key under which the C library keeps what belongs to each thread, the registers of `x86.rs`, and the
 /// selectors.
-const STATE: i32 = POINTERS + ROOM;
-const KEY: Rm = Rm::Abs(STATE);
-const MEMORY: i32 = STATE + 8;
-const SELECTORS: i32 = STATE + 64;
+const STATE: i32 = state::PAGE;
+const KEY: Rm = Rm::Abs(state::KEY);
+const MEMORY: i32 = state::MEMORY;
+const SELECTORS: i32 = state::SELECTORS;
 /// The registers in which `x86.rs` has the memory.
-const KEPT: [u8; 5] = [RBX, R12, R13, R14, R15];
+pub(crate) const KEPT: [u8; 5] = [RBX, R12, R13, R14, R15];
 
 /// The registers in which C gets integers and gives them.
 const INTS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];

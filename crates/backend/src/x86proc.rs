@@ -12,15 +12,16 @@
 //! its own.
 
 use crate::ra::*;
+use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
 use crate::x86c;
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
+use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE};
 use crate::x86rt::{pop, push, Place, SYSCALL};
 use vow_ir::{hold, spawn, HOLD_TEXT, SPAWN_WORDS};
 
 /// The process that waits for the end (0: none, -1: about to be there), and the end of its pipe plus one (0: none).
-const WAITER: Rm = Rm::Abs(STATE + 1152);
-const PIPE: Rm = Rm::Abs(STATE + 1160);
+const WAITER: Rm = Rm::Abs(state::WAITER);
+const PIPE: Rm = Rm::Abs(state::PIPE);
 
 const CC_B: u8 = 0x2;
 const CC_AE: u8 = 0x3;
