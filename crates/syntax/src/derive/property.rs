@@ -76,6 +76,7 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
         );
         return Some(Err(vec![Diag::new(codes::DERIVE_FUNCTION, name.span, message).note("add `import \"std/gen.vow\";`")]));
     }
+    let fields = HashSet::new();
     let mut g = Gen {
         data: &data,
         refines: false,
@@ -86,6 +87,7 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
         src,
         globals,
         vis,
+        fields: &fields,
         op: Op::Gen,
         word: name.span,
         procs: true,

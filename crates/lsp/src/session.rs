@@ -213,7 +213,7 @@ impl Session {
         let mut view = View { files, primitives: self.primitives.clone(), root: all.len() };
         for f in 0..view.files.len() {
             let names = view.files[f].names.clone();
-            let elsewhere = |n: &str| matches!(view.whole(f, n, n.contains('.')), Some(Target::Site(g, _)) if g != f);
+            let elsewhere = |n: &str| matches!(view.whole(f, n, n.contains('.').then_some(0)), Some(Target::Site(g, _)) if g != f);
             view.files[f].names = names.among(elsewhere);
         }
         for (file, derived) in derived {
