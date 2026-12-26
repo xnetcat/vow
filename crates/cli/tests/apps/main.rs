@@ -89,7 +89,7 @@ fn name(field: &str) -> std::ffi::OsString {
     std::os::unix::ffi::OsStringExt::from_vec(plain(field))
 }
 
-/// The same. In `n\nl`, a file of `vfd`, `~` stands for the end of a line, in what is expected, too.
+/// The same. In `n\nl`, a file of `vfd`, `~` stands for the end of a line.
 #[cfg(windows)]
 fn name(field: &str) -> std::ffi::OsString {
     String::from_utf8(plain(field)).expect("a name").replace('\n', "~").into()
@@ -222,7 +222,7 @@ fn fault(tool: &str, dir: &Path, errors: bool, case: &Case, command: &mut Comman
     command.envs(case.env.iter().map(|(name, value)| (name, value)));
     let ran = run(command, &case.args, &case.input, dir);
     let [out, err, wanted] = [&ran.out, &ran.err, &case.out].map(|b| String::from_utf8_lossy(b).into_owned());
-    let wanted = if cfg!(windows) && tool == "vfd" { wanted.replace("n\nl", "n~l") } else { wanted };
+    let out = if cfg!(windows) && tool == "vfd" { out.replace("n~l", "n\nl") } else { out };
     let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
     if (out.as_str(), ran.status) != (&wanted, Some(case.status)) {
         return Some(format!("{place}:\n{out:?}, status {:?}, where\n{wanted:?}, status {} is expected: {err}", ran.status, case.status));
