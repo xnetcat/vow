@@ -127,6 +127,12 @@ fn run_child(cmd: &mut Command, limit: Duration, started: impl FnOnce(&mut std::
     if !cmd.get_envs().any(|(name, _)| name == vow_cli::CACHE_DIR_VAR) {
         cmd.env(vow_cli::CACHE_DIR_VAR, cache_dir());
     }
+    // Whoever runs the tests may ask Node, Bun and Deno for colours, also where they write into a pipe.
+    for name in ["FORCE_COLOR", "CLICOLOR_FORCE"] {
+        if !cmd.get_envs().any(|(n, _)| n == name) {
+            cmd.env_remove(name);
+        }
+    }
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("cannot spawn {cmd:?}: {e}"));
     started(&mut child);
     let mut so = child.stdout.take().expect("stdout");
