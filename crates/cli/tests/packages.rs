@@ -1,6 +1,8 @@
 //! Packages (LANGUAGE.md 4.3): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
 //! the content hashes, and every way a package might reach outside itself. Git
 //! dependencies come from bare repositories in temporary directories, never the network.
+// Not on Windows: this makes symbolic links and changes permissions.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -643,6 +645,10 @@ fn git_packages_cannot_reach_outside_or_carry_links() {
         assert!(!out.stderr.contains("secret"), "a password is not echoed: {}", out.stderr);
     }
     assert!(!w.path("app/pwned").exists());
+    // For Windows and macOS this is the manifest of another package: a program would be another one there.
+    w.package("capitals", "capitals", "", &[("demo/VOW.PKG", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
+    let (url, rev) = w.publish("capitals");
+    rejected(add(&url, &rev), "differs from `vow.pkg` only in its capitals");
     // Submodules are left out, and a nested package is not part of the package.
     w.package("g", "g", "", &[("g.vow", "fn g.x() -> i64 { 1 }\n"), ("demo/vow.pkg", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
     std::fs::write(w.path("g/.gitattributes"), "*.vow text eol=crlf filter=nope\n").expect("write");

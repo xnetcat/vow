@@ -1103,7 +1103,7 @@ mod tests {
             ("sys", Kind::Proc { arity: 1, body: false, ends: vow_core::Ends::Unsaid }),
             ("pure", Kind::BuiltinFn { arity: 1 }),
         ] {
-            g.insert(name.into(), Global { ty: global(I64), kind });
+            g.insert(name.into(), Global { ty: global(I64), kind, lends: None });
         }
         g
     }

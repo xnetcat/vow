@@ -2,7 +2,6 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use vow_core::{Decl, Diag};
 use vow_kernel::Env;
@@ -23,8 +22,8 @@ pub fn read(path: &Path) -> String {
 pub struct Program {
     pub name: String,
     pub sources: Vec<String>,
-    /// Read from a `.vow` file (which may be mid-edit): retry parsing.
-    pub retry: bool,
+    /// Read from a `.vow` file, and not from a string in a test.
+    pub file: bool,
 }
 
 /// The elaborated declarations of a program, in order, as the kernel returned them, with
@@ -51,26 +50,11 @@ pub fn std_sources() -> Vec<(String, bool)> {
     vec![(read(&repo().join("std/builtins.vow")), true), (read(&repo().join("std/std.vow")), true)]
 }
 
-/// Parses and kernel-checks std plus `p`. Retries parsing (files may be mid-edit).
-/// Returns `None` when the program does not parse.
+/// Parses and kernel-checks std plus `p`. Returns `None` when the program does not parse.
 pub fn elaborate(p: &Program) -> Option<Elaborated> {
-    let mut parsed = None;
-    for attempt in 0..3 {
-        let mut all = std_sources();
-        all.extend(p.sources.iter().map(|s| (s.clone(), false)));
-        match parse_all(&all) {
-            Ok(files) => {
-                parsed = Some(files);
-                break;
-            }
-            // One with an import never parses here, however often one tries.
-            Err(_) if attempt < 2 && p.retry && !p.sources.iter().any(|s| s.contains("import \"")) => {
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            Err(_) => break,
-        }
-    }
-    let files = parsed?;
+    let mut all = std_sources();
+    all.extend(p.sources.iter().map(|s| (s.clone(), false)));
+    let files = parse_all(&all).ok()?;
     let mut env = Env::new();
     let mut decls = Vec::new();
     let mut rejected = 0;
@@ -190,14 +174,14 @@ pub fn string_literals(src: &str) -> Vec<String> {
 /// embedded in the kernel and lowering tests. Loaded from disk now, so new files count.
 pub fn corpus() -> Vec<Program> {
     let root = repo();
-    let mut out = vec![Program { name: "std".into(), sources: Vec::new(), retry: true }];
+    let mut out = vec![Program { name: "std".into(), sources: Vec::new(), file: true }];
     let mut files = Vec::new();
     for d in ["examples", "crates/syntax/tests/fixtures", "crates/cli/tests"] {
         vow_files(&root.join(d), &mut files);
     }
     for f in files {
         let name = f.strip_prefix(&root).unwrap_or(&f).display().to_string();
-        out.push(Program { name, sources: vec![read(&f)], retry: true });
+        out.push(Program { name, sources: vec![read(&f)], file: true });
     }
     for dir in ["crates/lower/tests", "crates/kernel/tests", "crates/cli/tests", "crates/cache/tests"] {
         let Ok(rd) = std::fs::read_dir(root.join(dir)) else { continue };
@@ -209,7 +193,7 @@ pub fn corpus() -> Vec<Program> {
                 let looks = ["fn ", "proc ", "type ", "axiom "].iter().any(|kw| s.contains(kw)) && s.len() > 15;
                 if looks {
                     let name = format!("{}#{k}", f.strip_prefix(&root).unwrap_or(&f).display());
-                    out.push(Program { name, sources: vec![s], retry: false });
+                    out.push(Program { name, sources: vec![s], file: false });
                 }
             }
         }

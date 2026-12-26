@@ -48,7 +48,7 @@ impl Groups {
 }
 
 /// The address of an access to the memory.
-fn access(i: &mut Inst) -> Option<&mut Addr> {
+pub(crate) fn access(i: &mut Inst) -> Option<&mut Addr> {
     match i {
         Inst::Load { addr, .. }
         | Inst::LoadAs { addr, .. }

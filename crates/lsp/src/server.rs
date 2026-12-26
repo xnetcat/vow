@@ -288,6 +288,7 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     // `file://host/path`: the host is this machine.
     let bytes = &rest.as_bytes()[rest.find('/')?..];
+    let host = &rest[..rest.len() - bytes.len()];
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -306,14 +307,46 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     #[cfg(unix)]
     let path = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out));
     #[cfg(not(unix))]
-    let path = PathBuf::from(String::from_utf8(out).ok()?);
+    let path =
+        PathBuf::from(if cfg!(windows) { windows_path(host, &String::from_utf8(out).ok()?) } else { String::from_utf8(out).ok()? });
+    #[cfg(unix)]
+    let _ = host;
     (!path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
+}
+
+/// The path on Windows that `/c:/a` of `host` stands for: `C:\a`, or `\\host\a` on another machine. The letter of a disk is
+/// written large, as the system does: editors send it either way, and it is the same file.
+#[cfg(any(windows, test, not(unix)))]
+fn windows_path(host: &str, path: &str) -> String {
+    let own = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+    match path.as_bytes() {
+        [b'/', disk, b':', ..] if own && disk.is_ascii_alphabetic() => {
+            format!("{}{}", disk.to_ascii_uppercase() as char, path[2..].replace('/', "\\"))
+        }
+        _ if own => path.replace('/', "\\"),
+        _ => format!(r"\\{host}{}", path.replace('/', "\\")),
+    }
+}
+
+/// What follows `file://` for a path on Windows, before anything is escaped.
+fn of_windows_path(path: &str) -> String {
+    let slashes = |p: &str| p.replace('\\', "/");
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return slashes(share);
+    }
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+    match plain.strip_prefix(r"\\") {
+        Some(share) => slashes(share),
+        None => format!("/{}", slashes(plain)),
+    }
 }
 
 /// The URI of a path.
 pub fn uri_of(path: &Path) -> String {
     let mut out = String::from("file://");
-    for b in path.as_os_str().as_encoded_bytes() {
+    let on_windows = if cfg!(windows) { path.to_str().map(of_windows_path) } else { None };
+    let bytes = on_windows.as_ref().map_or(path.as_os_str().as_encoded_bytes(), |p| p.as_bytes());
+    for b in bytes {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(b) {
             out.push(*b as char);
         } else {
@@ -1177,12 +1210,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paths_of_windows() {
+        for (host, path, there) in
+            [("", "/c:/a b/c.vow", r"C:\a b\c.vow"), ("localhost", "/C:/", r"C:\"), ("server", "/share/a.vow", r"\\server\share\a.vow")]
+        {
+            assert_eq!(windows_path(host, path), there);
+        }
+        for (path, there) in [
+            (r"C:\a b\c.vow", "/C:/a b/c.vow"),
+            (r"\\?\C:\nul.vow", "/C:/nul.vow"),
+            (r"\\server\share\a", "server/share/a"),
+            (r"\\?\UNC\server\share\a", "server/share/a"),
+        ] {
+            assert_eq!(of_windows_path(path), there);
+        }
+    }
+
+    #[test]
     fn uris_and_paths() {
-        for path in ["/a/b.vow", "/a b/ü%41&#?.vow", "/"] {
+        #[cfg(windows)]
+        let (paths, plus, local) = ([r"C:\a\b.vow", r"C:\a b\ü%41&#.vow", r"C:\"], r"C:\a+b\%zz%4", r"C:\a");
+        #[cfg(not(windows))]
+        let (paths, plus, local) = (["/a/b.vow", "/a b/ü%41&#?.vow", "/"], "/a+b/%zz%4", "/a");
+        let drive = if cfg!(windows) { "/c:" } else { "" };
+        for path in paths {
             assert_eq!(path_of(&uri_of(Path::new(path))).as_deref(), Some(Path::new(path)));
         }
-        assert_eq!(path_of("file:///a%2Bb/%zz%4"), Some("/a+b/%zz%4".into()));
-        assert_eq!(path_of("file://localhost/a"), Some("/a".into()));
+        assert_eq!(path_of(&format!("file://{drive}/a%2Bb/%zz%4")), Some(plus.into()));
+        assert_eq!(path_of(&format!("file://localhost{drive}/a")), Some(local.into()));
         for bad in ["untitled:a", "file://", "/a", "file:///a%00b"] {
             assert_eq!(path_of(bad), None, "{bad}");
         }

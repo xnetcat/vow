@@ -661,7 +661,7 @@ proc vproto.push_choice(
       let joined = if later {
         std.append(
           joined,
-          $"    {case}(v_) => protobuf.Got.got({of}.{case}(std.append(v_, text.slice(s_, value_, next_))), why_),\n",
+          $"    {case}(v_) => protobuf.Got.got({of}.{case}(std.append(v_, text.slice(s_, value_, next_))), protobuf.why(why_, \".{m.name}\", protobuf.no_fields(s_, value_, next_))),\n",
         )
       } else if sort == 5 {
         std.append(
@@ -701,7 +701,13 @@ proc vproto.push_choice(
         } else {
           vproto.made(value, m.kind, $"protobuf.meaning({m.kind}, value_)")
         };
-        let r = $"protobuf.Got.got({of}.{case}({made}), why_)";
+        let why = if sort == 5 {
+          $"protobuf.why(why_, \".{m.name}\", protobuf.no_fields(s_, value_, next_))"
+        } else {
+          "why_"
+        };
+        let r = $"protobuf.Got.got({of}.{case}({made}), {why})";
+        Str.drop(why);
         Str.drop(made);
         r
       };
@@ -1039,7 +1045,11 @@ proc vproto.push_step(
     } else {
       Str.clone(old)
     };
-    let r = $"      let a{k}_ = if number_ == {number} && {test} {{\n        let v_ = {value};\n{join}        {put}\n      }} else {{\n        a{k}_\n      }};\n";
+    let r = if sort == 5 {
+      $"      let got(a{k}_, bad_) = if number_ == {number} && {test} {{\n        let v_ = {value};\n{join}        protobuf.Got.got({put}, protobuf.no_fields(s_, value_, next_))\n      }} else {{\n        protobuf.Got.got(a{k}_, \"\")\n      }};\n      let why_ = protobuf.why(why_, \".{v[k].name}\", bad_);\n"
+    } else {
+      $"      let a{k}_ = if number_ == {number} && {test} {{\n        let v_ = {value};\n{join}        {put}\n      }} else {{\n        a{k}_\n      }};\n"
+    };
     Str.drop(value);
     Str.drop(join);
     r

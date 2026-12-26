@@ -58,6 +58,7 @@ pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
 pub const E_VARIABLE_IS_CTOR: &str = "E2083";
+pub const E_LENDS_COPY: &str = "E2551";
 pub const E_PAR_RESULT: &str = "E2539";
 pub const E_REC_MEMBER: &str = "E2540";
 pub const E_INTERNAL: &str = "E2099";
@@ -112,6 +113,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PROJECTION_PARTIAL, "a projection such as vec.at used at run time without all its arguments"),
     (E_FIELD_ACCESS, "field access on a value whose type is not a data type with exactly one constructor"),
     (E_UNKNOWN_FIELD, "field access with a name that is not a field; lists the fields"),
+    (E_LENDS_COPY, "a result `-> ref T` of a type whose values are copied"),
     (E_PAR_RESULT, "a branch of a `par let` that mentions the result of an earlier one, or a `par let` without its last branch"),
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),

@@ -15,18 +15,17 @@ pub fn write_file(_path: &Path, _bytes: &[u8], _mode: u32) -> std::io::Result<()
 /// regular file (a device such as `/dev/null`, or a pipe), writes to it directly.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
         let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
         return f.write_all(bytes);
     }
     let tmp = beside(path)?;
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        let mut f = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), mode).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        set_mode(&tmp, mode)?;
         std::fs::rename(&tmp, path)
     })();
     if r.is_err() {
@@ -48,3 +47,162 @@ fn beside(path: &Path) -> std::io::Result<std::path::PathBuf> {
     let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
     Ok(dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id())))
 }
+
+/// The permissions of a file, as [`write_file`] takes them. Windows has other ones, which a new file gets from its
+/// directory. There a mode says only whether the owner may write a file, and nothing about a directory.
+#[cfg(unix)]
+mod modes {
+    use std::fs::{DirBuilder, Metadata, OpenOptions, Permissions};
+    use std::io::{Read, Result};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    /// All of a path, for a file that [`path_of`] reads on the same system.
+    pub fn bytes_of(path: &Path) -> Vec<u8> {
+        path.as_os_str().as_bytes().to_vec()
+    }
+
+    pub fn path_of(bytes: &[u8]) -> PathBuf {
+        std::ffi::OsStr::from_bytes(bytes).into()
+    }
+
+    /// Whether [`write_file`](super::write_file) with this mode leaves such a file.
+    pub fn has_mode(m: &Metadata, mode: u32) -> bool {
+        m.permissions().mode() & 0o7777 == mode
+    }
+
+    /// The file `path` counts as written now.
+    pub fn renew(path: &Path) -> Result<()> {
+        std::fs::File::open(path)?.set_modified(std::time::SystemTime::now())
+    }
+
+    pub fn with_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
+        options.mode(mode)
+    }
+
+    pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+        std::fs::set_permissions(path, Permissions::from_mode(mode))
+    }
+
+    pub fn mode_of(path: &Path) -> Result<u32> {
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o7777)
+    }
+
+    /// Bytes that nobody can know before.
+    pub fn random() -> Result<[u8; 16]> {
+        let mut out = [0; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut out)?;
+        Ok(out)
+    }
+
+    /// The number that tells a file from another one that was moved to its place.
+    pub fn number_of(m: &Metadata) -> u64 {
+        m.ino()
+    }
+
+    /// Makes a directory that nobody else can look into.
+    pub fn private_dir(path: &Path) -> Result<()> {
+        DirBuilder::new().mode(0o700).create(path)
+    }
+
+    /// Whether `a` and `b` name the same file, through any path, symlink or hard link.
+    pub fn same_file(a: &Path, b: &Path) -> bool {
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod modes {
+    use std::fs::{File, Metadata, OpenOptions};
+    use std::hash::{BuildHasher, RandomState};
+    use std::io::Result;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+
+    /// All of a path, for a file that [`path_of`] reads on the same system.
+    pub fn bytes_of(path: &Path) -> Vec<u8> {
+        path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect()
+    }
+
+    pub fn path_of(bytes: &[u8]) -> PathBuf {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        std::ffi::OsString::from_wide(&units).into()
+    }
+
+    /// Whether [`write_file`](super::write_file) with this mode leaves such a file.
+    pub fn has_mode(m: &Metadata, mode: u32) -> bool {
+        m.permissions().readonly() == (mode & 0o200 == 0)
+    }
+
+    /// The file `path` counts as written now. Only its attributes are written: FILE_WRITE_ATTRIBUTES.
+    pub fn renew(path: &Path) -> Result<()> {
+        OpenOptions::new().access_mode(0x100).open(path)?.set_modified(std::time::SystemTime::now())
+    }
+
+    pub fn with_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
+        // FILE_ATTRIBUTE_READONLY: whoever makes such a file can write it as long as it is open.
+        options.attributes(u32::from(mode & 0o200 == 0))
+    }
+
+    pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+        let m = std::fs::metadata(path)?;
+        let mut permissions = m.permissions();
+        if m.is_dir() || permissions.readonly() == (mode & 0o200 == 0) {
+            return Ok(());
+        }
+        permissions.set_readonly(mode & 0o200 == 0);
+        std::fs::set_permissions(path, permissions)
+    }
+
+    pub fn mode_of(path: &Path) -> Result<u32> {
+        std::fs::metadata(path).map(|m| if m.permissions().readonly() { 0o444 } else { 0o644 })
+    }
+
+    /// Bytes that nobody can know before: the system chooses the keys of a `RandomState`.
+    pub fn random() -> Result<[u8; 16]> {
+        let keys = RandomState::new();
+        let [a, b] = [0u8, 1].map(|n| keys.hash_one(n).to_le_bytes());
+        Ok(std::array::from_fn(|i| if i < 8 { a[i] } else { b[i - 8] }))
+    }
+
+    /// The number of a file is known only for one that is open. When it was made tells it from others well enough.
+    pub fn number_of(m: &Metadata) -> u64 {
+        m.creation_time()
+    }
+
+    /// The directory for temporary files is the user's own, and what is made there is, too.
+    pub fn private_dir(path: &Path) -> Result<()> {
+        std::fs::create_dir(path)
+    }
+
+    /// Whether `a` and `b` name the same file, through any path, symlink or hard link.
+    pub fn same_file(a: &Path, b: &Path) -> bool {
+        /// `BY_HANDLE_FILE_INFORMATION`: the volume is word 7, the number of the file words 11 and 12.
+        type Information = [u32; 13];
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetFileInformationByHandle(file: *mut std::ffi::c_void, information: *mut Information) -> i32;
+        }
+        let identity = |path: &Path| {
+            let file = File::open(path).ok()?;
+            let mut i: Information = [0; 13];
+            // SAFETY: the handle is open, and the call writes 52 bytes, which `i` has.
+            let known = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut i) };
+            // The file stays open until both are known, so that its number is not given to another one.
+            (known != 0).then_some((file, [i[7], i[11], i[12]]))
+        };
+        match (identity(a), identity(b)) {
+            (Some((_x, x)), Some((_y, y))) => x == y,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+pub use modes::{bytes_of, has_mode, mode_of, number_of, path_of, private_dir, random, renew, same_file, set_mode, with_mode};

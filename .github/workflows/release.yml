@@ -37,6 +37,10 @@ jobs:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    # On Windows, too.
+    defaults:
+      run:
+        shell: bash
     strategy:
       matrix:
         include: ${{ fromJSON(needs.platforms.outputs.matrix) }}

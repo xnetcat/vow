@@ -177,7 +177,7 @@ fn gives_literal(m: &Machine, t: &TermRef) -> bool {
         (head, given) = (fun, given + 1);
     }
     let Term::Global { name, .. } = &**head else { return false };
-    let Some(Global { ty, kind: Kind::Fn { arity, body: Some(_), .. } }) = m.g.get(name) else { return false };
+    let Some(Global { ty, kind: Kind::Fn { arity, body: Some(_), .. }, .. }) = m.g.get(name) else { return false };
     let mut ty = ty;
     for _ in 0..*arity {
         let Term::Pi { cod, .. } = &**ty else { return false };

@@ -34,6 +34,7 @@
 //!   erased type by the same test and any other value always.
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
 //! - **Recursion under a constructor**, `cons(x, f(rest))`, becomes a loop (see [`holes`]).
+//! - **Tail calls between functions** that call each other become jumps (see [`jumps`]).
 //! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
 //! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
 //! - **Stored functions** are data, and a call of one looks at what it is (see [`stored`]).
@@ -52,10 +53,13 @@ mod foreign;
 mod funcs;
 mod holes;
 mod host;
+mod jumps;
 mod kept;
 mod library;
+pub mod mentions;
 mod narrow;
 mod nest;
+mod order;
 mod par;
 mod rt;
 mod schedule;
@@ -97,6 +101,7 @@ pub use schedule::Site;
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 pub use nest::{Nesting, Origin};
+pub use order::Wait;
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -127,6 +132,9 @@ pub mod codes {
     pub use vow_linear::codes::E_HOLDER_KEPT;
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
+    pub const E_TURN_IN_TURN: &str = "E2708";
+    pub const E_ORDER_BY_HAND: &str = "E2709";
+    pub const E_TURN_LEAVES: &str = "E2710";
     /// One of the driver (`vow_cli::codes`), which has it in its list.
     pub const E_NOT_THERE: &str = "E3900";
     pub const E_FOREIGN_FUNCTION: &str = "E4045";
@@ -162,6 +170,9 @@ pub mod codes {
             E_PAGE_WAITS,
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
+        (E_TURN_IN_TURN, "an `order.run` that a thread may reach inside of another one"),
+        (E_ORDER_BY_HAND, "a turn or a lock of `std/order.vow` that a program makes itself"),
+        (E_TURN_LEAVES, "a turn of `std/order.vow` that is given to another thread, or kept in a cell, a list or a stored function"),
         (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
         (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
@@ -173,14 +184,18 @@ use codes::*;
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
 pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, Start::Main)
+    })
 }
 
 /// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
 /// compare the two.
 #[doc(hidden)]
 pub fn lower_with_recursion(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None }, Start::Main)
+    })
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
@@ -190,7 +205,9 @@ pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
     if target == Target::Wasm {
         return lower_wasm(env, false);
     }
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, Start::Main)
+    })
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
@@ -199,7 +216,7 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| {
         lower_here(
             env,
-            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow },
+            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow, own: None },
             Start::Main,
         )
     })
@@ -208,7 +225,7 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// Lowers for a host of WASI preview 1: every operation of the outside world becomes a call of one of its functions
 /// (`wasi.rs`), and a program with a `main` exports `_start`.
 pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi };
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi, own: None };
     let Lowered { program, has, .. } = on_big_stack(|| lower_places(env, view, Start::Main, None, false))?;
     match has {
         Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
@@ -219,7 +236,7 @@ pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
 
 /// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs.
 pub fn lower_component(env: &Env, name: &str) -> Result<(Program, World), Vec<Diag>> {
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name) };
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name), own: None };
     let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(env, view, Start::Exports, None, false))?;
     if has.spawn || has.channel {
         return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
@@ -244,7 +261,7 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| {
         lower_here(
             env,
-            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow },
+            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow, own: None },
             Start::Page,
         )
     })
@@ -253,12 +270,14 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// Lowers a library for C: the program's `export`s, in the order of [`library_functions`]. Its own `main`, if it has one, is not part
 /// of it. A `par let` runs its calls one after the other.
 pub fn lower_library(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow }, Start::Library))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: None }, Start::Library)
+    })
 }
 
 /// [`lower_library`], and how deep the calls of the program go.
 pub fn lower_library_counted(env: &Env) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow };
+    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: None };
     on_big_stack(|| lower_places(env, view, Start::Library, None, true).map(|l| (l.program, l.nesting)))
 }
 
@@ -277,14 +296,16 @@ pub const WHICH: i64 = 5;
 /// file first, so the test finds what it finds in a program of its own. With a single name it asks for none.
 pub fn lower_tests(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { names, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow }, start))
+    on_big_stack(|| {
+        lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, start)
+    })
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
 /// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
 pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let start = Start::Test(TestEntry { names: &[name], pass, fail });
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None };
     on_big_stack(|| lower_places(env, view, start, Some(library), false).map(|l| (l.program, l.places)))
 }
 
@@ -299,8 +320,67 @@ pub fn lower_tests_counted(env: &Env, names: &[&str], pass: i64, fail: i64) -> R
 }
 
 fn count_native(env: &Env, start: Start) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None };
     on_big_stack(|| lower_places(env, view, start, None, true).map(|l| (l.program, l.nesting)))
+}
+
+/// The rules about a whole program whose declarations are right: [`check_interface`], and those of `std/order.vow` if the program has
+/// it. Whatever checks programs calls this and none of its parts, so that `vow check`, the editor and the compiler in a page say the same.
+///
+/// `own` says of the number of a file whether it is the user's. The program starts at `main` and at its exports, or at `window` as
+/// [`lower_test`] does, and at the tests and measurements in the user's files. Those with parameters are left out: what makes their
+/// arguments is only there for `vow test`. What else [`lower`] refuses is not found here.
+pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, window: Option<&str>) -> Vec<Diag> {
+    let mut diags = check_interface(env);
+    if !order::used(env, own) {
+        return diags;
+    }
+    let by_hand = on_big_stack(|| order::by_hand(env));
+    if !by_hand.is_empty() {
+        diags.extend(by_hand);
+        return diags;
+    }
+    // Another error may stand in the way, which is not said here.
+    let turns = |exports: bool, start: Start| {
+        let found = on_big_stack(|| lower_here(env, View { exports, own: Some(own), ..UNFILLED }, start));
+        found.map(|_| ()).map_err(|ds| ds.into_iter().find(|d| [E_TURN_IN_TURN, E_TURN_LEAVES].contains(&d.code)))
+    };
+    let tests = order::tests(env, own);
+    let of_tests = |names: &[&str]| turns(false, Start::Test(TestEntry { names, pass: 0, fail: 1 }));
+    // One after the other, so that another error in one of them does not hide what the next one does.
+    let begins = window.is_some() || env.decl("main").is_some();
+    let found = begins
+        .then(|| turns(false, start_of(&window)).err().flatten())
+        .flatten()
+        .or_else(|| {
+            let exports = env.linked().iter().flat_map(|d| d.fns()).any(|f| f.export);
+            exports.then(|| turns(true, start_of(&window)).err().flatten()).flatten()
+        })
+        .or_else(|| match of_tests(&tests) {
+            Err(None) => tests.iter().find_map(|t| of_tests(&[t]).err().flatten()),
+            one => one.err().flatten(),
+        });
+    diags.extend(found);
+    diags
+}
+
+/// The calls of the program that wait for another thread and have no place in the order of `std/order.vow`. `library`: the files that are
+/// not the user's. `test` as in [`check_whole`].
+pub fn waits(env: &Env, test: Option<&str>, library: &[u32]) -> Result<Vec<Wait>, Vec<Diag>> {
+    on_big_stack(|| {
+        let l = lower_places(env, UNFILLED, start_of(&test), None, true)?;
+        Ok(order::waits(env, &l, library))
+    })
+}
+
+/// A native program without the pass that makes loops of recursion under a constructor: what it calls is where it is written.
+const UNFILLED: View = View { exports: false, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None };
+
+fn start_of<'a>(test: &'a Option<&'a str>) -> Start<'a> {
+    match test {
+        Some(name) => Start::Test(TestEntry { names: std::slice::from_ref(name), pass: 0, fail: 1 }),
+        None => Start::Main,
+    }
 }
 
 /// Where a program starts.
@@ -321,9 +401,11 @@ struct View<'a> {
     /// `export` functions are compiled.
     exports: bool,
     threads: Threads,
-    /// Recursion under a constructor becomes a loop ([`holes`]).
+    /// Recursion under a constructor becomes a loop ([`holes`]), and tail calls in a cycle become jumps ([`jumps`]).
     holes: bool,
     outside: Outside<'a>,
+    /// Whether a file is the user's, for messages. `None`: it is not known.
+    own: Option<&'a dyn Fn(u32) -> bool>,
 }
 
 /// Who runs the program.
@@ -382,7 +464,7 @@ struct TestEntry<'a> {
 /// Checks what a program shows to the outside: the type of `main` (9.1), if there is one,
 /// and every `extern proc` and every `export` in `env` against the rules of the host
 /// interface (9.4), whether or not `main` reaches it, without lowering
-/// anything. These are the checks [`lower`] makes: it reports the same diagnostics.
+/// anything. These are the checks [`lower`] makes: it reports the same diagnostics. A part of [`check_whole`].
 pub fn check_interface(env: &Env) -> Vec<Diag> {
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
@@ -414,6 +496,12 @@ struct Lowered {
     has: Concurrency,
     /// Empty if nobody asked.
     nesting: Nesting,
+    /// The calls that may wait for another thread.
+    waits: Vec<(FuncId, Span, String)>,
+    /// Those that may wait for something outside of the program.
+    outside: Vec<(FuncId, Span, String)>,
+    /// Where its functions come from.
+    sources: nest::Sources,
     /// What it is as a component.
     world: Option<World>,
 }
@@ -502,10 +590,15 @@ fn lower_with(
     };
     let data = l.fns.data();
     let places = l.sites.map_or(Vec::new(), |s| s.list);
+    let runtime = l.fns.runtime();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
     let mut program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has) = (l.main_span, l.concurrency);
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
+        return Err(vec![d]);
+    }
+    let left = order::turn_leaves(env, &program, &l.fns.in_memory, &l.sources, view.own);
+    if let Some(d) = left.or_else(|| order::turn_in_turn(env, &program, &l.sources.made)) {
         return Err(vec![d]);
     }
     let mut checked = vow_backend::validate(&program);
@@ -520,11 +613,33 @@ fn lower_with(
             checked = vow_backend::validate(&program);
         }
     }
+    // The program before tail calls became jumps, and what became of them.
+    let mut joined = None;
+    if checked.is_ok() && view.holes {
+        jumps::straighten(&mut program);
+        let before = program.clone();
+        let made = jumps::join(&mut program, &runtime);
+        checked = vow_backend::validate(&program);
+        // A program must not stop compiling for this either.
+        if !made.is_empty() && over(&checked) {
+            program = before;
+            checked = vow_backend::validate(&program);
+        } else if !made.is_empty() {
+            joined = Some((before, made));
+        }
+    }
     match checked {
         Ok(()) => {
             let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
-            let nesting = if count { Lowerer::nesting(env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
-            Ok(Lowered { program, places, has, nesting, world })
+            let nesting = match &joined {
+                _ if !count => Nesting::default(),
+                None => Lowerer::nesting(env, &l.sources, &l.templates, &program, &same, None),
+                Some((before, made)) => {
+                    let before = Lowerer::nesting(env, &l.sources, &l.templates, before, &same, None);
+                    Lowerer::nesting(env, &l.sources, &l.templates, &program, &same, Some((&before, made)))
+                }
+            };
+            Ok(Lowered { program, places, has, nesting, world, waits: l.waits, outside: l.outside, sources: l.sources })
         }
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
             Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])
@@ -634,6 +749,8 @@ fn param_span(f: &FnDecl, p: &vow_core::Param) -> Span {
 /// One instantiated function: its context of parameters and its IR signature.
 struct Sig {
     body: TermRef,
+    /// Whether the result is a part of an argument, `-> ref T`.
+    lends: bool,
     span: Span,
     entries: Vec<Entry>,
     /// The IR type of each parameter of a declared function, `None` when it is erased or a
@@ -660,10 +777,12 @@ struct DataInst {
 /// The loop whose body is being lowered.
 struct LoopCx {
     func: FuncId,
-    /// Per loop variable, whether it exists at run time, and its representation.
-    vars: Vec<(bool, Rt)>,
+    /// Per loop variable, how it takes its values, and its representation.
+    vars: Vec<(Mult, Rt)>,
     /// The function's parameters that pass the captured variables along.
     captured: Vec<LocalId>,
+    /// Whether what a `break` gives is a part of something else.
+    lent: bool,
 }
 
 /// What lowering does with the subterm in one argument position. See the rule on effects
@@ -747,6 +866,8 @@ struct Lowerer<'e> {
     /// function, the place and the name of what is called.
     lowering: Option<FuncId>,
     waits: Vec<(FuncId, Span, String)>,
+    /// The same for operations of the system that may wait.
+    outside: Vec<(FuncId, Span, String)>,
     /// What each function is made for.
     sources: nest::Sources,
     main_span: Span,
@@ -1052,6 +1173,7 @@ impl<'e> Lowerer<'e> {
             concurrency: Concurrency::default(),
             lowering: None,
             waits: Vec::new(),
+            outside: Vec::new(),
             sources: nest::Sources::default(),
             main_span: Span::NONE,
             built: None,
@@ -1379,9 +1501,7 @@ impl<'e> Lowerer<'e> {
                     None => self.consumes_linear(cx, head, k) || args.iter().any(|a| self.consumes_linear(cx, a, k)),
                 }
             }
-            Term::Let { mult, val, body, .. } => {
-                (*mult != Mult::Ghost && self.consumes_linear(cx, val, k)) || self.consumes_linear(cx, body, k + 1)
-            }
+            Term::Let { mult, val, body, .. } => self.value_consumes(cx, *mult, val, k) || self.consumes_linear(cx, body, k + 1),
             Term::Match { scrut, eq_name, arms, borrow, .. } => {
                 (if *borrow { self.place_consumes(cx, scrut, k) } else { self.consumes_linear(cx, scrut, k) })
                     || arms.iter().any(|a| {
@@ -1394,19 +1514,44 @@ impl<'e> Lowerer<'e> {
         }
     }
 
+    /// The same for the value of a `let`, a field or an argument with the multiplicity `mult`.
+    fn value_consumes(&self, cx: &Cx, mult: Mult, t: &TermRef, k: u32) -> bool {
+        match mult {
+            Mult::Ghost => false,
+            Mult::Ref => self.place_consumes(cx, t, k),
+            Mult::Many | Mult::Linear => self.consumes_linear(cx, t, k),
+        }
+    }
+
     /// The same for a borrowed term: the place itself is not consumed, but evaluating an
     /// index in it may consume something.
     fn place_consumes(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
         match &**t {
             Term::Var { .. } => false,
-            Term::Match { scrut, borrow: true, .. } => self.place_consumes(cx, scrut, k),
+            Term::Match { scrut, eq_name, arms, borrow, .. } => {
+                self.value_consumes(cx, if *borrow { Mult::Ref } else { Mult::Many }, scrut, k)
+                    || arms.iter().any(|a| self.place_consumes(cx, &a.body, k + a.binders.len() as u32 + u32::from(eq_name.is_some())))
+            }
+            Term::Let { mult, val, body, .. } => self.value_consumes(cx, *mult, val, k) || self.place_consumes(cx, body, k + 1),
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                match &**head {
+                    Term::Global { name, .. } if matches!(self.env.decl(name), Some(Decl::Data(_))) => {
+                        let mults = self.param_mults(name).unwrap_or_default();
+                        let lent = |m: Mult| if m == Mult::Linear { Mult::Ref } else { m };
+                        args.iter().zip(mults).any(|(a, m)| self.value_consumes(cx, lent(m), a, k))
+                    }
+                    _ => self.consumes_linear(cx, t, k),
+                }
+            }
             _ => self.consumes_linear(cx, t, k),
         }
     }
 
     /// Whether `t` must be evaluated even when its value is not needed.
-    fn has_effect(&self, cx: &Cx, t: &TermRef) -> bool {
-        self.mentions_proc(t) || self.mentions_proc_value(cx, t) || self.consumes_linear(cx, t, 0)
+    fn has_effect(&self, cx: &Cx, t: &TermRef, lent: bool) -> bool {
+        let consumes = if lent { Self::place_consumes } else { Self::consumes_linear };
+        self.mentions_proc(t) || self.mentions_proc_value(cx, t) || consumes(self, cx, t, 0)
     }
 
     // ----- Normalisation in a context -----
@@ -1779,7 +1924,8 @@ impl<'e> Lowerer<'e> {
         let name = if shown.is_empty() { f.name.to_string() } else { format!("{}({})", f.name, shown.join(", ")) };
         let id = self.fns.reserve();
         let pos = passed(&params);
-        self.sigs.insert(id, Rc::new(Sig { body: f.body.clone(), span: f.span, entries, params, locals, ret, name }));
+        self.sigs
+            .insert(id, Rc::new(Sig { body: f.body.clone(), lends: f.lends.is_some(), span: f.span, entries, params, locals, ret, name }));
         self.sources.made.insert(id, nest::Made::For(f.name.clone(), funcs.iter().flatten().map(|v| v.template).collect()));
         self.func_by_key.insert(key, id);
         self.queue.push_back(id);
@@ -1848,7 +1994,7 @@ impl<'e> Lowerer<'e> {
         let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
         let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.span, sig.name.clone());
         self.lowering = Some(id);
-        let body = self.lower(&mut cx, &sig.body, sig.ret)?;
+        let body = self.lower_as(&mut cx, &sig.body, sig.ret, sig.lends)?;
         let nparams = u32::try_from(sig.locals.len()).unwrap_or(u32::MAX);
         self.fns.define(id, Func { name: sig.name.clone(), params: nparams, locals: cx.locals, ret: ir(sig.ret), body });
         Ok(())
@@ -1863,10 +2009,10 @@ impl<'e> Lowerer<'e> {
         self.lower_as(cx, t, want, false)
     }
 
-    /// `lower`; when the value is only `lent` (it is a `ref` argument), the string literals
-    /// that it may be are static data.
+    /// `lower`; when the value is only `lent` (it is a view, docs/LANGUAGE.md 7.5), the string literals
+    /// that it may be are static data: nobody frees it.
     fn lower_as(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
-        if want.is_none() && !self.has_effect(cx, t) {
+        if want.is_none() && !self.has_effect(cx, t, lent) {
             return Ok(Expr::Unit);
         }
         let span = cx.span_or(t.span());
@@ -1888,8 +2034,8 @@ impl<'e> Lowerer<'e> {
             Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
             Term::Let { .. } => self.lower_let(cx, t, want, lent),
             Term::Match { .. } => self.lower_match(cx, t, want, lent),
-            Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want),
-            Term::Loop { .. } => self.lower_loop(cx, t, want),
+            Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want, lent),
+            Term::Loop { .. } => self.lower_loop(cx, t, want, lent),
             Term::Continue { args, .. } => {
                 let lp = cx.cur_loop.clone().ok_or_else(|| internal(span, "`continue` outside a loop"))?;
                 if args.len() != lp.vars.len() {
@@ -1902,10 +2048,8 @@ impl<'e> Lowerer<'e> {
                 })
             }
             Term::Break { value, .. } => {
-                if cx.cur_loop.is_none() {
-                    return Err(internal(span, "`break` outside a loop"));
-                }
-                self.lower(cx, value, want)
+                let lent = cx.cur_loop.as_ref().ok_or_else(|| internal(span, "`break` outside a loop"))?.lent;
+                self.lower_as(cx, value, want, lent)
             }
             Term::EqElim { ty, lhs, motive, base, .. } => {
                 let refl = mk(Term::Refl { ty: ty.clone(), val: lhs.clone(), span: Span::NONE });
@@ -1996,19 +2140,19 @@ impl<'e> Lowerer<'e> {
             return Ok(None);
         }
         let rt = self.classify(&nf, vspan, &format!("`{name}`"))?;
-        let lin = *mult == Mult::Linear;
-        if rt.is_none() && !self.has_effect(cx, val) {
-            cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, Slot::Erased) });
+        let lent = *mult == Mult::Ref;
+        if rt.is_none() && !self.has_effect(cx, val, lent) {
+            cx.entries.push(Entry::new(name, &ty, def, Slot::Erased).bound(*mult));
             return Ok(None);
         }
-        let v = self.lower(cx, val, rt)?;
+        let v = self.lower_as(cx, val, rt, lent)?;
         let local = cx.fresh(ir(rt));
         let slot = if rt.is_some() { Slot::Local(local) } else { Slot::Erased };
-        cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, slot) });
+        cx.entries.push(Entry::new(name, &ty, def, slot).bound(*mult));
         Ok(Some((local, v)))
     }
 
-    fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+    fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         let span = cx.span_or(t.span());
         let (head, args) = spine(t);
         let name = match &**head {
@@ -2112,9 +2256,12 @@ impl<'e> Lowerer<'e> {
                 let mut fields = Vec::new();
                 for (j, a) in args[np..].iter().enumerate() {
                     let pos = if inst.boxed[ci][j] {
+                        if lent {
+                            return Err(internal(span, format!("a view needs a block for a field of `{name}`")));
+                        }
                         ArgPos::Boxed(self.in_block(cx, &d, (ci, j), &type_args, tid, span)?)
                     } else {
-                        ArgPos::of(mults[j], inst.fields[ci][j])
+                        ArgPos::of(if lent && mults[j] == Mult::Linear { Mult::Ref } else { mults[j] }, inst.fields[ci][j])
                     };
                     fields.push((*a, pos));
                 }
@@ -2332,7 +2479,7 @@ impl<'e> Lowerer<'e> {
     /// A loop becomes a function whose parameters are the runtime loop variables and then
     /// the enclosing runtime variables that its body mentions; `continue` calls it in
     /// tail position and `break` returns.
-    fn lower_loop(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+    fn lower_loop(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         let Term::Loop { vars, ret, body, span, .. } = &**t else { return Err(internal(t.span(), "not a loop")) };
         let span = cx.span_or(*span);
         let ret_rt = self.rt_of(&cx.entries, ret, span, "the result of this loop")?;
@@ -2346,12 +2493,12 @@ impl<'e> Lowerer<'e> {
             let vspan = cx.span_or(v.span);
             let runtime = v.mult != Mult::Ghost;
             let rt = if runtime { self.rt_of(&entries, &v.ty, vspan, &format!("loop variable `{}`", v.name))? } else { None };
-            var_info.push((runtime, rt));
+            var_info.push((v.mult, rt));
             entries.push(Entry::new(&v.name, &v.ty, Def::Abstract, Slot::Erased));
         }
         // The initial values, in the scope outside the loop, left to right.
         let inits: Vec<(&TermRef, ArgPos)> = vars.iter().zip(&var_info).map(|(v, i)| (&v.init, loop_pos(*i))).collect();
-        self.with_args(cx, &inits, false, |l, cx, inits| l.loop_function(cx, vars, body, var_info, ret_rt, span, inits))
+        self.with_args(cx, &inits, false, |l, cx, inits| l.loop_function(cx, vars, (body, lent), var_info, ret_rt, span, inits))
     }
 
     /// The function of a loop whose variables have the representations `var_info`, and the
@@ -2361,8 +2508,8 @@ impl<'e> Lowerer<'e> {
         &mut self,
         cx: &mut Cx,
         vars: &[vow_core::LoopVar],
-        body: &TermRef,
-        var_info: Vec<(bool, Rt)>,
+        (body, lent): (&TermRef, bool),
+        var_info: Vec<(Mult, Rt)>,
         ret_rt: Rt,
         span: Span,
         mut inits: Vec<Expr>,
@@ -2383,7 +2530,7 @@ impl<'e> Lowerer<'e> {
         }
         cx.loops += 1;
         let name = format!("{}.loop{}", cx.name, cx.loops);
-        let mut locals: Vec<Ty> = var_info.iter().filter(|(r, _)| *r).map(|(_, rt)| ir(*rt)).collect();
+        let mut locals: Vec<Ty> = var_info.iter().filter(|(m, _)| *m != Mult::Ghost).map(|(_, rt)| ir(*rt)).collect();
         let mut inner_entries: Vec<Entry> = cx.entries.iter().map(|e| Entry { slot: Slot::Erased, ..e.clone() }).collect();
         let mut captured_outer = Vec::new();
         let mut captured_inner = Vec::new();
@@ -2398,8 +2545,8 @@ impl<'e> Lowerer<'e> {
             captured_inner.extend(inner);
         }
         let mut next = 0u32;
-        for (v, (runtime, rt)) in vars.iter().zip(&var_info) {
-            let slot = if *runtime {
+        for (v, (mult, rt)) in vars.iter().zip(&var_info) {
+            let slot = if *mult != Mult::Ghost {
                 next += 1;
                 if rt.is_some() {
                     Slot::Local(LocalId(next - 1))
@@ -2413,7 +2560,7 @@ impl<'e> Lowerer<'e> {
         }
         let nparams = u32::try_from(locals.len()).unwrap_or(u32::MAX);
         let mut inner = Cx::new(inner_entries, locals, span, name.clone());
-        inner.cur_loop = Some(Rc::new(LoopCx { func: id, vars: var_info, captured: captured_inner }));
+        inner.cur_loop = Some(Rc::new(LoopCx { func: id, vars: var_info, captured: captured_inner, lent }));
         let lowered = self.lower(&mut inner, body, ret_rt)?;
         self.fns.define(id, Func { name, params: nparams, locals: inner.locals, ret: ir(ret_rt), body: lowered });
         inits.extend(captured_outer.into_iter().map(Expr::Local));
@@ -2434,7 +2581,7 @@ impl<'e> Lowerer<'e> {
             _ => return Err(internal(span, "scrutinee type is not a data type")),
         };
         let st_args: Vec<TermRef> = st_args.into_iter().cloned().collect();
-        let s = self.lower(cx, scrut, srt)?;
+        let s = self.lower_as(cx, scrut, srt, *borrow)?;
         let find = |c: &str| arms.iter().find(|a| &*a.ctor == c).ok_or_else(|| internal(span, format!("no arm for `{c}`")));
         match srt {
             Some(Ty::Bool) => {
@@ -2537,13 +2684,13 @@ impl<'e> Lowerer<'e> {
     }
 }
 
-/// The position of a loop variable's values: whether it is a runtime variable, and its
-/// representation. The loop's function takes one parameter per runtime variable.
-fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
-    if runtime {
-        ArgPos::Passed(rt)
-    } else {
-        ArgPos::Ghost
+/// The position of a loop variable's values. The loop's function takes one parameter per variable that is not
+/// ghost, also for one whose type is erased.
+fn loop_pos((mult, rt): (Mult, Rt)) -> ArgPos {
+    match mult {
+        Mult::Ghost => ArgPos::Ghost,
+        Mult::Ref => ArgPos::Borrowed(rt),
+        Mult::Many | Mult::Linear => ArgPos::Passed(rt),
     }
 }
 

@@ -15,7 +15,7 @@ $ vps -e f -o pid,args            # a tree
 $ vps aux --sort=-rss | head      # what has the most memory
 ```
 
-- It takes options of all three kinds: `-ef`, `aux` and `--sort`, and in any order.
+- It takes options of all three kinds: `-ef`, `aux` and `--sort`, and in any order. `-u` without a name is `u`: at the end, and before a long option or `-p` (`vps -u --pid 1`).
 - Which processes: `-e -A -a -d -N a x g r T`, and lists for `-p --ppid -C -u -U -g -G -s -t`. A number alone is a process.
 - What about them: `-f -F -l -j -y`, `u l j`, `-o` and `-O` with 92 columns (`vps L`), titles and widths, `-H`, `f`, `--sort`, `k`, `c`, `h`, `w`, `--cols`.
 - `--proc DIR` reads another directory in place of `/proc`: that of a container, or one that was copied.
@@ -27,7 +27,7 @@ What is different from `ps`:
 
 - There are no threads (`-L`, `-T`, `-m`, `H`), no signals (`s`, `X`), no `v`, `n`, `e`, `S`, `-c`, `-M`, `Z`, `q`, `-q`, `--quick-pid` and `--headers`, and no columns about
   signals, namespaces, containers and `cgroup`.
-- Users and groups have the names of `/etc/passwd` and `/etc/group`. A user that comes from a server is a number.
+- Users and groups have the names of `/etc/passwd` and `/etc/group`. A user that comes from a server is a number, and on Windows, which has neither file, each one is.
 - Without `COLUMNS`, `--cols` or `w`, lines are as long as they are, on a terminal, too: the library cannot ask a terminal for its width.
 - `-o 'user=A long title'` takes the title up to the end, as POSIX says. `ps` refuses it.
 - A tree with `--sort` has all processes, and those at the top are in the order that was asked for. `ps` 4.0.4 leaves some out (of nine children of three shells it prints four
@@ -36,7 +36,7 @@ What is different from `ps`:
 - On a narrow line (`--cols 40 -o pid,args,user`) a name of a user that has no room is cut in other places. So is the last column behind one that was too wide for its place.
 - A width behind `:` is 65535 at most, and `+5` is no number of a process.
 - Errors have words of their own. The status is the same for 406 of the 409 combinations of options that were compared; the other three are named above.
-- It reads `/proc`, which only Linux has. On macOS it works with `--proc` alone.
+- It reads `/proc`, which only Linux has. On macOS and Windows it works with `--proc` alone.
 
 ## Speed
 

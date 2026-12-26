@@ -379,7 +379,8 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     }
     point_inside(&mut diags, &sources);
     if diags.is_empty() {
-        diags.extend(vow_lower::check_interface(checker.env()));
+        let own: HashSet<u32> = files.iter().filter(|f| !f.library).map(|f| f.number).collect();
+        diags.extend(crate::check_whole(checker.env(), &own));
     }
     if let Some(d) = units.damaged() {
         folder.forget(&d.unit);

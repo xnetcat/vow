@@ -276,11 +276,10 @@ fn net.show(a: net.Address) -> Str {
 proc net.parse_v4(ref s: Str) -> option.Option(i64) {
   loop (at: i64 = 0, part: i64 = 0, ip: i64 = 0) -> option.Option(i64) {
     let end = if part == 3 { Str.len(s) } else { option.or(text.find_byte(s, '.', at), 0 - 1) };
-    let piece = text.slice(s, at, end);
-    let n = Str.len(piece);
-    let value = option.or(text.parse_i64(piece), 0 - 1);
-    let zero = text.byte_at(piece, 0) == '0';
-    Str.drop(piece);
+    let piece = text.part(s, at, end);
+    let n = text.part_len(piece);
+    let value = option.or(text.part_i64(piece), 0 - 1);
+    let zero = text.part_byte(piece, 0) == '0';
     let good = if end < at {
       false
     } else if n < 1 {

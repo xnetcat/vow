@@ -73,6 +73,7 @@ fn timed(dir: &Dir, text: &str) -> (Ran, Duration) {
 /// Random scripts, each statement of which had the same answer from the C library. Where a query does not
 /// order its rows, that library may give them in another order.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn scripts_answer_as_sqlite_does() {
     let dir = Dir::new("sql");
     let mut n = 0;
@@ -109,6 +110,7 @@ const ROWS: &str = "ok\n60|36600|key 1|key 9\n1|key 1|20\n17|key 17|340\n40|key 
 /// `log.db` was written by the C library with pages of 512 bytes, long rows, an index, and a log that was never
 /// copied back; `old.db` has pages of 1024 bytes and a journal of a transaction that did not end.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn files_of_the_c_library_are_read_and_written() {
     for name in ["log", "old"] {
         let dir = Dir::new("files");
@@ -135,6 +137,7 @@ fn files_of_the_c_library_are_read_and_written() {
 
 /// Bytes changed anywhere in a file: an answer or an error, never a crash and no end.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn damaged_files_end_with_an_answer() {
     let dir = Dir::new("damage");
     let whole = data("old.db");
@@ -188,6 +191,7 @@ fn a_crash_after_any_write_loses_nothing() {
 
 /// Four processes write one file at once, with a journal and with a log.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn several_processes_write_one_file() {
     for mode in ["delete", "wal"] {
         let dir = Dir::new("together");
@@ -330,6 +334,7 @@ fn a_directory_that_cannot_be_written() {
 /// `commit` with a deferred key that has no partner is refused, also when the schema was forgotten just before: after a `rollback to`,
 /// and after a change of a table that was refused. "I do not know" was once taken for "in order".
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_commit_asks_the_keys_that_wait() {
     let made = "create table p(id integer primary key, k text unique); create index ci on p(k); \
                 create table c(id integer primary key, p int references p deferrable initially deferred);";
@@ -368,6 +373,7 @@ fn a_commit_asks_the_keys_that_wait() {
 /// not known then, so the row stays. `odd.db` has four such tables, each with its parent, and `unread.db` one whose words
 /// cannot be read at all.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn rows_stay_when_a_table_that_refers_to_them_cannot_be_used() {
     let dir = Dir::new("odd");
     for (file, parent, why) in [
@@ -406,6 +412,7 @@ fn rows_stay_when_a_table_that_refers_to_them_cannot_be_used() {
 
 /// A schema that could not be read whole is not kept for the next statement.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_file_of_a_newer_format_is_refused_each_time() {
     let dir = Dir::new("newer");
     assert_eq!(sql(Target::Native, &dir, "a.db", "create table t(x); insert into t values(7);"), "");
@@ -418,6 +425,7 @@ fn a_file_of_a_newer_format_is_refused_each_time() {
 /// A transaction over several files of the C library names a file at the end of each journal. It was committed when that file is
 /// gone: then the journal must not undo it.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_journal_of_a_transaction_that_was_committed_elsewhere() {
     let with = |other: Option<&str>| {
         let dir = Dir::new("several");
@@ -448,6 +456,7 @@ fn a_journal_of_a_transaction_that_was_committed_elsewhere() {
 
 /// Below format 4 a file has all its indexes from the least to the greatest, also where their text says `desc`.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn an_index_of_an_old_format_goes_up() {
     let made = "create table t(id integer primary key, a, b); create index i on t(a, b     ); \
                 with recursive n(i) as (select 1 union all select i + 1 from n where i < 300) insert into t select i, i % 7, i * 37 % 101 from n;";
@@ -481,6 +490,7 @@ fn an_index_of_an_old_format_goes_up() {
 /// A transaction that changes many more pages than the cache is to hold takes time in proportion to them. It copied all changed pages
 /// for each new one before: minutes for these.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_large_transaction_ends_soon() {
     let dir = Dir::new("large");
     let text = "pragma page_size=512; pragma cache_size=10; create table t(id integer primary key, b); \
@@ -493,6 +503,7 @@ fn a_large_transaction_ends_soon() {
 
 /// Pages that say of themselves what cannot be, and chains of pages that lead back: `damaged` at once, whatever is asked.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_chain_that_leads_back_is_damage() {
     let dir = Dir::new("chains");
     let made = "pragma page_size=512; create table t(id integer primary key, b); create table old(b); insert into old values(zeroblob(9000)); \
@@ -549,6 +560,7 @@ fn a_chain_that_leads_back_is_damage() {
 
 /// A parameter that is not a number is null, so that an index never has one.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn what_is_not_a_number_is_null() {
     let dir = Dir::new("nan");
     let ran = case("nan", "", &dir);
@@ -594,6 +606,7 @@ fn files_beside_a_database_have_its_mode() {
 
 /// A step that breaks a rule of the schema is an error, and not one that another process ran.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_migration_that_fails_is_not_one_that_was_done() {
     let dir = Dir::new("steps");
     let ran = case("steps", "", &dir);
@@ -614,6 +627,7 @@ fn a_migration_that_fails_is_not_one_that_was_done() {
 
 /// Opening a file that somebody else has does not wait: how long a query waits is only said afterwards.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_file_in_use_is_opened_at_once() {
     let dir = Dir::new("in-use");
     assert_eq!(sql(Target::Native, &dir, "a.db", "pragma journal_mode=wal; create table t(x); insert into t values(1);"), "wal\n");
@@ -643,6 +657,7 @@ fn a_file_in_use_is_opened_at_once() {
 /// `kv.write_later` and then a write of nothing, a handle from before the power failed, a value of 5 MiB, and reads that ask for more
 /// than one call of the system gives.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn single_cases_of_a_store() {
     let dir = Dir::new("kv-cases");
     let later: String = (0..5).map(|i| format!("later {i}: ok\n")).collect();
@@ -669,6 +684,7 @@ fn a_directory_that_cannot_be_synced_is_an_error() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_store_keeps_its_keys() {
     for target in [Target::Native, Target::Plain] {
         let dir = Dir::new("kv");
@@ -687,6 +703,7 @@ fn a_store_keeps_its_keys() {
 
 /// A second process cannot open a store that is open, and can when the first one is killed.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_store_has_one_process() {
     let dir = Dir::new("kv-two");
     let mut first =
@@ -985,6 +1002,7 @@ fn postgres(c: &mut TcpStream, mut says: impl FnMut(&str) -> Result<Vec<String>,
 /// Of two processes that make the table of the migrations at once, Postgres refuses one with a `unique` error: it tries again. A step
 /// with such an error, whose row is not there, has failed.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn migrations_on_postgres() {
     let (port, server) = serve(|mut c| {
         let (mut tries, mut heard) = (0, Vec::new());
@@ -1042,8 +1060,8 @@ fn time_to_connect() {
                     break;
                 }
                 let mut one = [0];
-                c.set_read_timeout(Some(Duration::from_millis(1))).expect("timeout");
-                if matches!(c.read(&mut one), Ok(0)) {
+                // macOS refuses a limit (EINVAL) once the client is gone.
+                if c.set_read_timeout(Some(Duration::from_millis(1))).is_err() || matches!(c.read(&mut one), Ok(0)) {
                     break;
                 }
             }
@@ -1349,6 +1367,7 @@ fn checked_queries_of_derived_rows() {
 
 /// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn sizes_and_locks_of_files() {
     let sizes = "made: ok\ncut: ok\ngrow: ok\n5 bytes, zeros true\nless than nothing: invalid argument\n";
     let locks = "a writes 0..9: ok\nb reads 9: timed out\nb asks for 9: 1\nb writes 10: ok\na reads 0..9: ok\nb reads 9: ok\n\

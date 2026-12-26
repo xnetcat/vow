@@ -117,6 +117,10 @@ pub enum FnKind {
     Proc,
 }
 
+/// `-> ref T` (LANGUAGE.md 7.5): the result is lent, a part of what these `ref` parameters
+/// borrow, by position and ascending. `None`: the result belongs to the caller.
+pub type Lends = Option<Vec<u32>>;
+
 /// Whether a `proc` ends, if the procs that are passed to it do (LANGUAGE.md 5.12). Waiting for something outside of the
 /// thread does not count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -136,6 +140,7 @@ pub struct FnDecl {
     pub name: Name,
     pub params: Vec<Param>,
     pub ret: TermRef,
+    pub lends: Lends,
     pub body: TermRef,
     /// `export`: callable by the host (LANGUAGE.md 9.4).
     pub export: bool,
@@ -191,6 +196,7 @@ pub struct ExternDecl {
     pub name: Name,
     pub params: Vec<Param>,
     pub ret: TermRef,
+    pub lends: Lends,
     pub link: Link,
     pub span: Span,
 }

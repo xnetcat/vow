@@ -13,14 +13,17 @@
 //! [`Owner::close`] takes its entry out and wants an owned one to be consumed. Nothing about what
 //! happened before is known inside of a term, so no rule depends on the order of the walk.
 //!
-//! A borrowed variable stands for the *anchor* it is a part of: the owned variable that its place
-//! begins with, or the `ref` parameter, of which nothing in this declaration is the owner. So a
-//! use of a part is a borrow of its anchor. A name of a function that borrows stands for all
+//! A borrowed variable stands for the *anchors* it is a part of: the owned variables that its view (7.5)
+//! begins with, or the `ref` parameters, of which nothing in this declaration is the owner. So a
+//! use of a part is a borrow of its anchors. A name of a function that borrows stands for all
 //! anchors that the function holds, in the same way.
+//!
+//! [`Owner::lend`] says of a term that is lent, next to its uses, which anchors it has. Whoever takes it has
+//! to see to it that they are there for as long: a call and a `let` in [`Owner::apart`], a variable by standing
+//! for them, a block in [`Owner::close`], and a function by its `-> ref`.
 
 use std::rc::Rc;
 
-use vow_core::builtins::PROJECTIONS;
 use vow_core::{Diag, FnDecl, LoopVar, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -51,8 +54,8 @@ enum Owns {
     Nothing,
     /// A value of linear type.
     Itself,
-    /// A borrowed value: the level of its anchor, which is its own for a parameter.
-    Part(u32),
+    /// A borrowed value: the levels of its anchors, which is its own for a parameter.
+    Part(Rc<[u32]>),
     /// A function that borrows these anchors.
     Holds(Rc<[u32]>),
 }
@@ -109,8 +112,37 @@ struct Computed {
     function: bool,
 }
 
+/// What a call does.
+struct Called {
+    uses: Uses,
+    held: Held,
+    /// For a function `-> ref T`: the anchors of the result.
+    part: Option<Anchors>,
+}
+
 /// The anchors that a call borrows until it returns.
 type Held = Vec<(u32, Span)>;
+
+/// The levels of the anchors of what is lent, each of them once: a view that is made of itself twice, line after line, has no more.
+type Anchors = Vec<u32>;
+
+/// Adds the anchors `more` to `to`.
+fn join(to: &mut Anchors, more: &[u32]) {
+    to.extend(more);
+    to.sort_unstable();
+    to.dedup();
+}
+
+/// A loop around a term.
+struct Round<'a> {
+    vars: &'a [LoopVar],
+    /// For each `ref` variable the anchors of its first value, which are those of its value in every round.
+    of: Rc<[Anchors]>,
+    /// How many variables are in scope outside.
+    outside: usize,
+    /// For a loop whose value is lent: the anchors of what a `break` gives.
+    gives: Option<Anchors>,
+}
 
 pub(crate) struct Owner<'g, 'a> {
     globals: &'g Globals,
@@ -118,8 +150,8 @@ pub(crate) struct Owner<'g, 'a> {
     /// What computes types, made when it is needed.
     machine: Option<Machine<'g>>,
     scope: Vec<Binder<'a>>,
-    /// The variables of the loops around and how many are in scope outside of each, the innermost last.
-    loops: Vec<(&'a [LoopVar], usize)>,
+    /// The loops around, the innermost last.
+    loops: Vec<Round<'a>>,
 }
 
 fn level(n: usize) -> u32 {
@@ -161,8 +193,12 @@ pub(crate) fn check(globals: &Globals, f: &FnDecl) -> R<()> {
     for p in &f.params {
         o.bind(&p.name, p.mult, Ty::Known(&p.ty), p.span);
     }
-    let mut uses = o.value(&f.body)?;
-    o.close(f.params.len(), &mut uses)
+    let (mut uses, anchors) = o.end(&f.body, f.lends.is_some())?;
+    if let Some(l) = anchors.iter().find(|l| f.lends.as_ref().is_none_or(|of| !of.contains(l))) {
+        let msg = format!("the result is a part of `{}`, which the `-> ref` of this function does not name", o.name(*l));
+        return o.refuse(E_OWN_VIEW, f.body.span(), msg);
+    }
+    o.close(f.params.len(), &mut uses, &[])
 }
 
 impl<'g, 'a> Owner<'g, 'a> {
@@ -173,17 +209,22 @@ impl<'g, 'a> Owner<'g, 'a> {
         let owns = match mult {
             Mult::Ghost | Mult::Many => Owns::Nothing,
             Mult::Linear => Owns::Itself,
-            Mult::Ref => Owns::Part(level(self.scope.len())),
+            Mult::Ref => Owns::Part(Rc::new([level(self.scope.len())])),
         };
         self.scope.push(Binder { name, mult, owns, ty, def: None, span });
     }
 
     /// Ends the innermost `n` variables: each owned one has to be consumed by `uses`, the uses of
-    /// their whole scope, which keeps those of the variables around them.
-    fn close(&mut self, n: usize, uses: &mut Uses) -> R<()> {
+    /// their whole scope, which keeps those of the variables around them. None is among the `anchors` of what
+    /// the scope gives, or of what a `break` in it does.
+    fn close(&mut self, n: usize, uses: &mut Uses, anchors: &[u32]) -> R<()> {
         for _ in 0..n {
             let Some(b) = self.scope.pop() else { return self.confused(self.span) };
             let own = level(self.scope.len());
+            let jump = self.loops.last().and_then(|l| l.gives.as_deref()).unwrap_or_default();
+            if anchors.contains(&own) || jump.contains(&own) {
+                return self.refuse(E_OWN_VIEW, b.span, format!("a part of `{}` leaves the block that `{}` ends with", b.name, b.name));
+            }
             let used = match uses.of.last() {
                 Some((l, u)) if *l == own => {
                     let u = *u;
@@ -290,12 +331,11 @@ impl<'g, 'a> Owner<'g, 'a> {
         Ok(Uses { of, never })
     }
 
-    fn borrow(l: u32, at: Span) -> Uses {
-        Uses { of: vec![(l, Use { borrowed: Some(at), consumed: None })], never: false }
-    }
-
     fn borrow_all(levels: &[u32], at: Span) -> Uses {
-        Uses { of: levels.iter().map(|l| (*l, Use { borrowed: Some(at), consumed: None })).collect(), never: false }
+        let mut levels = levels.to_vec();
+        levels.sort_unstable();
+        levels.dedup();
+        Uses { of: levels.into_iter().map(|l| (l, Use { borrowed: Some(at), consumed: None })).collect(), never: false }
     }
 
     // ----- values -------------------------------------------------------------------
@@ -346,24 +386,45 @@ impl<'g, 'a> Owner<'g, 'a> {
                     }
                 }
             }
-            Term::App { .. } => self.call(t).map(|(uses, _)| uses),
-            Term::Let { .. } => self.block(t),
-            Term::Match { .. } => self.arms(t),
-            Term::Loop { .. } => self.rounds(t),
+            Term::App { .. } => self.call(t).map(|called| called.uses),
+            Term::Let { .. } => self.block(t, false).map(|(uses, _)| uses),
+            Term::Match { .. } => self.arms(t, false).map(|(uses, _)| uses),
+            Term::Loop { .. } => self.rounds(t, false).map(|(uses, _)| uses),
             Term::Continue { args, span } => {
-                let Some((vars, outside)) = self.loops.last().copied() else { return self.confused(*span) };
+                let Some((vars, of, outside)) = self.loops.last().map(|l| (l.vars, l.of.clone(), l.outside)) else {
+                    return self.confused(*span);
+                };
                 let vals: Vec<&TermRef> = args.iter().collect();
                 self.round_hides(vars, &vals, level(self.scope.len() - outside), *span)?;
-                let mut uses = Uses::default();
-                for (a, v) in args.iter().zip(vars) {
-                    if v.mult != Mult::Ghost {
-                        uses = self.after(uses, a)?;
+                let (uses, parts) = self.passed_on(args.iter().zip(vars.iter().map(|v| v.mult)))?;
+                for (now, first) in parts.iter().zip(of.iter()) {
+                    if let Some(l) = now.iter().find(|l| !first.contains(l)) {
+                        let msg = format!("a loop variable becomes a part of `{}`, and its first value is not one", self.name(*l));
+                        return self.refuse(E_OWN_VIEW, *span, msg);
                     }
                 }
                 Ok(uses)
             }
-            Term::Break { value, .. } => self.value(value),
+            Term::Break { value, .. } => {
+                let lent = self.loops.last().is_some_and(|l| l.gives.is_some());
+                let (uses, anchors) = self.end(value, lent)?;
+                if let Some(gives) = self.loops.last_mut().and_then(|l| l.gives.as_mut()) {
+                    join(gives, &anchors);
+                }
+                Ok(uses)
+            }
             Term::Hole { span } | Term::Field { span, .. } | Term::LeftOut { span } | Term::ByType { span, .. } => self.confused(*span),
+        }
+    }
+
+    /// The last term of a block, a match arm, a `break` or a function, whose value is taken, or `lent`.
+    fn end(&mut self, t: &'a TermRef, lent: bool) -> R<(Uses, Anchors)> {
+        if !lent {
+            return Ok((self.value(t)?, Anchors::new()));
+        }
+        match self.lend(t)? {
+            Some(x) => Ok(x),
+            None => self.refuse(E_OWN_PLACE, t.span(), "a new value where a part of another is promised".to_string()),
         }
     }
 
@@ -373,6 +434,29 @@ impl<'g, 'a> Owner<'g, 'a> {
         }
         let next = self.value(t)?;
         self.then(first, next)
+    }
+
+    /// The values for the variables of a loop, one after the other. For each `ref` one the anchors: they are there
+    /// when all values are, and no other of the values consumes one.
+    fn passed_on(&mut self, values: impl Iterator<Item = (&'a TermRef, Mult)>) -> R<(Uses, Vec<Anchors>)> {
+        let mut uses = Uses::default();
+        let mut parts = Vec::new();
+        for (t, mult) in values.filter(|(_, m)| *m != Mult::Ghost) {
+            if uses.never {
+                break;
+            }
+            let (next, anchors) = self.end(t, mult == Mult::Ref)?;
+            uses = self.then(uses, next)?;
+            if mult == Mult::Ref {
+                parts.push(anchors);
+            }
+        }
+        for l in parts.iter().flatten() {
+            if let Some(at) = uses.of.iter().find(|(o, _)| o == l).and_then(|(_, u)| u.consumed) {
+                return self.refuse(E_OWN_SHARED, at, format!("`{}` is consumed, and a loop variable is a part of it", self.name(*l)));
+            }
+        }
+        Ok((uses, parts))
     }
 
     /// The lambda `t`: what it borrows from around it. It must not consume anything there, for it may
@@ -390,7 +474,7 @@ impl<'g, 'a> Owner<'g, 'a> {
         let loops = std::mem::take(&mut self.loops);
         let mut uses = self.value(body)?;
         self.loops = loops;
-        self.close(params, &mut uses)?;
+        self.close(params, &mut uses, &[])?;
         // If nothing ever returns from it, it can still be called.
         uses.never = false;
         match uses.of.iter().find_map(|(l, u)| u.consumed.map(|at| (*l, at))) {
@@ -414,47 +498,89 @@ impl<'g, 'a> Owner<'g, 'a> {
 
     // ----- places -------------------------------------------------------------------
 
-    /// `t` where a value is only lent: a place (7.3) with its anchor, or a text of the program. None
+    /// `t` where a value is only lent: a view (7.5) with its anchors, or a text of the program. None
     /// for anything else.
-    fn lend(&mut self, t: &'a TermRef) -> R<Option<(Uses, Option<u32>)>> {
-        match &**t {
+    fn lend(&mut self, t: &'a TermRef) -> R<Option<(Uses, Anchors)>> {
+        let (uses, anchors) = match &**t {
             Term::Var { idx, span } => {
                 let own = level(self.scope.len()).wrapping_sub(1).wrapping_sub(*idx);
-                let anchor = match &self.var(*idx, *span)?.owns {
-                    Owns::Nothing => return Ok(Some((Uses::default(), None))),
+                let anchors: Anchors = match &self.var(*idx, *span)?.owns {
+                    Owns::Nothing => return Ok(Some((Uses::default(), Anchors::new()))),
                     Owns::Holds(_) => return Ok(None),
-                    Owns::Itself => own,
-                    Owns::Part(l) => *l,
+                    Owns::Itself => vec![own],
+                    Owns::Part(anchors) => anchors.to_vec(),
                 };
-                Ok(Some((Self::borrow(anchor, *span), Some(anchor))))
+                (Self::borrow_all(&anchors, *span), anchors)
             }
-            Term::App { span, .. } => {
+            Term::Global { .. } | Term::App { .. } => {
                 let (head, args) = call_of(t);
-                let Term::Global { name, .. } = &**head else { return Ok(None) };
-                let Some(g) = self.globals.get(name) else { return self.confused(*span) };
-                let Kind::BuiltinFn { arity } = g.kind else { return Ok(None) };
-                if arity != args.len() || !PROJECTIONS.contains(&&**name) {
+                let Term::Global { name, span } = &**head else { return Ok(None) };
+                let globals = self.globals;
+                let Some(g) = globals.get(name) else { return self.confused(*span) };
+                if let Kind::Ctor { data, index } = &g.kind {
+                    match data.ctors.get(*index) {
+                        Some(c) if data.params.len() + c.fields.len() == args.len() => {
+                            self.assembled(t.span(), &data.name, &c.fields, &args[data.params.len()..])?
+                        }
+                        _ => return Ok(None),
+                    }
+                } else if matches!(g.kind, Kind::Fn { constant: true, .. }) && args.is_empty() {
+                    // A part of the program: nobody owns it, so nothing can consume it.
+                    (Uses::default(), Anchors::new())
+                } else if g.lends.is_some() {
+                    let called = self.call(t)?;
+                    match called.part {
+                        Some(part) => (called.uses, part),
+                        None => return Ok(None),
+                    }
+                } else {
                     return Ok(None);
                 }
-                // The place is a part of what is lent to the projection.
-                let (uses, held) = self.call(t)?;
-                Ok(Some((uses, held.first().map(|h| h.0))))
             }
-            // A constant is a part of the program: nobody owns it, so nothing can consume it.
-            Term::Global { name, .. } if matches!(self.globals.get(name).map(|g| &g.kind), Some(Kind::Fn { constant: true, .. })) => {
-                Ok(Some((Uses::default(), None)))
-            }
-            Term::Match { scrut, borrow: true, .. } if reads_field(t) => self.lend(scrut),
-            // What decides between literals runs like anything else; the literals are data of the program.
-            Term::Str { .. } | Term::Let { .. } | Term::Match { .. } if t.is_text() => Ok(Some((self.value(t)?, None))),
-            _ => Ok(None),
+            Term::Match { scrut, borrow: true, .. } if reads_field(t) => return self.lend(scrut),
+            Term::Let { .. } => self.block(t, true)?,
+            Term::Match { .. } => self.arms(t, true)?,
+            Term::Loop { .. } => self.rounds(t, true)?,
+            // Data of the program.
+            Term::Str { .. } => (Uses::default(), Anchors::new()),
+            _ => return Ok(None),
+        };
+        self.apart(&uses, &anchors.iter().map(|l| (*l, t.span())).collect())?;
+        Ok(Some((uses, anchors)))
+    }
+
+    /// A value of the type `data` put together from views for its linear `fields`. None of them may be in a block of its own,
+    /// which nothing would free. One is made around a field whose type names `data`, however deep, as `List(Expr)` does in
+    /// `Expr`, and around nothing else: the other constructors of such a type, as `num(n: i64)` beside `add(a: Expr, b: Expr)`,
+    /// are their fields side by side. (`vec.Vec(Expr)` needs none, but is refused with the rest.) The declaration tells it all:
+    /// what a parameter stands for was made before, by itself. What is ghost is not there at run time.
+    fn assembled(&mut self, span: Span, data: &str, fields: &[vow_core::Param], args: &[&'a TermRef]) -> R<(Uses, Anchors)> {
+        if fields.iter().any(|f| f.mult != Mult::Ghost && crate::termination::mentions(&f.ty, data)) {
+            return self.refuse(E_OWN_VIEW, span, format!("a new `{data}` as a view, with a field in a block of the heap"));
         }
+        let mut uses = Uses::default();
+        let mut anchors = Anchors::new();
+        for (f, a) in fields.iter().zip(args) {
+            if uses.never {
+                break;
+            }
+            match f.mult {
+                Mult::Ghost => {}
+                Mult::Many => uses = self.after(uses, a)?,
+                Mult::Linear | Mult::Ref => {
+                    let (lent, more) = self.end(a, true)?;
+                    uses = self.then(uses, lent)?;
+                    join(&mut anchors, &more);
+                }
+            }
+        }
+        Ok((uses, anchors))
     }
 
     // ----- calls --------------------------------------------------------------------
 
-    /// The call `t`, or a name alone: what it uses, and which anchors it borrows until it returns.
-    fn call(&mut self, t: &'a TermRef) -> R<(Uses, Held)> {
+    /// The call `t`, or a name alone.
+    fn call(&mut self, t: &'a TermRef) -> R<Called> {
         let (head, args) = call_of(t);
         let mut held = Held::new();
         // Rule 9 gives a lambda no place at the head of a call, but a name of one.
@@ -471,10 +597,16 @@ impl<'g, 'a> Owner<'g, 'a> {
             let msg = "a function that borrows what is around it is called with fewer or more arguments than it has".to_string();
             return self.refuse(E_OWN_FUNCTION, t.span(), msg);
         }
+        let of = match &**head {
+            Term::Global { name, .. } if how.complete => self.globals.get(name).and_then(|g| g.lends.as_deref()),
+            _ => None,
+        };
+        let mut part = of.map(|_| Anchors::new());
+        let mut functions = !held.is_empty();
         for (i, (a, m)) in args.iter().copied().zip(&how.mults).enumerate() {
             // An argument never ends: nothing is called, and nothing gets to the next.
             if uses.never {
-                return Ok((uses, Held::new()));
+                return Ok(Called { uses, held: Held::new(), part });
             }
             match m {
                 Mult::Ghost => {}
@@ -486,20 +618,25 @@ impl<'g, 'a> Owner<'g, 'a> {
                     uses = self.after(uses, a)?;
                 }
                 Mult::Ref => {
-                    let (lent, anchor) = match self.lend(a)? {
+                    // A value that may be copied needs nobody who frees it.
+                    let lent = if self.is_made(a) && self.argument_copyable(head, &args, i)? { None } else { self.lend(a)? };
+                    let (lent, anchors) = match lent {
                         Some(x) => x,
-                        // A value that may be copied needs nobody who frees it.
-                        None if self.argument_copyable(head, &args, i)? => (self.value(a)?, None),
+                        None if self.argument_copyable(head, &args, i)? => (self.value(a)?, Anchors::new()),
                         None => {
-                            let msg = "an argument that is lent and is not a place: nothing would free it".to_string();
+                            let msg = "an argument that is lent and is not a view: nothing would free it".to_string();
                             return self.refuse(E_OWN_PLACE, a.span(), msg);
                         }
                     };
                     uses = self.then(uses, lent)?;
-                    held.extend(anchor.map(|l| (l, a.span())));
+                    held.extend(anchors.iter().map(|l| (*l, a.span())));
+                    if let (Some(part), true) = (&mut part, of.is_some_and(|of| of.contains(&level(i)))) {
+                        join(part, &anchors);
+                    }
                 }
                 Mult::Many if how.complete && how.lends => match self.lent_function(a)? {
                     Some(lent) => {
+                        functions |= !lent.of.is_empty();
                         held.extend(lent.of.iter().map(|(l, _)| (*l, a.span())));
                         uses = self.then(uses, lent)?;
                     }
@@ -509,9 +646,27 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
         }
         self.kept(t, (head, &args), &how)?;
+        if functions && self.result_has_function(t)? {
+            let msg = "the result of a call may keep a function that borrows what is around it".to_string();
+            return self.refuse(E_OWN_FUNCTION, t.span(), msg);
+        }
         self.call_hides(t, head, &args)?;
         self.apart(&uses, &held)?;
-        Ok((uses, held))
+        Ok(Called { uses, held, part })
+    }
+
+    /// Whether `t`, which is lent, is written as a block or as a new value of a data type: something that is a view
+    /// only when what it is made of is one.
+    fn is_made(&self, t: &TermRef) -> bool {
+        match &**t {
+            Term::Let { .. } | Term::Loop { .. } => true,
+            Term::Match { .. } => !reads_field(t),
+            Term::App { .. } | Term::Global { .. } => match &**call_of(t).0 {
+                Term::Global { name, .. } => matches!(self.kind_of(name), Some(Kind::Ctor { .. })),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// A call whose result is a function: that would hold what the call was given, and can be called
@@ -651,8 +806,8 @@ impl<'g, 'a> Owner<'g, 'a> {
 
     // ----- blocks, matches, loops ---------------------------------------------------
 
-    /// A block: the `let`s that follow one another, and then its value.
-    fn block(&mut self, t: &'a TermRef) -> R<Uses> {
+    /// A block: the `let`s that follow one another, and then its value, which is taken or `lent`.
+    fn block(&mut self, t: &'a TermRef, lent: bool) -> R<(Uses, Anchors)> {
         // What the value of each statement uses, and how many variables it binds.
         let mut statements: Vec<(Uses, usize)> = Vec::new();
         let mut rest = t;
@@ -668,11 +823,16 @@ impl<'g, 'a> Owner<'g, 'a> {
                 continue;
             }
             let Some(ty) = ty else { return self.confused(*span) };
-            let mut holds = None;
+            let mut owns = None;
             let uses = match run {
                 _ if *mult == Mult::Ghost => Uses::default(),
+                _ if *mult == Mult::Ref => {
+                    let (uses, anchors) = self.end(val, true)?;
+                    owns = Some(Owns::Part(anchors.into()));
+                    uses
+                }
                 Run::Spawn => {
-                    let (uses, held) = self.call(val)?;
+                    let Called { uses, held, .. } = self.call(val)?;
                     if let Some((l, at)) = held.first() {
                         let msg = format!("a thread is given a borrow of `{}`, and nothing says for how long", self.name(*l));
                         return self.refuse(E_OWN_THREAD, *at, msg);
@@ -681,26 +841,26 @@ impl<'g, 'a> Owner<'g, 'a> {
                 }
                 _ => match self.lent_function(val)? {
                     Some(uses) => {
-                        holds = (!uses.of.is_empty()).then(|| uses.of.iter().map(|e| e.0).collect());
+                        owns = (!uses.of.is_empty()).then(|| Owns::Holds(uses.of.iter().map(|e| e.0).collect()));
                         uses
                     }
                     None => self.value(val)?,
                 },
             };
             self.bind(name, *mult, Ty::Known(ty), *span);
-            self.define(val, holds.map(Owns::Holds));
+            self.define(val, owns);
             statements.push((uses, 1));
             rest = body;
         }
-        let mut uses = match statements.last() {
-            Some((Uses { never: true, .. }, _)) => Uses { of: Vec::new(), never: true },
-            _ => self.value(rest)?,
+        let (mut uses, anchors) = match statements.last() {
+            Some((Uses { never: true, .. }, _)) => (Uses { of: Vec::new(), never: true }, Anchors::new()),
+            _ => self.end(rest, lent)?,
         };
         for (before, variables) in statements.into_iter().rev() {
-            self.close(variables, &mut uses)?;
+            self.close(variables, &mut uses, &anchors)?;
             uses = self.then(before, uses)?;
         }
-        Ok(uses)
+        Ok((uses, anchors))
     }
 
     /// The innermost variable is a `let` with the value `val`, and holds what `owns` says if that is known.
@@ -722,7 +882,7 @@ impl<'g, 'a> Owner<'g, 'a> {
         let mut t = t;
         loop {
             let Term::Let { mult, name, ty: Some(ty), val, body, span, run } = &**t else { return self.confused(t.span()) };
-            let (one, borrows) = self.call(val)?;
+            let Called { uses: one, held: borrows, .. } = self.call(val)?;
             uses = self.then(uses, one)?;
             held.extend(borrows);
             self.bind(name, *mult, Ty::Known(ty), *span);
@@ -737,20 +897,22 @@ impl<'g, 'a> Owner<'g, 'a> {
         Ok((uses, branches, t))
     }
 
-    fn arms(&mut self, t: &'a TermRef) -> R<Uses> {
+    fn arms(&mut self, t: &'a TermRef, lent: bool) -> R<(Uses, Anchors)> {
         let Term::Match { scrut, scrut_ty, eq_name, arms, borrow, span, .. } = &**t else { return self.confused(t.span()) };
         let Some(scrut_ty) = scrut_ty else { return self.confused(*span) };
-        let (before, anchor) = if *borrow {
+        let (before, seen) = if *borrow {
             match self.lend(scrut)? {
                 Some(x) => x,
                 None => return self.refuse(E_OWN_PLACE, scrut.span(), "a match that borrows and does not look at a place".to_string()),
             }
         } else {
-            (self.value(scrut)?, None)
+            (self.value(scrut)?, Anchors::new())
         };
+        let seen: Rc<[u32]> = seen.into();
+        let mut anchors = Anchors::new();
         let (data, args) = self.data(scrut_ty)?;
         if before.never {
-            return Ok(before);
+            return Ok((before, anchors));
         }
         let mut all: Option<Uses> = None;
         for a in arms {
@@ -760,45 +922,47 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
             for (i, (name, mult)) in a.binders.iter().zip(&a.mults).enumerate() {
                 self.bind(name, *mult, Ty::Field { of: scrut_ty, ctor: &a.ctor, index: level(i) }, a.span);
-                if let (Mult::Ref, Some(l), Some(b)) = (mult, anchor, self.scope.last_mut()) {
-                    b.owns = Owns::Part(l);
+                if let (Mult::Ref, Some(b)) = (mult, self.scope.last_mut()) {
+                    b.owns = Owns::Part(seen.clone());
                 }
             }
             if let Some(h) = eq_name {
                 self.bind(h, Mult::Ghost, Ty::Equation, a.span);
             }
-            let mut uses = self.value(&a.body)?;
-            self.close(a.binders.len() + usize::from(eq_name.is_some()), &mut uses)?;
+            let (mut uses, of) = self.end(&a.body, lent)?;
+            self.close(a.binders.len() + usize::from(eq_name.is_some()), &mut uses, &of)?;
+            join(&mut anchors, &of);
             all = Some(match all {
                 Some(before) => self.either(before, uses, a.span)?,
                 None => uses,
             });
         }
-        self.then(before, all.unwrap_or(Uses { of: Vec::new(), never: true }))
+        Ok((self.then(before, all.unwrap_or(Uses { of: Vec::new(), never: true }))?, anchors))
     }
 
-    fn rounds(&mut self, t: &'a TermRef) -> R<Uses> {
+    fn rounds(&mut self, t: &'a TermRef, lent: bool) -> R<(Uses, Anchors)> {
         let Term::Loop { vars, body, span, .. } = &**t else { return self.confused(t.span()) };
         let inits: Vec<&TermRef> = vars.iter().map(|v| &v.init).collect();
         self.round_hides(vars, &inits, 0, *span)?;
-        let mut before = Uses::default();
-        for v in vars.iter().filter(|v| v.mult != Mult::Ghost) {
-            before = self.after(before, &v.init)?;
-        }
+        let (before, of) = self.passed_on(vars.iter().map(|v| (&v.init, v.mult)))?;
         if before.never {
-            return Ok(before);
+            return Ok((before, Anchors::new()));
         }
+        let mut parts = of.iter();
         for v in vars {
             self.bind(&v.name, v.mult, Ty::Known(&v.ty), v.span);
+            if let (Mult::Ref, Some(b)) = (v.mult, self.scope.last_mut()) {
+                b.owns = Owns::Part(parts.next().cloned().unwrap_or_default().into());
+            }
         }
-        self.loops.push((vars, self.scope.len() - vars.len()));
+        self.loops.push(Round { vars, of: of.into(), outside: self.scope.len() - vars.len(), gives: lent.then(Anchors::new) });
         let mut uses = self.value(body)?;
-        self.loops.pop();
-        self.close(vars.len(), &mut uses)?;
+        let anchors = self.loops.pop().and_then(|l| l.gives).unwrap_or_default();
+        self.close(vars.len(), &mut uses, &anchors)?;
         if let Some((l, at)) = uses.of.iter().find_map(|(l, u)| u.consumed.map(|at| (*l, at))) {
             return self.refuse(E_OWN_LOOP, at, format!("a loop consumes `{}`, which is declared outside of it", self.name(l)));
         }
-        self.then(before, uses)
+        Ok((self.then(before, uses)?, anchors))
     }
 
     // ----- types --------------------------------------------------------------------

@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use vow_core::builtins::*;
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::computed::*;
@@ -189,7 +189,7 @@ impl<'s> Statements<'s> {
                 if !link || f.is_proc != (e.kind == FnKind::Proc) {
                     return Err("the kind of the declaration".into());
                 }
-                l.signature(f, &e.params, &e.ret, false, UNIT)
+                l.signature(f, &e.params, (&e.ret, &e.lends), false, UNIT)
             }),
             Decl::TypeConst(t) => look(&t.name, t.span, &|l, s| match &s.says {
                 Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => l.params(params, &t.params),
@@ -419,11 +419,18 @@ where
 
     /// `first` says that nobody calls the function, so that it gets the real operations of what it needs and has no
     /// parameters for them (5.10).
-    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], ret: &TermRef, first: bool, nothing: &str) -> Said {
+    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], (ret, lends): (&TermRef, &Lends), first: bool, nothing: &str) -> Said {
         let Some((own, services)) = params.split_at_checked(f.params.len()) else {
             return Err(format!("it has {} parameters and not {}", params.len(), f.params.len()));
         };
         self.params(&f.params, own)?;
+        let written = f.lends.as_ref().map(|names| {
+            let lent = |p: &read::Param| p.mult == Mult::Ref && (names.is_empty() || names.contains(&p.name));
+            (0..).zip(&f.params).filter(|(_, p)| lent(p)).map(|(i, _)| i).collect::<Vec<u32>>()
+        });
+        if written != *lends {
+            return Err("what its result is a part of".into());
+        }
         // The result does not depend on what is needed: it is compared in the scope that it is written in.
         let mut services = services.iter();
         let around = self.names.len();
@@ -549,7 +556,7 @@ where
         let started = w.export || s.name == "main" || (s.name.starts_with("test.") && w.params.is_empty());
         // `proc main() { .. }` ends with the status 0.
         let nothing = if s.name == "main" { I64 } else { UNIT };
-        self.signature(w, &f.params, &f.ret, started && w.is_proc, nothing)?;
+        self.signature(w, &f.params, (&f.ret, &f.lends), started && w.is_proc, nothing)?;
         // What the kernel found out about one that says nothing was checked with its body.
         if w.ends != Ends::Unsaid && w.ends != f.ends {
             return Err("whether it ends".into());
@@ -1256,8 +1263,8 @@ where
         // The number of arguments before the array.
         let before = match &**name {
             "Array.get" => 2,
-            "vec.at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
-            "Str.byte" => 0,
+            "vec.at" | "vec.part_at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
+            "Str.byte" | "text.part_at" => 0,
             _ => return false,
         };
         let [of, at, facts @ ..] = args.get(before..).unwrap_or_default() else { return false };

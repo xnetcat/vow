@@ -4,14 +4,14 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 9,502 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,462 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 9,812 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,470 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 7,571 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 7,654 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
-| `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
-| the second ownership checker, in `crates/recheck` too | 1,117 lines | nothing alone; both have to accept a program |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,570 lines | read or write anywhere, in a program that calls C or in a library |
+| `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
+| the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,586 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 469 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
@@ -24,6 +24,7 @@ Also trusted:
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 2,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the
   declaration says is compared a second time, too.) A mistake in one of them can read or write
@@ -60,6 +61,8 @@ Also trusted:
   If you delete it, everything is checked once more. `vow` says so and works without a cache if there is no key and none can be made, if the mode of the file lets others read or
   write it, or if the directory that it would be made in belongs to another user, as with `sudo` in the home of who called it. It does not look at access control lists,
   which macOS and some Linux systems have besides the mode.
+- **On Windows there is no such file.** `vow` would have to ask there who made it and who can read it, and does not do that yet. So nothing is kept, and each run checks everything, as with
+  `--no-cache`. With a key in `VOW_CACHE_KEY` there is a cache as elsewhere, but `vow` does not look at who can write to its directories.
 - **A key that is with the program is refused**, because it can have come with it: files that you unpacked belong to you. With links resolved, that is a key below the directory that
   holds the cache, below the one that `vow` runs in, or below one with a `vow.pkg`. One place counts always: the usual one that is named above, `.local/state` or `Library/Application Support`, in the home that the system's list
   of users has for you. `$HOME` does not decide that. So a program directly in your home, or in `/` of a container, has a cache, and a directory with a program that is only
@@ -84,7 +87,7 @@ declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
 - **A `proc` may not end**, unless it says `ends`: then both checkers proved that it does a finite number of steps, which leaves waiting for a channel or a
   socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` goes on only in loops with that word. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
-  orders of its threads and finds deadlocks.
+  orders of its threads and finds deadlocks. `vow check --waits` lists where threads could wait for each other's locks, channels, cells and tokens in a circle, and says what it does not look at; that the list is complete is not checked a second time.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.
 - **The cryptography** is tested against OpenSSL and has not been audited. [TLS](TLS.md) says what it rests on.

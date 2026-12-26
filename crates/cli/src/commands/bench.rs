@@ -20,10 +20,9 @@ use vow_core::{Decl, Diag};
 use vow_lsp::json::{self, Json, Value};
 
 use self::stats::{Change, Samples, Verdict};
-use super::property::Numbers;
 use super::test::{package_files, scratch, spawn, verdict, FAIL, PASS};
 use super::Failure;
-use crate::host::{self, Program, Watch};
+use crate::host::{self, Numbers, Program, Watch};
 use crate::measure::{self, Counter};
 use crate::{build_test, check_loaded, load, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
@@ -187,10 +186,11 @@ impl<'a> Process<'a> {
         let mut command = program.command();
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         host::ends_with_us(&mut command);
-        host::give(&mut command, requests, answers);
-        let child = spawn(&mut command)?;
+        let given = host::give(&mut command, requests, answers);
+        let mut child = spawn(&mut command)?;
         drop(command);
-        watch.started(child.id());
+        watch.started(&child);
+        given.arrive(&mut child)?;
         let (say, replies) = channel();
         std::thread::spawn(move || {
             for line in BufReader::new(from).lines().map_while(Result::ok) {
@@ -210,8 +210,8 @@ impl<'a> Process<'a> {
             Err(RecvTimeoutError::Disconnected) => {
                 self.to = None;
                 let status = self.child.wait().map_err(|e| format!("cannot be waited for: {e}"))?;
-                use std::os::unix::process::ExitStatusExt;
-                Err(match verdict(status.code(), status.signal(), "") {
+                let (code, signal) = host::ended(status);
+                Err(match verdict(code, signal, "") {
                     None => NOTHING.into(),
                     Some(why) => why,
                 })
@@ -248,7 +248,7 @@ impl Drop for Process<'_> {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.watch.ended(self.child.id());
+        self.watch.ended(&self.child);
     }
 }
 

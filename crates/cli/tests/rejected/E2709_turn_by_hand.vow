@@ -1,0 +1,11 @@
+// expect: E2709
+// A turn that did not come from `order.run` says nothing about the locks that the thread has.
+import "std/order.vow";
+
+proc main() -> i64 {
+  let a: order.Lock(i64, 1) = order.new(5);
+  let back(r, turn) = order.use(order.Turn.turn(0), a, 0, proc(x, u, turn) => order.Did.did(x, 0, turn));
+  match turn { turn => Unit.unit }
+  order.drop(a, proc(n) => Unit.unit);
+  r
+}

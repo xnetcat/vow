@@ -24,10 +24,15 @@ proc sizes(ref l: list.List(i64), s: Size) -> i64 {
 }
 ";
 
-fn file(name: &str, text: &str) -> PathBuf {
+/// The directory of the files. Whoever comes first makes it: the tests run at the same time, and not each of them has a file.
+fn dir() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("query");
     std::fs::create_dir_all(&dir).expect("a directory");
-    let path = dir.join(name);
+    dir
+}
+
+fn file(name: &str, text: &str) -> PathBuf {
+    let path = dir().join(name);
     std::fs::write(&path, text).expect("a file");
     path
 }
@@ -35,7 +40,7 @@ fn file(name: &str, text: &str) -> PathBuf {
 /// The status, the output and the errors of `vow query` in the directory of the files.
 fn query(args: &[&str]) -> (i32, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vow"));
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("query");
+    let dir = dir();
     c.arg("query").args(args).current_dir(&dir).env("VOW_CACHE_DIR", dir.join("cache"));
     let out = c.output().expect("vow runs");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("text");

@@ -17,7 +17,7 @@ linear or not.
 |---|---|
 | `vec.new(T)`, `vec.with_capacity(T, n)` | An empty vector. `new` allocates nothing. |
 | `vec.len(T, v)` | The number of elements. |
-| `vec.at(T, v, i, ..)` | Element `i`, as a place ([`LANGUAGE.md`](LANGUAGE.md) 7.3). |
+| `vec.at(T, v, i, ..)` | Element `i`, where it is: a view, a part of `v` ([`LANGUAGE.md`](LANGUAGE.md) 7.5). |
 | `vec.push(T, v, x)` | Appends. The memory doubles when it is full. |
 | `vec.pop(T, v, some)` | The vector without its last element, and that element. |
 | `vec.swap(T, v, i, x, ..)` | Puts `x` at `i` and gives back what was there. |
@@ -114,6 +114,7 @@ table in `std/table.vow`:
 |---|---|
 | `map.new(V)`, `map.len(V, m)` | An empty map, which has no memory yet; the number of keys. |
 | `map.has(V, m, k)`, `map.get(V, m, k, other)` | Whether `k` is there; its value, for a `V` that may be copied. |
+| `map.at(V, m, k)` | `none`, or `some(value)` with the value where it is: a view, a part of `m` ([`LANGUAGE.md`](LANGUAGE.md) 7.5). |
 | `map.look(V, A, m, k, other, f)` | `f` of the value, which is lent to it, or `other`. |
 | `map.find(V, m, k)` | `absent`, or `at(i, lo, khi, vhi, same)`: the position of the key. `vec.at(V, m.values, i, lo, vhi)` is then the value, as a place ([`LANGUAGE.md`](LANGUAGE.md) 7.3), and `same` proves that key number `i` equals `k`. |
 | `map.set(V, m, k, v)`, `map.update(V, m, k, start, f)` | For a `V` that may be copied: sets the value; replaces it by `f` of it, or by `f(start)`. The key is copied when it is new. |
@@ -1366,7 +1367,7 @@ Names of files as text; nothing here looks at the disk.
 |---|---|
 | `path.normal(p)` | The shortest path that means the same: `a/c` for `a/./b//../c/`. |
 | `path.join(dir, name)`, `path.resolve(dir, p)` | `name` under `dir`. `resolve` leaves an absolute `p` as it is, `join` does not. |
-| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. |
+| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. A name with a `\`, or with a letter and `:` in front, is refused on every system: Windows takes `..\a` for a way out and `C:/a` for a place on a disk. Linux allows such names of files. `12:30/log` is local. `!path.is_absolute(p)`, or that `path.resolve(dir, p)` begins with `dir`, is not enough: on Windows `C:/a`, `\a` and `..\a` pass both and lead out. |
 | `path.name(p)`, `path.parent(p)` | `c.txt` and `/a/b` of `/a/b/c.txt`. |
 | `path.stem(p)`, `path.extension(p)`, `path.with_extension(p, e)` | `a.tar` and `.gz` of `a.tar.gz`. |
 | `path.relative(from, to)` | The way from one directory to another, or none. |
@@ -1563,7 +1564,7 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 
 ### Threads
 
-`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
+`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/order.vow` (locks that cannot wait for each other in a circle), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
 [`THREADS.md`](THREADS.md). `std/task.vow` has tokens that end waiting, with deadlines, and groups of calls that run at once: `task.all`, `task.all_ok`, `task.first_ok`, `task.race`,
 `task.each`, `task.jobs`, `task.within`, `task.retry` and `task.every` (section 7 there).
 
@@ -1967,7 +1968,7 @@ put a link in the place of a directory after that was looked at.
 
 | Function | What it does |
 |---|---|
-| `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0. |
+| `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0, a `\` or a disk such as `C:` in front (`path.is_local`). |
 | `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so is the name `.`. |
 | `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. Until then it is called `.vow-0.part`, and what was there stays. |
 | `archive.draft(path, mode)` | The same for any path. |

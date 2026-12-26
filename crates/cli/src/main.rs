@@ -12,8 +12,9 @@ use vow_cli::again::{Again, Ran};
 use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
 use vow_cli::ends;
-use vow_cli::files::write_file;
+use vow_cli::files::{same_file, write_file};
 use vow_cli::json::Json;
+use vow_cli::order;
 use vow_cli::stack::Report;
 use vow_cli::{
     build, build_window, build_with_symbols, cache_dir, check_loaded, commands, complain, component, disk, host, library, load,
@@ -22,7 +23,7 @@ use vow_cli::{
 use vow_core::sha256::sha256;
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
+const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -58,6 +59,8 @@ struct Args {
     most: Option<u64>,
     /// `vow check`: say which procs end.
     ends: bool,
+    /// `vow check`: say where threads wait without an order.
+    waits: bool,
     /// For `--target wasm` and `web`: the smallest module.
     small: bool,
     /// For `--target wasm`: the host can end the program while it computes. A page always can.
@@ -118,6 +121,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         stack: false,
         most: None,
         ends: false,
+        waits: false,
         small: false,
         stoppable: false,
         loader: false,
@@ -141,6 +145,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--stack" if cmd == Cmd::Check => args.stack = true,
             "--ends" if cmd == Cmd::Check => args.ends = true,
+            "--waits" if cmd == Cmd::Check => args.waits = true,
             "--most" if cmd == Cmd::Check => {
                 let most = it.next().ok_or("--most needs a value: a number of bytes, as in 65536 or 64K")?;
                 args.most = Some(bytes(most).ok_or_else(|| format!("`{most}` is no number of bytes, as in 65536, 64K or 8M"))?);
@@ -222,8 +227,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         return Err("--most is an option of --stack".into());
     }
     let target = args.target.or(Target::host());
-    if args.cpu == Some(Cpu::Avx2) && target != Some(Target::LinuxX86_64) {
-        return Err("--cpu avx2 is an option of --target linux-x86_64".into());
+    if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64)) {
+        return Err("--cpu avx2 is an option of --target linux-x86_64 and --target windows-x86_64".into());
     }
     if args.cpu == Some(Cpu::Native) && target != Target::host() {
         return Err("--cpu native is for a program that runs on this machine, and --target names another one".into());
@@ -369,15 +374,15 @@ fn run() -> ExitCode {
         }
         checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
         let mut made = make(&args, &checked, page.as_ref())?;
-        let mut deep = None;
-        if args.stack && checked.ok() {
-            let (diags, found) = stack(&args, &checked)?;
-            deep = found;
+        let mut found = Found::default();
+        if (args.stack || args.waits) && checked.ok() {
+            let (diags, all) = find(&args, &checked)?;
+            found = all;
             if !diags.is_empty() {
                 made = Err(diags);
             }
         }
-        Ok((checked, made, deep))
+        Ok((checked, made, found))
     };
     let whole = || make(check_loaded(checker(&args), &loaded));
     let made = match in_units(&args, &loaded).map(make) {
@@ -386,7 +391,7 @@ fn run() -> ExitCode {
         Some(made) => made,
         None => whole(),
     };
-    let (checked, made, deep) = match made {
+    let (checked, made, found) = match made {
         Ok(all) => all,
         Err(status) => return status,
     };
@@ -396,12 +401,12 @@ fn run() -> ExitCode {
     }
     let diags = made.as_ref().err().unwrap_or(&checked.diags);
     let c = &checked.checker;
-    let (out, err) = report(&args, &checked, diags, (c.reused(), c.rechecked()), deep.as_ref());
+    let (out, err) = report(&args, &checked, diags, (c.reused(), c.rechecked()), &found);
     let mut ran = Ran { ok: diags.is_empty(), out, err, inputs, files: Vec::new() };
     if let (Some(again), Some(asked)) = (&again, &asked) {
         // The next run finds in the cache what this one put there, and says so.
         let left = (c.reused() + c.rechecked().unwrap_or(0)).saturating_sub(c.kept());
-        let (out, err) = report(&args, &checked, diags, (c.kept(), c.rechecked().map(|_| left)), deep.as_ref());
+        let (out, err) = report(&args, &checked, diags, (c.kept(), c.rechecked().map(|_| left)), &found);
         let kept = Ran { out, err, files: made.unwrap_or_default(), ..ran.clone() };
         again.keep(asked, &kept);
         ran.files = kept.files;
@@ -436,7 +441,7 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
         Cmd::Run => "run",
     };
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
-    let checks = (args.stack, args.most, args.ends);
+    let checks = (args.stack, args.most, args.ends, args.waits);
     let more = format!("{} {} {} {checks:?} {:?}", args.window, args.symbols, args.loader, Target::host());
     let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes(), more.into_bytes()];
     if let Some(target) = target.filter(|t| args.loader || *t == Target::Component) {
@@ -522,17 +527,29 @@ fn bytes(s: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// What `vow check --stack` finds in a program that is right, and what is wrong with it. An error of another kind has been said.
-fn stack(args: &Args, c: &Checked) -> Result<(Vec<Diag>, Option<Report>), ExitCode> {
+/// What `vow check --stack` and `--waits` find in a program that is right.
+#[derive(Default)]
+struct Found {
+    stack: Option<Report>,
+    waits: Option<order::Report>,
+}
+
+/// [`Found`], and what is wrong with the program. An error of another kind has been said.
+fn find(args: &Args, c: &Checked) -> Result<(Vec<Diag>, Found), ExitCode> {
     // Without a native target here the numbers are those of another machine.
     let target = Target::host().unwrap_or(Target::LinuxX86_64);
     if !args.window && web::is_page(c) {
-        complain!("vow: this is a page, which runs on the stack of the browser; `vow check --window --stack` is about its window");
+        complain!("vow: this is a page, which a browser runs; `vow check --window --stack` and `--window --waits` are about its window");
         return Err(ExitCode::from(2));
     }
-    Ok(match Report::of(c, target, args.window) {
-        Ok(found) => (args.most.map_or(Vec::new(), |most| found.check(most)), Some(found)),
-        Err(diags) => (diags, None),
+    let stack = args.stack.then(|| Report::of(c, target, args.window)).transpose();
+    let waits = args.waits.then(|| order::Report::of(c, args.window)).transpose();
+    Ok(match (stack, waits) {
+        (Ok(stack), Ok(waits)) => {
+            let diags = stack.as_ref().zip(args.most).map_or(Vec::new(), |(s, most)| s.check(most));
+            (diags, Found { stack, waits })
+        }
+        (Err(diags), _) | (_, Err(diags)) => (diags, Found::default()),
     })
 }
 
@@ -570,9 +587,8 @@ fn pairs(list: &[(String, String)], key: &'static str) -> Json {
     Json::Arr(list.iter().map(|(name, s)| Json::Obj(vec![("name", Json::str(name.clone())), (key, Json::str(s.clone()))])).collect())
 }
 
-/// The diagnostics and the summary (text) or the JSON document, for standard output and standard error. `stack`: what `vow check --stack`
-/// found.
-fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, stack: Option<&Report>) -> (String, String) {
+/// The diagnostics and the summary (text) or the JSON document, for standard output and standard error.
+fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Found) -> (String, String) {
     if args.json {
         let mut doc = vec![
             ("ok", Json::Bool(diags.is_empty())),
@@ -606,7 +622,8 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, stack: Optio
         if args.ends && c.ok() {
             doc.push(("ends", ends::Report::of(c).json(c)));
         }
-        doc.extend(stack.map(|s| ("stack", s.json(c))));
+        doc.extend(found.stack.as_ref().map(|s| ("stack", s.json(c))));
+        doc.extend(found.waits.as_ref().map(|w| ("waits", w.json(c))));
         return (Json::Obj(doc).encode(), String::new());
     }
     let mut err = String::new();
@@ -626,8 +643,11 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, stack: Optio
             if args.ends {
                 out.push_str(&format!("\n{}", ends::Report::of(c).text(c).trim_end()));
             }
-            if let Some(s) = stack {
+            if let Some(s) = &found.stack {
                 out.push_str(&format!("\n{}", s.text(c).trim_end()));
+            }
+            if let Some(w) = &found.waits {
+                out.push_str(&format!("\n{}", w.text(c).trim_end()));
             }
             return (out, err);
         }
@@ -655,6 +675,9 @@ fn default_output(file: &str, target: Target) -> PathBuf {
     if target.is_wasm() {
         out.set_extension("wasm");
     }
+    if target == Target::WindowsX86_64 {
+        out.set_extension("exe");
+    }
     out
 }
 
@@ -679,15 +702,6 @@ fn library_name(args: &Args) -> String {
 /// What its file will be called, which a shared library says of itself.
 fn library_file(args: &Args, target: Target) -> String {
     output_path(args, target).file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-/// Whether `a` and `b` name the same file, through any path, symlink or hard link.
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
-    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -901,7 +915,7 @@ fn start(args: &Args, ran: &Ran) -> ExitCode {
     let bytes = ran.files.first().map_or(&[][..], |(_, b)| b);
     show(ran);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let exe = std::env::temp_dir().join(format!("vow-run-{}-{nanos}", std::process::id()));
+    let exe = std::env::temp_dir().join(format!("vow-run-{}-{nanos}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
     if let Err(e) = write_file(&exe, bytes, 0o700) {
         complain!("vow: cannot write {}: {e}", exe.display());
         return ExitCode::from(RUN_NOT_STARTED);

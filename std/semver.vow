@@ -37,13 +37,7 @@ fn semver.number(ref s: Str, from: i64, to: i64) -> i64 {
   if to <= from || (text.byte_at(s, from) == '0' && 1 < to - from) {
     -1
   } else {
-    let d = text.slice(s, from, to);
-    let r = match text.parse_i64(d) {
-      none => -1,
-      some(n) => n,
-    };
-    let _ = Str.drop(d);
-    r
+    option.or(text.part_i64(text.part(s, from, to)), -1)
   }
 }
 
@@ -120,18 +114,23 @@ fn semver.word_end(ref s: Str, i: i64) -> i64 {
   }
 }
 
+fn semver.is_digits(ref p: text.Part, i: i64) -> Bool where 0 <= i decreases text.part_len(p) - i {
+  text.part_len(p) <= i
+    || (i < text.part_len(p) && text.is_digit(p[i]) && semver.is_digits(p, i + 1))
+}
+
 // Two words: numbers by their value and before all others, the others by their bytes.
-fn semver.compare_words(ref a: Str, ref b: Str) -> i64 {
-  let x = Str.len(a);
-  let y = Str.len(b);
-  let first = semver.digits_end(a, 0) == x;
-  let second = semver.digits_end(b, 0) == y;
+fn semver.compare_words(ref a: text.Part, ref b: text.Part) -> i64 {
+  let x = text.part_len(a);
+  let y = text.part_len(b);
+  let first = semver.is_digits(a, 0);
+  let second = semver.is_digits(b, 0);
   if first && second && x != y {
     semver.order(x, y)
-  } else if first && second {
-    semver.order(text.compare(a, b), 0)
+  } else if first == second {
+    semver.order(text.part_compare(a, b), 0)
   } else {
-    if first { -1 } else { if second { 1 } else { semver.order(text.compare(a, b), 0) } }
+    if first { -1 } else { 1 }
   }
 }
 
@@ -140,11 +139,7 @@ fn semver.compare_from(ref a: Str, i: i64, ref b: Str, j: i64) -> i64
   where 0 <= i decreases Str.len(a) - i {
   let x = semver.word_end(a, i);
   let y = semver.word_end(b, j);
-  let first = text.slice(a, i, x);
-  let second = text.slice(b, j, y);
-  let r = semver.compare_words(first, second);
-  let _ = Str.drop(first);
-  let _ = Str.drop(second);
+  let r = semver.compare_words(text.part(a, i, x), text.part(b, j, y));
   if r == 0 {
     if i <= x && x < Str.len(a) && y < Str.len(b) {
       semver.compare_from(a, x + 1, b, y + 1)

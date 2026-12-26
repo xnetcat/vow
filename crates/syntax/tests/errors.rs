@@ -340,7 +340,6 @@ fn version_1_syntax_errors() {
     let m = only("E0105", "type T { mk(ref x: i64) }");
     assert!(m.contains("a constructor field"), "{m}");
     only("E0105", "type T(ref A: Type) { mk }");
-    only("E0105", "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }");
     let m = only("E0106", "proc t(n: i64) -> i64 decreases n { 0 }");
     assert!(m.contains("only a `fn`"), "{m}");
     only("E2704", "fn t(n: i64) -> i64 ends { 0 }");
@@ -420,7 +419,7 @@ fn every_code_is_documented_and_unique() {
         assert!(
             code.len() == 5
                 && (["E0", "E1", "E27", "E404"].iter().any(|c| code.starts_with(c))
-                    || [codes::PAR_EARLIER_RESULT, codes::BENCH_NAME].contains(code))
+                    || [codes::PAR_EARLIER_RESULT, codes::BENCH_NAME, codes::LENDS].contains(code))
         );
     }
 }
@@ -441,6 +440,24 @@ fn pattern_errors() {
     only("E0114", "fn t(n: i64) -> i64 { match n with h { 0 => 1, _ => 2 } }");
     let many: String = (0..300).map(|i| format!("{i} => 1, ")).collect();
     only("E0115", &int(&format!("{many}_ => 0")));
+}
+
+/// `-> ref T` needs somebody who lends (LANGUAGE.md 7.5).
+#[test]
+fn lent_result_errors() {
+    let m = only("E2550", "fn t(a: Nat) -> ref Nat { a }");
+    assert!(m.contains("no") || m.contains("none"), "{m}");
+    let m = only("E2550", "fn t(ref a: Nat, b: Nat) -> ref(b) Nat { a }");
+    assert!(m.contains("`b`"), "{m}");
+    only("E2550", "fn t(ref a: Nat) -> ref(c) Nat { a }");
+    only("E2550", "fn t(ref a: Nat) -> ref(a, a) Nat { a }");
+    only("E2550", "export fn t(ref a: Nat) -> ref Nat { a }");
+    only("E2550", "extern proc t(ref a: Nat) -> ref Nat = \"m\" \"t\";");
+    only("E2550", "extern \"C\" proc t(ref a: c.string) -> ref c.string = \"c\" \"t\";");
+    only("E2550", "extern \"C\" proc t(f: proc(ref a: c.string) -> ref c.int) = \"c\" \"t\";");
+    only("E2550", "service s { get(ref a: Nat) -> ref Nat }");
+    only("E0100", "fn t(ref a: Nat) -> ref() Nat { a }");
+    only("E0100", "fn t(f: (ref a: Nat) -> ref Nat) -> i64 { 0 }");
 }
 
 #[test]
@@ -857,6 +874,7 @@ fn every_code_is_exercised() {
     not_visible_error();
     pattern_errors();
     par_let_errors();
+    lent_result_errors();
     derive_errors();
     errors_of_a_derive_of_the_program();
     property_errors();

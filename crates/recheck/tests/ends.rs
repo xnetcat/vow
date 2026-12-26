@@ -324,3 +324,61 @@ fn only_calls_that_come_back_need_measures() {
         }
     });
 }
+
+/// A variable that is lent (7.5) is a finite value, too: a loop that goes on with a field of it ends, and one that gets the same view again, or
+/// one of something else, is not known to.
+#[test]
+fn a_loop_over_a_view_ends_as_one_over_a_value() {
+    let walks = [
+        "proc f(ref t: Tree) -> i64 {
+           loop (ref at: Tree = t, n: i64 = 0) -> i64 { match at { leaf => break(n), node(l, x) => continue(l, x) } }
+         }",
+        // The loop gives a view.
+        "proc f(ref t: Tree) -> ref Tree { loop (ref at: Tree = t) -> Tree { match at { leaf => break(at), node(l, x) => continue(l) } } }",
+        // A field of a field.
+        "proc f(ref t: Tree) -> i64 {
+           loop (ref at: Tree = t) -> i64 {
+             match at { leaf => break(0), node(l, x) => match l { leaf => break(x), node(m, y) => if x < y { continue(l) } else { continue(m) } } }
+           }
+         }",
+        // The view stays, and a number gets smaller.
+        "proc f(ref t: Tree, n: i64) -> i64 {
+           loop (ref at: Tree = t, n: i64 = n) -> i64 { if 0 < n { continue(at, n - 1) } else { break(depth(at)) } }
+         }",
+    ];
+    let others = [
+        "proc f(ref t: Tree) -> i64 { loop (ref at: Tree = t) -> i64 { match at { leaf => break(0), node(l, x) => continue(at) } } }",
+        "proc f(ref t: Tree) -> i64 { loop (ref at: Tree = t) -> i64 { match at { leaf => break(0), node(l, x) => continue(t) } } }",
+        // Another value. The first one has to be a part of both (E2553).
+        "proc f(ref t: Tree, ref o: Tree) -> i64 {
+           loop (ref at: Tree = either(t, o)) -> i64 { match at { leaf => break(0), node(l, x) => if x == 0 { continue(l) } else { continue(o) } } }
+         }",
+        // A part, but of what stays.
+        "proc f(ref t: Tree) -> i64 { loop (ref at: Tree = t) -> i64 { match t { leaf => break(depth(at)), node(l, x) => continue(l) } } }",
+        // Each round gets a part of the other one.
+        "proc f(ref s: Tree, ref t: Tree) -> i64 {
+           loop (ref a: Tree = either(s, t), ref b: Tree = either(t, s)) -> i64 { match a { leaf => break(depth(b)), node(l, x) => continue(b, l) } }
+         }",
+        // What a function gives may be all of it.
+        "proc f(ref t: Tree) -> i64 { loop (ref at: Tree = t) -> i64 { match at { leaf => break(0), node(l, x) => continue(same(at)) } } }",
+    ];
+    with_base(|mut base| {
+        base.take("fn depth(ref t: Tree) -> i64 { match t { leaf => 0, node(l, x) => 1 + depth(l) } }", false);
+        base.take("fn same(ref t: Tree) -> ref Tree { t }", false);
+        base.take("fn either(ref s: Tree, ref t: Tree) -> ref Tree { match s { leaf => t, node(l, x) => s } }", false);
+        for text in walks {
+            let mut b = base.clone();
+            let checked = b.first(text, false).pop().expect("one");
+            assert!(checked.fns().all(|f| f.ends == Ends::Always), "{text}");
+            assert_eq!(b.codes(&checked), [""; 0], "{text}");
+        }
+        for text in others {
+            let mut b = base.clone();
+            let checked = b.first(text, false).pop().expect("one");
+            assert!(checked.fns().all(|f| f.ends == Ends::Unsaid), "{text}");
+            assert_eq!(b.codes(&checked), [""; 0], "{text}");
+            let claimed = changed(&checked, |f| FnDecl { body: with_rounds(&f.body, &Rounds::Apart), ends: Ends::Always, ..f.clone() });
+            assert_eq!(b.codes(&claimed), ["E2707"], "{text}");
+        }
+    });
+}

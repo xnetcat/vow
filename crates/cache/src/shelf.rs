@@ -209,7 +209,12 @@ impl Used {
 
 /// The bytes of the file of an entry. Nothing is changed before [`Used::now`].
 pub(crate) fn read(path: &Path) -> Option<(Vec<u8>, Used)> {
-    let (mut f, found) = regular(path, File::options().read(true)).ok()?;
+    let mut how = File::options();
+    how.read(true);
+    // Who changes the time of a file has to say so when it is opened: GENERIC_READ and FILE_WRITE_ATTRIBUTES.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::access_mode(&mut how, 0x8000_0000 | 0x100);
+    let (mut f, found) = regular(path, &mut how).ok()?;
     if found.len() > MAX_FILE {
         return None;
     }
