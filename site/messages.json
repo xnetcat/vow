@@ -172,6 +172,10 @@
   "message": "prog.vow:4:14: error[E2533]: a `ref` parameter of what `spawn` starts\n  |\n4 |   spawn show(s);\n  |              ^\n  = nothing says how long the thread needs what it borrows\n  = hint: give the thread the value, and let it send it back through a channel"
  },
  {
+  "program": "import \"std/order.vow\";\n\n// `b` is taken first, and then `a`, whose level is lower.\nproc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {\n  order.run(\n    0, proc(u, turn) => order.use(turn, b, 0, proc(y, u, turn) => {\n      let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));\n      order.Did.did(y, r, turn)\n    }),\n  )\n}",
+  "message": "prog.vow:7:94: error[E2035]: the arithmetic solver could not prove `k <= level`, argument 10 of `order.use`, which was left out\n  |\n7 |       let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));\n  |                                                                                              ^\n  = this fact is false: `3 <= 1` computes to `false`; change the values or the statement"
+ },
+ {
   "program": "proc main() {\n  let s = $\"{6 * 7}\";\n  Str.drop(s);\n  Str.drop(s);\n}",
   "message": "prog.vow:4:12: error[E2502]: `s` is consumed twice\n  |\n4 |   Str.drop(s);\n  |            ^\n  = variable: s\n  = first consumed here: 3:12\n  = hint: pass it as a `ref` argument to read it without consuming it"
  },
