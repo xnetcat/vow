@@ -869,7 +869,7 @@ impl crate::walk::Pass for Moved<'_> {
                         *n = format!("%{n}");
                     }
                 } else if self.globals.visible_kind(n, self.vis).is_some() || self.globals.is_of_constant(n, self.vis) {
-                    *n = format!("%.{n}");
+                    *n = format!("%.{}", self.globals.core_name(n));
                 }
             }
         }

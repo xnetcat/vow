@@ -649,7 +649,7 @@ impl Completer<'_> {
             callee.kind = ExprKind::Hole;
             return;
         }
-        if let Some((function, of)) = self.members.and_then(|m| m.meaning(name, callee.span)) {
+        if let Some((function, of)) = self.members.and_then(|m| m.meaning(name, self.globals, callee.span)) {
             *callee = function;
             args.insert(0, of);
         }
@@ -921,7 +921,7 @@ impl Completer<'_> {
                 }
                 let local = |n: &str| self.locals.iter().any(|l| l.name == n);
                 let global = |n: &str| self.own.beats_variable(n, self.globals, self.vis);
-                let constant = |n: &str| self.globals.is_of_constant(n, self.vis);
+                let constant = |n: &str| self.globals.is_of_constant(n, self.vis).then(|| self.globals.core_name(n).into_owned());
                 rounds::written_out(*f, span, &mut self.spent, &local, &global, &constant, self.diags)
             }
             Short::Rest { m, cases } => {

@@ -1,5 +1,6 @@
 //! `vow check --ends`: which procs of a program end, and what is in the way in the others (docs/LANGUAGE.md 5.12).
 
+use vow_core::shown::written;
 use vow_core::{Ends, FnKind, Span};
 use vow_kernel::Endless;
 
@@ -25,8 +26,11 @@ impl Report {
     pub fn of(checked: &Checked) -> Report {
         let env = checked.checker.env();
         let procs = checked.user_decls.iter().flat_map(|d| d.fns()).filter(|f| f.kind == FnKind::Proc);
-        let procs =
-            procs.map(|f| Proc { place: Place { name: f.name.to_string(), span: f.span }, ends: f.ends, open: env.endless(&f.name) });
+        let procs = procs.map(|f| Proc {
+            place: Place { name: written(&f.name).into_owned(), span: f.span },
+            ends: f.ends,
+            open: env.endless(&f.name),
+        });
         Report { procs: procs.collect() }
     }
 
@@ -38,7 +42,7 @@ impl Report {
             out.push_str(&format!("{}: {}", if known { "goes on `forever`" } else { "not known to end" }, place_text(checked, &p.place)));
             if let Some(o) = p.open.iter().find(|o| known || !o.forever) {
                 let at = position(checked, o.span).map_or_else(String::new, |(file, line, col)| format!(" ({file}:{line}:{col})"));
-                out.push_str(&format!(": it {}{at}", o.what));
+                out.push_str(&format!(": it {}{at}", written(&o.what)));
             }
             out.push('\n');
         }
@@ -52,7 +56,7 @@ impl Report {
             found.map_or(Vec::new(), |(file, line, col)| vec![("file", Json::str(file)), ("line", number(line)), ("column", number(col))])
         };
         let open = |o: &Endless| {
-            let mut out = vec![("what", Json::str(o.what.clone())), ("forever", Json::Bool(o.forever))];
+            let mut out = vec![("what", Json::str(&*written(&o.what))), ("forever", Json::Bool(o.forever))];
             out.extend(at(o.span));
             Json::Obj(out)
         };

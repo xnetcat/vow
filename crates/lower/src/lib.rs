@@ -2027,6 +2027,7 @@ impl<'e> Lowerer<'e> {
         }
         let ret = self.rt_of(&entries, &f.ret, f.ret.span().to(f.span), &format!("the result of `{}`", f.name))?;
         let name = if shown.is_empty() { f.name.to_string() } else { format!("{}({})", f.name, shown.join(", ")) };
+        let name = vow_core::shown::written(&name).into_owned();
         let id = self.fns.reserve();
         let pos = passed(&params);
         self.sigs

@@ -17,11 +17,12 @@ use std::rc::{Rc, Weak};
 
 use vow_backend::{Exit, Interpreter, ValidProgram};
 use vow_cache::{Cache, CachedEnv};
+use vow_core::shown::written;
 use vow_core::{Diag, Name, Overflow, Span};
 use vow_kernel::sha256;
 use vow_syntax::{
-    check_made, codes, not_a_derive, parse_file_expanding, Budget, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE,
-    MOST_MADE, MOST_STEPS,
+    check_made, codes, not_a_derive, parse_file_expanding, Budget, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, ProgramFile,
+    DERIVE_MODULE, MOST_MADE, MOST_STEPS,
 };
 
 use crate::effects::{Effects, Kind, MadeBy};
@@ -167,6 +168,7 @@ impl Runner {
                 text: Rc::from(f.text.as_str()),
                 library: f.library,
                 overflow: f.overflow(),
+                imports: f.imports.clone(),
                 sees,
             })
         };
@@ -185,6 +187,18 @@ impl Runner {
             .filter(|f| f.number != file.number && sees.contains(&f.number))
             .chain([self.file(file.number).unwrap_or(file)])
             .collect()
+    }
+
+    /// The names that are kept apart in the program that `file` is the root of.
+    fn apart(&self, file: &DeriveFile) -> HashMap<u32, vow_syntax::Apart> {
+        let needed = self.needed(file);
+        let files =
+            needed.iter().map(|f| ProgramFile { number: f.number, path: &f.path, text: &f.text, library: f.library, imports: &f.imports });
+        let mut all = vow_syntax::apart(&files.collect::<Vec<_>>());
+        // What is written to start a function sees what the file does.
+        let own = all.get(&file.number).cloned();
+        all.extend(own.map(|names| (START_FILE, names)));
+        all
     }
 
     fn hash(&self, file: &DeriveFile) -> Hash {
@@ -232,6 +246,7 @@ impl Runner {
     fn checked(&self, file: &DeriveFile) -> Result<Checked, Vec<String>> {
         let mut globals = Globals::with_builtins();
         globals.run_derives_with(self.me.upgrade().map(|me| me as Rc<dyn Derives>));
+        globals.keep_apart(self.apart(file));
         let mut checker = CachedEnv::with_recheck(self.cache.clone());
         let mut add = |number: u32, path: &str, text: &str, overflow: Overflow, options: &ParseOptions| {
             globals.set_overflow(number, overflow);
@@ -275,7 +290,7 @@ impl Runner {
 
     fn build(&self, ready: &Checked, function: &str) -> Result<ValidProgram, Refusal> {
         let cannot = |notes| Refusal::new(codes::DERIVE_RUN, format!("`{function}` cannot run"), notes);
-        if let Some((kind, way)) = self.reaches(&ready.checker, function) {
+        if let Some((kind, way)) = self.reaches(&ready.checker, &ready.globals.core_name_in(function, START_FILE)) {
             let message = format!("`{function}` reaches the system (`{}`), which a `derive` cannot", kind.word());
             return Err(Refusal::new(codes::DERIVE_SYSTEM, message, vec![way]));
         }
@@ -399,7 +414,7 @@ impl Runner {
         let found: BTreeMap<_, _> =
             Effects::numbered(checker.env(), &loaded, &number, &made).reach(&[Name::from(function)], &|_, _| false).ways();
         let (kind, way) = found.into_iter().next()?;
-        Some((kind, way.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ")))
+        Some((kind, way.iter().map(|s| written(&s.name)).collect::<Vec<_>>().join(" -> ")))
     }
 }
 

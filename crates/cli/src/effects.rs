@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use vow_core::builtins::IO_PRINT_I64;
+use vow_core::shown::written;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Link, Name, Span, Term};
 use vow_kernel::Env;
 pub use vow_lower::mentions::{mentions, Mention};
@@ -275,7 +276,7 @@ struct Use {
 /// One step on the way to the system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// A proc, `par let` or `spawn`.
+    /// A proc, by its name in core terms, `par let` or `spawn`.
     pub name: String,
     /// Where the step before mentions it; of the first one, its declaration.
     pub span: Span,
@@ -284,11 +285,16 @@ pub struct Step {
 }
 
 impl Step {
+    /// The name as the program writes it.
+    pub fn written(&self) -> String {
+        written(&self.name).into_owned()
+    }
+
     /// `T.show`, or `T.show (made by lib.derive)`.
     pub fn shown(&self) -> String {
         match &self.by {
-            Some(by) => format!("{} (made by {by})", self.name),
-            None => self.name.clone(),
+            Some(by) => format!("{} (made by {by})", self.written()),
+            None => self.written(),
         }
     }
 }

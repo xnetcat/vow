@@ -17,6 +17,7 @@
 //! not vanish while one declaration is being written. Those are the only diagnostics that
 //! `vow check` would not give at that moment.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -28,10 +29,12 @@ use std::time::SystemTime;
 use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::rewrite::Found;
+use vow_core::shown::{self, written};
 use vow_core::{Decl, Diag, Name, Overflow, Span};
-use vow_kernel::{sha256, Look, Proofs};
+use vow_kernel::{sha256, Env, Look, Proofs};
 use vow_syntax::{
-    import_section, names_operators, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE,
+    import_section, names_operators, parse_file_partly, Apart, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, ProgramFile,
+    DERIVE_MODULE,
 };
 
 use crate::disk;
@@ -95,6 +98,8 @@ pub struct LoadedFile {
     pub library: bool,
     hash: Hash,
     overflow: Overflow,
+    /// The files that it imports itself.
+    direct: Vec<u32>,
     /// The files whose names it can use, besides its own.
     pub visible: Vec<u32>,
     /// Its age and size, when the text comes from the disk.
@@ -105,14 +110,40 @@ pub struct LoadedFile {
     supposed: bool,
 }
 
+/// The module of the library that declares `name`, if the program has a `name` of its own beside it.
+fn module_beside(files: &Files, env: &Env, name: &str) -> Option<String> {
+    env.decl(&shown::marked(name, shown::OWN))?;
+    let path = files.paths.get(env.decl(name)?.span().file as usize)?;
+    Some(format!("std/{}", path.to_str()?.strip_prefix("<std>/")?))
+}
+
+/// Gives the terms of `look` the names of the text.
+fn in_the_text(look: &mut Look, change: &dyn Fn(&str) -> String) {
+    let shown = look.goal.iter_mut().chain(&mut look.types).chain(look.scope.iter_mut().map(|v| &mut v.ty));
+    for s in shown {
+        s.text = change(&s.text);
+        s.data = s.data.take().map(|d| written(&d).into_owned());
+    }
+    look.passed.iter_mut().for_each(|p| *p = change(p));
+}
+
 /// A program with the session's file numbers.
 pub struct Loaded {
     program: Program,
     /// By the driver's number, from `program.first`.
     pub files: Vec<LoadedFile>,
+    /// The names of the program that are kept apart from those of the library.
+    apart: HashMap<u32, Apart>,
 }
 
 impl Loaded {
+    fn new(program: Program, files: Vec<LoadedFile>) -> Loaded {
+        let all =
+            files.iter().map(|f| ProgramFile { number: f.file, path: &f.path, text: &f.text, library: f.library, imports: &f.direct });
+        let apart = vow_syntax::apart(&all.collect::<Vec<_>>());
+        Loaded { program, files, apart }
+    }
+
     /// The file that was loaded, the first one.
     pub fn root(&self) -> Option<&LoadedFile> {
         self.files.first()
@@ -127,6 +158,7 @@ impl Loaded {
                 text: f.text.clone(),
                 library: f.library,
                 overflow: f.overflow,
+                imports: f.direct.clone(),
                 sees: f.visible.clone(),
             };
             host.derives(self.order().map(of).collect(), cache, budget.clone())
@@ -706,6 +738,12 @@ impl Engine {
             for v in &f.visible {
                 b.extend_from_slice(&v.to_le_bytes());
             }
+            let mut apart: Vec<&String> = loaded.apart.get(&f.file).into_iter().flat_map(|a| a.iter()).collect();
+            apart.sort_unstable();
+            for n in apart {
+                b.extend_from_slice(n.as_bytes());
+                b.push(0);
+            }
             key = sha256(&b);
             keys.push(key);
         }
@@ -721,7 +759,7 @@ impl Engine {
     fn run(&mut self, files: Vec<LoadedFile>, rules: &Rc<dyn Rules>, stop: &dyn Fn() -> bool) -> Option<Vec<Rc<Stage>>> {
         let order = (0..files.len() as u32).collect();
         let program = Program { first: 0, files: Vec::new(), order, diags: Vec::new(), rules: rules.clone() };
-        let mut pass = self.pass(Rc::new(Loaded { program, files }));
+        let mut pass = self.pass(Rc::new(Loaded::new(program, files)));
         self.new_budget();
         while !stop() {
             match self.advance(&mut pass) {
@@ -846,6 +884,7 @@ impl Engine {
                 library: f.library,
                 hash,
                 overflow: f.overflow,
+                direct: f.direct.iter().map(|i| numbers[(i - program.first) as usize]).collect(),
                 visible,
                 stamp: if f.fixed || open.is_some() || supposed { None } else { stamp(&f.canon) },
                 fixed: f.fixed,
@@ -855,7 +894,7 @@ impl Engine {
         let files = files.collect();
         // They are in `files` now.
         program.files.clear();
-        Rc::new(Loaded { files, program })
+        Rc::new(Loaded::new(program, files))
     }
 
     /// The program of the open file `path` with the current texts.
@@ -870,6 +909,7 @@ impl Engine {
         // A module never imports a file of the program, so the order of the two does not matter.
         let (library, own): (Vec<&LoadedFile>, Vec<&LoadedFile>) = loaded.order().partition(|f| f.library && Some(f.file) != root);
         let mut globals = self.after_modules(&library);
+        globals.keep_apart(loaded.apart.clone());
         self.new_budget();
         let files = own.into_iter().map(|file| {
             if tests {
@@ -923,7 +963,7 @@ impl Engine {
             // The text of an editor is not that of the disk.
             let stamp = f.stamp.filter(|_| text.is_none());
             let text = text.unwrap_or_else(|| f.text.clone());
-            files.push(LoadedFile { path: f.path.clone(), text, hash, visible: f.visible.clone(), stamp, ..*f });
+            files.push(LoadedFile { path: f.path.clone(), text, hash, visible: f.visible.clone(), direct: f.direct.clone(), stamp, ..*f });
         }
         let program = Program {
             first: old.program.first,
@@ -932,7 +972,7 @@ impl Engine {
             diags: Vec::new(),
             rules: old.program.rules.clone(),
         };
-        let loaded = Rc::new(Loaded { program, files });
+        let loaded = Rc::new(Loaded::new(program, files));
         d.root.loaded = Some(loaded.clone());
         loaded
     }
@@ -1040,14 +1080,15 @@ impl Engine {
         let visible: HashSet<u32> = file.visible.iter().copied().collect();
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
         state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
+        state.globals.keep_apart(loaded.apart.clone());
         let mut derived = Vec::new();
         state.globals.set_overflow(file.file, file.overflow);
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
-        let declared_in = named.filter_map(|n| Some((n.to_string(), state.globals.file_of(n)?))).collect();
+        let declared_in = named.filter_map(|n| Some((n.to_string(), state.globals.file_of_in(n, file.file)?))).collect();
         if !front.is_empty() {
             state.broken = true;
-            let good: HashSet<&str> = decls.iter().flat_map(Decl::names).map(|n| &**n).collect();
+            let good: HashSet<Cow<str>> = decls.iter().flat_map(Decl::names).map(|n| written(n)).collect();
             let names = outline::names(&file.text);
             let lost = |n: &&String| !good.contains(n.as_str());
             let known = |n: &str| state.globals.kind(n).is_some() || names.iter().any(|o| o == n);
@@ -1101,8 +1142,10 @@ impl Engine {
                 if *broken_free {
                     diags.retain(|d| d.code != E_TRY_NOT_FREED);
                 }
+                let env = checker.env();
+                let diags = diags.into_iter().map(|d| shown::apart(d, &|name| module_beside(&self.files, env, name))).collect();
                 if let Decl::Data(d) = &*decl {
-                    current.refused.insert(d.name.clone());
+                    current.refused.insert(written(&d.name).into());
                 }
                 let mut diags = vow_lower::explain_levels(checker.env(), &decl, diags);
                 if let Some(note) = globals.member_note(decl.name()) {
@@ -1272,7 +1315,11 @@ impl Engine {
             if looked.done == index {
                 let decl = &looked.decls[index];
                 looked.checker.settle_for(decl);
-                seen = looked.checker.env().look(decl, span);
+                let env = looked.checker.env();
+                seen = env.look(decl, span);
+                if let Some(look) = seen.as_mut().filter(|_| !loaded.apart.is_empty()) {
+                    in_the_text(look, &|text| shown::with_modules(text, &|name| module_beside(&self.files, env, name)));
+                }
             }
         }
         self.looked = Some(looked);
@@ -1346,7 +1393,12 @@ impl Engine {
                 let known = key.and_then(|k| self.found.get(&k)).cloned();
                 let (start, found) = known.unwrap_or_else(|| {
                     checker.settle_for(&c.decl);
-                    (span.start, checker.env().found(&c.decl).into())
+                    let env = checker.env();
+                    let mut found = env.found(&c.decl);
+                    if !analysis.loaded.apart.is_empty() {
+                        found.iter_mut().for_each(|f| f.text = shown::with_modules(&f.text, &|name| module_beside(&self.files, env, name)));
+                    }
+                    (span.start, found.into())
                 });
                 let moved = |at: u32| at.wrapping_sub(start).wrapping_add(span.start);
                 out.extend(
@@ -1395,7 +1447,8 @@ impl Engine {
 
     /// What the front end makes of `text` in the place of the text of `file`.
     fn front_of(&self, state: State, loaded: &Loaded, file: &LoadedFile, text: &Rc<str>) -> (Parsed, CachedEnv) {
-        let file = LoadedFile { text: text.clone(), path: String::new(), visible: file.visible.clone(), ..*file };
+        let file =
+            LoadedFile { text: text.clone(), path: String::new(), visible: file.visible.clone(), direct: file.direct.clone(), ..*file };
         let current = self.open_file(state, loaded, &file);
         ((current.todo.map(Rc::new).collect(), current.report.derived, current.report.front), current.state.checker)
     }

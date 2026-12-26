@@ -115,6 +115,8 @@ pub struct DeriveFile {
     pub library: bool,
     /// What `+`, `-` and `*` do in it when a result does not fit.
     pub overflow: Overflow,
+    /// The files that it imports itself.
+    pub imports: Vec<u32>,
     /// The files that it sees, besides those that every program has.
     pub sees: Vec<u32>,
 }

@@ -12,6 +12,7 @@
 
 use super::*;
 use crate::rt::{add, call, eq, if_, int, load, lt, prim, Fb, OOM_STATUS, STR_BYTES};
+use vow_core::shown::written;
 use vow_ir::foreign::{self as abi, CNumber, CValue, Entry as CEntry, Pass, LIBRARY};
 
 /// The library of `malloc` and the functions that copy.
@@ -49,12 +50,12 @@ impl Lowerer<'_> {
     /// The `main` of a library.
     pub(crate) fn library_main(&mut self) -> LResult<FuncId> {
         let interface = self.interface.clone();
+        let declared = self.export_decls();
         let mut functions = Vec::new();
         for f in library_functions(&interface) {
-            let export = self.env.decl(&f.sig.name);
-            let Some(Decl::Fn(decl)) = export else { return Err(internal(Span::NONE, "an export that is no function")) };
-            let decl = decl.clone();
-            let entry = self.library_entry(&decl, &f)?;
+            let export = declared.iter().find(|d| written(&d.name) == f.sig.name);
+            let Some(decl) = export else { return Err(internal(Span::NONE, "an export that is no function")) };
+            let entry = self.library_entry(decl, &f)?;
             functions.push(Pass::Function(Box::new(entry)));
         }
         let c = abi::Foreign { args: functions, ret: None };

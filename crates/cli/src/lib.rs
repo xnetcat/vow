@@ -39,7 +39,7 @@ pub mod web;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use vow_backend::symbols::{Place, Symbol};
-use vow_core::{Decl, Diag, Link, Overflow, Span};
+use vow_core::{shown, Decl, Diag, Link, Overflow, Span};
 use vow_kernel::Env;
 use vow_syntax::{parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
 
@@ -789,6 +789,8 @@ pub struct Parsed {
     libraries: BTreeMap<String, Vec<pkg::manifest::LibraryFile>>,
     /// See [`load::Loaded::is_window`].
     window: bool,
+    /// See [`statements::Sees`]; empty if no name of the program is kept apart.
+    sees: statements::Sees,
 }
 
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
@@ -808,6 +810,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
     let mut decls: Vec<(bool, Decl)> = Vec::new();
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     let mut foreign = Vec::new();
+    let mut sees = statements::Sees::new();
     if diags.is_empty() {
         for (i, (path, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
@@ -823,6 +826,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
         globals.run_derives_with(derives::Runner::of(loaded, || cache));
+        let apart = loaded.apart();
+        if !apart.is_empty() {
+            let own = (loaded.first_file..).zip(&loaded.files).filter(|(_, f)| !f.library);
+            sees = own.map(|(n, _)| (n, loaded.transitive_imports(n).into_iter().collect())).collect();
+        }
+        globals.keep_apart(apart);
         if tests {
             globals.run_tests_of(loaded.first_file);
         }
@@ -852,12 +861,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
                     foreign.extend(calls);
                     decls.extend(ds.into_iter().map(|d| (!f.library, d)))
                 }
-                Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &|n| globals.file_of(n), loaded))),
+                Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &|n| globals.file_of_in(n, file), loaded))),
             }
         }
     }
     let (libraries, window) = (loaded.ffi.clone(), loaded.is_window());
-    Parsed { sources, diags, decls, derived, members: globals.members(), packages, foreign, libraries, window }
+    Parsed { sources, diags, decls, derived, members: globals.members(), packages, foreign, libraries, window, sees }
 }
 
 /// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
@@ -894,14 +903,24 @@ fn point_inside(diags: &mut [Diag], sources: &[Source]) {
     diags.iter_mut().for_each(|d| inside::point(d, &texts));
 }
 
+/// The module of the library that declares `name`, if the program has a `name` of its own beside it. `path`: of a file.
+pub(crate) fn module_beside<'p>(env: &Env, name: &str, path: &dyn Fn(u32) -> Option<&'p str>) -> Option<String> {
+    env.decl(&shown::marked(name, shown::OWN))?;
+    Some(format!("std/{}", path(env.decl(name)?.span().file)?.strip_prefix("<std>/")?))
+}
+
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, diags, decls, derived, members, packages, foreign, libraries, window } = parsed;
+    let Parsed { sources, diags, decls, derived, members, packages, foreign, libraries, window, sees } = parsed;
     let made_by = effects::made_by(&derived);
     let mut checking = Checking { diags, members, ..Checking::default() };
     if checking.diags.is_empty() {
         checking.derived(derived);
         for (user, decl) in &decls {
             checking.check(&mut *checker, *user, decl);
+        }
+        if !sees.is_empty() {
+            let module = |name: &str| module_beside(checker.env(), name, &|file| Some(sources.get(file as usize)?.path.as_str()));
+            checking.diags = std::mem::take(&mut checking.diags).into_iter().map(|d| shown::apart(d, &module)).collect();
         }
     }
     let Checking { mut diags, declarations, user_decls: own, made, from: derived, .. } = checking;
@@ -910,7 +929,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let mut said = statements::Said::default();
     if diags.is_empty() && checker.rechecked().is_some() {
         let env = checker.env();
-        match statements::compare_all(&sources, derived.values().flat_map(Derived::all), &decls, &|n| env.decl(n)) {
+        match statements::compare_all(&sources, derived.values().flat_map(Derived::all), &decls, &|n| env.decl(n), &sees) {
             Ok(all) => said = all,
             Err(wrong) => diags = wrong,
         }
@@ -979,7 +998,7 @@ impl Checking {
             Ok(d) => Some(d),
             Err(ds) => {
                 if let Decl::Data(d) = decl {
-                    self.refused.insert(d.name.to_string());
+                    self.refused.insert(shown::written(&d.name).into_owned());
                 }
                 let note = self.members.get(&**decl.name()).and_then(Option::as_deref);
                 let mut ds = vow_lower::explain_levels(checker.env(), decl, ds);
@@ -1087,6 +1106,10 @@ fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded
         };
     }
     if d.code == UNKNOWN_NAME {
+        // The one that is meant is there already.
+        if d.notes.iter().any(|n| n.contains("is declared further down in this file")) {
+            return d;
+        }
         return match quoted_name(&d.message).and_then(module_of) {
             Some((name, file)) => {
                 let note = format!("`{name}` is in the standard library; add `import \"std/{file}\";` to use it");

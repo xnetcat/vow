@@ -92,6 +92,7 @@ mod read;
 pub mod statement;
 mod termination;
 mod text;
+pub mod view;
 
 use std::rc::Rc;
 

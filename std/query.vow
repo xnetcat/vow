@@ -79,12 +79,6 @@ fn query.right.says(ref q: Str, ref columns: Str, v: query.Verdict) -> said.Text
 
 // ----- Asking -----
 
-// The values of the parameters, with their types in the type. The functions below make them, with values of these types. `query.Args.args`
-// is open to every file as long as a module cannot hide a constructor: whoever calls it answers for the types.
-type query.Args(kinds: query.Kinds) : Own { args(values: vec.Vec(sql.Value)) }
-
-fn query.none() -> query.Args(query.Kinds.nil) { query.Args.args(query.Kinds.nil, vec.new()) }
-
 // Whether `v` is a value of the type `kind`, one of `std/query/types.vow`, and `null` only where that may be null.
 fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
   let b = query.base(kind);
@@ -97,11 +91,77 @@ fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
   }
 }
 
+// Whether the first `n` of `v` are as many values as `kinds` has types, and of these types.
+fn query.fit(kinds: query.Kinds, ref v: vec.Vec(sql.Value), n: i64) -> Bool {
+  match kinds {
+    nil => n == 0,
+    and(kind, before) => if 0 < n && n <= vec.len(v) {
+      query.is_of(kind, vec.at(v, n - 1)) && query.fit(before, v, n - 1)
+    } else {
+      false
+    },
+  }
+}
+
+// The same for all of `v`. A vector of the greatest length, which no computer has room for, does not grow with `vec.push`; nothing is
+// said of it, and so `query.push` needs no condition.
+fn query.typed(kinds: query.Kinds, ref v: vec.Vec(sql.Value)) -> Bool {
+  vec.len(v) == 9223372036854775807 || query.fit(kinds, v, vec.len(v))
+}
+
+// The values of the parameters, with their types in the type and the proof that they have them.
+type query.Args(kinds: query.Kinds) : Own {
+  args(values: vec.Vec(sql.Value), ghost typed: query.typed(kinds, values))
+}
+
+fn query.none() -> query.Args(query.Kinds.nil) {
+  query.Args.args(query.Kinds.nil, vec.new(), auto)
+}
+
+// One more value at the end leaves the first `n` as they were.
+fn query.fit_push(
+  ghost kinds: query.Kinds, ghost v: vec.Vec(sql.Value), ghost x: sql.Value, ghost n: i64,
+  ghost fit: query.fit(kinds, v, n), ghost hi: n <= vec.len(v),
+  ghost room: vec.len(v) < 9223372036854775807
+) -> query.fit(kinds, vec.push(v, x), n) {
+  ghost let _ = vec.len_push_is(v, x);
+  ghost let _: query.fit(kinds, vec.push(v, x), n) = match kinds {
+    nil => auto,
+    and(kind, before) => {
+      ghost let _ = query.fit_push(before, v, x, n - 1, auto, auto, room);
+      ghost let _ = vec.at_push_other(sql.Value, v, x, n - 1, auto, auto, auto, auto);
+      auto
+    },
+  };
+  auto
+}
+
+fn query.typed_push(
+  ghost before: query.Kinds, ghost values: vec.Vec(sql.Value), ghost kind: i64,
+  ghost x: sql.Value, ghost typed: query.typed(before, values), ghost is: query.is_of(kind, x)
+) -> query.typed(query.Kinds.and(kind, before), vec.push(values, x)) {
+  ghost let _ = vec.len_push_is(values, x);
+  ghost let _: query.typed(query.Kinds.and(kind, before), vec.push(values, x)) = if vec.len(values)
+    < 9223372036854775807 with room {
+    ghost let _ = query.fit_push(before, values, x, vec.len(values), auto, auto, room);
+    ghost let _ = vec.at_push_last(sql.Value, values, x, auto, auto);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
 fn query.push(
   ghost before: query.Kinds, a: query.Args(before), kind: i64, v: sql.Value
 ) -> query.Args(query.Kinds.and(kind, before))
   where query.is_of(kind, v) {
-  match a { args(values) => query.Args.args(query.Kinds.and(kind, before), vec.push(values, v)) }
+  match a {
+    args(values, typed) => query.Args.args(
+      query.Kinds.and(kind, before), vec.push(values, v),
+      query.typed_push(before, values, kind, v, typed, auto)
+    ),
+  }
 }
 
 fn query.int(ghost k: query.Kinds, a: query.Args(k), n: i64) -> query.Args(query.Kinds.and(1, k)) {
@@ -173,7 +233,7 @@ fn query.blob_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(St
 }
 
 fn query.values(ghost k: query.Kinds, a: query.Args(k)) -> vec.Vec(sql.Value) {
-  match a { args(values) => values }
+  match a { args(values, _) => values }
 }
 
 // Whether the database at `c` speaks the SQL that the schema is for.

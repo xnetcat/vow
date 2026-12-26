@@ -5,7 +5,7 @@
 //! message or a note may quote a term or a literal of any size, and a source line may have
 //! any length. Texts are cut by [`bounded`] and source lines by [`excerpt`].
 
-use vow_core::shown::conditions;
+use vow_core::shown::{conditions, written};
 use vow_core::Diag;
 
 use crate::json::Json;
@@ -84,7 +84,7 @@ pub fn notes(d: &Diag, sources: &[Source]) -> Vec<String> {
 
 /// [`notes`], with the text of the file that `d` points into.
 pub fn notes_in(d: &Diag, text: Option<&str>) -> Vec<String> {
-    notes_with(d, text, |n| n)
+    notes_with(d, text, |n| written(&n).into_owned())
 }
 
 /// [`notes_in`], each changed by `change` before it is cut.
@@ -173,7 +173,7 @@ pub fn json(d: &Diag, sources: &[Source], fallback: &str) -> Json {
     let num = |n: usize| Json::Num(i64::try_from(n).unwrap_or(i64::MAX));
     Json::Obj(vec![
         ("code", Json::str(d.code)),
-        ("message", Json::str(bounded(d.message.clone()))),
+        ("message", Json::str(bounded(written(&d.message).into_owned()))),
         ("file", Json::str(path)),
         ("line", num(start.line)),
         ("col", num(start.col)),

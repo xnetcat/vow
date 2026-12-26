@@ -1,6 +1,7 @@
 //! `vow effects FILE [--window] [--json]`: what `main`, every `export` and every test of a program reach of the
 //! system, each with a shortest way to it, and how much of that is in each dependency.
 
+use vow_core::shown::written;
 use vow_core::{Decl, Name};
 use vow_lsp::json::Json;
 
@@ -20,8 +21,7 @@ fn ways_json(checked: &Checked, name: &str, ways: &Ways) -> Json {
     let step = |s: &Step| {
         let (file, line, column) = place(checked, s).unwrap_or_default();
         let number = |n: usize| Json::Num(n as i64);
-        let mut all =
-            vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))];
+        let mut all = vec![("name", Json::str(s.written())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))];
         all.extend(s.by.as_ref().map(|by| ("made_by", Json::str(by.as_str()))));
         Json::Obj(all)
     };
@@ -29,12 +29,12 @@ fn ways_json(checked: &Checked, name: &str, ways: &Ways) -> Json {
         .iter()
         .map(|(k, way)| Json::Obj(vec![("kind", Json::str(k.word())), ("way", Json::Arr(way.iter().map(step).collect()))]))
         .collect();
-    Json::Obj(vec![("name", Json::str(name)), ("reaches", Json::Arr(kinds))])
+    Json::Obj(vec![("name", Json::str(&*written(name))), ("reaches", Json::Arr(kinds))])
 }
 
 fn ways_text(name: &str, ways: &Ways) -> String {
     let kinds: Vec<_> = ways.keys().copied().collect();
-    let mut out = format!("{name}: {}\n", Kinds::of(&kinds).words());
+    let mut out = format!("{}: {}\n", written(name), Kinds::of(&kinds).words());
     for (kind, way) in ways {
         out.push_str(&format!("  {}: {}\n", kind.word(), shown(way)));
     }
@@ -78,8 +78,8 @@ pub fn effects(argv: &[String]) -> Result<u8, Failure> {
     let first = checked.user_decls.iter().flat_map(Decl::fns).filter(|f| f.span.file == FIRST_USER_FILE);
     let (found, _) = tests_of(&checked);
     let drivers: Vec<(&str, String)> = found.iter().filter(|t| t.property).map(|t| (t.name.as_str(), driver(&t.name))).collect();
-    let written = |n: &str| drivers.iter().any(|(_, d)| n.rsplit_once('.').is_some_and(|(case, _)| d.strip_suffix(".serve") == Some(case)));
-    let tests: Vec<Name> = first.filter(|f| f.name.starts_with("test.") && !written(&f.name)).map(|f| f.name.clone()).collect();
+    let by_hand = |n: &str| drivers.iter().any(|(_, d)| n.rsplit_once('.').is_some_and(|(case, _)| d.strip_suffix(".serve") == Some(case)));
+    let tests: Vec<Name> = first.filter(|f| f.name.starts_with("test.") && !by_hand(&f.name)).map(|f| f.name.clone()).collect();
     // The other procs of a file say something only when nothing starts there.
     let all: Vec<Name> = effects.starts(&|_| tests.is_empty()).into_iter().chain(tests.iter().cloned()).collect();
     // `gen.serve` talks to `vow test`, which is no doing of the test.

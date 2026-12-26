@@ -1,6 +1,7 @@
 //! `vow check --waits`: threads that wait for each other without an order (docs/THREADS.md 4). What `std/order.vow` may not be used for is
 //! found by `vow_lower::check_whole`.
 
+use vow_core::shown::written;
 use vow_core::{Diag, Span};
 use vow_lower::Wait;
 
@@ -53,9 +54,9 @@ impl Report {
             found.map_or(Vec::new(), |(file, line, col)| vec![("file", Json::str(file)), ("line", number(line)), ("column", number(col))])
         };
         let one = |w: &Wait| {
-            let mut out = vec![("name", Json::str(w.decl.to_string()))];
+            let mut out = vec![("name", Json::str(&*written(&w.decl)))];
             out.extend(at(w.span));
-            out.push(("way", Json::Arr(w.way.iter().map(|n| Json::str(n.clone())).collect())));
+            out.push(("way", Json::Arr(w.way.iter().map(|n| Json::str(&*written(n))).collect())));
             out.push(("outside", Json::Bool(w.outside)));
             Json::Obj(out)
         };
@@ -72,6 +73,6 @@ fn count(n: usize) -> String {
 }
 
 fn line(checked: &Checked, w: &Wait) -> String {
-    let place = Place { name: w.decl.to_string(), span: w.span };
-    format!("  {}: {}\n", place_text(checked, &place), w.way.join(" -> "))
+    let place = Place { name: written(&w.decl).into_owned(), span: w.span };
+    format!("  {}: {}\n", place_text(checked, &place), written(&w.way.join(" -> ")))
 }

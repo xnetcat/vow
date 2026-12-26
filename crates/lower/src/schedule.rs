@@ -33,7 +33,7 @@ impl Lowerer<'_> {
     fn site(&mut self, cx: &Cx, name: &str, span: Span) -> Option<i64> {
         let sites = self.sites.as_mut()?;
         let span = cx.span_or(span);
-        sites.list.push(Site { span, name: name.to_string(), user: !sites.library.contains(&span.file) });
+        sites.list.push(Site { span, name: vow_core::shown::written(name).into_owned(), user: !sites.library.contains(&span.file) });
         Some(sites.list.len() as i64 - 1)
     }
 

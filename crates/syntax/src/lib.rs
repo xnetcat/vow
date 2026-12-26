@@ -8,6 +8,7 @@
 //! ([`services`]), is registered in [`Globals`], has its proc calls and loops hoisted ([`hoist`]) and is resolved ([`resolve`]). What a type
 //! derives ([`derive`]) is text that takes the same way right after the type.
 
+mod apart;
 mod ast;
 pub mod codes;
 mod constant;
@@ -40,6 +41,7 @@ mod walk;
 use derive::TypeInfo;
 use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -50,6 +52,7 @@ use vow_core::rewrite::Change;
 use vow_core::{Decl, Diag};
 use vow_core::{Overflow, Span};
 
+pub use apart::{apart, Apart, ProgramFile};
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
@@ -93,6 +96,8 @@ pub struct Globals {
     /// The functions that instances stand for, and what is said of an error in one that the program
     /// does not write.
     members: HashMap<String, Option<String>>,
+    /// Each of them, as the program writes it, with its type and the member (`apart.rs`).
+    instance_functions: HashMap<String, (String, String)>,
     /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
     tested: Option<u32>,
     /// The files of the standard library.
@@ -109,6 +114,12 @@ pub struct Globals {
     foreign: HashMap<String, foreign::Known>,
     /// What `const` declares. A use of it looks like one of a variable or of its field.
     constants: HashSet<String>,
+    /// The names of the program that a module of the library has, too, for each file that sees some ([`apart`]).
+    kept_apart: HashMap<u32, Apart>,
+    /// Those that the file being parsed sees.
+    apart: Option<Apart>,
+    /// The names of that kind by which it has meant those of the library so far.
+    meant: RefCell<HashSet<String>>,
 }
 
 impl Globals {
@@ -144,6 +155,7 @@ impl Globals {
             instances: HashMap::new(),
             bounds: HashMap::new(),
             members: HashMap::new(),
+            instance_functions: HashMap::new(),
             tested: None,
             library: HashSet::new(),
             overflow: HashMap::new(),
@@ -152,6 +164,9 @@ impl Globals {
             making: None,
             foreign: HashMap::new(),
             constants: HashSet::new(),
+            kept_apart: HashMap::new(),
+            apart: None,
+            meant: RefCell::default(),
         }
     }
 
@@ -216,7 +231,7 @@ impl Globals {
     /// Looks `name` up as seen from the file of `vis`. `%.NAME`, which no program can write, is
     /// `NAME` as its own file sees it: what [`services`] copies was looked up where it was written.
     pub(crate) fn lookup(&self, name: &str, vis: Vis) -> Lookup {
-        if let Some((kind, _)) = name.strip_prefix("%.").and_then(|n| self.map.get(n)) {
+        if let Some((kind, _)) = name.strip_prefix("%.").and_then(|n| self.map.get(&*self.name_here(n))) {
             return Lookup::Found(*kind);
         }
         match self.map.get(name) {
@@ -228,9 +243,10 @@ impl Globals {
         }
     }
 
-    /// The names that the file of `vis` sees.
+    /// The names that the file of `vis` sees, as it writes them.
     pub(crate) fn visible_names<'a>(&'a self, vis: Vis<'a>) -> impl Iterator<Item = &'a str> {
-        self.map.iter().filter(move |(_, (_, f))| f.is_none_or(|f| vis.sees(f))).map(|(n, _)| n.as_str())
+        let kept = self.map.iter().filter(|(n, _)| !apart::is_marked(n));
+        kept.filter(move |(_, (_, f))| f.is_none_or(|f| vis.sees(f))).map(|(n, _)| n.as_str())
     }
 
     /// The kind of `name` if it is visible from the file of `vis`.
@@ -258,6 +274,7 @@ impl Globals {
     }
 
     pub(crate) fn insert_constant(&mut self, name: String, file: u32) {
+        self.cover(&name);
         self.constants.insert(name.clone());
         self.insert(name, GlobalKind::Const, file);
     }
@@ -276,10 +293,11 @@ impl Globals {
 
     /// Whether `name` is a global or a reserved special form name.
     pub(crate) fn is_taken(&self, name: &str) -> bool {
-        self.map.contains_key(name) || matches!(name, SPECIAL_EQ | SPECIAL_REFL | SPECIAL_EQ_ELIM)
+        (self.map.contains_key(name) && !self.may_cover(name)) || matches!(name, SPECIAL_EQ | SPECIAL_REFL | SPECIAL_EQ_ELIM)
     }
 
     pub(crate) fn insert(&mut self, name: String, kind: GlobalKind, file: u32) {
+        self.cover(&name);
         self.map.insert(name, (kind, Some(file)));
     }
 
@@ -295,7 +313,7 @@ impl Globals {
     /// What a call of `name` from the file of `vis` may leave out.
     pub(crate) fn implied(&self, name: &str, vis: Vis) -> Implied {
         let vis = if name.starts_with("%.") { Vis { visible: None, ..vis } } else { vis };
-        let name = name.strip_prefix("%.").unwrap_or(name);
+        let name = &*self.absolute_here(name);
         if let Some(own) = self.operation(name, vis) {
             return own.implied.iter().find(|(n, _)| n == name).map(|(_, i)| *i).unwrap_or_default();
         }
@@ -304,7 +322,7 @@ impl Globals {
 
     /// What a call of `name` from the file of `vis` asks of the types in it.
     pub(crate) fn bounds(&self, name: &str, vis: Vis) -> Option<&Rc<interfaces::Bounds>> {
-        let known = self.bounds.get(name.strip_prefix("%.").unwrap_or(name))?;
+        let known = self.bounds.get(&*self.absolute_here(name))?;
         self.visible_kind(name, vis).map(|_| known)
     }
 
@@ -646,6 +664,7 @@ fn parse_file_noted(
     if let Some(seen) = options.visible {
         globals.sees(file, seen);
     }
+    globals.enter(file);
     let mut decls = resolve::resolve_items(
         globals,
         items,
@@ -655,6 +674,7 @@ fn parse_file_noted(
         &mut diags,
     );
     constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
+    globals.leave();
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
 }

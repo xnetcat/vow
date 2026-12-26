@@ -113,7 +113,7 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
     if !threads && checked.checker.env().decl("chan.new").is_none() {
         return Ok(None);
     }
-    let words = |way: Vec<crate::effects::Step>| way.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ");
+    let words = |way: Vec<crate::effects::Step>| way.iter().map(|s| s.written()).collect::<Vec<_>>().join(" -> ");
     let inside = Kinds::of(&INSIDE);
     let mut outside: Vec<(String, Vec<_>)> =
         reached.ways().into_iter().filter(|(k, _)| !inside.has(*k)).map(|(k, way)| (k.word().to_string(), way)).collect();
@@ -128,7 +128,7 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
         let own = |s: &&crate::effects::Step| s.span.file == FIRST_USER_FILE;
         let refuse = |(what, way): (String, Vec<crate::effects::Step>)| {
             let at = way.iter().rev().find(own).map_or(Span::NONE, |s| s.span);
-            let proc = way.last().map_or("", |s| s.name.as_str()).to_string();
+            let proc = way.last().map_or_else(String::new, |s| s.written());
             Diag::new(
                 codes::E_ORDERS_OUTSIDE,
                 at,

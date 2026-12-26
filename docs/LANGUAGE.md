@@ -550,7 +550,7 @@ A partial call copies the arguments that it was given before, and each one behin
 
 `import "dir/file.vow";` makes the declarations of another file visible. The path is relative to
 the directory of the importing file and must end in `.vow`. All declarations share one flat
-namespace, so a name may be declared only once across all loaded files. A file may refer to the
+namespace, so a name may be declared only once across all loaded files; one exception is below. A file may refer to the
 standard library, its own declarations and those of the files it imports directly or
 transitively (`E1015` otherwise, with a note naming the file to import). Each file is loaded once
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
@@ -558,6 +558,23 @@ resolved). An import cycle, an unreadable file and a path that is not a `.vow` f
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
 directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
+
+A program may declare a name that a module of the standard library declares, too, if it does not import that module itself.
+`std/fs.vow` imports `std/path.vow`, and this program need not know it:
+
+```vow
+import "std/fs.vow";
+
+fn path.join(ref a: Str, ref b: Str) -> Str { $"{a}/{b}" }
+
+proc main() -> i64 { print_line(path.join("x", "y")); print_line(path.extension("a.txt")); 0 }
+```
+
+It prints `x/y` and `.txt`. In every file that sees the program's declaration the name means that one, from the first line on.
+In all others, as in `std/fs.vow`, it means the library's, and so does what a short form or `auto` finds there. The
+rest of the module can be used as before. It is `E1003` if the declaring file, or any file that sees it, imports the module
+itself. Two files of a program never have one name, and neither can a program declare a name of `std/builtins.vow` or `std/std.vow`.
+In an error, `std/path.vow:path.join` is the library's function where the program has its own.
 
 ### 4.2 The standard library
 
@@ -2567,7 +2584,8 @@ The parser and the elaborator run only once, and what they get wrong both checke
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
 and compares it with the terms that were checked: parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
 operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
-the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
+the file or only among the checked ones. Where a program and a module of the library have one name (4.1), the second checker finds out from the imports which
+of them each file means. The text that `derive` writes is compared, too. The bodies of functions are not. A
 statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
 file`.
 

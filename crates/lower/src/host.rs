@@ -26,6 +26,7 @@
 
 use super::*;
 use crate::term::map_terms;
+use vow_core::shown::written;
 
 /// The exports by which the host makes and frees a string. No program may export a name that
 /// starts with [`RESERVED`].
@@ -127,27 +128,28 @@ impl Lowerer<'_> {
         let next = self.interface.types.len();
         let id = *self.handle_types.entry(key(&nf.term)).or_insert(next);
         if id == next {
-            self.interface.types.push(nf.show());
+            self.interface.types.push(written(&nf.show()).into_owned());
         }
         Some(HostType::Handle(id))
     }
 
     /// Checks the name and the signature of one `export` function.
     pub(crate) fn export_sig(&mut self, f: &FnDecl) -> LResult<ExportSig> {
+        let name = written(&f.name);
         let bad = |span: Span, what: String| {
-            err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
+            err(E_EXPORT_SIG, span, format!("`export {name}`: {what}")).note(
                 "an export's parameters may be `i64`, `f64`, `Bool`, `Str`, `ref Str` and one value of a linear type (`T` or `ref T`), and its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a value of a linear type (LANGUAGE.md 9.4)",
             )
             .note("instead of a type with a condition, `type T = i64 where ..`, take the number, with the condition in a `where`, which is tested")
         };
-        if &*f.name == "memory" {
+        if name == "memory" {
             return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
         }
-        if self.wasi && &*f.name == crate::wasi::START {
+        if self.wasi && name == crate::wasi::START {
             return Err(err(E_EXPORT_NAME, f.span, "`export _start`: for WASI this name is that of the function that runs `main`"));
         }
-        if f.name.split('.').next() == Some(RESERVED) {
-            return Err(err(E_EXPORT_NAME, f.span, format!("`export {}`: names that start with `{RESERVED}.` are the runtime's", f.name)));
+        if name.split('.').next() == Some(RESERVED) {
+            return Err(err(E_EXPORT_NAME, f.span, format!("`export {name}`: names that start with `{RESERVED}.` are the runtime's")));
         }
         let mut entries = Vec::new();
         let (mut params, mut names, mut conditions) = (Vec::new(), Vec::new(), Vec::new());
@@ -163,7 +165,7 @@ impl Lowerer<'_> {
                 let tested = self.condition(f, i).is_some();
                 let stated = self.with_values(library::truth_of(&p.ty).unwrap_or(&p.ty))?;
                 let shown = pretty(&stated, &f.params[..i].iter().map(|p| p.name.clone()).collect::<Vec<_>>());
-                conditions.push(Condition { text: shown, tested });
+                conditions.push(Condition { text: written(&shown).into_owned(), tested });
                 entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased).bound(p.mult));
                 continue;
             }
@@ -194,7 +196,7 @@ impl Lowerer<'_> {
         if let HostType::Handle(_) = ret {
             self.closed_handle(f, &nf, f.span, "the result")?;
         }
-        Ok(ExportSig { name: f.name.to_string(), params, ret, names, conditions })
+        Ok(ExportSig { name: name.into_owned(), params, ret, names, conditions })
     }
 
     /// `t` with the values of the constants in it instead of their names, which the host does not know.

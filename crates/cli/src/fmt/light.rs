@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use vow_core::rewrite::{apply, Change, Found, Piece, Slot};
+use vow_core::shown::written;
 use vow_core::{Decl, Diag, Span};
 use vow_kernel::{decl_hash, sha256, Env};
 use vow_syntax::{item_spans, parse_file, parse_file_changing, parse_file_expanding, Globals, ParseOptions, Wanted};
@@ -56,6 +57,7 @@ impl Before {
         }
         let mut globals = Globals::with_builtins();
         globals.run_derives_with(derives::Runner::of(loaded, disk_cache));
+        globals.keep_apart(loaded.apart());
         let mut decls = Vec::new();
         for (i, (_, text)) in STD_FILES.iter().enumerate().take(always) {
             decls.extend(parse_file(&mut globals, i as u32, text, &ParseOptions { allow_builtin: true, visible: None })?);
@@ -138,7 +140,8 @@ impl Before {
         let mut env = self.env.clone();
         let mut found = Vec::new();
         for d in &decls {
-            found.extend(env.found(d));
+            // A name that the text has for another declaration is found out below: then it does not mean the same.
+            found.extend(env.found(d).into_iter().map(|f| Found { text: written(&f.text).into_owned(), ..f }));
             env.check_decl(d)?;
         }
         into_refinements(&mut changes, &found);

@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use vow_core::shown::{written, OWN};
 use vow_core::{Decl, FnDecl, Name, Span, Term, TermRef};
 use vow_syntax::Derived;
 
@@ -82,9 +83,11 @@ impl View {
         self.files[from].file == self.files[other].file || self.files[from].visible.contains(&self.files[other].file)
     }
 
-    /// The files whose names can be used in `from`.
+    /// The files whose names can be used in `from`, the library's last: the program can have a name that one of its modules has, too
+    /// (docs/LANGUAGE.md 4.1), and the name means the first one.
     pub fn visible(&self, from: usize) -> impl Iterator<Item = usize> + '_ {
-        (0..self.files.len()).filter(move |f| self.sees(from, *f))
+        let of = move |library: bool| (0..self.files.len()).filter(move |f| self.files[*f].library == library && self.sees(from, *f));
+        of(false).chain(of(true))
     }
 
     pub fn site(&self, target: Target) -> Option<&Site> {
@@ -189,7 +192,7 @@ impl View {
             UseKind::Changed { whole, .. } => types.of_changed(whole),
             _ => return None,
         };
-        of.iter().find_map(|t| self.of_c(self.global(from, t.strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?))
+        of.iter().find_map(|t| self.of_c(self.global(from, written(t).strip_suffix(vow_syntax::RESULT)?.strip_suffix('.')?)?))
     }
 
     /// Whether only the types tell what `found` in file `from` refers to: it can mean several things, or it is a field
@@ -225,14 +228,14 @@ impl View {
             for (b, of) in names.binders.iter().enumerate().filter(|(_, b)| kind != &UseKind::Constructor && b.name == name) {
                 let Role::Result(item) = of.role else { continue };
                 let Some((proc, _)) = &names.items[item].name else { continue };
-                let meant = |t: &Name| t.strip_suffix(vow_syntax::RESULT).and_then(|t| t.strip_suffix('.')) == Some(proc);
+                let meant = |t: &Name| written(t).strip_suffix(vow_syntax::RESULT).and_then(|t| t.strip_suffix('.')) == Some(proc);
                 if types.is_empty() || types.iter().any(meant) {
                     out.push(Target::Binder(f, b));
                 }
             }
             for (i, s) in names.sites.iter().enumerate().filter(|(_, s)| s.kind == SiteKind::Constructor) {
                 let Some((ty, ctor)) = s.name.rsplit_once('.') else { continue };
-                if !types.is_empty() && types.iter().all(|t| **t != *ty) {
+                if !types.is_empty() && !types.iter().any(|t| is_called(t, ty, self.files[f].library)) {
                     continue;
                 }
                 if kind == &UseKind::Constructor {
@@ -410,6 +413,14 @@ impl View {
     }
 }
 
+/// Whether the type `core` of a term is the one that a file declares as `name`.
+fn is_called(core: &str, name: &str, library: bool) -> bool {
+    match core.contains(OWN) {
+        true => !library && written(core) == name,
+        false => core == name,
+    }
+}
+
 /// A piece of the text and what it names: with more than one target, one of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
@@ -554,6 +565,8 @@ pub(crate) fn children(t: &Term) -> Vec<TermRef> {
 #[derive(Default)]
 pub struct Renaming {
     pub globals: HashMap<String, String>,
+    /// The names that the program and a module of the library declare.
+    pub twice: HashSet<String>,
     /// A constructor's name, old and new.
     pub constructor: Option<(String, String)>,
     pub field: Option<(String, String)>,
@@ -564,8 +577,15 @@ fn renamed(by: &Option<(String, String)>, old: &str, new: &str) -> bool {
 }
 
 impl Renaming {
-    fn global(&self, old: &str, new: &str) -> bool {
-        self.globals.get(old).map_or(old, String::as_str) == new
+    /// Whether the global `old` of a term is `new` afterwards. The names of a rename are those of the text; which of two declarations
+    /// one means, [`OWN`] says in the term. Where there is only one, it can have the mark before and not afterwards, as another one
+    /// that had to be kept apart from the library has got its new name.
+    pub fn global(&self, old: &str, new: &str) -> bool {
+        let twice = |n: &str| n.match_indices('.').map(|(i, _)| i).chain([n.len()]).any(|i| self.twice.contains(&n[..i]));
+        let (was, is) = (written(old), written(new));
+        let library = twice(&was) && !old.contains(OWN);
+        let to = self.globals.get(&*was).filter(|_| !library).map_or(&*was, String::as_str);
+        to == is && (!twice(to) || library != new.contains(OWN))
     }
 
     /// Whether `new` is `old` with the new names, whatever its variables are called. In a `derived`

@@ -112,6 +112,18 @@ impl Loaded {
         self.files.get(number.checked_sub(self.first_file)? as usize)
     }
 
+    /// The names of the program that are kept apart from those of the library (docs/LANGUAGE.md 4.1).
+    pub fn apart(&self) -> HashMap<u32, vow_syntax::Apart> {
+        let of = (self.first_file..).zip(&self.files).map(|(number, f)| vow_syntax::ProgramFile {
+            number,
+            path: &f.path,
+            text: &f.text,
+            library: f.library,
+            imports: &f.imports,
+        });
+        vow_syntax::apart(&of.collect::<Vec<_>>())
+    }
+
     /// The file numbers `number` imports directly or transitively, itself excluded.
     pub fn transitive_imports(&self, number: u32) -> Vec<u32> {
         let mut seen = vec![false; self.files.len()];

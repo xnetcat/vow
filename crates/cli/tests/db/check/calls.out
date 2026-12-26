@@ -75,5 +75,36 @@ calls.vow:99:113: error[E2035]: the arithmetic solver could not prove `query.is_
    |                                                                                                                 ^
   = goal: false
   = the goal is false
-17 error(s)
-more: vow guide E2035
+calls.vow:104:107: error[E2035]: the arithmetic solver could not prove `typed`, argument 3 of `query.Args.args`
+    |
+104 |   query.Args.args(query.Kinds.and(1, query.Kinds.nil), vec.push(vec.new(sql.Value), sql.Value.text("7")), auto)
+    |                                                                                                           ^^^^
+  = goal: query.typed(query.Kinds.and(1, query.Kinds.nil), vec.push(sql.Value, vec.new(sql.Value), sql.Value.text("7")))
+  = the goal is false when vec.len(sql.Value, vec.push(sql.Value, vec.new(sql.Value), sql.Value.text("7"))) = 0, match vec.at(sql.Value, vec.push(sql.Value, vec.new(sql.Value), sql.Value.text("7")), vec.len(sql.Value, vec.push(sql.Value, vec.new(sql.Value), sql.Value.text("7"))) - 1, auto, auto) returns Bool { null => false, int(n) => true, real(x1) => false, text(s) => false, blob(s) => false } = false
+  = left to prove when `vec.pop(sql.Value, vec.push(sql.Value, vec.new(sql.Value), sql.Value.text("7")), auto)` is `vec.Taken.taken(sql.Value, rest, value)`: false
+  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 3
+calls.vow:107:67: error[E2035]: the arithmetic solver could not prove `typed`, argument 3 of `query.Args.args`
+    |
+107 |   query.Args.args(query.Kinds.and(1, query.Kinds.nil), vec.new(), auto)
+    |                                                                   ^^^^
+  = goal: query.typed(query.Kinds.and(1, query.Kinds.nil), vec.new(sql.Value))
+  = the goal is false when vec.len(sql.Value, vec.new(sql.Value)) = 0, match vec.at(sql.Value, vec.new(sql.Value), vec.len(sql.Value, vec.new(sql.Value)) - 1, auto, auto) returns Bool { null => false, int(n) => true, real(x1) => false, text(s) => false, blob(s) => false } = false
+  = left to prove: false
+  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 3
+calls.vow:110:84: error[E2035]: the arithmetic solver could not prove `typed`, argument 3 of `query.Args.args`
+    |
+110 |   query.Args.args(query.Kinds.nil, vec.push(vec.new(sql.Value), sql.Value.int(1)), auto)
+    |                                                                                    ^^^^
+  = goal: query.typed(query.Kinds.nil, vec.push(sql.Value, vec.new(sql.Value), sql.Value.int(1)))
+  = the goal is false when vec.len(sql.Value, vec.push(sql.Value, vec.new(sql.Value), sql.Value.int(1))) = -1
+  = left to prove: false
+  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 3
+calls.vow:116:97: error[E2002]: type mismatch
+    |
+116 |   match p { args(values, typed) => query.Args.args(query.Kinds.and(3, query.Kinds.nil), values, typed) }
+    |                                                                                                 ^^^^^
+  = expected: vec.len(sql.Value, values) == 9223372036854775807 || (0 < vec.len(sql.Value, values) && vec.len(sql.Value, values) <= vec.len(sql.Value, values)) && match vec.at(sql.Value, values, vec.len(sql.Value, values) - 1, auto, auto) returns Bool { null => false, int(n) => false, real(x2) => false, text(s) => true, blob(s) => false } && vec.len(sql.Value, values) - 1 == 0
+  = actual: vec.len(sql.Value, values) == 9223372036854775807 || (0 < vec.len(sql.Value, values) && vec.len(sql.Value, values) <= vec.len(sql.Value, values)) && match vec.at(sql.Value, values, vec.len(sql.Value, values) - 1, auto, auto) returns Bool { null => false, int(n) => true, real(x2) => false, text(s) => false, blob(s) => false } && vec.len(sql.Value, values) - 1 == 0
+  = argument 3 is for the parameter `ghost typed: query.typed(kinds, values)` of `query.Args.args(kinds: query.Kinds, values: vec.Vec(sql.Value), ghost typed: query.typed(kinds, values))`
+21 error(s)
+more: vow guide E2035 E2002

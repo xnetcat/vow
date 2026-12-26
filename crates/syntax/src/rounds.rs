@@ -147,7 +147,7 @@ pub fn written_out(
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> bool,
-    constant: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> Option<String>,
     diags: &mut Vec<Diag>,
 ) -> Expr {
     let For { mut var, over, carried, conditions, body } = f;

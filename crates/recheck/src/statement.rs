@@ -68,6 +68,19 @@ impl<'s> Statements<'s> {
         }
     }
 
+    /// Adds the statements of `own`, the files of a program, to those of the library. `takes` says of a name whether its
+    /// statement takes the place of the library's; one that it says nothing of is another file's and is left out.
+    pub(crate) fn cover(&mut self, own: Statements<'s>, takes: &dyn Fn(&str) -> Option<bool>) {
+        self.unread.extend(own.unread.into_iter().filter(|u| takes(&u.name).is_some()));
+        for (name, s) in own.all {
+            let Some(takes) = takes(&name) else { continue };
+            let span = s.span;
+            if self.all.insert(name.clone(), s).is_some() && !takes {
+                self.unread.push(Unread { span, name, what: "a name that is declared twice".into() });
+            }
+        }
+    }
+
     /// The declarations that were not understood and are therefore not compared.
     pub fn unread(&self) -> &[Unread] {
         &self.unread

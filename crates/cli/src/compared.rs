@@ -175,7 +175,7 @@ pub fn compare(
                         }
                         env.decl(name)
                     };
-                    let decls = f.unit.declared().filter_map(|n| env.decl(n));
+                    let decls = f.unit.named().filter_map(|n| env.decl(n));
                     let of = texts.compare(f.number, decls, &declared);
                     let mut asked = texts.statements.asked();
                     asked.append(&mut seen.take());

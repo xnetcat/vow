@@ -198,7 +198,7 @@ impl Pass for Recorder<'_> {
                 Some((_, now)) => format!("{now}{}", &path[first.len()..]),
                 None => match self.service.iter().position(|p| p.name.name == *path) {
                     Some(i) => format!("%${i}"),
-                    None if global || special => absolute(path),
+                    None if global || special => absolute(&self.globals.core_name(path)),
                     // Unknown, which is reported when the service is declared.
                     None => return,
                 },
@@ -668,7 +668,7 @@ impl Expander<'_> {
         match how {
             How::Variables(n) => named(variable(name, &op.name, *n), span),
             How::Real(args) => {
-                let proc = named(absolute(&format!("{name}.{}", op.name)), span);
+                let proc = named(absolute(&self.env.globals.core_name(&format!("{name}.{}", op.name))), span);
                 if op.params.is_empty() {
                     // Its parameter of type `Unit`.
                     let params =
@@ -748,7 +748,7 @@ impl Expander<'_> {
                 }
                 How::Real(of_service) => {
                     args.args.splice(0..0, of_service);
-                    named(absolute(path), span)
+                    named(absolute(&self.env.globals.core_name(path)), span)
                 }
             }));
         }

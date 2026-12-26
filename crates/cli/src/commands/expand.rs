@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use vow_core::{Decl, Diag, FnDecl, Mult, Name, Span};
+use vow_core::{shown, Decl, Diag, FnDecl, Mult, Name, Span};
 
 use super::Failure;
 use crate::fmt::{format, light, FormatError};
@@ -60,7 +60,7 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
     // An import that does not check hides nothing of what the `derive`s stand for.
     if let Some(root) = loaded.file(loaded.first_file) {
         for l in light::Before::of(loaded).and_then(|before| light::in_full(before, &root.text)).unwrap_or_default() {
-            let (name, at) = (&l.name, l.span.start);
+            let (name, at) = (shown::written(&l.name), l.span.start);
             texts.push((
                 at,
                 match &l.text {
@@ -74,7 +74,7 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
         }
     }
     let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file).flat_map(vow_syntax::Derived::all);
-    texts.extend(derived.map(|d| (d.span.start, format!("// `{}` of `{}`\n{}", d.word, d.data, d.text))));
+    texts.extend(derived.map(|d| (d.span.start, format!("// `{}` of `{}`\n{}", d.word, shown::written(&d.data), d.text))));
     for (at, text) in texts {
         found.push((at, laid_out(text)));
     }
@@ -111,9 +111,14 @@ fn needs(parsed: &Parsed, file: u32) -> Vec<(u32, String)> {
             // has a dot. A service is itself a proc with its operations as parameters.
             let of = |n: &str| n.rsplit_once('.').is_some_and(|(service, _)| *service != *f.name) && !is_member(f, n);
             let added = f.params.iter().enumerate().filter(|(_, p)| of(&p.name));
-            let lines: Vec<String> = added.map(|(i, p)| format!("//   {}: {}\n", p.name, vow_kernel::pretty(&p.ty, &names[..i]))).collect();
+            let lines: Vec<String> = added
+                .map(|(i, p)| format!("//   {}: {}\n", shown::written(&p.name), shown::written(&vow_kernel::pretty(&p.ty, &names[..i]))))
+                .collect();
             if !lines.is_empty() {
-                out.push((f.span.start, format!("// `{}` takes what it `needs` after its other arguments\n{}", f.name, lines.concat())));
+                out.push((
+                    f.span.start,
+                    format!("// `{}` takes what it `needs` after its other arguments\n{}", shown::written(&f.name), lines.concat()),
+                ));
             }
         }
     }
@@ -189,7 +194,7 @@ fn passed(
             for p in checker.env().passed(d) {
                 let at = parsed.sources.get(file as usize).map(|s| render::position(&s.text, p.span.start as usize));
                 let at = at.map_or(String::new(), |p| format!(":{}:{}", p.line, p.col));
-                let arms: String = p.arms.iter().map(|a| format!("//   {a}\n")).collect();
+                let arms: String = p.arms.iter().map(|a| format!("//   {}\n", shown::written(a))).collect();
                 out.push((p.span.start, format!("// `?` at {shown}{at}\n{arms}")));
             }
         }

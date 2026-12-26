@@ -39,6 +39,7 @@ fn resolve(path: &str, src: &str, open: load::Open) -> Option<(Vec<[u8; 32]>, Ve
     let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).ok().filter(|l| l.diags.is_empty())?;
     let mut globals = Globals::with_builtins();
     globals.run_derives_with(derives::Runner::of(&loaded, disk_cache));
+    globals.keep_apart(loaded.apart());
     for (i, (_, text)) in STD_FILES.iter().enumerate() {
         let options = ParseOptions { allow_builtin: true, visible: None };
         parse_file(&mut globals, i as u32, text, &options).ok()?;

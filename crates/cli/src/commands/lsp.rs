@@ -177,6 +177,7 @@ impl Host for Driver {
             library: f.library,
             fixed: f.library || f.verified,
             overflow: f.overflow(),
+            direct: f.imports.clone(),
             imports: loaded.transitive_imports(n),
         });
         Program {

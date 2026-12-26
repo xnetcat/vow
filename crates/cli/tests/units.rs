@@ -649,3 +649,25 @@ fn a_file_is_compared_again_when_what_it_asked_about_has_changed() {
         assert!(std::fs::read(&first.0).expect("the first entry") == first.1, "the way back from {what}");
     }
 }
+
+/// Every member of a group is compared with its text, also when the file is taken from what is kept: what the second one asks about
+/// is in the entry of its file. Only the first one was compared.
+#[test]
+fn every_member_of_a_group_is_compared() {
+    let dir = TempDir::new("units-group");
+    let cache = dir.path("cache");
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    put("a.vow", "fn a.Of(T: Type(0)) -> Type(0) { (value: T) -> T }\n");
+    put(
+        "b.vow",
+        "import \"a.vow\";\nrec {\n  proc b.first(n: i64) -> i64 { if n <= 0 { 0 } else { b.second(fn(x) => x, n) } }\n  \
+         proc b.second(f: a.Of(i64), n: i64) -> i64 { b.first(f(n) - 1) }\n}\n",
+    );
+    put("main.vow", "import \"b.vow\";\nproc main() -> i64 { b.first(2) }\n");
+    counts(&dir.0, &cache);
+    let of = std::fs::read_dir(&cache).expect("the cache").flatten().find(|d| d.file_name().to_string_lossy().starts_with("said-"));
+    let all = std::fs::read_dir(of.expect("what was compared").path()).expect("a directory").flatten();
+    let entries: Vec<Vec<u8>> = all.map(|e| std::fs::read(e.path()).expect("an entry")).collect();
+    let has = |b: &[u8], name: &str| b.windows(name.len()).any(|w| w == name.as_bytes());
+    assert!(entries.iter().any(|b| has(b, "b.second") && has(b, "a.Of")), "{} entries", entries.len());
+}

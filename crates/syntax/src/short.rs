@@ -206,7 +206,7 @@ struct Outside<'a> {
     spent: &'a mut Spent,
     local: &'a dyn Fn(&str) -> bool,
     global: &'a dyn Fn(&str) -> bool,
-    constant: &'a dyn Fn(&str) -> bool,
+    constant: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl Pass for Outside<'_> {
@@ -218,8 +218,8 @@ impl Pass for Outside<'_> {
         }
         if !(self.local)(&first) || (path.contains('.') && (self.global)(path)) {
             // A variable of the form may have the name of a constant, too. Behind `%.` it hides none.
-            if (self.constant)(path) {
-                *path = format!("%.{path}");
+            if let Some(name) = (self.constant)(path) {
+                *path = format!("%.{name}");
             }
             return;
         }
@@ -249,14 +249,14 @@ impl Pass for Outside<'_> {
 
 /// `e`, which is written outside of a form and stands in it, where other variables may have its names:
 /// each variable in it gets another name, which `names` lists for an [`ExprKind::Rename`] around the form.
-/// `local`, `global` and `constant` say what a name is, and there is no [`Short`] in `e`.
+/// `local` and `global` say what a name is, `constant` how core terms call one of a constant, and there is no [`Short`] in `e`.
 pub fn outside(
     e: &mut Expr,
     names: &mut Vec<(Ident, String)>,
     spent: &mut Spent,
     local: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> bool,
-    constant: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> Option<String>,
 ) {
     Outside { hidden: Vec::new(), names, spent, local, global, constant }.expr(e);
 }

@@ -61,7 +61,7 @@ fn count(n: usize) -> u32 {
 }
 
 fn global(n: &str, span: Span) -> TermRef {
-    Rc::new(Term::Global { name: name(n.strip_prefix("%.").unwrap_or(n)), span })
+    Rc::new(Term::Global { name: name(n), span })
 }
 
 fn hole(span: Span) -> TermRef {
@@ -366,7 +366,7 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
         if let Some((function, asks)) = opened.default(m) {
             let mut decls = made(globals, function, asks, file, diags);
             for f in decls.iter_mut().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None }) {
-                f.member = Some(vow_core::MemberOf { of: None, member: format!("{}.{}", name.name, m.name.name).into() });
+                f.member = Some(vow_core::MemberOf { of: None, member: globals.own_name(&format!("{}.{}", name.name, m.name.name)) });
             }
             out.extend(decls);
         }
@@ -416,11 +416,15 @@ fn instance(
         globals.members.insert(name.name.clone(), m.note.clone());
         let bounds = globals.bounds.get(&name.name).map(|b| (**b).clone()).unwrap_or_default();
         let (name, member) = (name.name.clone(), m.member().map(|k| k.full().to_string()));
+        if let Some(member) = &member {
+            globals.insert_instance_function(name.clone(), &i.of.name, member);
+        }
         let mut decls = made(globals, m, bounds, file, diags);
         for d in &mut decls {
             if let (Decl::Fn(f), Some(member)) = (d, &member) {
-                if *f.name == *name {
-                    f.member = Some(vow_core::MemberOf { of: Some(i.of.name.as_str().into()), member: member.as_str().into() });
+                if f.name == globals.own_name(&name) {
+                    let of = globals.core_name(&i.of.name).as_ref().into();
+                    f.member = Some(vow_core::MemberOf { of: Some(of), member: globals.core_name(member).as_ref().into() });
                 }
             }
         }
@@ -490,7 +494,7 @@ fn property(globals: &mut Globals, d: &ast::Decl, file: File, derived: &mut Vec<
 }
 
 /// The names that `item` declares, of its constructors too.
-fn declared(item: &Item) -> Vec<String> {
+pub(crate) fn declared(item: &Item) -> Vec<String> {
     let (name, ctors): (&str, Vec<&str>) = match item {
         Item::Failed(None) => return Vec::new(),
         Item::Group(members, _) => return members.iter().flat_map(declared_by).collect(),
@@ -844,7 +848,7 @@ impl<'a> Resolver<'a> {
         let lends = self.lends(lends.as_ref(), &params, host);
         Some(FnDecl {
             kind,
-            name: name(&id.name),
+            name: self.globals.own_name(&id.name),
             params: core_params,
             ret,
             lends,
@@ -937,7 +941,7 @@ impl<'a> Resolver<'a> {
                         self.insert(full, GlobalKind::Ctor { params: n_params, fields });
                     }
                 }
-                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
+                Some(Decl::Data(DataDecl { name: self.globals.own_name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
             }
             // `resolve_items` has replaced it.
             ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) | ast::Decl::Foreign { .. } => None,
@@ -962,7 +966,7 @@ impl<'a> Resolver<'a> {
                 self.signature = None;
                 self.locals.clear();
                 let lends = self.lends(lends.as_ref(), &params, None);
-                Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, lends, link, span }))
+                Some(Decl::Extern(ExternDecl { kind, name: self.globals.own_name(&id.name), params: core_params, ret, lends, link, span }))
             }
             ast::Decl::TypeConst { name: id, params, sort, span } => {
                 let allowed = self.check_builtin_allowed(span);
@@ -977,7 +981,7 @@ impl<'a> Resolver<'a> {
                 }
                 let core_params = self.params(&params);
                 self.locals.clear();
-                Some(Decl::TypeConst(TypeConstDecl { name: name(&id.name), params: core_params, sort, span }))
+                Some(Decl::TypeConst(TypeConstDecl { name: self.globals.own_name(&id.name), params: core_params, sort, span }))
             }
             ast::Decl::Axiom { name: id, ty, span } => {
                 hoist::check_axiom(hoist::Env { globals: self.globals, vis: self.vis }, &ty, self.diags);
@@ -991,7 +995,7 @@ impl<'a> Resolver<'a> {
                 if self.decl_name_ok(&id) {
                     self.insert(id.name.clone(), GlobalKind::Const);
                 }
-                Some(Decl::Axiom(AxiomDecl { name: name(&id.name), ty: core_ty, span }))
+                Some(Decl::Axiom(AxiomDecl { name: self.globals.own_name(&id.name), ty: core_ty, span }))
             }
         }
     }
@@ -1023,7 +1027,7 @@ impl<'a> Resolver<'a> {
                 let ty = self.expr(&p.ty);
                 self.size = false;
                 self.locals.push(p.name.name.clone());
-                Param { mult: p.mult, name: binder_name(&p.name.name), ty, span: p.span }
+                Param { mult: p.mult, name: binder_name(&self.globals.core_given(&p.name.name)), ty, span: p.span }
             })
             .collect()
     }
@@ -1216,11 +1220,16 @@ impl<'a> Resolver<'a> {
                 span,
                 format!("proc `{path}` must be called: expected exactly {params} arguments, found no argument list"),
             ),
-            Head::Global(_) => return global(path, span),
+            Head::Global(_) => return self.named(path, span),
             Head::Hidden => self.hidden_error(path, span),
             Head::Unknown => self.unknown_error(path, span),
         }
         hole(span)
+    }
+
+    /// The global that this file calls `path`.
+    fn named(&self, path: &str, span: Span) -> TermRef {
+        global(&self.globals.core_name(path), span)
     }
 
     /// The field access `path`, whose first name is the local variable `idx`.
@@ -1235,7 +1244,7 @@ impl<'a> Resolver<'a> {
 
     /// The field access `path`, whose first `n` bytes are the name of a constant.
     fn part_access(&mut self, n: usize, path: &str, span: Span) -> TermRef {
-        let (constant, fields) = (global(&path[..n], span), path[n..].trim_start_matches('.'));
+        let (constant, fields) = (self.named(&path[..n], span), path[n..].trim_start_matches('.'));
         fields.split('.').fold(constant, |scrut, f| Rc::new(Term::Field { scrut, field: name(f), span }))
     }
 
@@ -1256,7 +1265,7 @@ impl<'a> Resolver<'a> {
         if given.map_or(0, |g| g.args.len()) >= params as usize {
             return None;
         }
-        let f = global(path, callee.span);
+        let f = self.named(path, callee.span);
         let Some(g) = given else { return Some(f) };
         Some(self.args(&g.args).into_iter().fold(f, |f, x| app(f, x, g.span)))
     }
@@ -1338,7 +1347,7 @@ impl<'a> Resolver<'a> {
             }
             Head::Global(GlobalKind::Fn { params: 0 } | GlobalKind::Proc { params: 0 }) => {
                 let head = if g0.args.is_empty() {
-                    global(path, g0.span)
+                    self.named(path, g0.span)
                 } else {
                     let n = g0.args.len();
                     self.error(
@@ -1353,7 +1362,7 @@ impl<'a> Resolver<'a> {
             }
             Head::Global(GlobalKind::Const) if g0.args.is_empty() => {
                 self.error(codes::EMPTY_ARGS, g0.span, format!("`{path}` is not a function: expected `{path}`, found `{path}()`"));
-                self.apply(global(path, span), rest, None)
+                self.apply(self.named(path, span), rest, None)
             }
             Head::Global(GlobalKind::Proc { params }) => {
                 let a = self.args(&g0.args);
@@ -1373,13 +1382,13 @@ impl<'a> Resolver<'a> {
                     );
                     hole(g0.span)
                 } else {
-                    a.into_iter().fold(global(path, span), |f, x| app(f, x, g0.span))
+                    a.into_iter().fold(self.named(path, span), |f, x| app(f, x, g0.span))
                 };
                 self.apply(head, rest, None)
             }
             Head::Global(kind) => {
                 let hint = matches!(kind, GlobalKind::Ctor { .. }).then_some(path.as_str());
-                self.apply(global(path, span), groups, hint)
+                self.apply(self.named(path, span), groups, hint)
             }
             head @ (Head::Hidden | Head::Unknown) => {
                 if matches!(head, Head::Hidden) {
@@ -1466,12 +1475,17 @@ impl<'a> Resolver<'a> {
             ExprKind::Name(path) => self.name_ref(path, span),
             ExprKind::Call { callee, groups } => self.call(callee, groups),
             ExprKind::Field { scrut, field } => {
+                // The mark for a member of an interface.
+                let field_name = match scrut.kind {
+                    ExprKind::LeftOut => name(&self.globals.core_name(&field.name)),
+                    _ => name(&field.name),
+                };
                 let scrut = self.expr(scrut);
                 if field.name == "_" {
                     self.underscore_error(field.span);
                     return hole(span);
                 }
-                Rc::new(Term::Field { scrut, field: name(&field.name), span })
+                Rc::new(Term::Field { scrut, field: field_name, span })
             }
             ExprKind::Binary { ops, operands } => {
                 let mut acc = self.expr(&operands[0]);

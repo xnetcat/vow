@@ -98,3 +98,20 @@ fn a_null_as_a_number() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { que
 fn a_number_as_a_text() -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { query.push(query.none(), 3, sql.Value.int(1)) }
 fn no_type() -> query.Args(query.Kinds.and(145, query.Kinds.nil)) { query.push(query.none(), 145, sql.Value.null) }
 fn a_null() -> query.Args(query.Kinds.and(17, query.Kinds.nil)) { query.push(query.none(), 17, sql.Value.null) }
+
+// Nor can a pack be made with other values than its type says.
+fn a_pack_of_another_type() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) {
+  query.Args.args(query.Kinds.and(1, query.Kinds.nil), vec.push(vec.new(sql.Value), sql.Value.text("7")), auto)
+}
+fn a_pack_with_too_few() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) {
+  query.Args.args(query.Kinds.and(1, query.Kinds.nil), vec.new(), auto)
+}
+fn a_pack_with_too_many() -> query.Args(query.Kinds.nil) {
+  query.Args.args(query.Kinds.nil, vec.push(vec.new(sql.Value), sql.Value.int(1)), auto)
+}
+fn a_pack() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) {
+  query.Args.args(query.Kinds.and(1, query.Kinds.nil), vec.push(vec.new(sql.Value), sql.Value.int(1)), auto)
+}
+fn a_pack_with_the_proof_of_another(p: query.Args(query.Kinds.and(1, query.Kinds.nil))) -> query.Args(query.Kinds.and(3, query.Kinds.nil)) {
+  match p { args(values, typed) => query.Args.args(query.Kinds.and(3, query.Kinds.nil), values, typed) }
+}

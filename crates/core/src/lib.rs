@@ -11,6 +11,7 @@ pub mod foreign;
 pub mod later;
 pub mod passing;
 pub mod place;
+pub mod rename;
 pub mod rewrite;
 pub mod sha256;
 pub mod shown;

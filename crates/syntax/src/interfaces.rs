@@ -142,9 +142,9 @@ pub(crate) struct Own {
 
 impl Own {
     /// The function that `name` means and the type that is its first argument.
-    pub(crate) fn meaning(&self, name: &str, span: Span) -> Option<(Expr, Expr)> {
+    pub(crate) fn meaning(&self, name: &str, globals: &Globals, span: Span) -> Option<(Expr, Expr)> {
         let full = self.members.iter().find(|m| m.rsplit_once('.').is_some_and(|(_, n)| n == name))?;
-        Some((named(absolute(full), span), self.ty(span)))
+        Some((named(absolute(&globals.core_name(full)), span), self.ty(span)))
     }
 
     /// `name` is a member that is not declared yet. Whatever else has that name outside is not meant.
@@ -870,7 +870,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         return Vec::new();
     }
     let i = made.as_ref().unwrap_or(i);
-    mine.into_iter().map(|m| i.member(m, interface, copies, derived.remove(m.name()))).collect()
+    mine.into_iter().map(|m| i.member(m, interface, copies, derived.remove(m.name()), globals)).collect()
 }
 
 /// Whether `body` is `f(a, b)` for the parameters `a, b`.
@@ -903,6 +903,7 @@ pub(crate) fn operated(globals: &Globals, name: &str) -> Option<String> {
 
 /// What `by derive` makes the function of a member of: `from(types, .., functions)` with the values between them.
 struct Derived {
+    /// In core terms.
     from: String,
     types: Vec<Expr>,
     functions: Vec<Expr>,
@@ -971,16 +972,16 @@ impl Instance {
         let names = globals.names(&from, vis).unwrap_or_default();
         let taken = self.params.iter().filter(|p| names.iter().any(|n| *n == format!("{}_{}", m.name(), p.name.name)));
         let functions = taken.map(|p| named(format!("{}.{}", p.name.name, m.full), span)).collect();
-        Some(Derived { functions, from, types })
+        Some(Derived { functions, from: globals.core_name(&from).into_owned(), types })
     }
 
     /// The function for the member `m` of `interface`.
-    fn member(&self, m: &Known, interface: &Interface, copies: bool, derived: Option<Derived>) -> Made {
+    fn member(&self, m: &Known, interface: &Interface, copies: bool, derived: Option<Derived>, globals: &Globals) -> Made {
         let written = self.members.iter().find(|w| w.name.name == m.name());
         let types: Vec<Ident> = self.params.iter().map(|p| p.name.clone()).collect();
         let span = written.map_or(self.interface.span, |w| w.name.span);
         // A parameter of the member may have the name of the type.
-        let itself = Ident { name: absolute(&self.of.name), span: self.of.span };
+        let itself = Ident { name: absolute(&globals.core_name(&self.of.name)), span: self.of.span };
         let of = applied(&itself.name, &types, span);
         let mut copy = Copy { args: std::slice::from_ref(&of), names: HashMap::new(), at: Some(span) };
         // A parameter that the instance does not name keeps the name that the interface has marked.
@@ -1020,7 +1021,7 @@ impl Instance {
                 let args = std::iter::once(of.clone()).chain(passed(&own, span)).collect();
                 let kind = if m.law { "the law" } else { "the function" };
                 (
-                    call(named(absolute(&format!("{}.default", m.full)), span), args, span),
+                    call(named(absolute(&globals.core_name(&format!("{}.default", m.full))), span), args, span),
                     Some(format!("this is {kind} `{}` of `{}`, which the interface has a body for", m.name(), title(self))),
                 )
             }

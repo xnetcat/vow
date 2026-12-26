@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, UNFOLD_SUFFIX};
 use vow_core::passing::SUCCESSES;
+use vow_core::shown::written;
 use vow_core::{Decl, Term, TermRef};
 use vow_syntax::{Derived, Tok, DERIVE_WORDS, RESULT};
 
@@ -161,15 +162,23 @@ impl Known {
 
 type Declared = HashMap<String, Known>;
 
-/// The declarations of all files of `programs`, but those that `derive` may write or not.
-fn known(programs: &[Candidate]) -> Declared {
+/// The declarations of all files of `programs`, but those that `derive` may write or not. `twice` gets the names that the program and
+/// a module of the library declare; what is known of one is about the program's.
+fn known(programs: &[Candidate], twice: &mut HashSet<String>) -> Declared {
     let mut out = Declared::new();
     let mut done: HashSet<(&Path, Option<(&str, &str)>)> = HashSet::new();
     let mut results: Vec<(&str, Option<String>)> = Vec::new();
     for p in programs {
+        let own = p.view.files.iter().filter(|f| !f.library).flat_map(|f| &f.names.sites);
+        let own: HashSet<&str> = own.map(|s| &*s.name).collect();
         for f in p.view.files.iter().filter(|f| done.insert((&f.canon, f.made.as_ref().map(|m| (&*m.data, &*m.word))))) {
             let package = p.loaded.package(f.file);
             for s in f.names.sites.iter().filter(|s| s.kind != SiteKind::Derived { certain: false }) {
+                // The program has one of its own by that name, and nobody who sees that one can mean this one.
+                if f.library && own.contains(&*s.name) {
+                    twice.insert(s.name.clone());
+                    continue;
+                }
                 let exported = is_exported(&f.names, s);
                 // Nobody writes there what a `derive` made.
                 let kind = if f.made.is_some() { SiteKind::Derived { certain: true } } else { s.kind };
@@ -415,7 +424,7 @@ impl Session {
             };
             let words: Vec<String> = changes.iter().map(|c| last(&c.0)).chain([last(&old)]).map(str::to_string).collect();
             let reached = self.reached(own, &declaring, &words, true, stop)?;
-            let known = known(&reached.programs);
+            let known = known(&reached.programs, &mut renaming.twice);
             if let Some((name, new)) = changes.first() {
                 if let Some(why) = known.get(name).and_then(|k| known_outside(name, new, k)) {
                     return because(why);
@@ -458,7 +467,7 @@ impl Session {
             renaming.globals.insert(format!("{old}{UNFOLD_SUFFIX}"), format!("{new}{UNFOLD_SUFFIX}"));
             // The type of what a function of C gives is declared with it, and no text has it.
             let results = format!("{old}.{RESULT}");
-            let declared = || compared.iter().flat_map(|c| &c.before).flat_map(|f| &f.decls).any(|d| **d.name() == *results);
+            let declared = || compared.iter().flat_map(|c| &c.before).flat_map(|f| &f.decls).any(|d| written(d.name()) == *results);
             if !known.contains_key(&results) && declared() {
                 renaming.globals.insert(results.clone(), format!("{new}.{RESULT}"));
             }
@@ -590,6 +599,7 @@ impl Session {
             for (d, w) in p.before.iter().flat_map(|f| f.decls.iter().filter_map(|d| Some((d, derived_by(f, d)?)))) {
                 let Some(now) = renaming.globals.get(&w.data).cloned() else { continue };
                 for n in declared(d) {
+                    let n = written(&n);
                     if let Some(rest) = n.strip_prefix(&w.data) {
                         renaming.globals.entry(n.to_string()).or_insert_with(|| format!("{now}{rest}"));
                     }
@@ -832,14 +842,16 @@ fn same_file(
     // Its names can come from those of constructors and fields.
     let made = changed.and_then(|(a, b)| {
         let word = derived_by(before, a).filter(|w| w.by.is_some())?;
-        let other = a.names().zip(b.names()).find(|(a, b)| renaming.globals.get(&***a).map_or(&***a, String::as_str) != &***b)?;
-        Some(format!("`derive ({})` of `{}` would write `{}` instead of `{}`", word.word, word.data, other.1, other.0))
+        let other = a.names().zip(b.names()).find(|(a, b)| !renaming.global(a, b))?;
+        Some(format!("`derive ({})` of `{}` would write `{}` instead of `{}`", word.word, word.data, written(other.1), written(other.0)))
     });
     if let Some(why) = made {
         return because(format!("with the name `{new}` {why}"));
     }
     match changed {
-        Some((d, _)) => because(format!("`{new}` means something else in `{}` in `{file}`, and the change would mix them up", d.name())),
+        Some((d, _)) => {
+            because(format!("`{new}` means something else in `{}` in `{file}`, and the change would mix them up", written(d.name())))
+        }
         None if !same => because(format!("with the name `{new}` what `{file}` declares would not be the same")),
         None => Ok(()),
     }
@@ -848,7 +860,7 @@ fn same_file(
 /// How `after`, what the checkers make of a file with new names, differs from `before`.
 fn other_result(before: &Report, after: &Report, renaming: &Renaming) -> Option<String> {
     for (a, b) in before.decls.iter().zip(&after.decls) {
-        let name = a.decl.name();
+        let name = written(a.decl.name());
         let codes = |d: &[vow_core::Diag]| d.iter().map(|d| d.code).collect::<Vec<_>>();
         let (was, is) = (codes(&a.diags), codes(&b.diags));
         if was != is {
