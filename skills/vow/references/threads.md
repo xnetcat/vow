@@ -6,7 +6,7 @@
 - **`std/task.vow`** has many calls that wait: `task.all(n, limit, proc(i) => ..)` gives the results in order, and there are `task.race`, `task.retry` and `task.each`. A `task.Stop`
   ends waits: `task.new_for(ns)`, lent to `task.sleep`, `task.recv`, `net.dial_until`, `http.fetch_until`, and freed with `task.drop`.
 
-Deadlock is possible: never use a cell inside of a `shared.use` of the same cell, and take several in one order. `vow test FILE --schedules 1000` tries many orders of the threads.
+Deadlock is possible: never use a cell inside of a `shared.use` of the same cell, and take several in one order. `std/order.vow` has pools, pipelines, servers and locks that cannot (`order.pool`, `order.serve`, `order.run`). `vow test FILE --schedules 1000` tries many orders of the threads.
 
 ```vow
 import "std/shared.vow";

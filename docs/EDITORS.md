@@ -119,7 +119,7 @@ In `initializationOptions` of the request `initialize`:
 
 ## How long things take
 
-Measured in `std/tls.vow`, the largest module of the library (2,740 lines, 30 files with what it imports), on a busy machine with twelve
+Measured on 25 December 2026 in `std/tls.vow`, then 2,740 lines and 30 files with what it imports, on a busy machine with twelve
 threads, in milliseconds. The server checks again only what changed and what is built on it.
 
 | | Median | Nine of ten below |
@@ -134,6 +134,6 @@ threads, in milliseconds. The server checks again only what changed and what is 
 | Rename in `examples/` | 2 to 65, in `webapp` 350 | 200, in `webapp` 1,200 |
 | Formatting | 300 | 500 |
 
-A keystroke takes longer in a declaration that is slow to check: 90 ms for `tls.seal`, half a second for `rsa.secret`, the slowest in the library. The
+A keystroke takes longer in a declaration that is slow to check: 90 ms for `tls.seal`, half a second for `rsa.secret`, then the slowest in the library. The
 first search for a name that most programs of a workspace have, such as a constructor `error`, takes some seconds for sixty programs. To measure
 again: `cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.
