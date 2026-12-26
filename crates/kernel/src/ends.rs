@@ -8,7 +8,8 @@
 //!
 //! The claim about a proc is: if the procs that are passed to it end, it does a finite number of steps. By induction on
 //! the declarations, those that a body mentions are known to end, or are members of its group. An `i64` cannot get smaller for ever, so a
-//! loop with a measure has finitely many rounds and a group with measures finitely many calls in one another. The
+//! loop with a measure has finitely many rounds and a group with measures finitely many calls in one another. A measure says nothing
+//! about the loops of a member, so a call of one also needs its claim, for which its own body is looked at. The
 //! types of procs that are passed are built from smaller ones, so passing them around makes no circle. What does make one is
 //! a store: a function in a channel can take itself out of it. So calling, and freeing, a stored function has no end that
 //! anyone knows. C may keep a proc that it got, too, and call it from another function, so what calls C has no known end either.
@@ -58,21 +59,32 @@ fn is_c(globals: &Globals, name: &str) -> bool {
     matches!(globals.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Extern(e)) if matches!(e.link, Link::C(_)))
 }
 
-/// The places in `f`, a proc that checked, that may go on for ever. `group` has the members of its group, with whether each
-/// has a measure.
-pub(crate) fn endless(globals: &Globals, f: &FnDecl, group: &[(Name, bool)]) -> Vec<Endless> {
+/// The members of a group, and what each that has a measure says about its end.
+pub(crate) type Group = Vec<(Name, Option<Ends>)>;
+
+pub(crate) fn group<'a>(members: impl Iterator<Item = &'a FnDecl>) -> Group {
+    members.map(|f| (f.name.clone(), f.decreases.is_some().then_some(f.ends))).collect()
+}
+
+/// The places in `f`, a proc that checked, that may go on for ever. `group` is that of `f`, or empty.
+pub(crate) fn endless(globals: &Globals, f: &FnDecl, group: &[(Name, Option<Ends>)]) -> Vec<Endless> {
     // One that takes its argument apart needs no measure, as a `fn`.
     let alone = !group.iter().any(|(n, _)| *n != f.name);
     let apart = f.decreases.is_none() && alone && matches!(structural::find_rec_arg(&f.name, f.params.len(), &f.body), Ok(Some(_)));
     let mut found = Vec::new();
     walk(&f.body, 0, &mut |t, _| match t {
         Term::Global { name, span } => {
-            let member = group.iter().find(|(n, _)| n == name).map(|(_, m)| *m);
-            let (what, forever, hint) = if *name == f.name || member.is_some() {
-                if apart || f.decreases.is_some() && (*name == f.name || member == Some(true)) {
+            let itself = *name == f.name;
+            let member = group.iter().find(|(n, _)| n == name).map(|(_, says)| *says);
+            let (what, forever, hint) = if itself || member.is_some() {
+                let measured = f.decreases.is_some();
+                if apart || measured && (itself || member == Some(Some(Ends::Always))) {
                     return;
                 }
-                let itself = *name == f.name;
+                if measured && member == Some(Some(Ends::Forever)) {
+                    found.push(Endless { span: *span, what: format!("calls `{name}`, which goes on `forever`"), forever: true, hint: "" });
+                    return;
+                }
                 let what = if itself { format!("calls itself (`{name}`)") } else { format!("calls `{name}`, which may call it again") };
                 (what, false, if itself { SELF } else { GROUP })
             } else {

@@ -237,3 +237,45 @@ fn a_false_measure_of_a_proc_is_refused() {
         assert_eq!(b.codes(&first), ["E2706"]);
     });
 }
+
+/// The measures of a group bound the calls in it, and not the loops of a member. So a call of one that says nothing about its end is no
+/// step to an end, whichever measure it has. Programs cannot say that: `ends by` is both, the claim and the measure.
+#[test]
+fn a_measure_says_nothing_about_the_loops_of_a_member() {
+    let text = "rec {
+      proc f(n: i64) -> i64 where n < 1000 ends by n + 1 { if n < 0 { 0 } else { g(n) } }
+      proc g(n: i64) -> i64 where n < 1000 ends by n {
+        let k = loop (i: i64 = n) -> i64 { if 0 < i { continue(i - 1) } else { break(i) } };
+        if n <= 0 { k } else { f(n - 2) }
+      }
+    }";
+    let says = |d: &Decl, f: Ends, g: Ends, rounds: Option<Rounds>| {
+        changed(d, |x| match &rounds {
+            _ if *x.name == *"f" => FnDecl { ends: f, ..x.clone() },
+            Some(r) => FnDecl { ends: g, body: with_rounds(&x.body, r), ..x.clone() },
+            None => FnDecl { ends: g, ..x.clone() },
+        })
+    };
+    use Ends::{Always, Forever, Unsaid};
+    // The claims of `f` and `g`, the loop of `g`, and what the second checker says.
+    let cases = [
+        (Always, Always, None, ""),
+        (Forever, Forever, None, ""),
+        (Forever, Forever, Some(Rounds::Forever), ""),
+        (Unsaid, Unsaid, Some(Rounds::Unsaid), ""),
+        (Always, Unsaid, Some(Rounds::Unsaid), "E2706"),
+        (Forever, Unsaid, Some(Rounds::Unsaid), "E2706"),
+        (Always, Forever, Some(Rounds::Forever), "E2706"),
+        // `g` itself calls one that says less.
+        (Unsaid, Always, None, "E2706"),
+        (Forever, Always, None, "E2706"),
+    ];
+    with_base(|base| {
+        let mut b = base.clone();
+        let checked = b.first(text, false).pop().expect("one");
+        for (f, g, rounds, code) in cases {
+            let said = b.codes(&says(&checked, f, g, rounds.clone()));
+            assert_eq!(said.first().copied().unwrap_or(""), code, "f: {f:?}, g: {g:?} {rounds:?}");
+        }
+    });
+}

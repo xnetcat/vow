@@ -93,6 +93,8 @@ pub struct Env {
     finds: Option<look::Finds>,
     /// Set by [`Env::with_ownership_aside`]: what the ownership checker said, instead of a refusal.
     ownership: Option<Rc<RefCell<Vec<Diag>>>>,
+    /// The group of each member of a `rec` that checked, for [`Env::endless`].
+    groups: HashMap<Name, Rc<ends::Group>>,
 }
 
 impl Default for Env {
@@ -301,6 +303,7 @@ impl Env {
             watch: None,
             finds: None,
             ownership: None,
+            groups: HashMap::new(),
         };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
@@ -876,9 +879,8 @@ impl Env {
         Ok(Decl::Fn(elab))
     }
 
-    /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.12). `group` has the members of its group,
-    /// with whether each has a measure.
-    fn settled(&self, f: FnDecl, group: &[(Name, bool)]) -> Result<FnDecl, Vec<Diag>> {
+    /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.12). `group` is that of `f`, or empty.
+    fn settled(&self, f: FnDecl, group: &[(Name, Option<Ends>)]) -> Result<FnDecl, Vec<Diag>> {
         if f.kind == FnKind::Total {
             return Ok(f);
         }
@@ -895,10 +897,8 @@ impl Env {
     /// The places in the proc `name`, which checked, that may go on for ever, in their order; none if it ends.
     pub fn endless(&self, name: &str) -> Vec<Endless> {
         match self.decl(name) {
-            Some(Decl::Fn(f)) if f.kind == FnKind::Proc => ends::endless(&self.globals, f, &[]),
-            Some(Decl::Rec(r)) => {
-                let group: Vec<_> = r.members().map(|f| (f.name.clone(), f.decreases.is_some())).collect();
-                r.members().find(|f| *f.name == *name).map(|f| ends::endless(&self.globals, f, &group)).unwrap_or_default()
+            Some(Decl::Fn(f)) if f.kind == FnKind::Proc => {
+                ends::endless(&self.globals, f, self.groups.get(name).map_or(&[], |g| g.as_slice()))
             }
             _ => Vec::new(),
         }
@@ -943,7 +943,7 @@ impl Env {
         }
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
-        let group: Vec<(Name, bool)> = open.iter().map(|o| (o.sig.name.clone(), o.sig.decreases.is_some())).collect();
+        let group = Rc::new(ends::group(r.members()));
         let mut members = Vec::new();
         for o in open {
             let checked = self.on_own_budget(o.sig.span, |env| {
@@ -961,6 +961,7 @@ impl Env {
             return Err(once(diags));
         }
         for elab in &members {
+            self.groups.insert(elab.name.clone(), group.clone());
             if let Some(g) = self.globals.get_mut(&elab.name) {
                 g.decl = Some(Rc::new(Decl::Fn(elab.clone())));
                 g.checked = true;

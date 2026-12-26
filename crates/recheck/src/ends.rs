@@ -37,21 +37,23 @@ pub(crate) fn check(g: &Globals, m: &Machine, f: &FnDecl, group: &[&FnDecl]) -> 
     }
     // A circle of calls ends by its measures, or by the parameter that each call takes apart. The second one is known only of a proc alone.
     let apart = f.decreases.is_none() && group.len() == 1 && termination::rec_arg(m, &f.name, f.params.len(), &f.body)?.is_some();
-    let circles = |name: &Name| if f.decreases.is_some() { group.iter().any(|o| o.name == *name && o.decreases.is_some()) } else { apart };
+    let circles = |o: &FnDecl| if f.decreases.is_some() { o.decreases.is_some() } else { apart };
+    // Measures bound the calls in a circle, and not the loops of the member that is called.
+    let of_end = |name: &Name, ends: Ends| match ends {
+        Ends::Unsaid => Some(format!("a call of `{name}`, which says nothing about its end")),
+        Ends::Forever if f.ends == Ends::Always => Some(format!("a call of `{name}`, which goes on for ever")),
+        Ends::Forever | Ends::Always => None,
+    };
     let mut bad = None;
     any_node(&f.body, &mut |t| {
         let what = match t {
             Term::Loop { ends: Rounds::Unsaid, .. } => Some("a loop without a measure".to_string()),
             Term::Loop { ends: Rounds::Forever, .. } if f.ends == Ends::Always => Some("a loop that goes on for ever".to_string()),
-            Term::Global { name, .. } if group.iter().any(|o| o.name == *name) => {
-                (!circles(name)).then(|| format!("a call of `{name}` in a circle without a measure"))
-            }
-            Term::Global { name, .. } => match g.get(&**name).map(|g| &g.kind) {
-                Some(Kind::Proc { ends: Ends::Unsaid, .. }) => Some(format!("a call of `{name}`, which says nothing about its end")),
-                Some(Kind::Proc { ends: Ends::Forever, .. }) if f.ends == Ends::Always => {
-                    Some(format!("a call of `{name}`, which goes on for ever"))
-                }
-                _ => None,
+            Term::Global { name, .. } => match (group.iter().find(|o| o.name == *name), g.get(&**name).map(|g| &g.kind)) {
+                (Some(o), _) if !circles(o) => Some(format!("a call of `{name}` in a circle without a measure")),
+                (Some(o), _) => of_end(name, o.ends),
+                (None, Some(Kind::Proc { ends, .. })) => of_end(name, *ends),
+                (None, _) => None,
             },
             _ => None,
         };

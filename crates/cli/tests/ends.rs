@@ -407,6 +407,23 @@ proc main() -> i64 { fine(); spin(1) }
     assert!(procs.iter().all(|p| p.get("line").as_int().is_some()), "{}", out.stdout);
 }
 
+/// A group without measures: why the one that calls the other is not known to end is said, also by a second run, which has them from the cache.
+#[test]
+fn the_list_has_the_reason_in_a_group() {
+    let dir = TempDir::new("ends-group");
+    let file = dir.path("t.vow");
+    std::fs::write(&file, "rec { proc a() -> i64 { b() } proc b() -> i64 { 0 } }\nproc main() -> i64 { a() }\n").unwrap();
+    for _ in 0..2 {
+        let out = vow(&["check", file.to_str().unwrap(), "--ends", "--json"]);
+        let doc = parse(&out.stdout).expect("JSON");
+        let procs = doc.get("ends").items();
+        let a = procs.iter().find(|p| p.get("name").as_str() == Some("a")).expect("it is there");
+        assert_eq!(a.get("ends").as_str(), Some("unknown"));
+        let [open] = a.get("open").items() else { panic!("{}", out.stdout) };
+        assert!(open.get("what").as_str().is_some_and(|w| w.contains("calls `b`, which may call it again")), "{}", out.stdout);
+    }
+}
+
 #[test]
 fn a_proc_with_a_measure_has_a_bound_for_its_stack() {
     let text = "proc fib(n: i64) -> i64 where n <= 25 ends by n {

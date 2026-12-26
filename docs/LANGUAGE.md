@@ -1270,10 +1270,11 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 1. **Calls.** It calls only procs that end, also in its lambdas; else `E2702`, with the place and the reason. A proc that is an argument may be
    called: who passes it names it, and is asked there. `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once` run a function that was
    stored, of which nobody knows whether it ends: such a function could take itself out of the store again. The same holds for a function of C, which may keep a proc and call it later. The other procs
-   of the host (5.6) count as ends.
+   of the host (5.6) count as ends. For WebAssembly the host is a script, and nobody looks at what it does: one that calls an `export` again while the
+   program calls an `extern proc` can make a circle that is not seen.
 2. **Recursion.** A proc that calls itself takes an argument apart, as a `fn` does (6.5), or says `ends by m`. `m` is an `i64` and ghost, in the scope of
    the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) every member that is on a circle needs
-   a measure, and at a call the measure of the one that is called is less than that of the caller.
+   a measure, and at a call the measure of the one that is called is less than that of the caller. Each member's own loops and calls need their reasons, too.
 3. **Loops.** A loop ends if in every round
    - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
      `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
@@ -1282,7 +1283,8 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 
    `for` always ends.
 4. **`forever`** on a proc says that it may go on for ever, but only by rounds of loops that say `forever`, its own or those of a proc that it calls.
-   All else in it ends, so each round ends or waits. That is what a server claims. An `ends` proc cannot call it.
+   All else in it ends. So a round of such a loop does a finite number of steps, unless it gets to another `forever` loop, which may go on in it.
+   That is what a server claims. An `ends` proc cannot call it.
 5. A proc that says nothing is accepted whatever it does. The kernel writes down for it what it finds, `ends` or `forever`, so it can be called
    where that is asked for. `vow check --ends` (chapter 10) lists which procs end and what is in the way in the others.
 6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).

@@ -37,7 +37,7 @@ Also trusted:
 
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
 - **A `proc` may not end**, unless it says `ends`: then both checkers proved that it does a finite number of steps, which leaves waiting for a channel or a
-  socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` ends each round or waits. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
+  socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` goes on only in loops with that word. In WebAssembly both hold if the script that implements an `extern proc` does not call an `export` again from inside of it: nobody looks at scripts. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
   orders of its threads and finds deadlocks.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.

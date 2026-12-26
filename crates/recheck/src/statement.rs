@@ -155,7 +155,7 @@ impl<'s> Statements<'s> {
                 if !link || f.is_proc != (e.kind == FnKind::Proc) {
                     return Err("the kind of the declaration".into());
                 }
-                l.signature(f, &e.params, &e.ret, false)
+                l.signature(f, &e.params, &e.ret, false, UNIT)
             }),
             Decl::TypeConst(t) => look(&t.name, t.span, &|l, s| match &s.says {
                 Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => l.params(params, &t.params),
@@ -380,7 +380,7 @@ where
 
     /// `first` says that nobody calls the function, so that it gets the real operations of what it needs and has no
     /// parameters for them (5.10).
-    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], ret: &TermRef, first: bool) -> Said {
+    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], ret: &TermRef, first: bool, nothing: &str) -> Said {
         let Some((own, services)) = params.split_at_checked(f.params.len()) else {
             return Err(format!("it has {} parameters and not {}", params.len(), f.params.len()));
         };
@@ -397,7 +397,7 @@ where
         let hidden = self.names.split_off(around);
         let same = match &f.ret {
             Some(e) => self.same(e, ret),
-            None => f.is_proc && is_global(ret, UNIT),
+            None => f.is_proc && is_global(ret, nothing),
         };
         self.names.extend(hidden);
         if same {
@@ -507,12 +507,10 @@ where
         if f.constant || w.is_proc != (f.kind == FnKind::Proc) || w.export != f.export || w.link != read::Link::Body {
             return Err("the kind of the declaration".into());
         }
-        // `proc main() { .. }` ends with the status 0.
-        if w.ret.is_none() && s.name == "main" {
-            return if is_global(&f.ret, I64) && f.params.len() == w.params.len() { Ok(()) } else { Err("its result".into()) };
-        }
         let started = w.export || s.name == "main" || (s.name.starts_with("test.") && w.params.is_empty());
-        self.signature(w, &f.params, &f.ret, started && w.is_proc)?;
+        // `proc main() { .. }` ends with the status 0.
+        let nothing = if s.name == "main" { I64 } else { UNIT };
+        self.signature(w, &f.params, &f.ret, started && w.is_proc, nothing)?;
         // What the kernel found out about one that says nothing was checked with its body.
         if w.ends != Ends::Unsaid && w.ends != f.ends {
             return Err("whether it ends".into());

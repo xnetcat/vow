@@ -185,7 +185,9 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
                 return Err(refuse(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)));
             }
             let types = r.members().map(|f| eval_type(env, span, &pis(&f.params, false, f.ret.clone())));
+            let group = Rc::new(crate::ends::group(r.members()));
             for (f, ty) in r.members().zip(types.collect::<Result<Vec<_>, _>>()?) {
+                env.groups.insert(f.name.clone(), group.clone());
                 let kind = Kind::Proc { arity: f.params.len() };
                 let g = Global { ty, kind, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
                 env.globals.insert(f.name.clone(), g);
