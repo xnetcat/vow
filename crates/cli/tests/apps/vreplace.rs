@@ -159,3 +159,37 @@ fn vreplace_loses_nothing() {
         }
     }
 }
+
+/// Which directories are around a file is what the system says. `PWD` can lead elsewhere, or be missing.
+#[test]
+#[cfg(unix)]
+fn vreplace_does_not_believe_pwd() {
+    let (top, files) = place("vreplace_pwd");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    for dir in ["repo/.git", "repo/sub", "else/sub"] {
+        std::fs::create_dir_all(files.join(dir)).expect("a directory");
+    }
+    std::fs::write(files.join("repo/.gitignore"), "/sub/secret\n").expect("a file");
+    std::fs::write(files.join("else/.ignore"), "taken\n").expect("a file");
+    let (secret, taken) = (files.join("repo/sub/secret"), files.join("repo/sub/taken"));
+    std::os::unix::fs::symlink(files.join("repo/sub"), files.join("link")).expect("a link");
+    let other = files.join("else/sub");
+    for dir in [files.join("repo/sub"), files.join("link")] {
+        for pwd in [Some(other.as_path()), Some(Path::new("/")), Some(Path::new("")), Some(Path::new("sub")), Some(&dir), None] {
+            for args in [&["old", "new", "."][..], &["old", "new", "../sub"], &["old", "new", files.to_str().expect("a path")]] {
+                std::fs::write(&secret, "old\n").expect("a file");
+                std::fs::write(&taken, "old\n").expect("a file");
+                let mut command = Command::new(&exe);
+                match pwd {
+                    Some(pwd) => command.env("PWD", pwd),
+                    None => command.env_remove("PWD"),
+                };
+                let (_, err, status) = super::say(&mut command, args, b"", &dir);
+                assert_eq!((err.as_str(), status), ("", Some(0)), "{pwd:?} {args:?}");
+                let read = |path: &Path| std::fs::read_to_string(path).expect("a file");
+                assert_eq!((read(&secret).as_str(), read(&taken).as_str()), ("old\n", "new\n"), "{pwd:?} {args:?}");
+            }
+        }
+    }
+}

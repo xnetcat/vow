@@ -14,8 +14,13 @@ fn vbat_prints_what_bat_prints() {
 #[cfg(unix)]
 /// The marks that vbat puts before the lines of a file, a character for each line.
 fn marks(exe: &Path, dir: &Path, name: &str) -> String {
+    marks_of(&mut Command::new(exe), dir, name)
+}
+
+#[cfg(unix)]
+fn marks_of(command: &mut Command, dir: &Path, name: &str) -> String {
     let args = ["--color=never", "--decorations=always", "--style=changes", "--wrap=never", name];
-    let (out, err, status) = say(&mut Command::new(exe), &args, b"", dir);
+    let (out, err, status) = say(command, &args, b"", dir);
     assert_eq!((err.as_str(), status), ("", Some(0)), "{name}");
     out.lines().map(|l| l.chars().next().unwrap_or('?')).collect()
 }
@@ -186,5 +191,42 @@ fn vbat_holds_out() {
         let out = Command::new(&exe).arg("n\nl").current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");
         assert_eq!(String::from_utf8_lossy(&out.stderr), "vbat: standard output: No space left on device\n");
         assert_eq!(out.status.code(), Some(1));
+    }
+}
+
+/// The marks are those of the repository in which the file is. `PWD` can lead to another one, or be missing.
+#[test]
+#[cfg(unix)]
+fn vbat_does_not_believe_pwd() {
+    let (top, files) = place("vbat_pwd");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    // In each repository another line of the same file is new.
+    for (repo, first) in [("one", "a\nc\n"), ("two", "b\nc\n")] {
+        let dir = files.join(repo).join("sub");
+        std::fs::create_dir_all(&dir).expect("a directory");
+        std::fs::write(dir.join("f"), first).expect("a file");
+        for args in [&["init", "-q"][..], &["add", "-A"]] {
+            let out = Command::new("git").args(args).current_dir(files.join(repo)).env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", &files).output();
+            assert!(out.expect("git").status.success(), "{args:?}");
+        }
+        std::fs::write(dir.join("f"), "a\nb\nc\n").expect("a file");
+    }
+    let (one, two) = (files.join("one/sub"), files.join("two/sub"));
+    std::os::unix::fs::symlink(&one, files.join("link")).expect("a link");
+    // As in bat, a link to a file has the marks of that file.
+    std::os::unix::fs::symlink(two.join("f"), one.join("far")).expect("a link");
+    for dir in [&one, &files.join("link")] {
+        for pwd in [Some(two.as_path()), Some(Path::new("/")), Some(Path::new("")), Some(dir), None] {
+            let marked = |name: &str| {
+                let mut command = Command::new(&exe);
+                match pwd {
+                    Some(pwd) => command.env("PWD", pwd),
+                    None => command.env_remove("PWD"),
+                };
+                marks_of(&mut command, dir, name)
+            };
+            assert_eq!([marked("f"), marked("./f"), marked("../sub/f"), marked("far")], [" + ", " + ", " + ", "+  "], "{pwd:?}");
+        }
     }
 }

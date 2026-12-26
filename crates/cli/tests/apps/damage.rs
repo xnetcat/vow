@@ -354,7 +354,7 @@ fn a_kill_at_any_system_call_leaves_a_whole_file() {
             for n in 0.. {
                 p.write("f", &old, mode);
                 assert!(n < 1000, "{tool} {args:?} does not end");
-                let far = killed_at(Command::new(p.top.path(tool)).args(&args).current_dir(&p.files).env("PWD", &p.files), n);
+                let far = killed_at(Command::new(p.top.path(tool)).args(&args).current_dir(&p.files), n);
                 let now = p.read("f");
                 assert!(now == old || now == new, "{tool} {args:?} {mode:o}, call {n}: {} bytes", now.len());
                 assert_eq!(p.mode("f"), mode, "{tool} {args:?}, call {n}");
@@ -407,7 +407,6 @@ fn vbat_does_not_wait_for_a_hostile_repository() {
             let mut child = command
                 .args(["--style=changes", "--decorations=always", "--color=never", "f"])
                 .current_dir(&p.files)
-                .env("PWD", &p.files)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
