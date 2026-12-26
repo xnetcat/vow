@@ -394,6 +394,19 @@ proc fs.create_dir(ref path: Str) -> io.Done {
   }
 }
 
+// The end of the disk or the machine with which a path from the root on begins on Windows: 2 for `C:/a`, and for `\\server/share/a` the last
+// `/`. 0 for any other path, and so for all that `fs.current_dir` and `fs.real_path` give elsewhere.
+fn fs.disk_end(ref p: Str) -> i64 {
+  if path.has_disk(p) {
+    2
+  } else if text.starts_with(p, "\\\\") {
+    let n = Str.len(p);
+    option.or(text.find_byte(p, '/', option.or(text.find_byte(p, '/', 2), n) + 1), n)
+  } else {
+    0
+  }
+}
+
 // The directory in which the program runs, from the root on and without links. It comes from the system and not from the variable `PWD`,
 // which whoever started the program may have left as it was. On Windows it begins with the disk, as in `C:/a`, or with the machine, as in
 // `\\server/share/a`. An error when the directory was removed, when its name is longer than 4095 bytes,
@@ -407,7 +420,7 @@ proc fs.current_dir() -> io.Text {
     },
     ok(b, count) => {
       // Linux gives a name that does not begin with `/` for a directory outside of what the program can see.
-      let dir = text.append_bytes("", 4096, b, 0, count - 1);
+      let dir = text.append_bytes("", 4096, b, 0, if 0 < count { count - 1 } else { 0 });
       Bytes.drop(b);
       if text.byte_at(dir, 0) == '/' || 0 < fs.disk_end(dir) {
         io.Text.ok(dir)
@@ -446,19 +459,6 @@ proc fs.read_link(ref path: Str) -> io.Text {
   }
 }
 
-// The end of the disk or the machine with which a path from the root on begins on Windows: 2 for `C:/a`, and for `\\server/share/a` the last
-// `/`. 0 for any other path, and so for all that `fs.current_dir` and `fs.real_path` give elsewhere.
-fn fs.disk_end(ref p: Str) -> i64 {
-  if path.has_disk(p) {
-    2
-  } else if text.starts_with(p, "\\\\") {
-    let n = Str.len(p);
-    option.or(text.find_byte(p, '/', option.or(text.find_byte(p, '/', 2), n) + 1), n)
-  } else {
-    0
-  }
-}
-
 // `r` and `p` from byte `i` on, with a `/` for each `\`.
 fn fs.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p) - i {
   if i < Str.len(p) {
@@ -493,26 +493,6 @@ fn fs.last_slash(ref s: Str, n: i64) -> i64 decreases n {
     if s[n - 1] == '/' { n - 1 } else { fs.last_slash(s, n - 1) }
   } else {
     0
-  }
-}
-
-// `path` from the root on, without links, `.` and `..`. An error if nothing is there, and where `fs.current_dir` gives one for a path that does not
-// begin with `/`. On Windows it begins as `fs.current_dir` does, and the names have the capitals of `path`.
-proc fs.real_path(ref path: Str) -> io.Text {
-  match fs.metadata(path) {
-    error(code) => io.Text.error(code),
-    ok(_, _, _, _) => match fs.current_dir() {
-      error(code) => if text.byte_at(path, 0) == '/' {
-        fs.without_links("", 0, Str.clone(path))
-      } else {
-        io.Text.error(code)
-      },
-      ok(dir) => {
-        let disk = fs.disk_end(dir);
-        let left = Str.clone(path);
-        fs.without_links(dir, disk, if 0 < disk { fs.for_windows(left) } else { left })
-      },
-    },
   }
 }
 
@@ -576,6 +556,26 @@ proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
         }
       }
     }
+  }
+}
+
+// `path` from the root on, without links, `.` and `..`. An error if nothing is there, and where `fs.current_dir` gives one for a path that does not
+// begin with `/`. On Windows it begins as `fs.current_dir` does, and the names have the capitals of `path`.
+proc fs.real_path(ref path: Str) -> io.Text {
+  match fs.metadata(path) {
+    error(code) => io.Text.error(code),
+    ok(_, _, _, _) => match fs.current_dir() {
+      error(code) => if text.byte_at(path, 0) == '/' {
+        fs.without_links("", 0, Str.clone(path))
+      } else {
+        io.Text.error(code)
+      },
+      ok(dir) => {
+        let disk = fs.disk_end(dir);
+        let left = Str.clone(path);
+        fs.without_links(dir, disk, if 0 < disk { fs.for_windows(left) } else { left })
+      },
+    },
   }
 }
 
