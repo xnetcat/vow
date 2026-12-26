@@ -243,6 +243,34 @@ fn a_float_literal_depends_on_the_declaration_of_f64() {
     assert_ne!(before, after, "the meaning of `f64` is part of the key");
 }
 
+/// A function of an instance has the type that its interface says, which it does not name.
+#[test]
+fn a_function_of_an_instance_depends_on_its_interface() {
+    use vow_core::{Decl, FnDecl, MemberOf};
+    use vow_syntax::{parse_file, Globals, ParseOptions};
+    let key_of_member = |result: &str| {
+        let mut g = Globals::with_builtins();
+        let lib = ParseOptions { allow_builtin: true, visible: None };
+        let mut decls = parse_file(&mut g, 0, STD[0].1, &lib).expect("builtins parse");
+        let src = format!("interface I(T: Type) {{ fn m(x: T) -> {result}; }}\nfn f(x: i64) -> i64 {{ x }}\n");
+        decls.extend(parse_file(&mut g, 1, &src, &ParseOptions::default()).expect("parses"));
+        let Some(Decl::Fn(f)) = decls.pop() else { panic!("a function") };
+        let member = Some(MemberOf { of: Some("i64".into()), member: "I.m".into() });
+        decls.push(Decl::Fn(FnDecl { name: "i64.I.m".into(), member, ..f }));
+        let dir = TempDir::new("keys-member");
+        let mut env = cached(dir.path());
+        let (mut key, mut checked) = (None, false);
+        for d in &decls {
+            key = env.key_for(d);
+            checked = env.check_decl(d).is_ok();
+        }
+        (key.expect("the function has a key"), checked)
+    };
+    let ((before, checked), (after, still)) = (key_of_member("i64"), key_of_member("Bool"));
+    assert!(checked && !still);
+    assert_ne!(before, after, "the type of the member is part of the key");
+}
+
 const GROUP: &str = "\
 rec {
   proc even(n: i64) -> Bool { if n == 0 { true } else { odd(n - 1) } }

@@ -89,7 +89,7 @@ fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
     let own = before.first().and_then(|d| globals.file_of(d.name()));
     // `x.f` is a constant only where `x` is no variable.
     let beats = |n: &str| globals.kind(n).is_some_and(|k| !(n.contains('.') && matches!(k, GlobalKind::Const)));
-    let names = names.among(|n| beats(n) && globals.file_of(n) != own);
+    let names = names.among(|n| beats(n) && globals.file_of(n) != own, |n| globals.kind(n).is_some());
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for (i, b) in names.binders.iter().enumerate() {
         if !b.role.is_field() {
@@ -151,10 +151,24 @@ fn variables_have_the_scopes_of_the_compiler() {
     });
 }
 
-/// Whether `path` is an operation of a service of this text. One without a standard is no global name of the compiler, as
-/// nothing is declared for it: only a proc that `needs` the service can call it.
+/// `x: c` behind `where` names the condition `c`, also when a parameter is called `x`. Only a type parameter is what it is about.
+#[test]
+fn a_condition_with_the_name_of_a_parameter() {
+    let text = "interface I(T: Own) { fn n(ref x: T) -> i64; }
+instance I(i64) { fn n(x) { x } }
+fn f(x: i64, y: i64) -> Eq(i64, y, 2) where x: Eq(i64, y, 2) { x }
+fn g(x: i64, y: i64) -> i64 where x: 0 <= x, x: x == x { y }
+fn h(ghost T: Type, x: T, y: i64) -> i64 where T: I, x: Eq(i64, y, 2) { I.n(x) + y }
+";
+    let names = same_when_renamed(Path::new("small.vow"), text);
+    let of = |name: &str| names.binders.iter().filter(|b| b.name == name).count();
+    assert_eq!((of("T"), of("x")), (2, 2 + 2 + 3 + 2));
+}
+
+/// Whether `path` is an operation of a service or an interface of this text. An operation without a standard is no global name of the
+/// compiler, as nothing is declared for it: only a proc that `needs` the service can call it. An interface is no value either.
 fn operation(names: &Names, path: &str) -> bool {
-    names.declared_index(path).is_some_and(|i| names.sites[i].kind == SiteKind::Operation)
+    names.declared_index(path).is_some_and(|i| matches!(names.sites[i].kind, SiteKind::Operation | SiteKind::Interface))
 }
 
 #[test]

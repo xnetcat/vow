@@ -613,3 +613,95 @@ proc main() {
 }\n";
     assert_eq!(runs(text), "true true false true 10\n");
 }
+
+/// Two parameters of the same name would be one: in the head of an instance, in a member of it, and in one of an interface.
+#[test]
+fn a_name_twice() {
+    let pair = "type Pair(A: Type, B: Type) { pair(a: A, b: B) }\ninterface I(T: Type) { fn n(x: T) -> Bool; law all(a: T, b: T) -> Eq(T, a, b); }\n";
+    let twice = |text: &str, code: &str, at: &str, name: &str| {
+        refused(text, code, &[&format!("main.vow:{at}: error[{code}]"), &format!("`{name}` again")]);
+    };
+    twice(&format!("{pair}instance I(Pair(A: Type, A: Type)) {{ fn n(x) {{ true }} law all(x, y) {{ auto }} }}\nfn m() -> Bool {{ I.n(Pair.pair(2, true)) }}\n"), "E1123", "3:26", "A");
+    // The law is false, and `x` is itself.
+    twice(&format!("{pair}instance I(i64) {{ fn n(x) {{ true }} law all(x, x) {{ auto }} }}\n"), "E1126", "3:47", "x");
+    twice("interface L(T: Type) { fn less(a: T, a: T) -> Bool; }\n", "E1120", "1:38", "a");
+    twice("interface L(T: Type) { law same(a: T, h: a == a, h: a == a) -> a == a; }\n", "E1120", "1:50", "h");
+    // What has no name can come again.
+    let none = "interface N(T: Type) { fn n(x: T, y: T) -> Bool where 0 <= 1, 0 <= 2; }\ninstance N(i64) { fn n(_, _) { true } }\nproc main() -> i64 { if N.n(1, 2) { 0 } else { 1 } }\n";
+    assert_eq!(runs(none), "");
+}
+
+/// An interface for `T: Type` is for values that may be copied, whether it is asked for or given.
+#[test]
+fn an_instance_for_a_type_that_is_owned() {
+    let head = "type Handle : Own { h(n: i64) }\ntype Row(A: Own) : Own { r(a: A) }\ninterface I(T: Type) { fn test(x: T) -> i64; fn two(x: T) -> i64 { I.test(x) + I.test(x) } }\ninterface J(T: Type) { fn one(x: T) -> i64; }\n";
+    let says = |of: &str| [format!("found `{of}`"), "`I` is an interface for types whose values may be copied".into(), "hint: ".into()];
+    for (instance, of) in [
+        ("I(Handle) { fn test(x) { match x { h(n) => n } } }", "Handle"),
+        ("I(Row(A: Own)) { fn test(x) { 1 } }", "Row"),
+        ("I(Str) { fn test(x) { 1 } }", "Str"),
+        ("I(Array(T: Type, n: i64)) { fn test(x) { 1 } }", "Array"),
+    ] {
+        let says = says(of);
+        refused(&format!("{head}instance {instance}\n"), "E1123", &says.each_ref().map(|s| &**s));
+    }
+    refused(
+        &format!(
+            "{head}instance J(Handle) {{ fn one(x) {{ match x {{ h(n) => n }} }} }}\nproc main() -> i64 {{ J.one(Handle, Handle.h(7)) }}\n"
+        ),
+        "E1123",
+        &["5:12"],
+    );
+}
+
+/// Only `by derive` ends the conditions of an instance. `by` is a name like any other, also behind a comma.
+#[test]
+fn a_variable_with_the_name_by() {
+    let text = "fn f(by: i64) -> i64 where true, by in 0..10 { by }
+fn g(by: i64) -> i64 where by in 0..10, by < 9, { by }
+fn h(derive: i64, by: i64) -> i64 where true, by == derive { by }
+fn k(by: Bool, n: i64) -> i64 where 0 <= n, by && true, by: 0 <= n { n }
+proc main() -> i64 { f(3) + g(2) + h(1, 1) + k(true, 4) - 10 }
+";
+    assert_eq!(runs(text), "");
+}
+
+/// What stands behind a broken interface or instance is there.
+#[test]
+fn what_follows_a_broken_interface() {
+    let after = "const NEXT: i64 = 7;
+rec { proc a(n: i64) -> i64 { if n < 1 { 0 } else { b(n - 1) } } proc b(n: i64) -> i64 { a(n) } }
+const LATER: i64 = NEXT;
+rec { export proc c(n: i64) -> i64 { if n < 1 { 0 } else { c(n - 1) } } }
+bench \"one\" { 1 }
+proc main() -> i64 { a(LATER) + c(NEXT) }
+";
+    for broken in ["interface Broken(T: Own);", "interface Broken(T: Own", "interface Broken(T: Own) { fn f(x: T) -> }", "instance Broken;"]
+    {
+        for after in [after, &after[after.find("rec").expect("a group")..].replace("NEXT", "3")] {
+            let out = check(&format!("import \"std/bench.vow\";\n{broken}\n{after}"));
+            assert!(out.contains("main.vow:") && out.contains("E0100") && out.contains("1 error(s)"), "{broken}\n{out}");
+        }
+    }
+}
+
+/// What a call in a group takes is said once.
+#[test]
+fn expand_of_a_group() {
+    let dir = TempDir::new("expand-group");
+    let text = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+rec {
+  proc a(n: i64) -> i64 { if Rank.le(n, 0) { 0 } else { b(n - 1) } }
+  proc b(n: i64) -> i64 { if Rank.le(n, 1) { 1 } else { a(n - 1) } }
+}
+proc main() -> i64 { a(3) }
+";
+    write(&dir, &[("main.vow", text)]);
+    let out = vow(&["expand", s(&dir.path("main.vow"))]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    for at in ["4:30", "5:30"] {
+        let line = format!("main.vow:{at} takes `i64.Rank.le`");
+        assert_eq!(out.stdout.matches(&line).count(), 1, "{line}\n{}", out.stdout);
+    }
+}

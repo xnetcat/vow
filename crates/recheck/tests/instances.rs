@@ -6,7 +6,7 @@ mod common;
 
 use common::terms::*;
 use common::{read, repo, std_sources};
-use vow_core::{Decl, MemberOf, Span, Term, TermRef};
+use vow_core::{Decl, MemberOf, Mult, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::statement::Statements;
 use vow_recheck::Rechecker;
@@ -613,8 +613,9 @@ fn only_the_record_makes_an_instance() {
         for (file, text) in (0..).zip(&p.texts) {
             statements.read(file, text);
         }
-        // Without a record it is a function given by hand, which only the call for a nested type cannot have.
-        for (change, first) in [(&without as &dyn Fn(&Decl) -> Decl, "deep"), (&of_a, "B.Size.twice")] {
+        // Without a record the law about it, which says that it is one, has no function that it could be about. And nothing can be
+        // the member of a type under the name of another.
+        for (change, first) in [(&without as &dyn Fn(&Decl) -> Decl, "B.Size.small"), (&of_a, "B.Size.size")] {
             let refused = |add: &mut dyn FnMut(&Decl) -> bool| p.decls.iter().map(change).find(|d| !add(d)).map(|d| d.name().to_string());
             let mut rc = Rechecker::new();
             let mut env = Env::new();
@@ -725,5 +726,115 @@ fn deep(x: {ty}) -> {ty} {{ all(x, {value}) }}\n",
         assert_eq!(hidden("P.R.f3"), ["A.R.f3", "B.R.f2"]);
         assert_eq!(hidden("P.R.l3"), ["A.R.f3", "A.R.l3", "B.R.f2", "B.R.l2"]);
         assert_eq!(hidden("all").len(), 16);
+    });
+}
+
+/// Two interfaces, the second for all types, and types without an instance of them.
+const MEMBERS: &str = "type P(X: Type, Y: Type) { p(x: X, y: Y) }
+type H : Own { h(n: i64) }
+interface I(T: Type) {
+  fn m(x: T) -> i64;
+  fn n(x: T, i: i64) -> Bool where 0 <= i;
+  law l(x: T) -> m(x) == m(x);
+}
+interface L(T: Own) { fn s(ref x: T) -> i64; fn t(ref x: T, y: T) -> i64; }
+instance I(i64) { fn m(x) { x } fn n(x, i) { x <= i } }
+";
+
+/// The last declaration of `MEMBERS` with `text` behind it as the function `of.member` of an instance, by its record.
+fn as_member(text: &str, of: &str, member: &str) -> (Vec<Decl>, Decl) {
+    let mut decls = program(&format!("{MEMBERS}{text}\n")).decls;
+    let Some(Decl::Fn(f)) = decls.pop() else { panic!("a function") };
+    let member_of = Some(MemberOf { of: Some(of.into()), member: member.into() });
+    decls.retain(|d| **d.name() != format!("{of}.{member}"));
+    (decls, Decl::Fn(vow_core::FnDecl { name: format!("{of}.{member}").into(), member: member_of, ..f }))
+}
+
+/// A function that says it is a member of an instance has the type that the interface says, for its type. Whoever calls the
+/// function that stands for the member is checked by that type.
+#[test]
+fn a_recorded_member_has_the_type_of_the_interface() {
+    vow_kernel::with_big_stack(|| {
+        let both = "ghost X: Type, ghost Y: Type";
+        let m = "instance I(P(X: Type, Y: Type)) where X: I { fn m(x) { I.m(x.x) } fn n(x, i) { true } }\n";
+        let right = [
+            (format!("fn f({both}, x: P(X, Y), i: i64) -> Bool where X: I, 0 <= i {{ I.n(x.x, i) }}"), "P", "I.n"),
+            (format!("fn f({both}, x: P(X, Y), i: i64) -> Bool where 0 <= i {{ true }}"), "P", "I.n"),
+            ("fn f(x: Bool) -> i64 { 1 }".into(), "Bool", "I.m"),
+            // What is lent of a type whose values may be copied is a value like any other.
+            (format!("fn f({both}, x: P(X, Y)) -> i64 {{ 1 }}"), "P", "L.s"),
+            (format!("fn f({both}, x: P(X, Y), y: P(X, Y)) -> i64 {{ 1 }}"), "P", "L.t"),
+            ("fn f(ref x: H) -> i64 { 1 }".into(), "H", "L.s"),
+            ("fn f(ref x: H, y: H) -> i64 { match y { h(n) => n } }".into(), "H", "L.t"),
+        ];
+        for (text, of, member) in right {
+            let (before, f) = as_member(&text, of, member);
+            assert_eq!(accepted(&before, &f), (true, true), "{of}.{member}: {text}");
+        }
+        let wrong = [
+            ("another argument type", format!("fn f({both}, x: Bool, i: i64) -> Bool where 0 <= i {{ true }}"), "P", "I.n"),
+            ("the pair the other way around", format!("fn f({both}, x: P(Y, X), i: i64) -> Bool where 0 <= i {{ true }}"), "P", "I.n"),
+            ("one parameter twice", format!("fn f({both}, x: P(Y, Y), i: i64) -> Bool where 0 <= i {{ true }}"), "P", "I.n"),
+            ("another type at the end", format!("fn f({both}, x: P(X, Y), i: Bool) -> Bool where i {{ true }}"), "P", "I.n"),
+            ("another condition", format!("fn f({both}, x: P(X, Y), i: i64) -> Bool where 1 <= i {{ true }}"), "P", "I.n"),
+            ("a condition that runs", format!("fn f({both}, x: P(X, Y), i: i64, h: 0 <= i) -> Bool {{ true }}"), "P", "I.n"),
+            ("a value that does not run", format!("fn f({both}, ghost x: P(X, Y)) -> i64 {{ 1 }}"), "P", "I.m"),
+            ("fewer parameters", format!("fn f({both}, x: P(X, Y), i: i64) -> Bool {{ true }}"), "P", "I.n"),
+            ("more parameters", format!("fn f({both}, x: P(X, Y), i: i64, j: i64) -> Bool where 0 <= i {{ true }}"), "P", "I.n"),
+            ("another result type", format!("fn f({both}, x: P(X, Y)) -> Bool {{ true }}"), "P", "I.m"),
+            ("one parameter of the type", "fn f(ghost X: Type, x: P(X, X)) -> i64 { 1 }".into(), "P", "I.m"),
+            ("no parameter of the type", "fn f(x: P(i64, i64)) -> i64 { 1 }".into(), "P", "I.m"),
+            ("a type that is owned", "fn f(x: H) -> i64 { match x { h(n) => n } }".into(), "H", "I.m"),
+            ("taken, not lent", "fn f(x: H) -> i64 { match x { h(n) => n } }".into(), "H", "L.s"),
+            ("lent, not taken", "fn f(ref x: H, ref y: H) -> i64 { 1 }".into(), "H", "L.t"),
+            ("a law about something else", format!("{m}fn f({both}, x: P(X, Y)) -> 0 <= 1 {{ auto }}"), "P", "I.l"),
+            ("no interface", "fn f(x: Bool) -> i64 { 1 }".into(), "Bool", "I.k"),
+            ("a function that stands for no member", "fn k(x: Bool) -> i64 { 1 } fn f(x: Bool) -> i64 { 1 }".into(), "Bool", "k"),
+            ("a proc", "proc f(x: Bool) -> i64 { 1 }".into(), "Bool", "I.m"),
+        ];
+        let mut taken = Vec::new();
+        for (what, text, of, member) in wrong {
+            let (before, f) = as_member(&text, of, member);
+            let Decl::Fn(new) = &f else { panic!("a function") };
+            // It is the record that is wrong.
+            assert_eq!(accepted(&before, &Decl::Fn(vow_core::FnDecl { member: None, ..new.clone() })), (true, true), "{what}");
+            let answers = accepted(&before, &f);
+            taken.extend((answers != (false, false)).then(|| format!("{what}: {answers:?}")));
+            let group = Decl::Rec(vow_core::RecDecl { first: new.clone(), rest: Vec::new(), span: Span::NONE });
+            assert_eq!(accepted(&before, &group), (false, false), "{what}, in a group");
+        }
+        assert_eq!(taken, [""; 0], "the kernel and the second checker");
+        // Nor is it one under another name.
+        let (before, f) = as_member("fn f(x: Bool) -> i64 { 1 }", "Bool", "I.m");
+        let Decl::Fn(f) = f else { panic!("a function") };
+        assert_eq!(accepted(&before, &Decl::Fn(vow_core::FnDecl { name: "f".into(), ..f })), (false, false), "another name");
+    });
+}
+
+/// In a function with `where T: L` the member is a parameter, and the call is checked by the type that this has.
+#[test]
+fn a_member_that_is_a_parameter_has_its_own_type() {
+    vow_kernel::with_big_stack(|| {
+        let mut sources = std_sources();
+        sources.push((format!("{MEMBERS}fn f(ghost T: Own, ref x: T) -> i64 where T: L {{ L.s(x) }}\n"), false));
+        let (mut globals, mut env, mut decls) = (Globals::with_builtins(), Env::new(), Vec::new());
+        for (file, (text, allow_builtin)) in (0..).zip(&sources) {
+            let options = ParseOptions { allow_builtin: *allow_builtin, visible: None };
+            decls.extend(parse_file(&mut globals, file, text, &options).expect("it is right"));
+        }
+        let Some(Decl::Fn(f)) = decls.pop() else { panic!("a function") };
+        decls.iter().for_each(|d| assert!(env.check_decl(d).is_ok(), "{}", d.name()));
+        let at = f.params.iter().position(|p| &*p.name == "T.L.s").expect("the member");
+        let mut accepts = |change: &dyn Fn(&mut Mult, &mut TermRef)| {
+            let (mut f, mut ty) = (f.clone(), (*f.params[at].ty).clone());
+            let Term::Pi { mult, dom, .. } = &mut ty else { panic!("a function type") };
+            change(mult, dom);
+            (f.name, f.params[at].ty) = (format!("f{}", env.steps()).into(), mk(ty));
+            env.check_decl(&Decl::Fn(f)).is_ok()
+        };
+        assert!(accepts(&|_, _| ()));
+        assert!(!accepts(&|mult, dom| (*mult, *dom) = (Mult::Many, gl("i64"))), "another type");
+        assert!(!accepts(&|mult, _| *mult = Mult::Ghost), "a value that does not run");
+        assert!(!accepts(&|mult, _| *mult = Mult::Linear), "a value that is taken");
     });
 }

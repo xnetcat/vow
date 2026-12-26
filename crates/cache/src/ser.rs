@@ -1032,7 +1032,8 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
 }
 
 /// Globals whose meaning checking `d` depends on although `d` does not name them: `Str`,
-/// the type the kernel gives every string literal, and `f64`, that of a float literal.
+/// the type the kernel gives every string literal, `f64`, that of a float literal, and for a function
+/// of an instance the type it is about and the member of the interface, whose type it must have.
 /// Sorted.
 pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
     let (mut string, mut float) = (false, false);
@@ -1049,6 +1050,13 @@ pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
     if float {
         out.push(Name::from(vow_core::builtins::F64));
     }
+    for f in d.fns() {
+        if let Some(MemberOf { of: Some(of), member }) = &f.member {
+            out.extend([of.clone(), member.clone()]);
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 

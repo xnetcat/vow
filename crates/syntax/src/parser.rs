@@ -561,7 +561,8 @@ impl<'a> Parser<'a> {
 
     /// Steps over the rest of an interface or an instance: its members start like declarations.
     fn over_members(&mut self) {
-        while !matches!(self.cur(), Tok::Eof | Tok::LBrace) && !is_decl_start(self.cur()) && !self.at_named() {
+        let next = |p: &Self| is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() || p.at_group();
+        while !matches!(self.cur(), Tok::Eof | Tok::LBrace) && !next(self) {
             self.bump();
         }
         if self.eat(Tok::LBrace) {
@@ -945,7 +946,7 @@ impl<'a> Parser<'a> {
 
     /// Whether `by derive` stands here. Elsewhere `by` is a name, which no other name follows.
     fn at_by(&self) -> bool {
-        self.at_word(BY) && matches!(self.peek(1), Tok::Ident(_))
+        self.at_word(BY) && matches!(self.peek(1), Tok::Ident(w) if w == "derive")
     }
 
     /// `"interface" path params where? "{" member* "}"`,

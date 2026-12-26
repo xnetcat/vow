@@ -152,7 +152,7 @@ fn from_instances(parsed: &Parsed, d: &Decl, shown: &str) -> Vec<(u32, String)> 
             out.push((f.span.start, format!("// `{}` takes for its `where`, behind the type\n{lines}", f.name)));
         }
         let mut calls: Vec<(Span, Vec<Name>)> = Vec::new();
-        for (at, name) in vow_kernel::members_in(d, &|n| parsed.members.contains_key(n)) {
+        for (at, name) in vow_kernel::members_in(f, &|n| parsed.members.contains_key(n)) {
             match calls.iter_mut().find(|c| c.0 == at) {
                 Some(c) => c.1.push(name),
                 None => calls.push((at, vec![name])),

@@ -669,6 +669,7 @@ impl Core {
         params(&mut ck, &mut ctx, &f.params, true)?;
         let sort = ck.check_type(&mut ctx, &f.ret)?;
         lent_result(&f.lends, &f.params, sort, f.export, f.span)?;
+        ck.has_type_of_member(f)?;
         if let Some(m) = &f.decreases {
             ck.check(&mut ctx, m, &global(I64), Mode::Ghost, Pos::Other)?;
         }
@@ -824,9 +825,13 @@ fn lent_result(lends: &Lends, params: &[Param], sort: Sort, host: bool, span: Sp
 
 /// Refuses a group whose members are not all procs or all `fn`s with a measure.
 fn one_kind(r: &RecDecl) -> R<()> {
-    let right = |f: &&FnDecl| f.kind == r.first.kind && !f.constant && (f.kind == FnKind::Proc || f.decreases.is_some());
+    let right =
+        |f: &&FnDecl| f.kind == r.first.kind && !f.constant && f.member.is_none() && (f.kind == FnKind::Proc || f.decreases.is_some());
     match r.members().find(|f| !right(f)) {
-        Some(f) => err(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is a `fn` without a measure, or not of the same kind", f.name)),
+        Some(f) => {
+            let what = "is a `fn` without a measure, not of the same kind, or a member of an instance";
+            err(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group {what}", f.name))
+        }
         None => Ok(()),
     }
 }

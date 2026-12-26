@@ -170,6 +170,53 @@ fn interfaces_and_instances() {
     assert!(why.contains("ge"), "{why}");
 }
 
+/// In an instance the last part of a name is enough for a member of an interface of another file: for one that the interface
+/// has a body for, and for one that the instance writes further down. Another function of that name is not meant.
+#[test]
+fn short_names_of_an_imported_interface() {
+    let dir = directory("rename-short");
+    let head = "interface Rank(T: Own) {
+  fn one(ref x: T) -> i64;
+  fn two(ref x: T) -> i64 { one(x) }
+  fn three(ref x: T) -> i64;
+}
+";
+    let seat = "import \"rank.vow\";
+type Seat { at(row: i64) }
+fn Rank.four(x: i64) -> i64 { x }
+fn four(x: i64) -> i64 { x }
+instance Rank(Seat) { fn three(x) { one(x) + two(x) + four(1) } fn one(x) { x.row } }
+fn two(x: i64) -> i64 { x }
+";
+    let files: Texts = [("rank.vow", head), ("seat.vow", seat)].map(|(n, t)| (n.to_string(), t.to_string())).into();
+    write(&dir, &files);
+    assert!(codes(&dir, &files).values().all(Vec::is_empty), "{:?}", codes(&dir, &files));
+    let at = |file: &str, before: &str| files[file].find(before).expect("the place") + before.len();
+    let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
+    let path = dir.join("seat.vow");
+    session.engine.set_text(&path, &path.to_string_lossy(), files["seat.vow"].as_str().into());
+    for (before, file, declared) in [
+        ("fn three(x) { ", "rank.vow", "  fn "),
+        ("fn three(x) { one(x) + ", "rank.vow", ";\n  fn "),
+        ("two(x) + ", "seat.vow", "fn Rank.four(x: i64) -> i64 { x }\nfn "),
+    ] {
+        let found = session.definition(&path, at("seat.vow", before), &|| false).unwrap_or_else(|_| panic!("nobody stopped it"));
+        let found: Vec<_> = found.iter().map(|p| (p.canon.clone(), p.range.start)).collect();
+        assert_eq!(found, [(dir.join(file), at(file, declared))], "behind {before:?}");
+    }
+    for (file, before, new, seat) in [
+        ("rank.vow", ";\n  fn ", "second", seat.replace(" two(x) ", " second(x) ")),
+        ("rank.vow", "  fn ", "first", seat.replace(" one(x) ", " first(x) ")),
+        ("seat.vow", "row }}\nfn ".replace("}}", "} }").as_str(), "other", seat.replace("fn two(", "fn other(")),
+    ] {
+        let out = rename(&dir, &files, file, at(file, before), new).unwrap_or_else(|why| panic!("{new}: {why}"));
+        assert_eq!(out["seat.vow"], seat, "{new}");
+        write(&dir, &out);
+        assert!(codes(&dir, &out).values().all(Vec::is_empty), "{new}: {:?}", codes(&dir, &out));
+        write(&dir, &files);
+    }
+}
+
 /// The names that no file writes where they are needed (`?`, `auto`, `derive`, `provide`), and those
 /// that somebody outside knows.
 #[test]

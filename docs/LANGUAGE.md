@@ -1488,7 +1488,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    function, in a call such as `id(2)`, in a constructor.
 5. **Functions as arguments.** `where T: Rank` stands for parameters right behind `T`, one for each member, and an instance for a function for each,
    with the names `T.Rank.le` and `Seat.Rank.le`. Both checkers check every law of every instance like any other function. What makes a function the
-   one of an instance is a record in its declaration, which only `instance` writes: a `fn Seat.Rank.le` is none. `vow expand` lists the parameters and
+   one of an instance is a record in its declaration, which only `instance` writes: a `fn Seat.Rank.le` is none. Both checkers refuse the
+   record on a function that has not the type which the interface says for that type. `vow expand` lists the parameters and
    what each call takes. When the program runs nothing is looked up or passed (9.2): `least` for `i64` is the same machine code as a function
    with `<=` in it.
    A law of a type with parameters that asks for laws itself is passed in short: the function, the parameters of its type, `_` and the
@@ -3046,15 +3047,15 @@ code is missing here):
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E1105` | A `const` with a value that is not known when the program is compiled |
-| `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters |
+| `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters, or a parameter twice |
 | `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
 | `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
-| `E1123` | An instance for something that is no type, or for only some of the types that a type with parameters makes |
+| `E1123` | An instance for something that is no type, for only some of the types that a type with parameters makes, or for an owned type when the interface is for `T: Type` |
 | `E1124` | An instance that is neither in the file of its interface nor in that of its type |
 | `E1125` | A second instance of an interface for a type |
-| `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit |
+| `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit or names a parameter twice |
 | `E1127` | A call whose arguments have different types, each with its own instance of the interface that the call needs |
-| `E1128` | A type without the instance that a call needs |
+| `E1128` | A type without the instance that a call needs, or a function that is recorded as a member and has another type than the interface says |
 | `E1129` | `instance .. by derive` for an interface of which nothing says how to derive it |
 | `E1150` | A sum, difference or product that does not fit into an `i64`, or with `overflow prove` one that may not (5.13) |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
@@ -3178,7 +3179,7 @@ code is missing here):
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
 | `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
-| `E2661` | An argument for a member of an interface that is not the one of the type |
+| `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
