@@ -180,7 +180,7 @@ wants no motion, things are at their goal at once.
   7,425 slots of the 8,192 that are allowed in `linux.loop_`, and 4,720 on macOS in `shell.move`. A field more in `linux.Host` costs about 26 in `linux.loop_`.
 - The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C. A file at the path `std/ui/NAME` can import them for
   `vow check` and in an editor (`load_to_read`), so that they can be worked on. No command that makes or runs a program allows that.
-- On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`wire.wait`). A request is sent by a copy of
+- On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`socket.wait`). A request is sent by a copy of
   the process, which writes the status, the length and the text into its pipe. An answer that is shorter than its length counts as failed, so a process that is ended gives an answer, too.
 - `x11.request` and `wayland.message` ask for a proof (`where`) that the text fits into the two bytes that a message has for its length. X11 gets longer copied texts in
   parts of 16,000 bytes (INCR). By Wayland a file belongs to the message whose signature has one, and is taken from the queue before anything looks at the object.

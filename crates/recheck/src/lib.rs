@@ -323,6 +323,9 @@ fn extern_kind(e: &ExternDecl) -> Kind {
     match (e.kind, &e.params[..]) {
         (FnKind::Proc, _) => Kind::Proc { arity, body: false },
         (_, [s]) if &*e.name == STR_LEN && e.link == Link::Builtin && is(&s.ty, STR) && is(&e.ret, I64) => Kind::Length,
+        (_, [s, i, _, _]) if &*e.name == STR_BYTE && e.link == Link::Builtin && is(&s.ty, STR) && is(&i.ty, I64) && is(&e.ret, I64) => {
+            Kind::ByteAt
+        }
         _ => Kind::BuiltinFn { arity },
     }
 }

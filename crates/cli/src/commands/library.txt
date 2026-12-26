@@ -15,7 +15,7 @@ deque: Deque new of_vec len push_back push_front pop_front pop_back get swap fol
 derive: Data Ctor Field Term Attr Param Made has value code can quote applied binders fresh mentions
 encoding: hex unhex base64 base64url unbase64 unbase64url percent unpercent form unform is_utf8 chars of_chars count repaired
 env: args var
-fs: read write append_text open create create_new append exists metadata Metadata list create_dir create_dir_all remove remove_dir rename copy_all seek join Files
+fs: read write append_text open create create_new append exists metadata Metadata list create_dir create_dir_all remove remove_dir rename copy_all seek join read_link resize lock find_lock Files
 fun: Proc Once new call drop once run drop_once
 hash: add of_bool of_float of_vec of_list of_option
 heap: Heap new len push pop of_vec to_vec free
@@ -83,6 +83,11 @@ fuzzy: Hit Match closest distance find free likeness rank typos
 rrule: Next Parsed Rule Unit Walk free free_walk next parse start
 grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_deep read rule show text
 jsonrpc: Answer Frame Reply Response Served answer bad_params call frame free no_method notify read read_all response together unframe
+sql: Value Kind Error message Done Count Rows none bind free_values As field of_int of_real of_bool of_str of_blob of_option read_int read_real read_bool read_str read_blob read_option quoted Conn close run exec script All all First first One one number insert_text insert Tx Begun Ended begin begin_read commit rollback Result within Step migrate Pool pool_new pool_of pool_share pool_close pool.take pool.give Source
+sqlite: open open_existing memory conn_of
+postgres: Options options Notice Conn Opened open connect sql close share ask simple copy_in Lines copy_out listen unlisten notify Heard wait
+redis: Options options Conn Opened open connect share close Value free_value Error message Reply Done Count Got cmd arg num ask Many send all together get set delete add publish subscribe wait
+kv: Error message Done Got Pairs Opened open close share get has count from prefix Batch batch set unset write write_later sync put delete write_if compact size check
 process: Command Stream Child End Output Asked command shell arg args dir env without_env clear_env input output_to errors_to pipes group session find run output feed pipeline start write close_input wait try_wait wait_until stop signal signal_group send terminate kill interrupt hangup signal_name is_fine id exit
 term: Term Event Mouse Next Opened open close next next_until write is suspend size_of is_terminal shows colours clean styled
 prompt: Answer line ask secret confirm choose spinner done failed

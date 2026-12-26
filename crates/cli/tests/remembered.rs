@@ -565,7 +565,10 @@ fn hashes_do_not_leave_the_library_unseen() {
     // This hash is seen, but it has no secret: it takes the rounds of `table.sip` with the seed of the filter as the key, as a filter can be
     // saved. `test.same_everywhere` in `std/bloom.vow` has the bits of one.
     let bloom = ["bloom.hash"];
-    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..]].concat();
+    // The pages of a database are found by their number. `tree_page` changes the note that a page was looked at. The writers sort the numbers
+    // first (`sqlite.keys`).
+    let sqlite = ["find_row", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
+    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..], &sqlite.each_ref().map(String::as_str)[..]].concat();
     seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
 }

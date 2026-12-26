@@ -1205,6 +1205,7 @@ type Q { q(a: P, n: i64) }
 type G(T: Type) { g(a: T, b: i64) }
 type R { r(lo: i64, hi: i64) where lo <= hi }
 type L : Own { l(items: vec.Vec(i64), n: i64) }
+type O : Own { o(p: P, s: Str) }
 type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
 type V : Own { v(p: P, q: Q, s: Str) }
@@ -1375,6 +1376,10 @@ fn new_fields_in_full() {
         (
             "fn t(b: B, n: i64) -> B { b with { p = b.p with { x = n } } }",
             "fn t(b: B, n: i64) -> B { match b { b(l, p) => B.b(l, P.p(n, p.y)) } }",
+        ),
+        (
+            "fn t(o: O) -> O { o with { p = o.p with { x = o.p.y, y = o.p.x } } }",
+            "fn t(o: O) -> O { match o { o(p, s) => O.o(P.p(p.y, p.x), s) } }",
         ),
     ] {
         in_full_is(short, long);

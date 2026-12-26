@@ -5,6 +5,7 @@ vow-backend:test:memory	367
 vow-cli:test:e2e	334
 vow-syntax:test:robust	291
 vow-recheck:test:agreement	240
+vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
 vow-recheck:test:fuzz	196
 vow-backend:test:par	174

@@ -123,6 +123,8 @@ pipe has gone.
 | `fs.open`, `fs.create`, `fs.create_new`, `fs.append` | a handle; `create_new` fails when the file is there |
 | `fs.copy(from, to)`, `fs.copy_all(from, to)` | by path, and between handles; a file is never copied onto itself |
 | `fs.seek`, `fs.position`, `fs.seek_end`, `fs.sync` | on handles of files |
+| `fs.resize(h, size)` | cuts a file or fills it with zeros |
+| `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly |
 | `fs.set_mode(h, mode)`, `fs.set_owner(h, uid, gid)` | permissions and owner of an open file; the owner first, since that clears setuid; -1 leaves an owner or a group as it is |
 | `fs.sync_path(path)` | `fs.sync` for a file or a directory by its path |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
@@ -363,7 +365,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 47 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 50 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the
