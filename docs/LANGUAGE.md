@@ -543,7 +543,9 @@ The file given on the command line is the root and must contain `main`; it can a
 `std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
-declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
+declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). The same holds for `DIR/NAME.vow`,
+which may also declare `DIR.*` when it is a part of the module `DIR.vow`, as `sqlite/page.vow` is. No two modules have
+one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,

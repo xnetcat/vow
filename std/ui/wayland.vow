@@ -10,7 +10,7 @@ import "std/io.vow";
 import "std/float.vow";
 import "std/ui/paint.vow";
 import "std/ui/shell.vow";
-import "std/ui/wire.vow";
+import "std/ui/socket.vow";
 import "std/ui/keymap.vow";
 import "std/ui/desk.vow";
 
@@ -74,7 +74,7 @@ type wayland.Now {
 type wayland.Link : Own {
   link(
     fd: i64, got: Str, at: i64, fds: vec.Vec(i64), gone: Bool, own: Str, work: Str, said: Str,
-    sources: vec.Vec(i64), coming: wire.Coming, d: desk.Desk, h: wayland.Has, i: wayland.Ids,
+    sources: vec.Vec(i64), coming: socket.Coming, d: desk.Desk, h: wayland.Has, i: wayland.Ids,
     p: wayland.Pictures, n: wayland.Now
   ),
 }
@@ -86,22 +86,22 @@ proc wayland.free(l: wayland.Link) {
         let done = wayland.unmap(p.map, std.max(p.size, 0));
       }
       if p.file != 0 {
-        let done = wire.close(wire.int(p.file));
+        let done = socket.close(socket.int(p.file));
       }
-      let done = wire.close(wire.int(fd));
-      wire.give(n.mem);
+      let done = socket.close(socket.int(fd));
+      socket.give(n.mem);
       Str.drop(got);
       vec.drain(fds, proc(f) => {
-        let done = wire.close(wire.int(f));
+        let done = socket.close(socket.int(f));
       });
       Str.drop(own);
       Str.drop(work);
       Str.drop(said);
       vec.drop(sources);
       if 0 <= coming.from {
-        let done = wire.close(wire.int(coming.from));
+        let done = socket.close(socket.int(coming.from));
       }
-      wire.free_coming(coming);
+      socket.free_coming(coming);
       desk.free(d)
     },
   }
@@ -112,7 +112,7 @@ proc wayland.free(l: wayland.Link) {
 // Appends a text with a zero at its end, up to a length that four divides; that of `s` is one.
 fn wayland.string(s: Str, ref x: Str) -> Str {
   let n = Str.len(x);
-  wire.put(Str.concat(wire.put(s, n + 1, 4), x), 0, 4 - i64.and(n, 3))
+  socket.put(Str.concat(socket.put(s, n + 1, 4), x), 0, 4 - i64.and(n, 3))
 }
 fn wayland.string_long(ghost s: Str, ref x: Str) -> Str.len(wayland.string(s, x))
   <= Str.len(s) + Str.len(x) + 8
@@ -121,28 +121,28 @@ fn wayland.string_long(ghost s: Str, ref x: Str) -> Str.len(wayland.string(s, x)
 }
 // The length has two bytes, and what does not fit would be read as the next message. Compositors refuse more than 4096 bytes.
 fn wayland.message(object: i64, op: i64, rest: Str) -> Str where Str.len(rest) <= 4088 {
-  let head = wire.put(wire.put("", object, 4), i64.or(i64.shl(8 + Str.len(rest), 16), op), 4);
-  wire.join(head, rest)
+  let head = socket.put(socket.put("", object, 4), i64.or(i64.shl(8 + Str.len(rest), 16), op), 4);
+  socket.join(head, rest)
 }
 // A message whose only argument is a text, 4000 bytes of it at most.
 fn wayland.saying(object: i64, op: i64, ref x: Str) -> Str {
-  let short = wire.part("", x, 0, 4000);
+  let short = socket.part("", x, 0, 4000);
   let r = wayland.message(object, op, wayland.string("", short));
   Str.drop(short);
   r
 }
 // Binds the thing with the number `name`, which is called `what`, to the new object `id`.
 fn wayland.bind(name: i64, ref what: Str, version: i64, id: i64) -> Str {
-  let short = wire.part("", what, 0, 100);
-  let s = wayland.string(wire.put("", name, 4), short);
+  let short = socket.part("", what, 0, 100);
+  let s = wayland.string(socket.put("", name, 4), short);
   Str.drop(short);
-  ghost let _ = wayland.string_long(wire.put("", name, 4), wire.part("", what, 0, 100));
+  ghost let _ = wayland.string_long(socket.put("", name, 4), socket.part("", what, 0, 100));
   ghost let few: Str.len(s) <= 200 = auto;
-  wayland.message(2, 0, wire.put(wire.put(s, version, 4), id, 4))
+  wayland.message(2, 0, socket.put(socket.put(s, version, 4), id, 4))
 }
 // Sends messages.
 proc wayland.give(l: wayland.Link, s: Str) -> wayland.Link {
-  let ok = wire.send(l.fd, s);
+  let ok = socket.send(l.fd, s);
   Str.drop(s);
   l with { gone = l.gone || !ok }
 }
@@ -152,11 +152,11 @@ proc wayland.send(l: wayland.Link, object: i64, op: i64, rest: Str) -> wayland.L
 }
 // The head of a message with files, `struct msghdr`: `n` bytes at mem + 1024, and `extra` bytes at mem + 128 for the files.
 proc wayland.head(mem: i64, n: i64, extra: i64) {
-  let s = wire.put(wire.put("", 0, 8), 0, 8);
-  let s = wire.put(wire.put(wire.put(wire.put(s, mem + 64, 8), 1, 8), mem + 128, 8), extra, 8);
-  let s = wire.put(wire.put(s, 0, 8), 0, 8);
-  let s = wire.put(wire.put(s, mem + 1024, 8), n, 8);
-  wire.copy_text(mem, s, Str.len(s));
+  let s = socket.put(socket.put("", 0, 8), 0, 8);
+  let s = socket.put(socket.put(socket.put(socket.put(s, mem + 64, 8), 1, 8), mem + 128, 8), extra, 8);
+  let s = socket.put(socket.put(s, 0, 8), 0, 8);
+  let s = socket.put(socket.put(s, mem + 1024, 8), n, 8);
+  socket.copy_text(mem, s, Str.len(s));
   Str.drop(s)
 }
 // Sends a message, with a file that the other side can use then, too.
@@ -166,14 +166,14 @@ proc wayland.send_file(l: wayland.Link, object: i64, op: i64, rest: Str, file: i
   let n = Str.len(s);
   let mem = l.n.mem;
   wayland.head(mem, n, 24);
-  let files = wire.put(
-    wire.put(wire.put(wire.put(wire.put("", 20, 8), 1, 4), 1, 4), file, 4), 0, 4
+  let files = socket.put(
+    socket.put(socket.put(socket.put(socket.put("", 20, 8), 1, 4), 1, 4), file, 4), 0, 4
   );
-  wire.copy_text(mem + 128, files, Str.len(files));
+  socket.copy_text(mem + 128, files, Str.len(files));
   Str.drop(files);
-  wire.copy_text(mem + 1024, s, n);
+  socket.copy_text(mem + 1024, s, n);
   Str.drop(s);
-  let sent = wayland.transmit(wire.int(l.fd), mem);
+  let sent = wayland.transmit(socket.int(l.fd), mem);
   l with { gone = l.gone || sent != n }
 }
 
@@ -196,24 +196,24 @@ proc wayland.turned(v: vec.Vec(i64)) -> vec.Vec(i64) {
 proc wayland.read(l: wayland.Link) -> wayland.Link {
   let mem = l.n.mem;
   wayland.head(mem, 65536, 512);
-  let n = wayland.receive(wire.int(l.fd), mem);
+  let n = wayland.receive(socket.int(l.fd), mem);
   if n <= 0 {
     l with { gone = true }
   } else {
     let s = wayland.copied(mem + 1024, n);
     let head = wayland.copied(mem, 56);
-    let used = std.min(wire.get(head, 40, 8), 512);
+    let used = std.min(socket.get(head, 40, 8), 512);
     Str.drop(head);
     let files = wayland.copied(mem + 128, used);
     let fds = loop (v: vec.Vec(i64) = vec.new(i64), i: i64 = 0) -> vec.Vec(i64) {
-      let long = wire.get(files, i, 8);
+      let long = socket.get(files, i, 8);
       if used < i + 20 || long < 20 {
         break(v)
       } else {
-        let v = if wire.get(files, i + 8, 4) == 1 && wire.get(files, i + 12, 4) == 1 {
+        let v = if socket.get(files, i + 8, 4) == 1 && socket.get(files, i + 12, 4) == 1 {
           loop (v: vec.Vec(i64) = v, k: i64 = i + 16) -> vec.Vec(i64) {
             if k + 4 <= i + long && k + 4 <= used {
-              continue(vec.push(v, wire.get(files, k, 4)), k + 4)
+              continue(vec.push(v, socket.get(files, k, 4)), k + 4)
             } else {
               break(v)
             }
@@ -226,7 +226,7 @@ proc wayland.read(l: wayland.Link) -> wayland.Link {
     };
     Str.drop(files);
     let rest = text.slice(l.got, l.at, Str.len(l.got));
-    let l = l with { got = wire.instead(l.got, wire.join(rest, s)), at = 0 };
+    let l = l with { got = socket.instead(l.got, socket.join(rest, s)), at = 0 };
     loop (l: wayland.Link = l, v: vec.Vec(i64) = wayland.turned(fds)) -> wayland.Link {
       if 0 < vec.len(v) {
         match vec.take_last(v) { removed(v, f) => continue(l with { fds = vec.push(l.fds, f) }, v) }
@@ -271,7 +271,7 @@ type wayland.New : Own { new(l: wayland.Link, id: i64) }
 proc wayland.make(l: wayland.Link, object: i64, op: i64, before: Str, rest: Str) -> wayland.New
   where Str.len(before) <= 100, Str.len(rest) <= 100 {
   let id = l.i.next;
-  let l = wayland.send(l, object, op, wire.join(wire.put(before, id, 4), rest));
+  let l = wayland.send(l, object, op, socket.join(socket.put(before, id, 4), rest));
   wayland.New.new(l with { i = l.i with { next = id + 1 } }, id)
 }
 
@@ -293,9 +293,9 @@ fn wayland.bound(was: wayland.Has, ref what: Str, n: i64) -> wayland.Has {
 }
 // Something that the compositor has. What is of use here is bound at once.
 proc wayland.global(l: wayland.Link, ref s: Str) -> wayland.Link {
-  let long = wire.get(s, 12, 4);
+  let long = socket.get(s, 12, 4);
   let what = text.slice(s, 16, 16 + long - 1);
-  let there = wire.get(s, 16 + i64.and(long + 3, 0 - 4), 4);
+  let there = socket.get(s, 16 + i64.and(long + 3, 0 - 4), 4);
   let most = match what {
     "wl_compositor" => 4,
     "wl_shm" => 1,
@@ -314,7 +314,7 @@ proc wayland.global(l: wayland.Link, ref s: Str) -> wayland.Link {
     l
   } else {
     let n = l.i.next;
-    let s = wayland.bind(wire.get(s, 8, 4), what, std.min(there, most), n);
+    let s = wayland.bind(socket.get(s, 8, 4), what, std.min(there, most), n);
     let h = wayland.bound(l.h, what, n);
     Str.drop(what);
     wayland.give(l with { h = h, i = l.i with { next = n + 1 } }, s)
@@ -324,18 +324,18 @@ proc wayland.global(l: wayland.Link, ref s: Str) -> wayland.Link {
 // The seat has a pointer (1) and a keyboard (2), now or later.
 proc wayland.pointing(l: wayland.Link) -> wayland.Link {
   let n = l.i.next;
-  let s = wayland.message(l.h.seat, 0, wire.put("", n, 4));
+  let s = wayland.message(l.h.seat, 0, socket.put("", n, 4));
   if l.h.shapes == 0 {
     wayland.give(l with { i = l.i with { pointer = n, next = n + 1 } }, s)
   } else {
-    let s = wire.join(s, wayland.message(l.h.shapes, 1, wire.put(wire.put("", n + 1, 4), n, 4)));
+    let s = socket.join(s, wayland.message(l.h.shapes, 1, socket.put(socket.put("", n + 1, 4), n, 4)));
     wayland.give(l with { i = l.i with { pointer = n, shape = n + 1, next = n + 2 } }, s)
   }
 }
 proc wayland.typing(l: wayland.Link) -> wayland.Link {
   let n = l.i.next;
   let seat = l.h.seat;
-  wayland.send(l with { i = l.i with { keyboard = n, next = n + 1 } }, seat, 1, wire.put("", n, 4))
+  wayland.send(l with { i = l.i with { keyboard = n, next = n + 1 } }, seat, 1, socket.put("", n, 4))
 }
 proc wayland.seated(l: wayland.Link, has: i64) -> wayland.Link {
   let l = if i64.and(has, 1) != 0 && l.i.pointer == 0 { wayland.pointing(l) } else { l };
@@ -354,7 +354,7 @@ proc wayland.pixels() -> Str {
     } else {
       let b = text.byte_at(rows, k);
       let color = if b == 35 { 4278190080 } else if b == 46 { 4294967295 } else { 0 };
-      continue(wire.put(s, color, 4), k + 1)
+      continue(socket.put(s, color, 4), k + 1)
     }
   };
   Str.drop(rows);
@@ -364,29 +364,29 @@ proc wayland.pixels() -> Str {
 fn wayland.arrow_of(pool: i64, compositor: i64) -> Str {
   let picture = pool + 1;
   let surface = pool + 2;
-  let form = wire.put(wire.put(wire.put("", picture, 4), 0, 4), 12, 4);
-  let s = wayland.message(pool, 0, wire.put(wire.put(wire.put(form, 17, 4), 48, 4), 0, 4));
-  let s = wire.join(s, wayland.message(compositor, 0, wire.put("", surface, 4)));
-  let s = wire.join(s, wayland.message(surface, 1, wire.put(wire.put("", picture, 4), 0, 8)));
-  let all = wire.put(wire.put(wire.put("", 0, 8), 12, 4), 17, 4);
-  wire.join(wire.join(s, wayland.message(surface, 9, all)), wayland.message(surface, 6, ""))
+  let form = socket.put(socket.put(socket.put("", picture, 4), 0, 4), 12, 4);
+  let s = wayland.message(pool, 0, socket.put(socket.put(socket.put(form, 17, 4), 48, 4), 0, 4));
+  let s = socket.join(s, wayland.message(compositor, 0, socket.put("", surface, 4)));
+  let s = socket.join(s, wayland.message(surface, 1, socket.put(socket.put("", picture, 4), 0, 8)));
+  let all = socket.put(socket.put(socket.put("", 0, 8), 12, 4), 17, 4);
+  socket.join(socket.join(s, wayland.message(surface, 9, all)), wayland.message(surface, 6, ""))
 }
 proc wayland.arrow(l: wayland.Link) -> wayland.Link {
-  let file = wire.int(wayland.new_file("vow-pointer"));
+  let file = socket.int(wayland.new_file("vow-pointer"));
   let sized = wayland.set_size(file, 816);
   let map = if sized == 0 { wayland.map(816, file) } else { -1 };
   if map == -1 {
     l
   } else {
     let s = wayland.pixels();
-    wire.copy_text(map, s, Str.len(s));
+    socket.copy_text(map, s, Str.len(s));
     Str.drop(s);
     let done = wayland.unmap(map, 816);
     let pool = l.i.next;
     let shm = l.h.shm;
     let s = wayland.arrow_of(pool, l.h.compositor);
-    let l = wayland.send_file(l, shm, 0, wire.put(wire.put("", pool, 4), 816, 4), file);
-    let done = wire.close(file);
+    let l = wayland.send_file(l, shm, 0, socket.put(socket.put("", pool, 4), 816, 4), file);
+    let done = socket.close(file);
     wayland.give(l with { i = l.i with { arrow = pool + 2, next = pool + 3 } }, s)
   }
 }
@@ -409,12 +409,12 @@ proc wayland.cursor(l: wayland.Link, kind: i64) -> wayland.Link {
       _ => 1,
     };
     let device = l.i.shape;
-    wayland.send(l, device, 1, wire.put(wire.put("", enter, 4), shape, 4))
+    wayland.send(l, device, 1, socket.put(socket.put("", enter, 4), shape, 4))
   } else {
     let l = if l.i.arrow == 0 { wayland.arrow(l) } else { l };
     let pointer = l.i.pointer;
     let arrow = l.i.arrow;
-    wayland.send(l, pointer, 0, wire.put(wire.put(wire.put("", enter, 4), arrow, 4), 0, 8))
+    wayland.send(l, pointer, 0, socket.put(socket.put(socket.put("", enter, 4), arrow, 4), 0, 8))
   }
 }
 
@@ -422,15 +422,15 @@ proc wayland.cursor(l: wayland.Link, kind: i64) -> wayland.Link {
 fn wayland.pixel(scale: f64, n: i64) -> i64 { f64.to_i64(f64.from_i64(n) *. scale /. 256.0) }
 
 fn wayland.pointer_ids(was: wayland.Now, scale: f64, op: i64, ref s: Str) -> wayland.Now {
-  let px = fn(at: i64) => wayland.pixel(scale, wire.signed(s, at, 4));
+  let px = fn(at: i64) => wayland.pixel(scale, socket.signed(s, at, 4));
   if op == 0 {
-    was with { enter = wire.get(s, 8, 4), x = px(16), y = px(20) }
+    was with { enter = socket.get(s, 8, 4), x = px(16), y = px(20) }
   } else if op == 2 {
     was with { x = px(12), y = px(16) }
   } else if op == 3 {
-    was with { serial = wire.get(s, 8, 4) }
+    was with { serial = socket.get(s, 8, 4) }
   } else if op == 6 {
-    was with { wheel = wire.get(s, 8, 4) == 0 }
+    was with { wheel = socket.get(s, 8, 4) == 0 }
   } else {
     was
   }
@@ -445,13 +445,13 @@ proc wayland.pointed_at(
   } else if op == 1 {
     desk.tell(d, shell.LEAVE(), 0, 0, 0, 0, "")
   } else if op == 3 {
-    let k = wire.get(s, 16, 4);
+    let k = socket.get(s, 16, 4);
     let n = if k == 272 { 1 } else if k == 273 { 3 } else { 0 };
-    desk.button(d, n, wire.get(s, 20, 4) == 1, x, y, state, wire.get(s, 12, 4))
+    desk.button(d, n, socket.get(s, 20, 4) == 1, x, y, state, socket.get(s, 12, 4))
   } else if op == 4 {
     // A wheel counts 10 or 15 for each notch.
-    let far = i64.shr_s(wire.signed(s, 16, 4), 2) * if wheel { 4 } else { 1 };
-    let down = wire.get(s, 12, 4) == 0;
+    let far = i64.shr_s(socket.signed(s, 16, 4), 2) * if wheel { 4 } else { 1 };
+    let down = socket.get(s, 12, 4) == 0;
     desk.tell(d, shell.WHEEL(), a, b, if down { 0 } else { far }, if down { far } else { 0 }, "")
   } else {
     d
@@ -469,26 +469,26 @@ fn wayland.repeats(sym: i64) -> Bool {
 }
 // `again`: the key repeats.
 proc wayland.key_ids(was: wayland.Now, op: i64, again: Bool, ref s: Str) -> wayland.Now {
-  let n = wire.get(s, 8, 4);
-  let m = wire.get(s, 12, 4);
+  let n = socket.get(s, 8, 4);
+  let m = socket.get(s, 12, 4);
   if op == 1 {
     was with { serial = n }
   } else if op == 2 {
     was with { held = 0 }
   } else if op == 3 {
-    let code = wire.get(s, 16, 4) + 8;
-    if wire.get(s, 20, 4) == 0 {
+    let code = socket.get(s, 16, 4) + 8;
+    if socket.get(s, 20, 4) == 0 {
       was with { held = if was.held == code { 0 } else { was.held } }
     } else {
       was with {
         serial = n,
         held = if again { code } else { was.held },
-        due = wire.now() + was.delay,
+        due = socket.now() + was.delay,
       }
     }
   } else if op == 4 {
-    let state = i64.or(i64.or(m, wire.get(s, 16, 4)), wire.get(s, 20, 4));
-    was with { state = i64.or(i64.and(state, 255), i64.shl(wire.get(s, 24, 4), 13)) }
+    let state = i64.or(i64.or(m, socket.get(s, 16, 4)), socket.get(s, 20, 4));
+    was with { state = i64.or(i64.and(state, 255), i64.shl(socket.get(s, 24, 4), 13)) }
   } else if op == 5 {
     was with { rate = n, delay = m }
   } else {
@@ -498,9 +498,9 @@ proc wayland.key_ids(was: wayland.Now, op: i64, again: Bool, ref s: Str) -> wayl
 proc wayland.key_at(d: desk.Desk, op: i64, state: i64, ref s: Str) -> desk.Desk {
   if op == 1 || op == 2 {
     desk.tell(d with { dead = 0 }, shell.AWAKE(), 2 - op, 0, 0, 0, "")
-  } else if op == 3 && wire.get(s, 20, 4) != 0 {
-    let time = wire.get(s, 12, 4);
-    desk.key(d with { up = time - 1 }, wire.get(s, 16, 4) + 8, state, time)
+  } else if op == 3 && socket.get(s, 20, 4) != 0 {
+    let time = socket.get(s, 12, 4);
+    desk.key(d with { up = time - 1 }, socket.get(s, 16, 4) + 8, state, time)
   } else {
     d
   }
@@ -514,7 +514,7 @@ proc wayland.contents(f: i64, n: i64) -> Str {
       break(s)
     } else {
       let got(result, b) = wayland.read_at(
-        65536, wire.int(f), Bytes.new(65536, 0), many, Str.len(s)
+        65536, socket.int(f), Bytes.new(65536, 0), many, Str.len(s)
       );
       let part = Bytes.to_str(b);
       let s = text.append_range(s, part, 0, std.max(result, 0));
@@ -537,10 +537,10 @@ proc wayland.keymap(d: desk.Desk, f: i64, n: i64) -> desk.Desk {
 }
 proc wayland.keyed(l: wayland.Link, op: i64, ref s: Str, file: i64) -> wayland.Link {
   if op == 0 {
-    let n = if wire.get(s, 8, 4) == 1 { wire.get(s, 12, 4) } else { 0 };
+    let n = if socket.get(s, 8, 4) == 1 { socket.get(s, 12, 4) } else { 0 };
     l with { d = wayland.keymap(l.d, file, n) }
   } else {
-    let again = l.n.rate != 0 && wayland.repeats(desk.sym(l.d, wire.get(s, 16, 4) + 8, 0));
+    let again = l.n.rate != 0 && wayland.repeats(desk.sym(l.d, socket.get(s, 16, 4) + 8, 0));
     let n = wayland.key_ids(l.n, op, again, s);
     l with { n = n, d = wayland.key_at(l.d, op, n.state, s) }
   }
@@ -575,13 +575,13 @@ proc wayland.without(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) {
 // Another program wants the text that was copied here.
 proc wayland.hand_over(l: wayland.Link, file: i64) -> wayland.Link {
   if 0 <= file {
-    wire.children();
+    socket.children();
     // Another process writes: who asked may take their time, half a minute, or be gone. The window is not its own, and does not stay open for it.
-    if wire.fork() == 0 {
-      let left = wire.alarm(30);
-      let done = wire.close(wire.int(l.fd));
-      let done = wire.write_all(file, l.own);
-      wire.exit(0)
+    if socket.fork() == 0 {
+      let left = socket.alarm(30);
+      let done = socket.close(socket.int(l.fd));
+      let done = socket.write_all(file, l.own);
+      socket.exit(0)
     }
   }
   l
@@ -597,7 +597,7 @@ proc wayland.selected(l: wayland.Link, offer: i64) -> wayland.Link {
   if old == 0 || old == offer { l } else { wayland.send(l, old, 2, "") }
 }
 fn wayland.kind_of(ref s: Str) -> i64 {
-  let kind = text.slice(s, 12, 12 + wire.get(s, 8, 4) - 1);
+  let kind = text.slice(s, 12, 12 + socket.get(s, 8, 4) - 1);
   let bit = match kind {
     "text/plain;charset=utf-8" => 1,
     "UTF8_STRING" => 2,
@@ -609,7 +609,7 @@ fn wayland.kind_of(ref s: Str) -> i64 {
 }
 // The clipboard, from our side (`source`) and from that of others.
 proc wayland.clipped(l: wayland.Link, object: i64, op: i64, ref s: Str, file: i64) -> wayland.Link {
-  let n = wire.get(s, 8, 4);
+  let n = socket.get(s, 8, 4);
   if object == l.i.source {
     if op == 1 {
       wayland.hand_over(l, file)
@@ -644,32 +644,32 @@ proc wayland.written(l: wayland.Link) -> wayland.Link {
     wayland.tell(l with { said = text.clear(l.said) }, shell.TYPED(), 0, 0, 0, 0, s)
   };
   // Nothing is worked on: that has to be said once.
-  let n = wire.get(l.work, 0, 4);
+  let n = socket.get(l.work, 0, 4);
   let work = text.slice(l.work, 4, Str.len(l.work));
   wayland.tell(l with { work = text.clear(l.work) }, shell.WORKED(), n, 0, 0, 0, work)
 }
 // What the message has as a text; with `at` the place of the caret in it comes first.
 fn wayland.says(ref s: Str, at: Bool) -> Str {
-  let long = wire.get(s, 8, 4);
+  let long = socket.get(s, 8, 4);
   let said = if long == 0 { "" } else { text.slice(s, 12, 12 + long - 1) };
   if at {
-    let k = wire.signed(s, 12 + i64.and(long + 3, 0 - 4), 4);
+    let k = socket.signed(s, 12 + i64.and(long + 3, 0 - 4), 4);
     let n = if k < 0 { Str.len(said) } else { std.min(k, Str.len(said)) };
-    wire.join(wire.put("", n, 4), said)
+    socket.join(socket.put("", n, 4), said)
   } else {
     said
   }
 }
 proc wayland.leaves(l: wayland.Link) -> wayland.Link {
   let input = l.i.input;
-  let end = wire.join(wayland.message(input, 2, ""), wayland.message(input, 7, ""));
+  let end = socket.join(wayland.message(input, 2, ""), wayland.message(input, 7, ""));
   wayland.give(l with { n = l.n with { caret = 0, typing = false } }, end)
 }
 proc wayland.inputs(l: wayland.Link, op: i64, ref s: Str) -> wayland.Link {
   if op == 2 {
-    l with { work = wire.instead(l.work, wayland.says(s, true)) }
+    l with { work = socket.instead(l.work, wayland.says(s, true)) }
   } else if op == 3 {
-    l with { said = wire.instead(l.said, wayland.says(s, false)) }
+    l with { said = socket.instead(l.said, wayland.says(s, false)) }
   } else if op == 5 {
     wayland.written(l)
   } else if op == 0 {
@@ -686,7 +686,7 @@ proc wayland.inputs(l: wayland.Link, op: i64, ref s: Str) -> wayland.Link {
 proc wayland.settled(l: wayland.Link, serial: i64) -> wayland.Link {
   let shell = l.i.shell;
   let l = wayland.again(l with { n = l.n with { ready = true }, p = l.p with { waits = true } });
-  wayland.send(l, shell, 4, wire.put("", serial, 4))
+  wayland.send(l, shell, 4, socket.put("", serial, 4))
 }
 proc wayland.resized(l: wayland.Link, w: i64, h: i64) -> wayland.Link {
   let wide = if w == 0 { l.n.wide } else { w };
@@ -706,14 +706,14 @@ proc wayland.released(l: wayland.Link, first: Bool) -> wayland.Link {
   if p.waits { wayland.again(l) } else { l }
 }
 proc wayland.shown(l: wayland.Link, object: i64, op: i64, ref s: Str) -> wayland.Link {
-  let n = wire.get(s, 8, 4);
+  let n = socket.get(s, 8, 4);
   if object == l.i.shell {
     wayland.settled(l, n)
   } else if object == l.i.top {
     if op == 1 {
       wayland.tell(l, desk.CLOSE(), 0, 0, 0, 0, "")
     } else if op == 0 {
-      wayland.resized(l, n, wire.get(s, 12, 4))
+      wayland.resized(l, n, socket.get(s, 12, 4))
     } else {
       l
     }
@@ -729,13 +729,13 @@ proc wayland.shown(l: wayland.Link, object: i64, op: i64, ref s: Str) -> wayland
 proc wayland.meant(l: wayland.Link, object: i64, op: i64, ref s: Str, file: i64) -> wayland.Link {
   if object == 1 {
     if op == 0 {
-      let long = wire.get(s, 16, 4);
+      let long = socket.get(s, 16, 4);
       let why = text.slice(s, 20, 20 + long - 1);
       io.eprint_line($"the compositor says: {why}");
       Str.drop(why);
       l with { gone = true }
     } else if op == 1 {
-      l with { sources = wayland.without(l.sources, wire.get(s, 8, 4)) }
+      l with { sources = wayland.without(l.sources, socket.get(s, 8, 4)) }
     } else {
       l
     }
@@ -744,9 +744,9 @@ proc wayland.meant(l: wayland.Link, object: i64, op: i64, ref s: Str, file: i64)
   } else if object == l.i.asked {
     l with { i = l.i with { answered = object } }
   } else if object == l.h.base {
-    wayland.send(l, object, 3, wire.put("", wire.get(s, 8, 4), 4))
+    wayland.send(l, object, 3, socket.put("", socket.get(s, 8, 4), 4))
   } else if object == l.h.seat {
-    if op == 0 { wayland.seated(l, wire.get(s, 8, 4)) } else { l }
+    if op == 0 { wayland.seated(l, socket.get(s, 8, 4)) } else { l }
   } else if object == l.i.pointer {
     wayland.pointed(l, op, s)
   } else if object == l.i.keyboard {
@@ -766,15 +766,15 @@ proc wayland.meant(l: wayland.Link, object: i64, op: i64, ref s: Str, file: i64)
 
 // Files come in their own order beside the messages, so the messages that have one take it, whatever becomes of them: the map of the keyboard, and the wish for a text.
 proc wayland.heard(l: wayland.Link, ref s: Str) -> wayland.Link {
-  let object = wire.get(s, 0, 4);
-  let op = i64.and(wire.get(s, 4, 4), 65535);
+  let object = socket.get(s, 0, 4);
+  let op = i64.and(socket.get(s, 4, 4), 65535);
   if (object == l.i.keyboard && object != 0 && op == 0)
     || (op == 1 && wayland.is_in(l.sources, object)) {
     match wayland.file(l) {
       file(l, f) => {
         let l = wayland.meant(l, object, op, s, f);
         if 0 <= f {
-          let done = wire.close(wire.int(f));
+          let done = socket.close(socket.int(f));
         }
         l
       },
@@ -787,7 +787,7 @@ proc wayland.heard(l: wayland.Link, ref s: Str) -> wayland.Link {
 proc wayland.sorted(l: wayland.Link) -> wayland.Link {
   loop (l: wayland.Link = l) -> wayland.Link {
     let left = Str.len(l.got) - l.at;
-    let n = wire.get(l.got, l.at + 6, 2);
+    let n = socket.get(l.got, l.at + 6, 2);
     if left < 8 || left < n || l.gone {
       break(l)
     } else if n < 8 {
@@ -826,7 +826,7 @@ proc wayland.want(l: wayland.Link) -> wayland.Link {
   if l.i.offer == 0 || l.i.texts == 0 {
     l
   } else {
-    let got(result, p) = wire.pipe();
+    let got(result, p) = socket.pipe();
     if result != 0 {
       io.eprint_line("there is no pipe for the text to paste");
       l
@@ -838,23 +838,23 @@ proc wayland.want(l: wayland.Link) -> wayland.Link {
       } else {
         "text/plain"
       };
-      let name = wire.part("", kind, 0, 100);
+      let name = socket.part("", kind, 0, 100);
       let s = wayland.string("", name);
       Str.drop(kind);
       Str.drop(name);
       let l = wayland.send_file(l, l.i.offer, 1, s, p.to);
-      let done = wire.close(p.to);
-      l with { coming = wire.begins(l.coming, p.from) }
+      let done = socket.close(p.to);
+      l with { coming = socket.begins(l.coming, p.from) }
     }
   }
 }
 // Nothing more comes: the program gets what there is, and the next question may be asked.
 proc wayland.pasted(l: wayland.Link) -> wayland.Link {
-  let done = wire.close(wire.int(l.coming.from));
+  let done = socket.close(socket.int(l.coming.from));
   let s = Str.clone(l.coming.s);
   let more = l.coming.more;
-  let none = wire.nothing() with { more = std.max(more - 1, 0) };
-  let l = l with { coming = wire.instead_of(l.coming, none) };
+  let none = socket.nothing() with { more = std.max(more - 1, 0) };
+  let l = l with { coming = socket.instead_of(l.coming, none) };
   let l = if Str.len(s) == 0 {
     Str.drop(s);
     l
@@ -865,29 +865,29 @@ proc wayland.pasted(l: wayland.Link) -> wayland.Link {
 }
 // Without what has come so far.
 proc wayland.refused(l: wayland.Link) -> wayland.Link {
-  wayland.pasted(l with { coming = wire.emptied(l.coming) })
+  wayland.pasted(l with { coming = socket.emptied(l.coming) })
 }
 // Reads what has come of the text that is to be pasted.
 proc wayland.received(l: wayland.Link) -> wayland.Link {
   if l.coming.from < 0 {
     l
   } else {
-    match wire.read_now(l.coming.from, "") {
+    match socket.read_now(l.coming.from, "") {
       piped(s, ended) => {
         let some = Str.len(s) != 0;
         let l = if some {
-          l with { coming = wire.goes_on(l.coming, s) }
+          l with { coming = socket.goes_on(l.coming, s) }
         } else {
           Str.drop(s);
           l
         };
-        if wire.MOST() < Str.len(l.coming.s) {
-          wire.too_long();
+        if socket.MOST() < Str.len(l.coming.s) {
+          socket.too_long();
           wayland.refused(l)
         } else if ended {
           wayland.pasted(l)
-        } else if wire.patience(l.coming) == 0 {
-          wire.too_late();
+        } else if socket.patience(l.coming) == 0 {
+          socket.too_late();
           wayland.refused(l)
         } else {
           l
@@ -900,18 +900,18 @@ proc wayland.received(l: wayland.Link) -> wayland.Link {
 // Waits at most `ms` milliseconds for something to happen, or until there is something from one of `others`; below 0 for ever. A key that is held down types again.
 proc wayland.poll(l: wayland.Link, others: vec.Vec(i64), ms: i64) -> wayland.Link {
   let l = wayland.sort(l);
-  let ms = wire.sooner(ms, if l.n.held == 0 { -1 } else { std.max(l.n.due - wire.now(), 0) });
-  let ms = wire.sooner(ms, wire.patience(l.coming));
+  let ms = socket.sooner(ms, if l.n.held == 0 { -1 } else { std.max(l.n.due - socket.now(), 0) });
+  let ms = socket.sooner(ms, socket.patience(l.coming));
   let others = if l.coming.from < 0 { others } else { vec.push(others, l.coming.from) };
-  let quiet = vec.len(l.d.out) != 0 || l.gone || !wire.wait(l.fd, others, ms);
+  let quiet = vec.len(l.d.out) != 0 || l.gone || !socket.wait(l.fd, others, ms);
   vec.drop(others);
   let l = wayland.received(if quiet { l } else { wayland.sort(wayland.read(l)) });
   if l.gone {
     wayland.tell(l, desk.CLOSE(), 0, 0, 0, 0, "")
-  } else if l.n.held != 0 && l.n.due <= wire.now() {
+  } else if l.n.held != 0 && l.n.due <= socket.now() {
     let code = l.n.held;
     let state = l.n.state;
-    let next = wire.now() + i64.div(1000, std.max(l.n.rate, 1));
+    let next = socket.now() + i64.div(1000, std.max(l.n.rate, 1));
     let l = l with { n = l.n with { due = next } };
     // The same key at the time when it went up: that is how X11 says it.
     l with { d = desk.key(l.d with { up = 1 }, code, state, 1) }
@@ -944,19 +944,19 @@ proc wayland.empty(l: wayland.Link) -> wayland.Link {
     l
   } else {
     let done = wayland.unmap(p.map, std.max(p.size, 0));
-    let done = wire.close(wire.int(p.file));
-    let s = wire.join(wayland.message(p.a, 0, ""), wayland.message(p.b, 0, ""));
+    let done = socket.close(socket.int(p.file));
+    let s = socket.join(wayland.message(p.a, 0, ""), wayland.message(p.b, 0, ""));
     let p = p with { pool = 0, map = 0, file = 0, a = 0, b = 0 };
-    wayland.give(l with { p = p }, wire.join(s, wayland.message(l.p.pool, 1, "")))
+    wayland.give(l with { p = p }, socket.join(s, wayland.message(l.p.pool, 1, "")))
   }
 }
 // Two pictures from `pool`, whose numbers follow its own.
 fn wayland.pictures(pool: i64, w: i64, h: i64) -> Str {
   let one = fn(id: i64, at: i64) => {
-    let form = wire.put(wire.put(wire.put(wire.put("", id, 4), at, 4), w, 4), h, 4);
-    wayland.message(pool, 0, wire.put(wire.put(form, w * 4, 4), 1, 4))
+    let form = socket.put(socket.put(socket.put(socket.put("", id, 4), at, 4), w, 4), h, 4);
+    wayland.message(pool, 0, socket.put(socket.put(form, w * 4, 4), 1, 4))
   };
-  wire.join(one(pool + 1, 0), one(pool + 2, w * h * 4))
+  socket.join(one(pool + 1, 0), one(pool + 2, w * h * 4))
 }
 fn wayland.roomy(
   was: wayland.Pictures, pool: i64, map: i64, size: i64, file: i64, w: i64, h: i64
@@ -982,7 +982,7 @@ fn wayland.roomy(
 proc wayland.room(l: wayland.Link, w: i64, h: i64) -> wayland.Link {
   let l = wayland.empty(l);
   let both = std.max(w * h * 8, 0);
-  let file = wire.int(wayland.new_file("vow"));
+  let file = socket.int(wayland.new_file("vow"));
   let sized = wayland.set_size(file, both);
   let map = if sized == 0 { wayland.map(both, file) } else { -1 };
   if map == -1 {
@@ -995,7 +995,7 @@ proc wayland.room(l: wayland.Link, w: i64, h: i64) -> wayland.Link {
       i = l.i with { next = pool + 3 },
       p = wayland.roomy(l.p, pool, map, both, file, w, h),
     };
-    let l = wayland.send_file(l, shm, 0, wire.put(wire.put("", pool, 4), both, 4), file);
+    let l = wayland.send_file(l, shm, 0, socket.put(socket.put("", pool, 4), both, 4), file);
     wayland.give(l, wayland.pictures(pool, w, h))
   }
 }
@@ -1022,23 +1022,23 @@ proc wayland.show(l: wayland.Link, ref c: paint.Canvas, a: paint.Area) -> waylan
 // Copies a part of the canvas to the picture at `to`.
 proc wayland.fill(to: i64, ref c: paint.Canvas, a: paint.Area) {
   let wide = std.max((a.x1 - a.x0) * 4, 0);
-  let from = wire.address(c.n, c.px);
+  let from = socket.address(c.n, c.px);
   loop (y: i64 = a.y0) -> Unit {
     if a.y1 <= y {
       break(Unit.unit)
     } else {
       let at = (y * c.w + a.x0) * 4;
-      wire.copy(to + at, from + at, wide);
+      socket.copy(to + at, from + at, wide);
       continue(y + 1)
     }
   }
 }
 // What makes the compositor show `picture`; `h` is new in it.
 fn wayland.shows(surface: i64, picture: i64, h: paint.Area) -> Str {
-  let s = wayland.message(surface, 1, wire.put(wire.put("", picture, 4), 0, 8));
-  let size = wire.put(wire.put("", h.x1 - h.x0, 4), h.y1 - h.y0, 4);
-  wire.join(
-    s, wayland.message(surface, 9, wire.join(wire.put(wire.put("", h.x0, 4), h.y0, 4), size))
+  let s = wayland.message(surface, 1, socket.put(socket.put("", picture, 4), 0, 8));
+  let size = socket.put(socket.put("", h.x1 - h.x0, 4), h.y1 - h.y0, 4);
+  socket.join(
+    s, wayland.message(surface, 9, socket.join(socket.put(socket.put("", h.x0, 4), h.y0, 4), size))
   )
 }
 fn wayland.given(was: wayland.Pictures, first: Bool) -> wayland.Pictures {
@@ -1069,9 +1069,9 @@ proc wayland.present(l: wayland.Link, ref c: paint.Canvas) -> wayland.Link {
     let s = if l.i.view == 0 {
       s
     } else {
-      wire.join(s, wayland.message(l.i.view, 2, wire.put(wire.put("", l.n.wide, 4), l.n.high, 4)))
+      socket.join(s, wayland.message(l.i.view, 2, socket.put(socket.put("", l.n.wide, 4), l.n.high, 4)))
     };
-    let s = wire.join(s, wayland.message(l.i.surface, 6, ""));
+    let s = socket.join(s, wayland.message(l.i.surface, 6, ""));
     wayland.give(l with { p = wayland.given(l.p, first) }, s)
   }
 }
@@ -1079,7 +1079,7 @@ proc wayland.present(l: wayland.Link, ref c: paint.Canvas) -> wayland.Link {
 proc wayland.title(l: wayland.Link, ref s: Str) -> wayland.Link {
   let top = l.i.top;
   // No title bar has room for more.
-  let short = wire.short(s, 4000);
+  let short = socket.short(s, 4000);
   let s = wayland.saying(top, 2, short);
   Str.drop(short);
   wayland.give(l, s)
@@ -1093,15 +1093,15 @@ fn wayland.form(source: i64, s: Str) -> Str where Str.len(s) <= 100 {
 // What it takes to say that the text of the object `source` is the clipboard now.
 proc wayland.offers(source: i64, device: i64, serial: i64) -> Str {
   let s = wayland.form(source, "text/plain;charset=utf-8");
-  let s = wire.join(s, wayland.form(source, "UTF8_STRING"));
-  let s = wire.join(s, wayland.form(source, "text/plain"));
-  wire.join(s, wayland.message(device, 1, wire.put(wire.put("", source, 4), serial, 4)))
+  let s = socket.join(s, wayland.form(source, "UTF8_STRING"));
+  let s = socket.join(s, wayland.form(source, "text/plain"));
+  socket.join(s, wayland.message(device, 1, socket.put(socket.put("", source, 4), serial, 4)))
 }
 proc wayland.offer(l: wayland.Link) -> wayland.Link {
   let clips = l.h.clips;
   let source = l.i.next;
-  let s = wayland.message(clips, 0, wire.put("", source, 4));
-  let s = wire.join(s, wayland.offers(source, l.i.device, l.n.serial));
+  let s = wayland.message(clips, 0, socket.put("", source, 4));
+  let s = socket.join(s, wayland.offers(source, l.i.device, l.n.serial));
   wayland.give(
     l with {
       i = l.i with { source = source, next = source + 1 },
@@ -1119,7 +1119,7 @@ proc wayland.paste(l: wayland.Link) -> wayland.Link {
     let s = Str.clone(l.own);
     wayland.tell(l, shell.PASTED(), 0, 0, 0, 0, s)
   } else if 0 <= l.coming.from {
-    l with { coming = wire.once_more(l.coming) }
+    l with { coming = socket.once_more(l.coming) }
   } else {
     wayland.want(l)
   }
@@ -1136,12 +1136,12 @@ proc wayland.write_at(l: wayland.Link, x: i64, y: i64, high: i64) -> wayland.Lin
     let on = high != 0;
     let s = if on == l.n.typing { "" } else { wayland.message(input, if on { 1 } else { 2 }, "") };
     let s = if on {
-      let area = wire.put(wire.put(wire.put(wire.put("", x, 4), y, 4), 1, 4), high, 4);
-      wire.join(s, wayland.message(input, 6, area))
+      let area = socket.put(socket.put(socket.put(socket.put("", x, 4), y, 4), 1, 4), high, 4);
+      socket.join(s, wayland.message(input, 6, area))
     } else {
       s
     };
-    let s = wire.join(s, wayland.message(input, 7, ""));
+    let s = socket.join(s, wayland.message(input, 7, ""));
     wayland.give(l with { n = l.n with { caret = caret, typing = on } }, s)
   }
 }
@@ -1156,7 +1156,7 @@ proc wayland.device(l: wayland.Link) -> wayland.Link {
   if clips == 0 || l.h.seat == 0 {
     l
   } else {
-    let seat = wire.put("", l.h.seat, 4);
+    let seat = socket.put("", l.h.seat, 4);
     match wayland.make(l, clips, 1, "", seat) {
       new(l, n) => l with { i = l.i with { device = n } },
     }
@@ -1167,7 +1167,7 @@ proc wayland.input(l: wayland.Link) -> wayland.Link {
   if inputs == 0 || l.h.seat == 0 {
     l
   } else {
-    let seat = wire.put("", l.h.seat, 4);
+    let seat = socket.put("", l.h.seat, 4);
     match wayland.make(l, inputs, 1, "", seat) {
       new(l, n) => l with { i = l.i with { input = n } },
     }
@@ -1177,26 +1177,26 @@ proc wayland.box(l: wayland.Link) -> wayland.Link {
   let compositor = l.h.compositor;
   let base = l.h.base;
   let new(l, surface) = wayland.make(l, compositor, 0, "", "");
-  let new(l, box) = wayland.make(l, base, 2, "", wire.put("", surface, 4));
+  let new(l, box) = wayland.make(l, base, 2, "", socket.put("", surface, 4));
   let new(l, top) = wayland.make(l, box, 1, "", "");
   l with { i = l.i with { surface = surface, shell = box, top = top } }
 }
 proc wayland.named(l: wayland.Link, ref name: Str) -> wayland.Link {
   let top = l.i.top;
-  let short = wire.short(name, 1000);
+  let short = socket.short(name, 1000);
   let s = wayland.saying(top, 3, short);
   Str.drop(short);
   let l = wayland.give(wayland.title(l, name), s);
-  wayland.send(l, top, 8, wire.put(wire.put("", 280, 4), 200, 4))
+  wayland.send(l, top, 8, socket.put(socket.put("", 280, 4), 200, 4))
 }
 proc wayland.bar(l: wayland.Link) -> wayland.Link {
   let deco = l.h.deco;
   if deco == 0 {
     l
   } else {
-    let top = wire.put("", l.i.top, 4);
+    let top = socket.put("", l.i.top, 4);
     match wayland.make(l, deco, 1, "", top) {
-      new(l, n) => wayland.send(l, n, 1, wire.put("", 2, 4)),
+      new(l, n) => wayland.send(l, n, 1, socket.put("", 2, 4)),
     }
   }
 }
@@ -1208,8 +1208,8 @@ proc wayland.fine(l: wayland.Link) -> wayland.Link {
     l
   } else {
     let surface = l.i.surface;
-    let new(l, view) = wayland.make(l, views, 1, "", wire.put("", surface, 4));
-    let new(l, fraction) = wayland.make(l, fractions, 1, "", wire.put("", surface, 4));
+    let new(l, view) = wayland.make(l, views, 1, "", socket.put("", surface, 4));
+    let new(l, fraction) = wayland.make(l, fractions, 1, "", socket.put("", surface, 4));
     l with { i = l.i with { view = view, fraction = fraction } }
   }
 }
@@ -1228,21 +1228,21 @@ proc wayland.begin(l: wayland.Link, ref name: Str, wide: i64, high: i64) -> wayl
 proc wayland.open(
   ref path: Str, ref name: Str, wide: i64, high: i64, alone: Bool
 ) -> wayland.Opened {
-  let fd = wire.open(path, false);
+  let fd = socket.open(path, false);
   if fd < 0 {
     wayland.Opened.error($"nothing answers at {path}")
   } else {
     let none = paint.nothing();
     let l = wayland.Link.link(
-      fd, "", 0, vec.new(i64), false, "", "", "", vec.new(i64), wire.nothing(), desk.new(),
+      fd, "", 0, vec.new(i64), false, "", "", "", vec.new(i64), socket.nothing(), desk.new(),
       wayland.Has.has(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
       wayland.Ids.ids(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
       wayland.Pictures.pictures(0, 0, 0, 0, 0, 0, false, false, none, none, none, 0, 0, 0, false),
       wayland.Now.now(
-        false, wide, high, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, false, 0, wire.room(70000)
+        false, wide, high, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, false, 0, socket.room(70000)
       ),
     );
-    let l = wayland.sync(wayland.send(l, 1, 1, wire.put("", 2, 4)));
+    let l = wayland.sync(wayland.send(l, 1, 1, socket.put("", 2, 4)));
     if l.gone || l.h.compositor == 0 || l.h.shm == 0 || l.h.base == 0 {
       wayland.free(l);
       wayland.Opened.error($"the compositor at {path} lacks what a window needs")
@@ -1289,8 +1289,8 @@ type wayland.Shot : Own { shot(l: wayland.Link, c: paint.Canvas) }
 proc wayland.shot(l: wayland.Link) -> wayland.Shot {
   let c = paint.canvas(l.p.bufw, l.p.bufh, 0);
   if l.p.map != 0 && c.n * 2 <= l.p.size {
-    wire.copy(
-      wire.address(c.n, c.px), l.p.map + if l.p.last == 2 { c.n } else { 0 }, std.max(c.n, 0)
+    socket.copy(
+      socket.address(c.n, c.px), l.p.map + if l.p.last == 2 { c.n } else { 0 }, std.max(c.n, 0)
     )
   }
   wayland.Shot.shot(l, c)

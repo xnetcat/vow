@@ -46,7 +46,7 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
     ("ui/macread.vow", include_str!("../../../std/ui/macread.vow")),
     ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
-    ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
+    ("ui/socket.vow", include_str!("../../../std/ui/socket.vow")),
     ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
     ("ui/keymap.vow", include_str!("../../../std/ui/keymap.vow")),
     ("ui/desk.vow", include_str!("../../../std/ui/desk.vow")),
@@ -55,9 +55,10 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/linux.vow", include_str!("../../../std/ui/linux.vow")),
 ];
 /// The modules of the standard library that a program gets only when it imports them, as
-/// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
-/// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
-/// imports other modules the same way.
+/// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow` or
+/// `DIR/NAME.vow` declares only names `NAME.*` (or `NAME`), and a part `DIR/X.vow` of the module
+/// `DIR.vow` also `DIR.*`. No two modules declare one name; tests in load.rs hold this. A module may
+/// contain `builtin` declarations, and imports other modules the same way.
 pub static STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
