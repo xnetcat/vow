@@ -11,6 +11,7 @@ pub mod fmt;
 pub mod foreign;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
+mod inside;
 pub mod library;
 pub use vow_lsp::{disk, json};
 pub mod load;
@@ -265,6 +266,12 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("postgres.vow", include_str!("../../../std/postgres.vow")),
     ("redis.vow", include_str!("../../../std/redis.vow")),
     ("query.vow", include_str!("../../../std/query.vow")),
+    ("query/words.vow", include_str!("../../../std/query/words.vow")),
+    ("query/types.vow", include_str!("../../../std/query/types.vow")),
+    ("query/schema.vow", include_str!("../../../std/query/schema.vow")),
+    ("query/check.vow", include_str!("../../../std/query/check.vow")),
+    ("query/says.vow", include_str!("../../../std/query/says.vow")),
+    ("said.vow", include_str!("../../../std/said.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -623,6 +630,9 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         diags.extend(texts.compare(decls.iter().filter_map(|(_, d)| env.decl(d.name())), &|n| env.decl(n)));
         let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
         said = texts.said(|file| own.contains(&file));
+    }
+    for d in &mut diags {
+        inside::point(d, &sources);
     }
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program

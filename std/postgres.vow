@@ -1413,7 +1413,7 @@ proc postgres.answer(s: postgres.State, a: sql.Ask) -> shared.Did(postgres.State
 // The same connection for std/sql.vow. Both are closed.
 proc postgres.sql(ref c: postgres.Conn) -> sql.Conn {
   sql.conn(
-    shared.clone(c.s), proc(s, a) => {
+    sql.Dialect.postgres, shared.clone(c.s), proc(s, a) => {
       let r = shared.use(s, a, postgres.answer);
       shared.Did.did(s, r)
     },

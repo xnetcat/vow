@@ -1108,7 +1108,7 @@ proc sqlite.conn_of(p: sqlite.Pager) -> sql.Opened {
     p
   };
   if sqlite.ok(p) {
-    sql.Opened.ok(sql.conn(sqlite.state_of(p), sqlite.answer, sqlite.close_state))
+    sql.Opened.ok(sql.conn(sql.Dialect.sqlite, sqlite.state_of(p), sqlite.answer, sqlite.close_state))
   } else {
     let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let e = match sqlite.answer_of(fault, sql.no_rows(0, 0)) {
@@ -1138,5 +1138,5 @@ proc sqlite.open_on(d: disk.Disk) -> sql.Opened { sqlite.conn_of(sqlite.open_pag
 
 // A database in memory, which is empty at first and is gone when it is closed.
 proc sqlite.memory() -> sql.Conn {
-  sql.conn(sqlite.state_of(sqlite.memory_pager()), sqlite.answer, sqlite.close_state)
+  sql.conn(sql.Dialect.sqlite, sqlite.state_of(sqlite.memory_pager()), sqlite.answer, sqlite.close_state)
 }

@@ -47,7 +47,7 @@ use vow_core::{Decl, Diag};
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
-pub use lexer::{passes_on, Tok, Token};
+pub use lexer::{passes_on, place_in_literal, Tok, Token};
 pub use made::{
     check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
     DERIVE_MODULE, MADE_FILE, MOST_MADE, MOST_STEPS, MOST_STEPS_IN_EDITOR,

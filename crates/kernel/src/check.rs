@@ -1783,6 +1783,10 @@ impl<'g> Checker<'g> {
         if self.in_laws > 0 || self.quiet {
             return self.err(E_AUTO_UNPROVED, span, "a condition of a law");
         }
+        if let Some(d) = self.unproved_says(goal, span) {
+            self.diags.push(d);
+            return Err(());
+        }
         let (argument, left) = why;
         let false_for = self.false_for(ctx, goal);
         let left = if false_for.is_some() { (None, None) } else { self.what_is_left(ctx, goal, left.as_deref(), span) };

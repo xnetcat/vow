@@ -1,0 +1,272 @@
+select * from items
+    good int text int real? text? any? int
+select count(*) from items
+    good int
+select id from items where count(*) = 1
+    `count` is a function over many rows and cannot be used here
+select a, count(*) from empty
+    good int? int
+select b, max(a) from empty
+    good text? int?
+select a, count(*) from empty group by a
+    good int int
+select 1 where 1 in (select note from items)
+    `1 in (select note from items)`: a whole number and a text do not fit together
+select id in (select note from items) from items
+    `id in (select note from items)`: a whole number and a text do not fit together
+select id in (select qty from items) from items
+    good int
+select name in (select note from items) from items
+    good int?
+select name not in (select note from items) from items
+    good int?
+select id in (1, null) from items
+    good int?
+select id not in (1, qty) from items
+    good int
+select items.id from items join lines on n = 1
+    good int
+select items.id from items join lines on id = item
+    `id`: more than one table has such a column; write the name of the table before it
+select items.id from items join lines on item = items.id
+    good int
+select items.id from items join lines on qty = 1 join empty on a = 1
+    good int
+select l.id from lines l join items i on l.item = i.id join lines m on n = 1
+    `n`: more than one table has such a column; write the name of the table before it
+select l.id from lines l join items i on n = 1 join lines m on m.id = l.id
+    `n`: more than one table has such a column; write the name of the table before it
+update items set qty = 1.5
+    `qty = 1.5`: a real number and a whole number do not fit together
+update items set qty = price
+    `qty = price`: a real number and a whole number do not fit together
+update items set price = qty
+    good
+update items set qty = null
+    `qty = null` may be null, and the column `qty` is `not null`
+update items set qty = qty + 1 where id = ?
+    good
+update items set qty = ?
+    `qty = ?`: a real number and a whole number do not fit together
+update items set price = ?
+    good
+update items set qty = 1, qty = 2
+    `qty` stands here for the second time
+select * from items where ok = 1
+    good int text int real? text? any? int
+select * from items where ok
+    good int text int real? text? any? int
+select sum(ok) from items
+    good int?
+select id == 1 from items
+    good int
+select items.id from items join lines
+    good int
+select ifnull(note, 'x') from items
+    good text
+select ifnull(qty, 'x') from items
+    `ifnull(qty, 'x')`: a text and a whole number do not fit together
+select coalesce(qty, 'x') from items
+    `coalesce(qty, 'x')`: a text and a whole number do not fit together
+select nullif(qty, 'x') from items
+    `nullif(qty, 'x')`: a text and a whole number do not fit together
+select nullif(qty, 1) from items
+    good int?
+select datetime('now'), strftime('%Y', 'now'), printf('%d', 1)
+    good text? text? text?
+insert into items(id, name, qty) values (1, 'z', 2) on conflict do nothing
+    good
+insert into items(id, name, qty) values (1, 'z', 2) on conflict do update set name = 'q'
+    good
+insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name
+    good
+insert into items(id, name, qty) values (1, 'z', 2) on conflict(name) do nothing
+    `(name)`: no key of the table has these columns
+insert into items(id, name, qty) select id, name, qty from items on conflict(id) do nothing
+    `on` cannot stand here: it is a word of SQL, and a name only in quotes
+insert into items(id, name, qty) select id, name, qty from items where true on conflict(id) do nothing
+    good
+insert into items(name, qty) values ('k', 2) returning id
+    good int
+insert into lines(item) values (1) returning *
+    good int int int text?
+insert into keyed(v) values (1)
+    good
+insert into keyed(id) values ('a')
+    good
+insert into items(name) values ('a')
+    a new row needs a value for the column `qty`, which is `not null` and has no default
+insert into items(name, qty) values ('a', null)
+    `null` may be null, and the column `qty` is `not null`
+insert into items(name, qty) values ('a', 1.5)
+    `1.5`: a real number and a whole number do not fit together
+insert into items(name, qty) values ('a')
+    the number of values is 1, and what is wanted is 2
+insert into items(name, qty) values ('a', 1, 2)
+    the number of values is 3, and what is wanted is 2
+insert into items(name, name) values ('a', 1)
+    `name` stands here for the second time
+select unicode(''), sqrt(-4), sign('a')
+    `sign('a')`: a text does not fit here
+select unicode('a'), sqrt(4), sign(1)
+    good int? real? int
+select floor('a')
+    `floor('a')`: a text does not fit here
+select floor(price) from items
+    good real?
+select now()
+    `now`: this check knows no such function for this database
+select name ilike 'a' from items
+    `ilike` cannot stand here
+select name like 'a' from items
+    good int
+select order from items
+    `order` cannot stand here: it is a word of SQL, and a name only in quotes
+select id as order from items
+    `order` cannot stand here: it is a word of SQL, and a name only in quotes
+select "order" from items
+    `"order"`: the table `items` has no such column; it has id, name, qty, price, note, day, ok
+select id "order" from items
+    good int
+select id limit from items
+    `limit` cannot stand here: it is a word of SQL, and a name only in quotes
+select id from items limit 1.5
+    `1.5` cannot stand here
+select id from items limit ?
+    `?` cannot stand here
+select id from items limit ?
+    good int
+select id from items offset 1
+    `offset` cannot stand here
+select id from items limit 1 offset 1
+    good int
+select *
+    `*` cannot stand here
+select items.id from items join items on 1 = 1
+    `items` stands here for the second time
+select 1a
+    `1` cannot stand here
+select id from items limit 1offset 1
+    `1` cannot stand here
+select x'abc'
+    `x` cannot stand here
+select x'ab'
+    good blob
+select 9223372036854775808
+    good real
+select 9223372036854775807
+    good int
+select -9223372036854775808
+    good real
+select cast('a' as date)
+    `date` cannot stand here
+select cast('a' as json)
+    `json` cannot stand here
+select cast('a' as boolean)
+    `boolean` cannot stand here
+select cast('a' as integer)
+    good int
+select cast(note as integer) from items
+    good int?
+select cast(price as text) from items
+    good text?
+select note is null || name from items
+    `||` cannot stand here
+select hex(name) from items
+    good text
+select [name] from [items]
+    good text
+select `name` from `items`
+    good text
+select name from items where day = 1
+    good text
+select day from items
+    good any?
+select max(day) from items
+    good any?
+select items.* from items left join lines on item = items.id
+    good int text int real? text? any? int
+select lines.* from items left join lines on item = items.id
+    good int? int? int? text?
+select case when id = 1 then 'a' end from items
+    good text?
+select case when id = 1 then 'a' else 'b' end from items
+    good text
+select case id when 1 then 'a' when 'x' then 'c' else 'b' end from items
+    `when 'x'`: a text and a whole number do not fit together
+select case when id = 1 then 'a' else 2 end from items
+    `else 2`: a whole number and a text do not fit together
+select (select name from items where id = 1)
+    good text?
+select (select max(n) from lines where item = items.id) from items
+    good int?
+select exists (select 1 from lines) from items
+    good int
+select id from items order by 2
+    the number of values is 2, and what is wanted is 1
+select id from items order by 1
+    good int
+select id x from items order by x, name
+    good int
+select distinct name from items order by qty
+    good text
+select qty, count(*) c from items group by qty having c > 0 order by c desc
+    good int int
+select id from items where name = ?1 or note = ?1
+    good int
+select id from items where name = ? or note = ?
+    the number of parameters of the query is 2, and the number of values is 1
+select id from items where name between 'a' and 'b'
+    good int
+select id from items where name between 1 and 2
+    `name between 1`: a text and a whole number do not fit together
+select id + 1.5, id / 2, id % 2, -id, price * 2 from items
+    good real int? int? int real?
+select id + name from items
+    `id + name`: a whole number and a text do not fit together
+select name || id from items
+    good text
+delete from items where id = 9 returning id, name
+    good int text
+delete from items where id
+    good
+select id from items;
+    good int
+select id from items; select 1
+    `select` cannot stand here: it is a word of SQL, and a name only in quotes
+select items.name from items, lines where item = items.id
+    good text
+select a.id from items a cross join lines b
+    good int
+select a.id from items a inner join lines b on a.id = b.item and b.n > ? where a.name = ?
+    good int
+select substr(name, 1), substr(name, 1, 2), replace(name, 'a', 'b'), instr(name, 'a'), length(name), upper(name), trim(name) from items
+    good text text text int int text text
+select abs(id), round(price), round(price, 1), min(id, 2), random(), changes() from items
+    the number of values is 2, and what is wanted is 1
+select total(id), avg(id), group_concat(name) from items
+    `total`: this check knows no such function for this database
+insert into items default values
+    `default` cannot stand here: it is a word of SQL, and a name only in quotes
+select count(distinct name) from items
+    good int
+select id from items where id in (?, ?)
+    good int
+select id from (select 1)
+    `(` cannot stand here
+select id from items where not ok and not (id = 1 or qty > 2)
+    good int
+select 1 = 2 = 3
+    `=` cannot stand here
+select rowid from items
+    `rowid`: the table `items` has no such column; it has id, name, qty, price, note, day, ok
+select max(sum(id)) from items
+    `sum` is a function over many rows and cannot be used here
+select sum(id) + count(*) * 2 from items where id < 3
+    good int?
+select id from items where (select count(*) from lines where item = items.id) > 1
+    good int
+select max(b), a from empty where a = 1 order by a
+    good text? int?
+select max(b) from empty where a in (select b from keyed)
+    `a in (select b from keyed)`: a whole number and a text do not fit together

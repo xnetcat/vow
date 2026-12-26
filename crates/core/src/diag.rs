@@ -40,11 +40,22 @@ pub struct Diag {
     /// Values for which a goal is false, each a term and its value, as a note says it: for programs that
     /// show diagnostics in a way of their own.
     pub values: Vec<(String, String)>,
+    /// The part of a string of the program that this is about. [`Diag::span`] points at what uses the string until the driver,
+    /// which has the sources, finds the literal.
+    pub inside: Option<Inside>,
+}
+
+/// The bytes `from..to` of the string `text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inside {
+    pub text: Vec<u8>,
+    pub from: usize,
+    pub to: usize,
 }
 
 impl Diag {
     pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Diag {
-        Diag { code, message: message.into(), span, notes: Vec::new(), values: Vec::new() }
+        Diag { code, message: message.into(), span, notes: Vec::new(), values: Vec::new(), inside: None }
     }
 
     pub fn note(mut self, note: impl Into<String>) -> Diag {

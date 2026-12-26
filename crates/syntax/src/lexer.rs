@@ -303,8 +303,8 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                     lines::starts(bytes, quotes).then(|| Lines::find(file, src, (start, quotes + 3), 0, (false, quote == b'$'), diags));
                 let (tok, end, value) = match several {
                     Some(Err(end)) => (Tok::Error, end, false),
-                    Some(Ok(l)) => quoted(file, src, start, what, Some(l), diags),
-                    None => quoted(file, src, start, what, None, diags),
+                    Some(Ok(l)) => quoted(file, src, start, what, Some(l), None, diags),
+                    None => quoted(file, src, start, what, None, None, diags),
                 };
                 i = end;
                 if value {
@@ -314,7 +314,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
             }
             b'}' if values.last().is_some_and(|v| v.open == 0) => {
                 let lines = values.last().and_then(|v| v.lines);
-                let (tok, end, value) = quoted(file, src, start, Literal::Text { first: false }, lines, diags);
+                let (tok, end, value) = quoted(file, src, start, Literal::Text { first: false }, lines, None, diags);
                 i = end;
                 if !value {
                     values.pop();
@@ -612,6 +612,29 @@ fn character(bytes: &[u8], at: usize) -> (Option<u32>, usize) {
     (text.and_then(|d| u32::from_str_radix(d, 16).ok()), end + 1)
 }
 
+/// Where the bytes `from..to` of the string literal `text` stand in the file `src`: in the last such literal before `near`, or the first
+/// one after it. `None` when there is none, or only a raw one or a text with values.
+pub fn place_in_literal(file: u32, src: &str, text: &[u8], (from, to): (usize, usize), near: usize) -> Option<Span> {
+    let mut diags = Vec::new();
+    let found: Vec<Span> = lex(file, src, &mut diags)
+        .into_iter()
+        .filter(|t| matches!(&t.tok, Tok::Str(s) if s[..] == *text) && src.as_bytes().get(t.span.start as usize) == Some(&b'"'))
+        .map(|t| t.span)
+        .collect();
+    let at = found.iter().rev().find(|s| (s.start as usize) < near).or(found.first())?.start as usize;
+    let lines = lines::starts(src.as_bytes(), at)
+        .then(|| Lines::find(file, src, (at, at + 3), 0, (false, false), &mut diags))
+        .transpose()
+        .ok()?;
+    let mut places = Vec::new();
+    quoted(file, src, at, Literal::Str, lines, Some(&mut places), &mut diags);
+    let place = |k: usize| places.iter().rev().find(|(n, _)| *n <= k).map(|(n, i)| i + (k - n));
+    let start = place(from)?;
+    // A fault may span lines, and at the end of a text there is nothing to point at but its quotes.
+    let end = if to > from { place(to - 1)? + 1 } else { start + 1 };
+    Some(Span::new(file, pos(start), pos(end)))
+}
+
 /// What stands in quotes: a string in `"`, in `'` one byte, which is a number, or a part of a
 /// text with values: the first one starts with `$"` and each other one with the `}` before it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -625,7 +648,16 @@ enum Literal {
 /// value of a text follows: it ends after its closing quote, after the `{` of the value, or at
 /// the line break or end of file that cut it short. Every problem is reported; a literal with
 /// any problem becomes `Tok::Error`. With `lines` it is one over several lines, or a part of it.
-fn quoted(file: u32, src: &str, start: usize, literal: Literal, lines: Option<Lines>, diags: &mut Vec<Diag>) -> (Tok, usize, bool) {
+/// `places` gets for each step how long the value is and where the literal goes on.
+fn quoted(
+    file: u32,
+    src: &str,
+    start: usize,
+    literal: Literal,
+    lines: Option<Lines>,
+    mut places: Option<&mut Vec<(usize, usize)>>,
+    diags: &mut Vec<Diag>,
+) -> (Tok, usize, bool) {
     let (what, q) = if literal == Literal::Byte { ("byte", '\'') } else { ("string", '"') };
     let quote = q as u8;
     let bytes = src.as_bytes();
@@ -652,6 +684,9 @@ fn quoted(file: u32, src: &str, start: usize, literal: Literal, lines: Option<Li
                 (i, ok) = (next, ok && good);
                 continue;
             }
+        }
+        if let Some(places) = &mut places {
+            places.push((out.len(), i));
         }
         let Some(&b) = bytes.get(i) else {
             diags.push(Diag::new(

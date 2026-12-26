@@ -1,0 +1,309 @@
+// The sentences for what a check of a query finds, for std/query.vow: `import "std/query/says.vow";`
+//
+// The query is parameter 1 of `query.wrong` and the columns of the row type are parameter 2.
+
+import "std/said.vow";
+import "std/query/words.vow";
+import "std/query/types.vow";
+import "std/query/schema.vow";
+import "std/query/check.vow";
+
+fn query.say_parts(p: query.Parts, rest: said.Text) -> said.Text {
+  match p {
+    nil => rest,
+    part(n, more) => query.say_parts(more, said.Text.letters(n, rest)),
+  }
+}
+
+fn query.say_word(w: query.Word, rest: said.Text) -> said.Text {
+  said.Text.letters(w.key, query.say_parts(w.more, rest))
+}
+
+// `end` after the last one. More than twenty are cut short.
+fn query.say_cols(cols: query.Cols, n: i64, end: said.Text) -> said.Text {
+  match cols {
+    nil => end,
+    col(name, kind, bit, note, rest) => if n == 20 {
+      said.Text.text(", ..", end)
+    } else {
+      let more = query.say_word(name, query.say_cols(rest, n + 1, end));
+      if n == 0 { more } else { said.Text.text(", ", more) }
+    },
+  }
+}
+
+fn query.say_tables(ts: query.Tables, n: i64) -> said.Text {
+  match ts {
+    nil => said.Text.end,
+    table(name, cols, keys, main, rest) => if n == 20 {
+      said.Text.text(", ..", said.Text.end)
+    } else {
+      let more = query.say_word(name, query.say_tables(rest, n + 1));
+      if n == 0 { more } else { said.Text.text(", ", more) }
+    },
+  }
+}
+
+// The names of the tables of a query, the first one first.
+fn query.say_scope(sc: query.Scope, last: Bool, rest: said.Text) -> said.Text {
+  match sc {
+    nil => rest,
+    alias(name, kind, sums, deep, more) => query.say_scope(more, last, rest),
+    mark(what, deep, by, more) => query.say_scope(more, last, rest),
+    entry(name, cols, main, null, deep, apart, more) => query.say_scope(
+      more, false, query.say_word(name, if last { rest } else { said.Text.text(", ", rest) })
+    ),
+  }
+}
+
+fn query.entries(sc: query.Scope) -> i64 {
+  match sc {
+    nil => 0,
+    alias(name, kind, sums, deep, more) => query.entries(more),
+    mark(what, deep, by, more) => query.entries(more),
+    entry(name, cols, main, null, deep, apart, more) => query.entries(more) + 1,
+  }
+}
+
+// What the one table of `sc` has. A table without a name is the one that is written.
+fn query.say_only(sc: query.Scope) -> said.Text {
+  match sc {
+    nil => said.Text.end,
+    alias(name, kind, sums, deep, more) => query.say_only(more),
+    mark(what, deep, by, more) => query.say_only(more),
+    entry(name, cols, main, null, deep, apart, more) => {
+      let has = said.Text.text("; it has ", query.say_cols(cols, 0, said.Text.end));
+      if query.same(name, query.no_word()) {
+        said.Text.text("the table has no such column", has)
+      } else {
+        said.Text.text(
+          "the table `", query.say_word(name, said.Text.text("` has no such column", has))
+        )
+      }
+    },
+  }
+}
+
+fn query.kind_name(k: i64) -> Str {
+  let b = query.base(k);
+  if b == 1 {
+    "a whole number"
+  } else if b == 2 {
+    "a real number"
+  } else if b == 3 {
+    "a text"
+  } else if b == 4 {
+    "a blob"
+  } else if b == 5 {
+    "null"
+  } else if b == 6 {
+    "a boolean"
+  } else if b == 7 {
+    "a `numeric`"
+  } else if b == 8 {
+    "a whole number of 64 bits"
+  } else if b == 9 {
+    "a date or a time"
+  } else if b == 10 {
+    "a uuid"
+  } else if b == 11 {
+    "json"
+  } else if b == 12 {
+    "a type that this check does not know"
+  } else {
+    "a value of any type"
+  }
+}
+
+// `at` the place in the query, and the text there in quotes before `rest`.
+fn query.say_at(from: i64, to: i64, rest: said.Text) -> said.Text {
+  said.Text.at(1, from, to, said.Text.text("`", said.Text.quote(1, from, to, rest)))
+}
+
+fn query.told(v: query.Verdict) -> said.Text {
+  match v {
+    good => said.Text.end,
+    unknown(from, to) => if from < to {
+      query.say_at(from, to, said.Text.text("` cannot stand here", said.Text.end))
+    } else {
+      said.Text.at(1, from, to, said.Text.text("the query ends too early", said.Text.end))
+    },
+    held(from, to) => query.say_at(
+      from, to,
+      said.Text.text("` cannot stand here: it is a word of SQL, and a name only in quotes", said.Text.end)
+    ),
+    no_table(from, to, tables) => query.say_at(
+      from, to,
+      said.Text.text("`: the schema has no such table; it has ", query.say_tables(tables, 0))
+    ),
+    no_source(from, to, sc) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: the query has no such table; it has ", query.say_scope(sc, true, said.Text.end)
+      )
+    ),
+    no_column(from, to, sc) => query.say_at(
+      from, to, said.Text.text(
+        "`: ",
+        if query.entries(sc) == 1 {
+          query.say_only(sc)
+        } else {
+          said.Text.text("no table of the query has such a column", said.Text.end)
+        },
+      )
+    ),
+    unclear(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: more than one table has such a column; write the name of the table before it",
+        said.Text.end
+      )
+    ),
+    twice(from, to) => query.say_at(
+      from, to, said.Text.text("` stands here for the second time", said.Text.end)
+    ),
+    no_function(from, to) => query.say_at(
+      from, to,
+      said.Text.text("`: this check knows no such function for this database", said.Text.end)
+    ),
+    reused(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: for PostgreSQL each parameter stands once and in its order; write `?`", said.Text.end
+      )
+    ),
+    misplaced(from, to) => query.say_at(
+      from, to,
+      said.Text.text("` is a function over many rows and cannot be used here", said.Text.end)
+    ),
+    ungrouped(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "` stands beside a function over many rows, and `group by` does not name it", said.Text.end
+      )
+    ),
+    mismatch(from, to, have, want) => if want < 0 {
+      query.say_at(
+        from, to,
+        said.Text.text(
+          "`: ",
+          said.Text.text(
+            query.kind_name(have), said.Text.text(" does not fit here", said.Text.end)
+          )
+        )
+      )
+    } else {
+      query.say_at(
+      from, to,
+      said.Text.text(
+        "`: ",
+        said.Text.text(
+          query.kind_name(have),
+          said.Text.text(
+            " and ",
+            said.Text.text(
+              query.kind_name(want), said.Text.text(" do not fit together", said.Text.end)
+            )
+          )
+        )
+      )
+      )
+    },
+    untyped(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`", said.Text.end
+      )
+    ),
+    needs_as(from, to) => query.say_at(
+      from, to,
+      said.Text.text("`: for PostgreSQL write `as` before the name of a column", said.Text.end)
+    ),
+    count(from, to, have, want) => said.Text.at(
+      1, from, to,
+      said.Text.text(
+        "the number of values is ",
+        said.Text.number(
+          have,
+          said.Text.text(", and what is wanted is ", said.Text.number(want, said.Text.end))
+        )
+      )
+    ),
+    null_there(from, to, name) => query.say_at(
+      from, to,
+      said.Text.text(
+        "` may be null, and the column `",
+        query.say_word(name, said.Text.text("` is `not null`", said.Text.end))
+      )
+    ),
+    left_out(from, to, name) => said.Text.at(
+      1, from, to,
+      said.Text.text(
+        "a new row needs a value for the column `",
+        query.say_word(
+          name, said.Text.text("`, which is `not null` and has no default", said.Text.end)
+        )
+      )
+    ),
+    computed(from, to) => query.say_at(
+      from, to,
+      said.Text.text("`: the database computes this column, and nobody else writes it", said.Text.end)
+    ),
+    no_key(from, to) => query.say_at(
+      from, to, said.Text.text("`: no key of the table has these columns", said.Text.end)
+    ),
+    parameters(asked, given) => said.Text.text(
+      "the number of parameters of the query is ",
+      said.Text.number(
+        asked,
+        said.Text.text(", and the number of values is ", said.Text.number(given, said.Text.end))
+      )
+    ),
+    no_result(from, to) => said.Text.at(
+      2, from, to,
+      said.Text.text(
+        "the row type reads `",
+        said.Text.quote(
+          2, from, to, said.Text.text("`, and the query has no such column", said.Text.end)
+        )
+      )
+    ),
+    other_result(from, to, have) => said.Text.at(
+      2, from, to,
+      said.Text.text(
+        "the row type reads `",
+        said.Text.quote(
+          2, from, to,
+          said.Text.text(
+            "`, and the column of the query is ",
+            said.Text.text(query.kind_name(have), said.Text.end)
+          )
+        )
+      )
+    ),
+    null_result(from, to) => said.Text.at(
+      2, from, to,
+      said.Text.text(
+        "the row type reads `",
+        said.Text.quote(
+          2, from, to,
+          said.Text.text("`, and the column of the query may be null", said.Text.end)
+        )
+      )
+    ),
+    schema(word, from, why) => said.Text.text(
+      if why == 1 {
+        "the schema changes a table that it made before, at `"
+      } else {
+        "the schema is not understood at `"
+      },
+      query.say_word(
+        word, said.Text.text("`, its byte ", said.Text.number(from, said.Text.end))
+      )
+    ),
+    long => said.Text.text(
+      "the query has more parts than this check can go through; ask `sql.all`, which finds out when the program runs",
+      said.Text.end
+    ),
+  }
+}

@@ -1,0 +1,138 @@
+L	create table items(id integer primary key, name text not null, qty integer not null, price real, note text, day date, ok boolean not null default 1); create table lines(id integer primary key autoincrement, item integer not null references items(id), n integer not null default 1, who text); create table empty(a integer not null, b text not null); create table keyed(id text primary key, v integer); create table twokeys(a integer, b integer not null, c text, primary key(a, b), unique(c))
+X	insert into items values (1,'a',2,1.5,null,'2020-01-01',1),(2,'b',0,null,'x','12',0); insert into lines values (1,1,3,'w'),(2,1,4,null)
+Q	select * from items
+Q	select count(*) from items
+Q	select id from items where count(*) = 1
+Q	select a, count(*) from empty
+Q	select b, max(a) from empty
+Q	select a, count(*) from empty group by a
+Q	select 1 where 1 in (select note from items)
+Q	select id in (select note from items) from items
+Q	select id in (select qty from items) from items
+Q	select name in (select note from items) from items
+Q	select name not in (select note from items) from items
+Q	select id in (1, null) from items
+Q	select id not in (1, qty) from items
+Q	select items.id from items join lines on n = 1
+Q	select items.id from items join lines on id = item
+Q	select items.id from items join lines on item = items.id
+Q	select items.id from items join lines on qty = 1 join empty on a = 1
+Q	select l.id from lines l join items i on l.item = i.id join lines m on n = 1
+Q	select l.id from lines l join items i on n = 1 join lines m on m.id = l.id
+Q	update items set qty = 1.5
+Q	update items set qty = price
+Q	update items set price = qty
+Q	update items set qty = null
+Q	update items set qty = qty + 1 where id = ?	i1
+Q	update items set qty = ?	r1.5
+Q	update items set price = ?	i1
+Q	update items set qty = 1, qty = 2
+Q	select * from items where ok = 1
+Q	select * from items where ok
+Q	select sum(ok) from items
+Q	select id == 1 from items
+Q	select items.id from items join lines
+Q	select ifnull(note, 'x') from items
+Q	select ifnull(qty, 'x') from items
+Q	select coalesce(qty, 'x') from items
+Q	select nullif(qty, 'x') from items
+Q	select nullif(qty, 1) from items
+Q	select datetime('now'), strftime('%Y', 'now'), printf('%d', 1)
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict do nothing
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict do update set name = 'q'
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(name) do nothing
+Q	insert into items(id, name, qty) select id, name, qty from items on conflict(id) do nothing
+Q	insert into items(id, name, qty) select id, name, qty from items where true on conflict(id) do nothing
+Q	insert into items(name, qty) values ('k', 2) returning id
+Q	insert into lines(item) values (1) returning *
+Q	insert into keyed(v) values (1)
+Q	insert into keyed(id) values ('a')
+Q	insert into items(name) values ('a')
+Q	insert into items(name, qty) values ('a', null)
+Q	insert into items(name, qty) values ('a', 1.5)
+Q	insert into items(name, qty) values ('a')
+Q	insert into items(name, qty) values ('a', 1, 2)
+Q	insert into items(name, name) values ('a', 1)
+Q	select unicode(''), sqrt(-4), sign('a')
+Q	select unicode('a'), sqrt(4), sign(1)
+Q	select floor('a')
+Q	select floor(price) from items
+Q	select now()
+Q	select name ilike 'a' from items
+Q	select name like 'a' from items
+Q	select order from items
+Q	select id as order from items
+Q	select "order" from items
+Q	select id "order" from items
+Q	select id limit from items
+Q	select id from items limit 1.5
+Q	select id from items limit ?	I
+Q	select id from items limit ?	i1
+Q	select id from items offset 1
+Q	select id from items limit 1 offset 1
+Q	select *
+Q	select items.id from items join items on 1 = 1
+Q	select 1a
+Q	select id from items limit 1offset 1
+Q	select x'abc'
+Q	select x'ab'
+Q	select 9223372036854775808
+Q	select 9223372036854775807
+Q	select -9223372036854775808
+Q	select cast('a' as date)
+Q	select cast('a' as json)
+Q	select cast('a' as boolean)
+Q	select cast('a' as integer)
+Q	select cast(note as integer) from items
+Q	select cast(price as text) from items
+Q	select note is null || name from items
+Q	select hex(name) from items
+Q	select [name] from [items]
+Q	select `name` from `items`
+Q	select name from items where day = 1
+Q	select day from items
+Q	select max(day) from items
+Q	select items.* from items left join lines on item = items.id
+Q	select lines.* from items left join lines on item = items.id
+Q	select case when id = 1 then 'a' end from items
+Q	select case when id = 1 then 'a' else 'b' end from items
+Q	select case id when 1 then 'a' when 'x' then 'c' else 'b' end from items
+Q	select case when id = 1 then 'a' else 2 end from items
+Q	select (select name from items where id = 1)
+Q	select (select max(n) from lines where item = items.id) from items
+Q	select exists (select 1 from lines) from items
+Q	select id from items order by 2
+Q	select id from items order by 1
+Q	select id x from items order by x, name
+Q	select distinct name from items order by qty
+Q	select qty, count(*) c from items group by qty having c > 0 order by c desc
+Q	select id from items where name = ?1 or note = ?1	ta
+Q	select id from items where name = ? or note = ?	ta
+Q	select id from items where name between 'a' and 'b'
+Q	select id from items where name between 1 and 2
+Q	select id + 1.5, id / 2, id % 2, -id, price * 2 from items
+Q	select id + name from items
+Q	select name || id from items
+Q	delete from items where id = 9 returning id, name
+Q	delete from items where id
+Q	select id from items;
+Q	select id from items; select 1
+Q	select items.name from items, lines where item = items.id
+Q	select a.id from items a cross join lines b
+Q	select a.id from items a inner join lines b on a.id = b.item and b.n > ? where a.name = ?	i1	ta
+Q	select substr(name, 1), substr(name, 1, 2), replace(name, 'a', 'b'), instr(name, 'a'), length(name), upper(name), trim(name) from items
+Q	select abs(id), round(price), round(price, 1), min(id, 2), random(), changes() from items
+Q	select total(id), avg(id), group_concat(name) from items
+Q	insert into items default values
+Q	select count(distinct name) from items
+Q	select id from items where id in (?, ?)	i1	i2
+Q	select id from (select 1)
+Q	select id from items where not ok and not (id = 1 or qty > 2)
+Q	select 1 = 2 = 3
+Q	select rowid from items
+Q	select max(sum(id)) from items
+Q	select sum(id) + count(*) * 2 from items where id < 3
+Q	select id from items where (select count(*) from lines where item = items.id) > 1
+Q	select max(b), a from empty where a = 1 order by a
+Q	select max(b) from empty where a in (select b from keyed)

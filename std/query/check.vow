@@ -39,10 +39,6 @@ const query.LONE: i64 = 3;
 // It has `group by`.
 const query.GROUPED: i64 = 4;
 
-fn query.plain(sc: query.Scope) -> query.Scope {
-  query.Scope.mark(query.PLAIN, 0, query.Groups.nil, sc)
-}
-
 fn query.depth(sc: query.Scope) -> i64 {
   match sc {
     nil => 0,
@@ -50,6 +46,10 @@ fn query.depth(sc: query.Scope) -> i64 {
     alias(n, k, sums, deep, rest) => deep,
     mark(what, deep, by, rest) => query.depth(rest),
   }
+}
+
+fn query.plain(sc: query.Scope) -> query.Scope {
+  query.Scope.mark(query.PLAIN, query.depth(sc), query.Groups.nil, sc)
 }
 
 // Whether `what` marks this place in the innermost select.
@@ -181,9 +181,10 @@ fn query.reach(
     } else {
       query.reach(rest, post, table, bit, main, deep)
     },
-    mark(what, d, by, rest) => if d != deep || what == query.PLAIN {
+    mark(what, d, by, rest) => if d != deep {
       query.reach(rest, post, table, bit, main, deep)
-    } else if what == query.INSIDE {
+    } else if what <= query.INSIDE {
+      // One row at a time, as in `where`.
       0
     } else if !post {
       if what == query.LONE { 1 } else { 0 }
@@ -328,6 +329,8 @@ type query.Verdict {
   ungrouped(from: i64, to: i64),
   // Two types that do not fit.
   mismatch(from: i64, to: i64, have: i64, want: i64),
+  // PostgreSQL: a name for a column of the result without `as`.
+  needs_as(from: i64, to: i64),
   // PostgreSQL: nothing says what type this parameter has.
   untyped(from: i64, to: i64),
   // Another number of values or arguments is wanted.
@@ -654,7 +657,7 @@ fn query.arity(post: Bool, c: i64) -> query.Arity {
     query.Arity.arity(0, -1)
   } else if c == 113 || c == 114 || c == 115 {
     query.Arity.arity(1, 1)
-  } else if c == 119 {
+  } else if c == 119 || c == 129 {
     query.Arity.arity(2, 2)
   } else if c == 94 || c == 122 || c == 123 || c == 124 {
     query.Arity.arity(1, 99)
@@ -689,10 +692,14 @@ fn query.arg(post: Bool, c: i64, n: i64, kind: i64, k: i64) -> i64 {
     }
   } else if c == 101 {
     if loose { -1 } else { first }
-  } else if c == 109 {
-    if b == 3 || b == 0 || b == 5 { first } else { -1 }
   } else if loose {
-    -1
+    // PostgreSQL takes a text in quotes and a parameter for what the function wants, where that is one type.
+    if b == 3 && 108 <= c && c <= 112 && (c != 111 || n == 0) && (c != 110 || n < 2)
+      || b == 1 && c == 111 && 0 < n || b == 1 && c == 107 && n == 1 && query.base(kind) == 7 {
+      first
+    } else {
+      -1
+    }
   } else if c == 104 || c == 105 {
     if post && (b == 4 || b == 6 || 10 <= b) { -1 } else { first }
   } else if c == 102 || c == 103 || c == 106 || c == 115 || c == 116 || c == 117
@@ -704,7 +711,7 @@ fn query.arg(post: Bool, c: i64, n: i64, kind: i64, k: i64) -> i64 {
     if b == 0 || b == 3 || b == 5 || !post && b == 4 { first } else { -1 }
   } else if c == 111 && 0 < n {
     if b == 1 || b == 5 { first } else { -1 }
-  } else if c == 110 || c == 111 || c == 112 || c == 114 || c == 123 && n == 0 || c == 124 && n == 0 {
+  } else if c == 109 || c == 110 || c == 111 || c == 112 || c == 114 || c == 129 || c == 123 && n == 0 || c == 124 && n == 0 {
     if b == 0 || b == 3 || b == 5 { first } else { -1 }
   } else if c == 94 || c == 122 || c == 123 || c == 128 {
     if b != 4 && (n == 0 || !query.is_number(b)) { first } else { -1 }
@@ -740,7 +747,7 @@ fn query.call_kind(post: Bool, c: i64, n: i64, kind: i64, grouped: Bool) -> i64 
     // The root of a negative number is null in SQLite, and so are these of a text.
     (if post && b == 7 { 7 } else { 2 })
       + (if !post && (c == 117 || c == 116 && b == 0) { 16 } else { null })
-  } else if c == 108 {
+  } else if c == 108 || c == 129 {
     1 + null
   } else if c == 114 || c == 128 {
     1 + (if n == 0 { 0 } else { 16 })
@@ -1666,8 +1673,8 @@ fn query.do_item(
     }
   } else if query.is_alias(c) {
     // PostgreSQL knows more words that need an `as` than this module.
-    if e.post {
-      query.odd(c)
+    if e.post && c.kind != query.QUOTED {
+      query.stop(query.Verdict.needs_as(c.from, c.to))
     } else {
       query.items_go(sc, deep, query.with_out(sc, deep, outs, t, i, c.word, k), c.next, seen, rest)
     }
@@ -1780,7 +1787,7 @@ fn query.do_order(
   if t.kind == query.WHOLE && alone {
     match query.out_at(outs, n - t.code) {
       none => query.stop(query.Verdict.count(t.from, t.to, t.code, n)),
-      some(sums, kind, table, bit, main) => if t.code < 1 {
+      some(sums, kind, table, bit, main) => if t.code < 1 || n < t.code {
         query.stop(query.Verdict.count(t.from, t.to, t.code, n))
       } else if group && sums {
         query.stop(query.Verdict.misplaced(t.from, t.to))
@@ -2381,7 +2388,7 @@ fn query.want_steps(have: query.Cols, t: query.Tree, st: query.Wants) -> query.W
 fn query.ended(asked: i64, given: i64, w: query.Toks, st: query.St) -> query.Verdict {
   match st {
     st(i, k, seen, outs, sc, todo) => query.Verdict.long,
-    over(v, outs) => if asked != given {
+    over(v, outs) => if given < asked || asked != given && query.is_good(v) {
       query.Verdict.parameters(asked, given)
     } else if query.is_good(v) {
       let have = query.in_order(outs, query.Cols.nil);
@@ -2395,11 +2402,13 @@ fn query.ended(asked: i64, given: i64, w: query.Toks, st: query.St) -> query.Ver
   }
 }
 
-// Whether the query `q` fits the schema `s`, the parameters `kinds` and the columns `w` of a row type, "" for none.
-fn query.verdict(s: query.Schema, ref q: Str, kinds: query.Kinds, ref w: Str) -> query.Verdict {
-  match s {
+// Whether the query `q` fits the tables `told` of a schema, the parameters `kinds` and the columns `w` of a row type, "" for none.
+fn query.verdict(
+  post: Bool, told: query.Told, ref q: Str, kinds: query.Kinds, ref w: Str
+) -> query.Verdict {
+  match told {
     bad(word, from, why) => query.Verdict.schema(word, from, why),
-    schema(post, tables) => {
+    told(tables) => {
       let p = query.pieces(q, post);
       let e = query.Env.env(post, tables, kinds);
       query.ended(

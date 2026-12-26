@@ -26,7 +26,7 @@ fn query.at(ref s: Str, i: i64) -> i64 { if 0 <= i && i < Str.len(s) { s[i] } el
 
 // What the first 128 bytes are: `w` between words, `a` in names, `d` a digit, `s` a sign, `q` the beginning of something in quotes, `x`
 // nothing that is known.
-const query.CLASS: Str = "xxxxxxxxxwwxwwxxxxxxxxxxxxxxxxxxwsqxxsxqsssssssddddddddddxssssxqaaaaaaaaaaaaaaaaaaaaaaaaaaqxxxaqaaaaaaaaaaaaaaaaaaaaaaaaaaxsxxx";
+const query.CLASS: Str = "xxxxxxxxxwwxwwxxxxxxxxxxxxxxxxxxwsqxxsxqssssssssddddddddddxssssqxaaaaaaaaaaaaaaaaaaaaaaaaaaqxxxaqaaaaaaaaaaaaaaaaaaaaaaaaaaxsxxx";
 
 fn query.class(b: i64) -> i64 { if 127 < b { 'a' } else { query.at(query.CLASS, b) } }
 
@@ -243,7 +243,7 @@ const query.HELD_HERE: Str = "add 0 alter 49 autoincrement 0 commit 0 delete 50 
 const query.HELD_THERE: Str = "analyse 0 analyze 0 any 88 array 0 asc 56 asymmetric 0 authorization 0 binary 0 both 0 collation 0 column 0 concurrently 0 current_catalog 0 current_role 0 current_schema 0 current_user 0 deferrable 0 desc 57 do 58 end 59 fetch 0 for 0 freeze 0 grant 0 ilike 60 initially 0 lateral 0 leading 0 localtime 0 localtimestamp 0 offset 61 only 0 overlaps 0 placing 0 session_user 0 similar 0 some 0 symmetric 0 system_user 0 tablesample 0 trailing 0 user 0 variadic 0 verbose 0 window 0 with 62 ";
 
 // Words that can be names.
-const query.FREE: Str = "asc 56 desc 57 do 58 end 59 ilike 60 offset 61 with 62 alter 49 delete 50 drop 51 index 52 insert 53 nothing 54 update 55 conflict 63 excluded 64 if 65 temp 66 temporary 66 generated 67 always 68 identity 69 by 70 exclude 71 integer 80 int 81 bigint 82 smallint 83 real 84 float 84 double 85 precision 79 text 86 varchar 87 any 88 blob 89 numeric 90 decimal 90 boolean 91 bool 91 bytea 92 timestamp 93 timestamptz 93 date 94 uuid 95 json 96 jsonb 96 serial 97 bigserial 98 int4 81 int8 82 int2 83 float8 84 float4 84 character 87 char 87 inherits 99 without 100 like 28 nulls 72 first 73 last 74 count 101 sum 102 avg 103 min 104 max 105 abs 106 round 107 length 108 lower 109 upper 109 trim 110 ltrim 110 rtrim 110 substr 111 replace 112 hex 113 unicode 114 sign 115 floor 116 ceil 116 sqrt 117 coalesce 118 ifnull 119 nullif 120 datetime 122 strftime 123 printf 124 format 124 random 125 changes 126 last_insert_rowid 126 now 127 unixepoch 128 key 78 ";
+const query.FREE: Str = "asc 56 desc 57 do 58 end 59 ilike 60 offset 61 with 62 alter 49 delete 50 drop 51 index 52 insert 53 nothing 54 update 55 conflict 63 excluded 64 if 65 temp 66 temporary 66 generated 67 always 68 identity 69 by 70 exclude 71 integer 80 int 81 bigint 82 smallint 83 real 84 float 84 double 85 precision 79 text 86 varchar 87 any 88 blob 89 numeric 90 decimal 90 boolean 91 bool 91 bytea 92 timestamp 93 timestamptz 93 date 94 uuid 95 json 96 jsonb 96 serial 97 bigserial 98 int4 81 int8 82 int2 83 float8 84 float4 84 character 87 char 87 inherits 99 without 100 like 28 nulls 72 first 73 last 74 count 101 sum 102 avg 103 min 104 max 105 abs 106 round 107 length 108 lower 109 upper 109 trim 110 ltrim 110 rtrim 110 substr 111 substring 111 replace 112 hex 113 unicode 114 sign 115 floor 116 ceil 116 sqrt 117 coalesce 118 ifnull 119 nullif 120 datetime 122 strftime 123 printf 124 format 124 random 125 changes 126 last_insert_rowid 126 now 127 unixepoch 128 instr 129 key 78 ";
 
 // The codes of the words that the grammar is made of. The test `the_words_of_the_query_check` compares them with the texts above.
 const query.AND: i64 = 1;

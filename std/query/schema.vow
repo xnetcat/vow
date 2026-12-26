@@ -19,12 +19,15 @@ type query.Tables {
   table(name: query.Word, cols: query.Cols, keys: query.Keys, main: i64, rest: query.Tables),
 }
 
-// What the text of a schema says. It is computed once: every query is checked against this value and not against the text. `post`: it is
-// for PostgreSQL. `bad`: the word at `from` is not understood (`why` is 0), or it changes a table that stands before it (1).
-type query.Schema {
-  schema(post: Bool, tables: query.Tables),
+// What the text of a schema says. `bad`: the word at `from` is not understood (`why` is 0), or it changes a table that stands before it (1).
+type query.Told {
+  told(tables: query.Tables),
   bad(word: query.Word, from: i64, why: i64),
 }
+
+// A schema: `post` says that it is for PostgreSQL. The rest is there while the program is compiled, and is computed once: every query is
+// checked against this value and not against the text.
+type query.Schema { schema(post: Bool, ghost all: query.Told) }
 
 // ----- Columns and tables by their names -----
 
@@ -548,21 +551,25 @@ fn query.read_steps(ref s: Str, post: Bool, t: query.Tree, st: query.Read) -> qu
   }
 }
 
-fn query.read(ref s: Str, post: Bool) -> query.Schema {
+fn query.read(ref s: Str, post: Bool) -> query.Told {
   let st = query.read_steps(
     s, post, query.million(), query.Read.read(query.pieces(s, post).all, query.Tables.nil, 0)
   );
   if st.state == 1 {
-    query.Schema.schema(post, query.turn_tables(st.tables, query.Tables.nil))
+    query.Told.told(query.turn_tables(st.tables, query.Tables.nil))
   } else {
     let t = query.tok(st.i);
-    query.Schema.bad(t.word, t.from, if st.state == 3 { 1 } else { 0 })
+    query.Told.bad(t.word, t.from, if st.state == 3 { 1 } else { 0 })
   }
 }
 
 // The schema in the text `s` for SQLite. Give it a function without parameters, `fn shop() -> query.Schema { query.sqlite(SHOP) }`: the
 // compiler computes that once, and each query is checked against its value.
-fn query.sqlite(ref s: Str) -> query.Schema { query.read(s, false) }
+fn query.sqlite(ref s: Str) -> query.Schema {
+  query.Schema.schema(false, query.read(s, false))
+}
 
 // The same for PostgreSQL.
-fn query.postgres(ref s: Str) -> query.Schema { query.read(s, true) }
+fn query.postgres(ref s: Str) -> query.Schema {
+  query.Schema.schema(true, query.read(s, true))
+}
