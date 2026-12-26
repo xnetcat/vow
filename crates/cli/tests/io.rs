@@ -614,7 +614,12 @@ fn paths_without_links() {
         for name in &names {
             // Joined to a directory, an empty path would be the directory.
             let full = if name.is_empty() { Path::new("").to_path_buf() } else { real.join(name) };
-            want += &format!("\n{}\n{}", shown(full.canonicalize()), shown(std::fs::read_link(&full)));
+            // On macOS Rust's library goes on past a file, where the system itself says that it is no directory.
+            let real = match cfg!(target_os = "macos") && name.starts_with("a/b/f/") {
+                true => Err(io::Error::from_raw_os_error(20)),
+                false => full.canonicalize(),
+            };
+            want += &format!("\n{}\n{}", shown(real), shown(std::fs::read_link(&full)));
         }
         for target in TARGETS {
             for pwd in ["/", "", &text(&run_in)] {
