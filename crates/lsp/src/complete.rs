@@ -139,7 +139,7 @@ fn ends_value(t: &Tok) -> bool {
 
 /// `text` up to `cut`, the end of a value in its last declaration, and then what is missing so that
 /// this declaration parses. What follows is left out: nothing before it depends on it, but for the
-/// other procs of a group, which stay with their signatures. A `match` with a number or a string in a
+/// other members of a group, which stay with their signatures. A `match` with a number or a string in a
 /// pattern gets an arm for all others with `others`. It needs one, unless the arms with constructors
 /// around those cover everything; then there must be none.
 pub fn closed(text: &str, cut: usize, others: bool) -> String {
@@ -529,7 +529,7 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
         }
         for site in &names.sites {
             // What is declared further down cannot be used yet, but for a function in its own body,
-            // and the procs of a group.
+            // and the members of a group.
             let item = &names.items[site.item];
             let own = item.span.contains(&at) && matches!(site.kind, SiteKind::Fn | SiteKind::Proc | SiteKind::Type);
             let own = own || item.group.as_ref().is_some_and(|g| g.contains(&at));

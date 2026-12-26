@@ -740,7 +740,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 let Some(g) = globals.get(name) else { return self.confused(*span) };
                 let (arity, lends) = match &g.kind {
                     Kind::Fn { arity, .. } => (*arity, true),
-                    Kind::Proc { arity, body } => (*arity, *body),
+                    Kind::Proc { arity, body, .. } => (*arity, *body),
                     Kind::BuiltinFn { arity } => (*arity, false),
                     Kind::Ctor { data, index } => (data.params.len() + data.ctors.get(*index).map_or(0, |c| c.fields.len()), false),
                     Kind::Data { decl, .. } => (decl.params.len(), false),

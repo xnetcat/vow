@@ -436,7 +436,7 @@ fn same_shape(a: &TermRef, b: &TermRef) -> bool {
         }
         (Term::Loop { vars: v1, .. }, Term::Loop { vars: v2, .. }) => {
             let (ca, cb) = (children(a), children(b));
-            v1.len() == v2.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+            v1.len() == v2.len() && ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
         }
         _ => {
             let (ca, cb) = (children(a), children(b));
@@ -685,6 +685,7 @@ fn a_type_where_one_that_is_owned_was_asked_for() {
                 constant: false,
                 lends: None,
                 decreases: None,
+                ends: vow_core::Ends::Unsaid,
                 span: Span::NONE,
             });
             (env.check_decl(&d).expect_err("the kernel refuses it"), rc.add(&d).is_ok())

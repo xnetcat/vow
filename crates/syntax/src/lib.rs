@@ -511,7 +511,7 @@ pub fn parse_file_changing(
     }
 }
 
-/// Where each declaration of `src` stands, with its `derive`; a group of procs is one.
+/// Where each declaration of `src` stands, with its `derive`; a group is one.
 pub fn item_spans(file: u32, src: &str) -> Result<Vec<Span>, Vec<Diag>> {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);

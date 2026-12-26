@@ -39,7 +39,7 @@ fn label(name: &str) -> u64 {
 impl Gen<'_> {
     fn inside(&self, c: &Ctor) -> Inside {
         let of = |f: &Field| match head(f.ty) {
-            _ if !mentions(&self.ty(f.ty, &Names::new()), self.data) => Inside::Never,
+            _ if !has_type(&self.ty(f.ty, &Names::new()), self.data) => Inside::Never,
             Some((h, _)) if MAY_BE_EMPTY.contains(&h) => Inside::Perhaps,
             _ => Inside::Always,
         };

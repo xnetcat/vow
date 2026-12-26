@@ -8,6 +8,7 @@ use vow_core::builtins::{HANDLES, VEC};
 use vow_core::later::{brings, Later};
 use vow_core::{DataDecl, Decl, Name, TermRef};
 
+use crate::ends::Group;
 use crate::structural::Former;
 use crate::value::V;
 
@@ -51,9 +52,20 @@ pub(crate) enum Kind {
     /// A total function. `body` is `None` while the body is being checked or when it
     /// failed to check: then the function never unfolds. `rec_arg` is the structurally
     /// decreasing parameter of a recursive function.
-    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
+    Fn {
+        arity: usize,
+        body: Option<TermRef>,
+        rec_arg: Option<usize>,
+        /// As of a [`Kind::Proc`].
+        group: Option<Rc<Group>>,
+    },
     /// A procedure. Never unfolds.
-    Proc { arity: usize },
+    Proc {
+        arity: usize,
+        /// Of a member of a `rec` that checked: which members call which, for [`crate::Env::endless`] and
+        /// [`crate::Env::depth`].
+        group: Option<Rc<Group>>,
+    },
     /// A user axiom.
     Axiom,
     /// A constant with no computational content: `i64`, or a data type whose

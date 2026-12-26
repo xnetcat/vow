@@ -291,6 +291,7 @@ proc main() {
 
 Protocol Buffers. The program has the text of the `.proto` file, and there is no code to generate: a message is read and written as a type with `derive (json)` whose fields have the
 names of the file.
+[`vproto`](../apps/vproto/README.md) writes types and procs for the messages of a file instead: the program does not need the file then, and a field that the file does not have is an error of the compiler.
 
 | Function | What it does |
 |---|---|

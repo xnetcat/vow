@@ -451,7 +451,7 @@ impl<'a> Hoister<'a> {
                 self.forbid(else_, ctx);
                 self.scope.truncate(mark);
             }
-            ExprKind::Loop { vars, ret, body } => {
+            ExprKind::Loop { vars, ret, ends, body } => {
                 // The keyword `loop`.
                 let kw = Span::new(e.span.file, e.span.start, e.span.start.saturating_add(4).min(e.span.end));
                 let d = Diag::new(
@@ -469,6 +469,7 @@ impl<'a> Hoister<'a> {
                     self.forbid(&v.ty, ctx);
                     self.bind(&v.name, Some(&v.ty));
                 }
+                ends.measure().into_iter().for_each(|m| self.forbid(m, ctx));
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
             }
@@ -625,9 +626,9 @@ impl<'a> Hoister<'a> {
     fn tried_value(&mut self, value: Expr, out: &mut Vec<Stmt>) -> Expr {
         let span = value.span;
         match value.kind {
-            ExprKind::Loop { vars, ret, body } => {
+            ExprKind::Loop { vars, ret, ends, body } => {
                 let exit = if let Exit::None(_) = self.exit { self.exit } else { Exit::Loop };
-                self.loop_expr(vars, *ret, *body, span, out, Pos::Inner, exit)
+                self.loop_expr(vars, (*ret, ends), *body, span, out, Pos::Inner, exit)
             }
             _ => self.expr(value, out, Pos::Inner),
         }
@@ -772,12 +773,12 @@ impl<'a> Hoister<'a> {
                 let kind = ExprKind::If { cond: Box::new(cond), with_name, then_: Box::new(then_), else_: Box::new(else_) };
                 return self.finish_container(kind, span, before, out, pos);
             }
-            ExprKind::Loop { vars, ret, body } => {
+            ExprKind::Loop { vars, ret, ends, body } => {
                 let exit = match self.tail_exit {
                     Exit::Function if pos == Pos::Tail => Exit::Loop,
                     _ => Exit::None(NoRest::Loop),
                 };
-                return self.loop_expr(vars, *ret, *body, span, out, pos, exit);
+                return self.loop_expr(vars, (*ret, ends), *body, span, out, pos, exit);
             }
             ExprKind::Continue { args, .. } => {
                 let ghosts = self.loops.last().cloned().unwrap_or_default();
@@ -864,7 +865,16 @@ impl<'a> Hoister<'a> {
     /// evaluated first, left to right, at the enclosing sequence point; its body is a
     /// sequence point of its own, and `exit` what an `e?` in it leaves.
     #[allow(clippy::too_many_arguments)]
-    fn loop_expr(&mut self, vars: Vec<LoopVar>, ret: Expr, body: Expr, span: Span, out: &mut Vec<Stmt>, pos: Pos, exit: Exit) -> Expr {
+    fn loop_expr(
+        &mut self,
+        vars: Vec<LoopVar>,
+        (ret, ends): (Expr, Rounds),
+        body: Expr,
+        span: Span,
+        out: &mut Vec<Stmt>,
+        pos: Pos,
+        exit: Exit,
+    ) -> Expr {
         let vars: Vec<LoopVar> = vars
             .into_iter()
             .map(|v| {
@@ -883,6 +893,7 @@ impl<'a> Hoister<'a> {
             self.forbid(&v.ty, Ctx::Type);
             self.bind(&v.name, Some(&v.ty));
         }
+        ends.measure().into_iter().for_each(|m| self.forbid(m, Ctx::Measure));
         self.loops.push(vars.iter().map(|v| v.mult == Mult::Ghost).collect());
         let outer = std::mem::replace(&mut self.tail_exit, exit);
         let body = self.seq_point(body, true);
@@ -890,7 +901,7 @@ impl<'a> Hoister<'a> {
         self.loops.pop();
         self.scope.truncate(mark);
         self.effects += 1;
-        let e = Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(body) }, span };
+        let e = Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), ends, body: Box::new(body) }, span };
         if pos.keeps_proc_call() {
             e
         } else {

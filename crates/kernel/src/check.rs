@@ -8,11 +8,12 @@ use std::rc::Rc;
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, EACH, F64, I64, I64_EQ, I64_LE, I64_LT, LENGTH, OPERAND, STR, WITH};
 use vow_core::rewrite::Slot;
-use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
+use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::bound::Deep;
 use crate::codes::*;
+use crate::ends::from_above;
 use crate::globals::{data_decl, Global, Globals, Kind};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
@@ -24,6 +25,7 @@ use crate::returned::{borrows_around, Given};
 use crate::search::{has_auto, Induction, Left};
 use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
+use crate::structural::takes_apart;
 use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::uses::Passed;
@@ -99,6 +101,12 @@ impl Pos {
     }
 }
 
+/// The goal `op(a, b)`, not computed, so that literals stay visible.
+fn holds(op: &str, a: V, b: V) -> V {
+    let c = Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
+    Rc::new(Val::Eq(vglobal(BOOL), c, vglobal(BOOL_TRUE)))
+}
+
 /// The largest universe level (LANGUAGE.md 3.8).
 pub(crate) const MAX_LEVEL: u32 = u32::MAX - 1;
 
@@ -129,7 +137,11 @@ pub(crate) struct LoopFrame {
     /// The type of the loop.
     pub(crate) ret: V,
     /// The position of the value of a `break`.
-    ends: Pos,
+    gives: Pos,
+    /// The measure, elaborated, in the scope of the body.
+    measure: Option<TermRef>,
+    /// The measures that got smaller at each `continue` so far, when the loop says nothing about its end.
+    found: RefCell<Vec<TermRef>>,
 }
 
 impl LoopFrame {
@@ -139,21 +151,26 @@ impl LoopFrame {
     }
 }
 
-/// The function being checked when it has a `decreases` measure (section 6.5), with the others of its group (5.9).
+/// The function being checked when it has a `decreases` measure (section 6.5).
 pub(crate) struct RecInfo {
-    /// Which of `members` it is.
-    pub me: usize,
-    pub members: Vec<Measured>,
-    /// The bodies checked before, and this is about how deep the recursion goes (`bound.rs`).
-    pub deep: Option<Rc<Deep>>,
-}
-
-/// A function with a measure.
-pub(crate) struct Measured {
     pub name: Name,
     pub arity: usize,
     /// The elaborated measure, in scope of the parameters.
     pub measure: TermRef,
+    /// The body checked before, and this is about how deep the recursion goes (`bound.rs`).
+    pub deep: Option<Rc<Deep>>,
+    /// The others that are on a circle of calls with it (5.9) and have a measure, with the number of their parameters.
+    pub others: Vec<(Name, usize, TermRef)>,
+}
+
+impl RecInfo {
+    /// The number of parameters and the measure of `name`, if a call of it is one in the circle.
+    fn callee(&self, name: &str) -> Option<(usize, TermRef)> {
+        if *self.name == *name {
+            return Some((self.arity, self.measure.clone()));
+        }
+        self.others.iter().find(|(n, ..)| **n == *name).map(|(_, arity, m)| (*arity, m.clone()))
+    }
 }
 
 /// The local context: one entry per variable, outermost first.
@@ -935,24 +952,16 @@ impl<'g> Checker<'g> {
         let (head, args) = spine(t);
         let nargs = args.len();
         let rec = match head {
-            Term::Global { name, .. } => self.rec.clone().and_then(|r| Some((r.members.iter().position(|m| m.name == *name)?, r))),
+            Term::Global { name, .. } => self.rec.as_ref().and_then(|r| r.callee(name)).map(|c| (name.clone(), c)),
             _ => None,
         };
-        let called = rec.as_ref().map(|(i, r)| &r.members[*i]);
-        if let Some(r) = called {
-            if args.len() < r.arity {
+        if let Some((called, (arity, _))) = &rec {
+            if args.len() < *arity {
+                let place = if self.rec.as_ref().is_some_and(|r| r.name == *called) { "body" } else { "group" };
                 return self.err(
                     E_DECREASES,
                     t.span(),
-                    match &rec {
-                        Some((i, r)) if r.me != *i => {
-                            format!(
-                                "`{0}` may occur in its own group only as a call with all {1} arguments",
-                                r.members[*i].name, r.members[*i].arity
-                            )
-                        }
-                        _ => format!("`{}` may occur in its own body only as a call with all {} arguments", r.name, r.arity),
-                    },
+                    format!("`{called}` may occur in its own {place} only as a call with all {arity} arguments"),
                 );
             }
         }
@@ -967,7 +976,7 @@ impl<'g> Checker<'g> {
                 let Some(g) = self.ev.g.get(name) else {
                     return self.err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
                 };
-                if let Kind::Proc { arity } = g.kind {
+                if let Kind::Proc { arity, .. } = g.kind {
                     if mode == Mode::Ghost {
                         return self.err(E_PROC_IN_GHOST, *span, format!("proc `{name}` used in ghost code"));
                     }
@@ -1044,7 +1053,7 @@ impl<'g> Checker<'g> {
                     };
                     // A codomain that ignores the argument does not need its value; this
                     // keeps long operator chains linear instead of quadratic.
-                    let needed = called.is_some_and(|r| rec_args.len() < r.arity);
+                    let needed = rec.as_ref().is_some_and(|(_, (arity, _))| rec_args.len() < *arity);
                     let av = if needed || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
                     if needed {
                         rec_args.push(av.clone());
@@ -1097,8 +1106,8 @@ impl<'g> Checker<'g> {
         if !lent.is_empty() {
             fe = bind_lent(&fe, &lent, t.span());
         }
-        if let (Some((_, all)), Some(called)) = (&rec, called) {
-            let laws = self.decreases(ctx, (all, called), &rec_args, t.span())?;
+        if let Some((called, (_, measure))) = &rec {
+            let laws = self.decreases(ctx, called, measure, &rec_args, t.span())?;
             fe = under_laws(&laws, fe, t.span());
         }
         if mode == Mode::Runtime {
@@ -1639,7 +1648,7 @@ impl<'g> Checker<'g> {
     }
     /// `loop (vars) -> R { body }` (section 6.6).
     fn loop_(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let Term::Loop { vars, ret, body, span } = t else { return Err(()) };
+        let Term::Loop { vars, ret, ends, body, span } = t else { return Err(()) };
         if !self.in_proc || mode != Mode::Runtime || !pos.runs() || self.lam_depth > 0 {
             return self.err(
                 E_LOOP_PLACEMENT,
@@ -1647,7 +1656,7 @@ impl<'g> Checker<'g> {
                 "a loop may appear only in a proc body, at run time, as the value of a let or the tail of the body",
             );
         }
-        let ends = match pos {
+        let gives = match pos {
             Pos::LendStmt => Pos::Place,
             Pos::LetStmt => Pos::Let,
             _ => Pos::Other,
@@ -1687,17 +1696,69 @@ impl<'g> Checker<'g> {
             mults.push(m);
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
-        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone(), ends };
+        let (measure, found) = match ends {
+            Rounds::By(m) => (Some(self.check(&mut inner, m, &vglobal(I64), Mode::Ghost, Pos::Other)?), Vec::new()),
+            Rounds::Unsaid | Rounds::Apart if !self.quiet => (None, self.may_get_smaller(&inner, ctx.depth(), &mults)),
+            Rounds::Unsaid | Rounds::Apart | Rounds::Forever => (None, Vec::new()),
+        };
+        let found = RefCell::new(found);
+        let frame = Rc::new(LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone(), gives, measure, found });
         self.round_hides(ctx, &frame.outer_env, &frame.tys, &init_env[ctx.depth()..], *span);
-        self.loops.push(Rc::new(frame));
+        self.loops.push(frame.clone());
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();
         let be = r?;
-        let lends = ends == Pos::Place || (ends.lends() && self.gives_view(ctx, &be, &rv, vars.len()));
+        let lends = gives == Pos::Place || (gives.lends() && self.gives_view(ctx, &be, &rv, vars.len()));
         if let Some(t) = self.carrying(ctx, t, &be, lends)? {
             return self.loop_(ctx, &t, mode, pos);
         }
-        Ok((mk(Term::Loop { vars: out, ret: re, body: be, span: *span }), rv))
+        let ends = match (ends, &frame.measure) {
+            (_, Some(m)) => Rounds::By(m.clone()),
+            (Rounds::Forever, _) => Rounds::Forever,
+            _ => match frame.found.borrow().first() {
+                Some(m) => Rounds::By(m.clone()),
+                None if !self.quiet && takes_apart(vars.len(), &be) => Rounds::Apart,
+                None => Rounds::Unsaid,
+            },
+        };
+        Ok((mk(Term::Loop { vars: out, ret: re, ends, body: be, span: *span }), rv))
+    }
+
+    /// What may get smaller in a loop that says nothing: each of its numbers, and each from above. The variables of the loop are those of
+    /// `inner` from `outside` on. A loop that never goes round has any measure.
+    fn may_get_smaller(&self, inner: &Ctx, outside: usize, mults: &[Mult]) -> Vec<TermRef> {
+        let is_number = |ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), args) if args.is_empty() && **n == *I64);
+        let numbers = (outside..inner.depth()).filter(|l| mults[l - outside] == Mult::Many && is_number(&inner.tys[*l]));
+        let vars = numbers.map(|l| mk(Term::Var { idx: u32::try_from(inner.depth() - 1 - l).unwrap_or(u32::MAX), span: Span::NONE }));
+        vars.flat_map(|v| [from_above(v.clone()), v]).chain([mk(Term::Int { value: 0, span: Span::NONE })]).collect()
+    }
+
+    /// Proves at a `continue` with the values `next`, which begin with those outside of the loop, that the measure gets smaller. Returns
+    /// the laws that the proof needs in scope.
+    fn next_round(&mut self, ctx: &Ctx, frame: &LoopFrame, next: &[V], span: Span) -> R<Vec<Law>> {
+        let Some(now) = ctx.env.get(..next.len()) else {
+            return self.err(E_INTERNAL, span, "a `continue` checked outside of its loop");
+        };
+        let less = |me: &Self, m: &TermRef| (me.ev.eval(now, m), me.ev.eval(next, m));
+        let Some(m) = &frame.measure else {
+            let gets_smaller = |m: &TermRef| {
+                let (now, next) = less(self, m);
+                // Most variables stay what they are.
+                !matches!((&*now, &*next), (Val::Neu(Head::Var(a), _), Val::Neu(Head::Var(b), _)) if a == b)
+                    && self.proved_shortly(ctx, &holds(I64_LT, next, now))
+            };
+            frame.found.borrow_mut().retain(gets_smaller);
+            return Ok(Vec::new());
+        };
+        let (now, next) = less(self, m);
+        let goals = [holds(I64_LT, next.clone(), now.clone())];
+        self.gets_smaller(
+            ctx,
+            &goals,
+            (&now, &next),
+            (E_ROUNDS, "cannot show that the measure of the loop gets smaller in the next round".into()),
+            span,
+        )
     }
 
     /// `continue(args)` or `break(value)` in a tail position of the innermost loop. A jump
@@ -1740,11 +1801,13 @@ impl<'g> Checker<'g> {
                     out.push(ae);
                 }
                 self.round_hides(ctx, &frame.outer_env, &frame.tys, &env[frame.outer_env.len()..], *span);
+                let laws = self.next_round(ctx, &frame, &env, *span)?;
                 let first = self.read_first(ctx, &passed, *span)?;
-                Ok((bind_before(&out, &first, *span, &|args, _| mk(Term::Continue { args, span: *span })), ty))
+                let next = bind_before(&out, &first, *span, &|args, _| mk(Term::Continue { args, span: *span }));
+                Ok((under_laws(&laws, next, *span), ty))
             }
             Term::Break { value, span } => {
-                let ve = self.check(ctx, value, &ty, mode, frame.ends)?;
+                let ve = self.check(ctx, value, &ty, mode, frame.gives)?;
                 Ok((mk(Term::Break { value: ve, span: *span }), ty))
             }
             _ => Err(()),
@@ -1971,37 +2034,46 @@ impl<'g> Checker<'g> {
         made.ok().filter(|e| clean && self.conv(ctx, v, &self.eval(ctx, e))).unwrap_or(t)
     }
 
-    /// At a call of `called` in the body of the function that `all` is about, which is the same function or one of its group, proves
-    /// `m' < m` and `0 <= m'` from the facts in scope, where `m` is the measure of that one and `m'` that of
-    /// `called` at the call's arguments `args` (section 8.1). Returns the laws that the proofs need in scope.
-    fn decreases(&mut self, ctx: &Ctx, (all, called): (&RecInfo, &Measured), args: &[V], span: Span) -> R<Vec<Law>> {
-        let rec = &all.members[all.me];
-        let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == called.arity) else {
+    /// At a recursive call of a function with a `decreases` measure `m`, proves
+    /// `m' < m` and `0 <= m'` from the facts in scope, where `m'` is the measure at the
+    /// call's arguments `args` (section 8.1). Returns the laws that the proofs need in scope.
+    /// `measure` is that of `called`, the function itself or another member of its group.
+    fn decreases(&mut self, ctx: &Ctx, called: &str, measure: &TermRef, args: &[V], span: Span) -> R<Vec<Law>> {
+        let own = self.rec.clone().and_then(|r| Some((ctx.env.get(..r.arity)?, r)));
+        let Some((params, rec)) = own else {
             return self.err(E_INTERNAL, span, "a recursive call checked outside the function body");
         };
         let now = self.ev.eval(params, &rec.measure);
-        let next = self.ev.eval(args, &called.measure);
-        // The goals are not computed here, so that literals stay visible.
-        let cmp = |op: &str, a: V, b: V| {
-            let c = Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
-            Rc::new(Val::Eq(vglobal(BOOL), c, vglobal(BOOL_TRUE)))
-        };
-        if let Some(deep) = &all.deep {
+        let next = self.ev.eval(args, measure);
+        if let Some(deep) = &rec.deep {
             return self.deepened(ctx, deep, now, next, span).map(|()| Vec::new());
         }
-        let goals = [cmp(I64_LT, next.clone(), now.clone()), cmp(I64_LE, Rc::new(Val::Int(0)), next.clone())];
+        let goals = [holds(I64_LT, next.clone(), now.clone()), holds(I64_LE, Rc::new(Val::Int(0)), next.clone())];
+        let failed = if *rec.name == *called {
+            format!("cannot show that the measure of `{called}` decreases at this recursive call")
+        } else {
+            format!("cannot show that the measure of `{called}` is smaller here than that of `{}`, which calls it", rec.name)
+        };
+        let failed = (E_DECREASES_UNPROVED, failed);
+        self.gets_smaller(ctx, &goals, (&now, &next), failed, span)
+    }
+
+    /// Proves `goals`, of which the first is `next < now` and the second, if there is one, `0 <= next`, from the facts in scope.
+    /// Returns the laws that the proofs need in scope; `failed` is the error if there is none.
+    fn gets_smaller(&mut self, ctx: &Ctx, goals: &[V], (now, next): (&V, &V), failed: (&'static str, String), span: Span) -> R<Vec<Law>> {
+        let (code, message) = failed;
         let proved = |me: &Self, ctx: &Ctx| goals.iter().position(|g| !me.proved_shortly(ctx, g));
         if proved(self, ctx).is_none() {
             return Ok(Vec::new());
         }
-        let laws = self.laws(ctx, &goals, false, span);
+        let laws = self.laws(ctx, goals, false, span);
         let known = extended(ctx, &laws);
         if !laws.is_empty() && proved(self, &known).is_none() {
             return Ok(laws);
         }
         let mut atoms = Atoms::new(self.ev.g);
         let d = ctx.depth();
-        let (Some(nt), Some(mt)) = (self.ev.quote(d, &next), self.ev.quote(d, &now)) else {
+        let (Some(nt), Some(mt)) = (self.ev.quote(d, next), self.ev.quote(d, now)) else {
             return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");
         };
         let exprs = (auto::expr(&nt, &mut atoms), auto::expr(&mt, &mut atoms));
@@ -2011,7 +2083,7 @@ impl<'g> Checker<'g> {
             (Some(a), Some(b)) => {
                 let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
                 let nonneg = Fact { rel: Rel::Le, lhs: Expr::Const(0), rhs: a, holds: true };
-                [lt, nonneg].iter().position(|f| !auto::prove(&facts, f))
+                [lt, nonneg].iter().take(goals.len()).position(|f| !auto::prove(&facts, f))
             }
             _ => Some(0),
         };
@@ -2019,22 +2091,15 @@ impl<'g> Checker<'g> {
         if !laws.is_empty() && goals.iter().all(|g| self.proved_computed(&known, g)) {
             return Ok(laws);
         }
-        let laws = self.laws(ctx, &goals, true, span);
+        let laws = self.laws(ctx, goals, true, span);
         let known = extended(ctx, &laws);
         if proved(self, &known).is_none() || goals.iter().all(|g| self.proved_computed(&known, g)) {
             return Ok(laws);
         }
-        let d = Diag::new(
-            E_DECREASES_UNPROVED,
-            span,
-            if rec.name == called.name {
-                format!("cannot show that the measure of `{}` decreases at this recursive call", rec.name)
-            } else {
-                format!("cannot show that the measure of `{}` is smaller here than that of `{}`, which calls it", called.name, rec.name)
-            },
-        );
-        let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)]
+        let d = Diag::new(code, span, message);
+        let d = [(next, "<", now), (&Rc::new(Val::Int(0)), "<=", next)]
             .into_iter()
+            .take(goals.len())
             .fold(d, |d, (a, op, b)| d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b))));
         self.unproved(&told(ctx, &laws), d, failed, (&None, None, (None, None)))
     }

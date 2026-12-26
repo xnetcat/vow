@@ -87,6 +87,7 @@ fn proc_of(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> FnDec
         export: false,
         constant: false,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
         lends: None,
     }
@@ -180,8 +181,9 @@ fn the_second_checker_refuses_what_is_no_group_of_procs() {
     // A total function that is allowed to call a later one.
     for at in [0, 1] {
         recheck_rejects(EVEN_ODD, "E2660", |r| member(r, at).kind = FnKind::Total);
-        recheck_rejects(EVEN_ODD, "E2660", |r| member(r, at).decreases = Some(int(0)));
     }
+    // A measure that both have, and that stays what it is.
+    recheck_rejects(EVEN_ODD, "E2633", |r| [0, 1].iter().for_each(|at| member(r, *at).decreases = Some(int(0))));
     // The same name twice, and a name that is taken.
     recheck_rejects(EVEN_ODD, "E2605", |r| r.rest[0].name = "even".into());
     recheck_rejects(EVEN_ODD, "E2605", |r| r.first.name = "std.and".into());
@@ -337,6 +339,21 @@ fn both_accept_groups_of_total_functions() {
            fn B(n: i64) -> Type decreases n { if n <= 0 { Bool } else { A(n - 1) } }
            fn alone(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { alone(n - 1) } }
          }".to_string(),
+        // A member that does not lead back is called like any other function: with a larger measure, and passed on as it is.
+        "rec {
+           fn a(n: i64) -> i64 decreases n { let g = other; if 0 < n { b(n - 1) + g(n) } else { other(9) } }
+           fn other(n: i64) -> i64 decreases 5 { n }
+           fn b(n: i64) -> i64 decreases n { if 0 < n { a(n - 1) } else { other(n + 1) } }
+         }".to_string(),
+        // A proof by induction that was found calls the lemma itself, which nobody wrote.
+        "rec {
+           fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { twice(n - 1) } }
+           fn twice(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) } }
+         }
+         rec {
+           fn zero(n: i64) -> sum(n) == 0 decreases n { sum.unfold(n); if n <= 0 { auto } else { other(n - 1); auto } }
+           fn other(n: i64) -> twice(n) == 0 decreases n { twice.unfold(n); if n <= 0 { auto } else { zero(n - 1); auto } }
+         }".to_string(),
     ] {
         both(&src);
     }
@@ -376,7 +393,7 @@ fn what_the_kernel_refuses_of_total_groups() {
             fn a(n: i64) -> i64 decreases n { ghost let e = b(n); 0 }
             fn b(n: i64) -> std.Empty decreases n { match a(n) { _ => b(n) } }
           }", "E2037"),
-        ("rec { fn a(n: i64) -> i64 decreases n { ghost let h: Eq(i64, b(n), b(n)) = refl(i64, b(n)); 0 } fn b(n: i64) -> i64 decreases n { 0 } }", "E2037"),
+        ("rec { fn a(n: i64) -> i64 decreases n { ghost let h: Eq(i64, b(n), b(n)) = refl(i64, b(n)); 0 } fn b(n: i64) -> i64 decreases n { if 0 < n { a(n - 1) } else { 0 } } }", "E2037"),
         // Without parameters.
         ("rec { fn a() -> std.Empty decreases 1 { b() } fn b() -> std.Empty decreases 1 { a() } }", "E2037"),
         // In a lambda the facts of the call are not there, and its variable is not the parameter.
@@ -401,7 +418,7 @@ fn what_the_kernel_refuses_of_total_groups() {
         // A wrong measure, a wrong body, and ownership.
         ("rec { fn a(n: i64) -> i64 decreases true { 0 } fn b(n: i64) -> i64 decreases n { 0 } }", "E2002"),
         ("rec { fn a(n: i64) -> i64 decreases n { true } fn b(n: i64) -> i64 decreases n { 0 } }", "E2002"),
-        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(s: Str, n: i64) -> i64 decreases n { a(n - 1) } }", "E2037"),
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(s: Str, n: i64) -> i64 decreases n { a(n - 1) } }", "E2503"),
         ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(s: Str, n: i64) -> i64 decreases n { if 0 < n { a(n - 1) } else { 0 } } }", "E2503"),
     ] {
         rejects(src, code);

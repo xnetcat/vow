@@ -512,9 +512,9 @@ pub(crate) fn children(t: &Term) -> Vec<TermRef> {
         Term::Match { scrut, motive, arms, .. } => {
             [scrut].into_iter().chain(motive.as_ref().map(|m| &m.body)).chain(arms.iter().map(|a| &a.body)).cloned().collect()
         }
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             let vars = vars.iter().flat_map(|v| [v.ty.clone(), v.init.clone()]);
-            vars.chain([ret.clone(), body.clone()]).collect()
+            vars.chain([ret.clone()]).chain(ends.measure().cloned()).chain([body.clone()]).collect()
         }
         Term::Continue { args, .. } => args.clone(),
         Term::Break { value: x, .. } | Term::Field { scrut: x, .. } => vec![x.clone()],

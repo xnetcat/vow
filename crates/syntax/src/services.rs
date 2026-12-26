@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNIT, UNIT_UNIT};
-use vow_core::{Diag, FnKind, Mult, Span};
+use vow_core::{Diag, Ends, FnKind, Mult, Span};
 
 use crate::ast::*;
 use crate::similar::similar;
@@ -333,6 +333,7 @@ pub(crate) fn declare(
             ret,
             lends: None,
             decreases: None,
+            ends: Ends::Unsaid,
             body,
             export: false,
             needs: Vec::new(),

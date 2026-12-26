@@ -31,7 +31,8 @@
 //! dependency has no semantic hash (it failed, or depends on a failure).
 //!
 //! The semantic hash of a `proc`, and of the members of a `rec` group, leaves out its body: a
-//! proc never computes in a type, so what uses it depends on its type only (`meaning`).
+//! proc never computes in a type, so what uses it depends on its type only (`meaning`), and on whether it ends. The kernel
+//! found that in the body and wrote it into the declaration, where the hash has it.
 //!
 //! # Units
 //!
@@ -287,8 +288,8 @@ pub struct CachedEnv {
     units: Option<Rc<Units>>,
 }
 
-/// What of `elab` can matter to those that mention it: of a proc, only its signature. A proc never unfolds, so both
-/// checkers see of one that is called what its type says, and nothing else.
+/// What of `elab` can matter to those that mention it: of a proc, only its signature and whether it ends (`FnDecl::ends`, as the kernel found
+/// it). A proc never unfolds, so both checkers see of one that is called what these say, and nothing else.
 fn meaning(elab: &Decl) -> Decl {
     let short = |f: &FnDecl| FnDecl { body: Rc::new(Term::Type { level: 0, span: Span::NONE }), ..f.clone() };
     match elab {
@@ -588,7 +589,7 @@ impl CachedEnv {
         match elab {
             Decl::Data(d) => self.unverified.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
             Decl::Fn(_) | Decl::Rec(_) => {
-                let measured = elab.fns().filter(|f| f.decreases.is_some());
+                let measured = elab.fns().filter(|f| f.has_unfold());
                 self.unverified.extend(measured.map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
             }
             _ => {}
@@ -670,7 +671,7 @@ impl CachedEnv {
                 for f in &r.rest {
                     self.sem.insert(f.name.clone(), Sem::Alias(r.first.name.clone()));
                 }
-                for f in r.members().filter(|f| f.decreases.is_some()) {
+                for f in r.members().filter(|f| f.has_unfold()) {
                     self.sem.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into(), Sem::Alias(r.first.name.clone()));
                 }
             }

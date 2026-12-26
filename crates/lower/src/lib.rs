@@ -2387,7 +2387,7 @@ impl<'e> Lowerer<'e> {
     /// the enclosing runtime variables that its body mentions; `continue` calls it in
     /// tail position and `break` returns.
     fn lower_loop(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
-        let Term::Loop { vars, ret, body, span } = &**t else { return Err(internal(t.span(), "not a loop")) };
+        let Term::Loop { vars, ret, body, span, .. } = &**t else { return Err(internal(t.span(), "not a loop")) };
         let span = cx.span_or(*span);
         let ret_rt = self.rt_of(&cx.entries, ret, span, "the result of this loop")?;
         if ret_rt != want {

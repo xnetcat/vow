@@ -307,3 +307,43 @@ fn whatever_builds_a_program_gives_it_its_stack() {
     let out = vow(&["test", file]);
     assert!(out.status == Some(0) && out.stdout.contains("2 passed"), "{}{}", out.stdout, out.stderr);
 }
+
+/// Procs that call each other last are no recursion, whether they end or not (LANGUAGE.md 5.12, 9.1). With another call around the circle there is
+/// no bound, though each has a measure and ends: `--stack` and `--ends` say so both.
+#[test]
+fn a_circle_of_procs_with_measures() {
+    let group = |ends: &str, call: &str| {
+        format!(
+            "rec {{
+  proc even(n: i64) -> i64 where n <= 100{ends} {{ if n <= 0 {{ 1 }} else {{ {call} }} }}
+  proc odd(n: i64) -> i64 where n <= 100{ends} {{ if n <= 0 {{ 0 }} else {{ even(n - 1) }} }}
+}}
+proc main() -> i64 {{ io.print_i64(even(99)); 0 }}
+"
+        )
+    };
+    let unbounded =
+        |d: &Value| d.at(&["stack", "unbounded"]).items().iter().map(|c| c.get("why").as_str().map(String::from)).collect::<Vec<_>>();
+    let ends = |d: &Value| d.get("ends").items().iter().map(|p| p.get("ends").as_str().map(String::from)).collect::<Vec<_>>();
+    let said = |s: &str| Some(s.to_string());
+    // What each says of its end, the call of `odd`, what is in the way of a bound, and whether the two end.
+    let cases = [
+        (" ends by n", "odd(n - 1)", None, "ends"),
+        ("", "odd(n - 1)", None, "unknown"),
+        (" ends by n", "let r = odd(n - 1); r", None, "ends"),
+        (" ends by n", "1 + odd(n - 1)", None, "ends"),
+        ("", "1 + odd(n - 1)", Some("proc"), "unknown"),
+        (" ends by n", "1 + even(n - 1) + odd(n - 1)", None, "ends"),
+    ];
+    for (measure, call, why, end) in cases {
+        let text = group(measure, call);
+        let doc = json(&text, &["--ends"]);
+        assert_eq!(unbounded(&doc), why.map(said).into_iter().collect::<Vec<_>>(), "{text}");
+        assert_eq!(doc.at(&["stack", "main", "bytes"]).as_int().is_some(), why.is_none(), "{text}");
+        assert_eq!(ends(&doc)[..2], [said(end), said(end)], "{text}");
+    }
+    // They end, and nothing says how large `n` can be.
+    let text = group(" ends by n", "1 + odd(n - 1)").replace(" where n <= 100", "");
+    let doc = json(&text, &["--ends"]);
+    assert_eq!((unbounded(&doc), &ends(&doc)[..2]), (vec![said("measure")], &[said("ends"), said("ends")][..]), "{text}");
+}

@@ -228,6 +228,40 @@ fn an_environment_that_reads_when_it_is_asked_is_the_same_3() {
     read_again(2);
 }
 
+/// How deep the members of a group go together, and which of them end, is known of a group that was read from what was kept, too: whichever
+/// of its members is asked about first.
+#[test]
+fn a_group_that_is_read_is_still_a_group() {
+    let dir = TempDir::new("units-group");
+    let a = "rec {
+  fn a.even(n: i64) -> i64 where n <= 100 decreases n { if n <= 0 { 1 } else { a.odd(n - 1) + 1 } }
+  fn a.odd(n: i64) -> i64 where n <= 100 decreases n { if n <= 0 { 0 } else { a.even(n - 1) + a.once(n) } }
+  fn a.once(n: i64) -> i64 decreases 500 { n }
+}
+rec {
+  proc a.up(n: i64) -> i64 where n <= 60 ends by n { if n <= 0 { 1 } else { let r = a.down(n - 1); r + 1 } }
+  proc a.down(n: i64) -> i64 where n <= 60 ends by n { if n <= 0 { 0 } else { let r = a.up(n - 1); r + 2 } }
+}
+";
+    std::fs::write(dir.path("a.vow"), a).expect("write");
+    vow_kernel::with_big_stack(|| {
+        let cache = dir.path("cache");
+        let main = |n: usize| format!("import \"a.vow\";\nproc main() -> i64 {{ let r = a.up({n}); r + a.even({n}) - 1 }}\n");
+        let known = [("a.even", 101), ("a.odd", 101), ("a.once", 1), ("a.up", 61), ("a.down", 61)];
+        for (round, first) in [0, 0, 1, 2, 3, 4].into_iter().enumerate() {
+            let c = units::check(&cache, &loaded(&dir.path("main.vow"), Some(main(round))), true).expect("it is checked");
+            assert!(c.ok(), "{:?}", c.diags);
+            assert_eq!(c.checker.reused() > 0, round > 0);
+            let env = c.checker.env();
+            for (name, deep) in known.iter().cycle().skip(first).take(known.len()) {
+                assert_eq!(env.depth(name).all, Some(*deep), "{name} in round {round}");
+            }
+            assert!(env.call_each_other("a.odd", "a.even") && !env.call_each_other("a.odd", "a.once"));
+            assert!(env.is_derived("a.odd.unfold") && !env.is_checked("a.up.unfold"));
+        }
+    });
+}
+
 /// What a program assumes, what its files declare and what `derive` made in them is said in full, and in the same order,
 /// whichever of its files are taken from the cache.
 #[test]

@@ -95,7 +95,8 @@ option       := "@" path ("(" expr,* ")")?                    for a word of `der
 ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
-              | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? block
+              | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? ends? block
+ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
@@ -117,9 +118,9 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs` and `bench` are
-words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
-`bench` in chapter 10.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs`, `bench`, `ends`, `by` and
+`forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`ends` in 5.12, `bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -148,7 +149,7 @@ arm      := pattern "=>" expr
 if       := "if" expr ("with" IDENT)? block ("else" (block | if))?
 provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+ block
 given    := IDENT "(" IDENT,* ")" "=>" expr
-loop     := "loop" "(" loop_var,* ")" "->" expr where? block
+loop     := "loop" "(" loop_var,* ")" "->" expr where? ("ends" "by" expr | "forever")? block
 for      := "for" IDENT "in" (sum (".." | "..=") sum | sum) ("with" IDENT ":" expr "=" expr)? where? block    // 6.6
 loop_var := "ref"? IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
@@ -1118,17 +1119,18 @@ rec {
 fn four() -> Eq(Bool, even(4), true) { auto }
 ```
 
-1. Where the body of `f` calls the member `g`, itself or another, the measure of `g` at the arguments has to be at least 0 and smaller than
-   that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
+1. Where the body of `f` calls the member `g`, itself or another from which calls lead back to `f`, the measure of `g` at the arguments has to
+   be at least 0 and smaller than that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
    `n < 1000000` in a `where`, because `2 * n` wraps around when `n` is large.
-   This holds for every call, in a proof and in a type, too, and a member may only occur as a call with all arguments (`E2036`).
+   This holds for every such call, in a proof and in a type, too, and there `g` may only occur as a call with all arguments (`E2036`). A member
+   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12).
 2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
    group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
 3. There is no structural recursion through several `fn`s: give a value that gets smaller a size, or write one function with a parameter that says which
    one is meant.
 
-It is sound for the reason of one function with a measure. In an endless run of calls through the members the measures would be an endless
-row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of
+It is sound for the reason of one function with a measure. An endless run of calls through the members would at last stay on one circle of
+them, and there the measures would be an endless row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of
 its result holds by induction on the measure. The lemmas come last because one of them says what a body computes, which is a claim about a
 body that was not checked while the group was.
 
@@ -1244,6 +1246,89 @@ proc main() {
   computed and an owned value of the type before `where` can be freed.
 - `derive` works as for other types (5.8). The text and the JSON of a `Month` are those of its number, and reading JSON tests the condition.
 - A value of the type takes the same words as one without the condition, and going from one to the other computes nothing.
+
+### 5.12 Procs that end
+
+A `proc` that says `ends` does a finite number of steps, and both checkers prove it. `ends`, `ends by MEASURE` or `forever` stands in front of the body:
+
+```vow
+import "std/chan.vow";
+
+type Tree : Own { leaf, node(left: Tree, value: i64, right: Tree) }
+
+proc total(t: Tree) -> i64 ends {
+  match t {
+    leaf => 0,
+    node(l, value, r) => {
+      let a = total(l);
+      let b = total(r);
+      a + value + b
+    },
+  }
+}
+
+proc half(n: i64) -> i64 where 0 <= n ends {
+  loop (lo: i64 = 0, hi: i64 = n) -> i64 where 0 <= lo, lo <= hi ends by hi - lo {
+    if lo < hi - 1 { continue(lo + 1, hi - 1) } else { break(lo) }
+  }
+}
+
+proc hanoi(n: i64, move: proc(disk: i64)) ends by n {
+  if 0 < n {
+    hanoi(n - 1, move);
+    move(n);
+    hanoi(n - 1, move)
+  }
+}
+
+proc serve(ref asked: chan.Receiver(i64)) forever {
+  loop () -> Unit forever {
+    match chan.recv(asked) {
+      got(n) => {
+        hanoi(n, proc(disk) => { print(disk) });
+        continue()
+      },
+      closed => break(Unit.unit),
+    }
+  }
+}
+
+proc main() -> i64 ends { half(9) - 4 + total(Tree.leaf) }
+```
+
+**What `ends` says.** If the procs that are passed to it end, the proc does a finite number of steps. Waiting for something outside of the
+thread is no step: a proc that reads from a socket or a channel ends as soon as it gets what it waits for, and may wait for ever.
+
+1. **Calls.** It calls only procs that end, also in its lambdas; else `E2702`, with the place and the reason. A proc that is an argument may be
+   called: who passes it names it, and is asked there. `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once` run a function that was
+   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. A function from outside of the program, of C or of the
+   host (`extern proc`), has no known end either: it may keep a proc and call it later, or call an `export` again from inside of the call. The `builtin` procs of the library count as ends.
+2. **Recursion.** A proc that calls itself takes an argument apart, as a `fn` does (6.5), or says `ends by m`. `m` is an `i64` and ghost, in the scope of
+   the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) this holds for the calls on a circle, which
+   can come back to the caller: both procs need a measure, and that of the one that is called is less than that of the caller. A call of a member from which no way
+   leads back is as one of any other proc. In both cases the member that is called has to say, or to be known, that it ends.
+3. **Loops.** A loop ends if in every round
+   - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
+     `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
+   - or one of its variables is a data value and the next round gets a field of it, as in a walk along a list, also one that is lent (7.5);
+   - or the measure after `ends by` gets smaller (`E2703`). It is in the scope of the body. It need not stay above 0: no `i64` gets smaller for ever.
+
+   `for` always ends.
+4. **`forever`** on a proc says that it may go on for ever, but only by rounds of loops that say `forever`, its own or those of a proc that it calls.
+   All else in it ends. So a round of such a loop does a finite number of steps, unless it gets to another `forever` loop, which may go on in it.
+   That is what a server claims. An `ends` proc cannot call it.
+5. A proc that says nothing is accepted whatever it does. The kernel writes down for it what it finds, `ends` or `forever`, so it can be called
+   where that is asked for. `vow check --ends` (chapter 10) lists which procs end and what is in the way in the others.
+6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
+
+`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). A call that
+comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not.
+
+**Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
+outside of itself comes before it, and each member's claim is shown for its own body. An
+`i64` cannot get smaller for ever, and a data value has finitely many parts. So there are finitely many rounds, and finitely many calls inside of each
+other. A proc that is passed has a type made of smaller ones, so passing them around makes no circle. A store can make one, and rule 1 is about that. A
+proc in a field of a data value is not looked at, since no program that has such a value is built (`E3003`).
 
 ## 6. Terms and typing
 
@@ -1370,7 +1455,7 @@ proc main() -> i64 {
 - There is no measure for a type that contains itself through a vector (`node(kids: vec.Vec(T))`): a `fn`
   that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
   `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
-- `proc p(params) -> R { body }` may recurse freely and is never unfolded. Procs of one group may call each
+- `proc p(params) -> R { body }` may recurse freely, unless it says that it ends (5.12), and is never unfolded. Procs of one group may call each
   other, and so may `fn`s with measures (5.9).
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
   value of a non-ghost `let` or in tail position, where tail position is the body of a proc, and
@@ -2056,19 +2141,21 @@ For 1 and 3 the call is in tail position also as `let r = f(x); r`, and as the l
 as one proc beyond a limit of the backends (`E3012`: more than 1,000 parameters, for example) keeps its calls.
 
 Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) included, may use stack space,
-as much as the optimiser leaves it (9.5). How deep a recursion goes is known when its `decreases` measure says so, in one of two ways:
+as much as the optimiser leaves it (9.5). How deep a recursion goes is known when its measure says so,
+`decreases` or that of a proc that `ends by` it (5.12), in one of two ways:
 
 - At every recursive call the measure is at most a number, by the `where`s of the function and the conditions around the call:
   `fn sum(n: i64) -> i64 where n <= 1000 decreases n` is active at most 1001 times.
 - Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
 
-The `fn`s of a group (5.9) count together: `K` has to hold at each call of any of them, and is then a bound for all their calls.
+Members of a group (5.9) that call each other in a circle count together: `K` has to hold at each call of any of them, and is then a bound
+for all their calls.
 
 The calls in tail position of 1 to 3 do not count here: a group whose procs call each other in no other way takes what one call takes, that of
 the proc that needs the most. If all recursion in a native program has a bound, the compiler adds up what the calls take
 in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
 in any case): such a program does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
-has no bound: one on data is as deep as the data, and a `proc` that calls itself may do so for ever.
+has no bound: one on data is as deep as the data, and a `proc` that calls itself without a measure may do so for ever.
 No thread gets less than it may need: if the system has no room for its stack, the program ends with status 134 and
 `cannot start a thread with a stack of 1073741824 bytes`. A smaller number in a `where` helps then.
 A function that calls C has no bound either, recursive or not, and nor has what calls it: nobody knows how much stack C takes, or how often it calls back.
@@ -2266,7 +2353,7 @@ everything from scratch. If others can write to the cache or to a directory in i
 ## 10. Tools
 
 ```sh
-vow check FILE [--window] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
+vow check FILE [--window] [--ends] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
@@ -2313,6 +2400,19 @@ export fn area(w: i64, h: i64) -> i64
 With `--json` they are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
 `{"name": .., "why": ..}`.
 
+### `vow check --ends`
+
+Says how many procs of the program's files end (5.12), and for each of the others the first place that is in the way:
+
+```text
+1 of 3 procs end
+not known to end: `spin` (t.vow:1:1): it has a loop without a measure (t.vow:1:28)
+goes on `forever`: `serve` (t.vow:2:1): it has a loop that goes on `forever` (t.vow:2:24)
+```
+
+`--json` adds `ends`, a list of `{"name", "ends", "file", "line", "column", "open"}`: `ends` is `ends`, `forever` or `unknown`, and `open` has every such place as
+`{"what", "forever", "file", "line", "column"}`.
+
 ### `vow check --stack`
 
 Says how much stack `main` and the thread that needs the most take at most, with the deepest way there, and which recursion has no bound
@@ -2336,7 +2436,8 @@ stack of main (linux-x86_64): no bound
 no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
-`-> C ?` at the end of a way stands for a function of C.
+`-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle by calls that come last are one
+function that jumps (9.1), and no recursion. With another call around the circle they have a bound if each has a measure (5.12) and the measures have one (9.1).
 
 With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
@@ -2655,7 +2756,7 @@ code is missing here):
 | `E0103` | Expressions nested too deeply or a core term too deep |
 | `E0104` | A universe level larger than u32::MAX - 1 |
 | `E0105` | `ref` on a parameter that cannot be borrowed |
-| `E0106` | `decreases` on a proc |
+| `E0106` | `decreases` on a proc, which says `ends by` (5.12) |
 | `E0107` | An import after a declaration |
 | `E0108` | An import path or extern name that is not valid UTF-8 |
 | `E0110` | A constructor in a pattern written with its type (`Opt.some(x)`); it is written without |
@@ -2756,7 +2857,7 @@ code is missing here):
 | `E2033` | A continue whose number of arguments differs from the number of loop variables |
 | `E2034` | An auto whose goal is unknown, or is no arithmetic fact and was not proved |
 | `E2035` | An auto goal the arithmetic solver could not prove; lists the goal and the facts available |
-| `E2036` | A decreases clause on a proc, or a recursive occurrence that is not a fully applied call |
+| `E2036` | In a function with a measure, a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
 | `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
@@ -2835,17 +2936,23 @@ code is missing here):
 | `E2629` | A continue whose argument count differs from the loop's variable count |
 | `E2630` | An auto whose goal is not an arithmetic fact |
 | `E2631` | An auto goal the solver did not prove from the facts in scope |
-| `E2632` | A decreases measure on a proc, or a recursive occurrence that is not a full call |
+| `E2632` | In a function with a measure, a recursive occurrence that is not a full call |
 | `E2633` | A recursive call whose measure the solver did not show to decrease and stay non-negative |
 | `E2634` | A match's recorded scrutinee type that is not the scrutinee's type |
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is a `fn` without a measure, a proc with one, or not of the same kind as the others |
+| `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
 | `E2701` | A thread that may need more stack than `vow check --stack --most` allows |
+| `E2702` | A proc that says that it ends, or that only its loops go on `forever`, and does something of which that is not known |
+| `E2703` | A measure of a loop that is not shown to get smaller in the next round |
+| `E2704` | A `fn` that says whether it ends |
+| `E2705` | A loop that says `ends` without a measure |
+| `E2706` | The second checker: a claim that a proc ends without a reason |
+| `E2707` | The second checker: a loop whose rounds do not get smaller as is claimed |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |

@@ -358,6 +358,38 @@ proc main() -> i64 { i64.rem(left(6), 100) }
     assert!(all.iter().any(|(f, _, d)| f.starts_with("times") && *d > 6), "{all:#?}");
 }
 
+/// The same of procs that say what they end by, also where only some of the calls take stack, and with a member that is on no circle.
+#[test]
+fn procs_that_call_each_other_and_end() {
+    let all = counted(&[r#"
+rec {
+  proc up(n: i64) -> i64 where n <= 30 ends by n { if n <= 0 { 1 } else { let r = down(n - 1); r + n } }
+  proc down(n: i64) -> i64 where n <= 30 ends by n { if n <= 0 { out(4) } else { let a = up(n - 1); let b = up(n - 1); a * 3 - b } }
+  proc out(n: i64) -> i64 where n <= 5 ends by n { if n <= 0 { 1 } else { let r = out(n - 1); r + 1 } }
+}
+proc main() -> i64 { let r = up(18); i64.rem(r, 100) }
+"#]);
+    assert_eq!((of(&all, "up").0, of(&all, "down").0, of(&all, "out").0), (31, 31, 6), "{all:#?}");
+    let all = counted(&[r#"
+rec {
+  proc a(n: i64) -> i64 where n <= 40 ends by n { if n <= 0 { 1 } else if n < 20 { b(n - 1) } else { let r = b(n - 1); r + n } }
+  proc b(n: i64) -> i64 where n <= 40 ends by n { if n <= 0 { 2 } else if n < 10 { let r = a(n - 1); r + 1 } else { a(n - 1) } }
+}
+proc main() -> i64 { let r = a(40); i64.rem(r, 100) }
+"#]);
+    assert!(all.iter().any(|(_, _, d)| *d > 5) && all.iter().all(|(_, n, _)| *n > 0), "{all:#?}");
+    // Nothing says how large the measure of one of them is, so nobody knows.
+    let all = counted(&[r#"
+rec {
+  proc a(n: i64) -> i64 where n <= 40 ends by n { if n <= 0 { 1 } else { let r = b(n - 1); r + n } }
+  proc b(n: i64) -> i64 ends by n { if n <= 0 { 2 } else if n < 40 { let r = a(n - 1); r + 1 } else { let r = b(n - 1); r + 1 } }
+}
+proc main() -> i64 { let r = b(300); i64.rem(r, 100) }
+"#]);
+    assert_eq!((of(&all, "a").0, of(&all, "b").0), (0, 0), "{all:#?}");
+    assert!(of(&all, "b").1 > 200, "{all:#?}");
+}
+
 /// Members that go on with each other last are jumps, and take one frame whatever the measure.
 #[test]
 fn members_that_only_jump() {

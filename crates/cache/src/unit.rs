@@ -471,9 +471,8 @@ impl Later for Units {
 /// The position of the declaration that has each name of [`brings`], in the same order.
 fn positions(d: &Decl) -> Vec<(Name, Span)> {
     let whole = d.span();
-    let lemma = |n: &Name| {
-        d.fns().find(|f| f.decreases.is_some() && n.strip_prefix(&*f.name).is_some_and(|r| r == vow_core::builtins::UNFOLD_SUFFIX))
-    };
+    let lemma =
+        |n: &Name| d.fns().find(|f| f.has_unfold() && n.strip_prefix(&*f.name).is_some_and(|r| r == vow_core::builtins::UNFOLD_SUFFIX));
     let of = |n: &Name| d.named().find(|(m, _)| *m == n).map(|(_, s)| s).or_else(|| lemma(n).map(|f| f.span)).unwrap_or(whole);
     brings(d).into_iter().map(|n| (n.clone(), of(&n))).collect()
 }

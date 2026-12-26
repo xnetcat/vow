@@ -16,7 +16,7 @@ use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
 use vow_core::builtins::{BOOL, I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT};
-use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
+use vow_core::{Diag, Ends, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
 /// Operator chains, argument lists and block statements are parsed with loops into flat
@@ -76,6 +76,10 @@ const ONE_CONDITION_OF_OPERATION: &str =
     "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
 /// Starts the services of a proc. Not a keyword.
 const NEEDS: &str = "needs";
+/// `ends` and `ends by m`, of a proc; the second one of a loop too.
+const ENDS: &str = "ends";
+const BY: &str = "by";
+const FOREVER: &str = "forever";
 
 /// `let pattern = value else { others };`.
 struct LetPattern {
@@ -202,7 +206,8 @@ pub(crate) fn header_of(d: &Decl) -> Header {
     let (name, kind) = match d {
         Decl::Fn { name, constant: true, decreases, .. } => (name, HeaderKind::Const { table: decreases.is_some() }),
         Decl::Fn { name, kind, params, decreases, .. } => {
-            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: decreases.is_some() })
+            let decreases = decreases.is_some() && *kind == FnKind::Total;
+            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases })
         }
         Decl::Extern { name, kind, params, .. } => (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: false }),
         Decl::Data { name, params, ctors, .. } => {
@@ -833,11 +838,19 @@ impl<'a> Parser<'a> {
         self.bump();
         loop {
             out.push(self.condition()?);
-            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign) || self.at_word(NEEDS)
-            {
+            if !self.eat(Tok::Comma) || self.after_conditions() {
                 return Ok(out);
             }
         }
+    }
+
+    /// Whether what stands here follows on conditions that end with a comma. `ends` and `forever` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let body = matches!(self.peek(1), Tok::LBrace);
+        matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign)
+            || self.at_word(NEEDS)
+            || self.at_word(ENDS) && (body || matches!(self.peek(1), Tok::Ident(n) if n == BY))
+            || self.at_word(FOREVER) && body
     }
 
     /// `("->" expr)?` after the parameters of a function. A proc without it gives a `Unit`; the
@@ -995,6 +1008,20 @@ impl<'a> Parser<'a> {
         Ok(needs)
     }
 
+    /// `"ends" ("by" expr)? | "forever"`.
+    fn end(&mut self) -> P<(Ends, Option<Expr>)> {
+        if self.at_word(FOREVER) {
+            self.bump();
+            return Ok((Ends::Forever, None));
+        }
+        self.bump();
+        if !self.at_word(BY) {
+            return Ok((Ends::Always, None));
+        }
+        self.bump();
+        Ok((Ends::Always, Some(self.expr()?)))
+    }
+
     /// `"provide" given ("," given)* block`,
     /// `given ::= need ("{" given_op ("," given_op)* ","? "}" | "=" path arguments?)`.
     fn provide(&mut self) -> P<Expr> {
@@ -1077,12 +1104,14 @@ impl<'a> Parser<'a> {
             let kw = self.bump();
             let measure = self.expr()?;
             if kind == FnKind::Proc {
-                self.diags.push(Diag::new(
-                    codes::DECREASES_ON_PROC,
-                    kw,
-                    "`decreases` on a proc: expected `{` to start the body (only a `fn` has a \
-                     measure), found keyword `decreases`",
-                ));
+                self.diags.push(
+                    Diag::new(
+                        codes::DECREASES_ON_PROC,
+                        kw,
+                        "`decreases` on a proc: expected `{` to start the body (only a `fn` says `decreases`), found keyword `decreases`",
+                    )
+                    .note("hint: a proc that ends says `ends by` with the same measure"),
+                );
             } else {
                 decreases = Some(measure);
                 if let Some(Header { kind: HeaderKind::Fn { decreases: d, .. }, .. }) = &mut self.header {
@@ -1090,20 +1119,33 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let mut ends = Ends::Unsaid;
+        if self.at_word(ENDS) || self.at_word(FOREVER) {
+            let (word, found) = (self.span(), if self.at_word(ENDS) { ENDS } else { FOREVER });
+            let (says, measure) = self.end()?;
+            if kind == FnKind::Total {
+                let message = format!("a `fn` that says whether it ends: expected `{{` to start the body, found `{found}`");
+                let d = Diag::new(codes::ENDS_ON_FN, word, message);
+                self.diags.push(d.note("hint: every `fn` ends; one that calls itself may need `decreases` with a measure"));
+            } else {
+                (ends, decreases) = (says, measure);
+            }
+        }
         if !self.at(&Tok::LBrace) {
             let whole = ret.span.start == ret.span.end;
             return self.fail(match kind {
                 _ if self.at_word(WHERE) && !needs.is_empty() => "`{` to start the body (`where` comes before `needs`)",
                 FnKind::Total if decreases.is_none() => "`where`, `decreases` or `{` to start the body",
-                FnKind::Proc if !needs.is_empty() => "`{` to start the body",
-                FnKind::Proc if whole => "`->`, `where`, `needs` or `{` to start the body",
-                FnKind::Proc => "`where`, `needs` or `{` to start the body",
+                FnKind::Proc if ends != Ends::Unsaid => "`{` to start the body",
+                FnKind::Proc if !needs.is_empty() => "`ends`, `forever` or `{` to start the body",
+                FnKind::Proc if whole => "`->`, `where`, `needs`, `ends`, `forever` or `{` to start the body",
+                FnKind::Proc => "`where`, `needs`, `ends`, `forever` or `{` to start the body",
                 FnKind::Total => "`{` to start the body",
             });
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn { kind, name, params, ret, lends, decreases, body, export, needs, constant: false, span: self.since(start) })
+        Ok(Decl::Fn { kind, name, params, ret, lends, decreases, ends, body, export, needs, constant: false, span: self.since(start) })
     }
 
     /// `"const" path ":" expr "=" (expr | list) ";"`, `list = "[" (expr ",")* "]"`, at `const`.
@@ -1123,7 +1165,20 @@ impl<'a> Parser<'a> {
         };
         self.expect(Tok::Semi, "`;`")?;
         let (kind, params, span) = (FnKind::Total, Vec::new(), self.since(start));
-        Ok(Decl::Fn { kind, name, params, ret, lends: None, decreases, body, export: false, needs: Vec::new(), constant: true, span })
+        Ok(Decl::Fn {
+            kind,
+            name,
+            params,
+            ret,
+            lends: None,
+            decreases,
+            ends: Ends::Unsaid,
+            body,
+            export: false,
+            needs: Vec::new(),
+            constant: true,
+            span,
+        })
     }
 
     /// `[a, b, c]`, the value of a constant of the type `ty`, `vec.Table(T, n)`. An `n` that is `_`
@@ -1210,6 +1265,7 @@ impl<'a> Parser<'a> {
             ret: Expr { kind: ExprKind::Global(BOOL), span: at },
             lends: None,
             decreases: None,
+            ends: Ends::Unsaid,
             body,
             export: false,
             needs: Vec::new(),
@@ -2203,11 +2259,29 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Arrow, "`->` and the loop's result type")?;
         let ret = self.expr()?;
         vars.extend(self.loop_conditions(start)?);
+        let ends = if self.at_word(ENDS) || self.at_word(FOREVER) {
+            let word = self.span();
+            match self.end()? {
+                (_, Some(m)) => Rounds::By(Box::new(m)),
+                (Ends::Forever, None) => Rounds::Forever,
+                (_, None) => {
+                    let found = self.cur().describe();
+                    let message = format!("a loop that `ends`: expected `by` and what gets smaller after `ends`, found {found}");
+                    self.diags.push(Diag::new(codes::ENDS_WITHOUT_MEASURE, word, message));
+                    Rounds::Unsaid
+                }
+            }
+        } else {
+            Rounds::Unsaid
+        };
         if !self.at(&Tok::LBrace) {
-            return self.fail("`where` or `{` to start the loop body");
+            return self.fail(match ends {
+                Rounds::Unsaid => "`where`, `ends by`, `forever` or `{` to start the loop body",
+                Rounds::By(_) | Rounds::Forever => "`{` to start the loop body",
+            });
         }
         let body = self.block()?;
-        Ok(Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(body) }, span: self.since(start) })
+        Ok(Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), ends, body: Box::new(body) }, span: self.since(start) })
     }
 
     /// `for IDENT in lo..hi`, or `in v`, `(with IDENT: T = e)? (where condition,+)? { .. }`.

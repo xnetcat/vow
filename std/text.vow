@@ -841,7 +841,7 @@ proc text.keys_of(ref v: vec.Vec(Str)) -> text.Keys(vec.len(v)) {
 proc text.refill(
   ref v: vec.Vec(Str), ghost n: i64, k: text.Keys(n), i: i64, hi: i64, at: i64
 ) -> text.Keys(n)
-  where 0 <= i, hi <= n {
+  where 0 <= i, hi <= n ends by hi - i {
   if i < hi {
     let number = k.a[i].number;
     let x = text.Key.key(
@@ -874,7 +874,7 @@ fn text.same_until(ghost n: i64, ref k: text.Keys(n), bytes: i64, lo: i64, i: i6
 proc text.groups(
   ghost n: i64, ref k: text.Keys(n), i: i64, hi: i64, at: i64, more: vec.Vec(text.Group(n))
 ) -> vec.Vec(text.Group(n))
-  where 0 <= i, i <= hi, hi <= n {
+  where 0 <= i, i <= hi, hi <= n ends by hi - i {
   if i < hi - 1 {
     let bytes = k.a[i].bytes;
     let end = text.same_until(k, bytes, i, i + 1, hi);

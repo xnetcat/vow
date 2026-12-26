@@ -1,12 +1,13 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
-use vow_core::{Decl, Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
 use crate::facts::{Atoms, Written};
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
+use crate::termination;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Mode {
@@ -40,13 +41,21 @@ impl Pos {
     }
 }
 
-/// A function with a `decreases` measure.
-#[derive(Clone)]
-pub(crate) struct Measured {
+/// The function being checked when it has a `decreases` measure.
+pub(crate) struct Rec {
     pub name: Name,
     pub arity: usize,
     /// In scope of the parameters.
     pub measure: TermRef,
+    /// The same of the others that are on a circle of calls with it and have one.
+    pub others: Vec<(Name, usize, TermRef)>,
+}
+
+impl Rec {
+    fn called(&self, name: &str) -> Option<(usize, &TermRef)> {
+        let own = (*self.name == *name).then_some((self.arity, &self.measure));
+        own.or_else(|| self.others.iter().find(|o| *o.0 == *name).map(|o| (o.1, &o.2)))
+    }
 }
 
 pub(crate) struct Frame {
@@ -59,13 +68,14 @@ pub(crate) struct Frame {
     ret: TermRef,
     /// Where the value of a `break` stands.
     gives: Pos,
+    /// In scope of the outer context and the variables.
+    measure: Option<TermRef>,
 }
 
 pub(crate) struct Checker<'g> {
     pub m: Machine<'g>,
     pub in_proc: bool,
-    /// The function that is checked, first, and the others of its group; none when it has no measure.
-    pub rec: Vec<Measured>,
+    pub rec: Option<Rec>,
     pub loops: Vec<Frame>,
     /// The uses of values of proc types seen so far (procs.rs).
     pub effects: u64,
@@ -94,7 +104,7 @@ fn looked_at(m: Mult) -> Pos {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: Vec::new(), loops: Vec::new(), effects: 0 }
+        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0 }
     }
 
     pub(crate) fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -414,11 +424,17 @@ impl<'g> Checker<'g> {
                         );
                     }
                 }
-                if let Some(called) = self.rec.iter().find(|r| r.name == *name) {
-                    if args.len() < called.arity {
-                        return err(E_DECREASES, t.span(), format!("`{name}` may occur in its body, and in its group, only fully applied"));
+                if let Some(r) = &self.rec {
+                    if let Some((arity, _)) = r.called(name) {
+                        if args.len() < arity {
+                            return err(
+                                E_DECREASES,
+                                t.span(),
+                                format!("`{name}` may occur in its body, and in its group, only fully applied"),
+                            );
+                        }
+                        rec_call = Some(name.clone());
                     }
-                    rec_call = Some(called.clone());
                 }
                 g.ty.clone()
             }
@@ -435,8 +451,8 @@ impl<'g> Checker<'g> {
             self.check(ctx, a, dom, ghost_if(*mult, mode), apos)?;
             fty = self.m.subst1(cod, a)?;
         }
-        if let Some(called) = rec_call {
-            self.obligations(ctx, &called, &args, t.span())?;
+        if let Some(name) = rec_call {
+            self.obligations(ctx, &name, &args, t.span())?;
         }
         if mode == Mode::Runtime {
             self.projection_use(ctx, &head, args.len(), &fty, t.span(), pos)?;
@@ -683,7 +699,7 @@ impl<'g> Checker<'g> {
     }
 
     fn loop_(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
-        let Term::Loop { vars, ret, body, span } = &**t else { return err(E_INTERNAL, t.span(), "not a loop") };
+        let Term::Loop { vars, ret, ends, body, span } = &**t else { return err(E_INTERNAL, t.span(), "not a loop") };
         if !self.in_proc || mode != Mode::Runtime || !pos.runs() {
             return err(E_LOOP_PLACEMENT, *span, "a loop outside a statement position of a proc body");
         }
@@ -713,12 +729,16 @@ impl<'g> Checker<'g> {
         let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
         let r = (|| {
             let rgoal = self.m.shift(ret, n)?;
+            if let Some(m) = ends.measure() {
+                self.check(ctx, m, &global(I64), Mode::Ghost, Pos::Other)?;
+            }
             self.loops.push(Frame {
                 outer,
                 tys: vars.iter().map(|v| v.ty.clone()).collect(),
                 mults: vars.iter().map(|v| v.mult).collect(),
                 ret: ret.clone(),
                 gives: if pos.lends() { Pos::Place } else { Pos::Other },
+                measure: ends.measure().cloned(),
             });
             let r = self.check(ctx, body, &rgoal, Mode::Runtime, Pos::LoopTail);
             self.loops.pop();
@@ -726,6 +746,9 @@ impl<'g> Checker<'g> {
         })();
         ctx.pop(ctx.len() - outer);
         r?;
+        if matches!(ends, Rounds::Apart) && !termination::rounds_take_apart(&self.m, vars.len(), body)? {
+            return err(E_ROUNDS, *span, "a round of this loop goes on with more than a part of what the one before had");
+        }
         Ok(ret.clone())
     }
 
@@ -734,7 +757,7 @@ impl<'g> Checker<'g> {
         let Some(f) = self.loops.last() else {
             return err(E_LOOP_TAIL, t.span(), "`continue` or `break` outside a loop");
         };
-        let (outer, tys, mults, ret, gives) = (f.outer, f.tys.clone(), f.mults.clone(), f.ret.clone(), f.gives);
+        let (outer, tys, mults, ret, gives, measure) = (f.outer, f.tys.clone(), f.mults.clone(), f.ret.clone(), f.gives, f.measure.clone());
         let Some(lift) = ctx.len().checked_sub(outer).and_then(|l| u32::try_from(l).ok()) else {
             return err(E_INTERNAL, t.span(), "loop frame deeper than the context");
         };
@@ -746,6 +769,14 @@ impl<'g> Checker<'g> {
                 for (i, a) in args.iter().enumerate() {
                     let goal = self.m.rebind(&tys[i], &args[..i], lift)?;
                     self.check(ctx, a, &goal, ghost_if(mults[i], mode), looked_at(mults[i]))?;
+                }
+                let Some(m) = measure else { return Ok(()) };
+                let Some(since) = u32::try_from(args.len()).ok().and_then(|n| lift.checked_sub(n)) else {
+                    return err(E_INTERNAL, *span, "`continue` outside the scope of its loop");
+                };
+                let less = is_true(I64_LT, &self.m.rebind(&m, args, lift)?, &self.m.shift(&m, since)?);
+                if self.proved(ctx, &less)? != Some(true) {
+                    return err(E_ROUNDS, *span, "cannot show that the measure of the loop gets smaller here");
                 }
                 Ok(())
             }
@@ -798,30 +829,30 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// At a call of `called`, which is the function itself or one of its group: `m' < m` and `0 <= m'` (8.1), each a
-    /// goal like those of `auto`, where `m` is the measure of the function that is checked and `m'` that of `called`.
-    fn obligations(&mut self, ctx: &mut Ctx, called: &Measured, args: &[TermRef], span: Span) -> R<()> {
-        let Some(Measured { arity, measure, .. }) = self.rec.first().cloned() else {
-            return err(E_INTERNAL, span, "a recursive call without a measure");
-        };
-        let Some(lift) = ctx.len().checked_sub(arity).and_then(|l| u32::try_from(l).ok()) else {
+    /// At a call of `name`, which is the function itself or one on a circle of calls with it: `m' < m` and `0 <= m'` (8.1), each a
+    /// goal like those of `auto`, where `m` is the measure of the function that is checked and `m'` that of `name`.
+    fn obligations(&mut self, ctx: &mut Ctx, name: &str, args: &[TermRef], span: Span) -> R<()> {
+        let Some((rec, (arity, called))) = self.rec.as_ref().and_then(|r| Some((r, r.called(name)?))) else { return Ok(()) };
+        let (measure, called) = (rec.measure.clone(), called.clone());
+        let Some(lift) = ctx.len().checked_sub(rec.arity).and_then(|l| u32::try_from(l).ok()) else {
             return err(E_INTERNAL, span, "recursive call outside the function body");
         };
         let now = self.m.shift(&measure, lift)?;
-        let next = self.m.rebind(&called.measure, &args[..called.arity], 0)?;
-        let is = |op: &str, a: &TermRef, b: &TermRef| {
-            let lhs = apps(global(op), &[a.clone(), b.clone()]);
-            mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
-        };
+        let next = self.m.rebind(&called, &args[..arity], 0)?;
         let zero = mk(Term::Int { value: 0, span: Span::NONE });
-        for goal in [is(I64_LT, &next, &now), is(I64_LE, &zero, &next)] {
+        for goal in [is_true(I64_LT, &next, &now), is_true(I64_LE, &zero, &next)] {
             if self.proved(ctx, &goal)? != Some(true) {
-                let name = &called.name;
                 return err(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{name}` decreases here"));
             }
         }
         Ok(())
     }
+}
+
+/// The goal `op(a, b)`.
+fn is_true(op: &str, a: &TermRef, b: &TermRef) -> TermRef {
+    let lhs = apps(global(op), &[a.clone(), b.clone()]);
+    mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
 }
 
 /// Asks the solver, first with the hypotheses nearest to the goal, then with about four

@@ -8,9 +8,9 @@
 //! A call of itself that is the last thing a function does is a loop when it is compiled, if it is one of the same instance. The measure is
 //! then less for the same activation, so what the other calls leave is less than what that one began with, and they alone say how deep it goes.
 //!
-//! The members of a group of `fn`s (LANGUAGE.md 5.9) have one measure together: it is less at each call of any of them. So all their
-//! bodies are checked, with the same questions at the calls of all members, and the answer is how many calls of them are active together.
-//! Such a call that comes last may go to another member and come back, so none is taken for a loop.
+//! Members of a group that call each other in a circle (LANGUAGE.md 5.9) have one measure together: it is less at each call around the
+//! circle. So the bodies of all that are on it are checked, with the same questions at the calls of all of them, and the answer is how many
+//! calls of them are active together. Such a call that comes last may go to another member and come back, so none is taken for a loop.
 //!
 //! No proof rests on this. A number that is too small would end a program at the guard page of its stack, as a recursion
 //! does for which nobody has a number; so the second checker does not repeat it.
@@ -20,12 +20,13 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, I64_LE, I64_LT, I64_SUB};
-use vow_core::{Decl, FnDecl, Mult, Name, Span, Term};
+use vow_core::{Decl, FnDecl, Mult, Name, Span, Term, TermRef};
 
-use crate::check::{Checker, Ctx, RecInfo};
+use crate::check::{Checker, Ctx};
+use crate::globals::Kind;
 use crate::term_util::walk;
 use crate::value::{vglobal, Budget, Head, Val, STEP_LIMIT, V};
-use crate::{check_params, measured, stack, Attempt, Env};
+use crate::{check_params, stack, Attempt, Env};
 
 /// The largest measure that is looked for. No machine has the stack for more.
 const MOST: i64 = 1 << 40;
@@ -121,8 +122,8 @@ fn args(t: &Term) -> usize {
 }
 
 impl Env {
-    /// How deep the recursion of `name` goes, a function that checked; for a `fn` of a group how many calls of its members are active together
-    /// at most. Without a `decreases` measure nothing says so.
+    /// How deep the recursion of `name` goes, a function that checked. For one that calls others of its group in a circle it is how many calls
+    /// of them all are active together at most. Without a measure, of each on the circle, nothing says so.
     pub fn depth(&self, name: &str) -> Depth {
         let deep = match self.decl(name) {
             Some(Decl::Fn(f)) if f.decreases.is_some() => stack::on_big_stack(|| self.deep(f)),
@@ -131,36 +132,51 @@ impl Env {
         deep.unwrap_or(Depth { all: None, inner: None })
     }
 
+    /// The members of its group that `name` is on a circle of calls with, itself among them if it is on one.
+    fn circle(&self, name: &str) -> HashSet<&Name> {
+        match self.globals.get(name).map(|g| &g.kind) {
+            Some(Kind::Proc { group: Some(group), .. } | Kind::Fn { group: Some(group), .. }) => group.circle(name),
+            _ => HashSet::new(),
+        }
+    }
+
+    /// Whether the calls of `a` and `b` lead from each to the other.
+    pub fn call_each_other(&self, a: &str, b: &str) -> bool {
+        self.circle(a).iter().any(|n| ***n == *b)
+    }
+
     fn deep(&self, f: &FnDecl) -> Option<Depth> {
-        let Some(group) = self.group(&f.name).filter(|g| g.len() > 1) else {
+        let mut others: Vec<&Name> = self.circle(&f.name).into_iter().filter(|n| **n != f.name).collect();
+        if others.is_empty() {
             let deep = Deep::new(last_calls(&f.name, &f.body));
-            self.look_at(f, None, &deep)?;
+            self.look_at(f, Vec::new(), &deep)?;
             return Some(Depth { all: deep.all.get().depth(), inner: deep.inner.get().depth() });
-        };
+        }
+        others.sort();
         let member = |n: &Name| match self.decl(n) {
-            Some(Decl::Fn(f)) => Some(f),
+            Some(Decl::Fn(f)) => Some((f, (f.name.clone(), f.params.len(), f.decreases.clone()?))),
             _ => None,
         };
-        let members = group.iter().map(member).collect::<Option<Vec<&FnDecl>>>()?;
+        let circle = std::iter::once(&f.name).chain(others).map(member).collect::<Option<Vec<_>>>()?;
         let deep = Deep::new(HashSet::new());
-        for (me, f) in members.iter().enumerate() {
-            let members = members.iter().map(|f| measured(f)).collect::<Option<Vec<_>>>()?;
-            self.look_at(f, Some(Rc::new(RecInfo { me, members, deep: Some(deep.clone()) })), &deep)?;
+        for (f, _) in &circle {
+            let others = circle.iter().filter(|(o, _)| o.name != f.name).map(|(_, m)| m.clone()).collect();
+            self.look_at(f, others, &deep)?;
         }
         let depth = deep.all.get().depth();
         Some(Depth { all: depth, inner: depth })
     }
 
-    /// Checks the body of `f` again and notes in `deep` what is known at each recursive call. `None` if that did not come to an end.
-    fn look_at(&self, f: &FnDecl, group: Option<Rc<RecInfo>>, deep: &Rc<Deep>) -> Option<()> {
+    /// Checks the body of `f` again and notes in `deep` what is known at each call of it and of `others`, which are on a circle with it.
+    /// `None` if that did not come to an end.
+    fn look_at(&self, f: &FnDecl, others: Vec<(Name, usize, TermRef)>, deep: &Rc<Deep>) -> Option<()> {
         let budget = Budget::new(STEP_LIMIT);
         let mut ck = Checker::with_budget(&self.globals, false, budget.clone());
         let mut ctx = Ctx::default();
         check_params(&mut ck, &mut ctx, &f.params, true)?;
         let (ret, _) = ck.check_type(&mut ctx.clone(), &f.ret).ok()?;
         let ret = ck.eval(&ctx, &ret);
-        let own = || measured(f).map(|m| Rc::new(RecInfo { me: 0, members: vec![m], deep: Some(deep.clone()) }));
-        let how = Attempt { quiet: true, group: group.or_else(own), ..Attempt::new(budget.clone()) };
+        let how = Attempt { quiet: true, deep: Some(deep.clone()), group: others, ..Attempt::new(budget.clone()) };
         self.check_body_with(f, ctx, &ret, None, how).ok()?;
         (!budget.spent()).then_some(())
     }

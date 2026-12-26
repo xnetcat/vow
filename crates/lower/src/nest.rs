@@ -18,7 +18,7 @@
 //!   an argument, or in one. Then the same measure may come twice. `g` is instantiated for the functions that it is
 //!   passed, so this can be seen: a circle with such an instance has no bound ([`Nest::passes_itself`]).
 //!
-//! The `fn`s of a group mention each other, and count as one `g`: their measure is less at each call of any of them.
+//! The members of a group (5.9) that call each other in a circle count as one `g`: the measure is less at each call of any of them.
 //!
 //! So at most `depth(g)` activations of `g` are active. Between two of them, before the first and
 //! after the last, what runs is a way through the circle without `g`, whose circles are smaller; there are `depth(g) + 1`
@@ -305,14 +305,14 @@ impl Nest<'_> {
         }
     }
 
-    /// The declaration of a circle that no other one in it mentions, or the `fn`s of a group that only each other mention, and how many of
+    /// The declaration of a circle that no other one in it mentions, or the members of a group that only each other mention, and how many of
     /// their calls are active at most.
     fn latest(&mut self, group: &[u32]) -> Option<(Vec<Name>, u64)> {
         let decls: BTreeSet<Name> = group.iter().flat_map(|i| self.text[*i as usize].iter().cloned()).collect();
         let mut free: Vec<Vec<Name>> = Vec::new();
         for a in &decls {
             // Two declarations mention each other only in a group.
-            let of: Vec<Name> = decls.iter().filter(|b| a == *b || self.env.are_group(a, b)).cloned().collect();
+            let of: Vec<Name> = decls.iter().filter(|b| a == *b || self.env.call_each_other(a, b)).cloned().collect();
             if !free.contains(&of) && !decls.iter().any(|b| !of.contains(b) && of.iter().any(|a| self.mentions(b, a))) {
                 free.push(of);
             }

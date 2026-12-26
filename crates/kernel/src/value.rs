@@ -428,7 +428,7 @@ impl<'g> Ev<'g> {
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
         match self.g.get(&name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, body: Some(body), rec_arg }) if sp.len() == *arity => {
+            Some(Kind::Fn { arity, body: Some(body), rec_arg, .. }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
@@ -482,7 +482,7 @@ impl<'g> Ev<'g> {
             Val::Lam(..) => true,
             Val::Neu(Head::Global(n), sp) => matches!(
                 self.g.get(n).map(|g| &g.kind),
-                Some(Kind::Fn { arity, body: Some(_), rec_arg: None }) if sp.len() < *arity
+                Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if sp.len() < *arity
             ),
             _ => false,
         }

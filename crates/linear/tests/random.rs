@@ -35,7 +35,7 @@ mod common;
 use common::{Sigs, G, L, M, R};
 use std::collections::HashMap;
 use std::rc::Rc;
-use vow_core::{Arm, FnKind, LoopVar, Mult, Run, Span, Term, TermRef};
+use vow_core::{Arm, FnKind, LoopVar, Mult, Rounds, Run, Span, Term, TermRef};
 
 // ------------------------------------------------------------------------ generator
 
@@ -278,7 +278,7 @@ impl Gen {
                 self.lp = lp;
                 self.depth -= 1;
                 let vars = vec![LoopVar { mult, name: Rc::from("i"), ty: hole(), init, span: sp() }];
-                (rc(Term::Loop { vars, ret: hole(), body: rc(Term::Break { value, span: sp() }), span: sp() }), of)
+                (rc(Term::Loop { vars, ret: hole(), ends: Rounds::Unsaid, body: rc(Term::Break { value, span: sp() }), span: sp() }), of)
             }
             _ => {
                 let all = self.lendable();
@@ -723,7 +723,7 @@ impl Gen {
         self.ctx.truncate(self.ctx.len() - nv);
         self.depth -= 1;
         self.lp = saved_lp;
-        rc(Term::Loop { vars, ret: hole(), body, span: sp() })
+        rc(Term::Loop { vars, ret: hole(), ends: vow_core::Rounds::Unsaid, body, span: sp() })
     }
 
     /// A lambda with these parameters. One that is copied may be a function itself.
