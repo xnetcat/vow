@@ -11,6 +11,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tar -xzf "$archive" -C "$work"
 cd "$work"
+for file in LICENSE LICENSE-brotli; do
+  [ -s "$file" ] || { echo "smoke: the archive has no $file" >&2; exit 1; }
+done
 
 vow() {
   env -i HOME="$work" PATH=/usr/bin:/bin "$work/vow" "$@"
@@ -71,10 +74,6 @@ done
   instance.exports.main();
   if (printed.join("") !== "sum 42\n") throw new Error(`wasm printed ${JSON.stringify(printed)}`);
 '
-if [ "$(uname -s) $(uname -m)" != "Darwin x86_64" ]; then
-  got=$(vow run hello.vow | tail -n 1)
-  [ "$got" = "sum 42" ] || { echo "smoke: the native program printed $got" >&2; exit 1; }
-else
-  echo "smoke: SKIPPED vow run: there are no native programs for Intel Macs"
-fi
+got=$(vow run hello.vow | tail -n 1)
+[ "$got" = "sum 42" ] || { echo "smoke: the native program printed $got" >&2; exit 1; }
 echo "smoke: ok"

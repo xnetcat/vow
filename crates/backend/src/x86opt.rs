@@ -41,7 +41,8 @@
 //! The memory is reserved as in `x86.rs`, but at the fixed address [`HEAP`] below 2 GiB, so
 //! an access at IR address `a + 8 i + c` is one operand `[a + i * 8 + (HEAP + c)]` and no
 //! register holds the base. (`MAP_FIXED_NOREPLACE`; a static executable that never calls
-//! `brk` has nothing else there.) Its size and the reserved and committed byte counts live
+//! `brk` has nothing else there. A library is in a process that uses such addresses itself: there everything is as
+//! far from its place here as the base of the segment register `gs` says, see `x86c.rs`.) Its size and the reserved and committed byte counts live
 //! in a small writable segment just below. The range asks for huge pages, which the
 //! kernel uses once the heap has grown past 2 MiB.
 //!
@@ -93,7 +94,7 @@ use crate::simd::lanewise::{self, Has};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{slp, split, vector, BackendError, Options, Vectors};
+use crate::{foreign, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -120,10 +121,10 @@ pub(crate) const HEAP: i32 = 0x2000_0000;
 /// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
 pub(crate) const STATE: i32 = HEAP - 0x1000;
 /// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
-const RESERVED: Rm = Rm::Abs(STATE);
+pub(crate) const RESERVED: Rm = Rm::Abs(STATE);
 pub(crate) const COMMITTED: Rm = Rm::Abs(STATE + 8);
 pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
-const SIZE_7: Rm = Rm::Abs(STATE + 24);
+pub(crate) const SIZE_7: Rm = Rm::Abs(STATE + 24);
 
 /// The sign bit of a float.
 const SIGN: u64 = 1 << 63;
@@ -140,7 +141,13 @@ pub(crate) enum Rm {
         index: Option<(u8, u8)>,
         disp: i32,
     },
-    /// An absolute 32-bit address.
+    /// The same in the linear memory, in a library relative to `gs` ([`Code::gs`]).
+    Heap {
+        base: Option<u8>,
+        index: Option<(u8, u8)>,
+        disp: i32,
+    },
+    /// An absolute 32-bit address, in a library relative to `gs`, too.
     Abs(i32),
     /// An entry of the function's pool of constants ([`Body::constant`]).
     Pool(u32),
@@ -165,6 +172,15 @@ pub(crate) trait Code {
     fn vex(&self) -> Option<bool> {
         None
     }
+
+    /// Whether the memory and the state are relative to the segment register `gs`.
+    fn gs(&self) -> bool;
+
+    /// Whether this is the code of a function of the program. That has no pointers: what it reads and writes is the memory,
+    /// the state, its stack and its constants.
+    fn no_pointers(&self) -> bool {
+        false
+    }
 }
 
 impl Code for Asm {
@@ -175,6 +191,25 @@ impl Code for Asm {
     fn put_pool(&mut self, _: u32) {
         unreachable!("only functions have a pool of constants")
     }
+
+    fn gs(&self) -> bool {
+        x86c::is_library(self)
+    }
+}
+
+/// The prefix for an operand, which stands in front of those that say what the registers are. `address`: the instruction
+/// only computes where the operand is, which is without `gs`.
+///
+/// Nothing but a library would show that an access to the memory lacks it, so it is an error of the compiler in any program
+/// if one in a function does not say what it is.
+fn segment(a: &mut impl Code, rm: Rm, address: bool) {
+    if let Rm::M { base, .. } = rm {
+        assert!(address || !a.no_pointers() || base == Some(RSP), "an access to the memory has to be an `Rm::Heap`: {rm:?}");
+    }
+    if a.gs() && matches!(rm, Rm::Heap { .. } | Rm::Abs(_)) {
+        assert!(!address, "the address of {rm:?} is not that in the process");
+        a.put(&[0x65]);
+    }
 }
 
 /// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. If an immediate follows a
@@ -183,9 +218,10 @@ pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], re
     let (x, b) = match rm {
         // The numbers of the registers for floats have one bit more.
         Rm::R(r) => (0, (r >> 3) & 1),
-        Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
+        Rm::M { base, index, .. } | Rm::Heap { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
         Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
+    segment(a, rm, opcode == [LEA]);
     let rex = 0x40 | (u8::from(w) << 3) | (((reg >> 3) & 1) << 2) | (x << 1) | b;
     if rex != 0x40 || byte_regs {
         a.put(&[rex]);
@@ -194,8 +230,16 @@ pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], re
     modrm(a, reg, rm);
 }
 
+/// `mov r, [r + disp]`, where `r` is a pointer. The only one that the code of a function has is that to the block of its
+/// thread, and a library has no threads.
+pub(crate) fn follow(a: &mut impl Code, r: u8, disp: i32) {
+    assert!(!a.gs(), "a pointer in a library");
+    a.put(&[0x48 | (r >> 3) << 2 | r >> 3, 0x8B]);
+    modrm(a, r, based(r, disp));
+}
+
 /// `modrm [sib] [disp]`
-pub(crate) fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
+fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
     let reg = (reg & 7) << 3;
     match rm {
         Rm::R(r) => a.put(&[0xC0 | reg | (r & 7)]),
@@ -207,12 +251,12 @@ pub(crate) fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
             a.put(&[0x05 | reg]);
             a.put_pool(k);
         }
-        Rm::M { base: None, index, disp } => {
+        Rm::M { base: None, index, disp } | Rm::Heap { base: None, index, disp } => {
             let (i, s) = index.map_or((4, 0), |(i, s)| (i & 7, s));
             a.put(&[0x04 | reg, (s << 6) | (i << 3) | 5]);
             a.put(&disp.to_le_bytes());
         }
-        Rm::M { base: Some(base), index, disp } => {
+        Rm::M { base: Some(base), index, disp } | Rm::Heap { base: Some(base), index, disp } => {
             let md: u8 = if disp == 0 && base & 7 != 5 {
                 0
             } else if i8::try_from(disp).is_ok() {
@@ -250,9 +294,10 @@ pub(crate) struct Form(pub(crate) u8, pub(crate) u8, pub(crate) u8);
 pub(crate) fn vex(a: &mut impl Code, wide: bool, w: bool, Form(pp, map, op): Form, reg: u8, v: u8, rm: Rm) {
     let (x, b) = match rm {
         Rm::R(r) => (0, (r >> 3) & 1),
-        Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
+        Rm::M { base, index, .. } | Rm::Heap { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
         Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
+    segment(a, rm, false);
     let not = |bit: u8| (bit & 1) ^ 1;
     let last = (!v & 15) << 3 | u8::from(wide) << 2 | pp;
     if x == 0 && b == 0 && !w && map == 1 {
@@ -383,6 +428,8 @@ pub(crate) enum Mark {
     Align { end: u32 },
     /// `jmp [index * 8 + table]`, with the table's entries.
     Table { index: u8, table: u32 },
+    /// Where a jump table is, relative to the end of these four bytes: for a library, whose code may be anywhere.
+    TableAt(u32),
     /// Where an entry of the pool is, relative to the end of the instruction, which has so many
     /// bytes more after these four.
     Pool(u32, u8),
@@ -402,6 +449,8 @@ pub(crate) struct Body {
     /// All instructions on the registers for floats have a VEX prefix, for a processor with AVX2.
     /// `Some(true)`: some of these registers may hold 32 bytes here (`x86opt/lanes.rs`), so copies are of all of them.
     vex: Option<bool>,
+    /// [`Code::gs`]
+    pub(crate) gs: bool,
 }
 
 impl Code for Body {
@@ -415,6 +464,14 @@ impl Code for Body {
 
     fn vex(&self) -> Option<bool> {
         self.vex
+    }
+
+    fn gs(&self) -> bool {
+        self.gs
+    }
+
+    fn no_pointers(&self) -> bool {
+        true
     }
 }
 
@@ -464,7 +521,7 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
     match m {
         Mark::Jump { .. } if !long => 2,
         Mark::Jump { cc: None, .. } | Mark::Call { .. } => 5,
-        Mark::Pool(..) => 4,
+        Mark::Pool(..) | Mark::TableAt(_) => 4,
         Mark::Jump { cc: Some(_), .. } | Mark::Far { .. } => 6,
         Mark::Here(_) => 0,
         Mark::Align { .. } => padding(here, size),
@@ -630,9 +687,11 @@ impl Body {
                 Mark::Far { cc, to } => asm.jcc(cc, to),
                 Mark::Align { .. } => pad(asm, padding(here, sizes[i]) as usize),
                 Mark::Table { index, table } => {
+                    assert!(!self.gs, "the address of a table in a library");
                     let to = table_at[table as usize] as i32;
                     enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, 3)), disp: to });
                 }
+                Mark::TableAt(k) => asm.bytes(&(table_at[k as usize].wrapping_sub(here + 4) as i32).to_le_bytes()),
                 Mark::Pool(k, after) => asm.bytes(&(pool_at[k as usize].wrapping_sub(here + 4 + u64::from(after)) as i32).to_le_bytes()),
             }
         }
@@ -644,8 +703,10 @@ impl Body {
         };
         if !self.tables.is_empty() {
             fill(asm, 8);
-            for t in self.tables.iter().flatten() {
-                asm.bytes(&at[*t as usize].to_le_bytes());
+            for (table, base) in self.tables.iter().zip(&table_at) {
+                // In a library an entry is how far its target is from the table.
+                let base = if self.gs { *base } else { 0 };
+                table.iter().for_each(|t| asm.bytes(&at[*t as usize].wrapping_sub(base).to_le_bytes()));
             }
         }
         for size in [32, 16, 8] {
@@ -718,8 +779,12 @@ struct Far {
 struct Runtime {
     /// Output and the outside world.
     io: Labels,
-    /// Whether output may be held back, so that it must be written out at the end.
+    /// Whether output may be held back, or C has something to do at the end: the program ends through `quit`.
     prints: bool,
+    /// Whether the program is for macOS.
+    mac: bool,
+    /// Whether it is a library.
+    library: bool,
     grow: Label,
     fill: Label,
     fault: Label,
@@ -843,7 +908,7 @@ impl Gen<'_> {
     fn heap(&self, m: Addr) -> Rm {
         match self.rm(m) {
             Rm::M { base: None, index: None, disp } => Rm::Abs(disp + HEAP),
-            Rm::M { base, index, disp } => Rm::M { base, index, disp: disp + HEAP },
+            Rm::M { base, index, disp } => Rm::Heap { base, index, disp: disp + HEAP },
             other => other,
         }
     }
@@ -1033,6 +1098,26 @@ impl Gen<'_> {
         }
     }
 
+    /// The jump to entry `index` of a table in code that may be loaded anywhere. It needs a register for the address.
+    fn jump_anywhere(&mut self, index: u8, table: u32, free: Set) {
+        let free = free & self.scratch & CALLER_SAVED_INT & !(1 << index);
+        let (r, kept) = if free == 0 { (if index == RAX { RCX } else { RAX }, true) } else { (free.trailing_zeros() as u8, false) };
+        if kept {
+            self.a.put(&[0x50 | r]); // push r
+        }
+        self.a.put(&[0x48 | (r >> 3) << 2, LEA, (r & 7) << 3 | 5]); // lea r, [rip + table]
+        self.a.mark(Mark::TableAt(table));
+        // add r, [r + index * 8]: from the code, not from the memory.
+        self.a.put(&[0x48 | (r >> 3) << 2 | (index >> 3) << 1 | r >> 3, 0x03]);
+        modrm(&mut self.a, r, Rm::M { base: Some(r), index: Some((index, 3)), disp: 0 });
+        if kept {
+            self.a.put(&[0x48, 0x87, 0x04 | r << 3, 0x24]); // xchg r, [rsp]
+            self.a.put(&[0xC3]);
+        } else {
+            enc(&mut self.a, false, false, &[0xFF], 4, Rm::R(r));
+        }
+    }
+
     /// Where an incoming argument is, or a result with `skip` stack slots before it goes.
     fn incoming(&self, p: Place, skip: usize) -> Src {
         match p {
@@ -1050,6 +1135,9 @@ impl Gen<'_> {
         }
         let bytes = self.slot(self.alloc.slots);
         if bytes > 0 {
+            if self.rt.library {
+                self.a.put(&x86c::touches(bytes));
+            }
             alu_imm(&mut self.a, 5, Rm::R(RSP), bytes);
         }
     }
@@ -1554,7 +1642,7 @@ impl Gen<'_> {
             Inst::Arm { .. } => unreachable!("only made for ARM64"),
             Inst::Own { dst } => {
                 if let Some(d) = self.dst(*dst) {
-                    x86par::load_block(&mut self.a, d, x86par::OWN);
+                    x86par::load_block(&mut self.a, self.rt.mac, d, x86par::OWN);
                 }
             }
             Inst::Call { func, args, rets } => {
@@ -1596,6 +1684,7 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                     RtFn::Sys(op) => self.rt.io.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };
@@ -2026,6 +2115,9 @@ impl Gen<'_> {
                 }
                 let table = self.a.tables.len() as u32;
                 self.a.tables.push(to);
+                if self.a.gs {
+                    return self.jump_anywhere(v, table, self.alloc.free_at(4 * number));
+                }
                 self.a.mark(Mark::Table { index: v, table });
             }
             Term::Ret(vals) => {
@@ -2082,10 +2174,21 @@ struct Versions {
     wide: Option<Fun>,
 }
 
-pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
+/// The executable, for macOS if `mac` says how, or the library that `options` describe.
+pub(crate) fn emit(
+    program: &Program,
+    validated: &Validated,
+    options: &Options,
+    mac: Option<x86mac::Settings>,
+) -> Result<Vec<u8>, BackendError> {
+    let library = options.library.as_ref();
     mopt::start_checks();
+    symbols::restart();
     let uses = validated.uses;
-    let records = Records::new(program, &validated.layout);
+    let mut records = Records::new(program, &validated.layout);
+    if mac.is_some() {
+        records.handler = crate::a64rt::HANDLER_STACK as i32;
+    }
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
@@ -2119,15 +2222,25 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     }
     let detect = detect || only || ready.iter().any(|v| v.wide.is_some());
     let mut asm = Asm::default();
+    if program.calls_c() || mac.is_some() {
+        x86c::start(&mut asm, program, (false, mac.is_some()), library);
+    }
+    if let Some(settings) = mac {
+        x86mac::start(&mut asm, &uses, settings);
+    }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
     let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
     if let (Some(t), false) = (&threads, records.targets.is_empty()) {
         func_labels.push(t.run);
     }
+    let first_stub = func_labels.len();
+    func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints(),
+        prints: uses.prints() || uses.foreign || mac.is_some(),
+        mac: mac.is_some(),
+        library: library.is_some(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
@@ -2138,14 +2251,23 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
+    let moves = asm.foreign.is_none() && mac.is_none();
     let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
-    let origin = x86::code_address(segment.is_some());
+    let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
-    emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    if library.is_some() {
+        x86c::setup(&mut asm, &uses, &rt.io, uses.memory.then(|| program.initial_memory()));
+    } else {
+        emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        x86rt::emit_ignore_sigpipe(&mut asm, &uses);
+    }
     if uses.memory {
-        emit_memory_setup(&mut asm, abort_134, program.initial_memory());
-        data = x86::emit_data(&mut asm, program, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
+        if mac.is_some() {
+            x86mac::memory_setup(&mut asm, x86rt::Place::Fixed, abort_134, program.initial_memory());
+        } else {
+            emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        }
+        data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
@@ -2158,27 +2280,36 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         asm.jcc(CC_NE, found);
         emit_complain(&mut asm, b"this program was built for a processor with AVX2, and this one has none\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
-        exit(&mut asm);
+        x86rt::emit_exit(&mut asm);
         asm.bind(found);
     }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
-    // _start: main's result comes back in rdi, the exit status argument.
-    asm.call(func_labels[program.main.0 as usize]);
-    x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    if uses.foreign {
+        x86c::call_start(&mut asm, threads.is_some());
+    }
+    if library.is_some() {
+        x86c::end_of_setup(&mut asm);
+    } else {
+        // _start: main's result comes back in rdi, the exit status argument.
+        asm.call(func_labels[program.main.0 as usize]);
+        x86rt::emit_quit(&mut asm, &uses, &rt.io);
+    }
 
     x86rt::emit_runtime(&mut asm, &uses, &rt.io, x86rt::Place::Fixed, rt.fault, threads);
     if let Some(t) = threads {
         x86par::emit_runtime(&mut asm, t, &around);
     }
-    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    if library.is_none() {
+        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
+    }
     if uses.memory {
         asm.bind(abort_134);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
-        exit(&mut asm);
+        x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
@@ -2191,7 +2322,10 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     if uses.fill {
         asm.bind(rt.fill);
         let size = |asm: &mut Asm| mov_r_rm(asm, RAX, SIZE);
-        let base = |asm: &mut Asm| enc(asm, true, false, &[LEA], RDI, based(RDI, HEAP));
+        let base = |asm: &mut Asm| {
+            enc(asm, true, false, &[LEA], RDI, based(RDI, HEAP));
+            x86c::moved(asm, RDI);
+        };
         x86::emit_fill(&mut asm, rt.fault, size, base);
     }
 
@@ -2212,6 +2346,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
+            let start = asm.code.len();
             asm.bind(label.unwrap_or(func_labels[i]));
             if let (Some(to), None) = (second, label) {
                 enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
@@ -2221,8 +2356,10 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;
             let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
-            function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
-                .map_err(|e| in_func(program, i, e))?;
+            let on_stack =
+                function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
+                    .map_err(|e| in_func(program, i, e))?;
+            symbols::function(program, i, start, asm.code.len(), on_stack);
             destroyed |= destroys[i];
         }
         destroys[i] = destroyed;
@@ -2231,8 +2368,20 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         }
     }
     kernels.emit(&mut asm, origin);
+    if uses.foreign {
+        x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
+    }
+    if mac.is_some() {
+        x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
+    }
     // Functions no longer called have no code; nothing refers to them either.
-    x86::emit_data_bytes(&mut asm, program, &data, origin);
+    x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
+    if let Some(library) = library {
+        return x86c::finish_library(asm, library);
+    }
+    if asm.foreign.is_some() {
+        return x86c::finish(asm, segment, uses.memory);
+    }
     let code = asm.finish()?;
     Ok(x86::elf_with_bss(&code, segment))
 }
@@ -2303,7 +2452,7 @@ fn function(
     rt: Runtime,
     asm: &mut Asm,
     origin: u64,
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
@@ -2352,6 +2501,7 @@ fn function(
         match &b.term {
             Term::Ret(vals) => writes |= registers(&op_places(f, vals)),
             Term::Tail { func, args } => writes |= destroys[*func as usize] | registers(&op_places(f, args)),
+            Term::Switch { .. } if rt.library => writes |= CALLER_SAVED_INT,
             _ => {}
         }
     }
@@ -2401,7 +2551,7 @@ fn function(
     // A block without instructions whose jump needs no moves is never entered: its
     // predecessors go to where it goes.
     let mut gen = Gen {
-        a: Body { labels: f.blocks.len() as u32, vex, ..Body::default() },
+        a: Body { labels: f.blocks.len() as u32, vex, gs: rt.library, ..Body::default() },
         f,
         alloc,
         func_labels,
@@ -2484,7 +2634,7 @@ fn function(
     gen.generate(&cfg, &order, &aligned);
     gen.a.flush(asm, origin);
     destroys[index] = writes & CALLER_SAVED;
-    Ok(())
+    Ok(8 * slots)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2503,6 +2653,9 @@ const NEAR_STACK: i32 = 64 << 10;
 /// With `threads`, `SIGSEGV` stays handled until the handler ends: a second thread may be about to
 /// have the same fault, and must not end the program before the first has said why.
 pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, threads: bool) {
+    if x86mac::is_mac(asm) {
+        return x86mac::handle_faults(asm, handler, threads);
+    }
     alu_imm(asm, 5, Rm::R(RSP), HANDLER_STACK); // sub rsp, HANDLER_STACK
     mov_r_rm(asm, RAX, Rm::R(RSP));
     // sigaltstack(&{ rax, 0, HANDLER_STACK }, NULL)
@@ -2543,6 +2696,9 @@ pub(crate) fn emit_fault_handler(
     io: &Labels,
     threads: Option<&Threads>,
 ) {
+    if x86mac::is_mac(asm) {
+        return x86mac::fault_handler(asm, handler, uses, io, threads);
+    }
     asm.bind(handler);
     // The interrupted registers come back from the ucontext_t, so any may be used here.
     mov_r_rm(asm, RBX, Rm::R(RSI));
@@ -2581,8 +2737,8 @@ pub(crate) fn emit_complain(asm: &mut Asm, message: &[u8]) {
     mov_r_imm(asm, RDI, 2, false);
     asm.address(RSI, text);
     mov_r_imm(asm, RDX, message.len() as i64, false);
-    mov_r_imm(asm, RAX, 1, false); // write
-    asm.bytes(&[0x0F, 0x05]); // syscall
+    mov_r_imm(asm, RAX, 1, false);
+    x86mac::kernel(asm, 1); // write
     asm.jmp(after);
     asm.bind(text);
     asm.bytes(message);
@@ -2603,10 +2759,42 @@ fn emit_reserve(asm: &mut Asm) {
     alu_imm(asm, 7, Rm::R(RAX), HEAP); // cmp rax, HEAP
 }
 
+/// `r` = the pointer to what is at `at`, an address as the code has it.
+pub(crate) fn address(asm: &mut Asm, r: u8, at: i64) {
+    mov_r_imm(asm, r, at, false);
+    x86c::moved(asm, r);
+}
+
 /// Reserves and commits the initial memory and fills in the state.
 fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
-    let (attempt, got, done) = (asm.label(), asm.label(), asm.label());
     let initial = initial as i32;
+    // In a library it is reserved, and rbx says how much.
+    if !asm.gs() {
+        reserve(asm, abort_134, initial);
+    }
+    // A wish the kernel may ignore: huge pages for the parts that are large enough.
+    address(asm, RDI, i64::from(HEAP));
+    mov_r_rm(asm, RSI, Rm::R(RBX));
+    mov_r_imm(asm, RDX, 14, false); // MADV_HUGEPAGE
+    mov_r_imm(asm, RAX, 28, false); // madvise
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    address(asm, RDI, i64::from(HEAP));
+    mov_r_imm(asm, RSI, i64::from(initial), false);
+    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
+    mov_r_imm(asm, RAX, 10, false); // mprotect
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test rax, rax
+    asm.jcc(CC_NE, abort_134);
+    mov_rm_r(asm, RESERVED, RBX);
+    for (place, v) in [(COMMITTED, initial), (SIZE, initial), (SIZE_7, initial - 7)] {
+        enc(asm, true, false, &[0xC7], 0, place);
+        asm.bytes(&v.to_le_bytes());
+    }
+}
+
+/// Reserves `rbx` bytes, as many as there may be.
+fn reserve(asm: &mut Asm, abort_134: Label, initial: i32) {
+    let (attempt, got, done) = (asm.label(), asm.label(), asm.label());
     mov_r_imm(asm, RBX, x86::RESERVE as i64, false);
     asm.bind(attempt);
     emit_reserve(asm);
@@ -2630,24 +2818,6 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
     emit_reserve(asm);
     asm.jcc(CC_NE, abort_134);
     asm.bind(done);
-    // A wish the kernel may ignore: huge pages for the parts that are large enough.
-    mov_r_imm(asm, RDI, i64::from(HEAP), false);
-    mov_r_rm(asm, RSI, Rm::R(RBX));
-    mov_r_imm(asm, RDX, 14, false); // MADV_HUGEPAGE
-    mov_r_imm(asm, RAX, 28, false); // madvise
-    asm.bytes(&[0x0F, 0x05]); // syscall
-    mov_r_imm(asm, RDI, i64::from(HEAP), false);
-    mov_r_imm(asm, RSI, i64::from(initial), false);
-    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
-    mov_r_imm(asm, RAX, 10, false); // mprotect
-    asm.bytes(&[0x0F, 0x05]); // syscall
-    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test rax, rax
-    asm.jcc(CC_NE, abort_134);
-    mov_rm_r(asm, RESERVED, RBX);
-    for (place, v) in [(COMMITTED, initial), (SIZE, initial), (SIZE_7, initial - 7)] {
-        enc(asm, true, false, &[0xC7], 0, place);
-        asm.bytes(&v.to_le_bytes());
-    }
 }
 
 /// `grow(rdi = n) -> rax`: the old size. Clobbers only caller-saved registers.
@@ -2670,9 +2840,10 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     mov_r_rm(asm, R9, Rm::R(RSI)); // new committed size
     enc(asm, true, false, &[SUB], RSI, Rm::R(R10)); // length to commit
     enc(asm, true, false, &[LEA], RDI, based(R10, HEAP));
+    x86c::moved(asm, RDI);
     mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
-    mov_r_imm(asm, RAX, 10, false); // mprotect
-    asm.bytes(&[0x0F, 0x05]); // syscall (preserves r8, r9)
+    mov_r_imm(asm, RAX, 10, false);
+    x86mac::kernel(asm, 10); // mprotect (preserves r8, r9)
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
     asm.jcc(CC_NE, abort_134);
     mov_rm_r(asm, COMMITTED, R9);
@@ -2697,6 +2868,36 @@ mod tests {
         a.code
     }
 
+    /// In a library every operand in the memory and the state has the prefix for `gs`, in front of `rex` and `vex`.
+    #[test]
+    fn a_library_reaches_its_memory_through_gs() {
+        const HERE: Rm = Rm::Heap { base: Some(R9), index: None, disp: 0x10 };
+        let here = |gs: bool, f: &dyn Fn(&mut Body)| {
+            let mut b = Body { gs, ..Body::default() };
+            f(&mut b);
+            b.code
+        };
+        type Make = dyn Fn(&mut Body);
+        let cases: [(&Make, &[u8], &[u8]); 5] = [
+            (&|b| mov_r_rm(b, RAX, HERE), &[], &[0x49, 0x8B, 0x41, 0x10]),
+            (&|b| mov_r_rm(b, XMM0, HERE), &[0xF2], &[0x41, 0x0F, 0x10, 0x41, 0x10]),
+            (&|b| mov_r_rm(b, RAX, Rm::Abs(STATE)), &[], &[0x48, 0x8B, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
+            (&|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, HERE), &[], &[0xC4, 0xC1, 0x7C, 0x28, 0x41, 0x10]),
+            (
+                &|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, Rm::Abs(STATE)),
+                &[],
+                &[0xC5, 0xFC, 0x28, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F],
+            ),
+        ];
+        for (f, first, rest) in cases {
+            assert_eq!(here(false, f), [first, rest].concat());
+            assert_eq!(here(true, f), [first, &[0x65], rest].concat());
+        }
+        // The stack and what C points to are where they are.
+        let other: &Make = &|b| mov_r_rm(b, RAX, based(RSP, 0x10));
+        assert_eq!(here(true, other), here(false, other));
+    }
+
     #[test]
     fn encodes_addressing_forms() {
         // mov rax, [rsp + 8]
@@ -2713,6 +2914,7 @@ mod tests {
         );
         // lea rcx, [rbp + 0]  (rbp needs a displacement)
         assert_eq!(bytes(|a| enc(a, true, false, &[LEA], RCX, based(RBP, 0))), [0x48, 0x8D, 0x4D, 0x00]);
+        assert_eq!(bytes(|a| follow(a, R9, 8)), [0x4D, 0x8B, 0x49, 0x08]);
         // lea rcx, [r12 + 4]  (r12 needs a SIB)
         assert_eq!(bytes(|a| enc(a, true, false, &[LEA], RCX, based(R12, 4))), [0x49, 0x8D, 0x4C, 0x24, 0x04]);
         // mov [abs 0x1FFFF000], rbx
@@ -2899,6 +3101,8 @@ mod tests {
             let rt = Runtime {
                 io: Labels::new(&mut asm, false),
                 prints: false,
+                mac: false,
+                library: false,
                 grow: asm.label(),
                 fill: asm.label(),
                 fault: asm.label(),

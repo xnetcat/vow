@@ -8,12 +8,16 @@
 //! package NAME
 //! version MAJOR.MINOR.PATCH
 //! allow KIND..
+//! ffi
+//! link NAME macos "FILE" linux "SONAME"
 //! dep NAME path "RELATIVE/DIRECTORY"
 //! dep NAME git "URL" rev FULL_COMMIT_HASH allow KIND..
 //! ```
 //!
 //! in that order, with the dependencies sorted by name. The `allow` line and the `allow` at the end of
-//! any `dep` line may be missing. `vow.lock` is written by
+//! any `dep` line may be missing. `ffi` stands in a package that calls C, and after the source of each
+//! dependency that does so or has one that does; `link` says which file a library is (docs/FFI.md).
+//! `vow.lock` is written by
 //! `vow fetch` and records every dependency, direct or not.
 
 use vow_core::{Diag, Span};
@@ -57,8 +61,21 @@ pub struct Dep {
     pub source: Source,
     /// The dependency's name in the manifest.
     pub span: Span,
+    /// Whether the line says that it may call C.
+    pub ffi: bool,
     pub allow: Option<Allow>,
 }
+
+/// `link NAME macos "FILE" linux "SONAME"`: which file a library of C is on each system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryFile {
+    pub name: String,
+    /// Each system with the file.
+    pub files: Vec<(String, String)>,
+}
+
+/// The systems that a `link` line names.
+pub const SYSTEMS: &[&str] = &["macos", "linux"];
 
 #[derive(Clone, Debug)]
 pub struct Manifest {
@@ -66,6 +83,8 @@ pub struct Manifest {
     pub version: String,
     /// What the package itself may reach, with all that it uses.
     pub allow: Option<Allow>,
+    /// Of a package that calls C: its `link` lines.
+    pub ffi: Option<Vec<LibraryFile>>,
     pub deps: Vec<Dep>,
 }
 
@@ -235,13 +254,17 @@ const RESERVED: &[&str] = &[
     "spawn",
 ];
 
+/// Whether `name` is written like the name of a package.
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 64
+}
+
 /// Why `name` cannot be a package name, or `None` if it can.
 pub fn name_error(name: &str) -> Option<String> {
-    let mut chars = name.chars();
-    if !chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        || name.len() > 64
-    {
+    if !is_name(name) {
         return Some(format!(
             "`{name}` is not a package name: expected a lower-case letter followed by at most 63 lower-case letters, \
              digits and `_`"
@@ -333,6 +356,21 @@ fn allowed(words: &[Word], diags: &mut Vec<Diag>) -> Option<Allow> {
     Some(Allow { kinds: all, span })
 }
 
+/// The words after `link`.
+fn library_file(words: &[Word]) -> Option<LibraryFile> {
+    let (name, rest) = words.split_first().filter(|(n, rest)| !n.quoted && !rest.is_empty() && rest.len() % 2 == 0)?;
+    let mut files: Vec<(String, String)> = Vec::new();
+    for pair in rest.as_chunks::<2>().0 {
+        let (system, file) = (&pair[0], &pair[1]);
+        let known = !system.quoted && SYSTEMS.contains(&system.text.as_str()) && files.iter().all(|(s, _)| *s != system.text);
+        if !known || !file.quoted || file.text.is_empty() || file.text.len() > 1000 {
+            return None;
+        }
+        files.push((system.text.clone(), file.text.clone()));
+    }
+    Some(LibraryFile { name: name.text.clone(), files })
+}
+
 /// Parses a `vow.pkg`. The result is `None` when there is any error.
 pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
     let mut diags = Vec::new();
@@ -340,6 +378,7 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut own: Option<Allow> = None;
+    let mut ffi: Option<Vec<LibraryFile>> = None;
     let mut deps: Vec<Dep> = Vec::new();
     for words in &lines {
         let head = &words[0];
@@ -375,17 +414,37 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                 _ => diags.push(syntax("version MAJOR.MINOR.PATCH")),
             },
             "allow" if !head.quoted => {
-                if version.is_none() || own.is_some() || !deps.is_empty() {
+                if version.is_none() || own.is_some() || ffi.is_some() || !deps.is_empty() {
                     let msg = "`allow` is the line after `version` and appears once";
                     diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, msg));
                 }
                 own = allowed(words, &mut diags);
             }
+            "ffi" if !head.quoted => {
+                if words.len() > 1 {
+                    diags.push(syntax("ffi"));
+                }
+                if version.is_none() || ffi.is_some() || !deps.is_empty() {
+                    let msg = "`ffi` comes after `version` and `allow`, before the dependencies, and appears once";
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, msg));
+                }
+                ffi.get_or_insert_with(Vec::new);
+            }
+            "link" if !head.quoted => match (library_file(&words[1..]), &mut ffi) {
+                (None, _) => diags.push(syntax("link NAME macos \"FILE\" linux \"SONAME\"` (one of the systems, or both)")),
+                (Some(l), Some(links)) if deps.is_empty() && links.iter().all(|k| k.name != l.name) => links.push(l),
+                _ => {
+                    let msg = "`link` lines come after `ffi`, before the dependencies, one for each library";
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, msg));
+                }
+            },
             "dep" if !head.quoted => {
                 // The package may be called `allow`.
                 let last = words.iter().enumerate().position(|(i, w)| i > 3 && !w.quoted && w.text == "allow");
                 let (words, allow) = words.split_at(last.unwrap_or(words.len()));
                 let allow = allowed(allow, &mut diags);
+                let calls_c = words.len() > 4 && words.last().is_some_and(|w| !w.quoted && w.text == "ffi");
+                let words = &words[..words.len() - usize::from(calls_c)];
                 let parsed = match &words[1..] {
                     [n, kind, dir] if !n.quoted && !kind.quoted && kind.text == "path" && dir.quoted => {
                         Some((n, Source::Path(dir.text.clone()), dir.span))
@@ -438,15 +497,15 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                         format!("dependencies are sorted by name: put `{}` before `{}`", n.text, deps[deps.len() - 1].name),
                     ));
                 }
-                deps.push(Dep { name: n.text.clone(), source, span: n.span, allow });
+                deps.push(Dep { name: n.text.clone(), source, span: n.span, ffi: calls_c, allow });
             }
-            _ => diags.push(syntax("package`, `version`, `allow` or `dep")),
+            _ => diags.push(syntax("package`, `version`, `allow`, `ffi`, `link` or `dep")),
         }
     }
     if diags.is_empty() {
         let at = span(file, text.len(), text.len());
         match (name, version) {
-            (Some(name), Some(version)) => return Ok(Manifest { name, version, allow: own, deps }),
+            (Some(name), Some(version)) => return Ok(Manifest { name, version, allow: own, ffi, deps }),
             (None, _) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `package NAME`")),
             (_, None) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `version MAJOR.MINOR.PATCH`")),
         }
@@ -484,11 +543,10 @@ pub fn parse_lock(file: u32, text: &str) -> Result<Lock, Vec<Diag>> {
             }
             _ => None,
         };
+        // The library may have taken a name after the lock was written. The manifests say so; the lock has to be
+        // read all the same, or `vow fetch` could not write it again and keep the other entries.
         let ok = parsed.filter(|(name, _, v, _, deps)| {
-            name_error(name).is_none()
-                && is_version(v)
-                && deps.iter().all(|d| name_error(d).is_none())
-                && packages.last().is_none_or(|p| p.name.as_str() < **name)
+            is_name(name) && is_version(v) && deps.iter().all(|d| is_name(d)) && packages.last().is_none_or(|p| p.name.as_str() < **name)
         });
         match ok {
             Some((name, source, version, sha256, deps)) => packages.push(Locked {
@@ -515,9 +573,10 @@ pub fn parse_lock(file: u32, text: &str) -> Result<Lock, Vec<Diag>> {
 /// is, or inserted in name order. Every other line, comments included, stays, and so does what is
 /// allowed to a dependency that is replaced.
 pub fn set_dep(text: &str, name: &str, source: &Source) -> String {
-    let old = parse_manifest(0, text).ok().and_then(|m| m.dep(name).and_then(|d| d.allow));
-    let allow = old.map_or(String::new(), |a| format!(" allow {}", a.kinds.words()));
-    let line = format!("dep {name} {}{allow}\n", source.describe());
+    let old = parse_manifest(0, text).ok().and_then(|m| m.dep(name).cloned());
+    let allow = old.as_ref().and_then(|d| d.allow).map_or(String::new(), |a| format!(" allow {}", a.kinds.words()));
+    let ffi = if old.is_some_and(|d| d.ffi) { " ffi" } else { "" };
+    let line = format!("dep {name} {}{ffi}{allow}\n", source.describe());
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
     if let Some(last) = lines.last_mut() {
         if !last.ends_with('\n') {

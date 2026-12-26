@@ -20,12 +20,12 @@ use std::rc::Rc;
 use vow_core::builtins::{SPECIAL_EQ, UNFOLD_SUFFIX};
 use vow_core::passing::SUCCESSES;
 use vow_core::{Decl, Term, TermRef};
-use vow_syntax::{Derived, Tok, DERIVE_WORDS};
+use vow_syntax::{Derived, Tok, DERIVE_WORDS, RESULT};
 
 use crate::edits::Edits;
 use crate::engine::{declared, Front, Loaded, Report};
 use crate::names::{derived, Binder, Names, Role, Site, SiteKind};
-use crate::outline;
+use crate::outline::{self, Item, Kind};
 use crate::program::{children, Reference, Renaming, Target, View};
 use crate::session::{Candidate, Session, Stop, Stopped};
 
@@ -164,22 +164,16 @@ type Declared = HashMap<String, Known>;
 /// The declarations of all files of `programs`, but those that `derive` may write or not.
 fn known(programs: &[Candidate]) -> Declared {
     let mut out = Declared::new();
-    let mut done: HashSet<&Path> = HashSet::new();
+    let mut done: HashSet<(&Path, Option<(&str, &str)>)> = HashSet::new();
     let mut results: Vec<(&str, Option<String>)> = Vec::new();
     for p in programs {
-        for f in p.view.files.iter().filter(|f| done.insert(&f.canon)) {
+        for f in p.view.files.iter().filter(|f| done.insert((&f.canon, f.made.as_ref().map(|m| (&*m.data, &*m.word))))) {
             let package = p.loaded.package(f.file);
             for s in f.names.sites.iter().filter(|s| s.kind != SiteKind::Derived { certain: false }) {
                 let exported = is_exported(&f.names, s);
-                let new = || Known {
-                    kind: s.kind,
-                    proves: false,
-                    fixed: false,
-                    library: false,
-                    exported: false,
-                    package: None,
-                    files: Vec::new(),
-                };
+                // Nobody writes there what a `derive` made.
+                let kind = if f.made.is_some() { SiteKind::Derived { certain: true } } else { s.kind };
+                let new = || Known { kind, proves: false, fixed: false, library: false, exported: false, package: None, files: Vec::new() };
                 let k = out.entry(s.name.clone()).or_insert_with(new);
                 k.fixed |= f.fixed;
                 k.library |= f.library;
@@ -294,6 +288,9 @@ fn is_law_of(decl: &Decl, f: &str, g: &str) -> bool {
     false
 }
 
+/// What the function with the body of a member has behind its name (LANGUAGE.md 5.12).
+const DEFAULT: &str = ".default";
+
 /// A program that is compared, and what the front end makes of it before the changes.
 struct Compared {
     root: PathBuf,
@@ -308,6 +305,9 @@ impl Session {
         let name = &view.root().names.text[found.at.clone()];
         if let Some(s) = found.targets.iter().filter_map(|t| view.site(*t)).find(|s| matches!(s.kind, SiteKind::Derived { .. })) {
             return because(format!("`derive` writes `{}`: its name comes from the type", s.name));
+        }
+        if let Some(m) = found.targets.iter().find_map(|t| view.made(*t)) {
+            return because(format!("`derive ({})` of `{}` writes `{name}`: its name comes from there", m.word, m.data));
         }
         let target = match found.targets.as_slice() {
             [t] => *t,
@@ -346,9 +346,9 @@ impl Session {
         if file.names.text[place.clone()] == *new {
             return Ok(Vec::new());
         }
-        let Some(own) = self.candidate(path) else { return because("the file is not open") };
+        let Some(own) = self.candidate(path, stop)? else { return because("the file is not open") };
         match view.binder(target) {
-            Some(b) if !matches!(b.role, Role::Field(_)) && !is_named_in_calls(&view, target) => {
+            Some(b) if !b.role.is_field() && !is_named_in_calls(&view, target) => {
                 let root = view.root();
                 let mut edits = Collected::default();
                 edits.add(&root.canon, &root.names, b.at.clone(), new);
@@ -405,7 +405,11 @@ impl Session {
         let mut own = Some(own);
         // What goes along can be declared in a file that other programs have.
         let (programs, compared, known) = loop {
-            let own = match own.take().or_else(|| self.candidate(&own_root)) {
+            let own = match own.take() {
+                Some(own) => Some(own),
+                None => self.candidate(&own_root, stop)?,
+            };
+            let own = match own {
                 Some(own) => own,
                 None => return because("the file is not open"),
             };
@@ -452,6 +456,12 @@ impl Session {
                 renaming.globals.entry(name.clone()).or_insert_with(|| format!("{new}{}", &name[old.len()..]));
             }
             renaming.globals.insert(format!("{old}{UNFOLD_SUFFIX}"), format!("{new}{UNFOLD_SUFFIX}"));
+            // The type of what a function of C gives is declared with it, and no text has it.
+            let results = format!("{old}.{RESULT}");
+            let declared = || compared.iter().flat_map(|c| &c.before).flat_map(|f| &f.decls).any(|d| **d.name() == *results);
+            if !known.contains_key(&results) && declared() {
+                renaming.globals.insert(results.clone(), format!("{new}.{RESULT}"));
+            }
         }
         if let Some(taken) = renaming.globals.values().find(|n| known.contains_key(*n) && !renaming.globals.contains_key(*n)) {
             return because(format!("`{taken}` is declared already"));
@@ -528,7 +538,7 @@ impl Session {
                 let sites = program.files.iter().enumerate().filter_map(|(f, v)| Some(Target::Site(f, v.names.declared_index(old)?)));
                 targets.extend(sites.map(|t| (t, written)));
             }
-            let files = if i == 0 { 0..program.files.len() } else { program.root..program.root + 1 };
+            let files = if i == 0 { program.written() } else { program.root..program.root + 1 };
             for f in files.filter(|f| !program.files[*f].fixed) {
                 let file = &program.files[f];
                 if !done.insert(file.canon.clone()) {
@@ -583,6 +593,18 @@ impl Session {
                     if let Some(rest) = n.strip_prefix(&w.data) {
                         renaming.globals.entry(n.to_string()).or_insert_with(|| format!("{now}{rest}"));
                     }
+                }
+            }
+            // So have the functions of an instance, and those of its interface.
+            for f in p.before.iter().flat_map(|f| &f.decls).flat_map(|d| d.fns()) {
+                let after = |n: &str| renaming.globals.get(n).cloned().unwrap_or_else(|| n.to_string());
+                let now = match (&f.member, f.name.strip_suffix(DEFAULT)) {
+                    (Some(vow_core::MemberOf { of: Some(of), member }), _) => format!("{}.{}", after(of), after(member)),
+                    (_, Some(m)) if renaming.globals.contains_key(m) => format!("{}{DEFAULT}", after(m)),
+                    _ => continue,
+                };
+                if *now != *f.name {
+                    renaming.globals.entry(f.name.to_string()).or_insert(now);
                 }
             }
             for (a, b) in p.before.iter().zip(&after) {
@@ -680,6 +702,9 @@ fn known_outside(old: &str, new: &str, known: &Known) -> Option<String> {
     let test = |n: &str| first(n) == "test";
     if let Some(why) = fixed_name(old, known.exported) {
         return Some(why);
+    }
+    if old.starts_with(vow_syntax::BENCH) {
+        return Some("the name of a measurement is a text: change it there".to_string());
     }
     if new == "main" {
         return Some("a program starts at `main`: nothing else can get that name".to_string());
@@ -786,8 +811,14 @@ fn same_file(
     file: &Path,
 ) -> Result<(), Refused> {
     let within = |d: &Decl, at: &Range<usize>| d.span().start as usize <= at.start && at.end <= d.span().end as usize;
-    for (at, _) in changed.iter().flat_map(|f| &f.edits) {
-        if !before.decls.iter().any(|d| within(d, at)) {
+    // The head of an interface or of an instance is part of no declaration that is checked.
+    let in_head = |f: &FileEdits, at: &Range<usize>| {
+        let is = |i: &&Item| matches!(i.kind, Kind::Interface | Kind::Instance) && i.span.start <= at.start && at.end <= i.span.end;
+        let wrong = |i: &Item| before.diags.iter().any(|d| i.span.contains(&(d.span.start as usize)));
+        f.names.items.iter().find(is).is_some_and(|i| !wrong(i))
+    };
+    for (f, at) in changed.iter().flat_map(|f| f.edits.iter().map(move |e| (f, &e.0))) {
+        if !before.decls.iter().any(|d| within(d, at)) && !in_head(f, at) {
             return because("there is an error in a declaration that would change; the names in it are not certain");
         }
     }
@@ -798,6 +829,15 @@ fn same_file(
     }
     let same = before.decls.len() == after.decls.len() && before.diags.len() == after.diags.len();
     let changed = before.decls.iter().zip(&after.decls).find(|(a, b)| !renaming.same(a, b, derived_by(before, a).is_some()));
+    // Its names can come from those of constructors and fields.
+    let made = changed.and_then(|(a, b)| {
+        let word = derived_by(before, a).filter(|w| w.by.is_some())?;
+        let other = a.names().zip(b.names()).find(|(a, b)| renaming.globals.get(&***a).map_or(&***a, String::as_str) != &***b)?;
+        Some(format!("`derive ({})` of `{}` would write `{}` instead of `{}`", word.word, word.data, other.1, other.0))
+    });
+    if let Some(why) = made {
+        return because(format!("with the name `{new}` {why}"));
+    }
     match changed {
         Some((d, _)) => because(format!("`{new}` means something else in `{}` in `{file}`, and the change would mix them up", d.name())),
         None if !same => because(format!("with the name `{new}` what `{file}` declares would not be the same")),

@@ -232,6 +232,9 @@ impl Play {
             user_decls,
             packages: Vec::new(),
             derived: Default::default(),
+            made_by: vow_cli::effects::made_by(decls().flat_map(|r| r.derived.iter())),
+            foreign: Vec::new(),
+            libraries: Default::default(),
             said: Default::default(),
         }
     }
@@ -320,7 +323,8 @@ impl Play {
     pub fn paint(&mut self, text: &str) -> Json {
         // A name that no file of the program has: the program is not disturbed.
         let loaded = self.session.engine.read(" ", text, &Default::default());
-        let view = self.session.view_of(&loaded);
+        // Nothing is run for this: what a `derive` of the program makes is coloured as a function.
+        let view = self.session.view_of(&loaded, &[]);
         answer::paint(&vow_lsp::paint::words(&view), &units::Units::new(text))
     }
 

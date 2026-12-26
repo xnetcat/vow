@@ -29,6 +29,7 @@ mod hidden;
 mod instances;
 mod laws;
 mod look;
+mod needed;
 mod operators;
 mod passing;
 mod place;
@@ -108,8 +109,19 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    vec![Diag::new(E_GAVE_UP, span, msg)]
+    let mut d = Diag::new(E_GAVE_UP, span, msg);
+    let (deep, interface, of) = &*budget.nested.borrow();
+    if *deep >= NESTED {
+        d = d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
+            "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
+                .to_string(),
+        );
+    }
+    vec![d]
 }
+
+/// From how many types in each other on an instance is worth a word when the steps run out.
+const NESTED: usize = 4;
 
 fn redeclared(name: &str, span: Span) -> Diag {
     Diag::new(E_REDECLARED, span, format!("`{name}` is already declared"))
@@ -368,6 +380,12 @@ impl Env {
         stack::on_big_stack(|| self.check_decl_here(decl))
     }
 
+    /// How many steps the last declaration took, for tests.
+    #[doc(hidden)]
+    pub fn steps(&self) -> u64 {
+        self.budget.used()
+    }
+
     fn check_decl_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         self.budget = Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone());
         let deepest = hash::decl_terms(decl).into_iter().map(stack::nesting).max().unwrap_or(0);
@@ -377,8 +395,10 @@ impl Env {
         } else if self.globals.contains_key(&**decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
-            match decl {
+            let fitting = asks(decl).then(|| needed::marks_that_fit(&self.globals, decl));
+            match fitting.as_ref().unwrap_or(decl) {
                 Decl::Data(d) => self.check_data(d),
+                Decl::Fn(f) if needed::gets_members(f) => self.check_with_members(f),
                 Decl::Fn(f) => self.check_fn(f),
                 Decl::Rec(r) => self.check_rec(r),
                 Decl::Axiom(a) => self.check_axiom(a),
@@ -390,6 +410,14 @@ impl Env {
         // ill-formed values it was handed once the budget was spent. (Nothing is
         // registered as checked after that point: see `within_budget`.)
         let r = if self.budget.spent() { Err(gave_up(&self.budget, decl.span())) } else { r };
+        // Whatever the way that it took: nothing that is not elaborated leaves the kernel.
+        let r = r.and_then(|e| match assume::unelaborated(&self.globals, &e) {
+            Some(what) => {
+                let msg = format!("`{}` was not elaborated: it contains {what}", decl.name());
+                Err(vec![Diag::new(E_INTERNAL, decl.span(), msg)])
+            }
+            None => Ok(e),
+        });
         if r.is_err() {
             self.tainted = true;
         }
@@ -938,7 +966,7 @@ impl Env {
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> Result<Decl, Vec<Diag>> {
-        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+        if e.link != Link::Builtin && e.kind != FnKind::Proc {
             return Err(vec![Diag::new(E_EXTERN_LINK, e.span, "a function implemented by the host must be a proc")]);
         }
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());

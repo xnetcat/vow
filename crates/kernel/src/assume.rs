@@ -11,8 +11,8 @@
 //!   completely, and the declaration mentions itself only where `check_decl` allows it
 //!   (a data type in its constructors' fields, a `fn` or `proc` in its own body, a member
 //!   of a group in every body of the group);
-//! - the terms are no deeper than `check_decl` accepts, contain no hole, and have every
-//!   annotation the checker fills in (`Let.ty`, `Match.scrut_ty`, `Match.motive`);
+//! - the terms are no deeper than `check_decl` accepts, contain no hole and no short form
+//!   but that of a law of an instance, and have every annotation the checker fills in (`Let.ty`, `Match.scrut_ty`, `Match.motive`);
 //! - a data type's (or builtin type's) universe level is in range, an imported function
 //!   is a proc, and a `decreases` measure is on a `fn` whose lemma name is free;
 //! - a recursive `fn` has a structurally decreasing parameter, recomputed with the
@@ -31,7 +31,8 @@ use std::rc::Rc;
 use vow_core::{Decl, Diag, FnKind, Link, Name, Sort, Span, Term};
 
 use crate::codes::*;
-use crate::globals::{former, Global, Kind};
+use crate::globals::{former, Global, Globals, Kind};
+use crate::instances::{is_recorded, whole_short_law};
 use crate::term_util::{app, collect_globals, global, pis, var, walk};
 use crate::value::Ev;
 use crate::{hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
@@ -61,9 +62,20 @@ fn mentioned<'a>(terms: impl IntoIterator<Item = &'a Term>) -> BTreeSet<Name> {
     set
 }
 
-/// The first node of `t` that `check_decl` never produces in an elaborated declaration.
-fn unelaborated(t: &Term) -> Option<&'static str> {
+/// A node in the terms of `decl` that `check_decl` never produces. The one field access and the one argument left out that
+/// it does produce are those of a law in short, of a member that is recorded as one (instances.rs).
+pub(crate) fn unelaborated(g: &Globals, decl: &Decl) -> Option<&'static str> {
+    let is_own = |name: &str, member: &str| {
+        let own = decl.fns().find(|f| *f.name == *name).and_then(|f| f.member.as_ref());
+        own.is_some_and(|m| *m.member == *member) || is_recorded(g, name, member)
+    };
+    hash::decl_terms(decl).into_iter().find_map(|t| unelaborated_in(t, &is_own))
+}
+
+fn unelaborated_in(t: &Term, is_member: &dyn Fn(&str, &str) -> bool) -> Option<&'static str> {
     let mut found = None;
+    // Every law in short has one argument that is left out. All others are too many.
+    let (mut laws, mut left_out) = (0u64, 0u64);
     walk(t, 0, &mut |n, _| {
         if found.is_some() {
             return;
@@ -76,13 +88,20 @@ fn unelaborated(t: &Term) -> Option<&'static str> {
             Term::Match { arms, .. } if arms.iter().any(|a| a.mults.len() != a.binders.len()) => {
                 Some("a `match` arm without its multiplicities")
             }
+            Term::Field { .. } if whole_short_law(n).is_some_and(|(name, member)| is_member(name, member)) => {
+                laws += 1;
+                None
+            }
             Term::Field { .. } => Some("a field access"),
-            Term::LeftOut { .. } => Some("an argument that is left out"),
+            Term::LeftOut { .. } => {
+                left_out += 1;
+                None
+            }
             Term::ByType { .. } => Some("a call without its function"),
             _ => None,
         };
     });
-    found
+    found.or((left_out != laws).then_some("an argument that is left out"))
 }
 
 pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
@@ -100,7 +119,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             return Err(redeclared(n, span));
         }
     }
-    if let Some(what) = terms.iter().find_map(|t| unelaborated(t)) {
+    if let Some(what) = unelaborated(&env.globals, decl) {
         return Err(refuse(E_INTERNAL, span, format!("`{name}` is not elaborated: it contains {what}")));
     }
     // Every mentioned global must have checked completely. The declaration itself (and
@@ -195,7 +214,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             }
         }
         Decl::Extern(e) => {
-            if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+            if e.link != Link::Builtin && e.kind != FnKind::Proc {
                 return Err(refuse(E_EXTERN_LINK, span, "a function implemented by the host must be a proc"));
             }
             let arity = e.params.len();

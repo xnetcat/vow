@@ -8,6 +8,7 @@
 //! - Inside a data declaration, the type refers to itself as `Global(name)`.
 
 use crate::diag::Span;
+use crate::foreign::Foreign;
 use crate::term::{Mult, Name, TermRef};
 use std::rc::Rc;
 
@@ -20,7 +21,7 @@ pub enum Decl {
     Axiom(AxiomDecl),
     /// A `builtin fn`, `builtin proc` or `extern proc`: a signature without a body.
     Extern(ExternDecl),
-    /// A `builtin type`.
+    /// A `builtin type`, or an `extern "C" type` without fields.
     TypeConst(TypeConstDecl),
 }
 
@@ -131,7 +132,17 @@ pub struct FnDecl {
     /// `decreases m`, in scope of the parameters; only on a `Total` function
     /// (LANGUAGE.md 8.1).
     pub decreases: Option<TermRef>,
+    /// The instance that it is a member of (LANGUAGE.md 5.12). Only this makes it one, whatever its name is.
+    pub member: Option<MemberOf>,
     pub span: Span,
+}
+
+/// That a function is `member`, such as `Ord.le`, of the instance for the type `of`, or what instances get that do not
+/// write it, when there is no type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MemberOf {
+    pub of: Option<Name>,
+    pub member: Name,
 }
 
 /// `rec { .. }`: procs whose bodies may call every member of the group. Their signatures may
@@ -156,6 +167,8 @@ pub enum Link {
     Builtin,
     /// `extern ... = "module" "name"`: implemented by the host.
     Import { module: Rc<str>, name: Rc<str> },
+    /// `extern "C" ... = "library" "symbol"`: a function of C.
+    C(Rc<Foreign>),
 }
 
 /// `builtin fn`, `builtin proc` or `extern proc`: `ret` is in scope of the parameters.

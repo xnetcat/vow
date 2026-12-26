@@ -1,0 +1,258 @@
+// `std/cli.vow`: what a command line from a type reads, what it refuses with which words, and the help text.
+import "std/cli.vow";
+
+type Format { png, jpeg @alias("jpg"), webp } derive (cli, show)
+
+type Port = i64 where self in 1..65536 derive (cli, show)
+
+type Point { at(x: i64, y: i64) } derive (show)
+
+proc Point.cli_value(ref s: Str) -> cli.As(Point) {
+  let l = text.split(s, ",");
+  let r: cli.As(Point) = match ref l {
+    cons(a, cons(b, nil())) => match text.parse_i64(a) {
+      some(x) => match text.parse_i64(b) {
+        some(y) => cli.As.ok(Point.at(x, y)),
+        none => cli.As.error("is not X,Y"),
+      },
+      none => cli.As.error("is not X,Y"),
+    },
+    _ => cli.As.error("is not X,Y"),
+  };
+  text.drop_list(l);
+  r
+}
+
+// Makes pictures smaller.
+type Resize : Own {
+  resize(
+    input: Str, // The picture.
+    output: option.Owned(Str) @arg, // Where the new one goes.
+    width: i64 @short("w") @value("PIXELS") @default(640), // The new width.
+    scale: option.Option(f64), // A factor, instead of a width.
+    format: Format @default(Format.png), // What it is written as.
+    port: option.Option(Port) @env("VOW_TEST_NO_SUCH_VARIABLE"),
+    from: Point @default(Point.at(0, 0)) @value("X,Y"),
+    tags: vec.Vec(Str) @name("tag") @short("t"), // A word to write into it.
+    level: i64 @count @short("v"), // Says more.
+    color: Bool @default(true), // Writes no colours.
+    secret: Bool @hidden,
+  )
+    where 1 <= width && width <= 10000,
+} @version("1.2") derive (free, show, cli)
+
+type Remote : Own {
+  add(name: Str, url: Str), // Adds one.
+  remove(name: Str) @alias("rm", "del"), // Forgets one.
+  list, // Shows all.
+} derive (free, show, cli)
+
+type Command : Own {
+  // Copies a repository.
+  clone(url: Str, depth: option.Option(i64) @short("d")),
+  // Other places.
+  remote(what: Remote),
+  // Not for you.
+  internal @hidden,
+} derive (free, show, cli)
+
+// A small git.
+type Git : Own {
+  git(
+    dir: Str @short("C") @default("."), // Where to work.
+    verbose: Bool @short("v"),
+    command: Command,
+  ),
+} @name("vgit") derive (free, show, cli)
+
+type Numbers : Own { numbers(first: i64, all: vec.Vec(Port) @arg) } derive (free, show, cli)
+
+type Bare { go(dry_run: Bool, x: option.Option(i64)) } derive (show, cli)
+
+// The arguments in `line`, with one space between them.
+proc words(ref line: Str) -> text.List {
+  if Str.len(line) == 0 { text.List.nil } else { text.split(line, " ") }
+}
+
+proc is(s: Str, ref want: Str) -> Bool {
+  let r = s == want;
+  if !r {
+    std.print_line($"{s}\ninstead of\n{want}");
+  }
+  Str.drop(s);
+  r
+}
+
+proc resize(ref line: Str, ref want: Str) -> Bool {
+  is(
+    match Resize.parse(words(line)) {
+      ok(x) => {
+        let s = $"{x}";
+        Resize.free(x);
+        s
+      },
+      help(s) => s,
+      error(why) => std.append("error: ", why),
+    },
+    want
+  )
+}
+
+proc git(ref line: Str, ref want: Str) -> Bool {
+  is(
+    match Git.parse(words(line)) {
+      ok(x) => {
+        let s = $"{x}";
+        Git.free(x);
+        s
+      },
+      help(s) => s,
+      error(why) => std.append("error: ", why),
+    },
+    want
+  )
+}
+
+proc numbers(ref line: Str, ref want: Str) -> Bool {
+  is(
+    match Numbers.parse(words(line)) {
+      ok(x) => {
+        let s = $"{x}";
+        Numbers.free(x);
+        s
+      },
+      help(s) => s,
+      error(why) => std.append("error: ", why),
+    },
+    want
+  )
+}
+
+proc bare(ref line: Str, ref want: Str) -> Bool {
+  is(
+    match Bare.parse(words(line)) {
+      ok(x) => $"{x}",
+      help(s) => s,
+      error(why) => std.append("error: ", why),
+    },
+    want
+  )
+}
+
+proc test.values() -> Bool {
+  resize("a.png", "resize(\"a.png\", none, 640, none, png, none, at(0, 0), [], 0, true, false)")
+    && resize(
+      "a b --width=20 -t x --tag  -vvv --no-color --format jpg --scale 0.5 --from=-1,2 --port 80",
+      "resize(\"a\", some(\"b\"), 20, some(0.5), jpeg, some(80), at(-1, 2), [\"x\", \"\"], 3, false, false)",
+    )
+    && resize(
+      "-w20 -- -b --secret",
+      "resize(\"-b\", some(\"--secret\"), 20, none, png, none, at(0, 0), [], 0, true, false)"
+    ) && resize("--secret -w -5 a", "error: this does not hold: 1 <= width")
+}
+
+proc test.what_is_wrong() -> Bool {
+  resize("", "error: INPUT is missing") && resize("a b c", "error: one argument too many: \"c\"")
+    && resize("a --widht 3", "error: unknown option \"--widht\", did you mean `--width`?")
+    && resize("a --qqq", "error: unknown option \"--qqq\"")
+    && resize("a -q", "error: unknown option \"-q\"") && resize("a -w", "error: -w needs a value")
+    && resize("a -w ", "error: --width: \"\" is not a whole number")
+    && resize(
+      "a -w 9223372036854775808", "error: --width: \"9223372036854775808\" is not a whole number"
+    ) && resize("a -w 1 --width 2", "error: --width is there twice")
+    && resize("a -w 10001", "error: this does not hold: width <= 10000")
+    && resize("a --scale 1.x", "error: --scale: \"1.x\" is not a number")
+    && resize("a --format gif", "error: --format: \"gif\" is none of png, jpeg, webp")
+    && resize("a --port 0", "error: --port: \"0\" does not fit: self in 1..65536")
+    && resize("a --from 3", "error: --from: \"3\" is not X,Y")
+    && resize("a --color", "error: unknown option \"--color\"")
+    && resize("a --secret=1", "error: --secret takes no value")
+}
+
+proc test.commands() -> Bool {
+  git("clone u", "git(\".\", false, clone(\"u\", none))")
+    && git("-vC /x clone -d 3 u", "git(\"/x\", true, clone(\"u\", some(3)))")
+    && git("--dir remote remote del x", "git(\"remote\", false, remote(remove(\"x\")))")
+    && git("remote list", "git(\".\", false, remote(list))")
+    && git("internal", "git(\".\", false, internal)") && git("", "error: a command is missing")
+    && git("remote", "error: a command is missing")
+    && git("remote ad", "error: unknown command \"ad\", did you mean `add`?")
+    && git("interna", "error: unknown command \"interna\"")
+    && git("remote -v", "error: unknown option \"-v\"")
+    && git("remote add a", "error: URL is missing")
+    && git("clone u -d x", "error: --depth: \"x\" is not a whole number")
+}
+
+proc test.many_arguments() -> Bool {
+  numbers("7", "numbers(7, [])") && numbers("7 1 2 3", "numbers(7, [1, 2, 3])")
+    && numbers("-7 1", "error: unknown option \"-7\"") && numbers("-- -7 1", "numbers(-7, [1])")
+    && numbers("7 1 0 x", "error: ALL: \"0\" does not fit: self in 1..65536")
+    && bare("--dry-run --x=-3", "go(true, some(-3))")
+    && bare("--dry_run", "error: unknown option \"--dry_run\", did you mean `--dry-run`?")
+}
+
+proc test.help() -> Bool {
+  resize("--version", "resize 1.2\n") && git("--version", "error: unknown option \"--version\"")
+    && resize("a --help", """
+      Usage: resize [OPTIONS] INPUT [OUTPUT]
+
+      Makes pictures smaller.
+
+      Arguments:
+        INPUT                The picture.
+        OUTPUT               Where the new one goes.
+
+      Options:
+        -w, --width PIXELS   The new width. Default: 640.
+            --scale SCALE    A factor, instead of a width.
+            --format FORMAT  What it is written as. One of: png, jpeg, webp. Default:
+                             png.
+            --port PORT      Also from $VOW_TEST_NO_SUCH_VARIABLE.
+            --from X,Y       Default: Point.at(0, 0).
+        -t, --tag TAG        A word to write into it.
+        -v, --level          Says more.
+            --no-color       Writes no colours.
+        -h, --help           Shows this text.
+            --version        Shows the version.
+
+      """) && git("-v remote --help", """
+    Usage: vgit remote [OPTIONS] COMMAND ..
+
+    Other places.
+
+    Commands:
+      add         Adds one.
+      remove      Forgets one.
+      list        Shows all.
+
+    Options:
+      -h, --help  Shows this text.
+
+    """)
+}
+
+// The hidden command is not in it.
+proc complete(ref shell: Str) -> Bool {
+  match Git.completions(shell) {
+    ok(s) => {
+      let good = text.contains(s, "remote") && text.contains(s, "depth")
+        && !text.contains(s, "internal");
+      Str.drop(s);
+      good
+    },
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+  }
+}
+
+proc test.completions() -> Bool {
+  is(
+    match Git.completions("tcsh") {
+      ok(s) => s,
+      error(why) => why,
+    },
+    "is no shell with completions: there are bash, zsh and fish"
+  ) && complete("bash") && complete("zsh") && complete("fish")
+}

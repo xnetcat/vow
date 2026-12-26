@@ -77,7 +77,88 @@ const USES_LAW: &str = "import \"a.vow\";\nfn use(l: L, x: i64) -> Eq(Bool, 0 - 
 const SERVICE: &str = "proc real(x: i64) -> i64 { x }\nservice S { get(x: i64) -> i64 = real }\n";
 const MINE: &str = "proc mine.get(k: i64, x: i64) -> i64 { k + x }\n";
 const PROVIDES: &str = "import \"s.vow\";\nimport \"m.vow\";\nproc main() -> i64 { provide S = mine(3) { S.get(4) } }\n";
+/// It writes a function, one for each constructor, and one that shows the name of the type.
+const WRITES: &str = "import \"std/derive.vow\";
+proc w.derive(ref d: derive.Data) -> derive.Made {
+  let all = for c in d.ctors with s: Str = \"\" { std.append(s, $\"fn {d.name}.is_{c.name}(x: {d.name}) -> Bool {{ match x {{ {c.name} => true, _ => false }} }}\\n\") };
+  derive.Made.made(\"\", std.append(all, $\"fn {d.name}.size(by: i64) -> i64 {{ by }}\\nfn {d.name}.name() -> Str {{ \\\"{d.name}\\\" }}\\n\"))
+}
+";
 const MANIFEST: &str = "package geom\nversion 0.1.0\n";
+
+const RANK: &str = "interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_refl(a: T) -> le(a, a);
+  fn ge(ref a: T, ref b: T) -> Bool { le(b, a) }
+}
+interface Both(T: Own) where T: Rank {}
+instance Rank(i64) { fn le(a, b) { a <= b } }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+";
+const SEAT: &str = "import \"rank.vow\";
+type Seat { at(row: i64) }
+type Pair(A: Own, B: Own) : Own { of(a: A, b: B) }
+instance Rank(Seat) { fn le(a, b) { a.row <= b.row } law le_refl(a) { auto } }
+instance Rank(Pair(A: Own, B: Own)) where A: Rank, B: Rank {
+  fn le(x, y) { Rank.le(x.a, y.a) && Rank.le(x.b, y.b) }
+  law le_refl(x) { Rank.le_refl(x.a); Rank.le_refl(x.b); auto }
+}
+fn f(a: Seat, b: Seat) -> Bool { Seat.Rank.le(least(a, b), b) && Rank.ge(a, b) && i64.Rank.le(1, 2) }
+";
+
+/// An interface, its members and the types with an instance: a program declares `Seat.Rank.le` without writing it.
+#[test]
+fn interfaces_and_instances() {
+    let dir = directory("rename-interfaces");
+    let files: Texts = [("rank.vow", RANK), ("seat.vow", SEAT)].map(|(n, t)| (n.to_string(), t.to_string())).into();
+    write(&dir, &files);
+    assert!(codes(&dir, &files).values().all(Vec::is_empty), "{:?}", codes(&dir, &files));
+    // Where the name is, and what each file has to be then.
+    let at = |file: &str, before: &str| files[file].find(before).expect("the place") + before.len();
+    let words = |text: &str, old: &str, new: &str| {
+        let tokens = |s: &str| s.split_inclusive(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string).collect::<Vec<_>>();
+        tokens(text)
+            .into_iter()
+            .map(|t| if t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_') == old { t.replacen(old, new, 1) } else { t })
+            .collect::<String>()
+    };
+    for (file, before, old, new) in [
+        ("rank.vow", "interface ", "Rank", "Order"),
+        ("seat.vow", "instance ", "Rank", "Order"),
+        ("seat.vow", "Bool { Seat.", "Rank", "Order"),
+        ("rank.vow", "  fn ", "le", "up"),
+        ("seat.vow", "Bool { Seat.Rank.", "le", "up"),
+        ("seat.vow", "&& i64.Rank.", "le", "up"),
+        ("rank.vow", "  law ", "le_refl", "le_same"),
+        ("rank.vow", "a);\n  fn ", "ge", "down"),
+        ("seat.vow", "type ", "Seat", "Chair"),
+        ("seat.vow", "instance Rank(", "Seat", "Chair"),
+        ("seat.vow", "Bool { ", "Seat", "Chair"),
+        ("seat.vow", "i64) }\ntype ", "Pair", "Two"),
+    ] {
+        let what = format!("`{old}` as `{new}` in {file} behind {before:?}");
+        let out = rename(&dir, &files, file, at(file, before), new).unwrap_or_else(|why| panic!("{what}: {why}"));
+        let expected: Texts = files.iter().map(|(n, t)| (n.clone(), words(t, old, new))).collect();
+        assert_eq!(out, expected, "{what}");
+        write(&dir, &out);
+        assert!(codes(&dir, &out).values().all(Vec::is_empty), "{what}: {:?}", codes(&dir, &out));
+        write(&dir, &files);
+    }
+    // Each part of `Seat.Rank.le` leads to where it is declared.
+    let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
+    let path = dir.join("seat.vow");
+    session.engine.set_text(&path, &path.to_string_lossy(), files["seat.vow"].as_str().into());
+    for (before, file, declared) in
+        [("Bool { ", "seat.vow", "type "), ("Bool { Seat.", "rank.vow", "interface "), ("Bool { Seat.Rank.", "rank.vow", "  fn ")]
+    {
+        let found = session.definition(&path, at("seat.vow", before), &|| false).unwrap_or_else(|_| panic!("nobody stopped it"));
+        let found: Vec<_> = found.iter().map(|p| (p.canon.clone(), p.range.start)).collect();
+        assert_eq!(found, [(dir.join(file), at(file, declared))], "behind {before:?}");
+    }
+    // A name that is taken: the function of an instance would be another one of the program.
+    let why = rename(&dir, &files, "rank.vow", at("rank.vow", "  fn "), "ge").expect_err("two members with one name");
+    assert!(why.contains("ge"), "{why}");
+}
 
 /// The names that no file writes where they are needed (`?`, `auto`, `derive`, `provide`), and those
 /// that somebody outside knows.
@@ -131,6 +212,25 @@ fn what_is_found_by_its_name() {
             ],
             new: "less",
             expected: Ok(&[("take", "less")]),
+        },
+        Case {
+            what: "a parameter of C that comes back, before arguments and as a field",
+            files: &[
+                ("vow.pkg", "package m\nversion 0.1.0\nffi\nlink c macos \"/usr/lib/libSystem.B.dylib\" linux \"libc.so.6\"\n"),
+                ("a.vow", "extern \"C\" proc m.abs(|n: c.inout(i64), k: c.int) -> c.int where n < k = \"c\" \"abs\";\nproc f() -> i64 { let r = m.abs(n = 3, k = 4); r.n + r.result }\n"),
+                ("b.vow", "import \"a.vow\";\nproc g(n: i64) -> i64 where n < 9 { m.abs(n = n, k = 9).n }\n"),
+            ],
+            new: "size",
+            expected: Ok(&[("n: c.inout", "size: c.inout"), ("n < k", "size < k"), ("(n = 3", "(size = 3"), ("r.n", "r.size"), ("k = 9).n", "k = 9).size"), ("(n = n", "(size = n")]),
+        },
+        Case {
+            what: "one that does not come back",
+            files: &[
+                ("vow.pkg", "package m\nversion 0.1.0\nffi\nlink c macos \"/usr/lib/libSystem.B.dylib\" linux \"libc.so.6\"\n"),
+                ("a.vow", "extern \"C\" proc m.abs(n: c.inout(i64), |k: c.int) -> c.int where n < k = \"c\" \"abs\";\nproc f() -> i64 { m.abs(n = 3, k = 4).n }\n"),
+            ],
+            new: "size",
+            expected: Ok(&[("k: c.int", "size: c.int"), ("n < k", "n < size"), ("k = 4", "size = 4")]),
         },
         Case {
             what: "a constant, also before the names of fields",
@@ -342,6 +442,42 @@ fn what_is_found_by_its_name() {
             files: &[("a.vow", "const server.port: i64 = 80;\nfn f(|x: i64) -> i64 { x + server.port }\n")],
             new: "server",
             expected: Err("`server` means something else in `f`"),
+        },
+        Case {
+            what: "a type takes along what a `derive` of the program makes for it",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype |Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "Store",
+            expected: Ok(&[("Shop", "Store")]),
+        },
+        Case {
+            what: "from where that is used",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { |Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "Store",
+            expected: Ok(&[("Shop", "Store")]),
+        },
+        Case {
+            what: "a function that a `derive` of the program makes",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.|size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "length",
+            expected: Err("`derive (w)` of `Shop` writes `size`: its name comes from there"),
+        },
+        Case {
+            what: "its parameter",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(|by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "times",
+            expected: Err("`derive (w)` of `Shop` writes `by`: its name comes from there"),
+        },
+        Case {
+            what: "a constructor that names such a function",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { |open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "busy",
+            expected: Err("with the name `busy` `derive (w)` of `Shop` would write `Shop.is_busy` instead of `Shop.is_open`"),
+        },
+        Case {
+            what: "a constructor whose function nobody uses",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, |shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "closed",
+            expected: Err("with the name `closed` `derive (w)` of `Shop` would write `Shop.is_closed` instead of `Shop.is_shut`"),
         },
         Case {
             what: "a constant that a pattern would name",

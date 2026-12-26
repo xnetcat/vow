@@ -241,3 +241,427 @@ fn derived_for_an_interface_of_a_program() {
     refused(&format!("{interface}fn Box.size(b: Box) -> i64 {{ b.n }}\ninstance Size(Box) by derive\n"), "E20", &["size_low"]);
     refused(&format!("{interface}instance Size(Box) by derive\n"), "E1129", &["size"]);
 }
+
+const SIZE: &str = "interface Size(T: Own) { fn size(u: Unit) -> i64; }\nfn sized(ghost T: Own, ref x: T) -> i64 where T: Size { Size.size(T, Unit.unit) }\n";
+
+/// Runs `files`, of which the first is the program: what it prints, or its errors.
+fn run(files: &[(&str, &str)]) -> Result<String, String> {
+    let dir = TempDir::new("interfaces-run");
+    write(&dir, files);
+    let out = vow(&["run", s(&dir.path(files[0].0))]);
+    if out.status == Some(0) {
+        Ok(out.stdout)
+    } else {
+        Err(out.stderr)
+    }
+}
+
+fn runs(text: &str) -> String {
+    run(&[("main.vow", text)]).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+/// `A.B.C.size` can be the member of `B.C` for `A` and that of `C` for `A.B`. Only the instance that is written is one.
+#[test]
+fn names_with_dots_are_no_instance_of_another_type() {
+    let text = |instance: &str, call: &str| {
+        format!(
+            "type A {{ a }}\ntype A.B {{ b }}\ninterface B.C(T: Own) {{ fn size(u: Unit) -> i64; }}\ninterface C(T: Own) {{ fn size(u: Unit) -> i64; }}
+{instance} {{ fn size(u) {{ 1 }} }}\nfn f(ghost T: Own, ref x: T) -> i64 where T: C {{ C.size(T, Unit.unit) }}\nfn g(ghost T: Own, ref x: T) -> i64 where T: B.C {{ B.C.size(T, Unit.unit) }}
+proc main() {{ print_line({call}); }}\n"
+        )
+    };
+    refused(&text("instance B.C(A)", "f(A.B.b)"), "E1128", &["C(A.B)"]);
+    refused(&text("instance C(A.B)", "g(A.a)"), "E1128", &["B.C(A)"]);
+    refused(&text("instance B.C(A)", "C.size(A.B, Unit.unit)"), "E1128", &["C(A.B)"]);
+    assert_eq!(runs(&text("instance B.C(A)", "g(A.a)")), "1\n");
+    assert_eq!(runs(&text("instance C(A.B)", "f(A.B.b)")), "1\n");
+}
+
+/// A function, a proc or a constructor with the name of a member is no instance, wherever it is declared.
+#[test]
+fn a_name_alone_is_no_instance() {
+    let main = "proc main() { print_line(sized(Seat.at(1))); }\n";
+    let seat = "type Seat { at(row: i64) }\n";
+    let by_name = "fn Seat.Size.size(u: Unit) -> i64 { 7 }\n";
+    refused(&format!("{seat}{by_name}{SIZE}{main}"), "E1128", &["Size(Seat)"]);
+    refused(&format!("{SIZE}{seat}{by_name}{main}"), "E1128", &["Size(Seat)"]);
+    let tag = "type Seat.Tag { mk(u: Unit) }\ninterface Tag(T: Own) { fn mk(u: Unit) -> Seat.Tag; }\nfn tag(ghost T: Own, ref x: T) -> Seat.Tag where T: Tag { Tag.mk(T, Unit.unit) }\n";
+    refused(&format!("{seat}{tag}proc main() {{ let t = tag(Seat.at(1)); print_line(1); }}\n"), "E1128", &["Tag(Seat)"]);
+    // From a third file, with the imports in both orders.
+    let third = format!("import \"./seat.vow\";\n{by_name}");
+    for imports in ["import \"./size.vow\";\nimport \"./third.vow\";\n", "import \"./third.vow\";\nimport \"./size.vow\";\n"] {
+        let main = format!("{imports}import \"./seat.vow\";\n{main}");
+        let out = run(&[("main.vow", &main), ("size.vow", SIZE), ("seat.vow", seat), ("third.vow", &third)]).expect_err("no instance");
+        assert!(out.contains("E1128") && out.contains("1 error(s)"), "{out}");
+    }
+    // It can still be called by its own name.
+    assert_eq!(runs(&format!("{seat}{by_name}{SIZE}proc main() {{ print_line(Seat.Size.size(Unit.unit)); }}\n")), "7\n");
+}
+
+const NESTED: &str = "interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law refl(a: T) -> le(a, a);
+  law tot(a: T, b: T) -> le(a, b) || le(b, a);
+  fn lt(ref a: T, ref b: T) -> Bool { !le(b, a) }
+}
+type P(A: Type, B: Type) { p(a: A, b: B) }
+instance Rank(i64) { fn le(p, q) { p <= q } }
+instance Rank(P(A: Type, B: Type)) where A: Rank, B: Rank {
+  fn le(p, q) { if Rank.le(p.a, q.a) { if Rank.le(q.a, p.a) { Rank.le(p.b, q.b) } else { true } } else { false } }
+  law refl(x) { Rank.refl(x.a); Rank.refl(x.b); auto }
+  law tot(p, q) { Rank.tot(p.a, q.a); Rank.tot(p.b, q.b); Rank.refl(p.a); auto }
+}
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+";
+
+/// The instance of a type in a type runs, called directly and through a function that asks for it, and is the order that it says.
+#[test]
+fn instances_of_nested_types_run() {
+    let text = format!(
+        "{NESTED}proc main() {{
+  let x = P.p(P.p(1, 2), 3);
+  let y = P.p(P.p(1, 1), 9);
+  if Rank.le(x, x) && Rank.lt(y, x) && !Rank.le(x, y) {{ print_line(\"yes\"); }} else {{ print_line(\"no\"); }}
+  print_line(least(x, y).b);
+  print_line(least(P.p(4, P.p(5, x)), P.p(4, P.p(5, y))).b.b.b);
+}}\n"
+    );
+    assert_eq!(runs(&text), "yes\n9\n9\n");
+    // The same on several threads: an instance is a function without anything of its own.
+    let text = format!(
+        "{NESTED}fn most(n: i64) -> i64 decreases n {{ if n < 1 {{ 0 }} else {{ least(P.p(1, P.p(n, 2)), P.p(1, P.p(3, n))).b.a + most(n - 1) }} }}
+proc work(n: i64) -> i64 {{ most(n) }}
+proc main() {{ par let a = work(1000), b = work(1000), c = work(1000); print_line($\"{{a == b}} {{b == c}} {{a}}\"); }}\n"
+    );
+    assert_eq!(runs(&text), "true true 2997\n");
+}
+
+/// What a function of an instance asks for comes with its laws, whether the member is written or the interface has it.
+#[test]
+fn a_function_of_an_instance_has_the_laws_of_its_bounds() {
+    let i = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law tot(a: T, b: T) -> le(a, b) || le(b, a); fn lt(ref a: T, ref b: T) -> Bool { !le(b, a) } }
+instance Rank(i64) { fn le(p, q) { p <= q } }
+type B(A: Own) : Own { b(a: A) }\n";
+    let b = |lt: &str| {
+        format!("{i}instance Rank(B(A: Own)) where A: Rank {{ fn le(p, q) {{ Rank.le(p.a, q.a) }} law tot(p, q) {{ Rank.tot(p.a, q.a); auto }} {lt} }}
+proc main() {{ let x = B.b(1); let y = B.b(2); if Rank.lt(x, y) {{ print_line(\"less\"); }} else {{ print_line(\"not\"); }} match x {{ b(_) => {{}} }}; match y {{ b(_) => {{}} }} }}\n")
+    };
+    assert_eq!(runs(&b("")), "less\n");
+    assert_eq!(runs(&b("fn lt(p, q) { Rank.lt(p.a, q.a) }")), "less\n");
+    // A law can be used in the function itself.
+    assert_eq!(runs(&b("fn lt(p, q) { ghost let h = Rank.tot(p.a, q.a); Rank.lt(p.a, q.a) }")), "less\n");
+}
+
+/// Types in types up to a limit, and then the message names the interface, the type and how deep it is.
+#[test]
+fn a_type_that_is_nested_too_deep() {
+    let (mut ty, mut value) = ("i64".to_string(), "1".to_string());
+    for _ in 0..60 {
+        (ty, value) = (format!("P(i64, {ty})"), format!("P.p(1, {value})"));
+    }
+    let last = format!("fn f(x: {ty}) -> {ty} {{ least(x, {value}) }}\n");
+    // Each function of the pair takes one of each half, so 60 levels are no work to speak of.
+    let out = check(&format!("{NESTED}{last}"));
+    assert!(out.is_empty(), "{out}");
+    // Here each needs two functions of the same half, and these two each.
+    let both = NESTED
+        .replace(
+            "{ if Rank.le(p.a, q.a) { if Rank.le(q.a, p.a) { Rank.le(p.b, q.b) } else { true } } else { false } }",
+            "{ Rank.le(p.b, q.b) && Rank.lt(p.b, q.b) }\n  fn lt(p, q) { Rank.lt(p.b, q.b) || Rank.le(p.b, q.b) }",
+        )
+        .lines()
+        .filter(|l| !l.contains("law "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    refused(&format!("{both}\n{last}"), "E2038", &["`Rank`", "nested 60 deep", "P(i64, P(i64"]);
+}
+
+/// The last condition can have a comma behind it, like everywhere.
+#[test]
+fn a_comma_behind_the_last_condition() {
+    let text = "interface Same(T: Own) { fn eq(ref a: T, ref b: T) -> Bool; }
+interface I(T: Own) where T: Same, { fn f(ref x: T, y: i64) -> i64; law l(x: T) -> Same.eq(x, x) where Same.eq(x, x),; }
+type P(A: Type) { at(row: A) }
+instance Same(i64) { fn eq(a, b) { a == b } }
+instance I(i64) { fn f(x, y) { x + y } }
+instance Same(P(A: Type)) where A: Same, { fn eq(a, b) { Same.eq(a.row, b.row) } }
+fn g(ghost T: Type, x: T) -> i64 where T: Same, { if Same.eq(x, x) { 1 } else { 0 } }
+fn h(x: i64, y: i64) -> i64 where 0 <= x, h: x <= y, decreases y { y }
+proc main() { print_line(I.f(1, 2) + g(P.at(3)) + h(1, 2)); }\n";
+    assert_eq!(runs(text), "6\n");
+}
+
+/// The order of the arguments never says which instance is meant.
+#[test]
+fn arguments_with_two_instances() {
+    let i = "type M = i64 where 0 <= self
+interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+instance Rank(M) { fn le(a, b) { b <= a } }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }\n";
+    let main = |body: &str| format!("{i}proc main() {{ let m: M = 3; {body} }}\n");
+    for call in [
+        "least(m, 2)",
+        "least(2, m)",
+        "least(m, if m == 3 { 2 } else { 1 })",
+        "least(if m == 3 { m } else { m }, 2)",
+        "least(2, { let k = m; k })",
+        "least(m + 1, m)",
+    ] {
+        refused(&main(&format!("print_line({call});")), "E1127", &["`M`", "`i64`", "least(M, ..)"]);
+    }
+    for call in ["Rank.le(m, 2)", "Rank.le(2, m)"] {
+        refused(&main(&format!("if {call} {{ print_line(1); }} else {{}}")), "E1127", &["`M`", "`i64`"]);
+    }
+    // With the type there is one meaning, and so there is when no argument is another type.
+    let text = main("print_line(least(M, m, 2)); print_line(least(M, 2, m)); print_line(least(i64, 2, m)); print_line(least(i64, m, 2)); print_line(least(m, m)); let k: M = least(2, m); print_line(k); print_line(least(m + 1, 2));");
+    assert_eq!(runs(&text), "3\n3\n2\n2\n3\n3\n2\n");
+    // Without an instance of its own a refinement is a value of what it refines.
+    let one = i.replace("instance Rank(M) { fn le(a, b) { b <= a } }\n", "");
+    assert_eq!(runs(&format!("{one}proc main() {{ let m: M = 3; print_line(least(2, m)); }}\n")), "2\n");
+}
+
+/// A part of an argument can be of another type than the whole argument: in a function, in a call, in a constructor. The
+/// answer is the same in both orders, and one with a type in front of it is taken.
+#[test]
+fn two_instances_inside_of_arguments() {
+    let i = "import \"std/option.vow\";
+interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+type M = i64 where 0 <= self
+instance Rank(M) { fn le(a, b) { b <= a } }
+type Pair(A: Type, B: Type) { p(a: A, b: B) }
+instance Rank(Pair(A: Type, B: Type)) where A: Rank, B: Rank { fn le(a, b) { Rank.le(a.a, b.a) } }
+type Opt(A: Type) { none, some(a: A) }
+instance Rank(Opt(A: Type)) where A: Rank { fn le(a, b) { match a { none => true, some(x) => match b { none => false, some(y) => Rank.le(x, y) } } } }
+type L(A: Type) { nil, cons(a: A, r: L(A)) }
+fn id(ghost T: Type, x: T) -> T { x }
+fn first(ghost T: Type, l: L(T), d: T) -> T where T: Rank { match l { nil => d, cons(a, _) => if Rank.le(a, d) { a } else { d } } }
+fn head(ghost T: Type, l: L(T)) -> L(T) where T: Rank { l }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn lazy(ghost T: Type, a: T, f: (u: Unit) -> T) -> T where T: Rank { if Rank.le(a, f(Unit.unit)) { a } else { f(Unit.unit) } }
+fn all(ghost T: Type, a: T, f: (x: T) -> Bool) -> Bool where T: Rank { f(a) && Rank.le(a, a) }
+fn next(m: M) -> M { if m < 9 { m + 1 } else { m } }
+fn size(ghost T: Type, l: L(T)) -> i64 { 1 }\n";
+    let refused = [
+        "lazy(m, fn(u: Unit) => 5)",
+        "lazy(5, fn(u: Unit) => m)",
+        "lazy(m, fn(u: Unit) => if c { 5 } else { id(6) })",
+        "least(m, id(5))",
+        "least(id(5), m)",
+        "least(m, id(id(5)))",
+        "least(Pair.p(m, 1), Pair.p(5, 1))",
+        "least(Opt.some(m), Opt.some(5))",
+        "first(L.cons(5, L.nil()), m)",
+        "first(L.cons(m, L.nil()), 5)",
+        "head(L.cons(m, L.cons(5, L.nil())))",
+        "least(if c { 5 } else { m }, m)",
+        "least(m, { let x = 5; x })",
+        "least(m, least(m, 5))",
+        "Rank.le(m, id(5))",
+        "Rank.le(id(5), m)",
+    ];
+    let accepted = [
+        "least(m, next(5))",
+        "least(M, m, 5)",
+        "least(i64, 5, m)",
+        "lazy(M, m, fn(u: Unit) => 5)",
+        "lazy(i64, 5, fn(u: Unit) => m)",
+        "least(n, size(L.cons(m, L.nil())))",
+        "all(m, fn(x: M) => x <= 5)",
+        "least(m, least(M, m, 5))",
+        "least(m, { let x: M = 5; x })",
+        "least(Pair.p(m, 1), Pair.p(m, 5))",
+        "head(L.cons(5, L.nil()))",
+    ];
+    let mut text = i.to_string();
+    let first = i.lines().count() + 1;
+    for call in refused.iter().chain(&accepted) {
+        text += &format!("fn t{}(m: M, n: i64, c: Bool) -> i64 {{ let r = {call}; 1 }}\n", text.lines().count() + 1);
+    }
+    let out = check(&text);
+    let at = |code: &str| -> Vec<usize> {
+        let line = |l: &str| l.split_once(&format!(": error[{code}]")).and_then(|(at, _)| at.rsplit(':').nth(1)?.parse().ok());
+        out.lines().filter_map(line).collect()
+    };
+    let wanted: Vec<usize> = (first..first + refused.len()).collect();
+    assert_eq!(at("E1127"), wanted, "{out}");
+    assert!(out.contains(&format!("{} error(s)", refused.len())), "{out}");
+}
+
+/// By hand a function of one's own can be given, but not that of the instance of another type.
+#[test]
+fn the_function_of_another_instance_by_hand() {
+    let i = format!("{SIZE}type A {{ a }}\ntype B {{ b }}\ninstance Size(A) {{ fn size(u) {{ 1 }} }}\ninstance Size(B) {{ fn size(u) {{ 2 }} }}\nfn mine(u: Unit) -> i64 {{ 3 }}\n");
+    refused(&format!("{i}proc main() {{ print_line(sized(A, B.Size.size, A.a)); }}\n"), "E1128", &["`B.Size.size`", "`A`"]);
+    refused(&format!("{i}proc main() {{ print_line(sized(A, fn(u: Unit) => B.Size.size(u), A.a)); }}\n"), "E1128", &["`B.Size.size`"]);
+    refused(
+        &format!("{i}fn f(ghost T: Own, ghost U: Own, ref x: T) -> i64 where T: Size, U: Size {{ sized(T, U.Size.size, x) }}\n"),
+        "error",
+        &[],
+    );
+    assert_eq!(runs(&format!("{i}proc main() {{ print_line(sized(A, mine, A.a)); print_line(sized(A, A.Size.size, A.a)); }}\n")), "3\n1\n");
+}
+
+/// A parameter of an instance with the name of the type hides nothing in the types, and `_` is no name in an interface.
+#[test]
+fn names_of_parameters() {
+    let text = "interface I(T: Own) { fn f(ref x: T, ref y: T) -> i64; law l(x: T, y: T) -> f(x, y) == f(y, x); }
+type seat { at(row: i64) }
+instance I(seat) { fn f(seat, y) { seat.row + y.row } law l(seat, f) { auto } }
+proc main() { print_line(I.f(seat.at(1), seat.at(2))); }\n";
+    assert_eq!(runs(text), "3\n");
+    refused("interface I(T: Own) { fn f(ref _: T, y: i64) -> i64; }\n", "E1120", &["needs a name", "`f`"]);
+}
+
+/// The laws of a nested type are remembered with all that they rest on: one that changes in another file is checked again.
+#[test]
+fn a_law_inside_of_a_type_that_changes_is_checked_again() {
+    let dir = TempDir::new("instance-cache-nested");
+    let rank = "interface r.Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law refl(a: T) -> le(a, a); }
+type r.P(A: Type, B: Type) { p(a: A, b: B) }
+instance r.Rank(r.P(A: Type, B: Type)) where A: r.Rank, B: r.Rank {
+  fn le(p, q) { r.Rank.le(p.a, q.a) && r.Rank.le(p.b, q.b) } law refl(x) { r.Rank.refl(x.a); r.Rank.refl(x.b); auto }
+}\n";
+    let seat = |le: &str| {
+        format!("import \"./rank.vow\";\ntype r.Seat {{ at(row: i64) }}\ninstance r.Rank(r.Seat) {{ fn le(a, b) {{ {le} }} }}\n")
+    };
+    let main = "import \"./rank.vow\";\nimport \"./seat.vow\";
+fn f(x: r.P(r.P(r.Seat, r.Seat), r.Seat)) -> r.Rank.le(x, x) { r.Rank.refl(x); auto }
+fn g(u: Unit) -> r.Rank.le(r.P.p(r.Seat.at(1), r.Seat.at(1)), r.P.p(r.Seat.at(2), r.Seat.at(2))) { auto }
+proc main() -> i64 { 4 }\n";
+    write(&dir, &[("rank.vow", rank), ("seat.vow", &seat("a.row <= b.row")), ("main.vow", main)]);
+    let run = || vow(&["run", s(&dir.path("main.vow"))]);
+    assert_eq!((run().status, run().status), (Some(4), Some(4)), "{}", run().stderr);
+    // All of it is remembered, the laws in short as well.
+    let again = vow(&["check", s(&dir.path("main.vow"))]).stdout;
+    assert!(again.contains(" 0 re-checked by the second checker"), "{again}");
+    write(&dir, &[("seat.vow", &seat("b.row <= a.row"))]);
+    let out = run();
+    assert!(out.status == Some(125) && out.stderr.contains("main.vow:4"), "{}", out.stderr);
+    write(&dir, &[("seat.vow", &seat("a.row < b.row"))]);
+    let out = run();
+    assert!(out.status == Some(125) && out.stderr.contains("seat.vow:3"), "{}", out.stderr);
+}
+
+/// As many arguments as there are members to ask for: a call is by hand only when it gives them all.
+#[test]
+fn a_type_that_no_argument_shows() {
+    let text = "interface S(T: Own) { fn a(u: Unit) -> i64; fn b(u: Unit) -> i64; }
+type A { a }
+instance S(A) { fn a(u) { 1 } fn b(u) { 2 } }
+fn f(ghost T: Own, u: Unit) -> i64 where T: S { S.a(T, u) * 10 + S.b(T, u) }
+fn three(u: Unit) -> i64 { 3 }
+proc main() { print_line(f(A, Unit.unit)); print_line(f(A, three, three, Unit.unit)); }\n";
+    assert_eq!(runs(text), "12\n33\n");
+}
+
+/// The member of an instance for two values is not that for the two the other way round.
+#[test]
+fn a_member_depends_on_its_arguments() {
+    let text = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type O { n, s }
+instance Rank(O) { fn le(a, b) { match a { n => true, s => match b { n => false, s => true } } } }
+fn swap(a: O, b: O) -> Eq(Bool, Rank.le(a, b), Rank.le(b, a)) { refl(Bool, Rank.le(a, b)) }
+fn bad(u: Unit) -> Eq(Bool, true, false) { swap(O.n, O.s) }\n";
+    refused(text, "E2002", &["main.vow:4"]);
+}
+
+/// A name inside of an interface is its member, also one that comes too late, and never something outside.
+#[test]
+fn a_member_that_comes_too_late() {
+    let b = "fn b(ghost T: Own, ref x: T) -> i64 { 7 }\n";
+    for text in [
+        "interface S(T: Own) { law l(x: T) -> b(x) == 7; fn b(ref x: T) -> i64; }\n",
+        "interface S(T: Own) { fn a(ref x: T) -> i64 { b(x) } fn b(ref x: T) -> i64; }\n",
+        "interface S(T: Own) { fn a(ref x: T) -> i64; fn b(ref x: T) -> i64; }\ninstance S(i64) { fn a(x) { b(x) } fn b(x) { x } }\n",
+    ] {
+        for before in ["", b] {
+            refused(&format!("{before}{text}"), "E1120", &["`b` is a member of `S`", "declare `b` before"]);
+        }
+    }
+    // A parameter hides it, and one that is there already is meant.
+    let text = "interface S(T: Own) { fn a(ref x: T) -> i64; fn c(ref x: T, b: i64) -> i64 { b } fn b(ref x: T) -> i64 { a(x) } }
+instance S(i64) { fn a(b) { b } }
+proc main() { print_line(S.b(4) + S.c(1, 2)); }\n";
+    assert_eq!(runs(&format!("{b}{text}")), "6\n");
+}
+
+/// A type in front of a member that is computed is not compared with the text, and `vow check` says so.
+#[test]
+fn a_type_in_front_that_is_computed() {
+    let dir = TempDir::new("instance-computed");
+    let text = "interface S(T: Own) { fn s(u: Unit) -> i64; }
+type A { a }
+type B { b }
+type L(T: Type) { l(x: T) }
+instance S(A) { fn s(u) { 1 } }
+instance S(B) { fn s(u) { 2 } }
+instance S(L(T: Type)) where T: S { fn s(u) { S.s(T, u) } }
+fn G() -> Type { B }
+fn f(u: Unit) -> Eq(i64, S.s(G(), u), 2) { refl(i64, 2) }
+fn g(u: Unit) -> Eq(i64, S.s(L(G()), u), 2) { refl(i64, 2) }
+fn h(u: Unit) -> Eq(i64, S.s(B, u), 2) { refl(i64, 2) }\n";
+    write(&dir, &[("main.vow", text)]);
+    let out = vow(&["check", s(&dir.path("main.vow"))]);
+    let not: Vec<&str> = out.stdout.lines().filter(|l| l.contains("not compared")).collect();
+    assert!(not.len() == 2 && not[0].contains("`f`") && not[1].contains("`g`"), "{}{}", out.stdout, out.stderr);
+}
+
+/// What `vow expand` writes for the types that a call leaves out stands in their places, also behind the members of the first.
+#[test]
+fn expand_writes_each_type_in_its_place() {
+    let dir = TempDir::new("instance-expand-two");
+    let text = "interface Size(T: Own) { fn one(ref x: T) -> i64; fn size(ref x: T) -> i64; }
+type A { a }
+type B { b }
+type P(X: Own, Y: Own) : Own { p(x: X, y: Y) }
+instance Size(A) { fn one(x) { 1 } fn size(x) { 1 } }
+instance Size(B) { fn one(x) { 1 } fn size(x) { 2 } }
+instance Size(P(X: Own, Y: Own)) where X: Size, Y: Size { fn one(p) { 1 } fn size(p) { Size.size(p.x) + Size.size(p.y) } }
+fn both(ghost T: Own, ghost U: Own, ref x: T, ref y: U) -> i64 where T: Size, U: Size { Size.size(x) + Size.size(y) }
+fn f(a: A, b: B, ref p: P(A, B)) -> i64 { both(a, b) + P.Size.size(p) }\n";
+    write(&dir, &[("main.vow", text)]);
+    let out = vow(&["expand", s(&dir.path("main.vow"))]);
+    for line in [
+        "both(A, B, a, b) + P.Size.size(A, B, p)",
+        // What a function of an instance does not use it does not get.
+        "`P.Size.one(ghost X: Own, ghost Y: Own, p: P(X, Y)) -> i64`",
+        "`P.Size.size(ghost X: Own, X.Size.size: (ref x: X) -> i64, ghost Y: Own, Y.Size.size: (ref x: Y) -> i64, p: P(X, Y)) -> i64`",
+    ] {
+        assert!(out.stdout.contains(line), "expected {line:?}:\n{}{}", out.stdout, out.stderr);
+    }
+}
+
+/// What a member uses it gets, however it uses it: in a default, for another type, in a call of itself, or only through `auto`.
+#[test]
+fn a_member_gets_what_it_uses() {
+    let text = "interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  fn lt(ref a: T, ref b: T) -> Bool { !le(b, a) }
+  fn gt(ref a: T, ref b: T) -> Bool { lt(b, a) }
+  law refl(a: T) -> le(a, a);
+  law irrefl(a: T) -> !gt(a, a);
+}
+fn Rank.le.default(ghost T: Type, a: T) -> i64 where T: Rank { if Rank.le(a, a) { 10 } else { 0 } }
+type P(A: Type, B: Type) { p(a: A, b: B) }
+type L(A: Type) { nil, cons(a: A, r: L(A)) }
+instance Rank(i64) { fn le(p, q) { p <= q } }
+instance Rank(P(A: Type, B: Type)) where A: Rank, B: Rank {
+  fn le(p, q) { Rank.lt(p.a, q.a) || Rank.le(p.a, q.a) && Rank.le(p.b, q.b) }
+  law refl(p) { Rank.refl(p.a); Rank.refl(p.b); auto }
+  law irrefl(p) { refl(p); auto }
+}
+instance Rank(L(A: Type)) where A: Rank {
+  fn le(a, b) { match a { nil => true, cons(x, xs) => match b { nil => false, cons(y, ys) => Rank.le(P.p(x, 1), P.p(y, 1)) && le(xs, ys) } } }
+  law refl(a) { match a { nil => auto, cons(x, xs) => { ghost let i = Rank.refl(P.p(x, 1)); ghost let h = refl(xs); auto } } }
+  law irrefl(a) { refl(a); auto }
+}
+fn lists(u: Unit) -> Rank.gt(L.cons(2, L.nil()), L.cons(1, L.cons(3, L.nil()))) { auto }
+proc main() {
+  let l = P.p(P.p(1, 2), P.p(3, 4));
+  let k = P.p(P.p(1, 2), P.p(3, 5));
+  print_line($\"{Rank.le(l, k)} {Rank.gt(k, l)} {Rank.lt(k, l)} {P.Rank.lt(l, k)} {Rank.le.default(l)}\");
+}\n";
+    assert_eq!(runs(text), "true true false true 10\n");
+}

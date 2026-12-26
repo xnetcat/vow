@@ -8,7 +8,7 @@ use vow_core::builtins::{
 };
 use vow_core::{canonical_f64, Form, Mult, Name, Run, Term};
 
-use crate::term_util::{has_var, spine};
+use crate::term_util::{has_var, spine, walk};
 
 const TOP: u8 = 0; // any expression: arrows, lambdas
 const BIN: u8 = 1; // the left of an arrow, and the operands of `||`
@@ -29,6 +29,22 @@ pub fn pretty(term: &Term, names: &[Name]) -> String {
 pub(crate) fn render(term: &Term, names: &[Name]) -> String {
     let mut scope = unique_names(names);
     render_in(term, &mut scope)
+}
+
+/// Prints `term` as a program can have it where the variables `names` are in scope: the last one of a name has that name, and
+/// those that it hides have a number after theirs. Also whether `term` has one of these, or one without a name.
+pub(crate) fn written(term: &Term, names: &[Name]) -> (String, bool) {
+    let last_first: Vec<Name> = names.iter().rev().cloned().collect();
+    let mut scope = unique_names(&last_first);
+    scope.reverse();
+    let mut hidden = false;
+    walk(term, 0, &mut |t, depth| {
+        if let Term::Var { idx, .. } = t {
+            let level = idx.checked_sub(depth).and_then(|i| names.len().checked_sub(1 + i as usize));
+            hidden |= level.is_some_and(|l| scope[l] != *names[l]);
+        }
+    });
+    (render_in(term, &mut scope), hidden)
 }
 
 /// Prints `term` in a scope whose names are already distinct (a prefix of
@@ -314,6 +330,17 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         Term::Break { value, .. } => {
             o.push_str("break");
             list(&[value], s, o);
+        }
+        // A law of an instance, without the names that it rests on (instances.rs).
+        Term::Field { scrut, field, .. } if field.contains('.') && !matches!(**scrut, Term::LeftOut { .. }) => {
+            let mut law = scrut;
+            while let Term::App { fun, arg, .. } = &**law {
+                law = fun;
+                if matches!(**arg, Term::LeftOut { .. }) {
+                    break;
+                }
+            }
+            pp(law, s, prec, o);
         }
         Term::Field { scrut, field, .. } => {
             pp(scrut, s, POST, o);

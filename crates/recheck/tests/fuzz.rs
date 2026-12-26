@@ -28,7 +28,7 @@ use std::rc::Rc;
 use common::terms::*;
 use common::*;
 use vow_core::builtins::REFINED;
-use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
+use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 
@@ -72,7 +72,7 @@ fn decl_group(d: &Decl) -> Vec<(Name, usize)> {
             v.extend(x.ctors.iter().map(|c| (Name::from(format!("{}.{}", x.name, c.name)), 1)));
             v
         }
-        Decl::Fn(f) if f.kind == vow_core::FnKind::Total => vec![(f.name.clone(), 2)],
+        Decl::Fn(f) if f.kind == FnKind::Total => vec![(f.name.clone(), 2)],
         Decl::Fn(f) => vec![(f.name.clone(), 3)],
         Decl::Rec(_) => d.names().map(|n| (n.clone(), 3)).collect(),
         Decl::Extern(e) if e.kind == vow_core::FnKind::Total => vec![(e.name.clone(), 2)],
@@ -275,6 +275,25 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
             let g = *p.group_of.get(name)?;
             let other = r.pick(&p.groups[g])?.clone();
             (other != *name).then(|| mk(Term::Global { name: other, span: *span }))
+        }),
+        // The function of an instance for that of another type or for another member.
+        "other-member" => {
+            at_random_node(rng, d, &|t| matches!(t, Term::Global { name, .. } if name.matches('.').count() > 1), &mut |r, t| {
+                let Term::Global { name, span } = &**t else { return None };
+                let alike: Vec<&Name> = p.groups[2].iter().filter(|n| n.matches('.').count() > 1 && *n != name).collect();
+                let other = (*r.pick(&alike)?).clone();
+                Some(mk(Term::Global { name: other, span: *span }))
+            })
+        }
+        "other-law" => at_random_node(rng, d, &|t| matches!(t, Term::Field { .. }), &mut |r, t| {
+            let Term::Field { scrut, field, span } = &**t else { return None };
+            if r.below(2) == 0 {
+                let Term::App { fun, .. } = &**scrut else { return None };
+                return Some(mk(Term::Field { scrut: fun.clone(), field: field.clone(), span: *span }));
+            }
+            let fields: Vec<&Name> =
+                p.subterms.iter().filter_map(|t| if let Term::Field { field, .. } = &**t { Some(field) } else { None }).collect();
+            Some(mk(Term::Field { scrut: scrut.clone(), field: (*r.pick(&fields)?).clone(), span: *span }))
         }),
         "alter-motive" => {
             let pool = &p.subterms;
@@ -508,7 +527,11 @@ fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
 
 /// Runs `n` mutants (spread over the corpus) with `seed`.
 fn campaign(n: usize, seed: u64) -> Report {
-    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.retry).collect();
+    campaign_with(corpus().into_iter().filter(|p| p.retry).collect(), OPS, n, seed)
+}
+
+/// Runs `n` mutants of `programs`, each made by one of `ops`.
+fn campaign_with(programs: Vec<Program>, ops: &'static [&'static str], n: usize, seed: u64) -> Report {
     let elaborated: Vec<(String, Vec<Decl>)> = vow_kernel::with_big_stack(|| {
         // Elaborating needs the kernel; the result is moved back as plain data.
         Carry(programs.iter().filter_map(elaborate).map(|e| (e.name, e.decls)).collect::<Vec<_>>())
@@ -540,7 +563,7 @@ fn campaign(n: usize, seed: u64) -> Report {
                     if rep.mutants >= n {
                         break 'all;
                     }
-                    let op = OPS[rng.below(OPS.len())];
+                    let op = ops[rng.below(ops.len())];
                     let Some(m) = mutate(&mut rng, d, &p, op) else { continue };
                     made += 1;
                     id += 1;
@@ -570,7 +593,13 @@ fn campaign(n: usize, seed: u64) -> Report {
                             kc.sort();
                             kc.dedup();
                             // Ownership (E25xx, LANGUAGE.md 7.2) is out of the rechecker's scope.
-                            let class = if kc.iter().all(|c| c.starts_with("E25")) { "ownership-only" } else { "rechecker-accepts-only" };
+                            let class = if kc.iter().all(|c| c.starts_with("E25")) {
+                                "ownership-only"
+                            } else if k.iter().all(type_for_own) {
+                                "type-for-own"
+                            } else {
+                                "rechecker-accepts-only"
+                            };
                             rep.note(format!("{class} [{op}] kernel:{}", kc.join(",")), format!("{} {k:?}", sample()));
                         }
                     }
@@ -607,9 +636,15 @@ fn print(rep: &Report) {
     }
 }
 
-/// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof.
+/// Whether the kernel only misses that a type of sort `Type` is not one of sort `Own`. It takes the first for the second in
+/// an argument alone, and the rechecker everywhere, on purpose: see `type_for_own` in its `check.rs` and LANGUAGE.md 7.1.
+fn type_for_own(d: &vow_core::Diag) -> bool {
+    d.code == "E2002" && d.notes.iter().map(|n| &**n).eq(["expected: Own", "actual: Type"])
+}
+
+/// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof, and `Type` for `Own`.
 fn unexplained(rep: &Report) -> Vec<String> {
-    let known = ["kernel-recomputes", "kernel-proves", "ownership-only"];
+    let known = ["kernel-recomputes", "kernel-proves", "ownership-only", "type-for-own"];
     rep.classes.keys().filter(|c| !known.iter().any(|k| c.starts_with(k))).cloned().collect()
 }
 
@@ -651,11 +686,56 @@ fn a_refinement_where_a_number_was() {
     assert!(written > 0, "no variable of `Moved` became a value of a refinement");
 }
 
+/// A type of sort `Type` where one of sort `Own` was asked for is the one thing that only the rechecker takes. The other way
+/// round both refuse it.
+#[test]
+fn a_type_where_one_that_is_owned_was_asked_for() {
+    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.name == "std").collect();
+    vow_kernel::with_big_stack(move || {
+        let (mut env, mut rc) = (Env::new(), Rechecker::new());
+        for d in &elaborate(&programs[0]).expect("std is right").decls {
+            env.check_decl(d).expect("the kernel accepts it");
+            rc.add(d).expect("the rechecker accepts it");
+        }
+        let mut both = |name: &str, ret: Term, body: &str| {
+            let d = Decl::Fn(FnDecl {
+                member: None,
+                kind: FnKind::Total,
+                name: name.into(),
+                params: vec![],
+                ret: mk(ret),
+                body: mk(Term::Global { name: body.into(), span: Span::NONE }),
+                export: false,
+                constant: false,
+                decreases: None,
+                span: Span::NONE,
+            });
+            (env.check_decl(&d).expect_err("the kernel refuses it"), rc.add(&d).is_ok())
+        };
+        let (kernel, mine) = both("F", Term::Own { span: Span::NONE }, "i64");
+        assert!(kernel.iter().all(type_for_own) && mine, "{kernel:?}");
+        let (kernel, mine) = both("G", Term::Type { level: 0, span: Span::NONE }, "Str");
+        assert!(!kernel.iter().any(type_for_own) && !mine, "{kernel:?}");
+    });
+}
+
 #[test]
 fn fuzz_short() {
     let rep = campaign(3_000, 0x5EED_0001);
     print(&rep);
     assert!(rep.mutants >= 2_900, "too few mutants: {}", rep.mutants);
+    let bad = unexplained(&rep);
+    assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
+}
+
+/// Interfaces are a small part of the corpus: random changes to what was checked for them alone.
+#[test]
+fn fuzz_interfaces() {
+    const OPS_HERE: &[&str] =
+        &["replace-subterm", "swap-args", "change-global", "other-member", "other-member", "other-law", "change-mult"];
+    let programs = corpus().into_iter().filter(|p| p.name == "std" || p.name.ends_with("programs/interfaces.vow")).collect();
+    let rep = campaign_with(programs, OPS_HERE, 4_000, 0x5EED_0002);
+    print(&rep);
     let bad = unexplained(&rep);
     assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
 }

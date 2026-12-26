@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod library;
 pub mod race;
 pub mod vectors;
 
@@ -72,7 +73,7 @@ impl ProgramBuilder {
 
     /// Declares a host import.
     pub fn import(&mut self, module: &str, name: &str, params: &[Ty], ret: Ty) -> ImportId {
-        self.imports.push(Import { module: module.into(), name: name.into(), params: params.to_vec(), ret });
+        self.imports.push(Import { module: module.into(), name: name.into(), params: params.to_vec(), ret, c: None });
         ImportId(self.imports.len() as u32 - 1)
     }
 
@@ -553,6 +554,7 @@ const imports = (stdin, print, bytesAt) => {
       print(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
     },
     abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
+    tick: () => {},
     // The few operations random programs use; `sys.rs` tests the others.
     sys: (n, a, b, c, d, e, f) => {
       [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
@@ -915,7 +917,7 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
 pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
     let options = Options { optimize: optimize(), bounds_checks: true, most_memory: Some(most as u64), ..Options::default() };
     let executable = vow_backend::emit_native(p, &options, host()).expect("emit");
-    let limit = (!host().arm64() && most < 16 << 30).then_some(4 * most as u64 / 1024);
+    let limit = (host() == Target::X86_64Linux && most < 16 << 30).then_some(4 * most as u64 / 1024);
     run_elf_limited(&executable, limit).unwrap()
 }
 
@@ -924,6 +926,18 @@ pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
 fn killed(status: std::process::ExitStatus, out: &[u8]) -> String {
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     format!("killed by signal {}; printed {:?}", signal.unwrap_or(0), String::from_utf8_lossy(out))
+}
+
+/// Writes an executable that can be started at once. Written by this process, it could not: another thread may start a process while the
+/// file is open for writing, and that child holds it until its own program begins (`ETXTBSY`). `cp` is never forked again.
+pub fn write_executable(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, bytes).expect("write");
+    let _ = std::fs::remove_file(path);
+    assert!(Command::new("cp").arg(&temp).arg(path).status().expect("cp").success());
+    let _ = std::fs::remove_file(&temp);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
 pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
@@ -1053,6 +1067,12 @@ pub fn runs_natively(i: usize, n: usize) -> bool {
     all || n < 100 || i.is_multiple_of(4)
 }
 
+/// The way in which program `i` runs as a library, too, in place of all of them. On ARM64 the code of a library reaches its
+/// memory as that of a program does, so a few are enough there.
+fn library_mode(i: usize) -> Option<(bool, bool)> {
+    (host() == Target::X86_64Linux || i % 16 == 7).then_some(NATIVE_MODES[i % 3]).filter(|_| host() != Target::X86_64Macos)
+}
+
 /// Runs every program on all three implementations and asserts that they agree: the
 /// interpreter on the original program, Wasm modules and native executables in all
 /// `NATIVE_MODES` (see [`runs_natively`]). Returns the interpreter's outcomes.
@@ -1082,6 +1102,18 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
         let mut executables = NATIVE_MODES.map(native).to_vec();
         executables.extend(LONG_BRANCHES.iter().filter_map(|mode| emit_with_long_branches(p, *mode)));
         (NATIVE_MODES.map(wasm).to_vec(), executables)
+    });
+    let numbered: Vec<usize> = (0..programs.len()).filter(|i| runs_natively(*i, programs.len())).collect();
+    parallel(&numbered, |i| {
+        let Some((optimize, bounds_checks)) = library_mode(*i) else { return };
+        let (name, p) = &programs[*i];
+        let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
+        let Some(bytes) = library::emit(p, options, host()) else { return };
+        let what = format!("{name} (a library: optimize, checks {:?})", (optimize, bounds_checks));
+        let (output, status) = library::run(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let got = Outcome { output, exit: expected[*i].exit };
+        assert!(got == expected[*i], "{what} disagrees with the interpreter:\n{}", diff(&got, &expected[*i]));
+        assert_eq!(status, expected[*i].exit.status(), "{what}: status");
     });
     let modules: Vec<(Vec<u8>, Vec<Call>)> = emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
     let natively = emitted.iter().enumerate().filter(|(i, _)| runs_natively(*i, programs.len()));

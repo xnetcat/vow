@@ -35,6 +35,7 @@
 //! `validate_for` adds the target's restriction: Linux rejects any import.
 
 use crate::float;
+use crate::foreign;
 use crate::layout::Layout;
 use crate::limits::{MAX_EXPORTS, MAX_FRAME_SLOTS, MAX_IMPORTS, MAX_NESTING, MAX_PARAM_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES};
 use crate::resources::{self, Resources};
@@ -73,6 +74,10 @@ pub(crate) struct Uses {
     pub(crate) secret: u8,
     /// Operations on vectors.
     pub(crate) simd: bool,
+    /// The host can end the program (`Options::stoppable`): not from the program, but from who builds it.
+    pub(crate) turns: bool,
+    /// Calls of C.
+    pub(crate) foreign: bool,
 }
 
 impl Uses {
@@ -90,6 +95,8 @@ impl Uses {
             sync: self.sync || other.sync,
             secret: self.secret | other.secret,
             simd: self.simd || other.simd,
+            turns: self.turns || other.turns,
+            foreign: self.foreign || other.foreign,
         }
     }
 
@@ -240,8 +247,13 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
 
 pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validated, BackendError> {
     let validated = validate(program)?;
-    if target != Target::Wasm {
-        if let Some(import) = program.imports.first() {
+    if target == Target::Wasm {
+        if let Some(import) = program.imports.iter().find(|i| i.c.is_some()) {
+            return Err(BackendError::unsupported(format!("{} is a function of C, and a module has none", import.name)));
+        }
+    } else {
+        foreign::supported(program, &validated.uses, target)?;
+        if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
             return Err(BackendError::unsupported(format!(
                 "the program imports host functions ({}.{} and {} more), which {} \
                  does not provide",
@@ -309,9 +321,11 @@ fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
         check_signature(program, &layout, func).map_err(|e| in_func(index, func, e))?;
     }
     check_exports(program)?;
+    foreign::check(program, &layout)?;
     let data = check_data(program)?;
     let mut all = Vec::with_capacity(program.funcs.len());
-    let mut uses = Uses { memory: !program.data.is_empty(), ..Uses::default() };
+    let c = program.calls_c();
+    let mut uses = Uses { memory: c || !program.data.is_empty(), foreign: c, ..Uses::default() };
     // Import and export names, and the entry functions of exports, are part of the Wasm module.
     let names = program
         .imports
@@ -399,7 +413,7 @@ fn check_imports(program: &Program) -> Result<(), BackendError> {
                 import.params[p]
             )));
         }
-        if !host_result(import.ret) {
+        if import.c.is_none() && !host_result(import.ret) {
             return Err(BackendError::new(format!(
                 "{}: result has type {:?}; import results must be I64, F64, Bool or Unit",
                 what(),

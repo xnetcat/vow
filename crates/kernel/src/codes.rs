@@ -45,6 +45,7 @@ pub const E_UNKNOWN_FIELD: &str = "E2053";
 pub const E_LEFT_OUT: &str = "E2070";
 /// Numbered with the other errors about interfaces, which the parser reports.
 pub const E_NO_INSTANCE: &str = "E1128";
+pub const E_TWO_INSTANCES: &str = "E1127";
 pub const E_PARAMETER_TYPE: &str = "E2071";
 pub const E_NOT_INDEXED: &str = "E2072";
 pub const E_NO_TEXT: &str = "E2073";
@@ -116,6 +117,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
     (E_NO_INSTANCE, "a function asks for an interface that the type has no instance of"),
+    (E_TWO_INSTANCES, "a call whose arguments have different types, each with its own instance of the interface that the call needs"),
     (E_LEFT_OUT, "an argument that a call leaves out and that does not follow from the other arguments or from the expected type"),
     (E_PARAMETER_TYPE, "a parameter of a lambda without a type, where nothing says what it is"),
     (E_NOT_INDEXED, "`a[i]` on a value that has no elements by number"),

@@ -10,11 +10,14 @@
 //! of the interface is the type in question, and a member is the parameter or the function for that type. Nothing else
 //! that is in scope where the parameter stands can be meant.
 
-use vow_core::{FnDecl, FnKind, Mult, Param, Term, TermRef};
+use std::iter::Peekable;
 
-use crate::env::spine;
+use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Term, TermRef};
+
+use crate::env::{apps, global, spine};
+use crate::member::{asked_of, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
-use crate::statement::{same_mult, Look, Means, Said, Statements};
+use crate::statement::{same_mult, Look, Means, Said, Statements, MOST_LAYERS};
 
 /// A member with its interface and its name in the program, `I.m`.
 #[derive(Clone)]
@@ -52,6 +55,12 @@ enum Head {
 #[derive(Clone)]
 pub(crate) struct About {
     members: Vec<(String, Head)>,
+}
+
+/// What a type is called.
+enum Named {
+    Level(usize),
+    Global(Name),
 }
 
 /// A parameter that stands for a member.
@@ -169,23 +178,26 @@ where
         (own, asks)
     }
 
-    /// The parameters for the members of the interfaces that `asks` has for the type parameter `name` of the level `of`.
-    /// Without `laws` those for laws are not there.
+    /// The parameters for the members of the interfaces that `asks` has for the type parameter `name` of the level `of`. A
+    /// function of an instance has only those that it uses, so there a missing one is no error: nothing can mention it.
     pub(crate) fn hidden<'c>(
         &mut self,
         (name, of): (&'p str, usize),
         asks: &[Asked<'s>],
-        laws: bool,
-        core: &mut impl Iterator<Item = &'c Param>,
+        core: &mut Peekable<impl Iterator<Item = &'c Param>>,
+        all_of_them: bool,
     ) -> Said {
         let all = self.all;
         let mut done: Vec<(String, Head)> = Vec::new();
         for a in asks.iter().filter(|a| a.of == name) {
-            for full in all.members(&a.interface).into_iter().filter(|f| laws || !f.member.law) {
+            for full in all.members(&a.interface) {
                 if done.iter().any(|(n, _)| *n == full.name) {
                     continue;
                 }
                 let bad = || Err(format!("the parameter for `{}` of `{name}`", full.name));
+                if !all_of_them && !is_next(core, name, &full) {
+                    continue;
+                }
                 let Some(c) = core.next() else { return bad() };
                 let mult = if full.member.law { Mult::Ghost } else { Mult::Many };
                 if c.mult != mult || *c.name != format!("{name}.{}", full.name) || !self.stands_for_member(&full, of, &done, &c.ty) {
@@ -226,7 +238,17 @@ where
             return Err("the kind of the declaration".into());
         }
         let (Made::Member(full) | Made::Default(full) | Made::Instance(full, _)) = made;
-        let mut core = f.params.iter();
+        // Only this says that the function is the one of an instance.
+        let recorded = f.member.as_ref().map(|m| (m.of.as_deref(), &*m.member));
+        let written = match made {
+            Made::Instance(_, i) => Some((Some(i.of.as_str()), &*full.name)),
+            Made::Default(_) => Some((None, &*full.name)),
+            Made::Member(_) => None,
+        };
+        if recorded != written {
+            return Err("the instance it is a member of".into());
+        }
+        let mut core = f.params.iter().peekable();
         let interface = full.name.rsplit_once('.').map_or("", |(i, _)| i);
         let members = self.all.members(interface);
         let mut names = None;
@@ -245,6 +267,9 @@ where
                 let n = members.iter().position(|m| m.name == full.name).unwrap_or(0) + itself;
                 for m in &members[..n] {
                     let bad = || Err(format!("the parameter for `{}`", m.name));
+                    if itself == 0 && !is_next(&mut core, param.name, m) {
+                        continue;
+                    }
                     let Some(c) = core.next() else { return bad() };
                     let mult = if m.member.law { Mult::Ghost } else { Mult::Many };
                     if c.mult != mult || *c.name != format!("{}.{}", param.name, m.name) || !self.stands_for_member(m, 0, &known, &c.ty) {
@@ -265,7 +290,7 @@ where
                     }
                     let level = self.depth;
                     self.bind(w.name, Some(&c.ty));
-                    self.hidden((w.name, level), &i.asks, full.member.law, &mut core)?;
+                    self.hidden((w.name, level), &i.asks, &mut core, false)?;
                 }
                 let around = self.names.len();
                 self.names.push(("", Means::Barrier));
@@ -358,6 +383,11 @@ where
         if head.is_some_and(|h| h != found) || args.len() != first + full.member.params.len() {
             return Some(false);
         }
+        if let Head::Function(name) = &found {
+            if !self.members_fit(name, &args[..first]) {
+                return Some(false);
+            }
+        }
         let own = &args[first..];
         let facts = full.member.params.iter().rev().take_while(|p| p.condition).count();
         // The type can be written in front, and the facts can be left out.
@@ -366,60 +396,181 @@ where
             let values = own.len() - out;
             given.len() == ty + values
                 && !ways[..n].contains(&(*ty, *out))
-                && (*ty == 0 || self.is_type_of(given[0], &found))
+                && (*ty == 0 || self.is_type_of(given[0], &full.name, &found, &args[..first]))
                 && names.iter().all(|(i, n)| i.checked_sub(*ty).and_then(|i| full.member.params.get(i)).is_some_and(|p| p.name == *n))
                 && given[*ty..].iter().zip(own).all(|(e, t)| self.same(e, t))
                 && own[values..].iter().all(|t| self.proved(t))
         }))
     }
 
-    /// Whether `e` is written as the type whose member `head` is.
-    fn is_type_of(&self, e: &Expr<'s>, head: &Head) -> bool {
-        let e = if let Expr::Call(f, _) = e { f } else { e };
-        let Expr::Name(path) = e else { return false };
-        match (head, path.as_slice()) {
-            (Head::Function(name), _) => name.strip_prefix(&*path.join(".")).is_some_and(|rest| rest.starts_with('.')),
-            (Head::Level(level), [name]) => {
+    /// Whether `e` is written as the type whose member `head` is; when `e` has to be computed, that is noted.
+    fn is_type_of(&mut self, e: &'p Expr<'s>, full: &str, head: &Head, first: &[TermRef]) -> bool {
+        if self.is_written_type_of(e, head, first) {
+            return true;
+        }
+        let computed = self.computed_inside(e);
+        if computed {
+            self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+        }
+        computed
+    }
+
+    /// Whether `e` is written as the type whose member `head` is. The function of an instance has `first` as its first
+    /// arguments: the parameters of the type, each with what is asked of it behind it.
+    fn is_written_type_of(&mut self, e: &'p Expr<'s>, head: &Head, first: &[TermRef]) -> bool {
+        match head {
+            Head::Function(name) => {
+                let (Some((Made::Instance(_, i), _)), Some(params)) = (self.all.made(name), self.parameter_names(name)) else {
+                    return false;
+                };
+                let of_type = first.iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a.clone()).collect::<Vec<_>>();
+                self.same(e, &apps(global(&i.of), &of_type))
+            }
+            Head::Level(level) => {
+                let Expr::Name(path) = e else { return false };
+                let [name] = path.as_slice() else { return false };
                 let of = self.members.iter().find(|h| h.level == *level).map(|h| h.of);
                 matches!(self.variable(name), Some(Means::Variable(l)) if Some(l) == of)
             }
-            _ => false,
         }
     }
 
     /// The arguments of a call of `name` without those for members, which the text leaves out; `None` when one of these is
-    /// something else. That it is the right one for the type is what its own type says.
-    pub(crate) fn without_members(&self, name: &str, args: Vec<TermRef>) -> Option<Vec<TermRef>> {
+    /// not the member of the type before it.
+    pub(crate) fn without_members(&mut self, name: &str, args: Vec<TermRef>) -> Option<Vec<TermRef>> {
         let Some(params) = self.parameter_names(name).filter(|p| p.iter().any(|n| is_hidden(n))) else { return Some(args) };
-        if args.len() != params.len() {
+        if args.len() != params.len() || !self.members_fit(name, &args) {
             return None;
         }
-        let mut out = Vec::new();
-        for (a, p) in args.into_iter().zip(&params) {
-            if !is_hidden(p) {
-                out.push(a);
-            } else if !self.is_member_value(&a, p.split_once('.')?.1) {
-                return None;
-            }
-        }
-        Some(out)
+        Some(args.into_iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a).collect())
     }
 
-    /// Whether `t` is the member `full` of some type: a parameter, or the function of an instance, which gets
-    /// what it needs for the parameters of the type first.
-    fn is_member_value(&self, t: &TermRef, full: &str) -> bool {
+    /// Whether those of `args`, the first arguments of a call of `name`, that stand for members are the members of the types
+    /// before them.
+    fn members_fit(&mut self, name: &str, args: &[TermRef]) -> bool {
+        let Some(params) = self.parameter_names(name) else { return false };
+        let mut of = None;
+        for (a, p) in args.iter().zip(&params) {
+            match (p.split_once('.').filter(|_| is_hidden(p)), &of) {
+                (Some((_, member)), Some(ty)) => {
+                    if !self.is_member_value(a, ty, member) {
+                        return false;
+                    }
+                }
+                (Some(_), None) => return false,
+                (None, _) => of = Some(a.clone()),
+            }
+        }
+        true
+    }
+
+    /// Whether `t` is the member `full` of the type `ty`: a parameter, or the function of an instance, which gets
+    /// what it needs for the parameters of the type first. When the text does not say which type `ty` is, that is noted.
+    fn is_member_value(&mut self, t: &TermRef, ty: &TermRef, full: &str) -> bool {
         let (mut t, mut inside) = (t.clone(), 0usize);
         while let Term::Lam { body, .. } = &*t.clone() {
             (t, inside) = (body.clone(), inside + 1);
         }
-        match &*spine(&t).0 {
-            Term::Global { name, .. } => matches!(self.all.made(name), Some((Made::Instance(of, _), _)) if of.name == full),
-            Term::Var { idx, .. } => {
-                let level = (self.depth + inside).checked_sub(*idx as usize + 1);
-                self.members.iter().any(|h| Some(h.level) == level && h.member == full)
+        let level = |idx: u32, inside: usize| (self.depth + inside).checked_sub(idx as usize + 1);
+        let of = self.named_type(ty, MOST_LAYERS);
+        let law = short(&t);
+        let head = law.as_ref().map_or_else(|| spine(&t).0, |l| global(&l.name));
+        match (&*head, of) {
+            (Term::Var { idx, .. }, of) => {
+                let level_of = level(*idx, inside);
+                let Some(h) = self.members.iter().find(|h| Some(h.level) == level_of && h.member == full) else { return false };
+                matches!(of, Some((Named::Level(l), _)) if l == h.of)
+            }
+            (Term::Global { name, .. }, of) => {
+                let Some((Made::Instance(found, i), _)) = self.all.made(name) else { return false };
+                if found.name != full {
+                    return false;
+                }
+                let args = match law {
+                    Some(l) if *l.member == *full => l.args,
+                    Some(_) => return false,
+                    None => {
+                        let Some(params) = self.parameter_names(name) else { return false };
+                        let (first, count) = (spine(&t).1, params.len().saturating_sub(found.member.params.len()));
+                        // Those of the function itself are the variables of the lambda around it.
+                        let first: Vec<TermRef> = first.into_iter().take(count).collect();
+                        if first.len() != count {
+                            return false;
+                        }
+                        if inside == 0 && !self.members_fit(name, &first) {
+                            return false;
+                        }
+                        first.into_iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a).collect()
+                    }
+                };
+                match of {
+                    Some((Named::Global(d), of)) => {
+                        let same = |l: &Self, (x, y): (&TermRef, &TermRef)| l.same_type((x, inside), (y, 0), MOST_LAYERS);
+                        if *d != *i.of || of.len() != args.len() {
+                            return false;
+                        }
+                        let all: Vec<_> = args.iter().zip(&of).map(|p| same(self, p)).collect();
+                        if !all.contains(&Some(false)) && all.contains(&None) {
+                            self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+                        }
+                        !all.contains(&Some(false))
+                    }
+                    Some((Named::Level(_), _)) => false,
+                    None => {
+                        self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+                        true
+                    }
+                }
             }
             _ => false,
         }
+    }
+
+    /// The type that `ty` names, looked up through functions that give a type: a variable or a type of the program, with its
+    /// parameters. `None` when it has to be computed.
+    fn named_type(&self, ty: &TermRef, left: usize) -> Option<(Named, Vec<TermRef>)> {
+        let (head, args) = spine(ty);
+        match &*head {
+            Term::Var { idx, .. } if args.is_empty() => {
+                let level = self.depth.checked_sub(*idx as usize + 1)?;
+                match self.values.get(level) {
+                    Some(Some(_)) => None,
+                    _ => Some((Named::Level(level), args)),
+                }
+            }
+            Term::Global { name, .. } => match (self.declared)(name) {
+                Some(Decl::Fn(f)) if left > 0 && f.params.is_empty() && args.is_empty() => self.named_type(&f.body, left - 1),
+                Some(Decl::Fn(_)) => None,
+                _ => Some((Named::Global(name.clone()), args)),
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether two types are the same, each inside of so many binders that this does not know; `None` when that has to be
+    /// computed.
+    fn same_type(&self, (a, x): (&TermRef, usize), (b, y): (&TermRef, usize), left: usize) -> Option<bool> {
+        if let (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) = (&**a, &**b) {
+            let (i, j) = ((*i as usize).checked_sub(x), (*j as usize).checked_sub(y));
+            let has_value = |i: Option<usize>| {
+                let level = i.and_then(|i| self.depth.checked_sub(i + 1));
+                level.is_none_or(|l| matches!(self.values.get(l), Some(Some(_))))
+            };
+            return if i == j { Some(true) } else { (!has_value(i) && !has_value(j)).then_some(false) };
+        }
+        let global = |t: &TermRef| matches!(&*spine(t).0, Term::Global { .. });
+        if !global(a) || !global(b) {
+            return None;
+        }
+        let ((Named::Global(m), p), (Named::Global(n), q)) = (self.named_type(a, left)?, self.named_type(b, left)?) else { return None };
+        if m != n || p.len() != q.len() {
+            return Some(false);
+        }
+        let all: Vec<_> = p.iter().zip(&q).map(|(a, b)| self.same_type((a, x), (b, y), left)).collect();
+        if all.contains(&Some(false)) {
+            return Some(false);
+        }
+        all.iter().all(Option::is_some).then_some(true)
     }
 
     /// Whether the function `name` has parameters for members.
@@ -435,6 +586,11 @@ where
     fn parameters(&self, name: &str) -> Option<usize> {
         self.parameter_names(name).map(|p| p.len())
     }
+}
+
+/// Whether the next parameter is the one for the member `full` of the type parameter `of`.
+fn is_next<'c>(core: &mut Peekable<impl Iterator<Item = &'c Param>>, of: &str, full: &Full) -> bool {
+    core.peek().is_some_and(|c| asked_of(&c.name, of) == Some(&full.name))
 }
 
 /// Whether the parameter `name` stands for a member.

@@ -41,6 +41,10 @@ pub const COMPILER: &str = env!("VOW_COMPILER_FINGERPRINT");
 /// The directory for the entries in the cache directory. Another format gets another one.
 const DIR: &str = "tests-1";
 const MAGIC: &[u8; 8] = b"VOWTEST1";
+/// The directory for what each test ran with the last time.
+const RUNS: &str = "runs-1";
+/// Starts an entry there.
+const LAST: &[u8] = b"VOWLAST1";
 /// Larger files are not read. Of each stream 64 KiB are kept.
 const MAX_FILE: u64 = 1 << 20;
 
@@ -99,39 +103,144 @@ impl Passed {
     }
 }
 
-/// The entries on disk.
-pub struct Store(PathBuf);
+/// Why the result of a test is not remembered, whatever changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Always {
+    /// It reaches the system: these kinds, but for those that do no harm.
+    Reaches(Kinds),
+    /// It can have a hash in its hands.
+    Hashes,
+    /// It reaches a declaration that was not checked.
+    Unchecked,
+}
+
+/// What the result of a test holds for.
+pub struct Under {
+    pub key: Key,
+    /// The same in parts, for [`Store::since`]: the conditions, and each declaration with the start of its hash.
+    parts: Vec<u8>,
+}
+
+/// What is different since a test ran the last time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// It never ran here.
+    New,
+    /// It failed.
+    Failed,
+    /// The compiler, the target, the options or the limits.
+    Conditions,
+    /// These declarations: changed, new in what it reaches, or no longer reached.
+    Changed(Vec<String>),
+    /// Nothing, but its result is not there any more.
+    Nothing,
+}
+
+/// The bytes of a hash that [`Under::parts`] has.
+const SHORT: usize = 8;
+
+/// The conditions, and the start of the hash of each declaration by its name.
+type Parts<'a> = (&'a [u8], BTreeMap<&'a [u8], &'a [u8]>);
+
+fn parts_of(parts: &[u8]) -> Option<Parts<'_>> {
+    let mut rest = parts;
+    let conditions = take(&mut rest)?;
+    let mut decls = BTreeMap::new();
+    while !rest.is_empty() {
+        let name = take(&mut rest)?;
+        let (hash, after) = rest.split_at_checked(SHORT)?;
+        decls.insert(name, hash);
+        rest = after;
+    }
+    Some((conditions, decls))
+}
+
+fn since(old: &[u8], new: &[u8]) -> Option<Since> {
+    let ((was, before), (is, now)) = (parts_of(old)?, parts_of(new)?);
+    if was != is {
+        return Some(Since::Conditions);
+    }
+    let text = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
+    let mut names: Vec<String> = now.iter().filter(|(n, h)| before.get(*n) != Some(h)).map(|(n, _)| text(n)).collect();
+    names.extend(before.keys().filter(|n| !now.contains_key(*n)).map(|n| text(n)));
+    Some(if names.is_empty() { Since::Nothing } else { Since::Changed(names) })
+}
+
+/// The entries on disk: the directory [`DIR`], and [`RUNS`].
+pub struct Store(PathBuf, PathBuf);
+
+/// The name of the entry about the last run of a test.
+fn last(file: &Path, name: &str) -> Key {
+    let mut b = Vec::new();
+    for part in [LAST, file.as_os_str().as_encoded_bytes(), name.as_bytes()] {
+        put(&mut b, part);
+    }
+    sha256(&b)
+}
 
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
 impl Store {
     /// `None` when the directory cannot be used: then every test runs.
     pub fn open(cache: &Path) -> Option<Store> {
-        let dir = cache.join(DIR);
-        std::fs::create_dir_all(&dir).ok()?;
-        Some(Store(dir))
+        let dirs = [DIR, RUNS].map(|d| cache.join(d));
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).ok()?;
+        }
+        let [passed, runs] = dirs;
+        Some(Store(passed, runs))
     }
 
     fn path(&self, key: &Key) -> PathBuf {
         self.0.join(hex(key))
     }
 
-    pub fn get(&self, key: &Key) -> Option<Passed> {
+    fn read(path: &Path) -> Option<Vec<u8>> {
         use std::io::Read;
         let mut bytes = Vec::new();
-        let file = std::fs::File::open(self.path(key)).ok()?;
+        let file = std::fs::File::open(path).ok()?;
         file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
-        Passed::decode(&bytes, key)
+        Some(bytes)
     }
 
     /// A test that cannot be remembered just runs again, so errors do not matter.
-    pub fn put(&self, key: &Key, passed: &Passed) {
+    fn write(path: &Path, bytes: &[u8]) {
         let n = WRITTEN.fetch_add(1, Ordering::Relaxed);
-        let path = self.path(key);
         let new = path.with_extension(format!("{}-{n}", std::process::id()));
-        if std::fs::write(&new, passed.encode(key)).and_then(|()| std::fs::rename(&new, &path)).is_err() {
+        if std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, path)).is_err() {
             let _ = std::fs::remove_file(&new);
         }
+    }
+
+    pub fn get(&self, key: &Key) -> Option<Passed> {
+        Passed::decode(&Store::read(&self.path(key))?, key)
+    }
+
+    pub fn put(&self, key: &Key, passed: &Passed) {
+        Store::write(&self.path(key), &passed.encode(key));
+    }
+
+    /// What is different from the last run of the test `name` of `file`. It only explains: whether a test runs is
+    /// up to [`Store::get`].
+    pub fn since(&self, file: &Path, name: &str, under: &Under) -> Since {
+        let at = self.1.join(hex(&last(file, name)));
+        let read = || {
+            let bytes = Store::read(&at)?;
+            let (payload, sum) = bytes.strip_prefix(LAST)?.split_last_chunk::<32>()?;
+            let (failed, parts) = payload.split_first()?;
+            match (sha256(payload) == *sum, failed) {
+                (false, _) => None,
+                (true, 1) => Some(Since::Failed),
+                (true, _) => since(parts, &under.parts),
+            }
+        };
+        read().unwrap_or(Since::New)
+    }
+
+    /// Writes down what the test ran with.
+    pub fn ran(&self, file: &Path, name: &str, under: &Under, failed: bool) {
+        let payload = [&[u8::from(failed)][..], &under.parts].concat();
+        Store::write(&self.1.join(hex(&last(file, name))), &[LAST, &payload, &sha256(&payload)].concat());
     }
 
     /// A test that passed once and now failed is not to be believed.
@@ -264,23 +373,28 @@ impl<'a> Contents<'a> {
         Some(found)
     }
 
-    /// The key for the test whose program calls `entry`, or `None` if it has to run each time. `serves`: it has
+    /// Whether a program that calls `entry` can have threads. One that does is built differently in every part.
+    pub fn threads(&self, entry: &str) -> bool {
+        self.effects.reach(&[Name::from(entry)], &|_, _| false).kinds().has(Kind::Threads)
+    }
+
+    /// The key for the test whose program calls `entry`, or why it has to run each time. `serves`: it has
     /// parameters, and `entry` answers the requests of `vow test`. `conditions` is everything else
     /// that the result depends on.
-    pub fn key(&self, entry: &str, serves: bool, conditions: &str) -> Option<Key> {
+    pub fn key(&self, entry: &str, serves: bool, conditions: &str) -> Result<Under, Always> {
         let start = Name::from(entry);
         let serve = |by: &str, n: &str| serves && by == entry && n == "gen.serve";
         let r = self.effects.reach(&[start], &serve);
         let harmless = Kinds::of(&[Kind::Output, Kind::Wait]);
         if r.kinds().with(harmless) != harmless {
-            return None;
+            return Err(Always::Reaches(r.kinds().without(harmless)));
         }
         let mut lends = false;
         for n in &r.procs {
             match hashes(&self.effects, self.checked, n) {
                 Hashes::Nothing => {}
                 Hashes::Lends => lends = true,
-                Hashes::Holds => return None,
+                Hashes::Holds => return Err(Always::Hashes),
             }
         }
         // What the library does with hashes depends on them if values that are equal have different ones.
@@ -291,29 +405,56 @@ impl<'a> Contents<'a> {
             !(n.ends_with(".eq") || n.ends_with(".hash")) || !f.is_some_and(|f| written(&self.effects, self.checked, f))
         };
         if lends && !r.procs.iter().all(fits) {
-            return None;
+            return Err(Always::Hashes);
         }
         let mut b = Vec::new();
         for part in [DIR, COMPILER, std::env::consts::OS, std::env::consts::ARCH, conditions, entry] {
             put(&mut b, part.as_bytes());
         }
-        let imported = |d: &&Decl| matches!(d, Decl::Extern(e) if matches!(e.link, Link::Import { .. }));
+        let imported = |d: &&Decl| matches!(d, Decl::Extern(e) if e.link != Link::Builtin);
         let imports: Vec<&Decl> = self.checked.checker.env().decls().into_iter().filter(imported).collect();
         put(&mut b, &(imports.len() as u64).to_le_bytes());
         for d in imports {
             put(&mut b, &self.content(d).0);
         }
-        for (name, hash) in self.reached(entry)? {
+        let mut parts = Vec::new();
+        put(&mut parts, &sha256(&b));
+        for (name, hash) in self.reached(entry).ok_or(Always::Unchecked)? {
             put(&mut b, name.as_bytes());
             put(&mut b, &hash);
+            put(&mut parts, name.as_bytes());
+            parts.extend_from_slice(&hash[..SHORT]);
         }
-        Some(sha256(&b))
+        Ok(Under { key: sha256(&b), parts })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_changed_is_named() {
+        let under = |conditions: &str, decls: &[(&str, u8)]| {
+            let mut parts = Vec::new();
+            put(&mut parts, conditions.as_bytes());
+            for (n, h) in decls {
+                put(&mut parts, n.as_bytes());
+                parts.extend_from_slice(&[*h; SHORT]);
+            }
+            Under { key: [0; 32], parts }
+        };
+        let old = under("x", &[("a", 1), ("b", 2), ("c", 3)]);
+        assert_eq!(since(&old.parts, &old.parts), Some(Since::Nothing));
+        assert_eq!(since(&old.parts, &under("y", &[("a", 1)]).parts), Some(Since::Conditions));
+        let changed = |n: &[&str]| Some(Since::Changed(n.iter().map(|s| s.to_string()).collect()));
+        assert_eq!(since(&old.parts, &under("x", &[("a", 1), ("b", 9), ("c", 3)]).parts), changed(&["b"]));
+        assert_eq!(since(&old.parts, &under("x", &[("a", 1), ("c", 3), ("d", 4)]).parts), changed(&["d", "b"]));
+        for cut in 1..old.parts.len() {
+            // Whatever is left says something or nothing; it does not panic.
+            let _ = since(&old.parts[..cut], &old.parts);
+        }
+    }
 
     #[test]
     fn an_entry_that_is_damaged_is_none() {

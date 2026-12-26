@@ -13,7 +13,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::instances::{about, mark};
+use crate::instances::{calls_member, is_member_name, Laws, Members};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
@@ -21,8 +21,8 @@ use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
 use crate::rest::Named;
 use crate::returned::Given;
-use crate::search::{Induction, Left};
-use crate::short::{leaves_out, left_out};
+use crate::search::{has_auto, Induction, Left};
+use crate::short::{leaves_out, left_out, Converted};
 use crate::signature::is_no_value;
 use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
@@ -231,6 +231,11 @@ pub(crate) struct Checker<'g> {
     pub(crate) repeated: u64,
     /// What is freed at each `?` (`passing`).
     pub(crate) passing: Passing,
+    /// The laws of instances that were checked (instances.rs).
+    pub(crate) laws: Laws,
+    /// The terms that were made values of another type (refine.rs), as far as they can say which type a call around them is
+    /// about (short.rs).
+    pub(crate) converted: Vec<Converted>,
     /// See `Env::with_ownership_aside`.
     pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
 }
@@ -286,6 +291,8 @@ impl<'g> Checker<'g> {
             repeated: 0,
             passing: Passing::default(),
             aside: None,
+            laws: Laws::default(),
+            converted: Vec::new(),
         }
     }
 
@@ -337,12 +344,14 @@ impl<'g> Checker<'g> {
 
     /// Prints a value for a diagnostic, giving up on very large ones.
     pub(crate) fn show(&self, ctx: &Ctx, v: &V) -> String {
+        self.readable(ctx, v).map_or_else(|| TOO_LARGE.to_string(), |t| pretty(&t, &ctx.names))
+    }
+
+    /// `v` as a term, unless it is too large to read.
+    pub(crate) fn readable(&self, ctx: &Ctx, v: &V) -> Option<TermRef> {
         let full = self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT);
         // A normal form that is too large to read may be short with its parts named.
-        match full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT))) {
-            Some(t) => pretty(&t, &ctx.names),
-            None => TOO_LARGE.to_string(),
-        }
+        full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT)))
     }
 
     fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
@@ -526,7 +535,7 @@ impl<'g> Checker<'g> {
             },
             Head::Match(m) => self.ev.inst(&m.motive, m.scrut.clone()),
             Head::Elim(p) => self.ev.apply(&self.ev.apply(&p[3], p[2].clone()), p[4].clone()),
-            Head::Hole | Head::Bad | Head::Auto => return false,
+            Head::Hole | Head::Bad | Head::Auto | Head::Law(_) => return false,
         };
         for a in sp {
             let next = match &*t {
@@ -681,6 +690,9 @@ impl<'g> Checker<'g> {
             }
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
+            Term::Field { scrut, field, .. } if is_member_name(field) && !matches!(**scrut, Term::LeftOut { .. }) => {
+                self.instance_law(ctx, t, mode)
+            }
             Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
             Term::ByType { form, args, span } => self.by_type(ctx, *form, args, *span, mode, pos),
             // The parser writes it only as an argument and as the type of a parameter of a lambda.
@@ -701,7 +713,7 @@ impl<'g> Checker<'g> {
                 let (de, sort) = self.check_type(ctx, &given)?;
                 let mult = &self.function_binder(*mult, sort, *span)?;
                 if let Term::LeftOut { span } = &**dom {
-                    self.find(*span, Slot::Parameter, |_| crate::pretty::render(&de, &ctx.names));
+                    self.find(*span, Slot::Parameter, |_| crate::pretty::written(&de, &ctx.names));
                 }
                 // Ghost-ness must agree, and so must borrowing where it means something:
                 // for a linear type at run time. The rest of a multiplicity follows from
@@ -842,11 +854,32 @@ impl<'g> Checker<'g> {
 
     /// `infer_spine` where `given` are the first arguments that are not left out, elaborated,
     /// with their types (short.rs).
-    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, mut given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    ///
+    /// The frames of [`Checker::infer_ready`] are what a nested call takes of the stack, which is small in a browser. So this
+    /// is a part of its callers, and what only calls with members of instances need is in functions of its own
+    /// ([`Members`]).
+    #[inline(always)]
+    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let goal = self.expected.take();
-        if let Some(done) = self.operator(ctx, t, &mut given, mode, pos)? {
-            return Ok(done);
+        if calls_member(t) {
+            return self.infer_member(ctx, t, goal, given, mode, pos);
         }
+        if given.is_empty() && self.may_be_operator(ctx, t) {
+            return self.infer_operator(ctx, t, goal, mode, pos);
+        }
+        self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos)
+    }
+
+    #[inline(never)]
+    fn infer_member(
+        &mut self,
+        ctx: &mut Ctx,
+        t: &Term,
+        goal: Option<V>,
+        mut given: Vec<(TermRef, V)>,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         match self.of_member(ctx, t, goal.as_ref(), &mut given, mode)? {
             Some((t, ready)) => self.infer_ready(ctx, &t, None, (Vec::new(), ready), mode, pos),
             None => self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos),
@@ -859,7 +892,7 @@ impl<'g> Checker<'g> {
         ctx: &mut Ctx,
         t: &Term,
         goal: Option<V>,
-        (given, mut ready): (Vec<(TermRef, V)>, Vec<Option<TermRef>>),
+        (given, ready): (Vec<(TermRef, V)>, Vec<Option<TermRef>>),
         mode: Mode,
         pos: Pos,
     ) -> R<(TermRef, V)> {
@@ -916,14 +949,11 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
+        let mut members = Members::new((t.span(), head, &fty), &args, ready);
         if left_out(&args) > 0 || !given.is_empty() {
-            ready = self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)?.into_iter().map(Some).collect();
+            let found = self.follow(ctx, (t.span(), head, &fty), &args, goal.as_ref(), given, mode)?;
+            members.follow(found);
         }
-        // The type that the members of an instance after it are about.
-        let mut of: Option<V> = None;
-        let marks = args.iter().any(|(a, _)| mark(a).is_some());
-        let about: Vec<Option<usize>> =
-            if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(&args, i))).collect() } else { Vec::new() };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
@@ -932,7 +962,7 @@ impl<'g> Checker<'g> {
         let mut vals: Vec<(V, Span)> = Vec::new();
         let mut passed: Vec<Passed> = Vec::new();
         let n = args.len();
-        for (i, (arg, span)) in args.into_iter().enumerate() {
+        for (i, (arg, span)) in args.iter().copied().enumerate() {
             let ty = fty.clone();
             match &*ty {
                 Val::Pi(m, pname, dom, c) => {
@@ -942,14 +972,14 @@ impl<'g> Checker<'g> {
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
-                    let checked = match (ready.get(i), mark(arg), &of) {
-                        (Some(Some(e)), ..) => Ok(e.clone()),
-                        (_, Some(name), Some(of)) => {
-                            let of = of.clone();
-                            let t = self.member(ctx, &of, name, arg.span())?;
-                            self.check_member(ctx, &t, dom, am)
+                    let checked = match self.member_argument(ctx, &members, i, (*m, pname, dom), am)? {
+                        Some(checked) => checked,
+                        None => {
+                            let before = self.converted.len();
+                            let checked = self.check_arg(ctx, arg, dom, am, apos);
+                            self.one_instance(ctx, members.call(), i, before)?;
+                            checked
                         }
-                        _ => self.check_arg(ctx, arg, dom, am, apos),
                     };
                     let ae = match checked {
                         Ok(ae) => {
@@ -968,14 +998,12 @@ impl<'g> Checker<'g> {
                             self.or_hole(Err(()), arg.span())?
                         }
                     };
+                    self.stands_there(ctx, &mut members, i, pname, &ae)?;
                     // A codomain that ignores the argument does not need its value; this
                     // keeps long operator chains linear instead of quadratic.
                     let needed = rec.as_ref().is_some_and(|r| rec_args.len() < r.arity);
-                    let asked = about.get(i + 1).copied().flatten() == Some(i);
-                    let av = if needed || asked || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
-                    if asked {
-                        of = Some(av.clone());
-                    }
+                    let av = if needed || members.are_about(i) || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
+                    members.are_for(i, &av);
                     if needed {
                         rec_args.push(av.clone());
                     }
@@ -1054,12 +1082,15 @@ impl<'g> Checker<'g> {
             }
             None => {
                 let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
+                self.find(val.span(), Slot::Variable, |me| me.write(ctx, &tv));
                 let m = match mult {
                     Mult::Ghost => Mult::Ghost,
                     _ if self.is_linear(ctx, &tv) => Mult::Linear,
                     _ => Mult::Many,
                 };
-                Ok(Bound { ty: self.quote(ctx, &tv, span)?, tyv: tv, val: ve, mult: m })
+                let te = self.quote(ctx, &tv, span)?;
+                let te = self.proofs_again(ctx, te, &tv, |me, ctx, t| me.check_type(ctx, t).map(|(e, _)| e));
+                Ok(Bound { ty: te, tyv: tv, val: ve, mult: m })
             }
         }
     }
@@ -1459,11 +1490,14 @@ impl<'g> Checker<'g> {
                 _ => Mult::Many,
             };
             let after = arm.binders.len() - mults.len() - 1 + usize::from(m.eq_name.is_some());
-            if !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX)) && self.looks_like_constructor(x, &fty, arm).is_err() {
+            // `x.id` and `x with { .. }` have an arm with the names of all fields, and a field can be called like a choice.
+            let unused = *x != f.name && !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX));
+            if unused && self.looks_like_constructor(x, &fty, arm).is_err() {
                 ctx.pop(ctx.depth() - base);
                 return Err(());
             }
             let v = vvar(ctx.depth());
+            self.find(arm.span, Slot::Pattern(mults.len()), |me| me.write(ctx, &fty));
             if matches!(*fty, Val::Pi(..)) {
                 ctx.functions.push(ctx.depth());
             }
@@ -1825,9 +1859,26 @@ impl<'g> Checker<'g> {
         }
         let quoted = (self.quote(ctx, a, span), self.quote(ctx, x, span));
         Some(match quoted {
-            (Ok(ty), Ok(val)) => Ok(mk(Term::Refl { ty, val, span })),
+            (Ok(ty), Ok(val)) => {
+                let val = self.proofs_again(ctx, val, x, |me, ctx, t| me.check(ctx, t, a, Mode::Ghost, Pos::Other));
+                Ok(mk(Term::Refl { ty, val, span }))
+            }
             _ => Err(()),
         })
+    }
+
+    /// `t`, written from the value `v`, with the proofs in it made again by `check`: a value has none of the laws that the
+    /// solver needed for them. When that fails or gives another value, `t` stays as it is, and the second checker says whether
+    /// its proofs hold.
+    fn proofs_again(&mut self, ctx: &Ctx, t: TermRef, v: &V, check: impl FnOnce(&mut Self, &mut Ctx, &TermRef) -> R<TermRef>) -> TermRef {
+        if !has_auto(&t) {
+            return t;
+        }
+        let before = self.diags.len();
+        let made = check(self, &mut ctx.clone(), &t);
+        let clean = self.diags.len() == before;
+        self.diags.truncate(before);
+        made.ok().filter(|e| clean && self.conv(ctx, v, &self.eval(ctx, e))).unwrap_or(t)
     }
 
     /// At a recursive call of a function with a `decreases` measure `m`, proves

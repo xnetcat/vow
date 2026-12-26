@@ -4,7 +4,9 @@
 mod common;
 
 use common::{read, repo};
-use vow_core::{Decl, Span};
+use std::rc::Rc;
+use vow_core::foreign::{CArg, CType, Foreign};
+use vow_core::{DataDecl, Decl, Link, Sort, Span};
 use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
 use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
@@ -493,6 +495,40 @@ fn every_form_that_a_statement_can_have() {
             }
         }
         assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), forms.len(), bad.join("\n\n"));
+    });
+}
+
+/// The options for `derive` say nothing about the type, and hide nothing of it.
+#[test]
+fn options_are_read_past() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("type C { c(a: i64, b: Bool) where 0 < a, d } type S : Own { s(n: i64) }", false);
+        let mut texts = c.texts.clone();
+        let mut against = |text: &str| {
+            *texts.last_mut().expect("one") = text.to_string();
+            c.against(&texts)
+        };
+        let text = "type C { c(a: i64 @x.name(\"a) where\", (1), -2) @short, b: Bool @default(true),) @hidden @get(\"/{a}\", vec.Vec(C)) where 0 < a, d @x() } \
+                    @version(\"1.0\") derive (show) type S : Own { s(n: i64 @ y) } @z";
+        assert_eq!(against(text), Vec::<String>::new());
+        for (from, to) in [
+            ("b: Bool @", "b: i64 @"),
+            ("a: i64 @", "z: i64 @"),
+            ("where 0 < a", "where 1 < a"),
+            (" where 0 < a", ""),
+            (", d @x()", ""),
+            ("@short, b", "@short, more: i64, b"),
+            (": Own {", "{"),
+            ("s(n: i64 @ y)", "s(n: i64 @ y, m: i64)"),
+        ] {
+            assert!(text.contains(from), "{from}");
+            let found = against(&text.replace(from, to));
+            assert!(found.iter().any(|d| d.starts_with("E4109") || d.starts_with("E4110")), "{from} -> {to}: {found:?}");
+        }
+        // One that is not closed is not read, and never equal.
+        let found = against(&text.replace("@z", "@z(\"a\""));
+        assert!(!found.is_empty());
     });
 }
 
@@ -1277,7 +1313,7 @@ fn pairs(ref a: Pair(i64, Seat), ref b: Pair(i64, Seat)) -> Same.eq(a, a) where 
             ("fn le(p, q)", "fn le(q, p)"),
             ("fn le(p, q)", "law le(p, q)"),
             ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Same"),
-            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Rank, B: Same"),
+            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Down, B: Same"),
             ("instance Same(Pair(A: Own, B: Own))", "instance Same(Pair(B: Own, A: Own))"),
             ("fn down(v, k) decreases k", "fn down(v, k) decreases v"),
             ("fn down(v, k) decreases k", "fn down(v, k)"),
@@ -1375,4 +1411,232 @@ instance std.Ord(Name) by derive
             ("std.Ord(Name) by derive", "std.Equal(Name) by derive"),
         ],
     );
+}
+
+/// `bench "name" { .. }` is a proc without parameters whose name is in quotes.
+#[test]
+fn measurements() {
+    let each = "proc bench.each(n: i64) { }\n";
+    let with = |rest: &str| format!("{each}{rest}");
+    let text = with("bench \"one: fn two\" { bench.each(1); }\nfn three() -> i64 { 3 }\n");
+    let changed = [
+        with("bench \"one: fn too\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        with("fn three() -> i64 { 3 }\n"),
+        with("bench \"one: fn two\" { bench.each(1); }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        // What follows one that is not understood is still read.
+        with("proc four(n: ?) { }\nbench \"one: fn two\" { bench.each(1); }\nfn three() -> Bool { 3 }\n"),
+        with("proc four(n: ?) { }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+    ];
+    pairs(&[(&text, &changed.each_ref().map(String::as_str))]);
+}
+
+/// Every form of docs/FFI.md.
+const FOREIGN: &str = r#"
+const n: i64 = 4;
+const p.size: i64 = 4;
+extern "C" type t.Db;
+extern "C" type t.Pair { pair(x: c.int, y: c.double, z: i64) }
+extern "C" type t.Line { line(from: t.Pair, to: t.Pair, id: c.ushort) }
+extern "C" proc t.nothing() = "m" "nothing";
+extern "C" proc t.numbers(a: c.schar, b: c.uchar, c: c.short, d: c.ushort, e: c.int, f: c.uint) -> c.uint = "m" "numbers";
+extern "C" proc t.wide(a: c.long, b: c.ulong, c: c.size, d: c.bool, e: c.float, f: c.double) -> c.ulong = "m" "wide";
+extern "C" proc t.plain(a: i64, b: Bool, c: f64, d: c.address) -> c.address = "m" "plain";
+extern "C" proc t.close(db: t.Db) -> c.int = "m" "close";
+extern "C" proc t.open(ref path: c.string, db: c.out(option.Owned(t.Db)), what: c.is(5), no: c.null) -> c.int = "m" "open";
+extern "C" proc t.less(what: c.is(-5)) -> Unit = "m" "less";
+extern "C" proc t.name(ref db: t.Db) -> option.Owned(c.string) = "m" "name";
+extern "C" proc t.word(ref db: t.Db) -> c.string = "m" "word";
+extern "C" proc t.next(db: option.Owned(t.Db), again: c.inout(t.Db)) -> t.Db = "m" "next";
+extern "C" proc t.read(ref db: t.Db, m: c.size, to: c.inout(Bytes(m))) -> c.long where m <= n, 0 < m = "m" "read";
+extern "C" proc t.fill(m: c.size, k: c.inout(c.size), to: c.inout(Bytes(m)), and: c.inout(Bytes(p.size)), p: t.Pair) -> c.int = "m" "fill";
+extern "C" proc t.only(to: c.inout(Bytes(n)), n: c.size) = "m" "only";
+extern "C" proc t.sum(ghost k: i64, ref a: Array(f64, 8), ref b: Bytes(8), ref i: I32s(4), ref s: Str, l: c.is(8)) -> c.double where k == 3 = "m" "sum";
+extern "C" proc t.move(at: t.Pair, by: c.in(t.Line), back: c.out(t.Pair), i: c.in(c.int), j: c.inout(c.short)) -> t.Pair = "m" "move";
+extern "C" proc t.printf(ref f: c.string, more: c.rest, x: c.int) -> c.int = "m" "printf";
+extern "C" proc t.each(k: i64, f: proc(in_d: i64, in_x: c.int, ref in_s: c.string, in_h: t.Db) -> c.int, d: c.data(i64)) -> c.data(i64) = "m" "each";
+extern "C" proc t.lend(ref d: c.data(Bytes(8)), f: proc(ref in_d: c.data(Bytes(8)), in_at: c.in(t.Pair)) -> Unit) = "m" "lend";
+"#;
+
+/// What C gets is in the text as much as what the proofs see, and nothing checks it but this comparison.
+#[test]
+fn declarations_for_c() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        let of_library = c.names.len();
+        c.add(FOREIGN, false);
+        assert_eq!(c.against(&c.texts), Vec::<String>::new());
+        let file = u32::try_from(c.texts.len() - 1).expect("few files");
+        let of_file: Vec<&Decl> = c.names.iter().skip(of_library).filter_map(|n| c.env.decl(n)).collect();
+        assert!(of_file.len() > 25, "{}", of_file.len());
+        let of_c = [
+            "c.schar",
+            "c.uchar",
+            "c.short",
+            "c.ushort",
+            "c.int",
+            "c.uint",
+            "c.long",
+            "c.ulong",
+            "c.size",
+            "c.bool",
+            "c.float",
+            "c.double",
+            "c.address",
+            "c.string",
+            "c.null",
+            "c.rest",
+            "i64",
+            "Bool",
+            "f64",
+            "Unit",
+            "Str",
+            "t.Db",
+            "t.Pair",
+            "t.Line",
+        ];
+        let around = ["c.in(", "c.out(", "c.inout(", "c.data(", "option.Owned(", "c.is("];
+        let equal = [["c.long", "i64"], ["c.bool", "Bool"], ["c.double", "f64"]];
+        let whole = |text: &str, at: usize, len: usize| {
+            let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+            !text[..at].ends_with(part) && !text[at + len..].starts_with(part)
+        };
+        let mut others: Vec<(usize, usize, String)> = Vec::new();
+        for (words, whole_word) in [(&of_c[..], true), (&around[..], false)] {
+            for w in words {
+                for (at, _) in FOREIGN.match_indices(w).filter(|(at, _)| !whole_word || whole(FOREIGN, *at, w.len())) {
+                    // Not the declaration of the type itself.
+                    if FOREIGN[..at].ends_with("type ") || FOREIGN[..at].rfind("const").is_some_and(|i| !FOREIGN[i..at].contains('\n')) {
+                        continue;
+                    }
+                    let to = words.iter().filter(|o| *o != w && !equal.iter().any(|e| e.contains(w) && e.contains(o)));
+                    others.extend(to.map(|o| (at, w.len(), o.to_string())));
+                }
+            }
+        }
+        for (at, word) in parts(FOREIGN) {
+            let after = FOREIGN[at + word.len()..].chars().next();
+            match word {
+                "ref" => others.push((at, 4, String::new())),
+                "<" | "<=" | "==" => others.push((at, word.len(), changed(word, &[], 0).expect("another"))),
+                "extern" => {
+                    let end = at + FOREIGN[at..].find('\n').expect("a line");
+                    others.push((at, end - at, String::new()));
+                    // A parameter, a field, a condition, a library or a name less.
+                    let line = &FOREIGN[at..end];
+                    for (comma, _) in line.match_indices(", ") {
+                        let to = comma + 2 + line[comma + 2..].find([',', ')', ' ']).unwrap_or(0);
+                        others.push((at + comma, to - comma, String::new()));
+                    }
+                    let symbol = line.rfind(" \"").map(|i| i + 2);
+                    others.extend(symbol.map(|i| (at + i, 0, "x".to_string())));
+                    others.extend(line.find("\"m\"").map(|i| (at + i + 1, 1, "c".to_string())));
+                }
+                w if w.parse::<u64>().is_ok() => others.push((at, w.len(), format!("{w}1"))),
+                // The name of a parameter, but not of one that nobody passes, or of a proc.
+                w if after == Some(':')
+                    && !w.starts_with("in_")
+                    && !["c.is(", "c.null", "c.rest"].iter().any(|t| FOREIGN[at + w.len() + 2..].starts_with(t)) =>
+                {
+                    others.push((at, w.len(), format!("{w}x")));
+                }
+                _ => {}
+            }
+        }
+        assert!(others.len() > 1_800, "{}", others.len());
+        let mut missed = Vec::new();
+        for (at, len, to) in &others {
+            let other = format!("{}{to}{}", &FOREIGN[..*at], &FOREIGN[at + len..]);
+            let declared = |n: &str| c.env.decl(n);
+            let mut s = Statements::default();
+            s.read(file, &other);
+            let same = |d: &Decl| s.compare(d, &declared).is_ok_and(|unsure| unsure.is_empty());
+            if s.unread().is_empty() && of_file.iter().all(|d| same(d)) && s.missing(&declared).is_empty() {
+                let line = FOREIGN[..*at].rfind('\n').map_or(0, |i| i + 1);
+                missed.push(format!(
+                    "`{}` -> `{to}` at {} in {}",
+                    &FOREIGN[*at..at + len],
+                    at - line,
+                    FOREIGN[line..].lines().next().unwrap_or("")
+                ));
+            }
+        }
+        assert!(missed.is_empty(), "{} of {}:\n{}", missed.len(), others.len(), missed[..missed.len().min(60)].join("\n"));
+    });
+}
+
+/// The C side is no term, so a mistake in it is made here by hand, as is one in `NAME.Result`.
+#[test]
+fn a_wrong_c_side_and_a_wrong_type_of_results() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add(FOREIGN, false);
+        let mut s = Statements::default();
+        for (file, text) in (0..).zip(&c.texts) {
+            s.read(file, text);
+        }
+        let declared = |n: &str| c.env.decl(n);
+        let fails = |d: &Decl| s.compare(d, &declared).is_err();
+        let wrong_c = |name: &str, change: &dyn Fn(&mut Foreign)| {
+            let Some(Decl::Extern(e)) = c.env.decl(name) else { panic!("{name}") };
+            let mut e = e.clone();
+            assert!(!fails(&Decl::Extern(e.clone())), "{name}");
+            let Link::C(of) = &e.link else { panic!("{name}") };
+            let mut of = (**of).clone();
+            change(&mut of);
+            e.link = Link::C(Rc::new(of));
+            assert!(fails(&Decl::Extern(e)), "{name}");
+        };
+        wrong_c("t.close", &|f| f.args[0] = CArg::Borrowed(CType::Handle { name: "t.Db".into(), maybe: false }));
+        wrong_c("t.close", &|f| f.ret = None);
+        wrong_c("t.move", &|f| {
+            let CArg::Value(CType::Struct(s)) = &mut f.args[0] else { panic!() };
+            let s = Rc::make_mut(s);
+            s.fields.swap(0, 1);
+        });
+        wrong_c("t.printf", &|f| {
+            f.args.remove(1);
+        });
+        wrong_c("t.each", &|f| {
+            let CArg::Function(of) = &mut f.args[1] else { panic!() };
+            Rc::make_mut(of).args.pop();
+        });
+        let wrong_data = |name: &str, change: &dyn Fn(&mut DataDecl)| {
+            let Some(Decl::Data(d)) = c.env.decl(name) else { panic!("{name}") };
+            let mut d = d.clone();
+            assert!(!fails(&Decl::Data(d.clone())), "{name}");
+            change(&mut d);
+            assert!(fails(&Decl::Data(d)), "{name}");
+        };
+        wrong_data("t.read.Result", &|d| d.sort = Sort::Type(0));
+        wrong_data("t.move.Result", &|d| d.sort = Sort::Own);
+        wrong_data("t.read.Result", &|d| {
+            d.ctors[0].fields.pop();
+        });
+        wrong_data("t.fill.Result", &|d| d.ctors[0].fields.swap(0, 1));
+        wrong_data("t.fill.Result", &|d| d.params[0].name = "%to".into());
+        wrong_data("t.fill.Result", &|d| d.ctors[0].fields[2].ty = d.ctors[0].fields[3].ty.clone());
+        // What a buffer is as long as is what the caller gave, not what C left in `k` or in `result`.
+        let left = Decl::Data(DataDecl {
+            name: "t.other.Result".into(),
+            ..match c.env.decl("t.fill.Result") {
+                Some(Decl::Data(d)) => d.clone(),
+                _ => panic!(),
+            }
+        });
+        assert!(fails(&left));
+    });
+}
+
+/// Reading goes on behind a declaration for C that is not understood.
+#[test]
+fn a_strange_declaration_for_c_is_named() {
+    let text = "extern \"C\" proc t.a(x: c.is($\"a{1}\")) = \"m\" \"a\";\nextern \"C\" type t.B { b(x: c.int), c(y: c.int) }\nextern \"C\" type t.C;\nfn d() -> i64 { 1 }";
+    let mut s = Statements::default();
+    s.read(0, text);
+    assert_eq!(s.unread().iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["t.a", "t.B"]);
+    assert!(s.written("t.C").is_some() && s.written("d").is_some() && s.written("t.B").is_none());
+    for end in 0..FOREIGN.len() {
+        let mut s = Statements::default();
+        s.read(0, &FOREIGN[..end]);
+    }
 }

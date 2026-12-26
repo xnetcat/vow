@@ -75,6 +75,8 @@ pub fn words(view: &View) -> Vec<Word> {
         let kind = match &t.tok {
             // Names come below; these are words of the language only at one place.
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
+            // An option.
+            Tok::Ident(_) if i > 0 && names.tokens[i - 1].tok == Tok::At => Kind::Operator,
             Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => {
                 Kind::Keyword
@@ -90,6 +92,7 @@ pub fn words(view: &View) -> Vec<Word> {
             {
                 Kind::Keyword
             }
+            Tok::Ident(w) if w == "bench" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Str(_))) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
@@ -104,7 +107,8 @@ pub fn words(view: &View) -> Vec<Word> {
         };
         out.push((at, kind, false));
     }
-    for s in &names.sites {
+    // The name of a measurement is a text.
+    for s in names.sites.iter().filter(|s| !names.text[s.at.clone()].starts_with('"')) {
         let start = names.text[s.at.clone()].rfind('.').map_or(s.at.start, |d| s.at.start + d + 1);
         if start > s.at.start {
             out.push((s.at.start..start - 1, Kind::Module, false));
@@ -112,7 +116,7 @@ pub fn words(view: &View) -> Vec<Word> {
         out.push((start..s.at.end, of_site(s.kind), true));
     }
     let of_binder = |role: Role| match role {
-        Role::Parameter => Kind::Parameter,
+        Role::Parameter | Role::Result(_) => Kind::Parameter,
         Role::Field(_) => Kind::Field,
         Role::Variable | Role::Pattern | Role::Proof => Kind::Variable,
     };
@@ -146,8 +150,18 @@ pub fn words(view: &View) -> Vec<Word> {
                             out.extend((n > 1).then(|| (u.parts[0].start..u.parts[n - 2].end, Kind::Module, false)));
                             out.push((u.parts[n - 1].clone(), Kind::Variable, false));
                             out.extend(u.parts[n..].iter().map(|p| (p.clone(), Kind::Field, false)));
+                        } else if view.of_instance(view.root, &u.path).is_some() {
+                            out.extend(before(Kind::Type));
+                            out.push((u.parts[last].clone(), Kind::Function, false));
                         } else if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
+                        } else if names.c_word(u).is_some() {
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Type, false));
+                        } else if view.promised(view.root, &u.path).is_some() {
+                            // It is not known yet, and nearly all that a `derive` makes are functions.
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Function, false));
                         }
                     }
                 }

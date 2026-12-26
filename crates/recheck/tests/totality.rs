@@ -34,6 +34,7 @@ fn fn_decl(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl 
         body,
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         span: Span::NONE,
     })
@@ -300,6 +301,7 @@ fn random_terms_always_answer() {
             body: random_term(&mut r, 5),
             export: false,
             constant: false,
+            member: None,
             decreases: if r.below(5) == 0 { Some(random_term(&mut r, 2)) } else { None },
             span: Span::NONE,
         });

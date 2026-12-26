@@ -54,7 +54,7 @@ proc main() {
 | Errors | `Result<T, E>`, `?`, `From` | a type with `ok` or `some`, and `?`; the result type needs forms with the same names, and nothing is converted |
 | Early return | `let Some(n) = x else { return 0 };` | `let some(n) = x else { none => 0 };` |
 | Trait | `trait Rank { fn le(&self, o: &Self) -> bool; }`, `impl Rank for Seat`, `T: Rank` | `interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law ..; }`, `instance Rank(Seat) { .. }`, `where T: Rank`; its laws are proved |
-| Derive | `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen` |
+| Derive | `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen`, `cli` and [your own](DERIVE.md) |
 | Format | `format!("{a}: {}", n + 1)` | `$"{a}: {n + 1}"` |
 | Threads | `thread::scope`, `mpsc`, `Arc<Mutex<T>>` | `par let a = f(), b = g();`, `std/chan.vow`, `shared.Cell` |
 | Closure in a field | `Box<dyn Fn(A) -> B>` | `fun.Proc(A, B)` in `std/fun.vow` |
@@ -151,7 +151,9 @@ hundred thousand.
 | Bits | `x >> 3`, `x & 7` | `i64.shr_u(x, 3)`, `i64.and(x, 7)` |
 | Build | `make`, `#include` | `vow build main.vow`, `import` |
 
-Missing: calls of C libraries from native code, inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
+A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
+
+Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
 the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
 
 ## Blood
@@ -171,7 +173,7 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Errors | `fails { E }`, `fail`, `catch`, `??` | forms of the result type, `?`, `option.or(x, other)` |
 | Services | `needs { std.sys.Clock }`, `provide { std.sys.Clock.Fixed }` | `needs time.Clock`, `provide time.Clock = fake.clock(c) { .. }` |
 | Text | `"$name: ${p.n}"` | `$"{name}: {p.n}"` |
-| Derive | `@derive(Eq, Show)` | `derive (eq, show)` after the type |
+| Derive | `@derive(Eq, Show)`, `@derive(std.Json)`, `@derive(cli.Command)` | `derive (eq, show, json, cli)` after the type; `@rename("x")`, `@omit_empty`, `@default(5)` and others behind a field; [your own](DERIVE.md) in a file that is imported |
 | Tasks | `scope`, `fork`, `all`, `race`, `with_timeout` | `par let`, `task.all`, `task.race`, `task.new_for(ns)` |
 | Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
 | Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |

@@ -107,12 +107,34 @@ pub const DERIVE_FUNCTION: &str = "E1041";
 pub const DERIVE_FIELD: &str = "E1042";
 /// A ghost field that `from_json` or a generator cannot fill in.
 pub const DERIVE_PROOF: &str = "E1043";
+/// A word after `derive` names something that is no `fn` or `proc` from `ref derive.Data` to `derive.Made` of another file.
+pub const DERIVE_NOT_ONE: &str = "E1085";
+/// A `derive` of the program that does not end, needs too much memory or stops.
+pub const DERIVE_RUN: &str = "E1086";
+/// A `derive` of the program that reaches the system.
+pub const DERIVE_SYSTEM: &str = "E1087";
+/// A `derive` of the program says that it cannot be used for this type.
+pub const DERIVE_REFUSED: &str = "E1088";
+/// An option `@name` that no word of the `derive` reads, that comes twice, or with a value that it cannot have.
+pub const DERIVE_OPTION: &str = "E1089";
+/// A `derive` of the program made something that it may not declare.
+pub const DERIVE_MADE: &str = "E1090";
+/// In what a `derive` of the program made, a variable hides a name of the program.
+pub const DERIVE_CAPTURE: &str = "E1091";
 /// A group `rec { .. }` that is empty or holds something other than procs.
 pub const GROUP_MEMBER: &str = "E1044";
 /// `derive (gen)` for a type whose values all contain another one.
 pub const GEN_ENDLESS: &str = "E1060";
 /// A parameter of a test for which no value can be made.
 pub const PROPERTY_PARAM: &str = "E1061";
+/// The name of a `bench "..." { .. }` that cannot be one.
+pub const BENCH_NAME: &str = "E5100";
+/// A type in an `extern "C"` that C has no counterpart for.
+pub const FOREIGN_TYPE: &str = "E4042";
+/// A proof that an `extern "C"` wants from C.
+pub const FOREIGN_PROOF: &str = "E4043";
+/// What cannot be the name of a function of C or of a library.
+pub const FOREIGN_SYMBOL: &str = "E4044";
 /// A `}` in a text with values that ends no value.
 pub const TEXT_BRACE: &str = "E1070";
 /// A `where` with something that is not a condition.
@@ -166,10 +188,10 @@ pub const INSTANCE_PLACE: &str = "E1124";
 pub const INSTANCE_TWICE: &str = "E1125";
 /// An instance that lacks a function, or that has a member which does not fit its interface.
 pub const INSTANCE_MEMBER: &str = "E1126";
-/// A declaration with the name of a member of an instance.
-pub const INSTANCE_NAME: &str = "E1127";
 /// `by derive` for an interface of which nothing says how.
 pub const INSTANCE_DERIVE: &str = "E1129";
+/// A function that would hide what an instance gives the operators.
+pub const INSTANCE_HIDDEN: &str = "E1130";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -217,6 +239,13 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FUNCTION, "a type does not have the function that is needed: for a field, by a `derive` of the type around it; for a parameter of a test, `gen`, from `import \"std/gen.vow\";` or `derive (gen)`"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
+    (DERIVE_NOT_ONE, "a word after `derive` that names something other than a `fn` or `proc` from `ref derive.Data` to `derive.Made` in an imported file"),
+    (DERIVE_RUN, "a `derive` of the program that does not end, needs too much memory or stops"),
+    (DERIVE_SYSTEM, "a `derive` of the program that reaches the system"),
+    (DERIVE_REFUSED, "a `derive` of the program that says it cannot be used for this type"),
+    (DERIVE_OPTION, "an option `@name` that no word of the `derive` reads, that comes twice, or with a value that it cannot have"),
+    (DERIVE_MADE, "a `derive` of the program that made something it may not declare"),
+    (DERIVE_CAPTURE, "a variable in what a `derive` of the program made that hides a name of the program"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
     (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
     (WHERE_CONDITION, "a `where` with something that is not a condition"),
@@ -231,6 +260,10 @@ pub const ALL: &[(&str, &str)] = &[
     (TRY_NO_REST, "`e?` where the function cannot be left"),
     (GEN_ENDLESS, "`derive (gen)` for a type without a constructor that a value could end with"),
     (PROPERTY_PARAM, "a parameter of a test for which no value can be made at random"),
+    (BENCH_NAME, "the name of a `bench` block that is empty, too long, or has a control character, a quote or a backslash"),
+    (FOREIGN_TYPE, "a type in an `extern \"C\"` that C has no counterpart for"),
+    (FOREIGN_PROOF, "a proof that an `extern \"C\"` wants from C"),
+    (FOREIGN_SYMBOL, "what cannot be the name of a function of C, a message of Objective-C or a library"),
     (TEXT_LINES, "a `\"\"\"` string whose quotes do not stand on lines of their own, or a line of it that is indented less than its closing quotes"),
     (EMPTY_SET, "a range or a string after `in` without any number in it, or a string with a character outside ASCII"),
     (FIELD_TWICE, "a field given twice after `with`"),
@@ -247,6 +280,6 @@ pub const ALL: &[(&str, &str)] = &[
     (INSTANCE_PLACE, "an instance that is neither in the file of its interface nor in that of its type"),
     (INSTANCE_TWICE, "a second instance of an interface for a type"),
     (INSTANCE_MEMBER, "an instance that lacks a function or an instance that its interface asks for, or has a member that does not fit"),
-    (INSTANCE_NAME, "a declaration with the name of a member of an instance"),
     (INSTANCE_DERIVE, "`instance .. by derive` for an interface of which nothing says how to derive it"),
+    (INSTANCE_HIDDEN, "A function that would hide what an instance gives the operators"),
 ];

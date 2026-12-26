@@ -10,11 +10,11 @@ use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFIX};
 use vow_kernel::Look;
-use vow_syntax::{tree_text, Derived, Tok, Token, DERIVE_WORDS};
+use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS, GOT};
 
 use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
-use crate::program::{FileView, Target, View};
+use crate::program::{FileView, Made, Target, View};
 use crate::session::{one_line, written, Session, Stop, Stopped};
 
 /// What a completion is.
@@ -303,7 +303,7 @@ impl Session {
     }
 
     pub fn complete(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Completions>, Stopped> {
-        let (Some(text), Some(view)) = (self.engine.text(path).cloned(), self.view(path)) else { return Ok(None) };
+        let (Some(text), Some(view)) = (self.engine.text(path).cloned(), self.settled(path, false, stop)?) else { return Ok(None) };
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let start = text[..at].trim_end_matches(word).len();
         // What would a name be here?
@@ -316,7 +316,22 @@ impl Session {
                 let functions: Vec<String> = derived(w).iter().filter(|f| f.1).map(|f| format!("{owner}.{}", f.0)).collect();
                 Completion { label: w.to_string(), kind: Kind::Word, detail: functions.join(", "), comment: String::new() }
             });
-            return Ok(Some(Completions { range: start..at, items: items.collect() }));
+            // `cli` for a `cli.derive` of another file.
+            let mut items: Vec<Completion> = items.collect();
+            for f in view.visible(view.root).filter(|f| *f != view.root) {
+                let names = &view.files[f].names;
+                for site in names.sites.iter().filter(|s| matches!(s.kind, SiteKind::Fn | SiteKind::Proc)) {
+                    let Some(word) = site.name.strip_suffix(".derive").filter(|w| !w.contains('.') && w.starts_with(&text[start..at]))
+                    else {
+                        continue;
+                    };
+                    if clause.words.iter().all(|(there, _)| there != word) {
+                        let comment = names.comment_above(names.items[site.item].span.start);
+                        items.push(Completion { label: word.to_string(), kind: Kind::Word, detail: site.name.clone(), comment });
+                    }
+                }
+            }
+            return Ok(Some(Completions { range: start..at, items }));
         }
         let Some((u, part)) = names.use_at(start + 1) else { return Ok(None) };
         if names_parameter(&names, start) {
@@ -324,7 +339,8 @@ impl Session {
         }
         let texts: HashMap<u32, Rc<[Derived]>> =
             view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
-        let written = |f: &FileView, data: &str| written(texts.get(&f.file).map_or(&[], |t| t), data);
+        let of = |f: &FileView| texts.get(&f.file).map_or(&[][..], |t| t);
+        let written = |f: &FileView, data: &str| written(f.made.as_ref().map_or(of(f), Made::inner), data);
         let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written);
         let mut items = match &u.kind {
             UseKind::Constructor if part == 0 => {
@@ -381,6 +397,13 @@ impl Session {
                 }
                 // Behind a variable a constant cannot be reached.
                 items.extend(globals(&prefix).into_iter().filter(|g| variable.is_none() || g.kind != Kind::Site(SiteKind::Const)));
+                // `c.int` and the others, in `extern "C"`.
+                if names.item_at(start).is_some_and(|i| names.is_c(i)) {
+                    items.extend(C_WORDS.iter().filter_map(|(word, meaning)| {
+                        let label = word.strip_prefix(prefix.as_str())?.to_string();
+                        Some(Completion { label, kind: Kind::Word, detail: meaning.to_string(), comment: String::new() })
+                    }));
+                }
                 items
             }
             UseKind::Path { .. } => {
@@ -409,7 +432,7 @@ impl Session {
 
     /// The innermost call whose arguments byte `at` is in.
     pub fn call(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Call>, Stopped> {
-        let (Some(text), Some(view)) = (self.engine.text(path).cloned(), self.view(path)) else { return Ok(None) };
+        let (Some(text), Some(view)) = (self.engine.text(path).cloned(), self.settled(path, true, stop)?) else { return Ok(None) };
         let names = view.root().names.clone();
         // The declaration can end before the space in front of `at`.
         let Some(item) = names.items.iter().rfind(|i| i.span.start <= at) else { return Ok(None) };
@@ -438,14 +461,15 @@ impl Session {
         let found = view.refers(view.root, u, None).into_iter().rfind(|r| r.at.end == end);
         let target = found.and_then(|f| f.targets.first().copied());
         if let Some(site) = target.and_then(|t| view.site(t)) {
-            let file = target.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
+            let file = target.map(|t| view.text_of(t)).unwrap_or_else(|| view.root());
             let item = &file.names.items[site.item];
             if let SiteKind::Derived { .. } = site.kind {
-                let texts = self.engine.derived(path, file.file, &file.names.text, stop);
-                if texts.is_none() && stop() {
+                let texts = if file.made.is_some() { None } else { self.engine.derived(path, file.file, &file.names.text, stop) };
+                if texts.is_none() && file.made.is_none() && stop() {
                     return Err(Stopped);
                 }
-                let all = written(texts.as_deref().unwrap_or_default(), site.name.rsplit_once('.').map_or("", |n| n.0));
+                let texts = file.made.as_ref().map(Made::inner).or(texts.as_deref());
+                let all = written(texts.unwrap_or_default(), site.name.rsplit_once('.').map_or("", |n| n.0));
                 let label = all.into_iter().find(|w| w.0 == site.name).map(|w| w.1);
                 return Ok(label.map(|label| Call { parameters: parameters(&label), label, comment: String::new(), active }));
             }
@@ -500,6 +524,11 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
     let mut known = std::collections::HashSet::new();
     for f in view.visible(view.root) {
         let names = &view.files[f].names;
+        // What was made is there after its type.
+        let host = view.files[f].made.as_ref().filter(|m| m.host == view.root);
+        if host.is_some_and(|m| view.root().names.items[m.item].span.end > at) {
+            continue;
+        }
         for site in &names.sites {
             // What is declared further down cannot be used yet, but for a function in its own body,
             // and the procs of a group.
@@ -549,7 +578,7 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
     // `f.` leads to `f.unfold`, the equation of a function with `decreases`.
     let unfolds = view.global(view.root, &format!("{}{UNFOLD_SUFFIX}", prefix.trim_end_matches('.')));
     if let Some(site) = unfolds.and_then(|t| view.site(t)).filter(|s| prefix.strip_suffix('.') == Some(&s.name)) {
-        let file = unfolds.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
+        let file = unfolds.map(|t| view.text_of(t)).unwrap_or_else(|| view.root());
         if file.names.tokens[file.names.items[site.item].tokens.clone()].iter().any(|t| t.tok == Tok::Decreases) {
             let label = UNFOLD_SUFFIX.trim_start_matches('.').to_string();
             out.push(Completion {
@@ -582,6 +611,16 @@ fn data_site(view: &View, data: &str) -> Option<(usize, usize)> {
 
 /// The constructors of `data`: each name, and the pattern with its fields.
 pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let results = names.results(names.sites[s].item);
+        let fields: Vec<&str> = results.iter().map(|r| r.0).collect();
+        let typed: Vec<String> = results.iter().map(|(name, ty)| format!("{name}: {ty}")).collect();
+        let shown = |fields: String| format!("{GOT}({fields})");
+        let kind = Kind::Site(SiteKind::Constructor);
+        let got = Completion { label: shown(fields.join(", ")), kind, detail: shown(typed.join(", ")), comment: String::new() };
+        return if results.is_empty() { Vec::new() } else { vec![(GOT.to_string(), got)] };
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;
@@ -598,6 +637,16 @@ pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
 
 /// The fields of `data`, if it has one constructor.
 fn fields(view: &View, data: &str) -> Vec<Completion> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let shown = names.results(names.sites[s].item).into_iter().map(|(name, ty)| Completion {
+            label: name.to_string(),
+            kind: Kind::Field,
+            detail: format!("{name}: {ty}"),
+            comment: String::new(),
+        });
+        return shown.collect();
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;

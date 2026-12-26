@@ -165,14 +165,25 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            // Only a page must not wait: everywhere else the program builds.
-            let target = if code == "E3060" {
+            if code == "E3060" && ["wasi", "component"].contains(&target) {
+                continue;
+            }
+            // Only a page must not wait, and only an export of WebAssembly cannot test every condition:
+            // everywhere else the program builds.
+            let only = match code.as_str() {
+                "E3060" => Some("web"),
+                "E4048" if !["wasi", "component"].contains(&target) => Some("wasm"),
+                _ => None,
+            };
+            let target = if let Some(only) = only.filter(|only| *only != target) {
                 let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
-                "web"
+                only
             } else {
                 target
             };
+            // A component has no `main`: without an export it is refused for that.
+            let code = if target == "component" && c.status == Some(0) && !text.contains("export ") { "E3900" } else { &code };
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
             assert_eq!(b.status, Some(1), "{}: {}", p.display(), b.stdout);
             assert!(!out_file.exists(), "{}: an output was written", p.display());
@@ -184,8 +195,8 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
         }
-        // It is no page.
-        if code == "E3060" {
+        // It is neither a page nor WebAssembly.
+        if ["E3060", "E4048"].contains(&code.as_str()) {
             assert_eq!(vow(&["run", s(p)]).status, Some(0), "{}", p.display());
             covered.insert(code);
             continue;
@@ -197,7 +208,8 @@ fn every_lowering_code_has_a_rejected_program() {
         covered.insert(code);
     }
     for (code, _) in vow_lower::codes::ALL {
-        if *code != vow_lower::codes::E_INTERNAL {
+        // Only a package may call C: the programs for this one are in `ffi.rs`.
+        if ![vow_lower::codes::E_INTERNAL, vow_lower::codes::E_FOREIGN_FUNCTION].contains(code) {
             assert!(covered.contains(*code), "no rejected program for {code}");
         }
     }
@@ -269,9 +281,9 @@ fn axioms_listed_are_only_those_the_program_uses() {
     )
     .expect("write");
     let c = vow(&["check", s(&p)]);
-    assert!(c.stdout.ends_with("axioms used: Bytes.set_ok; library laws used: Str.len_nonneg\n"), "{}", c.stdout);
+    assert!(c.stdout.ends_with("axioms used: Bytes.set_ok; library laws used: std.mem.nonneg\n"), "{}", c.stdout);
     let c = vow(&["check", s(&p), "--json"]);
-    assert_eq!(node_json(&c.stdout, "[j.axioms.join(','), j.laws.join(',')].join(';')"), "Bytes.set_ok;Str.len_nonneg");
+    assert_eq!(node_json(&c.stdout, "[j.axioms.join(','), j.laws.join(',')].join(';')"), "Bytes.set_ok;std.mem.nonneg");
 }
 
 #[test]

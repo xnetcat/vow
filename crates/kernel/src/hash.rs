@@ -213,6 +213,12 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
     ser_term(&f.body, b);
     b.push(u8::from(f.export) | u8::from(f.constant) << 1);
     put_opt(b, f.decreases.as_deref());
+    b.push(u8::from(f.member.is_some()));
+    if let Some(m) = &f.member {
+        b.push(u8::from(m.of.is_some()));
+        put_str(b, m.of.as_deref().unwrap_or(""));
+        put_str(b, &m.member);
+    }
 }
 
 fn ser_decl(decl: &Decl, b: &mut Out) {
@@ -257,6 +263,10 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
                     b.push(1);
                     put_str(b, module);
                     put_str(b, name);
+                }
+                Link::C(f) => {
+                    b.push(2);
+                    put_str(b, &f.to_text());
                 }
             }
         }

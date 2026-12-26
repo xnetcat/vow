@@ -1,0 +1,197 @@
+// The server of the shop in `books.vow`. It keeps the books in memory:
+//
+//   vow run examples/books/server.vow -- --port 8080
+//   curl http://127.0.0.1:8080/api/books
+//
+// It also serves the page, when it was built and `--site` says where it is, and the description of the API at `/openapi.json`:
+//
+//   vow build examples/books/page.vow --target web -o out/books --base / --title "Books"
+//   vow run examples/books/server.vow -- --port 8080 --site out/books
+import "std/api/wire.vow";
+import "std/cli.vow";
+import "std/shared.vow";
+import "std/site.vow";
+import "books.vow";
+
+// Serves the books of a shop.
+type Options : Own {
+  options(
+    port: i64 @short("p") @default(0), // The port, or 0 for one that is free.
+    site: Str @value("DIR") @default(""), // The page, as `vow build --target web` made it.
+  )
+    where 0 <= port && port <= 65535,
+} derive (free, cli)
+
+// ----- The books -----
+
+type Store : Own { store(books: vec.Vec(Book), next: i64) }
+
+fn Books() -> Own { shared.Cell(Store) }
+
+proc store.free(s: Store) {
+  let store(books, _) = s;
+  vec.drain(books, Book.free)
+}
+
+fn store.copy(ref b: Book) -> Book { Book.book(b.id, Str.clone(b.title), b.cents, b.kind) }
+
+fn store.place(ref v: vec.Vec(Book), id: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i].id == id { i } else { store.place(v, id, i + 1) } } else { -1 }
+}
+
+// ----- What the calls do -----
+
+fn no_book(ghost T: Own, id: i64) -> api.Answer(T) {
+  api.Answer.failed(404, $"there is no book {id}")
+}
+
+proc list(ref s: Books(), kind: option.Option(Kind), most: i64) -> api.Answer(vec.Vec(Book)) {
+  shared.read(s, Unit.unit, proc(ref s: Store, u: Unit) => {
+    let found = for b in s.books with out: vec.Vec(Book) = vec.new(Book) {
+      let wanted = match kind {
+        none => true,
+        some(k) => k == b.kind,
+      };
+      if wanted && vec.len(out) < most { vec.push(out, store.copy(b)) } else { out }
+    };
+    api.Answer.ok(found)
+  })
+}
+
+proc one(ref s: Books(), id: i64) -> api.Answer(Book) {
+  shared.read(s, id, proc(ref s: Store, id: i64) => {
+    let i = store.place(s.books, id, 0);
+    if i in 0..vec.len(s.books) { api.Answer.ok(store.copy(s.books[i])) } else { no_book(id) }
+  })
+}
+
+proc add(ref s: Books(), title: Str, cents: i64, kind: Kind) -> api.Answer(Book) {
+  if Str.len(title) == 0 || cents < 0 {
+    Str.drop(title);
+    api.Answer.failed(422, "a book has a title and a price")
+  } else {
+    shared.use(s, title, proc(s: Store, title: Str) => {
+      let store(books, id) = s;
+      let b = Book.book(id, title, if cents < 0 { 0 } else { cents }, kind);
+      let answer = store.copy(b);
+      shared.Did.did(Store.store(vec.push(books, b), id + 1), api.Answer.ok(answer))
+    })
+  }
+}
+
+proc remove(ref s: Books(), id: i64) -> api.Answer(Unit) {
+  shared.use(s, id, proc(s: Store, id: i64) => {
+    let store(books, next) = s;
+    let i = store.place(books, id, 0);
+    if i in 0..vec.len(books) {
+      let removed(books, b) = vec.remove(books, i);
+      Book.free(b);
+      shared.Did.did(Store.store(books, next), api.Answer.ok(Unit.unit))
+    } else {
+      shared.Did.did(Store.store(books, next), no_book(Unit, id))
+    }
+  })
+}
+
+// ----- The server -----
+
+// What each thread has: handles to what all of them share.
+type Server : Own { server(books: Books(), site: shared.Cell(option.Owned(site.Site))) }
+
+proc server.clone(ref s: Server) -> Server {
+  Server.server(shared.clone(s.books), shared.clone(s.site))
+}
+
+proc server.free(s: Server) {
+  let server(books, page) = s;
+  shared.drop(books, store.free);
+  shared.drop(page, proc(p) => match p {
+    none => Unit.unit,
+    some(p) => site.free(p),
+  })
+}
+
+// A file of the page.
+proc file(ref page: option.Owned(site.Site), ref path: Str) -> http.Response {
+  match page {
+    none => http.text(404, "The API is at /api/books, and what it can do at /openapi.json.\n"),
+    some(p) => if path == "/" {
+      site.page(p, "", html.el(Unit, "main"), "")
+    } else {
+      match site.file(p, path) {
+        some(r) => r,
+        none => http.text(404, "There is nothing here.\n"),
+      }
+    },
+  }
+}
+
+// What is asked for besides the API.
+proc rest(ref s: Server, ref q: http.Request) -> http.Response {
+  let path = http.path(q.target);
+  match path {
+    "/openapi.json" => {
+      Str.drop(path);
+      http.json(200, json.to_str(Shop.openapi("Books", "1.0")))
+    },
+    _ => shared.read(s.site, path, proc(ref page, path: Str) => {
+      let r = file(page, path);
+      Str.drop(path);
+      r
+    }),
+  }
+}
+
+proc answer(s: Server, w: http.Waiting, q: http.Request) -> http.Turn(Server) {
+  let r = match wire.answer(
+    q,
+    proc(ref method, ref target, ref body) => Shop.route(
+      s.books, method, target, body, list = list, one = one, add = add, remove = remove
+    ),
+  ) {
+    some(r) => r,
+    none => rest(s, q),
+  };
+  http.drop_request(q);
+  http.Turn.go(s, http.respond(w, r))
+}
+
+proc fail(what: Str) -> i64 {
+  io.eprint_line(what);
+  1
+}
+
+proc serve(port: i64, page: option.Owned(site.Site)) -> i64 {
+  let s = Server.server(shared.new(Store.store(vec.new(Book), 1)), shared.new(page));
+  let r = match net.listen(net.local(port)) {
+    error(code) => fail(std.append("listening: ", io.message(code))),
+    ok(l) => {
+      match net.listener_address(l) {
+        ok(a) => std.print_line(std.append("listening on http://", net.show(a))),
+        error(code) => std.print_line(std.append("listening somewhere: ", io.message(code))),
+      }
+      match http.serve_with(l, 8, http.limits(), s, server.clone, answer, server.free) {
+        ok => 0,
+        error(code) => fail(std.append("accepting: ", io.message(code))),
+      }
+    },
+  };
+  server.free(s);
+  r
+}
+
+proc main() -> i64 {
+  let ok(o) = Options.read() else { stop(status) => status };
+  let options(port, dir) = o;
+  if Str.len(dir) == 0 {
+    Str.drop(dir);
+    serve(port, option.Owned.none())
+  } else {
+    let page = site.open(dir);
+    Str.drop(dir);
+    match page {
+      ok(page) => serve(port, option.Owned.some(page)),
+      failed(why) => fail(why),
+    }
+  }
+}

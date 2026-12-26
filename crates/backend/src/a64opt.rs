@@ -56,6 +56,7 @@ use crate::a64rt::{self, Labels, Os};
 use crate::a64twins;
 use crate::check::Validated;
 use crate::freq::{self, Asks};
+use crate::library::{self, Library};
 use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
@@ -65,7 +66,7 @@ use crate::recent::Recent;
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
-use crate::{a64par, vector, BackendError, Options, Vectors};
+use crate::{a64c, a64par, foreign, vector, BackendError, Options, Vectors};
 use vow_ir::{FuncId, Program};
 
 mod lanes;
@@ -391,10 +392,11 @@ impl Gen<'_> {
     /// that nothing steps over them: a frame that could, which only the plain code has, touches what it takes.
     fn make_room(&mut self) {
         let mut left = self.frame.slots;
-        while left > MAX_FRAME as i64 {
-            self.a.add_imm(SP, SP, -(MAX_FRAME as i64));
+        let step = if self.a.on_any_stack { library::STEP } else { MAX_FRAME as i64 };
+        while left > step {
+            self.a.add_imm(SP, SP, -step);
             self.a.put(a64::store(Mem::X, ZR, SP, 0));
-            left -= MAX_FRAME as i64;
+            left -= step;
         }
         self.a.add_imm(SP, SP, -left);
     }
@@ -704,6 +706,7 @@ impl Gen<'_> {
                     RtFn::Sys(op) => self.rt.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("the program has threads").label(*r),
                     RtFn::Host(_) => unreachable!("`validate_for` rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                 });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(0));
@@ -1248,6 +1251,8 @@ pub(crate) struct Way {
     pub(crate) most_memory: Option<u64>,
     /// `Options::deletes_itself`.
     pub(crate) deletes_itself: bool,
+    /// The program is a library (`library.rs`).
+    pub(crate) library: bool,
 }
 
 /// An executable that does what `program` does, optimised.
@@ -1269,11 +1274,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.bounds_checks, true, &records, functions)
+    executable(program, validated, way, options.library.as_ref(), options.bounds_checks, true, &records, &module.imports, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
-pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
     let layout = &validated.layout;
@@ -1291,26 +1296,35 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
         mopt::check(&f, "plain");
         Ok((i, f, None))
     });
-    executable(program, validated, way, true, false, &records, functions)
+    let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
+    executable(program, validated, way, library, true, false, &records, &imports, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
 
+#[allow(clippy::too_many_arguments)]
 fn executable(
     program: &Program,
     validated: &Validated,
     way: Way,
+    library: Option<&Library>,
     checks: bool,
     optimized: bool,
     records: &Records,
+    // The functions of C that are called.
+    imports: &[usize],
     functions: impl Iterator<Item = Made>,
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
+    crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
+    asm.on_any_stack = way.library;
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
     // `run` comes behind the program's functions.
     func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
+    let first_stub = func_labels.len();
+    func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
@@ -1324,16 +1338,24 @@ fn executable(
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
+        let start = asm.len();
         kernels.add(&f, &mut asm);
         function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
             .map_err(|e| in_func(program, i, e))?;
+        crate::symbols::function(program, i, start as usize, asm.len() as usize, 0);
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }
     }
     kernels.emit(&mut asm);
+    if program.calls_c() {
+        a64c::code(&mut runtime, &mut asm, program, imports, &func_labels, first_stub);
+        if asm.len() > limit {
+            return Err(BackendError::limit("the program exceeds the code size limit"));
+        }
+    }
     // Functions no longer called have no code; nothing refers to them either.
-    runtime.finish(asm, limit)
+    runtime.finish(asm, limit, library)
 }
 
 #[cfg(test)]

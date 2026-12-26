@@ -283,7 +283,7 @@ fn with_imports(imports: Vec<Import>, body: Expr) -> Program {
 }
 
 fn import(params: Vec<Ty>, ret: Ty) -> Import {
-    Import { module: "env".into(), name: "f".into(), params, ret }
+    Import { module: "env".into(), name: "f".into(), params, ret, c: None }
 }
 
 #[test]

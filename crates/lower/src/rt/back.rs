@@ -6,29 +6,37 @@
 //! program that allocates and frees the same large blocks in a loop does not pay that each time, there is a budget: for
 //! each byte that was given back and is needed again four nanoseconds have to pass before more is given back, and the budget may run
 //! ahead of that by three quarters of the bytes of the heap ([`NEXT`], [`CREDIT`]). What is allocated is taken to be memory that was given
-//! back as long as there is any ([`CLEAN`]), but for what the heap has grown by, which is new ([`USED`]): vectors that grow by copying
-//! allocate twice what they hold in the end. So a loop that frees the whole heap in each round gets all of it again once at the start.
+//! back as long as there is any ([`CLEAN`]), but for what the heap has grown by, which is new ([`USED`]).
+//! So a loop that frees the whole heap in each round gets all of it again once at the start.
+//!
+//! A program that grows, for example by copying its vectors into larger ones, frees blocks on the way and needs them again soon. If that used up
+//! the budget, nothing would go back when it drops everything. So until less is in use than before it last became more ([`LOW`]), memory
+//! is given back only if the budget could still pay for all of it being needed again ([`kept_for_the_drop`]). Then what was
+//! charged and what can still be is never more than the three quarters, however often blocks are copied on the way.
 //! A program that drops what it has and does not allocate any more pays nothing for that.
 //!
 //! With threads all of this runs with the lock held. Blocks in quick lists, in the store and those that
-//! threads keep are in use for the heap, so they stay. A program for WebAssembly has none of this: a module cannot
-//! give memory back.
+//! threads keep are in use for the heap, so they stay. A library for C has all of this, and a program for
+//! WebAssembly none: a module cannot give memory back.
 
 use super::*;
 use vow_ir::{SysOp, DISCARD};
 
 /// The bytes that became free since it was last looked whether to give memory back.
 pub const FREED: i64 = QUICK_BASE + SMALL_LIMIT / 2;
-/// The time, in nanoseconds of the monotonic clock, at which what was needed again so far is made up for.
-pub const NEXT: i64 = FREED + 8;
-/// Where the clock writes seconds and nanoseconds.
-const NOW: i64 = FREED + 16;
+/// [`LIVE_BYTES`] at the look before it last became more from one look to the next.
+const LOW: i64 = FREED + 8;
+/// Where the clock writes seconds and nanoseconds. Both words are read before that and written after it.
+const NOW: i64 = FREED;
+/// The time, in nanoseconds of the monotonic clock, at which what was needed again so far is made up for, or that of the last look
+/// if that is later.
+pub const NEXT: i64 = FREED + 16;
 /// [`LIVE_BYTES`] when it was last looked.
-const LIVED: i64 = FREED + 32;
+const LIVED: i64 = FREED + 24;
 /// The bytes that were given back and, as far as is known, not needed again.
-const CLEAN: i64 = FREED + 40;
+const CLEAN: i64 = FREED + 32;
 /// The end of what was ever used of the heap, when it was last looked.
-const USED: i64 = FREED + 48;
+const USED: i64 = FREED + 40;
 const _: () = assert!(USED + 8 <= HEAP_START);
 /// A program for tests does not wait: its clock stands still, and its blocks are small.
 const NS_PER_BYTE: i64 = if cfg!(test) { 0 } else { 4 };
@@ -42,6 +50,16 @@ pub const LEAST: i64 = if cfg!(test) { 1 << 10 } else { 1 << 20 };
 pub(crate) const PAGE: i64 = 1 << 16;
 /// The list of the class that begins at [`LEAST`].
 const FIRST: i64 = CLASS_BASE + 8 * (64 + 8 * (LEAST / 1024).ilog2() as i64);
+
+/// The bytes for which there has to be credit left if memory is given back now, so that a program that grows does not use up what it
+/// needs when it drops everything: all that is free and can be needed again before that. It is 0 while the program drops what it has:
+/// less is in use than before it last became more, or less than a quarter of the heap. That less is in use than when it was last looked says
+/// nothing: a program that first makes larger copies of all its arrays and then drops the old ones is growing.
+fn kept_for_the_drop(heap: &Expr, low: Expr) -> Expr {
+    let live = || load(int(LIVE_BYTES));
+    let grows = if_(lt(mul(live(), int(4)), heap.clone()), int(0), sub(heap.clone(), live()), Ty::I64);
+    if_(lt(live(), low), int(0), grows, Ty::I64)
+}
 
 impl FnTable {
     /// After `size` bytes have become free. The bookkeeping of the heap is done, and with threads its lock is held.
@@ -76,6 +94,10 @@ impl FnTable {
                 let clock = prim(PrimOp::Sys(SysOp::ClockGettime), vec![int(MONOTONIC), int(NOW)]);
                 let clock = fb.let_(Ty::I64, clock, |_, _| Expr::Unit);
                 let now = add(mul(load(int(NOW)), int(1_000_000_000)), load(int(NOW + 8)));
+                // What `LOW` is from now on. As much in use as before is not more.
+                let becomes = if_(lt(load(int(LIVED)), load(int(LIVE_BYTES))), load(int(LIVED)), load(int(LOW)), Ty::I64);
+                let local = fb.fresh(Ty::I64);
+                let low = loc(local);
                 let heap = untouched(fb);
                 let look = fb.let_(Ty::I64, heap, |fb, heap| {
                     fb.let_(Ty::I64, now, |fb, now| {
@@ -86,8 +108,9 @@ impl FnTable {
                         let again = max(fb, int(0), more);
                         let again = fb.let_(Ty::I64, again, |_, a| if_(lt(load(int(CLEAN)), a.clone()), load(int(CLEAN)), a, Ty::I64));
                         let charge = fb.let_(Ty::I64, again, |fb, again| {
-                            let from = max(fb, load(int(NEXT)), now.clone());
-                            let next = store(int(NEXT), add(from, mul(again.clone(), int(NS_PER_BYTE))));
+                            // `NEXT` was the time of the last look or later. So the time since then counts for what was needed again since then.
+                            let next = max(fb, add(load(int(NEXT)), mul(again.clone(), int(NS_PER_BYTE))), now.clone());
+                            let next = store(int(NEXT), next);
                             let looked = vec![next, store(int(LIVED), load(int(LIVE_BYTES))), store(int(USED), heap.clone())];
                             fb.seqs(looked, store(int(CLEAN), sub(load(int(CLEAN)), again)))
                         });
@@ -103,13 +126,15 @@ impl FnTable {
                             });
                             let clean = store(int(CLEAN), sub(heap.clone(), load(int(LIVE_BYTES))));
                             let all = call(me, vec![int(FIRST), load(int(FIRST))]);
-                            let time = le(load(int(NEXT)), add(now, mul(heap, int(CREDIT))));
+                            let ahead = add(load(int(NEXT)), mul(kept_for_the_drop(&heap, low.clone()), int(NS_PER_BYTE)));
+                            let time = le(ahead, add(now, mul(heap, int(CREDIT))));
                             if_(time, fb.seqs(vec![clean, above], all), Expr::Unit, Ty::Unit)
                         };
-                        fb.seq(charge, give)
+                        fb.seqs(vec![store(int(FREED), int(0)), store(int(LOW), low.clone()), charge], give)
                     })
                 });
-                let look = fb.seqs(vec![store(int(FREED), int(0)), clock], look);
+                let look = fb.seq(clock, look);
+                let look = Expr::Let { local, val: Box::new(becomes), body: Box::new(look) };
                 if_(lt(n.clone(), int(every)), store(int(FREED), n), look, Ty::Unit)
             });
             fb.finish("rt.give_back", Ty::Unit, ne0(slot, walk, start, Ty::Unit))

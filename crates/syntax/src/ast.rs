@@ -440,6 +440,25 @@ pub struct Ctor {
     pub span: Span,
 }
 
+/// `@name(args)`: something that a `derive` reads.
+#[derive(Clone, Debug)]
+pub struct Attr {
+    pub on: Place,
+    pub name: Ident,
+    /// Nobody looks names up in these, or checks them.
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
+/// What an [`Attr`] stands behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Type,
+    Ctor(usize),
+    /// Of this constructor, this field.
+    Field(usize, usize),
+}
+
 /// The condition after the `where` of something that has only one: of the constructor with the
 /// fields or the operation with the parameters `params`, as the parser gives them.
 pub fn condition(params: &[Param]) -> Option<&Param> {
@@ -455,8 +474,9 @@ pub enum Decl {
         ctors: Vec<Ctor>,
         /// `type T = base where ..`, with the constructor `of` and its field `self`.
         refines: bool,
-        /// The words of `derive (..)`.
+        /// The words of `derive (..)`: one of `derive::WORDS`, or the name of a function.
         derives: Vec<Ident>,
+        attrs: Vec<Attr>,
         span: Span,
     },
     Fn {
@@ -514,6 +534,12 @@ pub enum Decl {
     },
     /// `instance interface(of(params)) where .. { members }`.
     Instance(Box<Instance>),
+    /// `extern "C" ..`, which [`crate::foreign`] turns into ordinary declarations.
+    Foreign {
+        name: Ident,
+        what: crate::foreign::Declared,
+        span: Span,
+    },
 }
 
 /// `fn name(params) -> ret;` or `law name(params) -> ret;` in an interface, or with a body, which
@@ -561,7 +587,8 @@ impl Decl {
             | Decl::TypeConst { span, .. }
             | Decl::Axiom { span, .. }
             | Decl::Interface { span, .. }
-            | Decl::Service { span, .. } => *span,
+            | Decl::Service { span, .. }
+            | Decl::Foreign { span, .. } => *span,
             Decl::Instance(i) => i.span,
         }
     }

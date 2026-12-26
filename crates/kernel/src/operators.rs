@@ -10,7 +10,7 @@ use vow_core::builtins::*;
 use vow_core::{Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
-use crate::pretty::render;
+use crate::pretty::{render, written};
 use crate::term_util::{mk, spine};
 use crate::value::{is_hole, vglobal, Head, Val, V};
 
@@ -69,7 +69,7 @@ impl Checker<'_> {
     }
 
     /// The call of `member` for the type `ty` with `args`, each with what it is when it is elaborated already, and
-    /// the text that starts it.
+    /// the text that starts it, with whether that leaves something out.
     pub(crate) fn call_member(
         &mut self,
         ctx: &mut Ctx,
@@ -77,10 +77,11 @@ impl Checker<'_> {
         args: Vec<(TermRef, Option<TermRef>)>,
         span: Span,
         (mode, pos): (Mode, Pos),
-    ) -> R<(TermRef, V, String)> {
-        let f = self.member(ctx, ty, member, span)?;
-        let own: Vec<String> = spine(&f).1.iter().map(|(a, _)| render(a, &ctx.names) + ", ").collect();
-        let start = format!("{}({}", render(&mk(spine(&f).0.clone()), &ctx.names), own.concat());
+    ) -> R<(TermRef, V, (String, bool))> {
+        let f = self.member(ctx, ty, member, false, span)?;
+        let own: Vec<(String, bool)> = spine(&f).1.iter().map(|(a, _)| written(a, &ctx.names)).collect();
+        let first: String = own.iter().map(|(a, _)| format!("{a}, ")).collect();
+        let start = (format!("{}({first}", render(spine(&f).0, &ctx.names)), own.iter().any(|a| a.1));
         let mut ready: Vec<Option<TermRef>> = vec![None; own.len()];
         let mut call = f;
         for (arg, done) in args {
@@ -91,49 +92,68 @@ impl Checker<'_> {
         Ok((e, ty, start))
     }
 
-    /// The call `t` of an operator of `i64`, when it is one for another type. Otherwise the first operand,
-    /// if it was looked at, goes into `given`.
-    pub(crate) fn operator(
+    /// Whether `t` is a call of an operator of `i64` that may be one for another type.
+    pub(crate) fn may_be_operator(&self, ctx: &Ctx, t: &Term) -> bool {
+        operands(t).is_some_and(|(_, _, a, _)| self.may_have_instance(ctx, a))
+    }
+
+    /// The type of the call `t` of an operator, whose first operand says for which type it is. An operand that is
+    /// itself an operator comes back here, so this has nothing on the stack that it can do without.
+    #[inline(never)]
+    pub(crate) fn infer_operator(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let given = match operands(t) {
+            Some((_, _, a, _)) => vec![self.infer(ctx, a, mode, Pos::Place)?],
+            None => Vec::new(),
+        };
+        if given.first().is_some_and(|(_, ty)| is_number(ty)) {
+            return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
+        }
+        self.operator_of(ctx, t, (goal, given), mode, pos)
+    }
+
+    /// [`Checker::infer_operator`] when the first operand, in `given`, does not have the type `i64` as it is.
+    #[inline(never)]
+    fn operator_of(
         &mut self,
         ctx: &mut Ctx,
         t: &Term,
-        given: &mut Vec<(TermRef, V)>,
+        (goal, given): (Option<V>, Vec<(TermRef, V)>),
         mode: Mode,
         pos: Pos,
-    ) -> R<Option<(TermRef, V)>> {
-        let Term::App { fun, arg: b, .. } = t else { return Ok(None) };
-        let Term::App { fun, arg: a, .. } = &**fun else { return Ok(None) };
-        let Term::Global { name, span } = &**fun else { return Ok(None) };
-        let Some((_, member)) = OPERATORS.iter().find(|(n, _)| *n == &**name) else { return Ok(None) };
-        if !given.is_empty() || !self.may_have_instance(ctx, a) {
-            return Ok(None);
-        }
-        let found = self.infer(ctx, a, mode, Pos::Place)?;
-        if is_number(&found.1) {
-            given.push(found);
-            return Ok(None);
-        }
-        let (ae, aty) = self.look_through(ctx, found.clone(), &|me, ty| me.refined(ty).is_none(), a.span(), mode, Pos::Place)?;
+    ) -> R<(TermRef, V)> {
+        let (Some((name, member, a, b)), Some(found)) = (operands(t), given.first().cloned()) else {
+            return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
+        };
+        let span = name.span();
+        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), a.span(), mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
         }
         // A refinement of the numbers has their operators, and not those of the instance for `i64`.
         if is_number(&aty) {
-            given.push(found);
-            return Ok(None);
+            return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
         }
         if !self.has_member(ctx, &aty, member) {
-            return Ok(None);
+            return self.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos);
         }
         let (a, b) = ((a.clone(), Some(ae)), (b.clone(), None));
-        if &**name != I64_LT {
-            let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![a, b], *span, (mode, pos))?;
-            return Ok(Some((e, ty)));
+        if !matches!(&**name, Term::Global { name, .. } if &**name == I64_LT) {
+            let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![a, b], span, (mode, pos))?;
+            return Ok((e, ty));
         }
         // `a < b` is `!(b <= a)`.
-        let (le, _, _) = self.call_member(ctx, (&aty, member), vec![b, a], *span, (mode, Pos::Other))?;
-        Ok(Some((mk(Term::App { fun: mk(Term::Global { name: NOT.into(), span: *span }), arg: le, span: t.span() }), vglobal(BOOL))))
+        let (le, _, _) = self.call_member(ctx, (&aty, member), vec![b, a], span, (mode, Pos::Other))?;
+        Ok((mk(Term::App { fun: mk(Term::Global { name: NOT.into(), span }), arg: le, span: t.span() }), vglobal(BOOL)))
     }
+}
+
+/// The operator that `t` calls, the member that it is for another type, and its operands.
+fn operands(t: &Term) -> Option<(&TermRef, &'static str, &TermRef, &TermRef)> {
+    let Term::App { fun, arg: b, .. } = t else { return None };
+    let Term::App { fun: head, arg: a, .. } = &**fun else { return None };
+    let Term::Global { name, .. } = &**head else { return None };
+    let (_, member) = OPERATORS.iter().find(|(n, _)| *n == &**name)?;
+    Some((head, member, a, b))
 }
 
 fn is_number(ty: &V) -> bool {

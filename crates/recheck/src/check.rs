@@ -1,12 +1,13 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
-use vow_core::{Decl, Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
+use vow_core::{Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
 use crate::facts::{Atoms, Written};
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
+use crate::member::{asked, asked_of, Known};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Mode {
@@ -52,9 +53,11 @@ pub(crate) struct Checker<'g> {
     pub loops: Vec<Frame>,
     /// The uses of values of proc types seen so far (procs.rs).
     pub effects: u64,
+    /// The laws of instances whose types are known (member.rs).
+    pub laws: Vec<Known>,
 }
 
-fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
+pub(crate) fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diag::new(code, span, msg))
 }
 
@@ -68,7 +71,7 @@ fn ghost_if(m: Mult, mode: Mode) -> Mode {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0 }
+        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0, laws: Vec::new() }
     }
 
     fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -276,7 +279,7 @@ impl<'g> Checker<'g> {
             Term::Continue { span, .. } | Term::Break { span, .. } => {
                 err(E_CANNOT_INFER, *span, "`continue` and `break` need a known type")
             }
-            Term::Field { span, .. } => err(E_NOT_ELABORATED, *span, "a field access"),
+            Term::Field { .. } => self.law(ctx, t, mode),
             Term::LeftOut { span } => err(E_NOT_ELABORATED, *span, "an argument that is left out"),
             Term::ByType { span, .. } => err(E_NOT_ELABORATED, *span, "a call without its function"),
         }
@@ -400,13 +403,22 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, &head, mode, Pos::Other)?,
         };
+        // The type that the parameters for members after it are about, and the name of its parameter.
+        let mut of: Option<(Name, &TermRef)> = None;
         for a in &args {
             let p = self.m.whnf(ctx, &fty)?;
-            let Term::Pi { mult, dom, cod, .. } = &*p else {
+            let Term::Pi { mult, name, dom, cod, .. } = &*p else {
                 return err(E_NOT_FUNCTION, a.span(), "applying a term that is not a function");
             };
             let apos = if *mult == Mult::Ref { Pos::Place } else { Pos::Other };
             self.check(ctx, a, dom, ghost_if(*mult, mode), apos)?;
+            if asked(name).is_none() {
+                of = Some((name.clone(), a));
+            } else if let Some((member, ty)) = of.as_ref().and_then(|(of, ty)| Some((asked_of(name, of)?, *ty))) {
+                if !self.fits(ctx, a, ty, member)? {
+                    return err(E_MEMBER, a.span(), format!("the argument for `{name}` is another member, or that of another type"));
+                }
+            }
             fty = self.m.subst1(cod, a)?;
         }
         if rec_call {
@@ -875,24 +887,6 @@ fn distances(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> Vec<usize> {
         frontier = next;
     }
     dist
-}
-
-/// Whether a declaration contains a hole anywhere.
-pub(crate) fn has_hole(d: &Decl) -> bool {
-    let is_hole = &mut |t: &Term| matches!(t, Term::Hole { .. });
-    let params = |ps: &[vow_core::Param], f: &mut dyn FnMut(&Term) -> bool| ps.iter().any(|p| any_node(&p.ty, f));
-    match d {
-        Decl::Data(d) => params(&d.params, is_hole) || d.ctors.iter().any(|c| params(&c.fields, is_hole)),
-        Decl::Fn(_) | Decl::Rec(_) => d.fns().any(|f| {
-            params(&f.params, is_hole)
-                || any_node(&f.ret, is_hole)
-                || any_node(&f.body, is_hole)
-                || f.decreases.as_ref().is_some_and(|m| any_node(m, is_hole))
-        }),
-        Decl::Axiom(a) => any_node(&a.ty, is_hole),
-        Decl::Extern(e) => params(&e.params, is_hole) || any_node(&e.ret, is_hole),
-        Decl::TypeConst(c) => params(&c.params, is_hole),
-    }
 }
 
 /// Whether `infer` finds the type of `t` without being told what is expected: everywhere

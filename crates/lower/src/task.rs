@@ -120,6 +120,7 @@ impl Lowerer<'_> {
             body: e.ret.clone(),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             span: e.span,
         };

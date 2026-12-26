@@ -12,9 +12,7 @@
 type std.Empty {}
 
 // From an impossible value, anything follows.
-fn std.absurd(ghost A: Type, e: std.Empty) -> A {
-  match e {}
-}
+fn std.absurd(ghost A: Type, e: std.Empty) -> A { match e {} }
 
 // ----- Equality, derived from Eq.elim -----
 
@@ -22,33 +20,35 @@ fn std.sym(ghost A: Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A,
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a))
 }
 
-fn std.trans(ghost A: Type, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c) {
-  Eq.elim(A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
-    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a)))
+fn std.trans(
+  ghost A: Type, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)
+) -> Eq(A, a, c) {
+  Eq.elim(
+    A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
+    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a))
+  )
 }
 
-fn std.cong(ghost A: Type, ghost B: Type, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b)) {
+fn std.cong(
+  ghost A: Type, ghost B: Type, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)
+) -> Eq(B, f(a), f(b)) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(B, f(a), f(y)), h, refl(B, f(a)))
 }
 
 // Rewrites the type of `x` along `h`. `x` is a runtime value; only its type changes.
-fn std.subst(ghost A: Type, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)) -> P(b) {
+fn std.subst(
+  ghost A: Type, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)
+) -> P(b) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => P(y), h, x)
 }
 
 // ----- Bool -----
 
-fn std.not(b: Bool) -> Bool {
-  if b { false } else { true }
-}
+fn std.not(b: Bool) -> Bool { if b { false } else { true } }
 
-fn std.and(a: Bool, b: Bool) -> Bool {
-  a && b
-}
+fn std.and(a: Bool, b: Bool) -> Bool { a && b }
 
-fn std.or(a: Bool, b: Bool) -> Bool {
-  a || b
-}
+fn std.or(a: Bool, b: Bool) -> Bool { a || b }
 
 // ----- The order of i64 -----
 // `<` and `<=` are the signed order of 64-bit integers, a total order on a finite set.
@@ -60,22 +60,44 @@ fn std.or(a: Bool, b: Bool) -> Bool {
 fn std.le_refl(ghost a: i64) -> Eq(Bool, a <= a, true) { auto }
 
 // a < b and b < c give a < c (transitivity of the strict order).
-fn std.lt_trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a < b, true), ghost h2: Eq(Bool, b < c, true)) -> Eq(Bool, a < c, true) { auto }
+fn std.lt_trans(
+  ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a < b, true),
+  ghost h2: Eq(Bool, b < c, true)
+) -> Eq(Bool, a < c, true) {
+  auto
+}
 
 // a <= b and b <= c give a <= c (transitivity of the order).
-fn std.le_trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a <= b, true), ghost h2: Eq(Bool, b <= c, true)) -> Eq(Bool, a <= c, true) { auto }
+fn std.le_trans(
+  ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a <= b, true),
+  ghost h2: Eq(Bool, b <= c, true)
+) -> Eq(Bool, a <= c, true) {
+  auto
+}
 
 // a < b gives a <= b (the strict order is contained in the order).
-fn std.lt_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, true)) -> Eq(Bool, a <= b, true) { auto }
+fn std.lt_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, true)) -> Eq(Bool, a <= b, true) {
+  auto
+}
 
 // not a < b gives b <= a (totality: either a < b or b <= a).
-fn std.not_lt(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, false)) -> Eq(Bool, b <= a, true) { auto }
+fn std.not_lt(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, false)) -> Eq(
+  Bool, b <= a, true
+) {
+  auto
+}
 
 // not a <= b gives b < a (totality: either a <= b or b < a).
-fn std.not_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a <= b, false)) -> Eq(Bool, b < a, true) { auto }
+fn std.not_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a <= b, false)) -> Eq(
+  Bool, b < a, true
+) {
+  auto
+}
 
 // a == b gives a = b (i64.eq compares the 64 bits, which are the whole value).
-fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> Eq(i64, a, b) { auto }
+fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> Eq(i64, a, b) {
+  auto
+}
 
 // ----- Smallest, largest, magnitude -----
 // Each unfolds to an `if`, which `auto` treats as an unknown; the laws say what it is about.
@@ -88,27 +110,49 @@ fn std.max(a: i64, b: i64) -> i64 { if a < b { b } else { a } }
 fn std.abs(a: i64) -> i64 { if a < 0 { -a } else { a } }
 
 fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true) {
-  match a < b as z returns Eq(Bool, if z { a } else { b } <= a, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, if z { a } else { b } <= a, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 fn std.min_le_right(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= b, true) {
-  match a < b as z returns Eq(Bool, if z { a } else { b } <= b, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, if z { a } else { b } <= b, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
-fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)) -> Eq(Bool, c <= std.min(a, b), true) {
-  match a < b as z returns Eq(Bool, c <= if z { a } else { b }, true) { true => auto, false => auto }
+fn std.le_min(
+  c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)
+) -> Eq(Bool, c <= std.min(a, b), true) {
+  match a < b as z returns Eq(Bool, c <= if z { a } else { b }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 fn std.le_max_left(a: i64, b: i64) -> Eq(Bool, a <= std.max(a, b), true) {
-  match a < b as z returns Eq(Bool, a <= if z { b } else { a }, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, a <= if z { b } else { a }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true) {
-  match a < b as z returns Eq(Bool, b <= if z { b } else { a }, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, b <= if z { b } else { a }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
-fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true) {
-  match a < 0 as z returns Eq(Bool, 0 <= if z { -a } else { a }, true) { true => auto, false => auto }
+fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(
+  Bool, 0 <= std.abs(a), true
+) {
+  match a < 0 as z returns Eq(Bool, 0 <= if z { -a } else { a }, true) {
+    true => auto,
+    false => auto,
+  }
 }
 
 // ----- Strings -----
@@ -187,9 +231,7 @@ fn std.push_i64(s: Str, n: i64) -> Str {
 }
 
 // Appends a newline.
-fn std.push_newline(s: Str) -> Str {
-  Str.push(s, '\n')
-}
+fn std.push_newline(s: Str) -> Str { Str.push(s, '\n') }
 
 // Prints `s` and frees it.
 proc std.print(s: Str) -> Unit {
@@ -209,21 +251,42 @@ proc std.print_line(s: Str) -> Unit {
 // Equal truth values.
 fn std.eq_bool(a: Bool, b: Bool) -> Bool { if a { b } else { !b } }
 
-fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b) {
+fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true))
+  -> Eq(Bool, a, b) {
   if a {
-    if b { fn(ghost h: Eq(Bool, true, true)) => refl(Bool, true) } else { fn(ghost h: Eq(Bool, false, true)) => auto }
+    if b {
+      fn(ghost h: Eq(Bool, true, true)) => refl(Bool, true)
+    } else {
+      fn(ghost h: Eq(Bool, false, true)) => auto
+    }
   } else {
-    if b { fn(ghost h: Eq(Bool, false, true)) => auto } else { fn(ghost h: Eq(Bool, true, true)) => refl(Bool, false) }
+    if b {
+      fn(ghost h: Eq(Bool, false, true)) => auto
+    } else {
+      fn(ghost h: Eq(Bool, true, true)) => refl(Bool, false)
+    }
   }
 }
 
-fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b) { std.eq_bool_at(a, b)(h) }
+fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(
+  Bool, a, b
+) {
+  std.eq_bool_at(a, b)(h)
+}
 
-fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b) { match a { unit => match b { unit => refl(Unit, Unit.unit) } } }
+fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b) {
+  match a { unit => match b { unit => refl(Unit, Unit.unit) } }
+}
 
 // `false` is not `true`, so anything follows.
 fn std.impossible(ghost A: Type, ghost h: Eq(Bool, false, true)) -> A {
-  std.absurd(A, Eq.elim(Bool, false, true, fn(y: Bool, e: Eq(Bool, false, y)) => if y { std.Empty } else { Unit }, h, Unit.unit))
+  std.absurd(
+    A,
+    Eq.elim(
+      Bool, false, true, fn(y: Bool, e: Eq(Bool, false, y)) => if y { std.Empty } else { Unit }, h,
+      Unit.unit
+    ),
+  )
 }
 
 // Numbers as keys: a NaN is equal to a NaN, and `-0.0` to `0.0`. So everything is equal to itself.
@@ -232,21 +295,36 @@ fn std.eq_float(a: f64, b: f64) -> Bool { a ==. b || (a !=. a && b !=. b) }
 // Which comes first: -1 for `a`, 1 for `b`, 0 when they are equal.
 fn std.cmp_int(a: i64, b: i64) -> i64 { if a < b { -1 } else if b < a { 1 } else { 0 } }
 
-fn std.cmp_bool(a: Bool, b: Bool) -> i64 { if a { if b { 0 } else { 1 } } else { if b { -1 } else { 0 } } }
+fn std.cmp_bool(a: Bool, b: Bool) -> i64 {
+  if a { if b { 0 } else { 1 } } else { if b { -1 } else { 0 } }
+}
 
 // A NaN comes after every number.
 fn std.cmp_float(a: f64, b: f64) -> i64 {
-  if a <. b { -1 } else if b <. a { 1 } else if a ==. b { 0 } else { std.cmp_bool(a !=. a, b !=. b) }
+  if a <. b {
+    -1
+  } else if b <. a {
+    1
+  } else if a ==. b {
+    0
+  } else {
+    std.cmp_bool(a !=. a, b !=. b)
+  }
 }
 
-fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i {
+fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(a) - i {
   if i < Str.len(a) {
     if i < Str.len(b) {
       let x = Str.byte(a, i);
       let y = Str.byte(b, i);
       if x == y { std.cmp_str_from(a, b, i + 1) } else { std.cmp_int(x, y) }
-    } else { 1 }
-  } else { if i < Str.len(b) { -1 } else { 0 } }
+    } else {
+      1
+    }
+  } else {
+    if i < Str.len(b) { -1 } else { 0 }
+  }
 }
 
 // By the values of the bytes: a string comes after its beginnings.
@@ -260,16 +338,25 @@ fn std.append(out: Str, s: Str) -> Str {
 }
 
 // `n` times `)`.
-fn std.close(out: Str, n: i64) -> Str decreases n { if 0 < n { std.close(Str.push(out, ')'), n - 1) } else { out } }
+fn std.close(out: Str, n: i64) -> Str decreases n {
+  if 0 < n { std.close(Str.push(out, ')'), n - 1) } else { out }
+}
 
 fn std.show_bool(b: Bool) -> Str { if b { "true" } else { "false" } }
 
 fn std.show_digit(out: Str, d: i64) -> Str {
   let d = i64.and(d, 15);
-  if 0 <= d && d < 10 { Str.push(out, d + '0') } else if 10 <= d && d < 16 { Str.push(out, d + 87) } else { out }
+  if 0 <= d && d < 10 {
+    Str.push(out, d + '0')
+  } else if 10 <= d && d < 16 {
+    Str.push(out, d + 87)
+  } else {
+    out
+  }
 }
 
-fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i {
+fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(s) - i {
   if i < Str.len(s) {
     let b = Str.byte(s, i);
     let out = match b {
@@ -279,11 +366,16 @@ fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true))
       '\t' => Str.concat(out, "\\t"),
       '\r' => Str.concat(out, "\\r"),
       '\0' => Str.concat(out, "\\0"),
-      _ => if b < 32 || b == 127 { std.show_digit(std.show_digit(Str.concat(out, "\\x"), i64.shr_u(b, 4)), b) }
-           else { Str.push(out, b, Str.byte_lo(s, i, auto, auto), Str.byte_hi(s, i, auto, auto)) },
+      _ => if b < 32 || b == 127 {
+        std.show_digit(std.show_digit(Str.concat(out, "\\x"), i64.shr_u(b, 4)), b)
+      } else {
+        Str.push(out, b, Str.byte_lo(s, i, auto, auto), Str.byte_hi(s, i, auto, auto))
+      },
     };
     std.show_from(out, s, i + 1)
-  } else { Str.push(out, '"') }
+  } else {
+    Str.push(out, '"')
+  }
 }
 
 // `s` as a literal of the language, with its quotes.
@@ -291,29 +383,48 @@ fn std.show_str(ref s: Str) -> Str { std.show_from("\"", s, 0) }
 
 // ----- The laws of `std.cmp_str` -----
 
-fn std.cmp_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
+fn std.cmp_step(
+  ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i
+) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_str_from(a, b, i + 1, auto))
+  where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
   ghost let u = std.cmp_str_from.unfold(a, b, i, lo);
   auto
 }
-fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_int(Str.byte(a, i, lo, ha), Str.byte(b, i, lo, hb))) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)) {
+fn std.cmp_differ(
+  ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i
+) -> Eq(
+  i64, std.cmp_str_from(a, b, i, lo), std.cmp_int(Str.byte(a, i, lo, ha), Str.byte(b, i, lo, hb))
+)
+  where ha: i < Str.len(a), hb: i < Str.len(b),
+    !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)) {
   ghost let u = std.cmp_str_from.unfold(a, b, i, lo);
   auto
 }
-fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b)) {
+fn std.cmp_ends(
+  ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i
+) -> Eq(
+  i64, std.cmp_str_from(a, b, i, lo),
+  if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }
+)
+  where !(i < Str.len(a) && i < Str.len(b)) {
   ghost let u = std.cmp_str_from.unfold(a, b, i, lo);
   auto
 }
 // The other way around it is the other sign.
-fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, b, i, lo) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i {
+fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(
+  a, b, i, lo
+) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i {
   if i < Str.len(a) && i < Str.len(b) with h {
-    if Str.byte(a, i) == Str.byte(b, i) with e {
+    ghost let ha: i < Str.len(a) = auto;
+    ghost let hb: i < Str.len(b) = auto;
+    if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) with e {
       ghost let r = std.cmp_str_from_sign(a, b, i + 1, auto);
-      ghost let x = std.cmp_step(a, b, i, lo);
-      ghost let y = std.cmp_step(b, a, i, lo);
+      ghost let x = std.cmp_step(a, b, i, lo, ha, hb, e);
+      ghost let y = std.cmp_step(b, a, i, lo, hb, ha, auto);
       auto
     } else {
-      ghost let x = std.cmp_differ(a, b, i, lo);
-      ghost let y = std.cmp_differ(b, a, i, lo);
+      ghost let x = std.cmp_differ(a, b, i, lo, ha, hb, auto);
+      ghost let y = std.cmp_differ(b, a, i, lo, hb, ha, auto);
       auto
     }
   } else {
@@ -322,39 +433,52 @@ fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> st
     auto
   }
 }
-fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, c, i, lo) <= 0 where ab: std.cmp_str_from(a, b, i, lo) <= 0, bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i {
+fn std.cmp_str_from_trans(
+  ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i
+) -> std.cmp_str_from(a, c, i, lo) <= 0
+  where ab: std.cmp_str_from(a, b, i, lo) <= 0,
+    bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i {
   if i < Str.len(a) with ha {
     if i < Str.len(b) with hb {
       if i < Str.len(c) with hc {
-        if Str.byte(a, i) == Str.byte(b, i) with e {
-          ghost let x = std.cmp_step(a, b, i, lo);
-          if Str.byte(b, i) == Str.byte(c, i) with f {
-            ghost let y = std.cmp_step(b, c, i, lo);
-            ghost let z = std.cmp_step(a, c, i, lo);
+        if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) with e {
+          ghost let x = std.cmp_step(a, b, i, lo, ha, hb, e);
+          if Str.byte(b, i, lo, hb) == Str.byte(c, i, lo, hc) with f {
+            ghost let y = std.cmp_step(b, c, i, lo, hb, hc, f);
+            ghost let z = std.cmp_step(a, c, i, lo, ha, hc, auto);
             ghost let r = std.cmp_str_from_trans(a, b, c, i + 1, auto, auto, auto);
             auto
           } else {
-            ghost let y = std.cmp_differ(b, c, i, lo);
-            ghost let z = std.cmp_differ(a, c, i, lo);
+            ghost let y = std.cmp_differ(b, c, i, lo, hb, hc, auto);
+            ghost let z = std.cmp_differ(a, c, i, lo, ha, hc, auto);
             auto
           }
         } else {
-          ghost let x = std.cmp_differ(a, b, i, lo);
-          if Str.byte(b, i) == Str.byte(c, i) with f {
-            ghost let z = std.cmp_differ(a, c, i, lo);
+          ghost let x = std.cmp_differ(a, b, i, lo, ha, hb, auto);
+          if Str.byte(b, i, lo, hb) == Str.byte(c, i, lo, hc) with f {
+            ghost let z = std.cmp_differ(a, c, i, lo, ha, hc, auto);
             auto
           } else {
-            ghost let y = std.cmp_differ(b, c, i, lo);
-            ghost let z = std.cmp_differ(a, c, i, lo);
+            ghost let y = std.cmp_differ(b, c, i, lo, hb, hc, auto);
+            ghost let z = std.cmp_differ(a, c, i, lo, ha, hc, auto);
             auto
           }
         }
-      } else { ghost let y = std.cmp_ends(b, c, i, lo); auto }
-    } else { ghost let x = std.cmp_ends(a, b, i, lo); auto }
-  } else { ghost let z = std.cmp_ends(a, c, i, lo); auto }
+      } else {
+        ghost let y = std.cmp_ends(b, c, i, lo);
+        auto
+      }
+    } else {
+      ghost let x = std.cmp_ends(a, b, i, lo);
+      auto
+    }
+  } else {
+    ghost let z = std.cmp_ends(a, c, i, lo);
+    auto
+  }
 }
-// ----- What the operators call (LANGUAGE.md 5.12) -----
 
+// ----- What the operators call (LANGUAGE.md 5.12) -----
 
 // `==` and `!=`.
 interface std.Equal(T: Own) {
@@ -369,80 +493,213 @@ interface std.Ord(T: Own) {
   fn le(ref a: T, ref b: T) -> Bool;
   law le_total(a: T, b: T) -> le(a, b) || le(b, a);
   law le_trans(a: T, b: T, c: T) -> le(a, c) where le(a, b), le(b, c);
-  law le_refl(a: T) -> le(a, a) { le_total(a, a); auto }
+  law le_refl(a: T) -> le(a, a) {
+    le_total(a, a);
+    auto
+  }
 }
 
 // The text of a value in `$"{x}"` and `print`.
-interface std.Show(T: Own) { fn show(ref a: T) -> Str; }
+interface std.Show(T: Own) {
+  fn show(ref a: T) -> Str;
+}
 
 // `+`, `-` and `*`.
-interface std.Add(T: Own) { fn add(ref a: T, ref b: T) -> T; }
-interface std.Sub(T: Own) { fn sub(ref a: T, ref b: T) -> T; }
-interface std.Mul(T: Own) { fn mul(ref a: T, ref b: T) -> T; }
+interface std.Add(T: Own) {
+  fn add(ref a: T, ref b: T) -> T;
+}
+interface std.Sub(T: Own) {
+  fn sub(ref a: T, ref b: T) -> T;
+}
+interface std.Mul(T: Own) {
+  fn mul(ref a: T, ref b: T) -> T;
+}
 
 instance std.Equal(i64) by derive
-instance std.Equal(Bool) { fn eq(a, b) { std.eq_bool(a, b) } }
+instance std.Equal(Bool) {
+  fn eq(a, b) { std.eq_bool(a, b) }
+}
 instance std.Ord(i64) by derive
-instance std.Ord(Bool) { fn le(a, b) { if a { b } else { true } } }
+instance std.Ord(Bool) {
+  fn le(a, b) { if a { b } else { true } }
+}
 instance std.Ord(Str) {
   fn le(a, b) { std.cmp_str(a, b) <= 0 }
-  law le_total(a, b) { std.cmp_str_from_sign(a, b, 0, auto); auto }
-  law le_trans(a, b, c) { std.cmp_str_from_trans(a, b, c, 0, auto, auto, auto); auto }
+  law le_total(a, b) {
+    std.cmp_str_from_sign(a, b, 0, auto);
+    auto
+  }
+  law le_trans(a, b, c) {
+    std.cmp_str_from_trans(a, b, c, 0, auto, auto, auto);
+    auto
+  }
 }
-instance std.Show(i64) { fn show(a) { Str.from_i64(a) } }
-instance std.Show(Bool) { fn show(a) { std.show_bool(a) } }
-instance std.Show(Str) { fn show(a) { Str.clone(a) } }
-instance std.Add(i64) { fn add(a, b) { a + b } }
-instance std.Sub(i64) { fn sub(a, b) { a - b } }
-instance std.Mul(i64) { fn mul(a, b) { a * b } }
+instance std.Show(i64) {
+  fn show(a) { Str.from_i64(a) }
+}
+instance std.Show(Bool) {
+  fn show(a) { std.show_bool(a) }
+}
+instance std.Show(Str) {
+  fn show(a) { Str.clone(a) }
+}
+instance std.Add(i64) {
+  fn add(a, b) { a + b }
+}
+instance std.Sub(i64) {
+  fn sub(a, b) { a - b }
+}
+instance std.Mul(i64) {
+  fn mul(a, b) { a * b }
+}
 
 // ----- The proofs of `by derive` -----
 
 fn std.or_true(ghost p: Bool) -> p || true { auto }
-fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: goal || !x || !y, ghost h: x, ghost k: y) -> goal { auto }
+fn std.clause(
+  ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: goal || !x || !y, ghost h: x, ghost k: y
+) -> goal {
+  auto
+}
 
 // The comparison of the first fields of two values, both ways, in front of that of the others.
-fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool { if ab { if ba { rest } else { true } } else { false } }
+fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool {
+  if ab { if ba { rest } else { true } } else { false }
+}
 
 // The six comparisons of three values, when they are an order of them.
 fn std.ordered(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool {
-  (ab || ba) && (bc || cb) && (ac || ca)
-    && (!ab || !bc || ac) && (!ac || !cb || ab) && (!ba || !ac || bc)
-    && (!bc || !ca || ba) && (!ca || !ab || cb) && (!cb || !ba || ca)
+  (ab || ba) && (bc || cb) && (ac || ca) && (!ab || !bc || ac) && (!ac || !cb || ab)
+    && (!ba || !ac || bc) && (!bc || !ca || ba) && (!ca || !ab || cb) && (!cb || !ba || ca)
 }
 
-fn std.order_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.ordered(std.Ord.le(a, b), std.Ord.le(b, a), std.Ord.le(b, c), std.Ord.le(c, b), std.Ord.le(a, c), std.Ord.le(c, a)) where T: std.Ord {
+fn std.order_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Ord.le(a, b)
+  || !std.Ord.le(b, c) || std.Ord.le(a, c)
+  where T: std.Ord {
+  if std.Ord.le(a, b) with h {
+    if std.Ord.le(b, c) with k {
+      ghost let r = std.Ord.le_trans(T, a, b, c, h, k);
+      auto
+    } else {
+      auto
+    }
+  } else {
+    auto
+  }
+}
+fn std.order_of(
+  ghost T: Own, ghost a: T, ghost b: T, ghost c: T
+) -> std.ordered(
+  std.Ord.le(a, b), std.Ord.le(b, a), std.Ord.le(b, c), std.Ord.le(c, b), std.Ord.le(a, c),
+  std.Ord.le(c, a)
+)
+  where T: std.Ord {
   ghost let x = std.Ord.le_total(a, b);
   ghost let y = std.Ord.le_total(b, c);
   ghost let z = std.Ord.le_total(a, c);
-  ghost let p: (!std.Ord.le(a, b) || !std.Ord.le(b, c) || std.Ord.le(a, c)) = auto;
-  ghost let q: (!std.Ord.le(a, c) || !std.Ord.le(c, b) || std.Ord.le(a, b)) = auto;
-  ghost let r: (!std.Ord.le(b, a) || !std.Ord.le(a, c) || std.Ord.le(b, c)) = auto;
-  ghost let s: (!std.Ord.le(b, c) || !std.Ord.le(c, a) || std.Ord.le(b, a)) = auto;
-  ghost let t: (!std.Ord.le(c, a) || !std.Ord.le(a, b) || std.Ord.le(c, b)) = auto;
-  ghost let u: (!std.Ord.le(c, b) || !std.Ord.le(b, a) || std.Ord.le(c, a)) = auto;
+  ghost let p = std.order_clause(a, b, c);
+  ghost let q = std.order_clause(a, c, b);
+  ghost let r = std.order_clause(b, a, c);
+  ghost let s = std.order_clause(b, c, a);
+  ghost let t = std.order_clause(c, a, b);
+  ghost let u = std.order_clause(c, b, a);
   auto
 }
-fn std.order_first(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca), ghost q: std.ordered(xy, yx, yz, zy, xz, zx)) -> std.ordered(std.order_by(ab, ba, xy), std.order_by(ba, ab, yx), std.order_by(bc, cb, yz), std.order_by(cb, bc, zy), std.order_by(ac, ca, xz), std.order_by(ca, ac, zx)) { auto }
-fn std.order_total(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ab || ba { auto }
-fn std.order_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ac || !ab || !bc { auto }
+fn std.order_first(
+  ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool,
+  ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool,
+  ghost p: std.ordered(ab, ba, bc, cb, ac, ca), ghost q: std.ordered(xy, yx, yz, zy, xz, zx)
+) -> std.ordered(
+  std.order_by(ab, ba, xy), std.order_by(ba, ab, yx), std.order_by(bc, cb, yz),
+  std.order_by(cb, bc, zy), std.order_by(ac, ca, xz), std.order_by(ca, ac, zx)
+) {
+  auto
+}
+fn std.order_total(
+  ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool,
+  ghost p: std.ordered(ab, ba, bc, cb, ac, ca)
+) -> ab || ba {
+  auto
+}
+fn std.order_step(
+  ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool,
+  ghost p: std.ordered(ab, ba, bc, cb, ac, ca)
+) -> ac || !ab || !bc {
+  auto
+}
 
 fn std.both(p: Bool, q: Bool) -> Bool { p && q }
 fn std.both_hold(ghost p: Bool, ghost q: Bool, ghost x: p, ghost y: q) -> std.both(p, q) { auto }
 
 // The six comparisons of three values, when they are an equality of them.
 fn std.same(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool {
-  std.eq_bool(ab, ba) && std.eq_bool(bc, cb) && std.eq_bool(ac, ca) && (!ab || !bc || ac) && (!ac || !bc || ab) && (!ab || !ac || bc)
+  std.eq_bool(ab, ba) && std.eq_bool(bc, cb) && std.eq_bool(ac, ca) && (!ab || !bc || ac)
+    && (!ac || !bc || ab) && (!ab || !ac || bc)
 }
-fn std.same_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.same(std.Equal.eq(a, b), std.Equal.eq(b, a), std.Equal.eq(b, c), std.Equal.eq(c, b), std.Equal.eq(a, c), std.Equal.eq(c, a)) where T: std.Equal {
-  ghost let x: std.eq_bool(std.Equal.eq(a, b), std.Equal.eq(b, a)) = auto;
-  ghost let y: std.eq_bool(std.Equal.eq(b, c), std.Equal.eq(c, b)) = auto;
-  ghost let z: std.eq_bool(std.Equal.eq(a, c), std.Equal.eq(c, a)) = auto;
-  ghost let p: (!std.Equal.eq(a, b) || !std.Equal.eq(b, c) || std.Equal.eq(a, c)) = auto;
-  ghost let q: (!std.Equal.eq(a, c) || !std.Equal.eq(b, c) || std.Equal.eq(a, b)) = auto;
-  ghost let r: (!std.Equal.eq(a, b) || !std.Equal.eq(a, c) || std.Equal.eq(b, c)) = auto;
+fn std.same_sides(
+  ghost T: Own, ref a: T, ref b: T
+) -> std.eq_bool(std.Equal.eq(a, b), std.Equal.eq(b, a))
+  where T: std.Equal {
+  if std.Equal.eq(a, b) with h {
+    ghost let r = std.Equal.eq_sym(T, a, b, h);
+    auto
+  } else {
+    if std.Equal.eq(b, a) with k {
+      ghost let r = std.Equal.eq_sym(T, b, a, k);
+      auto
+    } else {
+      auto
+    }
+  }
+}
+fn std.same_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Equal.eq(a, b)
+  || !std.Equal.eq(b, c) || std.Equal.eq(a, c)
+  where T: std.Equal {
+  if std.Equal.eq(a, b) with h {
+    if std.Equal.eq(b, c) with k {
+      ghost let r = std.Equal.eq_trans(T, a, b, c, h, k);
+      auto
+    } else {
+      auto
+    }
+  } else {
+    auto
+  }
+}
+fn std.same_of(
+  ghost T: Own, ghost a: T, ghost b: T, ghost c: T
+) -> std.same(
+  std.Equal.eq(a, b), std.Equal.eq(b, a), std.Equal.eq(b, c), std.Equal.eq(c, b),
+  std.Equal.eq(a, c), std.Equal.eq(c, a)
+)
+  where T: std.Equal {
+  ghost let x = std.same_sides(a, b);
+  ghost let y = std.same_sides(b, c);
+  ghost let z = std.same_sides(a, c);
+  ghost let p = std.same_clause(a, b, c);
+  ghost let q = std.same_clause(a, c, b);
+  ghost let r = std.same_clause(b, a, c);
   auto
 }
-fn std.same_both(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca), ghost q: std.same(xy, yx, yz, zy, xz, zx)) -> std.same(std.both(ab, xy), std.both(ba, yx), std.both(bc, yz), std.both(cb, zy), std.both(ac, xz), std.both(ca, zx)) { auto }
-fn std.same_sym(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> ba || !ab || !true { auto }
-fn std.same_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> ac || !ab || !bc { auto }
+fn std.same_both(
+  ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool,
+  ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool,
+  ghost p: std.same(ab, ba, bc, cb, ac, ca), ghost q: std.same(xy, yx, yz, zy, xz, zx)
+) -> std.same(
+  std.both(ab, xy), std.both(ba, yx), std.both(bc, yz), std.both(cb, zy), std.both(ac, xz),
+  std.both(ca, zx)
+) {
+  auto
+}
+fn std.same_sym(
+  ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool,
+  ghost p: std.same(ab, ba, bc, cb, ac, ca)
+) -> ba || !ab || !true {
+  auto
+}
+fn std.same_step(
+  ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool,
+  ghost p: std.same(ab, ba, bc, cb, ac, ca)
+) -> ac || !ab || !bc {
+  auto
+}
