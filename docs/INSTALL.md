@@ -37,11 +37,11 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 
 ## Other ways
 
-**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.1.0 sh`.
+**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.2.0 sh`.
 
 | Variable | |
 |---|---|
-| `VOW_VERSION` | the release to install, such as `v0.1.0` |
+| `VOW_VERSION` | the release to install, such as `v0.2.0` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
 | `VOW_BASE_URL` | the address of the archives and `SHA256SUMS` |
 
@@ -67,7 +67,8 @@ cargo install --path crates/cli
 
 ## Update and remove
 
-`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. To remove Vow:
+`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. 0.1.0 has no `vow update`: run the first command
+to get from it to a newer one. To remove Vow:
 
 ```sh
 rm ~/.local/bin/vow
