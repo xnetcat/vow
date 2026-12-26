@@ -131,7 +131,8 @@ times between which 80 % of the samples lie, and the instructions of a round. Th
 
 **How it measures.** A program is started again and again, since where its memory lies can change its speed more than all noise within one process. Each process
 warms up for 20 ms and gives 20 samples of at least 2 ms. After five processes it stops as soon as the median is known to ±1 % (`--within 1`) with 95 % confidence,
-and after 3 s (`--seconds 3`) in any case; a `!` then says that it is less exact. The interval comes from drawing processes and samples again at random
+and after 3 s (`--seconds 3`) in any case; a `!` then says that it is less exact. A comparison that is still open after five processes gets up to eight, so that
+one that the system held up does not decide. The interval comes from drawing processes and samples again at random
 (a bootstrap). The value of a round is kept, so it is computed; a computation that is the same in every round may still be done once for all of them. The output says so when a round costs no
 more than an empty one, which `vow bench` measures beside it.
 

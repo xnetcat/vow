@@ -34,6 +34,8 @@ const SAMPLES: usize = 20;
 const LEAST_SAMPLES: usize = 3;
 const WARM_UP: Duration = Duration::from_millis(20);
 const LEAST_PROCESSES: usize = 5;
+/// So many when the comparison is open after fewer: then one that something else held up cannot leave it open (see `stats::compare`).
+const ONE_MAY_DIFFER: usize = 8;
 /// How often a whole program runs at least.
 const LEAST_RUNS: usize = 10;
 /// The longest that a program may take for one answer.
@@ -398,7 +400,11 @@ fn measure(program: &Program, mut old: Option<&Program>, mut row: Row, args: &Ar
     row.before = old.map(|_| Taken::default());
     // A comparison needs so many, however long they take.
     let least = if old.is_some() { LEAST_PROCESSES } else { 1 };
-    while row.now.samples.len() < least || (Instant::now() < end && !(row.now.samples.len() >= LEAST_PROCESSES && row.known(args))) {
+    let open = |row: &Row| row.now.samples.len() < ONE_MAY_DIFFER && row.compared().is_some_and(|c| c.verdict == Verdict::Unclear);
+    while row.now.samples.len() < least
+        || (Instant::now() < end && !(row.now.samples.len() >= LEAST_PROCESSES && row.known(args)))
+        || open(&row)
+    {
         let programs: Vec<&Program> = std::iter::once(program).chain(old).collect();
         let mut taken: Vec<&mut Taken> = std::iter::once(&mut row.now).chain(&mut row.before).collect();
         match processes(&programs, &mut plans, &mut taken, watch, end) {
@@ -475,7 +481,8 @@ fn programs(args: &Args) -> Vec<Row> {
     let least = if rows.len() > 1 { LEAST_PROCESSES } else { LEAST_SAMPLES };
     for turn in 0.. {
         let enough = || rows.iter().all(|r| r.failure.is_some() || r.known(args));
-        if turn > least && (Instant::now() >= end || (turn > LEAST_RUNS && enough())) {
+        let open = || turn <= ONE_MAY_DIFFER && among(&rows).iter().any(|(_, c)| c.verdict == Verdict::Unclear);
+        if turn > least && (Instant::now() >= end || (turn > LEAST_RUNS && enough())) && !open() {
             break;
         }
         for j in 0..rows.len() {
