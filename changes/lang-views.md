@@ -9,6 +9,7 @@
 - `map.at`, `intmap.at` and `ordmap.at` give the value at a key, or `none`, without a copy and without a function to lend it to.
 - A tail call between procs of a `rec` group is a jump: a state machine can be one proc for each state and run for ever, on every target and
   also with `--no-opt`. Ten million steps used to overflow the stack.
+  `vow check --stack` counts such jumps as one frame, that of the proc that needs the most.
 
 ### The library
 

@@ -46,9 +46,17 @@ pub(crate) fn straighten(program: &mut Program) {
     }
 }
 
+/// One function made of a cycle. Its members have their old numbers and only call it, and it is called by nothing else.
+pub(crate) struct Joined {
+    pub(crate) whole: FuncId,
+    pub(crate) members: Vec<FuncId>,
+    /// The loops that became functions of their own, each with the member that it is of. Only `whole` calls them.
+    pub(crate) rounds: Vec<(FuncId, FuncId)>,
+}
+
 /// Makes one function of each cycle, without those in `runtime`: how often these call each other is bounded, and the allocator should not
-/// take longer. False when there is none: then the program has no more of anything than before.
-pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> bool {
+/// take longer. If there is none, the program has no more of anything than before.
+pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> Vec<Joined> {
     let calls: Vec<Vec<usize>> = program
         .funcs
         .iter()
@@ -63,16 +71,17 @@ pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> bool {
             out
         })
         .collect();
-    let cycles = cycles(&calls);
-    for members in &cycles {
+    let one = |members: Vec<usize>| {
         members.iter().for_each(|m| plain(&mut program.funcs[*m]));
+        let mut rounds = Vec::new();
         for m in members.iter().filter(|m| calls[**m].contains(m)) {
             let next: Vec<usize> = calls[*m].iter().copied().filter(|g| g != m && members.contains(g)).collect();
-            keep_loop(program, *m, &next);
+            rounds.push((keep_loop(program, *m, &next), FuncId(id(*m))));
         }
-        merge(program, members);
-    }
-    !cycles.is_empty()
+        let whole = merge(program, &members);
+        Joined { whole, members: members.into_iter().map(|m| FuncId(id(m))).collect(), rounds }
+    };
+    cycles(&calls).into_iter().map(one).collect()
 }
 
 /// Whether `body` after `let local = ..` gives just this value, under any number of names: `let r = a(n); let q = r; q`.
@@ -164,7 +173,7 @@ fn cycles(calls: &[Vec<usize>]) -> Vec<Vec<usize>> {
 
 /// The function `m` calls itself last, and the functions `next` of its cycle. Its loop becomes a function that says at its end what comes
 /// next, and `m` does that. So a round of the loop costs what it did, and only the way out of it is a jump.
-fn keep_loop(program: &mut Program, m: usize, next: &[usize]) {
+fn keep_loop(program: &mut Program, m: usize, next: &[usize]) -> FuncId {
     let ret = program.funcs[m].ret;
     let own = program.funcs[m].params as usize;
     let ty = TypeId(id(program.types.len()));
@@ -198,6 +207,7 @@ fn keep_loop(program: &mut Program, m: usize, next: &[usize]) {
     drop_unused(&mut looped);
     program.types.push(TypeDef { name: looped.name.clone(), ctors });
     program.funcs.push(looped);
+    whole
 }
 
 /// The ends of a loop that is a function of its own.
@@ -240,7 +250,7 @@ struct Whole {
     of: HashMap<FuncId, (i64, Vec<usize>)>,
 }
 
-fn merge(program: &mut Program, members: &[usize]) {
+fn merge(program: &mut Program, members: &[usize]) -> FuncId {
     let mut params = vec![Ty::I64];
     let mut of = HashMap::new();
     for (number, m) in members.iter().enumerate() {
@@ -290,6 +300,7 @@ fn merge(program: &mut Program, members: &[usize]) {
     let mut all = Func { name: names.join("+"), params: id(whole.params.len()), locals, ret, body };
     drop_unused(&mut all);
     program.funcs.push(all);
+    whole.id
 }
 
 /// Takes out the variables that had the result of a call which is a jump now: a program has none that nothing assigns.
