@@ -2236,7 +2236,8 @@ Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
 files and whole runs. Only entries that were written with your key count, so a `.vow-cache` that came with
 somebody else's files is not used; `$VOW_CACHE_KEY` can hold a key for CI. `--no-cache` checks
-everything from scratch. If others can write to the cache or to a directory in it, that is not used, and `vow` says so.
+everything from scratch. If others can write to `.vow-cache`, `vow` takes that right away.
+If they can write to a cache with another name, or to a directory in it, that is not used, and `vow` says so.
 [TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
 ## 10. Tools
