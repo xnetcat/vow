@@ -7,7 +7,7 @@
 //! thread when called from another's); declarations nested more deeply than
 //! `MAX_NESTING` are rejected with `E2026` before any recursion that depends on their
 //! depth. A driver avoids the cost of a thread per call by wrapping its whole run in
-//! [`with_big_stack`].
+//! [`vow_core::stack::run_program`].
 
 use vow_core::Term;
 
