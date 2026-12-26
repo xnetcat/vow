@@ -28,7 +28,7 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/pack"
-cp "$binary" LICENSE std/LICENSE-brotli "$work/pack/"
+cp "$built/$target/release/$vow" LICENSE std/LICENSE-brotli "$work/pack/"
 tar -czf "$out/vow-$target.tar.gz" -C "$work/pack" "$vow" LICENSE LICENSE-brotli
 
 "$root/ci/smoke.sh" "$out/vow-$target.tar.gz"

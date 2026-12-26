@@ -18,7 +18,8 @@ done
 
 vow() {
   if [ -f vow.exe ]; then
-    env -i USERPROFILE="$home" SYSTEMROOT="$SYSTEMROOT" TEMP="$work" TMP="$work" PATH=/usr/bin:/bin "$work/vow.exe" "$@"
+    env -i USERPROFILE="$home" SYSTEMROOT="$SYSTEMROOT" TEMP="$work" TMP="$work" PATH=/usr/bin:/bin \
+      VOW_CACHE_KEY="the key of the smoke test, which hides nothing" "$work/vow.exe" "$@"
   else
     env -i HOME="$home" PATH=/usr/bin:/bin "$work/vow" "$@"
   fi
@@ -60,7 +61,7 @@ export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, f
 VOW
 
 vow check hello.vow
-# The second time from the cache, with the key that the first one made in the new home.
+# The second time from the cache, with the key that the first one made in the new home. Windows has none but that of VOW_CACHE_KEY.
 again=$(vow check hello.vow 2>&1)
 case $again in *warning*|*" 0 reused"*) echo "smoke: $again" >&2; exit 1 ;; *reused*) ;; *) echo "smoke: $again" >&2; exit 1 ;; esac
 vow build hello.vow --target wasm -o hello.wasm

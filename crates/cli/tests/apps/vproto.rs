@@ -1,52 +1,10 @@
 use super::*;
 
-/// Reads the bytes of a message and writes them again.
-const COPY: &str = r#"
-import "all.vow";
-import "std/env.vow";
-import "std/json.vow";
-import "std/text.vow";
-proc main() -> i64 {
-  let ok(s) = io.read_stdin() else { error(_) => 3 };
-  let r = shop.type_.Item.read(s);
-  Str.drop(s);
-  match r {
-    error(why) => {
-      let line = $"{why}\n";
-      io.eprint_str(line);
-      Str.drop(line);
-      Str.drop(why);
-      1
-    },
-    ok(x) => {
-      let out = shop.type_.Item.write(x);
-      shop.type_.Item.free(x);
-      io.print_str(out);
-      Str.drop(out);
-      0
-    },
-  }
-}
-"#;
-
-fn compile(source: &Path, exe: &Path, options: &[&str]) {
-    let mut command = Command::new(vow_bin());
-    let out = run_cmd(command.args([&["build", s(source), "-o", s(exe)], options].concat()), Duration::from_secs(600));
-    assert_eq!(out.status, Some(0), "{}", out.stderr);
-}
-
 /// The code of `vproto` against `protoc`: whole messages, two behind each other, and damaged ones.
 #[test]
 fn vproto_writes_code_that_reads_and_writes_what_protoc_does() {
     let (top, files) = place("vproto");
-    let exe = top.path("vproto");
-    build("vproto", &exe, &[]);
-    let _ = cases("vproto", &files);
-    let (out, err, status) = say(&mut Command::new(&exe), &["p/all.proto", "-I", ".", "-o", "all.vow"], b"", &files);
-    assert_eq!((out.as_str(), err.as_str(), status), ("", "", Some(0)));
-    std::fs::write(files.join("copy.vow"), COPY).expect("a program");
-    let copy = top.path("copy");
-    compile(&files.join("copy.vow"), &copy, &[]);
+    let copy = copy_program(&top, &files);
     compare("vproto", &files, false, 1, || Command::new(&copy));
     let module = top.path("copy.wasm");
     compile(&files.join("copy.vow"), &module, &["--target", "wasm"]);

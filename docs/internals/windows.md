@@ -28,6 +28,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
 | Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
 | Renaming over an empty directory | takes two steps, and another program can see that there is none for a moment |
+| Renaming over a file that is open | works on NTFS; on a file system without that, such as FAT, it is error 13 |
 
 ## What is missing
 

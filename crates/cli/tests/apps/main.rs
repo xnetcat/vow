@@ -354,6 +354,54 @@ fn place(tag: &str) -> (TempDir, PathBuf) {
     (top, files)
 }
 
+/// Reads the bytes of a message and writes them again.
+const COPY: &str = r#"
+import "all.vow";
+import "std/env.vow";
+import "std/json.vow";
+import "std/text.vow";
+proc main() -> i64 {
+  let ok(s) = io.read_stdin() else { error(_) => 3 };
+  let r = shop.type_.Item.read(s);
+  Str.drop(s);
+  match r {
+    error(why) => {
+      let line = $"{why}\n";
+      io.eprint_str(line);
+      Str.drop(line);
+      Str.drop(why);
+      1
+    },
+    ok(x) => {
+      let out = shop.type_.Item.write(x);
+      shop.type_.Item.free(x);
+      io.print_str(out);
+      Str.drop(out);
+      0
+    },
+  }
+}
+"#;
+
+fn compile(source: &Path, exe: &Path, options: &[&str]) {
+    let mut command = Command::new(vow_bin());
+    let out = run_cmd(command.args([&["build", s(source), "-o", s(exe)], options].concat()), Duration::from_secs(600));
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}
+
+/// The cases of `vproto` are for a program with its code: this makes `all.vow` and `copy.vow` in the directory of the cases, and builds the program.
+fn copy_program(top: &TempDir, files: &Path) -> PathBuf {
+    let exe = top.path("vproto.exe");
+    build("vproto", &exe, &[]);
+    let _ = cases("vproto", files);
+    let (out, err, status) = say(&mut Command::new(&exe), &["p/all.proto", "-I", ".", "-o", "all.vow"], b"", files);
+    assert_eq!((out.as_str(), err.as_str(), status), ("", "", Some(0)));
+    std::fs::write(files.join("copy.vow"), COPY).expect("a program");
+    let copy = top.path("copy.exe");
+    compile(&files.join("copy.vow"), &copy, &[]);
+    copy
+}
+
 /// Which cases do not run on Windows, because they show the name of a file that it cannot have. Every other case does.
 #[test]
 fn what_is_left_out_on_windows() {
@@ -377,8 +425,13 @@ fn the_cases_on_windows() {
         // Not a path as `canonicalize` gives it, in which no program can be started.
         let files = top.path("files");
         std::fs::create_dir_all(&files).expect("a directory");
-        let exe = top.path(&format!("{tool}.exe"));
-        build(&tool, &exe, &[]);
+        let exe = if tool == "vproto" {
+            copy_program(&top, &files)
+        } else {
+            let exe = top.path(&format!("{tool}.exe"));
+            build(&tool, &exe, &[]);
+            exe
+        };
         all.extend(faults(&tool, &files, matches!(&tool[..], "vjq" | "vsed"), 1, || Command::new(&exe)));
     }
     assert!(all.is_empty(), "{} faults\n{}", all.len(), all.join("\n"));
@@ -415,4 +468,12 @@ fn a_changed_file_on_windows() {
             assert_eq!(names, ["f"], "{tool}");
         }
     }
+    // A patch that makes a file: it is open while the one with the content is renamed to its name.
+    let files = top.path("new");
+    std::fs::create_dir(&files).expect("a directory");
+    let patch = "--- /dev/null\n+++ f\n@@ -0,0 +1 @@\n+a = 1\n";
+    let (_, err, status) = say(&mut Command::new(top.path("vdiff.exe")), &["--apply"], patch.as_bytes(), &files);
+    assert_eq!((status, &err[..]), (Some(0), ""));
+    assert_eq!(std::fs::read_to_string(files.join("f")).expect("a text"), "a = 1\n");
+    assert_eq!(std::fs::read_dir(&files).expect("a directory").count(), 1);
 }
