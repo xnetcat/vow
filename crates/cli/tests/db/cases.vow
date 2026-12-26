@@ -113,6 +113,25 @@ proc modes(ref c: sql.Conn, ref path: Str) {
   run(c, "rollback")
 }
 
+// A process of the C library that was killed, whose lock on the index of the log the system has not taken away yet.
+proc index(ref c: sql.Conn, ref path: Str) {
+  run(c, "pragma journal_mode=wal; pragma busy_timeout=0; create table t(x)");
+  let p = Str.concat(Str.clone(path), "-shm");
+  match fs.open_with(p, 66, 420) {
+    error(code) => print_line("no file"),
+    ok(h) => {
+      fs.lock(h, fs.Lock.read, 128, 1);
+      ask(c, "insert into t values(1) returning x");
+      ask(c, "select count(*) from t");
+      fs.lock(h, fs.Lock.none, 128, 1);
+      ask(c, "insert into t values(2) returning x");
+      ask(c, "select count(*) from t");
+      io.close(h);
+    },
+  }
+  Str.drop(p)
+}
+
 // A store on a disk that loses what was not synced.
 proc later() {
   let w = disk.world();
@@ -203,6 +222,7 @@ proc with_conn(ref name: Str, ref path: Str, r: sql.Opened) -> i64 {
       if name == "together" { together(c) }
       if name == "nan" { nan(c) }
       if name == "modes" { modes(c, path) }
+      if name == "index" { index(c, path) }
       sql.close(c);
       0
     },

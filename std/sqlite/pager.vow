@@ -1126,6 +1126,31 @@ proc sqlite.exclusive(p: sqlite.Pager) -> sqlite.Pager {
   }
 }
 
+// With a log the C library keeps an index of it in memory that all its processes share, the file `-shm`. Whoever opens that first
+// makes it anew, and the others trust it: each of them has a lock on byte 128 for as long as the file is open. This code does
+// not use the index. The exclusive lock says that no such process is there, except one that was killed: the system may take its lock on the
+// database away before the other. A process that comes in between would trust an index that knows nothing of what was written
+// here, and write over it. So somebody is there until that lock is gone, too. For somebody with the exclusive lock.
+proc sqlite.no_index(p: sqlite.Pager) -> sqlite.Pager {
+  if sqlite.ok(p) {
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+    let opened(d, r) = disk.open(d, "-shm", false);
+    match r {
+      error(code) => {
+        let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted);
+        if code == io.not_found() { p } else { sqlite.fail_io(p, code) }
+      },
+      ok(n) => {
+        let r = disk.lock(d, n, fs.Lock.write, 128, 1);
+        let d = disk.close(d, n);
+        sqlite.check(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted), r)
+      },
+    }
+  } else {
+    p
+  }
+}
+
 // The right to write, for somebody who reads.
 proc sqlite.reserve(p: sqlite.Pager) -> sqlite.Pager {
   if sqlite.ok(p) && p.m.lock < 2 && 0 <= p.m.file {
@@ -1177,7 +1202,11 @@ proc sqlite.look(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
             ok(s) => {
               let p = sqlite.read_head(p, s, bytes);
               Str.drop(s);
-              let p = if p.m.walled { sqlite.open_log(sqlite.exclusive(p)) } else { p };
+              let p = if p.m.walled {
+                sqlite.open_log(sqlite.no_index(sqlite.exclusive(p)))
+              } else {
+                p
+              };
               // The head of the file is older than the log.
               let p = if p.m.walled && 32 < p.m.log.end && 0 < p.m.log.pages {
                 p with { m = p.m with { count = p.m.log.pages } }

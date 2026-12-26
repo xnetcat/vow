@@ -652,6 +652,20 @@ fn a_file_in_use_is_opened_at_once() {
     assert_eq!(sql(Target::Native, &dir, "a.db", "select x from t;"), "1\n");
 }
 
+/// The C library trusts the index of the log, `-shm`, as long as another process has it open. We do not write to it, so nobody may have
+/// it when we write to the log: what we committed would be written over. The lock on the database alone does not say so when a process was killed,
+/// because the system takes its locks away one after the other.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn nobody_has_the_index_of_the_log_when_we_use_it() {
+    let dir = Dir::new("index");
+    let busy = "busy: somebody else uses the database";
+    let want = format!(
+        "insert into t values(1) returning x: {busy}\nselect count(*) from t: {busy}\ninsert into t values(2) returning x: 2\nselect count(*) from t: 1\n"
+    );
+    assert_eq!(case("index", "a.db", &dir).text(), want);
+}
+
 // ----- std/kv.vow -----------------------------------------------------------------------
 
 /// `kv.write_later` and then a write of nothing, a handle from before the power failed, a value of 5 MiB, and reads that ask for more
