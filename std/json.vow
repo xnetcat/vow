@@ -306,16 +306,17 @@ proc json.raised(
 
 // A whole number of 19 digits or more in `s` from `i` to `end`, which may not fit an `i64`.
 fn json.long(ref s: Str, i: i64, end: i64) -> json.Read {
-  let word = text.slice(s, i, end);
-  let r = match text.parse_i64(word) {
+  match text.part_i64(text.part(s, i, end)) {
     some(n) => json.Read.read(json.Value.int(n), end),
-    none => match float.parse(word) {
-      none => json.fail(1, i),
-      some(x) => json.finite(x, i, end),
+    none => if 0 <= i && end <= Str.len(s) {
+      match float.parse_part(s, i, end) {
+        none => json.fail(1, i),
+        some(x) => json.finite(x, i, end),
+      }
+    } else {
+      json.fail(1, i)
     },
-  };
-  Str.drop(word);
-  r
+  }
 }
 
 // The number that begins at `i`: its digits are read once.
