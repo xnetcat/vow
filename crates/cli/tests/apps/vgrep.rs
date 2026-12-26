@@ -213,6 +213,31 @@ fn vgrep_and_what_is_around_it() {
         std::fs::write(hostile.join(".ignore"), rule + "\nleft\n").expect("a file");
         assert_eq!(say(&mut Command::new(&exe), &["half"], b"", &hostile), ("kept:half\n".into(), String::new(), Some(0)));
     }
+    // What is no file of an ordinary size has no rules: a pipe that nobody writes to, a device without an end, 17 MB.
+    let set = |name: &str, what: &str| {
+        let ran = Command::new("sh").args(["-c", &format!("rm -rf {name}; {what} {name}")]).current_dir(&hostile).status();
+        assert!(ran.expect("start").success(), "{what} {name}");
+    };
+    set(".git", "mkdir -p x/info; echo left > x/info/exclude; echo 'gitdir: x' >");
+    set("x/commondir", "mkfifo");
+    for what in ["mkfifo", "ln -s /dev/zero", "ln -s x/commondir", "mkdir", "truncate -s 17825792"] {
+        if what.starts_with("truncate") && cfg!(target_os = "macos") {
+            continue;
+        }
+        for name in [".ignore", ".gitignore", ".rgignore"] {
+            set(name, what);
+        }
+        let (out, _, status) = say(&mut Command::new(&exe), &["half"], b"", &hostile);
+        assert_eq!((out.as_str(), status), ("kept:half\nleft:half\n", Some(0)), "{what}");
+        for name in [".ignore", ".gitignore", ".rgignore"] {
+            set(name, "rm -rf .ignore .gitignore .rgignore; : >");
+        }
+    }
+    // A link to a file with rules counts, as elsewhere.
+    set("rules", "echo left >");
+    set(".ignore", "ln -s rules");
+    assert_eq!(say(&mut Command::new(&exe), &["half"], b"", &hostile).0, "kept:half\n");
+
     let glob = "{a,b}".repeat(40);
     let (out, err, status) = say(&mut Command::new(&exe), &["-g", &glob, "half"], b"", &hostile);
     assert_eq!((out.as_str(), status), ("", Some(2)));

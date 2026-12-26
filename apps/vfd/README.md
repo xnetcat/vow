@@ -28,6 +28,7 @@ What is different from fd:
 - A name that is not UTF-8 is compared and printed byte for byte.
 - An expression with `(?x)`, `(?U)` or `\pL` is refused.
 - A glob whose braces stand for more than a million characters, such as `{a,b}` 20 times, is refused, or counts nothing in a `.gitignore`.
+- Rules are read from files of at most 16 MB. A `.gitignore` that is a pipe or a device has none; fd waits for it.
 - Errors are said in other words.
 
 ## Speed
