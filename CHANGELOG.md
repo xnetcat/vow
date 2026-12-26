@@ -1,12 +1,14 @@
 # Changelog
 
-## 0.2.0 (DATE)
+## 0.2.0 (26 December 2026)
 
 ### What has to be changed in a program from 0.1.0
 
 - **`regex`**, and nothing tells you: in a class, `&&`, `--` and `~~` put classes together now, as in Rust: `[a-z&&[^aeiou]]`. Before, these
   were plain characters. `[a&&b]` still compiles and no longer matches `&`: write each character once. Look through your expressions for them.
 - **`regex`**: a `[` in a class for itself is `\[` now.
+- **`sort.vec` and `sort.array`**, and nothing tells you: elements that compare equal come out in another order than before. Neither ever
+  promised one. Where the order matters, use `sort.stable`, which has not changed.
 - A `match` on `http.Step` or `http.Turn` has a new constructor, `left`: the connection has left HTTP, as with a WebSocket, and is closed by
   then. Add the arm `left => ..` (`E2017`).
 - `site.is_own(q)` is `site.is_own(w, q)`, with the `http.Waiting` that the server gives.
@@ -19,10 +21,22 @@
   `watch`, `websocket`, `xml`, `xz`, `yaml`, `zip`, `zone`, `zones`, `zstd`, `zstd_pack`, `zstd_unpack`. Give the package another name.
 - A program can no longer declare these names itself (`E1003`): `Str.at`, `Str.at_in`, `Str.at_push`, `Str.at_concat`, `Str.at_to_str`,
   `Str.Answer`, `Str.counted`, `Str.ext`, `Str.clone_is`, `Str.eq_is`, `Str.eq_same`, `Str.eq_true`, `Bytes.at`, `Bytes.at_in`,
-  `Bytes.at_to_bytes`, `i64.ctz_is` and all that begin with `std.mem.`. The same holds for a new function of a module that the program
-  imports. Give your own function another name, such as `text.at`.
+  `Bytes.at_to_bytes`, `i64.ctz_is` and all that begin with `std.mem.`. Give your own function another name, such as `text.at`.
+- A function of your own with the name of one in a module that the program imports is `E1003`. Modules of the library import more modules
+  than in 0.1.0, so this also happens with a module that the program does not name. `fs`, `args`, `env`, `net`, `site`, `tls` and `fake`
+  bring `path`; `http`, `tls`, `site` and `fake_http` bring parts of `crypto/`; `http`, `site` and `fake_http` bring `hpack`, `http2` and
+  `watch`; `gzip` and `site` bring `checksum`, `deflate`, `inflate`, `lz`, `stream` and `simd`; `csv` brings `search` and `simd`; `url`, `encoding`,
+  `float`, `gen` and `math` bring `simd`. With `import "std/fs.vow";` your own `path.join` needs another name.
 - `http.digits` and `semver.compare_words` take a `text.Part` where they took a `Str`. For a whole text write `http.digits(text.whole(s))`
   (`E2002`).
+- `http.Limits.mk(..)` has one field more, `known`. Write `http.limits() with { body = 5000000 }`, naming the fields that differ from the
+  defaults; that stays right when fields are added.
+- Types that have another shape: `keys.Key` has a new constructor, `ed`, and `gcm.Key` one called `hard`; `site.File.file` has a `tag`,
+  `fake.Disk.disk` has `past`, `fake.Out.out` has `number`, `x509.Extensions.mk` has `staple`, and `tls.Identity.mk` has eight fields.
+  `text.digits` takes the end of the text too: `text.digits(s, i, Str.len(s), m, negative, first)`. Internal parts of `gzip`, `regex` and
+  `http` are gone.
+- `i64.ctz_range` says more than before. A function whose result type is the old statement no longer takes its result as it is: write
+  `{ let h = i64.ctz_range(a); auto }`, which works in both versions.
 - `path.is_local` is false for a name with a `\` or with a disk in front (`C:/a`, `c:a`), on every system.
 - `vow fetch` and `vow add` refuse a package with a file that is called `vow.pkg` in other capitals.
 - Gone from `std/`, because `auto` finds what they proved: `par.empty`, `par.middle_is`, `par.within`, `heap.last_is_first`,
@@ -82,6 +96,7 @@
 - `break(x)` may consume an owned `x` from outside the loop, and `a && { .. }` an owned value in its second part. `put(v, i, f(v[i]))` is
   accepted.
 - Fixed: after the names of two fields were swapped, the cache kept a proof about the old field, and `vow run` read it.
+- Fixed: in the signature of a function `ring.len`, a path `ring.len` that reads the field `len` of its parameter `ring` was `E2004`.
 - Fixed: a field with the name of a constructor of its type, as in `type Box { box(n: i64, left: Way) }` with `type Way { left, right }`, was
   `E2083` in code that only read the field.
 
@@ -163,6 +178,8 @@
   a container with one array for each field.
 - `std/laws/` proves more about maps, sorting, big integers and vector instructions. The library rests on 38 axioms where 0.1.0 had 69, and
   13 of the 38 are about vector instructions ([`docs/TRUST.md`](docs/TRUST.md)).
+- Fixed: `net.parse_v4` took `-0` for a number, so `1.2.3.-0` was an address, and so did what reads an address with it, such as
+  `net.parse_v6`.
 - `regex` has classes in classes, `\b{start}` and `\b{end}`, `[[:alpha:]]`, `regex.each_after` and `regex.each_groups`. `sort.by_key` sorts
   by a number. `fs.current_dir`, `fs.read_link`, `fs.real_path`, `fs.set_mode`, `fs.set_owner`, `fs.resize`, `fs.lock` and `fs.find_lock`.
 - `io.read`, `io.write`, `io.write_all`, `net.connect`, `net.send_to`, `fs.open_with`, `fs.sync`, `time.sleep_until` and `random.fill` try an
