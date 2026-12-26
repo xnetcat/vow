@@ -174,6 +174,11 @@ impl Globals {
         self.map.get(name).map(|(k, _)| *k)
     }
 
+    /// Whether `name` is an interface, whichever file declared it. It has no [`Globals::kind`]: only its members are globals.
+    pub fn is_interface(&self, name: &str) -> bool {
+        self.interfaces.contains_key(name)
+    }
+
     /// The file that declared `name`, or `None` for a builtin or an unknown name.
     pub fn file_of(&self, name: &str) -> Option<u32> {
         self.map.get(name).and_then(|(_, f)| *f)
