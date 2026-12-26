@@ -102,6 +102,9 @@ const NAME: &str = if cfg!(windows) { "vow-key" } else { "vow" };
 
 /// Where the key of this user is, in the place for what programs remember on this system.
 fn file() -> Result<PathBuf, String> {
+    if !cfg!(any(unix, windows)) {
+        return Err(format!("vow keeps no key in a file on this system; {KEY_VAR} can have one"));
+    }
     let named = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
     let usual = || if cfg!(windows) { named("LOCALAPPDATA") } else { Some(named("HOME")?.join(STATE)) };
     let state = named("XDG_STATE_HOME").or_else(usual);
@@ -160,6 +163,12 @@ fn identity(path: &Path) -> io::Result<(u64, u64)> {
     Ok((std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)))
 }
 
+/// Nobody can say, so no key in a file is believed.
+#[cfg(not(any(unix, windows)))]
+fn identity(_: &Path) -> io::Result<(u64, u64)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// The home of the user that this process acts for, as the system has it in its list of users. `None` if it is not there.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn home() -> Option<PathBuf> {
@@ -205,6 +214,11 @@ fn home() -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn home() -> Option<PathBuf> {
+    None
+}
+
 /// Makes the directory `dir` for the key, of which `there` is there already, for the user alone. Not in one of another user: with
 /// `sudo` and the home of who called it, root would own the key of that user, who had none then.
 fn private(dir: &Path, there: &Path) -> io::Result<()> {
@@ -216,6 +230,8 @@ fn private(dir: &Path, there: &Path) -> io::Result<()> {
     if windows::is_of_another(there)? {
         return Err(io::Error::other(format!("{} belongs to another user", there.display())));
     }
+    #[cfg(not(any(unix, windows)))]
+    let _ = there;
     fs::create_dir_all(dir.parent().unwrap_or(dir))?;
     #[cfg(windows)]
     {
@@ -266,6 +282,8 @@ fn make(dir: &Path, path: &Path) -> io::Result<()> {
     let file = std::os::unix::fs::OpenOptionsExt::mode(File::options().write(true).create_new(true), 0o600).open(&new);
     #[cfg(windows)]
     let file = windows::create(&new);
+    #[cfg(not(any(unix, windows)))]
+    let file = File::options().write(true).create_new(true).open(&new);
     let written = file.and_then(|mut f| f.write_all(&secret).and_then(|()| f.sync_all()));
     // Not `rename`: that would replace the key of a process that was faster, which has written entries with it.
     let made = written.and_then(|()| match fs::hard_link(&new, path) {
@@ -298,6 +316,8 @@ fn random() -> io::Result<[u8; SIZE]> {
         windows::random(&mut secret)?;
         Ok(secret)
     }
+    #[cfg(not(any(unix, windows)))]
+    Err(io::Error::other("vow makes none on this system"))
 }
 
 #[cfg(test)]
