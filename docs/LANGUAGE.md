@@ -1230,7 +1230,8 @@ line `overflow` in its `vow.pkg`:
 | `overflow prove` | computed | `E1150`: the program is not accepted |
 | `overflow wrap` | computed | computed modulo 2^64 |
 
-Without the line, and for a file in no package, it is `trap`. A line holds for the files of its own package; a dependency has its own.
+Without the line, and for a file in no package, it is `trap`. A line holds for the files of its own package; a dependency has its own. A result that never fits,
+as in `9223372036854775807 + 1`, is `E1150` under `trap`, too.
 
 ```vow
 import "std/option.vow";

@@ -122,6 +122,7 @@ export class VowAbort extends Error {
     super(`vow program aborted with code ${code}${message ? `: ${message}` : code === OUT_OF_MEMORY ? " (out of memory)" : ""}`);
     this.name = "VowAbort";
     this.code = code;
+    this.reason = message;
   }
 }
 
@@ -379,7 +380,10 @@ const wordAt = (at, address) => { const b = at(address, 8); return new DataView(
 // How the native program ends for the same reason: its status, and what it writes to its standard error. An error
 // that is none of the program is thrown.
 function nativeEnd(error) {
-  if (error instanceof VowAbort) return [Number(BigInt.asUintN(8, BigInt(error.code))), error.code === OUT_OF_MEMORY ? "out of memory\n" : ""];
+  if (error instanceof VowAbort) {
+    const says = error.reason ?? (error.code === OUT_OF_MEMORY ? "out of memory" : "");
+    return [Number(BigInt.asUintN(8, BigInt(error.code))), says && `${says}\n`];
+  }
   // V8 and JavaScriptCore say the first, Firefox the second.
   if (/call stack|too much recursion/i.test(error?.message)) return [139, "stack overflow: the recursion is too deep\n"];
   if (error?.name === "VowNoThread") return [OUT_OF_MEMORY, "cannot start a thread\n"];

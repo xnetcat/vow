@@ -419,9 +419,14 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
 }
 
 /// The plain emitter, which knows nothing of sums that stop the program: it gets the tests as other operations.
+/// The module keeps what `validated` says of its interface, as whether the host can end it.
 fn plain_wasm(program: &Program, validated: &check::Validated) -> Result<Vec<u8>, BackendError> {
     match overflow::by_tests(program) {
-        Some(p) => wasm::emit(&p, &check::validate_for(&p, Target::Wasm)?),
+        Some(p) => {
+            let mut v = check::validate_for(&p, Target::Wasm)?;
+            v.uses = v.uses.union(validated.uses);
+            wasm::emit(&p, &v)
+        }
         None => wasm::emit(program, validated),
     }
 }

@@ -13,7 +13,7 @@
 
 ### The compiler and the tools
 
-- `vow.js`: the message of a `VowAbort` says which sum of which line did not fit.
+- `vow.js`: a `VowAbort` says which sum of which line did not fit, in its message and as `reason`, and `app.main()` writes it to the standard error.
 - `vow lint` has the rule `condition-may-wrap`: a sum in the condition of a type that wraps around for some values, so that the condition holds for them.
 - `vow test` says which sum did not fit instead of `out of memory (status 134)`.
 - The released compiler stops with an internal error where a computation of its own does not fit, instead of going on with a wrong number.

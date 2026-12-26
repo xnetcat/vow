@@ -372,6 +372,8 @@ fn wrong(table: &str, kinds: &[&str], only: &str, modes: &[Mode]) -> (Vec<String
         tried += 1;
     }
     write!(program, "proc main() {{\n{main}  print_line({tried})\n}}\n").unwrap();
+    // In a law `+` wraps around, and here it is computed.
+    std::fs::write(dir.path("vow.pkg"), "package laws\nversion 0.1.0\noverflow wrap\n").expect("write");
     let file = dir.path("program.vow");
     std::fs::write(&file, &program).expect("write");
     if let Some(keep) = std::env::var_os("KEEP_SIMD_LAWS") {

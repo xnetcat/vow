@@ -57,6 +57,33 @@ fn everywhere(dir: &TempDir) -> Out {
     out
 }
 
+/// `app.main()` of `web/vow.js` ends as the native program does, and says why, also where the sum is in another thread.
+#[test]
+fn a_module_in_every_engine() {
+    let sum = "fn far(n: i64) -> i64 { n + 4611686018427387904 }\n";
+    let alone = "proc main() { print_line(far(1)); print_line(far(4611686018427387904)); }\n";
+    let threads = "proc main() {\n  par let a = far(4611686018427387904), b = far(1);\n  print_line(a);\n  print_line(b);\n}\n";
+    for (name, main, more) in [("engine", alone, &[][..]), ("engine-threads", threads, &["--threads"])] {
+        let main = format!("{sum}{main}");
+        let dir = files(name, &[("main.vow", &main)]);
+        let native = vow(&["run", s(&dir.path("main.vow")), "--no-cache"]);
+        assert_eq!(native.status, Some(134), "{name}: {}", native.stderr);
+        assert!(native.stderr.ends_with("the sum does not fit into an `i64`\n"), "{name}: {}", native.stderr);
+        let module = dir.path("m.wasm");
+        let main = dir.path("main.vow");
+        let built = vow(&[&["build", s(&main), "--target", "wasm", "-o", s(&module), "--no-cache"], more].concat());
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        for engine in engines() {
+            let out = run_cmd(&mut in_engine(engine, &module), Duration::from_secs(60));
+            assert_eq!(
+                (out.stdout, out.stderr, out.status),
+                (native.stdout.clone(), native.stderr.clone(), native.status),
+                "{name}: {engine}"
+            );
+        }
+    }
+}
+
 /// The three operations, and the negation, at the first number for which they do not fit. The arguments are not known to the
 /// compiler: they are lengths of texts that grow.
 #[test]

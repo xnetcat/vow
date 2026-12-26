@@ -249,13 +249,15 @@ fn a_sum_that_does_not_fit() {
         let message = String::from_utf8_lossy(&here.stderr);
         assert_eq!((here.status, here.text()), (Some(134), "before\n"), "{what}: {message}");
         assert!(message.contains(&format!("the {what} does not fit")), "{what}: {message}");
-        assert_eq!(message, String::from_utf8_lossy(&there.stderr), "{what}");
+        // The native program is lowered without the places here.
+        let place = format!("far-{what}.vow:1:25: ");
+        assert_eq!((there.status, &*message), (Some(134), &*format!("{place}{}", String::from_utf8_lossy(&there.stderr))), "{what}");
         for options in [Options::default(), Options { optimize: false, ..Options::default() }] {
             let module = build_with(&text, &options).expect("built");
             assert_eq!(interface(&module).1, ["main", "_start", "memory"], "{what}");
             std::fs::write(dir.path("m.wasm"), &module).expect("write");
             let script = root().join("crates/cli/tests/run_wasi.mjs");
-            let ran = run(Command::new("node").arg(script).arg("m.wasm").current_dir(&dir.0), b"");
+            let ran = run(Command::new("node").arg("--no-warnings").arg(script).arg("m.wasm").current_dir(&dir.0), b"");
             assert_eq!(
                 (ran.status, String::from_utf8_lossy(&ran.stderr).into_owned()),
                 (Some(134), message.replace(&format!("far-{what}.vow"), "p.vow"))

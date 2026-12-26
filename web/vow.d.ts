@@ -64,8 +64,10 @@ export class VowHandle<T extends string = string> {
 
 /** The program ended itself. */
 export class VowAbort extends Error {
-  constructor(code: number);
+  constructor(code: number, reason?: string);
   readonly code: number;
+  /** Which sum did not fit, and where; nothing if the memory was not enough. */
+  readonly reason?: string;
 }
 
 // deno-lint-ignore no-explicit-any
