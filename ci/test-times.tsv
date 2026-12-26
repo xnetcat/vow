@@ -64,7 +64,7 @@ vow-lower:test:sorting	31
 vow-backend:test:turns	31
 vow-cli:test:websocket	31
 vow-cli:test:v1	30
-vow-cli:test:window	45
+vow-cli:test:window	55
 vow-lower:test:shared	30
 vow-cli:test:mcp	30
 vow-cli:test:bench	30
