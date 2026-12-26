@@ -67,7 +67,7 @@ use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
-use crate::{a64c, a64par, foreign, vector, BackendError, Options, Vectors};
+use crate::{a64c, a64par, foreign, vector, BackendError, Counts, Options, Vectors};
 use vow_ir::{FuncId, Program};
 
 mod lanes;
@@ -655,8 +655,15 @@ impl Gen<'_> {
 
     /// [`Gen::inst`], and what the validator has to know of it.
     fn told_inst(&mut self, i: &Inst) {
+        #[cfg(debug_assertions)]
+        let changed = crate::faults::instruction(i);
+        #[cfg(debug_assertions)]
+        let made = changed.as_ref();
+        #[cfg(not(debug_assertions))]
+        let made = Some(i);
         if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
-            return self.inst(i);
+            made.into_iter().for_each(|i| self.inst(i));
+            return;
         }
         if told::only_moves(i) {
             self.inst(i);
@@ -664,7 +671,7 @@ impl Gen<'_> {
         }
         let (args, results) = self.places(i);
         let from = self.here();
-        self.inst(i);
+        made.into_iter().for_each(|i| self.inst(i));
         let to = self.here();
         self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
     }
@@ -805,7 +812,10 @@ impl Gen<'_> {
                 self.flags = None;
             }
             Inst::Rt { f, args, ret } => {
-                let moves: Vec<Move> = args.iter().zip(0..).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let to = [0, 1, 2, 3, 4, 5];
+                #[cfg(debug_assertions)]
+                let to = crate::faults::args(to, args.len());
+                let moves: Vec<Move> = args.iter().zip(to).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
                 let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves);
                 let to = match f {
@@ -929,6 +939,8 @@ impl Gen<'_> {
             return false;
         }
         let base = self.reg(x.base);
+        #[cfg(debug_assertions)]
+        let (r, s) = if r != s && crate::faults::here(crate::faults::Fault::Pair) { (s, r) } else { (r, s) };
         self.a.put(a64::pair(load, r, s, base, low, Step::None));
         true
     }
@@ -1235,7 +1247,7 @@ fn function(
         Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => LOST,
     };
-    let told = tell.map(|name| Told::new(f, &cfg, &ARM64, name.to_owned()));
+    let told = tell.map(|name| Told::new(f, &cfg, &ARM64, name.to_owned(), &|k| kernels.number(k)));
     // `limit` is off for programs that are not optimised.
     #[allow(unused_mut)]
     let (mut named, mut alloc) = match limit {
@@ -1401,6 +1413,8 @@ pub(crate) struct Way {
     pub(crate) deletes_itself: bool,
     /// `Options::validate`.
     pub(crate) validate: bool,
+    /// `Options::counts`.
+    pub(crate) counts: Option<&'static Counts>,
     /// The program is a library (`library.rs`).
     pub(crate) library: bool,
 }
@@ -1498,21 +1512,39 @@ fn executable(
         }
     }
     if way.validate {
-        let leaves = kernels.labels();
+        let loops = kernels.routines();
+        let leaves: Vec<Label> = loops.iter().map(|l| l.0).collect();
+        let label = |f| match f {
+            RtFn::Print => Some(labels.print_i64),
+            RtFn::Grow => Some(labels.grow),
+            RtFn::PrintBytes => Some(labels.print_bytes),
+            RtFn::Fill => Some(labels.fill),
+            RtFn::Sys(op) => Some(labels.sys(op)),
+            RtFn::Thread(r) => labels.threads.map(|t| t.label(r)),
+            RtFn::Host(_) => None,
+        };
+        let mut routines = told::routines(label, &[0, 1, 2, 3, 4, 5], 0);
+        routines.extend(told::loops(loops));
+        let exits = [(Some(labels.abort), None), (labels.ends_134, Some(134))];
         let stubs = told::stubs(program, &validated.layout, &ARM64, first_stub, &func_labels[first_stub..]);
         let ends = [Some(labels.fault), Some(labels.no_divisor), Some(labels.abort), labels.ends_134];
         asm.watch = Some(Box::new(move |at, origin, code| {
-            told::check(&vow_validate::Image {
-                arch: vow_validate::Arch::Arm64,
-                origin,
-                code,
-                functions: tales.into_iter().map(|t| t.compiled(at)).collect(),
-                ends: ends.into_iter().flatten().filter_map(at).collect(),
-                leaves: leaves.into_iter().filter_map(at).collect(),
-                stubs: told::placed(stubs, at),
-                secret: (Some(MEMORY), SECRET),
-                secret_words: vow_ir::SECRET_WORDS,
-            })
+            told::check(
+                way.counts,
+                &vow_validate::Image {
+                    arch: vow_validate::Arch::Arm64,
+                    origin,
+                    code,
+                    functions: tales.into_iter().map(|t| t.compiled(at)).collect(),
+                    ends: ends.into_iter().flatten().filter_map(at).collect(),
+                    exits: exits.into_iter().filter_map(|(l, status)| Some((at(l?)?, status))).collect(),
+                    routines: told::placed(routines, at),
+                    leaves: leaves.into_iter().filter_map(at).collect(),
+                    stubs: told::placed(stubs, at),
+                    secret: (Some(MEMORY), SECRET),
+                    secret_words: vow_ir::SECRET_WORDS,
+                },
+            )
         }));
     }
     kernels.emit(&mut asm);

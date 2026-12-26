@@ -33,6 +33,7 @@
 mod arm64;
 mod follow;
 mod machine;
+mod origin;
 mod routine;
 #[cfg(test)]
 mod tests;
@@ -82,6 +83,16 @@ pub struct Inst {
     /// The first two operands are compared, and the outcome decides something: the code may use a comparison of them
     /// that was there before.
     pub compares: bool,
+    /// The operands that the code may leave out, one bit each: the result does not depend on them, or they are a 0 that
+    /// stands for nothing.
+    pub loose: u32,
+    /// The bits of the second operand that count, if it says how far to shift.
+    pub count: Option<u64>,
+    /// The result is this operand, so there may be no code if it goes where that is.
+    pub same: Option<u8>,
+    /// For several instructions with one code, which read or write words next to each other: where the word of this one
+    /// is, in bytes from something that is the same for all of them.
+    pub beside: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,8 +107,8 @@ pub enum Does {
     Held(Reg),
     /// Calls the function of this number.
     Call(u32),
-    /// Calls a routine that is not one of the functions.
-    Routine,
+    /// Calls the routine of this number, which is not one of the functions.
+    Routine(u32),
     /// Computes the results from the operands and from memory.
     Compute,
     /// The same, but something else may depend on it: it is there even if nothing needs its results.
@@ -179,10 +190,10 @@ pub struct Compiled {
     pub points: Vec<Point>,
 }
 
-/// Code between the program and a function of C, which the graph calls as if it were a function.
+/// Code that the graph calls and that is not of the program: between it and a function of C, or a routine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stub {
-    /// The number under which [`Does::Call`] and [`End::Tail`] have it.
+    /// The number under which [`Does::Call`] and [`End::Tail`], or [`Does::Routine`], have it.
     pub number: u32,
     pub name: String,
     pub start: u64,
@@ -202,6 +213,11 @@ pub struct Image<'a> {
     pub functions: Vec<Compiled>,
     /// Routines that are called but never return.
     pub ends: Vec<u64>,
+    /// Those among them that end the program as [`End::Exit`] says, with the status that they stand for. `None`: it is in the
+    /// register where the system takes it.
+    pub exits: Vec<(u64, Option<u64>)>,
+    /// The routines of the runtime and the loops in vector instructions that the graph calls.
+    pub routines: Vec<Stub>,
     /// Routines without calls that the code generator made for this program: they are followed, too.
     pub leaves: Vec<u64>,
     /// The code between the program and C. It is of the runtime, and is not followed.
@@ -218,6 +234,17 @@ pub struct Report {
     pub instructions: usize,
     /// Of the machine.
     pub steps: usize,
+    /// The operands that are constants: those that are in the code as they are, and those that are not, as the code
+    /// computes with something else.
+    pub constants: usize,
+    pub unseen: usize,
+    /// The most words that were told apart at one time, on which the memory depends that this takes.
+    pub tokens: usize,
+}
+
+impl Report {
+    /// That of no program.
+    pub const NOTHING: Report = Report { functions: 0, instructions: 0, steps: 0, constants: 0, unseen: 0, tokens: 0 };
 }
 
 /// Why the code is not that of the graph.

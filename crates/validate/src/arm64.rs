@@ -85,6 +85,8 @@ impl Decoder<'_> {
     fn read(&mut self, r: u32) {
         if r != 31 {
             self.s.read(r as Reg);
+        } else {
+            self.s.zero = true;
         }
     }
 
@@ -134,6 +136,7 @@ impl Decoder<'_> {
             0x22 => {
                 let k = i64::from(bits(w, 10, 12)) << (12 * bits(w, 22, 1));
                 let k = if bits(w, 30, 1) == 1 { -k } else { k };
+                self.s.immediate = Some(k);
                 let base = self.base(n);
                 let from = if whole { Item::Sum(base, k) } else { Item::Unknown };
                 match (d, bits(w, 29, 1)) {
@@ -144,6 +147,7 @@ impl Decoder<'_> {
             }
             0x24 => {
                 self.read(n);
+                self.s.immediate = bitmask(w).map(|k| k as i64);
                 let op = bits(w, 29, 2);
                 let from = if op == 1 && n == 31 && whole { bitmask(w).map_or(Item::Unknown, Item::Const) } else { Item::Unknown };
                 match (d, op) {
@@ -168,6 +172,9 @@ impl Decoder<'_> {
             }
             0x26 => {
                 self.read(n);
+                let (from, last) = (i64::from(bits(w, 16, 6)), i64::from(bits(w, 10, 6)));
+                // To the right, or to the left.
+                self.s.immediate = Some(if last == 63 { from } else { 63 - last });
                 if bits(w, 29, 2) == 1 {
                     self.read(d);
                 }
@@ -176,6 +183,9 @@ impl Decoder<'_> {
             0x27 => {
                 self.read(n);
                 self.read(self.field(16));
+                // Bits of two registers, or of one that turns them to the right.
+                let (width, by) = (32 << bits(w, 31, 1), i64::from(bits(w, 10, 6)));
+                self.s.immediate = (n == self.field(16)).then_some(width - by);
                 self.write(d, Item::Unknown);
             }
             _ => return Err(self.unknown()),
@@ -198,10 +208,15 @@ impl Decoder<'_> {
             _ if w & 0xFF00_0010 == 0x5400_0000 => Flow::Branch(self.relative(signed(w, 5, 19))),
             _ if w & 0x7E00_0000 == 0x3400_0000 => {
                 self.read(self.field(0));
+                self.s.zero = true;
                 Flow::Branch(self.relative(signed(w, 5, 19)))
             }
             _ if w & 0x7E00_0000 == 0x3600_0000 => {
                 self.read(self.field(0));
+                let bit = bits(w, 31, 1) << 5 | bits(w, 19, 5);
+                self.s.immediate = Some(1 << bit);
+                // The sign says whether it is less than 0.
+                self.s.zero = bit == 63;
                 Flow::Branch(self.relative(signed(w, 5, 14)))
             }
             _ if w & 0xFFFF_FC1F == 0xD61F_0000 => {
@@ -338,7 +353,11 @@ impl Decoder<'_> {
                 if bits(w, 10, 2) != 2 {
                     return Err(self.unknown());
                 }
-                self.read(self.field(16));
+                let index = self.field(16);
+                self.read(index);
+                // All 64 bits of it, shifted by the size or not at all.
+                let shift = if bits(w, 12, 1) == 1 { scale as u8 } else { 0 };
+                self.s.scaled = (bits(w, 13, 3) == 0b011 && index != 31).then_some((index as Reg, shift));
                 Address { base: Some(base), index: true, disp: 0 }
             } else {
                 let k = signed(w, 12, 9);
@@ -423,10 +442,24 @@ impl Decoder<'_> {
                 if w & 0xFFE0_FFE0 == 0xAA00_03E0 {
                     from = general(m);
                 }
+                // The inverse: `eor` with all bits.
+                if n == 31 && bits(w, 21, 1) == 1 {
+                    self.s.immediate = Some(-1);
+                }
             }
             _ if w & 0x1F00_0000 == 0x0B00_0000 => self.read(m),
             // With carry, choices, products and quotients.
-            0xD0 | 0xD4 => self.read(m),
+            0xD0 | 0xD4 => {
+                self.read(m);
+                // `csinc` and `csinv` of 0
+                if w & 0x1FE0_0000 == 0x1A80_0000 && m == 31 {
+                    self.s.immediate = match (bits(w, 30, 1), bits(w, 10, 1)) {
+                        (0, 1) => Some(1),
+                        (1, 0) => Some(-1),
+                        _ => None,
+                    };
+                }
+            }
             // `ccmp`: no result.
             0xD2 => {
                 if bits(w, 11, 1) == 0 {
@@ -490,7 +523,11 @@ impl Decoder<'_> {
                 // A comparison with 0 has its bit in the lowest field.
                 (0b1000, _) => {
                     self.read_v(n);
-                    if bits(w, 3, 1) == 0 {
+                    self.s.zero = bits(w, 3, 1) == 1;
+                    if self.s.zero {
+                        // It is the same for minus 0.
+                        self.s.immediate = Some(i64::MIN);
+                    } else {
                         self.read_v(m);
                     }
                 }
@@ -565,6 +602,11 @@ impl Decoder<'_> {
         if w & 0x9F00_0000 == 0x0F00_0000 && bits(w, 10, 1) == 1 && bits(w, 23, 1) == 0 {
             // A shift by a constant. The one that makes numbers narrower may leave the lower half.
             self.read_v(n);
+            // The highest bit of the field is the width of a lane; to the left it is what is above that, to the right
+            // what is missing to twice as much.
+            let (field, left) = (bits(w, 16, 7), matches!(bits(w, 11, 5), 0b01010 | 0b10100));
+            let width = 1 << (31 - field.max(1).leading_zeros());
+            self.s.immediate = Some(i64::from(if left { field - width } else { 2 * width - field }));
             if bits(w, 30, 1) == 1 && matches!(bits(w, 11, 5), 0b10000 | 0b10001) {
                 self.read_v(d);
             }

@@ -114,6 +114,73 @@ fn it_finds_mistakes_of_the_compiler() {
     assert!(100 * count.found >= 95 * count.wrong, "{}", count.report);
 }
 
+/// Mistakes in the code of single instructions, for ARM64 on any machine: the programs are not run, but there is hardly a
+/// place where such a mistake changes nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_mistakes_in_instructions_for_arm64() {
+    use vow_backend::faults::{with, Fault};
+    const PLACES: usize = 3;
+    let programs: Vec<_> = examples().into_iter().step_by(3).collect();
+    let lowered = in_parallel(&programs, |path| lowered(path));
+    let kinds = [Fault::Nothing, Fault::Operand, Fault::Immediate, Fault::Pair, Fault::Args];
+    let counts = in_parallel(&kinds, |fault| {
+        let (mut made, mut found) = (0, 0);
+        for (path, program) in programs.iter().zip(&lowered) {
+            let build = |at, validate| {
+                let options = vow_backend::Options { validate, ..Default::default() };
+                with(*fault, at, || vow_backend::emit_native(program, &options, vow_backend::Target::Arm64Linux))
+            };
+            let (right, places) = build(usize::MAX, false);
+            let right = right.expect("a program without a mistake");
+            for at in (0..places).step_by((places / PLACES).max(1)).take(PLACES) {
+                match build(at, false).0 {
+                    Ok(code) if code != right => made += 1,
+                    _ => continue,
+                }
+                match build(at, true).0 {
+                    Ok(_) => println!("not found: {}, {fault:?} {at} of {places}", path.display()),
+                    Err(_) => found += 1,
+                }
+            }
+        }
+        println!("{fault:?}: {found} of {made}");
+        (made, found)
+    });
+    for (fault, (made, found)) in kinds.iter().zip(counts) {
+        assert!(made >= 20 && 100 * found >= 95 * made, "{fault:?}: {found} of {made}");
+    }
+}
+
+#[test]
+fn the_commands_say_what_was_compared_and_leave_it_out() {
+    let dir = TempDir::new("counts");
+    let file = root().join("examples/bank.vow");
+    let out = dir.path("bank");
+    let build = |more: &[&str]| {
+        let all = [&["build", s(&file), "--counts", "-o", s(&out)], more].concat();
+        let made = vow(&all);
+        assert_eq!(made.status, Some(0), "{}", made.stderr);
+        made.stdout
+    };
+    for target in ["linux-x86_64", "linux-arm64"] {
+        let said = build(&["--target", target]);
+        let constants = said.lines().find(|l| l.starts_with("of ")).unwrap_or_else(|| panic!("{said}"));
+        // `of N constants in them M are in the code, and K were not compared`
+        let numbers: Vec<usize> = constants.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        let [all, seen, unseen] = numbers[..] else { panic!("{said}") };
+        assert!(all == seen + unseen && 20 * unseen < all, "{said}");
+    }
+    let without = "the machine code was not compared with the program";
+    assert!(build(&["--target", "linux-x86_64", "--no-validate"]).contains(without));
+    assert!(build(&["--target", "linux-x86_64", "--no-opt"]).contains(without));
+    // What the message of E4120 names is there for tests, too.
+    let test = dir.path("t.vow");
+    std::fs::write(&test, "proc test.one() -> Bool {\n  true\n}\n").expect("write");
+    let ran = vow(&["test", s(&test), "--no-validate"]);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.stdout, ran.stderr);
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {

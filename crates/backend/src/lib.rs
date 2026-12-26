@@ -258,6 +258,10 @@ impl Target {
     }
 }
 
+/// What `vow-validate` has compared in a program.
+pub type Counts = std::sync::Mutex<Compared>;
+pub use vow_validate::Report as Compared;
+
 /// Options for the emitters.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -297,6 +301,8 @@ pub struct Options {
     /// Has `vow-validate` compare the finished machine code with the graph of each function, in optimised x86-64 code
     /// and in all ARM64 code. A difference is an error ([`ErrorKind::Miscompiled`]).
     pub validate: bool,
+    /// Where to put what it has compared.
+    pub counts: Option<&'static Counts>,
     /// The program is a library for C, whose functions are those that its import [`vow_ir::foreign::LIBRARY`] gets, and the
     /// result is this kind of file. Not for macOS on Intel, whose programs need addresses that a library cannot have.
     pub library: Option<Library>,
@@ -330,6 +336,7 @@ impl Default for Options {
             deletes_itself: false,
             threads: false,
             validate: true,
+            counts: None,
             library: None,
         }
     }
@@ -478,6 +485,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         deletes_itself: options.deletes_itself,
         library: options.library.is_some(),
         validate: options.validate,
+        counts: options.counts,
     };
     on_big_stack(|| {
         // A library has no threads.

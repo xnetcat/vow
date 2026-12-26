@@ -244,8 +244,9 @@ fn folds(i: &Vi, r: Reg) -> bool {
 /// The kernels of a program, and where the code of each will be.
 #[derive(Default)]
 pub(crate) struct Kernels {
-    of: Map<Rc<Kernel>, Label>,
-    all: Vec<Rc<Kernel>>,
+    /// The place of each in the list.
+    of: Map<Rc<Kernel>, usize>,
+    all: Vec<(Rc<Kernel>, Label)>,
 }
 
 impl Kernels {
@@ -254,8 +255,8 @@ impl Kernels {
         for i in f.blocks.iter().flat_map(|b| &b.insts) {
             if let Inst::Vector { kernel, .. } = i {
                 self.of.entry(kernel.clone()).or_insert_with(|| {
-                    self.all.push(kernel.clone());
-                    asm.label()
+                    self.all.push((kernel.clone(), asm.label()));
+                    self.all.len() - 1
                 });
             }
         }
@@ -263,18 +264,26 @@ impl Kernels {
 
     /// The routine to call for `k`.
     pub(crate) fn label(&self, k: &Rc<Kernel>) -> Label {
-        self.of[k]
+        self.all[self.of[k]].1
     }
 
-    /// The routines, in no order that means anything.
-    pub(crate) fn labels(&self) -> Vec<Label> {
-        self.all.iter().map(|k| self.of[k]).collect()
+    /// Its place among [`Kernels::routines`].
+    pub(crate) fn number(&self, k: &Kernel) -> u32 {
+        self.of[k] as u32
+    }
+
+    /// Each routine with the registers in which it finds its operands and leaves its results.
+    pub(crate) fn routines(&self) -> Vec<(Label, Vec<u8>, Vec<u8>)> {
+        self.all
+            .iter()
+            .map(|(k, l)| (*l, VECTOR_ARGS[..k.args()].to_vec(), crate::ra::vector_results(k.args(), k.rets()).collect()))
+            .collect()
     }
 
     /// Appends the routines, to code that starts at address `origin`.
     pub(crate) fn emit(self, asm: &mut Asm, origin: u64) {
-        for k in &self.all {
-            asm.bind(self.of[k]);
+        for (k, label) in &self.all {
+            asm.bind(*label);
             let mut b = Body::default();
             b.gs = asm.gs();
             emit(&mut b, k);

@@ -4,6 +4,7 @@
 //! What a register or a place on the stack holds is a [`Token`]. Two places with the same token hold the same
 //! word. A computation makes a new token, a move copies one.
 
+use crate::origin::Origins;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -119,13 +120,18 @@ pub(crate) struct Step {
     pub(crate) load: Option<(Address, u16)>,
     pub(crate) sp: SpChange,
     pub(crate) flow: Flow,
-    /// The register that is added to the address in memory, if it is as it is.
-    pub(crate) added: Option<Reg>,
+    /// The register that is added to the address in memory, and by how many bits it is shifted. None although
+    /// [`Address::index`] says that there is something: nobody knows what.
+    pub(crate) scaled: Option<(Reg, u8)>,
     /// A [`Flow::Branch`] that is taken if what the instruction before computed is not 0.
     pub(crate) not_zero: bool,
     pub(crate) flags: Flags,
     /// It depends on what the flags were before.
     pub(crate) tests: bool,
+    /// The constant in the instruction itself, as far as it computes with it.
+    pub(crate) immediate: Option<i64>,
+    /// It computes with 0, or compares with it, without a constant that says so.
+    pub(crate) zero: bool,
 }
 
 impl Default for Step {
@@ -137,10 +143,12 @@ impl Default for Step {
             load: None,
             sp: SpChange::Add(0),
             flow: Flow::Next,
-            added: None,
+            scaled: None,
             not_zero: false,
             flags: Flags::Keep,
             tests: false,
+            immediate: None,
+            zero: false,
         }
     }
 }
@@ -171,7 +179,12 @@ impl Step {
         };
         let item = |i| if let Item::Of(s) = i { Item::Of(exact(s)) } else { i };
         let writes = self.writes.iter().map(|w| Write { to: exact(w.to), from: item(w.from), ..*w }).collect();
-        Step { writes, added: None, ..*self }
+        Step { writes, scaled: None, ..*self }
+    }
+
+    /// The register that is added to the address in memory as it is.
+    pub(crate) fn added(&self) -> Option<Reg> {
+        self.scaled.filter(|x| x.1 == 0).map(|x| x.0)
     }
 
     pub(crate) fn write(&mut self, to: Slot, from: Item) {
@@ -242,7 +255,10 @@ impl Hasher for Mix {
 
 pub(crate) type Table<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
 
-/// All tokens of a function.
+/// The token of what is not known at all. It is not even the same as itself.
+pub(crate) const NOTHING: Token = 0;
+
+/// All tokens of one way through a block.
 pub(crate) struct Tokens {
     kinds: Vec<Kind>,
     known: Table<Kind, Token>,
@@ -250,7 +266,13 @@ pub(crate) struct Tokens {
 
 impl Tokens {
     pub(crate) fn new() -> Tokens {
-        Tokens { kinds: Vec::new(), known: Table::default() }
+        Tokens { kinds: vec![Kind::Fresh], known: Table::default() }
+    }
+
+    /// Forgets all of them, but for [`NOTHING`].
+    pub(crate) fn clear(&mut self) {
+        self.kinds.truncate(1);
+        self.known.clear();
     }
 
     pub(crate) fn fresh(&mut self) -> Token {
@@ -284,9 +306,9 @@ impl Tokens {
         self.kinds[t as usize]
     }
 
-    /// Whether the token means the same on every way through the function.
-    pub(crate) fn stable(&self, t: Token) -> bool {
-        !matches!(self.kind(t), Kind::Fresh | Kind::Xor(..))
+    /// What it is, if that means the same on every way through the function.
+    pub(crate) fn stable(&self, t: Token) -> Option<Kind> {
+        Some(self.kind(t)).filter(|k| !matches!(k, Kind::Fresh | Kind::Xor(..)))
     }
 
     fn xor(&mut self, a: Token, b: Token) -> Token {
@@ -324,7 +346,7 @@ impl Around<'_> {
         at.checked_sub(self.origin).and_then(|k| self.code.get(usize::try_from(k).ok()?..)).unwrap_or(&[])
     }
 
-    fn word(&self, at: u64) -> Option<u64> {
+    pub(crate) fn word(&self, at: u64) -> Option<u64> {
         Some(u64::from_le_bytes(self.bytes(at).get(..8)?.try_into().ok()?))
     }
 
@@ -378,6 +400,8 @@ pub(crate) struct State {
     pub(crate) sp: i64,
     /// The words that the flags are about.
     pub(crate) flags: Vec<Token>,
+    /// What the words are made of since the code of an instruction began.
+    pub(crate) made: Origins,
 }
 
 /// Where an address is.
@@ -395,20 +419,21 @@ pub(crate) enum Where {
 
 impl State {
     pub(crate) fn new() -> State {
-        State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new() }
+        State { regs: vec![NOTHING; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), made: Origins::default() }
     }
 
     /// Two ways meet here: only what both have is known. False if their stack pointers differ.
-    pub(crate) fn meet(&mut self, other: &State) -> bool {
+    pub(crate) fn meet(&mut self, other: &State, tokens: &mut Tokens) -> bool {
         for (a, b) in self.regs.iter_mut().zip(&other.regs) {
             if a != b {
-                *a = 0;
+                *a = tokens.fresh();
             }
         }
         self.stack.0.retain(|(at, t)| other.stack.get(*at) == Some(*t));
         if self.flags != other.flags {
             self.flags.clear();
         }
+        self.made.meet(&other.made);
         self.sp == other.sp
     }
 
@@ -555,7 +580,7 @@ impl State {
         // Few instructions write more than two words.
         let mut found = [0; 8];
         assert!(s.writes.len() <= found.len());
-        if let Some(Kind::Const(k)) = s.added.map(|r| tokens.kind(self.reg(r, 0))) {
+        if let Some(Kind::Const(k)) = s.added().map(|r| tokens.kind(self.reg(r, 0))) {
             return self.run(&s.with_added(k as i64), tokens, around);
         }
         for (t, w) in found.iter_mut().zip(&s.writes) {

@@ -138,8 +138,8 @@ impl Decoder<'_, '_> {
         if let Some(i) = index_of(self.c.bytes, self.c.at, self.p) {
             self.s.read(i);
             // The scale is in the upper bits of the byte behind this one.
-            let plain = self.c.bytes[self.c.at + 1] >> 6 == 0 && !self.p.segment;
-            self.s.added = plain.then_some(i);
+            let shift = self.c.bytes[self.c.at + 1] >> 6;
+            self.s.scaled = (!self.p.segment).then_some((i, shift));
         }
         let (reg, rm) = modrm(&mut self.c, self.p, after)?;
         if let Rm::M(Address { base: Some(b), .. }) = rm {
@@ -202,7 +202,7 @@ impl Decoder<'_, '_> {
             0x00..=0x3F if op & 7 < 6 => {
                 let (group, form) = (op >> 3, op & 7);
                 if form >= 4 {
-                    self.c.imm(if form == 4 { 1 } else { self.size().min(4) as usize })?;
+                    self.s.immediate = Some(self.c.imm(if form == 4 { 1 } else { self.size().min(4) as usize })?);
                     self.s.read(RAX);
                     if group != 7 {
                         self.s.reg(RAX, Item::Unknown);
@@ -218,6 +218,10 @@ impl Decoder<'_, '_> {
                 }
                 self.read(from, bytes);
                 self.read(to, bytes);
+                if let (0, Rm::R(x), Rm::R(y)) = (group, to, from) {
+                    // A sum of two that are the same is a shift by 1.
+                    self.s.immediate = (x == y).then_some(1);
+                }
                 if group != 7 {
                     self.write(to, bytes, Item::Unknown)?;
                 }
@@ -243,7 +247,7 @@ impl Decoder<'_, '_> {
             0x69 | 0x6B => {
                 let after = if op == 0x6B { 1 } else { self.size().min(4) as usize };
                 let (reg, rm) = self.modrm(after)?;
-                self.c.imm(after)?;
+                self.s.immediate = Some(self.c.imm(after)?);
                 self.read(rm, self.size());
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
@@ -257,6 +261,7 @@ impl Decoder<'_, '_> {
                 let after = if op == 0x81 { self.size().min(4) as usize } else { 1 };
                 let (group, rm) = self.modrm(after)?;
                 let k = self.c.imm(after)?;
+                self.s.immediate = Some(k);
                 self.read(rm, bytes);
                 let from = match (group & 7, rm) {
                     (7, _) => return Ok(()),
@@ -275,6 +280,7 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(Rm::R(reg), bytes);
                 self.read(rm, bytes);
+                self.s.zero = true;
                 Ok(())
             }
             0x86 | 0x87 => {
@@ -298,6 +304,7 @@ impl Decoder<'_, '_> {
             0x8D => {
                 let (reg, rm) = self.modrm(0)?;
                 let Rm::M(a) = rm else { return Err("`lea` of a register".into()) };
+                self.s.immediate = Some(a.disp);
                 let from = match a.base {
                     _ if a.index || !self.p.w => Item::Unknown,
                     Some(b) => Item::Sum(b, a.disp),
@@ -340,7 +347,7 @@ impl Decoder<'_, '_> {
                 Ok(())
             }
             0xA8 | 0xA9 => {
-                self.c.imm(if op == 0xA8 { 1 } else { self.size().min(4) as usize })?;
+                self.s.immediate = Some(self.c.imm(if op == 0xA8 { 1 } else { self.size().min(4) as usize })?);
                 self.s.read(RAX);
                 Ok(())
             }
@@ -353,7 +360,11 @@ impl Decoder<'_, '_> {
             0xC0 | 0xC1 | 0xD0..=0xD3 => {
                 let after = usize::from(op < 0xD0);
                 let (_, rm) = self.modrm(after)?;
-                self.c.at += after;
+                self.s.immediate = match op {
+                    0xC0 | 0xC1 => Some(self.c.imm(1)?),
+                    0xD0 | 0xD1 => Some(1),
+                    _ => None,
+                };
                 if op >= 0xD2 {
                     self.s.read(RCX);
                 }
@@ -394,11 +405,14 @@ impl Decoder<'_, '_> {
                     _ => 0,
                 };
                 let (_, rm) = self.modrm(after)?;
-                self.c.at += after;
+                self.s.immediate = if after > 0 { Some(self.c.imm(after)?) } else { None };
                 self.read(rm, bytes);
                 match group {
                     0 | 1 => Ok(()),
-                    2 | 3 => self.write(rm, bytes, Item::Unknown),
+                    2 | 3 => {
+                        self.s.zero = group == 3;
+                        self.write(rm, bytes, Item::Unknown)
+                    }
                     _ => {
                         self.s.read(RAX);
                         if group >= 6 {
@@ -418,6 +432,7 @@ impl Decoder<'_, '_> {
                 let (group, rm) = self.modrm(0)?;
                 match (group & 7, rm) {
                     (0 | 1, _) => {
+                        self.s.immediate = Some(1);
                         self.read(rm, bytes);
                         self.write(rm, bytes, Item::Unknown)
                     }
@@ -703,6 +718,7 @@ impl Decoder<'_, '_> {
             // Shifts by a constant: with VEX the result has a register of its own.
             0x71..=0x73 => {
                 let Rm::R(r) = rm else { return Err(self.unknown(op)) };
+                self.s.immediate = self.c.bytes.get(self.c.at - 1).map(|k| i64::from(*k));
                 self.s.read(XMM + r);
                 self.wide_write(if x.legacy { r } else { x.v }, x, |_| Item::Unknown);
             }

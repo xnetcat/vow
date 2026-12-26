@@ -16,9 +16,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--json", "--json        print one JSON document on stdout instead of text"),
     ("--no-cache", "--no-cache    check every declaration, reading and writing no proof cache"),
     ("--no-recheck", "--no-recheck  check with the kernel alone, without the second checker"),
-    ("--no-opt", "--no-opt      do not optimise the generated code"),
+    ("--no-opt", "--no-opt      do not optimise the generated code; that for x86-64 is not compared with the program then (E4120)"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
     ("--no-validate", "--no-validate do not compare the machine code with the program (E4120)"),
+    ("--counts", "--counts      also print how much of the machine code was compared with the program, and what was not"),
     (
         "--cpu",
         "--cpu C       for x86-64: use the instructions of processor C everywhere, `native` for this machine's or `avx2`.
@@ -84,12 +85,12 @@ Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2] [--threads] [--loader]
+        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--loader]
   vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "--emit", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--no-validate", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "--emit", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--no-validate", "--counts", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
@@ -126,14 +127,14 @@ CLAUDE.md, which tell coding agents how to work there.",
         name: "test",
         usage: "  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
-           [--schedules N] [--order ORDER] [--rerun] [--no-cache] [--no-recheck] [--no-opt]",
+           [--schedules N] [--order ORDER] [--rerun] [--no-cache] [--no-recheck] [--no-opt] [--no-validate]",
         about: "Runs every `proc test.NAME(..) -> Bool` of the files, without files those of the package here, each in a process of its
 own. `true` passes. One with parameters has to hold for all values: it runs with many, and the smallest that fail are printed.
 With --schedules one with threads runs in many orders of them, and the simplest that fails is told step by step.
 One that passed and cannot end otherwise is not run again. Exit status: 0 all passed, 1 one failed or a file does not check,
 2 usage or IO error.",
         options: &[
-            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt",
+            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt", "--no-validate",
         ],
         example: "vow test --filter parse",
     },

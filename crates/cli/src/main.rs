@@ -47,6 +47,7 @@ struct Args {
     no_opt: bool,
     no_simd: bool,
     no_validate: bool,
+    counts: bool,
     cpu: Option<Cpu>,
     threads: bool,
     /// For `--target wasm`: also write the scripts that load the module.
@@ -97,6 +98,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_opt: false,
         no_simd: false,
         no_validate: false,
+        counts: false,
         cpu: None,
         threads: false,
         loader: false,
@@ -127,6 +129,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     None => return Err("--cpu needs a value: native or avx2".into()),
                 });
             }
+            "--counts" if cmd == Cmd::Build => args.counts = true,
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
             "--target" if cmd == Cmd::Build => {
@@ -431,7 +434,29 @@ fn options(args: &Args) -> vow_backend::Options {
         Some(Cpu::Native) if this_has_avx2() => vow_backend::Vectors::Avx2,
         _ => vow_backend::Vectors::Auto,
     };
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, validate: !args.no_validate, ..Default::default() }
+    let counts = args.counts.then_some(&COUNTS);
+    vow_backend::Options {
+        optimize: !args.no_opt,
+        vectors,
+        threads: args.threads,
+        validate: !args.no_validate,
+        counts,
+        ..Default::default()
+    }
+}
+
+/// What the check of the machine code has compared, for `--counts`.
+static COUNTS: vow_backend::Counts = vow_backend::Counts::new(vow_backend::Compared::NOTHING);
+
+/// Prints it, if there is a check of what was built.
+fn say_counts(args: &Args) {
+    let Some(c) = COUNTS.lock().ok().filter(|_| args.counts && !args.json) else { return };
+    if c.functions == 0 {
+        return say!("the machine code was not compared with the program");
+    }
+    let constants = c.constants + c.unseen;
+    say!("compared {} instructions in {} functions with {} of the machine", c.instructions, c.functions, c.steps);
+    say!("of {constants} constants in them {} are in the code, and {} were not compared", c.constants, c.unseen);
 }
 
 fn compile(c: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
@@ -484,6 +509,7 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
         let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), bytes.len());
     }
+    say_counts(args);
     ExitCode::from(0)
 }
 
@@ -519,6 +545,7 @@ fn cmd_build_library(args: &Args, c: &Checked, (target, kind): (Target, library:
     if !args.json {
         say!("wrote {} ({} bytes), and {name}.h beside it", out.display(), built.bytes.len());
     }
+    say_counts(args);
     ExitCode::from(0)
 }
 
