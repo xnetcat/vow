@@ -6,7 +6,7 @@
 //! directory it is in, which for most is that of the program, or to one above.
 //!
 //! A [`Shelf`] is such a directory with one file per key: a mark that names the kind of entry, the key, the contents
-//! and the SHA-256 of key and contents. What does not fit together counts as nothing. Files are written under
+//! and a code of all three that only the user's key makes (`key.rs`). What does not fit together counts as nothing. Files are written under
 //! another name and renamed, so that who reads sees all of one or nothing.
 //!
 //! [`tidy`] keeps the cache below [`MOST`]. Each use of an entry that has not been used for a day renews the time of its
@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use vow_core::sha256::{hex, Sha256};
+use vow_core::sha256::hex;
+
+use crate::key::Key;
 
 /// The most bytes that the files of a cache take on the disk, about.
 pub const MOST: u64 = 512 << 20;
@@ -54,7 +56,7 @@ fn at(dir: &Path, e: &io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", dir.display()))
 }
 
-fn private(dir: &Path) -> io::Result<()> {
+pub(crate) fn private(dir: &Path) -> io::Result<()> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut make = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -84,7 +86,7 @@ fn private(dir: &Path) -> io::Result<()> {
 
 /// The user this process acts for.
 #[cfg(unix)]
-fn user() -> u32 {
+pub(crate) fn user() -> u32 {
     extern "C" {
         fn geteuid() -> u32;
     }
@@ -97,12 +99,13 @@ fn user() -> u32 {
 pub struct Shelf {
     dir: PathBuf,
     mark: [u8; 8],
+    mine: Key,
 }
 
 impl Shelf {
     /// The directory `name` in the cache `cache`, whose entries start with `mark`.
     pub fn open(cache: &Path, name: &str, mark: &[u8; 8]) -> io::Result<Shelf> {
-        Ok(Shelf { dir: open(cache, name)?, mark: *mark })
+        Ok(Shelf { dir: open(cache, name)?, mark: *mark, mine: Key::mine()? })
     }
 
     /// The file for `key`.
@@ -110,19 +113,12 @@ impl Shelf {
         self.dir.join(hex(key))
     }
 
-    fn sum(key: &[u8; 32], contents: &[u8]) -> [u8; 32] {
-        let mut h = Sha256::new();
-        h.update(key);
-        h.update(contents);
-        h.finish()
-    }
-
     /// What was kept for `key`, if it is there and whole.
     pub fn get(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
         let mut file = read(&self.path(key))?;
         let head = self.mark.len() + key.len();
         let end = file.len().checked_sub(32).filter(|end| *end >= head)?;
-        let whole = file[..8] == self.mark && file[8..head] == *key && file[end..] == Self::sum(key, &file[head..end]);
+        let whole = file[..8] == self.mark && file[8..head] == *key && self.mine.fits(&file[end..], &[&file[..end]]);
         whole.then(|| {
             file.truncate(end);
             file.drain(..head);
@@ -132,7 +128,7 @@ impl Shelf {
 
     /// Keeps `contents` for `key`. When that is not possible it is not kept, and nothing half written is left.
     pub fn put(&self, key: &[u8; 32], contents: &[u8]) -> bool {
-        let file = [&self.mark[..], key, contents, &Self::sum(key, contents)].concat();
+        let file = [&self.mark[..], key, contents, &self.mine.code(&[&self.mark, key, contents])].concat();
         write(&self.dir, &self.path(key), &file).is_ok()
     }
 

@@ -52,13 +52,20 @@ Also trusted:
 - **What a `proc` does is not part of its meaning.** A proc never computes in a type, so a declaration that calls one depends on its type only. Both checkers keep to that; if
   one did not, a change in the body of a proc could go unnoticed by its callers.
 - **Files are compared by their SHA-256**, not by their times. The hash is of the text that was checked, also when the file changes during the run.
-- **Damage is noticed, forgery is not.** Each entry has a checksum. One that is cut, changed or under another name counts as none. But whoever can write to the
-  directory can make a program "check", and can choose what `vow run` runs.
-- **Delete a `.vow-cache` that you did not make** before the first `vow` command: one that came with a cloned repository or an archive. Its files belong to you
-  then, so `vow` cannot tell them from its own.
+- **Only what you wrote counts.** Each entry has a code (HMAC-SHA256) that is made with a key of yours: 32 random bytes in a file that only you can read, outside of
+  every project. A `.vow-cache` that came with a cloned repository or an archive was written with another key, so nothing in it is used, and your own entries take its
+  place. An entry that is cut, changed or under another name counts as none, too.
+- **The key** is `~/.local/state/vow/key`, or `$XDG_STATE_HOME/vow/key`, and on macOS `~/Library/Application Support/vow/key`. The first command that needs it makes it.
+  If you delete it, everything is checked once more. If there is no key and none can be made, or others can read it, `vow` says so and works without a cache.
+- **Who has the key can write entries**: make a program "check", and choose what `vow run` runs. That is every program that runs as you, which could also change your sources
+  and `vow` itself.
 - **On a computer with other users**, `vow` uses the cache and each directory in it only if it belongs to you, is no link, and nobody else can write to it. Otherwise
   it says so and does that part of the work again. It does not look at the directories above. Who can write to one of those can put another cache there while `vow` runs,
   and other sources, too.
+- **In CI and in containers** the home is often new for each job. The key is new then, too, and a cache from an earlier job is not used. `VOW_CACHE_KEY` can hold a key
+  instead: any text of 32 characters or more, such as `openssl rand -hex 32` prints. Jobs that share a `$VOW_CACHE_DIR` find what the others wrote if they have the same
+  one, and otherwise each replaces the entries of the others. Treat it as a secret, and do not give it to jobs that run changes of strangers, which could write entries for all others:
+  without it they only do not find what the others wrote. A program that `vow run` or `vow test` starts can read it.
 - **The entries stay below 512 MiB.** Those that were not used for the longest time go first. Files that `vow` did not write stay, also if `$VOW_CACHE_DIR` has other things in it.
 
 An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by

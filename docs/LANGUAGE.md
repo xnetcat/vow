@@ -2126,10 +2126,10 @@ The language server and the playground do not make this comparison.
 
 Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
-files and whole runs; whoever can write there can make a program "check", and `--no-cache` checks
+files and whole runs. Only entries that were written with your key count, so a `.vow-cache` that came with
+somebody else's files is not used; `$VOW_CACHE_KEY` can hold a key for CI. `--no-cache` checks
 everything from scratch. If others can write to the cache or to a directory in it, that is not used, and `vow` says so.
-Delete a `.vow-cache` that came with somebody else's files. [TRUST.md](TRUST.md) says what
-is remembered and lists all that is trusted.
+[TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
 ## 10. Tools
 
@@ -2238,7 +2238,7 @@ changes nothing. These tests always run:
 The lines before the last say why tests ran again: which declarations changed, that one failed the last time, or what makes it always
 run ([`TOOLS.md`](TOOLS.md)). `vow test --watch` runs again after each change of a file.
 
-Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
+Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged, or was written with the key of somebody else, counts as none.
 
 **A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
 

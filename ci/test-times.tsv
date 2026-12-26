@@ -133,3 +133,4 @@ vow-recheck:test:totality	5
 vow-recheck:test:truth	5
 vow-cli:test:simd_laws	55
 vow-cli:test:view	40
+vow-cli:test:key	30

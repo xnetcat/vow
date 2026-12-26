@@ -32,6 +32,7 @@ use vow_core::later::{brings, Later};
 use vow_core::{Decl, Link, Name, Span};
 use vow_kernel::sha256;
 
+use crate::key::Key;
 use crate::{frees, on_stack_for, ser, shelf, stack, CachedEnv, Hash, INLINE_DEPTH};
 
 const MAGIC: &[u8; 8] = b"VOWUNIT1";
@@ -615,12 +616,17 @@ impl CachedEnv {
 /// The directory of units in a cache directory.
 pub struct Folder {
     dir: PathBuf,
+    mine: Key,
 }
 
+/// How much of a unit has the code of the user's key: the magic, the key and the checksum of the first part, which has those of
+/// all others.
+const SIGNED: usize = 8 + 32 + 32;
+
 impl Folder {
-    /// An error when there is no directory that only its owner can write to.
+    /// An error when there is no directory that only its owner can write to, or no key.
     pub fn open(cache: &Path) -> io::Result<Folder> {
-        Ok(Folder { dir: shelf::open(cache, UNITS)? })
+        Ok(Folder { dir: shelf::open(cache, UNITS)?, mine: Key::mine()? })
     }
 
     fn path(&self, key: &Hash) -> PathBuf {
@@ -629,7 +635,13 @@ impl Folder {
 
     /// The unit under `key` for a file with the number `file`, if there is one that is not damaged.
     pub fn get(&self, key: &Hash, file: u32) -> Option<Unit> {
-        Unit::read(shelf::read(&self.path(key))?, key, file)
+        let mut bytes = shelf::read(&self.path(key))?;
+        let end = bytes.len().checked_sub(32).filter(|end| *end >= SIGNED)?;
+        if !self.mine.fits(&bytes[end..], &[&bytes[..SIGNED]]) {
+            return None;
+        }
+        bytes.truncate(end);
+        Unit::read(bytes, key, file)
     }
 
     /// Removes the unit under `key`.
@@ -639,6 +651,7 @@ impl Folder {
 
     /// Keeps what [`CachedEnv::unit`] made. That it cannot be written costs time later and nothing else.
     pub fn put(&self, key: &Hash, unit: &[u8]) -> bool {
-        shelf::write(&self.dir, &self.path(key), unit).is_ok()
+        let Some(signed) = unit.get(..SIGNED) else { return false };
+        shelf::write(&self.dir, &self.path(key), &[unit, &self.mine.code(&[signed])].concat()).is_ok()
     }
 }

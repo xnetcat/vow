@@ -1,12 +1,12 @@
 //! The on-disk store: one file per entry, `<dir>/<FORMAT_DIR>/<hex key>`.
 //!
-//! A file is `MAGIC`, then the payload, then the SHA-256 of the payload. The payload is
+//! A file is `MAGIC`, then the payload, then the code of both that only the user's key makes (`key.rs`). The payload is
 //! the entry's key, the hash of the globals that elaboration added (see
 //! `CachedEnv::added_hash`) and the serialised elaborated declaration, so a file renamed
 //! or copied under another key's name is rejected. Files are written under a unique
 //! temporary name in the same directory and renamed into place, so a reader sees either
 //! no file or a complete one; a file torn by a crash (rename without a data sync) fails
-//! the checksum and is a miss.
+//! that and is a miss, as one of somebody else does.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -15,14 +15,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use vow_kernel::sha256;
-
+use crate::key::Key;
 use crate::pack::{self, Packs};
 use crate::shelf;
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
-pub(crate) const FORMAT_DIR: &str = "v12";
-pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH2";
+pub(crate) const FORMAT_DIR: &str = "v13";
+pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH3";
 const KEY: usize = 32;
 const SUM: usize = 32;
 
@@ -30,6 +29,8 @@ const SUM: usize = 32;
 #[derive(Clone, Debug)]
 pub struct Cache {
     root: PathBuf,
+    /// Of the user that the directory belongs to.
+    key: Option<Key>,
     /// Instead of the directory: entries that are only read.
     packs: Option<Arc<RwLock<Packs>>>,
 }
@@ -55,27 +56,27 @@ pub(crate) fn hex(key: &[u8; 32]) -> String {
 }
 
 /// The bytes of an entry file holding `added` and `decl` (already serialised) under `key`.
-pub(crate) fn encode_entry(key: &[u8; 32], added: &[u8; 32], decl: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_entry(mine: &Key, key: &[u8; 32], added: &[u8; 32], decl: &[u8]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(KEY + added.len() + decl.len());
     payload.extend_from_slice(key);
     payload.extend_from_slice(added);
     payload.extend_from_slice(decl);
-    let sum = sha256(&payload);
+    let code = mine.code(&[MAGIC, &payload]);
     let mut out = Vec::with_capacity(MAGIC.len() + payload.len() + SUM);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&payload);
-    out.extend_from_slice(&sum);
+    out.extend_from_slice(&code);
     out
 }
 
 /// The hash of the added globals and the serialised declaration in an entry file, if the file
-/// is intact and is for `key`.
-pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<(&'a [u8; 32], &'a [u8])> {
+/// is intact, is for `key` and was written with the key `mine`.
+pub(crate) fn decode_entry<'a>(mine: &Key, file: &'a [u8], key: &[u8; 32]) -> Option<(&'a [u8; 32], &'a [u8])> {
     if file.len() < MAGIC.len() + KEY + SUM || &file[..MAGIC.len()] != MAGIC {
         return None;
     }
-    let (payload, sum) = file[MAGIC.len()..].split_at(file.len() - MAGIC.len() - SUM);
-    if sha256(payload) != sum || &payload[..KEY] != key {
+    let (payload, code) = file[MAGIC.len()..].split_at(file.len() - MAGIC.len() - SUM);
+    if !mine.fits(code, &[MAGIC, payload]) || &payload[..KEY] != key {
         return None;
     }
     payload[KEY..].split_first_chunk()
@@ -86,14 +87,16 @@ const TEXT: [u8; 32] = *b"a text, and not a declaration...";
 
 impl Cache {
     /// Opens (creating if needed) the cache in `dir`. Entries go in a subdirectory named
-    /// after the entry format, so incompatible formats never meet. An error when others can write to it.
+    /// after the entry format, so incompatible formats never meet. An error when others can write to it, or when the user
+    /// has no key.
     pub fn open(dir: &Path) -> io::Result<Cache> {
-        Ok(Cache { root: shelf::open(dir, FORMAT_DIR)?, packs: None })
+        Ok(Cache { root: shelf::open(dir, FORMAT_DIR)?, key: Some(Key::mine()?), packs: None })
     }
 
     /// The entries of the directory that are not in `packed` as one text, for [`Cache::add`]. They are in
     /// `packed` then. An entry that is not intact is an error.
     pub fn pack(&self, packed: &mut BTreeSet<PathBuf>) -> io::Result<Vec<u8>> {
+        let mine = self.key.as_ref().ok_or_else(|| io::Error::other("this cache is packed"))?;
         let mut names = Vec::new();
         for entry in fs::read_dir(&self.root)? {
             names.push(entry?.path());
@@ -105,7 +108,7 @@ impl Cache {
         for (name, file) in names.iter().zip(&files) {
             let key: Option<&[u8; 32]> = file.get(MAGIC.len()..).and_then(|f| f.first_chunk());
             let key = key.filter(|k| name.file_name().is_some_and(|n| *n == *hex(k)));
-            let intact = key.and_then(|k| decode_entry(file, k).map(|(added, decl)| (k, added, decl)));
+            let intact = key.and_then(|k| decode_entry(mine, file, k).map(|(added, decl)| (k, added, decl)));
             entries.push(intact.ok_or_else(|| io::Error::other(format!("{} is not an intact entry", name.display())))?);
         }
         pack::pack(entries.into_iter()).ok_or_else(|| io::Error::other("an entry is too long"))
@@ -113,7 +116,7 @@ impl Cache {
 
     /// A cache whose entries are those that [`Cache::add`] gives it. Nothing is ever written to it.
     pub fn packed() -> Cache {
-        Cache { root: PathBuf::new(), packs: Some(Arc::default()) }
+        Cache { root: PathBuf::new(), key: None, packs: Some(Arc::default()) }
     }
 
     /// Adds the entries of `pack`, which [`Cache::pack`] made, to a cache that is [`Cache::packed`] and to all
@@ -131,7 +134,7 @@ impl Cache {
             return Some(Entry::Packed(added, text, decl));
         }
         let file = self.read(key)?;
-        decode_entry(&file, key)?;
+        decode_entry(self.key.as_ref()?, &file, key)?;
         Some(Entry::File(file))
     }
 
@@ -142,7 +145,7 @@ impl Cache {
 
     /// Keeps `text`, which follows from what `key` is the hash of. As with declarations, it is no matter if that fails.
     pub fn keep_text(&self, key: &[u8; 32], text: &[u8]) {
-        let _ = self.write(key, &encode_entry(key, &TEXT, text));
+        self.keep(key, &TEXT, text);
     }
 
     /// The directory holding the entry files.
@@ -159,12 +162,10 @@ impl Cache {
         shelf::read(&self.entry_path(key))
     }
 
-    /// Atomically replaces the entry file for `key` with `bytes`. On error nothing is left
-    /// behind but possibly the old entry.
-    pub(crate) fn write(&self, key: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
-        if self.packs.is_some() {
-            return Ok(());
-        }
-        shelf::write(&self.root, &self.entry_path(key), bytes)
+    /// Atomically replaces the entry for `key`. On error nothing is left behind but possibly the old entry. `false` if that did not go;
+    /// a cache that is packed keeps nothing.
+    pub(crate) fn keep(&self, key: &[u8; 32], added: &[u8; 32], decl: &[u8]) -> bool {
+        let Some(mine) = &self.key else { return true };
+        shelf::write(&self.root, &self.entry_path(key), &encode_entry(mine, key, added, decl)).is_ok()
     }
 }

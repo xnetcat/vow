@@ -400,8 +400,8 @@ fn a_declaration_that_is_damaged_is_noticed_when_it_is_read() {
     assert_eq!(units.len(), 4);
     for u in &units {
         let mut b = std::fs::read(u).expect("a unit");
-        // The last bytes are of the last declaration.
-        let at = b.len() - 1;
+        // The last bytes before the code of 32 are of the last declaration.
+        let at = b.len() - 33;
         b[at] ^= 1;
         std::fs::write(u, b).expect("write");
     }
@@ -437,8 +437,9 @@ fn a_declaration_that_is_damaged_is_noticed_when_the_code_is_made() {
             std::fs::remove_file(e).expect("rm");
         }
         let mut b = whole.clone();
-        // The last bytes are of the last declaration.
-        *b.last_mut().expect("bytes") ^= 1;
+        // The last bytes before the code of 32 are of the last declaration.
+        let at = b.len() - 33;
+        b[at] ^= 1;
         std::fs::write(unit, &b).expect("write");
         assert!(build() == first, "the same program");
         // The unit is not there any more if what is damaged was needed.

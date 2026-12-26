@@ -87,13 +87,14 @@
 //!
 //! # Robustness
 //!
-//! Unreadable, truncated or corrupt files, wrong magic or checksum, payloads that fail to
+//! Unreadable, truncated or corrupt files, wrong magic, files without the code of the user's key (`key.rs`), payloads that fail to
 //! deserialise and entries `assume_decl` refuses are all misses: the declaration is
 //! checked and the entry rewritten. Write errors are ignored (the cache is an
 //! optimisation); writes go through a temporary file and a rename, so they never leave a
 //! torn entry under a real name. The deserialiser never panics, never allocates more
 //! than its input justifies and bounds nesting depth.
 
+mod key;
 mod memory;
 mod pack;
 mod ser;
@@ -110,13 +111,14 @@ use vow_core::later::Later;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
+pub use key::KEY_VAR;
 pub use memory::{about, Memory};
 pub use shelf::{open, tidy, Shelf, MOST};
 pub use store::Cache;
 pub use unit::{Contents, Damaged, Folder, Is, Unit, Units};
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/13";
+const FORMAT_VERSION: &str = "vow-cache/14";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -562,9 +564,9 @@ impl CachedEnv {
             (self.cache.as_ref().filter(|_| self.write && self.damaged().is_none()), &key, &added)
         {
             let anchor = |s: Span| self.anchor(s);
-            let bytes = on_stack_for(&elab, || store::encode_entry(key, added, &ser::encode_decl(&elab, Some(&anchor))));
+            let decl = on_stack_for(&elab, || ser::encode_decl(&elab, Some(&anchor)));
             // The cache is an optimisation: a failed write only costs a later miss.
-            self.stored += usize::from(cache.write(key, &bytes).is_ok());
+            self.stored += usize::from(cache.keep(key, added, &decl));
         }
         Ok(elab)
     }
@@ -723,6 +725,10 @@ pub mod testing {
 
     pub use crate::shelf::is_ours;
 
+    fn mine() -> crate::key::Key {
+        crate::key::Key::mine().expect("a key")
+    }
+
     /// The full serialisation of `d`, spans relative to `d`'s own span.
     pub fn encode_decl(d: &Decl) -> Vec<u8> {
         crate::stack::on_big_stack(|| crate::ser::encode_decl(d, None))
@@ -736,7 +742,7 @@ pub mod testing {
     /// The bytes of an entry file holding `d`, which names no more globals than its source,
     /// under `key`.
     pub fn encode_entry(key: &[u8; 32], d: &Decl) -> Vec<u8> {
-        crate::store::encode_entry(key, &vow_kernel::sha256(&[]), &encode_decl(d))
+        crate::store::encode_entry(&mine(), key, &vow_kernel::sha256(&[]), &encode_decl(d))
     }
 
     /// The dependencies of `d` as the cache computes them (equal to `vow_kernel::deps`).
@@ -746,13 +752,13 @@ pub mod testing {
 
     /// The bytes of an entry file with an arbitrary payload in the place of a declaration.
     pub fn encode_entry_raw(key: &[u8; 32], payload: &[u8]) -> Vec<u8> {
-        crate::store::encode_entry(key, &vow_kernel::sha256(&[]), payload)
+        crate::store::encode_entry(&mine(), key, &vow_kernel::sha256(&[]), payload)
     }
 
     /// The declaration in an entry file, as the loader reads it.
     pub fn decode_entry(file: &[u8], key: &[u8; 32], base: Span) -> Option<Decl> {
         crate::stack::on_big_stack(|| {
-            let (_, bytes) = crate::store::decode_entry(file, key)?;
+            let (_, bytes) = crate::store::decode_entry(&mine(), file, key)?;
             crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok()
         })
     }
