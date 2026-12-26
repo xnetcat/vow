@@ -160,6 +160,11 @@ fn inflate.after(word: i64, bit: i64) -> i64 decreases bit {
   }
 }
 
+// For the tables of `std/brotli.vow` and `std/gif.vow`, whose entries fit into 32 bits, which the prover does not see.
+fn inflate.put(ghost n: i64, t: I32s(n), i: i64, x: i64) -> I32s(n) where 0 <= i, i < n {
+  if -2147483648 <= x && x < 2147483648 { I32s.set(t, i, x) } else { t }
+}
+
 // Copies the first `size` entries behind themselves.
 fn inflate.double(ghost n: i64, t: Array(i64, n), size: i64, i: i64) -> Array(i64, n)
   where 0 <= i, 0 <= size, size <= n - size decreases size - i {

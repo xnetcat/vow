@@ -7,4 +7,4 @@
 - `encoding.unhex` takes less than half the time it took, `encoding.unbase64` a quarter less, and `encoding.base64` a sixth less. What they refuse, and the
   place they name, is as before. With `--no-simd` the three take two to four times as many instructions as before.
 - `sha1.of` takes about 60% and SHA-384 and SHA-512 (`sha2.of`) about 75% of the time they took.
-- `checksum.crc64` is seven times as fast from 1024 bytes on, which makes unpacking `.xz` files up to a fifth faster.
+- `checksum.crc64` is seven times as fast from 1024 bytes on, so unpacking an `.xz` file takes a tenth fewer instructions.
