@@ -12,7 +12,7 @@ use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::{data_decl, Kind};
 use crate::pretty::FIELD_MOTIVE;
-use crate::term_util::{has_var, map_free, map_vars, mk, shift, spine, var};
+use crate::term_util::{has_var, made_binders, map_free, map_vars, mk, shift, spine, var};
 use crate::value::{is_hole, Head, Val, V};
 
 /// The largest type, in term nodes, the kernel writes for a field access. The type of a
@@ -215,7 +215,7 @@ impl<'g> Checker<'g> {
         };
         let arm = b.arm(i);
         let motive = Motive { name: FIELD_MOTIVE.into(), body: ty };
-        let (e, rty) = self.match_on(ctx, (scrut, se, sty), &None, &Some(motive), &[arm], borrow, span, None, mode, Pos::Other)?;
+        let (e, rty) = self.match_on(ctx, (scrut, se, sty), &None, &Some(motive), &[arm], borrow, span, None, mode, Pos::Other, false)?;
         if mode == Mode::Runtime && pos != Pos::Place && borrow && self.is_linear(ctx, &rty) {
             let d = Diag::new(E_NOT_PLACE, span, format!("field `{field}` still belongs to the value it is part of"))
                 .note(format!("its type is linear: {}", self.show(ctx, &rty)))
@@ -249,13 +249,8 @@ impl Builder<'_> {
     fn arm(&self, i: usize) -> Arm {
         let fs = self.fields();
         let idx = u32::try_from(fs.len() - 1 - i).unwrap_or(u32::MAX);
-        Arm {
-            ctor: self.ctor_name.clone(),
-            binders: fs.iter().map(|f| f.name.clone()).collect(),
-            mults: Vec::new(),
-            body: mk(Term::Var { idx, span: self.span }),
-            span: self.span,
-        }
+        let body = mk(Term::Var { idx, span: self.span });
+        Arm { ctor: self.ctor_name.clone(), binders: made_binders(fs, &body, 0), mults: Vec::new(), body, span: self.span }
     }
 
     /// The type of field `i` of the value bound by the innermost variable: the declared

@@ -1345,8 +1345,13 @@ fn new_fields_in_full() {
         ),
         // An owned value is taken apart, and a field that has the name of a variable has a number.
         (
+            "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n) } }",
+            "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), n1) } }",
+        ),
+        // One whose old value nothing uses has no name.
+        (
             "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
-            "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
+            "fn t(l: L, n: i64) -> L { match l { l(items, _) => L.l(vec.push(i64, items, n), 1) } }",
         ),
         // One without an owner in one that has one: what is left of it is that of the field.
         (
