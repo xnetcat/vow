@@ -503,13 +503,14 @@ fn a_file_that_others_import() {
 /// Either all files are changed or none.
 #[test]
 fn a_file_that_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("lint-written");
     let text = "proc main() {\n  let x = 1;\n  print(2);\n}\n";
     for name in ["a.vow", "b.vow"] {
         std::fs::write(dir.path(name), text).expect("write");
     }
-    std::fs::set_permissions(dir.path("b.vow"), std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    let mut permissions = std::fs::metadata(dir.path("b.vow")).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(dir.path("b.vow"), permissions).expect("chmod");
     // Whoever may write everything can write this one.
     if std::fs::OpenOptions::new().append(true).open(dir.path("b.vow")).is_ok() {
         return;

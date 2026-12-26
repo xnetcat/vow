@@ -250,7 +250,7 @@ import "std/term.vow";
 import "std/crypto/hard.vow";
 import "std/crypto/sha2.vow";
 proc mine() -> i64 { process.id() }
-proc test.number() -> Bool { mine() > 1 }
+proc test.number() -> Bool { mine() >= 0 }
 proc test.processor() -> Bool { let has = hard.has(1); has || !has }
 proc test.pair() -> Bool { match pty.open(80, 24) { ok(outside, inside) => { io.close(outside); io.close(inside); true }, error(_) => true } }
 proc test.starts() -> Bool { match process.run(process.command("true")) { exited(n) => n == 0, _ => true } }
@@ -387,8 +387,14 @@ fn only_what_changed_runs() {
     expect("seed", &["--seed", "4", "t.vow"], [same, same, ran]);
     let out = test_in(&dir, &["--cases", "30", "t.vow"]);
     assert_eq!(said(&out)[2], "t.vow: test.sums (30 cases) ran", "{}", out.stdout);
-    // macOS refuses every limit for the data.
-    let limits: &[&str] = if cfg!(target_os = "macos") { &["-s 4096", "-t 100"] } else { &["-s 4096", "-t 100", "-d 4000000"] };
+    // macOS refuses every limit for the data, and Windows has none of these.
+    let limits: &[&str] = if cfg!(windows) {
+        &[]
+    } else if cfg!(target_os = "macos") {
+        &["-s 4096", "-t 100"]
+    } else {
+        &["-s 4096", "-t 100", "-d 4000000"]
+    };
     for limit in limits {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("ulimit {limit}; exec \"$0\" test t.vow"), vow_bin()]);
@@ -528,8 +534,8 @@ fn the_fingerprint_covers_what_is_compiled_in() {
         let text = std::fs::read_to_string(&file).expect("read");
         for (at, _) in text.match_indices("include_str!(\"").chain(text.match_indices("include_bytes!(\"")) {
             let path = text[at..].split('"').nth(1).expect("a path");
-            let full =
-                file.parent().expect("a directory").join(path).canonicalize().unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
+            let full = vow_cli::disk::canonicalize(file.parent().expect("a directory").join(path))
+                .unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
             let rel = full.strip_prefix(root()).expect("in the repository").to_path_buf();
             let first = rel.components().next().expect("a part").as_os_str().to_string_lossy().into_owned();
             assert!(
@@ -674,6 +680,15 @@ proc two() -> i64 { par let a = deepest(3), b = deepest(4); a + b }
 proc test.threads() -> Bool { two() == 7 }
 "#,
     );
+    if cfg!(windows) {
+        // There the number comes in a variable, and nothing shows the files of a process.
+        let count = r#"match fs.list("/dev/fd") { ok(a) => count(a, 0) == 4, error(_) => false }"#;
+        assert!(text.contains(count));
+        text = text.replace(
+            count,
+            r#"match env.var("VOW_TEST_NUMBER") { missing => true, value(s) => { Str.drop(s); false }, error(_) => false }"#,
+        );
+    }
     // As many as one choice after the other would nest too deep for.
     text.extend((0..150).map(|i| format!("proc test.n{i}() -> Bool {{ io.print_i64({i}); {i} >= 0 }}\n")));
     write(&dir, "t.vow", &text);

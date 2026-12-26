@@ -273,7 +273,7 @@ one exception to "a borrowed value is only read", so it needs a reason of its ow
 **What is not prevented is waiting for ever.** A program can deadlock: two threads that each wait for the
 other to send, a thread that receives from a channel whose only sender it holds itself, a branch of a `par let`
 that waits for a value that another branch of the same `par let` is to send (the branches may run in order, so the
-second may not have started). Nothing in the language or the library detects it when a program is checked. A program in which all
+second may not have started). `vow check --waits` lists where that is possible, and locks from `std/order.vow` cannot do it (section 4). A program in which all
 threads wait stops there. `vow test --schedules` finds such orders in a test and says who waits for whom (section 8). The safe
 shapes are a pipeline (every channel points the same way, and no thread waits for one before it) and a
 request that carries the sender for its answer.
@@ -386,6 +386,118 @@ proc main() {
 - A `use` costs what a send and a receive do: about 20 ns when nobody else wants the cell, some hundred when several threads do, and a
   system call when a thread that sleeps has to be woken.
 
+### `std/order.vow`
+
+Locks with levels, so that no threads wait for each other's locks in a circle. A thread that has a lock may only take one of a higher level;
+anything else does not compile. The level is a number in the type of the lock, and it can be computed. Here it is the number of an account:
+
+```vow
+import "std/order.vow";
+import "std/task.vow";
+
+// An account. Its number is the level of its lock.
+type Account : Own {
+  open(number: i64, balance: order.Lock(i64, number)) where small: 0 <= number && number < 1000000,
+}
+
+proc pay(
+  ghost i: i64, ghost j: i64, ref from: order.Lock(i64, i), ref to: order.Lock(i64, j), by: i64
+)
+  where 0 <= i, i < j, j < 1000000 {
+  order.run(
+    by, proc(by, turn) => order.use(turn, from, by, proc(x, by, turn) => {
+      let back(u, turn) = order.use(
+        turn, to, by, proc(y, by, turn) => order.Did.did(y + by, Unit.unit, turn)
+      );
+      order.Did.did(x - by, u, turn)
+    }),
+  )
+}
+
+// The lock with the lower number is taken first, whoever pays.
+proc transfer(ref from: Account, ref to: Account, by: i64) {
+  if from.number < to.number {
+    pay(from.balance, to.balance, by)
+  } else if to.number < from.number {
+    pay(to.balance, from.balance, 0 - by)
+  }
+}
+
+proc main() {
+  let a = Account.open(17, order.new(i64, 17, 100));
+  let b = Account.open(4, order.new(i64, 4, 100));
+  task.start(
+    4, proc(k) => for i in 0..1000 { if k < 2 { transfer(a, b, 3) } else { transfer(b, a, 2) } }
+  );
+  let open(n, x) = a;
+  order.drop(x, proc(x) => print_line(x));
+  let open(n, y) = b;
+  order.drop(y, proc(x) => print_line(x));
+}
+
+// prints: -1900
+// prints: 2100
+```
+
+`transfer` is given two accounts that nobody knows before the program runs. In each branch of its `if` one number is less than the other, and
+that is what `pay` asks for. Without the `if`, or with the two exchanged in one branch, it does not compile. Two threads that pay in opposite directions both take the
+lock of account 4 first. For one and the same account nothing is to do, and no branch takes its lock twice.
+
+| Name | |
+|---|---|
+| `order.Lock(S, level)`, `order.new(S, level, s)` | a lock with the value `s` |
+| `order.Row(S, first, n)`, `order.row(S, first, n, make)` | `n` locks with the levels `first`, `first + 1` .. and the values `make(0)`, `make(1)` .. |
+| `order.run(A, R, a, f) -> R` | `f(a, turn)` with a turn for all levels from 0 on. `f` returns `order.Back.back(r, turn)` |
+| `order.use(.., turn, ref l, a, f) -> order.Back(R, k)` | waits for the lock, and calls `f(s, a, turn)` with its value and a turn for the levels above it. `f` returns `order.Did.did(s, r, turn)`: the value for the lock, the result, and the turn |
+| `order.use_at(.., turn, ref row, i, a, f)` | the same for lock `i` of a row |
+| `order.both(.., turn, a, b, f, g)` | `f(a, turn)` and `g(b, turn)` as a `par let`, each with a turn |
+| `order.clone`, `order.clone_row`, `order.drop`, `order.drop_row` | handles for other threads, as those of a cell |
+
+When the levels are constants, there is no more to it than their order:
+
+```vow-error
+// expect: E2035
+import "std/order.vow";
+
+// `b` is taken first, and then `a`, whose level is lower.
+proc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {
+  order.run(
+    0, proc(u, turn) => order.use(turn, b, 0, proc(y, u, turn) => {
+      let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));
+      order.Did.did(y, r, turn)
+    }),
+  )
+}
+```
+
+`examples/philosophers.vow` has a row of locks whose numbers are computed.
+
+1. **A turn stays on the thread that got it, and nobody keeps it** (`E2710`). It may be an argument, a result, and a part of these. It may not be given to
+   `spawn` or to a function of C, and not be written to memory that outlives a call: a cell, a channel, a `vec.Vec`, a value of a type that holds itself, a stored function (`std/fun.vow`), the
+   value of a lock. The same goes for every type with a turn in it.
+2. **One turn for a thread.** An `order.run` inside of another one is an error (`E2708`), also through a function that was passed or stored, a `par let` or a
+   group of `task.start`, and through C: a call of a function of C counts as one of every proc that the program gives to C.
+   A thread that nobody waits for (`spawn`) begins with none and may have its own.
+3. **The turn is linear.** `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
+4. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for `std/order.vow` alone (`E2709`), and for no other file and no
+   declaration that a `derive` makes.
+
+`E2708` and `E2710` are found where a thread begins: at `main`, a test, a `bench`, an `export` and the window of a page. A proc that none of these calls is not looked at.
+Every command that checks says them, and so do the editor and the compiler in a page. Of a test with parameters only `vow test` says them, which makes its arguments.
+
+**Why no threads wait in a circle.** By 1, a thread has only turns that began in an `order.run` on it, or on a thread that waits for it at a `par let` or a group. By 2, all that
+these have at one time comes from one `order.run`, and by 4 from nowhere else. So the turns of a thread are what is left of one turn, and by 3 one that has a lock of level `l` has only turns for the levels above `l`.
+Suppose now that some threads wait for each other for ever, and that all of them wait for locks of this kind or for the
+branches of a `par let` or a group. Of the locks that they wait for, take one with the highest level, `l`. A thread that has it is inside of its `f`, with a turn
+for the levels above `l`. If it waits for a lock, that has a higher level, which cannot be. If it waits for branches, these have no turn but one from
+`order.both`, which is for the levels above `l` too; one of them waits for a lock, again of a higher level.
+
+**What is not in it.** The kernel proves the levels, and rules 1, 2 and 4 are checks of the compiler that nothing checks a second time. A channel, a `shared.Cell` or a `task.Stop`
+that a thread waits for has no level: `vow check --waits` lists each such place, and what is said here holds for a program where it lists none.
+It also lists where a thread waits for a connection or for bytes while it may have a lock, and its last line says what it does not look at, such as a loop that asks again and again.
+Locks that C takes are not looked at, and neither is a script that calls an `export` of a WebAssembly module while a thread has its turn.
+A thread that never gives a lock back, since its `f` goes on for ever, lets the others wait: `ends` (LANGUAGE.md 5.12) is the claim against that.
+
 ### Servers: `http.serve`
 
 `http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads and answers the
@@ -464,7 +576,7 @@ const status = await app.main();
 
 ## 6. Limits
 
-- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone. Section 8 has the tool that looks for it.
+- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone or with the locks of `std/order.vow`. Section 8 has the tool that looks for it.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 256 KB (large arrays, long strings) are allocated and freed under one lock. A program whose

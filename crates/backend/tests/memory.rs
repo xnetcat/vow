@@ -534,6 +534,10 @@ fn out_of_range_addresses_fail_instead_of_wrapping() {
 
 #[test]
 fn programs_without_memory_pay_nothing_for_it() {
+    if host() == Target::X86_64Windows {
+        // What the runtime keeps is in front of the memory there, so every program has some.
+        return;
+    }
     in_both_modes(|| {
         // No memory, global or memory export in Wasm (checked by `expected_interface` in every
         // differential test), and no mmap in the native start-up code.

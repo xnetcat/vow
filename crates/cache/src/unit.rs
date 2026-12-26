@@ -499,7 +499,7 @@ impl CachedEnv {
         let unit = units.unit(i);
         let same = unit.needs.iter().all(|(n, h)| self.dep_hash(n) == Some(*h))
             && unit.frees.is_none_or(|h| self.all_frees() == Some(h))
-            && unit.found.iter().all(|(n, place)| self.place(n, unit.file).as_ref() == Some(place));
+            && unit.found.iter().all(|(n, place)| self.law_place(n, unit.file).as_ref() == Some(place));
         if same {
             units.counts[i].set(true);
             self.reused += unit.decls.len();
@@ -546,7 +546,7 @@ impl CachedEnv {
             let (elaborated, implicit) = (ser::deps(elab), ser::implicit_deps(elab));
             for n in elaborated.iter().filter(|n| !own.contains(*n) && !written.contains(n)) {
                 if !found.contains_key(n) {
-                    found.insert(n.clone(), self.place(n, c.file)?);
+                    found.insert(n.clone(), self.law_place(n, c.file)?);
                 }
             }
             for n in written.into_iter().chain(elaborated).chain(implicit) {

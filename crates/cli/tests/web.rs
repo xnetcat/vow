@@ -28,10 +28,20 @@ fn build_wasm(source: &Path, dir: &Path, name: &str) -> PathBuf {
     out
 }
 
+/// `web/vow.js` as a module of Node names it: on Windows a path with a drive is none.
+fn loader() -> String {
+    let path = root().join("web/vow.js").display().to_string();
+    if cfg!(windows) {
+        format!("file:///{}", path.trim_start_matches(r"\\?\").replace('\\', "/"))
+    } else {
+        path
+    }
+}
+
 /// Runs a Node ES module whose body may use `loadVow`, `VowAbort`, `assert` and `readFileSync`;
 /// it must print nothing on success.
 fn node(dir: &Path, name: &str, body: &str) {
-    let loader = root().join("web/vow.js");
+    let loader = loader();
     let script = format!(
         "import {{ loadVow, VowAbort, VowHandle }} from {loader:?};\nimport assert from \"node:assert/strict\";\n\
          import {{ readFileSync }} from \"node:fs\";\n{body}\n"
@@ -594,7 +604,7 @@ fn the_loader_implements_the_outside_world() {
         return;
     }
     let dir = work_dir("world");
-    let loader = root().join("web/vow.js");
+    let loader = loader();
     let script = format!(
         r#"
 import {{ systemCalls }} from {loader:?};

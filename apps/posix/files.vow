@@ -41,13 +41,22 @@ proc posix.variable(ref name: Str) -> Str {
   }
 }
 
-// Whether texts are UTF-8 for the user: what `LC_ALL`, or else `LC_CTYPE`, or else `LANG` says.
+// Whether texts are UTF-8 for the user: what `LC_ALL`, or else `LC_CTYPE`, or else `LANG` says. Windows has none of them, but `OS`, and there
+// they are if nobody says something else.
 proc posix.is_utf8() -> Bool {
   let s = posix.variable("LC_ALL");
   let s = if Str.len(s) == 0 { std.append(s, posix.variable("LC_CTYPE")) } else { s };
   let s = if Str.len(s) == 0 { std.append(s, posix.variable("LANG")) } else { s };
   let r = text.contains(s, "UTF-8") || text.contains(s, "utf8") || text.contains(s, "UTF8")
     || text.contains(s, "utf-8");
+  let r = if Str.len(s) == 0 {
+    let system = posix.variable("OS");
+    let windows = system == "Windows_NT";
+    Str.drop(system);
+    windows
+  } else {
+    r
+  };
   Str.drop(s);
   r
 }

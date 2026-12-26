@@ -1066,7 +1066,7 @@ impl Engine {
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
-            vow_syntax::check_made(&decl, from, |d| checker.check_decl(d))
+            vow_syntax::check_made(&decl, from, checker, CachedEnv::check_decl, CachedEnv::place)
         }));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());
@@ -1123,7 +1123,9 @@ impl Engine {
         diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
-                diags = vow_lower::check_interface(&state);
+                // The same call as in `vow check`.
+                let own = |file: u32| loaded.files.iter().any(|f| f.file == file && !f.library);
+                diags = vow_lower::check_whole(&state, &own, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);

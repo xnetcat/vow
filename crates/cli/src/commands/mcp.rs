@@ -6,7 +6,7 @@
 //! ended, and one that dies takes nothing with it.
 
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{guide, Failure};
 use crate::json::{parse, Json, Value};
-use crate::load;
+use crate::{disk, load};
 
 /// The revision in which each request stands alone, and those that begin with `initialize`, the newest first.
 const MODERN: &str = "2026-07-28";
@@ -108,7 +108,7 @@ pub fn mcp(argv: &[String]) -> Result<u8, Failure> {
         }
     }
     let named = dir.unwrap_or(".");
-    let dir = std::fs::canonicalize(named).map_err(|e| Failure::Io(format!("cannot open {named}: {e}")))?;
+    let dir = disk::canonicalize(named).map_err(|e| Failure::Io(format!("cannot open {named}: {e}")))?;
     if !dir.is_dir() {
         return Err(Failure::Usage(format!("{named} is no directory")));
     }
@@ -419,10 +419,12 @@ impl Runner {
         if library && name.starts_with(load::LIBRARY) && !name.contains("..") && !path.exists() {
             return Ok(name.into());
         }
-        let whole = std::fs::canonicalize(&path).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let Ok(inside) = whole.strip_prefix(&self.dir) else {
-            return Err(format!("{name} is not in the directory of the server, {}.", self.dir.display()));
-        };
+        let outside = || format!("{name} is not in the directory of the server, {}.", self.dir.display());
+        if load::on_another_disk(Path::new(name), &self.dir) {
+            return Err(outside());
+        }
+        let whole = disk::canonicalize(&path).map_err(|e| format!("cannot read {name}: {e}"))?;
+        let Ok(inside) = whole.strip_prefix(&self.dir) else { return Err(outside()) };
         if inside.extension().is_none_or(|e| e != "vow") || !whole.is_file() {
             return Err(format!("{name} is no .vow file."));
         }
@@ -533,8 +535,11 @@ mod tests {
         for f in ["secret.vow", "inside/a.vow", "inside/-b.vow", "inside/notes.txt"] {
             std::fs::write(dir.join(f), "").expect("write");
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("secret.vow"), inside.join("link.vow")).expect("link");
-        let r = Runner { vow: PathBuf::new(), dir: std::fs::canonicalize(&inside).expect("dir"), limit: Duration::ZERO };
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(dir.join("secret.vow"), inside.join("link.vow")).expect("link");
+        let r = Runner { vow: PathBuf::new(), dir: disk::canonicalize(&inside).expect("dir"), limit: Duration::ZERO };
         assert_eq!(r.file("a.vow", false).as_deref(), Ok("a.vow"));
         assert_eq!(r.file("-b.vow", false).as_deref(), Ok("./-b.vow"));
         assert_eq!(r.file(&inside.join("a.vow").to_string_lossy(), false).as_deref(), Ok("a.vow"));
@@ -543,6 +548,13 @@ mod tests {
             assert!(r.file(f, false).is_err(), "{f}");
         }
         assert!(r.file("std/../../secret.vow", true).is_err());
+        // Nobody is asked about another machine, whose answer could take long and which would hear who asks.
+        #[cfg(windows)]
+        for f in ["//192.0.2.1/a/b.vow", r"\\192.0.2.1\a\b.vow", r"\\?\UNC\192.0.2.1\a\b.vow", r"\\.\pipe\b.vow", r"q:\b.vow", "q:b.vow"] {
+            let start = Instant::now();
+            assert!(r.file(f, false).is_err_and(|e| e.contains("not in the directory")), "{f}");
+            assert!(start.elapsed() < Duration::from_millis(500), "{f}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

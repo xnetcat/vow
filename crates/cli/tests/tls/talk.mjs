@@ -81,6 +81,9 @@ const client = (port, { host = "localhost", trust = roots, protocol = "", data =
   run(PEER, ["client", String(port), host, trust, protocol, data, String(limit), String(wait)], { ...rest, limit: 20000 + 4 * limit });
 
 let last = 21000 + (process.pid * 7) % 9000;
+// What OpenSSL says when it cannot have a port. On Windows it has no text for the errors of sockets: 10048, somebody has the port, and
+// 10013, the system keeps it for itself.
+const taken = /in use|error:8000(2740|271D):/i;
 // OpenSSL's server, which must be listening before this ends. If something else has the port, it takes the next one.
 const openssl = async (id, args, use) => {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -94,7 +97,7 @@ const openssl = async (id, args, use) => {
       // On a busy machine it may take seconds.
       for (let i = 0; i < 6000 && !ended && !said.includes("ACCEPT"); i++) await sleep(10);
       if (said.includes("ACCEPT")) return await use(port, p, () => said);
-      if (!said.includes("in use")) throw new Error(`openssl s_server ${args.join(" ")} does not listen: ${said}`);
+      if (!taken.test(said)) throw new Error(`openssl s_server ${args.join(" ")} does not listen: ${said}`);
     } finally { p.kill("SIGKILL"); }
   }
   throw new Error("no port for openssl s_server");
@@ -911,18 +914,20 @@ const web = async () => {
   });
   const version = (await run("curl", ["--version"])).out.toString().split("\n")[0];
   const checksEd25519 = offered.includes(0x0807);
-  // The curl of macOS has LibreSSL, which has no Ed25519 in TLS.
-  check("https: which signatures curl knows", offered.includes(0x0403) && offered.includes(0x0804) && (checksEd25519 || /LibreSSL/.test(version)), `${version}: ${offered.map((n) => n.toString(16))}`);
+  // The curl of macOS has LibreSSL and that of Windows has Schannel, which have no Ed25519 in TLS.
+  check("https: which signatures curl knows", offered.includes(0x0403) && offered.includes(0x0804) && (checksEd25519 || /LibreSSL|Schannel/.test(version)), `${version}: ${offered.map((n) => n.toString(16))}`);
 
   // Our server; one kind of key after the other.
   for (const id of Object.values(ids)) {
     const end = await site(id, async (port) => {
       const url = `https://localhost:${port}`;
-      const curl = (...args) => run("curl", ["-sS", "--cacert", roots, ...args]);
+      // The curl of Windows also asks who made the certificate whether it still holds, and nobody answers here.
+      const windows = process.platform === "win32" ? ["--ssl-no-revoke"] : [];
+      const curl = (...args) => run("curl", ["-sS", ...windows, "--cacert", roots, ...args]);
       const hello = await curl("-w", "%{ssl_verify_result} %{http_version} %{num_connects}\n", `${url}/`, `${url}/`);
       if (id === ids.ed25519 && !checksEd25519) {
         // The server has no other certificate, so it has to refuse, and the next client gets its answer.
-        check("https, ed25519: a client that does not know it is refused", hello.code === 35 && !hello.out.includes("Hello") && /alert handshake failure/.test(hello.err), `${hello.code} ${hello.out}${hello.err}`);
+        check("https, ed25519: a client that does not know it is refused", hello.code === 35 && !hello.out.includes("Hello") && /alert handshake failure|SEC_E_ILLEGAL_MESSAGE/.test(hello.err), `${hello.code} ${hello.out}${hello.err}`);
         const next = await ask(port, "/", { agent: false });
         check("https, ed25519: the next client", next.status === 200 && next.body.toString() === "Hello from Vow, over TLS.\n", next.status);
         return;

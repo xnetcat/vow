@@ -16,9 +16,11 @@ case "$target" in
   aarch64-unknown-linux-musl) native=linux-arm64 ;;
   aarch64-apple-darwin) native=macos-arm64 ;;
   x86_64-apple-darwin) native=macos-x86_64 ;;
+  x86_64-pc-windows-msvc) native=windows-x86_64 ;;
   *) echo "package_tools: SKIPPED, Vow makes no programs for $target"; exit 0 ;;
 esac
 vow=${VOW:-$root/target/$target/release/vow}
+case "$target" in *-windows-*) end=.exe ;; *) end= ;; esac
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
@@ -29,7 +31,7 @@ cp "$root/LICENSE" "$work/pack/"
 cd "$root/apps"
 for tool in */main.vow; do
   tool=${tool%/main.vow}
-  "$vow" build "$tool/main.vow" --target "$native" -o "$work/pack/$tool" > /dev/null
+  "$vow" build "$tool/main.vow" --target "$native" -o "$work/pack/$tool$end" > /dev/null
 done
 tar -czf "$out/vow-tools-$target.tar.gz" -C "$work/pack" $(ls "$work/pack")
 

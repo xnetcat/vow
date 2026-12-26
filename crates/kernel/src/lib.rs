@@ -428,6 +428,21 @@ impl Env {
         r
     }
 
+    /// Puts what is kept of `checked`, which [`Env::check_decl`] accepted, at `at`: each position in it is that one then. Nothing else
+    /// changes.
+    pub fn place(&mut self, checked: &Decl, at: Span) {
+        // The constructors of a type share its declaration.
+        let mut moved: Option<(Rc<Decl>, Rc<Decl>)> = None;
+        for n in vow_core::later::brings(checked) {
+            let Some(decl) = self.globals.get_mut(&n).and_then(|g| g.decl.as_mut()) else { continue };
+            let new = match &moved {
+                Some((old, new)) if Rc::ptr_eq(old, decl) => new.clone(),
+                _ => Rc::new(vow_core::place::at(decl, at)),
+            };
+            moved = Some((std::mem::replace(decl, new.clone()), new));
+        }
+    }
+
     /// **Trusted.** Registers `elaborated`, a declaration as returned by a successful
     /// [`Env::check_decl`], without type-checking it: its argument is believed. Afterwards
     /// `decl`, `is_checked`, `rec_arg`, `axioms`, `global_type` and later checks behave as
