@@ -161,7 +161,7 @@ pub(super) fn package_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result
                     todo.push(path);
                 }
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "vow") {
-                let text = crate::disk::read(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
+                let text = crate::disk::read_itself(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
                 if wanted(&String::from_utf8_lossy(&text)) {
                     let shown = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).unwrap_or(&path);
                     found.push(shown.display().to_string());

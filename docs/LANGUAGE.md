@@ -541,7 +541,7 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+directory. A link in the place of a file may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
@@ -590,7 +590,8 @@ fragment.
 `import "pkg:NAME/dir/file.vow";` names a file of the direct dependency `NAME` of the importing
 file's package (`E4024` otherwise). The part after `NAME/` has no `.` or `..`. A relative import
 of a file in a package must stay in that package (`E4026`), whether through `..`, a symbolic link
-or a nested package. Every name declared in an imported file of package `P` is `P` or starts
+or a nested package. The same goes for its `vow.pkg` and `vow.lock`: one that is a link to a file outside of the directory of the
+package is not read (`E4015`, `E4018`). Every name declared in an imported file of package `P` is `P` or starts
 with `P.` (`E4027`); in the program's own package, imported files may also declare `main` and
 `test.*`. The root file is not restricted. Packages may not contain `builtin` declarations
 (`E1012`). A dependency's `axiom`s are assumptions like the program's own: `vow check` lists them
