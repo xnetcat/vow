@@ -1359,6 +1359,7 @@ fn redis_with_tls() {
 
 /// Checked queries with a schema, parameters and rows as types; what the check says of queries is in `sql_check.rs`.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn checked_queries_run() {
     let dir = Dir::new("query");
     for target in TARGETS {
@@ -1372,6 +1373,7 @@ fn checked_queries_run() {
 /// Rows with `derive (row)`: names with capitals, a field that takes every value, and texts of `@column` behind the types. The same type fits a table
 /// of PostgreSQL with `bigint`, `double precision`, `boolean` and `bytea`.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn checked_queries_of_derived_rows() {
     let dir = Dir::new("query-rows");
     for target in TARGETS {

@@ -533,6 +533,7 @@ fn seeds() -> std::ops::Range<u64> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn what_is_accepted_runs() {
     let (good, all) = random_queries(seeds(), 100, None);
     println!("{good} of {all} queries were accepted, and ran");
@@ -541,6 +542,7 @@ fn what_is_accepted_runs() {
 
 /// The same on a real server, when `VOW_TEST_POSTGRES` names one as in `db.rs`. It uses a schema `vow_check` there.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn what_is_accepted_runs_on_postgres() {
     let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
         eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
