@@ -488,4 +488,285 @@ mod tests {
             assert_eq!(asked, [(disposition, itself)], "{flags:x}");
         }
     }
+
+    const SYMBOLIC: u32 = 0xA000_000C;
+    const JUNCTION: u32 = 0xA000_0003;
+
+    /// What `readlink` says of `C:\a` with this tag, whose data hold `target`, where the system calls the link and what it leads to by these names.
+    fn leads(tag: u32, target: &str, relative: bool, own: Option<&str>, there: Result<Option<&str>, i64>) -> Result<String, i64> {
+        let wide = |s: &str| le(&s.encode_utf16().chain([0]).collect::<Vec<_>>());
+        let module = module();
+        let last = std::cell::Cell::new(0);
+        let open = std::cell::Cell::new(0);
+        let heap = std::cell::Cell::new(0);
+        let mut m = Machine::new(&module, |memory, name, args| match name {
+            "MultiByteToWideChar" => translate(memory, name, args),
+            "WideCharToMultiByte" => {
+                let units: Vec<u16> = memory.units(args[2], args[3] as usize);
+                let text = String::from_utf16(&units).expect("text");
+                memory.set(args[4], text.as_bytes());
+                text.len() as i64
+            }
+            "GetFullPathNameW" => {
+                memory.set(args[2], &wide("C:\\a"));
+                4
+            }
+            "CreateFileW" => {
+                let itself = args[5] & 0x0020_0000 != 0;
+                if let (false, Err(code)) = (itself, there) {
+                    last.set(code);
+                    return -1;
+                }
+                open.set(open.get() + 1);
+                if itself {
+                    1
+                } else {
+                    2
+                }
+            }
+            "CloseHandle" => {
+                open.set(open.get() - 1);
+                1
+            }
+            "GetFileInformationByHandleEx" => {
+                assert_eq!(args[1], 9);
+                memory.set(args[2] + 4, &tag.to_le_bytes());
+                1
+            }
+            "DeviceIoControl" => {
+                let head: i64 = if tag == SYMBOLIC { 20 } else { 16 };
+                let bytes = wide(target);
+                assert!(head as usize + bytes.len() <= args[5] as usize);
+                memory.set(args[4], &tag.to_le_bytes());
+                memory.set(args[4] + 8, &0u16.to_le_bytes());
+                memory.set(args[4] + 10, &(bytes.len() as u16 - 2).to_le_bytes());
+                if tag == SYMBOLIC {
+                    memory.set(args[4] + 16, &u32::from(relative).to_le_bytes());
+                }
+                memory.set(args[4] + head, &bytes);
+                1
+            }
+            "GetFinalPathNameByHandleW" => match if args[0] == 1 { own } else { there.expect("open") } {
+                Some(name) => {
+                    memory.set(args[1], &wide(name));
+                    name.len() as i64
+                }
+                None => {
+                    last.set(3);
+                    0
+                }
+            },
+            "GetLastError" => last.get(),
+            "GetProcessHeap" | "HeapFree" => 1,
+            "HeapAlloc" => heap.get(),
+            other => panic!("{other}"),
+        });
+        heap.set(m.memory.put(&[0; 4096]));
+        let (name, to) = (m.memory.put(b"C:/a\0"), m.memory.put(&[0; 4096]));
+        let n = m.call("sys_readlink", &[name, to, 4096]);
+        let got = if n < 0 { Err(-n) } else { Ok(String::from_utf8(m.memory.get(to, n as usize).to_vec()).expect("text")) };
+        drop(m);
+        assert_eq!(open.get(), 0, "{target}: a handle is still open");
+        got
+    }
+
+    /// `EINVAL` says that something is no link, and who follows the links of a path goes on into it. So a link never has it, however it is written.
+    #[test]
+    fn a_link_is_no_directory() {
+        const NO_LINK: i64 = 22;
+        const NO_NAME: i64 = 95;
+        let own = Some(r"\\?\C:\a");
+        let out = Ok(Some(r"\\?\C:\out\b"));
+        let text = |s: &str| Ok(s.to_string());
+        for (target, relative, want) in [
+            ("b", true, "b"),
+            (r"..\b", true, "../b"),
+            (r"\b", true, "/b"),
+            (r"\??\D:\b", false, "D:/b"),
+            (r"\??\UNC\host\b", false, r"\\host/b"),
+        ] {
+            assert_eq!(leads(SYMBOLIC, target, relative, None, Err(2)), text(want), "{target}");
+        }
+        assert_eq!(leads(JUNCTION, r"\??\D:\", false, None, Err(2)), text("D:/"));
+        // Not as it is written: programs have no name for these, or the text would be the name of another place.
+        for (target, relative) in [
+            (r"\??\Volume{12}\out\b", false),
+            (r"\\?\Volume{12}\out\b", false),
+            (r"\??\GLOBALROOT\Device\Disk1\out\b", false),
+            (r"\Device\Disk1\out\b", false),
+            (r"\??\UNC\.\pipe\b", false),
+            (r"\??\C:", false),
+            (r"C:\b", false),
+            (r"\\?\C:\b", true),
+            (r"\\host\b", true),
+            ("", true),
+        ] {
+            for tag in [SYMBOLIC, JUNCTION] {
+                if tag == JUNCTION && relative {
+                    continue;
+                }
+                assert_eq!(leads(tag, target, relative, own, out), text("C:/out/b"), "{target}");
+                assert_eq!(leads(tag, target, relative, own, Ok(None)), Err(NO_NAME), "{target}");
+                assert_eq!(leads(tag, target, relative, None, out), Err(NO_NAME), "{target}");
+                assert_eq!(leads(tag, target, relative, own, Err(2)), Err(2), "{target}");
+                // Windows cannot read the name (123), which is `EINVAL` everywhere else.
+                assert_eq!(leads(tag, target, relative, own, Err(123)), Err(NO_NAME), "{target}");
+            }
+        }
+        // A disk that has no other name than this directory is one; the same disk with a letter is another place.
+        assert_eq!(leads(JUNCTION, r"\??\Volume{12}\", false, own, Ok(own)), Err(NO_LINK));
+        assert_eq!(leads(JUNCTION, r"\??\Volume{12}\", false, own, Ok(Some(r"\\?\C:\"))), text("C:/"));
+        // Files in a cloud and compressed ones are what they are. Links of WSL are followed by nobody, and others by the system alone.
+        assert_eq!(leads(0x9000_101A, "", false, own, out), Err(NO_LINK));
+        assert_eq!(leads(0, "", false, own, out), Err(NO_LINK));
+        assert_eq!(leads(0xA000_001D, "", false, own, Err(1920)), Err(13));
+        assert_eq!(leads(0xA000_0019, "", false, own, out), text("C:/out/b"));
+        // Names that programs cannot have.
+        let module = module();
+        let mut m = Machine::new(&module, |memory, name, args| match name {
+            "MultiByteToWideChar" => translate(memory, name, args),
+            other => panic!("{other}"),
+        });
+        for name in ["C:/a.", "C:/a. /b", "C:/nul", "C:/a:b", "C:a"] {
+            let at = m.memory.put(format!("{name}\0").as_bytes());
+            let to = m.memory.put(&[0; 64]);
+            assert_eq!(m.call("sys_readlink", &[at, to, 64]), -NO_NAME, "{name}");
+        }
+    }
+
+    const IN: u16 = 1;
+    const OUT: u16 = 4;
+    const ERROR: u16 = 8;
+    const OVER: u16 = 16;
+
+    /// What is open: its kind and flags, and the socket of a listener that says when to stop.
+    type Open = (u32, u32, i64);
+    const SOCKET: Open = (5, 0, 0);
+    const LISTENER: Open = (5, 0, 99);
+    const STOPPED: Open = (5, 0x2000_0000, 0);
+    const READER: Open = (8, 0, 0);
+    const WRITER: Open = (8, 1, 0);
+
+    /// `watch_all` for these entries for a second. `says` gives the answers of `WSAPoll` for the questions, each a socket and what is asked: the sockets are
+    /// 100, 101 and so on. What the entries get, how many are ready, and how long it took in milliseconds.
+    fn watched(entries: &[(Option<Open>, u16)], mut says: impl FnMut(&[(i64, u16)]) -> Vec<u16>) -> (Vec<u16>, i64, i64) {
+        let module = module();
+        let now = std::cell::Cell::new(0);
+        let mut m = Machine::new(&module, |memory, name, args| match name {
+            "QueryPerformanceCounter" => {
+                memory.set(args[0], &i64::to_le_bytes(now.get()));
+                1
+            }
+            "QueryPerformanceFrequency" => {
+                memory.set(args[0], &1_000_000_000i64.to_le_bytes());
+                1
+            }
+            "WSAPoll" => {
+                let at = |k: i64| args[0] + 16 * k;
+                let questions: Vec<(i64, u16)> = (0..args[1])
+                    .map(|k| {
+                        let s = i64::from_le_bytes(memory.get(at(k), 8).try_into().unwrap());
+                        assert_eq!(memory.get(at(k) + 10, 2), [0, 0], "an old answer");
+                        (s, memory.units(at(k) + 8, 1)[0])
+                    })
+                    .collect();
+                let answers = says(&questions);
+                assert_eq!(answers.len(), questions.len());
+                for (k, a) in answers.iter().enumerate() {
+                    memory.set(at(k as i64) + 10, &a.to_le_bytes());
+                }
+                let n = answers.iter().filter(|a| **a != 0).count() as i64;
+                now.set(now.get() + if n == 0 { args[2] * 1_000_000 } else { 1000 });
+                n
+            }
+            "recv" => 0,
+            "Sleep" => {
+                now.set(now.get() + args[0] * 1_000_000);
+                0
+            }
+            other => panic!("{other}"),
+        });
+        let (mut asked, mut records) = (Vec::new(), Vec::new());
+        for (k, (open, what)) in entries.iter().enumerate() {
+            asked.extend(if open.is_some() { k as i32 } else { -1 }.to_le_bytes());
+            asked.extend(what.to_le_bytes());
+            asked.extend(0xAAAAu16.to_le_bytes());
+            let mut record = [0; 64];
+            if let Some((kind, flags, stop)) = open {
+                record[..8].copy_from_slice(&(100 + k as i64).to_le_bytes());
+                record[8..12].copy_from_slice(&kind.to_le_bytes());
+                record[16..20].copy_from_slice(&flags.to_le_bytes());
+                record[48..56].copy_from_slice(&stop.to_le_bytes());
+            }
+            let at = m.memory.put(&record);
+            records.extend(if open.is_some() { at } else { 0 }.to_le_bytes());
+        }
+        records.resize(48 * entries.len() + 8, 0x55);
+        let (asked, d) = (m.memory.put(&asked), m.memory.put(&records));
+        let n = m.call("watch_all", &[asked, entries.len() as i64, d, 1_000_000_000]);
+        let got = (0..entries.len() as i64).map(|k| m.memory.units(asked + 8 * k + 6, 1)[0]).collect();
+        drop(m);
+        (got, n, now.get() / 1_000_000)
+    }
+
+    /// The answers of `WSAPoll` in the numbers of Linux: 0x100 something to read, 0x10 room, 1 an error, 2 the other side sends nothing more.
+    #[test]
+    fn many_sockets_are_waited_for() {
+        for (open, asked, says, want) in [
+            (SOCKET, IN, 0x100, IN),
+            (SOCKET, IN, 2, IN),
+            (SOCKET, IN | OUT, 0x112, IN | OUT),
+            (SOCKET, OUT, 0x10, OUT),
+            (SOCKET, OUT, 0x12, OUT),
+            (SOCKET, IN, 3, IN | ERROR | OVER),
+            (SOCKET, 0, 1, ERROR | OVER),
+            (SOCKET, IN, 4, IN | ERROR | OVER),
+            (STOPPED, IN, 1, OVER),
+            (STOPPED, OUT, 1, OUT | OVER),
+            (READER, IN, 2, OVER),
+            (READER, 0, 2, OVER),
+            (WRITER, OUT, 2, ERROR),
+            (WRITER, OUT, 0x12, OUT | ERROR),
+        ] {
+            let what = if asked & IN != 0 { 0x100 } else { 0 } | if asked & OUT != 0 { 0x10 } else { 0 };
+            let got = watched(&[(Some(open), asked)], |q| {
+                assert_eq!(q, [(100, what)]);
+                vec![says]
+            });
+            assert_eq!(got, (vec![want], 1, 0), "{open:?} {asked} {says}");
+        }
+        // Who only writes hears nothing of an end of what comes, and the processor is not kept busy with the question.
+        let mut times = 0;
+        let got = watched(&[(Some(SOCKET), OUT)], |_| {
+            times += 1;
+            vec![2]
+        });
+        assert_eq!((got.0, got.1), (vec![0], 0));
+        assert!((1000..1020).contains(&got.2) && times <= 101, "{} ms, {times} times", got.2);
+        // Several, with one that is not asked about, and a listener, which has a second question.
+        let all = [(Some(SOCKET), IN), (None, IN), (Some(LISTENER), IN), (Some(SOCKET), IN), (Some(LISTENER), IN), (Some(SOCKET), IN)];
+        for (at, want) in [(0, 0), (1, 2), (3, 3), (4, 4), (6, 5)] {
+            let got = watched(&all, |q| {
+                assert_eq!(q.iter().map(|q| q.0).collect::<Vec<_>>(), [100, 102, 99, 103, 104, 99, 105]);
+                (0..7).map(|k| if k == at { 0x100 } else { 0 }).collect()
+            });
+            let one: Vec<u16> = (0..6).map(|k| if k == want { IN } else { 0 }).collect();
+            assert_eq!(got, (one, 1, 0), "{at}");
+        }
+        assert_eq!(watched(&all, |q| vec![0; q.len()]), (vec![0; 6], 0, 1000));
+        assert_eq!(watched(&all, |q| vec![0x100; q.len()]), (vec![IN, 0, IN, IN, IN, IN], 5, 0));
+        assert_eq!(watched(&[], |_| panic!("a question")), (vec![], 0, 1000));
+        assert_eq!(watched(&[(None, IN)], |_| panic!("a question")), (vec![0], 0, 1000));
+    }
+
+    /// A time that is none, as on Linux.
+    #[test]
+    fn a_wrong_time_to_wait() {
+        let module = module();
+        let mut m = Machine::new(&module, no_windows);
+        for (seconds, more) in [(-1, 0), (0, -1), (0, 1_000_000_000)] {
+            let time = m.memory.put(&[i64::to_le_bytes(seconds), i64::to_le_bytes(more)].concat());
+            assert_eq!(m.call("sys_watch", &[0, 0, time]), -22);
+        }
+    }
 }

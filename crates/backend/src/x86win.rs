@@ -530,7 +530,8 @@ mod tests {
         }
     }
 
-    /// Every routine writes a `syscall` as an instruction of its own, so no build for Windows gets by this.
+    /// A `syscall` is always written as an instruction of its own, by `Asm::bytes` or in the body of a function by `Body::put`. Both refuse it
+    /// in a build for Windows.
     #[test]
     #[should_panic(expected = "a `syscall` in a program for Windows")]
     fn a_program_calls_only_libraries() {

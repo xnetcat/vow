@@ -15,7 +15,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
 | `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
 | Permissions | only "read-only" of the owner's write permission. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
-| Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. The size of a link is 0; on Linux it is the length of what is written in it. A disk that is mounted in a directory is none: `fs.read_link` gives the error 22 for it. |
+| Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. The size of a link is 0; on Linux it is the length of what is written in it. `fs.read_link` gives the error 22 only for what is no link. A link may lead to a disk by its number (`\\?\Volume{..}\a`), which is no path for programs: `fs.read_link` then gives the path by which Windows calls the place, and the error 95 if there is none, or if programs cannot have the name (`a.`). `fs.real_path` does the same. A disk that is mounted in a directory and has no letter is there and nowhere else: `fs.link_metadata` says that it is a link, `fs.read_link` gives 22, and `fs.real_path` leaves the directory in the path. |
 | `fs.current_dir`, `fs.real_path`, `fs.read_link` | give paths with `/` between the names: `C:/a` and `\\server/share/a`. `fs.disk_end` says where the disk or the machine ends in one. `fs.real_path` takes what `fs.open` takes, also `src\a` and `\\?\C:\a`. |
 | The environment | has names in capitals: `PATH`, also where Windows has `Path` |
 | Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
@@ -59,12 +59,13 @@ were full.
 
 **What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
 a file that is open cannot be removed, and a name can be a device. All of that is in
-`x86win/system.rt`, 2600 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+`x86win/system.rt`, 3000 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
 translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
 A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
 
-- *Handles* are numbers from 3 on, in a table that counts who uses each.
-- *Waiting* for sockets is `select`. For what is no socket (a pipe, the console) `task.ready` looks every 10 ms.
+- *Handles* are numbers from 3 on, in a table that counts who uses each. A program has at most 8192 open at once; then it gets the error 24, as on Linux.
+- *Waiting* for one or two sockets is `select`, and for many (`std/watch.vow`, `http.serve`) `WSAPoll`. For what is no socket (a pipe, the console) both look
+  every 10 ms, and for a connection that is on its way, since `WSAPoll` did not say before Windows 10 2004 that one failed.
 - *A listener* has a second socket, which is connected to itself. Windows refuses `shutdown` for a listener, and a thread that waits for a connection
   would wait for ever. So `shutdown` sends a byte to the second socket, and all that wait in `select` for the listener also wait for that one.
 - *Sending* on a stream is in pieces of 64 KiB. Windows takes any `send` whole, however slowly the other side reads, and keeps it in memory.
@@ -87,6 +88,7 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
 - `vow run` starts the program as a child in a job, which ends it with `vow`. Ctrl-C reaches the program.
 - `vow test` cannot give a program files with the numbers 3 to 5. The program finds the ends of two pipes as handles in its standard input when
   `VOW_TEST_FILES` is set, and the number of its test in `VOW_TEST_NUMBER`, which it removes before the test starts (`given_files` and `test_number` in `system.rt`).
+- `vow mcp` refuses a file on another disk or machine than its directory without asking for it: Windows would tell that machine who asks.
 - `vow bench` counts the time and the memory of a program without those that it starts, and no instructions. `vow profile` is for Linux only.
 
 ## Tests

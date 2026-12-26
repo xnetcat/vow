@@ -1297,7 +1297,7 @@ Names of files as text; nothing here looks at the disk.
 |---|---|
 | `path.normal(p)` | The shortest path that means the same: `a/c` for `a/./b//../c/`. |
 | `path.join(dir, name)`, `path.resolve(dir, p)` | `name` under `dir`. `resolve` leaves an absolute `p` as it is, `join` does not. |
-| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. A name with a `\`, or with a letter and `:` in front, is refused on every system: Windows takes `..\a` for a way out and `C:/a` for a place on a disk. Linux allows such names of files. `12:30/log` is local. |
+| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. A name with a `\`, or with a letter and `:` in front, is refused on every system: Windows takes `..\a` for a way out and `C:/a` for a place on a disk. Linux allows such names of files. `12:30/log` is local. `!path.is_absolute(p)`, or that `path.resolve(dir, p)` begins with `dir`, is not enough: on Windows `C:/a`, `\a` and `..\a` pass both and lead out. |
 | `path.name(p)`, `path.parent(p)` | `c.txt` and `/a/b` of `/a/b/c.txt`. |
 | `path.stem(p)`, `path.extension(p)`, `path.with_extension(p, e)` | `a.tar` and `.gz` of `a.tar.gz`. |
 | `path.relative(from, to)` | The way from one directory to another, or none. |

@@ -512,6 +512,8 @@ pub(crate) struct Body {
 
 impl Code for Body {
     fn put(&mut self, b: &[u8]) {
+        // As in `Asm::bytes`: only Windows has this reach.
+        assert!(self.reach != Reach::R15 || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
         self.code.extend_from_slice(b);
     }
 
@@ -3368,5 +3370,12 @@ mod tests {
             assert_eq!(status.code(), Some(0), "seed {seed}: {}", file.display());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "a `syscall` in a program for Windows")]
+    fn a_function_calls_only_libraries() {
+        Body::default().put(&[0x0F, 0x05]);
+        Body { reach: Reach::R15, ..Body::default() }.put(&[0x0F, 0x05]);
     }
 }

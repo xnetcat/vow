@@ -432,7 +432,8 @@ proc fs.current_dir() -> io.Text {
   }
 }
 
-// Where a symbolic link leads, as it is written in the link. `io.invalid()` for what is no link.
+// Where a symbolic link leads, as it is written in the link. `io.invalid()` for what is no link, and for nothing else but a path with a byte 0. On
+// Windows a link may lead to a disk by its number; the path is then the one by which the system calls that place, or the error is 95.
 proc fs.read_link(ref path: Str) -> io.Text {
   match fs.path(path) {
     bad => io.Text.error(io.invalid()),
@@ -560,7 +561,7 @@ proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
 }
 
 // `path` from the root on, without links, `.` and `..`. An error if nothing is there, and where `fs.current_dir` gives one for a path that does not
-// begin with `/`. On Windows it begins as `fs.current_dir` does, and the names have the capitals of `path`.
+// begin with `/`. A link whose place has no path is an error, too (`fs.read_link`). On Windows it begins as `fs.current_dir` does, and the names have the capitals of `path`.
 proc fs.real_path(ref path: Str) -> io.Text {
   match fs.metadata(path) {
     error(code) => io.Text.error(code),

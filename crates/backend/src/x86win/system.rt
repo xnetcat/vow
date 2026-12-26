@@ -39,6 +39,7 @@ dll kernel32 {
   u32 DeviceIoControl(handle, code, from, count, to, room, got, overlapped);
   u32 SetFileAttributesW(path, attributes);
   u32 CompareStringOrdinal(a, count, b, other, capitals);
+  u32 GetFinalPathNameByHandleW(handle, to, room, how);
   u32 GetFileInformationByHandle(handle, to);
   u32 GetFileInformationByHandleEx(handle, class, to, room);
   u32 SetFileInformationByHandle(handle, class, from, count);
@@ -100,8 +101,8 @@ dll ws2_32 {
   i32 recv(socket, to, count, flags);
   i32 recvfrom(socket, to, count, flags, address, size);
   i32 select(zero, read, write, except, limit);
-  i32 getsockname(socket, address, size);
   i32 WSAPoll(asked, count, limit);
+  i32 getsockname(socket, address, size);
   i32 getpeername(socket, address, size);
   i32 setsockopt(socket, level, name, value, size);
   i32 getsockopt(socket, level, name, value, size);
@@ -721,6 +722,8 @@ const NO_FILE = 0xFFFFFFFF;
 const IS_READ_ONLY = 1;
 const IS_DIRECTORY = 0x10;
 const IS_LINK = 0x400;
+const SYMBOLIC = 0xA000000C;
+const STANDS_FOR_ANOTHER = 0x20000000; // in a tag
 
 // The path `text` as Windows wants it, in the 2 * UNITS bytes at `to`: 0, or an error. One that ends with a slash has it
 // no more, and `slash` becomes 1, also if the error is that the name before it is too long.
@@ -1063,10 +1066,15 @@ fn sys_open(text, flags, mode) {
 }
 
 // Whether what is open is a symbolic link or a mount point, and nothing else that has the attribute.
-fn is_link(handle) {
+fn is_link(handle) { return is_followed(tag_of(handle)); }
+
+fn is_followed(tag) { return tag == SYMBOLIC || tag == 0xA0000003; }
+
+// Why the system does not only read what is open, if it was opened as [`LINK_ITSELF`], or 0.
+fn tag_of(handle) {
   let tag[8];
   if !GetFileInformationByHandleEx(handle, 9, tag, 8) { return 0; }
-  return u32[tag + 4] == 0xA000000C || u32[tag + 4] == 0xA0000003;
+  return u32[tag + 4];
 }
 
 fn sys_read(number, to, count) {
@@ -1333,40 +1341,106 @@ fn with_slashes(at) {
 
 fn slash_or_mark(c) { return c == '\' || c == '?'; }
 
-// Where a link leads. A disk that is mounted in a directory has a name that programs do not see, and is no link here.
+const NO_LINK = 4096;
+
+// Where a link leads. `EINVAL` says that there is something and that it is no link, and nothing else has this number: who follows the links of a
+// path goes on then. A name that programs cannot have, and a link to a place without a name, are `EOPNOTSUPP`.
 fn sys_readlink(text, to, size) {
+  let e = read_link(text, to, size);
+  if e == -EINVAL { return -EOPNOTSUPP; }
+  if e == -NO_LINK { return -EINVAL; }
+  return e;
+}
+
+fn read_link(text, to, size) {
   if size <= 0 { return -EINVAL; }
-  let found[144];
-  let e = stat_path(text, found, LINK_ITSELF);
-  if e { return e; }
-  if u32[found + 24] & 0xF000 != 0xA000 { return -EINVAL; }
-  let data[2 * UNITS + 16];
-  let slash[8];
-  e = path(text, data, slash);
-  if e { return e; }
-  let handle = CreateFileW(data, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
-  if handle == -1 { return path_failure(data); }
-  let got[8];
-  if !DeviceIoControl(handle, 0x900A8, 0, 0, data, 2 * UNITS, got, 0) {
-    e = failure();
-    // Another program has put something else there since.
-    if GetLastError() == 4390 { e = -EINVAL; }
+  let number = made_up(text, 0);
+  if number < 0 { return number; }
+  if number {
+    sys_close(number);
+    return -NO_LINK;
   }
-  CloseHandle(handle);
+  let at[2 * UNITS];
+  let slash[8];
+  let e = path(text, at, slash);
   if e { return e; }
-  let from = data + 16;
-  if u32[data] == 0xA000000C { from = data + 20; }
-  from = from + u16[data + 8];
-  u16[from + u16[data + 10]] = 0;
-  from = with_slashes(from);
-  if u16[from] == '/' && u16[from + 2] == '?' || u16[from] == '\' && u16[from + 4] == '?' { return -EINVAL; }
-  let whole = text_of(from);
+  if u64[slash] {
+    // It is what the link leads to.
+    let found[144];
+    e = stat_path(text, found, 0);
+    if e { return e; }
+    return -NO_LINK;
+  }
+  let handle = CreateFileW(at, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
+  if handle == -1 { return path_failure(at); }
+  let data[2 * UNITS + 16];
+  let from = leads(handle, at, data);
+  CloseHandle(handle);
+  if from < 0 { return from; }
+  let whole = text_of(with_slashes(from));
   if whole == 0 { return -ENOMEM; }
   // As on Linux what does not fit is cut off.
   let bytes = least(length(whole), size);
   copy(to, whole, bytes);
   free(whole);
   return bytes;
+}
+
+// Where in `data` the path begins to which the link `handle` leads, whose own path is `at`.
+fn leads(handle, at, data) {
+  let tag = tag_of(handle);
+  if tag & STANDS_FOR_ANOTHER == 0 { return -NO_LINK; }
+  if is_followed(tag) {
+    let got[8];
+    if !DeviceIoControl(handle, 0x900A8, 0, 0, data, 2 * UNITS, got, 0) {
+      // Another program has put something else there since.
+      if GetLastError() == 4390 { return -NO_LINK; }
+      return failure();
+    }
+    let relative = 0;
+    let from = data + 16;
+    if u32[data] == SYMBOLIC {
+      relative = u32[data + 16] & 1;
+      from = data + 20;
+    }
+    from = from + u16[data + 8];
+    u16[from + u16[data + 10]] = 0;
+    if has_name(from, relative) { return from; }
+  }
+  // It leads to a volume or a device by its number, or in a way that only the system knows. Where that is, the system says.
+  let own[2 * UNITS];
+  if !final_name(handle, own) { return -EOPNOTSUPP; }
+  let there = CreateFileW(at, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND, 0);
+  if there == -1 { return path_failure(at); }
+  let named = final_name(there, data);
+  CloseHandle(there);
+  if !named { return -EOPNOTSUPP; }
+  // A disk that is mounted in this directory and has no other name is no link, but a directory, as on Linux.
+  let k = 0;
+  while u16[own + k] == u16[data + k] {
+    if u16[own + k] == 0 { return -NO_LINK; }
+    k = k + 2;
+  }
+  return data;
+}
+
+// The path from the disk on of what is open, without links.
+fn final_name(handle, to) {
+  let n = GetFinalPathNameByHandleW(handle, to, UNITS, 0);
+  return n != 0 && below(n, UNITS);
+}
+
+// Whether the target of a link is a path on a disk with a letter or on another machine, or one from where the link is.
+fn has_name(from, relative) {
+  let first = u16[from];
+  let second = u16[from + 2];
+  if relative { return first != 0 && second != ':' && !(slash(first) && slash_or_mark(second)); }
+  if first != '\' || !slash_or_mark(second) || u16[from + 4] != '?' || u16[from + 6] != '\' { return 0; }
+  if starts(from + 8, "UNC") && u16[from + 14] == '\' {
+    let host = u16[from + 16];
+    return host != 0 && host != '\' && host != '?' && host != '.';
+  }
+  return letter(u16[from + 8]) && u16[from + 10] == ':' && u16[from + 12] == '\';
 }
 
 const LIST = 0x10000;
@@ -2666,80 +2740,6 @@ fn has(set, s) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------
-// What Linux has in `/etc`
-
-// Windows has a file in the same form.
-fn hosts(flags) {
-  let to[1024];
-  if flags & 3 { return -EACCES; }
-  let n = GetSystemDirectoryW(to, 300);
-  if n == 0 || n >= 300 { return -EIO; }
-  copy(to + 2 * n, L"\\drivers\\etc\\hosts", 38);
-  let handle = CreateFileW(to, READ, SHARE, 0, EXISTING, 0, 0);
-  if handle == -1 { return failure(); }
-  return number_for(handle, FILE, 0, 0, 0);
-}
-
-// `nameserver` and the address of each server that a connection of this machine names, first those of connections that lead
-// further.
-fn name_servers() {
-  let f = found(L"iphlpapi.dll", "GetAdaptersAddresses");
-  let text = allocate(4096);
-  let size[8];
-  u32[size] = 0x8000;
-  let all = allocate(u32[size]);
-  if f == 0 || text == 0 || all == 0 { return 0; }
-  // No other addresses, and the gateways.
-  let e = invoke(f, 0, 1 | 2 | 4 | 0x20 | 0x80, 0, all, size) & 0xFFFFFFFF;
-  if e == 111 {
-    free(all);
-    all = allocate(u32[size] + 4096);
-    if all == 0 { return 0; }
-    u32[size] = u32[size] + 4096;
-    e = invoke(f, 0, 1 | 2 | 4 | 0x20 | 0x80, 0, all, size) & 0xFFFFFFFF;
-  }
-  let n = 0;
-  let further = 1;
-  while e == 0 && further >= 0 {
-    let a = all;
-    while a {
-      if u32[a + 104] == 1 && (u64[a + 208] != 0) == further {
-        let server = u64[a + 48];
-        while server {
-          if n < 3900 { n = n + server_line(u64[server + 16], text + 8 + n); }
-          server = u64[server + 8];
-        }
-      }
-      a = u64[a + 8];
-    }
-    further = further - 1;
-  }
-  free(all);
-  u64[text] = n;
-  return text;
-}
-
-// One line for the server with this address: how many bytes it has.
-fn server_line(a, to) {
-  // The addresses `fec0:0:0:ffff::1` to `3` are there when nobody set any, and nobody answers.
-  if u16[a] == 23 && u16[a + 8] == 0xC0FE { return 0; }
-  if u16[a] != 23 && u16[a] != 2 { return 0; }
-  copy(to, "nameserver ", 11);
-  let n = 11;
-  let k = 0;
-  if u16[a] == 2 {
-    while k < 4 {
-      let v = u8[a + 4 + k];
-      if v >= 100 {
-        u8[to + n] = '0' + v / 100;
-        n = n + 1;
-      }
-      if v >= 10 {
-        u8[to + n] = '0' + v / 10 % 10;
-        n = n + 1;
-      }
-      u8[to + n] = '0' + v % 10;
 const THERE = 0x100;              // the numbers of `WSAPoll`: something to read, but not what is out of band
 const ROOM = 0x10;
 const GONE = 2;                   // the other side sends nothing more
@@ -2868,6 +2868,80 @@ fn look_once(p, x) {
   return u16[asked + 6];
 }
 
+// ---------------------------------------------------------------------------------------
+// What Linux has in `/etc`
+
+// Windows has a file in the same form.
+fn hosts(flags) {
+  let to[1024];
+  if flags & 3 { return -EACCES; }
+  let n = GetSystemDirectoryW(to, 300);
+  if n == 0 || n >= 300 { return -EIO; }
+  copy(to + 2 * n, L"\\drivers\\etc\\hosts", 38);
+  let handle = CreateFileW(to, READ, SHARE, 0, EXISTING, 0, 0);
+  if handle == -1 { return failure(); }
+  return number_for(handle, FILE, 0, 0, 0);
+}
+
+// `nameserver` and the address of each server that a connection of this machine names, first those of connections that lead
+// further.
+fn name_servers() {
+  let f = found(L"iphlpapi.dll", "GetAdaptersAddresses");
+  let text = allocate(4096);
+  let size[8];
+  u32[size] = 0x8000;
+  let all = allocate(u32[size]);
+  if f == 0 || text == 0 || all == 0 { return 0; }
+  // No other addresses, and the gateways.
+  let e = invoke(f, 0, 1 | 2 | 4 | 0x20 | 0x80, 0, all, size) & 0xFFFFFFFF;
+  if e == 111 {
+    free(all);
+    all = allocate(u32[size] + 4096);
+    if all == 0 { return 0; }
+    u32[size] = u32[size] + 4096;
+    e = invoke(f, 0, 1 | 2 | 4 | 0x20 | 0x80, 0, all, size) & 0xFFFFFFFF;
+  }
+  let n = 0;
+  let further = 1;
+  while e == 0 && further >= 0 {
+    let a = all;
+    while a {
+      if u32[a + 104] == 1 && (u64[a + 208] != 0) == further {
+        let server = u64[a + 48];
+        while server {
+          if n < 3900 { n = n + server_line(u64[server + 16], text + 8 + n); }
+          server = u64[server + 8];
+        }
+      }
+      a = u64[a + 8];
+    }
+    further = further - 1;
+  }
+  free(all);
+  u64[text] = n;
+  return text;
+}
+
+// One line for the server with this address: how many bytes it has.
+fn server_line(a, to) {
+  // The addresses `fec0:0:0:ffff::1` to `3` are there when nobody set any, and nobody answers.
+  if u16[a] == 23 && u16[a + 8] == 0xC0FE { return 0; }
+  if u16[a] != 23 && u16[a] != 2 { return 0; }
+  copy(to, "nameserver ", 11);
+  let n = 11;
+  let k = 0;
+  if u16[a] == 2 {
+    while k < 4 {
+      let v = u8[a + 4 + k];
+      if v >= 100 {
+        u8[to + n] = '0' + v / 100;
+        n = n + 1;
+      }
+      if v >= 10 {
+        u8[to + n] = '0' + v / 10 % 10;
+        n = n + 1;
+      }
+      u8[to + n] = '0' + v % 10;
       u8[to + n + 1] = '.';
       n = n + 2;
       k = k + 1;

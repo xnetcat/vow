@@ -420,6 +420,79 @@ mod here {
         }
     }
 
+    /// Links to a disk by its number, whose text is no path of a program. Where they lead is known, or it is an error: a link is never a directory of
+    /// the path, or a program that asks whether a place is in a directory gets a wrong answer.
+    #[test]
+    fn links_by_number() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = Dir::new("by-number");
+        let here = std::fs::canonicalize(&dir.0).expect("a path");
+        let here = here.to_str().expect("a text").strip_prefix(r"\\?\").expect("a disk").to_string();
+        let (disk, below) = here.split_at(2);
+        let volume = Command::new("mountvol").args([format!("{disk}\\").as_str(), "/L"]).output().expect("mountvol");
+        let volume = String::from_utf8_lossy(&volume.stdout).trim().trim_end_matches('\\').to_string();
+        assert!(volume.starts_with(r"\\?\Volume{"), "{volume}");
+        let here = std::path::PathBuf::from(&here);
+        for d in [r"root\in", r"out\deep"] {
+            std::fs::create_dir_all(here.join(d)).expect("directories");
+        }
+        std::fs::write(here.join(r"out\s.txt"), "secret").expect("a file");
+        let junction = |name: &str, to: &str| {
+            let made = Command::new("cmd").args(["/c", "mklink", "/J", name, to]).current_dir(here.join("root")).output().expect("start");
+            assert!(made.status.success(), "{name}: {}", String::from_utf8_lossy(&made.stderr));
+        };
+        let out = format!(r"{volume}{below}\out");
+        let global = format!(r"\\?\GLOBALROOT\GLOBAL??\{disk}{below}\out");
+        junction("jv", &out);
+        junction("jd", &format!(r"{volume}\"));
+        junction("ji", &format!(r"{volume}{below}\root\in"));
+        symlink_dir(&out, here.join(r"root\sv")).expect("a link");
+        symlink_dir(&global, here.join(r"root\sg")).expect("a link");
+        symlink_dir("jv", here.join(r"root\twice")).expect("a link");
+        symlink_dir(format!(r"{volume}{below}\gone"), here.join(r"root\none")).expect("a link");
+        symlink_file(format!(r"{out}\s.txt"), here.join(r"root\file")).expect("a link");
+        // A name that programs cannot have, and which is a link itself.
+        let dot = format!(r"\\?\{}\root\dot.", here.display());
+        symlink_dir(here.join("out"), &dot).expect("a link");
+        symlink_dir(&dot, here.join(r"root\todot")).expect("a link");
+
+        let ours = |p: &Path| p.to_str().expect("a text").trim_start_matches(r"\\?\").replace('\\', "/");
+        let names = ["jv", "jv/deep", "jv/s.txt", "jd", "ji", "sv", "sv/deep", "sg", "sg/s.txt", "twice/deep", "file", "in"];
+        let paths = program("crates/cli/tests/outside/paths.vow");
+        for target in [Target::Native, Target::Plain] {
+            let ran = run(paths.command(target).args(names).current_dir(here.join("root")), b"");
+            assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let got: Vec<&str> = ran.text().lines().skip(1).collect();
+            for (name, got) in names.iter().zip(got.chunks(2)) {
+                let full = here.join("root").join(name);
+                let real = ours(&std::fs::canonicalize(&full).expect("a path"));
+                assert_eq!(got[0], real, "{name}, {target:?}");
+                let link = full.symlink_metadata().expect("metadata").is_symlink();
+                assert_eq!(got[1], if link { real.as_str() } else { "error 22" }, "{name}, {target:?}");
+            }
+            let ran = run(paths.command(target).args(["none", "todot", "todot/s.txt"]).current_dir(here.join("root")), b"");
+            let got: Vec<&str> = ran.text().lines().skip(1).collect();
+            assert_eq!([got[0], got[1], got[2], got[4]], ["error 2", "error 2", "error 95", "error 95"], "{target:?}: {got:?}");
+
+            // Asks where it is, and writes there if it is in the directory.
+            let ask = ["in", "ji", "jv", "jv/deep", "jd", "sv", "sg/deep", "twice", "todot", "none"];
+            let guard = program("crates/cli/tests/outside/guard.vow");
+            let ran = run(guard.command(target).arg("root").args(ask).current_dir(&here), b"");
+            assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let got: Vec<&str> = ran.text().lines().collect();
+            let o = "outside";
+            assert_eq!(got, ["wrote", "wrote", o, o, o, o, o, o, "error 95", "error 2"], "{target:?}");
+            assert!(!here.join(r"out\new.txt").exists() && !here.join(r"out\deep\new.txt").exists(), "{target:?}");
+            std::fs::remove_file(here.join(r"root\in\new.txt")).expect("the file inside");
+        }
+        // They are links, and the directories behind them stay.
+        std::fs::remove_dir(&dot).expect("remove");
+        for name in ["jv", "jd", "ji", "sv", "sg", "twice", "none", "todot"] {
+            std::fs::remove_dir(here.join("root").join(name)).expect("remove");
+        }
+        assert!(here.join(r"out\s.txt").exists());
+    }
+
     /// A file that another program has open, and one that is read-only, can be replaced and removed.
     #[test]
     fn files_that_are_in_use() {

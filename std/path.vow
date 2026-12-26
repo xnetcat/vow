@@ -10,6 +10,8 @@
 
 import "std/text.vow";
 
+// Whether `p` begins with a `/`. On Windows `C:/a`, `C:\a`, `\a` and `\\host\share\a` do not and still lead out of every directory: for a name
+// that comes from elsewhere `is_local` is the check.
 fn path.is_absolute(ref p: Str) -> Bool { text.byte_at(p, 0) == '/' }
 
 // The end of the name that `i` is in: the next `/` or the end of `p`.
@@ -99,7 +101,8 @@ fn path.join(ref dir: Str, ref name: Str) -> Str {
   }
 }
 
-// What `p` means in the directory `dir`: `p` itself if it is absolute, else `join(dir, p)`.
+// What `p` means in the directory `dir`: `p` itself if it is absolute, else `join(dir, p)`. That the result begins with `dir` does not say that it
+// is in there: on Windows `..\a` leads out. For a name that comes from elsewhere `is_local` is the check.
 fn path.resolve(ref dir: Str, ref p: Str) -> Str {
   if path.is_absolute(p) { path.normal(p) } else { path.join(dir, p) }
 }

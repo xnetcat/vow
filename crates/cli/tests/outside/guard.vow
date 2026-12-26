@@ -1,0 +1,54 @@
+// ROOT NAME..: writes `in` to the file `new.txt` in the directory `ROOT/NAME`, if that is in ROOT, as a server does with a name from elsewhere.
+import "std/env.vow";
+import "std/fs.vow";
+
+proc put(ref root: Str, ref name: Str) {
+  let whole = path.join(root, name);
+  match fs.real_path(whole) {
+    error(code) => std.print_line($"error {code}"),
+    ok(real) => {
+      let front = Str.push(Str.clone(root), '/');
+      if text.starts_with(real, front) {
+        // The path that was checked, and the one that was asked for: they are one place.
+        let file = path.join(whole, "new.txt");
+        match fs.write(file, "in") {
+          ok => std.print_line("wrote"),
+          error(code) => std.print_line($"cannot write: {code}"),
+        };
+        Str.drop(file)
+      } else {
+        std.print_line("outside")
+      };
+      Str.drop(front);
+      Str.drop(real)
+    },
+  };
+  Str.drop(whole)
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => code,
+    ok(v) => match v {
+      nil => 2,
+      cons(top, names) => match fs.real_path(top) {
+        error(code) => { Str.drop(top); text.drop_list(names); code },
+        ok(root) => {
+          Str.drop(top);
+          loop (v: text.List = names) -> Unit {
+            match v {
+              nil => break(Unit.unit),
+              cons(name, rest) => {
+                put(root, name);
+                Str.drop(name);
+                continue(rest)
+              },
+            }
+          };
+          Str.drop(root);
+          0
+        },
+      },
+    },
+  }
+}

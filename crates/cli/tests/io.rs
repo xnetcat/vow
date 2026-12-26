@@ -656,6 +656,26 @@ fn paths_without_links() {
     assert_eq!(String::from_utf8_lossy(it.output()), "/\n/\nerror 22\n/a\nerror 22\nerror 2\nerror 2\n/\nerror 22\n");
 }
 
+/// A program that asks whether a directory is in another one, and writes there. (`windows.rs` has the links of Windows.)
+#[test]
+fn a_directory_that_was_checked() {
+    let dir = Dir::new("guard");
+    std::fs::create_dir_all(dir.0.join("root/in")).expect("directories");
+    std::fs::create_dir_all(dir.0.join("out/deep")).expect("directories");
+    for (name, to) in [("root/far", "../out"), ("root/near", "in"), ("root/twice", "far/deep"), ("root/none", "gone")] {
+        std::os::unix::fs::symlink(to, dir.0.join(name)).expect("a link");
+    }
+    let p = program("crates/cli/tests/outside/guard.vow");
+    for target in TARGETS {
+        let ran =
+            run(p.command(target).args(["root", "in", "near", "far", "far/deep", "twice", "../out", "none"]).current_dir(&dir.0), b"");
+        let want = ["wrote", "wrote", "outside", "outside", "outside", "outside", "error 2"];
+        assert_eq!(ran.text().lines().take(7).collect::<Vec<_>>(), want, "{target:?}");
+        assert!(!dir.0.join("out/new.txt").exists() && !dir.0.join("out/deep/new.txt").exists(), "{target:?}");
+        std::fs::remove_file(dir.0.join("root/in/new.txt")).expect("the file inside");
+    }
+}
+
 // ----- Lines -----
 
 /// What `lines.vow` makes of an input: the numbered lines, or the error.
