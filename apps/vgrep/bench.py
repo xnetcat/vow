@@ -1,5 +1,7 @@
 """vgrep against ripgrep and grep: the files of apps/walk/generate.py, and all of them in one file."""
 import os
+import random
+import re
 import subprocess
 import sys
 
@@ -52,3 +54,15 @@ def tables(b):
             single.append((shown(args), {"vgrep": [b.tool("vgrep"), *args, one], "rg": [*rg, *theirs, one]}))
     yield f"A directory with {count:,} files", many
     yield f"One file of {os.path.getsize(one) / 1e6:.0f} MB", single
+    yield "The same file, and many words", list(words(b, one, rg))
+
+
+def words(b, one, rg):
+    """Lists of words. One in 50 is a word of the file, the others are such words backwards."""
+    with open(one, "rb") as f:
+        found = sorted(set(re.findall(rb"[A-Za-z_]{6,}", f.read())))
+    random.Random(1).shuffle(found)
+    for n in (100, 1000, 10000):
+        path = b.data(f"words{n}", lambda path: open(path, "wb").write(b"".join((w if i % 50 == 0 else w[::-1]) + b"\n" for i, w in enumerate(found[:n]))))
+        args = ["-c", "-F", "-f", path]
+        yield f"`-c -F -f words`<br>{min(n, len(found)):,} words", {"vgrep": [b.tool("vgrep"), *args, one], "rg": [*rg, *args, one], "grep": ["grep", *args, one]}
