@@ -126,6 +126,51 @@ fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
     Some((tokens.len() - 1, false))
 }
 
+/// Whether a value can end with `t`, so that a `{` after it is a body and not a block that is a value.
+pub fn ends_value(t: &Tok) -> bool {
+    match t {
+        Tok::Ident(w) => w != "in" && w != "where",
+        Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::TextClose(_) | Tok::True | Tok::False | Tok::Question => true,
+        Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Own | Tok::Universe | Tok::Auto => true,
+        _ => false,
+    }
+}
+
+/// The `{` with which the body of a function starts, among the `tokens` that follow its name. The types, the conditions and
+/// the measure before it can have braces, too: those of an `if` or a `match`, and those of a block that is a value.
+pub fn body(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    // How many `if`, `match` and `loop` still wait for their braces, and the braces where the type of the result should be.
+    let (mut heads, mut untyped) = (0usize, None);
+    for (i, t) in tokens.iter().enumerate() {
+        match t.tok {
+            Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
+            Tok::LParen => depth += 1,
+            Tok::LBrace => {
+                depth += 1;
+                if depth > 1 {
+                    continue;
+                }
+                let before = i.checked_sub(1).map(|i| &tokens[i].tok);
+                // Conditions can end with a comma.
+                let word = |back: usize, w: &str| matches!(i.checked_sub(back).map(|i| &tokens[i].tok), Some(Tok::Ident(x)) if x == w);
+                let measure = word(1, "by") && word(2, "ends");
+                if measure || before.is_some_and(|b| *b != Tok::Comma && !ends_value(b)) {
+                    untyped = untyped.or((before == Some(&Tok::Arrow)).then_some(i));
+                } else if heads > 0 {
+                    heads -= 1;
+                } else {
+                    return Some(i);
+                }
+            }
+            Tok::If | Tok::Match | Tok::Loop if depth == 0 => heads += 1,
+            Tok::Semi if depth == 0 => break,
+            _ => {}
+        }
+    }
+    untyped
+}
+
 /// The declarations among `tokens`, in order; the members of a group each for itself.
 pub fn items(tokens: &[Token]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
@@ -188,6 +233,36 @@ pub fn names(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_body_of_a_function_is_not_the_first_brace() {
+        for (header, rest) in [
+            ("fn f(n: i64) -> i64", "{ if n < 0 { 0 } else { n } }"),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else { n }", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else if n < 9 { 1 } else { n }", "{ match n { _ => 1 } }"),
+            ("fn f(n: i64) -> i64 decreases if { let a = n; a < 0 } { 0 } else { n }", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases match n { 0 => 0, _ => n } + { let m = n; m }", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases g(if n < 0 { 0 } else { n })", "{ n }"),
+            ("fn f(n: i64) -> if 0 < 1 { i64 } else { Bool }", "{ n }"),
+            ("fn f(n: i64) -> { i64 }", "{ n }"),
+            ("fn f(n: i64) -> i64 where n < 5, if n < 0 { false } else { true },", "{ n }"),
+            ("proc f(n: i64) -> i64 needs Clock ends by if n < 0 { 0 } else { n }", "{ n }"),
+            ("proc f(n: i64) -> i64 ends by { n }", "{ n }"),
+            ("proc f(n: i64) -> i64 forever", "{ n }"),
+            // One that is being written.
+            ("fn f(n: i64) ->", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else { n }", ""),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else {", ""),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else { n }", "{ if n"),
+        ] {
+            let text = format!("{header} {rest}");
+            let tokens = vow_syntax::tokens(&text);
+            let item = items(&tokens).pop().expect("a function");
+            let found = body(&tokens[item.rest..item.tokens.end]).map(|i| range(&tokens[item.rest + i]).start);
+            assert_eq!(found, (!rest.is_empty()).then_some(header.len() + 1), "{text}");
+            assert_eq!(crate::names::Names::of(text.as_str().into()).signature(0), header, "{text}");
+        }
+    }
 
     #[test]
     fn the_procs_of_a_group_are_declarations_of_their_own() {

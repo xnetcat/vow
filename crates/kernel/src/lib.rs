@@ -1042,7 +1042,7 @@ impl Env {
     ///   back to `f`, the measure of `g` at the arguments is at least 0 and less than that of `f`. An endless
     ///   chain of calls would stay on one such circle at last, so there is none. An `==` and a `?` may
     ///   call a member that nobody names, so the bodies are checked until all calls in what was made of
-    ///   them were known. The second checker reads the circles from these same bodies, and finds the same;
+    ///   them were known. The second checker reads the circles from these same bodies, and finds the same.
     ///   No member unfolds, and the lemmas `f.unfold` come after all bodies;
     /// - the signatures are checked while no member is declared, so none depends on a claim
     ///   that is not established yet;
