@@ -1,4 +1,16 @@
-// Locks in an order, so that no threads wait for each other in a circle. `import "std/order.vow";`
+// Threads that cannot wait for each other in a circle. `import "std/order.vow";`
+//
+// The usual shapes of threads need no level and no lock:
+//
+//     order.pool(1, 4,                                                                      // four workers
+//       proc(n) => if n <= 1000 { order.Made.made(n + 1, n) } else { order.Made.end() },    // one thread gives the jobs
+//       proc(n) => n * n,                                                                   // each worker does this
+//       0, proc(sum, x) => sum + x)                                                         // one thread reads the results
+//
+//     order.pipe(s, room, make, first, second, r, read)       // a pipeline of four threads
+//     order.serve(s, handle, free, x, clients)                // a server with a state, and those who ask it with `order.call(to, q)`
+//
+// They are at the end of this file. What follows is for what they do not fit: locks, and channels of another shape. These have levels.
 //
 // Every lock has a level, a number in its type. A thread that has a lock may only take one of a higher level: anything
 // else does not compile. So of all locks that are waited for, the one with the highest level is held by a thread that
@@ -16,11 +28,13 @@
 // Here `from` is an `order.Lock(i64, 1)` and `to` an `order.Lock(i64, 2)`; with the two the other way round it is an error.
 //
 // A turn stays on the thread that got it: giving it to `spawn` or putting it into a cell, a channel or a list is an
-// error (E2710). So is a second `order.run` on a thread that is in one (E2708), in whatever function it stands, and a
-// turn or a lock that is put together by hand (E2709). What waits for something else, such as `chan.recv` or
-// `shared.use`, has no level. `vow check --waits` lists it.
+// error (E2710), and so it is for an end of a channel, which has a turn in it. So is a second `order.run` on a thread that is in one
+// (E2708), or one of the shapes there, in whatever function it stands, and a turn, a lock or an end that is put together by hand
+// (E2709). What waits for something else, such as `chan.recv` or `shared.use`, has no level. `vow check --waits` lists it.
 
+import "std/chan.vow";
 import "std/shared.vow";
+import "std/task.vow";
 import "std/vec.vow";
 
 // The right to take locks of the levels from `level` on.
@@ -145,4 +159,743 @@ proc order.both(
   let back(p, one) = x;
   let back(q, other) = y;
   match one { turn => match other { turn => order.Back.back(order.Two.two(p, q), turn) } }
+}
+
+// ----- Small helps -----
+
+// For what cannot come.
+proc order.never(ghost T: Own, x: T) { order.never(x) }
+
+// The part of a thread. There is one for each.
+proc order.part(ghost P: Own, ref parts: chan.Receiver(P)) -> P {
+  match chan.recv(parts) {
+    got(p) => p,
+    closed => order.part(parts),
+  }
+}
+
+// Gives back a receiver whose channel is empty, or read by others.
+proc order.leave_in(ghost T: Own, r: chan.Receiver(T)) { chan.finish(r, proc(x) => order.never(x)) }
+
+// The one value of a channel.
+proc order.result(ghost R: Own, r: chan.Receiver(R)) -> R {
+  let x = order.part(r);
+  order.leave_in(r);
+  x
+}
+
+// What a producer gives: a value and its state after it. `end`: there are no more, and the state is used up.
+type order.Made(S: Own, A: Own) : Own { made(s: S, x: A), end }
+
+// ----- Channels with levels -----
+//
+// Whoever holds a sender owes a value or its closing, and whoever holds a receiver owes room: somebody may wait for that. So a channel has two
+// levels, `value` for the sender and `room` for the receiver, and a turn is for the levels above all that its thread owes. `order.recv` waits at the
+// level `value` and `order.send` at `room`. What the thread owes for this very end does not count if it is the end taken last.
+//
+// An end contains the turn from before it was taken, so what holds for a turn holds for an end: it stays on its thread (E2710). Ends are given
+// back in the opposite order in which they were taken. `order.start` gives the last ones to a new thread.
+
+// The level from which a turn is for a thread that had one from `k` on and owes something at the level `owes` since.
+fn order.above(k: i64, owes: i64) -> i64 {
+  if k < owes { owes + 1 } else { if k == 9223372036854775807 { k } else { k + 1 } }
+}
+
+// Whether a channel may have the level. The two highest numbers are left out, so that `order.above` is always higher than what it is about.
+fn order.fits(level: i64) -> Bool { level < 9223372036854775806 }
+
+// Something that a thread holds and owes `owes` for. `back` is the level of its turn before that.
+type order.End(X: Own, owes: i64, back: i64) : Own { end(x: X, before: order.Turn(back)) }
+
+type order.Out(T: Own, value: i64, room: i64) : Own { out(c: chan.Sender(T)) }
+type order.In(T: Own, value: i64, room: i64) : Own { in(c: chan.Receiver(T)) }
+
+// The types of the ends of a channel. `back`: the level of the turn before it was taken, 0 for the first one of a thread.
+fn order.Sender(T: Own, value: i64, room: i64, back: i64) -> Own {
+  order.End(order.Out(T, value, room), value, back)
+}
+fn order.Receiver(T: Own, value: i64, room: i64, back: i64) -> Own {
+  order.End(order.In(T, value, room), room, back)
+}
+
+// What a channel carries, and its levels: `order.channel(Str, value = 2, room = 1)`.
+type order.Channel(T: Own, value: i64, room: i64) { channel }
+fn order.channel(ghost T: Own, ghost value: i64, ghost room: i64) -> order.Channel(T, value, room) {
+  order.Channel.channel()
+}
+
+// Both ends of a new channel, the receiver taken last, and the turn.
+type order.Opened(X: Own, Y: Own, value: i64, room: i64, k: i64) : Own {
+  opened(
+    sender: order.End(X, value, k), receiver: order.End(Y, room, order.above(k, value)),
+    turn: order.Turn(order.above(order.above(k, value), room))
+  ),
+}
+
+// One more end, and the turn.
+type order.More(X: Own, owes: i64, k: i64) : Own {
+  more(end: order.End(X, owes, k), turn: order.Turn(order.above(k, owes))),
+}
+
+// Two ends in the other order, and the turn.
+type order.Swapped(X: Own, Y: Own, one: i64, two: i64, back: i64) : Own {
+  swapped(
+    y: order.End(Y, two, back), x: order.End(X, one, order.above(back, two)),
+    turn: order.Turn(order.above(order.above(back, two), one))
+  ),
+}
+
+// `x` as something that the thread owes `owes` for.
+proc order.hold(ghost X: Own, ghost owes: i64, ghost back: i64, x: X) -> order.End(X, owes, back) {
+  order.End.end(x, order.Turn.turn(back))
+}
+
+// `x` and `y`, the two sides of a new channel, taken by the thread with this turn.
+proc order.opens(
+  ghost X: Own, ghost Y: Own, ghost value: i64, ghost room: i64, ghost k: i64, turn: order.Turn(k),
+  x: X, y: Y
+) -> order.Opened(X, Y, value, room, k) {
+  match turn {
+    turn => order.Opened.opened(
+      X, Y, value, room, k, order.hold(X, value, k, x),
+      order.hold(Y, room, order.above(k, value), y),
+      order.Turn.turn(order.above(order.above(k, value), room))
+    ),
+  }
+}
+
+// A channel with room for `n` values.
+proc order.open(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost k: i64, c: order.Channel(T, value, room),
+  turn: order.Turn(k), n: i64
+) -> order.Opened(order.Out(T, value, room), order.In(T, value, room), value, room, k)
+  where 0 < n, order.fits(value), order.fits(room) {
+  let ends(s, r) = chan.new(T, n);
+  order.opens(
+    order.Out(T, value, room), order.In(T, value, room), value, room, k, turn,
+    order.Out.out(T, value, room, s), order.In.in(T, value, room, r)
+  )
+}
+
+// Sends `x`, and waits while the channel is full. `refused`: every receiver is gone.
+proc order.send(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref s: order.Sender(T, value, room, back), ref turn: order.Turn(k), x: T
+) -> chan.Sent(T)
+  where k <= room || k == order.above(back, value) && back <= room {
+  let end(o, before) = s;
+  let out(c) = o;
+  chan.send(c, x)
+}
+
+// The next value, and waits while there is none. `closed`: every sender is gone and nothing is left.
+proc order.recv(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref r: order.Receiver(T, value, room, back), ref turn: order.Turn(k)
+) -> chan.Got(T)
+  where k <= value || k == order.above(back, room) && back <= value {
+  let end(o, before) = r;
+  let in(c) = o;
+  chan.recv(c)
+}
+
+// Sends `x` and waits at most `ns` nanoseconds for room, so it needs no turn. `stopped`: there was none.
+proc order.send_for(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  ref s: order.Sender(T, value, room, back), ns: i64, x: T
+) -> task.Sent(T) {
+  let end(o, before) = s;
+  let out(c) = o;
+  let limit = task.new();
+  let sent = task.send_once(c, limit, x, if ns < 0 { 0 } else { ns });
+  task.drop(limit);
+  sent
+}
+
+// Sends `x` if there is room, and never waits.
+proc order.put(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  ref s: order.Sender(T, value, room, back), x: T
+) -> task.Sent(T) {
+  order.send_for(T, value, room, back, s, 0, x)
+}
+
+// The next value, if there is one within `ns` nanoseconds. It needs no turn.
+proc order.recv_for(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  ref r: order.Receiver(T, value, room, back), ns: i64
+) -> task.Got(T) {
+  let end(o, before) = r;
+  let in(c) = o;
+  let limit = task.new();
+  let got = task.recv_once(c, limit, if ns < 0 { 0 } else { ns });
+  task.drop(limit);
+  got
+}
+
+// One more sender of the same channel.
+proc order.more_senders(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref s: order.Sender(T, value, room, back), turn: order.Turn(k)
+) -> order.More(order.Out(T, value, room), value, k) {
+  let end(o, before) = s;
+  let out(c) = o;
+  match turn {
+    turn => order.More.more(
+      order.hold(
+        order.Out(T, value, room), value, k, order.Out.out(T, value, room, chan.clone_sender(c))
+      ),
+      order.Turn.turn(order.above(k, value))
+    ),
+  }
+}
+
+// One more receiver of the same channel.
+proc order.more_receivers(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref r: order.Receiver(T, value, room, back), turn: order.Turn(k)
+) -> order.More(order.In(T, value, room), room, k) {
+  let end(o, before) = r;
+  let in(c) = o;
+  match turn {
+    turn => order.More.more(
+      order.hold(
+        order.In(T, value, room), room, k, order.In.in(T, value, room, chan.clone_receiver(c))
+      ),
+      order.Turn.turn(order.above(k, room))
+    ),
+  }
+}
+
+// Gives back a sender, the end taken last, and is the turn from before it.
+proc order.close(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  s: order.Sender(T, value, room, back), turn: order.Turn(order.above(back, value))
+) -> order.Turn(back) {
+  let end(o, before) = s;
+  let out(c) = o;
+  chan.close(c);
+  match turn { turn => before }
+}
+
+// Gives back a receiver, the end taken last, and is the turn from before it. `free` gets every value that nobody received.
+proc order.stop(
+  ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  r: order.Receiver(T, value, room, back), turn: order.Turn(order.above(back, room)),
+  free: proc(x: T)
+) -> order.Turn(back) {
+  let end(o, before) = r;
+  let in(c) = o;
+  chan.finish(c, free);
+  match turn { turn => before }
+}
+
+// ----- Requests with levels -----
+//
+// The receiver of a request owes the answer, too, at the level `room`. So `order.ask` waits there, for room and for the answer, and
+// `order.next` keeps the receiver until the answer is given.
+
+// A question, and where its answer goes.
+type order.Question(Q: Own, A: Own) : Own { question(q: Q, to: chan.Sender(A)) }
+
+type order.Asks(Q: Own, A: Own, value: i64, room: i64) : Own {
+  asks(c: chan.Sender(order.Question(Q, A))),
+}
+type order.Answers(Q: Own, A: Own, value: i64, room: i64) : Own {
+  answers(c: chan.Receiver(order.Question(Q, A))),
+}
+
+// The types of the ends of a channel of requests.
+fn order.Asker(Q: Own, A: Own, value: i64, room: i64, back: i64) -> Own {
+  order.End(order.Asks(Q, A, value, room), value, back)
+}
+fn order.Answerer(Q: Own, A: Own, value: i64, room: i64, back: i64) -> Own {
+  order.End(order.Answers(Q, A, value, room), room, back)
+}
+
+// What a channel of requests carries, and its levels. `order.ask` needs a `room` that is higher than `value`.
+type order.Requests(Q: Own, A: Own, value: i64, room: i64) { requests }
+fn order.requests(ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64) -> order.Requests(
+  Q, A, value, room
+) {
+  order.Requests.requests()
+}
+
+// A channel with room for `n` requests.
+proc order.open_requests(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost k: i64,
+  c: order.Requests(Q, A, value, room), turn: order.Turn(k), n: i64
+) -> order.Opened(order.Asks(Q, A, value, room), order.Answers(Q, A, value, room), value, room, k)
+  where 0 < n, order.fits(value), order.fits(room) {
+  let ends(s, r) = chan.new(order.Question(Q, A), n);
+  order.opens(
+    order.Asks(Q, A, value, room), order.Answers(Q, A, value, room), value, room, k, turn,
+    order.Asks.asks(Q, A, value, room, s), order.Answers.answers(Q, A, value, room, r)
+  )
+}
+
+// `refused`: every receiver is gone. `lost`: the last one went before it had answered.
+type order.Reply(Q: Own, A: Own) : Own { answer(a: A), refused(q: Q), lost }
+
+// Asks `q`, and waits for the answer.
+proc order.ask(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref s: order.Asker(Q, A, value, room, back), ref turn: order.Turn(k), q: Q
+) -> order.Reply(Q, A)
+  where k <= room {
+  let end(o, before) = s;
+  let asks(c) = o;
+  let ends(to, answer) = chan.new(A, 1);
+  let r = match chan.send(c, order.Question.question(q, to)) {
+    sent => match chan.recv(answer) {
+      got(a) => order.Reply.answer(Q, A, a),
+      closed => order.Reply.lost(Q, A),
+    },
+    refused(m) => {
+      let question(q, to) = m;
+      chan.close(to);
+      order.Reply.refused(Q, A, q)
+    },
+  };
+  order.leave_in(answer);
+  r
+}
+
+// A request that is not answered yet, and the receiver that it came from.
+type order.Debt(Q: Own, A: Own, value: i64, room: i64, back: i64) : Own {
+  debt(to: chan.Sender(A), r: order.Answerer(Q, A, value, room, back)),
+}
+
+type order.Next(Q: Own, A: Own, value: i64, room: i64, back: i64) : Own {
+  closed(r: order.Answerer(Q, A, value, room, back)),
+  got(q: Q, debt: order.Debt(Q, A, value, room, back)),
+}
+
+// The next request, and waits while there is none. `order.reply` gives the receiver back.
+proc order.next(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  r: order.Answerer(Q, A, value, room, back), ref turn: order.Turn(k)
+) -> order.Next(Q, A, value, room, back)
+  where k <= value || k == order.above(back, room) && back <= value {
+  let end(o, before) = r;
+  let answers(c) = o;
+  let got = chan.recv(c);
+  let r: order.Answerer(Q, A, value, room, back) = order.End.end(
+    order.Answers.answers(Q, A, value, room, c), before
+  );
+  match got {
+    closed => order.Next.closed(Q, A, value, room, back, r),
+    got(m) => {
+      let question(q, to) = m;
+      order.Next.got(Q, A, value, room, back, q, order.Debt.debt(Q, A, value, room, back, to, r))
+    },
+  }
+}
+
+// Answers a request.
+proc order.reply(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  d: order.Debt(Q, A, value, room, back), a: A
+) -> order.Answerer(Q, A, value, room, back) {
+  let debt(to, r) = d;
+  task.give(to, a);
+  chan.close(to);
+  r
+}
+
+// One more sender of the same requests.
+proc order.more_askers(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref s: order.Asker(Q, A, value, room, back), turn: order.Turn(k)
+) -> order.More(order.Asks(Q, A, value, room), value, k) {
+  let end(o, before) = s;
+  let asks(c) = o;
+  match turn {
+    turn => order.More.more(
+      order.Asks(Q, A, value, room), value, k,
+      order.hold(
+        order.Asks(Q, A, value, room), value, k,
+        order.Asks.asks(Q, A, value, room, chan.clone_sender(c))
+      ),
+      order.Turn.turn(order.above(k, value))
+    ),
+  }
+}
+
+// One more receiver of the same requests.
+proc order.more_answerers(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
+  ref r: order.Answerer(Q, A, value, room, back), turn: order.Turn(k)
+) -> order.More(order.Answers(Q, A, value, room), room, k) {
+  let end(o, before) = r;
+  let answers(c) = o;
+  match turn {
+    turn => order.More.more(
+      order.Answers(Q, A, value, room), room, k,
+      order.hold(
+        order.Answers(Q, A, value, room), room, k,
+        order.Answers.answers(Q, A, value, room, chan.clone_receiver(c))
+      ),
+      order.Turn.turn(order.above(k, room))
+    ),
+  }
+}
+
+// `order.close` for a sender of requests.
+proc order.close_asker(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  s: order.Asker(Q, A, value, room, back), turn: order.Turn(order.above(back, value))
+) -> order.Turn(back) {
+  let end(o, before) = s;
+  let asks(c) = o;
+  chan.close(c);
+  match turn { turn => before }
+}
+
+// `order.stop` for a receiver of requests. Who asked and got no answer is told `lost`.
+proc order.stop_answerer(
+  ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64,
+  r: order.Answerer(Q, A, value, room, back), turn: order.Turn(order.above(back, room)),
+  free: proc(q: Q)
+) -> order.Turn(back) {
+  let end(o, before) = r;
+  let answers(c) = o;
+  chan.finish(c, proc(m) => {
+    let question(q, to) = m;
+    chan.close(to);
+    free(q)
+  });
+  match turn { turn => before }
+}
+
+// ----- Threads that hold ends -----
+
+// The two ends taken last, in the other order.
+proc order.swap(
+  ghost X: Own, ghost Y: Own, ghost one: i64, ghost two: i64, ghost back: i64,
+  x: order.End(X, one, back), y: order.End(Y, two, order.above(back, one)),
+  turn: order.Turn(order.above(order.above(back, one), two))
+) -> order.Swapped(X, Y, one, two, back) {
+  let end(x, before) = x;
+  let end(y, between) = y;
+  match turn {
+    turn => match between {
+      turn => order.Swapped.swapped(
+        order.End.end(Y, two, back, y, before), order.hold(X, one, order.above(back, two), x),
+        order.Turn.turn(order.above(order.above(back, two), one))
+      ),
+    },
+  }
+}
+
+// What a new thread does that holds one end, two or three.
+proc order.begin(
+  ghost X: Own, ghost A: Own, ghost one: i64, x: X, a: A,
+  f: proc(x: order.End(X, one, 0), a: A, turn: order.Turn(order.above(0, one))) -> order.Turn(0)
+) {
+  match f(order.hold(X, one, 0, x), a, order.Turn.turn(order.above(0, one))) { turn => Unit.unit }
+}
+
+proc order.begin2(
+  ghost X: Own, ghost Y: Own, ghost A: Own, ghost one: i64, ghost two: i64, x: X, y: Y, a: A,
+  f: proc(
+    x: order.End(X, one, 0), y: order.End(Y, two, order.above(0, one)), a: A,
+    turn: order.Turn(order.above(order.above(0, one), two))
+  ) -> order.Turn(0),
+) {
+  match f(
+    order.hold(X, one, 0, x), order.hold(Y, two, order.above(0, one), y), a,
+    order.Turn.turn(order.above(order.above(0, one), two))
+  ) { turn => Unit.unit }
+}
+
+proc order.begin3(
+  ghost X: Own, ghost Y: Own, ghost Z: Own, ghost A: Own, ghost one: i64, ghost two: i64,
+  ghost three: i64, x: X, y: Y, z: Z, a: A,
+  f: proc(
+    x: order.End(X, one, 0), y: order.End(Y, two, order.above(0, one)),
+    z: order.End(Z, three, order.above(order.above(0, one), two)), a: A,
+    turn: order.Turn(order.above(order.above(order.above(0, one), two), three))
+  ) -> order.Turn(0),
+) {
+  match f(
+    order.hold(X, one, 0, x), order.hold(Y, two, order.above(0, one), y),
+    order.hold(Z, three, order.above(order.above(0, one), two), z), a,
+    order.Turn.turn(order.above(order.above(order.above(0, one), two), three))
+  ) { turn => Unit.unit }
+}
+
+// Starts a thread that gets the end taken last, and `a`. It begins with a turn above what it owes for the end, and has to give it back. The
+// result is the turn from before the end.
+proc order.start(
+  ghost X: Own, ghost A: Own, ghost one: i64, ghost back: i64, x: order.End(X, one, back),
+  turn: order.Turn(order.above(back, one)), a: A,
+  f: proc(x: order.End(X, one, 0), a: A, turn: order.Turn(order.above(0, one))) -> order.Turn(0)
+) -> order.Turn(back) {
+  let end(x, before) = x;
+  match turn { turn => Unit.unit }
+  spawn order.begin(x, a, f);
+  before
+}
+
+// The same with the two ends taken last, in the order in which they were taken.
+proc order.start2(
+  ghost X: Own, ghost Y: Own, ghost A: Own, ghost one: i64, ghost two: i64, ghost back: i64,
+  x: order.End(X, one, back), y: order.End(Y, two, order.above(back, one)),
+  turn: order.Turn(order.above(order.above(back, one), two)), a: A,
+  f: proc(
+    x: order.End(X, one, 0), y: order.End(Y, two, order.above(0, one)), a: A,
+    turn: order.Turn(order.above(order.above(0, one), two))
+  ) -> order.Turn(0),
+) -> order.Turn(back) {
+  let end(x, before) = x;
+  let end(y, second) = y;
+  match turn { turn => match second { turn => Unit.unit } }
+  spawn order.begin2(x, y, a, f);
+  before
+}
+
+// The same with three.
+proc order.start3(
+  ghost X: Own, ghost Y: Own, ghost Z: Own, ghost A: Own, ghost one: i64, ghost two: i64,
+  ghost three: i64, ghost back: i64, x: order.End(X, one, back),
+  y: order.End(Y, two, order.above(back, one)),
+  z: order.End(Z, three, order.above(order.above(back, one), two)),
+  turn: order.Turn(order.above(order.above(order.above(back, one), two), three)), a: A,
+  f: proc(
+    x: order.End(X, one, 0), y: order.End(Y, two, order.above(0, one)),
+    z: order.End(Z, three, order.above(order.above(0, one), two)), a: A,
+    turn: order.Turn(order.above(order.above(order.above(0, one), two), three))
+  ) -> order.Turn(0),
+) -> order.Turn(back) {
+  let end(x, before) = x;
+  let end(y, second) = y;
+  let end(z, third) = z;
+  match turn { turn => match second { turn => match third { turn => Unit.unit } } }
+  spawn order.begin3(x, y, z, a, f);
+  before
+}
+
+// ----- Inside of the shapes -----
+//
+// Their channels have levels below 0, so an `order.run` in a function of the user waits above all that the thread owes.
+
+proc order.produce(
+  ghost S: Own, ghost A: Own, ghost value: i64, ghost room: i64, s: S, to: chan.Sender(A),
+  make: proc(s: S) -> order.Made(S, A)
+)
+  where - 100 <= room, value < 0 {
+  let to = order.hold(order.Out(A, value, room), value, -100, order.Out.out(A, value, room, to));
+  let turn = order.Turn.turn(order.above(-100, value));
+  loop (s: S = s) -> Unit {
+    match make(s) {
+      end => break(Unit.unit),
+      made(s, x) => {
+        match order.send(A, value, room, -100, order.above(-100, value), to, turn, x) {
+          sent => Unit.unit,
+          refused(x) => order.never(x),
+        }
+        continue(s)
+      },
+    }
+  }
+  match order.close(A, value, room, -100, to, turn) { turn => Unit.unit }
+}
+
+// A thread between two channels: the first one has the levels `value` and `room`, the second one `value2` and `room2`.
+proc order.step(
+  ghost A: Own, ghost B: Own, ghost value: i64, ghost room: i64, ghost value2: i64,
+  ghost room2: i64, from: chan.Receiver(A), to: chan.Sender(B), work: proc(a: A) -> B
+)
+  where order.above(-100, room) <= room2, order.above(order.above(-100, room), value2) <= value,
+    value <= 0 {
+  let from = order.hold(order.In(A, value, room), room, -100, order.In.in(A, value, room, from));
+  let to = order.hold(
+    order.Out(B, value2, room2), value2, order.above(-100, room),
+    order.Out.out(B, value2, room2, to)
+  );
+  let turn = order.Turn.turn(order.above(order.above(-100, room), value2));
+  loop () -> Unit {
+    match order.recv(
+      A, value, room, -100, order.above(order.above(-100, room), value2), from, turn
+    ) {
+      closed => break(Unit.unit),
+      got(x) => {
+        match order.send(
+          B, value2, room2, order.above(-100, room), order.above(order.above(-100, room), value2),
+          to, turn, work(x)
+        ) {
+          sent => Unit.unit,
+          refused(x) => order.never(x),
+        }
+        continue()
+      },
+    }
+  }
+  let turn = order.close(B, value2, room2, order.above(-100, room), to, turn);
+  match order.stop(A, value, room, -100, from, turn, proc(x) => order.never(x)) {
+    turn => Unit.unit,
+  }
+}
+
+proc order.reduce(
+  ghost A: Own, ghost R: Own, ghost value: i64, ghost room: i64, from: chan.Receiver(A), r: R,
+  read: proc(r: R, a: A) -> R, out: chan.Sender(R)
+)
+  where - 100 <= value, room < 0 {
+  let from = order.hold(order.In(A, value, room), room, -100, order.In.in(A, value, room, from));
+  let turn = order.Turn.turn(order.above(-100, room));
+  let r = loop (r: R = r) -> R {
+    match order.recv(A, value, room, -100, order.above(-100, room), from, turn) {
+      closed => break(r),
+      got(x) => continue(read(r, x)),
+    }
+  };
+  match order.stop(A, value, room, -100, from, turn, proc(x) => order.never(x)) {
+    turn => Unit.unit,
+  }
+  task.give(out, r);
+  chan.close(out)
+}
+
+// ----- Shapes of threads that need no level -----
+//
+// Each starts threads, runs what it is given on them, and returns when all have ended. The functions get values, never an end of a
+// channel, so there is nothing to put in an order. They may borrow from around the call, take locks with an `order.run` of their own,
+// and use one of these again. In an `order.run` none of them may stand (E2708): it would wait with a lock in hand.
+
+// The parts of `order.pool`, one for each thread.
+type order.PoolPart(S: Own, A: Own, B: Own, R: Own) : Own {
+  make(s: S, to: chan.Sender(A)),
+  work(from: chan.Receiver(A), to: chan.Sender(B)),
+  read(r: R, from: chan.Receiver(B), out: chan.Sender(R)),
+}
+
+// `make` gives values, `workers` threads turn each into another one with `work`, and `read` puts the results together, starting with `r`.
+// Producer, workers and reader are threads of their own, so nobody has to send everything before the first result is read. With one worker the results
+// come in the order of the values, with more in any order.
+proc order.pool(
+  ghost S: Own, ghost A: Own, ghost B: Own, ghost R: Own, s: S, workers: i64,
+  make: proc(s: S) -> order.Made(S, A), work: proc(a: A) -> B, r: R, read: proc(r: R, b: B) -> R
+) -> R
+  where 0 < workers, workers < 1000000 {
+  let ends(give, take) = chan.new(A, workers);
+  let ends(send, come) = chan.new(B, workers);
+  let ends(out, result) = chan.new(R, 1);
+  let ends(hand, parts) = chan.new(order.PoolPart(S, A, B, R), workers + 2);
+  for i in 0..workers {
+    task.give(
+      hand, order.PoolPart.work(S, A, B, R, chan.clone_receiver(take), chan.clone_sender(send))
+    )
+  }
+  task.give(hand, order.PoolPart.make(S, A, B, R, s, give));
+  task.give(hand, order.PoolPart.read(S, A, B, R, r, come, out));
+  order.leave_in(take);
+  chan.close(send);
+  task.start(workers + 2, proc(i) => match order.part(parts) {
+    make(s, to) => order.produce(S, A, -7, -9, s, to, make),
+    work(from, to) => order.step(A, B, -7, -9, -9, -7, from, to, work),
+    read(r, from, out) => order.reduce(B, R, -9, -7, from, r, read, out),
+  });
+  chan.close(hand);
+  order.leave_in(parts);
+  order.result(result)
+}
+
+// The parts of `order.pipe`.
+type order.PipePart(S: Own, A: Own, B: Own, C: Own, R: Own) : Own {
+  make(s: S, to: chan.Sender(A)),
+  first(from: chan.Receiver(A), to: chan.Sender(B)),
+  second(from: chan.Receiver(B), to: chan.Sender(C)),
+  read(r: R, from: chan.Receiver(C), out: chan.Sender(R)),
+}
+
+// A pipeline of four threads: `make` gives values, `first` and then `second` turn each into another one, and `read` puts the results together
+// in the order of the values. With one step it is `order.pool` with one worker. Not more than `room` values wait between two of them.
+proc order.pipe(
+  ghost S: Own, ghost A: Own, ghost B: Own, ghost C: Own, ghost R: Own, s: S, room: i64,
+  make: proc(s: S) -> order.Made(S, A), first: proc(a: A) -> B, second: proc(b: B) -> C, r: R,
+  read: proc(r: R, c: C) -> R
+) -> R
+  where 0 < room {
+  let ends(a, from_a) = chan.new(A, room);
+  let ends(b, from_b) = chan.new(B, room);
+  let ends(c, from_c) = chan.new(C, room);
+  let ends(out, result) = chan.new(R, 1);
+  let ends(hand, parts) = chan.new(order.PipePart(S, A, B, C, R), 4);
+  task.give(hand, order.PipePart.make(S, A, B, C, R, s, a));
+  task.give(hand, order.PipePart.first(S, A, B, C, R, from_a, b));
+  task.give(hand, order.PipePart.second(S, A, B, C, R, from_b, c));
+  task.give(hand, order.PipePart.read(S, A, B, C, R, r, from_c, out));
+  task.start(4, proc(i) => match order.part(parts) {
+    make(s, to) => order.produce(S, A, -10, -20, s, to, make),
+    first(from, to) => order.step(A, B, -10, -20, -12, -18, from, to, first),
+    second(from, to) => order.step(B, C, -12, -18, -14, -16, from, to, second),
+    read(r, from, out) => order.reduce(C, R, -14, -16, from, r, read, out),
+  });
+  chan.close(hand);
+  order.leave_in(parts);
+  order.result(result)
+}
+
+// What `order.serve` gives its clients.
+type order.Server(Q: Own, A: Own) : Own { server(to: chan.Sender(order.Question(Q, A))) }
+
+// The state of a server after a question, and the answer.
+type order.Answer(S: Own, A: Own) : Own { answer(s: S, a: A) }
+
+type order.ServePart(S: Own, Q: Own, A: Own, X: Own, R: Own) : Own {
+  answer(s: S, from: chan.Receiver(order.Question(Q, A))),
+  ask(x: X, to: chan.Sender(order.Question(Q, A)), out: chan.Sender(R)),
+}
+
+// A thread with the state `s`, which answers questions one after the other with `handle`. `clients(x, to)` runs on another thread and may ask
+// it with `order.call(to, q)`, from many threads if it starts some (`order.pool`, `task.start`, `http.serve_until`). When `clients`
+// returns, the server is told to stop, and `free` gets its state.
+proc order.serve(
+  ghost S: Own, ghost Q: Own, ghost A: Own, ghost X: Own, ghost R: Own, s: S,
+  handle: proc(s: S, q: Q) -> order.Answer(S, A), free: proc(s: S), x: X,
+  clients: proc(x: X, ref to: order.Server(Q, A)) -> R
+) -> R {
+  let ends(to, from) = chan.new(order.Question(Q, A), 16);
+  let ends(out, result) = chan.new(R, 1);
+  let ends(hand, parts) = chan.new(order.ServePart(S, Q, A, X, R), 2);
+  task.give(hand, order.ServePart.answer(S, Q, A, X, R, s, from));
+  task.give(hand, order.ServePart.ask(S, Q, A, X, R, x, to, out));
+  task.start(2, proc(i) => match order.part(parts) {
+    answer(s, from) => {
+      let s = loop (s: S = s) -> S {
+        match chan.recv(from) {
+          closed => break(s),
+          got(m) => {
+            let question(q, to) = m;
+            let answer(s, a) = handle(s, q);
+            task.give(to, a);
+            chan.close(to);
+            continue(s)
+          },
+        }
+      };
+      order.leave_in(from);
+      free(s)
+    },
+    ask(x, to, out) => {
+      let server = order.Server.server(to);
+      task.give(out, clients(x, server));
+      chan.close(out);
+      let server(to) = server;
+      chan.close(to)
+    },
+  });
+  chan.close(hand);
+  order.leave_in(parts);
+  order.result(result)
+}
+
+// Asks the server and waits for the answer.
+proc order.call(ghost Q: Own, ghost A: Own, ref to: order.Server(Q, A), q: Q) -> A {
+  let server(to) = to;
+  let ends(reply, answer) = chan.new(A, 1);
+  task.give(to, order.Question.question(q, reply));
+  order.result(answer)
 }

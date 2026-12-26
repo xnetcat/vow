@@ -1,40 +1,23 @@
-// Threads that talk through channels: three workers take jobs from one channel, and a
-// thread of its own keeps what all of them share. It is the only one that can reach that,
-// so there is nothing to lock.
+// Three workers take jobs from one thread, and a server, a thread of its own, keeps what all of them share. It is the
+// only one that can reach that, so there is nothing to lock. No thread can wait for another one in a circle, and the program
+// has nothing to say about that: `order.pool` and `order.serve` have their channels in an order (docs/THREADS.md 4).
 //
 // As WebAssembly each thread is a worker: `loadVow` of web/vow.js starts them, and `await app.main()` runs the program.
 
-import "std/chan.vow";
+import "std/order.vow";
 
-// What the workers count, and what can be asked about it. A question carries the channel
-// for its answer.
-type Message : Own { counted(name: Str, amount: i64), total(reply: chan.Sender(i64)) }
+// What the workers count, and what can be asked about it.
+type Message : Own { counted(name: Str, amount: i64), total }
 
-proc forget(m: Message) {
+// What the server does with a message: its state is the sum so far, and so is the answer.
+proc keep(sum: i64, m: Message) -> order.Answer(i64, i64) {
   match m {
-    counted(name, amount) => Str.drop(name),
-    total(reply) => chan.close(reply),
+    counted(name, amount) => {
+      Str.drop(name);
+      order.Answer.answer(sum + amount, sum + amount)
+    },
+    total => order.Answer.answer(sum, sum),
   }
-}
-
-proc keep(r: chan.Receiver(Message)) {
-  loop (sum: i64 = 0) -> Unit {
-    match chan.recv(r) {
-      closed => break(Unit.unit),
-      got(m) => match m {
-        counted(name, amount) => {
-          Str.drop(name);
-          continue(sum + amount)
-        },
-        total(reply) => {
-          let sent = chan.put(reply, sum);
-          chan.close(reply);
-          continue(sum)
-        },
-      },
-    }
-  }
-  chan.finish(r, forget)
 }
 
 // The digits of `n`.
@@ -44,81 +27,22 @@ proc digits(n: i64) -> i64 {
   }
 }
 
-// Until there are no more jobs: one message for each, and then one on `done`.
-proc work(jobs: chan.Receiver(i64), log: chan.Sender(Message), done: chan.Sender(Unit)) {
-  loop () -> Unit {
-    match chan.recv(jobs) {
-      closed => break(Unit.unit),
-      got(n) => {
-        let k = digits(n);
-        match chan.send(log, Message.counted(Str.from_i64(n), k)) {
-          sent => Unit.unit,
-          refused(m) => forget(m),
-        }
-        continue()
-      },
-    }
-  }
-  chan.drop(jobs);
-  chan.close(log);
-  chan.close(done)
-}
-
-// The sum so far.
-proc ask(ref log: chan.Sender(Message)) -> i64 {
-  match chan.new(i64, 1) {
-    ends(reply, answer) => {
-      match chan.send(log, Message.total(reply)) {
-        sent => Unit.unit,
-        refused(m) => forget(m),
-      }
-      let sum = match chan.recv(answer) {
-        closed => 0 - 1,
-        got(sum) => sum,
-      };
-      chan.drop(answer);
-      sum
-    },
-  }
-}
-
-// Gives the workers their jobs, and waits until they are done.
-proc run(log: chan.Sender(Message)) -> i64 {
-  match chan.new(i64, 16) {
-    ends(jobs, take) => match chan.new(Unit, 1) {
-      ends(done, all) => {
-        spawn work(chan.clone_receiver(take), chan.clone_sender(log), chan.clone_sender(done));
-        spawn work(chan.clone_receiver(take), chan.clone_sender(log), chan.clone_sender(done));
-        spawn work(take, chan.clone_sender(log), done);
-        loop (n: i64 = 0) -> Unit {
-          if n < 20000 {
-            let sent = chan.put(jobs, n);
-            continue(n + 1)
-          } else {
-            break(Unit.unit)
-          }
-        }
-        chan.close(jobs);
-        // Nobody sends anything: it is closed when the last worker is gone.
-        match chan.recv(all) {
-          closed => Unit.unit,
-          got(u) => u,
-        }
-        chan.drop(all);
-        let sum = ask(log);
-        chan.close(log);
-        sum
-      },
-    },
-  }
+// One thread gives the jobs, three send a message for each, and one reads what they return.
+proc run(ref log: order.Server(Message, i64)) -> i64 {
+  let done = order.pool(
+    0, 3, proc(n) => if n < 20000 { order.Made.made(n + 1, n) } else { order.Made.end() },
+    proc(n) => order.call(log, Message.counted(Str.from_i64(n), digits(n))), 0,
+    proc(done, sum) => done + 1
+  );
+  let sum = order.call(log, Message.total);
+  if done == 20000 { sum } else { -1 }
 }
 
 proc main() -> i64 {
-  match chan.new(Message, 4) {
-    ends(log, r) => {
-      spawn keep(r);
-      io.print_i64(run(log));
-      0
-    },
-  }
+  let sum = order.serve(
+    0, proc(sum, m: Message) => keep(sum, m), proc(sum) => Unit.unit,
+    Unit.unit, proc(u, ref log) => run(log)
+  );
+  io.print_i64(sum);
+  0
 }

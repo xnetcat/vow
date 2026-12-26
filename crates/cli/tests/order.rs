@@ -606,7 +606,7 @@ proc end(l: List) { match l { nil => Unit.unit, cons(t, rest) => { over(t); end(
     ];
     for (how, more, escape) in ways {
         let said = refused(&escaping(more, escape), "E2710");
-        assert!(said.contains(&format!("`order.run` is {how}: ")), "{said}");
+        assert!(said.contains(&format!("a turn of `order.run`, or an end of a channel with one in it, is {how}: ")), "{said}");
         // The place is in the program, not in the library.
         let place = if more.contains("(ghost T: Own") { "proc keep(" } else { "proc giver(" };
         assert!(said.contains(place), "{said}");
@@ -709,4 +709,397 @@ fn a_lambda_that_the_library_has_too() {
         let found: Vec<(&str, u32)> = waits.iter().map(|w| (&*w.decl, w.span.file)).collect();
         assert_eq!(found, [("main", number("main.vow"))], "{waits:?}");
     });
+}
+
+// ----- Channels -----
+
+/// A file of tests/order.
+fn program_file(name: &str) -> String {
+    let path = root().join("crates/cli/tests/order").join(name);
+    path.to_str().expect("a path").to_string()
+}
+
+/// What each shape gives does not depend on the order of its threads.
+#[test]
+fn the_shapes_in_many_orders_of_their_threads() {
+    let test = |n: &str, more: &[&str]| vow(&[&["test", &program_file("shapes.vow"), "--schedules", n], more].concat());
+    let out = test("500", &[]);
+    assert!(out.status == Some(0) && out.stdout.contains("4 passed, 0 failed"), "{}{}", out.stdout, out.stderr);
+    let out = test("2000", &["--filter", "serve"]);
+    assert!(out.status == Some(0) && out.stdout.contains("test.serve (all 576 orders)"), "{}{}", out.stdout, out.stderr);
+}
+
+#[test]
+fn nothing_waits_outside_of_the_order() {
+    let workers = root().join("examples/workers.vow");
+    for file in [program_file("shapes.vow"), program_file("levels.vow"), workers.to_str().unwrap().to_string()] {
+        let out = vow(&["check", "--waits", &file]);
+        assert!(
+            out.status == Some(0) && out.stdout.contains("every wait for a lock, a channel, a cell"),
+            "{file}: {}{}",
+            out.stdout,
+            out.stderr
+        );
+    }
+}
+
+/// `body` with a sender `s` and a receiver `r` of one channel, taken in this order, and `more` before it.
+fn with_ends(more: &str, body: &str) -> String {
+    format!(
+        "import \"std/order.vow\"; import \"std/chan.vow\"; import \"std/vec.vow\"; import \"std/task.vow\"; import \"std/shared.vow\";
+{more}
+proc main() -> i64 {{
+  order.run(0, proc(u, turn) => {{
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 2, room = 1), turn, 1);
+    {body}
+    let turn = order.stop(r, turn, proc(x) => Unit.unit);
+    order.Back.back(0, order.close(s, turn))
+  }})
+}}
+"
+    )
+}
+
+#[test]
+fn an_end_stays_on_its_thread() {
+    let out = on(&with_ends("", ""), &["check"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let pass = |how: &str| {
+        let more = format!("proc same(ghost T: Own, x: T) -> T {{ x }}\nproc pass(ghost T: Own, x: T) -> T {{ {how} }}");
+        with_ends(&more, "let r = pass(r);")
+    };
+    // A call and a branch for which the thread waits are on it.
+    for how in ["same(x)", "par let y = same(x), n = same(1); y"] {
+        let out = on(&pass(how), &["check"]);
+        assert_eq!(out.status, Some(0), "{how}: {}", out.stderr);
+    }
+    for how in [
+        "let ends(a, b) = chan.new(T, 1); task.give(a, x); chan.close(a); order.result(b)",
+        "let v = vec.push(vec.new(T), x); let taken(v, x) = vec.pop(v); vec.drain(v, proc(x) => order.never(x)); x",
+        "let c = shared.new(x); let ends(a, b) = chan.new(T, 1); shared.drop(c, proc(x) => task.give(a, x)); chan.close(a); order.result(b)",
+    ] {
+        let err = refused(&pass(how), "E2710");
+        assert!(err.contains("an end of a channel with one in it"), "{err}");
+    }
+    let forever = "loop () -> order.Back(i64, 0) { let _ = time.sleep(1000000000); continue() }";
+    let given = |to: &str| {
+        format!(
+            "import \"std/order.vow\"; import \"std/time.vow\";
+type Mine : Own {{ mine(s: order.Sender(i64, 2, 1, 0), turn: order.Turn(3)) }}
+proc other(m: Mine) {{ let mine(s, turn) = m; match order.close(s, turn) {{ turn => Unit.unit }} }}
+proc keep(s: order.Sender(i64, 2, 1, 0)) -> order.Turn(0) {{ let _ = time.sleep(1000000000); keep(s) }}
+proc main() -> i64 {{
+  order.run(0, proc(u, turn) => {{
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 2, room = 1), turn, 1);
+    let turn = order.stop(r, turn, proc(x) => Unit.unit);
+    {to}
+  }})
+}}
+"
+        )
+    };
+    // What a new thread gets besides its end may have no other one in it.
+    for to in [
+        format!("spawn other(Mine.mine(s, turn)); {forever}"),
+        format!(
+            "let more(t, turn) = order.more_senders(s, turn);
+    let turn = order.start(t, turn, s, proc(t, s, turn) => {{
+      match order.put(s, 1) {{ sent => Unit.unit, refused(n) => Unit.unit, stopped(n) => Unit.unit }}
+      let turn = order.close(t, turn);
+      match turn {{ turn => {} }}
+    }});
+    match turn {{ turn => {forever} }}",
+            // No proc gives `s` back there: the turn that this takes is on the other thread.
+            "keep(s)"
+        ),
+    ] {
+        refused(&given(&to), "E2710");
+    }
+}
+
+/// Whoever takes an end apart has a turn from before it, and whoever makes one writes any level.
+#[test]
+fn an_end_is_not_made_or_taken_apart_by_hand() {
+    let whole = |more: &str| format!("import \"std/order.vow\"; import \"std/chan.vow\";\n{more}\nproc main() -> i64 {{ 0 }}\n");
+    for (more, what) in [
+        ("proc f(s: order.Sender(i64, 2, 1, 0)) -> order.Turn(0) { let end(o, before) = s; let out(c) = o; chan.close(c); before }", "order.End"),
+        // Under a name of its own.
+        (
+            "fn My(b: i64) -> Own { order.Asker(i64, i64, 1, 2, b) }
+proc f(s: My(0)) -> order.Turn(0) { match s { end(o, before) => { let asks(c) = o; chan.close(c); before } } }",
+            "order.End",
+        ),
+        // Of any channel.
+        ("proc f(ghost X: Own, ghost k: i64, x: order.End(X, 1, k), free: proc(x: X)) -> order.Turn(k) { let end(o, before) = x; free(o); before }", "order.End"),
+        ("proc f(d: order.Debt(i64, i64, 1, 2, 0)) -> order.Answerer(i64, i64, 1, 2, 0) { let debt(to, r) = d; chan.close(to); r }", "order.Debt"),
+        ("proc f(ref s: order.Server(i64, i64)) -> chan.Sender(order.Question(i64, i64)) { let server(c) = s; chan.clone_sender(c) }", "order.Server"),
+        ("proc f(c: chan.Sender(order.Question(i64, i64))) -> order.Server(i64, i64) { order.Server.server(c) }", "order.Server.server"),
+        ("proc f(c: order.Out(i64, 1, 2), t: order.Turn(0)) -> order.Sender(i64, 1, 2, 0) { order.End.end(c, t) }", "order.End.end"),
+        ("proc f(ghost X: Own, x: X) -> order.End(X, 1, 0) { order.hold(X, 1, 0, x) }", "order.hold"),
+        (
+            "proc f(ref c: chan.Receiver(i64)) {
+  let r = order.In.in(i64, 0, 5, chan.clone_receiver(c));
+  order.begin(r, 1, proc(x: order.Receiver(i64, 0, 5, 0), a, turn) => order.stop(x, turn, proc(n) => Unit.unit))
+}",
+            "order.begin",
+        ),
+        ("proc f(to: chan.Sender(i64)) { order.produce(i64, i64, -1, -1, 0, to, proc(n) => order.Made.end()) }", "order.produce"),
+        ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.step(i64, i64, -10, -20, -12, -18, a, b, proc(n) => n) }", "order.step"),
+        ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.reduce(i64, i64, -1, -1, a, 0, proc(n, m) => n, b) }", "order.reduce"),
+    ] {
+        let err = refused(&whole(more), "E2709");
+        assert!(err.contains(&format!("`{what}`")), "{err}");
+    }
+}
+
+/// A shape waits for threads that a turn does not know, and a thread with ends has a turn already.
+#[test]
+fn a_shape_is_not_in_a_turn() {
+    let pool = "proc sum() -> i64 {
+  order.pool(1, 2, proc(n) => if n < 5 { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(n) => n, 0, proc(a, b) => a + b)
+}
+proc deep() -> i64 { order.run(0, proc(u, turn) => order.Back.back(sum(), turn)) }";
+    let whole =
+        |more: &str, main: &str| format!("import \"std/order.vow\"; import \"std/task.vow\";\n{more}\nproc main() -> i64 {{ {main} }}\n");
+    let server = |of: &str| {
+        format!("order.serve(0, proc(s, q: i64) => order.Answer.answer(s, q), proc(s) => Unit.unit, 0, proc(u, ref to) => {of})")
+    };
+    let start = |of: &str| {
+        format!(
+            "order.run(0, proc(u, turn) => {{
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 2, room = 1), turn, 1);
+    let turn = order.start(r, turn, 0, proc(r, a, turn) => {{ let n = {of}; order.stop(r, turn, proc(x) => Unit.unit) }});
+    order.Back.back(0, order.close(s, turn))
+  }})"
+        )
+    };
+    for (text, what) in [
+        (whole(pool, "deep()"), "`order.pool` inside of an `order.run`"),
+        (whole(pool, &server("deep()")), "`order.pool` inside of an `order.run`"),
+        (
+            whole("", &server("order.run(0, proc(u, turn) => order.Back.back(order.call(to, 1), turn))")),
+            "`order.call` inside of an `order.run`",
+        ),
+        (
+            whole("", &format!("order.run(0, proc(u, turn) => order.Back.back({}, turn))", server("1"))),
+            "`order.serve` inside of an `order.run`",
+        ),
+        (whole(pool, &start("sum()")), "`order.pool` inside of a thread of `order.start`"),
+        (whole("", &start("order.run(0, proc(u, turn) => order.Back.back(1, turn))")), "`order.run` inside of a thread of `order.start`"),
+    ] {
+        let err = refused(&text, "E2708");
+        assert!(err.contains(what) && err.contains("the way there: ") && err.contains("t.vow:"), "{what}: {err}");
+    }
+    // The other way round, with a lock in a worker and in the clients of a server.
+    let turned = "proc one(ref l: order.Lock(i64, 0), n: i64) -> i64 {
+  order.run(n, proc(n, turn) => order.use(turn, l, n, proc(s, n, turn) => order.Did.did(s + n, s, turn)))
+}";
+    let main = format!(
+        "let l: order.Lock(i64, 0) = order.new(0);
+  let n = {};
+  order.drop(l, proc(n) => Unit.unit);
+  n",
+        server("one(l, order.pool(1, 2, proc(n) => if n < 5 { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(n) => one(l, order.call(to, n)), 0, proc(a, b) => b))")
+    );
+    let out = on(&whole(turned, &main), &["check"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}
+
+/// The highest levels wrap around when one is added, so no channel has them.
+#[test]
+fn a_level_does_not_wrap_around() {
+    let of = |value: &str| {
+        format!(
+            "import \"std/order.vow\";
+proc main() -> i64 {{
+  order.run(0, proc(u, turn) => {{
+    let opened(s, r, turn) = order.open(order.channel(i64, value = {value}, room = 0), turn, 1);
+    let turn = order.stop(r, turn, proc(x) => Unit.unit);
+    order.Back.back(0, order.close(s, turn))
+  }})
+}}
+"
+        )
+    };
+    let out = on(&of("9223372036854775805"), &["check"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    for value in ["9223372036854775806", "9223372036854775807"] {
+        refused(&of(value), "E2035");
+        refused(
+            &of(value)
+                .replace("order.open(order.channel(i64,", "order.open_requests(order.requests(i64, i64,")
+                .replace("stop(r", "stop_answerer(r")
+                .replace("close(s", "close_asker(s"),
+            "E2035",
+        );
+    }
+}
+
+/// What a program says that has one of the five mistakes that are made first: who waits for whom, by the names in the call, and what to do.
+#[test]
+fn the_likeliest_mistakes_with_channels() {
+    let says = |text: &str, code: &str, parts: &[&str]| {
+        let err = refused(text, code);
+        for p in parts {
+            assert!(err.contains(p), "`{p}` is not in\n{err}");
+        }
+    };
+    let ends = |body: &str| format!("import \"std/order.vow\";\n{body}\nproc main() -> i64 {{ 0 }}\n");
+    // 1. One thread sends all jobs and then reads the results.
+    let all = |start: &str| {
+        format!(
+            "import \"std/order.vow\";
+proc main() -> i64 {{
+  order.run(0, proc(u, turn) => {{
+    let opened(done, results, turn) = order.open(order.channel(i64, value = 1, room = 0), turn, 16);
+    let opened(jobs, take, turn) = order.open(order.channel(i64, value = 4, room = 3), turn, 16);
+    {start}
+    let sum = match order.recv(results, turn) {{ got(x) => x, closed => 0 }};
+    let turn = order.stop(take, turn, proc(x) => Unit.unit);
+    let turn = order.close(jobs, turn);
+    let turn = order.stop(results, turn, proc(x) => Unit.unit);
+    order.Back.back(sum, order.close(done, turn))
+  }})
+}}
+"
+        )
+    };
+    let send = "for i in 0..100 { match order.send(jobs, turn, i) { sent => Unit.unit, refused(x) => Unit.unit } }";
+    says(
+        &all(send),
+        "E2035",
+        &[
+            "`order.send(jobs, ..)` waits at level 3, and this thread may only wait at a level from 6 on",
+            "until a thread receives from that channel or gives its receiver back: level 3 is the `room` of the channel",
+            "for a value from `done` at level 1, for room in the channel of `results` at level 0, for a value from `jobs` at level 4 and for room in the channel of `take` at level 3",
+            "`take` is the other side of the channel: if no other thread has one, this one waits for itself",
+            "hint: give one of the two sides to a new thread first (`order.start`); `order.pool` sends, works and reads on threads of their own",
+        ],
+    );
+    says(&all(""), "E2035", &["`order.recv(results, ..)` waits at level 1,", "`done` is the other side of the channel"]);
+    // 2. A worker whose jobs have a lower level than what it owes.
+    let work = |jobs: i64| {
+        ends(&format!(
+            "proc work(jobs: order.Receiver(i64, {jobs}, 3, 0), done: order.Sender(i64, 5, 9, 4), turn: order.Turn(6)) -> order.Turn(0) {{
+  match order.recv(jobs, turn) {{
+    got(x) => match order.send(done, turn, x) {{ sent => Unit.unit, refused(x) => Unit.unit }},
+    closed => Unit.unit,
+  }}
+  order.stop(jobs, order.close(done, turn), proc(x) => Unit.unit)
+}}"
+        ))
+    };
+    says(
+        &work(4),
+        "E2035",
+        &[
+            "`order.recv(jobs, ..)` waits at level 4, and this thread may only wait at a level from 6 on",
+            "for a value from `done` at level 5",
+            "hint: `value = 6` or more for the channel of `jobs` is right if no thread at its other side waits for `done`",
+            "receive with `order.recv_for`, which waits for a limited time",
+        ],
+    );
+    // What the hint says is enough.
+    let out = on(&work(6), &["check"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    // 3. A question while the thread has something that the server may wait for.
+    let ask = |room: i64| {
+        ends(&format!(
+            "proc work(log: order.Asker(i64, i64, 1, {room}, 0), jobs: order.Sender(i64, 4, 3, 2), turn: order.Turn(5)) -> order.Turn(0) {{
+  let n = match order.ask(log, turn, 1) {{ answer(n) => n, refused(q) => q, lost => 0 }};
+  order.close_asker(log, order.close(jobs, turn))
+}}"
+        ))
+    };
+    says(
+        &ask(2),
+        "E2035",
+        &[
+            "`order.ask(log, ..)` waits at level 2, and this thread may only wait at a level from 5 on",
+            "until a thread takes the question and answers it",
+            "hint: `room = 5` or more for the channel of `log` is right if the thread that answers never waits for `jobs`",
+        ],
+    );
+    let out = on(&ask(5), &["check"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    // 4. Ends in the wrong order, to give one back or to a new thread.
+    for call in ["order.close(s, turn)", "order.start(s, turn, 0, proc(s, a, turn) => order.close(s, turn))"] {
+        let text = with_ends("", &format!("let turn = {call};"));
+        says(
+            &text,
+            "E2002",
+            &[
+                "`r` was taken after `s`, and the end taken last goes first",
+                "hint: call `order.stop(r, ..)` before this, or change the order of the last two with `order.swap`",
+            ],
+        );
+    }
+    // 5. An end that is still there at the end.
+    says(
+        "import \"std/order.vow\";
+proc main() -> i64 {
+  order.run(0, proc(u, turn) => {
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 2, room = 1), turn, 1);
+    order.Back.back(0, order.stop(r, turn, proc(x) => Unit.unit))
+  })
+}
+",
+        "E2002",
+        &[
+            "the turn at the end is one from after `s` was taken",
+            "with `order.close(s, ..)`, or give it to a new thread with `order.start`",
+        ],
+    );
+    // Levels that are not numbers are shown as they are.
+    let any = "proc give(ghost v: i64, ghost r: i64, ghost b: i64, ref s: order.Sender(i64, v, r, b), ref turn: order.Turn(5)) {
+  match order.send(s, turn, 1) { sent => Unit.unit, refused(x) => Unit.unit }
+}";
+    says(&ends(any), "E2035", &["k <= room"]);
+}
+
+/// The turns are not there in the program that runs: a sender is the sender of a channel, and so is what is done with it.
+#[test]
+fn a_channel_with_levels_costs_what_one_without_does() {
+    let with = "import \"std/order.vow\";
+proc give(s: order.Sender(i64, 0, 1, 0), n: i64, turn: order.Turn(1)) -> order.Turn(0) {
+  for i in 0..n { match order.send(s, turn, i) { sent => Unit.unit, refused(x) => Unit.unit } }
+  order.close(s, turn)
+}
+proc main() -> i64 {
+  order.run(0, proc(u, turn) => {
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 0, room = 1), turn, 1000);
+    let swapped(r, s, turn) = order.swap(s, r, turn);
+    let turn = order.start(s, turn, 3000, proc(s, n, turn) => give(s, n, turn));
+    let sum = loop (sum: i64 = 0) -> i64 { match order.recv(r, turn) { closed => break(sum), got(x) => continue(sum + x) } };
+    io.print_i64(sum);
+    order.Back.back(0, order.stop(r, turn, proc(x) => Unit.unit))
+  })
+}
+";
+    let without = "import \"std/chan.vow\";
+proc give(s: chan.Sender(i64), n: i64) {
+  for i in 0..n { match chan.send(s, i) { sent => Unit.unit, refused(x) => Unit.unit } }
+  chan.close(s)
+}
+proc main() -> i64 {
+  let ends(s, r) = chan.new(i64, 1000);
+  spawn give(s, 3000);
+  let sum = loop (sum: i64 = 0) -> i64 { match chan.recv(r) { closed => break(sum), got(x) => continue(sum + x) } };
+  io.print_i64(sum);
+  chan.finish(r, proc(x) => Unit.unit);
+  0
+}
+";
+    let dir = TempDir::new("order-cost");
+    for target in ["linux-x86_64", "linux-arm64", "wasm"] {
+        let size = |name: &str, text: &str| {
+            let (file, to) = (dir.path(&format!("{name}.vow")), dir.path(name));
+            std::fs::write(&file, text).unwrap();
+            let out = vow(&["build", file.to_str().unwrap(), "--target", target, "-o", to.to_str().unwrap()]);
+            assert_eq!(out.status, Some(0), "{}", out.stderr);
+            std::fs::read(&to).unwrap().len()
+        };
+        let (a, b) = (size("with", with), size("without", without));
+        assert!(a.abs_diff(b) <= 32, "{target}: {a} bytes with levels, {b} without");
+    }
 }

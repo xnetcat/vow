@@ -1087,6 +1087,7 @@ impl Engine {
                 if let Decl::Data(d) = &*decl {
                     current.refused.insert(d.name.clone());
                 }
+                let diags = vow_lower::explain_levels(checker.env(), &decl, diags);
                 Checked { decl, elab: None, diags, skipped: false }
             }
         })

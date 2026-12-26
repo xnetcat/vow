@@ -694,10 +694,19 @@ proc main() -> i64 {
 fn the_example_with_workers() {
     let src = std::fs::read_to_string(root().join("examples/workers.vow")).expect("the example");
     let digits: usize = (0..20000).map(|n: i32| n.to_string().len()).sum();
-    let b = built("workers", &src);
-    b.executables_print(10, 0, &format!("{digits}\n"));
+    built("workers", &src).prints(10, 0, &format!("{digits}\n"));
+}
+
+/// Threads whose channels have an order (`std/order.vow`): the shapes, which need no level, and all that there is for channels with levels.
+#[test]
+fn channels_in_an_order() {
+    let read = |name: &str| std::fs::read_to_string(root().join("crates/cli/tests/order").join(name)).expect(name);
+    let squares: String = (1..=9).map(|n: i32| format!("{};", n * n)).collect();
+    built("shapes", &read("shapes.vow")).prints(10, 0, &format!("4890\n5\n{squares}\n100\n5050\n100\n"));
+    let (b, sum) = (built("levels", &read("levels.vow")), "499500\n2330\n");
+    b.executables_print(10, 0, sum);
     // One of its threads may still have its channel when `main` returns.
-    b.modules(MOST, |out, what| assert_eq!((out.status, out.stdout), (Some(0), format!("{digits}\n")), "{what}: {}", out.stderr));
+    b.modules(MOST, |out, what| assert_eq!((out.status, &*out.stdout), (Some(0), sum), "{what}: {}", out.stderr));
 }
 
 /// A cell of `std/shared.vow` whose value has a stored function, which the threads call and replace, in procs that

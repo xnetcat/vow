@@ -45,6 +45,7 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod blame;
 mod built;
 mod chan;
 pub mod component;
@@ -93,6 +94,7 @@ use vow_ir::{
 };
 use vow_kernel::{pretty, Binding, Env};
 
+pub use blame::explain_levels;
 pub use component::World;
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 pub use library::{library_functions, LibraryFunction};
@@ -640,7 +642,7 @@ fn lower_with(
     }
     let given = Given { env, own: view.own };
     let left = order::turn_leaves(given, &program, &l.fns.in_memory, &l.sources);
-    if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources.made)) {
+    if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources)) {
         return Err(vec![d]);
     }
     let mut checked = vow_backend::validate(&program);
