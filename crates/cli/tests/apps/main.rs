@@ -1,15 +1,22 @@
 //! `apps/`: tools that do the work of well-known ones, and print the same. What is expected is what the well-known ones printed
-//! (`apps/cases.py`). Every tool has a file here with what its cases cannot say.
+//! (`apps/cases.py`). Every tool has a file here with what its cases cannot say. On Windows the cases alone run.
+#![cfg_attr(windows, allow(dead_code))]
 
 #[path = "../common/mod.rs"]
 mod common;
 use common::*;
 
+#[cfg(unix)]
 mod install;
+#[cfg(unix)]
 mod vfd;
+#[cfg(unix)]
 mod vgrep;
+#[cfg(unix)]
 mod vjq;
+#[cfg(unix)]
 mod vsort;
+#[cfg(unix)]
 mod vwc;
 
 use std::io::{Read, Write};
@@ -77,8 +84,29 @@ struct Case {
 }
 
 /// A field that names a file.
+#[cfg(unix)]
 fn name(field: &str) -> std::ffi::OsString {
     std::os::unix::ffi::OsStringExt::from_vec(plain(field))
+}
+
+#[cfg(windows)]
+fn name(field: &str) -> std::ffi::OsString {
+    String::from_utf8(plain(field)).expect("a name").into()
+}
+
+/// Makes the link `path`.
+#[cfg(unix)]
+fn link(to: std::ffi::OsString, path: &Path) {
+    std::os::unix::fs::symlink(to, path).expect("a link");
+}
+
+/// The same. It says whether a directory is meant, and has the separator of Windows, without which Windows does not follow it.
+#[cfg(windows)]
+fn link(to: std::ffi::OsString, path: &Path) {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let to = to.into_string().expect("a name").replace('/', "\\");
+    let made = if path.with_file_name(&to).is_dir() { symlink_dir(to, path) } else { symlink_file(to, path) };
+    made.expect("a link");
 }
 
 /// Makes the files of `apps/TOOL/cases.txt` in `dir`; the cases in it.
@@ -91,7 +119,10 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             let (path, content) = rest.split_once('\t').expect("a path and a text");
             let path = dir.join(name(path));
             std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            std::fs::write(path, plain(content)).expect("a file");
+            // Windows has no names with the end of a line.
+            if !(cfg!(windows) && path.to_string_lossy().contains('\n')) {
+                std::fs::write(path, plain(content)).expect("a file");
+            }
         } else if kind == "dir" {
             std::fs::create_dir_all(dir.join(name(rest))).expect("a directory");
         } else if kind == "link" {
@@ -99,7 +130,7 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             // It is there already when the cases run once more, with the module.
             let path = dir.join(name(path));
             if path.symlink_metadata().is_err() {
-                std::os::unix::fs::symlink(name(to), path).expect("a link");
+                link(name(to), &path);
             }
         } else if kind == "like" || kind == "errors" || kind == "sorted" || kind == "steady" {
             // For apps/cases.py.
@@ -171,33 +202,40 @@ fn build(tool: &str, exe: &Path, options: &[&str]) {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
-/// Runs the cases of `NAME.txt` with the tool in several threads, one of `step`, each time with what `command` makes.
-/// `errors`: what is printed about errors is compared, too.
-fn compare(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn() -> Command + Sync) {
+/// What is wrong when a tool runs a case. `errors`: what is printed about errors is compared, too.
+fn fault(tool: &str, dir: &Path, errors: bool, case: &Case, command: &mut Command) -> Option<String> {
+    command.envs(case.env.iter().map(|(name, value)| (name, value)));
+    let ran = run(command, &case.args, &case.input, dir);
+    let [out, err, wanted] = [&ran.out, &ran.err, &case.out].map(|b| String::from_utf8_lossy(b).into_owned());
+    let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
+    if (out.as_str(), ran.status) != (&wanted, Some(case.status)) {
+        return Some(format!("{place}:\n{out:?}, status {:?}, where\n{wanted:?}, status {} is expected: {err}", ran.status, case.status));
+    }
+    // The same but for the name in front.
+    let (name, ours) = (format!("{}: ", &tool[1..]), format!("{tool}: "));
+    let renamed = |l: &str| l.strip_prefix(&name).map(|l| [&ours, l].concat()).unwrap_or_else(|| l.to_string());
+    let expected: String = String::from_utf8_lossy(&case.err).split_inclusive('\n').map(renamed).collect();
+    (errors && err != expected).then(|| format!("{place}: it says\n{err:?}, where\n{expected:?} is expected"))
+}
+
+/// Runs the cases of `NAME.txt` with the tool in several threads, one of `step`, each time with what `command` makes. The faults.
+fn faults(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn() -> Command + Sync) -> Vec<String> {
     let cases = cases(tool, dir);
     assert!(50 < cases.len(), "{} cases", cases.len());
     let next = AtomicUsize::new(0);
+    let some = || {
+        let mine = || cases.get(next.fetch_add(step, Ordering::Relaxed));
+        std::iter::from_fn(mine).filter_map(|case| fault(tool, dir, errors, case, &mut command())).collect::<Vec<_>>()
+    };
     std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Some(case) = cases.get(next.fetch_add(step, Ordering::Relaxed)) {
-                    let mut command = command();
-                    command.envs(case.env.iter().map(|(name, value)| (name, value)));
-                    let ran = run(&mut command, &case.args, &case.input, dir);
-                    let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
-                    assert_eq!(String::from_utf8_lossy(&ran.out), String::from_utf8_lossy(&case.out), "{place}");
-                    assert_eq!(ran.status, Some(case.status), "{place}: {}", String::from_utf8_lossy(&ran.err));
-                    if errors {
-                        // The same but for the name in front.
-                        let (name, ours) = (format!("{}: ", &tool[1..]), format!("{tool}: "));
-                        let renamed = |l: &str| l.strip_prefix(&name).map(|l| [&ours, l].concat()).unwrap_or_else(|| l.to_string());
-                        let expected: String = String::from_utf8_lossy(&case.err).split_inclusive('\n').map(renamed).collect();
-                        assert_eq!(String::from_utf8_lossy(&ran.err), expected, "{place}");
-                    }
-                }
-            });
-        }
-    });
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(some)).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("no panic")).collect()
+    })
+}
+
+fn compare(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn() -> Command + Sync) {
+    let faults = faults(tool, dir, errors, step, command);
+    assert!(faults.is_empty(), "{} faults\n{}", faults.len(), faults.join("\n"));
 }
 
 /// What a tool prints, what it says about errors, and its status.
@@ -215,4 +253,20 @@ fn place(tag: &str) -> (TempDir, PathBuf) {
     // The path without links, which is the one that the system gives a program that runs there.
     let files = files.canonicalize().expect("a path");
     (top, files)
+}
+
+/// The cases of every tool, on Windows.
+#[cfg(windows)]
+#[test]
+fn the_cases_on_windows() {
+    let mut all = Vec::new();
+    for tool in tools() {
+        let top = TempDir::new(&tool);
+        let files = top.path("files");
+        std::fs::create_dir_all(&files).expect("a directory");
+        let exe = top.path(&format!("{tool}.exe"));
+        build(&tool, &exe, &[]);
+        all.extend(faults(&tool, &files, tool == "vjq", 1, || Command::new(&exe)));
+    }
+    assert!(all.is_empty(), "{} faults\n{}", all.len(), all.join("\n"));
 }
