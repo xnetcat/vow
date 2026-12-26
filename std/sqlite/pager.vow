@@ -1141,7 +1141,19 @@ proc sqlite.no_index(p: sqlite.Pager) -> sqlite.Pager {
         if code == io.not_found() { p } else { sqlite.fail_io(p, code) }
       },
       ok(n) => {
-        let r = disk.lock(d, n, fs.Lock.write, 128, 1);
+        let r = match disk.lock(d, n, fs.Lock.write, 128, 1) {
+          ok => io.Done.ok,
+          // A file that can only be read cannot be locked like this, but asked.
+          error(code) => if code == io.bad_handle() {
+            match disk.locked(d, n, 128, 1) {
+              ok(0) => io.Done.ok,
+              ok(_) => io.Done.error(io.timed_out()),
+              error(code) => io.Done.error(code),
+            }
+          } else {
+            io.Done.error(code)
+          },
+        };
         let d = disk.close(d, n);
         sqlite.check(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted), r)
       },
@@ -1203,7 +1215,8 @@ proc sqlite.look(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
               let p = sqlite.read_head(p, s, bytes);
               Str.drop(s);
               let p = if p.m.walled {
-                sqlite.open_log(sqlite.no_index(sqlite.exclusive(p)))
+                let p = sqlite.no_index(sqlite.exclusive(p));
+                if sqlite.ok(p) { sqlite.open_log(p) } else { p }
               } else {
                 p
               };

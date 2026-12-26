@@ -658,12 +658,20 @@ fn a_file_in_use_is_opened_at_once() {
 #[test]
 #[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn nobody_has_the_index_of_the_log_when_we_use_it() {
-    let dir = Dir::new("index");
     let busy = "busy: somebody else uses the database";
     let want = format!(
         "insert into t values(1) returning x: {busy}\nselect count(*) from t: {busy}\ninsert into t values(2) returning x: 2\nselect count(*) from t: 1\n"
     );
-    assert_eq!(case("index", "a.db", &dir).text(), want);
+    // The second time it can only be read.
+    for only_read in [false, true] {
+        let dir = Dir::new("index");
+        let index = dir.path("a.db-shm");
+        std::fs::write(&index, b"").expect("write");
+        let mut may = std::fs::metadata(&index).expect("the index").permissions();
+        may.set_readonly(only_read);
+        std::fs::set_permissions(&index, may).expect("permissions");
+        assert_eq!(case("index", "a.db", &dir).text(), want, "{only_read}");
+    }
 }
 
 // ----- std/kv.vow -----------------------------------------------------------------------

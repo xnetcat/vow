@@ -117,7 +117,7 @@ proc modes(ref c: sql.Conn, ref path: Str) {
 proc index(ref c: sql.Conn, ref path: Str) {
   run(c, "pragma journal_mode=wal; pragma busy_timeout=0; create table t(x)");
   let p = Str.concat(Str.clone(path), "-shm");
-  match fs.open_with(p, 66, 420) {
+  match fs.open(p) {
     error(code) => print_line("no file"),
     ok(h) => {
       fs.lock(h, fs.Lock.read, 128, 1);
