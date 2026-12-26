@@ -93,8 +93,8 @@ vow run examples/books/server.vow -- --port 8080 --site out/books  # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-[`tools/`](tools/README.md) has larger programs. Two are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`; `varc` packs and
-unpacks directories as tar and zip files.
+Larger programs are in [`apps/`](../apps/README.md): `vgrep`, a `grep` like ripgrep, `vjq`, a `jq`, and others, each compared with the program that it is like.
+[`tools/varc`](tools/README.md) packs and unpacks directories as tar and zip files.
 
 [`ui/`](ui/) has interfaces made of the controls in `std/ui/` ([`docs/UI.md`](../docs/UI.md)): `gallery.vow` with all of them, `board.vow` with cards that are dragged or
 moved by keys, `mail.vow` with 100,000 messages, and `settings.vow`, a form that is saved only when it is right. Their tests need no browser:

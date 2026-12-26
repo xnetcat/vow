@@ -1,0 +1,2542 @@
+# The output is that of fd 9.0: see ../cases.py.
+
+like	fd
+steady
+
+file	.git/HEAD	ref: refs/heads/main\n
+file	.git/info/exclude	secret\n
+file	.gitignore	*.gz\n/top\nbuild/\n!keep.gz\n
+file	.ignore	by_ignore\n
+file	.fdignore	x.txt\n
+file	.rgignore	size\n
+file	.hid/z	\n
+file	.dot	\n
+file	a/b/x.txt	\n
+file	a/b/c/Y.TXT	
+file	a/size	hi\n
+file	a.b	
+file	by_ignore	\n
+file	secret	\n
+file	top	\n
+file	a/top	\n
+file	build/out	\n
+file	e.tar.gz	\n
+file	keep.gz	\n
+file	large.bin	012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+file	exact.bin	0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+file	sp ace/f.rs	\n
+file	n\nl	
+file	caf\xc3\xa9.txt	\n
+file	-dash	\n
+file	UPPER/Lower.Rs	\n
+file	UPPER/lib.RS	\n
+file	src/main.c	\n
+file	src/main.h	\n
+file	src/[x].c	\n
+file	inner/.git/HEAD	\n
+file	inner/.gitignore	*.log\n
+file	inner/a.log	\n
+file	inner/a.gz	\n
+file	inner/a.md	\n
+file	inner/deep/.ignore	!a.log\n
+file	inner/deep/a.log	\n
+dir	empty
+link	link	a
+link	dead	nowhere
+link	flink	large.bin
+link	a/up	..
+
+run	.
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-H
+out	-dash
+out	.dot
+out	.fdignore
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-I
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	by_ignore
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-HI
+out	-dash
+out	.dot
+out	.fdignore
+out	.git/
+out	.git/HEAD
+out	.git/info/
+out	.git/info/exclude
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	by_ignore
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.git/
+out	inner/.git/HEAD
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-u
+out	-dash
+out	.dot
+out	.fdignore
+out	.git/
+out	.git/HEAD
+out	.git/info/
+out	.git/info/exclude
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	by_ignore
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.git/
+out	inner/.git/HEAD
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-uu
+out	-dash
+out	.dot
+out	.fdignore
+out	.git/
+out	.git/HEAD
+out	.git/info/
+out	.git/info/exclude
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	by_ignore
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.git/
+out	inner/.git/HEAD
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-u	e
+out	.fdignore
+out	.git/HEAD
+out	.git/info/exclude
+out	.gitignore
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	a/size
+out	by_ignore
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	inner/
+out	inner/.git/HEAD
+out	inner/.gitignore
+out	inner/deep/
+out	inner/deep/.ignore
+out	keep.gz
+out	large.bin
+out	secret
+out	sp ace/
+status	0
+run	--no-ignore-vcs
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-H	--no-ignore-vcs
+out	-dash
+out	.dot
+out	.fdignore
+out	.git/
+out	.git/HEAD
+out	.git/info/
+out	.git/info/exclude
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.git/
+out	inner/.git/HEAD
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	--no-ignore-parent
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--no-ignore-parent	.	inner
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+status	0
+run	.	inner
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+status	0
+run	.	inner/deep
+out	inner/deep/a.log
+status	0
+run	-I	.	inner
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+status	0
+run	txt
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	TXT
+out	a/b/c/Y.TXT
+status	0
+run	Lower
+out	UPPER/Lower.Rs
+status	0
+run	-s	txt
+out	caf\xc3\xa9.txt
+status	0
+run	-i	TXT
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	-s	TXT
+out	a/b/c/Y.TXT
+status	0
+run	^a$
+out	a/
+status	0
+run	^a
+out	a/
+out	a.b
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+status	0
+run	\\.c$
+out	src/[x].c
+out	src/main.c
+status	0
+run	x|y
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+out	empty/
+out	exact.bin
+out	src/[x].c
+status	0
+run	[ab]\\.
+out	UPPER/lib.RS
+out	a.b
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+status	0
+run	-I	x.TXT
+status	0
+run	\\x{e9}
+out	caf\xc3\xa9.txt
+status	0
+run	\xc3\xa9
+out	caf\xc3\xa9.txt
+status	0
+run	-F	.
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/c/Y.TXT
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-F	[x]
+out	src/[x].c
+status	0
+run	-F	a.b
+out	a.b
+status	0
+run	-g	*.txt
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	-g	*.TXT
+out	a/b/c/Y.TXT
+status	0
+run	-g	-I	*.txt
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	caf\xc3\xa9.txt
+status	0
+run	-g	*.{c,h}
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-g	[[]x].c
+out	src/[x].c
+status	0
+run	-g	?.b
+out	a.b
+status	0
+run	-g	a
+out	a/
+status	0
+run	-g	A
+status	0
+run	-g	-i	A*
+out	a/
+out	a.b
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+status	0
+run	-g	-s	u*
+out	a/up
+status	0
+run	-g	m*
+out	src/main.c
+out	src/main.h
+status	0
+run	-g	-p	**/b/*
+out	a/b/c/
+status	0
+run	-g	-p	**/a/**
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+run	-g	-p	**/*.c
+out	src/[x].c
+out	src/main.c
+status	0
+run	-g	--regex	^a
+out	a/
+out	a.b
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+status	0
+run	-p	a/b
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+status	0
+run	-p	/b/c/
+out	a/b/c/Y.TXT
+status	0
+run	-p	^a
+status	0
+run	-p	src/.*c$
+out	src/[x].c
+out	src/main.c
+status	0
+run	-p	top$	a
+out	a/top
+status	0
+run	--and	b	a
+out	a.b
+out	exact.bin
+out	large.bin
+status	0
+run	--and	size	--and	i	a
+status	0
+run	-F	--and	.	b
+out	UPPER/lib.RS
+out	a.b
+out	exact.bin
+out	large.bin
+status	0
+run	-g	--and	*b	a*
+out	a.b
+status	0
+run	-e	txt
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	-e	TXT
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	-e	.txt
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	-e	.txt	-I
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	caf\xc3\xa9.txt
+status	0
+run	-e	rs	-e	c
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+status	0
+run	-e	gz
+out	inner/a.gz
+out	keep.gz
+status	0
+run	-e	tar.gz	-I
+out	e.tar.gz
+status	0
+run	-e	git	-H
+status	0
+run	-e	txt	^c
+out	caf\xc3\xa9.txt
+status	0
+run	-t	f
+out	-dash
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	n
+out	l
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-t	d
+out	UPPER/
+out	a/
+out	a/b/
+out	a/b/c/
+out	empty/
+out	inner/
+out	inner/deep/
+out	sp ace/
+out	src/
+status	0
+run	-t	l
+out	a/up
+out	dead
+out	flink
+out	link
+status	0
+run	-t	e
+out	a/b/c/Y.TXT
+out	a.b
+out	empty/
+out	n
+out	l
+status	0
+run	-t	f	-t	e
+out	a/b/c/Y.TXT
+out	a.b
+out	n
+out	l
+status	0
+run	-t	d	-t	e
+out	empty/
+status	0
+run	-t	file	--type	directory
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	empty/
+out	exact.bin
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-t	symlink	a
+out	dead
+status	0
+run	-td	^a
+out	a/
+status	0
+run	-t	p
+status	0
+run	-tf	-tl	k
+out	flink
+out	keep.gz
+out	link
+status	0
+run	-e	c	-tf	main
+out	src/main.c
+status	0
+run	-L
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link/
+out	link/b/
+out	link/b/c/
+out	link/b/c/Y.TXT
+out	link/size
+out	link/top
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-L	-t	d
+out	UPPER/
+out	a/
+out	a/b/
+out	a/b/c/
+out	empty/
+out	inner/
+out	inner/deep/
+out	link/
+out	link/b/
+out	link/b/c/
+out	sp ace/
+out	src/
+status	0
+run	-L	-t	l
+out	dead
+status	0
+run	-L	-t	f	k
+out	flink
+out	keep.gz
+status	0
+run	-L	-d	3	-td
+out	UPPER/
+out	a/
+out	a/b/
+out	a/b/c/
+out	empty/
+out	inner/
+out	inner/deep/
+out	link/
+out	link/b/
+out	link/b/c/
+out	sp ace/
+out	src/
+status	0
+run	-d	1
+out	-dash
+out	UPPER/
+out	a/
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	src/
+status	0
+run	-d	2	-tf
+out	-dash
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/size
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	inner/a.gz
+out	inner/a.md
+out	keep.gz
+out	large.bin
+out	n
+out	l
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-d	0
+status	0
+run	--max-depth	1	-t	d
+out	UPPER/
+out	a/
+out	empty/
+out	inner/
+out	sp ace/
+out	src/
+status	0
+run	--min-depth	2
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--min-depth	2	--max-depth	2
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/
+out	a/size
+out	a/top
+out	a/up
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--exact-depth	2
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/
+out	a/size
+out	a/top
+out	a/up
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--exact-depth	1
+out	-dash
+out	UPPER/
+out	a/
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	src/
+status	0
+run	--min-depth	3	-t	f
+out	a/b/c/Y.TXT
+out	inner/deep/a.log
+status	0
+run	-S	+1b
+out	-dash
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/size
+out	a/top
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	flink
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-S	3b
+out	a/size
+status	0
+run	-S	-1b
+out	-dash
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/c/Y.TXT
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	keep.gz
+out	n
+out	l
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-S	1k
+out	exact.bin
+status	0
+run	-S	+1k
+out	exact.bin
+out	large.bin
+status	0
+run	-S	-1k
+out	-dash
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	flink
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	keep.gz
+out	n
+out	l
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-S	1000b
+out	exact.bin
+status	0
+run	-S	+1ki
+out	large.bin
+status	0
+run	-S	-1KiB
+out	-dash
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	flink
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	keep.gz
+out	n
+out	l
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-S	+1kb	-S	-2kb
+out	exact.bin
+out	large.bin
+status	0
+run	-S	+1M
+status	0
+run	-S	+10b	-t	l
+status	0
+run	-L	-S	+1k
+out	exact.bin
+out	flink
+out	large.bin
+status	0
+run	-E	a
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-E	*.txt
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-E	*.txt	-I
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	by_ignore
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-E	a/b
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-E	/a
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-E	src	-E	inner
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+status	0
+run	-E	*.{c,h}	.	src
+status	0
+run	-E	.git	-H
+out	-dash
+out	.dot
+out	.fdignore
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	-E	.git	-u
+out	-dash
+out	.dot
+out	.fdignore
+out	.gitignore
+out	.hid/
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	build/
+out	build/out
+out	by_ignore
+out	caf\xc3\xa9.txt
+out	dead
+out	e.tar.gz
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	secret
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-H	-E	.hid
+out	-dash
+out	.dot
+out	.fdignore
+out	.gitignore
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--prune	^b$
+out	a/b/
+status	0
+run	--prune	b
+out	UPPER/lib.RS
+out	a/b/
+out	a.b
+out	exact.bin
+out	large.bin
+status	0
+run	--prune	-t	d
+out	UPPER/
+out	a/
+out	empty/
+out	inner/
+out	sp ace/
+out	src/
+status	0
+run	--prune	-t	d	^a
+out	a/
+status	0
+run	--ignore-file	.rgignore
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--ignore-file	.gitignore	.	inner
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+status	0
+run	-0
+out	./-dash\x00./UPPER/\x00./UPPER/Lower.Rs\x00./UPPER/lib.RS\x00./a/\x00./a/b/\x00./a/b/c/\x00./a/b/c/Y.TXT\x00./a/size\x00./a/top\x00./a/up\x00./a.b\x00./caf\xc3\xa9.txt\x00./dead\x00./empty/\x00./exact.bin\x00./flink\x00./inner/\x00./inner/a.gz\x00./inner/a.md\x00./inner/deep/\x00./inner/deep/a.log\x00./keep.gz\x00./large.bin\x00./link\x00./n
+out-	l\x00./sp ace/\x00./sp ace/f.rs\x00./src/\x00./src/[x].c\x00./src/main.c\x00./src/main.h\x00
+status	0
+run	-0	-d	1
+out	./-dash\x00./UPPER/\x00./a/\x00./a.b\x00./caf\xc3\xa9.txt\x00./dead\x00./empty/\x00./exact.bin\x00./flink\x00./inner/\x00./keep.gz\x00./large.bin\x00./link\x00./n
+out-	l\x00./sp ace/\x00./src/\x00
+status	0
+run	-0	.	a
+out-	a/b/\x00a/b/c/\x00a/b/c/Y.TXT\x00a/size\x00a/top\x00a/up\x00
+status	0
+run	-0	.	./a
+out-	./a/b/\x00./a/b/c/\x00./a/b/c/Y.TXT\x00./a/size\x00./a/top\x00./a/up\x00
+status	0
+run	-0	--strip-cwd-prefix
+out	-dash\x00UPPER/\x00UPPER/Lower.Rs\x00UPPER/lib.RS\x00a/\x00a/b/\x00a/b/c/\x00a/b/c/Y.TXT\x00a/size\x00a/top\x00a/up\x00a.b\x00caf\xc3\xa9.txt\x00dead\x00empty/\x00exact.bin\x00flink\x00inner/\x00inner/a.gz\x00inner/a.md\x00inner/deep/\x00inner/deep/a.log\x00keep.gz\x00large.bin\x00link\x00n
+out-	l\x00sp ace/\x00sp ace/f.rs\x00src/\x00src/[x].c\x00src/main.c\x00src/main.h\x00
+status	0
+run	-0	-t	f	.	a	src
+out-	a/b/c/Y.TXT\x00a/size\x00a/top\x00src/[x].c\x00src/main.c\x00src/main.h\x00
+status	0
+run	-0	-L	txt
+out-	./a/b/c/Y.TXT\x00./caf\xc3\xa9.txt\x00./link/b/c/Y.TXT\x00
+status	0
+run	--strip-cwd-prefix	txt
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+run	.	./a
+out	./a/b/
+out	./a/b/c/
+out	./a/b/c/Y.TXT
+out	./a/size
+out	./a/top
+out	./a/up
+status	0
+run	.	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+run	.	a//
+out	a//b/
+out	a//b/c/
+out	a//b/c/Y.TXT
+out	a//size
+out	a//top
+out	a//up
+status	0
+run	.	a/b
+out	a/b/c/
+out	a/b/c/Y.TXT
+status	0
+run	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	c	src
+out	src/[x].c
+out	src/main.c
+status	0
+run	.	link
+out	link/b/
+out	link/b/c/
+out	link/b/c/Y.TXT
+out	link/size
+out	link/top
+out	link/up
+status	0
+run	.	link/
+out	link/b/
+out	link/b/c/
+out	link/b/c/Y.TXT
+out	link/size
+out	link/top
+out	link/up
+status	0
+run	.	dead
+status	1
+run	.	a	none
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+run	.	none
+status	1
+run	.	a.b
+status	1
+run	none
+status	0
+run	none	a
+status	0
+run	--path-separator	%
+out	-dash
+out	UPPER%
+out	UPPER%Lower.Rs
+out	UPPER%lib.RS
+out	a%
+out	a%b%
+out	a%b%c%
+out	a%b%c%Y.TXT
+out	a%size
+out	a%top
+out	a%up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty%
+out	exact.bin
+out	flink
+out	inner%
+out	inner%a.gz
+out	inner%a.md
+out	inner%deep%
+out	inner%deep%a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace%
+out	sp ace%f.rs
+out	src%
+out	src%[x].c
+out	src%main.c
+out	src%main.h
+status	0
+run	--path-separator	::	-t	d
+out	UPPER::
+out	a::
+out	a::b::
+out	a::b::c::
+out	empty::
+out	inner::
+out	inner::deep::
+out	sp ace::
+out	src::
+status	0
+run	--base-directory	a
+out	b/
+out	b/c/
+out	b/c/Y.TXT
+out	size
+out	top
+out	up
+status	0
+run	--base-directory	a/	txt
+out	b/c/Y.TXT
+status	0
+run	--base-directory	a	.	b
+out	b/c/
+out	b/c/Y.TXT
+status	0
+run	--base-directory	./a	.	./b
+out	./b/c/
+out	./b/c/Y.TXT
+status	0
+run	--base-directory	a	-0
+out-	./b/\x00./b/c/\x00./b/c/Y.TXT\x00./size\x00./top\x00./up\x00
+status	0
+run	--base-directory	a	-p	/a/b
+out	b/
+out	b/c/
+out	b/c/Y.TXT
+status	0
+run	--base-directory	a	-g	*b
+out	b/
+status	0
+run	--one-file-system
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--show-errors	b
+out	UPPER/lib.RS
+out	a/b/
+out	a.b
+out	exact.bin
+out	large.bin
+status	0
+run	-q
+status	0
+run	-q	none
+status	1
+run	-q	txt
+status	0
+run	-q	-t	p
+status	1
+run	--changed-within	1d
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--changed-within	2weeks	txt
+out	a/b/c/Y.TXT
+out	caf\xc3\xa9.txt
+status	0
+run	--changed-before	1d
+status	0
+run	--changed-within	1970-01-02
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--changed-before	1970-01-02
+status	0
+run	--changed-within	"x"
+status	1
+run	--changed-before	2100-01-01T00:00:00Z	-t	f	a
+out	-dash
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	large.bin
+out	src/main.c
+out	src/main.h
+status	0
+run	--max-results	100000	a
+out	-dash
+out	a/
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	exact.bin
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/a.log
+out	large.bin
+out	sp ace/
+out	src/main.c
+out	src/main.h
+status	0
+run	--color	never
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--color=never	b
+out	UPPER/lib.RS
+out	a/b/
+out	a.b
+out	exact.bin
+out	large.bin
+status	0
+run	-c	never	b
+out	UPPER/lib.RS
+out	a/b/
+out	a.b
+out	exact.bin
+out	large.bin
+status	0
+run	--	-dash
+out	-dash
+status	0
+run	--	-d
+out	-dash
+status	0
+run	^-d
+out	-dash
+status	0
+run	-HIt	f
+out	-dash
+out	.dot
+out	.fdignore
+out	.git/HEAD
+out	.git/info/exclude
+out	.gitignore
+out	.hid/z
+out	.ignore
+out	.rgignore
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/b/c/Y.TXT
+out	a/b/x.txt
+out	a/size
+out	a/top
+out	a.b
+out	build/out
+out	by_ignore
+out	caf\xc3\xa9.txt
+out	e.tar.gz
+out	exact.bin
+out	inner/.git/HEAD
+out	inner/.gitignore
+out	inner/a.gz
+out	inner/a.log
+out	inner/a.md
+out	inner/deep/.ignore
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	n
+out	l
+out	secret
+out	sp ace/f.rs
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+out	top
+status	0
+run	-Hd	1
+out	-dash
+out	.dot
+out	.fdignore
+out	.gitignore
+out	.hid/
+out	.ignore
+out	.rgignore
+out	UPPER/
+out	a/
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	src/
+status	0
+run	-tf	-d1	.
+out	-dash
+out	a.b
+out	caf\xc3\xa9.txt
+out	exact.bin
+out	keep.gz
+out	large.bin
+out	n
+out	l
+status	0
+run	-e	rs	UPPER
+status	0
+run
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+run	--color=always
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	-dash
+out	\x1b[1;34mUPPER\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mUPPER/\x1b[0mLower.Rs
+out	\x1b[1;34mUPPER/\x1b[0mlib.RS
+out	\x1b[1;34ma\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/c/\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	\x1b[1;34ma/\x1b[0msize
+out	\x1b[1;34ma/\x1b[0mtop
+out	\x1b[1;34ma/\x1b[0m\x1b[1;36mup\x1b[0m
+out	\x1b[4;33ma.b\x1b[0m
+out	\x1b[36mcaf\xc3\xa9.txt\x1b[0m
+out	\x1b[1;31mdead\x1b[0m
+out	\x1b[1;34mempty\x1b[0m\x1b[1;34m/\x1b[0m
+out	exact.bin
+out	\x1b[1;36mflink\x1b[0m
+out	\x1b[1;34minner\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/\x1b[0m\x1b[38;5;208ma.gz\x1b[0m
+out	\x1b[1;34minner/\x1b[0ma.md
+out	\x1b[1;34minner/\x1b[0m\x1b[1;34mdeep\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/deep/\x1b[0ma.log
+out	\x1b[38;5;208mkeep.gz\x1b[0m
+out	large.bin
+out	\x1b[1;36mlink\x1b[0m
+out	n
+out	l
+out	\x1b[1;34msp ace\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msp ace/\x1b[0mf.rs
+out	\x1b[1;34msrc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msrc/\x1b[0m[x].c
+out	\x1b[1;34msrc/\x1b[0mmain.c
+out	\x1b[1;34msrc/\x1b[0mmain.h
+status	0
+run	-c	always	-L
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	-dash
+out	\x1b[1;34mUPPER\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mUPPER/\x1b[0mLower.Rs
+out	\x1b[1;34mUPPER/\x1b[0mlib.RS
+out	\x1b[1;34ma\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/c/\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	\x1b[1;34ma/\x1b[0msize
+out	\x1b[1;34ma/\x1b[0mtop
+out	\x1b[4;33ma.b\x1b[0m
+out	\x1b[36mcaf\xc3\xa9.txt\x1b[0m
+out	\x1b[1;31mdead\x1b[0m
+out	\x1b[1;34mempty\x1b[0m\x1b[1;34m/\x1b[0m
+out	exact.bin
+out	flink
+out	\x1b[1;34minner\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/\x1b[0m\x1b[38;5;208ma.gz\x1b[0m
+out	\x1b[1;34minner/\x1b[0ma.md
+out	\x1b[1;34minner/\x1b[0m\x1b[1;34mdeep\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/deep/\x1b[0ma.log
+out	\x1b[38;5;208mkeep.gz\x1b[0m
+out	large.bin
+out	\x1b[1;34mlink\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mlink/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mlink/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mlink/b/c/\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	\x1b[1;34mlink/\x1b[0msize
+out	\x1b[1;34mlink/\x1b[0mtop
+out	n
+out	l
+out	\x1b[1;34msp ace\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msp ace/\x1b[0mf.rs
+out	\x1b[1;34msrc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msrc/\x1b[0m[x].c
+out	\x1b[1;34msrc/\x1b[0mmain.c
+out	\x1b[1;34msrc/\x1b[0mmain.h
+status	0
+run	--color	always	-HI
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	-dash
+out	.dot
+out	.fdignore
+out	\x1b[1;34m.git\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34m.git/\x1b[0mHEAD
+out	\x1b[1;34m.git/\x1b[0m\x1b[1;34minfo\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34m.git/info/\x1b[0mexclude
+out	.gitignore
+out	\x1b[1;34m.hid\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34m.hid/\x1b[0mz
+out	.ignore
+out	.rgignore
+out	\x1b[1;34mUPPER\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mUPPER/\x1b[0mLower.Rs
+out	\x1b[1;34mUPPER/\x1b[0mlib.RS
+out	\x1b[1;34ma\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/c/\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	\x1b[1;34ma/b/\x1b[0m\x1b[36mx.txt\x1b[0m
+out	\x1b[1;34ma/\x1b[0msize
+out	\x1b[1;34ma/\x1b[0mtop
+out	\x1b[1;34ma/\x1b[0m\x1b[1;36mup\x1b[0m
+out	\x1b[4;33ma.b\x1b[0m
+out	\x1b[1;34mbuild\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mbuild/\x1b[0mout
+out	by_ignore
+out	\x1b[36mcaf\xc3\xa9.txt\x1b[0m
+out	\x1b[1;31mdead\x1b[0m
+out	\x1b[38;5;208me.tar.gz\x1b[0m
+out	\x1b[1;34mempty\x1b[0m\x1b[1;34m/\x1b[0m
+out	exact.bin
+out	\x1b[1;36mflink\x1b[0m
+out	\x1b[1;34minner\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/\x1b[0m\x1b[1;34m.git\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/.git/\x1b[0mHEAD
+out	\x1b[1;34minner/\x1b[0m.gitignore
+out	\x1b[1;34minner/\x1b[0m\x1b[38;5;208ma.gz\x1b[0m
+out	\x1b[1;34minner/\x1b[0ma.log
+out	\x1b[1;34minner/\x1b[0ma.md
+out	\x1b[1;34minner/\x1b[0m\x1b[1;34mdeep\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/deep/\x1b[0m.ignore
+out	\x1b[1;34minner/deep/\x1b[0ma.log
+out	\x1b[38;5;208mkeep.gz\x1b[0m
+out	large.bin
+out	\x1b[1;36mlink\x1b[0m
+out	n
+out	l
+out	secret
+out	\x1b[1;34msp ace\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msp ace/\x1b[0mf.rs
+out	\x1b[1;34msrc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msrc/\x1b[0m[x].c
+out	\x1b[1;34msrc/\x1b[0mmain.c
+out	\x1b[1;34msrc/\x1b[0mmain.h
+out	top
+status	0
+run	--color=always	.	a
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	\x1b[1;34ma/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/c/\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	\x1b[1;34ma/\x1b[0msize
+out	\x1b[1;34ma/\x1b[0mtop
+out	\x1b[1;34ma/\x1b[0m\x1b[1;36mup\x1b[0m
+status	0
+run	--color=always	-0
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	\x1b[1;34m./\x1b[0m-dash\x00\x1b[1;34m./\x1b[0m\x1b[1;34mUPPER\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./UPPER/\x1b[0mLower.Rs\x00\x1b[1;34m./UPPER/\x1b[0mlib.RS\x00\x1b[1;34m./\x1b[0m\x1b[1;34ma\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./a/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./a/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./a/b/c/\x1b[0m\x1b[36mY.TXT\x1b[0m\x00\x1b[1;34m./a/\x1b[0msize\x00\x1b[1;34m./a/\x1b[0mtop\x00\x1b[1;34m./a/\x1b[0m\x1b[1;36mup\x1b[0m\x00\x1b[1;34m./\x1b[0m\x1b[4;33ma.b\x1b[0m\x00\x1b[1;34m./\x1b[0m\x1b[36mcaf\xc3\xa9.txt\x1b[0m\x00\x1b[1;34m./\x1b[0m\x1b[1;31mdead\x1b[0m\x00\x1b[1;34m./\x1b[0m\x1b[1;34mempty\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./\x1b[0mexact.bin\x00\x1b[1;34m./\x1b[0m\x1b[1;36mflink\x1b[0m\x00\x1b[1;34m./\x1b[0m\x1b[1;34minner\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./inner/\x1b[0m\x1b[38;5;208ma.gz\x1b[0m\x00\x1b[1;34m./inner/\x1b[0ma.md\x00\x1b[1;34m./inner/\x1b[0m\x1b[1;34mdeep\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./inner/deep/\x1b[0ma.log\x00\x1b[1;34m./\x1b[0m\x1b[38;5;208mkeep.gz\x1b[0m\x00\x1b[1;34m./\x1b[0mlarge.bin\x00\x1b[1;34m./\x1b[0m\x1b[1;36mlink\x1b[0m\x00\x1b[1;34m./\x1b[0mn
+out-	l\x00\x1b[1;34m./\x1b[0m\x1b[1;34msp ace\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./sp ace/\x1b[0mf.rs\x00\x1b[1;34m./\x1b[0m\x1b[1;34msrc\x1b[0m\x1b[1;34m/\x1b[0m\x00\x1b[1;34m./src/\x1b[0m[x].c\x00\x1b[1;34m./src/\x1b[0mmain.c\x00\x1b[1;34m./src/\x1b[0mmain.h\x00
+status	0
+run	--color=always	--path-separator	%
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	-dash
+out	\x1b[1;34mUPPER\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34mUPPER%\x1b[0mLower.Rs
+out	\x1b[1;34mUPPER%\x1b[0mlib.RS
+out	\x1b[1;34ma\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34ma%\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34ma%b%\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34ma%b%c%\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	\x1b[1;34ma%\x1b[0msize
+out	\x1b[1;34ma%\x1b[0mtop
+out	\x1b[1;34ma%\x1b[0m\x1b[1;36mup\x1b[0m
+out	\x1b[4;33ma.b\x1b[0m
+out	\x1b[36mcaf\xc3\xa9.txt\x1b[0m
+out	\x1b[1;31mdead\x1b[0m
+out	\x1b[1;34mempty\x1b[0m\x1b[1;34m%\x1b[0m
+out	exact.bin
+out	\x1b[1;36mflink\x1b[0m
+out	\x1b[1;34minner\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34minner%\x1b[0m\x1b[38;5;208ma.gz\x1b[0m
+out	\x1b[1;34minner%\x1b[0ma.md
+out	\x1b[1;34minner%\x1b[0m\x1b[1;34mdeep\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34minner%deep%\x1b[0ma.log
+out	\x1b[38;5;208mkeep.gz\x1b[0m
+out	large.bin
+out	\x1b[1;36mlink\x1b[0m
+out	n
+out	l
+out	\x1b[1;34msp ace\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34msp ace%\x1b[0mf.rs
+out	\x1b[1;34msrc\x1b[0m\x1b[1;34m%\x1b[0m
+out	\x1b[1;34msrc%\x1b[0m[x].c
+out	\x1b[1;34msrc%\x1b[0mmain.c
+out	\x1b[1;34msrc%\x1b[0mmain.h
+status	0
+run	--color=always	txt
+env	LS_COLORS	di=0:fi=33
+out	a/b/c/\x1b[33mY.TXT\x1b[0m
+out	\x1b[33mcaf\xc3\xa9.txt\x1b[0m
+status	0
+run	--color=always
+env	LS_COLORS	ln=35:fi=00;33:*.c=1
+out	\x1b[33m-dash\x1b[0m
+out	\x1b[1;34mUPPER\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mUPPER/\x1b[0m\x1b[33mLower.Rs\x1b[0m
+out	\x1b[1;34mUPPER/\x1b[0m\x1b[33mlib.RS\x1b[0m
+out	\x1b[1;34ma\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34ma/b/c/\x1b[0m\x1b[33mY.TXT\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[33msize\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[33mtop\x1b[0m
+out	\x1b[1;34ma/\x1b[0m\x1b[35mup\x1b[0m
+out	\x1b[33ma.b\x1b[0m
+out	\x1b[33mcaf\xc3\xa9.txt\x1b[0m
+out	\x1b[35mdead\x1b[0m
+out	\x1b[1;34mempty\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[33mexact.bin\x1b[0m
+out	\x1b[35mflink\x1b[0m
+out	\x1b[1;34minner\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/\x1b[0m\x1b[33ma.gz\x1b[0m
+out	\x1b[1;34minner/\x1b[0m\x1b[33ma.md\x1b[0m
+out	\x1b[1;34minner/\x1b[0m\x1b[1;34mdeep\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34minner/deep/\x1b[0m\x1b[33ma.log\x1b[0m
+out	\x1b[33mkeep.gz\x1b[0m
+out	\x1b[33mlarge.bin\x1b[0m
+out	\x1b[35mlink\x1b[0m
+out	\x1b[33mn
+out	l\x1b[0m
+out	\x1b[1;34msp ace\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msp ace/\x1b[0m\x1b[33mf.rs\x1b[0m
+out	\x1b[1;34msrc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34msrc/\x1b[0m\x1b[1m[x].c\x1b[0m
+out	\x1b[1;34msrc/\x1b[0m\x1b[1mmain.c\x1b[0m
+out	\x1b[1;34msrc/\x1b[0m\x1b[33mmain.h\x1b[0m
+status	0
+run	--color=always	--base-directory	a
+env	LS_COLORS	di=01;34:ln=01;36:pi=33:or=01;31:ex=01;32:*.txt=00;35:*.gz=38;5;208:*a.b=4;33:*.TXT=36
+out	\x1b[1;34mb\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mb/\x1b[0m\x1b[1;34mc\x1b[0m\x1b[1;34m/\x1b[0m
+out	\x1b[1;34mb/c/\x1b[0m\x1b[36mY.TXT\x1b[0m
+out	size
+out	top
+out	\x1b[1;36mup\x1b[0m
+status	0
+
+# Globs for paths below a directory that is named, broken globs, and when small and large letters differ.
+
+run	-E	/b	.	a
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	a/b	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	b/c	.	a
+out	a/b/
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	/b
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	a/b
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	/b	.	a	src
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	/main.c	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	/src	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	src/main.c	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.h
+status	0
+
+run	-E	c	.	a/b
+status	0
+
+run	-E	/c	.	a/b	a
+out	a/b/
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	/b	.	./a
+out	./a/size
+out	./a/top
+out	./a/up
+status	0
+
+run	--base-directory	a	-E	/b
+out	size
+out	top
+out	up
+status	0
+
+run	--base-directory	a	-E	/c	.	b
+status	0
+
+run	--base-directory	a	-E	b/c
+out	b/
+out	size
+out	top
+out	up
+status	0
+
+run	--base-directory	a	-p	a/b/c
+out	b/c/
+out	b/c/Y.TXT
+status	0
+
+run	--base-directory	a	-p	a/a
+status	0
+
+run	-E	!	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	/	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	{}	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	[z-a]
+status	1
+
+run	-E	[ab
+status	1
+
+run	-E	a\\
+status	1
+
+run	-E	{a,b
+status	1
+
+run	-g	[z-a]
+status	1
+
+run	-g	{a
+status	1
+
+run	-g	{a,}
+out	a/
+status	0
+
+run	[[:upper:]]ower
+out	UPPER/Lower.Rs
+status	0
+
+run	\\w+ower
+out	UPPER/Lower.Rs
+status	0
+
+run	\\x4cower
+out	UPPER/Lower.Rs
+status	0
+
+run	(?P<X>l)ower
+out	UPPER/Lower.Rs
+status	0
+
+run	[@-Z]ower
+out	UPPER/Lower.Rs
+status	0
+
+run	[^K]ower
+out	UPPER/Lower.Rs
+status	0
+
+run	\\Sower
+out	UPPER/Lower.Rs
+status	0
+
+run	-F	\\L
+status	0
+
+run	[a-z&&[^m]]ain
+status	0

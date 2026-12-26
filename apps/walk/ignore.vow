@@ -1,0 +1,386 @@
+// Which files a search leaves out: the rules of `.gitignore`, `.ignore` and `.rgignore`, as ripgrep has them.
+//
+// Of the rules of one kind the last one that fits decides, and those of a directory come after those of the ones around it.
+// `.rgignore` is asked first, then `.ignore`, then git's own files, which count only inside a repository.
+import "glob.vow";
+import "std/option.vow";
+import "std/vec.vow";
+
+// One line of such a file. `kind`: 0 the last name is `pattern`; 1 it ends with it; 2 it matches it; 3 the path below the directory
+// of the file matches. `base`: how many bytes of the paths of the search are in front of that; `above`: what is missing in them,
+// when the file is in a directory around the search.
+type walk.ignore.Rule : Own {
+  rule(pattern: Str, kind: i64, base: i64, above: Str, keeps: Bool, dirs: Bool),
+}
+
+fn walk.ignore.free_rule(r: walk.ignore.Rule) -> Unit {
+  let rule(p, _, _, a, _, _) = r;
+  let _ = Str.drop(a);
+  Str.drop(p)
+}
+
+type walk.ignore.Rules : Own {
+  rules(
+    own: vec.Vec(walk.ignore.Rule), plain: vec.Vec(walk.ignore.Rule),
+    git: vec.Vec(walk.ignore.Rule), repository: Bool
+  ),
+}
+
+fn walk.ignore.nothing() -> walk.ignore.Rules {
+  walk.ignore.Rules.rules(vec.new(), vec.new(), vec.new(), false)
+}
+
+fn walk.ignore.free(r: walk.ignore.Rules) -> Unit {
+  let rules(a, b, c, _) = r;
+  let _ = vec.free_all(a, walk.ignore.free_rule);
+  let _ = vec.free_all(b, walk.ignore.free_rule);
+  vec.free_all(c, walk.ignore.free_rule)
+}
+
+fn walk.ignore.copy_from(
+  ref v: vec.Vec(walk.ignore.Rule), i: i64, r: vec.Vec(walk.ignore.Rule)
+) -> vec.Vec(walk.ignore.Rule)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let x = match v[i] {
+      rule(p, kind, base, above, keeps, dirs) => walk.ignore.Rule.rule(
+        Str.clone(p), kind, base, Str.clone(above), keeps, dirs
+      ),
+    };
+    walk.ignore.copy_from(v, i + 1, vec.push(r, x))
+  } else {
+    r
+  }
+}
+
+fn walk.ignore.copy(ref r: walk.ignore.Rules) -> walk.ignore.Rules {
+  walk.ignore.Rules.rules(
+    walk.ignore.copy_from(r.own, 0, vec.new()), walk.ignore.copy_from(r.plain, 0, vec.new()),
+    walk.ignore.copy_from(r.git, 0, vec.new()), r.repository
+  )
+}
+
+// Whether the bytes of `s` from `i` up to `end` all stand for themselves.
+fn walk.ignore.is_literal(ref s: Str, i: i64, end: i64) -> Bool decreases end - i {
+  if 0 <= i && i < end {
+    let c = text.byte_at(s, i);
+    c != '*' && c != '?' && c != '[' && c != '\\' && walk.ignore.is_literal(s, i + 1, end)
+  } else {
+    true
+  }
+}
+
+fn walk.ignore.has_slash(ref s: Str, i: i64, end: i64) -> Bool decreases end - i {
+  0 <= i && i < end && (text.byte_at(s, i) == '/' || walk.ignore.has_slash(s, i + 1, end))
+}
+
+// The end of the line up to `end` without white space, but with a space that has a backslash before it.
+fn walk.ignore.line_end(ref s: Str, from: i64, end: i64) -> i64 decreases end - from {
+  if 0 <= from && from < end {
+    let c = text.byte_at(s, end - 1);
+    if (c == ' ' || c == 9 || c == 13) && text.byte_at(s, end - 2) != '\\' {
+      walk.ignore.line_end(s, from, end - 1)
+    } else {
+      end
+    }
+  } else {
+    end
+  }
+}
+
+// What a line of such a file says. `slash`: the pattern is for the path and not for the last name.
+type walk.ignore.Line : Own { none, line(pattern: Str, slash: Bool, keeps: Bool, dirs: Bool) }
+
+fn walk.ignore.line(ref s: Str) -> walk.ignore.Line {
+  let end = walk.ignore.line_end(s, 0, Str.len(s));
+  if end <= 0 || text.byte_at(s, 0) == '#' {
+    walk.ignore.Line.none
+  } else {
+    let keeps = text.byte_at(s, 0) == '!';
+    let i = if keeps { 1 } else { 0 };
+    let rooted = text.byte_at(s, i) == '/';
+    let i = if rooted { i + 1 } else { i };
+    let dirs = i < end && text.byte_at(s, end - 1) == '/';
+    let end = if dirs { end - 1 } else { end };
+    // The slash at the end may have a backslash before it.
+    let end = if dirs && i < end && text.byte_at(s, end - 1) == '\\' { end - 1 } else { end };
+    // `**/name` is the same as `name`.
+    let i = if !rooted && text.byte_at(s, i) == '*' && text.byte_at(s, i + 1) == '*'
+      && text.byte_at(s, i + 2) == '/' && !walk.ignore.has_slash(s, i + 3, end) {
+      i + 3
+    } else {
+      i
+    };
+    walk.ignore.Line.line(
+      text.slice(s, i, end), rooted || walk.ignore.has_slash(s, i, end), keeps, dirs
+    )
+  }
+}
+
+// Adds the rule for a pattern without braces.
+fn walk.ignore.add_one(
+  v: vec.Vec(walk.ignore.Rule), ref p: Str, slash: Bool, keeps: Bool, dirs: Bool, base: i64,
+  ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  let n = Str.len(p);
+  if slash {
+    vec.push(v, walk.ignore.Rule.rule(Str.clone(p), 3, base, Str.clone(above), keeps, dirs))
+  } else {
+    let kind = if walk.ignore.is_literal(p, 0, n) {
+      0
+    } else if text.byte_at(p, 0) == '*' && walk.ignore.is_literal(p, 1, n) {
+      1
+    } else {
+      2
+    };
+    vec.push(
+      v,
+      walk.ignore.Rule.rule(
+        text.slice(p, if kind == 1 { 1 } else { 0 }, n), kind, base, "", keeps, dirs
+      ),
+    )
+  }
+}
+
+// Where what is at `i` ends: a byte, one with a backslash before it, or a class.
+fn walk.ignore.after(ref s: Str, i: i64) -> i64 {
+  let c = text.byte_at(s, i);
+  if c == '\\' {
+    i + 2
+  } else if c == '[' {
+    let class(_, next) = walk.glob.class_at(s, i, 0);
+    if next < 0 { i + 1 } else { next }
+  } else {
+    i + 1
+  }
+}
+
+// The first `{` or `}` from `i` on that does not stand for itself, or -1.
+fn walk.ignore.brace(ref s: Str, i: i64, left: i64) -> i64 decreases left {
+  let c = text.byte_at(s, i);
+  if left <= 0 || c < 0 {
+    -1
+  } else if c == '{' || c == '}' {
+    i
+  } else {
+    walk.ignore.brace(s, walk.ignore.after(s, i), left - 1)
+  }
+}
+
+// The next `,` or `}` from `i` on that belongs to braces that are open at `i`, or -1.
+fn walk.ignore.brace_end(ref s: Str, i: i64, open: i64, left: i64) -> i64 decreases left {
+  let c = text.byte_at(s, i);
+  if left <= 0 || c < 0 {
+    -1
+  } else if open == 0 && (c == ',' || c == '}') {
+    i
+  } else {
+    let open = if c == '{' { open + 1 } else if c == '}' { open - 1 } else { open };
+    walk.ignore.brace_end(s, walk.ignore.after(s, i), open, left - 1)
+  }
+}
+
+// The globs that `glob` stands for, whose braces have several choices: `*.{c,h}` is `*.c` and `*.h`. As in ripgrep, a choice of nothing does
+// not count, and neither does a `}` without a `{`. Braces that do not end stay as they are. There are none if that is more than a million
+// characters, since a line of `{a,b}{a,b}..` stands for 2, 4, 8, .. globs.
+proc walk.ignore.choices(glob: Str) -> vec.Vec(Str) {
+  loop (
+    open: vec.Vec(Str) = vec.push(vec.new(Str), glob), done: vec.Vec(Str) = vec.new(),
+    room: i64 = 1048576
+  ) -> vec.Vec(Str) {
+    if room < 0 {
+      vec.free_all(open, Str.drop);
+      vec.free_all(done, Str.drop);
+      break(vec.new())
+    } else if 0 < vec.len(open) {
+      let taken(open, s) = vec.pop(open);
+      let n = Str.len(s);
+      let room = room - n;
+      let at = walk.ignore.brace(s, 0, n + 1);
+      let alone = text.byte_at(s, at) == '}';
+      let last = loop (i: i64 = if alone { -1 } else { at }) -> i64 {
+        if 0 <= i && i < n - 1 {
+          let end = walk.ignore.brace_end(s, i + 1, 0, n + 1);
+          if text.byte_at(s, end) == ',' { continue(end) } else { break(end) }
+        } else {
+          break(-1)
+        }
+      };
+      if alone {
+        let one = text.append_range(text.slice(s, 0, at), s, at + 1, n);
+        Str.drop(s);
+        continue(vec.push(open, one), done, room)
+      } else if last < 0 {
+        continue(open, vec.push(done, s), room)
+      } else {
+        let before = vec.len(open);
+        // Each choice takes as much as the text around the braces.
+        let most = i64.div(std.max(room, 0), std.max(1, n - (last - at)));
+        let open = loop (i: i64 = at, open: vec.Vec(Str) = open) -> vec.Vec(Str) {
+          if 0 <= i && i < last && vec.len(open) - before <= most {
+            let end = walk.ignore.brace_end(s, i + 1, 0, n + 1);
+            let next = if i < end { end } else { last };
+            if end == i + 1 {
+              continue(next, open)
+            } else {
+              let one = text.append_range(text.slice(s, 0, at), s, i + 1, end);
+              continue(next, vec.push(open, text.append_range(one, s, last + 1, n)))
+            }
+          } else {
+            break(open)
+          }
+        };
+        let open = if vec.len(open) == before {
+          vec.push(open, text.append_range(text.slice(s, 0, at), s, last + 1, n))
+        } else {
+          open
+        };
+        Str.drop(s);
+        continue(open, done, if vec.len(open) - before <= most { room } else { -1 })
+      }
+    } else {
+      vec.free_all(open, Str.drop);
+      break(done)
+    }
+  }
+}
+
+// Adds the rules of one line. One with a pattern that has a mistake is none.
+proc walk.ignore.add_line(
+  v: vec.Vec(walk.ignore.Rule), ref s: Str, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  match walk.ignore.line(s) {
+    none => v,
+    line(p, slash, keeps, dirs) => {
+      let why = walk.glob.fault(p);
+      let good = Str.len(why) == 0;
+      Str.drop(why);
+      if !good {
+        Str.drop(p);
+        v
+      } else if Str.len(p) == 0 && !slash {
+        // `!` alone is for everything.
+        Str.drop(p);
+        walk.ignore.add_one(v, "*", false, keeps, dirs, base, above)
+      } else {
+        // Nothing is left of `{}`, which fits nothing.
+        let all = walk.ignore.choices(p);
+        let v = vec.fold(
+          all, v,
+          fn(v, ref one) => walk.ignore.add_one(
+            v, one, slash || Str.len(one) == 0, keeps, dirs, base, above
+          ),
+        );
+        vec.free_all(all, Str.drop);
+        v
+      }
+    },
+  }
+}
+
+// Adds the rules in the text `s` of a file from byte `i` on.
+proc walk.ignore.add(
+  v: vec.Vec(walk.ignore.Rule), ref s: Str, i: i64, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  loop (i: i64 = i, v: vec.Vec(walk.ignore.Rule) = v) -> vec.Vec(walk.ignore.Rule) {
+    if i < Str.len(s) {
+      let end = option.or(text.find_byte(s, 10, i), Str.len(s));
+      let line = text.slice(s, i, end);
+      let v = walk.ignore.add_line(v, line, base, above);
+      Str.drop(line);
+      continue(end + 1, v)
+    } else {
+      break(v)
+    }
+  }
+}
+
+// What is wrong with a glob, whose braces also must not stand for too many.
+proc walk.ignore.glob_fault(ref p: Str) -> Str {
+  let why = walk.glob.fault(p);
+  if Str.len(why) != 0 {
+    why
+  } else {
+    let all = walk.ignore.choices(Str.clone(p));
+    let none = vec.len(all) == 0;
+    vec.free_all(all, Str.drop);
+    Str.drop(why);
+    if none { "the braces stand for too many globs" } else { "" }
+  }
+}
+
+// What is wrong with the glob `s` of a command line, as ripgrep and fd say it, or an empty text.
+proc walk.ignore.fault(ref s: Str) -> Str {
+  match walk.ignore.line(s) {
+    none => "",
+    line(p, _, _, _) => {
+      let why = walk.ignore.glob_fault(p);
+      Str.drop(p);
+      if Str.len(why) == 0 {
+        why
+      } else {
+        let r = Str.concat($"error parsing glob '{s}': ", why);
+        Str.drop(why);
+        r
+      }
+    },
+  }
+}
+
+// Whether rule `r` fits the path `path`, whose last name begins at `name`. The bytes before `least` do not count.
+fn walk.ignore.fits(
+  ref r: walk.ignore.Rule, ref path: Str, name: i64, least: i64, dir: Bool
+) -> Bool {
+  (dir || !r.dirs) && (
+    if r.kind == 0 {
+      Str.len(path) - name == Str.len(r.pattern) && text.matches_at(path, r.pattern, name)
+    } else if r.kind == 1 {
+      Str.len(r.pattern) <= Str.len(path) - name && text.ends_with(path, r.pattern)
+    } else {
+      let part = text.slice(
+        path, if r.kind == 2 { name } else { std.max(r.base, least) }, Str.len(path)
+      );
+      let whole = if Str.len(r.above) == 0 {
+        part
+      } else {
+        let s = Str.concat(Str.clone(r.above), part);
+        let _ = Str.drop(part);
+        s
+      };
+      let yes = walk.glob.matches(r.pattern, whole);
+      let _ = Str.drop(whole);
+      yes
+    }
+  )
+}
+
+// What the last rule that fits says: 1 the path is left out, 2 it is kept; 0 if none fits.
+fn walk.ignore.last_at(
+  ref v: vec.Vec(walk.ignore.Rule), i: i64, ref path: Str, name: i64, least: i64, dir: Bool
+) -> i64
+  where i <= vec.len(v) decreases i {
+  if 0 < i {
+    if walk.ignore.fits(v[i - 1], path, name, least, dir) {
+      if v[i - 1].keeps { 2 } else { 1 }
+    } else {
+      walk.ignore.last_at(v, i - 1, path, name, least, dir)
+    }
+  } else {
+    0
+  }
+}
+
+// The same for the rules of files, of which the first kind that says something decides. `path` has its last name at `name`.
+fn walk.ignore.asked(ref r: walk.ignore.Rules, ref path: Str, name: i64, dir: Bool) -> i64 {
+  let a = walk.ignore.last_at(r.own, vec.len(r.own), path, name, 0, dir);
+  let b = if a == 0 {
+    walk.ignore.last_at(r.plain, vec.len(r.plain), path, name, 0, dir)
+  } else {
+    a
+  };
+  if b == 0 && r.repository {
+    walk.ignore.last_at(r.git, vec.len(r.git), path, name, 0, dir)
+  } else {
+    b
+  }
+}

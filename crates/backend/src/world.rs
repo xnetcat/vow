@@ -33,6 +33,7 @@ const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
 const ENOTSOCK: i64 = 88;
 const EMSGSIZE: i64 = 90;
+const ERANGE: i64 = 34;
 const EADDRINUSE: i64 = 98;
 const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
@@ -702,6 +703,20 @@ impl World {
             SysOp::Discard => {
                 memory[at(0)..][..at(1)].fill(0xDB);
                 Ok(0)
+            }
+            SysOp::Getcwd => {
+                if at(1) < 2 {
+                    return Err(ERANGE);
+                }
+                memory[at(0)..][..2].copy_from_slice(b"/\0");
+                Ok(2)
+            }
+            // There are no links here.
+            SysOp::Readlink => {
+                if a[2] <= 0 {
+                    return Err(EINVAL);
+                }
+                self.node(&text(memory, a[0])).and(Err(EINVAL))
             }
         }
     }
