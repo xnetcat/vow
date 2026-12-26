@@ -229,6 +229,20 @@ if (parts.includes("client")) {
   const L = `http://127.0.0.1:${await listen(loop)}`;
   r = await ask({ url: L });
   check("a circle", /symbolic|redirect/i.test(r.error ?? ""), r);
+  // Characters that an address has only with `%`, as many servers write them, in the address of the request and in `location`.
+  for (const [x, y] of [["a[0]=1", "a%5B0%5D=1"], ["a={1}", "a=%7B1%7D"], ["q=a|b^`", "q=a%7Cb%5E%60"], ['q="<>"', "q=%22%3C%3E%22"], ["q=1\\2", "q=1%5C2"], ["q=%5b%zz%4", "q=%5b%25zz%254"], ["q=100%", "q=100%25"]]) {
+    r = await ask({ url: `${A}/302?to=${encodeURIComponent(`/y?${x}`)}` });
+    same(`302 to ?${x}`, [r.status ?? r.error, a.last().url, r.url], [200, `/y?${y}`, `${A}/y?${y}`]);
+    r = await ask({ url: `${A}/302?to=/z&${x.replace(/ /g, "")}` });
+    same(`302 from ?${x}`, [r.status ?? r.error, a.last().url], [200, "/z"]);
+  }
+  r = await ask({ url: `${A}/302?to=${encodeURIComponent("/b[1] c/\u00c3\u00a9?x#a#b|")}` });
+  same("302 to a path", [r.status ?? r.error, a.last().url, r.url], [200, "/b%5B1%5D%20c/%C3%A9?x", `${A}/b%5B1%5D%20c/%C3%A9?x#a%23b%7C`]);
+  // A host has none of them: nobody is asked, and the answer does not pass for a page.
+  const had = a.seen.length;
+  for (const to of ["http://a|b/", "//a b/", "http://[::1/", `http://x\\@${A.slice(7)}/`, "http://a:b/"]) check(`302 to ${to}`, /protocol/i.test((r = await ask({ url: `${A}/302?to=${encodeURIComponent(to)}` })).error ?? ""), r);
+  same("only the first address was asked", a.seen.length, had + 5);
+  // Another scheme is for the program.
   for (const to of ["ftp://x/", "javascript:1", "", "file:///etc/passwd"]) same(`302 to ${to}`, code(await ask({ url: `${A}/302?to=${encodeURIComponent(to)}` })), to === "" ? "too many symbolic links" : 302);
 
   const set = (...c) => ask({ url: `${A}/set?${c.map((x) => `c=${encodeURIComponent(x)}`).join("&")}` });
@@ -315,6 +329,15 @@ if (parts.includes("proxy")) {
   const e = client(["env"], { http_proxy: `127.0.0.1:${P}`, no_proxy: "localhost", CA: `${dir}/cert.pem` });
   same("from the environment", [(await e.ask({ url: "http://a.test/e" })).status, did.at(-1).how, did.at(-1).login], [200, "http://a.test/e", undefined]);
   e.p.stdin.end();
+  // An address that is none, or that could be read wrong, is an error. It does not mean that there is no proxy.
+  const all = a.seen.length, passed = did.length;
+  for (const via of ["https://127.0.0.1:1", "socks5://127.0.0.1:1", "http://me:a#b@127.0.0.1:1", `http://127.0.0.1:${P}#b@else.test`, "http://a b", "127.0.0.1:x"]) {
+    const v = client([via, ""]);
+    r = await v.ask({ url: `http://127.0.0.1:${pa}/x` });
+    check(`the proxy ${via}`, r.error, r);
+    v.p.stdin.end();
+  }
+  same("nobody was asked without it", [a.seen.length, did.length], [all, passed]);
   for (const s of [a.s, b.s, proxy]) { s.close(); s.closeAllConnections(); }
 }
 

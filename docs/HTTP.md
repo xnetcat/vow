@@ -189,7 +189,9 @@ proc main() -> i64 {
   without the body; the others repeat the request. To another scheme, host or port `authorization`, `proxy-authorization`,
   `cookie` and `host` do not go along. After too many the error is `too many symbolic links`. A server with TLS that sends
   the client on to an address without, `http://`, is not followed: the result is `downgrade(c, url)` with that address.
-  `client.allow_http(c)` follows it.
+  `client.allow_http(c)` follows it. In a path or a query, characters such as `[`, `{`, `|`, `^`, a space or letters above ASCII get
+  their `%` and two digits, as in browsers. A redirection to something that is no address, or to several, is the error `protocol
+  error`. One to another scheme, such as `mailto:`, comes back as the answer that it is.
 - **Cookies** that servers set are sent back to them, by the rules of browsers (RFC 6265bis), as long as the client lives, and
   for 400 days at most. An answer without TLS neither sets nor deletes nor hides a cookie that is `Secure`. A cookie for a domain without a dot,
   such as `com`, is not kept, but there is no list of the other domains under which anybody can register a name, such as `co.uk`. The client
@@ -197,7 +199,8 @@ proc main() -> i64 {
 - **gzip** is asked for and unpacked. The limit for the body holds for the unpacked one.
 - **Proxies**: `client.via(c, "http://proxy:3128", "localhost, .example.org")`, or `client.with_env(c)` for `http_proxy`,
   `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and
-  nothing else. The connection to the proxy itself has no TLS.
+  nothing else. The connection to the proxy itself has no TLS. When the address is none of `http://`, or cannot be read, every request that would go
+  there is the error `invalid argument`; it does not go out without the proxy.
 - **Certificates** that the machine trusts are read once. `client.trust(c, roots)` takes others.
 - `client.trust`, `client.via` and `client.with_env` close the connections that are open, so what they say holds from the
   next request on.

@@ -52,7 +52,7 @@ type x509.Cert {
     all: x509.Range,
     signed: x509.Range,
     // How it is signed (as in TLS: 1025, 1281, 1537 for RSA with SHA-256, SHA-384 and SHA-512, 1027, 1283
-    // and 1539 for ECDSA with them, 2055 for Ed25519, 0 for something else), and the signature.
+    // and 1539 for ECDSA with them, 2052, 2053 and 2054 for RSA-PSS, 2055 for Ed25519, 0 for something else), and the signature.
     scheme: i64,
     signature: x509.Range, issuer: x509.Range, subject: x509.Range,
     // Whether these two are the same.
@@ -72,6 +72,39 @@ fn x509.nothing() -> x509.Range { x509.Range.mk(0, 0) }
 
 // ----- Reading -----
 
+// RSA-PSS with one hash for all of its parts and a salt as long as the hash, as TLS has it, or 0 for everything else. The number of the hash stands behind `first`
+// and behind `second`, and the length of the salt at the end.
+fn x509.pss_of(ref s: Str, from: i64, to: i64, ref first: Str, ref second: Str) -> i64 {
+  let at = from + Str.len(first);
+  let hash = text.byte_at(s, at);
+  let again = at + 1 + Str.len(second);
+  // After the second one: the same end as after the first, and the salt.
+  let known = 1 <= hash && hash <= 3 && text.matches_at(s, first, from)
+    && text.matches_at(s, second, at + 1);
+  let same = text.byte_at(s, again) == hash && text.matches_at(s, "\xa2\x03\x02\x01", to - 5)
+    && text.byte_at(s, to - 1) == 16 + 16 * hash;
+  if known && same { 2051 + hash } else { 0 }
+}
+
+// The name of a hash has an empty parameter behind it, as nearly everybody writes it, or none. RFC 4055 has both.
+fn x509.pss_scheme(ref s: Str, from: i64, to: i64) -> i64 {
+  if to - from == 65 && text.matches_at(s, "\x05\x00", from + 58) {
+    x509.pss_of(
+      s, from, to,
+      "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a\x30\x34\xa0\x0f\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02",
+      "\x05\x00\xa1\x1c\x30\x1a\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02",
+    )
+  } else if to - from == 61 {
+    x509.pss_of(
+      s, from, to,
+      "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a\x30\x30\xa0\x0d\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02",
+      "\xa1\x1a\x30\x18\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02",
+    )
+  } else {
+    0
+  }
+}
+
 // How something is signed, from the content of an AlgorithmIdentifier.
 fn x509.scheme(ref s: Str, from: i64, to: i64) -> i64 {
   if der.is(s, from, to, "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b\x05\x00") {
@@ -89,7 +122,7 @@ fn x509.scheme(ref s: Str, from: i64, to: i64) -> i64 {
   } else if der.is(s, from, to, "\x06\x03\x2b\x65\x70") {
     2055
   } else {
-    0
+    x509.pss_scheme(s, from, to)
   }
 }
 
@@ -945,7 +978,7 @@ fn x509.say(w: x509.Why) -> Str {
   match w {
     unreadable => "the certificate cannot be read",
     unknown_issuer => "the certificate comes from nobody who is trusted",
-    bad_signature => "the signature of a certificate is wrong",
+    bad_signature => "the signature of a certificate is wrong, or of a kind that is not known",
     expired => "a certificate has expired",
     not_yet => "a certificate is not valid yet",
     wrong_name => "the certificate is for another name",

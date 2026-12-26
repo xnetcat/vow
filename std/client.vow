@@ -22,8 +22,8 @@ import "std/encoding.vow";
 // `to` begins with the turn of the client in which it was made.
 type client.Idle : Own { idle(to: Str, c: http.Client, since: i64) }
 
-// `login`: `name:password`, or "".
-type client.Proxy : Own { none, via(host: Str, port: i64, login: Str) }
+// `login`: `name:password`, or "". `wrong`: there is to be one, but it cannot be asked. Then no request goes out, also not without it.
+type client.Proxy : Own { none, wrong, via(host: Str, port: i64, login: Str) }
 
 type client.Client : Own {
   client(
@@ -59,6 +59,7 @@ proc client.drop_idle(i: client.Idle) {
 proc client.drop_proxy(p: client.Proxy) {
   match p {
     none => Unit.unit,
+    wrong => Unit.unit,
     via(host, port, login) => {
       Str.drop(host);
       Str.drop(login)
@@ -107,7 +108,7 @@ fn client.allow_http(c: client.Client) -> client.Client {
   client.Client.client(l, roots, idle, jar, plain, secure, direct, hops, true, turn)
 }
 
-// The proxy at `http://name:password@host:port`, or none when `s` is no such address.
+// The proxy at `http://name:password@host:port`, none for "", and `wrong` when `s` is no such address.
 proc client.proxy_at(ref s: Str) -> client.Proxy {
   let whole = if text.contains(s, "://") { Str.clone(s) } else { Str.concat("http://", s) };
   let scheme = http.scheme(whole);
@@ -115,6 +116,8 @@ proc client.proxy_at(ref s: Str) -> client.Proxy {
   let at = option.or(text.find_byte(whole, '@', scheme), -1);
   let known = 0 <= at && at < end;
   let raw = if known { text.slice(whole, scheme, at) } else { "" };
+  // Else a part of the password would be the host.
+  let strange = url.is_split_wrong(whole);
   let bare = if known {
     let host = text.slice(whole, at + 1, end);
     http.put("http://", host)
@@ -124,14 +127,17 @@ proc client.proxy_at(ref s: Str) -> client.Proxy {
   Str.drop(whole);
   let login = url.decoded(raw);
   Str.drop(raw);
-  let r = if scheme != 7 {
+  let r = if Str.len(s) == 0 {
     Str.drop(login);
     client.Proxy.none
+  } else if scheme != 7 || strange {
+    Str.drop(login);
+    client.Proxy.wrong
   } else {
     match http.parse_url(bare) {
       error(code) => {
         Str.drop(login);
-        client.Proxy.none
+        client.Proxy.wrong
       },
       ok(secure, host, port, target) => {
         Str.drop(target);
@@ -218,6 +224,7 @@ proc client.is_direct(ref s: Str, ref host: Str) -> Bool {
 fn client.copy_proxy(ref p: client.Proxy) -> client.Proxy {
   match p {
     none => client.Proxy.none,
+    wrong => client.Proxy.wrong,
     via(host, port, login) => client.Proxy.via(Str.clone(host), port, Str.clone(login)),
   }
 }
@@ -299,6 +306,7 @@ proc client.login(ref login: Str) -> Str {
 proc client.proxy_name(ref p: client.Proxy) -> Str {
   match p {
     none => "",
+    wrong => "wrong",
     via(host, port, login) => $"{host} {port}",
   }
 }
@@ -306,6 +314,7 @@ proc client.proxy_name(ref p: client.Proxy) -> Str {
 proc client.proxy_login(ref p: client.Proxy) -> Str {
   match p {
     none => "",
+    wrong => "",
     via(host, port, login) => if Str.len(login) == 0 {
       ""
     } else {
@@ -365,6 +374,7 @@ proc client.join(
   if !secure {
     let r = match proxy {
       none => http.connect_until(host, port, l, s),
+      wrong => http.Connected.error(io.invalid()),
       via(at, its, login) => http.connect_until(at, its, l, s),
     };
     match r {
@@ -381,6 +391,7 @@ proc client.join(
       ok(p) => {
         let r = match proxy {
           none => http.connect_secure_until(host, port, p, l, s),
+          wrong => http.Connected.error(io.invalid()),
           via(at, its, login) => {
             let to = http.authority(host, port, -1);
             let h = client.tunnel(at, its, login, to, l, s);
@@ -569,27 +580,84 @@ proc client.done(c: client.Client, to: Str, h: http.Client) -> client.Client {
   client.Client.client(l, roots, idle, jar, plain, over, direct, hops, down, turn)
 }
 
-// Where the answer sends the client, as a whole address; "" when it does not, or to something that is no address of HTTP.
-proc client.leads(status: i64, ref hs: http.Headers, ref url: Str) -> Str {
+// The first `/`, `?` or `#` from `i` on, or the end.
+proc client.part_end(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if Str.len(s) <= i || option.is_some(text.find_byte("/?#", text.byte_at(s, i), 0)) {
+      break(i)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+// Where the host and the port of an address end; without them where the path begins.
+proc client.after_host(ref s: Str) -> i64 {
+  let first = client.part_end(s, 0);
+  let at = option.or(text.find_byte_in(s, ':', 0, first), -1) + 1;
+  if text.matches_at(s, "//", at) { client.part_end(s, at + 2) } else { at }
+}
+
+// `s` with `%` and two digits for each character behind the host that no address has as it is, but that many servers write: `?a[0]=1`, `?q=a|b`, a space or
+// letters above ASCII. Browsers do that, too. The host stays, and with a character that is wrong there it is no address.
+proc client.written(ref s: Str) -> Str {
+  let from = client.after_host(s);
+  let hash = option.or(text.find_byte(s, '#', 0), Str.len(s));
+  loop (i: i64 = from, r: Str = text.slice(s, 0, from)) -> Str {
+    if Str.len(s) <= i {
+      break(r)
+    } else {
+      let c = text.byte_at(s, i);
+      let bad = match c {
+        '%' => Str.len(s) - i < 3 || !url.pair(s, i + 1),
+        '#' => hash < i,
+        _ => 127 < c || option.is_some(text.find_byte(" \"<>[\\]^`{|}", c, 0)),
+      };
+      continue(
+        i + 1,
+        if bad {
+          text.push_byte(
+            text.push_byte(Str.push(r, '%'), encoding.capital(i64.shr_u(c, 4))),
+            encoding.capital(i64.and(c, 15))
+          )
+        } else {
+          text.push_byte(r, c)
+        },
+      )
+    }
+  }
+}
+
+// Where an answer sends the client: to `next`, or nowhere when that is "", also for an address of another scheme, such as `mailto:`, which is for the caller.
+// `wrong`: to something that is no address, or to several.
+type client.Leads : Own { leads(next: Str, wrong: Bool) }
+
+proc client.leads(status: i64, ref hs: http.Headers, ref url: Str) -> client.Leads {
   let is = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-  if !is || http.count(hs, "location") != 1 {
-    ""
+  let given = http.count(hs, "location");
+  if !is || given == 0 {
+    client.Leads.leads("", false)
+  } else if 1 < given {
+    client.Leads.leads("", true)
   } else {
-    let to = http.get(hs, "location", "");
-    let r = match url.parse(url) {
-      bad(at) => "",
+    let from = client.written(url);
+    let said = http.get(hs, "location", "");
+    let to = client.written(said);
+    Str.drop(said);
+    let r = match url.parse(from) {
+      bad(at) => client.Leads.leads("", true),
       ok(base) => {
         let r = match url.parse(to) {
-          bad(at) => "",
+          bad(at) => client.Leads.leads("", true),
           ok(u) => {
             let whole = url.resolve(base, u);
             let s = url.text(whole);
             url.free(whole);
             if http.scheme(s) == 0 {
               Str.drop(s);
-              ""
+              client.Leads.leads("", false)
             } else {
-              s
+              client.Leads.leads(s, false)
             }
           },
         };
@@ -598,6 +666,7 @@ proc client.leads(status: i64, ref hs: http.Headers, ref url: Str) -> Str {
       },
     };
     Str.drop(to);
+    Str.drop(from);
     r
   }
 }
@@ -626,6 +695,9 @@ proc client.same_place(ref a: Str, ref b: Str) -> Bool {
 
 // The code of `too many levels of symbolic links`, for redirections without an end.
 fn client.goes_round() -> i64 { 40 }
+
+// The code of `protocol error`, for a redirection to something that is no address, or to several.
+fn client.leads_wrong() -> i64 { 71 }
 
 // The fields of a request without those that are only for the place that it was meant for.
 proc client.for_others(hs: http.Headers) -> http.Headers {
@@ -660,14 +732,18 @@ proc client.begin(
         break(client.Begun.error(c, code))
       },
       ok(c, d, status, given, url, to) => {
-        let next = client.leads(status, given, url);
-        if Str.len(next) == 0 || hops <= 0 {
+        let leads(next, wrong) = if hops <= 0 {
+          client.Leads.leads("", false)
+        } else {
+          client.leads(status, given, url)
+        };
+        if Str.len(next) == 0 && !wrong {
           Str.drop(next);
           Str.drop(method);
           http.drop_headers(headers);
           Str.drop(body);
           break(client.Begun.ok(c, d, status, given, url, to))
-        } else if left <= 0 {
+        } else if wrong || left <= 0 {
           Str.drop(next);
           Str.drop(method);
           http.drop_headers(headers);
@@ -676,7 +752,9 @@ proc client.begin(
           Str.drop(to);
           http.leave(d);
           http.drop_headers(given);
-          break(client.Begun.error(c, client.goes_round()))
+          break(
+            client.Begun.error(c, if wrong { client.leads_wrong() } else { client.goes_round() })
+          )
         } else if !c.down && http.scheme(url) == 8 && http.scheme(next) == 7 {
           Str.drop(method);
           http.drop_headers(headers);
