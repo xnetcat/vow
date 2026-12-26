@@ -258,6 +258,10 @@ fn unsaid(tool: &str) -> (Vec<String>, Vec<String>) {
             names.push(last.replace('\\', "\\\\").replace('"', "\\\"").replace('\x1b', "\\033"));
         }
     }
+    // The name of the user 0 is in `/etc/passwd`, which Windows does not have: `vps` shows the number.
+    if tool == "vps" {
+        names.push("root".to_string());
+    }
     let lists = files.into_iter().filter(|(_, content)| names.iter().any(|n| String::from_utf8_lossy(content).contains(n)));
     let lists = lists.map(|(path, _)| path).collect();
     (names, lists)
@@ -402,7 +406,7 @@ fn copy_program(top: &TempDir, files: &Path) -> PathBuf {
     copy
 }
 
-/// Which cases do not run on Windows, because they show the name of a file that it cannot have. Every other case does.
+/// Which cases do not run on Windows, because they show the name of a file that it cannot have, or that of a user. Every other case does.
 #[test]
 fn what_is_left_out_on_windows() {
     let left_out = |tool: &String| {
@@ -412,7 +416,7 @@ fn what_is_left_out_on_windows() {
     };
     let some: Vec<_> = tools().iter().map(left_out).filter(|(_, n)| 0 < *n).collect();
     let some: Vec<_> = some.iter().map(|(tool, n)| (&tool[..], *n)).collect();
-    assert_eq!(some, [("vdiff", 2), ("vgrep", 2), ("vhash", 62), ("vloc", 3), ("vreplace", 8), ("vsort", 2), ("vwc", 5)]);
+    assert_eq!(some, [("vdiff", 2), ("vgrep", 2), ("vhash", 62), ("vloc", 3), ("vps", 12), ("vreplace", 8), ("vsort", 2), ("vwc", 5)]);
 }
 
 /// The cases of every tool on Windows. What the files beside this one test needs signals, devices or permissions of Linux.

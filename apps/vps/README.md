@@ -27,7 +27,7 @@ What is different from `ps`:
 
 - There are no threads (`-L`, `-T`, `-m`, `H`), no signals (`s`, `X`), no `v`, `n`, `e`, `S`, `-c`, `-M`, `Z`, `q`, `-q`, `--quick-pid` and `--headers`, and no columns about
   signals, namespaces, containers and `cgroup`.
-- Users and groups have the names of `/etc/passwd` and `/etc/group`. A user that comes from a server is a number.
+- Users and groups have the names of `/etc/passwd` and `/etc/group`. A user that comes from a server is a number, and on Windows, which has neither file, each one is.
 - Without `COLUMNS`, `--cols` or `w`, lines are as long as they are, on a terminal, too: the library cannot ask a terminal for its width.
 - `-o 'user=A long title'` takes the title up to the end, as POSIX says. `ps` refuses it.
 - A tree with `--sort` has all processes, and those at the top are in the order that was asked for. `ps` 4.0.4 leaves some out (of nine children of three shells it prints four
