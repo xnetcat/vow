@@ -239,6 +239,72 @@ fn a_window_shows_the_picture_of_its_program() {
     assert!(shown == std::fs::read(&drawn).expect("a picture"), "the window shows something else: see {}", png.display());
 }
 
+/// A page whose model has so many numbers. A press adds 1 to the last one and stores it.
+fn large(fields: usize) -> String {
+    let list = |f: &dyn Fn(usize) -> String| (0..fields).map(f).collect::<Vec<_>>().join(", ");
+    let (names, types, numbers) = (list(&|i| format!("f{i}")), list(&|i| format!("f{i}: i64")), list(&|i| i.to_string()));
+    let last = fields - 1;
+    format!(
+        "import \"std/ui/dom.vow\";\nimport \"std/ui/kit.vow\";\n\n\
+         type Model : Own {{ model(text: Str, {types}) }}\ntype Msg {{ add }}\n\n\
+         fn start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {{ ui.done(Model, Msg, Model.model(\"\", {numbers})) }}\n\
+         proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {{\n  let n = s.f{last} + 1;\n  \
+         ui.store(ui.done(Model, Msg, s with {{ f{last} = n }}), \"last\", $\"{{n}}\")\n}}\n\
+         fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {{ kit.button(d, kit.Kind.plain, $\"{{s.f{last}}}\", Msg.add) }}\n\n\
+         export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) {{ dom.start(data, url, start) }}\n\
+         export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {{ dom.step(p, event, update, show) }}\n\
+         export proc page.stop(p: dom.Page(Model, Msg)) {{\n  \
+         dom.stop(p, fn(s) => match s {{ model(text, {names}) => Str.drop(text) }})\n}}\n\nproc main() {{}}\n"
+    )
+}
+
+/// The programs of `examples/ui/` and one with a much larger model have windows on every system. The functions of a window once had the model in thirty variables,
+/// and the frame of one was too large for the gallery. The optimiser takes most of the time, so only the
+/// gallery is built with it, for the system of the test.
+#[test]
+fn examples_and_a_large_model() {
+    let Some(work) = Work::new("examples") else { return };
+    let big = work.0.join("large.vow");
+    std::fs::write(&big, large(600)).expect("write");
+    let example = |name: &str| root().join(format!("examples/ui/{name}.vow"));
+    let build = |name: &str, file: &Path, target: &str| {
+        let exe = work.0.join(format!("{name}-{target}"));
+        let mut args = vec!["build", "--window", file.to_str().unwrap(), "--target", target, "-o", exe.to_str().unwrap()];
+        if (name, target) != ("gallery", native()) {
+            args.push("--no-opt");
+        }
+        let res = vow(&args);
+        assert_eq!(res.status, Some(0), "{name} for {target}: {}{}", res.stdout, res.stderr);
+    };
+    // The others find in the cache what this one has checked.
+    build("gallery", &example("gallery"), native());
+    let mut files: Vec<_> = ["gallery", "board", "mail", "settings"].map(|name| (name, example(name))).into();
+    files.push(("large", big));
+    std::thread::scope(|s| {
+        for (name, file) in &files {
+            let build = &build;
+            s.spawn(move || {
+                for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
+                    if (*name, target) != ("gallery", native()) {
+                        build(name, file, target);
+                    }
+                }
+            });
+        }
+    });
+    let program = |name: &str| work.0.join(format!("{name}-{}", native()));
+    let png = work.0.join("gallery.png");
+    work.run(&program("gallery"), "gallery", &format!("size 900 700\nkey Tab\nwait 20\npicture {}\nquit\n", png.display()));
+    let shown = std::fs::read(&png).expect("a picture");
+    assert!(shown[16..20] == 900u32.to_be_bytes() || shown[16..20] == 1800u32.to_be_bytes(), "{:?}", &shown[16..20]);
+    let dir = work.run(&program("large"), "large", "size 400 300\npress 20 20\npress 20 20\nquit\n");
+    assert_eq!(read(&dir, "last"), "601");
+    let (mut cmd, _) = work.command(Path::new(vow_bin()), "settings", "size 400 300\nquit\n");
+    cmd.args(["run", "--window", "--no-opt"]).arg(example("settings"));
+    let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+    assert_eq!((res.status, res.timed_out), (Some(0), false), "{}{}", res.stdout, res.stderr);
+}
+
 /// What AppKit gives to VoiceOver and others, asked for in the process itself; and what they do to a part.
 #[cfg(target_os = "macos")]
 #[test]
