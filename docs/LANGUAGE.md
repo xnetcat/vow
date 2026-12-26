@@ -265,7 +265,9 @@ proc main() {
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
 - Declarations are checked in order. A `fn` or `proc` may refer to itself, and the members of a group (5.9) to
-  each other; everything else refers to what is declared before it.
+  each other in their bodies; everything else refers to what is declared before it. So `ring.len` is the field of the parameter `ring`
+  before the declaration of a function `ring.len` and in its signature, and that function in its body and behind it. In the
+  fields of a type `T`, `T.c` is the field `c` of a field `T` also if the type has a constructor `c`.
 
 ### 3.6 Special forms and sugar
 
@@ -1123,7 +1125,8 @@ fn four() -> Eq(Bool, even(4), true) { auto }
    be at least 0 and smaller than that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
    `n < 1000000` in a `where`, because `2 * n` wraps around when `n` is large.
    This holds for every such call, in a proof and in a type, too, and there `g` may only occur as a call with all arguments (`E2036`). A member
-   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12).
+   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12). A call that nobody wrote counts, too:
+   `x == y` is one of `A.eq` (3.7), and `?` one of what frees a value (6.9).
 2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
    group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
 3. There is no structural recursion through several `fn`s. For types that contain each other (5.3) say how deep a call may go: `d` gets smaller at each

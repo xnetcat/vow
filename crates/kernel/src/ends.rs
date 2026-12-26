@@ -95,11 +95,23 @@ impl Group {
         Group { number, members }
     }
 
-    /// Whether each call of another member that is here is in `other`, too. One of itself puts no other member on a circle, and always needs a
-    /// smaller measure: a proof by induction that was found has some that nobody wrote.
-    pub(crate) fn within(&self, other: &Group) -> bool {
-        let known = |i: usize, m: &Member, o: &Member| m.calls.iter().all(|c| *c == i || o.calls.binary_search(c).is_ok());
-        self.members.len() == other.members.len() && self.members.iter().zip(&other.members).zip(0..).all(|((m, o), i)| known(i, m, o))
+    /// Adds the calls of `other`, a group of the same members. Whether there was one from a member to another one that was not here: a
+    /// call by itself puts nobody else on a circle.
+    pub(crate) fn add(&mut self, other: &Group) -> bool {
+        let mut new = false;
+        for (from, o) in other.members.iter().enumerate() {
+            for to in &o.calls {
+                let Some(at) = self.members.get(from).and_then(|m| m.calls.binary_search(to).err()) else { continue };
+                if let Some(m) = self.members.get_mut(from) {
+                    m.calls.insert(at, *to);
+                }
+                if let Some(m) = self.members.get_mut(*to) {
+                    m.callers.push(from);
+                }
+                new |= from != *to;
+            }
+        }
+        new
     }
 
     /// The members from which calls lead to `name`, each with the one that it calls on the shortest way there. Those that `name` calls itself

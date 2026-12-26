@@ -132,6 +132,50 @@ fn both_accept_groups() {
     }
 }
 
+/// What a `?` frees is a call that nobody wrote. `rest` is the rest of a group with it: `H.free` calls `work` again, and `work` calls
+/// `H.free` only in this way.
+fn freed_by_a_question_mark(free: &str, work: &str, value: &str) -> String {
+    format!(
+        "type H : Own {{ h(n: i64) }}
+         type R {{ ok(n: i64), error(code: i64) }}
+         proc get(n: i64) -> R {{ if n < 5 {{ R.ok(n) }} else {{ R.error(n) }} }}
+         rec {{
+           proc H.free(x: H) {free} {{
+             let h(n) = x;
+             if 0 < n {{ match work(n - 1) {{ ok(k) => Unit.unit, error(c) => Unit.unit }} }}
+           }}
+           proc work(n: i64) -> R {work} {{
+             if n <= 0 {{ R.ok(0) }} else {{ let x = H.h({value}); let v = get(n)?; let h(k) = x; R.ok(v) }}
+           }}
+         }}"
+    )
+}
+
+#[test]
+fn a_question_mark_frees_through_a_member() {
+    use vow_core::Ends;
+    // Without a measure, with one that gets smaller around the circle, and where nothing leads back.
+    let ends = |src: &str| {
+        let m = both(src);
+        let said = ["H.free", "work"].map(|n| m.decls.iter().flat_map(Decl::fns).find(|f| &*f.name == n).expect("a member").ends);
+        // The same when each is a proc of its own, which `vow check --ends` reads.
+        assert_eq!(said.map(|e| e == Ends::Always), ["H.free", "work"].map(|n| m.env.endless(n).is_empty()), "{src}");
+        said
+    };
+    assert_eq!(ends(&freed_by_a_question_mark("", "", "n - 1")), [Ends::Unsaid; 2]);
+    assert_eq!(ends(&freed_by_a_question_mark("ends by x.n", "ends by n", "n - 1")), [Ends::Always; 2]);
+    let line = freed_by_a_question_mark("", "ends by n", "n")
+        .replace("match work(n - 1) { ok(k) => Unit.unit, error(c) => Unit.unit }", "Unit.unit");
+    assert_eq!(ends(&line), [Ends::Always; 2]);
+    // Only the call that nobody wrote closes the circle, and nothing gets smaller there; then only one member has a measure.
+    let free = freed_by_a_question_mark("ends by x.n", "ends by n", "n");
+    let Err((code, said)) = elaborate(&free) else { panic!("accepted:\n{free}") };
+    assert!(code == "E2062" && said.contains("the measure of `H.free` is smaller here than that of `work`"), "{code} {said}");
+    assert!(said.contains("goal: n < n"), "{said}");
+    rejects(&freed_by_a_question_mark("", "ends by n", "n - 1"), "E2702");
+    rejects(&freed_by_a_question_mark("ends by x.n", "", "n - 1"), "E2702");
+}
+
 /// A member is a proc: it may not end, so nothing that has to be true may rest on one.
 #[test]
 fn what_the_kernel_refuses() {
@@ -454,4 +498,101 @@ fn the_second_checker_checks_the_measures_of_a_group() {
         let first = r.first.decreases.clone();
         r.first.decreases = std::mem::replace(&mut r.rest[0].decreases, first);
     });
+}
+
+const TWO_TYPES: &str = "type A { a(n: i64) }
+type B { b(n: i64) }
+rec {
+  fn A.eq(x: A, y: A) -> Bool decreases x.n { if 0 < x.n { B.b(x.n - 1) == B.b(y.n) } else { true } }
+  fn B.eq(x: B, y: B) -> Bool decreases x.n { if 0 < x.n { A.a(x.n - 1) == A.a(y.n) } else { false } }
+}
+";
+
+/// `x == y` for a type of the program is a call of its `eq` that nobody wrote. It may lead to a member, and close a circle.
+#[test]
+fn an_equality_calls_a_member() {
+    for src in [
+        // Nothing leads back from `A.eq`, before and after the one that uses it.
+        "type A { a(n: i64) }
+         rec {
+           fn A.eq(x: A, y: A) -> Bool decreases 1 { x.n == y.n }
+           fn find(x: A, n: i64) -> Bool decreases n { if n <= 0 { x == A.a(n) } else { find(x, n - 1) } }
+         }",
+        "type A { a(n: i64) }
+         rec {
+           fn find(x: A, n: i64) -> Bool decreases n { if n <= 0 { x != A.a(n) } else { find(x, n - 1) } }
+           fn A.eq(x: A, y: A) -> Bool decreases 1 { x.n == y.n }
+         }",
+        // A circle that only the two `==` make, and one of three in which one call is written.
+        TWO_TYPES,
+        "type A { a(n: i64) }
+         rec {
+           fn A.eq(x: A, y: A) -> Bool decreases x.n { if 0 < x.n { step(x.n - 1) } else { y.n == 0 } }
+           fn step(n: i64) -> Bool decreases n { if 0 < n { last(n - 1) } else { true } }
+           fn last(n: i64) -> Bool decreases n { if 0 < n { A.a(n - 1) == A.a(n) } else { false } }
+         }",
+    ] {
+        let m = both(src);
+        // The group of a program that was read from the cache is made from these bodies. It has the same circles.
+        let mut again = elaborate(src.split("rec {").next().expect("the types")).unwrap_or_else(|(_, d)| panic!("{d}")).env;
+        again.assume_decl(m.decls.last().expect("the group")).expect("it is taken from the cache");
+        let names: Vec<_> = m.decls.last().expect("the group").fns().map(|f| f.name.clone()).collect();
+        for a in &names {
+            assert_eq!(m.env.depth(a), again.depth(a), "{a}\n{src}");
+            names.iter().for_each(|b| assert_eq!(m.env.call_each_other(a, b), again.call_each_other(a, b), "{a}, {b}\n{src}"));
+        }
+    }
+    let m = both(TWO_TYPES);
+    assert!(m.env.call_each_other("A.eq", "B.eq") && m.env.call_each_other("B.eq", "A.eq"));
+}
+
+/// The same with a circle whose measure does not get smaller at the call that nobody wrote. It is that call which is named.
+#[test]
+fn attack_a_circle_that_an_equality_closes() {
+    for (src, calls) in [
+        (
+            "type A { a(n: i64) }
+             rec {
+               fn A.eq(x: A, y: A) -> Bool decreases 5 { find(x, y.n) }
+               fn find(x: A, n: i64) -> Bool decreases 4 { x == A.a(n) }
+             }",
+            "`A.eq` is smaller here than that of `find`",
+        ),
+        (&TWO_TYPES.replace("B.b(x.n - 1)", "B.b(x.n)"), "`B.eq` is smaller here than that of `A.eq`"),
+        (&TWO_TYPES.replace("A.a(x.n - 1)", "A.a(x.n + 1)"), "`A.eq` is smaller here than that of `B.eq`"),
+    ] {
+        let Err((code, said)) = elaborate(src) else { panic!("accepted:\n{src}") };
+        assert!(code == "E2037" && said.contains(calls), "{code} {said}\n{src}");
+    }
+    // The second checker, from the terms alone.
+    for at in [0, 1] {
+        recheck_rejects(TWO_TYPES, "E2633", |r| member(r, at).decreases = Some(int(1)));
+    }
+}
+
+/// A `fn` with a `?` that frees through a member: no circle, one that gets smaller, and one that does not.
+#[test]
+fn a_question_mark_in_a_function() {
+    let src = |measure: &str, work: &str, value: &str| {
+        format!(
+            "type H : Own {{ h(n: i64) }}
+             type R {{ ok(n: i64), error(code: i64) }}
+             fn get(n: i64) -> R {{ if n < 5 {{ R.ok(n) }} else {{ R.error(n) }} }}
+             fn both(a: R, b: Unit) -> Unit {{ Unit.unit }}
+             rec {{
+               fn H.free(x: H) -> Unit decreases {measure} {{ let h(n) = x; if 0 < n && n < 100 {{ {work} }} else {{ Unit.unit }} }}
+               fn work(n: i64) -> R decreases n {{
+                 if n <= 0 {{ R.ok(0) }} else {{ let x = H.h({value}); let v = get(n)?; let h(k) = x; if 1 < n {{ work(n - 2) }} else {{ R.ok(v) }} }}
+               }}
+             }}"
+        )
+    };
+    let m = both(&src("7", "Unit.unit", "n"));
+    assert!(!m.env.call_each_other("work", "H.free"));
+    let m = both(&src("x.n", "both(work(n - 1), Unit.unit)", "n - 1"));
+    assert!(m.env.call_each_other("work", "H.free"));
+    for bad in [src("x.n", "both(work(n - 1), Unit.unit)", "n"), src("x.n + 1", "both(work(n), Unit.unit)", "n - 1")] {
+        let Err((code, said)) = elaborate(&bad) else { panic!("accepted:\n{bad}") };
+        assert!(code == "E2062" && said.contains("the measure of `H.free` is smaller here than that of `work`"), "{code} {said}");
+    }
 }

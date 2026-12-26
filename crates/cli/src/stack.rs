@@ -105,8 +105,8 @@ impl Report {
         let functions = if env.decl("main").is_none() { library_functions(&vow_lower::interface(env)) } else { Vec::new() };
         if window || functions.is_empty() {
             let (program, nesting) = match window {
-                true => vow_lower::lower_tests_counted(env, &[crate::load::WINDOW_START], 0, 1)?,
-                false => vow_lower::lower_counted(env)?,
+                true => vow_lower::lower_tests_counted(checked.given(), &[crate::load::WINDOW_START], 0, 1)?,
+                false => vow_lower::lower_counted(checked.given())?,
             };
             let (_, used) = crate::emit_native(checked, program.clone(), &nesting, target, &options)?;
             return Ok(Report::new(checked, target, &program, &nesting, &used, &[]));
@@ -116,7 +116,7 @@ impl Report {
         let library = vow_backend::Library { kind: vow_backend::Kind::Object, name: "f.o".into(), symbols };
         let options = vow_backend::Options { library: Some(library), ..options };
         let target = if crate::library::possible(target) { target } else { Target::LinuxX86_64 };
-        let (program, nesting) = vow_lower::lower_library_counted(env)?;
+        let (program, nesting) = vow_lower::lower_library_counted(checked.given())?;
         let (_, used) = crate::emit_native(checked, program.clone(), &nesting, target, &options)?;
         Ok(Report::new(checked, target, &program, &nesting, &used, &functions))
     }
