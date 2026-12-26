@@ -63,7 +63,10 @@ pub fn elaborate(p: &Program) -> Option<Elaborated> {
                 parsed = Some(files);
                 break;
             }
-            Err(_) if attempt < 2 && p.retry => std::thread::sleep(Duration::from_millis(500)),
+            // One with an import never parses here, however often one tries.
+            Err(_) if attempt < 2 && p.retry && !p.sources.iter().any(|s| s.contains("import \"")) => {
+                std::thread::sleep(Duration::from_millis(500));
+            }
             Err(_) => break,
         }
     }
