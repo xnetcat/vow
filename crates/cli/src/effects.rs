@@ -134,6 +134,8 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.lstat_once", &[Kind::ReadFiles]),
     ("fs.fstat_once", &[Kind::ReadFiles]),
     ("fs.entries_once", &[Kind::ReadFiles]),
+    ("fs.current_once", &[Kind::ReadFiles]),
+    ("fs.read_link_once", &[Kind::ReadFiles]),
     ("fs.seek_once", &[]),
     ("fs.sync_once", &[]),
     ("fs.rename_once", &[Kind::WriteFiles]),
@@ -201,6 +203,13 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("term.screen_once", &[]),
     ("term.hold_once", &[]),
     ("term.release_once", &[]),
+    ("net.number", &[]),
+    ("net.watch_once", &[Kind::Network]),
+    ("hard.processor_once", &[]),
+    ("hard.cipher_once", &[]),
+    ("hard.multiply_once", &[]),
+    ("hard.digest_once", &[]),
+    ("hard.digest_text_once", &[]),
 ];
 
 /// Procs of the library whose call says more than their body: the kinds of `env.args` and `env.var`,

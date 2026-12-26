@@ -119,6 +119,11 @@ impl Uses {
         self.has_sys(SysOp::Hold) || self.has_sys(SysOp::Release)
     }
 
+    /// Whether the program asks what the processor has.
+    pub(crate) fn crypt(&self) -> bool {
+        [SysOp::Processor, SysOp::Cipher, SysOp::Multiply, SysOp::Digest].iter().any(|op| self.has_sys(*op))
+    }
+
     fn note(&mut self, op: PrimOp) {
         match op {
             PrimOp::Load64

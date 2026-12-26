@@ -36,7 +36,7 @@ use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::stack::StackUse;
 use crate::state::arm::FRONT;
 use crate::x86par::Records;
-use crate::{a64c, a64mac, a64par, a64proc, elf, foreign, large, macho, object, BackendError, Target};
+use crate::{a64c, a64mac, a64par, a64proc, crypt, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,6 +410,9 @@ impl Runtime {
             self.start_library(asm, program, data);
             return self.routines(asm, program, handler, data);
         }
+        if self.uses.crypt() && self.linux() {
+            crypt::a64::detect(self, asm);
+        }
         if self.linux() && self.uses.foreign {
             a64c::enter(self, asm);
         }
@@ -420,6 +423,9 @@ impl Runtime {
             if self.way.deletes_itself {
                 a64mac::delete_itself(self, asm);
             }
+        }
+        if self.uses.crypt() && !self.linux() {
+            crypt::a64::detect(self, asm);
         }
         asm.put(mov(29, ZR));
         self.handle_faults(asm, handler);
@@ -485,6 +491,9 @@ impl Runtime {
         }
         if self.uses.secret != 0 {
             self.draw_secret(asm);
+        }
+        if self.uses.crypt() {
+            crypt::a64::detect(self, asm);
         }
         asm.call(self.foreign.start);
         back(asm, 20, 21, 16);
@@ -1191,7 +1200,9 @@ impl Runtime {
             asm.put(a64::cmp(9, i as u8));
             asm.jump_if(Cc::Ne, long);
         }
-        if self.linux() {
+        if crypt::is(row.op) {
+            crypt::a64::operation(self, asm, row.op);
+        } else if self.linux() {
             self.linux_operation(asm, row.op);
         } else {
             a64mac::operation(self, asm, row.op);
@@ -1293,11 +1304,22 @@ impl Runtime {
             SysOp::Nonblock => self.svc(asm, 29),
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
+            SysOp::Watch => {
+                // The size of the entries becomes their number.
+                asm.put(a64::extract(false, 1, 1, 3, 61));
+                self.svc(asm, 73);
+            }
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Discard => self.svc(asm, 233),
             SysOp::Wait => self.svc(asm, 260),
             SysOp::Kill => self.svc(asm, 129),
             SysOp::Getpid => self.svc(asm, 172),
             SysOp::Spawn | SysOp::Screen | SysOp::Pty | SysOp::Hold | SysOp::Release => self.several(asm, op),
+            SysOp::Getcwd => self.svc(asm, 17),
+            SysOp::Readlink => {
+                at_current(asm, 3);
+                self.svc(asm, 78); // readlinkat
+            }
         }
     }
 

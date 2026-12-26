@@ -37,6 +37,7 @@
 //! `flush` did.
 
 use crate::check::Uses;
+use crate::crypt;
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{self, Asm, Label};
@@ -506,6 +507,9 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
 
 /// The operation itself, which returns.
 fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
+    if crypt::is(row.op) {
+        return crypt::x86::emit_operation(asm, row.op);
+    }
     if x86mac::is_mac(asm) {
         return x86mac::perform(asm, row, threads);
     }
@@ -516,6 +520,10 @@ fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
         SysOp::Hold => x86proc::emit_hold(asm, place, rt.release),
         SysOp::Release => asm.jmp(rt.release),
         _ => {
+            if row.op == SysOp::Watch {
+                // The size of the entries becomes their number: shr rsi, 3.
+                asm.bytes(&[0x48, 0xC1, 0xEE, 0x03]);
+            }
             mov_r_imm(asm, RAX, row.number, false);
             asm.bytes(&SYSCALL);
             asm.bytes(&[0xC3]);

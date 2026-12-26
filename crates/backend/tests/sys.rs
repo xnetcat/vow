@@ -270,7 +270,7 @@ fn every_kind_of_name_gives_the_same_answer() {
     for (kind, name) in names.iter().enumerate() {
         let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
         work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
-        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
+        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat, SysOp::Readlink].map(|op| one(op, kind as i64)));
         work.extend(
             names
                 .iter()
@@ -315,6 +315,7 @@ fn every_kind_of_name_gives_the_same_answer() {
                     s.sys(op, &[first, second]);
                 }
                 SysOp::Stat | SysOp::Lstat => s.sys(op, &[first, BUF]),
+                SysOp::Readlink => s.sys(op, &[first, BUF, 64]),
                 _ => s.sys(op, &[first]),
             }
         }
@@ -524,16 +525,41 @@ fn files_that_are_waited_for() {
     poll(&mut s, 6, 3, 1, -1); // POLLHUP
     s.sys(SysOp::Nonblock, &[6, 0x5421, no]);
     poll(&mut s, 99, 3, 1, -1); // POLLNVAL
+                                // The same with `Watch`, of three and of one: 5 ms, and never less than nothing.
+    let watch = |s: &mut Steps, handles: &[i64], ns: i64| {
+        s.push(store64(int(BUF + 128), int(0)));
+        s.push(store64(int(BUF + 136), int(ns)));
+        for (i, h) in handles.iter().enumerate() {
+            s.push(store64(int(BUF + 144 + 8 * i as i64), int(h | 1 << 32)));
+        }
+        s.sys(SysOp::Watch, &[BUF + 144, 8 * handles.len() as i64, BUF + 128, 0, 0]);
+        for i in 0..handles.len() as i64 {
+            s.push(print(prim(PrimOp::ShrU, vec![load64(int(BUF + 144 + 8 * i)), int(48)])));
+        }
+    };
+    watch(&mut s, &[3, 6, 99], 5_000_000);
+    watch(&mut s, &[6], 5_000_000);
+    watch(&mut s, &[], 0);
     let p = s.program(int(7));
     // On macOS what is over can be read as well: `POLLHUP | POLLIN`.
     let want = |port: &str, over: i64| {
         let first = format!("0\n{}\n0\n0\n0\n0\n0\n0\n0\n5\n0\n0\nport {port}\n", 3 | 4i64 << 32);
-        first + &format!("1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n")
+        first
+            + &format!(
+                "1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n2\n{over}\n0\n32\n0\n0\n0\n"
+            )
     };
     let port = |out: &str| out.lines().find_map(|l| l.strip_prefix("port ").map(String::from)).expect("a port");
 
     let mut it = Interpreter::new(&p).expect("valid");
-    it.world_mut().add_incoming(vec![Event::Pause(3_000_000), Event::Data(b"hello".to_vec()), Event::Silence, Event::Silence]);
+    it.world_mut().add_incoming(vec![
+        Event::Pause(3_000_000),
+        Event::Data(b"hello".to_vec()),
+        Event::Silence,
+        Event::Silence,
+        Event::Silence,
+        Event::Silence,
+    ]);
     assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
     let out = String::from_utf8(it.take_output()).expect("text");
     assert_eq!(out, want(&port(&out), 16));
@@ -830,7 +856,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
         .map(|(i, a)| match a {
             SysArg::Is(n) => *n,
             SysArg::Text => TEXT, // empty text: no such file
-            SysArg::Reads(_) | SysArg::Writes(_) => BUF + 256 * i as i64,
+            SysArg::Reads(_) | SysArg::Writes(_) | SysArg::Updates(Extent::Operand(_)) => BUF + 256 * i as i64,
             SysArg::Updates(_) => TEXT + 8, // a length of 0
             // No flags: a newer Linux may give one a meaning that the world does not know.
             SysArg::Int if op == SysOp::Open => 0,
@@ -850,17 +876,20 @@ fn harmless(op: SysOp) -> Vec<i64> {
 
 #[test]
 fn every_operation_runs_on_every_target() {
+    // `crypt.rs` has the last four, which no system performs.
+    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor);
     let mut s = Steps::new();
-    for row in SYS_TABLE {
+    for row in rows() {
         s.sys(row.op, &harmless(row.op));
     }
     let p = s.program(int(0));
     vow_backend::validate(&p).expect("valid");
-    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
-    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait);
-    // And those that find nothing wrong (`only_the_pages_that_are_discarded_change`, `programs_are_started`).
-    let fine = |op| matches!(op, SysOp::Discard | SysOp::Getpid | SysOp::Release | SysOp::Pty);
-    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op) && !fine(r.op)).collect();
+    // The three that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
+    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait | SysOp::Watch);
+    // And those that find nothing wrong (`only_the_pages_that_are_discarded_change`, `programs_are_started`,
+    // `the_directory_in_which_it_runs`).
+    let fine = |op| matches!(op, SysOp::Discard | SysOp::Getpid | SysOp::Release | SysOp::Pty | SysOp::Getcwd);
+    let table: Vec<_> = rows().filter(|r| !waits(r.op) && !fine(r.op)).collect();
     let mut s = Steps::new();
     for row in &table {
         s.sys(row.op, &harmless(row.op));
@@ -880,8 +909,7 @@ fn every_operation_runs_on_every_target() {
         }
     }
     // The module passes each number, the operands and zeros to `vow.sys`.
-    let calls = SYS_TABLE
-        .iter()
+    let calls = rows()
         .map(|r| {
             let mut c = vec![r.number];
             c.extend(harmless(r.op));
@@ -1045,6 +1073,26 @@ fn only_the_pages_that_are_discarded_change() {
     for mode in NATIVE_MODES {
         let got = output(&mut Command::new(&install(&p, mode).0));
         assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want.clone(), Some(0)), "{mode:?}");
+    }
+}
+
+/// The name of the directory and the zero behind it count, and without room for them nothing is written.
+#[test]
+fn the_directory_in_which_it_runs() {
+    let mut s = Steps::new();
+    s.push(store64(int(BUF), int(7)));
+    s.sys(SysOp::Getcwd, &[BUF, 1]);
+    s.push(print(load64(int(BUF))));
+    s.sys(SysOp::Getcwd, &[BUF, 4096]);
+    s.sys(SysOp::Getcwd, &[BUF, 2]);
+    let p = s.program(int(0));
+    assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), "-34\n7\n2\n2\n");
+    let here = std::env::temp_dir().canonicalize().expect("a directory");
+    let bytes = here.as_os_str().len() + 1;
+    for mode in NATIVE_MODES {
+        let got = output(Command::new(&install(&p, mode).0).current_dir(&here).env("PWD", "/elsewhere"));
+        let want = format!("-34\n7\n{bytes}\n-34\n");
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want, Some(0)), "{mode:?}");
     }
 }
 

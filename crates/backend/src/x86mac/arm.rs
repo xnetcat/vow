@@ -477,7 +477,8 @@ mod tests {
         let main = Func { name: "main".into(), params: 0, locals: vec![], ret: Ty::I64, body: Expr::Int(0) };
         let p = Program { types: vec![], funcs: vec![main], main: FuncId(0), imports: vec![], exports: vec![], data: vec![] };
         let records = Records::new(&p, &Layout::new(&p.types).unwrap());
-        let all: Vec<_> = SYS_TABLE.iter().map(|r| r.op).collect();
+        // Those of `crypt.rs` are instructions, and x86-64 has its own.
+        let all: Vec<_> = SYS_TABLE.iter().map(|r| r.op).filter(|op| !crate::crypt::is(*op)).collect();
         let sets = all.iter().map(|op| vec![*op]).chain([all.clone()]);
         for (ops, threads) in sets.flat_map(|s| [(s.clone(), false), (s, true)]) {
             let mut uses = Uses { spawn: threads, memory: true, ..Uses::default() };

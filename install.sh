@@ -2,6 +2,10 @@
 # Installs the `vow` command from the releases of https://github.com/xnetcat/vow.
 #
 #   curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s -- --tools
+#
+# With `--tools` it also installs the tools that are written in Vow: vgrep, vjq and the others of apps/. A program
+# of another origin that has the name of one of them stays, unless `--force` is there, too.
 #
 # It downloads the archive for this system and SHA256SUMS, checks the sum and puts `vow` into
 # ~/.local/bin. It never uses sudo. The sums come from the same place as the archive: they
@@ -73,12 +77,52 @@ platform() {
   esac
 }
 
+# Downloads the archive $1, checks its sum and unpacks it into $work/$2.
+fetch() {
+  want=$(awk -v file="$1" '$2 == file || $2 == "*" file { print $1 }' "$work/SHA256SUMS")
+  [ -n "$want" ] || fail "this release has no $1; build from source: https://github.com/xnetcat/vow"
+  download "$base/$1" "$work/$1"
+  have=$(sha256 "$work/$1")
+  [ "$want" = "$have" ] || fail "the checksum of $1 is $have, not $want; nothing was installed"
+  mkdir "$work/$2"
+  tar -xzf "$work/$1" -C "$work/$2"
+}
+
+# Copies the program $1 into $staged, beside the place where it belongs, and tries it: `$1 $2` has to work. Nothing
+# is replaced yet.
+stage() {
+  name=${1##*/}
+  [ -f "$1" ] && [ ! -L "$1" ] || fail "the archive does not hold the file \`$name\`; nothing was installed"
+  [ ! -d "$dir/$name" ] || fail "$dir/$name is a directory; nothing was installed"
+  cp "$1" "$staged/$name"
+  chmod 755 "$staged/$name"
+  "$staged/$name" "$2" </dev/null >/dev/null 2>&1 ||
+    fail "the downloaded \`$name\` does not run on this system; nothing was installed"
+}
+
+# Whether there is something in the place of the tool $1 that this script did not put there. It writes down the sums
+# of the tools that it installs.
+foreign() {
+  [ -e "$dir/$1" ] || [ -L "$dir/$1" ] || return 1
+  [ -f "$dir/$1" ] && [ -f "$dir/$list" ] || return 0
+  sum=$(sha256 "$dir/$1")
+  ! grep -qx "$sum  $1" "$dir/$list"
+}
+
 main() {
+  tools=
+  force=
+  for option in "$@"; do
+    case "$option" in
+      --tools) tools=yes ;;
+      --force) force=yes ;;
+      *) fail "there is no option $option, only --tools and --force" ;;
+    esac
+  done
   need uname
   need tar
   need mktemp
   target=$(platform)
-  archive="vow-$target.tar.gz"
   if [ -n "${VOW_BASE_URL:-}" ]; then
     base=$VOW_BASE_URL
     VOW_HTTPS_ONLY=
@@ -95,30 +139,59 @@ main() {
 
   work=$(mktemp -d)
   staged=
-  trap 'rm -rf "$work"; [ -z "$staged" ] || rm -f "$staged"' EXIT
+  trap 'rm -rf "$work"; [ -z "$staged" ] || rm -rf "$staged"' EXIT
   trap 'exit 1' HUP INT TERM
 
   download "$base/SHA256SUMS" "$work/SHA256SUMS"
-  want=$(awk -v file="$archive" '$2 == file || $2 == "*" file { print $1 }' "$work/SHA256SUMS")
-  [ -n "$want" ] || fail "this release has no $archive; build from source: https://github.com/xnetcat/vow"
-  download "$base/$archive" "$work/$archive"
-  have=$(sha256 "$work/$archive")
-  [ "$want" = "$have" ] || fail "the checksum of $archive is $have, not $want; nothing was installed"
-
-  tar -xzf "$work/$archive" -C "$work" vow
-  [ -f "$work/vow" ] && [ ! -L "$work/vow" ] || fail "$archive does not hold the file \`vow\`"
+  # Both are there and right before anything is installed.
+  fetch "vow-$target.tar.gz" vow
+  [ -z "$tools" ] || fetch "vow-tools-$target.tar.gz" tools
   mkdir -p "$dir"
-  # Copied next to the target first and then renamed: a `vow` that is running, or an
-  # install that is interrupted, never sees half of a file.
-  staged=$(mktemp "$dir/.vow.XXXXXX")
-  cp "$work/vow" "$staged"
-  chmod 755 "$staged"
-  "$staged" --version >/dev/null 2>&1 || fail "the downloaded \`vow\` does not run on this system"
-  [ ! -d "$dir/vow" ] || fail "$dir/vow is a directory"
-  mv -f "$staged" "$dir/vow"
-  staged=
-
+  # Everything is copied next to its place and tried before the first program is replaced, and then each is renamed: a
+  # program that is running, or an install that is interrupted, never sees half of a file.
+  staged=$(mktemp -d "$dir/.vow.XXXXXX")
+  list=.vow-tools
+  stage "$work/vow/vow" --version
+  installed=
+  left=
+  if [ -n "$tools" ]; then
+    for program in "$work"/tools/*; do
+      name=${program##*/}
+      [ "$name" != LICENSE ] || continue
+      stage "$program" --help
+      if [ -z "$force" ] && foreign "$name"; then
+        left="$left $name"
+      else
+        installed="$installed $name"
+      fi
+    done
+    [ -n "$installed$left" ] || fail "the archive holds no tools; nothing was installed"
+    for name in $installed; do
+      echo "$(sha256 "$staged/$name")  $name"
+    done > "$staged/$list"
+    # Sums of tools that are not in this archive, or are left as they are, stay.
+    if [ -f "$dir/$list" ]; then
+      while read -r sum name; do
+        case " $installed " in
+          *" $name "*) ;;
+          *) echo "$sum  $name" ;;
+        esac
+      done < "$dir/$list" >> "$staged/$list"
+    fi
+  fi
+  mv -f "$staged/vow" "$dir/vow"
   echo "installed $dir/vow"
+  if [ -n "$tools" ]; then
+    # The list first: a tool that is not replaced after all is only taken for one of somebody else.
+    mv -f "$staged/$list" "$dir/$list"
+    for name in $installed; do
+      mv -f "$staged/$name" "$dir/$name"
+    done
+    [ -z "$installed" ] || echo "installed$installed in $dir"
+    for name in $left; do
+      echo "left $dir/$name as it is: this script did not install it; --tools --force replaces it"
+    done
+  fi
   case ":${PATH:-}:" in
     *":$dir:"*) ;;
     *) echo "note: $dir is not in PATH" ;;

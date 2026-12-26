@@ -192,10 +192,10 @@ proc header_is(ref q: http.Request, ref name: Str, what: Str) -> Bool {
 
 // Whether the request is for this server by the name that only this machine has for it, and does not come from a page of
 // another site: a page anywhere can make a browser on this machine send requests here.
-proc is_ours(ref q: http.Request, port: i64) -> Bool {
+proc is_ours(ref w: http.Waiting, ref q: http.Request, port: i64) -> Bool {
   let known = header_is(q, "host", $"127.0.0.1:{port}")
     || header_is(q, "host", $"localhost:{port}");
-  known && site.is_own(q)
+  known && site.is_own(w, q)
 }
 
 // The jobs, unless the request says that it has them in the version that they have.
@@ -226,10 +226,10 @@ proc file_of(ref s: site.Site, ref path: Str, get: Bool) -> http.Response {
   }
 }
 
-proc route(s: Server, ref q: http.Request, ref path: Str) -> Answer() {
+proc route(s: Server, ours: Bool, ref q: http.Request, ref path: Str) -> Answer() {
   let get = is(q.method, "GET") || is(q.method, "HEAD");
   let post = is(q.method, "POST");
-  if !is_ours(q, s.port) {
+  if !ours {
     answer(s, plain(403, "This request does not come from the page of this server."))
   } else if is(path, "/") {
     if get {
@@ -254,9 +254,9 @@ proc route(s: Server, ref q: http.Request, ref path: Str) -> Answer() {
   }
 }
 
-proc answer_to(s: Server, q: http.Request) -> Answer() {
+proc answer_to(s: Server, ours: Bool, q: http.Request) -> Answer() {
   let path = http.path(q.target);
-  let r = route(s, q, path);
+  let r = route(s, ours, q, path);
   Str.drop(path);
   http.drop_request(q);
   r
@@ -268,7 +268,9 @@ fn Jobs() -> Own { shared.Cell(Server) }
 
 // Answers with the jobs to itself. The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(jobs: Jobs(), w: http.Waiting, q: http.Request) -> http.Turn(Jobs()) {
-  let mk(status, headers, body) = shared.use(jobs, q, answer_to);
+  let mk(status, headers, body) = shared.use(
+    jobs, q, proc(s, q) => answer_to(s, is_ours(w, q, s.port), q)
+  );
   http.Turn.go(
     Jobs(), jobs,
     http.respond(

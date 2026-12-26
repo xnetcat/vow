@@ -830,6 +830,24 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             rt.checked(asm, "_sigprocmask");
             asm.add_imm(SP, SP, 80);
         }
+        SysOp::Watch => {
+            // poll(x0, how many entries, milliseconds, rounded up)
+            asm.put(a64::extract(false, 1, 1, 3, 61));
+            asm.put(load(Mem::X, 9, 2, 0));
+            asm.put(load(Mem::X, 10, 2, 8));
+            asm.mov_imm(11, 2_000_000);
+            asm.put(a64::cmp(9, 11));
+            asm.put(a64::select(a64::Else::Same, 9, 9, 11, Cc::Lo));
+            asm.mov_imm(11, 1000);
+            asm.put(a64::madd(false, 9, 9, 11, ZR));
+            asm.mov_imm(11, 999_999);
+            asm.put(a64::add(10, 10, 11));
+            asm.mov_imm(11, 1_000_000);
+            asm.put(a64::udiv(10, 10, 11));
+            asm.put(a64::add(2, 9, 10));
+            rt.checked(asm, "_poll");
+        }
+        SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
         SysOp::Sigwait => {
             // It gives the number of an error, and the signal in memory.
             let failed = asm.label();
@@ -847,6 +865,24 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         // `madvise` only marks the pages there, and they count until the system is short of memory. New ones in their
         // place are what the call gives on Linux.
         SysOp::Discard => rt.map_again(asm),
+        SysOp::Getcwd => {
+            // It gives its first operand, or 0 for an error.
+            let (there, byte, out) = (asm.label(), asm.label(), asm.label());
+            rt.function(asm, "_getcwd");
+            asm.jump_not_zero(0, there);
+            asm.mov_imm(0, -1);
+            rt.or_error(asm);
+            asm.jump(out);
+            asm.bind(there);
+            asm.put(mov(9, 0));
+            asm.bind(byte);
+            asm.put(load(Mem::B, 10, 9, 0));
+            asm.add_imm(9, 9, 1);
+            asm.jump_not_zero(10, byte);
+            asm.put(a64::sub(0, 9, 0));
+            asm.bind(out);
+        }
+        SysOp::Readlink => long(rt, asm, "_readlink"),
         SysOp::Wait => {
             // [0]: where the status goes. Its lowest 7 bits are the number of a signal, or 0.
             let same = asm.label();

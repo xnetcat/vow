@@ -860,7 +860,7 @@ fn a_module_comes_with_its_types() {
     write("good.ts", good);
     let deno = |args: &[&str]| {
         let mut c = std::process::Command::new("deno");
-        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1"), Duration::from_secs(60))
+        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1").env_remove("FORCE_COLOR"), Duration::from_secs(60))
     };
     if std::process::Command::new("deno").arg("--version").output().is_err() {
         println!("skipped: the check of the types, for which there is no Deno");

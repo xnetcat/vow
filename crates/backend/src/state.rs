@@ -60,6 +60,8 @@ pub(crate) mod x86 {
         AVX2 = PAGE + 32, 1;
         /// Whether the heap still asks for large pages (`large.rs`).
         WISH = PAGE + 40, 8;
+        /// What `Processor` gives, for the whole run (`crypt/x86.rs`).
+        PROCESSOR = PAGE + 48, 8;
         /// The output (`x86rt.rs`): how much is held back, whether it is at all, a `struct pollfd` and a `struct termios`.
         HELD = PAGE + 64, 8;
         MODE = PAGE + 72, 8;

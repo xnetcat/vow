@@ -12,6 +12,7 @@
 //! `sockaddr_in6`. It has no links, no permissions and no devices, and an operation that
 //! would wait for ever yields `EAGAIN`, as if a time limit had passed.
 
+use crate::crypt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use vow_ir::SysOp;
@@ -33,6 +34,7 @@ const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
 const ENOTSOCK: i64 = 88;
 const EMSGSIZE: i64 = 90;
+const ERANGE: i64 = 34;
 const EADDRINUSE: i64 = 98;
 const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
@@ -107,6 +109,8 @@ enum Kind {
         v6: bool,
         bound: Option<SocketAddr>,
         arrived: VecDeque<(SocketAddr, Vec<u8>)>,
+        /// It is connected to itself: what it sends arrives.
+        own: bool,
     },
     /// An end of the pipe with this number; `true`: the one to write to.
     Pipe(usize, bool),
@@ -328,6 +332,9 @@ impl World {
 
     /// Performs an operation whose ranges were checked against `memory`.
     pub(crate) fn perform(&mut self, op: SysOp, args: &[i64], memory: &mut [u8], output: &mut Vec<u8>) -> i64 {
+        if crypt::is(op) {
+            return instructions(op, args, memory);
+        }
         let n = self.operations;
         self.operations += 1;
         let waits = matches!(
@@ -513,13 +520,18 @@ impl World {
                 // The low bits are the type; the rest are SOCK_CLOEXEC and SOCK_NONBLOCK.
                 self.add(match a[1] & 0xF {
                     1 => Kind::Socket { v6, bound: None },
-                    2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new() },
+                    2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new(), own: false },
                     _ => return Err(EINVAL),
                 })
             }
             SysOp::Connect => {
                 let far = address(&memory[at(1)..][..at(2)])?;
                 let near = self.unused_address(far.is_ipv6());
+                if let Kind::Datagram { bound, own, .. } = self.kind(a[0])? {
+                    // Only with itself, which is a way to wake a thread that waits for it.
+                    *own = *bound == Some(far);
+                    return if *own { Ok(0) } else { Err(ECONNREFUSED) };
+                }
                 match self.kind(a[0])? {
                     Kind::Socket { v6, .. } if *v6 == far.is_ipv6() => {}
                     Kind::Socket { .. } => return Err(EAFNOSUPPORT),
@@ -648,35 +660,15 @@ impl World {
                 Ok(0)
             }
             SysOp::Poll => {
-                let polled = [0, 8].map(|i| {
-                    let entry = at(0) + i;
-                    let handle = i64::from(i32::from_le_bytes(memory[entry..][..4].try_into().unwrap()));
-                    (entry, handle, u16::from_le_bytes(memory[entry + 4..][..2].try_into().unwrap()))
-                });
                 let limit = (a[2] >= 0).then(|| a[2].saturating_mul(1_000_000));
-                let first = polled.iter().filter_map(|(_, h, asked)| Some(self.polled(*h, *asked)?.0)).min();
-                let waited = match (first, limit) {
-                    (Some(ns), Some(limit)) => Some(ns.min(limit)),
-                    (ns, limit) => ns.or(limit),
-                };
-                self.pass(waited.unwrap_or(0));
-                let mut ready = 0;
-                for (entry, handle, asked) in polled {
-                    let mut so = 0;
-                    match self.polled(handle, asked) {
-                        Some((ns, what)) if Some(ns) <= waited => so = what,
-                        _ => {}
-                    }
-                    self.waited(handle, waited.unwrap_or(0), so == 0);
-                    memory[entry + 6..][..2].copy_from_slice(&so.to_le_bytes());
-                    ready += i64::from(so != 0);
-                }
-                // Without a limit nothing that could happen is left, but another thread may do something.
-                if waited.is_none() {
-                    return Err(EINTR);
-                }
-                Ok(ready)
+                self.poll(&mut memory[at(0)..][..16], limit)
             }
+            SysOp::Watch => {
+                let word = |at: usize| i64::from_le_bytes(memory[at..][..8].try_into().unwrap());
+                let limit = word(at(2)).saturating_mul(NS).saturating_add(word(at(2) + 8));
+                self.poll(&mut memory[at(0)..][..a[1] as usize / 8 * 8], Some(limit))
+            }
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Pipe => {
                 if a[1] & !0o2_004_000 != 0 {
                     return Err(EINVAL);
@@ -710,7 +702,53 @@ impl World {
                 memory[at(0)..][..at(1)].fill(0xDB);
                 Ok(0)
             }
+            SysOp::Getcwd => {
+                if at(1) < 2 {
+                    return Err(ERANGE);
+                }
+                memory[at(0)..][..2].copy_from_slice(b"/\0");
+                Ok(2)
+            }
+            // There are no links here.
+            SysOp::Readlink => {
+                if a[2] <= 0 {
+                    return Err(EINVAL);
+                }
+                self.node(&text(memory, a[0])).and(Err(EINVAL))
+            }
         }
+    }
+
+    /// `poll` of these entries, which has `limit` nanoseconds.
+    fn poll(&mut self, entries: &mut [u8], limit: Option<i64>) -> Result<i64, i64> {
+        let polled: Vec<_> = entries
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|e| (i64::from(i32::from_le_bytes([e[0], e[1], e[2], e[3]])), u16::from_le_bytes([e[4], e[5]])))
+            .collect();
+        let first = polled.iter().filter_map(|(h, asked)| Some(self.polled(*h, *asked)?.0)).min();
+        let waited = match (first, limit) {
+            (Some(ns), Some(limit)) => Some(ns.min(limit)),
+            (ns, limit) => ns.or(limit),
+        };
+        self.pass(waited.unwrap_or(0));
+        let mut ready = 0;
+        for (entry, (handle, asked)) in entries.as_chunks_mut::<8>().0.iter_mut().zip(polled) {
+            let mut so = 0;
+            match self.polled(handle, asked) {
+                Some((ns, what)) if Some(ns) <= waited => so = what,
+                _ => {}
+            }
+            self.waited(handle, waited.unwrap_or(0), so == 0);
+            entry[6..].copy_from_slice(&so.to_le_bytes());
+            ready += i64::from(so != 0);
+        }
+        // Without a limit nothing that could happen is left, but another thread may do something.
+        if waited.is_none() {
+            return Err(EINTR);
+        }
+        Ok(ready)
     }
 
     /// In how many nanoseconds something that was asked for, or an end, is so for this handle, and what; `None`: never.
@@ -929,6 +967,7 @@ impl World {
                 c.sent.extend_from_slice(bytes);
             }
             Kind::Socket { .. } | Kind::Listener { .. } => return Err(EPIPE),
+            Kind::Datagram { own: true, bound: Some(bound), arrived, .. } => arrived.push_back((*bound, bytes.to_vec())),
             Kind::Datagram { .. } => return Err(89), // EDESTADDRREQ
             Kind::Pipe(..) => return Err(EBADF),
         }
@@ -1157,4 +1196,25 @@ fn put_address(memory: &mut [u8], at: usize, length: usize, address: SocketAddr)
     let n = room.min(bytes.len());
     memory[at..at + n].copy_from_slice(&bytes[..n]);
     memory[length..length + 4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+}
+
+/// What `crypt.rs` says. Two ranges may overlap, so what is read is copied.
+fn instructions(op: SysOp, a: &[i64], memory: &mut [u8]) -> i64 {
+    let of = |memory: &[u8], at: i64, len: i64| memory[at as usize..][..len as usize].to_vec();
+    match op {
+        SysOp::Cipher => {
+            let (keys, counter) = (of(memory, a[0], vow_ir::ROUND_KEYS), of(memory, a[2], 16));
+            return crypt::cipher(&keys, a[1], &counter, &mut memory[a[3] as usize..][..a[4] as usize]);
+        }
+        SysOp::Multiply => {
+            let (powers, data) = (of(memory, a[1], 128), of(memory, a[2], a[3]));
+            crypt::multiply(&mut memory[a[0] as usize..][..16], &powers, &data);
+        }
+        SysOp::Digest => {
+            let data = of(memory, a[1], a[2]);
+            crypt::digest(&mut memory[a[0] as usize..][..32], &data);
+        }
+        _ => {}
+    }
+    0
 }

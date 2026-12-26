@@ -57,6 +57,8 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
+| `chat.vow` | a room to talk in, server and page in one file: what one writes goes to all over a WebSocket (`std/websocket.vow`) |
+| `notebook.vow` | a server of the Model Context Protocol (`std/mcp.vow`) that keeps notes for a language model: tools, a resource, a prompt, and a question to the user |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
 | `tui/processes.vow` | in the terminal: the programs that run, sorted and searched, with a chart, and a way to stop one |
 | `tui/files.vow` | in the terminal: a folder and what is in the chosen file, new folders, other names, removing |
@@ -79,7 +81,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
-`net.rs`, `http.rs`, `tls.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
+`net.rs`, `http.rs`, `tls.rs`, `websocket.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
 `times.vow` and `todo.vow`, which `stdlib.rs` runs with arguments, or
 `workers.vow`, which needs workers in WebAssembly: `crates/cli/tests/parallel.rs` runs it, there and natively.
 
@@ -96,8 +98,8 @@ vow run examples/books/server.vow -- --port 8080 --site out/books  # then open h
 (cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
-[`tools/`](tools/README.md) has larger programs. Two are compared with the ones they are like: `vgrep`, a `grep` like ripgrep, and `vjq`, a `jq`; `varc` packs and
-unpacks directories as tar and zip files.
+Larger programs are in [`apps/`](../apps/README.md): `vgrep`, a `grep` like ripgrep, `vjq`, a `jq`, and others, each compared with the program that it is like.
+[`tools/varc`](tools/README.md) packs and unpacks directories as tar and zip files.
 
 [`ui/`](ui/) has interfaces made of the controls in `std/ui/` ([`docs/UI.md`](../docs/UI.md)): `gallery.vow` with all of them, `board.vow` with cards that are dragged or
 moved by keys, `mail.vow` with 100,000 messages, and `settings.vow`, a form that is saved only when it is right. Their tests need no browser:
