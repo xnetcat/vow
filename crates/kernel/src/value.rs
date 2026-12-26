@@ -155,9 +155,27 @@ pub(crate) const STEP_LIMIT: u64 = 20_000_000;
 /// recursing through a term nested `stack::MAX_NESTING` deep.
 pub(crate) const DEPTH_LIMIT: u32 = 100_000;
 
-/// The most parts of all values of constants that are kept, for an evaluator and in the globals, and the deepest nesting of one.
+/// The most parts of all values of constants that are kept, for an evaluator and in the globals, where the types in them count, too, and
+/// the deepest nesting of one.
 const MOST_PARTS: u32 = 400_000;
 const DEEPEST: u32 = 4_000;
+
+/// The arguments of a partial call, the parameters of a constructor and the like that are copied as part of a step. Each one more is a
+/// step, as an entry that is copied into a closure is.
+const FEW: usize = 8;
+
+/// How many arms, fields or parts of a type are gone through for one step more.
+const PER_STEP: usize = 32;
+
+/// The arm for the constructor `name`, and how many arms were looked at beside it. It is mostly at the place `at`, that of the constructor
+/// in its type.
+fn arm_of<A>(arms: &[A], at: usize, name: &Name, ctor: impl Fn(&A) -> &Name) -> (Option<usize>, usize) {
+    if arms.get(at).is_some_and(|a| ctor(a) == name) {
+        return (Some(at), 0);
+    }
+    let found = arms.iter().position(|a| ctor(a) == name);
+    (found, found.unwrap_or(arms.len()))
+}
 
 /// The work left to one declaration. Shared by every evaluator working on it; once
 /// `spent`, evaluation returns ill-formed values, conversion fails and quotation gives
@@ -270,6 +288,16 @@ impl Budget {
     /// that is more than is left.
     fn copied(&self, n: usize) {
         self.charge(n as u64);
+    }
+
+    /// Charges for copying `n` arguments, of which a few are part of the step that does it.
+    fn copied_args(&self, n: usize) {
+        self.copied(n.saturating_sub(FEW));
+    }
+
+    /// Charges for going through `n` arms, fields or parts.
+    fn passed(&self, n: usize) {
+        self.charge((n / PER_STEP) as u64);
     }
 
     /// Takes `n` steps; spent for good when that is more than is left.
@@ -617,9 +645,14 @@ impl<'g> Ev<'g> {
     /// The constructor of a fully applied constructor value: its data type, bare name
     /// and number of parameters.
     fn as_ctor<'v>(&self, v: &'v Val) -> Option<(&'g Name, &'g Name, usize, &'v [V])> {
+        self.placed(v).map(|(data, bare, _, params, args)| (data, bare, params, args))
+    }
+
+    /// The same, with the place of the constructor in its type before the number of parameters.
+    fn placed<'v>(&self, v: &'v Val) -> Option<(&'g Name, &'g Name, usize, usize, &'v [V])> {
         let Val::Neu(Head::Global(c), args) = v else { return None };
         match self.global(c).map(|g| &g.kind) {
-            Some(Kind::Ctor { data, bare, params, fields }) if args.len() == params + fields => Some((data, bare, *params, args)),
+            Some(Kind::Ctor { data, bare, at, params, fields }) if args.len() == params + fields => Some((data, bare, *at, *params, args)),
             _ => None,
         }
     }
@@ -641,10 +674,14 @@ impl<'g> Ev<'g> {
 
     /// The body of the arm for the constructor `s`, whose fields are put into `env`.
     fn reduce_match<'t>(&self, env: &mut Here, s: &V, has_eq: bool, arms: &'t [Arm]) -> Option<&'t Term> {
-        let (data, bare, params, args) = self.as_ctor(s)?;
-        let arm = arms.iter().find(|a| a.ctor == *bare)?;
+        let (data, bare, at, params, args) = self.placed(s)?;
+        let (arm, passed) = arm_of(arms, at, bare, |a| &a.ctor);
+        self.budget.passed(passed);
+        let arm = &arms[arm?];
+        self.budget.passed(args.len() - params);
         env.own.extend(args[params..].iter().cloned());
         if has_eq {
+            self.budget.copied_args(params);
             let dty = Rc::new(Val::Neu(Head::Global(data.clone()), args[..params].to_vec()));
             env.own.push(Rc::new(Val::Refl(dty, s.clone())));
         }
@@ -665,6 +702,7 @@ impl<'g> Ev<'g> {
         match &**f {
             Val::Lam(_, _, _, c) => self.inst(c, a),
             Val::Neu(h, sp) => {
+                self.budget.copied_args(sp.len());
                 let mut sp = sp.clone();
                 sp.push(a);
                 match h {
@@ -787,12 +825,16 @@ impl<'g> Ev<'g> {
         let keep = !own.budget.spent() && own.is_data(&value, 0, &parts);
         // Looking at them is work, too.
         own.budget.charge(u64::from(parts.get()));
+        // This declaration has paid for all that the value holds, and frees it at its end. In the globals it stays.
+        let all = Cell::new(0);
+        let small = keep && own.is_small(&value, 0, &all);
+        own.budget.passed(all.get() as usize);
         let depth = own.budget.deepest.get() - self.budget.depth.get();
         if own.budget.spent() {
             self.budget.stop();
         }
-        let c = Constant { value, steps: own.budget.used(), depth, parts: if keep { parts.get() } else { 0 } };
-        if keep && !own.budget.spent() {
+        let c = Constant { value, steps: own.budget.used(), depth, parts: if keep { parts.get() } else { 0 }, all: all.get() };
+        if small && !own.budget.spent() {
             self.g.keep(name, &c, MOST_PARTS);
         }
         c
@@ -807,6 +849,22 @@ impl<'g> Ev<'g> {
         match &**v {
             Val::Int(_) | Val::Str(_) => true,
             v => self.as_ctor(v).is_some_and(|(_, _, params, args)| args[params..].iter().all(|a| self.is_data(a, deep + 1, parts))),
+        }
+    }
+
+    /// Whether `v`, which is data or a parameter of a constructor in it, has at most `MOST_PARTS` parts with all such parameters. Each
+    /// cell of a list of `T` can have a `T` of its own, as large as that type is. A type with a function in it is taken for too large: it
+    /// holds the variables around it.
+    fn is_small(&self, v: &V, deep: u32, parts: &Cell<u32>) -> bool {
+        parts.set(parts.get() + 1);
+        if deep > DEEPEST || parts.get() > MOST_PARTS {
+            return false;
+        }
+        match &**v {
+            Val::Type(_) | Val::Own | Val::Int(_) | Val::Str(_) | Val::Float(_) => true,
+            Val::Eq(ty, a, b) => [ty, a, b].iter().all(|a| self.is_small(a, deep + 1, parts)),
+            Val::Neu(Head::Global(_), args) => args.iter().all(|a| self.is_small(a, deep + 1, parts)),
+            _ => false,
         }
     }
 
@@ -1124,8 +1182,10 @@ impl<'g> Ev<'g> {
                     && self.conv_in(d, &m1.scrut_ty, &m2.scrut_ty)
                     && self.conv_clo(d, &m1.motive, &m2.motive)
                     && m1.arms.len() == m2.arms.len()
-                    && m1.arms.iter().all(|a1| {
-                        m2.arms.iter().find(|a2| a2.ctor == a1.ctor).is_some_and(|a2| {
+                    && m1.arms.iter().enumerate().all(|(i, a1)| {
+                        let (a2, passed) = arm_of(&m2.arms, i, &a1.ctor, |a| &a.ctor);
+                        self.budget.passed(passed);
+                        a2.map(|i| &m2.arms[i]).is_some_and(|a2| {
                             // The proof of the equation comes last. An arm that has it and
                             // does not use it has the value of the same arm without it.
                             let k = a1.binders.len();
@@ -1260,7 +1320,7 @@ mod tests {
     fn kept_values_are_few_and_of_one_place() {
         let g0 = crate::Env::new().globals;
         let mut g = g0.clone();
-        let c = |parts| Constant { value: Rc::new(Val::Int(1)), steps: 7, depth: 2, parts };
+        let c = |parts| Constant { value: Rc::new(Val::Int(1)), steps: 7, depth: 2, parts: 1, all: parts };
         let there = |g: &Globals| ["a", "b", "c"].map(|n| g.constant(n).is_some());
         for (name, parts) in [("a", 60), ("b", 50), ("c", 40)] {
             g.keep(&name.into(), &c(parts), 100);
@@ -1275,5 +1335,38 @@ mod tests {
         g.keep(&"b".into(), &c(100), 100);
         g.remove("new");
         assert_eq!(there(&g), [false; 3]);
+    }
+
+    /// What stays in the globals has few parts with the types in it, too. The declaration that computes it can have it all the same.
+    #[test]
+    fn a_value_with_large_types_does_not_stay() {
+        let tree = |n: usize| (0..n).fold("T.leaf".to_string(), |t, _| format!("dbl({t})"));
+        let src = |n: usize| {
+            format!(
+                "type T {{ leaf, two(a: T, b: T) }}
+fn dbl(t: T) -> T {{ T.two(t, t) }}
+type P(A: Type, B: Type) {{ p(a: A, b: B) }}
+type W(A: Type) {{ nil, cons(n: i64, w: W(A)) }}
+fn ty(t: T) -> Type {{ match t {{ leaf => i64, two(a, b) => P(ty(a), ty(b)) }} }}
+fn rep(t: T, d: T, w: W(ty(d))) -> W(ty(d)) {{ match t {{ leaf => W.cons(1, w), two(a, b) => rep(b, d, rep(a, d, w)) }} }}
+fn num(d: T, w: W(ty(d))) -> i64 {{ match w {{ nil => 0, cons(n, r) => n }} }}
+fn c() -> W(ty({d})) {{ rep({}, {d}, W.nil()) }}
+fn u() -> Eq(i64, num({d}, c()), 1) {{ refl(i64, 1) }}",
+                tree(8),
+                d = tree(n)
+            )
+        };
+        for (n, stays) in [(2, true), (12, false)] {
+            let (mut names, mut env) = (vow_syntax::Globals::with_builtins(), crate::Env::new());
+            let builtins =
+                std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/builtins.vow")).expect("std/builtins.vow");
+            for (file, text) in [builtins, src(n)].iter().enumerate() {
+                let options = vow_syntax::ParseOptions { allow_builtin: file == 0, visible: None };
+                for d in vow_syntax::parse_file(&mut names, file as u32, text, &options).unwrap_or_else(|e| panic!("{e:?}")) {
+                    env.check_decl(&d).unwrap_or_else(|e| panic!("{n}: {}: {}", d.name(), e[0].message));
+                }
+            }
+            assert_eq!(env.globals.constant("c").is_some(), stays, "{n}");
+        }
     }
 }

@@ -23,6 +23,9 @@ pub(crate) type R<T> = Result<T, Diag>;
 /// Recursion depth (in nested calls of this module and the checker) before giving up.
 pub(crate) const MAX_DEPTH: u32 = 200_000;
 
+/// How many arms of a `match` are looked at for one step more.
+const ARMS_PER_STEP: usize = 32;
+
 /// One local variable.
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
@@ -148,6 +151,17 @@ impl<'g> Machine<'g> {
         }
         self.fuel.set(f - n);
         Ok(())
+    }
+
+    /// The arm for the constructor `name`, which is mostly at the place `at`, that of the constructor in its type. To look through many
+    /// others costs fuel.
+    pub fn arm<'a>(&self, arms: &'a [Arm], at: usize, name: &Name) -> R<Option<&'a Arm>> {
+        if let Some(arm) = arms.get(at).filter(|a| a.ctor == *name) {
+            return Ok(Some(arm));
+        }
+        let found = arms.iter().position(|a| a.ctor == *name);
+        self.tick((found.unwrap_or(arms.len()) / ARMS_PER_STEP) as u64)?;
+        Ok(found.map(|i| &arms[i]))
     }
 
     // ----- substitution -------------------------------------------------------------
@@ -756,7 +770,7 @@ impl<'g> Machine<'g> {
                 let s = self.whnf(ctx, scrut)?;
                 let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(None) };
                 let Some(c) = data.ctors.get(ci) else { return Ok(None) };
-                let Some(arm) = arms.iter().find(|a| a.ctor == c.name) else { return Ok(None) };
+                let Some(arm) = self.arm(arms, ci, &c.name)? else { return Ok(None) };
                 if arm.binders.len() != c.fields.len() {
                     return Ok(None);
                 }
@@ -1041,8 +1055,8 @@ impl<'g> Machine<'g> {
                     (None, None) => {}
                     _ => return Ok(false),
                 }
-                for x in a1 {
-                    let Some(y) = a2.iter().find(|y| y.ctor == x.ctor) else { return Ok(false) };
+                for (at, x) in a1.iter().enumerate() {
+                    let Some(y) = self.arm(a2, at, &x.ctor)? else { return Ok(false) };
                     if x.binders.len() != y.binders.len() {
                         return Ok(false);
                     }

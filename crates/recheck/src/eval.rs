@@ -20,6 +20,9 @@ use crate::machine::{in_range, Ctx, Machine, R};
 const MOST_PARTS: u32 = 400_000;
 const DEEPEST: u32 = 4_000;
 
+/// The arguments given to a partial call that are copied as part of a step when it gets more. Each one more is a step.
+const FEW: usize = 8;
+
 /// How many terms of one declaration may be tried here and come to a stop.
 const MOST_STUCK: u32 = 16;
 
@@ -78,14 +81,38 @@ fn is(v: Val) -> Later {
 /// The variables of a term: those that were bound on the way, the innermost first, and then the first `outer` ones of the context.
 #[derive(Clone, Default)]
 struct Scope {
-    bound: Option<Rc<Bound>>,
+    bound: Around,
     outer: usize,
 }
 
 /// The variables that were bound at one place, and those around them.
 struct Bound {
     here: Here,
-    rest: Option<Rc<Bound>>,
+    rest: Around,
+    /// How many variables there are, and in how many places, here and around.
+    count: usize,
+    places: usize,
+    /// Some place further out, so that a variable is found in about as many steps as the number of places has binary digits.
+    far: Around,
+}
+
+type Around = Option<Rc<Bound>>;
+
+fn count(at: &Around) -> usize {
+    at.as_ref().map_or(0, |b| b.count)
+}
+
+/// The place that one inside of `rest` knows beside `rest` itself. The distances are those of a skew binary number: two of the same size in
+/// a row become one.
+fn far(rest: &Around) -> Around {
+    let places = |at: &Around| at.as_ref().map_or(0, |b| b.places);
+    let next = |at: &Around| at.as_ref().and_then(|b| b.far.clone());
+    let (one, two) = (next(rest), rest.as_ref().and_then(|b| next(&b.far)));
+    if rest.is_some() && places(rest) - places(&one) == places(&one) - places(&two) {
+        two
+    } else {
+        rest.clone()
+    }
 }
 
 /// The innermost variable comes last.
@@ -109,10 +136,13 @@ impl Here {
 
 impl Scope {
     fn with(self, here: Here) -> Scope {
-        if here.all().is_empty() {
+        let more = here.all().len();
+        if more == 0 {
             return self;
         }
-        Scope { bound: Some(Rc::new(Bound { here, rest: self.bound })), outer: self.outer }
+        let (count, places) = self.bound.as_ref().map_or((0, 0), |b| (b.count, b.places));
+        let far = far(&self.bound);
+        Scope { bound: Some(Rc::new(Bound { here, rest: self.bound, count: count + more, places: places + 1, far })), outer: self.outer }
     }
 }
 
@@ -266,17 +296,19 @@ impl<'g> Eval<'_, 'g> {
     }
 
     fn variable(&self, scope: &Scope, idx: u32) -> V<Later> {
-        let mut at = &scope.bound;
-        let mut left = idx as usize;
-        while let Some(b) = at {
-            let here = b.here.all();
-            match here.len().checked_sub(left + 1) {
-                Some(i) => return here.get(i).cloned().ok_or(Stop::Stuck),
-                None => left -= here.len(),
+        let (idx, bound) = (idx as usize, count(&scope.bound));
+        // Its number from the outside.
+        if let Some(number) = bound.checked_sub(idx + 1) {
+            let mut at = &scope.bound;
+            while let Some(b) = at {
+                if let Some(i) = number.checked_sub(count(&b.rest)) {
+                    return b.here.all().get(i).cloned().ok_or(Stop::Stuck);
+                }
+                at = if number < count(&b.far) { &b.far } else { &b.rest };
             }
-            at = &b.rest;
+            return Err(Stop::Stuck);
         }
-        let level = scope.outer.checked_sub(left + 1).ok_or(Stop::Stuck)?;
+        let level = scope.outer.checked_sub(idx - bound + 1).ok_or(Stop::Stuck)?;
         if let Some(v) = self.outer.borrow().get(&level) {
             return Ok(v.clone());
         }
@@ -404,7 +436,7 @@ impl<'g> Eval<'_, 'g> {
                     };
                     let Val::Ctor { data, index, fields } = v else { return Err(Stop::Stuck) };
                     let ctor = data.ctors.get(index).ok_or(Stop::Stuck)?;
-                    let arm = arms.iter().find(|a| a.ctor == ctor.name).ok_or(Stop::Stuck)?;
+                    let arm = self.m.arm(arms, index, &ctor.name)?.ok_or(Stop::Stuck)?;
                     if arm.binders.len() != fields.len() {
                         return Err(Stop::Stuck);
                     }
@@ -505,6 +537,7 @@ impl<'g> Eval<'_, 'g> {
             }
             _ => return Err(Stop::Stuck),
         };
+        self.m.tick(given.len().saturating_sub(FEW) as u64)?;
         let missing = arity.saturating_sub(given.len());
         if args.len() < missing {
             let mut all = given.to_vec();
@@ -678,5 +711,37 @@ mod tests {
         g.constants.keep(&"b".into(), &c(100), 100);
         g.remove("new");
         assert_eq!(there(&g), [false; 3]);
+    }
+
+    /// A variable is found as by counting from the inside, however many are bound at one place, and in few steps.
+    #[test]
+    fn each_variable_is_found() {
+        let g = Globals::default();
+        let (m, ctx) = (Machine::new(&g, 1_000, Span::NONE), Ctx::default());
+        let e =
+            Eval { m: &m, ctx: &ctx, outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
+        let (mut scope, mut all, mut next) = (Scope::default(), Vec::new(), 1_u32);
+        for place in 0..700 {
+            next = next.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let more: Vec<Later> = (0..(next >> 16) % 4).map(|i| is(Val::Int(i64::from(4 * place + i)))).collect();
+            all.extend(more.iter().cloned());
+            scope = scope.with(match (next >> 20) % 2 {
+                _ if more.len() == 1 => Here::One(more[0].clone()),
+                0 => Here::Args(more),
+                _ => Here::Fields(more.into()),
+            });
+            if place % 23 == 0 || place > 690 {
+                for (idx, v) in all.iter().rev().enumerate() {
+                    assert!(e.variable(&scope, idx as u32).is_ok_and(|w| Rc::ptr_eq(v, &w)), "{idx} of {}", all.len());
+                }
+                assert!(matches!(e.variable(&scope, all.len() as u32), Err(Stop::Stuck)));
+            }
+        }
+        // The way to the outermost one.
+        let (mut at, mut steps) = (&scope.bound, 0);
+        while let Some(b) = at {
+            (at, steps) = (if b.far.is_some() { &b.far } else { &b.rest }, steps + 1);
+        }
+        assert!(steps < 24, "{steps}");
     }
 }

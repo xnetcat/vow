@@ -293,8 +293,8 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             };
             let carried = structural::carried(d, &|n| former(&env.globals, n));
             let rc = Rc::new(decl.clone());
-            for (c, ty) in d.ctors.iter().zip(ctor_tys) {
-                let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), params: np, fields: c.fields.len() };
+            for (at, (c, ty)) in d.ctors.iter().zip(ctor_tys).enumerate() {
+                let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), at, params: np, fields: c.fields.len() };
                 let name: Name = format!("{}.{}", d.name, c.name).into();
                 env.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
             }
