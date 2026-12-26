@@ -704,6 +704,71 @@ proc disk.remove(ref d: disk.Disk, ref name: Str) -> io.Done {
   r
 }
 
+// Removes the file with this ending: 1. When another program has it open and the system leaves it there for that, as Windows does, it becomes
+// empty instead, and is so for good: 0.
+proc disk.remove_or_empty(ref d: disk.Disk, ref name: Str) -> io.Value {
+  match disk.remove(d, name) {
+    ok => io.Value.ok(1),
+    error(code) => if code == 16 {
+      let path = Str.concat(Str.clone(d.base), name);
+      let opened = fs.open_with(path, 2, 0);
+      Str.drop(path);
+      match opened {
+        error(code) => io.Value.error(code),
+        ok(h) => {
+          let r = match fs.resize(h, 0) {
+            ok => fs.sync(h),
+            error(code) => io.Done.error(code),
+          };
+          io.close(h);
+          match r {
+            ok => io.Value.ok(0),
+            error(code) => io.Value.error(code),
+          }
+        },
+      }
+    } else {
+      io.Value.error(code)
+    },
+  }
+}
+
+fn disk.first_of(ref s: Str) -> io.Value { io.Value.ok(if 0 < Str.len(s) { s[0] } else { 0 }) }
+
+// The first byte of the file with this ending, 0 when it has none.
+proc disk.first_byte(ref d: disk.Disk, ref name: Str) -> io.Value {
+  let path = Str.concat(Str.clone(d.base), name);
+  let r = match d.place {
+    system => match fs.open(path) {
+      error(code) => io.Value.error(code),
+      ok(h) => {
+        let r = match disk.read_real(h, 0, 1) {
+          error(code) => io.Value.error(code),
+          ok(s) => {
+            let r = disk.first_of(s);
+            Str.drop(s);
+            r
+          },
+        };
+        io.close(h);
+        r
+      },
+    },
+    memory(s) => shared.read(s, Unit.unit, proc(ref s, u) => {
+      let i = disk.find(s.files, path, 0);
+      if s.left == 0 {
+        io.Value.error(disk.off())
+      } else if i in 0..vec.len(s.files) {
+        disk.first_of(s.files[i].now)
+      } else {
+        io.Value.error(io.not_found())
+      }
+    }),
+  };
+  Str.drop(path);
+  r
+}
+
 proc disk.exists(ref d: disk.Disk, ref name: Str) -> Bool {
   let path = Str.concat(Str.clone(d.base), name);
   let r = match d.place {
@@ -821,19 +886,23 @@ proc disk.lock(ref d: disk.Disk, file: i64, kind: fs.Lock, first: i64, count: i6
   }
 }
 
-// Whether somebody else has a `write` lock on one of these bytes, without taking one.
-proc disk.locked(ref d: disk.Disk, file: i64, first: i64, count: i64) -> io.Value {
+// Whether somebody else has a lock that is in the way of one of this kind, as `fs.find_lock`: of `read` only a `write` lock is, of `write` every lock.
+proc disk.locked(ref d: disk.Disk, file: i64, kind: fs.Lock, first: i64, count: i64) -> io.Value {
   if file in 0..vec.len(d.slots) {
     match d.slots[file] {
       closed => io.Value.error(io.bad_handle()),
-      real(h) => fs.find_lock(h, fs.Lock.read, first, count),
+      real(h) => fs.find_lock(h, kind, first, count),
       fake(i, who) => match d.place {
         system => io.Value.error(io.bad_handle()),
         memory(s) => match disk.range(first, count) {
           wrong(code) => io.Value.error(code),
           range(from, to) => shared.read(s, Unit.unit, proc(ref s, u) => {
+            let write = match kind {
+              write => true,
+              _ => false,
+            };
             let b = vec.fold(
-              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, false, from, to)
+              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, write, from, to)
             );
             if s.left == 0 {
               io.Value.error(disk.off())

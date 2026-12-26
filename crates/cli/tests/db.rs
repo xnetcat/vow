@@ -171,18 +171,20 @@ fn damaged_files_end_with_an_answer() {
 #[test]
 fn a_crash_after_any_write_loses_nothing() {
     let dir = Dir::new("crash");
-    for (program, kind, seeds, turns, dies) in [
-        ("crash", "0", "4", "3", "0"),
-        ("crash", "1", "8", "3", "0"),
-        ("crash_kv", "0", "10", "9", "0"),
-        ("crash_kv", "1", "10", "9", "0"),
-        ("crash", "0", "20", "3", "1"),
-        ("crash", "1", "40", "3", "1"),
-        ("crash_kv", "0", "10", "9", "1"),
-        ("crash_kv", "1", "10", "9", "1"),
+    for (program, kind, seeds, turns, dies, old) in [
+        ("crash", "0", "4", "3", "0", "0"),
+        ("crash", "1", "8", "3", "0", "0"),
+        ("crash_kv", "0", "10", "9", "0", ""),
+        ("crash_kv", "1", "10", "9", "0", ""),
+        ("crash", "0", "20", "3", "1", "0"),
+        ("crash", "1", "40", "3", "1", "0"),
+        ("crash_kv", "0", "10", "9", "1", ""),
+        ("crash_kv", "1", "10", "9", "1", ""),
+        // With the journal of an earlier transaction, which is over.
+        ("crash", "0", "12", "1", "0", "1"),
     ] {
-        let ran = db(program).run(Target::Native, &[kind, seeds, turns, dies], b"", &dir.0);
-        assert!(ran.status == Some(0) && ran.text().ends_with("\n0 wrong\n"), "{program} {kind} {dies}: {}", ran.text());
+        let ran = db(program).run(Target::Native, &[kind, seeds, turns, dies, old], b"", &dir.0);
+        assert!(ran.status == Some(0) && ran.text().ends_with("\n0 wrong\n"), "{program} {kind} {dies} {old}: {}", ran.text());
     }
 }
 
@@ -679,6 +681,120 @@ fn sqlite_and_this_library_wait_for_each_other() {
     assert_eq!(whole.lossy().trim(), "ok 4");
 }
 
+/// A program with the C library that has `a.db` open and does one statement after the other.
+struct Theirs {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: BufReader<std::process::ChildStdout>,
+}
+
+impl Theirs {
+    fn open(dir: &Dir) -> Theirs {
+        let script = "import sqlite3, sys\nc = sqlite3.connect('a.db', timeout=0, isolation_level=None)\nfor q in sys.stdin:\n  try: print(c.execute(q).fetchall(), flush=True)\n  except Exception as e: print(e, flush=True)";
+        let mut c = Command::new(if cfg!(windows) { "python" } else { "python3" });
+        let mut child = c.args(["-c", script]).current_dir(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python");
+        let (input, output) = (child.stdin.take().expect("stdin"), child.stdout.take().expect("stdout"));
+        Theirs { child, input, output: BufReader::new(output) }
+    }
+
+    fn ask(&mut self, statement: &str) -> String {
+        writeln!(self.input, "{statement}").expect("write");
+        let mut line = String::new();
+        self.output.read_line(&mut line).expect("read");
+        line.trim_end().to_string()
+    }
+
+    /// It ends without a chance to put anything in order.
+    fn kill(mut self) {
+        self.child.kill().expect("kill");
+        self.child.wait().expect("wait");
+    }
+}
+
+impl Drop for Theirs {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// In two of its modes the C library leaves the journal of a transaction that is over, and on Windows has it open. Both go on reading and writing.
+#[test]
+fn a_journal_that_is_over_stops_nobody() {
+    for mode in ["truncate", "persist", "delete"] {
+        let dir = Dir::new("over");
+        let ask = |text: &str| sql(Target::Native, &dir, "a.db", &format!("pragma busy_timeout=0; {text}"));
+        let mut theirs = Theirs::open(&dir);
+        assert_eq!(theirs.ask(&format!("pragma journal_mode={mode}")), format!("[('{mode}',)]"));
+        assert_eq!(theirs.ask("create table t(x)"), "[]");
+        assert_eq!(theirs.ask("insert into t values(1)"), "[]");
+        assert_eq!(dir.path("a.db-journal").exists(), mode != "delete", "{mode}");
+        assert_eq!(ask("select count(*) from t;"), "0\n1\n", "{mode}");
+        // Somebody who writes and has not touched the file yet does not stop who reads.
+        assert_eq!(theirs.ask("begin immediate"), "[]");
+        assert_eq!(theirs.ask("insert into t values(2)"), "[]");
+        assert_eq!(ask("select count(*) from t; insert into t values(100);"), "0\n1\nError\n", "{mode}");
+        assert_eq!(theirs.ask("commit"), "[]", "{mode}");
+        assert_eq!(ask("insert into t values(3); insert into t values(4); select count(*) from t;"), "0\n4\n", "{mode}");
+        assert_eq!(theirs.ask("insert into t values(5)"), "[]", "{mode}");
+        assert_eq!(theirs.ask("select sum(x) from t"), "[(15,)]", "{mode}");
+        assert_eq!(ask("select sum(x) from t;"), "0\n15\n", "{mode}");
+        assert_eq!(theirs.ask("pragma integrity_check"), "[('ok',)]", "{mode}");
+    }
+}
+
+/// A program with the C library is killed in a transaction, with pages of it in the file and before that. In each mode whoever comes next
+/// finds the file as it was, byte for byte.
+#[test]
+fn a_transaction_of_the_c_library_that_was_killed_is_undone() {
+    for mode in ["truncate", "persist", "delete"] {
+        for touched in [true, false] {
+            let dir = Dir::new("killed");
+            let mut theirs = Theirs::open(&dir);
+            assert_eq!(theirs.ask(&format!("pragma journal_mode={mode}")), format!("[('{mode}',)]"));
+            theirs.ask("create table t(id integer primary key, b)");
+            theirs.ask("with recursive n(i) as (select 1 union all select i + 1 from n where i < 600) insert into t select i, printf('old %0400d', i) from n");
+            // So `persist` has the journal of a transaction with many pages.
+            theirs.ask("update t set b = replace(b, 'old', 'OLD')");
+            let before = std::fs::read(dir.path("a.db")).expect("read");
+            if touched {
+                theirs.ask("pragma cache_size=5");
+            }
+            theirs.ask("begin");
+            assert_eq!(theirs.ask("update t set b = replace(b, 'OLD', 'new')"), "[]");
+            let journal = std::fs::read(dir.path("a.db-journal")).expect("a journal");
+            assert_eq!(std::fs::read(dir.path("a.db")).map_or(true, |now| now != before), touched, "{mode}: the pages went to the file");
+            assert!(!touched || journal[0] != 0, "{mode}: a journal that is needed");
+            theirs.kill();
+            assert_eq!(sql(Target::Native, &dir, "a.db", "select count(*) from t where b like 'OLD%';"), "600\n", "{mode} {touched}");
+            assert!(std::fs::read(dir.path("a.db")).expect("read") == before, "{mode} {touched}: the file differs");
+            assert_eq!(
+                sql(Target::Native, &dir, "a.db", "insert into t values(0, 'x'); select count(*) from t;"),
+                "601\n",
+                "{mode} {touched}"
+            );
+            assert_eq!(Theirs::open(&dir).ask("pragma integrity_check"), "[('ok',)]", "{mode} {touched}");
+        }
+    }
+}
+
+/// A journal beside an empty file is from another database that had its name. The C library puts nothing back from it, either.
+#[test]
+fn a_journal_beside_an_empty_file_is_not_its_own() {
+    for ours in [true, false] {
+        let dir = Dir::new("empty");
+        copy_data("old.db-journal", &dir.path("a.db-journal"));
+        std::fs::write(dir.path("a.db"), b"").expect("write");
+        let count = "select count(*) from sqlite_master";
+        if ours {
+            assert_eq!(sql(Target::Native, &dir, "a.db", &format!("{count};")), "0\n");
+        } else {
+            assert_eq!(Theirs::open(&dir).ask(count), "[(0,)]");
+        }
+        assert_eq!(std::fs::read(dir.path("a.db")).expect("read"), b"", "{ours}");
+    }
+}
+
 /// Opening a file that somebody else has does not wait: how long a query waits is only said afterwards.
 #[test]
 fn a_file_in_use_is_opened_at_once() {
@@ -709,7 +825,6 @@ fn a_file_in_use_is_opened_at_once() {
 /// it when we write to the log: what we committed would be written over. The lock on the database alone does not say so when a process was killed,
 /// because the system takes its locks away one after the other.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn nobody_has_the_index_of_the_log_when_we_use_it() {
     let busy = "busy: somebody else uses the database";
     let want = format!(
@@ -725,6 +840,13 @@ fn nobody_has_the_index_of_the_log_when_we_use_it() {
         std::fs::set_permissions(&index, may).expect("permissions");
         assert_eq!(case("index", "a.db", &dir).text(), want, "{only_read}");
     }
+}
+
+/// A lock to read is in the way of one to write and of no other, in files and on the disk in memory.
+#[test]
+fn a_disk_says_which_locks_are_in_the_way() {
+    let ran = case("kinds", "", &Dir::new("kinds"));
+    assert_eq!(ran.text(), "none: 0 0\nread: 0 1\nwrite: 1 1\n".repeat(2));
 }
 
 // ----- std/kv.vow -----------------------------------------------------------------------
@@ -1408,7 +1530,6 @@ fn redis_with_tls() {
 
 /// Checked queries with a schema, parameters and rows as types; what the check says of queries is in `sql_check.rs`.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn checked_queries_run() {
     let dir = Dir::new("query");
     for target in TARGETS {
@@ -1422,7 +1543,6 @@ fn checked_queries_run() {
 /// Rows with `derive (row)`: names with capitals, a field that takes every value, and texts of `@column` behind the types. The same type fits a table
 /// of PostgreSQL with `bigint`, `double precision`, `boolean` and `bytea`.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn checked_queries_of_derived_rows() {
     let dir = Dir::new("query-rows");
     for target in TARGETS {
