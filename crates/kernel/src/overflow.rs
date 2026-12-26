@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_TRUE};
-use vow_core::{Arith, Diag, Span, Term, TermRef};
+use vow_core::{Arith, Diag, Form, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::E_OVERFLOW;
@@ -20,28 +20,65 @@ use crate::value::{overflowing, vglobal, Head, Val, V};
 /// find out that one round of a hash function does not fit.
 const MOST_NODES: usize = 1_000;
 
+/// How deep it may be nested. The operands may be anything, such as a number in constructors, and the stack of a browser is small.
+const MOST_LEVELS: u32 = 128;
+
 impl Checker<'_> {
+    /// `a + b + c` leans to the left, and the stack of a browser is small. So the sums are not checked one below the other: the innermost
+    /// comes first, and each is then the first operand of the next, already checked.
+    #[inline(never)]
     pub(crate) fn arithmetic(
         &mut self,
         ctx: &mut Ctx,
-        (op, prove): (Arith, bool),
-        [a, b]: &[TermRef; 2],
+        op: (Arith, bool),
+        args: &[TermRef; 2],
         span: Span,
         mode: Mode,
         pos: Pos,
     ) -> R<(TermRef, V)> {
-        let of = overflowing(op);
-        let named = |name: &str| mk(Term::Global { name: name.into(), span });
-        let call = |f: &str, args: [&TermRef; 2]| args.into_iter().fold(named(f), |fun, arg| mk(Term::App { fun, arg: arg.clone(), span }));
-        let (plain, ty) = self.infer_term(ctx, &call(of.wraps, [a, b]), mode, pos)?;
-        if mode == Mode::Ghost || self.states {
-            return Ok((plain, ty));
+        let expected = self.expected.take();
+        let mut sums = vec![(op, args, span)];
+        // Who watches a place wants to see each term.
+        while let (Term::ByType { form: Form::Arith { op, prove }, args, span }, false) = (&*sums[sums.len() - 1].1[0], self.watched()) {
+            sums.push(((*op, *prove), args, *span));
         }
+        while let Some((op, args, span)) = sums.pop() {
+            let last = sums.is_empty();
+            if last {
+                self.expected = expected.clone();
+            }
+            let r = self.sum_of(ctx, op, args, span, mode, if last { pos } else { Pos::Other });
+            if last {
+                return r;
+            }
+            self.checked = Some(r.map(|(e, _)| e));
+        }
+        Err(())
+    }
+
+    fn sum_of(&mut self, ctx: &mut Ctx, op: (Arith, bool), args: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let plain = self.infer_call(ctx, &call(overflowing(op.0).wraps, [&args[0], &args[1]], span), Vec::new(), mode, pos)?;
+        if mode == Mode::Ghost || self.states {
+            return Ok(plain);
+        }
+        self.tested(ctx, op, &args[0], plain, span)
+    }
+
+    /// The operator for `plain`, the elaborated operation that wraps around, where `first` is its first operand as it was written.
+    #[inline(never)]
+    fn tested(&mut self, ctx: &Ctx, (op, prove): (Arith, bool), first: &Term, (plain, ty): (TermRef, V), span: Span) -> R<(TermRef, V)> {
+        let of = overflowing(op);
         // `-a` is the difference `0 - a`.
-        let negates = op == Arith::Sub && matches!(&**a, Term::Int { value: 0, .. });
+        let negates = op == Arith::Sub && matches!(first, Term::Int { value: 0, .. });
         let (_, args) = spine(&plain);
         let [(a, _), (b, _)] = args[..] else { return Ok((plain, ty)) };
-        let values = [self.eval(ctx, a), self.eval(ctx, b)];
+        // In `a + b + c` the value of `a + b` is known from there: computed anew, a long sum would take the square of its length.
+        let known = self.sum.take();
+        let value = |me: &Self, t: &TermRef| match &known {
+            Some((sum, v)) if Rc::ptr_eq(sum, t) => v.clone(),
+            _ => me.eval(ctx, t),
+        };
+        let values = [value(self, a), value(self, b)];
         let fits = self.ev.apply(&self.ev.apply(&vglobal(of.fits), values[0].clone()), values[1].clone());
         let goal: V = Rc::new(Val::Eq(vglobal(BOOL), fits, vglobal(BOOL_TRUE)));
         let end = Span::new(span.file, span.end, span.end);
@@ -49,10 +86,13 @@ impl Checker<'_> {
         let never = literal(&goal) == Some(false);
         let proof =
             if prove || never { self.shown_to_fit(ctx, (op, negates), &goal, span, end)? } else { self.fits_shortly(ctx, &goal, end) };
-        Ok(match proof {
-            Some(proof) => (mk(Term::App { fun: call(of.exact, [a, b]), arg: proof, span }), ty),
-            None => (call(of.or_stop, [a, b]), ty),
-        })
+        let sum = match proof {
+            Some(proof) => mk(Term::App { fun: call(of.exact, [a, b], span), arg: proof, span }),
+            None => call(of.or_stop, [a, b], span),
+        };
+        let [va, vb] = values;
+        self.sum = Some((sum.clone(), self.ev.apply(&self.ev.apply(&vglobal(of.wraps), va), vb)));
+        Ok((sum, ty))
     }
 
     /// The proof of `goal` that is found without a search: a program with tests in it does the same as one with proofs, so it is
@@ -64,7 +104,7 @@ impl Checker<'_> {
         }
         let auto = mk(Term::Auto { span });
         // Numbers that were computed one from the other are written out, each in the next.
-        self.folding(ctx, || self.ev.quote_max(ctx.depth(), goal, MOST_NODES))?;
+        self.folding(ctx, || self.ev.quote_small(ctx.depth(), goal, MOST_NODES, MOST_LEVELS))?;
         if self.proved_shortly(ctx, goal) {
             return Some(auto);
         }
@@ -99,6 +139,11 @@ impl Checker<'_> {
         )));
         Err(())
     }
+}
+
+/// `f(a, b)`.
+fn call(f: &str, args: [&TermRef; 2], span: Span) -> TermRef {
+    args.into_iter().fold(mk(Term::Global { name: f.into(), span }), |fun, arg| mk(Term::App { fun, arg: arg.clone(), span }))
 }
 
 /// Whether the fact `goal` computes to a true or a false one.

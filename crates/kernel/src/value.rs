@@ -238,6 +238,8 @@ pub(crate) struct Ev<'g> {
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
+    /// How deep (`Budget::depth`) `quote_small` may go now.
+    deepest: Cell<u32>,
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
@@ -267,7 +269,14 @@ impl<'g> Ev<'g> {
 
     /// An evaluator drawing on `budget`, shared with others working on one declaration.
     pub fn with_budget(g: &'g Globals, budget: Rc<Budget>) -> Self {
-        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget }
+        Ev {
+            g,
+            memo: RefCell::new((HashSet::new(), Vec::new())),
+            fuel: Cell::new(0),
+            deepest: Cell::new(u32::MAX),
+            named: RefCell::new(None),
+            budget,
+        }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
@@ -509,6 +518,15 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// `quote_max` for a value that is nested at most `levels` deep: a look at one that may be large, from somewhere with little stack
+    /// left.
+    pub fn quote_small(&self, d: usize, v: &V, limit: usize, levels: u32) -> Option<TermRef> {
+        let saved = self.deepest.replace(self.budget.depth.get().saturating_add(levels));
+        let r = self.quote_max(d, v, limit);
+        self.deepest.set(saved);
+        r
+    }
+
     /// The stuck match `m` as a `match`, also when it is the value of a call and `quote` writes that during `folding`.
     pub fn quote_opened(&self, d: usize, m: &Rc<Stuck>, limit: usize) -> Option<TermRef> {
         let saved = self.fuel.replace(limit);
@@ -576,7 +594,7 @@ impl<'g> Ev<'g> {
     }
 
     fn q(&self, d: usize, v: &V) -> Option<TermRef> {
-        if !self.budget.enter() {
+        if self.budget.depth.get() > self.deepest.get() || !self.budget.enter() {
             return None;
         }
         let t = self.q_here(d, v);

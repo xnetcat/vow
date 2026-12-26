@@ -180,7 +180,7 @@ impl Checker<'_> {
     }
 
     /// Whether a place is watched, in a term of the source: laws are not that.
-    fn watched(&self) -> bool {
+    pub(crate) fn watched(&self) -> bool {
         matches!(self.ev.budget.watch.as_deref(), Some(Watch { notes: Notes::Place { .. }, .. })) && self.in_laws == 0
     }
 

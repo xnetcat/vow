@@ -52,7 +52,9 @@ fn everywhere(dir: &TempDir) -> Out {
         assert_eq!((wasm.stdout, wasm.status), (format!("{}main: 0\n", out.stdout), Some(0)), "as WebAssembly: {}", wasm.stderr);
     } else {
         assert_eq!(wasm.stdout, out.stdout, "as WebAssembly: {}", wasm.stderr);
-        assert!(wasm.stderr.contains(&format!("vow abort 134: {}\n", out.stderr.trim())), "as WebAssembly: {}", wasm.stderr);
+        // By lines: on Windows Node ends them with `\r\n`.
+        let said = format!("vow abort 134: {}", out.stderr.trim());
+        assert!(wasm.stderr.lines().any(|l| l.ends_with(&said)), "as WebAssembly: {}", wasm.stderr);
     }
     out
 }
@@ -663,4 +665,24 @@ proc main() { print_line(a(3)); }
 "#,
     ));
     assert_eq!(errors(&out), ["2:60: error[E1150]: this sum may not fit into an `i64`"]);
+}
+
+/// Each `+` of a long sum looks at the one before it: when it computed its value anew, this took the square of its length and was
+/// given up (`E2038`).
+#[test]
+fn a_long_sum_with_large_operands() {
+    let product = "mul(ten(), mul(ten(), ten()))";
+    let ten = format!("{}Nat.zero{}", "Nat.succ(".repeat(10), ")".repeat(10));
+    let sum = vec![format!("same(refl(Nat, {product}))"); 150].join(" + ");
+    let text = format!(
+        "type Nat {{ zero, succ(n: Nat) }}
+fn add(n: Nat, m: Nat) -> Nat {{ match n {{ zero => m, succ(k) => Nat.succ(add(k, m)) }} }}
+fn mul(n: Nat, m: Nat) -> Nat {{ match n {{ zero => Nat.zero, succ(k) => add(m, mul(k, m)) }} }}
+fn ten() -> Nat {{ {ten} }}
+fn same(ghost h: Eq(Nat, {product}, mul(mul(ten(), ten()), ten()))) -> i64 {{ 1 }}
+fn long() -> i64 {{ {sum} }}
+"
+    );
+    let out = check(&package("long", "", &text));
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
