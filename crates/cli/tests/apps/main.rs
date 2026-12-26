@@ -5,6 +5,8 @@
 mod common;
 use common::*;
 
+#[cfg(unix)]
+mod damage;
 mod vawk;
 mod vbat;
 mod vdiff;
@@ -224,6 +226,31 @@ fn say(tool: &mut Command, args: &[&str], input: &[u8], dir: &Path) -> (String, 
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let ran = run(tool, &args, input, dir);
     (String::from_utf8_lossy(&ran.out).into_owned(), String::from_utf8_lossy(&ran.err).into_owned(), ran.status)
+}
+
+/// Runs a tool whose output nobody reads any more after ten bytes: it has to end soon, and to say nothing. Its status.
+#[cfg(unix)]
+fn unread(tool: &mut Command, args: &[&str], dir: &Path) -> Option<i32> {
+    let mut child = tool
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start");
+    child.stdout.take().expect("an output").read_exact(&mut [0; 10]).expect("ten bytes");
+    let start = std::time::Instant::now();
+    while child.try_wait().expect("a child").is_none() {
+        if Duration::from_secs(60) < start.elapsed() {
+            let _ = child.kill();
+            panic!("{args:?}: no end");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().expect("the end");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    out.status.code()
 }
 
 /// A directory of files, and beside it the tools.

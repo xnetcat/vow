@@ -2648,3 +2648,39 @@ run	{ n = gsub(/x*/, "-"); print n, $0 }
 in	\xc3\xa9a\n
 out	3 -\xc3\xa9-a-
 status	0
+run	BEGIN{$0=" 3 "; x=$0; $0=x; print ($0==3),($1==3)}
+out	0 1
+status	0
+run	BEGIN{$0=" 0 "; if($0) print "yes"; else print "no"}
+out	yes
+status	0
+run	BEGIN{$0=" 3 "; $3="z"; NF=1; print $0==3}
+out	1
+status	0
+run	BEGIN{$0=3; print $0==3.0}
+out	1
+status	0
+run	BEGIN{print "\\q\\.\\/a\\+b" ~ "a\\+b", "a.b" ~ "a\\.b", "axb" ~ "a\\\\.b"; x="a.b"; gsub("\\.","X",x); print x}
+out	0 1 0
+out	XXX
+status	0
+run	BEGIN{print 1,2 > "/dev/stdout"; print(1,2)(3)}
+status	1
+run	BEGIN{print substr("a")}
+status	1
+run	BEGIN{nofun()}
+status	2
+run	BEGIN{x[1]=1; print x+1}
+status	2
+run	{x=$0; $0=x; print $0==3; $0=" 3 "; $1=$1; print $0==3}
+in	 3 \n
+out	1
+out	1
+status	0
+run	-v	x=a\\.b\\q	BEGIN{print x}
+out	a.bq
+status	0
+run	
+status	0
+run	-f	gone
+status	2

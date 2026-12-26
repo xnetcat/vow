@@ -110,7 +110,26 @@ proc vtoml.set(ref s: Str, ref path: Str, ref value: Str) -> vtoml.Made {
           };
           let blank = toml.skip(s, start);
           let own = list && more && row.value < start;
-          let t = if own {
+          // A remark behind the last item stays with it.
+          let blanks = toml.skip(s, at);
+          let comma = text.byte_at(s, blanks) == ',';
+          let remark = if comma { toml.skip(s, blanks + 1) } else { blanks };
+          let remarked = own && text.byte_at(s, remark) == '#';
+          let feeds = option.or(text.find_byte(s, '\n', remark), Str.len(s));
+          let stop = if !remarked {
+            at
+          } else if text.byte_at(s, feeds - 1) == '\r' {
+            feeds - 1
+          } else {
+            feeds
+          };
+          let t = if remarked {
+            let feed = vtoml.line_feed(s);
+            let t = text.append_range(",", s, if comma { blanks + 1 } else { at }, stop);
+            let t = text.append_range(Str.concat(t, feed), s, start, blank);
+            Str.drop(feed);
+            t
+          } else if own {
             let feed = vtoml.line_feed(s);
             let t = text.append_range(Str.concat(",", feed), s, start, blank);
             Str.drop(feed);
@@ -124,8 +143,14 @@ proc vtoml.set(ref s: Str, ref path: Str, ref value: Str) -> vtoml.Made {
           };
           let t = Str.concat(t, item);
           Str.drop(item);
-          let t = if !more && !list { Str.push(t, ' ') } else { t };
-          let to = if !more && !list { toml.skip(s, at) } else { at };
+          let t = if remarked && comma {
+            Str.push(t, ',')
+          } else if !more && !list {
+            Str.push(t, ' ')
+          } else {
+            t
+          };
+          let to = if remarked { stop } else if !more && !list { toml.skip(s, at) } else { at };
           let out = vtoml.with_text(s, at, to, t);
           Str.drop(t);
           vtoml.Made.ok(out)

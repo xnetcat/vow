@@ -290,13 +290,13 @@ proc vdiff.push_quoted(out: Str, ref s: Str) -> Str {
   }
 }
 
-// A file name for a header, in quotes if something in it would end it.
+// A file name for a header, in quotes if something in it would end it or is no ASCII, as GNU diff does in every locale.
 proc vdiff.push_name(out: Str, ref name: Str) -> Str {
   let odd = loop (i: i64 = 0) -> Bool {
     let b = text.byte_at(name, i);
     if b < 0 {
       break(false)
-    } else if b <= 32 || b in "\"\\" || b == 127 {
+    } else if b <= 32 || b in "\"\\" || 127 < b {
       break(true)
     } else {
       continue(i + 1)

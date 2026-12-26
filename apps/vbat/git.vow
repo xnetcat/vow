@@ -35,9 +35,37 @@ proc vbat.read_at(ref h: io.Handle, from: i64, size: i64) -> Str {
   text.truncate(s, size)
 }
 
+proc vbat.is_kind(ref path: Str, want: i64) -> Bool {
+  match fs.metadata(path) {
+    ok(kind, _, _, _) => kind == want,
+    error(_) => false,
+  }
+}
+
+// Opens a file to read it. Whoever made the directory can put anything there: a pipe that nobody writes to is not waited for.
+proc vbat.open(ref path: Str) -> io.Open {
+  if vbat.is_kind(path, fs.file()) { fs.open(path) } else { io.Open.error(io.not_found()) }
+}
+
+// The text of a file with at most `most` bytes. Its size is asked before anything is read, and a link to a device has none.
+proc vbat.read(ref path: Str, most: i64) -> io.Text {
+  let h = vbat.open(path)?;
+  let size = match fs.metadata_of_handle(h) {
+    ok(kind, size, _, _) => if kind == fs.file() { size } else { -1 },
+    error(_) => -1,
+  };
+  let r = if size < 0 || most < size {
+    io.Text.error(io.invalid())
+  } else {
+    io.Text.ok(vbat.read_at(h, 0, size))
+  };
+  io.close(h);
+  r
+}
+
 // A small file without the line end behind it; "" if there is none.
 proc vbat.line_in(ref path: Str) -> Str {
-  match fs.read(path) {
+  match vbat.read(path, 65536) {
     error(_) => "",
     ok(s) => {
       let end = option.or(text.find_byte(s, '\n', 0), Str.len(s));
@@ -51,13 +79,6 @@ proc vbat.line_in(ref path: Str) -> Str {
 // `path` as it is meant in the directory `dir`.
 fn vbat.from(ref dir: Str, ref path: Str) -> Str {
   if text.byte_at(path, 0) == '/' { Str.clone(path) } else { fs.join(dir, path) }
-}
-
-proc vbat.is_kind(ref path: Str, want: i64) -> Bool {
-  match fs.metadata(path) {
-    ok(kind, _, _, _) => kind == want,
-    error(_) => false,
-  }
 }
 
 // `root`: the directory with `.git` in it. `own`: where the index is, and `common`: where the objects are, which are not the same for a worktree.
@@ -181,7 +202,7 @@ fn vbat.push_hex(out: Str, ref s: Str, i: i64, end: i64) -> Str decreases end - 
 proc vbat.loose(ref objects: Str, ref id: Str) -> vbat.Object {
   let path = Str.push(vbat.push_hex(Str.push(Str.clone(objects), '/'), id, 0, 1), '/');
   let path = vbat.push_hex(path, id, 1, 20);
-  let r = match fs.read(path) {
+  let r = match vbat.read(path, vbat.most()) {
     error(_) => vbat.no_object(),
     ok(packed) => {
       let r = match gzip.unzlib(packed, vbat.most()) {
@@ -414,7 +435,7 @@ rec {
             if i in 0..vec.len(names) {
               if text.ends_with(names[i], ".idx") {
                 let path = Str.concat(Str.push(Str.clone(packs), '/'), names[i]);
-                let at = match fs.open(path) {
+                let at = match vbat.open(path) {
                   error(_) => -1,
                   ok(h) => {
                     let at = vbat.place(h, id);
@@ -427,7 +448,7 @@ rec {
                   Str.drop(path);
                   continue(i + 1)
                 } else {
-                  let r = match fs.open(path) {
+                  let r = match vbat.open(path) {
                     error(_) => vbat.no_object(),
                     ok(h) => {
                       let r = vbat.in_pack(objects, h, at, left);
@@ -459,7 +480,8 @@ rec {
 proc vbat.indexed(ref path: Str) -> option.Owned(Str) {
   let some(r) = vbat.repository(path) else { none => option.Owned.none() };
   let place = Str.concat(Str.clone(r.own), "/index");
-  let id = match fs.read(place) {
+  // The index of a repository with a million files has about 100 MB.
+  let id = match vbat.read(place, 268435456) {
     error(_) => "",
     ok(index) => {
       let name = text.slice(path, Str.len(r.root) + 1, Str.len(path));

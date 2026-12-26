@@ -30,6 +30,11 @@ fn vloc_holds_out() {
     write("d.rs", format!("{}\n{}\nx\n", "/*".repeat(200_000), "*/".repeat(200_000)).as_bytes());
     let expected = "language,filename,blank,comment,code\nRust,c.rs,0,0,2\nRust,d.rs,0,2,1\nC,a.c,1,2,0\nPython,b.py,1,2,0\nSUM,,2,6,3\n";
     assert_eq!(say(&["--by-file", "--csv"]), (expected.into(), String::new(), Some(0)));
+    // A comment of C goes on behind a `\`, whatever ends the line; one of JavaScript does not.
+    write("on/a.c", b"// a \\\nb \\\n\nint c; // d \\\r\n e\nx\n// f \\");
+    write("on/a.js", b"// a \\\nb();\n");
+    let expected = "language,filename,blank,comment,code\nC,on/a.c,1,4,2\nJavaScript,on/a.js,0,1,1\nSUM,,1,5,3\n";
+    assert_eq!(say(&["--by-file", "--csv", "on"]).0, expected);
     // Many files on all processors: the sums are those of one after the other.
     for i in 0..3000 {
         write(&format!("many/{}/{i}.go", i % 37), format!("// {i}\n\nx\n{}", "y\n".repeat(i % 5)).as_bytes());
@@ -40,6 +45,7 @@ fn vloc_holds_out() {
     assert_eq!(say(&["--csv", "many"]).1, "");
     let (out, err, status) = say(&["-L", "--csv", "many"]);
     assert!(out.contains(",Go,") && err.contains("a link in a circle") && status == Some(1), "{out}{err}");
+    assert_eq!(unread(&mut Command::new(&exe), &["--by-file", "--csv", "many"], &files), Some(1));
     if cfg!(target_os = "linux") {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
         let out = Command::new(&exe).current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");

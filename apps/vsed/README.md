@@ -10,7 +10,9 @@ vsed -n '/^BEGIN/,/^END/p' log
 vsed ':a;N;$!ba;s/\n\n*/\n/g' text
 ```
 
-`-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one.
+`-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one. The new
+file has the permissions, the owner and the group of the old one; whoever may not give a file away gets one of their own, without setuid and setgid. Access lists and extended
+attributes are not kept, as with GNU sed. After an error while the script runs, a full disk for example, the file stays as it was.
 
 What is different from GNU sed:
 
@@ -18,7 +20,11 @@ What is different from GNU sed:
 - A pattern that can match nothing does not split a character: `echo é | sed 's/x*/-/g'` prints `-é-`, where GNU sed puts a `-` between the two bytes of `é`.
 - `\x5e` is the character `^`; GNU sed makes an anchor of it at the beginning of an expression.
 - After an error in the script no file of `w` has been emptied.
-- `-i` goes on with the other files after one that is no regular file. The status is 4 all the same.
+- `-i` goes on with the other files after one that is no regular file. The status is 4 all the same. After an error in the script or of a write, no further file is
+  changed.
+- The backup of `-i.old` is a copy with the rights and the owner of the file, and a new time; GNU sed renames the old file. So the file is there under its name all the time.
+- `-i` keeps setuid and setgid when it can keep the owner; GNU sed loses them.
+- When nobody reads the output any more, the status is 4, and nothing is said.
 - With `-z`, the flag `M` does nothing; in GNU sed `.` no longer matches a line feed then.
 - Bytes that are no UTF-8 next to `\b`, `\<` or `\>` can count differently.
 

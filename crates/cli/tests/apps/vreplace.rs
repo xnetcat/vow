@@ -44,14 +44,16 @@ fn vreplace_changes_files() {
     let before = std::fs::metadata(files.join("d/other")).expect("a file").ino();
     assert_eq!(say(&["-c", "two", "2", "d"]), ("d/a:1\nd/run:1\nd/sub/n\nl:2\n".into(), String::new(), Some(0)));
     assert_eq!((read("d/a").as_str(), read("d/sub/n\nl").as_str(), read("d/sub/b").as_str()), ("one 2\n", "2 2", "two\0"));
-    // Rights and other names stay, and a file without a match is not touched.
+    // Rights stay, another name of a file keeps the old text, and a file without a match is not touched.
     assert_eq!(std::fs::metadata(files.join("d/run")).expect("a file").mode() & 0o777, 0o750);
-    assert_eq!(read("second"), "one 2\n");
+    assert_eq!(read("second"), "one two\n");
     assert_eq!(std::fs::metadata(files.join("d/other")).expect("a file").ino(), before);
     // What a link leads to is changed, and the link stays one. The same file by several names is changed once.
-    assert_eq!(say(&["2", "22", "link", "second", "d/a"]), (String::new(), String::new(), Some(0)));
+    assert_eq!(say(&["2", "22", "link", "./d/a", "d/a"]), (String::new(), String::new(), Some(0)));
     assert_eq!(read("d/a"), "one 22\n");
     assert!(files.join("link").symlink_metadata().expect("a link").is_symlink());
+    assert_eq!(say(&["--sync", "-c", "22", "23", "d/a"]), ("d/a:1\n".into(), String::new(), Some(0)));
+    assert_eq!(say(&["23", "22", "d/a"]), (String::new(), String::new(), Some(0)));
     // One that cannot be read does not keep the others from it.
     let (out, err, status) = say(&["-l", "22", "3", "gone", "d/a"]);
     assert_eq!((out.as_str(), err.as_str(), status), ("d/a\n", "vreplace: gone: No such file or directory\n", Some(1)));
@@ -67,6 +69,10 @@ fn vreplace_changes_files() {
         assert_eq!(read("d/sub/n\nl"), "2 2");
     }
     std::fs::set_permissions(files.join("d/sub"), PermissionsExt::from_mode(0o755)).expect("rights");
+    // Nobody reads what it would do.
+    write("many", &"two\n".repeat(200_000));
+    assert!(unread(&mut Command::new(&exe), &["-p", "two", "3", "many"], &files).is_some());
+    std::fs::remove_file(files.join("many")).expect("to remove it");
     // The disk takes no more in the middle of a file: that one stays, and the others are changed.
     write("e/a", "two\n");
     write("e/b", &"two\n".repeat(200_000));

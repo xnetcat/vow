@@ -24,7 +24,7 @@ In the terminal, lines are broken between words, tables and lists too, after `-w
 are colours if the output is a terminal, and `NO_COLOR` is not set; `--color=always` prints them into a pipe. Control characters in a document are printed as pictures (`␛`), so a file cannot move the
 cursor, change the title of the window or hide a line.
 
-`--html` writes HTML in the document as text, and leaves out addresses that are not `http`, `https`, `mailto`, `tel` or relative, so the result is safe for a text from anybody. `--raw` keeps
+`--html` writes HTML in the document as text, and leaves out addresses that are not `http`, `https`, `mailto`, `tel` or relative. A picture may also stand in the document itself (`data:image/..`), so the result is safe for a text from anybody. `--raw` keeps
 both. `--page` adds a head with the first heading as title and a small style.
 
 What is missing: the width of the terminal itself is not asked for (`COLUMNS` has to be exported), code has one colour, and there are no footnotes, no `[!NOTE]`, and no pager.

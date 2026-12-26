@@ -7,9 +7,10 @@
 - **`vmd`** shows Markdown in a terminal, or writes it as HTML that is safe for a text from anybody.
 - **`vhash`** makes and checks BLAKE3, SHA-256, SHA-384 and SHA-512 sums, in the lines of `b3sum`, `sha256sum` and `cksum -a`.
 - **`vdu`** says how much space directories take, as `du` does. **`vloc`** counts blank lines, comments and code of 102 languages, as `cloc` does.
-- **`vreplace`** replaces an expression in files. A file has its old content or its new one, whenever it is interrupted.
+- **`vreplace`** replaces an expression in files. A file has its old content or its new one, whenever it is interrupted, and with `--sync` also when the power goes.
 - **`vtoml`** reads values of TOML files, changes them with all remarks and the layout kept, and writes files in one layout.
 
 ### Library
 
 - **`blake3`** makes BLAKE3 sums, of a text at once or of its parts.
+- `fs.set_mode` and `fs.set_owner` change the permissions and the owner of an open file. `fs.read_link` says where a symbolic link points.

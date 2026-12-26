@@ -17,20 +17,18 @@ fn vawk.free_separator(x: vawk.Separator) -> Unit {
 }
 
 // `bounds` has where each field begins and ends. A field that was set lies in `extra`: then its beginning has `SET` added once for a text,
-// twice for a text that was read, and k + 3 times for the number `nums[k]`. `rest` is where splitting goes on, or -1. `whole`: `text` is what the
-// fields say. `most`: when `extra` is longer it is worth to tidy it. `at`: the chosen field.
+// twice for a text that was read, and k + 3 times for the number `nums[k]`. `rest` is where splitting goes on, or -1. `whole`: 1 if `text` is what the
+// fields say, 2 if it is a text that the program made the line, which is no number then. `most`: when `extra` is longer it is worth to tidy it. `at`: the chosen field.
 type vawk.Line : Own {
   line(
     text: Str, extra: Str, spare: Str, bounds: vec.Vec(i64), nums: vec.Vec(f64), n: i64, rest: i64,
-    whole: Bool, most: i64, at: i64
+    whole: i64, most: i64, at: i64
   ),
 }
 
 const vawk.SET: i64 = 1099511627776;
 
-fn vawk.line() -> vawk.Line {
-  vawk.Line.line("", "", "", vec.new(), vec.new(), 0, 0, true, 65536, 0)
-}
+fn vawk.line() -> vawk.Line { vawk.Line.line("", "", "", vec.new(), vec.new(), 0, 0, 1, 65536, 0) }
 
 fn vawk.free_line(x: vawk.Line) -> Unit {
   let line(a, b, c, bounds, nums, _, _, _, _, _) = x;
@@ -46,7 +44,7 @@ fn vawk.renewed(x: vawk.Line) -> vawk.Line {
   let line(s, extra, spare, bounds, nums, _, _, _, most, at) = x;
   let extra = if Str.len(extra) == 0 { extra } else { text.clear(extra) };
   let nums = if vec.len(nums) == 0 { nums } else { vec.truncate(nums, 0, fn(x) => Unit.unit) };
-  vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, true, most, at)
+  vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, 1, most, at)
 }
 
 fn vawk.add_bound(v: vec.Vec(i64), k: i64, x: i64) -> vec.Vec(i64) {
@@ -238,7 +236,7 @@ proc vawk.field_value(ref x: vawk.Line, k: i64) -> vawk.Value {
     vawk.Value.input("")
   } else if r.kind < 3 {
     let s = vawk.push_range("", x, r);
-    if r.kind == 1 { vawk.Value.str(s) } else { vawk.Value.input(s) }
+    if r.kind == 1 || k == 0 && x.whole == 2 { vawk.Value.str(s) } else { vawk.Value.input(s) }
   } else {
     vawk.Value.num(vawk.number_of(x, r))
   }
@@ -250,7 +248,7 @@ proc vawk.with_count(x: vawk.Line, n: i64) -> vawk.Line {
   let bounds = for k in std.max(old, 0)..n with bounds: vec.Vec(i64) = bounds {
     vawk.add_bound(vawk.add_bound(bounds, 2 * k, 0), 2 * k + 1, 0)
   };
-  vawk.Line.line(s, extra, spare, bounds, nums, std.max(n, 0), rest, false, most, at)
+  vawk.Line.line(s, extra, spare, bounds, nums, std.max(n, 0), rest, 0, most, at)
 }
 
 // Keeps of `extra` only what a field needs.
@@ -318,14 +316,14 @@ proc vawk.set_field(x: vawk.Line, k: i64, ref v: vawk.Value, ref format: Str) ->
   let bounds = posix.put(
     posix.put(bounds, 2 * k - 2, i64.or(from, i64.shl(kind, 40))), 2 * k - 1, to
   );
-  vawk.Line.line(s, extra, spare, bounds, nums, n, rest, false, most, at)
+  vawk.Line.line(s, extra, spare, bounds, nums, n, rest, 0, most, at)
 }
 
 type vawk.Joined : Own { joined(bounds: vec.Vec(i64), out: Str) }
 
 // Makes the line out of its fields again.
 proc vawk.rejoin(x: vawk.Line, ref between: Str) -> vawk.Line {
-  if x.whole {
+  if x.whole != 0 {
     x
   } else {
     let line(s, extra, spare, bounds, nums, n, rest, _, most, at) = x;
@@ -349,6 +347,6 @@ proc vawk.rejoin(x: vawk.Line, ref between: Str) -> vawk.Line {
       }
     };
     let joined(bounds, out) = joined;
-    vawk.Line.line(out, extra, s, bounds, nums, n, rest, true, most, at)
+    vawk.Line.line(out, extra, s, bounds, nums, n, rest, 1, most, at)
   }
 }

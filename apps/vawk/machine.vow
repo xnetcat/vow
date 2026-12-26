@@ -485,8 +485,13 @@ proc vawk.store_field(m: vawk.Machine, k: i64, v: vawk.Value) -> vawk.Machine {
     vawk.fail(m, $"there can be no field {k}")
   } else if k == 0 {
     let s = vawk.push_value("", v, m.cells, 8);
+    let made = match ref v {
+      input(_) => 1,
+      _ => 2,
+    };
     vawk.drop(v);
-    vawk.set_line(m, s)
+    let m = vawk.set_line(m, s);
+    m with { line = m.line with { whole = made } }
   } else {
     let m = vawk.split_all(m);
     let format = vawk.text_cell(m.cells, 8);
@@ -1044,9 +1049,7 @@ proc vawk.slow(m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64) -> v
         let machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold) = m;
         let line(s, extra, spare, bounds, nums, _, _, _, most, at) = line;
         let s = text.append_range(text.clear(s), src.held, src.at, i);
-        let line = vawk.renewed(
-          vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, true, most, at)
-        );
+        let line = vawk.renewed(vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, 1, most, at));
         let m = vawk.Machine.machine(
           cells, fp, frames, arrays, walks, line, by, src with { at = i + 1 }, rs, out, key, cold
         );
@@ -1209,7 +1212,7 @@ proc vawk.run(m: vawk.Machine, ref p: vawk.Program, pc: i64) -> vawk.Machine {
         continue(next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest)
       },
       5 => {
-        let line = if line.whole {
+        let line = if line.whole != 0 {
           line
         } else {
           let between = vawk.text_cell(cells, 4);
@@ -1491,7 +1494,7 @@ proc vawk.run(m: vawk.Machine, ref p: vawk.Program, pc: i64) -> vawk.Machine {
       },
       49 => {
         let k = vawk.whole(vawk.number_at(cells, line, vawk.spot(x.a, top, fp)));
-        if k < 0 || k == 0 && !line.whole {
+        if k < 0 || k == 0 && line.whole == 0 {
           let returned(m, pc) = vawk.aside(
             p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
           );
@@ -1519,7 +1522,7 @@ proc vawk.run(m: vawk.Machine, ref p: vawk.Program, pc: i64) -> vawk.Machine {
         } else {
           vawk.split(line, k, by, utf8)
         };
-        if k < 1 && !(k == 0 && line.whole) {
+        if k < 1 && !(k == 0 && line.whole != 0) {
           let returned(m, pc) = vawk.aside(
             p, x, next, rs, fp, cells, frames, arrays, line, by, src, out, key, rest
           );
@@ -1672,9 +1675,7 @@ proc vawk.run(m: vawk.Machine, ref p: vawk.Program, pc: i64) -> vawk.Machine {
         if 0 <= i {
           let line(s, extra, spare, bounds, nums, _, _, _, most, at) = line;
           let s = text.append_range(text.clear(s), src.held, src.at, i);
-          let line = vawk.renewed(
-            vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, true, most, at)
-          );
+          let line = vawk.renewed(vawk.Line.line(s, extra, spare, bounds, nums, 0, 0, 1, most, at));
           let cells = if p.counts {
             let a = vawk.number_at(cells, line, 0);
             let b = vawk.number_at(cells, line, 2);

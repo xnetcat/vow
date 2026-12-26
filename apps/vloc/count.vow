@@ -69,6 +69,24 @@ fn vloc.hashes(ref s: Str, i: i64, n: i64) -> Bool decreases n {
 }
 
 // A line `#!` at the beginning is code.
+// Where the line ends that is the last of those from `end` on, an end of a line, that a `\` joins.
+proc vloc.last_line(ref s: Str, end: i64) -> i64 {
+  loop (end: i64 = end) -> i64 {
+    let back = if text.byte_at(s, end - 1) == '\r' { end - 2 } else { end - 1 };
+    if text.byte_at(s, end) == '\n' && text.byte_at(s, back) == '\\' {
+      continue(option.or(text.find_byte(s, '\n', end + 1), Str.len(s)))
+    } else {
+      break(end)
+    }
+  }
+}
+
+proc vloc.line_start(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if i <= 0 || text.byte_at(s, i - 1) == '\n' { break(std.max(i, 0)) } else { continue(i - 1) }
+  }
+}
+
 proc vloc.count(ref l: vloc.Language, ref s: Str) -> vloc.Count {
   let program = text.starts_with(s, "#!");
   let first = if program { option.or(text.find_byte(s, '\n', 0), Str.len(s)) } else { 0 };
@@ -127,7 +145,21 @@ proc vloc.count(ref l: vloc.Language, ref s: Str) -> vloc.Count {
               )
             } else if vloc.line_mark(l.lines, s, i, 0) {
               let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
-              continue(std.max(end, i + 1), mode, start, code, true, blanks, comments, codes)
+              // The lines behind a `\` belong to the comment.
+              let last = if l.goes_on { vloc.last_line(s, end) } else { end };
+              if last == end {
+                continue(std.max(end, i + 1), mode, start, code, true, blanks, comments, codes)
+              } else {
+                let from = vloc.line_start(s, last);
+                let between = for k in end + 1..from with n: i64 = 0 {
+                  if text.byte_at(s, k) == '\n' { n + 1 } else { n }
+                };
+                continue(
+                  std.max(last, i + 1), mode, from, false, from < last, blanks,
+                  if code { comments + between } else { comments + between + 1 },
+                  if code { codes + 1 } else { codes }
+                )
+              }
             } else {
               let quote = vloc.quote_at(l.quotes, s, i, 0);
               if quote in 0..vec.len(l.quotes) {

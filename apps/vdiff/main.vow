@@ -392,7 +392,23 @@ proc vdiff.next_todo(
             error(code) => vdiff.failed(t, b, code),
             ok(_) => t,
           };
-          let todo = vdiff.push_names(todo, a, b, vdiff.vec_of(x), vdiff.vec_of(y), tree);
+          let unread = match ref x {
+            error(_) => true,
+            ok(_) => match ref y {
+              error(_) => true,
+              ok(_) => false,
+            },
+          };
+          let x = vdiff.vec_of(x);
+          let y = vdiff.vec_of(y);
+          // Nobody knows what a directory has that could not be read: then nothing is said of the other one.
+          let todo = if unread {
+            vec.free_all(x, Str.drop);
+            vec.free_all(y, Str.drop);
+            todo
+          } else {
+            vdiff.push_names(todo, a, b, x, y, tree)
+          };
           Str.drop(a);
           Str.drop(b);
           vdiff.Step.step(t, todo)

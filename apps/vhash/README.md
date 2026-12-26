@@ -14,7 +14,8 @@ SHA256 (main.vow) = 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6
 ```
 
 The lines are those of `b3sum`, `sha256sum` and `cksum -a`, so each reads the lists of the others; a name with a backslash or a line end is written with
-escapes. For checking there are `--ignore-missing`, `--quiet`, `--status`, `--strict` and `-w`. The output and the status are those of `cksum` of GNU
+escapes. `-c` also reads `SUM NAME` with one blank, as from BSD, and
+`SHA256(NAME)= SUM`, as from OpenSSL. For checking there are `--ignore-missing`, `--quiet`, `--status`, `--strict` and `-w`. The output and the status are those of `cksum` of GNU
 coreutils 9.4.
 
 What is different:

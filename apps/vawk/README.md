@@ -28,7 +28,10 @@ What is different from gawk:
 - A pattern that can match nothing does not split a character: `gsub(/x*/, "-")` counts two places in `é`, where gawk counts three.
 - What waits to be written goes out before the program waits for its input, so `tail -f log | vawk ..` shows each line at once.
 - All results that are not numbers print as `+nan`; gawk prints some as `-nan`.
-- Errors have words of their own. The status is the same: 1 for a program that cannot be read, 2 for one that fails.
+- Errors have words of their own. The status is the same: 1 for a program that cannot be read, 2 for one that fails. gawk finds a division by a constant 0 while it reads,
+  vawk when it runs.
+- A `\` before a letter without a meaning goes without a warning: `"\."` is `"."`, as in gawk, so a regular expression in a text needs `"\\."`.
+- A call with more values than the function has parameters is refused; gawk warns.
 
 ## Speed
 

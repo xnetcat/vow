@@ -27,6 +27,10 @@ file	J	junk\x0a
 file	Z	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0098ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\x0ac\x00
 file	BAD	\\e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  b\\xc\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0a
 file	E0	
+file	L1	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0a
+file	L2	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0a
+file	L3	SHA256(a)= ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256  (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256(a)=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0a SHA256 (a) =\tba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256 (a) ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad \x0a
+file	L4	  ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0a\tba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\ta\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad \x0a
 
 run	-a	sha256	--tag	a
 out	SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
@@ -676,4 +680,38 @@ status	0
 run	-c	--quiet
 in	6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85  e\x0a
 out	e: FAILED
+status	1
+run	-a	sha256	-c	L1
+out	a: OK
+out	a: OK
+out	 a: FAILED open or read
+status	1
+run	-a	sha256	-c	-w	--strict	L1
+out	a: OK
+out	a: OK
+out	 a: FAILED open or read
+status	1
+run	-a	sha256	-c	L2
+out	a: OK
+status	0
+run	-a	sha256	-c	-w	--strict	L2
+out	a: OK
+status	1
+run	-a	sha256	-c	L3
+out	a: OK
+out	a: OK
+out	a: OK
+out	a: OK
+status	0
+run	-a	sha256	-c	-w	--strict	L3
+out	a: OK
+out	a: OK
+out	a: OK
+out	a: OK
+status	1
+run	-a	sha256	-c	L4
+out	a: OK
+status	0
+run	-a	sha256	-c	-w	--strict	L4
+out	a: OK
 status	1

@@ -594,7 +594,7 @@ proc vbat.colours(ref h: vbat.How, known: vloc.Known, ref title: Str, ref s: Str
   let known(all, names) = known;
   let r = if which in 0..vec.len(all) {
     let taken(rest, l) = vec.swap(
-      all, which, vloc.Language.language("", "", vec.new(), vec.new(), vec.new())
+      all, which, vloc.Language.language("", "", vec.new(), false, vec.new(), vec.new())
     );
     vec.free_all(rest, vloc.free_language);
     let p = vbat.painter(l);

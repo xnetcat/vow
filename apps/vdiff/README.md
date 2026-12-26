@@ -23,16 +23,19 @@ of context less (`--fuzz N`), as `patch` does and with the same messages. `--rev
 `--strip N` leaves out the first N directories of the names; without it, `a/` and `b/` of git go.
 
 The new texts are written beside the files and to the disk before the first one gets its name. If one hunk does not fit, no file is changed. If it is stopped
-between two files, each file has its old text or its new one. A name that is absolute, has `..` in it or goes through a link to a directory is refused.
+between two files, each file has its old text or its new one. The permissions, the owner and the group stay. A name that is absolute, leads out of the directory with `..`, is a link or goes
+through one, or is no regular file is refused. Parts for the same file under two spellings, `f` and `./f`, are done one after the other.
+Of the patches of git it does empty files that come or go, and changes of the permissions, too.
 
 What is different from GNU diff and patch:
 
 - Missing: `-n`, `-l`, `-D` and the formats of groups and lines, `-S`, `--from-file`, `--to-file`, `--no-dereference`, `--ignore-file-name-case`,
-  `--horizon-lines`, `--speed-large-files`, `--palette`, and `-3` for `-U3`.
+  `--horizon-lines`, `--label` with directories, `--speed-large-files`, `--palette`, and `-3` for `-U3`.
 - After about 2,000 changes in one part the search takes the best place that it has found; GNU diff does so after 4,096 or more. In such a part the two can
   choose different lines.
-- `--apply` reads only the unified format. It writes no `.rej` and no `.orig`, since a patch that does not fit changes nothing. It cannot rename files, change
-  permissions or read binary patches of git: it says so and stops.
+- `--apply` reads only the unified format. It writes no `.rej` and no `.orig`, since a patch that does not fit changes nothing. It cannot rename or copy files, nor make links or
+  read binary patches of git: it says so and stops.
+- In a file with several names, only the one in the patch gets the new text, as with `patch`.
 - A patch that is applied already is refused only if it does not fit.
 - `--words` splits at every character that is no letter, digit or `_`; `git diff --word-diff` splits at blanks.
 

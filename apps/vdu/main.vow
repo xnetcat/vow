@@ -391,13 +391,13 @@ proc vdu.wrong_use(why: Str) -> i64 {
 }
 
 // What stands between the bytes `end` in a text; empty pieces are left out.
-proc vdu.pieces(v: vec.Vec(Str), ref all: Str, end: i64) -> vec.Vec(Str) {
+proc vdu.pieces(v: vec.Vec(Str), ref all: Str, end: i64, empty: Bool) -> vec.Vec(Str) {
   loop (i: i64 = 0, v: vec.Vec(Str) = v) -> vec.Vec(Str) {
     if Str.len(all) <= i {
       break(v)
     } else {
       let next = option.or(text.find_byte(all, end, i), Str.len(all));
-      continue(next + 1, if i < next { vec.push(v, text.slice(all, i, next)) } else { v })
+      continue(next + 1, if i < next || empty { vec.push(v, text.slice(all, i, next)) } else { v })
     }
   }
 }
@@ -422,7 +422,7 @@ proc vdu.patterns(ref options: vec.Vec(posix.Option)) -> vdu.Patterns {
             vdu.Patterns.patterns(all, why)
           },
           ok(more) => {
-            let all = vdu.pieces(all, more, '\n');
+            let all = vdu.pieces(all, more, '\n', false);
             Str.drop(more);
             vdu.Patterns.patterns(all, why)
           },
@@ -434,7 +434,8 @@ proc vdu.patterns(ref options: vec.Vec(posix.Option)) -> vdu.Patterns {
   }
 }
 
-proc vdu.start(options: vec.Vec(posix.Option), names: vec.Vec(Str)) -> i64 {
+// `from`: the file that the names are from, or "".
+proc vdu.start(options: vec.Vec(posix.Option), names: vec.Vec(Str), ref from: Str) -> i64 {
   let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
   // The last option for blocks counts.
   let unit = for x in options with u: vdu.Unit = vdu.Unit.unit(1024, 0, "") {
@@ -534,11 +535,21 @@ proc vdu.start(options: vec.Vec(posix.Option), names: vec.Vec(Str)) -> i64 {
     let total = has("c");
     vec.free_all(options, posix.Option.free);
     let start = vdu.State.state(posix.standard(), map.new(i64), vec.new(), false);
-    let done = for name in names
+    let done = for i in 0..vec.len(names)
       with r: vdu.Found = vdu.Found.found(start, 0, -9223372036854775808, true, true) {
-      let found(s, sum, newest, _, _) = r;
-      let found(s, size, time, counts, _) = vdu.visit(s, name, 0, 0, how);
-      vdu.Found.found(s, if counts { sum + size } else { sum }, std.max(newest, time), true, true)
+      if Str.len(names[i]) == 0 {
+        let found(s, sum, newest, _, _) = r;
+        let state(out, seen, lines, _) = s;
+        let out = posix.flush(out);
+        let where = if Str.len(from) == 0 { "" } else { $"{from}:{i + 1}: " };
+        vdu.complain($"{where}invalid zero-length file name");
+        Str.drop(where);
+        vdu.Found.found(vdu.State.state(out, seen, lines, true), sum, newest, true, true)
+      } else {
+        let found(s, sum, newest, _, _) = r;
+        let found(s, size, time, counts, _) = vdu.visit(s, names[i], 0, 0, how);
+        vdu.Found.found(s, if counts { sum + size } else { sum }, std.max(newest, time), true, true)
+      }
     };
     vec.free_all(names, Str.drop);
     let found(s, sum, newest, _, _) = done;
@@ -602,16 +613,16 @@ proc main() -> i64 {
             1
           },
           ok(all) => {
-            let names = vdu.pieces(rest, all, 0);
+            let names = vdu.pieces(rest, all, 0, true);
             Str.drop(all);
-            vdu.start(options, names)
+            vdu.start(options, names, from)
           },
         }
       };
       Str.drop(from);
       r
     } else {
-      vdu.start(options, if vec.len(rest) == 0 { vec.push(rest, ".") } else { rest })
+      vdu.start(options, if vec.len(rest) == 0 { vec.push(rest, ".") } else { rest }, "")
     },
   }
 }

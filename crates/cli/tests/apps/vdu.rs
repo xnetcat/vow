@@ -44,6 +44,7 @@ fn vdu_holds_out() {
     std::fs::create_dir_all(&deep).expect("directories");
     std::fs::write(deep.join("end"), "12345").expect("a file");
     assert_eq!(say(&["-sb", "deep"]), ("5\tdeep\n".into(), String::new(), Some(0)));
+    assert_eq!(unread(&mut Command::new(&exe), &["-a", "deep"], &files), Some(1));
     if cfg!(target_os = "linux") {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
         let out = Command::new(&exe).current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");

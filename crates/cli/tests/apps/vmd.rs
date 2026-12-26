@@ -43,6 +43,10 @@ fn vmd_holds_out() {
     assert_eq!((out.contains('x'), status), (true, Some(0)));
     let (out, _, status) = say(&[], &format!("{}\n", "a".repeat(2_000_000)));
     assert_eq!((out.len(), status), (2_000_000 + 25_000, Some(0)));
+    std::fs::write(files.join("many.md"), "# head\n\ntext\n\n".repeat(50_000)).expect("a file");
+    for args in [&["many.md"][..], &["--html", "many.md"]] {
+        assert_eq!(unread(&mut Command::new(&exe), args, &files), Some(1));
+    }
     if cfg!(target_os = "linux") {
         std::fs::write(files.join("a.md"), "a\n").expect("a file");
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");

@@ -18,6 +18,7 @@ file	names	t/a\x00t/c\x00one\x00
 link	t/link	a/b
 link	t/dead	nowhere
 link	l	t/c
+file	names0	one\x00\x00t/a\x00
 
 run	-b	t
 out	0\tt/void
@@ -1185,7 +1186,7 @@ out	10242\t./t/a/b
 out	11023\t./t/s p
 out	11267\t./t/a
 out	27299\t./t
-out	28343\t.
+out	28352\t.
 out	3000\t./t/c/deep/er
 out	3000\t./t/c/deep/er/still
 out	4000\t./t/c
@@ -1198,7 +1199,7 @@ out	10242\t./t/a/b
 out	11023\t./t/s p
 out	11267\t./t/a
 out	27299\t./t
-out	28343\t.
+out	28352\t.
 out	3000\t./t/c/deep/er
 out	3000\t./t/c/deep/er/still
 out	4000\t./t/c
@@ -1211,7 +1212,7 @@ out	10242\t./t/a/b
 out	11023\t./t/s p
 out	11267\t./t/a
 out	27299\t./t
-out	28343\t./
+out	28352\t./
 out	3000\t./t/c/deep/er
 out	3000\t./t/c/deep/er/still
 out	4000\t./t/c
@@ -1660,4 +1661,19 @@ run	-b	-X	gone	one
 status	1
 # ours
 run	--files0-from=names	t
+status	1
+run	--files0-from=names0
+out	20\tt/a/b
+out	28\tt/a
+out	4\tone
+status	1
+run	one		t/a
+out	20\tt/a/b
+out	28\tt/a
+out	4\tone
+status	1
+run	--files0-from=-
+in	\x00
+status	1
+run	--files0-from=empty0
 status	1

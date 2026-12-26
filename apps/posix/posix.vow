@@ -89,9 +89,12 @@ type posix.Node {
   either(a: i64, b: i64),
 }
 
-type posix.Tree : Own { tree(nodes: vec.Vec(posix.Node), groups: i64, back: Bool, loose: Bool) }
+// `closed`: bit `k` for each group `k` that a reference may name here: one that ended, and in the same alternative.
+type posix.Tree : Own {
+  tree(nodes: vec.Vec(posix.Node), groups: i64, back: Bool, loose: Bool, closed: i64),
+}
 
-fn posix.free_tree(t: posix.Tree) -> Unit { match t { tree(nodes, _, _, _) => vec.drop(nodes) } }
+fn posix.free_tree(t: posix.Tree) -> Unit { match t { tree(nodes, _, _, _, _) => vec.drop(nodes) } }
 
 type posix.Made : Own { made(t: posix.Tree, node: i64) }
 
@@ -826,15 +829,19 @@ rec {
   proc posix.alternatives(
     ref p: Str, i: i64, o: posix.Options, t: posix.Tree, depth: i64
   ) -> posix.Parsed {
+    let before = t.closed;
     match posix.sequence(p, i, o, t, depth) {
       wrong(why) => posix.Parsed.wrong(why),
       ok(t, a, i) => match posix.token(p, i, o, false) {
-        bar(next) => match posix.alternatives(p, next, o, t, depth) {
-          wrong(why) => posix.Parsed.wrong(why),
-          ok(t, b, i) => {
-            let made(t, x) = posix.node(t, posix.Node.alt(a, b));
-            posix.Parsed.ok(t, x, i)
-          },
+        bar(next) => {
+          let closed = t.closed;
+          match posix.alternatives(p, next, o, t with { closed = before }, depth) {
+            wrong(why) => posix.Parsed.wrong(why),
+            ok(t, b, i) => {
+              let made(t, x) = posix.node(t, posix.Node.alt(a, b));
+              posix.Parsed.ok(t with { closed = i64.or(t.closed, closed) }, x, i)
+            },
+          }
         },
         _ => posix.Parsed.ok(t, a, i),
       },
@@ -964,7 +971,7 @@ rec {
         let made(t, x) = posix.node(t, posix.Node.look(kind));
         posix.Parsed.ok(t, x, next)
       },
-      back(k, next) => if t.groups < k {
+      back(k, next) => if i64.and(i64.shr_u(t.closed, k), 1) == 0 {
         posix.stop(t, "Invalid back reference")
       } else {
         let made(t, x) = posix.node(t with { back = true }, posix.Node.back(k));
@@ -990,7 +997,8 @@ rec {
           ok(t, a, i) => match posix.token(p, i, o, false) {
             close(next) => {
               let made(t, x) = posix.node(t, posix.Node.group(k, a));
-              posix.Parsed.ok(t, x, next)
+              let bit = if k < 10 { i64.shl(1, k) } else { 0 };
+              posix.Parsed.ok(t with { closed = i64.or(t.closed, bit) }, x, next)
             },
             _ => posix.stop(t, "Unmatched ( or \\("),
           },
@@ -2091,7 +2099,7 @@ proc posix.build(t: posix.Tree, root: i64, find: Bool, o: posix.Options) -> posi
 }
 
 proc posix.compile_for(ref p: Str, o: posix.Options, find: Bool) -> posix.Compiled {
-  match posix.alternatives(p, 0, o, posix.Tree.tree(vec.new(), 0, false, false), 0) {
+  match posix.alternatives(p, 0, o, posix.Tree.tree(vec.new(), 0, false, false, 0), 0) {
     ok(t, root, _) => posix.build(t, root, find, o),
     wrong(why) => posix.Compiled.error(why),
   }

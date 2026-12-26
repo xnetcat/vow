@@ -132,6 +132,13 @@ fn vsed_changes_files_and_loses_none() {
         assert!(now == old || now == new, "after {wait} ms there are {} bytes", now.len());
     }
 
+    // A script that never ends does when nobody reads what it prints.
+    for script in [":a;p;ba", ":a;=;ba", ":a;l;ba", ":a;i\\\nx\nba", ":a;w /dev/stdout\nba", ":a;R big\nN;P;ba"] {
+        for option in ["-n", "-u"] {
+            assert_eq!(unread(&mut Command::new(&exe), &[option, script, "big"], &files), Some(4), "{option} {script}");
+        }
+    }
+
     // Nobody reads what it prints, and the disk is full.
     let mut child =
         Command::new(&exe).args(["p", "big"]).current_dir(&files).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");

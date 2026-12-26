@@ -8,6 +8,7 @@ import "std/vec.vow";
 // beginning and end of longer comments; texts in quotes; and the programs of `#!` lines. The names are those of cloc. A line that begins with a blank goes on
 // with the one before it.
 //
+// `\` behind what begins a comment: it goes on in the next line when its line ends with a `\`.
 // `&` before a comment: there can be one in another. `^`: only at the beginning of a line. After a quote, `+` is for a text over several lines, `=` for one without
 // `\`, `:` for one that is a comment if a line begins with it, `#` for one that is raw after `r`, with as many `#` as there are; what stands behind that is the end if
 // it is another one. `3"` are three of them. `c`: a character in `'`, and a lonely `'` is none.
@@ -18,10 +19,10 @@ fn vloc.table() -> Str { r"""
   Bazel~=BUILD =WORKSPACE~#~~~
   Bourne Again Shell~bash =.bashrc =.bash_profile =.bash_aliases =.bash_logout~#~~~bash
   Bourne Shell~sh =.profile~#~~~sh dash ash
-  C~c cats ec idc pgc~//~/* */~" c~
+  C~c cats ec idc pgc~//\~/* */~" c~
   C#~cs~//~/* */~" c @"+ 3"+~
-  C++~C c++ c++m cc CC ccm cpp cppm cxx cxxm h++ inl ipp ixx pcc tcc tpp~//~/* */~" c~
-  C/C++ Header~H h hh hpp hxx~//~/* */~" c~
+  C++~C c++ c++m cc CC ccm cpp cppm cxx cxxm h++ inl ipp ixx pcc tcc tpp~//\~/* */~" c~
+  C/C++ Header~H h hh hpp hxx~//\~/* */~" c~
   Clojure~clj~;~~~
   ClojureScript~cljs~;~~~
   CMake~cmake cmake.in =CMakeLists.txt~#~#[[ ]]~~
@@ -29,7 +30,7 @@ fn vloc.table() -> Str { r"""
   Crystal~cr~#~~~crystal
   CSS~css~~/* */~" '~
   CSV~csv~~~~
-  CUDA~cu cuh~//~/* */~" c~
+  CUDA~cu cuh~//\~/* */~" c~
   Cython~pxd pxi pyx~#~~3": ''':~
   D~d dd~//~/* */ &/+ +/~"+ c `+=~
   Dart~dart~//~&/* */~" ' 3"+ '''+~
@@ -70,7 +71,7 @@ fn vloc.table() -> Str { r"""
   Meson~meson.build =meson.build~#~~'''+~
   Nim~nim nim.cfg nimble nimrod nims~#~&#[ ]#~" 3"+ c~
   Nix~nix~#~/* */~"+ ''+=~
-  Objective-C++~mm~//~/* */~" c~
+  Objective-C++~mm~//\~/* */~" c~
   OCaml~eliom eliomi ml ml4 mli mll mly~~&(* *)~"+ c~
   Odin~odin~//~&/* */~" c `+=~
   OpenCL~cl.h~//~/* */~" c~
@@ -137,13 +138,13 @@ type vloc.Quote : Own {
 // `kinds` has a byte for each byte: 0 for one that says nothing, 1 for a blank, 2 for one with which something begins, 3 for a line end.
 type vloc.Language : Own {
   language(
-    name: Str, kinds: Str, lines: vec.Vec(Str), blocks: vec.Vec(vloc.Block),
+    name: Str, kinds: Str, lines: vec.Vec(Str), goes_on: Bool, blocks: vec.Vec(vloc.Block),
     quotes: vec.Vec(vloc.Quote)
   ),
 }
 
 fn vloc.free_language(l: vloc.Language) -> Unit {
-  let language(name, kinds, lines, blocks, quotes) = l;
+  let language(name, kinds, lines, _, blocks, quotes) = l;
   Str.drop(name);
   Str.drop(kinds);
   vec.free_all(lines, Str.drop);
@@ -270,6 +271,8 @@ proc vloc.with_name(m: map.Map(i64), ref front: Str, ref field: Str, n: i64) -> 
 
 proc vloc.language(ref fields: vec.Vec(Str)) -> vloc.Language {
   let marks = vloc.word(fields, 2);
+  let goes_on = text.ends_with(marks, "\\");
+  let marks = if goes_on { text.truncate(marks, Str.len(marks) - 1) } else { marks };
   let lines = vloc.words(marks);
   Str.drop(marks);
   let pairs = vloc.word(fields, 3);
@@ -286,7 +289,7 @@ proc vloc.language(ref fields: vec.Vec(Str)) -> vloc.Language {
       s, if b == '\n' { 3 } else if begins { 2 } else if b == ' ' || b in 9..14 { 1 } else { 0 }
     )
   };
-  vloc.Language.language(vloc.word(fields, 0), kinds, lines, blocks, quotes)
+  vloc.Language.language(vloc.word(fields, 0), kinds, lines, goes_on, blocks, quotes)
 }
 
 proc vloc.known() -> vloc.Known {

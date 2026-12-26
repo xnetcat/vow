@@ -3224,3 +3224,58 @@ out	Three x
 out	Three x
 status	0
 
+run	-E	s/(a|b\\1)/<&>/
+in	aabb\n
+err	sed: -e expression #1, char 14: Invalid back reference
+status	1
+run	-E	s/(a\\1)/<&>/
+in	aabb\n
+err	sed: -e expression #1, char 12: Invalid back reference
+status	1
+run	-E	s/(a)|\\1/<&>/
+in	aabb\n
+err	sed: -e expression #1, char 13: Invalid back reference
+status	1
+run	-E	s/((a)|b)\\2/<&>/
+in	aabb\n
+out	<aa>bb
+status	0
+run	-E	s/((a)\\2)/<&>/
+in	aabb\n
+out	<aa>bb
+status	0
+run	-E	s/((a)|\\2)/<&>/
+in	aabb\n
+err	sed: -e expression #1, char 15: Invalid back reference
+status	1
+run	-E	s/(a)(b|\\1)/<&>/
+in	aabb\n
+out	<aa>bb
+status	0
+run	-E	s/(a)|b\\1|c/<&>/
+in	aabb\n
+err	sed: -e expression #1, char 16: Invalid back reference
+status	1
+run	-E	s/((((((((((a))))))))))\\9/<&>/
+in	aabb\n
+out	<aa>bb
+status	0
+run	s/\\(a\\1\\)/x/
+in	aa\n
+err	sed: -e expression #1, char 12: Invalid back reference
+status	1
+run	w /dev/stdout
+in	a\nb
+out	a
+out	a
+out-	bb
+status	0
+run	-n	w /dev/stdout
+in	a\nb
+out	a
+out-	b
+status	0
+run	--zero-terminated	s/a/b/;$!d
+in	a\x00a\x00
+out-	b\x00
+status	0

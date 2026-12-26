@@ -37,6 +37,13 @@ fn vhash_holds_out() {
     assert_eq!(line.lines().count(), 1);
     let (out, _, status) = say(&mut Command::new(&exe), &["-c"], line.as_bytes(), &files);
     assert_eq!((out.as_str(), status), ("\\a) = 00\\nBLAKE3 (f1: OK\n", Some(0)));
+    // When nobody reads what it prints, it does not go on with the other files: the last is a pipe, which would wait for ever.
+    assert!(Command::new("mkfifo").arg(files.join("pipe")).status().expect("mkfifo").success());
+    let more: Vec<&str> = std::iter::repeat_n("f1", 5000).chain(["pipe"]).collect();
+    assert_eq!(unread(&mut Command::new(&exe), &more, &files), Some(1));
+    let sums = format!("{}{}", format!("{}\n", list.lines().nth(1).expect("a line")).repeat(20_000), list.lines().next().expect("a line"));
+    std::fs::write(files.join("sums"), sums.replace(&names[0], "pipe")).expect("a list");
+    assert_eq!(unread(&mut Command::new(&exe), &["-c", "sums"], &files), Some(1));
     if cfg!(target_os = "linux") {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
         let out = Command::new(&exe).arg("f1").current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");

@@ -65,17 +65,18 @@ const vawk.CHOSEN: i64 = 2000000000;
 // At the end those of a group have the number of the first of them, and `d` says which it is.
 type vawk.Op { op(op: i64, a: i64, b: i64, c: i64, d: i64) }
 
-// `begin`, `next`, `last`: where BEGIN, the reading of lines and END begin. `arrays` are the variables that are arrays. `counts`: somebody asks for NR or FNR.
+// `begin`, `next`, `last`: where BEGIN, the reading of lines and END begin. `arrays` are the variables that are arrays. `counts`: somebody asks for NR or FNR. `unread`: what is wrong is how the program is written.
 type vawk.Program : Own {
   program(
     ops: vec.Vec(vawk.Op), cells: vec.Vec(vawk.Value), regs: vec.Vec(posix.Regex), lines: i64,
-    last: i64, arrays: vec.Vec(i64), vars: map.Map(i64), why: Str, at: i64, counts: Bool
+    last: i64, arrays: vec.Vec(i64), vars: map.Map(i64), why: Str, at: i64, counts: Bool,
+    unread: Bool
   ),
 }
 
 fn vawk.free_program(p: vawk.Program) -> Unit {
   match p {
-    program(ops, cells, regs, _, _, arrays, vars, why, _, _) => {
+    program(ops, cells, regs, _, _, arrays, vars, why, _, _, _) => {
       let _ = vec.drop(ops);
       let _ = vec.free_all(cells, vawk.drop);
       let _ = vec.free_all(regs, posix.free);
@@ -177,7 +178,7 @@ type vawk.Gen : Own {
   gen(
     ops: vec.Vec(vawk.Op), cells: vec.Vec(vawk.Value), regs: vec.Vec(posix.Regex),
     known: map.Map(i64), labels: vec.Vec(i64), loops: vec.Vec(vawk.Loop), kinds: vawk.Kinds,
-    first: i64, utf8: Bool, why: Str, at: i64, extra: i64
+    first: i64, utf8: Bool, why: Str, at: i64, extra: i64, unread: Bool
   ),
 }
 
@@ -196,6 +197,13 @@ fn vawk.refuse(g: vawk.Gen, at: i64, why: Str) -> vawk.Gen {
   } else {
     g with { why = std.append(g.why, why), at = at }
   }
+}
+
+// The same for what gawk already refuses when it reads the program.
+fn vawk.misread(g: vawk.Gen, at: i64, why: Str) -> vawk.Gen {
+  let first = Str.len(g.why) == 0;
+  let g = vawk.refuse(g, at, why);
+  if first { g with { unread = true } } else { g }
 }
 
 fn vawk.label(g: vawk.Gen) -> vawk.At {
@@ -503,7 +511,7 @@ rec {
       let at(g, a) = vawk.operand(g, t, w, n.a);
       vawk.emit(g, 50, a, 0, 0)
     } else if n.op == 'L' {
-      vawk.refuse(g, n.at, "a list of expressions does not belong here")
+      vawk.misread(g, n.at, "a list of expressions does not belong here")
     } else {
       let g = vawk.scalar(g, n);
       if 0 < Str.len(g.why) {
@@ -787,7 +795,7 @@ rec {
     };
     let first = vawk.unwrapped(t, one.a, 9);
     if count < least || most < count {
-      vawk.refuse(g, n.at, "this function takes another number of values")
+      vawk.misread(g, n.at, "this function takes another number of values")
     } else if n.a == 0 && count == 1 && first.op == 'v'
       && vawk.is_array(g.kinds, first.a, first.d) {
       vawk.emit(g, 47, vawk.place(first.a), 0, 0)
@@ -1099,7 +1107,7 @@ proc vawk.compile(t: vawk.Tree, ref w: vawk.Words, utf8: Bool) -> vawk.Program {
   let counts = for n in t.nodes with r: Bool = false { r || n.op == 'v' && (n.a == 0 || n.a == 2) };
   let g = vawk.Gen.gen(
     vec.new(), cells, vec.new(), map.new(), labels, vec.new(), kinds, 0, utf8, Str.clone(t.why),
-    t.at, 0
+    t.at, 0, 0 < Str.len(t.why)
   );
   let some = for r in t.rules with some: i64 = 0 { if r.kind == 0 { some } else { some + 1 } };
   let g = for r in t.rules with g: vawk.Gen = g {
@@ -1129,7 +1137,7 @@ proc vawk.compile(t: vawk.Tree, ref w: vawk.Words, utf8: Bool) -> vawk.Program {
       g
     }
   };
-  let gen(ops, cells, regs, known, labels, loops, kinds, _, _, why, at, _) = g;
+  let gen(ops, cells, regs, known, labels, loops, kinds, _, _, why, at, _, unread) = g;
   let ops = loop (ops: vec.Vec(vawk.Op) = ops, k: i64 = 0) -> vec.Vec(vawk.Op) where 0 <= k {
     if k < vec.len(ops) {
       let x = ops[k];
@@ -1164,5 +1172,5 @@ proc vawk.compile(t: vawk.Tree, ref w: vawk.Words, utf8: Bool) -> vawk.Program {
   vec.drop(rules);
   vec.free_all(here, Str.drop);
   Str.drop(other);
-  vawk.Program.program(ops, cells, regs, lines, last, arrays, vars, why, at, counts)
+  vawk.Program.program(ops, cells, regs, lines, last, arrays, vars, why, at, counts, unread)
 }

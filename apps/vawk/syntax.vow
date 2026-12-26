@@ -84,7 +84,8 @@ proc vawk.escape(r: Str, ref s: Str, i: i64) -> vawk.Read {
   } else if c < 0 {
     vawk.Read.read(Str.push(r, '\\'), i + 1)
   } else {
-    vawk.Read.read(text.push_byte(Str.push(r, '\\'), c), i + 2)
+    // As gawk, which warns: the character alone, so that `"\."` is `.`; a regular expression in a text needs `"\\."`.
+    vawk.Read.read(text.push_byte(r, c), i + 2)
   }
 }
 

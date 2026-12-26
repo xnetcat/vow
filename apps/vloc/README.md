@@ -31,6 +31,7 @@ a name, or by the `#!` line.
 
 What is different from `cloc`:
 
+- In C and C++ a comment `// ..` with a `\` at the end goes on in the next line, which cloc counts as code.
 - Texts in quotes are read as the language has them, over several lines, too. `"/* no"` begins no comment, `# x` in a `"""` text of Python is none, and
   in Rust, Swift, Kotlin, Haskell and others a comment can be inside of another one.
 - Files with the same content all count, as with `cloc --skip-uniqueness`. Directories like `node_modules` are not left out by their name, but by `.gitignore`.

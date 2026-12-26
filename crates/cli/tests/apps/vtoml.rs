@@ -52,6 +52,15 @@ fn vtoml_changes_files() {
     assert_eq!(say(&["fmt", "many.toml"], ""), fine);
     assert_eq!(say(&["set", "many.toml", "t19999.x", "7"], ""), fine);
     assert!(read("many.toml").ends_with("\n[t19999]\nx = 7 # 19999\n"));
+    assert!(unread(&mut Command::new(&exe), &["get", "many.toml"], &files).is_some());
+    // A remark behind the last item of a list stays with it when another comes.
+    for (old, new) in [
+        ("a = [\n  1, # one\n  2 # two\n]\n", "a = [\n  1, # one\n  2, # two\n  3\n]\n"),
+        ("a = [\r\n  1,\r\n  2, # two\r\n  # end\r\n]\r\n", "a = [\r\n  1,\r\n  2, # two\r\n  3,\r\n  # end\r\n]\r\n"),
+        ("a = [\n  1,\n  2]\n", "a = [\n  1,\n  2,\n  3]\n"),
+    ] {
+        assert_eq!(say(&["set", "-", "a.2", "3"], old), (new.into(), String::new(), Some(0)));
+    }
     let deep = format!("a = {}{}\n", "[".repeat(200), "]".repeat(200));
     assert_eq!(say(&["fmt", "-"], &deep), (deep.clone(), String::new(), Some(0)));
     assert_eq!(say(&["fmt", "-"], &format!("a = {}", "[".repeat(100_000))).2, Some(2));

@@ -110,7 +110,7 @@ proc vsed.start(x: vsed.Script, o: vsed.Options, how: vsed.How, names: vec.Vec(S
       let names = if vec.len(names) == 0 { vec.push(names, "-") } else { names };
       let src = posix.no_source();
       let src = if o.slow { src with { piece = 1 } } else { src };
-      let files = vsed.Files.files(names, 0, -1, src, "", 0, 0);
+      let files = vsed.Files.files(names, 0, -1, src, "", "", false, 0);
       let states = vsed.states(p);
       let out = if o.edit { vsed.nowhere() } else { posix.standard() };
       let m = vsed.Machine.machine(
@@ -145,7 +145,7 @@ proc main() -> i64 {
   let ok(list) = env.args() else { error(_) => 4 };
   let given = posix.options(
     text.to_vec(list), "ne:f:Eri::sl:uzb",
-    "quiet=n silent=n expression:=e file:=f regexp-extended=E in-place::=i follow-symlinks=F separate=s line-length:=l unbuffered=u null-data=z posix=P sandbox=S help=h version=V binary=b",
+    "quiet=n silent=n expression:=e file:=f regexp-extended=E in-place::=i follow-symlinks=F separate=s line-length:=l unbuffered=u null-data=z zero-terminated=z posix=P sandbox=S help=h version=V binary=b",
     true
   );
   match given {

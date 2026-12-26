@@ -147,6 +147,19 @@ fn vdiff_holds_out() {
     std::os::unix::fs::symlink("../d", files.join("q/d/more")).expect("a link");
     let expected = "vdiff: p/d/again: recursive directory loop\nvdiff: p/d/more: recursive directory loop\n";
     assert_eq!(run(&["-r", "p", "q"]), (String::new(), expected.into(), Some(2)));
+    assert_eq!(unread(&mut Command::new(&exe), &["n1", "n2"], &files), Some(2));
+    // Of a directory that cannot be read nobody knows what is missing in it, so nothing is said of the other one.
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["s/shut/in", "t/shut/in", "t/shut/more", "s/z", "t/z"] {
+        std::fs::create_dir_all(files.join(name).parent().expect("a directory")).expect("a directory");
+        std::fs::write(files.join(name), name).expect("a file");
+    }
+    std::fs::set_permissions(files.join("s/shut"), PermissionsExt::from_mode(0o0)).expect("no rights");
+    if std::fs::read_dir(files.join("s/shut")).is_err() {
+        let expected = "vdiff: s/shut: Permission denied\n";
+        assert_eq!(run(&["-rq", "s", "t"]), ("Files s/z and t/z differ\n".into(), expected.into(), Some(2)));
+    }
+    std::fs::set_permissions(files.join("s/shut"), PermissionsExt::from_mode(0o755)).expect("rights");
     if cfg!(target_os = "linux") {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
         let out = Command::new(&exe).args(["n1", "n2"]).current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");

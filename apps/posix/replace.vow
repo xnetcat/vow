@@ -1,31 +1,109 @@
-// Giving a file a new content so that an interruption at any time loses nothing.
+// Giving a file a new content so that an interruption at any time loses nothing: the content goes into a new file beside it, which then
+// takes the name in one step.
 import "files.vow";
 import "std/fs.vow";
+import "std/path.vow";
 import "std/random.vow";
+import "std/text.vow";
 
-// The permissions, the owner and the group of what the path leads to, as the system writes them; "" on an error.
-proc posix.rights(ref path: Str) -> Str {
-  match fs.path(path) {
-    bad => "",
-    ok(p, last, _, _) => {
-      let r = match fs.stat_once(p, fs.stat_buffer(), last) {
-        ok(b) => {
-          let s = for i in 24..36 with s: Str = "" { text.push_byte(s, b[i]) };
-          Bytes.drop(b);
-          s
-        },
-        error(b, _) => {
-          Bytes.drop(b);
-          ""
-        },
-      };
-      Str.drop(p);
-      r
+// ----- What a file is -----
+
+// `device` and `inode` say together which file it is, whatever its names are.
+type posix.State {
+  state(kind: i64, mode: i64, uid: i64, gid: i64, device: i64, inode: i64, names: i64),
+  none(code: i64),
+}
+
+proc posix.state_from(r: io.Filled(144)) -> posix.State {
+  match r {
+    ok(b) => {
+      let mode = fs.number(b, 24, 28, 0);
+      let s = posix.State.state(
+        i64.and(i64.shr_u(mode, 12), 15), i64.and(mode, 4095), fs.number(b, 28, 32, 0),
+        fs.number(b, 32, 36, 0), fs.number(b, 0, 8, 0), fs.number(b, 8, 16, 0),
+        fs.number(b, 16, 24, 0)
+      );
+      Bytes.drop(b);
+      s
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      posix.State.none(code)
     },
   }
 }
 
-type posix.Fresh : Own { ok(h: io.Handle, path: Str), error(code: i64) }
+// Of what the path leads to.
+proc posix.file_state(ref path: Str) -> posix.State {
+  let ok(p, last, lo, hi) = fs.path(path) else { bad => posix.State.none(io.invalid()) };
+  let s = posix.state_from(fs.stat_once(p, fs.stat_buffer(), last, lo, hi));
+  Str.drop(p);
+  s
+}
+
+// The same, except that of a symbolic link it is the link's own.
+proc posix.link_state(ref path: Str) -> posix.State {
+  let ok(p, last, lo, hi) = fs.path(path) else { bad => posix.State.none(io.invalid()) };
+  let s = posix.state_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi));
+  Str.drop(p);
+  s
+}
+
+proc posix.is_link(ref path: Str) -> Bool {
+  match posix.link_state(path) {
+    state(kind, _, _, _, _, _, _) => kind == fs.link(),
+    none(_) => false,
+  }
+}
+
+// Where the last part of a path begins.
+proc posix.name_start(ref path: Str) -> i64 {
+  loop (i: i64 = Str.len(path)) -> i64 {
+    if i <= 0 || text.byte_at(path, i - 1) == '/' { break(i) } else { continue(i - 1) }
+  }
+}
+
+// The path that is left when the last part of `path` is no link any more: that of the file it leads to. "" after 40 links, or for one that
+// cannot be read.
+proc posix.behind_links(ref path: Str) -> Str {
+  loop (p: Str = Str.clone(path), left: i64 = 40) -> Str {
+    if !posix.is_link(p) {
+      break(p)
+    } else if left == 0 {
+      Str.drop(p);
+      break("")
+    } else {
+      match fs.read_link(p) {
+        error(_) => {
+          Str.drop(p);
+          break("")
+        },
+        ok(to) => if path.is_absolute(to) {
+          Str.drop(p);
+          continue(to, left - 1)
+        } else {
+          // Not `path.join`: `..` behind a link to a directory is above the place that it leads to.
+          let slash = text.slice(p, 0, posix.name_start(p));
+          Str.drop(p);
+          continue(std.append(slash, to), left - 1)
+        },
+      }
+    }
+  }
+}
+
+fn posix.code(r: io.Done) -> i64 {
+  match r {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+// ----- The new file -----
+
+// `temp`: the path of the new file, and `to`: the one that it is for. `over`: beside `to` there can be no new file, so
+// that `temp` is somewhere else and `to` has to be written over.
+type posix.Fresh : Own { ok(h: io.Handle, temp: Str, to: Str, over: Bool), error(code: i64) }
 
 proc posix.any_number() -> i64 {
   match random.seed() {
@@ -34,13 +112,12 @@ proc posix.any_number() -> i64 {
   }
 }
 
-// A new file beside `path`, with the permissions `mode` as far as the system gives them.
-proc posix.fresh(ref path: Str, ref word: Str, mode: i64) -> posix.Fresh {
-  let slash = loop (i: i64 = Str.len(path) - 1) -> i64 {
-    if i < 0 || text.byte_at(path, i) == '/' { break(i) } else { continue(i - 1) }
-  };
-  let base = Str.concat(text.slice(path, 0, slash + 1), word);
-  let r = loop (left: i64 = 100) -> posix.Fresh {
+type posix.Beside : Own { ok(h: io.Handle, temp: Str), error(code: i64) }
+
+// A new file in the directory of `path`, whose name begins with `word`.
+proc posix.file_beside(ref path: Str, ref word: Str, mode: i64) -> posix.Beside {
+  let base = Str.concat(text.slice(path, 0, posix.name_start(path)), word);
+  let r = loop (left: i64 = 100) -> posix.Beside {
     let n = i64.and(posix.any_number(), 281474976710655);
     let name = loop (k: i64 = 0, n: i64 = n, s: Str = Str.clone(base)) -> Str {
       if k < 6 {
@@ -54,13 +131,13 @@ proc posix.fresh(ref path: Str, ref word: Str, mode: i64) -> posix.Fresh {
     };
     // For writing; nothing may be there (`O_WRONLY | O_CREAT | O_EXCL`).
     match fs.open_with(name, 193, mode) {
-      ok(h) => break(posix.Fresh.ok(h, name)),
+      ok(h) => break(posix.Beside.ok(h, name)),
       error(code) => {
         Str.drop(name);
         if code == io.exists() && 0 < left {
           continue(left - 1)
         } else {
-          break(posix.Fresh.error(code))
+          break(posix.Beside.error(code))
         }
       },
     }
@@ -69,29 +146,84 @@ proc posix.fresh(ref path: Str, ref word: Str, mode: i64) -> posix.Fresh {
   r
 }
 
-// Puts the content of `temp`, which is complete, at `path`. Usually it gets the name in one step. If it does not have the permissions and the owner
-// that the file has, or `through` a link, the file is written over, and `temp` goes away only when that is done and on the disk. After an
-// error `temp` is still there.
-proc posix.replace(ref temp: Str, ref path: Str, through: Bool) -> io.Done {
-  let old = posix.rights(path);
-  let new = posix.rights(temp);
-  let same = Str.len(old) == 0 || old == new;
-  Str.drop(old);
-  Str.drop(new);
-  if same && !through {
-    fs.rename(temp, path)
+// A new file for the content that `path` shall get; `follow`: if that is a link, then the file it leads to. Until `posix.done_with` only its owner can
+// read it, unless there is no old file whose permissions it could get: then they are `new`, without what the umask forbids.
+proc posix.fresh(ref path: Str, ref word: Str, follow: Bool, new: i64) -> posix.Fresh {
+  let link = follow && posix.is_link(path);
+  let to = if link { posix.behind_links(path) } else { Str.clone(path) };
+  if Str.len(to) == 0 {
+    Str.drop(to);
+    posix.Fresh.error(io.not_found())
+  } else {
+    let mode = match posix.file_state(to) {
+      state(_, _, _, _, _, _, _) => 384,
+      none(_) => new,
+    };
+    match posix.file_beside(to, word, mode) {
+      ok(h, temp) => posix.Fresh.ok(h, temp, to, false),
+      error(code) => if !link {
+        Str.drop(to);
+        posix.Fresh.error(code)
+      } else {
+        match posix.file_beside(path, word, mode) {
+          ok(h, temp) => posix.Fresh.ok(h, temp, to, true),
+          error(_) => {
+            Str.drop(to);
+            posix.Fresh.error(code)
+          },
+        }
+      },
+    }
+  }
+}
+
+// Closes a new file, which is complete, after it got the owner, the group and the permissions of the file `to`, if that is there. Who is not
+// allowed to give a file away stays its owner, and then it does not run as him or as the group. `run`: 1 if everybody who can read it can also run it then, 0 if nobody can, -1 if that
+// stays as it is. `sync`: waits until the content is on the disk. The error, or 0.
+proc posix.done_with(h: io.Handle, ref to: Str, run: i64, sync: Bool) -> i64 {
+  let first = match posix.file_state(to) {
+    none(_) => 0,
+    state(_, mode, uid, gid, _, _, _) => {
+      let kept = match fs.set_owner(h, uid, gid) {
+        ok => true,
+        error(_) => {
+          fs.set_owner(h, -1, gid);
+          false
+        },
+      };
+      let mode = if kept { mode } else { i64.and(mode, 1023) };
+      let mode = if run == 1 {
+        i64.or(mode, i64.shr_u(i64.and(mode, 292), 2))
+      } else if run == 0 {
+        i64.and(mode, 4022)
+      } else {
+        mode
+      };
+      posix.code(fs.set_mode(h, mode))
+    },
+  };
+  let second = if first == 0 && sync { posix.code(fs.sync(h)) } else { first };
+  let last = posix.code(io.close(h));
+  if second == 0 { last } else { second }
+}
+
+// Puts the file `temp`, which is complete and closed, at `to`, in one step. `over`: see `posix.Fresh`; then the old file is written over, and `temp` goes away
+// only when that is done and on the disk. After an error `temp` is still there.
+proc posix.replace(ref temp: Str, ref to: Str, over: Bool) -> io.Done {
+  if !over {
+    fs.rename(temp, to)
   } else {
     match fs.open(temp) {
       error(code) => io.Done.error(code),
       ok(from) => {
-        let r = match fs.open_with(path, 513, 438) {
+        let r = match fs.open_with(to, 513, 438) {
           error(code) => io.Done.error(code),
-          ok(to) => {
-            let r = match fs.copy_all(from, to) {
-              ok(_) => fs.sync(to),
+          ok(h) => {
+            let r = match fs.copy_all(from, h) {
+              ok(_) => fs.sync(h),
               error(code) => io.Done.error(code),
             };
-            match io.close(to) {
+            match io.close(h) {
               ok => r,
               error(code) => io.Done.error(code),
             }
@@ -104,5 +236,44 @@ proc posix.replace(ref temp: Str, ref path: Str, through: Bool) -> io.Done {
         }
       },
     }
+  }
+}
+
+// After an error of `posix.replace`: `temp` goes away, unless the old file may be cut off. The words that say so, or "".
+proc posix.give_up(ref temp: Str, over: Bool) -> Str {
+  if over {
+    $"; the whole new content is in {temp}"
+  } else {
+    fs.remove(temp);
+    ""
+  }
+}
+
+// A copy of a file, with its owner and its permissions, that takes the name `to` in one step.
+proc posix.backup(ref path: Str, ref to: Str, ref word: Str) -> io.Done {
+  match fs.open(path) {
+    error(code) => io.Done.error(code),
+    ok(from) => match posix.file_beside(to, word, 384) {
+      error(code) => {
+        io.close(from);
+        io.Done.error(code)
+      },
+      ok(h, temp) => {
+        let copied = match fs.copy_all(from, h) {
+          ok(_) => 0,
+          error(code) => code,
+        };
+        io.close(from);
+        let closed = posix.done_with(h, path, -1, true);
+        let code = if copied == 0 { closed } else { copied };
+        let r = if code == 0 { fs.rename(temp, to) } else { io.Done.error(code) };
+        let last = posix.code(r);
+        if last != 0 {
+          fs.remove(temp);
+        }
+        Str.drop(temp);
+        if last == 0 { io.Done.ok } else { io.Done.error(last) }
+      },
+    },
   }
 }

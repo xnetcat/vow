@@ -101,7 +101,9 @@ proc vawk.is_true(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -
     }
   } else if 1000000000 <= i {
     let r = vawk.field(line, i - 1000000000);
-    if r.kind == 0 {
+    if i == 1000000000 && line.whole == 2 {
+      r.from < r.to
+    } else if r.kind == 0 {
       vawk.is_true_range(line.text, r.from, r.to)
     } else if r.kind == 1 {
       r.from < r.to
@@ -194,7 +196,9 @@ proc vawk.side(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -> v
     }
   } else if 1000000000 <= i {
     let r = vawk.field(line, i - 1000000000);
-    if r.kind == 0 {
+    if i == 1000000000 && line.whole == 2 {
+      vawk.Side.words
+    } else if r.kind == 0 {
       vawk.side_of(line.text, r.from, r.to)
     } else if r.kind == 1 {
       vawk.Side.words

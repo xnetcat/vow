@@ -29,10 +29,13 @@ def tables(b):
 
     generate = os.path.join(os.path.dirname(__file__), "../walk/generate.py")
     tree = b.data("replace-many", lambda path: subprocess.run([sys.executable, generate, path, str(count)], check=True))
-    # Each run changes the word that the one before it left, so that all have the same work.
-    turn = "if grep -rqm1 mutex_lock {0}; then a=mutex_lock b=mutex_hold; else a=mutex_hold b=mutex_lock; fi; ".format(tree)
+    # Each run changes the word that the one before it left, so that all have the same work. The others get the files that vreplace takes: no
+    # binary ones, and none with a dot in front. They run in the directory, since grep compares `.*` with the whole path that it is given.
+    find = "grep -rI --exclude='.*' --exclude-dir='.*'"
+    turn = f"cd {tree}; if {find} -qm1 mutex_lock *; then a=mutex_lock b=mutex_hold; else a=mutex_hold b=mutex_lock; fi; "
     yield f"A word in a directory with {count:,} files", [("in place", {
-        "vreplace": ["sh", "-c", turn + f'exec {b.tool("vreplace")} -I $a $b {tree}'],
-        "grep and sed": ["sh", "-c", turn + f"grep -rlZ $a {tree} | xargs -0 sed -i s/$a/$b/g"],
-        "grep and perl": ["sh", "-c", turn + f"grep -rlZ $a {tree} | xargs -0 perl -pi -e s/$a/$b/g"],
+        "vreplace": ["sh", "-c", turn + f'exec {b.tool("vreplace")} -I $a $b .'],
+        "vreplace --sync": ["sh", "-c", turn + f'exec {b.tool("vreplace")} --sync -I $a $b .'],
+        "grep and sed": ["sh", "-c", turn + f"{find} -lZ $a * | xargs -0 sed -i s/$a/$b/g"],
+        "grep and perl": ["sh", "-c", turn + f"{find} -lZ $a * | xargs -0 perl -pi -e s/$a/$b/g"],
     })]

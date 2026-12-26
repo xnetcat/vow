@@ -163,33 +163,16 @@ proc vtoml.print(s: Str) -> i64 {
 
 // Writes the file beside the old one, down to the disk, and gives it the name in one step, if the old one still says `old`.
 proc vtoml.store(ref path: Str, ref old: Str, s: Str) -> i64 {
-  let mode = match fs.metadata(path) {
-    ok(_, _, mode, _) => mode,
-    error(_) => 420,
-  };
-  let link = match fs.link_metadata(path) {
-    ok(kind, _, _, _) => kind == fs.link(),
-    error(_) => false,
-  };
-  let code = match posix.fresh(path, ".vtoml", mode) {
+  let code = match posix.fresh(path, ".vtoml", true, 438) {
     error(code) => {
       Str.drop(s);
       code
     },
-    ok(h, temp) => {
-      let first = match io.write_all(h, s) {
-        ok => match fs.sync(h) {
-          ok => 0,
-          error(code) => code,
-        },
-        error(code) => code,
-      };
+    ok(h, temp, to, over) => {
+      let first = posix.code(io.write_all(h, s));
       Str.drop(s);
-      let last = match io.close(h) {
-        ok => first,
-        error(code) => if first == 0 { code } else { first },
-      };
-      let changed = match fs.read(path) {
+      let last = posix.done_with(h, to, -1, true);
+      let changed = match fs.read(to) {
         ok(now) => {
           let r = now != old;
           Str.drop(now);
@@ -197,20 +180,24 @@ proc vtoml.store(ref path: Str, ref old: Str, s: Str) -> i64 {
         },
         error(_) => true,
       };
-      let code = if last != 0 {
+      let code = if first != 0 {
+        first
+      } else if last != 0 {
         last
       } else if changed {
         -1
       } else {
-        match posix.replace(temp, path, link) {
-          ok => 0,
-          error(code) => code,
-        }
+        posix.code(posix.replace(temp, to, over))
       };
       if code != 0 {
-        fs.remove(temp);
+        let more = posix.give_up(temp, over && first == 0 && last == 0 && !changed);
+        if 0 < Str.len(more) {
+          vtoml.complain($"{path}{more}");
+        }
+        Str.drop(more);
       }
       Str.drop(temp);
+      Str.drop(to);
       code
     },
   };
